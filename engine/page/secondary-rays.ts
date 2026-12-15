@@ -65,8 +65,10 @@ export interface SecondaryRayDispatchInput {
   readonly maxDistAo?: number
   readonly normalBiasCells?: number
   readonly sunDir?: readonly [number, number, number]
-  /** Optional half-res G-Buffer jitter `[jx * 0.5 - 0.25, jy * 0.5 - 0.25]` matching `gbuffer.ts`. */
+  /** Optional pixel jitter offset `(jx, jy)`: full-res pixels when `fullRes` is set, else render-res pixels. */
   readonly jitter?: readonly [number, number]
+  /** Optional full-resolution viewport `[w, h]` for exact odd-dimension UV matching with `gbuffer.ts`. */
+  readonly fullRes?: readonly [number, number]
   /** When false, runs the unsorted baseline 2D compute shader for honest A/B benchmarking. */
   readonly sorted?: boolean
 }
@@ -438,14 +440,14 @@ export class WavefrontSecondaryRays {
     f[28] = input.maxDistDiffuse ?? 160
     f[29] = input.maxDistSpecular ?? 220
     f[30] = input.maxDistAo ?? 18
-    f[31] = input.normalBiasCells ?? 0.55
+    f[31] = input.normalBiasCells ?? 0.45
 
     const sun = input.sunDir ?? [0.4, 0.85, 0.34]
     f[32] = sun[0]; f[33] = sun[1]; f[34] = sun[2]; f[35] = this.capRays
     f[36] = input.jitter?.[0] ?? 0
     f[37] = input.jitter?.[1] ?? 0
-    f[38] = 0
-    f[39] = 0
+    f[38] = input.fullRes ? Math.max(1, Math.round(input.fullRes[0])) : 0
+    f[39] = input.fullRes ? Math.max(1, Math.round(input.fullRes[1])) : 0
 
     this.device.queue.writeBuffer(this.paramsBuf, 0, this.paramsRaw)
     return [w, h]

@@ -64,8 +64,6 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       st.giSkyObj.sunGlow = (0.15 + 0.32 * st.low) * hDay * (1 - Math.max(st.rain, st.cloud))
 
       if (st.extPhase6Gi?.isActive) {
-        st.restirJitterBuf[0] = jx * 0.5 - 0.25
-        st.restirJitterBuf[1] = jy * 0.5 - 0.25
         const p6View = st.extPhase6Gi.dispatch(enc, {
           depth: st.halfDepthView,
           normal: resolveView(half.normal),
@@ -84,7 +82,8 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
             far: FAR,
           },
           anchorCells: anchor,
-          jitter: st.restirJitterBuf,
+          jitter: [jx, jy],
+          fullRes: [w, h],
           sunDir: st.sunMaps.s,
           sunIrradiance: st.giSunIrrBuf,
           skyZenith: st.giSkyZenithBuf,

@@ -57,8 +57,10 @@ export interface SharcDispatchInput {
     readonly raysBuffer: GPUBuffer
     readonly dispatchArgsBuffer: GPUBuffer
   }
-  /** Optional half-res G-Buffer jitter `[jx * 0.5 - 0.25, jy * 0.5 - 0.25]` matching `gbuffer.ts`. */
+  /** Optional pixel jitter offset `(jx, jy)`: full-res pixels when `fullRes` is set, else render-res pixels. */
   readonly jitter?: readonly [number, number]
+  /** Optional full-resolution viewport `[w, h]` for exact odd-dimension UV matching with `gbuffer.ts`. */
+  readonly fullRes?: readonly [number, number]
   readonly sunDir: readonly [number, number, number]
   readonly sunIrradiance: readonly [number, number, number]
   readonly skyZenith: readonly [number, number, number]
@@ -361,8 +363,8 @@ export class SharcRadianceCache {
     f[47] = dtBlendAlpha(SHARC_ALPHA_60HZ, input.dt ?? 0)
     f[48] = input.jitter?.[0] ?? 0
     f[49] = input.jitter?.[1] ?? 0
-    f[50] = 0
-    f[51] = 0
+    f[50] = input.fullRes ? Math.max(1, Math.round(input.fullRes[0])) : 0
+    f[51] = input.fullRes ? Math.max(1, Math.round(input.fullRes[1])) : 0
 
     const frameIdx = (input.frameIndex ?? this.frameCounter) >>> 0
     this.frameCounter++

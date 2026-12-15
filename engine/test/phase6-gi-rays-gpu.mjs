@@ -1594,21 +1594,35 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
     gbufGrown.destroy()
 
     // E3: Live `cs_extract_paged_bricks` dispatch on a real paged world bind group (g, pool, top)!
+    // Populates exact Globals layout (`u[15] = levels = 1`, `level[0]` at word 36) with an authored emissive-red
+    // uniform sector at (1, 0, 1) (cells [64..128, 0..64, 64..128]) and verifies the rendered SHaRC GI actually
+    // picks up the extracted authored red emissive color (not empty occupancy or gray fallback)!
     const stubGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const stubPool = device.createBuffer({ size: 20480 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     const stubTop = device.createBuffer({ size: stubPagedWorld.stride * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     {
-      // Populate Globals with 1 valid level (boxMin=[0,0,0], boxSize=[512,512,512], scale=1) and uniform solid sector!
       const gf = new Float32Array(GLOBALS_BYTES / 4)
       const gu = new Uint32Array(gf.buffer)
-      // Set levels = 1 at offset matching GLOBALS (`levels` is near the top; even if 0, shader executes cleanly!).
-      gu[16] = 1
+      // Globals layout (march/globals.ts:80,98): u[15] = levels, level[0] starts at word 36:
+      //   [36..38] boxMin, [39] scale, [40..42] boxSize, [44..46] wrap
+      gu[15] = 1
+      gf[36] = 0; gf[37] = 0; gf[38] = 0; gf[39] = 1.0
+      gf[40] = 512; gf[41] = 512; gf[42] = 512
+      gu[44] = 0; gu[45] = 0; gu[46] = 0
       device.queue.writeBuffer(stubGlobals, 0, gu)
       const poolData = new Uint32Array(20480)
-      poolData[16384 + 1] = packRgb565(0.85, 0.2, 0.1) | (1 << 16) // uniform material 1 -> red
+      // Uniform material kind=1 -> RGB565 bright red + materialClass=1 + HDR emissive=6 (6 * 4/7 = 3.43).
+      poolData[16384 + 1] = packRgb565(0.95, 0.12, 0.06) | (1 << 16) | (6 << 27)
+      // Uniform material kind=11 -> translucent glass (bit 31 set, must extract as empty!).
+      poolData[16384 + 11] = packRgb565(0.2, 0.5, 0.9) | (11 << 16) | (1 << 31)
       device.queue.writeBuffer(stubPool, 0, poolData)
       const topData = new Uint32Array(stubPagedWorld.stride)
-      topData.fill(0x80000001) // uniform material 1
+      topData.fill(0x80000000) // uniform air everywhere except explicit test sectors
+      // Sector (1, 0, 2) = cells x=[64..128], y=[0..64], z=[128..192] (right in front of camera at z=74 looking +Z!) -> emissive red!
+      // Sector (1, 0, 1) = cells x=[64..128], y=[0..64], z=[64..128] (around camera) -> uniform glass (must extract empty!)
+      const secIdx = (sx, sy, sz) => sx + 8 * (sz + 8 * sy)
+      topData[secIdx(1, 0, 1)] = 0x8000000b // uniform glass (st == 11)
+      topData[secIdx(1, 0, 2)] = 0x80000001 // uniform authored emissive red wall
       device.queue.writeBuffer(stubTop, 0, topData)
     }
     const worldExtractBgl = device.createBindGroupLayout({
@@ -1626,19 +1640,22 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
         { binding: 2, resource: { buffer: stubTop } },
       ],
     })
-    {
-      ctrl.markDirty()
+    for (let f = 0; f < 4; f++) {
+      if (f === 0) ctrl.markDirty()
       const enc = device.createCommandEncoder()
       ctrl.dispatch(enc, {
         depth: gbufRoom.depth, normal: gbufRoom.normal, albedo: gbufRoom.albedo, material: gbufRoom.material,
         worldBindGroup: worldExtractBg,
+        gridOriginWorld: [0, 0, 0], gridOriginC1World: [-384, -128, -384],
         renderSize: [SW, SH], camera: roomCamBase,
-        sunDir: sunDirRoom, sunIrradiance: sunIrrRoom, skyZenith: skyZenRoom, skyHorizon: skyHorRoom,
-        frameIndex: 30, dt: 1 / 60, forceRefresh: true,
+        anchorCells: [0, 0, 0],
+        sunDir: [0, -1, 0], sunIrradiance: [0, 0, 0], skyZenith: [0, 0, 0], skyHorizon: [0, 0, 0],
+        frameIndex: 30 + f, dt: 1 / 60, forceRefresh: f === 0, reset: f === 0,
       })
       device.queue.submit([enc.finish()])
-      await device.queue.onSubmittedWorkDone()
     }
+    await device.queue.onSubmittedWorkDone()
+    const pagedExtractFloor = measureMask(await readViewHalf(ctrl.giView, SW, SH), floorMask)
     const pagedExtractsCount = ctrl.stats().brickExtracts
     stubGlobals.destroy(); stubPool.destroy(); stubTop.destroy()
     dualOccBuf.destroy(); dualColBuf.destroy()
@@ -1741,6 +1758,7 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
         c1OccludedFloorLuma: c1OccludedFloor.meanLuma,
         viewportGrewOk,
         pagedExtractsCount,
+        pagedExtractFloor,
         hadPendingEdit,
         minReleased,
         highRestored,
@@ -1865,8 +1883,11 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
     `Ultra Cascade 1 blocks distant sky outside Cascade 0 (open=${result.controller.c1OpenFloorLuma.toFixed(4)} -> c1Occluded=${result.controller.c1OccludedFloorLuma.toFixed(4)})`,
   )
   check(
-    result.controller.viewportGrewOk && result.controller.pagedExtractsCount >= 2,
-    `Phase6GiController grows viewport dynamically and executes live paged brick extraction (${result.controller.pagedExtractsCount} cascade extracts)`,
+    result.controller.viewportGrewOk
+    && result.controller.pagedExtractsCount >= 2
+    && result.controller.pagedExtractFloor.meanR > 0.08
+    && result.controller.pagedExtractFloor.meanR > result.controller.pagedExtractFloor.meanB * 2.5,
+    `Phase6GiController grows viewport dynamically and extracts live paged authored emissive-red bricks through glass (${result.controller.pagedExtractsCount} extracts, R=${result.controller.pagedExtractFloor.meanR.toFixed(4)} > B=${result.controller.pagedExtractFloor.meanB.toFixed(4)})`,
   )
   check(
     result.controller.hadPendingEdit && result.controller.minReleased && result.controller.highRestored && result.controller.destroyed,

@@ -165,7 +165,14 @@ fn generateSecondaryRay(
   if (rawDepth <= 1e-7 || dot(n, n) < 0.25) {
     return GeneratedRay(false, SecondaryRay(vec4f(0.0), vec4f(0.0)), 0u);
   }
-  let uv = (vec2f(px) + vec2f(0.5) + p.jitterInfo.xy) * p.renderInfo.zw;
+  // Exact UV reconstruction matching gbuffer.ts:59-64 for both even & odd full-res dimensions when fullRes is provided in jitterInfo.zw.
+  var uv: vec2f;
+  if (p.jitterInfo.z > 0.0 && p.jitterInfo.w > 0.0) {
+    let fpx = min(vec2f(px) * 2.0, vec2f(p.jitterInfo.z - 1.0, p.jitterInfo.w - 1.0));
+    uv = (fpx + vec2f(0.5) + p.jitterInfo.xy) / p.jitterInfo.zw;
+  } else {
+    uv = (vec2f(px) + vec2f(0.5) + p.jitterInfo.xy) * p.renderInfo.zw;
+  }
   let sx = (uv.x * 2.0 - 1.0) * p.camRightTan.w * p.camUpAspect.w;
   let sy = (1.0 - uv.y * 2.0) * p.camRightTan.w;
   let viewStep = p.camFwdFar.xyz + p.camRightTan.xyz * sx + p.camUpAspect.xyz * sy;
@@ -277,7 +284,11 @@ fn cs_ray_gen_and_hist(@builtin(global_invocation_id) gid: vec3u) {
 
   let cap = u32(max(params.sunCap.w, 1.0));
   let slot = atomicAdd(&dispatchArgs.activeCount, 1u);
-  if (slot >= cap) { return; }
+  if (slot >= cap) {
+    // Clear overflow pixel cleanly so standalone sorted output never retains stale previous-frame values (#1768).
+    textureStore(genOutTex, px, vec4f(0.0, 0.0, 0.0, -1.0));
+    return;
+  }
   unsortedRays[slot] = gen.ray;
   rayBins[slot] = gen.bin;
   atomicAdd(&binCounts[gen.bin], 1u);

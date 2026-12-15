@@ -1303,6 +1303,8 @@ export class World {
   onFine: (() => void) | null = null
   /** Told whenever an L0 sector settles in `take()` (`editBox` is non-null if rebuilt after edits/blasts, #1560). */
   onSectorReady: ((sx: number, sy: number, sz: number, editBox: readonly [number, number, number, number, number, number] | null) => void) | null = null
+  /** Optional listener notified when coarser cascade sectors (L1/L2) arrive or restore (#1768). */
+  onCoarseSectorReady: ((level: number, sx: number, sy: number, sz: number) => void) | null = null
   /** Per-L0-slot unioned world-cell edit boxes waiting for their rebuilt sector in `take()` (#1560). */
   private pendingL0EditBoxes = new Map<number, [number, number, number, number, number, number]>()
   /** This world holds finer cells: the switch goes on, if it was left to (`bricksLater`) and is not yet. */
@@ -1523,6 +1525,8 @@ export class World {
     made: (l, slot, x, y, z, changed) => {
       if (l.index === 0 && this.onSectorReady) {
         this.onSectorReady(x, y, z, changed ? [x * SIDE, y * SIDE, z * SIDE, (x + 1) * SIDE, (y + 1) * SIDE, (z + 1) * SIDE] : null)
+      } else if (l.index > 0 && l.index <= 2 && this.onCoarseSectorReady) {
+        this.onCoarseSectorReady(l.index, x, y, z)
       }
     },
     rejected: (l, slot, seed) => {
@@ -2853,6 +2857,8 @@ export class World {
           this.stats.breadcrumbHits++
           if (level.index === 0 && this.onSectorReady) {
             this.onSectorReady(sx, sy, sz, null)
+          } else if (level.index > 0 && level.index <= 2 && this.onCoarseSectorReady) {
+            this.onCoarseSectorReady(level.index, sx, sy, sz)
           }
         }
       }
@@ -4216,7 +4222,11 @@ export class World {
 
   /** Tells the brick surface a finest-box sector was made, with the box of edits it was remade for, if any. */
   private sectorMade(level: Level, slot: number, sx: number, sy: number, sz: number, always: boolean) {
-    if (level.index !== 0 || (!this.onSectorReady && !this.paged)) return
+    if (level.index > 0) {
+      if (level.index <= 2 && always) this.onCoarseSectorReady?.(level.index, sx, sy, sz)
+      return
+    }
+    if (!this.onSectorReady && !this.paged) return
     const eb = this.pendingL0EditBoxes.get(slot) ?? null
     if (eb) this.pendingL0EditBoxes.delete(slot)
     if (eb || always) this.onSectorReady?.(sx, sy, sz, eb)

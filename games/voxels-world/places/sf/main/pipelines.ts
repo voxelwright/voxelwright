@@ -1033,6 +1033,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.catenaryWires?.destroy()); ctrl.catenaryWires = null
       safe(() => ctrl.groundTrails?.destroy()); ctrl.groundTrails = null
       world.onSectorReady = null
+      world.onCoarseSectorReady = null
       safe(() => ctrl.brickSurface?.destroy()); ctrl.brickSurface = null
       safe(() => ctrl.windField?.destroy()); ctrl.windField = null
       safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
@@ -1075,6 +1076,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   world.onSectorReady = (sx, sy, sz, editBox) => {
     ctrl.brickSurface?.notifySectorReady(sx, sy, sz, editBox)
     march.notifySectorReady?.(editBox)
+  }
+  world.onCoarseSectorReady = (lv) => {
+    if (lv === 2) march.notifySectorReady?.(null)
   }
 
   march.setExternalPasses({

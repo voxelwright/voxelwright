@@ -52,8 +52,10 @@ export interface Phase6GiDispatchInput {
     readonly far?: number
   }
   readonly anchorCells?: readonly [number, number, number]
-  /** Optional half-res pixel jitter offset `(jx, jy)` matching the half-res G-buffer (`[-0.5, 0.5]`). */
+  /** Optional pixel jitter offset `(jx, jy)`: full-res pixels when `fullRes` is set, else render-res pixels. */
   readonly jitter?: readonly [number, number]
+  /** Optional full-resolution viewport `[w, h]` for exact odd-dimension UV matching with `gbuffer.ts`. */
+  readonly fullRes?: readonly [number, number]
   readonly sunDir: readonly [number, number, number]
   readonly sunIrradiance: readonly [number, number, number]
   readonly skyZenith: readonly [number, number, number]
@@ -214,22 +216,56 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
   let lNode = leafNode(entry, midChild, before(midLo, midHi, lBit));
   let lInfo = pool[lNode + 3u];
   if ((lInfo & UNIFORM) != 0u) {
-    let packed = packUniformKind(lInfo & 0xffffu);
+    ${isPaged
+      ? `let directAttr = pool[lNode + 4u];
+    let attr = select(pagedUniform(lInfo & 0xffffu), directAttr, directAttr != 0u);
+    if (attr == 0u || ((attr >> 16u) & 15u) == 0u || (attr & 0x80000000u) != 0u) {
+      outOcc[outIdx] = vec2u(0u, 0u);
+      outColor[outIdx] = 0u;
+    } else {
+      outOcc[outIdx] = vec2u(0xffffffffu, 0xffffffffu);
+      outColor[outIdx] = packPagedBrickColor(attr);
+    }`
+      : `let packed = packUniformKind(lInfo & 0xffffu);
     outOcc[outIdx] = packed.xy;
-    outColor[outIdx] = packed.z;
+    outColor[outIdx] = packed.z;`}
     return;
   }
   let lo = pool[lNode];
   let hi = pool[lNode + 1u];
   ${isPaged
-    ? `let attr = pool[lNode + 4u];
-  if (!leafOpaque(lInfo) && (attr & 0x80000000u) != 0u) {
-    outOcc[outIdx] = vec2u(0u, 0u);
-    outColor[outIdx] = 0u;
+    ? `let mipAttr = pool[lNode + 4u];
+  if (leafOpaque(lInfo)) {
+    outOcc[outIdx] = vec2u(lo, hi);
+    outColor[outIdx] = packPagedBrickColor(mipAttr);
     return;
   }
-  outOcc[outIdx] = vec2u(lo, hi);
-  outColor[outIdx] = packPagedBrickColor(attr);`
+  // Mixed brick with translucent/glass cells: strip only individual translucent bits while preserving opaque cells!
+  var opLo = 0u;
+  var opHi = 0u;
+  var repAttr = select(0u, mipAttr, (mipAttr & 0x80000000u) == 0u);
+  var remLo = lo;
+  while (remLo != 0u) {
+    let bit = firstTrailingBit(remLo);
+    remLo &= remLo - 1u;
+    let ca = pagedAttr(lNode, bit);
+    if (ca != 0u && ((ca >> 16u) & 15u) != 0u && (ca & 0x80000000u) == 0u) {
+      opLo |= 1u << bit;
+      if (repAttr == 0u) { repAttr = ca; }
+    }
+  }
+  var remHi = hi;
+  while (remHi != 0u) {
+    let b = firstTrailingBit(remHi);
+    remHi &= remHi - 1u;
+    let ca = pagedAttr(lNode, b + 32u);
+    if (ca != 0u && ((ca >> 16u) & 15u) != 0u && (ca & 0x80000000u) == 0u) {
+      opHi |= 1u << b;
+      if (repAttr == 0u) { repAttr = ca; }
+    }
+  }
+  outOcc[outIdx] = vec2u(opLo, opHi);
+  outColor[outIdx] = select(0u, packPagedBrickColor(repAttr), (opLo | opHi) != 0u);`
     : `outOcc[outIdx] = vec2u(lo, hi);
   outColor[outIdx] = 0x7befu;`}
 }
@@ -258,6 +294,7 @@ export class Phase6GiController {
   private lastOriginBrickC0: [number, number, number] | null = null
   private lastOriginBrickC1: [number, number, number] | null = null
   private dirtyBrickWindow = true
+  private autoFrameIndex = 0
   private brickExtracts = 0
   private destroyed = false
 
@@ -523,6 +560,7 @@ export class Phase6GiController {
 
     const naadfBuf = this.naadf?.naadfBuffer ?? occBuf
     const editsForFrame = this.pendingEdits.length ? this.pendingEdits.slice() : undefined
+    const frameIdx = (input.frameIndex ?? this.autoFrameIndex++) >>> 0
     let outView: GPUTextureView | null = null
 
     if (this.sharc) {
@@ -547,8 +585,10 @@ export class Phase6GiController {
           },
           gridOriginCells: [gridOriginWorld[0] - ax, gridOriginWorld[1] - ay, gridOriginWorld[2] - az],
           jitter: input.jitter,
+          fullRes: input.fullRes,
+          normalBiasCells: 0.45,
           rayKind: input.rayKind ?? RAY_KIND_DIFFUSE,
-          frameIndex: input.frameIndex,
+          frameIndex: frameIdx,
         })
         sortedRays = {
           raysBuffer: this.rays.sortedRaysBuffer,
@@ -566,6 +606,7 @@ export class Phase6GiController {
         camera: input.camera,
         anchorCells: [ax, ay, az],
         jitter: input.jitter,
+        fullRes: input.fullRes,
         gridOriginWorld,
         ...(useCascade1 ? { gridOriginC1World, brickCellsC1: 16 } : {}),
         sunDir: input.sunDir,
@@ -577,7 +618,7 @@ export class Phase6GiController {
         maxSteps: this.spec.maxSteps,
         useNaadf: Boolean(this.naadf),
         enableSplitCascades: this.spec.splitRadianceCascades,
-        frameIndex: input.frameIndex,
+        frameIndex: frameIdx,
         dt: input.dt,
         editRegions: editsForFrame,
         sortedRays,
@@ -602,9 +643,10 @@ export class Phase6GiController {
           far: input.camera.far,
         },
         jitter: input.jitter,
+        fullRes: input.fullRes,
         gridOriginCells: [gridOriginWorld[0] - ax, gridOriginWorld[1] - ay, gridOriginWorld[2] - az],
         rayKind: input.rayKind ?? RAY_KIND_DIFFUSE,
-        frameIndex: input.frameIndex,
+        frameIndex: frameIdx,
         maxSteps: this.spec.maxSteps,
         useNaadf: Boolean(this.naadf),
         sunDir: input.sunDir,

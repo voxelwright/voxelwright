@@ -87,7 +87,7 @@ export class NaadfBrickAccel {
   readonly naadfBuffer: GPUBuffer
   private readonly scratchABuf: GPUBuffer
   private readonly scratchBBuf: GPUBuffer
-  private readonly paramsBuf: GPUBuffer
+  private readonly paramsBufs: GPUBuffer[]
   private readonly paramsScratch = new Int32Array(new ArrayBuffer(32))
   private readonly layout: GPUBindGroupLayout
   private readonly sweepXPipe: GPUComputePipeline
@@ -95,7 +95,7 @@ export class NaadfBrickAccel {
   private readonly sweepZPipe: GPUComputePipeline
   private readonly invalPipe: GPUComputePipeline
   private cachedOccBuf: GPUBuffer | null = null
-  private cachedBindGroup: GPUBindGroup | null = null
+  private cachedBindGroups: (GPUBindGroup | null)[] = []
   private builds = 0
   private invalidations = 0
   private destroyed = false
@@ -121,11 +121,14 @@ export class NaadfBrickAccel {
       size: bytes,
       usage: GPUBufferUsage.STORAGE,
     })
-    this.paramsBuf = device.createBuffer({
-      label: 'phase6-naadf-params',
-      size: 32,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    })
+    this.paramsBufs = Array.from({ length: this.cascades }, (_, ci) =>
+      device.createBuffer({
+        label: `phase6-naadf-params-c${ci}`,
+        size: 32,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      }),
+    )
+    this.cachedBindGroups = new Array(this.cascades).fill(null)
 
     this.layout = device.createBindGroupLayout({
       label: 'phase6-naadf-bgl',
@@ -162,23 +165,26 @@ export class NaadfBrickAccel {
     }, { warmPhase: 'lazy' })
   }
 
-  private bindFor(brickOccBuf: GPUBuffer): GPUBindGroup {
-    if (this.cachedBindGroup && this.cachedOccBuf === brickOccBuf) {
-      return this.cachedBindGroup
+  private bindFor(brickOccBuf: GPUBuffer, cascadeIdx: number): GPUBindGroup {
+    if (this.cachedOccBuf !== brickOccBuf) {
+      this.cachedOccBuf = brickOccBuf
+      this.cachedBindGroups.fill(null)
     }
-    this.cachedOccBuf = brickOccBuf
-    this.cachedBindGroup = this.device.createBindGroup({
-      label: 'phase6-naadf-bg',
+    const existing = this.cachedBindGroups[cascadeIdx]
+    if (existing) return existing
+    const bg = this.device.createBindGroup({
+      label: `phase6-naadf-bg-c${cascadeIdx}`,
       layout: this.layout,
       entries: [
-        { binding: 0, resource: { buffer: this.paramsBuf } },
+        { binding: 0, resource: { buffer: this.paramsBufs[cascadeIdx] } },
         { binding: 1, resource: { buffer: brickOccBuf } },
         { binding: 2, resource: { buffer: this.scratchABuf } },
         { binding: 3, resource: { buffer: this.scratchBBuf } },
         { binding: 4, resource: { buffer: this.naadfBuffer } },
       ],
     })
-    return this.cachedBindGroup
+    this.cachedBindGroups[cascadeIdx] = bg
+    return bg
   }
 
   /**
@@ -201,9 +207,9 @@ export class NaadfBrickAccel {
     this.paramsScratch[5] = NAADF_DIM_Y - 1
     this.paramsScratch[6] = 0
     this.paramsScratch[7] = NAADF_DIM_Z - 1
-    this.device.queue.writeBuffer(this.paramsBuf, 0, this.paramsScratch)
+    this.device.queue.writeBuffer(this.paramsBufs[c], 0, this.paramsScratch)
 
-    const bg = this.bindFor(brickOccBuf)
+    const bg = this.bindFor(brickOccBuf, c)
 
     const passX = encoder.beginComputePass({
       label: 'phase6-naadf-sweep-x',
@@ -256,9 +262,9 @@ export class NaadfBrickAccel {
     this.paramsScratch[5] = Math.max(0, Math.min(NAADF_DIM_Y - 1, Math.ceil(maxBrick[1])))
     this.paramsScratch[6] = Math.max(0, Math.min(NAADF_DIM_Z - 1, Math.floor(minBrick[2])))
     this.paramsScratch[7] = Math.max(0, Math.min(NAADF_DIM_Z - 1, Math.ceil(maxBrick[2])))
-    this.device.queue.writeBuffer(this.paramsBuf, 0, this.paramsScratch)
+    this.device.queue.writeBuffer(this.paramsBufs[c], 0, this.paramsScratch)
 
-    const bg = this.bindFor(brickOccBuf)
+    const bg = this.bindFor(brickOccBuf, c)
     const p = encoder.beginComputePass({ label: 'phase6-naadf-invalidate' })
     p.setPipeline(this.invalPipe)
     p.setBindGroup(0, bg)
@@ -281,11 +287,11 @@ export class NaadfBrickAccel {
   destroy(): void {
     if (this.destroyed) return
     this.destroyed = true
-    this.cachedBindGroup = null
+    this.cachedBindGroups.fill(null)
     this.cachedOccBuf = null
     this.naadfBuffer.destroy()
     this.scratchABuf.destroy()
     this.scratchBBuf.destroy()
-    this.paramsBuf.destroy()
+    for (const pb of this.paramsBufs) pb.destroy()
   }
 }

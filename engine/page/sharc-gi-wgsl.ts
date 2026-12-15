@@ -152,6 +152,44 @@ fn sharcMakeKey(
   return SharcKey(hA & tableMask, sig, posPacked);
 }
 
+fn sharcWrapDelta10(aMod: i32, bMod: i32) -> i32 {
+  return ((aMod - bMod + 1536) & 1023) - 512;
+}
+
+// Single shared edit-box predicate used identically by BOTH sharcLookup (Pass 1) and cs_sharc_resolve (Pass 2),
+// guaranteeing updates can never consume stale radiance from a cell that resolve evicts in the same frame (#1768).
+fn sharcCellInEdit(posPacked: u32, sp: SharcParams) -> bool {
+  let editCount = min(sp.traceU.x, 4u);
+  if (editCount == 0u) { return false; }
+  let wxMod = i32(posPacked & 1023u);
+  let wyMod = i32((posPacked >> 10u) & 1023u);
+  let wzMod = i32((posPacked >> 20u) & 1023u);
+  let lvl = (posPacked >> 30u) & 3u;
+  let baseCell = max(sp.traceU.w, 1u);
+  let cellDiv = i32(baseCell << lvl);
+  let cellSize = f32(cellDiv);
+  let invCell = 1.0 / cellSize;
+  let anchorShift = vec3i(
+    sp.anchorMask.x / cellDiv,
+    sp.anchorMask.y / cellDiv,
+    sp.anchorMask.z / cellDiv,
+  );
+  for (var ei = 0u; ei < editCount; ei++) {
+    let eb = sp.editBoxes[ei];
+    let ebCellF = eb.xyz * invCell;
+    let ebCellI = vec3i(floor(ebCellF)) + anchorShift;
+    let ebFrac = fract(ebCellF);
+    let dCells = vec3f(
+      f32(sharcWrapDelta10(wxMod, ebCellI.x & 1023)) + 0.5 - ebFrac.x,
+      f32(sharcWrapDelta10(wyMod, ebCellI.y & 1023)) + 0.5 - ebFrac.y,
+      f32(sharcWrapDelta10(wzMod, ebCellI.z & 1023)) + 0.5 - ebFrac.z,
+    ) * cellSize;
+    let r = eb.w + cellSize * 1.5;
+    if (dot(dCells, dCells) <= r * r) { return true; }
+  }
+  return false;
+}
+
 fn sharcEvalSky(rd: vec3f, sunDir: vec3f, zenith: vec3f, horizon: vec3f) -> vec3f {
   let up = clamp(rd.y, 0.0, 1.0);
   var sky = mix(horizon, zenith, pow(up, 0.55));
@@ -215,21 +253,18 @@ fn unpackBrickEmissive(word: u32) -> f32 {
   return f32((word >> 16u) & 7u) * (4.0 / 7.0);
 }
 
-fn sharcPointInEdit(posRel: vec3f) -> bool {
-  let editCount = min(sp.traceU.x, 4u);
-  for (var ei = 0u; ei < editCount; ei++) {
-    let eb = sp.editBoxes[ei];
-    let d = posRel - eb.xyz;
-    let r = eb.w + f32(max(sp.traceU.w, 1u)) * 1.5;
-    if (dot(d, d) <= r * r) { return true; }
+fn sharcPixelUv(px: vec2u) -> vec2f {
+  if (sp.jitterInfo.z > 0.0 && sp.jitterInfo.w > 0.0) {
+    let fpx = min(vec2f(px) * 2.0, vec2f(sp.jitterInfo.z - 1.0, sp.jitterInfo.w - 1.0));
+    return (fpx + vec2f(0.5) + sp.jitterInfo.xy) / sp.jitterInfo.zw;
   }
-  return false;
+  return (vec2f(px) + vec2f(0.5) + sp.jitterInfo.xy) * sp.renderInfo.zw;
 }
 
 fn sharcLookup(posRel: vec3f, n: vec3f, rejectEdited: bool) -> vec4f {
-  if (rejectEdited && sharcPointInEdit(posRel)) { return vec4f(0.0); }
   let mask = u32(sp.anchorMask.w);
   let key = sharcMakeKey(posRel, n, sp.camEyeNear.xyz, sp.anchorMask.xyz, max(sp.traceU.w, 1u), mask);
+  if (rejectEdited && sharcCellInEdit(key.posPacked, sp)) { return vec4f(0.0); }
   for (var p = 0u; p < SHARC_PROBE_STEPS; p++) {
     let idx = (key.slot0 + p) & mask;
     let t = atomicLoad(&sharcTable[idx].tag);
@@ -256,7 +291,7 @@ fn sharcAccumulate(posRel: vec3f, n: vec3f, rad: vec3f) {
 
   // Probe all 4 slots for an existing matching key first (prevents duplicate insertion past tombstones).
   var targetIdx: u32 = 0xffffffffu;
-  var freeIdx: u32 = 0xffffffffu;
+  var freeP: u32 = SHARC_PROBE_STEPS;
   var freeExpected: u32 = 0u;
   for (var p = 0u; p < SHARC_PROBE_STEPS; p++) {
     let idx = (key.slot0 + p) & mask;
@@ -265,44 +300,43 @@ fn sharcAccumulate(posRel: vec3f, n: vec3f, rad: vec3f) {
       targetIdx = idx;
       break;
     }
-    if ((t == 0u || t == SHARC_TOMBSTONE) && freeIdx == 0xffffffffu) {
-      freeIdx = idx;
+    if ((t == 0u || t == SHARC_TOMBSTONE) && freeP == SHARC_PROBE_STEPS) {
+      freeP = p;
       freeExpected = t;
     }
     if (t == 0u) { break; }
   }
 
-  if (targetIdx == 0xffffffffu && freeIdx != 0xffffffffu) {
-    let res = atomicCompareExchangeWeak(&sharcTable[freeIdx].tag, freeExpected, key.sig);
-    if (res.exchanged || res.old_value == key.sig) {
-      if (res.exchanged) {
-        sharcTable[freeIdx].posPacked = key.posPacked;
-        sharcTable[freeIdx].resolvedRG = 0u;
-        sharcTable[freeIdx].resolvedBA = 0u;
+  // Claim starting from freeP without ever jumping past an unclaimed 0u empty slot on spurious weak-CAS failure.
+  // Note: resolvedRG / resolvedBA are already 0u for both 0u (initial/reset) and SHARC_TOMBSTONE (zeroed by
+  // cs_sharc_resolve), so no non-atomic resolved write is needed here (zero race with concurrent sharcLookup!).
+  if (targetIdx == 0xffffffffu && freeP < SHARC_PROBE_STEPS) {
+    for (var p = freeP; p < SHARC_PROBE_STEPS; p++) {
+      let idx = (key.slot0 + p) & mask;
+      var expected = select(atomicLoad(&sharcTable[idx].tag), freeExpected, p == freeP);
+      if (expected == key.sig) {
+        targetIdx = idx;
+        break;
       }
-      targetIdx = freeIdx;
-    } else {
-      // Another thread claimed freeIdx; retry remaining slots once cleanly.
-      for (var p = 0u; p < SHARC_PROBE_STEPS; p++) {
-        let idx = (key.slot0 + p) & mask;
-        let t = atomicLoad(&sharcTable[idx].tag);
-        if (t == key.sig) {
+      var claimedOther = false;
+      for (var attempt = 0u; attempt < 4u; attempt++) {
+        if (expected != 0u && expected != SHARC_TOMBSTONE) {
+          claimedOther = true;
+          break;
+        }
+        let res = atomicCompareExchangeWeak(&sharcTable[idx].tag, expected, key.sig);
+        if (res.exchanged || res.old_value == key.sig) {
+          if (res.exchanged) {
+            sharcTable[idx].posPacked = key.posPacked;
+          }
           targetIdx = idx;
           break;
         }
-        if (t == 0u || t == SHARC_TOMBSTONE) {
-          let r2 = atomicCompareExchangeWeak(&sharcTable[idx].tag, t, key.sig);
-          if (r2.exchanged || r2.old_value == key.sig) {
-            if (r2.exchanged) {
-              sharcTable[idx].posPacked = key.posPacked;
-              sharcTable[idx].resolvedRG = 0u;
-              sharcTable[idx].resolvedBA = 0u;
-            }
-            targetIdx = idx;
-            break;
-          }
-        }
+        expected = res.old_value;
       }
+      if (targetIdx != 0xffffffffu) { break; }
+      // Never advance past an empty slot unless another key actually occupied it.
+      if (!claimedOther && expected == 0u) { break; }
     }
   }
 
@@ -464,19 +498,46 @@ fn sharcTraceCascade(
   return SharcHit(false, true, tLeave * brickCells, vec3f(0.0), originCells + rd * (tLeave * brickCells), 0u);
 }
 
-// Multi-cascade trace: Cascade 0 (L0, 0.4 m/brick) handing off cleanly to Cascade 1 (L2, 1.6 m/brick) when active.
+// Multi-cascade trace: handles rays starting inside C0 (C0 -> C1) AND rays starting in C1 pointing into C0
+// (C1 [0, tEnterC0] -> C0 [tEnterC0, tLeaveC0] -> C1 [tLeaveC0, maxDist]) so pre-C0 occluders are never skipped!
 fn sharcTraceRay(originCells: vec3f, rd: vec3f, maxDistCells: f32, maxSteps: u32, useNaadf: bool) -> SharcHit {
-  let c0 = sharcTraceCascade(originCells, rd, 0.0, maxDistCells, maxSteps, useNaadf, sp.gridOriginCells.xyz, sp.gridOriginCells.w, 0u);
-  if (c0.hit) { return c0; }
-  if (sp.gridOriginC1.w > 0.5) {
-    let nextT = select(0.0, max(c0.tCells, 0.0), c0.covered);
-    if (nextT < maxDistCells) {
-      let c1 = sharcTraceCascade(originCells, rd, nextT, maxDistCells, maxSteps, useNaadf, sp.gridOriginC1.xyz, sp.gridOriginC1.w, 1u);
-      if (c1.hit) { return c1; }
-      return SharcHit(false, c0.covered || c1.covered, -1.0, vec3f(0.0), originCells, 0u);
+  let hasC1 = sp.gridOriginC1.w > 0.5;
+  let invRd = select(vec3f(1e20), 1.0 / rd, abs(rd) >= vec3f(1e-6));
+  let c0Min = sp.gridOriginCells.xyz;
+  let c0Max = c0Min + vec3f(NAADF_DIM) * sp.gridOriginCells.w;
+  let t0 = (c0Min - originCells) * invRd;
+  let t1 = (c0Max - originCells) * invRd;
+  let tMinV = min(t0, t1);
+  let tMaxV = max(t0, t1);
+  let tEnterC0 = max(max(tMinV.x, max(tMinV.y, tMinV.z)), 0.0);
+  let tLeaveC0 = min(min(tMaxV.x, min(tMaxV.y, tMaxV.z)), maxDistCells);
+  let hitsC0Box = tLeaveC0 > tEnterC0 + 1e-4;
+
+  // Segment 1 (pre-C0): if the ray originates outside C0 and C1 is active, trace C1 up to C0's entry first!
+  var preC1Covered = false;
+  if (hasC1 && (!hitsC0Box || tEnterC0 > 1e-3)) {
+    let preEnd = select(maxDistCells, min(tEnterC0, maxDistCells), hitsC0Box);
+    if (preEnd > 1e-4) {
+      let c1Pre = sharcTraceCascade(originCells, rd, 0.0, preEnd, maxSteps, useNaadf, sp.gridOriginC1.xyz, sp.gridOriginC1.w, 1u);
+      if (c1Pre.hit) { return c1Pre; }
+      preC1Covered = c1Pre.covered;
+    }
+    if (!hitsC0Box) {
+      return SharcHit(false, preC1Covered, -1.0, vec3f(0.0), originCells, 0u);
     }
   }
-  return SharcHit(false, c0.covered, -1.0, vec3f(0.0), originCells, 0u);
+
+  // Segment 2: Cascade 0 [tEnterC0, tLeaveC0].
+  let c0 = sharcTraceCascade(originCells, rd, tEnterC0, tLeaveC0, maxSteps, useNaadf, sp.gridOriginCells.xyz, sp.gridOriginCells.w, 0u);
+  if (c0.hit) { return c0; }
+
+  // Segment 3 (post-C0): Cascade 1 [tLeaveC0, maxDistCells].
+  if (hasC1 && tLeaveC0 < maxDistCells - 1e-3) {
+    let c1Post = sharcTraceCascade(originCells, rd, tLeaveC0, maxDistCells, maxSteps, useNaadf, sp.gridOriginC1.xyz, sp.gridOriginC1.w, 1u);
+    if (c1Post.hit) { return c1Post; }
+    return SharcHit(false, preC1Covered || c0.covered || c1Post.covered, -1.0, vec3f(0.0), originCells, 0u);
+  }
+  return SharcHit(false, preC1Covered || c0.covered, -1.0, vec3f(0.0), originCells, 0u);
 }
 
 // Evaluates direct sun + emissive + cached multi-bounce SHaRC radiance at a secondary hit point.
@@ -511,7 +572,7 @@ fn cs_sharc_update(@builtin(global_invocation_id) gid: vec3u) {
   let n = rayDecodeNormal(textureLoad(normalTex, px, 0).xyz, (sp.configU.w & 2u) != 0u);
   if (rawDepth <= 1e-7 || dot(n, n) < 0.25) { return; }
 
-  let uv = (vec2f(gid.xy) + vec2f(0.5) + sp.jitterInfo.xy) * sp.renderInfo.zw;
+  let uv = sharcPixelUv(gid.xy);
   let sx = (uv.x * 2.0 - 1.0) * sp.camRightTan.w * sp.camUpAspect.w;
   let sy = (1.0 - uv.y * 2.0) * sp.camRightTan.w;
   let viewStep = sp.camFwdFar.xyz + sp.camRightTan.xyz * sx + sp.camUpAspect.xyz * sy;
@@ -574,7 +635,14 @@ fn cs_sharc_update_sorted(@builtin(global_invocation_id) gid: vec3u) {
   } else {
     incoming = sharcEvalSky(r.dirMeta.xyz, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz) * 0.35;
   }
-  let surfPos = r.originTMax.xyz - n * 0.45;
+  // Reconstruct exact G-buffer surface position so SHaRC cell hashing matches cs_sharc_update/cs_sharc_query identically.
+  let rawDepth = textureLoad(depthTex, px, 0);
+  let uv = sharcPixelUv(vec2u(px));
+  let sx = (uv.x * 2.0 - 1.0) * sp.camRightTan.w * sp.camUpAspect.w;
+  let sy = (1.0 - uv.y * 2.0) * sp.camRightTan.w;
+  let viewStep = sp.camFwdFar.xyz + sp.camRightTan.xyz * sx + sp.camUpAspect.xyz * sy;
+  let linZ = rayLinearDepth(rawDepth, sp.camEyeNear.w, sp.camFwdFar.w);
+  let surfPos = select(r.originTMax.xyz - n * 0.45, sp.camEyeNear.xyz + viewStep * linZ, rawDepth > 1e-7);
   sharcAccumulate(surfPos, n, incoming);
 }
 
@@ -591,7 +659,7 @@ fn cs_sharc_query(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
-  let uv = (vec2f(gid.xy) + vec2f(0.5) + sp.jitterInfo.xy) * sp.renderInfo.zw;
+  let uv = sharcPixelUv(gid.xy);
   let sx = (uv.x * 2.0 - 1.0) * sp.camRightTan.w * sp.camUpAspect.w;
   let sy = (1.0 - uv.y * 2.0) * sp.camRightTan.w;
   let viewStep = sp.camFwdFar.xyz + sp.camRightTan.xyz * sx + sp.camUpAspect.xyz * sy;
@@ -682,10 +750,6 @@ ${SHARC_COMMON_WGSL}
 @group(0) @binding(0) var<uniform> sp: SharcParams;
 @group(0) @binding(1) var<storage, read_write> sharcTable: array<SharcEntry>;
 
-fn wrapDelta10(aMod: i32, bMod: i32) -> i32 {
-  return ((aMod - bMod + 1536) & 1023) - 512;
-}
-
 @compute @workgroup_size(64, 1, 1)
 fn cs_sharc_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let cap = u32(sp.anchorMask.w) + 1u;
@@ -708,41 +772,8 @@ fn cs_sharc_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let curTag = atomicLoad(&sharcTable[idx].tag);
   if (curTag == 0u || curTag == SHARC_TOMBSTONE) { return; }
 
-  // World-locked wrapped edit-box check (invariant to camera motion and brick-window shifts!).
-  var inEditBox = false;
-  let editCount = min(sp.traceU.x, 4u);
-  if (editCount > 0u) {
-    let packed = sharcTable[idx].posPacked;
-    let wxMod = i32(packed & 1023u);
-    let wyMod = i32((packed >> 10u) & 1023u);
-    let wzMod = i32((packed >> 20u) & 1023u);
-    let lvl = (packed >> 30u) & 3u;
-    let baseCell = max(sp.traceU.w, 1u);
-    let cellDiv = i32(baseCell << lvl);
-    let cellSize = f32(cellDiv);
-    let invCell = 1.0 / cellSize;
-    let anchorShift = vec3i(
-      sp.anchorMask.x / cellDiv,
-      sp.anchorMask.y / cellDiv,
-      sp.anchorMask.z / cellDiv,
-    );
-    for (var ei = 0u; ei < editCount; ei++) {
-      let eb = sp.editBoxes[ei];
-      let ebCellF = eb.xyz * invCell;
-      let ebCellI = vec3i(floor(ebCellF)) + anchorShift;
-      let ebFrac = fract(ebCellF);
-      let dCells = vec3f(
-        f32(wrapDelta10(wxMod, ebCellI.x & 1023)) + 0.5 - ebFrac.x,
-        f32(wrapDelta10(wyMod, ebCellI.y & 1023)) + 0.5 - ebFrac.y,
-        f32(wrapDelta10(wzMod, ebCellI.z & 1023)) + 0.5 - ebFrac.z,
-      ) * cellSize;
-      let r = eb.w + cellSize * 1.5;
-      if (dot(dCells, dCells) <= r * r) {
-        inEditBox = true;
-        break;
-      }
-    }
-  }
+  // World-locked wrapped edit-box check using the exact shared sharcCellInEdit() predicate as sharcLookup().
+  let inEditBox = sharcCellInEdit(sharcTable[idx].posPacked, sp);
 
   let rawN = atomicExchange(&sharcTable[idx].accCount, 0u);
   let n = min(rawN, SHARC_MAX_ACCUM_SAMPLES);
