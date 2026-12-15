@@ -37,7 +37,7 @@ import {
 } from './character-graph.ts'
 import { applyRagdollPose, blendSimilarity, ragdollRigFor } from './character-ragdoll.ts'
 import {
-  forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, quatFromMat, rotateNodeModelAxis, solveTwoBone,
+  forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
   translateNodeModel, wrapAngle,
 } from './character-ik.ts'
 import { NAMED } from '../../engine/page/moves.ts'
@@ -1493,25 +1493,12 @@ function adjustPose(
   }
 }
 
-/** Carry the captured knee bend to a new ankle target. Project against
- * the original leg first. Using the new target can reverse a shallow bend,
- * and a raised shoe can point behind the runner during the swing. */
+/** Blend the contact correction onto the recorded stride. */
 export function fitLeg(
   inst: CharacterAnimInstance, leg: readonly [number, number, number],
   x: number, y: number, z: number, weight: number, endRot?: Float64Array,
 ): void {
   if (!(weight > 0)) return
-  const w = inst.worldMats
-  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12, f = leg[2] * 16 + 12
-  const ax = w[f] - w[h], ay = w[f+1] - w[h+1], az = w[f+2] - w[h+2]
-  const kx = w[k] - w[h], ky = w[k+1] - w[h+1], kz = w[k+2] - w[h+2]
-  const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
-  const px = kx - along*ax, py = ky - along*ay, pz = kz - along*az
-  // Keep the lateral bend. Reflect hyperextension toward model forward
-  // (-Z) and round off the last 2 cm so the pole never vanishes or flips
-  // as the leg straightens. A normal forward bend passes through unchanged.
-  const depth = Math.abs(pz)
-  const forward = depth < 0.2 ? 0.1 + depth*depth / 0.4 : depth
   // The two-bone solve normalizes the pole, so scaling it cannot fade
   // the knee correction. Fade the solved rotations as a unit instead.
   const { asset, localR, blendR } = inst
@@ -1522,7 +1509,7 @@ export function fitLeg(
       for (let i = o; i < o + 4; i++) blendR[i] = localR[i]
     }
   }
-  solveTwoBone(asset, w, localR, leg, x, y, z, px, py, -forward, 1, endRot)
+  solveLeg(asset, inst.worldMats, localR, leg, x, y, z, endRot)
   if (weight < 1) for (const node of leg) blendRotation(blendR, localR, node * 4, weight)
 }
 

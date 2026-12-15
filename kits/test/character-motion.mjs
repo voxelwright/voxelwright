@@ -1207,6 +1207,33 @@ check(() => {
   ok('#1405 the elder keeps the original shuffle at low speed and takes longer steps to keep up')
 })
 
+// The stroll almost straightens the knee during the swing. A borrowed
+// take must keep it bending forward before the terrain solver engages.
+check(() => {
+  let worst = 0, worstBend = -Infinity, who = ''
+  for (const asset of packs) {
+    const { legL, legR } = limbRigFor(asset)
+    const level = createAnimInstance(asset), up = createAnimInstance(asset), down = createAnimInstance(asset)
+    const pace = 9
+    for (let f = 0; f < 120; f++) {
+      const p = { at: [0, 0, -pace * f * DT], yaw: 0, seed: 1, footMotion: { requested: pace, measured: pace } }
+      stepCharacterAnim(level, { ...p, footGround: () => 0 }, [0, 0, 0], f * DT)
+      stepCharacterAnim(up, { ...p, footGround: () => 0.02 }, [0, 0, 0], f * DT)
+      stepCharacterAnim(down, { ...p, footGround: () => -0.02 }, [0, 0, 0], f * DT)
+      for (const leg of [legL, legR]) {
+        const [h, k, a] = leg.map(n => local(level, n))
+        const axis = norm(sub(a, h)), thigh = sub(k, h)
+        const bend = thigh[2] - dot(thigh, axis) * axis[2]
+        if (bend > worstBend) { worstBend = bend; who = `${asset.name}, frame ${f}` }
+        for (const other of [up, down]) worst = Math.max(worst, Math.hypot(...sub(world(other, leg[1]), world(level, leg[1]))))
+      }
+    }
+  }
+  const result = `${who}, backwards bend ${(10 * Math.max(0, worstBend)).toFixed(1)} cm, knee travel for 2 mm of ground change ${(10 * worst).toFixed(1)} cm`
+  assert.ok(worstBend <= 0 && worst < 0.35, result)
+  ok(`#1405 stroll keeps the knees forward through small ground changes across ${packs.length} rigs (${result})`)
+})
+
 // A running shoe points backwards as the heel comes up. Even a 2 mm change
 // of pavement used to swing the knee behind the thigh on that frame.
 check(() => {
