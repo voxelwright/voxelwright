@@ -621,6 +621,7 @@ export class World {
   private frameUploadBytes = 0
   private pagedReclaims = 0
   private flushEpoch = 0
+  private flushedLevelsScratch: boolean[] = []
   /** Words a level takes in the top buffer (level 0's length; kept for uniform-grid callers). */
   readonly stride: number
   /** Starting word offset of each level's section in `topBuffer` (#1654). */
@@ -740,6 +741,8 @@ export class World {
    * instead of creating 6-8 ms main-thread spikes in a single frame.
    */
   takeBudgetMs = 0
+  /** Urgent driving upload cap (ms) while `streamHint` is active; phones cap at 2.0 ms to avoid 5+ ms driving spikes (#1797). */
+  urgentTakeBudgetMs = 5.0
   private pendingTakes: Answer[] = []
   private pendingTakeHead = 0
   private answerSendsThisFrame = 0
@@ -4163,7 +4166,7 @@ export class World {
       const nextBytes = nextMsg.words?.byteLength ?? 0
       const isUrgent = Boolean(this.streamHint) && this.pendingTakeHead < urgentEnd
       if (!unlimited && drained > 0) {
-        const msCap = isUrgent ? Math.max(budgetMs, 5.0) : budgetMs
+        const msCap = isUrgent ? Math.max(budgetMs, this.urgentTakeBudgetMs) : budgetMs
         const bytesLimit = isUrgent ? urgentByteCap : byteCap
         if (performance.now() - start >= msCap) break
         if (this.frameUploadBytes >= bytesLimit) break
@@ -4423,7 +4426,9 @@ export class World {
       if (now >= this.fadeUntil) this.fadeUntil = 0
     }
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
-    const flushedLevels = this.levels.map(() => false)
+    const flushedLevels = this.flushedLevelsScratch
+    flushedLevels.length = this.levels.length
+    for (let i = 0; i < this.levels.length; i++) flushedLevels[i] = false
     for (const level of this.levels) {
       if (level.dirty) {
         this.unready(level)

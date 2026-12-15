@@ -58,14 +58,14 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone }: GpuTime
     if (sample.sunDrew > 0 && f > e) sunRoom.tileMs += (Math.max(0.05, Math.min(8, Number(f - e) / 1e6 / sample.sunDrew)) - sunRoom.tileMs) * 0.2
     const sceneRenderer = getSceneRenderer()
     if (sample.phase === 0) {
-      if (sample.gtaoRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; gtaoMs = gtaoMs ? gtaoMs + (ms - gtaoMs) * 0.2 : ms }
-      if (sample.taaRan && t1 > t0) { const ms = Number(t1 - t0) / 1e6; taaMs = taaMs ? taaMs + (ms - taaMs) * 0.2 : ms }
-      if (sample.clusterRan && cl1 > cl0) { const ms = Number(cl1 - cl0) / 1e6; clusterLightsMs = clusterLightsMs ? clusterLightsMs + (ms - clusterLightsMs) * 0.2 : ms }
-      if (sample.dynShadowRan && ds1 > ds0) { const ms = Number(ds1 - ds0) / 1e6; dynShadowsMs = dynShadowsMs ? dynShadowsMs + (ms - dynShadowsMs) * 0.2 : ms }
-      if (sample.volCloudsRan && vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms }
-      if (sample.froxelFogRan && ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms }
+      if (sample.gtaoRan) { if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; gtaoMs = gtaoMs ? gtaoMs + (ms - gtaoMs) * 0.2 : ms } } else { gtaoMs = 0 }
+      if (sample.taaRan) { if (t1 > t0) { const ms = Number(t1 - t0) / 1e6; taaMs = taaMs ? taaMs + (ms - taaMs) * 0.2 : ms } } else { taaMs = 0 }
+      if (sample.clusterRan) { if (cl1 > cl0) { const ms = Number(cl1 - cl0) / 1e6; clusterLightsMs = clusterLightsMs ? clusterLightsMs + (ms - clusterLightsMs) * 0.2 : ms } } else { clusterLightsMs = 0 }
+      if (sample.dynShadowRan) { if (ds1 > ds0) { const ms = Number(ds1 - ds0) / 1e6; dynShadowsMs = dynShadowsMs ? dynShadowsMs + (ms - dynShadowsMs) * 0.2 : ms } } else { dynShadowsMs = 0 }
+      if (sample.volCloudsRan) { if (vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms } } else { volCloudsMs = 0 }
+      if (sample.froxelFogRan) { if (ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms } } else { froxelFogMs = 0 }
     } else if (sample.phase === 1) {
-      if (sample.giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giMs = sceneRenderer.giMs ? sceneRenderer.giMs + (ms - sceneRenderer.giMs) * 0.2 : ms }
+      if (sample.giRan) { if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giMs = sceneRenderer.giMs ? sceneRenderer.giMs + (ms - sceneRenderer.giMs) * 0.2 : ms } } else { sceneRenderer.giMs = 0 }
     } else if (sample.phase === 2) {
       if (sample.giRan && g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giCascadeMs = sceneRenderer.giCascadeMs ? sceneRenderer.giCascadeMs + (ms - sceneRenderer.giCascadeMs) * 0.2 : ms }
     } else if (sample.phase === 3) {

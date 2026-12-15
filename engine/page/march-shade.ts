@@ -134,6 +134,8 @@ ${canGroundTrails ? `${groundTrailBindings(3, 15, 16)}\n${GROUND_TRAIL_WGSL}` : 
 override MIRRORS: bool = true;
 override GLASS_THROUGH: f32 = 2.0;
 override SPLIT_REFL: bool = false;
+override INLINE_REFL: bool = true;
+override SUN_SHADOW_TRACE: bool = true;
 override FOGGY: bool = false;
 override NIGHT: bool = false;
 override UNDERWATER: bool = false;

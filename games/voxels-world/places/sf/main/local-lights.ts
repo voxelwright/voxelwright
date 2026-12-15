@@ -8,7 +8,7 @@ import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../../../../../engine/page/lights.ts'
 import { lampTracker, type PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 import { type Marcher, type View } from '../../../../../engine/page/march.ts'
-import type { QualityFeatures } from '../../../../../engine/page/perf-mode.ts'
+import type { QualityFeatures, QualitySpec } from '../../../../../engine/page/perf-mode.ts'
 import type { Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
@@ -96,6 +96,7 @@ export interface LocalLightsDeps {
   readonly spaceY?: number
   readonly getPlayHooks: () => PlayHooks | null
   readonly getActiveFeatures: () => Pick<QualityFeatures, 'fastShade' | 'gi'>
+  readonly getActiveSpec?: () => Pick<QualitySpec, 'gi'>
   readonly getInteriorSys: () => Pick<InteriorSystem, 'active'> | null
   readonly getPodiumActive: () => boolean
   readonly getStreetLife: () => Pick<Street, 'lights'> | null
@@ -126,7 +127,7 @@ export interface LocalLightsController {
 export function createLocalLights(deps: LocalLightsDeps): LocalLightsController {
   const {
     core, pose, march, off, started, features,
-    getPlayHooks, getActiveFeatures, getInteriorSys, getPodiumActive,
+    getPlayHooks, getActiveFeatures, getActiveSpec, getInteriorSys, getPodiumActive,
     getStreetLife, getFalling, getSmoke, getCombat, getPillars, getClusterLightsEnabled,
   } = deps
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
@@ -250,7 +251,11 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     const ancY = Math.floor(v.eye[1] / SIDE) * SIDE
     const ancZ = Math.floor(v.eye[2] / SIDE) * SIDE
     const activeFeatures = getActiveFeatures()
-    const lightQuality = activeFeatures.fastShade ? 'low' : activeFeatures.gi ? 'high' : 'medium'
+    // Gate `high` local-light quality (`LOCAL_OCCLUDE = 1` per-light voxel raymarches) on the device-aware
+    // `activeSpec.gi` rather than raw `activeFeatures.gi` so phone `high`/`ultra` never compiles `worldClear()`
+    // inside the clustered lights loop on Apple TBDR (#1797).
+    const allowLocalOcclude = activeFeatures.gi && (getActiveSpec ? getActiveSpec().gi : true)
+    const lightQuality = activeFeatures.fastShade ? 'low' : allowLocalOcclude ? 'high' : 'medium'
     march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain)
     const podiumActive = getPodiumActive()
     if (getInteriorSys()?.active) {
