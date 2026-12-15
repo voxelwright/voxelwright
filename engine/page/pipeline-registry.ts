@@ -466,10 +466,10 @@ function recordPipelineComplete(
   st.totalCompiled++
   st.byPhase[phase] = (st.byPhase[phase] ?? 0) + 1
   const mode = meta.mode ?? st.mode
-  // Every compile is a span a frame stall can be blamed on (#1736): on the iPhone, stalls with every frame lap near 0
-  // fell on late "async" compiles, so the page's frames seem to wait on them with no work of their own.
+  // Async elapsed time includes waiting for JS to run the completion.
+  // Keep its overlap visible without treating it as a blocking call.
   const doneAt = perfNow()
-  noteBusy('compile', label, startedAtMs, doneAt)
+  noteBusy(sync ? 'compile' : 'async-compile', label, startedAtMs, doneAt)
   if (initiatedAfterDismiss && phase !== 'studio' && phase !== 'idle' && mode !== 'studio' && mode !== 'recovery') {
     const now = doneAt
     const compileMs = round2(Math.max(0, now - startedAtMs))

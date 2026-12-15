@@ -68,7 +68,8 @@ export interface TimingProbe extends RecorderProbe {
     p: ReturnType<RecorderDeps['perf']>,
     rawPerf?: FrameSample,
   ): void
-  suppressHidden(untilMs: number): void
+  pauseChanged(paused: boolean, at: number): void
+  suppressHidden(untilMs: number, hidden: boolean): void
   beginHold(reason?: string, maxMs?: number): number
   endHold(id?: number): void
   hold(ms: number, reason?: string): void
@@ -82,6 +83,11 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
   let stalls = 0
   let worstGapMs = 0
   let hiddenUntil = 0
+  let hidden = false
+  // Modal changes can run between widely separated frames. Keep edges until
+  // the refresh timestamp reaches them (a delayed rAF can predate the event).
+  const pauses: { paused: boolean; at: number }[] = []
+  let wasPaused = false
 
   // Pre-allocated ring buffers (zero per-frame allocations in steady state).
   const gapRing = new Float32Array(GAPS_MAX)
@@ -122,6 +128,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     endMs: number,
     p: ReturnType<RecorderDeps['perf']>,
     rawPerf?: FrameSample,
+    frameGapMs = stallMs,
   ) => {
     stalls++
     const measured = rawPerf?.timeline?.read(endMs - stallMs, endMs)
@@ -143,13 +150,17 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     }
     // What else was busy in the gap (#1736): compiles, shader modules, uploads, long tasks, wasm growth.
     // The gap is between frame timestamps (`now`), so it is blamed over exactly that span, not up to the call.
-    const culprits = blameWindow(endMs - stallMs, endMs)
+    // Choose from the full ring before truncating the report. Parallel
+    // async compiles can otherwise crowd a blocking call out of the top four.
+    const culprits = blameWindow(endMs - stallMs, endMs, Infinity)
     const outsideFrameMs = measured ? Math.max(0, stallMs - (rawCpuMs ?? 0)) : undefined
     // An ordinary lap cannot account for a gap spent mostly outside the callback.
     // Prefer a named operation covering most of the broader lap or browser long task.
-    const broadestMs = Math.max(longestMs, culprits[0]?.overlapMs ?? 0)
-    const specific = culprits.find(c => c.kind !== 'longtask' && c.overlapMs > broadestMs / 2)
-    const top = specific ?? culprits[0]
+    const blocking = culprits.filter(c => c.kind !== 'async-compile')
+    if (culprits.length > 4) culprits.length = 4
+    const broadestMs = Math.max(longestMs, blocking[0]?.overlapMs ?? 0)
+    const specific = blocking.find(c => c.kind !== 'longtask' && c.overlapMs > broadestMs / 2)
+    const top = specific ?? blocking[0]
     const frameLeads = !specific && longestMs > (outsideFrameMs ?? 0) && longestMs >= (top?.overlapMs ?? 0)
     const culprit = frameLeads ? `frame ${longestLap}` : top ? `${top.kind} ${top.name}` : 'unknown'
     const overlapMs = frameLeads ? longestMs : top?.overlapMs
@@ -158,6 +169,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       'medium',
       `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies}; ${overlapMs !== undefined ? `${culprit} ${Math.round(overlapMs)} ms` : 'culprit unknown'})`,
       {
+        ...(frameGapMs > stallMs ? { frameGapMs: r1(frameGapMs) } : {}),
         gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
         culprit,
         ...(outsideFrameMs !== undefined ? { outsideFrameMs: r1(outsideFrameMs) } : {}),
@@ -173,6 +185,14 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       'frame_stall',
       5000,
     )
+  }
+
+  const measureActive = (
+    ms: number, end: number, frameGapMs: number,
+    p: ReturnType<RecorderDeps['perf']>, rawPerf?: FrameSample,
+  ) => {
+    if (ms > worstGapMs) worstGapMs = ms
+    if (ms > STALL_MS && end - opts.startedMs > 3000) recordFrameStall(ms, end, p, rawPerf, frameGapMs)
   }
 
   const judgeFrameRate = (p: ReturnType<RecorderDeps['perf']>) => {
@@ -219,41 +239,57 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
 
     dispose() {
       attached = false
+      pauses.length = 0
+      wasPaused = false
       activeHolds.clear()
       holdUntil = 0
       holdSpanned = false
       lastHoldEndedAt = -Infinity
     },
 
-    suppressHidden(untilMs) {
+    pauseChanged(paused, at) {
+      if (paused !== (pauses.at(-1)?.paused ?? wasPaused)) pauses.push({ paused, at })
+    },
+
+    suppressHidden(untilMs, isHidden) {
+      hidden = isHidden
       hiddenUntil = untilMs
     },
 
     sampleFrame(gapMs, now, p, rawPerf) {
       frames++
+      const paused = p.paused || p.mapOpen
+      const interrupted = pauses.length > 0
+      // Without a timestamp we cannot split a legacy menu transition.
+      const unknownEdge = !interrupted && paused !== wasPaused
+      if (!interrupted) wasPaused = paused
+      // A delayed refresh may span both the hidden interval and a real
+      // foreground stall. Suppress only the time through the resume grace.
+      let from = now - gapMs
+      if (hiddenUntil > 0) from = Math.max(from, hiddenUntil)
+      let skip = hidden || p.resting || unknownEdge
       if (activeHolds.size > 0 || holdUntil > 0 || holdSpanned) {
-        const perfNow = performance.now()
-        if (isHeld(perfNow)) {
-          holdSpanned = true
-          return
-        }
-        if (holdSpanned) {
-          holdSpanned = false
-          const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
-          if (active) {
-            const postHoldMs = Math.min(gapMs, Math.max(0, now - lastHoldEndedAt))
-            if (postHoldMs > STALL_MS && now - opts.startedMs > 3000) recordFrameStall(postHoldMs, now, p, rawPerf)
-          }
-          return
-        }
+        const held = isHeld(performance.now())
+        if (holdSpanned) from = Math.max(from, lastHoldEndedAt)
+        holdSpanned = held
+        if (held) skip = true
+        else holdUntil = 0
       }
-      const active = !p.paused && !p.resting && !p.mapOpen && now > hiddenUntil
-      if (!active) return
+      if (interrupted || from > now - gapMs) {
+        while (pauses.length && pauses[0].at <= now) {
+          const edge = pauses.shift()!
+          if (!skip && !wasPaused && edge.at > from) measureActive(edge.at - from, edge.at, gapMs, p, rawPerf)
+          wasPaused = edge.paused
+          from = Math.max(from, edge.at)
+        }
+        if (!skip && !wasPaused && now > from) measureActive(now - from, now, gapMs, p, rawPerf)
+        return // Partial frames do not belong in the frame-rate distribution.
+      }
+      if (skip || paused) return
+      measureActive(gapMs, now, gapMs, p, rawPerf)
       gapRing[gapHead] = gapMs
       gapHead = gapHead + 1 === GAPS_MAX ? 0 : gapHead + 1
       if (gapCount < GAPS_MAX) gapCount++
-      if (gapMs > worstGapMs) worstGapMs = gapMs
-      if (gapMs > STALL_MS && now - opts.startedMs > 3000) recordFrameStall(gapMs, now, p, rawPerf)
       if (gapMs >= 0 && gapMs <= LOW_FPS_LONG_MS) {
         lowRing[lowHead] = gapMs
         lowHead = lowHead + 1 === LOW_FPS_RING ? 0 : lowHead + 1
@@ -328,6 +364,8 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       frames = 0
       stalls = 0
       worstGapMs = 0
+      pauses.length = 0
+      wasPaused = false
       activeHolds.clear()
       holdUntil = 0
       holdSpanned = false
