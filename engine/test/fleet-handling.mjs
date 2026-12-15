@@ -76,8 +76,9 @@ const wrapAngle = (a) => {
   return d
 }
 
-function createHarness(boxes) {
+function createHarness(boxes, rain = 0) {
   core.world_forget()
+  core.bodies_set_env(0, 0, rain)
   editBoxes(boxes)
   const state = new Map()
   let broken = new Set()
@@ -121,6 +122,7 @@ function createHarness(boxes) {
       const s = state.get(l.id)
       if (!s) continue
       s.speed = l.speed
+      s.boosting = l.boosting
       s.feet = l.feet
       s.touches = l.touches
       s.steerRad = l.frame[0]
@@ -143,8 +145,9 @@ function createHarness(boxes) {
     return { id, making }
   }
 
-  const step = (id, go, turn = 0, rise = 0) => {
+  const step = (id, go, turn = 0, rise = 0, boost = false) => {
     core.living_drive(id, go, turn, rise, 0, 0)
+    if (boost) core.living_drive_aux(id, 1, NaN, NaN)
     const n = core.bodies_advance(DT)
     ingest(n)
     return state.get(id)
@@ -686,6 +689,57 @@ for (const id of ['saloon', 'patrol']) {
   const m = results[id].accel.making.motor
   check(m.feet.length === 4, `${id} keeps 4 wheel feet (${m.feet.length})`)
 }
+
+// 7. A normal steering input must turn the car without starting a drift (#1816).
+// Measure chassis vs travel direction throughout, including after centering with
+// the gas still down. A steady circle or peak yaw alone misses runaway oversteer.
+function poweredTurn(car, kmh, turn, frames, { handbrakeFrames = 0, rain = 0, boost = false } = {}) {
+  const h = createHarness(SKIDPAD, rain)
+  const { id } = h.spawn(car, [1800, PAD_Y + 3, 4000])
+  let s = h.settle(id)
+  for (let i = 0; i < 600 && s.speed * 0.36 < kmh; i++) s = h.step(id, 1)
+  if (!(s.speed * 0.36 >= kmh)) throw new Error(`${car} failed to reach ${kmh} km/h`)
+  const deg = 180 / Math.PI
+  let peak = 0, slip = 0, heading = 0
+  const exitFrames = handbrakeFrames ? 60 : 30
+  for (let i = 0; i < frames + exitFrames; i++) {
+    s = h.step(id, 1, i < frames ? turn : 0, i < handbrakeFrames ? 1 : 0, boost)
+    if (boost && !s.boosting) throw new Error(`${car} lost boost during the highway test at frame ${i}`)
+    const [x, , z] = rotateVec(s.rot, [1, 0, 0])
+    const [vx, , vz] = s.vel
+    slip = Math.abs(Math.atan2(x * vz - z * vx, x * vx + z * vz)) * deg
+    peak = Math.max(peak, slip)
+    heading += s.yawRate * DT * deg * Math.sign(turn)
+  }
+  const yaw = Math.abs(s.yawRate) * deg
+  const settled = !h.isBroken(id) && s.feet === 4 && s.speed * 0.36 > kmh / 2 && slip < 3 && yaw < 6
+  const note = `${car} ${kmh} km/h steer ${turn}, peak ${peak.toFixed(1)}°, heading ${heading.toFixed(1)}°, exit ${slip.toFixed(1)}° at ${yaw.toFixed(1)}°/s`
+  return { peak, heading, settled, note }
+}
+
+for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'adler', 'paymo', 'pious', 'hoshi_wrt']) {
+  // Stay below the game's drift threshold (~10°). A key tap corrects a lane,
+  // a sustained input must still make the bend and half stick must be useful.
+  for (const [kmh, turn, frames, min, max] of [
+    [80, 1, 12, 3, 12], [80, 0.5, 60, 10, 24], [60, -1, 60, 25, 50], [100, 1, 60, 15, 35],
+  ]) {
+    const r = poweredTurn(car, kmh, turn, frames)
+    check(r.settled && r.peak < 9 && r.heading >= min && r.heading <= max, `powered turn: ${r.note}`)
+  }
+}
+// Small sideslip can hide sustained yaw after release at highway speeds.
+for (const car of ['furia', 'patrol', 'adler', 'steiner', 'polygon', 'hoshi_wrt']) {
+  for (const boost of [false, true]) {
+    const r = poweredTurn(car, boost ? 120 : 150, 1, 60, { boost })
+    check(r.settled && r.peak < 9 && r.heading > 8 && r.heading < 25,
+      `highway release${boost ? ' with boost' : ''}: ${r.note}`)
+  }
+}
+const wet = poweredTurn('furia', 100, 1, 60, { rain: 1 })
+const dry = poweredTurn('furia', 100, 1, 60)
+check(wet.settled && wet.peak < 10 && wet.heading > 5 && wet.heading < dry.heading, `rain widens the turn: ${wet.note}`)
+const slide = poweredTurn('furia', 80, 1, 45, { handbrakeFrames: 15 })
+check(slide.settled && slide.peak > 15 && slide.peak < 40, `handbrake tap starts a recoverable slide: ${slide.note}`)
 
 if (failures.length) {
   console.error(`\nFAILED (${failures.length})\n  ${failures.join('\n  ')}`)
