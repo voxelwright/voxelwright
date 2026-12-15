@@ -17,7 +17,8 @@
 //   - keys are held while it loads and are the page's once ready; it is gone within two seconds of that;
 //   - it dissolves into the live picture with no flash: no frame taken during the handoff is darker or lighter than
 //     both the reel before it and the live picture after it, by more than a margin.
-// The postcards on the phone are opened as chosen in the settings (the game's save), with nothing in the address.
+// The postcards on the phone are chosen in the save. No loader choice in the address for that or the default podium.
+// Ask for the map on both: a new player's opening instead cuts to black for two frames (checked separately).
 // Every card and film sf/loaders/ lists must be named in the page and written beside it.
 // Each visit says how long the place took to be shown, so that the loaders' cost to the page can be compared.
 import { existsSync, readFileSync } from 'node:fs'
@@ -425,6 +426,7 @@ const visit = async (name, view, mobile) => {
     const page = await context.newPage(), link = await context.newCDPSession(page)
     await link.send('Network.enable')
     await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
+    await page.exposeFunction('visibleFog', async () => (await page.screenshot()).toString('base64'))
     await page.goto(`${site.url}/sf/index.html?loader=fog`)
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
     let pressed = false
@@ -434,12 +436,24 @@ const visit = async (name, view, mobile) => {
     let drawn = false
     for (;;) {
       if (Date.now() > until) { check(false, `${name}: the park is shown within 120 s (${await page.locator('#loading .job').innerText()})`); return }
-      const r = await page.evaluate(() => {
+      const r = await page.evaluate(async () => {
         const l = document.getElementById('loading')
         const shown = !l || l.classList.contains('done'), canvas = document.querySelector('#loading canvas')
         if (l?.classList.contains('failed')) throw Error(document.querySelector('.vw-fail')?.innerText || 'SF boot failed')
         if (shown || !canvas?.width) return { shown }
-        const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, W = canvas.width, H = canvas.height
+        const W = canvas.width, H = canvas.height
+        let d = canvas.getContext('2d').getImageData(0, 0, W, H).data
+        const top = d[(2 * W + (W >> 1)) * 4 + 3]
+        // Before the picture fades in, the sky is a CSS gradient behind translucent haze.
+        // Measure those first frames as presented, including the sky under the canvas.
+        if (top < 255) {
+          const img = new Image()
+          img.src = 'data:image/png;base64,' + await globalThis.visibleFog()
+          await img.decode()
+          const ctx = new OffscreenCanvas(W, H).getContext('2d')
+          ctx.drawImage(img, 0, 0, W, H)
+          d = ctx.getImageData(0, 0, W, H).data
+        }
         let same = 0, all = 0
         for (let y = 0; y + 4 <= H; y += 4) for (let x = 0; x + 4 <= W; x += 4) {
           all++
@@ -448,7 +462,7 @@ const visit = async (name, view, mobile) => {
           for (let j = 0; j < 4 && one; j++) for (let i = 0; i < 4; i++) { const q = ((y + j) * W + x + i) * 4; if (d[q] !== d[o] || d[q + 1] !== d[o + 1] || d[q + 2] !== d[o + 2] || d[q + 3] !== d[o + 3]) { one = false; break } }
           if (one) same++
         }
-        return { shown, nearEnd: Number(l.querySelector('.bar').getAttribute('aria-valuenow')) >= 99, flat: same / all, at: performance.now(), top: d[(2 * W + (W >> 1)) * 4 + 3] }
+        return { shown, nearEnd: Number(l.querySelector('.bar').getAttribute('aria-valuenow')) >= 99, flat: same / all, at: performance.now(), top }
       })
       if (r.nearEnd) premature = true
       if (r.flat !== undefined) flat.push([Math.round(r.at), Math.round(r.flat * 1000) / 1000])
@@ -529,7 +543,23 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
     await page.goto(`${site.url}/sf/index.html${ask}`)
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
-    const loader = await page.evaluate(() => document.getElementById('loading')?.dataset.loader)
+    const loader = await page.evaluate(() => {
+      const root = document.getElementById('loading')
+      const observer = new MutationObserver(() => {
+        if (root.classList.contains('done')) { globalThis.dissolveAt = Date.now(); observer.disconnect() }
+      })
+      observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+      return root.dataset.loader
+    })
+    // A busy main thread can take longer than the dissolve to answer a screenshot request.
+    // Keep the compositor's frames on either side of done(), including the last intact reel.
+    const frames = []
+    link.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
+      void link.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+      frames.push({ at: metadata.timestamp * 1000, data })
+      if (frames.length > 180) frames.shift()
+    })
+    let recording = false
     check(loader === kind, `${name}: the loader is the ${kind} (${loader})`)
     let pressed = false, first = null, film = null, card = null, ready = 0
     const until = Date.now() + 120_000
@@ -546,21 +576,26 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
         const q = video?.getVideoPlaybackQuality?.()
         // (Its picture fully in: the film, or the poster or a card dissolved in.)
         const full = !!document.querySelector('#loading .reel video.on') || [...document.querySelectorAll('#loading .reel img')].some((i) => Number(getComputedStyle(i).opacity) > 0.99)
-        return { shown, paint, came, full, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
+        return { shown, progress: Number(l?.querySelector('.bar')?.getAttribute('aria-valuenow')), paint, came, full, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
       })
       if (first === null && r.came !== undefined && r.paint !== undefined) first = { paint: Math.round(r.paint), came: Math.round(r.came) }
       if (r.film) film = r.film
       if (r.shown) { ready = Math.round(r.at); break }
+      if (!recording && r.progress >= 50) {
+        await link.send('Page.startScreencast', { format: 'png', maxWidth: 320, maxHeight: 320 })
+        recording = true
+      }
       if (!pressed && r.at > 1000) { await page.keyboard.press('Shift'); pressed = true }
       if (card === null && r.paint !== undefined && r.full && r.at > 1500) card = await cardOnTop(page)
       await page.waitForTimeout(100)
     }
-    // The handoff, looked at: capture dissolve screenshots immediately on `r.shown` before extra CDP evaluations so fast 950 ms dissolves on 3x DPR phones always record >= 3 frames.
-    const looks = [light(await page.screenshot())]
-    for (let i = 0; i < 12 && (await page.evaluate(() => !!document.getElementById('loading'))); i++) looks.push(light(await page.screenshot()))
+    const dissolveAt = await page.evaluate(() => globalThis.dissolveAt)
     const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
     const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
     await page.waitForTimeout(200)
+    if (recording) await link.send('Page.stopScreencast')
+    const before = frames.findLastIndex(f => f.at < dissolveAt)
+    const looks = before < 0 ? [] : frames.slice(before).map(f => light(Buffer.from(f.data, 'base64')))
     looks.push(light(await page.screenshot()))
     console.log(`  .... ${name}: the place shown at ${ready} ms`)
     check(!!first && first.came - first.paint < 1000, `${name}: its first picture came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
@@ -693,6 +728,20 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     check(completed.waiting === '80%' && completed.valNow === '100' && completed.valText === 'Ready' && completed.skipHidden === true,
       `${name}: only handoff sets aria-valuenow=100, aria-valuetext="Ready", and hides Skip`)
 
+    if (kind === 'podium') {
+      await page.reload()
+      const cut = await page.evaluate(async () => {
+        document.documentElement.dataset.bayRun = ''
+        const root = document.getElementById('loading')
+        villageLoading.done()
+        const covered = root.inert && !root.childElementCount && getComputedStyle(root).backgroundColor === 'rgb(0, 0, 0)'
+        await new Promise(requestAnimationFrame)
+        const held = root.isConnected
+        await new Promise(requestAnimationFrame)
+        return covered && held && !root.isConnected
+      })
+      check(cut, 'the opening releases input and clears its black cover on the second frame')
+    }
     if (kind !== 'postcards') return
     // Measure the synchronous start with a real clock before controlling time.
     await page.reload()
@@ -816,12 +865,12 @@ try {
     await visit('fog, upright phone (390 x 844)', { width: 390, height: 844 }, true)
   }
   if (!only || only === 'podium') {
-    await reel('podium, wide (1280 x 720), unchosen', 'podium', '', { width: 1280, height: 720 }, false)
+    await reel('podium, wide (1280 x 720), unchosen', 'podium', '?intro=0', { width: 1280, height: 720 }, false)
     await reel('podium, upright phone (390 x 844)', 'podium', '?loader=podium', { width: 390, height: 844 }, true)
   }
   if (!only || only === 'postcards') {
     await reel('postcards, wide (1280 x 720)', 'postcards', '?loader=postcards', { width: 1280, height: 720 }, false)
-    await reel('postcards, upright phone (390 x 844), chosen in the settings', 'postcards', '', { width: 390, height: 844 }, true, 'postcards')
+    await reel('postcards, upright phone (390 x 844), chosen in the settings', 'postcards', '?intro=0', { width: 390, height: 844 }, true, 'postcards')
   }
 } finally {
   await browser.close()
