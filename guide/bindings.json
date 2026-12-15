@@ -697,7 +697,7 @@
     "engine/test/all.mjs": "lines:\\['blocks',"
   },
   "guide/building.md": {
-    "AGENTS.md": "lines:^- Track work in GitHub issues|^`\\[#<issue>\\] <change>`|^- GitHub's check workflows|^the Mac is the gate|^- Reviews are a tool|^- Record every dispatch|^- When work enters a new",
+    "AGENTS.md": "lines:^- Track work in GitHub issues|^`\\[#<issue>\\] <change>`|^- GitHub's check workflows|^- Reviews are a tool|^- Record every dispatch|^- When work enters a new",
     "scripts/check.mjs": "lines:^const \\{ values, positionals \\} = parseArgs|^ci: \\{|^webgl: \\{|^jobs: \\{|^const logDir",
     ".claude/hooks/dispatch-log.mjs": "lines:^// PostToolUse hook|^// every mcp__",
     "engine/package.json": [

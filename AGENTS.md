@@ -134,7 +134,7 @@ shape comes from (#262).
 - Prefer shipping to main and fixing forward over long-lived branches. Keep
   main's checks green and a change easy to undo.
 - Tilt is optional. Use the shortest repeatable local proof.
-- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on machines with other projects (the Mac); Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Asked to add a car, use the `voxelwright-factory` tools (`factory_car_create` and the rest, [engine/factory](engine/factory/README.md)): they run the same queue and workflow as the Car Factory page, so a fix to a stage reaches every car. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
+- For interactive local dev, run `npm run dev` (`engine/serve.mjs --studio` + Studio Bridge). Claude Code and Codex agents have the `voxelwright-game` MCP server enabled by default (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`); `.agents/plugins/*/mcp_config.json` is what Antigravity's own app reads, not T3 Code's Antigravity ACP sessions. Under T3, Antigravity (Neon) reads `~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json` (per machine, outside the repository), configured with `node scripts/antigravity-mcp.mjs` on dedicated Voxelwright hosts (knz-omarchy, the ROG Ally) or `--guarded` on a machine that also holds other projects; Neon reaches `voxelwright-game` and `voxelwright-audio` lazily through `call_mcp_tool`, and a session started before the file was written does not have them. Asked to add a car, use the `voxelwright-factory` tools (`factory_car_create` and the rest, [engine/factory](engine/factory/README.md)): they run the same queue and workflow as the Car Factory page, so a fix to a stage reaches every car. Where `game_*` tools are available, load `.agents/skills/game-studio` and prefer `game_session_spawn`, `game_snapshot`, `game_frame`, `game_pick`, `game_camera`, `game_act`, `game_assert`, and `game_worktree_verify` over ad-hoc browser scripts.
 - Keep evidence short: the command, the result and the measurements that matter.
   Routine changes need no receipt archives.
 - Keep README commands current. Maintain the public guide in `guide/` alongside its source.
@@ -181,6 +181,11 @@ The owner had been first to spot six visible faults in 14 days.
 
 - Never work around a block on a tool, model or account. Ask the owner
   instead.
+- Development runs on `knz-omarchy`, `steamdeck` and Colab. The owner's MacBook
+  is retired as a development host (owner, December 14, 2026): don't schedule,
+  delegate, SSH into or run anything on it, even if its T3 environment is still
+  linked. Apple Silicon Macs, Safari and iOS stay player targets; a check that
+  needs macOS has no host, so report it as not run.
 - Choose each agent's model by the kind of work, how ambiguous it is, and
   the thinking level it needs (owner, November 20 & November 28, 2026):
   - **Claude Opus 5.5** (`claudeAgent`, `claude-opus-5-5`, `effort` tuned to

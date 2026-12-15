@@ -29,7 +29,10 @@ test('buildReport offline produces consistent pillar and device summary', () => 
 test('release/lanes.json validates cleanly and normalizeLaneLabel handles aliases', () => {
   const lanes = loadLanes()
   assert.deepEqual(validateLanes(lanes), [])
-  assert.equal(lanes.machines.length, 3)
+  // The owner's MacBook is retired as a development host (2026-12-14): nothing may be dispatched to it.
+  const ids = lanes.machines.map((m) => m.id)
+  assert.deepEqual(ids, ['knz-omarchy', 'steamdeck'])
+  for (const [issue, id] of Object.entries(lanes.machineAffinity)) assert.ok(ids.includes(id), `issue ${issue} is pinned to ${id}, which is not a listed machine`)
   assert.ok(validateLanes(null).length > 0)
   assert.ok(validateLanes({ milestone: 'Public Release 1', machines: lanes.machines }).some(e => e.includes('lanes.gpu.label')))
   assert.equal(normalizeLaneLabel('gpu'), 'lane:gpu')

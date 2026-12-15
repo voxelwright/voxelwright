@@ -31,7 +31,8 @@ as constants. Depth lives in `references/`; read only the file the task needs:
 - [references/dynamic-resolution.md](references/dynamic-resolution.md): how UE, Unity HDRP, Intel, FSR2 and Nixxes
   govern dynamic resolution (signal, headroom, hysteresis, range, upscaling, quality steps), and what
   `res-governor.ts` takes from each.
-- [references/metal-trace.md](references/metal-trace.md): Apple's own per-pass clock on a Mac (`engine/test/metal-trace.mjs`,
+- [references/metal-trace.md](references/metal-trace.md): Apple's own per-pass clock on a Mac (no development host
+  runs macOS now; `engine/test/metal-trace.mjs`,
   #957): how a Metal System Trace of Chrome's GPU process is recorded and read by WebGPU pass label, what its vertex,
   fragment and compute intervals mean on a tile-based GPU, and what it cannot see.
 - [references/open-world-racing.md](references/open-world-racing.md): what GTA V, Forza, Frostbite, UE5 and others

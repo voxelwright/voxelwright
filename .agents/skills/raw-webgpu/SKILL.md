@@ -105,8 +105,9 @@ specifications, and the probes in `engine/probe` and `engine/test`.
 ## Many small transparent pictures in a page (#430, November 17, 2026)
 
 Measured with the Voxelmorphism kit's parts (`engine/blocks`, `engine/blocks/proof`): Chrome 158, Playwright
-WebKit 27.2 and real Safari 27.2 on the M1 Pro. Playwright's WebKit showed none of the Safari faults below, so test
-real Safari (`open -g -a Safari`, the page posts what it found).
+WebKit 27.2 and real Safari 27.2 on the M1 Pro. Playwright's WebKit showed none of the Safari faults below, so a Safari
+claim needs real Safari (`open -g -a Safari`, the page posts what it found). No development host runs macOS since
+December 14, 2026, so report such a check as not run.
 The kit must be at plant-a-seed 37c271f or later (`ownsCanvas`).
 
 - **One device can show its picture in many canvases.** 64 canvases each with a `GPUCanvasContext` on one
