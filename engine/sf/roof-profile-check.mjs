@@ -6,17 +6,23 @@
 //   2. Parapet outline stray & straightness — a flat roof's parapet sits strictly on the 1-cell outline
 //      (`strayCells <= 1.0`) at one uniform height along straight edges (`parapetSpread === 0`).
 //
+// Those two read only roofs fitted as flat. A roof on several levels keeps its scan's shape, so nine of them are looked
+// at by place (`ROOFS` in roof-profile-steps.mjs, #1825; `--roofs` runs these alone, `--tiles` and `--dense` leave them out):
+//   3. No fin: a crane's boom in the lidar is not a wall of roof.
+//   4. Level decks, and everything a metre high still standing where the scan has it.
+//
 // Bounds come from what a person should see, never from a baseline run's numbers.
 // Fails on raw/unfitted lidar scans (`skyline-day` 207_264, `hill-day-car` 204_263) and passes fitted roofs.
 //
 // Usage:
 //   node engine/sf/roof-profile-check.mjs [--dist <dir>] [--tiles 207_264,204_263] [--dense 40]
-//                                         [--compare] [--raw] [--check] [--wasm <path>] [--json <out.json>]
+//                                         [--roofs] [--compare] [--raw] [--check] [--wasm <path>] [--json <out.json>]
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { parseArgs } from 'node:util'
+import { brokenOf, decksOf, finsOf, lostOf, MOST_BROKEN, MOST_LOST, movedOf, roofGrid, ROOFS } from './roof-profile-steps.mjs'
 
 const engineRoot = new URL('..', import.meta.url).pathname
 
@@ -376,6 +382,7 @@ const { values } = parseArgs({
     dist: { type: 'string' },
     tiles: { type: 'string' },
     dense: { type: 'string' },
+    roofs: { type: 'boolean', default: false },
     compare: { type: 'boolean', default: false },
     raw: { type: 'boolean', default: false },
     check: { type: 'boolean', default: false },
@@ -386,6 +393,11 @@ const { values } = parseArgs({
 
 if (values.compare && values.check) {
   console.error('roof-profile-check: --check judges one mode, so run it without --compare')
+  process.exit(2)
+}
+
+if (values.roofs && (values.tiles || values.dense || values.compare || values.raw)) {
+  console.error('roof-profile-check: --roofs runs the roofs looked at by place alone, so run it without --tiles, --dense, --compare or --raw')
   process.exit(2)
 }
 
@@ -433,8 +445,55 @@ async function runMode(modeName, rawMode, measureGeometry) {
   return summarize(modeName, results)
 }
 
+/** The roofs looked at by place, each with what is wrong with it. */
+async function lookAtRoofs() {
+  const fresh = async () => (await WebAssembly.instantiate(wasmMod, {})).exports
+  const [drawn, raw] = [await fresh(), await fresh()]
+  return ROOFS.map(({ name, at: [x, z], level = false }) => {
+    const key = `${Math.floor(x / level0.size)}_${Math.floor(z / level0.size)}`
+    const entry = level0.tiles[key]
+    if (!entry) throw Error(`${name}: tile ${key} is not in the release`)
+    const bytes = readFileSync(join(releaseDir, entry.path))
+    const parsed = parseBuildings(bytes)
+    const b = parsed.buildings.find((one) => probeBuilding(parsed.verts, one, x, z).inside)
+    if (!b) throw Error(`${name}: no building at ${x}, ${z} in tile ${key}`)
+    const [seen, scan] = [[drawn, 1], [raw, 0]].map(([api, fit]) => {
+      api.bay_roofs(fit)
+      const ptr = api.bay_room(bytes.length) // first: it can move the memory
+      new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
+      if (api.bay_load() !== 1) throw Error(`${name}: bay_load failed`)
+      const grid = roofGrid(api, parsed, b)
+      api.bay_drop(parsed.gx0, parsed.gz0, parsed.gstep)
+      return grid
+    })
+    const decks = decksOf(seen), fins = finsOf(seen), moved = movedOf(decks, decksOf(scan))
+    const broken = +brokenOf(seen, decks).toFixed(3), lost = +lostOf(seen, scan).toFixed(4)
+    const wrong = [
+      ...fins.map((f) => `a fin ${f.longM} m long climbs ${f.climbM} m, ${f.overM} m over the roof beside it`),
+      ...(level && broken > MOST_BROKEN ? [`${Math.round(broken * 100)}% of its decks is broken`] : []),
+      ...(lost > MOST_LOST ? [`${(lost * 100).toFixed(1)}% of the roof is a metre or more from its scan`] : []),
+      ...moved.map((d) => `the deck at ${d.at} is gone`),
+    ]
+    return { name, tile: key, building: b.bi, decks, broken, judgedLevel: level, lost, wrong }
+  })
+}
+
 const out = { release: releaseId.slice(0, 12), tiles: tileKeys }
-if (values.compare) {
+let roofsWrong = 0
+if (values.roofs || !(values.tiles || values.dense || values.compare || values.raw)) {
+  out.roofs = await lookAtRoofs()
+  for (const r of out.roofs) {
+    console.log(`${r.wrong.length ? 'FAIL' : 'ok  '} ${r.name} (${r.tile} #${r.building}): ${r.wrong.join('; ') || `${Math.round(r.broken * 100)}% broken${r.judgedLevel ? '' : ' (not judged)'}, ${(r.lost * 100).toFixed(1)}% lost, no fin`}`)
+    if (r.wrong.length) roofsWrong++
+  }
+  if (values.check && roofsWrong) {
+    console.error(`FAIL roof-profile-check: ${roofsWrong}/${out.roofs.length} roofs looked at by place`)
+    process.exitCode = 1
+  } else if (values.check) console.log(`PASS roof-profile-check: ${out.roofs.length}/${out.roofs.length} roofs looked at by place`)
+}
+if (values.roofs) {
+  // These alone.
+} else if (values.compare) {
   const geom = tileKeys.length <= 10
   out.raw = await runMode('raw', true, geom)
   out.fitted = await runMode('fitted', false, geom)

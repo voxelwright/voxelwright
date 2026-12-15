@@ -1,0 +1,141 @@
+// What a roof of any kind looks like as drawn (#1825), for `roof-profile-check.mjs`, whose first measures read only the
+// roofs fitted as flat. Everything here reads `feet_at`, every half metre, over the building's outline:
+//
+//   fins    a thin wall of roof that climbs across a building with nothing under it: a crane's boom, caught by the lidar
+//   broken  the part of a roof's decks that is terraces and crumbs: a deck is one height
+//   lost    the part of the roof that stands a metre or more from its own scan: what levelling must not take
+export const STEP = 5 // cells between samples
+const OFF = -1e6 // not roof
+
+/** The drawn heights over one building, clipped to its tile: { g, w, h, x0, z0 }, `OFF` where the roof is not. */
+export function roofGrid(api, parsed, b) {
+  const { gx0, gz0, wide, verts } = parsed
+  const x0 = Math.max(b.low[0], gx0), z0 = Math.max(b.low[1], gz0)
+  const w = Math.ceil((Math.min(b.high[0], gx0 + wide - 1) - x0) / STEP), h = Math.ceil((Math.min(b.high[1], gz0 + wide - 1) - z0) / STEP)
+  if (w <= 0 || h <= 0) return null
+  const g = new Int32Array(w * h).fill(OFF)
+  for (let j = 0; j < h; j++) {
+    const z = z0 + j * STEP + 2, cuts = []
+    let start = 0
+    for (let i = 0; i < b.count; i++) {
+      const a = (b.first + i) * 3, last = (verts[a + 2] & 4) !== 0 || i === b.count - 1
+      const c = (b.first + (last ? start : i + 1)) * 3
+      if (last) start = i + 1
+      const az = verts[a + 1], cz = verts[c + 1]
+      if (az > z + 0.5 !== cz > z + 0.5) cuts.push(verts[a] + ((z + 0.5 - az) / (cz - az)) * (verts[c] - verts[a]))
+    }
+    cuts.sort((p, q) => p - q)
+    for (let n = 0; n + 1 < cuts.length; n += 2) {
+      for (let i = Math.max(0, Math.ceil((cuts[n] - x0 - 2.5) / STEP)); i < w && x0 + i * STEP + 2.5 < cuts[n + 1]; i++) {
+        const feet = api.feet_at(x0 + i * STEP + 2, z) - 1
+        if (feet >= b.base + 22) g[j * w + i] = feet
+      }
+    }
+  }
+  return { g, w, h, x0, z0 }
+}
+
+/**
+ * The fins on a roof. A sample is thin where the roof 3 or 5 m to both sides of it is 6 m lower; a fin is a run of them
+ * 10 m long that climbs 6 m and somewhere stands 20 m over the roof beside it. A parapet, a stair house, a sign and a
+ * mast are level or short; beside a spire's ridges the roof climbs with them.
+ */
+export function finsOf({ g, w, h, x0, z0 }) {
+  const over = new Int32Array(w * h), beside = new Int32Array(w * h), fins = []
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const at = g[j * w + i]
+    if (at === OFF) continue
+    for (const [dx, dz] of [[6, 0], [0, 6], [4, 4], [4, -4], [10, 0], [0, 10], [7, 7], [7, -7]]) {
+      if (i - dx < 0 || i + dx >= w || j - Math.abs(dz) < 0 || j + Math.abs(dz) >= h) continue
+      const a = g[(j + dz) * w + i + dx], c = g[(j - dz) * w + i - dx]
+      const side = Math.max(a, c)
+      if (a !== OFF && c !== OFF && at - side > over[j * w + i]) { over[j * w + i] = at - side; beside[j * w + i] = side }
+    }
+  }
+  const seen = new Uint8Array(w * h)
+  for (let k = 0; k < w * h; k++) {
+    if (seen[k] || over[k] < 60) continue
+    const run = [k]
+    seen[k] = 1
+    let [i0, i1, j0, j1, lo, hi, most] = [w, 0, h, 0, 1e9, -1e9, 0]
+    const sides = []
+    for (const q of run) {
+      const i = q % w, j = (q - i) / w
+      i0 = Math.min(i0, i); i1 = Math.max(i1, i); j0 = Math.min(j0, j); j1 = Math.max(j1, j)
+      sides.push(beside[q])
+      lo = Math.min(lo, g[q]); hi = Math.max(hi, g[q]); most = Math.max(most, over[q])
+      for (let b = Math.max(0, j - 1); b <= Math.min(h - 1, j + 1); b++) for (let a = Math.max(0, i - 1); a <= Math.min(w - 1, i + 1); a++) {
+        const n = b * w + a
+        if (!seen[n] && over[n] >= 60) { seen[n] = 1; run.push(n) }
+      }
+    }
+    const long = Math.hypot(i1 - i0 + 1, j1 - j0 + 1) * STEP
+    const middle = (heights) => { heights.sort((a, b) => a - b); return heights[Math.floor(heights.length * 0.75)] - heights[Math.floor(heights.length * 0.25)] }
+    const alone = middle(sides) * 2 <= middle(run.map((q) => g[q])) // the roof beside it does not climb with it
+    if (long >= 100 && hi - lo >= 60 && most >= 200 && alone) {
+      fins.push({ at: [x0 + (k % w) * STEP, z0 + Math.floor(k / w) * STEP], longM: Math.round(long) / 10, climbM: (hi - lo) / 10, overM: most / 10 })
+    }
+  }
+  return fins
+}
+
+/** The heights a tenth of the roof or more lies at, within 30 cm either way, most crowded first. */
+export function decksOf({ g }) {
+  const counts = new Map()
+  let total = 0
+  for (const v of g) if (v !== OFF) { counts.set(v, (counts.get(v) ?? 0) + 1); total++ }
+  const decks = [], held = (at) => { let n = 0; for (let d = -3; d <= 3; d++) n += counts.get(at + d) ?? 0; return n }
+  for (;;) {
+    let best = null, most = 0
+    for (const v of counts.keys()) if (held(v) > most) { best = v; most = held(v) }
+    if (best === null || most * 10 < total) return decks
+    const sorted = [...counts.entries()].filter(([v]) => Math.abs(v - best) <= 3).sort((a, b) => b[1] - a[1])
+    decks.push({ at: sorted[0][0], share: +(most / total).toFixed(2) })
+    for (const [v] of sorted) counts.delete(v)
+  }
+}
+
+/** The part of the roof's decks that has another height less than 60 cm away right beside it. */
+export function brokenOf({ g, w, h }, decks) {
+  let deck = 0, broken = 0
+  for (let j = 1; j + 1 < h; j++) for (let i = 1; i + 1 < w; i++) {
+    const at = g[j * w + i]
+    if (at === OFF || !decks.some((d) => Math.abs(d.at - at) <= 3)) continue
+    deck++
+    if ([1, -1, w, -w].some((n) => { const off = Math.abs(g[j * w + i + n] - at); return off > 0 && off < 6 })) broken++
+  }
+  return deck ? broken / deck : 0
+}
+
+/** The part of the roof drawn a metre or more from its scan (`raw`, the same building with fitting off). */
+export function lostOf(drawn, raw) {
+  let roof = 0, lost = 0
+  for (let k = 0; k < raw.g.length; k++) {
+    if (raw.g[k] === OFF) continue
+    roof++
+    if (Math.abs(raw.g[k] - drawn.g[k]) >= 10) lost++
+  }
+  return roof ? lost / roof : 0
+}
+
+/** The scan's decks of a fifth of the roof or more that are not drawn within 20 cm of where they were, or have shrunk. */
+export const movedOf = (drawn, raw) => raw.filter((r) => r.share >= 0.2 && !drawn.some((d) => Math.abs(d.at - r.at) <= 2 && d.share >= r.share - 0.05))
+
+/**
+ * Roofs that `--check` looks at by place (cells), whatever kind the fitter gave them. `level` roofs must have level decks;
+ * the other reported ones are under construction or cut by a tile's edge, and only their fins and losses are judged.
+ */
+export const ROOFS = [
+  { name: 'pin 13, west part of the roof under the crane', at: [524914, 699993] },
+  { name: 'pin 14, skylights', at: [525541, 700846], level: true },
+  { name: 'pin 15, two decks', at: [525576, 701385], level: true },
+  { name: 'pin 16, crowded small roof', at: [525183, 701685] },
+  { name: 'pin 17, north part of the roof under the crane', at: [525005, 700135] },
+  { name: 'pin 18, one deck with plant', at: [524681, 698707], level: true },
+  { name: 'a second crane', at: [511515, 688605] },
+  { name: 'control: a real stepped roof', at: [503900, 701860] },
+  { name: 'control: a real spire', at: [525800, 667420] },
+]
+/** A person takes a deck for level when only the edges of what stands on it differ: an edge or two in seven samples. */
+export const MOST_BROKEN = 0.15
+export const MOST_LOST = 0.02
