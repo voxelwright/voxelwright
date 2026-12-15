@@ -1141,9 +1141,14 @@ pub(super) fn step_vehicle(
             power_slide *= ((0.40 - rear_slip.abs()) / 0.10).clamp(0.0, 1.0);
             let blend = hb_fade * (1.0 - power_slide);
             let angle = lock + (corner - lock) * blend;
-            // Ignore uneven-road chatter below 0.015 rad. Steer slightly past the rear travel
-            // direction to unwind yaw, bounded by rack travel and a 7 rad/s reversal rate.
-            let engagement = ((rear_slip.abs() - 0.015) / 0.025).clamp(0.0, 1.0);
+            // Ignore uneven-road chatter on straights. At speed, even a small slip angle
+            // can sustain a turn after release. Keep correcting while speed × yaw rate
+            // implies real cornering, blending in from 0.25 g to 0.65 g.
+            let slip_response = ((rear_slip.abs() - 0.015) / 0.025).clamp(0.0, 1.0);
+            let corner_g = rolls * b.spin[1].abs() / G;
+            let engagement = slip_response.max(((corner_g - 0.25) / 0.40).clamp(0.0, 1.0));
+            // Steer slightly past the rear travel direction to unwind yaw, bounded
+            // by rack travel and a 7 rad/s reversal rate.
             let catch = if told && !recent_hit {
                 (rear_slip * 1.25).clamp(-0.55, 0.55) * engagement * speed_fade * blend
             } else {

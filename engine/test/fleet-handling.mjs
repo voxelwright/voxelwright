@@ -76,8 +76,9 @@ const wrapAngle = (a) => {
   return d
 }
 
-function createHarness(boxes) {
+function createHarness(boxes, rain = 0) {
   core.world_forget()
+  core.bodies_set_env(0, 0, rain)
   editBoxes(boxes)
   const state = new Map()
   let broken = new Set()
@@ -143,8 +144,9 @@ function createHarness(boxes) {
     return { id, making }
   }
 
-  const step = (id, go, turn = 0, rise = 0) => {
+  const step = (id, go, turn = 0, rise = 0, boost = false) => {
     core.living_drive(id, go, turn, rise, 0, 0)
+    if (boost) core.living_drive_aux(id, 1, NaN, NaN)
     const n = core.bodies_advance(DT)
     ingest(n)
     return state.get(id)
@@ -690,9 +692,8 @@ for (const id of ['saloon', 'patrol']) {
 // 7. A normal steering input must turn the car without starting a drift (#1816).
 // Measure chassis vs travel direction throughout, including after centering with
 // the gas still down. A steady circle or peak yaw alone misses runaway oversteer.
-function poweredTurn(car, kmh, turn, frames, handbrakeFrames = 0, rain = 0) {
-  const h = createHarness(SKIDPAD)
-  core.bodies_set_env(0, 0, rain)
+function poweredTurn(car, kmh, turn, frames, { handbrakeFrames = 0, rain = 0, boost = false } = {}) {
+  const h = createHarness(SKIDPAD, rain)
   const { id } = h.spawn(car, [1800, PAD_Y + 3, 4000])
   let s = h.settle(id)
   for (let i = 0; i < 600 && s.speed * 0.36 < kmh; i++) s = h.step(id, 1)
@@ -701,7 +702,7 @@ function poweredTurn(car, kmh, turn, frames, handbrakeFrames = 0, rain = 0) {
   let peak = 0, slip = 0, heading = 0
   const exitFrames = handbrakeFrames ? 60 : 30
   for (let i = 0; i < frames + exitFrames; i++) {
-    s = h.step(id, 1, i < frames ? turn : 0, i < handbrakeFrames ? 1 : 0)
+    s = h.step(id, 1, i < frames ? turn : 0, i < handbrakeFrames ? 1 : 0, boost)
     const [x, , z] = rotateVec(s.rot, [1, 0, 0])
     const [vx, , vz] = s.vel
     slip = Math.abs(Math.atan2(x * vz - z * vx, x * vx + z * vz)) * deg
@@ -724,10 +725,18 @@ for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'ad
     check(r.settled && r.peak < 9 && r.heading >= min && r.heading <= max, `powered turn: ${r.note}`)
   }
 }
-const wet = poweredTurn('furia', 100, 1, 60, 0, 1)
+// Small sideslip can hide sustained yaw after release at highway speeds.
+for (const car of ['furia', 'patrol', 'adler', 'steiner', 'polygon', 'hoshi_wrt']) {
+  for (const boost of [false, true]) {
+    const r = poweredTurn(car, boost ? 120 : 150, 1, 60, { boost })
+    check(r.settled && r.peak < 9 && r.heading > 8 && r.heading < 25,
+      `highway release${boost ? ' with boost' : ''}: ${r.note}`)
+  }
+}
+const wet = poweredTurn('furia', 100, 1, 60, { rain: 1 })
 const dry = poweredTurn('furia', 100, 1, 60)
 check(wet.settled && wet.peak < 10 && wet.heading > 5 && wet.heading < dry.heading, `rain widens the turn: ${wet.note}`)
-const slide = poweredTurn('furia', 80, 1, 45, 15)
+const slide = poweredTurn('furia', 80, 1, 45, { handbrakeFrames: 15 })
 check(slide.settled && slide.peak > 15 && slide.peak < 40, `handbrake tap starts a recoverable slide: ${slide.note}`)
 
 if (failures.length) {
