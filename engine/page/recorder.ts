@@ -1061,7 +1061,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     },
     onVisibilityChange: (hidden, pNow) => {
       pedestrianProbe.resetTracking(true)
-      timingProbe.suppressHidden(pNow + (hidden ? 2000 : 1500))
+      timingProbe.suppressHidden(pNow + (hidden ? 2000 : 1500), hidden)
     },
     onPageHideCancelDeferred: () => {
       hudProbe.cancelPending()
@@ -1449,6 +1449,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         probeList[i].attach()
         installed.push(probeList[i])
       }
+      timingProbe.suppressHidden(0, recoveryProbe.pageHidden)
     } catch (err) {
       for (let i = installed.length - 1; i >= 0; i--) {
         try { installed[i].dispose() } catch { /* rollback remaining probes */ }

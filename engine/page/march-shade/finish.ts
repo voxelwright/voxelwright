@@ -122,6 +122,11 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, reflPbrGlow, surfMet);
   if (authoredEmi) { col += emiTint * (surfGlow * 3.2); }`
     : 'var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(surfGlow, 0.0, sign), surfMet);'}
+  // This evaluator also shades primary submerged hits. Keep the nearby
+  // light list there without tracing a second set of shadow rays.
+  if (UNDERWATER && NIGHT && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && hit.t < 1600.0) {
+    col += evalLocalLights(p, n, rd, albedo, surfRough, 0.0, 0.0, false, hit.t);
+  }
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     if (sign${world.options.pagedCore ? ' && !authoredEmi' : ''}) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
@@ -145,7 +150,7 @@ fn net(at: vec2f) -> f32 {
   let b = noise2(at * 0.047 + shadeExtra.patDeep0.zw);
   return pow(clamp(1.0 - abs(a - b) * 3.2, 0.0, 1.0), 5.0);
 }
-fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
+fn deep(rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   let M = 0.1;
   let down = (g.sea - g.eye.y) * M;
   var out = 1e9;
@@ -154,17 +159,15 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center:
   let strength = max(g.lightSun.r, max(g.lightSun.g, g.lightSun.b));
   let glow = mix(vec3f(0.0, 0.1, 0.19), vec3f(0.02, 0.66, 0.8), pow(smoothstep(-0.55, 1.0, rd.y), 1.6)) * exp(-down * 0.02) * (0.3 + 0.7 * strength);
   var col: vec3f;
-  var outN = vec3f(0.0);
-  var outR = 0.9;
   var far = min(out, 6000.0);
   if (hit.t >= 0.0) {
     far = hit.t;
     let p = g.eye + rd * hit.t;
     let under = max(g.sea - p.y, 0.0);
-    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv, v0Center, roadMeta);
-    outN = lp.n;
-    outR = lp.rough;
-    col = lp.col * (1.05 + 1.1 * net(p.xz + sun.xz * (under / sun.y)) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
+    // Keep authored albedo, roughness, daylight shadows and emissive
+    // materials without bringing surface detailing or AO rays into deep().
+    let bed = litReflect(g.eye, rd, hit, shadows);
+    col = bed * (1.05 + 1.1 * net(p.xz + sun.xz * (under / sun.y)) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
     col *= exp(-vec3f(0.075, 0.024, 0.02) * (under * M + hit.t * M * 0.4));
     col += vec3f(0.01, 0.3, 0.36) * exp(-down * 0.02) * (0.3 + 0.7 * strength) * select(0.2, 0.36, abs(hit.n.y) < 0.5);
   } else {
@@ -189,7 +192,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center:
   let gathered = (noise2(round * 9.0 + g.eye.xz * 0.006 + shadeExtra.patDeep4.xy) * 0.7 + noise2(round * 23.0 - vec2f(g.time * 0.04, g.time * 0.06)) * 0.3) * (0.55 + 0.9 * noise2(round * 2.3 - vec2f(g.time * 0.03, 0.0) + vec2f(4.1, 9.2)));
   let shafts = smoothstep(0.42, 0.68, gathered) * (1.0 - exp(-far * M * 0.05)) * smoothstep(-0.35, 0.25, towards) * exp(-down * 0.03) * smoothstep(-0.55, 0.35, rd.y);
   col += g.lightSun.rgb * vec3f(0.25, 0.88, 0.95) * (shafts * 0.62 + pow(max(towards, 0.0), 6.0) * 0.25);
-  return PrimaryLit(col, outN, outR, 1.0, vec3f(1.0), 0.0, 0.0);
+  return col;
 }
 
 // Analytic screen-space motion vector (prevUV - jitUV) from anchor-relative world position (or sky direction when visT < 0).
@@ -269,7 +272,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u), f32(v >> 24u)) / 255.0, vec2f(0.0), vec4f(0.0), vec4f(0.0), d)'};
   }
 
-  if (UNDERWATER && (g.flags & 128u) != 0u) {
+  // drawMarch selects this specialization only for submerged views. A
+  // second, uniform test would keep the entire surface path alive too.
+  if (UNDERWATER) {
     // Rising underwater rays that miss seabed geometry hit the water ceiling at g.sea:
     // write its depth so above-water rasterized passes (cars, people, billboards, far city)
     // are occluded by the surface instead of bleeding cleanly through from above.
@@ -278,7 +283,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
     }
     let d = depthOf(depthT, rd);
-    let dp = deep(rd, hit, shadows, px, jitUV, v0, v1.z);
+    let dp = deep(rd, hit, shadows);
     let vel = motionVector(rd, depthT, jitUV);
     let deepAux = vec4f(1.0, 1.0, 1.0, 0.65);
     if ((g.flags & 4u) != 0u) {
@@ -286,7 +291,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(h * 2.0, h * h * 2.0, pow(h, 4.0) * 2.0, 1.0), vel, deepAux, vec4f(0.0), d)'};
     }
     if ((g.flags & 8u) != 0u) { return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(f32(work & 255u) / 255.0, f32(work >> 8u) / 255.0, 0.0, 1.0), vel, deepAux, vec4f(0.0), d)'}; }
-    return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(max(dp.col, vec3f(0.0)), 1.0), vel, deepAux, vec4f(0.0), d)'};
+    return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(max(dp, vec3f(0.0)), 1.0), vel, deepAux, vec4f(0.0), d)'};
   }
 
   ${probe ? '' : `if ((SHADE_CUT & 1u) != 0u) {

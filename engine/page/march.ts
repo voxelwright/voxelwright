@@ -9,7 +9,7 @@ import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air,
 import { MarchState } from './march/state.ts'
 import { DEVICE, BUDGET } from './bay.ts'
 import { parsePhase6GiQuery } from './perf-mode.ts'
-import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS } from './march/config.ts'
+import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, shadeKeyOf, trackCShadeMask, warmShadeWith, warmShade, ensureReflNightPipelines, defaultUseGtao, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
@@ -120,7 +120,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   ]
 
 
-  await bootPipelines(st)
+  const dive = await bootPipelines(st, Boolean(options?.warmUnderwater && st.hasCompute))
   st.lastDrawAnchor = [0, 0, 0]
   st.beamLoading = null
   st.visPodiumLoading = null
@@ -1159,5 +1159,30 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     warmSecondary() { return warmSecondary(st) },
     updateEnvProbe(encoder, worldPos, opts) { return updateEnvProbe(st, encoder, worldPos, opts) },
   }
+  if (dive.vis) st.visPipelines.set(visKeyOf(st, false, false, true), dive.vis)
+  if (dive.shade) st.shadePipelines.set(shadeKeyOf(st, false, false, true, true), dive.shade)
+  if (dive.vis && dive.shade) {
+    try { await warmUnderwater(st) }
+    catch (error) { console.warn('Underwater warmup draw failed', error) }
+  }
   return st.self
+}
+
+// An async pipeline can still specialize on its first draw on Metal. Run
+// both real passes against a private pixel and drain them before play. Use
+// the existing point depth and auxiliary textures, never the swap chain.
+async function warmUnderwater(st: MarchState): Promise<void> {
+  const pixel = st.device.createTexture({ label: 'march-dive-warmup', size: [1, 1], format: st.format, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  const saved = saveMainState(st)
+  try {
+    const encoder = st.device.createCommandEncoder({ label: 'march-dive-warmup' })
+    st.self.draw(encoder, { ...st.point, color: pixel.createView(), format: st.format }, {
+      eye: [0, -10, 0], forward: [0, 0.6, -0.8], right: [1, 0, 0], up: [0, 0.8, 0.6], tanHalf: 1,
+    }, UNDER, 0)
+    st.device.queue.submit([encoder.finish()])
+    await st.device.queue.onSubmittedWorkDone()
+  } finally {
+    restoreMainState(st, saved)
+    pixel.destroy()
+  }
 }
