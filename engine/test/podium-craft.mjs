@@ -139,7 +139,7 @@ check('MATTE is accepted by the podium\'s setPaint, the husk path and the Studio
   assert.match(vehicle, /const PAINT_MATERIAL_IDS = new Set\(FINISHES\.map\(\(\[id\]\) => id\)\)/)
   assert.match(vehicle, /!PAINT_MATERIAL_IDS\.has\(material\)/)
   assert.doesNotMatch(vehicle, /material <= 4/)
-  assert.match(read('page/workbench.ts'), /if \(id === 10\) return HUSK_PAINT_FINISHES\.matteWrap/)
+  assert.match(read('page/husk-materials.ts'), /if \(id === 10\) return HUSK_PAINT_FINISHES\.matteWrap/)
   assert.match(read('page/studio/workbench-ext.ts'), /\[10, 'Matte wrap'\]/)
 })
 
@@ -222,7 +222,7 @@ for (const surface of ['podium', 'garage', 'auto-store']) {
 check('the Garage Respray panel, the Car Podium and Auto Stores mount the same selector; RESET sends stock paint on each', () => {
   const garage = read('../games/voxels-world/places/sf/garage-ui.ts'), podium = read('page/podium-ui.ts'), store = read('../games/voxels-world/places/sf/auto-store-ui.ts')
   for (const [file, text, name] of [['garage-ui.ts', garage, 'garage'], ['podium-ui.ts', podium, 'podium'], ['auto-store-ui.ts', store, 'auto-store']]) {
-    assert.match(text, /import \{[^}]*\bpaintPicker\b[^}]*\bpaintPickerHtml\b[^}]*\} from '\.\/paint\.ts'/, file)
+    assert.match(text, /import \{[^}]*\bpaintPicker\b[^}]*\bpaintPickerHtml\b[^}]*\} from '(?:\.\/|(?:\.\.\/){4}engine\/page\/)paint\.ts'/, file)
     assert.ok(text.includes(`paintPickerHtml({ name: '${name}'`), `${file} mounts the shared markup`)
     assert.ok(text.includes(`paintPicker(`) && text.includes(`'${name}'`), `${file} binds it`)
   }

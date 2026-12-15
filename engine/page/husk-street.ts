@@ -69,8 +69,8 @@ export interface HuskStreet extends HuskStreetPass {
   readonly fleetLod2Ready: boolean
   /** Total GPU bytes held by the preloaded LOD2/LOD3 polygon fleet (#1612). */
   readonly fleetLod2Bytes: number
-  /** True when `name` has a full HSK1 `.bin` pack with at least one level uploaded on GPU. */
-  hasFullPackReady(name: string): boolean
+  /** True when `name` has a full HSK1 `.bin` pack on the GPU. Pass `allLevels` for a close-up preview. */
+  hasFullPackReady(name: string, allLevels?: boolean): boolean
   /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */
   demoteToLod2(name: string): boolean
   /** Resolves once every level of every loaded model is on the GPU. */
@@ -1709,10 +1709,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     return info
   }
 
-  function hasFullPackReady(modelName: string): boolean {
+  function hasFullPackReady(modelName: string, allLevels = false): boolean {
     if (isFleetLod2SlotName(modelName)) return false
     const m = byName.get(modelName)
     if (!m || !m.loaded) return false
+    if (allLevels) return m.loaded.levels.length > 0 && m.loaded.levels.every(l => isLevelReady(m, l.level))
     for (let l = HUSK_LEVEL_COUNT - 1; l >= 0; l--) if (isLevelReady(m, l)) return true
     return false
   }

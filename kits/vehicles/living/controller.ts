@@ -1021,7 +1021,10 @@ export function living(o: LivingOptions): Living {
       const orig = origSkins.get(thing.id)
       return orig?.hero?.root.driverDoor?.(thing.motor.front, orig.low, orig.per)
     },
-    heroStatus: (thing) => heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' },
+    heroStatus: (thing) => {
+      if (thing.husk) return { status: huskStreet()?.hasFullPackReady?.(thing.husk.id, true) ? 'ready' : 'loading' }
+      return heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' }
+    },
     arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return ls.heroRenderer?.occupancyWrites() ?? null } },
     vanish(thing, opts) {
       if (o.world || !things.includes(thing)) return

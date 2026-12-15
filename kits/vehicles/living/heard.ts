@@ -34,14 +34,17 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         ))) continue
         const body = ls.o.piece(t.id)
         if (!body) continue
-        const worn = ls.looks.get(t)?.map((w) => w.piece) ?? []
+        // The coarse collision body stays visible until the mesh pass takes
+        // over. Hide it with its detail pieces, as for a car woken in traffic.
+        const hide = ls.looks.get(t)?.map((w) => w.piece) ?? []
+        if (!hide.includes(body)) hide.push(body)
         const b = body.born
         out.push({
           key: t.id,
           pos: body.pos,
           rot: body.rot,
           size: t.size,
-          hide: worn.length ? worn : [body],
+          hide,
           lamps: body.lamps,
           ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),

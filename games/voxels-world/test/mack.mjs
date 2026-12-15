@@ -77,6 +77,24 @@ test('a cold first car can finish loading after 30 seconds without concealing a 
   assert.equal(await waitForOpeningCar(alive, car, () => true), false)
 })
 
+test('the picker withholds a Factory car until the renderer replaces its collision body', async t => {
+  const body = { meshDrawn: false }
+  const car = { alive: true, state: {}, husk: { id: 'hoshi_wrt' } }
+  let frames = 0
+  const alive = {
+    heroStatus: () => ({ status: frames ? 'ready' : 'loading' }),
+    pieces: t => { assert.equal(t, car); return { body } },
+  }
+  const original = globalThis.requestAnimationFrame
+  t.after(() => {
+    if (original) globalThis.requestAnimationFrame = original
+    else delete globalThis.requestAnimationFrame
+  })
+  globalThis.requestAnimationFrame = cb => { assert.ok(++frames <= 2); body.meshDrawn = frames === 2; cb(0) }
+  assert.equal(await waitForOpeningCar(alive, car), true)
+  assert.ok(body.meshDrawn)
+})
+
 test('each confirmed starter publishes the ID, paint, one car and recovery point together', async () => {
   assert.deepEqual(starterIds, ['hoshi_wrt', 'valor_duelist', 'saloon'])
   for (const starter of starterIds) {

@@ -11,7 +11,7 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
-import { HUSK_PAINT_FINISHES, type HuskPaintOverride } from './husk-materials.ts'
+import { huskFinishById, type HuskPaintOverride } from './husk-materials.ts'
 import { lookAtCamera, presetCamera, sameCamera, type ShotCamera } from './workbench-camera.ts'
 import { WORKBENCH_DEBUG_VIEWS } from './studio/workbench-presets.ts'
 import type { ShaderProbeBreakdown } from './shader-probe.ts'
@@ -1578,15 +1578,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
 
   let huskPaintColor: readonly [number, number, number] | null = null
   let huskPaintFinish: HuskPaintOverride['finish'] | null = null
-  const huskFinishById = (id: unknown): HuskPaintOverride['finish'] | null => {
-    if (id === 0) return HUSK_PAINT_FINISHES.metallicFlake
-    if (id === 1) return HUSK_PAINT_FINISHES.pearlFlake
-    if (id === 2) return HUSK_PAINT_FINISHES.satinWrap
-    if (id === 3) return { roughness: 0.30, metallic: 0.92, clearcoat: 0.15, flake: 0.30 }
-    if (id === 4) return HUSK_PAINT_FINISHES.solidGloss
-    if (id === 10) return HUSK_PAINT_FINISHES.matteWrap
-    return null
-  }
   const workbench: AssetWorkbench = {
     registerAdapter(adapter) {
       adapters.set(adapter.type, adapter)

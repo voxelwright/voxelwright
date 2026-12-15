@@ -12,10 +12,10 @@ export const FACES = [
   'resident-13-pier39-tourist', 'resident-14-college-student', 'resident-15-muni-commuter',
 ] as const
 
-// The two special builds use the fleet's painted, civilian bodies. Marconi is the existing
-// store model so a bought one and a gift never make duplicate entries in the collection.
+// Only the Duelist still borrows a fleet body. Marconi is also the store
+// model so a bought one and a gift share one entry in the collection.
 export const STARTERS = {
-  hoshi_wrt: { name: 'Hoshi WRT', body: 'pious', color: 'Blue', colour: '#1851db', spec: 'Rally blue · AWD',
+  hoshi_wrt: { name: 'Hoshi WRT', body: 'hoshi_wrt', color: 'Blue', colour: '#1851db', spec: 'Rally blue · AWD',
     bark: 'Hoshi WRT. All-wheel grip, eats San Francisco hills for breakfast. Built for tight corners and bad decisions.' },
   valor_duelist: { name: 'Valor Duelist', body: 'patrol', color: 'Red', colour: '#ffc51b', spec: 'Yellow · V8',
     bark: "Valor Duelist. Loud, heavy, sideways at thirty. If you want to shove a Hawk through a barrier, that's your hammer." },

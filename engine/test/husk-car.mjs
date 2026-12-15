@@ -470,16 +470,22 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
       world: { globals: dev.createBuffer({ label: 'g', size: 64 }), sunMap: {}, localLights: dev.createBuffer({ label: 'll', size: 64 }) },
     }
     dev.resetFrameUploads()
+    let hasDistantOnly = false
     let maxUploadsPerFrame = 0
     for (let f = 0; f < 120; f++) {
       hs.prepare(input)
       maxUploadsPerFrame = Math.max(maxUploadsPerFrame, dev.resetFrameUploads())
       await new Promise((r) => setTimeout(r, 0))
+      if (hs.hasFullPackReady('rove') && !hs.stats().models.rove.levelsReady[1]) {
+        assert.equal(hs.hasFullPackReady('rove', true), false, 'a distant mesh cannot stand in for the starter close-up')
+        hasDistantOnly = true
+      }
       if (hs.stats().uploadQueueBytes === 0) break
     }
     await hs.whenReady()
     assert.equal(hs.stats().uploadQueueBytes, 0, 'both phone models finish uploading')
     assert.ok(maxUploadsPerFrame <= 1, `at most 1 upload call per frame across multiple models (saw ${maxUploadsPerFrame})`)
+    assert.ok(hasDistantOnly && hs.hasFullPackReady('rove', true), 'the phone preview waits for L1 but does not require desktop L0')
     assert.deepEqual(hs.stats().levelsReady, [false, true, true, true, true], 'phone levelsReady has L0 false and L1..L4 true')
 
     // 3. collectAll keeps BOTH intact and damaged cars on their poly mesh (zero voxel pop-back!),

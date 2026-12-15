@@ -13,11 +13,13 @@ export const OPENING_WAIT_S = 90
 
 /** On a fresh drive or a resumed visit the first car waits for the renderer's
  * initial pipelines. A failed or superseded model can be released right away. */
-export async function waitForOpeningCar(alive: Pick<Living, 'heroStatus'>, car: Thing, live: () => boolean = () => true) {
+export async function waitForOpeningCar(alive: Pick<Living, 'heroStatus' | 'pieces'>, car: Thing, live: () => boolean = () => true) {
   const until = performance.now() + OPENING_WAIT_S * 1000
   while (car.alive && live()) {
-    const status = car.hero ? alive.heroStatus(car).status : 'ready'
-    if (car.state && status === 'ready') return true
+    const status = car.hero || car.husk ? alive.heroStatus(car).status : 'ready'
+    // A streamed Factory pack can still be uploading after the solver
+    // starts. The mesh pass hides this exact body's cells when it takes over.
+    if (car.state && status === 'ready' && (!car.husk || alive.pieces(car).body?.meshDrawn)) return true
     if (status === 'failed' || performance.now() >= until) return false
     await new Promise(requestAnimationFrame)
   }

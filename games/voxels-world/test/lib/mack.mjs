@@ -161,9 +161,22 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   assert.equal((await read()).car, model)
   const chosen = await page.evaluate(() => {
     const car = engine.alive.riding
-    return { name: car.name, powertrain: car.powertrain, wheels: car.motor.feet.map(f => [!!f.steers, !!f.drives]) }
+    const pack = car.husk && engine.huskStreet?.()?.models[car.husk.id]
+    return {
+      name: car.name, model: car.modelId, husk: car.husk?.id, wheelId: car.motor.wheels?.wheelId,
+      feet: car.wheelProfile?.feet?.length, bodyHidden: !!engine.alive.pieces(car).body?.meshDrawn,
+      near: pack?.levelsReady[pack.variant === 'phone' ? 1 : 0], powertrain: car.powertrain,
+      wheels: car.motor.feet.map(f => [!!f.steers, !!f.drives]),
+    }
   })
   assert.equal(chosen.name, STARTERS[model].name)
+  if (model === 'hoshi_wrt') {
+    assert.ok(chosen.near && chosen.bodyHidden, 'the near mesh replaces the coarse body before the keys are handed over')
+    assert.equal(chosen.model, model)
+    assert.equal(chosen.husk, model, 'the driver gets the live mesh reference, not the release file list')
+    assert.equal(chosen.feet, 4, 'the four wheel measurements are bound to the car')
+    assert.match(chosen.wheelId, /^hoshi_wrt_/, 'the starter uses its own Factory body and wheels')
+  }
   assert.equal(powertrainOf(chosen), model === 'saloon' ? 'electric' : 'combustion')
   if (model !== 'saloon') {
     assert.ok(chosen.wheels.some(([steers]) => steers) && chosen.wheels.some(([steers]) => !steers))

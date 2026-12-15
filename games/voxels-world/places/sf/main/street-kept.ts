@@ -60,7 +60,9 @@ export type Runs = { palette: number[]; runs: string; roles?: string[] }
 export type KeptLook = Runs & { size: [number, number, number]; per: number; low: [number, number, number]; surface?: string }
 
 /** A kept thing as `sf/kept.mjs` writes it: its body's cells and each part of its look as a palette and runs. */
-export type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & {
+export type Kept = Omit<Making, 'low' | 'cells' | 'fine' | 'husk' | 'ownWheels'> & {
+  wheelProfile?: unknown
+  husk?: Making['husk'] | { desktop: unknown; phone?: unknown; wheel?: unknown }
   body: Runs
   detail?: { png: string }
   fine?: KeptLook[]
@@ -260,7 +262,18 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     return out
   }
 
-  const decodeKept = async (file: string, m: Kept, paint?: number, matte = false, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
+  const heroModule = async () => {
+    let hv = deps.getHeroVehicleMod()
+    if (!hv) {
+      hv = await import('../../../../../engine/page/hero-vehicle.ts')
+      deps.setHeroVehicleMod(hv)
+    }
+    return hv
+  }
+
+  const decodeKept = async (file: string, record: Kept, paint?: number, matte = false, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
+    const { wheelProfile, husk, ...rest } = record
+    const m: typeof rest & Pick<Making, 'ownWheels' | 'husk'> = rest
     // Paint takes `paint`'s colour, and shines unless a garage sprayed it a matte finish (#711, paint.ts `coatOf`).
     const palette = (r: Runs, keepPolish = !matte) => r.palette.map((kind, i) => {
       if (!kind || r.roles?.[i] !== 'paint') return kind
@@ -268,15 +281,27 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     })
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
+    // The release stores a foot array and file descriptors. The live renderer
+    // consumes a validated profile and a model ID shared with the street pass.
+    if (wheelProfile !== undefined) {
+      const own = (await heroModule()).parseHeroWheels(wheelProfile, file)
+      if (!own || own.feet.length !== m.motor?.feet.length) throw new Error(`${file}: mismatched wheel profile`)
+      m.ownWheels = own
+    }
+    if (husk && 'desktop' in husk) {
+      if (!m.modelId) throw new Error(`${file}: missing mesh vehicle ID`)
+      const { huskFinishById } = await import('../../../../../engine/page/husk-materials.ts')
+      const finish = huskFinishById(respray?.finish)
+      const color = respray?.hex ? hexToPaint(respray.hex) : paint !== undefined || finish
+        ? (await import('../../../../../engine/page/fleet-lod2.ts')).carPaintOverrideFor({ body }, -1)?.color : undefined
+      m.husk = { id: m.modelId, ...(color ? { paint: { color, ...(finish ? { finish } : {}) } } : {}) }
+      m.coarseMesh = m.heroRestBox ?? { size: [m.size[0] * 4, m.size[1] * 4, m.size[2] * 4], per: 4, low: [0, 0, 0] }
+    } else if (husk) m.husk = husk
     const rawLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
     let hero: VehicleHero | undefined
     if (m.heroMesh && !far) {
       // Local solo mesh cars keep only the 10 cm coarse `cells` core; skip decoding/baking 2.5 cm fine & 1.25 cm cabin voxel skins (#1141).
-      let hv = deps.getHeroVehicleMod()
-      if (!hv) {
-        hv = await import('../../../../../engine/page/hero-vehicle.ts')
-        deps.setHeroVehicleMod(hv)
-      }
+      const hv = await heroModule()
       try {
         // Keep POLISHED_BIT intact when sampling hero factory paint so Satin/Brushed resprays preserve factory colour when no custom colour is chosen (#930).
         const heroCells = matte ? unrun({ ...m.body, palette: palette(m.body, true) }, m.size[0] * m.size[1] * m.size[2], Int32Array) : cells
