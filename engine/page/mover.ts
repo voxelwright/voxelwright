@@ -629,8 +629,14 @@ async function handle(data: Ask): Promise<void> {
     if (!answered(ask)) {
       if (ask.ackPredict !== undefined) core.paged_predict_ack?.(ask.ackPredict)
       // An edit may leave the solver something to do where nothing moves (a pole it cut the foot of, #1450): the page,
-      // which steps a world only while it is busy, is told that it is. (Where something moved already it steps anyway.)
-      if (rested && core.bodies_count() > 0) post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) }, ask.age)
+      // which steps a world only while it is busy, is told that it is. Also dispatch any remaining overflow or refused
+      // rubble stamp batch immediately after an `ackRubbleStamp` so an idle solver never strands pending rubble (#1778).
+      const pagedSbv = (ask.ackRubbleStamp !== undefined || (rested && core.bodies_count() > 0))
+        ? collectPagedSbv(core)
+        : undefined
+      if ((rested && core.bodies_count() > 0) || pagedSbv?.rubbleStampWords) {
+        post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv }, ask.age)
+      }
       return
     }
     if ((ask.regionRegister || ask.breakawayRegister) && ask.repair === undefined && ask.tick === undefined && ask.hang === undefined && !(ask.blast || ask.release || ask.cleave || ask.combat || ask.ball || ask.spawn || ask.figure || ask.ragdoll || ask.ignite)) {
@@ -677,24 +683,32 @@ async function handle(data: Ask): Promise<void> {
     if (ask.displayHit !== undefined && !coreBudget?.shopWindows) throw new Error('Display recovery requires a stocked solo mover')
     const n = ask.release && ask.displayHit !== undefined ? core.bodies_replay_display_blast!(...ask.release, ask.radius ?? 1, ask.displayCursor ?? 0)
       : ask.cleave ? cleft(ask.cleave) : ask.combat ? fight(core, ask.combat) : ask.ball ? core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind) : ask.release ? core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0) : ask.blast ? core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0) : advanceOrFlush(ask.tick)
-    // Phase 4C (#1778): In `?brickmap=paged` mode, evaluate brick-level 6-face connectivity and
-    // load-bearing stress around substantial blast craters so overhangs release as Dynamic SBVs.
-    let outLen = n
+    // Copy primary blast/action output BEFORE running any secondary brick-level structural check so
+    // `bodies_structural_brick_check` never overwrites blast words, then flush and append any detached
+    // structural words cleanly without leaving `out_pending` stale for the next tick (#1778).
+    let words = wasmView(Uint32Array, core.memory, core.bodies_words(), n).slice()
     if (coreBudget?.pagedMode && ask.blast && (ask.radius ?? 0) >= 6 && (ask.radius ?? 0) <= 24 && core.bodies_structural_brick_check) {
       const [bx, by, bz] = ask.blast
       const lowX = (Math.round(bx) - 12) & ~3
       const lowY = (Math.round(by) - 8) & ~3
       const lowZ = (Math.round(bz) - 12) & ~3
       const detached = core.bodies_structural_brick_check(lowX, lowY, lowZ, 6, 10, 6)
-      if (detached > 0) outLen = core.bodies_said()
+      if (detached > 0) {
+        const extraLen = core.bodies_flush ? core.bodies_flush() : 0
+        if (extraLen > 0) {
+          const extra = wasmView(Uint32Array, core.memory, core.bodies_words(), extraLen)
+          const merged = new Uint32Array(words.length + extra.length)
+          merged.set(words, 0)
+          merged.set(extra, words.length)
+          words = merged
+        }
+      }
     }
     if (ask.ackPredict !== undefined) core.paged_predict_ack?.(ask.ackPredict)
     // On phones an overlapping job can defer even a small release to a
     // later step. Only acknowledge the prefix whose cuts have all been sent.
     const displayThrough = ask.displayHit ?? ask.displayThrough
     const outcome = coreBudget?.shopWindows ? displayOutcome(core, ask) : undefined
-    // The call first, then the memory: making bodies may have grown it.
-    const words = wasmView(Uint32Array, core.memory, core.bodies_words(), outLen).slice()
     // Immediate chips and secondary collapses can both decide stock cuts,
     // even when there is no pending player hit to acknowledge.
     if (displayThrough !== undefined) sendDisplayReceipt(words, displayThrough, outcome, ask.age)
@@ -707,7 +721,7 @@ async function handle(data: Ask): Promise<void> {
     // A birth that failed says 0 (#398): the page's waiters for it (living.ts, person.ts, ragdolls) are answered in
     // order, and the next birth's id does not go to the wrong one.
     dead = true
-    post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) }, ask.age)
+    post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), ...(ask.regionRegister ? { regionHandle: 0 } : {}), ...(ask.breakawayRegister ? { breakawayId: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) }, ask.age)
     // After the answer, never before it: a closed worker posts nothing more, and answers no ping (bay.ts `share`).
     ;(self as unknown as { close?: () => void }).close?.()
   }

@@ -19,7 +19,9 @@ export interface Born {
 export interface Placed { id: number; pos: [number, number, number]; rot: [number, number, number, number] }
 export interface Told {
   /** Rows (`boxes` omitted: 5 words each) or 3D boxes (`boxes: true`: 7 words each) of cells set or emptied, in the order to apply them. */
-  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number]; boxes?: true; displayCut?: true }[]
+  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number]; boxes?: true; displayCut?: true; /** Owned solver edit serials absorbed into batched SBV rubble immediately before this edit (#1778). */ serialBefore?: number }[]
+  /** Owned solver edit serials absorbed into batched SBV rubble after the last ordinary edit in this answer (#1778). */
+  serialSkips: number
   born: Born[]
   /** Bodies that are cells again, and where they lay. */
   gone: Placed[]
@@ -82,11 +84,11 @@ export const STRUCK_ROAD_LOAD = 32
 export const STRUCK_POST = 64
 export interface Struck { a: number; b: number; at: [number, number, number]; speed: number; push: number; kindA: number; kindB: number; flags: number }
 
-const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19
+const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19, EDIT_SKIP = 20
 const SKIN_CLIP_HEADER = 17, SKIN_CLIP_MAX_DIM = 256, SKIN_CLIP_MAX_WORDS = SKIN_CLIP_HEADER + Math.ceil((SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM) / 32)
 
 /** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
-const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER, [FELLED]: 8, [PLOUGH]: 5 }
+const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER, [FELLED]: 8, [PLOUGH]: 5, [EDIT_SKIP]: 0 }
 const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CUT]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS, [PLOUGH]: 5 }
 /** Whether a record of `n` words at `at` lies inside the words and is the shape its kind says. Unknown kinds only need to fit. */
 export function fits(tag: number, n: number, at: number, length: number, words?: Uint32Array): boolean {
@@ -115,7 +117,7 @@ export interface ToldScratch {
 
 export function createToldScratch(): ToldScratch {
   return {
-    told: { edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], ploughed: [], live: [], figures: [], poses: [], skinClips: [], felled: [] },
+    told: { edits: [], serialSkips: 0, born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], ploughed: [], live: [], figures: [], poses: [], skinClips: [], felled: [] },
     movePool: [],
   }
 }
@@ -123,18 +125,19 @@ export function createToldScratch(): ToldScratch {
 export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch): Told {
   const f = new Float32Array(words.buffer, words.byteOffset, words.length), i32 = new Int32Array(words.buffer, words.byteOffset, words.length)
   const told = scratch.told, movePool = scratch.movePool
-  told.edits.length = 0; told.born.length = 0; told.gone.length = 0; told.dust.length = 0; told.broke.length = 0
+  told.edits.length = 0; told.serialSkips = 0; told.born.length = 0; told.gone.length = 0; told.dust.length = 0; told.broke.length = 0
   told.fire = null; told.moves.length = 0; told.water = null; told.bursts.length = 0; told.struck.length = 0; told.ploughed.length = 0
   told.live.length = 0; told.figures.length = 0; told.poses.length = 0; told.skinClips.length = 0; told.felled.length = 0
-  let moveCount = 0
+  let moveCount = 0, pendingSerialSkips = 0
   const placed = (at: number): Placed => ({ id: words[at], pos: [f[at + 1], f[at + 2], f[at + 3]], rot: [f[at + 4], f[at + 5], f[at + 6], f[at + 7]] })
   for (let i = 0; i + 2 <= words.length;) {
     const tag = words[i], n = words[i + 1], at = i + 2
     // A record that would run past the words, or is shorter than its kind's fixed part, or not whole strides of it, is
     // not one (#81): reading stops there with what was read. Words from another's server must not freeze the tab.
     if (!fits(tag, n, at, words.length, words)) break
-    if (tag === EDIT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n) })
-    else if (tag === EDIT_BOXES || tag === DISPLAY_CUT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true, ...(tag === DISPLAY_CUT ? { displayCut: true as const } : {}) })
+    if (tag === EDIT_SKIP) pendingSerialSkips++
+    else if (tag === EDIT) { told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), ...(pendingSerialSkips ? { serialBefore: pendingSerialSkips } : {}) }); pendingSerialSkips = 0 }
+    else if (tag === EDIT_BOXES || tag === DISPLAY_CUT) { told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true, ...(tag === DISPLAY_CUT ? { displayCut: true as const } : {}), ...(pendingSerialSkips ? { serialBefore: pendingSerialSkips } : {}) }); pendingSerialSkips = 0 }
     else if (tag === BORN) told.born.push({ id: words[at], cells: words[at + 1] & 0x7fffffff, carved: words[at + 1] >>> 31 === 1, size: [words[at + 2], words[at + 3], words[at + 4]], com: [f[at + 5], f[at + 6], f[at + 7]], low: [i32[at + 8], i32[at + 9], i32[at + 10]], faces: words.slice(at + 11, at + n) })
     else if (tag === GONE) told.gone.push(placed(at))
     else if (tag === DUST) told.dust.push({ at: [f[at], f[at + 1], f[at + 2]], kind: words[at + 3], amount: words[at + 4] })
@@ -184,6 +187,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
     i = at + n
   }
   told.moves.length = moveCount
+  told.serialSkips = pendingSerialSkips
   return told
 }
 

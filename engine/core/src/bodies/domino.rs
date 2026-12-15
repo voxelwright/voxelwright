@@ -277,10 +277,11 @@ impl Bodies {
                     0.5 * (s_max[2] - s_min[2]),
                 ];
                 let c_loc = turn(q_inv, sub(s_mid, b.pos));
+                // `inv_rot` is row-major (`v_loc = inv_rot * v_world`), so local extents project along rows.
                 let h_loc = [
-                    inv_rot[0][0].abs() * s_half[0] + inv_rot[1][0].abs() * s_half[1] + inv_rot[2][0].abs() * s_half[2],
-                    inv_rot[0][1].abs() * s_half[0] + inv_rot[1][1].abs() * s_half[1] + inv_rot[2][1].abs() * s_half[2],
-                    inv_rot[0][2].abs() * s_half[0] + inv_rot[1][2].abs() * s_half[1] + inv_rot[2][2].abs() * s_half[2],
+                    inv_rot[0][0].abs() * s_half[0] + inv_rot[0][1].abs() * s_half[1] + inv_rot[0][2].abs() * s_half[2],
+                    inv_rot[1][0].abs() * s_half[0] + inv_rot[1][1].abs() * s_half[1] + inv_rot[1][2].abs() * s_half[2],
+                    inv_rot[2][0].abs() * s_half[0] + inv_rot[2][1].abs() * s_half[1] + inv_rot[2][2].abs() * s_half[2],
                 ];
                 let obb_min = [veh_loc_min[0] - h_loc[0], veh_loc_min[1] - h_loc[1], veh_loc_min[2] - h_loc[2]];
                 let obb_max = [veh_loc_max[0] + h_loc[0], veh_loc_max[1] + h_loc[1], veh_loc_max[2] + h_loc[2]];
@@ -604,7 +605,6 @@ impl Bodies {
             // 2. Carve the impacting Dynamic SBV's leading edge through `self.carve_body` so joint
             //    re-anchoring, burning-cell redistribution, valid 11-word `BORN` headers, and split-body
             //    births all go through the single authoritative carve finalization path (#1778).
-            let impacting_speed_before = dot(self.list[bi].vel, self.list[bi].vel).sqrt();
             let impact_dir_into_target = scale(impact_nrm, -1.0);
             let can_carve_dyn = self.list[bi].count >= WHOLE * 2;
             self.list[bi].domino_cooldown = DOMINO_BODY_COOLDOWN_S;
@@ -659,12 +659,19 @@ impl Bodies {
             let (detached_count, spawned_ids) = self.release_brick_structure(low_cell, brick_dims, true);
 
             // Transfer a strictly mass- and energy-bounded share of horizontal topple momentum from
-            // the impacting slab to newly detached Tower B clusters (skip degenerate vertical hits).
+            // the surviving impacting slab's REMAINING forward velocity along `push_dir` (`v_along > 0`).
+            // Skip degenerate vertical hits, destroyed survivors, and tangential/separating survivors so
+            // total kinetic energy (`KE_imp + KE_rel_trans + KE_rel_rot`) never increases (#1778).
             let horiz = [impact_dir_into_target[0], 0.0, impact_dir_into_target[2]];
             let h_len = crate::math::fast_hypot(horiz[0], horiz[2]);
-            if !spawned_ids.is_empty() && h_len > 1e-4 && impacting_speed_before > 1e-3 {
+            if !spawned_ids.is_empty() && h_len > 1e-4 {
                 let push_dir = [horiz[0] / h_len, 0.0, horiz[2] / h_len];
                 let tip_spin_axis = [push_dir[2], 0.0, -push_dir[0]];
+                let surv_state = self
+                    .list
+                    .iter()
+                    .find(|b| b.id == cand.body_id && b.inv_mass > 0.0)
+                    .map(|b| (1.0 / b.inv_mass, dot(b.vel, push_dir)));
                 let mut rel_mass = 0.0f32;
                 for &sid in &spawned_ids {
                     if let Some(sb) = self.list.iter().find(|b| b.id == sid) {
@@ -673,32 +680,27 @@ impl Bodies {
                         }
                     }
                 }
-                // Inelastic momentum transfer: `dv_rel <= (m_imp / (m_imp + m_rel)) * v_in`, never adding energy.
-                let v_in = cand.max_closing.min(impacting_speed_before);
-                let imp_mass_surv = self
-                    .list
-                    .iter()
-                    .find(|b| b.id == cand.body_id && b.inv_mass > 0.0)
-                    .map_or(body_mass, |b| 1.0 / b.inv_mass);
-                if rel_mass > 0.0 && v_in > 0.0 {
-                    let inelastic_share = (imp_mass_surv / (imp_mass_surv + rel_mass)).clamp(0.0, 0.65);
-                    let dv_rel = (v_in * inelastic_share * 0.45).min(24.0);
-                    let total_impulse = dv_rel * rel_mass;
-                    for &sid in &spawned_ids {
-                        if let Some(sb) = self.list.iter_mut().find(|b| b.id == sid) {
-                            let dv = scale(push_dir, dv_rel);
-                            sb.vel = add(sb.vel, dv);
-                            let height_est = (sb.size[1] as f32).max(4.0);
-                            let omega = (dv_rel / height_est).min(1.5);
-                            sb.spin = add(sb.spin, scale(tip_spin_axis, omega));
-                            sb.domino_cooldown = DOMINO_BODY_COOLDOWN_S * 0.5;
-                            sb.rouse();
+                if let Some((imp_mass_surv, v_along)) = surv_state {
+                    let v_in = cand.max_closing.min(v_along);
+                    if rel_mass > 0.0 && v_in > 1e-3 {
+                        // Inelastic 1D transfer: `dv_rel = 0.45 * v_in * m_imp / (m_imp + m_rel)`,
+                        // `dv_recoil = dv_rel * m_rel / m_imp <= 0.45 * v_along < v_along`.
+                        // Strictly dissipates energy (`dKE_total <= -0.7 * J * v_along < 0`).
+                        let inelastic_share = (imp_mass_surv / (imp_mass_surv + rel_mass)).clamp(0.0, 0.65);
+                        let dv_rel = (v_in * inelastic_share * 0.45).min(24.0);
+                        let dv_recoil = dv_rel * (rel_mass / imp_mass_surv);
+                        for &sid in &spawned_ids {
+                            if let Some(sb) = self.list.iter_mut().find(|b| b.id == sid) {
+                                let dv = scale(push_dir, dv_rel);
+                                sb.vel = add(sb.vel, dv);
+                                let height_est = (sb.size[1] as f32).max(4.0);
+                                let omega = (dv_rel / height_est).min(1.5);
+                                sb.spin = add(sb.spin, scale(tip_spin_axis, omega));
+                                sb.domino_cooldown = DOMINO_BODY_COOLDOWN_S * 0.5;
+                                sb.rouse();
+                            }
                         }
-                    }
-                    // Equal-and-opposite linear recoil on the surviving impacting slab (strictly bounded).
-                    if let Some(imp) = self.list.iter_mut().find(|b| b.id == cand.body_id) {
-                        if imp.inv_mass > 0.0 {
-                            let dv_recoil = (total_impulse * imp.inv_mass).min(v_in * 0.55);
+                        if let Some(imp) = self.list.iter_mut().find(|b| b.id == cand.body_id) {
                             imp.vel = sub(imp.vel, scale(push_dir, dv_recoil));
                         }
                     }

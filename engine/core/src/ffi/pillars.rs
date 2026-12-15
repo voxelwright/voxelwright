@@ -1480,8 +1480,8 @@ pub extern "C" fn eqs_find_cover_live(
         return 0;
     }
     INSTANCE.with_borrow_mut(|i| {
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         i.nav.sync_edits(&bodies.ground);
         let mut live = LiveBodiesWorld::new(bodies, [ox, oy, oz], radius);
         eqs::query_cover(&mut i.nav.cache, &mut live, ox, oy, oz, tx, ty, tz, radius)

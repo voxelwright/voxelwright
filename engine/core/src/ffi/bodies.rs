@@ -1103,6 +1103,13 @@ pub extern "C" fn bodies_rubble_stamp_drain() -> usize {
         if !newly.is_empty() {
             i.rubble_stamp_runs.append(&mut newly);
         }
+        // Freeze the active in-flight batch (`rubble_stamp_batch_id != 0`) until it is explicitly
+        // acknowledged via `bodies_rubble_stamp_ack(batch_id)` (or consumed in-instance by
+        // `paged_stamp_rubble`). Newly settled runs append strictly behind `rubble_stamp_batch_len`
+        // so acknowledging the original batch can never silently consume later settlements (#1778).
+        if i.rubble_stamp_batch_id != 0 {
+            return i.rubble_stamp_words.len();
+        }
         if !i.rubble_stamp_runs.is_empty() {
             let staged = std::mem::take(&mut i.rubble_stamp_runs);
             let reconciled = bodies::Bodies::reconcile_rubble_runs(&mut moving(i).ground, &staged);
@@ -1112,17 +1119,16 @@ pub extern "C" fn bodies_rubble_stamp_drain() -> usize {
             i.rubble_stamp_runs = batch;
             i.rubble_stamp_runs.extend(remaining);
             if i.rubble_stamp_batch_len > 0 {
-                if i.rubble_stamp_batch_id == 0 {
-                    i.rubble_stamp_batch_id = i.rubble_stamp_next_batch;
-                    i.rubble_stamp_next_batch = i.rubble_stamp_next_batch.wrapping_add(1).max(1);
-                }
+                i.rubble_stamp_batch_id = i.rubble_stamp_next_batch;
+                i.rubble_stamp_next_batch = i.rubble_stamp_next_batch.wrapping_add(1).max(1);
             } else {
                 i.rubble_stamp_batch_id = 0;
+                i.rubble_stamp_words.clear();
             }
         } else {
             i.rubble_stamp_batch_id = 0;
             i.rubble_stamp_batch_len = 0;
-            i.rubble_stamp_words = bodies::Bodies::encode_runs_words(&[]);
+            i.rubble_stamp_words.clear();
         }
         i.rubble_stamp_words.len()
     })

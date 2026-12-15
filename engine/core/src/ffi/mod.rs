@@ -333,35 +333,48 @@ pub(super) fn prune_phone_ground_edits(i: &mut Instance) {
 }
 
 
-pub(super) fn make_bodies(finer: bool, keep_limit: Option<usize>, budget: Option<(crate::bodies::Tier, usize, usize, usize)>) -> Box<crate::bodies::Bodies> {
+#[derive(Clone, Copy)]
+pub(super) struct BodiesConfig {
+    pub(super) finer: bool,
+    pub(super) keep_limit: Option<usize>,
+    pub(super) budget: Option<(crate::bodies::Tier, usize, usize, usize)>,
+    pub(super) sbv_rubble_batched: bool,
+    pub(super) sbv_budget: Option<usize>,
+}
+
+impl Instance {
+    #[inline]
+    pub(super) fn bodies_config(&self) -> BodiesConfig {
+        BodiesConfig {
+            finer: self.scratch.finer,
+            keep_limit: self.keep_limit,
+            budget: self.budget,
+            sbv_rubble_batched: self.sbv_rubble_batched,
+            sbv_budget: self.sbv_budget,
+        }
+    }
+}
+
+pub(super) fn make_bodies(cfg: BodiesConfig) -> Box<crate::bodies::Bodies> {
     let mut b = Box::new(crate::bodies::Bodies::new());
-    b.ground.scratch.finer = finer;
-    if let Some((tier, keeps, max_bodies, max_fires)) = budget {
+    b.ground.scratch.finer = cfg.finer;
+    if let Some((tier, keeps, max_bodies, max_fires)) = cfg.budget {
         b.set_budget(tier, keeps, max_bodies, max_fires);
-    } else if let Some(limit) = keep_limit {
+    } else if let Some(limit) = cfg.keep_limit {
         b.ground.set_keep_limit(limit);
+    }
+    b.sbv_rubble_batched = cfg.sbv_rubble_batched;
+    if let Some(cap) = cfg.sbv_budget {
+        b.set_sbv_budget(cap);
     }
     b
 }
 
 pub(super) fn moving(i: &mut Instance) -> &mut crate::bodies::Bodies {
-    // A solver made anew (after `world_forget`) is told what the last was: whether cells may hold finer cells,
-    // and any device tier / sector cache / play cap set by `world_budget` or `world_memory_budget`.
-    let (finer, keep_limit, budget, batched, sbv_cap) = (
-        i.scratch.finer,
-        i.keep_limit,
-        i.budget,
-        i.sbv_rubble_batched,
-        i.sbv_budget,
-    );
-    i.bodies.get_or_insert_with(|| {
-        let mut b = make_bodies(finer, keep_limit, budget);
-        b.sbv_rubble_batched = batched;
-        if let Some(cap) = sbv_cap {
-            b.set_sbv_budget(cap);
-        }
-        b
-    })
+    // A solver made anew (after `world_forget` / `world_podium`) inherits finer mode, device tier /
+    // sector cache / play cap, and paged SBV rubble batching + budget settings (#1778).
+    let cfg = i.bodies_config();
+    i.bodies.get_or_insert_with(|| make_bodies(cfg))
 }
 
 /// Returns the solver for a call whose return value is `b.out.len()`, clearing `b.out` unless a preceding

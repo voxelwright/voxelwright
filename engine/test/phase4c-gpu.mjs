@@ -175,14 +175,15 @@ try {
     pagedCore.world_forget()
     const pagedOpened = pagedCore.paged_open(262144)
 
-    // Lay a real flat asphalt floor (`Edit::Boxes` tag = 5, ASPHALT = 3) at y = 0..4 so the slab settles cleanly.
-    const floorWords = new Int32Array([5, 1, 0, 64, 0, 4, 0, 64, 3])
+    // Lay a real flat asphalt floor (`Edit::Boxes` tag = 5, ASPHALT = 6) at y = 0..4 and clear air
+    // at y = 4..48 so the slab falls through empty air and settles cleanly onto y = 4 (Finding #14).
+    const floorWords = new Int32Array([5, 2, 0, 64, 0, 4, 0, 64, 6, 0, 64, 4, 48, 0, 64, 0])
     const floorPtr = moverCore.edits_room(floorWords.length)
     new Int32Array(moverCore.memory.buffer, floorPtr, floorWords.length).set(floorWords)
     moverCore.world_edit(-1)
-    const floorSolid = moverCore.world_kind(32, 2, 32) !== 0
+    const floorSolid = moverCore.world_kind(32, 2, 32) === 6 && moverCore.world_kind(32, 6, 32) === 0
 
-    // Register 8x8x8 hollow mixed-material slab at [28, 12, 28] with real encoded GPU `poolRoot`!
+    // Register 8x8x8 hollow mixed-material slab in clear air at [28, 12, 28] with real encoded GPU `poolRoot`!
     const regPtr = moverCore.edits_room(slabCells.length)
     new Int32Array(moverCore.memory.buffer, regPtr, slabCells.length).set(slabCells)
     const handle = moverCore.bodies_region_register(encoded.poolRoot, 28, 12, 28, 8, 8, 8, 0)
@@ -271,15 +272,20 @@ try {
     const midIdx = (Math.floor(H / 2) * W + Math.floor(W / 2)) * 4
     const centerHoleClear = sbvPixels[midIdx] + sbvPixels[midIdx + 1] + sbvPixels[midIdx + 2] < 0.01
 
-    // Step moverCore until slab settles -> drain identified batch -> stamp into SEPARATE pagedCore -> ack moverCore!
+    // Step moverCore until slab 1 settles on y=4 -> drain frozen batch 1 -> settle slab 2 BEFORE ack
+    // (batch 1 MUST stay frozen with identical batchId & word count!) -> stamp batch 1 into SEPARATE
+    // pagedCore -> ack batch 1 -> drain batch 2 (slab 2 preserved!) -> stamp & ack batch 2 -> drain 0!
     let settledStep = -1
     let stampWordsLen = 0
     let batchId = 0
     let retryWordsLen = -1
     let retryBatchId = -1
+    let batch2WordsLen = -1
+    let batch2Id = -1
     let serialDelta = 0
     let ackResult = 0
     let redrainLen = -1
+    let settledOnFloor = false
     const revBefore = pagedCore.paged_stat(4)
     const ackBefore = pagedCore.paged_stat(5)
     let stampedResult = -1
@@ -290,15 +296,29 @@ try {
         settledStep = step
         stampWordsLen = nWords
         batchId = moverCore.bodies_rubble_stamp_batch_id()
-        // Before ack, a retry drain must yield the exact same batch id and word count.
+        settledOnFloor = moverCore.world_kind(29, 5, 29) !== 0
+        serialDelta = moverCore.bodies_rubble_stamp_serials()
+        // Settle a second slab at [44, 6, 28] BEFORE acking batch 1 to prove batch 1 stays frozen (Finding #3).
+        const regPtr2 = moverCore.edits_room(slabCells.length)
+        new Int32Array(moverCore.memory.buffer, regPtr2, slabCells.length).set(slabCells)
+        const handle2 = moverCore.bodies_region_register(encoded.poolRoot, 44, 6, 28, 8, 8, 8, 0)
+        moverCore.bodies_region_detach(handle2, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0)
+        for (let s2 = 0; s2 < 180; s2++) {
+          moverCore.bodies_advance(1 / 60)
+          if (moverCore.bodies_count() === 0) break
+        }
+        // Re-drain while batch 1 is still unacked: MUST return exact same batchId and word count!
         retryWordsLen = moverCore.bodies_rubble_stamp_drain()
         retryBatchId = moverCore.bodies_rubble_stamp_batch_id()
-        serialDelta = moverCore.bodies_rubble_stamp_serials()
         const runs = new Int32Array(moverCore.memory.buffer, moverCore.bodies_rubble_stamp_ptr(), nWords).slice()
         const dst = pagedCore.edits_room(runs.length)
         new Int32Array(pagedCore.memory.buffer, dst, runs.length).set(runs)
         stampedResult = pagedCore.paged_stamp_rubble(ackBefore + 1)
         ackResult = moverCore.bodies_rubble_stamp_ack(batchId)
+        // Now slab 2's rubble must appear as a distinct batch 2 (never lost when batch 1 was acked!).
+        batch2WordsLen = moverCore.bodies_rubble_stamp_drain()
+        batch2Id = moverCore.bodies_rubble_stamp_batch_id()
+        if (batch2Id > 0) moverCore.bodies_rubble_stamp_ack(batch2Id)
         redrainLen = moverCore.bodies_rubble_stamp_drain()
         break
       }
@@ -306,6 +326,36 @@ try {
     const revAfter = pagedCore.paged_stat(4)
     const ackAfter = pagedCore.paged_stat(5)
     const activeAfterSettle = moverCore.bodies_sbv_sync()
+
+    // Verify Finding #5: `world_forget` + `nav_rebake_budget(0, 0, 0)` preserves `sbv_rubble_batched = 1`.
+    moverCore.world_forget()
+    moverCore.nav_rebake_budget?.(32, 32, 0)
+    const floorPtrNav = moverCore.edits_room(floorWords.length)
+    new Int32Array(moverCore.memory.buffer, floorPtrNav, floorWords.length).set(floorWords)
+    moverCore.world_edit(-1)
+    const regPtrNav = moverCore.edits_room(slabCells.length)
+    new Int32Array(moverCore.memory.buffer, regPtrNav, slabCells.length).set(slabCells)
+    const handleNav = moverCore.bodies_region_register(encoded.poolRoot, 28, 6, 28, 8, 8, 8, 0)
+    moverCore.bodies_region_detach(handleNav, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0)
+    let navDupPlainEdits = 0
+    let navBatchedWords = 0
+    for (let s = 0; s < 180; s++) {
+      const wn = moverCore.bodies_advance(1 / 60)
+      if (wn > 0) {
+        const wbuf = new Uint32Array(moverCore.memory.buffer, moverCore.bodies_words(), wn)
+        for (let k = 0; k + 2 <= wbuf.length;) {
+          const tag = wbuf[k], len = wbuf[k + 1]
+          if (tag === 1) navDupPlainEdits++
+          k += 2 + len
+        }
+      }
+      const dn = moverCore.bodies_rubble_stamp_drain()
+      if (dn > 2) {
+        navBatchedWords = dn
+        moverCore.bodies_rubble_stamp_ack(moverCore.bodies_rubble_stamp_batch_id())
+        break
+      }
+    }
 
     // ── Part 2: Live core.wasm Breakaway Support (f32 dip) & Domino Crush FFI Exports ──
     const breakawayId = moverCore.bodies_breakaway_register(10, 4, 10, 12, 24, 12, 0.10, 0)
@@ -655,6 +705,11 @@ try {
         batchId,
         retryWordsLen,
         retryBatchId,
+        batch2WordsLen,
+        batch2Id,
+        settledOnFloor,
+        navDupPlainEdits,
+        navBatchedWords,
         serialDelta,
         ackResult,
         redrainLen,
@@ -704,11 +759,13 @@ try {
     `4B -> 4A moving Dynamic SBV sun shadows stamped into SunMaps (tiles=${p.sunTilesStamped})`,
   )
   check(
-    p.settledStep >= 0 && p.stampWordsLen > 2 && p.batchId > 0
+    p.settledStep >= 0 && p.settledOnFloor && p.stampWordsLen > 2 && p.batchId > 0
       && p.retryWordsLen === p.stampWordsLen && p.retryBatchId === p.batchId
+      && p.batch2Id > p.batchId && p.batch2WordsLen > 2
       && p.serialDelta >= 1 && p.ackResult === 1 && p.redrainLen === 0
+      && p.navDupPlainEdits === 0 && p.navBatchedWords > 2
       && p.stampedResult >= 0 && p.revAfter > p.revBefore && p.ackAfter === p.ackBefore + 1 && p.activeAfterSettle === 0,
-    `Cross-instance moverCore -> pagedCore rubble stamp + retry + ack + serial lockstep (${JSON.stringify({ settledStep: p.settledStep, batchId: p.batchId, serials: p.serialDelta, ackRes: p.ackResult, redrainLen: p.redrainLen, rev: `${p.revBefore}->${p.revAfter}` })})`,
+    `Cross-instance moverCore -> pagedCore frozen-batch + nav-reset + floor-settle lockstep (${JSON.stringify({ settledStep: p.settledStep, onFloor: p.settledOnFloor, b1: [p.batchId, p.stampWordsLen], b2: [p.batch2Id, p.batch2WordsLen], navDup: p.navDupPlainEdits, redrainLen: p.redrainLen, rev: `${p.revBefore}->${p.revAfter}` })})`,
   )
   check(
     result.ffi4c.breakawayId > 0 && result.ffi4c.dominoCrushCountFfi === 0,

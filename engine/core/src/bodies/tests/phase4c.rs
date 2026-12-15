@@ -5,6 +5,7 @@
 //! - Phase 4B -> 4A DynamicSbvDesc COM-relative `local_origin`, sub-voxel exactness, and f64 UTM precision
 
 use super::*;
+use crate::bodies::living::tests::records;
 use crate::kinds::{ASPHALT, BRICK, CONCRETE, GLASS, OWN, STEEL, kind};
 use crate::sbv::{RegionHandle, RegionState, SBV_FLAG_TRANSLUCENT, unpack_extents};
 use crate::scratch::BoxRun;
@@ -526,5 +527,102 @@ fn breakaway_overflow_guard_rotated_clearance_and_stacked_dip_cap() {
         dip <= 0.135,
         "simultaneous breakaway legs must not stack speed dip past 12% cap (got {:.1}%)",
         dip * 100.0
+    );
+}
+
+#[test]
+fn rereview_regressions_zero_root_born_pitch_yaw_obb_energy_and_edit_skip() {
+    let mut bodies = Bodies::with_unshifted_origin();
+    flat_asphalt_plain(&mut bodies, 2400);
+
+    // 1. Finding #7: zero-root detach_region MUST emit a valid 11-word BORN record for pieces.ts fallback.
+    let h0 = bodies
+        .register_region(vec![kind(BRICK, OWN); 4 * 4 * 4], [4, 4, 4], [700, 2410, 4040], 0, 0)
+        .expect("zero-root region must register");
+    bodies.out.clear();
+    let id0 = bodies.detach_region(h0, [0.0, -2.0, 0.0], [0.0; 3]).expect("zero-root detach");
+    let born_recs = records(&bodies.out, BORN);
+    assert_eq!(born_recs.len(), 1, "zero-root detach_region must emit exactly one BORN record");
+    assert!(born_recs[0].len() >= 11, "BORN header must have >= 11 words");
+    assert_eq!(born_recs[0][0], id0, "BORN id must match detached body_id");
+    assert_eq!(born_recs[0][1] & 0x7fff_ffff, 64, "BORN cell count must be 64");
+    assert_eq!([born_recs[0][2], born_recs[0][3], born_recs[0][4]], [4, 4, 4]);
+
+    // 2. Finding #7: release_brick_structure MUST emit BORN records for detached BrickGraph clusters.
+    bodies.ground.push(
+        Edit::Boxes(vec![BoxRun {
+            x0: 740, x1: 748, y0: 2420, y1: 2428, z0: 4040, z1: 4048, kind: kind(BRICK, OWN),
+        }]),
+        false,
+        None,
+    );
+    bodies.out.clear();
+    let (detached, spawned) = bodies.release_brick_structure([736, 2416, 4036], [4, 4, 4], true);
+    assert_eq!(detached, 1);
+    assert_eq!(spawned.len(), 1);
+    let struct_borns = records(&bodies.out, BORN);
+    assert_eq!(struct_borns.len(), 1, "release_brick_structure must emit BORN for pieces.ts fallback");
+    assert_eq!(struct_borns[0][0], spawned[0]);
+
+    // 3. Finding #4: batched SBV settle emits EDIT_SKIP (tag 20, len 0) and zero EDIT records.
+    let mut b_skip = Bodies::with_unshifted_origin();
+    flat_asphalt_plain(&mut b_skip, 2400);
+    b_skip.sbv_rubble_batched = true;
+    let hs = b_skip
+        .register_region(vec![kind(BRICK, OWN); 4 * 4 * 4], [4, 4, 4], [700, 2402, 4040], 0x33, 0)
+        .unwrap();
+    b_skip.detach_region(hs, [0.0, -2.0, 0.0], [0.0; 3]).unwrap();
+    let mut edit_skips = 0usize;
+    let mut plain_edits = 0usize;
+    for _ in 0..240 {
+        b_skip.out.clear();
+        b_skip.advance(STEP);
+        edit_skips += records(&b_skip.out, EDIT_SKIP).len();
+        plain_edits += records(&b_skip.out, EDIT).len();
+        if edit_skips > 0 {
+            break;
+        }
+    }
+    assert!(edit_skips >= 1, "batched SBV settle must emit EDIT_SKIP serial marker");
+    assert_eq!(plain_edits, 0, "batched SBV settle must emit zero duplicate EDIT records");
+
+    // 4. Finding #9: combined pitch + yaw OBB breakaway narrow phase projects support extents along rows of inv_rot.
+    let mut b_py = Bodies::with_unshifted_origin();
+    flat_asphalt_plain(&mut b_py, 2400);
+    // Tall thin support at x=730..732, y=2401..2431, z=4044..4046.
+    let s_lo = [730, 2401, 4044];
+    let s_hi = [732, 2431, 4046];
+    b_py.ground.push(
+        Edit::Boxes(vec![BoxRun {
+            x0: s_lo[0], x1: s_hi[0], y0: s_lo[1], y1: s_hi[1], z0: s_lo[2], z1: s_hi[2],
+            kind: kind(WOOD, OWN),
+        }]),
+        false,
+        None,
+    );
+    let sid_py = b_py.register_breakaway_support(s_lo, s_hi, 0.08, RegionHandle::NONE);
+    assert!(sid_py > 0);
+    let car_py = spawn_test_car(&mut b_py, [700, 2408, 4036], 500.0);
+    {
+        // Combined pitch (35 deg about Z) + yaw (35 deg about Y), moving directly through the support column.
+        let p = 35.0_f32.to_radians() * 0.5;
+        let y = 35.0_f32.to_radians() * 0.5;
+        let qp = [0.0, 0.0, p.sin(), p.cos()];
+        let qy = [0.0, y.sin(), 0.0, y.cos()];
+        let q = [
+            qy[3] * qp[0] + qy[0] * qp[3] + qy[1] * qp[2] - qy[2] * qp[1],
+            qy[3] * qp[1] - qy[0] * qp[2] + qy[1] * qp[3] + qy[2] * qp[0],
+            qy[3] * qp[2] + qy[0] * qp[1] - qy[1] * qp[0] + qy[2] * qp[3],
+            qy[3] * qp[3] - qy[0] * qp[0] - qy[1] * qp[1] - qy[2] * qp[2],
+        ];
+        let c = b_py.list.iter_mut().find(|b| b.id == car_py).unwrap();
+        c.rot = q;
+        c.pos = b_py.origin.heard([716.0, 2418.0, 4045.0]);
+        c.vel = [500.0, 0.0, 0.0];
+    }
+    b_py.step_breakaway_supports(STEP);
+    assert!(
+        !b_py.breakaway_supports().iter().find(|s| s.id == sid_py).unwrap().intact,
+        "combined pitch+yaw car passing through tall support column must shear it via row-projected OBB"
     );
 }

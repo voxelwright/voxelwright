@@ -1241,6 +1241,7 @@ pub const DISPLAY_CUT: u32 = 17; // same layout as EDIT_BOXES, permanent cuts fr
 pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
 pub const FELLED: u32 = 18; // a street lamp, sign or pole came down whole (knock.rs): its body's id, what it was (bay/furniture.rs), its foot (3 i32), its heading (2 floats), how (1 a car, 2 a blast, 4 cut)
 pub const PLOUGH: u32 = 19; // loose cells driven through, before their EDIT: [body id, world x, y, z, original kind] per cell
+pub const EDIT_SKIP: u32 = 20; // 0-word marker emitted in stream order when batched SBV rubble absorbs an owned Ground serial (#1778)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
 pub const SKIN_CUT_PLANE: u32 = 2;
@@ -2629,7 +2630,15 @@ impl Bodies {
         body.sbv_pool_root = payload.pool_root;
         body.sbv_lod = payload.lod;
         body.sbv_dynamic = true;
+        let fallback_born = if body.sbv_pool_root == 0 {
+            Some((body.count, body.size, body.com, body.born, support::faces_of(&body.cells, body.size)))
+        } else {
+            None
+        };
         self.push_sbv_body(body);
+        if let Some((count, size, com, born, faces)) = fallback_born {
+            self.emit_born(id, count, size, com, born, faces);
+        }
         Some(id)
     }
 
@@ -2845,6 +2854,9 @@ impl Bodies {
             }
             self.ground.push(Edit::Runs(runs), true, None);
             self.rubble_stamp_serial_delta = self.rubble_stamp_serial_delta.saturating_add(1);
+            // Emit a 0-payload serial bump in exact stream order so interleaved ordinary edits keep
+            // exact retirement serials (`heard`) on the page (#1778).
+            self.record(EDIT_SKIP, &[]);
             self.wake_in_cells(lo, hi, 2);
             self.invalidate_joint_world_anchors();
         } else {
@@ -2985,7 +2997,12 @@ impl Bodies {
             let mut body = Body::new(id, cells, size, low).seat(self.origin);
             body.sbv_dynamic = true;
             body.sbv_lod = 0;
+            let (count, bsize, com, born) = (body.count, body.size, body.com, body.born);
+            let faces = support::faces_of(&body.cells, body.size);
             self.push_sbv_body(body);
+            // BrickGraph clusters start with `sbv_pool_root == 0`, so emit a standard `BORN` record
+            // for `pieces.ts` fallback rendering until a GPU paged brick directory is bound (#1778).
+            self.emit_born(id, count, bsize, com, born, faces);
             spawned.push(id);
         }
         (detached_count, spawned)

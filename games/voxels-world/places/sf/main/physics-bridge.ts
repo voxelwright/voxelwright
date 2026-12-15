@@ -269,12 +269,12 @@ export interface MoverBridge {
     breachAt(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>
     reset(): void
   }
-  /** Phase 4C (#1778): Pre-registers a brick region for O(1) Dynamic SBV detach in `?brickmap=paged` mode. */
-  registerRegion(spec: NonNullable<Ask['regionRegister']>): void
+  /** Phase 4C (#1778): Pre-registers a brick region for O(1) Dynamic SBV detach in `?brickmap=paged` mode, resolving to its `RegionHandle` (0 on failure). */
+  registerRegion(spec: NonNullable<Ask['regionRegister']>): Promise<number>
   /** Phase 4C (#1778): Detaches a pre-grouped `RegionHandle` in O(1) into an active Dynamic SBV. */
   detachRegion(spec: NonNullable<Ask['regionDetach']>): void
-  /** Phase 4C (#1778): Registers a tagged 20-40 cm breakaway support leg with capped shear impulse (5-12% dip). */
-  registerBreakaway(spec: NonNullable<Ask['breakawayRegister']>): void
+  /** Phase 4C (#1778): Registers a tagged 20-40 cm breakaway support leg with capped shear impulse (5-12% dip), resolving to its support ID (0 on failure). */
+  registerBreakaway(spec: NonNullable<Ask['breakawayRegister']>): Promise<number>
   /** Phase 4C (#1778): Evaluates brick-level 6-face connectivity and load-bearing stress over a 4^3 brick box. */
   checkBrickStructure(spec: NonNullable<Ask['structuralBrickCheck']>): void
   /** Awaits mover collision tile readiness around `(x, z)` cells (and optional forward velocity), returning true when loaded (#1611). */
@@ -563,17 +563,21 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       pendingDisplayHits.accept(committed.outcome)
     }
     // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
-    world.cancelPredictions()
+    world.cancelPredictions?.()
     clearDynamicSbvState()
+    for (const done of regionMade.splice(0)) done(0)
+    for (const done of breakawayMade.splice(0)) done(0)
     pendingDisplayHits.clearLiveChecks()
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
     const rehire = () => {
       if (moverWorker || isLost()) return
       // Hits made during backoff never reached the lost worker.
       // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
-    world.cancelPredictions()
-    clearDynamicSbvState()
-    pendingDisplayHits.clearLiveChecks()
+      world.cancelPredictions?.()
+      clearDynamicSbvState()
+      for (const done of regionMade.splice(0)) done(0)
+      for (const done of breakawayMade.splice(0)) done(0)
+      pendingDisplayHits.clearLiveChecks()
       moverWorker = hireMover()
       moverLost()
     }
@@ -616,6 +620,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         stepRide = null
         for (const done of ragdollMade.splice(0)) done(0)
         for (const done of cleftWaiters.splice(0)) done()
+        for (const done of regionMade.splice(0)) done(0)
+        for (const done of breakawayMade.splice(0)) done(0)
         setTicking(false)
         setTickSentAt(0)
         clearDynamicSbvState()
@@ -709,7 +715,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     }
     sbvDrawnIds.clear()
     latestSbvSnapshot = null
-    march.dynamicSbv?.clear()
+    march?.dynamicSbv?.clear()
   }
   const syncSbvPieceFlags = (rendererReady: boolean) => {
     for (const [id, piece] of moving) {
@@ -719,10 +725,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const applyPagedSbvAnswer = (answer: Answer) => {
     const pages = world.paged
     if (!pages) return
-    // Keep page `heard` in exact lockstep with owned solver `Ground` edits absorbed into batched SBV rubble (Finding #4).
-    if (answer.rubbleStampSerials && answer.rubbleStampSerials > 0) {
-      heard += answer.rubbleStampSerials
-    }
     if (answer.rubbleStampWords && answer.rubbleStampWords.length > 2) {
       const w = answer.rubbleStampWords
       const batchId = answer.rubbleStampBatchId ?? 0
@@ -861,6 +863,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null = null
   const wheelsOff = new Map<number, number>()
   const ragdollMade: ((id: number) => void)[] = [], cleftWaiters: (() => void)[] = []
+  const regionMade: ((handle: number) => void)[] = [], breakawayMade: ((id: number) => void)[] = []
   // This thread's own core is told of every edit too: it is asked what a cell is made of at once, where the mover could
   // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
@@ -1064,6 +1067,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // A ragdoll made (#166): its id, and nothing else.
       // A ragdoll that failed (#330: out of memory, a trap) is answered 0 and then handled as any failure: the mover is lost.
       if (answer.ragdoll !== undefined) { ragdollMade.shift()?.(answer.ragdoll); if (!answer.failed) { setBodies(Math.max(getBodies(), answer.bodies)); return } }
+      if (answer.regionHandle !== undefined) regionMade.shift()?.(answer.regionHandle)
+      if (answer.breakawayId !== undefined) breakawayMade.shift()?.(answer.breakawayId)
       countHeard = true
       // Explicit `step` flag distinguishes real `fallOn` step replies from ball/ignite/figure/spawn/edit replies (#330).
       const step = !far && getTicking() && !!answer.step
@@ -1152,7 +1157,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
       }
       const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
-      for (const { runs, box, boxes: isBoxes, displayCut } of told.edits) {
+      for (const { runs, box, boxes: isBoxes, displayCut, serialBefore } of told.edits) {
+        if (serialBefore) heard += serialBefore
         heard++
         if (isBoxes) {
           if (runs.length < 7) { releaseBuffer(runs.buffer); continue }
@@ -1173,6 +1179,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         releaseBuffer(runs.buffer)
         changeTransient(split, box, [heard], rawBytes)
       }
+      if (told.serialSkips) heard += told.serialSkips
       if (!far && driver && (told.ploughed.length || told.struck.length || told.broke.includes(driver.id))) {
         // A cut stays open, but a strike from before a placement cannot
         // refill the repositioned car, even if the driver cancelled already.
@@ -1656,9 +1663,21 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     struck,
     breachUpperWindow,
     upperWindows,
-    registerRegion: (regionRegister) => { if (!far) mover.postMessage({ regionRegister } satisfies Ask) },
+    registerRegion: (regionRegister) => {
+      if (far || !moverWorker) return Promise.resolve(0)
+      return new Promise<number>((resolve) => {
+        regionMade.push(resolve)
+        mover.postMessage({ regionRegister } satisfies Ask)
+      })
+    },
     detachRegion: (regionDetach) => { if (!far) mover.postMessage({ regionDetach } satisfies Ask) },
-    registerBreakaway: (breakawayRegister) => { if (!far) mover.postMessage({ breakawayRegister } satisfies Ask) },
+    registerBreakaway: (breakawayRegister) => {
+      if (far || !moverWorker) return Promise.resolve(0)
+      return new Promise<number>((resolve) => {
+        breakawayMade.push(resolve)
+        mover.postMessage({ breakawayRegister } satisfies Ask)
+      })
+    },
     checkBrickStructure: (structuralBrickCheck) => { if (!far) mover.postMessage({ structuralBrickCheck } satisfies Ask) },
     waitMoverCollision,
     setMoverLost: (fn: () => void) => { moverLost = fn },
