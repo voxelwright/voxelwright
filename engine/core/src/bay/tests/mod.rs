@@ -77,6 +77,70 @@ fn pack() -> Vec<u8> {
 }
 
 #[test]
+fn surveyed_open_lot_does_not_grow_walls_in_raw_or_cooked_tiles() {
+    // Same sloping parcel as pack(), but lidar saw bare ground all the way across it.
+    let top = 64 + 65 * 65 * 2;
+    let offset = |i: usize, j: usize| top + 2 * (j * 128 + i);
+    let survey = |height: fn(usize, usize) -> i16| {
+        let mut raw = pack();
+        for j in 40..80 {
+            for i in 40..80 {
+                let k = offset(i, j);
+                raw[k..k + 2].copy_from_slice(&height(i, j).to_le_bytes());
+            }
+        }
+        raw
+    };
+    let mut raw = survey(|i, _| 100 + i as i16);
+    let mut cooked = Vec::new();
+    clear();
+    style(true);
+    write_bayc(&read(&raw).unwrap(), &mut cooked);
+    for bytes in [&raw, &cooked] {
+        clear();
+        let p = read(bytes).unwrap();
+        assert_eq!(p.buildings.len(), 1, "preserve survey row numbers");
+        assert!(p.building_idx(300, 300).is_none(), "ground-only footprint became a house");
+        assert!(p.building_idx(300, 199).is_none(), "wall projection survived");
+        STATE.with(|st| state_with_mut(&st.room, |r| r.clone_from(bytes)));
+        assert_eq!(load(), 1);
+        street_faces::bay_street_faces_local(300, 160);
+        assert_eq!(street_faces::bay_street_face_count(), 0, "street facade survived");
+        let ptr = wall_planes::bay_wall_field(300, 160);
+        // SAFETY: the field header ends with the offset of the first wall.
+        let first = unsafe { *ptr.add(3) } as usize;
+        assert_eq!(first, wall_planes::bay_wall_field_words(), "wall plane survived");
+    }
+    clear();
+    style(false);
+
+    // Missing or contradictory evidence must keep the footprint. Even one surveyed
+    // eave or a surviving roof section rules out an entirely open lot.
+    let stands = |bytes: &[u8]| read(bytes).unwrap().building_inside(300, 300).is_some();
+    assert!(stands(&survey(|_, _| NONE)), "a survey gap is not ground");
+    assert!(stands(&survey(|i, _| if i < 50 { NONE } else { 100 + i as i16 })), "sparse survey");
+    assert!(stands(&survey(|i, _| 110 + i as i16)), "low elevated surface");
+    assert!(stands(&survey(|i, j| {
+        if (45..50).contains(&j) && (55..60).contains(&i) { 240 } else { 100 + i as i16 }
+    })), "surviving roof");
+    let first_vertex = top + 128 * 128 * 4 + 24;
+    let mut clipped = raw.clone();
+    for vertex in [1, 2] {
+        let k = first_vertex + 12 * vertex;
+        clipped[k..k + 4].copy_from_slice(&680i32.to_le_bytes());
+    }
+    for j in 40..80 {
+        for i in 80..128 {
+            let k = offset(i, j);
+            clipped[k..k + 2].copy_from_slice(&(100 + i as i16).to_le_bytes());
+        }
+    }
+    assert!(stands(&clipped), "a roof may stand across the seam");
+    raw[first_vertex + 8..first_vertex + 12].copy_from_slice(&(3i32 | 128 | 220 << 8).to_le_bytes());
+    assert!(stands(&raw), "surveyed eave");
+}
+
+#[test]
 fn recycle_pack_holds_two_downtown_l0_packs() {
     reuse_packs(false);
     reuse_packs(true);

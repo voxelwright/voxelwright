@@ -707,10 +707,18 @@ pub(super) struct Building {
     pub(super) has_surveyed_bays: bool,
     /// Only the bake's guessed plaster may vary between groups of storefronts.
     pub(super) guessed_wall: bool,
-    /// Clean median eave/wall-top height (in cells) derived from valid roof samples, for uniform roof slopes.
+    /// Median eave in cells, or NONE when the survey shows a cleared lot.
     pub(super) eave_med: i32,
     pub(super) low: [i32; 2],
     pub(super) high: [i32; 2],
+}
+
+impl Building {
+    /// Keep the original row and edge indices for roof diagnostics, paint and
+    /// frontages. The eave also travels with the row through the BAYC cook.
+    pub(super) fn stands(&self) -> bool {
+        self.eave_med != i32::from(NONE)
+    }
 }
 
 /// Compact CSR spatial patch index: two flat allocations (`offsets` + `data`) instead of `pw*pw` separate `Vec`s,
@@ -1464,6 +1472,7 @@ pub(super) fn include_frontage_bounds(p: &mut Pack) {
     if !is_style_c() || p.bw == 0 { return; }
     let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
     for (i, b) in p.buildings.iter().enumerate() {
+        if !b.stands() { continue; }
         let eave = b.eave_med.clamp(-32767, 32767) as i16;
         // Without a fitted roof the median can be the longest edge's
         // height. A shorter, higher eave still projects into the next block.
@@ -1834,6 +1843,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     } else {
         PatchIndex::build(pcells, |push| {
             for (i, b) in p.buildings.iter().enumerate() {
+                if !b.stands() { continue; }
                 for pz in patch(b.low[1] - OUT, p.gz0, p.pw)..=patch(b.high[1] + OUT, p.gz0, p.pw) {
                     for px in patch(b.low[0] - OUT, p.gx0, p.pw)..=patch(b.high[0] + OUT, p.gx0, p.pw) {
                         push((pz * p.pw + px) as usize, i as u32);
