@@ -110,8 +110,8 @@ export function footingAt(g: RecoveryGround, x: number, z: number, body: Footpri
   return floor
 }
 
-/** A body's volume is read this many cells of height at a time. */
-const BODY_BAND = 2
+/** A body's volume is read this many cells of height at a time: one is up to 5 ms for a car over a building. */
+const BODY_BAND = 1
 function* bodyFits(g: RecoveryGround, x: number, y: number, z: number, body: Footprint): Search<boolean> {
   if (g.taken?.(x, y, z, body.radius)) return false
   for (let up = 0; up < body.height; up += BODY_BAND) {
