@@ -1556,9 +1556,9 @@ function fitFootContact(
     wm[k] - wm[h], wm[k+1] - wm[h+1], wm[k+2] - wm[h+2], 1)
 }
 
-// A standing body's suspension can settle a fraction of a millimetre
-// below the plane it stands on. Preserve even a 2 mm change of support.
-const LEVEL_GROUND = 0.005
+// At push-off the body's suspension can still be a fraction of a
+// millimetre above the road. Preserve a 2 mm change of support.
+const LEVEL_GROUND = 0.01
 
 /** During a bend the outside foot covers more ground than the inside one.
  * Hold the loaded toe in world space, then roll off it as the heel rises.
@@ -1996,6 +1996,7 @@ function nodeTransScaleFor(asset: CharacterAsset): Float32Array<ArrayBuffer> {
 function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): boolean {
   const feetAt = p.ragdollPose?.feetPos ?? p.at
   let teleported = !inst.hasLastAt || !inst.hasPrevPose
+  inst.loco.heldPosition = !teleported && feetAt[0] === inst.lastAt[0] && feetAt[2] === inst.lastAt[2]
   if (!teleported && dt > 1e-4) {
     const dx = feetAt[0] - inst.lastAt[0], dy = feetAt[1] - inst.lastAt[1], dz = feetAt[2] - inst.lastAt[2]
     const run = Math.hypot(dx, dz)

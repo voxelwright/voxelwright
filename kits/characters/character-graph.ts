@@ -110,6 +110,8 @@ export interface LocoState {
   strolling?: boolean
   /** Time the player travelled well below the requested pace. */
   limitedFor?: number
+  /** The current frame repeats the previous horizontal position. */
+  heldPosition?: boolean
   /** Seconds off the ground in a row. */
   aloftFor: number
   /** Moving against the way the body faces (armed): the walk or run plays backwards. */
@@ -335,9 +337,10 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   const released = motion && motion.requested < 1
   if (motion) {
     pace = motion.measured
-    // Coast on the current run for its last step. Never restart it from
-    // a late report after the feet have already settled.
-    walking = released ? +(pace > RUN_ENTER_PACE && !!loco?.gait) : +(motion.measured > 1)
+    // Coast on a run for its last step. Between motor replies the last
+    // speed can sustain a stride, but cannot start one from rest.
+    const continuing = !!loco?.gait
+    walking = released ? +(pace > RUN_ENTER_PACE && continuing) : +(pace > 1 && (continuing || !loco?.heldPosition))
     running = 0
   }
   const isMoving = walking > 0.12

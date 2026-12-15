@@ -194,6 +194,9 @@ function blocked(fps) {
   let stopped = 0
   for (let i = 0; i < fps * 2; i++) {
     const f = step(0.7, 0)
+    // Start on the very first frame, while the body's suspension is
+    // still settling. A standing warm-up hides this first push-off.
+    assert.ok(Math.min(...f.soles) > -0.15, `the first run buried a shoe at ${fps} Hz, frame ${i}`)
     if (i === fps / 2) assert.ok(f.speed > 30 && f.clip === run, 'run into the wall')
     if (i > fps / 2 && f.speed < 0.5 && !stopped) stopped = i
     if (stopped && i - stopped >= fps * 0.12) {
@@ -317,14 +320,22 @@ function interruptions(fps) {
   // before the previous blend finishes. Occasionally deliver a late reply.
   let strength = 0, yaw = 0, change = 0, previous, peak = 0, switches = 0
   for (let f = 0; f < fps * 30; f++) {
-    if (f / fps >= change) {
+    const changing = f / fps >= change
+    if (changing) {
       change += [0.067, 0.12, 0.25, 0.44, 0.67, 0.87][random(6)]
       strength = [0, 0, 0.2, 0.32, 0.6, 1][random(6)]
       yaw += (random(9) - 4) * Math.PI / 4
       switches++
     }
     const next = step(strength, yaw, f % 17 === 8)
+    assert.ok(Math.min(...next.soles) > -0.15, `${fps} Hz, buried a shoe at frame ${f}`)
     if (previous) {
+      if (previous.clip === idle && next.speed === 0) {
+        assert.equal(next.clip, idle, `${fps} Hz, restarted on stale speed at frame ${f}`)
+      }
+      if (!changing && strength && previous.clip !== idle) {
+        assert.notEqual(next.clip, idle, `${fps} Hz, interrupted a held step at frame ${f}`)
+      }
       const delta = next.facing - previous.facing
       assert.ok(Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta))) * fps < 15, 'bounded turn, even on interruption')
       for (let k = 0; k < 2; k++) peak = Math.max(peak, fps * dist(previous.toes[k], next.toes[k]))
