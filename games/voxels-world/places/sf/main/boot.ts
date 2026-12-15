@@ -77,9 +77,12 @@ const numbers = (query: URLSearchParams, name: string, fallback: number[]): numb
   query.get(name)?.split(',').map(Number) ?? fallback
 
 export function sfBrickmapMode(query: URLSearchParams, bay: boolean, fine: number) {
-  if (!bay || PUBLIC_RELEASE) return null
+  if (!bay) return null
+  if (PUBLIC_RELEASE) return fine ? null : 'paged'
   const mode = query.get('brickmap')
-  return mode === 'live' || (mode === 'paged' && !fine) ? mode : null
+  if (mode === 'live') return 'live'
+  if (fine || mode === 'legacy' || mode === 'off' || mode === '0') return null
+  return 'paged'
 }
 
 export const legacyPresetOf = (s: string | null): QualityTier | null =>

@@ -68,12 +68,19 @@ function stripLineComments(src) {
 }
 
 // ── 1. Static architectural gates ──
-await check('the local paged comparison requires an explicit SF link at the standard grid scale', () => {
+await check('SF defaults to paged storage at the standard grid scale with legacy and live overrides in local dev', () => {
   const paged = new URLSearchParams({ brickmap: 'paged' })
-  assert.equal(sfBrickmapMode(new URLSearchParams(), true, 0), null)
+  assert.equal(sfBrickmapMode(new URLSearchParams(), true, 0), 'paged')
   assert.equal(sfBrickmapMode(paged, true, 0), 'paged')
+  assert.equal(sfBrickmapMode(new URLSearchParams(), false, 0), null)
   assert.equal(sfBrickmapMode(paged, false, 0), null)
-  for (const fine of [1, 2]) assert.equal(sfBrickmapMode(paged, true, fine), null)
+  for (const legacy of ['legacy', 'off', '0']) {
+    assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap: legacy }), true, 0), null)
+  }
+  for (const fine of [1, 2]) {
+    assert.equal(sfBrickmapMode(new URLSearchParams(), true, fine), null)
+    assert.equal(sfBrickmapMode(paged, true, fine), null)
+  }
   assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap: 'live' }), true, 0), 'live')
 })
 
