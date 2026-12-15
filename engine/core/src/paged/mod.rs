@@ -6,6 +6,8 @@ mod confirmed;
 pub(crate) use confirmed::Confirmed;
 mod ffi;
 mod mutation;
+mod predict;
+pub(crate) use predict::PredictedOpenings;
 mod retire;
 mod sector;
 mod surface;

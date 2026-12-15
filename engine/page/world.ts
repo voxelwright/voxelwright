@@ -1259,7 +1259,7 @@ export class World {
     if (this.paged && e !== RETIRED_EDIT && e.words.length) {
       const owner = this.paged
       owner.edit(e, {
-        request: hooks?.request ?? {}, cancel: hooks?.cancel,
+        request: hooks?.request ?? {}, cancel: hooks?.cancel, onPredicted: hooks?.onPredicted,
         receive: reply => {
           // A portal can carry the writer to a preview. The edits follow
           // its buffers, but effects never fire in another realm.
@@ -1375,6 +1375,8 @@ export class World {
     if (this.paged) {
       this.onPagePatch?.(null)
       other.onPagePatch?.(null)
+      this.onPredictionRollback?.(0)
+      other.onPredictionRollback?.(0)
     }
     // Pool buffers travel through the portal, their makers do not. A preview
     // can predate a live reload, even when both realms now announce one build.
@@ -1382,7 +1384,10 @@ export class World {
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
     for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'pool', 'paged', 'pendingL0EditBoxes', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
-      if (world.paged) world.paged.wake = () => world.flush()
+      if (world.paged) {
+        world.paged.wake = () => world.flush()
+        world.paged.onPredictionRollback = intent => world.onPredictionRollback?.(intent)
+      }
       if (!sameCore) world.invalidateCoreSectors()
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
@@ -1448,15 +1453,17 @@ export class World {
     this.plan = true
   }
 
-  private openPages() {
+  private openPages(replayPodium = false) {
     const o = this.options
     const pages = new BrickPages(o.pagedCore!, o.poolWords, this.levels, {
       furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater,
+      device: this.device,
     })
     pages.wake = () => this.flush()
-    // Only a new epoch (resume, undo, or log compaction) re-seeds the
+    pages.onPredictionRollback = intent => this.onPredictionRollback?.(intent)
+    // Only a new epoch (resume, undo, log compaction, or revision-gap resync) re-seeds the
     // authority. There is no history transfer on ordinary sector arrival.
-    if (!this.podium) for (const e of this.edits) if (e.words.length) pages.edit(e)
+    if (!this.podium || replayPodium) for (const e of this.edits) if (e.words.length) pages.edit(e)
     return pages
   }
 
@@ -1467,7 +1474,7 @@ export class World {
     this.pool.used = 0
   }
 
-  private resetPages() {
+  private resetPages(replayPodium = false) {
     this.closePages()
     this.dropPendingTakes()
     this.pendingL0EditBoxes.clear()
@@ -1477,7 +1484,7 @@ export class World {
       for (let slot = 0; slot < l.state.length; slot++) l.vacate(slot)
       l.dirty = true
     }
-    this.paged = this.openPages()
+    this.paged = this.openPages(replayPodium)
     this.plan = true
   }
 
@@ -1535,6 +1542,9 @@ export class World {
       }
     },
     reclaim: () => this.reclaimPaged(),
+    resync: () => {
+      this.resetPages(true)
+    },
     failed: message => {
       this.stats.crashed++
       this.stats.lastFailure = { cause: 'failed', message, level: 0, sx: 0, sz: 0 }
@@ -3279,6 +3289,19 @@ export class World {
     return st === READY || st === STALE || st === STALE_FLYING
   }
 
+  /** Whether `(cx, cy, cz)` with material `kind` lies inside an active resident-L0 speculative blast opening (#1765). */
+  isPredictedOpening(cx: number, cy: number, cz: number, kind = 0): boolean {
+    return this.paged?.isPredictedOpening(cx, cy, cz, kind) ?? false
+  }
+
+  /** Cancels any active GPU/collision speculative predictions and restores confirmed state (#1765). */
+  cancelPredictions(): void {
+    this.paged?.cancelPredictions()
+  }
+
+  /** Called when paged GPU prediction fails closed and rolls back speculative blasts (`intent === 0` clears all, #1765). */
+  onPredictionRollback: ((intent: number) => void) | null = null
+
   /** Grants a streaming grace window after a deliberate teleport/spawn jump so new L0 boxes aren't counted as late (#1613). */
   noteTeleport(graceMs = 3500): void {
     this.teleportGraceUntil = Math.max(this.teleportGraceUntil, performance.now() + graceMs)
@@ -3863,6 +3886,7 @@ export class World {
         if (l.state[s] !== READY || l.at[s] < 0 || l.previousCore?.[s]) continue
         const j = s * 3, sx = l.key[j], sz = l.key[j + 2]
         if (!isRim(l, sx, l.key[j + 1], sz) || this.protectedColumn(i, sx, sz)) continue
+        if (this.paged?.isPinned(i, sx, l.key[j + 1], sz)) continue
         if (l === incoming && sx === x && sz === z) continue
         if (this.reach[i]?.has(column(sx, sz))) continue
         this.release(l, s)
@@ -4389,6 +4413,7 @@ export class World {
       if (now >= this.fadeUntil) this.fadeUntil = 0
     }
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
+    const flushedLevels = this.levels.map(() => false)
     for (const level of this.levels) {
       if (level.dirty) {
         this.unready(level)
@@ -4396,6 +4421,7 @@ export class World {
         level.statsDirty = true
         this.roofs(level)
         this.device.queue.writeBuffer(this.topBuffer, this.levelOffsets[level.index] * 4, level.top)
+        flushedLevels[level.index] = true
         this.uploadBytes += level.top.byteLength
         this.grow(level)
         const w = level.whole, g = level.grid
@@ -4421,6 +4447,7 @@ export class World {
       ready += level.ready; wanted += level.wanted; flying += level.flying; stale += level.stale
       if (level.isWhole) wholeLevels++
     }
+    this.paged?.syncPrediction(this.device, this.levels, this.levelOffsets, this.poolBuffer, this.topBuffer, flushedLevels)
     this.flushEpoch++
     this.drainFreed(wakePoolFull)
     this.stats.ready = ready

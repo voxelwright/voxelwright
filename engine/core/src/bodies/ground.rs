@@ -17,7 +17,7 @@ impl Ground {
 
     fn edits_touch(&self, lo: [i32; 3], hi: [i32; 3], trim: bool) -> bool {
         if (0..3).any(|i| lo[i] > hi[i]) { return false; }
-        if self.confirmed.touches(lo, hi, true) { return true; }
+        if self.confirmed.touches(lo, hi, true) || self.predicted.touches_box(lo, hi) { return true; }
         if self.edits.is_empty() { return false; }
         let s = SIDE as i32;
         for x in lo[0].div_euclid(s)..=hi[0].div_euclid(s) {
@@ -71,6 +71,7 @@ impl Ground {
     pub fn new() -> Self {
         Ground {
             confirmed: Default::default(),
+            predicted: Default::default(),
             edits: Vec::new(),
             edit_gen: 0,
             recent_mutations: std::collections::VecDeque::new(),
@@ -1140,6 +1141,7 @@ impl Ground {
     pub(crate) fn confirm(&mut self, packet: &[u32], damage: &[u32]) -> Result<(), crate::paged::Error> {
         if packet.is_empty() {
             self.confirmed = Default::default();
+            self.predicted.clear();
             self.forget_all();
             return Ok(());
         }

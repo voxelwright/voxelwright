@@ -87,8 +87,8 @@ impl Bodies {
             for anchor in [j.anchor_a, j.anchor_b] {
                 if let crate::joints::VoxelAnchorKind::WorldCell(c) = anchor.kind {
                     if !checked.iter().any(|&(p, _)| p == c) {
-                        // (a joint's hold on a cell of the world names the world's own cell)
-                        let solid = self.ground.solid(c[0], c[1], c[2]);
+                        // Use confirmed solidity so a rejected speculative blast cannot snap a joint (#1765).
+                        let solid = self.ground.solid_confirmed(c[0], c[1], c[2]);
                         checked.push((c, solid));
                     }
                 }
@@ -98,7 +98,7 @@ impl Bodies {
             for n in &chain.nodes {
                 if let crate::joints::VoxelAnchorKind::WorldCell(c) = n.voxel_anchor.kind {
                     if !checked.iter().any(|&(p, _)| p == c) {
-                        let solid = self.ground.solid(c[0], c[1], c[2]);
+                        let solid = self.ground.solid_confirmed(c[0], c[1], c[2]);
                         checked.push((c, solid));
                     }
                 }

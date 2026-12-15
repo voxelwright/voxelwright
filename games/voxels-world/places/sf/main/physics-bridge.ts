@@ -139,7 +139,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'paged' | 'onPageRetire' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'streamHint'>
+  readonly world: Pick<World, 'paged' | 'onPageRetire' | 'onPredictionRollback' | 'cancelPredictions' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited' | 'applyEdit' | 'listing' | 'snapshotExclusions'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -422,6 +422,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     return req
   }
   const attachWorldHooks = (w: typeof world): void => {
+    w.onPredictionRollback = (intent) => {
+      getInner().paged_predict_rollback?.(intent)
+      if (!far && moverWorker) moverWorker.postMessage({ rollbackPredict: intent })
+    }
     w.onPageRetire = (id, transient) => ({
       request: { floors: getRubble()?.floors(), ...farRequest(w) },
       receive: reply => {
@@ -549,12 +553,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       pendingDisplayHits.accept(committed.outcome)
     }
+    // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
+    world.cancelPredictions()
     pendingDisplayHits.clearLiveChecks()
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
     const rehire = () => {
       if (moverWorker || isLost()) return
       // Hits made during backoff never reached the lost worker.
-      pendingDisplayHits.clearLiveChecks()
+      // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
+    world.cancelPredictions()
+    pendingDisplayHits.clearLiveChecks()
       moverWorker = hireMover()
       moverLost()
     }
@@ -779,20 +787,38 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (farToo) Object.assign(request, farRequest(world))
     let resolve!: (ok: boolean) => void
     const promise = new Promise<boolean>(done => { resolve = done })
+    let predictedIntent = 0
     const cancel = () => {
+      if (predictedIntent) {
+        const roll = predictedIntent
+        predictedIntent = 0
+        getInner().paged_predict_rollback?.(roll)
+        if (!far && age === moverAge) mover.postMessage({ rollbackPredict: roll })
+      }
       pendingMoverEdit.delete(edit.words)
       // The mover can never answer a refused or cancelled release.
       if (age === moverAge && !far && (blastAsk || queued.some(ask => ask.release))) waiting = Math.max(0, waiting - 1)
       resolve(false)
     }
-    world.edit(edit, { request, cancel, receive(reply) {
+    const onPredicted = (intent: number, predicted: boolean) => {
+      if (predicted && !far) {
+        predictedIntent = intent
+        const cx = edit.words[1], cy = edit.words[2], cz = edit.words[3], radius = edit.words[4]
+        getInner().paged_predict_blast?.(intent, cx, cy, cz, radius)
+        if (age === moverAge) mover.postMessage({ predictBlast: { intent, at: [cx, cy, cz], radius } })
+      }
+    }
+    world.edit(edit, { request, cancel, onPredicted, receive(reply) {
       if (reply.refused || getResetInProgress()) { cancel(); return }
+      const ackedPredict = predictedIntent
+      predictedIntent = 0
       pendingMoverEdit.delete(edit.words)
       for (const { edit: room } of reply.rooms) {
         showEdit(room)
         mover.postMessage(moverEdit(room, -1))
       }
       if (!request.breach) showEdit(edit)
+      if (ackedPredict) getInner().paged_predict_ack?.(ackedPredict)
       if (reply.lamps) deps.showLamps(reply.lamps)
       for (const change of reply.far) farModel.applyEdit?.(change)
       for (const tile of reply.floors) getRubble()?.applyFloor(tile)
@@ -806,11 +832,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         else if (!request.breach) for (const ask of replayEdits([edit])) mover.postMessage(ask)
       }
       if (blastAsk) {
+        if (ackedPredict && !far && age === moverAge) blastAsk.ackPredict = ackedPredict
         if (shopWindows) {
           blastAsk.displayHit = world.editCount
           pendingDisplayHits.set(edit, world.editCount)
         }
         mover.postMessage(blastAsk)
+      } else if (ackedPredict && !far && age === moverAge) {
+        mover.postMessage({ ackPredict: ackedPredict })
       }
       if (reply.impact && request.impact) {
         const { at, radius } = request.impact
@@ -982,6 +1011,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           } else if (!world.isSectorReady(0, s.at[0], s.at[1], s.at[2])) {
             invisibleHitCount++
             getTelemetry()?.recordInvisibleHit(s.at, { kind: 'sector', speed: s.speed })
+          } else if (
+            world.isPredictedOpening(Math.floor(s.at[0]), Math.floor(s.at[1]), Math.floor(s.at[2]), s.kindB || 8)
+            || world.isPredictedOpening(Math.round(s.at[0]), Math.round(s.at[1]), Math.round(s.at[2]), s.kindB || 8)
+          ) {
+            invisibleHitCount++
+            getTelemetry()?.recordInvisibleHit(s.at, { kind: 'predicted_opening', speed: s.speed })
           }
         }
         if (FURNITURE_ON) {

@@ -699,8 +699,8 @@ export interface Recorder {
   noteUnreplayableEdit(kind: string): void
   /** Records a structured checkpoint/annotation (used by automated & AI playtesters). */
   mark(name: string, data?: Record<string, unknown>): void
-  /** Records a collision against an un-uploaded pole or L0 sector (`invisibleHit`, #1613). */
-  recordInvisibleHit(at: readonly [number, number, number], detail: { kind: 'pole' | 'sector'; speed?: number; tile?: string }): void
+  /** Records a collision against an un-uploaded pole, L0 sector, or predicted opening (`invisibleHit`, #1613, #1765). */
+  recordInvisibleHit(at: readonly [number, number, number], detail: { kind: 'pole' | 'sector' | 'predicted_opening'; speed?: number; tile?: string }): void
   /** Records near-frustum L0 columns encountered un-uploaded after `seen.near` (`lateSectorInFrustum`, #1613). */
   recordLateSectorInFrustum(count: number, at: readonly [number, number, number]): void
   /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */

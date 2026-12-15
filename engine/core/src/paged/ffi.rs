@@ -272,3 +272,68 @@ pub extern "C" fn paged_confirm(damage_words: usize) -> i32 {
         })
     })
 }
+
+/// Register one speculative resident-L0 predicted blast on the local query/physics `Bodies`
+/// instance so high-speed movement into a predicted opening does not snag before authority lands.
+/// Returns `1` on acceptance, `0` on invalid radius, non-monotonic intent, or ring overflow.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_predict_blast(intent: u32, cx: i32, cy: i32, cz: i32, radius: i32) -> u32 {
+    crate::ffi::INSTANCE.with_borrow_mut(|i| {
+        u32::from(crate::ffi::moving(i).predict_blast(intent, [cx, cy, cz], radius))
+    })
+}
+
+/// Acknowledge predicted blasts through `acked_intent` once authoritative edits are applied.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_predict_ack(acked_intent: u32) {
+    crate::ffi::INSTANCE.with_borrow_mut(|i| {
+        if let Some(b) = i.bodies.as_mut() {
+            b.ack_predicted_blasts(acked_intent);
+        }
+    });
+}
+
+/// Roll back a rejected predicted blast (`intent`, or `0` to clear all) and safely rescue any
+/// living body overlapping restored solid voxels. Returns the count of rescued bodies.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_predict_rollback(intent: u32) -> u32 {
+    crate::ffi::INSTANCE.with_borrow_mut(|i| {
+        i.bodies.as_mut().map_or(0, |b| b.rollback_predicted_blast(intent))
+    })
+}
+
+/// Test-only FFI parity hook: evaluates `scratch::blast_brick_mask_i32` for the `4³` brick at
+/// `(bx, by, bz)` (world L0 origin, multiples of 4) using the 64 material bytes placed in
+/// `paged_room(16)`. Writes `[carved_lo, carved_hi]` to `paged_packet()[0..2]` and returns `1`.
+#[cfg(feature = "test-ffi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_blast_brick_mask(
+    bx: i32,
+    by: i32,
+    bz: i32,
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    radius: i32,
+    occ_lo: u32,
+    occ_hi: u32,
+) -> u32 {
+    PACKET.with_borrow_mut(|p| {
+        if p.len() < 16 {
+            return 0;
+        }
+        let mut mats = [0u8; 64];
+        for (i, &w) in p[..16].iter().enumerate() {
+            let bytes = w.to_le_bytes();
+            mats[i * 4..i * 4 + 4].copy_from_slice(&bytes);
+        }
+        let occ = u64::from(occ_lo) | (u64::from(occ_hi) << 32);
+        let centre = [cx, cy, cz];
+        let seed = crate::scratch::lumps(&centre);
+        let carved = crate::scratch::blast_brick_mask_i32([bx, by, bz], occ, &mats, centre, radius, seed);
+        p.clear();
+        p.push(carved as u32);
+        p.push((carved >> 32) as u32);
+        1
+    })
+}

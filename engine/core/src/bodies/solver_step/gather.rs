@@ -70,7 +70,7 @@ impl Bodies {
                     for k in 1..=steps {
                         let s = (k as f32 * 0.5).min(max_r);
                         let c = origin.cell(add(ray_o, scale(ray_d, s)));
-                        if ground.solid(c[0], c[1], c[2]) {
+                        if ground.solid_confirmed(c[0], c[1], c[2]) {
                             return Some(s);
                         }
                     }

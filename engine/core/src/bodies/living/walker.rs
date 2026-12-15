@@ -180,7 +180,7 @@ pub struct WalkerState {
 
 impl WalkerState {
     /// Clears embedded-recovery state when the figure is explicitly teleported/placed elsewhere (#1705).
-    pub(super) fn reset_on_place(&mut self) {
+    pub(in crate::bodies) fn reset_on_place(&mut self) {
         self.buried = 0.0;
         self.last_safe = None;
     }
