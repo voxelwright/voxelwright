@@ -19,6 +19,7 @@ import { readPng } from './detail.mjs'
 import { palette } from '../page/palette.ts'
 import { carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
+import { factoryAssets } from './factory-car.mjs'
 
 export const DEFAULT_ASSETS_DIR = join(tmpdir(), 'vw-workbench')
 export const PORTRAIT = Object.freeze([600, 273])
@@ -141,7 +142,12 @@ export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDir
   if (existsSync(releaseRecord)) {
     const parsed = JSON.parse(readFileSync(releaseRecord, 'utf8'))
     if (parsed?.husk?.desktop && /^[0-9a-f]{64}\.bin$/.test(parsed.husk.desktop.url)) {
-      return { kind: 'husk', binPath: join(resolve(assets), parsed.husk.desktop.url), corePath: explicitCore ? resolve(explicitCore) : releaseRecord }
+      // Release sidecars use content hashes. The workbench's named sibling
+      // search only finds wheels in a loose Factory garage.
+      const wheel = parsed.husk.wheel && factoryAssets(resolve(assets), id, parsed).find(a => a.wheel)
+      if (wheel && !existsSync(wheel.file)) throw new Error(`Missing release wheel for ${id}`)
+      return { kind: 'husk', binPath: join(resolve(assets), parsed.husk.desktop.url), corePath: explicitCore ? resolve(explicitCore) : releaseRecord,
+        ...(wheel ? { wheelPath: wheel.file } : {}) }
     }
   }
   for (const cand of [join(resolve(assets), `${id}.bin`), join(resolve(assets), 'husk', `${id}.bin`)]) {
@@ -233,7 +239,8 @@ async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
 }
 
 function photograph(id, { target, explicitWheel, outDir, rolesOutDir, tmp, encoder }) {
-  wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(explicitWheel ? ['--wheel', explicitWheel] : []))
+  const wheel = explicitWheel ?? target.wheelPath
+  wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(wheel ? ['--wheel', wheel] : []))
   // The shader's knobs as they ship, whatever a tuning session left on this daemon.
   wb('knobs', '--reset')
   // The role frame with the floor's reflection off, so only the car is drawn in role colours.

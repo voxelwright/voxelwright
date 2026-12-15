@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { UPHOLSTERY, upholsteryFor } from '../page/husk-materials.ts'
 import * as huskCar from '../page/husk-car.ts'
 import * as huskPack from '../sf/husk-pack.mjs'
-import { GLASS_WGSL, HUSK_WORLD_WGSL, huskChunkBytes, huskDrawPlan, huskMaskGlassSplit } from '../page/husk-view.ts'
+import { drawHuskRanges, movingHuskDoors, writeHuskDoors, GLASS_WGSL, HUSK_WORLD_WGSL, huskChunkBytes, huskDrawPlan, huskMaskGlassSplit } from '../page/husk-view.ts'
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
@@ -452,11 +452,13 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     const hs = createHuskStreet(dev, ['rove', 'patrol'], { variant: 'phone' })
     // 1. Over-budget desktop pack is rejected on phone and its GPU resources are immediately destroyed.
     await assert.rejects(() => hs.loadModel('rove', '/big.bin'), /over 30 MB phone budget/)
+    assert.match(hs.packError('rove'), /over 30 MB phone budget/, 'a failed pack does not leave the starter waiting')
     assert.ok(dev.destroyed.includes('husk-vertex') && dev.destroyed.some((l) => l.startsWith('husk-colour')), 'rejected over-budget phone pack destroys all allocated GPU buffers and textures')
 
     // 2. Two <=30 MB phone packs (one uncut, one with glass pane) load, match pack-side `huskGpuBytes` byte-for-byte,
     // and step strictly <=1 upload call per frame across both models.
     const r1 = await hs.loadModel('rove', '/p1.phone.bin')
+    assert.equal(hs.packError('rove'), null, 'a new request clears the previous error')
     const r2 = await hs.loadModel('patrol', '/p2.phone.bin')
     assert.ok(r1.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES && r2.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES)
     assert.equal(r1.gpuBytes, huskPack.huskGpuBytes(smallPhonePack).total, 'loader gpuBytes matches huskGpuBytes byte-for-byte on uncut phone pack')
@@ -470,16 +472,22 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
       world: { globals: dev.createBuffer({ label: 'g', size: 64 }), sunMap: {}, localLights: dev.createBuffer({ label: 'll', size: 64 }) },
     }
     dev.resetFrameUploads()
+    let hasDistantOnly = false
     let maxUploadsPerFrame = 0
     for (let f = 0; f < 120; f++) {
       hs.prepare(input)
       maxUploadsPerFrame = Math.max(maxUploadsPerFrame, dev.resetFrameUploads())
       await new Promise((r) => setTimeout(r, 0))
+      if (hs.hasFullPackReady('rove') && !hs.stats().models.rove.levelsReady[1]) {
+        assert.equal(hs.hasFullPackReady('rove', true), false, 'a distant mesh cannot stand in for the starter close-up')
+        hasDistantOnly = true
+      }
       if (hs.stats().uploadQueueBytes === 0) break
     }
     await hs.whenReady()
     assert.equal(hs.stats().uploadQueueBytes, 0, 'both phone models finish uploading')
     assert.ok(maxUploadsPerFrame <= 1, `at most 1 upload call per frame across multiple models (saw ${maxUploadsPerFrame})`)
+    assert.ok(hasDistantOnly && hs.hasFullPackReady('rove', true), 'the phone preview waits for L1 but does not require desktop L0')
     assert.deepEqual(hs.stats().levelsReady, [false, true, true, true, true], 'phone levelsReady has L0 false and L1..L4 true')
 
     // 3. collectAll keeps BOTH intact and damaged cars on their poly mesh (zero voxel pop-back!),
@@ -601,6 +609,8 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     const hasHuskShadows = hs.castShadows(mockShadows)
     assert.equal(hasHuskShadows, true, 'castShadows activates for HSK1 cars in Cascade 0/1')
     assert.ok((hs.stats().shadowCasters ?? 0) >= 5, 'off-screen car behind camera and mid-range car are included in shadow casters')
+    // Shadow pipelines compile asynchronously. Record after the same warmup used at boot.
+    await hs.warm('rgba16float')
     const shadowPipesC0 = []
     const shadowDrawsC0 = []
     hs.recordShadow({
@@ -636,7 +646,6 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.equal(hs.stats().shadowDraws, 0, 'collectAll clears published shadowDraws when dynamic shadows are skipped')
     assert.equal(pRoveHit.meshDrawn, true, 'repaired car stays on mesh')
     assert.equal(hs.stats().damaged, 0)
-    await hs.warm('rgba16float')
     assert.ok(hs.stats().pipelines >= 7, 'warm() pre-compiles solid and carved lit/glass/aux pipelines across turns')
     hs.unload()
     assert.equal(pRoveOk.meshDrawn, false)
@@ -786,7 +795,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
 
   const read = (p) => readSource(join(here, p), 'utf8')
   const boot = read('../games/voxels-world/places/sf/main/tier2.ts'), loop = read('../games/voxels-world/places/sf/main/frame-loop.ts'), overlays = read('../games/voxels-world/places/sf/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts') + '\n' + read('../kits/open-world/street/traffic-system.ts') + '\n' + read('../kits/open-world/street/traffic-wake.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('../games/voxels-world/places/sf/main/frame-scene.ts')
-  assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
+  assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.sbvDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
   assert.match(sceneSrc, /heroRef\.castShadows\(dynShadows, heroShadowCastersScratch\)/, 'frame-scene wires HMS1 mesh LOD shadow casters')
   assert.match(sceneSrc, /huskActive\?\.castShadows\?\.\(dynShadows\)/, 'frame-scene wires HSK1 LOD2/L3 mesh shadow casters')
   for (const [name, src] of [['tier2', boot], ['frame-loop', loop], ['frame-overlays', overlays]]) {
@@ -897,7 +906,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   const surround = { part: HERO_PART_ID.DOOR_FL, pane: -1, zone: -1, firstIndex: 0, indexCount: 6 }
   const passenger = { ...surround, part: HERO_PART_ID.COCKPIT, anim: huskCar.HUSK_ANIM_ID.DOOR_FR }
   assert.deepEqual(huskVisibleRanges([passenger], ~(1 << HERO_PART_ID.DOOR_FR), 0), [])
-  assert.deepEqual(huskVisibleRanges([passenger], 0xffffffff, 0, [], HUSK_ANIM_BODY),
+  assert.deepEqual(huskVisibleRanges([passenger], 0xffffffff, 0, [], HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL),
     [{ firstIndex: 0, indexCount: 6 }], 'attached passenger card stays with the body while entering')
   const lostDoor = ~(1 << HERO_PART_ID.DOOR_FL)
   assert.deepEqual(huskVisibleRanges([surround], lostDoor, 0), [], 'old pack follows the damage label')
@@ -930,13 +939,56 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   // 3. Street pass, street.ts, and living.ts wiring verification.
   const read = (p) => readSource(join(here, p), 'utf8')
   const passSrc = read('page/husk-street.ts'), streetSrc = read('../kits/open-world/street/models-render.ts'), livingSrc = read('../kits/vehicles/living/heard.ts')
-  assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !dh\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
-  assert.match(passSrc, /huskDoorModelMatrix\(doorWorld, world, doorHinge, curDoorFL\)\n\s+huskDoorModelMatrix\(doorPrevWorld, prevWorld, doorHinge, prevDoorFL\)/, 'open door writes both world and prevWorld for TAA velocity')
-  assert.match(passSrc, /huskVisibleRanges\(d\.ranges, item\.partMask, item\.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL\)/, 'drawSpecial renders door ranges with extra doorInstance')
+  assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !doors\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
+  // Exercise the actual draw calls with only one side open, both sides, and missing parts.
+  const doors = { fl: { hinge: [20, 24, -36] }, fr: { hinge: [20, 24, 35] } }
+  const model = { header: { doors }, levels: [{ level: 0, doorMask: 3 }, { level: 3, doorMask: 1 }] }
+  const doorPose = { doorFL: 0.7, doorFR: 1.08 }
+  const lostRight = ~(1 << HERO_PART_ID.DOOR_FR)
+  assert.equal(movingHuskDoors(model, 0, doorPose), 3)
+  assert.equal(movingHuskDoors(model, 3, doorPose), 1)
+  assert.equal(movingHuskDoors(model, 4, doorPose), 0)
+  assert.equal(movingHuskDoors(model, 0, { ...doorPose, partMask: lostRight }), 1)
+  assert.equal(movingHuskDoors(model, 0, { ...doorPose, partMask: lostDoor }), 2)
+  assert.equal(movingHuskDoors({ ...model, header: { doors: { fl: doors.fl } } }, 0, { doorFR: 1 }), 0)
+  const rec = new Float32Array(CAR_REC_WORDS * 4)
+  rec.set(idWorld, CAR_REC_WORDS); rec.set(idWorld, CAR_REC_WORDS + 16)
+  rec[CAR_REC_WORDS + 32] = 0.75
+  writeHuskDoors(rec, 1, 3, doors, doorPose, 0.25, 0.5)
+  for (const [slot, side, angle, prev, z] of [[2, -1, 0.7, 0.25, -36], [3, 1, 1.08, 0.5, 35]]) {
+    assert.equal(rec[slot * CAR_REC_WORDS + 32], 0.75, 'paint and lamps follow the door')
+    for (const [offset, rad] of [[0, angle], [16, prev]]) {
+      const matrix = rec.subarray(slot * CAR_REC_WORDS + offset)
+      const base = transformPoint(idWorld, [20, 24, z])
+      assert.ok(Math.abs(transformPoint(matrix, [20, 24, z])[2] - base[2]) < 1e-5)
+      const edge = transformPoint(matrix, [-20, 24, z])
+      assert.ok(Math.abs(edge[2] - base[2] - side * 10 * Math.sin(rad)) < 1e-5, 'present and previous rear seams swing outwards')
+    }
+  }
+  const both = [0, 1, 2, 2].map((anim, i) => ({ part: HERO_PART_ID.DOOR_FR, pane: i === 3 ? 1 : -1, zone: 3, anim, firstIndex: 3 * i, indexCount: 3 }))
+  const drawn = (mask, parts = 0xffffffff, glass = 0) => {
+    const result = []
+    const pass = { drawIndexed: (n, _, first, base, slot) => {
+      for (let i = first; i < first + n; i += 3) {
+        assert.equal(result[i / 3], undefined, 'each triangle drawn only once')
+        result[i / 3] = slot
+      }
+    } }
+    drawHuskRanges(pass, { doorMask: 3, ranges: both, firstIndex: 0, indexCount: 12 }, 7, mask, parts, glass, [])
+    return result
+  }
+  assert.deepEqual(drawn(0), [7, 7, 7, 7])
+  assert.deepEqual(drawn(1), [7, 8, 7, 7])
+  assert.deepEqual(drawn(2), [7, 7, 8, 8])
+  assert.deepEqual(drawn(3), [7, 8, 9, 9])
+  assert.deepEqual(drawn(3, 0xffffffff, 1 << 3), [7, 8, 9])
+  assert.deepEqual(drawn(1, lostRight), [7, 8], 'passenger trim leaves, fixed surround stays')
+  assert.match(streetSrc, /const doorFR = t\.doorFR \?\? c\.doorFR \?\? 0[\s\S]*doorFR: c\.doorFR/, 'awake and parked cars forward passenger angle')
+  assert.match(livingSrc, /doorFR: t\.doorFR/, 'living cars forward passenger angle')
   assert.match(streetSrc, /key: t.id, cabinSeed: c.seed/, 'awake cars retain their seed')
   assert.match(streetSrc, /key: -1 - c.id, cabinSeed: c.seed/, 'parked cars retain their seed')
   assert.match(streetSrc, /const doorFL = t\.doorFL \?\? c\.doorFL \?\? 0[\s\S]*\.\.\.\(doorFL > 0 \? \{ doorFL \} : \{\}\)/, 'street.ts forwards doorFL for awake HSK1 cars')
   assert.match(streetSrc, /\.\.\.\(c\.doorFL && c\.doorFL > 0 \? \{ doorFL: c\.doorFL \} : \{\}\)/, 'street.ts forwards doorFL for parked/asleep HSK1 cars')
   assert.match(livingSrc, /\.\.\.\(t\.doorFL && t\.doorFL > 0 \? \{ doorFL: t\.doorFL \} : \{\}\)/, 'living.ts forwards doorFL for shared/living HSK1 cars')
-  ok('driver door animation (#1409): door matrix matches hero-mesh.ts, range filtering respects shattered glass & detached DOOR_FL, closed batching unaffected')
+  ok('both front doors swing independently with their previous poses, shattered glass and detached panels, closed batching unaffected')
 }

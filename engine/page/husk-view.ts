@@ -20,7 +20,8 @@ import type { PreviewEdit, PreviewResult } from '../shader/preview.ts'
 import type { createCarPreview } from './workbench-material.ts'
 import type { Piece } from './pieces.ts'
 import type { DriverDoor } from './car-entry.ts'
-import { HUSK_ANIM_DOOR_FL, type HuskPartRange } from './husk-car.ts'
+import { HERO_PART_ID } from './hero-limits.mjs'
+import { HUSK_ANIM_DOOR_FL, HUSK_ANIM_DOOR_FR, huskDoorCount, huskDoorModelMatrix, huskOpenDoors, huskVisibleRanges, type HuskDoorPose, type HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
@@ -51,7 +52,7 @@ interface PartMeta {
   frame: boolean
   tint: number[] | null
   ranges?: readonly [number, number, number, number][]
-  /** Optional animation sub-ranges `[part, pane, anim, firstIndex, indexCount]` (`anim`: 0 body, 1 doorFL, #1409). */
+  /** Optional animation sub-ranges `[part, pane, anim, firstIndex, indexCount]` (`anim`: 0 body, 1 doorFL, 2 doorFR). */
   animRanges?: readonly [number, number, number, number, number][]
 }
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
@@ -61,7 +62,7 @@ export interface HuskLamps { head: ([number, number, number] | null)[] | null; t
 export interface HuskBindingsMeta { body?: readonly number[]; panes?: readonly { id: number; zone: number | string; zoneName?: string }[] }
 /** Driver/hinged door metadata emitted when the cabin GLB node carries `extras.entry` (#1409). */
 export interface HuskDoorMeta { hinge: readonly [number, number, number]; aperture?: readonly [number, number, number, number, number, number] }
-export interface HuskDoorsMeta { fl?: HuskDoorMeta }
+export interface HuskDoorsMeta { fl?: HuskDoorMeta; fr?: HuskDoorMeta }
 /** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
 export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][]; animRanges?: readonly [number, number, number, number, number][] }[] }
 export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; wheelId?: string | null; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta; doors?: HuskDoorsMeta }
@@ -581,7 +582,9 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}|${r.part.material ?? ''}` : `part:${r.part.name}`
     let partRanges: HuskPartRange[] = r.part.animRanges && r.part.animRanges.length > 0
       ? r.part.animRanges.map(([part, pane, anim, first, count]) => ({
-        part, pane, zone: pane >= 0 ? (paneZone.get(pane) ?? -1) : -1, anim, firstIndex: r.firstIndex + first, indexCount: count,
+        part, pane, zone: pane >= 0 ? (paneZone.get(pane) ?? -1) : -1,
+        // Older packs have a movable left door and only a damage label on the right skin.
+        anim: !header.doors?.fr && !anim && part === HERO_PART_ID.DOOR_FR ? undefined : anim, firstIndex: r.firstIndex + first, indexCount: count,
       }))
       : r.part.ranges && r.part.ranges.length > 0
         ? r.part.ranges.map(([part, pane, first, count]) => ({
@@ -613,7 +616,9 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
  * with no vertices near the hand. Keep only the contacts after upload.
  * Like the pack, the hinge here is relative to the floor's centre. */
 export function huskDriverDoor(meta: HuskDoorMeta | undefined, plan: ReturnType<typeof huskDrawPlan>,
-  section: (name: string) => Uint8Array): DriverDoor | undefined {
+  section: (name: string) => Uint8Array, side: 'fl' | 'fr' = 'fl'): DriverDoor | undefined {
+  const group = side === 'fl' ? HUSK_ANIM_DOOR_FL : HUSK_ANIM_DOOR_FR
+  const inward = side === 'fl' ? 1 : -1
   if (!meta?.aperture || plan.level > 1) return undefined
   const [rear, front, bottom, belt, , halfWidth] = meta.aperture
   const [hx, hy, hz] = meta.hinge
@@ -629,7 +634,7 @@ export function huskDriverDoor(meta: HuskDoorMeta | undefined, plan: ReturnType<
       const v = new DataView(vb.buffer, vb.byteOffset, vb.byteLength)
       const ix = new DataView(ib.buffer, ib.byteOffset, ib.byteLength)
       for (const [, pane, anim, first, count] of part.animRanges) {
-        if (anim !== HUSK_ANIM_DOOR_FL || pane >= 0 || first < 0 || first + count > ix.byteLength / 4) continue
+        if (anim !== group || pane >= 0 || first < 0 || first + count > ix.byteLength / 4) continue
         for (let i = first; i + 2 < first + count; i += 3) {
           const a = ix.getUint32(i * 4, true) * VERTEX_FLOATS * 4
           const b = ix.getUint32(i * 4 + 4, true) * VERTEX_FLOATS * 4
@@ -644,12 +649,12 @@ export function huskDriverDoor(meta: HuskDoorMeta | undefined, plan: ReturnType<
           const w = (bx * (y - ay) - by * (x - ax)) / det
           if (u < 0 || w < 0 || u + w > 1) continue
           const hit = (1 - u - w) * v.getFloat32(a + 8, true) + u * v.getFloat32(b + 8, true) + w * v.getFloat32(c + 8, true)
-          if (z === undefined || (inside ? hit > z : hit < z)) z = hit
+          if (z === undefined || (hit - z) * inward * (inside ? 1 : -1) > 0) z = hit
         }
       }
     }
     // Gaps in a reduced panel still have the measured opening and hinge.
-    return [(hx - x) * FINE, ((z ?? (inside ? -halfWidth : hz)) - hz) * FINE, (belt - y) * FINE]
+    return [(hx - x) * FINE, ((z ?? (inside ? -inward * halfWidth : hz)) - hz) * inward * FINE, (belt - y) * FINE]
   }
   return { hinge: [hx * FINE, hy * FINE, hz * FINE], length: (hx - rear) * FINE, top: belt * FINE,
     outer: contact(false), inner: contact(true) }
@@ -707,6 +712,7 @@ export interface HuskView extends SourceDisplayPass {
   setDisplay(on: boolean): void
   /** The car's lamp state, as a street car's piece says it (pieces.ts `lamps`): head lamps 0..2, brake 0..1.5. Both 0 (the default) leaves the lamps dark. */
   setLamps(head: number, brake: number): void
+  setDoors(left: number, right: number): boolean
   /** Optional per-instance paint tint and finish override (`null` restores baked livery). */
   setPaint(paint: HuskPaintOverride | null): void
   /** Where the car's middle stands (world cells, x and z): the staged asset's origin. Left unset, the piece's own. */
@@ -718,12 +724,13 @@ export interface HuskView extends SourceDisplayPass {
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
 export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; material: GPUTextureView; /** Bumped when a view is replaced by a fuller one, so a bind group over it is made again. */ version: number }
 /** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; tint?: readonly number[] | null; ranges?: readonly HuskPartRange[]; hasDoorFL?: boolean; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; tint?: readonly number[] | null; ranges?: readonly HuskPartRange[]; doorMask?: number; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
 export interface HuskLevelRange { readonly level: number; readonly baseVertex: number; readonly vertexCount: number; readonly firstIndex: number; readonly indexCount: number }
-export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[]; hasDoorFL?: boolean }
+export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[]; doorMask?: number }
 /** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's; `paintRefLum` is the outside albedo's mean linear luminance for recolouring. */
 export interface HuskLoaded {
   driverDoor?: DriverDoor
+  passengerDoor?: DriverDoor
   vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; levelRanges: readonly HuskLevelRange[]; header: HuskHeader; paintRefLum: number
   /** Stops uploads still under way (frees their staging textures); `destroy` calls it. */
   cancel?: () => void
@@ -1155,10 +1162,10 @@ export function createHuskGpu(device: GPUDevice) {
         }
         for (const j of jobs.values()) if (j.sets.has(set) && !lvJobs.includes(j)) lvJobs.push(j)
         const drawRanges = d.ranges.map((rng) => ({ ...rng, firstIndex: iBase + rng.firstIndex }))
-        const hasDoorFL = drawRanges.some((rng) => rng.anim === HUSK_ANIM_DOOR_FL)
-        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, tint: d.tint ?? null, ranges: drawRanges, hasDoorFL, groups: [null, null], groupVersion: [-1, -1] })
+        const doorMask = drawRanges.reduce((mask, r) => mask | (r.anim ?? 0), 0)
+        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, tint: d.tint ?? null, ranges: drawRanges, doorMask, groups: [null, null], groupVersion: [-1, -1] })
       }
-      levels.push({ level: plan.level, triangles: plan.indices / 3, draws, hasDoorFL: draws.some((d) => d.hasDoorFL) })
+      levels.push({ level: plan.level, triangles: plan.indices / 3, draws, doorMask: draws.reduce((mask, d) => mask | (d.doorMask ?? 0), 0) })
       levelRanges.push({ level: plan.level, baseVertex: vBase, vertexCount: plan.vertices, firstIndex: iBase, indexCount: plan.indices })
       uploads.push({ level: plan.level, v: vBase, i: iBase, plan, chunks: [], assembled: false, geometryDone: false, jobs: lvJobs, lowOnly: plan.level >= HUSK_FLAT_FROM, done: false, bytes: 0 })
       vBase += plan.vertices; iBase += plan.indices
@@ -1201,7 +1208,10 @@ export function createHuskGpu(device: GPUDevice) {
         add(vertex, u.v * VERTEX_FLOATS * 4, bytesOf(vd)); add(frame, u.v * 36, bytesOf(fd)); add(index, u.i * 4, bytesOf(id))
       }
       u.bytes = u.chunks.reduce((a, c) => a + c.data.byteLength, 0)
-      if (plan.level === Math.min(...levelNos)) loaded.driverDoor = huskDriverDoor(header.doors?.fl, plan, section)
+      if (plan.level === Math.min(...levelNos)) {
+        loaded.driverDoor = huskDriverDoor(header.doors?.fl, plan, section)
+        loaded.passengerDoor = huskDriverDoor(header.doors?.fr, plan, section, 'fr')
+      }
       u.assembled = true
     }
     // Coarsest level first.
@@ -1301,7 +1311,7 @@ export function createHuskGpu(device: GPUDevice) {
     await s.whenReady()
     await device.queue.onSubmittedWorkDone()
     const { loaded, bytes } = s
-    return { loaded, bytes, parts: loaded.header.parts.length, triangles: loaded.levels.find((l) => l.level === 0)!.triangles, levelTriangles: loaded.levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header: loaded.header }
+    return { loaded, bytes, parts: loaded.header.parts.length, triangles: loaded.levels[0].triangles, levelTriangles: loaded.levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header: loaded.header }
   }
 
   // Lazily created depth-only shadow pipelines & cascade bindings for street LOD2/L3 shadow casters (#1141).
@@ -1501,6 +1511,54 @@ export function createHuskGpu(device: GPUDevice) {
   }
 }
 
+/** Slots are consecutive after the body, left before right. Only a swung panel with
+ * both a hinge and geometry at this level takes a slot. */
+export function movingHuskDoors(loaded: HuskLoaded, level: number, car: HuskDoorPose): number {
+  const open = huskOpenDoors(car)
+  if (!open) return 0
+  const hinges = loaded.header.doors
+  const available = (hinges?.fl ? HUSK_ANIM_DOOR_FL : 0) | (hinges?.fr ? HUSK_ANIM_DOOR_FR : 0)
+  return open & available & (loaded.levels.find(l => l.level === level)?.doorMask ?? 0)
+}
+
+/** The colour, velocity, workbench and shadow passes use identical pivots and slot order. */
+export function writeHuskDoors(recs: Float32Array, body: number, mask: number, meta: HuskDoorsMeta,
+  car: HuskDoorPose, prevLeft: number, prevRight: number) {
+  const from = body * CAR_REC_WORDS
+  let offset = from
+  for (let group = HUSK_ANIM_DOOR_FL; group <= HUSK_ANIM_DOOR_FR; group++) {
+    if (!(mask & group)) continue
+    const left = group === HUSK_ANIM_DOOR_FL
+    const hinge = (left ? meta.fl : meta.fr)!.hinge
+    offset += CAR_REC_WORDS
+    recs.copyWithin(offset, from, from + CAR_REC_WORDS)
+    const world = recs.subarray(offset, offset + 16)
+    const prev = recs.subarray(offset + 16, offset + 32)
+    huskDoorModelMatrix(world, world, hinge, left ? (car.doorFL ?? 0) : -(car.doorFR ?? 0))
+    huskDoorModelMatrix(prev, prev, hinge, left ? prevLeft : -prevRight)
+  }
+}
+
+export function drawHuskRanges(pass: Pick<GPURenderPassEncoder, 'drawIndexed'>, d: Pick<HuskDraw, 'doorMask' | 'ranges' | 'firstIndex' | 'indexCount'>,
+  body: number, doors: number, parts: number, glass: number, scratch: { firstIndex: number; indexCount: number }[]): number {
+  const moving = doors & (d.doorMask ?? 0)
+  if (!d.ranges?.length || (!moving && parts === 0xffffffff && !glass)) {
+    pass.drawIndexed(d.indexCount, 1, d.firstIndex, 0, body)
+    return 1
+  }
+  let draws = 0, slot = body
+  for (let group = 0; group <= HUSK_ANIM_DOOR_FR; group++) {
+    if (group && !(doors & group)) continue
+    if (!group || (moving & group)) {
+      const spans = huskVisibleRanges(d.ranges, parts, glass, scratch, group, moving)
+      for (const span of spans) pass.drawIndexed(span.indexCount, 1, span.firstIndex, 0, slot)
+      draws += spans.length
+    }
+    slot++
+  }
+  return draws
+}
+
 export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer, format: GPUTextureFormat): HuskView {
   const gpu = createHuskGpu(device)
   const { sampler, bindLayout, pipelineFor, pipelines } = gpu
@@ -1524,9 +1582,13 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   let lampHead = 0, lampBrake = 0
   let paintOverride: HuskPaintOverride | null = null
   let anchor: readonly [number, number] | null = null
-  // The view draws one car: a record of its own in a storage buffer, as the street's cars have (husk-street.ts).
-  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), car: device.createBuffer({ label: `husk-car-${i}`, size: CAR_REC_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
-  const words = new Float32Array(LIT_WORDS), rec = new Float32Array(CAR_REC_WORDS)
+  // The podium has one body and at most two moving panels.
+  const pose = { doorFL: 0, doorFR: 0 }
+  const doorMasks = [0, 0]
+  const rangeScratch: { firstIndex: number; indexCount: number }[] = []
+  let lastLeft = 0, lastRight = 0
+  const slots = [0, 1].map((i) => ({ uniform: device.createBuffer({ label: `husk-u-${i}`, size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), car: device.createBuffer({ label: `husk-car-${i}`, size: 3 * CAR_REC_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), tube: null as GPUBuffer | null, knobs: null as GPUBuffer | null }))
+  const words = new Float32Array(LIT_WORDS), rec = new Float32Array(3 * CAR_REC_WORDS)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), model = new Float32Array(16)
   const ZERO_DYN_OFFSET: readonly [number] = [0]
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0]
@@ -1538,6 +1600,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     if (!current()) { gpu.destroy(next); return rest }
     unload()
     loaded = next
+    pose.doorFL = pose.doorFR = lastLeft = lastRight = 0
     return rest
   }
 
@@ -1605,7 +1668,11 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     device.queue.writeBuffer(slot.uniform, 0, words)
     rec.set(model, 0); rec.set(model, 16); rec[32] = lampHead; rec[33] = lampBrake; rec[34] = 0; rec[35] = 0
     writeCarPaintRec(rec, 0, paintOverride, loaded.paintRefLum)
-    device.queue.writeBuffer(slot.car, 0, rec)
+    const doors = doorMasks[si] = movingHuskDoors(loaded, loaded.levels[0].level, pose)
+    if (doors) writeHuskDoors(rec, 0, doors, loaded.header.doors!, pose,
+      usePrev ? lastLeft : pose.doorFL, usePrev ? lastRight : pose.doorFR)
+    if (input.main) { lastLeft = pose.doorFL; lastRight = pose.doorFR }
+    device.queue.writeBuffer(slot.car, 0, rec, 0, CAR_REC_WORDS * (1 + huskDoorCount(doors)))
 
     let drawWheels = false
     if (wheels && wheelsReady && input.target) {
@@ -1649,7 +1716,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     for (const d of loaded.draws) {
       if (d.glass !== glass || !d.groups[slot]) continue
       pass.setBindGroup(0, d.groups[slot]!, ZERO_DYN_OFFSET)
-      pass.drawIndexed(d.indexCount, 1, d.firstIndex)
+      drawHuskRanges(pass, d, 0, doorMasks[slot], 0xffffffff, 0, rangeScratch)
     }
   }
 
@@ -1686,6 +1753,13 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     },
     cancelMaterial,
     setDisplay(on: boolean) { displayOn = on; if (!on) { active = null; cancelMaterial() } },
+    setDoors(left, right) {
+      if (!loaded) return false
+      const requested = { doorFL: left, doorFR: right }
+      if (movingHuskDoors(loaded, loaded.levels[0].level, requested) !== huskOpenDoors(requested)) return false
+      Object.assign(pose, requested)
+      return true
+    },
     setLamps(head: number, brake: number) { lampHead = Math.max(0, head); lampBrake = Math.max(0, brake) },
     setPaint(paint: HuskPaintOverride | null) { paintOverride = paint },
     setAnchor(xz) { anchor = xz },

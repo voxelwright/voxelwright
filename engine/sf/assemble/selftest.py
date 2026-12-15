@@ -698,6 +698,15 @@ def uncut_cabin(bad):
     # Must fail empty, pass after interior.py, stay triangulation-invariant when glass is subdivided 4x, fail when the cabin is
     # replaced with a tiny sliver, and fail gate_uncut.py PASS when --interiorgate fails.
     import subprocess, io, glbw, interior as I, interiorgate as IG
+    # Narrow creases on both sides should beat a single-sided stripe and an isolated door handle.
+    xs = np.arange(-1200, 1200, 4)
+    light = np.full((2, 18, len(xs)), 115.0)
+    light[0, :, xs == -400] = 5
+    light[:, :3, xs == 600] = 20
+    if I.panel_seams(xs, light, -80) is not None: bad.append('spurious door seams')
+    light[:, :, xs == 920] = 42
+    for i in range(18): light[:, i, xs == -192 + 4 * i] = 37
+    if I.panel_seams(xs, light, -80) != (-158, 920): bad.append('door opening missed exterior seams')
     d = tempfile.mkdtemp(prefix='vw-cabin-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
     # Build a closed car-shaped shell: lower tub (0..850 mm) + greenhouse (850..1450 mm) with clean quads split into triangles.
     def make_shell(subdiv=False):

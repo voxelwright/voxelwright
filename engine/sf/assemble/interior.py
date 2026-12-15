@@ -104,7 +104,47 @@ def measure(P, tri, glass):
     return m
 
 
-def layout(m, floor_lo, roof_at):
+def panel_seams(x, light, hip):
+    """Find narrow dark gaps that persist down both sides. Ignore isolated handles, decals and wheel wells."""
+    from scipy.ndimage import maximum_filter1d
+    # At 4 mm per sample compare each paint texel with both shoulders 24 mm away.
+    dip = np.minimum(light[..., :-12], light[..., 12:]) - light[..., 6:-6]
+    x = x[6:-6]
+    # Allow a curved seam to shift 24 mm either way from its centre.
+    score = np.median(maximum_filter1d(dip, size=13, axis=-1), axis=1).min(axis=0)
+    def seam(lo, hi):
+        candidates = np.flatnonzero((x >= lo) & (x <= hi) & (score >= 8))
+        if not len(candidates): return None
+        best = candidates[score[candidates].argmax()]
+        tied = candidates[(score[candidates] == score[best]) & (abs(x[candidates] - x[best]) <= 48)]
+        centre = np.median(x[tied])
+        band = np.flatnonzero(abs(x - centre) <= 40)
+        peaks = band[dip[..., band].argmax(axis=-1)]
+        return float(np.median(x[peaks]))
+    rear, front = seam(hip - 590, hip - 55), seam(hip + 470, hip + 1120)
+    if rear is not None and front is not None and 780 <= front - rear <= 1450:
+        return rear, front
+    return None
+
+
+def side_paint(scene, tri, uv, colour, belt, half_width):
+    """Project the actual base colour through both side elevations below the window."""
+    import open3d as o3d
+    x = np.arange(-2000, 2000, 4)
+    side, y, xs = np.meshgrid([-1, 1], belt - np.linspace(145, 568, 18), x, indexing='ij')
+    rays = np.stack((xs, y, side * 1800, xs * 0, xs * 0, -side), axis=-1)
+    hit = scene.cast_rays(o3d.core.Tensor(rays.astype(np.float32)))
+    ids = hit['primitive_ids'].numpy()
+    face = uv[tri[np.minimum(ids, len(tri) - 1)]]
+    weights = hit['primitive_uvs'].numpy()
+    st = face[..., 0, :] + ((face[..., 1:, :] - face[..., :1, :]) * weights[..., None]).sum(axis=-2)
+    u, v = ((st % 1) * [colour.shape[1], colour.shape[0]]).astype(int).transpose(3, 0, 1, 2)
+    light = colour[v, u, :3].mean(axis=-1)
+    light[1800 - hit['t_hit'].numpy() < half_width * .9] = 0
+    return x, light
+
+
+def layout(m, floor_lo, roof_at, paint=None):
     """Measure placement in mm. The kit owns the geometry shared with existing cars."""
     belt, hw = m['belt_y'], m['half_w_belt']
     floor = max(floor_lo + 25, belt - 680)
@@ -139,6 +179,11 @@ def layout(m, floor_lo, roof_at):
     spec['opening'] = dict(rear=max(back, hip - (346 if bench else 426)) / 1000,
                            front=min(hip + 750, m['side_front_x'] + 20) / 1000,
                            bottom=(floor + 73) / 1000)
+    if paint is not None:
+        seams = panel_seams(*paint, hip)
+        if seams and seams[0] > back and seams[1] < foot + 130:
+            m['seam_rear_x'], m['seam_front_x'] = seams
+            spec['opening'].update(rear=seams[0] / 1000, front=seams[1] / 1000)
     kit = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'furnish.mjs')
     result = json.loads(subprocess.check_output([os.environ.get('VW_NODE', 'node'), kit], input=json.dumps(spec).encode()))
     parts = []
@@ -266,7 +311,7 @@ def floor_of(scene, m):
     return float(m['belt_y'] - np.median(t) + CLEAR) if len(t) else 0.0
 
 
-def build(pos, tri, uv, mask, length_mm, sx, branded=False):
+def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None):
     """The cabin mesh in the GLB's units: (positions, normals, uvs, u32 indices, report)."""
     F = Frame(pos, length_mm, sx)
     P = F.to(pos)
@@ -287,7 +332,8 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False):
     widths = widths[np.isfinite(widths) & (widths > m['half_w_belt'] * .8)]
     if len(widths):
         m['half_w_belt'] = float(np.percentile(widths, 60))
-    parts, lay = layout(m, floor_of(scene, m), roof_at)
+    paint = None if colour is None else side_paint(scene, tri, uv, colour, m['belt_y'], m['half_w_belt'])
+    parts, lay = layout(m, floor_of(scene, m), roof_at, paint)
     V = np.concatenate([p[0] for p in parts]); S = np.concatenate([p[2] for p in parts])
     off = np.cumsum([0] + [len(p[0]) for p in parts[:-1]])
     T = np.concatenate([p[1] + o for p, o in zip(parts, off)])
@@ -385,7 +431,11 @@ def main():
     pos, tri, uv, mask = outside_of(J, B)
     sx = front_sign(json.load(open(wheelsp)))
     emblem = sys.argv[7] if len(sys.argv) == 8 else None
-    P, N, U, T, rep = build(pos, tri, uv, mask, float(length_mm), sx, bool(emblem))
+    node = next(n for n in J['nodes'] if n.get('name') == 'outside')
+    material = J['materials'][J['meshes'][node['mesh']]['primitives'][0].get('material', 0)]
+    tex = material.get('pbrMetallicRoughness', {}).get('baseColorTexture')
+    colour = image(J, B, tex['index']) if tex else None
+    P, N, U, T, rep = build(pos, tri, uv, mask, float(length_mm), sx, bool(emblem), colour)
     J2, blobs = add_cabin(J, B, P, N, U, T, rep, emblem)
     # glbw.save re-lays every view: the old ones from B, the new ones from `blobs`.
     glbw.save(outp, J2, B, blobs)

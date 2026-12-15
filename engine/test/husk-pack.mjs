@@ -16,6 +16,7 @@ import { crc32, deflateSync } from 'node:zlib'
 import { furnish, leather } from '../sf/interior-kit.mjs'
 import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
+import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../sf/husk-bindings.mjs'
 import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16 } from '../sf/detail.mjs'
@@ -684,6 +685,12 @@ const faceSet = (index) => {
   assert.ok(deskGpu.total > HUSK_PHONE_MAX_BYTES, `desktop pack with 2K textures (${(deskGpu.total / 1e6).toFixed(1)} MB) exceeds the 30 MB phone budget`)
   assert.deepEqual(pngDimensions(deskPack.parts.find((p) => p.name === 'outside').materialBytes), { width: 2048, height: 2048 }, 'desktop keeps full 2K material map')
   assert.ok(deskGpu.textureList.some((t) => t.slot === 'material' && t.name === 'outside.material'), 'huskGpuBytes counts material texture')
+  const maxBytes = deskBytes.length - 1024 * 1024
+  const fitted = packHusk(read, manifest, { maxBytes })
+  const fittedBody = decodeHuskPack(fitted).parts.find(p => p.name === 'outside')
+  assert.ok(fitted.length <= maxBytes && fittedBody.normalMap.width > 1900 && fittedBody.normalMap.width < 2048)
+  assert.deepEqual(fittedBody.colourBytes, deskPack.parts.find(p => p.name === 'outside').colourBytes)
+  assert.throws(() => packHusk(read, manifest, { maxBytes: 1024 }), /No room/)
 
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phonePack = decodeHuskPack(phoneBytes)
@@ -751,6 +758,57 @@ const faceSet = (index) => {
   ok('off by default: the husk view is imported only by the switch, and adds no draw until it is on')
 }
 
+// A reduced arch has fewer vertices than the number of angular sectors.
+// The edge through every sector must still be measured, including a tyre
+// that touches the midpoint of an edge without touching either endpoint.
+{
+  const vertex = [], index = []
+  for (let i = 0; i <= 10; i++) {
+    const a = i * Math.PI / 10
+    for (const r of [16, 19]) vertex.push(r * Math.cos(a), 15 + r * Math.sin(a), 34, 0, 0, 1, 0, 0, 0)
+    const j = 2 * i
+    if (i) index.push(j - 2, j - 1, j, j, j - 1, j + 1)
+  }
+  const wheel = { centre: [0, 15, 33], lip: 34, radius: 15 }
+  assert.equal(huskArchFit(vertex, [wheel])[0].found, false)
+  const [fit] = huskArchFit(vertex, [wheel], { index })
+  assert.ok(fit.found && Math.abs(fit.dy) < 0.2 && Math.abs(fit.dx) < 0.2)
+  assert.ok(huskArchFit(vertex, [{ ...wheel, radius: 15.95 }], { index })[0].clearance < 0)
+  ok('an indexed arch measures the lip between sparse vertices')
+}
+
+// The last shadow level may collapse the rear glass onto a roof face. Both
+// face up, but only a rearward-facing triangle may break with the back glass.
+{
+  const vertex = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, -0.1, 0, 0, 1, 0, 0, 0, 0]
+  const index = [0, 1, 2], source = vertex.slice()
+  source[19] = 0.1
+  const label = { geo: triangleGeometry(source, index), part: [GLASS], pane: [2], firstPane: 2, panes: [{ zone: 1 }] }
+  assert.equal(transferLabels(label, source, index).pane[0], 2)
+  assert.equal(transferLabels(label, vertex, index).pane[0], -1)
+  ok('a forward-facing roof triangle cannot inherit the rear glass')
+}
+
+// The photographed opening must remain round even in a heavily reduced phone lamp.
+{
+  const { nodes, manifest } = bigCar({ panes: false })
+  const n = 24
+  const lamp = grid('lamp_projector', n, 12, (u, v) => {
+    const radius = 0.02 + v * 0.023, angle = 2 * Math.PI * u
+    return [1.96 + v * 0.014, 0.73 + radius * Math.cos(angle), 0.74 + radius * Math.sin(angle)]
+  }, { basePng: png(2, 2, [50, 50, 50, 255]), extras: { nearPins: Array.from({ length: n }, (_, i) => (n + 1) * 6 + i) } })
+  const parts = readGlbParts(glb([...nodes, lamp]))
+  const pack = decodeHuskPack(packHusk(parts, manifest, { variant: 'phone' }))
+  const { vertex, index } = pack.levels[0].parts.find(p => p.name === lamp.name)
+  const rim = new Set()
+  for (const i of index) if (vertex[i * 9 + 7] === 0.5) rim.add(Math.round(vertex[i * 9 + 6] * n) % n)
+  assert.equal(rim.size, n, 'keep all projected rim points through phone reduction')
+  assert.ok(index.length < lamp.indices.length, 'other vertices still simplify')
+  parts.at(-1).extras.nearPins = [lamp.positions.length / 3]
+  assert.throws(() => packHusk(parts, manifest), /nearPins/)
+  ok('the pinned projector rim stays round in the phone pack')
+}
+
 // Use the actual steering hub, including the bevel coincident with its face.
 {
   const { nodes, manifest } = syntheticCar()
@@ -800,7 +858,76 @@ const faceSet = (index) => {
   ok('branded wheel face and all three upholstery panels survive desktop and phone reduction')
 }
 
-// ── Driver door animation ranges from cabin node.extras.entry (#1409) ──
+// The door mirrors project beyond the beltline, but the solid pillars behind them stay on the body.
+{
+  const triangles = [-40, -33, 33, 40].flatMap(z => [[20, 36], [23, 36], [22, 38]].flatMap(
+    ([x, y]) => [x, y, z, 0, 0, Math.sign(z), 0, 0, 0]))
+  const outside = { name: 'outside', kind: 'paint', vertex: Float32Array.from(triangles), index: Uint32Array.from({ length: 12 }, (_, i) => i) }
+  const cabin = { ...outside, name: 'cabin', kind: 'cabin' }
+  const entry = { rear: -150, front: 750, bottom: 200, belt: 800, top: 1300, halfWidth: 900 }
+  const { labels } = bindParts([outside, cabin], new Map(), { lengthMm: 4600, entry })
+  for (const cut of [true, false]) {
+    const part = bindLevelPart(labels, outside, true, { includeAnim: true, cut })
+    const groups = new Array(12)
+    for (const [, , group, start, count] of part.animRanges) {
+      for (const id of part.index.subarray(start, start + count)) groups[id] = group
+    }
+    assert.deepEqual(groups, [1, 1, 1, 0, 0, 0, 0, 0, 0, 2, 2, 2], 'each mirror follows its door, both pillars stay fixed')
+  }
+  // A continuous mirror stem crosses both bends of the height limit. At y=37
+  // the moving portion starts at |z|=36+(37-32.5)/3, on either side.
+  for (const side of [-1, 1]) {
+    const vertex = Float32Array.from([[20, 33], [24, 33], [22, 41]].flatMap(
+      ([x, z]) => [x, 37, z * side, 0, 1, 0, 0, 0, 0]))
+    const stem = { ...outside, vertex, index: Uint32Array.of(0, 1, 2) }
+    const fitted = bindParts([stem, cabin], new Map(), { lengthMm: 4600, entry })
+    const part = bindLevelPart(fitted.labels, stem, true, { includeAnim: true, cut: true })
+    const moving = []
+    for (const [, , group, start, count] of part.animRanges) {
+      if (group) assert.equal(group, side < 0 ? 1 : 2)
+      for (const id of part.index.subarray(start, start + count)) {
+        const z = side * part.vertex[id * 9 + 2]
+        if (group) moving.push(z)
+        else assert.ok(z <= 37.501, 'no outside stem left behind')
+      }
+    }
+    assert.equal(Math.min(...moving), 37.5, 'no fixed pillar on the swinging mirror')
+  }
+}
+// One large face crosses both segments of a measured A pillar. The upper
+// edge recedes toward the back, and neither half of the split may lose area.
+{
+  const entry = { rear: -150, front: 750, bottom: 200, belt: 800, top: 1300, halfWidth: 900,
+    hinge: [780, 675, 904], profile: [[200, -150, 750], [800, -150, 750], [1300, -150, 0]] }
+  const vertex = Float32Array.from([-1, 1].flatMap(side => [[0, 22], [30, 22], [27, 52]].flatMap(
+    ([x, y]) => [x, y, 34 * side, 0, 0, side, x / 30, y / 52, 0])))
+  const mesh = { name: 'outside', kind: 'paint', vertex, index: Uint32Array.of(0, 1, 2, 3, 4, 5) }
+  const bind = e => bindParts([mesh, { ...mesh, name: 'cabin', kind: 'cabin' }], new Map(), { lengthMm: 4600, entry: e })
+  const { labels, doors } = bind(entry)
+  assert.deepEqual(doors.fl.hinge, [31.2, 27, -36.16])
+  assert.deepEqual(doors.fr.hinge, [31.2, 27, 36.16])
+  for (const original of [true, false]) {
+    const cut = bindLevelPart(labels, mesh, original, { includeAnim: true, cut: true })
+    let area = 0
+    const groups = new Set()
+    for (const [, , group, start, count] of cut.animRanges) {
+      groups.add(group)
+      for (let i = start; i < start + count; i += 3) {
+        const [a, b, c] = Array.from(cut.index.slice(i, i + 3), v => cut.vertex.subarray(v * 9, v * 9 + 3))
+        area += Math.abs((b[0]-a[0])*(c[1]-a[1]) - (c[0]-a[0])*(b[1]-a[1])) / 2
+        if (group) for (const [x, y, z] of [a, b, c]) {
+          assert.equal(group, z < 0 ? 1 : 2)
+          assert.ok(x <= 30 - 1.5 * Math.max(0, y - 32) + 1e-4, 'the A pillar stays put')
+        }
+      }
+    }
+    assert.deepEqual(groups, new Set([0, 1, 2]))
+    assert.ok(Math.abs(area - 900) < 0.001, 'the cut neither loses nor doubles skin')
+  }
+  assert.throws(() => bind({ ...entry, profile: entry.profile.toReversed() }), /profile/)
+  assert.throws(() => bind({ ...entry, hinge: [780, 675, -904] }), /hinge/)
+}
+// ── Front door animation ranges from cabin node.extras.entry (#1409) ──
 {
   // 1. Legacy pack without cabin extras.entry emits no doors metadata and no animRanges.
   const legacy = bigCar({ panes: false })
@@ -836,6 +963,29 @@ const faceSet = (index) => {
   const staticTris = cabinStatic.indices.length / 3
   const leftTris = cardL.indices.length / 3
   const rightTris = cardR.indices.length / 3
+  // An artist's jamb and the door return can touch along the entire seam.
+  // The material swatch identifies the original strip after reduction.
+  const strips = [0, 1, 2].map(group => {
+    const strip = grid('strip', 44, 36, (u, v) => [u * 0.94, v * 0.08 + 0.96, group === 2 ? 0.68 : -0.68], { basePng: cabinStatic.basePng })
+    strip.uvs.fill((group + 1) / 8)
+    return strip
+  })
+  const count = strips[0].indices.length / 3
+  const seam = { ...concatMesh(strips), extras: { entry: {
+    rear: -350, front: 750, bottom: 180, belt: 720, top: 1320, halfWidth: 860, left: [count, count], right: [count * 2, count],
+  } } }
+  const small = syntheticCar()
+  small.nodes[1] = seam
+  const fitted = decodeHuskPack(packHusk(readGlbParts(glb(small.nodes)), small.manifest))
+  for (const level of fitted.levels.slice(0, 2)) {
+    const { animRanges, index, vertex } = level.parts.find(p => p.name === 'cabin')
+    assert.deepEqual(animRanges.map(r => r[2]), [0, 1, 2], 'each door and fixed jamb survive reduction')
+    for (const [, , group, first, size] of animRanges) {
+      for (const v of index.subarray(first, first + size)) {
+        assert.equal(vertex[v * 9 + 6], (group + 1) / 8, `L${level.level} cabin trim must stay on its original hinge`)
+      }
+    }
+  }
   // Cabin mm coordinates: bigCar's outside runs x [-2.3, 2.3] (4600 mm), y [0, 1.38] (1380 mm from shell min), z [-0.92, 0.92].
   // Note: left side mask glass runs across x ~[-0.5, 0.5], so setting rear=-350..front=750 splits front door glass from rear-left glass!
   const entryMm = {
@@ -849,9 +999,21 @@ const faceSet = (index) => {
   const packBytes = packHusk(read, manifest)
   const pack = decodeHuskPack(packBytes)
   assert.deepEqual(bindingFaults(pack, { panes: 4, glass: { coverage: 0.9, purity: 0.9 } }), [], 'entry-equipped pack keeps all damage binding invariants')
+  // Door clipping happens after reduction. A detailed sloping outline can
+  // otherwise exceed the combined body budget, especially on the phone.
+  const profile = Array.from({ length: 32 }, (_, i) => {
+    const t = i / 31
+    return [180 + 1140 * t, -350 + 100 * t * (1 - t), 750 - 540 * t ** 4]
+  })
+  const shaped = read.map(p => p.name === 'cabin' ? { ...p, extras: { entry: { ...entryMm, profile } } } : p)
+  const cut = decodeHuskPack(packHusk(shaped, manifest))
+  assert.deepEqual(levelFaults(cut), [], 'the finished cuts fit every level')
+  assert.deepEqual(bindingFaults(cut, { panes: 4 }), [], 'cut panels and windows still detach as connected sheets')
+  checkEntry(cut.header)
 
   // Header door metadata converted from cabin mm to pack fine cells (25 mm), subtracting groundMm on y.
   assert.ok(pack.header.doors?.fl, 'header.doors.fl emitted when cabin carries extras.entry')
+  assert.ok(pack.header.doors.fr?.hinge[2] > 0, 'passenger hinge sits on the right skin')
   const { hinge, aperture } = pack.header.doors.fl
   const expectedFront = entryMm.front / 25
   const expectedBottom = (entryMm.bottom - pack.header.groundMm) / 25
@@ -878,6 +1040,9 @@ const faceSet = (index) => {
   assert.ok(Math.abs(grips.hinge[2] - outsideZ) > 0.4)
   assert.ok(Math.abs(grips.hinge[2] + grips.outer[1] - outsideZ) < 0.05, 'outer palm hits the ellipsoid within 5 mm')
   assert.ok(grips.outer[0] > grips.inner[0], 'outside reach is closer to the rear seam')
+  const rightGrips = huskDriverDoor(pack.header.doors.fr, huskDrawPlan(pack.header), entrySections.section, 'fr')
+  assert.ok(Math.abs(rightGrips.hinge[2] - rightGrips.inner[1] - 8.2) < 0.01, 'right inner palm hits the passenger trim')
+  assert.ok(Math.abs(rightGrips.hinge[2] - rightGrips.outer[1] + outsideZ) < 0.05, 'right outer palm hits the skin')
   // The near levels use an exact cut. Shadow levels use the transferred labels.
   const l0Out = pack.levels[0].parts.find((p) => p.name === 'outside')
   const l0Cab = pack.levels[0].parts.find((p) => p.name === 'cabin')
@@ -895,16 +1060,19 @@ const faceSet = (index) => {
   const outBodyGlass = l0Out.animRanges.filter((r) => r[2] === 0 && r[1] >= 0).reduce((a, r) => a + r[4], 0)
   assert.ok(outDoorMetal > 0, 'L0 outside animRanges include exterior door skin & trim')
   assert.ok(outDoorGlass > 0, 'L0 outside animRanges include front-left mask glass')
-  assert.ok(outBodyGlass > 0, 'L0 outside keeps fixed windshield/rear/right/rear-left glass static')
+  assert.ok(outBodyGlass > 0, 'L0 outside keeps fixed windshield and rear glass static')
   assert.ok(l0Out.animRanges.filter((r) => r[2] === 1 && r[1] >= 0).every((r) => leftPaneIds.has(r[1])), 'only left-zone mask glass moves with driver door')
 
   for (const level of pack.levels.filter(l => l.level <= 1)) {
     const shell = level.parts.find(p => p.name === 'outside')
+    assert.ok(shell.animRanges.some(r => r[2] === 2 && r[1] < 0), 'right door skin moves')
+    assert.ok(shell.animRanges.some(r => r[2] === 2 && r[1] >= 0), 'right door glass moves')
     for (const [, pane, anim, start, count] of shell.animRanges) {
+      if (anim && pane >= 0) assert.equal(pack.header.bindings.panes[pane].zone, anim === 1 ? 2 : 3)
       if (!anim) continue
       for (const id of shell.index.subarray(start, start + count)) {
         const [x, y, z, nx, ny, nz] = shell.vertex.subarray(id * 9, id * 9 + 6)
-        assert.ok(x >= aperture[0] - 0.01 && x <= aperture[1] + 0.01 && z < 0 &&
+        assert.ok(x >= aperture[0] - 0.01 && x <= aperture[1] + 0.01 && (anim === 1 ? z < 0 : z > 0) &&
           y >= aperture[2] - 0.01 && y <= (pane >= 0 ? aperture[4] + 2.01 : aperture[3] + 0.51),
           'no spikes or roof metal on the hinged cut')
         assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 1e-4, 'unit normal at cut')
@@ -953,6 +1121,15 @@ const faceSet = (index) => {
     writeFileSync(join(dir, 'tourer.bin'), packBytes)
     assert.throws(() => addFactoryCar(lib, scratch, 'tourer'), /tourer.phone.bin/)
     assert.throws(() => checkEntry(legacyPack.header), /Missing driver door/)
+    const missingRight = structuredClone(pack.header)
+    delete missingRight.doors.fr
+    assert.throws(() => checkEntry(missingRight), /passenger/)
+    for (const l of phoneDoorPack.header.levels.filter(l => l.level <= 3)) {
+      const broken = structuredClone(phoneDoorPack.header)
+      const outside = broken.levels.find(part => part.level === l.level).parts.find(p => p.name === 'outside')
+      outside.animRanges = outside.animRanges.filter(r => r[2] !== 2 || (l.level === 1 && r[1] < 0))
+      assert.throws(() => checkEntry(broken), /passenger/, 'reject missing passenger glass or shadow')
+    }
     const shutShadow = structuredClone(phoneDoorPack.header)
     delete shutShadow.levels.find(l => l.level === 2).parts.find(p => p.name === 'outside').animRanges
     assert.throws(() => checkEntry(shutShadow), /shadow mesh/)
@@ -978,13 +1155,14 @@ const faceSet = (index) => {
   const cutLeftPane = cutPack.levels[0].parts.find((p) => p.name === 'pane_left_front_door')
   const cutRightPane = cutPack.levels[0].parts.find((p) => p.name === 'pane_right_front_door')
   assert.ok(cutLeftPane.animRanges?.every((r) => r[2] === 1), 'pane_left_front_door moves with driver door')
-  assert.equal(cutRightPane.animRanges, undefined, 'pane_right_front_door stays static')
+  assert.ok(cutRightPane.animRanges?.every(r => r[2] === 2), 'pane_right_front_door moves with its own door')
 
   // 4. Turned (-x facing) car with entry still classifies driver door on -z (left) and preserves cabin left card count.
   const flipNodes = nodes.map((n) => ({ ...n, positions: Float32Array.from(n.positions, (v, i) => (i % 3 === 1 ? v : -v)), normals: Float32Array.from(n.normals, (v, i) => (i % 3 === 1 ? v : -v)) }))
   const flipManifest = { ...manifest, wheels: { wheels: Object.fromEntries(Object.entries(manifest.wheels.wheels).map(([k, w]) => [k, { ...w, arch_centre_mm: [-w.arch_centre_mm[0], w.arch_centre_mm[1]] }])) } }
   const flipPack = decodeHuskPack(packHusk(readGlbParts(glb(flipNodes)), flipManifest))
   assert.equal(flipPack.header.turned, true)
+  assert.ok(flipPack.header.doors.fr.hinge[2] > 0, 'turned car passenger hinge remains on the right')
   assert.ok(flipPack.header.doors?.fl.hinge[2] < 0, 'turned car hinge z remains on left (-z)')
   assert.equal(flipPack.levels[0].parts.find((p) => p.name === 'cabin').animRanges.filter((r) => r[2] === 1).reduce((a, r) => a + r[4], 0), leftTris * 3, 'turned car keeps exact cabin left card range')
 
@@ -1020,7 +1198,8 @@ const faceSet = (index) => {
       assert.ok(b.panels[4].triangles > 0 && b.panels[5].triangles > 0, `${file}: both doors bind`)
       ok(`${file}: bindings, ${b.panels.filter((p) => p.triangles).map((p) => p.name).join(', ')}; ${b.panes.length} panes (${b.panes.map((p) => p.zoneName).join(', ')})${b.glass ? `; glass ${JSON.stringify(b.glass)}` : ''}`)
     }
-    const fits = huskArchFit(pack.parts.find((p) => p.kind === 'paint').vertex, pack.header.wheels)
+    const shell = pack.parts.find(p => p.name === 'outside')
+    const fits = huskArchFit(shell.vertex, pack.header.wheels, { index: shell.index })
     assert.deepEqual(archFaults(fits, pack.header.wheels), [], `${file}: ${JSON.stringify(fits)}`)
     ok(`${file}: ${pack.parts.length} parts (${pack.parts.filter((p) => p.kind === 'glass').length} panes); ${pack.header.wheels.map((w, i) => `${w.name} dx ${fits[i].dx} dy ${fits[i].dy} gap ${fits[i].clearance} floor ${fits[i].bottom}`).join('; ')} (cm)`)
   }

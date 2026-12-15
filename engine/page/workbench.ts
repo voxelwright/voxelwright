@@ -11,7 +11,7 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
-import { HUSK_PAINT_FINISHES, type HuskPaintOverride } from './husk-materials.ts'
+import { huskFinishById, type HuskPaintOverride } from './husk-materials.ts'
 import { lookAtCamera, presetCamera, sameCamera, type ShotCamera } from './workbench-camera.ts'
 import { WORKBENCH_DEBUG_VIEWS } from './studio/workbench-presets.ts'
 import type { ShaderProbeBreakdown } from './shader-probe.ts'
@@ -341,6 +341,7 @@ export interface AssetWorkbench {
   inspectMaterial?: import('./husk-view.ts').HuskView['inspectMaterial']
   materialRevision?(): string | null
   setHuskPaint?(paint: HuskPaintOverride | null): boolean
+  setHuskDoors?(left: number, right: number): boolean
   setHuskLamps?(head: number, brake: number): boolean
 }
 
@@ -1476,6 +1477,9 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       // Keep the paint chosen since the load: the load-time spec's variant would silently repaint the car (#584).
       if (active.variants.length) reloadSpec.variant = active.variants[active.variant] ?? active.variant
       await workbench.load(reloadSpec)
+      // The stage moves its core when changing scenes. Re-anchor the loaded
+      // mesh to that core before posing the camera, keeping the same GPU data.
+      if (workbench.getHuskDisplay?.()) await workbench.setHuskDisplay?.(true)
       if (resetCamera) {
         try { await applyCameraPose('three-quarter') } catch {}
       }
@@ -1574,15 +1578,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
 
   let huskPaintColor: readonly [number, number, number] | null = null
   let huskPaintFinish: HuskPaintOverride['finish'] | null = null
-  const huskFinishById = (id: unknown): HuskPaintOverride['finish'] | null => {
-    if (id === 0) return HUSK_PAINT_FINISHES.metallicFlake
-    if (id === 1) return HUSK_PAINT_FINISHES.pearlFlake
-    if (id === 2) return HUSK_PAINT_FINISHES.satinWrap
-    if (id === 3) return { roughness: 0.30, metallic: 0.92, clearcoat: 0.15, flake: 0.30 }
-    if (id === 4) return HUSK_PAINT_FINISHES.solidGloss
-    if (id === 10) return HUSK_PAINT_FINISHES.matteWrap
-    return null
-  }
   const workbench: AssetWorkbench = {
     registerAdapter(adapter) {
       adapters.set(adapter.type, adapter)
@@ -1886,6 +1881,15 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           ) ?? false
           await nextFrames(2)
           return { ok, painted: ok && huskPaintColor ? 1 : 0, husk: true }
+        }
+        if (name === 'setDoors') {
+          const left = Number(params.left ?? 0), right = Number(params.right ?? 0)
+          if (![left, right].every(v => Number.isFinite(v) && v >= 0 && v <= Math.PI / 2)) {
+            throw new Error('Door angles must be between 0 and π/2 radians')
+          }
+          const ok = workbench.setHuskDoors?.(left, right) ?? false
+          await nextFrames(2)
+          return { ok, left, right, husk: true }
         }
         if (name === 'setLamps') {
           const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0)

@@ -23,6 +23,7 @@ import {
 } from '../sf/valet-podium.mjs'
 import { parseValetFleetArgs } from '../sf/valet-fleet.mjs'
 import { planShipValet } from '../sf/ship-cars.mjs'
+import { roleOf } from './valet-portraits.mjs'
 import { buildHuskStageCore, parseLamps } from '../sf/workbench.mjs'
 import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
@@ -88,6 +89,17 @@ try {
   assert.equal(scooterTarget.kind, 'husk')
   assert.equal(scooterTarget.corePath, null)
   assert.throws(() => resolvePortraitTarget('missing', { assets }), /no HSK1 pack for missing/)
+  const ref = sha256 => ({ sha256, url: sha256 + '.bin' })
+  const husk = { desktop: ref('a'.repeat(64)), phone: ref('b'.repeat(64)), wheel: ref('c'.repeat(64)) }
+  writeFileSync(join(assets, 'rally.json'), JSON.stringify({ husk, motor: { wheels: { wheelId: 'rally_wheel' } } }))
+  assert.throws(() => resolvePortraitTarget('rally', { assets }), /Missing release wheel/)
+  writeFileSync(join(assets, husk.wheel.url), 'wheel')
+  assert.equal(resolvePortraitTarget('rally', { assets }).wheelPath, join(assets, husk.wheel.url))
+  // The same debug roles before and after the studio exposure change.
+  for (const rgb of [[222, 104, 114], [255, 141, 153]]) assert.equal(roleOf(...rgb), 'paint')
+  assert.equal(roleOf(255, 234, 139), 'lamp')
+  assert.equal(roleOf(66, 239, 251), 'glass')
+  assert.equal(roleOf(250, 250, 250), null)
 
   // 4. buildHuskStageCore derives valid vehicle core dimensions, 4 feet, and decodable RLE body runs.
   const core = buildHuskStageCore(join(assets, 'scooter.bin'), 'scooter')

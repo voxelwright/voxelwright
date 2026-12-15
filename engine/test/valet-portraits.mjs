@@ -41,8 +41,10 @@ if (idsAt >= 0) {
 export function roleOf(r, g, b) {
   if (Math.max(r, g, b) - Math.min(r, g, b) <= 60) return null
   if (r < 120 && g > 140 && b > 140) return 'glass'
-  if (r > 170 && g > 130 && b < 120) return 'lamp'
-  if (r > 170 && g < 140 && b < 150) return 'paint'
+  // The podium's exposure can lift the green and blue channels of a red
+  // paint ID above mid-grey. Distinguish red from yellow by channel separation.
+  if (r > 170 && g > 130 && g - b > 60) return 'lamp'
+  if (r > 170 && r - Math.max(g, b) > 60) return 'paint'
   return 'trim'
 }
 

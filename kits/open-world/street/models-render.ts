@@ -1111,6 +1111,7 @@ export function createModelsRender(
       const b = body.born
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
       const doorFL = t.doorFL ?? c.doorFL ?? 0
+      const doorFR = t.doorFR ?? c.doorFR ?? 0
       const fIdx = c.model.front & 3
       const rawOff: [number, number, number] = [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]]
       let rot = body.rot
@@ -1131,6 +1132,7 @@ export function createModelsRender(
         ...(coarseLive ? { coarseLive } : {}),
         ...(carved ? { carved } : {}),
         ...(doorFL > 0 ? { doorFL } : {}),
+        ...(doorFR > 0 ? { doorFR } : {}),
       })
     }
     for (const c of drawn) {
@@ -1146,6 +1148,7 @@ export function createModelsRender(
         off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
         paint: paintOverrideOf(c.model, c.paint),
         ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
+        ...(c.doorFR && c.doorFR > 0 ? { doorFR: c.doorFR } : {}),
       })
     }
   }
@@ -1175,6 +1178,7 @@ export function createModelsRender(
       const b = body.born
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
       const doorFL = t.doorFL ?? c.doorFL ?? 0
+      const doorFR = t.doorFR ?? c.doorFR ?? 0
       out.push({
         key: t.id, cabinSeed: c.seed, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
         off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
@@ -1184,6 +1188,7 @@ export function createModelsRender(
         ...(coarseLive ? { coarseLive } : {}),
         ...(carved ? { carved } : {}),
         ...(doorFL > 0 ? { doorFL } : {}),
+        ...(doorFR > 0 ? { doorFR } : {}),
       })
     }
     for (const c of drawn) {
@@ -1194,6 +1199,7 @@ export function createModelsRender(
         key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
         off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
         ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
+        ...(c.doorFR && c.doorFR > 0 ? { doorFR: c.doorFR } : {}),
       })
     }
     return out

@@ -50,7 +50,7 @@ import { PACK_VERTEX_FLOATS, vertexTangentFrames, wheelArchFit, writeContainer }
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
-import { decodeHuskPack, HUSK_MAGIC, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
+import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
 import { assertValidWheelId } from '../page/wheel-pack.ts'
 
 export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
@@ -80,14 +80,14 @@ export const BUDGET_SLACK = 1.05
  * thin band at the wheel's lip plane, since a generated body's open wells have liner and floor inside the tyre's own
  * slab. In cm: `dx`, `dy` the hub off the opening's centre, `clearance` tyre to nearest rim, `bottom` tyre to floor.
  */
-export function huskArchFit(vertex, wheels, { band = 4 } = {}) {
-  return wheelArchFit(vertex, wheels.map((w) => ({ centre: [w.centre[0], w.centre[1], Math.sign(w.centre[2]) * w.lip], radius: w.radius, width: 0 })), { slab: band })
+export function huskArchFit(vertex, wheels, { band = 4, index } = {}) {
+  return wheelArchFit(vertex, wheels.map((w) => ({ centre: [w.centre[0], w.centre[1], Math.sign(w.centre[2]) * w.lip], radius: w.radius, width: 0 })), { slab: band, index })
 }
 
 const F = PACK_VERTEX_FLOATS
 
 /** One part's vertices and indices cut down to `target` triangles (simplify, then sloppy where that stalls), vertices compacted. */
-function simplifyPart(part, target) {
+function simplifyPart(part, target, near) {
   const tris = part.index.length / 3
   if (tris <= Math.max(target, 1) * BUDGET_SLACK) return part
   const n = part.vertex.length / F
@@ -99,14 +99,46 @@ function simplifyPart(part, target) {
   }
   // The logo is on the horn pad's existing face. Keep its UV seam and all
   // eight corners through phone reduction, including the coincident bevel ring.
-  const lock = part.wheelBadgeFaces ? Uint8Array.from({ length: n }, (_, i) => part.vertex[i * F + 6] > 0.5 ? 3 : 0) : null
+  let lock = part.wheelBadgeFaces ? Uint8Array.from({ length: n }, (_, i) => part.vertex[i * F + 6] > 0.5 ? 3 : 0) : null
+  // A projector's pupil sits just behind the reflector. Collapsing even a
+  // single edge of the lip can obscure it. Distant levels need no such detail.
+  const pins = near && part.nearPins
+  if (pins?.length) {
+    lock ??= new Uint8Array(n)
+    for (const i of pins) lock[i] = 3
+  }
   // Normals and UVs ride along so a collapse that would smear a chart or flip a shading edge costs more. Permissive lets the
   // simplifier cross the atlas's chart seams (without it the body stalls near 4,100 triangles with 1,700 charts).
-  let [idx] = Simplifier.simplifyWithAttributes(part.index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], lock, target * 3, 1.0, ['Permissive'])
-  if (idx.length / 3 > target * 1.15) [idx] = Simplifier.simplifySloppy(part.index.slice(), pos, 3, lock, target * 3, 1.0)
+  function reduce(index, budget) {
+    if (index.length <= budget * 3) return index
+    let [ids] = Simplifier.simplifyWithAttributes(index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], lock, budget * 3, 1.0, ['Permissive'])
+    if (ids.length / 3 > budget * 1.15) [ids] = Simplifier.simplifySloppy(index.slice(), pos, 3, lock, budget * 3, 1.0)
+    return ids
+  }
+  let idx, cabinAnim
+  if (part.cabinAnim) {
+    // The stationary jamb and swinging hem meet at the same points. Reducing
+    // them together or assigning the closest surviving face can swap strips.
+    const groups = Array.from(new Set(part.cabinAnim), group => {
+      const ids = part.index.filter((_, i) => part.cabinAnim[Math.floor(i / 3)] === group)
+      return { group, ids: reduce(ids, Math.max(8, Math.round(target * ids.length / part.index.length))) }
+    })
+    idx = new Uint32Array(groups.reduce((sum, g) => sum + g.ids.length, 0))
+    cabinAnim = new Uint8Array(idx.length / 3)
+    let at = 0
+    for (const { group, ids } of groups) {
+      idx.set(ids, at)
+      cabinAnim.fill(group, at / 3, (at + ids.length) / 3)
+      at += ids.length
+    }
+  } else idx = reduce(part.index, target)
   const to = new Int32Array(n).fill(-1)
   let used = 0
   for (let i = 0; i < idx.length; i++) if (to[idx[i]] < 0) to[idx[i]] = used++
+  if (pins?.length) {
+    if (pins.some(i => to[i] < 0)) throw new Error(`${part.name}: reduction discarded pinned vertices`)
+    if (idx.length / 3 > target * BUDGET_SLACK) throw new Error(`${part.name}: pinned mesh exceeds its triangle budget`)
+  }
   const vertex = new Float32Array(used * F), frame = part.frame ? new Float32Array(used * 9) : null
   for (let i = 0; i < n; i++) {
     const j = to[i]
@@ -114,7 +146,7 @@ function simplifyPart(part, target) {
     vertex.set(part.vertex.subarray(i * F, i * F + F), j * F)
     if (frame) frame.set(part.frame.subarray(i * 9, i * 9 + 9), j * 9)
   }
-  return { ...part, vertex, index: idx.map((v) => to[v]), frame }
+  return { ...part, vertex, index: idx.map((v) => to[v]), frame, cabinAnim }
 }
 
 /**
@@ -127,7 +159,7 @@ export function buildLevels(parts, levels = HUSK_LEVELS) {
     const out = []
     const share = (group, budget) => {
       const total = group.reduce((a, p) => a + p.index.length / 3, 0)
-      for (const p of group) out.push(simplifyPart(p, Math.max(8, Math.round(budget * (p.index.length / 3) / total))))
+      for (const p of group) out.push(simplifyPart(p, Math.max(8, Math.round(budget * (p.index.length / 3) / total)), b.level <= 1))
     }
     const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin'), glass = parts.filter((p) => p.kind === 'glass')
     if (paint.length && b.body > 0) share(paint, b.body)
@@ -135,7 +167,7 @@ export function buildLevels(parts, levels = HUSK_LEVELS) {
     const badge = parts.filter((p) => p.kind === 'badge')
     if (badge.length && b.badge > 0) share(badge, b.badge)
     const pane = glass.length ? Math.min(b.pane, Math.floor(b.glass / glass.length)) : 0
-    if (pane >= 4) for (const p of glass) out.push(simplifyPart(p, pane))
+    if (pane >= 4) for (const p of glass) out.push(simplifyPart(p, pane, b.level <= 1))
     const kept = b.level >= 2 ? out.map((p) => ({ ...p, frame: null })) : out
     return { level: b.level, parts: kept }
   })
@@ -241,7 +273,7 @@ function downsamplePng(pngBytes, maxSize, mode) {
 }
 
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */
-export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
+export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize, maxBytes, bodySize = null, wheelId = null } = {}) {
   const rawWheelId = wheelId ?? (typeof manifest?.wheel_id === 'string' && manifest.wheel_id ? manifest.wheel_id : null)
   const resolvedWheelId = rawWheelId ? assertValidWheelId(rawWheelId) : null
   const spec = HUSK_VARIANTS[variant]
@@ -261,6 +293,9 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     const wheelBadgeFaces = kind === 'cabin' ? p.extras?.wheelBadgeFaces ?? 0 : 0
     if (!Number.isInteger(wheelBadgeFaces) || wheelBadgeFaces < 0) throw new Error('Invalid steering badge face count')
     const n = p.positions.length / 3
+    const nearPins = p.extras?.nearPins
+    if (nearPins !== undefined && (!Array.isArray(nearPins) || nearPins.length > n ||
+      nearPins.some(i => !Number.isInteger(i) || i < 0 || i >= n))) throw new Error(`${p.name}: invalid nearPins`)
     const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
     for (let i = 0; i < n; i++) {
       const P = frame.point(p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2])
@@ -285,7 +320,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
         if (!found) throw new Error(`Missing cabin upholstery swatch ${j}`)
       }
     }
-    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces })
+    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces, nearPins })
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, normalMap: null, mask: null, material: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb'); meta.colour = `${p.name}.colour` }
@@ -304,27 +339,46 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
       if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
       base[base.length - 1].frame = f
-      const nm = packNormalMap(p.normalPng, capTex)
-      sections[`${p.name}.normalOct`] = nm.bytes
       meta.normal = `${p.name}.normalOct`
-      meta.normalMap = nm.meta
+      if (!(maxBytes && p === outside)) {
+        const nm = packNormalMap(p.normalPng, capTex)
+        sections[meta.normal] = nm.bytes
+        meta.normalMap = nm.meta
+      }
       meta.frame = true
     }
     metas.push(meta)
   }
   // Panel and pane bindings (#1150, sf/husk-bindings.mjs): labelled on the unsimplified parts, each level's index
   // buffer reordered into contiguous (part, pane) ranges. When the cabin node carries `extras.entry` (#1409), near and shadow levels
-  // also order independent driver-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
+  // also order independent front-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
   const cabinPart = parts.find((p) => p.name === 'cabin')
   const { labels, bindings, doors } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
     lengthMm: frame.lengthMm, bodySize, entry: cabinPart?.extras?.entry ?? null, groundMm: frame.groundMm,
   })
+  for (const p of base) if (p.kind === 'cabin') p.cabinAnim = labels.get(p.name).anim
   const baseIndex = new Map(base.map((p) => [p.name, p.index]))
-  const levels = buildLevels(base, levelSpecs).map((L) => ({
+  const levels = buildLevels(base, levelSpecs).map((L, li) => ({
     level: L.level,
     parts: L.parts.map((p) => {
       const stem = L.level === 0 ? p.name : `${p.name}.L${L.level}`
-      const { index, ranges, animRanges, vertex = p.vertex, frame = p.frame } = bindLevelPart(labels, p, p.index === baseIndex.get(p.name), { includeAnim: L.level <= 3, cut: L.level <= 1 })
+      const bind = part => bindLevelPart(labels, part, part.index === baseIndex.get(part.name), { includeAnim: L.level <= 3, cut: L.level <= 1 })
+      let bound = bind(p)
+      if (p.name === 'outside' && doors && L.level <= 1) {
+        // Both door cuts add faces after reduction. Charge the measured cost
+        // to the shell alone, keeping the separate optics at their full share.
+        const other = L.parts.reduce((sum, q) => sum + (q.kind === 'paint' && q !== p ? q.index.length / 3 : 0), 0)
+        const budget = levelSpecs[li].body, limit = Math.floor(budget * BUDGET_SLACK) - other
+        const source = base.find(q => q.name === p.name)
+        for (let retry = 0; bound.index.length / 3 > limit; retry++) {
+          const extra = (bound.index.length - p.index.length) / 3
+          const target = budget - other - extra
+          if (retry >= 3 || target < 8) throw new Error(`${stem}: door cuts exceed the body triangle budget`)
+          p = simplifyPart(source, target, true)
+          bound = bind(p)
+        }
+      }
+      const { index, ranges, animRanges, vertex = p.vertex, frame = p.frame } = bound
       // Check the final indices, including the phone mesh. A single shared UV
       // across the bevel can smear the entire emblem down the side of the hub.
       if (p.wheelBadgeFaces) {
@@ -366,7 +420,23 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     lamps: lampCentres(lampSums), levels, bindings,
     ...(doors && hasAnyAnimRanges ? { doors } : {}),
   }
+  // Factory pairs go to the static asset store. Fit just the exterior normal map
+  // into the remaining bytes, preserving every vertex, colour texel, badge and mask.
+  const skin = metas.find(m => m.name === 'outside')
+  if (maxBytes && skin.normal) {
+    const { width, height } = pngDimensions(outside.normalPng)
+    const side = Math.max(width, height)
+    // The octahedral map uses four bytes per pixel. Reserve space for its header.
+    const room = maxBytes - writeContainer(HUSK_MAGIC, header, sections).byteLength - 256
+    const scale = Math.sqrt(Math.max(0, room) / (4 * width * height))
+    const limit = Math.min(capTex || side, side, Math.floor(side * scale))
+    if (limit < Math.min(side, HUSK_VARIANTS.phone.maxTextureSize)) throw new Error('No room for a phone-quality exterior normal map')
+    const nm = packNormalMap(outside.normalPng, limit)
+    sections[skin.normal] = nm.bytes
+    skin.normalMap = nm.meta
+  }
   const container = writeContainer(HUSK_MAGIC, header, sections)
+  if (maxBytes && container.byteLength > maxBytes) throw new Error(`Husk pack exceeds ${maxBytes} bytes`)
   if (variant === 'phone') {
     const gpu = huskGpuBytes(container)
     if (gpu.total > HUSK_PHONE_MAX_BYTES) {
@@ -430,10 +500,10 @@ function lampCentres(sums) {
   return { head: pair(sums.head), tail: pair(sums.tail) }
 }
 
-function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
+function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, maxBytes, bodySize = null, wheelId = null } = {}) {
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, bodySize, wheelId })
+  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, maxBytes, bodySize, wheelId })
   const gpu = huskGpuBytes(bytes)
   return { outPath, bytes, gpu, variant }
 }
@@ -481,7 +551,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(2)
   }
   const t0 = performance.now()
-  const prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
+  const prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId, maxBytes: phoneOut ? HUSK_RELEASE_MAX_FILE_BYTES : undefined })
   if (phoneOut) {
     const { checkEntry } = await import('./factory-car.mjs')
     if (variant !== 'desktop' || phoneOut === outPath) throw new Error('--phone-out needs separate desktop and phone paths')

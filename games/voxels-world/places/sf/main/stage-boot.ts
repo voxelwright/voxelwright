@@ -443,6 +443,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
           huskView.setPaint(paint)
           return true
         },
+        setHuskDoors: (left: number, right: number) => huskView?.setDoors(left, right) ?? false,
         setHuskLamps: (head: number, brake: number) => {
           if (!huskView) return false
           huskView.setLamps(head, brake)

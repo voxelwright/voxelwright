@@ -563,6 +563,7 @@ export interface Car {
   settledAt?: number
   macro?: MacroCar
   doorFL?: number
+  doorFR?: number
 }
 
 export interface Junction {

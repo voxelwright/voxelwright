@@ -38,7 +38,8 @@ export const HUSK_UNIT = 0.25
 export const HUSK_ANIM_ID = Object.freeze({ BODY: 0, DOOR_FL: 1, DOOR_FR: 2 })
 export const HUSK_ANIM_BODY = HUSK_ANIM_ID.BODY
 export const HUSK_ANIM_DOOR_FL = HUSK_ANIM_ID.DOOR_FL
-/** Minimum driver door angle (radians) that activates door animation (matches `hero-mesh.ts` #1279). */
+export const HUSK_ANIM_DOOR_FR = HUSK_ANIM_ID.DOOR_FR
+/** Minimum front door angle (radians) that activates door animation (matches `hero-mesh.ts` #1279). */
 export const HUSK_DOOR_OPEN_EPS = 0.005
 
 /** Pack variant: desktop carries L0..L4 with 2K textures; phone carries L1..L4 with 1K textures (<= 30 MB GPU). */
@@ -88,7 +89,7 @@ export interface HuskPartRange {
   readonly pane: number
   /** Window zone 0..3 (`front`, `rear`, `left`, `right`) for pane ranges, or -1 for non-glass ranges. */
   readonly zone: number
-  /** Attachment group, omitted on legacy packs. Only the driver door swings. */
+  /** Attachment group, omitted on legacy packs. Each front door swings independently. */
   readonly anim?: number
   readonly firstIndex: number
   readonly indexCount: number
@@ -125,6 +126,8 @@ export interface HuskCarPose {
   readonly carved?: boolean
   /** Front-left (driver) door swing-open angle in radians (`0` closed, matching `hero-mesh.ts` #1279, #1409). */
   readonly doorFL?: number
+  /** Passenger door, also positive outwards. */
+  readonly doorFR?: number
 }
 
 /**
@@ -175,17 +178,26 @@ export function huskCarHasHiddenRanges(car: Pick<HuskCarPose, 'partMask' | 'shat
     || (car.shatteredGlass !== undefined && car.shatteredGlass !== 0)
 }
 
-/** True when a car has an attached driver door swung open past `HUSK_DOOR_OPEN_EPS` (#1409). */
-export function huskCarHasOpenDoor(car: Pick<HuskCarPose, 'doorFL' | 'partMask'>): boolean {
-  if (!((car.doorFL ?? 0) > HUSK_DOOR_OPEN_EPS)) return false
-  if (car.partMask !== undefined && (((car.partMask >>> 0) >>> HERO_PART_ID.DOOR_FL) & 1) === 0) return false
-  return true
+export type HuskDoorPose = Pick<HuskCarPose, 'doorFL' | 'doorFR' | 'partMask'>
+
+/** The two animation IDs are also independent bits. A detached door needs no instance. */
+export function huskOpenDoors(car: HuskDoorPose): number {
+  const parts = car.partMask ?? 0xffffffff
+  const left = (car.doorFL ?? 0) > HUSK_DOOR_OPEN_EPS && (parts & (1 << HERO_PART_ID.DOOR_FL))
+  const right = (car.doorFR ?? 0) > HUSK_DOOR_OPEN_EPS && (parts & (1 << HERO_PART_ID.DOOR_FR))
+  return (left ? HUSK_ANIM_DOOR_FL : 0) | (right ? HUSK_ANIM_DOOR_FR : 0)
 }
+
+export function huskCarHasOpenDoor(car: HuskDoorPose): boolean {
+  return huskOpenDoors(car) !== 0
+}
+
+export const huskDoorCount = (doors: number) => (doors & 1) + ((doors >> 1) & 1)
 
 /**
  * Coalesces contiguous visible index spans from HSK1 v3 `(part, pane, anim?)` ranges given `partMask` and
  * `shatteredGlass`, skipping detached breakaway panels and shattered window zones with zero fragment `discard` (#1141).
- * When `animFilter >= 0`, keeps only ranges matching that animation group (`HUSK_ANIM_BODY` or `HUSK_ANIM_DOOR_FL`, #1409).
+ * When `animFilter >= 0`, keeps that instance only. A closed door stays on the body instance.
  */
 export function huskVisibleRanges(
   ranges: readonly HuskPartRange[],
@@ -193,6 +205,7 @@ export function huskVisibleRanges(
   shatteredGlass: number,
   out: { firstIndex: number; indexCount: number }[] = [],
   animFilter = -1,
+  movingDoors = HUSK_ANIM_DOOR_FL | HUSK_ANIM_DOOR_FR,
 ): { firstIndex: number; indexCount: number }[] {
   out.length = 0
   const mask = partMask >>> 0
@@ -201,13 +214,12 @@ export function huskVisibleRanges(
     const r = ranges[i]
     if (r.indexCount <= 0) continue
     const anim = r.anim ?? 0
-    const moving = anim === HUSK_ANIM_DOOR_FL
-    if (animFilter >= 0 && (moving ? HUSK_ANIM_DOOR_FL : HUSK_ANIM_BODY) !== animFilter) continue
+    if (animFilter >= 0 && (anim & movingDoors) !== animFilter) continue
     // The measured aperture supersedes the coarse crash box. Its fixed surround
     // may still carry the door's damage label. Legacy ranges have no anim field.
-    const part = moving ? HERO_PART_ID.DOOR_FL
+    const part = anim === HUSK_ANIM_DOOR_FL ? HERO_PART_ID.DOOR_FL
       : anim === HUSK_ANIM_ID.DOOR_FR ? HERO_PART_ID.DOOR_FR
-      : r.anim === HUSK_ANIM_BODY && r.part === HERO_PART_ID.DOOR_FL ? HERO_PART_ID.BODY : r.part
+      : r.anim === HUSK_ANIM_BODY && (r.part === HERO_PART_ID.DOOR_FL || r.part === HERO_PART_ID.DOOR_FR) ? HERO_PART_ID.BODY : r.part
     if (part >= 0 && part < 32 && ((mask >>> part) & 1) === 0) continue
     if (r.pane >= 0 && r.zone >= 0 && r.zone < 4 && ((glassBits >>> r.zone) & 1) !== 0) continue
     const prev = out.length > 0 ? out[out.length - 1] : null
@@ -476,7 +488,7 @@ export interface HuskStreetPass {
   /** Lamp centres for any loaded model by street model id, or null if unknown or maskless. */
   lampAtFor(name: string): VehicleLampAt | null
   /** Transform the loaded driver panel to the body's low-corner frame. */
-  driverDoorFor?(name: string, size: V3): import('./car-entry.ts').DriverDoor | undefined
+  driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr'): import('./car-entry.ts').DriverDoor | undefined
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
   /** Dispatches GPU frustum + Reversed-Z Hi-Z culling and mega-slab sync before `record` (#1495). */
@@ -487,8 +499,10 @@ export interface HuskStreetPass {
   readonly fleetLod2Ready?: boolean
   /** Total GPU bytes held by the preloaded LOD2/LOD3 polygon fleet (#1612). */
   readonly fleetLod2Bytes?: number
-  /** True when `name` has a full HSK1 `.bin` pack with at least one level uploaded on GPU (distinct from preloaded LOD2 fleet). */
-  hasFullPackReady?(name: string): boolean
+  /** True when `name` has a full HSK1 `.bin` pack on the GPU. The starter picker waits for all its levels, including the close-up. */
+  hasFullPackReady?(name: string, allLevels?: boolean): boolean
+  /** Terminal load or upload failure for this model, cleared by a new request. */
+  packError?(name: string): string | null
   /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */
   demoteToLod2?(name: string): boolean
   /** Releases GPU resources for all loaded models (#1495). */

@@ -139,6 +139,18 @@ export const HUSK_PAINT_FINISHES = {
   matteWrap: { roughness: 0.82, metallic: 0.0, clearcoat: 0.0, flake: 0.0 },
 } as const satisfies Record<string, NonNullable<HuskPaintOverride['finish']>>
 
+/** Use the same finish IDs on the workbench and on a purchased or gifted car. */
+export const huskFinishById = (id: unknown): HuskPaintOverride['finish'] | null => {
+  if (id === 0) return HUSK_PAINT_FINISHES.metallicFlake
+  if (id === 1) return HUSK_PAINT_FINISHES.pearlFlake
+  if (id === 2) return HUSK_PAINT_FINISHES.satinWrap
+  if (id === 3) return { roughness: 0.30, metallic: 0.92, clearcoat: 0.15, flake: 0.30 }
+  if (id === 4) return HUSK_PAINT_FINISHES.solidGloss
+  if (id === 10) return HUSK_PAINT_FINISHES.matteWrap
+  return null
+}
+
+
 const srgbByteToLinear = (b: number): number => {
   const c = b / 255
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4

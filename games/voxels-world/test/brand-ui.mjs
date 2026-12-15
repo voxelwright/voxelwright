@@ -20,7 +20,7 @@ const types = [['icon', 256, 18], ['badge', 512, 48]]
 
 test('Valet, library and Podium car identifiers resolve to the expected brands', () => {
   const expected = {
-    saloon: 'marconi', polygon: 'marconi', patrol: 'caliber', suv: 'richter', pious: 'kensho',
+    saloon: 'marconi', polygon: 'marconi', patrol: 'caliber', suv: 'richter', pious: 'kensho', hoshi_wrt: 'hoshi',
     steiner: 'steiner', furia: 'toro', adler: 'adler', scooter: null, paymo: null, coupe: null, kart: null,
   }
   for (const [id, displayName] of Object.entries(carModels)) {

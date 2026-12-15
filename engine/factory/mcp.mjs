@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_DATA } from './store.mjs'
+import { prepareRefinement } from './refinement.mjs'
 
 export const PROTOCOL = '2025-03-26'
 export const SERVER_INFO = { name: 'voxelwright-factory', version: '1.0.0' }
@@ -19,6 +20,11 @@ const obj = (properties, required = []) => ({ type: 'object', properties, requir
 const str = (description) => ({ type: 'string', description })
 
 export const TOOLS = [
+  { name: 'factory_job_refinement', description: 'Prepare the private Blender inputs and brief for GPT-6.3 Astra from one completed car. This local copy costs nothing. Give the returned brief to a fresh persistent Astra task in T3.', inputSchema: obj({
+    id: str('job id'),
+    markings: { type: 'array', items: str('approved in-game lettering and position') },
+    studies: { type: 'array', items: str('local path of an additional generated reference image') },
+  }, ['id']) },
   { name: 'factory_status', description: 'The Car Factory: whether it runs, where its data is, whether Python, Blender and the fal key are found, and how many jobs are queued, running, waiting, ready for review or failed.', inputSchema: obj({}) },
   { name: 'factory_car_create', description: 'Ask for a new car: photos of it (local files), optionally a name, a brand from factory_brands or a new brand (with an optional badge picture; without one a badge is drawn), and its length in mm. Queues a job on the shared workflow and returns its id. Paid steps (image and 3D models on fal) run as soon as the job starts: about $1.20 a car with the base workflow.',
     inputSchema: obj({
@@ -139,6 +145,7 @@ export async function callTool(name, args = {}, { data = DEFAULT_DATA, fetchImpl
     }
     case 'factory_jobs': return call('GET', `/api/jobs${args.status ? `?status=${encodeURIComponent(args.status)}` : ''}`)
     case 'factory_job': return forAgent(await call('GET', `/api/jobs/${encodeURIComponent(args.id)}`), data)
+    case 'factory_job_refinement': return prepareRefinement(forAgent(await call('GET', `/api/jobs/${encodeURIComponent(args.id)}`), data), data, args)
     case 'factory_job_wait': {
       const end = Date.now() + Math.min(600, Math.max(5, args.timeoutSec ?? 300)) * 1000
       for (;;) {

@@ -1287,8 +1287,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       const url = releaseCars ? new URL(`${id}.json`, releaseCars) : valetAsset(`${id}.json`)
       const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
       if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
-      const car = await decodeKept(url.href, await response.json() as Kept, paint, matte, respray)
-      return { ...car, modelId: id }
+      const record = await response.json() as Kept
+      return decodeKept(url.href, { ...record, modelId: id }, paint, matte, respray)
     },
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }

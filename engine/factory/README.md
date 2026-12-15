@@ -40,11 +40,12 @@ The Brand field previews the metallic badge for a shipped brand or the saved bad
 | `factory_jobs`, `factory_job`, `factory_job_wait` | List jobs, read one with absolute paths to its files, renders and logs, and wait for one to stop running. |
 | `factory_job_retry`, `factory_job_cancel`, `factory_job_add` | Retry (from a step, or on the latest workflow), stop, and add a reviewed car to the game. |
 | `factory_job_portraits` | Photograph podium Valet portraits (5 colours + role fixture) for an added factory car (`sf/valet-podium.mjs`). |
+| `factory_job_refinement` | Copy the completed car and its references into a private Blender workspace for Astra. |
 | `factory_step_import` | Drop a file into a step, such as a sheet made with a subscription image model. |
 | `factory_workflows`, `factory_workflow`, `factory_workflow_edit`, `factory_workflow_fork` | Read, edit and fork workflows. |
 | `factory_status`, `factory_brands` | Tools found, queue counts, and brands. |
 
-Every car uses the same workflow, regardless of who will drive it. Review the door swing at entry distance and inspect the closed windows. Reject displaced trim, seats that miss the occupant, visible shell gaps and controls that clip the windshield. Add requires passing cabin and entry rows, the car's own core and both device packs. For older jobs retry from Assemble on the current workflow. Publish a reviewed garage id with [ship-cars](../sf/release.md).
+Every car uses the same workflow, regardless of who will drive it. Review both front doors separately and together at entry distance and inspect the closed windows. On the workbench use `shot /tmp/right.png --preset three-quarter --doors 0,1.08` for the passenger side. The angles are left and right in radians. A shot without this option closes both. Pass the canonical fleet ID such as `hoshi_wrt` to Add as `carId` to retain its underscores. Reject displaced trim, seats that miss the occupant, visible shell gaps and controls that clip the windshield. Add requires passing cabin and entry rows, the car's own core and both device packs. For older jobs retry from Assemble on the current workflow. Publish a reviewed garage id with [ship-cars](../sf/release.md).
 
 An agent asked to add a car uses these tools rather than running the stages by hand. A fix every car needs belongs in the repository's workflow or stage program, not in an edit saved in one data folder.
 
@@ -68,7 +69,7 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 6. Make one Tripo H3.5 mesh of the sealed wheel-less body from the wheel-less views.
 7. Fair it ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
 8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, a fitted cabin with moving trim and occupant anchors (#1409), arch-fitted wheels, a bespoke reusable `WHL1` wheel pack (`<out>/wheel.bin` + `<out>/wheel.json`, #1094) keyed by a collision-free in-game wheel ID (`VW_WHEEL_ID`, falling back cleanly to procedural wheels if detection fails), the fine-skin-free 10 cm coarse core (`<out>/car-core.json`, carrying `motor.wheels.wheelId`), renders and the uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `glass_reflection`, `crease`, `cabin`, `coarse_core`, `tail_lamp_shape`).
-9. Pack desktop and phone HSK1 meshes from the same car (`engine/sf/husk-pack.mjs --core <out>/car-core.json`), recording `wheelId` in the pack header and binding damage panels and panes directly to the emitted 10 cm coarse core. **Add to game** and **Podium** copy `<name>.json` (`<out>/car-core.json`) beside `<name>.bin` and publish `<wheelId>.bin` into `<data>/wheels/` and `<workbench dir>/wheels/` so every factory car loads and drives on its own coarse core and bespoke wheels with zero 2.5 cm fine voxel skin (#1094, #1213). Once added, `factory_job_portraits` (`POST /api/jobs/:id/portraits`, or `node engine/sf/valet-podium.mjs --husk <garage>/<name>.bin <name>`) photographs its five Valet portraits and role fixture on the workbench podium.
+9. Pack desktop and phone HSK1 meshes from the same car (`engine/sf/husk-pack.mjs --core <out>/car-core.json`), recording `wheelId` in the pack header and binding damage panels and panes directly to the emitted 10 cm coarse core. The paired export fits the exterior normal map to the space left in the 25 MiB desktop file after all other textures, meshes and bindings. The source GLB and standalone desktop pack keep the full map. **Add to game** and **Podium** copy `<name>.json` (`<out>/car-core.json`) beside `<name>.bin` and publish `<wheelId>.bin` into `<data>/wheels/` and `<workbench dir>/wheels/` so every factory car loads and drives on its own coarse core and bespoke wheels with zero 2.5 cm fine voxel skin (#1094, #1213). Once added, `factory_job_portraits` (`POST /api/jobs/:id/portraits`, or `node engine/sf/valet-podium.mjs --husk <garage>/<name>.bin <name>`) photographs its five Valet portraits and role fixture on the workbench podium.
 
 On fal that is four paid calls, about $1.20 a car, plus $0.15 when a badge is drawn.
 
@@ -110,6 +111,14 @@ The factory listens on this machine only. Requests must name one of its own host
 | `programs/` | The stage programs the car workflow runs. Every other stage is in `engine/sf`. |
 
 `node engine/test/factory.mjs` (check `factory`) runs one job through a small workflow ([test/fixtures/factory](../test/fixtures/factory)) with fal mocked. It covers reuse, edits, versions and forks, a failing stage, a request fal fails, an answer whose file did not come down, a send whose answer was lost, Stop then Retry, the spend, a restart in both paid states, Add, the API's refusals, one job per intent and the MCP tools. It needs no fal key, Blender or GPU. The sheet cutter's part runs only when the assembler's Python is present.
+
+## Refining a car in Blender
+
+Generate the studio, wheel-free and colour key sheets from the private photos. To use Nano Banana 3 through Antigravity CLI, configure those three image steps as imports on a fork before starting the job. Import the sheets into the waiting steps. The usual cutter, image-to-3D step, fairing, assembly and export still run.
+
+Call `factory_job_refinement` with `id` for a job in review or already added. Optional `markings` lists approved in-game text with its location. Use `studies` for local paths to extra generated reference images. The tool prepares a snapshot under `<data>/refinements/<job>/<digest>/` with the photos, generated sheets, cut views, badge artwork, meshes, available game assets, review renders, [brief](refine.md) and a file inventory with SHA-256 digests. It checks the copies on reuse and leaves the job alone. Work in a sibling folder so repeated calls can verify the original files.
+
+Give the returned brief and manifest to a fresh GPT-6.3 Astra task with persistent reasoning. This is a separate dispatch. The handoff itself runs locally without requesting any generation or changing a garage car. Inspect the original photos and all views before modeling. Match the shape and fit of each lamp, place our marks wherever the photos show branding, and inspect the fitted cabin and both moving doors from the entry camera. Keep a separate reusable wheel and test both final game packs.
 
 ## Not yet
 

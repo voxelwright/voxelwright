@@ -20,6 +20,9 @@ export function portraitOf(model: string, color: string, paint?: string) {
 }
 
 export const SEA_GLASS = { colour: '#29c6af', finish: 1 } as const
+// Special starters stay earned even when they have their own street mesh.
+// The Marconi is also available as a regular test drive.
+const earnedStarters = starterIds.filter(id => id !== 'saloon')
 
 const finishes = {
   Red: { name: 'Garnet', chip: '#922d37' },
@@ -36,6 +39,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
     iconSvg: '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="m4 7 8 1 6 13-2 5z" fill="#e1c599"/><path d="m22 8 6-1-10 17z" fill="#b99b69"/></svg>',
     mount(container, ctx) {
       const models: Record<string, string> = { ...carModels }
+      for (const id of earnedStarters) delete models[id]
       container.innerHTML = `
         <div class="garage">
           <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
@@ -236,8 +240,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         known = now
         // BayOS caches the mounted app. Add or retire only the earned models
         // when another tab changes the collection, leaving test drives alone.
-        for (const id of starterIds) {
-          if (Object.hasOwn(carModels, id)) continue
+        for (const id of earnedStarters) {
           const earned = cars.some(c => c.model === id)
           if (earned && !options.has(id)) {
             models[id] = STARTERS[id].name

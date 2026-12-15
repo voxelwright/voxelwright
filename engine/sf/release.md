@@ -89,7 +89,7 @@ To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of 
 flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add hoshi_wrt --pin
 ```
 
-The car record pins desktop, phone and optional wheel packs by content hash. The build lists them in the realm and keeps the large streams out of the car index download.
+The car record pins desktop, phone and optional wheel packs by content hash. Valet portraits load the release wheel from that record alongside the desktop body. The build lists them in the realm and keeps the large streams out of the car index download.
 
 If updating the Valet fleet separately, run `node engine/sf/valet-fleet.mjs <release>/cars --portraits` (or `--portraits --husk-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.mjs`); a mesh car is summoned from the release's own cars folder (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
 

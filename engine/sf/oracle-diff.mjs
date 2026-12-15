@@ -262,19 +262,34 @@ export function packWheels(car) {
  * (`clearance`, negative where the body cuts the tyre) and the tyre's bottom against the floor the pack stands on
  * (y 0, `bottom`).
  */
-export function wheelArchFit(vertex, wheels, { slab = 6, binDeg = 5, fromDeg = 20, cmPerCell = 2.5 } = {}) {
+export function wheelArchFit(vertex, wheels, { slab = 6, binDeg = 5, fromDeg = 20, cmPerCell = 2.5, index } = {}) {
   const bins = Math.round((180 - 2 * fromDeg) / binDeg)
   return wheels.map(({ centre: [X, Y, Z], radius, width }) => {
     const best = new Float64Array(bins).fill(Infinity), bx = new Float64Array(bins), by = new Float64Array(bins)
     const half = width / 2 + slab
-    for (let i = 0; i < vertex.length; i += PACK_VERTEX_FLOATS) {
-      if (Math.abs(vertex[i + 2] - Z) > half) continue
-      const dx = vertex[i] - X, dy = vertex[i + 1] - Y
-      if (dy <= 0) continue
+    function sample(x, y, z) {
+      if (Math.abs(z - Z) > half || y <= Y) return
+      const dx = x - X, dy = y - Y
       const deg = (Math.atan2(dy, dx) * 180) / Math.PI - fromDeg
-      if (deg < 0 || deg >= 180 - 2 * fromDeg) continue
+      if (deg < 0 || deg >= 180 - 2 * fromDeg) return
       const b = Math.floor(deg / binDeg), d = Math.hypot(dx, dy)
       if (d < best[b]) { best[b] = d; bx[b] = dx; by[b] = dy }
+    }
+    if (index) {
+      // A reduced arch edge can span several sectors. With vertices alone a
+      // sector can pick the roof instead. Sample the actual drawn edges at
+      // one third of a sector's arc length at the tyre.
+      const step = radius * binDeg * Math.PI / 540
+      for (let k = 0; k < index.length; k++) {
+        const a = index[k] * PACK_VERTEX_FLOATS, b = index[k % 3 === 2 ? k - 2 : k + 1] * PACK_VERTEX_FLOATS
+        const x = vertex[a], y = vertex[a + 1], z = vertex[a + 2]
+        if (Math.max(y, vertex[b + 1]) <= Y || Math.min(z, vertex[b + 2]) > Z + half || Math.max(z, vertex[b + 2]) < Z - half) continue
+        const dx = vertex[b] - x, dy = vertex[b + 1] - y, dz = vertex[b + 2] - z
+        const n = Math.min(4096, Math.max(1, Math.ceil(Math.hypot(dx, dy, dz) / step)))
+        for (let i = 0; i < n; i++) sample(x + dx * i / n, y + dy * i / n, z + dz * i / n)
+      }
+    } else {
+      for (let i = 0; i < vertex.length; i += PACK_VERTEX_FLOATS) sample(vertex[i], vertex[i + 1], vertex[i + 2])
     }
     // Kasa circle fit: x² + y² + D x + E y + F = 0 by least squares over the rim points.
     const m = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], r = [0, 0, 0]
