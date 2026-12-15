@@ -2,6 +2,15 @@ import assert from 'node:assert/strict'
 import { CHR_STATIC_FLOATS } from '../../../engine/page/character-format.ts'
 import { forwardKinematics } from '../../characters/character-ik.ts'
 
+// Signed model-space knee offset from the line joining hip and ankle.
+// The straight stroll faces -Z. Positive means behind the line.
+export function kneeBend(wm, [hip, knee, ankle]) {
+  const h = hip*16 + 12, k = knee*16 + 12, a = ankle*16 + 12
+  const x = wm[a] - wm[h], y = wm[a+1] - wm[h+1], z = wm[a+2] - wm[h+2]
+  const along = ((wm[k]-wm[h])*x + (wm[k+1]-wm[h+1])*y + (wm[k+2]-wm[h+2])*z) / (x*x + y*y + z*z)
+  return wm[k+2] - wm[h+2] - along*z
+}
+
 export function rotationDegrees(a, i, b, j) {
   const dot = a[i]*b[j] + a[i+1]*b[j+1] + a[i+2]*b[j+2] + a[i+3]*b[j+3]
   return 360 / Math.PI * Math.acos(Math.min(1, Math.abs(dot)))

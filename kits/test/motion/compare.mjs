@@ -39,7 +39,7 @@ function posed(run, f, center) {
 const identity = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)
 const w = 288, h = 318, gap = 4, top = 46, left = 104, count = 5
 
-export function compare(a, b, { time, yaw = 65, focus } = {}, png) {
+export function compare(a, b, { time, yaw, focus } = {}, png) {
   const A = a.trace, B = b.trace
   assert.ok(A.scenario === B.scenario && A.seed === B.seed, 'Use the same scenario and seed')
   const fps = Math.min(A.fps, B.fps)
@@ -48,7 +48,9 @@ export function compare(a, b, { time, yaw = 65, focus } = {}, png) {
   const da = diagnose(A), db = diagnose(B)
   const fault = db.findings[0] ?? da.findings[0]
   time ??= fault?.time ?? length / fps / 2
-  focus ??= fault?.stage === 'contact' ? 'feet' : 'body'
+  const knee = fault?.symptom === 'backwards knee'
+  yaw ??= knee ? (fault.joint === 'leftKnee' ? -80 : 80) : 65
+  focus ??= knee || fault?.stage === 'contact' ? 'feet' : 'body'
   assert.ok(Number.isFinite(time) && time >= 0 && time < length / fps, 'Time outside replay')
   assert.ok(Number.isFinite(yaw) && ['feet', 'body', 'arms'].includes(focus), 'Invalid camera')
   // A normal strip spans a quarter second. A flicker can hide in it:

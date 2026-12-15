@@ -4,18 +4,10 @@
 import { sampleClipPose } from '../../characters/character-anim.ts'
 import { forwardKinematics, limbRigFor, quatFromMat } from '../../characters/character-ik.ts'
 import { bindWorld, faceBindForward } from '../../characters/character-ragdoll.ts'
-import { rotationDegrees } from './skin.mjs'
+import { kneeBend, rotationDegrees } from './skin.mjs'
 
 const hands = ['leftHand', 'rightHand']
 
-// Signed model-space knee offset from the line joining hip and ankle.
-// The straight stroll faces -Z. Positive means behind the line.
-export function kneeBend(wm, [hip, knee, ankle]) {
-  const h = hip*16 + 12, k = knee*16 + 12, a = ankle*16 + 12
-  const x = wm[a] - wm[h], y = wm[a+1] - wm[h+1], z = wm[a+2] - wm[h+2]
-  const along = ((wm[k]-wm[h])*x + (wm[k+1]-wm[h+1])*y + (wm[k+2]-wm[h+2])*z) / (x*x + y*y + z*z)
-  return wm[k+2] - wm[h+2] - along*z
-}
 const knees = (rig, wm) => [rig.legL, rig.legR].map(leg => 10 * kneeBend(wm, leg))
 
 function sampler(asset) {

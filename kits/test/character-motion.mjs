@@ -10,7 +10,7 @@
 //   - #1176  running armed up and down a stepped slope: one gait, no jump clip for a frame off the ground, each foot on
 //            the slope (not sunk into it uphill), the chest leaning into the hill within bounds, the rifle in both hands
 import assert from 'node:assert/strict'
-import { bindJoints, skinOf, skinnedMiddle, rotationDegrees } from './motion/skin.mjs'
+import { bindJoints, skinOf, skinnedMiddle, kneeBend, rotationDegrees } from './motion/skin.mjs'
 import { CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
 import { createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
@@ -1171,9 +1171,7 @@ check(() => {
       stepCharacterAnim(up, { ...p, footGround: () => 0.02 }, [0, 0, 0], f * DT)
       stepCharacterAnim(down, { ...p, footGround: () => -0.02 }, [0, 0, 0], f * DT)
       for (const leg of [legL, legR]) {
-        const [h, k, a] = leg.map(n => local(level, n))
-        const axis = norm(sub(a, h)), thigh = sub(k, h)
-        const bend = thigh[2] - dot(thigh, axis) * axis[2]
+        const bend = kneeBend(level.worldMats, leg)
         if (bend > worstBend) { worstBend = bend; who = `${asset.name}, frame ${f}` }
         for (const other of [up, down]) worst = Math.max(worst, Math.hypot(...sub(world(other, leg[1]), world(level, leg[1]))))
       }
