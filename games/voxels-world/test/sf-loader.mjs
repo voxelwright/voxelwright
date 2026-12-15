@@ -441,6 +441,8 @@ const visit = async (name, view, mobile) => {
         const shown = !l || l.classList.contains('done'), canvas = document.querySelector('#loading canvas')
         if (l?.classList.contains('failed')) throw Error(document.querySelector('.vw-fail')?.innerText || 'SF boot failed')
         if (shown || !canvas?.width) return { shown }
+        // Read the meter in the same task as 'done'. Handoff can finish during the capture.
+        const nearEnd = Number(l.querySelector('.bar').getAttribute('aria-valuenow')) >= 99
         const W = canvas.width, H = canvas.height
         let d = canvas.getContext('2d').getImageData(0, 0, W, H).data
         const top = d[(2 * W + (W >> 1)) * 4 + 3]
@@ -462,7 +464,7 @@ const visit = async (name, view, mobile) => {
           for (let j = 0; j < 4 && one; j++) for (let i = 0; i < 4; i++) { const q = ((y + j) * W + x + i) * 4; if (d[q] !== d[o] || d[q + 1] !== d[o + 1] || d[q + 2] !== d[o + 2] || d[q + 3] !== d[o + 3]) { one = false; break } }
           if (one) same++
         }
-        return { shown, nearEnd: Number(l.querySelector('.bar').getAttribute('aria-valuenow')) >= 99, flat: same / all, at: performance.now(), top }
+        return { shown, nearEnd, flat: same / all, at: performance.now(), top }
       })
       if (r.nearEnd) premature = true
       if (r.flat !== undefined) flat.push([Math.round(r.at), Math.round(r.flat * 1000) / 1000])
