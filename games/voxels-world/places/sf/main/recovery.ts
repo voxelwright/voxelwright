@@ -4,12 +4,13 @@ import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import type { LandingGroundAsk } from '../../../../../engine/page/mover.ts'
+import { snapToRoad } from '../../../../../engine/page/gps.ts'
 import type { MapData } from '../../../../../engine/page/nav-data.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import {
-  facilityNear, findLanding, findOpenLanding, landingAt, LANDING_REACH, LEVEL_BAND, ON_FOOT_LANDING, openHeading, SEABED_DEPTH, shoreNear, stuckDetector, tipped, WATERLINE,
-  type Column, type Footprint, type Landing, type RecoveryGround,
+  facilityNear, findLanding, findOpenLanding, landingAt, LEVEL_BAND, ON_FOOT_LANDING, openHeading, SEABED_DEPTH, SEARCH_REACH, shoreNear, stuckDetector, tipped, WATERLINE,
+  type Column, type Footprint, type Landing, type OpenLanding, type RecoveryGround,
 } from '../../../../../engine/page/player-recovery.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import { wasmView } from '../../../../../engine/page/wasm.ts'
@@ -44,6 +45,8 @@ export const RECOVERY_EDGES: Readonly<Record<RecoveryState, readonly RecoverySta
 }
 const BUSY: ReadonlySet<RecoveryState> = new Set(['fading', 'searching', 'staging', 'placing'])
 
+/** An arrest or death asks this many times for the ground that shows its landing has a way out, then takes the best one it can see. */
+const GROUND_TRIES = 3
 /** The pause between automatic tries, in wall time. */
 const COOLDOWN_MS = 2000
 /** The shared map loader retries on its own. Asking again sooner only queues requests. */
@@ -175,6 +178,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   /** When what is owed first had a map request in flight. Only a new `release` clears it, not a move or a cooldown. */
   let waitingSince: number | null = null
   let mapGaveUp = false
+  /** Tries of what is owed that ended with its ground still loading. A new `release` clears it. */
+  let groundTries = 0
   let wastedAt = 0
   const mapAsk = { loading: false, nextAt: 0 }
   /** What each frame learns about the player. One reset clears it all; `lastDry` outlives a move and only a reset forgets it. */
@@ -369,6 +374,12 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     } : ON_FOOT_LANDING
     const groundFor = (moving: Thing | null): RecoveryGround => ({
       loaded, ground: core.ground_at, feet: core.feet_at, under: core.world_under, kind: core.world_kind,
+      // Read when asked: the map can arrive while a search is under way. A map without roads knows no streets.
+      street: (x, z, reach) => {
+        const map = o.map()
+        const road = map?.roadGrid ? snapToRoad(map, x / M, z / M, reach / M, true) : null
+        return road && { x: road.x * M, z: road.z * M }
+      },
       occupied(x, y, z, radius, height) {
         if (o.occupied(x, y, z, radius, moving)) return true
         const width = radius * 2 + 1
@@ -396,21 +407,26 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     go('fading')
   }
 
-  const searchThere = async (move: Job, center: Column, nearest = center) => {
-    const x = Math.round(center.x), z = Math.round(center.z), r = LANDING_REACH + move.body.radius
+  const searchThere = async (move: Job, center: Column, nearest = center): Promise<OpenLanding | null> => {
+    const x = Math.round(center.x), z = Math.round(center.z), r = SEARCH_REACH + move.body.radius
     if (!loaded(x, z, r)) {
-      // The landing probe only needs its search disc. Loading the full view while black delays the move unnecessarily.
+      // The search only needs its landings and the way from them to a street. Loading the full view while black delays the move unnecessarily.
       await tiles.need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500, 'staged')
     }
     return current(move) ? findOpenLanding(move.ground, center, nearest, move.body, BAY_ON) : null
   }
-  /** The arrest or death goes to the nearest map place of its kind. Its tiles may still be loading, and then the move waits for them. */
+  /**
+   * The arrest or death goes to the nearest map place of its kind. Its tiles may still be loading. With no landing at
+   * all the move waits for them. With one whose way out cannot be seen yet it waits a few tries, so that a tile that
+   * never comes cannot hold the player.
+   */
   const landingAtFacility = async (move: Job, center: Column) => {
     const landing = await searchThere(move, center)
-    if (!landing && current(move) && !loaded(Math.round(center.x), Math.round(center.z), LANDING_REACH + move.body.radius)) {
-      move.deferred = 'tiles'
-    }
-    return landing
+    if (landing?.way === 'open' || !current(move)) return landing
+    if (loaded(Math.round(center.x), Math.round(center.z), SEARCH_REACH + move.body.radius)) return landing
+    if (landing && ++groundTries >= GROUND_TRIES) return landing
+    move.deferred = 'tiles'
+    return null
   }
   const search = async (move: Job): Promise<Choice | null> => {
     const { reason, from, car, seated, at, body, ground } = move
@@ -511,6 +527,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     retryAt = 0
     waitingSince = null
     mapGaveUp = false
+    groundTries = 0
     if (kind === 'wasted') {
       wastedAt = performance.now()
       wastedBanner.hidden = false
@@ -528,6 +545,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     pending = null
     retryAt = 0
     mapGaveUp = false
+    groundTries = 0
     sense.lastDry = null
     mapAsk.nextAt = 0
     go('idle')

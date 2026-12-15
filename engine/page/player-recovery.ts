@@ -11,6 +11,8 @@ export interface RecoveryGround {
   under?(x: number, y: number, z: number, depth: number): number
   kind(x: number, y: number, z: number): number
   occupied(x: number, y: number, z: number, radius: number, height: number): boolean
+  /** The middle of the nearest street that joins the rest of the city's, within `reach` cells. Absent where there is no map. */
+  street?(x: number, z: number, reach: number): Column | null
 }
 export interface Footprint { radius: number; height: number; rise: number; wheels?: readonly Column[] }
 
@@ -101,9 +103,10 @@ for (let z = -LANDING_REACH; z <= LANDING_REACH; z += LANDING_STEP) {
 
 /**
  * The nearest landing to `from` inside the search disc. With `accept`, the nearest landing it approves wins, and the
- * nearest valid one is the fallback, so a place with no approved landing still gets someone.
+ * nearest valid one is the fallback, so a place with no approved landing still gets someone. `skip` passes over a
+ * point before its body volume is read, which for a car is most of the cost.
  */
-export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, level?: number, accept?: (land: Landing) => boolean): Landing | null {
+export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, level?: number, accept?: (land: Landing) => boolean, skip?: (x: number, z: number) => boolean): Landing | null {
   const cx = Math.round(center.x), cz = Math.round(center.z)
   const points = offsets.map((o) => {
     const x = cx + o.x, z = cz + o.z
@@ -111,7 +114,7 @@ export function findLanding(g: RecoveryGround, center: Column, from: Column, bod
   }).sort((a, b) => a.distance - b.distance)
   let closestLevel: Landing | null = null, unapproved: Landing | null = null
   for (const p of points) {
-    if (p.distance < minDistance ** 2) continue
+    if (p.distance < minDistance ** 2 || skip?.(p.x, p.z)) continue
     const land = landingAt(g, p.x, p.z, body, bay, level)
     if (!land) continue
     if (level === undefined || Math.abs(land.y - level) <= body.rise) {
@@ -134,29 +137,42 @@ const RAY_STEP = 1
 /** Rays across the body are this far apart, in cells. An obstacle under 20 cm wide can pass between two. */
 const LATERAL_STEP = 2
 
+/** How far a body spreads to each side of its line of travel. A car's half-width is under 1.2 m whatever its footprint radius. */
+const halfWidth = (body: Footprint) => Math.min(body.radius, 12)
+/** The columns across the body to look at: one every two cells, so a post between the middle and the edge is seen too. */
+function across(body: Footprint): number[] {
+  const side = halfWidth(body), laterals = [0]
+  for (let l = LATERAL_STEP; l < side + LATERAL_STEP; l += LATERAL_STEP) laterals.push(-Math.min(l, side), Math.min(l, side))
+  return laterals
+}
+/**
+ * The floor of one column if a body can pass over it, or NaN: the ground has not loaded, it is water, or something is
+ * in the way between what the body may step over and a person's head. Every cell of that height is looked at, so a slab
+ * between two probes cannot slip through.
+ */
+function passable(g: RecoveryGround, x: number, z: number, body: Footprint, bay: boolean): number {
+  const f = g.loaded(x, z, 0) ? g.feet(x, z) : NaN
+  if (!Number.isFinite(f) || (bay && f < 1)) return NaN
+  const under = g.kind(x, f - 1, z)
+  if (!under || (under & 15) === 5) return NaN
+  for (let h = body.rise + 1, top = Math.min(body.height, 20) - 1; h <= top; h++) if (g.kind(x, f + h, z) !== 0) return NaN
+  return f
+}
+
 /**
  * How far, in cells and up to `limit`, a body at `land` can go along `yaw` before something stops it: a wall,
  * a step taller than `rise`, water, a drop, or ground that has not loaded. Yaw follows the camera: 0 faces -z.
- * Rays every two cells across the body, out to its edge (a car's half-width is under 1.2 m whatever its footprint radius), so a gap narrower than the body does not count as open.
+ * Rays every two cells across the body, out to its edge, so a gap narrower than the body does not count as open.
  */
 export function clearAhead(g: RecoveryGround, land: Landing, yaw: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): number {
   const dx = Math.sin(yaw), dz = -Math.cos(yaw)
-  const side = Math.min(body.radius, 12)
-  // A ray every two cells across the body, so a post between the middle and the edge is seen too.
-  const laterals = [0]
-  for (let l = LATERAL_STEP; l < side + LATERAL_STEP; l += LATERAL_STEP) laterals.push(-Math.min(l, side), Math.min(l, side))
-  // Every cell of the body's height above what it may step over, up to a person's head, so a slab between two probes cannot slip through.
-  const top = Math.min(body.height, 20) - 1
   let nearest = limit
-  for (const lateral of laterals) {
+  for (const lateral of across(body)) {
     let previous = land.y
     for (let d = RAY_STEP; d <= nearest; d += RAY_STEP) {
       const x = Math.round(land.x + dx * d - dz * lateral), z = Math.round(land.z + dz * d + dx * lateral)
-      const f = g.loaded(x, z, 0) ? g.feet(x, z) : NaN
-      let wall = false
-      if (Number.isFinite(f)) for (let h = body.rise + 1; h <= top && !wall; h++) wall = g.kind(x, f + h, z) !== 0
-      const under = Number.isFinite(f) ? g.kind(x, f - 1, z) : 0
-      if (!Number.isFinite(f) || wall || Math.abs(f - previous) > body.rise || !under || (under & 15) === 5 || (bay && f < 1)) {
+      const f = passable(g, x, z, body, bay)
+      if (!Number.isFinite(f) || Math.abs(f - previous) > body.rise) {
         nearest = d - RAY_STEP
         break
       }
@@ -176,9 +192,122 @@ export function opensOnto(g: RecoveryGround, land: Landing, body: Footprint, bay
   return HEADING_GRID.some((yaw) => clearAhead(g, land, yaw, body, bay, limit) >= limit)
 }
 
-/** The nearest landing that opens onto clear ground, or the nearest landing at all where none does. Not for decks or tunnels, whose floor the street-level ground query cannot judge. */
-export function findOpenLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0): Landing | null {
-  return findLanding(g, center, from, body, bay, minDistance, undefined, (land) => opensOnto(g, land, body, bay))
+/**
+ * Whether a body can get from a landing to the rest of the city on the ground.
+ *
+ * - `open`: it reaches a street, or walks out past the edge of the area searched.
+ * - `unknown`: it ran into ground that has not loaded before reaching either.
+ * - `sealed`: it walked everywhere it could and met a wall, a drop or water all round. A hospital's courtyard is one (#1821).
+ */
+export type WayOut = 'open' | 'unknown' | 'sealed'
+export interface OpenLanding extends Landing { way: WayOut }
+
+/** Walks past the landing disc look this much further for a street, so a landing at its edge is judged too. */
+const WALK_MARGIN = 300
+/** The ground a landing search needs loaded, each way from its center. */
+export const SEARCH_REACH = LANDING_REACH + WALK_MARGIN
+/** The walk goes half a metre at a time. It divides `LANDING_STEP`, so every landing the search tries is on the walk's grid. */
+const WALK_STEP = 5
+/** This near a street's middle, on asphalt, is on the street. The narrowest are about 6 m wide and the map's lines sit a metre or two off. */
+const ON_STREET = 40
+const ASPHALT = 6
+const STEPS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+
+/**
+ * Judges landings around one search center. It remembers every place it has walked, so the hundreds of landings a
+ * sealed courtyard offers cost one walk between them.
+ */
+function wayOuts(g: RecoveryGround, center: Column, body: Footprint, bay: boolean) {
+  const half = Math.floor(SEARCH_REACH / WALK_STEP), side = 2 * half + 1
+  const x0 = Math.round(center.x) - half * WALK_STEP, z0 = Math.round(center.z) - half * WALK_STEP
+  const verdicts: WayOut[] = ['open', 'unknown', 'sealed']
+  /** 0 is not walked yet; otherwise one more than the verdict's index. */
+  const judged = new Uint8Array(side * side)
+  const floors = new Map<number, number>()
+  const laterals = across(body), width = side * WALK_STEP + 2 * body.radius
+  // Asking about each column's tile is slow. One question covers them all once the whole area is in.
+  const whole = g.loaded(Math.round(center.x), Math.round(center.z), SEARCH_REACH)
+  const ground: RecoveryGround = whole ? { ...g, loaded: () => true } : g
+  const floorAt = (x: number, z: number) => {
+    const key = (z - z0 + body.radius) * width + x - x0 + body.radius
+    let f = floors.get(key)
+    if (f === undefined) floors.set(key, f = passable(ground, x, z, body, bay))
+    return f
+  }
+  /** One step along the grid, by the same rule `clearAhead` walks a heading. */
+  const steps = (x: number, z: number, y: number, dx: number, dz: number) => {
+    for (const lateral of laterals) {
+      let previous = y
+      for (let d = 1; d <= WALK_STEP; d++) {
+        const f = floorAt(x + dx * d - dz * lateral, z + dz * d + dx * lateral)
+        if (!Number.isFinite(f) || Math.abs(f - previous) > body.rise) return false
+        previous = f
+      }
+    }
+    return true
+  }
+  const walk = (start: number, y: number): WayOut => {
+    // Toward the nearest street first, or straight away from the start where no street is known: open ground is
+    // settled in a few dozen steps, and only a sealed place is walked in full.
+    const sx = start % side, sz = Math.floor(start / side)
+    const goal = g.street?.(x0 + sx * WALK_STEP, z0 + sz * WALK_STEP, 2 * SEARCH_REACH) ?? null
+    const queue: number[][] = []
+    let low = 0, way: WayOut = 'sealed'
+    const walked = new Map<number, number>()
+    const visit = (at: number, floor: number) => {
+      walked.set(at, floor)
+      const i = at % side, j = Math.floor(at / side)
+      const rank = goal ? Math.hypot(x0 + i * WALK_STEP - goal.x, z0 + j * WALK_STEP - goal.z) / WALK_STEP
+        : 2 * side - Math.hypot(i - sx, j - sz)
+      const bucket = Math.floor(rank);
+      (queue[bucket] ??= []).push(at)
+      low = Math.min(low, bucket)
+    }
+    visit(start, y)
+    search: for (;;) {
+      while (low < queue.length && !queue[low]?.length) low++
+      if (low >= queue.length) break
+      const at = queue[low].pop()!, floor = walked.get(at)!
+      const i = at % side, j = Math.floor(at / side), x = x0 + i * WALK_STEP, z = z0 + j * WALK_STEP
+      if ((g.kind(x, floor - 1, z) & 15) === ASPHALT && g.street?.(x, z, ON_STREET)) { way = 'open'; break }
+      for (const [dx, dz] of STEPS) {
+        const ni = i + dx, nj = j + dz
+        if (ni < 0 || nj < 0 || ni >= side || nj >= side) { way = 'open'; break search }
+        const next = nj * side + ni
+        if (walked.has(next)) continue
+        if (!whole && !g.loaded(x + dx * WALK_STEP, z + dz * WALK_STEP, halfWidth(body))) { way = 'unknown'; continue }
+        if (!steps(x, z, floor, dx, dz)) continue
+        if (judged[next] === 1) { way = 'open'; break search }
+        visit(next, floorAt(x + dx * WALK_STEP, z + dz * WALK_STEP))
+      }
+    }
+    const mark = verdicts.indexOf(way) + 1
+    for (const at of walked.keys()) judged[at] = mark
+    return way
+  }
+  /** What an earlier walk found here, or null. */
+  const known = (x: number, z: number): WayOut | null => verdicts[judged[(z - z0) / WALK_STEP * side + (x - x0) / WALK_STEP] - 1] ?? null
+  return { known, of: (land: Landing): WayOut => known(land.x, land.z) ?? walk((land.z - z0) / WALK_STEP * side + (land.x - x0) / WALK_STEP, land.y) }
+}
+
+/**
+ * The nearest landing with a way out to the street and clear ground ahead. Where none has both, the way out matters
+ * more than the view, ground that may lead out beats ground that does not, and a sealed pocket is the last resort.
+ * Not for decks or tunnels, whose floor the street-level ground query cannot judge.
+ */
+export function findOpenLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0): OpenLanding | null {
+  const ways = wayOuts(g, center, body, bay)
+  let best: OpenLanding | null = null, worth = -1
+  findLanding(g, center, from, body, bay, minDistance, undefined, (land) => {
+    const way = ways.of(land)
+    // Nothing here can beat a landing already in hand, so do not look around from it.
+    const most = way === 'open' ? 4 : way === 'unknown' ? 2 : 0
+    if (most + 1 <= worth) return false
+    const value = most + (opensOnto(g, land, body, bay) ? 1 : 0)
+    if (value > worth) { best = { ...land, way }; worth = value }
+    return value === 5
+  }, (x, z) => worth >= 0 && ways.known(x, z) === 'sealed')
+  return best
 }
 
 /**

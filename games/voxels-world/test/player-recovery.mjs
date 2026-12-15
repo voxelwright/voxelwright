@@ -90,6 +90,49 @@ test('a landing in a walled pocket loses to one that opens onto clear ground', (
   ok(land && opensOnto(alley, land, ON_FOOT_LANDING, false), 'the search moved on to a landing with room')
 })
 
+// A courtyard 24 m by 32 m with a wall all round, as at the hospital in #1821. Asphalt streets run along x = 400 and beyond.
+const courtyard = ({ gap = 0, yard = 7 } = {}) => {
+  const wall = (x, z) => Math.max(Math.abs(x) - 120, Math.abs(z) - 160) >= 0 && Math.max(Math.abs(x) - 150, Math.abs(z) - 190) < 0 && !(x > 0 && Math.abs(z) < gap)
+  return {
+    ...flat,
+    kind: (x, y, z) => y <= 10 ? (x >= 400 ? 6 : Math.abs(x) < 120 && Math.abs(z) < 160 ? yard : 7) : wall(x, z) ? 7 : 0,
+    occupied: (x, _y, z, radius) => { for (let dx = -radius; dx <= radius; dx += radius) for (let dz = -radius; dz <= radius; dz += radius) if (wall(x + dx, z + dz)) return true; return false },
+    street: (x, _z, reach) => Math.abs(x - 430) <= reach ? { x: 430, z: _z } : null,
+  }
+}
+const inYard = (land) => Math.abs(land.x) < 120 && Math.abs(land.z) < 160
+const pin = { x: 0, z: 0 }
+
+test('a courtyard with 8 m of open ground and no way out is not a place to arrive (#1821)', () => {
+  const closed = courtyard()
+  ok(opensOnto(closed, { ...pin, y: 11 }, ON_FOOT_LANDING, false), 'the courtyard passes the clear-ground rule, so only the walk can refuse it')
+  for (const [label, ground] of [['a map', closed], ['no map', { ...closed, street: undefined }], ['an asphalt yard', courtyard({ yard: 6 })]]) {
+    const land = findOpenLanding(ground, pin, pin, ON_FOOT_LANDING, false)
+    ok(land && !inYard(land), `with ${label} the player lands in the courtyard`)
+    equal(land.way, 'open')
+  }
+  // A gate wide enough to walk through makes the same courtyard a good place to be.
+  const gated = findOpenLanding(courtyard({ gap: 8 }), pin, pin, ON_FOOT_LANDING, false)
+  deepEqual([gated.x, gated.z, gated.way], [0, 0, 'open'])
+})
+
+test('Unstuck from inside a courtyard gets out of it, on foot and in a car', () => {
+  const from = { x: -33, z: -19 }
+  for (const body of [ON_FOOT_LANDING, { radius: 34, height: 28, rise: 5 }]) {
+    const land = findOpenLanding(courtyard(), from, from, body, false, Math.max(10, body.radius))
+    ok(land && !inYard(land), `radius ${body.radius} stays in the courtyard`)
+  }
+})
+
+test('ground that has not loaded is neither a way out nor a wall', () => {
+  // Nothing past 10 m has loaded, so the courtyard's wall cannot be seen.
+  const cold = { ...courtyard(), loaded: (x, z, radius) => Math.hypot(x, z) + radius < 100 }
+  equal(findOpenLanding(cold, pin, pin, ON_FOOT_LANDING, false)?.way, 'unknown')
+  // Where every landing is sealed someone still arrives, and the answer says so.
+  const island = { ...courtyard(), feet: (x, z) => inYard({ x, z }) ? 11 : NaN }
+  deepEqual(findOpenLanding(island, pin, pin, ON_FOOT_LANDING, false), { x: 0, y: 11, z: 0, way: 'sealed' })
+})
+
 test('combat respawn chooses the nearest hospital in world metres', () => {
   const sites = [
     { kind: 'hospital', x: 52110, z: 65720, name: 'East' },
@@ -484,6 +527,44 @@ for (const [outcome, x, z, message, loading] of [
       ['mount', null, { keepEyePosition: true }],
     ])
     deepEqual(notes, lateMap ? ['Finding the nearest hospital…', message] : [message])
+  } finally {
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+for (const arrives of [true, false]) test(arrives ? 'a death waits for the tiles that show its landing is sealed, then lands outside (#1821)' :
+  'a death takes the best landing it can see when a tile never comes', { timeout: 4000 }, async (t) => {
+  recoveryDocument()
+  let now = performance.now(), asks = 0, relocated
+  t.mock.method(performance, 'now', () => now)
+  const arrived = new Promise((resolve) => { relocated = resolve })
+  const yard = courtyard(), hx = hospitalX, hz = hospitalZ, pose = { x: 0, y: 3, z: 0, yaw: 0, pitch: 0 }
+  const box = (x0, z0, x1, z1) => Math.max(Math.abs(x0 - hx), Math.abs(x1 - hx), Math.abs(z0 - hz), Math.abs(z1 - hz))
+  const controller = createRecovery({
+    core: { ground_at: () => 10, feet_at: () => 11, world_kind: (x, y, z) => yard.kind(x - hx, y, z - hz), world_solid: (x, y, z) => Number(yard.kind(x - hx, y, z - hz) !== 0) },
+    inner: () => ({}), controls: { push: () => () => {}, always: () => () => {} },
+    me: { on: false, feet: null, walk() {}, down() {} }, alive: { riding: null }, pose, home: pin,
+    hud: { notice() {} }, map: () => ({ places: [{ kind: 'hospital', name: 'Test Hospital', x: hx / 10, z: hz / 10 }] }), ensureMap: async () => true,
+    available: () => true, racing: () => false, promptAllowed: () => false, outcomePending: () => false,
+    occupied: () => false, prepare: async () => () => {}, jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
+  }, {
+    // The tile under the hospital is in. The one past its courtyard comes on the second ask, or never.
+    holds: (_core, ...b) => box(...b) < 100 || (arrives && asks >= 2),
+    async need() { asks++; return false },
+  })
+  try {
+    controller.release('wasted', pin)
+    let landed = false
+    void arrived.then(() => { landed = true })
+    for (let i = 0; i < 12 && !landed; i++) {
+      controller.frame(0.02)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      now += 2100
+    }
+    await arrived
+    equal(asks, arrives ? 2 : 3)
+    equal(inYard({ x: pose.x * 10 - hx, z: pose.z * 10 - hz }), !arrives)
   } finally {
     controller.reset()
     delete globalThis.document
