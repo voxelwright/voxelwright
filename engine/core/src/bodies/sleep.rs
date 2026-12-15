@@ -965,6 +965,9 @@ impl Bodies {
         } else {
             self.broadphase_stale = true;
         }
+        if removed.sbv_region_handle != 0 {
+            self.regions.mark_settled(crate::sbv::RegionHandle(removed.sbv_region_handle));
+        }
         removed
     }
 
@@ -1145,6 +1148,9 @@ impl Bodies {
             }
         }
         self.sleep_scratch.wake = queue;
+        if body.sbv_region_handle != 0 {
+            self.regions.mark_settled(crate::sbv::RegionHandle(body.sbv_region_handle));
+        }
         body
     }
 

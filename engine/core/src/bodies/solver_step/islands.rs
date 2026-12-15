@@ -55,10 +55,26 @@ impl Bodies {
             t.closing = dot(sub(va, vb), t.n);
         }
         // Restitution target computed once from pre-solve approach speed (rigid-bodies Rule 7).
+        // Heavy non-living masonry/structural slabs (>= 3x mass) striking a vehicle crush inelastically
+        // (zero elastic bounce) so high-mass-ratio impacts never launch vehicles (#1777).
         let lives = |i: usize| i != NONE && self.list[i].live.is_some();
         sc.rebounds.clear();
-        sc.rebounds.extend(self.touches.iter().zip(&sc.vehicles).map(|(t, &vehicle)|
-            if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if lives(t.a) || lives(t.b) { 0.0 } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }));
+        sc.rebounds.extend(self.touches.iter().zip(&sc.vehicles).map(|(t, &vehicle)| {
+            if vehicle {
+                let heavy_slab_on_vehicle = t.b != NONE && {
+                    let (ba, bb) = (&self.list[t.a], &self.list[t.b]);
+                    (ba.live.is_some() && bb.live.is_none() && ba.inv_mass > bb.inv_mass * 3.0)
+                        || (bb.live.is_some() && ba.live.is_none() && bb.inv_mass > ba.inv_mass * 3.0)
+                };
+                if !heavy_slab_on_vehicle && t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 }
+            } else if lives(t.a) || lives(t.b) {
+                0.0
+            } else if t.closing < -40.0 {
+                -t.closing * 0.12
+            } else {
+                0.0
+            }
+        }));
         let n_bodies = self.list.len();
         sc.world_inv_i.resize(n_bodies, [[0.0; 3]; 3]);
         sc.world_inv_i_ready.clear();
@@ -797,11 +813,27 @@ impl Bodies {
                     }
                 }
 
-                // Mark grounded bodies for bottom-up shock conditioning in high mass-ratio stacks.
+                // Mark grounded bodies (including wheel-supported vehicles) and propagate bottom-up
+                // across stacked contacts for shock conditioning in high-mass-ratio stacks (#1777).
+                for &m in members {
+                    if self.list[m].live.as_ref().is_some_and(|l| l.rides() && l.on > 0) {
+                        sc.grounded[m] = true;
+                    }
+                }
                 for &ti in isl_touches.iter() {
                     let t = &self.touches[ti];
                     if t.b == NONE && t.n[1] > 0.5 && sc.sub_touches[ti].sep <= 0.1 {
                         sc.grounded[t.a] = true;
+                    }
+                }
+                for &ti in isl_touches.iter() {
+                    let t = &self.touches[ti];
+                    if t.b != NONE && sc.sub_touches[ti].sep <= 0.1 {
+                        if t.n[1] > 0.5 && sc.grounded[t.b] {
+                            sc.grounded[t.a] = true;
+                        } else if t.n[1] < -0.5 && sc.grounded[t.a] {
+                            sc.grounded[t.b] = true;
+                        }
                     }
                 }
                 let still_body = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
@@ -896,19 +928,21 @@ impl Bodies {
                     }
                     let is_live = self.list[t.a].live.is_some()
                         || (t.b != NONE && self.list[t.b].live.is_some());
-                    let max_corr = if is_live && -cur_sep > 1.0 {
+                    let heavy_over_light = t.b != NONE
+                        && max_mass_ratio > 3.5
+                        && ((t.n[1] > 0.5
+                            && sc.grounded[t.b]
+                            && self.list[t.b].inv_mass > self.list[t.a].inv_mass * 3.0)
+                            || (t.n[1] < -0.5
+                                && sc.grounded[t.a]
+                                && self.list[t.a].inv_mass > self.list[t.b].inv_mass * 3.0));
+                    let max_corr = if heavy_over_light {
+                        0.3 * inv_sub
+                    } else if is_live && -cur_sep > 1.0 {
                         1.5 * inv_sub
                     } else {
                         0.3 * inv_sub
                     };
-                    let heavy_over_light = t.b != NONE
-                        && max_mass_ratio > 8.0
-                        && ((t.n[1] > 0.5
-                            && sc.grounded[t.b]
-                            && self.list[t.b].inv_mass > self.list[t.a].inv_mass * 4.0)
-                            || (t.n[1] < -0.5
-                                && sc.grounded[t.a]
-                                && self.list[t.a].inv_mass > self.list[t.b].inv_mass * 4.0));
                     let relax = if heavy_over_light { 0.5 * inv_sub } else { 0.2 * inv_sub };
                     let pen = if already > 0.0 {
                         let want = ((-sc.sub_touches[ti].sep - CONTACT_SLOP) * relax).min(max_corr);
@@ -929,11 +963,11 @@ impl Bodies {
                     } else {
                         let mut ma = if still_body(&self.list[t.a]) { 0.0 } else { self.list[t.a].inv_mass };
                         let mut mb = if still_body(&self.list[t.b]) { 0.0 } else { self.list[t.b].inv_mass };
-                        if max_mass_ratio > 8.0 && ma > 0.0 && mb > 0.0 {
+                        if heavy_over_light && ma > 0.0 && mb > 0.0 {
                             if t.n[1] > 0.5 && sc.grounded[t.b] && mb > ma {
-                                mb = ma;
+                                mb = ma * 0.25;
                             } else if t.n[1] < -0.5 && sc.grounded[t.a] && ma > mb {
-                                ma = mb;
+                                ma = mb * 0.25;
                             }
                         }
                         if ma + mb <= 0.0 {

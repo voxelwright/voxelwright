@@ -211,6 +211,54 @@ fn affected(edits: &[Edit]) -> Result<FastMap<Key, Dirty>, Error> {
 }
 
 impl Store {
+    /// Public cell query reading resident paged bricks, sparse CoW overlay, or base survey.
+    #[inline]
+    pub fn sample_kind(&self, x: i32, y: i32, z: i32) -> Kind {
+        self.kind(x, y, z)
+    }
+
+    /// Atomically batch-stamps settled Dynamic SBV rubble `Run`s back into static paged bricks,
+    /// advancing `world_rev` and `acked_intent_id = intent`, propagating dirty cascades, and
+    /// emitting a single ordered BMD2 delta packet in `packet`. Returns the number of stamped cells.
+    pub fn stamp_rubble_batch(
+        &mut self,
+        intent: u32,
+        runs: &[crate::scratch::Run],
+        s: &mut Scratch,
+        packet: &mut Vec<u32>,
+    ) -> Result<usize, Error> {
+        if runs.is_empty() {
+            self.begin(intent, packet)?;
+            self.revision = packet[2];
+            self.ack = intent;
+            packet.clear();
+            return Ok(0);
+        }
+        let mut cells = 0usize;
+        let mut words: Vec<i32> = Vec::with_capacity(2 + runs.len() * 5);
+        words.push(1);
+        words.push(0);
+        let mut count = 0i32;
+        for r in runs {
+            if r.x1 <= r.x0 || r.kind == 0 {
+                continue;
+            }
+            words.extend_from_slice(&[r.x0, r.x1, r.y, r.z, i32::from(r.kind)]);
+            cells = cells.saturating_add((r.x1 - r.x0) as usize);
+            count += 1;
+        }
+        if count == 0 {
+            self.begin(intent, packet)?;
+            self.revision = packet[2];
+            self.ack = intent;
+            packet.clear();
+            return Ok(0);
+        }
+        words[1] = count;
+        self.mutate(intent, 0, s, &words, packet)?;
+        Ok(cells)
+    }
+
     pub(super) fn kind(&self, x: i32, y: i32, z: i32) -> Kind {
         let key = Key { x: x >> 6, y: y >> 6, z: z >> 6, level: 0 };
         let p = [x, y, z].map(|n| n as usize & 63);

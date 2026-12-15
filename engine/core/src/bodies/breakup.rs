@@ -402,6 +402,7 @@ impl Bodies {
             body.vel = add(whole.speed_at(own), scale(unit(r), 6.0));
             body.spin = whole.spin;
             body.broken = whole.broken + 1;
+            body.sbv_dynamic = whole.sbv_dynamic || whole.sbv_region_handle != 0 || whole.sbv_pool_root != 0;
             body.passing = whole.passing || body.count < 40;
             body.lump = whole.lump || body.count < 80;
             body.limit_points(if body.count < 80 { LUMP_POINTS } else { 48 });

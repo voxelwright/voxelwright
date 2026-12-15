@@ -1178,15 +1178,21 @@ pub(super) fn step_vehicle(
         let mut surface = None;
         let hit = cast.and_then(|(mut far, cell)| {
             if cell != foot.surf_cell || surf_gen != foot.surf_gen {
-                let mat = material(surface_kind_at(ground, cell));
+                let kind = surface_kind_at(ground, cell);
+                let mat = material(kind);
                 foot.surf_cell = cell;
                 foot.surf_gen = surf_gen;
                 foot.surf_class = surface_class(mat);
                 foot.surf_base = material_base_grip(mat);
-                foot.asphalt = mat == ASPHALT;
+                foot.rubble = rubble(kind);
+                foot.asphalt = mat == ASPHALT && !foot.rubble;
                 foot.sheltered = None;
             }
-            if refine && foot.asphalt && far > 0.0 {
+            if refine
+                && foot.asphalt
+                && far > 0.0
+                && !ground.solid_no_alloc(cell[0], cell[1] + 1, cell[2])
+            {
                 let q = sub(add(start, scale(down, far)), o.corner(cell));
                 (fx, fz) = (q[0], q[2]);
                 surface = crate::bay::road::profile(cell, fx, fz);
@@ -1237,14 +1243,32 @@ pub(super) fn step_vehicle(
         let mut relief_speed = 0.0;
         let met = start[1] + down[1] * far;
         let guess = foot.road + foot.rise * h;
-        // The live ray already rejected the spline on a cut. Don't carry
-        // its height or climb rate across the lip via the small-step filter.
+        // The live ray already rejected the spline on a cut or on settled rubble above the road.
+        // Don't carry the spline's height or smooth out a rubble step via the small-step filter (#1406, #1777).
         let [x, y, z] = hit_cell;
-        let crater = refine && surface.is_none() && ground.edit_gen != 0
-            && crate::bay::road::original(x, z).is_some_and(|top|
-                y < top && ground.edited_box([x, top, z], [x, top, z]) && !ground.solid_no_alloc(x, top, z));
+        let road_top = if refine && surface.is_none() && ground.edit_gen != 0 {
+            crate::bay::road::original(x, z)
+        } else {
+            None
+        };
+        let crater = road_top.is_some_and(|top|
+            y < top && ground.edited_box([x, top, z], [x, top, z]) && !ground.solid_no_alloc(x, top, z));
+        let rubble_over_road = foot.rubble || road_top.is_some_and(|top| y > top);
         if crater {
             (foot.road, foot.rise) = (met, 0.0);
+        } else if rubble_over_road {
+            let prev = if foot.road.is_finite() { foot.road } else { met };
+            let step_up = (met - prev).max(0.0);
+            let climb_rate = if step_up > 0.05 {
+                (step_up / h).clamp(0.0, 0.5 * rolls.abs() + 25.0)
+            } else {
+                0.0
+            };
+            foot.road = met;
+            foot.rise = climb_rate;
+            if step_up > 0.2 && rolls.abs().max(lat_vel.abs()) > 8.0 {
+                veh.road_pulse = veh.road_pulse.max(2);
+            }
         } else if surface.is_some() && (guess - met).abs() < 1.5 {
             let rate = ((met - foot.road) / h).clamp(-0.5 * rolls.abs() - 5.0, 0.5 * rolls.abs() + 5.0);
             foot.rise += (rate - foot.rise) * (h * 45.0).min(1.0);

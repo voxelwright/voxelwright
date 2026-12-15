@@ -886,3 +886,160 @@ pub extern "C" fn bodies_release(x: i32, y: i32, z: i32, radius: i32) -> usize {
     })
 }
 
+/// Synchronizes the exported 64-byte [`crate::sbv::DynamicSbvDesc`] buffer from active Dynamic SBVs
+/// (bounded by `active_sbv_limit`) and returns the number of descriptors at `bodies_sbv_ptr()` (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sbv_sync() -> usize {
+    INSTANCE.with_borrow_mut(|i| moving(i).sync_dynamic_sbvs().len())
+}
+
+/// Pointer to the 16-byte-aligned [`crate::sbv::DynamicSbvDesc`] array populated by `bodies_sbv_sync()` (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sbv_ptr() -> *const crate::sbv::DynamicSbvDesc {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |b| b.sbv_descs.as_ptr()))
+}
+
+/// Current number of descriptors in the `bodies_sbv_ptr()` buffer (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sbv_count() -> usize {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.sbv_descs.len()))
+}
+
+/// Sets the active Dynamic SBV cap (clamped to `1..=256`; defaults: 64 desktop, 48 tablet, 24 phone) (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sbv_budget(max_active: usize) -> usize {
+    INSTANCE.with_borrow_mut(|i| moving(i).set_sbv_budget(max_active))
+}
+
+/// Registers a pre-grouped brick region for strict `O(1)` detach into a Dynamic SBV (#1777).
+/// When `kind != 0`, fills the `[sx, sy, sz]` box uniformly with `kind`; when `kind == 0`, reads
+/// `sx * sy * sz` cell kinds from `edits_room`. Returns the generational `RegionHandle` (`0` on invalid input).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_region_register(
+    pool_root: u32,
+    ox: i32,
+    oy: i32,
+    oz: i32,
+    sx: u32,
+    sy: u32,
+    sz: u32,
+    kind: u32,
+) -> u32 {
+    if !(1..=64).contains(&sx) || !(1..=64).contains(&sy) || !(1..=64).contains(&sz) {
+        return 0;
+    }
+    let Some(total) = (sx as usize).checked_mul(sy as usize).and_then(|v| v.checked_mul(sz as usize)) else {
+        return 0;
+    };
+    if total == 0 || total > 65_536 {
+        return 0;
+    }
+    INSTANCE.with_borrow_mut(|i| {
+        let cells: Vec<tree::Kind> = if kind != 0 {
+            let k = scratch::plain(kind as tree::Kind);
+            if k == 0 {
+                return 0;
+            }
+            vec![k; total]
+        } else {
+            if i.edits.len() < total {
+                reclaim_edits_scratch(&mut i.edits);
+                return 0;
+            }
+            let out: Vec<tree::Kind> = i.edits[..total]
+                .iter()
+                .map(|&w| scratch::plain(w as tree::Kind))
+                .collect();
+            reclaim_edits_scratch(&mut i.edits);
+            out
+        };
+        moving(i)
+            .register_region(cells, [sx as usize, sy as usize, sz as usize], [ox, oy, oz], pool_root, 0)
+            .map_or(0, |h| h.raw())
+    })
+}
+
+/// Detaches a pre-grouped `RegionHandle` in strict `O(1)` into an active Dynamic SBV (#1777).
+/// Returns the spawned `body_id` (`0` if the handle is invalid, stale, or already detached).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_region_detach(
+    handle: u32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    wx: f32,
+    wy: f32,
+    wz: f32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        moving(i)
+            .detach_region(crate::sbv::RegionHandle(handle), [vx, vy, vz], [wx, wy, wz])
+            .unwrap_or(0)
+    })
+}
+
+/// Queues a pre-grouped `RegionHandle` for `O(1)` detach on the next `bodies_advance` tick (#1777).
+/// Returns `1` if accepted, `0` if invalid, stale, or already detached/queued.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_region_queue_detach(
+    handle: u32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    wx: f32,
+    wy: f32,
+    wz: f32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        u32::from(moving(i).queue_region_detach(
+            crate::sbv::RegionHandle(handle),
+            [vx, vy, vz],
+            [wx, wy, wz],
+        ))
+    })
+}
+
+/// Drains pending batched settled Dynamic SBV rubble into wire `Edit::Runs` words at
+/// `bodies_rubble_stamp_ptr()` and returns the word count (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_rubble_stamp_drain() -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let words = moving(i).encode_rubble_stamp_words();
+        i.rubble_stamp_words = words;
+        i.rubble_stamp_words.len()
+    })
+}
+
+/// Pointer to wire `Edit::Runs` words prepared by `bodies_rubble_stamp_drain()` (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_rubble_stamp_ptr() -> *const i32 {
+    INSTANCE.with_borrow(|i| i.rubble_stamp_words.as_ptr())
+}
+
+/// Runs deterministic brick-level 6-face connectivity + load-bearing stress propagation over
+/// `bx × by × bz` (`4³` bricks) starting at `(x0, y0, z0)` in `Bodies::ground` (#1777).
+/// Returns the number of detached brick clusters (`-1` on invalid bounds).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_structural_brick_check(
+    x0: i32,
+    y0: i32,
+    z0: i32,
+    bx: u32,
+    by: u32,
+    bz: u32,
+) -> i32 {
+    if !(1..=32).contains(&bx) || !(1..=32).contains(&by) || !(1..=32).contains(&bz) {
+        return -1;
+    }
+    let Some(total) = (bx as usize).checked_mul(by as usize).and_then(|v| v.checked_mul(bz as usize)) else {
+        return -1;
+    };
+    if total > 4096 {
+        return -1;
+    }
+    INSTANCE.with_borrow_mut(|i| {
+        let res = moving(i).evaluate_brick_structure([x0, y0, z0], [bx as usize, by as usize, bz as usize], true);
+        res.detached.len() as i32
+    })
+}
+

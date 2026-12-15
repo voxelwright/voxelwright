@@ -82,7 +82,8 @@ pub(crate) fn road_contact(
         let Some(y) = crate::bay::road::original(x, z) else {
             return false;
         };
-        material(surface_kind_at(ground, [x, y, z])) == ASPHALT && !ground.solid_no_alloc(x, y + 1, z)
+        let k = surface_kind_at(ground, [x, y, z]);
+        material(k) == ASPHALT && !rubble(k) && !ground.solid_no_alloc(x, y + 1, z)
     })
 }
 

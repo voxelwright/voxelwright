@@ -44,6 +44,13 @@ impl Bodies {
             self.flush();
             return;
         }
+        // Apply any queued O(1) `RegionHandle` detaches at the start of this physics tick (#1777).
+        if self.regions.pending_count() > 0 {
+            let pending = self.regions.drain_pending();
+            for p in pending {
+                let _ = self.detach_region(p.handle, p.vel, p.spin);
+            }
+        }
         // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`
         // and feed it to coupled subsystems (queues, ballistics, fire, water, cooling), while capping rigid-body
         // substeps to `FEW_STEPS = 5` whenever vehicles or >= 3 bodies are awake (or `STEPS = 3` past `MANY`) so
@@ -510,6 +517,7 @@ impl Bodies {
     /// put down square, cell for cell, provided snapping does not push it into solid ground or cost a stiff body its
     /// support; one lying askew is cut along the world's cells, which changes how many it is.
     pub(super) fn rest(&mut self, mut body: Body) {
+        let is_sbv = body.sbv_dynamic || body.sbv_region_handle != 0 || body.sbv_pool_root != 0;
         // What passes leaves nothing where it stops but a little dust.
         if body.passing {
             self.detach_removed_body(body.id);
@@ -589,7 +597,10 @@ impl Bodies {
         let across = (hi[0] - lo[0]) as usize;
         let deep = (hi[2] - lo[2]) as usize;
         if !square && pours(body.stuff) {
+            let prev_capture = self.capturing_sbv_rubble;
+            self.capturing_sbv_rubble = prev_capture || is_sbv;
             self.pour(&body, lo, hi, stays.as_deref());
+            self.capturing_sbv_rubble = prev_capture;
             self.fire_laid(None);
             let words = self.origin.placed(&body);
             self.record(GONE, &words);
@@ -628,6 +639,9 @@ impl Bodies {
         // Only what a blast threw: a drum that rolls over when it is set down does not.
         let lit: Vec<[i32; 3]> = runs.iter().filter(|r| body.thrown && charged(r.kind)).take(1).map(|r| [r.x0, r.y, r.z]).collect();
         self.fire_laid(Some(&runs));
+        if is_sbv && !runs.is_empty() {
+            self.rubble_stamp_pending.extend(runs.iter().copied());
+        }
         self.change(runs);
         self.go_up(&lit);
         // Where it lies is told once more, so that it is drawn there until the cells are in the picture.

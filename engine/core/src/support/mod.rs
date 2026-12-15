@@ -14,11 +14,19 @@ use crate::scratch::{Run, Scratch};
 use crate::tree::{Kind, SIDE, at};
 use crate::{Edit, fill};
 
+mod brick_graph;
 mod far;
 mod grid;
 mod job;
 mod stress;
 mod sync;
+
+pub use brick_graph::{
+    BrickFailureReason, BrickGraph, BrickSummary, DetachedBrickCluster, FACE_DIRS, FACE_MASKS,
+    FACE_XM, FACE_XP, FACE_YM, FACE_YP, FACE_ZM, FACE_ZP, BrickStructuralResult,
+    StressFailureEdge, brick_face_occ, density_g, dilate_brick, face_abut_count, flood_brick,
+    opposite_face, split_brick_components,
+};
 
 pub(crate) use far::release_far_waves_with_kind;
 pub use far::{BLOCK, far_box, far_loose, release_far, release_far_waves, tall_far_loose};

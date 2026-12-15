@@ -143,6 +143,31 @@ pub extern "C" fn paged_edit(intent: u32, group: u32) -> i32 {
     })
 }
 
+/// Atomically batch-stamps drained settled Dynamic SBV rubble (from `bodies_rubble_stamp_drain`,
+/// or `edits_room` if the stamp buffer is empty) into static paged bricks, advancing `world_rev`
+/// and `acked_intent_id = intent` and writing the BMD2 delta packet to `paged_packet()` (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_stamp_rubble(intent: u32) -> i32 {
+    access(Error::Invalid as i32, |s| {
+        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+            PACKET.with_borrow_mut(|packet| {
+                let words: &[i32] = if !i.rubble_stamp_words.is_empty() {
+                    &i.rubble_stamp_words
+                } else {
+                    &i.edits
+                };
+                let res = s
+                    .mutate(intent, 0, &mut i.scratch, words, packet)
+                    .map_or_else(|e| e as i32, |_| s.publications.len() as i32);
+                if res >= 0 && !i.rubble_stamp_words.is_empty() {
+                    i.rubble_stamp_words.clear();
+                }
+                res
+            })
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_retire(intent: u32, group: u32) -> i32 {
     access(Error::Invalid as i32, |s| {

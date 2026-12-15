@@ -71,7 +71,10 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
   for (const required of [
     'make_sector', 'bodies_advance', 'bay_load', 'bay_street_face_count',
     'world_set_origin', 'world_origin_axis', 'world_source_kind', 'world_source_caps',
-    'paged_open', 'paged_apply_bmd2', 'paged_install', 'paged_encode', 'paged_advance', 'paged_flush',
+    'paged_open', 'paged_apply_bmd2', 'paged_install', 'paged_encode', 'paged_advance', 'paged_flush', 'paged_stamp_rubble',
+    'bodies_sbv_sync', 'bodies_sbv_ptr', 'bodies_sbv_count', 'bodies_sbv_budget',
+    'bodies_region_register', 'bodies_region_detach', 'bodies_region_queue_detach',
+    'bodies_rubble_stamp_drain', 'bodies_rubble_stamp_ptr', 'bodies_structural_brick_check',
     'world_brickmap_load', 'world_brickmap_drop', 'world_brickmap_apply_bmd1', 'world_brickmap_count',
     'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
@@ -396,6 +399,12 @@ for (const [type, fields] of [
   ['Key', ['x', 'y', 'z', 'level']],
   ['Publication', ['key', null, null, null, 'root', 'high', 'words']],
   ['Upload', ['dst', 'src', 'words']],
+  ['DynamicSbvDesc', [
+    'body_id', 'region_handle', 'pool_root', 'flags_lod',
+    'pos_x', 'pos_y', 'pos_z', 'voxel_scale',
+    'quat_x', 'quat_y', 'quat_z', 'quat_w',
+    'local_origin_x', 'local_origin_y', 'local_origin_z', 'extents_packed',
+  ]],
 ]) {
   const layout = S(type)
   eq(type + ' bytes', layout.size, fields.length * 4)

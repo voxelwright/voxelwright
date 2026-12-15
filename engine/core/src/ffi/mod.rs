@@ -81,6 +81,8 @@ pub(super) struct Instance {
     pub(super) had_protected_walk_in: bool,
     /// The local phone mover waits for the page to retire solver edits by serial.
     pub(super) page_retires_edits: bool,
+    /// Wire-encoded `Edit::Runs` words drained from settled Dynamic SBV rubble for `paged_stamp_rubble` (#1777).
+    pub(crate) rubble_stamp_words: Vec<i32>,
 }
 
 thread_local! {
@@ -112,6 +114,7 @@ thread_local! {
         last_pruned_figure_xz: None,
         had_protected_walk_in: false,
         page_retires_edits: false,
+        rubble_stamp_words: Vec::new(),
     });
 }
 
