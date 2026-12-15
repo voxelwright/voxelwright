@@ -351,7 +351,16 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     stale.receive(ack)
     const ordered = messages.slice(start).filter(m => m.edit || m.retireEdits)
       .map(m => m.edit ? ['edit', m.edit[2]] : ['retire', m.retireGroupCount, ...m.retireEdits])
-    console.log(JSON.stringify({ before, shown: shownSoFar, outcomes: [ok, await refused, await late, await first, await second], outstanding, early, ordered,
+    // After a fatal worker error a new release is registered in the
+    // same stack as its rejected request. It must never reach the mover.
+    const { BrickPages } = await import('./page/paged-bricks.ts')
+    const stopped = new BrickPages(undefined, 0, [], { podium: true })
+    stopped.close()
+    world.paged = stopped
+    world.edit = (edit, hooks) => stopped.edit(edit, hooks)
+    const prior = [bridge.waiting, messages.length]
+    const halted = [await place(7), bridge.waiting - prior[0], messages.length - prior[1]]
+    console.log(JSON.stringify({ before, shown: shownSoFar, outcomes: [ok, await refused, await late, await first, await second], outstanding, early, ordered, halted,
       sent: messages.slice(0, start).filter(m => m.edit).map(m => [m.edit[2], !!m.release, m.age === bridge.moverAge]) }))
     process.exit(0)
   `)
@@ -359,9 +368,35 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
   assert.deepEqual(result.shown, [1, 2, 4])
   assert.deepEqual(result.outcomes, [true, false, true, true, true])
   assert.equal(result.early, false)
+  assert.deepEqual(result.halted, [false, 0, 0])
   assert.deepEqual(result.ordered, [['edit', 20], ['retire', 1, 17, 37, 41], ['edit', 6], ['retire', 1, 18]])
   assert.equal(result.outstanding, 1, 'a refusal cannot leave the page waiting for a release it never sent')
   assert.deepEqual(result.sent, [[1, false, false], [2, true, false], [4, false, true]])
+})
+
+await check('#1764: FINE placements keep their release ahead of the next edit on both paths', () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/')
+    const { layMakerEdit } = await import('../games/voxels-world/places/sf/main/realms-making.ts')
+    const { fineRows, rows } = await import('./page/edits.ts')
+    const at = [1, 2, 3], box = [...at, 2, 3, 4]
+    const fine = fineRows(Int32Array.of(4, 5, 8, 12, 0x2203), box)
+    const cut = rows([1, 2, 2, 3, 0], box)
+    const paths = []
+    for (const paged of [false, true]) {
+      const sent = [], noop = () => {}
+      const deps = { world: { paged }, getResetInProgress: noop, getTelemetry: noop, getHeard: () => 8,
+        put: noop, incrementWaiting: noop, taken: () => !paged,
+        mover: { postMessage: m => sent.push(m.edit[0]) },
+        make(e) { sent.push(e.words[0]); return paged ? Promise.resolve(true) : undefined } }
+      const first = layMakerEdit(deps, fine, at)
+      const second = layMakerEdit(deps, cut, at)
+      const immediate = sent.slice()
+      paths.push([immediate, await first, await second])
+    }
+    console.log(JSON.stringify(paths))
+  `)
+  assert.deepEqual(result, [[[3, 1], true, true], [[3, 1], true, true]])
 })
 
 await check('#1475: delayed steps keep the submitting driver and never undo a newer placement', () => {

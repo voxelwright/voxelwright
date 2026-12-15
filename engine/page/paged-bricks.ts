@@ -164,7 +164,12 @@ export class BrickPages {
   }
 
   edit(edit: Edit, hooks?: EditHooks) {
-    if (this.stopped) { hooks?.cancel?.(); return }
+    if (this.stopped) {
+      // As with a worker refusal, let the caller register its matching
+      // mover release first. Cancelling inline would let that release pass.
+      queueMicrotask(() => hooks?.cancel?.())
+      return
+    }
     const intent = ++this.nextIntent
     if (hooks) {
       this.receivers.set(intent, { edit, hooks, queued: performance.now() })

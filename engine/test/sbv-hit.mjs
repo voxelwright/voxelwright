@@ -132,25 +132,37 @@ async function measure(mode) {
       capture.stalls.every(s => Math.abs(s.rawCpuMs + s.outsideFrameMs - s.gapMs) <= 0.11),
       capture.stalls.length + ' recorder reports reconcile with their frame gaps')
   }
-  // Outside the measured window. Require the recorder to find a controlled
-  // stall inside steer even on a fast host.
-  await page.evaluate(() => {
-    engine.recorder.clear()
-    const off = engine.watch(() => {
-      off()
-      const start = performance.now()
-      while (performance.now() - start < 220) { /* controlled main-thread stall */ }
-      globalThis.controlMs = performance.now() - start
-    })
-  })
-  await page.waitForFunction(() => engine.recorder.anomalies.some(a => a.kind === 'frame_stall' && a.detail.laps?.steer >= 200), null, { timeout: 10000 })
-  const { detail, ms } = await page.evaluate(() => ({
-    detail: engine.recorder.anomalies.find(a => a.kind === 'frame_stall' && a.detail.laps?.steer >= 200).detail,
-    ms: controlMs,
+  // Inject the separate control inside steer, just AFTER the previous
+  // gap was recorded. An unrelated slow gap must not claim the recorder's
+  // five-second cooldown before the gap containing the control.
+  const { detail, ms, timed, longest } = await page.evaluate(() => new Promise((resolve, reject) => {
+    const rec = engine.recorder, sample = rec.frame.bind(rec)
+    let start, end, longest = 0
+    const timeout = setTimeout(() => { rec.frame = sample; reject(new Error('No frame after control')) }, 10000)
+    rec.frame = (dt, gap, now, raw) => {
+      sample(dt, gap, now, raw)
+      if (end === undefined) {
+        rec.clear()
+        start = performance.now()
+        while (performance.now() - start < 220) { /* controlled main-thread stall */ }
+        end = performance.now()
+        return
+      }
+      if (now <= start) { rec.clear(); return }
+      longest = Math.max(longest, Math.min(now, end) - Math.max(now - gap, start))
+      if (now < end) return
+      rec.frame = sample
+      clearTimeout(timeout)
+      resolve({ ms: end - start, timed: raw.timeline.read(start, end).steer, longest,
+        detail: rec.anomalies.find(a => a.kind === 'frame_stall')?.detail })
+    }
   }))
-  // The timeline clips laps to the browser's rAF interval.
-  check(ms >= 220 && detail.longestLap === 'steer' && detail.laps.steer >= 200 && Math.abs(detail.rawCpuMs + detail.outsideFrameMs - detail.gapMs) <= 0.11,
-    'separate 220 ms control attributed to steer (' + detail.laps?.steer + ' ms)')
+  // A refresh stamp can split a synchronous pause. Check all 220 ms in
+  // the raw timeline and the corresponding portion in the rounded report.
+  check(ms >= 220 && timed >= ms - 0.01 && detail?.longestLap === 'steer'
+    && detail.laps.steer >= Math.max(150, longest - 0.1)
+    && Math.abs(detail.rawCpuMs + detail.outsideFrameMs - detail.gapMs) <= 0.11,
+    'separate 220 ms control attributed to steer (' + timed?.toFixed(2) + ' ms, ' + detail?.laps?.steer + ' ms in the stall)')
   await page.close()
 }
 try {
