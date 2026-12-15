@@ -434,7 +434,7 @@ The street checks the latest solver poses and uses the reported ground speed alo
 
 A traffic car that wakes joins the solver with its own incoming velocity. The solver handles the impact and damage to both cars. If the body is still loading and the cars overlap by more than one cell, the street stops further motion into the waiting car. It stops doing this as soon as the body is placed.
 
-Run `node kits/test/traffic-impact.mjs` to compare steering alone, brief and sustained bus scrapes, queued head-on and side impacts, successive impacts and delayed wakes at 30, 60 and 120 Hz. Add `--steps` to log each physics step. The travel residual includes both corrections for overlap and changes of speed within a step.
+Run `node games/voxels-world/test/traffic-impact.mjs` to compare steering alone, brief and sustained bus scrapes, queued head-on and side impacts, successive impacts and delayed wakes at 30, 60 and 120 Hz. Add `--steps` to log each physics step. The travel residual includes both corrections for overlap and changes of speed within a step.
 
 ## Summon a car
 

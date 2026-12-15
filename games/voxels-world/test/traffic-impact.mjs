@@ -1,19 +1,19 @@
 // #1822 — replay in 10 cm cells, on a flat road with the street's real wake and Wasm physics.
-// node kits/test/traffic-impact.mjs [--steps]
+// node games/voxels-world/test/traffic-impact.mjs [--steps]
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { numbers } from '../../engine/page/living.ts'
-import { unrun } from '../../engine/page/runs.ts'
-import { read } from '../../engine/page/told.ts'
-import { rotate, turnOf } from '../open-world/street/models-render.ts'
-import { createTrafficReactive } from '../open-world/street/traffic-reactive.ts'
-import { createTrafficShared } from '../open-world/street/traffic-state.ts'
-import { createTrafficSpawn } from '../open-world/street/traffic-spawn.ts'
-import { createTrafficWake } from '../open-world/street/traffic-wake.ts'
-import { DEFAULT_STREET_PLACE_CONFIG } from '../open-world/street/types.ts'
-import { VehicleTable } from '../open-world/street/vehicles.ts'
+import { numbers } from '../../../engine/page/living.ts'
+import { unrun } from '../../../engine/page/runs.ts'
+import { read } from '../../../engine/page/told.ts'
+import { rotate, turnOf } from '../../../kits/open-world/street/models-render.ts'
+import { createTrafficReactive } from '../../../kits/open-world/street/traffic-reactive.ts'
+import { createTrafficShared } from '../../../kits/open-world/street/traffic-state.ts'
+import { createTrafficSpawn } from '../../../kits/open-world/street/traffic-spawn.ts'
+import { createTrafficWake } from '../../../kits/open-world/street/traffic-wake.ts'
+import { DEFAULT_STREET_PLACE_CONFIG } from '../../../kits/open-world/street/types.ts'
+import { VehicleTable } from '../../../kits/open-world/street/vehicles.ts'
 
-const page = path => readFileSync(new URL('../../engine/page/' + path, import.meta.url))
+const page = path => readFileSync(new URL('../../../engine/page/' + path, import.meta.url))
 const wasm = await WebAssembly.compile(page('core.wasm'))
 const fleet = id => {
   const spec = JSON.parse(page('valet/' + id + '.json'))
@@ -27,7 +27,7 @@ const steps = process.argv.includes('--steps')
 
 // A tick posts its answer before the worker runs any later kick. Match the
 // actual SF scheduling order, including the first frame after a reset.
-const loop = readFileSync(new URL('../../games/voxels-world/places/sf/main/frame-loop.ts', import.meta.url), 'utf8')
+const loop = readFileSync(new URL('../places/sf/main/frame-loop.ts', import.meta.url), 'utf8')
 const tickAt = loop.indexOf('ph?.fallOn(dt)')
 const streetCalls = [...loop.matchAll(/streetLife\?\.frame\(dt \* worldRate, v.*?$/gm)]
 assert.ok(tickAt >= 0 && streetCalls.length === 2)
