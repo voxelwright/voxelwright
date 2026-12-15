@@ -162,6 +162,7 @@ export class GpuCascadeMips {
   private boundPool?: GPUBuffer
   private needsPoolClear = true
   private destroyed = false
+  private failed = false
   readonly mipBase: number
   readonly slotCount: number
   readonly slotMask: number
@@ -224,6 +225,12 @@ export class GpuCascadeMips {
         this.writePipeline = write
       }, (err: unknown) => {
         console.warn('paged-cascade-mips async pipeline init failed:', err)
+        this.failed = true
+        this.pending.clear()
+        this.pendingInval.clear()
+        this.needsPoolClear = false
+        this.stats.pending = 0
+        this.stats.pendingInvalidations = 0
       })
     } else {
       this.invalPipeline = createComputePipeline(device, invalDesc, { warmPhase: 'boot', allowSync: true })
@@ -254,7 +261,11 @@ export class GpuCascadeMips {
   }
 
   get ready(): boolean {
-    return !this.destroyed && this.invalPipeline !== null && this.claimPipeline !== null && this.writePipeline !== null
+    return !this.destroyed && !this.failed && this.invalPipeline !== null && this.claimPipeline !== null && this.writePipeline !== null
+  }
+
+  get isFailed(): boolean {
+    return this.failed
   }
 
   whenWarm(): Promise<void> {
@@ -263,7 +274,7 @@ export class GpuCascadeMips {
 
   /** Enqueues a newly published or modified coarse sector (L1..L5) for GPU directional mip filtering. */
   markSector(level: number, sx: number, sy: number, sz: number, root: number) {
-    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
+    if (this.destroyed || this.failed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
     // Always invalidate previous slots of this sector so carved/deleted bricks never stay stale.
     this.pendingInval.set(key, { level, sx, sy, sz })
@@ -280,7 +291,7 @@ export class GpuCascadeMips {
 
   /** Marks an evicted, cleared, or uniform-collapsed sector for slot invalidation. */
   invalidateSector(level: number, sx: number, sy: number, sz: number) {
-    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
+    if (this.destroyed || this.failed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
     this.pending.delete(key)
     this.pendingInval.set(key, { level, sx, sy, sz })
@@ -293,7 +304,7 @@ export class GpuCascadeMips {
    * through every resident ancestor cascade `max(1, level + 1) .. 5`.
    */
   markAncestors(levels: readonly Level[], level: number, sx: number, sy: number, sz: number) {
-    if (this.destroyed || this.slotCount < 16) return
+    if (this.destroyed || this.failed || this.slotCount < 16) return
     const firstParent = Math.max(1, level + 1)
     for (let pL = firstParent; pL <= 5; pL++) {
       const shift = pL - level
@@ -312,7 +323,7 @@ export class GpuCascadeMips {
   clear() {
     this.pending.clear()
     this.pendingInval.clear()
-    this.needsPoolClear = true
+    this.needsPoolClear = !this.failed
     this.stats.pending = 0
     this.stats.pendingInvalidations = 0
   }
@@ -323,7 +334,7 @@ export class GpuCascadeMips {
    * guaranteeing zero write races, immutable children, and transitive ancestor convergence under tight budgets.
    */
   dispatch(levels: readonly Level[], poolBuffer: GPUBuffer, budget = MAX_MIP_JOBS_PER_FRAME): number {
-    if (this.destroyed || this.slotCount < 16 || !this.invalPipeline || !this.claimPipeline || !this.writePipeline) return 0
+    if (this.destroyed || this.failed || this.slotCount < 16 || !this.invalPipeline || !this.claimPipeline || !this.writePipeline) return 0
     if (!this.needsPoolClear && this.pending.size === 0 && this.pendingInval.size === 0) return 0
 
     const cap = Math.max(1, Math.min(budget, MAX_MIP_JOBS_PER_FRAME))

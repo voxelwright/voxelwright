@@ -620,6 +620,7 @@ export class GpuBrickPredictor {
   private boundPool: GPUBuffer | null = null
   private boundTop: GPUBuffer | null = null
   private destroyed = false
+  private failed = false
   onOverflow?: () => void
 
   constructor(device: GPUDevice, options?: { readonly async?: boolean }) {
@@ -651,6 +652,7 @@ export class GpuBrickPredictor {
         this.cascadePipe = c
         this.commitPipe = m
       }, (err: unknown) => {
+        this.failed = true
         console.warn('paged-predict async pipeline init failed:', err)
       })
     } else {
@@ -684,7 +686,11 @@ export class GpuBrickPredictor {
   }
 
   get ready(): boolean {
-    return !this.destroyed && this.blastPipe !== null && this.cascadePipe !== null && this.commitPipe !== null
+    return !this.destroyed && !this.failed && this.blastPipe !== null && this.cascadePipe !== null && this.commitPipe !== null
+  }
+
+  get isFailed(): boolean {
+    return this.failed
   }
 
   whenWarm(): Promise<void> {

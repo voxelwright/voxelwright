@@ -1,5 +1,6 @@
 // The graphics settings (graphics-settings.ts) made for this device, or moved to the one that replaced a lost one.
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
+import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { createGraphicsSettings } from './graphics-settings.ts'
 import type { GameServices } from './services.ts'
 
@@ -94,11 +95,21 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
         if (env.query.get('surfaceMask') !== '0') gpuSvc.pipelines?.applyHeroSurfaceMask(spec.heroSurface !== 'basic')
         const hr = gpuSvc.pipelines?.heroRenderer
         if (hr?.warmMode && gpuSvc.graphics) {
-          const taaOn = gpuSvc.graphics.taaEnabled || gpuSvc.graphics.upscaleMode !== 'off'
+          const tsrOn = gpuSvc.graphics.upscaleMode === 'tsr'
           void hr.warmMode({
-            velocityMode: taaOn ? 'colourVel' : 'colour',
+            velocityMode: tsrOn ? 'colourVel' : 'colour',
             aux: !gpuSvc.graphics.activeFeatures.fastShade,
             mirrored: env.podiumActive,
+            detailAtlas: gpuSvc.pipelines!.heroSurfaceMaskOn && !env.phone && spec.heroSurface === 'full',
+          })
+        }
+      },
+      onUpscaleModeChanged: (mode) => {
+        const hr = gpuSvc.pipelines?.heroRenderer
+        if (hr?.warmMode && gpuSvc.graphics) {
+          const spec = qualitySpecFor(gpuSvc.graphics.activeTier, env.phone)
+          void hr.warmMode({
+            velocityMode: mode === 'tsr' ? 'colourVel' : 'colour',
             detailAtlas: gpuSvc.pipelines!.heroSurfaceMaskOn && !env.phone && spec.heroSurface === 'full',
           })
         }

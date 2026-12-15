@@ -83,6 +83,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.deferNonCritical = Boolean(options?.deferNonCritical)
   st.bootMirrorsRequested = Boolean(options?.bootMirrors)
   st.bootMirrorsOnly = false
+  st.mirrorsEnabled = options?.bootMirrors !== false
   st.clusterExpected = Boolean(options?.clusterExpected)
   st.restirExpected = Boolean(options?.restirExpected)
   st.podiumBoot = Boolean(options?.podium)
@@ -278,6 +279,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.runoffFailed = false
   st.pendingRunoffParked = undefined
   createFallbacks(st)
+  // If clustered-lights initialization fails (e.g. unsupported compute or OOM), immediately clear the boot
+  // expectation so night draws fall back cleanly to compiling the non-clustered variant instead of stalling (#1796).
+  const origInitClustered = st.localLights.initClustered.bind(st.localLights)
+  st.localLights.initClustered = (maxLights?: number) => origInitClustered(maxLights).catch((err: unknown) => {
+    st.clusterExpected = false
+    throw err
+  })
   st.extGi = null
   st.extRestir = null
   st.extGlow = null
@@ -470,12 +478,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       st.sunMaps.turn(sun); st.day = isDay; st.low = isLow; st.direct = isDirect; colours(st)
       if ((isDay < 0.35 || lightsNow(st) > 0) && st.secondaryWarmStarted) ensureReflNightPipelines(st)
       if (lightsNow(st) > 0 && st.secondaryWarmStarted) {
-        const wantMirrors = st.mirrorsStarted || st.mirrorsReady
+        const wantMirrors = st.mirrorsEnabled && (st.mirrorsStarted || st.mirrorsReady)
         const useCluster = preferClusteredLights(st)
-        const wantOcc = st.localLights.count > 0 && st.localLights.stats.quality === 'high'
+        const clusterCount = st.localLights.clustered ? Math.max(st.localLights.clusterCount, st.localLights.clustered.stats().lightCount ?? 0) : 0
+        const hasLocal = st.localLights.count > 0 || clusterCount > 0
+        const wantOcc = !st.fastShadeOn && hasLocal && st.localLights.stats.quality === 'high'
+        const wantRestir = !st.fastShadeOn && st.extRestir !== null && useCluster && clusterCount > 0
         warmShade(st, wantMirrors, false, true, st.under, wantOcc, wantMirrors ? () => { st.mirrorsReady = true } : undefined, st.format, false, defaultUseGtao(st), useCluster)
-        if (wantMirrors && st.extGi && st.voxelizer) {
-          warmShade(st, true, false, true, st.under, wantOcc, undefined, st.format, false, defaultUseGtao(st), useCluster, true, st.extRestir !== null)
+        if (!st.fastShadeOn && st.giOn && st.extGi && st.voxelizer) {
+          warmShade(st, wantMirrors, false, true, st.under, wantOcc, undefined, st.format, false, defaultUseGtao(st), useCluster, true, wantRestir)
         }
       }
     },
@@ -581,7 +592,30 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           st.splitReflOn = next
           st.reflNeedsReset = true
           shadeChanged = true
-          if (next && st.secondaryWarmStarted) ensureReflPipelines(st)
+          if (next && st.secondaryWarmStarted && st.mirrorsEnabled) ensureReflPipelines(st)
+        }
+      }
+      if (flags.gi !== undefined) {
+        const next = Boolean(flags.gi) && st.hasCompute && !st.behind
+        if (next !== st.giOn) {
+          st.giOn = next
+          shadeChanged = true
+        }
+      }
+      if (flags.restir !== undefined) {
+        const next = Boolean(flags.restir) && st.hasCompute && !st.behind
+        if (next !== st.restirExpected) {
+          st.restirExpected = next
+          shadeChanged = true
+        }
+      }
+      if (flags.mirrors !== undefined) {
+        const next = Boolean(flags.mirrors) && !st.behind
+        if (next !== st.mirrorsEnabled) {
+          st.mirrorsEnabled = next
+          if (!next) { st.mirrorsStarted = false; st.mirrorsReady = false }
+          else if (st.secondaryWarmStarted) st.mirrorsStarted = true
+          shadeChanged = true
         }
       }
       if (flags.brickSurface !== undefined) {
@@ -626,6 +660,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         st.coldShadePending = false
         warmActiveShadeVariants(st)
       }
+    },
+    setClusterExpected(expected) {
+      st.clusterExpected = Boolean(expected) && st.hasCompute
     },
     get autotile() { return st.autotileOn },
     set autotile(v: boolean) {
@@ -1023,7 +1060,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       st.farEdits = edits
       st.device.queue.writeBuffer(st.looks, 256 * 16 + 16 * 32 + 16, held.subarray(0, 128))
       if (reach > 0 && st.secondaryWarmStarted) {
-        const wantMirrors = st.mirrorsStarted || st.mirrorsReady
+        const wantMirrors = st.mirrorsEnabled && (st.mirrorsStarted || st.mirrorsReady)
         if (!wantMirrors || !st.bootMirrorsOnly) warmVis(st, false, true, st.under)
         if (wantMirrors) warmVis(st, true, true, st.under)
         const hasLocal = st.localLights.count > 0
@@ -1049,8 +1086,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           ...st.shadeMaking.values(),
           ...st.visMaking.values(),
           ...st.visSparseMaking.values(),
+          ...(st.beamLoading ? [st.beamLoading] : []),
+          ...(st.visPodiumLoading ? [st.visPodiumLoading] : []),
+          ...(st.halfGbufLoading ? [st.halfGbufLoading] : []),
+          ...(st.voxelizerLoading ? [st.voxelizerLoading] : []),
+          ...(st.runoffLoading ? [st.runoffLoading] : []),
           ...(st.gtaoGrowing ? [st.gtaoGrowing] : []),
           ...(st.reflLoading ? [st.reflLoading] : []),
+          ...(st.reflNightLoading ? [st.reflNightLoading] : []),
         ]
         if (!pending.length) break
         await Promise.allSettled(pending)
@@ -1059,23 +1102,29 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     async warmClusterShade() {
       if (st.marchDestroyed || !st.hasCompute || st.behind || st.podiumBoot) return
       const targetGtao = st.gtaoWanted && !st.behind
-      const targetSplit = defaultSplitRefl(st, true)
+      const wantMirrors = st.mirrorsEnabled && (st.mirrorsStarted || st.mirrorsReady)
+      const targetSplit = wantMirrors && defaultSplitRefl(st, true)
       const useCluster = preferClusteredLights(st)
-      const wantMirrors = st.mirrorsStarted || st.mirrorsReady
       const wantOcc = expectLocalOcc(st)
+      const onMirrors = wantMirrors ? () => { st.mirrorsReady = true } : undefined
       // Warm ONLY the active mirrors + local-light shading path sequentially (clustered when available/expected;
       // never throwaway mirrors=false when mirrors are on, and never brute-force USE_CLUSTER_LIGHTS=0
       // or unused LOCAL_OCCLUDE=1 when ReSTIR or med/min tiers are active, #1796).
-      warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, wantMirrors ? () => { st.mirrorsReady = true } : undefined, st.format, false, targetGtao, useCluster, false, false, wantMirrors ? targetSplit : false)
+      warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, onMirrors, st.format, false, targetGtao, useCluster, false, false, targetSplit)
       await st.self.whenWarm()
       if (st.marchDestroyed) return
-      if (wantMirrors && st.giOn && st.extGi && st.voxelizer && !st.extRestir && !st.restirExpected) {
-        warmShadeWith(st, true, false, true, st.under, wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, true, false, targetSplit)
+      if (!st.fastShadeOn && st.giOn && st.extGi && st.voxelizer) {
+        warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrors, st.format, false, targetGtao, useCluster, true, false, targetSplit)
         await st.self.whenWarm()
         if (st.marchDestroyed) return
+        if (wantOcc) {
+          warmShadeWith(st, wantMirrors, false, true, st.under, true, onMirrors, st.format, false, targetGtao, useCluster, true, false, targetSplit)
+          await st.self.whenWarm()
+          if (st.marchDestroyed) return
+        }
       }
-      if (wantMirrors && (st.extRestir || (st.restirExpected && !st.fastShadeOn))) {
-        warmShadeWith(st, true, false, true, st.under, !st.fastShadeOn && st.giOn, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, Boolean(st.giOn && (st.extGi || st.restirExpected)), true, targetSplit)
+      if (!st.fastShadeOn && (st.extRestir || st.restirExpected)) {
+        warmShadeWith(st, wantMirrors, false, true, st.under, st.giOn, onMirrors, st.format, false, targetGtao, useCluster, Boolean(st.giOn && (st.extGi || st.restirExpected)), true, targetSplit)
         await st.self.whenWarm()
       }
     },

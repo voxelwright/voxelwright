@@ -448,16 +448,18 @@ export function expectLocalOcc(st: MarchState): boolean {
 /** Warms the active tier's steady-state day + night shade variants for the active mirrors mode only (#1796). */
 export function warmActiveShadeVariants(st: MarchState, opts?: { readonly includeNight?: boolean }): void {
   if (st.marchDestroyed || st.behind || st.podiumBoot) return
-  const wantMirrors = st.mirrorsStarted || st.mirrorsReady
+  const wantMirrors = st.mirrorsEnabled && (st.mirrorsStarted || st.mirrorsReady)
   const shadeGtao = st.gtaoWanted && !st.behind && st.hasCompute
   const targetSplit = wantMirrors && defaultSplitRefl(st, true)
   const useCluster = preferClusteredLights(st)
   const wantOcc = expectLocalOcc(st)
+  const wantGi = !st.fastShadeOn && (st.giOn || Boolean(st.extGi && st.voxelizer))
+  const wantRestir = !st.fastShadeOn && Boolean(st.extRestir || st.restirExpected)
   const isNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
   const onMirrorsReady = wantMirrors ? () => { st.mirrorsReady = true } : undefined
   const warmDay = () => {
     warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrorsReady, st.format, false, shadeGtao, false, false, false, targetSplit)
-    if (st.giOn && st.extGi && st.voxelizer) {
+    if (wantGi) {
       warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrorsReady, st.format, false, shadeGtao, false, true, false, targetSplit)
     }
   }
@@ -466,11 +468,15 @@ export function warmActiveShadeVariants(st: MarchState, opts?: { readonly includ
     if (wantOcc) {
       warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrorsReady, st.format, false, shadeGtao, useCluster, false, false, targetSplit)
     }
-    if (st.giOn && st.extGi && st.voxelizer && !st.extRestir && !st.restirExpected) {
-      warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, onMirrorsReady, st.format, false, shadeGtao, useCluster, true, false, targetSplit)
+    if (wantGi) {
+      // Covers night frames with GI active and 0 local lights (wantOcc=false, runRestir=false) as well as non-ReSTIR GI night (#1796).
+      warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrorsReady, st.format, false, shadeGtao, useCluster, true, false, targetSplit)
+      if (wantOcc) {
+        warmShadeWith(st, wantMirrors, false, true, st.under, true, onMirrorsReady, st.format, false, shadeGtao, useCluster, true, false, targetSplit)
+      }
     }
-    if (st.extRestir || (st.restirExpected && !st.fastShadeOn)) {
-      warmShadeWith(st, wantMirrors, false, true, st.under, !st.fastShadeOn && st.giOn, onMirrorsReady, st.format, false, shadeGtao, useCluster, Boolean(st.giOn && (st.extGi || st.restirExpected)), true, targetSplit)
+    if (wantRestir) {
+      warmShadeWith(st, wantMirrors, false, true, st.under, wantGi, onMirrorsReady, st.format, false, shadeGtao, useCluster, wantGi, true, targetSplit)
     }
   }
   if (isNightNow) {

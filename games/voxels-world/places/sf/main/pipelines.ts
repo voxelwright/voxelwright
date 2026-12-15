@@ -697,10 +697,12 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   /** What the car renderer is built for, as the settings are now. */
   const heroOptions = () => {
-    const taaOn = ctrl.taaEnabled || (deps.getUpscaleMode?.() ?? ctrl.upscaleMode) !== 'off'
+    // Only TSR writes overlay motion vectors (`frame-scene.ts:750`: `taaActive = upscaleActive && upscaleMode === 'tsr'`);
+    // EASU and `off` render without velocity attachments (`'colour'`, #1796).
+    const tsrOn = (deps.getUpscaleMode?.() ?? ctrl.upscaleMode) === 'tsr'
     const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
     return {
-      velocityMode: taaOn ? 'colourVel' as const : 'colour' as const,
+      velocityMode: tsrOn ? 'colourVel' as const : 'colour' as const,
       aux: !deps.getActiveFeatures().fastShade,
       mirrored: getPodiumActive(),
       detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,

@@ -130,7 +130,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   // transitions never stall the main thread with synchronous Metal compilation.
   const deferWarmThisFrame = st.deferNonCritical && !st.secondaryWarmStarted
   const secondaryInFlight = Boolean(st.gtaoGrowing || st.reflLoading)
-  const needVisMirrors = wantsMirrors && !wantUnder
+  const asDrawn = st.self.countAsDrawn && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === COUNT
+  const needVisMirrors = (wantsMirrors || (asDrawn && (flags & MIRRORS) !== 0)) && !wantUnder
   let useFar = wantFar
   if (runCompute && wantFar && !st.visPipelines.has(visKeyOf(st, needVisMirrors, true, wantUnder))) {
     if (!deferWarmThisFrame) {
@@ -293,6 +294,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     useSplitRefl = st.lastDrawnShade!.useSplitRefl
     useCaustics = st.lastDrawnShade!.useCaustics
   } else {
+    let usedBootFallback = false
     if (!activeShade && !isReadback && !wantUnder && targetFormat === st.format) {
       // First interactive frame fallback: if the requested variant (e.g. night+cluster) is still warming
       // asynchronously, draw with the already-compiled boot pipeline instead of stalling synchronously (#1796).
@@ -304,6 +306,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           warmShadeWith(st, true, useFog, useNight, false, useOcc, () => { st.mirrorsReady = true }, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, wantSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
         }
         activeShade = st.initMirrors!
+        usedBootFallback = true
         mirrors = true
         shadeUseGtao = st.initUseGtao
         if (!shadeUseGtao) runGtao = false
@@ -315,6 +318,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           warmShadeWith(st, mirrors, useFog, useNight, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
         }
         activeShade = st.initPlain!
+        usedBootFallback = true
         mirrors = false
         shadeUseGtao = st.initUseGtao
         if (!shadeUseGtao) runGtao = false
@@ -324,7 +328,10 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
     if (!activeShade) activeShade = requireShadePipelineWith(st, mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
     if (!isReadback && !wantUnder) {
-      st.lastShadeKey = wantShadeKey; st.lastShadeWanted = true
+      st.lastShadeKey = usedBootFallback
+        ? shadeKeyOf(st, mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
+        : wantShadeKey
+      st.lastShadeWanted = !usedBootFallback
       if (!st.drawnShadePipelines.has(activeShade)) {
         st.drawnShadePipelines.add(activeShade)
         st.coldShadeDraws++
@@ -391,10 +398,13 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     st.shadeExtraBuf[18] = h
     st.shadeExtraBuf[19] = runSplitRefl ? (reflFrame & 3) : 0
   }
+  // Match `shadeExtra.jitter.zw` to the actual bound reflection texture dimensions (1x1 when falling back to
+  // `reflFallbackView` with alpha=-1.0) so `sampleReflBilateral` never samples out-of-bounds zeros as black (#1796).
+  const usingReflTex = Boolean(runSplitRefl && st.reflClassifyPipe && st.reflDenoisePipe && (useNight ? st.reflTraceNightPipe : st.reflTraceDayPipe))
   st.shadeExtraBuf[20] = jx
   st.shadeExtraBuf[21] = jy
-  st.shadeExtraBuf[22] = halfW
-  st.shadeExtraBuf[23] = halfH
+  st.shadeExtraBuf[22] = usingReflTex ? halfW : 1
+  st.shadeExtraBuf[23] = usingReflTex ? halfH : 1
   st.shadeExtraBuf[24] = aoW
   st.shadeExtraBuf[25] = aoH
   st.shadeExtraBuf[26] = runGtao ? 1 : 0
@@ -594,7 +604,6 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     const oh = only ? only[3] : h
     const beamW = Math.max(1, Math.ceil(w / 4))
     const beamH = Math.max(1, Math.ceil(h / 4))
-    const asDrawn = st.self.countAsDrawn && (flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === COUNT
     const useBeam = !podiumFast
       && BEAM_ON
       && ((flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0 || asDrawn)

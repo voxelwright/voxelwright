@@ -868,11 +868,18 @@ console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
     'main/pipelines.ts disables hero-mesh 41-variant background secondary storm')
   check(/createHeroRenderer\([\s\S]{0,600}damageEager:\s*true/.test(pipelinesSrc),
     'main/pipelines.ts keeps active-mode damageEager:true so first crash/broken pane never sync-compiles')
-  check(/velocityMode:\s*(?:isWebKitUa\s*\?|taaOn\s*\?)/.test(pipelinesSrc),
+  check(/velocityMode:\s*(?:isWebKitUa\s*\?|tsrOn\s*\?)/.test(pipelinesSrc),
     'main/pipelines.ts restricts hero-mesh warmup to active velocityMode')
+  check(/const tsrOn\s*=\s*\(.*?\)\s*===\s*'tsr'/.test(pipelinesSrc),
+    'main/pipelines.ts selects colourVel only for TSR (not EASU, #1796)')
   const lazySrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/lazy-passes.ts'), 'utf8')
-  check(/const ensureTaa[\s\S]{0,400}warmHeroVelocity\(/.test(lazySrc) && /const warmHeroVelocity[\s\S]{0,300}heroRenderer\.warmMode/.test(lazySrc),
-    'main/lazy-passes.ts warms active hero velocityMode when TAA/upscale toggles')
+  check(/const ensureTaa[\s\S]{0,400}warmHeroVelocity\(want\s*===\s*'tsr'\s*\?\s*'colourVel'\s*:\s*'colour'\)/.test(lazySrc)
+    && /const warmHeroVelocity[\s\S]{0,300}heroRenderer\.warmMode/.test(lazySrc)
+    && !/const warmHeroVelocity[\s\S]{0,120}isWebKitUa/.test(lazySrc),
+    'main/lazy-passes.ts warms hero velocityMode for TSR-only on all browsers (not WebKit-only, #1796)')
+  const gfxWiringSrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/graphics-wiring.ts'), 'utf8')
+  check(/onUpscaleModeChanged:\s*\(mode\)\s*=>[\s\S]{0,300}mode\s*===\s*'tsr'\s*\?\s*'colourVel'\s*:\s*'colour'/.test(gfxWiringSrc),
+    'main/graphics-wiring.ts warms hero velocityMode on runtime upscaleMode transitions (#1796)')
 
   const tier2Src = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
   const overlayIdx = tier2Src.indexOf('const overlaySlices')
@@ -1088,9 +1095,14 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
   drawOnce()
   await mPaged.whenWarm()
   drawOnce()
+  mPaged.localLights.clear()
+  mPaged.localLights.beginFrame(view, 0, 0, 0, 'medium', 0.0, 0.0)
+  mPaged.localLights.finishFrame()
   mPaged.light([0.5, 0.7, 0.5], 1, 0)
   drawOnce()
   await mPaged.whenWarm()
+  check(mPaged.shadeDrawn.localLights === false && mPaged.shadeDrawn.wanted === true,
+    `paged night -> day actually returns to daytime shader (got key=${mPaged.shadeDrawn.key}, wanted=${mPaged.shadeDrawn.wanted})`)
   check(getPipelineRegistrySnapshot(dev1796).latePipelineCompiles === lateBeforeNight,
     `paged day -> night -> day triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(dev1796).latePipelineCompiles - lateBeforeNight})`)
   check(syncCalls.length === 0, `paged day -> night -> day triggers 0 sync compiles (got ${syncCalls.length})`)
@@ -1139,6 +1151,341 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     `createEnvProbe resize after loader dismiss triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(envDev).latePipelineCompiles})`)
   ep1.destroy(); ep2.destroy(); ep3.destroy()
   mPaged.destroy()
+
+  // 7e. Review Finding #1: failed initClustered() clears clusterExpected so non-clustered night fallback still compiles & draws.
+  {
+    const failDev = {
+      ...dev1796,
+      createComputePipelineAsync: async (desc) => {
+        if (String(desc?.label ?? '').includes('cluster')) throw new Error('simulated cluster init failure')
+        return dev1796.createComputePipelineAsync(desc)
+      },
+    }
+    initPipelineRegistry(failDev, { activeTier: 'med', mode: 'play' })
+    const mFail = await marcher(failDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true,
+      bootMirrors: true,
+      clusterExpected: true,
+      gtao: true,
+      gi: false,
+      sparseVis: true,
+      splitRefl: false,
+      fastShade: false,
+      phone: true,
+    })
+    let clusterThrew = false
+    try { await mFail.localLights.initClustered() } catch { clusterThrew = true }
+    check(clusterThrew && mFail.localLights.clustered === null, 'simulated initClustered failure leaves clustered backend null')
+    mFail.warmSecondary()
+    await mFail.whenWarm()
+    mFail.localLights.beginFrame(view, 0, 0, 0, 'medium', 1.0, 0.0)
+    mFail.localLights.addPoint(100, 52, 120, 1, 0.9, 0.7, 60, 20, 1, 100)
+    mFail.localLights.finishFrame()
+    mFail.light([0, -0.3, 0.95], 0, 1)
+    for (let i = 0; i < 3; i++) {
+      const enc = failDev.createCommandEncoder()
+      mFail.draw(enc, target, view, SHADOWS | MIRRORS, i, undefined, undefined, undefined, { clusterActive: false })
+      await mFail.whenWarm()
+    }
+    check(mFail.shadeDrawn.localLights === true && mFail.shadeDrawn.wanted === true,
+      `failed initClustered falls back to non-clustered night shading (localLights=${mFail.shadeDrawn.localLights}, wanted=${mFail.shadeDrawn.wanted}, key=${mFail.shadeDrawn.key})`)
+    mFail.destroy()
+  }
+
+  // 7f. Review Finding #2: split-reflection fallback uploads 1x1 dimensions in shadeExtra.jitter.zw (never halfW x halfH).
+  {
+    let lastShadeExtra = null
+    const reflDev = {
+      ...dev1796,
+      queue: {
+        ...dev1796.queue,
+        writeBuffer(buf, offset, data) {
+          if (buf?.label === 'march-shade-extra' && offset === 0) {
+            if (data instanceof Float32Array) lastShadeExtra = new Float32Array(data)
+            else if (data instanceof ArrayBuffer) lastShadeExtra = new Float32Array(data.slice(0))
+            else if (ArrayBuffer.isView(data)) lastShadeExtra = new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength))
+          }
+        },
+      },
+    }
+    initPipelineRegistry(reflDev, { activeTier: 'high', mode: 'play' })
+    const mSplit = await marcher(reflDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true,
+      bootMirrors: true,
+      clusterExpected: true,
+      gtao: true,
+      gi: false,
+      sparseVis: true,
+      splitRefl: true,
+      fastShade: false,
+      phone: false,
+    })
+    const enc = reflDev.createCommandEncoder()
+    mSplit.draw(enc, target, view, SHADOWS | MIRRORS, 0, undefined, undefined, undefined, { clusterActive: false })
+    check(lastShadeExtra !== null && lastShadeExtra[22] === 1 && lastShadeExtra[23] === 1,
+      `split-refl fallback uploads 1x1 dimensions while refl pipes are inactive (got ${lastShadeExtra?.[22]}x${lastShadeExtra?.[23]})`)
+    mSplit.destroy()
+  }
+
+  // 7g. Review Finding #4: ?mirrors=0, high-tier 0-local-light GI night, and high -> min GI/ReSTIR shutdown.
+  {
+    // (a) ?mirrors=0 warms plain (MIRRORS=0) clustered night with 0 MIRRORS=1 compiles and 0 late compiles.
+    const noMirRender = []
+    const noMirDev = {
+      ...dev1796,
+      createRenderPipelineAsync: async (desc) => {
+        noMirRender.push({ label: desc?.label ?? '(unlabeled)', constants: { ...(desc?.fragment?.constants ?? {}) } })
+        return dev1796.createRenderPipelineAsync(desc)
+      },
+    }
+    initPipelineRegistry(noMirDev, { activeTier: 'med', mode: 'play' })
+    const mNoMir = await marcher(noMirDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true,
+      bootMirrors: false,
+      mirrors: false,
+      clusterExpected: true,
+      gtao: true,
+      gi: false,
+      sparseVis: true,
+      splitRefl: false,
+      fastShade: false,
+      phone: false,
+    })
+    await mNoMir.localLights.initClustered()
+    mNoMir.warmSecondary()
+    await mNoMir.whenWarm()
+    await mNoMir.warmClusterShade()
+    const drawNoMir = () => {
+      const enc = noMirDev.createCommandEncoder()
+      mNoMir.draw(enc, target, view, SHADOWS, 0, undefined, undefined, undefined, { clusterActive: true })
+    }
+    drawNoMir()
+    markLoaderDismissed(noMirDev)
+    const lateBeforeNoMirNight = getPipelineRegistrySnapshot(noMirDev).latePipelineCompiles
+    mNoMir.localLights.beginFrame(view, 0, 0, 0, 'medium', 1.0, 0.0)
+    mNoMir.localLights.addPoint(100, 52, 120, 1, 0.9, 0.7, 60, 20, 1, 100)
+    mNoMir.localLights.finishFrame()
+    mNoMir.light([0, -0.3, 0.95], 0, 1)
+    drawNoMir()
+    await mNoMir.whenWarm()
+    const noMirShade = noMirRender.filter((d) => d.label.startsWith('march'))
+    check(!noMirShade.some((d) => d.constants.MIRRORS === 1),
+      `mirrors:false compiles 0 MIRRORS=1 shade variants (got ${noMirShade.map((d) => d.label).join(', ')})`)
+    check(getPipelineRegistrySnapshot(noMirDev).latePipelineCompiles === lateBeforeNoMirNight,
+      `mirrors:false day -> night triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(noMirDev).latePipelineCompiles - lateBeforeNoMirNight})`)
+    mNoMir.destroy()
+
+    // (b) High-tier (gi:true, restirExpected:true) night with 0 local lights triggers 0 late compiles;
+    // (c) High -> min via applyQualityFlags({ gi:false, restir:false, fastShade:true }) compiles 0 GI and 0 ReSTIR variants.
+    const hiRender = []
+    const hiDev = {
+      ...dev1796,
+      createRenderPipelineAsync: async (desc) => {
+        hiRender.push({ label: desc?.label ?? '(unlabeled)', constants: { ...(desc?.fragment?.constants ?? {}) } })
+        return dev1796.createRenderPipelineAsync(desc)
+      },
+    }
+    initPipelineRegistry(hiDev, { activeTier: 'high', mode: 'play' })
+    const mHi = await marcher(hiDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true,
+      bootMirrors: true,
+      mirrors: true,
+      clusterExpected: true,
+      restirExpected: true,
+      gtao: true,
+      gi: true,
+      sparseVis: true,
+      splitRefl: false,
+      fastShade: false,
+      phone: false,
+    })
+    await mHi.localLights.initClustered()
+    mHi.warmSecondary()
+    await mHi.whenWarm()
+    mHi.setExternalPasses({
+      gi: { giView: dummyTexView, inject() {}, traceAndDenoise: () => dummyTexView, reset() {}, destroy() {} },
+      restir: { traceAndDenoise: () => dummyTexView, reset() {}, destroy() {} },
+    })
+    await mHi.whenWarm()
+    await mHi.warmClusterShade()
+    const drawHi = (extra) => {
+      const enc = hiDev.createCommandEncoder()
+      mHi.draw(enc, target, view, SHADOWS | MIRRORS, 0, undefined, undefined, undefined, { clusterActive: true, giActive: true, restirActive: true, ...extra })
+    }
+    drawHi()
+    markLoaderDismissed(hiDev)
+    const lateBeforeHiNight0 = getPipelineRegistrySnapshot(hiDev).latePipelineCompiles
+    mHi.localLights.clear()
+    mHi.localLights.beginFrame(view, 0, 0, 0, 'high', 1.0, 0.0)
+    mHi.localLights.finishFrame()
+    mHi.light([0, -0.3, 0.95], 0, 1)
+    drawHi()
+    await mHi.whenWarm()
+    check(getPipelineRegistrySnapshot(hiDev).latePipelineCompiles === lateBeforeHiNight0,
+      `high-tier GI+ReSTIR night with 0 local lights triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(hiDev).latePipelineCompiles - lateBeforeHiNight0})`)
+    const beforeMinIdx = hiRender.length
+    mHi.applyQualityFlags({ gtao: false, autotile: false, splitRefl: false, gi: false, restir: false, mirrors: true, fastShade: true })
+    await mHi.whenWarm()
+    const hiToMinShade = hiRender.slice(beforeMinIdx).filter((d) => d.label.startsWith('march'))
+    check(!hiToMinShade.some((d) => d.constants.USE_GI === 1 || d.constants.USE_RESTIR === 1),
+      `high -> min applyQualityFlags compiles 0 GI/ReSTIR variants (got ${hiToMinShade.map((d) => d.label).join(', ')})`)
+    mHi.destroy()
+  }
+
+  // 7h. Review Finding #5: rejected async paged compute init enters terminal failed state and drops pending queues.
+  {
+    const rejDev = {
+      ...dev1796,
+      createComputePipelineAsync: async () => { throw new Error('simulated compute compile rejection') },
+    }
+    initPipelineRegistry(rejDev, { activeTier: 'med', mode: 'play' })
+    const rejMips = new GpuCascadeMips(rejDev, 0, 16, { async: true })
+    const rejPred = new GpuBrickPredictor(rejDev, { async: true })
+    rejMips.markSector(1, 0, 0, 0, 12345)
+    await Promise.all([rejMips.whenWarm(), rejPred.whenWarm()])
+    check(rejMips.isFailed && !rejMips.ready && rejMips.stats.pending === 0 && rejMips.stats.pendingInvalidations === 0,
+      'rejected GpuCascadeMips enters terminal failed state and clears pre-existing pending work')
+    for (let i = 0; i < 64; i++) rejMips.markSector(1, i, 0, 0, 12345)
+    rejMips.invalidateSector(1, 0, 0, 0)
+    check(rejMips.stats.pending === 0 && rejMips.stats.pendingInvalidations === 0,
+      `rejected GpuCascadeMips rejects subsequent mark/invalidate calls (pending=${rejMips.stats.pending}, inval=${rejMips.stats.pendingInvalidations})`)
+    check(rejPred.isFailed && !rejPred.ready,
+      'rejected GpuBrickPredictor enters terminal failed state')
+    rejMips.destroy()
+    rejPred.destroy()
+  }
+
+  // 7i. Review Finding #6: husk-view async completion never overwrites sync fallback or resurrects destroyed shadows;
+  //     tier2.ts awaits hs.warm() before setHuskStreet(hs).
+  {
+    const { createHuskGpu } = await import('../page/husk-view.ts')
+    const held = []
+    const huskDev = {
+      ...dev1796,
+      createRenderPipeline: (desc) => ({ label: desc?.label ?? 'sync', isSync: true }),
+      createRenderPipelineAsync: (desc) => new Promise((resolve) => {
+        held.push({ label: desc?.label ?? 'async', resolve: () => resolve({ label: desc?.label ?? 'async', isAsync: true }) })
+      }),
+    }
+    initPipelineRegistry(huskDev, { activeTier: 'med', mode: 'play' })
+    const hg = createHuskGpu(huskDev)
+    const warmP = hg.warmPipelineFor('rg11b10ufloat', false)
+    const syncPipe = hg.pipelineFor('rg11b10ufloat', false)
+    const warmShadowP = hg.warmShadowPipelineFor()
+    hg.destroyShadow()
+    for (const h of held) h.resolve()
+    await Promise.all([warmP, warmShadowP])
+    check(hg.pipelineFor('rg11b10ufloat', false) === syncPipe,
+      'husk-view async warmPipelineFor does not overwrite synchronous fallback pipeline')
+    check(hg.shadowPipelineIfReady(false) === null && hg.shadowPipelineIfReady(true) === null,
+      'husk-view async warmShadowPipelineFor does not resurrect pipelines after destroyShadow()')
+    const tier2Src7 = readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
+    const warmIdx = tier2Src7.indexOf('await hs.warm(gpu.sceneFormat)')
+    const pubIdx = tier2Src7.indexOf('setHuskStreet(hs)')
+    check(warmIdx > 0 && pubIdx > warmIdx,
+      'main/tier2.ts awaits hs.warm() before publishing setHuskStreet(hs) (#1796)')
+  }
+
+  // 7j. Review Finding #7: march.whenWarm() waits for secondary reflNightLoading before resolving.
+  {
+    let releaseReflNight = null
+    const heldReflDev = {
+      ...dev1796,
+      createComputePipelineAsync: (desc) => {
+        if (String(desc?.label ?? '') === 'march-refl-trace night') {
+          return new Promise((resolve) => {
+            releaseReflNight = () => resolve({ label: desc.label, sync: false })
+          })
+        }
+        return dev1796.createComputePipelineAsync(desc)
+      },
+    }
+    initPipelineRegistry(heldReflDev, { activeTier: 'high', mode: 'play' })
+    const mHeld = await marcher(heldReflDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true,
+      bootMirrors: true,
+      clusterExpected: true,
+      gtao: true,
+      gi: false,
+      sparseVis: true,
+      splitRefl: true,
+      fastShade: false,
+      phone: false,
+    })
+    mHeld.warmSecondary()
+    let warmDone = false
+    const warmP = mHeld.whenWarm().then(() => { warmDone = true })
+    await new Promise((r) => setTimeout(r, 30))
+    check(!warmDone && typeof releaseReflNight === 'function',
+      'march.whenWarm() stays pending while march-refl-trace night is still compiling')
+    releaseReflNight?.()
+    await warmP
+    check(warmDone, 'march.whenWarm() resolves once march-refl-trace night finishes')
+    mHeld.destroy()
+  }
+
+  // 7k. Review Finding #8: boot fallback reports wanted=false + actual fallback key; countAsDrawn preserves MIRRORS in vis.
+  {
+    const drawnVis = []
+    let holdNight = true
+    let releaseNightShade = null
+    const diagDev = {
+      ...dev1796,
+      createRenderPipelineAsync: (desc) => {
+        if (holdNight && String(desc?.label ?? '').includes('night')) {
+          return new Promise((resolve) => {
+            releaseNightShade = () => resolve({ label: desc.label, sync: false })
+          })
+        }
+        return dev1796.createRenderPipelineAsync(desc)
+      },
+      createCommandEncoder: () => ({
+        beginComputePass: () => ({
+          setPipeline(p) { if (String(p?.label ?? '').startsWith('march-vis')) drawnVis.push(p.label) },
+          setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {},
+        }),
+        beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+        copyBufferToBuffer() {}, copyTextureToBuffer() {}, copyTextureToTexture() {}, finish: () => ({}),
+      }),
+    }
+    initPipelineRegistry(diagDev, { activeTier: 'med', mode: 'play' })
+    const mDiag = await marcher(diagDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true,
+      bootMirrors: true,
+      clusterExpected: false,
+      gtao: true,
+      gi: false,
+      sparseVis: false,
+      splitRefl: false,
+      fastShade: false,
+      phone: false,
+    })
+    // First interactive frame requests night while night is held -> falls back to boot daytime pipeline.
+    mDiag.light([0, -0.3, 0.95], 0, 1)
+    {
+      const enc = diagDev.createCommandEncoder()
+      mDiag.draw(enc, target, view, SHADOWS | MIRRORS, 0)
+    }
+    check(mDiag.shadeDrawn.wanted === false && !mDiag.shadeDrawn.key.includes('night'),
+      `boot fallback reports wanted=false and fallback day key (got wanted=${mDiag.shadeDrawn.wanted}, key=${mDiag.shadeDrawn.key})`)
+    holdNight = false
+    releaseNightShade?.()
+    // Verify countAsDrawn respects MIRRORS bit when choosing visibility pipeline for the first COUNT readback.
+    mDiag.farCover([0, 0], 64, 512, new Uint32Array(128))
+    mDiag.warmSecondary()
+    await mDiag.whenWarm()
+    mDiag.countAsDrawn = true
+    const beforeCountIdx = drawnVis.length
+    {
+      const enc = diagDev.createCommandEncoder()
+      const COUNT = 8
+      mDiag.draw(enc, target, view, COUNT | MIRRORS, 0)
+    }
+    const countVis = drawnVis.slice(beforeCountIdx)
+    check(countVis.some((l) => l === 'march-vis far'),
+      `countAsDrawn COUNT|MIRRORS readback uses mirrors+far vis pipeline on first call (saw: ${countVis.join(', ')})`)
+    mDiag.destroy()
+  }
 }
 
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')

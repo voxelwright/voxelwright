@@ -596,7 +596,8 @@ export class BrickPages {
       return false
     }
     if (this.prediction.gpuApplied) this.restoreConfirmedTop(flushedLevels)
-    if (!this.predictor) {
+    if (!this.predictor || this.predictor.isFailed) {
+      this.prediction.gpuApplied = false
       this.prediction.dirty = false
       this.cascadeMips?.dispatch(levels, poolBuffer)
       return false

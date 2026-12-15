@@ -269,7 +269,11 @@ export function createLazyPasses(context: LazyPassesContext) {
     create: () => march.localLights.initClustered(),
     install: () => {},
     dispose: () => {},
-    failed: (e) => { console.warn('clusterLights lazy init failed:', e); ctrl().clusterLightsEnabled = false },
+    failed: (e) => {
+      console.warn('clusterLights lazy init failed:', e)
+      ctrl().clusterLightsEnabled = false
+      march.setClusterExpected?.(false)
+    },
   }, true)
 
   // ── TAA: its mode is the latest one chosen, read when the pass arrives (not the one that asked for it) ──
@@ -277,7 +281,7 @@ export function createLazyPasses(context: LazyPassesContext) {
   const upscaleMode = (): UpscaleMode => deps.getUpscaleMode?.() ?? ctrl().pendingUpscaleMode
   const warmHeroVelocity = (velocityMode: 'colour' | 'colourVel') => {
     const c = ctrl()
-    if (!context.isWebKitUa || !c.heroRenderer?.warmMode) return
+    if (!c.heroRenderer?.warmMode) return
     void c.heroRenderer.warmMode({ velocityMode, detailAtlas: c.heroSurfaceMaskOn && !phone && tierSpec().heroSurface === 'full' })
   }
   const taa = own('taa', {
@@ -310,7 +314,7 @@ export function createLazyPasses(context: LazyPassesContext) {
   const ensureTaa = (want: UpscaleMode): Promise<void> => {
     if (destroyed()) return Promise.resolve()
     ctrl().pendingUpscaleMode = want
-    warmHeroVelocity(want !== 'off' ? 'colourVel' : 'colour')
+    warmHeroVelocity(want === 'tsr' ? 'colourVel' : 'colour')
     return taa.ensure()
   }
 

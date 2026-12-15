@@ -224,6 +224,7 @@ export interface GraphicsSettingsDeps {
   readonly onWakeEggsAudio?: () => void
   /** Called whenever the active graphics quality tier settles or changes (e.g. to lazy-mount `hw-ui` when leaving `min`, #1573). */
   readonly onTierChanged?: (tier: QualityTier, spec: QualitySpec) => void
+  readonly onUpscaleModeChanged?: (mode: UpscaleMode) => void
   /** Propagates Track C character PBR LOD tier (`'low' | 'med' | 'high'`) to `characters.ts` (#1600). */
   readonly onCharPbrLod?: (lod: CharPbrLod) => void
 }
@@ -643,6 +644,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     taaEnabled = actual !== 'off' && !!taaPass
     if (prev !== actual) {
       resetTaa()
+      deps.onUpscaleModeChanged?.(actual)
       pacing.governor.setRange(rangeFor(actual, activeTier, activeFeatures))
       if (steered()) scale = pacing.governor.scale
       getTelemetry()?.event('upscaler_changed', { from: prev, to: actual })
@@ -805,6 +807,9 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
           taaMeta: spec.taaMeta && !features.fastShade,
           sparseVis: nextSparseVis,
           ...(splitReflParam !== '0' ? { splitRefl: nextSplitRefl } : {}),
+          gi: nextGi,
+          restir: nextRestir,
+          mirrors: features.mirrors && query.get('mirrors') !== '0',
           ...(march.brickSurface !== undefined ? { brickSurface: nextBrickSurface } : {}),
           ...(march.groundTrails !== undefined ? { groundTrails: nextGroundTrails } : {}),
           ...(march.foliageShade !== undefined ? { foliageShade: nextWind } : {}),

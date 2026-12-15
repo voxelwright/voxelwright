@@ -71,6 +71,7 @@ export class MarchState {
   deferNonCritical!: boolean
   bootMirrorsRequested!: boolean
   bootMirrorsOnly!: boolean
+  mirrorsEnabled!: boolean
   clusterExpected!: boolean
   restirExpected!: boolean
   podiumBoot!: boolean

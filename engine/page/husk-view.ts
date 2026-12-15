@@ -850,6 +850,7 @@ export function createHuskGpu(device: GPUDevice) {
   const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
   const pipelines = new Map<string, GPURenderPipeline>()
   const pendingPipelines = new Map<string, Promise<GPURenderPipeline>>()
+  let gpuDestroyed = false
   const describe = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean, role = false, indirect = false): GPURenderPipelineDescriptor => {
     const blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
     const isAux = kind === 'aux' || kind === 'aux-carved'
@@ -898,10 +899,10 @@ export function createHuskGpu(device: GPUDevice) {
       { ...describe(kind, fmt, vel, role, indirect), label: `husk-${key}` },
       { warmPhase: 'first5m' },
     ).then((p) => {
-      pipelines.set(key, p)
-      return p
+      if (!gpuDestroyed && !pipelines.has(key)) pipelines.set(key, p)
+      return pipelines.get(key) ?? p
     }).finally(() => {
-      pendingPipelines.delete(key)
+      if (pendingPipelines.get(key) === promise) pendingPipelines.delete(key)
     })
     pendingPipelines.set(key, promise)
     return promise
@@ -1314,6 +1315,7 @@ export function createHuskGpu(device: GPUDevice) {
     readonly selBufs: readonly [GPUBuffer, GPUBuffer]
   }
   let shadowBase: HuskShadowBase | null = null
+  let shadowGen = 0
   let shadowSolidPipe: GPURenderPipeline | null = null
   let shadowCarvedPipe: GPURenderPipeline | null = null
   let shadowSolidPending: Promise<GPURenderPipeline> | null = null
@@ -1404,13 +1406,22 @@ export function createHuskGpu(device: GPUDevice) {
       return Promise.resolve(shadowPipelineFor(kind))
     }
     const base = ensureShadowBase()
+    const gen = shadowGen
     const promise = createRenderPipelineAsync(device, describeShadowPipeline(kind, base), { warmPhase: 'first5m' }).then((p) => {
-      if (kind === 'solid') shadowSolidPipe = p
-      else shadowCarvedPipe = p
+      if (gen === shadowGen) {
+        if (kind === 'solid') {
+          if (!shadowSolidPipe) shadowSolidPipe = p
+          return shadowSolidPipe
+        }
+        if (!shadowCarvedPipe) shadowCarvedPipe = p
+        return shadowCarvedPipe
+      }
       return p
     }).finally(() => {
-      if (kind === 'solid') shadowSolidPending = null
-      else shadowCarvedPending = null
+      if (gen === shadowGen) {
+        if (kind === 'solid' && shadowSolidPending === promise) shadowSolidPending = null
+        else if (kind === 'carved' && shadowCarvedPending === promise) shadowCarvedPending = null
+      }
     })
     if (kind === 'solid') shadowSolidPending = promise
     else shadowCarvedPending = promise
@@ -1452,6 +1463,9 @@ export function createHuskGpu(device: GPUDevice) {
     })
   }
   const destroyShadow = () => {
+    gpuDestroyed = true
+    shadowGen++
+    pendingPipelines.clear()
     if (shadowBase) {
       shadowBase.selBufs[0].destroy()
       shadowBase.selBufs[1].destroy()

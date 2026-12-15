@@ -97,7 +97,7 @@ export function warmSecondarySteps(st: MarchState) {
   st.secondaryWarmStarted = true
   const wait = () => st.self.whenWarm()
   if (!st.hasCompute) {
-    if (!st.mirrorsReady && !st.behind) {
+    if (st.mirrorsEnabled && !st.mirrorsReady && !st.behind) {
       return [async () => {
         st.mirrorsStarted = true
         warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, false, false, false, false, false)
@@ -116,61 +116,86 @@ export function warmSecondarySteps(st: MarchState) {
   if (targetGtao) steps.push(async () => { ensureGtaoSize(st, st.gtaoMax[0], st.gtaoMax[1]); await wait() })
   if ((st.giOn || st.extGi || st.extRestir) && !st.behind) steps.push(async () => { ensureHalfGbuf(st); await wait() })
   if ((st.giOn || st.extGi) && !st.behind) steps.push(async () => { ensureVoxelizer(st); await wait() })
-  if (st.splitReflOn && !st.behind) {
+  if (st.splitReflOn && st.mirrorsEnabled && !st.behind) {
     steps.push(async () => { ensureReflPipelines(st); await wait() })
     if (st.day < 0.35 || lightsNow(st) > 0 || st.screen.up > 0) {
       steps.push(async () => { ensureReflNightPipelines(st); await wait() })
     }
   }
-  steps.push(async () => {
-    const hasFar = st.farMap[3] > 0
-    warmVis(st, true, hasFar, st.under)
-    if (st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
-      warmVis(st, true, hasFar, st.under, true)
-    }
-    await wait()
-  })
-  if (!st.bootMirrorsOnly) {
+  const wantMirrors = st.mirrorsEnabled
+  if (wantMirrors) {
     steps.push(async () => {
       const hasFar = st.farMap[3] > 0
-      if (hasFar) { warmVis(st, false, true, st.under); await wait() }
+      warmVis(st, true, hasFar, st.under)
+      if (st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
+        warmVis(st, true, hasFar, st.under, true)
+      }
+      await wait()
+    })
+  }
+  if (!st.bootMirrorsOnly || !wantMirrors) {
+    steps.push(async () => {
+      const hasFar = st.farMap[3] > 0
+      if (hasFar || !wantMirrors) {
+        warmVis(st, false, hasFar, st.under)
+        if (!wantMirrors && st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
+          warmVis(st, false, hasFar, st.under, true)
+        }
+        await wait()
+      }
     })
   }
   if (st.sparseVisOn && !st.under) {
-    steps.push(async () => { warmSparseVis(st, true, st.farMap[3] > 0, st.under); await wait() })
-    if (!st.bootMirrorsOnly) {
+    if (wantMirrors) steps.push(async () => { warmSparseVis(st, true, st.farMap[3] > 0, st.under); await wait() })
+    if (!st.bootMirrorsOnly || !wantMirrors) {
       steps.push(async () => { warmSparseVis(st, false, st.farMap[3] > 0, st.under); await wait() })
     }
   }
   if (!st.behind && !st.podiumBoot) {
+    const activeSplit = wantMirrors && targetSplit
+    const onMirrors = wantMirrors ? () => { st.mirrorsReady = true } : undefined
     steps.push(async () => {
-      st.mirrorsStarted = true
+      if (wantMirrors) st.mirrorsStarted = true
       const wantNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
       const useCluster = wantNightNow && preferClusteredLights(st)
       const wantOcc = wantNightNow && expectLocalOcc(st)
       // Warm the active lighting mode first so night boots never block behind a daytime shade compile.
-      warmShadeWith(st, true, false, wantNightNow, st.under, wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, false, false, targetSplit)
+      warmShadeWith(st, wantMirrors, false, wantNightNow, st.under, wantOcc, onMirrors, st.format, false, targetGtao, useCluster, false, false, activeSplit)
       await wait()
     })
-    if (st.giOn) {
+    if (st.giOn && !st.fastShadeOn) {
       steps.push(async () => {
         const wantNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
         const useCluster = wantNightNow && preferClusteredLights(st)
-        const wantOcc = wantNightNow && expectLocalOcc(st)
         const useRestir = wantNightNow && Boolean(st.extRestir || st.restirExpected)
-        warmShadeWith(st, true, false, wantNightNow, st.under, useRestir ? !st.fastShadeOn : wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, true, useRestir, targetSplit)
+        warmShadeWith(st, wantMirrors, false, wantNightNow, st.under, false, onMirrors, st.format, false, targetGtao, useCluster, true, false, activeSplit)
+        if (useRestir) {
+          warmShadeWith(st, wantMirrors, false, true, st.under, true, onMirrors, st.format, false, targetGtao, useCluster, true, true, activeSplit)
+        }
         await wait()
       })
     }
     steps.push(async () => {
       const wantNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
       if (wantNightNow) {
-        warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, false, false, targetSplit)
+        warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrors, st.format, false, targetGtao, false, false, false, activeSplit)
         await wait()
       } else {
         const useCluster = preferClusteredLights(st)
         const wantOcc = expectLocalOcc(st)
-        warmShadeWith(st, true, false, true, st.under, wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, false, false, targetSplit)
+        warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, onMirrors, st.format, false, targetGtao, useCluster, false, false, activeSplit)
+        if (wantOcc) {
+          warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrors, st.format, false, targetGtao, useCluster, false, false, activeSplit)
+        }
+        if (st.giOn && !st.fastShadeOn) {
+          warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrors, st.format, false, targetGtao, useCluster, true, false, activeSplit)
+          if (wantOcc) {
+            warmShadeWith(st, wantMirrors, false, true, st.under, true, onMirrors, st.format, false, targetGtao, useCluster, true, false, activeSplit)
+          }
+        }
+        if (!st.fastShadeOn && (st.extRestir || st.restirExpected)) {
+          warmShadeWith(st, wantMirrors, false, true, st.under, st.giOn, onMirrors, st.format, false, targetGtao, useCluster, st.giOn, true, activeSplit)
+        }
         await wait()
       }
     })
@@ -182,7 +207,7 @@ export function warmSecondary(st: MarchState) {
   if (st.secondaryWarmStarted) return
   st.secondaryWarmStarted = true
   if (!st.hasCompute) {
-    if (!st.mirrorsReady && !st.behind) {
+    if (st.mirrorsEnabled && !st.mirrorsReady && !st.behind) {
       st.mirrorsStarted = true
       warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, false, false, false, false, false)
     }
@@ -190,36 +215,57 @@ export function warmSecondary(st: MarchState) {
   }
   if (!st.podiumBoot) ensureBeam(st)
   if (st.world.options.surveyedWalls && st.detailedRain && !st.podiumBoot && !st.behind) ensureRunoff(st)
+  const wantMirrors = st.mirrorsEnabled
   const targetGtao = st.gtaoWanted && !st.behind
-  const targetSplit = defaultSplitRefl(st, true)
+  const targetSplit = wantMirrors && defaultSplitRefl(st, true)
   if (targetGtao) ensureGtaoSize(st, st.gtaoMax[0], st.gtaoMax[1])
   if ((st.giOn || st.extGi || st.extRestir) && !st.behind) ensureHalfGbuf(st)
   if ((st.giOn || st.extGi) && !st.behind) ensureVoxelizer(st)
-  if (st.splitReflOn && !st.behind) {
+  if (st.splitReflOn && wantMirrors && !st.behind) {
     ensureReflPipelines(st)
     ensureReflNightPipelines(st)
   }
   const hasFar = st.farMap[3] > 0
-  warmVis(st, true, hasFar, st.under)
-  if (st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
-    warmVis(st, true, hasFar, st.under, true)
+  if (wantMirrors) {
+    warmVis(st, true, hasFar, st.under)
+    if (st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
+      warmVis(st, true, hasFar, st.under, true)
+    }
   }
-  if (hasFar && !st.bootMirrorsOnly) warmVis(st, false, true, st.under)
+  if (!wantMirrors || (hasFar && !st.bootMirrorsOnly)) {
+    warmVis(st, false, hasFar, st.under)
+    if (!wantMirrors && st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
+      warmVis(st, false, hasFar, st.under, true)
+    }
+  }
   if (st.sparseVisOn && !st.under) {
-    warmSparseVis(st, true, hasFar, st.under)
-    if (!st.bootMirrorsOnly) warmSparseVis(st, false, hasFar, st.under)
+    if (wantMirrors) warmSparseVis(st, true, hasFar, st.under)
+    if (!wantMirrors || !st.bootMirrorsOnly) warmSparseVis(st, false, hasFar, st.under)
   }
   if (!st.behind && !st.podiumBoot) {
-    st.mirrorsStarted = true
+    if (wantMirrors) st.mirrorsStarted = true
+    const onMirrors = wantMirrors ? () => { st.mirrorsReady = true } : undefined
     const useCluster = preferClusteredLights(st)
     const wantOcc = expectLocalOcc(st)
-    warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, false, false, targetSplit)
-    if (st.giOn) warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, true, false, targetSplit)
+    warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrors, st.format, false, targetGtao, false, false, false, targetSplit)
+    if (st.giOn && !st.fastShadeOn) {
+      warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrors, st.format, false, targetGtao, false, true, false, targetSplit)
+    }
     // Warm ONLY the active local-light night path (clustered when compute+clustered is active/expected;
     // never the brute-force USE_CLUSTER_LIGHTS=0 night loop or unused LOCAL_OCCLUDE=1, #1796).
-    warmShadeWith(st, true, false, true, st.under, wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, false, false, targetSplit)
-    if (st.extRestir || (st.restirExpected && !st.fastShadeOn)) {
-      warmShadeWith(st, true, false, true, st.under, !st.fastShadeOn && st.giOn, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, st.giOn, true, targetSplit)
+    warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, onMirrors, st.format, false, targetGtao, useCluster, false, false, targetSplit)
+    if (wantOcc) {
+      warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrors, st.format, false, targetGtao, useCluster, false, false, targetSplit)
+    }
+    if (st.giOn && !st.fastShadeOn) {
+      // Covers night frames with GI active and 0 local lights (wantOcc=false, runRestir=false) (#1796).
+      warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrors, st.format, false, targetGtao, useCluster, true, false, targetSplit)
+      if (wantOcc) {
+        warmShadeWith(st, wantMirrors, false, true, st.under, true, onMirrors, st.format, false, targetGtao, useCluster, true, false, targetSplit)
+      }
+    }
+    if (!st.fastShadeOn && (st.extRestir || st.restirExpected)) {
+      warmShadeWith(st, wantMirrors, false, true, st.under, st.giOn, onMirrors, st.format, false, targetGtao, useCluster, st.giOn, true, targetSplit)
     }
   }
 }
@@ -387,8 +433,16 @@ export function setExternalPasses(st: MarchState, ext: MarcherExternalPasses) {
       ensureHalfGbuf(st)
       if (!st.voxelizer) ensureVoxelizer(st)
     }
-    if (st.extGi && st.voxelizer && !st.behind) {
-      warmShade(st, true, false, false, st.under, false, undefined, st.format, false, defaultUseGtao(st), false, true, false)
+    if (st.extGi && st.voxelizer && !st.behind && !st.fastShadeOn) {
+      const m = st.mirrorsEnabled
+      warmShade(st, m, false, false, st.under, false, undefined, st.format, false, defaultUseGtao(st), false, true, false)
+      if (st.secondaryWarmStarted) {
+        const useCluster = preferClusteredLights(st)
+        warmShade(st, m, false, true, st.under, false, undefined, st.format, false, defaultUseGtao(st), useCluster, true, false)
+        if (expectLocalOcc(st)) {
+          warmShade(st, m, false, true, st.under, true, undefined, st.format, false, defaultUseGtao(st), useCluster, true, false)
+        }
+      }
     }
   }
   if (ext.restir !== undefined && ext.restir !== st.extRestir) {
@@ -396,8 +450,9 @@ export function setExternalPasses(st: MarchState, ext: MarcherExternalPasses) {
     st.boundRestirView = st.extRestir && st.restirPackedView ? st.restirPackedView : st.zeroHalfArrayView
     changedBind1 = true
     if (st.extRestir && !st.behind) ensureHalfGbuf(st)
-    if (st.extRestir && !st.behind && lightsNow(st) > 0) {
-      warmShade(st, true, false, true, st.under, true, undefined, st.format, false, defaultUseGtao(st), true, Boolean(st.extGi && st.voxelizer), true)
+    if (st.extRestir && !st.behind && !st.fastShadeOn && (lightsNow(st) > 0 || st.secondaryWarmStarted)) {
+      const hasGi = Boolean(st.giOn || (st.extGi && st.voxelizer))
+      warmShade(st, st.mirrorsEnabled, false, true, st.under, hasGi, undefined, st.format, false, defaultUseGtao(st), preferClusteredLights(st), hasGi, true)
     }
   }
   if (ext.glow !== undefined) {
