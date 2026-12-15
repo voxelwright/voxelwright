@@ -5,7 +5,7 @@
 // and the WebGPU renderer run the exact same state machine and brick-relative i32 math.
 
 import { PAGED_PREDICT_WGSL } from './paged-predict-wgsl.ts'
-import { createComputePipeline } from './pipeline-registry.ts'
+import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 import { type Level, READY } from './world-slots.ts'
 
 export const BLAST_I32_MAX_RADIUS = 8192
@@ -603,9 +603,10 @@ function superMaskCoords(l: Level, slot: number, levelOffset: number): { supWord
 export class GpuBrickPredictor {
   private readonly device: GPUDevice
   private readonly bindLayout: GPUBindGroupLayout
-  private readonly blastPipe: GPUComputePipeline
-  private readonly cascadePipe: GPUComputePipeline
-  private readonly commitPipe: GPUComputePipeline
+  private blastPipe: GPUComputePipeline | null = null
+  private cascadePipe: GPUComputePipeline | null = null
+  private commitPipe: GPUComputePipeline | null = null
+  private readonly warmPromise: Promise<void>
   private readonly paramsBuf: GPUBuffer
   private readonly workBuf: GPUBuffer
   readonly overlayBuf: GPUBuffer
@@ -621,7 +622,7 @@ export class GpuBrickPredictor {
   private destroyed = false
   onOverflow?: () => void
 
-  constructor(device: GPUDevice) {
+  constructor(device: GPUDevice, options?: { readonly async?: boolean }) {
     this.device = device
     const module = device.createShaderModule({ label: 'paged-predict-wgsl', code: PAGED_PREDICT_WGSL })
     this.bindLayout = device.createBindGroupLayout({
@@ -635,10 +636,30 @@ export class GpuBrickPredictor {
       ],
     })
     const layout = device.createPipelineLayout({ label: 'paged-predict-pl', bindGroupLayouts: [this.bindLayout] })
-    const meta = { warmPhase: 'first5m' as const, shaderId: 'paged-predict', allowSync: true }
-    this.blastPipe = createComputePipeline(device, { label: 'paged-predict-blast', layout, compute: { module, entryPoint: 'cs_predict_blast' } }, meta)
-    this.cascadePipe = createComputePipeline(device, { label: 'paged-predict-cascade', layout, compute: { module, entryPoint: 'cs_propagate_cascade' } }, meta)
-    this.commitPipe = createComputePipeline(device, { label: 'paged-predict-commit', layout, compute: { module, entryPoint: 'cs_commit_top' } }, meta)
+    const blastDesc: GPUComputePipelineDescriptor = { label: 'paged-predict-blast', layout, compute: { module, entryPoint: 'cs_predict_blast' } }
+    const cascadeDesc: GPUComputePipelineDescriptor = { label: 'paged-predict-cascade', layout, compute: { module, entryPoint: 'cs_propagate_cascade' } }
+    const commitDesc: GPUComputePipelineDescriptor = { label: 'paged-predict-commit', layout, compute: { module, entryPoint: 'cs_commit_top' } }
+    if (options?.async && typeof device.createComputePipelineAsync === 'function') {
+      const asyncMeta = { warmPhase: 'first5m' as const, shaderId: 'paged-predict' }
+      this.warmPromise = Promise.all([
+        createComputePipelineAsync(device, blastDesc, asyncMeta),
+        createComputePipelineAsync(device, cascadeDesc, asyncMeta),
+        createComputePipelineAsync(device, commitDesc, asyncMeta),
+      ]).then(([b, c, m]) => {
+        if (this.destroyed) return
+        this.blastPipe = b
+        this.cascadePipe = c
+        this.commitPipe = m
+      }, (err: unknown) => {
+        console.warn('paged-predict async pipeline init failed:', err)
+      })
+    } else {
+      const meta = { warmPhase: 'first5m' as const, shaderId: 'paged-predict', allowSync: true }
+      this.blastPipe = createComputePipeline(device, blastDesc, meta)
+      this.cascadePipe = createComputePipeline(device, cascadeDesc, meta)
+      this.commitPipe = createComputePipeline(device, commitDesc, meta)
+      this.warmPromise = Promise.resolve()
+    }
 
     this.paramsBuf = device.createBuffer({
       label: 'paged-predict-params',
@@ -660,6 +681,14 @@ export class GpuBrickPredictor {
       size: OVERLAY_HEADER_WORDS * 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
+  }
+
+  get ready(): boolean {
+    return !this.destroyed && this.blastPipe !== null && this.cascadePipe !== null && this.commitPipe !== null
+  }
+
+  whenWarm(): Promise<void> {
+    return this.warmPromise
   }
 
   private ensureBindGroup(poolBuffer: GPUBuffer, topBuffer: GPUBuffer): GPUBindGroup {
@@ -696,7 +725,7 @@ export class GpuBrickPredictor {
     intents: readonly PredictedIntent[],
     confirmedRev: number,
   ): 'dispatched' | 'noop' | 'overflow' {
-    if (this.destroyed || !intents.length || !levels.length) return 'noop'
+    if (this.destroyed || !intents.length || !levels.length || !this.blastPipe || !this.cascadePipe || !this.commitPipe) return 'noop'
     if (scratchWords < 4096) return 'overflow'
     const l0 = levels[0]
     if (!l0) return 'noop'
@@ -878,28 +907,28 @@ export class GpuBrickPredictor {
 
     for (let i = 0; i < blastOffsets.length; i++) {
       const pass = enc.beginComputePass({ label: 'paged-predict-blast' })
-      pass.setPipeline(this.blastPipe)
+      pass.setPipeline(this.blastPipe!)
       pass.setBindGroup(0, bg, [blastOffsets[i]])
       pass.dispatchWorkgroups(l0Count, 1, 1)
       pass.end()
     }
     if (l1ParamOff >= 0) {
       const pass = enc.beginComputePass({ label: 'paged-predict-l1' })
-      pass.setPipeline(this.cascadePipe)
+      pass.setPipeline(this.cascadePipe!)
       pass.setBindGroup(0, bg, [l1ParamOff])
       pass.dispatchWorkgroups(l1Count, 1, 1)
       pass.end()
     }
     if (l2ParamOff >= 0) {
       const pass = enc.beginComputePass({ label: 'paged-predict-l2' })
-      pass.setPipeline(this.cascadePipe)
+      pass.setPipeline(this.cascadePipe!)
       pass.setBindGroup(0, bg, [l2ParamOff])
       pass.dispatchWorkgroups(l2Count, 1, 1)
       pass.end()
     }
     {
       const pass = enc.beginComputePass({ label: 'paged-predict-commit' })
-      pass.setPipeline(this.commitPipe)
+      pass.setPipeline(this.commitPipe!)
       pass.setBindGroup(0, bg, [commitParamOff])
       pass.dispatchWorkgroups(Math.ceil(totalCount / 64), 1, 1)
       pass.end()

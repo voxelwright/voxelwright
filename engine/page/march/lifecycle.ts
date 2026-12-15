@@ -2,7 +2,7 @@
 import type { MarchState } from './state.ts'
 import { SUN_COMPUTE_ON, BEAM_ON } from './config.ts'
 import { lightsNow } from './globals.ts'
-import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, shadeKeyOf, warmShadeWith, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, defaultUseGtao } from './pipelines.ts'
+import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, shadeKeyOf, warmShadeWith, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, defaultUseGtao, preferClusteredLights, expectLocalOcc } from './pipelines.ts'
 import { sunning, makeSunUpdater, makeSunBind0 } from './sun-tiles.ts'
 import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensureRunoff, ensureGtaoSize, makeReflSkyBind2, invalidateVisBind0, invalidateShadeBind3, rebuildShadeBind1 } from './resources.ts'
 import { type EnvProbeSize, isEnvProbeSize, createEnvProbe, ENV_PROBE_LIFT_CELLS } from '../env-probe.ts'
@@ -80,7 +80,7 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
   st.coldShadeToken++
   st.coldShadePending = false
   st.lastDrawnShade = null
-  st.shadePipelines.set(shadeKeyOf(st, false, false, false, false, false, st.format, false, useGtaoDefault), nextPlain)
+  if (nextPlain) st.shadePipelines.set(shadeKeyOf(st, false, false, false, false, false, st.format, false, useGtaoDefault), nextPlain)
   if (nextMirrors) st.shadePipelines.set(shadeKeyOf(st, true, false, false, false, false, st.format, false, useGtaoDefault, false, false, false, useSplitDefault), nextMirrors)
   st.mirrorsStarted = true
   st.mirrorsReady = true
@@ -125,28 +125,40 @@ export function warmSecondarySteps(st: MarchState) {
   steps.push(async () => {
     const hasFar = st.farMap[3] > 0
     warmVis(st, true, hasFar, st.under)
+    if (st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
+      warmVis(st, true, hasFar, st.under, true)
+    }
     await wait()
   })
-  steps.push(async () => {
-    const hasFar = st.farMap[3] > 0
-    if (hasFar) { warmVis(st, false, true, st.under); await wait() }
-  })
+  if (!st.bootMirrorsOnly) {
+    steps.push(async () => {
+      const hasFar = st.farMap[3] > 0
+      if (hasFar) { warmVis(st, false, true, st.under); await wait() }
+    })
+  }
   if (st.sparseVisOn && !st.under) {
-    steps.push(async () => { warmSparseVis(st, false, st.farMap[3] > 0, st.under); await wait() })
     steps.push(async () => { warmSparseVis(st, true, st.farMap[3] > 0, st.under); await wait() })
+    if (!st.bootMirrorsOnly) {
+      steps.push(async () => { warmSparseVis(st, false, st.farMap[3] > 0, st.under); await wait() })
+    }
   }
   if (!st.behind && !st.podiumBoot) {
     steps.push(async () => {
       st.mirrorsStarted = true
       const wantNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
+      const useCluster = wantNightNow && preferClusteredLights(st)
+      const wantOcc = wantNightNow && expectLocalOcc(st)
       // Warm the active lighting mode first so night boots never block behind a daytime shade compile.
-      warmShadeWith(st, true, false, wantNightNow, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, false, false, targetSplit)
+      warmShadeWith(st, true, false, wantNightNow, st.under, wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, false, false, targetSplit)
       await wait()
     })
     if (st.giOn) {
       steps.push(async () => {
         const wantNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
-        warmShadeWith(st, true, false, wantNightNow, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, true, false, targetSplit)
+        const useCluster = wantNightNow && preferClusteredLights(st)
+        const wantOcc = wantNightNow && expectLocalOcc(st)
+        const useRestir = wantNightNow && Boolean(st.extRestir || st.restirExpected)
+        warmShadeWith(st, true, false, wantNightNow, st.under, useRestir ? !st.fastShadeOn : wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, true, useRestir, targetSplit)
         await wait()
       })
     }
@@ -154,6 +166,11 @@ export function warmSecondarySteps(st: MarchState) {
       const wantNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
       if (wantNightNow) {
         warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, false, false, targetSplit)
+        await wait()
+      } else {
+        const useCluster = preferClusteredLights(st)
+        const wantOcc = expectLocalOcc(st)
+        warmShadeWith(st, true, false, true, st.under, wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, false, false, targetSplit)
         await wait()
       }
     })
@@ -184,17 +201,26 @@ export function warmSecondary(st: MarchState) {
   }
   const hasFar = st.farMap[3] > 0
   warmVis(st, true, hasFar, st.under)
-  if (hasFar) warmVis(st, false, true, st.under)
+  if (st.foliageWarpEnabled && !st.fastShadeOn && !st.under) {
+    warmVis(st, true, hasFar, st.under, true)
+  }
+  if (hasFar && !st.bootMirrorsOnly) warmVis(st, false, true, st.under)
   if (st.sparseVisOn && !st.under) {
-    warmSparseVis(st, false, hasFar, st.under)
     warmSparseVis(st, true, hasFar, st.under)
+    if (!st.bootMirrorsOnly) warmSparseVis(st, false, hasFar, st.under)
   }
   if (!st.behind && !st.podiumBoot) {
     st.mirrorsStarted = true
+    const useCluster = preferClusteredLights(st)
+    const wantOcc = expectLocalOcc(st)
     warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, false, false, targetSplit)
     if (st.giOn) warmShadeWith(st, true, false, false, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, true, false, targetSplit)
-    warmShadeWith(st, true, false, true, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, false, false, false, targetSplit)
-    if (st.hasCompute) warmShadeWith(st, true, false, true, st.under, false, () => { st.mirrorsReady = true }, st.format, false, targetGtao, true, false, false, targetSplit)
+    // Warm ONLY the active local-light night path (clustered when compute+clustered is active/expected;
+    // never the brute-force USE_CLUSTER_LIGHTS=0 night loop or unused LOCAL_OCCLUDE=1, #1796).
+    warmShadeWith(st, true, false, true, st.under, wantOcc, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, false, false, targetSplit)
+    if (st.extRestir || (st.restirExpected && !st.fastShadeOn)) {
+      warmShadeWith(st, true, false, true, st.under, !st.fastShadeOn && st.giOn, () => { st.mirrorsReady = true }, st.format, false, targetGtao, useCluster, st.giOn, true, targetSplit)
+    }
   }
 }
 
@@ -225,7 +251,7 @@ export function destroyMarcher(st: MarchState) {
     safe(() => gone.visNormal.destroy())
   }))
   for (const tex of [
-    st.gtaoFallbackTex, st.zeroHalfTex, st.zeroHalfArrayTex, st.restirPackedTex, st.beamTex, st.vis0Tex, st.vis1Tex,
+    st.gtaoFallbackTex, st.reflFallbackTex, st.zeroHalfTex, st.zeroHalfArrayTex, st.restirPackedTex, st.beamTex, st.vis0Tex, st.vis1Tex,
     st.vis0CoarseTex, st.vis1CoarseTex, st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex,
     st.screenTexture, st.clusterFallbackGoboTex, st.dynShadowFallbackTex, st.skyViewFallbackTex,
     st.skyAerialFallbackTex, st.wireShadowFallbackTex, st.volCloudsFallbackTex, st.groundTrailFallbackTex, st.windFallbackTex,

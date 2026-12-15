@@ -112,14 +112,15 @@ export class BrickPages {
       dev
       && typeof dev.createShaderModule === 'function'
       && typeof dev.createBindGroupLayout === 'function'
-      && typeof dev.createComputePipeline === 'function',
+      && (typeof dev.createComputePipeline === 'function' || typeof dev.createComputePipelineAsync === 'function'),
     )
+    const asyncCompute = typeof dev?.createComputePipelineAsync === 'function'
     if (canCompute && this.scratchWords >= 4096) {
-      this.predictor = new GpuBrickPredictor(options.device!)
+      this.predictor = new GpuBrickPredictor(options.device!, { async: asyncCompute })
       this.predictor.onOverflow = () => this.failClosedPrediction()
     }
     if (canCompute && mipSlots > 0) {
-      this.cascadeMips = new GpuCascadeMips(options.device!, this.mipBase, mipSlots)
+      this.cascadeMips = new GpuCascadeMips(options.device!, this.mipBase, mipSlots, { async: asyncCompute })
     }
     this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
@@ -265,6 +266,13 @@ export class BrickPages {
   get unconfirmed() { return this.stagedEdits }
   get pendingEdits() { return this.nextIntent !== this.status[5] }
   get closed() { return this.stopped }
+
+  async whenWarm(): Promise<void> {
+    await Promise.all([
+      this.predictor?.whenWarm() ?? Promise.resolve(),
+      this.cascadeMips?.whenWarm() ?? Promise.resolve(),
+    ])
+  }
 
   seed(l: Level, x: number, y: number, z: number, ask: number, data: Uint32Array<ArrayBuffer>, provisional: number) {
     this.held[l.index][l.slot(x, y, z)] = 1
@@ -590,6 +598,12 @@ export class BrickPages {
     if (this.prediction.gpuApplied) this.restoreConfirmedTop(flushedLevels)
     if (!this.predictor) {
       this.prediction.dirty = false
+      this.cascadeMips?.dispatch(levels, poolBuffer)
+      return false
+    }
+    if (!this.predictor.ready) {
+      this.prediction.gpuApplied = false
+      this.prediction.dirty = true
       this.cascadeMips?.dispatch(levels, poolBuffer)
       return false
     }

@@ -26,6 +26,8 @@ export interface PipelineRegistrationMeta {
   readonly mode?: string
   /** Explicit opt-in for synchronous creation (readback/tool/deterministic fallback). */
   readonly allowSync?: boolean
+  /** Marks a multi-second monolithic pipeline (e.g. `march-shade`) so at most 1 compiles at a time without starving lightweight passes (#1796). */
+  readonly heavy?: boolean
 }
 
 export interface LatePipelineCompileEvent {
@@ -136,6 +138,12 @@ interface IdleQueueEntry {
   readonly run: () => unknown
 }
 
+interface AsyncCompileWaiter {
+  readonly priority: number
+  readonly heavy: boolean
+  readonly start: () => void
+}
+
 interface DeviceRegistryState {
   readonly openedAtMs: number
   activeTier: QualityTier
@@ -162,7 +170,8 @@ interface DeviceRegistryState {
   warmupMs: number
   asyncCompileLimit: number
   asyncCompileInFlight: number
-  readonly asyncCompileWaiters: Array<() => void>
+  heavyCompileInFlight: number
+  readonly asyncCompileWaiters: AsyncCompileWaiter[]
 }
 
 const MAX_LATE_EVENTS = 128
@@ -236,6 +245,7 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       warmupMs: 0,
       asyncCompileLimit: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
       asyncCompileInFlight: 0,
+      heavyCompileInFlight: 0,
       asyncCompileWaiters: [],
     }
     registryByDevice.set(device, st)
@@ -243,50 +253,101 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
   return st
 }
 
+const MAX_CONCURRENT_HEAVY_COMPILES = 1
+
+function isHeavyCompile(kind: 'render' | 'compute', label: string, meta: PipelineRegistrationMeta): boolean {
+  if (typeof meta.heavy === 'boolean') return meta.heavy
+  return kind === 'render' && (label === 'march' || label.startsWith('march '))
+}
+
+function compilePriorityFor(phase: WarmPhase, heavy: boolean): number {
+  if (phase === 'idle' || phase === 'lazy' || phase === 'studio') return 3
+  if (heavy) return 2
+  if (phase === 'boot') return 0
+  return 1
+}
+
 function hasCompileSlot(st: DeviceRegistryState): boolean {
   const limit = st.asyncCompileLimit
   return !(limit > 0) || !Number.isFinite(limit) || st.asyncCompileInFlight < limit
 }
 
+function canStartHeavy(st: DeviceRegistryState): boolean {
+  const limit = st.asyncCompileLimit
+  if (!(limit > 0) || !Number.isFinite(limit)) return true
+  return st.heavyCompileInFlight < Math.min(limit, MAX_CONCURRENT_HEAVY_COMPILES)
+}
+
 function startBoundedAsyncCompile<T>(
   st: DeviceRegistryState,
+  heavy: boolean,
   run: () => Promise<T>,
   draining: boolean,
 ): Promise<T> {
   st.asyncCompileInFlight++
+  if (heavy) st.heavyCompileInFlight++
   let promise: Promise<T>
   try {
     promise = run()
   } catch (err) {
     st.asyncCompileInFlight = Math.max(0, st.asyncCompileInFlight - 1)
+    if (heavy) st.heavyCompileInFlight = Math.max(0, st.heavyCompileInFlight - 1)
     if (!draining) drainAsyncCompileWaiters(st)
     return Promise.reject(err)
   }
-  return Promise.resolve(promise).finally(() => releaseAsyncCompileSlot(st))
+  return Promise.resolve(promise).finally(() => releaseAsyncCompileSlot(st, heavy))
+}
+
+function pickNextWaiterIndex(st: DeviceRegistryState): number {
+  const allowHeavy = canStartHeavy(st)
+  let bestIdx = -1
+  let bestPri = Infinity
+  for (let i = 0; i < st.asyncCompileWaiters.length; i++) {
+    const w = st.asyncCompileWaiters[i]
+    if (w.heavy && !allowHeavy) continue
+    if (w.priority < bestPri) {
+      bestPri = w.priority
+      bestIdx = i
+      if (bestPri === 0 && !w.heavy) break
+    }
+  }
+  return bestIdx
 }
 
 function drainAsyncCompileWaiters(st: DeviceRegistryState): void {
   while (st.asyncCompileWaiters.length > 0 && hasCompileSlot(st)) {
-    const next = st.asyncCompileWaiters.shift()
+    const idx = pickNextWaiterIndex(st)
+    if (idx < 0) break
+    const [next] = st.asyncCompileWaiters.splice(idx, 1)
     if (!next) break
-    next()
+    next.start()
   }
 }
 
-function runBoundedAsyncCompile<T>(st: DeviceRegistryState, run: () => Promise<T>): Promise<T> {
-  if (st.asyncCompileWaiters.length === 0 && hasCompileSlot(st)) {
-    return startBoundedAsyncCompile(st, run, false)
+function runBoundedAsyncCompile<T>(
+  st: DeviceRegistryState,
+  priority: number,
+  heavy: boolean,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (st.asyncCompileWaiters.length === 0 && hasCompileSlot(st) && (!heavy || canStartHeavy(st))) {
+    return startBoundedAsyncCompile(st, heavy, run, false)
   }
   return new Promise<T>((resolve, reject) => {
-    st.asyncCompileWaiters.push(() => {
-      startBoundedAsyncCompile(st, run, true).then(resolve, reject)
+    st.asyncCompileWaiters.push({
+      priority,
+      heavy,
+      start: () => {
+        startBoundedAsyncCompile(st, heavy, run, true).then(resolve, reject)
+      },
     })
     drainAsyncCompileWaiters(st)
   })
 }
 
-function releaseAsyncCompileSlot(st: DeviceRegistryState): void {
+function releaseAsyncCompileSlot(st: DeviceRegistryState, heavy: boolean): void {
   st.asyncCompileInFlight = Math.max(0, st.asyncCompileInFlight - 1)
+  if (heavy) st.heavyCompileInFlight = Math.max(0, st.heavyCompileInFlight - 1)
   drainAsyncCompileWaiters(st)
 }
 
@@ -452,9 +513,17 @@ function countPlayCompile(st: DeviceRegistryState, label: string): () => void {
 }
 
 /** Runs a bounded async compile, counting it in play from whichever comes first after the loader: request or start. */
-function trackedAsyncCompile<T>(st: DeviceRegistryState, label: string, meta: PipelineRegistrationMeta, run: () => Promise<T>): Promise<T> {
+function trackedAsyncCompile<T>(
+  st: DeviceRegistryState,
+  kind: 'render' | 'compute',
+  label: string,
+  meta: PipelineRegistrationMeta,
+  run: () => Promise<T>,
+): Promise<T> {
   let release: (() => void) | null = countsInPlay(st, meta) ? countPlayCompile(st, label) : null
-  return runBoundedAsyncCompile(st, () => {
+  const heavy = isHeavyCompile(kind, label, meta)
+  const priority = compilePriorityFor(meta.warmPhase, heavy)
+  return runBoundedAsyncCompile(st, priority, heavy, () => {
     if (!release && countsInPlay(st, meta)) release = countPlayCompile(st, label)
     return run()
   }).finally(() => { release?.() })
@@ -479,7 +548,7 @@ export function createRenderPipelineAsync(
   )
   let startedAtMs = 0
   let initiatedAfterDismiss = false
-  return trackedAsyncCompile(st, label, meta, () => {
+  return trackedAsyncCompile(st, 'render', label, meta, () => {
     startedAtMs = perfNow()
     initiatedAfterDismiss = st.loaderDismissed
     return device.createRenderPipelineAsync(descriptor)
@@ -504,7 +573,7 @@ export function createComputePipelineAsync(
   const overrideMask = formatOverrideMask(meta.overrideMask, descriptor.compute?.constants)
   let startedAtMs = 0
   let initiatedAfterDismiss = false
-  return trackedAsyncCompile(st, label, meta, () => {
+  return trackedAsyncCompile(st, 'compute', label, meta, () => {
     startedAtMs = perfNow()
     initiatedAfterDismiss = st.loaderDismissed
     return device.createComputePipelineAsync(descriptor)

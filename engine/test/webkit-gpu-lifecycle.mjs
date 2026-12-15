@@ -365,9 +365,9 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
   // instead of stalling the main thread on `device.createRenderPipeline()`.
   await drainGpu()
   holdAllAsyncShade = true
-  m.light([0, 1, 0], 0, 1) // sets day=0 -> lightsNow()=1 -> queues warmShade(false,false,true,...) & warmShade(true,false,true,...)
+  m.light([0, 1, 0], 0, 1) // sets day=0 -> lightsNow()=1 -> queues active mirrors-only warmShade(true,false,true,...) (#1796)
   holdAllAsyncShade = false
-  check(asyncShadeResolvers.length === 2, `m.light(night) queued 2 held async warms (held=${asyncShadeResolvers.length})`)
+  check(asyncShadeResolvers.length === 1, `m.light(night) queued 1 held active-mirrors async warm (held=${asyncShadeResolvers.length})`)
   // Draw night with MIRRORS=0 while async warm is STILL pending -> reuses lastDrawnShade (0 sync compiles).
   const fNight0 = drawFrame(SHADOWS)
   check(fNight0[0].pipe === f3[0].pipe && fNight0[0].pipe.sync !== true,
@@ -864,12 +864,12 @@ console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
   // 6b-6d: Structural source guards for pipelines.ts, tier2.ts, and pieces.ts WebKit pacing (#1573).
   const engineRoot = fileURLToPath(new URL('..', import.meta.url))
   const pipelinesSrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/pipelines.ts'), 'utf8')
-  check(/createHeroRenderer\([\s\S]{0,600}backgroundSecondary:\s*!isWebKitUa/.test(pipelinesSrc),
-    'main/pipelines.ts disables hero-mesh 41-variant background secondary storm on WebKit')
+  check(/createHeroRenderer\([\s\S]{0,600}backgroundSecondary:\s*(?:!isWebKitUa|false)/.test(pipelinesSrc),
+    'main/pipelines.ts disables hero-mesh 41-variant background secondary storm')
   check(/createHeroRenderer\([\s\S]{0,600}damageEager:\s*true/.test(pipelinesSrc),
     'main/pipelines.ts keeps active-mode damageEager:true so first crash/broken pane never sync-compiles')
-  check(/velocityMode:\s*isWebKitUa\s*\?/.test(pipelinesSrc),
-    'main/pipelines.ts restricts hero-mesh warmup to active velocityMode on WebKit')
+  check(/velocityMode:\s*(?:isWebKitUa\s*\?|taaOn\s*\?)/.test(pipelinesSrc),
+    'main/pipelines.ts restricts hero-mesh warmup to active velocityMode')
   const lazySrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/lazy-passes.ts'), 'utf8')
   check(/const ensureTaa[\s\S]{0,400}warmHeroVelocity\(/.test(lazySrc) && /const warmHeroVelocity[\s\S]{0,300}heroRenderer\.warmMode/.test(lazySrc),
     'main/lazy-passes.ts warms active hero velocityMode when TAA/upscale toggles')
@@ -963,6 +963,182 @@ console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
     check(Boolean(probeRes) && Math.abs(probeRes.rawMarchMpMs - TRUE_MARCH) <= TRUE_MARCH * 0.25,
       `gpu-probe rawMarchMpMs stays within 25% of true ${TRUE_MARCH} under 1 ms quantization (got ${probeRes?.rawMarchMpMs?.toFixed(2)})`)
   }
+}
+
+// ── 7. #1796 Paged bootMirrorsOnly, clustered night prewarm, async paged/env-probe, and zero sync tier-switch stalls ──
+console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async paged/env-probe, and tier transitions')
+{
+  const { marcher, SHADOWS, MIRRORS } = await import('../page/march.ts')
+  const { GpuBrickPredictor } = await import('../page/paged-predict.ts')
+  const { GpuCascadeMips } = await import('../page/paged-cascade-mips.ts')
+  const { createEnvProbe } = await import('../page/env-probe.ts')
+  const { markLoaderDismissed, getPipelineRegistrySnapshot, initPipelineRegistry } = await import('../page/pipeline-registry.ts')
+
+  const syncCalls = []
+  const asyncRenderDescs = []
+  const asyncComputeDescs = []
+  const dummyTex = () => ({ createView: () => ({}), destroy() {}, width: 1, height: 1 })
+  const dev1796 = {
+    lost: new Promise(() => {}),
+    features: new Set(),
+    limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256, maxStorageBufferBindingSize: 256 << 20 },
+    createShaderModule: (d) => ({ label: d?.label ?? '', getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createSampler: () => ({}),
+    createBindGroup: () => ({}),
+    createBuffer: (d) => ({ ...d, destroy() {}, mapAsync: async () => {}, getMappedRange: () => new ArrayBuffer(16), unmap() {} }),
+    createTexture: (d) => ({ ...dummyTex(), width: d?.size?.[0] ?? 1, height: d?.size?.[1] ?? 1 }),
+    createRenderPipeline: (desc) => {
+      syncCalls.push({ kind: 'render', label: desc?.label ?? '(unlabeled)' })
+      return { label: desc?.label ?? '(unlabeled)', sync: true }
+    },
+    createComputePipeline: (desc) => {
+      syncCalls.push({ kind: 'compute', label: desc?.label ?? '(unlabeled)' })
+      return { label: desc?.label ?? '(unlabeled)', sync: true }
+    },
+    createRenderPipelineAsync: async (desc) => {
+      asyncRenderDescs.push({ label: desc?.label ?? '(unlabeled)', constants: { ...(desc?.fragment?.constants ?? {}) } })
+      await new Promise((r) => setTimeout(r, 1))
+      return { label: desc?.label ?? '(unlabeled)', sync: false, constants: { ...(desc?.fragment?.constants ?? {}) } }
+    },
+    createComputePipelineAsync: async (desc) => {
+      asyncComputeDescs.push({ label: desc?.label ?? '(unlabeled)' })
+      await new Promise((r) => setTimeout(r, 1))
+      return { label: desc?.label ?? '(unlabeled)', sync: false }
+    },
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }),
+      beginRenderPass: () => ({ setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }),
+      copyBufferToBuffer() {},
+      copyTextureToBuffer() {},
+      copyTextureToTexture() {},
+      finish: () => ({}),
+    }),
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {}, onSubmittedWorkDone: async () => {} },
+  }
+  initPipelineRegistry(dev1796, { activeTier: 'med', mode: 'play' })
+
+  // 7a. Async GpuBrickPredictor & GpuCascadeMips do zero sync compute pipeline compiles at boot.
+  const predictor = new GpuBrickPredictor(dev1796, { async: true })
+  const cascadeMips = new GpuCascadeMips(dev1796, 0, 16, { async: true })
+  check(syncCalls.length === 0, `async paged predictor + cascadeMips perform 0 sync compiles (got ${syncCalls.length})`)
+  check(!predictor.ready && !cascadeMips.ready, 'async paged compute helpers start not-ready before whenWarm()')
+  await Promise.all([predictor.whenWarm(), cascadeMips.whenWarm()])
+  check(predictor.ready && cascadeMips.ready, 'async paged compute helpers become ready after whenWarm()')
+  predictor.destroy()
+  cascadeMips.destroy()
+
+  // 7b. Paged bootMirrors + clusterExpected boot skips throwaway mirrors=false and non-clustered night variants.
+  const pagedWorld = {
+    levels: [{ grid: [64, 64, 64], top: new Uint32Array(64), whole: { low: [0, 0, 0], high: [64, 64, 64] }, roofs: [64, 64, 64, 64], origin: [0, 0, 0], offset: 0 }],
+    options: { paged: true, bricks: true, surveyedWalls: false },
+    poolBuffer: dev1796.createBuffer({ size: 256 }),
+    topBuffer: dev1796.createBuffer({ size: 256 }),
+    paged: { cascadeMipLayout: { mipBase: 0, slotMask: 0, slotCount: 0, stageEpoch: 0 } },
+    flush() {},
+    update() {},
+  }
+  const mPaged = await marcher(dev1796, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+    deferNonCritical: true,
+    bootMirrors: true,
+    clusterExpected: true,
+    gtao: true,
+    gi: false,
+    sparseVis: true,
+    splitRefl: false,
+    fastShade: false,
+    phone: true,
+  })
+  const bootShadeDescs = asyncRenderDescs.filter((d) => d.label.startsWith('march'))
+  check(bootShadeDescs.length === 1 && bootShadeDescs[0].constants.MIRRORS === 1,
+    `bootMirrorsOnly compiles 1 mirrors=true boot shade pipeline and 0 throwaway mirrors=false (got ${bootShadeDescs.map((d) => d.label).join(', ')})`)
+
+  // Initialize real clustered lights backend (like SF boot prewarm does) and finish warmSecondary + warmClusterShade before dismissing loader.
+  const dummyTexView = dummyTex().createView()
+  await mPaged.localLights.initClustered()
+  mPaged.warmSecondary()
+  await mPaged.whenWarm()
+  await mPaged.warmClusterShade()
+
+  const preDismissShade = asyncRenderDescs.filter((d) => d.label.startsWith('march'))
+  const hasNonClusterNight = preDismissShade.some((d) => d.constants.NIGHT === 1 && d.constants.USE_CLUSTER_LIGHTS === 0)
+  const hasPlainMirrorsFalse = preDismissShade.some((d) => d.constants.MIRRORS === 0)
+  const hasLocalOcc = preDismissShade.some((d) => d.constants.LOCAL_OCCLUDE === 1)
+  check(!hasNonClusterNight, `prewarm compiles 0 brute-force non-clustered NIGHT=1, USE_CLUSTER_LIGHTS=0 variants (saw: ${preDismissShade.map((d) => d.label).join(', ')})`)
+  check(!hasPlainMirrorsFalse, 'prewarm compiles 0 throwaway mirrors=false variants when bootMirrors is active')
+  check(!hasLocalOcc, 'non-GI med tier prewarm compiles 0 LOCAL_OCCLUDE=1 variants before beginFrame')
+
+  // Dismiss loader and verify day -> night -> day has 0 late compiles and 0 sync compiles.
+  const target = { color: dummyTexView, depth: dummyTexView, size: [320, 180], allocSize: [320, 180], format: 'rg11b10ufloat' }
+  const view = { eye: [100, 50, 100], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+  const drawOnce = () => {
+    const enc = dev1796.createCommandEncoder()
+    mPaged.draw(enc, target, view, SHADOWS | MIRRORS, 0, undefined, undefined, undefined, { clusterActive: true })
+  }
+  drawOnce()
+  await new Promise((r) => setTimeout(r, 10))
+  markLoaderDismissed(dev1796)
+
+  const lateBeforeNight = getPipelineRegistrySnapshot(dev1796).latePipelineCompiles
+  mPaged.localLights.beginFrame(view, 0, 0, 0, 'medium', 1.0, 0.0)
+  mPaged.localLights.addPoint(100, 52, 120, 1, 0.9, 0.7, 60, 20, 1, 100)
+  mPaged.localLights.finishFrame()
+  mPaged.light([0, -0.3, 0.95], 0, 1)
+  drawOnce()
+  await mPaged.whenWarm()
+  drawOnce()
+  mPaged.light([0.5, 0.7, 0.5], 1, 0)
+  drawOnce()
+  await mPaged.whenWarm()
+  check(getPipelineRegistrySnapshot(dev1796).latePipelineCompiles === lateBeforeNight,
+    `paged day -> night -> day triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(dev1796).latePipelineCompiles - lateBeforeNight})`)
+  check(syncCalls.length === 0, `paged day -> night -> day triggers 0 sync compiles (got ${syncCalls.length})`)
+
+  // 7c. Tier switch high/med -> min via applyQualityFlags warms day + clustered-night async with 0 sync compiles,
+  //     0 throwaway intermediate variants, and 0 late compiles on subsequent min day <-> night transitions.
+  const beforeTierIdx = asyncRenderDescs.length
+  mPaged.applyQualityFlags({ gtao: false, autotile: false, splitRefl: false, fastShade: true })
+  drawOnce() // mid-switch draw MUST reuse lastDrawnShade with 0 sync compiles
+  await mPaged.whenWarm()
+  const tierSwitchDescs = asyncRenderDescs.slice(beforeTierIdx).filter((d) => d.label.startsWith('march'))
+  check(syncCalls.length === 0, `tier switch to min performs 0 sync compiles even with mid-switch draw (got ${syncCalls.length})`)
+  check(tierSwitchDescs.every((d) => d.constants.FAST_SHADE === 1),
+    `tier switch compiles 0 throwaway intermediate FAST_SHADE=0 variants (got ${tierSwitchDescs.map((d) => `${d.label}[FS=${d.constants.FAST_SHADE}]`).join(', ')})`)
+  check(tierSwitchDescs.every((d) => d.constants.MIRRORS === 1),
+    'tier switch compiles 0 throwaway mirrors=false variants')
+  check(!tierSwitchDescs.some((d) => d.constants.NIGHT === 1 && d.constants.USE_CLUSTER_LIGHTS === 0),
+    'tier switch compiles 0 non-clustered night variants')
+  check(tierSwitchDescs.some((d) => d.constants.NIGHT === 1 && d.constants.USE_CLUSTER_LIGHTS === 1),
+    'tier switch prewarms clustered night FAST_SHADE=1 variant up front')
+
+  // Switching day <-> night on min after applyQualityFlags settled must trigger 0 additional compiles.
+  const lateBeforeMinNight = getPipelineRegistrySnapshot(dev1796).latePipelineCompiles
+  drawOnce()
+  mPaged.light([0, -0.3, 0.95], 0, 1)
+  drawOnce()
+  await mPaged.whenWarm()
+  drawOnce()
+  mPaged.light([0.5, 0.7, 0.5], 1, 0)
+  drawOnce()
+  check(getPipelineRegistrySnapshot(dev1796).latePipelineCompiles === lateBeforeMinNight,
+    `min-tier day <-> night after tier switch triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(dev1796).latePipelineCompiles - lateBeforeMinNight})`)
+  check(syncCalls.length === 0, `min-tier day <-> night triggers 0 sync compiles (got ${syncCalls.length})`)
+
+  // 7d. createEnvProbe caches prefilter pipeline per GPUDevice across tier resizes (128 -> 64 -> 128).
+  const envDev = { ...dev1796 }
+  initPipelineRegistry(envDev, { activeTier: 'high', mode: 'play' })
+  const beforeEnvCompiles = asyncComputeDescs.length
+  const ep1 = await createEnvProbe(envDev, { size: 128 })
+  markLoaderDismissed(envDev)
+  const ep2 = await createEnvProbe(envDev, { size: 64 })
+  const ep3 = await createEnvProbe(envDev, { size: 128 })
+  const envCompiles = asyncComputeDescs.slice(beforeEnvCompiles).filter((d) => d.label === 'env-probe-prefilter').length
+  check(envCompiles === 1, `createEnvProbe compiles env-probe-prefilter once across 128->64->128 resizes (got ${envCompiles})`)
+  check(getPipelineRegistrySnapshot(envDev).latePipelineCompiles === 0,
+    `createEnvProbe resize after loader dismiss triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(envDev).latePipelineCompiles})`)
+  ep1.destroy(); ep2.destroy(); ep3.destroy()
+  mPaged.destroy()
 }
 
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')

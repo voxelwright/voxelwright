@@ -864,12 +864,15 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       pass.setIndexBuffer(m.loaded.index, 'uint32')
 
       if (plan.batchCount > 0) {
-        usePipe(gpu.shadowPipelineFor('solid'))
-        pass.setBindGroup(1, shadowGroupFor(m, null))
-        for (let di = 0; di < L.draws.length; di++) {
-          const d = L.draws[di]
-          pass.drawIndexed(d.indexCount, plan.batchCount, d.firstIndex, 0, plan.batchFirst)
-          shadowDrawsNow++
+        const solidPipe = gpu.shadowPipelineIfReady('solid')
+        if (solidPipe) {
+          usePipe(solidPipe)
+          pass.setBindGroup(1, shadowGroupFor(m, null))
+          for (let di = 0; di < L.draws.length; di++) {
+            const d = L.draws[di]
+            pass.drawIndexed(d.indexCount, plan.batchCount, d.firstIndex, 0, plan.batchFirst)
+            shadowDrawsNow++
+          }
         }
       }
       const drawShadowItem = (item: SpecialDraw, d: HuskDraw) => {
@@ -898,19 +901,25 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         }
       }
       if (plan.solidRanges.length > 0) {
-        usePipe(gpu.shadowPipelineFor('solid'))
-        for (let si = 0; si < plan.solidRanges.length; si++) {
-          const item = plan.solidRanges[si]
-          pass.setBindGroup(1, shadowGroupFor(m, null, item.crashEntry?.view ?? null))
-          for (let di = 0; di < L.draws.length; di++) drawShadowItem(item, L.draws[di])
+        const solidPipe = gpu.shadowPipelineIfReady('solid')
+        if (solidPipe) {
+          usePipe(solidPipe)
+          for (let si = 0; si < plan.solidRanges.length; si++) {
+            const item = plan.solidRanges[si]
+            pass.setBindGroup(1, shadowGroupFor(m, null, item.crashEntry?.view ?? null))
+            for (let di = 0; di < L.draws.length; di++) drawShadowItem(item, L.draws[di])
+          }
         }
       }
       if (plan.carvedDraws.length > 0) {
-        usePipe(gpu.shadowPipelineFor('carved'))
-        for (let ci = 0; ci < plan.carvedDraws.length; ci++) {
-          const item = plan.carvedDraws[ci]
-          pass.setBindGroup(1, shadowGroupFor(m, item.occEntry?.view ?? null, item.crashEntry?.view ?? null))
-          for (let di = 0; di < L.draws.length; di++) drawShadowItem(item, L.draws[di])
+        const carvedPipe = gpu.shadowPipelineIfReady('carved')
+        if (carvedPipe) {
+          usePipe(carvedPipe)
+          for (let ci = 0; ci < plan.carvedDraws.length; ci++) {
+            const item = plan.carvedDraws[ci]
+            pass.setBindGroup(1, shadowGroupFor(m, item.occEntry?.view ?? null, item.crashEntry?.view ?? null))
+            for (let di = 0; di < L.draws.length; di++) drawShadowItem(item, L.draws[di])
+          }
         }
       }
     }
@@ -1898,44 +1907,30 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     whenReady: () => Promise.all(models.map((m) => m.slice?.whenReady() ?? Promise.resolve())).then(() => undefined),
     whenModelReady: (modelName) => byName.get(modelName)?.slice?.whenReady() ?? Promise.resolve(),
     async warm(format) {
-      const steps: readonly [kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean][] = [
-        ['lit-solid', format, true],
-        ['aux', VIS_NORMAL_FORMAT, false],
-        ['lit-solid', format, false],
-        ['glass-solid', format, true],
-        ['glass-solid', format, false],
-        ['lit', format, true],
-        ['lit', format, false],
-        ['glass', format, true],
-        ['glass', format, false],
-        ['aux-carved', VIS_NORMAL_FORMAT, false],
+      if (unloaded) return
+      // Compile all street husk render, shadow, and indirect-cull pipelines asynchronously
+      // through pipeline-registry's bounded queue (zero sync main-thread boot stalls, #1796).
+      const tasks: Promise<unknown>[] = [
+        gpu.warmPipelineFor('lit-solid', format, true),
+        gpu.warmPipelineFor('aux', VIS_NORMAL_FORMAT, false),
+        gpu.warmPipelineFor('lit-solid', format, false),
+        gpu.warmPipelineFor('glass-solid', format, true),
+        gpu.warmPipelineFor('glass-solid', format, false),
+        gpu.warmPipelineFor('lit', format, true),
+        gpu.warmPipelineFor('lit', format, false),
+        gpu.warmPipelineFor('glass', format, true),
+        gpu.warmPipelineFor('glass', format, false),
+        gpu.warmPipelineFor('aux-carved', VIS_NORMAL_FORMAT, false),
+        gpu.warmShadowPipelineFor('solid'),
+        gpu.warmShadowPipelineFor('carved'),
+        culler.warm(),
+        gpu.warmPipelineFor('lit-solid', format, true, false, true),
+        gpu.warmPipelineFor('lit-solid', format, false, false, true),
+        gpu.warmPipelineFor('glass-solid', format, true, false, true),
+        gpu.warmPipelineFor('glass-solid', format, false, false, true),
+        gpu.warmPipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true),
       ]
-      for (let i = 0; i < steps.length; i++) {
-        if (unloaded) return
-        const [kind, fmt, vel] = steps[i]
-        gpu.pipelineFor(kind, fmt, vel)
-        await new Promise<void>((r) => setTimeout(r, 0))
-      }
-      if (unloaded) return
-      gpu.shadowPipelineFor('solid')
-      await new Promise<void>((r) => setTimeout(r, 0))
-      if (unloaded) return
-      gpu.shadowPipelineFor('carved')
-      await culler.warm()
-      if (unloaded) return
-      gpu.pipelineFor('lit-solid', format, true, false, true)
-      await new Promise<void>((r) => setTimeout(r, 0))
-      if (unloaded) return
-      gpu.pipelineFor('lit-solid', format, false, false, true)
-      await new Promise<void>((r) => setTimeout(r, 0))
-      if (unloaded) return
-      gpu.pipelineFor('glass-solid', format, true, false, true)
-      await new Promise<void>((r) => setTimeout(r, 0))
-      if (unloaded) return
-      gpu.pipelineFor('glass-solid', format, false, false, true)
-      await new Promise<void>((r) => setTimeout(r, 0))
-      if (unloaded) return
-      gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true)
+      await Promise.all(tasks)
     },
     collect,
     collectAll,

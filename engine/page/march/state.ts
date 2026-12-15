@@ -69,6 +69,10 @@ export class MarchState {
   traceDeps!: TraceCodeDeps
   reflDeps!: ReflCodeDeps
   deferNonCritical!: boolean
+  bootMirrorsRequested!: boolean
+  bootMirrorsOnly!: boolean
+  clusterExpected!: boolean
+  restirExpected!: boolean
   podiumBoot!: boolean
   eagerGtao!: boolean
   eagerGi!: boolean
@@ -123,7 +127,7 @@ export class MarchState {
   initGtao!: GtaoPass | null
   initVoxelizer!: WorldVoxelizer | null
   initMirrors!: GPURenderPipeline | null
-  initPlain!: GPURenderPipeline
+  initPlain!: GPURenderPipeline | null
   initVisPlain!: GPUComputePipeline | null
   initVisMirrors!: GPUComputePipeline | null
   initVisCoarsePlain!: GPUComputePipeline | null
@@ -176,6 +180,8 @@ export class MarchState {
   lastReflRan!: boolean
   gtaoFallbackTex!: GPUTexture
   gtaoFallbackView!: GPUTextureView
+  reflFallbackTex!: GPUTexture
+  reflFallbackView!: GPUTextureView
   zeroHalfTex!: GPUTexture
   zeroHalfView!: GPUTextureView
   zeroHalfArrayTex!: GPUTexture

@@ -96,7 +96,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       let warmupTimeoutId: ReturnType<typeof setTimeout> | null = null
       await Promise.race([
         allWarmups,
-        new Promise<void>((resolve) => { warmupTimeoutId = setTimeout(resolve, 8000) }),
+        new Promise<void>((resolve) => { warmupTimeoutId = setTimeout(resolve, 15_000) }),
       ])
       if (warmupTimeoutId !== null) clearTimeout(warmupTimeoutId)
       if (isStopped()) {
@@ -268,12 +268,15 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       const bootFeatsNow = deps.getActiveFeatures()
       const wantGiBoot = bootFeatsNow.gi && !bootFeatsNow.fastShade
       const initUpscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
+      // Schedule lightweight boot/first5m passes BEFORE `march-secondary` so clustered lights, furniture,
+      // paged compute pipelines, sky-lut, and TAA complete immediately in the open compile slot instead of
+      // queueing behind monolithic `march-shade` compilation (#1796). Tier-2 overlays warm once created in tier2.ts.
       const first5mTasks: PrewarmTask[] = [
         {
-          id: 'march-secondary',
-          warmPhase: 'first5m',
+          id: 'paged-world',
+          warmPhase: 'boot',
           minTier: 'min',
-          run: () => { march.warmSecondary(); return march.whenWarm() },
+          run: () => deps.world.paged?.whenWarm?.(),
         },
         {
           id: 'far-secondary',
@@ -296,34 +299,15 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
           minTier: 'min',
           run: () => ensureDrivingVfx(),
         },
-        { id: 'falling', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.falling?.warm?.() },
-        { id: 'folk', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.folk?.warm?.() },
-        { id: 'car-wheels', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.carWheels?.warm?.() },
-        { id: 'under', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.shade?.warm?.() },
-        { id: 'road-tracks', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.roadTracks?.warm?.() },
-        { id: 'debris', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.debris?.warm?.() },
-        { id: 'smoke', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.smoke?.warm?.() },
-        { id: 'water', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.water?.warm?.() },
-        { id: 'marine', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.marine?.warm?.() },
-        { id: 'wand', warmPhase: 'first5m', minTier: 'min', run: () => ctrl.staff?.warm?.() },
       ]
-      if (hasCompute) {
-        first5mTasks.push(
-          { id: 'rooster-particles', warmPhase: 'first5m', minTier: 'min', run: () => ensureRoosterParticles() },
-          { id: 'debris-particles', warmPhase: 'first5m', minTier: 'min', run: () => ensureDebrisParticles() },
-        )
-        if (!phone && !bootFeatsNow.fastShade) {
-          first5mTasks.push(
-            { id: 'gpu-smoke-grid', warmPhase: 'first5m', minTier: 'med', run: () => ensureGpuSmokeGrid() },
-            { id: 'shallow-water-wakes', warmPhase: 'first5m', minTier: 'med', run: () => ensureShallowWaterWakes() },
-          )
-        }
-      }
-      if (ctrl.skyLutEnabled && !ctrl.skyLut && hasCompute) {
-        first5mTasks.push({ id: 'sky-lut', warmPhase: 'first5m', minTier: 'min', run: () => ensureSkyLut() })
+      if (BAY_ON && FURNITURE_ON && !furnitureView()) {
+        first5mTasks.push({ id: 'furniture', warmPhase: 'first5m', minTier: 'min', run: () => ensureFurniture() })
       }
       if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
         first5mTasks.push({ id: 'cluster-lights', warmPhase: 'first5m', minTier: 'min', run: () => ensureClusterLights() })
+      }
+      if (ctrl.skyLutEnabled && !ctrl.skyLut && hasCompute) {
+        first5mTasks.push({ id: 'sky-lut', warmPhase: 'first5m', minTier: 'min', run: () => ensureSkyLut() })
       }
       if (initUpscaleNow !== 'off' && !ctrl.taaPass && hasCompute && !bootFeatsNow.fastShade) {
         first5mTasks.push({ id: 'taa', warmPhase: 'first5m', minTier: 'med', run: () => ensureTaa(initUpscaleNow) })
@@ -337,18 +321,33 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       if (ctrl.froxelFogEnabled && !ctrl.froxelFog && !phone && !bootFeatsNow.fastShade && hasCompute) {
         first5mTasks.push({ id: 'froxel-fog', warmPhase: 'first5m', minTier: 'med', run: () => ensureFroxelFog() })
       }
+      if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
+        first5mTasks.push({ id: 'catenary-wires', warmPhase: 'first5m', minTier: 'min', run: () => ensureCatenaryWires() })
+      }
+      if (hasCompute) {
+        first5mTasks.push(
+          { id: 'rooster-particles', warmPhase: 'first5m', minTier: 'min', run: () => ensureRoosterParticles() },
+          { id: 'debris-particles', warmPhase: 'first5m', minTier: 'min', run: () => ensureDebrisParticles() },
+        )
+        if (!phone && !bootFeatsNow.fastShade) {
+          first5mTasks.push(
+            { id: 'gpu-smoke-grid', warmPhase: 'first5m', minTier: 'med', run: () => ensureGpuSmokeGrid() },
+            { id: 'shallow-water-wakes', warmPhase: 'first5m', minTier: 'med', run: () => ensureShallowWaterWakes() },
+          )
+        }
+      }
       if ((ctrl.giOverride ?? (wantGiBoot && (!phone || bootSpec.gi))) && !ctrl.giPass && hasCompute && giParam !== '0') {
         first5mTasks.push({ id: 'gi', warmPhase: 'first5m', minTier: 'high', run: () => ensureGiPass() })
       }
       if ((ctrl.restirOverride ?? (wantGiBoot && budgetTier !== 'xr' && (!phone || bootSpec.restir))) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
         first5mTasks.push({ id: 'restir', warmPhase: 'first5m', minTier: 'high', run: () => ensureRestirPass() })
       }
-      if (BAY_ON && FURNITURE_ON && !furnitureView()) {
-        first5mTasks.push({ id: 'furniture', warmPhase: 'first5m', minTier: 'min', run: () => ensureFurniture() })
-      }
-      if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
-        first5mTasks.push({ id: 'catenary-wires', warmPhase: 'first5m', minTier: 'min', run: () => ensureCatenaryWires() })
-      }
+      first5mTasks.push({
+        id: 'march-secondary',
+        warmPhase: 'first5m',
+        minTier: 'min',
+        run: () => { march.warmSecondary(); return march.whenWarm() },
+      })
       overlappedPrewarmPromise = startOverlappedPrewarm(device, first5mTasks, {
         activeTier: bootTierNow,
         isStopped,

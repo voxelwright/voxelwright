@@ -243,9 +243,9 @@ export function shadeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean
 })
 }
 
-export function shadingAs(st: MarchState, mod: GPUShaderModule, mirrors: boolean, foggy: boolean = false, night: boolean = false, isUnder: boolean = false, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) { return createRenderPipelineAsync(st.device, shadeDesc(st, mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium), { warmPhase: 'boot' }) }
+export function shadingAs(st: MarchState, mod: GPUShaderModule, mirrors: boolean, foggy: boolean = false, night: boolean = false, isUnder: boolean = false, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) { return createRenderPipelineAsync(st.device, shadeDesc(st, mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium), { warmPhase: 'boot', heavy: true }) }
 
-export function shading(st: MarchState, mod: GPUShaderModule, defer: boolean = false, useGtao: boolean = st.gtaoWanted, useSplitRefl: boolean = defaultSplitRefl(st, true)) { return Promise.all([defer ? null : shadingAs(st, mod, true, false, false, false, false, st.format, false, useGtao, false, false, false, useSplitRefl), shadingAs(st, mod, false, false, false, false, false, st.format, false, useGtao, false, false, false, false)]) }
+export function shading(st: MarchState, mod: GPUShaderModule, defer: boolean = false, useGtao: boolean = st.gtaoWanted, useSplitRefl: boolean = defaultSplitRefl(st, true), skipPlain: boolean = false) { return Promise.all([defer ? null : shadingAs(st, mod, true, false, false, false, false, st.format, false, useGtao, false, false, false, useSplitRefl), skipPlain ? null : shadingAs(st, mod, false, false, false, false, false, st.format, false, useGtao, false, false, false, false)]) }
 
 export function adoptPendingEnvProbe(st: MarchState) {
   if (!st.pendingEnvProbe) return
@@ -427,6 +427,60 @@ export function requireVisPipeline(st: MarchState, mirrors: boolean, far: boolea
 }
 
 export function defaultUseGtao(st: MarchState) { return st.gtaoWanted && st.hasCompute && !st.behind && (st.deferNonCritical || st.gtaoPass !== null) }
+
+/** Returns true when 3D frustum-clustered local lights are active or expected at boot (#1796). */
+export function preferClusteredLights(st: MarchState): boolean {
+  return st.hasCompute && (Boolean(st.localLights?.clustered) || st.clusterExpected)
+}
+
+/**
+ * Returns true when `LOCAL_OCCLUDE = 1` should be prewarmed for non-ReSTIR night frames.
+ * `localLights.stats.quality` defaults to `'high'` before the first `beginFrame()`, so only enable
+ * `LOCAL_OCCLUDE` on non-fastShade GI tiers (when ReSTIR is not handling local lights) or after
+ * `beginFrame` actually sets `'high'` with active lights (#1796).
+ */
+export function expectLocalOcc(st: MarchState): boolean {
+  if (st.fastShadeOn) return false
+  if (st.extRestir || st.restirExpected) return false
+  return st.giOn || ((st.localLights?.count ?? 0) > 0 && st.localLights?.stats.quality === 'high')
+}
+
+/** Warms the active tier's steady-state day + night shade variants for the active mirrors mode only (#1796). */
+export function warmActiveShadeVariants(st: MarchState, opts?: { readonly includeNight?: boolean }): void {
+  if (st.marchDestroyed || st.behind || st.podiumBoot) return
+  const wantMirrors = st.mirrorsStarted || st.mirrorsReady
+  const shadeGtao = st.gtaoWanted && !st.behind && st.hasCompute
+  const targetSplit = wantMirrors && defaultSplitRefl(st, true)
+  const useCluster = preferClusteredLights(st)
+  const wantOcc = expectLocalOcc(st)
+  const isNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
+  const onMirrorsReady = wantMirrors ? () => { st.mirrorsReady = true } : undefined
+  const warmDay = () => {
+    warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrorsReady, st.format, false, shadeGtao, false, false, false, targetSplit)
+    if (st.giOn && st.extGi && st.voxelizer) {
+      warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrorsReady, st.format, false, shadeGtao, false, true, false, targetSplit)
+    }
+  }
+  const warmNight = () => {
+    warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, onMirrorsReady, st.format, false, shadeGtao, useCluster, false, false, targetSplit)
+    if (wantOcc) {
+      warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrorsReady, st.format, false, shadeGtao, useCluster, false, false, targetSplit)
+    }
+    if (st.giOn && st.extGi && st.voxelizer && !st.extRestir && !st.restirExpected) {
+      warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, onMirrorsReady, st.format, false, shadeGtao, useCluster, true, false, targetSplit)
+    }
+    if (st.extRestir || (st.restirExpected && !st.fastShadeOn)) {
+      warmShadeWith(st, wantMirrors, false, true, st.under, !st.fastShadeOn && st.giOn, onMirrorsReady, st.format, false, shadeGtao, useCluster, Boolean(st.giOn && (st.extGi || st.restirExpected)), true, targetSplit)
+    }
+  }
+  if (isNightNow) {
+    if (opts?.includeNight !== false) warmNight()
+    warmDay()
+  } else {
+    warmDay()
+    if (opts?.includeNight !== false) warmNight()
+  }
+}
 
 export function warmShadeWith(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, onReady?: () => void, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = defaultUseGtao(st), useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = defaultSplitRefl(st, mirrors), useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) {
   const k = shadeKeyOf(st, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium)
@@ -704,7 +758,8 @@ export function createLayouts(st: MarchState): void {
 }
 
 export async function bootPipelines(st: MarchState): Promise<void> {
-  st.bootMirrors = !st.deferMirrors && !st.deferNonCritical
+  st.bootMirrorsOnly = Boolean(st.bootMirrorsRequested && !st.behind && !st.podiumBoot && st.deferNonCritical)
+  st.bootMirrors = (!st.deferMirrors && !st.deferNonCritical) || st.bootMirrorsOnly
   // Keep `USE_GTAO = 1` in `march-shade` whenever GTAO is wanted (even while `createGtao()` is deferred),
   // because `USE_GTAO = 1` dead-code-eliminates the legacy `openness()` raymarch loop (preventing a ~10 s
   // cold SPIR-V/LLVM compile cliff on `FAST_SHADE = 0`) and samples `gtaoFallbackView` (1.0) until GTAO finishes.
@@ -724,7 +779,7 @@ export async function bootPipelines(st: MarchState): Promise<void> {
   // critical passes never stall on a serial IPC round-trip before Dawn/Metal begins compiling.
   const __marcher1 = await Promise.all([
     withShader(st.device, 'march-shade', shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, false, st.canGroundTrails), async (mod) => {
-      const [mirrorsPipe, plainPipe] = await shading(st, mod, !st.bootMirrors, st.initUseGtao, st.initUseSplitRefl)
+      const [mirrorsPipe, plainPipe] = await shading(st, mod, !st.bootMirrors, st.initUseGtao, st.initUseSplitRefl, st.bootMirrorsOnly)
       return { mod, mirrorsPipe, plainPipe }
     }),
     bootSunRender ? withShader(st.device, 'march-sun', sunCode(st.world, st.traceDeps), (mod) => sunning(st, mod)) : Promise.resolve<GPURenderPipeline | null>(null),
