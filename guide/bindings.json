@@ -644,6 +644,7 @@
   "engine/studio/README.md": {
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
+    "engine/studio/motion.mjs": "file",
     "engine/studio/t3-client.mjs": "lines:^export const (ORCHESTRATION_PROTOCOL_VERSION|SOCKET_FRAME_PART_PREFIX|STUDIO_DEFAULT_SCOPES)",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/package.json": [
@@ -928,6 +929,8 @@
     "kits/characters/character-anim.ts": "file",
     "kits/test/character-graph.mjs": "file",
     "kits/test/character-street.mjs": "file",
+    "kits/test/motion/street.mjs": "file",
+    "kits/test/motion/doctor.mjs": "file",
     "engine/page/foot-ground.ts": "file",
     "kits/characters/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(|ankleLY =|toeLY =",
     "kits/test/character-motion.mjs": "lines:^ok\\(",

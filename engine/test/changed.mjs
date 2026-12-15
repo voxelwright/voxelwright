@@ -14,9 +14,10 @@ export const EVERY = '*'
 const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
+  [/^kits\/test\/motion\//, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-motion']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
-  [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-skin', 'character-motion', 'character-street', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
+  [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-skin', 'character-motion', 'character-street', 'motion-lab', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
   [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
   [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil', 'weapon-names']],
   [/^(games\/voxels-world\/places\/sf\/main\/tools-api\.ts|games\/voxels-world\/test\/weapon-names\.mjs)$/, 'the SF tool table naming each firearm (#1302)', ['types', 'weapon-names']],
@@ -62,8 +63,8 @@ export const RULES = [
   [/^(engine\/page\/flip-back\.ts|kits\/vehicles\/living\/(flip|controller)\.ts|engine\/test\/flip-back\.mjs|kits\/test\/flip-wiring\.mjs)$/, 'putting a flipped car back on its wheels (#1738)', ['types', 'flip-back', 'flip-wiring']],
   [/^(games\/voxels-world\/places\/sf\/main\/hw-ui-owner\.ts|games\/voxels-world\/test\/hw-ui-owner\.mjs)$/, 'the SF page mounting the hardware UI behind the loader (#1736)', ['types', 'hw-ui-owner']],
   [/^(kits\/open-world\/street\/(car-detail|models-render)\.ts|kits\/test\/street-car-detail\.mjs|engine\/sf\/pilot\/current\.json)$/, 'which street cars ship a detailed exterior, and what drew each near car (#1679)', ['types', 'street-car-detail', 'zero-voxel-cars']],
-  [/^engine\/(sf\/character-(pack|facets|render|ao)\.mjs|page\/(character-format|character-anim|character-graph|character-borrow|character-ik|characters|avatar-ctrl|car-entry)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation graph & runtime, car-entry state machine, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-motion', 'character-street', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'person', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
-  [/^engine\/sf\/characters\//, 'shipped skinned character packs and manifest', ['character-skin', 'character-motion', 'character-street', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people']],
+  [/^engine\/(sf\/character-(pack|facets|render|ao)\.mjs|page\/(character-format|character-anim|character-graph|character-borrow|character-ik|characters|avatar-ctrl|car-entry)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation graph & runtime, car-entry state machine, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-motion', 'character-street', 'motion-lab', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'person', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
+  [/^engine\/sf\/characters\//, 'shipped skinned character packs and manifest', ['character-skin', 'character-motion', 'character-street', 'motion-lab', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people']],
   [/^engine\/(page\/normal-oct\.ts|test\/normal-oct\.mjs)$/, "a car's octahedral normal map: its pack section, GPU upload and the lit shader's decode (#976)", ['types', 'normal-oct', 'husk-pack', 'husk-car', 'husk-materials', 'oracle-diff', 'wgsl-dawn-check']],
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
   [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
@@ -85,7 +86,7 @@ export const RULES = [
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
   [/^engine\/landing\//, 'the landing', ['types']],
-  [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'shader-studio', 'build-server-regressions', 'buffer-qa']],
+  [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'shader-studio', 'build-server-regressions', 'buffer-qa', 'motion-lab']],
   [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (voxels.world/studio)', ['types', 'podium']],
   [/^engine\/page\/(workbench-(shader|material)|shader-comparison)\.ts$/, 'live shader editor and mesh preview', ['types', 'shader-editor', 'shader-preview']],
   [/^engine\/page\/workbench(-vehicle|-camera)?\.ts$/, 'generalized Asset Workbench & vehicle adapter', ['types', 'studio', 'workbench-determinism']],

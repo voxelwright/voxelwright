@@ -14,6 +14,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { callMotion, motionTools } from './motion.mjs'
 import { shaderTools } from './shader.mjs'
 
 const MCP_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -55,6 +56,7 @@ const bufferLimitSchema = {
 }
 
 export const CORE_GAME_TOOLS = [
+  ...motionTools,
   {
     name: 'game_session_list',
     description: 'List all connected Voxelwright game sessions (live user browser tabs and headless Chrome instances), showing owner/control lease, URL, realm, viewport, and dynamic extension tools.',
@@ -396,6 +398,7 @@ export function createMcpHandler(hub, { agentId = 'mcp', shaders } = {}) {
 
   async function callTool(name, args = {}) {
     try {
+      if (motionTools.some(t => t.name === name)) return jsonContent(await callMotion(name, args))
       if (shaders && shaderTools.some(t => t.name === name)) {
         return jsonContent(await shaders.call(name, args, agentId))
       }
@@ -649,6 +652,13 @@ async function runStdio() {
       }
     }
     try {
+      // A shared bridge may be running another checkout. Keep these
+      // offline calls on this stdio server's own code and packs.
+      if (msg?.method === 'tools/call' && motionTools.some(t => t.name === msg.params?.name)) {
+        const reply = await createMcpHandler(null).handleJsonRpc(msg)
+        if (reply) process.stdout.write(JSON.stringify(reply) + '\n')
+        return
+      }
       const target = await resolveBridge()
       const res = await fetch(`${target.url}/mcp`, {
         method: 'POST',
@@ -675,7 +685,11 @@ async function runStdio() {
       }
       if (body) {
         try {
-          process.stdout.write(JSON.stringify(JSON.parse(body)) + '\n')
+          const reply = JSON.parse(body)
+          if (msg.method === 'tools/list' && Array.isArray(reply.result?.tools)) {
+            reply.result.tools = [...reply.result.tools.filter(t => !motionTools.some(m => m.name === t.name)), ...motionTools]
+          }
+          process.stdout.write(JSON.stringify(reply) + '\n')
         } catch {
           if (msg?.id !== undefined) {
             writeRpcError(msg.id, -32603, `Studio bridge returned non-JSON body: ${body.slice(0, 200)}`)

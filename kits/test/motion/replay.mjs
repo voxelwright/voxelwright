@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { cacheSupportSkin } from '../../characters/character-anim.ts'
+import { borrowClips, handsInSkin } from '../../characters/character-borrow.ts'
+import { donors, file, player, roster } from './cast.mjs'
+import { probe } from './doctor.mjs'
+import { skinnedMiddle } from './skin.mjs'
+import { interruptions, street } from './street.mjs'
+
+export const hash = data => createHash('sha256').update(data instanceof ArrayBuffer ? new Uint8Array(data) : data).digest('hex')
+export const scenarios = ['stride', 'reverse', 'wall', 'late', 'fuzz']
+const gaits = ['idle', 'stroll', 'briskWalk', 'walk', 'run', 'sprint']
+
+function* script(scenario, fps, seed) {
+  if (scenario === 'fuzz') return yield* interruptions(fps, seed)
+  const walk = 0.32
+  const segments = {
+    stride: [[0.5, 0], [1.6, walk], [0.9, 0]],
+    reverse: [[0.5, 0], [1.2, 1], [1.2, 1, Math.PI], [0.9, 0]],
+    wall: [[2, 1, -Math.PI / 9]],
+    late: [[2, walk]],
+  }
+  for (const [seconds, strength, yaw = 0] of segments[scenario]) {
+    for (let i = 0; i < Math.round(seconds * fps); i++) {
+      const late = scenario === 'late' && (i === fps / 2 || (i >= fps && (i + 1) % (fps / 10) !== 0))
+      yield { strength, yaw, late }
+    }
+  }
+}
+
+function pack(name) {
+  const asset = roster.find(a => a.name === name)
+  if (!asset) throw new Error('Unknown rig ' + name)
+  return asset
+}
+
+export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60, seed = 1405 } = {}, hooks = {}) {
+  assert.ok([30, 60, 120].includes(fps) && scenarios.includes(scenario), 'Expected 30/60/120 Hz and a known scenario')
+  assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff, 'Expected uint32 seed')
+  const base = pack(rig)
+  const pool = donor === undefined ? donors : [pack(donor)]
+  // Tests can damage a private copy of a take, never the shared roster.
+  const raw = hooks.source?.(base) ?? base
+  const lent = borrowClips(raw, pool.filter(a => a.name !== rig), gaits)
+  const mesh = hooks.baked?.(lent) ?? lent
+  const clips = {}, frames = [], transitions = {}, palettes = []
+  const inspect = probe(mesh)
+  // Reproduce the renderer's post-upload view, retaining the independent
+  // CPU geometry only on the measuring side of this boundary.
+  handsInSkin(mesh)
+  cacheSupportSkin(mesh)
+  const asset = { ...mesh, staticVertices: new Float32Array(), skinJoints: new Uint16Array(),
+    skinWeights: new Uint16Array(), indices: new Uint32Array(), images: [], ao: undefined }
+  let sample
+  const step = street(fps, { wall: scenario === 'wall', wide: scenario === 'fuzz', mesh, asset, override: hooks.override,
+    observe(state) { hooks.draw?.(state); sample = state } })
+  let transition = 'start'
+  for (const input of script(scenario, fps, seed)) {
+    const { clip, contacts, soles, speed, facing, rate } = step(input.strength, input.yaw, input.late)
+    const { inst, pose, t, origin, p, shoes } = sample
+    const name = mesh.clips[clip].name
+    const slot = gaits.find(key => mesh.clipAliases[key] === clip)
+    const key = slot === 'briskWalk' ? 'walk' : slot
+    const source = clip < raw.clips.length ? raw : pool.find(a => {
+      const take = a.clips[a.clipAliases[key]]
+      return take && name === take.name + ' (from ' + a.name + ')'
+    })
+    assert.ok(source, 'Missing provenance for ' + name)
+    const index = source === raw ? clip : source.clipAliases[key]
+    clips[clip] ??= { name, slot, pack: source.name, index, take: source.clips[index].name,
+      sha256: hash(file('sf/characters/' + source.name + '.chr')) }
+    const previous = frames.at(-1)
+    if (!previous || previous.clip !== clip) {
+      transition = (previous ? clips[previous.clip].slot : 'start') + ' -> ' + slot
+      transitions[transition] = (transitions[transition] ?? 0) + 1
+    }
+    const model = Array.from(inst.model)
+    for (let i = 0; i < 3; i++) model[12 + i] += origin[i]
+    const contact = shoes.map((vertices, i) => {
+      const center = skinnedMiddle(mesh, inst.currJoints, vertices)
+      const tip = skinnedMiddle(mesh, inst.currJoints, [contacts[i].vertex])
+      const world = (k, [x, y, z]) => model[k]*x + model[4+k]*y + model[8+k]*z + model[12+k]
+      return { x: world(0, center), z: world(2, center), lowX: world(0, tip), lowZ: world(2, tip), heightCm: soles[i] * 10 }
+    })
+    assert.ok(inst.currJoints.every(Number.isFinite) && model.every(Number.isFinite), 'Invalid pose at ' + t)
+    palettes.push(Buffer.from(inst.currJoints.slice().buffer))
+    frames.push({ frame: frames.length, time: t, input, at: [...p.at], speed, facing, clip, clipTime: pose.activeTime,
+      rate, transition, blend: pose.blendAlpha, ...inspect(inst, source, index), shoes: contact, model })
+  }
+  return { trace: { rig, donor: donor ?? null, scenario, fps, seed, clips, transitions, frames },
+    palettes: Buffer.concat(palettes), mesh }
+}

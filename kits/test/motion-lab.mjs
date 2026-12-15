@@ -1,0 +1,108 @@
+// Corrupt the actual channels, graph selection or final skin. No case label
+// or expected finding is passed to the Doctor.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, readFileSync } from 'node:fs'
+import { createMcpHandler } from '../../engine/studio/mcp.mjs'
+import { roster } from './motion/cast.mjs'
+import { diagnose } from './motion/doctor.mjs'
+import { hash, replay } from './motion/replay.mjs'
+import { save } from './motion/cli.mjs'
+
+const clerk = 'npc-s06-bodega-clerk'
+function twist(asset) {
+  const clips = structuredClone(asset.clips)
+  const walk = clips[asset.clipAliases.walk]
+  const track = walk.channels.find(ch => ch.node === asset.bones.leftHand && ch.path === 'rotation')
+  for (let j = 0; j < track.values.length; j += 4) track.values.set([1, 0, 0, 0], j)
+  return { ...asset, clips }
+}
+
+function damageContact({ inst, t }) {
+  if (t < 2.5) return
+  // Move only the uploaded palette. A measurement of joint origins or a
+  // second call to the animator would miss both defects.
+  for (let j = 0; j < inst.asset.jointNodes.length; j++) {
+    if (!/foot|toe/i.test(inst.asset.nodes[inst.asset.jointNodes[j]].name)) continue
+    inst.currJoints[16*j+12] += 1
+    inst.currJoints[16*j+13] -= 0.8
+  }
+}
+
+function check(result, stage, symptom, joint) {
+  const d = diagnose(result.trace)
+  assert.equal(d.firstStage, stage)
+  const finding = d.findings.find(f => f.stage === stage && f.symptom === symptom)
+  assert.ok(finding && finding.value > finding.limit && finding.transition && finding.provenance.take)
+  assert.equal(finding.joint, joint)
+  assert.equal(finding.time, finding.frame / result.trace.fps)
+  return finding
+}
+
+let baseline, candidate
+for (const fps of [30, 60, 120]) {
+  const options = { fps, seed: 1405 }
+  const a = replay(options), b = replay(options)
+  assert.deepEqual(diagnose(a.trace).findings, [])
+  assert.deepEqual(a.trace, b.trace)
+  assert.equal(hash(a.palettes), hash(b.palettes))
+  const borrowed = { ...options, rig: clerk, donor: 'style-c' }
+  const control = replay(borrowed)
+  assert.deepEqual(diagnose(control.trace).findings, [])
+  assert.ok(control.trace.frames.some(f => f.retarget && control.trace.clips[f.clip].pack === 'style-c'))
+  check(replay(options, { source: twist }), 'source', 'sideways wrist', 'leftHand')
+  const retarget = replay(borrowed, { baked: twist })
+  check(retarget, 'retarget', 'arm deformation', retarget.mesh.nodes[retarget.mesh.bones.leftHand].name)
+  const flicker = replay(options, { override: t => t === 1 ? { clip: 'run' } : null })
+  assert.equal(check(flicker, 'graph', 'gait flicker', 'hips').frame, fps)
+  const contact = replay(options, { draw: damageContact })
+  check(contact, 'contact', 'sole sink', 'leftFoot')
+  assert.ok(diagnose(contact.trace).findings.some(f => f.symptom === 'support slip'))
+  if (fps === 30) baseline = save(a)
+  if (fps === 60) candidate = save(contact)
+  const wall = replay({ fps, scenario: 'wall' })
+  assert.ok(wall.trace.transitions['run -> walk'])
+  const late = replay({ fps, scenario: 'late' })
+  assert.ok(late.trace.frames.some(f => f.input.late))
+  assert.deepEqual(diagnose(late.trace).findings, [])
+  const reverse = replay({ fps, scenario: 'reverse' })
+  assert.ok(reverse.trace.frames.at(-1).at[2] > reverse.trace.frames[2*fps].at[2])
+  console.log(fps + ' Hz: native and borrowed controls clean, repeated poses identical, four stages and slip caught')
+}
+for (const { name: rig } of roster) assert.deepEqual(diagnose(replay({ rig }).trace).findings, [], rig)
+const fuzz = replay({ scenario: 'fuzz', seed: 1430 })
+assert.equal(fuzz.trace.frames.length, 1800)
+assert.ok(Object.keys(fuzz.trace.transitions).length > 5)
+assert.ok(fuzz.trace.frames.some(f => f.graph.inertializing))
+
+const mcp = createMcpHandler({ listExtensionTools: () => [] })
+const list = (await mcp.listTools()).filter(t => t.name.startsWith('motion_'))
+assert.deepEqual(list.map(t => t.name), ['motion_replay', 'motion_diagnose', 'motion_compare'])
+async function call(name, args) {
+  const { result } = await mcp.handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+  assert.ok(!result.isError, result.content[0].text)
+  return result.structuredContent
+}
+const run = await call('motion_replay', { fps: 30 })
+assert.equal(run.digest, baseline.digest)
+const verdict = { pack: 'style-c', take: 'Walk', verdict: 'fix' }
+const d = await call('motion_diagnose', { run: run.run, motion_check: verdict })
+assert.equal(d.firstStage, null)
+assert.deepEqual(d.externalEvidence, { ...verdict, matchingFindings: [] })
+const strip = await call('motion_compare', { baseline: run.run, candidate: candidate.run })
+assert.equal(strip.candidate.firstStage, 'contact')
+assert.ok(strip.columns.some(c => c.time === 2.5))
+assert.ok(strip.columns.every(c => Number.isInteger(c.time * 30) && Number.isInteger(c.time * 60)))
+assert.equal(readFileSync(strip.png).subarray(1, 4).toString(), 'PNG')
+const rgb = execFileSync('magick', [strip.png, '-depth', '8', 'rgb:-'], { maxBuffer: 5e6 })
+const half = Math.floor(rgb.length / 2)
+const red = Buffer.from([231, 55, 25])
+assert.ok(!rgb.subarray(0, half).includes(red) && rgb.subarray(half).includes(red), 'Only the damaged row should have red contact markers')
+assert.ok((await mcp.callTool('motion_diagnose', { run: '../x' })).isError)
+assert.ok((await mcp.callTool('motion_replay', { fps: 61 })).isError)
+const mismatch = save(replay({ scenario: 'late' }))
+assert.ok((await mcp.callTool('motion_compare', { baseline: run.run, candidate: mismatch.run })).isError)
+appendFileSync(mismatch.path, ' ')
+assert.ok((await mcp.callTool('motion_diagnose', { run: mismatch.run })).isError)
+console.log('motion-lab: ' + roster.length + ' rigs, seed 1430, three MCP tools, synchronized PNG and error paths passed')
+console.log(strip.png)

@@ -75,12 +75,12 @@ export function bindFrontYaw(asset) {
 }
 
 /** Renders `asset` to an RGB buffer. Returns `{ w, h, rgb }`. */
-export function renderCharacter(asset, { yawDeg = 0, mode = 'tex', w = 680, h = 1530, bg = [226, 226, 226], flat = false, useNormalMap = true } = {}) {
+export function renderCharacter(asset, { yawDeg = 0, mode = 'tex', w = 680, h = 1530, bg = [226, 226, 226], flat = false, useNormalMap = true, camera, textures } = {}) {
   const F = CHR_STATIC_FLOATS
   const sv = asset.staticVertices
   const V = asset.vertexCount
   const m = asset.rootNorm
-  const yaw = ((yawDeg + bindFrontYaw(asset)) * Math.PI) / 180
+  const yaw = ((camera ? yawDeg : yawDeg + bindFrontYaw(asset)) * Math.PI) / 180
   const cy = Math.cos(yaw), sy = Math.sin(yaw)
   // Character faces -Z. Camera sits on -Z (front) and orbits by `yaw` towards the character's left (+X... -X).
   const px = new Float32Array(V), py = new Float32Array(V), pz = new Float32Array(V)
@@ -108,13 +108,13 @@ export function renderCharacter(asset, { yawDeg = 0, mode = 'tex', w = 680, h = 
     if (vx > maxX) maxX = vx
   }
   const margin = 0.06
-  const scale = (h * (1 - 2 * margin)) / Math.max(1e-6, maxY - minY)
-  const ox = w / 2 - ((minX + maxX) / 2) * scale
-  const oy = h * (1 - margin) + minY * scale
+  const scale = camera?.scale ?? (h * (1 - 2 * margin)) / Math.max(1e-6, maxY - minY)
+  const ox = camera?.ox ?? w / 2 - ((minX + maxX) / 2) * scale
+  const oy = camera?.oy ?? h * (1 - margin) + minY * scale
   const sx = new Float32Array(V), sy2 = new Float32Array(V)
   for (let i = 0; i < V; i++) { sx[i] = ox + px[i] * scale; sy2[i] = oy - py[i] * scale }
 
-  const tex = new Map()
+  const tex = textures ?? new Map()
   const texFor = (prim) => {
     const mat = asset.materials[prim.materialIndex]
     const idx = mat ? mat.baseColorImage : -1

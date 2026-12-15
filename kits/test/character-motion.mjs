@@ -10,29 +10,23 @@
 //   - #1176  running armed up and down a stepped slope: one gait, no jump clip for a frame off the ground, each foot on
 //            the slope (not sunk into it uphill), the chest leaning into the hill within bounds, the rifle in both hands
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { CHR_STATIC_FLOATS, parseCharacterPack } from '../../engine/page/character-format.ts'
+import { bindJoints, skinOf, skinnedMiddle, rotationDegrees } from './motion/skin.mjs'
+import { CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
 import { createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../characters/character-ik.ts'
 import { footGroundAt } from '../../engine/page/foot-ground.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 
-const DIR = new URL('../../engine/sf/characters/', import.meta.url).pathname
+import { roster as raw, donors } from './motion/cast.mjs'
 let passed = 0
 const failed = []
 const ok = (msg) => { passed++; console.log(`  ok  ${msg}`) }
 /** Runs one check; a failure is reported and the rest still run, so a run on old code shows every fault at once. */
 const check = (fn) => { try { fn() } catch (e) { failed.push(e); console.log(`  FAIL  ${e instanceof Error ? e.message : String(e)}`) } }
 
-const raw = readdirSync(DIR).filter((f) => f.endsWith('.chr')).sort().map((f) => {
-  const b = readFileSync(join(DIR, f))
-  return parseCharacterPack(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
-})
 assert.ok(raw.length >= 20, `expected the shipped roster, found ${raw.length} packs`)
 // As the street has them: every pack lent the clips it lacks (character-borrow.ts).
-const donors = [SF_PLAYER_SKIN, SF_SPECIALIST_SKINS.courier, 'resident-01-tech-founder'].map(name => raw.find(a => a.name === name))
 const packs = raw.map((a) => borrowClips(a, donors))
 const byName = new Map(packs.map((a) => [a.name, a]))
 const player = byName.get('style-c')
@@ -299,51 +293,8 @@ check(() => {
   ok('sidearm rotation follows the arm through raise, lower and interrupted aim')
 })
 
-/** The joint palette of the pack at rest: every node's own transform, no clip over it. */
-function bindJoints(asset) {
-  const n = asset.nodes.length
-  const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), wm = new Float32Array(n * 16)
-  asset.nodes.forEach((node, i) => { t.set(node.translation, i * 3); r.set(node.rotation, i * 4); s.set(node.scale, i * 3) })
-  forwardKinematics(asset, t, r, s, wm)
-  const J = new Float32Array(asset.jointNodes.length * 16), ibm = asset.inverseBindMatrices
-  asset.jointNodes.forEach((node, j) => {
-    for (let c = 0; c < 4; c++) for (let row = 0; row < 4; row++) {
-      let v = 0
-      for (let k = 0; k < 4; k++) v += wm[node * 16 + k * 4 + row] * ibm[j * 16 + c * 4 + k]
-      J[j * 16 + c * 4 + row] = v
-    }
-  })
-  return J
-}
-
 /** The furthest the middle of a drawn hand may be from its wrist, in cells: a hand is about 19 cm long. */
 const HAND_REACH = 2
-
-/** The vertices a joint mostly moves. */
-function skinOf(asset, joint) {
-  const out = []
-  for (let v = 0; v < asset.vertexCount; v++) {
-    let w = 0
-    for (let i = 0; i < 4; i++) if (asset.skinJoints[v * 4 + i] === joint) w += asset.skinWeights[v * 4 + i]
-    if (w >= 0x8000) out.push(v)
-  }
-  return out
-}
-
-/** The middle of those vertices as drawn by a joint palette (model space, cells). */
-function skinnedMiddle(asset, J, vertices) {
-  const V = asset.staticVertices, mid = [0, 0, 0]
-  for (const v of vertices) {
-    const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], z = V[o + 2]
-    for (let i = 0; i < 4; i++) {
-      const w = asset.skinWeights[v * 4 + i] / 65535
-      if (!w) continue
-      const j = asset.skinJoints[v * 4 + i] * 16
-      for (let k = 0; k < 3; k++) mid[k] += (w * (J[j + k] * x + J[j + 4 + k] * y + J[j + 8 + k] * z + J[j + 12 + k])) / vertices.length
-    }
-  }
-  return mid
-}
 
 /**
  * Drives a standing person as the street does (no override) until their loop has gone right round, in steps under the
@@ -373,8 +324,7 @@ check(() => {
       if (!track) continue
       const q = track.values
       for (let i = 0; i < q.length; i += 4) for (let j = 0; j < i; j += 4) {
-        const cosHalf = Math.abs(q[i]*q[j] + q[i+1]*q[j+1] + q[i+2]*q[j+2] + q[i+3]*q[j+3])
-        assert.ok(cosHalf >= Math.cos(Math.PI / 8),
+        assert.ok(rotationDegrees(q, i, q, j) <= 45,
           `${clip.name} ${player.nodes[hand].name} swings over 45° between samples ${j / 4} and ${i / 4}`)
       }
     }
