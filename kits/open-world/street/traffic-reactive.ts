@@ -40,12 +40,14 @@ import {
   unwrapLifecycle,
   vehicleCrashedAtOf,
   vehicleThingOf,
-  vehicleToDriveOf,
 } from './vehicles.ts'
 import { trafficDriverSeed } from './geometry.ts'
 import { rotate, turnOf } from './models-render.ts'
 import { pedCarBoxPen } from './ped-system.ts'
 import { type Mover, type TrafficShared } from './traffic-state.ts'
+
+// One cell either side of contact, allowing for the rounded street boxes.
+const CONTACT_BAND = 1
 
 export function createTrafficReactive(tc: TrafficShared) {
   const {
@@ -539,33 +541,39 @@ export function createTrafficReactive(tc: TrafficShared) {
     return true
   }
 
-  const followed = (c: Car, x: number, z: number, dt: number) => {
-    const g = (c.going ??= { x, z, vx: 0, vz: 0, dt: 0 })
-    if (Number.isNaN(g.x)) { g.x = x; g.z = z; g.dt = 0; return g }
+  // A presentation frame may contain several solver answers or none. Use the
+  // direction between reported poses and the solver's ground speed (including
+  // sideslip). For older senders without ground speed, time the displacement.
+  const followed = (g: NonNullable<Car['going']>, x: number, z: number, dt: number, groundSpeed?: number) => {
+    if (Number.isNaN(g.x)) { g.x = x; g.z = z; g.dt = 0; return }
     g.dt += dt
-    const mx = x - g.x, mz = z - g.z
-    if (Math.hypot(mx, mz) > 1e-3 && g.dt > 1e-4) { if (Math.hypot(mx, mz) / g.dt < 900) { g.vx = mx / g.dt; g.vz = mz / g.dt } g.x = x; g.z = z; g.dt = 0 }
-    else if (g.dt > 0.08) { g.vx = 0; g.vz = 0 }
-    return g
+    const mx = x - g.x, mz = z - g.z, travel = Math.hypot(mx, mz)
+    if (travel > 1e-3 && g.dt > 1e-4) {
+      if (groundSpeed !== undefined || travel / g.dt < 900) {
+        const scale = groundSpeed === undefined ? 1 / g.dt : groundSpeed / travel
+        g.vx = mx * scale; g.vz = mz * scale
+      }
+      g.x = x; g.z = z; g.dt = 0
+    } else if (g.dt > 0.08) { g.vx = 0; g.vz = 0 }
   }
   const reaches = (m: Mover, c: Car, cfx: number, cfz: number, cHalfL: number, cHalfW: number, ahead: number) => {
     tc.TOUCH.gap = tc.obbOverlap(m.x, m.z, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW)
-    tc.TOUCH.touches = tc.TOUCH.gap <= 1.0
+    tc.TOUCH.touches = tc.TOUCH.gap <= CONTACT_BAND
     tc.TOUCH.nx = tc.OBB.nx; tc.TOUCH.nz = tc.OBB.nz
     if (tc.TOUCH.touches) return
     const vx = m.vx - cfx * c.v, vz = m.vz - cfz * c.v, far = Math.hypot(vx, vz) * ahead
-    if (far <= 1 || vx * tc.OBB.nx + vz * tc.OBB.nz <= 0) return
+    if (far <= CONTACT_BAND || vx * tc.OBB.nx + vz * tc.OBB.nz <= 0) return
     const steps = Math.min(8, Math.ceil(far / 10))
     for (let k = 1; k <= steps; k++) {
       const t = (ahead * k) / steps
-      if (tc.obbOverlap(m.x + vx * t, m.z + vz * t, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW) <= 1.0) { tc.TOUCH.touches = true; tc.TOUCH.nx = tc.OBB.nx; tc.TOUCH.nz = tc.OBB.nz; return }
+      if (tc.obbOverlap(m.x + vx * t, m.z + vz * t, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW) <= CONTACT_BAND) { tc.TOUCH.touches = true; tc.TOUCH.nx = tc.OBB.nx; tc.TOUCH.nz = tc.OBB.nz; return }
     }
   }
   const shove = (m: Mover, x: number, y: number, z: number) => {
-    if (m.thing) tc.o.alive.kick(m.thing, [x, y, z])
-    else if (m.how?.push) { m.how.push[0] += x; m.how.push[2] += z }
+    tc.o.alive.kick(m.thing, [x, y, z])
     m.vx += x; m.vz += z
-    if (m.car?.going) { m.car.going.vx = m.vx; m.car.going.vz = m.vz }
+    const g = m.ridden ? tc.rideMotion : m.car?.going
+    if (g) { g.vx = m.vx; g.vz = m.vz }
   }
 
   const reactiveDrive = (dt: number) => {
@@ -578,42 +586,27 @@ export function createTrafficReactive(tc: TrafficShared) {
       tc.o.onHorn?.({ at: h.at, pitch: h.pitch, annoyed: h.annoyed })
     }
     tc.movers.length = 0
-    const riding = tc.o.alive.riding, rw = riding && tc.o.alive.where(riding)
-    if (!riding && tc.prevRideId) { tc.prevRideId = 0; tc.prevRideAt = null; tc.rideDt = 0; tc.rideVel[0] = 0; tc.rideVel[1] = 0; tc.rideVel[2] = 0; tc.hornWas = false }
+    const riding = tc.o.alive.riding, rw = riding && (tc.o.alive.where(riding, 'solver') ?? tc.o.alive.where(riding))
+    if (!riding && tc.prevRideId) { tc.prevRideId = 0; tc.rideMotion = undefined; tc.hornWas = false }
     let speedKmh = 0, speedCellsForDisplay = 0, vDirX = 1, vDirZ = 0
     if (riding && rw) {
       const rx = rw.at[0], ry = rw.at[1], rz = rw.at[2]
       const rfx = rw.front[0], rfz = rw.front[2]
-      if (riding.id !== tc.prevRideId || !tc.prevRideAt) {
-        tc.prevRideId = riding.id; tc.prevRideAt = [rx, ry, rz]; tc.rideDt = 0
-        const sp = riding.state?.speed ?? 0
-        tc.rideVel[0] = rfx * sp; tc.rideVel[1] = 0; tc.rideVel[2] = rfz * sp
-      } else {
-        tc.rideDt += dt
-        const mx = rx - tc.prevRideAt[0], my = ry - tc.prevRideAt[1], mz = rz - tc.prevRideAt[2], moved = Math.hypot(mx, my, mz)
-        if (moved > 1e-3 && tc.rideDt > 1e-4) {
-          if (moved / tc.rideDt < 2500) {
-            const k = Math.min(1, tc.rideDt * 18)
-            tc.rideVel[0] += (mx / tc.rideDt - tc.rideVel[0]) * k
-            tc.rideVel[1] += (my / tc.rideDt - tc.rideVel[1]) * k
-            tc.rideVel[2] += (mz / tc.rideDt - tc.rideVel[2]) * k
-          }
-          tc.prevRideAt[0] = rx; tc.prevRideAt[1] = ry; tc.prevRideAt[2] = rz; tc.rideDt = 0
-        } else if (tc.rideDt > 0.08) {
-          const decay = Math.exp(-dt * 12)
-          tc.rideVel[0] *= decay; tc.rideVel[1] *= decay; tc.rideVel[2] *= decay
-        }
-      }
-      let rvx = tc.rideVel[0], rvz = tc.rideVel[2]
       const stateSp = riding.state?.speed ?? 0
-      if (Math.hypot(rvx, rvz) < 5 && Math.abs(stateSp) > 5) { rvx = rfx * stateSp; rvz = rfz * stateSp }
+      if (riding.id !== tc.prevRideId || !tc.rideMotion) {
+        tc.prevRideId = riding.id
+        tc.rideMotion = { x: rx, z: rz, vx: rfx * stateSp, vz: rfz * stateSp, dt: 0 }
+      } else {
+        followed(tc.rideMotion, rx, rz, dt, riding.state?.horizontalSpeed)
+      }
+      const { vx: rvx, vz: rvz } = tc.rideMotion
       const speedCells = Math.max(Math.hypot(rvx, rvz), Math.abs(stateSp))
       speedCellsForDisplay = speedCells
       speedKmh = Math.max(speedKmhFromCells(speedCells, tc.placeConfig.cellSizeM), tc.o.alive.telemetry?.kmh ?? 0)
       const vLen = Math.hypot(rvx, rvz)
       vDirX = vLen > 8 ? rvx / vLen : rfx; vDirZ = vLen > 8 ? rvz / vLen : rfz
       const isDrive = (riding.controls ?? 'drive') === 'drive'
-      tc.movers.push({ thing: riding, car: null, how: null, ridden: true, x: rx, y: ry - riding.size[1] * 0.5, z: rz, fx: rfx, fz: rfz, halfL: (riding.motor.front < 2 ? riding.size[0] : riding.size[2]) * 0.5, halfW: (riding.motor.front < 2 ? riding.size[2] : riding.size[0]) * 0.5, vx: rvx, vz: rvz, mass: Math.max(1, riding.size[0] * riding.size[1] * riding.size[2]) })
+      tc.movers.push({ thing: riding, car: null, ridden: true, x: rx, y: ry - riding.size[1] * 0.5, z: rz, fx: rfx, fz: rfz, halfL: (riding.motor.front < 2 ? riding.size[0] : riding.size[2]) * 0.5, halfW: (riding.motor.front < 2 ? riding.size[2] : riding.size[0]) * 0.5, vx: rvx, vz: rvz })
 
       if (isDrive) {
         const honking = actions.held(tc.o.input, 'horn')
@@ -652,16 +645,12 @@ export function createTrafficReactive(tc: TrafficShared) {
     for (const c of tc.living) {
       const th = vehicleThingOf(c.lifecycle)
       if (!th || th === riding || !(isThrown(c.lifecycle) || isDriven(c.lifecycle))) continue
-      const w = tc.o.alive.where(th)
-      if (!w) continue
-      if (w.at[1] - c.y > SKY / 2) continue
-      const g = followed(c, w.at[0], w.at[2], dt)
+      const w = tc.o.alive.where(th, 'solver') ?? tc.o.alive.where(th)
+      if (!w || w.at[1] - c.y > SKY / 2) continue
+      const g = c.going ??= { x: w.at[0], z: w.at[2], vx: 0, vz: 0, dt: 0 }
+      followed(g, w.at[0], w.at[2], dt, th.state?.horizontalSpeed)
       if (Math.hypot(g.vx, g.vz) < 3) continue
-      tc.movers.push({ thing: th, car: c, how: null, ridden: false, x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], fx: w.front[0], fz: w.front[2], halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: g.vx, vz: g.vz, mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
-    }
-    for (const [c, how] of tc.pending) {
-      if (vehicleToDriveOf(c.lifecycle) || !how.push || Math.hypot(how.push[0], how.push[2]) < 3) continue
-      tc.movers.push({ thing: null, car: null, how, ridden: false, x: c.x, y: c.y, z: c.z, fx: Math.cos(c.heading), fz: Math.sin(c.heading), halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: how.push[0], vz: how.push[2], mass: Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2]) })
+      tc.movers.push({ thing: th, car: c, ridden: false, x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], fx: w.front[0], fz: w.front[2], halfL: c.model.long * 0.5, halfW: c.model.wide * 0.5, vx: g.vx, vz: g.vz })
     }
     if (!tc.movers.length) return
 
@@ -676,7 +665,7 @@ export function createTrafficReactive(tc: TrafficShared) {
       tc.nearMissAt.set(id, now)
       if (tc.nearMissAt.size > 128) for (const [k, atT] of tc.nearMissAt) if (now - atT > 10) tc.nearMissAt.delete(k)
       tc.nearMissCountStat++
-      const top = m.y + (m.thing?.size[1] ?? 0) * 0.5
+      const top = m.y + m.thing.size[1] * 0.5
       const effectiveCells = Math.max(speedCellsForDisplay, speedKmh / (tc.placeConfig.cellSizeM * 3.6))
       tc.nearMissCb?.({
         speedKmh: Math.round(speedKmh * 10) / 10,
@@ -688,16 +677,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     }
 
     const checkCar = (m: Mover, c: Car) => {
-      if (isEvicted(c.lifecycle) || m.car === c || (m.how && m.how === tc.pending.get(c))) return
-      const isWakingNow = isWaking(c.lifecycle) || tc.pending.has(c)
-      let inSky = false
-      const th = vehicleThingOf(c.lifecycle)
-      if (th) {
-        if (!isLanding(c.lifecycle)) return
-        const cw = th.alive ? tc.o.alive.where(th) : null
-        if (cw && cw.at[1] - c.y <= SKY / 2) return
-        inSky = true
-      }
+      if (isEvicted(c.lifecycle) || m.car === c || vehicleThingOf(c.lifecycle)) return
       const speed = Math.hypot(m.vx, m.vz), scan = CRASH_SCAN + speed * tc.wakeLag
       const dx = c.x - m.x, dz = c.z - m.z
       if (Math.abs(dx) > scan || Math.abs(dz) > scan) return
@@ -706,23 +686,15 @@ export function createTrafficReactive(tc: TrafficShared) {
       if (dist > scan) return
       const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
       const cHalfL = c.model.long * 0.5, cHalfW = c.model.wide * 0.5
-      if (isWakingNow || inSky) {
+      if (isWaking(c.lifecycle) || tc.pending.has(c)) {
         const gap = tc.obbOverlap(m.x, m.z, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW)
-        if (gap > 1.0) return
-        const nx = tc.OBB.nx, nz = tc.OBB.nz
-        const cvx = cfx * c.v, cvz = cfz * c.v
-        const closing = (m.vx - cvx) * nx + (m.vz - cvz) * nz
-        const pen = Math.max(0, -gap)
-        if (closing > 0 || pen > 0.35) {
-          if (pen > 2.5 || now - (c.hitAt ?? -99) >= 0.015) {
-            c.hitAt = now
-            const cMass = Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2])
-            const share = m.mass / (m.mass + cMass)
-            const bounce = closing > 0 ? closing * (m.ridden ? 0.5 + 0.4 * (1 - share) : 1.05 * (1 - share)) : 0
-            const sep = pen > 0.35 ? Math.min(160, pen * 16) : 0
-            const repel = Math.max(bounce, sep)
-            if (repel > 1) shove(m, -nx * repel, m.ridden ? Math.min(8, repel * 0.05) : 0, -nz * repel)
-          }
+        // Only a stalled spawn can still be pending past the contact band.
+        // Stop further travel into its frozen footprint without bouncing out.
+        // Once placed, even a body whose pose has yet to arrive belongs to the solver.
+        if (gap < -CONTACT_BAND) {
+          const { nx, nz } = tc.OBB
+          const into = m.vx * nx + m.vz * nz
+          if (into > 0) shove(m, -nx * into, 0, -nz * into)
         }
         return
       }
@@ -731,7 +703,7 @@ export function createTrafficReactive(tc: TrafficShared) {
         if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
       }
       const frame = dt * 1.5, far = tc.wakeLag * Math.max(0, Math.min(1, (speed - 60) / 120))
-      reaches(m, c, cfx, cfz, cHalfL, cHalfW, c.model.motor ? (m.thing ? Math.max(frame, far) : far || tc.wakeLag) : m.thing ? frame : 0)
+      reaches(m, c, cfx, cfz, cHalfL, cHalfW, c.model.motor ? Math.max(frame, far) : frame)
       const gap = tc.TOUCH.gap
       if (!tc.TOUCH.touches) { if (m.ridden && now - (c.hitAt ?? -99) > 3.0) tryNearMiss(m, c.id, c.x, c.y, c.z, cfx, cfz, cHalfL, cHalfW, gap); return }
       const nx = tc.TOUCH.nx, nz = tc.TOUCH.nz
@@ -739,22 +711,12 @@ export function createTrafficReactive(tc: TrafficShared) {
       const relVx = m.vx - cvx, relVz = m.vz - cvz
       const relSpeed = Math.hypot(relVx, relVz)
       const closing = relVx * nx + relVz * nz
-      const cMass = Math.max(1, c.model.size[0] * c.model.size[1] * c.model.size[2])
-      const top = m.y + (m.thing?.size[1] ?? c.model.size[1]) * 0.5
+      if (closing <= 0) return
+      const top = m.y + m.thing.size[1] * 0.5
       const hitAt: [number, number, number] = [(m.x + c.x) * 0.5, Math.max(top, c.y + c.model.size[1] * 0.4), (m.z + c.z) * 0.5]
       const force = Math.min(1, Math.max(0.18, relSpeed / 150))
-      const hitSpeed = Math.max(closing, relSpeed * 0.6)
-      if (c.model.motor && !m.ridden && closing < ROLLS && tc.TOUCH.gap > -2) {
-        if (tc.TOUCH.gap <= 1.0 && (closing > 0 || tc.TOUCH.gap < -0.15)) {
-          const pen = Math.max(0, -tc.TOUCH.gap)
-          if (pen > 0.8 || now - (c.hitAt ?? -99) >= 0.016) {
-            c.hitAt = now
-            const push = Math.max(0, closing) * 1.15 + (pen > 0.15 ? Math.min(45, pen * 18) : 0)
-            if (push > 0.5) shove(m, -nx * push, 0, -nz * push)
-          }
-        }
-        return
-      }
+      // A slowly rolling wreck only needs to wake its neighbour at contact.
+      if (c.model.motor && !m.ridden && closing < ROLLS && gap > CONTACT_BAND) return
       if (c.model.motor && !(tc.racing && c.racer !== undefined)) {
         const by = tc.movers[0].ridden ? tc.movers[0] : m
         makeCrashRoom(by.x, by.z, riding, m.thing, now)
@@ -762,46 +724,30 @@ export function createTrafficReactive(tc: TrafficShared) {
         const di = tc.depotCars.indexOf(c)
         if (di >= 0) { tc.depotCars.splice(di, 1); c.kind = 'parked' }
         tc.releaseParkedSlot(c, true)
-        const relTx = relVx - closing * nx, relTz = relVz - closing * nz
-        let jNorm: number, recoil: number, carry: number
-        if (m.ridden) {
-          const massShare = Math.max(0.24, Math.min(0.85, (m.mass / (m.mass + cMass)) * 1.4))
-          recoil = Math.max(0, closing) * (1 - massShare) * 0.5
-          if (recoil <= 4) recoil = 0
-          jNorm = Math.max(18, Math.max(closing, relSpeed * 0.45) * 1.15 * massShare, closing - recoil + 4)
-          carry = 0.35 * massShare
-        } else {
-          const share = m.mass / (m.mass + cMass), spring = 1.15
-          jNorm = Math.max(0, closing) * spring * share
-          recoil = Math.max(0, closing) * spring * (1 - share)
-          carry = 0.2 * share
-        }
-        let px = cvx + nx * jNorm + relTx * carry
-        let pz = cvz + nz * jNorm + relTz * carry
-        const ph = Math.hypot(px, pz)
-        if (ph > 420) { px = (px * 420) / ph; pz = (pz * 420) / ph }
-        const py = Math.min(12, Math.max(3, (relSpeed - 28) * 0.06))
-        if (m.thing) tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 80)
+        // Hand off the incoming velocity. The two hulls exchange momentum and
+        // take damage together in the fixed step, even if the wake is late.
         c.hitAt = now
-        const how: Waking = { inside: false, push: [px, py, pz], asked: performance.now() / 1000, crashedAt: now, then: (thing: Thing) => tc.o.alive.hit(thing, hitAt, [-nx, 0, -nz], hitSpeed, hitSpeed * 80) }
+        const how: Waking = { inside: false, push: [cvx, 0, cvz], asked: performance.now() / 1000, crashedAt: now }
         tc.pending.set(c, how)
         void tc.wake(c, how)
-        if (recoil > 0) shove(m, -nx * recoil, m.ridden ? Math.min(12, recoil * 0.08) : 0, -nz * recoil)
         tc.crashCountStat++
         tc.crashShocks.push({ at: hitAt, radius: 14 + force * 24, t: tc.o.clock() })
         if (tc.crashShocks.length > 16) tc.crashShocks.shift()
         for (const tCar of tc.traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = now - 2.5
-        if (m.ridden || closing > 30) tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing?.id })
+        if (m.ridden || closing > 30) tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing.id })
         if (m.ridden) tc.o.onPlayerCollision?.(closing, [m.x, m.y, m.z], true)
-      } else if (m.thing && closing > 0 && now - (c.hitAt ?? -99) > 0.45) {
+      } else if (now - (c.hitAt ?? -99) > 0.45) {
         c.hitAt = now
-        const bounce = m.ridden ? Math.max(24, Math.max(closing, relSpeed * 0.5) * 1.25) : closing * 1.15
-        shove(m, -nx * bounce, m.ridden ? Math.min(18, 4 + bounce * 0.1) : 0, -nz * bounce)
+        // Route-bound vehicles never become solver bodies. Only velocity into
+        // their face can rebound. A fast scrape must not convert travel along it
+        // into a sideways or upward launch.
+        const bounce = closing * (m.ridden ? 1.25 : 1.15)
+        shove(m, -nx * bounce, 0, -nz * bounce)
         if (m.ridden || closing > 30) {
-          tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], hitSpeed, hitSpeed * 120)
+          tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], closing, closing * 120)
           tc.crashShocks.push({ at: hitAt, radius: 14 + force * 20, t: tc.o.clock() })
           if (tc.crashShocks.length > 16) tc.crashShocks.shift()
-          tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing?.id })
+          tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing.id })
           if (m.ridden) tc.o.onPlayerCollision?.(closing, [m.x, m.y, m.z], true)
         }
       }
@@ -1035,7 +981,7 @@ export function createTrafficReactive(tc: TrafficShared) {
   }
   return {
     probe, shaken, ejectDriver, stepEjectedDrivers, makeEntryTarget,
-    dropCue, gapTo, offer, activeCrashLiving, makeCrashRoom, followed,
+    dropCue, gapTo, offer, activeCrashLiving, makeCrashRoom,
     reaches, shove, reactiveDrive, pushOutFoot, raycast, hitCar,
   }
 }

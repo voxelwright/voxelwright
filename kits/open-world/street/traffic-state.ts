@@ -88,15 +88,13 @@ export interface DepotState {
 }
 
 export interface Mover {
-  thing: Thing | null
+  thing: Thing
   car: Car | null
-  how: Waking | null
   ridden: boolean
   x: number; y: number; z: number
   fx: number; fz: number
   halfL: number; halfW: number
   vx: number; vz: number
-  mass: number
 }
 
 export interface TrafficShared {
@@ -179,8 +177,8 @@ export interface TrafficShared {
   probes: number
 
   nearMissCb: StreetOptions["onNearMiss"]
-  prevRideId: number; prevRideAt: [number, number, number] | null; rideDt: number
-  rideVel: [number, number, number]
+  prevRideId: number
+  rideMotion?: Car['going']
   hornWas: boolean; lastHornPulse: number; lastTrafficHorn: number
   nearMissAt: Map<number, number>
   wakeLag: number
@@ -342,7 +340,6 @@ export interface TrafficShared {
   offer: (feet: readonly number[] | null, look: readonly number[]) => void
   activeCrashLiving: () => number
   makeCrashRoom: (eyeX: number, eyeZ: number) => boolean
-  followed: (c: Car, x: number, z: number, dt: number) => boolean
   reaches: (m: Mover, c: Car, cfx: number, cfz: number, cHalfL: number, cHalfW: number, ahead: number) => void
   shove: (m: Mover, x: number, y: number, z: number) => void
   reactiveDrive: (dt: number) => void
@@ -400,7 +397,6 @@ export function createTrafficShared(
   const looks: { at: readonly [number, number, number]; radius: number; when: number; retries?: number }[] = []
   const crashShocks: Shock[] = []
   const hornQueue: { at: [number, number, number]; pitch: number; annoyed: boolean; when: number }[] = []
-  const rideVel: [number, number, number] = [0, 0, 0]
   const nearMissAt = new Map<number, number>()
   const wakeLags: number[] = []
   const holds = new Map<number, Map<Car, { ax: number; az: number; straight: boolean }>>()
@@ -500,7 +496,7 @@ export function createTrafficShared(
     raceWrecksStat: 0, raceWreckShoves: 0, raceWrecksCleared: 0,
     crashCountStat: 0, nearMissCountStat: 0, hornResponsesStat: 0, sentAwayStat: 0, brokeStat: 0,
     filled: false, lastEye: null, lastView: null, probes: 0,
-    nearMissCb: o.onNearMiss, prevRideId: 0, prevRideAt: null, rideDt: 0, rideVel,
+    nearMissCb: o.onNearMiss, prevRideId: 0,
     hornWas: false, lastHornPulse: -99, lastTrafficHorn: -99, nearMissAt,
     wakeLag: 0.05, wakeLags, heard: o.shocks.length, cutsHeard: o.cuts?.length ?? 0,
     holds, letGo: () => {}, P, Q, W,
@@ -545,7 +541,7 @@ export function createTrafficShared(
     probe: () => {}, shaken: () => {}, ejectDriver: () => false, stepEjectedDrivers: () => {},
     makeEntryTarget: () => { throw new Error("uninitialized") },
     dropCue: () => {}, gapTo: () => Infinity, offer: () => {}, activeCrashLiving: () => 0,
-    makeCrashRoom: () => false, followed: () => false, reaches: () => {},
+    makeCrashRoom: () => false, reaches: () => {},
     shove: () => {}, reactiveDrive: () => {}, pushOutFoot: () => null,
     raycast: () => null, hitCar: () => false,
   }

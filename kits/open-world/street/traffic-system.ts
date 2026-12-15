@@ -159,7 +159,7 @@ export function createTrafficSystem(
     traffic, depotCars, cables, trams, showcase, ejectedDrivers,
     allVehicleGrid, trafficGrid, obstacleGrid, aiObstacleGrid, liveVehicleGrid, pedNearMissGrid,
     aiStats, nearMissCues, pedNearMissCool, craters, looks, crashShocks, hornQueue,
-    rideVel, nearMissAt, wakeLags, holds, P, Q, W,
+    nearMissAt, wakeLags, holds, P, Q, W,
     heldRoads, racers, depots, depotByService, obstacles, aiObstacles, emitters,
     stalledPerRoad, aliveBoxes, liveEntries, timetables, lightsDone, lightsSeen, cableLive,
     activeCongested, detourCache,
@@ -379,7 +379,7 @@ export function createTrafficSystem(
     blockedRoads.clear()
     craters.length = 0; looks.length = 0; tc.cutsHeard = o.cuts?.length ?? 0
     crashShocks.length = 0; tc.hornPulse = null; hornQueue.length = 0; nearMissAt.clear()
-    tc.prevRideId = 0; tc.prevRideAt = null; tc.rideDt = 0; rideVel[0] = 0; rideVel[1] = 0; rideVel[2] = 0
+    tc.prevRideId = 0; tc.rideMotion = undefined
     tc.hornWas = false; tc.lastHornPulse = -99; tc.lastTrafficHorn = -99
     tc.stuckHonksStat = 0; tc.lastStuckHorn = -99; tc.lastPedHorn = -99
     aiStats.laneChanges = 0; aiStats.detours = 0; aiStats.sirenYields = 0; aiStats.activeEmergency = 0; aiStats.deadlocksResolved = 0

@@ -426,6 +426,14 @@ The mover (`engine/page/mover.ts`) is asked once a frame to move bodies on by th
 
 `drawAhead` in `main.ts` draws each body the last step moved on from where that step left it, the way it went in that step, to the time of the frame being drawn. It goes on a tenth of a second at most, and not for a body that was set down somewhere else. A body the last step did not move lies where the mover said. `?ahead=0` or `engine.ahead = false` draws bodies as the mover last said them, for measuring: the `--ahead` mode of the [drive-smooth check](#check-a-change) drives the same car both ways in one session.
 
+## Traffic collisions
+
+The street checks the latest solver poses and uses the reported ground speed along the direction of travel. Drawing ahead cannot add speed to a scrape. For a bus that stays on its route, only the part of the relative velocity pointing into the bus rebounds. The car keeps its motion along the bus.
+
+A traffic car that wakes joins the solver with its own incoming velocity. The solver handles the impact and damage to both cars. If the body is still loading and the cars overlap by more than one cell, the street stops further motion into the waiting car. It stops doing this as soon as the body is placed.
+
+Run `node kits/test/traffic-impact.mjs` to compare steering alone, a bus scrape, successive impacts and delayed wakes at 30, 60 and 120 Hz. Add `--steps` to log each physics step. The travel residual includes both corrections for overlap and changes of speed within a step.
+
 ## Summon a car
 
 In solo play, open the in-game phone with ↑ or the phone button, then open **Valet**. Open **Your vehicle** to choose from 13 models, including the Marconi 3, Richter K3, Caliber Interceptor, Steiner 990 Turbo, Toro Furia, Adler V8 GT, PayMo robotaxi, Pious Hybrid, Apex Courier RS and the sports coupe. Tap a paint swatch to preview the selected finish. Choose **Request vehicle** while on foot to park it on a clear street nearby. G and the touch car button repeat your current selection. A new delivery replaces your previous summoned car.
@@ -440,7 +448,7 @@ A respray's finish is a hero-mesh OEM material id (`OEM_MATERIALS` in `engine/pa
 
 ## Vehicle damage
 
-Every drivable car and kart wears a 2.5 cm fine look (`car()`, `KEPT.car`, `KEPT.kart`, and street cars), so every car dents where it is struck (#37, #61, #1147). The core reports each crash as a `STRUCK` record with a place, a closing speed, a push, and flags (including figure bits 8 and 16 when a person's body is involved), but no direction; street-car impacts also dent both vehicles immediately through `living.hit`, and blows on a car before its fine look arrives are queued and replayed as soon as the look loads. `living.ts` ignores person-figure bumps so walking or running into a car never dents bodywork or throws crash sparks and debris, and keeps the hardest vehicle/world blow each vehicle took in one answer. For a blow at 1.8 m/s or more, it records the impact in `crash-field.ts` (`VehicleDeformation.recordImpact`, pushed in from the side of the part's box nearest the hit). `crash-field.ts` keeps every accepted blow in `DeformState.impacts` (no six-dent cap or merge), keeps blows out of the driver's eye and seat survival box (`cabin`, or a zero-volume box for burned hulks), and tracks paint scuff, engine damage, per-corner damage, and four window crack zones (front, rear, left, right).
+Every drivable car and kart wears a 2.5 cm fine look (`car()`, `KEPT.car`, `KEPT.kart`, and street cars), so every car dents where it is struck (#37, #61, #1147). The core reports each crash as a `STRUCK` record with a place, a closing speed, a push, and flags (including figure bits 8 and 16 when a person's body is involved), but no direction. For a collision with a vehicle that stays on its route, the street reports the blow to the moving car through `living.hit`. Blows on a car before its fine look arrives are queued and replayed as soon as the look loads. `living.ts` ignores person-figure bumps so walking or running into a car never dents bodywork or throws crash sparks and debris, and keeps the hardest vehicle/world blow each vehicle took in one answer. For a blow at 1.8 m/s or more, it records the impact in `crash-field.ts` (`VehicleDeformation.recordImpact`, pushed in from the side of the part's box nearest the hit). `crash-field.ts` keeps every accepted blow in `DeformState.impacts` (no six-dent cap or merge), keeps blows out of the driver's eye and seat survival box (`cabin`, or a zero-volume box for burned hulks), and tracks paint scuff, engine damage, per-corner damage, and four window crack zones (front, rear, left, right).
 
 `pieces.ts` bends the vertices of a struck piece as it draws them.
 

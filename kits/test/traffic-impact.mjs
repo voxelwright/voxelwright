@@ -1,0 +1,220 @@
+// #1822 — replay in 10 cm cells, on a flat road with the street's real wake and Wasm physics.
+// node kits/test/traffic-impact.mjs [--steps]
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { numbers } from '../../engine/page/living.ts'
+import { unrun } from '../../engine/page/runs.ts'
+import { read } from '../../engine/page/told.ts'
+import { rotate, turnOf } from '../open-world/street/models-render.ts'
+import { createTrafficReactive } from '../open-world/street/traffic-reactive.ts'
+import { createTrafficShared } from '../open-world/street/traffic-state.ts'
+import { createTrafficSpawn } from '../open-world/street/traffic-spawn.ts'
+import { createTrafficWake } from '../open-world/street/traffic-wake.ts'
+import { DEFAULT_STREET_PLACE_CONFIG } from '../open-world/street/types.ts'
+import { VehicleTable } from '../open-world/street/vehicles.ts'
+
+const page = path => readFileSync(new URL('../../engine/page/' + path, import.meta.url))
+const wasm = await WebAssembly.compile(page('core.wasm'))
+const fleet = id => {
+  const spec = JSON.parse(page('valet/' + id + '.json'))
+  return { ...spec, id, front: spec.motor.front, long: spec.size[0], wide: spec.size[2] }
+}
+const sport = fleet('furia'), taxi = fleet('paymo'), parked = fleet('pious')
+const bus = { name: 'bus', long: 122, wide: 26, size: [122, 33, 26] }
+const h = 1 / 120, road = 2400, x = 500, z = 400
+const steps = process.argv.includes('--steps')
+
+async function replay(hz, scene) {
+  const { exports: core } = await WebAssembly.instantiate(wasm)
+  const things = new Map(), kicks = [], crashes = [], impacts = [], hits = []
+  let tick = 0, finish, closing
+  const write = (values, Type = Int32Array) => {
+    const ptr = core.edits_room(values.length)
+    new Type(core.memory.buffer, ptr, values.length).set(values)
+  }
+  write([5, 1, 0, 1000, road - 2, road, 100, 700, 6])
+  core.world_edit(-1)
+  const ingest = n => {
+    const ptr = core.bodies_words()
+    const told = read(new Uint32Array(core.memory.buffer, ptr, n))
+    for (const { id, low, com } of told.born) things.set(id, { id, alive: true, at: low.map((v, i) => v + com[i]), com })
+    for (const { id, pos, rot } of told.moves) {
+      const t = things.get(id)
+      if (!t) continue
+      const f = rotate(rot, [1, 0, 0]), flat = Math.hypot(f[0], f[2]) || 1
+      t.at = pos
+      t.front = [f[0] / flat, 0, f[2] / flat]
+    }
+    for (const state of told.live) things.get(state.id).state = state
+    for (const hit of told.struck) if ((hit.flags & 3) === 3) impacts.push([tick, hit.a, hit.b, hit.speed])
+    assert.equal(told.broke.includes(1), false, 'rider survived')
+  }
+  const spawn = ({ low, size, cells, motor }) => {
+    write(cells)
+    ingest(core.living_spawn(...size, ...low, 0))
+    const id = core.living_last(), params = numbers(motor)
+    write(params, Float32Array)
+    assert.ok(core.living_motor(id, params.length))
+    return Object.assign(things.get(id), { size, motor })
+  }
+  const cells = unrun(sport.body.runs, sport.size.reduce((a, b) => a * b), sport.body.palette)
+  const rider = spawn({ ...sport, low: [x, road + 2, z], cells })
+  for (let i = 0; i < 90; i++) ingest(core.bodies_advance(h))
+  // 532.978 s. Velocity direction is estimated from the approach. The 5 Hz samples give
+  // forward speed and orientation, but no instantaneous slip vector or key-release time.
+  // Restart at 533.187 s for the chain. Once the bus scrape is fixed, the
+  // original approach misses the taxi, so it cannot exercise that handoff.
+  const chain = scene === 'chain'
+  const delay = scene === 'stall' ? 24 : scene === 'late' ? 8 : 0
+  const heading = chain ? 0.225 : 0.229, start = [x, rider.at[1] + (chain ? 1.5 : 0), z]
+  const motion = chain ? [243, 0, -154, 0, 0, 0] : [257, 0, 34, 0, -0.45, 0]
+  assert.ok(core.bodies_set_pose(rider.id, ...start, ...turnOf(sport, heading, 0), ...motion))
+  ingest(core.bodies_flush())
+  const alive = {
+    riding: rider,
+    where(t, source) {
+      // A presentation pose can run ahead of the latest worker report. One
+      // extra 5-cell advance between frames mimics the recorded speed outlier.
+      if (t === rider && scene === 'street' && !source && tick > 0)
+        return { ...t, at: [t.at[0] + 5, t.at[1], t.at[2]] }
+      return t
+    },
+    async spawn(making) {
+      if (delay) await new Promise(resolve => { finish = resolve })
+      return spawn(making)
+    },
+    place(t, pos, rot) { assert.ok(core.living_place(t.id, ...pos, ...rot)) },
+    kick(t, dv) {
+      kicks.push([tick, t.id, ...dv, t.state?.horizontalSpeed])
+      assert.ok(core.living_kick(t.id, ...dv))
+    },
+    hit(t, at, n, speed) { hits.push([tick, t.id, n[0], n[2], speed]) },
+  }
+  const vehicles = new VehicleTable()
+  const tc = createTrafficShared({
+    alive, input: { held: () => false }, shocks: [], clock: () => tick * h,
+    onPlayerCollision: speed => { closing ??= speed },
+    onCrash: e => crashes.push([tick, e.thingId, e.carId, e.speed, e.woke]),
+  }, DEFAULT_STREET_PLACE_CONFIG, vehicles, { markSlotTaken() {} }, {
+    wakesCoarseHero: () => true, isHuskModel: () => false, wakeParts: () => [],
+    ownWheelsOf: () => undefined, hide() {}, show() {},
+  }, { getSimTime: () => tick * h })
+  Object.assign(tc, createTrafficSpawn(tc), createTrafficWake(tc), createTrafficReactive(tc))
+  const add = (model, dx, dz, heading, v = 0) => {
+    const c = vehicles.alloc({ id: vehicles.activeCount + 1, model, x: x + dx, y: road, z: z + dz, heading, v, paint: -1,
+      kind: 'traffic', lifecycle: { kind: 'driving', queued: false, blockedByObstruction: false } })
+    tc.traffic.push(c)
+  }
+  tc.reactiveDrive(1 / hz)
+  if (scene === 'bus' || scene === 'street') add(bus, -22.2, 34.3, -0.039)
+  if (scene === 'street') {
+    add(taxi, 115.8, -74.1, 3.123, 30.1)
+    add(parked, 138.2, -107.5, 3.123)
+    add(taxi, 221, -76.1, 3.122, 14.8)
+    add(fleet('suv'), 206.3, -108.8, 3.122)
+  }
+  if (chain) {
+    add(taxi, 59, -45.8, 3.123, 31.7)
+    add(parked, 87.3, -79.3, 3.123)
+    add(taxi, 167.1, -47.9, 3.122, 16.2)
+    add(fleet('suv'), 155.4, -80.6, 3.122)
+  }
+  if (scene === 'wake' || delay) add(taxi, 80, 0, 3.123, 30.1)
+  let dz = 0, minZ = 0, maxExtra = 0, priorVz = motion[2]
+  for (tick = 1; tick <= (chain ? 78 : 104); tick++) {
+    const last = rider.at
+    // W + A at the start, W alone by 533.187 s, no handbrake.
+    core.living_drive(rider.id, 1, !chain && tick <= 24 ? -1 : 0, 0, 0, 0)
+    ingest(core.bodies_advance(h))
+    assert.equal(core.bodies_last_steps(), 1)
+    const dx = rider.at[0] - last[0], stepZ = rider.at[2] - last[2]
+    // Free travel follows post-step speed to f32 precision. At contact,
+    // substep integration and overlap correction can both add to this residual.
+    const extra = Math.hypot(dx, stepZ) - rider.state.horizontalSpeed * h
+    maxExtra = Math.max(maxExtra, Math.abs(extra))
+    minZ = Math.min(minZ, rider.at[2] - z)
+    if (tick === (chain ? 27 : 52)) dz = rider.at[2] - z
+    if (tick % (120 / hz) === 0) {
+      if (finish && tick >= crashes[0][0] + delay) {
+        finish()
+        finish = undefined
+        await new Promise(setImmediate)
+      }
+      tc.landed({})
+      tc.allVehicleGrid.clear()
+      for (const c of tc.traffic) {
+        c.x += c.v * Math.cos(c.heading) / hz
+        c.z += c.v * Math.sin(c.heading) / hz
+      }
+      // The street indexes pending and landing cars too, at their last street pose.
+      for (const c of vehicles.records) if (c) tc.allVehicleGrid.insertPoint(c.slotIdx, c.x, c.z)
+      tc.reactiveDrive(1 / hz)
+      if (tc.pending.size && !finish) await new Promise(setImmediate)
+      // A headless spawn has no worker round trip. Keep the minimum measured
+      // lag deterministic on a busy host after the first immediate wake.
+      if (tc.wakeLags.length && !delay) tc.wakeLag = 0.02
+    }
+    if (steps) {
+      const now = events => events.filter(e => e[0] === tick)
+      console.log({ hz, scene, tick, x: rider.at[0] - x, z: rider.at[2] - z, dvz: stepZ / h - priorVz,
+        extra, kicks: now(kicks), normals: now(hits), crashes: now(crashes), impacts: now(impacts) })
+    }
+    priorVz = stepZ / h
+  }
+  return { dz, minZ, maxExtra, kicks, hits, crashes, impacts, closing, speed: rider.state.horizontalSpeed }
+}
+
+const results = []
+for (const hz of [30, 60, 120]) {
+  const runs = {}
+  for (const scene of ['free', 'bus', 'street', 'chain', 'wake', 'late', 'stall']) runs[scene] = await replay(hz, scene)
+  const { free, bus, street, chain, late } = runs
+  console.log(`${hz} Hz, Z at 533.415 s (cells): free ${free.dz.toFixed(2)}, bus ${bus.dz.toFixed(2)}, street ${street.dz.toFixed(2)},`
+    + ` bus kick ${street.kicks[0]?.[4].toFixed(2)} cells/s, chain ${chain.impacts.length} impacts, delayed rider kicks ${late.kicks.filter(k => k[1] === 1).length}`)
+  results.push(runs)
+}
+for (const { free, bus, street, chain, wake, late, stall } of results) {
+  assert.equal(free.kicks.length + free.crashes.length + free.impacts.length, 0)
+  assert.ok(free.dz > 0, 'the approach still carries the car toward the bus under left steer')
+  for (const run of [bus, street]) {
+    assert.equal(run.crashes[0][4], false, 'bus stays on its route')
+    const [, , vx, vy, vz] = run.kicks[0]
+    const [, , nx, nz] = run.hits[0]
+    assert.ok(Math.abs(nx + Math.sin(-0.039)) < 1e-6 && Math.abs(nz - Math.cos(-0.039)) < 1e-6)
+    assert.ok(run.closing > 0 && Math.abs(vx * nx + vz * nz + 1.25 * run.closing) < 1e-6,
+      'only the closing component rebounds with the established 25% restitution')
+    assert.ok(Math.abs(vx * nz - vz * nx) < 1e-6 && vy === 0, 'no tangential or vertical launch')
+    assert.ok(run.minZ > -sport.wide / 2 && run.dz < free.dz, 'scrape deflects the car without throwing it clear of its own width')
+    assert.equal(run.kicks.length, 1)
+    assert.equal(run.crashes.length, 1, 'the bus cannot fling the rider into oncoming traffic')
+    assert.ok(run.maxExtra < 0.001, 'all travel accounted for by the reported speed')
+  }
+  assert.equal(street.dz, bus.dz, 'extrapolated pose cannot change the outcome')
+  for (const run of [chain, wake, late]) {
+    assert.ok(run.kicks.every(k => k[1] !== 1), 'no street kick to the rider before or during a wake')
+    assert.equal(run.hits.length, 0, 'damage belongs to the solver contact')
+    assert.ok(run.impacts.some(([, a, b]) => a === 1 && b === 2), 'real rider/taxi impact')
+    assert.ok(run.maxExtra < 2, 'no jump beyond the hull separation budget')
+  }
+  for (const run of [wake, late]) {
+    assert.equal(run.kicks.length, 1)
+    const [, id, vx, vy, vz] = run.kicks[0]
+    assert.equal(id, 2)
+    assert.ok(Math.hypot(vx - 30.1 * Math.cos(3.123), vy, vz - 30.1 * Math.sin(3.123)) < 1e-6,
+      'traffic joins the solver with its own incoming velocity')
+    assert.ok(run.speed < free.speed, 'head-on collision slows the rider')
+  }
+  assert.ok(late.kicks[0][0] - late.crashes[0][0] >= 8, 'delayed wake held over multiple presentation frames')
+  // At 200 ms even the coarse spawn is stalled. Only fresh travel into the
+  // frozen face can be stopped, without building up a rebound from the depth.
+  const brakes = stall.kicks.filter(k => k[1] === 1)
+  const landed = stall.kicks.find(k => k[1] === 2)
+  assert.ok(landed && brakes.length > 0 && brakes.every(([tick, , vx, vy, vz, speed]) =>
+    tick < landed[0] && Math.hypot(vx, vz) <= speed + 1e-6 && vy === 0 && vx < 0 && Math.abs(vx * Math.sin(3.123) - vz * Math.cos(3.123)) < 1e-6))
+  assert.ok(stall.minZ >= 0 && stall.maxExtra < 2, 'stalled wake cannot push the rider sideways or teleport it')
+  assert.ok(chain.impacts.some(([, a, b]) => a === 2 && b === 3), 'taxi strikes the next car')
+  assert.ok(chain.impacts.some(([, a, b]) => a === 1 && b === 4), 'rider reaches the next oncoming car')
+}
+const offsets = results.map(({ street }) => street.dz)
+assert.ok(Math.max(...offsets) - Math.min(...offsets) < 1, 'scrape ends within one cell across frame rates')
+console.log('traffic-impact: 7 scenarios at 3 presentation rates passed')
