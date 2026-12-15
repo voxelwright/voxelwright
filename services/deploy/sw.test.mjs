@@ -245,3 +245,30 @@ test('stream payloads bypass URL storage and verification across release pins', 
   }
   assert.equal(sw.stores.has('vw-release-abcdef012345'), false)
 })
+
+test('content-hashed /assets/* retries transient 5xx before caching 200, and does not retry 404', async () => {
+  let chunkCalls = 0
+  let missingCalls = 0
+  const sw = loadSw({
+    fetchImpl: async (req) => {
+      const url = typeof req === 'string' ? req : req.url
+      if (url.endsWith('/c-chunk-500.js')) {
+        chunkCalls++
+        if (chunkCalls < 3) return new Response('edge error', { status: 500 })
+        return new Response('export const ok = 1;', { status: 200, headers: { 'Content-Type': 'text/javascript' } })
+      }
+      missingCalls++
+      return new Response('not found', { status: 404 })
+    },
+  })
+  const ok = await sw.dispatchFetch('https://voxels.world/assets/c-chunk-500.js')
+  assert.equal(ok.response.status, 200)
+  assert.equal(chunkCalls, 3, 'retried twice after two 500s and returned 200')
+  const cached = await sw.dispatchFetch('https://voxels.world/assets/c-chunk-500.js')
+  assert.equal(cached.response.status, 200)
+  assert.equal(chunkCalls, 3, '200 response was cached after retry succeeded')
+
+  const missing = await sw.dispatchFetch('https://voxels.world/assets/c-chunk-404.js')
+  assert.equal(missing.response.status, 404)
+  assert.equal(missingCalls, 1, '404 is not retried')
+})

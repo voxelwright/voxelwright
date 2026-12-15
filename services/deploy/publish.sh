@@ -17,7 +17,7 @@ publish() (
   if [[ "$mode" == world || "$mode" == world-dev ]]; then
     pin="$(node -p "require('../../engine/sf/pilot/current.json').release")"
     manifest="/$(node -p "require('../../engine/sf/pilot/current.json').manifest")"
-    pages=(/ /current.json "$manifest")
+    pages=(/ /build.json /current.json "$manifest")
   else
     pages=(/ /blog/ /blog/feed.xml)
   fi

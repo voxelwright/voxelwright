@@ -11,7 +11,7 @@ const script = /<script>([\s\S]*?)<\/script>/.exec(html)[1]
 function launchModule(entry) {
   const html = withPublicLaunch(`<html><head></head><body><script type="module" src="${entry}"></script></body></html>`)
   const module = /<script type="module">([\s\S]*?)<\/script>/.exec(html)[1]
-  return new Function('document', 'window', `return ${module}`)
+  return new Function('document', 'window', 'navigator', 'sessionStorage', 'location', `return ${module}`)
 }
 
 function boot({ userAgent = 'Mozilla/5.0 (X11; Linux x86_64)', gpu = { requestAdapter() {} }, clipboard, modules = true } = {}) {
@@ -105,4 +105,29 @@ test('copy link preserves the address and offers manual selection if clipboard a
   assert.equal(denied.address.value, denied.href)
   assert.equal(denied.address.selected, true)
   assert.match(denied.status.textContent, /selected address/)
+})
+
+test('transient TypeError module load failure reloads once via sessionStorage guard, then shows load-error', async () => {
+  const entry = `data:text/javascript,${encodeURIComponent('throw new TypeError("Failed to fetch dynamically imported module")')}`
+  const store = new Map()
+  const sessionStorage = {
+    getItem: (k) => store.has(k) ? store.get(k) : null,
+    setItem: (k, v) => store.set(k, String(v)),
+  }
+  let reloads = 0
+  const location = { reload() { reloads++ } }
+  const navigator = { onLine: true }
+
+  const first = boot()
+  await launchModule(entry)(first.document, first.window, navigator, sessionStorage, location)
+  assert.equal(reloads, 1, 'first transient TypeError reloads automatically')
+  assert.equal(first.mode(), 'ready', 'does not flash load-error before reload')
+  assert.equal(first.failed(), 0)
+
+  const second = boot()
+  await launchModule(entry)(second.document, second.window, navigator, sessionStorage, location)
+  assert.equal(reloads, 1, 'second failure within 30s does not loop')
+  assert.equal(second.mode(), 'load-error')
+  assert.equal(second.failed(), 1)
+  assert.equal(second.heading.focused, true)
 })

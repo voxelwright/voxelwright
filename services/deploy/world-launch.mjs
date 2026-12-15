@@ -30,12 +30,28 @@ function startRealm(preloads) {
 }
 
 // Dynamic import rejects for network, parse, linkage and evaluation failures.
+// A transient 5xx on one chunk during a cold-edge burst poisons that chunk's entry in the page's
+// ES module map, so one automatic reload (guarded by sessionStorage) heals first visits before
+// showing the fallback card.
 async function loadRealm(entry) {
   const root = document.documentElement
   if (root.getAttribute('data-launch') !== 'ready') return
   try {
     await import(entry)
-  } catch {
+  } catch (err) {
+    try { console.error('loadRealm failed:', err) } catch {}
+    if (err instanceof TypeError && (typeof navigator === 'undefined' || navigator.onLine !== false) && typeof sessionStorage !== 'undefined' && typeof location !== 'undefined') {
+      try {
+        const key = 'vw:load-retry'
+        const prev = JSON.parse(sessionStorage.getItem(key) || 'null')
+        const now = Date.now()
+        if (!prev || prev.entry !== entry || !(now - prev.at < 30000)) {
+          sessionStorage.setItem(key, JSON.stringify({ entry, at: now }))
+          location.reload()
+          return
+        }
+      } catch {}
+    }
     window.villageLoading?.fail()
     root.setAttribute('data-launch', 'load-error')
     document.getElementById('public-fallback-title').focus()
