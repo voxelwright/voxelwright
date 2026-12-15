@@ -136,24 +136,41 @@ export function createTrafficReactive(tc: TrafficShared) {
             const hole = !tc.o.land.world_kind(x, f - 1, z) && (!tc.o.land.world_kind(x, f - 2, z) || !tc.o.land.world_kind(x, f - 3, z))
             const heap = tc.isSolidBuildingMat(tc.o.land.world_kind(x, Math.floor(baseY + 8), z) & 15)
               || (tc.o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0 && tc.o.land.world_kind(x, Math.floor(baseY + 7), z) !== 0)
+              || (tc.o.land.world_kind(x, Math.floor(baseY + 2), z) !== 0 && tc.o.land.world_kind(x, Math.floor(baseY + 4), z) !== 0)
               || (by <= -1_000_000 && g > -25 && f - g > 8)
             if (hole || heap) { broken = true; bad++; sx += px; sz += pz }
           }
         }
-        if (broken) { r.blocked = true; blockedRoads.add(r.key) }
+        if (broken) {
+          const wasBlocked = r.blocked
+          r.blocked = true
+          blockedRoads.add(r.key)
+          if (!wasBlocked && tc.streetMacro) {
+            for (let ti = 0; ti < tc.traffic.length; ti++) {
+              const car = tc.traffic[ti]
+              if (car.macro && (car.road === r || car.next === r)) tc.streetMacro.detoured(car.macro)
+            }
+          }
+        }
       }
       if (bad) {
         const cx = sx / bad, cz = sz / bad
         if (!tc.craters.some((h) => Math.hypot(h.x - cx, h.z - cz) < 24)) tc.craters.push({ x: cx, z: cz, r: s.radius + 10 })
       }
-      if ((s.retries ?? 0) > 0) tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 2.0, retries: s.retries! - 1 })
+      if ((s.retries ?? 0) > 0) tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: s.retries! - 1 })
       for (const c of tc.parked.values()) if (!vehicleThingOf(c.lifecycle) && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach + c.model.long) { settle(c, true); tc.syncVehicle(c) }
     }
   }
 
   const shaken = (view: View) => {
     const simTime = tc.simTimeNow()
-    if (tc.o.cuts) { if (tc.o.cuts.length < tc.cutsHeard) tc.cutsHeard = 0; for (; tc.cutsHeard < tc.o.cuts.length; tc.cutsHeard++) tc.looks.push({ at: tc.o.cuts[tc.cutsHeard].at, radius: tc.o.cuts[tc.cutsHeard].radius, when: simTime + 1.0, retries: 4 }) }
+    if (tc.o.cuts) {
+      if (tc.o.cuts.length < tc.cutsHeard) tc.cutsHeard = 0
+      for (; tc.cutsHeard < tc.o.cuts.length; tc.cutsHeard++) {
+        // Probe immediately on newly settled rubble/cuts so approaching cruisers reroute on the same tick (#1774).
+        tc.looks.push({ at: tc.o.cuts[tc.cutsHeard].at, radius: tc.o.cuts[tc.cutsHeard].radius, when: simTime, retries: 4 })
+      }
+    }
     if (tc.o.shocks.length < tc.heard) tc.heard = 0
     for (; tc.heard < tc.o.shocks.length; tc.heard++) {
       const s = tc.o.shocks[tc.heard], reach = s.radius * 3 + 40

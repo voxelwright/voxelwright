@@ -157,6 +157,15 @@ A race barricade works the other way round. While it stands, `seal` closes its a
 
 In a race, `features/racing.ts` puts the breakers near its course into the world with `stampBoxes`, which writes each 20 cm voxel as one box of 10 cm cells, passes car hits to `hit`, steps the field each frame, and tells the pursuit director where each one landed (`breakerCollapse`). [Pursuit breakers](/racing#pursuit-breakers) in the racing page says how a car brings one down.
 
+### Open-world San Francisco pursuit breakers
+
+In open-world San Francisco free roam and police chases, [pursuit-breakers.ts](https://github.com/voxelwright/voxelwright/blob/main/games/voxels-world/places/sf/pursuit-breakers.ts) and [features/pursuit-breakers.ts](https://github.com/voxelwright/voxelwright/blob/main/games/voxels-world/places/sf/features/pursuit-breakers.ts) place twelve destructible corridor set pieces across six high-speed arterials (The Embarcadero, Market Street, Broadway/Columbus, Van Ness/Polk, SoMa, and Marina Boulevard) covering four archetypes: timber/steel scaffolding arches, giant marquee signs, elevated timber water towers, and heavy steel construction gantries.
+
+Each trap keeps all placement, recipes, and police reactions in Layer 3 (`games/voxels-world/`) while building directly on the engine's `4³` Sparse Brick Volume `RegionHandle` O(1) detach, swept `20–40 cm` (`2–4 cell`) breakaway support legs, and batched `BMD2` rubble settling:
+
+- **High-speed shear (`120–150 mph`):** Clipping any tagged lower support column cleanly shears that column with a tuned `5–12%` tactile speed dip without halting or tunneling, detaching the brick-aligned overhead payload so it reaches cruiser roof height and the carriageway **0.5–1.5 s** behind the player's bumper.
+- **Cruiser impact & settled rubble rerouting:** While a detached payload falls, the controller tests each nearby cruiser's roof and body footprint against the solid overhead deck in the payload's exact local OBB frame: direct roof contact wakes and wrecks the cruiser (`crushed`), while a glancing rim contact slows it briefly before restoring pace (`deflected`), reporting both to [police.ts](https://github.com/voxelwright/voxelwright/blob/main/games/voxels-world/src/police.ts) (`onPursuitBreakerImpact`). In paged mode, a fallen trap waits for `BMD2` rubble confirmation (`onRubbleSettled`, including retries after transient refusal) before registering a `60 s` roadblock, deduplicated router crater handle (released on TTL expiry or reset), and immediate street rubble probe. `StreetMacro` replans pursuing interceptors around the crater, while local driving (`kits/open-world/street/`) U-turns onto clear opposite or adjacent roads (verifying chord clearance against craters and solid walls) or retires boxed-in units once out of sight. Each triggered trap stays collapsed for the current physics epoch until world reset.
+
 ## Checks
 
 ```sh
@@ -165,6 +174,7 @@ node engine/test/junction-graph.mjs
 node kits/test/street-macro.mjs
 node engine/test/racing-ai.mjs
 node engine/test/racing-breakers.mjs
+node games/voxels-world/test/sf-pursuit-breakers.mjs
 node kits/test/junction-release.mjs [--dist <a built realm>]
 ```
 

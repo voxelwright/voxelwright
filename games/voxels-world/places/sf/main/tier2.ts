@@ -492,10 +492,30 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       if (told.ploughed.length) playFeat?.delivery?.ctrl?.northBeach?.contact(car.id, told.ploughed)
       playFeat?.roam?.contact(car, told, physicalOnly)
     },
+    onRubbleSettled: (box, fromPagedBmd2) => {
+      if (playFeat?.pursuitBreakers) {
+        playFeat.pursuitBreakers.onRubbleSettled(box)
+      } else if (fromPagedBmd2) {
+        const cx = 0.5 * (box[0] + box[3]), cy = box[1], cz = 0.5 * (box[2] + box[5])
+        const r = Math.max(18, Math.round(0.5 * Math.hypot(box[3] - box[0], box[5] - box[2])))
+        if (playFeat?.police) playFeat.police.onRubbleRoadblock(cx, cy, cz, r)
+        else cuts.push({ at: [cx, cy, cz], radius: r })
+      }
+    },
+    onRubbleRejected: (box) => {
+      playFeat?.pursuitBreakers?.onRubbleRejected(box)
+    },
+    onSbvUpdate: (descs, count, posF64) => {
+      playFeat?.pursuitBreakers?.observeSbvs(descs, count, posF64)
+    },
+    onLoosePiecesStep: (born, movingPieces, goneIds) => {
+      playFeat?.pursuitBreakers?.observePieces(born, movingPieces, goneIds)
+    },
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => {
     localUi?.moverLost()
+    playFeat?.pursuitBreakers?.reset()
     // A transfer interrupted during backoff cannot save the old car.
     // The replacement has now discarded the old bodies and their ids.
     localUi?.remembering.hold('pickup', false)
@@ -1201,7 +1221,10 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       playFeat?.interiors?.exit()
       recovery?.release('busted', from)
     },
-    resetting: localUi.resetting, afterDissolve: pipelines.afterDissolve,
+    resetting: localUi.resetting, cuts,
+    registerRegion: moverBridge.registerRegion,
+    registerBreakaway: moverBridge.registerBreakaway,
+    afterDissolve: pipelines.afterDissolve,
     firstPicture: pipelines.firstPicture, nearPicture: pipelines.nearPicture,
     place: ctx.place,
     compat,
