@@ -69,6 +69,7 @@ async function runUnitChecks() {
       hiddenWarmupFrames: 2,
       pollMs: 5,
       stageTimeoutMs: 5000,
+      worldTimeoutMs: 90_000,
       shaderTimeoutMs: 360_000,
       getSpawnCenterCells: () => [521250, 180, 663400],
       checkWorldSectors: () => ({
@@ -175,7 +176,8 @@ async function runUnitChecks() {
       steps.join(',') === 'world,fleet,shaders',
       `loader steps emitted strictly in order (${steps.join(' -> ')})`,
     )
-    check(reports.some(([stage, , detail, timeout]) => stage === 'world' && detail && timeout === 5000)
+    check(reports.some(([stage, , detail, timeout]) => stage === 'world' && detail && timeout === 90_000)
+      && reports.some(([stage, , , timeout]) => stage === 'fleet' && timeout === 5000)
       && reports.some(([, , detail]) => detail?.includes('/10'))
       && reports.some(([, , detail]) => detail === 'Drawing the first frames')
       && reports.at(-1)[2] === 'Finishing the first frames', 'gate reports the timeout, live sector count, warm frames and queue drain')

@@ -1321,6 +1321,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     },
     isStopped: () => deviceLoss.isLost() || gpuSvc.gpuGeneration !== bootGen || ctx.signal.aborted,
     stageTimeoutMs: phone ? 45_000 : 30_000,
+    // A cold 25 Mbps load can transfer 170 MB alongside the initial survey and required tiles.
+    worldTimeoutMs: STREAM ? 90_000 : undefined,
     // Cold night variants compile serially on some desktop drivers. Only shader preparation can borrow this time.
     shaderTimeoutMs: !phone && (graphics.activeTier === 'ultra' || graphics.activeTier === 'high') ? 360_000 : undefined,
   })
