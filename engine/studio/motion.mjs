@@ -15,7 +15,7 @@ export const motionTools = [
       donor: { type: 'string', description: 'Restrict missing gait slots to one shipped donor. Embedded takes win.' },
       fps: { enum: [30, 60, 120], type: 'integer' },
       seed: { type: 'integer', minimum: 0, maximum: 4294967295, description: 'Interruption fuzzer seed.' },
-      scenario: { type: 'string', enum: ['stride', 'reverse', 'wall', 'late', 'fuzz'] },
+      scenario: { type: 'string', enum: ['stride', 'stroll', 'reverse', 'wall', 'late', 'fuzz'] },
     }),
   },
   {

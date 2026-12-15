@@ -47,6 +47,9 @@ for (const fps of [30, 60, 120]) {
   assert.deepEqual(diagnose(a.trace).findings, [])
   assert.deepEqual(a.trace, b.trace)
   assert.equal(hash(a.palettes), hash(b.palettes))
+  const stroll = replay({ ...options, scenario: 'stroll', rig: 'npc-s03-doorsmash-rider' })
+  assert.ok(stroll.trace.frames.some(f => f.kneeCm?.retarget?.length === 2))
+  assert.ok(!diagnose(stroll.trace).findings.some(f => f.symptom === 'backwards knee'), 'borrowed stroll bent the knee backwards')
   const borrowed = { ...options, rig: clerk, donor: 'style-c' }
   const control = replay(borrowed)
   assert.deepEqual(diagnose(control.trace).findings, [])

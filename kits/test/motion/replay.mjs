@@ -8,7 +8,7 @@ import { skinnedMiddle } from './skin.mjs'
 import { interruptions, street } from './street.mjs'
 
 export const hash = data => createHash('sha256').update(data instanceof ArrayBuffer ? new Uint8Array(data) : data).digest('hex')
-export const scenarios = ['stride', 'reverse', 'wall', 'late', 'fuzz']
+export const scenarios = ['stride', 'stroll', 'reverse', 'wall', 'late', 'fuzz']
 const gaits = ['idle', 'stroll', 'briskWalk', 'walk', 'run', 'sprint']
 
 function* script(scenario, fps, seed) {
@@ -16,6 +16,7 @@ function* script(scenario, fps, seed) {
   const walk = 0.32
   const segments = {
     stride: [[0.5, 0], [1.6, walk], [0.9, 0]],
+    stroll: [[0.5, 0], [2.5, 0.2], [0.9, 0]],
     reverse: [[0.5, 0], [1.2, 1], [1.2, 1, Math.PI], [0.9, 0]],
     wall: [[2, 1, -Math.PI / 9]],
     late: [[3, walk]],

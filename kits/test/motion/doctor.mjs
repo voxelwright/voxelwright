@@ -8,6 +8,16 @@ import { rotationDegrees } from './skin.mjs'
 
 const hands = ['leftHand', 'rightHand']
 
+// Signed model-space knee offset from the line joining hip and ankle.
+// The straight stroll faces -Z. Positive means behind the line.
+export function kneeBend(wm, [hip, knee, ankle]) {
+  const h = hip*16 + 12, k = knee*16 + 12, a = ankle*16 + 12
+  const x = wm[a] - wm[h], y = wm[a+1] - wm[h+1], z = wm[a+2] - wm[h+2]
+  const along = ((wm[k]-wm[h])*x + (wm[k+1]-wm[h+1])*y + (wm[k+2]-wm[h+2])*z) / (x*x + y*y + z*z)
+  return wm[k+2] - wm[h+2] - along*z
+}
+const knees = (rig, wm) => [rig.legL, rig.legR].map(leg => 10 * kneeBend(wm, leg))
+
 function sampler(asset) {
   const n = asset.nodes.length
   const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3)
@@ -32,7 +42,7 @@ function sampler(asset) {
       const node = asset.bones[key]
       return { q: r.slice(node * 4, node * 4 + 4), bend: rotationDegrees(r, node * 4, asset.nodes[node].rotation, 0) }
     })
-    return { turns, wrists }
+    return { turns, wrists, knees: knees(rig, wm) }
   }
 }
 
@@ -72,14 +82,16 @@ export function probe(mesh) {
       return rotationDegrees(inst.outR, node * 4, mesh.nodes[node].rotation, 0)
     })
     const hip = mesh.bones.hips * 4
-    return { source: wrists, retarget, graph: { wristDegrees,
+    const kneeCm = inst.activeClip === mesh.clipAliases.stroll
+      ? { source: raw.knees, retarget: baked?.knees, contact: knees(rig, inst.worldMats) } : undefined
+    return { source: wrists, retarget, kneeCm, graph: { wristDegrees,
       hips: Array.from(inst.outR.subarray(hip, hip+4)),
       inertializing: inst.inertializer.active, previousClip: mesh.clips[inst.prevClip]?.name ?? null } }
   }
 }
 
 const stages = ['source', 'retarget', 'graph', 'contact']
-export function diagnose({ frames, rig, clips, fps }) {
+export function diagnose({ frames, rig, clips, fps, scenario }) {
   const findings = new Map()
   const patches = [[], []], lateral = [[], []]
   let airborne = 0, anchor, drift, peakSlipCm = 0, peakSinkCm = 0
@@ -104,6 +116,12 @@ export function diagnose({ frames, rig, clips, fps }) {
         flag('source', 'sideways wrist', joint, f.source[i].bend, 'deg', 65, 'recorded wrist offset')
       }
       flag('graph', 'fitted wrist', joint, f.graph.wristDegrees[i], 'deg', 20, 'free-arm fit or blend residual')
+    }
+    if (scenario === 'stroll' && f.kneeCm) {
+      for (const [stage, bends] of Object.entries(f.kneeCm)) {
+        bends?.forEach((bend, k) => flag(stage, 'backwards knee', k ? 'rightKnee' : 'leftKnee', bend, 'cm', 0,
+          'knee behind the hip-ankle line on a straight stroll'))
+      }
     }
     for (const arm of f.retarget ?? [])
       flag('retarget', 'arm deformation', arm.joint, arm.degrees, 'deg', 20, 'borrowed model-space turn differs from donor')
