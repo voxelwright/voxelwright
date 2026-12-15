@@ -1,7 +1,7 @@
 // Highway grade-separation, cross-lane sidewalk, and embankment surface check (#1824).
 //
 //   node engine/sf/check-highway-grades.mjs --tiles <tilesDir> --graphs <graphDir> --kerbs <kerbs.bin> --bridges <bridges.bin> [--core engine/page/core.wasm] [--box x0,z0,x1,z1] [--json out.json]
-//   node engine/sf/check-highway-grades.mjs --dist engine/dist-sf [--box x0,z0,x1,z1]
+//   node engine/sf/check-highway-grades.mjs --dist engine/dist-sf [--require-footbridge] [--box x0,z0,x1,z1]
 //
 // Reads generated L0 tiles + kerbs.bin through engine/page/core.wasm and checks:
 //   (1) No concrete/sidewalk strips cutting across active ground motorway lanes.
@@ -15,7 +15,17 @@ import { join, resolve } from 'node:path'
 
 const here = new URL('..', import.meta.url).pathname
 const { values: options } = parseArgs({
-  options: Object.fromEntries(['dist', 'tiles', 'graphs', 'kerbs', 'bridges', 'core', 'box', 'json'].map(k => [k, { type: 'string' }])),
+  options: {
+    dist: { type: 'string' },
+    tiles: { type: 'string' },
+    graphs: { type: 'string' },
+    kerbs: { type: 'string' },
+    bridges: { type: 'string' },
+    core: { type: 'string' },
+    box: { type: 'string' },
+    json: { type: 'string' },
+    'require-footbridge': { type: 'boolean' },
+  },
 })
 const arg = (name, fallback = null) => options[name] ?? fallback
 
@@ -488,6 +498,28 @@ if (widest < 8) failedControls++
 controlResults.push({ name: '16th St clear width past post (10 cm strips)', ok: widest, total: 19,
   share: +(widest / 19).toFixed(2), pass: widest >= 8 })
 
+// The approach paths and the graph tag can both pass with no bridge in the
+// pack. Follow way 402330361 across both carriageways, clear of the ramps.
+const span = { samples: 0, missing: 0, steps: 0 }
+let previousDeck
+const [westX, westZ, eastX, eastZ] = [525290, 710002, 525540, 709887]
+const intervals = Math.ceil(Math.hypot(eastX - westX, eastZ - westZ))
+for (let i = 0; i <= intervals; i++) {
+  const x = westX + Math.round((eastX - westX) * i / intervals)
+  const z = westZ - Math.round((westZ - eastZ) * i / intervals)
+  const y = api.bay_bridge_y(x, z, 1)
+  span.samples++
+  if (y <= surfAt(x, z)) {
+    span.missing++
+    previousDeck = undefined
+  } else {
+    if (previousDeck != null && Math.abs(y - previousDeck) > 2) span.steps++
+    previousDeck = y
+  }
+}
+const brokenSpan = span.missing > 0 || span.steps > 0
+const failSpan = options['require-footbridge'] && brokenSpan
+
 // The mapped crossing touches a yard/pavement seam east of its axis (#1826).
 // Report the single-cell rise separately from route continuity and surveyed kerbs.
 const crossingStepCm = 10 * (surfAt(536406, 698950) - surfAt(536406, 698949))
@@ -506,6 +538,7 @@ console.log(`  steep yard concrete (diagnostic): ${yard.reduce((n, c) => n + c.n
 for (const c of yard.filter(c => c.n >= 4)) console.log(`      ${c.n} (${c.sheer} sheer) at [${c.x}, ${c.z}]`)
 console.log(`  (3) steep off-grade motorway embankment asphalt: ${bankAsphalt}/${bankSamples} samples, ${failingBankAsphalt.length} failing clusters (>=4):`)
 for (const c of failingBankAsphalt.slice(0, 15)) console.log(`      ${c.n} at [${c.x}, ${c.z}] maxSlope=${(c.maxSlope * 100).toFixed(0)}% maxDy=${(c.maxDy / 10).toFixed(1)}m`)
+console.log(`  22nd St footbridge (${failSpan ? 'FAIL' : brokenSpan ? 'missing or broken' : 'ok'}): ${span.missing}/${span.samples} missing deck samples, ${span.steps} steps above 20 cm`)
 console.log(`  16th St yard-to-pavement rise at [536406, 698949]: ${crossingStepCm} cm`)
 console.log(`  (4) legitimate controls (${controlResults.length} checked, ${failedControls} failed):`)
 for (const c of controlResults) console.log(`      ${c.pass ? 'ok  ' : 'FAIL'} ${c.name}: ${c.ok}/${c.total} (${Math.round(c.share * 100)}%)`)
@@ -519,6 +552,7 @@ if (outJson) {
         label,
         tiles: tileKeys.size,
         crossingStepCm,
+        footbridge: span,
         pinResults,
         axisSamples,
         axisGaps,
@@ -540,6 +574,6 @@ if (outJson) {
   )
 }
 
-const totalFails = axisGaps.length + failingLane.length + failingBankConcrete.length + failingBankAsphalt.length + failedControls
-console.log(`${totalFails ? 'FAIL' : 'pass'}: ${failingLane.length} cross-lane clusters, ${failingBankConcrete.length} embankment-concrete clusters, ${failingBankAsphalt.length} embankment-asphalt clusters, ${axisGaps.length} axis gaps, ${failedControls} failed controls`)
+const totalFails = axisGaps.length + failingLane.length + failingBankConcrete.length + failingBankAsphalt.length + failedControls + (failSpan ? 1 : 0)
+console.log(`${totalFails ? 'FAIL' : 'pass'}: ${failingLane.length} cross-lane clusters, ${failingBankConcrete.length} embankment-concrete clusters, ${failingBankAsphalt.length} embankment-asphalt clusters, ${axisGaps.length} axis gaps, ${failedControls} failed controls${failSpan ? ', broken footbridge' : ''}`)
 process.exit(totalFails ? 1 : 0)

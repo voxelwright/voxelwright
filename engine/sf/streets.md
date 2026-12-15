@@ -60,7 +60,7 @@ The inputs never hold business names or mailing addresses: only the DataSF regis
 cd engine
 node test/street.mjs [--parts cars,marks,shots] [--no-build] [--places "Powell,Castro"]
 node test/sf-life.mjs [--no-build]
-node sf/check-highway-grades.mjs [--dist dist-sf] [--tiles DIR --graphs DIR --kerbs FILE --bridges FILE] [--box x0,z0,x1,z1]
+node sf/check-highway-grades.mjs [--dist dist-sf] [--require-footbridge] [--tiles DIR --graphs DIR --kerbs FILE --bridges FILE] [--box x0,z0,x1,z1]
 node sf/street-shots.mjs --out ~/.village/engine/sf/street-2/new [--only city|realm]
 ~/.village/engine/bay/venv/bin/python -I sf/street_checks.py ~/.village/engine/sf/street-2/new
 ~/.village/engine/bay/venv/bin/python -I sf/street_sheet.py photos ~/.village/engine/sf/street-2/new
