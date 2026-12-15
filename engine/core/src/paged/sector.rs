@@ -82,6 +82,25 @@ impl Sector {
         surface::read(b[2] >> 28, b[4], attrs, bit)
     }
 
+    /// Reads all 64 full 32-bit `SurfaceAttr` words for brick `id`.
+    pub fn attrs(self, arena: &Arena, id: usize) -> [u32; 64] {
+        if self.root & UNIFORM != 0 {
+            return [surface::surface(self.root as Kind); 64];
+        }
+        let ptr = self.address(arena, id);
+        let mut out = [0u32; 64];
+        if ptr != 0 {
+            let b = arena.read(ptr);
+            let mode = b[2] >> 28;
+            let attr_off = b[2] & OFFSET;
+            let block = if attr_off != 0 { arena.read(attr_off) } else { &[] };
+            for bit in bits(mask(b)) {
+                out[bit] = surface::read(mode, b[4], block, bit);
+            }
+        }
+        out
+    }
+
     /// Look the directory and pointer table up only once per brick, even
     /// for a blast that tests thousands of candidates for a small opening.
     pub fn cells(self, arena: &Arena, id: usize) -> [Kind; 64] {

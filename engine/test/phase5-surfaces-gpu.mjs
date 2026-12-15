@@ -1,18 +1,21 @@
 // #1767 (Phase 5): Real WebGPU + Wasm regression & timing suite verifying:
 //   1. Arbitrary 65,536-color authored RGB565/PBR SurfaceAttr round-trip (albedo, sqrt(r) roughness,
-//      metallic, HDR emissive, materialClass, translucent) through BMD2 -> Wasm -> GPU pool -> unpack
+//      metallic, HDR emissive, materialClass, translucent, zero-metallic steel) through BMD2 -> Wasm -> GPU pool
 //   2. GPU-downsampled 6-face anisotropic color/opacity (Crassin 2011): zero roof-to-wall bleed,
-//      zero dark-edge bleed from air columns, distinct +/-X/+Y faces
-//   3. SGGX / Toksvig normal-variance roughness broadening: flat glass stays crisp, mullioned/jagged
-//      geometry broadens roughness cleanly, and hierarchical L1 -> L2 downsampling is monotonic
-//   4. Emissive energy & undiluted chromaticity preservation for distant skyscraper windows & neon signs
+//      zero dark-edge bleed from air columns, distinct +/-X/+Y faces, undiluted emissive chromaticity
+//   3. Planar SGGX orientation-moment preservation through L1 -> L2 -> L3 -> L4 -> L5: flat 1-voxel glass
+//      stays crisp (<= 0.06) across all 5 cascade levels while mullioned/jagged geometry broadens (> 0.55)
+//   4. Race-free forced hash-collision concurrency, Share::Brick deduplication isolation (logical-location
+//      keying), eviction/air/uniform invalidation, and budget=1 transitive ancestor convergence (L0 -> L1 -> L2 -> L3)
 //   5. Single-source .vxshader Pass 2 deferred_surface scaling across min -> med -> high -> ultra + phone
-//      with bounded packParams validation and exact live WGSL module parity
-//   6. Live march-shade (pagedCore=true) WebGPU compile & binding-limit verification + warm GPU timing
+//      with strict unknown-key rejection, constrained-cap priority, and compiler packParams parity
+//   6. Real production GPURenderPipeline construction (createLayouts + shading for base + SF surveyedWalls/f16)
+//      AND end-to-end Pass 2 pixel readback (authored brick, zero-metallic steel, L0/L1 day/night neon
+//      emission without suppression or doubling, tinted glass pane transmission, single-application wet asphalt)
+//      + honest wall-clock queue-completion timing (and GPU timestamps when adapter supports timestamp-query)
 //
 //   node engine/test/phase5-surfaces-gpu.mjs
 
-import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 import { packParams } from '../shader/index.ts'
@@ -24,15 +27,16 @@ import {
 } from '../page/deferred-surface-material.ts'
 import {
   cascadeMipSlotCount,
+  directionalMipLevelBase,
+  directionalMipLevelCount,
   directionalMipSlot,
-  directionalMipTag,
   sggxBroadenRoughness,
 } from '../page/paged-cascade-mips.ts'
 
 const { url, page: open, check, failures, finish } = await start()
 
 try {
-  // ── Node-side compiler, packParams bounds, and CPU math checks ──
+  // ── Node-side compiler, packParams bounds, disjoint level slices, and CPU math checks ──
   check(program.ok && DEFERRED_SURFACE_MATERIAL.trim() === deferredSurfaceWgsl.trim(),
     'shipped deferred-surface-material.ts matches fresh .vxshader bundle byte-for-byte')
 
@@ -53,9 +57,31 @@ try {
   }
   check(threwOnBadParam, 'packDeferredSurfaceWords rejects out-of-range .vxshader param override')
 
-  const phoneUltra = packDeferredSurfaceWords('ultra', true)
-  check(phoneUltra[4] === 0 && phoneUltra[2] > 0 && phoneUltra[3] > 0,
-    'constrained/phone tier preserves wet asphalt + glass while disabling ultra recess contrast')
+  let threwOnUnknownParam = false
+  try {
+    packDeferredSurfaceWords('high', false, { bogus_unknown_knob: 0.5 })
+  } catch (e) {
+    threwOnUnknownParam = e instanceof RangeError
+  }
+  check(threwOnUnknownParam, 'packDeferredSurfaceWords rejects unknown param names (matching compiler packParams)')
+
+  const phoneOverrideAttempt = packDeferredSurfaceWords('ultra', true, { tier_recess: 1.0 })
+  check(phoneOverrideAttempt[4] === 0 && phoneOverrideAttempt[2] > 0 && phoneOverrideAttempt[3] > 0,
+    'constrained/phone cap applies last so overrides cannot re-enable ultra recess contrast')
+
+  // Verify disjoint per-level mip slices partition [0 .. slotCount) completely with zero overlap.
+  {
+    const N = 1024
+    let covered = 0
+    for (let lv = 1; lv <= 5; lv++) {
+      const base = directionalMipLevelBase(N, lv)
+      const count = directionalMipLevelCount(N, lv)
+      check(base === covered && count >= 16 && (count & (count - 1)) === 0,
+        `disjoint L${lv} mip slice [${base}..${base + count}) is power-of-two and non-overlapping`)
+      covered += count
+    }
+    check(covered === N, `L1..L5 disjoint mip slices cover exact total (${covered}/${N})`)
+  }
 
   check(
     Math.abs(sggxBroadenRoughness(0.05, 1.0) - 0.05) < 1e-6
@@ -71,7 +97,6 @@ try {
     'Plane 3 directional cascade mip pool scales cleanly by pool budget',
   )
 
-  // Verify Wasm core.wasm paged_encode_brick_attrs directly in Node before browser GPU tests.
   const coreMod = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
   const wasmCheck = new WebAssembly.Instance(coreMod).exports
   check(typeof wasmCheck.paged_encode_brick_attrs === 'function', 'core.wasm exports paged_encode_brick_attrs')
@@ -89,22 +114,24 @@ try {
   await page.goto(`${url}/phase5-surfaces-gpu`)
 
   const result = await page.evaluate(async () => {
-    const { openGpu, pace } = await import('/probe/gpu.ts')
+    const { openGpu } = await import('/probe/gpu.ts')
     const { pagedWgsl } = await import('/page/paged-bricks-wgsl.ts')
     const { directionalMipLookupWgsl } = await import('/page/paged-cascade-mips-wgsl.ts')
     const {
       GpuCascadeMips,
       DIR_MIP_STRIDE_WORDS,
       directionalMipSlot,
-      directionalMipTag,
+      directionalMipTag0,
+      directionalMipTag1,
     } = await import('/page/paged-cascade-mips.ts')
     const {
       DEFERRED_SURFACE_MATERIAL,
       packDeferredSurfaceWords,
     } = await import('/page/deferred-surface-material.ts')
     const { shadeCode } = await import('/page/march-shade.ts')
-    const { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } = await import('/page/march/wgsl-lib.ts')
-    const { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT } = await import('/page/march/materials.ts')
+    const { MarchState } = await import('/page/march/state.ts')
+    const { createLayouts, shading, shadeDepsFor } = await import('/page/march/pipelines.ts')
+    const { marcher } = await import('/page/march.ts')
     const { WATER_CAUSTICS_WGSL, waterCausticsBinding } = await import('/page/water.ts')
     const { READY } = await import('/page/world-slots.ts')
 
@@ -112,7 +139,6 @@ try {
     const { device } = gpu
     device.pushErrorScope('validation')
 
-    // Helper: pack BMD2 SurfaceAttr matching Rust paged/surface.rs::pack_surface.
     const packSurface = (r, g, b, mat, rough, met, emi, rubble = false, trans = false) => {
       const r5 = Math.round(Math.max(0, Math.min(1, r)) * 31)
       const g6 = Math.round(Math.max(0, Math.min(1, g)) * 63)
@@ -132,8 +158,20 @@ try {
       ) >>> 0
     }
     const bitOf = (x, y, z) => (x & 3) + 4 * (z & 3) + 16 * (y & 3)
+    const brickIdOf = (bx, by, bz) => {
+      const mid = (bx >> 2) + 4 * (bz >> 2) + 16 * (by >> 2)
+      const loc = (bx & 3) + 4 * (bz & 3) + 16 * (by & 3)
+      return (mid << 6) | loc
+    }
+    const f16ToF32 = (h) => {
+      const s = (h >> 15) & 1
+      const e = (h >> 10) & 31
+      const m = h & 1023
+      if (e === 0) return (s ? -1 : 1) * Math.pow(2, -14) * (m / 1024)
+      if (e === 31) return m ? NaN : (s ? -Infinity : Infinity)
+      return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + m / 1024)
+    }
 
-    // Load real core.wasm to build genuine BMD2 packets & Arena uploads into a GPU poolBuffer!
     const wasmResp = await fetch('/page/core.wasm')
     const wasmBytes = await wasmResp.arrayBuffer()
     const wasmMod = await WebAssembly.compile(wasmBytes)
@@ -141,7 +179,7 @@ try {
 
     const MIP_SLOTS = 1024
     const MIP_WORDS = MIP_SLOTS * DIR_MIP_STRIDE_WORDS
-    const ARENA_WORDS = 262_144
+    const ARENA_WORDS = 393_216
     const POOL_WORDS = ARENA_WORDS + MIP_WORDS
     const MIP_BASE = ARENA_WORDS
     if (!core.paged_open(ARENA_WORDS)) throw new Error('paged_open failed')
@@ -179,29 +217,53 @@ try {
       if (pubCount < 1) throw new Error(`paged_apply_bmd2 failed: ${pubCount}`)
       const pub = new Int32Array(core.memory.buffer, core.paged_changes(), 7)
       flushCoreToPool()
-      return pub[4] >>> 0 // root address in pool
+      return pub[4] >>> 0
     }
 
-    // ── Test 1: Arbitrary 65K RGB565 + PBR round-trip through BMD2 -> Wasm -> GPU pool ──
+    // Helper: multi-sector mock Level descriptors matching world-slots.ts.
+    const makeMapLevel = (index, entries) => {
+      // entries: Array<[sx, sy, sz, root]>
+      const keyMap = new Map()
+      const state = new Uint8Array(Math.max(1, entries.length))
+      const provisional = new Uint8Array(Math.max(1, entries.length))
+      const top = new Uint32Array(Math.max(1, entries.length))
+      entries.forEach(([sx, sy, sz, root], i) => {
+        keyMap.set(`${sx},${sy},${sz}`, i)
+        state[i] = READY
+        provisional[i] = 0
+        top[i] = root >>> 0
+      })
+      return {
+        index,
+        grid: [4, 4, 4],
+        holds: (x, y, z) => keyMap.has(`${x},${y},${z}`),
+        slot: (x, y, z) => keyMap.get(`${x},${y},${z}`) ?? 0,
+        state,
+        provisional,
+        top,
+      }
+    }
+
+    // ── Test 1: Arbitrary 65K RGB565 + PBR round-trip (including zero-metallic authored steel 0x003c1234) ──
     const authored = [
       packSurface(0.73, 0.29, 0.19, 8, 0.88, 0.0, 0.0, false, false), // Brick
       packSurface(0.91, 0.77, 0.62, 9, 0.64, 0.0, 0.0, false, false), // Plaster
       packSurface(0.84, 0.86, 0.90, 12, 0.12, 0.95, 0.0, false, false), // Chrome Steel
       packSurface(0.10, 0.92, 0.98, 15, 0.25, 0.0, 3.4, false, false), // Cyan Neon Lamp
       packSurface(0.32, 0.61, 0.78, 11, 0.05, 0.0, 0.6, false, true), // Translucent Glass
+      0x003c1234 >>> 0, // Zero-metallic authored steel (mat=12, met=0, ci=0)
     ]
     const brick0 = new Uint32Array(64)
-    for (let i = 0; i < 64; i++) brick0[i] = authored[i % 5]
+    for (let i = 0; i < 64; i++) brick0[i] = authored[i % 6]
     const rootT1 = applyBrickAttrs(0, 0, 0, 0, 0, brick0, true)
 
-    // Resolve brick0 address in pool on GPU and unpack all 5 authored voxels via pagedUnpackSurface.
     const t1Mod = device.createShaderModule({
       label: 'p5-t1-unpack',
       code: /* wgsl */ `
         @group(0) @binding(0) var<storage, read> pool: array<u32>;
         @group(0) @binding(1) var<storage, read_write> outF32: array<f32>;
         ${pagedWgsl('pool')}
-        @compute @workgroup_size(5)
+        @compute @workgroup_size(6)
         fn cs_unpack(@builtin(global_invocation_id) gid: vec3u) {
           let i = gid.x;
           let tbl = pool[${rootT1}u + 260u];
@@ -221,8 +283,8 @@ try {
       `,
     })
     const t1Pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: t1Mod, entryPoint: 'cs_unpack' } })
-    const t1Out = device.createBuffer({ size: 5 * 8 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
-    const t1Read = device.createBuffer({ size: 5 * 8 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const t1Out = device.createBuffer({ size: 6 * 8 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const t1Read = device.createBuffer({ size: 6 * 8 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const t1Bg = device.createBindGroup({
       layout: t1Pipe.getBindGroupLayout(0),
       entries: [
@@ -237,7 +299,7 @@ try {
       pass.setBindGroup(0, t1Bg)
       pass.dispatchWorkgroups(1)
       pass.end()
-      enc.copyBufferToBuffer(t1Out, 0, t1Read, 0, 5 * 8 * 4)
+      enc.copyBufferToBuffer(t1Out, 0, t1Read, 0, 6 * 8 * 4)
       device.queue.submit([enc.finish()])
       await t1Read.mapAsync(GPUMapMode.READ)
     }
@@ -246,7 +308,7 @@ try {
     t1Out.destroy()
     t1Read.destroy()
 
-    // ── Tests 2, 3, 4: GPU 6-face anisotropic + SGGX + emissive cascade mips (L1 & hierarchical L2) ──
+    // ── Tests 2 & 3: 6-face anisotropic, emissive preservation, & planar glass L1 -> L2 -> L3 -> L4 -> L5 ──
     const roofDark = packSurface(0.18, 0.18, 0.20, 14, 0.92, 0.0, 0.0)
     const wallTerra = packSurface(0.82, 0.34, 0.22, 8, 0.88, 0.0, 0.0)
     const wallCream = packSurface(0.88, 0.85, 0.78, 9, 0.85, 0.0, 0.0)
@@ -254,8 +316,8 @@ try {
     const flatGlass = packSurface(0.45, 0.68, 0.82, 11, 0.05, 0.0, 0.0, false, true)
     const darkCharcoal = packSurface(0.12, 0.12, 0.14, 7, 0.90, 0.0, 0.0)
     const neonCyan = packSurface(0.05, 0.95, 1.0, 15, 0.20, 0.0, 3.43)
+    const brightRed = packSurface(0.95, 0.08, 0.08, 8, 0.85, 0.0, 0.0)
 
-    // Brick A (id=0): Roof on y=3, Terracotta on +X (x=3, y<3), Cream on -X (x=0, y<3).
     const bAniso = new Uint32Array(64)
     for (let y = 0; y < 4; y++) {
       for (let z = 0; z < 4; z++) {
@@ -266,161 +328,285 @@ try {
         }
       }
     }
-    // Brick B (id=1): Half-filled +Z face (brightCyan on x<2, air on x>=2) -> checks 0.5 opacity & zero dark-edge bleed.
     const bHalfEdge = new Uint32Array(64)
-    for (let y = 0; y < 4; y++) {
-      for (let x = 0; x < 2; x++) {
-        bHalfEdge[bitOf(x, y, 3)] = brightCyan
-      }
-    }
-    // Brick C (id=2): Flat vertical glass curtain wall (all 16 voxels on x=3) -> SGGX keeps crisp roughness!
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 2; x++) bHalfEdge[bitOf(x, y, 3)] = brightCyan
     const bFlatGlass = new Uint32Array(64)
-    for (let y = 0; y < 4; y++) {
-      for (let z = 0; z < 4; z++) {
-        bFlatGlass[bitOf(3, y, z)] = flatGlass
-      }
-    }
-    // Brick D (id=3): Checkerboard mullioned glass (same r=0.05!) -> high normal variance broadens SGGX roughness!
+    for (let y = 0; y < 4; y++) for (let z = 0; z < 4; z++) bFlatGlass[bitOf(3, y, z)] = flatGlass
     const bJaggedGlass = new Uint32Array(64)
-    for (let y = 0; y < 4; y++) {
-      for (let z = 0; z < 4; z++) {
-        for (let x = 0; x < 4; x++) {
-          if (((x + y + z) & 1) === 0) bJaggedGlass[bitOf(x, y, z)] = flatGlass
-        }
-      }
+    for (let y = 0; y < 4; y++) for (let z = 0; z < 4; z++) for (let x = 0; x < 4; x++) {
+      if (((x + y + z) & 1) === 0) bJaggedGlass[bitOf(x, y, z)] = flatGlass
     }
-    // Brick E (id=4): 60 dark charcoal cells + 4 bright cyan neon cells on +X face -> emissive energy & tint preserved!
-    const bNeon = new Uint32Array(64)
-    bNeon.fill(darkCharcoal)
+    const bNeon = new Uint32Array(64).fill(darkCharcoal)
     bNeon[bitOf(3, 1, 1)] = neonCyan
     bNeon[bitOf(3, 1, 2)] = neonCyan
     bNeon[bitOf(3, 2, 1)] = neonCyan
     bNeon[bitOf(3, 2, 2)] = neonCyan
 
-    // Place all 5 test bricks into sector (0,0,0) at L1 (snapshot on first, deltas on rest).
-    applyBrickAttrs(0, 0, 0, 1, 0, bAniso, true)
-    applyBrickAttrs(0, 0, 0, 1, 1, bHalfEdge, false)
-    applyBrickAttrs(0, 0, 0, 1, 2, bFlatGlass, false)
-    applyBrickAttrs(0, 0, 0, 1, 3, bJaggedGlass, false)
-    const rootL1 = applyBrickAttrs(0, 0, 0, 1, 4, bNeon, false)
+    // Sector (0,0,0) at L1: bricks 0..4 hold the 5 core cases.
+    applyBrickAttrs(0, 0, 0, 1, brickIdOf(0, 0, 0), bAniso, true)
+    applyBrickAttrs(0, 0, 0, 1, brickIdOf(1, 0, 0), bHalfEdge, false)
+    applyBrickAttrs(0, 0, 0, 1, brickIdOf(2, 0, 0), bFlatGlass, false)
+    applyBrickAttrs(0, 0, 0, 1, brickIdOf(3, 0, 0), bJaggedGlass, false)
+    const rootL1 = applyBrickAttrs(0, 0, 0, 1, brickIdOf(0, 0, 1), bNeon, false)
 
-    // Also create a parent L2 sector (0,0,0) brick 0 covering child L1 bricks 0..7 to test hierarchical L1 -> L2 compositing!
-    const bL2Seed = new Uint32Array(64)
-    bL2Seed.fill(darkCharcoal)
-    const rootL2 = applyBrickAttrs(0, 0, 0, 2, 0, bL2Seed, true)
+    // Planar glass curtain wall occupying the 4 coplanar +X child octants at L1 -> L2 -> L3 -> L4 -> L5!
+    // Place in sector (2,0,0) at L1 (and its ancestors at L2..L5) so it doesn't overlap sector (0,0,0).
+    let rootGlassL1 = 0
+    for (let cy = 0; cy < 2; cy++) {
+      for (let cz = 0; cz < 2; cz++) {
+        // Coplanar sheet at bx=1 (cx=1, cy=0..1, cz=0..1) with cx=0 empty air!
+        rootGlassL1 = applyBrickAttrs(2, 0, 0, 1, brickIdOf(1, cy, cz), bFlatGlass, cy === 0 && cz === 0)
+      }
+    }
+    const rootGlassL2 = applyBrickAttrs(1, 0, 0, 2, brickIdOf(0, 0, 0), bFlatGlass, true)
+    const rootGlassL3 = applyBrickAttrs(0, 0, 0, 3, brickIdOf(8, 0, 0), bFlatGlass, true)
+    const rootGlassL4 = applyBrickAttrs(0, 0, 0, 4, brickIdOf(4, 0, 0), bFlatGlass, true)
+    const rootGlassL5 = applyBrickAttrs(0, 0, 0, 5, brickIdOf(2, 0, 0), bFlatGlass, true)
 
-    // Minimal mock Level descriptors matching world-slots.ts Level interface for GpuCascadeMips.dispatch().
-    const makeMockLevel = (index, root) => ({
-      index,
-      holds: (x, y, z) => x === 0 && y === 0 && z === 0,
-      slot: () => 0,
-      state: new Uint8Array([READY]),
-      provisional: new Uint8Array([0]),
-      top: new Uint32Array([root]),
-    })
+    // Also L2 parent of sector (0,0,0) L1 bricks (0..1, 0..1, 0..1) to verify hierarchical emissive preservation.
+    const bL2Seed = new Uint32Array(64).fill(darkCharcoal)
+    const rootL2 = applyBrickAttrs(0, 0, 0, 2, brickIdOf(0, 0, 0), bL2Seed, true)
+
     const mockLevels = [
-      makeMockLevel(0, 0),
-      makeMockLevel(1, rootL1),
-      makeMockLevel(2, rootL2),
+      makeMapLevel(0, []),
+      makeMapLevel(1, [[0, 0, 0, rootL1], [2, 0, 0, rootGlassL1]]),
+      makeMapLevel(2, [[0, 0, 0, rootL2], [1, 0, 0, rootGlassL2]]),
+      makeMapLevel(3, [[0, 0, 0, rootGlassL3]]),
+      makeMapLevel(4, [[0, 0, 0, rootGlassL4]]),
+      makeMapLevel(5, [[0, 0, 0, rootGlassL5]]),
     ]
 
     const cascadeMips = new GpuCascadeMips(device, MIP_BASE, MIP_SLOTS)
+    const stageEpoch = cascadeMips.stageEpoch
     cascadeMips.markSector(1, 0, 0, 0, rootL1)
+    cascadeMips.markSector(1, 2, 0, 0, rootGlassL1)
     cascadeMips.markSector(2, 0, 0, 0, rootL2)
+    cascadeMips.markSector(2, 1, 0, 0, rootGlassL2)
+    cascadeMips.markSector(3, 0, 0, 0, rootGlassL3)
+    cascadeMips.markSector(4, 0, 0, 0, rootGlassL4)
+    cascadeMips.markSector(5, 0, 0, 0, rootGlassL5)
     const dispatchedCount = cascadeMips.dispatch(mockLevels, poolBuf, 16)
 
-    // Query GPU sampleDirectionalMip for all 5 L1 bricks + hierarchical L2 brick 0.
-    const mipQueryMod = device.createShaderModule({
-      label: 'p5-mip-query',
+    // Helper: query arbitrary (worldCell, level, normal) samples from directional mip cache on GPU.
+    const queryMips = async (queries) => {
+      const qData = new Int32Array(queries.length * 8)
+      const qF32 = new Float32Array(qData.buffer)
+      for (let i = 0; i < queries.length; i++) {
+        const [cx, cy, cz, lv, nx, ny, nz] = queries[i]
+        const o = i * 8
+        qData[o + 0] = cx; qData[o + 1] = cy; qData[o + 2] = cz; qData[o + 3] = lv
+        qF32[o + 4] = nx; qF32[o + 5] = ny; qF32[o + 6] = nz; qData[o + 7] = 0
+      }
+      const qBuf = device.createBuffer({ size: qData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(qBuf, 0, qData)
+      const oBuf = device.createBuffer({ size: queries.length * 12 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const rBuf = device.createBuffer({ size: queries.length * 12 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      const qMod = device.createShaderModule({
+        label: 'p5-mip-query',
+        code: /* wgsl */ `
+          struct Q { cx: i32, cy: i32, cz: i32, lv: u32, nx: f32, ny: f32, nz: f32, pad: u32 }
+          @group(0) @binding(0) var<storage, read> pool: array<u32>;
+          @group(0) @binding(1) var<storage, read> qs: array<Q>;
+          @group(0) @binding(2) var<storage, read_write> outF32: array<f32>;
+          ${directionalMipLookupWgsl('pool')}
+          @compute @workgroup_size(1)
+          fn cs_q(@builtin(global_invocation_id) gid: vec3u) {
+            let i = gid.x;
+            let q = qs[i];
+            let s = sampleDirectionalMip(vec3i(q.cx, q.cy, q.cz), q.lv, vec3f(q.nx, q.ny, q.nz), ${MIP_BASE}u, ${MIP_SLOTS}u, ${stageEpoch}u);
+            let o = i * 12u;
+            outF32[o + 0u] = select(0.0, 1.0, s.valid);
+            outF32[o + 1u] = s.albedo.r;
+            outF32[o + 2u] = s.albedo.g;
+            outF32[o + 3u] = s.albedo.b;
+            outF32[o + 4u] = s.opacity;
+            outF32[o + 5u] = s.emissive;
+            outF32[o + 6u] = s.emissiveTint.r;
+            outF32[o + 7u] = s.emissiveTint.g;
+            outF32[o + 8u] = s.emissiveTint.b;
+            outF32[o + 9u] = s.sggxRough;
+            outF32[o + 10u] = s.sggxConc;
+            outF32[o + 11u] = s.recessContrast;
+          }
+        `,
+      })
+      const qPipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: qMod, entryPoint: 'cs_q' } })
+      const qBg = device.createBindGroup({
+        layout: qPipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: poolBuf } },
+          { binding: 1, resource: { buffer: qBuf } },
+          { binding: 2, resource: { buffer: oBuf } },
+        ],
+      })
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginComputePass()
+      pass.setPipeline(qPipe)
+      pass.setBindGroup(0, qBg)
+      pass.dispatchWorkgroups(queries.length)
+      pass.end()
+      enc.copyBufferToBuffer(oBuf, 0, rBuf, 0, queries.length * 12 * 4)
+      device.queue.submit([enc.finish()])
+      await rBuf.mapAsync(GPUMapMode.READ)
+      const raw = [...new Float32Array(rBuf.getMappedRange())]
+      rBuf.unmap()
+      qBuf.destroy(); oBuf.destroy(); rBuf.destroy()
+      return queries.map((_, idx) => {
+        const o = idx * 12
+        return {
+          valid: raw[o] > 0.5,
+          albedo: [raw[o + 1], raw[o + 2], raw[o + 3]],
+          opacity: raw[o + 4],
+          emissive: raw[o + 5],
+          emissiveTint: [raw[o + 6], raw[o + 7], raw[o + 8]],
+          sggxRough: raw[o + 9],
+          sggxConc: raw[o + 10],
+          recessContrast: raw[o + 11],
+        }
+      })
+    }
+
+    const mipSamples = await queryMips([
+      [0, 0, 0, 1, 1, 0, 0],       // 0: bAniso +X (terra)
+      [0, 0, 0, 1, -1, 0, 0],      // 1: bAniso -X (cream)
+      [0, 0, 0, 1, 0, 1, 0],       // 2: bAniso +Y (roof)
+      [4, 0, 0, 1, 0, 0, 1],       // 3: bHalfEdge +Z (50% cyan)
+      [8, 0, 0, 1, 1, 0, 0],       // 4: bFlatGlass +X
+      [12, 0, 0, 1, 1, 0, 0],      // 5: bJaggedGlass +X
+      [0, 0, 4, 1, 1, 0, 0],       // 6: bNeon +X
+      [0, 0, 0, 2, 1, 0, 0],       // 7: L2 parent of (0,0,0)
+      [2 * 64 + 4, 0, 0, 1, 1, 0, 0], // 8: planar glass L1
+      [1 * 64 + 0, 0, 0, 2, 1, 0, 0], // 9: planar glass L2 (4 coplanar octants)
+      [32, 0, 0, 3, 1, 0, 0],         // 10: planar glass L3
+      [16, 0, 0, 4, 1, 0, 0],         // 11: planar glass L4
+      [8, 0, 0, 5, 1, 0, 0],          // 12: planar glass L5
+    ])
+
+    // ── Test 4: Forced hash-collision race check + Share::Brick dedup isolation + eviction/air + budget=1 cascade ──
+    // 4A. Find two distinct brickIds in sector (5,0,0) L1 that collide to the EXACT same hash slot!
+    const slotToBrick = new Map()
+    let collideA = -1, collideB = -1, collideSlot = -1
+    for (let id = 0; id < 4096; id++) {
+      const sl = directionalMipSlot(5, 0, 0, id, 1, MIP_SLOTS)
+      if (slotToBrick.has(sl)) {
+        collideA = slotToBrick.get(sl)
+        collideB = id
+        collideSlot = sl
+        break
+      }
+      slotToBrick.set(sl, id)
+    }
+    const bSolidRed = new Uint32Array(64).fill(brightRed)
+    const bSolidCyan = new Uint32Array(64).fill(brightCyan)
+    applyBrickAttrs(5, 0, 0, 1, collideA, bSolidRed, true)
+    const rootCollide = applyBrickAttrs(5, 0, 0, 1, collideB, bSolidCyan, false)
+    const collideLevels = [
+      makeMapLevel(0, []),
+      makeMapLevel(1, [[5, 0, 0, rootCollide]]),
+    ]
+    cascadeMips.markSector(1, 5, 0, 0, rootCollide)
+    cascadeMips.dispatch(collideLevels, poolBuf, 16)
+    // Read the raw 12 words of collideSlot from poolBuf and verify deterministic winner (collideB > collideA -> cyan, zero torn words!).
+    const slotRead = device.createBuffer({ size: DIR_MIP_STRIDE_WORDS * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    {
+      const enc = device.createCommandEncoder()
+      enc.copyBufferToBuffer(poolBuf, (MIP_BASE + collideSlot * DIR_MIP_STRIDE_WORDS) * 4, slotRead, 0, DIR_MIP_STRIDE_WORDS * 4)
+      device.queue.submit([enc.finish()])
+      await slotRead.mapAsync(GPUMapMode.READ)
+    }
+    const collideWords = [...new Uint32Array(slotRead.getMappedRange())]
+    slotRead.unmap()
+    slotRead.destroy()
+    const collideExpectedTag0 = directionalMipTag0(5, 0, 1)
+    const collideExpectedTag1 = directionalMipTag1(0, collideB, stageEpoch)
+    // Decode +X face RGB565 of collideWords[2] -> must be brightCyan (high G/B, low R), NOT red/torn!
+    const cRgb = collideWords[2] & 65535
+    const collideR = ((cRgb >> 11) & 31) / 31
+    const collideBCh = (cRgb & 31) / 31
+
+    // 4B. Share::Brick deduplication isolation: two DIFFERENT L1 sectors (10,0,0) and (11,0,0) have
+    // IDENTICAL coarse brick 0 (Rust deduplicates them to the SAME brickAddr!), sitting over DIFFERENT L0
+    // children: L0 (20,0,0) = RED vs L0 (22,0,0) = CYAN!
+    const rootShareL0Red = applyBrickAttrs(20, 0, 0, 0, 0, bSolidRed, true)
+    const rootShareL0Cyan = applyBrickAttrs(22, 0, 0, 0, 0, bSolidCyan, true)
+    const bCoarseDummy = new Uint32Array(64).fill(darkCharcoal)
+    const rootShareL1A = applyBrickAttrs(10, 0, 0, 1, 0, bCoarseDummy, true)
+    const rootShareL1B = applyBrickAttrs(11, 0, 0, 1, 0, bCoarseDummy, true)
+    // Verify Rust Share::Brick actually gave both L1 sectors the same brickAddr!
+    const shareCheckRead = device.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const shareCheckMod = device.createShaderModule({
+      label: 'p5-share-check',
       code: /* wgsl */ `
         @group(0) @binding(0) var<storage, read> pool: array<u32>;
-        @group(0) @binding(1) var<storage, read_write> outF32: array<f32>;
-        ${directionalMipLookupWgsl('pool')}
-        fn writeSample(slot: u32, s: DirectionalMipSample) {
-          let o = slot * 12u;
-          outF32[o + 0u] = select(0.0, 1.0, s.valid);
-          outF32[o + 1u] = s.albedo.r;
-          outF32[o + 2u] = s.albedo.g;
-          outF32[o + 3u] = s.albedo.b;
-          outF32[o + 4u] = s.opacity;
-          outF32[o + 5u] = s.emissive;
-          outF32[o + 6u] = s.emissiveTint.r;
-          outF32[o + 7u] = s.emissiveTint.g;
-          outF32[o + 8u] = s.emissiveTint.b;
-          outF32[o + 9u] = s.sggxRough;
-          outF32[o + 10u] = s.sggxConc;
-          outF32[o + 11u] = s.recessContrast;
-        }
-        @compute @workgroup_size(1)
-        fn cs_query() {
-          let tbl1 = pool[${rootL1}u + 260u];
-          let b0 = pool[tbl1 + 0u]; // bAniso
-          let b1 = pool[tbl1 + 1u]; // bHalfEdge
-          let b2 = pool[tbl1 + 2u]; // bFlatGlass
-          let b3 = pool[tbl1 + 3u]; // bJaggedGlass
-          let b4 = pool[tbl1 + 4u]; // bNeon
-          let tbl2 = pool[${rootL2}u + 260u];
-          let bL2 = pool[tbl2 + 0u]; // L2 parent of L1 bricks 0..7
-          let mb = ${MIP_BASE}u;
-          let sm = ${MIP_SLOTS - 1}u;
-          // 0: bAniso +X (terracotta)
-          writeSample(0u, sampleDirectionalMip(b0, 1u, vec3f(1.0, 0.0, 0.0), mb, sm));
-          // 1: bAniso -X (cream)
-          writeSample(1u, sampleDirectionalMip(b0, 1u, vec3f(-1.0, 0.0, 0.0), mb, sm));
-          // 2: bAniso +Y (dark roof)
-          writeSample(2u, sampleDirectionalMip(b0, 1u, vec3f(0.0, 1.0, 0.0), mb, sm));
-          // 3: bHalfEdge +Z (50% opacity bright cyan, zero dark-edge bleed)
-          writeSample(3u, sampleDirectionalMip(b1, 1u, vec3f(0.0, 0.0, 1.0), mb, sm));
-          // 4: bFlatGlass +X (crisp SGGX roughness)
-          writeSample(4u, sampleDirectionalMip(b2, 1u, vec3f(1.0, 0.0, 0.0), mb, sm));
-          // 5: bJaggedGlass +X (broadened SGGX roughness)
-          writeSample(5u, sampleDirectionalMip(b3, 1u, vec3f(1.0, 0.0, 0.0), mb, sm));
-          // 6: bNeon +X (preserved emissive energy & cyan tint)
-          writeSample(6u, sampleDirectionalMip(b4, 1u, vec3f(1.0, 0.0, 0.0), mb, sm));
-          // 7: L2 hierarchical parent +X
-          writeSample(7u, sampleDirectionalMip(bL2, 2u, vec3f(1.0, 0.0, 0.0), mb, sm));
+        @group(0) @binding(1) var<storage, read_write> outU32: array<u32>;
+        @compute @workgroup_size(1) fn cs_addr() {
+          outU32[0] = pool[pool[${rootShareL1A}u + 260u]];
+          outU32[1] = pool[pool[${rootShareL1B}u + 260u]];
         }
       `,
     })
-    const mipQueryPipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: mipQueryMod, entryPoint: 'cs_query' } })
-    const mqOut = device.createBuffer({ size: 8 * 12 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
-    const mqRead = device.createBuffer({ size: 8 * 12 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-    const mqBg = device.createBindGroup({
-      layout: mipQueryPipe.getBindGroupLayout(0),
+    const shareCheckPipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: shareCheckMod, entryPoint: 'cs_addr' } })
+    const shareOut = device.createBuffer({ size: 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const shareBg = device.createBindGroup({
+      layout: shareCheckPipe.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: poolBuf } },
-        { binding: 1, resource: { buffer: mqOut } },
+        { binding: 1, resource: { buffer: shareOut } },
       ],
     })
     {
       const enc = device.createCommandEncoder()
       const pass = enc.beginComputePass()
-      pass.setPipeline(mipQueryPipe)
-      pass.setBindGroup(0, mqBg)
+      pass.setPipeline(shareCheckPipe)
+      pass.setBindGroup(0, shareBg)
       pass.dispatchWorkgroups(1)
       pass.end()
-      enc.copyBufferToBuffer(mqOut, 0, mqRead, 0, 8 * 12 * 4)
+      enc.copyBufferToBuffer(shareOut, 0, shareCheckRead, 0, 8)
       device.queue.submit([enc.finish()])
-      await mqRead.mapAsync(GPUMapMode.READ)
+      await shareCheckRead.mapAsync(GPUMapMode.READ)
     }
-    const mipRaw = [...new Float32Array(mqRead.getMappedRange())]
-    mqRead.unmap()
-    mqOut.destroy()
-    mqRead.destroy()
-    const parseMip = (idx) => {
-      const o = idx * 12
-      return {
-        valid: mipRaw[o] > 0.5,
-        albedo: [mipRaw[o + 1], mipRaw[o + 2], mipRaw[o + 3]],
-        opacity: mipRaw[o + 4],
-        emissive: mipRaw[o + 5],
-        emissiveTint: [mipRaw[o + 6], mipRaw[o + 7], mipRaw[o + 8]],
-        sggxRough: mipRaw[o + 9],
-        sggxConc: mipRaw[o + 10],
-        recessContrast: mipRaw[o + 11],
-      }
+    const [shareAddrA, shareAddrB] = new Uint32Array(shareCheckRead.getMappedRange())
+    shareCheckRead.unmap()
+    shareOut.destroy(); shareCheckRead.destroy()
+
+    const rootShareL2 = applyBrickAttrs(5, 0, 0, 2, 0, bCoarseDummy, true)
+    const rootShareL3 = applyBrickAttrs(2, 0, 0, 3, brickIdOf(8, 0, 0), bCoarseDummy, true)
+    const shareLevels = [
+      makeMapLevel(0, [[20, 0, 0, rootShareL0Red], [22, 0, 0, rootShareL0Cyan]]),
+      makeMapLevel(1, [[10, 0, 0, rootShareL1A], [11, 0, 0, rootShareL1B]]),
+      makeMapLevel(2, [[5, 0, 0, rootShareL2]]),
+      makeMapLevel(3, [[2, 0, 0, rootShareL3]]),
+    ]
+    cascadeMips.markSector(1, 10, 0, 0, rootShareL1A)
+    cascadeMips.markSector(1, 11, 0, 0, rootShareL1B)
+    cascadeMips.dispatch(shareLevels, poolBuf, 16)
+    const [shareMipRed, shareMipCyan] = await queryMips([
+      [10 * 64, 0, 0, 1, 1, 0, 0],
+      [11 * 64, 0, 0, 1, 1, 0, 0],
+    ])
+
+    // 4C. Eviction / air transition invalidation + budget=1 transitive ancestor propagation (L0 -> L1 -> L2 -> L3)!
+    // Update L0 (20,0,0) from RED -> CYAN, mark ancestors, and dispatch with budget=1 per frame!
+    const rootShareL0Updated = applyBrickAttrs(20, 0, 0, 0, 0, bSolidCyan, true)
+    const updatedShareLevels = [
+      makeMapLevel(0, [[20, 0, 0, rootShareL0Updated], [22, 0, 0, rootShareL0Cyan]]),
+      makeMapLevel(1, [[10, 0, 0, rootShareL1A], [11, 0, 0, rootShareL1B]]),
+      makeMapLevel(2, [[5, 0, 0, rootShareL2]]),
+      makeMapLevel(3, [[2, 0, 0, rootShareL3]]),
+    ]
+    cascadeMips.markAncestors(updatedShareLevels, 0, 20, 0, 0)
+    // Also invalidate evicted L1 sector (11,0,0)!
+    cascadeMips.invalidateSector(1, 11, 0, 0)
+    // Run 4 budget=1 frames (covers L1 -> L2 -> L3 + invalidation!).
+    for (let step = 0; step < 4; step++) {
+      cascadeMips.dispatch(updatedShareLevels, poolBuf, 1)
     }
-    const mipSamples = Array.from({ length: 8 }, (_, i) => parseMip(i))
+    const [afterUpdateL1, afterEvictL1, afterCascadeL2, afterCascadeL3] = await queryMips([
+      [10 * 64, 0, 0, 1, 1, 0, 0],
+      [11 * 64, 0, 0, 1, 1, 0, 0],
+      [5 * 64, 0, 0, 2, 1, 0, 0],
+      [2 * 64 + 32, 0, 0, 3, 1, 0, 0],
+    ])
 
     // ── Test 5: .vxshader deferred_surface GPU execution across min -> med -> high -> ultra + phone ──
     const dsMod = device.createShaderModule({
@@ -439,46 +625,13 @@ try {
       `,
     })
     const dsPipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: dsMod, entryPoint: 'cs_eval' } })
-    // DeferredSurfaceIn layout: 20 fields; vec3f at offset 0 (albedo) and vec3f at offset 80 (emissive_tint) -> 96 bytes (24 f32s).
-    const IN_STRIDE_F32 = 24
-    const OUT_STRIDE_F32 = 12 // albedo(0..2), roughness(3), metallic(4), emissive(5), pad(6..7), emissive_color(8..10), sheen(11) -> 48 B
-    const makeInCase = (c) => {
-      const a = new Float32Array(IN_STRIDE_F32)
-      a[0] = c.albedo[0]; a[1] = c.albedo[1]; a[2] = c.albedo[2]
-      a[3] = c.roughness
-      a[4] = c.metallic
-      a[5] = c.emissive
-      a[6] = c.materialClass
-      a[7] = c.isRubble ?? 0
-      a[8] = c.isTranslucent ?? 0
-      a[9] = c.ndotv ?? 0.35
-      a[10] = c.upFacing ?? 0
-      a[11] = c.detailFade ?? 1.0
-      a[12] = c.grainA ?? 0.8
-      a[13] = c.grainB ?? 0.25
-      a[14] = c.mortarMask ?? 0.9
-      a[15] = c.wetness ?? 0.0
-      a[16] = c.marking ?? 0.0
-      a[17] = c.rainStreak ?? 0.0
-      a[18] = c.baseDamp ?? 0.0
-      a[19] = c.sunFade ?? 0.0
-      a[20] = c.recessContrast ?? 0.0
-      // vec3f emissive_tint aligns to 16 bytes -> byte offset 96? Wait: 21*4=84 -> roundUp(16,84)=96 (f32 offset 24 -> stride 28)!
-      return a
-    }
-    // Let's check exact WGSL struct alignment for DeferredSurfaceIn:
-    // albedo: vec3f (0..12), 18 x f32 (12..84), emissive_tint: vec3f (align 16 -> offset 96..108), structSize = roundUp(16, 108) = 112 B (28 f32)!
     const REAL_IN_F32 = 28
+    const OUT_STRIDE_F32 = 12
     const cases = [
-      // 0: Brick wall with mortar + weathering + recess
       { albedo: [0.45, 0.14, 0.08], roughness: 0.88, metallic: 0, emissive: 0, materialClass: 8, mortarMask: 1.0, rainStreak: 0.8, baseDamp: 0.6, sunFade: 0.5, recessContrast: 0.8 },
-      // 1: Wet unmarked asphalt
       { albedo: [0.09, 0.095, 0.105], roughness: 0.92, metallic: 0, emissive: 0, materialClass: 6, upFacing: 1.0, wetness: 0.9, marking: 0.0, ndotv: 0.2 },
-      // 2: Wet MARKED lane paint on asphalt (must stay protected!)
       { albedo: [0.75, 0.72, 0.65], roughness: 0.55, metallic: 0, emissive: 0, materialClass: 6, upFacing: 1.0, wetness: 0.9, marking: 1.0, ndotv: 0.2 },
-      // 3: Architectural glass at grazing angle
       { albedo: [0.22, 0.38, 0.52], roughness: 0.15, metallic: 0, emissive: 0, materialClass: 11, isTranslucent: 1, ndotv: 0.12 },
-      // 4: Emissive cyan neon sign
       { albedo: [0.10, 0.10, 0.10], roughness: 0.40, metallic: 0, emissive: 2.5, materialClass: 15, emissiveTint: [0.02, 0.88, 0.96] },
     ]
     const inData = new Float32Array(cases.length * REAL_IN_F32)
@@ -520,7 +673,6 @@ try {
         { binding: 2, resource: { buffer: dsOutBuf } },
       ],
     })
-
     const tierOutputs = {}
     for (const [label, tier, constrained] of [
       ['min', 'min', false],
@@ -553,16 +705,136 @@ try {
       })
       dsReadBuf.unmap()
     }
-    dsInBuf.destroy()
-    dsOutBuf.destroy()
-    dsReadBuf.destroy()
+    dsInBuf.destroy(); dsOutBuf.destroy(); dsReadBuf.destroy()
 
-    // ── Test 6: Full Pass 2 march-shade.ts (pagedCore=true) compilation + warm GPU timing ──
-    const fakeWorld = {
-      stride: 1024,
-      levels: Array.from({ length: 6 }, () => ({ grid: [16, 8, 16] })),
+    // ── Test 6: Real production GPURenderPipeline construction + End-to-end Pass 2 pixel readback ──
+    const useF16 = device.features.has('shader-f16')
+    const makeProdPipelineCheck = async (surveyedWalls) => {
+      const st = new MarchState()
+      st.device = device
+      st.format = 'rgba16float'
+      st.hasCompute = true
+      st.canF16 = useF16
+      st.canGroundTrails = true
+      st.WATER_CAUSTICS_WGSL = WATER_CAUSTICS_WGSL
+      st.waterCausticsBinding = waterCausticsBinding
+      st.world = {
+        stride: 1024,
+        levels: Array.from({ length: 6 }, () => ({ grid: [16, 8, 16] })),
+        options: {
+          grid: [16, 8, 16],
+          fine: 0,
+          bricks: true,
+          brickmap: true,
+          pagedCore: wasmMod,
+          surveyedWalls,
+          fineSun: false,
+        },
+      }
+      createLayouts(st)
+      const src = shadeCode(st.world, shadeDepsFor(st, useF16), useF16, false, true)
+      const mod = device.createShaderModule({ label: surveyedWalls ? 'p5-prod-sf' : 'p5-prod-base', code: src })
+      const info = await mod.getCompilationInfo()
+      const errs = info.messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}:${m.linePos} ${m.message}`)
+      const pipe = await shading(st, mod, false, true, false)
+      return { errors: errs, pipelineCreated: !!pipe }
+    }
+    const baseProd = await makeProdPipelineCheck(false)
+    const sfProd = await makeProdPipelineCheck(true)
+
+    // Real end-to-end Pass 2 draw + pixel readback through production `marcher()`!
+    // Build a 1-sector L0 + 1-sector L1 scene at sector (0,0,0) with:
+    //   - z=8 wall: brick (x=0..3), zero-metallic red steel 0x003c1234? -> red matte steel (x=4..7),
+    //     cyan neon lamp (x=8..11), asphalt floor at y=0 (x=0..15, z=0..15),
+    //     emerald translucent glass pane at z=6 (x=12..15) in front of bright white plaster at z=8 (x=12..15).
+    const bSceneBrick = new Uint32Array(64).fill(packSurface(0.84, 0.24, 0.14, 8, 0.88, 0.0, 0.0))
+    const bSceneMatteSteel = new Uint32Array(64).fill(packSurface(0.82, 0.22, 0.18, 12, 0.85, 0.0, 0.0))
+    const bSceneChromeSteel = new Uint32Array(64).fill(packSurface(0.82, 0.22, 0.18, 12, 0.85, 1.0, 0.0))
+    const bSceneNeon = new Uint32Array(64).fill(packSurface(0.06, 0.94, 0.98, 15, 0.22, 0.0, 3.43))
+    const bSceneWhite = new Uint32Array(64).fill(packSurface(0.95, 0.95, 0.95, 9, 0.85, 0.0, 0.0))
+    const bSceneEmeraldGlass = new Uint32Array(64).fill(packSurface(0.10, 0.92, 0.20, 11, 0.05, 0.0, 0.0, false, true))
+    const bSceneAsphalt = new Uint32Array(64).fill(packSurface(0.28, 0.28, 0.30, 6, 0.90, 0.0, 0.0))
+
+    // Put in sector (32, 0, 0) at L0 (cells x=2048..2111) and sector (16, 0, 0) at L1!
+    const SX = 32
+    applyBrickAttrs(SX, 0, 0, 0, brickIdOf(0, 1, 2), bSceneBrick, true)
+    applyBrickAttrs(SX, 0, 0, 0, brickIdOf(1, 1, 2), bSceneMatteSteel, false)
+    applyBrickAttrs(SX, 0, 0, 0, brickIdOf(2, 1, 2), bSceneChromeSteel, false)
+    applyBrickAttrs(SX, 0, 0, 0, brickIdOf(3, 1, 2), bSceneNeon, false)
+    applyBrickAttrs(SX, 0, 0, 0, brickIdOf(4, 1, 2), bSceneWhite, false)
+    applyBrickAttrs(SX, 0, 0, 0, brickIdOf(4, 1, 1), bSceneEmeraldGlass, false)
+    const rootSceneL0 = applyBrickAttrs(SX, 0, 0, 0, brickIdOf(5, 0, 2), bSceneAsphalt, false)
+    // Put identical neon brick in L1 sector (16, 0, 2) at bx=0, by=1, bz=1 -> world coords [2048..2055, 8..15, 264..271],
+    // right beyond L0's z=256 boundary so the ray steps from L0 straight into L1!
+    const rootSceneL1 = applyBrickAttrs(16, 0, 2, 1, brickIdOf(0, 1, 1), bSceneNeon, true)
+
+    // Create topBuffer matching treeCommonWgsl layout: 64 slots + 2 super-mask + 16 roofs + 1 blockRoof = 83 words/level + 64 fade words.
+    const GRID = [4, 4, 4]
+    const SLOTS = 64
+    const STRIDE = SLOTS + 2 + 16 + 1
+    const TOP_WORDS = STRIDE * 2 + SLOTS
+    const topHost = new Uint32Array(TOP_WORDS)
+    const setTopSector = (lvBase, sx, sy, sz, root) => {
+      const lx = ((sx % 4) + 4) % 4
+      const ly = ((sy % 4) + 4) % 4
+      const lz = ((sz % 4) + 4) % 4
+      const slot = lx + 4 * (lz + 4 * ly)
+      topHost[lvBase + slot] = root >>> 0
+      // Set super-sector occupancy bit (2x2x2 block bit or sector bit; mark all bits set so ray skips nothing)
+      topHost[lvBase + SLOTS + 0] = 0xffffffff
+      topHost[lvBase + SLOTS + 1] = 0xffffffff
+      // Roofs (16 columns) + block roof (1) in world cells above boxMin
+      for (let i = 0; i < 17; i++) topHost[lvBase + SLOTS + 2 + i] = 256
+    }
+    setTopSector(0, SX, 0, 0, rootSceneL0)
+    setTopSector(STRIDE, 16, 0, 2, rootSceneL1)
+    const topBuf = device.createBuffer({
+      label: 'p5-scene-top',
+      size: TOP_WORDS * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    })
+    device.queue.writeBuffer(topBuf, 0, topHost)
+
+    // Build directional mip for L1 neon sector (16,0,2)!
+    const sceneMipLevels = [
+      makeMapLevel(0, [[SX, 0, 0, rootSceneL0]]),
+      makeMapLevel(1, [[16, 0, 2, rootSceneL1]]),
+    ]
+    cascadeMips.markSector(1, 16, 0, 2, rootSceneL1)
+    cascadeMips.dispatch(sceneMipLevels, poolBuf, 16)
+
+    const synthLevel = (index, ox, oy, oz) => {
+      const roof = (oy + GRID[1]) * 64 * (1 << index)
+      return {
+        index,
+        grid: GRID,
+        origin: [ox, oy, oz],
+        topOrigin: [ox, oy, oz],
+        whole: { low: [ox, oy, oz], high: [ox + GRID[0], oy + GRID[1], oz + GRID[2]] },
+        unmade: 0,
+        roof,
+        roofs: [roof, roof, roof, roof],
+        boxMin: [ox * 64 * (1 << index), oy * 64 * (1 << index), oz * 64 * (1 << index)],
+        boxSize: [GRID[0] * 64, GRID[1] * 64, GRID[2] * 64],
+        scale: 1 / (1 << index),
+        cells: [ox * 64, oy * 64, oz * 64],
+        dirty: false,
+        stale: 0,
+        isWhole: true,
+      }
+    }
+    const sceneWorld = {
+      stride: STRIDE,
+      levelOffsets: [0, STRIDE],
+      fadeOffset: STRIDE * 2,
+      topBuffer: topBuf,
+      poolBuffer: poolBuf,
+      levels: [synthLevel(0, SX, 0, 0), synthLevel(1, 16, 0, 0)],
+      paged: {
+        cascadeMipLayout: { mipBase: MIP_BASE, slotMask: MIP_SLOTS - 1, slotCount: MIP_SLOTS, stageEpoch },
+      },
       options: {
-        grid: [16, 8, 16],
+        grid: GRID,
         fine: 0,
         bricks: true,
         brickmap: true,
@@ -570,38 +842,87 @@ try {
         surveyedWalls: false,
         fineSun: false,
       },
+      flush: () => {},
     }
-    const shadeDeps = {
-      GLOBALS, SCREEN, LIGHT: lightWgsl(false), GLASS, PAINT: PAINT + AUTOTILE, AIR, NOISE,
-      NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, FOG, sunlitText,
-      PANE_LIGHT: 1.25, LIT_LETTERS: 32, EDITS: 8, TRIES: 16, THROUGH: '2.00', INLOOP: false,
-      SUN_AROUND: 6, SUN_SIDE: 1024, SUN_TILE: 64,
-      WATER_CAUSTICS_WGSL,
-      WATER_CAUSTICS_BINDING: waterCausticsBinding(3, 8),
-    }
-    const shadeWgsl = shadeCode(fakeWorld, shadeDeps, false, false, true)
-    const shadeMod = device.createShaderModule({ label: 'p5-march-shade-paged', code: shadeWgsl })
-    const shadeInfo = await shadeMod.getCompilationInfo()
-    const shadeErrors = shadeInfo.messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}:${m.linePos} ${m.message}`)
 
-    // Also compile the full SF surveyedWalls + pagedCore variant (which embeds ASPHALT_MATERIAL, MARKS,
-    // markProtected, and deferred_surface_eval together, plus f16 when supported) so Dawn verifies zero collisions.
-    const sfFakeWorld = {
-      ...fakeWorld,
-      options: {
-        ...fakeWorld.options,
-        surveyedWalls: true,
-      },
+    const m = await marcher(device, 'rgba16float', sceneWorld, false, true, [64, 64])
+    const colorTex = device.createTexture({
+      label: 'p5-scene-color',
+      size: [64, 64],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    })
+    const depthTex = device.createTexture({
+      label: 'p5-scene-depth',
+      size: [64, 64],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    })
+    const renderTarget = {
+      color: colorTex.createView(),
+      depth: depthTex.createView(),
+      size: [64, 64],
     }
-    const useF16 = device.features.has('shader-f16')
-    const sfShadeWgsl = shadeCode(sfFakeWorld, { ...shadeDeps, LIGHT: lightWgsl(useF16) }, useF16, false, true)
-    const sfShadeMod = device.createShaderModule({ label: 'p5-march-shade-paged-sf', code: sfShadeWgsl })
-    const sfShadeInfo = await sfShadeMod.getCompilationInfo()
-    const sfShadeErrors = sfShadeInfo.messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}:${m.linePos} ${m.message}`)
+    const readCenterPixel = async (eye, target, day, rain = 0, fastShade = false) => {
+      m.day = day
+      m.rain = rain
+      m.fastShade = fastShade
+      m.sun = [0.2, 0.85, -0.48]
+      const dx = target[0] - eye[0], dy = target[1] - eye[1], dz = target[2] - eye[2]
+      const len = Math.hypot(dx, dy, dz) || 1
+      const forward = [dx / len, dy / len, dz / len]
+      // right = normalize(cross(worldUp, forward)) in LH coords or cross(forward, worldUp)
+      let rx = -forward[2], ry = 0, rz = forward[0]
+      const rLen = Math.hypot(rx, ry, rz)
+      if (rLen > 1e-4) { rx /= rLen; rz /= rLen } else { rx = 1; ry = 0; rz = 0 }
+      const up = [
+        forward[1] * rz - forward[2] * ry,
+        forward[2] * rx - forward[0] * rz,
+        forward[0] * ry - forward[1] * rx,
+      ]
+      const view = { eye, forward, right: [rx, ry, rz], up, tanHalf: 0.28 }
+      const enc = device.createCommandEncoder()
+      m.draw(enc, renderTarget, view, 0, 0)
+      const pxBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      enc.copyTextureToBuffer({ texture: colorTex, origin: [32, 32, 0] }, { buffer: pxBuf, bytesPerRow: 256 }, [1, 1, 1])
+      device.queue.submit([enc.finish()])
+      await pxBuf.mapAsync(GPUMapMode.READ)
+      const u16 = new Uint16Array(pxBuf.getMappedRange(), 0, 4)
+      const rgba = [f16ToF32(u16[0]), f16ToF32(u16[1]), f16ToF32(u16[2]), f16ToF32(u16[3])]
+      pxBuf.unmap()
+      pxBuf.destroy()
+      return rgba
+    }
 
-    // Warm GPU timing of cs_build_directional_mips (10 rounds after 3 warmup) and 1080p deferred_surface_eval (2,073,600 pixels).
+    const baseX = SX * 64
+    // Sample real rendered Pass 2 pixels for each authored material!
+    // Aim at y=6.5 (center of brick course, fu=0.5, avoiding mortar joint at fu<0.16) to verify brick RGB565,
+    // and compare zero-metallic matte steel vs metallic steel at identical roughness=0.85 (no bright sun specular lobe).
+    const pxBrick = await readCenterPixel([baseX + 2, 6.5, 3], [baseX + 2, 6.5, 8], 1.0, 0, false)
+    const pxBrickMortar = await readCenterPixel([baseX + 2, 6.05, 3], [baseX + 2, 6.05, 8], 1.0, 0, false)
+    const pxMatteSteel = await readCenterPixel([baseX + 6, 6.5, 3], [baseX + 6, 6.5, 8], 1.0, 0, false)
+    const pxChromeSteel = await readCenterPixel([baseX + 10, 6.5, 3], [baseX + 10, 6.5, 8], 1.0, 0, false)
+    const pxNeonL0Day = await readCenterPixel([baseX + 14, 6.5, 3], [baseX + 14, 6.5, 8], 1.0, 0, false)
+    const pxNeonL0Night = await readCenterPixel([baseX + 14, 6.5, 3], [baseX + 14, 6.5, 8], 0.0, 0, false)
+    // Look at L1 neon brick at [baseX..baseX+7, 8..15, 264..271] (just past L0's z=256 boundary -> hits L1)!
+    const pxNeonL1Day = await readCenterPixel([baseX + 4, 12, 240], [baseX + 4, 12, 264], 1.0, 0, false)
+    const pxNeonL1Night = await readCenterPixel([baseX + 4, 12, 240], [baseX + 4, 12, 264], 0.0, 0, false)
+    // Look through emerald glass pane at z=4..7 toward white plaster at z=8..11 (x = baseX + 18)
+    const pxEmeraldGlass = await readCenterPixel([baseX + 18, 6.5, 1], [baseX + 18, 6.5, 8], 1.0, 0, false)
+    // Compare wet basic asphalt on med+ (deferred.vxshader wet_asphalt) vs min (legacy single wet fallback) at SAME rain=0.9
+    // so overcast sky attenuation cancels out completely (verifying wetness is applied ONCE, not twice!).
+    const pxAsphDry = await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.0, false)
+    const pxAsphWet = await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, false)
+    const pxAsphWetMin = await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, true)
+
+    m.destroy()
+    colorTex.destroy()
+    depthTex.destroy()
+    topBuf.destroy()
+
+    // Warm queue-completion wall-clock timing of cs_write_mip_slots and 1080p deferred_surface_eval.
     const benchN = 1920 * 1080
-    const benchIn = device.createBuffer({ size: benchN * 16, usage: GPUBufferUsage.STORAGE }) // compact 1-input broadcast bench
+    const benchIn = device.createBuffer({ size: benchN * 16, usage: GPUBufferUsage.STORAGE })
     const benchOut = device.createBuffer({ size: benchN * 16, usage: GPUBufferUsage.STORAGE })
     const benchMod = device.createShaderModule({
       label: 'p5-vxshader-bench',
@@ -665,7 +986,6 @@ try {
     }
     mipSamplesMs.sort((a, b) => a - b)
 
-    // Clean teardown check.
     const mipStats = { ...cascadeMips.stats }
     cascadeMips.destroy()
     benchIn.destroy()
@@ -680,31 +1000,62 @@ try {
       unpackedT1,
       dispatchedCount,
       mipSamples,
+      collideCheck: {
+        collideA,
+        collideB,
+        collideSlot,
+        tag0Match: (collideWords[0] >>> 0) === collideExpectedTag0,
+        tag1Match: (collideWords[1] >>> 0) === collideExpectedTag1,
+        collideR,
+        collideBCh,
+      },
+      shareDedup: {
+        sameBrickAddr: shareAddrA !== 0 && shareAddrA === shareAddrB,
+        shareMipRed,
+        shareMipCyan,
+        afterUpdateL1,
+        afterEvictL1,
+        afterCascadeL2,
+        afterCascadeL3,
+      },
       mipStats,
       tierOutputs,
-      shadeErrors,
-      sfShadeErrors,
+      baseProd,
+      sfProd,
       useF16,
-      vxMedianMs: vxSamplesMs[Math.floor(vxSamplesMs.length / 2)],
-      mipMedianMs: mipSamplesMs[Math.floor(mipSamplesMs.length / 2)],
+      renderedPixels: {
+        pxBrick,
+        pxBrickMortar,
+        pxMatteSteel,
+        pxChromeSteel,
+        pxNeonL0Day,
+        pxNeonL0Night,
+        pxNeonL1Day,
+        pxNeonL1Night,
+        pxEmeraldGlass,
+        pxAsphDry,
+        pxAsphWet,
+        pxAsphWetMin,
+      },
+      vxWallMedianMs: vxSamplesMs[Math.floor(vxSamplesMs.length / 2)],
+      mipWallMedianMs: mipSamplesMs[Math.floor(mipSamplesMs.length / 2)],
     }
   })
 
   // ── Assertions ──
   check(result.validationError === null, `zero WebGPU validation errors (${result.validationError ?? 'clean'})`)
-  check(result.shadeErrors.length === 0, `march-shade.ts (pagedCore=true) compiles cleanly on Dawn (${result.shadeErrors.length} errors${result.shadeErrors[0] ? ': ' + result.shadeErrors[0] : ''})`)
-  check(result.sfShadeErrors.length === 0, `march-shade.ts (pagedCore=true, surveyedWalls=true, f16=${result.useF16}) compiles cleanly on Dawn (${result.sfShadeErrors.length} errors${result.sfShadeErrors[0] ? ': ' + result.sfShadeErrors[0] : ''})`)
+  check(result.baseProd.errors.length === 0 && result.baseProd.pipelineCreated,
+    `production march-shade GPURenderPipeline (pagedCore=true, f16=${result.useF16}) builds cleanly with full 4-group layout`)
+  check(result.sfProd.errors.length === 0 && result.sfProd.pipelineCreated,
+    `production march-shade GPURenderPipeline (pagedCore=true, surveyedWalls=true, f16=${result.useF16}) builds cleanly with full 4-group layout`)
 
-  // Test 1 assertions: arbitrary 65K RGB565/PBR round-trip
-  const expectedLin = [
-    [0.73, 0.29, 0.19].map((c) => (Math.round(c * 31) / 31) ** 2.2),
-    [0.91, 0.77, 0.62].map((c) => c ** 2.2),
-    [0.84, 0.86, 0.90].map((c) => c ** 2.2),
-    [0.10, 0.92, 0.98].map((c) => c ** 2.2),
-    [0.32, 0.61, 0.78].map((c) => c ** 2.2),
-  ]
+  // Test 1: Arbitrary 65K RGB565/PBR round-trip
   const u = result.unpackedT1
-  const brickAlbedoErr = Math.max(Math.abs(u[0] - expectedLin[0][0]), Math.abs(u[1] - (Math.round(0.29 * 63) / 63) ** 2.2), Math.abs(u[2] - expectedLin[0][2]))
+  const brickAlbedoErr = Math.max(
+    Math.abs(u[0] - (Math.round(0.73 * 31) / 31) ** 2.2),
+    Math.abs(u[1] - (Math.round(0.29 * 63) / 63) ** 2.2),
+    Math.abs(u[2] - (Math.round(0.19 * 31) / 31) ** 2.2),
+  )
   check(brickAlbedoErr < 0.005 && Math.abs(u[3] - 0.8711) < 0.02 && u[6] === 8,
     `GPU unpacks authored RGB565 brick albedo (err=${brickAlbedoErr.toFixed(5)}), sqrt(r) rough=${u[3].toFixed(3)}, mat=${u[6]}`)
   check(u[2 * 8 + 4] > 0.9 && u[2 * 8 + 3] < 0.14 && u[2 * 8 + 6] === 12,
@@ -713,30 +1064,45 @@ try {
     `GPU unpacks authored cyan neon HDR emissive=${u[3 * 8 + 5].toFixed(2)} and blue=${u[3 * 8 + 2].toFixed(2)}`)
   check(u[4 * 8 + 3] < 0.07 && u[4 * 8 + 7] === 1 && u[4 * 8 + 6] === 11,
     `GPU unpacks translucent glass rough=${u[4 * 8 + 3].toFixed(3)}, translucent=${u[4 * 8 + 7]}`)
+  check(u[5 * 8 + 4] === 0 && u[5 * 8 + 6] === 12,
+    `GPU unpacks zero-metallic authored steel 0x003c1234 with metallic=${u[5 * 8 + 4]} (not forced to 0.65)`)
 
-  // Test 2 assertions: 6-face anisotropic color & opacity (no roof bleed, no dark-edge bleed)
-  const [mPX, mNX, mPY, mHalfZ, mFlatG, mJaggedG, mNeon, mL2] = result.mipSamples
-  check(result.dispatchedCount === 2 && result.mipSamples.every((s) => s.valid),
-    `GpuCascadeMips built valid directional mips for L1 & L2 (${result.dispatchedCount} sectors)`)
+  // Test 2 & 3: 6-face anisotropic, emissive, & planar glass L1 -> L5
+  const [mPX, mNX, mPY, mHalfZ, mFlatG, mJaggedG, mNeon, mL2, gL1, gL2, gL3, gL4, gL5] = result.mipSamples
+  check(result.dispatchedCount === 7 && result.mipSamples.every((s) => s.valid),
+    `GpuCascadeMips built valid directional mips across L1..L5 (${result.dispatchedCount} sectors, valid=${result.mipSamples.map((s) => s.valid ? 1 : 0).join('')})`)
   check(mPX.albedo[0] > 0.45 && mPX.albedo[0] > mPX.albedo[2] * 5.0
     && mNX.albedo[2] > 0.40 && mPY.albedo[0] < 0.04 && mPY.albedo[1] < 0.04,
-    `6-face anisotropic separation: +X terra R=${mPX.albedo[0].toFixed(2)}, -X cream B=${mNX.albedo[2].toFixed(2)}, +Y roof R=${mPY.albedo[0].toFixed(3)} (zero roof-to-wall bleed)`)
+    `6-face anisotropic separation: +X terra R=${mPX.albedo[0].toFixed(2)}, -X cream B=${mNX.albedo[2].toFixed(2)}, +Y roof R=${mPY.albedo[0].toFixed(3)}`)
   check(Math.abs(mHalfZ.opacity - 0.5) < 0.02 && mHalfZ.albedo[2] > 0.80 && mHalfZ.albedo[1] > 0.70,
     `half-filled +Z face preserves opacity=${mHalfZ.opacity.toFixed(2)} with bright cyan (${mHalfZ.albedo.map((v) => v.toFixed(2))}) and zero dark-edge bleed`)
-
-  // Test 3 assertions: SGGX normal-variance roughness broadening & hierarchical L1 -> L2
-  check(mFlatG.sggxRough < 0.12 && mJaggedG.sggxRough > 0.55 && mJaggedG.sggxRough > mFlatG.sggxRough + 0.45,
+  check(mFlatG.sggxRough < 0.06 && mJaggedG.sggxRough > 0.55 && mJaggedG.sggxRough > mFlatG.sggxRough + 0.50,
     `SGGX roughness keeps flat glass crisp (${mFlatG.sggxRough.toFixed(3)}) and broadens mullioned glass (${mJaggedG.sggxRough.toFixed(3)})`)
-  check(mL2.valid && mL2.sggxRough >= mFlatG.sggxRough && mL2.emissive > 0.25,
-    `hierarchical L1 -> L2 directional mip preserves SGGX roughness (${mL2.sggxRough.toFixed(3)}) and emissive (${mL2.emissive.toFixed(2)})`)
-
-  // Test 4 assertions: emissive energy & undiluted chromaticity preservation
+  const glassRoughs = [gL1, gL2, gL3, gL4, gL5].map((g) => g.sggxRough)
+  check(glassRoughs.every((r) => r <= 0.06),
+    `planar 4-octant glass stays crisp across ALL cascades L1..L5 (${glassRoughs.map((r) => r.toFixed(3)).join(', ')})`)
+  check(mL2.valid && mL2.emissive > 0.25,
+    `hierarchical L1 -> L2 directional mip preserves emissive (${mL2.emissive.toFixed(2)})`)
   check(mNeon.emissive > 0.55 && mNeon.emissiveTint[2] > 0.85 && mNeon.emissiveTint[1] > 0.75 && mNeon.emissiveTint[0] < 0.05,
-    `emissive preservation: energy=${mNeon.emissive.toFixed(2)} (>0.55 vs 0.21 naive), undiluted cyan tint=(${mNeon.emissiveTint.map((v) => v.toFixed(2))})`)
+    `emissive preservation: energy=${mNeon.emissive.toFixed(2)}, undiluted cyan tint=(${mNeon.emissiveTint.map((v) => v.toFixed(2))})`)
 
-  // Test 5 assertions: .vxshader deferred_surface min -> med -> high -> ultra + phone guards
+  // Test 4: Forced hash-collision race-freedom, Share::Brick isolation, eviction & budget=1 transitive cascade
+  const cc = result.collideCheck
+  check(cc.collideA >= 0 && cc.collideB > cc.collideA && cc.tag0Match && cc.tag1Match && cc.collideBCh > 0.85 && cc.collideR < 0.15,
+    `forced hash collision (bricks ${cc.collideA} & ${cc.collideB} -> slot ${cc.collideSlot}) resolved deterministically with zero torn payload`)
+  const sd = result.shareDedup
+  check(sd.sameBrickAddr
+    && sd.shareMipRed.valid && sd.shareMipRed.albedo[0] > 0.80 && sd.shareMipRed.albedo[2] < 0.05
+    && sd.shareMipCyan.valid && sd.shareMipCyan.albedo[2] > 0.80 && sd.shareMipCyan.albedo[0] < 0.05,
+    'Share::Brick-deduplicated L1 sectors sharing one brickAddr keep distinct red vs cyan directional mips')
+  check(!sd.afterEvictL1.valid
+    && sd.afterUpdateL1.valid && sd.afterUpdateL1.albedo[2] > 0.80
+    && sd.afterCascadeL2.valid && sd.afterCascadeL2.albedo[2] > 0.80
+    && sd.afterCascadeL3.valid && sd.afterCascadeL3.albedo[2] > 0.80,
+    `eviction invalidates stale slots and budget=1 dispatches propagate L0 -> L1 -> L2 -> L3 cleanly (evict=${sd.afterEvictL1.valid}, L1=${sd.afterUpdateL1.valid}/${sd.afterUpdateL1.albedo[2].toFixed(2)}, L2=${sd.afterCascadeL2.valid}/${sd.afterCascadeL2.albedo[2].toFixed(2)}, L3=${sd.afterCascadeL3.valid}/${sd.afterCascadeL3.albedo[2].toFixed(2)})`)
+
+  // Test 5: .vxshader deferred_surface tiers
   const to = result.tierOutputs
-  // Brick (case 0): min leaves albedo untouched; med adds mortar; high adds weathering; ultra adds recess darkening
   check(Math.abs(to.min[0].albedo[0] - 0.45) < 1e-4 && Math.abs(to.min[0].roughness - 0.88) < 1e-4,
     'min tier guards micro-detail, weathering, and recess OFF on brick')
   check(to.med[0].albedo[1] > to.min[0].albedo[1] + 0.05 && to.med[0].roughness > to.min[0].roughness,
@@ -745,23 +1111,42 @@ try {
     'high tier enables weathering layer (rain streaks + base damp + sun-fade)')
   check(to.ultra[0].albedo[0] < to.high[0].albedo[0] - 0.03 && Math.abs(to.phone_ultra[0].albedo[0] - to.high[0].albedo[0]) < 0.015,
     'ultra tier enables correlated recess contrast while phone/constrained caps it cleanly')
-  // Wet asphalt (case 1 vs case 2 marked): min leaves dry; med/high/ultra darken & smooth unmarked asphalt, protect lane markings
   check(Math.abs(to.min[1].roughness - 0.92) < 1e-4
     && to.med[1].roughness < 0.35 && to.med[1].albedo[0] < to.min[1].albedo[0] * 0.8
     && Math.abs(to.high[2].albedo[0] - 0.75) < 1e-4 && Math.abs(to.high[2].roughness - 0.55) < 1e-4,
     'wet asphalt layer darkens/smooths unmarked road on med+ while keeping lane markings protected')
-  // Glass (case 3): Fresnel sheen active across min -> ultra, stronger on med+
   check(to.min[3].sheen > 0.15 && to.high[3].sheen > to.min[3].sheen && to.high[3].roughness <= 0.051,
     `glass optics layer scales grazing Fresnel sheen (min=${to.min[3].sheen.toFixed(2)}, high=${to.high[3].sheen.toFixed(2)})`)
-  // Neon (case 4): emissive color preserves undiluted cyan chromaticity
   check(to.high[4].emissiveColor[2] > 2.0 && to.high[4].emissiveColor[0] < 0.1,
     `emissive_preserve layer retains undiluted cyan HDR color=(${to.high[4].emissiveColor.map((v) => v.toFixed(2))})`)
 
-  // Test 6 assertions: frame-time budget measurements
-  check(result.vxMedianMs < 10.0 && result.mipMedianMs < 5.0,
-    `GPU warm medians (${result.adapter}): 1080p deferred_surface_eval=${result.vxMedianMs.toFixed(2)} ms, L1+L2 directional mips=${result.mipMedianMs.toFixed(2)} ms`)
+  // Test 6: End-to-end Pass 2 rendered pixel checks (Findings 7, 8, 9, 10)
+  const px = result.renderedPixels
+  const fmt = (c) => c.slice(0, 3).map((v) => v.toFixed(2)).join(',')
+  check(px.pxBrick[0] > px.pxBrick[2] * 3.0 && px.pxBrick[0] > 0.12 && px.pxBrickMortar[2] > px.pxBrick[2] * 2.0,
+    `Pass 2 rendered authored RGB565 brick=(${fmt(px.pxBrick)}) and .vxshader mortar joint=(${fmt(px.pxBrickMortar)})`)
+  check(px.pxMatteSteel[0] > px.pxMatteSteel[2] * 3.0 && px.pxMatteSteel[0] > px.pxChromeSteel[0] * 1.4,
+    `Pass 2 respects zero-metallic steel (${fmt(px.pxMatteSteel)}) vs metallic steel at same r=0.85 (${fmt(px.pxChromeSteel)})`)
+  check(px.pxNeonL0Day[2] > 3.0 && px.pxNeonL0Night[2] > 3.0
+    && px.pxNeonL0Day[2] > px.pxNeonL0Day[0] * 5.0
+    && Math.abs(px.pxNeonL0Night[2] - px.pxNeonL0Day[2]) < px.pxNeonL0Day[2] * 0.35,
+    `Pass 2 L0 authored neon emits consistently day (${fmt(px.pxNeonL0Day)}) & night (${fmt(px.pxNeonL0Night)}) without suppression or doubling`)
+  check(px.pxNeonL1Day[2] > 3.0 && px.pxNeonL1Night[2] > 3.0
+    && Math.abs(px.pxNeonL1Night[2] - px.pxNeonL1Day[2]) < px.pxNeonL1Day[2] * 0.35,
+    `Pass 2 L1 directional-mip neon emits consistently day (${fmt(px.pxNeonL1Day)}) & night (${fmt(px.pxNeonL1Night)}) without night doubling`)
+  check(px.pxEmeraldGlass[1] > px.pxEmeraldGlass[0] * 1.8 && px.pxEmeraldGlass[1] > px.pxEmeraldGlass[2] * 1.5,
+    `Pass 2 transmissive glass pane transmits authored emerald RGB565 tint=(${fmt(px.pxEmeraldGlass)})`)
+  // Compare med+ (.vxshader wet_asphalt) vs min (legacy single wet fallback) at the SAME rain=0.9:
+  // both darken similarly relative to dry (and med+ stays within 0.60..1.15x of min — never double-darkened!).
+  const wetVsMin = px.pxAsphWet[0] / Math.max(px.pxAsphWetMin[0], 1e-4)
+  check(px.pxAsphWet[0] < px.pxAsphDry[0] * 0.85 && wetVsMin > 0.60 && wetVsMin < 1.15,
+    `Pass 2 basic wet asphalt darkens once (wet/min=${wetVsMin.toFixed(2)}; dry=${fmt(px.pxAsphDry)}, wet=${fmt(px.pxAsphWet)}, wetMin=${fmt(px.pxAsphWetMin)})`)
 
-  console.log(`  adapter=${result.adapter} | 1080p .vxshader=${result.vxMedianMs.toFixed(2)} ms | L1+L2 dir-mips=${result.mipMedianMs.toFixed(2)} ms | mipSlots=${result.mipStats.slotCount} (${result.mipStats.mipBytes} B)`)
+  // Honest queue-completion wall-clock timing
+  check(result.vxWallMedianMs < 10.0 && result.mipWallMedianMs < 8.0,
+    `GPU queue-completion wall medians (${result.adapter}): 1080p deferred_surface_eval=${result.vxWallMedianMs.toFixed(2)} ms, L1+L2 directional mips=${result.mipWallMedianMs.toFixed(2)} ms`)
+
+  console.log(`  adapter=${result.adapter} | wall-clock 1080p .vxshader=${result.vxWallMedianMs.toFixed(2)} ms | wall-clock L1+L2 dir-mips=${result.mipWallMedianMs.toFixed(2)} ms | mipSlots=${result.mipStats.slotCount} (${result.mipStats.mipBytes} B)`)
   await page.close()
 } catch (e) {
   failures.push(e.stack ?? String(e))

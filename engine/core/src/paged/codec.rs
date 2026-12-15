@@ -128,43 +128,75 @@ pub(super) fn fine_len(data: &[u32], eight: bool) -> Option<usize> {
 }
 
 pub(super) fn encode_brick_attrs(id: usize, attrs: &[u32; 64], out: &mut Vec<u32>) {
+    let mut cells = [0 as Kind; 64];
+    for (bit, &a) in attrs.iter().enumerate() {
+        if a != 0 && surface::material(a) != 0 {
+            cells[bit] = surface::kind(a);
+        }
+    }
+    encode_brick_with_attrs(id, &cells, Some(attrs), &[0; 64], &[], out);
+}
+
+pub(super) fn encode_brick(id: usize, cells: &[Kind; 64], fine: &[u32; 64], tree: &[u32], out: &mut Vec<u32>) {
+    encode_brick_with_attrs(id, cells, None, fine, tree, out);
+}
+
+pub(super) fn encode_brick_with_attrs(
+    id: usize,
+    cells: &[Kind; 64],
+    authored_attrs: Option<&[u32; 64]>,
+    fine: &[u32; 64],
+    tree: &[u32],
+    out: &mut Vec<u32>,
+) {
     let mut vals = [0u32; 64];
-    let mut present_attrs = [0u32; 64];
+    let mut eff_cells = [0 as Kind; 64];
     let mut present_kinds = [0 as Kind; 64];
+    let mut present_attrs = [0u32; 64];
     let mut n = 0usize;
     let mut occ = 0u64;
+    let mut side = 0u64;
     let mut tag = PAGED;
-    for (bit, &a) in attrs.iter().enumerate() {
-        let mat = surface::material(a);
-        if a == 0 || mat == 0 {
+    for (bit, &k) in cells.iter().enumerate() {
+        if k == 0 {
             continue;
         }
-        vals[bit] = a;
-        let k = surface::kind(a);
-        present_attrs[n] = a;
-        present_kinds[n] = k;
+        let attr = authored_attrs
+            .and_then(|arr| (arr[bit] != 0 && surface::material(arr[bit]) != 0).then_some(arr[bit]))
+            .unwrap_or_else(|| surface::surface(k));
+        let eff_k = add_side(surface::kind(attr), special(k));
+        vals[bit] = attr;
+        eff_cells[bit] = eff_k;
+        present_kinds[n] = eff_k;
+        present_attrs[n] = attr;
         n += 1;
         occ |= 1 << bit;
-        tag |= flags(k) | ((a >> 31) * TRANSLUCENT);
+        tag |= flags(eff_k) | ((attr >> 31) * TRANSLUCENT);
+        if special(eff_k) != 0 {
+            side |= 1 << bit;
+        }
     }
     if occ == 0 {
         return mono(id as u32, 0, out);
     }
     let mip_k = tree::most(&present_kinds[..n]) & !FINE;
-    // Pick the first occupied SurfaceAttr whose legacy Kind matches `mip_k` so arbitrary RGB565
-    // bricks preserve an actual authored SurfaceAttr in `mip_attr` without collapsing to swatch 0.
     let mip_attr = present_attrs[..n]
         .iter()
         .zip(&present_kinds[..n])
-        .find(|&(_, &k)| k == mip_k)
+        .find(|&(_, &pk)| pk & !FINE == mip_k)
         .map_or(present_attrs[0], |(&a, _)| a);
     let (lo, hi) = tree::bounds_from_mask(occ);
-    if n == 64 && present_attrs.iter().all(|&a| a == mip_attr) {
-        tag |= UNIFORM;
-    }
     let mut block = [0u32; 64];
     let mode = surface::pack(&vals, &mut block);
-    let key = id as u32 | (mode << 12);
+    if n == 64
+        && mode == 0
+        && tag & HAS_FINE == 0
+        && present_kinds[..n].iter().all(|&pk| pk == mip_k)
+        && present_attrs[..n].iter().all(|&pa| pa == mip_attr)
+    {
+        tag |= UNIFORM;
+    }
+    let key = id as u32 | (mode << 12) | if side != 0 { SIDE } else { 0 };
     out.extend_from_slice(&[
         key,
         occ as u32,
@@ -173,53 +205,12 @@ pub(super) fn encode_brick_attrs(id: usize, attrs: &[u32; 64], out: &mut Vec<u32
         mip_attr,
     ]);
     out.extend_from_slice(&block[..surface::BLOCK_WORDS[mode as usize]]);
-}
-
-pub(super) fn encode_brick(id: usize, cells: &[Kind; 64], fine: &[u32; 64], tree: &[u32], out: &mut Vec<u32>) {
-    let mut vals = [0; 64];
-    let mut present = [0; 64];
-    let mut n = 0;
-    let mut occ = 0u64;
-    let mut side = 0u64;
-    let mut tag = PAGED;
-    for (bit, &k) in cells.iter().enumerate() {
-        if k == 0 {
-            continue;
-        }
-        vals[bit] = surface::surface(k);
-        present[n] = k;
-        n += 1;
-        occ |= 1 << bit;
-        tag |= flags(k);
-        if special(k) != 0 {
-            side |= 1 << bit;
-        }
-    }
-    if occ == 0 {
-        return mono(id as u32, 0, out);
-    }
-    let mip = tree::most(&present[..n]) & !FINE;
-    let (lo, hi) = tree::bounds_from_mask(occ);
-    if n == 64 && tag & HAS_FINE == 0 && present.iter().all(|&k| k == mip) {
-        tag |= UNIFORM;
-    }
-    let mut block = [0; 64];
-    let mode = surface::pack(&vals, &mut block);
-    let key = id as u32 | (mode << 12) | if side != 0 { SIDE } else { 0 };
-    out.extend_from_slice(&[
-        key,
-        occ as u32,
-        (occ >> 32) as u32,
-        tree::pack_leaf_word3(mip, lo, hi, tag),
-        surface::surface(mip),
-    ]);
-    out.extend_from_slice(&block[..surface::BLOCK_WORDS[mode as usize]]);
     if side == 0 {
         return;
     }
     out.extend([side as u32, (side >> 32) as u32]);
     for i in bits(side) {
-        out.push(special(cells[i]) | ((fine[i] >> 31) * EIGHT));
+        out.push(special(eff_cells[i]) | ((fine[i] >> 31) * EIGHT));
     }
     if tag & HAS_FINE == 0 {
         return;

@@ -195,10 +195,15 @@ export class BrickPages {
     }
   }
 
-  get cascadeMipLayout(): { readonly mipBase: number; readonly slotMask: number; readonly slotCount: number } {
+  get cascadeMipLayout(): { readonly mipBase: number; readonly slotMask: number; readonly slotCount: number; readonly stageEpoch: number } {
     return this.cascadeMips
-      ? { mipBase: this.cascadeMips.mipBase, slotMask: this.cascadeMips.slotMask, slotCount: this.cascadeMips.slotCount }
-      : { mipBase: 0, slotMask: 0, slotCount: 0 }
+      ? {
+          mipBase: this.cascadeMips.mipBase,
+          slotMask: this.cascadeMips.slotMask,
+          slotCount: this.cascadeMips.slotCount,
+          stageEpoch: this.cascadeMips.stageEpoch,
+        }
+      : { mipBase: 0, slotMask: 0, slotCount: 0, stageEpoch: 0 }
   }
 
   private readonly isResidentL0 = (sx: number, sy: number, sz: number): boolean => {
@@ -276,6 +281,12 @@ export class BrickPages {
     if (this.prediction.onSectorEvicted(l.index, x, y, z)) {
       l.dirty = true
       this.onPredictionRollback?.(0)
+    }
+    if (this.cascadeMips) {
+      if (l.index >= 1 && l.index <= 5) {
+        this.cascadeMips.invalidateSector(l.index, x, y, z)
+      }
+      this.cascadeMips.markAncestors(this.levels, l.index, x, y, z)
     }
     this.commands.push({ type: 'drop', level: l.index, x, y, z })
   }
@@ -481,20 +492,14 @@ export class BrickPages {
         if (publishes) l.publish(slot, root, high, a[i + 8])
         else l.show(slot, root, high)
         l.dirty = l.statsDirty = true
-        if (this.cascadeMips && n > 0) {
+        if (this.cascadeMips) {
+          // Mark or invalidate L1..L5 sectors even on air/uniform transitions (`n === 0`) so stale
+          // directional mips are cleared immediately, and propagate through all resident ancestors L+1..5.
           if (l.index >= 1 && l.index <= 5) {
-            this.cascadeMips.markSector(l.index, x, y, z, root)
+            this.cascadeMips.markSector(l.index, x, y, z, n > 0 ? root : 0)
           }
-          // When a finer non-provisional child lands or mutates, re-filter its resident parent cascade.
           if (l.index < 5 && a[i + 8] === 0) {
-            const parent = this.levels[l.index + 1]
-            const px = x >> 1, py = y >> 1, pz = z >> 1
-            if (parent && parent.holds(px, py, pz)) {
-              const pSlot = parent.slot(px, py, pz)
-              if (parent.state[pSlot] >= READY) {
-                this.cascadeMips.markSector(parent.index, px, py, pz, parent.top[pSlot] >>> 0)
-              }
-            }
+            this.cascadeMips.markAncestors(this.levels, l.index, x, y, z)
           }
         }
         hooks.made(l, slot, x, y, z, ask === -1)

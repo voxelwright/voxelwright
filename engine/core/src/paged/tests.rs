@@ -921,3 +921,96 @@ fn phase5_arbitrary_rgb565_pbr_roundtrips_without_collapsing_to_palette() {
     assert_eq!(s2.active[&key].sector.attr(&s2.arena, 1, 0), tone_a);
     assert_eq!(s2.active[&key].sector.attr(&s2.arena, 1, 63), tone_b);
 }
+
+#[test]
+fn phase5_edit_eviction_reload_and_undo_preserve_untouched_authored_attrs() {
+    use crate::kinds::{CONCRETE, WOOD};
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+
+    // Install brick 0 filled with arbitrary authored RGB565 + metallic + emissive SurfaceAttr.
+    let authored = 0x2a88_1234u32;
+    assert_ne!(authored, surface::surface(surface::kind(authored)));
+    let attrs = [authored; 64];
+    let mut packet = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(0, &attrs, &mut packet);
+    apply(&mut s, packet);
+
+    // Edit cell (0,0,0) -> concrete; all 63 untouched neighbors MUST retain exact `authored`.
+    let mut delta_pkt = Vec::new();
+    let mut scratch = crate::Scratch::new();
+    s.mutate(1, 0, &mut scratch, &[1, 1, 0, 1, 0, 0, i32::from(CONCRETE)], &mut delta_pkt)
+        .expect("edit 1 cell");
+    assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 0), Kind::from(CONCRETE));
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 0, 0), surface::surface(Kind::from(CONCRETE)));
+    for bit in 1..64 {
+        assert_eq!(
+            s.active[&key].sector.attr(&s.arena, 0, bit),
+            authored,
+            "untouched cell bit {bit} lost authored SurfaceAttr after edit"
+        );
+    }
+
+    // Cover cell (1,0,0) with removable group 7, then retire group 7 (undo) -> authored attr restored!
+    let mut cover_pkt = Vec::new();
+    s.mutate(2, 7, &mut scratch, &[1, 1, 1, 2, 0, 0, i32::from(WOOD)], &mut cover_pkt)
+        .expect("removable cover");
+    assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 1), Kind::from(WOOD));
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 0, 2), authored);
+    let mut retire_pkt = Vec::new();
+    s.retire(3, 7, &mut retire_pkt).expect("retire undo");
+    for bit in 1..64 {
+        assert_eq!(
+            s.active[&key].sector.attr(&s.arena, 0, bit),
+            authored,
+            "cell bit {bit} lost authored SurfaceAttr after removable undo"
+        );
+    }
+
+    // Evict and re-seed: overlay must restore edited cell AND all 63 untouched authored attrs!
+    s.remove(key);
+    assert!(!s.active.contains_key(&key));
+    seed(&mut s, key, 0);
+    assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 0), Kind::from(CONCRETE));
+    for bit in 1..64 {
+        assert_eq!(
+            s.active[&key].sector.attr(&s.arena, 0, bit),
+            authored,
+            "cell bit {bit} lost authored SurfaceAttr after eviction + re-seed"
+        );
+    }
+}
+
+#[test]
+fn phase5_encode_brick_attrs_supports_all_upper_window_glass_swatches() {
+    use crate::kinds::{self, BRICK, GLASS};
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+
+    // Every single upper-window glass swatch 242..=255 must produce valid BMD2 in uniform AND mixed bricks.
+    for swatch in 242u8..=255u8 {
+        let glass_k = kinds::kind(GLASS, swatch);
+        let glass_a = surface::surface(glass_k);
+        let uniform_attrs = [glass_a; 64];
+        let mut pkt = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+        codec::encode_brick_attrs(0, &uniform_attrs, &mut pkt);
+        apply(&mut s, pkt);
+        assert_eq!(s.active[&key].sector.attr(&s.arena, 0, 0), glass_a);
+        assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 0), glass_k);
+    }
+
+    // Mixed brick with custom brick + all 14 upper-window glass swatches + explicit 0x883b40e6 case.
+    let mut mixed = [surface::pack_surface(0.71, 0.30, 0.20, BRICK, 0.85, 0.0, 0.0, false, false); 64];
+    for (i, swatch) in (242u8..=255u8).enumerate() {
+        mixed[i] = surface::surface(kinds::kind(GLASS, swatch));
+    }
+    mixed[20] = 0x883b_40e6u32;
+    let mut pkt = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(1, &mixed, &mut pkt);
+    apply(&mut s, pkt);
+    for (bit, &expected) in mixed.iter().enumerate() {
+        assert_eq!(s.active[&key].sector.attr(&s.arena, 1, bit), expected, "mixed bit {bit}");
+    }
+}

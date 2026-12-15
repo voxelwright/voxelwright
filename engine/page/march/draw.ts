@@ -515,9 +515,9 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     // 0 = min (linear), 1 = med/phone (6-face + emissive), 2 = high (+ SGGX), 3 = ultra (+ recess).
     const mipMode = tier === 'min' ? 0 : (tier === 'med' || constrained) ? 1 : tier === 'high' ? 2 : 3
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32] = mip.mipBase >>> 0
-    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 1] = mip.slotMask >>> 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 1] = mip.slotCount >>> 0
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 2] = mipMode >>> 0
-    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 3] = 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 3] = mip.stageEpoch >>> 0
     const dst = st.shadeExtraBuf.subarray(SHADE_EXTRA_DEFERRED_PARAMS_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32 + 12)
     packDeferredSurfaceWords(tier, constrained, undefined, dst)
   } else {

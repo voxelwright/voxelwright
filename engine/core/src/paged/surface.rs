@@ -115,11 +115,13 @@ fn finish_metallic(k: Kind) -> f32 {
 }
 
 fn finish_emissive(k: Kind) -> f32 {
-    let col = (k >> 8) as u8;
-    match kinds::material(k) {
-        kinds::LAMP => if col == 0 || col == 46 { 1.0 } else { 2.8 },
-        kinds::GLASS if col >= 242 => 0.6,
-        _ => 0.0,
+    // Only legacy street lamps (LAMP swatch 46) carry built-in constant emission;
+    // signs (ci != 46) and legacy glass windows use night-only procedural paths unless
+    // given explicit authored HDR emission via `encode_brick_attrs` (#1767).
+    if kinds::material(k) == kinds::LAMP && (k >> 8) == 46 {
+        if k & POLISHED != 0 { 2.8 } else { 1.0 }
+    } else {
+        0.0
     }
 }
 
@@ -184,10 +186,51 @@ static PALETTE: LazyLock<Box<[u32]>> = LazyLock::new(|| {
             let mut rgb = pack_rgb565(r, g, b);
             if c == 0 || m == 1 {
                 // The default swatches can share one another's code (all are color 0).
-                if c != 0 {
-                    while used[rgb as usize] {
-                        rgb = (rgb + 1) & 65535;
+                if c != 0 && used[rgb as usize] {
+                    // Nearest-free 3D RGB565 neighborhood search (minimizing sRGB error)
+                    // instead of linear +1 blue drift, keeping every swatch <= 1 RGB565 step.
+                    let r0 = ((rgb >> 11) & 31) as i32;
+                    let g0 = ((rgb >> 5) & 63) as i32;
+                    let b0 = (rgb & 31) as i32;
+                    let mut best = rgb;
+                    let mut best_err = f32::INFINITY;
+                    'ring: for rad in 1..=3i32 {
+                        for dr in -rad..=rad {
+                            let rr = r0 + dr;
+                            if !(0..=31).contains(&rr) {
+                                continue;
+                            }
+                            for dg in -rad..=rad {
+                                let gg = g0 + dg;
+                                if !(0..=63).contains(&gg) {
+                                    continue;
+                                }
+                                for db in -rad..=rad {
+                                    if dr.abs().max(dg.abs()).max(db.abs()) != rad {
+                                        continue;
+                                    }
+                                    let bb = b0 + db;
+                                    if !(0..=31).contains(&bb) {
+                                        continue;
+                                    }
+                                    let cand = ((rr as u32) << 11) | ((gg as u32) << 5) | (bb as u32);
+                                    if used[cand as usize] {
+                                        continue;
+                                    }
+                                    let [cr, cg, cb] = unpack_srgb(cand);
+                                    let err = (cr - r) * (cr - r) + (cg - g) * (cg - g) + (cb - b) * (cb - b);
+                                    if err < best_err {
+                                        best_err = err;
+                                        best = cand;
+                                    }
+                                }
+                            }
+                        }
+                        if best_err.is_finite() {
+                            break 'ring;
+                        }
                     }
+                    rgb = best;
                 }
                 used[rgb as usize] = true;
                 colors[(rgb >> 2) as usize] |= u32::from(c) << ((rgb & 3) * 8);
@@ -296,6 +339,18 @@ mod tests {
                 let expected = finish(k);
                 assert_eq!(surface(k) >> 20 & 15, (expected.sqrt() * 15.0).round() as u32);
                 assert!((roughness(surface(k)) - expected).abs() < 0.067);
+            }
+            if c != 0 {
+                let [r, g, b] = authored_srgb(1, c);
+                let ideal = pack_rgb565(r, g, b);
+                let got = surface(kinds::kind(1, c)) & 65535;
+                let dr = (((got >> 11) & 31) as i32 - ((ideal >> 11) & 31) as i32).abs();
+                let dg = (((got >> 5) & 63) as i32 - ((ideal >> 5) & 63) as i32).abs();
+                let db = ((got & 31) as i32 - (ideal & 31) as i32).abs();
+                assert!(
+                    dr <= 1 && dg <= 1 && db <= 1,
+                    "swatch {c} drifted beyond 1 RGB565 step: ideal={ideal:#x} got={got:#x} (dr={dr}, dg={dg}, db={db})"
+                );
             }
         }
     }

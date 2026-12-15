@@ -157,10 +157,17 @@ try {
       w.setPodium(true)
       const podium = w.paged
       w.setPodium(false)
-      return [city, podium].map(p => ({ closed: p.closed, ...p.stats }))
+      const resumed = w.paged
+      return {
+        old: [city, podium].map(p => ({ closed: p.closed, ...p.stats })),
+        resumedEpoch: resumed?.stats.cascadeMips?.stageEpoch ?? 0,
+      }
     })
-    check(released.every(s => s.closed && !s.sectors && !s.slotBytes && !s.pending && !s.workerWasmBytes && !s.cascadeMips?.queued),
-      'changing stages releases the previous worker and every directory, brick, attribute, sideband and cascade-mip reference')
+    check(released.old.every(s => s.closed && !s.sectors && !s.slotBytes && !s.pending && !s.workerWasmBytes
+      && s.cascadeMips && s.cascadeMips.pending === 0 && s.cascadeMips.pendingInvalidations === 0)
+      && released.resumedEpoch > released.old[0].cascadeMips.stageEpoch
+      && released.resumedEpoch > released.old[1].cascadeMips.stageEpoch,
+      'changing stages releases the previous worker, drains cascade mip queues, and advances stageEpoch')
     await ready()
     await settled(page)
     const again = await probeSector(page, sector)

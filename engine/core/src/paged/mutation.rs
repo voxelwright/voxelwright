@@ -1,6 +1,6 @@
 //! One ordered intent in, absolute BMD2 brick replacements out. Only current
 //! values outlive an edit. Immutable seeds may arrive before or after a write.
-use super::{Arena, Dirty, Error, FastMap, Key, MAGIC, Sector, Store, VERSION, codec::*, sector};
+use super::{Arena, Dirty, Error, FastMap, Key, MAGIC, Sector, Store, VERSION, codec::*, sector, surface};
 use crate::{
     Edit, Scratch,
     kinds::FINE,
@@ -24,6 +24,9 @@ pub(super) struct Overlay {
 #[derive(Clone, PartialEq)]
 pub(super) struct Image {
     pub cells: [Kind; 64],
+    // Preserves authored 32-bit SurfaceAttr words for untouched cells across edits/overlays/undo (#1767).
+    // `None` means every occupied cell uses its default `surface::surface(cells[bit])`.
+    pub attrs: Option<[u32; 64]>,
     // Keep nested blocks packed. A street has many identical 4³ grades.
     pub fine: Vec<(usize, bool, Box<[u32]>)>,
 }
@@ -36,19 +39,59 @@ pub(super) fn index(id: usize, bit: usize) -> usize {
 
 impl Image {
     pub fn coarse(cells: [Kind; 64]) -> Self {
-        Self { cells, fine: Vec::new() }
+        Self { cells, attrs: None, fine: Vec::new() }
+    }
+
+    pub(super) fn attr_at(&self, bit: usize) -> u32 {
+        let k = self.cells[bit];
+        if k == 0 {
+            return 0;
+        }
+        self.attrs
+            .and_then(|a| (a[bit] != 0).then_some(a[bit]))
+            .unwrap_or_else(|| surface::surface(k))
+    }
+
+    pub(super) fn preserve_untouched(&mut self, old: &Self, changed: u64) {
+        let Some(old_attrs) = old.attrs else {
+            return;
+        };
+        let mut merged = [0u32; 64];
+        let mut custom = false;
+        for bit in 0..64 {
+            let k = self.cells[bit];
+            if k == 0 {
+                continue;
+            }
+            let default_a = surface::surface(k);
+            let a = if changed & (1 << bit) != 0 {
+                default_a
+            } else if old_attrs[bit] != 0 {
+                old_attrs[bit]
+            } else {
+                default_a
+            };
+            merged[bit] = a;
+            custom |= a != default_a;
+        }
+        self.attrs = custom.then_some(merged);
     }
 
     fn resident(arena: &Arena, sector: Sector, id: usize) -> Self {
         let mut fine = Vec::new();
         let cells = sector.cells(arena, id);
+        let raw_attrs = sector.attrs(arena, id);
+        let mut custom = false;
         for (bit, &k) in cells.iter().enumerate() {
+            if k != 0 && raw_attrs[bit] != surface::surface(k) {
+                custom = true;
+            }
             if k & FINE != 0 {
                 let (eight, words) = sector.fine(arena, id, bit);
                 fine.push((bit, eight, words.into()));
             }
         }
-        Self { cells, fine }
+        Self { cells, attrs: custom.then_some(raw_attrs), fine }
     }
 
     pub(super) fn read(s: &Scratch, id: usize) -> Self {
@@ -64,7 +107,7 @@ impl Image {
             }
             k
         });
-        Self { cells, fine }
+        Self { cells, attrs: None, fine }
     }
 
     pub fn load(&self, s: &mut Scratch, id: usize) {
@@ -108,7 +151,7 @@ impl Image {
                 words.extend_from_slice(data);
             }
         }
-        encode_brick(id, &self.cells, &refs, &words, out);
+        encode_brick_with_attrs(id, &self.cells, self.attrs.as_ref(), &refs, &words, out);
     }
 }
 
@@ -366,12 +409,19 @@ impl Store {
                 // A cold or provisional sector needs the real survey. No
                 // maker request or old edit stream is required.
                 crate::fill(s, key.x, key.y, key.z, 0, &[]);
-                if let Some(saved) = self.overlay.sectors.get(&key) {
+                let saved = self.overlay.sectors.get(&key);
+                if let Some(saved) = saved {
                     for (&id, image) in saved {
                         image.load(s, id);
                     }
                 }
-                prior.extend(dirty.ids().map(|id| (id, Image::read(s, id))));
+                prior.extend(dirty.ids().map(|id| {
+                    let mut img = Image::read(s, id);
+                    if let Some(prev) = saved.and_then(|m| m.get(&id)) {
+                        img.attrs = prev.attrs;
+                    }
+                    (id, img)
+                }));
             }
             if prior.is_empty() {
                 continue;
@@ -383,8 +433,10 @@ impl Store {
                 return self.refuse(packet);
             }
             for (id, old) in prior {
-                let after = Image::read(s, id);
-                let changed = old.difference(&after) | hidden.get(&id).copied().unwrap_or(0);
+                let mut after = Image::read(s, id);
+                let cell_diff = old.difference(&after);
+                after.preserve_untouched(&old, cell_diff);
+                let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
                 if group != 0 {
                     self.removable.cover(group, (key, id), old, changed, &edits, &mut undo);
                 }

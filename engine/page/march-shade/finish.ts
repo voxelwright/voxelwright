@@ -12,13 +12,34 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   let ci = (kind >> 8u) & 255u;
   let lvh = g.level[level];
   let qc = clamp((p - lvh.boxMin) * lvh.scale - vec3f(cell - lvh.cells), vec3f(0.0), vec3f(0.999));
-  let albedo = paint(kind, cell * i32(1u << level), n, select(0.0, 1.0, level == 0u), qc, select(0.0, 1.0 / (max(t, 1.0) * g.pixel), level == 0u));
+  ${world.options.pagedCore ? `var albedo = m.colour;
+  var paneRough = m.rough;
+  var paneMet = 0.0;
+  var paneGlow = 0.0;
+  var panePaged = false;
+  if ((kind & 64u) == 0u) {
+    let pSh = pagedSurfaceHitAt(cell - lvh.cells, level);
+    let pSurf = pagedUnpackSurface(pSh.x);
+    if (pSurf.valid && pSurf.materialClass == 11u) {
+      panePaged = true;
+      albedo = select(pSurf.albedo, m.colour, ci >= ${UPPER_WINDOW_CI_MIN}u);
+      paneRough = pSurf.roughness;
+      paneMet = pSurf.metallic;
+      paneGlow = pSurf.emissive;
+    }
+  }
+  if (!panePaged) {
+    albedo = paint(kind, cell * i32(1u << level), n, select(0.0, 1.0, level == 0u), qc, select(0.0, 1.0 / (max(t, 1.0) * g.pixel), level == 0u));
+  }` : `let paneRough = m.rough;
+  let paneMet = 0.0;
+  let paneGlow = 0.0;
+  let albedo = paint(kind, cell * i32(1u << level), n, select(0.0, 1.0, level == 0u), qc, select(0.0, 1.0 / (max(t, 1.0) * g.pixel), level == 0u));`}
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, level);
     if (sunny >= 0.0) { direct *= sunny; }
   }
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, m.rough, 0.0, 0.0);${STYLE_C ? '\n  var paneSurface = 1.0;' : ''}
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, paneRough, paneGlow, paneMet);${STYLE_C ? '\n  var paneSurface = 1.0;' : ''}
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     let fine = cell * i32(1u << level);
@@ -42,10 +63,10 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
     if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && t < 4000.0) {
         let linZ = max(t * dot(rd, g.forward), NEAR);
-        col += evalClusteredLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
+        col += evalClusteredLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && t < 1600.0) {
-      col += evalLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t)${STYLE_C ? ' * paneSurface' : ''};
+      col += evalLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, shadows == 1u, t)${STYLE_C ? ' * paneSurface' : ''};
     }
   }
   return col;
@@ -64,7 +85,9 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   var surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   var surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   var surfGlow = m.glow;
-  ${world.options.pagedCore ? `if ((hit.kind & 64u) == 0u) {
+  ${world.options.pagedCore ? `var authoredEmi = false;
+  var emiTint = albedo;
+  if ((hit.kind & 64u) == 0u) {
     let sh = pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level);
     let ps = pagedUnpackSurface(sh.x);
     if (ps.valid && ps.materialClass == stuff) {
@@ -73,13 +96,19 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       }
       surfRough = ps.roughness;
       surfMet = ps.metallic;
-      surfGlow = max(surfGlow, ps.emissive);
-      if (hit.level >= 1u && shadeExtra.pagedMipInfo.y != 0u && shadeExtra.pagedMipInfo.z > 0u) {
-        let dm = sampleDirectionalMip(sh.y, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y);
+      surfGlow = ps.emissive;
+      emiTint = ps.albedo;
+      authoredEmi = ps.emissive > 0.005 && !(stuff == 15u && ci == 46u);
+      if (hit.level >= 1u && shadeExtra.pagedMipInfo.y >= 16u && shadeExtra.pagedMipInfo.z > 0u) {
+        let dm = sampleDirectionalMip(hit.cell, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y, shadeExtra.pagedMipInfo.w);
         if (dm.valid) {
           albedo = dm.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
           if (shadeExtra.pagedMipInfo.z >= 2u) { surfRough = max(surfRough, dm.sggxRough); }
-          surfGlow = max(surfGlow, dm.emissive);
+          if (dm.emissive > 0.005) {
+            surfGlow = max(surfGlow, dm.emissive);
+            emiTint = dm.emissiveTint;
+            authoredEmi = true;
+          }
         }
       }
     }
@@ -92,11 +121,15 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     if (sunny >= 0.0) { direct *= sunny; }
   }
   let sign = stuff == 15u && ci != 46u;
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(surfGlow, 0.0, sign), surfMet);
+  ${world.options.pagedCore
+    ? `let reflPbrGlow = select(select(surfGlow, 0.0, sign), 0.0, authoredEmi);
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, reflPbrGlow, surfMet);
+  if (authoredEmi) { col += emiTint * (surfGlow * 3.2); }`
+    : 'var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(surfGlow, 0.0, sign), surfMet);'}
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
-    if (sign) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
-    if (stuff == 15u && !sign) { col += vec3f(1.0, 0.85, 0.60) * 10.5 * dark; }
+    if (sign${world.options.pagedCore ? ' && !authoredEmi' : ''}) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
+    if (stuff == 15u && !sign${world.options.pagedCore ? ' && !authoredEmi' : ''}) { col += vec3f(1.0, 0.85, 0.60) * 10.5 * dark; }
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
@@ -372,7 +405,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let safe1 = select(back1, vec3f(0.00001), abs(back1) < vec3f(0.00001));
       add1 += sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * 0.8 * mir1;
     }
-    var through1 = glassTint(pane1Kind, pThick + 0.5) * 0.94 * (1.0 - mir1) * (1.0 - lamp1);
+    ${world.options.pagedCore ? `var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
+    if ((pane1Kind & 64u) == 0u && pCi < ${UPPER_WINDOW_CI_MIN}u) {
+      let tSurf = pagedUnpackSurface(pagedSurfaceHitAt(pane1Cell - lv1.cells, pane1Level).x);
+      if (tSurf.valid && tSurf.materialClass == 11u) {
+        let absorb = max(vec3f(1.0) - clamp(tSurf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
+        paneThroughCol = exp(-absorb * (pThick + 0.5) * 0.45);
+      }
+    }
+    var through1 = paneThroughCol * 0.94 * (1.0 - mir1) * (1.0 - lamp1);` : 'var through1 = glassTint(pane1Kind, pThick + 0.5) * 0.94 * (1.0 - mir1) * (1.0 - lamp1);'}
     let across1 = 1.0 / (lv1.scale * max(pane1T, 1.0) * g.pixel);
     let q1 = (p1 - lv1.boxMin) * lv1.scale;
     let side1 = min(q1, lv1.boxSize - q1);

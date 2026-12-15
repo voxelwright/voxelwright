@@ -5,6 +5,7 @@ use super::{
     Dirty, Error, FastMap, Key, Store,
     codec::*,
     mutation::{Image, Layer},
+    surface,
 };
 use crate::{Edit, Scratch};
 
@@ -48,8 +49,22 @@ impl Image {
     }
 
     fn replace(&mut self, mask: u64, other: &Self) {
+        let preserve_attrs = self.attrs.is_some() || other.attrs.is_some();
+        let mut merged = [0u32; 64];
+        if preserve_attrs {
+            for bit in 0..64 {
+                merged[bit] = self.attr_at(bit);
+            }
+        }
         for bit in bits(mask) {
             self.cells[bit] = other.cells[bit];
+            if preserve_attrs {
+                merged[bit] = other.attr_at(bit);
+            }
+        }
+        if preserve_attrs {
+            let custom = (0..64).any(|b| self.cells[b] != 0 && merged[b] != surface::surface(self.cells[b]));
+            self.attrs = custom.then_some(merged);
         }
         if self.fine.is_empty() && other.fine.is_empty() {
             return;
@@ -85,8 +100,10 @@ impl Removable {
             }
             for &(id, stack) in &touched {
                 let saved = &stack[depth];
-                let after = Image::read(s, id);
-                let mask = saved.mask & saved.before.difference(&after);
+                let mut after = Image::read(s, id);
+                let diff = saved.before.difference(&after);
+                after.preserve_untouched(&saved.before, diff);
+                let mask = saved.mask & diff;
                 if mask != 0 {
                     writes.hidden.push(((key, id), depth, after));
                     *changed.entry(id).or_default() |= mask;

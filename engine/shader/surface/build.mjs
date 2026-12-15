@@ -118,10 +118,14 @@ export const DEFERRED_SURFACE_PARAM_SPECS: readonly DeferredSurfaceParamSpec[] =
 
 export const DEFERRED_SURFACE_TIER_WORDS: Readonly<Record<QualityTier, readonly number[]>> = ${JSON.stringify(packedByTier, null, 2)} as const
 
+const DEFERRED_SURFACE_PARAM_MAP: ReadonlyMap<string, DeferredSurfaceParamSpec> = new Map(
+  DEFERRED_SURFACE_PARAM_SPECS.map((s) => [s.name, s]),
+)
+
 /**
  * Packs bounded DeferredSurfaceParams into 12 f32 words (3 x vec4f in ShadeExtra),
- * enforcing the exact .vxshader unit/range bounds without pulling the compiler into the page.
- * Constrained/phone tiers preserve GPU shading scaling while capping heavy weathering/recess.
+ * enforcing the exact .vxshader param names and unit/range bounds without pulling the compiler into the page.
+ * Constrained/phone device caps are applied last so overrides cannot bypass mobile ceilings.
  */
 export function packDeferredSurfaceWords(
   tier: QualityTier,
@@ -131,20 +135,23 @@ export function packDeferredSurfaceWords(
 ): Float32Array {
   const base = DEFERRED_SURFACE_TIER_WORDS[tier]
   for (let i = 0; i < DEFERRED_SURFACE_PARAM_WORDS; i++) out[i] = base[i]!
-  if (constrained) {
-    // Phone/constrained keeps 6-face/emissive + layered asphalt on med+ while shedding ultra recess.
-    out[4] = 0.0
-    if (tier === 'med') out[1] = 0.0
-  }
   if (overrides) {
-    for (const spec of DEFERRED_SURFACE_PARAM_SPECS) {
-      const v = overrides[spec.name]
+    for (const [name, v] of Object.entries(overrides)) {
       if (v === undefined) continue
+      const spec = DEFERRED_SURFACE_PARAM_MAP.get(name)
+      if (!spec) {
+        throw new RangeError(\`Unknown deferred surface param '\${name}'\`)
+      }
       if (!Number.isFinite(v) || v < spec.min || v > spec.max) {
         throw new RangeError(\`Deferred surface param '\${spec.name}' value \${v} outside [\${spec.min}, \${spec.max}]\`)
       }
       out[spec.offset] = v
     }
+  }
+  if (constrained) {
+    // Phone/constrained keeps 6-face/emissive + layered asphalt on med+ while capping heavy recess/detail.
+    out[4] = 0.0
+    if (tier === 'med') out[1] = 0.0
   }
   return out
 }
