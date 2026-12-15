@@ -233,20 +233,37 @@ function slide(fps) {
   console.log(`  ${fps} Hz, a glancing collision turns the legs along the wall`)
 }
 
+// Distance per cycle from actual travel and sampled clip time. Count
+// frames where a slow tick did not complete a physics substep as well.
+function strideLength(frames, fps, clip) {
+  const cycle = player.clips[clip].duration
+  let travel = 0, elapsed = 0
+  for (let i = 1; i < frames.length; i++) {
+    travel += frames[i].speed / fps
+    elapsed += (frames[i].time - frames[i-1].time + cycle) % cycle
+  }
+  assert.ok(travel > 0 && elapsed > 0, 'keep moving through a change of clock')
+  return travel * cycle / elapsed
+}
+
 function lateReplies(fps) {
   for (const [strength, clip] of [[0.1, stroll], [0.32, walk], [0.7, run]]) {
     const step = street(fps)
-    let min = Infinity, max = 0
-    for (let i = 0; i < 2 * fps; i++) {
+    const frames = Array.from({ length: 3 * fps }, (_, i) => {
       // One missed update, then whole batches covering 100 ms at a time.
+      // The motor caps the number of steps it can finish in each batch.
       const late = i === fps / 2 || (i >= fps && (i + 1) % (fps / 10) !== 0)
       const f = step(strength, 0, late)
-      if (i < fps / 3) continue
-      assert.equal(f.clip, clip, `a late reply interrupted ${player.clips[clip].name}`)
-      min = Math.min(min, f.rate)
-      max = Math.max(max, f.rate)
+      if (i >= fps / 3) assert.equal(f.clip, clip, `a late reply interrupted ${player.clips[clip].name}`)
+      return f
+    })
+    const regular = frames.slice(fps / 3 - 1, fps), batched = frames.slice(2 * fps - 1)
+    for (const samples of [regular, batched]) {
+      const rates = samples.map(f => f.rate)
+      assert.ok(Math.max(...rates) < Math.min(...rates) * 1.1, 'steady cadence within each delivery schedule')
     }
-    assert.ok(max < min * 1.1, 'a held speed should keep the same cadence across late replies')
+    const ratio = strideLength(batched, fps, clip) / strideLength(regular, fps, clip)
+    assert.ok(Math.abs(ratio - 1) < 0.1, 'keep stride length even when physics drops substeps')
   }
   console.log(`  ${fps} Hz, steady steps between 100 ms motor replies`)
 }
@@ -258,25 +275,14 @@ function slowMotion(fps) {
   try {
     for (const own of [false, true]) for (const [strength, clip] of [[0.1, stroll], [0.32, walk], [1, run]]) {
       const step = street(fps, { own })
-      const cycle = player.clips[clip].duration
       let stride = 0
       for (const [world, body] of [[1, 1], [0.5, 0.5], [0.15, 0.15], [0.15, 1], [1, 1]]) {
         clock.setRate('tempo', world)
-        let travel = 0, elapsed = 0, prev
-        for (let i = 0; i < fps * 1.5; i++) {
-          const f = step(strength, 0, false, body)
-          if (i >= fps / 2) {
-            assert.equal(f.clip, clip, 'slowing the world should preserve the gait')
-            travel += f.speed / fps
-            elapsed += (f.time - prev.time + cycle) % cycle
-          }
-          prev = f
-        }
-        assert.ok(travel > 0 && elapsed > 0, 'keep moving through slow motion')
-        // Compare distance per cycle using the sampled clip clock, including
-        // the frames where a slow tick did not complete a physics substep.
-        if (!stride) stride = travel * cycle / elapsed
-        assert.ok(Math.abs(travel * cycle / elapsed - stride) < stride * 0.1,
+        const frames = Array.from({ length: fps * 1.5 }, () => step(strength, 0, false, body)).slice(fps / 2 - 1)
+        assert.ok(frames.every(f => f.clip === clip), 'slowing the world should preserve the gait')
+        const length = strideLength(frames, fps, clip)
+        if (!stride) stride = length
+        assert.ok(Math.abs(length - stride) < stride * 0.1,
           `${fps} Hz, ${world}× world, ${own ? body : world}× body changed stride length`)
       }
     }
@@ -339,6 +345,9 @@ for (const fps of [30, 60, 120]) {
   carryStop(fps)
   interruptions(fps)
 }
+// On a long frame the motor can finish just part of the requested
+// time at full speed, yet finish all of it when the world slows down.
+slowMotion(10)
 // Retargeting changes stance width, the shoe mesh and the resting
 // elbow. Drive the other rigs through the same controller as the player.
 for (const raw of roster) {
@@ -351,4 +360,4 @@ for (const raw of roster) {
     throw new Error(asset.name, { cause: error })
   }
 }
-console.log(`character-street: 24 player checks and ${roster.length - 1} alternate rigs passed`)
+console.log(`character-street: 25 player checks and ${roster.length - 1} alternate rigs passed`)
