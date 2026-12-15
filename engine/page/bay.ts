@@ -2659,7 +2659,9 @@ async function prepareRegistered(core: Core, opts?: PrepareOptions) {
       if (workerBridges === toldBridges) { toldBridges = undefined; bridging = null; dropWorkerBuf(workerBridges) }
       if (lines === toldSquares) { toldSquares = undefined; squaring = null; dropWorkerBuf(lines) }
       if (tunBytes === toldTunnels) { toldTunnels = undefined; tunnelsPack = null; dropWorkerBuf(tunBytes) }
-      if (rulBytes === toldRules) { toldRules = undefined; rulesPack = null; dropWorkerBuf(rulBytes) }
+      // Keep the tiny rules pack for replacement cores. Workers have no shell
+      // digest, and refetching rules.bin would restore the legacy geometry.
+      if (!rulBytes) { toldRules = undefined; rulesPack = null }
       if (toldAckPacks) {
         toldAckPacks = false
         try { port?.postMessage({ packsApplied: true }) } catch { /* ignore */ }
@@ -2778,9 +2780,10 @@ const placePackFileOnce = async (name: string, without: string): Promise<{ ok: b
     return { ok: false, buf: null }
   }
 }
-const placePackFile = async (name: string, without: string, onTransientFail: () => void): Promise<TileBuffer | null> => {
+const placePackFile = async (name: string, without: string, onTransientFail: () => void, onMissing?: string): Promise<TileBuffer | null> => {
   for (let tries = 3; ; tries--) {
     const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
+    if (res.missing && onMissing) return placePackFile(onMissing, without, onTransientFail)
     if (res.ok || !(ON && FRAME === '10n4250')) return toShared(res.buf)
     if (tries <= 1) {
       onTransientFail()
@@ -2810,7 +2813,7 @@ const fetchRules = () => {
   const hash = LOCAL?.pinned?.rulesSha256
   const name = WORLD?.release ? `rules.bin?lots=1&release=${WORLD.release}`
     : hash && /^[a-f0-9]{64}$/.test(hash) ? `rules-${hash}.bin` : 'rules.bin'
-  return placePackFile(name, 'streamed place rules are unavailable', () => { rulesPack = null })
+  return placePackFile(name, 'streamed place rules are unavailable', () => { rulesPack = null }, name.startsWith('rules-') ? 'rules.bin' : undefined)
 }
 let rulesPack: Promise<TileBuffer | null> | null = null
 const streamedRules = () => (rulesPack ??= (
