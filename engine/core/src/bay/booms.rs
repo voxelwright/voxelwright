@@ -23,6 +23,9 @@ const LEAST_ROOF: i32 = 22;
 /// is no further than a storey or two from the sample it is joined by.
 const CRANE_OVER: i32 = 40;
 const CRANE_JOIN: i32 = 60;
+/// The survey can miss the last metre before a boom's tip. Across such a gap, what stands `LEAST_RISE` over the roof and
+/// up to this much over the sample before the gap is the crane too.
+const CRANE_TIP: i32 = 100;
 
 #[derive(Default)]
 pub(super) struct BoomScratch {
@@ -319,21 +322,24 @@ fn lower(top: &mut [i16], class: &[u8], line: &Line, group: &[u32], tw: usize, t
         let high = sides.iter().flatten().max().copied()?;
         Some((high, sides[usize::from(d > 0.0)].unwrap_or(high)))
     };
+    let gap = 1 + (per_m as usize).max(1); // samples to the far side of a gap of a metre
     let mut crane = group.to_vec();
     let mut head = 0;
     while head < crane.len() {
         let k = crane[head] as usize;
         let boom = head < group.len();
         head += 1;
-        for j in (k / tw).saturating_sub(1)..=(k / tw + 1).min(tw - 1) {
-            for i in (k % tw).saturating_sub(1)..=(k % tw + 1).min(tw - 1) {
+        for j in (k / tw).saturating_sub(gap)..=(k / tw + gap).min(tw - 1) {
+            for i in (k % tw).saturating_sub(gap)..=(k % tw + gap).min(tw - 1) {
                 let q = j * tw + i;
                 let (s, d) = place(q);
                 if taken[q] || !there(q) || d.abs() > body || s < s0 || s > s1 {
                     continue;
                 }
-                let joined = boom || (i32::from(top[q]) - i32::from(top[k])).abs() <= CRANE_JOIN;
-                if joined && roof_at(q).is_some_and(|(high, _)| i32::from(top[q]) > i32::from(high) + CRANE_OVER) {
+                let up = i32::from(top[q]) - i32::from(top[k]);
+                let beside = i.abs_diff(k % tw) <= 1 && j.abs_diff(k / tw) <= 1;
+                let (joined, least) = if beside { (boom || up.abs() <= CRANE_JOIN, CRANE_OVER) } else { ((0..=CRANE_TIP).contains(&up), LEAST_RISE) };
+                if joined && roof_at(q).is_some_and(|(high, _)| i32::from(top[q]) > i32::from(high) + least) {
                     taken[q] = true;
                     crane.push(q as u32);
                 }
@@ -434,6 +440,16 @@ mod tests {
         }
         let tip = two_tiles(|i, j| if (30..84).contains(&i) && (40..45).contains(&j) { (300 + 3 * (i - 30)) as i16 } else { 200 });
         assert!(tip.iter().flatten().all(|&h| h == 200), "a boom 4 m past the edge was left");
+    }
+
+    /// The boom on San Bruno Avenue ends in a block 2.5 m wide, past a metre of plain roof and 8 m higher.
+    #[test]
+    fn the_tip_of_a_boom_comes_down_with_it() {
+        let mut top = crane();
+        let end = top[49 * TW + 49];
+        for j in 0..5 { for i in 0..5 { top[(52 + j) * TW + 52 + i] = end + 82; } }
+        assert_eq!(run(&mut top), 1);
+        assert_eq!(top.iter().max(), Some(&200), "the tip was left standing");
     }
 
     #[test]

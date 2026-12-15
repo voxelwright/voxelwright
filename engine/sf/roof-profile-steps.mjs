@@ -7,11 +7,15 @@
 export const STEP = 5 // cells between samples
 const OFF = -1e6 // not roof
 
-/** The drawn heights over one building, clipped to its tile: { g, w, h, x0, z0 }, `OFF` where the roof is not. */
-export function roofGrid(api, parsed, b) {
+/**
+ * The drawn heights over one building: { g, w, h, x0, z0 }, `OFF` where the roof is not. Clipped to the tile it was
+ * parsed from, or `whole`: then `api` must hold every tile its outline reaches.
+ */
+export function roofGrid(api, parsed, b, whole = false) {
   const { gx0, gz0, wide, verts } = parsed
-  const x0 = Math.max(b.low[0], gx0), z0 = Math.max(b.low[1], gz0)
-  const w = Math.ceil((Math.min(b.high[0], gx0 + wide - 1) - x0) / STEP), h = Math.ceil((Math.min(b.high[1], gz0 + wide - 1) - z0) / STEP)
+  const [x0, z0] = whole ? b.low : [Math.max(b.low[0], gx0), Math.max(b.low[1], gz0)]
+  const [x1, z1] = whole ? b.high : [Math.min(b.high[0], gx0 + wide - 1), Math.min(b.high[1], gz0 + wide - 1)]
+  const w = Math.ceil((x1 - x0) / STEP), h = Math.ceil((z1 - z0) / STEP)
   if (w <= 0 || h <= 0) return null
   const g = new Int32Array(w * h).fill(OFF)
   for (let j = 0; j < h; j++) {
@@ -37,8 +41,9 @@ export function roofGrid(api, parsed, b) {
 
 /**
  * The fins on a roof. A sample is thin where the roof 3 or 5 m to both sides of it is 6 m lower; a fin is a run of them
- * 10 m long that climbs 6 m and somewhere stands 20 m over the roof beside it. A parapet, a stair house, a sign and a
- * mast are level or short; beside a spire's ridges the roof climbs with them.
+ * 10 m long that climbs 6 m and somewhere stands 20 m over the roof beside it, or one of any length and 2 m² that
+ * stands so over a level roof: a boom's tip left behind. A parapet, a stair house and a sign are lower; beside a spire's
+ * ridges the roof climbs with them.
  */
 export function finsOf({ g, w, h, x0, z0 }) {
   const over = new Int32Array(w * h), beside = new Int32Array(w * h), fins = []
@@ -72,7 +77,8 @@ export function finsOf({ g, w, h, x0, z0 }) {
     const long = Math.hypot(i1 - i0 + 1, j1 - j0 + 1) * STEP
     const middle = (heights) => { heights.sort((a, b) => a - b); return heights[Math.floor(heights.length * 0.75)] - heights[Math.floor(heights.length * 0.25)] }
     const alone = middle(sides) * 2 <= middle(run.map((q) => g[q])) // the roof beside it does not climb with it
-    if (long >= 100 && hi - lo >= 60 && most >= 200 && alone) {
+    const pillar = run.length * (STEP / 10) ** 2 >= 2 && middle(sides) <= 10 // too short to climb, on a level roof
+    if (most >= 200 && ((long >= 100 && hi - lo >= 60 && alone) || pillar)) {
       fins.push({ at: [x0 + (k % w) * STEP, z0 + Math.floor(k / w) * STEP], longM: Math.round(long) / 10, climbM: (hi - lo) / 10, overM: most / 10 })
     }
   }

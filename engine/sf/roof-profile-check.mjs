@@ -8,7 +8,7 @@
 //
 // Those two read only roofs fitted as flat. A roof on several levels keeps its scan's shape, so twelve are looked
 // at by place (`ROOFS` in roof-profile-steps.mjs, #1825; `--roofs` runs these alone, `--tiles` and `--dense` leave them out):
-//   3. No fin: a crane's boom in the lidar is not a wall of roof.
+//   3. No fin: a crane's boom in the lidar is not a wall of roof, and no pillar is left where its tip was.
 //   4. Level decks, and everything a metre high still standing where the scan has it.
 //
 // Bounds come from what a person should see, never from a baseline run's numbers.
@@ -457,16 +457,24 @@ async function lookAtRoofs() {
     const parsed = parseBuildings(bytes)
     const b = parsed.buildings.find((one) => probeBuilding(parsed.verts, one, x, z).inside)
     if (!b) throw Error(`${name}: no building at ${x}, ${z} in tile ${key}`)
+    // A fin does not end at a tile's edge, so for those a building that tiles cut is looked at whole, as a player sees it.
+    const at = (v) => Math.floor(v / level0.size), tiles = []
+    for (let tz = at(b.low[1]); tz <= at(b.high[1]); tz++) for (let tx = at(b.low[0]); tx <= at(b.high[0]); tx++) {
+      const one = level0.tiles[`${tx}_${tz}`]
+      if (one) tiles.push(readFileSync(join(releaseDir, one.path)))
+    }
     const [seen, scan] = [[drawn, 1], [raw, 0]].map(([api, fit]) => {
       api.bay_roofs(fit)
-      const ptr = api.bay_room(bytes.length) // first: it can move the memory
-      new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
-      if (api.bay_load() !== 1) throw Error(`${name}: bay_load failed`)
-      const grid = roofGrid(api, parsed, b)
-      api.bay_drop(parsed.gx0, parsed.gz0, parsed.gstep)
+      for (const tile of tiles) {
+        const ptr = api.bay_room(tile.length) // first: it can move the memory
+        new Uint8Array(api.memory.buffer, ptr, tile.length).set(tile)
+        if (api.bay_load() < 1) throw Error(`${name}: bay_load failed`)
+      }
+      const grid = { ...roofGrid(api, parsed, b), whole: roofGrid(api, parsed, b, true) }
+      for (const { gx0, gz0, gstep } of tiles.map(parseBuildings)) api.bay_drop(gx0, gz0, gstep)
       return grid
     })
-    const decks = decksOf(seen), fins = finsOf(seen), moved = movedOf(decks, decksOf(scan))
+    const decks = decksOf(seen), fins = finsOf(seen.whole), moved = movedOf(decks, decksOf(scan))
     const broken = +brokenOf(seen, decks).toFixed(3), lost = lostOf(seen, scan)
     const wrong = [
       ...(fin ? [] : fins).map((f) => `a fin ${f.longM} m long climbs ${f.climbM} m, ${f.overM} m over the roof beside it`),
