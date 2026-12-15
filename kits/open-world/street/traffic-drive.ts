@@ -893,14 +893,47 @@ export function createTrafficDrive(tc: TrafficShared) {
               continue
             }
           } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
-        } else if (tc.unseen(c.x, c.z, view)) {
-          tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
-        } else if ((c.stuck ?? 0) > 3.5 && c.racer === undefined) {
-          // One-way street completely sealed by rubble with no reverse edge: retire cleanly instead of gridlocking (#1774).
-          const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-          tc.aiStats.deadlocksResolved++
-          tc.retireOrRemove(c, i, view, dBlk)
-          continue
+        } else {
+          // One-way street completely sealed by rubble with no reverse edge: first look for a nearby open
+          // cross-street or parallel escape road so visible pursuing police cruisers and traffic can cut
+          // around the roadblock instead of stalling indefinitely (#1774).
+          let escaped = false
+          const allowEscape = c.racer === undefined || (c.emergency === 'police' && !tc.racing)
+          if (allowEscape && ((c.stuck ?? 0) > 2.5 || (c.blockedAheadTime ?? 0) > 2.5)) {
+            let bestCand: typeof r | null = null
+            let bestS = 0
+            let bestDist = Infinity
+            const near = roadsNearPoint(c.x, c.z, 220)
+            for (let ni = 0; ni < near.length; ni++) {
+              const cand = near[ni]
+              if (cand === r || cand.blocked || cand.layer !== r.layer || !tc.open(cand)) continue
+              const candS = Math.min(Math.max(8, cand.len * 0.25), Math.max(0, cand.len - 12))
+              lanePoint(cand, 0, candS, tc.Q)
+              const dist = Math.hypot(tc.Q.x - c.x, tc.Q.z - c.z)
+              if (dist >= bestDist || dist > 220) continue
+              if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 18)) continue
+              if (tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) continue
+              bestCand = cand
+              bestS = candS
+              bestDist = dist
+            }
+            if (bestCand) {
+              tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
+              tc.startUTurn(c, bestCand, 0, bestS, view)
+              escaped = true
+            }
+          }
+          if (escaped) continue
+          if (tc.unseen(c.x, c.z, view)) {
+            tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
+          }
+          if ((c.stuck ?? 0) > 3.5 && allowEscape) {
+            const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+            if (c.emergency === 'police' && !tc.racing) c.racer = undefined
+            tc.aiStats.deadlocksResolved++
+            tc.retireOrRemove(c, i, view, dBlk)
+            continue
+          }
         }
       }
 

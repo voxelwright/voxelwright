@@ -307,8 +307,10 @@ export interface PoliceWorldAdapter {
   removeCruiser(id: number): void
   /** Optional check returning true while a police seed is ragdolled, knocked out, or getting up (#1178). */
   isOfficerIncapacitated?(seed: number): boolean
-  /** Optional hook notifying the street/macro router of a newly settled rubble roadblock (#1774). */
-  onRoadblock?(x: number, y: number, z: number, radiusCells: number): void
+  /** Optional hook notifying the street/macro router of a newly settled rubble roadblock (#1774). May return an opaque handle (e.g. router crater slot) to release on expiry/reset. */
+  onRoadblock?(x: number, y: number, z: number, radiusCells: number): number | void
+  /** Optional hook releasing a roadblock handle returned by `onRoadblock` when its TTL expires or police resets. */
+  onRoadblockExpired?(handle: number): void
   /** Optional deterministic RNG in [0, 1) (defaults to Mulberry32 seeded internally). */
   random?(): number
 }
@@ -390,6 +392,8 @@ export interface RubbleRoadblock {
   readonly z: number
   readonly radiusCells: number
   expiresAt: number
+  /** Opaque router crater handle returned by `world.onRoadblock`, or `-1` when none was allocated. */
+  handle: number
 }
 
 /** How long (world simulation seconds) Police AI actively routes around a settled rubble roadblock. */
@@ -616,7 +620,7 @@ export class PoliceSystem {
   reset(): void {
     this.clearAllUnits(true)
     this.pendingWitnesses.length = 0
-    this.roadblocks.length = 0
+    this.clearAllRoadblocks()
     this.phase = 'clear'
     this.heat = 0
     this.stars = 0
@@ -662,7 +666,10 @@ export class PoliceSystem {
       }
     }
     for (let i = this.roadblocks.length - 1; i >= 0; i--) {
-      if (this.simTime >= this.roadblocks[i].expiresAt) this.roadblocks.splice(i, 1)
+      if (this.simTime >= this.roadblocks[i].expiresAt) {
+        const expired = this.roadblocks.splice(i, 1)[0]
+        if (expired.handle >= 0) this.world.onRoadblockExpired?.(expired.handle)
+      }
     }
 
     // 4. Process active Fixer phone bribe call.
@@ -1150,15 +1157,19 @@ export class PoliceSystem {
    */
   onRubbleRoadblock(x: number, y: number, z: number, radiusCells: number): number {
     const r = Math.max(16, Math.min(120, radiusCells))
-    const existing = this.roadblocks.find((rb) => Math.hypot(rb.x - x, rb.z - z) < 28 && Math.abs(rb.y - y) < 40)
+    const existing = this.roadblocks.find((rb) => Math.hypot(rb.x - x, rb.z - z) < Math.max(28, r) && Math.abs(rb.y - y) < 40)
     if (existing) {
       existing.expiresAt = Math.max(existing.expiresAt, this.simTime + RUBBLE_ROADBLOCK_TTL_S)
     } else {
-      if (this.roadblocks.length >= MAX_RUBBLE_ROADBLOCKS) this.roadblocks.shift()
-      this.roadblocks.push({ x, y, z, radiusCells: r, expiresAt: this.simTime + RUBBLE_ROADBLOCK_TTL_S })
+      if (this.roadblocks.length >= MAX_RUBBLE_ROADBLOCKS) {
+        const evicted = this.roadblocks.shift()
+        if (evicted && evicted.handle >= 0) this.world.onRoadblockExpired?.(evicted.handle)
+      }
+      const rawHandle = this.world.onRoadblock?.(x, y, z, r)
+      const handle = typeof rawHandle === 'number' && Number.isInteger(rawHandle) && rawHandle >= 0 ? rawHandle : -1
+      this.roadblocks.push({ x, y, z, radiusCells: r, expiresAt: this.simTime + RUBBLE_ROADBLOCK_TTL_S, handle })
+      this.events.push({ type: 'rubble_roadblock', at: [x, y, z], radiusCells: r })
     }
-    this.world.onRoadblock?.(x, y, z, r)
-    this.events.push({ type: 'rubble_roadblock', at: [x, y, z], radiusCells: r })
 
     let rerouted = 0
     for (const c of this.cruisers) {
@@ -1174,6 +1185,14 @@ export class PoliceSystem {
       }
     }
     return rerouted
+  }
+
+  private clearAllRoadblocks(): void {
+    for (let i = 0; i < this.roadblocks.length; i++) {
+      const rb = this.roadblocks[i]
+      if (rb.handle >= 0) this.world.onRoadblockExpired?.(rb.handle)
+    }
+    this.roadblocks.length = 0
   }
 
   private clearAllUnits(removeCruisers: boolean): void {

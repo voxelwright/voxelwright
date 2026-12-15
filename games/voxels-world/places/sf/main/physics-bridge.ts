@@ -216,6 +216,8 @@ export interface MoverBridgeDeps {
   readonly isShielded?: () => boolean
   /** Phase 4 / Layer 3 (#1774): Fired when settled rubble commits into static world (`fromPagedBmd2` = BMD2 batched stamp). */
   readonly onRubbleSettled?: (box: Edit['box'], fromPagedBmd2: boolean) => void
+  /** Phase 4 / Layer 3 (#1774): Fired when a paged `BMD2` rubble commit is refused or cancelled. */
+  readonly onRubbleRejected?: (box: Edit['box']) => void
   /** Phase 4 / Layer 3 (#1774): Fired with authoritative Dynamic SBV descriptors after each mover sync. */
   readonly onSbvUpdate?: (descs: Uint32Array, count: number, posF64: Float64Array | undefined) => void
   /** Phase 4 / Layer 3 (#1774): Fired with non-paged loose piece births/moves/settlements for pursuit-breaker tracking. */
@@ -758,11 +760,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
                 markGiEditPending()
                 farModel.edited(box)
                 deps.onRubbleSettled?.(box, true)
+              } else {
+                deps.onRubbleRejected?.(box)
               }
               mover.postMessage({ ackRubbleStamp: reply.refused ? 0 : batchId } satisfies Ask)
             },
             cancel: () => {
-              if (moverAge === ageAtSend) mover.postMessage({ ackRubbleStamp: 0 } satisfies Ask)
+              if (moverAge === ageAtSend) {
+                deps.onRubbleRejected?.(box)
+                mover.postMessage({ ackRubbleStamp: 0 } satisfies Ask)
+              }
             },
           })
         } else if (batchId > 0) {

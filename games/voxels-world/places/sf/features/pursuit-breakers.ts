@@ -8,9 +8,16 @@ import {
   DYNAMIC_SBV_DESC_WORDS,
   SBV_WORD_BODY_ID,
   SBV_WORD_EXTENTS_PACKED,
+  SBV_WORD_LOCAL_ORIGIN_X,
+  SBV_WORD_LOCAL_ORIGIN_Y,
+  SBV_WORD_LOCAL_ORIGIN_Z,
   SBV_WORD_POS_X,
   SBV_WORD_POS_Y,
   SBV_WORD_POS_Z,
+  SBV_WORD_QUAT_W,
+  SBV_WORD_QUAT_X,
+  SBV_WORD_QUAT_Y,
+  SBV_WORD_QUAT_Z,
   SBV_WORD_REGION_HANDLE,
 } from '../../../../../engine/page/dynamic-sbv-desc.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
@@ -25,7 +32,7 @@ import {
   type SfPursuitBreakerPlacement,
 } from '../pursuit-breakers.ts'
 
-export type PursuitBreakersStreet = Pick<Street, 'policeCars' | 'snapshot' | 'hitCar'>
+export type PursuitBreakersStreet = Pick<Street, 'policeCars' | 'snapshot' | 'hitCar' | 'pace'>
 
 export interface SfPursuitBreakersInit {
   ready(xM: number, zM: number): boolean
@@ -46,6 +53,7 @@ export interface SfPursuitBreakersFeature extends Feature<'sf-pursuit-breakers',
   observeSbvs(descs: Uint32Array, count: number, posF64?: Float64Array): void
   observePieces(born: Told['born'], moving: ReadonlyMap<number, Piece>, goneIds: readonly number[]): void
   onRubbleSettled(box: Edit['box']): void
+  onRubbleRejected(box: Edit['box']): void
   reset(): void
   snapshot(): ReturnType<PursuitBreakerController['snapshot']> | null
 }
@@ -56,8 +64,17 @@ let ctrl: PursuitBreakerController | null = null
 const policeScratch: { id: number; x: number; y: number; z: number; heading: number; v: number }[] = []
 const cruiserQueryOut: { id: number; x: number; y: number; z: number; heading: number; speed: number }[] = []
 const cruiserPool: { id: number; x: number; y: number; z: number; heading: number; speed: number }[] = []
-const sbvScratch: { bodyId: number; regionHandle: number; posCells: [number, number, number]; extentsCells: [number, number, number] }[] = []
-const f32ViewBuf = new ArrayBuffer(12)
+interface SbvScratchItem {
+  bodyId: number
+  regionHandle: number
+  posCells: [number, number, number]
+  quat: [number, number, number, number]
+  localOrigin: [number, number, number]
+  extentsCells: [number, number, number]
+}
+const sbvScratch: SbvScratchItem[] = []
+const sbvPool: SbvScratchItem[] = []
+const f32ViewBuf = new ArrayBuffer(28)
 const u32Scratch = new Uint32Array(f32ViewBuf)
 const f32Scratch = new Float32Array(f32ViewBuf)
 
@@ -104,8 +121,14 @@ export const sfPursuitBreakersFeature: SfPursuitBreakersFeature = {
       impactVehicle: (carId, at, dir, crush) => {
         const st = init.street()
         if (!st) return
-        // Heavy falling SBV triggers full physics wake + crush/deflection impulse via street.hitCar.
-        st.hitCar(carId, at, dir, crush ? 'rocket' : 'cannon', [0, 1, 0])
+        if (crush) {
+          // Direct crush wakes the cruiser as a thrown physics body and wrecks it under the falling structure.
+          st.hitCar(carId, at, dir, 'rocket', [0, 1, 0])
+        } else {
+          // Glancing rim deflection slows the cruiser in-lane without splicing it out of street traffic,
+          // so PoliceSystem can delay it briefly and then replan around the debris roadblock.
+          st.pace(carId, 35)
+        }
       },
       onPoliceImpact: init.onPoliceImpact,
       onRubbleRoadblock: init.onRubbleRoadblock,
@@ -134,12 +157,32 @@ export const sfPursuitBreakersFeature: SfPursuitBreakersFeature = {
         py = f32Scratch[1] * CELLS_PER_M
         pz = f32Scratch[2] * CELLS_PER_M
       }
-      sbvScratch.push({
-        bodyId,
-        regionHandle,
-        posCells: [px, py, pz],
-        extentsCells: [extPacked & 0x3ff, (extPacked >> 10) & 0x3ff, (extPacked >> 20) & 0x3ff],
-      })
+      u32Scratch[3] = descs[base + SBV_WORD_QUAT_X]
+      u32Scratch[4] = descs[base + SBV_WORD_QUAT_Y]
+      u32Scratch[5] = descs[base + SBV_WORD_QUAT_Z]
+      u32Scratch[6] = descs[base + SBV_WORD_QUAT_W]
+      let item = sbvPool[i]
+      if (!item) {
+        sbvPool[i] = item = {
+          bodyId: 0,
+          regionHandle: 0,
+          posCells: [0, 0, 0],
+          quat: [0, 0, 0, 1],
+          localOrigin: [0, 0, 0],
+          extentsCells: [0, 0, 0],
+        }
+      }
+      item.bodyId = bodyId
+      item.regionHandle = regionHandle
+      item.posCells[0] = px; item.posCells[1] = py; item.posCells[2] = pz
+      item.quat[0] = f32Scratch[3]; item.quat[1] = f32Scratch[4]; item.quat[2] = f32Scratch[5]; item.quat[3] = f32Scratch[6]
+      item.localOrigin[0] = descs[base + SBV_WORD_LOCAL_ORIGIN_X] | 0
+      item.localOrigin[1] = descs[base + SBV_WORD_LOCAL_ORIGIN_Y] | 0
+      item.localOrigin[2] = descs[base + SBV_WORD_LOCAL_ORIGIN_Z] | 0
+      item.extentsCells[0] = extPacked & 0x3ff
+      item.extentsCells[1] = (extPacked >> 10) & 0x3ff
+      item.extentsCells[2] = (extPacked >> 20) & 0x3ff
+      sbvScratch.push(item)
     }
     ctrl.observeSbvs(sbvScratch)
   },
@@ -152,6 +195,11 @@ export const sfPursuitBreakersFeature: SfPursuitBreakersFeature = {
   onRubbleSettled(box) {
     if (!ctrl || !o || o.suspended()) return
     ctrl.onRubbleSettled(box)
+  },
+
+  onRubbleRejected(box) {
+    if (!ctrl || !o || o.suspended()) return
+    ctrl.onRubbleRejected(box)
   },
 
   reset() {

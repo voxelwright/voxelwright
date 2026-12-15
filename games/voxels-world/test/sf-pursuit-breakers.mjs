@@ -1,21 +1,25 @@
 // Layer 3 SF Pursuit Breakers integration & headless Wasm test suite (#1774):
-//   1. Authored SF corridor catalog validation (all 4 archetypes, 4^3 SBV brick alignment,
-//      20-40 cm breakaway legs, 5-12% shear dip, 0.5-1.5 s kinematic drop window).
+//   1. Authored SF corridor catalog & road-graph snap validation (all 4 archetypes, 4^3 SBV
+//      brick alignment, 20-40 cm breakaway legs, 5-12% shear dip, 0.5-1.5 s drop window,
+//      <= 1.0 m snap to mapped SF streets).
 //   2. Real `core.wasm` 120-150 mph swept breakaway shear + O(1) RegionHandle detach +
-//      0.5-1.5 s drop timing verification across ALL 4 archetypes (never halting or tunneling).
-//   3. Real `core.wasm` pursuing cruiser physical crush/deflection under descending heavy SBV
-//      + batched BMD2 settled rubble confirmation (`paged_stamp_rubble` + `paged_confirm`).
-//   4. End-to-end Police AI (`PoliceSystem`) + `PursuitBreakerController` + `StreetMacro` /
-//      `JunctionRouter` dynamic rerouting around settled BMD2 rubble roadblocks without gridlock.
+//      0.5-1.5 s drop timing + zero premature cruiser crush in `PursuitBreakerController.observeSbvs`.
+//   3. Real `core.wasm` pursuing cruiser physical crush/deflection on continuous flat asphalt
+//      (with parallel-lane negative control) + batched BMD2 settled rubble confirmation.
+//   4. End-to-end `PursuitBreakerController` (paged `'settling'` / confirm / reject) +
+//      `PoliceSystem` (crater handle dedupe & expiry cleanup) + `StreetMacro` / `JunctionRouter`
+//      unbiased rerouting around settled BMD2 rubble roadblocks (0 rubble entries).
+//   5. Non-paged `observePieces` fallback, glancing deflection recovery without cruiser deletion,
+//      atomic register-before-lay arming failures, and single-use epoch safety.
 //
-// Run with: node --test games/voxels-world/test/sf-pursuit-breakers.mjs
+// Run with: node games/voxels-world/test/sf-pursuit-breakers.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -105,7 +109,6 @@ function sbvDeckMinY(sbv, deckLocalY) {
   const [qx, qy, qz, qw] = sbv.quat
   const [ox, oy, oz] = sbv.localOrigin
   const [ex, ey, ez] = sbv.extentsCells
-  // Second row of rotation matrix R(q) gives world Y projection of local (lx, ly, lz).
   const r10 = 2 * (qx * qy + qw * qz)
   const r11 = 1 - 2 * (qx * qx + qz * qz)
   const r12 = 2 * (qy * qz - qw * qx)
@@ -123,8 +126,7 @@ function sbvDeckMinY(sbv, deckLocalY) {
 
 /**
  * Spawns a realistic 2-ton 4-wheel car (`40 x 14 x 18` cells, facing +X) in `core.wasm`,
- * matching `engine/core/src/bodies/tests/phase4c.rs` so high-speed 120-150 mph tests run
- * against the exact Phase 4 rolling vehicle solver.
+ * matching `engine/core/src/bodies/tests/phase4c.rs`.
  */
 function spawnLivingCar(core, low, vx, massKg = 2000) {
   const [sx, sy, sz] = [40, 14, 18]
@@ -136,7 +138,6 @@ function spawnLivingCar(core, low, vx, massKg = 2000) {
   const id = core.living_last()
   assert.ok(id > 0, 'car must spawn')
 
-  // 11 header floats + 4 * 6 wheel floats (front = 0 (+X)).
   const motor = new Float32Array([
     0.0, 0.88, 70.0, 750.0, 0.716, 0.0, 0.0, 0.0, 0.0, 0.0, 420.0,
     32.0, 3.5, 2.5, 5.2, 1.0, 1.0,
@@ -156,7 +157,7 @@ function spawnLivingCar(core, low, vx, massKg = 2000) {
 
 const toldScratch = createToldScratch()
 
-/** Reads a body's latest world pose & speed via `engine/page/told.ts` `readInto` (zero hand-parsing). */
+/** Reads a body's latest world pose & speed via `engine/page/told.ts` `readInto`. */
 function readBodyMotion(core, wordLen, targetId) {
   const words = new Uint32Array(core.memory.buffer, core.bodies_words(), wordLen)
   const told = readInto(words, toldScratch)
@@ -170,7 +171,49 @@ function readBodyMotion(core, wordLen, targetId) {
   }
 }
 
-test('1. Authored SF pursuit-breaker catalog satisfies 4^3 SBV, clearance, leg, and drop-window invariants', () => {
+function loadGraphSegmentsM(dir) {
+  const segs = []
+  const squares = []
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue
+    const data = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+    for (const r of data.roads ?? []) {
+      const pts = r.points ?? r.pts ?? r.line
+      if (!pts || pts.length < 2) continue
+      const isFlat = typeof pts[0] === 'number'
+      const n = isFlat ? pts.length / 2 : pts.length
+      for (let i = 0; i + 1 < n; i++) {
+        const x0 = (isFlat ? pts[i * 2] : pts[i][0]) / CELLS_PER_M
+        const z0 = (isFlat ? pts[i * 2 + 1] : pts[i][1]) / CELLS_PER_M
+        const x1 = (isFlat ? pts[i * 2 + 2] : pts[i + 1][0]) / CELLS_PER_M
+        const z1 = (isFlat ? pts[i * 2 + 3] : pts[i + 1][1]) / CELLS_PER_M
+        if (x0 < minX) minX = x0; if (x0 > maxX) maxX = x0
+        if (z0 < minZ) minZ = z0; if (z0 > maxZ) maxZ = z0
+        segs.push({ x0, z0, x1, z1, name: r.name ?? '' })
+      }
+    }
+    if (Number.isFinite(minX)) squares.push({ minX, maxX, minZ, maxZ })
+  }
+  return { segs, squares }
+}
+
+function nearestRoadDistM(px, pz, segs, requiredName = null) {
+  let bestD = Infinity
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i]
+    if (requiredName && s.name.toLowerCase() !== requiredName.toLowerCase()) continue
+    const dx = s.x1 - s.x0, dz = s.z1 - s.z0
+    const len2 = dx * dx + dz * dz
+    if (len2 < 1e-4) continue
+    const t = Math.max(0, Math.min(1, ((px - s.x0) * dx + (pz - s.z0) * dz) / len2))
+    const d = Math.hypot(px - (s.x0 + dx * t), pz - (s.z0 + dz * t))
+    if (d < bestD) bestD = d
+  }
+  return bestD
+}
+
+test('1. Authored SF pursuit-breaker catalog satisfies 4^3 SBV, leg, drop-window, and SF road-graph snap invariants', () => {
   const res = validateSfPursuitBreakers(SF_PURSUIT_BREAKERS)
   assert.deepEqual(res.problems, [], `SF pursuit-breaker catalog problems:\n${res.problems.join('\n')}`)
   assert.equal(res.ok, true)
@@ -183,13 +226,38 @@ test('1. Authored SF pursuit-breaker catalog satisfies 4^3 SBV, clearance, leg, 
     assert.equal(stamp.region.size[0] % BRICK_CELLS, 0)
     assert.equal(stamp.region.size[1] % BRICK_CELLS, 0)
     assert.equal(stamp.region.size[2] % BRICK_CELLS, 0)
-    assert.ok(stamp.region.filledCells >= 400, `${kind} should have substantial visual/physical voxel mass (${stamp.region.filledCells})`)
+    assert.ok(stamp.region.filledCells >= 400, `${kind} should have substantial voxel mass (${stamp.region.filledCells})`)
     assert.ok(stamp.dropTiming.roofHitSec >= DROP_WINDOW_MIN_S && stamp.dropTiming.roofHitSec <= DROP_WINDOW_MAX_S)
     assert.ok(stamp.dropTiming.roadHitSec >= DROP_WINDOW_MIN_S && stamp.dropTiming.roadHitSec <= DROP_WINDOW_MAX_S)
   }
+
+  // Always check placements falling inside any committed SF pilot-graph square (runs on CI too).
+  const pilotDir = join(ROOT, 'engine/sf/pilot-graph')
+  const pilot = loadGraphSegmentsM(pilotDir)
+  let checkedPilot = 0
+  for (const p of SF_PURSUIT_BREAKERS) {
+    const [xM, zM] = p.atM
+    const inPilotSquare = pilot.squares.some((sq) => xM >= sq.minX && xM <= sq.maxX && zM >= sq.minZ && zM <= sq.maxZ)
+    if (inPilotSquare) {
+      const dist = nearestRoadDistM(xM, zM, pilot.segs, p.roadName)
+      assert.ok(dist <= 1.0, `${p.id} must lie on mapped road "${p.roadName}" in pilot-graph (dist=${dist.toFixed(2)}m)`)
+      checkedPilot++
+    }
+  }
+  assert.ok(checkedPilot >= 4, `expected >= 4 traps inside committed SF pilot-graph, checked ${checkedPilot}`)
+
+  // When the full staged SF street graph is available locally, verify ALL 12 placements lie <= 1.0 m from their named road.
+  const fullGraphDir = join(homedir(), '.village/engine/bay/sf-450-city/packs/graph')
+  if (existsSync(fullGraphDir)) {
+    const full = loadGraphSegmentsM(fullGraphDir)
+    for (const p of SF_PURSUIT_BREAKERS) {
+      const dist = nearestRoadDistM(p.atM[0], p.atM[1], full.segs, p.roadName)
+      assert.ok(dist <= 1.0, `${p.id} must lie on mapped SF road "${p.roadName}" (dist=${dist.toFixed(2)}m)`)
+    }
+  }
 })
 
-test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling/halting and drops all 4 archetypes in 0.5-1.5 s', async () => {
+test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12%, drops all 4 archetypes in 0.5-1.5 s, and never crushes cruisers before deck contact', async () => {
   const speeds = [
     { label: '120 mph', vx: CHASE_SPEED_120_MPH_CELLS_S },
     { label: '150 mph', vx: CHASE_SPEED_150_MPH_CELLS_S },
@@ -200,27 +268,18 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling
     const samplePlacement = SF_PURSUIT_BREAKERS.find((p) => p.kind === kind)
     assert.ok(samplePlacement)
 
-    // Place trap on a clean local test road oriented along +X (`bearingDeg = 90`).
-    const testPlacement = {
-      ...samplePlacement,
-      atM: [76.0, 405.0],
-      bearingDeg: 90,
-    }
+    const testPlacement = { ...samplePlacement, atM: [76.0, 405.0], bearingDeg: 90 }
     const groundY = 2401
     const stamp = buildTrapStamp(testPlacement, groundY, 0x7001 + ki)
 
     const core = await instantiateCore()
     core.bodies_set_sbv_rubble_batched(1)
-    // Flat asphalt corridor from x=600..1100, z=3980..4140, top solid at y=2400 (road surface y=2401).
-    writeEditBox(core, 600, 1100, 2396, groundY, 3980, 4140, ASPHALT_KIND)
-    // Stamp static trap legs + upper 4^3 SBV payload into Ground.
+    writeEditBox(core, 500, 1200, 2396, groundY, 3960, 4160, ASPHALT_KIND)
     writeEditWords(core, stamp.staticEdit.words)
 
-    // Register upper 4^3 SBV payload as RegionHandle and link all breakaway support legs.
     const handle = registerRegionGrid(core, stamp.region)
     assert.ok(handle > 0, `${kind}: bodies_region_register must return valid handle`)
 
-    // Pick the first front breakaway leg to aim our 120-150 mph test car directly through!
     const targetLeg = stamp.supports[0]
     for (const sup of stamp.supports) {
       const sid = core.bodies_breakaway_register(
@@ -231,12 +290,35 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling
       )
       assert.ok(sid > 0, `${kind}: bodies_breakaway_register must succeed`)
     }
-    assert.equal(core.world_solid(targetLeg.lo[0], groundY + 2, targetLeg.lo[2]), 1, `${kind}: leg must stand solid before hit`)
+    assert.equal(core.world_solid(targetLeg.lo[0], groundY + 2, targetLeg.lo[2]), 1)
 
-    // Spawn 2-ton car 2.5 m ahead of the target leg, centered on targetLeg's Z, rolling along +X at 120-150 mph.
+    // Wire a live PursuitBreakerController observing real core.wasm SBV descriptors against a center-lane cruiser
+    // directly under the trap so we prove zero premature crush while the overhead deck is still high in the air.
+    const centerCruiserX = stamp.region.low[0] + stamp.region.size[0] * 0.5
+    const centerCruiserZ = stamp.region.low[2] + stamp.region.size[2] * 0.5
+    let controllerCrushStep = -1
+    let deckYAtControllerCrush = Infinity
+    const ctrl = new PursuitBreakerController(
+      {
+        ready: () => true,
+        roadYAt: () => groundY,
+        lay: () => 1,
+        retained: () => true,
+        registerRegion: async () => handle,
+        registerBreakaway: async () => 1,
+        nearbyCruisers: () => [{ id: 700 + ki, x: centerCruiserX, y: groundY, z: centerCruiserZ, heading: 0, speed: 0 }],
+        onPoliceImpact: (_carId, _at, impactKind) => {
+          if (impactKind === 'crushed' && controllerCrushStep < 0) controllerCrushStep = currentStep
+        },
+      },
+      [testPlacement],
+    )
+    ctrl.step(0.05, testPlacement.atM[0], testPlacement.atM[1])
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(ctrl.snapshot().armed, 1)
+
     const legMidZ = Math.floor(0.5 * (targetLeg.lo[2] + targetLeg.hi[2]))
-    const carLow = [targetLeg.lo[0] - 65, groundY + 3, legMidZ - 9]
-    const carId = spawnLivingCar(core, carLow, speedSpec.vx)
+    const carId = spawnLivingCar(core, [targetLeg.lo[0] - 65, groundY + 3, legMidZ - 9], speedSpec.vx)
 
     let shearStep = -1
     let speedBeforeShear = speedSpec.vx
@@ -244,12 +326,17 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling
     let roofHitStep = -1
     let roadHitStep = -1
     let carXAfterShear = 0
+    let currentStep = 0
 
     for (let step = 0; step < 260; step++) {
+      currentStep = step
       const wLen = core.bodies_advance(STEP)
       const carState = readBodyMotion(core, wLen, carId)
       const sbvs = readSbvs(core)
       const legStillSolid = core.world_solid(targetLeg.lo[0], groundY + 2, targetLeg.lo[2]) === 1
+
+      const prevCrushStep = controllerCrushStep
+      ctrl.observeSbvs(sbvs)
 
       if (shearStep < 0) {
         if (!legStillSolid && sbvs.some((s) => s.regionHandle === handle)) {
@@ -262,8 +349,10 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling
       } else {
         const payload = sbvs.find((s) => s.regionHandle === handle)
         if (payload) {
-          // Track the oriented overhead deck underside (localY >= 28) as it drops onto cruiser roofs and the road.
-          const undersideY = sbvDeckMinY(payload, 28)
+          const undersideY = sbvDeckMinY(payload, stamp.region.deckLocalY)
+          if (prevCrushStep < 0 && controllerCrushStep === step) {
+            deckYAtControllerCrush = undersideY
+          }
           if (roofHitStep < 0 && undersideY <= groundY + CRUISER_ROOF_CELLS) {
             roofHitStep = step
           }
@@ -275,11 +364,10 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling
           carXAfterShear = carState.pos[0]
         }
       }
-      if (roofHitStep >= 0 && roadHitStep >= 0 && step >= shearStep + 20) break
+      if (roofHitStep >= 0 && roadHitStep >= 0 && controllerCrushStep >= 0 && step >= shearStep + 20) break
     }
 
     assert.ok(shearStep >= 0, `${kind} @ ${speedSpec.label}: car tunneled or missed breakaway leg!`)
-    // Verify zero residual solid cells remain inside the sheared leg column.
     let leftoverLegCells = 0
     for (let y = targetLeg.lo[1]; y < targetLeg.hi[1]; y++) {
       for (let z = targetLeg.lo[2]; z < targetLeg.hi[2]; z++) {
@@ -290,21 +378,17 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling
     }
     assert.equal(leftoverLegCells, 0, `${kind}: sheared leg must clear completely from Ground`)
 
-    // Verify tactile 5-12% speed dip (allowing small rolling/suspension tolerance around the exact 5-12% impulse cap).
     const dipFraction = 1 - speedAfterShear / speedBeforeShear
     assert.ok(
       dipFraction >= 0.04 && dipFraction <= 0.15,
-      `${kind} @ ${speedSpec.label}: expected ~5-12% tactile speed dip (target ${(testPlacement.shearDip * 100).toFixed(0)}%), got ${(dipFraction * 100).toFixed(1)}% (before=${speedBeforeShear.toFixed(1)}, after=${speedAfterShear.toFixed(1)})`,
+      `${kind} @ ${speedSpec.label}: expected ~5-12% dip, got ${(dipFraction * 100).toFixed(1)}%`,
     )
-    // Car must never halt dead: it continues cleanly past the sheared leg!
     assert.ok(
       carXAfterShear > targetLeg.hi[0] + 12,
-      `${kind} @ ${speedSpec.label}: car must pass cleanly beyond sheared leg (carX=${carXAfterShear.toFixed(1)}, legHi=${targetLeg.hi[0]})`,
+      `${kind} @ ${speedSpec.label}: car must pass cleanly beyond sheared leg`,
     )
 
-    // Verify 0.5-1.5 s drop timing onto pursuing cruisers!
-    assert.ok(roofHitStep > shearStep, `${kind}: detached SBV must fall to cruiser roof height`)
-    assert.ok(roadHitStep > shearStep, `${kind}: detached SBV must fall to road surface`)
+    assert.ok(roofHitStep > shearStep && roadHitStep > shearStep, `${kind}: detached SBV must fall to cruiser roof and road`)
     const roofDropSec = (roofHitStep - shearStep) * STEP
     const roadDropSec = (roadHitStep - shearStep) * STEP
     assert.ok(
@@ -315,10 +399,17 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12% without tunneling
       roadDropSec >= DROP_WINDOW_MIN_S && roadDropSec <= DROP_WINDOW_MAX_S,
       `${kind}: road impact time ${roadDropSec.toFixed(3)}s outside ${DROP_WINDOW_MIN_S}-${DROP_WINDOW_MAX_S}s`,
     )
+
+    // Finding 2 regression: controller must crush center-lane cruiser ONLY once the oriented solid deck reaches roof level!
+    assert.ok(controllerCrushStep > shearStep, `${kind}: controller must detect center-lane cruiser crush on contact`)
+    assert.ok(
+      deckYAtControllerCrush <= groundY + CRUISER_ROOF_CELLS + 2.5,
+      `${kind}: premature crush! oriented deck underside was ${((deckYAtControllerCrush - groundY) / CELLS_PER_M).toFixed(2)}m above road at step ${controllerCrushStep} (roof=${CRUISER_ROOF_CELLS / CELLS_PER_M}m)`,
+    )
   }
 })
 
-test('3. Real core.wasm falling pursuit-breaker SBV crushes/deflects a pursuing cruiser and settles into BMD2 rubble roadblock', async () => {
+test('3. Real core.wasm falling pursuit-breaker SBV crushes/deflects a pursuing cruiser (with parallel negative control) and settles into BMD2 rubble', async () => {
   const gantry = SF_PURSUIT_BREAKERS.find((p) => p.kind === 'construction_gantry')
   assert.ok(gantry)
   const placement = { ...gantry, atM: [80.0, 405.0], bearingDeg: 90 }
@@ -328,7 +419,8 @@ test('3. Real core.wasm falling pursuit-breaker SBV crushes/deflects a pursuing 
   const core = await instantiateCore()
   assert.equal(core.paged_open(1 << 20), 1)
   core.bodies_set_sbv_rubble_batched(1)
-  writeEditBox(core, 560, 1200, 2396, groundY, 3960, 4160, ASPHALT_KIND)
+  // Continuous flat asphalt corridor well ahead of the trailing cruiser spawn (x=50..1350, z=3920..4260).
+  writeEditBox(core, 50, 1350, 2396, groundY, 3920, 4260, ASPHALT_KIND)
   writeEditWords(core, stamp.staticEdit.words)
 
   const handle = registerRegionGrid(core, stamp.region)
@@ -340,55 +432,89 @@ test('3. Real core.wasm falling pursuit-breaker SBV crushes/deflects a pursuing 
     )
   }
 
-  // Player car at 135 mph (~603 cells/s) hitting the gantry leg; pursuing cruiser trails ~52 m behind in the middle lane
-  // at 115 mph (~514 cells/s) so it arrives right under the descending gantry at t ~ 0.9-1.0 s!
+  // Player car at 135 mph shears gantry leg at t ~ 0.1 s; pursuing cruiser trails ~56 m behind in the middle lane
+  // at 115 mph (~514 cells/s) so it arrives squarely under the descending gantry deck at t ~ 1.1 s (0.5-1.5 s window!).
+  // A parallel negative-control cruiser drives at the exact same speed 12 m (120 cells) to the side, clear of the gantry!
   const legMidZ = Math.floor(0.5 * (targetLeg.lo[2] + targetLeg.hi[2]))
   const payloadMidZ = Math.floor(stamp.region.low[2] + stamp.region.size[2] * 0.5)
-  const playerId = spawnLivingCar(core, [targetLeg.lo[0] - 55, groundY + 3, legMidZ - 9], 603.5, 1900)
+  const parallelZ = payloadMidZ + 120
   const cruiserInitialSpeed = 514.0
-  const cruiserId = spawnLivingCar(core, [targetLeg.lo[0] - 520, groundY + 3, payloadMidZ - 9], cruiserInitialSpeed, 2100)
+  const playerId = spawnLivingCar(core, [targetLeg.lo[0] - 55, groundY + 3, legMidZ - 9], 603.5, 1900)
+  const cruiserId = spawnLivingCar(core, [targetLeg.lo[0] - 560, groundY + 3, payloadMidZ - 9], cruiserInitialSpeed, 2100)
+  const controlId = spawnLivingCar(core, [targetLeg.lo[0] - 560, groundY + 3, parallelZ - 9], cruiserInitialSpeed, 2100)
 
-  let cruiserMinSpeedAfterDrop = cruiserInitialSpeed
-  let cruiserDeflected = false
   let payloadDetached = false
   let sbvSettled = false
-  let initialCruiserZ = payloadMidZ
+  let cruiserCheckedBeforeZone = false
+  let cruiserHitInDropZone = false
+  let cruiserMinSpeedInZone = cruiserInitialSpeed
+  let controlMinSpeed = cruiserInitialSpeed
+  let controlMaxZDrift = 0
 
   for (let step = 0; step < 960; step++) {
     const dt = step < 300 ? STEP : 1 / 60
     const wLen = core.bodies_advance(dt)
     const sbvs = readSbvs(core)
-    if (!payloadDetached && sbvs.some((s) => s.regionHandle === handle)) payloadDetached = true
+    const payload = sbvs.find((s) => s.regionHandle === handle)
+    if (!payloadDetached && payload) payloadDetached = true
     if (payloadDetached && sbvs.length === 0) sbvSettled = true
 
     const cruiser = readBodyMotion(core, wLen, cruiserId)
+    const control = readBodyMotion(core, wLen, controlId)
+    const player = readBodyMotion(core, wLen, playerId)
+
+    if (player.pos) assert.ok(player.pos.every(Number.isFinite), 'player pose must stay finite')
+
     if (cruiser.pos) {
       assert.ok(cruiser.pos.every(Number.isFinite), 'cruiser pose must stay finite under heavy SBV impact')
-      if (payloadDetached) {
-        if (cruiser.speed !== null && cruiser.speed < cruiserMinSpeedAfterDrop) {
-          cruiserMinSpeedAfterDrop = cruiser.speed
+      const cx = cruiser.pos[0]
+      // Before entering the gantry drop zone, the cruiser must roll cleanly on asphalt — never pre-wrecked!
+      if (cx < stamp.region.low[0] - 80 && step > 10) {
+        cruiserCheckedBeforeZone = true
+        assert.ok(
+          (cruiser.speed ?? 0) >= cruiserInitialSpeed * 0.85 && Math.abs(cruiser.pos[2] - payloadMidZ) < 4.0,
+          `cruiser must reach gantry approach unscathed (step=${step}, x=${cx.toFixed(1)}, v=${cruiser.speed?.toFixed(1)}, z=${cruiser.pos[2].toFixed(1)})`,
+        )
+      }
+      // Inside/after the gantry drop zone once payload has detached, check genuine gantry impact/deflection!
+      if (payloadDetached && cx >= stamp.region.low[0] - 50 && step < 300) {
+        if (cruiser.speed !== null && cruiser.speed < cruiserMinSpeedInZone) {
+          cruiserMinSpeedInZone = cruiser.speed
         }
-        if (Math.abs(cruiser.pos[2] - initialCruiserZ) > 3.5 || (cruiser.speed !== null && cruiser.speed < cruiserInitialSpeed * 0.65)) {
-          cruiserDeflected = true
+        const deflected = Math.abs(cruiser.pos[2] - payloadMidZ) > 4.0 || (cruiser.speed !== null && cruiser.speed < cruiserInitialSpeed * 0.65)
+        if (deflected && !cruiserHitInDropZone) {
+          cruiserHitInDropZone = true
+          // Wrecked cruiser cuts throttle, brakes, and stops forced wake-keeping so the fallen gantry can settle cleanly.
+          core.living_drive(cruiserId, 0.0, 0.0, 1.0, 0, 0)
+          core.living_keep(cruiserId, 0)
         }
       }
     }
-    const player = readBodyMotion(core, wLen, playerId)
-    if (player.pos) {
-      assert.ok(player.pos.every(Number.isFinite), 'player pose must stay finite')
+
+    if (control.pos && step < 200 && control.pos[0] < 1250) {
+      if (control.speed !== null && control.speed < controlMinSpeed) controlMinSpeed = control.speed
+      const dz = Math.abs(control.pos[2] - parallelZ)
+      if (dz > controlMaxZDrift) controlMaxZDrift = dz
     }
+
     if (sbvSettled && step > 240) break
   }
 
   assert.equal(payloadDetached, true, 'player car must trigger gantry RegionHandle detach')
+  assert.equal(cruiserCheckedBeforeZone, true, 'cruiser must be observed rolling cleanly before the gantry')
   assert.equal(
-    cruiserDeflected,
+    cruiserHitInDropZone,
     true,
-    `pursuing cruiser must be physically crushed/deflected by descending heavy gantry (minSpeed=${cruiserMinSpeedAfterDrop.toFixed(1)} vs initial ${cruiserInitialSpeed})`,
+    `pursuing cruiser must be physically crushed/deflected in gantry drop zone (minSpeedInZone=${cruiserMinSpeedInZone.toFixed(1)})`,
+  )
+  // Negative control: parallel cruiser 12 m clear of the gantry must cruise straight through unscathed!
+  assert.ok(
+    controlMinSpeed >= cruiserInitialSpeed * 0.8 && controlMaxZDrift < 4.0,
+    `parallel negative-control cruiser must pass clear of gantry unscathed (minSpeed=${controlMinSpeed.toFixed(1)}, maxZDrift=${controlMaxZDrift.toFixed(1)})`,
   )
   assert.equal(sbvSettled, true, 'fallen pursuit-breaker SBV must settle cleanly into static rubble')
 
-  // Verify batched BMD2 rubble settling commits solid roadblock voxels into paged::Store + peer static collision!
+  // Verify batched BMD2 rubble settling commits solid roadblock voxels into paged::Store + peer static collision.
   const stampWords = core.bodies_rubble_stamp_drain()
   assert.ok(stampWords > 2, `expected drained BMD2 rubble stamp words, got ${stampWords}`)
   const revBefore = core.paged_stat(4)
@@ -416,21 +542,22 @@ test('3. Real core.wasm falling pursuit-breaker SBV crushes/deflects a pursuing 
       }
     }
   }
-  assert.ok(
-    settledRubbleCells >= 40,
-    `confirmed BMD2 rubble roadblock must block static road cells (found ${settledRubbleCells})`,
-  )
+  assert.ok(settledRubbleCells >= 40, `confirmed BMD2 rubble roadblock must block static road cells (found ${settledRubbleCells})`)
 })
 
-test('4. PursuitBreakerController + PoliceSystem + StreetMacro reroute pursuing cruisers cleanly around settled BMD2 rubble', async () => {
-  // 4A. Exercise PursuitBreakerController arming -> detach -> cruiser crush/deflect -> BMD2 roadblock -> PoliceSystem!
-  const roadblockReports = []
+test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem flanking, and unbiased StreetMacro rerouting around BMD2 rubble', async () => {
+  // 4A. Exercise PursuitBreakerController (paged settling -> confirm vs reject) + PoliceSystem roadblock handle lifecycle!
+  let nextCraterSlot = 1
+  const liveCraters = new Set()
   const vehicleImpacts = []
   const guided = []
+  const trap = SF_PURSUIT_BREAKERS[0] // embarcadero-ferry-scaffolding
+  const tx = Math.round(trap.atM[0] * CELLS_PER_M)
+  const tz = Math.round(trap.atM[1] * CELLS_PER_M)
   const cruisers = new Map([
-    [501, { id: 501, x: 531200, y: 100, z: 664050, heading: 0, speed: 240, siren: true }],
-    [502, { id: 502, x: 531200, y: 100, z: 664240, heading: 0, speed: 240, siren: true }],
-    [503, { id: 503, x: 531200, y: 100, z: 664420, heading: 0, speed: 240, siren: true }],
+    [501, { id: 501, x: tx, y: 100, z: tz, heading: 0, speed: 240, siren: true }],
+    [502, { id: 502, x: tx, y: 100, z: tz + 190, heading: 0, speed: 240, siren: true }],
+    [503, { id: 503, x: tx, y: 100, z: tz + 370, heading: 0, speed: 240, siren: true }],
   ])
 
   const body = new PlayerHealth(() => {}, () => false)
@@ -451,29 +578,28 @@ test('4. PursuitBreakerController + PoliceSystem + StreetMacro reroute pursuing 
         if (c) c.speed = speedCells ?? 90
         guided.push({ id, toX, toZ, speedCells })
       },
-      setCruiserSiren(id, on) {
-        const c = cruisers.get(id)
-        if (c) c.siren = on
+      setCruiserSiren(id, on) { const c = cruisers.get(id); if (c) c.siren = on },
+      removeCruiser(id) { cruisers.delete(id) },
+      onRoadblock() {
+        const slot = nextCraterSlot++
+        liveCraters.add(slot)
+        return slot
       },
-      removeCruiser(id) {
-        cruisers.delete(id)
-      },
-      onRoadblock(x, y, z, radiusCells) {
-        roadblockReports.push({ x, y, z, radiusCells })
+      onRoadblockExpired(slot) {
+        liveCraters.delete(slot)
       },
     },
     body,
     42,
   )
 
-  const player = { x: 531200, y: 100, z: 663700, yaw: 0, speed: 540, driving: true, vehicleKey: 'car:1', indoors: false }
+  const player = { x: tx, y: 100, z: tz - 350, yaw: 0, speed: 540, driving: true, vehicleKey: 'car:1', indoors: false }
   police.setWantedLevel(3, [player.x, player.y, player.z])
   police.step(0.1, player)
-  assert.equal(police.cruisers.length, 3, 'all 3 street cruisers must engage pursuit')
+  assert.equal(police.cruisers.length, 3)
 
   let nextRegion = 100
   let nextSupport = 200
-  const traps = [SF_PURSUIT_BREAKERS[0]] // embarcadero-ferry-scaffolding at [53120, 66405] m
   const ctrl = new PursuitBreakerController(
     {
       ready: () => true,
@@ -487,46 +613,70 @@ test('4. PursuitBreakerController + PoliceSystem + StreetMacro reroute pursuing 
       onPoliceImpact: (carId, at, kind) => { police.onPursuitBreakerImpact(carId, at, kind) },
       onRubbleRoadblock: (at, r) => { police.onRubbleRoadblock(at[0], at[1], at[2], r) },
     },
-    traps,
+    [trap],
   )
 
-  // Arm trap as player approaches
-  ctrl.step(0.05, 53120, 66410)
+  ctrl.step(0.05, trap.atM[0], trap.atM[1])
   await new Promise((r) => setTimeout(r, 0))
-  assert.equal(ctrl.snapshot().armed, 1, 'nearby SF corridor trap must arm automatically')
+  assert.equal(ctrl.snapshot().armed, 1)
   const trapHandle = ctrl.snapshot().traps[0].regionHandle
 
-  // Simulate detached Dynamic SBV descending onto cruiser #501 directly underneath (y = 112 -> underside y = 102 <= roof 115)
+  // Step A: Deck is still high (`localOrigin.y = -24`, `deckLocalY = 28`, so deck underside = posY + 4 = 134 > 117): ZERO premature crush!
   ctrl.observeSbvs([
-    { bodyId: 77, regionHandle: trapHandle, posCells: [531200, 112, 664050], extentsCells: [44, 20, 20] },
+    { bodyId: 77, regionHandle: trapHandle, posCells: [tx, 130, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] },
   ])
   assert.equal(ctrl.snapshot().falling, 1)
-  assert.ok(vehicleImpacts.some((v) => v.carId === 501 && v.crush), 'cruiser under falling arch must receive physical crush impact')
-  assert.equal(police.cruisers.find((c) => c.id === 501)?.state, 'wrecked', 'crushed cruiser must transition to wrecked')
-  assert.equal(police.cruisersWrecked, 1)
+  assert.equal(vehicleImpacts.length, 0, 'deck still 3.4 m above road must NOT prematurely crush cruiser #501')
 
-  // Simulate settled BMD2 rubble roadblock at [531200, 100, 664050]
+  // Step B: Deck descends to roof level (`posY = 108` -> deck underside = 112 <= 117): crushes cruiser #501!
+  ctrl.observeSbvs([
+    { bodyId: 77, regionHandle: trapHandle, posCells: [tx, 108, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] },
+  ])
+  assert.ok(vehicleImpacts.some((v) => v.carId === 501 && v.crush))
+  assert.equal(police.cruisers.find((c) => c.id === 501)?.state, 'wrecked')
+
+  // Step C (Finding 7): SBV disappears in paged mode -> enters `'settling'` with ZERO roadblocks emitted yet!
+  ctrl.observeSbvs([])
+  assert.equal(ctrl.snapshot().settling, 1, 'disappeared paged SBV must wait in settling for BMD2 confirmation')
+  assert.equal(liveCraters.size, 0, 'no roadblock crater may be registered before BMD2 confirmation')
+
+  // Confirmed BMD2 rubble box commits -> transitions `'settling' -> 'settled'` and allocates 1 router crater!
   guided.length = 0
-  ctrl.onRubbleSettled([531178, 100, 664038, 531222, 110, 664062])
+  ctrl.onRubbleSettled([tx - 22, 100, tz - 12, tx + 22, 110, tz + 12])
   assert.equal(ctrl.snapshot().settled, 1)
-  assert.equal(roadblockReports.length, 1, 'settled BMD2 rubble must notify PoliceSystem + street roadblock adapter')
+  assert.equal(liveCraters.size, 1, 'confirmed BMD2 rubble must register 1 router crater')
 
-  // Step police AI: trailing cruisers #502 and #503 whose direct chord crosses [531200, 664050] must immediately receive
-  // flanking detour targets around the rubble roadblock instead of driving head-on into it!
+  // Finding 5: Duplicate roadblock notifications at the same footprint must NOT allocate extra router crater slots!
+  police.onRubbleRoadblock(tx, 100, tz, 34)
+  assert.equal(liveCraters.size, 1, 'duplicate roadblock notification must not leak a second router crater slot')
+
+  // Trailing cruisers #502 and #503 must fan to opposite flanks around the confirmed roadblock.
   police.step(0.1, player)
   const g502 = guided.filter((g) => g.id === 502).at(-1)
   const g503 = guided.filter((g) => g.id === 503).at(-1)
-  assert.ok(g502 && g503, 'trailing cruisers must be actively re-guided around the rubble roadblock')
-  assert.ok(
-    Math.abs(g502.toX - 531200) >= 60 && Math.abs(g503.toX - 531200) >= 60,
-    `flanking detour waypoints must clear rubble centerline (502 x=${g502.toX.toFixed(1)}, 503 x=${g503.toX.toFixed(1)})`,
-  )
-  assert.ok(
-    Math.sign(g502.toX - 531200) !== Math.sign(g503.toX - 531200),
-    'trailing cruisers should fan to opposite flanks rather than piling into one bottleneck',
-  )
+  assert.ok(g502 && g503)
+  assert.ok(Math.abs(g502.toX - tx) >= 60 && Math.abs(g503.toX - tx) >= 60)
+  assert.ok(Math.sign(g502.toX - tx) !== Math.sign(g503.toX - tx))
 
-  // 4B. Verify real `StreetMacro` + `JunctionRouter` on SF pilot squares reroutes interceptors around a settled rubble crater!
+  // Finding 5: Advancing 65 s expires the roadblock AND releases its router crater handle!
+  for (let i = 0; i < 650; i++) police.step(0.1, player)
+  assert.equal(police.roadblocks.length, 0)
+  assert.equal(liveCraters.size, 0, 'expired roadblock must release its router crater handle')
+
+  // Finding 7: Refused paged rubble commit closes out `'settling'` WITHOUT creating a fake roadblock!
+  ctrl.reset()
+  ctrl.step(0.05, trap.atM[0], trap.atM[1])
+  await new Promise((r) => setTimeout(r, 0))
+  const h2 = ctrl.snapshot().traps[0].regionHandle
+  ctrl.observeSbvs([{ bodyId: 78, regionHandle: h2, posCells: [tx, 130, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] }])
+  ctrl.observeSbvs([])
+  assert.equal(ctrl.snapshot().settling, 1)
+  ctrl.onRubbleRejected([tx - 22, 100, tz - 12, tx + 22, 110, tz + 12])
+  assert.equal(ctrl.snapshot().settling, 0)
+  assert.equal(ctrl.snapshot().settled, 1)
+  assert.equal(liveCraters.size, 0, 'rejected BMD2 rubble commit must NOT create a router roadblock')
+
+  // 4B (Finding 9): Unbiased real `StreetMacro` + `JunctionRouter` rerouting on SF pilot graph!
   const graphs = join(ROOT, 'engine/sf/pilot-graph')
   const exporter = join(ROOT, 'engine/bay/junction_graph.py')
   const tag = createHash('sha256').update(graphs).update(readFileSync(exporter)).digest('hex').slice(0, 16)
@@ -558,7 +708,6 @@ test('4. PursuitBreakerController + PoliceSystem + StreetMacro reroute pursuing 
   const macro = new StreetMacro(router, graph, congested, createDetourCache())
   const g = router.graph
 
-  // Collect interior pilot edges so detours stay inside the loaded graph.
   const coreEdges = []
   for (let e = 0; e < g.edgeCount; e++) {
     const r = roads.get(router.entryKey(e))
@@ -566,8 +715,9 @@ test('4. PursuitBreakerController + PoliceSystem + StreetMacro reroute pursuing 
   }
 
   let tested = 0
-  let reroutedCleanly = 0
-  for (let k = 0; k < coreEdges.length && tested < 8; k += Math.max(1, Math.floor(coreEdges.length / 25))) {
+  let enteredRubbleCount = 0
+  let arrivedCleanly = 0
+  for (let k = 0; k < coreEdges.length && tested < 10; k += Math.max(1, Math.floor(coreEdges.length / 30))) {
     const startEdge = coreEdges[k]
     const goalEdge = coreEdges[(k + 19) % coreEdges.length]
     const startRoad = roads.get(router.entryKey(startEdge))
@@ -581,7 +731,8 @@ test('4. PursuitBreakerController + PoliceSystem + StreetMacro reroute pursuing 
     const midRoad = roads.get(midKey)
     if (!midRoad) continue
 
-    // Drop a settled BMD2 rubble crater onto the interceptor's mid-route edge!
+    // Every candidate route counts unconditionally in the denominator (no survivorship filtering!).
+    tested++
     router.pointAt(midEdge, 0.15)
     const rubbleCrater = { x: router.nearX, z: router.nearZ, r: 34 }
     midRoad.blocked = true
@@ -606,23 +757,29 @@ test('4. PursuitBreakerController + PoliceSystem + StreetMacro reroute pursuing 
     congested.delete(midKey)
     macro.tick(2000, 0, [])
 
-    if (arrived || !enteredRubble) {
-      tested++
-      if (!enteredRubble && arrived) reroutedCleanly++
-    }
+    if (enteredRubble) enteredRubbleCount++
+    if (!enteredRubble && arrived) arrivedCleanly++
   }
-  assert.ok(tested >= 4, `expected >= 4 multi-hop interceptor routes tested on SF pilot graph, got ${tested}`)
+
+  assert.ok(tested >= 6, `expected >= 6 multi-hop interceptor routes tested, got ${tested}`)
+  assert.equal(enteredRubbleCount, 0, `zero police interceptors may drive into a rubble-blocked edge (entered=${enteredRubbleCount}/${tested})`)
   assert.ok(
-    reroutedCleanly >= Math.max(3, Math.floor(tested * 0.6)),
-    `police interceptors must reroute around settled BMD2 rubble without entering or gridlocking (${reroutedCleanly}/${tested}, replans=${macro.stats.replans})`,
+    arrivedCleanly >= Math.ceil(tested * 0.6),
+    `police interceptors must complete detours around settled BMD2 rubble without gridlocking (${arrivedCleanly}/${tested}, replans=${macro.stats.replans})`,
   )
 })
 
-test('5. Non-paged observePieces fallback, deflected cruiser delay, roadblock TTL expiry, and controller reset', async () => {
+test('5. Non-paged observePieces, glancing deflection recovery, atomic arming failure, and single-use epoch safety', async () => {
+  const trap = SF_PURSUIT_BREAKERS[0]
+  const tx = Math.round(trap.atM[0] * CELLS_PER_M)
+  const tz = Math.round(trap.atM[1] * CELLS_PER_M)
+
+  // 5A. Non-paged observePieces + glancing rim deflection keeps cruiser live and lets it recover & replan!
   const impacts = []
+  const guided = []
   const roadblocks = []
   const cruisers = new Map([
-    [601, { id: 601, x: 531245, y: 100, z: 664050, heading: 0, speed: 220, siren: true }],
+    [601, { id: 601, x: tx + 42, y: 100, z: tz, heading: 0, speed: 220, siren: true }],
   ])
   const body = new PlayerHealth(() => {}, () => false)
   const police = new PoliceSystem(
@@ -637,15 +794,20 @@ test('5. Non-paged observePieces fallback, deflected cruiser delay, roadblock TT
         out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.speed
         return true
       },
-      guideCruiser() {},
+      guideCruiser(id, toX, toZ, speedCells) {
+        const c = cruisers.get(id)
+        if (c) c.speed = speedCells ?? 90
+        guided.push({ id, toX, toZ, speedCells })
+      },
       setCruiserSiren() {},
       removeCruiser(id) { cruisers.delete(id) },
-      onRoadblock(x, y, z, r) { roadblocks.push({ x, y, z, r }) },
+      onRoadblock(x, y, z, r) { roadblocks.push({ x, y, z, r }); return roadblocks.length },
+      onRoadblockExpired() { roadblocks.pop() },
     },
     body,
     7,
   )
-  const player = { x: 531200, y: 100, z: 663700, yaw: 0, speed: 500, driving: true, vehicleKey: 'car:1', indoors: false }
+  const player = { x: tx, y: 100, z: tz - 350, yaw: 0, speed: 500, driving: true, vehicleKey: 'car:1', indoors: false }
   police.setWantedLevel(2, [player.x, player.y, player.z])
   police.step(0.1, player)
 
@@ -660,39 +822,89 @@ test('5. Non-paged observePieces fallback, deflected cruiser delay, roadblock TT
       registerRegion: async () => nextRegion++,
       registerBreakaway: async () => nextSupport++,
       nearbyCruisers: (x, z, r) => [...cruisers.values()].filter((c) => Math.hypot(c.x - x, c.z - z) <= r),
-      impactVehicle: (carId, at, dir, crush) => { impacts.push({ carId, at, dir, crush }) },
+      impactVehicle: (carId, at, dir, crush) => {
+        impacts.push({ carId, at, dir, crush })
+        // Matches features/pursuit-breakers.ts: only direct crush removes/wakes car; deflection paces it in-lane!
+        if (crush) cruisers.delete(carId)
+      },
       onPoliceImpact: (carId, at, kind) => { police.onPursuitBreakerImpact(carId, at, kind) },
       onRubbleRoadblock: (at, r) => { police.onRubbleRoadblock(at[0], at[1], at[2], r) },
     },
-    [SF_PURSUIT_BREAKERS[0]],
+    [trap],
   )
 
-  ctrl.step(0.05, 53120, 66406)
+  ctrl.step(0.05, trap.atM[0], trap.atM[1])
   await new Promise((r) => setTimeout(r, 0))
   assert.equal(ctrl.snapshot().armed, 1)
 
-  // Non-paged path: BORN matching armed RegionHandle -> MOVES descending -> glances cruiser #601 (deflected, not crushed) -> GONE settles roadblock
-  const expectedStamp = buildTrapStamp(SF_PURSUIT_BREAKERS[0], 100, 0)
+  const expectedStamp = buildTrapStamp(trap, 100, 0)
+  // High overhead deck (`posY = 132`, `com.y = 24`, `deckLocalY = 28` => underside = 136 > 117): no premature deflection!
   ctrl.observePieces(
     [{ id: 901, low: expectedStamp.region.low, size: expectedStamp.region.size }],
-    new Map([[901, { pos: [531200, 128, 664050], born: { size: expectedStamp.region.size } }]]),
+    new Map([[901, { pos: [tx, 132, tz], rot: [0, 0, 0, 1], born: { size: expectedStamp.region.size, com: [22, 24, 10] } }]]),
     [],
   )
-  assert.equal(ctrl.snapshot().falling, 1, 'non-paged BORN must adopt falling trap body')
-  assert.ok(impacts.some((i) => i.carId === 601 && !i.crush), 'glancing cruiser must receive deflection impulse')
-  assert.equal(police.cruisers.find((c) => c.id === 601)?.state, 'pursuing', 'deflected cruiser remains pursuing rather than wrecked')
+  assert.equal(ctrl.snapshot().falling, 1)
+  assert.equal(impacts.length, 0, 'non-paged observePieces must not trigger before deck reaches roof height')
+
+  // Deck drops to roof height (`posY = 108` => deck underside = 112 <= 117): glancing deflection slows cruiser #601 without removing it!
+  ctrl.observePieces(
+    [],
+    new Map([[901, { pos: [tx, 108, tz], rot: [0, 0, 0, 1], born: { size: expectedStamp.region.size, com: [22, 24, 10] } }]]),
+    [],
+  )
+  assert.ok(impacts.some((i) => i.carId === 601 && !i.crush))
+  assert.equal(cruisers.has(601), true, 'deflected cruiser must stay live in street traffic')
+  assert.equal(police.cruisers.find((c) => c.id === 601)?.state, 'pursuing')
 
   ctrl.observePieces([], new Map(), [901])
-  assert.equal(ctrl.snapshot().settled, 1, 'non-paged GONE must mark trap settled and emit roadblock')
+  assert.equal(ctrl.snapshot().settled, 1)
   assert.equal(roadblocks.length, 1)
 
-  // Advance police clock past the 60 s roadblock TTL (step() clamps dt <= 0.1 s) and verify expiry + clean reset
-  assert.equal(police.roadblocks.length, 1, 'roadblock must be tracked before TTL expiry')
-  for (let i = 0; i < 650; i++) police.step(0.1, player)
-  assert.equal(police.roadblocks.length, 0, 'roadblock must expire cleanly after 60 s TTL')
-  ctrl.reset()
+  // Advance 3.0 s so deflected cruiser #601 recovers from the 2.5 s delay and resumes active pursuit!
+  guided.length = 0
+  for (let i = 0; i < 30; i++) police.step(0.1, player)
+  assert.ok(
+    guided.some((g) => g.id === 601 && (g.speedCells ?? 0) > 100),
+    'deflected cruiser must recover after delay and resume active pursuit',
+  )
+
+  // Finding 4 regression: settled trap must NOT re-arm in the same physics epoch (prevents stale breakaway_supports duplication).
+  for (let i = 0; i < 1200; i++) ctrl.step(0.1, trap.atM[0] + 500, trap.atM[1] + 500)
+  ctrl.step(0.1, trap.atM[0], trap.atM[1])
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(ctrl.snapshot().settled, 1, 'settled trap must stay spent for the current Wasm epoch')
   assert.equal(ctrl.snapshot().armed, 0)
-  assert.equal(ctrl.snapshot().settled, 0)
+
+  // Reset restores clean unarmed state and releases police roadblocks!
+  ctrl.reset()
   police.reset()
+  assert.equal(ctrl.snapshot().settled, 0)
   assert.equal(police.stars, 0)
+  assert.equal(roadblocks.length, 0)
+
+  // 5B (Finding 8): Partial breakaway registration failure must leave ZERO static edits stamped and mark trap `'failed'`!
+  let layCalls = 0
+  let regCalls = 0
+  const failingCtrl = new PursuitBreakerController(
+    {
+      ready: () => true,
+      roadYAt: () => 100,
+      lay: () => { layCalls++; return 1 },
+      retained: () => true,
+      registerRegion: async () => 555,
+      // Succeed on leg 0, fail on leg 1!
+      registerBreakaway: async () => (++regCalls === 1 ? 10 : 0),
+    },
+    [trap],
+  )
+  failingCtrl.step(0.05, trap.atM[0], trap.atM[1])
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(layCalls, 0, 'failed breakaway registration must NEVER stamp static unbreakable geometry into Ground')
+  assert.equal(failingCtrl.snapshot().failed, 1, 'partially failed trap must transition to failed state')
+  // Subsequent ticks must not retry infinitely or leak edits.
+  failingCtrl.step(0.1, trap.atM[0], trap.atM[1])
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(layCalls, 0)
+  assert.equal(regCalls, 2)
 })

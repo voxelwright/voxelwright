@@ -129,9 +129,18 @@ let hud: PoliceHud | null = null
 let macroRequested = false
 let lastWitnessNoticeAt = -999
 let clockSec = 0
+let nextCraterHandle = 1
+const activeRouterCraters = new Map<number, { router: { removeCrater(slot: number): void }; slot: number }>()
 const policeCarsScratch: { id: number; x: number; y: number; z: number; heading: number; v: number }[] = []
 const cruisersOutBuf: StreetPoliceCar[] = []
 const cruisersPool: StreetPoliceCar[] = []
+
+function releaseAllRouterCraters(): void {
+  for (const entry of activeRouterCraters.values()) {
+    entry.router.removeCrater(entry.slot)
+  }
+  activeRouterCraters.clear()
+}
 
 function ensureMacroLoaded(): void {
   if (macroRequested) return
@@ -240,11 +249,24 @@ export const policeFeature: PoliceFeature = {
       isOfficerIncapacitated: (seed) => init.isOfficerIncapacitated?.(seed) ?? false,
       onRoadblock: (x, y, z, radiusCells) => {
         const st = init.street()
+        let handle = -1
         if (st?.macro.ready && st.macro.router) {
+          const router = st.macro.router
           const blockR = Math.max(16, Math.round(radiusCells))
-          st.macro.router.addCrater(x, z, blockR, blockR + 24, 45)
+          const slot = router.addCrater(x, z, blockR, blockR + 24, 20)
+          if (slot >= 0) {
+            handle = nextCraterHandle++
+            activeRouterCraters.set(handle, { router, slot })
+          }
         }
         init.onRubbleRoadblock?.([x, y, z], radiusCells)
+        return handle
+      },
+      onRoadblockExpired: (handle) => {
+        const entry = activeRouterCraters.get(handle)
+        if (!entry) return
+        entry.router.removeCrater(entry.slot)
+        activeRouterCraters.delete(handle)
       },
     }, init.body)
     if (init.mount) hud = createPoliceHud(init.mount)
@@ -421,6 +443,7 @@ export const policeFeature: PoliceFeature = {
   destroy() {
     o?.onSiren?.(null)
     sys?.reset()
+    releaseAllRouterCraters()
     hud?.destroy()
     hud = null
     sys = null

@@ -502,6 +502,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         else cuts.push({ at: [cx, cy, cz], radius: r })
       }
     },
+    onRubbleRejected: (box) => {
+      playFeat?.pursuitBreakers?.onRubbleRejected(box)
+    },
     onSbvUpdate: (descs, count, posF64) => {
       playFeat?.pursuitBreakers?.observeSbvs(descs, count, posF64)
     },

@@ -107,8 +107,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'embarcadero',
     title: 'Pier 3 Renovation Scaffolding Arch',
     roadName: 'The Embarcadero',
-    atM: [53120.0, 66405.0],
-    bearingDeg: 325,
+    atM: [53117.2, 66398.0],
+    bearingDeg: 325.1,
     lanes: 2,
     widthM: 10.5,
     clearanceM: 5.2,
@@ -122,8 +122,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'embarcadero',
     title: 'Pier 27 Timber Water Tower',
     roadName: 'The Embarcadero',
-    atM: [52865.0, 66040.0],
-    bearingDeg: 324,
+    atM: [52878.4, 66059.1],
+    bearingDeg: 324.2,
     lanes: 2,
     widthM: 11.2,
     clearanceM: 5.4,
@@ -137,8 +137,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'embarcadero',
     title: 'South Piers Port Construction Gantry',
     roadName: 'The Embarcadero',
-    atM: [53902.0, 67855.0],
-    bearingDeg: 3,
+    atM: [53900.8, 67842.0],
+    bearingDeg: 3.3,
     lanes: 2,
     widthM: 9.2,
     clearanceM: 4.8,
@@ -152,8 +152,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'market',
     title: 'Lower Market Transit Construction Gantry',
     roadName: 'Market Street',
-    atM: [52720.0, 67410.0],
-    bearingDeg: 226,
+    atM: [53160.3, 66935.6],
+    bearingDeg: 44.6,
     lanes: 2,
     widthM: 10.4,
     clearanceM: 4.8,
@@ -167,8 +167,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'market',
     title: 'Market & Van Ness Neon Marquee Sign',
     roadName: 'Market Street',
-    atM: [51185.0, 68948.0],
-    bearingDeg: 46,
+    atM: [51171.4, 68950.9],
+    bearingDeg: 45.5,
     lanes: 2,
     widthM: 9.8,
     clearanceM: 6.0,
@@ -182,8 +182,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'broadway',
     title: 'Broadway Strip Giant Neon Sign',
     roadName: 'Broadway',
-    atM: [52298.0, 66435.0],
-    bearingDeg: 261,
+    atM: [52286.7, 66437.0],
+    bearingDeg: 80.5,
     lanes: 2,
     widthM: 14.0,
     clearanceM: 6.0,
@@ -197,8 +197,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'broadway',
     title: 'Columbus Avenue Facade Scaffolding Arch',
     roadName: 'Columbus Avenue',
-    atM: [52010.0, 66090.0],
-    bearingDeg: 318,
+    atM: [51902.3, 66153.5],
+    bearingDeg: 310.7,
     lanes: 2,
     widthM: 9.6,
     clearanceM: 5.2,
@@ -212,9 +212,9 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'van-ness',
     title: 'Van Ness Corridor Overhead Steel Gantry',
     roadName: 'Van Ness Avenue',
-    atM: [50920.0, 68310.0],
-    bearingDeg: 352,
-    lanes: 3,
+    atM: [51015.7, 68270.3],
+    bearingDeg: 170.7,
+    lanes: 2,
     widthM: 12.6,
     clearanceM: 4.8,
     shearDip: 0.11,
@@ -227,9 +227,9 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'van-ness',
     title: 'Civic Center Timber & Steel Scaffolding Arch',
     roadName: 'Polk Street',
-    atM: [51272.0, 68450.0],
-    bearingDeg: 28,
-    lanes: 2,
+    atM: [51188.7, 68364.2],
+    bearingDeg: 350.5,
+    lanes: 1,
     widthM: 9.4,
     clearanceM: 5.2,
     shearDip: 0.06,
@@ -242,9 +242,9 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'soma',
     title: 'Folsom Street Rooftop-Edge Water Tower',
     roadName: 'Folsom Street',
-    atM: [52410.0, 68260.0],
-    bearingDeg: 225,
-    lanes: 2,
+    atM: [52513.8, 68414.4],
+    bearingDeg: 44.7,
+    lanes: 3,
     widthM: 9.8,
     clearanceM: 5.4,
     shearDip: 0.09,
@@ -257,9 +257,9 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'soma',
     title: 'Third Street Industrial Water Tower',
     roadName: '3rd Street',
-    atM: [53420.0, 68980.0],
-    bearingDeg: 180,
-    lanes: 2,
+    atM: [53726.7, 68998.4],
+    bearingDeg: 192.0,
+    lanes: 3,
     widthM: 10.6,
     clearanceM: 5.4,
     shearDip: 0.09,
@@ -272,8 +272,8 @@ export const SF_PURSUIT_BREAKERS: readonly SfPursuitBreakerPlacement[] = [
     corridor: 'marina',
     title: 'Marina Boulevard Waterfront Giant Sign',
     roadName: 'Marina Boulevard',
-    atM: [49220.0, 65530.0],
-    bearingDeg: 78,
+    atM: [49203.9, 65566.3],
+    bearingDeg: 260.5,
     lanes: 2,
     widthM: 10.2,
     clearanceM: 6.0,
@@ -307,6 +307,8 @@ export interface TrapRegionSpec {
   readonly poolRoot: number
   /** Brickmap LOD (`0` = L0 10 cm). */
   readonly lod: number
+  /** Local Y inside the payload where the solid overhead deck/sign/tank begins (above the open carriageway portal). */
+  readonly deckLocalY: number
   /** Count of filled (non-air) cells in the payload. */
   readonly filledCells: number
 }
@@ -768,6 +770,7 @@ export function buildTrapStamp(
       low: [ox, oy, oz],
       poolRoot,
       lod: 0,
+      deckLocalY: recipe.deckLocalY,
       filledCells,
     },
     supports,
@@ -876,7 +879,7 @@ export function validateSfPursuitBreakers(
 
 // ── Runtime Trap Lifecycle & Cruiser Impact Controller ──────────────────────────────────────────────────────────
 
-export type TrapLifecycleState = 'unarmed' | 'arming' | 'armed' | 'falling' | 'settled'
+export type TrapLifecycleState = 'unarmed' | 'arming' | 'armed' | 'falling' | 'settling' | 'settled' | 'failed'
 
 export interface ActiveTrapRecord {
   readonly placement: SfPursuitBreakerPlacement
@@ -887,12 +890,83 @@ export interface ActiveTrapRecord {
   supportIds: number[]
   detachedBodyId: number
   triggeredAt: number
+  settlingSince: number
   settledAt: number
-  rearmAt: number
-  /** World-space bounds `[minX, minY, minZ, maxX, maxY, maxZ]` of the last observed falling payload. */
+  /** World-space bounds `[minX, minY, minZ, maxX, maxY, maxZ]` of the last observed solid overhead deck. */
   fallBox: [number, number, number, number, number, number]
   /** Cruiser IDs already struck/crushed during this fall so each cruiser scores once. */
   readonly struckCruisers: Set<number>
+}
+
+export interface ObservedSbvPose {
+  readonly bodyId: number
+  readonly regionHandle: number
+  readonly posCells: readonly [number, number, number]
+  readonly extentsCells: readonly [number, number, number]
+  /** Unit quaternion `[x, y, z, w]` rotating local brick coordinates into world space. */
+  readonly quat?: readonly [number, number, number, number]
+  /** Local brick-grid origin `[ox, oy, oz]` in cells relative to body COM (`posCells`). */
+  readonly localOrigin?: readonly [number, number, number]
+}
+
+const IDENTITY_QUAT: readonly [number, number, number, number] = [0, 0, 0, 1]
+
+/**
+ * Computes the exact oriented world-space AABB of the solid overhead deck sub-box
+ * (`[ox, ox + ex] x [oy + deckLocalY, oy + ey] x [oz, oz + ez]`) in zero allocations,
+ * excluding the open air portal beneath the deck so center-lane cruisers are never
+ * falsely crushed while the overhead structure is still metres above their roof.
+ */
+export function writeOrientedDeckAabb(
+  posCells: readonly [number, number, number],
+  quat: readonly [number, number, number, number],
+  localOrigin: readonly [number, number, number],
+  extentsCells: readonly [number, number, number],
+  deckLocalY: number,
+  out: [number, number, number, number, number, number],
+): void {
+  const [qx, qy, qz, qw] = quat
+  const r00 = 1 - 2 * (qy * qy + qz * qz)
+  const r01 = 2 * (qx * qy - qw * qz)
+  const r02 = 2 * (qx * qz + qw * qy)
+  const r10 = 2 * (qx * qy + qw * qz)
+  const r11 = 1 - 2 * (qx * qx + qz * qz)
+  const r12 = 2 * (qy * qz - qw * qx)
+  const r20 = 2 * (qx * qz - qw * qy)
+  const r21 = 2 * (qy * qz + qw * qx)
+  const r22 = 1 - 2 * (qx * qx + qy * qy)
+
+  const x0 = localOrigin[0]
+  const x1 = x0 + extentsCells[0]
+  const clampedDeck = Math.max(0, Math.min(extentsCells[1] - 1, deckLocalY))
+  const y0 = localOrigin[1] + clampedDeck
+  const y1 = localOrigin[1] + extentsCells[1]
+  const z0 = localOrigin[2]
+  const z1 = z0 + extentsCells[2]
+
+  const px = posCells[0], py = posCells[1], pz = posCells[2]
+  let minX = Infinity, minY = Infinity, minZ = Infinity
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+  for (let ix = 0; ix < 2; ix++) {
+    const lx = ix === 0 ? x0 : x1
+    for (let iy = 0; iy < 2; iy++) {
+      const ly = iy === 0 ? y0 : y1
+      for (let iz = 0; iz < 2; iz++) {
+        const lz = iz === 0 ? z0 : z1
+        const wx = px + r00 * lx + r01 * ly + r02 * lz
+        const wy = py + r10 * lx + r11 * ly + r12 * lz
+        const wz = pz + r20 * lx + r21 * ly + r22 * lz
+        if (wx < minX) minX = wx
+        if (wy < minY) minY = wy
+        if (wz < minZ) minZ = wz
+        if (wx > maxX) maxX = wx
+        if (wy > maxY) maxY = wy
+        if (wz > maxZ) maxZ = wz
+      }
+    }
+  }
+  out[0] = minX; out[1] = minY; out[2] = minZ
+  out[3] = maxX; out[4] = maxY; out[5] = maxZ
 }
 
 export interface PursuitBreakerWorldAdapter {
@@ -922,10 +996,8 @@ export interface PursuitBreakerWorldAdapter {
 
 /** Distance (metres) within which nearby SF corridor traps stream in and arm. */
 export const TRAP_ARM_RADIUS_M = 220
-/** Distance (metres) player must move away before a settled trap can re-arm after cooldown. */
-export const TRAP_REARM_DISTANCE_M = 260
-/** Simulation seconds before a settled trap becomes eligible to re-arm once out of view. */
-export const TRAP_REARM_COOLDOWN_S = 90
+/** Maximum seconds a paged trap waits for `BMD2` rubble confirmation after SBV sleep before closing out without a roadblock. */
+export const TRAP_SETTLING_TIMEOUT_S = 4.0
 
 /**
  * Coordinates streaming/arming of authored SF pursuit breakers, observing Phase 4 Dynamic SBV
@@ -937,6 +1009,8 @@ export class PursuitBreakerController {
   readonly traps: ActiveTrapRecord[]
   private readonly byRegion = new Map<number, ActiveTrapRecord>()
   private readonly byBody = new Map<number, ActiveTrapRecord>()
+  private readonly activeBodyIdsScratch = new Set<number>()
+  private readonly localOriginScratch: [number, number, number] = [0, 0, 0]
   private simTime = 0
   private epoch = 0
 
@@ -954,14 +1028,14 @@ export class PursuitBreakerController {
       supportIds: [],
       detachedBodyId: 0,
       triggeredAt: -1,
+      settlingSince: -1,
       settledAt: -1,
-      rearmAt: 0,
       fallBox: [0, 0, 0, 0, 0, 0],
       struckCruisers: new Set<number>(),
     }))
   }
 
-  /** Resets all trap state (on world Reset, realm swap, or mover worker loss). */
+  /** Resets all trap state (on world Reset, realm swap, or mover worker loss with a fresh Wasm core). */
   reset(): void {
     this.epoch++
     this.byRegion.clear()
@@ -974,33 +1048,34 @@ export class PursuitBreakerController {
       t.supportIds = []
       t.detachedBodyId = 0
       t.triggeredAt = -1
+      t.settlingSince = -1
       t.settledAt = -1
-      t.rearmAt = 0
       t.struckCruisers.clear()
     }
   }
 
   /**
    * Advances simulation clock (`dt` in world seconds) and streams/arms nearby SF traps when
-   * their terrain tiles are resident. Re-arms settled traps once the player leaves the block
-   * and the re-arm cooldown has elapsed.
+   * their terrain tiles are resident. Settled/failed traps stay spent for the current physics
+   * epoch (until `reset()`) so untouched breakaway support registrations never duplicate in Wasm.
    */
   step(dt: number, playerXM: number, playerZM: number): void {
     if (dt > 0 && dt <= 0.1) this.simTime += dt
     for (const t of this.traps) {
-      const distM = Math.hypot(t.placement.atM[0] - playerXM, t.placement.atM[1] - playerZM)
-      if (t.state === 'settled') {
-        if (distM > TRAP_REARM_DISTANCE_M && this.simTime >= t.rearmAt) {
-          this.clearTrapHandles(t)
-          t.state = 'unarmed'
+      if (t.state === 'settling') {
+        if (t.settlingSince >= 0 && this.simTime - t.settlingSince >= TRAP_SETTLING_TIMEOUT_S) {
+          this.finalizeWithoutRoadblock(t)
         }
         continue
       }
+      if (t.state === 'settled' || t.state === 'failed') continue
       if (t.state === 'armed' && t.staticEditSeq > 0 && !this.world.retained(t.staticEditSeq)) {
-        // Static edit was evicted (e.g. phone transient pruning): allow re-arming when near.
+        // Static edit was evicted in the current epoch: retire without re-registering duplicate breakaway legs.
         this.clearTrapHandles(t)
-        t.state = 'unarmed'
+        t.state = 'settled'
+        continue
       }
+      const distM = Math.hypot(t.placement.atM[0] - playerXM, t.placement.atM[1] - playerZM)
       if (t.state === 'unarmed' && distM <= TRAP_ARM_RADIUS_M && this.world.ready(t.placement.atM[0], t.placement.atM[1])) {
         void this.armTrap(t)
       }
@@ -1009,18 +1084,13 @@ export class PursuitBreakerController {
 
   /**
    * Observes active Phase 4 Dynamic SBVs (`sbvDescs` + optional `posF64`) after each physics step.
-   * Detects O(1) `RegionHandle` detachment on leg shear, checks falling payload envelopes against
-   * pursuing police cruisers for physical crush/deflection, and transitions settled payloads.
+   * Detects O(1) `RegionHandle` detachment on leg shear, projects the oriented solid overhead deck
+   * against pursuing police cruisers for physical crush/deflection, and transitions disappeared
+   * payloads to `'settling'` until `onRubbleSettled` confirms the paged `BMD2` commit.
    */
-  observeSbvs(
-    active: readonly {
-      readonly bodyId: number
-      readonly regionHandle: number
-      readonly posCells: readonly [number, number, number]
-      readonly extentsCells: readonly [number, number, number]
-    }[],
-  ): void {
-    const activeBodyIds = new Set<number>()
+  observeSbvs(active: readonly ObservedSbvPose[]): void {
+    const activeBodyIds = this.activeBodyIdsScratch
+    activeBodyIds.clear()
     for (let i = 0; i < active.length; i++) {
       const sbv = active[i]
       activeBodyIds.add(sbv.bodyId)
@@ -1031,36 +1101,55 @@ export class PursuitBreakerController {
           this.markTrapFalling(trap, sbv.bodyId, sbv.posCells)
         }
       }
-      if (!trap || trap.state !== 'falling') continue
-      const hx = sbv.extentsCells[0] * 0.5
-      const hy = sbv.extentsCells[1] * 0.5
-      const hz = sbv.extentsCells[2] * 0.5
-      const [px, py, pz] = sbv.posCells
-      trap.fallBox[0] = px - hx
-      trap.fallBox[1] = py - hy
-      trap.fallBox[2] = pz - hz
-      trap.fallBox[3] = px + hx
-      trap.fallBox[4] = py + hy
-      trap.fallBox[5] = pz + hz
+      if (!trap || trap.state !== 'falling' || !trap.stamp) continue
+      const lo = sbv.localOrigin ?? (
+        this.localOriginScratch[0] = -sbv.extentsCells[0] * 0.5,
+        this.localOriginScratch[1] = -sbv.extentsCells[1] * 0.5,
+        this.localOriginScratch[2] = -sbv.extentsCells[2] * 0.5,
+        this.localOriginScratch
+      )
+      writeOrientedDeckAabb(
+        sbv.posCells,
+        sbv.quat ?? IDENTITY_QUAT,
+        lo,
+        sbv.extentsCells,
+        trap.stamp.region.deckLocalY,
+        trap.fallBox,
+      )
       this.checkCruiserImpacts(trap)
     }
 
-    // Any previously falling trap whose SBV is no longer active has settled into static rubble.
+    // In paged mode, SBV disappearance means the body went to sleep and emitted a rubble batch;
+    // wait in `'settling'` for `onRubbleSettled` (or `onRubbleRejected`) instead of declaring a
+    // roadblock before the paged `BMD2` commit is confirmed.
     for (const t of this.traps) {
       if (t.state === 'falling' && t.detachedBodyId > 0 && !activeBodyIds.has(t.detachedBodyId)) {
-        this.markTrapSettled(t)
+        t.state = 'settling'
+        t.settlingSince = this.simTime
+        this.byBody.delete(t.detachedBodyId)
       }
     }
+    activeBodyIds.clear()
   }
 
   /**
    * Fallback observation path for non-paged mode where `mover.ts` emits `BORN` / `MOVES` / `GONE`
-   * pieces instead of `sbvDescs`. Matches detached `RegionHandle` payloads by exact `low` + `size`
-   * on birth, tracks their descending bounds against pursuing cruisers, and settles them on `gone`.
+   * pieces instead of `sbvDescs` and settles synchronously into static `Ground` on `GONE`.
    */
   observePieces(
     born: readonly { readonly id: number; readonly low: readonly [number, number, number]; readonly size: readonly [number, number, number] }[],
-    moving: ReadonlyMap<number, { readonly pos: readonly [number, number, number]; readonly born: { readonly size: readonly [number, number, number]; readonly cell?: number } }>,
+    moving: ReadonlyMap<
+      number,
+      {
+        readonly pos: readonly [number, number, number]
+        readonly rot?: readonly [number, number, number, number]
+        readonly born: {
+          readonly size: readonly [number, number, number]
+          readonly com?: readonly [number, number, number]
+          readonly cell?: number
+        }
+      }
+    >,
     goneIds: readonly number[],
   ): void {
     for (let i = 0; i < born.length; i++) {
@@ -1083,18 +1172,22 @@ export class PursuitBreakerController {
       }
     }
     for (const t of this.traps) {
-      if (t.state !== 'falling' || t.detachedBodyId <= 0) continue
+      if (t.state !== 'falling' || t.detachedBodyId <= 0 || !t.stamp) continue
       const p = moving.get(t.detachedBodyId)
       if (!p) continue
-      const hx = p.born.size[0] * 0.5
-      const hy = p.born.size[1] * 0.5
-      const hz = p.born.size[2] * 0.5
-      t.fallBox[0] = p.pos[0] - hx
-      t.fallBox[1] = p.pos[1] - hy
-      t.fallBox[2] = p.pos[2] - hz
-      t.fallBox[3] = p.pos[0] + hx
-      t.fallBox[4] = p.pos[1] + hy
-      t.fallBox[5] = p.pos[2] + hz
+      const sz = p.born.size
+      const com = p.born.com
+      this.localOriginScratch[0] = com ? -com[0] : -sz[0] * 0.5
+      this.localOriginScratch[1] = com ? -com[1] : -sz[1] * 0.5
+      this.localOriginScratch[2] = com ? -com[2] : -sz[2] * 0.5
+      writeOrientedDeckAabb(
+        p.pos,
+        p.rot ?? IDENTITY_QUAT,
+        this.localOriginScratch,
+        sz,
+        t.stamp.region.deckLocalY,
+        t.fallBox,
+      )
       this.checkCruiserImpacts(t)
     }
     for (let i = 0; i < goneIds.length; i++) {
@@ -1106,8 +1199,9 @@ export class PursuitBreakerController {
   }
 
   /**
-   * Notifies the controller that a batched `BMD2` rubble box just settled into static `Ground`.
-   * Matches any falling trap near that footprint so Police AI and street routing learn immediately.
+   * Notifies the controller that a batched `BMD2` rubble box was confirmed into static `Ground`.
+   * Matches any falling or settling trap near that footprint so Police AI and street routing
+   * receive the exact confirmed rubble footprint.
    */
   onRubbleSettled(box: readonly [number, number, number, number, number, number]): void {
     const cx = 0.5 * (box[0] + box[3])
@@ -1116,11 +1210,11 @@ export class PursuitBreakerController {
     const radius = Math.max(16, Math.round(0.5 * Math.hypot(box[3] - box[0], box[5] - box[2])))
     let matched = false
     for (const t of this.traps) {
-      if (t.state !== 'falling' && t.state !== 'settled') continue
+      if (t.state !== 'falling' && t.state !== 'settling' && t.state !== 'settled') continue
       const tx = t.placement.atM[0] * CELLS_PER_M
       const tz = t.placement.atM[1] * CELLS_PER_M
       if (Math.hypot(cx - tx, cz - tz) <= Math.max(120, t.placement.rubbleRadiusCells * 3)) {
-        if (t.state === 'falling') {
+        if (t.state === 'falling' || t.state === 'settling') {
           t.fallBox[0] = box[0]; t.fallBox[1] = box[1]; t.fallBox[2] = box[2]
           t.fallBox[3] = box[3]; t.fallBox[4] = box[4]; t.fallBox[5] = box[5]
           this.markTrapSettled(t, [cx, cy, cz], Math.max(radius, t.placement.rubbleRadiusCells))
@@ -1134,23 +1228,46 @@ export class PursuitBreakerController {
     }
   }
 
+  /**
+   * Notifies the controller that a paged `BMD2` rubble commit was refused or cancelled.
+   * Closes out any `'settling'` trap near that footprint WITHOUT registering a false roadblock.
+   */
+  onRubbleRejected(box: readonly [number, number, number, number, number, number]): void {
+    const cx = 0.5 * (box[0] + box[3])
+    const cz = 0.5 * (box[2] + box[5])
+    for (const t of this.traps) {
+      if (t.state !== 'settling') continue
+      const tx = t.placement.atM[0] * CELLS_PER_M
+      const tz = t.placement.atM[1] * CELLS_PER_M
+      if (Math.hypot(cx - tx, cz - tz) <= Math.max(120, t.placement.rubbleRadiusCells * 3)) {
+        this.finalizeWithoutRoadblock(t)
+      }
+    }
+  }
+
   /** Returns a read-only summary for Studio / QA inspection. */
   snapshot(): {
     armed: number
     falling: number
+    settling: number
     settled: number
+    failed: number
     traps: readonly { id: string; kind: PursuitBreakerKind; corridor: SfChaseCorridor; state: TrapLifecycleState; regionHandle: number }[]
   } {
-    let armed = 0, falling = 0, settled = 0
+    let armed = 0, falling = 0, settling = 0, settled = 0, failed = 0
     for (const t of this.traps) {
       if (t.state === 'armed') armed++
       else if (t.state === 'falling') falling++
+      else if (t.state === 'settling') settling++
       else if (t.state === 'settled') settled++
+      else if (t.state === 'failed') failed++
     }
     return {
       armed,
       falling,
+      settling,
       settled,
+      failed,
       traps: this.traps.map((t) => ({
         id: t.placement.id,
         kind: t.placement.kind,
@@ -1172,6 +1289,13 @@ export class PursuitBreakerController {
     t.struckCruisers.clear()
   }
 
+  private finalizeWithoutRoadblock(t: ActiveTrapRecord): void {
+    t.state = 'settled'
+    t.settledAt = this.simTime
+    t.settlingSince = -1
+    if (t.detachedBodyId > 0) this.byBody.delete(t.detachedBodyId)
+  }
+
   private async armTrap(t: ActiveTrapRecord): Promise<void> {
     const myEpoch = this.epoch
     t.state = 'arming'
@@ -1183,35 +1307,53 @@ export class PursuitBreakerController {
       return
     }
     const stamp = buildTrapStamp(t.placement, groundY, 0)
-    const seq = this.world.lay(stamp.staticEdit)
-    if (!seq || this.epoch !== myEpoch) {
-      t.state = 'unarmed'
-      return
+    // Register RegionHandle and ALL breakaway support legs BEFORE stamping static Ground geometry
+    // so an async registration failure or worker restart never leaks unbreakable static obstacles.
+    let handle = 0
+    try {
+      handle = await this.world.registerRegion({
+        cells: stamp.region.cells,
+        size: [stamp.region.size[0], stamp.region.size[1], stamp.region.size[2]],
+        low: [stamp.region.low[0], stamp.region.low[1], stamp.region.low[2]],
+        poolRoot: stamp.region.poolRoot,
+        lod: stamp.region.lod,
+      })
+    } catch {
+      handle = 0
     }
-    const handle = await this.world.registerRegion({
-      cells: stamp.region.cells,
-      size: [stamp.region.size[0], stamp.region.size[1], stamp.region.size[2]],
-      low: [stamp.region.low[0], stamp.region.low[1], stamp.region.low[2]],
-      poolRoot: stamp.region.poolRoot,
-      lod: stamp.region.lod,
-    })
-    if (!handle || this.epoch !== myEpoch) {
-      t.state = 'unarmed'
+    if (this.epoch !== myEpoch) return
+    if (!handle) {
+      t.state = 'failed'
       return
     }
     const supportIds: number[] = []
     for (const sup of stamp.supports) {
-      const sid = await this.world.registerBreakaway({
-        lo: [sup.lo[0], sup.lo[1], sup.lo[2]],
-        hi: [sup.hi[0], sup.hi[1], sup.hi[2]],
-        shearDip: sup.shearDip,
-        triggerRegion: handle,
-      })
+      let sid = 0
+      try {
+        sid = await this.world.registerBreakaway({
+          lo: [sup.lo[0], sup.lo[1], sup.lo[2]],
+          hi: [sup.hi[0], sup.hi[1], sup.hi[2]],
+          shearDip: sup.shearDip,
+          triggerRegion: handle,
+        })
+      } catch {
+        sid = 0
+      }
       if (this.epoch !== myEpoch) return
-      if (sid > 0) supportIds.push(sid)
+      if (sid <= 0) {
+        t.state = 'failed'
+        return
+      }
+      supportIds.push(sid)
     }
-    if (!supportIds.length) {
-      t.state = 'unarmed'
+    if (supportIds.length !== stamp.supports.length) {
+      t.state = 'failed'
+      return
+    }
+    const seq = this.world.lay(stamp.staticEdit)
+    if (this.epoch !== myEpoch) return
+    if (!seq) {
+      t.state = 'failed'
       return
     }
     t.stamp = stamp
@@ -1226,6 +1368,7 @@ export class PursuitBreakerController {
     t.state = 'falling'
     t.detachedBodyId = bodyId
     t.triggeredAt = this.simTime
+    t.settlingSince = -1
     t.struckCruisers.clear()
     this.byBody.set(bodyId, t)
     this.world.onTrapTriggered?.(t.placement, posCells)
@@ -1234,9 +1377,9 @@ export class PursuitBreakerController {
   private checkCruiserImpacts(t: ActiveTrapRecord): void {
     if (!this.world.nearbyCruisers || !t.stamp) return
     const [minX, minY, minZ, maxX, maxY, maxZ] = t.fallBox
-    // Only lethal/deflecting once the descending underside drops to cruiser roof level (+4 cell margin).
+    // Only lethal/deflecting once the descending solid overhead deck reaches cruiser roof level (+2 cell tolerance).
     const roadY = t.stamp.groundY
-    if (minY > roadY + CRUISER_ROOF_CELLS + 8) return
+    if (minY > roadY + CRUISER_ROOF_CELLS + 2) return
     const cx = 0.5 * (minX + maxX)
     const cz = 0.5 * (minZ + maxZ)
     const halfX = 0.5 * (maxX - minX)
@@ -1246,7 +1389,7 @@ export class PursuitBreakerController {
     for (let i = 0; i < cruisers.length; i++) {
       const c = cruisers[i]
       if (t.struckCruisers.has(c.id)) continue
-      if (c.y > maxY + 4 || c.y + CRUISER_ROOF_CELLS < minY - 4) continue
+      if (c.y > maxY + 2 || c.y + CRUISER_ROOF_CELLS + 2 < minY) continue
       const dx = c.x - cx
       const dz = c.z - cz
       // Direct footprint overlap => crushed; close glancing rim => deflected.
@@ -1272,7 +1415,7 @@ export class PursuitBreakerController {
     if (t.state === 'settled') return
     t.state = 'settled'
     t.settledAt = this.simTime
-    t.rearmAt = this.simTime + TRAP_REARM_COOLDOWN_S
+    t.settlingSince = -1
     if (t.detachedBodyId > 0) this.byBody.delete(t.detachedBodyId)
     const cx = atOverride ? atOverride[0] : (t.fallBox[0] + t.fallBox[3]) * 0.5 || t.placement.atM[0] * CELLS_PER_M
     const cy = atOverride ? atOverride[1] : t.stamp?.groundY ?? 0
