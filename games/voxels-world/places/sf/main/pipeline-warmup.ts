@@ -458,11 +458,21 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
       if (!ctrl.heldForArrival && !deferMarkReady) ctrl.finishLoading()
     })
 
-    timer = setTimeout(() => {
-      doneNow(true)
-    }, maxMs)
-
+    // One slice can wait for a whole batch of async driver compiles. Count completions, never submissions.
     const deadline = performance.now() + maxMs
+    const progress = () => compiledSlices + getPipelineRegistrySnapshot(device).totalCompiled
+    let lastProgress = progress()
+    let lastAdvance = performance.now()
+    const checkProgress = () => {
+      const now = performance.now()
+      const count = progress()
+      if (count > lastProgress) { lastProgress = count; lastAdvance = now }
+      const remaining = Math.min(deadline - now, 65_000 - (now - lastAdvance))
+      if (remaining <= 0) doneNow(true)
+      else timer = setTimeout(checkProgress, Math.min(remaining, 1000))
+    }
+    timer = maxMs <= 65_000 ? setTimeout(() => doneNow(true), maxMs) : setTimeout(checkProgress, 1000)
+
     loaderLoopPromise = runPacedSlices(slices, {
       startIndex: nextSliceIndex,
       delayMs: phone ? 8 : 0,

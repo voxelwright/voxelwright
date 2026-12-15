@@ -188,6 +188,7 @@ export interface BootGateDeps {
   readonly stallMs?: number
   /** Optional per-stage hard timeout cap (ms; default 30_000 desktop / 45_000 phone). */
   readonly stageTimeoutMs?: number
+  readonly shaderTimeoutMs?: number
   /** Optional poll interval for sector readiness checks (ms; default 40). */
   readonly pollMs?: number
 }
@@ -933,15 +934,16 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       if (!deps.isStopped?.() && needStage3) {
         stage = 'shaders-warmup'
         // The paced compiler reports its own manifest. Frames and queue drain are separate work.
-        deps.loader.stageProgress('shaders', 0, 'Preparing shaders', stageTimeoutMs)
+        const shaderTimeoutMs = deps.shaderTimeoutMs ?? stageTimeoutMs
+        deps.loader.stageProgress('shaders', 0, 'Preparing shaders', shaderTimeoutMs)
 
         // Compile all `'boot'` + `'first5m'` pipelines owned by `pipelines.ts` + Tier 2 overlays.
         if (!bootAndFirst5mReady) {
           clearNote('shaders-failed')
           clearNote('shaders-incomplete')
           const warmRes = await settleWithTimeout(
-            () => deps.warmBootAndFirst5mShaders({ maxMs: stageTimeoutMs, deferMarkReady: true }),
-            stageTimeoutMs,
+            () => deps.warmBootAndFirst5mShaders({ maxMs: shaderTimeoutMs, deferMarkReady: true }),
+            shaderTimeoutMs,
           )
           const stAfterWarm = safeShaderStatus()
           if (warmRes.status !== 'ok' && !stAfterWarm.skipped) {

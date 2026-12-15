@@ -1206,6 +1206,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
+    setVehiclePreview: graphics.setVehiclePreview,
     grip: toolsApi.grip, march, marine, sky: atmos, resetTaa: () => pipelines.resetTaa(),
     getHour: () => atmos.hour, getEars: () => pipelines.ears,
     falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
@@ -1320,6 +1321,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     },
     isStopped: () => deviceLoss.isLost() || gpuSvc.gpuGeneration !== bootGen || ctx.signal.aborted,
     stageTimeoutMs: phone ? 45_000 : 30_000,
+    // Cold night variants compile serially on some desktop drivers. Only shader preparation can borrow this time.
+    shaderTimeoutMs: !phone && (graphics.activeTier === 'ultra' || graphics.activeTier === 'high') ? 360_000 : undefined,
   })
   gpuSvc.bootGate = bootGate
   if (honestBoot && !phone) {

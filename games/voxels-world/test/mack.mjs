@@ -27,6 +27,13 @@ function disk() {
   return { state, writes, open: options => openSave({ storage, ...options }) }
 }
 
+test('the blue starter keeps its metallic finish across the bay and Valet without overriding resprays', () => {
+  assert.deepEqual(starterCar('hoshi_wrt').respray, { colour: STARTERS.hoshi_wrt.colour, finish: 0 })
+  const pearl = { colour: '#2255aa', finish: 1 }
+  assert.deepEqual(starterCar('hoshi_wrt', pearl).respray, pearl)
+  assert.equal(starterCar('hoshi_wrt', null).respray, undefined)
+})
+
 test('the terminal offers just the packed local player and resident skins', () => {
   const cast = JSON.parse(readFileSync(new URL('../../../engine/sf/characters/manifest.json', import.meta.url)))
   assert.deepEqual(FACES, [SF_PLAYER_SKIN, ...sfPackedRoster(cast).residents])

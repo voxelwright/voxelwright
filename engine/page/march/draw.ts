@@ -7,6 +7,7 @@ import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, 
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import type { QualityTier } from '../perf-mode.ts'
 import { ensureVisPodium, warmVis, warmShade, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeKeyOf, warmShadeWith, trackCShadeMask, requireShadePipelineWith, warmSparseVis, requireVisPipeline, preferClusteredLights } from './pipelines.ts'
+import { isLoaderDismissed } from '../pipeline-registry.ts'
 import { DEFAULT_SKY_EXPOSURE } from '../style.ts'
 import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
@@ -61,7 +62,6 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   const wantNight = !isReadback && (lightsNow(st) > 0 || st.screen.up > 0 || hasLocal)
   const wantFar = !wantUnder && !podiumFast && st.farMap[3] > 0
   const wantFog = !isReadback && !wantUnder && !podiumFast && st.fog > 0 && !extra?.froxelFogActive
-  const wantOcc = !wantUnder && !podiumFast && wantNight && hasLocal && st.localLights.stats.quality === 'high'
   const wantClusterShade = wantNight && !wantUnder && wantsCluster
   const wantClusterGobo = Boolean(wantClusterShade && !podiumFast && (st.localLights.clustered?.stats().goboCount ?? 0) > 0)
   const wantCaustics = Boolean(!isReadback && !wantUnder && !podiumFast && st.waterCausticsEnabled && st.waterCausticsFeed !== null && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0)
@@ -125,6 +125,10 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   )
   const wantGi = runGi
   const wantRestir = runRestir
+  // Match expectLocalOcc while the loader attaches ReSTIR. Compiling both temporary occlusion
+  // variants here can block the steady-state night shader for another minute on integrated GPUs.
+  const waitingForRestir = st.deferNonCritical && st.restirExpected && !runRestir && !isLoaderDismissed(st.device)
+  const wantOcc = !wantUnder && !podiumFast && wantNight && hasLocal && st.localLights.stats.quality === 'high' && !waitingForRestir
 
   // Select active vis + shade pipelines with non-blocking async warming so FAR_MODEL / MIRRORS / NIGHT / LOCAL_OCCLUDE / CLUSTER / GI / RESTIR
   // transitions never stall the main thread with synchronous Metal compilation.

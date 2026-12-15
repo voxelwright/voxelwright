@@ -478,7 +478,8 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   var baseCol0 = surface.albedo;` : 'var baseCol0 = litBaseAlbedo(in, mask, mat);'}
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
-  let tn = nrmOctSample(normalTex, in.uv) * vec3f(1.0, u.material.y, 1.0);
+  // Average the subpixel normal field under the clear lacquer. Trim, glass and lamp optics retain their own detail.
+  let tn = nrmOctFiltered(normalTex, in.uv, paintMask * mat.a * 0.85) * vec3f(1.0, u.material.y, 1.0);
   if (ROLE_DEBUG) {
     var roleCol = vec3f(0.23, 0.37, 0.71);
     if (mat.b >= 0.5) { roleCol = vec3f(0.54, 0.57, 0.65); }
@@ -538,7 +539,7 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
     coat *= mix(1.0, dp.clearcoatKeep, paintMask);
   }
   if (front && localFw < .5 && (paintMask > .5 || mask.r > .5)) {
-    var slope = lacquerSlope(panel,localFw) * paintMask * coat;
+    var slope = lacquerSlope(panel,localFw) * paintMask * coat * 0.16;
     if (motion.w > .001) { slope += rainSlope(panel,localFw,motion.y,motion.w); }
     n = panelTilt(n,panelN,model,slope);
   }

@@ -260,6 +260,7 @@ export interface GraphicsSettingsController {
   fixedGpuMs(): number
   steer(budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean, workMs?: number): void
   shedding(step: QualityStep): boolean
+  setVehiclePreview(active: boolean): void
   fit(): Offscreen
   setWindowEffect(mode: WindowEffect, keep?: boolean): void
   steered(): boolean
@@ -344,6 +345,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   const resolveEffects = (spec: QualitySpec) => environmentEffects(spec, activeFeatures.fastShade, query, phone,
     environmentLimits(query, phone, hasCompute, stageWorkbench))
   let effects = resolveEffects(activeSpec)
+  let previewTsr = false
   let activeMaxCanvasPixels = deps.initialActiveMaxCanvasPixels
   let autoTier: QualityTier = deps.initialAutoTier
   let upscaleMode: UpscaleMode = deps.initialUpscaleMode
@@ -424,7 +426,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.
     // On `min` / `igpu`, `activeMaxCanvasPixels` caps the backing store so the display compositor upscales for free, #811.)
     const dpr = Math.min(devicePixelRatio || 1, 2)
-    const maxPx = Math.min(BUDGET.maxCanvasPixels, activeMaxCanvasPixels)
+    const maxPx = Math.min(BUDGET.maxCanvasPixels, previewTsr ? Math.max(activeMaxCanvasPixels, 1280 * 720) : activeMaxCanvasPixels)
     if (laid.w !== lastFitLaidW || laid.h !== lastFitLaidH || dpr !== lastFitDpr || maxPx !== lastFitMaxPx) {
       const capped = capCanvasSize(laid.w * dpr, laid.h * dpr, maxPx)
       fitW = capped[0]
@@ -1145,6 +1147,21 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     fixedGpuMs,
     steer,
     shedding,
+    // Give the stationary starter inspection a full 720p resolve on low-end desktop defaults.
+    // Never persist a temporary mode or override a player's explicit choice.
+    setVehiclePreview(active) {
+      if (active) {
+        if (phone || !activeFeatures.fastShade || !hasCompute || getTaaFailed() || upscalePinned ||
+          userSetUpscale || savedUpPrefs?.mode != null || upscaleMode !== 'off') return
+        previewTsr = true
+        upscaleMode = pendingUpscaleMode = 'tsr'
+        taaEnabled = !!getTaaPass()
+        if (!taaEnabled) ensureTaa('tsr')
+      } else if (previewTsr) {
+        previewTsr = false
+        if (!userSetUpscale) setUpscaleMode('off', false)
+      }
+    },
     fit,
     setWindowEffect,
     steered,

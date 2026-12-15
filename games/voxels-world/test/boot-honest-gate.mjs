@@ -69,6 +69,7 @@ async function runUnitChecks() {
       hiddenWarmupFrames: 2,
       pollMs: 5,
       stageTimeoutMs: 5000,
+      shaderTimeoutMs: 360_000,
       getSpawnCenterCells: () => [521250, 180, 663400],
       checkWorldSectors: () => ({
         ready: sectorsReady,
@@ -86,7 +87,8 @@ async function runUnitChecks() {
       awaitUiReady: () => new Promise((r) => { uiResolve = r }),
       soundEnabled: true,
       awaitAudioReady: () => new Promise((r) => { audioResolve = r }),
-      warmBootAndFirst5mShaders: async () => {
+      warmBootAndFirst5mShaders: async ({ maxMs }) => {
+        check(maxMs === 360_000, 'shader batches get their own deadline without extending world or fleet waits')
         events.push('shaders-start')
         shaderCompiled = shaderTotal
         shaderReady = true

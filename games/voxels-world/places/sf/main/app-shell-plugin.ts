@@ -83,6 +83,8 @@ export function buildAppShellPlugin(
           // street-life cars, HUD, audio, and shaders while keeping the loading cover opaque until all 4 pillars pass (#1611).
           pipelines.releaseBehindLoader()
           const fallback = setTimeout(() => {
+            // A running gate owns its deadlines and failure screen. Dismissing here cancels in-flight shader slices.
+            if (gpuSvc.bootGate && !gpuSvc.bootGate.ready) return
             gpuSvc.bootGate?.markDismissed()
             pipelines.finishLoading()
           }, env.phone ? 160_000 : 120_000)
