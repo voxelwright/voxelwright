@@ -304,6 +304,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   hsm.setShared(Boolean(joined))
   hsm.setExternalMenuPauseCheck(() => Boolean(getSettingsOpen()) || hasMenuMode(controls))
   simClock.setShared(Boolean(joined))
+  const stopPauseTiming = hsm.subscribe(({ pause }) => {
+    const recorder = getTelemetry()
+    if (recorder?.enabled) recorder.probes.timing.pauseChanged(pause.simPaused, performance.now())
+  })
 
   let rafHandle: number | null = null, saying = '', wasMenuPaused = false
   const scheduleFrame = () => {
@@ -1568,6 +1572,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     destroy() {
       if (loopDestroyed) return
       loopDestroyed = true
+      stopPauseTiming()
       if (hiddenWarmupResolve) {
         const resolve = hiddenWarmupResolve
         hiddenWarmupResolve = null

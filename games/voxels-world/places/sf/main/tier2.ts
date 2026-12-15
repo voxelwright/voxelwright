@@ -1357,6 +1357,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
 
   // 14. Flight recorder, feedback UI, `engine.carplay` & `engine.scenarios`.
+  const hsm = getActiveAppHsm()
   const telemetrySys = createTelemetrySystem({
     query, report, gpu, controls, over, pose, view: () => camera.view(), march, me, alive, world, folkClock,
     core, getInner, spent: frameLoop.spent, debris, smoke, marine, first,
@@ -1377,7 +1378,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       frameMs: frameLoop.frameMs, gpuMs: frameLoop.gpuMs, totalGpuMs: frameLoop.totalGpuMs, cpuMs: frameLoop.cpuMs,
       workCpuMs: frameLoop.workCpuMs, presentWaitMs: frameLoop.presentWaitMs, scale: graphics.scale,
       bodies: sim.bodies, burning: moverBridge.burning, resting: camera.resting,
-      paused: frameLoop.paused, asleepUnsupported: moverBridge.asleepUnsupported,
+      paused: hsm.simPaused, asleepUnsupported: moverBridge.asleepUnsupported,
     }),
     getGpuPassMs: () => frameLoop.gpuPassMs,
     getDevice: () => gpuSvc.device ?? gpu.device,
@@ -1433,7 +1434,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,
   })
   Object.defineProperty(worldUi, 'racing', { get: () => racingBoot?.racing ?? null, configurable: true, enumerable: true })
-  const hsm = getActiveAppHsm()
   const syncPlay = () => pwa.play.update(hsm.engaged && !hsm.topModal && !hsm.simPaused && !hsm.keysShut,
     !!alive.riding && (alive.riding.controls ?? 'drive') === 'drive' || racingNow())
   hsm.subscribe(syncPlay)

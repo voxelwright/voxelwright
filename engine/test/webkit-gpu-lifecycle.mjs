@@ -1137,6 +1137,67 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     `min-tier day <-> night after tier switch triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(dev1796).latePipelineCompiles - lateBeforeMinNight})`)
   check(syncCalls.length === 0, `min-tier day <-> night triggers 0 sync compiles (got ${syncCalls.length})`)
 
+  // A first draw can specialize on the GPU even after create*Async. Both
+  // passes must actually run before the first playable frame (#1820).
+  const underUses = [], underCompiles = []
+  let submitted = false, drained = false
+  const diveDev = {
+    ...dev1796,
+    queue: {
+      ...dev1796.queue,
+      submit() { submitted = underUses.length === 2 },
+      async onSubmittedWorkDone() {
+        if (!submitted) return
+        await new Promise(resolve => setTimeout(resolve, 1))
+        drained = true
+      },
+    },
+    createCommandEncoder() {
+      const enc = dev1796.createCommandEncoder()
+      for (const key of ['beginComputePass', 'beginRenderPass']) {
+        const begin = enc[key]
+        enc[key] = () => {
+          const pass = begin()
+          let active
+          pass.setPipeline = pipe => { active = pipe }
+          pass.draw = pass.dispatchWorkgroups = () => {
+            if (active?.label.includes(' under')) underUses.push(active)
+          }
+          return pass
+        }
+      }
+      return enc
+    },
+  }
+  for (const key of ['createComputePipeline', 'createComputePipelineAsync', 'createRenderPipeline', 'createRenderPipelineAsync']) {
+    diveDev[key] = desc => {
+      if (desc.label.includes(' under')) underCompiles.push(key)
+      return dev1796[key](desc)
+    }
+  }
+  const dive = await marcher(diveDev, target.format, pagedWorld, false, false, target.size, {
+    warmUnderwater: true, deferNonCritical: true, bootMirrors: true, gtao: true, fastShade: false,
+  })
+  check(underUses.length === 2 && underCompiles.length === 2 && underCompiles.every(k => k.endsWith('Async')),
+    'underwater visibility and shading were compiled asynchronously and exercised before play')
+  check(drained && underUses[1]?.constants?.FAST_SHADE === 1,
+    'the lean underwater draw was submitted and its queue fence resolved before handoff')
+  markLoaderDismissed(diveDev)
+  underCompiles.length = 0
+  for (const fastShade of [true, false]) {
+    dive.applyQualityFlags({ fastShade, autotile: !fastShade, gtao: !fastShade, splitRefl: !fastShade })
+    for (const day of [1, 0]) {
+      dive.under = true
+      dive.light([0, 1, 0], day, 1 - day)
+      dive.draw(diveDev.createCommandEncoder(), target, view, SHADOWS | MIRRORS, 0)
+      dive.under = false
+    }
+  }
+  await dive.whenWarm()
+  check(!underCompiles.length && underUses.length === 10 && underUses.every((pipe, i) => pipe === underUses[i % 2]),
+    'day and night dives across graphics changes reuse both exercised pipelines with no late compiles')
+  dive.destroy()
+
   // 7d. createEnvProbe caches prefilter pipeline per GPUDevice across tier resizes (128 -> 64 -> 128).
   const envDev = { ...dev1796 }
   initPipelineRegistry(envDev, { activeTier: 'high', mode: 'play' })

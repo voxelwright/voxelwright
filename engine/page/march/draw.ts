@@ -6,7 +6,7 @@ import { marchView, tell, lightsNow, wrap2048 } from './globals.ts'
 import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT } from './config.ts'
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import type { QualityTier } from '../perf-mode.ts'
-import { ensureVisPodium, warmVis, warmShade, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeKeyOf, warmShadeWith, trackCShadeMask, requireShadePipelineWith, warmSparseVis, requireVisPipeline, preferClusteredLights } from './pipelines.ts'
+import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeKeyOf, warmShadeWith, trackCShadeMask, requireShadePipelineWith, warmSparseVis, requireVisPipeline, preferClusteredLights } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE } from '../style.ts'
 import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
@@ -86,13 +86,6 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       }
       if (wantNeon) break
     }
-  }
-
-  // Only warm underwater shaders when actually close to water (< 2.4 m above sea level) so driving on
-  // coastal streets (Embarcadero/Marina at ~3-11 m) never triggers late underwater compiles (#1796).
-  if (!isReadback && !wantUnder && st.secondaryWarmStarted && rawView.eye[1] < 24 && (rawView.eye[1] < 12 || !wantNight || (st.lastShadeWanted && !st.shadeMaking.size))) {
-    warmVis(st, false, false, true)
-    warmShade(st, false, false, wantNight, true, false, undefined, targetFormat, false, false, false)
   }
 
   const allocSize = to.allocSize ?? to.size

@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { createAppHsm } from '../runtime/app-hsm.ts'
 import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
 import { createHudProbe } from '../page/recorder/hud-probe.ts'
 import { createPedestrianProbe } from '../page/recorder/pedestrian-probe.ts'
@@ -661,4 +662,83 @@ test('steady-state recorder.frame() allocates 0 bytes per frame (with positive c
     perFrame < 1,
     `steady-state recorder.frame() allocated ${perFrame.toFixed(2)} B/frame (${delta} B over ${m.extraFrames} frames; control=${(m.control.bytes / 400).toFixed(1)} B/op)`,
   )
+})
+
+test('a pause inside a stalled frame preserves the active part and the uncapped interval (#1820)', t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const { deps, doc } = makeDeps()
+  const perf = deps.perf()
+  const rec = createRecorder({ ...deps, perf: () => perf })
+  t.after(() => rec.dispose())
+  const frame = gap => rec.frame(Math.min(0.1, gap / 1000), gap, now)
+  now = 1014080
+  frame(16)
+  now += 7668
+  const hsm = createAppHsm()
+  hsm.setEngaged(true)
+  t.after(hsm.subscribe(({ pause }) => {
+    perf.paused = pause.simPaused
+    rec.probes.timing.pauseChanged(pause.simPaused, now)
+  }))
+  const close = hsm.pushModal({ id: 'settings', kind: 'settings', pausesSim: true })
+  rec.event('settings_opened')
+  now += 20239
+  frame(27907)
+  assert.equal(rec.summary().worstGapMs, 7668)
+  const stall = rec.anomalies.find(a => a.kind === 'frame_stall')
+  assert.equal(stall.detail.gapMs, 7668)
+  assert.equal(stall.detail.frameGapMs, 27907)
+  now += 30000
+  frame(30000)
+  close()
+  now += 16
+  frame(16)
+  assert.equal(rec.summary().stalls, 1)
+  rec.clear()
+  now += 16
+  frame(16)
+  doc.hidden = true
+  doc.dispatch('visibilitychange')
+  now += 27907
+  frame(27907)
+  doc.hidden = false
+  doc.dispatch('visibilitychange')
+  now += 2000
+  frame(2000)
+  assert.equal(rec.summary().stalls, 0)
+  assert.equal(rec.summary().worstGapMs, 16)
+  now += 27907
+  frame(27907)
+  assert.equal(rec.summary().worstGapMs, 27907)
+  assert.equal(rec.summary().stalls, 1)
+})
+
+test('a delayed refresh can predate both modal edges without charging menu time (#1820)', () => {
+  const { deps } = makeDeps()
+  const rec = createRecorder(deps)
+  const t = performance.now() + 5000
+  try {
+    rec.frame(0.016, 16, t)
+    rec.probes.timing.pauseChanged(true, t + 1100)
+    rec.probes.timing.pauseChanged(false, t + 20100)
+    rec.frame(0.1, 300, t + 300)
+    rec.frame(0.1, 20300, t + 20600)
+    assert.equal(rec.summary().worstGapMs, 800)
+    assert.equal(rec.summary().stalls, 3)
+  } finally {
+    rec.dispose()
+  }
+})
+
+test('a recorder attached in a background tab suppresses throttled frames (#1820)', () => {
+  const { deps, doc } = makeDeps()
+  doc.hidden = true
+  const rec = createRecorder(deps)
+  try {
+    rec.frame(0.1, 10000, performance.now() + 11000)
+    assert.equal(rec.summary().stalls, 0)
+  } finally {
+    rec.dispose()
+  }
 })

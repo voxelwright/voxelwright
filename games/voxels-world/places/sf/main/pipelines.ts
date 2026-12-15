@@ -464,6 +464,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     clusterExpected: deps.initialClusterLightsEnabled && hasCompute,
     restirExpected: deps.restirAlloc && hasCompute && !phone && budgetTier !== 'xr' && restirParam !== '0',
     podium: getPodiumActive(),
+    warmUnderwater: !stageWorkbench && !getPodiumActive() && !globalThis.VW_LANDING,
     eagerGtao,
     eagerGi,
     eagerRestir,

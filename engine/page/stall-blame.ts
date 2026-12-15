@@ -3,9 +3,9 @@
 // `frame_stall` asks which spans overlapped its gap, so a report names the culprit instead of only the gap.
 // A fixed ring of typed arrays: noting a span allocates nothing.
 
-export type BusyKind = 'compile' | 'shader' | 'upload' | 'worker' | 'wasm-grow' | 'longtask' | 'edit'
+export type BusyKind = 'compile' | 'async-compile' | 'shader' | 'upload' | 'worker' | 'wasm-grow' | 'longtask' | 'edit'
 
-const KINDS: readonly BusyKind[] = ['compile', 'shader', 'upload', 'worker', 'wasm-grow', 'longtask', 'edit']
+const KINDS: readonly BusyKind[] = ['compile', 'async-compile', 'shader', 'upload', 'worker', 'wasm-grow', 'longtask', 'edit']
 const RING = 128
 
 /** The browser can stamp a refresh while the preceding callback is still running. Keep actual
