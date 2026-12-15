@@ -1232,7 +1232,7 @@
     ],
     "engine/sf/fleet.mjs": "lines:^(coupe|saloon|hatch|suv|van|truck|bus): +\\{ power",
     "engine/sf/cars.mjs": "lines:^kept\\('|^return \\{ \\.\\.\\.motor, power",
-    "engine/core/src/bodies/living/vehicle.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^veh\\.launch_timer = 0\\.8;|^veh\\.(boost_fuel|burnout_charge) = \\(veh\\.(boost_fuel|burnout_charge) [-+] |^if rolls > live\\.top \\* 0\\.45|^if live\\.on >= 2 && veh\\.air_time >= |^veh\\.surf_base = if",
+    "engine/core/src/bodies/living/vehicle.rs": "lines:^let (assisted|corner|corner_g|slip_response|engagement|catch|slew) =|^veh\\.drift =|power_slide|^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^veh\\.launch_timer = 0\\.8;|^veh\\.(boost_fuel|burnout_charge) = \\(veh\\.(boost_fuel|burnout_charge) [-+] |^if rolls > live\\.top \\* 0\\.45|^if live\\.on >= 2 && veh\\.air_time >= |^veh\\.surf_base = if",
     "engine/core/src/bodies/living/surface.rs": "lines:^GRASS [|] EARTH|^WATER => |^1\\.0 - 0\\.22 \\* wet",
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",

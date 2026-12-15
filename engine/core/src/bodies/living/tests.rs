@@ -2385,8 +2385,8 @@ fn liftoff_engine_braking_is_moderate_and_independent_of_power() {
 /// #307 chain risk: power-oversteer rear lateral grip cut applies only to driven rear wheels (`!steers && drives`),
 /// never to undriven rear wheels on a front-wheel-drive car.
 #[test]
-fn power_oversteer_cut_only_affects_driven_rear_wheels() {
-    let step_corner = |rear_drives: bool| {
+fn power_oversteer_cut_only_affects_driven_rear_wheels_with_tc_off() {
+    let step_corner = |rear_drives: bool, tc: bool| {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = fleet(&mut bodies, "turbo", low);
@@ -2394,6 +2394,7 @@ fn power_oversteer_cut_only_affects_driven_rear_wheels() {
             let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
             // Zero drive power so longitudinal thrust is identical; isolate the rear lateral grip cap.
             live.power = 0.0;
+            live.vehicle_mut().unwrap().tc_enabled = tc;
             for f in &mut live.feet {
                 f.drives = if f.steers { !rear_drives } else { rear_drives };
             }
@@ -2410,8 +2411,11 @@ fn power_oversteer_cut_only_affects_driven_rear_wheels() {
         let b = the(&bodies, id);
         (b.vel[2], b.spin[1])
     };
-    let (fwd_lat, fwd_yaw) = step_corner(false);
-    let (rwd_lat, rwd_yaw) = step_corner(true);
+    let (fwd_lat, fwd_yaw) = step_corner(false, false);
+    let (rwd_lat, rwd_yaw) = step_corner(true, false);
+    let (fwd_tc, _) = step_corner(false, true);
+    let (rwd_tc, _) = step_corner(true, true);
+    assert!((rwd_tc - fwd_tc).abs() < 0.01, "TC must leave the rear grip budget intact at zero torque");
     assert!(
         rwd_lat > fwd_lat + 0.8,
         "driven rear wheels must slide more under power-oversteer than undriven FWD rears: rwd_lat={rwd_lat:.3} vs fwd_lat={fwd_lat:.3} (yaw rwd={rwd_yaw:.4} fwd={fwd_yaw:.4})"
@@ -2548,23 +2552,33 @@ fn boost_delivers_arcade_jet_thrust_without_inflating_tyre_grip() {
 /// wheels (into the slide), and the handbrake fades it out. Without the assist `steer_rad` stays 0.
 #[test]
 fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
-    let steer_in_slide = |handbrake: f32| {
+    let steer_in_slide = |handbrake: Option<f32>, impact_cool: f32| {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = fleet(&mut bodies, "prius", low);
         run(&mut bodies, 1.0, id, [0.0; 3]);
         {
             let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+            let live = b.live.as_mut().unwrap();
+            live.impact_cool = impact_cool;
+            live.heard = HOLD;
             b.vel = [120.0, 0.0, 40.0];
             b.spin = [0.0, 0.0, 0.0];
         }
-        bodies.drive(id, 0.0, 0.0, handbrake, false, false);
+        if let Some(hb) = handbrake {
+            bodies.drive(id, 0.0, 0.0, hb, false, false);
+        }
         bodies.out.clear();
         bodies.advance(1.0 / 120.0);
         the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().steer_rad
     };
-    let free = steer_in_slide(0.0);
-    let held = steer_in_slide(1.0);
+    let free = steer_in_slide(Some(0.0), 0.0);
+    let held = steer_in_slide(Some(1.0), 0.0);
+    let struck = steer_in_slide(Some(0.0), 0.35);
+    let expired = steer_in_slide(None, 0.0);
+    assert!(expired.abs() < 1e-5, "counter-steer must stop when drive input expires: {expired:.3} rad");
+    assert!(struck.abs() < 1e-5, "counter-steer must leave collision rebound alone: {struck:.3} rad");
     eprintln!("counter-steer in a slide: {free:.3} rad, with the handbrake {held:.3} rad");
     assert!(free.abs() > 0.03, "the rear sliding at speed must bring counter-steer: {free:.3} rad");
     assert!(held.abs() < free.abs() * 0.2, "the handbrake fades counter-steer: {held:.3} against {free:.3} rad");
