@@ -6,6 +6,7 @@
 //! (with optional geo-projection baseline translation via `world_source::PlaceOriginFrame`).
 
 mod booms;
+mod decks;
 mod frontage;
 pub mod furniture;
 mod park_walks;

@@ -2007,6 +2007,7 @@ pub(super) struct RoofRepairScratch {
     xs: Vec<f32>,
     edges: Vec<(f32, f32, f32, f32)>,
     fit: RoofFitScratch,
+    decks: decks::DeckScratch,
 }
 
 thread_local! {
@@ -2032,11 +2033,12 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
         p.roofs.clear();
         p.roof_boxes.clear();
     }
+    let mut levelled: Vec<(u32, i16)> = Vec::new();
     ROOF_SCRATCH.with(|cell| {
     let mut sc = cell.borrow_mut();
     let RoofRepairScratch {
         inside, min_roof, repaired, filled, valid_pad, med_buf, closed_buf, b2_pad, b2_writes,
-        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges, fit,
+        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges, fit, decks,
     } = &mut *sc;
     for bi in 0..nb {
         if p.buildings[bi].special != 0 {
@@ -3171,6 +3173,23 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
             }
         }
         p.buildings[bi].eave_med = best_street.map_or(roof_lo as i32, |(_, ev)| ev);
+        // A roof of several levels takes one height a deck (#1825). Other buildings' repairs read this roof as scanned,
+        // so the decks go in when all of them are done.
+        if fit_enabled && tstep == 5 {
+            let place = |k: usize| (j0 as usize + k / w) * tw as usize + i0 as usize + k % w;
+            for k in 0..w * h {
+                let scanned = p.top[place(k)];
+                closed_buf[k] = if inside[k] && scanned >= min_roof[k] { scanned } else { NONE };
+            }
+            if decks::level_decks(closed_buf, w, tstep, decks) {
+                // A court this near the least height a roof may have stays as scanned: a column under that height is
+                // drawn at the building's eave, storeys up.
+                let roof = (0..w * h).filter(|&k| closed_buf[k] != NONE);
+                let clear = |k: usize| closed_buf[k].min(p.top[place(k)]) >= min_roof[k] + 10;
+                levelled.extend(roof.filter(|&k| clear(k)).map(|k| (place(k) as u32, closed_buf[k])));
+            }
+        }
     }
     });
+    for (at, height) in levelled { p.top[at as usize] = height; }
 }
