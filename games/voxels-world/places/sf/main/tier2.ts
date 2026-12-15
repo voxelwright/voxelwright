@@ -461,6 +461,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getWorldPace: () => combatSpells?.worldPace() ?? 1, getFrameMs: () => frameLoop.frameMs,
     getScale: () => graphics.scale, post, report, spent: frameLoop.spent, spoiled,
     markGiEditPending: () => frameLoop.markGiEditPending(), trackLampEdit: (edit) => localLights.trackLampEdit(edit),
+    showLamps: lamps => localLights.placedLamps.splice(0, localLights.placedLamps.length, ...lamps),
     shocks, folkClock, folkSeen, off, colours: palette(), stuff: materials(),
     getAlive: () => livingWiring.alive, getMe: () => personShadow.me,
     getShadow: () => personShadow.shadow, loseShadow: (w, reason) => personShadow.loseShadow(w, reason),
@@ -469,7 +470,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
-    getTelemetry: () => worldUi.telemetry, blasted: (at, radius, color) => combatSpells?.blasted(at, radius, color),
+    getTelemetry: () => worldUi.telemetry, blasted: (at, radius, color, prepared) => combatSpells?.blasted(at, radius, color, prepared),
     isShielded: () => Boolean(worldUi.eggs?.shielded?.()),
     onBlast: (at, radius) => {
       const ride = livingWiring.alive.riding
@@ -615,10 +616,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const make = (edit: Edit, at: [number, number, number]) => {
     if (worldUi.resetInProgress) return
     moverBridge.waiting++
+    // Register the local edit first so the paged bridge can wait for its
+    // room-before-cut result. Shared worlds still wait for the echo.
+    if (!far) put()
+    const accepted = far ? undefined : change(edit)
     mover.postMessage({ edit: edit.words, after: moverBridge.heard, release: at } satisfies Ask)
-    if (far) return
-    put()
-    change(edit)
+    return accepted
   }
 
   const place = async () => {

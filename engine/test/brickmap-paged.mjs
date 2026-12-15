@@ -20,7 +20,7 @@ const settled = page => page.waitForFunction(() => {
 const report = page => page.evaluate(() => {
   const w = engine.world, s = w.stats
   return { ready: s.ready, full: s.full, crashed: s.crashed, made: s.boxes.map(b => b.made),
-    used: s.poolUsed * 4, capacity: w.poolBuffer.size, uploaded: w.uploadBytes, paged: w.paged?.stats }
+    mainWasm: engine.coreMem().wasmBytes, used: s.poolUsed * 4, capacity: w.poolBuffer.size, uploaded: w.uploadBytes, paged: w.paged?.stats }
 })
 try {
   let baseline, seeds, after, sectors
@@ -46,7 +46,9 @@ try {
         && start.paged.sectors === start.ready && start.paged.hits > 0
         && start.paged.slotBytes === start.paged.directoryBytes + start.paged.brickBytes + start.paged.attrBytes + start.paged.sideBytes, 'min budget and shared slots across the full resident box')
       check(start.uploaded < baseline.uploaded, 'streamed fewer GPU bytes than the same default street')
-      console.log(`  receiver Wasm ${start.paged.shadowWasmBytes} bytes, ${start.paged.slotBytes} occupied slot bytes`)
+      check(start.paged.workerWasmBytes > start.used && start.paged.shadowWasmBytes === 0,
+        'the worker owns the only paged arena')
+      console.log(`  GPU pool ${start.used} / ${start.capacity} B, main Wasm ${start.mainWasm} B (+${start.paged.shadowWasmBytes} receiver), world worker Wasm ${start.paged.workerWasmBytes} B`)
       for (const [i, v] of before.entries()) check(v.solid > 0 && v.hash === seeds[i].hash, `all 262144 L${i} GPU cells match`)
     }
     // The last brick in the sector includes bit 63. Check an attribute-only
@@ -146,32 +148,15 @@ try {
     check(sub.samples.every(v => (v & 64) !== 0) && sub.fineWords.join() === [4, 2 ** 31, 8, 2 ** 31].join(),
       `GPU followed relocated FINE blocks (${sub.fineWords})`)
     await settled(page)
-    const reload = await page.evaluate(async () => {
-      const w = engine.world, prior = w.paged
-      const mod = await WebAssembly.compile(await (await fetch('/page/core.wasm')).arrayBuffer())
-      const controller = new AbortController()
-      const began = performance.now()
-      await prior.prepareReload(mod, w.options.poolWords, controller.signal)
-      const start = performance.now()
-      w.recore('/page/core.wasm', mod)
-      controller.abort()
-      const retained = w.paged.module === mod && w.paged.stats.sectors === prior.stats.sectors
-      w.flush()
-      return { retained, ms: Math.round(performance.now() - start), prepare: Math.round(start - began) }
-    })
-    await ready()
-    await settled(page)
-    const renewed = await probeSector(page, atLevel(point, 6), 0, detail)
-    check(reload.retained && renewed.hash === sub.hash && renewed.fineWords.join() === sub.fineWords.join(),
-      `hot reload retains every slot and replays the same fine data (${reload.prepare} ms preparation, ${reload.ms} ms handoff and flush)`)
     const released = await page.evaluate(() => {
-      const w = engine.world
+      const w = engine.world, city = w.paged
       w.setPodium(true)
-      const s = w.paged.stats
+      const podium = w.paged
       w.setPodium(false)
-      return s
+      return [city, podium].map(p => ({ closed: p.closed, ...p.stats }))
     })
-    check(!released.sectors && !released.slotBytes && !released.pending, 'release drops all directory, brick, attribute and sideband references')
+    check(released.every(s => s.closed && !s.sectors && !s.slotBytes && !s.pending && !s.workerWasmBytes),
+      'changing stages releases the previous worker and every directory, brick, attribute and sideband reference')
     await ready()
     await settled(page)
     const again = await probeSector(page, sector)

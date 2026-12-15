@@ -60,7 +60,28 @@ impl Sector {
         if ptr == 0 {
             return 0;
         }
-        let b = arena.read(ptr);
+        Self::read_cell(arena, arena.read(ptr), bit)
+    }
+
+    /// Look the directory and pointer table up only once per brick, even
+    /// for a blast that tests thousands of candidates for a small opening.
+    pub fn cells(self, arena: &Arena, id: usize) -> [Kind; 64] {
+        if self.root & UNIFORM != 0 {
+            return [self.root as Kind; 64];
+        }
+        let ptr = self.address(arena, id);
+        let mut cells = [0; 64];
+        if ptr != 0 {
+            let b = arena.read(ptr);
+            for bit in bits(mask(b)) {
+                cells[bit] = Self::read_cell(arena, b, bit);
+            }
+        }
+        cells
+    }
+
+    #[inline]
+    fn read_cell(arena: &Arena, b: &[u32], bit: usize) -> Kind {
         if mask(b) & (1 << bit) == 0 {
             return 0;
         }
@@ -82,7 +103,40 @@ impl Sector {
         add_side(k, s[2 + (m & ((1 << bit) - 1)).count_ones() as usize])
     }
 
-    /// A hot reload hands the replacement receiver ordinary snapshots.
+    /// A new FINE stroke has a sector-wide byte and block budget. Bring
+    /// in existing subcells outside the stroke without decoding plain bricks.
+    pub fn fine_bricks(self, arena: &Arena, mut visit: impl FnMut(usize)) {
+        if self.root == 0 || self.root & UNIFORM != 0 {
+            return;
+        }
+        for m in bits(mask(arena.read(self.root))) {
+            let table = arena.read(self.table(arena, m));
+            for (rank, b) in bits(mask(self.mid(arena, m))).enumerate() {
+                let brick = arena.read(table[rank]);
+                let side = (brick[5] & 0x03ff_ffff) << 2;
+                if side != 0 {
+                    let s = arena.read(side);
+                    let end = 2 + mask(s).count_ones() as usize;
+                    if s[2..end].iter().any(|v| v & SUB != 0) {
+                        visit(m * 64 + b);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Only FINE cells have a nested block. Keep its packed representation
+    /// when an adjacent cell changes, including across eviction and re-seed.
+    pub fn fine(self, arena: &Arena, id: usize, bit: usize) -> (bool, &[u32]) {
+        let brick = arena.read(self.address(arena, id));
+        let side = arena.read((brick[5] & 0x03ff_ffff) << 2);
+        let word = side[2 + (mask(side) & ((1 << bit) - 1)).count_ones() as usize];
+        let data = arena.read(word & OFFSET);
+        let eight = word & EIGHT != 0;
+        (eight, &data[..fine_len(data, eight).expect("resident fine block")])
+    }
+
+    /// A snapshot hands another receiver ordinary BMD2 records.
     /// Preserve encoded attributes exactly. No allocator address crosses
     /// the Wasm boundary, including in nested fine blocks.
     pub fn snapshot(self, arena: &Arena, key: super::Key, out: &mut Vec<u32>) {
@@ -99,13 +153,7 @@ impl Sector {
                 let mode = brick[2] >> 28;
                 let side = (brick[5] & 0x03ff_ffff) << 2;
                 out[10] += 1;
-                out.extend([
-                    id as u32 | (mode << 12) | if side != 0 { SIDE } else { 0 },
-                    brick[0],
-                    brick[1],
-                    brick[3],
-                    brick[4],
-                ]);
+                out.extend([id as u32 | (mode << 12) | if side != 0 { SIDE } else { 0 }, brick[0], brick[1], brick[3], brick[4]]);
                 if mode != 0 {
                     out.extend_from_slice(&arena.read(brick[2] & OFFSET)[..surface::BLOCK_WORDS[mode as usize]]);
                 }
@@ -234,8 +282,7 @@ fn brick(arena: &mut Arena, r: Record<'_>) -> Result<u32, Error> {
         faces |= u32::from((bounds >> (2 * a)) & 3 == 0) << (2 * a);
         faces |= u32::from((bounds >> (6 + 2 * a)) & 3 == 3) << (2 * a + 1);
     }
-    let record =
-        [r.occ as u32, (r.occ >> 32) as u32, attr | (r.mode << 28), r.meta, r.mip, (side >> 2) | (faces << 26)];
+    let record = [r.occ as u32, (r.occ >> 32) as u32, attr | (r.mode << 28), r.meta, r.mip, (side >> 2) | (faces << 26)];
     let result = arena.put(&record, Share::Brick);
     if !matches!(result, Ok((_, true))) {
         arena.release(attr);
@@ -284,12 +331,7 @@ impl Node {
         let kind = most(&self.kinds[..self.occupancy.count_ones() as usize]);
         let uniform = self.same && self.occupancy == u64::MAX;
         let info = u32::from(kind) | (pack(self.lo) << 16) | if uniform { UNIFORM } else { 0 };
-        dst[..4].copy_from_slice(&[
-            self.occupancy as u32,
-            (self.occupancy >> 32) as u32,
-            child | (pack(self.hi) << 20),
-            info,
-        ]);
+        dst[..4].copy_from_slice(&[self.occupancy as u32, (self.occupancy >> 32) as u32, child | (pack(self.hi) << 20), info]);
         info
     }
 }
@@ -378,12 +420,7 @@ fn replace(arena: &mut Arena, old: Sector, updates: &[u32; 4096], dirty: &[u64; 
 
 /// Temporary references are always dropped, including when a later record is
 /// invalid or there is no spare page for the last allocation.
-pub(super) fn build(
-    arena: &mut Arena,
-    base: Sector,
-    data: &mut &[u32],
-    count: u32,
-) -> Result<(Sector, [u64; 64]), Error> {
+pub(super) fn build(arena: &mut Arena, base: Sector, data: &mut &[u32], count: u32) -> Result<(Sector, [u64; 64]), Error> {
     let mut dirty = [0; 64];
     let mut updates = [0; 4096];
     let mut end = 0;

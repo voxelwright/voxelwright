@@ -775,6 +775,14 @@ impl Scratch {
         took
     }
 
+    /// Restore an already validated block for an incremental paged write.
+    /// The fine-stroke budget uses a parallel word count for every slot.
+    pub(crate) fn restore_fine(&mut self, cell: u32, block: [Kind; 512], words: usize) {
+        self.fine_of.insert(cell, self.fine.len() as u32);
+        self.fine.push(block);
+        self.words.push(words as u32);
+    }
+
     /// Reclaims `fine_of` entries whose coarse cells lost the `FINE` bit to a later coarse edit so `tree::encode_fine`
     /// can take its `plain_fast` path when no fine cells remain.
     pub fn prune_stale_fine(&mut self) {

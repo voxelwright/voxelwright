@@ -19,15 +19,17 @@ export function bootFailure(doc = document) {
   return (failReason || doc.body.innerText).trim().replace(/\s+/g, ' ').slice(0, 300)
 }
 
-// Read once after the timed window. A paged world has its own Wasm
-// instance outside both coreMem and the maker workers.
+// Report linear memory separately from the GPU reservation. The world
+// worker is also a tile consumer, so never add it twice to a worker sum.
 export function worldStorage() {
   const w = globalThis.engine?.world
   if (!w?.poolBuffer || !Number.isFinite(w.stats?.poolUsed)) return null
   const { poolUsed, ready, wanted, full, crashed } = w.stats
   return {
     usedBytes: poolUsed * 4, capacityBytes: w.poolBuffer.size,
+    mainWasmBytes: globalThis.engine.coreMem?.()?.wasmBytes ?? 0,
     receiverWasmBytes: w.paged?.stats?.shadowWasmBytes ?? 0,
+    worldWorkerWasmBytes: w.paged?.stats?.workerWasmBytes ?? 0,
     ready, wanted, full, crashed,
   }
 }
@@ -349,14 +351,15 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     'a loader without a reason still reports its visible message')
   check(worldStorage() === null, 'a page without a world has no pool sample')
   const world = { poolBuffer: { size: 65536 }, stats: { poolUsed: 1024, ready: 7, wanted: 1, full: 0, crashed: 0 } }
-  g.engine = { world }
+  g.engine = { world, coreMem: () => ({ wasmBytes: 262144 }) }
   const standard = worldStorage()
   check(standard.usedBytes === 4096 && standard.capacityBytes === 65536 && standard.receiverWasmBytes === 0,
     'a tree pool counts words in use separately from reserved bytes')
-  world.paged = { stats: { shadowWasmBytes: 131072 } }
+  world.paged = { stats: { shadowWasmBytes: 0, workerWasmBytes: 131072 } }
   const paged = worldStorage()
-  check(paged.usedBytes === standard.usedBytes && paged.receiverWasmBytes === 131072 && paged.wanted === 1,
-    'receiver Wasm is separate from GPU pool usage and missing slots remain visible')
+  check(paged.usedBytes === standard.usedBytes && paged.receiverWasmBytes === 0 && paged.wanted === 1
+    && paged.mainWasmBytes === 262144 && paged.worldWorkerWasmBytes === 131072,
+    'main and worker Wasm are separate from the GPU pool and missing slots remain visible')
   delete g.engine
   // (The stand-ins keep what they were asked: every pass begun with its descriptor, its draws and its scissors.)
   const begun = []

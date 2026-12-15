@@ -231,6 +231,59 @@ fn braking_on_wet_paint_takes_longer() {
 }
 
 #[test]
+fn blast_hands_only_the_cut_tyre_to_the_voxel_floor_on_the_next_step() {
+    let _street = street(0, &[]);
+    for paged in [false, true] {
+        let mut bodies = Bodies::new();
+        let id = car(&mut bodies, [100, 22, 100]);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let feet = &the(&bodies, id).live.as_ref().unwrap().feet;
+        let centre = feet[0].surf_cell;
+        assert_eq!(centre[1], 20);
+        let intact = feet[1].road;
+        // Same crater as a hit, without the separate impulse on the chassis.
+        if paged {
+            // Use the exact worker intent and its returned patch, including
+            // the off-screen case where no maker has supplied this road yet.
+            let [x, y, z] = centre;
+            let mut store = crate::paged::Store::new(1 << 20);
+            let mut patch = Vec::new();
+            store.mutate(1, 0, &mut crate::Scratch::new(), &[0, x, y, z, 1, 0], &mut patch).unwrap();
+            assert!(!patch.is_empty());
+            bodies.ground.confirm(&patch, &store.damage).unwrap();
+            assert!(bodies.ground.edits.is_empty());
+        } else {
+            bodies.ground.push(Edit::Ball { centre, radius: 1, kind: 0 }, false, None);
+        }
+        bodies.advance(STEP);
+        let feet = &the(&bodies, id).live.as_ref().unwrap().feet;
+        let tyre = &feet[0];
+        assert_eq!(tyre.surf_cell[1], 19);
+        assert!((tyre.road - 20.0).abs() < 1e-4);
+        assert_eq!(tyre.rise, 0.0);
+        assert!((feet[1].road - intact).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn smoke_samples_a_blast_without_baking_every_intersected_sector() {
+    let _street = street(0, &[]);
+    let mut ground = Ground::new();
+    ground.push(Edit::Ball { centre: [128, 20, 128], radius: 9, kind: 0 }, false, None);
+    let mut cold = Vec::new();
+    ground.sample_solid_box(96, 4, 96, 4, 16, 8, 16, &mut cold);
+    assert_eq!(ground.mem_stats().3, 0);
+    for y in 0..8 {
+        for z in 0..16 {
+            for x in 0..16 {
+                assert_eq!(cold[(x + 16 * z + 256 * y) as usize] != 0,
+                    ground.solid(96 + x * 4, 4 + y * 4, 96 + z * 4));
+            }
+        }
+    }
+}
+
+#[test]
 fn reflectors_load_one_side_then_a_cut_removes_support() {
     let _street = street(0, &[[100, 101, 900, 101, 2]]);
     let mut bodies = Bodies::new();

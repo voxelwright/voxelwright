@@ -3,7 +3,8 @@
 use super::{
     Change, Error, FastMap, Key, Resident, Store,
     codec::*,
-    sector::{self, Sector},
+    mutation::{Image, Layer, index},
+    sector,
 };
 use crate::{
     kinds::FINE,
@@ -43,7 +44,7 @@ impl Dirty {
         Ok(out)
     }
 
-    fn add(&mut self, id: usize) {
+    pub(super) fn add(&mut self, id: usize) {
         self.0[id / 64] |= 1 << (id & 63);
     }
     pub(super) fn empty(&self) -> bool {
@@ -54,7 +55,7 @@ impl Dirty {
             *a |= b;
         }
     }
-    fn ids(&self) -> impl Iterator<Item = usize> {
+    pub(super) fn ids(&self) -> impl Iterator<Item = usize> {
         self.0.iter().enumerate().flat_map(|(m, &word)| bits(word).map(move |i| m * 64 + i))
     }
     fn project(&self, key: Key, dest: &mut Self) {
@@ -87,7 +88,7 @@ impl Store {
         changes.iter().find(|c| c.key == key).map(|c| &c.resident).or_else(|| self.active.get(&key))
     }
 
-    fn filter(&self, source: Sector, p: [usize; 3]) -> [Kind; 64] {
+    fn filter(p: [usize; 3], read: impl Fn(usize, usize) -> Kind) -> [Kind; 64] {
         let mut cells = [0; 64];
         for (i, cell) in cells.iter_mut().enumerate() {
             let c = xyz(i);
@@ -97,7 +98,7 @@ impl Store {
             let mut occupied = [0; 8];
             let mut n = 0;
             for bit in [0, 1, 4, 5, 16, 17, 20, 21] {
-                let k = source.cell(&self.arena, brick, first + bit) & !FINE;
+                let k = read(brick, first + bit) & !FINE;
                 if k != 0 {
                     occupied[n] = k;
                     n += 1;
@@ -110,23 +111,53 @@ impl Store {
         cells
     }
 
-    fn rebuild(&mut self, changes: &mut Vec<Change>, key: Key, dirty: Dirty) -> Result<usize, Error> {
-        let Some(mut parent) = self.newest(changes, key).cloned() else { return Ok(0) };
+    fn rebuild(&mut self, changes: &mut Vec<Change>, staged: &mut Layer, key: Key, dirty: Dirty) -> Result<usize, Error> {
+        let parent = self.newest(changes, key).cloned();
+        let mut scratch = None;
+        let mut loaded = None;
         let mut records = Vec::new();
         let mut count = 0;
         let mut updated = Dirty::default();
         for id in dirty.ids() {
             let p = brick_xyz(id);
             let child = key.child(p.map(|v| v / 8));
-            let Some(source) = self.newest(changes, child) else { continue };
-            let cells = self.filter(source.sector, p);
-            encode_brick(id, &cells, &[0; 64], &[], &mut records);
+            let cells = if let Some(source) = self.newest(changes, child).filter(|r| !r.provisional) {
+                Self::filter(p, |id, bit| source.sector.cell(&self.arena, id, bit))
+            } else {
+                // A child may be provisional, already evicted, or
+                // have been edited before its first seed. Sample a pristine
+                // sector plus absolute changes, never the operation log.
+                if !staged.contains_key(&child) && !self.overlay.sectors.contains_key(&child) {
+                    continue;
+                }
+                let s = scratch.get_or_insert_with(crate::Scratch::new);
+                if loaded != Some(child) {
+                    crate::fill(s, child.x, child.y, child.z, child.level, &[]);
+                    for layer in [&self.overlay.sectors, &*staged] {
+                        if let Some(blocks) = layer.get(&child) {
+                            for (&id, image) in blocks {
+                                for (bit, &k) in image.cells.iter().enumerate() {
+                                    s.cells[index(id, bit)] = k;
+                                }
+                            }
+                        }
+                    }
+                    loaded = Some(child);
+                }
+                Self::filter(p, |id, bit| s.cells[index(id, bit)])
+            };
+            if parent.is_some() {
+                encode_brick(id, &cells, &[0; 64], &[], &mut records);
+            } else {
+                staged.entry(key).or_default().insert(id, Image::coarse(cells));
+            }
             updated.add(id);
             count += 1;
         }
         if count == 0 {
             return Ok(0);
         }
+        let Some(mut parent) = parent else { return Ok(count as usize) };
         let (next, _) = sector::build(&mut self.arena, parent.sector, &mut records.as_slice(), count)?;
         parent.sector = next;
         parent.mark(&updated);
@@ -173,22 +204,33 @@ impl Store {
     }
 
     // The pending queue is changed only after both synchronous stages succeed.
-    pub(super) fn propagate(&mut self, changes: &mut Vec<Change>) -> Result<(), Error> {
+    pub(super) fn propagate(&mut self, changes: &mut Vec<Change>, staged: &mut Layer) -> Result<(), Error> {
+        let live = self.overlay.live || !staged.is_empty();
         let mut derived = [0; 6];
         let mut next = FastMap::<Key, Dirty>::default();
-        for level in 1..=5 {
+        for level in 1..=self.filter_to {
             next.clear();
+            for (&key, blocks) in staged.iter() {
+                if key.level + 1 != level || self.active.contains_key(&key) {
+                    continue;
+                }
+                let mut dirty = Dirty::default();
+                for &id in blocks.keys() {
+                    dirty.add(id);
+                }
+                dirty.project(key, next.entry(key.parent()).or_default());
+            }
             for c in changes.iter() {
                 if c.key.level + 1 == level && !c.dirty.empty() {
                     let parent = c.key.parent();
-                    if self.newest(changes, parent).is_some() {
+                    if live || self.newest(changes, parent).is_some() {
                         c.dirty.project(c.key, next.entry(parent).or_default());
                     }
                 }
                 if c.key.level == level && c.snapshot {
                     // Coarser columns may arrive either before or after a
                     // changed L0 sector. Never let a late seed undo the edit.
-                    if level >= 3 {
+                    if level >= 3 && !live {
                         // Supersede the old job only once both synchronous
                         // stages have succeeded. Reproject current sources.
                         self.pending.retain(|j| j.key != c.key);
@@ -203,7 +245,7 @@ impl Store {
             }
             for (key, dirty) in next.drain() {
                 if level <= 2 {
-                    derived[level as usize] += self.rebuild(changes, key, dirty)?;
+                    derived[level as usize] += self.rebuild(changes, staged, key, dirty)?;
                 } else {
                     self.queue(key, dirty);
                 }
@@ -229,7 +271,8 @@ impl Store {
             slice.add(id);
         }
         let mut changes = Vec::new();
-        let count = self.rebuild(&mut changes, key, slice)?;
+        let mut staged = Layer::default();
+        let count = self.rebuild(&mut changes, &mut staged, key, slice)?;
         let job = &mut self.pending[0];
         for (m, remove) in job.dirty.0.iter_mut().zip(slice.0) {
             *m &= !remove;
@@ -239,12 +282,13 @@ impl Store {
         }
         if count != 0 {
             let parent = key.parent();
-            if parent.level <= 5 && self.active.contains_key(&parent) {
+            if parent.level <= self.filter_to && (self.overlay.live || self.active.contains_key(&parent)) {
                 let mut dirty = Dirty::default();
-                changes[0].dirty.project(key, &mut dirty);
+                changes.first().map_or(&slice, |change| &change.dirty).project(key, &mut dirty);
                 self.queue(parent, dirty);
             }
             self.derived[key.level as usize] += count;
+            self.overlay.merge(staged);
             self.commit(changes);
         }
         Ok(count)

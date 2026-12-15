@@ -1,8 +1,12 @@
-//! Opt-in paged SF storage. This owns residency and the upload shadow, not
-//! gameplay truth. The makers still run the same source and edit history.
+//! The SF world worker owns a mutable, sparse layer over immutable maker
+//! seeds. Resident directories and upload addresses live in the same arena.
 mod arena;
 mod codec;
+mod confirmed;
+pub(crate) use confirmed::Confirmed;
 mod ffi;
+mod mutation;
+mod retire;
 mod sector;
 mod surface;
 
@@ -27,6 +31,7 @@ pub enum Error {
     Resync = -3,
     Full = -4,
     Budget = -5,
+    Refused = -6,
 }
 
 mod cascade;
@@ -51,6 +56,9 @@ pub struct Publication {
 #[derive(Clone, Default)]
 struct Resident {
     sector: Sector,
+    // A timed-out survey can stand in on screen. It must never become
+    // the source of an absolute change when the survey arrives.
+    provisional: bool,
     // Only edited bricks override a streamed coarser seed. This also repairs
     // a parent that lands after a finer update, in either upload order.
     // Most sectors have no edits. Avoid 512 bytes per entry (and per
@@ -75,9 +83,13 @@ struct Change {
 
 pub struct Store {
     arena: Arena,
+    overlay: mutation::Overlay,
+    removable: retire::Removable,
     active: FastMap<Key, Resident>,
     pending: VecDeque<Job>,
+    filter_to: u32,
     pub publications: Vec<Publication>,
+    pub damage: Vec<u32>,
     pub revision: u32,
     pub ack: u32,
     pub derived: [usize; 6],
@@ -87,9 +99,13 @@ impl Store {
     pub fn new(words: usize) -> Self {
         Self {
             arena: Arena::new(words),
+            overlay: Default::default(),
+            removable: Default::default(),
             active: FastMap::default(),
             pending: VecDeque::new(),
+            filter_to: 5,
             publications: Vec::new(),
+            damage: Vec::new(),
             revision: 0,
             ack: 0,
             derived: [0; 6],
@@ -118,7 +134,9 @@ impl Store {
         if let Some(prior) = self.active.remove(&key) {
             prior.sector.release(&mut self.arena);
         }
-        self.cancel_filters(key)
+        // An eviction drops a GPU address. A live edit still has its
+        // absolute child values, so pending parents must finish.
+        !self.overlay.live && self.cancel_filters(key)
     }
 
     pub fn flush(&mut self) -> &[Upload] {
@@ -127,7 +145,10 @@ impl Store {
     }
 
     fn commit(&mut self, changes: Vec<Change>) {
-        for Change { key, resident, .. } in changes {
+        for Change { key, resident, dirty, .. } in changes {
+            if key.level > 0 && self.overlay.live {
+                self.overlay.remember_parent(&self.arena, key, resident.sector, dirty);
+            }
             let Sector { root, high, words } = resident.sector;
             if let Some(old) = self.active.insert(key, resident) {
                 old.sector.release(&mut self.arena);
@@ -146,10 +167,7 @@ impl Store {
             let snapshot = d[4] & UNIFORM != 0;
             let prior = if snapshot {
                 let k = d[4] as Kind;
-                if d[4] & !(UNIFORM | COVER | 0xffff) != 0
-                    || k & crate::kinds::FINE != 0
-                    || k != 0 && crate::kinds::material(k) == 0
-                {
+                if d[4] & !(UNIFORM | COVER | 0xffff) != 0 || k & crate::kinds::FINE != 0 || k != 0 && crate::kinds::material(k) == 0 {
                     return Err(Error::Invalid);
                 }
                 Resident { sector: Sector::uniform(k), ..Resident::default() }
@@ -159,18 +177,15 @@ impl Store {
                 }
                 self.active.get(&key).ok_or(Error::Resync)?.clone()
             };
-            let cover = if d[4] & COVER != 0 {
-                Dirty::bounds(take(&mut data, 2).ok_or(Error::Invalid)?)?
-            } else {
-                Dirty::default()
-            };
+            let cover = if d[4] & COVER != 0 { Dirty::bounds(take(&mut data, 2).ok_or(Error::Invalid)?)? } else { Dirty::default() };
             let (sector, dirty) = if d[5] == 0 {
                 (prior.sector, cover)
             } else {
                 let (sector, bits) = sector::build(&mut self.arena, prior.sector, &mut data, d[5])?;
                 (sector, if snapshot { cover } else { Dirty(bits) })
             };
-            let mut resident = Resident { sector, edited: prior.edited };
+            let (sector, dirty) = if snapshot { self.overlay.restore(&mut self.arena, key, sector, dirty)? } else { (sector, dirty) };
+            let mut resident = Resident { sector, ..prior };
             resident.mark(&dirty);
             changes.push(Change { key, resident, dirty, snapshot });
         }
@@ -184,9 +199,13 @@ impl Store {
     /// any live address. A stale packet or failed allocation advances neither
     /// revision, and leaves no half-applied cross-sector edit behind.
     pub fn apply(&mut self, packet: &[u32]) -> Result<(), Error> {
+        self.apply_changes(packet, mutation::Layer::default(), false)
+    }
+
+    fn apply_changes(&mut self, packet: &[u32], mut staged: mutation::Layer, provisional: bool) -> Result<(), Error> {
         self.publications.clear();
         let (h, data) = packet.split_at_checked(5).ok_or(Error::Invalid)?;
-        if h[0] != MAGIC || h[1] != VERSION || !(1..=256).contains(&h[4]) {
+        if h[0] != MAGIC || h[1] != VERSION || h[4] > 256 || (h[4] == 0 && staged.is_empty()) {
             return Err(Error::Invalid);
         }
         if h[2] <= self.revision || h[3] < self.ack {
@@ -196,13 +215,26 @@ impl Store {
             return Err(Error::Resync);
         }
         let mut changes = Vec::with_capacity(h[4] as usize);
-        let result = self.prepare(data, h[4], &mut changes).and_then(|_| self.propagate(&mut changes));
+        let result = self.prepare(data, h[4], &mut changes).and_then(|_| {
+            // A late preview may already have overlaid edits. Mark it
+            // before reducing or its untouched cells leak into real LODs.
+            if provisional {
+                for c in &mut changes {
+                    if c.key.level == 0 && c.snapshot {
+                        c.resident.provisional = true;
+                    }
+                }
+            }
+            self.propagate(&mut changes, &mut staged)
+        });
         if let Err(e) = result {
             for change in changes {
                 change.resident.sector.release(&mut self.arena);
             }
             return Err(e);
         }
+        self.overlay.live |= !staged.is_empty();
+        self.overlay.merge(staged);
         self.commit(changes);
         self.revision = h[2];
         self.ack = h[3];

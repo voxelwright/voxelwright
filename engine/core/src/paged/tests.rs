@@ -362,3 +362,262 @@ fn staging_counts_only_live_dirty_ranges_across_page_reuse() {
     s.remove(key);
     assert_eq!(s.arena.used, 0);
 }
+
+#[test]
+fn successive_intents_are_absolute_and_an_old_seed_cannot_undo_a_cut() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let key = Key::default();
+    seed(&mut s, key, 0);
+    let k = 0x2108 | POLISHED | CHARGED;
+    let row = [1, 1, 1, 9, 0, 0, k as i32];
+    s.mutate(1, 0, &mut scratch, &row, &mut packet).unwrap();
+    assert_eq!(&packet[..5], &[MAGIC, VERSION, 2, 1, 1]);
+    assert_eq!(packet[10], 3);
+    let untouched = s.active[&key].sector.address(&s.arena, brick_id([2, 0, 0]));
+    let cut = [5, 1, 2, 3, 0, 1, 0, 1, 0];
+    s.mutate(2, 0, &mut scratch, &cut, &mut packet).unwrap();
+    assert_eq!(packet[10], 1);
+    assert_eq!(s.active[&key].sector.address(&s.arena, brick_id([2, 0, 0])), untouched);
+    for n in 3..=30 {
+        s.mutate(n, 0, &mut scratch, &cut, &mut packet).unwrap();
+        assert!(packet.is_empty() && s.publications.is_empty());
+        assert_eq!(s.overlay.bricks, 3);
+    }
+    s.remove(key);
+    assert_eq!(s.arena.used, 0);
+    assert_eq!(s.kind(1, 0, 0), k);
+    seed(&mut s, key, 0);
+    assert_eq!(s.kind(1, 0, 0), k);
+    assert_eq!(s.kind(2, 0, 0), 0);
+    assert_eq!(s.kind(3, 0, 0), k);
+    assert_eq!(s.ack, 30);
+}
+
+#[test]
+fn new_intent_and_bmd2_replay_match_over_negative_seam_and_late_parents() {
+    let mut s = Store::new(1 << 20);
+    let mut remote = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let key = |x, level| Key { x, level, ..Key::default() };
+    for x in [-1, 0] {
+        for world in [&mut s, &mut remote] {
+            seed(world, key(x, 0), 0);
+        }
+    }
+    let row = [1, 1, -1, 1, 0, 0, 0x4103];
+    s.mutate(1, 0, &mut scratch, &row, &mut packet).unwrap();
+    assert_eq!(packet[4], 2);
+    remote.apply(&packet).unwrap();
+    for x in [-1, 0] {
+        assert_eq!(s.kind(x, 0, 0), remote.kind(x, 0, 0));
+        seed(&mut s, key(x, 1), 0);
+        seed(&mut s, key(x, 2), 0);
+        assert_eq!(get(&s, key(x, 2), [(x & 63) as usize, 0, 0]), 0x4103);
+    }
+    s.mutate(2, 0, &mut scratch, &[0, 0, 0, 0, 4, 0], &mut packet).unwrap();
+    for x in [-1, 0] {
+        for level in 0..=2 {
+            assert_eq!(get(&s, key(x, level), [(x & 63) as usize, 0, 0]), 0);
+        }
+    }
+}
+
+#[test]
+fn bad_or_out_of_order_intents_and_allocation_failure_do_not_commit() {
+    let mut s = Store::new(surface::PALETTE_WORDS);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let row = [1, 1, 1, 9, 0, 0, 3];
+    for (intent, n, error) in [(0, 7, Error::Stale), (2, 7, Error::Resync), (1, 4, Error::Invalid), (1, 7, Error::Full)] {
+        assert_eq!(s.mutate(intent, 0, &mut scratch, &row[..n], &mut packet), Err(error));
+        assert_eq!((s.revision, s.ack, s.overlay.bricks, s.arena.used), (1, 0, 0, 0));
+        assert_eq!(s.kind(1, 0, 0), 0);
+        assert!(s.publications.is_empty());
+    }
+}
+
+#[test]
+fn mutable_fine_strokes_survive_replacement_of_an_adjacent_cell_and_reseed() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    scratch.finer = true;
+    let mut packet = vec![];
+    let key = Key::default();
+    seed(&mut s, key, 0);
+    let k = 0xf20b | POLISHED | CHARGED;
+    for (n, tag, x) in [(1, 3, 0), (2, 4, 8)] {
+        s.mutate(n, 0, &mut scratch, &[tag, 1, x, x + 1, 0, 0, k as i32], &mut packet).unwrap();
+    }
+    s.mutate(3, 0, &mut scratch, &[2, 1, 2, 3, 0, 0, 9], &mut packet).unwrap();
+    s.remove(key);
+    seed(&mut s, key, 0);
+    let sector = s.active[&key].sector;
+    for bit in 0..2 {
+        assert_eq!(sector.cell(&s.arena, 0, bit), k | FINE);
+        let (eight, words) = sector.fine(&s.arena, 0, bit);
+        assert_eq!(eight, bit == 1);
+        assert_eq!(words[0], 1);
+        assert_eq!(*words.last().unwrap(), UNIFORM | k as u32);
+    }
+    assert_eq!(s.kind(2, 0, 0), 9);
+}
+
+#[test]
+fn an_evicted_multi_brick_paint_is_sorted_when_reinstalled() {
+    let mut store = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut store, key, 0);
+    let mut scratch = crate::Scratch::new();
+    let mut patch = Vec::new();
+    let words = [5, 1, 0, 64, 1, 9, 0, 32, 0x7703];
+    store.mutate(1, 0, &mut scratch, &words, &mut patch).unwrap();
+    store.remove(key);
+    seed(&mut store, key, 0);
+    for i in 0..64 {
+        assert_eq!(store.kind(i, 8, i / 2), 0x7703);
+    }
+}
+
+#[test]
+fn cold_edits_and_evictions_during_filtering_reach_the_held_coarse_box() {
+    let mut store = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut patch = Vec::new();
+    let y = 8192;
+    let key = |level| Key { x: -1, y: y >> (6 + level), z: 0, level };
+    let value = |s: &Store, level| get(s, key(level), [63, 0, 0]);
+    let finish = |s: &mut Store| {
+        while !s.pending.is_empty() {
+            s.advance(1).unwrap();
+        }
+    };
+    for level in 1..=5 {
+        seed(&mut store, key(level), 0);
+    }
+    store.mutate(1, 0, &mut scratch, &[1, 1, -1, 0, y, 0, 0x7703], &mut patch).unwrap();
+    assert_eq!(value(&store, 1), 0x7703);
+    assert_eq!(value(&store, 2), 0x7703);
+    store.remove(key(2));
+    finish(&mut store);
+    assert_eq!(value(&store, 5), 0x7703);
+    store.mutate(2, 0, &mut scratch, &[1, 1, -1, 0, y, 0, 0], &mut patch).unwrap();
+    finish(&mut store);
+    assert_eq!(value(&store, 5), 0);
+    seed(&mut store, key(2), 0);
+    finish(&mut store);
+    assert!((1..=5).all(|i| value(&store, i) == 0));
+    assert_eq!(store.ack, 2);
+}
+
+#[test]
+fn retiring_overlapping_groups_restores_only_cells_they_still_own() {
+    let key = Key::default();
+    for order in [[17, 18], [18, 17]] {
+        let mut s = Store::new(1 << 20);
+        let mut scratch = crate::Scratch::new();
+        let mut packet = vec![];
+        seed(&mut s, key, 0x1203);
+        let row = |x0, x1, v| [1, 1, x0, x1, 2, 3, v];
+        s.mutate(1, 17, &mut scratch, &row(0, 4, 0x7708), &mut packet).unwrap();
+        s.mutate(2, 18, &mut scratch, &row(1, 3, 0x5509), &mut packet).unwrap();
+        // The second cell has the same value as its newest owner.
+        s.mutate(3, 0, &mut scratch, &row(2, 4, 0x5509), &mut packet).unwrap();
+        s.retire(4, order[0], &mut packet).unwrap();
+        assert_eq!(s.kind(1, 2, 3), if order[0] == 17 { 0x5509 } else { 0x7708 });
+        s.remove(key);
+        s.retire(5, order[1], &mut packet).unwrap();
+        seed(&mut s, key, 0x1203);
+        assert_eq!([0, 1, 2, 3].map(|x| s.kind(x, 2, 3)), [0x1203, 0x1203, 0x5509, 0x5509]);
+        assert_eq!(s.ack, 5);
+        assert_eq!(s.retire(5, order[1], &mut packet), Err(Error::Stale));
+        s.retire(6, order[1], &mut packet).unwrap();
+        assert!(packet.is_empty());
+    }
+}
+
+#[test]
+fn permanent_edits_reach_through_removable_air_and_matching_paint() {
+    let key = Key::default();
+    for edit in [&[0, 19, 18, 18, 4, 0][..], &[3, 1, 76, 77, 72, 72, 0], &[0, 19, 18, 18, 3, 0x5503]] {
+        let mut scratch = crate::Scratch::new();
+        scratch.finer = true;
+        let mut packet = vec![];
+        // Hiding the entire wall exercises both the empty-root and the
+        // empty-brick shortcuts. Paint can also match the visible layer.
+        let wall = [5, 1, 16, 24, 16, 20, 16, 20, 0x1203];
+        let mut cover = wall;
+        cover[8] = if edit.last() == Some(&0) { 0 } else { 0x5503 };
+        let mut expected = Store::new(1 << 20);
+        let mut s = Store::new(1 << 20);
+        for world in [&mut expected, &mut s] {
+            seed(world, key, 0);
+            world.mutate(1, 0, &mut scratch, &wall, &mut packet).unwrap();
+        }
+        expected.mutate(2, 0, &mut scratch, edit, &mut packet).unwrap();
+        s.mutate(2, 17, &mut scratch, &cover, &mut packet).unwrap();
+        s.mutate(3, 0, &mut scratch, edit, &mut packet).unwrap();
+        s.retire(4, 17, &mut packet).unwrap();
+        s.remove(key);
+        seed(&mut s, key, 0);
+        assert_eq!(s.kind(19, 18, 18), expected.kind(19, 18, 18), "{edit:?}");
+        assert!(s.overlay.sectors[&key] == expected.overlay.sectors[&key], "{edit:?}");
+    }
+}
+
+#[test]
+fn reductions_ignore_provisional_neighbours_even_after_eviction() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = |level| Key { x: 0, y: y >> (6 + level), z: 0, level };
+    let preview = |s: &mut Store| {
+        let mut p = vec![];
+        codec::encode_sector(key(0), &[0x2203], None, true, &mut p);
+        p[2] = s.revision + 1;
+        p[3] = s.ack;
+        s.apply_changes(&p, Default::default(), true).unwrap();
+    };
+    preview(&mut s);
+    for level in 1..=2 {
+        seed(&mut s, key(level), 0);
+    }
+    s.mutate(1, 0, &mut scratch, &[1, 1, 0, 1, y, 0, 0x7703], &mut packet).unwrap();
+    assert_eq!(get(&s, key(1), [2, 0, 0]), 0);
+    s.remove(key(0));
+    preview(&mut s);
+    s.remove(key(0));
+    for level in 1..=2 {
+        for reinstall in [false, true] {
+            if reinstall {
+                s.remove(key(level));
+                seed(&mut s, key(level), 0);
+            }
+            assert_eq!(get(&s, key(level), [0; 3]), 0x7703);
+            assert_eq!(get(&s, key(level), [2, 0, 0]), 0, "L{level} reinstalled {reinstall}");
+        }
+    }
+}
+
+
+#[test]
+fn failed_commit_cannot_change_a_hidden_wall() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    seed(&mut s, Key::default(), 0x1203);
+    s.mutate(1, 17, &mut scratch, &[1, 1, 19, 20, 18, 18, 0], &mut packet).unwrap();
+    s.flush();
+    s.arena.staging_limit = 1;
+    assert_eq!(s.mutate(2, 0, &mut scratch, &[0, 19, 18, 18, 4, 0], &mut packet), Err(Error::Budget));
+    s.arena.staging_limit = 0;
+    assert_eq!(s.ack, 1);
+    assert_eq!(s.kind(19, 18, 18), 0);
+    s.retire(2, 17, &mut packet).unwrap();
+    assert_eq!(s.kind(19, 18, 18), 0x1203);
+}

@@ -16,7 +16,9 @@ impl Ground {
     }
 
     fn edits_touch(&self, lo: [i32; 3], hi: [i32; 3], trim: bool) -> bool {
-        if self.edits.is_empty() || (0..3).any(|i| lo[i] > hi[i]) { return false; }
+        if (0..3).any(|i| lo[i] > hi[i]) { return false; }
+        if self.confirmed.touches(lo, hi, true) { return true; }
+        if self.edits.is_empty() { return false; }
         let s = SIDE as i32;
         for x in lo[0].div_euclid(s)..=hi[0].div_euclid(s) {
             for z in lo[2].div_euclid(s)..=hi[2].div_euclid(s) {
@@ -68,6 +70,7 @@ impl Ground {
 
     pub fn new() -> Self {
         Ground {
+            confirmed: Default::default(),
             edits: Vec::new(),
             edit_gen: 0,
             recent_mutations: std::collections::VecDeque::new(),
@@ -1132,6 +1135,24 @@ impl Ground {
         }
     }
 
+    /// Invalidate only derived query caches. Survey eviction must keep
+    /// absolute edits, while a worker epoch change drops the projection.
+    pub(crate) fn confirm(&mut self, packet: &[u32], damage: &[u32]) -> Result<(), crate::paged::Error> {
+        if packet.is_empty() {
+            self.confirmed = Default::default();
+            self.forget_all();
+            return Ok(());
+        }
+        for key in self.confirmed.accept(packet, damage)? {
+            let lo = key.map(|n| n * 64);
+            let hi = lo.map(|n| n.saturating_add(64));
+            self.forget_kept(lo, hi);
+            self.forget((lo, hi));
+            self.record_mutation(true, (lo, hi));
+        }
+        Ok(())
+    }
+
     /// Every sector made is forgotten: asked for again, each is made from the edits as they are now read.
     pub(crate) fn forget_all(&mut self) {
         self.forget(([i32::MIN; 3], [i32::MAX; 3]));
@@ -1521,6 +1542,7 @@ impl Ground {
         } else {
             fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
         }
+        self.confirmed.project(key, &mut self.scratch.cells);
         self.store_with_protect(key, protect_box);
     }
 

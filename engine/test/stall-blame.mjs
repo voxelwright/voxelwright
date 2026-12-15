@@ -3,9 +3,20 @@
 // and `frame_stall` favors the specific operation when it accounts for most of a broader lap.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { FrameTimeline, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
+import { FrameTimeline, worstEditTime, afterEffect, effectsPending, observeEdits, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
 import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed } from '../page/pipeline-registry.ts'
 import { createTimingProbe } from '../page/recorder/timing-probe.ts'
+
+test('the impact budget sums sibling work per frame without double-counting nested spans', () => {
+  const spans = [{ start: 55, ms: 30 }, { start: 12, ms: 17 }, { start: 5, ms: 30 }, { start: 55, ms: 10 }]
+  assert.equal(worstEditTime(spans, [0, 100]), 60)
+  assert.equal(worstEditTime(spans, [0, 50, 100]), 30)
+  assert.equal(worstEditTime([{ start: 5, ms: 51 }], [0, 30, 100]), 51)
+  // A nested span overlapping a neighbour and deferred work beyond the last callback.
+  assert.equal(worstEditTime([...spans, { start: 25, ms: 16 }], [0]), 66)
+  assert.equal(worstEditTime([{ start: 0, ms: 20 }, { start: 25, ms: 30 }], [100]), 50)
+  assert.equal(worstEditTime([], [0, 100]), 0)
+})
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -198,4 +209,27 @@ test('a specific operation covering most of a lap outranks the lap and browser w
   assert.equal(anomalies[1].detail.longestLap, 'update')
   assert.equal(anomalies[1].detail.culprit, 'edit effects')
   assert.match(anomalies[1].message, /edit effects 220 ms/)
+})
+
+test('impact timing covers deferred work, keeping the full duration even after the recorder ring wraps', async () => {
+  const spans = []
+  let ready
+  const wake = new Promise(resolve => { ready = resolve })
+  const stop = observeEdits((name, from, to) => spans.push({ name, ms: to - from }))
+  try {
+    afterEffect('delayed', wake, () => {
+      const until = performance.now() + 51
+      while (performance.now() < until) { /* deliberate over-budget continuation */ }
+    })
+    assert.equal(effectsPending(), 1)
+    await sleep(1)
+    assert.equal(spans.length, 0)
+    ready()
+    await sleep(1)
+    for (let i = 0; i < 200; i++) noteBusy('edit', 'later', i, i + 1)
+    assert.equal(effectsPending(), 0)
+    assert.equal(spans.length, 201)
+    assert.equal(spans[0].name, 'delayed')
+    assert.ok(Math.max(...spans.map(s => s.ms)) > 50)
+  } finally { stop(); clearBusy() }
 })

@@ -23,6 +23,7 @@
 //
 // The render pipeline reads directly from `bodies` storage buffer with zero-copy instancing,
 // depth-tested against `to.depth`, lit via Voxelwright's `LIGHT`/`SUNLIT` plus hot ember tint.
+import type { Floor, FloorImage } from './paged-effects.ts'
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -41,24 +42,7 @@ const LIFE = 50
 export const AVBD_BODY_FLOATS = 40
 export const AVBD_BODY_BYTES = AVBD_BODY_FLOATS * 4
 
-/** Samples the struck cell kind at `at` (or nearby within `radius` if `at` is air) before an edit clears it. */
-export function sampleStruckKind(
-  worldKind: (x: number, y: number, z: number) => number,
-  at: readonly [number, number, number],
-  radius = 4,
-): number {
-  const cx = Math.round(at[0]), cy = Math.round(at[1]), cz = Math.round(at[2])
-  const center = worldKind(cx, cy, cz)
-  if (center) return center
-  const reach = Math.max(1, Math.min(4, Math.round(radius)))
-  for (let r = 1; r <= reach; r++) {
-    for (const [dx, dy, dz] of [[0, -r, 0], [r, 0, 0], [-r, 0, 0], [0, 0, r], [0, 0, -r], [0, r, 0]] as const) {
-      const k = worldKind(cx + dx, cy + dy, cz + dz)
-      if (k) return k
-    }
-  }
-  return 0
-}
+export { sampleStruckKind } from './edit-reactions.ts'
 
 /** Linear RGB rubble burst colour for a struck cell `kind` via `hue`, falling back to `fallback` for air. */
 export function rubbleBurstColor(
@@ -1190,6 +1174,8 @@ function buildUnitCube(): Float32Array<ArrayBuffer> {
 }
 
 export interface RubbleBurstOptions {
+  /** Confirmed floor from the paged world worker. */
+  floor?: Float32Array
   /** Initial ember glow intensity in `[0, 1]` (default 0.35). */
   emberHeat?: number
   /** Outward launch speed multiplier (default 1). */
@@ -1231,6 +1217,8 @@ export interface AvbdRubble {
   /** Marks any live slab whose floor tile overlaps `box` (`[x0, y0, z0, x1, y1, z1]` cells) to re-sample before the
    *  next step, so craters, cuts and later blasts open under existing or just-thrown rubble (#332). */
   refresh(box: readonly [number, number, number, number, number, number]): void
+  floors(): Floor[]
+  applyFloor(tile: FloorImage): void
   /** Steps GPU compute AVBD solver (`dt` seconds of the world's time) with ZERO CPU readback. Time stopped (`dt` 0)
    *  stops it; slowed, it steps once 1/240 s is owed. */
   step(encoder: GPUCommandEncoder, dt: number): void
@@ -1485,9 +1473,11 @@ export async function createAvbdRubble(
   }
   const fillTile = ground && typeof ground === 'object' ? ground.fillTile : null
   const sampleGround = typeof ground === 'function' ? ground : null
-  const fillSlabTile = (slab: number) => {
+  const fillSlabTile = (slab: number, prepared?: Float32Array) => {
     const x0 = slabX0[slab], z0 = slabZ0[slab], from = slabFrom[slab], groundY = slabGround[slab]
-    if (fillTile) {
+    if (prepared) {
+      tileHeights.set(prepared)
+    } else if (fillTile) {
       fillTile(x0, z0, TILE_STEP, TILE_N, from, tileHeights)
     } else if (sampleGround) {
       for (let j = 0; j < TILE_N; j++) for (let i = 0; i < TILE_N; i++) {
@@ -1567,6 +1557,18 @@ export async function createAvbdRubble(
       device.queue.writeBuffer(bodiesA, 0, zeroBuf)
       device.queue.writeBuffer(bodiesB, 0, zeroBuf)
     },
+    floors() {
+      const out: Floor[] = []
+      for (let k = 0; k < SLABS; k++) if (live(k)) out.push({ x: slabX0[k], z: slabZ0[k], from: slabFrom[k] })
+      return out
+    },
+    applyFloor({ x, z, from, heights }) {
+      for (let k = 0; k < SLABS; k++) {
+        if (!live(k) || x !== slabX0[k] || z !== slabZ0[k] || from !== slabFrom[k]) continue
+        slabDirty &= ~(1 << k)
+        fillSlabTile(k, heights)
+      }
+    },
     refresh(box) {
       if (highWater === 0 || (!fillTile && !sampleGround)) return
       const span = TILE_N * TILE_STEP
@@ -1599,7 +1601,7 @@ export async function createAvbdRubble(
       slabFrom[slab] = from
       slabGround[slab] = groundY
       slabDirty &= ~(1 << slab)
-      fillSlabTile(slab)
+      fillSlabTile(slab, options?.floor)
       const floorAt = (x: number, z: number) => {
         const i = Math.max(0, Math.min(TILE_N - 1, Math.round((x - x0) / TILE_STEP)))
         const j = Math.max(0, Math.min(TILE_N - 1, Math.round((z - z0) / TILE_STEP)))

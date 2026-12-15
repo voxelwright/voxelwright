@@ -8,7 +8,9 @@ import { BAY, FURNITURE_ON, ON as BAY_ON, STREAM, TIER, TIER_CODE, levels, share
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
-import { DisplayHits, moverEdit } from '../../../../../engine/page/edits.ts'
+import type { PreparedImpact, ReactionRequest } from '../../../../../engine/page/paged-effects.ts'
+import type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
+import { DisplayHits, moverEdit, replayEdits, stream } from '../../../../../engine/page/edits.ts'
 import { createUpperWindowMaterializer, UPPER_PARALLAX_ON } from '../../../../../engine/page/upper-window.ts'
 import type { Edit, TransientEditGroup, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../../../../../engine/page/edits.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
@@ -137,9 +139,9 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'streamHint'>
+  readonly world: Pick<World, 'paged' | 'onPageRetire' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'streamHint'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
-  readonly farModel: Pick<Far, 'edited'>
+  readonly farModel: Pick<Far, 'edited' | 'applyEdit' | 'listing' | 'snapshotExclusions'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
   readonly staff: Pick<Wand, 'changed'>
   readonly falling: Pick<Pieces, 'add'>
@@ -177,6 +179,7 @@ export interface MoverBridgeDeps {
   readonly spoiled: Pick<Edit, 'box'>[]
   readonly markGiEditPending: () => void
   readonly trackLampEdit: (edit: Edit) => void
+  readonly showLamps: (lamps: PlacedLamp[]) => void
   readonly shocks: Shock[]
   readonly folkClock: { now(): number }
   readonly folkSeen: Map<number, Person>
@@ -189,7 +192,7 @@ export interface MoverBridgeDeps {
   readonly loseShadow: (w: Worker | null, reason?: string) => void
   readonly getCleave: () => Cleave | null
   readonly getRewind: () => Pick<Rewind, 'state'> | null
-  readonly getRubble: () => Pick<AvbdRubble, 'refresh'> | null
+  readonly getRubble: () => Pick<AvbdRubble, 'refresh' | 'floors' | 'applyFloor'> | null
   readonly getPillars: () => Pick<PillarsLoop, 'onBlast'> | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getStreetLife: () => Pick<Street, 'raycast' | 'hitCar'> | null
@@ -197,7 +200,7 @@ export interface MoverBridgeDeps {
   readonly getLocalRagdolls: () => boolean
   readonly getKnockByVehicle: () => (p: Person, impulse: V3) => void
   readonly getTelemetry: () => Pick<Recorder, 'edit' | 'recordInvisibleHit'> | null
-  readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => void
+  readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number], prepared?: PreparedImpact) => void
   readonly shots: typeof shotsFn
   readonly createToldScratch: typeof createToldScratchFn
   readonly extrapolatePose: typeof extrapolatePoseFn
@@ -247,7 +250,7 @@ export interface MoverBridge {
   readonly cleftWaiters: (() => void)[]
   readonly streaks: ReturnType<typeof shotsFn>
   hue(kind: number): Float32Array
-  change(edit: Edit, farToo?: boolean): void
+  change(edit: Edit, farToo?: boolean): void | Promise<boolean>
   clearPutting(): void
   put(): void
   drawAhead(now: number): void
@@ -257,12 +260,12 @@ export interface MoverBridge {
   blast(radius?: number, spark?: boolean): Promise<{ at: [number, number, number]; t: number; material: number; colour: number } | null>
   strike(at: readonly [number, number, number], radius?: number, spark?: boolean): void
   struck(at: readonly [number, number, number], radius: number, seen?: boolean): void
-  breachUpperWindow(wx: number, wy: number, wz: number, radius?: number): boolean
+  breachUpperWindow(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>
   readonly upperWindows: {
     readonly enabled: boolean
     readonly materializedCount: number
     hasMaterialized(key: string): boolean
-    breachAt(wx: number, wy: number, wz: number, radius?: number): boolean
+    breachAt(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>
     reset(): void
   }
   /** Awaits mover collision tile readiness around `(x, z)` cells (and optional forward velocity), returning true when loaded (#1611). */
@@ -408,31 +411,56 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // reply. Key by the actual crater so a replacement checks support at
   // that point in the edit log, even for repeated hits at the same spot.
   const pendingDisplayHits = new DisplayHits(shopWindows ? getInner().world_display_hit_limit!() : 0, seq => world.editAt(seq))
+  // A resumed worker inherits the renderer's exclusions once. Some saved
+  // edits (e.g. signs) intentionally never displaced their distant tiles.
+  const farRequest = (w: typeof world): ReactionRequest => {
+    const req: ReactionRequest = { farSize: farModel.listing?.size }
+    if (req.farSize && w.paged && !w.paged.farSeeded) {
+      req.farSeed = farModel.snapshotExclusions?.().edits
+      w.paged.farSeeded = true
+    }
+    return req
+  }
   const attachWorldHooks = (w: typeof world): void => {
+    w.onPageRetire = (id, transient) => ({
+      request: { floors: getRubble()?.floors(), ...farRequest(w) },
+      receive: reply => {
+        // Retirement follows earlier edits through the same ordered port.
+        // Only serials issued by this mover refer to its live releases.
+        if (getResetInProgress() || w !== world) return
+        const serials = transient?.age === moverAge ? [...transient.serials].sort((a, b) => a - b) : []
+        mover.postMessage({ retireEdits: Int32Array.of(id, ...serials), retireGroupCount: 1 })
+        if (reply.lamps) deps.showLamps(reply.lamps)
+        for (const change of reply.far) farModel.applyEdit?.(change)
+        for (const tile of reply.floors) getRubble()?.applyFloor(tile)
+      },
+    })
     if (shopWindows) {
       w.pendingDisplayHits = pendingDisplayHits
       w.onRetireWalkIns = (groups, edits) => {
-        const ids = Int32Array.from(groups.sort((a, b) => a - b))
-        retireCoreEdits(getInner(), ids, ids.length)
-        mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
+        if (!w.paged) {
+          const ids = Int32Array.from(groups.sort((a, b) => a - b))
+          retireCoreEdits(getInner(), ids, ids.length)
+          mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
+        }
         for (const { box } of edits) {
           spoiled.push({ box })
-          getRubble()?.refresh(box)
+          if (!w.paged) getRubble()?.refresh(box)
         }
         markGiEditPending()
       }
     }
     if (manageTransient) {
       w.onRetireTransient = (groups, edits) => {
-        const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
-        retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
-        // A restarted mover has the replayed group IDs. Only its own serials refer to live releases.
-        const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
-        mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
+        if (!w.paged) {
+          const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
+          retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
+          const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
+          mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
+        }
         for (const { box } of edits) {
           spoiled.push({ box })
-          getRubble()?.refresh(box)
-          farModel.edited(box)
+          if (!w.paged) { getRubble()?.refresh(box); farModel.edited(box) }
         }
         furniture.changed()
         markGiEditPending()
@@ -548,11 +576,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // There is at most one outstanding solo step. It belongs to the rider
   // who submitted it, even if they leave or switch cars before the reply.
   let stepRide: Thing | null = null
+  // Only edit messages wait for their room-before-cut result. Drive,
+  // walk, pose, step and drawAhead continue on the mover's existing clock.
+  const pendingMoverEdit = new WeakMap<Int32Array, Ask[]>()
   const mover: MoverProxy = far ? (far as never) : {
     shopWindows,
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
     // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
     postMessage: (ask: Ask) => {
+      const queued = ask.edit && pendingMoverEdit.get(ask.edit)
+      if (queued) { queued.push(ask); return }
       if (ask.forget) {
         // Both a local reset and Workbench stage clearing restart the
         // edit sequence. Reject old replies even during rehire backoff.
@@ -710,20 +743,92 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far) mover.postMessage(moverEdit(room.edit, heard) satisfies Ask)
     },
   })
-  const breachUpperWindow = (wx: number, wy: number, wz: number, radius = 2): boolean => {
+  const breachUpperWindow = (wx: number, wy: number, wz: number, radius = 2): boolean | Promise<boolean> => {
     if (far || getResetInProgress() || recoveringEdits || adopted) return false
+    if (world.paged) {
+      const at = [wx, wy, wz] as const
+      return submit({ words: Int32Array.of(1, 0), box: [wx, wy, wz, wx + 1, wy + 1, wz + 1] },
+        true, { breach: { at, radius } })
+    }
     return upperWindowMat.onBreachAt(wx, wy, wz, radius) !== null
   }
   const upperWindows = {
     get enabled() { return UPPER_PARALLAX_ON },
-    get materializedCount() { return upperWindowMat.materializedCount },
-    hasMaterialized: (key: string) => upperWindowMat.hasMaterialized(key),
+    get materializedCount() { return world.paged?.rooms.size ?? upperWindowMat.materializedCount },
+    hasMaterialized: (key: string) => world.paged?.rooms.has(key) ?? upperWindowMat.hasMaterialized(key),
     breachAt: (wx: number, wy: number, wz: number, radius = 2) => breachUpperWindow(wx, wy, wz, radius),
-    reset: () => { upperWindowMat.reset() },
+    reset: () => { upperWindowMat.reset(); world.paged?.resetRooms() },
   }
+  const showEdit = (edit: Edit) => {
+    furniture.changed()
+    spoiled.push({ box: edit.box })
+    markGiEditPending()
+    if (!world.paged || adopted) tellCore(edit)
+    staff.changed(edit, true)
+    getMe().edit(edit.words)
+  }
+
+  /** The worker owns the edit and the reaction decisions. The page sends
+   * the committed order to the mover and presents the returned samples. */
+  const submit = (edit: Edit, farToo: boolean, request: ReactionRequest, blastAsk?: Ask) => {
+    const queued: Ask[] = []
+    const age = moverAge
+    if (!blastAsk && !request.breach) pendingMoverEdit.set(edit.words, queued)
+    const rubble = getRubble()
+    request.floors = rubble?.floors()
+    if (farToo) Object.assign(request, farRequest(world))
+    let resolve!: (ok: boolean) => void
+    const promise = new Promise<boolean>(done => { resolve = done })
+    const cancel = () => {
+      pendingMoverEdit.delete(edit.words)
+      // The mover can never answer a refused or cancelled release.
+      if (age === moverAge && !far && (blastAsk || queued.some(ask => ask.release))) waiting = Math.max(0, waiting - 1)
+      resolve(false)
+    }
+    world.edit(edit, { request, cancel, receive(reply) {
+      if (reply.refused || getResetInProgress()) { cancel(); return }
+      pendingMoverEdit.delete(edit.words)
+      for (const { edit: room } of reply.rooms) {
+        showEdit(room)
+        mover.postMessage(moverEdit(room, -1))
+      }
+      if (!request.breach) showEdit(edit)
+      if (reply.lamps) deps.showLamps(reply.lamps)
+      for (const change of reply.far) farModel.applyEdit?.(change)
+      for (const tile of reply.floors) getRubble()?.applyFloor(tile)
+      if (age === moverAge) {
+        for (const ask of queued) mover.postMessage(ask)
+      } else if (!far) {
+        // The replacement replayed the log before this write committed.
+        // Restore its cells without replaying old releases. A pending
+        // local blast has never reached either mover, so send it once.
+        if (blastAsk) waiting++
+        else if (!request.breach) for (const ask of replayEdits([edit])) mover.postMessage(ask)
+      }
+      if (blastAsk) {
+        if (shopWindows) {
+          blastAsk.displayHit = world.editCount
+          pendingDisplayHits.set(edit, world.editCount)
+        }
+        mover.postMessage(blastAsk)
+      }
+      if (reply.impact && request.impact) {
+        const { at, radius } = request.impact
+        presentImpact(at, radius, reply.impact.kind, reply.impact)
+        if (blastAsk) deps.onBlast(at, radius)
+      }
+      if (edit.transient) world.pruneTransientEdits()
+      resolve(!request.breach || reply.rooms.length > 0)
+    } })
+    return promise
+  }
+
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
-  const change = (edit: Edit, farToo = true, skipUpperWindow = false): void => {
+  const change = (edit: Edit, farToo = true, skipUpperWindow = false): void | Promise<boolean> => {
     if (shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
+    if (world.paged && !recoveringEdits && !adopted) {
+      return submit(edit, farToo, { upper: !far && !skipUpperWindow && !edit.transient && !edit.walkInShell && edit.words[0] !== 0 })
+    }
     // Only materialize upper-story rooms on non-transient player row/box cuts (never rubble collapses, walk-in shells,
     // or ball craters, which are materialized in `strike()` BEFORE the blast is posted to the mover so page & mover match).
     if (!far && !recoveringEdits && !adopted && !skipUpperWindow && !edit.transient && !edit.walkInShell && edit.words[0] !== 0) {
@@ -738,13 +843,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (end - start >= 1) noteBusy('edit', 'world', start, end)
     }
     trackLampEdit(edit)
-    furniture.changed()
-    spoiled.push({ box: edit.box })
-    markGiEditPending()
     if (farToo && !recoveringEdits) farModel.edited(edit.box)
-    tellCore(edit)
-    staff.changed(edit, true)
-    getMe().edit(edit.words)
+    showEdit(edit)
     getRubble()?.refresh(edit.box)
   }
   const applyDisplayCut = (edit: Edit, through: number | undefined) => {
@@ -783,7 +883,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const rowEdits = cluster.items.map((p) => rows(p.runs, p.box))
       let all: Edit
       try {
-        all = merge(rowEdits, 0, box[0], box[3], box[2], box[5])
+        all = world.paged ? { words: stream(rowEdits), box } : merge(rowEdits, 0, box[0], box[3], box[2], box[5])
       } finally {
         for (const r of rowEdits) releaseBuffer(r.words.buffer)
         for (const p of cluster.items) releaseBuffer(p.runs.buffer)
@@ -962,7 +1062,19 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
       if (!far || far.live) {
         const pillars = getPillars()
-        for (const b of told.bursts) { smoke.blast(b.at, b.radius); shocks.push({ at: b.at, radius: b.radius, t: folkClock.now() }); pillars?.onBlast(b.at, b.radius); if (!far) deps.onBlast(b.at, b.radius); fell.bursts++ }
+        for (const { at, radius } of told.bursts) {
+          const pages = world.paged, region = pages && smoke.blastRegion(at)
+          if (pages && region) {
+            const point = [...at] as V3, age = moverAge
+            pages.smoke(region, mask => {
+              if (pages === world.paged && age === moverAge) smoke.blast(point, radius, { region, smoke: mask })
+            })
+          } else smoke.blast(at, radius)
+          shocks.push({ at, radius, t: folkClock.now() })
+          pillars?.onBlast(at, radius)
+          if (!far) deps.onBlast(at, radius)
+          fell.bursts++
+        }
       }
       // What the last step moved and this one did not lies where that step left it, not where it was drawn on to.
       if (step) {
@@ -1219,7 +1331,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     }
     // A body that is cells again is drawn until edited sectors (`stale`) finish rebuilding, without waiting on
     // distant unstreamed sectors (`wanted`) and with a hard frame cap so settled pieces never leak GPU buffers.
-    const made = world.stats.stale === 0
+    const made = world.stats.stale === 0 && !world.paged?.pendingEdits
     lying = lying.filter((l) => { if ((++l.shown > 2 && made) || l.shown > 90) { dropMovingPiece(l.piece); return false } return true })
   }
 
@@ -1238,6 +1350,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
     put()
     const start = performance.now()
+    if (world.paged && !recoveringEdits && !adopted) {
+      // Shared worlds reach here only on the authoritative echo. Never
+      // post another blast or materialize a private room for an echo.
+      const impact = seen ? { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble() } : undefined
+      submit(ball(at[0], at[1], at[2], radius, 0), true, { impact })
+      noteBusy('edit', 'impact intent', start, performance.now())
+      return
+    }
     const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
     const sampled = performance.now()
     if (sampled - start >= 1) noteBusy('edit', 'impact material', start, sampled)
@@ -1246,16 +1366,20 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     change(crater)
     const changed = performance.now()
     if (changed - sampled >= 1) noteBusy('edit', 'crater', sampled, changed)
-    if (seen) {
-      const blastCol = struckKind ? hue(struckKind) : null
-      // A glass chip scatters shards. A fireball would obscure the hole.
-      if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius)
-      shocks.push({ at, radius, t: folkClock.now() })
-      getEars()?.blast(at, radius)
-      blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)
-      const end = performance.now()
-      if (end - changed >= 1) noteBusy('edit', 'effects', changed, end)
-    }
+    if (seen) presentImpact(at, radius, struckKind)
+  }
+
+  const presentImpact = (at: readonly [number, number, number], radius: number, struckKind: number, prepared?: PreparedImpact) => {
+    const changed = performance.now()
+    const blastCol = struckKind ? hue(struckKind) : null
+    // A glass chip scatters shards. A fireball would obscure the hole.
+    if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius, prepared)
+    noteBusy('edit', 'smoke burst', changed, performance.now())
+    shocks.push({ at, radius, t: folkClock.now() })
+    getEars()?.blast(at, radius)
+    blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined, prepared)
+    const end = performance.now()
+    noteBusy('edit', 'effects', changed, end)
   }
 
   /** A blast at a place (the world's finest cells), whatever is or is not there. */
@@ -1264,6 +1388,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     getTelemetry()?.edit({ op: 'strike', at: [at[0], at[1], at[2]], radius, spark })
     fell.asks++
     waiting++
+    if (world.paged && !far && !recoveringEdits && !adopted) {
+      const start = performance.now()
+      put()
+      const crater = ball(at[0], at[1], at[2], radius, 0)
+      submit(crater, true, { upper: true, impact: { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble() } },
+        { blast: [...at], radius, after: -1, spark })
+      noteBusy('edit', 'impact intent', start, performance.now())
+      return
+    }
     // In local single-player (`!far`), apply blasts in FIFO arrival order (`after: -1`) so rapid clicking never
     // rewinds before earlier solver edits and triggers `blast_stream_overlap` cache invalidation.
     // In local single-player (`!far`), materialize any sealed upper-story window bays within glass-removal reach
@@ -1272,7 +1405,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const start = performance.now()
       upperWindowMat.onBeforeBlast(at, radius)
       const end = performance.now()
-      if (end - start >= 1) noteBusy('edit', 'upper windows', start, end)
+      noteBusy('edit', 'upper windows', start, end)
     }
     const blast: V3 = [...at]
     const ask: Ask = { blast, radius, after: far ? heard : -1, spark }

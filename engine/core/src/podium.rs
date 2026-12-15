@@ -56,6 +56,11 @@ pub const fn surface(x: i32, z: i32) -> Kind {
 }
 
 #[inline]
+pub const fn kind_single(x: i32, y: i32, z: i32) -> Kind {
+    if y > FLOOR_Y { 0 } else if y == FLOOR_Y { surface(x, z) } else { SUBSURFACE_KIND }
+}
+
+#[inline]
 pub const fn footing(_x: i32, _z: i32) -> (i32, bool, i32) {
     (FLOOR_Y + 1, true, 5)
 }

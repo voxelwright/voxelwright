@@ -557,7 +557,7 @@ try {
   const memory = { process: processMem, page: got.pageMem, window: windowPressure }
   if (storage) {
     const mib = bytes => r1(bytes / 1048576)
-    console.log(`  world at window end: GPU pool ${mib(storage.usedBytes)} of ${mib(storage.capacityBytes)} MiB · receiver Wasm ${mib(storage.receiverWasmBytes)} MiB · ${storage.ready} ready, ${storage.wanted} wanted, ${storage.full} pool full, ${storage.crashed} worker crashes`)
+    console.log(`  world at window end: GPU pool ${mib(storage.usedBytes)} of ${mib(storage.capacityBytes)} MiB · main Wasm ${mib(storage.mainWasmBytes)} MiB · receiver Wasm ${mib(storage.receiverWasmBytes)} MiB · world worker Wasm ${mib(storage.worldWorkerWasmBytes)} MiB · ${storage.ready} ready, ${storage.wanted} wanted, ${storage.full} pool full, ${storage.crashed} worker crashes`)
   }
   if (processMem) console.log(`  memory HWM: tree ${processMem.totalRssMB} MB RSS (${processMem.totalWithSwapMB} MB w/swap) · fixture(node) ${processMem.fixtureNodeRssMB} · renderer ${processMem.rendererWithSwapMB} · gpu ${processMem.gpuWithSwapMB} · browser ${processMem.browserRssMB}${processMem.vramMB !== null ? ` · vram ${processMem.vramMB} MB` : ''}${processMem.gttMB !== null ? ` · gtt ${processMem.gttMB} MB` : ''} | page end: js ${got.pageMem?.jsUsedMB ?? '-'} MB · wasm ${got.pageMem?.coreWasmMB ?? '-'}+${got.pageMem?.workersWasmMB ?? '-'} MB (${got.pageMem?.workerCount ?? '-'} workers) · tiles ${got.pageMem?.tilesHeldMB ?? '-'} MB · gpuLedger ${got.pageMem?.gpuLedgerMB ?? '-'} MB`)
   const sayPressure = (p) => `${p.swapInMB} MB swapped in, ${p.swapOutMB} out, ${p.majorFaults} major faults, ${p.memoryStallMs} ms with every task waiting on memory (over ${Math.round(p.spanMs / 100) / 10} s)`

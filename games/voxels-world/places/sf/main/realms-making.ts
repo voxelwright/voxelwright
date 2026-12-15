@@ -104,9 +104,9 @@ export interface RealmsMakingDeps {
   readonly resetTaa: () => void
   readonly mover: { postMessage(ask: Ask): void }
   readonly force: number
-  readonly make: (edit: Edit, at: [number, number, number]) => void
+  readonly make: (edit: Edit, at: [number, number, number]) => void | Promise<boolean>
   readonly put: () => void
-  readonly taken: (edit: Edit) => boolean
+  readonly taken: (edit: Edit) => boolean | Promise<boolean>
   readonly change: (edit: Edit, farToo?: boolean) => void
   readonly struck: (at: readonly [number, number, number], radius: number, seen?: boolean) => void
   readonly settle: (told: unknown) => Promise<void>
@@ -162,16 +162,30 @@ export interface RealmsMakingController {
   readonly ignite: (radius?: number) => Promise<{ at: [number, number, number]; t: number; material: number; colour: number } | null>
 }
 
+/** Register the matching mover release in the placement's own turn.
+ * The paged writer checks FINE atomically. Ordinary sectors check it here. */
+export async function layMakerEdit(deps: RealmsMakingDeps, edit: Edit, at: [number, number, number]) {
+  if (deps.getResetInProgress()) return false
+  deps.getTelemetry()?.noteUnreplayableEdit('lay')
+  if (edit.words[0] < 3 || deps.world.paged) return deps.make(edit, at) ?? true
+  deps.put()
+  const accepted = deps.taken(edit)
+  if (!(typeof accepted === 'boolean' ? accepted : await accepted)) return false
+  deps.incrementWaiting()
+  deps.mover.postMessage({ edit: edit.words, after: deps.getHeard(), release: at } satisfies Ask)
+  return true
+}
+
 /** Wires making, wishes, kept ghost, realms transitions, remote echoes, and `ignite`. */
 export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingController {
   const {
     query, core, getInner, world, march, far, joined, over, controls, me, alive, tempo,
     folkClock, setWorldHour, pose, view, first, others, debris, smoke, falling, roadTracks,
     carWheels, moving, asked, shocks, cuts, placedLamps, spoiled, ownLook, realmLook, setHour,
-    jumpEye, resetTaa, mover, force, make, put, taken, change, struck, settle, blockIfShielded,
+    jumpEye, resetTaa, mover, force, put, change, struck, settle, blockIfShielded,
     getResetInProgress, getMoverAge, getTelemetry, getShadow, getLying, clearLying,
     clearPutting, getCleave, getRewind, getRubble, getGrass, getGroundTrails, getBrickSurface, getWindField, getClothBanners, setGrassNeedsRefresh,
-    setLastBlast, getHeard, setHeard, incrementWaiting, setWaiting, setBodies, setBurning,
+    setLastBlast, setHeard, setWaiting, setBodies, setBurning,
     setRunning, setFlames, setAdopted, later, asker, made, making, gather, kept, realms,
   } = deps
 
@@ -201,8 +215,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
   const makingSeam: { model: Model | null } = { model: null }
   const wishes = makesHere ? later(() => import('../../../../../engine/page/maker.ts').then(({ pageMaker }) => pageMaker({
       core, made, alive, eye: gaze, by: () => joined?.you ?? 'visitor', hud: over, ...(joined ? { lobby: { fetch: joined.fetch, may: () => joined.may() } } : {}), shelf: new URL('shelf/', location.href).href, core_url: new URL('../../../../../engine/page/core.wasm', import.meta.url).href, hold: (x, z) => underfoot(getInner(), x, z), model: () => makingSeam.model,
-      // As the page lays its own: finer cells only where every box of the world they reach takes them (`taken`).
-      lay: (edit, at) => { if (getResetInProgress()) return false; getTelemetry()?.noteUnreplayableEdit('lay'); if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; incrementWaiting(); mover.postMessage({ edit: edit.words, after: getHeard(), release: at } satisfies Ask); return true },
+      lay: (edit, at) => layMakerEdit(deps, edit, at),
     }))) : asker(gaze, () => others?.name ?? 'someone')
   /** What becomes of a wish: asked, and shown at its place as it goes (making.ts). */
   /** How one steps into a realm that was just made: a portal to it, once there is one (set below); until then the page is opened there. */

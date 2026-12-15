@@ -256,8 +256,12 @@ apply.
     *Spot:* `createTexture`/`createBuffer` in `frame()`/`resize()` without grow-only guard, `await mapAsync` in
     `frame()`, or full-buffer uploads when a dirty range exists. *Does not apply:* explicit world reset or portal
     swap (`SunMaps.trade`). In the local paged SF comparison, use `engine.world.paged.stats` to separate
-    GPU page occupancy, uploads, and the Wasm shadow. The BMD2 packet length excludes directory writes,
-    gaps in staged ranges, and derived levels. Use `node engine/test/brickmap-bmd2.mjs` to check the cap.
+    GPU occupancy, uploads and worker Wasm. Check `memory.page.world` in the drive report for main Wasm and
+    any extra receiver. Only the worker should own an arena. The BMD2 packet length excludes query damage
+    masks, directory writes, gaps in staged ranges and derived levels. Use `node engine/test/brickmap-bmd2.mjs`
+    to check the cap. Use `npm --prefix engine run sf -- --only sbv-hit` for ten impacts, and report the
+    worst effects span and total main-thread edit time per frame separately from worker latency and actual
+    frame gaps. Count overlapping edit spans once.
 
 13. **Design algorithms for city scale: spatial indexing, incremental compaction, and time-slicing.** Pairwise
     O(N²) loops collapse at city scale (700 lumps dropped from 111 ms to 19 ms once small-small pairs were

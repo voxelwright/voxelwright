@@ -756,57 +756,7 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
                                     flbuf[kw + j] = 0;
                                     continue;
                                 };
-                                let coarse = alike_in_twos(block);
-                                let blen = if coarse {
-                                    let (mut m0, mut m1) = (0u32, 0u32);
-                                    let mut pn = 0usize;
-                                    let mut first = 0 as Kind;
-                                    let mut one = true;
-                                    for c in 0..64usize {
-                                        let k = block[(c & 3) * 2 + 16 * ((c >> 2) & 3) + 128 * (c >> 4)];
-                                        if k != 0 {
-                                            if c < 32 { m0 |= 1u32 << c; } else { m1 |= 1u32 << (c - 32); }
-                                            if pn == 0 { first = k; } else if k != first { one = false; }
-                                            present[pn] = k;
-                                            pn += 1;
-                                        }
-                                    }
-                                    bbuf[0] = m0;
-                                    bbuf[1] = m1;
-                                    if one {
-                                        bbuf[2] = first as u32 | UNIFORM;
-                                        3
-                                    } else {
-                                        bbuf[2] = 0;
-                                        3 + pack_kinds_slice(&present[..pn], &mut bbuf[3..])
-                                    }
-                                } else {
-                                    let mut pn = 0usize;
-                                    let mut first = 0 as Kind;
-                                    let mut one = true;
-                                    for w in 0..16usize {
-                                        let mut m = 0u32;
-                                        let base = w * 32;
-                                        for bit in 0..32usize {
-                                            let k = block[base + bit];
-                                            if k != 0 {
-                                                m |= 1u32 << bit;
-                                                if pn == 0 { first = k; } else if k != first { one = false; }
-                                                present[pn] = k;
-                                                pn += 1;
-                                            }
-                                        }
-                                        bbuf[w] = m;
-                                    }
-                                    if one {
-                                        bbuf[16] = first as u32 | UNIFORM;
-                                        17
-                                    } else {
-                                        bbuf[16] = 0;
-                                        17 + pack_kinds_slice(&present[..pn], &mut bbuf[17..])
-                                    }
-                                };
-                                debug_assert_eq!(blen, block_words(block));
+                                let (coarse, blen) = pack_block(block, &mut bbuf, &mut present);
                                 let (boff, _) = dedup_slice_capped(block_table, cur_block_stamp, &mut block_used, blocks_out, &bbuf[..blen]);
                                 flbuf[kw + j] = boff | if coarse { 0 } else { 1 << 31 };
                             }
@@ -855,6 +805,63 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
         out.extend_from_slice(blocks_out);
         Whole::Tree(out.len())
     })
+}
+
+/// Shared by full trees and the mutable paged writer. A set high bit in
+/// the eventual pointer selects the eight-wide representation.
+pub(crate) fn pack_block(block: &[Kind; 512], bbuf: &mut [u32; 273], present: &mut [Kind; 512]) -> (bool, usize) {
+    let coarse = alike_in_twos(block);
+    let blen = if coarse {
+        let (mut m0, mut m1) = (0u32, 0u32);
+        let mut pn = 0usize;
+        let mut first = 0 as Kind;
+        let mut one = true;
+        for c in 0..64usize {
+            let k = block[(c & 3) * 2 + 16 * ((c >> 2) & 3) + 128 * (c >> 4)];
+            if k != 0 {
+                if c < 32 { m0 |= 1u32 << c; } else { m1 |= 1u32 << (c - 32); }
+                if pn == 0 { first = k; } else if k != first { one = false; }
+                present[pn] = k;
+                pn += 1;
+            }
+        }
+        bbuf[0] = m0;
+        bbuf[1] = m1;
+        if one {
+            bbuf[2] = first as u32 | UNIFORM;
+            3
+        } else {
+            bbuf[2] = 0;
+            3 + pack_kinds_slice(&present[..pn], &mut bbuf[3..])
+        }
+    } else {
+        let mut pn = 0usize;
+        let mut first = 0 as Kind;
+        let mut one = true;
+        for w in 0..16usize {
+            let mut m = 0u32;
+            let base = w * 32;
+            for bit in 0..32usize {
+                let k = block[base + bit];
+                if k != 0 {
+                    m |= 1u32 << bit;
+                    if pn == 0 { first = k; } else if k != first { one = false; }
+                    present[pn] = k;
+                    pn += 1;
+                }
+            }
+            bbuf[w] = m;
+        }
+        if one {
+            bbuf[16] = first as u32 | UNIFORM;
+            17
+        } else {
+            bbuf[16] = 0;
+            17 + pack_kinds_slice(&present[..pn], &mut bbuf[17..])
+        }
+    };
+    debug_assert_eq!(blen, block_words(block));
+    (coarse, blen)
 }
 
 /// Whether every two cells each way of a block are alike: it is then written 4 a side.

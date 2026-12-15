@@ -291,7 +291,7 @@ export interface LocalRealmUiDeps {
   readonly getBrickSurface?: () => BrickSurfacePass | null
   readonly getWindField?: () => WindFieldPass | null
   readonly getClothBanners?: () => ClothBanners | null
-  readonly getUpperWindows?: () => { readonly enabled: boolean; readonly materializedCount: number; hasMaterialized(key: string): boolean; breachAt(wx: number, wy: number, wz: number, radius?: number): boolean; reset(): void } | null
+  readonly getUpperWindows?: () => { readonly enabled: boolean; readonly materializedCount: number; hasMaterialized(key: string): boolean; breachAt(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>; reset(): void } | null
   readonly setGrassNeedsRefresh: (v: boolean) => void
   readonly setLastBlast: (v: null) => void
   readonly setHangOwed: (v: number) => void

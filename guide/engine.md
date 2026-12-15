@@ -50,6 +50,7 @@ flowchart LR
 | Core | `engine/core/src` | Cells, sectors as trees, the generated town, edits, loose bodies, fire and water. One build serves every caller. |
 | Page | `engine/page` | The frame loop, the boxes of sectors, the ray marcher and everything drawn over the world. |
 | Sector makers | `engine/page/worker.ts` | A pool of workers. Each holds its own core instance and turns an ask for a column of sectors into trees. |
+| Paged world | `engine/page/paged-worker.ts` | The [local SF comparison](/cells#paged-sf-bricks) uses one Rust worker per world to apply edits, prepare reactions and send changed ranges to the page. |
 | Mover | `engine/page/mover.ts` | One worker with one core that moves what has come loose, when the page is not in a shared world. |
 | World process | `engine/world.mjs` | A Node worker thread started by `engine/serve.mjs` with `--world`. It runs the core for everyone in a shared world (loading San Francisco packs and sidecars like `kerbs.bin` and `bridges.bin` via `engine/ground.mjs`) and decides the order of every change. |
 | Rules | `engine/rules` | Run each rule in a thread and a QuickJS interpreter of its own. |

@@ -1,3 +1,5 @@
+import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import { canopyHits } from '../../../../../engine/page/edit-reactions.ts'
 // Shooting/ballistics, ragdoll knockback/limp slots, Small Magic (`startPillars`), cleave (`cleft`, `cut`),
 // weapon pose sync (`syncWeapon`), lazy combat/spells loader, `stepShooter`, `stepSpells`, `drawSpells`,
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
@@ -5,6 +7,7 @@ import { createFolkKnockback, KO_RETIRE_DIST, LIMP_LONGEST, LIMP_MOST } from './
 export { KO_RETIRE_DIST, LIMP_LONGEST, LIMP_MOST }
 import { createCombatOpticsFeed } from './combat-optics-feed.ts'
 import { behind } from './behind-loader.ts'
+import { afterEffect, noteBusy } from '../../../../../engine/page/stall-blame.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import type { Gpu, Offscreen } from '../../../../../engine/probe/gpu.ts'
@@ -206,7 +209,7 @@ export interface CombatSpellsDeps {
   readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
   readonly ensureGpuSdfSculpt?: () => Promise<void> | void
   readonly getCarWheels?: () => Wheels | null
-  readonly breachUpperWindow?: (wx: number, wy: number, wz: number, radius?: number) => boolean
+  readonly breachUpperWindow?: (wx: number, wy: number, wz: number, radius?: number) => boolean | Promise<boolean>
   readonly resetUpperWindows?: () => void
   /** True from a death until the player is put back: the wheel slows nothing then. */
   readonly isPlayerDead?: () => boolean
@@ -286,7 +289,7 @@ export interface CombatSpellsController {
   knockByVehicle(p: Person, impulse: V3): void
   knock(at: readonly number[], radius: number, power: number, cut?: number): void
   shootFolk(from: readonly [number, number, number], dir: readonly [number, number, number], reach: number, weapon: ShotWeapon, opts?: { caliber?: number; dt?: number }): BoneRayHit<Person> | null
-  blasted(at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]): void
+  blasted(at: readonly [number, number, number], radius: number, color?: readonly [number, number, number], prepared?: PreparedImpact): void
   cleft(cut: CleaveCut): void
   cut(at?: readonly number[], radius?: number): Promise<{ at: V3; [key: string]: unknown } | null>
   groundSample(x: number, z: number, out?: { y: number; kind: number }): { y: number; kind: number }
@@ -717,7 +720,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   }
 
   /** A blast's marks beyond the cells it empties (#226, #166, #1561): grass flattened/burnt, wind shockwave, wire whip, foliage leaf burst, rubble, smoke, and knockback. */
-  const blasted = (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number]) => {
+  const blasted = (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number], prepared?: PreparedImpact) => {
     grass?.setShock(at, radius * 4, Math.min(2, radius / 8))
     grass?.scorch(at, radius * 1.4)
     grass?.flatten(at, radius * 2.5)
@@ -725,16 +728,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     // Zero direction vector instructs catenary-wires to compute a per-span radial outward blast impulse.
     getCatenaryWires?.()?.triggerPoleSnap(at, [0, 0, 0], Math.min(180, 60 + radius * 4), radius * 5 + 40)
     // Check nearby canopy for LEAVES (13) and shed fluttering GPU foliage leaves outward with the shockwave (#1561).
-    let leafHits = 0
-    const probeR = Math.max(12, Math.min(64, Math.round(radius * 2.2)))
-    const bx = Math.round(at[0]), by = Math.round(at[1]), bz = Math.round(at[2])
-    for (let dy = -6; dy <= probeR; dy += 8) {
-      for (let dz = -probeR; dz <= probeR; dz += 12) {
-        for (let dx = -probeR; dx <= probeR; dx += 12) {
-          if ((core.world_kind(bx + dx, by + dy, bz + dz) & 15) === 13) leafHits++
-        }
-      }
-    }
+    const canopyStart = performance.now()
+    const leafHits = prepared?.leaves ?? canopyHits((x, y, z) => core.world_kind(x, y, z), at, radius)
+    noteBusy('edit', 'canopy', canopyStart, performance.now())
     if (leafHits > 0 && debris) {
       debris.leaves(
         [at[0], at[1] + Math.min(24, radius * 0.8), at[2]],
@@ -742,9 +738,13 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         { radius: Math.max(8, radius * 1.2), speed: Math.min(95, 36 + radius * 1.6), lasts: 4.2 },
       )
     }
-    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6 })
+    const rubbleStart = performance.now()
+    if (rubble && radius >= 10 && !off.has('avbd')) rubble.spawnBurst(at, radius, Math.min(256, Math.round(radius * 6)), prepared?.ground ?? core.ground_at(Math.round(at[0]), Math.round(at[2])), color ?? [0.42, 0.38, 0.34], { emberHeat: 0.6, floor: prepared?.floor })
+    const smokeStart = performance.now()
+    noteBusy('edit', 'rubble', rubbleStart, smokeStart)
     const r = radius * 2 + 16
-    smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
+    if (!prepared?.smoke) smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
+    noteBusy('edit', 'smoke refresh', smokeStart, performance.now())
     // #1568: GPU visual debris shards (thousands of tumbling glass/brick/concrete/spark shards, zero Wasm overhead).
     if (!off.has('debrisGpu')) {
       const bx = at[0], by = at[1], bz = at[2]
@@ -759,7 +759,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         emitShards(dp)
       } else {
         const p = ensureDebrisParticles?.()
-        if (p) void p.then(() => { const ready = getDebrisParticles?.() ?? null; if (ready) emitShards(ready) })
+        if (p) afterEffect('shards ready', p, () => { const ready = getDebrisParticles?.() ?? null; if (ready) emitShards(ready) })
       }
     }
     // #1568: GPU compute 32^3 fire/smoke advection plume + solid obstacle refresh so smoke vents out newly blasted openings.
@@ -774,7 +774,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         applyPlume(sg)
       } else {
         const p = ensureGpuSmokeGrid?.()
-        if (p) void p.then(() => { const ready = getGpuSmokeGrid?.() ?? null; if (ready) applyPlume(ready) })
+        if (p) afterEffect('plume ready', p, () => { const ready = getGpuSmokeGrid?.() ?? null; if (ready) applyPlume(ready) })
       }
     }
     // #1568: Shallow-water blast ring when explosion strikes near Bay water or wet ground.
@@ -785,7 +785,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         sw.addBlastRing(bx, by, bz, radius)
       } else {
         const p = ensureShallowWaterWakes?.()
-        if (p) void p.then(() => { getShallowWaterWakes?.()?.addBlastRing(bx, by, bz, radius) })
+        if (p) afterEffect('wakes ready', p, () => { getShallowWaterWakes?.()?.addBlastRing(bx, by, bz, radius) })
       }
     }
     if (radius >= 10) {
