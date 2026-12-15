@@ -66,6 +66,7 @@ try {
     ])
     const { STREET_FURNITURE_WGSL } = await import('/page/street-furniture-view.ts'), { STREET_SPARKS_WGSL } = await import('/page/street-sparks.ts')
     const { PAGED_PREDICT_WGSL } = await import('/page/paged-predict-wgsl.ts')
+    const { DYNAMIC_SBV_CULL_WGSL, DYNAMIC_SBV_BIN_WGSL, DYNAMIC_SBV_TRACE_WGSL, DYNAMIC_SBV_SUN_WGSL } = await import('/page/dynamic-sbv-wgsl.ts')
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
     const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
@@ -83,6 +84,11 @@ try {
       HUSK_CULL_WGSL,
       // #1765 Resident-L0 subtractive GPU blast prediction + cascade propagation + fail-closed commit.
       PAGED_PREDICT_WGSL,
+      // #1776 Phase 4A Raytraced tile-binned Dynamic SBV culling, 8x8 tile binning, paged raytracing & moving sun shadows.
+      DYNAMIC_SBV_CULL_WGSL,
+      DYNAMIC_SBV_BIN_WGSL,
+      DYNAMIC_SBV_TRACE_WGSL,
+      DYNAMIC_SBV_SUN_WGSL,
       // Street lamps, stop signs, poles and the sparks of a fallen one (#1450).
       STREET_FURNITURE_WGSL,
       STREET_SPARKS_WGSL,

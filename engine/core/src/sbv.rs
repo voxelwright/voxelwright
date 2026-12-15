@@ -21,16 +21,22 @@ pub const DEFAULT_SBV_LIMIT_PHONE: usize = 24;
 
 /// Low 4 bits of `DynamicSbvDesc::flags_lod` hold the brick LOD (`0..=15`).
 pub const SBV_LOD_MASK: u32 = 0x0f;
-/// Bit 4: Dynamic SBV is active and visible.
+/// Bit 4: Dynamic SBV is active and visible (matches `engine/page/dynamic-sbv-desc.ts`).
 pub const SBV_FLAG_ACTIVE: u32 = 1 << 4;
-/// Bit 5: Rigid body is currently sleeping at rest.
-pub const SBV_FLAG_SLEEPING: u32 = 1 << 5;
-/// Bit 6: Originated from an `O(1)` `RegionHandle` detach.
-pub const SBV_FLAG_REGION_DETACHED: u32 = 1 << 6;
-/// Bit 7: Currently settling / queued for batched rubble re-stamp.
-pub const SBV_FLAG_SETTLING: u32 = 1 << 7;
-/// Bit 8: Coarse visual proxy fallback requested under pool pressure.
-pub const SBV_FLAG_COARSE_PROXY: u32 = 1 << 8;
+/// Bit 5: Volume casts moving raytraced shadows into `sun.ts` sun maps (matches 4A).
+pub const SBV_FLAG_CAST_SHADOW: u32 = 1 << 5;
+/// Bit 6: Coarse visual proxy fallback requested under GPU pool pressure (matches 4A).
+pub const SBV_FLAG_COARSE_PRESSURE: u32 = 1 << 6;
+/// Bit 7: Volume teleported or spawned this frame; emit TAA velocity sentinel (matches 4A).
+pub const SBV_FLAG_TELEPORTED: u32 = 1 << 7;
+/// Bit 8: Volume contains translucent/glass voxels (matches 4A).
+pub const SBV_FLAG_TRANSLUCENT: u32 = 1 << 8;
+/// Bit 9: Rigid body is currently sleeping at rest.
+pub const SBV_FLAG_SLEEPING: u32 = 1 << 9;
+/// Bit 10: Originated from an `O(1)` `RegionHandle` detach.
+pub const SBV_FLAG_REGION_DETACHED: u32 = 1 << 10;
+/// Bit 11: Currently settling / queued for batched rubble re-stamp.
+pub const SBV_FLAG_SETTLING: u32 = 1 << 11;
 
 /// Shared 64-byte (`16 × u32`, 16-byte aligned) GPU/host Dynamic SBV descriptor (#1777, #1776).
 ///

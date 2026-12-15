@@ -109,6 +109,7 @@ export const RULES = [
   [/^engine\/shader\/preview\.ts$/, 'shared preview cache', ['types', 'shader-preview', 'shader-effect']],
   [/^engine\/shader\/material\.ts$/, 'offline shader material history', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-editor']],
   [/^engine\/shader\//, 'the bespoke shader language compiler, examples, and regression corpus (#1527)', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-authoring', 'shader-gpu-parity', 'shader-fragment', 'shader-trials', 'shader-effect']],
+  [/^engine\/page\/dynamic-sbv(-desc|-wgsl)?\.ts$/, 'raytraced tile-binned Dynamic SBV rendering, 2-pass Hi-Z culling, pool-pressure LOD fallback, and moving sun shadows (#1776)', ['types', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'wgsl-dawn-check']],
   [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
   [/^engine\/page\/(wind-field(-wgsl)?|cloth-banners)\.ts$/, '3D wind/shockwave compute field, swaying voxel trees, and dynamic cloth/wire physics (#1561)', ['types', 'wgsl-dawn-check', 'wind-living-world', 'catenary-wires']],
   [/^engine\/page\/(driving-optics|driving-vfx|racing\/racing-line)\.ts$/, 'high-speed driving & street-racing shaders (#1567)', ['types', 'wgsl-dawn-check', 'driving-v4-shaders', 'racing-core']],

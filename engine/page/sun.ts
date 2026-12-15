@@ -33,6 +33,8 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const mod = (a: number, n: number) => ((a % n) + n) % n
 
 export interface SunTile { level: number; slotX: number; slotY: number; tx: number; ty: number }
+/** World-space AABB `[minX, minY, minZ, maxX, maxY, maxZ]` in finest 10 cm cells for moving shadow casters (#1776). */
+export type SunDynamicBox = readonly [number, number, number, number, number, number]
 /** Box-origin transition passed to `SunMaps.age` so only newly wrapped strip tiles are invalidated (#1617). */
 export interface SunBoxShift {
   readonly oldOrigin: readonly [number, number, number]
@@ -58,10 +60,23 @@ export class SunMaps {
   private drawn: Uint32Array[]
   /** Which drawn tiles an edit has since made wrong: used as they are until drawn again, which is soon. */
   private wrong: Uint32Array[]
+  /** High-priority drawn tiles dirtied by moving Dynamic SBV shadow casters (#1776). */
+  private dynWrong: Uint32Array[]
+  /** Previous frame's Dynamic SBV shadow tile footprint per level so moving shadows erase cleanly (#1776). */
+  private prevDyn: Uint32Array[]
+  private curDynScratch: Uint32Array[]
+  private lastDynHash = 0
   private when: Float64Array[]
+  /** Monotonic static-render generation per slot so Dynamic SBV clean-static cache detects fresh static draws (#1776). */
+  private renderGen: Uint32Array[]
+  private renderClock = 0
+  /** Monotonic counter incremented on `trade()` so Dynamic SBV caches never restore stale pixels across world swaps (#1776). */
+  tradeEpoch = 0
   private readonly tileMask: number
   private readonly wantRank: Float64Array
   private readonly wantData: Int32Array
+  private readonly dynRank = new Float64Array(16)
+  private readonly dynData = new Int32Array(16 * 5)
   private readonly wrongRank = new Float64Array(2)
   private readonly wrongData = new Int32Array(10)
   private readonly agedRank = new Float64Array(2)
@@ -89,7 +104,11 @@ export class SunMaps {
     this.held = Array.from({ length: levels }, () => new Int32Array(this.tiles * this.tiles * 2).fill(0x7fffffff))
     this.drawn = Array.from({ length: levels }, () => new Uint32Array(8))
     this.wrong = Array.from({ length: levels }, () => new Uint32Array(8))
+    this.dynWrong = Array.from({ length: levels }, () => new Uint32Array(8))
+    this.prevDyn = Array.from({ length: levels }, () => new Uint32Array(8))
+    this.curDynScratch = Array.from({ length: levels }, () => new Uint32Array(8))
     this.when = Array.from({ length: levels }, () => new Float64Array(this.tiles * this.tiles))
+    this.renderGen = Array.from({ length: levels }, () => new Uint32Array(this.tiles * this.tiles))
     this.turn(sun)
   }
 
@@ -121,7 +140,23 @@ export class SunMaps {
     device.queue.submit([encoder.finish()])
     spare.destroy()
     const a = this as unknown as Record<string, unknown>, b = other as unknown as Record<string, unknown>
-    for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'when', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
+    for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'dynWrong', 'prevDyn', 'lastDynHash', 'when', 'renderGen', 'renderClock', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
+    // Bump tradeEpoch on both maps so Dynamic SBV static caches invalidate, and schedule any
+    // transferred dynamic shadow overlays for clean static refresh (#1776).
+    this.tradeEpoch++
+    other.tradeEpoch++
+    for (const map of [this, other]) {
+      for (let L = 0; L < map.levels; L++) {
+        for (let w = 0; w < 8; w++) {
+          const prev = map.prevDyn[L][w] & map.drawn[L][w]
+          if (prev !== 0) {
+            map.dynWrong[L][w] |= prev
+            map.prevDyn[L][w] = 0
+          }
+        }
+      }
+      map.lastDynHash = 0
+    }
   }
 
   private isDrawn(level: number, slot: number) { return (this.drawn[level][slot >> 5] >>> (slot & 31)) & 1 }
@@ -140,9 +175,11 @@ export class SunMaps {
     const cap = most > 0 ? Math.floor(most) : 0
     const wantRank = cap <= this.wantRank.length ? this.wantRank : new Float64Array(cap)
     const wantData = cap <= this.wantRank.length ? this.wantData : new Int32Array(cap * 5)
+    const dynRank = cap <= this.dynRank.length ? this.dynRank : new Float64Array(cap)
+    const dynData = cap <= this.dynRank.length ? this.dynData : new Int32Array(cap * 5)
     const wrongRank = this.wrongRank, wrongData = this.wrongData
     const agedRank = this.agedRank, agedData = this.agedData
-    let wantCount = 0, wantTotal = 0, wrongCount = 0, agedCount = 0
+    let wantCount = 0, wantTotal = 0, dynCount = 0, wrongCount = 0, agedCount = 0
     let hasOldest = false, oldestRank = Infinity, oldestLevel = 0, oldestSlotX = 0, oldestSlotY = 0, oldestTx = 0, oldestTy = 0
     let undrawn = 0, spoiled = 0
     const from = ready === true ? 0 : ready === false ? Infinity : ready
@@ -170,7 +207,7 @@ export class SunMaps {
     }
     for (let level = 0; level < this.levels; level++) {
       const invStep = 1 / ((1 << level) * SUN_TILE)
-      const held = this.held[level], drawnBits = this.drawn[level], wrongBits = this.wrong[level], when = this.when[level]
+      const held = this.held[level], drawnBits = this.drawn[level], wrongBits = this.wrong[level], dynBits = this.dynWrong[level], when = this.when[level]
       const cx = Math.floor(eyeU * invStep), cy = Math.floor(eyeV * invStep)
       const consider = level >= from && cap > 0
       const levelBias = level * 6
@@ -181,18 +218,23 @@ export class SunMaps {
           const word = slot >> 5, bit = 1 << (slot & 31)
           if (held[hOff] !== tx || held[hOff + 1] !== ty) {
             held[hOff] = tx; held[hOff + 1] = ty
-            drawnBits[word] &= ~bit; wrongBits[word] &= ~bit
+            drawnBits[word] &= ~bit; wrongBits[word] &= ~bit; dynBits[word] &= ~bit
+            this.renderGen[level][slot] = 0
           }
           const isDrawn = (drawnBits[word] & bit) !== 0
+          const isDynWrong = isDrawn && (dynBits[word] & bit) !== 0
           const isWrong = isDrawn && (wrongBits[word] & bit) !== 0
           // (Counted before anything is left out: what is not drawn is not drawn, whoever may draw it.)
           if (!isDrawn) undrawn++
-          else if (isWrong) spoiled++
+          else if (isWrong || isDynWrong) spoiled++
           if (!consider) continue
           if (!isDrawn) {
             wantTotal++
             const dx = tx - cx
             wantCount = insertTop(wantRank, wantData, wantCount, cap, dx * dx + dy2, level, slotX, slotY, tx, ty)
+          } else if (isDynWrong) {
+            const dx = tx - cx
+            dynCount = insertTop(dynRank, dynData, dynCount, cap, dx * dx + dy2, level, slotX, slotY, tx, ty)
           } else if (isWrong) {
             const dx = tx - cx
             wrongCount = insertTop(wrongRank, wrongData, wrongCount, 2, dx * dx + dy2, level, slotX, slotY, tx, ty)
@@ -210,10 +252,27 @@ export class SunMaps {
     }
     this.undrawn = undrawn
     this.spoiled = spoiled
-    if (cap <= 0 || (!wantCount && !wrongCount && !agedCount && !hasOldest)) return []
+    if (cap <= 0 || (!wantCount && !dynCount && !wrongCount && !agedCount && !hasOldest)) return []
     // A tile that is used meanwhile is not worth a frame's time: two of those a frame, each a pass of long rays.
-    const limit = Math.min(cap, wantTotal + 2)
+    // Moving Dynamic SBV shadow invalidations (`dynCount`) share budget without starving undrawn (`wantCount`)
+    // or overdue (`wrongCount`/`agedCount`/600-frame `oldest`) tiles even when `cap === 1` (#1776).
+    const limit = Math.min(cap, dynCount + wantTotal + 2)
+    const oldestDue = hasOldest && this.clock - oldestRank > 600
     const out: SunTile[] = []
+    let dynBudget = dynCount
+    if (dynCount > 0) {
+      if (wantCount > 0) {
+        const reserveWant = Math.min(wantCount, Math.max(1, Math.ceil(limit / 2)))
+        dynBudget = Math.min(dynCount, Math.max(0, limit - reserveWant))
+      } else if (wrongCount > 0 || agedCount > 0 || oldestDue) {
+        const reserveOverdue = limit >= 2 ? 1 : ((this.clock & 1) === 1 ? 1 : 0)
+        dynBudget = Math.min(dynCount, Math.max(0, limit - reserveOverdue))
+      }
+    }
+    for (let i = 0; i < dynBudget && out.length < limit; i++) {
+      const a = i * 5
+      out.push({ level: dynData[a], slotX: dynData[a + 1], slotY: dynData[a + 2], tx: dynData[a + 3], ty: dynData[a + 4] })
+    }
     for (let i = 0; i < wantCount && out.length < limit; i++) {
       const a = i * 5
       out.push({ level: wantData[a], slotX: wantData[a + 1], slotY: wantData[a + 2], tx: wantData[a + 3], ty: wantData[a + 4] })
@@ -226,15 +285,21 @@ export class SunMaps {
       const a = i * 5
       out.push({ level: agedData[a], slotX: agedData[a + 1], slotY: agedData[a + 2], tx: agedData[a + 3], ty: agedData[a + 4] })
     }
-    if (out.length < cap && hasOldest && this.clock - oldestRank > 600) {
+    if (out.length < cap && oldestDue) {
       out.push({ level: oldestLevel, slotX: oldestSlotX, slotY: oldestSlotY, tx: oldestTx, ty: oldestTy })
+    }
+    for (let i = dynBudget; i < dynCount && out.length < limit; i++) {
+      const a = i * 5
+      out.push({ level: dynData[a], slotX: dynData[a + 1], slotY: dynData[a + 2], tx: dynData[a + 3], ty: dynData[a + 4] })
     }
     for (let i = 0; i < out.length; i++) {
       const t = out[i]
       const slot = t.slotX + tiles * t.slotY
       this.drawn[t.level][slot >> 5] |= 1 << (slot & 31)
       this.wrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
+      this.dynWrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
       this.when[t.level][slot] = this.clock
+      this.renderGen[t.level][slot] = ++this.renderClock
     }
     return out
   }
@@ -362,7 +427,156 @@ export class SunMaps {
   }
 
   /** Everything is to be drawn again: the world behind the maps changed wholesale. */
-  spoilAll() { for (const d of this.drawn) d.fill(0); for (const w of this.wrong) w.fill(0) }
+  spoilAll() {
+    for (const d of this.drawn) d.fill(0)
+    for (const w of this.wrong) w.fill(0)
+    for (const dw of this.dynWrong) dw.fill(0)
+    for (const pd of this.prevDyn) pd.fill(0)
+    for (const rg of this.renderGen) rg.fill(0)
+    this.lastDynHash = 0
+  }
+
+  /**
+   * Returns the monotonic static-render generation for `(level, slotX, slotY)` if it is currently drawn
+   * and still holds world tile `(tx, ty)`, or `0` otherwise (#1776).
+   */
+  tileStaticGen(level: number, slotX: number, slotY: number, tx: number, ty: number): number {
+    if (level < 0 || level >= this.levels) return 0
+    const slot = slotX + this.tiles * slotY
+    if (!this.isDrawn(level, slot)) return 0
+    const hOff = slot << 1
+    if (this.held[level][hOff] !== tx || this.held[level][hOff + 1] !== ty) return 0
+    return this.renderGen[level][slot]
+  }
+
+  /**
+   * Projects world-space Dynamic SBV AABBs (in 10 cm cells) into sun-map `(u, v)` tile masks and marks
+   * both previous and current footprints dirty whenever casters move, spawn, or disappear (#1776).
+   * Returns the number of newly dirtied drawn tiles across levels `0..min(1, levels-1)`.
+   */
+  spoilDynamic(boxes: readonly SunDynamicBox[]): number {
+    const maxLevels = Math.min(2, this.levels)
+    let h = boxes.length | 0
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i]
+      for (let k = 0; k < 6; k++) {
+        h = (Math.imul(h ^ Math.round(b[k] * 16), 0x45d9f3b)) | 0
+      }
+    }
+    if (h === this.lastDynHash) return 0
+    this.lastDynHash = h
+
+    const ux = this.u[0], uy = this.u[1], uz = this.u[2]
+    const vx = this.v[0], vy = this.v[1], vz = this.v[2]
+    let marked = 0
+
+    for (let level = 0; level < maxLevels; level++) {
+      const cur = this.curDynScratch[level]
+      cur.fill(0)
+      const size = (1 << level) * SUN_TILE
+      const held = this.held[level]
+      const drawnBits = this.drawn[level]
+
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i]
+        const mx = (b[0] + b[3]) * 0.5, my = (b[1] + b[4]) * 0.5, mz = (b[2] + b[5]) * 0.5
+        const hx = (b[3] - b[0]) * 0.5, hy = (b[4] - b[1]) * 0.5, hz = (b[5] - b[2]) * 0.5
+        const cu = mx * ux + my * uy + mz * uz
+        const cv = mx * vx + my * vy + mz * vz
+        const ru = Math.abs(hx * ux) + Math.abs(hy * uy) + Math.abs(hz * uz) + 2
+        const rv = Math.abs(hx * vx) + Math.abs(hy * vy) + Math.abs(hz * vz) + 2
+        const tx0 = Math.floor((cu - ru) / size)
+        const tx1 = Math.floor((cu + ru) / size)
+        const ty0 = Math.floor((cv - rv) / size)
+        const ty1 = Math.floor((cv + rv) / size)
+        for (let ty = ty0; ty <= ty1; ty++) {
+          const slotY = mod(ty, this.tiles)
+          for (let tx = tx0; tx <= tx1; tx++) {
+            const slotX = mod(tx, this.tiles)
+            const slot = slotX + this.tiles * slotY
+            if (held[slot * 2] === tx && held[slot * 2 + 1] === ty) {
+              cur[slot >> 5] |= 1 << (slot & 31)
+            }
+          }
+        }
+      }
+
+      const prev = this.prevDyn[level]
+      const dw = this.dynWrong[level]
+      for (let w = 0; w < 8; w++) {
+        const union = (prev[w] | cur[w]) & drawnBits[w]
+        if (union !== 0) {
+          dw[w] |= union
+          let bits = union
+          while (bits !== 0) { bits &= bits - 1; marked++ }
+        }
+        prev[w] = cur[w]
+      }
+    }
+    return marked
+  }
+
+  /**
+   * Returns all currently drawn `SunTile`s (level 0 first, then level 1, up to `maxTiles`) whose sun-projection
+   * footprint overlaps any box in `boxes` (#1776), used by `DynamicSbvRenderer.castSunShadows`.
+   */
+  dynamicTilesFor(boxes: readonly SunDynamicBox[], maxTiles = 16): SunTile[] {
+    if (!boxes.length || maxTiles <= 0) return []
+    const out: SunTile[] = []
+    const maxLevels = Math.min(2, this.levels)
+    const ux = this.u[0], uy = this.u[1], uz = this.u[2]
+    const vx = this.v[0], vy = this.v[1], vz = this.v[2]
+    for (let level = 0; level < maxLevels && out.length < maxTiles; level++) {
+      const seen = this.curDynScratch[level]
+      seen.fill(0)
+      const size = (1 << level) * SUN_TILE
+      const held = this.held[level]
+      for (let i = 0; i < boxes.length && out.length < maxTiles; i++) {
+        const b = boxes[i]
+        const mx = (b[0] + b[3]) * 0.5, my = (b[1] + b[4]) * 0.5, mz = (b[2] + b[5]) * 0.5
+        const hx = (b[3] - b[0]) * 0.5, hy = (b[4] - b[1]) * 0.5, hz = (b[5] - b[2]) * 0.5
+        const cu = mx * ux + my * uy + mz * uz
+        const cv = mx * vx + my * vy + mz * vz
+        const ru = Math.abs(hx * ux) + Math.abs(hy * uy) + Math.abs(hz * uz) + 2
+        const rv = Math.abs(hx * vx) + Math.abs(hy * vy) + Math.abs(hz * vz) + 2
+        const tx0 = Math.floor((cu - ru) / size)
+        const tx1 = Math.floor((cu + ru) / size)
+        const ty0 = Math.floor((cv - rv) / size)
+        const ty1 = Math.floor((cv + rv) / size)
+        for (let ty = ty0; ty <= ty1 && out.length < maxTiles; ty++) {
+          const slotY = mod(ty, this.tiles)
+          for (let tx = tx0; tx <= tx1 && out.length < maxTiles; tx++) {
+            const slotX = mod(tx, this.tiles)
+            const slot = slotX + this.tiles * slotY
+            const word = slot >> 5, bit = 1 << (slot & 31)
+            if ((seen[word] & bit) !== 0) continue
+            if (held[slot * 2] === tx && held[slot * 2 + 1] === ty && this.isDrawn(level, slot)) {
+              seen[word] |= bit
+              out.push({ level, slotX, slotY, tx, ty })
+            }
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  /** Records tiles that received a Dynamic SBV shadow overlay so a portal `trade()` refreshes them cleanly (#1776). */
+  recordDynamicShadowTiles(tiles: readonly SunTile[]): void {
+    for (let i = 0; i < tiles.length; i++) {
+      const t = tiles[i]
+      if (t.level < 0 || t.level >= this.levels) continue
+      const slot = t.slotX + this.tiles * t.slotY
+      this.prevDyn[t.level][slot >> 5] |= 1 << (slot & 31)
+    }
+  }
+
+  /** Clears a tile from `prevDyn` once its clean static depth has been restored (#1776). */
+  clearDynamicShadowTile(level: number, slotX: number, slotY: number): void {
+    if (level < 0 || level >= this.levels) return
+    const slot = slotX + this.tiles * slotY
+    this.prevDyn[level][slot >> 5] &= ~(1 << (slot & 31))
+  }
 
   /** Where a map's texels are counted from, for the shader: the anchor's place in the map, in texels, wrapped. And which tiles are drawn. */
   tell(level: number, anchor: V3): { base: [number, number]; drawn: Uint32Array } {

@@ -2630,7 +2630,7 @@ impl Bodies {
             }
             let world_cells = origin.world(b.pos);
             let scale_m = crate::sbv::L0_VOXEL_SCALE_M * (1u32 << (b.sbv_lod & 0x0f).min(6)) as f32;
-            let mut flags = crate::sbv::SBV_FLAG_ACTIVE;
+            let mut flags = crate::sbv::SBV_FLAG_ACTIVE | crate::sbv::SBV_FLAG_CAST_SHADOW;
             if b.asleep {
                 flags |= crate::sbv::SBV_FLAG_SLEEPING;
             }
