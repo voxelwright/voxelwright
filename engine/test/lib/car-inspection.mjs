@@ -69,4 +69,14 @@ export function assertStarterPaint(png, model = 'hoshi_wrt') {
   assert.ok(median(sample(177, 375, 44, 47, 2)) > 65, 'door paint must remain blue in shadow')
   const wheel = sample(277, 448, 33, 79, 1)
   assert.ok(wheel[Math.floor(wheel.length * .96)] - median(wheel) > 35, 'spokes must separate from the dark wheel')
+  // The centre badge should stand out from a textured grille. A solid black opening
+  // passes the contrast test alone, so also require visible variation within the mesh.
+  const spread = values => values[Math.floor(values.length * .9)] - values[Math.floor(values.length * .1)]
+  const grille = sample(517, 426, 43, 17, 1)
+  assert.ok(spread(grille) > 8 && median(sample(570, 426, 22, 21, 1)) > median(grille) + 30,
+    'the grille mesh and its centre badge must both be visible')
+  assert.ok(spread(sample(337, 400, 108, 44, 1)) > 180, 'the lamp needs a bright rim and a dark projector')
+  const seats = sample(292, 290, 111, 34, 1)
+  assert.ok(spread(seats) > 30 && median(sample(410, 273, 35, 50, 1)) > median(seats) + 20,
+    'the windshield must show both the seats and a strip reflection')
 }
