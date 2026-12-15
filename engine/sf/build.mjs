@@ -464,7 +464,7 @@ const landmarksPack = landmarksBin()
 writeFileSync(join(out, 'bay/landmarks.bin'), landmarksPack)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
-const rulesPack = placeRulesBin()
+const rulesPack = placeRulesBin(manifest.levels[0].tiles)
 writeFileSync(join(out, 'bay/rules.bin'), rulesPack)
 console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${rulesPack.length}B`)
 // Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs

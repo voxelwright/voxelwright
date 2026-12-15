@@ -78,7 +78,14 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   const heroes = heroesKept ?? readFileSync(join(here, 'sf', 'heroes.json'))
   const landmarks = landmarksKept ?? Buffer.from(landmarksBin())
   const tunnels = tunnelsKept ?? Buffer.from(tunnelsBin())
-  const rules = rulesKept ?? Buffer.from(placeRulesBin())
+  // A staged release may have no built rules. Use the same fine-tile
+  // digests as the static build, reading only under this pinned release.
+  const fallbackRules = async () => {
+    const response = await read(new URL(said.manifest ?? '', pointer))
+    const index = response.ok ? await response.json() : null
+    return Buffer.from(placeRulesBin(index?.levels?.[0]?.tiles))
+  }
+  const rules = rulesKept ?? await fallbackRules()
   const realm = JSON.parse(readFileSync(join(here, 'sf', 'realm.json'), 'utf8'))
   return {
     release, pointer, bytes, read, passed, heroes, squares, marks, kerbs, bridges, landmarks, tunnels, rules, map: mapBin, remote, cache, fetchOnce,

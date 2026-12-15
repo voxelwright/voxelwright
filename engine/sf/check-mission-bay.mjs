@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { ground } from '../ground.mjs'
+import { placeRulesBin } from './place-rules.mjs'
 
 const { values: { dist } } = parseArgs({ options: { dist: { type: 'string' } } })
 assert.ok(dist, 'supply --dist <current SF build>')
@@ -13,7 +16,17 @@ assert.equal(release, pin.release, 'use a fresh build of the pinned release')
 const core = await WebAssembly.compile(readFileSync(new URL('../page/core.wasm', import.meta.url)))
 const root = join(dist, 'sf/releases', release)
 const graph = JSON.parse(readFileSync(join(root, 'graph/552.7_4179.5.json')))
-const tiles = ['211_278', '213_277', '213_278', '214_279']
+const tiles = ['211_278', '214_279', '212_277', '213_277', '212_278', '213_278']
+const rules = readFileSync(join(dist, 'bay/rules.bin'))
+const listed = JSON.parse(readFileSync(join(root, 'manifest.json'))).levels[0].tiles
+const fallback = await ground(fileURLToPath(new URL('./pilot/', import.meta.url)))
+assert.ok(rules.equals(fallback.rules), 'the SF build and the server fallback must agree on place rules')
+// A changed or missing neighbour invalidates the whole cross-tile decision.
+for (const key of ['212_277', '213_277']) {
+  const changed = { ...listed, [key]: { sha256: '0'.repeat(64) } }
+  assert.deepEqual(placeRulesBin(changed), placeRulesBin({ '213_278': listed['213_278'] }))
+}
+assert.deepEqual(placeRulesBin({ '213_278': {} }), placeRulesBin(), 'missing survey for the small outlines')
 const ROAD = 0, PAVEMENT = 1, GRASS = 2, YARD = 6
 const errors = []
 let probes = 0
@@ -30,14 +43,23 @@ for (const cooked of [false, true]) {
     give(readFileSync(join(dist, 'bay', file + '.bin')))
     assert.ok(load() >= 0, file)
   }
-  for (const [index, key] of tiles.entries()) {
-    give(readFileSync(join(root, 'tiles/0', key + '.bay')))
-    if (cooked) {
-      const size = api.bay_cook(1)
-      assert.ok(size > 0, key)
-      give(new Uint8Array(api.memory.buffer, api.bay_cooked(), size).slice())
-    }
-    assert.equal(api.bay_load(), index + 1, key)
+  function tile(key) {
+    const bytes = readFileSync(join(root, 'tiles/0', key + '.bay'))
+    if (!cooked) return bytes
+    give(bytes)
+    const size = api.bay_cook(1)
+    assert.ok(size > 0, key)
+    return new Uint8Array(api.memory.buffer, api.bay_cooked(), size).slice()
+  }
+  // The page cooks in a worker without the place rules, then distributes
+  // the same bytes to cores that already hold those rules.
+  const packs = new Map(tiles.map(key => [key, tile(key)]))
+  give(rules)
+  assert.ok(api.world_rules_load() >= 0)
+  let held = 0
+  function load(key) {
+    give(packs.get(key))
+    assert.equal(api.bay_load(), ++held, key)
   }
   function probe(x, z) {
     const ptr = api.bay_street_probe(x, z)
@@ -50,15 +72,57 @@ for (const cooked of [false, true]) {
       errors.push({ cooked, label, x, z, drawn, ground, tag, high, trunk })
     }
   }
+  function open(x, z) {
+    const solid = api.world_kind(x, api.ground_at(x, z) + 25, z)
+    check(x, z, 'cleared footprint', (_, tag, rise) => tag === 0 && rise === 0 && solid === 0)
+  }
+  // Check the whole rotated outline at the half-metre survey centres.
+  const ring = [[532330, 694288], [532754, 693860], [533029, 694127], [532605, 694556]]
+  function sweep() {
+    let count = 0
+    for (let z = 693862; z < 694556; z += 5) {
+      for (let x = 532332; x < 533029; x += 5) {
+        if (ring.every(([ax, az], i) => {
+          const [bx, bz] = ring[(i + 1) % ring.length]
+          return (x + 0.5 - ax) * (bz - az) <= (z + 0.5 - az) * (bx - ax)
+        })) {
+          open(x, z)
+          count++
+        }
+      }
+    }
+    assert.equal(count, 9249)
+  }
+  function side(west) {
+    for (const x of west ? [532450, 532499] : [532500, 532700]) open(x, 694200)
+    check(west ? 532490 : 532510, 692512, 'low roof across seam', (_, tag, rise) => tag === 1 && rise === 76)
+    check(west ? 532499 : 532500, 696760, 'high roof across seam', (_, tag, rise) => tag === 1 && rise === (west ? 274 : 273))
+  }
+  // Hold each side alone and together. Reuse the same cooked bytes on reload.
+  for (const [first, second] of [[212, 213], [213, 212]]) {
+    for (const row of [277, 278]) load(first + '_' + row)
+    side(first === 212)
+    for (const row of [277, 278]) load(second + '_' + row)
+    side(true)
+    side(false)
+    sweep()
+    if (first === 212) {
+      for (const col of [212, 213]) {
+        for (const row of [277, 278]) assert.equal(api.bay_drop(col * 2500, row * 2500, 10), --held)
+        if (col === 212) side(false)
+      }
+    }
+  }
+  load('211_278')
+  load('214_279')
   // The two thin Channel sections and the isolated structures on either side
   // of Nelson Rising Lane have ground returns throughout their old outlines.
   for (const [x, z] of [
     [527638, 696426], [527732, 696352], [532623, 695517], [532706, 695479],
     [533584, 696698], [533745, 696662], [533976, 696707], [534146, 696800],
-  ]) {
-    const solid = api.world_kind(x, api.ground_at(x, z) + 25, z)
-    check(x, z, 'cleared footprint', (_, tag, rise) => tag === 0 && rise === 0 && solid === 0)
-  }
+    [534019, 696666], [534033, 696665], [533933, 696798], [533952, 696814], [533967, 696822],
+  ]) open(x, z)
+  check(533977, 696862, 'tree beside the small outline', (_, tag, rise, trunk) => tag === 4 && trunk && rise === 99)
   // The low building behind the Channel pair and the larger one beyond it
   // have continuous roof returns at 4.2 and 8 m respectively.
   for (const [x, z, height] of [[527700, 696274, 42], [527866, 695994, 80]]) {
@@ -101,5 +165,5 @@ for (const cooked of [false, true]) {
     }
   }
 }
-assert.deepEqual(errors, [], 'Mission Bay coverage')
+assert.deepEqual(errors.slice(0, 10), [], `Mission Bay coverage, ${errors.length} failed probes`)
 console.log(`Mission Bay: ${probes} probes passed across raw and cooked tiles, release ${release.slice(0, 12)}`)
