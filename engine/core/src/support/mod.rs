@@ -24,8 +24,8 @@ mod sync;
 pub use brick_graph::{
     BrickFailureReason, BrickGraph, BrickSummary, DetachedBrickCluster, FACE_DIRS, FACE_MASKS,
     FACE_XM, FACE_XP, FACE_YM, FACE_YP, FACE_ZM, FACE_ZP, BrickStructuralResult,
-    StressFailureEdge, brick_face_occ, density_g, dilate_brick, face_abut_count, flood_brick,
-    opposite_face, split_brick_components,
+    StressFailureEdge, brick_face_occ, checked_brick_bounds, density_g, dilate_brick,
+    face_abut_count, flood_brick, opposite_face, split_brick_components,
 };
 
 pub(crate) use far::release_far_waves_with_kind;

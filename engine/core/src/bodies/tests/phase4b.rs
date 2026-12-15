@@ -365,10 +365,12 @@ fn heavy_slab_stacking_stability_and_clean_sleep_wake() {
     let mut ids = Vec::new();
     for level in 0..4 {
         let y0 = 2401 + level * 4;
-        let id = bodies.spawn(vec![kind(CONCRETE, OWN); 12 * 4 * 12], [12, 4, 12], [700, y0, 4040], false);
+        let h = bodies
+            .register_region(vec![kind(CONCRETE, OWN); 12 * 4 * 12], [12, 4, 12], [700, y0, 4040], 10 + level as u32, 0)
+            .expect("register stacked slab");
+        let id = bodies.detach_region(h, [0.0; 3], [0.0; 3]).expect("detach stacked slab");
         let idx = bodies.list.iter().position(|b| b.id == id).unwrap();
         bodies.list[idx].persist_sleep = true;
-        bodies.list[idx].sbv_dynamic = true;
         ids.push(id);
     }
 
@@ -394,7 +396,9 @@ fn heavy_slab_stacking_stability_and_clean_sleep_wake() {
     assert_eq!(bodies.asleep_unsupported(), 0, "no stacked sleeper may be unsupported");
 
     // Disturb the bottom slab -> entire stacked island must wake cleanly.
-    assert!(bodies.kick(ids[0], [45.0, 0.0, 0.0]));
+    let bot_idx = bodies.list.iter().position(|b| b.id == ids[0]).unwrap();
+    bodies.list[bot_idx].vel[0] = 45.0;
+    bodies.wake_body_id(ids[0]);
     bodies.advance(STEP);
     let awake_count = ids
         .iter()
@@ -451,12 +455,18 @@ fn heavy_slab_onto_2ton_car_mass_ratio_impact_is_bounded() {
         };
 
         // Drop a heavy concrete slab centered over the car roof from ~2.5 m above.
-        let slab_id = bodies.spawn(
-            vec![kind(CONCRETE, OWN); 24 * 6 * 24],
-            [24, 6, 24],
-            [712, 2440, 4054],
-            false,
-        );
+        let slab_h = bodies
+            .register_region(
+                vec![kind(CONCRETE, OWN); 24 * 6 * 24],
+                [24, 6, 24],
+                [712, 2440, 4054],
+                77,
+                0,
+            )
+            .expect("register heavy slab");
+        let slab_id = bodies
+            .detach_region(slab_h, [0.0; 3], [0.0; 3])
+            .expect("detach heavy slab");
         {
             let s_idx = bodies.list.iter().position(|b| b.id == slab_id).unwrap();
             let cur_m = 1.0 / bodies.list[s_idx].inv_mass;
@@ -468,7 +478,6 @@ fn heavy_slab_onto_2ton_car_mass_ratio_impact_is_bounded() {
                 }
             }
             bodies.list[s_idx].persist_sleep = true;
-            bodies.list[s_idx].sbv_dynamic = true;
         }
 
         let mut max_car_speed = 0.0f32;
@@ -636,5 +645,229 @@ fn batched_rubble_restamping_over_surveyed_road_spline_and_car_climb() {
     assert!(
         max_chassis_y > baseline_y + 0.35 && max_up_vel > 1.0,
         "car must climb/bounce over settled rubble rather than clipping flat through it: max_y={max_chassis_y:.2} vs base={baseline_y:.2}, max_up_vel={max_up_vel:.2}"
+    );
+}
+
+#[test]
+fn review_regressions_structural_release_seam_rubble_and_final_round() {
+    use crate::kinds::{GLASS, ROCK, RUBBLE};
+
+    // Finding 3: Full glass brick with 4 independent single-cell lateral contacts against grounded rock
+    // must tear all 4 overloaded contacts AND run post-loop connectivity so it detaches cleanly.
+    let mut g4 = BrickGraph::new([0, 0, 0], [3, 3, 3]);
+    // Grounded rock neighbors on -X, +X, -Z, +Z each touching center brick (1,1,1) by exactly 1 voxel.
+    // Lane order: x + 4*z + 16*y.
+    let lane_bit = |x: u32, y: u32, z: u32| 1u64 << (x + 4 * z + 16 * y);
+    g4.set_brick(0, 1, 1, lane_bit(3, 0, 0), ROCK, true); // -X neighbor's +X face
+    g4.set_brick(2, 1, 1, lane_bit(0, 0, 0), ROCK, true); // +X neighbor's -X face
+    g4.set_brick(1, 1, 0, lane_bit(0, 0, 3), ROCK, true); // -Z neighbor's +Z face
+    g4.set_brick(1, 1, 2, lane_bit(0, 0, 0), ROCK, true); // +Z neighbor's -Z face
+    g4.set_brick(1, 1, 1, u64::MAX, GLASS, false);
+    let r4 = g4.evaluate();
+    assert_eq!(
+        r4.detached.len(),
+        1,
+        "4-contact overloaded glass brick must detach after final stress round connectivity pass, got {r4:?}"
+    );
+
+    // Finding 8: Seam brick containing BOTH a disconnected grounded rock voxel and a sideways-supported
+    // rubble voxel must keep per-component material & rubble flags isolated.
+    let mut g_seam = BrickGraph::new([0, 0, 0], [3, 2, 2]);
+    g_seam.set_brick(0, 0, 0, u64::MAX, ROCK, true);
+    let mut seam_cells = [0 as Kind; 64];
+    // Sideways-touching rubble voxel at local (0, 0, 0) abutting grounded brick (0, 0, 0) on -X.
+    seam_cells[0] = kind(BRICK, OWN) | RUBBLE;
+    // Disconnected grounded rock voxel at local (3, 3, 3) in the same brick.
+    seam_cells[3 + 4 * 3 + 16 * 3] = kind(ROCK, OWN);
+    g_seam.set_brick_cells(1, 0, 0, &seam_cells, false);
+    let r_seam = g_seam.evaluate();
+    assert_eq!(
+        r_seam.detached.len(),
+        1,
+        "disconnected grounded rock voxel must not clear is_rubble on sibling component, got {r_seam:?}"
+    );
+    assert_eq!(r_seam.detached[0].cell_count, 1);
+
+    // Finding 10: i32-overflowing coordinate bounds must be rejected cleanly without wrapping.
+    let mut bodies = Bodies::new();
+    let wrap_res = bodies.evaluate_brick_structure([i32::MAX - 3, 0, 0], [2, 1, 1], true);
+    assert!(wrap_res.detached.is_empty(), "overflowing bounds must not wrap and sample negative coordinates");
+    assert!(
+        bodies
+            .register_region(vec![kind(BRICK, OWN); 64], [4, 4, 4], [i32::MAX - 2, 0, 0], 1, 0)
+            .is_none(),
+        "register_region must reject overflowing world bounds"
+    );
+
+    // Finding 1: release_brick_structure clears static ground and spawns a Dynamic SBV;
+    // detach_region also clears static ground ownership immediately.
+    flat_asphalt_plain(&mut bodies, 2400);
+    let mut wall = Vec::new();
+    for y in 2408..2412 {
+        for z in 4010..4014 {
+            wall.push(Run { x0: 660, x1: 664, y, z, kind: kind(BRICK, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(wall), false, None);
+    assert!(bodies.ground.solid_no_alloc(661, 2409, 4011));
+    let (detached_n, spawned) = bodies.release_brick_structure([656, 2400, 4008], [3, 4, 3], true);
+    assert_eq!(detached_n, 1);
+    assert_eq!(spawned.len(), 1);
+    assert!(!bodies.ground.solid_no_alloc(661, 2409, 4011), "released brick cluster must clear static collision");
+    assert_eq!(bodies.active_sbv_count(), 1);
+
+    // RegionHandle detach clears occupied static region immediately.
+    let mut reg_runs = Vec::new();
+    for y in 2404..2408 {
+        for z in 4020..4024 {
+            reg_runs.push(Run { x0: 680, x1: 684, y, z, kind: kind(CONCRETE, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(reg_runs), false, None);
+    assert!(bodies.ground.solid_no_alloc(681, 2405, 4021));
+    let rh = bodies
+        .register_region(vec![kind(CONCRETE, OWN); 64], [4, 4, 4], [680, 2404, 4020], 42, 0)
+        .unwrap();
+    assert!(bodies.detach_region(rh, [0.0; 3], [0.0; 3]).is_some());
+    assert!(!bodies.ground.solid_no_alloc(681, 2405, 4021), "detach_region must transfer static collision ownership");
+}
+
+#[test]
+fn review_regressions_carve_budget_handles_and_rubble_reconcile() {
+    // Finding 2: Carving a registered Dynamic SBV propagates sbv_dynamic to both halves so ALL settled
+    // cells are captured in the paged rubble stamp.
+    let mut bodies = Bodies::new();
+    flat_asphalt_plain(&mut bodies, 2400);
+    let h = bodies
+        .register_region(vec![kind(BRICK, OWN); 9 * 4 * 4], [9, 4, 4], [680, 2405, 4040], 11, 0)
+        .unwrap();
+    let id = bodies.detach_region(h, [0.0; 3], [0.0; 3]).unwrap();
+    let removed = bodies.carve_plane(id, [684.5, 2407.0, 4042.0], [1.0, 0.0, 0.0], 1.1);
+    assert!(removed > 0, "carve_plane must slice the 9x4x4 SBV through its center");
+    assert_eq!(bodies.active_sbv_count(), 2, "both carved halves must remain tracked Dynamic SBVs");
+    for _ in 0..360 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if bodies.active_sbv_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(bodies.active_sbv_count(), 0);
+    let runs = bodies.drain_rubble_stamp_runs();
+    let stamped_cells: i32 = runs.iter().map(|r| r.x1 - r.x0).sum();
+    let expected_cells = (9 * 4 * 4 - removed) as i32;
+    assert_eq!(
+        stamped_cells, expected_cells,
+        "drained rubble stamp must include all settled cells from both carved SBV halves"
+    );
+
+    // Finding 4: Unified eligibility + reserve-before-consume when jointed + tier downgrade enforcement.
+    let mut b2 = Bodies::new();
+    flat_asphalt_plain(&mut b2, 2400);
+    b2.set_sbv_budget(1);
+    // Ordinary non-SBV spawned body must NOT steal the sole SBV descriptor slot.
+    let _plain = b2.spawn(vec![kind(BRICK, OWN); 64], [4, 4, 4], [660, 2420, 4020], true);
+    let h_a = b2
+        .register_region(vec![kind(CONCRETE, OWN); 64], [4, 4, 4], [680, 2420, 4020], 201, 0)
+        .unwrap();
+    let id_a = b2.detach_region(h_a, [0.0; 3], [0.0; 3]).expect("plain body must not block SBV");
+    let descs = b2.sync_dynamic_sbvs();
+    assert_eq!(descs.len(), 1);
+    assert_eq!(descs[0].body_id, id_a);
+
+    // Joint the sole SBV to the static world -> second detach must fail cleanly WITHOUT consuming handle.
+    let _jid = b2.joints.add(crate::joints::Joint::fixed(
+        0,
+        id_a,
+        [682.0, 2422.0, 4022.0],
+        [0.0, 0.0, 0.0],
+        crate::joints::FixedJoint::default(),
+    ));
+    let h_b = b2
+        .register_region(vec![kind(CONCRETE, OWN); 64], [4, 4, 4], [700, 2420, 4020], 202, 0)
+        .unwrap();
+    assert_eq!(b2.detach_region(h_b, [0.0; 3], [0.0; 3]), None, "must refuse detach when all SBVs are jointed");
+    assert_eq!(b2.regions.state(h_b), Some(RegionState::Attached), "handle must stay Attached on refused detach");
+    assert_eq!(b2.active_sbv_count(), 1);
+    assert_eq!(b2.sync_dynamic_sbvs().len(), 1);
+
+    // Switching 30 active SBVs to Phone tier must immediately drop active count & descriptors to 24.
+    let mut b3 = Bodies::new();
+    flat_asphalt_plain(&mut b3, 2400);
+    for i in 0..30 {
+        let h = b3
+            .register_region(vec![kind(BRICK, OWN); 64], [4, 4, 4], [650 + (i % 10) * 6, 2420, 4010 + (i / 10) * 6], 300 + i as u32, 0)
+            .unwrap();
+        assert!(b3.detach_region(h, [0.0; 3], [0.0; 3]).is_some());
+    }
+    assert_eq!(b3.active_sbv_count(), 30);
+    b3.set_budget(Tier::Phone, 16, 0, 0);
+    assert_eq!(b3.active_sbv_count(), DEFAULT_SBV_LIMIT_PHONE);
+    assert_eq!(b3.sync_dynamic_sbvs().len(), DEFAULT_SBV_LIMIT_PHONE);
+
+    // Findings 5 & 9: Pending rubble must never resurrect cells cleared by later edits, failed stamp
+    // must preserve pending batch for retry, and >256-sector batches partition cleanly.
+    let mut b4 = Bodies::new();
+    flat_asphalt_plain(&mut b4, 2400);
+    let hs = b4
+        .register_region(vec![kind(BRICK, OWN); 4 * 4 * 4], [4, 4, 4], [690, 2404, 4040], 401, 0)
+        .unwrap();
+    assert!(b4.detach_region(hs, [0.0, -2.0, 0.0], [0.0; 3]).is_some());
+    for _ in 0..300 {
+        b4.out.clear();
+        b4.advance(1.0 / 60.0);
+        if b4.active_sbv_count() == 0 {
+            break;
+        }
+    }
+    assert!(!b4.rubble_stamp_pending.is_empty());
+    let sample = b4.rubble_stamp_pending[0];
+    // Destroy one settled cell via authoritative edit BEFORE stamping.
+    b4.ground.push(
+        Edit::Runs(vec![Run { x0: sample.x0, x1: sample.x0 + 1, y: sample.y, z: sample.z, kind: 0 }]),
+        false,
+        None,
+    );
+    let mut store = crate::paged::Store::new(1 << 20);
+    let mut scratch = Scratch::new();
+    let mut packet = Vec::new();
+    // Out-of-sequence intent (99 instead of 1) must fail WITHOUT discarding pending runs.
+    let err = b4.stamp_settled_rubble_into_paged(&mut store, 99, &mut scratch, &mut packet);
+    assert!(err.is_err(), "out-of-sequence intent must fail");
+    assert!(!b4.rubble_stamp_pending.is_empty(), "failed stamp must preserve pending rubble runs");
+    // Retry with valid intent=1 succeeds and does NOT resurrect the cleared cell.
+    let stamped = b4
+        .stamp_settled_rubble_into_paged(&mut store, 1, &mut scratch, &mut packet)
+        .expect("retry stamp with valid intent must succeed");
+    assert!(stamped > 0);
+    assert_eq!(store.sample_kind(sample.x0, sample.y, sample.z), 0, "cleared cell must not be resurrected");
+    assert_eq!(b4.ground.kind_no_alloc(sample.x0, sample.y, sample.z), 0);
+
+    // 256-sector partition check: 260 distinct sectors split cleanly into 256 + 4.
+    let wide_runs: Vec<Run> = (0..260)
+        .map(|i| Run { x0: i * 64 + 1, x1: i * 64 + 2, y: 10, z: 10, kind: kind(BRICK, OWN) })
+        .collect();
+    let (batch, rem) = Bodies::partition_runs_by_sector_limit(wide_runs, 256);
+    assert_eq!(batch.len(), 256);
+    assert_eq!(rem.len(), 4);
+
+    // Finding 11: Generational handles retire exhausted slots instead of wrapping to generation 1.
+    let mut b5 = Bodies::new();
+    b5.set_sbv_budget(1);
+    let first = b5
+        .register_region(vec![kind(BRICK, OWN); 64], [4, 4, 4], [680, 2420, 4040], 1, 0)
+        .unwrap();
+    assert!(b5.detach_region(first, [0.0; 3], [0.0; 3]).is_some());
+    for i in 1..=4100u32 {
+        let h = b5
+            .register_region(vec![kind(BRICK, OWN); 64], [4, 4, 4], [680, 2420, 4040], 1 + i, 0)
+            .unwrap();
+        assert_ne!(h, first, "stale generational handle must never be re-minted on iteration {i}");
+        assert!(b5.detach_region(h, [0.0; 3], [0.0; 3]).is_some());
+    }
+    assert_eq!(
+        b5.detach_region(first, [0.0; 3], [0.0; 3]),
+        None,
+        "original stale handle must stay permanently rejected after >4095 registrations"
     );
 }

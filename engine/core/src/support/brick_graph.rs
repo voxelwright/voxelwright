@@ -9,12 +9,26 @@
 //! branching, guaranteeing identical collapse outcomes across `min` → `ultra` and every host.
 
 use super::{Region, is_ground, rank};
+use crate::hash::FastMap;
 use crate::kinds::{
     BRICK, CONCRETE, GLASS, LEAVES, PLASTER, ROCK, ROOFING, STEEL, WOOD, bears, carries, material,
     rubble, spans, weighs,
 };
 use crate::tree::Kind;
 use std::collections::VecDeque;
+
+/// Validates that `low_cell[a] + dims[a] * 4` does not overflow `i32` on any axis (#1777).
+/// Returns the exclusive upper cell bound `[hi_x, hi_y, hi_z]` when valid.
+#[inline]
+pub fn checked_brick_bounds(low_cell: [i32; 3], dims: [usize; 3]) -> Option<[i32; 3]> {
+    let mut hi = [0i32; 3];
+    for a in 0..3 {
+        let span_cells = dims[a].checked_mul(4)?;
+        let span_i32 = i32::try_from(span_cells).ok()?;
+        hi[a] = low_cell[a].checked_add(span_i32)?;
+    }
+    Some(hi)
+}
 
 /// 6-face bitmasks inside a `4³` brick (`bit = x + 4*z + 16*y`, matching `paged/codec.rs`).
 /// Face index order matches `paged/sector.rs`: `0=-X, 1=+X, 2=-Y, 3=+Y, 4=-Z, 5=+Z`.
@@ -376,6 +390,16 @@ pub struct BrickStructuralResult {
     pub stress_rounds: u32,
 }
 
+/// Per-component physical properties inside a fractured seam brick (`internal_components > 1`).
+#[derive(Clone, Copy, Debug)]
+struct SeamComponent {
+    occ: u64,
+    mat: u8,
+    grounded: bool,
+    is_rubble: bool,
+    mass_g: u32,
+}
+
 /// Dense `4³`-brick grid for deterministic brick-level 6-face connectivity and stress propagation.
 pub struct BrickGraph {
     /// World cell coordinate of brick `(0, 0, 0)` (aligned to 4-cell brick origin).
@@ -383,6 +407,8 @@ pub struct BrickGraph {
     /// Grid dimensions in bricks `[bx, by, bz]`.
     pub dims: [usize; 3],
     pub bricks: Vec<BrickSummary>,
+    /// Exact per-component properties only for fractured seam bricks (`internal_components > 1`).
+    seam_components: FastMap<usize, Vec<SeamComponent>>,
 }
 
 #[derive(Clone, Copy)]
@@ -412,6 +438,7 @@ impl BrickGraph {
             low_cell,
             dims,
             bricks: vec![BrickSummary::default(); total],
+            seam_components: FastMap::default(),
         }
     }
 
@@ -427,15 +454,62 @@ impl BrickGraph {
         }
         let idx = self.brick_index(bx, by, bz);
         self.bricks[idx] = BrickSummary::from_mask(occ, mat, grounded);
+        self.seam_components.remove(&idx);
     }
 
     /// Sets one brick from 64 `Kind` cells in brick lane order (`x + 4*z + 16*y`).
+    /// For fractured seam bricks (`internal_components > 1`), computes exact per-component material,
+    /// grounding, rubble flag, and mass so disconnected voxels never cross-contaminate (#1777).
     pub fn set_brick_cells(&mut self, bx: usize, by: usize, bz: usize, cells: &[Kind; 64], grounded: bool) {
         if bx >= self.dims[0] || by >= self.dims[1] || bz >= self.dims[2] {
             return;
         }
         let idx = self.brick_index(bx, by, bz);
-        self.bricks[idx] = BrickSummary::from_cells(cells, grounded);
+        let summary = BrickSummary::from_cells(cells, grounded);
+        if summary.internal_components > 1 {
+            let (comps, n_comps) = split_brick_components(summary.occ);
+            let mut per_comp = Vec::with_capacity(n_comps);
+            for &comp in &comps[..n_comps] {
+                let mut c_grounded = false;
+                let mut any_non_rubble = false;
+                let mut best_kind: Kind = 0;
+                let mut best_rank = 0u32;
+                let mut c_mass_g = 0u32;
+                let mut bits = comp;
+                while bits != 0 {
+                    let bit = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let k = cells[bit];
+                    if k == 0 {
+                        continue;
+                    }
+                    if is_ground(k) || (grounded && bit < 16) {
+                        c_grounded = true;
+                    } else {
+                        c_mass_g = c_mass_g.saturating_add(density_g(material(k)));
+                        if !rubble(k) {
+                            any_non_rubble = true;
+                        }
+                    }
+                    let r = rank(k);
+                    if best_kind == 0 || r > best_rank {
+                        best_kind = k;
+                        best_rank = r;
+                    }
+                }
+                per_comp.push(SeamComponent {
+                    occ: comp,
+                    mat: material(best_kind),
+                    grounded: c_grounded,
+                    is_rubble: !c_grounded && !any_non_rubble,
+                    mass_g: if c_grounded { 0 } else { c_mass_g },
+                });
+            }
+            self.seam_components.insert(idx, per_comp);
+        } else {
+            self.seam_components.remove(&idx);
+        }
+        self.bricks[idx] = summary;
     }
 
     /// Builds a `BrickGraph` from a voxel [`Region`]. When `ground_bottom` is true, any brick on
@@ -446,6 +520,9 @@ impl BrickGraph {
             r.size[1].div_ceil(4),
             r.size[2].div_ceil(4),
         ];
+        if checked_brick_bounds(r.low, dims).is_none() {
+            return Self::new(r.low, [0, 0, 0]);
+        }
         let mut graph = Self::new(r.low, dims);
         for by in 0..dims[1] {
             for bz in 0..dims[2] {
@@ -494,22 +571,25 @@ impl BrickGraph {
         dims: [usize; 3],
         ground_bottom: bool,
     ) -> Self {
+        if checked_brick_bounds(low_cell, dims).is_none() {
+            return Self::new(low_cell, [0, 0, 0]);
+        }
         let mut graph = Self::new(low_cell, dims);
         for by in 0..dims[1] {
-            let cy0 = low_cell[1].wrapping_add((by * 4) as i32);
+            let cy0 = low_cell[1] + (by * 4) as i32;
             for bz in 0..dims[2] {
-                let cz0 = low_cell[2].wrapping_add((bz * 4) as i32);
+                let cz0 = low_cell[2] + (bz * 4) as i32;
                 for bx in 0..dims[0] {
-                    let cx0 = low_cell[0].wrapping_add((bx * 4) as i32);
+                    let cx0 = low_cell[0] + (bx * 4) as i32;
                     let mut cells = [0 as Kind; 64];
                     let mut any = false;
                     for ly in 0..4 {
                         for lz in 0..4 {
                             for lx in 0..4 {
                                 let k = ground.kind_no_alloc(
-                                    cx0.wrapping_add(lx as i32),
-                                    cy0.wrapping_add(ly as i32),
-                                    cz0.wrapping_add(lz as i32),
+                                    cx0 + lx as i32,
+                                    cy0 + ly as i32,
+                                    cz0 + lz as i32,
                                 );
                                 if k != 0 {
                                     cells[lx + 4 * lz + 16 * ly] = k;
@@ -537,22 +617,25 @@ impl BrickGraph {
         dims: [usize; 3],
         ground_bottom: bool,
     ) -> Self {
+        if checked_brick_bounds(low_cell, dims).is_none() {
+            return Self::new(low_cell, [0, 0, 0]);
+        }
         let mut graph = Self::new(low_cell, dims);
         for by in 0..dims[1] {
-            let cy0 = low_cell[1].wrapping_add((by * 4) as i32);
+            let cy0 = low_cell[1] + (by * 4) as i32;
             for bz in 0..dims[2] {
-                let cz0 = low_cell[2].wrapping_add((bz * 4) as i32);
+                let cz0 = low_cell[2] + (bz * 4) as i32;
                 for bx in 0..dims[0] {
-                    let cx0 = low_cell[0].wrapping_add((bx * 4) as i32);
+                    let cx0 = low_cell[0] + (bx * 4) as i32;
                     let mut cells = [0 as Kind; 64];
                     let mut any = false;
                     for ly in 0..4 {
                         for lz in 0..4 {
                             for lx in 0..4 {
                                 let k = store.sample_kind(
-                                    cx0.wrapping_add(lx as i32),
-                                    cy0.wrapping_add(ly as i32),
-                                    cz0.wrapping_add(lz as i32),
+                                    cx0 + lx as i32,
+                                    cy0 + ly as i32,
+                                    cz0 + lz as i32,
                                 );
                                 if k != 0 {
                                     cells[lx + 4 * lz + 16 * ly] = k;
@@ -577,7 +660,7 @@ impl BrickGraph {
     pub fn evaluate(&self) -> BrickStructuralResult {
         let [dx, dy, dz] = self.dims;
         let total = dx.saturating_mul(dy).saturating_mul(dz);
-        if total == 0 || self.bricks.len() < total {
+        if total == 0 || self.bricks.len() < total || checked_brick_bounds(self.low_cell, self.dims).is_none() {
             return BrickStructuralResult::default();
         }
 
@@ -607,26 +690,40 @@ impl BrickGraph {
                         });
                     } else {
                         seam_bricks_split += 1;
-                        let (comps, n_comps) = split_brick_components(b.occ);
-                        let total_non_ground = (b.occ & !b.ground_mask).count_ones().max(1) as u64;
-                        for &comp in &comps[..n_comps] {
-                            let c_grounded = (comp & b.ground_mask) != 0;
-                            let c_non_ground = (comp & !b.ground_mask).count_ones() as u64;
-                            let c_mass = if c_grounded {
-                                0
-                            } else {
-                                (u64::from(b.mass_g).saturating_mul(c_non_ground) + total_non_ground / 2)
-                                    / total_non_ground
-                            };
-                            nodes.push(GraphNode {
-                                bpos: [bx, by, bz],
-                                occ: comp,
-                                mat: b.dominant_mat,
-                                grounded: c_grounded,
-                                is_rubble: b.is_rubble,
-                                is_leaves: b.dominant_mat == LEAVES,
-                                mass_g: c_mass,
-                            });
+                        if let Some(comps) = self.seam_components.get(&bidx) {
+                            for c in comps {
+                                nodes.push(GraphNode {
+                                    bpos: [bx, by, bz],
+                                    occ: c.occ,
+                                    mat: c.mat,
+                                    grounded: c.grounded,
+                                    is_rubble: c.is_rubble,
+                                    is_leaves: c.mat == LEAVES,
+                                    mass_g: u64::from(c.mass_g),
+                                });
+                            }
+                        } else {
+                            let (comps, n_comps) = split_brick_components(b.occ);
+                            let total_non_ground = (b.occ & !b.ground_mask).count_ones().max(1) as u64;
+                            for &comp in &comps[..n_comps] {
+                                let c_grounded = (comp & b.ground_mask) != 0;
+                                let c_non_ground = (comp & !b.ground_mask).count_ones() as u64;
+                                let c_mass = if c_grounded {
+                                    0
+                                } else {
+                                    (u64::from(b.mass_g).saturating_mul(c_non_ground) + total_non_ground / 2)
+                                        / total_non_ground
+                                };
+                                nodes.push(GraphNode {
+                                    bpos: [bx, by, bz],
+                                    occ: comp,
+                                    mat: b.dominant_mat,
+                                    grounded: c_grounded,
+                                    is_rubble: !c_grounded && b.is_rubble,
+                                    is_leaves: b.dominant_mat == LEAVES,
+                                    mass_g: c_mass,
+                                });
+                            }
                         }
                     }
                     brick_node_range[bidx] = (start, nodes.len());
@@ -682,7 +779,7 @@ impl BrickGraph {
         // 3. Deterministic multi-round connectivity + load-bearing stress propagation.
         const UNREACHED: u16 = u16::MAX;
         const MAX_BUCKETS: usize = 128;
-        const MAX_STRESS_ROUNDS: u32 = 4;
+        const MAX_STRESS_ROUNDS: u32 = 6;
 
         let mut cost = vec![UNREACHED; n_nodes];
         let mut parent = vec![usize::MAX; n_nodes];
@@ -698,18 +795,25 @@ impl BrickGraph {
         let mut overloaded_edges: Vec<StressFailureEdge> = Vec::new();
         let mut max_stress_permille = 0u32;
         let mut stress_rounds = 0u32;
+        let mut last_round_torn = false;
 
         let mut buckets: Vec<VecDeque<usize>> = (0..MAX_BUCKETS).map(|_| VecDeque::new()).collect();
 
-        for round in 0..MAX_STRESS_ROUNDS {
-            stress_rounds = round + 1;
+        let run_connectivity = |adj: &[Vec<GraphEdge>],
+                                cost: &mut [u16],
+                                parent: &mut [usize],
+                                parent_face: &mut [u8],
+                                parent_area: &mut [u8],
+                                settled: &mut [bool],
+                                order: &mut Vec<usize>,
+                                buckets: &mut [VecDeque<usize>]| {
             cost.fill(UNREACHED);
             parent.fill(usize::MAX);
             parent_face.fill(0);
             parent_area.fill(0);
             settled.fill(false);
             order.clear();
-            for q in &mut buckets {
+            for q in buckets.iter_mut() {
                 q.clear();
             }
 
@@ -766,6 +870,20 @@ impl BrickGraph {
                     }
                 }
             }
+        };
+
+        for round in 0..MAX_STRESS_ROUNDS {
+            stress_rounds = round + 1;
+            run_connectivity(
+                &adj,
+                &mut cost,
+                &mut parent,
+                &mut parent_face,
+                &mut parent_area,
+                &mut settled,
+                &mut order,
+                &mut buckets,
+            );
 
             // Reverse topological load + signed horizontal bending-moment propagation in pure integer grams / g·cells.
             // Symmetric loads on opposite sides of a column cancel cleanly (`+Mx - Mx = 0`), while asymmetric
@@ -940,9 +1058,25 @@ impl BrickGraph {
                 }
             }
 
+            last_round_torn = torn_any;
             if !torn_any {
                 break;
             }
+        }
+
+        // Recompute connectivity once more if the final stress round tore edges, so nodes whose
+        // last remaining support broke on the final round are classified as detached (#1777).
+        if last_round_torn {
+            run_connectivity(
+                &adj,
+                &mut cost,
+                &mut parent,
+                &mut parent_face,
+                &mut parent_area,
+                &mut settled,
+                &mut order,
+                &mut buckets,
+            );
         }
 
         // 4. Group all unreached nodes into 6-connected detached brick clusters (deterministic order).

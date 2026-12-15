@@ -154,17 +154,72 @@ test('Batched rubble re-stamping into paged::Store advances world_rev and update
   assert.ok(solidAboveFloor > 10, `confirmed peer must see settled rubble in static collision, got ${solidAboveFloor} cells`)
 })
 
-test('Brick-level structural check over Wasm FFI detects disconnected islands and guards bad bounds', async () => {
+test('Brick-level structural check over Wasm FFI releases disconnected islands and guards bad/overflowing bounds', async () => {
   const core = await instantiate()
   assert.equal(core.bodies_structural_brick_check(0, 0, 0, 0, 4, 4), -1, 'zero dim rejected')
   assert.equal(core.bodies_structural_brick_check(0, 0, 0, 33, 4, 4), -1, 'oversized dim rejected')
+  assert.equal(core.bodies_structural_brick_check(2147483644, 0, 0, 2, 1, 1), -1, 'overflowing i32 bounds rejected')
+  assert.equal(core.bodies_region_register(1, 2147483644, 0, 0, 8, 4, 4, BRICK_KIND), 0, 'overflowing region bounds rejected')
 
   writeEditBox(core, 640, 656, 2400, 2401, 4000, 4016, ASPHALT_KIND)
   // Intact pillar anchored on floor y=2400 -> 0 detached clusters.
   writeEditBox(core, 644, 648, 2401, 2409, 4004, 4008, BRICK_KIND)
   assert.equal(core.bodies_structural_brick_check(640, 2400, 4000, 4, 4, 4), 0)
 
-  // Floating brick island above air gap -> 1 detached cluster.
+  // Floating brick island above air gap -> released into 1 Dynamic SBV and cleared from static ground.
   writeEditBox(core, 648, 652, 2410, 2414, 4004, 4008, BRICK_KIND)
+  assert.equal(core.world_solid(649, 2411, 4005), 1)
   assert.equal(core.bodies_structural_brick_check(640, 2400, 4000, 4, 4, 4), 1)
+  assert.equal(core.world_solid(649, 2411, 4005), 0, 'released cluster must clear static collision')
+  assert.equal(core.bodies_sbv_sync(), 1, 'released cluster must become an active Dynamic SBV')
+  assert.equal(core.bodies_structural_brick_check(640, 2400, 4000, 4, 4, 4), 0, 'second check sees nothing left')
+})
+
+test('Rubble stamp retry, post-drain edit reconciliation, and world_forget isolation over Wasm FFI', async () => {
+  const core = await instantiate()
+  assert.equal(core.paged_open(1 << 20), 1)
+  writeEditBox(core, 640, 760, 2398, 2401, 4000, 4100, ASPHALT_KIND)
+
+  // Verify RegionHandle detach clears static collision ownership immediately.
+  writeEditBox(core, 690, 694, 2404, 2408, 4040, 4044, BRICK_KIND)
+  assert.equal(core.world_solid(691, 2405, 4041), 1)
+  const h = core.bodies_region_register(0x9002, 690, 2404, 4040, 4, 4, 4, BRICK_KIND)
+  assert.ok(h > 0)
+  assert.ok(core.bodies_region_detach(h, 0, -2, 0, 0, 0, 0) > 0)
+  assert.equal(core.world_solid(691, 2405, 4041), 0, 'detach must clear static collision')
+
+  for (let i = 0; i < 360; i++) {
+    core.bodies_advance(1 / 60)
+    if (core.bodies_sbv_sync() === 0) break
+  }
+  const n1 = core.bodies_rubble_stamp_drain()
+  assert.ok(n1 > 2)
+  const ptr1 = core.bodies_rubble_stamp_ptr()
+  const staged = new Int32Array(core.memory.buffer, ptr1, n1).slice()
+  const rx = staged[2]
+  const ry = staged[4]
+  const rz = staged[5]
+
+  // Clear one drained rubble cell via world_edit BEFORE stamping -> must NOT resurrect!
+  writeEditBox(core, rx, rx + 1, ry, ry + 1, rz, rz + 1, 0)
+
+  // Failed out-of-sequence stamp must preserve staged batch across repeated drains and retry.
+  assert.ok(core.paged_stamp_rubble(99) < 0, 'out-of-sequence stamp must fail')
+  assert.ok(core.bodies_rubble_stamp_drain() > 2, 'staged batch must survive failed stamp and repeated drain')
+  assert.ok(core.paged_stamp_rubble(1) >= 0, 'retry with valid intent must succeed')
+  assert.equal(core.paged_kind(rx, ry, rz), 0, 'cleared cell must stay air in paged store')
+
+  // Settled rubble from one world must never leak past world_forget into a fresh paged store.
+  const h2 = core.bodies_region_register(0x9003, 696, 2404, 4040, 4, 4, 4, BRICK_KIND)
+  assert.ok(core.bodies_region_detach(h2, 0, -2, 0, 0, 0, 0) > 0)
+  for (let i = 0; i < 360; i++) {
+    core.bodies_advance(1 / 60)
+    if (core.bodies_sbv_sync() === 0) break
+  }
+  assert.ok(core.bodies_rubble_stamp_drain() > 2)
+  core.world_forget()
+  assert.equal(core.paged_open(1 << 20), 1)
+  const pubAfterReset = core.paged_stamp_rubble(1)
+  assert.equal(pubAfterReset, 0, 'world_forget must discard previous world staged rubble')
+  assert.equal(core.paged_stat(20), 0, 'no delta packet from previous world after world_forget')
 })

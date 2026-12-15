@@ -365,6 +365,16 @@ impl Bodies {
                 self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
                 continue;
             }
+            let island_is_sbv = island.is_sbv_tracked();
+            if island_is_sbv && self.active_sbv_count() >= self.active_sbv_limit {
+                self.requeue_unjointed_sbvs();
+                if !self.evict_one_sbv_fast(false) {
+                    let at = self.origin.words(island.pos);
+                    let k = island.cells.iter().copied().find(|&k| k != 0).unwrap_or(0);
+                    self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);
+                    continue;
+                }
+            }
             if is_skinned {
                 island.passing = false;
                 island.persist_sleep = true;
@@ -380,7 +390,11 @@ impl Bodies {
             placed.extend(self.origin.placed(&island));
             kept.push((island.id, island.born, island.size));
             debris += 1;
-            self.list.push(island);
+            if island_is_sbv {
+                self.push_sbv_body(island);
+            } else {
+                self.list.push(island);
+            }
         }
         // Where each piece is, told with its birth: drawn otherwise at its first cell's place, unturned, until the next
         // step says where it is (#332).

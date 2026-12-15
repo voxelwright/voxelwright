@@ -235,6 +235,7 @@ pub extern "C" fn world_forget() {
         i.last_pruned_focus_xz = None;
         i.last_pruned_figure_xz = None;
         i.had_protected_walk_in = false;
+        reset_world_rubble_stamp(i);
         reclaim_edits_scratch(&mut i.edits);
         i.nav.reset();
         if i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {
@@ -934,6 +935,12 @@ pub extern "C" fn bodies_region_register(
     if total == 0 || total > 65_536 {
         return 0;
     }
+    if ox.checked_add(sx as i32).is_none()
+        || oy.checked_add(sy as i32).is_none()
+        || oz.checked_add(sz as i32).is_none()
+    {
+        return 0;
+    }
     INSTANCE.with_borrow_mut(|i| {
         let cells: Vec<tree::Kind> = if kind != 0 {
             let k = scratch::plain(kind as tree::Kind);
@@ -999,13 +1006,26 @@ pub extern "C" fn bodies_region_queue_detach(
     })
 }
 
-/// Drains pending batched settled Dynamic SBV rubble into wire `Edit::Runs` words at
-/// `bodies_rubble_stamp_ptr()` and returns the word count (#1777).
+/// Drains pending batched settled Dynamic SBV rubble, appends it to any unconsumed staged batch
+/// (reconciled against live authoritative `Ground` so destroyed cells are never resurrected),
+/// encodes it as wire `Edit::Runs` words at `bodies_rubble_stamp_ptr()`, and returns the word count (#1777).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_rubble_stamp_drain() -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let words = moving(i).encode_rubble_stamp_words();
-        i.rubble_stamp_words = words;
+        if i.rubble_stamp_epoch != i.world_epoch {
+            i.rubble_stamp_runs.clear();
+            i.rubble_stamp_words.clear();
+            i.rubble_stamp_epoch = i.world_epoch;
+        }
+        let mut newly = moving(i).drain_rubble_stamp_runs();
+        if !newly.is_empty() {
+            i.rubble_stamp_runs.append(&mut newly);
+        }
+        if !i.rubble_stamp_runs.is_empty() {
+            let staged = std::mem::take(&mut i.rubble_stamp_runs);
+            i.rubble_stamp_runs = bodies::Bodies::reconcile_rubble_runs(&mut moving(i).ground, &staged);
+        }
+        i.rubble_stamp_words = bodies::Bodies::encode_runs_words(&i.rubble_stamp_runs);
         i.rubble_stamp_words.len()
     })
 }
@@ -1017,8 +1037,9 @@ pub extern "C" fn bodies_rubble_stamp_ptr() -> *const i32 {
 }
 
 /// Runs deterministic brick-level 6-face connectivity + load-bearing stress propagation over
-/// `bx × by × bz` (`4³` bricks) starting at `(x0, y0, z0)` in `Bodies::ground` (#1777).
-/// Returns the number of detached brick clusters (`-1` on invalid bounds).
+/// `bx × by × bz` (`4³` bricks) starting at `(x0, y0, z0)` in `Bodies::ground`, releasing any
+/// disconnected or stress-overloaded clusters into Dynamic SBVs (and clearing them from static
+/// `Ground`). Returns the number of released brick clusters (`-1` on invalid/overflowing bounds) (#1777).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_structural_brick_check(
     x0: i32,
@@ -1037,9 +1058,13 @@ pub extern "C" fn bodies_structural_brick_check(
     if total > 4096 {
         return -1;
     }
+    let dims = [bx as usize, by as usize, bz as usize];
+    if support::checked_brick_bounds([x0, y0, z0], dims).is_none() {
+        return -1;
+    }
     INSTANCE.with_borrow_mut(|i| {
-        let res = moving(i).evaluate_brick_structure([x0, y0, z0], [bx as usize, by as usize, bz as usize], true);
-        res.detached.len() as i32
+        let (detached_count, _spawned) = moving(i).release_brick_structure([x0, y0, z0], dims, true);
+        detached_count as i32
     })
 }
 

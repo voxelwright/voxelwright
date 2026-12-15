@@ -117,6 +117,10 @@ impl RegionHandle {
     pub const NONE: Self = Self(0);
     const SLOT_MASK: u32 = (1 << 20) - 1;
     const GEN_SHIFT: u32 = 20;
+    /// Maximum 12-bit generation before a slot is permanently retired (zero wraparound reuse).
+    /// With 1,048,575 slots × 4,095 generations, a registry issues up to ~4.29 billion strictly
+    /// unique handles without ever colliding with a stale handle.
+    pub const MAX_GEN: u16 = 4095;
 
     #[inline]
     pub const fn raw(self) -> u32 {
@@ -175,6 +179,9 @@ pub(crate) struct DetachedPayload {
     pub body: Body,
     pub pool_root: u32,
     pub lod: u8,
+    /// Precomputed clearing boxes (built once at registration) to transfer static `Ground` ownership in `O(1)`.
+    pub clear_boxes: Vec<crate::scratch::BoxRun>,
+    pub clear_bounds: ([i32; 3], [i32; 3]),
 }
 
 struct RegionEntry {
@@ -185,6 +192,8 @@ struct RegionEntry {
     /// Pre-built `Body` template (mass, CoM, inertia, contact points computed once at registration).
     /// Moved out via `Option::take()` in `O(1)` on detach without touching its voxel/brick array.
     template: Option<Body>,
+    clear_boxes: Vec<crate::scratch::BoxRun>,
+    clear_bounds: ([i32; 3], [i32; 3]),
 }
 
 /// Slot-indexed registry of pre-grouped brick regions supporting strict `O(1)` detach into Dynamic SBVs.
@@ -207,39 +216,66 @@ impl RegionRegistry {
     /// Registers a pre-built rigid-body brick region and returns its generational [`RegionHandle`].
     ///
     /// Returns `None` if the region has zero solid cells or exceeds handle capacity.
+    /// Exhausted slots (generation == [`RegionHandle::MAX_GEN`]) are permanently retired rather than
+    /// wrapped, so stale handles can never match a newly registered region.
     pub(crate) fn register(
         &mut self,
         template: Body,
         pool_root: u32,
         lod: u8,
+        clear_boxes: Vec<crate::scratch::BoxRun>,
+        clear_bounds: ([i32; 3], [i32; 3]),
     ) -> Option<RegionHandle> {
         if template.count == 0 || template.inv_mass <= 0.0 || !template.inv_mass.is_finite() {
             return None;
         }
-        let slot_idx = if let Some(idx) = self.free_slots.pop() {
-            let entry = &mut self.entries[idx];
-            let next_gen = if entry.generation >= 4095 { 1 } else { entry.generation + 1 };
-            entry.generation = next_gen;
-            entry.state = RegionState::Attached;
-            entry.pool_root = pool_root;
-            entry.lod = lod & (SBV_LOD_MASK as u8);
-            entry.template = Some(template);
-            idx
-        } else {
-            if self.entries.len() >= RegionHandle::SLOT_MASK as usize {
-                return None;
+        let slot_idx = loop {
+            if let Some(idx) = self.free_slots.pop() {
+                let entry = &mut self.entries[idx];
+                if entry.generation >= RegionHandle::MAX_GEN {
+                    // Permanently retire exhausted slot so generation never wraps back to 1.
+                    continue;
+                }
+                entry.generation += 1;
+                entry.state = RegionState::Attached;
+                entry.pool_root = pool_root;
+                entry.lod = lod & (SBV_LOD_MASK as u8);
+                entry.template = Some(template);
+                entry.clear_boxes = clear_boxes;
+                entry.clear_bounds = clear_bounds;
+                break idx;
+            } else {
+                if self.entries.len() >= RegionHandle::SLOT_MASK as usize {
+                    return None;
+                }
+                let idx = self.entries.len();
+                self.entries.push(RegionEntry {
+                    generation: 1,
+                    state: RegionState::Attached,
+                    pool_root,
+                    lod: lod & (SBV_LOD_MASK as u8),
+                    template: Some(template),
+                    clear_boxes,
+                    clear_bounds,
+                });
+                break idx;
             }
-            let idx = self.entries.len();
-            self.entries.push(RegionEntry {
-                generation: 1,
-                state: RegionState::Attached,
-                pool_root,
-                lod: lod & (SBV_LOD_MASK as u8),
-                template: Some(template),
-            });
-            idx
         };
         RegionHandle::pack(slot_idx, self.entries[slot_idx].generation)
+    }
+
+    /// Returns `true` if `handle` is currently valid and ready for `O(1)` detach.
+    #[inline]
+    pub(crate) fn can_detach(&self, handle: RegionHandle) -> bool {
+        let Some((idx, gen_id)) = handle.unpack() else {
+            return false;
+        };
+        let Some(entry) = self.entries.get(idx) else {
+            return false;
+        };
+        entry.generation == gen_id
+            && matches!(entry.state, RegionState::Attached | RegionState::QueuedDetach)
+            && entry.template.is_some()
     }
 
     /// Returns the lifecycle state of `handle`, or `None` if invalid/stale.
@@ -275,6 +311,12 @@ impl RegionRegistry {
         std::mem::take(&mut self.pending)
     }
 
+    /// Re-queues a pending detach that was deferred (for example when every active SBV is jointed).
+    #[inline]
+    pub(crate) fn requeue_pending(&mut self, req: PendingDetach) {
+        self.pending.push(req);
+    }
+
     /// True `O(1)` detach: verifies handle + generation, moves the pre-built `Body` template out via
     /// `Option::take()` (zero brick scans, zero mass/inertia recomputation), and marks the slot `Detached`.
     pub(crate) fn take_for_detach(&mut self, handle: RegionHandle, body_id: u32) -> Option<DetachedPayload> {
@@ -286,6 +328,8 @@ impl RegionRegistry {
             return None;
         }
         let mut body = entry.template.take()?;
+        let clear_boxes = std::mem::take(&mut entry.clear_boxes);
+        let clear_bounds = entry.clear_bounds;
         body.id = body_id;
         entry.state = RegionState::Detached { body_id };
         self.detach_count = self.detach_count.saturating_add(1);
@@ -293,10 +337,13 @@ impl RegionRegistry {
             body,
             pool_root: entry.pool_root,
             lod: entry.lod,
+            clear_boxes,
+            clear_bounds,
         })
     }
 
-    /// Marks a detached region settled and recycles its slot (advancing generation on reuse).
+    /// Marks a detached region settled and recycles its slot (unless generation reached `MAX_GEN`,
+    /// in which case the slot is permanently retired so stale handles never collide).
     pub fn mark_settled(&mut self, handle: RegionHandle) -> bool {
         let Some((idx, gen_id)) = handle.unpack() else {
             return false;
@@ -312,7 +359,10 @@ impl RegionRegistry {
         }
         entry.state = RegionState::Settled;
         entry.template = None;
-        self.free_slots.push(idx);
+        entry.clear_boxes.clear();
+        if entry.generation < RegionHandle::MAX_GEN {
+            self.free_slots.push(idx);
+        }
         true
     }
 

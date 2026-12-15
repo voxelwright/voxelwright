@@ -81,6 +81,12 @@ pub(super) struct Instance {
     pub(super) had_protected_walk_in: bool,
     /// The local phone mover waits for the page to retire solver edits by serial.
     pub(super) page_retires_edits: bool,
+    /// Monotonic world epoch incremented on `world_forget` / `world_podium` so staged rubble cannot cross worlds (#1777).
+    pub(crate) world_epoch: u64,
+    /// Epoch that owns `rubble_stamp_runs` / `rubble_stamp_words` (#1777).
+    pub(crate) rubble_stamp_epoch: u64,
+    /// Staged settled Dynamic SBV rubble `Run`s preserved across repeated drains and failed stamp retries (#1777).
+    pub(crate) rubble_stamp_runs: Vec<scratch::Run>,
     /// Wire-encoded `Edit::Runs` words drained from settled Dynamic SBV rubble for `paged_stamp_rubble` (#1777).
     pub(crate) rubble_stamp_words: Vec<i32>,
 }
@@ -114,8 +120,19 @@ thread_local! {
         last_pruned_figure_xz: None,
         had_protected_walk_in: false,
         page_retires_edits: false,
+        world_epoch: 1,
+        rubble_stamp_epoch: 1,
+        rubble_stamp_runs: Vec::new(),
         rubble_stamp_words: Vec::new(),
     });
+}
+
+/// Clears staged rubble batches and advances `world_epoch` whenever a world is forgotten or switched (#1777).
+pub(super) fn reset_world_rubble_stamp(i: &mut Instance) {
+    i.rubble_stamp_runs.clear();
+    i.rubble_stamp_words.clear();
+    i.world_epoch = i.world_epoch.wrapping_add(1).max(1);
+    i.rubble_stamp_epoch = i.world_epoch;
 }
 
 /// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km

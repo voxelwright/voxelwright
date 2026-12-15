@@ -44,12 +44,16 @@ impl Bodies {
             self.flush();
             return;
         }
-        // Apply any queued O(1) `RegionHandle` detaches at the start of this physics tick (#1777).
+        // Apply any queued O(1) `RegionHandle` detaches and flush deferred SBV wakes/rests (#1777).
+        self.flush_pending_sbv_work();
         if self.regions.pending_count() > 0 {
             let pending = self.regions.drain_pending();
             for p in pending {
-                let _ = self.detach_region(p.handle, p.vel, p.spin);
+                if self.detach_region(p.handle, p.vel, p.spin).is_none() && self.regions.can_detach(p.handle) {
+                    self.regions.requeue_pending(p);
+                }
             }
+            self.flush_pending_sbv_work();
         }
         // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`
         // and feed it to coupled subsystems (queues, ballistics, fire, water, cooling), while capping rigid-body
@@ -357,6 +361,7 @@ impl Bodies {
             && self.fuses.is_empty()
             && self.outgoing.is_empty()
             && self.spilt.is_empty()
+            && self.spilt_sbv.is_empty()
         {
             self.queue_owed = 0.0;
             self.rest_budget = 0;
@@ -517,7 +522,7 @@ impl Bodies {
     /// put down square, cell for cell, provided snapping does not push it into solid ground or cost a stiff body its
     /// support; one lying askew is cut along the world's cells, which changes how many it is.
     pub(super) fn rest(&mut self, mut body: Body) {
-        let is_sbv = body.sbv_dynamic || body.sbv_region_handle != 0 || body.sbv_pool_root != 0;
+        let is_sbv = body.is_sbv_tracked();
         // What passes leaves nothing where it stops but a little dust.
         if body.passing {
             self.detach_removed_body(body.id);
@@ -589,7 +594,11 @@ impl Bodies {
         let stays = if big && !stiff_whole {
             let (stays, spill) = self.sitting(&body, lo, hi, big_stiff, !square);
             // What of it does not sit and could not be a body again is rubble, laid over the next calls (`lay_spilt`).
-            self.spilt.extend(spill);
+            if is_sbv {
+                self.spilt_sbv.extend(spill);
+            } else {
+                self.spilt.extend(spill);
+            }
             stays
         } else {
             None
