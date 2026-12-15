@@ -30,23 +30,15 @@ function sampler(asset) {
     })
     const wrists = hands.map(key => {
       const node = asset.bones[key]
-      const track = clip.channels.find(ch => ch.node === node && ch.path === 'rotation')
-      let sweep = 0, referenceTime = null
-      if (track) {
-        const cubic = track.interpolation === 'CUBICSPLINE'
-        for (let k = 0; k < track.times.length && track.times[k] <= time; k++) {
-          const difference = rotationDegrees(r, node * 4, track.values, cubic ? 12*k+4 : 4*k)
-          if (difference > sweep) { sweep = difference; referenceTime = track.times[k] }
-        }
-      }
-      return { sweep, referenceTime, bend: rotationDegrees(r, node * 4, asset.nodes[node].rotation, 0) }
+      return { q: r.slice(node * 4, node * 4 + 4), bend: rotationDegrees(r, node * 4, asset.nodes[node].rotation, 0) }
     })
     return { turns, wrists }
   }
 }
 
 export function probe(mesh) {
-  const samples = new Map()
+  const samples = new Map(), history = []
+  let lastClip
   const sample = (asset, clip, time) => {
     if (!samples.has(asset)) samples.set(asset, sampler(asset))
     return samples.get(asset)(clip, time)
@@ -55,6 +47,19 @@ export function probe(mesh) {
   const arms = [...rig.armL, ...rig.armR]
   return (inst, source, index) => {
     const raw = sample(source, source.clips[index], inst.activeTime)
+    // A matched transition can enter halfway through a take. Only compare
+    // with poses actually visited on this play, including across the seam.
+    if (lastClip !== inst.activeClip) history.length = 0
+    lastClip = inst.activeClip
+    const wrists = raw.wrists.map(({ q, bend }, i) => {
+      let sweep = 0, referenceTime = null
+      for (const prev of history) {
+        const difference = rotationDegrees(q, 0, prev.wrists[i].q, 0)
+        if (difference > sweep) { sweep = difference; referenceTime = prev.time }
+      }
+      return { bend, sweep, referenceTime }
+    })
+    history.push({ time: inst.activeTime, wrists: raw.wrists })
     const borrowed = source.name !== mesh.name
     const baked = borrowed && sample(mesh, mesh.clips[inst.activeClip], inst.activeTime)
     const retarget = borrowed ? arms.map((node, j) => ({
@@ -67,7 +72,7 @@ export function probe(mesh) {
       return rotationDegrees(inst.outR, node * 4, mesh.nodes[node].rotation, 0)
     })
     const hip = mesh.bones.hips * 4
-    return { source: raw.wrists, retarget, graph: { wristDegrees,
+    return { source: wrists, retarget, graph: { wristDegrees,
       hips: Array.from(inst.outR.subarray(hip, hip+4)),
       inertializing: inst.inertializer.active, previousClip: mesh.clips[inst.prevClip]?.name ?? null } }
   }
@@ -76,7 +81,7 @@ export function probe(mesh) {
 const stages = ['source', 'retarget', 'graph', 'contact']
 export function diagnose({ frames, rig, clips, fps }) {
   const findings = new Map()
-  const patches = [[], []]
+  const patches = [[], []], lateral = [[], []]
   let airborne = 0, anchor, drift, peakSlipCm = 0, peakSinkCm = 0
   for (const f of frames) {
     const { frame, time, transition, clip, clipTime } = f
@@ -132,6 +137,20 @@ export function diagnose({ frames, rig, clips, fps }) {
           const travel = window.reduce((sum, sample) => sum + sample.travel, 0)
           flag('contact', 'moving slip', k ? 'rightFoot' : 'leftFoot', slide, 'cm',
             Math.max(5, 0.6 * travel), 'loaded tread moving during a step', { travelCm: travel })
+        }
+      }
+      // A shuffle can keep both feet low. Track sustained sideways
+      // movement of the lower tread even when neither shoe lifts far.
+      const cross = lateral[k]
+      if (k !== lower || shoe.lateralCm == null || !f.input.strength) cross.length = 0
+      else {
+        cross.push({ offset: shoe.lateralCm, travel: 10 * f.speed / fps })
+        if (cross.length > fps / 10) cross.shift()
+        if (cross.length === fps / 10) {
+          const slide = Math.abs(cross.reduce((sum, sample) => sum + sample.offset, 0))
+          const travel = cross.reduce((sum, sample) => sum + sample.travel, 0)
+          flag('contact', 'lateral slip', k ? 'rightFoot' : 'leftFoot', slide, 'cm',
+            Math.max(5, 0.6 * travel), 'low shoe skates across the direction of travel', { travelCm: travel })
         }
       }
       peakSinkCm = Math.max(peakSinkCm, -shoe.heightCm)

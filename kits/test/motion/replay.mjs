@@ -82,14 +82,18 @@ export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60
       const world = (k, [x, y, z]) => model[k]*x + model[4+k]*y + model[8+k]*z + model[12+k]
       // Track the same piece of tread between frames, even as the
       // lowest point rolls from the heel toward the toe.
-      let slideCm = null
+      let slideCm = null, lateralCm = null
       if (previous && previous.shoes[i].heightCm < 1.5 && soles[i] < 0.15) {
         const prev = previous.shoes[i]
         const patch = skinnedMiddle(mesh, inst.currJoints, [lastContacts[i].vertex])
-        if (world(1, patch) - 513 < 0.15)
-          slideCm = 10 * Math.hypot(world(0, patch) - prev.lowX, world(2, patch) - prev.lowZ)
+        if (world(1, patch) - 513 < 0.15) {
+          const dx = world(0, patch) - prev.lowX, dz = world(2, patch) - prev.lowZ
+          slideCm = 10 * Math.hypot(dx, dz)
+          const vx = p.at[0] - previous.at[0], vz = p.at[2] - previous.at[2]
+          if (speed >= 0.5) lateralCm = 10 * (dx*vz - dz*vx) / Math.hypot(vx, vz)
+        }
       }
-      return { slideCm, x: world(0, center), z: world(2, center), lowX: world(0, tip), lowZ: world(2, tip), heightCm: soles[i] * 10 }
+      return { slideCm, lateralCm, x: world(0, center), z: world(2, center), lowX: world(0, tip), lowZ: world(2, tip), heightCm: soles[i] * 10 }
     })
     lastContacts = contacts
     assert.ok(inst.currJoints.every(Number.isFinite) && model.every(Number.isFinite), 'Invalid pose at ' + t)

@@ -55,6 +55,10 @@ for (const fps of [30, 60, 120]) {
   const spike = replay(options, { source: asset => twist(asset, 16) })
   const onset = diagnose(spike.trace).findings[0]
   assert.ok(onset.clipTime > 0.49 && onset.clipTime < 0.57, 'localize the wrist spike to key 16')
+  const midway = replay({ ...options, scenario: 'wall' }, { source: asset => twist(asset, 16) })
+  const entry = midway.trace.frames.find(f => midway.trace.clips[f.clip].slot === 'walk')
+  const spikeAt = diagnose(midway.trace).findings.find(f => f.stage === 'source')
+  assert.ok(entry.clipTime > 0.7 && spikeAt.frame > entry.frame && spikeAt.clipTime > 0.49 && spikeAt.clipTime < 0.57)
   const retarget = replay(borrowed, { baked: twist })
   check(retarget, 'retarget', 'arm deformation', retarget.mesh.nodes[retarget.mesh.bones.leftHand].name)
   const flicker = replay(options, { override: t => t === 1 ? { clip: 'run' } : null })
@@ -71,6 +75,11 @@ for (const fps of [30, 60, 120]) {
     } })
     assert.ok(diagnose(damaged.trace).findings.some(f => f.symptom === defect), defect)
   }
+  const skate = replay(options, { draw({ inst, t }) {
+    if (t < 0.6 || t >= 1.2) return
+    for (let i = 12; i < inst.currJoints.length; i += 16) inst.currJoints[i] += (t - 0.6) * 14.4
+  } })
+  assert.ok(diagnose(skate.trace).findings.some(f => f.symptom === 'lateral slip' && f.time < 1.2))
   const contact = replay(options, { draw: damageContact })
   check(contact, 'contact', 'sole sink', 'leftFoot')
   assert.ok(diagnose(contact.trace).findings.some(f => f.symptom === 'support slip'))
