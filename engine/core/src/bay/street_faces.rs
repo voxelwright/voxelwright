@@ -362,7 +362,7 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                         continue;
                     }
                     for b in &p.buildings {
-                        if b.special != 0
+                        if !b.stands() || b.special != 0
                             || b.storey > 60
                             || x + RADIUS < b.low[0]
                             || z + RADIUS < b.low[1]

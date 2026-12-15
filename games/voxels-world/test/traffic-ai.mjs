@@ -286,7 +286,7 @@ async function runHeadlessStreet(opts, fn) {
       bodies,
       shocks,
       setRain: (v) => { rainVal = v },
-      step: (dt = 0.05) => { clockSec += dt; st.frame(dt, view) },
+      step: (dt = 0.05, solverPending = false) => { clockSec += dt; st.frame(dt, view, solverPending) },
       setClock: (v) => { clockSec = v },
       getClock: () => clockSec,
     }
@@ -1533,8 +1533,15 @@ console.log('12. Zero-overlap putOnRoad, hidden police spawns, wake repulsion & 
       const parkedTarget = st.spawnEmergency({ kind: 'ambulance', roadKey: '904/1/2', lane: 0, s: 250, siren: false })
       // Pace target stationary so player car closes at ~220 cells/s.
       if (parkedTarget) st.pace(parkedTarget.id, 0)
-      for (let i = 0; i < 6; i++) {
-        playerPose.at[0] += 6 // move into/against waking car while spawn promise stays unresolved
+      // A previous worker tick has not answered yet. Even a changed pose
+      // (for example, a non-step reply) cannot authorize another impulse.
+      for (let i = 0; i < 4; i++) {
+        playerPose.at[0] += 6
+        step(0.025, true)
+      }
+      check(!spawnCount && !kicks.length, 'street waits for the outstanding solver step before reacting')
+      for (let i = 0; i < 4; i++) {
+        playerPose.at[0] += 4
         step(0.025)
       }
       resolveSpawn?.({ alive: false })

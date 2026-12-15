@@ -530,7 +530,7 @@ impl Pack {
         for b in &self.buildings {
             let n = rest.partition_point(|s| s.edge < b.first + b.count);
             let (here, next) = rest.split_at_mut(n);
-            if !here.is_empty() {
+            if b.stands() && !here.is_empty() {
                 let family = Family::fit(b, here);
                 for edge in here.chunk_by_mut(|a, b| a.edge == b.edge) {
                     let single = edge.iter().filter(|s| s.usage != Use::Fallback).count() == 1;
