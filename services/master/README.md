@@ -42,13 +42,13 @@ cd master
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-End to end with real WebRTC, from the repository root. These borrow node-datachannel, Playwright and the WebRTC code from the [lobby-transport probe](../../probes/lobby-transport/README.md), so install it first:
+End to end with real WebRTC, from the repository root. These use `node-datachannel` and Playwright installed in `engine/` and the local helpers under `test/lib/`:
 
 ```sh
-(cd probes/lobby-transport && npm ci && npx playwright install chromium)
-node master/test/e2e.mjs 5                  # list, join 5 times, then once by a private code
-E2E_STUN=1 node master/test/e2e.mjs 2       # the same with the master's own STUN on udp 5992
-node master/test/load.mjs 1000 100 30       # 1,000 lobbies, 100 joins a second for 30 s
+npm ci --prefix engine
+node services/master/test/e2e.mjs 5                  # list, join 5 times, then once by a private code
+E2E_STUN=1 node services/master/test/e2e.mjs 2       # the same with the master's own STUN on udp 5992
+node services/master/test/load.mjs 1000 100 30       # 1,000 lobbies, 100 joins a second for 30 s
 ```
 
 `e2e.mjs` uses ports 5990 (the master), 5991 (the page), 5992 (STUN) and 5993 to 5999 (the host's ICE). `load.mjs` prints resident memory and relay times. On an Apple M1 Pro the release binary held about 3 MB idle and 33 MB with 1,000 lobbies taking 100 joins a second. None of this has crossed a real network through this master.

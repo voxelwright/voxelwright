@@ -5,7 +5,7 @@ description: Versions, verified options and limits for the Claude Agent SDK as V
 
 # Claude Agent SDK
 
-Pinned in `host/package.json` (verified November 6, 2026):
+Historical reference from the retired Village host prototype (verified November 6, 2026):
 `@anthropic-ai/claude-agent-sdk` 0.3.319, which installs the official native
 Claude Code binary 2.1.319 as `@anthropic-ai/claude-agent-sdk-darwin-arm64`.
 Peer dependency `zod` 4.6.7. The source is the installed `sdk.d.ts` and
@@ -32,8 +32,8 @@ Peer dependency `zod` 4.6.7. The source is the installed `sdk.d.ts` and
   CLAUDE.md).
 - `systemPrompt: { type: 'custom', prompt }` replaces Claude Code's coding
   persona; the preset form would keep it.
-- `env` replaces the subprocess environment entirely. Village passes the
-  allowlist from `host/src/proc.ts`; the login comes from the keychain.
+- `env` replaces the subprocess environment entirely. Village passed an
+  allowlisted env; the login came from the keychain.
 
 ## Results
 
@@ -51,7 +51,7 @@ Peer dependency `zod` 4.6.7. The source is the installed `sdk.d.ts` and
   `apiKeySource: 'none'` (the operator's claude.ai login), no keychain prompt,
   version 2.1.319, model `claude-sonnet-5-5`, 2.3 s, $0.0027. A Haiku helper
   call appears in `modelUsage` even then.
-- The real villager turn is recorded in `home/README.md` (Villager).
+- The real villager turn was recorded in the retired Village home notes.
 
 ## Warm sessions (#42, November 7, 2026, read from `sdk.d.ts` and measured)
 
@@ -71,7 +71,7 @@ Peer dependency `zod` 4.6.7. The source is the installed `sdk.d.ts` and
 - `prewarm()` and `startup()` exist (alpha) but were not used; a warm
   streaming query per person was enough.
 - First text, warm Haiku, thinking off: p50 0.41 s against 0.86 s per-turn
-  (`host/test/turn-bench.ts`; full table in `host/README.md`).
+  (measured in the retired Village host turn benchmark).
 
 ## Known limits
 

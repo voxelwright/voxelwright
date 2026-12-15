@@ -4,14 +4,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::bake::{v_cross, v_dot, v_sub};
-use crate::hero_cut::{self, Boundary};
-
-const COS_30: f32 = 0.866_025_4;
 
 #[derive(Clone, Copy)]
 struct Incidence {
     ends: [u32; 2],
-    corners: [u32; 2],
     face: u32,
     forward: bool,
 }
@@ -37,12 +33,6 @@ fn same_edge(a: &Incidence, b: &Incidence) -> bool {
     a.ends == b.ends
 }
 
-#[derive(Default)]
-struct CutGeometry {
-    areas: Vec<f64>,
-    borders: Vec<(Boundary, f64)>,
-}
-
 /// Welds vertices closer than half a millimetre-cell (0.001 cells, rounded to nearest, ties toward +infinity)
 /// and returns each vertex's welded id. `None` when a coordinate is not finite or out of range.
 fn weld_positions(vertices: &[[f32; 3]]) -> Option<Vec<u32>> {
@@ -64,11 +54,7 @@ fn weld_positions(vertices: &[[f32; 3]]) -> Option<Vec<u32>> {
     Some(welded)
 }
 
-fn inspect(
-    positions: &[f32],
-    indices: &[u32],
-    mut cut: Option<&mut CutGeometry>,
-) -> Option<Topology> {
+fn inspect(positions: &[f32], indices: &[u32]) -> Option<Topology> {
     let vertices = positions.as_chunks::<3>();
     let faces = indices.as_chunks::<3>();
     if !vertices.1.is_empty() || !faces.1.is_empty() || faces.0.is_empty() {
@@ -79,7 +65,6 @@ fn inspect(
     let welded = weld_positions(vertices)?;
 
     let mut incidences = Vec::with_capacity(indices.len());
-    let mut normals = Vec::with_capacity(faces.len());
     for (face, corners) in faces.iter().enumerate() {
         let &[a, b, c] = corners;
         let [p, q, r] = [
@@ -92,10 +77,6 @@ fn inspect(
         if length <= 0.0 || !length.is_finite() {
             return None;
         }
-        normals.push(cross.map(|x| x / length));
-        if let Some(cut) = cut.as_deref_mut() {
-            cut.areas.push(f64::from(length) * 0.5);
-        }
         for (a, b) in [(a, b), (b, c), (c, a)] {
             let lo = welded[a as usize];
             let hi = welded[b as usize];
@@ -105,7 +86,6 @@ fn inspect(
             let forward = lo < hi;
             incidences.push(Incidence {
                 ends: if forward { [lo, hi] } else { [hi, lo] },
-                corners: if forward { [a, b] } else { [b, a] },
                 face: face as u32,
                 forward,
             });
@@ -164,29 +144,6 @@ fn inspect(
         };
         if a.forward == b.forward {
             components[comp as usize].bad_edges += 1;
-        }
-        let cosine = v_dot(normals[a.face as usize], normals[b.face as usize]);
-        let crease = cosine < COS_30;
-        if let Some(cut) = cut.as_deref_mut() {
-            let sep = v_sub(
-                vertices[a.corners[0] as usize],
-                vertices[a.corners[1] as usize],
-            );
-            let length = f64::from(v_dot(sep, sep).sqrt());
-            let weight = if crease {
-                0.1
-            } else if cosine < 0.965_925_8 {
-                1.0
-            } else {
-                4.0
-            };
-            cut.borders.push((
-                Boundary {
-                    faces: [a.face, b.face],
-                    weight,
-                },
-                length,
-            ));
         }
     }
 
@@ -259,7 +216,7 @@ pub(crate) fn largest_component(positions: &[f32], indices: &[u32]) -> Option<La
         kept.extend_from_slice(corners);
     }
     let dropped_slivers = (indices.len() - kept.len()) / 3;
-    let topology = inspect(positions, &kept, None)?;
+    let topology = inspect(positions, &kept)?;
     let (edges, bad_edges) = (*topology.summary.get(2)? as usize, *topology.summary.get(3)? as usize);
     if bad_edges > edges / LARGEST_BAD_SHARE {
         return None;
@@ -289,8 +246,6 @@ struct Buffers {
     votes: Vec<f32>,
     seeds: Vec<u8>,
     parts: Vec<u8>,
-    params: Vec<f32>,
-    labels: Vec<u8>,
     reduced: crate::hero_qem::Reduced,
     source: Option<crate::hero_surface::Surface>,
     queries: Vec<[f32; 7]>,
@@ -301,12 +256,6 @@ struct Buffers {
 
 thread_local! {
     static BUFFERS: RefCell<Buffers> = RefCell::new(Buffers::default());
-}
-
-/// Read-only view of the staged positions, indices and per-face parts for
-/// kernels that build extra geometry beside the exterior (`hero_panel_rims`).
-pub(crate) fn with_staged<R>(f: impl FnOnce(&[f32], &[u32], &[u8]) -> R) -> R {
-    BUFFERS.with_borrow(|b| f(&b.positions, &b.indices, &b.parts))
 }
 
 #[unsafe(no_mangle)]
@@ -320,7 +269,6 @@ pub extern "C" fn hero_topology_room(vertices: usize, triangles: usize) -> *mut 
         b.views.clear();
         b.votes.clear();
         b.seeds.clear();
-        b.labels.clear();
         b.positions.resize(vertices * 3, 0.0);
         b.indices.resize(triangles * 3, 0);
         b.seeds.resize(triangles, u8::MAX);
@@ -338,7 +286,7 @@ pub extern "C" fn hero_topology_indices() -> *mut u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_topology_inspect() -> usize {
     BUFFERS.with_borrow_mut(|b| {
-        b.output = inspect(&b.positions, &b.indices, None).unwrap_or_default();
+        b.output = inspect(&b.positions, &b.indices).unwrap_or_default();
         b.output.summary.len()
     })
 }
@@ -472,370 +420,6 @@ pub extern "C" fn hero_seeds_ptr() -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_parts_ptr() -> *mut u8 {
     BUFFERS.with_borrow_mut(|b| b.parts.as_mut_ptr())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_param_room(len: usize) -> *mut f32 {
-    if !(1..=4_000_000).contains(&len) {
-        return std::ptr::null_mut();
-    }
-    BUFFERS.with_borrow_mut(|b| {
-        b.params.resize(len, 0.0);
-        b.params.as_mut_ptr()
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mesh_vertices() -> usize {
-    BUFFERS.with_borrow(|b| b.positions.len() / 3)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mesh_triangles() -> usize {
-    BUFFERS.with_borrow(|b| b.indices.len() / 3)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mesh_positions() -> *const f32 {
-    BUFFERS.with_borrow(|b| b.positions.as_ptr())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mesh_indices() -> *const u32 {
-    BUFFERS.with_borrow(|b| b.indices.as_ptr())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mesh_labels() -> *const u8 {
-    BUFFERS.with_borrow(|b| b.seeds.as_ptr())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_mesh_parts() -> *const u8 {
-    BUFFERS.with_borrow(|b| b.parts.as_ptr())
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_despeckle(min_island_tris: usize) -> usize {
-    BUFFERS.with_borrow_mut(|b| {
-        let Some(mut mesh) =
-            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
-        else {
-            return 0;
-        };
-        let _ = mesh.despeckle(min_island_tris);
-        let (positions, indices, labels, parts) = mesh.into_raw();
-        b.positions = positions;
-        b.indices = indices;
-        b.seeds = labels;
-        b.parts = parts;
-        b.seeds.len()
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_clip_undertray(zone_count: usize) -> usize {
-    BUFFERS.with_borrow_mut(|b| {
-        if zone_count == 0 || b.params.len() < zone_count * 8 {
-            return 0;
-        }
-        let Some(mut mesh) =
-            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
-        else {
-            return 0;
-        };
-        let (zones, _) = b.params[..zone_count * 8].as_chunks::<8>();
-        let _ = mesh.clip_undertray(zones);
-        let (positions, indices, labels, parts) = mesh.into_raw();
-        b.positions = positions;
-        b.indices = indices;
-        b.seeds = labels;
-        b.parts = parts;
-        b.seeds.len()
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_slice_semantic(passes: usize) -> usize {
-    BUFFERS.with_borrow_mut(|b| {
-        let Some(mut mesh) =
-            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
-        else {
-            return 0;
-        };
-        let _ = mesh.slice_semantic_borders(passes);
-        let (positions, indices, labels, parts) = mesh.into_raw();
-        b.positions = positions;
-        b.indices = indices;
-        b.seeds = labels;
-        b.parts = parts;
-        b.seeds.len()
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_slice_cuts(cut_count: usize, recess_depth: f32) -> usize {
-    BUFFERS.with_borrow_mut(|b| {
-        let Some(mut mesh) =
-            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
-        else {
-            return 0;
-        };
-        if mesh.slice_cuts(&b.params, cut_count, recess_depth).is_none() {
-            return 0;
-        }
-        let (positions, indices, labels, parts) = mesh.into_raw();
-        b.positions = positions;
-        b.indices = indices;
-        b.seeds = labels;
-        b.parts = parts;
-        b.seeds.len()
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_bilateral_fair(
-    normal_iters: usize,
-    vertex_iters: usize,
-    crease_deg: f32,
-    max_disp: f32,
-) -> usize {
-    BUFFERS.with_borrow_mut(|b| {
-        let Some(mut mesh) =
-            crate::hero_preqem::PreMesh::from_raw(&b.positions, &b.indices, &b.seeds, &b.parts)
-        else {
-            return 0;
-        };
-        let _ = mesh.bilateral_fair(normal_iters, vertex_iters, crease_deg, max_disp);
-        let (positions, indices, labels, parts) = mesh.into_raw();
-        b.positions = positions;
-        b.indices = indices;
-        b.seeds = labels;
-        b.parts = parts;
-        b.positions.len() / 3
-    })
-}
-
-fn median(mut values: Vec<f64>) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let middle = values.len() / 2;
-    Some(*values.select_nth_unstable_by(middle, f64::total_cmp).1)
-}
-
-fn remove_unseeded_specks(
-    labels: &mut [u8],
-    seeds: &[u8],
-    areas: &[f64],
-    edges: &[(Boundary, f64)],
-) {
-    let mut parent: Vec<_> = (0..labels.len() as u32).collect();
-    for &(edge, _) in edges {
-        let [a, b] = edge.faces;
-        if labels[a as usize] == labels[b as usize] {
-            let main = root(&mut parent, a);
-            let other = root(&mut parent, b);
-            parent[other as usize] = main;
-        }
-    }
-    let ids: Vec<_> = (0..labels.len())
-        .map(|id| root(&mut parent, id as u32) as usize)
-        .collect();
-    let mut area = vec![0.0; labels.len()];
-    let mut seeded = vec![false; labels.len()];
-    for (face, &id) in ids.iter().enumerate() {
-        area[id] += areas[face];
-        // Small reviewed badges must never disappear through denoising.
-        seeded[id] |= seeds[face] != u8::MAX || labels[face] == 6;
-    }
-    let eligible = |id: usize| !seeded[id] && area[id] < 1.5;
-    let mut neighbors = HashMap::<usize, [f64; 7]>::new();
-    for &(edge, length) in edges {
-        let [a, b] = edge.faces.map(|face| ids[face as usize]);
-        if a == b {
-            continue;
-        }
-        for [from, to] in [[a, b], [b, a]] {
-            if eligible(from) && !eligible(to) {
-                neighbors.entry(from).or_default()[labels[to] as usize] += length;
-            }
-        }
-    }
-    for (label, &id) in labels.iter_mut().zip(&ids) {
-        if let Some(neighbors) = neighbors.get(&id) {
-            if let Some(top) = (0..neighbors.len())
-                .max_by(|&a, &b| neighbors[a].total_cmp(&neighbors[b]).then(b.cmp(&a)))
-            {
-                *label = top as u8;
-            }
-        }
-    }
-}
-
-fn iron_semantic_borders(
-    labels: &mut [u8],
-    seeds: &[u8],
-    edges: &[(Boundary, f64)],
-) {
-    let polishable = |label| matches!(label, 0 | 1 | 2 | 4);
-    let mut adjacent = vec![Vec::new(); labels.len()];
-    for &(edge, _) in edges {
-        let [a, b] = edge.faces.map(|face| face as usize);
-        adjacent[a].push(b);
-        adjacent[b].push(a);
-    }
-    let mut next = labels.to_vec();
-    for _ in 0..5 {
-        for (face, neighbors) in adjacent.iter().enumerate() {
-            let label = labels[face];
-            if seeds[face] != u8::MAX || !polishable(label) || neighbors.len() != 3 {
-                continue;
-            }
-            let mut counts = [0; 5];
-            for &other in neighbors {
-                let candidate = labels[other];
-                if polishable(candidate) && candidate != label {
-                    counts[usize::from(candidate)] += 1;
-                }
-            }
-            if let Some(candidate) = counts.iter().position(|&count| count >= 2) {
-                next[face] = candidate as u8;
-                continue;
-            }
-            // Also remove a two-face tip where its root has only one
-            // attachment to the region and both outer edges border one label.
-            for &tip in neighbors {
-                if labels[tip] != label || seeds[tip] != u8::MAX || adjacent[tip].len() != 3 {
-                    continue;
-                }
-                let mut tip_border = adjacent[tip].iter().copied().filter(|&id| id != face);
-                let Some(first) = tip_border.next() else { continue };
-                let candidate = labels[first];
-                if candidate != label && polishable(candidate)
-                    && tip_border.all(|id| labels[id] == candidate)
-                    && counts[usize::from(candidate)] == 1
-                {
-                    next[face] = candidate;
-                    break;
-                }
-            }
-        }
-        if labels == next {
-            break;
-        }
-        labels.copy_from_slice(&next);
-    }
-}
-
-// A recessed bumper crease can have many triangles behind one rear mask
-// pixel. Weak lamp evidence on that crease should follow nearby painted
-// backing in the rear view instead of extending the reflector up the recess.
-fn polish_rear_lamp_edges(b: &mut Buffers) {
-    let (sizes, offsets, _) = crate::bake::view_layout(b.dims, b.scale);
-    let (width, height) = sizes[4];
-    let scale = b.scale as f32;
-    let pixel_area = 1.0 / (scale * scale);
-    let (points, _) = b.positions.as_chunks::<3>();
-    let (faces, _) = b.indices.as_chunks::<3>();
-    let (votes, _) = b.votes.as_chunks::<7>();
-    for (id, label) in b.labels.iter_mut().enumerate() {
-        if *label != 4 || b.seeds[id] != u8::MAX || votes[id][4] > pixel_area {
-            continue;
-        }
-        let corners = faces[id].map(|i| points[i as usize]);
-        let [x, y, z] = std::array::from_fn(|axis| {
-            (corners[0][axis] + corners[1][axis] + corners[2][axis]) / 3.0
-        });
-        let [u, v] = [(z * scale).floor() as usize, (y * scale).floor() as usize];
-        if y < 0.0 || z < 0.0 || u >= width || v >= height {
-            continue;
-        }
-        let pixel = offsets[4] + v * width + u;
-        let Some(&covered) = faces.get(b.visible[pixel] as usize) else {
-            continue;
-        };
-        let backed = covered.map(|i| points[i as usize][0])
-            .into_iter()
-            .fold(f32::NEG_INFINITY, f32::max);
-        if b.views[pixel] == 0 && (x - backed).abs() <= 2.0 {
-            *label = 0;
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_label_cut() -> usize {
-    BUFFERS.with_borrow_mut(|b| {
-        let (rows, remainder) = b.votes.as_chunks::<7>();
-        if rows.is_empty()
-            || !remainder.is_empty()
-            || rows.len() != b.seeds.len()
-            || b.seeds
-                .iter()
-                .any(|&seed| seed == 5 || (seed > 6 && seed != u8::MAX))
-        {
-            return 0;
-        }
-        let mut geometry = CutGeometry::default();
-        if inspect(&b.positions, &b.indices, Some(&mut geometry)).is_none() {
-            return 0;
-        }
-        let Some(median_area) = median(geometry.areas.clone()) else {
-            return 0;
-        };
-        let median_length =
-            median(geometry.borders.iter().map(|&(_, length)| length).collect()).unwrap_or(1.0);
-        let mut unary = Vec::with_capacity(rows.len());
-        let mut dominant = Vec::with_capacity(rows.len());
-        for (&row, area) in rows.iter().zip(geometry.areas.iter().copied()) {
-            let sum = row.iter().map(|&x| f64::from(x)).sum::<f64>();
-            if !sum.is_finite() || sum < 0.0 || row.iter().any(|&x| x < 0.0) {
-                return 0;
-            }
-            let best = row
-                .iter()
-                .enumerate()
-                .max_by(|(i, a), (j, b)| a.total_cmp(b).then(j.cmp(i)))
-                .map(|(i, &x)| (i, f64::from(x)));
-            dominant.push(
-                best.filter(|&(_, votes)| sum > 0.0 && votes >= 0.8 * sum)
-                    .map(|(i, _)| i),
-            );
-            let norm = 1.0 / (sum + 0.06);
-            unary.push(
-                row.map(|votes| -((f64::from(votes) + 0.01) * norm).ln() * area / median_area),
-            );
-        }
-        let borders: Vec<_> = geometry
-            .borders
-            .iter()
-            .map(|&(mut b, length)| {
-                let [u, v] = b.faces.map(|i| dominant[i as usize]);
-                // A mask pixel is evidence for the material on either side
-                // of a window or rocker, with some uncertainty at its edge.
-                // Keep more of the edge-length cost there so the cut need
-                // not follow every pixel stair over smooth bodywork.
-                let evidence_weight = match (u, v) {
-                    (Some(0), Some(1 | 2)) | (Some(1 | 2), Some(0)) => 0.5,
-                    (Some(a), Some(b)) if a != b => 0.15,
-                    _ => 1.0,
-                };
-                b.weight *= length / median_length * evidence_weight;
-                b
-            })
-            .collect();
-        b.labels = hero_cut::expand(&unary, &borders, &b.seeds);
-        remove_unseeded_specks(&mut b.labels, &b.seeds, &geometry.areas, &geometry.borders);
-        iron_semantic_borders(&mut b.labels, &b.seeds, &geometry.borders);
-        polish_rear_lamp_edges(b);
-        b.labels.len()
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn hero_labels_ptr() -> *const u8 {
-    BUFFERS.with_borrow(|b| b.labels.as_ptr())
 }
 
 #[unsafe(no_mangle)]

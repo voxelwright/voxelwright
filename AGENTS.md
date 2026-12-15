@@ -4,12 +4,10 @@ Voxelwright is the project, this repository and the whole stack: the engine,
 the kit, the fonts, the sound engine, the site generator, the servers, the
 docs, and how agents build it. What it builds is a game: one systemic,
 multiplayer world that people make by talking, where their own agents live as
-characters. Its places so far are San Francisco, a shared street (`street/`)
-and Village, a private home for a family (`home/`, `host/`). The active stack
+characters. The active stack
 is the engine (`engine/`), its kit (`engine/kit`), the master server
-(`services/master/`), the site generator (`services/site/`) and the deploy (`services/deploy/`); Village
-and the street (`home/`, `host/`, `street/`) are paused. The project began
-as Village; the [names](guide/project.md#names) note says what each name means
+(`services/master/`), the site generator (`services/site/`) and the deploy (`services/deploy/`). The project began
+as Village (an earlier private-home and shared-street prototype, now removed from the repository; see [Village](guide/village.md)); the [names](guide/project.md#names) note says what each name means
 now. The bar is PlayStation's Dreams and Spawn (spawn.co), done better: take
 every good idea, wherever it is from, and build original work with it. It is
 the owner's hobby project. There are no customers and no production, so

@@ -80,8 +80,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
   ]) {
     eq(`required browser export ${required} is unconditional (CoreBrowserExports)`, browserSet.has(required), true)
   }
-  const sportsSet = new Set(rustExports.filter((e) => e.feature === 'sports').map((e) => e.name))
-  eq('sports_step is gated under Cargo feature sports (excluded from v1 browser wasm)', sportsSet.has('sports_step') && !browserSet.has('sports_step'), true)
+  eq('sports_step is absent from core.wasm exports (sports feature removed)', !rustByName.has('sports_step') && !browserSet.has('sports_step'), true)
 
   // Verify `useFineCore` succeeds against a browser-only export view (catches fine_* gating regressions).
   const browserView = { memory: core.memory }

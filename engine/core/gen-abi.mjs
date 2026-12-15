@@ -319,8 +319,7 @@ export function generateCoreAbiDts() {
   const browser = all.filter((e) => e.feature === 'browser')
   const offline = all.filter((e) => e.feature === 'offline-tools')
   const testFfi = all.filter((e) => e.feature === 'test-ffi')
-  const sports = all.filter((e) => e.feature === 'sports')
-  const known = new Set(['browser', 'offline-tools', 'test-ffi', 'sports'])
+  const known = new Set(['browser', 'offline-tools', 'test-ffi'])
   const unknown = all.filter((e) => !known.has(e.feature))
   if (unknown.length) {
     throw new Error(`gen-abi: unhandled Cargo feature(s): ${[...new Set(unknown.map((e) => e.feature))].join(', ')}`)
@@ -357,23 +356,15 @@ ${renderGroup(testFfi)}
 }
 
 /**
- * Exports enabled by Cargo feature \`sports\` (480 Hz tennis/sports physics and rollback;
- * enabled in default local/Node builds, omitted from v1 \`--browser\` builds, #1601).
+ * Full \`core.wasm\` export surface with all default Cargo features (\`offline-tools\` + \`test-ffi\`).
  */
-export interface CoreSportsExports {
-${renderGroup(sports)}
-}
-
-/**
- * Full \`core.wasm\` export surface with all default Cargo features (\`offline-tools\` + \`test-ffi\` + \`sports\`).
- */
-export type CoreFullExports = CoreBrowserExports & CoreOfflineExports & CoreTestExports & CoreSportsExports
+export type CoreFullExports = CoreBrowserExports & CoreOfflineExports & CoreTestExports
 
 /**
  * Runtime \`core.wasm\` export surface safe for both slim browser builds and full builds:
- * browser exports are required; \`offline-tools\`, \`test-ffi\`, and \`sports\` exports are optional.
+ * browser exports are required; \`offline-tools\` and \`test-ffi\` exports are optional.
  */
-export type CoreExports = CoreBrowserExports & Partial<CoreOfflineExports> & Partial<CoreTestExports> & Partial<CoreSportsExports>
+export type CoreExports = CoreBrowserExports & Partial<CoreOfflineExports> & Partial<CoreTestExports>
 
 /**
  * Helper for declaring a typed subset of \`core.wasm\` exports with required and optional methods,
@@ -435,7 +426,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const b = all.filter((e) => e.feature === 'browser').length
     const o = all.filter((e) => e.feature === 'offline-tools').length
     const t = all.filter((e) => e.feature === 'test-ffi').length
-    const s = all.filter((e) => e.feature === 'sports').length
-    console.log(`gen-abi: wrote engine/page/core-abi.d.ts (${all.length} exports: ${b} browser, ${o} offline-tools, ${t} test-ffi, ${s} sports)`)
+    console.log(`gen-abi: wrote engine/page/core-abi.d.ts (${all.length} exports: ${b} browser, ${o} offline-tools, ${t} test-ffi)`)
   }
 }

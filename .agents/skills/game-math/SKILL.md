@@ -50,8 +50,8 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   Camera yaw and walk heading differ by a quarter turn; `yawQuat` turns the other way from both. Another form
   appears in `build-tools.ts` (`atan2(fx, fz)`).
 - **Quaternions** are `[x, y, z, w]`, Hamilton product (`joints/math.rs` `quat_mul`). Rotate-a-vector helpers are
-  written separately in at least nine files (`bodies/mod.rs` `turn`, `solver.rs`, `joints/math.rs`, `ragdoll/math.rs`,
-  `sports.rs`, `beams.rs`, `fire.rs`, `melee/math.rs`, `water.rs`), and vector helpers (`cross`, `dot`, `unit`, …) in
+  written separately in at least eight files (`bodies/mod.rs` `turn`, `solver.rs`, `joints/math.rs`, `ragdoll/math.rs`,
+  `beams.rs`, `fire.rs`, `melee/math.rs`, `water.rs`), and vector helpers (`cross`, `dot`, `unit`, …) in
   eleven.
 - **Matrices to the GPU.** `engine/probe/gpu.ts` `viewProjection`: 16 floats **column by column**, a
   right-handed view looking down −z, infinite reversed-Z clip depth **1 at near to 0 at infinity** (`NEAR = 1`, `depth32float`).
@@ -157,7 +157,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
 ## Review rubric
 
 The rubric is a floor, not the list of what to look for. Read the code as a whole first; in batch 1, reviewers
-handed a checklist found fewer defects than reviewers given none (#304, the `sports.rs` test of
+handed a checklist found fewer defects than reviewers given none (#304, the former sports-module test of
 2026-12-01). Then check at least:
 
 1. **Frames and units:** for every vector that crosses a function, module, worker or the wasm edge, its frame

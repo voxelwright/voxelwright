@@ -357,7 +357,7 @@ test('docs.mjs inventory includes guide/*.mdx pages', () => {
     for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs', 'json-merge.mjs']) {
       copyFileSync(join(REPO_ROOT, 'scripts', file), join(scratch, 'scripts', file))
     }
-    writeFile(scratch, 'home/package.json', '{}\n')
+    writeFile(scratch, 'engine/package.json', '{}\n')
     writeFile(scratch, 'guide/bindings.json', '{}\n')
     writeFile(scratch, 'guide/stamps.json', '{}\n')
     writeFile(scratch, 'guide/mention-ignores.json', '{}\n')
@@ -367,7 +367,7 @@ test('docs.mjs inventory includes guide/*.mdx pages', () => {
     const res = spawnSync(process.execPath, [join(scratch, 'scripts/docs.mjs'), 'mentions'], {
       cwd: scratch,
       encoding: 'utf8',
-      env: { ...process.env, NODE_PATH: join(REPO_ROOT, 'home', 'node_modules') },
+      env: { ...process.env, NODE_PATH: join(REPO_ROOT, 'engine', 'node_modules') },
     })
     assert.equal(res.status, 1, `expected unbound guide/sample.mdx to fail inventory\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
     assert.match(res.stderr, /guide\/sample\.mdx needs a source in guide\/bindings\.json/)

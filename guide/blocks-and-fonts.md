@@ -72,7 +72,6 @@ A part is never shown live without something that can draw it. When a page hands
 | Engine pages | Pages under `engine/page` import the kit's `engine/kit/src/index.js` and call `adopt`, so they take the default path. |
 | The site | `site/static/site.js` calls `use(renderer())` itself, or `use(null)` for a plain page, so a browser without WebGPU gets the plain page and never the WebGL2 stand-in. `site/generator/kit.mjs` bundles `blocks/renderer` beside the kit. |
 | Built folders | `npm run player` (in `engine/`) writes the renderer as plain modules, and `engine/sf/build.mjs` requires them for the San Francisco release. `copyModules` in `engine/kit/browser.mjs` writes the same files for any static host. |
-| The landing world | `engine/landing/landing.ts` imports `world.ts` and stands a panel when the address has `?kit=`. |
 
 ## Why one canvas per part
 
@@ -134,7 +133,7 @@ Type in the kit has three roles: lettering built from voxels (signs and headings
 
 `zakon-text.js` also holds `zakoncaps`, a compact capitals set the realm draws in voxels; it has no web font. Latin and Ukrainian are drawn in every set; letters shared with Latin are aliases, not copies.
 
-The other folders in `engine/kit/fonts/` are typefaces from the type study (`engine/kit/showcase/type.html`). The kit's stylesheet does not load them.
+The other folders in `engine/kit/fonts/` are candidate typefaces from the earlier type study. The kit's stylesheet does not load them.
 
 ### How a font is built
 

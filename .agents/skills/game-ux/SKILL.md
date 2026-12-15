@@ -234,7 +234,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, and when it
 ## Review rubric
 
 **This rubric is a floor, not the list of what to look for.** In #304's batch 1, reviewers handed a list found
-less than reviewers who read the code freely (#304, the 2026-12-01 `sports.rs` test). Read the change as a player on each device first, then check:
+less than reviewers who read the code freely (#304, the 2026-12-01 sports-module test). Read the change as a player on each device first, then check:
 
 - [ ] Every new action goes through the binding table, binds by `code`, and its prompt reads the binding.
 - [ ] The change works by keyboard alone, by touch alone and by gamepad alone, or says which is missing.

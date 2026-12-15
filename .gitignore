@@ -4,8 +4,6 @@ node_modules/
 *.sqlite*
 *.sock
 .village/
-/host/proof/
-/home/scripts/plan-import/out/
 /.agents/dispatch-log.jsonl
 .check/
 __pycache__/

@@ -28,16 +28,16 @@ flowchart LR
 | Site | `services/site/` | A static generator for the owner's front page and blog. Every page is written as HTML and as Markdown. | [README](https://github.com/voxelwright/voxelwright/blob/main/services/site/README.md), [the site](/site) |
 | Deploy | `services/deploy/` | Cloudflare Workers serve the realm and Studio on voxels.world and the blog on zahynailo.dev, with separate staging and legacy redirects. | [README](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md), [deploy](/deploy) |
 | Guide | `guide/` | These pages, published with Mintlify at [voxelwright.mintlify.app](https://voxelwright.mintlify.app/), and the bindings that keep them true. | [Keeping a page current](/documentation) |
-| Village (paused) | `home/`, `host/`, `street/` | The first prototype: a three.js family home with villagers and the Elder, and a shared street. Some of its checks still run in the root gate. | [Village](/village) |
+| Village (historical) | *(removed)* | The first prototype: a three.js family home with villagers and the Elder, and a shared street, later removed in favor of `engine/`. | [Village](/village) |
 
 ## Names
 
 - **Voxelwright** is the project, the repository and the whole stack: the engine, the kit, the fonts, the sound engine, the site generator, the servers, the docs, and how agents build it.
 - **Voxelmorphism** is the design language and its UI kit (`engine/kit`, the npm package `voxelmorphism`). The owner coined the word.
-- **Village** is one product built on the stack: the private family home with its villagers, the Elder and reminders (`home/`, `host/`). It is paused. The name comes from "it takes a village". It is not the name of the project.
+- **Village** was the first product built on the stack: the private family home with its villagers, the Elder and reminders (since removed from the repository). The name comes from "it takes a village". It is not the name of the project.
 - San Francisco, the street and the site are other things built on the stack. Call each what it is.
 
-The project began as Village, so older issues, branches, paths and identifiers still carry that word (`~/.village`, `VILLAGE_*`, the `village` scripts in `host/`, the `village-engine` package and the `village-master` crate). Quote them exactly; renaming them is separate work.
+The project began as Village, so older issues, branches, paths and identifiers still carry that word (`~/.village`, `VILLAGE_*`, the `village-engine` package and the `village-master` crate). Quote them exactly; renaming them is separate work.
 
 ## Every guide page
 

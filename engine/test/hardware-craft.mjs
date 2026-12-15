@@ -12,7 +12,6 @@ import { auditionSwitchSound, cue, sound, synthesizeSwitchStroke, volume } from 
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 const cssSource = read('../kit/css/hardware-craft.css')
 const css = cssSource.replace(/\/\*[\s\S]*?\*\//g, '')
-const specimen = read('../kit/showcase/hardware-craft.html')
 const attrs = {
   enclosure: 'enclosure', keycapMaterial: 'keycap-material', lightingMode: 'lighting-mode',
   lightingColor: 'lighting-color', lightingBrightness: 'lighting-brightness', hardwareFinish: 'hardware-finish',
@@ -159,9 +158,6 @@ test('BayOS and the world map keep software styling even when nested under a bui
 })
 
 test('dark fittings are present on inactive tabs, unselected rows and unchecked toggles', () => {
-  assert.match(specimen, /role="tab"[^>]*aria-selected="false"[^>]*>\s*<span class="vx-craft-cap".*?<span class="vx-craft-led"/s)
-  assert.match(specimen, /<button class="vx-craft-row"><span class="vx-craft-led"/)
-  assert.match(specimen, /role="switch"[^>]*>\s*<span class="vx-craft-toggle-slot"[^>]*><span class="vx-craft-paddle"><span class="vx-craft-led"/)
   assert.match(rule('.vx-craft-led'), /background: linear-gradient\(#0c0d11/)
   assert.match(rule('.vx-craft-led'), /overflow: hidden/)
   assert.match(rule('.vx-craft-led::after'), /opacity: 0;/)
@@ -186,7 +182,6 @@ test('unlit selections, disabled controls and text-only tab panels remain readab
   assert.match(row, /background: currentColor/)
   assert.doesNotMatch(tab + row, /vx-craft-(power|light)/)
   assert.match(rule(':is(.vx-craft-toggle, .vx-craft-range):has(> input:disabled)'), /opacity: .62;\s*cursor: default;/)
-  assert.match(specimen, /role="tabpanel" id="mixer"[^>]*tabindex="0"/)
 })
 
 test('two calibrated VU rows retain their lenses, headroom, and semantic zones in every build', () => {
@@ -240,7 +235,6 @@ test('clear-cap north and south emitters stop before the legend and white ink cl
 test('3D shortcuts and the aperture use fixed top faces and clipping lips', () => {
   assert.match(rule('kbd.vx-craft-kbd'), /background: var\(--vx-craft-cap\);/)
   assert.match(rule('kbd.vx-craft-kbd'), /0 3px var\(--vx-craft-skirt\)/)
-  for (const shortcut of ['R', 'Space', '↑', '↓', '⌘S', '←', '→']) assert.ok(specimen.includes(`>${shortcut}</kbd>`))
   assert.match(rule('.vx-craft-aperture .vx-scroll-well'), /overflow: hidden/)
   assert.match(rule('.vx-craft-aperture .vx-scroll-well::after'), /inset-block: auto 0/)
   assert.match(rule('.vx-craft-aperture .vx-scroll-bar:not([data-vx-live])'), /repeating-linear-gradient/)

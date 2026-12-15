@@ -65,7 +65,6 @@ try {
       import('/kits/characters/characters.ts'),
     ])
     const { STREET_FURNITURE_WGSL } = await import('/page/street-furniture-view.ts'), { STREET_SPARKS_WGSL } = await import('/page/street-sparks.ts')
-    const { BRICKMAP_EDIT_WGSL, BRICKMAP_MIP_WGSL, BRICKMAP_TRACE_WGSL, BRICKMAP_LEGACY_TRACE_WGSL, BRICKMAP_BLIT_WGSL } = await import('/page/brickmap-spike-wgsl.ts')
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
     const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
@@ -81,12 +80,6 @@ try {
       PIECE_EXPAND_WGSL,
       PIECE_INDIRECT_WGSL,
       HUSK_CULL_WGSL,
-      // #1498 Brickmap R&D spike shaders (compute edit, incremental mip rebuild, decoupled raymarch, legacy A/B trace, blit).
-      BRICKMAP_EDIT_WGSL,
-      BRICKMAP_MIP_WGSL,
-      BRICKMAP_TRACE_WGSL,
-      BRICKMAP_LEGACY_TRACE_WGSL,
-      BRICKMAP_BLIT_WGSL,
       // Street lamps, stop signs, poles and the sparks of a fallen one (#1450).
       STREET_FURNITURE_WGSL,
       STREET_SPARKS_WGSL,

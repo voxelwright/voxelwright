@@ -79,7 +79,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | [workshop/](workshop/README.md) | Turns what a rule could not do into a session that builds the missing plugin |
 | [studio/](studio/README.md) | Native in-game T3 Code Studio Bridge, DPoP/Effect-RPC client, worktree hot-swap, and `voxelwright-game` Game-Use MCP server (#98) |
 | [player/](player/README.md) | One scene from static files, with no server, for an iframe on a site. `npm run player` builds it. |
-| [landing/](player/README.md#the-landing-world) | The landing world: the site's front door as a street corner. `npm run landing` builds and serves it on port 5950. |
+| [landing/ina/](landing/ina/README.md) | The Ina Coolbrith Park skyline and far-city baking pipeline used by `sf/far/` and `test/style-c-walls.mjs`. |
 | [ears/](ears/README.md) | The sound judge: benchmark clips scored with nobody listening |
 | [probe/](probe/) | The device probe page |
 | [test/](test/) | Every check, and the tools for measuring |

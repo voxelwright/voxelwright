@@ -2,8 +2,8 @@
 
 How to add a part to the kit, for a person or an agent. It says what the lit look is made of,
 which tool each kind of part uses, how a part's files fit together, and what every part must do.
-Read it once before your first part. Run commands from `engine/kit` with the showcase server up
-(`PORT=5989 node tools/serve.mjs`), and open the parts at `http://127.0.0.1:5989/kit/showcase/parts/`.
+Read it once before your first part. Preview parts live in Studio at `/studio/ui-kit`
+(`npm --prefix engine run dev`), or serve `engine/kit` directly with `PORT=5989 node tools/serve.mjs`.
 The overview is in the guide: [The kit](../../guide/kit.md). The rules every part obeys are in [SPEC.md](SPEC.md).
 
 ## 1. What this is
@@ -194,7 +194,7 @@ showcase/parts/<name>.html   its own page
 tools/parts/<name>.mjs       (if it has behaviour) a check with real input
 ```
 
-Copy the checkbox: `src/components/checkbox.js`, `css/checkbox.css`, `showcase/parts/checkbox.html`.
+Copy the checkbox: `src/components/checkbox.js`, `css/checkbox.css`.
 It is the example to hold yours beside. Read `src/looks/lit.js` for a key, a well, a trench that
 fills, a switch, a float, and `src/core/light.js` for the helpers.
 
@@ -205,14 +205,14 @@ as a part that draws (a context menu on a recess). Put its wiring in `plain(el, 
 
 The kit's one stylesheet, `voxelmorphism.css`, is made from the files in `css/` by
 `node tools/css.mjs`. **Never edit it by hand.** Run the tool after you change a file in `css/`;
-a page then needs only the kit's stylesheet. A part that is not yet in `components` in
-`src/index.js` is registered by its own page (`show(part)` in `showcase/parts/parts.js`).
+a page then needs only the kit's stylesheet. Register every shipped part in `components` in
+`src/index.js`.
 
 Things that exist and should be used, not written again: `.vx-aloud` (words for a screen reader
 only); `place`, `anchored` and `slabOnLight` in `src/components/popover.js` (anything that floats
 by a trigger); the kit's own parts (`.vx-button`, `.vx-well`, `.vx-groove`, `.vx-lamp`,
 `.vx-recess`, `.vx-tabs`, `.vx-check`, the menu, the dialog, the popover). Read
-`showcase/parts/index.html` for the whole list; each part's file opens with a comment that
+`src/index.js` for the whole list; each part's file opens with a comment that
 describes it, usually with its markup.
 
 ```js

@@ -5,7 +5,7 @@ description: Synthesized character voices and short UI sounds with the Web Audio
 
 # Web Audio voices
 
-Version 3.1, November 7, 2026 (curves as plain arrays). Version 3 covered buses, cues, sample sprites and their costs. Version 2 added the shared context and the first-context cost. Scope: sound made in code in the browser, as in `home/src/voice/` (#42). No
+Version 3.1, November 7, 2026 (curves as plain arrays). Version 3 covered buses, cues, sample sprites and their costs. Version 2 added the shared context and the first-context cost. Scope: sound made in code in the browser, from the retired Village home prototype (#42). No
 samples, no dependencies. Verified on headless Chrome 158 (Playwright 1.65,
 `channel: 'chrome'`) on macOS; Safari and Firefox are not verified.
 
@@ -79,8 +79,8 @@ and an adaptive release, so a word's sound depended on the words before it.
 
 **One context, made at load, resumed by a gesture.** The rule is "no sound before a
 gesture", not "no context". Browsers let a page create an `AudioContext` any time;
-only starting sound needs user activation. `home/src/voice/context.ts` owns the one
-context the voices and the music share (`acquireAudio()` / `release()`, closed when the
+only starting sound needs user activation. A single context module owned the one
+context the voices and the music shared (`acquireAudio()` / `release()`, closed when the
 last user leaves or on `pagehide`):
 
 1. The page's first context opens the audio device and **blocks the main thread**: 0.6 to
@@ -132,23 +132,22 @@ weighting, 400 ms blocks, -70 and -10 LU gates), sample peak. For the live
 context, tap the output with an `AudioWorkletNode` that posts each 128-frame
 block's peak with `currentTime`, so latency is measured on the audio clock (about
 2.7 ms resolution), not with rAF. Load the worklet from a same-origin file
-(`home/scripts/sound-tap.js`, `babble-tap.js`, `music-tap.js`, served by Vite):
-the home's CSP is `script-src 'self'` with no `blob:` (#40), so a Blob URL worklet
-fails to load. See `home/scripts/check-sound.mjs`.
+(the engine's active worklet tap is `engine/page/sound/tap.ts`):
+under a `script-src 'self'` CSP with no `blob:` (#40), a Blob URL worklet
+fails to load.
 
 **Recording sound with video.** Playwright video has no audio. Cover the page
 in black until the sound starts, find the cover's end with ffmpeg
 `blackdetect`, render the WAV offline from the logged event times, and mux with
-`-itsoffset`. See `home/scripts/demo-babble.mjs`.
+`-itsoffset`.
 
 ## Cues and the mix (#52)
 
-- One mix per context (`home/src/voice/buses.ts`): ui, world, voices and music buses into a
+- One mix per context: ui, world, voices and music buses into a
   master (mute) and one stateless soft limiter. Build it lazily with `mixFor(ctx)` so plugin
   load order never matters. The voices bus ducks the music bus (-6 dB, 80 ms down, back 0.6 s
   after the last word).
-- Plugins emit "what happened" events (`home/src/sound/contract.ts`); `home/src/sound/map.ts`
-  alone turns them into cues. A new interaction adds an event and a map line, never a clip.
+- Plugins emit "what happened" events; a single mapping table turns them into cues. A new interaction adds an event and a map line, never a clip.
 - **Never make a ConvolverNode per play.** Chrome prepares the kernel on the main thread when
   the buffer is set: one per tonal cue cost about 1 ms of main thread per event and doubled the
   offline render cost (84 to 50 ms per audio second). Share one room per context as a send.
@@ -164,9 +163,8 @@ in black until the sound starts, find the cover's end with ffmpeg
   the T3 preview browser, a hidden iframe per `/people/<user>/sounds/<id>/download/` URL
   downloads each original to the tab's downloads list. Record the licence from the sound page
   at download time.
-- Listening rounds: `home/sound-lab.html` plays every variant live and saves picks through a
-  dev middleware; `home/scripts/record-sound-lab.mjs` muxes offline renders onto headless
-  videos (sync 0.8 to 30 ms).
+- Listening rounds: the retired sound-lab page played every variant live and saved picks through a
+  dev middleware, muxing offline renders onto headless videos (sync 0.8 to 30 ms).
 
 - What the owner chose over three listening rounds (Nov 7-8): recorded foley over synthesized
   for wood and paper (chose, sent, page), softer and darker than our first levels for anything

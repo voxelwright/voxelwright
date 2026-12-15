@@ -314,9 +314,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     write: false,
     entryNames: '[name]-[hash]',
     chunkNames: 'c-[name]-[hash]',
-    // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) and
-    // disabled v1 sports-court imports fold away.
-    define: { 'globalThis.VW_LANDING': 'false', 'globalThis.VW_SPORTS': 'false' },
+    // The realm's page (main.ts) is the game: every branch on the landing (sf/landing.mjs, page/landing.ts) folds away.
+    define: { 'globalThis.VW_LANDING': 'false' },
     plugins: [assetPlugin],
   })
   if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)

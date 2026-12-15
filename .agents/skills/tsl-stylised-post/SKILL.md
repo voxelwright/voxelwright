@@ -14,7 +14,7 @@ with any static server (it uses an import map onto `home/node_modules`) and open
 `/.agents/skills/tsl-stylised-post/probe/index.html`. Screenshots confirmed each look compiles and renders;
 nothing was tuned for taste, and no GPU timings were taken (cost classes below are from reading the code).
 
-Read first: `village-home-stack` (tiers, MRT, TRAA rules) and `home/src/plugins/postfx.ts` (the current pipeline).
+Read first: `village-home-stack` (tiers, MRT, TRAA rules, historical notes from the retired Village home postfx pipeline).
 
 ## Core rules (source-proven)
 
@@ -129,7 +129,7 @@ One scene pass with `setMRT(mrt({ output, normal: normalView }))` at full resolu
 
 ## 12 fps character animation, camera stays smooth
 
-Village rig (`home/src/villagers/rig.ts`): `FigureSpec.stepped` (set `true` in `home/src/villagers/kinds.ts:400`). In `pose()` it computes
+Retired Village rig: `FigureSpec.stepped`. In `pose()` it computes
 `tick = floor(t * 12)`, returns early when the tick has not changed (the skeleton holds its pose), then evaluates with
 `t = tick/12`, `dt = 1/12`; walk phase is quantised to eighths (`floor(phase*8)/8`), foot swing progress to quarters, and head glance eases faster
 (rate 12 versus 5). Root translation, camera and particles are not stepped, so the camera stays smooth while limbs tick on twos.

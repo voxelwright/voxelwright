@@ -12,14 +12,14 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = dirname(dirname(here))
 
 function loadEsbuild() {
-  for (const dir of ['engine', join('services', 'site'), join('services', 'deploy'), 'home']) {
+  for (const dir of ['engine', join('services', 'site'), join('services', 'deploy')]) {
     const pkg = join(repoRoot, dir, 'node_modules', 'esbuild', 'package.json')
     if (existsSync(pkg)) {
       return createRequire(join(repoRoot, dir, 'package.json'))('esbuild')
     }
   }
   throw new Error(
-    'games/sandbox/build.mjs: could not find "esbuild" in engine/, services/site/, services/deploy/, or home/ node_modules. Run `npm ci --prefix engine --ignore-scripts`.',
+    'games/sandbox/build.mjs: could not find "esbuild" in engine/, services/site/, or services/deploy/ node_modules. Run `npm ci --prefix engine --ignore-scripts`.',
   )
 }
 

@@ -157,13 +157,13 @@ asset, a dependency, a decision). Don't pretend.
 
 ## Lessons from the talk regroup (#42, November 7, 2026)
 
-Details and scores are in `home/README.md`, "Talk regroup".
+Details and scores were recorded in the retired Village home notes ("Talk regroup").
 
 - **Take motion frames by the app's clock.** On a loaded machine a screenshot
   "0.15 s after Enter" was taken 2 to 3 s late, so one look's sent note was never
   on screen and its motion score (2 to 3) measured the capture, not the design.
   Shoot at once, read the app's own time since the event, and retake if the frame
-  missed it (`home/scripts/talk-shots.mjs`).
+  missed it.
 - **Keep words out of the post stack.** Paper "lit by the room" was bleached by
   bloom under a lamp, and temporal anti-aliasing ghosted a transparent mesh whose
   text changed every word. Words drawn on the page over the 3D view (a 2D canvas
@@ -187,7 +187,7 @@ Details and scores are in `home/README.md`, "Talk regroup".
 
 ## Lessons from the paper climb (#42, November 8, 2026)
 
-Details and scores are in `home/README.md`, "Paper climb".
+Details and scores were recorded in the retired Village home notes ("Paper climb").
 
 - **Make the thing that disappears persist as one object.** Both models' worst categories
   (motion, conversation) moved 2 to 3 points once the sent line stayed one object: torn off,
@@ -218,7 +218,7 @@ Details and scores are in `home/README.md`, "Paper climb".
 
 ## Lessons from the build-mode regroups (#48, November 7, 2026)
 
-Details and scores are in `home/notes/build/look-log.md`.
+Details and scores were recorded in the retired Village build look-log notes.
 
 - **When a complaint repeats, look for the missing system.** Three rounds of
   restyling a room sketch moved the score less than 0.3; the complaint was that

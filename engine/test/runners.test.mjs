@@ -68,9 +68,9 @@ test('all.mjs --changed picks up formerly orphaned suites and flags standalone c
     assert.ok(r.stdout.includes(name), `expected ${name} in:\n${r.stdout}`)
   }
 
-  const standalone = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/landing.mjs' })
+  const standalone = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.mjs' })
   assert.equal(standalone.status, 1, `expected exit 1 when only standalone check changed\n${standalone.stdout}\n${standalone.stderr}`)
-  assert.match(standalone.stdout, /node engine\/test\/landing\.mjs/)
+  assert.match(standalone.stdout, /node engine\/test\/player\.mjs/)
 })
 
 test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', () => {
