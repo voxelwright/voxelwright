@@ -104,6 +104,39 @@ function readSbvs(core) {
   return out
 }
 
+/** Computes exact minimum local-space distance from a cruiser roof footprint to a tilted SBV's solid deck (`localY >= deckLocalY`). */
+function sbvDeckDistToCruiserRoof(sbv, deckLocalY, cx, roadY, cz) {
+  const [qx, qy, qz, qw] = sbv.quat
+  const r00 = 1 - 2 * (qy * qy + qz * qz)
+  const r01 = 2 * (qx * qy - qw * qz)
+  const r02 = 2 * (qx * qz + qw * qy)
+  const r10 = 2 * (qx * qy + qw * qz)
+  const r11 = 1 - 2 * (qx * qx + qz * qz)
+  const r12 = 2 * (qy * qz - qw * qx)
+  const r20 = 2 * (qx * qz - qw * qy)
+  const r21 = 2 * (qy * qz + qw * qx)
+  const r22 = 1 - 2 * (qx * qx + qy * qy)
+  const [px, py, pz] = sbv.posCells
+  const [ox, oy, oz] = sbv.localOrigin
+  const [ex, ey, ez] = sbv.extentsCells
+  const x0 = ox, x1 = ox + ex
+  const y0 = oy + deckLocalY, y1 = oy + ey
+  const z0 = oz, z1 = oz + ez
+  const roofY = roadY + CRUISER_ROOF_CELLS
+  let best = Infinity
+  for (const [ax, az] of [[0, 0], [16, 8], [16, -8], [-16, 8], [-16, -8]]) {
+    const rx = (cx + ax) - px, ry = roofY - py, rz = (cz + az) - pz
+    const lx = r00 * rx + r10 * ry + r20 * rz
+    const ly = r01 * rx + r11 * ry + r21 * rz
+    const lz = r02 * rx + r12 * ry + r22 * rz
+    const dxL = lx < x0 ? x0 - lx : lx > x1 ? lx - x1 : 0
+    const dyL = ly < y0 ? y0 - ly : ly > y1 ? ly - y1 : 0
+    const dzL = lz < z0 ? z0 - lz : lz > z1 ? lz - z1 : 0
+    const d = Math.hypot(dxL, dyL, dzL)
+    if (d < best) best = d
+  }
+  return best
+}
 /** Computes world-space minimum Y of the oriented overhead deck (`localY >= deckLocalY`) of an active SBV. */
 function sbvDeckMinY(sbv, deckLocalY) {
   const [qx, qy, qz, qw] = sbv.quat
@@ -297,7 +330,7 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12%, drops all 4 arch
     const centerCruiserX = stamp.region.low[0] + stamp.region.size[0] * 0.5
     const centerCruiserZ = stamp.region.low[2] + stamp.region.size[2] * 0.5
     let controllerCrushStep = -1
-    let deckYAtControllerCrush = Infinity
+    let deckDistAtControllerCrush = Infinity
     const ctrl = new PursuitBreakerController(
       {
         ready: () => true,
@@ -351,7 +384,13 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12%, drops all 4 arch
         if (payload) {
           const undersideY = sbvDeckMinY(payload, stamp.region.deckLocalY)
           if (prevCrushStep < 0 && controllerCrushStep === step) {
-            deckYAtControllerCrush = undersideY
+            deckDistAtControllerCrush = sbvDeckDistToCruiserRoof(
+              payload,
+              stamp.region.deckLocalY,
+              centerCruiserX,
+              groundY,
+              centerCruiserZ,
+            )
           }
           if (roofHitStep < 0 && undersideY <= groundY + CRUISER_ROOF_CELLS) {
             roofHitStep = step
@@ -400,11 +439,12 @@ test('2. Real core.wasm 120-150 mph breakaway shear dips 5-12%, drops all 4 arch
       `${kind}: road impact time ${roadDropSec.toFixed(3)}s outside ${DROP_WINDOW_MIN_S}-${DROP_WINDOW_MAX_S}s`,
     )
 
-    // Finding 2 regression: controller must crush center-lane cruiser ONLY once the oriented solid deck reaches roof level!
+    // Finding 2 regression: controller must crush center-lane cruiser ONLY when the exact tilted local-space
+    // overhead deck OBB physically contacts the cruiser roof (<= 3.0 cells = 0.30 m), never from global AABB bloat!
     assert.ok(controllerCrushStep > shearStep, `${kind}: controller must detect center-lane cruiser crush on contact`)
     assert.ok(
-      deckYAtControllerCrush <= groundY + CRUISER_ROOF_CELLS + 2.5,
-      `${kind}: premature crush! oriented deck underside was ${((deckYAtControllerCrush - groundY) / CELLS_PER_M).toFixed(2)}m above road at step ${controllerCrushStep} (roof=${CRUISER_ROOF_CELLS / CELLS_PER_M}m)`,
+      deckDistAtControllerCrush <= 3.0,
+      `${kind}: premature crush! exact OBB deck distance to cruiser roof was ${(deckDistAtControllerCrush / CELLS_PER_M).toFixed(2)}m at step ${controllerCrushStep}`,
     )
   }
 })
@@ -555,9 +595,9 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
   const tx = Math.round(trap.atM[0] * CELLS_PER_M)
   const tz = Math.round(trap.atM[1] * CELLS_PER_M)
   const cruisers = new Map([
-    [501, { id: 501, x: tx, y: 100, z: tz, heading: 0, speed: 240, siren: true }],
-    [502, { id: 502, x: tx, y: 100, z: tz + 190, heading: 0, speed: 240, siren: true }],
-    [503, { id: 503, x: tx, y: 100, z: tz + 370, heading: 0, speed: 240, siren: true }],
+    [501, { id: 501, x: tx, y: 100, z: tz, heading: Math.PI * 0.5, speed: 240, siren: true }],
+    [502, { id: 502, x: tx, y: 100, z: tz + 190, heading: Math.PI * 0.5, speed: 240, siren: true }],
+    [503, { id: 503, x: tx, y: 100, z: tz + 370, heading: Math.PI * 0.5, speed: 240, siren: true }],
   ])
 
   const body = new PlayerHealth(() => {}, () => false)
@@ -621,16 +661,19 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
   assert.equal(ctrl.snapshot().armed, 1)
   const trapHandle = ctrl.snapshot().traps[0].regionHandle
 
-  // Step A: Deck is still high (`localOrigin.y = -24`, `deckLocalY = 28`, so deck underside = posY + 4 = 134 > 117): ZERO premature crush!
+  // Step A: Tilted 30 deg around Z so global AABB low corner (`115.96`) dips to roof height while actual deck underside
+  // directly above cruiser #501's roof footprint is still 0.74 m clear: ZERO premature crush or deflection!
+  const halfAngle = (30 * Math.PI) / 360
+  const tiltQ = [0, 0, Math.sin(halfAngle), Math.cos(halfAngle)]
   ctrl.observeSbvs([
-    { bodyId: 77, regionHandle: trapHandle, posCells: [tx, 130, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] },
+    { bodyId: 77, regionHandle: trapHandle, posCells: [tx, 123.5, tz], quat: tiltQ, localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] },
   ])
   assert.equal(ctrl.snapshot().falling, 1)
-  assert.equal(vehicleImpacts.length, 0, 'deck still 3.4 m above road must NOT prematurely crush cruiser #501')
+  assert.equal(vehicleImpacts.length, 0, '30 deg tilted deck with >0.5 m roof clearance over cruiser #501 must NOT prematurely crush/deflect')
 
-  // Step B: Deck descends to roof level (`posY = 108` -> deck underside = 112 <= 117): crushes cruiser #501!
+  // Step B: Deck descends to actual roof contact (`posY = 109` -> local deck underside = 113 <= roof 115 + 2.5): crushes cruiser #501!
   ctrl.observeSbvs([
-    { bodyId: 77, regionHandle: trapHandle, posCells: [tx, 108, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] },
+    { bodyId: 77, regionHandle: trapHandle, posCells: [tx, 109, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] },
   ])
   assert.ok(vehicleImpacts.some((v) => v.carId === 501 && v.crush))
   assert.equal(police.cruisers.find((c) => c.id === 501)?.state, 'wrecked')
@@ -663,7 +706,8 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
   assert.equal(police.roadblocks.length, 0)
   assert.equal(liveCraters.size, 0, 'expired roadblock must release its router crater handle')
 
-  // Finding 7: Refused paged rubble commit closes out `'settling'` WITHOUT creating a fake roadblock!
+  // Finding 7: Refused paged rubble commit closes `'settling'` without a fake roadblock,
+  // AND a subsequent retry confirmation from mover MUST still emit the confirmed roadblock!
   ctrl.reset()
   ctrl.step(0.05, trap.atM[0], trap.atM[1])
   await new Promise((r) => setTimeout(r, 0))
@@ -675,6 +719,26 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
   assert.equal(ctrl.snapshot().settling, 0)
   assert.equal(ctrl.snapshot().settled, 1)
   assert.equal(liveCraters.size, 0, 'rejected BMD2 rubble commit must NOT create a router roadblock')
+  // Mover retries the refused batch and succeeds: roadblock MUST now be registered!
+  ctrl.onRubbleSettled([tx - 22, 100, tz - 12, tx + 22, 110, tz + 12])
+  assert.equal(liveCraters.size, 1, 'successful retry after refusal must register the confirmed roadblock')
+  police.reset()
+  assert.equal(liveCraters.size, 0)
+
+  // Finding 7B: Late confirmation arriving after 4.2 s settling timeout must ALSO register the confirmed roadblock!
+  ctrl.reset()
+  ctrl.step(0.05, trap.atM[0], trap.atM[1])
+  await new Promise((r) => setTimeout(r, 0))
+  const h3 = ctrl.snapshot().traps[0].regionHandle
+  ctrl.observeSbvs([{ bodyId: 79, regionHandle: h3, posCells: [tx, 130, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] }])
+  ctrl.observeSbvs([])
+  for (let i = 0; i < 42; i++) ctrl.step(0.1, trap.atM[0], trap.atM[1])
+  assert.equal(ctrl.snapshot().settling, 0)
+  assert.equal(liveCraters.size, 0, 'timed-out settling trap must not invent a roadblock before confirmation')
+  ctrl.onRubbleSettled([tx - 22, 100, tz - 12, tx + 22, 110, tz + 12])
+  assert.equal(liveCraters.size, 1, 'late confirmation after settling timeout must still register the confirmed roadblock')
+  police.reset()
+  assert.equal(liveCraters.size, 0)
 
   // 4B (Finding 9): Unbiased real `StreetMacro` + `JunctionRouter` rerouting on SF pilot graph!
   const graphs = join(ROOT, 'engine/sf/pilot-graph')
@@ -902,9 +966,42 @@ test('5. Non-paged observePieces, glancing deflection recovery, atomic arming fa
   await new Promise((r) => setTimeout(r, 0))
   assert.equal(layCalls, 0, 'failed breakaway registration must NEVER stamp static unbreakable geometry into Ground')
   assert.equal(failingCtrl.snapshot().failed, 1, 'partially failed trap must transition to failed state')
-  // Subsequent ticks must not retry infinitely or leak edits.
   failingCtrl.step(0.1, trap.atM[0], trap.atM[1])
   await new Promise((r) => setTimeout(r, 0))
   assert.equal(layCalls, 0)
   assert.equal(regCalls, 2)
+
+  // 5C: Glancing deflection on an ambient patrolling cruiser in clear phase must NOT permanently stop it;
+  // it slows to 35 cells/s and restores normal traffic pace (`null`) after CRUISER_DEFLECT_DELAY_S!
+  const patrolCruisers = new Map([
+    [701, { id: 701, x: tx + 42, y: 100, z: tz, heading: 0, speed: 120, siren: false }],
+  ])
+  const patrolGuides = []
+  const patrolPolice = new PoliceSystem(
+    {
+      groundAt: () => 100,
+      hasLos: () => true,
+      spawnCruiser: () => null,
+      streetCruisers: () => [...patrolCruisers.values()],
+      whereCruiser(id, out) {
+        const c = patrolCruisers.get(id)
+        if (!c) return false
+        out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.heading; out[4] = c.speed
+        return true
+      },
+      guideCruiser(id, toX, toZ, speedCells) {
+        patrolGuides.push({ id, toX, toZ, speedCells })
+      },
+      setCruiserSiren() {},
+      removeCruiser(id) { patrolCruisers.delete(id) },
+    },
+    new PlayerHealth(() => {}, () => false),
+    19,
+  )
+  patrolPolice.step(0.1, player)
+  assert.equal(patrolPolice.cruisers.find((c) => c.id === 701)?.state, 'patrolling')
+  assert.equal(patrolPolice.onPursuitBreakerImpact(701, [tx + 42, 110, tz], 'deflected'), true)
+  assert.equal(patrolGuides.at(-1)?.speedCells, 35, 'deflected ambient patrol must slow without stopping at 0')
+  for (let i = 0; i < 30; i++) patrolPolice.step(0.1, player)
+  assert.equal(patrolGuides.at(-1)?.speedCells, null, 'ambient patrol must restore normal traffic pace after delay')
 })

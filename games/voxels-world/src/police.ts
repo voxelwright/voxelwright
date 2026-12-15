@@ -1146,7 +1146,9 @@ export class PoliceSystem {
     unit.nextLosAt = unit.blockedUntil
     unit.seesPlayer = false
     unit.stuckFor = 0
-    this.world.guideCruiser(unit.id, unit.x, unit.z, 0)
+    // Slow the deflected cruiser cleanly in-lane without halting it permanently; pursuit replan or
+    // patrolling sync restores normal speed once `blockedUntil` elapses.
+    this.world.guideCruiser(unit.id, unit.x, unit.z, unit.state === 'patrolling' ? 35 : 0)
     this.events.push({ type: 'cruiser_takedown', cruiserId: carId, kind: 'deflected', at })
     return true
   }
@@ -1265,6 +1267,10 @@ export class PoliceSystem {
       if (c.state !== 'wrecked') {
         c.state = 'patrolling'
         c.ambient = true
+        if (c.blockedUntil && this.simTime >= c.blockedUntil) {
+          c.blockedUntil = 0
+          this.world.guideCruiser(c.id, c.x, c.z, null)
+        }
       }
     }
 

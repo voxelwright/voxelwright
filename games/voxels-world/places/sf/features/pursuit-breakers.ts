@@ -120,15 +120,11 @@ export const sfPursuitBreakersFeature: SfPursuitBreakersFeature = {
       },
       impactVehicle: (carId, at, dir, crush) => {
         const st = init.street()
-        if (!st) return
-        if (crush) {
-          // Direct crush wakes the cruiser as a thrown physics body and wrecks it under the falling structure.
-          st.hitCar(carId, at, dir, 'rocket', [0, 1, 0])
-        } else {
-          // Glancing rim deflection slows the cruiser in-lane without splicing it out of street traffic,
-          // so PoliceSystem can delay it briefly and then replan around the debris roadblock.
-          st.pace(carId, 35)
-        }
+        if (!st || !crush) return
+        // Direct crush wakes the cruiser as a thrown physics body and wrecks it under the falling structure.
+        // Glancing rim deflection is owned solely by `onPoliceImpact` -> `guideCruiser` so both pursuing
+        // and patrolling cruisers always restore pace cleanly after their delay.
+        st.hitCar(carId, at, dir, 'rocket', [0, 1, 0])
       },
       onPoliceImpact: init.onPoliceImpact,
       onRubbleRoadblock: init.onRubbleRoadblock,

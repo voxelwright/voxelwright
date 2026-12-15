@@ -892,10 +892,20 @@ export interface ActiveTrapRecord {
   triggeredAt: number
   settlingSince: number
   settledAt: number
-  /** World-space bounds `[minX, minY, minZ, maxX, maxY, maxZ]` of the last observed solid overhead deck. */
+  /** True once a confirmed rubble roadblock has been emitted for this trap in the current epoch. */
+  roadblockEmitted: boolean
+  /** World-space broadphase AABB `[minX, minY, minZ, maxX, maxY, maxZ]` of the last observed solid overhead deck. */
   fallBox: [number, number, number, number, number, number]
-  /** Cruiser IDs already struck/crushed during this fall so each cruiser scores once. */
-  readonly struckCruisers: Set<number>
+  /** Exact last observed SBV/Piece world COM position (cells) for local-space OBB cruiser contact checks. */
+  fallPos: [number, number, number]
+  /** Exact last observed unit quaternion `[qx, qy, qz, qw]` for local-space OBB cruiser contact checks. */
+  fallQuat: [number, number, number, number]
+  /** Exact last observed local brick-grid origin `[ox, oy, oz]` relative to COM. */
+  fallLocalOrigin: [number, number, number]
+  /** Exact last observed local brick-grid extents `[ex, ey, ez]`. */
+  fallExtents: [number, number, number]
+  /** Highest impact tier already applied to each cruiser during this fall (`deflected` may upgrade to `crushed`). */
+  readonly struckCruisers: Map<number, 'deflected' | 'crushed'>
 }
 
 export interface ObservedSbvPose {
@@ -1030,8 +1040,13 @@ export class PursuitBreakerController {
       triggeredAt: -1,
       settlingSince: -1,
       settledAt: -1,
+      roadblockEmitted: false,
       fallBox: [0, 0, 0, 0, 0, 0],
-      struckCruisers: new Set<number>(),
+      fallPos: [0, 0, 0],
+      fallQuat: [0, 0, 0, 1],
+      fallLocalOrigin: [0, 0, 0],
+      fallExtents: [0, 0, 0],
+      struckCruisers: new Map<number, 'deflected' | 'crushed'>(),
     }))
   }
 
@@ -1050,6 +1065,7 @@ export class PursuitBreakerController {
       t.triggeredAt = -1
       t.settlingSince = -1
       t.settledAt = -1
+      t.roadblockEmitted = false
       t.struckCruisers.clear()
     }
   }
@@ -1102,15 +1118,20 @@ export class PursuitBreakerController {
         }
       }
       if (!trap || trap.state !== 'falling' || !trap.stamp) continue
+      const q = sbv.quat ?? IDENTITY_QUAT
       const lo = sbv.localOrigin ?? (
         this.localOriginScratch[0] = -sbv.extentsCells[0] * 0.5,
         this.localOriginScratch[1] = -sbv.extentsCells[1] * 0.5,
         this.localOriginScratch[2] = -sbv.extentsCells[2] * 0.5,
         this.localOriginScratch
       )
+      trap.fallPos[0] = sbv.posCells[0]; trap.fallPos[1] = sbv.posCells[1]; trap.fallPos[2] = sbv.posCells[2]
+      trap.fallQuat[0] = q[0]; trap.fallQuat[1] = q[1]; trap.fallQuat[2] = q[2]; trap.fallQuat[3] = q[3]
+      trap.fallLocalOrigin[0] = lo[0]; trap.fallLocalOrigin[1] = lo[1]; trap.fallLocalOrigin[2] = lo[2]
+      trap.fallExtents[0] = sbv.extentsCells[0]; trap.fallExtents[1] = sbv.extentsCells[1]; trap.fallExtents[2] = sbv.extentsCells[2]
       writeOrientedDeckAabb(
         sbv.posCells,
-        sbv.quat ?? IDENTITY_QUAT,
+        q,
         lo,
         sbv.extentsCells,
         trap.stamp.region.deckLocalY,
@@ -1177,12 +1198,19 @@ export class PursuitBreakerController {
       if (!p) continue
       const sz = p.born.size
       const com = p.born.com
+      const q = p.rot ?? IDENTITY_QUAT
       this.localOriginScratch[0] = com ? -com[0] : -sz[0] * 0.5
       this.localOriginScratch[1] = com ? -com[1] : -sz[1] * 0.5
       this.localOriginScratch[2] = com ? -com[2] : -sz[2] * 0.5
+      t.fallPos[0] = p.pos[0]; t.fallPos[1] = p.pos[1]; t.fallPos[2] = p.pos[2]
+      t.fallQuat[0] = q[0]; t.fallQuat[1] = q[1]; t.fallQuat[2] = q[2]; t.fallQuat[3] = q[3]
+      t.fallLocalOrigin[0] = this.localOriginScratch[0]
+      t.fallLocalOrigin[1] = this.localOriginScratch[1]
+      t.fallLocalOrigin[2] = this.localOriginScratch[2]
+      t.fallExtents[0] = sz[0]; t.fallExtents[1] = sz[1]; t.fallExtents[2] = sz[2]
       writeOrientedDeckAabb(
         p.pos,
-        p.rot ?? IDENTITY_QUAT,
+        q,
         this.localOriginScratch,
         sz,
         t.stamp.region.deckLocalY,
@@ -1214,7 +1242,8 @@ export class PursuitBreakerController {
       const tx = t.placement.atM[0] * CELLS_PER_M
       const tz = t.placement.atM[1] * CELLS_PER_M
       if (Math.hypot(cx - tx, cz - tz) <= Math.max(120, t.placement.rubbleRadiusCells * 3)) {
-        if (t.state === 'falling' || t.state === 'settling') {
+        // Confirm roadblocks for falling/settling traps AND retries arriving after an earlier refusal or timeout.
+        if (t.state === 'falling' || t.state === 'settling' || (t.state === 'settled' && !t.roadblockEmitted)) {
           t.fallBox[0] = box[0]; t.fallBox[1] = box[1]; t.fallBox[2] = box[2]
           t.fallBox[3] = box[3]; t.fallBox[4] = box[4]; t.fallBox[5] = box[5]
           this.markTrapSettled(t, [cx, cy, cz], Math.max(radius, t.placement.rubbleRadiusCells))
@@ -1377,7 +1406,7 @@ export class PursuitBreakerController {
   private checkCruiserImpacts(t: ActiveTrapRecord): void {
     if (!this.world.nearbyCruisers || !t.stamp) return
     const [minX, minY, minZ, maxX, maxY, maxZ] = t.fallBox
-    // Only lethal/deflecting once the descending solid overhead deck reaches cruiser roof level (+2 cell tolerance).
+    // Fast broadphase AABB gate before testing exact oriented local-space deck OBB against each cruiser.
     const roadY = t.stamp.groundY
     if (minY > roadY + CRUISER_ROOF_CELLS + 2) return
     const cx = 0.5 * (minX + maxX)
@@ -1386,17 +1415,78 @@ export class PursuitBreakerController {
     const halfZ = 0.5 * (maxZ - minZ)
     const queryR = Math.hypot(halfX, halfZ) + 45
     const cruisers = this.world.nearbyCruisers(cx, cz, queryR)
+    if (!cruisers.length) return
+
+    // Precompute transpose of R(fallQuat) = R(q^-1) to map cruiser body points into exact deck-local space.
+    const [qx, qy, qz, qw] = t.fallQuat
+    const r00 = 1 - 2 * (qy * qy + qz * qz)
+    const r01 = 2 * (qx * qy - qw * qz)
+    const r02 = 2 * (qx * qz + qw * qy)
+    const r10 = 2 * (qx * qy + qw * qz)
+    const r11 = 1 - 2 * (qx * qx + qz * qz)
+    const r12 = 2 * (qy * qz - qw * qx)
+    const r20 = 2 * (qx * qz - qw * qy)
+    const r21 = 2 * (qy * qz + qw * qx)
+    const r22 = 1 - 2 * (qx * qx + qy * qy)
+
+    const [px, py, pz] = t.fallPos
+    const x0 = t.fallLocalOrigin[0]
+    const x1 = x0 + t.fallExtents[0]
+    const deckY = Math.max(0, Math.min(t.fallExtents[1] - 1, t.stamp.region.deckLocalY))
+    const y0 = t.fallLocalOrigin[1] + deckY
+    const y1 = t.fallLocalOrigin[1] + t.fallExtents[1]
+    const z0 = t.fallLocalOrigin[2]
+    const z1 = z0 + t.fallExtents[2]
+
     for (let i = 0; i < cruisers.length; i++) {
       const c = cruisers[i]
-      if (t.struckCruisers.has(c.id)) continue
+      const prevHit = t.struckCruisers.get(c.id)
+      if (prevHit === 'crushed') continue
       if (c.y > maxY + 2 || c.y + CRUISER_ROOF_CELLS + 2 < minY) continue
+
+      // Sample 5 points on the cruiser roof footprint (center + 4 corners along heading) and 1 mid-body center.
+      const ch = Math.cos(c.heading)
+      const sh = Math.sin(c.heading)
+      const roofY = c.y + CRUISER_ROOF_CELLS
+      const midY = c.y + 7
+      let directHit = false
+      let rimHit = false
+
+      for (let s = 0; s < 6; s++) {
+        let wx: number, wy: number, wz: number
+        if (s === 0) {
+          wx = c.x; wy = roofY; wz = c.z
+        } else if (s === 1) {
+          wx = c.x; wy = midY; wz = c.z
+        } else {
+          const alongS = s === 2 || s === 3 ? 16 : -16
+          const sideS = s === 2 || s === 4 ? 8 : -8
+          wx = c.x + ch * alongS - sh * sideS
+          wy = roofY
+          wz = c.z + sh * alongS + ch * sideS
+        }
+        const rx = wx - px, ry = wy - py, rz = wz - pz
+        // Inverse rotation R^T * (w - pos)
+        const lx = r00 * rx + r10 * ry + r20 * rz
+        const ly = r01 * rx + r11 * ry + r21 * rz
+        const lz = r02 * rx + r12 * ry + r22 * rz
+
+        const dxL = lx < x0 ? x0 - lx : lx > x1 ? lx - x1 : 0
+        const dyL = ly < y0 ? y0 - ly : ly > y1 ? ly - y1 : 0
+        const dzL = lz < z0 ? z0 - lz : lz > z1 ? lz - z1 : 0
+        if (Math.hypot(dxL, dyL, dzL) <= 2.5) {
+          directHit = true
+          break
+        }
+        if (dyL <= 2.5 && Math.hypot(dxL, dzL) <= 20) {
+          rimHit = true
+        }
+      }
+
+      if (!directHit && (!rimHit || prevHit === 'deflected')) continue
+      t.struckCruisers.set(c.id, directHit ? 'crushed' : 'deflected')
       const dx = c.x - cx
       const dz = c.z - cz
-      // Direct footprint overlap => crushed; close glancing rim => deflected.
-      const directHit = Math.abs(dx) <= halfX + 12 && Math.abs(dz) <= halfZ + 12
-      const rimHit = !directHit && Math.abs(dx) <= halfX + 28 && Math.abs(dz) <= halfZ + 28
-      if (!directHit && !rimHit) continue
-      t.struckCruisers.add(c.id)
       const dl = Math.hypot(dx, dz) || 1
       const pushDir: [number, number, number] = directHit
         ? [(dx / dl) * 0.45, -0.85, (dz / dl) * 0.45]
@@ -1412,10 +1502,11 @@ export class PursuitBreakerController {
     atOverride?: readonly [number, number, number],
     radiusOverride?: number,
   ): void {
-    if (t.state === 'settled') return
+    if (t.roadblockEmitted) return
     t.state = 'settled'
     t.settledAt = this.simTime
     t.settlingSince = -1
+    t.roadblockEmitted = true
     if (t.detachedBodyId > 0) this.byBody.delete(t.detachedBodyId)
     const cx = atOverride ? atOverride[0] : (t.fallBox[0] + t.fallBox[3]) * 0.5 || t.placement.atM[0] * CELLS_PER_M
     const cy = atOverride ? atOverride[1] : t.stamp?.groundY ?? 0
