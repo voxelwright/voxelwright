@@ -461,7 +461,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
 
     // One slice can wait for a whole batch of async driver compiles. Count completions, never submissions.
     const deadline = performance.now() + maxMs
-    // A single cold night variant took 54 s on integrated graphics. Allow another normal boot stage for contention.
+    // A single cold night variant took 64 s on integrated graphics. Leave room for contention.
     const stallMs = 90_000
     const progress = () => compiledSlices + getPipelineRegistrySnapshot(device).totalCompiled
     const advancing = headway(false, stallMs)

@@ -27,8 +27,10 @@ function disk() {
   return { state, writes, open: options => openSave({ storage, ...options }) }
 }
 
-test('the blue starter keeps its metallic finish across the bay and Valet without overriding resprays', () => {
-  assert.deepEqual(starterCar('hoshi_wrt').respray, { colour: STARTERS.hoshi_wrt.colour, finish: 0 })
+test('each starter keeps its metallic finish across the bay and Valet without overriding resprays', () => {
+  for (const model of Object.keys(STARTERS)) {
+    assert.deepEqual(starterCar(model).respray, { colour: STARTERS[model].colour, finish: 0 })
+  }
   const pearl = { colour: '#2255aa', finish: 1 }
   assert.deepEqual(starterCar('hoshi_wrt', pearl).respray, pearl)
   assert.equal(starterCar('hoshi_wrt', null).respray, undefined)

@@ -34,7 +34,7 @@ export function assertStablePaint(first, second) {
 
 // Desktop Bay 2 camera, after the Hoshi and its wheels have settled. Sample broad interior patches
 // away from seams and reflections so the checks tolerate differences in exposure and GPU filtering.
-export function assertStarterPaint(png) {
+export function assertStarterPaint(png, model = 'hoshi_wrt') {
   const { width, height, data } = readPng(png)
   if (width === 390 && height === 844) {
     // Portrait phone. A bright spoke or lamp should span its neighbours. Fewer than 1% of the
@@ -59,6 +59,11 @@ export function assertStarterPaint(png) {
     return values.sort((a, b) => a - b)
   }
   const median = values => values[Math.floor(values.length / 2)]
+  if (model === 'valor_duelist') {
+    const yellow = c => median(sample(347, 351, 67, 18, c))
+    assert.ok(yellow(0) > 140 && yellow(1) > yellow(2) + 45, 'the yellow hood must stay gold at grazing angles')
+    return
+  }
   const hood = c => median(sample(347, 353, 61, 24, c))
   assert.ok(hood(2) > 130 && hood(1) > hood(0) + 30, 'the hood must read blue without a purple pearl cast')
   assert.ok(median(sample(177, 375, 44, 47, 2)) > 65, 'door paint must remain blue in shadow')
