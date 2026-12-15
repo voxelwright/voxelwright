@@ -996,10 +996,10 @@ export function needsBriskWalk(asset: CharacterAsset): boolean {
   return maxWalkPace(asset) < WALK_REF_PACE
 }
 
-function gaitRate(asset: CharacterAsset, clip: number, pace: number, fallback: number): number {
+function gaitRate(asset: CharacterAsset, clip: number, pace: number, fallback: number, minRate = 0.35): number {
   const stride = measureStride(asset, clip)
   const ref = stride.pace > 0 ? stride.pace : fallback
-  return Math.max(0.35, Math.min(MAX_GAIT_RATE, pace / ref))
+  return Math.max(minRate, Math.min(MAX_GAIT_RATE, pace / ref))
 }
 
 /**
@@ -1082,7 +1082,7 @@ function matchStep(inst: CharacterAnimInstance, p: Person, clip: number, pivot: 
   const { feet, pace } = measureStride(asset, clip)
   const motion = p.footMotion
   if (!feet || !motion || pace <= 0 || rig.toeL < 0 || rig.toeR < 0) return 0
-  const scale = STEP_BLEND * 0.5 / inst.variety.heightScale
+  const scale = STEP_BLEND * (motion.timeScale ?? 1) * 0.5 / inst.variety.heightScale
   // A reversing motor brakes along the old heading before taking off again.
   // The body can only get partway round during the blend.
   const turn = Math.max(-MAX_FREE_TURN * STEP_BLEND, Math.min(MAX_FREE_TURN * STEP_BLEND, wrapAngle(p.yaw - inst.facing)))
@@ -2373,7 +2373,7 @@ export function stepCharacterAnim(
   const motion = p.footMotion
   inst.loco.limitedFor = motion && !teleported && !override?.clip && !inst.loco.pivoting &&
     motion.measured > 1 && motion.measured < motion.requested * 0.8
-    ? (inst.loco.limitedFor ?? 0) + dt : 0
+    ? (inst.loco.limitedFor ?? 0) + dt * (motion.timeScale ?? 1) : 0
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
   const plan = chooseClipPlanForPerson(asset, p, override, inst.loco)
   inst.activeState = plan.state
@@ -2695,7 +2695,7 @@ export function stepCharacterAnim(
   if (directional) {
     warpWant = wrapAngle(targetYaw + relMove - inst.facing)
     if (inst.loco.backwards) warpWant = wrapAngle(warpWant - Math.PI)
-  } else if (freeStep && limitedByGround(inst.loco) && speedH > 2) {
+  } else if (freeStep && limitedByGround(inst.loco) && speedH > 0.01) {
     // Slide along a wall with the feet following the path that is open.
     // Do not twist after the old velocity when reversing away from it.
     const along = wrapAngle(Math.atan2(inst.velX, -inst.velZ) - inst.facing)

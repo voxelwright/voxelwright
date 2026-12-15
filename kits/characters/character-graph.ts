@@ -132,7 +132,7 @@ export interface GraphEvaluation extends LayeredClipPlan {
 
 export interface AnimGraphDeps {
   findClipIndex(asset: CharacterAsset, query: string): number
-  gaitRate(asset: CharacterAsset, clip: number, pace: number, fallback: number): number
+  gaitRate(asset: CharacterAsset, clip: number, pace: number, fallback: number, minRate?: number): number
   maxWalkPace(asset: CharacterAsset): number
   timeAtGaitPhase(asset: CharacterAsset, clip: number, phase: number): number
 }
@@ -349,13 +349,15 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
     loco.gait = gait
     loco.strolling = !!stroll
   }
-  const dir = loco?.backwards && isMoving ? -1 : 1
+  // Gait thresholds are in simulation units. The animation clock
+  // advances in play seconds even while the motor is in slow motion.
+  const playback = (loco?.backwards && isMoving ? -1 : 1) * (motion?.timeScale ?? 1)
 
   let base: ClipChoice
   if (p.crouching) {
     if (isMoving) {
       const c = pickClipAlias(asset, 'crouchWalk', 'walk', 'crouch', 'idle')
-      base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * Math.max(0.55, Math.min(1.6, pace / 12)) }
+      base = { clip: c >= 0 ? c : 0, loop: true, rate: playback * Math.max(0.55, Math.min(1.6, pace / 12)) }
     } else {
       const c = pickClipAlias(asset, 'crouch', 'idle')
       base = { clip: c >= 0 ? c : 0, loop: true, rate: 1 }
@@ -366,16 +368,19 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
     const braced = p.weaponAnim?.tool && !(p.own && isPistolAnimTool(p.weaponAnim.tool))
     if (gait === 3 && asset.clipAliases.sprint !== undefined && (braced || asset.clipAliases.run === undefined)) {
       const c = asset.clipAliases.sprint
-      base = { clip: c, loop: true, rate: dir * deps.gaitRate(asset, c, pace, SPRINT_REF_PACE) }
+      base = { clip: c, loop: true, rate: playback * deps.gaitRate(asset, c, pace, SPRINT_REF_PACE) }
     } else if (gait >= 2) {
       const c = pickClipAlias(asset, 'run', 'sprint', 'walk', 'idle')
       const ref = c === asset.clipAliases.sprint ? SPRINT_REF_PACE : c === asset.clipAliases.walk ? WALK_REF_PACE : RUN_REF_PACE
-      base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * deps.gaitRate(asset, c, pace, ref) }
+      base = { clip: c >= 0 ? c : 0, loop: true, rate: playback * deps.gaitRate(asset, c, pace, ref) }
     } else {
       const brisk = asset.clipAliases.briskWalk
       const c = stroll && asset.clipAliases.stroll !== undefined ? asset.clipAliases.stroll
         : brisk !== undefined && intent > deps.maxWalkPace(asset) ? brisk : pickClipAlias(asset, 'walk', 'run', 'idle')
-      base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * deps.gaitRate(asset, c, pace, WALK_REF_PACE) }
+      // A near head-on wall slide can be slower than the minimum
+      // cadence used for a crowd walk. Let that step follow the motor.
+      const rate = deps.gaitRate(asset, c, pace, WALK_REF_PACE, motion ? 0 : undefined)
+      base = { clip: c >= 0 ? c : 0, loop: true, rate: playback * rate }
     }
   } else {
     const idle = pickClipAlias(asset, 'idle')

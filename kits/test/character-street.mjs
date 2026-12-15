@@ -8,6 +8,7 @@ import { numbers } from '../../engine/page/living.ts'
 import { BODY, ON_FOOT, person } from '../../engine/page/person.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 import { read } from '../../engine/page/told.ts'
+import { getActiveSimClock } from '../../engine/runtime/sim-clock.ts'
 import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
@@ -52,7 +53,7 @@ function lowest(player, joints, vertices) {
   return low / 65535
 }
 
-function street(fps, { wall = false, carry = false, asset = player } = {}) {
+function street(fps, { wall = false, carry = false, asset = player, own = true } = {}) {
   const rig = limbRigFor(asset), shoes = shoeVertices(asset, rig)
   const dt = 1 / fps
   const core = new WebAssembly.Instance(wasm, {}).exports
@@ -68,7 +69,7 @@ function street(fps, { wall = false, carry = false, asset = player } = {}) {
   let ask, reply
   const me = person({
     send(msg) { if (msg.walk) ask = msg },
-    wake() {}, own: true, kind: () => 0, seed: 1, hud: {}, folk: { from },
+    wake() {}, own, kind: () => 0, seed: 1, hud: {}, folk: { from },
     pose: { x: 70, y: 53, z: 406, yaw: 0, pitch: 0 },
     input: { push: () => () => {}, turn: () => [0, 0], held: () => false, stick },
   })
@@ -92,7 +93,8 @@ function street(fps, { wall = false, carry = false, asset = player } = {}) {
     const m = inst.model, w = inst.worldMats, b = 16 * node + 12
     return origin.map((v, k) => v + m[12+k] + m[k]*w[b] + m[4+k]*w[b+1] + m[8+k]*w[b+2])
   }
-  return (strength, yaw = 0, late = false) => {
+  return (strength, yaw = 0, late = false, bodyRate = 1) => {
+    me.clock = bodyRate
     stick[0] = strength * Math.sin(yaw)
     stick[1] = -strength * Math.cos(yaw)
     me.frame(dt)
@@ -108,15 +110,16 @@ function street(fps, { wall = false, carry = false, asset = player } = {}) {
     if (ask) {
       const { heading, go, side } = ask.walk
       core.living_walk(id, heading, go, side, 0, 0)
-      reply = step(ask.tick)
+      if (own) reply = step(ask.tick)
       ask = null
     }
+    if (!own) reply = step(dt * getActiveSimClock().unpausedRate)
     if (!late && reply) {
       hear(reply)
       reply = null
     }
     const soles = shoes.map(v => lowest(asset, inst.currJoints, v) * inst.model[5] + inst.model[13])
-    return { speed, clip: pose.activeClipIndex, rate: inst.activeRate, facing: inst.facing, soles,
+    return { speed, clip: pose.activeClipIndex, time: inst.activeTime, rate: inst.activeRate, facing: inst.facing, soles,
       wrist: toe(asset.bones.leftHand, origin), toes: [toe(rig.toeL, origin), toe(rig.toeR, origin)] }
   }
 }
@@ -210,10 +213,12 @@ function blocked(fps) {
 function slide(fps) {
   // A glancing collision lets the player move along the wall. The legs
   // need to follow that path even though the stick points into the wall.
-  for (const [degrees, strength, clip] of [[10, 1, stroll], [-20, 1, walk], [30, 0.7, walk]]) {
+  for (const [degrees, strength, clip] of [[5, 0.7, stroll], [10, 1, stroll], [-20, 1, walk], [30, 0.7, walk]]) {
     const step = street(fps, { wall: true })
     let prev, travel = 0, slip = 0
-    for (let i = 0; i < 2 * fps; i++) {
+    // At a shallow angle the slide is only 18 cm/s. Give it a full stride.
+    const seconds = degrees === 5 ? 10 : 2
+    for (let i = 0; i < seconds * fps; i++) {
       const f = step(strength, degrees * Math.PI / 180)
       if (i >= fps) {
         assert.equal(f.clip, clip, `${degrees}° into a wall should play the walk the body can manage`)
@@ -244,6 +249,41 @@ function lateReplies(fps) {
     assert.ok(max < min * 1.1, 'a held speed should keep the same cadence across late replies')
   }
   console.log(`  ${fps} Hz, steady steps between 100 ms motor replies`)
+}
+
+function slowMotion(fps) {
+  // In solo play the world steps the player. A shared world's local
+  // body has its own clock and can be spared a change in the world rate.
+  const clock = getActiveSimClock()
+  try {
+    for (const own of [false, true]) for (const [strength, clip] of [[0.1, stroll], [0.32, walk], [1, run]]) {
+      const step = street(fps, { own })
+      const cycle = player.clips[clip].duration
+      let stride = 0
+      for (const [world, body] of [[1, 1], [0.5, 0.5], [0.15, 0.15], [0.15, 1], [1, 1]]) {
+        clock.setRate('tempo', world)
+        let travel = 0, elapsed = 0, prev
+        for (let i = 0; i < fps * 1.5; i++) {
+          const f = step(strength, 0, false, body)
+          if (i >= fps / 2) {
+            assert.equal(f.clip, clip, 'slowing the world should preserve the gait')
+            travel += f.speed / fps
+            elapsed += (f.time - prev.time + cycle) % cycle
+          }
+          prev = f
+        }
+        assert.ok(travel > 0 && elapsed > 0, 'keep moving through slow motion')
+        // Compare distance per cycle using the sampled clip clock, including
+        // the frames where a slow tick did not complete a physics substep.
+        if (!stride) stride = travel * cycle / elapsed
+        assert.ok(Math.abs(travel * cycle / elapsed - stride) < stride * 0.1,
+          `${fps} Hz, ${world}× world, ${own ? body : world}× body changed stride length`)
+      }
+    }
+  } finally {
+    clock.setRate('tempo', 1)
+  }
+  console.log(`  ${fps} Hz, preserve stride length through slow motion and individual clock exemptions`)
 }
 
 function carryStop(fps, asset = player) {
@@ -295,6 +335,7 @@ for (const fps of [30, 60, 120]) {
   blocked(fps)
   slide(fps)
   lateReplies(fps)
+  slowMotion(fps)
   carryStop(fps)
   interruptions(fps)
 }
@@ -310,4 +351,4 @@ for (const raw of roster) {
     throw new Error(asset.name, { cause: error })
   }
 }
-console.log(`character-street: 21 player checks and ${roster.length - 1} alternate rigs passed`)
+console.log(`character-street: 24 player checks and ${roster.length - 1} alternate rigs passed`)
