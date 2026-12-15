@@ -28,7 +28,7 @@ import { createNormalOctGpu, mipChainBytes, normalSourceSize, type NormalOctMeta
 import { compressedMipChainBytes, getTextureCompressor, type CompressedSpec } from './tex-compress.ts'
 import type { HuskDecodeAsk, HuskDecodeReply } from './husk-decode.ts'
 import { decodeHuskMips } from './husk-mips.ts'
-import { createRenderPipeline } from './pipeline-registry.ts'
+import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const VERTEX_FLOATS = 9
 const FINE = 0.25 // world cells per fine cell
@@ -849,6 +849,8 @@ export function createHuskGpu(device: GPUDevice) {
   }
   const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
   const pipelines = new Map<string, GPURenderPipeline>()
+  const pendingPipelines = new Map<string, Promise<GPURenderPipeline>>()
+  let gpuDestroyed = false
   const describe = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean, role = false, indirect = false): GPURenderPipelineDescriptor => {
     const blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
     const isAux = kind === 'aux' || kind === 'aux-carved'
@@ -882,6 +884,28 @@ export function createHuskGpu(device: GPUDevice) {
     p = createRenderPipeline(device, { ...describe(kind, fmt, vel, role, indirect), label: `husk-${key}` }, { warmPhase: 'first5m', allowSync: true })
     pipelines.set(key, p)
     return p
+  }
+  const warmPipelineFor = (kind: Parameters<typeof describe>[0], fmt: GPUTextureFormat, vel: boolean, role = false, indirect = false): Promise<GPURenderPipeline> => {
+    const key = `${kind}:${fmt}:${vel ? 1 : 0}:${role ? 1 : 0}:${indirect ? 1 : 0}`
+    const existing = pipelines.get(key)
+    if (existing) return Promise.resolve(existing)
+    const inflight = pendingPipelines.get(key)
+    if (inflight) return inflight
+    if (typeof (device as Partial<GPUDevice>).createRenderPipelineAsync !== 'function') {
+      return Promise.resolve(pipelineFor(kind, fmt, vel, role, indirect))
+    }
+    const promise = createRenderPipelineAsync(
+      device,
+      { ...describe(kind, fmt, vel, role, indirect), label: `husk-${key}` },
+      { warmPhase: 'first5m' },
+    ).then((p) => {
+      if (!gpuDestroyed && !pipelines.has(key)) pipelines.set(key, p)
+      return pipelines.get(key) ?? p
+    }).finally(() => {
+      if (pendingPipelines.get(key) === promise) pendingPipelines.delete(key)
+    })
+    pendingPipelines.set(key, promise)
+    return promise
   }
 
   const dummyVisibleIds = device.createBuffer({ label: 'husk-dummy-vis-ids', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
@@ -1281,19 +1305,26 @@ export function createHuskGpu(device: GPUDevice) {
   }
 
   // Lazily created depth-only shadow pipelines & cascade bindings for street LOD2/L3 shadow casters (#1141).
-  interface HuskShadowGpu {
+  interface HuskShadowBase {
     readonly cascadeLayout: GPUBindGroupLayout
     readonly modelLayout: GPUBindGroupLayout
+    readonly shadowLayout: GPUPipelineLayout
+    readonly shadowModule: GPUShaderModule
+    readonly shadowVertexBufs: GPUVertexBufferLayout[]
+    readonly depthStencil: GPUDepthStencilState
     readonly selBufs: readonly [GPUBuffer, GPUBuffer]
-    readonly solidPipe: GPURenderPipeline
-    readonly carvedPipe: GPURenderPipeline
   }
-  let shadowGpu: HuskShadowGpu | null = null
+  let shadowBase: HuskShadowBase | null = null
+  let shadowGen = 0
+  let shadowSolidPipe: GPURenderPipeline | null = null
+  let shadowCarvedPipe: GPURenderPipeline | null = null
+  let shadowSolidPending: Promise<GPURenderPipeline> | null = null
+  let shadowCarvedPending: Promise<GPURenderPipeline> | null = null
   let shadowCascadeCache: { uniform: GPUBuffer; groups: readonly [GPUBindGroup, GPUBindGroup] } | null = null
   const shadowSelData = new Float32Array(4)
   const shadowSelU32 = new Uint32Array(shadowSelData.buffer)
-  function ensureShadowGpu(): HuskShadowGpu {
-    if (shadowGpu) return shadowGpu
+  function ensureShadowBase(): HuskShadowBase {
+    if (shadowBase) return shadowBase
     const cascadeLayout = device.createBindGroupLayout({
       label: 'husk-shadow-cascade-bgl',
       entries: [
@@ -1326,34 +1357,78 @@ export function createHuskGpu(device: GPUDevice) {
       depthBias: 1,
       depthBiasSlopeScale: 1.5,
     }
-    const solidPipe = createRenderPipeline(device, {
-      label: 'husk-shadow-solid',
-      layout: shadowLayout,
-      vertex: { module: shadowModule, entryPoint: 'vs_shadow_solid', buffers: shadowVertexBufs },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
-    const carvedPipe = createRenderPipeline(device, {
-      label: 'husk-shadow-carved',
-      layout: shadowLayout,
-      vertex: { module: shadowModule, entryPoint: 'vs_shadow_carved', buffers: shadowVertexBufs },
-      fragment: { module: shadowModule, entryPoint: 'fs_shadow_carved', targets: [] },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
     const selBufs: readonly [GPUBuffer, GPUBuffer] = [
       device.createBuffer({ label: 'husk-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       device.createBuffer({ label: 'husk-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
     ]
-    shadowGpu = { cascadeLayout, modelLayout, selBufs, solidPipe, carvedPipe }
-    return shadowGpu
+    shadowBase = { cascadeLayout, modelLayout, shadowLayout, shadowModule, shadowVertexBufs, depthStencil, selBufs }
+    return shadowBase
+  }
+  const describeShadowPipeline = (kind: 'solid' | 'carved', base: HuskShadowBase): GPURenderPipelineDescriptor => (
+    kind === 'solid'
+      ? {
+          label: 'husk-shadow-solid',
+          layout: base.shadowLayout,
+          vertex: { module: base.shadowModule, entryPoint: 'vs_shadow_solid', buffers: base.shadowVertexBufs },
+          primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+          depthStencil: base.depthStencil,
+        }
+      : {
+          label: 'husk-shadow-carved',
+          layout: base.shadowLayout,
+          vertex: { module: base.shadowModule, entryPoint: 'vs_shadow_carved', buffers: base.shadowVertexBufs },
+          fragment: { module: base.shadowModule, entryPoint: 'fs_shadow_carved', targets: [] },
+          primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+          depthStencil: base.depthStencil,
+        }
+  )
+  const shadowPipelineIfReady = (kind: 'solid' | 'carved'): GPURenderPipeline | null => {
+    const ready = kind === 'solid' ? shadowSolidPipe : shadowCarvedPipe
+    if (ready) return ready
+    void warmShadowPipelineFor(kind).catch(() => {})
+    return null
   }
   const shadowPipelineFor = (kind: 'solid' | 'carved') => {
-    const sg = ensureShadowGpu()
-    return kind === 'solid' ? sg.solidPipe : sg.carvedPipe
+    const base = ensureShadowBase()
+    if (kind === 'solid') {
+      if (!shadowSolidPipe) shadowSolidPipe = createRenderPipeline(device, describeShadowPipeline('solid', base), { warmPhase: 'first5m', allowSync: true })
+      return shadowSolidPipe
+    }
+    if (!shadowCarvedPipe) shadowCarvedPipe = createRenderPipeline(device, describeShadowPipeline('carved', base), { warmPhase: 'first5m', allowSync: true })
+    return shadowCarvedPipe
+  }
+  const warmShadowPipelineFor = (kind: 'solid' | 'carved'): Promise<GPURenderPipeline> => {
+    const existing = kind === 'solid' ? shadowSolidPipe : shadowCarvedPipe
+    if (existing) return Promise.resolve(existing)
+    const pending = kind === 'solid' ? shadowSolidPending : shadowCarvedPending
+    if (pending) return pending
+    if (typeof (device as Partial<GPUDevice>).createRenderPipelineAsync !== 'function') {
+      return Promise.resolve(shadowPipelineFor(kind))
+    }
+    const base = ensureShadowBase()
+    const gen = shadowGen
+    const promise = createRenderPipelineAsync(device, describeShadowPipeline(kind, base), { warmPhase: 'first5m' }).then((p) => {
+      if (gen === shadowGen) {
+        if (kind === 'solid') {
+          if (!shadowSolidPipe) shadowSolidPipe = p
+          return shadowSolidPipe
+        }
+        if (!shadowCarvedPipe) shadowCarvedPipe = p
+        return shadowCarvedPipe
+      }
+      return p
+    }).finally(() => {
+      if (gen === shadowGen) {
+        if (kind === 'solid' && shadowSolidPending === promise) shadowSolidPending = null
+        else if (kind === 'carved' && shadowCarvedPending === promise) shadowCarvedPending = null
+      }
+    })
+    if (kind === 'solid') shadowSolidPending = promise
+    else shadowCarvedPending = promise
+    return promise
   }
   const shadowCascadeGroups = (uniformBuffer: GPUBuffer) => {
-    const sg = ensureShadowGpu()
+    const sg = ensureShadowBase()
     if (shadowCascadeCache && shadowCascadeCache.uniform === uniformBuffer) return shadowCascadeCache.groups
     const groups: readonly [GPUBindGroup, GPUBindGroup] = [0, 1].map((c) => device.createBindGroup({
       label: `husk-shadow-cascade-${c}`,
@@ -1367,7 +1442,7 @@ export function createHuskGpu(device: GPUDevice) {
     return groups
   }
   const writeShadowCascadeSel = (cascade: 0 | 1, ox: number, oy: number, oz: number) => {
-    const sg = ensureShadowGpu()
+    const sg = ensureShadowBase()
     shadowSelData[0] = ox
     shadowSelData[1] = oy
     shadowSelData[2] = oz
@@ -1375,7 +1450,7 @@ export function createHuskGpu(device: GPUDevice) {
     device.queue.writeBuffer(sg.selBufs[cascade], 0, shadowSelData)
   }
   const shadowModelGroup = (carsBuf: GPUBuffer, occView?: GPUTextureView | null, crashView?: GPUTextureView | null) => {
-    const sg = ensureShadowGpu()
+    const sg = ensureShadowBase()
     return device.createBindGroup({
       label: 'husk-shadow-model-bg',
       layout: sg.modelLayout,
@@ -1388,11 +1463,18 @@ export function createHuskGpu(device: GPUDevice) {
     })
   }
   const destroyShadow = () => {
-    if (shadowGpu) {
-      shadowGpu.selBufs[0].destroy()
-      shadowGpu.selBufs[1].destroy()
-      shadowGpu = null
+    gpuDestroyed = true
+    shadowGen++
+    pendingPipelines.clear()
+    if (shadowBase) {
+      shadowBase.selBufs[0].destroy()
+      shadowBase.selBufs[1].destroy()
+      shadowBase = null
     }
+    shadowSolidPipe = null
+    shadowCarvedPipe = null
+    shadowSolidPending = null
+    shadowCarvedPending = null
     shadowCascadeCache = null
     dummyVisibleIds.destroy()
     dummyMaterials.destroy()
@@ -1410,12 +1492,12 @@ export function createHuskGpu(device: GPUDevice) {
     l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy()
   }
   return {
-    sampler, bindLayout, worldLayout, worldGroup, describe, pipelineFor, pipelines, load, loadSliced, destroy,
+    sampler, bindLayout, worldLayout, worldGroup, describe, pipelineFor, warmPipelineFor, pipelines, load, loadSliced, destroy,
     /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
     decodeStats: () => ({ ...decodes }),
     defaultMatView: matDefaults.defaultMatView, flatView, noMaskView, dummyOccView, dummyCrashView, crashSampler,
     dummyVisibleIds, dummyMaterials,
-    shadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
+    shadowPipelineFor, shadowPipelineIfReady, warmShadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
   }
 }
 

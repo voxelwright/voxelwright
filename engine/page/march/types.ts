@@ -240,6 +240,24 @@ export interface OverlayTemporal {
   readonly writeVelocity: boolean
 }
 
+export interface MarcherQualityFlags {
+  readonly gtao?: boolean
+  readonly autotile?: boolean
+  readonly taaMeta?: boolean
+  readonly sparseVis?: boolean
+  readonly splitRefl?: boolean
+  readonly gi?: boolean
+  readonly restir?: boolean
+  readonly mirrors?: boolean
+  readonly brickSurface?: boolean
+  readonly groundTrails?: boolean
+  readonly foliageShade?: boolean
+  readonly foliageWarp?: boolean
+  readonly upperWindow?: boolean
+  readonly layeredAsphalt?: boolean
+  readonly fastShade?: boolean
+}
+
 export interface Marcher {
   /** The last draw used the requested glass pipeline, including any reflections. */
   readonly glassReady: boolean
@@ -250,6 +268,10 @@ export interface Marcher {
   whenWarm(): Promise<void>
   /** Warms the active clustered-light shade variant(s) once `localLights.clustered` is attached so first car/lamp lights never trigger a late compile (#1611). */
   warmClusterShade?(): Promise<void>
+  /** Atomically updates quality/tier render flags and asynchronously warms the target tier's active day + night shade pipelines without compiling intermediate permutations (#1796). */
+  applyQualityFlags?(flags: MarcherQualityFlags): void
+  /** Clears or updates the boot-time clustered-lights expectation (e.g. if `initClustered()` fails, so non-clustered night fallback can compile, #1796). */
+  setClusterExpected?(expected: boolean): void
   /** Draws the world into `to`, and how far off each pixel's thing is into its depth. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, /** Only these pixels of `to` are drawn: x, y, width, height. */ only?: readonly [number, number, number, number], /** Looks begin at this plane and not at the eye: its normal (pointing the way the looks go) and how far along it the plane is, in 10 cm world cells. */ starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra): void
   /** Attaches external Wave 1-3 passes (`dynShadows`, `skyLut`) to `@group(3)` of Pass 2 deferred shading (zero per-frame allocs). */
@@ -589,6 +611,12 @@ export interface MarcherOptions {
   readonly upperWindow?: boolean
   readonly layeredAsphalt?: boolean
   readonly detailedRain?: boolean
+  /** When true with `deferNonCritical`, compile the mirrors-enabled `march-shade` pipeline directly at boot instead of a throwaway non-mirrors variant (#1796). */
+  readonly bootMirrors?: boolean
+  /** Hint that 3D frustum-clustered local lights will be attached during boot so night prewarm targets `USE_CLUSTER_LIGHTS=1` and skips the brute-force non-clustered night permutation (#1796). */
+  readonly clusterExpected?: boolean
+  /** Hint that ReSTIR-DI will be attached during boot so night prewarm targets `USE_RESTIR=1` instead of compiling the non-ReSTIR `LOCAL_OCCLUDE=1` raymarch variant (#1796). */
+  readonly restirExpected?: boolean
 }
 
 export interface Moon {

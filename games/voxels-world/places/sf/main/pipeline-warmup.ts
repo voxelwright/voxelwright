@@ -23,6 +23,8 @@ export interface PacedWarmupOptions {
   readonly yieldFrame?: () => Promise<void>
   readonly waitMs?: (ms: number) => Promise<void>
   readonly onStep?: (index: number, total: number) => void
+  /** Skip the inter-slice rAF/delay sleep when a slice returns `undefined` (already warm / no-op, #1796). */
+  readonly skipYieldOnUndefined?: boolean
 }
 
 /** Minimum inter-slice delay (ms) between secondary pipeline warmup slices: >= 50 ms on phone/WebKit, >= 32 ms elsewhere. */
@@ -48,13 +50,16 @@ export async function runPacedSlices(
   const start = Math.max(0, opts.startIndex ?? 0)
   for (let i = start; i < slices.length; i++) {
     if (opts.isStopped?.()) return
+    let work: unknown
     try {
-      await slices[i]()
+      work = slices[i]()
+      if (work !== undefined) await work
     } catch (e) {
       console.warn('secondary warmup slice failed:', e)
     }
     opts.onStep?.(i, slices.length)
-    if (i + 1 < slices.length && !opts.isStopped?.()) {
+    const shouldYield = !opts.skipYieldOnUndefined || work !== undefined
+    if (shouldYield && i + 1 < slices.length && !opts.isStopped?.()) {
       await yieldFrame()
       if (opts.delayMs > 0) await waitMs(opts.delayMs)
     }
@@ -185,12 +190,23 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
       gpuPipelines()?.declareWarmSet?.(secondarySlices.length)
       return secondarySlices
     }
-    const marchSteps = typeof march.warmSecondarySteps === 'function'
+    const marchStepsRaw = typeof march.warmSecondarySteps === 'function'
       ? march.warmSecondarySteps()
+      : []
+    const marchSteps: readonly (() => unknown)[] = marchStepsRaw.length > 0
+      ? marchStepsRaw
       : [async () => { march.warmSecondary(); await march.whenWarm() }]
     // Keep every WebGPU pipeline module in its own paced slice (1 module per rAF + delayMs) so WebKit's serial
     // Metal queue never stacks 5–15 shader compilations back-to-back into a multi-second freeze (#903).
-    const slices: (() => unknown)[] = [...marchSteps]
+    // Await paged compute pipelines and clustered lights ahead of `march-shade` night warmup (#1796).
+    const slices: (() => unknown)[] = []
+    if (deps.world.paged) {
+      slices.push(() => deps.world.paged?.whenWarm?.())
+    }
+    if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
+      slices.push(() => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined))
+    }
+    slices.push(...marchSteps)
     if (typeof farModel.warmSecondary === 'function') {
       slices.push(() => { farModel.warmSecondary?.() })
     }
@@ -206,9 +222,6 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     }
     if (ctrl.dynShadowsEnabled && !ctrl.dynShadows) {
       slices.push(() => (ctrl.dynShadowsEnabled && !ctrl.dynShadows ? ensureDynShadows() : undefined))
-    }
-    if (ctrl.clusterLightsEnabled && !march.localLights.clustered && hasCompute) {
-      slices.push(() => (ctrl.clusterLightsEnabled && !march.localLights.clustered ? ensureClusterLights() : undefined))
     }
     if (includeFirst5m && ctrl.clusterLightsEnabled && hasCompute) {
       slices.push(() => (march.localLights.clustered ? march.warmClusterShade?.() : undefined))
@@ -453,6 +466,7 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     loaderLoopPromise = runPacedSlices(slices, {
       startIndex: nextSliceIndex,
       delayMs: phone ? 8 : 0,
+      skipYieldOnUndefined: true,
       isStopped: () => deps.getLost() || loaderWarmStopped || shadersSkipped || ctrl.loaderDismissed || performance.now() >= deadline,
       onStep: (idx) => {
         nextSliceIndex = idx + 1

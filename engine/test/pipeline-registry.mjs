@@ -570,3 +570,65 @@ test('synchronous driver throw releases compile slots for both immediate and que
   assert.equal(peak, 1, 'cap=1 never exceeded across synchronous throws')
   assert.equal(getPipelineRegistrySnapshot(dev).totalCompiled, 2)
 })
+
+test('priority scheduling and max-1-heavy cap keep lightweight compiles moving beside march-shade (#1796)', async () => {
+  const gates = new Map()
+  let active = 0
+  let heavyActive = 0
+  let peakHeavy = 0
+  const started = []
+  const dev = makeMockDevice({
+    async asyncGate(desc) {
+      const isHeavy = desc.label.startsWith('march')
+      active++
+      if (isHeavy) {
+        heavyActive++
+        if (heavyActive > peakHeavy) peakHeavy = heavyActive
+      }
+      started.push(desc.label)
+      await new Promise((resolve) => { gates.set(desc.label, resolve) })
+      active--
+      if (isHeavy) heavyActive--
+    },
+  })
+  initPipelineRegistry(dev, { maxConcurrentCompiles: 2 })
+
+  // Launch 2 heavy march-shade compiles followed by idle, first5m, and boot lightweight compiles.
+  const h1 = createRenderPipelineAsync(dev, { label: 'march gtao split-refl' }, { warmPhase: 'boot', heavy: true })
+  const h2 = createRenderPipelineAsync(dev, { label: 'march night gtao cluster' }, { warmPhase: 'boot', heavy: true })
+  const lIdle = createComputePipelineAsync(dev, { label: 'light-idle' }, { warmPhase: 'idle' })
+  const lFirst = createComputePipelineAsync(dev, { label: 'light-first5m' }, { warmPhase: 'first5m' })
+  const lBoot = createComputePipelineAsync(dev, { label: 'light-boot' }, { warmPhase: 'boot' })
+
+  // h1 takes slot 1 (heavy), h2 MUST wait because heavy cap is 1, so lIdle takes slot 2 immediately!
+  assert.deepEqual(started, ['march gtao split-refl', 'light-idle'], 'second heavy compile must not take slot 2 from lightweight work')
+  assert.equal(peakHeavy, 1)
+
+  // Finishing lIdle must drain lBoot ahead of lFirst (priority: boot < first5m < idle), while h2 STILL waits on h1.
+  gates.get('light-idle')()
+  await lIdle
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(started, ['march gtao split-refl', 'light-idle', 'light-boot'], 'boot priority must preempt first5m and heavy h2')
+  assert.equal(peakHeavy, 1)
+
+  gates.get('light-boot')()
+  await lBoot
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(started, ['march gtao split-refl', 'light-idle', 'light-boot', 'light-first5m'], 'first5m lightweight compile completes without waiting on heavy h1')
+  assert.equal(peakHeavy, 1)
+
+  gates.get('light-first5m')()
+  await lFirst
+  await new Promise((r) => setTimeout(r, 5))
+  // h2 still waits because h1 is still active (max 1 heavy in flight).
+  assert.equal(started.length, 4, 'h2 waits until h1 releases heavy slot')
+
+  gates.get('march gtao split-refl')()
+  await h1
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(started, ['march gtao split-refl', 'light-idle', 'light-boot', 'light-first5m', 'march night gtao cluster'])
+  gates.get('march night gtao cluster')()
+  await h2
+  assert.equal(active, 0)
+  assert.equal(peakHeavy, 1, 'never more than 1 heavy march-shade compile in flight concurrently')
+})

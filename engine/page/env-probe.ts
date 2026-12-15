@@ -324,28 +324,44 @@ export interface EnvProbe {
   destroy(): void
 }
 
+const prefilterCache = new WeakMap<GPUDevice, Promise<{ readonly bgl: GPUBindGroupLayout; readonly pipeline: GPUComputePipeline }>>()
+
+function getEnvProbePrefilter(device: GPUDevice): Promise<{ readonly bgl: GPUBindGroupLayout; readonly pipeline: GPUComputePipeline }> {
+  const existing = prefilterCache.get(device)
+  if (existing) return existing
+  const promise = (async () => {
+    const prefilterMod = await shader(device, 'env-probe-prefilter', PREFILTER_WGSL)
+    const bgl = device.createBindGroupLayout({
+      label: 'env-probe-prefilter-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 16 } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: 'cube' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 32 } },
+      ],
+    })
+    const pipeline = await createComputePipelineAsync(device, {
+      label: 'env-probe-prefilter',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      compute: { module: prefilterMod, entryPoint: 'cs_env_prefilter' },
+    }, { warmPhase: 'first5m' })
+    return { bgl, pipeline }
+  })().catch((err) => {
+    if (prefilterCache.get(device) === promise) prefilterCache.delete(device)
+    throw err
+  })
+  prefilterCache.set(device, promise)
+  return promise
+}
+
 export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbeSize; facesPerFrame?: number }): Promise<EnvProbe> {
   const size: EnvProbeSize = isEnvProbeSize(opts?.size) ? opts.size : ENV_PROBE_SIZE
   const mips = envProbeMipsForSize(size)
   const facesPerFrame = clampFacesPerFrame(opts?.facesPerFrame ?? 1)
   const cubemapBytes = mipChainBytes(size, mips, ENV_PROBE_FACES, 8)
   const scratchBytes = 0
-  const prefilterMod = await shader(device, 'env-probe-prefilter', PREFILTER_WGSL)
-  const bgl = device.createBindGroupLayout({
-    label: 'env-probe-prefilter-bgl',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 16 } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: 'cube' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 32 } },
-    ],
-  })
-  const pipeline = await createComputePipelineAsync(device, {
-    label: 'env-probe-prefilter',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-    compute: { module: prefilterMod, entryPoint: 'cs_env_prefilter' },
-  }, { warmPhase: 'first5m' })
+  const { bgl, pipeline } = await getEnvProbePrefilter(device)
 
   const cubeTexture = device.createTexture({
     label: `env-probe-cubemap-${size}`,

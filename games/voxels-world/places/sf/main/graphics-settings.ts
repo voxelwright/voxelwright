@@ -149,7 +149,7 @@ export interface GraphicsSettingsDeps {
   readonly march: Pick<
     Marcher,
     'whenWarm' | 'fastShade' | 'autotile' | 'gtao' | 'detail' | 'taaMeta' | 'sparseVis' | 'splitRefl' | 'envProbeStats' | 'setEnvProbeSize'
-  > & Partial<Pick<Marcher, 'brickSurface' | 'groundTrails' | 'foliageShade' | 'foliageWarp' | 'upperWindow' | 'layeredAsphalt'>>
+  > & Partial<Pick<Marcher, 'brickSurface' | 'groundTrails' | 'foliageShade' | 'foliageWarp' | 'upperWindow' | 'layeredAsphalt' | 'applyQualityFlags'>>
   readonly farModel?: { detail: number; fineDetail?: boolean }
   readonly over: Pick<Hud, 'notice'>
   readonly pacing: PacingFeature
@@ -224,6 +224,7 @@ export interface GraphicsSettingsDeps {
   readonly onWakeEggsAudio?: () => void
   /** Called whenever the active graphics quality tier settles or changes (e.g. to lazy-mount `hw-ui` when leaving `min`, #1573). */
   readonly onTierChanged?: (tier: QualityTier, spec: QualitySpec) => void
+  readonly onUpscaleModeChanged?: (mode: UpscaleMode) => void
   /** Propagates Track C character PBR LOD tier (`'low' | 'med' | 'high'`) to `characters.ts` (#1600). */
   readonly onCharPbrLod?: (lod: CharPbrLod) => void
 }
@@ -643,6 +644,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     taaEnabled = actual !== 'off' && !!taaPass
     if (prev !== actual) {
       resetTaa()
+      deps.onUpscaleModeChanged?.(actual)
       pacing.governor.setRange(rangeFor(actual, activeTier, activeFeatures))
       if (steered()) scale = pacing.governor.scale
       getTelemetry()?.event('upscaler_changed', { from: prev, to: actual })
@@ -804,20 +806,40 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : (spec.fastShade ? 1 : spec.marchDetail)
       if (farModel) farModel.fineDetail = tier === 'high' || tier === 'ultra'
       if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : (spec.fastShade ? 0.75 : spec.farDetail)
-      // Set `gtao`, `autotile`, `sparseVis`, `splitRefl`, and Track C shader toggles BEFORE `fastShade` (#1272, #1600):
-      // `set fastShade` immediately warms `march-shade` using current state, so switching tiers never compiles wasted pipelines.
-      if (gtaoParam === null) march.gtao = wantGtao
-      if (autotileParam === null) march.autotile = !features.fastShade
-      march.taaMeta = spec.taaMeta && !features.fastShade
-      march.sparseVis = nextSparseVis
-      if (splitReflParam !== '0') march.splitRefl = nextSplitRefl
-      if (march.brickSurface !== undefined) march.brickSurface = nextBrickSurface
-      if (march.groundTrails !== undefined) march.groundTrails = nextGroundTrails
-      if (march.foliageShade !== undefined) march.foliageShade = nextWind
-      if (march.foliageWarp !== undefined) march.foliageWarp = nextWarp
-      if (march.upperWindow !== undefined) march.upperWindow = nextUpperWindow
-      if (march.layeredAsphalt !== undefined) march.layeredAsphalt = nextLayeredAsphalt
-      march.fastShade = nextFastShade
+      // Update all render flags atomically before warming so tier switches (e.g. high -> min) never
+      // compile throwaway intermediate permutations and warm both day + clustered-night up front (#1272, #1600, #1796).
+      if (typeof march.applyQualityFlags === 'function') {
+        march.applyQualityFlags({
+          ...(gtaoParam === null ? { gtao: wantGtao } : {}),
+          ...(autotileParam === null ? { autotile: !features.fastShade } : {}),
+          taaMeta: spec.taaMeta && !features.fastShade,
+          sparseVis: nextSparseVis,
+          ...(splitReflParam !== '0' ? { splitRefl: nextSplitRefl } : {}),
+          gi: nextGi,
+          restir: nextRestir,
+          mirrors: features.mirrors && query.get('mirrors') !== '0',
+          ...(march.brickSurface !== undefined ? { brickSurface: nextBrickSurface } : {}),
+          ...(march.groundTrails !== undefined ? { groundTrails: nextGroundTrails } : {}),
+          ...(march.foliageShade !== undefined ? { foliageShade: nextWind } : {}),
+          ...(march.foliageWarp !== undefined ? { foliageWarp: nextWarp } : {}),
+          ...(march.upperWindow !== undefined ? { upperWindow: nextUpperWindow } : {}),
+          ...(march.layeredAsphalt !== undefined ? { layeredAsphalt: nextLayeredAsphalt } : {}),
+          fastShade: nextFastShade,
+        })
+      } else {
+        if (gtaoParam === null) march.gtao = wantGtao
+        if (autotileParam === null) march.autotile = !features.fastShade
+        march.taaMeta = spec.taaMeta && !features.fastShade
+        march.sparseVis = nextSparseVis
+        if (splitReflParam !== '0') march.splitRefl = nextSplitRefl
+        if (march.brickSurface !== undefined) march.brickSurface = nextBrickSurface
+        if (march.groundTrails !== undefined) march.groundTrails = nextGroundTrails
+        if (march.foliageShade !== undefined) march.foliageShade = nextWind
+        if (march.foliageWarp !== undefined) march.foliageWarp = nextWarp
+        if (march.upperWindow !== undefined) march.upperWindow = nextUpperWindow
+        if (march.layeredAsphalt !== undefined) march.layeredAsphalt = nextLayeredAsphalt
+        march.fastShade = nextFastShade
+      }
       if (getDynShadowsEnabled() && canWarmNow) ensureDynShadows(spec.dynShadowSize)
       if (getVolCloudsEnabled() && !getVolClouds() && canWarmNow) ensureVolClouds()
       if (getFroxelFogEnabled() && !phone && !globalThis.VW_LANDING && canWarmNow) ensureFroxelFog(spec.froxelDims)

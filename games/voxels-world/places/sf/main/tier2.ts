@@ -322,19 +322,24 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     void import('../../../../../engine/page/husk-street.ts').then(async (m) => {
       if (gpuSvc.gpuGeneration !== bootGen) { resolveHuskWarm(false); return }
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
-      // Preload the tiny LOD2/LOD3 polygon fleet immediately (~1.5 MB GPU, <5 ms upload) so frame 0 renders
+      // Pre-warm husk render + shadow pipelines asynchronously BEFORE uploading fleet buffers or publishing `hs`
+      // so a failed warm or generation change unloads cleanly without leaving stale fleet readiness (#961, #1796).
+      try {
+        await hs.warm(gpu.sceneFormat)
+      } catch (warmErr) {
+        hs.unload()
+        throw warmErr
+      }
+      if (gpuSvc.gpuGeneration !== bootGen) {
+        hs.unload()
+        resolveHuskWarm(false)
+        return
+      }
+      // Preload the tiny LOD2/LOD3 polygon fleet (~1.5 MB GPU, <5 ms upload) so frame 0 renders
       // clean shaded polygon cars and `#1611` can gate loader dismiss on `whenFleetLod2Ready()`.
       const fleetInfo = hs.preloadFleetLod2()
       setHuskStreet(hs)
-      // Pre-warm husk render pipelines one per turn during Tier-2 boot (before `?huskHold=1` / gameplay) so
-      // neither boot nor the first visible mesh car stalls synchronously mid-frame (#961).
-      await hs.warm(gpu.sceneFormat)
       resolveHuskWarm(true)
-      if (gpuSvc.gpuGeneration !== bootGen) {
-        if (huskStreet() === hs) setHuskStreet(null)
-        hs.unload()
-        return
-      }
       const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
       compat.attach({ huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0]?.id ?? ''] ?? Object.values(loads)[0] ?? null, loads, fleetLod2: fleetInfo }) })
       if (!huskModels.length) return

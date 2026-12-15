@@ -133,7 +133,7 @@ export function makeShadeBind1With(st: MarchState, reflView: GPUTextureView) {
 
 export function rebuildShadeBind1(st: MarchState) {
   if (!st.vis0View || !st.vis1View) return
-  st.shadeBind1 = makeShadeBind1With(st, st.zeroHalfView)
+  st.shadeBind1 = makeShadeBind1With(st, st.reflFallbackView)
   st.shadeBind1Refl = st.reflHistView ? [makeShadeBind1With(st, st.reflHistView[0]), makeShadeBind1With(st, st.reflHistView[1])] : null
 }
 

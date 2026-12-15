@@ -448,7 +448,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const effects = environmentEffects(bootSpec, bootFastShade, query, phone, wanted)
   const upperWindowWanted = query.get('upperparallax') !== '0'
   let marchRef: Marcher | null = null
-  const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release, renderMax, {
+  const bootMirrors = deps.getActiveFeatures().mirrors && query.get('mirrors') !== '0'
+  const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release && !bootMirrors, renderMax, {
     envProbeSize,
     fastShade: bootFastShade,
     autotile: bootAutotile,
@@ -458,6 +459,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     splitRefl: splitReflAlloc,
     taaMeta: bootSpec.taaMeta && !bootFastShade,
     deferNonCritical: !eagerAll,
+    bootMirrors,
+    clusterExpected: deps.initialClusterLightsEnabled && hasCompute,
+    restirExpected: deps.restirAlloc && hasCompute && !phone && budgetTier !== 'xr' && restirParam !== '0',
     podium: getPodiumActive(),
     eagerGtao,
     eagerGi,
@@ -697,10 +701,12 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   /** What the car renderer is built for, as the settings are now. */
   const heroOptions = () => {
-    const taaOn = ctrl.taaEnabled || (deps.getUpscaleMode?.() ?? ctrl.upscaleMode) !== 'off'
+    // Only TSR writes overlay motion vectors (`frame-scene.ts:750`: `taaActive = upscaleActive && upscaleMode === 'tsr'`);
+    // EASU and `off` render without velocity attachments (`'colour'`, #1796).
+    const tsrOn = (deps.getUpscaleMode?.() ?? ctrl.upscaleMode) === 'tsr'
     const heroFull = qualitySpecFor(deps.getActiveTier(), phone).heroSurface === 'full'
     return {
-      velocityMode: isWebKitUa ? (taaOn ? 'colourVel' as const : 'colour' as const) : 'both' as const,
+      velocityMode: tsrOn ? 'colourVel' as const : 'colour' as const,
       aux: !deps.getActiveFeatures().fastShade,
       mirrored: getPodiumActive(),
       detailAtlas: ctrl.heroSurfaceMaskOn && !phone && heroFull,
@@ -718,7 +724,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           const built = await hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, {
             ...asked,
             damageEager: true,
-            backgroundSecondary: !isWebKitUa,
+            backgroundSecondary: false,
           })
           if (destroyed) { built.destroy(); throw new Error('pipeline controller destroyed') }
           return built

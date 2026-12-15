@@ -26,7 +26,7 @@ import { buildCarvedOccupancy, capThickness, checkCrop, makeCaps, makeCarveCaps,
 import { BURN_SLABS, HEAT_UNSEEN, HeroHeat, settleHeroHeat } from "./heat.ts"
 import { surfaceUnit, writeVehicleSurface, type VehicleSurface } from '../vehicle-surface.ts'
 import { VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
-import { createRenderPipeline, createRenderPipelineAsync } from '../pipeline-registry.ts'
+import { createRenderPipeline, createRenderPipelineAsync, isLoaderDismissed } from '../pipeline-registry.ts'
 
 export interface HeroSkin {
   driverDoor?(front: number, low: V3, per: number): DriverDoor | undefined
@@ -863,12 +863,14 @@ export async function createHeroRenderer(
     })
   })
   type Variant = readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean, boolean?, boolean?, GPUCullMode?, GlassStage?]
-  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged, solid, cullMode, glassStage]: Variant) => {
+  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged, solid, cullMode, glassStage]: Variant, isSecondary = false) => {
     if (dead) return
     const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged, solid, cullMode, glassStage)
     if (pipes.has(key)) return
     try {
-      const compiled = await createRenderPipelineAsync(device, desc, { warmPhase: 'first5m' })
+      const compiled = isSecondary
+        ? await createRenderPipelineAsync(device, desc, { warmPhase: 'idle' })
+        : await createRenderPipelineAsync(device, desc, { warmPhase: 'first5m' })
       if (!dead && !pipes.has(key)) pipes.set(key, compiled)
     } catch {
       // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
@@ -992,13 +994,17 @@ export async function createHeroRenderer(
   let warmCoreReady: Promise<void> = Promise.resolve()
   let warmReady: Promise<void> = Promise.resolve()
   let warmChain: Promise<void> = Promise.resolve()
-  const runWarmList = (list: readonly Variant[]): Promise<void> => {
+  const runWarmList = (list: readonly Variant[], isSecondary = false): Promise<void> => {
     if (!warmFormat || typeof device.createRenderPipelineAsync !== 'function' || !list.length) return Promise.resolve()
     const next = warmChain.then(async () => {
       for (let i = 0; i < list.length; i++) {
         if (dead) return
-        await compileVariant(list[i])
-        if (inBrowser && i + 1 < list.length && !dead) await yieldWarm()
+        await compileVariant(list[i], isSecondary)
+        // Skip artificial rAF + delayMs sleeps while behind the opaque boot loader so fleet mesh warmup
+        // finishes rapidly while keeping max 1 hero pipeline in-flight at a time (#1796).
+        if (inBrowser && i + 1 < list.length && !dead && (isSecondary || isLoaderDismissed(device))) {
+          await yieldWarm()
+        }
       }
     })
     warmChain = next.catch(() => {})
@@ -1007,9 +1013,9 @@ export async function createHeroRenderer(
   if (warmFormat && typeof device.createRenderPipelineAsync === 'function') {
     let resolveCore!: () => void
     warmCoreReady = new Promise<void>((r) => { resolveCore = r })
-    warmReady = runWarmList(coreVariants)
+    warmReady = runWarmList(coreVariants, false)
       .finally(() => { resolveCore() })
-      .then(() => secondaryVariants.length ? (inBrowser ? yieldWarm() : Promise.resolve()).then(() => runWarmList(secondaryVariants)) : undefined)
+      .then(() => secondaryVariants.length ? (inBrowser ? yieldWarm() : Promise.resolve()).then(() => runWarmList(secondaryVariants, true)) : undefined)
   }
   const warmGate = inBrowser ? warmCoreReady : warmReady
   // Persistent per-asset bind-group cache (keyed by the current `surfaceMaskOn` flag)

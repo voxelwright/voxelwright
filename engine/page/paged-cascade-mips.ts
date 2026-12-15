@@ -3,7 +3,7 @@
 // and the WebGPU renderer run the exact same layout, hash, and SGGX math.
 
 import { PAGED_CASCADE_MIPS_WGSL } from './paged-cascade-mips-wgsl.ts'
-import { createComputePipeline } from './pipeline-registry.ts'
+import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 import { type Level, READY } from './world-slots.ts'
 
 export const DIR_MIP_STRIDE_WORDS = 12
@@ -145,9 +145,10 @@ let nextStageEpoch = 1
  */
 export class GpuCascadeMips {
   private readonly device: GPUDevice
-  private readonly invalPipeline: GPUComputePipeline
-  private readonly claimPipeline: GPUComputePipeline
-  private readonly writePipeline: GPUComputePipeline
+  private invalPipeline: GPUComputePipeline | null = null
+  private claimPipeline: GPUComputePipeline | null = null
+  private writePipeline: GPUComputePipeline | null = null
+  private readonly warmPromise: Promise<void>
   private readonly layout: GPUBindGroupLayout
   private readonly paramsBuf: GPUBuffer
   private readonly jobsBuf: GPUBuffer
@@ -178,13 +179,14 @@ export class GpuCascadeMips {
   private enabled = true
   private needsPoolClear = true
   private destroyed = false
+  private failed = false
   readonly mipBase: number
   readonly slotCount: number
   readonly slotMask: number
   readonly stageEpoch: number
   readonly stats: CascadeMipStats
 
-  constructor(device: GPUDevice, mipBase: number, slotCount: number) {
+  constructor(device: GPUDevice, mipBase: number, slotCount: number, options?: { readonly async?: boolean }) {
     this.device = device
     this.mipBase = mipBase
     this.slotCount = slotCount
@@ -213,21 +215,47 @@ export class GpuCascadeMips {
     })
     const module = device.createShaderModule({ label: 'paged-cascade-mips', code: PAGED_CASCADE_MIPS_WGSL })
     const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
-    this.invalPipeline = createComputePipeline(device, {
+    const invalDesc: GPUComputePipelineDescriptor = {
       label: 'paged-cascade-mips-inval',
       layout: pipeLayout,
       compute: { module, entryPoint: 'cs_invalidate_mip_slots' },
-    }, { warmPhase: 'boot', allowSync: true })
-    this.claimPipeline = createComputePipeline(device, {
+    }
+    const claimDesc: GPUComputePipelineDescriptor = {
       label: 'paged-cascade-mips-claim',
       layout: pipeLayout,
       compute: { module, entryPoint: 'cs_claim_mip_slots' },
-    }, { warmPhase: 'boot', allowSync: true })
-    this.writePipeline = createComputePipeline(device, {
+    }
+    const writeDesc: GPUComputePipelineDescriptor = {
       label: 'paged-cascade-mips-write',
       layout: pipeLayout,
       compute: { module, entryPoint: 'cs_write_mip_slots' },
-    }, { warmPhase: 'boot', allowSync: true })
+    }
+    if (options?.async && typeof device.createComputePipelineAsync === 'function') {
+      this.warmPromise = Promise.all([
+        createComputePipelineAsync(device, invalDesc, { warmPhase: 'boot' }),
+        createComputePipelineAsync(device, claimDesc, { warmPhase: 'boot' }),
+        createComputePipelineAsync(device, writeDesc, { warmPhase: 'boot' }),
+      ]).then(([inval, claim, write]) => {
+        if (this.destroyed) return
+        this.invalPipeline = inval
+        this.claimPipeline = claim
+        this.writePipeline = write
+      }, (err: unknown) => {
+        console.warn('paged-cascade-mips async pipeline init failed:', err)
+        this.failed = true
+        this.pending.clear()
+        this.pendingInval.clear()
+        this.builtSectors.clear()
+        this.needsPoolClear = false
+        this.stats.pending = 0
+        this.stats.pendingInvalidations = 0
+      })
+    } else {
+      this.invalPipeline = createComputePipeline(device, invalDesc, { warmPhase: 'boot', allowSync: true })
+      this.claimPipeline = createComputePipeline(device, claimDesc, { warmPhase: 'boot', allowSync: true })
+      this.writePipeline = createComputePipeline(device, writeDesc, { warmPhase: 'boot', allowSync: true })
+      this.warmPromise = Promise.resolve()
+    }
     this.paramsBuf = device.createBuffer({
       label: 'paged-cascade-mips-params',
       size: MIP_RING_SLOTS * 5 * PARAMS_STRIDE_BYTES,
@@ -250,13 +278,25 @@ export class GpuCascadeMips {
     })
   }
 
+  get ready(): boolean {
+    return !this.destroyed && !this.failed && this.invalPipeline !== null && this.claimPipeline !== null && this.writePipeline !== null
+  }
+
+  get isFailed(): boolean {
+    return this.failed
+  }
+
+  whenWarm(): Promise<void> {
+    return this.warmPromise
+  }
+
   /**
    * Enables or disables GPU directional cascade mip tracking and dispatch (#1797).
    * When disabled (e.g. `min` / `FAST_SHADE` where `mipMode === 0`), sector marks and dispatches are O(1) no-ops
    * with zero allocations or GPU work. Re-enabling marks all currently resident coarse sectors cleanly.
    */
   setEnabled(on: boolean, levels?: readonly Level[]) {
-    if (this.destroyed || this.enabled === on) return
+    if (this.destroyed || this.failed || this.enabled === on) return
     this.enabled = on
     this.pending.clear()
     this.pendingInval.clear()
@@ -286,7 +326,7 @@ export class GpuCascadeMips {
 
   /** Enqueues a newly published or modified coarse sector (L1..L5) for GPU directional mip filtering. */
   markSector(level: number, sx: number, sy: number, sz: number, root: number) {
-    if (this.destroyed || !this.enabled || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
+    if (this.destroyed || this.failed || !this.enabled || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
     // Only invalidate if this sector already has published slots in the mip table since last clear (#1797).
     if (this.builtSectors.has(key)) {
@@ -305,7 +345,7 @@ export class GpuCascadeMips {
 
   /** Marks an evicted, cleared, or uniform-collapsed sector for slot invalidation. */
   invalidateSector(level: number, sx: number, sy: number, sz: number) {
-    if (this.destroyed || !this.enabled || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
+    if (this.destroyed || this.failed || !this.enabled || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
     this.pending.delete(key)
     if (this.builtSectors.has(key)) {
@@ -320,7 +360,7 @@ export class GpuCascadeMips {
    * through every resident ancestor cascade `max(1, level + 1) .. 5`.
    */
   markAncestors(levels: readonly Level[], level: number, sx: number, sy: number, sz: number) {
-    if (this.destroyed || !this.enabled || this.slotCount < 16) return
+    if (this.destroyed || this.failed || !this.enabled || this.slotCount < 16) return
     const firstParent = Math.max(1, level + 1)
     for (let pL = firstParent; pL <= 5; pL++) {
       const shift = pL - level
@@ -340,7 +380,7 @@ export class GpuCascadeMips {
     this.pending.clear()
     this.pendingInval.clear()
     this.builtSectors.clear()
-    this.needsPoolClear = true
+    this.needsPoolClear = !this.failed
     this.stats.pending = 0
     this.stats.pendingInvalidations = 0
   }
@@ -358,7 +398,7 @@ export class GpuCascadeMips {
     budget = MAX_MIP_JOBS_PER_FRAME,
     encoder?: GPUCommandEncoder,
   ): number {
-    if (this.destroyed || !this.enabled || this.slotCount < 16) return 0
+    if (this.destroyed || this.failed || !this.enabled || this.slotCount < 16 || !this.invalPipeline || !this.claimPipeline || !this.writePipeline) return 0
     if (encoder !== undefined && encoder === this.lastEncoder) return 0
     if (!this.needsPoolClear && this.pending.size === 0 && this.pendingInval.size === 0) return 0
 
@@ -572,7 +612,7 @@ export class GpuCascadeMips {
       if (r.invalCount > 0) {
         // Pass A: invalidate stale slots for evicted/air/uniform/rebuilt sectors & reset atomic claims.
         const passInval = enc.beginComputePass({ label: `paged-cascade-mips-inval-L${lv}` })
-        passInval.setPipeline(this.invalPipeline)
+        passInval.setPipeline(this.invalPipeline!)
         passInval.setBindGroup(0, this.bindGroup, dynOff)
         passInval.dispatchWorkgroups(Math.ceil(lvSlots / 64), 1, 1)
         passInval.end()
@@ -585,14 +625,14 @@ export class GpuCascadeMips {
       if (r.buildCount > 0) {
         // Pass B: deterministic atomic slot claim (zero write race on hash collisions).
         const passClaim = enc.beginComputePass({ label: `paged-cascade-mips-claim-L${lv}` })
-        passClaim.setPipeline(this.claimPipeline)
+        passClaim.setPipeline(this.claimPipeline!)
         passClaim.setBindGroup(0, this.bindGroup, dynOff)
         passClaim.dispatchWorkgroups(r.buildCount, 64, 1)
         passClaim.end()
 
         // Pass C: sole winning invocation writes all 12 words, reading immutable L-1 slice.
         const passWrite = enc.beginComputePass({ label: `paged-cascade-mips-write-L${lv}` })
-        passWrite.setPipeline(this.writePipeline)
+        passWrite.setPipeline(this.writePipeline!)
         passWrite.setBindGroup(0, this.bindGroup, dynOff)
         passWrite.dispatchWorkgroups(r.buildCount, 64, 1)
         passWrite.end()
