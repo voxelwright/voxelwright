@@ -344,31 +344,58 @@ ${world.options.pagedCore ? exactCellWgsl(true) : ''}
 // The deferred pass and exact Kind probes walk the same directory. Paged
 // mid/leaf uniform shortcuts still have real records with a surface word.
 function exactCellWgsl(surface: boolean) {
+  if (surface) {
+    return /* wgsl */ `
+fn pagedSurfaceHitAt(c: vec3i, L: u32) -> vec2u {
+  let entry = sectorOf(c, L);
+  if (entry == 0u) { return vec2u(0u, 0u); }
+  if ((entry & UNIFORM) != 0u) { return vec2u(pagedUniform(entry & 0xffffu), 0u); }
+  let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
+  let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
+  let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+  if (!has(rootLo, rootHi, rbit)) { return vec2u(0u, 0u); }
+  let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, mbit)) { return vec2u(0u, 0u); }
+  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, mbit));
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return vec2u(0u, 0u); }
+  return vec2u(pagedAttr(leaf, cell), leaf);
+}
+fn pagedSurfaceAt(c: vec3i, L: u32) -> u32 {
+  return pagedSurfaceHitAt(c, L).x;
+}
+`
+  }
   return /* wgsl */ `
-fn ${surface ? 'pagedSurfaceAt' : 'kindExactAt'}(c: vec3i, L: u32) -> u32 {
+fn kindExactAt(c: vec3i, L: u32) -> u32 {
   let entry = sectorOf(c, L);
   if (entry == 0u) { return 0u; }
-  if ((entry & UNIFORM) != 0u) { return ${surface ? 'pagedUniform(entry & 0xffffu)' : 'entry & 0xffffu'}; }
+  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
   let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
   let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
   let rbit = cm.x + 4u * cm.z + 16u * cm.y;
   if (!has(rootLo, rootHi, rbit)) { return 0u; }
   let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
-  ${surface ? '' : `let mInfo = pool[mid + 3u];
-  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }`}
+  let mInfo = pool[mid + 3u];
+  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
   let midLo = pool[mid]; let midHi = pool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(midLo, midHi, mbit)) { return 0u; }
   let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, mbit));
-  ${surface ? '' : `let lInfo = pool[leaf + 3u];
-  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }`}
+  let lInfo = pool[leaf + 3u];
+  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!has(leafLo, leafHi, cell)) { return 0u; }
-  ${surface ? 'return pagedAttr(leaf, cell);' : `let nth = before(leafLo, leafHi, cell);
-  return leafKind(leafPayload(entry, leaf), cell, nth);`}
+  let nth = before(leafLo, leafHi, cell);
+  return leafKind(leafPayload(entry, leaf), cell, nth);
 }
 `
 }

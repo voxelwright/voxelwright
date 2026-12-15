@@ -64,6 +64,46 @@ pub extern "C" fn paged_packet() -> *const u32 {
     PACKET.with_borrow(|p| p.as_ptr())
 }
 
+/// Encodes one 4³ brick of arbitrary authored 32-bit `SurfaceAttr` words staged in `paged_room(64)`
+/// into a sequenced BMD2 packet in `paged_packet()` (#1767). Preserves full RGB565/PBR without
+/// collapsing through the 8-bit palette swatch.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_encode_brick_attrs(
+    x: i32,
+    y: i32,
+    z: i32,
+    level: u32,
+    brick_id: u32,
+    snapshot: u32,
+) -> usize {
+    if level >= 16 || brick_id >= 4096 || snapshot > 1 {
+        return 0;
+    }
+    PACKET.with_borrow_mut(|packet| {
+        if packet.len() != 64 {
+            return 0;
+        }
+        let mut attrs = [0u32; 64];
+        attrs.copy_from_slice(packet);
+        packet.clear();
+        packet.extend_from_slice(&[
+            codec::MAGIC,
+            codec::VERSION,
+            0,
+            0,
+            1,
+            x as u32,
+            y as u32,
+            z as u32,
+            level,
+            if snapshot != 0 { crate::tree::UNIFORM } else { 0 },
+            1,
+        ]);
+        codec::encode_brick_attrs(brick_id as usize, &attrs, packet);
+        packet.len()
+    })
+}
+
 /// A different wire version or palette requires a matching page and shaders.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_signature() -> u32 {

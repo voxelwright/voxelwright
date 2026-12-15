@@ -127,6 +127,54 @@ pub(super) fn fine_len(data: &[u32], eight: bool) -> Option<usize> {
     (len <= data.len()).then_some(len)
 }
 
+pub(super) fn encode_brick_attrs(id: usize, attrs: &[u32; 64], out: &mut Vec<u32>) {
+    let mut vals = [0u32; 64];
+    let mut present_attrs = [0u32; 64];
+    let mut present_kinds = [0 as Kind; 64];
+    let mut n = 0usize;
+    let mut occ = 0u64;
+    let mut tag = PAGED;
+    for (bit, &a) in attrs.iter().enumerate() {
+        let mat = surface::material(a);
+        if a == 0 || mat == 0 {
+            continue;
+        }
+        vals[bit] = a;
+        let k = surface::kind(a);
+        present_attrs[n] = a;
+        present_kinds[n] = k;
+        n += 1;
+        occ |= 1 << bit;
+        tag |= flags(k) | ((a >> 31) * TRANSLUCENT);
+    }
+    if occ == 0 {
+        return mono(id as u32, 0, out);
+    }
+    let mip_k = tree::most(&present_kinds[..n]) & !FINE;
+    // Pick the first occupied SurfaceAttr whose legacy Kind matches `mip_k` so arbitrary RGB565
+    // bricks preserve an actual authored SurfaceAttr in `mip_attr` without collapsing to swatch 0.
+    let mip_attr = present_attrs[..n]
+        .iter()
+        .zip(&present_kinds[..n])
+        .find(|&(_, &k)| k == mip_k)
+        .map_or(present_attrs[0], |(&a, _)| a);
+    let (lo, hi) = tree::bounds_from_mask(occ);
+    if n == 64 && present_attrs.iter().all(|&a| a == mip_attr) {
+        tag |= UNIFORM;
+    }
+    let mut block = [0u32; 64];
+    let mode = surface::pack(&vals, &mut block);
+    let key = id as u32 | (mode << 12);
+    out.extend_from_slice(&[
+        key,
+        occ as u32,
+        (occ >> 32) as u32,
+        tree::pack_leaf_word3(mip_k, lo, hi, tag),
+        mip_attr,
+    ]);
+    out.extend_from_slice(&block[..surface::BLOCK_WORDS[mode as usize]]);
+}
+
 pub(super) fn encode_brick(id: usize, cells: &[Kind; 64], fine: &[u32; 64], tree: &[u32], out: &mut Vec<u32>) {
     let mut vals = [0; 64];
     let mut present = [0; 64];
@@ -364,7 +412,7 @@ impl<'a> Record<'a> {
         if self.mode == surface::ENDPOINT && self.attrs[1] & 65535 != 0 {
             return false;
         }
-        let mut uniform = self.occ == u64::MAX;
+        let mut uniform = self.occ == u64::MAX && self.mode == 0;
         if self.mode == 0 && self.side.is_empty() {
             if special(k) != 0 {
                 return false;
@@ -388,7 +436,7 @@ impl<'a> Record<'a> {
                 }
                 tag |= flags(cell) | ((attr >> 31) * TRANSLUCENT);
                 representative |= cell & !FINE == k;
-                uniform &= cell == k;
+                uniform &= cell == k && attr == self.mip;
             }
             if !representative {
                 return false;

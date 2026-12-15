@@ -351,6 +351,7 @@ export interface CoreBrowserExports {
   paged_levels(count: number): void
   paged_encode(x: number, y: number, z: number, level: number, n: number, snapshot: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
   paged_packet(): number
+  paged_encode_brick_attrs(x: number, y: number, z: number, level: number, brick_id: number, snapshot: number): number
   paged_signature(): number
   paged_snapshot(x: number, y: number, z: number, level: number): number
   paged_room(words: number): number

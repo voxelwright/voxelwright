@@ -851,3 +851,73 @@ fn speculative_prediction_preserves_joint_anchors_and_rescues_deep_buried_spawns
     assert!(tc0[1] >= gy_tall + 2600, "rescued body must clear the 2600-cell column roof (at y={})", tc0[1]);
     assert!(!bodies.ground.stops(tc0[0], tc0[1], tc0[2]), "tall column rescue pose must be verified open air");
 }
+
+#[test]
+fn phase5_arbitrary_rgb565_pbr_roundtrips_without_collapsing_to_palette() {
+    use crate::kinds::{BRICK, GLASS, LAMP, PLASTER, STEEL};
+
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+
+    // 1. Mixed brick with arbitrary 65K RGB565 colors + nonlinear sqrt(r) roughness + metallic + emissive.
+    let c_brick = surface::pack_surface(0.73, 0.29, 0.19, BRICK, 0.88, 0.0, 0.0, false, false);
+    let c_plaster = surface::pack_surface(0.91, 0.77, 0.62, PLASTER, 0.64, 0.0, 0.0, false, false);
+    let c_chrome = surface::pack_surface(0.84, 0.86, 0.90, STEEL, 0.12, 0.95, 0.0, false, false);
+    let c_neon = surface::pack_surface(0.10, 0.92, 0.98, LAMP, 0.25, 0.0, 3.4, false, false);
+    let c_glass = surface::pack_surface(0.32, 0.61, 0.78, GLASS, 0.05, 0.0, 0.6, false, true);
+
+    let mut attrs = [0u32; 64];
+    for (i, slot) in attrs.iter_mut().enumerate() {
+        *slot = match i % 5 {
+            0 => c_brick,
+            1 => c_plaster,
+            2 => c_chrome,
+            3 => c_neon,
+            _ => c_glass,
+        };
+    }
+
+    let mut packet = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(0, &attrs, &mut packet);
+    apply(&mut s, packet);
+
+    for (bit, &expected) in attrs.iter().enumerate() {
+        let got = s.active[&key].sector.attr(&s.arena, 0, bit);
+        assert_eq!(got, expected, "bit {bit} SurfaceAttr must roundtrip bit-exact");
+    }
+
+    // Verify nonlinear sqrt(r) roughness, metallic, emissive, and materialClass decode accurately.
+    assert!((surface::roughness(c_glass) - 0.05).abs() < 0.02);
+    assert!((surface::roughness(c_chrome) - 0.12).abs() < 0.03);
+    assert!((surface::metallic(c_chrome) - 1.0).abs() < 0.15);
+    assert!((surface::emissive(c_neon) - 3.43).abs() < 0.3);
+    assert_eq!(surface::material(c_neon), LAMP);
+
+    // 2. Two distinct arbitrary RGB565 colors sharing the same material class must NOT collapse to UNIFORM.
+    let mut two_tone = [0u32; 64];
+    let tone_a = surface::pack_surface(0.67, 0.34, 0.21, BRICK, 0.85, 0.0, 0.0, false, false);
+    let tone_b = surface::pack_surface(0.41, 0.22, 0.16, BRICK, 0.85, 0.0, 0.0, false, false);
+    assert_ne!(tone_a & 0xffff, tone_b & 0xffff);
+    for i in 0..64 {
+        two_tone[i] = if i < 32 { tone_a } else { tone_b };
+    }
+    let mut p2 = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(1, &two_tone, &mut p2);
+    apply(&mut s, p2);
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 1, 0), tone_a);
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 1, 63), tone_b);
+    let brick_rec = record(&s, key, 1);
+    assert_eq!(brick_rec[3] & UNIFORM, 0, "multi-RGB565 brick must never be tagged UNIFORM");
+
+    // 3. Snapshot roundtrip preserves arbitrary RGB565/PBR identically.
+    let mut snap = Vec::new();
+    s.active[&key].sector.snapshot(&s.arena, key, &mut snap);
+    let mut s2 = Store::new(1 << 20);
+    apply(&mut s2, snap);
+    for (bit, &expected) in attrs.iter().enumerate() {
+        assert_eq!(s2.active[&key].sector.attr(&s2.arena, 0, bit), expected);
+    }
+    assert_eq!(s2.active[&key].sector.attr(&s2.arena, 1, 0), tone_a);
+    assert_eq!(s2.active[&key].sector.attr(&s2.arena, 1, 63), tone_b);
+}

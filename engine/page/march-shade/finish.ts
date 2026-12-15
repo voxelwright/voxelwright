@@ -61,16 +61,38 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
   var albedo = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  var surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+  var surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
+  var surfGlow = m.glow;
+  ${world.options.pagedCore ? `if ((hit.kind & 64u) == 0u) {
+    let sh = pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level);
+    let ps = pagedUnpackSurface(sh.x);
+    if (ps.valid && ps.materialClass == stuff) {
+      if (!(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
+        albedo = ps.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+      }
+      surfRough = ps.roughness;
+      surfMet = ps.metallic;
+      surfGlow = max(surfGlow, ps.emissive);
+      if (hit.level >= 1u && shadeExtra.pagedMipInfo.y != 0u && shadeExtra.pagedMipInfo.z > 0u) {
+        let dm = sampleDirectionalMip(sh.y, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y);
+        if (dm.valid) {
+          albedo = dm.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+          if (shadeExtra.pagedMipInfo.z >= 2u) { surfRough = max(surfRough, dm.sggxRough); }
+          surfGlow = max(surfGlow, dm.emissive);
+        }
+      }
+    }
+  } else if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
+    albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+  }` : `if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }`}
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);
     if (sunny >= 0.0) { direct *= sunny; }
   }
   let sign = stuff == 15u && ci != 46u;
-  let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
-  let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, sign), surfMet);
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(surfGlow, 0.0, sign), surfMet);
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     if (sign) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }

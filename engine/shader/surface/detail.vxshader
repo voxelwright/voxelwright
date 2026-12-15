@@ -1,0 +1,66 @@
+// Pure micro-detail, wet-film, glass, and weathering helpers for Pass 2 deferred surface shading (#1767).
+// All inputs are linear light and unit [0, 1] masks; zero per-pixel branching traps or WGSL reserved names.
+module detail {
+  fn brick_mortar_albedo(base: color, grain: unit, mortar: unit, strength: unit) -> color {
+    let tone: float = 0.90 + 0.20 * grain
+    let brick_col: color = base * tone
+    let mortar_col: color = color(0.42, 0.40, 0.37)
+    return mix(brick_col, mortar_col, mortar * strength)
+  }
+
+  fn brick_mortar_roughness(base_rough: unit, mortar: unit, strength: unit) -> unit {
+    return saturate(mix(base_rough, 0.96, mortar * strength * 0.75))
+  }
+
+  fn stucco_micro_albedo(base: color, grain_a: unit, grain_b: unit, seam: unit, strength: unit) -> color {
+    let stipple: float = (grain_a - 0.5) * 0.14 + (grain_b - 0.5) * 0.08
+    let lap: float = seam * 0.12
+    let factor: float = max(1.0 + (stipple - lap) * strength, 0.35)
+    return base * factor
+  }
+
+  fn stucco_micro_roughness(base_rough: unit, grain_a: unit, strength: unit) -> unit {
+    return saturate(base_rough + (grain_a - 0.5) * 0.12 * strength)
+  }
+
+  fn stone_micro_albedo(base: color, grain_a: unit, grain_b: unit, strength: unit) -> color {
+    let speck: float = (grain_a - 0.5) * 0.16 + (grain_b - 0.5) * 0.10
+    return base * max(1.0 + speck * strength, 0.35)
+  }
+
+  fn wet_asphalt_albedo(base: color, wetness: unit, grazing: unit, darken_strength: float) -> color {
+    let water: unit = smoothstep(0.03, 0.88, wetness)
+    let absorb: unit = saturate(darken_strength * invert(grazing * 0.65))
+    return mix(base, base * invert(absorb), water)
+  }
+
+  fn wet_asphalt_roughness(base_rough: unit, wetness: unit, rough_floor: float) -> unit {
+    let water: unit = smoothstep(0.03, 0.88, wetness)
+    return saturate(mix(base_rough, min(base_rough, rough_floor), water))
+  }
+
+  fn glass_tint(base: color, grazing: unit, strength: unit) -> color {
+    let sky_sheen: color = color(0.68, 0.80, 0.92)
+    return mix(base, sky_sheen, grazing * strength * 0.38)
+  }
+
+  fn weather_albedo(base: color, rain_streak: unit, base_damp: unit, sun_fade: unit, strength: unit) -> color {
+    let streak_dark: unit = saturate(rain_streak * 0.16 * strength)
+    let damp_dark: unit = saturate(base_damp * 0.16 * strength)
+    let dimmed: color = base * invert(streak_dark) * invert(damp_dark)
+    let lum: float = luminance(dimmed)
+    let grey: color = color(lum, lum, lum)
+    let bleached: color = mix(dimmed, grey, sun_fade * 0.10 * strength)
+    return bleached * (1.0 + sun_fade * 0.025 * strength)
+  }
+
+  fn weather_roughness(base_rough: unit, rain_streak: unit, base_damp: unit, strength: unit) -> unit {
+    let damp_smooth: unit = saturate(base_damp * 0.14 * strength)
+    let streak_rough: unit = saturate(rain_streak * 0.08 * strength)
+    return saturate(max(base_rough - damp_smooth + streak_rough, 0.045))
+  }
+
+  fn recess_albedo(base: color, recess: unit, strength: unit) -> color {
+    return base * invert(recess * 0.24 * strength)
+  }
+}

@@ -1,0 +1,129 @@
+// Pass 2 deferred surface & micro-detail material shader (#1767).
+// Consumes unpacked SurfaceAttr inputs (RGB565 linear albedo, sqrt(r) roughness, metallic,
+// HDR emissive, material_class, rubble, translucent) and scales cleanly from min -> ultra
+// (and phone) via bounded packParams controls and guarded layers with zero duplicate WGSL variants.
+shader deferred_surface {
+  import brick_mortar_albedo from "./detail.vxshader"
+  import brick_mortar_roughness from "./detail.vxshader"
+  import stucco_micro_albedo from "./detail.vxshader"
+  import stucco_micro_roughness from "./detail.vxshader"
+  import stone_micro_albedo from "./detail.vxshader"
+  import wet_asphalt_albedo from "./detail.vxshader"
+  import wet_asphalt_roughness from "./detail.vxshader"
+  import glass_tint from "./detail.vxshader"
+  import weather_albedo from "./detail.vxshader"
+  import weather_roughness from "./detail.vxshader"
+  import recess_albedo from "./detail.vxshader"
+  import grazing_curve from "./curves.vxshader"
+
+  input surface {
+    albedo: color
+    roughness: unit
+    metallic: unit
+    emissive: float
+    material_class: float
+    is_rubble: unit
+    is_translucent: unit
+    ndotv: unit
+    up_facing: unit
+    detail_fade: unit
+    grain_a: unit
+    grain_b: unit
+    mortar_mask: unit
+    wetness: unit
+    marking: unit
+    rain_streak: unit
+    base_damp: unit
+    sun_fade: unit
+    recess_contrast: unit
+    emissive_tint: color
+  }
+
+  param {
+    tier_micro: unit = 1.0
+    tier_weather: unit = 1.0
+    tier_wet_asphalt: unit = 1.0
+    tier_glass: unit = 1.0
+    tier_recess: unit = 1.0
+    brick_mortar_strength: float in 0.0..1.0 = 0.55
+    stucco_grain_strength: float in 0.0..1.0 = 0.35
+    wet_darken_strength: float in 0.0..0.6 = 0.34
+    wet_roughness_floor: float in 0.045..0.5 = 0.14
+    glass_fresnel_power: float in 1.0..8.0 = 5.0
+    weather_strength: float in 0.0..1.0 = 0.85
+    emissive_boost: float in 0.0..2.0 = 1.0
+  }
+
+  output {
+    albedo: color
+    roughness: unit
+    metallic: unit
+    emissive: float
+    emissive_color: color
+    sheen: unit
+  }
+
+  // Layer 0: Initialize auxiliary outputs deterministically.
+  layer init_channels {
+    sheen = 0.0
+    emissive_color = color(0.0, 0.0, 0.0)
+  }
+
+  // Layer 1: Brick masonry courses & mortar joints (material_class == 8, BRICK).
+  layer brick_masonry when (tier_micro > 0.0 && detail_fade > 0.01 && is_rubble < 0.5 && material_class > 7.5 && material_class < 8.5) {
+    let w: unit = saturate(tier_micro * detail_fade * brick_mortar_strength)
+    albedo = brick_mortar_albedo(albedo, grain_a, mortar_mask, w)
+    roughness = brick_mortar_roughness(roughness, mortar_mask, w)
+  }
+
+  // Layer 2: Stucco & plaster micro-grain and course variation (material_class == 9, PLASTER).
+  layer stucco_plaster when (tier_micro > 0.0 && detail_fade > 0.01 && is_rubble < 0.5 && material_class > 8.5 && material_class < 9.5) {
+    let w: unit = saturate(tier_micro * detail_fade * stucco_grain_strength)
+    albedo = stucco_micro_albedo(albedo, grain_a, grain_b, mortar_mask, w)
+    roughness = stucco_micro_roughness(roughness, grain_a, w)
+  }
+
+  // Layer 3: Concrete & stone mineral micro-aggregate (material_class == 2 ROCK or 7 CONCRETE).
+  layer concrete_stone when (tier_micro > 0.0 && detail_fade > 0.01 && is_rubble < 0.5 && ((material_class > 1.5 && material_class < 2.5) || (material_class > 6.5 && material_class < 7.5))) {
+    let w: unit = saturate(tier_micro * detail_fade * stucco_grain_strength)
+    albedo = stone_micro_albedo(albedo, grain_a, grain_b, w)
+    roughness = stucco_micro_roughness(roughness, grain_b, w)
+  }
+
+  // Layer 4: Layered asphalt & wet-film sheen (material_class == 6, ASPHALT), preserving road markings.
+  layer asphalt_wet when (tier_wet_asphalt > 0.0 && material_class > 5.5 && material_class < 6.5 && up_facing > 0.5 && marking < 0.5) {
+    let keep_unmarked: unit = invert(smoothstep(0.25, 0.5, marking))
+    let wet_eff: unit = wetness * tier_wet_asphalt * keep_unmarked
+    let grazing: unit = grazing_curve(ndotv, 4.0)
+    albedo = wet_asphalt_albedo(albedo, wet_eff, grazing, wet_darken_strength)
+    roughness = wet_asphalt_roughness(roughness, wet_eff, wet_roughness_floor)
+    sheen = saturate(grazing * wet_eff * 0.45)
+  }
+
+  // Layer 5: Architectural glass Fresnel & smoothness (material_class == 11 GLASS or translucent).
+  layer glass_optics when (tier_glass > 0.0 && (is_translucent > 0.5 || (material_class > 10.5 && material_class < 11.5))) {
+    let grazing: unit = grazing_curve(ndotv, glass_fresnel_power)
+    albedo = glass_tint(albedo, grazing, tier_glass)
+    roughness = saturate(min(roughness, mix(0.12, 0.05, tier_glass)))
+    sheen = max(sheen, saturate(grazing * tier_glass * 0.72))
+  }
+
+  // Layer 6: Weathering — rain streaks under sills, base damp/moss, and SW sun-fade (high/ultra).
+  layer surface_weathering when (tier_weather > 0.0 && is_translucent < 0.5) {
+    let w: unit = saturate(tier_weather * weather_strength)
+    albedo = weather_albedo(albedo, rain_streak, base_damp, sun_fade, w)
+    roughness = weather_roughness(roughness, rain_streak, base_damp, w)
+  }
+
+  // Layer 7: Correlated recess contrast for distant directional cascade mips (ultra).
+  layer distant_recess when (tier_recess > 0.0 && recess_contrast > 0.01) {
+    albedo = recess_albedo(albedo, recess_contrast, tier_recess)
+  }
+
+  // Layer 8: Emissive energy & chromaticity preservation (lamps, neon signs, distant lit windows).
+  layer emissive_preserve when (emissive > 0.001) {
+    let e_scaled: float = clamp(emissive * emissive_boost, 0.0, 8.0)
+    emissive = e_scaled
+    emissive_color = emissive_tint * e_scaled
+  }
+}

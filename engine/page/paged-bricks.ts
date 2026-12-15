@@ -8,6 +8,7 @@ import type { SectorUploadRing } from './sector-upload.ts'
 import type { Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
 import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
 import { GpuBrickPredictor, PredictionState, predictScratchWords } from './paged-predict.ts'
+import { GpuCascadeMips, cascadeMipSlotCount, cascadeMipWords } from './paged-cascade-mips.ts'
 import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
@@ -84,8 +85,11 @@ export class BrickPages {
   private held: Uint8Array[]
   private readonly scratchBase: number
   private readonly scratchWords: number
+  private readonly mipBase: number
+  private readonly mipWords: number
   readonly prediction = new PredictionState()
   private readonly predictor?: GpuBrickPredictor
+  private readonly cascadeMips?: GpuCascadeMips
   private lastSync?: { device: GPUDevice; levels: readonly Level[]; levelOffsets: readonly number[]; topBuffer: GPUBuffer }
   readonly rooms = new Set<string>()
   farSeeded = false
@@ -100,15 +104,24 @@ export class BrickPages {
     this.scratchWords = predictScratchWords(words)
     this.scratchBase = (words - this.scratchWords) & ~3
     this.scratchWords = (words - this.scratchBase) & ~3
+    const mipSlots = cascadeMipSlotCount(this.scratchBase)
+    this.mipWords = cascadeMipWords(this.scratchBase)
+    this.mipBase = (this.scratchBase - this.mipWords) & ~3
     const dev = options.device as Partial<GPUDevice> | undefined
-    if (dev && this.scratchWords >= 4096
+    const canCompute = Boolean(
+      dev
       && typeof dev.createShaderModule === 'function'
       && typeof dev.createBindGroupLayout === 'function'
-      && typeof dev.createComputePipeline === 'function') {
+      && typeof dev.createComputePipeline === 'function',
+    )
+    if (canCompute && this.scratchWords >= 4096) {
       this.predictor = new GpuBrickPredictor(options.device!)
       this.predictor.onOverflow = () => this.failClosedPrediction()
     }
-    this.opening = { words: this.scratchBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, module: options.podium ? module : undefined }
+    if (canCompute && mipSlots > 0) {
+      this.cascadeMips = new GpuCascadeMips(options.device!, this.mipBase, mipSlots)
+    }
+    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
     const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
     this.worker = options.podium ? worker : share(worker, false, { url: null, module })
@@ -177,8 +190,15 @@ export class BrickPages {
       deltaBytes: this.deltaBytes, deltas: this.deltas, lastDelta: this.lastDelta,
       impacts: { ...this.impacts },
       prediction: { ...this.prediction.stats },
+      cascadeMips: this.cascadeMips ? { ...this.cascadeMips.stats } : { dispatches: 0, sectorsBuilt: 0, pending: 0, slotCount: 0, mipBase: 0, mipBytes: 0 },
       uploaded: this.uploaded, shadowWasmBytes: 0, workerWasmBytes: this.bytes, fault: this.fault,
     }
+  }
+
+  get cascadeMipLayout(): { readonly mipBase: number; readonly slotMask: number; readonly slotCount: number } {
+    return this.cascadeMips
+      ? { mipBase: this.cascadeMips.mipBase, slotMask: this.cascadeMips.slotMask, slotCount: this.cascadeMips.slotCount }
+      : { mipBase: 0, slotMask: 0, slotCount: 0 }
   }
 
   private readonly isResidentL0 = (sx: number, sy: number, sz: number): boolean => {
@@ -367,6 +387,7 @@ export class BrickPages {
     this.lastSync = undefined
     this.resyncGap = undefined
     this.predictor?.destroy()
+    this.cascadeMips?.destroy()
     this.prediction.reset()
     this.onPredictionRollback?.(0)
     this.onPredictionRollback = undefined
@@ -460,6 +481,22 @@ export class BrickPages {
         if (publishes) l.publish(slot, root, high, a[i + 8])
         else l.show(slot, root, high)
         l.dirty = l.statsDirty = true
+        if (this.cascadeMips && n > 0) {
+          if (l.index >= 1 && l.index <= 5) {
+            this.cascadeMips.markSector(l.index, x, y, z, root)
+          }
+          // When a finer non-provisional child lands or mutates, re-filter its resident parent cascade.
+          if (l.index < 5 && a[i + 8] === 0) {
+            const parent = this.levels[l.index + 1]
+            const px = x >> 1, py = y >> 1, pz = z >> 1
+            if (parent && parent.holds(px, py, pz)) {
+              const pSlot = parent.slot(px, py, pz)
+              if (parent.state[pSlot] >= READY) {
+                this.cascadeMips.markSector(parent.index, px, py, pz, parent.top[pSlot] >>> 0)
+              }
+            }
+          }
+        }
         hooks.made(l, slot, x, y, z, ask === -1)
       }
       for (const s of r.rejected) {
@@ -536,14 +573,19 @@ export class BrickPages {
         this.prediction.gpuApplied = false
       }
       this.prediction.dirty = false
+      this.cascadeMips?.dispatch(levels, poolBuffer)
       return false
     }
     let topOverwritten = false
     for (let i = 0; i < maxCascade; i++) if (flushedLevels[i]) topOverwritten = true
-    if (!this.prediction.dirty && !topOverwritten && this.prediction.gpuApplied) return false
+    if (!this.prediction.dirty && !topOverwritten && this.prediction.gpuApplied) {
+      this.cascadeMips?.dispatch(levels, poolBuffer)
+      return false
+    }
     if (this.prediction.gpuApplied) this.restoreConfirmedTop(flushedLevels)
     if (!this.predictor) {
       this.prediction.dirty = false
+      this.cascadeMips?.dispatch(levels, poolBuffer)
       return false
     }
     const status = this.predictor.dispatch(
@@ -556,6 +598,7 @@ export class BrickPages {
       this.prediction.ring,
       this.prediction.confirmedRev,
     )
+    this.cascadeMips?.dispatch(levels, poolBuffer)
     if (status === 'dispatched') {
       this.prediction.gpuApplied = true
       this.prediction.stats.gpuDispatches++

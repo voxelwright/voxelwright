@@ -491,6 +491,15 @@ A revision takes just the replacement text. A new request on that lease supersed
 
 Run `npm --prefix engine run check -- --only shader-studio` to replay the captured Astra conversation offline. The second answer changes one reflection weight from 0.44 to 0.22. The check verifies source, guarded pass-through outputs, save, reload and undo. Pixel comparisons belong to the fragment checks.
 
+## Pass 2 deferred voxel surfaces
+
+In `?brickmap=paged` mode (`#1767`), Pass 2 deferred surface shading consumes unpacked 32-bit `SurfaceAttr` inputs through [deferred.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/surface/deferred.vxshader) and its shared helper module [detail.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/surface/detail.vxshader). Guarded layers (`brick_masonry`, `stucco_plaster`, `stone_grain`, `wet_asphalt`, `glass_optics`, `weathering`, `recess_contrast`, `emissive_preserve`) scale one material source across `min` → `med` → `high` → `ultra` and constrained phone tiers using compiler-validated `packParams` uniform words (`48` bytes packed into `ShadeExtra`) with zero duplicate WGSL variants. Edit the `.vxshader` sources, then regenerate and verify from the repository root:
+
+```sh
+node engine/shader/surface/build.mjs
+node engine/test/phase5-surfaces-gpu.mjs
+```
+
 ## Asphalt and rain
 
 The SF player includes [asphalt.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/road/asphalt.vxshader) in the normal road pass. It imports the grazing curve from the shared examples and the paint and glint functions from [relief.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/road/relief.vxshader). Edit those sources, then regenerate and check the linked material from the repository root.
