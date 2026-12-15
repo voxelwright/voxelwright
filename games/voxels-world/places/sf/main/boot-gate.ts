@@ -839,10 +839,11 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
           }
 
           const left = Math.max(0, prog.total - prog.ready)
-          // Start the sector headway stall clock only after survey & main Bay tiles have settled so slow
-          // network tile downloads never trip a premature sector stall before makers receive tiles.
-          if (!surveyReady || !mainTilesSettled || left === 0) sectorHeadway.reset()
-          const sectorsMoving = !surveyReady || !mainTilesSettled || (left > 0 && sectorHeadway(left, now))
+          // A streamed survey can finish while workers are still fetching and building the first
+          // batch. Bound that wait by the world deadline. Measure gaps between uploads once they start.
+          const awaitingInput = !surveyReady || !mainTilesSettled || (deps.worldTimeoutMs !== undefined && sectorsReady === 0)
+          if (awaitingInput || left === 0) sectorHeadway.reset()
+          const sectorsMoving = awaitingInput || (left > 0 && sectorHeadway(left, now))
           // Exit Stage 1 once dependencies have settled (even if degraded) rather than hanging until the world deadline.
           const stage1Done = surveyReady && mainTilesSettled && furnitureSettled && moverSettled && (sectorsDone || !sectorsMoving)
           if (stage1Done) {

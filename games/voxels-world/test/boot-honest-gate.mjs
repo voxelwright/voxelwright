@@ -607,10 +607,24 @@ async function runUnitChecks() {
       )
     }
 
+    // The streamed survey may settle more than one stall interval before the first sector upload.
+    {
+      const start = performance.now()
+      const { deps } = baseDeps({
+        worldTimeoutMs: 2000,
+        checkWorldSectors: () => performance.now() - start < 650
+          ? { ready: 0, total: 10, share: 0, done: false }
+          : { ready: 10, total: 10, share: 1, done: true },
+      })
+      const result = await createBootGate(deps).run()
+      check(result.ready && result.world.sectorsDone, 'a late first streamed batch can arrive inside the world deadline')
+    }
+
     // 7c. Partial world sectors (sectorsReady > 0, stalled) degrades playably and recovers via retry()
     {
       let partial = true
       const { deps } = baseDeps({
+        worldTimeoutMs: 2000,
         checkWorldSectors: () => (partial
           ? { ready: 6, total: 10, share: 0.6, done: false }
           : { ready: 10, total: 10, share: 1, done: true }),
