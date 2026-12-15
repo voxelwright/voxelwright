@@ -213,9 +213,11 @@ impl Bodies {
         }
         // What met hard enough to be told of (living.rs), before anything of it is broken.
         let met = self.meetings();
-        // Phase 4C (#1778): High-momentum Dynamic SBV impacts carve both the struck static bricks and
-        // the impacting dynamic leading edge, feeding directly into the neighbour's BrickGraph stress pass.
-        self.process_domino_crushes(h);
+        // Phase 4C (#1778): Snapshot high-momentum Dynamic SBV impact candidates by stable `body_id`
+        // BEFORE any `self.list` mutations, and execute crush carving + BrickGraph detachment AFTER
+        // all `self.touches`-indexed consumers (`worst`, `closed`, shatter) finish so contact indices
+        // are never invalidated or aliased.
+        let domino_candidates = self.collect_domino_candidates(h);
         // Where a big body struck the standing world hardest, the world breaks too: one such place a step, a few a second.
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
@@ -325,6 +327,8 @@ impl Bodies {
         for whole in shattered {
             self.shatter(whole);
         }
+        // Execute deferred Phase 4C domino crushes now that no subsequent pass indexes `self.touches`.
+        self.apply_domino_crushes(domino_candidates);
         timer.mark(4);
         // Step breakable XPBD cables and sync energized live wire tips (#601).
         let has_cables = !self.joints.cables().is_empty();

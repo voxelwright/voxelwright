@@ -129,12 +129,13 @@ try {
       return out
     }
 
-    // ── Load real core.wasm for 4B -> 4A & 4C Wasm checks ──
+    // ── Load TWO separate core.wasm instances (moverCore + pagedCore) to mirror real cross-worker production ──
     const wasmBytes = await (await fetch('/page/core.wasm')).arrayBuffer()
-    const { instance } = await WebAssembly.instantiate(wasmBytes, {})
-    const core = instance.exports
+    const wasmMod = await WebAssembly.compile(wasmBytes)
+    const moverCore = (await WebAssembly.instantiate(wasmMod, {})).exports
+    const pagedCore = (await WebAssembly.instantiate(wasmMod, {})).exports
 
-    // ── Part 1: End-to-End 4B (core.wasm) -> 4A (DynamicSbvRenderer) + world_rev reconciliation ──
+    // ── Part 1: End-to-End 4B (moverCore) -> 4A (DynamicSbvRenderer) + cross-worker pagedCore world_rev ──
     const W = 256, H = 144
     const sunDir = [0.38, 0.86, 0.34]
     const sunLen = Math.hypot(...sunDir)
@@ -150,38 +151,50 @@ try {
 
     const poolWords = new Uint32Array(262144)
     initSyntheticPagedPoolHeader(poolWords, palette())
-    // Build a synthetic 8x8x8 paged brick volume for our 4B RegionHandle pool_root.
+    // Build a mixed-material 8x8x8 paged brick slab with a 2x2x8 hollow center tunnel along Z
+    // so we prove 4A raytraces the real paged brick directory (`encoded.poolRoot`), not a uniform box!
     const slabSize = [8, 8, 8]
-    const slabKind = 8 | (24 << 8) // BRICK + palette color 24
+    const brickKind = 8 | (24 << 8)
+    const concreteKind = 7 | (12 << 8)
     const slabCells = new Uint32Array(8 * 8 * 8)
-    slabCells.fill(slabKind)
+    for (let y = 0; y < 8; y++) {
+      for (let z = 0; z < 8; z++) {
+        for (let x = 0; x < 8; x++) {
+          const inHole = x >= 3 && x <= 4 && y >= 3 && y <= 4
+          slabCells[x + 8 * (z + 8 * y)] = inHole ? 0 : (y < 4 ? brickKind : concreteKind)
+        }
+      }
+    }
     const encoded = encodeSyntheticPagedSbv(poolWords, 26000, slabSize, (x, y, z) => slabCells[x + 8 * (z + 8 * y)])
     const poolBuf = device.createBuffer({ size: poolWords.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(poolBuf, 0, poolWords)
 
-    // Initialize paged store & batched rubble mode in core.wasm.
-    core.world_forget()
-    const pagedOpened = core.paged_open(262144)
-    core.bodies_set_sbv_rubble_batched(1)
+    // Initialize moverCore (batched SBV rubble) and separate pagedCore (paged brick store).
+    moverCore.world_forget()
+    moverCore.bodies_set_sbv_rubble_batched(1)
+    pagedCore.world_forget()
+    const pagedOpened = pagedCore.paged_open(262144)
 
-    // Lay a flat asphalt floor at y = 0..4 in world cells (x=0..64, z=0..64) so the slab settles cleanly.
-    const floorWords = new Int32Array([2, 1, 0, 64, 0, 4, 0, 64, 3]) // Edit::Boxes: 1 box of ASPHALT(3)
-    const floorPtr = core.edits_room(floorWords.length)
-    new Int32Array(core.memory.buffer, floorPtr, floorWords.length).set(floorWords)
-    core.world_edit(-1)
+    // Lay a real flat asphalt floor (`Edit::Boxes` tag = 5, ASPHALT = 3) at y = 0..4 so the slab settles cleanly.
+    const floorWords = new Int32Array([5, 1, 0, 64, 0, 4, 0, 64, 3])
+    const floorPtr = moverCore.edits_room(floorWords.length)
+    new Int32Array(moverCore.memory.buffer, floorPtr, floorWords.length).set(floorWords)
+    moverCore.world_edit(-1)
+    const floorSolid = moverCore.world_kind(32, 2, 32) !== 0
 
-    // Register 8x8x8 brick slab at [28, 12, 28] with real encoded GPU pool_root!
-    const regPtr = core.edits_room(slabCells.length)
-    new Int32Array(core.memory.buffer, regPtr, slabCells.length).set(slabCells)
-    const handle = core.bodies_region_register(encoded.root, 28, 12, 28, 8, 8, 8, 0)
-    const bodyId = core.bodies_region_detach(handle, 0.0, -2.0, 0.0, 0.1, 0.3, 0.0)
+    // Register 8x8x8 hollow mixed-material slab at [28, 12, 28] with real encoded GPU `poolRoot`!
+    const regPtr = moverCore.edits_room(slabCells.length)
+    new Int32Array(moverCore.memory.buffer, regPtr, slabCells.length).set(slabCells)
+    const handle = moverCore.bodies_region_register(encoded.poolRoot, 28, 12, 28, 8, 8, 8, 0)
+    const bodyId = moverCore.bodies_region_detach(handle, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0)
 
-    // Advance 2 frames so the slab is falling mid-air, then sync descriptors directly from Rust.
-    core.bodies_advance(1 / 60)
-    core.bodies_advance(1 / 60)
-    const sbvCount = core.bodies_sbv_sync()
-    const sbvWords = new Uint32Array(core.memory.buffer, core.bodies_sbv_ptr(), sbvCount * DYNAMIC_SBV_DESC_WORDS).slice()
-    const sbvPosF64 = new Float64Array(core.memory.buffer, core.bodies_sbv_pos_f64_ptr(), sbvCount * 3).slice()
+    // Advance 2 frames so the slab is falling mid-air (unrotated so camera looks right down the Z tunnel), then sync!
+    moverCore.bodies_advance(1 / 60)
+    moverCore.bodies_advance(1 / 60)
+    const sbvCount = moverCore.bodies_sbv_sync()
+    const sbvWords = new Uint32Array(moverCore.memory.buffer, moverCore.bodies_sbv_ptr(), sbvCount * DYNAMIC_SBV_DESC_WORDS).slice()
+    const sbvPosF64 = new Float64Array(moverCore.memory.buffer, moverCore.bodies_sbv_pos_f64_ptr(), sbvCount * 3).slice()
+    const descPoolRoot = sbvWords[2] >>> 0
 
     // Render with 4A DynamicSbvRenderer using the raw 4B Wasm descriptors + f64 sidecar!
     const sbvRenderer = createDynamicSbvRenderer(device, { format: 'rgba16float', constrained: false })
@@ -192,7 +205,7 @@ try {
     const sbvDepthTex = device.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
     const sbvVelTex = device.createTexture({ size: [W, H], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT })
 
-    const camEye = [32, 16, 62]
+    const camEye = [32, sbvPosF64[1] * 10, 62]
     sunMaps.plan(camEye, 64, true)
     const camFwd = [0, 0, -1]
     const camRight = [1, 0, 0]
@@ -254,33 +267,49 @@ try {
       if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) sbvNan++
       if (r + g + b > 0.05) sbvLitPixels++
     }
+    // Center pixel looks straight through the 2x2x8 hollow Z tunnel -> must be empty (0) if real paged bricks are traced!
+    const midIdx = (Math.floor(H / 2) * W + Math.floor(W / 2)) * 4
+    const centerHoleClear = sbvPixels[midIdx] + sbvPixels[midIdx + 1] + sbvPixels[midIdx + 2] < 0.01
 
-    // Step until the Dynamic SBV slab settles on the asphalt floor -> batched rubble stamp -> paged_stamp_rubble!
+    // Step moverCore until slab settles -> drain identified batch -> stamp into SEPARATE pagedCore -> ack moverCore!
     let settledStep = -1
     let stampWordsLen = 0
-    let revBefore = core.paged_stat(4)
-    let ackBefore = core.paged_stat(5)
+    let batchId = 0
+    let retryWordsLen = -1
+    let retryBatchId = -1
+    let serialDelta = 0
+    let ackResult = 0
+    let redrainLen = -1
+    const revBefore = pagedCore.paged_stat(4)
+    const ackBefore = pagedCore.paged_stat(5)
     let stampedResult = -1
     for (let step = 0; step < 300; step++) {
-      core.bodies_advance(1 / 60)
-      const nWords = core.bodies_rubble_stamp_drain()
+      moverCore.bodies_advance(1 / 60)
+      const nWords = moverCore.bodies_rubble_stamp_drain()
       if (nWords > 2) {
         settledStep = step
         stampWordsLen = nWords
-        const runs = new Int32Array(core.memory.buffer, core.bodies_rubble_stamp_ptr(), nWords).slice()
-        const dst = core.edits_room(runs.length)
-        new Int32Array(core.memory.buffer, dst, runs.length).set(runs)
-        stampedResult = core.paged_stamp_rubble(ackBefore + 1)
+        batchId = moverCore.bodies_rubble_stamp_batch_id()
+        // Before ack, a retry drain must yield the exact same batch id and word count.
+        retryWordsLen = moverCore.bodies_rubble_stamp_drain()
+        retryBatchId = moverCore.bodies_rubble_stamp_batch_id()
+        serialDelta = moverCore.bodies_rubble_stamp_serials()
+        const runs = new Int32Array(moverCore.memory.buffer, moverCore.bodies_rubble_stamp_ptr(), nWords).slice()
+        const dst = pagedCore.edits_room(runs.length)
+        new Int32Array(pagedCore.memory.buffer, dst, runs.length).set(runs)
+        stampedResult = pagedCore.paged_stamp_rubble(ackBefore + 1)
+        ackResult = moverCore.bodies_rubble_stamp_ack(batchId)
+        redrainLen = moverCore.bodies_rubble_stamp_drain()
         break
       }
     }
-    const revAfter = core.paged_stat(4)
-    const ackAfter = core.paged_stat(5)
-    const activeAfterSettle = core.bodies_sbv_sync()
+    const revAfter = pagedCore.paged_stat(4)
+    const ackAfter = pagedCore.paged_stat(5)
+    const activeAfterSettle = moverCore.bodies_sbv_sync()
 
-    // ── Part 2: Live core.wasm Breakaway Support & Domino Crush FFI Exports ──
-    const breakawayId = core.bodies_breakaway_register(10, 4, 10, 12, 24, 12, 0.08, 0)
-    const dominoCrushCountFfi = core.bodies_domino_crush_count()
+    // ── Part 2: Live core.wasm Breakaway Support (f32 dip) & Domino Crush FFI Exports ──
+    const breakawayId = moverCore.bodies_breakaway_register(10, 4, 10, 12, 24, 12, 0.10, 0)
+    const dominoCrushCountFfi = moverCore.bodies_domino_crush_count()
 
     // ── Part 3: Cosmetic 3D Instanced Chipped GPU Debris Shards ──
     const particles = await createGpuParticles(device, {
@@ -335,7 +364,7 @@ try {
     const sunLitView = sunLitTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: 1 })
     const sunShadView = sunShadTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: 1 })
 
-    const makeSunLighting = (sunView) => ({
+    const makeSunLighting = (sunView, drawn = null) => ({
       sunMap: sunView,
       sunU: [1, 0, 0],
       sunV: [0, 0, 1],
@@ -346,6 +375,7 @@ try {
       sunAroundTexels: 1000,
       sunLayer: 0,
       sunColor: [3.2, 2.9, 2.5],
+      drawn,
     })
 
     // Render sunlit pass
@@ -420,6 +450,36 @@ try {
     for (let i = 0; i < shadowedHdr.length; i += 4) {
       const r = shadowedHdr[i], g = shadowedHdr[i + 1], b = shadowedHdr[i + 2]
       if (r + g + b > 0.02) shadowedLumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    // Verify invalidated/undrawn sun-map tile mask (`drawn = 0`) ignores stale shadow depth (Finding #16).
+    {
+      const enc = device.createCommandEncoder()
+      particles.step(enc, {
+        dt: 0,
+        camera: shardCam,
+        viewport: [W, H],
+        groundY: 0,
+        groundBounce: true,
+        sun: [0.0, 0.55, 0.835],
+        day: 1,
+        sunLighting: makeSunLighting(sunShadView, new Uint32Array(8)),
+      })
+      const rp = enc.beginRenderPass({
+        colorAttachments: [
+          { view: hdrTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+          { view: reactTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+        ],
+      })
+      particles.draw(rp, { depth: clearDepthTex.createView(), withReactive: true, sunMap: sunShadView })
+      rp.end()
+      device.queue.submit([enc.finish()])
+    }
+    const undrawnTileHdr = await readRgba16fTex(hdrTex, W, H)
+    let undrawnTileLumaSum = 0
+    for (let i = 0; i < undrawnTileHdr.length; i += 4) {
+      const r = undrawnTileHdr[i], g = undrawnTileHdr[i + 1], b = undrawnTileHdr[i + 2]
+      if (r + g + b > 0.02) undrawnTileLumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
     // 3B. Sub-pixel `< 1 px` compute culling check:
@@ -579,15 +639,25 @@ try {
       gpuError: gpuError?.message ?? null,
       phase4bTo4a: {
         pagedOpened,
+        floorSolid,
         handle,
         bodyId,
         sbvCount,
+        expectedPoolRoot: encoded.poolRoot,
+        descPoolRoot,
         renderedSbv,
         sbvLitPixels,
+        centerHoleClear,
         sbvNan,
         sunTilesStamped,
         settledStep,
         stampWordsLen,
+        batchId,
+        retryWordsLen,
+        retryBatchId,
+        serialDelta,
+        ackResult,
+        redrainLen,
         stampedResult,
         revBefore,
         revAfter,
@@ -603,6 +673,7 @@ try {
         sunlitPixels,
         sunlitLumaSum,
         shadowedLumaSum,
+        undrawnTileLumaSum,
         sunlitMaxHdr,
         shardNan,
         movingReactAvg,
@@ -623,16 +694,21 @@ try {
 
   const p = result.phase4bTo4a
   check(
-    p.pagedOpened === 1 && p.handle > 0 && p.bodyId > 0 && p.sbvCount === 1 && p.renderedSbv && p.sbvLitPixels > 100 && p.sbvNan === 0,
-    `4B -> 4A end-to-end DynamicSbvDesc render (${JSON.stringify({ sbvCount: p.sbvCount, litPx: p.sbvLitPixels, nan: p.sbvNan, sunTiles: p.sunTilesStamped })})`,
+    p.pagedOpened === 1 && p.floorSolid && p.handle > 0 && p.bodyId > 0 && p.sbvCount === 1
+      && p.descPoolRoot === p.expectedPoolRoot && p.descPoolRoot > 0 && (p.descPoolRoot & 0x80000000) === 0
+      && p.renderedSbv && p.sbvLitPixels > 100 && p.centerHoleClear && p.sbvNan === 0,
+    `4B -> 4A end-to-end hollow paged DynamicSbvDesc render (${JSON.stringify({ poolRoot: p.descPoolRoot, litPx: p.sbvLitPixels, holeClear: p.centerHoleClear, nan: p.sbvNan, sunTiles: p.sunTilesStamped })})`,
   )
   check(
     p.sunTilesStamped >= 1,
     `4B -> 4A moving Dynamic SBV sun shadows stamped into SunMaps (tiles=${p.sunTilesStamped})`,
   )
   check(
-    p.settledStep >= 0 && p.stampWordsLen > 2 && p.stampedResult >= 0 && p.revAfter > p.revBefore && p.ackAfter === p.ackBefore + 1 && p.activeAfterSettle === 0,
-    `4B -> 4A settle -> batched rubble re-stamp advances world_rev & acked_intent_id (${JSON.stringify({ settledStep: p.settledStep, rev: `${p.revBefore}->${p.revAfter}`, ack: `${p.ackBefore}->${p.ackAfter}`, activeAfter: p.activeAfterSettle })})`,
+    p.settledStep >= 0 && p.stampWordsLen > 2 && p.batchId > 0
+      && p.retryWordsLen === p.stampWordsLen && p.retryBatchId === p.batchId
+      && p.serialDelta >= 1 && p.ackResult === 1 && p.redrainLen === 0
+      && p.stampedResult >= 0 && p.revAfter > p.revBefore && p.ackAfter === p.ackBefore + 1 && p.activeAfterSettle === 0,
+    `Cross-instance moverCore -> pagedCore rubble stamp + retry + ack + serial lockstep (${JSON.stringify({ settledStep: p.settledStep, batchId: p.batchId, serials: p.serialDelta, ackRes: p.ackResult, redrainLen: p.redrainLen, rev: `${p.revBefore}->${p.revAfter}` })})`,
   )
   check(
     result.ffi4c.breakawayId > 0 && result.ffi4c.dominoCrushCountFfi === 0,
@@ -649,8 +725,8 @@ try {
     `3D chipped shards produce HDR emissive/sun-glint highlights > 1.2 (maxHdr=${s.sunlitMaxHdr.toFixed(2)})`,
   )
   check(
-    s.shadowedLumaSum < s.sunlitLumaSum * 0.85,
-    `Vertex-stage sunMap shadow sampling darkens occluded shards (sunlit=${s.sunlitLumaSum.toFixed(1)} vs shadowed=${s.shadowedLumaSum.toFixed(1)})`,
+    s.shadowedLumaSum < s.sunlitLumaSum * 0.85 && s.undrawnTileLumaSum > s.sunlitLumaSum * 0.95,
+    `Vertex-stage sunMap shadow sampling darkens occluded shards and respects drawn-tile mask (sunlit=${s.sunlitLumaSum.toFixed(1)}, shadowed=${s.shadowedLumaSum.toFixed(1)}, undrawn=${s.undrawnTileLumaSum.toFixed(1)})`,
   )
   check(
     s.subpixelVisible === 0,

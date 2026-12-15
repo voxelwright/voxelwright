@@ -1890,6 +1890,8 @@ pub struct Bodies {
     /// When true (behind `?brickmap=paged`), settled Dynamic SBV rubble is delivered exclusively via
     /// `bodies_rubble_stamp_drain` -> `paged_stamp_rubble` instead of duplicating `EDIT` records (#1778).
     pub sbv_rubble_batched: bool,
+    /// Count of owned `Ground::push(..., true, None)` edits absorbed into batched SBV rubble since last query (#1778).
+    pub(crate) rubble_stamp_serial_delta: u32,
     /// True while `rest()` is converting a Dynamic SBV back into static world rubble (#1777).
     pub(crate) capturing_sbv_rubble: bool,
     /// Tagged breakaway prop/trap support legs for high-speed swept vehicle shear (#1778).
@@ -2199,6 +2201,7 @@ impl Bodies {
             sbv_pos_f64: Vec::new(),
             rubble_stamp_pending: Vec::new(),
             sbv_rubble_batched: false,
+            rubble_stamp_serial_delta: 0,
             capturing_sbv_rubble: false,
             breakaway_supports: Vec::new(),
             next_breakaway_id: 1,
@@ -2690,18 +2693,14 @@ impl Bodies {
             ];
             let delta_world = turn(q, delta_local);
             let pos_m = [
-                (world_cells[0] - f64::from(delta_world[0])) * f64::from(crate::sbv::L0_VOXEL_SCALE_M),
-                (world_cells[1] - f64::from(delta_world[1])) * f64::from(crate::sbv::L0_VOXEL_SCALE_M),
-                (world_cells[2] - f64::from(delta_world[2])) * f64::from(crate::sbv::L0_VOXEL_SCALE_M),
+                (world_cells[0] - f64::from(delta_world[0])) * 0.1_f64,
+                (world_cells[1] - f64::from(delta_world[1])) * 0.1_f64,
+                (world_cells[2] - f64::from(delta_world[2])) * 0.1_f64,
             ];
-            // If no explicit paged pool directory was assigned (e.g. dynamically released by `BrickGraph`),
-            // fall back to a valid uniform paged root (`bit 31 | rep_kind`) so 4A renders immediately.
-            let pool_root = if b.sbv_pool_root != 0 {
-                b.sbv_pool_root
-            } else {
-                let rep = b.cells.iter().copied().find(|&k| k != 0).unwrap_or(crate::kinds::kind(b.stuff, crate::kinds::OWN));
-                0x8000_0000u32 | u32::from(rep)
-            };
+            // Preserve exact `sbv_pool_root` (`0` when no paged brick directory exists yet, e.g.
+            // after dynamic carving or `BrickGraph` release) so 4A never renders an irregular body as a
+            // solid filled bounding box and `physics-bridge.ts` keeps the accurate piece mesh active (#1778).
+            let pool_root = b.sbv_pool_root;
             entries.push((
                 crate::sbv::DynamicSbvDesc {
                     body_id: b.id,
@@ -2825,6 +2824,37 @@ impl Bodies {
             words.extend_from_slice(&[r.x0, r.x1, r.y, r.z, i32::from(r.kind)]);
         }
         words
+    }
+
+    /// Centralized delivery for settled rubble runs from `rest()`, `pour()`, and `lay_spilt()` (#1778).
+    /// When `is_sbv && self.sbv_rubble_batched`, updates local `Ground` directly, records the owned-edit
+    /// serial delta (keeping page `heard` in exact lockstep with `Ground::edits`), and routes the runs
+    /// exclusively through `rubble_stamp_pending` -> `paged_stamp_rubble` without duplicate `EDIT` records.
+    pub(super) fn deliver_settled_runs(&mut self, runs: Vec<Run>, is_sbv: bool) {
+        if runs.is_empty() {
+            return;
+        }
+        if is_sbv {
+            self.rubble_stamp_pending.extend(runs.iter().copied());
+        }
+        if is_sbv && self.sbv_rubble_batched {
+            let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for r in &runs {
+                lo = [lo[0].min(r.x0), lo[1].min(r.y), lo[2].min(r.z)];
+                hi = [hi[0].max(r.x1), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
+            }
+            self.ground.push(Edit::Runs(runs), true, None);
+            self.rubble_stamp_serial_delta = self.rubble_stamp_serial_delta.saturating_add(1);
+            self.wake_in_cells(lo, hi, 2);
+            self.invalidate_joint_world_anchors();
+        } else {
+            self.change(runs);
+        }
+    }
+
+    /// Returns and clears the count of owned `Ground` edits absorbed into batched SBV rubble since the last query (#1778).
+    pub fn take_rubble_stamp_serials(&mut self) -> u32 {
+        std::mem::take(&mut self.rubble_stamp_serial_delta)
     }
 
     /// Drains and reconciles pending batched settled rubble `Run`s produced when Dynamic SBVs came to rest (#1777).

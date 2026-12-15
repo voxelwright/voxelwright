@@ -310,10 +310,23 @@ export class BrickPages {
   }
 
   /** Phase 4C (#1778): Atomically batch-stamps settled Dynamic SBV rubble runs (`[1, n, ...]`) through
-   * `paged_stamp_rubble`, advancing `world_rev` and `acked_intent_id` in strict order with regular edits. */
-  stampRubble(words: Int32Array<ArrayBuffer>, box: Edit['box']) {
-    if (this.stopped || words.length <= 2) return
+   * `paged_stamp_rubble`, advancing `world_rev` and `acked_intent_id` in strict order with regular edits,
+   * committing into the recovery log, and notifying `hooks` on confirm/refusal/cancel. */
+  stampRubble(words: Int32Array<ArrayBuffer>, box: Edit['box'], hooks?: { receive(reply: Reaction): void; cancel?(): void }) {
+    if (this.stopped || words.length <= 2) {
+      if (hooks?.cancel) queueMicrotask(() => hooks.cancel!())
+      return
+    }
     const intent = ++this.nextIntent
+    const editCopy: Edit = { words: words.slice(), box }
+    if (hooks) {
+      this.receivers.set(intent, {
+        edit: editCopy,
+        hooks: { request: {}, receive: hooks.receive, cancel: hooks.cancel },
+        queued: performance.now(),
+      })
+      this.stagedEdits++
+    }
     const paused = this.prediction.submitNonBlast(intent, box)
     if (paused) {
       if (this.prediction.gpuApplied) {

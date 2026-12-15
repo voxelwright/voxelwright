@@ -38,7 +38,7 @@ export const DEFAULT_SHARD_CAPACITY = 8192
 
 const SHARD_STRIDE_WORDS = 16 // 64 bytes (1 cache line per shard)
 const SHARD_STRIDE_BYTES = 64
-const SHARD_UNIFORM_BYTES = 368 // 23 * vec4 (16-byte aligned)
+const SHARD_UNIFORM_BYTES = 400 // 25 * vec4 (16-byte aligned; includes sunDrawn0/1 tile masks)
 const DRAW_INDEXED_INDIRECT_BYTES = 20 // 5 * u32: indexCount, instanceCount, firstIndex, baseVertex, firstInstance
 
 export interface ShardSunLighting {
@@ -62,6 +62,8 @@ export interface ShardSunLighting {
   readonly sunLayer: number
   /** Linear HDR directional sun light color (default warm daylight `[2.6, 2.35, 1.95]`). */
   readonly sunColor?: Vec3
+  /** Optional 256-bit (8 x u32) drawn-tile validity mask (`march.sun.tell(layer, anchor).drawn`); omitted treats all tiles as valid. */
+  readonly drawn?: Uint32Array | null
 }
 
 export interface ShardBurstOptions {
@@ -371,6 +373,8 @@ struct ShardUniforms {
   voxelBox: vec4u,     // xyz = grid * 64, w = 0
   voxelWrap: vec4u,    // xyz = l0Wrap, w = 0
   voxelGrid: vec4u,    // xyz = l0Grid, w = 0
+  sunDrawn0: vec4u,    // low 128-bit drawn-tile validity mask for sunMap
+  sunDrawn1: vec4u,    // high 128-bit drawn-tile validity mask for sunMap
 }
 
 fn linearizeShardDepth(rawD: f32, nearZ: f32, farZ: f32) -> f32 {
@@ -529,7 +533,8 @@ fn shardVoxIsSolid(relPos: vec3f, paged: bool) -> bool {
           kind = bInfo & 0xffffu;
         } else {
           if (!voxHasBit64(voxelPool[brickAddr], voxelPool[brickAddr + 1u], cell)) { return false; }
-          kind = bInfo & 0xffffu;
+          // Decode the exact occupied cell's Kind via shared pagedKind() so mixed water+solid bricks collide accurately (#1778).
+          kind = pagedKind(brickAddr, cell);
         }
       } else {
         let leaf = leafNode(entry, entry + (voxelPool[mid + 2u] & 0xfffffu), voxBeforeBit64(midLo, midHi, mbit));
@@ -843,6 +848,14 @@ fn sampleShardSunShadow(pRel: vec3f, nW: vec3f) -> f32 {
   if (any(abs(uv - eyeUv) > vec2f(around))) { return 1.0; }
   let wrap = vec2i(sunSide - 1);
   let texel = vec2i(floor(uv + u.sunMapParams.xy)) & wrap;
+  // Verify the target 64x64 sun-map tile is currently drawn/valid before sampling depth (Finding #16).
+  let tilesPerRow = max(u32(sunSide) >> 6u, 1u);
+  let tileIdx = u32(texel.x >> 6) + tilesPerRow * u32(texel.y >> 6);
+  if (tileIdx < 256u) {
+    let wordIdx = tileIdx >> 5u;
+    let maskWord = select(u.sunDrawn0[wordIdx & 3u], u.sunDrawn1[wordIdx & 3u], wordIdx >= 4u);
+    if (((maskWord >> (tileIdx & 31u)) & 1u) == 0u) { return 1.0; }
+  }
   let dims = vec2i(textureDimensions(sunMap));
   let safeTexel = clamp(texel, vec2i(0), max(dims - vec2i(1), vec2i(0)));
   let mapDepth = textureLoad(sunMap, safeTexel, i32(layer), 0).r;
@@ -1577,6 +1590,12 @@ export async function createDebrisShards(
       uniformU32[88] = vox.grid[0]; uniformU32[89] = vox.grid[1]; uniformU32[90] = vox.grid[2]; uniformU32[91] = 0
     } else {
       for (let i = 76; i < 92; i++) uniformU32[i] = 0
+    }
+    const drawn = sl?.drawn
+    if (drawn && drawn.length >= 8) {
+      for (let i = 0; i < 8; i++) uniformU32[92 + i] = drawn[i] >>> 0
+    } else {
+      for (let i = 0; i < 8; i++) uniformU32[92 + i] = 0xffffffff
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, uniformU32)

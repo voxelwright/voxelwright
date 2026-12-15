@@ -88,13 +88,16 @@ export interface CoreBrowserExports {
   bodies_sbv_count(): number
   bodies_sbv_pos_f64_ptr(): number
   bodies_set_sbv_rubble_batched(on: number): void
-  bodies_breakaway_register(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, dip_milli: number, trigger_region: number): number
+  bodies_breakaway_register(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, shear_dip: number, trigger_region: number): number
   bodies_domino_crush_count(): number
   bodies_sbv_budget(max_active: number): number
   bodies_region_register(pool_root: number, ox: number, oy: number, oz: number, sx: number, sy: number, sz: number, kind: number): number
   bodies_region_detach(handle: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
   bodies_region_queue_detach(handle: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
   bodies_rubble_stamp_drain(): number
+  bodies_rubble_stamp_batch_id(): number
+  bodies_rubble_stamp_ack(batch_id: number): number
+  bodies_rubble_stamp_serials(): number
   bodies_rubble_stamp_ptr(): number
   bodies_structural_brick_check(x0: number, y0: number, z0: number, bx: number, by: number, bz: number): number
   // ffi/fine.rs

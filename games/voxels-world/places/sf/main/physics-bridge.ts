@@ -2,7 +2,7 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
-import { DYNAMIC_SBV_DESC_WORDS, SBV_WORD_BODY_ID } from '../../../../../engine/page/dynamic-sbv-desc.ts'
+import { DYNAMIC_SBV_DESC_WORDS, SBV_WORD_BODY_ID, SBV_WORD_POOL_ROOT } from '../../../../../engine/page/dynamic-sbv-desc.ts'
 import { playerImpactSpeed } from '../../../../../engine/page/damage-events.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { BAY, FURNITURE_ON, ON as BAY_ON, STREAM, TIER, TIER_CODE, levels, share, silent } from '../../../../../engine/page/bay.ts'
@@ -269,6 +269,14 @@ export interface MoverBridge {
     breachAt(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>
     reset(): void
   }
+  /** Phase 4C (#1778): Pre-registers a brick region for O(1) Dynamic SBV detach in `?brickmap=paged` mode. */
+  registerRegion(spec: NonNullable<Ask['regionRegister']>): void
+  /** Phase 4C (#1778): Detaches a pre-grouped `RegionHandle` in O(1) into an active Dynamic SBV. */
+  detachRegion(spec: NonNullable<Ask['regionDetach']>): void
+  /** Phase 4C (#1778): Registers a tagged 20-40 cm breakaway support leg with capped shear impulse (5-12% dip). */
+  registerBreakaway(spec: NonNullable<Ask['breakawayRegister']>): void
+  /** Phase 4C (#1778): Evaluates brick-level 6-face connectivity and load-bearing stress over a 4^3 brick box. */
+  checkBrickStructure(spec: NonNullable<Ask['structuralBrickCheck']>): void
   /** Awaits mover collision tile readiness around `(x, z)` cells (and optional forward velocity), returning true when loaded (#1611). */
   waitMoverCollision(x: number, z: number, vel?: readonly [number, number], timeoutMs?: number): Promise<boolean>
   setMoverLost(fn: () => void): void
@@ -687,28 +695,37 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const moving = new Map<number, Piece>()
   // Phase 4C (#1778): End-to-end 4B -> 4A Dynamic SBV descriptor + batched rubble re-stamping bridge
   // (active strictly when `?brickmap=paged` is opted in; zero overhead on default PR1 path).
-  const sbvActiveIds = new Set<number>()
+  // Only body IDs with a valid non-zero `pool_root` are drawn by `DynamicSbvRenderer`; unbaked/carved
+  // bodies (`pool_root === 0`) keep their accurate `pieces.ts` voxel mesh rendered (Finding #7).
+  const sbvDrawnIds = new Set<number>()
   let sbvEnsureInFlight = false
-  let pendingSbvUpload: { descs: Uint32Array; count: number; posF64?: Float64Array } | null = null
+  let sbvSnapshotGen = 0
+  let latestSbvSnapshot: { gen: number; descs: Uint32Array; count: number; posF64?: Float64Array } | null = null
   const clearDynamicSbvState = () => {
-    for (const id of sbvActiveIds) {
+    sbvSnapshotGen++
+    for (const id of sbvDrawnIds) {
       const p = moving.get(id)
       if (p) p.sbvDrawn = false
     }
-    sbvActiveIds.clear()
-    pendingSbvUpload = null
+    sbvDrawnIds.clear()
+    latestSbvSnapshot = null
     march.dynamicSbv?.clear()
   }
   const syncSbvPieceFlags = (rendererReady: boolean) => {
     for (const [id, piece] of moving) {
-      piece.sbvDrawn = rendererReady && sbvActiveIds.has(id)
+      piece.sbvDrawn = rendererReady && sbvDrawnIds.has(id)
     }
   }
   const applyPagedSbvAnswer = (answer: Answer) => {
     const pages = world.paged
     if (!pages) return
+    // Keep page `heard` in exact lockstep with owned solver `Ground` edits absorbed into batched SBV rubble (Finding #4).
+    if (answer.rubbleStampSerials && answer.rubbleStampSerials > 0) {
+      heard += answer.rubbleStampSerials
+    }
     if (answer.rubbleStampWords && answer.rubbleStampWords.length > 2) {
       const w = answer.rubbleStampWords
+      const batchId = answer.rubbleStampBatchId ?? 0
       const count = w[1]
       if (count > 0 && w.length >= 2 + count * 5) {
         let x0 = Infinity, y0 = Infinity, z0 = Infinity
@@ -724,42 +741,65 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
         if (Number.isFinite(x0)) {
           const box: Edit['box'] = [x0, y0, z0, x1, y1, z1]
-          pages.stampRubble(w, box)
-          spoiled.push({ box })
-          markGiEditPending()
-          farModel.edited(box)
+          const ageAtSend = moverAge
+          pages.stampRubble(w, box, {
+            receive: (reply) => {
+              if (moverAge !== ageAtSend) return
+              if (!reply.refused) {
+                spoiled.push({ box })
+                markGiEditPending()
+                farModel.edited(box)
+              }
+              mover.postMessage({ ackRubbleStamp: reply.refused ? 0 : batchId } satisfies Ask)
+            },
+            cancel: () => {
+              if (moverAge === ageAtSend) mover.postMessage({ ackRubbleStamp: 0 } satisfies Ask)
+            },
+          })
+        } else if (batchId > 0) {
+          mover.postMessage({ ackRubbleStamp: batchId } satisfies Ask)
         }
+      } else if (batchId > 0) {
+        mover.postMessage({ ackRubbleStamp: batchId } satisfies Ask)
       }
     }
+    // Replies that did not run `bodies_sbv_sync()` (e.g. `spawn`, `figure`, `ragdoll`) omit `sbvDescs`;
+    // never treat an omitted field as clearing active SBVs (Finding #12).
+    if (answer.sbvDescs === undefined) return
     const descs = answer.sbvDescs
-    const sbvCount = descs ? Math.floor(descs.length / DYNAMIC_SBV_DESC_WORDS) : 0
-    if (sbvCount > 0 && descs) {
-      sbvActiveIds.clear()
+    const sbvCount = Math.floor(descs.length / DYNAMIC_SBV_DESC_WORDS)
+    const gen = ++sbvSnapshotGen
+    if (sbvCount > 0) {
+      sbvDrawnIds.clear()
       for (let i = 0; i < sbvCount; i++) {
-        sbvActiveIds.add(descs[i * DYNAMIC_SBV_DESC_WORDS + SBV_WORD_BODY_ID] >>> 0)
+        const base = i * DYNAMIC_SBV_DESC_WORDS
+        const poolRoot = descs[base + SBV_WORD_POOL_ROOT] >>> 0
+        if (poolRoot !== 0) sbvDrawnIds.add(descs[base + SBV_WORD_BODY_ID] >>> 0)
       }
       const renderer = march.dynamicSbv
-      if (renderer) {
+      if (renderer && renderer.ready) {
+        latestSbvSnapshot = null
         renderer.setRawDescriptors(descs, sbvCount, { positionsF64: answer.sbvPosF64 })
-        syncSbvPieceFlags(renderer.ready)
+        syncSbvPieceFlags(true)
       } else {
-        pendingSbvUpload = { descs: descs.slice(), count: sbvCount, posF64: answer.sbvPosF64?.slice() }
+        // Keep only the single newest snapshot while pipelines warm; never replay a stale snapshot over a newer one!
+        latestSbvSnapshot = { gen, descs: descs.slice(), count: sbvCount, posF64: answer.sbvPosF64?.slice() }
         syncSbvPieceFlags(false)
         if (!sbvEnsureInFlight) {
           sbvEnsureInFlight = true
           const ageAtLaunch = moverAge
           void march.ensureDynamicSbv().then((created) => {
             sbvEnsureInFlight = false
-            if (!created || moverAge !== ageAtLaunch) return
-            if (pendingSbvUpload && sbvActiveIds.size > 0) {
-              created.setRawDescriptors(pendingSbvUpload.descs, pendingSbvUpload.count, { positionsF64: pendingSbvUpload.posF64 })
-              pendingSbvUpload = null
-              syncSbvPieceFlags(created.ready)
+            if (!created || !created.ready || moverAge !== ageAtLaunch) return
+            if (latestSbvSnapshot && latestSbvSnapshot.gen === sbvSnapshotGen) {
+              created.setRawDescriptors(latestSbvSnapshot.descs, latestSbvSnapshot.count, { positionsF64: latestSbvSnapshot.posF64 })
+              latestSbvSnapshot = null
+              syncSbvPieceFlags(true)
             }
           }, () => { sbvEnsureInFlight = false })
         }
       }
-    } else if (sbvActiveIds.size > 0 || pendingSbvUpload) {
+    } else if (sbvDrawnIds.size > 0 || latestSbvSnapshot || (march.dynamicSbv?.count ?? 0) > 0) {
       clearDynamicSbvState()
     }
   }
@@ -1616,6 +1656,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     struck,
     breachUpperWindow,
     upperWindows,
+    registerRegion: (regionRegister) => { if (!far) mover.postMessage({ regionRegister } satisfies Ask) },
+    detachRegion: (regionDetach) => { if (!far) mover.postMessage({ regionDetach } satisfies Ask) },
+    registerBreakaway: (breakawayRegister) => { if (!far) mover.postMessage({ breakawayRegister } satisfies Ask) },
+    checkBrickStructure: (structuralBrickCheck) => { if (!far) mover.postMessage({ structuralBrickCheck } satisfies Ask) },
     waitMoverCollision,
     setMoverLost: (fn: () => void) => { moverLost = fn },
     pauseForRecovery() {

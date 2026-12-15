@@ -562,10 +562,8 @@ impl Bodies {
                 _ => runs.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind }),
             }
         }
-        if self.capturing_sbv_rubble && !runs.is_empty() {
-            self.rubble_stamp_pending.extend(runs.iter().copied());
-        }
-        self.change(runs);
+        let is_sbv = self.capturing_sbv_rubble;
+        self.deliver_settled_runs(runs, is_sbv);
     }
 }
 

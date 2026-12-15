@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::kinds::{ASPHALT, BRICK, CONCRETE, GLASS, OWN, STEEL, kind};
-use crate::sbv::{L0_VOXEL_SCALE_M, RegionState, SBV_FLAG_TRANSLUCENT, unpack_extents};
+use crate::sbv::{RegionHandle, RegionState, SBV_FLAG_TRANSLUCENT, unpack_extents};
 use crate::scratch::BoxRun;
 
 fn flat_asphalt_plain(bodies: &mut Bodies, y_top: i32) {
@@ -315,12 +315,12 @@ fn dynamic_sbv_sync_local_origin_subvoxel_exact_and_f64_utm_precision() {
     // COM-relative signed local_origin must be around [-com] (NOT world 550000!).
     assert!(d.local_origin_x.abs() <= 7 && d.local_origin_y.abs() <= 5 && d.local_origin_z.abs() <= 9);
 
-    // Check 4A GPU reconstruction formula against exact physics voxel world position at UTM scale.
+    // Check 4A GPU reconstruction formula (`pos_m * 10.0`) against exact physics voxel world position at UTM scale.
     assert_eq!(bodies.sbv_pos_f64.len(), 3);
     let pos_cells_4a = [
-        bodies.sbv_pos_f64[0] / f64::from(L0_VOXEL_SCALE_M),
-        bodies.sbv_pos_f64[1] / f64::from(L0_VOXEL_SCALE_M),
-        bodies.sbv_pos_f64[2] / f64::from(L0_VOXEL_SCALE_M),
+        bodies.sbv_pos_f64[0] * 10.0_f64,
+        bodies.sbv_pos_f64[1] * 10.0_f64,
+        bodies.sbv_pos_f64[2] * 10.0_f64,
     ];
     let b = bodies.list.iter().find(|b| b.id == id).unwrap();
     let phys_com_w = bodies.origin.world(b.pos);
@@ -363,6 +363,168 @@ fn dynamic_sbv_sync_local_origin_subvoxel_exact_and_f64_utm_precision() {
         }
     }
     assert!(!saw_edit_record, "sbv_rubble_batched must not emit duplicate EDIT records");
+    assert!(b_batched.take_rubble_stamp_serials() >= 1, "batched rubble must record owned solver edit serials");
     let runs = b_batched.drain_rubble_stamp_runs();
     assert!(!runs.is_empty(), "batched settled SBV rubble must populate drain_rubble_stamp_runs");
+
+    // Also verify tilted pour() path never emits duplicate EDITs when sbv_rubble_batched is true (#1778).
+    let mut b_tilted = Bodies::with_unshifted_origin();
+    b_tilted.sbv_rubble_batched = true;
+    flat_asphalt_plain(&mut b_tilted, 2400);
+    let h3 = b_tilted
+        .register_region(vec![kind(BRICK, OWN); 4 * 3 * 4], [4, 3, 4], [700, 2404, 4040], 0x5002, 0)
+        .unwrap();
+    let tid = b_tilted.detach_region(h3, [0.0, -1.0, 0.0], [0.0; 3]).unwrap();
+    if let Some(tb) = b_tilted.list.iter_mut().find(|b| b.id == tid) {
+        // Tilt 25 degrees about Z so rest() takes the `pour()` path.
+        let half = (25.0f32.to_radians()) * 0.5;
+        tb.rot = [0.0, 0.0, half.sin(), half.cos()];
+    }
+    let mut saw_tilted_edit = false;
+    for _ in 0..300 {
+        b_tilted.out.clear();
+        b_tilted.advance(1.0 / 60.0);
+        let mut idx = 0;
+        while idx + 2 <= b_tilted.out.len() {
+            if b_tilted.out[idx] == EDIT {
+                saw_tilted_edit = true;
+            }
+            idx += 2 + b_tilted.out[idx + 1] as usize;
+        }
+        if b_tilted.sync_dynamic_sbvs().is_empty() {
+            break;
+        }
+    }
+    assert!(!saw_tilted_edit, "tilted SBV pour() in batched mode must not emit duplicate EDIT records");
+    assert!(b_tilted.take_rubble_stamp_serials() >= 1, "tilted SBV pour() must track owned solver serials");
+    assert!(!b_tilted.drain_rubble_stamp_runs().is_empty(), "tilted SBV pour() must populate rubble stamp runs");
+}
+
+#[test]
+fn domino_destruction_swap_remove_and_born_header_invariants() {
+    let mut bodies = Bodies::with_unshifted_origin();
+    flat_asphalt_plain(&mut bodies, 2400);
+    // 2x6x6 glass wall (reproduces reviewer's Critical #1 crash: 2x4x4 brick launched at 110 cells/s into glass).
+    bodies.ground.push(
+        Edit::Boxes(vec![BoxRun {
+            x0: 716,
+            x1: 718,
+            y0: 2401,
+            y1: 2407,
+            z0: 4040,
+            z1: 4046,
+            kind: kind(GLASS, OWN),
+        }]),
+        false,
+        None,
+    );
+    let h1 = bodies
+        .register_region(vec![kind(BRICK, OWN); 2 * 4 * 4], [2, 4, 4], [700, 2402, 4041], 0x8001, 0)
+        .unwrap();
+    bodies.detach_region(h1, [110.0, 0.0, 0.0], [0.0; 3]).unwrap();
+    // Spawn a trailing second body so swap_remove exercises intermediate-slot index aliasing too.
+    let h2 = bodies
+        .register_region(vec![kind(CONCRETE, OWN); 4 * 4 * 4], [4, 4, 4], [690, 2404, 4041], 0x8002, 0)
+        .unwrap();
+    bodies.detach_region(h2, [45.0, 0.0, 0.0], [0.0; 3]).unwrap();
+
+    for _ in 0..90 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        // Validate every emitted BORN record header matches told.ts 11-word layout (Finding #6).
+        let mut idx = 0;
+        while idx + 2 <= bodies.out.len() {
+            let tag = bodies.out[idx];
+            let len = bodies.out[idx + 1] as usize;
+            assert!(idx + 2 + len <= bodies.out.len());
+            if tag == BORN {
+                assert!(len >= 11, "BORN payload must have >= 11 header words");
+                let w = &bodies.out[idx + 2..idx + 2 + len];
+                let count = (w[1] & 0x7fff_ffff) as usize;
+                let (sx, sy, sz) = (w[2] as usize, w[3] as usize, w[4] as usize);
+                assert!(sx <= 256 && sy <= 256 && sz <= 256, "BORN dims must be sane: [{sx},{sy},{sz}]");
+                assert!(count <= sx * sy * sz, "BORN count {count} must fit in dims {sx}x{sy}x{sz}");
+            }
+            idx += 2 + len;
+        }
+    }
+}
+
+#[test]
+fn breakaway_overflow_guard_rotated_clearance_and_stacked_dip_cap() {
+    let mut bodies = Bodies::with_unshifted_origin();
+    flat_asphalt_plain(&mut bodies, 2400);
+
+    // 1. Overflow guard (Finding #8): 609 * 36760123 * 823996703 wraps to 5 in unchecked i64!
+    assert_eq!(
+        bodies.register_breakaway_support([0, 0, 0], [609, 36_760_123, 823_996_703], 0.08, RegionHandle::NONE),
+        0,
+        "overflowing breakaway volume must be rejected"
+    );
+
+    // 2. Rotated car with > 1.2 m lateral clearance must NOT false-positive shear a leg (Finding #9).
+    let leg_lo = [750, 2401, 4058];
+    let leg_hi = [752, 2421, 4060];
+    bodies.ground.push(
+        Edit::Boxes(vec![BoxRun {
+            x0: leg_lo[0], x1: leg_hi[0], y0: leg_lo[1], y1: leg_hi[1], z0: leg_lo[2], z1: leg_hi[2],
+            kind: kind(WOOD, OWN),
+        }]),
+        false,
+        None,
+    );
+    let sid_clear = bodies.register_breakaway_support(leg_lo, leg_hi, 0.08, RegionHandle::NONE);
+    assert!(sid_clear > 0);
+    // Car centered at (710, 2411, 4030), rotated 45 deg about Y, driving along (+X, +Z) passing ~15 cells clear of (751, 4059).
+    let car_id = spawn_test_car(&mut bodies, [690, 2404, 4021], 400.0);
+    {
+        let c = bodies.list.iter_mut().find(|b| b.id == car_id).unwrap();
+        let half = std::f32::consts::FRAC_PI_4 * 0.5;
+        c.rot = [0.0, -half.sin(), 0.0, half.cos()]; // +X rotated toward +Z (45 deg)
+        c.vel = [400.0, 0.0, 400.0];
+        // Shift car so closest approach to (751, 4059) is along perpendicular offset > 14 cells (1.4 m clear of 0.9 m half-width!)
+        c.pos = bodies.origin.heard([710.0, 2411.0, 4046.0]);
+    }
+    // Wait: at (710, 4046) moving (1, 1): at x=751 (dx=41), z = 4046 + 41 = 4087 -> distance to 4059 is 28/sqrt(2) = 19.8 cells (> 9 + 1.5)!
+    for _ in 0..8 {
+        bodies.out.clear();
+        bodies.advance(STEP);
+    }
+    assert!(
+        bodies.breakaway_supports().iter().find(|s| s.id == sid_clear).unwrap().intact,
+        "45-deg rotated car clearing support by > 1.2 m must not false-positive shear it"
+    );
+
+    // 3. Simultaneous hit on two breakaway supports must cap total speed dip <= 12% (Finding #9).
+    let mut b2 = Bodies::with_unshifted_origin();
+    flat_asphalt_plain(&mut b2, 2400);
+    for z0 in [4043, 4051] {
+        b2.ground.push(
+            Edit::Boxes(vec![BoxRun {
+                x0: 750, x1: 752, y0: 2401, y1: 2421, z0, z1: z0 + 2, kind: kind(WOOD, OWN),
+            }]),
+            false,
+            None,
+        );
+        assert!(b2.register_breakaway_support([750, 2401, z0], [752, 2421, z0 + 2], 0.09, RegionHandle::NONE) > 0);
+    }
+    let v0 = 600.0f32;
+    let cid2 = spawn_test_car(&mut b2, [700, 2404, 4039], v0);
+    let mut dip_after_both: Option<f32> = None;
+    let mut prev_vx = v0;
+    for _ in 0..10 {
+        b2.out.clear();
+        b2.advance(STEP);
+        let car = b2.list.iter().find(|b| b.id == cid2).unwrap();
+        if b2.breakaway_supports().iter().all(|s| !s.intact) && dip_after_both.is_none() {
+            dip_after_both = Some(1.0 - car.vel[0] / prev_vx);
+        }
+        prev_vx = car.vel[0];
+    }
+    let dip = dip_after_both.expect("both simultaneous legs must shear");
+    assert!(
+        dip <= 0.135,
+        "simultaneous breakaway legs must not stack speed dip past 12% cap (got {:.1}%)",
+        dip * 100.0
+    );
 }

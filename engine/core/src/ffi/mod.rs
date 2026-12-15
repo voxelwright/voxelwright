@@ -89,6 +89,16 @@ pub(super) struct Instance {
     pub(crate) rubble_stamp_runs: Vec<scratch::Run>,
     /// Wire-encoded `Edit::Runs` words drained from settled Dynamic SBV rubble for `paged_stamp_rubble` (#1777).
     pub(crate) rubble_stamp_words: Vec<i32>,
+    /// Active cross-worker rubble stamp batch identifier (`0` when no batch is staged) (#1778).
+    pub(crate) rubble_stamp_batch_id: u32,
+    /// Number of leading runs in `rubble_stamp_runs` belonging to the active `rubble_stamp_batch_id` (#1778).
+    pub(crate) rubble_stamp_batch_len: usize,
+    /// Monotonic counter issuing non-zero rubble stamp batch IDs (#1778).
+    pub(crate) rubble_stamp_next_batch: u32,
+    /// Persistent `sbv_rubble_batched` setting re-applied whenever `moving(i)` recreates `Bodies` (#1778).
+    pub(crate) sbv_rubble_batched: bool,
+    /// Persistent active Dynamic SBV cap re-applied whenever `moving(i)` recreates `Bodies` (#1778).
+    pub(crate) sbv_budget: Option<usize>,
 }
 
 thread_local! {
@@ -124,6 +134,11 @@ thread_local! {
         rubble_stamp_epoch: 1,
         rubble_stamp_runs: Vec::new(),
         rubble_stamp_words: Vec::new(),
+        rubble_stamp_batch_id: 0,
+        rubble_stamp_batch_len: 0,
+        rubble_stamp_next_batch: 1,
+        sbv_rubble_batched: false,
+        sbv_budget: None,
     });
 }
 
@@ -132,6 +147,8 @@ thread_local! {
 pub(super) fn reset_world_rubble_stamp(i: &mut Instance) {
     i.rubble_stamp_runs.clear();
     i.rubble_stamp_words.clear();
+    i.rubble_stamp_batch_id = 0;
+    i.rubble_stamp_batch_len = 0;
     reclaim_edits_scratch(&mut i.edits);
     i.world_epoch = i.world_epoch.wrapping_add(1).max(1);
     i.rubble_stamp_epoch = i.world_epoch;
@@ -330,8 +347,21 @@ pub(super) fn make_bodies(finer: bool, keep_limit: Option<usize>, budget: Option
 pub(super) fn moving(i: &mut Instance) -> &mut crate::bodies::Bodies {
     // A solver made anew (after `world_forget`) is told what the last was: whether cells may hold finer cells,
     // and any device tier / sector cache / play cap set by `world_budget` or `world_memory_budget`.
-    let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-    i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget))
+    let (finer, keep_limit, budget, batched, sbv_cap) = (
+        i.scratch.finer,
+        i.keep_limit,
+        i.budget,
+        i.sbv_rubble_batched,
+        i.sbv_budget,
+    );
+    i.bodies.get_or_insert_with(|| {
+        let mut b = make_bodies(finer, keep_limit, budget);
+        b.sbv_rubble_batched = batched;
+        if let Some(cap) = sbv_cap {
+            b.set_sbv_budget(cap);
+        }
+        b
+    })
 }
 
 /// Returns the solver for a call whose return value is `b.out.len()`, clearing `b.out` unless a preceding

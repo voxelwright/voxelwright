@@ -132,6 +132,21 @@ pub(super) fn swept_aabb_hit(p0: V, disp: V, b_min: V, b_max: V) -> Option<(f32,
     }
 }
 
+/// Internal snapshot of a high-momentum Dynamic SBV world-contact candidate collected before
+/// `self.list` mutations so deferred domino carving never invalidates `self.touches` indices (#1778).
+pub(super) struct DominoCandidate {
+    body_id: u32,
+    total_push: f32,
+    max_closing: f32,
+    weighted_pos: V,
+    weighted_nrm: V,
+    min_pos: V,
+    max_pos: V,
+    best_touch_push: f32,
+    best_cell: [i32; 3],
+    best_kind: Kind,
+}
+
 impl Bodies {
     /// Registers a tagged breakaway prop/trap support leg `[lo, hi)` (in 10 cm world cells).
     /// When a high-speed rolling vehicle (`>= 100 cells/s`, e.g. `120–150 mph`) sweeps through it,
@@ -145,14 +160,19 @@ impl Bodies {
         shear_dip: f32,
         trigger_region: RegionHandle,
     ) -> u32 {
-        if (0..3).any(|a| hi[a] <= lo[a]) {
-            return 0;
+        const MAX_BREAKAWAY_VOLUME: i64 = 16_384;
+        let mut spans = [0i64; 3];
+        for a in 0..3 {
+            let s = i64::from(hi[a]) - i64::from(lo[a]);
+            if s <= 0 || s > MAX_BREAKAWAY_VOLUME {
+                return 0;
+            }
+            spans[a] = s;
         }
-        let span_x = hi[0].saturating_sub(lo[0]);
-        let span_y = hi[1].saturating_sub(lo[1]);
-        let span_z = hi[2].saturating_sub(lo[2]);
-        let volume = i64::from(span_x) * i64::from(span_y) * i64::from(span_z);
-        if volume <= 0 || volume > 16_384 {
+        let Some(volume) = spans[0].checked_mul(spans[1]).and_then(|v| v.checked_mul(spans[2])) else {
+            return 0;
+        };
+        if volume <= 0 || volume > MAX_BREAKAWAY_VOLUME {
             return 0;
         }
         let dip = if shear_dip.is_finite() && shear_dip > 0.0 {
@@ -221,16 +241,50 @@ impl Bodies {
                 (0.5 * (veh_aabb.max[1] - veh_aabb.min[1])).max(1.0),
                 (0.5 * (veh_aabb.max[2] - veh_aabb.min[2])).max(1.0),
             ];
+            // Vehicle-local tight OBB bounds relative to COM (`b.pos`), plus inverse rotation rows
+            // so rotated vehicles never produce false-positive shears against cleared legs (#1778).
+            let veh_loc_min = [-b.com[0], -b.com[1], -b.com[2]];
+            let veh_loc_max = [
+                b.size[0] as f32 - b.com[0],
+                b.size[1] as f32 - b.com[1],
+                b.size[2] as f32 - b.com[2],
+            ];
+            let inv_rot = crate::math::quat_to_inv_rot_mat(b.rot);
+            let q_inv = [-b.rot[0], -b.rot[1], -b.rot[2], b.rot[3]];
+            let inv_disp = turn(q_inv, scale(disp, -1.0));
             for (si, sup) in self.breakaway_supports.iter().enumerate() {
                 if !sup.intact {
                     continue;
                 }
                 let s_min = origin.corner(sup.lo);
                 let s_max = origin.corner(sup.hi);
-                // Minkowski-expanded support box for exact continuous swept AABB intersection.
+                // 1. Fast swept world-AABB broadphase.
                 let exp_min = [s_min[0] - veh_half[0], s_min[1] - veh_half[1], s_min[2] - veh_half[2]];
                 let exp_max = [s_max[0] + veh_half[0], s_max[1] + veh_half[1], s_max[2] + veh_half[2]];
-                if let Some((toi, nrm)) = swept_aabb_hit(veh_center, disp, exp_min, exp_max) {
+                if swept_aabb_hit(veh_center, disp, exp_min, exp_max).is_none() {
+                    continue;
+                }
+                // 2. Oriented vehicle-local OBB swept narrow phase: transform support box into the
+                //    vehicle's body frame and sweep by `-disp` against the tight local hull box.
+                let s_mid = [
+                    0.5 * (s_min[0] + s_max[0]),
+                    0.5 * (s_min[1] + s_max[1]),
+                    0.5 * (s_min[2] + s_max[2]),
+                ];
+                let s_half = [
+                    0.5 * (s_max[0] - s_min[0]),
+                    0.5 * (s_max[1] - s_min[1]),
+                    0.5 * (s_max[2] - s_min[2]),
+                ];
+                let c_loc = turn(q_inv, sub(s_mid, b.pos));
+                let h_loc = [
+                    inv_rot[0][0].abs() * s_half[0] + inv_rot[1][0].abs() * s_half[1] + inv_rot[2][0].abs() * s_half[2],
+                    inv_rot[0][1].abs() * s_half[0] + inv_rot[1][1].abs() * s_half[1] + inv_rot[2][1].abs() * s_half[2],
+                    inv_rot[0][2].abs() * s_half[0] + inv_rot[1][2].abs() * s_half[1] + inv_rot[2][2].abs() * s_half[2],
+                ];
+                let obb_min = [veh_loc_min[0] - h_loc[0], veh_loc_min[1] - h_loc[1], veh_loc_min[2] - h_loc[2]];
+                let obb_max = [veh_loc_max[0] + h_loc[0], veh_loc_max[1] + h_loc[1], veh_loc_max[2] + h_loc[2]];
+                if let Some((toi, nrm)) = swept_aabb_hit(c_loc, inv_disp, obb_min, obb_max) {
                     hits.push((vi, si, toi, nrm));
                 }
             }
@@ -247,6 +301,9 @@ impl Bodies {
 
         let mut detached_regions: Vec<(RegionHandle, V, V)> = Vec::new();
         let mut structural_boxes: Vec<([i32; 3], [usize; 3], V)> = Vec::new();
+        // Track cumulative speed-dip budget per vehicle across simultaneous support hits so total
+        // shear speed reduction in one impact never exceeds `BREAKAWAY_MAX_DIP` (`12%`) (#1778).
+        let mut veh_budget: Vec<(usize, f32, f32)> = Vec::new(); // (vi, initial_speed, dip_used)
 
         for (vi, si, toi, _nrm) in hits {
             if !self.breakaway_supports[si].intact {
@@ -292,9 +349,9 @@ impl Bodies {
             // Carve the sheared support leg out of static Ground before discrete contacts run.
             self.change(clear_runs);
             let sup_mid_w = [
-                0.5 * (sup.lo[0] + sup.hi[0]) as f32,
-                0.5 * (sup.lo[1] + sup.hi[1]) as f32,
-                0.5 * (sup.lo[2] + sup.hi[2]) as f32,
+                (0.5 * (f64::from(sup.lo[0]) + f64::from(sup.hi[0]))) as f32,
+                (0.5 * (f64::from(sup.lo[1]) + f64::from(sup.hi[1]))) as f32,
+                (0.5 * (f64::from(sup.lo[2]) + f64::from(sup.hi[2]))) as f32,
             ];
             let sup_mid_local = origin.heard(sup_mid_w);
             self.record(
@@ -308,37 +365,49 @@ impl Bodies {
                 ],
             );
 
-            // Apply the capped shear impulse (`5–12%` tactile speed dip) to the vehicle.
+            // Apply the capped shear impulse (`5–12%` tactile speed dip, bounded across simultaneous legs).
             let b = &mut self.list[vi];
-            let speed_before = crate::math::fast_hypot(b.vel[0], b.vel[2]);
-            if speed_before > 1e-3 && b.inv_mass > 0.0 {
-                let dir = [b.vel[0] / speed_before, 0.0, b.vel[2] / speed_before];
-                let dip = sup.shear_dip.clamp(BREAKAWAY_MIN_DIP, BREAKAWAY_MAX_DIP);
-                let dv = speed_before * dip;
+            let speed_now = crate::math::fast_hypot(b.vel[0], b.vel[2]);
+            if speed_now > 1e-3 && b.inv_mass > 0.0 {
+                let dir = [b.vel[0] / speed_now, 0.0, b.vel[2] / speed_now];
+                let entry = if let Some(e) = veh_budget.iter_mut().find(|e| e.0 == vi) {
+                    e
+                } else {
+                    veh_budget.push((vi, speed_now, 0.0));
+                    veh_budget.last_mut().unwrap()
+                };
+                let initial_speed = entry.1;
+                let rem_dip = (BREAKAWAY_MAX_DIP - entry.2).max(0.0);
+                let req_dip = sup.shear_dip.clamp(BREAKAWAY_MIN_DIP, BREAKAWAY_MAX_DIP);
+                let applied_dip = req_dip.min(rem_dip);
+                entry.2 += applied_dip;
+                let dv = (initial_speed * applied_dip).min(speed_now * BREAKAWAY_MAX_DIP);
                 let mass = 1.0 / b.inv_mass;
                 let j_cap = mass * dv;
-                // Reduce forward velocity by exactly `dip` along the travel direction.
-                b.vel[0] -= dir[0] * dv;
-                b.vel[2] -= dir[2] * dv;
-                // Subtle bounded yaw feedback for off-center bumper hits (never spins out the car).
-                let hit_pos = add(b.pos, scale(b.vel, toi * h));
-                let arm_x = sup_mid_local[0] - hit_pos[0];
-                let arm_z = sup_mid_local[2] - hit_pos[2];
-                let cross_y = arm_z * dir[0] - arm_x * dir[2];
-                let dyaw = (cross_y * 0.012 * dip).clamp(-0.12, 0.12);
-                b.spin[1] += dyaw;
-                // Record a tactile strike at `dv` (not full `speed_before`) so audio/sparks fire without wrecking.
-                let car_id = b.id;
-                let impact_at = sup_mid_local;
-                self.struck.push(living::Struck {
-                    a: car_id,
-                    b: 0,
-                    at: impact_at,
-                    speed: dv,
-                    push: j_cap,
-                    kinds: [crate::kinds::kind(STEEL, crate::kinds::OWN), sample_kind],
-                    flags: 1,
-                });
+                if dv > 0.0 {
+                    // Reduce forward velocity along travel direction without exceeding `BREAKAWAY_MAX_DIP`.
+                    b.vel[0] -= dir[0] * dv;
+                    b.vel[2] -= dir[2] * dv;
+                    // Subtle bounded yaw feedback for off-center bumper hits (never spins out the car).
+                    let hit_pos = add(b.pos, scale(b.vel, toi * h));
+                    let arm_x = sup_mid_local[0] - hit_pos[0];
+                    let arm_z = sup_mid_local[2] - hit_pos[2];
+                    let cross_y = arm_z * dir[0] - arm_x * dir[2];
+                    let dyaw = (cross_y * 0.012 * applied_dip).clamp(-0.12, 0.12);
+                    b.spin[1] += dyaw;
+                    // Record a tactile strike at `dv` (not full speed) so audio/sparks fire without wrecking.
+                    let car_id = b.id;
+                    let impact_at = sup_mid_local;
+                    self.struck.push(living::Struck {
+                        a: car_id,
+                        b: 0,
+                        at: impact_at,
+                        speed: dv,
+                        push: j_cap,
+                        kinds: [crate::kinds::kind(STEEL, crate::kinds::OWN), sample_kind],
+                        flags: 1,
+                    });
+                }
 
                 let topple_dir = [dir[0], 0.0, dir[2]];
                 if sup.trigger_region.is_valid() {
@@ -383,14 +452,10 @@ impl Bodies {
         }
     }
 
-    /// Evaluates high-momentum Dynamic SBV impacts against static built geometry (#1778).
-    /// When an impact exceeds the struck material's crush threshold:
-    ///   1. Carves a batched pocket in the struck static bricks (`self.ground`).
-    ///   2. Carves the impacting Dynamic SBV's leading edge (`carve::carve_sphere_with`), preserving
-    ///      exact mass/CoM/inertia and linear/angular momentum while dissipating crush energy.
-    ///   3. Feeds the struck neighbour directly into `release_brick_structure` (`BrickGraph` 6-face
-    ///      connectivity + load-bearing stress propagation) so Tower A collapses Tower B as a domino.
-    pub(super) fn process_domino_crushes(&mut self, h: f32) {
+    /// Snapshots high-momentum Dynamic SBV world-contact candidates by stable `body_id` BEFORE
+    /// `self.list` mutations (`shatter`, `take_out`, evictions) so `self.touches` indices are never
+    /// invalidated or aliased (#1778).
+    pub(super) fn collect_domino_candidates(&mut self, h: f32) -> Vec<DominoCandidate> {
         // Tick down per-body domino crush cooldowns.
         for b in &mut self.list {
             if b.domino_cooldown > 0.0 {
@@ -398,23 +463,6 @@ impl Bodies {
             }
         }
 
-        // Aggregate world-contact impulses per active Dynamic SBV body, keeping ONLY contacts against
-        // crushable built materials (never mixing asphalt/terrain floor contacts into building impacts)
-        // and tracking the full contact footprint (`min_pos..max_pos`) so broadside impacts carve
-        // across the struck span.
-        struct DominoCandidate {
-            body_idx: usize,
-            body_id: u32,
-            total_push: f32,
-            max_closing: f32,
-            weighted_pos: V,
-            weighted_nrm: V,
-            min_pos: V,
-            max_pos: V,
-            best_touch_push: f32,
-            best_cell: [i32; 3],
-            best_kind: Kind,
-        }
         let origin = self.origin;
         let mut candidates: Vec<DominoCandidate> = Vec::new();
 
@@ -447,7 +495,7 @@ impl Bodies {
                 continue;
             }
             let close = -t.closing;
-            if let Some(c) = candidates.iter_mut().find(|c| c.body_idx == t.a) {
+            if let Some(c) = candidates.iter_mut().find(|c| c.body_id == b.id) {
                 c.total_push += t.pushed;
                 c.max_closing = c.max_closing.max(close);
                 c.weighted_pos = add(c.weighted_pos, scale(contact_p, t.pushed));
@@ -463,7 +511,6 @@ impl Bodies {
                 }
             } else {
                 candidates.push(DominoCandidate {
-                    body_idx: t.a,
                     body_id: b.id,
                     total_push: t.pushed,
                     max_closing: close,
@@ -477,16 +524,22 @@ impl Bodies {
                 });
             }
         }
-        if candidates.is_empty() {
-            return;
-        }
         // Highest impulse first, tie-broken deterministically by body_id.
         candidates.sort_unstable_by(|a, b| {
             b.total_push
                 .total_cmp(&a.total_push)
                 .then_with(|| a.body_id.cmp(&b.body_id))
         });
+        candidates
+    }
 
+    /// Executes deferred dynamic-vs-static domino crush carving + BrickGraph stress evaluation
+    /// AFTER all `self.touches`-indexed consumers have finished (#1778).
+    pub(super) fn apply_domino_crushes(&mut self, candidates: Vec<DominoCandidate>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let origin = self.origin;
         let mut executed = 0usize;
 
         for cand in candidates {
@@ -548,67 +601,43 @@ impl Bodies {
                 continue;
             }
 
-            // 2. Carve the impacting Dynamic SBV's leading edge via `carve::carve_sphere_with`
-            //    (preserves single-owner mass/CoM/inertia and exact linear/angular momentum).
-            let mut dynamic_cells_carved = 0u32;
-            let mut split_bodies: Vec<Body> = Vec::new();
-            let mut body_destroyed = false;
+            // 2. Carve the impacting Dynamic SBV's leading edge through `self.carve_body` so joint
+            //    re-anchoring, burning-cell redistribution, valid 11-word `BORN` headers, and split-body
+            //    births all go through the single authoritative carve finalization path (#1778).
             let impacting_speed_before = dot(self.list[bi].vel, self.list[bi].vel).sqrt();
             let impact_dir_into_target = scale(impact_nrm, -1.0);
-            {
-                let mut next_id = self.next;
-                let b = &mut self.list[bi];
-                b.domino_cooldown = DOMINO_BODY_COOLDOWN_S;
-                // Only carve leading edge if the body is large enough to remain a coherent structural slab
-                // (or let carve_sphere_with handle splitting/destruction cleanly).
-                if b.count >= WHOLE * 2 {
-                    let report = carve::carve_sphere_with(
-                        b,
-                        impact_pos,
-                        r_dyn,
-                        carve::CarveOptions::MATERIAL_AWARE,
-                        &mut next_id,
-                    );
-                    if report.removed > 0 {
-                        dynamic_cells_carved = report.removed as u32;
+            let can_carve_dyn = self.list[bi].count >= WHOLE * 2;
+            self.list[bi].domino_cooldown = DOMINO_BODY_COOLDOWN_S;
+            let dynamic_cells_carved = if can_carve_dyn {
+                let ids_before = self.list.len();
+                let removed = self.carve_body(cand.body_id, |b, next| {
+                    carve::carve_sphere_with(b, impact_pos, r_dyn, carve::CarveOptions::MATERIAL_AWARE, next)
+                });
+                if removed > 0 {
+                    if let Some(surv) = self.list.iter_mut().find(|b| b.id == cand.body_id) {
                         // Invalidate cached static pool_root because the body's brick geometry changed.
-                        b.sbv_pool_root = 0;
-                        body_destroyed = report.destroyed || b.count < WHOLE;
-                        split_bodies = report.split_bodies;
+                        surv.sbv_pool_root = 0;
+                        surv.domino_cooldown = DOMINO_BODY_COOLDOWN_S;
+                    }
+                    // Apply cooldown and clear stale pool_root on any newly split SBV islands.
+                    let start_idx = ids_before.min(self.list.len());
+                    for new_b in self.list.iter_mut().skip(start_idx) {
+                        if new_b.is_sbv_tracked() {
+                            new_b.sbv_pool_root = 0;
+                            new_b.domino_cooldown = DOMINO_BODY_COOLDOWN_S;
+                        }
                     }
                 }
-                // Inelastic crush work dissipation along impact normal (strictly non-energy-adding).
-                let vn = dot(b.vel, impact_nrm);
-                if vn < 0.0 {
-                    b.vel = sub(b.vel, scale(impact_nrm, vn * 0.25));
-                }
-                self.next = next_id;
-            }
+                removed as u32
+            } else {
+                0
+            };
 
-            if body_destroyed {
-                let gone = self.take_out(bi, false);
-                self.detach_removed_body(gone.id);
-                let words = origin.placed(&gone);
-                self.record(GONE, &words);
-            } else if dynamic_cells_carved > 0 {
-                let updated_body_id = self.list[bi].id;
-                self.born_by_id(updated_body_id);
-                self.broadphase_stale = true;
-            }
-            for mut piece in split_bodies {
-                if piece.count < WHOLE {
-                    let p_w = origin.words(piece.pos);
-                    self.record(DUST, &[p_w[0], p_w[1], p_w[2], piece.stuff as u32, (piece.count as u32).min(32)]);
-                    continue;
-                }
-                if self.active_sbv_count < self.active_sbv_limit {
-                    piece.sbv_dynamic = true;
-                    piece.sbv_pool_root = 0;
-                    piece.domino_cooldown = DOMINO_BODY_COOLDOWN_S;
-                    self.push_sbv_body(piece);
-                } else {
-                    let p_w = origin.words(piece.pos);
-                    self.record(DUST, &[p_w[0], p_w[1], p_w[2], piece.stuff as u32, (piece.count as u32).min(64)]);
+            // Inelastic crush work dissipation along impact normal (strictly non-energy-adding).
+            if let Some(surv) = self.list.iter_mut().find(|b| b.id == cand.body_id) {
+                let vn = dot(surv.vel, impact_nrm);
+                if vn < 0.0 {
+                    surv.vel = sub(surv.vel, scale(impact_nrm, vn * 0.25));
                 }
             }
 
@@ -629,42 +658,49 @@ impl Bodies {
             let (low_cell, brick_dims) = self.domino_neighbour_brick_box(struck_cell, impact_dir_into_target);
             let (detached_count, spawned_ids) = self.release_brick_structure(low_cell, brick_dims, true);
 
-            // Transfer a bounded share of horizontal topple momentum from the impacting slab to newly
-            // detached Tower B clusters so cascading domino collapses tip cleanly in the impact direction.
-            if !spawned_ids.is_empty() {
-                let horiz = [impact_dir_into_target[0], 0.0, impact_dir_into_target[2]];
-                let h_len = crate::math::fast_hypot(horiz[0], horiz[2]);
-                let push_dir = if h_len > 1e-4 { [horiz[0] / h_len, 0.0, horiz[2] / h_len] } else { [1.0, 0.0, 0.0] };
-                // Cap transferred speed strictly by the impacting slab's pre-impact speed (no free energy).
-                let tip_speed = (cand.max_closing * 0.22).min(impacting_speed_before * 0.45).clamp(4.0, 28.0);
+            // Transfer a strictly mass- and energy-bounded share of horizontal topple momentum from
+            // the impacting slab to newly detached Tower B clusters (skip degenerate vertical hits).
+            let horiz = [impact_dir_into_target[0], 0.0, impact_dir_into_target[2]];
+            let h_len = crate::math::fast_hypot(horiz[0], horiz[2]);
+            if !spawned_ids.is_empty() && h_len > 1e-4 && impacting_speed_before > 1e-3 {
+                let push_dir = [horiz[0] / h_len, 0.0, horiz[2] / h_len];
                 let tip_spin_axis = [push_dir[2], 0.0, -push_dir[0]];
-                let mut total_momentum_given = [0.0f32; 3];
+                let mut rel_mass = 0.0f32;
                 for &sid in &spawned_ids {
-                    if let Some(sb) = self.list.iter_mut().find(|b| b.id == sid) {
-                        let dv = scale(push_dir, tip_speed);
-                        sb.vel = add(sb.vel, dv);
-                        let height_est = (sb.size[1] as f32).max(4.0);
-                        let omega = (tip_speed / height_est).clamp(0.25, 1.8);
-                        sb.spin = add(sb.spin, scale(tip_spin_axis, omega));
-                        sb.domino_cooldown = DOMINO_BODY_COOLDOWN_S * 0.5;
-                        sb.rouse();
+                    if let Some(sb) = self.list.iter().find(|b| b.id == sid) {
                         if sb.inv_mass > 0.0 {
-                            total_momentum_given = add(total_momentum_given, scale(dv, 1.0 / sb.inv_mass));
+                            rel_mass += 1.0 / sb.inv_mass;
                         }
                     }
                 }
-                // Apply equal-and-opposite reaction recoil to the surviving impacting slab (clamped so it never reverses past bounce).
-                if let Some(imp) = self.list.iter_mut().find(|b| b.id == cand.body_id) {
-                    if imp.inv_mass > 0.0 {
-                        let recoil = scale(total_momentum_given, imp.inv_mass);
-                        let max_recoil = impacting_speed_before * 0.55;
-                        let r_len = dot(recoil, recoil).sqrt();
-                        let clamped = if r_len > max_recoil && r_len > 1e-5 {
-                            scale(recoil, max_recoil / r_len)
-                        } else {
-                            recoil
-                        };
-                        imp.vel = sub(imp.vel, clamped);
+                // Inelastic momentum transfer: `dv_rel <= (m_imp / (m_imp + m_rel)) * v_in`, never adding energy.
+                let v_in = cand.max_closing.min(impacting_speed_before);
+                let imp_mass_surv = self
+                    .list
+                    .iter()
+                    .find(|b| b.id == cand.body_id && b.inv_mass > 0.0)
+                    .map_or(body_mass, |b| 1.0 / b.inv_mass);
+                if rel_mass > 0.0 && v_in > 0.0 {
+                    let inelastic_share = (imp_mass_surv / (imp_mass_surv + rel_mass)).clamp(0.0, 0.65);
+                    let dv_rel = (v_in * inelastic_share * 0.45).min(24.0);
+                    let total_impulse = dv_rel * rel_mass;
+                    for &sid in &spawned_ids {
+                        if let Some(sb) = self.list.iter_mut().find(|b| b.id == sid) {
+                            let dv = scale(push_dir, dv_rel);
+                            sb.vel = add(sb.vel, dv);
+                            let height_est = (sb.size[1] as f32).max(4.0);
+                            let omega = (dv_rel / height_est).min(1.5);
+                            sb.spin = add(sb.spin, scale(tip_spin_axis, omega));
+                            sb.domino_cooldown = DOMINO_BODY_COOLDOWN_S * 0.5;
+                            sb.rouse();
+                        }
+                    }
+                    // Equal-and-opposite linear recoil on the surviving impacting slab (strictly bounded).
+                    if let Some(imp) = self.list.iter_mut().find(|b| b.id == cand.body_id) {
+                        if imp.inv_mass > 0.0 {
+                            let dv_recoil = (total_impulse * imp.inv_mass).min(v_in * 0.55);
+                            imp.vel = sub(imp.vel, scale(push_dir, dv_recoil));
+                        }
                     }
                 }
             }
@@ -683,26 +719,6 @@ impl Bodies {
                 });
             }
             executed += 1;
-        }
-    }
-
-    /// Re-emits a `BORN` record for an already-live body after an in-place leading-edge carve.
-    fn born_by_id(&mut self, id: u32) {
-        if let Some(idx) = self.list.iter().position(|b| b.id == id) {
-            // Copy minimal fields needed or call `self.born` via index borrow workaround:
-            // `Bodies::born(&mut self, b: &Body)` only borrows `self.origin` and `self.out`.
-            let b_ref = &self.list[idx];
-            let faces = support::faces_of(&b_ref.cells, b_ref.size);
-            let mut words = Vec::with_capacity(14 + faces.len());
-            words.push(b_ref.id);
-            words.extend(b_ref.born.iter().map(|&c| c as u32));
-            words.extend(b_ref.size.iter().map(|&s| s as u32));
-            words.extend(b_ref.com.iter().map(|&c| c.to_bits()));
-            words.push(b_ref.count as u32);
-            words.push(b_ref.skin_parent);
-            words.push(0);
-            words.extend(faces);
-            self.record(BORN, &words);
         }
     }
 

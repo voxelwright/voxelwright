@@ -61,6 +61,7 @@ export function createPostOverlayFx(
     sunSide: number
     sunAroundTexels: number
     sunLayer: number
+    drawn: Uint32Array | null
   } = {
     sunMap: null as unknown as GPUTextureView,
     sunU: ZERO_V3,
@@ -71,6 +72,7 @@ export function createPostOverlayFx(
     sunSide: SUN_SIDE,
     sunAroundTexels: SUN_AROUND * SUN_TILE - 2,
     sunLayer: 0,
+    drawn: null,
   }
   const ambientAirParamsScratch: { -readonly [K in keyof AmbientAirFrameParams]: AmbientAirFrameParams[K] } = {
     view: null as unknown as View,
@@ -482,6 +484,7 @@ export function createPostOverlayFx(
           v4DebrisSunScratch.sunSide = march.sun.side
           v4DebrisSunScratch.sunAroundTexels = march.sun.around * SUN_TILE - 2
           v4DebrisSunScratch.sunLayer = 0
+          v4DebrisSunScratch.drawn = sunTold.drawn
           v4DebrisStepScratch.sunLighting = v4DebrisSunScratch
         } else {
           v4DebrisStepScratch.sunLighting = null
