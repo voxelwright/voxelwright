@@ -342,7 +342,7 @@ export interface TrafficShared {
   makeCrashRoom: (eyeX: number, eyeZ: number) => boolean
   reaches: (m: Mover, c: Car, cfx: number, cfz: number, cHalfL: number, cHalfW: number, ahead: number) => void
   shove: (m: Mover, x: number, y: number, z: number) => void
-  reactiveDrive: (dt: number) => void
+  reactiveDrive: (dt: number, solverPending?: boolean) => void
   pushOutFoot: Street["pushOutFoot"]
   raycast: Street["raycast"]
   hitCar: Street["hitCar"]

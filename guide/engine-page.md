@@ -428,11 +428,13 @@ The mover (`engine/page/mover.ts`) is asked once a frame to move bodies on by th
 
 ## Traffic collisions
 
+SF sends street impulses before asking the worker for its next physics step. While an earlier step is outstanding, traffic and horn input continue but collision response waits for the new poses. This keeps a pre-impact reply from doubling the rebound.
+
 The street checks the latest solver poses and uses the reported ground speed along the direction of travel. Drawing ahead cannot add speed to a scrape. For a bus that stays on its route, only the part of the relative velocity pointing into the bus rebounds. The car keeps its motion along the bus. During the 0.45 s impact cooldown, each new solver pose can still stop inward travel and restore up to 10 cm of clearance as the car turns. A repeated pose cannot add another correction.
 
 A traffic car that wakes joins the solver with its own incoming velocity. The solver handles the impact and damage to both cars. If the body is still loading and the cars overlap by more than one cell, the street stops further motion into the waiting car. It stops doing this as soon as the body is placed.
 
-Run `node kits/test/traffic-impact.mjs` to compare steering alone, brief and sustained bus scrapes, successive impacts and delayed wakes at 30, 60 and 120 Hz. Add `--steps` to log each physics step. The travel residual includes both corrections for overlap and changes of speed within a step.
+Run `node kits/test/traffic-impact.mjs` to compare steering alone, brief and sustained bus scrapes, queued head-on and side impacts, successive impacts and delayed wakes at 30, 60 and 120 Hz. Add `--steps` to log each physics step. The travel residual includes both corrections for overlap and changes of speed within a step.
 
 ## Summon a car
 

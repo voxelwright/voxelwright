@@ -25,7 +25,26 @@ const h = 1 / 120, road = 2400, x = 500, z = 400
 const busSpeed = 139
 const steps = process.argv.includes('--steps')
 
-async function replay(hz, scene, scrape) {
+// A tick posts its answer before the worker runs any later kick. Match the
+// actual SF scheduling order, including the first frame after a reset.
+const loop = readFileSync(new URL('../../games/voxels-world/places/sf/main/frame-loop.ts', import.meta.url), 'utf8')
+const tickAt = loop.indexOf('ph?.fallOn(dt)')
+const streetCalls = [...loop.matchAll(/streetLife\?\.frame\(dt \* worldRate, v.*?$/gm)]
+assert.ok(tickAt >= 0 && streetCalls.length === 2)
+const tickFirst = streetCalls.some(call => call.index > tickAt)
+const crossings = {
+  'head-on': { heading: 0, velocity: [250, 0, 0], bus: [145, 0, Math.PI, busSpeed] },
+  broadside: { heading: Math.PI / 2, velocity: [0, 0, 200], bus: [-30, 70, 0, busSpeed] },
+}
+
+async function replay(hz, scene, scrape, fifo = false) {
+  const pendingKicks = []
+  const crossing = crossings[scene]
+  const flushKicks = () => {
+    for (const kick of pendingKicks) assert.ok(core.living_kick(...kick))
+    pendingKicks.length = 0
+  }
+
   const { exports: core } = await WebAssembly.instantiate(wasm)
   const things = new Map(), kicks = [], crashes = [], impacts = [], hits = []
   let tick = 0, finish, closing
@@ -67,8 +86,10 @@ async function replay(hz, scene, scrape) {
   // original approach misses the taxi, so it cannot exercise that handoff.
   const chain = scene === 'chain'
   const delay = scene === 'stall' ? 24 : scene === 'late' ? 8 : 0
-  const heading = scrape?.heading ?? (chain ? 0.225 : 0.229), start = [x, rider.at[1] + (chain ? 1.5 : 0), z]
-  const motion = scrape ? [scrape.vx, 0, scrape.vz, 0, 0, 0] : chain ? [243, 0, -154, 0, 0, 0] : [257, 0, 34, 0, -0.45, 0]
+  const heading = crossing?.heading ?? scrape?.heading ?? (chain ? 0.225 : 0.229)
+  const start = [x, rider.at[1] + (chain ? 1.5 : 0), z]
+  const approach = crossing?.velocity ?? (scrape ? [scrape.vx, 0, scrape.vz] : null)
+  const motion = approach ? [...approach, 0, 0, 0] : chain ? [243, 0, -154, 0, 0, 0] : [257, 0, 34, 0, -0.45, 0]
   assert.ok(core.bodies_set_pose(rider.id, ...start, ...turnOf(sport, heading, 0), ...motion))
   ingest(core.bodies_flush())
   const alive = {
@@ -87,7 +108,8 @@ async function replay(hz, scene, scrape) {
     place(t, pos, rot) { assert.ok(core.living_place(t.id, ...pos, ...rot)) },
     kick(t, dv) {
       kicks.push([tick, t.id, ...dv, t.state?.horizontalSpeed])
-      assert.ok(core.living_kick(t.id, ...dv))
+      if (fifo) pendingKicks.push([t.id, ...dv])
+      else assert.ok(core.living_kick(t.id, ...dv))
     },
     hit(t, at, n, speed) { hits.push([tick, t.id, n[0], n[2], speed]) },
   }
@@ -107,6 +129,7 @@ async function replay(hz, scene, scrape) {
     tc.traffic.push(c)
   }
   tc.reactiveDrive(1 / hz)
+  if (crossing) add(bus, ...crossing.bus)
   if (scrape) add(bus, scrape.dx, 28, 0, busSpeed)
   if (scene === 'bus' || scene === 'street') add(bus, -22.2, 34.3, -0.039)
   if (scene === 'street') {
@@ -127,7 +150,7 @@ async function replay(hz, scene, scrape) {
   for (tick = 1; tick <= (scrape ? 240 : chain ? 78 : 104); tick++) {
     const last = rider.at
     // The recorded approach releases steering by 533.187 s. Sustained scrapes hold the input.
-    core.living_drive(rider.id, scrape?.throttle ?? 1, scrape?.turn ?? (!chain && tick <= 24 ? -1 : 0), 0, 0, 0)
+    core.living_drive(rider.id, scrape?.throttle ?? 1, scrape?.turn ?? (!chain && !crossing && tick <= 24 ? -1 : 0), 0, 0, 0)
     ingest(core.bodies_advance(h))
     assert.equal(core.bodies_last_steps(), 1)
     if (scrape) {
@@ -157,7 +180,11 @@ async function replay(hz, scene, scrape) {
       }
       // The street indexes pending and landing cars too, at their last street pose.
       for (const c of vehicles.records) if (c) tc.allVehicleGrid.insertPoint(c.slotIdx, c.x, c.z)
+      // If the game schedules the step first, the pose just received was
+      // computed before last frame's kicks, even though it has moved.
+      if (fifo && tickFirst) flushKicks()
       tc.reactiveDrive(1 / hz)
+      if (fifo && !tickFirst) flushKicks()
       if (scrape && !heldPose && kicks.length > hits.length) {
         // A late worker can leave the same pose on screen for several frames.
         const count = kicks.length
@@ -256,4 +283,13 @@ for (const hz of [30, 60, 120]) {
   }
   console.log(`${hz} Hz, largest sustained bus overlap: ${worst.toFixed(3)} cells`)
 }
-console.log('traffic-impact: 11 scenarios at 3 presentation rates passed')
+for (const hz of [30, 60, 120]) {
+  for (const scene of ['bus', 'head-on', 'broadside']) {
+    const run = await replay(hz, scene, undefined, true)
+    assert.equal(run.kicks.length, 1, `${hz} Hz ${scene}: no second kick from a pre-impact solver answer`)
+    const impulse = Math.hypot(...run.kicks[0].slice(2, 5))
+    assert.ok(Math.abs(impulse - 1.25 * run.closing) < 1e-6, 'queued contact has 25% restitution')
+  }
+}
+assert.ok(streetCalls.every(call => call[0].includes('getTicking()')), 'both SF paths forward the outstanding tick')
+console.log('traffic-impact: 14 scenarios at 3 presentation rates passed')

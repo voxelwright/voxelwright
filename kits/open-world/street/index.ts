@@ -261,7 +261,7 @@ export function street(o: StreetOptions): Street {
     meshWheels: models.meshWheels,
     huskCars: models.huskCars,
     nearCars: models.nearCars,
-    frame(dt, view) {
+    frame(dt, view, solverPending = false) {
       if (!on) {
         trafficSys.hideAllWhenDisabled()
         world.clearHeads()
@@ -277,7 +277,7 @@ export function street(o: StreetOptions): Street {
       const lap = (n: string) => { const now = performance.now(); laps[n] = (laps[n] ?? 0) + ((now - tl) - (laps[n] ?? 0)) * 0.1; tl = now }
       const simDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.1, dt) : 0
       simTime += simDt
-      trafficSys.stepFrame(simDt, view, lap)
+      trafficSys.stepFrame(simDt, view, lap, solverPending)
       world.showHeads(view, o.clock())
       lap('heads')
       models.maybeTrimPhoneFineKept(t0)

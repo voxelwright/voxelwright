@@ -576,7 +576,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     if (g) { g.vx = m.vx; g.vz = m.vz }
   }
 
-  const reactiveDrive = (dt: number) => {
+  const reactiveDrive = (dt: number, solverPending = false) => {
     if (dt <= 0) return
     const now = tc.simTimeNow()
     for (let i = tc.hornQueue.length - 1; i >= 0; i--) {
@@ -642,6 +642,9 @@ export function createTrafficReactive(tc: TrafficShared) {
       }
     }
 
+    // Horn input is live even when the worker is behind. Contact response
+    // must wait for the in-flight step before queuing another impulse.
+    if (solverPending) return
     for (const c of tc.living) {
       const th = vehicleThingOf(c.lifecycle)
       if (!th || th === riding || !(isThrown(c.lifecycle) || isDriven(c.lifecycle))) continue

@@ -295,7 +295,7 @@ export function createTrafficSystem(
   // ── Per-frame orchestrator called from Street.frame ──
   const policeCarsPool: { id: number; x: number; y: number; z: number; heading: number; v: number }[] = []
 
-  const stepFrame = (simDt: number, view: View, lap: (name: string) => void) => {
+  const stepFrame = (simDt: number, view: View, lap: (name: string) => void, solverPending: boolean) => {
     const eye = view.eye
     tc.probes = tc.filled ? 8 : 48
     if (tc.lastEye && Math.hypot(eye[0] - tc.lastEye[0], eye[2] - tc.lastEye[2]) > 1500) {
@@ -336,7 +336,7 @@ export function createTrafficSystem(
     lap('feet')
     tc.shaken(view)
     lap('shaken')
-    tc.reactiveDrive(simDt)
+    tc.reactiveDrive(simDt, solverPending)
     lap('reactive')
     tc.probe()
     lap('probe')
