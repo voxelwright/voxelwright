@@ -873,6 +873,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
 
       if (r.blocked && ((c.stuck ?? 0) > 2.0 || (c.blockedAheadTime ?? 0) > 2.0)) {
+        if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
         const back = roads.get(`${r.way}/${r.b}/${r.a}`)
         if (back) {
           const ns = Math.max(0, back.len - c.s!)
@@ -892,7 +893,15 @@ export function createTrafficDrive(tc: TrafficShared) {
               continue
             }
           } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
-        } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
+        } else if (tc.unseen(c.x, c.z, view)) {
+          tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
+        } else if ((c.stuck ?? 0) > 3.5 && c.racer === undefined) {
+          // One-way street completely sealed by rubble with no reverse edge: retire cleanly instead of gridlocking (#1774).
+          const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+          tc.aiStats.deadlocksResolved++
+          tc.retireOrRemove(c, i, view, dBlk)
+          continue
+        }
       }
 
       const endLeft = c.road!.len - c.s!

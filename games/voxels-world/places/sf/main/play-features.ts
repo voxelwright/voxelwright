@@ -19,6 +19,7 @@ import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { DeliveryFeature } from '../features/delivery.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { PoliceFeature } from '../features/police.ts'
+import type { SfPursuitBreakersFeature } from '../features/pursuit-breakers.ts'
 import type { RacingFeature } from '../../../../../engine/page/features/racing.ts'
 import type { First } from '../../../../../engine/page/first.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
@@ -164,6 +165,9 @@ export interface PlayFeaturesDeps {
   readonly playerHealth: PlayerHealth
   readonly onPoliceRelease: (from: OutcomeOrigin) => void
   readonly resetting: Set<() => void>
+  readonly cuts?: { at: [number, number, number]; radius: number }[]
+  readonly registerRegion?: (spec: NonNullable<Ask['regionRegister']>) => Promise<number>
+  readonly registerBreakaway?: (spec: NonNullable<Ask['breakawayRegister']>) => Promise<number>
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>
   readonly nearPicture: Promise<void>
@@ -184,6 +188,7 @@ export interface PlayFeaturesController {
   readonly garages: GaragesFeature | null
   readonly autoStores: AutoStoresFeature | null
   readonly police: PoliceFeature | null
+  readonly pursuitBreakers: SfPursuitBreakersFeature | null
   readonly ready: Promise<void>
   ensurePlayFeatures(): Promise<void>
   startDelivery(): Promise<void>
@@ -289,6 +294,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   const inIntro = () => !!intro?.scene || intro?.state === 'waiting' || intro?.state === 'pursuit' || intro?.state === 'chase'
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
+  let pursuitBreakersFeat: SfPursuitBreakersFeature | null = null
   let storesFeat: AutoStoresFeature | null = null
   let garagesOpen: string[] = []
   let beforeDoorFn: typeof beforeDoor | null = null
@@ -345,7 +351,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     garagesAllowed && !far ? import('../features/garages.ts') : Promise.resolve(null),
     policeAllowed ? import('../features/police.ts') : Promise.resolve(null),
     storesAllowed ? import('../features/auto-stores.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
+    soloStreet && !far ? import('../features/pursuit-breakers.ts') : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -900,12 +907,70 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         },
         onRelease: deps.onPoliceRelease,
         routeTo: (xM, zM, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(xM, zM, name)),
+        onRubbleRoadblock: (at, radiusCells) => {
+          deps.cuts?.push({ at: [at[0], at[1], at[2]], radius: radiusCells })
+        },
         notice: (text, ms) => over.notice(text, ms),
       })
       policeFeat = p
       phoneOs.registerApp(p.phoneApp())
       resetting.add(() => p.reset())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(() => p.folk(), true))
+    }
+    if (pursuitBreakersMod && !far && BAY_ON && lively && !stageWorkbench && deps.registerRegion && deps.registerBreakaway) {
+      const registerRegion = deps.registerRegion
+      const registerBreakaway = deps.registerBreakaway
+      const pb = features.registerAndStart(pursuitBreakersMod.sfPursuitBreakersFeature, {
+        ready: startGround.ready,
+        roadYAt: (x, z) => core.feet_at(x, z),
+        lay: layCells,
+        retained: laidStill,
+        registerRegion,
+        registerBreakaway,
+        playerPosM: () => {
+          const r = alive.riding
+          if (r && r.alive) {
+            const w = alive.where(r)
+            if (w) return [w.at[0] / M, w.at[2] / M] as const
+          }
+          const f = me.feet
+          if (f) return [f.at[0] / M, f.at[2] / M] as const
+          return [pose.x, pose.z] as const
+        },
+        suspended: () => {
+          const racing = deps.getRacing()
+          return Boolean(
+            far ||
+            deps.getPodiumActive() ||
+            deps.getResetInProgress() ||
+            (first && !first.engaged) ||
+            (racing && racing.state !== 'idle') ||
+            inIntro(),
+          )
+        },
+        street: () => deps.getStreetLife(),
+        onPoliceImpact: (carId, at, kind) => {
+          policeFeat?.onPursuitBreakerImpact(carId, at, kind)
+        },
+        onRubbleRoadblock: (at, radiusCells) => {
+          if (policeFeat) {
+            policeFeat.onRubbleRoadblock(at[0], at[1], at[2], radiusCells)
+          } else {
+            deps.cuts?.push({ at: [at[0], at[1], at[2]], radius: radiusCells })
+          }
+        },
+        onTrapTriggered: (placement, at) => {
+          debris.burst(at, 22, 36, [0.72, 0.42, 0.16], 1.2, 3.0, 0.45, 'splinter')
+          const ride = alive.riding
+          if (ride && ride.alive) {
+            mover.postMessage({ refill: { id: ride.id, share: 0.3 } } satisfies Ask)
+            deps.stunts.smash(placement.title, 350)
+          }
+          window.dispatchEvent(new CustomEvent('voxelwright:pursuit-breaker-smash', { detail: { id: placement.id, kind: placement.kind, corridor: placement.corridor } }))
+        },
+      })
+      pursuitBreakersFeat = pb
+      resetting.add(() => pb.reset())
     }
   }).catch((e: unknown) => { playFeaturesPromise = null; console.warn('play features init failed:', e) }))
 
@@ -918,6 +983,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get garages() { return garagesFeat },
     get autoStores() { return storesFeat },
     get police() { return policeFeat },
+    get pursuitBreakers() { return pursuitBreakersFeat },
     carSummon,
   })
 
@@ -1128,6 +1194,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get garages() { return garagesFeat },
     get autoStores() { return storesFeat },
     get police() { return policeFeat },
+    get pursuitBreakers() { return pursuitBreakersFeat },
     ready,
     ensurePlayFeatures,
     startDelivery,

@@ -214,6 +214,12 @@ export interface MoverBridgeDeps {
   readonly splitWideRemovals: typeof splitWideRemovalsFn
   readonly strikePedestrians: typeof strikePedestriansFn
   readonly isShielded?: () => boolean
+  /** Phase 4 / Layer 3 (#1774): Fired when settled rubble commits into static world (`fromPagedBmd2` = BMD2 batched stamp). */
+  readonly onRubbleSettled?: (box: Edit['box'], fromPagedBmd2: boolean) => void
+  /** Phase 4 / Layer 3 (#1774): Fired with authoritative Dynamic SBV descriptors after each mover sync. */
+  readonly onSbvUpdate?: (descs: Uint32Array, count: number, posF64: Float64Array | undefined) => void
+  /** Phase 4 / Layer 3 (#1774): Fired with non-paged loose piece births/moves/settlements for pursuit-breaker tracking. */
+  readonly onLoosePiecesStep?: (born: Told['born'], moving: ReadonlyMap<number, Piece>, goneIds: readonly number[]) => void
 }
 
 export interface MoverBridge {
@@ -751,6 +757,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
                 spoiled.push({ box })
                 markGiEditPending()
                 farModel.edited(box)
+                deps.onRubbleSettled?.(box, true)
               }
               mover.postMessage({ ackRubbleStamp: reply.refused ? 0 : batchId } satisfies Ask)
             },
@@ -804,6 +811,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     } else if (sbvDrawnIds.size > 0 || latestSbvSnapshot || (march.dynamicSbv?.count ?? 0) > 0) {
       clearDynamicSbvState()
     }
+    deps.onSbvUpdate?.(descs, sbvCount, answer.sbvPosF64)
   }
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
@@ -1043,6 +1051,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const p of cluster.items) releaseBuffer(p.runs.buffer)
       }
       changeTransient([all], box, serials, rawBytes)
+      deps.onRubbleSettled?.(box, false)
     }
   }
   /** How far over the biggest body is, in degrees from upright: for a picture taken as a tall thing goes over. */
@@ -1337,6 +1346,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       for (let i = 0; i < told.gone.length; i++) {
         const at = told.gone[i], piece = moving.get(at.id)
         if (piece) { piece.pos = at.pos; piece.rot = at.rot }
+      }
+      if (!far && deps.onLoosePiecesStep && !(world.paged && answer.sbvDescs !== undefined) && (told.born.length > 0 || moving.size > 0 || told.gone.length > 0)) {
+        const goneIds = told.gone.length ? told.gone.map((g) => g.id) : []
+        deps.onLoosePiecesStep(told.born, moving, goneIds)
       }
       for (const { id } of told.gone) {
         const piece = moving.get(id)

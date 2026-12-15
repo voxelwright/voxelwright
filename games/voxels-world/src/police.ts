@@ -271,6 +271,8 @@ export type PoliceEvent =
   | { type: 'cleared'; reason: ClearReason }
   | { type: 'busted_release'; from: OutcomeOrigin }
   | { type: 'radio_chatter'; at: readonly [number, number, number] }
+  | { type: 'cruiser_takedown'; cruiserId: number; kind: 'crushed' | 'deflected'; at: readonly [number, number, number] }
+  | { type: 'rubble_roadblock'; at: readonly [number, number, number]; radiusCells: number }
 
 export type OutcomeOrigin = Pick<PlayerContext, 'x' | 'z'>
 
@@ -305,6 +307,8 @@ export interface PoliceWorldAdapter {
   removeCruiser(id: number): void
   /** Optional check returning true while a police seed is ragdolled, knocked out, or getting up (#1178). */
   isOfficerIncapacitated?(seed: number): boolean
+  /** Optional hook notifying the street/macro router of a newly settled rubble roadblock (#1774). */
+  onRoadblock?(x: number, y: number, z: number, radiusCells: number): void
   /** Optional deterministic RNG in [0, 1) (defaults to Mulberry32 seeded internally). */
   random?(): number
 }
@@ -379,6 +383,31 @@ interface PendingWitness {
   dueAt: number
 }
 
+/** Active settled rubble roadblock tracked by Police AI for cruiser rerouting (#1774). */
+export interface RubbleRoadblock {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  readonly radiusCells: number
+  expiresAt: number
+}
+
+/** How long (world simulation seconds) Police AI actively routes around a settled rubble roadblock. */
+export const RUBBLE_ROADBLOCK_TTL_S = 60.0
+/** Seconds a cruiser deflected (but not crushed) by a falling pursuit breaker is disrupted. */
+export const CRUISER_DEFLECT_DELAY_S = 2.5
+/** Max active rubble roadblocks remembered concurrently. */
+const MAX_RUBBLE_ROADBLOCKS = 16
+
+/** Shortest distance from point `(px, pz)` to line segment `(ax, az) -> (bx, bz)`. */
+function distPointToSegXZ(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax, dz = bz - az
+  const len2 = dx * dx + dz * dz
+  if (len2 < 1e-6) return Math.hypot(px - ax, pz - az)
+  const t = clamp(((px - ax) * dx + (pz - az) * dz) / len2, 0, 1)
+  return Math.hypot(px - (ax + dx * t), pz - (az + dz * t))
+}
+
 // ── PoliceSystem ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 export class PoliceSystem {
@@ -415,6 +444,7 @@ export class PoliceSystem {
 
   readonly cruisers: CruiserUnit[] = []
   readonly officers: OfficerUnit[] = []
+  readonly roadblocks: RubbleRoadblock[] = []
   private readonly pendingWitnesses: PendingWitness[] = []
   private readonly events: PoliceEvent[] = []
   private readonly folkCache: Person[] = []
@@ -586,6 +616,7 @@ export class PoliceSystem {
   reset(): void {
     this.clearAllUnits(true)
     this.pendingWitnesses.length = 0
+    this.roadblocks.length = 0
     this.phase = 'clear'
     this.heat = 0
     this.stars = 0
@@ -623,12 +654,15 @@ export class PoliceSystem {
       return
     }
 
-    // 3. Process delayed civilian witness call-ins.
+    // 3. Process delayed civilian witness call-ins & expire old rubble roadblocks.
     for (let i = this.pendingWitnesses.length - 1; i >= 0; i--) {
       if (this.simTime >= this.pendingWitnesses[i].dueAt) {
         const w = this.pendingWitnesses.splice(i, 1)[0]
         this.applyCrime(w.crime)
       }
+    }
+    for (let i = this.roadblocks.length - 1; i >= 0; i--) {
+      if (this.simTime >= this.roadblocks[i].expiresAt) this.roadblocks.splice(i, 1)
     }
 
     // 4. Process active Fixer phone bribe call.
@@ -1072,6 +1106,76 @@ export class PoliceSystem {
     return delayed
   }
 
+  /**
+   * Notifies Police AI that a falling pursuit-breaker structure physically crushed or deflected
+   * a pursuing cruiser (#1774). Crushed cruisers are wrecked immediately; deflected cruisers are
+   * disrupted briefly before replanning around the debris.
+   */
+  onPursuitBreakerImpact(
+    carId: number,
+    at: readonly [number, number, number],
+    kind: 'crushed' | 'deflected',
+  ): boolean {
+    const unit = this.cruisers.find((c) => c.id === carId)
+    if (kind === 'crushed') {
+      if (unit && unit.state === 'wrecked') return false
+      if (unit) {
+        unit.state = 'wrecked'
+        unit.seesPlayer = false
+        unit.blockedUntil = 0
+        unit.stuckFor = 0
+        this.world.setCruiserSiren(unit.id, false)
+        this.world.guideCruiser(unit.id, unit.x, unit.z, 0)
+      } else {
+        this.world.setCruiserSiren(carId, false)
+      }
+      this.cruisersWrecked++
+      this.events.push({ type: 'cruiser_takedown', cruiserId: carId, kind: 'crushed', at })
+      return true
+    }
+    if (!unit || unit.state === 'wrecked' || unit.state === 'standing_down') return false
+    unit.blockedUntil = Math.max(unit.blockedUntil ?? 0, this.simTime + CRUISER_DEFLECT_DELAY_S)
+    unit.replanAt = unit.blockedUntil
+    unit.nextLosAt = unit.blockedUntil
+    unit.seesPlayer = false
+    unit.stuckFor = 0
+    this.world.guideCruiser(unit.id, unit.x, unit.z, 0)
+    this.events.push({ type: 'cruiser_takedown', cruiserId: carId, kind: 'deflected', at })
+    return true
+  }
+
+  /**
+   * Registers a newly settled `BMD2` rubble roadblock so pursuing cruisers immediately replan
+   * around the obstruction instead of piling into it or gridlocking (#1774).
+   */
+  onRubbleRoadblock(x: number, y: number, z: number, radiusCells: number): number {
+    const r = Math.max(16, Math.min(120, radiusCells))
+    const existing = this.roadblocks.find((rb) => Math.hypot(rb.x - x, rb.z - z) < 28 && Math.abs(rb.y - y) < 40)
+    if (existing) {
+      existing.expiresAt = Math.max(existing.expiresAt, this.simTime + RUBBLE_ROADBLOCK_TTL_S)
+    } else {
+      if (this.roadblocks.length >= MAX_RUBBLE_ROADBLOCKS) this.roadblocks.shift()
+      this.roadblocks.push({ x, y, z, radiusCells: r, expiresAt: this.simTime + RUBBLE_ROADBLOCK_TTL_S })
+    }
+    this.world.onRoadblock?.(x, y, z, r)
+    this.events.push({ type: 'rubble_roadblock', at: [x, y, z], radiusCells: r })
+
+    let rerouted = 0
+    for (const c of this.cruisers) {
+      if (c.state !== 'pursuing' && c.state !== 'searching') continue
+      if (Math.abs(c.y - y) > 55) continue
+      const nearBlock = Math.hypot(c.x - x, c.z - z) <= r + 360
+      const crossesBlock = distPointToSegXZ(x, z, c.x, c.z, c.targetX, c.targetZ) <= r + 40
+      if (!nearBlock && !crossesBlock) continue
+      // Force immediate macro/waypoint replan around the newly settled rubble roadblock.
+      if (this.simTime >= (c.blockedUntil ?? 0)) {
+        c.replanAt = this.simTime
+        rerouted++
+      }
+    }
+    return rerouted
+  }
+
   private clearAllUnits(removeCruisers: boolean): void {
     const keepPatrolling = !removeCruisers && Boolean(this.world.streetCruisers)
     for (const c of this.cruisers) {
@@ -1209,6 +1313,10 @@ export class PoliceSystem {
         c.stuckFor = 0
       } else {
         c.stuckFor += dt
+        // Trigger an early reroute if a cruiser stalls near a rubble roadblock before recycling (#1774).
+        if (c.stuckFor > 2.2 && this.roadblocks.length > 0 && this.simTime >= c.replanAt - 0.5) {
+          c.replanAt = this.simTime
+        }
       }
 
       if (d > CRUISER_RECYCLE_DIST || (c.stuckFor > CRUISER_STUCK_SECONDS && d > 550 && !c.seesPlayer)) {
@@ -1354,6 +1462,24 @@ export class PoliceSystem {
         const rx = Math.cos(player.yaw), rz = Math.sin(player.yaw)
         tx = this.lastKnownX + fx * lead + rx * flank
         tz = this.lastKnownZ + fz * lead + rz * flank
+      }
+
+      // If the cruiser's direct pursuit chord crosses a settled rubble roadblock, steer toward a
+      // clear flanking waypoint around the block so units fan around debris without gridlocking (#1774).
+      for (let ri = 0; ri < this.roadblocks.length; ri++) {
+        const rb = this.roadblocks[ri]
+        if (Math.abs(c.y - rb.y) > 55) continue
+        const clearance = rb.radiusCells + 28
+        if (distPointToSegXZ(rb.x, rb.z, c.x, c.z, tx, tz) < clearance) {
+          const dx = tx - c.x, dz = tz - c.z
+          const len = Math.hypot(dx, dz) || 1
+          const perpX = -dz / len, perpZ = dx / len
+          const side = i % 2 === 0 ? 1 : -1
+          const offset = rb.radiusCells + 75
+          tx = rb.x + perpX * side * offset
+          tz = rb.z + perpZ * side * offset
+          break
+        }
       }
 
       c.targetX = tx

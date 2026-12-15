@@ -54,6 +54,8 @@ export interface PoliceInit {
   onRelease?(from: OutcomeOrigin): void
   /** Route GPS to a world point (metres). */
   routeTo?(xM: number, zM: number, name: string): Promise<boolean>
+  /** Optional callback notifying street life / macro routing of a newly settled rubble roadblock (#1774). */
+  onRubbleRoadblock?(at: readonly [number, number, number], radiusCells: number): void
   notice?(text: string, ms?: number): void
 }
 
@@ -75,6 +77,10 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   /** Directly set wanted level (0..5) for QA / Studio / testing. */
   setWanted(stars: number): void
   breakPursuit(x: number, y: number, z: number, ax: number, az: number): number
+  /** Notify Police AI that a falling pursuit-breaker structure crushed or deflected a cruiser (#1774). */
+  onPursuitBreakerImpact(carId: number, at: readonly [number, number, number], kind: 'crushed' | 'deflected'): boolean
+  /** Notify Police AI and macro routing that settled BMD2 rubble formed a roadblock (#1774). */
+  onRubbleRoadblock(x: number, y: number, z: number, radiusCells: number): number
   /** Clear wanted level immediately. */
   clear(): void
   /** Call Fixer to clear wanted (1★..4★). */
@@ -160,6 +166,8 @@ function handleEvents(): void {
       else if (e.reason === 'fixer') o.notice?.('Fixer cleared your wanted level.', 3000)
     } else if (e.type === 'busted_release') {
       o.onRelease?.(e.from)
+    } else if (e.type === 'cruiser_takedown' && e.kind === 'crushed') {
+      o.notice?.('Pursuit breaker takedown!', 2400)
     }
   }
 }
@@ -230,6 +238,14 @@ export const policeFeature: PoliceFeature = {
       setCruiserSiren: (id, on) => { init.street()?.setSiren(id, on) },
       removeCruiser: (id) => { init.street()?.remove(id) },
       isOfficerIncapacitated: (seed) => init.isOfficerIncapacitated?.(seed) ?? false,
+      onRoadblock: (x, y, z, radiusCells) => {
+        const st = init.street()
+        if (st?.macro.ready && st.macro.router) {
+          const blockR = Math.max(16, Math.round(radiusCells))
+          st.macro.router.addCrater(x, z, blockR, blockR + 24, 45)
+        }
+        init.onRubbleRoadblock?.([x, y, z], radiusCells)
+      },
     }, init.body)
     if (init.mount) hud = createPoliceHud(init.mount)
   },
@@ -285,6 +301,18 @@ export const policeFeature: PoliceFeature = {
   },
 
   breakPursuit(x, y, z, ax, az) { return sys?.breakPursuit(x, y, z, ax, az) ?? 0 },
+  onPursuitBreakerImpact(carId, at, kind) {
+    if (!sys || !o || o.suspended()) return false
+    const ok = sys.onPursuitBreakerImpact(carId, at, kind)
+    handleEvents()
+    return ok
+  },
+  onRubbleRoadblock(x, y, z, radiusCells) {
+    if (!sys || !o || o.suspended()) return 0
+    const n = sys.onRubbleRoadblock(x, y, z, radiusCells)
+    handleEvents()
+    return n
+  },
   setWanted(stars) {
     if (!sys || !o) return
     const p = o.player()

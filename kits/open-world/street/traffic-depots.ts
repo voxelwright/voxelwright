@@ -527,7 +527,9 @@ export function createTrafficDepots(tc: TrafficShared) {
     const fromX = c.x, fromZ = c.z, fromHeading = c.heading
     c.prev = null; c.road = back; c.s = ns; c.v = 0; c.lane = backLane
     c.laneShift = 0; c.laneShiftVel = 0; c.overtake = undefined; c.overtakeShift = 0; c.overtakeShiftVel = 0; c.sirenYieldVel = 0; c.steerYaw = 0; c.route = undefined
-    c.next = tc.choose(back, c.model.kind); c.stuck = 0; c.holdStall = 0; c.blockedAheadTime = 0
+    if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
+    c.next = c.macro ? tc.nextOf(c, back) : tc.choose(back, c.model.kind)
+    c.stuck = 0; c.holdStall = 0; c.blockedAheadTime = 0
     tc.letGo(c)
     lanePoint(back, backLane, ns, tc.Q)
     const toX = tc.Q.x, toZ = tc.Q.z, toHeading = Math.atan2(tc.Q.tz, tc.Q.tx)

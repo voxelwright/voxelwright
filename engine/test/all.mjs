@@ -489,6 +489,7 @@ let checks = [
   ['racing-line', 'node', ['test/racing-line.mjs'], false],
   ['street-macro', 'node', ['../kits/test/street-macro.mjs'], false],
   ['racing-breakers', 'node', ['test/racing-breakers.mjs'], false],
+  ['sf-pursuit-breakers', 'node', ['--test', '../games/voxels-world/test/sf-pursuit-breakers.mjs'], false],
   ['map-search', 'node', ['../games/voxels-world/test/map-search.mjs'], false],
   ['made-cars', 'node', ['test/made-cars.mjs'], true],
   ['drawn', 'node', ['test/drawn.mjs'], true],
