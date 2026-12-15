@@ -913,6 +913,57 @@ pub extern "C" fn bodies_sbv_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.sbv_descs.len()))
 }
 
+/// Pointer to the authoritative `f64` world positions (`3 * bodies_sbv_count()` metres) aligned with
+/// `bodies_sbv_ptr()` for sub-millimetre UTM precision in 4A's `setRawDescriptors` (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sbv_pos_f64_ptr() -> *const f64 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |b| b.sbv_pos_f64.as_ptr()))
+}
+
+/// Toggles batched SBV rubble delivery (`1` behind `?brickmap=paged` so settled SBV rubble flows
+/// exclusively through `bodies_rubble_stamp_drain` -> `paged_stamp_rubble` without duplicate `EDIT`s) (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_set_sbv_rubble_batched(on: u32) {
+    INSTANCE.with_borrow_mut(|i| {
+        moving(i).sbv_rubble_batched = on != 0;
+    })
+}
+
+/// Registers a tagged breakaway prop/trap support leg `[x0..x1, y0..y1, z0..z1)` (10 cm world cells)
+/// with tactile shear speed dip `dip_milli / 1000.0` (clamped `0.05..=0.12`, `0` = default `0.08`)
+/// and optional `trigger_region` `RegionHandle` for `O(1)` detach on shear (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_breakaway_register(
+    x0: i32,
+    y0: i32,
+    z0: i32,
+    x1: i32,
+    y1: i32,
+    z1: i32,
+    dip_milli: u32,
+    trigger_region: u32,
+) -> u32 {
+    let dip = if dip_milli == 0 {
+        bodies::BREAKAWAY_DEFAULT_DIP
+    } else {
+        dip_milli as f32 * 0.001
+    };
+    INSTANCE.with_borrow_mut(|i| {
+        moving(i).register_breakaway_support(
+            [x0, y0, z0],
+            [x1, y1, z1],
+            dip,
+            crate::sbv::RegionHandle(trigger_region),
+        )
+    })
+}
+
+/// Returns how many dynamic-vs-static domino crush carving intents have fired since the last reset (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_domino_crush_count() -> usize {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.domino_crush_intents().len()))
+}
+
 /// Sets the active Dynamic SBV cap (clamped to `1..=256`; defaults: 64 desktop, 48 tablet, 24 phone) (#1777).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sbv_budget(max_active: usize) -> usize {

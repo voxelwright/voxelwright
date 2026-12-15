@@ -26,6 +26,45 @@ import { leafKindWgsl } from './brickmap-live.ts'
 import { DEPTH, FAR, NEAR, shader } from '../probe/gpu.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
+import {
+  createDebrisShards,
+  SHARD_INDEX_COUNT,
+  SHARD_MESH_CONCRETE,
+  SHARD_MESH_COUNT,
+  SHARD_MESH_EMBER,
+  SHARD_MESH_GLASS,
+  SHARD_MESH_MASONRY,
+  SHARD_MESH_STEEL,
+  SHARD_MESH_TRIS,
+  SHARD_MESH_WOOD,
+  buildShardMicroMeshes,
+  packShardSurfaceAttr,
+  surfaceAttrFromVoxel,
+  type DebrisShardsSystem,
+  type ShardBurstOptions,
+  type ShardMeshId,
+  type ShardSunLighting,
+} from './debris-shards.ts'
+
+export {
+  createDebrisShards,
+  SHARD_INDEX_COUNT,
+  SHARD_MESH_CONCRETE,
+  SHARD_MESH_COUNT,
+  SHARD_MESH_EMBER,
+  SHARD_MESH_GLASS,
+  SHARD_MESH_MASONRY,
+  SHARD_MESH_STEEL,
+  SHARD_MESH_TRIS,
+  SHARD_MESH_WOOD,
+  buildShardMicroMeshes,
+  packShardSurfaceAttr,
+  surfaceAttrFromVoxel,
+  type DebrisShardsSystem,
+  type ShardBurstOptions,
+  type ShardMeshId,
+  type ShardSunLighting,
+}
 
 // ── Shared Types & Constants ────────────────────────────────────────────────
 
@@ -79,6 +118,8 @@ export interface VoxelCollisionWorld {
   readonly grid: readonly [number, number, number]
   /** Number of sector slots (`grid[0] * grid[1] * grid[2]`). */
   readonly slots: number
+  /** True when `poolBuffer` / `topBuffer` hold Phase 4 `?brickmap=paged` 4^3 paged bricks (#1778). */
+  readonly paged?: boolean
 }
 
 export interface DebrisBurstOptions {
@@ -235,6 +276,8 @@ export interface GpuParticlesOptions {
   reactiveTarget?: boolean
   /** Force disabling WebGPU `subgroups` even when the device supports it (useful for A/B & fallback tests). */
   forceNoSubgroups?: boolean
+  /** Capacity for the Phase 4C 3D instanced chipped debris shard pipeline (`0` disables; defaults to `0` for non-debris instances or explicit count for debris instances). */
+  shardCapacity?: number
 }
 
 export interface ParticleEmitOptions {
@@ -293,6 +336,10 @@ export interface GpuParticlesStepOptions {
   frustumCull?: boolean
   /** Optional compute pass timestamp writes. */
   timestampWrites?: GPUComputePassTimestampWrites
+  /** Phase 4C (#1778): Optional `sunMap` projection parameters for per-shard vertex shadow sampling. */
+  sunLighting?: ShardSunLighting | null
+  /** Phase 4C (#1778): Minimum projected pixel diameter before compute sub-pixel culling (default `1.0` px). */
+  minShardPixelSize?: number
 }
 
 export interface GpuParticlesDrawOptions {
@@ -300,6 +347,10 @@ export interface GpuParticlesDrawOptions {
   depth: GPUTextureView
   /** True when the active render pass has a second `r8unorm` `taa-reactive` color attachment (#1567). */
   withReactive?: boolean
+  /** Phase 4C (#1778): Optional `sunMap` (`texture_2d_array<f32>`) sampled in the 3D debris shard vertex stage. */
+  sunMap?: GPUTextureView | null
+  /** Phase 4C (#1778): Optional L2 `skySh` spherical harmonics buffer (`march.skySh`) evaluated in the shard vertex stage. */
+  skySh?: GPUBuffer | null
 }
 
 export interface GpuParticles {
@@ -312,6 +363,10 @@ export interface GpuParticles {
   readonly visibleIndicesBuffer: GPUBuffer
   /** 16-byte `DrawIndirectArgs` buffer (`[6, visibleCount, 0, 0]`). */
   readonly indirectBuffer: GPUBuffer
+  /** Phase 4C (#1778): 20-byte `DrawIndexedIndirectArgs` buffer (`[60, visibleShards, 0, 0, 0]`) for 3D chipped shards (`null` when `shardCapacity === 0`). */
+  readonly shardIndirectBuffer: GPUBuffer | null
+  /** Phase 4C (#1778): Underlying 3D instanced chipped debris shard system (`null` when `shardCapacity === 0`). */
+  readonly shards: DebrisShardsSystem | null
   /** Number of spawns currently staged on CPU waiting for the next `step()`. */
   readonly pendingSpawns: number
   /** True while any staged or live particles remain; false lets callers skip compute + draw at 0 ms (#1567). */
@@ -340,6 +395,8 @@ export interface GpuParticles {
   ): number
   /** Emits a high-density burst of tumbling glass/brick/concrete/metal debris shards & HDR sparks (#1568). */
   emitDebrisBurst(opts: DebrisBurstOptions): number
+  /** Phase 4C (#1778): Emits 3D instanced chipped micro-mesh debris shards with inherited `SurfaceAttr` plus paired velocity-stretched HDR sparks. */
+  emitShardBurst(opts: ShardBurstOptions, sparkCount?: number): number
   /** Synchronizes the CPU emission anchor before emitting particles at SF world coordinates. */
   setAnchor(anchor: Vec3): void
   /** Monotonic count of GPU compute step dispatches executed (for zero-idle verification). */
@@ -1099,7 +1156,7 @@ export async function createGpuParticles(
 
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
   const maxBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
-  const [spawnPipe, stepPipe, renderPipe, renderReactivePipe] = await Promise.all([
+  const [spawnPipe, stepPipe, renderPipe, renderReactivePipe, shardsSys] = await Promise.all([
     createComputePipelineAsync(device, {
       label: 'gpu-particles-spawn',
       layout: computeLayout,
@@ -1142,6 +1199,16 @@ export async function createGpuParticles(
           ? { depthStencil: { format: options.depthAttachmentFormat, depthWriteEnabled: false, depthCompare: 'greater' } }
           : {}),
       }, { warmPhase: 'first5m' })
+      : Promise.resolve(null),
+    (options.shardCapacity ?? 0) > 0
+      ? createDebrisShards(device, {
+          capacity: options.shardCapacity,
+          maxSpawnsPerFrame: Math.min(options.shardCapacity!, maxSpawnsPerFrame),
+          colorFormat,
+          depthAttachmentFormat: options.depthAttachmentFormat,
+          reactiveTarget: options.reactiveTarget,
+          useSubgroups: usesSubgroups,
+        })
       : Promise.resolve(null),
   ])
 
@@ -1373,6 +1440,36 @@ export async function createGpuParticles(
       prevAnchorZ = anchorZ
       anchorInitialized = true
     }
+    shardsSys?.setAnchor(anchor)
+  }
+
+  function emitShardBurst(opts: ShardBurstOptions, sparkCount?: number): number {
+    let emitted = 0
+    if (shardsSys) {
+      emitted += shardsSys.emitShardBurst(opts)
+    } else {
+      emitted += emitDebrisBurst({
+        center: opts.center,
+        radius: opts.radius,
+        count: opts.count,
+        material: opts.material === 'wood' || opts.material === 'ember' ? 'mixed' : opts.material,
+        normal: opts.normal,
+        speed: opts.speed,
+      })
+    }
+    // Pair 3D chipped shard bursts with velocity-stretched linear HDR sparks.
+    const sparks = sparkCount ?? (opts.material === 'wood' ? 0 : Math.min(96, Math.max(0, Math.round(opts.count * 0.14))))
+    if (sparks > 0) {
+      emitted += emitDebrisBurst({
+        center: opts.center,
+        radius: opts.radius,
+        count: sparks,
+        material: 'spark',
+        normal: opts.normal,
+        speed: (opts.speed ?? (48 + Math.min(opts.radius * 4.2, 165))) * 1.12,
+      })
+    }
+    return emitted
   }
 
   function emitDebrisBurst(opts: DebrisBurstOptions): number {
@@ -1609,22 +1706,56 @@ export async function createGpuParticles(
     const pass = encoder.beginComputePass(
       opts.timestampWrites ? { label: 'gpu-particles-step', timestampWrites: opts.timestampWrites } : { label: 'gpu-particles-step' },
     )
-    pass.setBindGroup(0, computeBG)
-    if (spawnCount > 0) {
-      pass.setPipeline(spawnPipe)
-      pass.dispatchWorkgroups(Math.ceil(spawnCount / 64))
+    const billboardsActive = !shardsSys || spawnCount > 0 || liveUntil >= simTime - 0.25
+    if (billboardsActive) {
+      pass.setBindGroup(0, computeBG)
+      if (spawnCount > 0) {
+        pass.setPipeline(spawnPipe)
+        pass.dispatchWorkgroups(Math.ceil(spawnCount / 64))
+      }
+      pass.setPipeline(stepPipe)
+      pass.dispatchWorkgroups(capacity >>> 6)
     }
-    pass.setPipeline(stepPipe)
-    pass.dispatchWorkgroups(capacity >>> 6)
     pass.end()
     dispatches++
+    if (shardsSys && shardsSys.active) {
+      shardsSys.step(encoder, {
+        dt,
+        camera: opts.camera,
+        viewport: opts.viewport,
+        near,
+        far,
+        gravity: opts.gravity,
+        groundY: opts.groundY,
+        groundBounce: opts.groundBounce,
+        collisionDepth: opts.collisionDepth,
+        screenBounce: opts.screenBounce,
+        voxelWorld: vox,
+        anchor: opts.anchor,
+        sun: opts.sun,
+        day: opts.day,
+        sunLighting: opts.sunLighting,
+        frustumCull: opts.frustumCull,
+        minPixelSize: opts.minShardPixelSize,
+      })
+    }
   }
 
   function draw(renderPass: GPURenderPassEncoder, opts: GpuParticlesDrawOptions): void {
-    const bg = getRenderBG(opts.depth)
-    renderPass.setPipeline(opts.withReactive && renderReactivePipe ? renderReactivePipe : renderPipe)
-    renderPass.setBindGroup(0, bg)
-    renderPass.drawIndirect(indirectBuffer, 0)
+    if (shardsSys && shardsSys.active) {
+      shardsSys.draw(renderPass, {
+        depth: opts.depth,
+        withReactive: opts.withReactive,
+        sunMap: opts.sunMap,
+        skySh: opts.skySh,
+      })
+    }
+    if (!shardsSys || pendingSpawns > 0 || liveUntil >= simTime - 0.25) {
+      const bg = getRenderBG(opts.depth)
+      renderPass.setPipeline(opts.withReactive && renderReactivePipe ? renderReactivePipe : renderPipe)
+      renderPass.setBindGroup(0, bg)
+      renderPass.drawIndirect(indirectBuffer, 0)
+    }
   }
 
   function clear(encoder: GPUCommandEncoder): void {
@@ -1633,9 +1764,11 @@ export async function createGpuParticles(
     encoder.clearBuffer(particleBuffer, 0, capacity * PARTICLE_STRIDE_BYTES)
     encoder.clearBuffer(simStateBuffer, 0, 16)
     encoder.copyBufferToBuffer(indirectResetBuffer, 0, indirectBuffer, 0, DRAW_INDIRECT_BYTES)
+    shardsSys?.clear(encoder)
   }
 
   function destroy(): void {
+    shardsSys?.destroy()
     uniformBuffer.destroy()
     particleBuffer.destroy()
     spawnBuffer.destroy()
@@ -1668,13 +1801,16 @@ export async function createGpuParticles(
     particleBuffer,
     visibleIndicesBuffer,
     indirectBuffer,
+    shardIndirectBuffer: shardsSys?.indirectBuffer ?? null,
+    shards: shardsSys,
     get pendingSpawns() { return pendingSpawns },
-    get active() { return pendingSpawns > 0 || liveUntil > simTime },
+    get active() { return pendingSpawns > 0 || liveUntil > simTime || Boolean(shardsSys?.active) },
     get dispatches() { return dispatches },
     emit,
     emitRaw,
     emitRoosterTail,
     emitDebrisBurst,
+    emitShardBurst,
     setAnchor,
     step,
     draw,

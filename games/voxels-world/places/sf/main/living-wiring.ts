@@ -355,10 +355,10 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         const gx = at[0], gy = at[1], gz = at[2]
         const cnt = Math.round(32 + strength * 48)
         if (dp) {
-          dp.emitDebrisBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 })
+          dp.emitShardBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 }, 0)
         } else {
           const p = ensureDebrisParticles?.()
-          if (p) void p.then(() => { getDebrisParticles?.()?.emitDebrisBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 }) })
+          if (p) void p.then(() => { getDebrisParticles?.()?.emitShardBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 }, 0) })
         }
       },
       engine: (at, level, dt, source) => {

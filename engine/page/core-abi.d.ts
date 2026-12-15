@@ -86,6 +86,10 @@ export interface CoreBrowserExports {
   bodies_sbv_sync(): number
   bodies_sbv_ptr(): number
   bodies_sbv_count(): number
+  bodies_sbv_pos_f64_ptr(): number
+  bodies_set_sbv_rubble_batched(on: number): void
+  bodies_breakaway_register(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, dip_milli: number, trigger_region: number): number
+  bodies_domino_crush_count(): number
   bodies_sbv_budget(max_active: number): number
   bodies_region_register(pool_root: number, ox: number, oy: number, oz: number, sx: number, sy: number, sz: number, kind: number): number
   bodies_region_detach(handle: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number

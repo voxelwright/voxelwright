@@ -365,6 +365,8 @@ export interface Piece {
    * the colour, glass and probe passes, still a shadow caster and still lit by its own lamps.
    */
   meshDrawn?: boolean
+  /** True when this dynamic body is rendered directly by the Phase 4A/4C tile-binned GPU Dynamic SBV renderer (#1778). */
+  sbvDrawn?: boolean
   /** Its lamps have no current: its lamp cells light nothing (a street lamp that was knocked down, street-furniture.ts). */
   unlit?: boolean
   /**
@@ -1420,7 +1422,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     const job = bentJob
     if (!job) return FACE_BYTES_PER_FRAME
     const { piece, hero, state, revision, repairEpoch, nose, sharing } = job
-    if (!live.has(piece) || !piece.cell || piece.meshDrawn || piece.hero !== hero || piece.born.faces !== job.faces
+    if (!live.has(piece) || !piece.cell || piece.meshDrawn || piece.sbvDrawn || piece.hero !== hero || piece.born.faces !== job.faces
       || (!hero && (piece.deform !== state || state?.repairEpoch !== repairEpoch || !state?.impactCount))
       || ((piece.deform?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined) !== nose) {
       cancelBentJob()
@@ -1449,7 +1451,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   /** Use the current faces in all views. Only the main draw requests new work. */
   const facesOf = (piece: Held, request = false, nowMs = performance.now()): Faces => {
     const state = piece.deform, hero = piece.hero
-    if (piece.meshDrawn || piece.born.faces.length === 0 || (!state?.impactCount && !hero)) {
+    if (piece.meshDrawn || piece.sbvDrawn || piece.born.faces.length === 0 || (!state?.impactCount && !hero)) {
       if (piece.bent) releaseBent(piece)
       return piece
     }
@@ -1854,7 +1856,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
-        if (!piece.cell || !piece.count || piece.meshDrawn) {
+        if (!piece.cell || !piece.count || piece.meshDrawn || piece.sbvDrawn) {
           if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= phoneBentIdleMs) releaseBent(piece)
           continue
         }
@@ -2116,7 +2118,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
 
       if (advanceHistory) for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
-        if (!piece.cell || !piece.count || piece.meshDrawn) { piece.hasPrev = false; continue }
+        if (!piece.cell || !piece.count || piece.meshDrawn || piece.sbvDrawn) { piece.hasPrev = false; continue }
         piece.prevPos[0] = piece.pos[0]; piece.prevPos[1] = piece.pos[1]; piece.prevPos[2] = piece.pos[2]
         piece.prevRot[0] = piece.rot[0]; piece.prevRot[1] = piece.rot[1]; piece.prevRot[2] = piece.rot[2]; piece.prevRot[3] = piece.rot[3]
         piece.hasPrev = true
@@ -2383,7 +2385,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         const piece = liveList[idx]
         // Mesh-drawn cars (`piece.hero` HMS1 and `piece.meshDrawn` HSK1) cast shadows from their LOD poly meshes
         // via HeroRenderer / HuskStreet instead of voxel `drawPieceFaces` or proxy boxes (#1141).
-        if (!piece.cell || !piece.count || piece.ghost || piece.meshDrawn || piece.hero) continue
+        if (!piece.cell || !piece.count || piece.ghost || piece.meshDrawn || piece.sbvDrawn || piece.hero) continue
         const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
         const midX = b.size[0] * 0.5, midY = b.size[1] * 0.5, midZ = b.size[2] * 0.5
         const hx = midX * cell, hy = midY * cell, hz = midZ * cell

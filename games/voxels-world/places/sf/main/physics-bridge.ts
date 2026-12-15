@@ -2,6 +2,7 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
+import { DYNAMIC_SBV_DESC_WORDS, SBV_WORD_BODY_ID } from '../../../../../engine/page/dynamic-sbv-desc.ts'
 import { playerImpactSpeed } from '../../../../../engine/page/damage-events.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { BAY, FURNITURE_ON, ON as BAY_ON, STREAM, TIER, TIER_CODE, levels, share, silent } from '../../../../../engine/page/bay.ts'
@@ -142,7 +143,7 @@ export interface MoverBridgeDeps {
   readonly world: Pick<World, 'paged' | 'onPageRetire' | 'onPredictionRollback' | 'cancelPredictions' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited' | 'applyEdit' | 'listing' | 'snapshotExclusions'>
-  readonly march: Pick<Marcher, 'rain' | 'pick'>
+  readonly march: Pick<Marcher, 'rain' | 'pick' | 'dynamicSbv' | 'ensureDynamicSbv'>
   readonly staff: Pick<Wand, 'changed'>
   readonly falling: Pick<Pieces, 'add'>
   readonly smoke: Puffs
@@ -503,7 +504,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   const hireMover = (): Worker => {
     const w = share(new Worker(new URL(`../../../../../engine/page/mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }), true)
-    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient, shopWindows } })
+    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient, shopWindows, pagedMode: Boolean(world.paged) } })
     if (getPodiumActive()) w.postMessage({ podium: true })
     syncMoverFurnitureLockstep(w)
     w.onmessage = (e: MessageEvent<Answer | DisplayReceipt | { furnitureTile: string; words: Int32Array } | { wasmOnly: number } | { bayReady: number; ok: boolean }>) => {
@@ -555,6 +556,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     }
     // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
     world.cancelPredictions()
+    clearDynamicSbvState()
     pendingDisplayHits.clearLiveChecks()
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
     const rehire = () => {
@@ -562,6 +564,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // Hits made during backoff never reached the lost worker.
       // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
     world.cancelPredictions()
+    clearDynamicSbvState()
     pendingDisplayHits.clearLiveChecks()
       moverWorker = hireMover()
       moverLost()
@@ -607,6 +610,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const done of cleftWaiters.splice(0)) done()
         setTicking(false)
         setTickSentAt(0)
+        clearDynamicSbvState()
       }
       if (moverWorker) {
         const placement = ask.place ?? ask.pose
@@ -681,6 +685,84 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     })
   }
   const moving = new Map<number, Piece>()
+  // Phase 4C (#1778): End-to-end 4B -> 4A Dynamic SBV descriptor + batched rubble re-stamping bridge
+  // (active strictly when `?brickmap=paged` is opted in; zero overhead on default PR1 path).
+  const sbvActiveIds = new Set<number>()
+  let sbvEnsureInFlight = false
+  let pendingSbvUpload: { descs: Uint32Array; count: number; posF64?: Float64Array } | null = null
+  const clearDynamicSbvState = () => {
+    for (const id of sbvActiveIds) {
+      const p = moving.get(id)
+      if (p) p.sbvDrawn = false
+    }
+    sbvActiveIds.clear()
+    pendingSbvUpload = null
+    march.dynamicSbv?.clear()
+  }
+  const syncSbvPieceFlags = (rendererReady: boolean) => {
+    for (const [id, piece] of moving) {
+      piece.sbvDrawn = rendererReady && sbvActiveIds.has(id)
+    }
+  }
+  const applyPagedSbvAnswer = (answer: Answer) => {
+    const pages = world.paged
+    if (!pages) return
+    if (answer.rubbleStampWords && answer.rubbleStampWords.length > 2) {
+      const w = answer.rubbleStampWords
+      const count = w[1]
+      if (count > 0 && w.length >= 2 + count * 5) {
+        let x0 = Infinity, y0 = Infinity, z0 = Infinity
+        let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
+        for (let i = 0; i < count; i++) {
+          const o = 2 + i * 5
+          if (w[o] < x0) x0 = w[o]
+          if (w[o + 1] > x1) x1 = w[o + 1]
+          if (w[o + 2] < y0) y0 = w[o + 2]
+          if (w[o + 2] + 1 > y1) y1 = w[o + 2] + 1
+          if (w[o + 3] < z0) z0 = w[o + 3]
+          if (w[o + 3] + 1 > z1) z1 = w[o + 3] + 1
+        }
+        if (Number.isFinite(x0)) {
+          const box: Edit['box'] = [x0, y0, z0, x1, y1, z1]
+          pages.stampRubble(w, box)
+          spoiled.push({ box })
+          markGiEditPending()
+          farModel.edited(box)
+        }
+      }
+    }
+    const descs = answer.sbvDescs
+    const sbvCount = descs ? Math.floor(descs.length / DYNAMIC_SBV_DESC_WORDS) : 0
+    if (sbvCount > 0 && descs) {
+      sbvActiveIds.clear()
+      for (let i = 0; i < sbvCount; i++) {
+        sbvActiveIds.add(descs[i * DYNAMIC_SBV_DESC_WORDS + SBV_WORD_BODY_ID] >>> 0)
+      }
+      const renderer = march.dynamicSbv
+      if (renderer) {
+        renderer.setRawDescriptors(descs, sbvCount, { positionsF64: answer.sbvPosF64 })
+        syncSbvPieceFlags(renderer.ready)
+      } else {
+        pendingSbvUpload = { descs: descs.slice(), count: sbvCount, posF64: answer.sbvPosF64?.slice() }
+        syncSbvPieceFlags(false)
+        if (!sbvEnsureInFlight) {
+          sbvEnsureInFlight = true
+          const ageAtLaunch = moverAge
+          void march.ensureDynamicSbv().then((created) => {
+            sbvEnsureInFlight = false
+            if (!created || moverAge !== ageAtLaunch) return
+            if (pendingSbvUpload && sbvActiveIds.size > 0) {
+              created.setRawDescriptors(pendingSbvUpload.descs, pendingSbvUpload.count, { positionsF64: pendingSbvUpload.posF64 })
+              pendingSbvUpload = null
+              syncSbvPieceFlags(created.ready)
+            }
+          }, () => { sbvEnsureInFlight = false })
+        }
+      }
+    } else if (sbvActiveIds.size > 0 || pendingSbvUpload) {
+      clearDynamicSbvState()
+    }
+  }
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
   // next frame draws: a thing is drawn where it was a frame ago. With every frame on time nobody can tell. But a frame
@@ -1083,6 +1165,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         } else { fell.pieces++; fell.cells += born.cells }
         moving.set(born.id, piece)
       }
+      if (world.paged) applyPagedSbvAnswer(answer)
       // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
       if (FURNITURE_ON) for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
@@ -1320,6 +1403,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (elapsed >= 1) noteBusy('worker', 'mover', t0, end)
       if (countHeard) spent.heard += elapsed
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+      if (answer.sbvDescs?.buffer) releaseBuffer(answer.sbvDescs.buffer)
+      if (answer.sbvPosF64?.buffer) releaseBuffer(answer.sbvPosF64.buffer)
+      if (answer.rubbleStampWords?.buffer) releaseBuffer(answer.rubbleStampWords.buffer)
       streamHeld(HELD.mover, elapsed)
     }
   }
@@ -1540,6 +1626,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       world = next.world
       farModel = next.farModel
       march = next.march
+      sbvEnsureInFlight = false
+      clearDynamicSbvState()
       if (next.staff) staff = next.staff
       if (next.falling) {
         const nextFalling = next.falling

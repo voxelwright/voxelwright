@@ -83,7 +83,8 @@ test('DynamicSbvDesc 64-byte ABI readback and RegionHandle O(1) instant + queued
   assert.notEqual(d1.flagsLod & (1 << 5), 0, 'SBV_FLAG_CAST_SHADOW set')
   assert.notEqual(d1.flagsLod & (1 << 10), 0, 'SBV_FLAG_REGION_DETACHED set')
   assert.ok(Math.abs(d1.voxelScale - 0.1) < 1e-6, `expected 0.1 m cell scale, got ${d1.voxelScale}`)
-  assert.deepEqual(d1.localOrigin, [680, 2420, 4040])
+  // Phase 4C (#1778): localOrigin is COM-relative signed voxels `[-round(com)]` matching Phase 4A's WGSL contract.
+  assert.deepEqual(d1.localOrigin, [-4, -2, -4])
   assert.deepEqual(d1.extents, [8, 4, 8])
   assert.ok(Math.abs(d1.pos[0] - 68.4) < 0.25, `world pos_x in metres mismatch: ${d1.pos[0]}`)
   const qLen = Math.hypot(...d1.quat)

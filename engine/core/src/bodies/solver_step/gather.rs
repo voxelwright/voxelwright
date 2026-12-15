@@ -411,6 +411,68 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
+            // High-speed rolling-vehicle dense leading-bumper sweep (#1778): sparse corner sampling
+            // (`POINTS = 160`) can leave 3-5 cell gaps across a bumper, letting a 20-40 cm (2-4 cell)
+            // support leg slip between corner rays at 120-150 mph. Sweep an additional 1.5-cell-spaced
+            // front-bumper probe strip along the vehicle's velocity vector so thin pillars never tunnel.
+            if rides_body && do_sweep && dot(v_pred, v_pred) >= 200.0 * 200.0 {
+                let b_ref = &self.list[i];
+                let fwd_local = match b_ref.live.as_ref().map_or(0, |l| l.front) & 3 {
+                    0 => [1.0f32, 0.0, 0.0],
+                    1 => [-1.0, 0.0, 0.0],
+                    2 => [0.0, 0.0, 1.0],
+                    _ => [0.0, 0.0, -1.0],
+                };
+                let fwd_w = turn(rot, fwd_local);
+                let move_sign = if dot(v_pred, fwd_w) >= 0.0 { 1.0f32 } else { -1.0 };
+                let front_axis = if fwd_local[0] != 0.0 { 0usize } else { 2usize };
+                let lat_axis = 2 - front_axis;
+                let lead_coord = if fwd_local[front_axis] * move_sign > 0.0 {
+                    b_ref.size[front_axis] as f32 - b_ref.com[front_axis]
+                } else {
+                    -b_ref.com[front_axis]
+                };
+                let lat_min = -b_ref.com[lat_axis] + 0.5;
+                let lat_max = b_ref.size[lat_axis] as f32 - b_ref.com[lat_axis] - 0.5;
+                let lat_span = (lat_max - lat_min).max(0.0);
+                let lat_steps = ((lat_span / 1.5).ceil() as usize).clamp(1, 14);
+                let y_low = (-b_ref.com[1] + 2.0).min(b_ref.size[1] as f32 - b_ref.com[1] - 0.5);
+                let y_mid = (-b_ref.com[1] + (b_ref.size[1] as f32 * 0.45)).min(b_ref.size[1] as f32 - b_ref.com[1] - 0.5);
+                let heights = [y_low, y_mid];
+                for &ly in &heights {
+                    for s in 0..=lat_steps {
+                        let frac = s as f32 / lat_steps as f32;
+                        let lat = lat_min + lat_span * frac;
+                        let mut local_r = [0.0f32; 3];
+                        local_r[front_axis] = lead_coord;
+                        local_r[1] = ly;
+                        local_r[lat_axis] = lat;
+                        let r = turn(rot, local_r);
+                        let p = add(pos, r);
+                        let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
+                        let at = origin.out(cell);
+                        if !self.ground.solid(at[0], at[1], at[2]) {
+                            let v_pt = add(v_pred, cross(spin_cur, r));
+                            let disp = scale(v_pt, h);
+                            if dot(disp, disp) >= 1.05 * 1.05 {
+                                if let Some((n, sep, _toi)) = sweep_world_point(
+                                    p,
+                                    cell,
+                                    disp,
+                                    r,
+                                    true,
+                                    false,
+                                    ploughs_rubble,
+                                    origin,
+                                    &mut self.ground,
+                                ) {
+                                    found.push((r, [0.0; 3], n, -sep));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             self.held_off(i, found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {
                 torn_ends.push(torn.len());

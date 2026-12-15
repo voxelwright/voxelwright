@@ -221,8 +221,8 @@ export function createLazyPasses(context: LazyPassesContext) {
     create: () => modules.racingRibbon().then(({ createRacingRibbon }) => createRacingRibbon(device, gpu.sceneFormat)),
     install: (p) => { ctrl().racingRibbon = p },
   })
-  const particles = (capacity: number, maxSpawnsPerFrame: number) => () =>
-    modules.particles().then(({ createGpuParticles }) => createGpuParticles(device, { capacity, maxSpawnsPerFrame, colorFormat: gpu.sceneFormat, reactiveTarget: true }))
+  const particles = (capacity: number, maxSpawnsPerFrame: number, shardCapacity = 0) => () =>
+    modules.particles().then(({ createGpuParticles }) => createGpuParticles(device, { capacity, maxSpawnsPerFrame, shardCapacity, colorFormat: gpu.sceneFormat, reactiveTarget: true }))
   const ensureRoosterParticles = once('roosterParticles', {
     can: () => !stageWorkbench && hasCompute,
     latch: true,
@@ -239,7 +239,7 @@ export function createLazyPasses(context: LazyPassesContext) {
   const ensureDebrisParticles = once('debrisParticles', {
     can: () => !stageWorkbench && hasCompute && query.get('debris_gpu') !== '0',
     present: () => ctrl().debrisParticles,
-    create: particles(phone ? 2048 : 16384, phone ? 512 : 4096),
+    create: particles(phone ? 2048 : 16384, phone ? 512 : 4096, phone ? 1024 : 8192),
     install: (p) => { ctrl().debrisParticles = p },
   })
   const ensureGpuSmokeGrid = once('gpuSmokeGrid', {

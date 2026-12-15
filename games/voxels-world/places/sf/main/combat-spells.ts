@@ -745,14 +745,23 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     const r = radius * 2 + 16
     if (!prepared?.smoke) smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     noteBusy('edit', 'smoke refresh', smokeStart, performance.now())
-    // #1568: GPU visual debris shards (thousands of tumbling glass/brick/concrete/spark shards, zero Wasm overhead).
+    // #1568 / #1778: 3D instanced chipped GPU debris shards inheriting struck voxel SurfaceAttr + paired HDR sparks & dust plumes.
     if (!off.has('debrisGpu')) {
       const bx = at[0], by = at[1], bz = at[2]
-      const shardCount = phone ? Math.min(320, Math.round(radius * 14)) : Math.min(2800, Math.round(radius * 95))
+      const struckKind = core.world_kind(Math.round(bx), Math.round(by), Math.round(bz))
+      const shardCount = phone ? Math.min(280, Math.round(radius * 12)) : Math.min(1800, Math.round(radius * 68))
+      const sparkCount = phone ? Math.min(48, Math.round(radius * 3)) : Math.min(180, Math.round(radius * 10))
       const emitShards = (dp: GpuParticles) => {
         const vEye = view().eye
         dp.setAnchor([Math.floor(vEye[0] / 64) * 64, Math.floor(vEye[1] / 64) * 64, Math.floor(vEye[2] / 64) * 64])
-        dp.emitDebrisBurst({ center: [bx, by, bz], radius, count: shardCount, material: 'mixed' })
+        dp.emitShardBurst({
+          center: [bx, by, bz],
+          radius,
+          count: shardCount,
+          material: 'mixed',
+          ...(struckKind ? { struckKind } : {}),
+          ...(color ? { color } : {}),
+        }, sparkCount)
       }
       const dp = getDebrisParticles?.() ?? null
       if (dp) {

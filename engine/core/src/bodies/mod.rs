@@ -39,6 +39,7 @@ mod pileup;
 mod sleeping;
 mod breakup;
 mod cleave;
+mod domino;
 mod far;
 mod ground;
 mod queries;
@@ -47,6 +48,10 @@ mod settle;
 mod solver_step;
 mod systems;
 mod vehicle;
+pub use domino::{
+    BREAKAWAY_DEFAULT_DIP, BREAKAWAY_MAX_DIP, BREAKAWAY_MIN_DIP, BreakawaySupport,
+    DominoCrushIntent, domino_crush_threshold,
+};
 use breakup::*;
 use cleave::*;
 use settle::*;
@@ -626,6 +631,8 @@ pub struct Body {
     pub sbv_lod: u8,
     /// True when this body is managed as a Dynamic Sparse Brick Volume (#1777).
     pub sbv_dynamic: bool,
+    /// Per-body cooldown (seconds) between dynamic-vs-static domino crush triggers (#1778).
+    pub(crate) domino_cooldown: f32,
 }
 
 impl Body {
@@ -694,7 +701,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1875,10 +1882,21 @@ pub struct Bodies {
     sbv_pending_departures: Vec<(u32, u32)>,
     /// Exported 64-byte Dynamic SBV descriptors synced for GPU/host consumption (#1777).
     pub sbv_descs: Vec<crate::sbv::DynamicSbvDesc>,
+    /// Authoritative f64 world positions (`3 * sbv_descs.len()` metres) matching `sbv_descs` order
+    /// for sub-millimetre UTM-scale precision in Phase 4A's `setRawDescriptors(..., { positionsF64 })` (#1778).
+    pub sbv_pos_f64: Vec<f64>,
     /// Pending batched settled rubble `Run`s collected when Dynamic SBVs come to rest (#1777).
     pub(crate) rubble_stamp_pending: Vec<Run>,
+    /// When true (behind `?brickmap=paged`), settled Dynamic SBV rubble is delivered exclusively via
+    /// `bodies_rubble_stamp_drain` -> `paged_stamp_rubble` instead of duplicating `EDIT` records (#1778).
+    pub sbv_rubble_batched: bool,
     /// True while `rest()` is converting a Dynamic SBV back into static world rubble (#1777).
     pub(crate) capturing_sbv_rubble: bool,
+    /// Tagged breakaway prop/trap support legs for high-speed swept vehicle shear (#1778).
+    pub(crate) breakaway_supports: Vec<BreakawaySupport>,
+    next_breakaway_id: u32,
+    /// Recent dynamic-vs-static domino crush carving intents (#1778).
+    pub(crate) domino_crushes: Vec<DominoCrushIntent>,
     #[cfg(test)]
     test_shift: Option<(i32, i32)>,
 }
@@ -2178,8 +2196,13 @@ impl Bodies {
             sbv_pending_wakes: Vec::new(),
             sbv_pending_departures: Vec::new(),
             sbv_descs: Vec::new(),
+            sbv_pos_f64: Vec::new(),
             rubble_stamp_pending: Vec::new(),
+            sbv_rubble_batched: false,
             capturing_sbv_rubble: false,
+            breakaway_supports: Vec::new(),
+            next_breakaway_id: 1,
+            domino_crushes: Vec::new(),
             #[cfg(test)]
             test_shift: None,
         }
@@ -2619,23 +2642,31 @@ impl Bodies {
         }
     }
 
-    /// Synchronizes `self.sbv_descs` with all active Dynamic SBVs using the single `is_sbv_tracked()`
-    /// rule, sorted deterministically by `body_id`, with world positions in metres and unit quaternions (#1777).
+    /// Synchronizes `self.sbv_descs` and `self.sbv_pos_f64` with all active Dynamic SBVs using the single
+    /// `is_sbv_tracked()` rule, sorted deterministically by `body_id`, with 4A-compatible COM-relative
+    /// `local_origin`, sub-voxel-exact world positions in metres, and unit quaternions (#1777, #1778).
     pub fn sync_dynamic_sbvs(&mut self) -> &[crate::sbv::DynamicSbvDesc] {
         self.sbv_descs.clear();
+        self.sbv_pos_f64.clear();
         let origin = self.origin;
+        let mut entries: Vec<(crate::sbv::DynamicSbvDesc, [f64; 3])> = Vec::with_capacity(self.active_sbv_count);
         for b in &self.list {
             if !b.is_sbv_tracked() {
                 continue;
             }
             let world_cells = origin.world(b.pos);
             let scale_m = crate::sbv::L0_VOXEL_SCALE_M * (1u32 << (b.sbv_lod & 0x0f).min(6)) as f32;
+            let cell_scale = (1u32 << (b.sbv_lod & 0x0f).min(6)) as f32;
             let mut flags = crate::sbv::SBV_FLAG_ACTIVE | crate::sbv::SBV_FLAG_CAST_SHADOW;
             if b.asleep {
                 flags |= crate::sbv::SBV_FLAG_SLEEPING;
             }
             if b.sbv_region_handle != 0 {
                 flags |= crate::sbv::SBV_FLAG_REGION_DETACHED;
+            }
+            let has_glass = b.cells.iter().any(|&k| k != 0 && material(k) == GLASS);
+            if has_glass {
+                flags |= crate::sbv::SBV_FLAG_TRANSLUCENT;
             }
             let qn2 = b.rot[0] * b.rot[0] + b.rot[1] * b.rot[1] + b.rot[2] * b.rot[2] + b.rot[3] * b.rot[3];
             let q = if qn2 > 1e-12 && qn2.is_finite() {
@@ -2644,30 +2675,64 @@ impl Bodies {
             } else {
                 [0.0, 0.0, 0.0, 1.0]
             };
-            self.sbv_descs.push(crate::sbv::DynamicSbvDesc {
-                body_id: b.id,
-                region_handle: b.sbv_region_handle,
-                pool_root: b.sbv_pool_root,
-                flags_lod: crate::sbv::pack_flags_lod(u32::from(b.sbv_lod), flags),
-                pos_x: (world_cells[0] * f64::from(crate::sbv::L0_VOXEL_SCALE_M)) as f32,
-                pos_y: (world_cells[1] * f64::from(crate::sbv::L0_VOXEL_SCALE_M)) as f32,
-                pos_z: (world_cells[2] * f64::from(crate::sbv::L0_VOXEL_SCALE_M)) as f32,
-                voxel_scale: scale_m,
-                quat_x: q[0],
-                quat_y: q[1],
-                quat_z: q[2],
-                quat_w: q[3],
-                local_origin_x: b.born[0],
-                local_origin_y: b.born[1],
-                local_origin_z: b.born[2],
-                extents_packed: crate::sbv::pack_extents([
-                    b.size[0] as u32,
-                    b.size[1] as u32,
-                    b.size[2] as u32,
-                ]),
-            });
+            // Phase 4A's WGSL shaders evaluate `world = pos + rot * (local_origin + v) * scale`.
+            // Express `local_origin` as signed COM-relative voxels `[-round(com)]` and fold the
+            // sub-voxel remainder `delta = com + local_origin` into `pos` so every voxel aligns to 0.0 mm.
+            let lo = [
+                (-b.com[0]).round() as i32,
+                (-b.com[1]).round() as i32,
+                (-b.com[2]).round() as i32,
+            ];
+            let delta_local = [
+                (b.com[0] + lo[0] as f32) * cell_scale,
+                (b.com[1] + lo[1] as f32) * cell_scale,
+                (b.com[2] + lo[2] as f32) * cell_scale,
+            ];
+            let delta_world = turn(q, delta_local);
+            let pos_m = [
+                (world_cells[0] - f64::from(delta_world[0])) * f64::from(crate::sbv::L0_VOXEL_SCALE_M),
+                (world_cells[1] - f64::from(delta_world[1])) * f64::from(crate::sbv::L0_VOXEL_SCALE_M),
+                (world_cells[2] - f64::from(delta_world[2])) * f64::from(crate::sbv::L0_VOXEL_SCALE_M),
+            ];
+            // If no explicit paged pool directory was assigned (e.g. dynamically released by `BrickGraph`),
+            // fall back to a valid uniform paged root (`bit 31 | rep_kind`) so 4A renders immediately.
+            let pool_root = if b.sbv_pool_root != 0 {
+                b.sbv_pool_root
+            } else {
+                let rep = b.cells.iter().copied().find(|&k| k != 0).unwrap_or(crate::kinds::kind(b.stuff, crate::kinds::OWN));
+                0x8000_0000u32 | u32::from(rep)
+            };
+            entries.push((
+                crate::sbv::DynamicSbvDesc {
+                    body_id: b.id,
+                    region_handle: b.sbv_region_handle,
+                    pool_root,
+                    flags_lod: crate::sbv::pack_flags_lod(u32::from(b.sbv_lod), flags),
+                    pos_x: pos_m[0] as f32,
+                    pos_y: pos_m[1] as f32,
+                    pos_z: pos_m[2] as f32,
+                    voxel_scale: scale_m,
+                    quat_x: q[0],
+                    quat_y: q[1],
+                    quat_z: q[2],
+                    quat_w: q[3],
+                    local_origin_x: lo[0],
+                    local_origin_y: lo[1],
+                    local_origin_z: lo[2],
+                    extents_packed: crate::sbv::pack_extents([
+                        b.size[0] as u32,
+                        b.size[1] as u32,
+                        b.size[2] as u32,
+                    ]),
+                },
+                pos_m,
+            ));
         }
-        self.sbv_descs.sort_unstable_by_key(|d| d.body_id);
+        entries.sort_unstable_by_key(|(d, _)| d.body_id);
+        for (desc, pos_m) in entries {
+            self.sbv_descs.push(desc);
+            self.sbv_pos_f64.extend_from_slice(&pos_m);
+        }
         &self.sbv_descs
     }
 

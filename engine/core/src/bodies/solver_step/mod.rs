@@ -382,6 +382,7 @@ impl Bodies {
         // What lives is moved by its motor; then what pulls and what touches.
         self.motors(h);
         self.knock_down(h);
+        self.step_breakaway_supports(h);
         self.touches.clear();
         self.parted.clear();
         let elec_active = !self.water.live_wires().is_empty();
@@ -651,7 +652,20 @@ impl Bodies {
         if is_sbv && !runs.is_empty() {
             self.rubble_stamp_pending.extend(runs.iter().copied());
         }
-        self.change(runs);
+        if is_sbv && self.sbv_rubble_batched && !runs.is_empty() {
+            // Update local collision Ground immediately; page/GPU receives the single batched
+            // `paged_stamp_rubble` BMD2 transaction via `bodies_rubble_stamp_drain()` (#1778).
+            let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for r in &runs {
+                lo = [lo[0].min(r.x0), lo[1].min(r.y), lo[2].min(r.z)];
+                hi = [hi[0].max(r.x1), hi[1].max(r.y + 1), hi[2].max(r.z + 1)];
+            }
+            self.ground.push(Edit::Runs(runs), true, None);
+            self.wake_in_cells(lo, hi, 2);
+            self.invalidate_joint_world_anchors();
+        } else {
+            self.change(runs);
+        }
         self.go_up(&lit);
         // Where it lies is told once more, so that it is drawn there until the cells are in the picture.
         let words = self.origin.placed(&body);

@@ -281,7 +281,7 @@ pub(super) fn sweep_world_point(
         + (end_cell[1] - start_cell[1]).abs()
         + (end_cell[2] - start_cell[2]).abs()
         + 2)
-    .clamp(1, 32);
+    .clamp(1, 64);
     for _ in 0..max_steps {
         let a = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
             0
@@ -307,14 +307,16 @@ pub(super) fn sweep_world_point(
             continue;
         }
         // Only emit a swept speculative contact when the trajectory risks tunneling through a thin obstacle
-        // (1-cell wall, fence, glass pane, or thin floor — open air on the far side of the struck cell AND
-        // at `end_cell`) or on very high-speed impacts (`>= 2.5 cells/step` = `300+ cells/s` = `108+ km/h`
-        // at 120 Hz) where discrete entry would bury multiple cells deep.
+        // (1..=4 cell wall, fence, glass pane, 20-40 cm support leg, or thin floor — open air within 4 cells
+        // behind the struck cell AND at `end_cell`) or on very high-speed impacts (`>= 2.5 cells/step` =
+        // `300+ cells/s` = `108+ km/h` at 120 Hz) where discrete entry would bury multiple cells deep.
         // Moderate-speed arrivals into solid hillsides/roads/stair treads use discrete contacts for exact
         // masonry break thresholds and origin invariance.
-        let mut behind = at;
-        behind[a] += step[a];
-        let thin_wall = !ground.stops(behind[0], behind[1], behind[2]);
+        let thin_wall = (1..=4).any(|k| {
+            let mut behind = at;
+            behind[a] += step[a] * k;
+            !ground.stops(behind[0], behind[1], behind[2])
+        });
         let end_at = origin.out(end_cell);
         let tunnels_through = thin_wall && !ground.stops(end_at[0], end_at[1], end_at[2]);
         let fast_impact = dot(disp, disp) >= 2.5 * 2.5;

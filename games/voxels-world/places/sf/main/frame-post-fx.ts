@@ -5,7 +5,8 @@ import { ON as BAY_ON } from '../../../../../engine/page/bay.ts'
 import { FAR, NEAR, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { AmbientAirFrameParams } from '../../../../../engine/page/ambient-air.ts'
 import { AERO_VORTEX_MIN_KMH, type DrivingVfxExhaust, type DrivingVfxInput } from '../../../../../engine/page/driving-vfx.ts'
-import type { VoxelCollisionWorld } from '../../../../../engine/page/gpu-particles.ts'
+import type { ShardSunLighting, VoxelCollisionWorld } from '../../../../../engine/page/gpu-particles.ts'
+import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../../../../../engine/page/sun.ts'
 import { createContactShadowPass } from '../../../../../engine/page/gtao.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
 import type { View } from '../../../../../engine/page/march.ts'
@@ -47,6 +48,29 @@ export function createPostOverlayFx(
     wrap: v4VoxWrapScratch,
     grid: v4VoxGridScratch,
     slots: 0,
+    paged: false,
+  }
+  const v4SunBaseScratch: [number, number] = [0, 0]
+  const v4DebrisSunScratch: {
+    sunMap: GPUTextureView
+    sunU: readonly [number, number, number]
+    sunV: readonly [number, number, number]
+    sunFar: number
+    sunBase: readonly [number, number]
+    sunScale: number
+    sunSide: number
+    sunAroundTexels: number
+    sunLayer: number
+  } = {
+    sunMap: null as unknown as GPUTextureView,
+    sunU: ZERO_V3,
+    sunV: ZERO_V3,
+    sunFar: 0,
+    sunBase: v4SunBaseScratch,
+    sunScale: 1,
+    sunSide: SUN_SIDE,
+    sunAroundTexels: SUN_AROUND * SUN_TILE - 2,
+    sunLayer: 0,
   }
   const ambientAirParamsScratch: { -readonly [K in keyof AmbientAirFrameParams]: AmbientAirFrameParams[K] } = {
     view: null as unknown as View,
@@ -122,8 +146,15 @@ export function createPostOverlayFx(
     day: 1,
     softDepthRange: 2.5,
     turbulence: 8,
+    sunLighting: null as ShardSunLighting | null,
+    minShardPixelSize: 1.0,
   }
-  const v4DebrisDrawScratch = { depth: null as unknown as GPUTextureView, withReactive: false }
+  const v4DebrisDrawScratch = {
+    depth: null as unknown as GPUTextureView,
+    withReactive: false,
+    sunMap: null as GPUTextureView | null,
+    skySh: null as GPUBuffer | null,
+  }
   const v4SmokeStepScratch = {
     eye: ZERO_V3 as readonly [number, number, number],
     dt: 0,
@@ -376,6 +407,7 @@ export function createPostOverlayFx(
         v4VoxWrapScratch[2] = ((oz % gz) + gz) % gz
         v4VoxGridScratch[0] = gx; v4VoxGridScratch[1] = gy; v4VoxGridScratch[2] = gz
         v4VoxelWorldScratch.slots = gx * gy * gz
+        v4VoxelWorldScratch.paged = Boolean(worldRef.options.pagedCore)
         voxWorldNow = v4VoxelWorldScratch
       }
       const wfNow = getWindField?.() ?? null
@@ -438,6 +470,22 @@ export function createPostOverlayFx(
         v4DebrisStepScratch.wind = v4Wind3Scratch
         v4DebrisStepScratch.sun = march.sun.s
         v4DebrisStepScratch.day = march.day
+        if (march.sun.s[1] > 0.04) {
+          const sunTold = march.sun.tell(0, v4AnchorScratch)
+          v4SunBaseScratch[0] = sunTold.base[0]
+          v4SunBaseScratch[1] = sunTold.base[1]
+          v4DebrisSunScratch.sunMap = march.sun.all
+          v4DebrisSunScratch.sunU = march.sun.u
+          v4DebrisSunScratch.sunV = march.sun.v
+          v4DebrisSunScratch.sunFar = march.sun.s[0] * v4AnchorScratch[0] + march.sun.s[1] * v4AnchorScratch[1] + march.sun.s[2] * v4AnchorScratch[2]
+          v4DebrisSunScratch.sunScale = 1
+          v4DebrisSunScratch.sunSide = march.sun.side
+          v4DebrisSunScratch.sunAroundTexels = march.sun.around * SUN_TILE - 2
+          v4DebrisSunScratch.sunLayer = 0
+          v4DebrisStepScratch.sunLighting = v4DebrisSunScratch
+        } else {
+          v4DebrisStepScratch.sunLighting = null
+        }
         debrisGpu.step(encoder, v4DebrisStepScratch)
         drawDebrisGpu = true
       }
@@ -562,6 +610,8 @@ export function createPostOverlayFx(
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
           v4DebrisDrawScratch.depth = to.depth
           v4DebrisDrawScratch.withReactive = useReact
+          v4DebrisDrawScratch.sunMap = march.sun.all
+          v4DebrisDrawScratch.skySh = march.skySh
           overlayGraph.addPass({
             name: 'post-debris-shards',
             kind: 'render',
