@@ -93,4 +93,38 @@ turning.turned(1, 0, g + 1000)
 assert.ok(!turning.turned(1, 0, g + DRIVE_REVERSE_GAP - 1) && !turning.allowed(1, 'c', g + DRIVE_REVERSE_GAP - 1, true), 'reversals are spaced')
 assert.ok(turning.turned(1, 0, g + DRIVE_REVERSE_GAP) && turning.allowed(1, 'c', g + DRIVE_REVERSE_GAP, true))
 assert.ok(!new DriveDetail().turned(-1, 0, 0), 'nothing to reverse before a first start')
+// A page caught between deploys can still load the original palette. A worker
+// replacing its core must keep the page's exact rules even if the host changed.
+const { LOCAL } = await import('../page/local.ts')
+const rules = Uint8Array.of(42)
+LOCAL.pinned = { ...JSON.parse(files.get('current.json')), rulesSha256: sha(rules) }
+globalThis.location.search = '?bay=1'
+const requests = []
+globalThis.fetch = async url => {
+  const file = new URL(url).pathname.split('/').pop()
+  if (file.startsWith('rules') && file.endsWith('.bin')) requests.push(file)
+  return file === 'rules.bin' ? new Response(Uint8Array.of(7)) : new Response(null, { status: 404 })
+}
+const loaded = []
+const core = () => {
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  return { memory, bay_begin() {}, bay_style() {}, bay_room: () => 0,
+    world_rules_load() { loaded.push(new Uint8Array(memory.buffer)[0]); return 0 } }
+}
+if (loose) {
+  const page = await import('../page/bay.ts?old-shell')
+  await page.applyPlacePacks(core())
+  assert.deepEqual(requests, [`rules-${sha(rules)}.bin`, 'rules.bin'])
+  assert.deepEqual(loaded, [7])
+} else {
+  delete globalThis.document
+  globalThis.self = new EventTarget()
+  const worker = await import('../page/bay.ts?worker-swap')
+  self.dispatchEvent(new MessageEvent('message', { data: { tiles: {}, heroes: [], squares: null,
+    landmarks: null, tunnels: null, bridges: null, kerbs: null, rules: rules.buffer } }))
+  await worker.prepare(core())
+  await worker.prepare(core())
+  assert.deepEqual(loaded, [42, 42])
+  assert.deepEqual(requests, [])
+}
 console.log('ok stream packs, priorities, fallback, detail policy', loose ? 'packs off' : 'packs on')

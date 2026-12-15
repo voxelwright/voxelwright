@@ -35,7 +35,7 @@ function probe() {
 
 const perf = { frameMs: 16, gpuMs: 4, cpuMs: 1, scale: 0.59, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }
 
-test('a stall overlapping a late pipeline compile names that compile as its culprit', async () => {
+test('an asynchronous compile is reported as overlapping, without attributing a stall to promise latency', async () => {
   clearBusy()
   const device = { createRenderPipelineAsync: async (d) => { await sleep(60); return { label: d.label } } }
   markLoaderDismissed(device)
@@ -44,9 +44,23 @@ test('a stall overlapping a late pipeline compile names that compile as its culp
   p.sampleFrame(300, performance.now(), perf)
   const stall = anomalies.find((a) => a.kind === 'frame_stall')
   assert.ok(stall, 'a 300 ms gap is a frame stall')
-  assert.equal(stall.detail.culprit, 'compile hw-ui-down')
+  assert.equal(stall.detail.culprit, 'unknown')
+  assert.equal(stall.detail.culprits[0].name, 'hw-ui-down')
+  assert.equal(stall.detail.culprits[0].kind, 'async-compile')
   assert.ok(stall.detail.culprits[0].ms >= 50, `the compile's own time is kept (${stall.detail.culprits[0].ms} ms)`)
-  assert.match(stall.message, /compile hw-ui-down/)
+  const timeline = new FrameTimeline()
+  const now = performance.now()
+  timeline.begin(now - 290)
+  timeline.end('present', now - 10)
+  noteBusy('async-compile', 'march', now - 3000, now)
+  p.sampleFrame(300, now, perf, { timeline })
+  assert.equal(anomalies[1].detail.culprit, 'frame present')
+  assert.equal(anomalies[1].detail.culprits[0].overlapMs, 300)
+  for (let i = 0; i < 4; i++) noteBusy('async-compile', 'parallel', now - 500, now)
+  noteBusy('compile', 'sync', now - 280, now)
+  p.sampleFrame(300, now, perf)
+  assert.equal(anomalies[2].detail.culprit, 'compile sync')
+  assert.equal(anomalies[2].detail.culprits.length, 4)
 })
 
 test('a stall with nothing busy says its culprit is unknown', () => {

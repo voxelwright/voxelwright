@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { kerbsBytes, kerbsIn } from './kerbs.mjs'
+import { rulesFile } from './place-rules.mjs'
 import { marksBytes, marksIn, squaresBytes } from './marks.mjs'
 import { unseen } from '../page/landing-view.ts'
 
@@ -100,7 +101,7 @@ export function writeLanding({ out, page, realm, script, pointer, manifest, grap
   } finally {
     rmSync(near, { recursive: true, force: true })
   }
-  for (const f of ['heroes.json', 'bridges.bin', 'landmarks.bin', 'tunnels.bin', 'rules.bin']) copy(join(out, 'bay', f), `bay/${f}`)
+  for (const f of ['heroes.json', 'bridges.bin', 'landmarks.bin', 'tunnels.bin', rulesFile(pointer)]) copy(join(out, 'bay', f), `bay/${f}`)
 
   // ── The city: the pointer, the manifest, the tiles and names round the arrival, the far model's landing cut ──
   const rel = dirname(pointer.manifest), from = join(out, 'sf', rel)
