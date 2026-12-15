@@ -20,6 +20,7 @@ Use a name with `npm run check -- --only NAME`. The default CI run excludes loca
 | `hygiene` | ci |  |
 | `pipeline-registry-lint` | ci |  |
 | `sf-carriageway` | local | `engine/dist-sf/sf/current.json` |
+| `sf-highway-grades` | local | `engine/dist-sf/sf/current.json` |
 | `sf-mission-bay` | local | `engine/dist-sf/sf/current.json` |
 | `sf-spots` | local | `engine/dist-sf/sf/current.json` |
 | `sf-steps` | local | `engine/dist-sf/sf/current.json` |

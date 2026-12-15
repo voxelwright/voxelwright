@@ -26,6 +26,8 @@ export const CHECKS = [
 
   // Built SF release checks (local only, require engine/dist-sf)
   { name: 'sf-carriageway', cwd: 'engine', run: ['node', 'sf/check-carriageway.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 90 },
+  // Run explicitly until the SF pin includes the tagged pedestrian graphs and recut tiles.
+  { name: 'sf-highway-grades', cwd: 'engine', run: ['node', 'sf/check-highway-grades.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'requires a tagged SF rebake and the offline core', profileOnly: true, seconds: 3 },
   { name: 'sf-streets', cwd: 'engine', run: ['node', 'sf/check-streets.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 60 },
   { name: 'sf-steps', cwd: 'engine', run: ['node', 'sf/check-steps.mjs'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 5 },
   { name: 'sf-mission-bay', cwd: 'engine', run: ['node', 'sf/check-mission-bay.mjs', '--dist', 'dist-sf'], needsFile: 'engine/dist-sf/sf/current.json', local: 'reads the built SF release (engine/dist-sf, 6 GB, not in git) through engine/page/core.wasm (npm --prefix engine run core)', seconds: 1 },

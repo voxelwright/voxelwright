@@ -178,6 +178,8 @@ def build(args, lock_fd):
     ]
     if (source / "mapped_water.py").is_file():
         recipe.extend(digest(source / name) for name in ("mapped_water.py", "sf-garden-water.json"))
+    if (source / "sf-way-levels.json").is_file():
+        recipe.append(digest(source / "sf-way-levels.json"))
     if (source / "sf-roof-fronts.json").is_file():
         recipe.append(digest(source / "sf-roof-fronts.json"))
     recipe += [args.pilot]

@@ -21,7 +21,7 @@
 //
 // Winding convention: every polyline is oriented so LEFT of (P_i -> P_{i+1}) in (x east, z south),
 // i.e. cross(P_{i+1} - P_i, Q - P_i) > 0, is PAVEMENT, and RIGHT (< 0) is ROAD.
-import { readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { blockWidth, widthAt } from './sidewalk-widths.mjs'
@@ -106,6 +106,39 @@ function pointInPoly(px, pz, pts) {
     if ((zi > pz) !== (zj > pz) && px < xi + ((pz - zi) * (xj - xi)) / (zj - zi)) inside = !inside
   }
   return inside
+}
+
+// A motorway cut may open a closed island or divide a long block. Orient the
+// original survey first, then transfer only the graph's surviving runs onto
+// the smoothed line. A cut boundary can fall in the middle of a straight edge.
+function surveyedRuns(points, parts) {
+  const ends = parts.flatMap(line => [line[0], line.at(-1)])
+  const segments = parts.flatMap(line => line.slice(1).map((b, i) => [line[i], b]))
+  function project(a, b, p) {
+    const dx = b[0] - a[0], dz = b[1] - a[1]
+    const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)
+    const u = Math.min(1, Math.max(0, t))
+    // 15 cm allows for the survey's 10 cm grid and curved corner smoothing.
+    return Math.hypot(a[0] + u * dx - p[0], a[1] + u * dz - p[1]) <= 1.5 ? u : null
+  }
+  const runs = []
+  let run
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i]
+    const at = t => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    const cuts = ends.map(p => project(a, b, p)).filter(t => t > 0 && t < 1).sort((x, y) => x - y)
+    let start = 0
+    for (const end of [...cuts, 1]) {
+      if (end === start) continue
+      const mid = at((start + end) / 2)
+      if (segments.some(([p, q]) => project(p, q, mid) !== null)) {
+        if (!run) runs.push(run = [at(start)])
+        run.push(at(end))
+      } else run = null
+      start = end
+    }
+  }
+  return runs
 }
 
 /** Extract, smooth, simplify and consistently orient surveyed kerbs from street graph objects. */
@@ -221,7 +254,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
 
   const seenPoly = new Set()
   const polys = []
-  const emitRun = (runPts, runClosed) => {
+  const pack = (runPts, runClosed) => {
     // Quantize to quarter-cells (2.5 cm) and subdivide any giant edge so deltas fit in int16.
     const q = runPts.map((p) => [Math.round(p[0] * 4), Math.round(p[1] * 4)])
     const pts = [q[0]]
@@ -254,8 +287,23 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
   }
 
   for (const g of graphs) {
-    for (const k of g.kerbs ?? []) {
-      const raw = k.line
+    const kerbs = g.kerbs ?? []
+    for (let i = 0; i < kerbs.length; i++) {
+      const k = kerbs[i]
+      const raw = k.survey ?? k.line
+      if (k.survey && (!Number.isInteger(k.parts) || k.parts < 1 || i + k.parts > kerbs.length))
+        throw Error('invalid surveyed kerb part count')
+      const parts = k.survey ? kerbs.slice(i, i + k.parts).map(part => part.line) : null
+      if (parts) {
+        for (let j = 1; j < k.parts; j++) {
+          if (kerbs[i + j].id !== k.id || kerbs[i + j].survey) throw Error('invalid surveyed kerb parts')
+        }
+        i += parts.length - 1
+      }
+      const emitRun = (points, closed) => {
+        if (!parts) return pack(points, closed)
+        for (const run of surveyedRuns(points, parts)) pack(run, false)
+      }
       if (!raw || raw.length < 2) continue
       const first = raw[0], last = raw[raw.length - 1]
       const polyKey = `${k.id ?? ''}:${raw.length}:${first[0]},${first[1]}:${last[0]},${last[1]}`
@@ -348,9 +396,25 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
   return polys
 }
 
+/** The complete tagged release owns its kerb cuts. Historical releases and six-square
+ * pilots still need the separate citywide cache for street marks and the landing. */
+export function cityGraphs(releaseDir, fallback) {
+  const dir = join(releaseDir, 'graph')
+  if (!existsSync(dir)) return fallback
+  const { lidar } = JSON.parse(readFileSync(new URL('../bay/sf-squares.json', import.meta.url)))
+  const files = new Set(readdirSync(dir))
+  const squares = lidar.filter(square => files.has(square + '.json'))
+  if (squares.length <= 6) return fallback
+  if (!squares.some(square => JSON.parse(readFileSync(join(dir, square + '.json'))).transportVersion === 1)) return fallback
+  if (squares.length !== lidar.length) throw Error('incomplete city transport survey')
+  return dir
+}
+
 /** Read every street graph in a folder and extract its surveyed kerbs. */
 export function kerbsIn(dir, opts) {
   const graphs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
+  if (graphs.some(g => g.transportVersion === 1) && graphs.some(g => g.transportVersion !== 1))
+    throw Error('mixed street graph versions, rebuild the complete transport survey')
   return kerbsOf(graphs, opts)
 }
 

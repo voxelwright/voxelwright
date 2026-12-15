@@ -157,6 +157,12 @@ Beside each ZIP are gzip JSON sidecars, each naming its `square`:
 
 `full_run.py` collects them on its own. `street_detail_sources.py DESTINATION ARCHIVES...` collects the detail, fixture and stop sidecars separately. Public Works fixtures are included by default; `--no-public-works-fixtures` bakes lamps and wires from OSM alone, and needs a fresh output directory.
 
+### Transport levels before the bake
+
+`street_graph.py` reads bridge, tunnel and layer tags from `roadTagVersion: 1` observations. The 155 retained SF observations predate those tags. For these only, `sf-way-levels.json` records non-default levels by OSM way for the exact inventory of roads, closed carriageways, pavements and crossings. The source is [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL 1.0. Start with the road levels in `cade59660bda` and overlay the OSM survey of 2026-12-15, including pedestrian ways. It used three Overpass queries of the form `way[highway][bridge] (37.68,-122.54,37.85,-122.34)` with `out tags`, substituting `tunnel` and `layer` for `bridge`. Reject incomplete responses.
+
+The SHA-256 per square covers compact JSON rows `[way,bridge,tunnel,layer]` sorted by unique way ID as a string. Missing individual tags default to `no`, `no`, `0`. A different inventory or changed level fails verification. Acquire fresh observations for a changed way set. Use a fresh `full_run.py` output directory when changing the recipe. Old graph checkpoints lack the survey. The later `transport.py` pass adds traffic controls and leaves these levels alone.
+
 ## What the bake infers
 
 - **Buildings.** Outlines come from DataSF, repaired where lidar shows a building the outlines miss. Each square's `audits/<square>.json` records source ids with low lidar coverage and what remained after repair.

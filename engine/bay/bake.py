@@ -269,7 +269,7 @@ def main():
     names, ways = [], []
     for f in json.load(open(f'{raw}/streets.geojson'))['features']:
         p, g = f['properties'], f['geometry']
-        if g is None or p.get('active') in (False, 'false') or p.get('date_dropped'):
+        if g is None or p.get('active') in (False, 'false') or p.get('date_dropped') or p.get('layer') in ('PAPER_FWYS', 'PAPER_WATER'):
             continue
         for line in (g['coordinates'] if g['type'] == 'MultiLineString' else [g['coordinates']]):
             draw.line([xy(*q[:2]) for q in line], fill=1, width=1)

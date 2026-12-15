@@ -476,7 +476,7 @@ class StreetMoundsRepairTests(unittest.TestCase):
             "roads": [{"id": "60/1/2", "nodes": [1, 2], "line": [[x0, z0 + 60], [x0 + 1000, z0 + 60]], "lanes": 2, "bridge": "no", "tunnel": "no"}],
             "closed": [],
             "kerbs": [],
-            "pavements": [{"id": "fw1", "kind": "footway", "line": [[x0 + 500, z0 + 600], [x0 + 500, z0 + 900]]}],
+            "pavements": [{"id": "fw1", "kind": "footway", "bridge": "no", "tunnel": "no", "line": [[x0 + 500, z0 + 600], [x0 + 500, z0 + 900]]}],
         }
         stats = Counter()
         with make_archive(leafy=True) as src:
@@ -536,8 +536,8 @@ class StreetMoundsRepairTests(unittest.TestCase):
             "closed": [],
             "kerbs": [],
             "pavements": [
-                {"id": "sw_osm", "kind": "sidewalk", "line": [[x0, z0 + 700], [x0 + 1000, z0 + 700]]},
-                {"id": "ped_br", "kind": "pedestrian", "bridge": "yes", "line": [[x0 + 750, z0 + 680], [x0 + 850, z0 + 680]]},
+                {"id": "sw_osm", "kind": "sidewalk", "bridge": "no", "tunnel": "no", "line": [[x0, z0 + 700], [x0 + 1000, z0 + 700]]},
+                {"id": "ped_br", "kind": "pedestrian", "bridge": "yes", "tunnel": "no", "line": [[x0 + 750, z0 + 680], [x0 + 850, z0 + 680]]},
             ],
         }
         stats = Counter()
@@ -662,7 +662,7 @@ class StreetMoundsRepairTests(unittest.TestCase):
             with gzip.open(sidecar, "wt") as f:
                 json.dump({"version": 1, "square": "test_sq"}, f)
             graph = root / "test_sq.graph.json"
-            graph.write_text(json.dumps({"roads": [], "closed": [], "kerbs": [], "pavements": []}))
+            graph.write_text(json.dumps({"transportVersion": 1, "roads": [], "closed": [], "crossings": [], "kerbs": [], "pavements": []}))
             archive = root / "test_sq.zip"
             with zipfile.ZipFile(archive, "w"):
                 pass
@@ -688,6 +688,40 @@ class StreetMoundsRepairTests(unittest.TestCase):
 
         self.assertLess(order.index(("paths", False)), order.index(("street_mounds", False)))
         self.assertLess(order.index(("street_mounds", False)), order.index(("trees", True)))
+
+    def test_motorway_embankment_paving_reclassified_while_local_sidewalk_kept(self):
+        # Upper local street at z = z0 + 200 (33.0 m), motorway at z = z0 + 400 (30.0 m),
+        # 3 m steep embankment at z = z0 + 260..320 (rows 52..64).
+        # A surveyed elevated footway crossing the motorway must not protect embankment concrete below.
+        x0, z0 = 520000, 670000
+        sq = SyntheticSquare(x0, z0, base_g=300)
+        sq.cls[:, :] = 1  # PAVEMENT everywhere initially
+        sq.cls[32:48, :] = 0  # upper residential road (z0+160..240)
+        sq.cls[68:96, :] = 0  # lower motorway (z0+340..480)
+        sq.ground[:26, :] = 330
+        for gj in range(26, 33):
+            sq.ground[gj, :] = 330 - (gj - 25) * 4  # 40% embankment
+        sq.ground[33:, :] = 300
+        sq.sync_g2()
+
+        network = {
+            "roads": [
+                {"id": "1/1/2", "nodes": [1, 2], "line": [[x0, z0 + 200], [x0 + 1000, z0 + 200]], "highway": "residential", "lanes": 1, "bridge": "no", "tunnel": "no"},
+                {"id": "2/3/4", "nodes": [3, 4], "line": [[x0, z0 + 400], [x0 + 1000, z0 + 400]], "highway": "motorway", "lanes": 4, "layer": "0", "bridge": "no", "tunnel": "no"},
+            ],
+            "closed": [],
+            "kerbs": [],
+            "pavements": [
+                {"id": "fw/5/6", "nodes": [5, 6], "line": [[x0 + 500, z0 + 220], [x0 + 500, z0 + 500]], "kind": "footway", "bridge": "yes", "tunnel": "no"},
+            ],
+        }
+        stats = Counter()
+        with make_archive(leafy=True) as src:
+            street_detail.street_mounds(sq, src, network, stats)
+        # Upper at-grade sidewalk beside residential street (row 50, z0+250, 33.0 m) stays PAVEMENT (1).
+        self.assertEqual(int(sq.cls[50, 100] & 7), 1, "at-grade local sidewalk must stay PAVEMENT")
+        # Mid-embankment (row 58, z0+290, 31.4 m) must be reclassified off PAVEMENT even under the footbridge.
+        self.assertEqual(int(sq.cls[58, 100] & 7), 2, "steep off-grade motorway embankment paving must turn GRASS")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,10 @@
 //   node --test engine/test/kerbs.mjs
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { kerbsOf, kerbsBytes } from '../sf/kerbs.mjs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { cityGraphs, kerbsOf, kerbsBytes, kerbsIn } from '../sf/kerbs.mjs'
 import { blockWidth, widthsOf, widthAt } from '../sf/sidewalk-widths.mjs'
 import { MARKS } from '../page/marks.ts'
 
@@ -96,4 +99,58 @@ test('the city lists 15 feet for both park frontages and leaves legacy kerb vert
     assert.deepEqual(packed.subarray(0, old.length), old)
     assert.deepEqual(packed.subarray(old.length), Buffer.from([83, 87, 48, 49, 46, 0]))
   }
+})
+
+test('a clipped open kerb crossing a local street keeps its full length and winding (#1824)', () => {
+  const roads = [
+    { id: 'local', highway: 'residential', line: [[0, 0], [0, 1000]] },
+    { id: 'cross', highway: 'residential', line: [[-200, 500], [200, 500]] },
+    { id: 'freeway', highway: 'motorway', bridge: 'no', tunnel: 'no', layer: '0', line: [[900, 0], [900, 1000]] },
+  ]
+  const [run, ...rest] = kerbsOf([{ roads, kerbs: [{ id: 1, line: [[50, 100], [50, 900]] }] }])
+  assert.equal(rest.length, 0)
+  assert.deepEqual(run.pts, [[200, 3600], [200, 400]])
+})
+
+test('elevated motorway bridge does not clip ground local street curbs underneath it (#1824)', () => {
+  const polys = kerbsOf([{
+    roads: [
+      { id: 'br/1/2', highway: 'motorway', lanes: 4, bridge: 'yes', tunnel: 'no', layer: '1', line: [[1000, 500], [2000, 500]] },
+      { id: 'st/1/2', highway: 'residential', lanes: 2, bridge: 'no', tunnel: 'no', layer: '0', line: [[1450, 0], [1450, 1000]] },
+    ],
+    pavements: [],
+    kerbs: [{ id: 201, line: [[1500, 100], [1500, 900]] }],
+  }])
+  assert.equal(polys.length, 1, 'ground curb under an elevated viaduct must remain unbroken')
+  const zs = polys[0].pts.map(([, qz]) => qz / 4)
+  assert.ok(Math.min(...zs) <= 105 && Math.max(...zs) >= 895)
+})
+
+test('the full tagged release supplies kerbs even beside an older city cache', t => {
+  const root = mkdtempSync(join(tmpdir(), 'kerb-release-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dir = join(root, 'graph')
+  mkdirSync(dir)
+  const { lidar } = JSON.parse(readFileSync(new URL('../bay/sf-squares.json', import.meta.url)))
+  const save = (square, version) => writeFileSync(join(dir, square + '.json'), JSON.stringify({ transportVersion: version }))
+  assert.equal(cityGraphs(root, 'legacy'), 'legacy')
+  for (const square of lidar.slice(1)) save(square, 1)
+  assert.throws(() => cityGraphs(root, 'legacy'), /incomplete city transport survey/)
+  save(lidar[0], 1)
+  assert.equal(cityGraphs(root, 'legacy'), dir)
+  save(lidar.at(-1), undefined)
+  assert.throws(() => kerbsIn(dir), /mixed street graph versions/)
+})
+
+test('cutting a surveyed island keeps its original winding and only the retained faces', () => {
+  // The long south face runs west. Its own vote without the loop would keep
+  // the survey's reversed winding, placing the road inside the island.
+  const survey = [[0, 0], [0, 200], [800, 200], [800, 0], [0, 0]]
+  const kerbs = [
+    { id: 9, survey, parts: 2, line: [[0, 200], [300, 200]] },
+    { id: 9, line: [[500, 200], [800, 200]] },
+  ]
+  const runs = kerbsOf([{ roads: [], kerbs }])
+  assert.deepEqual(runs.map(r => r.pts), [[[3200, 800], [2000, 800]], [[1200, 800], [0, 800]]])
+  assert.throws(() => kerbsOf([{ kerbs: [kerbs[0]] }]), /invalid surveyed kerb part count/)
 })

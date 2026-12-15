@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
-import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
+import { cityGraphs, kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { landmarksBin } from './landmarks.mjs'
 import { tunnelsBin } from './tunnels.mjs'
@@ -441,10 +441,9 @@ else if (realm.far && !manifest.far) console.log(`  no far model in the release 
 mkdirSync(join(out, 'bay'), { recursive: true })
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
-// The road's paint and rails for the whole city (#450, sf/marks.mjs), from the city run's street graphs (the release
-// holds the pilot's six), drawn by the march (page/marks.ts). Without them every street but the pilot's kept the bake's
-// 50 cm blocks of paint, so a build without them fails.
-const GRAPHS = arg('graphs', join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph'))
+// Use the graph that clipped these tiles' kerbs. Older pins kept only six squares.
+const cachedGraphs = join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph')
+const GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
 const bridges = bridgesBin()
 // Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
