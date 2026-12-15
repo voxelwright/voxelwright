@@ -214,6 +214,69 @@ try {
       `Zero WebGPU faults (${phone.faults}) and zero page errors (${pageErrors.length}) on phone`)
     await ctx.close()
   }
+
+  // ── 3. #1797 Phone landscape high -> min: LOCAL_OCCLUDE=0 on high, min floor >= 0.90, zero cascadeMips dispatches on min ──
+  console.log('3. #1797 Phone landscape (826x378 @ 3x DPR) min crisp floor >= 0.90 & high LOCAL_OCCLUDE=0')
+  {
+    const ctx = await browser.newContext({
+      viewport: { width: 826, height: 378 },
+      screen: { width: 826, height: 378 },
+      deviceScaleFactor: 3,
+      isMobile: true,
+      hasTouch: true,
+    })
+    const page = await ctx.newPage()
+    const pageErrors = []
+    page.on('pageerror', (e) => { pageErrors.push(e.message); console.error('  [pageerror]', e.message) })
+
+    await page.goto(`${server.url}/?fly=0&intro=0&sound=0&tier=phone&quality=min&hour=21.5`, { waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(() => {
+      const e = globalThis.engine
+      return Boolean(e && typeof e.frames === 'number' && e.frames >= 20 && e.governor && e.upscaler && e.graphics)
+    }, null, { timeout: 90_000 })
+
+    const minRes = await page.evaluate(async () => {
+      const e = globalThis.engine
+      // Selecting 'performance' (0.50) preset while Dynamic Resolution is ON on phone min MUST keep scale >= 0.90.
+      e.upscaler.preset = 'performance'
+      const startFrames = e.frames
+      await new Promise((resolve) => {
+        const tick = () => (e.frames - startFrames >= 12 ? resolve() : requestAnimationFrame(tick))
+        requestAnimationFrame(tick)
+      })
+      const minScale = e.scale
+      const minFloor = e.governor.floor
+      const minMipDispatches = e.world?.paged?.stats?.cascadeMips?.dispatches ?? 0
+      const minMipBuilt = e.world?.paged?.stats?.cascadeMips?.sectorsBuilt ?? 0
+      // Switch to high on phone and verify LOCAL_OCCLUDE=0 (localLights quality 'medium', never 'high') and directional mips build cleanly.
+      e.graphics.preset = 'high'
+      const highStart = e.frames
+      await new Promise((resolve) => {
+        const tick = () => (e.frames - highStart >= 15 ? resolve() : requestAnimationFrame(tick))
+        requestAnimationFrame(tick)
+      })
+      const highLightQuality = e.march?.localLights?.stats?.quality ?? null
+      const highMipBuilt = e.world?.paged?.stats?.cascadeMips?.sectorsBuilt ?? 0
+      return {
+        minScale,
+        minFloor,
+        minMipDispatches,
+        minMipBuilt,
+        highLightQuality,
+        highMipBuilt,
+        faults: e.gpu?.faults?.count ?? 0,
+      }
+    })
+    check(minRes.minFloor >= 0.9 - 1e-6 && minRes.minScale >= 0.9 - 1e-6,
+      `Phone min holds >= 0.90 crisp floor even after upscaler.preset='performance' (floor=${minRes.minFloor}, scale=${minRes.minScale})`)
+    check(minRes.minMipDispatches === 0 && minRes.minMipBuilt === 0,
+      `Phone min runs zero GpuCascadeMips dispatches while mipMode=0 (dispatches=${minRes.minMipDispatches}, built=${minRes.minMipBuilt})`)
+    check(minRes.highLightQuality === 'medium',
+      `Phone high uses medium local-light quality (LOCAL_OCCLUDE=0, got ${minRes.highLightQuality})`)
+    check(minRes.faults === 0 && pageErrors.length === 0,
+      `Zero WebGPU faults (${minRes.faults}) and zero page errors (${pageErrors.length}) on phone min/high check`)
+    await ctx.close()
+  }
 } finally {
   await browser.close()
   server.stop()

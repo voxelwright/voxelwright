@@ -157,8 +157,23 @@ export class GpuCascadeMips {
   private readonly invalScratch = new Uint32Array(MAX_MIP_INVAL_PER_FRAME * INVAL_WORDS)
   private readonly pending = new Map<string, DirtyCascadeSector>()
   private readonly pendingInval = new Map<string, InvalCascadeSector>()
+  /** Keys of sectors currently present in the GPU mip table since last `clear()`, so fresh streams skip full-table invalidation passes (#1797). */
+  private readonly builtSectors = new Set<string>()
+  private readonly buildByLevelScratch: DirtyCascadeSector[][] = [[], [], [], [], []]
+  private readonly invalByLevelScratch: InvalCascadeSector[][] = [[], [], [], [], []]
+  private readonly builtKeysScratch = new Set<string>()
+  private readonly levelRangesScratch: {
+    lvIdx: number
+    buildOffset: number
+    buildCount: number
+    invalOffset: number
+    invalCount: number
+  }[] = []
+  private readonly dynOffScratch: [number] = [0]
   private bindGroup?: GPUBindGroup
   private boundPool?: GPUBuffer
+  private lastEncoder?: GPUCommandEncoder
+  private enabled = true
   private needsPoolClear = true
   private destroyed = false
   readonly mipBase: number
@@ -233,12 +248,48 @@ export class GpuCascadeMips {
     })
   }
 
+  /**
+   * Enables or disables GPU directional cascade mip tracking and dispatch (#1797).
+   * When disabled (e.g. `min` / `FAST_SHADE` where `mipMode === 0`), sector marks and dispatches are O(1) no-ops
+   * with zero allocations or GPU work. Re-enabling marks all currently resident coarse sectors cleanly.
+   */
+  setEnabled(on: boolean, levels?: readonly Level[]) {
+    if (this.destroyed || this.enabled === on) return
+    this.enabled = on
+    this.pending.clear()
+    this.pendingInval.clear()
+    this.builtSectors.clear()
+    this.needsPoolClear = true
+    if (on && levels) {
+      for (let lv = 1; lv <= 5 && lv < levels.length; lv++) {
+        const lvl = levels[lv]
+        if (!lvl) continue
+        const state = lvl.state
+        const top = lvl.top
+        const key = lvl.key
+        for (let slot = 0; slot < state.length; slot++) {
+          if (state[slot] < READY) continue
+          const root = top[slot] >>> 0
+          if (root === 0 || root === UNREADY || (root & UNREADY) !== 0) continue
+          const sx = key[slot * 3 + 0] | 0
+          const sy = key[slot * 3 + 1] | 0
+          const sz = key[slot * 3 + 2] | 0
+          this.markSector(lv, sx, sy, sz, root)
+        }
+      }
+    }
+    this.stats.pending = this.pending.size
+    this.stats.pendingInvalidations = this.pendingInval.size
+  }
+
   /** Enqueues a newly published or modified coarse sector (L1..L5) for GPU directional mip filtering. */
   markSector(level: number, sx: number, sy: number, sz: number, root: number) {
-    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
+    if (this.destroyed || !this.enabled || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
-    // Always invalidate previous slots of this sector so carved/deleted bricks never stay stale.
-    this.pendingInval.set(key, { level, sx, sy, sz })
+    // Only invalidate if this sector already has published slots in the mip table since last clear (#1797).
+    if (this.builtSectors.has(key)) {
+      this.pendingInval.set(key, { level, sx, sy, sz })
+    }
     const r = root >>> 0
     if (r === 0 || r === UNREADY || (r & UNREADY) !== 0) {
       // Transitioned to air or uniform: invalidate only, cancel any pending mixed build.
@@ -252,10 +303,12 @@ export class GpuCascadeMips {
 
   /** Marks an evicted, cleared, or uniform-collapsed sector for slot invalidation. */
   invalidateSector(level: number, sx: number, sy: number, sz: number) {
-    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
+    if (this.destroyed || !this.enabled || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
     this.pending.delete(key)
-    this.pendingInval.set(key, { level, sx, sy, sz })
+    if (this.builtSectors.has(key)) {
+      this.pendingInval.set(key, { level, sx, sy, sz })
+    }
     this.stats.pending = this.pending.size
     this.stats.pendingInvalidations = this.pendingInval.size
   }
@@ -265,7 +318,7 @@ export class GpuCascadeMips {
    * through every resident ancestor cascade `max(1, level + 1) .. 5`.
    */
   markAncestors(levels: readonly Level[], level: number, sx: number, sy: number, sz: number) {
-    if (this.destroyed || this.slotCount < 16) return
+    if (this.destroyed || !this.enabled || this.slotCount < 16) return
     const firstParent = Math.max(1, level + 1)
     for (let pL = firstParent; pL <= 5; pL++) {
       const shift = pL - level
@@ -284,6 +337,7 @@ export class GpuCascadeMips {
   clear() {
     this.pending.clear()
     this.pendingInval.clear()
+    this.builtSectors.clear()
     this.needsPoolClear = true
     this.stats.pending = 0
     this.stats.pendingInvalidations = 0
@@ -291,19 +345,32 @@ export class GpuCascadeMips {
 
   /**
    * Dispatches up to `budget` dirty coarse sectors in strict ascending cascade order (`L1 -> L2 -> L3 -> L4 -> L5`).
-   * Each active level executes 3 separate compute passes (invalidate+reset -> atomic claim -> sole-winner write),
-   * guaranteeing zero write races, immutable children, and transitive ancestor convergence under tight budgets.
+   * Each active level resets claims (via DMA `clearBuffer` when no invalidations are needed, or `cs_invalidate_mip_slots`
+   * when stale slots must be cleared), then runs atomic claim -> sole-winner write.
+   * When `encoder` is supplied (the live frame path), passes encode directly onto the caller's command encoder with
+   * zero extra `queue.submit()` overhead (#1797).
    */
-  dispatch(levels: readonly Level[], poolBuffer: GPUBuffer, budget = MAX_MIP_JOBS_PER_FRAME): number {
-    if (this.destroyed || this.slotCount < 16) return 0
+  dispatch(
+    levels: readonly Level[],
+    poolBuffer: GPUBuffer,
+    budget = MAX_MIP_JOBS_PER_FRAME,
+    encoder?: GPUCommandEncoder,
+  ): number {
+    if (this.destroyed || !this.enabled || this.slotCount < 16) return 0
+    if (encoder !== undefined && encoder === this.lastEncoder) return 0
     if (!this.needsPoolClear && this.pending.size === 0 && this.pendingInval.size === 0) return 0
 
     const cap = Math.max(1, Math.min(budget, MAX_MIP_JOBS_PER_FRAME))
 
     // Bucket up to `cap` build jobs strictly bottom-up (L1..L5) and up to MAX_MIP_INVAL_PER_FRAME invalidations.
-    const buildByLevel: DirtyCascadeSector[][] = [[], [], [], [], []]
-    const invalByLevel: InvalCascadeSector[][] = [[], [], [], [], []]
-    const builtKeys = new Set<string>()
+    const buildByLevel = this.buildByLevelScratch
+    const invalByLevel = this.invalByLevelScratch
+    for (let i = 0; i < 5; i++) {
+      buildByLevel[i]!.length = 0
+      invalByLevel[i]!.length = 0
+    }
+    const builtKeys = this.builtKeysScratch
+    builtKeys.clear()
     let pickedBuilds = 0
     let pickedInvals = 0
 
@@ -313,18 +380,23 @@ export class GpuCascadeMips {
         this.pending.delete(k)
         const lvl = levels[lv]
         if (!lvl || !lvl.holds(item.sx, item.sy, item.sz)) {
-          // Sector was evicted before dispatch; make sure its slots get invalidated.
-          this.pendingInval.set(k, { level: lv, sx: item.sx, sy: item.sy, sz: item.sz })
+          // Sector was evicted before dispatch; make sure its slots get invalidated if previously built.
+          if (this.builtSectors.has(k)) {
+            this.pendingInval.set(k, { level: lv, sx: item.sx, sy: item.sy, sz: item.sz })
+          }
           continue
         }
         const slot = lvl.slot(item.sx, item.sy, item.sz)
         const liveRoot = lvl.top[slot] >>> 0
         if (lvl.state[slot] < READY || liveRoot === 0 || liveRoot === UNREADY || (liveRoot & UNREADY) !== 0) {
-          this.pendingInval.set(k, { level: lv, sx: item.sx, sy: item.sy, sz: item.sz })
+          if (this.builtSectors.has(k)) {
+            this.pendingInval.set(k, { level: lv, sx: item.sx, sy: item.sy, sz: item.sz })
+          }
           continue
         }
-        buildByLevel[lv - 1]!.push({ ...item, root: liveRoot })
+        buildByLevel[lv - 1]!.push({ level: item.level, sx: item.sx, sy: item.sy, sz: item.sz, root: liveRoot })
         builtKeys.add(k)
+        this.builtSectors.add(k)
         // Consume its paired invalidation together with the rebuild so old brick slots clear first.
         if (this.pendingInval.has(k) && pickedInvals < MAX_MIP_INVAL_PER_FRAME) {
           this.pendingInval.delete(k)
@@ -341,6 +413,7 @@ export class GpuCascadeMips {
       for (const [k, inv] of this.pendingInval) {
         if (inv.level !== lv) continue
         this.pendingInval.delete(k)
+        this.builtSectors.delete(k)
         invalByLevel[lv - 1]!.push(inv)
         pickedInvals++
         if (pickedInvals >= MAX_MIP_INVAL_PER_FRAME) break
@@ -353,16 +426,21 @@ export class GpuCascadeMips {
       const parentLevel = lvIdx + 2
       const parent = levels[parentLevel]
       if (!parent) continue
-      const touched = [...buildByLevel[lvIdx]!, ...invalByLevel[lvIdx]!]
-      for (const item of touched) {
-        const px = item.sx >> 1
-        const py = item.sy >> 1
-        const pz = item.sz >> 1
-        const pKey = `${parentLevel}:${px},${py},${pz}`
-        if (builtKeys.has(pKey) || !parent.holds(px, py, pz)) continue
-        const pSlot = parent.slot(px, py, pz)
-        if (parent.state[pSlot] < READY) continue
-        this.markSector(parentLevel, px, py, pz, parent.top[pSlot] >>> 0)
+      const builds = buildByLevel[lvIdx]!
+      const invals = invalByLevel[lvIdx]!
+      for (let pass = 0; pass < 2; pass++) {
+        const list = pass === 0 ? builds : invals
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i]!
+          const px = item.sx >> 1
+          const py = item.sy >> 1
+          const pz = item.sz >> 1
+          const pKey = `${parentLevel}:${px},${py},${pz}`
+          if (builtKeys.has(pKey) || !parent.holds(px, py, pz)) continue
+          const pSlot = parent.slot(px, py, pz)
+          if (parent.state[pSlot] < READY) continue
+          this.markSector(parentLevel, px, py, pz, parent.top[pSlot] >>> 0)
+        }
       }
     }
 
@@ -373,13 +451,8 @@ export class GpuCascadeMips {
 
     let jobCursor = 0
     let invalCursor = 0
-    const levelRanges: {
-      lvIdx: number
-      buildOffset: number
-      buildCount: number
-      invalOffset: number
-      invalCount: number
-    }[] = []
+    const levelRanges = this.levelRangesScratch
+    levelRanges.length = 0
 
     for (let lvIdx = 0; lvIdx < 5; lvIdx++) {
       const builds = buildByLevel[lvIdx]!
@@ -389,7 +462,8 @@ export class GpuCascadeMips {
       const invalOffset = invalCursor
       const childLevel = levels[lvIdx]
 
-      for (const item of builds) {
+      for (let bi = 0; bi < builds.length; bi++) {
+        const item = builds[bi]!
         const w = jobCursor * JOB_WORDS
         this.jobsScratch[w + 0] = item.root >>> 0
         this.jobsScratch[w + 1] = item.level >>> 0
@@ -416,7 +490,8 @@ export class GpuCascadeMips {
         jobCursor++
       }
 
-      for (const inv of invals) {
+      for (let ii = 0; ii < invals.length; ii++) {
+        const inv = invals[ii]!
         const w = invalCursor * INVAL_WORDS
         this.invalScratch[w + 0] = inv.sx | 0
         this.invalScratch[w + 1] = inv.sy | 0
@@ -471,23 +546,32 @@ export class GpuCascadeMips {
       this.device.queue.writeBuffer(this.paramsBuf, 0, this.paramsScratch, 0, levelRanges.length * (PARAMS_STRIDE_BYTES / 4))
     }
 
-    const enc = this.device.createCommandEncoder({ label: 'paged-cascade-mips-enc' })
+    const ownedEncoder = encoder === undefined
+    const enc = encoder ?? this.device.createCommandEncoder({ label: 'paged-cascade-mips-enc' })
+    this.lastEncoder = encoder
     if (this.needsPoolClear) {
       enc.clearBuffer(poolBuffer, this.mipBase * 4, this.slotCount * DIR_MIP_STRIDE_WORDS * 4)
       this.needsPoolClear = false
     }
+    const dynOff = this.dynOffScratch
     for (let i = 0; i < levelRanges.length; i++) {
       const r = levelRanges[i]!
       const lv = r.lvIdx + 1
-      const dynOff = [i * PARAMS_STRIDE_BYTES]
+      dynOff[0] = i * PARAMS_STRIDE_BYTES
       const lvSlots = directionalMipLevelCount(this.slotCount, lv)
 
-      // Pass A: invalidate stale slots for evicted/air/uniform/rebuilt sectors & reset atomic claims.
-      const passInval = enc.beginComputePass({ label: `paged-cascade-mips-inval-L${lv}` })
-      passInval.setPipeline(this.invalPipeline)
-      passInval.setBindGroup(0, this.bindGroup, dynOff)
-      passInval.dispatchWorkgroups(Math.ceil(lvSlots / 64), 1, 1)
-      passInval.end()
+      if (r.invalCount > 0) {
+        // Pass A: invalidate stale slots for evicted/air/uniform/rebuilt sectors & reset atomic claims.
+        const passInval = enc.beginComputePass({ label: `paged-cascade-mips-inval-L${lv}` })
+        passInval.setPipeline(this.invalPipeline)
+        passInval.setBindGroup(0, this.bindGroup, dynOff)
+        passInval.dispatchWorkgroups(Math.ceil(lvSlots / 64), 1, 1)
+        passInval.end()
+      } else if (r.buildCount > 0) {
+        // Zero-invalidation fast path: clear atomic claims directly via DMA instead of a full-table compute pass (#1797).
+        const lvBase = directionalMipLevelBase(this.slotCount, lv)
+        enc.clearBuffer(this.claimsBuf, lvBase * 4, lvSlots * 4)
+      }
 
       if (r.buildCount > 0) {
         // Pass B: deterministic atomic slot claim (zero write race on hash collisions).
@@ -505,7 +589,9 @@ export class GpuCascadeMips {
         passWrite.end()
       }
     }
-    this.device.queue.submit([enc.finish()])
+    if (ownedEncoder) {
+      this.device.queue.submit([enc.finish()])
+    }
     this.stats.dispatches++
     this.stats.sectorsBuilt += jobCursor
     this.stats.sectorsInvalidated += invalCursor
@@ -517,10 +603,12 @@ export class GpuCascadeMips {
     this.destroyed = true
     this.pending.clear()
     this.pendingInval.clear()
+    this.builtSectors.clear()
     this.stats.pending = 0
     this.stats.pendingInvalidations = 0
     this.bindGroup = undefined
     this.boundPool = undefined
+    this.lastEncoder = undefined
     this.paramsBuf.destroy()
     this.jobsBuf.destroy()
     this.invalBuf.destroy()

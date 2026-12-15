@@ -621,6 +621,7 @@ export class World {
   private frameUploadBytes = 0
   private pagedReclaims = 0
   private flushEpoch = 0
+  private flushedLevelsScratch: boolean[] = []
   /** Words a level takes in the top buffer (level 0's length; kept for uniform-grid callers). */
   readonly stride: number
   /** Starting word offset of each level's section in `topBuffer` (#1654). */
@@ -4413,7 +4414,9 @@ export class World {
       if (now >= this.fadeUntil) this.fadeUntil = 0
     }
     let ready = 0, wanted = 0, flying = 0, stale = 0, wholeLevels = 0
-    const flushedLevels = this.levels.map(() => false)
+    const flushedLevels = this.flushedLevelsScratch
+    flushedLevels.length = this.levels.length
+    for (let i = 0; i < this.levels.length; i++) flushedLevels[i] = false
     for (const level of this.levels) {
       if (level.dirty) {
         this.unready(level)

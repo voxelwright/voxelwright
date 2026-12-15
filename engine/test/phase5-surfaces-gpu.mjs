@@ -235,11 +235,15 @@ try {
       const state = new Uint8Array(Math.max(1, entries.length))
       const provisional = new Uint8Array(Math.max(1, entries.length))
       const top = new Uint32Array(Math.max(1, entries.length))
+      const key = new Int32Array(Math.max(1, entries.length) * 3)
       entries.forEach(([sx, sy, sz, root], i) => {
         keyMap.set(`${sx},${sy},${sz}`, i)
         state[i] = READY
         provisional[i] = 0
         top[i] = root >>> 0
+        key[i * 3 + 0] = sx
+        key[i * 3 + 1] = sy
+        key[i * 3 + 2] = sz
       })
       return {
         index,
@@ -249,6 +253,7 @@ try {
         state,
         provisional,
         top,
+        key,
       }
     }
 
@@ -629,6 +634,30 @@ try {
       [0, -256 * 64, 0, 1, 1, 0, 0],
       [0, 768 * 64, 0, 1, 1, 0, 0],
     ])
+
+    // 4E. #1797: GpuCascadeMips disabled gating (min tier) & caller-supplied GPUCommandEncoder path (zero extra queue.submit).
+    const dispatchesBeforeDisable = cascadeMips.stats.dispatches
+    cascadeMips.setEnabled(false)
+    cascadeMips.markSector(1, 0, -256, 0, rootNegY)
+    const disabledBuilt = cascadeMips.dispatch(negYLevels, poolBuf, 16)
+    const disabledCheck = {
+      built: disabledBuilt,
+      pending: cascadeMips.stats.pending,
+      pendingInval: cascadeMips.stats.pendingInvalidations,
+      dispatchesDelta: cascadeMips.stats.dispatches - dispatchesBeforeDisable,
+    }
+    cascadeMips.setEnabled(true, negYLevels)
+    const extEnc = device.createCommandEncoder({ label: 'p5-ext-mip-enc' })
+    const origSubmit = device.queue.submit.bind(device.queue)
+    let extraSubmits = 0
+    device.queue.submit = (...args) => { extraSubmits++; return origSubmit(...args) }
+    const extBuilt = cascadeMips.dispatch(negYLevels, poolBuf, 16, extEnc)
+    // A second dispatch on the exact same encoder must no-op (prevents jobsBuf/paramsBuf overwrite race).
+    const dupBuilt = cascadeMips.dispatch(negYLevels, poolBuf, 16, extEnc)
+    device.queue.submit = origSubmit
+    origSubmit([extEnc.finish()])
+    const [afterExtEnc] = await queryMips([[0, -256 * 64, 0, 1, 1, 0, 0]])
+    const extEncCheck = { extraSubmits, extBuilt, dupBuilt, valid: afterExtEnc.valid, red: afterExtEnc.albedo[0] }
     const dsMod = device.createShaderModule({
       label: 'p5-vxshader-deferred',
       code: /* wgsl */ `
@@ -737,6 +766,7 @@ try {
       st.canF16 = useF16
       st.canGroundTrails = true
       st.WATER_CAUSTICS_WGSL = WATER_CAUSTICS_WGSL
+      st.isPhone = false
       st.waterCausticsBinding = waterCausticsBinding
       st.world = {
         stride: 1024,
@@ -761,6 +791,44 @@ try {
     }
     const baseProd = await makeProdPipelineCheck(false)
     const sfProd = await makeProdPipelineCheck(true)
+    const phoneProd = await (async () => {
+      const st = new MarchState()
+      st.device = device
+      st.format = 'rgba16float'
+      st.hasCompute = true
+      st.canF16 = useF16
+      st.behind = false
+      st.isPhone = true
+      st.fastShadeOn = false
+      st.autotileOn = true
+      st.gtaoWanted = true
+      st.splitReflOn = false
+      st.brickSurfaceEnabled = false
+      st.groundTrailsEnabled = false
+      st.foliageShadeEnabled = false
+      st.upperWindowEnabled = true
+      st.layeredAsphaltEnabled = false
+      st.podiumBoot = false
+      st.F = GPUShaderStage.FRAGMENT
+      st.shadeExtraConstants = {}
+      st.WATER_CAUSTICS_WGSL = WATER_CAUSTICS_WGSL
+      st.waterCausticsBinding = waterCausticsBinding
+      st.world = {
+        stride: 1024,
+        levels: Array.from({ length: 6 }, () => ({ grid: [16, 8, 16] })),
+        options: { grid: [16, 8, 16], fine: 0, bricks: true, brickmap: true, pagedCore: wasmMod, surveyedWalls: true, fineSun: false },
+      }
+      createLayouts(st)
+      const src = shadeCode(st.world, shadeDepsFor(st, useF16), useF16, false, true)
+      const mod = device.createShaderModule({ label: 'p5-prod-phone', code: src })
+      const info = await mod.getCompilationInfo()
+      const errs = info.messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}:${m.linePos} ${m.message}`)
+      const highPipe = await shading(st, mod, false, true, false)
+      st.fastShadeOn = true
+      st.autotileOn = false
+      const minPipe = await shading(st, mod, false, false, false)
+      return { errors: errs, highOk: Boolean(highPipe), minOk: Boolean(minPipe) }
+    })()
 
     // Real end-to-end Pass 2 draw + pixel readback through production `marcher()`!
     // Build a 1-sector L0 + 1-sector L1 scene at sector (0,0,0) with:
@@ -1049,11 +1117,14 @@ try {
         afterCascadeL3,
         inRangeNegY,
         outRangePosY,
+        disabledCheck,
+        extEncCheck,
       },
       mipStats,
       tierOutputs,
       baseProd,
       sfProd,
+      phoneProd,
       useF16,
       renderedPixels: {
         skyDay: skyDay.rgba,
@@ -1085,6 +1156,8 @@ try {
     `production march-shade GPURenderPipeline (pagedCore=true, f16=${result.useF16}) builds cleanly with full 4-group layout`)
   check(result.sfProd.errors.length === 0 && result.sfProd.pipelineCreated,
     `production march-shade GPURenderPipeline (pagedCore=true, surveyedWalls=true, f16=${result.useF16}) builds cleanly with full 4-group layout`)
+  check(result.phoneProd.errors.length === 0 && result.phoneProd.highOk && result.phoneProd.minOk,
+    `phone march-shade GPURenderPipelines (INLINE_REFL=0, SUN_SHADOW_TRACE=0, high+min) compile cleanly with shadeTrace DCE`)
 
   // Test 1: Arbitrary 65K RGB565/PBR round-trip
   const u = result.unpackedT1
@@ -1139,6 +1212,10 @@ try {
     `eviction invalidates stale slots and budget=1 dispatches propagate L0 -> L1 -> L2 -> L3 cleanly (evict=${sd.afterEvictL1.valid}, L1=${sd.afterUpdateL1.valid}/${sd.afterUpdateL1.albedo[2].toFixed(2)}, L2=${sd.afterCascadeL2.valid}/${sd.afterCascadeL2.albedo[2].toFixed(2)}, L3=${sd.afterCascadeL3.valid}/${sd.afterCascadeL3.albedo[2].toFixed(2)})`)
   check(sd.inRangeNegY.valid && sd.inRangeNegY.albedo[0] > 0.80 && !sd.outRangePosY.valid,
     `out-of-range mip coord (0,768,0) fails closed without aliasing in-range (0,-256,0)`)
+  check(sd.disabledCheck.built === 0 && sd.disabledCheck.pending === 0 && sd.disabledCheck.pendingInval === 0 && sd.disabledCheck.dispatchesDelta === 0,
+    `GpuCascadeMips setEnabled(false) drains queues and skips all dispatches on min tier (#1797)`)
+  check(sd.extEncCheck.extraSubmits === 0 && sd.extEncCheck.extBuilt === 1 && sd.extEncCheck.dupBuilt === 0 && sd.extEncCheck.valid && sd.extEncCheck.red > 0.80,
+    `GpuCascadeMips encodes onto caller command encoder with 0 extra queue.submit calls and rebuilds on re-enable (#1797)`)
 
   // Test 5: .vxshader deferred_surface tiers
   const to = result.tierOutputs

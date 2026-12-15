@@ -45,7 +45,7 @@ import {
 } from '../../../../../engine/page/taa-config.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { VolumetricClouds } from '../../../../../engine/page/volumetric-clouds.ts'
-import { legacyFeaturesOf, legacyPresetOf, probeSizeFor, scaleRangeFor } from './boot.ts'
+import { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MIN_SCALE, legacyFeaturesOf, legacyPresetOf, probeSizeFor, scaleRangeFor } from './boot.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -326,7 +326,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   // governor) or the Settings pin it, pacing's dynamic resolution governor (res-governor.ts, #704) sets it each frame:
   // fewer pixels when a view is dear, so the frame rate holds, and all of them when it is cheap.
   const fixed = query.has('scale')
-  let scale = bounded(query.get('scale'), phone ? 0.5 : 0.75, 0.25, 1.5)
+  let scale = bounded(query.get('scale'), phone ? CRISP_PHONE_MIN_SCALE : CRISP_DESKTOP_MIN_SCALE, 0.25, 1.5)
   // `?scale=` pins the governor for the visit; otherwise the page opens at the governor's scale.
   if (fixed) pacing.governor.pin(scale)
   else scale = pacing.governor.scale
@@ -734,8 +734,16 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setVolCloudsEnabled(nextVolCloudsEnabled)
     setFroxelFogEnabled(nextFroxelFogEnabled)
     if (!sharpPinned && !userSetSharpness) taaSharpness = spec.taaSharp && !features.fastShade ? 0.34 : 0
-    pacing.governor.setRange(rangeFor(upscaleMode, tier, features), prev !== tier)
-    if (steered()) scale = pacing.governor.scale
+    const nextRange = rangeFor(upscaleMode, tier, features)
+    pacing.governor.setRange(nextRange, prev !== tier)
+    if (steered()) {
+      scale = pacing.governor.scale
+    } else if (!fixed && prev !== tier && (tier === 'min' || features.fastShade) && scale < nextRange.min) {
+      // Switching into `min` / `fastShade` already caps backing pixels to 480k px; do not inherit a lower
+      // manual scale (e.g. 0.5–0.67 from `high`'s 1.6M px canvas) into compounded blurry mush (#1598, #1797).
+      scale = nextRange.min
+      pacing.governor.pin(scale)
+    }
     deps.onCharPbrLod?.(features.fastShade ? 'low' : spec.charPbrLod)
     if (prev !== tier) {
       getTelemetry()?.event('graphics_changed', { from: prev, to: tier })

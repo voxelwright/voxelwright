@@ -59,6 +59,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.WATER_CAUSTICS_BYTES = waterModule.WATER_CAUSTICS_BYTES
 
   const isPhone = options?.phone ?? (DEVICE === 'phone')
+  st.isPhone = isPhone
   st.detailedRain = (options?.detailedRain ?? !isPhone) && !isPhone
   st.gtaoWanted = options?.gtao ?? (gtaoQuery === '1' || (gtaoQuery !== '0' && BUDGET.gtao))
   st.giOn = options?.gi ?? (giQuery === '1' || (giQuery !== '0' && BUDGET.gi))

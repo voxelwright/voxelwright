@@ -7,7 +7,7 @@ import type { World } from '../world.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
 export function shadeFinishWgsl(world: World, probe: boolean): string {
-  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f) -> vec3f {
+  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f${world.options.pagedCore ? ', pSurf: PagedSurface' : ''}) -> vec3f {
   let m = looks.material[11u];
   let ci = (kind >> 8u) & 255u;
   let lvh = g.level[level];
@@ -17,16 +17,12 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   var paneMet = 0.0;
   var paneGlow = 0.0;
   var panePaged = false;
-  if ((kind & 64u) == 0u) {
-    let pSh = pagedSurfaceHitAt(cell - lvh.cells, level);
-    let pSurf = pagedUnpackSurface(pSh.x);
-    if (pSurf.valid && pSurf.materialClass == 11u) {
-      panePaged = true;
-      albedo = select(pSurf.albedo, m.colour, ci >= ${UPPER_WINDOW_CI_MIN}u);
-      paneRough = pSurf.roughness;
-      paneMet = pSurf.metallic;
-      paneGlow = pSurf.emissive;
-    }
+  if (pSurf.valid && pSurf.materialClass == 11u) {
+    panePaged = true;
+    albedo = select(pSurf.albedo, m.colour, ci >= ${UPPER_WINDOW_CI_MIN}u);
+    paneRough = pSurf.roughness;
+    paneMet = pSurf.metallic;
+    paneGlow = pSurf.emissive;
   }
   if (!panePaged) {
     albedo = paint(kind, cell * i32(1u << level), n, select(0.0, 1.0, level == 0u), qc, select(0.0, 1.0 / (max(t, 1.0) * g.pixel), level == 0u));
@@ -375,7 +371,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let pane1Cell = vec3i(floor((g.eye + rd * (pane1T + 0.001 / lv1.scale) - lv1.boxMin) * lv1.scale)) + lv1.cells;
     var n1 = unpackFace(pFace);
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV);
+    ${world.options.pagedCore ? `var pane1Surf = PagedSurface(vec3f(0.0), 0.08, 0.0, 0.0, 11u, false, false, false);
+    if ((pane1Kind & 64u) == 0u) {
+      pane1Surf = pagedUnpackSurface(pagedSurfaceHitAt(pane1Cell - lv1.cells, pane1Level).x);
+    }
+    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf);` : `var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV);`}
     var lamp1 = 0.0;
     if (NIGHT && g.weather.z > 0.0) {
       let fine1 = pane1Cell * i32(1u << pane1Level);
@@ -406,12 +406,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       add1 += sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * 0.8 * mir1;
     }
     ${world.options.pagedCore ? `var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
-    if ((pane1Kind & 64u) == 0u && pCi < ${UPPER_WINDOW_CI_MIN}u) {
-      let tSurf = pagedUnpackSurface(pagedSurfaceHitAt(pane1Cell - lv1.cells, pane1Level).x);
-      if (tSurf.valid && tSurf.materialClass == 11u) {
-        let absorb = max(vec3f(1.0) - clamp(tSurf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
-        paneThroughCol = exp(-absorb * (pThick + 0.5) * 0.45);
-      }
+    if ((pane1Kind & 64u) == 0u && pCi < ${UPPER_WINDOW_CI_MIN}u && pane1Surf.valid && pane1Surf.materialClass == 11u) {
+      let absorb = max(vec3f(1.0) - clamp(pane1Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
+      paneThroughCol = exp(-absorb * (pThick + 0.5) * 0.45);
     }
     var through1 = paneThroughCol * 0.94 * (1.0 - mir1) * (1.0 - lamp1);` : 'var through1 = glassTint(pane1Kind, pThick + 0.5) * 0.94 * (1.0 - mir1) * (1.0 - lamp1);'}
     let across1 = 1.0 / (lv1.scale * max(pane1T, 1.0) * g.pixel);
@@ -612,7 +609,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               skyShown = false;
             }
           }
-        } else if (ask && !FAST_SHADE) { skyShown = false; }
+        } else if (INLINE_REFL && ask && !FAST_SHADE) { skyShown = false; }
         if (skyShown || !LAZY_MIRROR_SKY) {
           if (waterDay >= 0.999) {
             seen = max(skyWaterBasePhys(safe), vec3f(0.0));
@@ -621,7 +618,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             if (waterDay > 0.001) { seen = mix(seen, max(skyWaterBasePhys(safe), vec3f(0.0)), waterDay); }
           }
         }
-        if (!SPLIT_REFL && ask && !FAST_SHADE) {
+        if (!SPLIT_REFL && INLINE_REFL && ask && !FAST_SHADE) {
           let traceDir = select(safe, select(ggxSampleDir(rd, n, effRough, vec2u(px), 0u), safe, effRough < 0.08), !isWater && !glass);
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);

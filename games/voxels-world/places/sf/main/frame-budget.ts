@@ -19,10 +19,16 @@ export function governorBudgetMs(pacing: Pick<PacingFeature, 'interval' | 'refre
   return Math.max(REFRESH_MIN_MS, Math.min(target, cap))
 }
 
-/** Scales post-boot column upload budget gently from 2.0 ms up to 3.25 ms during fast driving backlogs. */
-export function worldTakeBudgetMs(eyeSpeed: number, wanted: number): number {
-  if (!(eyeSpeed > 6) || wanted <= 8) return 2.0
+/**
+ * Scales post-boot column upload budget gently during fast driving backlogs.
+ * Phones cap the main-thread upload slice (`1.0..1.5 ms`, vs `2.0..3.25 ms` on desktop) so 4-core
+ * mobile SoCs sharing workers with rAF do not spike into 25-40 ms driving frame stalls (#1797).
+ */
+export function worldTakeBudgetMs(eyeSpeed: number, wanted: number, phone = false): number {
+  const base = phone ? 1.0 : 2.0
+  const extra = phone ? 0.5 : 1.25
+  if (!(eyeSpeed > 6) || wanted <= 8) return base
   const speedShare = Math.min(1, (eyeSpeed - 6) / 24)
   const backlogShare = Math.min(1, (wanted - 8) / 48)
-  return 2.0 + 1.25 * speedShare * backlogShare
+  return base + extra * speedShare * backlogShare
 }

@@ -135,45 +135,67 @@ fn sampleDirectionalMip(
     return out;
   }
   // Anisotropic 6-face blend weighted by squared normal projections (Crassin 2011).
+  // Skip zero-weight axes (~95% of SF voxel faces are axis-aligned) to cut random pool loads 3x and pow() calls 4x (#1797).
   let n2 = n * n;
   let wSum = max(n2.x + n2.y + n2.z, 1e-5);
   let wx = n2.x / wSum;
   let wy = n2.y / wSum;
   let wz = n2.z / wSum;
 
-  let fx = ${pool}[base + 2u + select(1u, 0u, n.x >= 0.0)];
-  let fy = ${pool}[base + 2u + select(3u, 2u, n.y >= 0.0)];
-  let fz = ${pool}[base + 2u + select(5u, 4u, n.z >= 0.0)];
+  var colAcc = vec3f(0.0);
+  var colOpAcc = vec3f(0.0);
+  var cwSum = 0.0;
+  var opAcc = 0.0;
+  var emiAcc = 0.0;
 
-  let ox = f32((fx >> 16u) & 255u) * (1.0 / 255.0);
-  let oy = f32((fy >> 16u) & 255u) * (1.0 / 255.0);
-  let oz = f32((fz >> 16u) & 255u) * (1.0 / 255.0);
-
-  let cx = dirMipDecodeRgb565(fx & 65535u);
-  let cy = dirMipDecodeRgb565(fy & 65535u);
-  let cz = dirMipDecodeRgb565(fz & 65535u);
-
-  let ex = f32((fx >> 24u) & 255u) * (4.0 / 255.0);
-  let ey = f32((fy >> 24u) & 255u) * (4.0 / 255.0);
-  let ez = f32((fz >> 24u) & 255u) * (4.0 / 255.0);
+  if (wx > 1e-4) {
+    let fx = ${pool}[base + 2u + select(1u, 0u, n.x >= 0.0)];
+    let ox = f32((fx >> 16u) & 255u) * (1.0 / 255.0);
+    let cx = dirMipDecodeRgb565(fx & 65535u);
+    let ex = f32((fx >> 24u) & 255u) * (4.0 / 255.0);
+    let cwx = wx * ox;
+    colAcc += cx * wx;
+    colOpAcc += cx * cwx;
+    cwSum += cwx;
+    opAcc += ox * wx;
+    emiAcc += ex * wx;
+  }
+  if (wy > 1e-4) {
+    let fy = ${pool}[base + 2u + select(3u, 2u, n.y >= 0.0)];
+    let oy = f32((fy >> 16u) & 255u) * (1.0 / 255.0);
+    let cy = dirMipDecodeRgb565(fy & 65535u);
+    let ey = f32((fy >> 24u) & 255u) * (4.0 / 255.0);
+    let cwy = wy * oy;
+    colAcc += cy * wy;
+    colOpAcc += cy * cwy;
+    cwSum += cwy;
+    opAcc += oy * wy;
+    emiAcc += ey * wy;
+  }
+  if (wz > 1e-4) {
+    let fz = ${pool}[base + 2u + select(5u, 4u, n.z >= 0.0)];
+    let oz = f32((fz >> 16u) & 255u) * (1.0 / 255.0);
+    let cz = dirMipDecodeRgb565(fz & 65535u);
+    let ez = f32((fz >> 24u) & 255u) * (4.0 / 255.0);
+    let cwz = wz * oz;
+    colAcc += cz * wz;
+    colOpAcc += cz * cwz;
+    cwSum += cwz;
+    opAcc += oz * wz;
+    emiAcc += ez * wz;
+  }
 
   // Opacity-weighted face color prevents zero-opacity empty faces from causing dark-edge bleed.
-  let cwx = wx * ox;
-  let cwy = wy * oy;
-  let cwz = wz * oz;
-  let cwSum = cwx + cwy + cwz;
-  let faceAlb = select(
-    cx * wx + cy * wy + cz * wz,
-    (cx * cwx + cy * cwy + cz * cwz) / max(cwSum, 1e-5),
-    cwSum > 1e-4,
-  );
+  let faceAlb = select(colAcc, colOpAcc / max(cwSum, 1e-5), cwSum > 1e-4);
 
   let w8 = ${pool}[base + 8u];
   out.valid = true;
   out.albedo = faceAlb;
-  out.opacity = clamp(ox * wx + oy * wy + oz * wz, 0.0, 1.0);
-  out.emissive = ex * wx + ey * wy + ez * wz;
-  out.emissiveTint = dirMipDecodeRgb565(w8 & 65535u);
+  out.opacity = clamp(opAcc, 0.0, 1.0);
+  out.emissive = emiAcc;
+  if (emiAcc > 0.005) {
+    out.emissiveTint = dirMipDecodeRgb565(w8 & 65535u);
+  }
   out.sggxRough = clamp(0.045 + f32((w8 >> 16u) & 255u) * (0.955 / 255.0), 0.045, 1.0);
   out.sggxConc = f32((w8 >> 24u) & 15u) * (1.0 / 15.0);
   out.recessContrast = f32((w8 >> 28u) & 15u) * (1.0 / 15.0);

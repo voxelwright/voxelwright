@@ -514,6 +514,17 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     // Align directional cascade mip tier with engine-architecture.md:
     // 0 = min (linear), 1 = med/phone (6-face + emissive), 2 = high (+ SGGX), 3 = ultra (+ recess).
     const mipMode = tier === 'min' ? 0 : (tier === 'med' || constrained) ? 1 : tier === 'high' ? 2 : 3
+    if (!extra?.preserveHistory) {
+      // Encode Plane 3 directional mips onto the main frame encoder once per frame when active,
+      // and disable tracking/dispatch completely on `min` (`mipMode === 0`) so streaming never stalls 60 fps (#1797).
+      st.world.paged.syncCascadeMips?.(
+        st.world.levels,
+        st.world.poolBuffer,
+        mipMode > 0,
+        st.isPhone ? 4 : 16,
+        runCompute ? encoder : undefined,
+      )
+    }
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32] = mip.mipBase >>> 0
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 1] = mip.slotCount >>> 0
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 2] = mipMode >>> 0

@@ -215,6 +215,8 @@ export function shadeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean
     constants: {
       MIRRORS: mirrors && !isUnder ? 1 : 0,
       SPLIT_REFL: mirrors && useSplitRefl && !isUnder && !readback ? 1 : 0,
+      INLINE_REFL: st.isPhone ? 0 : 1,
+      SUN_SHADOW_TRACE: st.isPhone ? 0 : 1,
       FOGGY: foggy ? 1 : 0,
       NIGHT: night ? 1 : 0,
       UNDERWATER: isUnder ? 1 : 0,
