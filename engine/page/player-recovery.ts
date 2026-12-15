@@ -60,8 +60,11 @@ export function shoreNear(map: MapData, from: Column): Column | null {
   return best
 }
 
-/** World coordinates are in cells. A landing needs dry support, a flat footprint, and an empty body volume. */
-export function landingAt(g: RecoveryGround, x: number, z: number, body: Footprint, bay: boolean, level?: number): Landing | null {
+/**
+ * World coordinates are in cells. A landing needs dry support, a flat footprint, and an empty body volume. `consider`
+ * can turn a place down before its body volume is read, which for a car is most of the cost.
+ */
+export function landingAt(g: RecoveryGround, x: number, z: number, body: Footprint, bay: boolean, level?: number, consider?: (x: number, z: number) => boolean): Landing | null {
   const { radius, height, rise } = body
   if (!g.loaded(x, z, radius)) return null
   // A destination belongs at street height unless an Unstuck request came from another level.
@@ -86,7 +89,7 @@ export function landingAt(g: RecoveryGround, x: number, z: number, body: Footpri
     const under = g.kind(wx, f - 1, wz)
     if (!under || (under & 15) === 5) return null
   }
-  if (g.occupied(x, floor, z, radius, height)) return null
+  if (consider?.(x, z) === false || g.occupied(x, floor, z, radius, height)) return null
   return { x, y: floor, z }
 }
 
@@ -103,10 +106,9 @@ for (let z = -LANDING_REACH; z <= LANDING_REACH; z += LANDING_STEP) {
 
 /**
  * The nearest landing to `from` inside the search disc. With `accept`, the nearest landing it approves wins, and the
- * nearest valid one is the fallback, so a place with no approved landing still gets someone. `skip` passes over a
- * point before its body volume is read, which for a car is most of the cost.
+ * nearest valid one is the fallback, so a place with no approved landing still gets someone. `consider` is `landingAt`'s.
  */
-export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, level?: number, accept?: (land: Landing) => boolean, skip?: (x: number, z: number) => boolean): Landing | null {
+export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, level?: number, accept?: (land: Landing) => boolean, consider?: (x: number, z: number) => boolean): Landing | null {
   const cx = Math.round(center.x), cz = Math.round(center.z)
   const points = offsets.map((o) => {
     const x = cx + o.x, z = cz + o.z
@@ -114,8 +116,8 @@ export function findLanding(g: RecoveryGround, center: Column, from: Column, bod
   }).sort((a, b) => a.distance - b.distance)
   let closestLevel: Landing | null = null, unapproved: Landing | null = null
   for (const p of points) {
-    if (p.distance < minDistance ** 2 || skip?.(p.x, p.z)) continue
-    const land = landingAt(g, p.x, p.z, body, bay, level)
+    if (p.distance < minDistance ** 2) continue
+    const land = landingAt(g, p.x, p.z, body, bay, level, consider)
     if (!land) continue
     if (level === undefined || Math.abs(land.y - level) <= body.rise) {
       if (!accept || accept(land)) return land
@@ -285,9 +287,13 @@ function wayOuts(g: RecoveryGround, center: Column, body: Footprint, bay: boolea
     for (const at of walked.keys()) judged[at] = mark
     return way
   }
-  /** What an earlier walk found here, or null. */
-  const known = (x: number, z: number): WayOut | null => verdicts[judged[(z - z0) / WALK_STEP * side + (x - x0) / WALK_STEP] - 1] ?? null
-  return { known, of: (land: Landing): WayOut => known(land.x, land.z) ?? walk((land.z - z0) / WALK_STEP * side + (land.x - x0) / WALK_STEP, land.y) }
+  /** The way out from a point of the grid. A place where a body cannot stand has none. */
+  return (x: number, z: number): WayOut => {
+    const at = (z - z0) / WALK_STEP * side + (x - x0) / WALK_STEP
+    if (judged[at]) return verdicts[judged[at] - 1]
+    const y = floorAt(x, z)
+    return Number.isFinite(y) ? walk(at, y) : 'sealed'
+  }
 }
 
 /**
@@ -296,17 +302,18 @@ function wayOuts(g: RecoveryGround, center: Column, body: Footprint, bay: boolea
  * Not for decks or tunnels, whose floor the street-level ground query cannot judge.
  */
 export function findOpenLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0): OpenLanding | null {
-  const ways = wayOuts(g, center, body, bay)
+  const wayFrom = wayOuts(g, center, body, bay)
+  // A landing is worth its way out, and one more with clear ground ahead.
+  const worthOf: Record<WayOut, number> = { open: 4, unknown: 2, sealed: 0 }
   let best: OpenLanding | null = null, worth = -1
   findLanding(g, center, from, body, bay, minDistance, undefined, (land) => {
-    const way = ways.of(land)
-    // Nothing here can beat a landing already in hand, so do not look around from it.
-    const most = way === 'open' ? 4 : way === 'unknown' ? 2 : 0
-    if (most + 1 <= worth) return false
-    const value = most + (opensOnto(g, land, body, bay) ? 1 : 0)
+    const way = wayFrom(land.x, land.z)
+    const value = worthOf[way] + (opensOnto(g, land, body, bay) ? 1 : 0)
     if (value > worth) { best = { ...land, way }; worth = value }
-    return value === 5
-  }, (x, z) => worth >= 0 && ways.known(x, z) === 'sealed')
+    return value === worthOf.open + 1
+  },
+  // With a landing in hand, the walk decides first: it costs far less than reading a car's body volume.
+  (x, z) => worth < 0 || worthOf[wayFrom(x, z)] + 1 > worth)
   return best
 }
 

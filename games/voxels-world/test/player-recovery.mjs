@@ -124,6 +124,16 @@ test('Unstuck from inside a courtyard gets out of it, on foot and in a car', () 
   }
 })
 
+test('a search that cannot see a way out reads few body volumes, so a car does not freeze the page', () => {
+  // A car's body volume takes about 60 ms to read in the city, and this disc holds thousands of landings.
+  let reads = 0
+  const yard = courtyard(), car = { radius: 34, height: 28, rise: 5 }
+  const cold = { ...yard, loaded: (x, z, radius) => Math.hypot(x, z) + radius < 550, street: () => null, occupied: (...box) => { reads++; return yard.occupied(...box) } }
+  const land = findOpenLanding(cold, { x: 250, z: 0 }, { x: 250, z: 0 }, car, false)
+  equal(land?.way, 'unknown')
+  ok(reads < 100, `${reads} body volumes read`)
+})
+
 test('ground that has not loaded is neither a way out nor a wall', () => {
   // Nothing past 10 m has loaded, so the courtyard's wall cannot be seen.
   const cold = { ...courtyard(), loaded: (x, z, radius) => Math.hypot(x, z) + radius < 100 }
