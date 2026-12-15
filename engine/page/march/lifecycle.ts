@@ -208,6 +208,8 @@ export function destroyMarcher(st: MarchState) {
   safe(() => st.gtaoPass?.destroy()); st.gtaoPass = null
   safe(() => st.voxelizer?.destroy()); st.voxelizer = null
   safe(() => st.ownedDecals?.destroy()); st.ownedDecals = null
+  safe(() => st.ownedDynamicSbv?.destroy()); st.ownedDynamicSbv = null
+  st.extDynamicSbv = null
   safe(() => st.envProbe?.destroy()); st.envProbe = null
   safe(() => st.pendingEnvProbe?.destroy()); st.pendingEnvProbe = null
   safe(() => st.photoPass?.destroy()); st.photoPass = null
@@ -384,6 +386,7 @@ export function setExternalPasses(st: MarchState, ext: MarcherExternalPasses) {
   if (ext.froxelFog !== undefined) st.extFroxelFog = ext.froxelFog ?? null
   if (ext.rewind !== undefined) st.extRewind = ext.rewind ?? null
   if (ext.voxelBvh !== undefined) st.extVoxelBvh = ext.voxelBvh ?? null
+  if (ext.dynamicSbv !== undefined) st.extDynamicSbv = ext.dynamicSbv ?? null
   if (ext.decalSystem !== undefined) st.extDecals = ext.decalSystem ?? null
   if (ext.sdfSculpt !== undefined) st.self.setSdfSculpt(ext.sdfSculpt ?? null)
   if (changedBind1) rebuildShadeBind1(st)

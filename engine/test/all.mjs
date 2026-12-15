@@ -153,6 +153,8 @@ let checks = [
   ['brickmap-bmd2', 'node', ['--test', 'test/brickmap-bmd2.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
+  ['dynamic-sbv-abi', 'node', ['test/dynamic-sbv-abi.mjs'], false, here, { noCore: true }],
+  ['dynamic-sbv-gpu', 'node', ['test/dynamic-sbv-gpu.mjs'], true, here, { noCore: true }],
   ['brickmap-live', 'node', ['test/brickmap-live.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],
   ['gpu-driven-culling', 'node', ['test/gpu-driven-culling.mjs'], true],
