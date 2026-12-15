@@ -141,6 +141,9 @@ test('SF loads all four kits after the initial client imports', async t => {
   assert.ok(existsSync(join(out, 'assets', result.landingScript)))
   const writer = result.entryFiles['paged-worker']
   assert.ok(writer && existsSync(join(out, 'assets', writer)), 'the paged world worker is an addressable entry')
+  for (const path of Object.keys(graph.inputs)) {
+    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.mjs|sf\/character-render\.mjs)/, 'Motion Lab stays offline')
+  }
   const outputs = graph.outputs
   const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/places/sf/client.ts')
   assert.ok(main)
