@@ -1247,7 +1247,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
       gtao: true,
       gi: false,
       sparseVis: true,
-      splitRefl: false,
+      splitRefl: true,
       fastShade: false,
       phone: false,
     })
@@ -1381,9 +1381,10 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
       'husk-view async warmShadowPipelineFor does not resurrect pipelines after destroyShadow()')
     const tier2Src7 = readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
     const warmIdx = tier2Src7.indexOf('await hs.warm(gpu.sceneFormat)')
+    const preloadIdx = tier2Src7.indexOf('hs.preloadFleetLod2()')
     const pubIdx = tier2Src7.indexOf('setHuskStreet(hs)')
-    check(warmIdx > 0 && pubIdx > warmIdx,
-      'main/tier2.ts awaits hs.warm() before publishing setHuskStreet(hs) (#1796)')
+    check(warmIdx > 0 && preloadIdx > warmIdx && pubIdx > preloadIdx && /catch\s*\(warmErr\)\s*\{\s*hs\.unload\(\)/.test(tier2Src7),
+      'main/tier2.ts awaits hs.warm() with unload-on-error before preloadFleetLod2() and setHuskStreet(hs) (#1796)')
   }
 
   // 7j. Review Finding #7: march.whenWarm() waits for secondary reflNightLoading before resolving.
@@ -1460,14 +1461,17 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
       fastShade: false,
       phone: false,
     })
-    // First interactive frame requests night while night is held -> falls back to boot daytime pipeline.
+    // First interactive frame requests night after switching to fastShade while night is held -> falls back to boot daytime pipeline.
+    // Reported shadeDrawn.key must preserve the actual boot pipeline's key (not reconstruct from mutated fastShade/autotile flags).
+    mDiag.fastShade = true
     mDiag.light([0, -0.3, 0.95], 0, 1)
     {
       const enc = diagDev.createCommandEncoder()
       mDiag.draw(enc, target, view, SHADOWS | MIRRORS, 0)
     }
-    check(mDiag.shadeDrawn.wanted === false && !mDiag.shadeDrawn.key.includes('night'),
-      `boot fallback reports wanted=false and fallback day key (got wanted=${mDiag.shadeDrawn.wanted}, key=${mDiag.shadeDrawn.key})`)
+    check(mDiag.shadeDrawn.wanted === false && mDiag.shadeDrawn.key.endsWith(':8225:tc31'),
+      `boot fallback reports wanted=false and preserved boot key even after fastShade switch (got wanted=${mDiag.shadeDrawn.wanted}, key=${mDiag.shadeDrawn.key})`)
+    mDiag.fastShade = false
     holdNight = false
     releaseNightShade?.()
     // Verify countAsDrawn respects MIRRORS bit when choosing visibility pipeline for the first COUNT readback.

@@ -11,7 +11,7 @@ import { DEVICE, BUDGET } from './bay.ts'
 import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS } from './march/config.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
-import { createLayouts, bootPipelines, visKeyOf, shadeKeyOf, warmShadeWith, warmShade, ensureReflNightPipelines, defaultUseGtao, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
+import { createLayouts, bootPipelines, visKeyOf, shadeKeyOf, trackCShadeMask, warmShadeWith, warmShade, ensureReflNightPipelines, defaultUseGtao, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
@@ -178,8 +178,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.visSparseMaking = new Map<string, Promise<unknown>>()
 
   st.shadePipelines = new Map<string, GPURenderPipeline>()
-  if (st.initPlain) st.shadePipelines.set(shadeKeyOf(st, false, false, false, false, false, st.format, false, st.initUseGtao), st.initPlain)
-  if (st.initMirrors) st.shadePipelines.set(shadeKeyOf(st, true, false, false, false, false, st.format, false, st.initUseGtao, false, false, false, st.initUseSplitRefl), st.initMirrors)
+  st.initPlainKey = st.initPlain ? shadeKeyOf(st, false, false, false, false, false, st.format, false, st.initUseGtao) : null
+  st.initMirrorsKey = st.initMirrors ? shadeKeyOf(st, true, false, false, false, false, st.format, false, st.initUseGtao, false, false, false, st.initUseSplitRefl) : null
+  st.initFastShade = st.fastShadeOn
+  st.initAutotile = st.autotileOn
+  st.initTrackCMask = trackCShadeMask(st, false, false)
+  if (st.initPlain && st.initPlainKey) st.shadePipelines.set(st.initPlainKey, st.initPlain)
+  if (st.initMirrors && st.initMirrorsKey) st.shadePipelines.set(st.initMirrorsKey, st.initMirrors)
   st.shadeMaking = new Map<string, Promise<unknown>>()
   st.drawnShadePipelines = new WeakSet<GPURenderPipeline>()
   st.coldShadeDraws = 0
@@ -476,7 +481,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         st.reflNeedsReset = true
       }
       st.sunMaps.turn(sun); st.day = isDay; st.low = isLow; st.direct = isDirect; colours(st)
-      if ((isDay < 0.35 || lightsNow(st) > 0) && st.secondaryWarmStarted) ensureReflNightPipelines(st)
+      if ((isDay < 0.35 || lightsNow(st) > 0) && st.secondaryWarmStarted && st.mirrorsEnabled) ensureReflNightPipelines(st)
       if (lightsNow(st) > 0 && st.secondaryWarmStarted) {
         const wantMirrors = st.mirrorsEnabled && (st.mirrorsStarted || st.mirrorsReady)
         const useCluster = preferClusteredLights(st)

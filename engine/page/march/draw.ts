@@ -149,7 +149,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   let useGi = runGi
   let useRestir = runRestir
   let useCaustics = wantCaustics
-  if (wantNight && st.splitReflOn && st.secondaryWarmStarted && !isReadback && !wantUnder) {
+  if (wantNight && wantsMirrors && st.mirrorsEnabled && st.splitReflOn && st.secondaryWarmStarted && !isReadback && !wantUnder) {
     // The night trace alone cannot display a wet road. Start the common
     // classify/denoise passes with it, before speculative GI and ocean work.
     if (st.rain > 0.01 && wantsMirrors && !st.reflClassifyPipe) ensureReflPipelines(st)
@@ -294,7 +294,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     useSplitRefl = st.lastDrawnShade!.useSplitRefl
     useCaustics = st.lastDrawnShade!.useCaustics
   } else {
-    let usedBootFallback = false
+    let bootFallbackKey: string | null = null
     if (!activeShade && !isReadback && !wantUnder && targetFormat === st.format) {
       // First interactive frame fallback: if the requested variant (e.g. night+cluster) is still warming
       // asynchronously, draw with the already-compiled boot pipeline instead of stalling synchronously (#1796).
@@ -306,7 +306,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           warmShadeWith(st, true, useFog, useNight, false, useOcc, () => { st.mirrorsReady = true }, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, wantSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
         }
         activeShade = st.initMirrors!
-        usedBootFallback = true
+        bootFallbackKey = st.initMirrorsKey
         mirrors = true
         shadeUseGtao = st.initUseGtao
         if (!shadeUseGtao) runGtao = false
@@ -318,7 +318,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           warmShadeWith(st, mirrors, useFog, useNight, false, useOcc, undefined, targetFormat, false, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
         }
         activeShade = st.initPlain!
-        usedBootFallback = true
+        bootFallbackKey = st.initPlainKey
         mirrors = false
         shadeUseGtao = st.initUseGtao
         if (!shadeUseGtao) runGtao = false
@@ -328,9 +328,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
     if (!activeShade) activeShade = requireShadePipelineWith(st, mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
     if (!isReadback && !wantUnder) {
-      st.lastShadeKey = usedBootFallback
-        ? shadeKeyOf(st, mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
-        : wantShadeKey
+      const usedBootFallback = bootFallbackKey !== null
+      st.lastShadeKey = bootFallbackKey ?? wantShadeKey
       st.lastShadeWanted = !usedBootFallback
       if (!st.drawnShadePipelines.has(activeShade)) {
         st.drawnShadePipelines.add(activeShade)
@@ -346,7 +345,26 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           })
         }
       }
-      st.lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: st.fastShadeOn, useAutotile: st.autotileOn, trackCMask: curTrackCMask, useStudioPodium: wantStudioPodium, format: targetFormat }
+      st.lastDrawnShade = {
+        pipeline: activeShade,
+        mirrors,
+        foggy: useFog,
+        night: useNight,
+        isUnder: wantUnder,
+        occ: useOcc,
+        useGtao: shadeUseGtao,
+        useCluster,
+        useClusterGobo,
+        useGi,
+        useRestir,
+        useSplitRefl: mirrors && useSplitRefl,
+        useCaustics,
+        useFastShade: usedBootFallback ? st.initFastShade : st.fastShadeOn,
+        useAutotile: usedBootFallback ? st.initAutotile : st.autotileOn,
+        trackCMask: usedBootFallback ? st.initTrackCMask : curTrackCMask,
+        useStudioPodium: wantStudioPodium,
+        format: targetFormat,
+      }
     }
   }
 

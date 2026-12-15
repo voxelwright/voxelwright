@@ -129,6 +129,11 @@ export class MarchState {
   initVoxelizer!: WorldVoxelizer | null
   initMirrors!: GPURenderPipeline | null
   initPlain!: GPURenderPipeline | null
+  initMirrorsKey!: string | null
+  initPlainKey!: string | null
+  initFastShade!: boolean
+  initAutotile!: boolean
+  initTrackCMask!: number
   initVisPlain!: GPUComputePipeline | null
   initVisMirrors!: GPUComputePipeline | null
   initVisCoarsePlain!: GPUComputePipeline | null
