@@ -108,30 +108,57 @@ function pointInPoly(px, pz, pts) {
   return inside
 }
 
+const isGroundWay = (r) =>
+  (!r.bridge || r.bridge === 'no') &&
+  (!r.tunnel || r.tunnel === 'no') &&
+  !(Number(r.layer) > 0 && (r.highway === 'motorway' || r.highway === 'motorway_link'))
+
+const isMotorway = (r) => r.highway === 'motorway' || r.highway === 'motorway_link'
+
+/** Half-width in 10 cm cells of a ground motorway carriageway where no pedestrian kerb may sit. */
+function motorwayHalfWidth(r) {
+  const lanes = Math.max(1, Number(r.lanes) || 1)
+  return r.highway === 'motorway' ? Math.max(55, lanes * 17.5 + 20) : Math.max(35, lanes * 17.5 + 10)
+}
+
 /** Extract, smooth, simplify and consistently orient surveyed kerbs from street graph objects. */
 export function kerbsOf(graphs, { eps = 0.28 } = {}) {
-  const roadGrid = new Map(), paveGrid = new Map()
-  const fileSeg = (grid, a, b, width) => {
+  const roadGrid = new Map(), groundRoadGrid = new Map(), motorwayGrid = new Map(), paveGrid = new Map()
+  const fileSeg = (grid, a, b, extra) => {
     const x0 = Math.floor(Math.min(a[0], b[0]) / BUCKET), x1 = Math.floor(Math.max(a[0], b[0]) / BUCKET)
     const z0 = Math.floor(Math.min(a[1], b[1]) / BUCKET), z1 = Math.floor(Math.max(a[1], b[1]) / BUCKET)
     for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
       const k = `${gx}_${gz}`
       let list = grid.get(k)
       if (!list) grid.set(k, (list = []))
-      list.push([a[0], a[1], b[0], b[1], width])
+      list.push([a[0], a[1], b[0], b[1], extra])
     }
   }
   const seenRoad = new Set(), seenPave = new Set()
   for (const g of graphs) {
-    for (const r of g.roads ?? []) {
+    for (const r of [...(g.roads ?? []), ...(g.closed ?? [])]) {
       if (seenRoad.has(r.id)) continue
       seenRoad.add(r.id)
+      const ground = isGroundWay(r)
+      const mw = isMotorway(r)
       const width = blockWidth(r)
-      for (let i = 0; i + 1 < r.line.length; i++) fileSeg(roadGrid, r.line[i], r.line[i + 1], width)
+      const mwHalf = mw ? motorwayHalfWidth(r) : 0
+      for (let i = 0; i + 1 < r.line.length; i++) {
+        const a = r.line[i], b = r.line[i + 1]
+        if (ground) {
+          fileSeg(groundRoadGrid, a, b, width)
+          if (mw) fileSeg(motorwayGrid, a, b, mwHalf)
+          else fileSeg(roadGrid, a, b, width)
+        } else if (!mw) {
+          // Non-motorway non-ground roads keep width lookup compatibility without casting ground kerb blocks.
+          fileSeg(roadGrid, a, b, width)
+        }
+      }
     }
     for (const p of g.pavements ?? []) {
       if (seenPave.has(p.id)) continue
       seenPave.add(p.id)
+      if (!isGroundWay(p) || (p.kind && p.kind !== 'sidewalk')) continue
       for (let i = 0; i + 1 < p.line.length; i++) fileSeg(paveGrid, p.line[i], p.line[i + 1])
     }
   }
@@ -152,6 +179,44 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
     return best
   }
 
+  const nearestMotorway = (px, pz) => {
+    const gx = Math.floor(px / BUCKET), gz = Math.floor(pz / BUCKET)
+    let bestD = 1e9, bestHalf = 0
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const list = motorwayGrid.get(`${gx + dx}_${gz + dz}`)
+      if (!list) continue
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i], vx = s[2] - s[0], vz = s[3] - s[1], l2 = vx * vx + vz * vz
+        const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - s[0]) * vx + (pz - s[1]) * vz) / l2)) : 0
+        const d = Math.hypot(px - (s[0] + vx * t), pz - (s[1] + vz * t))
+        if (d < bestD) { bestD = d; bestHalf = s[4] }
+      }
+    }
+    return [bestD, bestHalf]
+  }
+
+  const pointInMotorway = (px, pz) => {
+    const [dMw, mwHalf] = nearestMotorway(px, pz)
+    if (dMw >= 150) return false
+    const dLocal = distTo(roadGrid, px, pz)
+    if (dMw < mwHalf) return dMw < dLocal
+    // On a motorway embankment/shoulder outside the carriageway itself, drop phantom right-of-way
+    // lines that are closer to the motorway than to any local surface street or mapped sidewalk.
+    return dMw < dLocal && distTo(paveGrid, px, pz) > 30
+  }
+
+  const inMotorway = (a, b) => {
+    if (motorwayGrid.size === 0) return false
+    const mx = (a[0] + b[0]) * 0.5, mz = (a[1] + b[1]) * 0.5
+    return pointInMotorway(mx, mz) || pointInMotorway(a[0], a[1]) || pointInMotorway(b[0], b[1])
+  }
+
+  const nearMotorway = (a, b) => {
+    if (motorwayGrid.size === 0) return false
+    const mx = (a[0] + b[0]) * 0.5, mz = (a[1] + b[1]) * 0.5
+    return nearestMotorway(mx, mz)[0] < 160 || nearestMotorway(a[0], a[1])[0] < 160 || nearestMotorway(b[0], b[1])[0] < 160
+  }
+
   const hasRoadInside = (pts) => {
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
     for (const p of pts) {
@@ -160,7 +225,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
     }
     for (let gx = Math.floor(x0 / BUCKET); gx <= Math.floor(x1 / BUCKET); gx++) {
       for (let gz = Math.floor(z0 / BUCKET); gz <= Math.floor(z1 / BUCKET); gz++) {
-        const list = roadGrid.get(`${gx}_${gz}`)
+        const list = groundRoadGrid.get(`${gx}_${gz}`)
         if (!list) continue
         for (const s of list) {
           const mx = (s[0] + s[2]) * 0.5, mz = (s[1] + s[3]) * 0.5
@@ -211,7 +276,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
     const z0 = Math.floor(Math.min(a[1], b[1]) / BUCKET), z1 = Math.floor(Math.max(a[1], b[1]) / BUCKET)
     const ccw = (p, q, r) => (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0])
     for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
-      for (const s of roadGrid.get(`${gx}_${gz}`) ?? []) {
+      for (const s of groundRoadGrid.get(`${gx}_${gz}`) ?? []) {
         const c = [s[0], s[1]], d = [s[2], s[3]]
         if (ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d)) return true
       }
@@ -283,40 +348,51 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
       if (simp.length < 2) continue
 
       // Orient so LEFT of (a -> b) is PAVEMENT (+), RIGHT is ROAD (-).
+      const touchesRoadOrMw = () => {
+        for (let i = 0; i + 1 < simp.length; i++) {
+          if (crossesRoad(simp[i], simp[i + 1]) || nearMotorway(simp[i], simp[i + 1])) return true
+        }
+        return false
+      }
       const area2 = closed ? signedArea2(simp) : 0
-      if (closed && !hasRoadInside(simp)) {
+      const split = (closed && hasRoadInside(simp)) || touchesRoadOrMw()
+      if (closed && !split) {
         // Closed traffic/median/plaza island with no roads inside: interior is PAVEMENT -> want area2 > 0.
         if (area2 < 0) simp.reverse()
         emitRun(simp, true)
-      } else if (closed) {
-        // Closed kerb loop enclosing one or more roads (e.g. DataSF Ferry Plaza island 5698):
-        // split at road crossings and orientation flips so every curb face keeps ROAD vs PAVEMENT consistent.
+      } else if (split) {
+        // Kerb loop enclosing roads or polyline crossing roads / motorway carriageways (#899, #1824):
+        // split at road crossings, motorway lanes, and orientation flips so every curb face keeps
+        // ROAD vs PAVEMENT consistent and no phantom pre-freeway curb cuts across active lanes.
         const pieces = []
         for (let i = 0; i + 1 < simp.length; i++) {
           const a = simp[i], b = simp[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1])
-          const n = Math.max(1, Math.ceil(l / 100))
+          const n = Math.max(1, Math.ceil(l / 50))
           for (let s = 0; s < n; s++) {
             const p0 = s === 0 ? a : [a[0] + ((b[0] - a[0]) * s) / n, a[1] + ((b[1] - a[1]) * s) / n]
             const p1 = s + 1 === n ? b : [a[0] + ((b[0] - a[0]) * (s + 1)) / n, a[1] + ((b[1] - a[1]) * (s + 1)) / n]
-            const cross = crossesRoad(p0, p1)
-            const v = cross ? 0 : segVote(p0, p1)
-            pieces.push({ p0, p1, cross, dir: v > 0 ? 1 : v < 0 ? -1 : 0 })
+            const blocked = crossesRoad(p0, p1) || inMotorway(p0, p1)
+            const v = blocked ? 0 : segVote(p0, p1)
+            pieces.push({ p0, p1, blocked, dir: v > 0 ? 1 : v < 0 ? -1 : 0 })
           }
         }
-        // Fill neutral (0) non-crossing corner pieces from neighboring decided pieces.
-        for (let pass = 0; pass < 4; pass++) {
+        // Fill neutral (0) non-blocked corner pieces from neighboring decided pieces when near a local street.
+        for (let pass = 0; pass < 2; pass++) {
           for (let i = 0; i < pieces.length; i++) {
-            if (pieces[i].cross || pieces[i].dir !== 0) continue
-            const prev = pieces[(i - 1 + pieces.length) % pieces.length]
-            const next = pieces[(i + 1) % pieces.length]
-            if (!prev.cross && prev.dir !== 0) pieces[i].dir = prev.dir
-            else if (!next.cross && next.dir !== 0) pieces[i].dir = next.dir
+            const pc = pieces[i]
+            if (pc.blocked || pc.dir !== 0) continue
+            const mx = (pc.p0[0] + pc.p1[0]) * 0.5, mz = (pc.p0[1] + pc.p1[1]) * 0.5
+            if (distTo(roadGrid, mx, mz) >= 150 && distTo(paveGrid, mx, mz) >= 60) continue
+            const prev = i > 0 ? pieces[i - 1] : closed ? pieces[pieces.length - 1] : null
+            const next = i + 1 < pieces.length ? pieces[i + 1] : closed ? pieces[0] : null
+            if (prev && !prev.blocked && prev.dir !== 0) pc.dir = prev.dir
+            else if (next && !next.blocked && next.dir !== 0) pc.dir = next.dir
           }
         }
         const runs = []
         let cur = null, curDir = 0
         for (const pc of pieces) {
-          if (pc.cross || pc.dir === 0) {
+          if (pc.blocked || pc.dir === 0) {
             if (cur) { runs.push({ pts: cur, dir: curDir }); cur = null; curDir = 0 }
             continue
           }
@@ -329,7 +405,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
           }
         }
         if (cur) runs.push({ pts: cur, dir: curDir })
-        if (runs.length > 1 && !pieces[0].cross && !pieces[pieces.length - 1].cross && runs[0].dir === runs[runs.length - 1].dir) {
+        if (closed && runs.length > 1 && !pieces[0].blocked && !pieces[pieces.length - 1].blocked && runs[0].dir === runs[runs.length - 1].dir) {
           const last = runs.pop()
           runs[0].pts = [...last.pts, ...runs[0].pts.slice(1)]
         }

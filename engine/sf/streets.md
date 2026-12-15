@@ -46,14 +46,21 @@ The inputs never hold business names or mailing addresses: only the DataSF regis
 
 `?street=0` turns street life off in the realm.
 
+## Highway grade separation and surveyed kerbs
+
+- `bay/bake.py`, `bay/street_graph.py` and `bay/street_detail.py` ignore vacated DataSF `PAPER_FWYS` and `PAPER_WATER` centrelines while keeping `PAPER`, `UPROW` and `STREETS_PEDESTRI` stairways intact.
+- `sf/kerbs.mjs` and `bay/street_detail.py` filter phantom pre-freeway curb pieces that cross active ground roads or lie inside ground `motorway`/`motorway_link` corridors (closer to the motorway than to any local surface street or mapped sidewalk), while leaving ground curbs underneath elevated viaducts (`bridge != "no"` / elevated motorway `layer > 0`) intact.
+- `bay/street_detail.py` constrains carriageway flood-fill and embankment classification against per-road centerline ground elevation (`_road_grade_masks`) so grade-separated motorway embankments separate cleanly into grass/rock without asphalt bleed or sheer concrete ends, while legitimate longitudinal SF hills and at-grade local sidewalks remain intact.
+
 ## Check the streets
 
-`test/street.mjs` checks the street paint, repainted cars and street shots (`street-shots.mjs` declares a 75 min GPU turn lease ceiling), and `test/sf-life.mjs` counts people and vehicles and times frames with street life on and off. From the repository root:
+`test/street.mjs` checks the street paint, repainted cars and street shots (`street-shots.mjs` declares a 75 min GPU turn lease ceiling), `sf/check-highway-grades.mjs` checks generated tiles and `kerbs.bin` through the compiled Wasm core for cross-lane motorway concrete, steep off-grade embankment paving/asphalt and legitimate hill/stair controls, and `test/sf-life.mjs` counts people and vehicles and times frames with street life on and off. From the repository root:
 
 ```sh
 cd engine
 node test/street.mjs [--parts cars,marks,shots] [--no-build] [--places "Powell,Castro"]
 node test/sf-life.mjs [--no-build]
+node sf/check-highway-grades.mjs [--dist dist-sf] [--tiles DIR --graphs DIR --kerbs FILE] [--box x0,z0,x1,z1]
 node sf/street-shots.mjs --out ~/.village/engine/sf/street-2/new [--only city|realm]
 ~/.village/engine/bay/venv/bin/python -I sf/street_checks.py ~/.village/engine/sf/street-2/new
 ~/.village/engine/bay/venv/bin/python -I sf/street_sheet.py photos ~/.village/engine/sf/street-2/new

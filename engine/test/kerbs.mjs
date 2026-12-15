@@ -97,3 +97,47 @@ test('the city lists 15 feet for both park frontages and leaves legacy kerb vert
     assert.deepEqual(packed.subarray(old.length), Buffer.from([83, 87, 48, 49, 46, 0]))
   }
 })
+
+test('phantom kerbs crossing or inside a ground motorway are dropped while parallel local curbs stay (#1824)', () => {
+  // 4-lane motorway at x=2000 (z=0..2000), parallel residential street at x=1650 (35 m west).
+  // Open curb clipped by square edge runs along residential street east curb (x=1700),
+  // turns east across the motorway (z=1000, x=1700..2200), and runs down the motorway median (x=2040).
+  const polys = kerbsOf([{
+    roads: [
+      { id: 'mw/1/2', highway: 'motorway', lanes: 4, bridge: 'no', tunnel: 'no', layer: '0', line: [[2000, 0], [2000, 2000]] },
+      { id: 'loc/1/2', highway: 'residential', lanes: 1, bridge: 'no', tunnel: 'no', layer: '0', line: [[1650, 0], [1650, 2000]] },
+    ],
+    pavements: [
+      // Elevated/untagged footway crossing the motorway must not cast a street curb on the highway.
+      { id: 'fw/1/2', kind: 'footway', bridge: 'no', tunnel: 'no', line: [[1750, 1020], [2250, 1020]] },
+    ],
+    kerbs: [
+      { id: 101, line: [[1700, 200], [1700, 1000], [2200, 1000]] },
+      { id: 102, line: [[2040, 200], [2040, 1800]] },
+    ],
+  }])
+  // No emitted kerb vertex may lie inside the motorway carriageway (x in 1920..2080).
+  for (const p of polys) {
+    for (const [qx, qz] of p.pts) {
+      const x = qx / 4, z = qz / 4
+      assert.ok(x < 1910 || x > 2090, `phantom motorway kerb vertex survived at (${x}, ${z})`)
+    }
+  }
+  // The real residential street curb at x=1700 must remain intact.
+  const hasLocalCurb = polys.some((p) => p.pts.some(([qx]) => Math.abs(qx / 4 - 1700) < 2))
+  assert.ok(hasLocalCurb, 'real parallel local street curb at x=1700 must be preserved')
+})
+
+test('elevated motorway bridge does not clip ground local street curbs underneath it (#1824)', () => {
+  const polys = kerbsOf([{
+    roads: [
+      { id: 'br/1/2', highway: 'motorway', lanes: 4, bridge: 'yes', tunnel: 'no', layer: '1', line: [[1000, 500], [2000, 500]] },
+      { id: 'st/1/2', highway: 'residential', lanes: 2, bridge: 'no', tunnel: 'no', layer: '0', line: [[1450, 0], [1450, 1000]] },
+    ],
+    pavements: [],
+    kerbs: [{ id: 201, line: [[1500, 100], [1500, 900]] }],
+  }])
+  assert.equal(polys.length, 1, 'ground curb under an elevated viaduct must remain unbroken')
+  const zs = polys[0].pts.map(([, qz]) => qz / 4)
+  assert.ok(Math.min(...zs) <= 105 && Math.max(...zs) >= 895)
+})

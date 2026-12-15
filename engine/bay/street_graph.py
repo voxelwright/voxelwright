@@ -61,7 +61,9 @@ def build(name, archive, sources, dest):
         streets = [
             (p, l)
             for p, l in lines("streets")
-            if p.get("active") not in ("false", False) and not p.get("date_dropped")
+            if p.get("active") not in ("false", False)
+            and not p.get("date_dropped")
+            and p.get("layer") not in ("PAPER_FWYS", "PAPER_WATER")
         ]
         lookup = STRtree([l for p, l in streets])
         for p, line in lines("curbs"):

@@ -90,7 +90,13 @@ def grey_zip(tw, streets=()):
             png = io.BytesIO()
             Image.new("RGB", (tw, tw), (90, 90, 90)).save(png, "PNG")
             z.writestr(name, png.getvalue())
-        features = [{"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": line}} for line in streets]
+        features = []
+        for item in streets:
+            if isinstance(item, tuple):
+                line, props = item
+            else:
+                line, props = item, {}
+            features.append({"type": "Feature", "properties": props, "geometry": {"type": "LineString", "coordinates": line}})
         z.writestr("streets.geojson", json.dumps({"type": "FeatureCollection", "features": features}))
     buf.seek(0)
     return zipfile.ZipFile(buf)
@@ -177,6 +183,65 @@ class CliffAndPaperCentrelines(unittest.TestCase):
         paths(sq, g, stats)
         # 7 m east of Calhoun Terrace, 8.5 m south of Union St UPROW (gx=57, gz=58): must NOT jump to 57.0 m.
         self.assertLess(int(sq.ground[58, 57]), 555, f"drivable road raised hillside to {sq.ground[58, 57]}")
+
+    def test_paper_fwys_ignored_while_real_paper_stairs_kept(self):
+        from street_detail import paths
+
+        g = build_graph({
+            "1": ({"highway": "motorway", "lanes": "4", "oneway": "yes", "name": "Hwy 101"}, [(E0 + 30, N - 40), (E0 + 30, N + 40)]),
+        })
+        x, z = street_graph.cells(*lonlat(E0 + 50, N))
+        sq = FakeSquare(x - 500, z - 500)
+        sq.h[4], sq.h[5], sq.h[6], sq.h[7] = 10, sq.h[9] // 2 + 1, sq.h[10], sq.h[11]
+        sq.top = np.full((sq.h[9], sq.h[9]), -32768, np.int16)
+        sq.ground = np.full((sq.h[5], sq.h[5]), 300, np.int16)
+        # Rising embankment east of the motorway
+        for col in range(55, sq.h[5]):
+            sq.ground[:, col] = 300 + (col - 54) * 3
+        orig_ground = sq.ground.copy()
+        datasf = [
+            ([lonlat(E0 + 30, N), lonlat(E0 + 95, N)], {"layer": "PAPER_FWYS", "streetname": "22ND ST"}),
+            ([lonlat(E0 + 30, N - 25), lonlat(E0 + 95, N - 25)], {"layer": "PAPER_WATER", "streetname": "TONQUIN ST"}),
+        ]
+        stats = Counter()
+        carriageway(sq, grey_zip(sq.h[9], datasf), g, stats)
+        self.assertEqual(sq.centrelines, [], "PAPER_FWYS and PAPER_WATER must not seed paper-street centrelines")
+        paths(sq, g, stats)
+        self.assertEqual(stats["paperGroundLaid"], 0)
+        self.assertEqual(stats["stepSamples"], 0)
+        self.assertTrue((sq.ground == orig_ground).all())
+
+    def test_grade_separated_motorway_embankment_stops_asphalt_while_steep_hill_stays_road(self):
+        # Upper local street at E0+35 (33.0 m), lower motorway at E0+55 (30.0 m), 3 m drop across E0+41..47.
+        g = build_graph({
+            "1": ({"highway": "residential", "lanes": "1", "name": "Vermont Street"}, [(E0 + 35, N - 40), (E0 + 35, N + 40)]),
+            "2": ({"highway": "motorway", "lanes": "4", "oneway": "yes", "name": "Hwy 101"}, [(E0 + 55, N - 40), (E0 + 55, N + 40)]),
+        })
+        x, z = street_graph.cells(*lonlat(E0 + 50, N))
+        sq = FakeSquare(x - 500, z - 500)
+        sq.h[4], sq.h[5], sq.h[6], sq.h[7] = 10, sq.h[9] // 2 + 1, sq.h[10], sq.h[11]
+        sq.ground = np.full((sq.h[5], sq.h[5]), 300, np.int16)
+        sq.ground[:, :42] = 330
+        for col in range(42, 48):
+            sq.ground[:, col] = 330 - (col - 41) * 5  # 50% embankment slope between 33.0 m and 30.0 m
+        carriageway(sq, grey_zip(sq.h[9]), g, Counter())
+        # Upper street axis (px col 70) and motorway axis (px col 110) remain ROAD (0),
+        # while mid-embankment (px cols 86..92, ~1.5 m off both levels) must not stay ROAD.
+        self.assertEqual(int(sq.cls[100, 70] & 7), 0)
+        self.assertEqual(int(sq.cls[100, 110] & 7), 0)
+        self.assertTrue(((sq.cls[95:105, 86:92] & 7) != 0).all(), "grade-separated embankment stayed ROAD")
+
+        # Legitimate 30% longitudinal SF hill (Filbert-style): road climbs along north-south axis, stays ROAD.
+        g_hill = build_graph({
+            "1": ({"highway": "residential", "lanes": "2", "name": "Filbert Street"}, [(E0 + 50, N - 40), (E0 + 50, N + 40)]),
+        })
+        sq_hill = FakeSquare(x - 500, z - 500)
+        sq_hill.h[4], sq_hill.h[5], sq_hill.h[6], sq_hill.h[7] = 10, sq_hill.h[9] // 2 + 1, sq_hill.h[10], sq_hill.h[11]
+        sq_hill.ground = np.zeros((sq_hill.h[5], sq_hill.h[5]), np.int16)
+        for row in range(sq_hill.h[5]):
+            sq_hill.ground[row, :] = 200 + row * 3  # 30% longitudinal slope along the street
+        carriageway(sq_hill, grey_zip(sq_hill.h[9]), g_hill, Counter())
+        self.assertTrue(((sq_hill.cls[40:160, 96:105] & 7) == 0).all(), "legitimate 30% hill carriageway was demoted")
 
 
 if __name__ == "__main__":

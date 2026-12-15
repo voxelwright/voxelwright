@@ -365,6 +365,273 @@ def facade_features(sq, row, fronts, length, year, units, stories, stats):
 
 
 STEPS = 64  # on a pavement sample: a flight of steps, drawn as level treads (core bay.rs `STEPS`)
+VACATED_STREET_LAYERS = frozenset(("PAPER_FWYS", "PAPER_WATER"))
+MOTORWAY_HW = frozenset(("motorway", "motorway_link"))
+
+
+def _is_ground_way(r):
+    if r.get("bridge") not in (None, "no") or r.get("tunnel") not in (None, "no"):
+        return False
+    layer = r.get("layer")
+    if layer is not None and r.get("highway") in MOTORWAY_HW:
+        try:
+            if int(layer) > 0:
+                return False
+        except (TypeError, ValueError):
+            pass
+    return True
+
+
+def _motorway_half_width(r):
+    lanes = max(1, int(r.get("lanes") or 1))
+    if r.get("highway") == "motorway":
+        return max(55.0, lanes * 17.5 + 20.0)
+    return max(35.0, lanes * 17.5 + 10.0)
+
+
+def _seg_dist(px, pz, ax, az, bx, bz):
+    dx, dz = bx - ax, bz - az
+    l2 = dx * dx + dz * dz
+    t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / l2)) if l2 > 0 else 0.0
+    return math.hypot(px - (ax + dx * t), pz - (az + dz * t))
+
+
+def _filtered_kerb_lines(network):
+    """Drop phantom pre-freeway kerb pieces crossing ground roads or inside motorway corridors (#1824)."""
+    kerbs = network.get("kerbs", ())
+    if not kerbs:
+        return []
+    bucket = 200.0
+    mw_grid, local_grid, all_grid, sw_grid = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
+
+    def file_seg(grid, a, b, extra=0.0):
+        x0, x1 = int(math.floor(min(a[0], b[0]) / bucket)), int(math.floor(max(a[0], b[0]) / bucket))
+        z0, z1 = int(math.floor(min(a[1], b[1]) / bucket)), int(math.floor(max(a[1], b[1]) / bucket))
+        seg = (float(a[0]), float(a[1]), float(b[0]), float(b[1]), float(extra))
+        for gx in range(x0, x1 + 1):
+            for gz in range(z0, z1 + 1):
+                grid[(gx, gz)].append(seg)
+
+    for r in list(network.get("roads", ())) + list(network.get("closed", ())):
+        if not _is_ground_way(r):
+            continue
+        line = r.get("line", ())
+        is_mw = r.get("highway") in MOTORWAY_HW
+        mw_half = _motorway_half_width(r) if is_mw else 0.0
+        for a, b in zip(line, line[1:]):
+            file_seg(all_grid, a, b)
+            if is_mw:
+                file_seg(mw_grid, a, b, mw_half)
+            else:
+                file_seg(local_grid, a, b)
+
+    if not mw_grid:
+        return [k["line"] for k in kerbs if len(k.get("line", ())) >= 2]
+
+    for p in network.get("pavements", ()):
+        if not _is_ground_way(p) or p.get("kind") != "sidewalk":
+            continue
+        line = p.get("line", ())
+        for a, b in zip(line, line[1:]):
+            file_seg(sw_grid, a, b)
+
+    def near_dist(grid, px, pz):
+        gx, gz = int(math.floor(px / bucket)), int(math.floor(pz / bucket))
+        best, best_extra = 1e9, 0.0
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for ax, az, bx, bz, ex in grid.get((gx + dx, gz + dz), ()):
+                    d = _seg_dist(px, pz, ax, az, bx, bz)
+                    if d < best:
+                        best, best_extra = d, ex
+        return best, best_extra
+
+    def crosses_road(a, b):
+        ax, az, bx, bz = a[0], a[1], b[0], b[1]
+        x0, x1 = int(math.floor(min(ax, bx) / bucket)), int(math.floor(max(ax, bx) / bucket))
+        z0, z1 = int(math.floor(min(az, bz) / bucket)), int(math.floor(max(az, bz) / bucket))
+
+        def ccw(p0, p1, q0, q1, r0, r1):
+            return (r1 - p1) * (q0 - p0) > (q1 - p1) * (r0 - p0)
+
+        for gx in range(x0, x1 + 1):
+            for gz in range(z0, z1 + 1):
+                for cx, cz, dx, dz, _ in all_grid.get((gx, gz), ()):
+                    if ccw(ax, az, cx, cz, dx, dz) != ccw(bx, bz, cx, cz, dx, dz) and ccw(ax, az, bx, bz, cx, cz) != ccw(ax, az, bx, bz, dx, dz):
+                        return True
+        return False
+
+    def point_blocked(px, pz):
+        d_mw, mw_half = near_dist(mw_grid, px, pz)
+        if d_mw >= 150.0:
+            return False
+        d_loc, _ = near_dist(local_grid, px, pz)
+        if d_mw < mw_half:
+            return d_mw < d_loc
+        return d_mw < d_loc and near_dist(sw_grid, px, pz)[0] > 30.0
+
+    out = []
+    for k in kerbs:
+        raw = k.get("line", ())
+        if len(raw) < 2:
+            continue
+        near_mw = any(near_dist(mw_grid, p[0], p[1])[0] < 180.0 for p in raw)
+        if not near_mw:
+            out.append(raw)
+            continue
+        cur = []
+        for a, b in zip(raw, raw[1:]):
+            l = math.hypot(b[0] - a[0], b[1] - a[1])
+            n = max(1, int(math.ceil(l / 50.0)))
+            for s in range(n):
+                p0 = a if s == 0 else [a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n]
+                p1 = b if s + 1 == n else [a[0] + (b[0] - a[0]) * (s + 1) / n, a[1] + (b[1] - a[1]) * (s + 1) / n]
+                mx, mz = (p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5
+                blocked = crosses_road(p0, p1) or point_blocked(mx, mz) or point_blocked(p0[0], p0[1]) or point_blocked(p1[0], p1[1])
+                if blocked:
+                    if len(cur) >= 2:
+                        out.append(cur)
+                    cur = []
+                else:
+                    if not cur:
+                        cur = [p0, p1]
+                    else:
+                        cur.append(p1)
+        if len(cur) >= 2:
+            out.append(cur)
+    return out
+
+
+def _road_grade_masks(sq, network):
+    """Per-pixel (0.5 m) grade-compatibility masks against ground OSM road centrelines (#1824).
+
+    Distinguishes real longitudinal SF hills (where carriageway & sidewalk rise with the road centreline)
+    from grade-separated embankments (where elevation diverges perpendicularly from the road).
+    """
+    if getattr(sq, "ground", None) is None:
+        return None
+    h, tw = sq.h, sq.h[9]
+    g = sq.ground.astype(np.float64)
+    gh, gw = g.shape
+    if gh < 3 or gw < 3 or (sq.ground <= -28).all():
+        return None
+    gy, gx = np.gradient(g / 10.0)
+    slope_1m = np.hypot(gx, gy)
+    steep_1m = slope_1m > 0.25
+
+    # Deduplicate ground road segments and sum lanes (both directions on two-way roads).
+    segs = {}
+    for r in list(network.get("roads", ())) + list(network.get("closed", ())):
+        if not _is_ground_way(r):
+            continue
+        line = r.get("line", ())
+        if len(line) < 2:
+            continue
+        for a, b in zip(line, line[1:]):
+            key = (tuple(a), tuple(b)) if tuple(a) <= tuple(b) else (tuple(b), tuple(a))
+            rec = segs.get(key)
+            if rec is None:
+                segs[key] = [
+                    float(key[0][0]),
+                    float(key[0][1]),
+                    float(key[1][0]),
+                    float(key[1][1]),
+                    int(r.get("lanes") or 1),
+                    r.get("highway") in MOTORWAY_HW,
+                    r.get("highway") or "",
+                ]
+            else:
+                rec[4] += int(r.get("lanes") or 1)
+                if r.get("highway") in MOTORWAY_HW:
+                    rec[5] = True
+                    rec[6] = r.get("highway") or rec[6]
+
+    near_ok = np.zeros((gh, gw), dtype=bool)
+    reach_ok = np.zeros((gh, gw), dtype=bool)
+    sw_ok = np.zeros((gh, gw), dtype=bool)
+    near_mw = np.zeros((gh, gw), dtype=bool)
+    mw_lane_ok = np.zeros((gh, gw), dtype=bool)
+    min_local_d = np.full((gh, gw), 1e9, dtype=np.float64)
+    min_mw_d = np.full((gh, gw), 1e9, dtype=np.float64)
+
+    gx0, gz0, gstep = float(h[6]), float(h[7]), float(h[4])
+    xs_1d = gx0 + np.arange(gw, dtype=np.float64) * gstep
+    zs_1d = gz0 + np.arange(gh, dtype=np.float64) * gstep
+
+    def sample_ground(cx, cz):
+        fx = np.clip((cx - gx0) / gstep, 0.0, gw - 1.001)
+        fz = np.clip((cz - gz0) / gstep, 0.0, gh - 1.001)
+        i = fx.astype(np.int32)
+        j = fz.astype(np.int32)
+        u = fx - i
+        v = fz - j
+        return (g[j, i] * (1.0 - u) + g[j, i + 1] * u) * (1.0 - v) + (
+            g[j + 1, i] * (1.0 - u) + g[j + 1, i + 1] * u
+        ) * v
+
+    for ax, az, bx, bz, lanes, is_mw, hw in segs.values():
+        if is_mw:
+            half = _motorway_half_width({"lanes": lanes, "highway": hw})
+            most = half + 25.0
+            pad = 300.0
+        else:
+            half = half_width(lanes)
+            most = furthest(lanes)
+            pad = max(most, half + 55.0)
+        i0 = max(0, int(math.floor((min(ax, bx) - pad - gx0) / gstep)))
+        i1 = min(gw - 1, int(math.ceil((max(ax, bx) + pad - gx0) / gstep)))
+        j0 = max(0, int(math.floor((min(az, bz) - pad - gz0) / gstep)))
+        j1 = min(gh - 1, int(math.ceil((max(az, bz) + pad - gz0) / gstep)))
+        if i0 > i1 or j0 > j1:
+            continue
+        dx, dz = bx - ax, bz - az
+        l2 = dx * dx + dz * dz
+        wx = xs_1d[i0 : i1 + 1][None, :]
+        wz = zs_1d[j0 : j1 + 1][:, None]
+        if l2 > 1e-6:
+            f = np.clip(((wx - ax) * dx + (wz - az) * dz) / l2, 0.0, 1.0)
+        else:
+            f = np.zeros_like(wx + wz)
+        cx = ax + dx * f
+        cz = az + dz * f
+        dist = np.hypot(wx - cx, wz - cz)
+        if is_mw:
+            near_mw[j0 : j1 + 1, i0 : i1 + 1] |= dist <= 300.0
+        in_reach = dist <= max(most, 0.0 if is_mw else half + 55.0)
+        if not in_reach.any():
+            continue
+        y_axis = sample_ground(cx, cz)
+        sub_g = g[j0 : j1 + 1, i0 : i1 + 1]
+        dy = np.abs(sub_g - y_axis)
+        sub_steep = steep_1m[j0 : j1 + 1, i0 : i1 + 1]
+        # On flat/gentle ground allow normal crown/cross-slope (up to 1.2 m); on steep ground (>25%)
+        # stay tightly coupled to the road's own centreline grade (<= 0.6 m) so embankments separate cleanly
+        # while longitudinal SF hills (Filbert 31%, Lombard 27%, Jones 25%) stay fully at-grade.
+        tol = np.where(sub_steep, 6.0, np.minimum(12.0, np.maximum(6.0, 0.14 * dist)))
+        ok = (sub_g > -28) & (y_axis > -28) & (dy <= tol)
+        near_ok[j0 : j1 + 1, i0 : i1 + 1] |= ok & (dist <= half)
+        reach_ok[j0 : j1 + 1, i0 : i1 + 1] |= ok & (dist <= most)
+        if is_mw:
+            lane_half = max(35.0, lanes * 17.5 + 10.0) if hw == "motorway" else max(30.0, lanes * 17.5 + 5.0)
+            mw_lane_ok[j0 : j1 + 1, i0 : i1 + 1] |= ok & (dist <= lane_half)
+            min_mw_d[j0 : j1 + 1, i0 : i1 + 1] = np.minimum(min_mw_d[j0 : j1 + 1, i0 : i1 + 1], dist)
+        else:
+            min_local_d[j0 : j1 + 1, i0 : i1 + 1] = np.minimum(min_local_d[j0 : j1 + 1, i0 : i1 + 1], dist)
+            sw_tol = np.where(sub_steep, 6.5, np.minimum(12.0, np.maximum(6.5, 0.15 * dist)))
+            sw_ok[j0 : j1 + 1, i0 : i1 + 1] |= (sub_g > -28) & (y_axis > -28) & (dy <= sw_tol) & (dist <= half + 55.0)
+
+    mw_lane_ok &= min_mw_d < min_local_d
+
+    def up(mask):
+        return np.repeat(np.repeat(mask[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
+
+    return {
+        "near_ok": up(near_ok),
+        "reach_ok": up(reach_ok),
+        "sw_ok": up(sw_ok),
+        "near_mw": up(near_mw),
+        "mw_lane_ok": up(mw_lane_ok),
+    }
 
 
 def half_width(lanes):
@@ -457,8 +724,9 @@ def carriageway(sq, src, network, stats):
             x, z, side = x + ux * across, z + uz * across, half + 4
             dpast.polygon([(x - uz * side, z + ux * side), (x + uz * side, z - ux * side),
                            (x + uz * side + ux * 36, z - ux * side + uz * 36), (x - uz * side + ux * 36, z + ux * side + uz * 36)], fill=1)
-    for k in network["kerbs"]:
-        dw.line([pixel(p) for p in k["line"]], fill=1, width=2)
+    kerb_lines = _filtered_kerb_lines(network)
+    for line in kerb_lines:
+        dw.line([pixel(p) for p in line], fill=1, width=2)
     for e in network["pavements"]:
         if e["kind"] == "steps":
             pts = [pixel(p) for p in e["line"]]
@@ -467,7 +735,12 @@ def carriageway(sq, src, network, stats):
     all_centrelines = []
     for f in json.loads(src.read("streets.geojson"))["features"]:
         p, g = f["properties"], f["geometry"]
-        if g is None or p.get("active") in (False, "false") or p.get("date_dropped"):
+        if (
+            g is None
+            or p.get("active") in (False, "false")
+            or p.get("date_dropped")
+            or p.get("layer") in VACATED_STREET_LAYERS
+        ):
             continue
         for line in g["coordinates"] if g["type"] == "MultiLineString" else [g["coordinates"]]:
             all_centrelines.append([cells(*q[:2]) for q in line])
@@ -489,14 +762,38 @@ def carriageway(sq, src, network, stats):
         if ok.any() and (~reach_arr[pz[ok], px[ok]]).any():
             sq.centrelines.append(line)
     steep = np.zeros((tw, tw), bool)
+    slope_2 = np.zeros((tw, tw), np.float32)
     if getattr(sq, "ground", None) is not None:
         gy, gx = np.gradient(sq.ground.astype(np.float32) / 10.0)
         slope_1m = np.hypot(gx, gy)
         slope_2 = np.repeat(np.repeat(slope_1m[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
         steep = (slope_2 > 0.40) & ~grow(np.asarray(axis), 4)
-    near = np.asarray(near) & ~np.asarray(steps_mask) & ~steep
+    grade_masks = _road_grade_masks(sq, network)
+    if grade_masks is not None:
+        sq.reach_grade_ok = grade_masks["reach_ok"]
+        sq.sidewalk_grade_ok = grade_masks["sw_ok"]
+        sq.near_motorway = grade_masks["near_mw"]
+        near_ok = grade_masks["near_ok"]
+        reach_ok = grade_masks["reach_ok"]
+        near_mw = grade_masks["near_mw"]
+        mw_lane_ok = grade_masks["mw_lane_ok"]
+    else:
+        near_ok = np.ones((tw, tw), bool)
+        reach_ok = np.ones((tw, tw), bool)
+        near_mw = np.zeros((tw, tw), bool)
+        mw_lane_ok = np.zeros((tw, tw), bool)
+    # Restore active ground motorway travel lanes where bake.py's raw curb walls or Caltrans landuse parcels
+    # left PAVEMENT/YARD inside the freeway carriageway (#1824).
+    if mw_lane_ok.any():
+        open_top = (sq.top == -32768) | ((sq.cls & 8) != 0) if getattr(sq, "top", None) is not None else np.ones((tw, tw), bool)
+        promote_mw = mw_lane_ok & open_top & ~steep & np.isin(sq.cls & 7, (1, 6))
+        if promote_mw.any():
+            sq.cls[promote_mw] = sq.cls[promote_mw] & 24
+            road = (sq.cls & 7) == 0
+        stats["motorwayLanesRestored"] = int(promote_mw.sum())
+    near = np.asarray(near) & ~np.asarray(steps_mask) & ~steep & near_ok
     past = np.asarray(past) & ~near
-    free = road & ~(np.asarray(walls) | steep) & reach_arr
+    free = road & ~(np.asarray(walls) | steep) & reach_arr & reach_ok
     mine = np.asarray(axis) & road
     # A DataSF centreline is a paper street's only beyond every OSM road's reach. Seeded nearer, its front won the race to
     # the lanes beside OSM's axis and paved them over in strips (out of the Broadway Tunnel's portals, #704).
@@ -504,7 +801,7 @@ def carriageway(sq, src, network, stats):
     for _ in range(36):  # as far as the bake grows a carriageway (18 m)
         mine = grow(mine) & free & ~theirs & ~past
         theirs = grow(theirs) & free & ~mine
-    mine = grow(mine) & road & reach_arr & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
+    mine = grow(mine) & road & reach_arr & reach_ok & ~theirs & ~past  # the kerb line itself is the road's, as in the bake
     demote = road & ~mine & ~near
     with src.open("naip.png") as f:
         red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
@@ -513,9 +810,11 @@ def carriageway(sq, src, network, stats):
     m = (red.shape[0] - tw) // 2
     red, nir = red[m : m + tw, m : m + tw], nir[m : m + tw, m : m + tw]
     leafy = (nir - red) / (nir + red + 1) > 0.12
-    sq.cls[demote] = (sq.cls[demote] & 24) | np.where(leafy[demote], 2, 1).astype(np.uint8)
-    stats["carriagewayToPavement"] = int((demote & ~leafy).sum())
-    stats["carriagewayToGrass"] = int((demote & leafy).sum())
+    # Off-grade steep freeway embankments demoted from ROAD become GRASS rather than concrete PAVEMENT (#1824).
+    bank_grass = ~reach_ok & (slope_2 > 0.25) & near_mw
+    sq.cls[demote] = (sq.cls[demote] & 24) | np.where(leafy[demote] | bank_grass[demote], 2, 1).astype(np.uint8)
+    stats["carriagewayToPavement"] = int((demote & ~(leafy | bank_grass)).sum())
+    stats["carriagewayToGrass"] = int((demote & (leafy | bank_grass)).sum())
     # The paving of paper streets and stairways: what was carriageway, and pavement out of every OSM road's reach.
     sq.paper = demote | (((sq.cls & 7) == 1) & ~reach_arr)
     # Within 15 m of a DataSF centreline that runs where no OSM road does: a paper street's right of way and its banks.
@@ -705,8 +1004,8 @@ def streets(sq, network, stats):
     # crown above grass-coloured ground alongside a kerb, identifies the paving.
     kerb = Image.new("1", (h[9], h[9]))
     edge = ImageDraw.Draw(kerb)
-    for k in network["kerbs"]:
-        edge.line([pixel(p) for p in k["line"]], width=11, fill=1)
+    for line in _filtered_kerb_lines(network):
+        edge.line([pixel(p) for p in line], width=11, fill=1)
     sort = sq.cls & 7
     paved = ((sort == 2) | (sort == 6)) & (
         np.asarray(walk) | (np.asarray(kerb) & ((sq.cls & 8) != 0))
@@ -965,8 +1264,8 @@ def _raster_kerb_wall(network, h):
     tw = h[9]
     img = Image.new("1", (tw, tw), 0)
     draw = ImageDraw.Draw(img)
-    for k in network.get("kerbs", ()):
-        pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in k.get("line", ())]
+    for line in _filtered_kerb_lines(network):
+        pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in line]
         if len(pts) >= 2:
             draw.line(pts, fill=1, width=2)
     return np.asarray(img, dtype=bool)
@@ -1318,8 +1617,7 @@ def street_mounds(sq, src, network, stats):
     sw_draw = ImageDraw.Draw(sw_strip_px)
     sw_max_reach = 30.0  # 3.0 m behind kerb
 
-    for k_rec in network.get("kerbs", ()):
-        line = k_rec.get("line", ())
+    for line in _filtered_kerb_lines(network):
         if len(line) < 2:
             continue
         sw_draw.line([((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in line], fill=1, width=13)
@@ -1514,29 +1812,86 @@ def street_mounds(sq, src, network, stats):
         stats["leafySidewalkMoundsRestored"] = int(restore_sw.sum())
 
     # ── 3. Bank overlaps (lots == 0 climbing hillsides): reclassify steep un-walked off-corridor PAVEMENT to GRASS/ROCK.
+    # Also exclude elevated footbridges over motorways (even if untagged in OSM) from painting ground `walked_px` (#1824).
+    mw_segs = [
+        (r["line"][i], r["line"][i + 1])
+        for r in list(network.get("roads", ())) + list(network.get("closed", ()))
+        if _is_ground_way(r) and r.get("highway") in MOTORWAY_HW
+        for i in range(len(r.get("line", ())) - 1)
+    ]
+
+    def _crosses_mw(line_pts):
+        if not mw_segs:
+            return False
+
+        def ccw(p, q, r):
+            return (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0])
+
+        for a, b in zip(line_pts, line_pts[1:]):
+            for c, d in mw_segs:
+                if ccw(a, c, d) != ccw(b, c, d) and ccw(a, b, c) != ccw(a, b, d):
+                    return True
+        return False
+
     walked_px = Image.new("1", (tw, tw), 0)
     wdraw = ImageDraw.Draw(walked_px)
     for edge in network.get("pavements", ()):
         if edge.get("kind") in ("sidewalk", "pedestrian", "steps", "footway", "path", "cycleway"):
-            pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in edge.get("line", ())]
+            if not _is_ground_way(edge):
+                continue
+            raw_line = edge.get("line", ())
+            if len(raw_line) >= 2 and edge.get("kind") in ("footway", "path") and _crosses_mw(raw_line):
+                continue
+            pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in raw_line]
             if len(pts) >= 2:
                 wdraw.line(pts, fill=1, width=7)
+    walked_arr = np.asarray(walked_px, dtype=bool)
     paper_px = getattr(sq, "alongside", np.zeros((tw, tw), dtype=bool))
     corridor_px = grow(
         np.asarray(road_corridor_px, dtype=bool)
         | np.asarray(sw_strip_px, dtype=bool)
-        | np.asarray(walked_px, dtype=bool),
+        | walked_arr,
         8,
     ) | paper_px
     gy_s, gx_s = np.gradient(sq.ground.astype(np.float32) / 10.0)
     slope_1m = np.hypot(gx_s, gy_s)
     slope_px = np.repeat(np.repeat(slope_1m[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
-    # Off-corridor un-walked PAVEMENT (not STEPS, not ROAD, not under a building) climbing > 40% into a hillside bank.
+    # Off-corridor un-walked PAVEMENT (not STEPS, not ROAD, not under a building) climbing > 40% into a hillside bank,
+    # PLUS steep (> 25%) off-grade embankment PAVEMENT separated in elevation from every nearby road (#1824).
     open_px = (sq.top == -32768) | ((sq.cls & 8) != 0)
     off_pave = ((sq.cls & 7) == 1) & ((sq.cls & STEPS) == 0) & open_px & ~corridor_px & (slope_px > 0.40)
+    grade_masks = None
+    if hasattr(sq, "reach_grade_ok") and hasattr(sq, "sidewalk_grade_ok"):
+        reach_grade_ok = sq.reach_grade_ok
+        sw_grade_ok = sq.sidewalk_grade_ok
+        near_mw_px = getattr(sq, "near_motorway", np.zeros((tw, tw), dtype=bool))
+    else:
+        grade_masks = _road_grade_masks(sq, network)
+        if grade_masks is not None:
+            reach_grade_ok = grade_masks["reach_ok"]
+            sw_grade_ok = grade_masks["sw_ok"]
+            near_mw_px = grade_masks["near_mw"]
+        else:
+            reach_grade_ok = np.ones((tw, tw), dtype=bool)
+            sw_grade_ok = np.ones((tw, tw), dtype=bool)
+            near_mw_px = np.zeros((tw, tw), dtype=bool)
+    grade_bank_pave = (
+        ((sq.cls & 7) == 1)
+        & ((sq.cls & STEPS) == 0)
+        & open_px
+        & near_mw_px
+        & ~paper_px
+        & ~walked_arr
+        & ~reach_grade_ok
+        & ~sw_grade_ok
+        & (slope_px > 0.25)
+    )
+    off_pave = off_pave | grade_bank_pave
     if off_pave.any():
         # Reclassify to GRASS (2) where aerial NAIP NIR is leafy or beside grass, else ROCK (7) for bare steep bluffs.
         leafy_bank = grow((sq.cls & 7) == 2, 4) | ((sq.cls & 8) != 0)
+        if near_mw_px.any():
+            leafy_bank |= near_mw_px & (slope_px <= 0.75) & grow((sq.cls & 7) == 2, 10)
         if src is not None and "naip.png" in src.namelist() and "naip-nir.png" in src.namelist():
             with src.open("naip.png") as f:
                 red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
