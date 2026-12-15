@@ -122,7 +122,7 @@ The percentage follows completed work across seven stages, including the final w
 
 After two seconds you can press **Play a reaction test**. Wait for **GO!**, then press again to see your time. The city opens as soon as it is ready, even mid-round. If a stage stops advancing for its timeout, **Reload** appears. You can also keep waiting. The button goes away when progress resumes.
 
-The podium and the postcards dissolve into the live picture when the city is ready. With reduced motion they hold still and cross-fade; on a link that asks to save data the podium shows its stills rather than the film. A phone held upright gets the podium's upright film and the postcards' own pans. Where the build carries nothing for the one chosen, the fog loads instead.
+When the city is ready, the podium and postcards hold their current frame as it dissolves into the live picture. This keeps a cut in the film from flashing across the map. With reduced motion they hold still and cross-fade; on a link that asks to save data the podium shows its stills rather than the film. A phone held upright gets the podium's upright film and the postcards' own pans. Where the build carries nothing for the one chosen, the fog loads instead.
 
 ## The first view and the PLAY sign
 

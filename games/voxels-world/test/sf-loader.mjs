@@ -548,7 +548,10 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     const loader = await page.evaluate(() => {
       const root = document.getElementById('loading')
       const observer = new MutationObserver(() => {
-        if (root.classList.contains('done')) { globalThis.dissolveAt = Date.now(); observer.disconnect() }
+        if (!root.classList.contains('done')) return
+        globalThis.dissolveAt = Date.now()
+        globalThis.filmPaused = root.querySelector('video')?.paused
+        observer.disconnect()
       })
       observer.observe(root, { attributes: true, attributeFilter: ['class'] })
       return root.dataset.loader
@@ -591,7 +594,8 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
       if (card === null && r.paint !== undefined && r.full && r.at > 1500) card = await cardOnTop(page)
       await page.waitForTimeout(100)
     }
-    const dissolveAt = await page.evaluate(() => globalThis.dissolveAt)
+    const [dissolveAt, paused] = await page.evaluate(() => [globalThis.dissolveAt, globalThis.filmPaused])
+    if (kind === 'podium') check(paused, `${name}: no film cut can play over the map dissolve`)
     const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
     const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
     await page.waitForTimeout(200)

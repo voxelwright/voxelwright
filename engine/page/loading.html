@@ -180,7 +180,6 @@
   // Gone, with nothing of it kept: its canvases and pictures are given back, whatever still holds the adapter.
   const remove = () => {
     over = true; free(); root.remove(); removeEventListener('resize', resize)
-    clearTimeout(ticking); clearTimeout(filmDelay); removeEventListener('resize', reframe)
     if (film) { film.pause(); film.removeAttribute('src'); film.load(); film = null }
     slides = null
     if (low) low.width = low.height = 0
@@ -626,6 +625,12 @@
     if (compileFrame) cancelAnimationFrame(compileFrame)
     document.removeEventListener('visibilitychange', resume)
     clearTimeout(lightTimer)
+    // Hold the reel on its last frame. A cut through black or white in the
+    // podium film would otherwise flash through the dissolve into the map.
+    clearTimeout(filmDelay); filmPending = null
+    clearTimeout(ticking); film?.pause()
+    removeEventListener('resize', reframe)
+    for (const animation of reel?.getAnimations({ subtree: true }) ?? []) animation.pause()
     jobs.clear()
     skipCallbacks.length = 0
     root.inert = true
@@ -712,10 +717,7 @@
       // (The site's notices read this, #81: nothing else is shown over why the realm did not open.)
       document.documentElement.dataset.failed = '1'
       root.classList.add('failed'); meter.removeAttribute('aria-valuenow'); meter.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
-      // (A reel stops where it is.)
-      clearTimeout(filmDelay); filmPending = null
-      if (kind !== 'fog') { clearTimeout(ticking); film?.pause(); for (const x of reel.getAnimations({ subtree: true })) x.pause(); return }
-      size()
+      if (kind === 'fog') size()
     },
   }
 })()
