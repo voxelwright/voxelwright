@@ -6,7 +6,7 @@ description: "Voxelwright's 2026 WebGPU SOTA target engine architecture: unified
 This page defines Voxelwright's **post-v1 target engine architecture** (`#1759`, adopted December 14, 2026). It sets the engineering north star for evolving today's [engine](/engine) and [cell storage](/cells) into a **2026 state-of-the-art WebGPU** open-world destructible voxel engine—delivering smooth frame pacing, responsive building-collapse destruction, rich PBR surfaces, and modern global illumination across meaningful `min` to `ultra` settings—while preserving clean seams for a future **out-of-scope native desktop application** that pushes past browser ceilings to frontier graphics and performance.
 
 <Note>
-Public Release 1 streams 16-bit `Kind` trees. The local SF overlay has two comparisons, `?brickmap=live` for the 10 cm leaf trial and `?brickmap=paged` for [the paged pool, mutable worker and measurements](/cells#paged-sf-bricks). The earlier `BRK1` and `BMD1` experiments remain separate. The roadmap below preserves the release cutline.
+San Francisco now defaults to the Phases 1–5 paged Sparse Brick Volume architecture (`#1794`, see [paged pools, mutable worker and measurements](/cells#paged-sf-bricks)). On local dev overlays, `?brickmap=legacy` selects the previous 16-bit `Kind` 64-tree renderer for side-by-side comparison and `?brickmap=live` selects the earlier 10 cm leaf trial. Phase 6 (`#1768`) remains opt-in behind comparison gates.
 </Note>
 
 ## Core thesis: one primitive, three decoupled planes

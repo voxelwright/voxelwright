@@ -719,7 +719,7 @@
     "engine/core/src/bodies/living/vehicle.rs": "lines:road_contact|road::profile|surface_kind_at|foot\\.asphalt",
     "engine/core/src/lib.rs": "lines:GradeReplay|FineOwners|edit_records|owners[.](row|replay)|needed[.]contains|jobs[.]|planes[.]chunk_by|cy >= side - 2|group\\[0\\][.]1|replay[.](publish|fine)|if publish|committed_neighbour|edge[.]fine_stroke|fn world_road_top|bay::road::height|if mat != kinds::ASPHALT|ground.kind_no_alloc.*top - 1",
     "engine/page/bay.ts": "lines:^export const FRAME",
-    "games/voxels-world/places/sf/main/boot.ts": "lines:sfBrickmapMode|!bay [|][|] PUBLIC_RELEASE|mode === .paged.|const pagedCore =|levels: bounded\\(query\\.get\\('levels'\\)",
+    "games/voxels-world/places/sf/main/boot.ts": "lines:sfBrickmapMode|if \\(PUBLIC_RELEASE\\)|mode === .legacy.|const pagedCore =|levels: bounded\\(query\\.get\\('levels'\\)",
     "engine/page/frames.ts": "lines:^export const LOG",
     "engine/serve/protocol.mjs": "lines:^export const frame = \\(kind, seq, payload\\)",
     "engine/serve/world-host.mjs": "lines:keep\\((ECHO|LOG),"

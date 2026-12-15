@@ -64,10 +64,12 @@ test('public launch ignores lobby links and race keys while keeping driving audi
   assert.deepEqual(racing, { racing: null, raceTuner: null, ensureRacing: null })
 })
 
-test('public links cannot switch the SF storage format', () => {
-  for (const brickmap of ['live', 'paged']) {
-    assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap }), true, 0), null)
+test('public links keep SF on paged storage and cannot switch the storage format', () => {
+  assert.equal(sfBrickmapMode(new URLSearchParams(), true, 0), 'paged')
+  for (const brickmap of ['legacy', 'off', '0', 'live', 'paged']) {
+    assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap }), true, 0), 'paged')
   }
+  assert.equal(sfBrickmapMode(new URLSearchParams(), false, 0), null)
 })
 
 test('public rooftop board overrides leave the Easter egg planes active', () => {

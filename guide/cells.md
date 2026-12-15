@@ -74,7 +74,7 @@ The trial keeps CPU edit authority, the existing save format and the usual secto
 
 ## Paged SF bricks
 
-On the local SF overlay, open `/sf/index.html?brickmap=paged` to compare the same street with a fixed GPU pool. Reload without the query to return to the default. Public Release 1 keeps the usual renderer. The comparison starts with 10 cm cells and supports 4³ and 8³ sub-cells. Asking for a separate finer base grid (`fine=1` or `fine=2`) selects the existing grid renderer.
+San Francisco now uses the paged Sparse Brick Volume renderer by default (including public builds, `#1794`). On the local SF overlay, pass `?brickmap=legacy` to compare the same street against the previous 16-bit `Kind` 64-tree renderer, or `?brickmap=live` for the earlier 10 cm leaf trial. Paged storage starts with 10 cm cells and supports 4³ and 8³ sub-cells; asking for a separate finer base grid (`fine=1` or `fine=2`) still selects the grid renderer.
 
 A world reserves one storage binding at startup. The requested sizes for `min`, `med`, `high` and `ultra` are 96, 192, 384 and 768 MiB. The device's buffer and binding limits both apply. An explicit `pool` request can use up to 1 GiB on desktop. A phone or constrained memory tier has a 112 MiB ceiling at every graphics setting. A new device negotiates the budget again.
 
