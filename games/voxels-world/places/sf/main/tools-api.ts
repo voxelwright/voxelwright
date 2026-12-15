@@ -268,6 +268,10 @@ export interface ToolsApiDeps {
   readonly put: () => void
   readonly change: (edit: Edit, farToo?: boolean) => void | Promise<boolean>
   readonly burst: (n?: number) => Promise<{ frames: number; ms: number; cpuMs: number; lost: string | null }>
+  readonly registerRegion: (spec: NonNullable<Ask['regionRegister']>) => Promise<number>
+  readonly detachRegion: (spec: NonNullable<Ask['regionDetach']>) => void
+  readonly registerBreakaway: (spec: NonNullable<Ask['breakawayRegister']>) => Promise<number>
+  readonly checkBrickStructure: (spec: NonNullable<Ask['structuralBrickCheck']>) => void
   readonly shoot: () => void
   readonly cut: (at?: readonly number[], radius?: number) => Promise<unknown>
   readonly place: () => Promise<unknown>
@@ -490,6 +494,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     getCombat, getCleave, getEars, getTelemetry,
     setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
     blast, ignite, strike, make, put, change, burst, shoot, cut, place,
+    registerRegion, detachRegion, registerBreakaway, checkBrickStructure,
     wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, combatOptics, cycleThermalOptic, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   } = deps
@@ -910,6 +915,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       /** What a cell is made of as this page has it (0: nothing), for the checks: whether the eye is in something. */
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
       folk, folkClock, paced, burst, steps, stepsBy, marchShot, quiet, blast, strike, ignite, shoot, cut, place,
+      registerRegion, detachRegion, registerBreakaway, checkBrickStructure,
       set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at),
       pickTool,
       get tool() { return tools[tool]?.name ?? 'Holstered' },

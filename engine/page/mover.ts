@@ -21,6 +21,16 @@ export interface AskFields {
   ackPredict?: number
   /** Roll back speculative blast opening `intent` (`0` clears all) and rescue trapped bodies (#1765). */
   rollbackPredict?: number
+  /** Phase 4B/4C (#1777, #1778): Pre-register a static region for O(1) Dynamic SBV detach. */
+  regionRegister?: { cells: Int32Array; size: [number, number, number]; low: [number, number, number]; poolRoot: number; lod?: number }
+  /** Phase 4B/4C (#1777, #1778): Trigger O(1) instant or queued detach of a registered RegionHandle. */
+  regionDetach?: { handle: number; vel?: [number, number, number]; spin?: [number, number, number]; queued?: boolean }
+  /** Phase 4B/4C (#1777, #1778): Evaluate brick-level connectivity & load-bearing stress over a 4^3 brick box. */
+  structuralBrickCheck?: { low: [number, number, number]; dims: [number, number, number]; groundBottom?: boolean }
+  /** Phase 4C (#1778): Register a tagged 20-40 cm breakaway support leg with capped shear impulse (5-12% dip). */
+  breakawayRegister?: { lo: [number, number, number]; hi: [number, number, number]; shearDip?: number; triggerRegion?: number }
+  /** Phase 4C (#1778): Acknowledge a cross-worker settled-rubble stamp batch id (`0` releases inflight lock for retry). */
+  ackRubbleStamp?: number
   /** Repairs a rolling vehicle by id. */ repair?: number; /** After any repair in the same ask: how much of a rolling vehicle's crumple reserve stays spent, 0..1 (#704: a racer's car put back on the course partly repaired). */ wear?: { id: number; wear: number }; /** Whether a blow that would break a rolling vehicle spares it and marks it wrecked instead (#704: a race keeps its driver in; told.ts `wrecked`). Alone, it gets no answer. */ keep?: { id: number; on: boolean }; /** Which world the page had when it asked (#450, main.ts `reset`): the answer says it again, and one of a world since put back is let by. */ age?: number; /** Forgets everything done to the world and everything that moves (#264): the page is leaving this world for another, whose edits are told next. */ forget?: true; blast?: [number, number, number]; radius?: number; after?: number; /** Whether the blast sets alight what can burn round it. */ spark?: boolean; tick?: number; /** Sets alight what can burn within `radius` of a point. */ ignite?: [number, number, number]; /** Edits made by the page (a cut, a thing placed), as edits.ts streams them; `release` is where to ask what they left unheld. */ edit?: Int32Array; editGroup?: number; walkInShell?: boolean; /** Sorted page group IDs followed by sorted solver serials. */ retireEdits?: Int32Array; retireGroupCount?: number; release?: [number, number, number]; /** A ball thrown: from where, how fast (cells a second), its radius and kind. */ ball?: { from: [number, number, number]; speed: [number, number, number]; radius: number; kind: number }; /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn?: { cells: Int32Array; size: [number, number, number]; low: [number, number, number]; take?: boolean; motor: Float32Array; mass?: { mass?: number; com?: [number, number, number]; moments?: [number, number, number] } }; /** What a living thing is told to do until it is told again, or for a second. Alone, it gets no answer. */ drive?: { id: number; go: number; turn: number; rise: number; roll?: boolean; jump?: boolean; boost?: boolean; wetness?: number; surfaceGrip?: number }; /** A living thing that lives no more: a loose body from now on. Alone, it gets no answer. */ end?: number; /** Someone's body to make (#264, person.ts): where its low corner is, its size, its motor's numbers. The answer says its id. */ figure?: { low: [number, number, number]; size: [number, number, number]; motor: Float32Array }; /** How someone's body is to go: the way it faces (its front at cos, 0, sin), forward and to its right from -1 to 1, up and down, a jump. Alone, it gets no answer. */ walk?: { id: number; heading: number; go: number; side: number; rise: number; jump: boolean }; /** A rolling vehicle driven along a line by the solver itself (#712, core bodies/pilot.rs): `line` x, z pairs in the world's cells (none keeps the line it has), held `offset` cells right of it at `speed` cells a second; no line and a negative speed takes the pilot off; `follow` holds `gap` cells behind body `lead` (pilot.rs `Follow`, null stops). Alone, it gets no answer. */ pilot?: { id: number; line?: Float32Array; offset: number; speed: number; follow?: { lead: number; gap: number } | null }; /** New numbers for a living thing's motor. Alone, it gets no answer. */ motor?: { id: number; numbers: Float32Array }; /** A living thing taken out of the world, leaving nothing. Alone, it gets no answer. */ vanish?: number; /** How a living thing falls (1 as everything does) and how high a wall it climbs (cells). Alone, it gets no answer. */ ways?: { id: number; fall: number; climb: number }; /** A push on a living thing: so much speed at once (cells a second). Alone, it gets no answer. */ kick?: { id: number; speed: [number, number, number] }; /** A living thing set at a place (its middle of mass, cells) and turned so (a quaternion), still: a car brought to life where it was drawn standing (#450, street.ts). Alone, it gets no answer. */ place?: { id: number; at: [number, number, number]; rot: [number, number, number, number] }; /** Which way is down for a living thing (all zero for the world's own), and whether it clings to whatever face it walks onto. Alone, it gets no answer. */ down?: { id: number; way: [number, number, number]; cling: boolean }; /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave?: { eye: [number, number, number]; normal: [number, number, number]; e1: [number, number, number]; e2: [number, number, number]; theta: number; reach: number; slide: [number, number, number] }; /** After a cleave, what was cut hangs in the air and is let go: moved on by the clock on the wall (seconds), whatever the world's own time does. Alone, it gets no answer. */ hang?: number; /** A loose body put at a place (its middle of mass, cells), turned so (a quaternion), going so (cells a second) and turning so (radians a second): time let go after it was wound back (rewind.ts). Alone, it gets no answer. */ pose?: { id: number; pos: [number, number, number]; rot: [number, number, number, number]; vel: [number, number, number]; spin: [number, number, number] }; /** Loose bodies within `radius` cells of `center` taken hold of, `max` of them at most, to be carried round it. Alone, it gets no answer. */ orbit?: { center: [number, number, number]; radius: number; max: number }; /** What is held is thrown: which way, and how fast (cells a second). Alone, it gets no answer. */ fling?: { dir: [number, number, number]; speed: number }; /** The sea (its top, cells, or null for none) and the rain (0 to 1) that loose bodies meet (#166). Alone, it gets no answer. */ env?: { sea: number | null; rain: number }; /** A weapon's work in the world (#166, combat-tools.ts): answered as a blast is (`released`), with what it cut, melted or set alight. */ combat?: Combat; /** A joint between two bodies (0: the world), known from here on by the page's own `handle` (so that a winch needs no answer). Alone, it gets no answer. */ joint?: Joint; /** A rope's winch (by the page's handle): cells a second, in if positive. Alone, it gets no answer. */ winch?: { handle: number; speed: number }; /** A joint let go (by the page's handle, #412): a grapple's oldest rope evicted, or its cables cleared. Alone, it gets no answer. */ removeJoint?: number; /** A person gone limp (#166, ragdoll-live.ts): their feet. The answer says the ragdoll's id (`ragdoll`), and nothing else. */ ragdoll?: [number, number, number]; /** A blow on a ragdoll's bone: its push (kg cells a second) and how much it cuts (0 none). Alone, it gets no answer. */ ragdollHit?: { id: number; bone: number; impulse: [number, number, number]; cut: number }; /** Enables autonomous PD survival reflexes on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollEnableReflexes?: number; /** Triggers a PD blast-cover survival pose on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollBlastCover?: { id: number; blastPos: [number, number, number]; intensity: number }; /** Latches a live ragdoll's forearm hand onto a world anchor (#601, #859). Alone, it gets no answer. */ ragdollGrab?: { id: number; hand: number; anchorPos: [number, number, number] }; /** Releases a latched forearm grab anchor on a live ragdoll (#601, #859). Alone, it gets no answer. */ ragdollReleaseGrab?: { id: number; hand: number }; /** Initiates dynamic prone/supine `GetUp` recovery on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollStandUp?: number }
 /**
  * The parts of an ask that the worker answers by itself and does only one of (#398): a blast, a release, a cleave, a
@@ -42,7 +52,7 @@ export type AskTypeHolds = [
   Holds<{ spawn: NonNullable<AskFields['spawn']>; tick: number } extends Ask ? false : true>,
 ]
 /** Whether the page waits for an answer to this ask (#398): one with a primary, a fire or a hang. Orders and edits alone get none. */
-const answered = (ask: Ask): boolean => ask.repair !== undefined || ask.tick !== undefined || ask.hang !== undefined || !!(ask.blast || ask.release || ask.cleave || ask.combat || ask.ball || ask.spawn || ask.figure || ask.ragdoll || ask.ignite)
+const answered = (ask: Ask): boolean => ask.repair !== undefined || ask.tick !== undefined || ask.hang !== undefined || !!(ask.blast || ask.release || ask.cleave || ask.combat || ask.ball || ask.spawn || ask.figure || ask.ragdoll || ask.ignite || ask.regionRegister || ask.breakawayRegister)
 /** A weapon's work (#166), each as the core's own call of that name takes it. */
 export type Combat =
   | { op: 'carveSphere'; body: number; at: [number, number, number]; radius: number }
@@ -71,6 +81,22 @@ export interface CleaveAsks {
 export interface Answer extends DisplayOutcome {
   /** Edit position used for these cuts, independent of FIFO completion. */
   displayThrough?: number
+  /** Phase 4B/4C (#1778): Authoritative 64-byte-strided `DynamicSbvDesc` words (`count * 16`) when `?brickmap=paged` is active. */
+  sbvDescs?: Uint32Array<ArrayBuffer>
+  /** Phase 4C (#1778): Authoritative f64 world positions (`count * 3` metres) sidecar for UTM-scale SBV rendering. */
+  sbvPosF64?: Float64Array<ArrayBuffer>
+  /** Phase 4B/4C (#1778): Batched settled SBV rubble runs (`[1, n, x0, x1, y, z, kind, ...]`) for `paged_stamp_rubble`. */
+  rubbleStampWords?: Int32Array<ArrayBuffer>
+  /** Phase 4C (#1778): Stable batch id for `rubbleStampWords` acknowledged via `{ ackRubbleStamp }`. */
+  rubbleStampBatchId?: number
+  /** Phase 4C (#1778): Count of owned solver `Ground` edits absorbed into batched SBV rubble since last answer (keeps page `heard` in lockstep). */
+  rubbleStampSerials?: number
+  /** Phase 4C (#1778): Cumulative domino crush intents emitted by Rust physics. */
+  dominoCrushes?: number
+  /** Phase 4B/4C: Returned `RegionHandle` id from `regionRegister` (0 if rejected). */
+  regionHandle?: number
+  /** Phase 4C: Returned breakaway support id from `breakawayRegister` (0 if rejected). */
+  breakawayId?: number
   /** The id of a vehicle whose repair the core accepted. */ repaired?: number; /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** Simulation seconds the core actually advanced after its busy-world cap. */ steppedSeconds?: number; /** 120 Hz fixed physics substeps run during this step. */ steps?: number; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */ stack?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number]; unjudged?: number } }
 
 import type { CoreSubset } from './core-abi.d.ts'
@@ -101,6 +127,12 @@ type Core = DisplayCore & CoreSubset<
   | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
   | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
+  | 'bodies_sbv_sync' | 'bodies_sbv_ptr' | 'bodies_sbv_count' | 'bodies_sbv_pos_f64_ptr'
+  | 'bodies_sbv_budget' | 'bodies_set_sbv_rubble_batched'
+  | 'bodies_region_register' | 'bodies_region_detach' | 'bodies_region_queue_detach'
+  | 'bodies_rubble_stamp_drain' | 'bodies_rubble_stamp_ptr'
+  | 'bodies_rubble_stamp_batch_id' | 'bodies_rubble_stamp_ack' | 'bodies_rubble_stamp_serials'
+  | 'bodies_structural_brick_check' | 'bodies_breakaway_register' | 'bodies_domino_crush_count'
 >
 /** The core's joint for each of the page's handles (#166): the page names a joint before the core has made it. */
 const joints = new Map<number, number>()
@@ -145,7 +177,7 @@ const reportMem = (core: Core): Core => { (self as unknown as Worker).postMessag
 const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
 let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href).then(reportMem))
 /** Explicit device tier, sector cache, body, and fire budget forwarded from main.ts so Rust never guesses tier from keeps (#255). */
-type CoreBudget = { tier: number; keeps: number; maxBodies: number; maxFires: number; pageRetiresEdits?: boolean; shopWindows?: boolean }
+type CoreBudget = { tier: number; keeps: number; maxBodies: number; maxFires: number; pageRetiresEdits?: boolean; shopWindows?: boolean; pagedMode?: boolean }
 let coreBudget: CoreBudget | null = null
 let pendingDisplayHit: number | undefined
 const displayChecks = new Map<number, { at: readonly [number, number, number]; radius: number; cursor: number }>()
@@ -208,6 +240,15 @@ function loadRoadMarks(core: Core): Core {
   if (roadMarks && !installMarks(core, roadMarks)) console.warn('Mover could not load road marks')
   return core
 }
+let rubbleStampInflightId = 0
+function applyPagedConfig(core: Core): void {
+  if (coreBudget?.pagedMode) {
+    core.bodies_set_sbv_rubble_batched?.(1)
+    core.bodies_sbv_budget?.(coreBudget.tier === 2 ? 8 : 32)
+  } else {
+    core.bodies_set_sbv_rubble_batched?.(0)
+  }
+}
 const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
   if (coreBudget !== null) {
@@ -223,6 +264,7 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
     if (coreBudget.pageRetiresEdits) core.world_page_retires_edits?.()
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)
+    applyPagedConfig(core)
   }
   applyFurnitureLockstep(core)
   return reportMem(core)
@@ -326,7 +368,51 @@ function sendDisplayReceipt(words: Uint32Array<ArrayBuffer>, displayThrough: num
   }
 }
 
-const post = (answer: Answer, age?: number) => (self as unknown as Worker).postMessage(age === undefined ? answer : { ...answer, age }, [answer.words.buffer])
+const post = (answer: Answer, age?: number) => {
+  const transfer: Transferable[] = [answer.words.buffer]
+  if (answer.sbvDescs) transfer.push(answer.sbvDescs.buffer)
+  if (answer.sbvPosF64) transfer.push(answer.sbvPosF64.buffer)
+  if (answer.rubbleStampWords) transfer.push(answer.rubbleStampWords.buffer)
+  ;(self as unknown as Worker).postMessage(age === undefined ? answer : { ...answer, age }, transfer)
+}
+
+/** Phase 4C (#1778): Extracts authoritative 4B `DynamicSbvDesc` + f64 positions + identified cross-worker rubble stamp batch when `?brickmap=paged` is active. */
+const collectPagedSbv = (core: Core): Pick<Answer, 'sbvDescs' | 'sbvPosF64' | 'rubbleStampWords' | 'rubbleStampBatchId' | 'rubbleStampSerials' | 'dominoCrushes'> => {
+  if (!coreBudget?.pagedMode || !core.bodies_sbv_sync || !core.bodies_sbv_ptr) return {}
+  const out: Pick<Answer, 'sbvDescs' | 'sbvPosF64' | 'rubbleStampWords' | 'rubbleStampBatchId' | 'rubbleStampSerials' | 'dominoCrushes'> = {}
+  const sbvCount = core.bodies_sbv_sync()
+  // Always emit `sbvDescs` (empty array when 0) so `physics-bridge.ts` distinguishes an explicit
+  // empty SBV sync from replies like `spawn`/`figure`/`ragdoll` that omit `sbvDescs`.
+  if (sbvCount > 0) {
+    out.sbvDescs = wasmView(Uint32Array, core.memory, core.bodies_sbv_ptr(), sbvCount * 16).slice()
+    if (core.bodies_sbv_pos_f64_ptr) {
+      out.sbvPosF64 = wasmView(Float64Array, core.memory, core.bodies_sbv_pos_f64_ptr(), sbvCount * 3).slice()
+    }
+  } else {
+    out.sbvDescs = new Uint32Array(0)
+  }
+  if (core.bodies_rubble_stamp_serials) {
+    const serials = core.bodies_rubble_stamp_serials()
+    if (serials > 0) out.rubbleStampSerials = serials
+  }
+  // Only dispatch one identified <= 256-sector rubble batch at a time until acknowledged via `{ ackRubbleStamp }`.
+  if (rubbleStampInflightId === 0 && core.bodies_rubble_stamp_drain && core.bodies_rubble_stamp_ptr) {
+    const nWords = core.bodies_rubble_stamp_drain()
+    if (nWords > 2) {
+      const batchId = core.bodies_rubble_stamp_batch_id?.() ?? 0
+      if (batchId > 0) {
+        rubbleStampInflightId = batchId
+        out.rubbleStampBatchId = batchId
+        out.rubbleStampWords = wasmView(Int32Array, core.memory, core.bodies_rubble_stamp_ptr(), nWords).slice()
+      }
+    }
+  }
+  if (core.bodies_domino_crush_count) {
+    const crushes = core.bodies_domino_crush_count()
+    if (crushes > 0) out.dominoCrushes = crushes
+  }
+  return out
+}
 
 /** Serializes worker message handling in strict FIFO order so `{ forget: true }` never reorders behind later `{ bay }`/`{ spawn }` asks (#330). */
 let queue: Promise<void> = Promise.resolve()
@@ -373,8 +459,10 @@ async function handle(data: Ask): Promise<void> {
   const podium = (data as unknown as { podium?: boolean }).podium
   if (typeof podium === 'boolean') {
     podiumOn = podium
+    rubbleStampInflightId = 0
     const core = await ready
     core.world_podium?.(podiumOn ? 1 : 0)
+    applyPagedConfig(core)
     return
   }
   const budget = (data as unknown as { budget?: number | CoreBudget }).budget
@@ -407,6 +495,7 @@ async function handle(data: Ask): Promise<void> {
       }
     }
     clearDisplayChecks()
+    rubbleStampInflightId = 0
     ready = watched(applyBudget(next).then(loadRoadMarks))
     void prev.then((c) => dropped(c), () => {})
     branchTargets = []; bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
@@ -453,7 +542,7 @@ async function handle(data: Ask): Promise<void> {
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
     // Do not wipe `pendingBay` here: Bay terrain packs are stateless geographic data, not world edits (#544).
     await here
-    if (ask.forget) { clearDisplayChecks(); branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); return }
+    if (ask.forget) { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); applyPagedConfig(core); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
       // Every drive says whether boost is held (a drive without it means off, as in world.mjs); rain wetness is owned
@@ -502,7 +591,37 @@ async function handle(data: Ask): Promise<void> {
     if (ask.ignite) core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius ?? 3)
     if (ask.predictBlast) core.paged_predict_blast?.(ask.predictBlast.intent, ask.predictBlast.at[0], ask.predictBlast.at[1], ask.predictBlast.at[2], ask.predictBlast.radius)
     if (ask.rollbackPredict !== undefined) core.paged_predict_rollback?.(ask.rollbackPredict)
-    const rested = (ask.edit || ask.retireEdits) && core.bodies_count() === 0
+    if (ask.ackRubbleStamp !== undefined) {
+      if (ask.ackRubbleStamp > 0) {
+        core.bodies_rubble_stamp_ack?.(ask.ackRubbleStamp)
+        if (rubbleStampInflightId === ask.ackRubbleStamp) rubbleStampInflightId = 0
+      } else {
+        rubbleStampInflightId = 0
+      }
+    }
+    // Sample idle state BEFORE mutating/detaching so the first regionDetach or structuralBrickCheck wakes the page!
+    const rested = (ask.edit || ask.retireEdits || ask.regionDetach || ask.structuralBrickCheck) && core.bodies_count() === 0
+    let regionHandle: number | undefined
+    let breakawayId: number | undefined
+    if (ask.regionRegister && core.bodies_region_register) {
+      const { cells, size, low, poolRoot } = ask.regionRegister
+      const room = core.edits_room(cells.length)
+      wasmView(Int32Array, core.memory, room, cells.length).set(cells)
+      regionHandle = core.bodies_region_register(poolRoot, low[0], low[1], low[2], size[0], size[1], size[2], 0)
+    }
+    if (ask.regionDetach) {
+      const { handle, vel = [0, 0, 0], spin = [0, 0, 0], queued } = ask.regionDetach
+      if (queued) core.bodies_region_queue_detach?.(handle, vel[0], vel[1], vel[2], spin[0], spin[1], spin[2])
+      else core.bodies_region_detach?.(handle, vel[0], vel[1], vel[2], spin[0], spin[1], spin[2])
+    }
+    if (ask.structuralBrickCheck && core.bodies_structural_brick_check) {
+      const { low, dims } = ask.structuralBrickCheck
+      core.bodies_structural_brick_check(low[0], low[1], low[2], dims[0], dims[1], dims[2])
+    }
+    if (ask.breakawayRegister && core.bodies_breakaway_register) {
+      const { lo, hi, shearDip = 0.08, triggerRegion = 0 } = ask.breakawayRegister
+      breakawayId = core.bodies_breakaway_register(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], shearDip, triggerRegion)
+    }
     if (ask.edit?.length) writeCoreEdits(core, ask.edit, ask.after, ask.editGroup, ask.walkInShell)
     if (ask.retireEdits) retireCoreEdits(core, ask.retireEdits, ask.retireGroupCount ?? 0)
     // Orders and edits told on their own are answered by the next step. Everything else in the ask was done above, so
@@ -510,8 +629,18 @@ async function handle(data: Ask): Promise<void> {
     if (!answered(ask)) {
       if (ask.ackPredict !== undefined) core.paged_predict_ack?.(ask.ackPredict)
       // An edit may leave the solver something to do where nothing moves (a pole it cut the foot of, #1450): the page,
-      // which steps a world only while it is busy, is told that it is. (Where something moved already it steps anyway.)
-      if (rested && core.bodies_count() > 0) post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength }, ask.age)
+      // which steps a world only while it is busy, is told that it is. Also dispatch any remaining overflow or refused
+      // rubble stamp batch immediately after an `ackRubbleStamp` so an idle solver never strands pending rubble (#1778).
+      const pagedSbv = (ask.ackRubbleStamp !== undefined || (rested && core.bodies_count() > 0))
+        ? collectPagedSbv(core)
+        : undefined
+      if ((rested && core.bodies_count() > 0) || pagedSbv?.rubbleStampWords) {
+        post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv }, ask.age)
+      }
+      return
+    }
+    if ((ask.regionRegister || ask.breakawayRegister) && ask.repair === undefined && ask.tick === undefined && ask.hang === undefined && !(ask.blast || ask.release || ask.cleave || ask.combat || ask.ball || ask.spawn || ask.figure || ask.ragdoll || ask.ignite)) {
+      post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(coreBudget?.pagedMode ? collectPagedSbv(core) : {}) }, ask.age)
       return
     }
     if (ask.ragdoll) {
@@ -554,26 +683,45 @@ async function handle(data: Ask): Promise<void> {
     if (ask.displayHit !== undefined && !coreBudget?.shopWindows) throw new Error('Display recovery requires a stocked solo mover')
     const n = ask.release && ask.displayHit !== undefined ? core.bodies_replay_display_blast!(...ask.release, ask.radius ?? 1, ask.displayCursor ?? 0)
       : ask.cleave ? cleft(ask.cleave) : ask.combat ? fight(core, ask.combat) : ask.ball ? core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind) : ask.release ? core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0) : ask.blast ? core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0) : advanceOrFlush(ask.tick)
+    // Copy primary blast/action output BEFORE running any secondary brick-level structural check so
+    // `bodies_structural_brick_check` never overwrites blast words, then flush and append any detached
+    // structural words cleanly without leaving `out_pending` stale for the next tick (#1778).
+    let words = wasmView(Uint32Array, core.memory, core.bodies_words(), n).slice()
+    if (coreBudget?.pagedMode && ask.blast && (ask.radius ?? 0) >= 6 && (ask.radius ?? 0) <= 24 && core.bodies_structural_brick_check) {
+      const [bx, by, bz] = ask.blast
+      const lowX = (Math.round(bx) - 12) & ~3
+      const lowY = (Math.round(by) - 8) & ~3
+      const lowZ = (Math.round(bz) - 12) & ~3
+      const detached = core.bodies_structural_brick_check(lowX, lowY, lowZ, 6, 10, 6)
+      if (detached > 0) {
+        const extraLen = core.bodies_flush ? core.bodies_flush() : 0
+        if (extraLen > 0) {
+          const extra = wasmView(Uint32Array, core.memory, core.bodies_words(), extraLen)
+          const merged = new Uint32Array(words.length + extra.length)
+          merged.set(words, 0)
+          merged.set(extra, words.length)
+          words = merged
+        }
+      }
+    }
     if (ask.ackPredict !== undefined) core.paged_predict_ack?.(ask.ackPredict)
     // On phones an overlapping job can defer even a small release to a
     // later step. Only acknowledge the prefix whose cuts have all been sent.
     const displayThrough = ask.displayHit ?? ask.displayThrough
     const outcome = coreBudget?.shopWindows ? displayOutcome(core, ask) : undefined
-    // The call first, then the memory: making bodies may have grown it.
-    const words = wasmView(Uint32Array, core.memory, core.bodies_words(), n).slice()
     // Immediate chips and secondary collapses can both decide stock cuts,
     // even when there is no pending player hit to acknowledge.
     if (displayThrough !== undefined) sendDisplayReceipt(words, displayThrough, outcome, ask.age)
     const steppedSeconds = isStep ? core.bodies_last_dt?.() : undefined
     const steps = isStep ? core.bodies_last_steps?.() : undefined
-    post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, steps } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
+    post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, steps } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
     // A birth that failed says 0 (#398): the page's waiters for it (living.ts, person.ts, ragdolls) are answered in
     // order, and the next birth's id does not go to the wrong one.
     dead = true
-    post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) }, ask.age)
+    post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), ...(ask.regionRegister ? { regionHandle: 0 } : {}), ...(ask.breakawayRegister ? { breakawayId: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) }, ask.age)
     // After the answer, never before it: a closed worker posts nothing more, and answers no ping (bay.ts `share`).
     ;(self as unknown as { close?: () => void }).close?.()
   }

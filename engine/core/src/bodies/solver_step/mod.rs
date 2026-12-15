@@ -382,6 +382,7 @@ impl Bodies {
         // What lives is moved by its motor; then what pulls and what touches.
         self.motors(h);
         self.knock_down(h);
+        self.step_breakaway_supports(h);
         self.touches.clear();
         self.parted.clear();
         let elec_active = !self.water.live_wires().is_empty();
@@ -648,10 +649,7 @@ impl Bodies {
         // Only what a blast threw: a drum that rolls over when it is set down does not.
         let lit: Vec<[i32; 3]> = runs.iter().filter(|r| body.thrown && charged(r.kind)).take(1).map(|r| [r.x0, r.y, r.z]).collect();
         self.fire_laid(Some(&runs));
-        if is_sbv && !runs.is_empty() {
-            self.rubble_stamp_pending.extend(runs.iter().copied());
-        }
-        self.change(runs);
+        self.deliver_settled_runs(runs, is_sbv);
         self.go_up(&lit);
         // Where it lies is told once more, so that it is drawn there until the cells are in the picture.
         let words = self.origin.placed(&body);

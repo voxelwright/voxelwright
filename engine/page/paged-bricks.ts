@@ -309,6 +309,36 @@ export class BrickPages {
     if (hooks?.request.impact && !this.opening) this.send(this.lastBudget)
   }
 
+  /** Phase 4C (#1778): Atomically batch-stamps settled Dynamic SBV rubble runs (`[1, n, ...]`) through
+   * `paged_stamp_rubble`, advancing `world_rev` and `acked_intent_id` in strict order with regular edits,
+   * committing into the recovery log, and notifying `hooks` on confirm/refusal/cancel. */
+  stampRubble(words: Int32Array<ArrayBuffer>, box: Edit['box'], hooks?: { receive(reply: Reaction): void; cancel?(): void }) {
+    if (this.stopped || words.length <= 2) {
+      if (hooks?.cancel) queueMicrotask(() => hooks.cancel!())
+      return
+    }
+    const intent = ++this.nextIntent
+    const editCopy: Edit = { words: words.slice(), box }
+    if (hooks) {
+      this.receivers.set(intent, {
+        edit: editCopy,
+        hooks: { request: {}, receive: hooks.receive, cancel: hooks.cancel },
+        queued: performance.now(),
+      })
+      this.stagedEdits++
+    }
+    const paused = this.prediction.submitNonBlast(intent, box)
+    if (paused) {
+      if (this.prediction.gpuApplied) {
+        this.restoreConfirmedTop()
+        this.prediction.gpuApplied = false
+      }
+      this.onPredictionRollback?.(0)
+    }
+    this.commands.push({ type: 'rubbleStamp', intent, words: words.slice() })
+    if (!this.opening) this.send(this.lastBudget)
+  }
+
   // Solver bursts have already sent their cuts. A read behind those
   // writes needs neither a duplicate crater nor a new intent number.
   smoke(region: SmokeRegion, receive: (mask: Uint8Array<ArrayBuffer>) => void) {
@@ -362,6 +392,7 @@ export class BrickPages {
     for (const cmd of commands) {
       if (cmd.type === 'seed' && cmd.data.length) transfer.push(cmd.data.buffer)
       if (cmd.type === 'edit') transfer.push(cmd.edit.words.buffer)
+      if (cmd.type === 'rubbleStamp') transfer.push(cmd.words.buffer)
     }
     this.busy = true
     this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening } satisfies Turn, transfer)

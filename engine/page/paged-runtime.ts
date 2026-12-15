@@ -31,7 +31,12 @@ interface Write {
   edit: Edit
   request?: ReactionRequest
 }
-export type Command = Drop | Seed | Write | { type: 'smoke'; region: SmokeRegion } | { type: 'furniture' } | { type: 'resetRooms' }
+interface RubbleStamp {
+  type: 'rubbleStamp'
+  intent: number
+  words: Int32Array<ArrayBuffer>
+}
+export type Command = Drop | Seed | Write | RubbleStamp | { type: 'smoke'; region: SmokeRegion } | { type: 'furniture' } | { type: 'resetRooms' }
 
 export interface Turn {
   type: 'paged'
@@ -144,6 +149,24 @@ export class PagedRuntime {
         c.paged_invalidate()
       } else if (cmd.type === 'resetRooms') {
         this.effects.resetRooms()
+      } else if (cmd.type === 'rubbleStamp') {
+        const { words } = cmd
+        const ptr = c.edits_room(words.length)
+        wasmView(Int32Array, c.memory, ptr, words.length).set(words)
+        const n = c.paged_stamp_rubble(cmd.intent)
+        if (n === FULL) { this.blocked = true; break }
+        if (n === REFUSED) {
+          this.lastDelta = 0
+          reactions.push({ intent: cmd.intent, refused: true, rooms: [], far: [], floors: [] })
+          continue
+        }
+        if (n < 0) throw new Error('Rejected paged rubble stamp ' + cmd.intent + ' (' + n + ')')
+        publish(n)
+        this.lastDelta = c.paged_stat(20) * 4
+        const patch = this.lastDelta ? wasmView(Uint32Array, c.memory, c.paged_packet(), this.lastDelta / 4).slice() : undefined
+        if (patch) { this.deltaBytes += this.lastDelta; this.deltas++ }
+        const damage = patch ? wasmView(Uint32Array, c.memory, c.paged_damage(), c.paged_stat(22)).slice() : undefined
+        reactions.push({ intent: cmd.intent, rooms: [], far: [], floors: [], patch, damage })
       } else {
         if (!this.prepared) {
           if (!await this.load(surveyBounds(cmd.edit.box, cmd.request))) throw new Error('Missing survey for paged edit ' + cmd.intent)

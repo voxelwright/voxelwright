@@ -72,9 +72,11 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'make_sector', 'bodies_advance', 'bay_load', 'bay_street_face_count',
     'world_set_origin', 'world_origin_axis', 'world_source_kind', 'world_source_caps',
     'paged_open', 'paged_apply_bmd2', 'paged_install', 'paged_encode', 'paged_advance', 'paged_flush', 'paged_stamp_rubble',
-    'bodies_sbv_sync', 'bodies_sbv_ptr', 'bodies_sbv_count', 'bodies_sbv_budget',
+    'bodies_sbv_sync', 'bodies_sbv_ptr', 'bodies_sbv_count', 'bodies_sbv_pos_f64_ptr', 'bodies_sbv_budget',
+    'bodies_set_sbv_rubble_batched', 'bodies_breakaway_register', 'bodies_domino_crush_count',
     'bodies_region_register', 'bodies_region_detach', 'bodies_region_queue_detach',
-    'bodies_rubble_stamp_drain', 'bodies_rubble_stamp_ptr', 'bodies_structural_brick_check',
+    'bodies_rubble_stamp_drain', 'bodies_rubble_stamp_ptr', 'bodies_rubble_stamp_batch_id',
+    'bodies_rubble_stamp_ack', 'bodies_rubble_stamp_serials', 'bodies_structural_brick_check',
     'world_brickmap_load', 'world_brickmap_drop', 'world_brickmap_apply_bmd1', 'world_brickmap_count',
     'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
@@ -162,7 +164,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   for (const [name, n] of tags) eq(`record ${n}`, tags.filter((t) => t[1] === n).map((t) => t[0]).join(' and '), name)
   const page = { POSE: POSE_TAG, SKIN_CLIP: SKIN_CLIP_TAG, DISPLAY_CUT }
   for (const m of /^const (EDIT = 1, .*)$/m.exec(told)?.[1].matchAll(/(\w+) = (\d+)/g) ?? []) page[m[1]] = +m[2]
-  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'EDIT_SKIP', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
   eq("the page's kinds of record are all different", new Set(Object.values(page)).size, Object.keys(page).length)
 
   // ── Binary stream layouts (`MOVES`/`BORN`/`LIVE`/`EDIT`/`FLOW`/`POSE` & peers, #1499) ──

@@ -970,6 +970,7 @@ fn finalize_carve(
                     sbv_pool_root: 0,
                     sbv_lod: if old_is_sbv { old_sbv_lod } else { 0 },
                     sbv_dynamic: old_is_sbv,
+                    domino_cooldown: 0.0,
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);
                 let com_in_parent = [

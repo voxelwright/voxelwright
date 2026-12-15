@@ -33,8 +33,8 @@ pub extern "C" fn eqs_find_cover(
     radius: f32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         i.nav.sync_edits(&bodies.ground);
         eqs::query_cover(&mut i.nav.cache, &mut bodies.ground, ox, oy, oz, tx, ty, tz, radius)
     })
@@ -46,8 +46,8 @@ pub extern "C" fn eqs_find_cover(
 #[unsafe(no_mangle)]
 pub extern "C" fn eqs_find_shelter(ox: f32, oy: f32, oz: f32, radius: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         i.nav.sync_edits(&bodies.ground);
         eqs::query_shelter(&mut i.nav.cache, &mut bodies.ground, ox, oy, oz, radius)
     })
@@ -69,8 +69,8 @@ pub extern "C" fn eqs_find_vantage(
     max_range: f32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         i.nav.sync_edits(&bodies.ground);
         eqs::query_vantage(
             &mut i.nav.cache,

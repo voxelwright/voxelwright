@@ -213,6 +213,11 @@ impl Bodies {
         }
         // What met hard enough to be told of (living.rs), before anything of it is broken.
         let met = self.meetings();
+        // Phase 4C (#1778): Snapshot high-momentum Dynamic SBV impact candidates by stable `body_id`
+        // BEFORE any `self.list` mutations, and execute crush carving + BrickGraph detachment AFTER
+        // all `self.touches`-indexed consumers (`worst`, `closed`, shatter) finish so contact indices
+        // are never invalidated or aliased.
+        let domino_candidates = self.collect_domino_candidates(h);
         // Where a big body struck the standing world hardest, the world breaks too: one such place a step, a few a second.
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
@@ -228,7 +233,7 @@ impl Bodies {
                     let met = add(live.was, cross(body.spin, t.ra));
                     -t.closing < GLANCE_SIN * dot(met, met).sqrt()
                 });
-                if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
+                if t.b == NONE && !body.is_sbv_tracked() && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
                     worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }));
                 }
@@ -322,6 +327,8 @@ impl Bodies {
         for whole in shattered {
             self.shatter(whole);
         }
+        // Execute deferred Phase 4C domino crushes now that no subsequent pass indexes `self.touches`.
+        self.apply_domino_crushes(domino_candidates);
         timer.mark(4);
         // Step breakable XPBD cables and sync energized live wire tips (#601).
         let has_cables = !self.joints.cables().is_empty();

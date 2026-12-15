@@ -913,6 +913,54 @@ pub extern "C" fn bodies_sbv_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.sbv_descs.len()))
 }
 
+/// Pointer to the authoritative `f64` world positions (`3 * bodies_sbv_count()` metres) aligned with
+/// `bodies_sbv_ptr()` for sub-millimetre UTM precision in 4A's `setRawDescriptors` (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sbv_pos_f64_ptr() -> *const f64 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |b| b.sbv_pos_f64.as_ptr()))
+}
+
+/// Toggles batched SBV rubble delivery (`1` behind `?brickmap=paged` so settled SBV rubble flows
+/// exclusively through `bodies_rubble_stamp_drain` -> `paged_stamp_rubble` without duplicate `EDIT`s) (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_set_sbv_rubble_batched(on: u32) {
+    let flag = on != 0;
+    INSTANCE.with_borrow_mut(|i| {
+        i.sbv_rubble_batched = flag;
+        moving(i).sbv_rubble_batched = flag;
+    })
+}
+
+/// Registers a tagged breakaway prop/trap support leg `[x0..x1, y0..y1, z0..z1)` (10 cm world cells)
+/// with tactile shear speed dip `shear_dip` (clamped `0.05..=0.12`, `<= 0` or non-finite = default `0.08`)
+/// and optional `trigger_region` `RegionHandle` for `O(1)` detach on shear (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_breakaway_register(
+    x0: i32,
+    y0: i32,
+    z0: i32,
+    x1: i32,
+    y1: i32,
+    z1: i32,
+    shear_dip: f32,
+    trigger_region: u32,
+) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        moving(i).register_breakaway_support(
+            [x0, y0, z0],
+            [x1, y1, z1],
+            shear_dip,
+            crate::sbv::RegionHandle(trigger_region),
+        )
+    })
+}
+
+/// Returns how many dynamic-vs-static domino crush carving intents have fired since the last reset (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_domino_crush_count() -> usize {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.domino_crush_intents().len()))
+}
+
 /// Sets the active Dynamic SBV cap (clamped to `1..=256`; defaults: 64 desktop, 48 tablet, 24 phone) (#1777).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sbv_budget(max_active: usize) -> usize {
@@ -927,6 +975,7 @@ pub extern "C" fn bodies_sbv_budget(max_active: usize) -> usize {
         if b.out.len() > before {
             i.out_pending = true;
         }
+        i.sbv_budget = Some(cap);
         cap
     })
 }
@@ -1037,25 +1086,88 @@ pub extern "C" fn bodies_region_queue_detach(
 
 /// Drains pending batched settled Dynamic SBV rubble, appends it to any unconsumed staged batch
 /// (reconciled against live authoritative `Ground` so destroyed cells are never resurrected),
-/// encodes it as wire `Edit::Runs` words at `bodies_rubble_stamp_ptr()`, and returns the word count (#1777).
+/// partitions the active batch to `<= 256` sectors (matching the BMD2 transaction limit), assigns
+/// a stable `bodies_rubble_stamp_batch_id()`, encodes it as wire `Edit::Runs` words at
+/// `bodies_rubble_stamp_ptr()`, and returns the word count (#1777, #1778).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_rubble_stamp_drain() -> usize {
     INSTANCE.with_borrow_mut(|i| {
         if i.rubble_stamp_epoch != i.world_epoch {
             i.rubble_stamp_runs.clear();
             i.rubble_stamp_words.clear();
+            i.rubble_stamp_batch_id = 0;
+            i.rubble_stamp_batch_len = 0;
             i.rubble_stamp_epoch = i.world_epoch;
         }
         let mut newly = moving(i).drain_rubble_stamp_runs();
         if !newly.is_empty() {
             i.rubble_stamp_runs.append(&mut newly);
         }
+        // Freeze the active in-flight batch (`rubble_stamp_batch_id != 0`) until it is explicitly
+        // acknowledged via `bodies_rubble_stamp_ack(batch_id)` (or consumed in-instance by
+        // `paged_stamp_rubble`). Newly settled runs append strictly behind `rubble_stamp_batch_len`
+        // so acknowledging the original batch can never silently consume later settlements (#1778).
+        if i.rubble_stamp_batch_id != 0 {
+            return i.rubble_stamp_words.len();
+        }
         if !i.rubble_stamp_runs.is_empty() {
             let staged = std::mem::take(&mut i.rubble_stamp_runs);
-            i.rubble_stamp_runs = bodies::Bodies::reconcile_rubble_runs(&mut moving(i).ground, &staged);
+            let reconciled = bodies::Bodies::reconcile_rubble_runs(&mut moving(i).ground, &staged);
+            let (batch, remaining) = bodies::Bodies::partition_runs_by_sector_limit(reconciled, 256);
+            i.rubble_stamp_batch_len = batch.len();
+            i.rubble_stamp_words = bodies::Bodies::encode_runs_words(&batch);
+            i.rubble_stamp_runs = batch;
+            i.rubble_stamp_runs.extend(remaining);
+            if i.rubble_stamp_batch_len > 0 {
+                i.rubble_stamp_batch_id = i.rubble_stamp_next_batch;
+                i.rubble_stamp_next_batch = i.rubble_stamp_next_batch.wrapping_add(1).max(1);
+            } else {
+                i.rubble_stamp_batch_id = 0;
+                i.rubble_stamp_words.clear();
+            }
+        } else {
+            i.rubble_stamp_batch_id = 0;
+            i.rubble_stamp_batch_len = 0;
+            i.rubble_stamp_words.clear();
         }
-        i.rubble_stamp_words = bodies::Bodies::encode_runs_words(&i.rubble_stamp_runs);
         i.rubble_stamp_words.len()
+    })
+}
+
+/// Returns the active staged rubble stamp batch id (`0` when empty) for cross-worker acknowledgement (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_rubble_stamp_batch_id() -> u32 {
+    INSTANCE.with_borrow(|i| {
+        if i.rubble_stamp_epoch != i.world_epoch { 0 } else { i.rubble_stamp_batch_id }
+    })
+}
+
+/// Acknowledges and consumes the staged cross-worker rubble stamp batch `batch_id`, advancing any
+/// remaining overflow sectors to the head of the queue. Returns `1` if acknowledged, `0` otherwise (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_rubble_stamp_ack(batch_id: u32) -> u32 {
+    if batch_id == 0 {
+        return 0;
+    }
+    INSTANCE.with_borrow_mut(|i| {
+        if i.rubble_stamp_epoch != i.world_epoch || i.rubble_stamp_batch_id != batch_id {
+            return 0;
+        }
+        let n = i.rubble_stamp_batch_len.min(i.rubble_stamp_runs.len());
+        i.rubble_stamp_runs.drain(..n);
+        i.rubble_stamp_batch_id = 0;
+        i.rubble_stamp_batch_len = 0;
+        i.rubble_stamp_words.clear();
+        1
+    })
+}
+
+/// Returns and resets the number of owned solver `Ground` edits absorbed into batched SBV rubble
+/// since the last query, keeping page `heard` edit serials in exact lockstep (#1778).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_rubble_stamp_serials() -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        i.bodies.as_mut().map_or(0, |b| b.take_rubble_stamp_serials())
     })
 }
 

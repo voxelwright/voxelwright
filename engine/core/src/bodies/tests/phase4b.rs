@@ -342,7 +342,8 @@ fn region_handle_o1_instant_and_queued_detach() {
     assert_ne!(d_big.flags_lod & SBV_FLAG_ACTIVE, 0);
     assert_ne!(d_big.flags_lod & SBV_FLAG_REGION_DETACHED, 0);
     assert!((d_big.voxel_scale - L0_VOXEL_SCALE_M).abs() < 1e-6);
-    assert_eq!([d_big.local_origin_x, d_big.local_origin_y, d_big.local_origin_z], [720, 2420, 4020]);
+    // Phase 4C (#1778): local_origin is COM-relative signed voxels `[-round(com)]` matching Phase 4A's GPU shader.
+    assert_eq!([d_big.local_origin_x, d_big.local_origin_y, d_big.local_origin_z], [-16, -16, -16]);
     assert_eq!(unpack_extents(d_big.extents_packed), [32, 32, 32]);
     // World position in metres (720 + 16 = 736 cells -> 73.6 m).
     assert!((d_big.pos_x - 73.6).abs() < 0.25, "pos_x metres mismatch: {}", d_big.pos_x);

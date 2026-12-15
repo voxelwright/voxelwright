@@ -156,6 +156,8 @@ pub extern "C" fn paged_stamp_rubble(intent: u32) -> i32 {
                 if i.rubble_stamp_epoch != i.world_epoch {
                     i.rubble_stamp_runs.clear();
                     i.rubble_stamp_words.clear();
+                    i.rubble_stamp_batch_id = 0;
+                    i.rubble_stamp_batch_len = 0;
                     i.rubble_stamp_epoch = i.world_epoch;
                 }
                 if !i.rubble_stamp_runs.is_empty() {
@@ -176,6 +178,8 @@ pub extern "C" fn paged_stamp_rubble(intent: u32) -> i32 {
                     };
                     if res >= 0 {
                         i.rubble_stamp_runs = remaining;
+                        i.rubble_stamp_batch_id = 0;
+                        i.rubble_stamp_batch_len = 0;
                         i.rubble_stamp_words =
                             crate::bodies::Bodies::encode_runs_words(&i.rubble_stamp_runs);
                     }

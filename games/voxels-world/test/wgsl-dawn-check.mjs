@@ -67,6 +67,7 @@ try {
     const { STREET_FURNITURE_WGSL } = await import('/page/street-furniture-view.ts'), { STREET_SPARKS_WGSL } = await import('/page/street-sparks.ts')
     const { PAGED_PREDICT_WGSL } = await import('/page/paged-predict-wgsl.ts')
     const { DYNAMIC_SBV_CULL_WGSL, DYNAMIC_SBV_BIN_WGSL, DYNAMIC_SBV_TRACE_WGSL, DYNAMIC_SBV_SUN_WGSL } = await import('/page/dynamic-sbv-wgsl.ts')
+    const { SHARD_COMPUTE_WGSL, SHARD_RENDER_WGSL, SHARD_RENDER_REACTIVE_WGSL } = await import('/page/debris-shards.ts')
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
     const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
@@ -89,6 +90,10 @@ try {
       DYNAMIC_SBV_BIN_WGSL,
       DYNAMIC_SBV_TRACE_WGSL,
       DYNAMIC_SBV_SUN_WGSL,
+      // #1778 Phase 4C 3D instanced chipped GPU debris shards (compute + HDR vertex-lit render + TAA reactive).
+      SHARD_COMPUTE_WGSL,
+      SHARD_RENDER_WGSL,
+      SHARD_RENDER_REACTIVE_WGSL,
       // Street lamps, stop signs, poles and the sparks of a fallen one (#1450).
       STREET_FURNITURE_WGSL,
       STREET_SPARKS_WGSL,

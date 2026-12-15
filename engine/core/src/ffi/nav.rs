@@ -59,8 +59,8 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
         if !i.explicit_focus && fx.is_finite() && fz.is_finite() {
             i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
         }
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         let baked = i.nav.rebake_budget(&mut bodies.ground, fx, fz, max_tiles);
         trim_phone_nav_tiles(i, fx, fz);
         prune_phone_ground_edits(i);
@@ -85,8 +85,8 @@ pub extern "C" fn nav_upkeep(fx: f32, fz: f32, radius_tiles: i32, budget_cells: 
                 i.nav.cache.keep_around(tile(x), tile(z), (radius_tiles.clamp(0, 16) as u32 + 1).max(8));
             }
         }
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         let baked = i.nav.upkeep(&mut bodies.ground, fx, fz, radius_tiles, budget_cells.max(1) as i64);
         trim_phone_nav_tiles(i, fx, fz);
         prune_phone_ground_edits(i);
@@ -101,8 +101,8 @@ pub extern "C" fn nav_bake_area(fx: f32, fz: f32, radius_tiles: i32, max_tiles: 
         if !i.explicit_focus && fx.is_finite() && fz.is_finite() {
             i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
         }
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         let baked = i.nav.bake_area(&mut bodies.ground, fx, fz, radius_tiles, max_tiles);
         trim_phone_nav_tiles(i, fx, fz);
         prune_phone_ground_edits(i);
@@ -125,8 +125,8 @@ pub extern "C" fn nav_find_path(
     flags: u32,
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         i.nav.find_path(&mut bodies.ground, sx, sy, sz, gx, gy, gz, flags)
     })
 }
@@ -160,8 +160,8 @@ pub extern "C" fn nav_flow_add_threat(x: f32, y: f32, z: f32, radius: f32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_flow_build() -> usize {
     INSTANCE.with_borrow_mut(|i| {
-        let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
-        let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
+        let cfg = i.bodies_config();
+        let bodies = i.bodies.get_or_insert_with(|| make_bodies(cfg));
         i.nav.flow_build(&mut bodies.ground)
     })
 }
