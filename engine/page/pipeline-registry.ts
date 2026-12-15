@@ -144,7 +144,10 @@ interface AsyncCompileWaiter {
   readonly start: () => void
 }
 
+type CompileObserver = (label: string) => ((success: boolean) => void) | undefined
+
 interface DeviceRegistryState {
+  onBootCompile?: CompileObserver
   readonly openedAtMs: number
   activeTier: QualityTier
   mode: string
@@ -354,9 +357,10 @@ function releaseAsyncCompileSlot(st: DeviceRegistryState, heavy: boolean): void 
 /** Initializes or updates the pipeline registry state when a `GPUDevice` opens. */
 export function initPipelineRegistry(
   device: GPUDevice,
-  opts?: { readonly activeTier?: QualityTier; readonly mode?: string; readonly maxConcurrentCompiles?: number },
+  opts?: { readonly activeTier?: QualityTier; readonly mode?: string; readonly maxConcurrentCompiles?: number; readonly onBootCompile?: CompileObserver },
 ): void {
   const st = stateFor(device)
+  if (opts?.onBootCompile) st.onBootCompile = opts.onBootCompile
   if (opts?.activeTier) st.activeTier = opts.activeTier
   if (opts?.mode) st.mode = opts.mode
   if (opts?.maxConcurrentCompiles !== undefined && Number.isFinite(opts.maxConcurrentCompiles) && opts.maxConcurrentCompiles >= 1) {
@@ -379,6 +383,7 @@ export function setPipelineRegistryMode(device: GPUDevice, mode: string): void {
 export function markLoaderDismissed(device: GPUDevice): void {
   const st = stateFor(device)
   if (st.loaderDismissed) return
+  delete st.onBootCompile
   st.loaderDismissed = true
   st.loaderDismissedAtMs = perfNow()
 }
@@ -521,12 +526,22 @@ function trackedAsyncCompile<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   let release: (() => void) | null = countsInPlay(st, meta) ? countPlayCompile(st, label) : null
+  let endBootCompile: ReturnType<CompileObserver>
   const heavy = isHeavyCompile(kind, label, meta)
   const priority = compilePriorityFor(meta.warmPhase, heavy)
+  const finish = (success: boolean) => {
+    release?.()
+    try { endBootCompile?.(success) } catch { /* preserve the compile result */ }
+  }
   return runBoundedAsyncCompile(st, priority, heavy, () => {
     if (!release && countsInPlay(st, meta)) release = countPlayCompile(st, label)
+    // Queued requests have no device slot yet. Only name jobs that have actually started.
+    try { endBootCompile = st.onBootCompile?.(label) } catch { /* telemetry must never prevent a compile */ }
     return run()
-  }).finally(() => { release?.() })
+  }).then(
+    result => { finish(true); return result },
+    error => { finish(false); throw error },
+  )
 }
 
 /**

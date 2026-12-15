@@ -175,8 +175,7 @@ export interface BootGateDeps {
   /** Reports honest staged progress to the loading overlay (`loading.ts`). */
   readonly loader: {
     step(stage: 'world' | 'fleet' | 'shaders'): void
-    stageProgress(stage: 'world' | 'fleet' | 'shaders', share: number): void
-    shaderProgress(done: number, total: number): void
+    stageProgress(stage: 'world' | 'fleet' | 'shaders', share: number, detail?: string, timeoutMs?: number): void
     fail?: () => void
   }
   /** Optional callback invoked when a required boot pillar fails (#1669). */
@@ -770,7 +769,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         clearNote('survey-timeout')
         clearNote('survey-error')
         stage = 'world-collision'
-        deps.loader.stageProgress('world', 0)
+        deps.loader.stageProgress('world', 0, 'Loading nearby streets', stageTimeoutMs)
         const worldDeadline = performance.now() + stageTimeoutMs
         const sectorHeadway = headway(true, stallMs)
         let lastCenterX = spawn0[0], lastCenterZ = spawn0[2]
@@ -823,7 +822,11 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
             + (mainTilesSettled ? 0.10 : 0)
             + (furnitureSettled ? 0.10 : 0)
             + (moverSettled ? 0.10 : 0)
-          deps.loader.stageProgress('world', Math.min(0.99, subShare))
+          const detail = !prog.done && prog.total > 0 ? `Streaming city sectors · ${prog.ready}/${prog.total}`
+            : !surveyReady || !mainTilesSettled ? 'Loading nearby streets'
+            : !furnitureSettled ? 'Placing street fixtures'
+            : !moverSettled ? 'Preparing street collisions' : 'Checking nearby streets'
+          deps.loader.stageProgress('world', Math.min(0.99, subShare), detail)
 
           // Fast-fail Stage 1 as soon as required main-tiles fails so we never stall 30 s waiting on downstream work.
           if (mainTilesFailed) {
@@ -890,7 +893,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       const needStage2 = !onlyFailed || !lod2Ready || !huskWarmReady || !streetReady || !heroWarmReady || !keptReady || !realmUiReady || !playHudReady || (deps.soundEnabled && !audioReady)
       if (!deps.isStopped?.() && needStage2) {
         stage = 'fleet-meshes'
-        deps.loader.stageProgress('fleet', 0)
+        deps.loader.stageProgress('fleet', 0, 'Loading vehicles', stageTimeoutMs)
         const fleetItems = [
           () => (lod2Ready ? 0.30 : 0),
           () => (huskWarmReady ? 0.15 : 0),
@@ -903,7 +906,9 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         const reportFleet = () => {
           let sum = 0
           for (let i = 0; i < fleetItems.length; i++) sum += fleetItems[i]()
-          deps.loader.stageProgress('fleet', Math.min(0.99, sum))
+          const detail = !lod2Ready || !huskWarmReady || !heroWarmReady || !keptReady ? 'Loading vehicles'
+            : !streetReady ? 'Preparing traffic' : !realmUiReady || !playHudReady ? 'Preparing controls' : 'Starting audio'
+          deps.loader.stageProgress('fleet', Math.min(0.99, sum), detail)
         }
         const stage2All = Promise.all([fleetLod2P, huskWarmP, streetP, heroWarmP, keptP, uiP, audioP])
         let stage2Settled = false
@@ -927,8 +932,8 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       const needStage3 = !onlyFailed || !bootAndFirst5mReady || pendingProviders.length > 0 || hiddenWarmupFramesDone < targetWarmupFrames || !gpuWorkDone || !pipelinesSealed
       if (!deps.isStopped?.() && needStage3) {
         stage = 'shaders-warmup'
-        const s0 = safeShaderStatus()
-        deps.loader.shaderProgress(s0.compiled, Math.max(1, s0.total + targetWarmupFrames))
+        // The paced compiler reports its own manifest. Frames and queue drain are separate work.
+        deps.loader.stageProgress('shaders', 0, 'Preparing shaders', stageTimeoutMs)
 
         // Compile all `'boot'` + `'first5m'` pipelines owned by `pipelines.ts` + Tier 2 overlays.
         if (!bootAndFirst5mReady) {
@@ -958,10 +963,11 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
 
         // Compile any external `'boot'` / `'first5m'` providers (hook for `#1610` `pipeline-registry.ts`).
         if (!deps.isStopped?.() && requiredFailed.length === 0 && !safeShaderStatus().skipped) {
-          for (const provider of pendingProviders) {
+          for (const [i, provider] of pendingProviders.entries()) {
             if (deps.isStopped?.() || safeShaderStatus().skipped) break
             const subId = `shader-provider:${provider.id}`
             clearNote(subId)
+            deps.loader.stageProgress('shaders', 0.90 + 0.05 * i / pendingProviders.length, `Warming scene effects · ${i + 1}/${pendingProviders.length}`)
             const provRes = await settleWithTimeout(() => provider.warm(), stageTimeoutMs)
             if (provRes.status === 'ok') {
               warmedProviders.add(provider.id)
@@ -980,6 +986,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
           if (hiddenWarmupFramesDone < targetWarmupFrames) {
             clearNote('hidden-warmup-frames')
             const remain = targetWarmupFrames - hiddenWarmupFramesDone
+            deps.loader.stageProgress('shaders', 0.95, 'Drawing the first frames')
             const frameRes = await settleWithTimeout(() => deps.runHiddenWarmupFrames(remain), 10_000)
             if (frameRes.status === 'ok') {
               hiddenWarmupFramesDone += Math.max(0, frameRes.value)
@@ -995,10 +1002,10 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
             } else {
               recordFailure('hidden-warmup-frames', 'shaders-warmup', 'optional', frameRes.status, formatSettleFailure('hidden warmup frames', frameRes))
             }
-            deps.loader.shaderProgress(stAfter.compiled + hiddenWarmupFramesDone, Math.max(1, stAfter.total + targetWarmupFrames))
           }
           if (!deps.isStopped?.() && !safeShaderStatus().skipped && !gpuWorkDone) {
             clearNote('gpu-work-done')
+            deps.loader.stageProgress('shaders', 0.99, 'Finishing the first frames')
             const drainRes = await settleWithTimeout(() => deps.waitGpuWorkDone(), 5_000)
             if (drainRes.status === 'ok') {
               gpuWorkDone = true

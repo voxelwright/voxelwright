@@ -449,6 +449,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const upperWindowWanted = query.get('upperparallax') !== '0'
   let marchRef: Marcher | null = null
   const bootMirrors = deps.getActiveFeatures().mirrors && query.get('mirrors') !== '0'
+  loading.stageProgress?.('engine', 0, 'Building the city renderer')
   const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release && !bootMirrors, renderMax, {
     envProbeSize,
     fastShade: bootFastShade,

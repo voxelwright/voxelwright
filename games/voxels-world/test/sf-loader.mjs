@@ -17,7 +17,8 @@
 //   - keys are held while it loads and are the page's once ready; it is gone within two seconds of that;
 //   - it dissolves into the live picture with no flash: no frame taken during the handoff is darker or lighter than
 //     both the reel before it and the live picture after it, by more than a margin.
-// The postcards on the phone are opened as chosen in the settings (the game's save), with nothing in the address.
+// The postcards on the phone are chosen in the save. No loader choice in the address for that or the default podium.
+// Ask for the map on both: a new player's opening instead cuts to black for two frames (checked separately).
 // Every card and film sf/loaders/ lists must be named in the page and written beside it.
 // Each visit says how long the place took to be shown, so that the loaders' cost to the page can be compared.
 import { existsSync, readFileSync } from 'node:fs'
@@ -40,23 +41,20 @@ const runUnitChecks = async () => {
   const stages = stagesMatch ? JSON.parse(stagesMatch[1].replaceAll("'", '"')) : []
   const sum = stages.reduce((n, s) => n + s[2], 0)
   check(
-    stages.length === 6
+    stages.length === 7 && stages[6]?.[0] === 'handoff'
       && stages[3]?.[0] === 'world' && stages[3]?.[1] === 'World & collision'
       && stages[4]?.[0] === 'fleet' && stages[4]?.[1] === 'Fleet meshes'
       && stages[5]?.[0] === 'shaders' && stages[5]?.[1] === 'Shaders & warmup',
-    `loading.html declares 6 honest staged-boot steps ending with World & collision -> Fleet meshes -> Shaders & warmup`,
+    `loading.html declares 7 stages including the wait for handoff`,
   )
   check(Math.abs(sum - 1.0) < 1e-9, `loading.html stage weights sum to 1.0 (sum=${sum})`)
-  check(/aria-valuemax="6"/.test(rawHtml), 'loading.html sets aria-valuemax="6"')
-  const pipsMatch = /<ol[^>]*>([\s\S]*?)<\/ol>/.exec(rawHtml)
-  const pipCount = (pipsMatch?.[1].match(/<li><\/li>/g) ?? []).length
-  check(pipCount === 6, `loading.html renders 6 progress pips (${pipCount})`)
+  check(/aria-valuemax="100"/.test(rawHtml), 'loading.html sets aria-valuemax="100"')
   check(/class="skip"/.test(rawHtml) && />Skip<\/button>/.test(rawHtml) && /May stutter briefly while graphics finish warming/.test(rawHtml),
     'loading.html includes accessible Skip button and subtle helper note inside #loading')
 
   const rendered = loaderPage({ root: here, name: 'San Francisco', release: '0'.repeat(64), put: () => {}, say: () => {} })
-  check(/aria-valuemax="6"/.test(rendered) && /San Francisco/.test(rendered) && />Skip<\/button>/.test(rendered),
-    'sf/loading-page.mjs preserves 6-stage markup and Skip button')
+  check(/aria-valuemax="100"/.test(rendered) && /San Francisco/.test(rendered) && />Skip<\/button>/.test(rendered),
+    'sf/loading-page.mjs preserves 7-stage markup and Skip button')
 
   // Verify loading.ts gracefully no-ops optional methods when globalThis.villageLoading is absent (/city).
   const prevLoading = globalThis.villageLoading
@@ -406,7 +404,7 @@ if (only !== 'shaders') {
   check(!!files.wide && !!files.upright, `the page names both pictures (${files.wide}, ${files.upright})`)
   check(/loader-podium-wide-[0-9a-f]+\.mp4/.test(page0) && /loader-podium-upright-[0-9a-f]+\.mp4/.test(page0), 'the page names the podium\'s films, wide and upright')
   check(/loader-card-0-[0-9a-f]+\.webp/.test(page0), 'the page names the postcards')
-  check(/aria-valuemax="6"/.test(page0) && /class="skip"/.test(page0), 'the built page carries the 6-stage loader and Skip control')
+  check(/aria-valuemax="100"/.test(page0) && /class="skip"/.test(page0), 'the built page carries the 7-stage loader and Skip control')
   // Every card and every film, poster and still that sf/loaders/ lists is in the page and beside it (a card missing
   // from the build is a black gap in the reel): as many cards as postcards.json has, each file there.
   {
@@ -428,19 +426,36 @@ const visit = async (name, view, mobile) => {
     const page = await context.newPage(), link = await context.newCDPSession(page)
     await link.send('Network.enable')
     await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
+    await page.exposeFunction('visibleFog', async () => (await page.screenshot()).toString('base64'))
     await page.goto(`${site.url}/sf/index.html?loader=fog`)
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
     let pressed = false
+    let premature = false
     // The share of the loader's 4 x 4 squares that are one flat colour, as often as the page lets, until the park is shown.
     const flat = [], until = Date.now() + 120_000
     let drawn = false
     for (;;) {
-      if (Date.now() > until) { check(false, `${name}: the park is shown within 120 s`); return }
-      const r = await page.evaluate(() => {
+      if (Date.now() > until) { check(false, `${name}: the park is shown within 120 s (${await page.locator('#loading .job').innerText()})`); return }
+      const r = await page.evaluate(async () => {
         const l = document.getElementById('loading')
         const shown = !l || l.classList.contains('done'), canvas = document.querySelector('#loading canvas')
+        if (l?.classList.contains('failed')) throw Error(document.querySelector('.vw-fail')?.innerText || 'SF boot failed')
         if (shown || !canvas?.width) return { shown }
-        const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, W = canvas.width, H = canvas.height
+        // Read the meter in the same task as 'done'. Handoff can finish during the capture.
+        const nearEnd = Number(l.querySelector('.bar').getAttribute('aria-valuenow')) >= 99
+        const W = canvas.width, H = canvas.height
+        let d = canvas.getContext('2d').getImageData(0, 0, W, H).data
+        const top = d[(2 * W + (W >> 1)) * 4 + 3]
+        // Before the picture fades in, the sky is a CSS gradient behind translucent haze.
+        // Measure those first frames as presented, including the sky under the canvas.
+        if (top < 255) {
+          const img = new Image()
+          img.src = 'data:image/png;base64,' + await globalThis.visibleFog()
+          await img.decode()
+          const ctx = new OffscreenCanvas(W, H).getContext('2d')
+          ctx.drawImage(img, 0, 0, W, H)
+          d = ctx.getImageData(0, 0, W, H).data
+        }
         let same = 0, all = 0
         for (let y = 0; y + 4 <= H; y += 4) for (let x = 0; x + 4 <= W; x += 4) {
           all++
@@ -449,8 +464,9 @@ const visit = async (name, view, mobile) => {
           for (let j = 0; j < 4 && one; j++) for (let i = 0; i < 4; i++) { const q = ((y + j) * W + x + i) * 4; if (d[q] !== d[o] || d[q + 1] !== d[o + 1] || d[q + 2] !== d[o + 2] || d[q + 3] !== d[o + 3]) { one = false; break } }
           if (one) same++
         }
-        return { shown, flat: same / all, at: performance.now(), top: d[(2 * W + (W >> 1)) * 4 + 3] }
+        return { shown, nearEnd, flat: same / all, at: performance.now(), top }
       })
+      if (r.nearEnd) premature = true
       if (r.flat !== undefined) flat.push([Math.round(r.at), Math.round(r.flat * 1000) / 1000])
       if (r.top === 255) drawn = true
       if (r.shown) break
@@ -458,6 +474,7 @@ const visit = async (name, view, mobile) => {
       await page.waitForTimeout(250)
     }
     console.log(`  .... ${name}: the place shown at ${await page.evaluate(() => Math.round(performance.now()))} ms`)
+    check(!premature, `${name}: the meter never claims 99% during an unmeasured handoff`)
     const worst = flat.reduce((m, [, f]) => Math.max(m, f), 0)
     check(flat.length >= 5 && worst < 0.5, `${name}: no frame is blocky (at worst ${worst} of its 4 x 4 squares one flat colour, bound 0.5; ${flat.length} frames)`)
     // (The page says `done` on its next tick after the park is shown.)
@@ -528,7 +545,26 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
     await link.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 25e6 / 8, uploadThroughput: 5e6 / 8 })
     await page.goto(`${site.url}/sf/index.html${ask}`)
     await page.evaluate(() => { globalThis.keysHeard = 0; addEventListener('keydown', () => globalThis.keysHeard++) })
-    const loader = await page.evaluate(() => document.getElementById('loading')?.dataset.loader)
+    const loader = await page.evaluate(() => {
+      const root = document.getElementById('loading')
+      const observer = new MutationObserver(() => {
+        if (!root.classList.contains('done')) return
+        globalThis.dissolveAt = Date.now()
+        globalThis.filmPaused = root.querySelector('video')?.paused
+        observer.disconnect()
+      })
+      observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+      return root.dataset.loader
+    })
+    // A busy main thread can take longer than the dissolve to answer a screenshot request.
+    // Keep the compositor's frames on either side of done(), including the last intact reel.
+    const frames = []
+    link.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
+      void link.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+      frames.push({ at: metadata.timestamp * 1000, data })
+      if (frames.length > 180) frames.shift()
+    })
+    let recording = false
     check(loader === kind, `${name}: the loader is the ${kind} (${loader})`)
     let pressed = false, first = null, film = null, card = null, ready = 0
     const until = Date.now() + 120_000
@@ -537,6 +573,7 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
       const r = await page.evaluate(() => {
         const l = document.getElementById('loading')
         const shown = !l || l.classList.contains('done'), video = document.querySelector('#loading .reel video')
+        if (l?.classList.contains('failed')) throw Error(document.querySelector('.vw-fail')?.innerText || 'SF boot failed')
         // The first picture: when its bytes had come (the loader shows it as soon as it is decoded), after the first paint.
         const paint = performance.getEntriesByName('first-contentful-paint')[0]?.startTime
         const img = document.querySelector('#loading .reel img')
@@ -544,21 +581,27 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
         const q = video?.getVideoPlaybackQuality?.()
         // (Its picture fully in: the film, or the poster or a card dissolved in.)
         const full = !!document.querySelector('#loading .reel video.on') || [...document.querySelectorAll('#loading .reel img')].some((i) => Number(getComputedStyle(i).opacity) > 0.99)
-        return { shown, paint, came, full, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
+        return { shown, progress: Number(l?.querySelector('.bar')?.getAttribute('aria-valuenow')), paint, came, full, film: video ? { time: video.currentTime, playing: !video.paused && video.readyState >= 2, total: q?.totalVideoFrames ?? 0, dropped: q?.droppedVideoFrames ?? 0 } : null, at: performance.now() }
       })
       if (first === null && r.came !== undefined && r.paint !== undefined) first = { paint: Math.round(r.paint), came: Math.round(r.came) }
       if (r.film) film = r.film
       if (r.shown) { ready = Math.round(r.at); break }
+      if (!recording && r.progress >= 50) {
+        await link.send('Page.startScreencast', { format: 'png', maxWidth: 320, maxHeight: 320 })
+        recording = true
+      }
       if (!pressed && r.at > 1000) { await page.keyboard.press('Shift'); pressed = true }
       if (card === null && r.paint !== undefined && r.full && r.at > 1500) card = await cardOnTop(page)
       await page.waitForTimeout(100)
     }
-    // The handoff, looked at: capture dissolve screenshots immediately on `r.shown` before extra CDP evaluations so fast 950 ms dissolves on 3x DPR phones always record >= 3 frames.
-    const looks = [light(await page.screenshot())]
-    for (let i = 0; i < 12 && (await page.evaluate(() => !!document.getElementById('loading'))); i++) looks.push(light(await page.screenshot()))
+    const [dissolveAt, paused] = await page.evaluate(() => [globalThis.dissolveAt, globalThis.filmPaused])
+    if (kind === 'podium') check(paused, `${name}: no film cut can play over the map dissolve`)
     const doneAt = await page.waitForFunction(() => { const l = document.getElementById('loading'); return !l || l.classList.contains('done') }, null, { timeout: 2000, polling: 16 }).then(() => true, () => false)
     const gone = await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 2000 }).then(() => true, () => false)
     await page.waitForTimeout(200)
+    if (recording) await link.send('Page.stopScreencast')
+    const before = frames.findLastIndex(f => f.at < dissolveAt)
+    const looks = before < 0 ? [] : frames.slice(before).map(f => light(Buffer.from(f.data, 'base64')))
     looks.push(light(await page.screenshot()))
     console.log(`  .... ${name}: the place shown at ${ready} ms`)
     check(!!first && first.came - first.paint < 1000, `${name}: its first picture came within a second of the first paint (painted at ${first?.paint} ms, came at ${first?.came} ms)`)
@@ -579,7 +622,7 @@ const reel = async (name, kind, ask, view, mobile, chosen = null) => {
   } finally { await context.close(); site.stop() }
 }
 
-/** Checks the `'shaders'` stage, 6 pips, Skip button accessibility & callback, and completion across a loader variant in Chromium. */
+/** Checks the `'shaders'` stage, Skip button accessibility & callback, and completion across a loader variant in Chromium. */
 const shadersStage = async (name, kind, ask, view, mobile) => {
   const memFiles = new Map()
   const loaderHtml = loaderPage({
@@ -611,13 +654,12 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       const l = document.getElementById('loading')
       return {
         loader: l?.dataset.loader,
-        max: l?.getAttribute('aria-valuemax'),
-        pips: l?.querySelectorAll('ol li').length ?? 0,
+        max: l?.querySelector('.bar')?.getAttribute('aria-valuemax'),
         skipHidden: document.querySelector('#loading .skip')?.hidden,
       }
     })
-    check(init.loader === kind && init.max === '6' && init.pips === 6 && init.skipHidden === true,
-      `${name}: opens ${kind} loader with aria-valuemax=6, 6 pips, and Skip hidden initially`)
+    check(init.loader === kind && init.max === '100' && init.skipHidden === true,
+      `${name}: opens ${kind} loader with aria-valuemax=100, and Skip hidden initially`)
 
     // Advance through gpu -> engine -> skyline -> streets -> view, then enter shaders stage.
     const entered = await page.evaluate(() => {
@@ -625,35 +667,33 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       vl.step('gpu'); vl.step('engine'); vl.step('skyline'); vl.step('streets')
       vl.progress(0.8)
       const beforeSkipHidden = document.querySelector('#loading .skip')?.hidden
+      vl.onSkipShaders(() => {
+        globalThis.__skipFired++
+        vl.done()
+      })
       vl.shaderProgress(0, 6)
       const l = document.getElementById('loading')
       const skip = document.querySelector('#loading .skip')
       const btn = skip?.querySelector('button')
       return {
         beforeSkipHidden,
-        valNow: l?.getAttribute('aria-valuenow'),
+        valNow: l?.querySelector('.bar')?.getAttribute('aria-valuenow'),
         label: document.querySelector('#loading .card p')?.textContent,
-        donePips: document.querySelectorAll('#loading ol li.done').length,
-        nowPips: document.querySelectorAll('#loading ol li.now').length,
         skipHidden: skip?.hidden,
         btnText: btn?.textContent,
         noteText: skip?.querySelector('span')?.textContent,
         insideRoot: !!(l && btn && l.contains(btn)),
       }
     })
-    check(entered.beforeSkipHidden === true && entered.valNow === '5' && entered.label === 'Warming graphics' &&
-      entered.donePips === 5 && entered.nowPips === 1 && entered.skipHidden === false &&
+    check(entered.beforeSkipHidden === true && entered.valNow === '58' && entered.label === 'Warming graphics · 0/6' &&
+      entered.skipHidden === false &&
       entered.btnText === 'Skip' && /May stutter briefly while graphics finish warming/.test(entered.noteText ?? '') &&
       entered.insideRoot,
-      `${name}: entering shaders stage shows "Warming graphics", 5/6 pips, and accessible Skip inside #loading`)
+      `${name}: entering shaders stage shows the manifest count, and accessible Skip inside #loading`)
 
     // Progress updates keep Skip visible and advance bar on reel loaders; keyboard activation invokes onSkipShaders and leaves keysHeard=0.
     await page.evaluate(() => {
       globalThis.__skipFired = 0
-      globalThis.villageLoading.onSkipShaders(() => {
-        globalThis.__skipFired++
-        globalThis.villageLoading.done()
-      })
       globalThis.villageLoading.shaderProgress(3, 6)
       document.querySelector('#loading .skip button')?.focus()
     })
@@ -662,7 +702,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       skipHidden: document.querySelector('#loading .skip')?.hidden,
       barStyle: document.querySelector('#loading .bar i')?.style.transform ?? '',
     }))
-    check(active.focused && active.skipHidden === false, `${name}: Skip button accepts focus inside #loading while shaderProgress updates`)
+    check(active.focused && active.skipHidden === false && active.barStyle === 'scaleX(0.67)', `${name}: Skip button accepts focus inside #loading while shaderProgress updates`)
     await page.keyboard.press('Enter')
     const afterSkip = await page.evaluate(() => ({
       skipFired: globalThis.__skipFired,
@@ -682,15 +722,141 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       vl.shaderProgress(4, 4)
       vl.step('shaders')
       const l = document.getElementById('loading')
+      const waiting = l.querySelector('.percent').textContent
+      vl.done()
       return {
-        valNow: l?.getAttribute('aria-valuenow'),
-        valText: l?.getAttribute('aria-valuetext'),
-        donePips: document.querySelectorAll('#loading ol li.done').length,
+        waiting,
+        valNow: l?.querySelector('.bar')?.getAttribute('aria-valuenow'),
+        valText: l?.querySelector('.bar')?.getAttribute('aria-valuetext'),
         skipHidden: document.querySelector('#loading .skip')?.hidden,
       }
     })
-    check(completed.valNow === '6' && completed.valText === 'Ready' && completed.donePips === 6 && completed.skipHidden === true,
-      `${name}: completing shaders stage sets aria-valuenow=6, aria-valuetext="Ready", 6/6 pips, and hides Skip`)
+    check(completed.waiting === '80%' && completed.valNow === '100' && completed.valText === 'Ready' && completed.skipHidden === true,
+      `${name}: only handoff sets aria-valuenow=100, aria-valuetext="Ready", and hides Skip`)
+
+    if (kind === 'podium') {
+      await page.reload()
+      const cut = await page.evaluate(async () => {
+        document.documentElement.dataset.bayRun = ''
+        const root = document.getElementById('loading')
+        villageLoading.done()
+        const covered = root.inert && !root.childElementCount && getComputedStyle(root).backgroundColor === 'rgb(0, 0, 0)'
+        await new Promise(requestAnimationFrame)
+        const held = root.isConnected
+        await new Promise(requestAnimationFrame)
+        return covered && held && !root.isConnected
+      })
+      check(cut, 'the opening releases input and clears its black cover on the second frame')
+    }
+    if (kind !== 'postcards') return
+    // Measure the synchronous start with a real clock before controlling time.
+    await page.reload()
+    const play = page.locator('#loading .reaction button')
+    await play.waitFor({ state: 'visible', timeout: 6000 })
+    const startMs = await play.evaluate((button) => {
+      const start = performance.now()
+      button.click()
+      return button.dataset.light === 'wait' && button.offsetWidth > 0 ? performance.now() - start : Infinity
+    })
+    check(startMs < 50, `reaction test starts in ${startMs.toFixed(2)} ms (under 50 ms including layout)`)
+    await play.tap()
+    check((await play.innerText()).includes('Too soon'), 'touch cancels a false start')
+
+    // A public cold launch, with a real browser and a controlled clock. No GPU required.
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'))
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto(`http://127.0.0.1/sf/index.html${ask}`)
+    const read = () => page.evaluate(() => {
+      const get = (s) => document.querySelector('#loading ' + s)
+      return {
+        percent: get('.percent').textContent, eta: get('.eta').textContent, elapsed: get('.elapsed').textContent,
+        label: get('.bar').getAttribute('aria-valuetext'), job: get('.compile').textContent,
+        stalled: !get('.slow').hidden, skip: !get('.skip').hidden, reaction: get('.reaction button').textContent,
+        visible: !get('.reaction').hidden, fits: get('.card').scrollWidth <= get('.card').clientWidth,
+      }
+    })
+    await page.evaluate(() => {
+      document.documentElement.dataset.publicRelease = ''
+      villageLoading.step('gpu')
+      villageLoading.arrivalEstimate?.(5000)
+    })
+    await page.clock.runFor(2100)
+    const early = await read()
+    check(early.percent === '6%' && early.eta === 'Estimating…' && early.visible, 'no timed creep or ETA from GPU setup alone')
+    await page.evaluate(() => {
+      villageLoading.stageProgress('world', 0.5, 'Streaming city sectors · 5/10', 4000)
+      villageLoading.progress(0.96)
+    })
+    const first = await read()
+    await play.focus()
+    await page.keyboard.press('Enter')
+    check(first.percent === '36%' && first.label.includes('5/10') && first.eta.includes('left') && first.fits,
+      'world count and weighted percentage survive the legacy map hint and give an estimate on mobile')
+    await page.clock.runFor(2700)
+    const green = await read()
+    await page.evaluate(() => document.querySelector('#loading .reaction button').click())
+    check(green.reaction.includes('GO!') && /ms/.test((await read()).reaction), 'keyboard starts the test, which signals and measures the next press')
+    await page.evaluate(() => {
+      villageLoading.stageProgress('world', 0.5, 'Streaming city sectors · 5/10')
+      villageLoading.stageProgress('world', 0.4)
+    })
+    await page.clock.runFor(1100)
+    const live = await read()
+    check(!live.stalled && live.percent === first.percent && live.elapsed !== first.elapsed, 'reduced motion still has a heartbeat with stationary progress')
+    await page.clock.runFor(1200)
+    const stuck = await read()
+    check(stuck.stalled && !stuck.visible && stuck.eta === 'Waiting', 'unchanged polls cannot postpone recovery beyond the gate timeout')
+    await page.evaluate(() => villageLoading.stageProgress('world', 0.75, 'Streaming city sectors · 8/10'))
+    const resumed = await read()
+    check(!resumed.stalled && resumed.eta !== first.eta && resumed.percent === '43%', 'new headway hides Reload and updates ETA')
+    await page.evaluate(() => {
+      villageLoading.onSkipShaders(() => {})
+      villageLoading.shaderProgress(12, 32)
+      globalThis.releaseMarch = villageLoading.compiling('march night (rgba16float)')
+      globalThis.releaseHero = villageLoading.compiling('hero-colour/format/true/2')
+    })
+    await page.clock.runFor(50)
+    const compiling = await read()
+    check(compiling.job === 'Compiling shader · march night' && compiling.label.includes('12/32') && !compiling.skip, 'active shader and separate manifest count, no public Skip')
+    await page.clock.runFor(3000)
+    await page.evaluate(() => globalThis.releaseMarch(true))
+    await page.clock.runFor(50)
+    check((await read()).job === 'Compiling shader · hero-colour', 'next concurrent shader replaces the settled job without internal flags')
+    await page.clock.runFor(2000)
+    check(!(await read()).stalled, 'completed shader refreshes the timeout even while its warmup step is pending')
+    await page.evaluate(() => globalThis.releaseHero(false))
+    await page.clock.runFor(3000)
+    check((await read()).stalled, 'a failed shader is not headway')
+    await page.evaluate(() => {
+      villageLoading.shaderProgress(13, 13)
+      villageLoading.stageProgress('shaders', 0.90, 'Warming scene effects · 1/2')
+    })
+    const effects = await read()
+    check(effects.label.includes('scene effects · 1/2'), 'the first provider label survives rounding at the end of warmup')
+    check(effects.eta === '~0:06 left', 'the last shader estimate includes the separate traffic wait')
+    await page.evaluate(() => {
+      villageLoading.step('shaders', 'Opening the city map')
+      villageLoading.stageProgress('handoff', 0.5, 'Streaming the street view')
+    })
+    const handoff = await read()
+    check(handoff.percent === '90%' && handoff.eta === 'Estimating…' && handoff.label.includes('street view'),
+      'the real handoff has work left with no countdown')
+    await page.evaluate(() => {
+      const button = document.querySelector('#loading .reaction button')
+      button.click()
+      button.click()
+    })
+    check((await read()).reaction.includes('Too soon'), 'an early press cancels the light')
+    await page.evaluate(() => {
+      const button = document.querySelector('#loading .reaction button')
+      button.click()
+      globalThis.testButton = button
+      villageLoading.done()
+    })
+    await page.clock.runFor(3000)
+    check(await page.evaluate(() => !document.querySelector('#loading') && globalThis.testButton.dataset.light !== 'go'),
+      'handoff clears the reaction timer and removes the loader')
   } finally { await context.close() }
 }
 
@@ -705,12 +871,12 @@ try {
     await visit('fog, upright phone (390 x 844)', { width: 390, height: 844 }, true)
   }
   if (!only || only === 'podium') {
-    await reel('podium, wide (1280 x 720), unchosen', 'podium', '', { width: 1280, height: 720 }, false)
+    await reel('podium, wide (1280 x 720), unchosen', 'podium', '?intro=0', { width: 1280, height: 720 }, false)
     await reel('podium, upright phone (390 x 844)', 'podium', '?loader=podium', { width: 390, height: 844 }, true)
   }
   if (!only || only === 'postcards') {
     await reel('postcards, wide (1280 x 720)', 'postcards', '?loader=postcards', { width: 1280, height: 720 }, false)
-    await reel('postcards, upright phone (390 x 844), chosen in the settings', 'postcards', '', { width: 390, height: 844 }, true, 'postcards')
+    await reel('postcards, upright phone (390 x 844), chosen in the settings', 'postcards', '?intro=0', { width: 390, height: 844 }, true, 'postcards')
   }
 } finally {
   await browser.close()

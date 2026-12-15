@@ -217,7 +217,7 @@ test('failed loader cancels the scheduled film and ignores late boot stages', ()
     document, navigator: {}, location: { search: '' }, performance, URLSearchParams,
     innerWidth: 1200, innerHeight: 630, matchMedia: () => ({ matches: false }),
     Image: class { decode() { return new Promise(() => {}) } },
-    addEventListener() {}, removeEventListener() {}, setInterval() {},
+    addEventListener() {}, removeEventListener() {}, setInterval() {}, clearInterval() {},
     setTimeout(fn, delay) { tasks.set(delay, fn); return delay },
     clearTimeout(delay) { tasks.delete(delay) },
   }

@@ -3,7 +3,7 @@
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
 import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
-import { behind } from './behind-loader.ts'
+import { behind, STALL_MS } from './behind-loader.ts'
 import {
   fleetLod2Info, fleetLod2Ready, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
   setHuskStreet, whenFleetLod2Ready,
@@ -112,6 +112,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
   const { march, blit, farModel, released, nearLevels } = pipelines
   const { pose, street, first, own, scenarioAsked, deliveryAsked, introAsked, garagesWanted, arrivalAsked } = camera
+
+  loading.arrivalEstimate?.(arrivalAsked ? STALL_MS : 0)
 
   const simClock = ctx.clock
   const folkClock = { now: () => simClock.now() }
@@ -1313,9 +1315,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     waitGpuWorkDone: () => (gpuSvc.device?.queue.onSubmittedWorkDone?.().then(() => undefined, () => undefined) ?? Promise.resolve()),
     markPipelinesReadyFinal: () => pipelines.markShadersReadyFinal(),
     loader: {
-      step: (s) => loading.step(s),
-      stageProgress: (s, part) => loading.stageProgress?.(s, part),
-      shaderProgress: (done, total) => loading.shaderProgress?.(done, total),
+      step: (s) => loading.step(s, s === 'shaders' ? (arrivalAsked ? 'Opening the city map' : 'Opening the street view') : undefined),
+      stageProgress: (...args) => loading.stageProgress?.(...args),
     },
     isStopped: () => deviceLoss.isLost() || gpuSvc.gpuGeneration !== bootGen || ctx.signal.aborted,
     stageTimeoutMs: phone ? 45_000 : 30_000,
