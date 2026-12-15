@@ -124,6 +124,7 @@ const blink = replay({ fps: 60 }, { override: t => t === 61/60 ? { clip: 'run' }
 const extra = compare(replay({ fps: 30 }), blink, {}, strip.png + '.blink.png')
 assert.equal(extra.columns.filter(c => c.baseline !== null && c.candidate !== null).length, 5)
 assert.ok(extra.columns.some(c => c.baseline === null && c.candidate === 61))
+for (const frame of [60, 62]) assert.ok(extra.columns.some(c => c.candidate === frame), 'show the adjacent gaits')
 const rgb = execFileSync('magick', [strip.png, '-depth', '8', 'rgb:-'], { maxBuffer: 5e6 })
 const half = Math.floor(rgb.length / 2)
 const red = Buffer.from([231, 55, 25])

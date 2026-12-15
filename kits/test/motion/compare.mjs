@@ -51,7 +51,10 @@ export function compare(a, b, { time, yaw = 65, focus } = {}, png) {
   focus ??= fault?.stage === 'contact' ? 'feet' : 'body'
   assert.ok(Number.isFinite(time) && time >= 0 && time < length / fps, 'Time outside replay')
   assert.ok(Number.isFinite(yaw) && ['feet', 'body', 'arms'].includes(focus), 'Invalid camera')
-  const step = Math.max(1, Math.round(0.067 * fps))
+  // A normal strip spans a quarter second. A flicker can hide in it:
+  // show the gait on either side of the whole excursion instead.
+  const flicker = [...db.findings, ...da.findings].find(f => f.symptom === 'gait flicker' && f.time === time)
+  const step = flicker ? Math.max(1, Math.ceil(flicker.value * fps / (db.findings.includes(flicker) ? B.fps : A.fps))) : Math.round(0.067 * fps)
   const center = Math.min(length - 1, Math.round(time * fps))
   const samples = new Set([center])
   for (let d = 1; samples.size < count; d++) {
@@ -98,9 +101,10 @@ export function compare(a, b, { time, yaw = 65, focus } = {}, png) {
         useNormalMap: false, bg: [210, 220, 228] })
       for (let j = 0; j < h; j++) pixels.set(rgb.subarray(j*w*3, (j+1)*w*3), ((y+j)*W+x)*3)
       const slip = (row ? db : da).findings.find(issue => issue.symptom.endsWith('slip') && issue.frame === f.frame)
-      if (slip) {
+      const blink = (row ? db : da).findings.find(issue => issue.symptom === 'gait flicker' && issue.frame === f.frame)
+      if (slip || blink) {
         draw.push('-fill', '#a73c21', '-draw', `rectangle ${x},${y} ${x+w-1},${y+24}`)
-        label(x+8, y+3, slip.symptom + '  ' + slip.value.toFixed(1) + ' cm')
+        label(x+8, y+3, blink ? 'gait flicker  ' + blink.durationMs.toFixed(1) + ' ms' : slip.symptom + '  ' + slip.value.toFixed(1) + ' cm')
       }
       const floor = y + camera.oy
       if (focus !== 'arms') {
