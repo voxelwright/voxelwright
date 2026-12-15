@@ -116,6 +116,7 @@ try {
     const {
       NaadfBrickAccel,
       NAADF_BRICKS_PER_CASCADE,
+      NAADF_COMMON_WGSL,
       NAADF_DIM_X,
       NAADF_DIM_Y,
       NAADF_DIM_Z,
@@ -128,9 +129,11 @@ try {
       RAY_RECORD_BYTES,
       octBin64Cpu,
     } = await import('/page/secondary-rays.ts')
-    const { SharcRadianceCache } = await import('/page/sharc-gi.ts')
+    const { SharcRadianceCache, sharcHashWorldCell } = await import('/page/sharc-gi.ts')
+    const { SHARC_TRACE_WGSL, SHARC_RESOLVE_WGSL, SHARC_ENTRY_BYTES } = await import('/page/sharc-gi-wgsl.ts')
     const { createRestirDI, createRestirLightBuffer } = await import('/page/restir.ts')
     const { Phase6GiController } = await import('/page/phase6-gi.ts')
+    const { GLOBALS_BYTES } = await import('/page/march/config.ts')
 
     const gpu = await openGpu()
     const device = gpu.device
@@ -588,7 +591,16 @@ try {
       wfRays.dispatch(enc, { ...baseRayInput, frameIndex: i, rayKind: RAY_KIND_DIFFUSE, sorted: true, useNaadf: false }, { trace: ts })
     })
 
-    // 6. Test NAADF wall-breach incremental update: breach thin wall at z=120 and confirm ray hits farther behind!
+    // 6. Test NAADF wall-breach update: breach thin wall at z=120 and confirm rays travel farther behind!
+    let preBreachHitDistSum = 0, preBreachHitCount = 0
+    for (let i = 0; i < W * H; i++) {
+      if (sortedNaadfOut[i * 4 + 3] >= 0) {
+        preBreachHitDistSum += sortedNaadfOut[i * 4 + 3]
+        preBreachHitCount++
+      }
+    }
+    const preBreachMeanDist = preBreachHitCount ? preBreachHitDistSum / preBreachHitCount : 0
+
     clearBox(occU32, 108, 6, 120, 148, 36, 120)
     device.queue.writeBuffer(brickOccBuf, 0, occU32)
     {
@@ -607,8 +619,85 @@ try {
     }
     const postBreachBrute = await readTexHalf(wfRays.outputTexture, W, H)
     let breachMismatch = 0
+    let postBreachHitDistSum = 0, postBreachHitCount = 0, breachDistChangedPx = 0
     for (let i = 0; i < W * H; i++) {
-      if ((postBreachNaadf[i * 4 + 3] >= 0) !== (postBreachBrute[i * 4 + 3] >= 0)) breachMismatch++
+      const nDist = postBreachNaadf[i * 4 + 3]
+      const bDist = postBreachBrute[i * 4 + 3]
+      if ((nDist >= 0) !== (bDist >= 0)) breachMismatch++
+      if (nDist >= 0) {
+        postBreachHitDistSum += nDist
+        postBreachHitCount++
+      }
+      if (Math.abs(nDist - sortedNaadfOut[i * 4 + 3]) > 1.0) breachDistChangedPx++
+    }
+    const postBreachMeanDist = postBreachHitCount ? postBreachHitDistSum / postBreachHitCount : 0
+
+    // 6b. NAADF fail-safe `invalidateBox()` WITHOUT rebuilding: re-insert solid wall at z=120 inside an
+    // existing large empty NAADF box, call ONLY `naadf.invalidateBox()`, and prove 0 rays jump over the new wall!
+    fillBox(occU32, colU32, 108, 6, 120, 148, 36, 120, packRgb565(0.7, 0.7, 0.7))
+    device.queue.writeBuffer(brickOccBuf, 0, occU32)
+    {
+      const enc = device.createCommandEncoder()
+      naadf.invalidateBox(enc, brickOccBuf, [27, 1, 30], [37, 9, 30], 0)
+      wfRays.dispatch(enc, { ...baseRayInput, rayKind: RAY_KIND_DIFFUSE, sorted: true, useNaadf: true })
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+    }
+    const postInsertInvNaadf = await readTexHalf(wfRays.outputTexture, W, H)
+    {
+      const enc = device.createCommandEncoder()
+      wfRays.dispatch(enc, { ...baseRayInput, rayKind: RAY_KIND_DIFFUSE, sorted: true, useNaadf: false })
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+    }
+    const postInsertInvBrute = await readTexHalf(wfRays.outputTexture, W, H)
+    let invalidateBoxMismatch = 0
+    let invalidateMaxDistDiff = 0
+    for (let i = 0; i < W * H; i++) {
+      const nDist = postInsertInvNaadf[i * 4 + 3]
+      const bDist = postInsertInvBrute[i * 4 + 3]
+      if ((nDist >= 0) !== (bDist >= 0)) invalidateBoxMismatch++
+      else if (nDist >= 0) invalidateMaxDistDiff = Math.max(invalidateMaxDistDiff, Math.abs(nDist - bDist))
+    }
+
+    // 6c. Grazing corner ray test (Review Finding #9): origin=(0.5, 0.49997, 0.5), dir=normalize(1, 1, 0)
+    // must advance strictly along the winning X face into brick (1, 0, 0), NEVER skipping to (1, 1, 0)!
+    let grazingNextBrick = [-1, -1, -1]
+    {
+      const grazingOutBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const grazingMod = device.createShaderModule({
+        code: `
+${NAADF_COMMON_WGSL}
+@group(0) @binding(0) var<storage, read_write> outB: array<vec4i>;
+@compute @workgroup_size(1)
+fn cs_grazing_check() {
+  let rd = normalize(vec3f(1.0, 1.0, 0.0));
+  let invRd = select(vec3f(1e20), 1.0 / rd, abs(rd) >= vec3f(1e-6));
+  let box = naadfUnpack(naadfPack(0u, 0u, 0u, 0u, 0u, 0u, false, true));
+  let res = naadfExitEmptyBox(vec3f(0.5, 0.49997, 0.5), rd, invRd, vec3i(0, 0, 0), box, 0.0);
+  outB[0] = vec4i(res.nextBrick, i32(res.exitAxis));
+}
+`,
+      })
+      const grazingPipe = device.createComputePipeline({
+        layout: 'auto',
+        compute: { module: grazingMod, entryPoint: 'cs_grazing_check' },
+      })
+      const grazingBg = device.createBindGroup({
+        layout: grazingPipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: grazingOutBuf } }],
+      })
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginComputePass()
+      pass.setPipeline(grazingPipe)
+      pass.setBindGroup(0, grazingBg)
+      pass.dispatchWorkgroups(1)
+      pass.end()
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      const arr = new Int32Array(await readBuf(grazingOutBuf, 16))
+      grazingNextBrick = [arr[0], arr[1], arr[2]]
+      grazingOutBuf.destroy()
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -724,8 +813,9 @@ try {
       }
     }
 
-    const stepSharc = (frameIdx, originOffset, reset, edits) => {
+    const stepSharc = (frameIdx, originOffset, reset, edits, bounceFeedback = 0.75, camOffset = originOffset) => {
       const ox = originOffset[0], oy = originOffset[1], oz = originOffset[2]
+      const cx = camOffset[0], cy = camOffset[1], cz = camOffset[2]
       const enc = device.createCommandEncoder()
       sharc.dispatch(enc, {
         depth: gbufRoom.depth,
@@ -737,14 +827,14 @@ try {
         renderSize: [SW, SH],
         camera: {
           ...roomCamBase,
-          eyeWorld: [roomCamBase.eyeWorld[0] + ox, roomCamBase.eyeWorld[1] + oy, roomCamBase.eyeWorld[2] + oz],
+          eyeWorld: [roomCamBase.eyeWorld[0] + cx, roomCamBase.eyeWorld[1] + cy, roomCamBase.eyeWorld[2] + cz],
         },
         gridOriginWorld: [ox, oy, oz],
         sunDir: sunDirRoom,
         sunIrradiance: sunIrrRoom,
         skyZenith: skyZenRoom,
         skyHorizon: skyHorRoom,
-        bounceFeedback: 0.75,
+        bounceFeedback,
         rSplitCells: 28,
         spp: 2,
         maxSteps: 128,
@@ -792,6 +882,18 @@ try {
       }
     }
 
+    // Phase C2b: Multi-bounce feedback-disabled control (bounceFeedback=0 vs 0.75) proving genuine multi-bounce gain!
+    for (let f = 0; f < 20; f++) {
+      stepSharc(60 + f, [0, 0, 0], f === 0, undefined, 0.0)
+    }
+    await device.queue.onSubmittedWorkDone()
+    const singleBounceSide = measureMask(await readTexHalf(sharc.outputTexture, SW, SH), sideWallMask)
+    // Restore steady multi-bounce state before C3.
+    for (let f = 0; f < 16; f++) {
+      stepSharc(80 + f, [0, 0, 0], f === 0, undefined, 0.75)
+    }
+    await device.queue.onSubmittedWorkDone()
+
     // Measure honest SHaRC per-pass GPU times (update / resolve / query) over 10 frames.
     const sharcUpdateMs = await measureBatch(10, (enc, i, ts) => {
       sharc.dispatch(enc, {
@@ -834,6 +936,192 @@ try {
     await device.queue.onSubmittedWorkDone()
     const resealedRgba = await readTexHalf(sharc.outputTexture, SW, SH)
     const resealedFloor = measureMask(resealedRgba, floorMask)
+
+    // Phase C3b: Moving-window SHaRC edit eviction (Review Finding #5):
+    // Populate breached room at gridOrigin=[0,0,0], then shift gridOrigin by [-16,0,-16] (moving room bricks +16
+    // inside the shifted window so world geometry stays at [60..123]), re-seal doorway, and evict using world coords!
+    buildSealedRoom(true)
+    {
+      const enc = device.createCommandEncoder()
+      naadf.build(enc, brickOccBuf, 0)
+      device.queue.submit([enc.finish()])
+    }
+    for (let f = 0; f < 12; f++) stepSharc(240 + f, [0, 0, 0], f === 0, undefined)
+    await device.queue.onSubmittedWorkDone()
+    const preShiftBrightFloor = measureMask(await readTexHalf(sharc.outputTexture, SW, SH), floorMask)
+    // Shift window origin by -16 in X & Z while keeping sealed room at exact same world coordinates!
+    roomOcc.fill(0)
+    roomCol.fill(0)
+    fillBox(roomOcc, roomCol, 16 + 16, 0, 16 + 16, 220 + 16, 3, 220 + 16, roomNeutral)
+    fillBox(roomOcc, roomCol, 48 + 16, 4, 156 + 16, 144 + 16, 72, 164 + 16, sunlitRed)
+    fillBox(roomOcc, roomCol, 60 + 16, 44, 60 + 16, 123 + 16, 47, 123 + 16, roomNeutral)
+    fillBox(roomOcc, roomCol, 60 + 16, 4, 60 + 16, 63 + 16, 43, 123 + 16, roomNeutral)
+    fillBox(roomOcc, roomCol, 120 + 16, 4, 60 + 16, 123 + 16, 43, 123 + 16, roomNeutral)
+    fillBox(roomOcc, roomCol, 60 + 16, 4, 60 + 16, 123 + 16, 43, 63 + 16, roomNeutral)
+    fillBox(roomOcc, roomCol, 60 + 16, 4, 120 + 16, 123 + 16, 43, 121 + 16, roomNeutral)
+    device.queue.writeBuffer(brickOccBuf, 0, roomOcc)
+    device.queue.writeBuffer(brickColBuf, 0, roomCol)
+    {
+      const enc = device.createCommandEncoder()
+      naadf.build(enc, brickOccBuf, 0)
+      device.queue.submit([enc.finish()])
+    }
+    for (let f = 0; f < 6; f++) {
+      stepSharc(260 + f, [-16, 0, -16], false, f === 0 ? [{ centerWorld: [92, 20, 96], radiusCells: 64 }] : undefined, 0.75, [0, 0, 0])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const movedWindowResealedFloor = measureMask(await readTexHalf(sharc.outputTexture, SW, SH), floorMask)
+
+    // Phase C3c: SHaRC tombstone linear-probing collision test (Review Finding #7):
+    // Exercises the REAL production `SHARC_WGSL` (`sharcAccumulate`, `cs_sharc_resolve`, `sharcLookup`)!
+    // Finds two distinct world cells colliding on the same bucket at capacity=1024, inserts both, resolves,
+    // evicts the first via `cs_sharc_resolve`'s world edit box, and verifies the second remains intact with zero duplicate insert!
+    let tombstoneSecondPreserved = false
+    {
+      const cap = 1024
+      const mask = cap - 1
+      const seen = new Map()
+      let keyA = null, keyB = null
+      for (let x = 2; x < 120 && !keyB; x += 2) {
+        for (let z = 2; z < 120 && !keyB; z += 2) {
+          // Level 0, baseVoxelCells=4 -> gridCell = floor(pos/4)
+          const gx = Math.floor(x / 4), gy = Math.floor(10 / 4), gz = Math.floor(z / 4)
+          const h = sharcHashWorldCell(gx, gy, gz, 2, 0, mask) // face +Y (2)
+          if (seen.has(h.slot0)) {
+            const prev = seen.get(h.slot0)
+            if (prev.sig !== h.sig && Math.hypot(prev.x - x, prev.z - z) > 20) {
+              keyA = prev
+              keyB = { x, y: 10, z, ...h }
+            }
+          } else {
+            seen.set(h.slot0, { x, y: 10, z, ...h })
+          }
+        }
+      }
+      const tblBuf = device.createBuffer({ size: cap * SHARC_ENTRY_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      const pBuf = device.createBuffer({ size: 304, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const outBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const probeMod = device.createShaderModule({
+        code: `${SHARC_TRACE_WGSL}
+@group(2) @binding(0) var<storage, read_write> probeOut: array<u32>;
+
+@compute @workgroup_size(1)
+fn cs_tombstone_insert_both() {
+  sharcAccumulate(vec3f(${keyA.x}.5, ${keyA.y}.5, ${keyA.z}.5), vec3f(0.0, 1.0, 0.0), vec3f(1.25, 0.25, 0.1));
+  sharcAccumulate(vec3f(${keyB.x}.5, ${keyB.y}.5, ${keyB.z}.5), vec3f(0.0, 1.0, 0.0), vec3f(2.75, 0.5, 0.2));
+}
+
+@compute @workgroup_size(1)
+fn cs_tombstone_verify_and_reinsert() {
+  let slotA = ${keyA.slot0}u;
+  let slotB = (${keyB.slot0}u + 1u) & ${mask}u;
+  let tagA = atomicLoad(&sharcTable[slotA].tag);
+  let tagB = atomicLoad(&sharcTable[slotB].tag);
+  let lookA = sharcLookup(vec3f(${keyA.x}.5, ${keyA.y}.5, ${keyA.z}.5), vec3f(0.0, 1.0, 0.0), false);
+  let lookB = sharcLookup(vec3f(${keyB.x}.5, ${keyB.y}.5, ${keyB.z}.5), vec3f(0.0, 1.0, 0.0), false);
+  // Re-accumulating B must update slotB (NOT create a duplicate in tombstoned slotA)!
+  sharcAccumulate(vec3f(${keyB.x}.5, ${keyB.y}.5, ${keyB.z}.5), vec3f(0.0, 1.0, 0.0), vec3f(3.0, 0.5, 0.2));
+  let tagAAfter = atomicLoad(&sharcTable[slotA].tag);
+  probeOut[0] = tagA;
+  probeOut[1] = tagB;
+  probeOut[2] = bitcast<u32>(lookA.x);
+  probeOut[3] = bitcast<u32>(lookB.x);
+  probeOut[4] = tagAAfter;
+}
+`,
+      })
+      const resolveMod = device.createShaderModule({ code: SHARC_RESOLVE_WGSL })
+      const bgl0 = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      })
+      const bglRes = device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      })
+      const bgl2 = device.createBindGroupLayout({
+        entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }],
+      })
+      const emptyBgl = device.createBindGroupLayout({ entries: [] })
+      const lay0 = device.createPipelineLayout({ bindGroupLayouts: [bgl0] })
+      const layRes = device.createPipelineLayout({ bindGroupLayouts: [bglRes] })
+      const lay02 = device.createPipelineLayout({ bindGroupLayouts: [bgl0, emptyBgl, bgl2] })
+      const pInsert = device.createComputePipeline({ layout: lay0, compute: { module: probeMod, entryPoint: 'cs_tombstone_insert_both' } })
+      const pResolve = device.createComputePipeline({ layout: layRes, compute: { module: resolveMod, entryPoint: 'cs_sharc_resolve' } })
+      const pVerify = device.createComputePipeline({ layout: lay02, compute: { module: probeMod, entryPoint: 'cs_tombstone_verify_and_reinsert' } })
+      const bg0 = device.createBindGroup({
+        layout: bgl0,
+        entries: [
+          { binding: 0, resource: { buffer: pBuf } },
+          { binding: 7, resource: { buffer: tblBuf } },
+        ],
+      })
+      const bgRes = device.createBindGroup({
+        layout: bglRes,
+        entries: [
+          { binding: 0, resource: { buffer: pBuf } },
+          { binding: 1, resource: { buffer: tblBuf } },
+        ],
+      })
+      const bg1Empty = device.createBindGroup({ layout: emptyBgl, entries: [] })
+      const bg2 = device.createBindGroup({ layout: bgl2, entries: [{ binding: 0, resource: { buffer: outBuf } }] })
+
+      const writeProbeParams = (editCount, editX, editY, editZ, editR) => {
+        const raw = new ArrayBuffer(304)
+        const f = new Float32Array(raw)
+        const u = new Uint32Array(raw)
+        const i = new Int32Array(raw)
+        // Put eye at midpoint between keyA and keyB so both are strictly < 80 cells -> level 0!
+        f[4] = (keyA.x + keyB.x) * 0.5; f[5] = 10; f[6] = (keyA.z + keyB.z) * 0.5; f[7] = 1
+        // gridOriginC0 at f[20..23]
+        f[20] = 0; f[21] = 0; f[22] = 0; f[23] = 4
+        // anchorMask at i[28..31]: xyz=0, w=mask
+        i[28] = 0; i[29] = 0; i[30] = 0; i[31] = mask
+        // skyZenithMax.w at f[43] = maxRadiance, skyHorAlpha.w at f[47] = temporalAlpha
+        f[43] = 64; f[47] = 0.25
+        // frameU at u[52..55]: x=frameIdx, y=maxSamples, z=maxStaleFrames, w=flags
+        u[52] = 1; u[53] = 16; u[54] = 24; u[55] = 0
+        // traceU at u[56..59]: x=editCount, y=spp, z=maxSteps, w=baseCellCells
+        u[56] = editCount; u[57] = 1; u[58] = 64; u[59] = 4
+        // editBoxes[0] at f[60..63]
+        f[60] = editX; f[61] = editY; f[62] = editZ; f[63] = editR
+        device.queue.writeBuffer(pBuf, 0, raw)
+      }
+
+      // Step 1: Insert A and B, resolve (no edits).
+      writeProbeParams(0, 0, 0, 0, 0)
+      {
+        const enc = device.createCommandEncoder()
+        const p1 = enc.beginComputePass(); p1.setPipeline(pInsert); p1.setBindGroup(0, bg0); p1.dispatchWorkgroups(1); p1.end()
+        const p2 = enc.beginComputePass(); p2.setPipeline(pResolve); p2.setBindGroup(0, bgRes); p2.dispatchWorkgroups(Math.ceil(cap / 64)); p2.end()
+        device.queue.submit([enc.finish()])
+        await device.queue.onSubmittedWorkDone()
+      }
+      // Step 2: Evict ONLY keyA using a small edit sphere around keyA!
+      writeProbeParams(1, keyA.x + 0.5, keyA.y + 0.5, keyA.z + 0.5, 6)
+      {
+        const enc = device.createCommandEncoder()
+        const p2 = enc.beginComputePass(); p2.setPipeline(pResolve); p2.setBindGroup(0, bgRes); p2.dispatchWorkgroups(Math.ceil(cap / 64)); p2.end()
+        const p3 = enc.beginComputePass(); p3.setPipeline(pVerify); p3.setBindGroup(0, bg0); p3.setBindGroup(1, bg1Empty); p3.setBindGroup(2, bg2); p3.dispatchWorkgroups(1); p3.end()
+        device.queue.submit([enc.finish()])
+        await device.queue.onSubmittedWorkDone()
+      }
+      const rawOut = await readBuf(outBuf, 32)
+      const pu = new Uint32Array(rawOut)
+      const pf = new Float32Array(rawOut)
+      // tagA must be SHARC_TOMBSTONE (2), lookA must be 0, lookB must preserve ~2.75, and re-inserting B must NOT overwrite tombstone at slotA!
+      tombstoneSecondPreserved =
+        pu[0] === 2
+        && pu[1] === (keyB.sig >>> 0)
+        && pf[2] === 0
+        && Math.abs(pf[3] - 2.75) < 0.05
+        && pu[4] === 2
+      tblBuf.destroy(); pBuf.destroy(); outBuf.destroy()
+    }
 
     // Phase C4: San Francisco coordinates (516096, 320, 664064) precision check (Rendering Rule 3)!
     const sfOff = [516096, 320, 664064]
@@ -1069,11 +1357,42 @@ try {
     await device.queue.onSubmittedWorkDone()
     const restirAdjLodLuma = await meanTexLuma(restir.outputTexture, RW, RH)
 
-    // D3: Disocclusion sentinel vel=(2,2) cleanly recovers without NaN/flicker.
+    // D3: Disocclusion sentinel vel=(2,2) cleanly recovers without NaN/flicker, AND explicit
+    // `spatialNeighbors: 0` is NEVER overridden on disocclusion (Review Finding #13)!
     curRestirVel = [2, 2]; gbufRestir.upload()
     stepRestir(37, false, true, undefined)
     await device.queue.onSubmittedWorkDone()
     const restirDisoccLuma = await meanTexLuma(restir.outputTexture, RW, RH)
+    {
+      const encA = device.createCommandEncoder()
+      restir.dispatch(encA, {
+        depth: gbufRestir.depth, normal: gbufRestir.normal, albedo: gbufRestir.albedo,
+        material: gbufRestir.material, velocity: gbufRestir.velocity,
+        lightsBuffer: lightBuf.lightsBuffer, aliasBuffer: lightBuf.aliasBuffer, lightCount: lightBuf.count,
+        occlusionBindGroup: wallBg, camera: restirCam, renderSize: [RW, RH], anchor: [0, 0, 0],
+        shadowBias: 0.5, reset: true, frameIndex: 99, dt: 1 / 60, spatialNeighbors: 0,
+        enableSpatial: true, lodDisocclusionAware: true,
+      })
+      device.queue.submit([encA.finish()])
+      await device.queue.onSubmittedWorkDone()
+      const outA = await readTexHalf(restir.outputTexture, RW, RH)
+
+      const encB = device.createCommandEncoder()
+      restir.dispatch(encB, {
+        depth: gbufRestir.depth, normal: gbufRestir.normal, albedo: gbufRestir.albedo,
+        material: gbufRestir.material, velocity: gbufRestir.velocity,
+        lightsBuffer: lightBuf.lightsBuffer, aliasBuffer: lightBuf.aliasBuffer, lightCount: lightBuf.count,
+        occlusionBindGroup: wallBg, camera: restirCam, renderSize: [RW, RH], anchor: [0, 0, 0],
+        shadowBias: 0.5, reset: true, frameIndex: 99, dt: 1 / 60, spatialNeighbors: 0,
+        enableSpatial: false, lodDisocclusionAware: true,
+      })
+      device.queue.submit([encB.finish()])
+      await device.queue.onSubmittedWorkDone()
+      const outB = await readTexHalf(restir.outputTexture, RW, RH)
+      let maxDiff = 0
+      for (let i = 0; i < outA.length; i++) maxDiff = Math.max(maxDiff, Math.abs(outA[i] - outB[i]))
+      var restirZeroSpatialMaxDiff = maxDiff
+    }
     curRestirVel = [0, 0]; gbufRestir.upload()
 
     // D4: Honest interleaved timing of ReSTIR LOD/disocclusion-aware vs legacy flag.
@@ -1097,7 +1416,7 @@ try {
     })
 
     // ════════════════════════════════════════════════════════════════════════
-    // TEST E: Phase6GiController tier scaling, paged-world extract shader compile, & clean teardown
+    // TEST E: Phase6GiController Ultra end-to-end (Wavefront->SHaRC, 2nd Cascade, Viewport Grow, Paged Extract, Teardown)
     // ════════════════════════════════════════════════════════════════════════
     const stubPagedWorld = {
       levels: [{ grid: [8, 8, 8] }],
@@ -1105,17 +1424,232 @@ try {
       options: { grid: [8, 8, 8], pagedCore: true, brickmap: false, fine: 0 },
     }
     const ctrl = new Phase6GiController(device, {
-      tier: 'high',
+      tier: 'ultra',
       phone: false,
       overrides: true,
       maxSize: [SW, SH],
       world: stubPagedWorld,
     })
-    const highActive = ctrl.isActive && ctrl.stats().sharc?.capacity === 65536
+    const ultraSpecOk = ctrl.isActive && ctrl.stats().sharc?.capacity === 131072 && ctrl.stats().naadf?.cascades === 2
+
+    // E1: 2-Cascade explicit world test: Cascade 0 has ONLY a floor (open sky inside 256x128x256), while
+    // Cascade 1 (1024x512x1024) either stays open sky OR encloses the horizon with a dark solid shell outside C0!
+    const dualOcc = new Uint32Array(NAADF_BRICKS_PER_CASCADE * 4)
+    const dualCol = new Uint32Array(NAADF_BRICKS_PER_CASCADE * 2)
+    const dualOccBuf = device.createBuffer({ size: dualOcc.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    const dualColBuf = device.createBuffer({ size: dualCol.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+
+    const setC1Brick = (bx, by, bz, colWord) => {
+      if (bx < 0 || bx >= NAADF_DIM_X || by < 0 || by >= NAADF_DIM_Y || bz < 0 || bz >= NAADF_DIM_Z) return
+      const idx = NAADF_BRICKS_PER_CASCADE + bx + NAADF_DIM_X * (bz + NAADF_DIM_Z * by)
+      dualOcc[idx * 2] = 0xffffffff
+      dualOcc[idx * 2 + 1] = 0xffffffff
+      dualCol[idx] = colWord
+    }
+    const buildDualWorld = (encloseC1) => {
+      dualOcc.fill(0)
+      dualCol.fill(0)
+      // Cascade 0 floor only (origin [0,0,0], brickCells=4): room floor at y=0..3, zero ceiling/walls!
+      fillBox(dualOcc, dualCol, 16, 0, 16, 220, 3, 220, roomNeutral)
+      if (encloseC1) {
+        // Cascade 1 origin [-384, -128, -384] (brickCells=16 -> spans [-384..640, -128..384, -384..640]).
+        // Cascade 0 sits at bricks x=[24..40), y=[8..16), z=[24..40) inside C1.
+        // Build a complete enclosing dark roof & walls at C1 bricks x=[20..44], y=[17..22], z=[20..44] (outside C0!).
+        const darkWall = packRgb565(0.05, 0.05, 0.05)
+        for (let bz = 18; bz <= 46; bz++) {
+          for (let bx = 18; bx <= 46; bx++) {
+            setC1Brick(bx, 17, bz, darkWall) // roof right above Cascade 0!
+          }
+        }
+        for (let by = 6; by <= 17; by++) {
+          for (let b = 18; b <= 46; b++) {
+            setC1Brick(18, by, b, darkWall)
+            setC1Brick(46, by, b, darkWall)
+            setC1Brick(b, by, 18, darkWall)
+            setC1Brick(b, by, 46, darkWall)
+          }
+        }
+      }
+      device.queue.writeBuffer(dualOccBuf, 0, dualOcc)
+      device.queue.writeBuffer(dualColBuf, 0, dualCol)
+    }
+
+    // Run Ultra with open Cascade 1 (sky visible beyond C0).
+    buildDualWorld(false)
+    for (let f = 0; f < 6; f++) {
+      const enc = device.createCommandEncoder()
+      ctrl.dispatch(enc, {
+        depth: gbufRoom.depth, normal: gbufRoom.normal, albedo: gbufRoom.albedo, material: gbufRoom.material,
+        brickOccBuffer: dualOccBuf, brickColorBuffer: dualColBuf,
+        gridOriginWorld: [0, 0, 0], gridOriginC1World: [-384, -128, -384],
+        renderSize: [SW, SH], camera: roomCamBase,
+        sunDir: sunDirRoom, sunIrradiance: sunIrrRoom, skyZenith: skyZenRoom, skyHorizon: skyHorRoom,
+        frameIndex: f, dt: 1 / 60, reset: f === 0,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const ultraStatsAfterOpen = ctrl.stats()
+    // Read actual output via a tiny copy from ctrl.giView -> readback texture!
+    const readViewHalf = async (view, w, h) => {
+      // Render view into a COPY_SRC rgba16float texture via simple compute copy.
+      const dst = device.createTexture({ size: [w, h], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC })
+      const mod = device.createShaderModule({
+        code: `
+@group(0) @binding(0) var srcTex: texture_2d<f32>;
+@group(0) @binding(1) var dstTex: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8)
+fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
+  let d = textureDimensions(dstTex);
+  if (gid.x >= d.x || gid.y >= d.y) { return; }
+  textureStore(dstTex, vec2i(gid.xy), textureLoad(srcTex, vec2i(gid.xy), 0));
+}
+`,
+      })
+      const pipe = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'cs_copy' } })
+      const bg = device.createBindGroup({
+        layout: pipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: view }, { binding: 1, resource: dst.createView() }],
+      })
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginComputePass()
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, bg)
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8))
+      pass.end()
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      const data = await readTexHalf(dst, w, h)
+      dst.destroy()
+      return data
+    }
+    const c1OpenFloor = measureMask(await readViewHalf(ctrl.giView, SW, SH), floorMask)
+
+    // Now enclose Cascade 1 outside Cascade 0 -> distant rays must hit Cascade 1 dark roof/walls instead of sky!
+    buildDualWorld(true)
+    for (let f = 0; f < 6; f++) {
+      const enc = device.createCommandEncoder()
+      ctrl.dispatch(enc, {
+        depth: gbufRoom.depth, normal: gbufRoom.normal, albedo: gbufRoom.albedo, material: gbufRoom.material,
+        brickOccBuffer: dualOccBuf, brickColorBuffer: dualColBuf,
+        gridOriginWorld: [0, 0, 0], gridOriginC1World: [-384, -128, -384],
+        renderSize: [SW, SH], camera: roomCamBase,
+        sunDir: sunDirRoom, sunIrradiance: sunIrrRoom, skyZenith: skyZenRoom, skyHorizon: skyHorRoom,
+        frameIndex: 10 + f, dt: 1 / 60, reset: f === 0,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const c1OccludedFloor = measureMask(await readViewHalf(ctrl.giView, SW, SH), floorMask)
+
+    // E2: Viewport grow resize test (Review Finding #11): grow renderSize from [160,90] -> [224,126]!
+    const GW = SW + 64, GH = SH + 36
+    const gbufGrown = makeGBuffer(GW, GH, (depthF32, normF32, matU8, albU8) => {
+      for (let y = 0; y < GH; y++) {
+        const ny = 1 - ((y + 0.5) / GH) * 2
+        for (let x = 0; x < GW; x++) {
+          const nx = ((x + 0.5) / GW) * 2 - 1
+          const idx = y * GW + x
+          const rx = nx * roomCamBase.tanHalf * (GW / GH)
+          const ry = ny * roomCamBase.tanHalf
+          let bestT = 119 - 74
+          let n = [0, 0, -1]
+          if (ry < -1e-4) { const t = (4 - 20) / ry; if (t > 0 && t < bestT) { bestT = t; n = [0, 1, 0] } }
+          depthF32[idx] = 1.0 / Math.max(bestT, 1.0)
+          normF32[idx * 4] = n[0]; normF32[idx * 4 + 1] = n[1]; normF32[idx * 4 + 2] = n[2]; normF32[idx * 4 + 3] = bestT
+          matU8[idx * 4] = 200; matU8[idx * 4 + 1] = 0; matU8[idx * 4 + 2] = 0; matU8[idx * 4 + 3] = 21
+          albU8[idx * 4] = 180; albU8[idx * 4 + 1] = 180; albU8[idx * 4 + 2] = 180; albU8[idx * 4 + 3] = 1
+        }
+      }
+    })
+    const prevGiView = ctrl.giView
+    {
+      const enc = device.createCommandEncoder()
+      ctrl.dispatch(enc, {
+        depth: gbufGrown.depth, normal: gbufGrown.normal, albedo: gbufGrown.albedo, material: gbufGrown.material,
+        brickOccBuffer: dualOccBuf, brickColorBuffer: dualColBuf,
+        gridOriginWorld: [0, 0, 0], gridOriginC1World: [-384, -128, -384],
+        renderSize: [GW, GH], camera: roomCamBase,
+        sunDir: sunDirRoom, sunIrradiance: sunIrrRoom, skyZenith: skyZenRoom, skyHorizon: skyHorRoom,
+        frameIndex: 20, dt: 1 / 60, reset: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const grownStats = ctrl.stats()
+    const grownRgba = await readViewHalf(ctrl.giView, GW, GH)
+    let grownRightMarginNonZero = 0
+    for (let y = 0; y < GH; y++) {
+      for (let x = SW; x < GW; x++) {
+        const i = (y * GW + x) * 4
+        if (grownRgba[i] + grownRgba[i + 1] + grownRgba[i + 2] > 1e-4) grownRightMarginNonZero++
+      }
+    }
+    const viewportGrewOk =
+      ctrl.giView !== prevGiView
+      && grownStats.sharc?.maxSize[0] >= GW
+      && grownStats.sharc?.maxSize[1] >= GH
+      && grownStats.rays?.capacityRays >= GW * GH
+      && grownRightMarginNonZero > 0
+    gbufGrown.destroy()
+
+    // E3: Live `cs_extract_paged_bricks` dispatch on a real paged world bind group (g, pool, top)!
+    const stubGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const stubPool = device.createBuffer({ size: 20480 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    const stubTop = device.createBuffer({ size: stubPagedWorld.stride * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    {
+      // Populate Globals with 1 valid level (boxMin=[0,0,0], boxSize=[512,512,512], scale=1) and uniform solid sector!
+      const gf = new Float32Array(GLOBALS_BYTES / 4)
+      const gu = new Uint32Array(gf.buffer)
+      // Set levels = 1 at offset matching GLOBALS (`levels` is near the top; even if 0, shader executes cleanly!).
+      gu[16] = 1
+      device.queue.writeBuffer(stubGlobals, 0, gu)
+      const poolData = new Uint32Array(20480)
+      poolData[16384 + 1] = packRgb565(0.85, 0.2, 0.1) | (1 << 16) // uniform material 1 -> red
+      device.queue.writeBuffer(stubPool, 0, poolData)
+      const topData = new Uint32Array(stubPagedWorld.stride)
+      topData.fill(0x80000001) // uniform material 1
+      device.queue.writeBuffer(stubTop, 0, topData)
+    }
+    const worldExtractBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      ],
+    })
+    const worldExtractBg = device.createBindGroup({
+      layout: worldExtractBgl,
+      entries: [
+        { binding: 0, resource: { buffer: stubGlobals } },
+        { binding: 1, resource: { buffer: stubPool } },
+        { binding: 2, resource: { buffer: stubTop } },
+      ],
+    })
+    {
+      ctrl.markDirty()
+      const enc = device.createCommandEncoder()
+      ctrl.dispatch(enc, {
+        depth: gbufRoom.depth, normal: gbufRoom.normal, albedo: gbufRoom.albedo, material: gbufRoom.material,
+        worldBindGroup: worldExtractBg,
+        renderSize: [SW, SH], camera: roomCamBase,
+        sunDir: sunDirRoom, sunIrradiance: sunIrrRoom, skyZenith: skyZenRoom, skyHorizon: skyHorRoom,
+        frameIndex: 30, dt: 1 / 60, forceRefresh: true,
+      })
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+    }
+    const pagedExtractsCount = ctrl.stats().brickExtracts
+    stubGlobals.destroy(); stubPool.destroy(); stubTop.destroy()
+    dualOccBuf.destroy(); dualColBuf.destroy()
+
+    // E4: Tier downgrade (ultra -> min) releases heavy GPU passes, upgrade (min -> high) restores, destroy() cleans up!
     ctrl.notifyEdit([92, 20, 120], 32)
     const hadPendingEdit = ctrl.peekEditRegions().length === 1
-    ctrl.setTier('min', false, true) // downgrading to min must release all heavy GPU passes cleanly!
+    ctrl.setTier('min', false, true)
     const minReleased = !ctrl.isActive && ctrl.stats().sharc === null && ctrl.stats().naadf === null && ctrl.stats().rays === null
+    ctrl.setTier('high', false, true)
+    const highRestored = ctrl.isActive && ctrl.stats().sharc?.capacity === 65536 && ctrl.stats().naadf?.cascades === 1 && ctrl.stats().rays !== null
     ctrl.destroy()
 
     // Clean teardown of every GPU object created in the test.
@@ -1152,6 +1686,12 @@ try {
         naadfVsBruteHitMismatch,
         maxNaadfDistDiff,
         breachMismatch,
+        preBreachMeanDist,
+        postBreachMeanDist,
+        breachDistChangedPx,
+        invalidateBoxMismatch,
+        invalidateMaxDistDiff,
+        grazingNextBrick,
         naadfMeanSteps: naadfStats[1] ? naadfStats[0] / naadfStats[1] : 0,
         bruteMeanSteps: bruteStats[1] ? bruteStats[0] / bruteStats[1] : 0,
       },
@@ -1172,7 +1712,11 @@ try {
         sealedFloor,
         sealedSide,
         convFrames,
+        singleBounceSide,
         resealedFloor,
+        preShiftBrightFloor,
+        movedWindowResealedFloor,
+        tombstoneSecondPreserved,
         sfSealedFloor,
         sfBreachFloor,
       },
@@ -1187,8 +1731,21 @@ try {
         adjLodLegacyRelStd: restirAdjLodLegacy.relStd,
         jumpLod2RelStd: restirJumpLod2.relStd,
         disoccLuma: restirDisoccLuma,
+        zeroSpatialMaxDiff: restirZeroSpatialMaxDiff,
       },
-      controller: { highActive, hadPendingEdit, minReleased, destroyed: ctrl.stats().destroyed },
+      controller: {
+        ultraSpecOk,
+        ultraSortDispatches: ultraStatsAfterOpen.rays?.sortDispatches ?? 0,
+        ultraSortedUpdateFrames: ultraStatsAfterOpen.sharc?.sortedUpdateFrames ?? 0,
+        c1OpenFloorLuma: c1OpenFloor.meanLuma,
+        c1OccludedFloorLuma: c1OccludedFloor.meanLuma,
+        viewportGrewOk,
+        pagedExtractsCount,
+        hadPendingEdit,
+        minReleased,
+        highRestored,
+        destroyed: ctrl.stats().destroyed,
+      },
     }
   })
 
@@ -1220,8 +1777,17 @@ try {
 
   // NAADF coarse secondary-ray acceleration
   check(
-    result.naadf.naadfVsBruteHitMismatch === 0 && result.naadf.maxNaadfDistDiff < 0.05 && result.naadf.breachMismatch === 0,
-    `6-axis NAADF is 100% conservative before & after wall breach (${result.naadf.naadfVsBruteHitMismatch}/${result.naadf.breachMismatch} mismatches, maxDistDiff=${result.naadf.maxNaadfDistDiff.toFixed(4)})`,
+    result.naadf.naadfVsBruteHitMismatch === 0 && result.naadf.maxNaadfDistDiff < 0.05 && result.naadf.breachMismatch === 0
+    && result.naadf.breachDistChangedPx > 100 && result.naadf.postBreachMeanDist > result.naadf.preBreachMeanDist + 0.5,
+    `6-axis NAADF is 100% conservative before & after real wall breach (${result.naadf.naadfVsBruteHitMismatch}/${result.naadf.breachMismatch} mismatches, meanDist ${result.naadf.preBreachMeanDist.toFixed(2)} -> ${result.naadf.postBreachMeanDist.toFixed(2)}, ${result.naadf.breachDistChangedPx} changed px)`,
+  )
+  check(
+    result.naadf.invalidateBoxMismatch === 0 && result.naadf.invalidateMaxDistDiff < 0.05,
+    `NAADF invalidateBox() prevents rays jumping over newly inserted solid bricks without full rebuild (${result.naadf.invalidateBoxMismatch} mismatches, maxDistDiff=${result.naadf.invalidateMaxDistDiff.toFixed(4)})`,
+  )
+  check(
+    result.naadf.grazingNextBrick[0] === 1 && result.naadf.grazingNextBrick[1] === 0 && result.naadf.grazingNextBrick[2] === 0,
+    `NAADF grazing corner ray advances strictly along winning exit face (${result.naadf.grazingNextBrick.join(',')})`,
   )
   check(
     result.naadf.naadfMeanSteps < result.naadf.bruteMeanSteps * 0.65,
@@ -1244,13 +1810,22 @@ try {
     `SHaRC converges to >= 90% steady-state within 15 frames / 250 ms (${(f15Ratio * 100).toFixed(1)}%)`,
   )
   const side24 = result.sharc.convFrames[24].side
+  const side0 = result.sharc.singleBounceSide
   check(
-    side24.meanLuma > 0.02 && side24.meanR > side24.meanB * 1.15,
-    `multi-bounce chromatic color bleeding reaches perpendicular interior wall (R=${side24.meanR.toFixed(4)} > B=${side24.meanB.toFixed(4)})`,
+    side24.meanLuma > 0.02 && side24.meanR > side24.meanB * 1.15 && side24.meanLuma > side0.meanLuma * 1.07 && side24.meanR > side0.meanR * 1.07,
+    `multi-bounce radiance reuse adds genuine secondary gain over bounceFeedback=0 control (multi=${side24.meanLuma.toFixed(4)} vs single=${side0.meanLuma.toFixed(4)}, R=${side24.meanR.toFixed(4)} > B=${side24.meanB.toFixed(4)})`,
   )
   check(
-    result.sharc.resealedFloor.meanLuma < 0.01,
+    result.sharc.resealedFloor.meanLuma < 0.005,
     `re-sealing doorway evicts stale SHaRC cache cleanly (${result.sharc.resealedFloor.meanLuma.toFixed(5)})`,
+  )
+  check(
+    result.sharc.preShiftBrightFloor.meanLuma > 0.08 && result.sharc.movedWindowResealedFloor.meanLuma < 0.005,
+    `moving-window SHaRC edit eviction survives 16-cell origin shift (${result.sharc.preShiftBrightFloor.meanLuma.toFixed(4)} -> ${result.sharc.movedWindowResealedFloor.meanLuma.toFixed(5)})`,
+  )
+  check(
+    result.sharc.tombstoneSecondPreserved,
+    'SHaRC tombstone linear probing preserves colliding neighbor key on eviction with zero duplicate insert',
   )
   check(
     result.sharc.sfSealedFloor.meanLuma < 1e-3 && result.sharc.sfBreachFloor.meanLuma > 0.08,
@@ -1274,14 +1849,28 @@ try {
     `L0 -> L1 cascade transition retains temporal stability (relStd ${result.restir.adjLodAwareRelStd.toFixed(3)} vs legacy drop ${result.restir.adjLodLegacyRelStd.toFixed(3)}) while L0 -> L2 rejects (${result.restir.jumpLod2RelStd.toFixed(3)})`,
   )
   check(
-    Number.isFinite(result.restir.disoccLuma) && result.restir.disoccLuma > 0.05,
-    `disocclusion sentinel recovers stable ReSTIR lighting (${result.restir.disoccLuma.toFixed(4)})`,
+    Number.isFinite(result.restir.disoccLuma) && result.restir.disoccLuma > 0.05 && result.restir.zeroSpatialMaxDiff < 1e-5,
+    `disocclusion sentinel recovers stable ReSTIR lighting (${result.restir.disoccLuma.toFixed(4)}) and honors explicit spatialNeighbors=0 (diff=${result.restir.zeroSpatialMaxDiff.toFixed(6)})`,
   )
 
-  // Controller lifecycle & clean teardown
+  // Controller Ultra end-to-end (Wavefront->SHaRC, 2nd Cascade, Viewport Grow, Paged Extract, Tier Toggle, Teardown)
   check(
-    result.controller.highActive && result.controller.hadPendingEdit && result.controller.minReleased && result.controller.destroyed,
-    'Phase6GiController tier downgrade (high -> min) and Studio destroy() release GPU resources cleanly',
+    result.controller.ultraSpecOk
+    && result.controller.ultraSortDispatches >= 6
+    && result.controller.ultraSortedUpdateFrames >= 6,
+    `Ultra controller feeds wavefront-sorted rays directly into SHaRC (${result.controller.ultraSortDispatches} sorts, ${result.controller.ultraSortedUpdateFrames} sorted updates)`,
+  )
+  check(
+    result.controller.c1OpenFloorLuma > 0.05 && result.controller.c1OccludedFloorLuma < result.controller.c1OpenFloorLuma * 0.45,
+    `Ultra Cascade 1 blocks distant sky outside Cascade 0 (open=${result.controller.c1OpenFloorLuma.toFixed(4)} -> c1Occluded=${result.controller.c1OccludedFloorLuma.toFixed(4)})`,
+  )
+  check(
+    result.controller.viewportGrewOk && result.controller.pagedExtractsCount >= 2,
+    `Phase6GiController grows viewport dynamically and executes live paged brick extraction (${result.controller.pagedExtractsCount} cascade extracts)`,
+  )
+  check(
+    result.controller.hadPendingEdit && result.controller.minReleased && result.controller.highRestored && result.controller.destroyed,
+    'Phase6GiController tier downgrade/upgrade (ultra -> min -> high) and Studio destroy() manage GPU resources cleanly',
   )
 
   await finish()

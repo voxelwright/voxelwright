@@ -33,7 +33,7 @@ import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest
 import { readPlaceAtmosphereExt } from '../../../../../engine/runtime/place-loader.ts'
 import { marcher, type Marcher } from '../../../../../engine/page/march.ts'
 import type { People } from '../../../../../engine/page/people.ts'
-import { environmentEffects, environmentLimits, parsePhase6GiQuery, qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
+import { environmentEffects, environmentLimits, parsePhase6GiQuery, phase6GiSpecFor, qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
@@ -351,6 +351,7 @@ export interface PipelinesController {
   loadHeroRenderer(mode?: 'warm'): Promise<HeroRenderer>
   ensurePodiumRefl(): void
   applyHeroSurfaceMask(on: boolean): boolean
+  updatePhase6Tier(tier: QualityTier): void
   bindSmokeSolidSampler(s: Puffs): void
   resetGi(): void
   resetRestir(): void
@@ -789,6 +790,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     : world.levels
 
   const phase6Query = parsePhase6GiQuery(query)
+  const initPhase6Spec = phase6GiSpecFor(deps.getActiveTier(), phone, phase6Query)
+  march.restirLodAware = initPhase6Spec.restirLodAware
   const initPhase6Gi = hasCompute && !phone && phase6Query.optedIn
     ? new Phase6GiController(gpu.device, {
         tier: deps.getActiveTier(),
@@ -947,6 +950,24 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     loadHeroRenderer,
     ensurePodiumRefl,
     applyHeroSurfaceMask,
+    updatePhase6Tier(tier: QualityTier) {
+      if (destroyed) return
+      const nextSpec = phase6GiSpecFor(tier, phone, phase6Query)
+      march.restirLodAware = nextSpec.restirLodAware
+      if (ctrl.phase6Gi) {
+        ctrl.phase6Gi.setTier(tier, phone, phase6Query)
+        march.setExternalPasses({ phase6Gi: ctrl.phase6Gi })
+      } else if (hasCompute && !phone && phase6Query.optedIn && (nextSpec.sharcGi || nextSpec.wavefrontRaySort)) {
+        ctrl.phase6Gi = new Phase6GiController(gpu.device, {
+          tier,
+          phone,
+          overrides: phase6Query,
+          maxSize: halfInitMax,
+          world,
+        })
+        march.setExternalPasses({ phase6Gi: ctrl.phase6Gi })
+      }
+    },
     bindSmokeSolidSampler,
     resetGi,
     resetRestir,
@@ -1050,6 +1071,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ctrl.debris.steam = (at, amount) => s.steam(at, amount)
   }
   if (ctrl.smoke) bindSmokeSolidSampler(ctrl.smoke)
+
+  world.onSectorReady = (sx, sy, sz, editBox) => {
+    ctrl.brickSurface?.notifySectorReady(sx, sy, sz, editBox)
+    march.notifySectorReady?.(editBox)
+  }
 
   march.setExternalPasses({
     dynShadows: ctrl.dynShadows,

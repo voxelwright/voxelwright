@@ -1,10 +1,9 @@
 // Phase 6 (#1768): 32-bit WebGPU SHaRC (Spatial Hash Radiance Cache) + Split Radiance Cascades.
 //
-// Real-time multi-bounce dynamic GI over the 4^3 paged brick hierarchy + optional 6-axis NAADF
-// acceleration. Adapts SHaRC to WebGPU's 32-bit atomic baseline, separates 6 cardinal faces per cell
-// (zero thin-wall light leak), uses f64->i32 world-locked cell hashing (identical at SF 516k/664k),
-// evicts cache entries immediately inside destruction/edit regions, and runs Split Radiance Cascades
-// near/far interval splitting with immediate cold-cache fallback.
+// Real-time multi-bounce dynamic GI over 1-2 cascades of the 4^3 paged brick hierarchy + optional
+// 6-axis NAADF acceleration, with optional wavefront-sorted ray consumption (`cs_sharc_update_sorted`),
+// tombstone-safe 4-slot linear probing, overflow-safe 256-sample atomic accumulation, world-locked
+// edit-region invalidation, and grow-only dynamic viewport resizing.
 import { FAR, NEAR } from '../probe/gpu.ts'
 import { createComputePipeline } from './pipeline-registry.ts'
 import { dtBlendAlpha } from './taa-config.ts'
@@ -47,9 +46,19 @@ export interface SharcDispatchInput {
   readonly camera: SharcCamera
   /** Anchor in integer cells (snapped to multiple of 64; defaults to `floor(eye / 64) * 64`). */
   readonly anchorCells?: readonly [number, number, number]
-  /** World-space origin of the 64x32x64 brick/NAADF grid in cells (anchor subtracted in f64). */
+  /** World-space origin of Cascade 0 (L0, 4-cell bricks) in cells. */
   readonly gridOriginWorld: readonly [number, number, number]
   readonly brickCells?: number
+  /** Optional world-space origin of Cascade 1 (L2, 16-cell bricks on ultra) in cells. */
+  readonly gridOriginC1World?: readonly [number, number, number]
+  readonly brickCellsC1?: number
+  /** Optional wavefront-sorted secondary rays + indirect dispatch args from `WavefrontSecondaryRays.sortOnly()`. */
+  readonly sortedRays?: {
+    readonly raysBuffer: GPUBuffer
+    readonly dispatchArgsBuffer: GPUBuffer
+  }
+  /** Optional half-res G-Buffer jitter `[jx * 0.5 - 0.25, jy * 0.5 - 0.25]` matching `gbuffer.ts`. */
+  readonly jitter?: readonly [number, number]
   readonly sunDir: readonly [number, number, number]
   readonly sunIrradiance: readonly [number, number, number]
   readonly skyZenith: readonly [number, number, number]
@@ -90,6 +99,7 @@ export interface SharcGiStats {
   readonly tableBytes: number
   readonly maxSize: readonly [number, number]
   readonly frames: number
+  readonly sortedUpdateFrames: number
   readonly resets: number
   readonly editEvictions: number
   readonly destroyed: boolean
@@ -120,7 +130,7 @@ export function sharcHashWorldCell(
   return { slot0: (hA & tableMask) >>> 0, sig }
 }
 
-const SHARC_PARAMS_FLOATS = 68 // 17 x vec4 = 272 bytes
+const SHARC_PARAMS_FLOATS = 76 // 19 x vec4 = 304 bytes
 const SHARC_ALPHA_60HZ = 0.24
 
 function nextPow2(n: number): number {
@@ -132,12 +142,15 @@ function nextPow2(n: number): number {
 export class SharcRadianceCache {
   private readonly device: GPUDevice
   readonly capacity: number
-  readonly maxSize: readonly [number, number]
+  private capW: number
+  private capH: number
   readonly tableBuffer: GPUBuffer
-  readonly outputTexture: GPUTexture
-  readonly outputView: GPUTextureView
+  private outTex: GPUTexture
+  private outView: GPUTextureView
 
   private readonly paramsBuf: GPUBuffer
+  private readonly dummyRaysBuf: GPUBuffer
+  private readonly dummyArgsBuf: GPUBuffer
   private readonly paramsRaw = new ArrayBuffer(SHARC_PARAMS_FLOATS * 4)
   private readonly paramsF32 = new Float32Array(this.paramsRaw)
   private readonly paramsU32 = new Uint32Array(this.paramsRaw)
@@ -147,41 +160,55 @@ export class SharcRadianceCache {
   private readonly traceLayout1: GPUBindGroupLayout
   private readonly resolveLayout: GPUBindGroupLayout
   private readonly updatePipe: GPUComputePipeline
+  private readonly updateSortedPipe: GPUComputePipeline
   private readonly resolvePipe: GPUComputePipeline
   private readonly queryPipe: GPUComputePipeline
-  private readonly traceBg1: GPUBindGroup
   private readonly resolveBg: GPUBindGroup
 
   private frameCounter = 0
+  private sortedUpdateFrames = 0
   private resets = 0
   private editEvictions = 0
   private pendingReset = true
   private destroyed = false
 
+  get maxSize(): readonly [number, number] { return [this.capW, this.capH] }
+  get outputTexture(): GPUTexture { return this.outTex }
+  get outputView(): GPUTextureView { return this.outView }
+
   constructor(device: GPUDevice, options?: SharcGiOptions) {
     this.device = device
     this.capacity = nextPow2(Math.max(1024, Math.round(options?.capacity ?? 65_536)))
-    const maxW = Math.max(16, Math.round(options?.maxSize?.[0] ?? 960))
-    const maxH = Math.max(16, Math.round(options?.maxSize?.[1] ?? 540))
-    this.maxSize = [maxW, maxH]
+    this.capW = Math.max(16, Math.round(options?.maxSize?.[0] ?? 960))
+    this.capH = Math.max(16, Math.round(options?.maxSize?.[1] ?? 540))
 
     this.tableBuffer = device.createBuffer({
       label: 'phase6-sharc-table',
       size: this.capacity * SHARC_ENTRY_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
     })
-    this.outputTexture = device.createTexture({
+    this.outTex = device.createTexture({
       label: 'phase6-sharc-gi-out',
-      size: [maxW, maxH],
+      size: [this.capW, this.capH],
       format: 'rgba16float',
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
     })
-    this.outputView = this.outputTexture.createView()
+    this.outView = this.outTex.createView()
 
     this.paramsBuf = device.createBuffer({
       label: 'phase6-sharc-params',
       size: SHARC_PARAMS_FLOATS * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    this.dummyRaysBuf = device.createBuffer({
+      label: 'phase6-sharc-dummy-rays',
+      size: 32,
+      usage: GPUBufferUsage.STORAGE,
+    })
+    this.dummyArgsBuf = device.createBuffer({
+      label: 'phase6-sharc-dummy-args',
+      size: 16,
+      usage: GPUBufferUsage.STORAGE,
     })
 
     this.traceLayout0 = device.createBindGroupLayout({
@@ -201,6 +228,8 @@ export class SharcRadianceCache {
       label: 'phase6-sharc-trace1-bgl',
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     })
     this.resolveLayout = device.createBindGroupLayout({
@@ -222,6 +251,11 @@ export class SharcRadianceCache {
       layout: tracePipeLayout,
       compute: { module: traceMod, entryPoint: 'cs_sharc_update' },
     }, { warmPhase: 'lazy' })
+    this.updateSortedPipe = createComputePipeline(device, {
+      label: 'phase6-sharc-update-sorted',
+      layout: tracePipeLayout,
+      compute: { module: traceMod, entryPoint: 'cs_sharc_update_sorted' },
+    }, { warmPhase: 'lazy' })
     this.queryPipe = createComputePipeline(device, {
       label: 'phase6-sharc-query',
       layout: tracePipeLayout,
@@ -233,11 +267,6 @@ export class SharcRadianceCache {
       compute: { module: resolveMod, entryPoint: 'cs_sharc_resolve' },
     }, { warmPhase: 'lazy' })
 
-    this.traceBg1 = device.createBindGroup({
-      label: 'phase6-sharc-trace1-bg',
-      layout: this.traceLayout1,
-      entries: [{ binding: 0, resource: this.outputView }],
-    })
     this.resolveBg = device.createBindGroup({
       label: 'phase6-sharc-resolve-bg',
       layout: this.resolveLayout,
@@ -248,6 +277,25 @@ export class SharcRadianceCache {
     })
   }
 
+  /** Grow-only resize matching `restir.ts` so viewport growth never silently clamps GI resolution (#1768). */
+  ensureSize(reqW: number, reqH: number): void {
+    if (this.destroyed) return
+    const maxDim = Math.min(4095, this.device.limits?.maxTextureDimension2D ?? 4095)
+    const nextW = Math.max(this.capW, Math.min(maxDim, Math.round(reqW)))
+    const nextH = Math.max(this.capH, Math.min(maxDim, Math.round(reqH)))
+    if (nextW <= this.capW && nextH <= this.capH) return
+    this.capW = nextW
+    this.capH = nextH
+    this.outTex.destroy()
+    this.outTex = this.device.createTexture({
+      label: 'phase6-sharc-gi-out',
+      size: [this.capW, this.capH],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+    })
+    this.outView = this.outTex.createView()
+  }
+
   /** Schedules a full 32-bit hash table clear on the next dispatch (camera cut, teleport, hour jump). */
   reset(): void {
     this.pendingReset = true
@@ -255,12 +303,13 @@ export class SharcRadianceCache {
 
   /**
    * Executes one frame of 32-bit WebGPU SHaRC + Split Radiance Cascades:
-   *   (optional reset) -> Pass 1 `cs_sharc_update` -> Pass 2 `cs_sharc_resolve` -> Pass 3 `cs_sharc_query`.
+   *   (optional reset) -> Pass 1 `cs_sharc_update` (or `cs_sharc_update_sorted`) -> Pass 2 `cs_sharc_resolve` -> Pass 3 `cs_sharc_query`.
    */
   dispatch(encoder: GPUCommandEncoder, input: SharcDispatchInput, timing?: SharcTiming): GPUTextureView {
-    if (this.destroyed) return this.outputView
-    const w = Math.max(1, Math.min(this.maxSize[0], Math.round(input.renderSize[0])))
-    const h = Math.max(1, Math.min(this.maxSize[1], Math.round(input.renderSize[1])))
+    if (this.destroyed) return this.outView
+    this.ensureSize(input.renderSize[0], input.renderSize[1])
+    const w = Math.max(1, Math.min(this.capW, Math.round(input.renderSize[0])))
+    const h = Math.max(1, Math.min(this.capH, Math.round(input.renderSize[1])))
     const doReset = Boolean(input.reset || this.pendingReset)
     if (doReset) {
       this.pendingReset = false
@@ -288,19 +337,32 @@ export class SharcRadianceCache {
     f[22] = input.gridOriginWorld[2] - az
     f[23] = input.brickCells ?? 4
 
-    i[24] = ax | 0
-    i[25] = ay | 0
-    i[26] = az | 0
-    i[27] = (this.capacity - 1) | 0
+    if (input.gridOriginC1World && (input.brickCellsC1 ?? 16) > 0) {
+      f[24] = input.gridOriginC1World[0] - ax
+      f[25] = input.gridOriginC1World[1] - ay
+      f[26] = input.gridOriginC1World[2] - az
+      f[27] = input.brickCellsC1 ?? 16
+    } else {
+      f[24] = 0; f[25] = 0; f[26] = 0; f[27] = 0
+    }
 
-    f[28] = input.sunDir[0]; f[29] = input.sunDir[1]; f[30] = input.sunDir[2]
-    f[31] = input.rSplitCells ?? 32.0
-    f[32] = input.sunIrradiance[0]; f[33] = input.sunIrradiance[1]; f[34] = input.sunIrradiance[2]
-    f[35] = Math.max(0, Math.min(0.85, input.bounceFeedback ?? 0.72))
-    f[36] = input.skyZenith[0]; f[37] = input.skyZenith[1]; f[38] = input.skyZenith[2]
-    f[39] = input.maxRadiance ?? 64.0
-    f[40] = input.skyHorizon[0]; f[41] = input.skyHorizon[1]; f[42] = input.skyHorizon[2]
-    f[43] = dtBlendAlpha(SHARC_ALPHA_60HZ, input.dt ?? 0)
+    i[28] = ax | 0
+    i[29] = ay | 0
+    i[30] = az | 0
+    i[31] = (this.capacity - 1) | 0
+
+    f[32] = input.sunDir[0]; f[33] = input.sunDir[1]; f[34] = input.sunDir[2]
+    f[35] = input.rSplitCells ?? 32.0
+    f[36] = input.sunIrradiance[0]; f[37] = input.sunIrradiance[1]; f[38] = input.sunIrradiance[2]
+    f[39] = Math.max(0, Math.min(0.85, input.bounceFeedback ?? 0.72))
+    f[40] = input.skyZenith[0]; f[41] = input.skyZenith[1]; f[42] = input.skyZenith[2]
+    f[43] = input.maxRadiance ?? 64.0
+    f[44] = input.skyHorizon[0]; f[45] = input.skyHorizon[1]; f[46] = input.skyHorizon[2]
+    f[47] = dtBlendAlpha(SHARC_ALPHA_60HZ, input.dt ?? 0)
+    f[48] = input.jitter?.[0] ?? 0
+    f[49] = input.jitter?.[1] ?? 0
+    f[50] = 0
+    f[51] = 0
 
     const frameIdx = (input.frameIndex ?? this.frameCounter) >>> 0
     this.frameCounter++
@@ -308,21 +370,21 @@ export class SharcRadianceCache {
       (input.useNaadf !== false ? 1 : 0)
       | (input.normalUnorm ? 2 : 0)
       | (input.enableSplitCascades !== false ? 4 : 0)
-    u[44] = frameIdx
-    u[45] = Math.max(1, Math.min(31, Math.round(input.maxSamples ?? 16)))
-    u[46] = Math.max(1, Math.min(63, Math.round(input.maxStaleFrames ?? 24)))
-    u[47] = baseFlags >>> 0
+    u[52] = frameIdx
+    u[53] = Math.max(1, Math.min(31, Math.round(input.maxSamples ?? 16)))
+    u[54] = Math.max(1, Math.min(63, Math.round(input.maxStaleFrames ?? 24)))
+    u[55] = baseFlags >>> 0
 
     const edits = input.editRegions ?? []
     const editCount = Math.min(SHARC_MAX_EDIT_BOXES, edits.length)
     if (editCount > 0) this.editEvictions += editCount
-    u[48] = editCount
-    u[49] = Math.max(1, Math.min(2, Math.round(input.spp ?? 1)))
-    u[50] = Math.max(16, Math.min(192, Math.round(input.maxSteps ?? 96)))
-    u[51] = Math.max(1, Math.min(16, Math.round(input.baseCellCells ?? 4)))
+    u[56] = editCount
+    u[57] = Math.max(1, Math.min(2, Math.round(input.spp ?? 1)))
+    u[58] = Math.max(16, Math.min(192, Math.round(input.maxSteps ?? 96)))
+    u[59] = Math.max(1, Math.min(16, Math.round(input.baseCellCells ?? 4)))
 
     for (let e = 0; e < SHARC_MAX_EDIT_BOXES; e++) {
-      const off = 52 + e * 4
+      const off = 60 + e * 4
       if (e < editCount) {
         const er = edits[e]
         f[off] = er.centerWorld[0] - ax
@@ -348,27 +410,42 @@ export class SharcRadianceCache {
         { binding: 7, resource: { buffer: this.tableBuffer } },
       ],
     })
+    const traceBg1 = this.device.createBindGroup({
+      label: 'phase6-sharc-trace1-bg',
+      layout: this.traceLayout1,
+      entries: [
+        { binding: 0, resource: this.outView },
+        { binding: 1, resource: { buffer: input.sortedRays?.raysBuffer ?? this.dummyRaysBuf } },
+        { binding: 2, resource: { buffer: input.sortedRays?.dispatchArgsBuffer ?? this.dummyArgsBuf } },
+      ],
+    })
 
-    // Note: WebGPU writeBuffer lands before all passes in the same submit; if doReset is true,
-    // use clearBuffer() on tableBuffer directly so update/resolve/query run cleanly in one submit!
     if (doReset) {
       encoder.clearBuffer(this.tableBuffer, 0, this.capacity * SHARC_ENTRY_BYTES)
     }
 
     this.device.queue.writeBuffer(this.paramsBuf, 0, this.paramsRaw)
 
-    // Pass 1: Update 32-bit SHaRC cache with current frame's bounce samples.
+    // Pass 1: Update 32-bit SHaRC cache (wavefront-sorted indirect when provided, else 2D direct).
     const pUpd = encoder.beginComputePass({
-      label: 'phase6-sharc-update',
+      label: input.sortedRays ? 'phase6-sharc-update-sorted' : 'phase6-sharc-update',
       ...(timing?.update ? { timestampWrites: timing.update } : {}),
     })
-    pUpd.setPipeline(this.updatePipe)
-    pUpd.setBindGroup(0, traceBg0)
-    pUpd.setBindGroup(1, this.traceBg1)
-    pUpd.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1)
+    if (input.sortedRays) {
+      pUpd.setPipeline(this.updateSortedPipe)
+      pUpd.setBindGroup(0, traceBg0)
+      pUpd.setBindGroup(1, traceBg1)
+      pUpd.dispatchWorkgroupsIndirect(input.sortedRays.dispatchArgsBuffer, 0)
+      this.sortedUpdateFrames++
+    } else {
+      pUpd.setPipeline(this.updatePipe)
+      pUpd.setBindGroup(0, traceBg0)
+      pUpd.setBindGroup(1, traceBg1)
+      pUpd.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1)
+    }
     pUpd.end()
 
-    // Pass 2: Resolve atomic accumulators + evict edit regions & stale entries.
+    // Pass 2: Resolve atomic accumulators + world-locked edit eviction & tombstone cleanup.
     const pRes = encoder.beginComputePass({
       label: 'phase6-sharc-resolve',
       ...(timing?.resolve ? { timestampWrites: timing.resolve } : {}),
@@ -385,19 +462,20 @@ export class SharcRadianceCache {
     })
     pQry.setPipeline(this.queryPipe)
     pQry.setBindGroup(0, traceBg0)
-    pQry.setBindGroup(1, this.traceBg1)
+    pQry.setBindGroup(1, traceBg1)
     pQry.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1)
     pQry.end()
 
-    return this.outputView
+    return this.outView
   }
 
   stats(): SharcGiStats {
     return {
       capacity: this.capacity,
       tableBytes: this.capacity * SHARC_ENTRY_BYTES,
-      maxSize: this.maxSize,
+      maxSize: [this.capW, this.capH],
       frames: this.frameCounter,
+      sortedUpdateFrames: this.sortedUpdateFrames,
       resets: this.resets,
       editEvictions: this.editEvictions,
       destroyed: this.destroyed,
@@ -408,7 +486,9 @@ export class SharcRadianceCache {
     if (this.destroyed) return
     this.destroyed = true
     this.tableBuffer.destroy()
-    this.outputTexture.destroy()
+    this.outTex.destroy()
     this.paramsBuf.destroy()
+    this.dummyRaysBuf.destroy()
+    this.dummyArgsBuf.destroy()
   }
 }

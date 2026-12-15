@@ -366,13 +366,13 @@ export function setExternalPasses(st: MarchState, ext: MarcherExternalPasses) {
       warmShade(st, true, false, false, st.under, false, undefined, st.format, false, defaultUseGtao(st), false, true, false)
     }
   }
-  if (ext.phase6Gi !== undefined && ext.phase6Gi !== st.extPhase6Gi) {
+  if (ext.phase6Gi !== undefined) {
     st.extPhase6Gi = ext.phase6Gi ?? null
-    if (st.extPhase6Gi?.isActive && st.extPhase6Gi.giView) {
-      st.boundGiView = st.extPhase6Gi.giView
-      changedBind1 = true
-    } else if (st.extGi) {
-      st.boundGiView = st.extGi.giView
+    const nextGiView = (st.extPhase6Gi?.isActive && st.extPhase6Gi.giView)
+      ? st.extPhase6Gi.giView
+      : (st.extGi?.giView ?? st.zeroHalfView)
+    if (nextGiView !== st.boundGiView) {
+      st.boundGiView = nextGiView
       changedBind1 = true
     }
     if (st.extPhase6Gi?.isActive && !st.behind) ensureHalfGbuf(st)

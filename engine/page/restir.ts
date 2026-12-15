@@ -1162,9 +1162,9 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
   let curVisInvalidated = (rCenter.M & 0x80000000u) != 0u;
   let curDisoccluded = (rCenter.M & 0x40000000u) != 0u;
   let baseSpatialK = select(0u, min(params.configU.z, MAX_SPATIAL_K), enableSpatial);
-  let spatialK = select(baseSpatialK, min(baseSpatialK + 2u, MAX_SPATIAL_K), enableSpatial && lodAware && curDisoccluded);
+  let spatialK = select(baseSpatialK, min(baseSpatialK + 2u, MAX_SPATIAL_K), enableSpatial && baseSpatialK > 0u && lodAware && curDisoccluded);
   let baseSpatialRadius = max(params.tuning.y, 1.0);
-  let spatialRadius = select(baseSpatialRadius, min(baseSpatialRadius * 1.5, 48.0), lodAware && curDisoccluded);
+  let spatialRadius = select(baseSpatialRadius, min(baseSpatialRadius * 1.5, 48.0), baseSpatialK > 0u && lodAware && curDisoccluded);
   let frameIdx = params.frameU.w;
   var rng = pcgInit(gid.xy, frameIdx, 3u);
 
@@ -2676,7 +2676,7 @@ export async function createRestirDI(
       if (useClusters) flags |= FLAG_USE_CLUSTERS
       if (viewSpaceNormals) flags |= FLAG_VIEW_NORMALS
       if (sceneEval) flags |= FLAG_SCENE_EVAL
-      if (input.lodDisocclusionAware !== false) flags |= FLAG_LOD_DISOCC_AWARE
+      if (input.lodDisocclusionAware ?? sceneEval) flags |= FLAG_LOD_DISOCC_AWARE
 
       // Pack 272-byte RestirParams uniform buffer (zero GC).
       // Express previous eye relative to the CURRENT anchor so temporal reprojection never breaks on 64-cell anchor hops.

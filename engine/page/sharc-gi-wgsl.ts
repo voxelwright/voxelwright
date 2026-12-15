@@ -1,13 +1,15 @@
 // Phase 6 (#1768): 32-bit WebGPU SHaRC (Spatial Hash Radiance Cache) + Split Radiance Cascades.
 //
 // Adapts NVIDIA SHaRC to WebGPU's 32-bit `atomic<u32>` baseline with:
-//   - Single-atomic 47-bit effective key (16-17 bit bucket index + 31-bit non-zero verification tag)
-//     and 4-slot linear probing (zero multi-word claim races, zero spinlocks).
+//   - Single-atomic 47-bit effective key (16-17 bit bucket index + 31-bit non-zero odd signature)
+//     and 4-slot linear probing with tombstones (`0u` = never used, `2u` = evicted tombstone, odd = live)
+//     so evictions never break probe chains or allow duplicate insertions.
+//   - Overflow-safe per-cell accumulation capped at 256 samples/frame (`256 * 65536 << 2^32`).
 //   - 6-face directional separation (`faceIdx` 0..5) so opposite sides of 10 cm thin walls never leak.
-//   - Camera-relative f64->i32 world-locked cell hashing (Rendering Rule 3: identical at SF 516k/664k).
-//   - Immediate bounding-box cache eviction on destruction/world edits (`editBoxes[0..3]`).
-//   - Split Radiance Cascades near/far split (`rSplit`) pairing exact near-field 4^3 brick + NAADF
-//     rays with angular far-field cascade lookup and SHaRC multi-bounce reuse.
+//   - Camera-relative f64->i32 world-locked cell hashing & world-locked wrapped edit-box eviction
+//     (Rendering Rule 3: invariant to camera motion, window shifts, and SF 516k/664k coordinates).
+//   - 2-cascade brick+NAADF traversal (Cascade 0 L0 0.4 m/brick + Ultra Cascade 1 L2 1.6 m/brick).
+//   - Split Radiance Cascades near/far split (`rSplit`) + optional wavefront-sorted update entry point.
 import { NAADF_COMMON_WGSL } from './secondary-accel-wgsl.ts'
 import { SECONDARY_RAY_COMMON_WGSL } from './secondary-rays-wgsl.ts'
 
@@ -15,22 +17,25 @@ export const SHARC_ENTRY_WORDS = 8
 export const SHARC_ENTRY_BYTES = SHARC_ENTRY_WORDS * 4 // 32 bytes
 export const SHARC_MAX_EDIT_BOXES = 4
 export const SHARC_FIXED_SCALE = 1024.0
+export const SHARC_MAX_ACCUM_SAMPLES = 256
 
 export const SHARC_COMMON_WGSL = /* wgsl */ `
 const SHARC_FIXED_SCALE: f32 = 1024.0;
 const SHARC_INV_FIXED_SCALE: f32 = 1.0 / 1024.0;
 const SHARC_PROBE_STEPS: u32 = 4u;
+const SHARC_TOMBSTONE: u32 = 2u;
+const SHARC_MAX_ACCUM_SAMPLES: u32 = 256u;
 
 struct SharcEntry {
-  // 0 = empty; otherwise 31-bit non-zero secondary signature (bit 0 forced 1).
+  // 0 = never occupied; 2 = evicted tombstone; odd (bit 0 = 1) = live 31-bit secondary signature.
   tag: atomic<u32>,
-  // Packed cascade-local integer cell coords for edit-box invalidation:
-  //   bits [0..9]   relX + 512 (0..1023)
-  //   bits [10..19] relY + 512 (0..1023)
-  //   bits [20..29] relZ + 512 (0..1023)
+  // Anchor-independent world-locked wrapped integer cell coords for edit-box invalidation:
+  //   bits [0..9]   worldCell.x & 1023
+  //   bits [10..19] worldCell.y & 1023
+  //   bits [20..29] worldCell.z & 1023
   //   bits [30..31] cascade level (0..3)
   posPacked: u32,
-  // Per-frame fixed-point (1/1024) accumulated RGB radiance and sample count.
+  // Per-frame fixed-point (1/1024) accumulated RGB radiance and sample count (capped at 256).
   accR: atomic<u32>,
   accG: atomic<u32>,
   accB: atomic<u32>,
@@ -51,8 +56,10 @@ struct SharcParams {
   camRightTan: vec4f,
   // xyz: camera up, w: aspect
   camUpAspect: vec4f,
-  // xyz: brick/NAADF grid origin in anchor-relative cells, w: brickCells (4.0)
+  // xyz: brick/NAADF Cascade-0 origin in anchor-relative cells, w: brickCellsC0 (4.0)
   gridOriginCells: vec4f,
+  // xyz: brick/NAADF Cascade-1 origin in anchor-relative cells, w: brickCellsC1 (16.0 on ultra, 0.0 = off)
+  gridOriginC1: vec4f,
   // xyz: world anchor in integer cells (exact multiple of 64, Rendering Rule 3), w: tableMask (cap - 1)
   anchorMask: vec4i,
   // xyz: sunDir, w: rSplit (cells separating near exact trace from far cascade)
@@ -63,11 +70,13 @@ struct SharcParams {
   skyZenithMax: vec4f,
   // xyz: skyHorizon, w: temporalMinAlpha (dt-normalized)
   skyHorAlpha: vec4f,
+  // xy: half-res G-Buffer jitter matching gbuffer.ts, zw: pad
+  jitterInfo: vec4f,
   // x: frameIdx, y: maxSamples (1..31), z: maxStaleFrames (1..63), w: flags (bit0=useNaadf, bit1=normalUnorm, bit2=enableSrc, bit3=resetAll)
   configU: vec4u,
   // x: editBoxCount (0..4), y: spp (1..2), z: maxSteps, w: baseCellCells (e.g. 4)
   traceU: vec4u,
-  // Up to 4 active destruction/world-edit spheres/boxes in anchor-relative cells: xyz = center, w = radius.
+  // Up to 4 active destruction/world-edit spheres in anchor-relative cells: xyz = center, w = radius.
   editBoxes: array<vec4f, 4>,
 }
 
@@ -100,7 +109,6 @@ fn sharcMakeKey(
   posRel: vec3f,
   n: vec3f,
   eyeRel: vec3f,
-  gridOrigin: vec3f,
   anchorCells: vec3i,
   baseCell: u32,
   tableMask: u32,
@@ -112,7 +120,7 @@ fn sharcMakeKey(
   let invCell = 1.0 / cellSize;
 
   // World-locked integer cell coordinate: anchorCells is a multiple of 64, baseCell << lvl <= 32,
-  // so anchorCells / (baseCell << lvl) is exact with zero fractional remainder at SF 516k/664k!
+  // so anchorCells / (baseCell << lvl) is exact with zero remainder at SF 516k/664k!
   let cellDiv = i32(baseCell << cellShift);
   let anchorShift = vec3i(
     anchorCells.x / cellDiv,
@@ -122,7 +130,6 @@ fn sharcMakeKey(
   let worldCell = vec3i(floor(posRel * invCell)) + anchorShift;
   let face = sharcDominantFace(n);
 
-  // Primary bucket hash (hA) and independent 31-bit verification signature (hB | 1).
   let ux = bitcast<u32>(worldCell.x);
   let uy = bitcast<u32>(worldCell.y);
   let uz = bitcast<u32>(worldCell.z);
@@ -133,11 +140,14 @@ fn sharcMakeKey(
   var hB = (ux * 2246822519u) ^ (uy * 3266489917u) ^ (uz * 668265263u) ^ (face * 1597334677u) ^ (lvl * 2869860233u);
   hB = (hB ^ (hB >> 15u)) * 0x2c1b3c6du;
   hB = (hB ^ (hB >> 12u)) * 0x297a2d39u;
+  // Odd non-zero signature (bit 0 forced 1 -> never 0u empty and never 2u tombstone).
   let sig = (hB ^ (hB >> 15u)) | 1u;
 
-  // Pack grid-relative cell position for fast edit-box eviction during cs_sharc_resolve.
-  let relCell = clamp(vec3i(floor((posRel - gridOrigin) * invCell)) + vec3i(512), vec3i(0), vec3i(1023));
-  let posPacked = u32(relCell.x) | (u32(relCell.y) << 10u) | (u32(relCell.z) << 20u) | ((lvl & 3u) << 30u);
+  // Pack anchor-independent wrapped world integer cell coords (invariant to camera/window shifts!).
+  let wx = ux & 1023u;
+  let wy = uy & 1023u;
+  let wz = uz & 1023u;
+  let posPacked = wx | (wy << 10u) | (wz << 20u) | ((lvl & 3u) << 30u);
 
   return SharcKey(hA & tableMask, sig, posPacked);
 }
@@ -167,8 +177,8 @@ fn sharcUnpackAge(packed: f32) -> u32 {
 `
 
 /**
- * Pass 1 (`cs_sharc_update`) + Pass 3 (`cs_sharc_query`):
- * Traces near/far split rays against the 4^3 paged brick occupancy grid + optional 6-axis NAADF,
+ * Pass 1 (`cs_sharc_update` / `cs_sharc_update_sorted`) + Pass 3 (`cs_sharc_query`):
+ * Traces near/far split rays across Cascade 0 (+ Cascade 1 on ultra) with 6-axis NAADF acceleration,
  * evaluates direct sunlit + emissive + recursive SHaRC multi-bounce radiance, updates the 32-bit
  * spatial hash radiance cache, and outputs screen-space multi-bounce irradiance + sky openness.
  */
@@ -182,12 +192,14 @@ ${SHARC_COMMON_WGSL}
 @group(0) @binding(2) var normalTex: texture_2d<f32>;
 @group(0) @binding(3) var albedoTex: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> brickOcc: array<vec2u>;
-@group(0) @binding(5) var<storage, read> brickColor: array<u32>; // packed RGB565 + 4-bit emissive per brick
+@group(0) @binding(5) var<storage, read> brickColor: array<u32>; // packed RGB565 + 3-bit HDR emissive (4/7 scale)
 @group(0) @binding(6) var<storage, read> naadfIn: array<u32>;
 @group(0) @binding(7) var<storage, read_write> sharcTable: array<SharcEntry>;
 
-// Output GI texture on @group(1) so storage buffer count stays strictly <= 4 in group 0.
+// Output GI texture + optional wavefront-sorted secondary rays on @group(1) (keeps <= 6 storage buffers total).
 @group(1) @binding(0) var giOutTex: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(1) var<storage, read> sortedRaysIn: array<SecondaryRay>;
+@group(1) @binding(2) var<storage, read> sortedArgsIn: RayDispatchArgsRO;
 
 fn unpackBrickAlbedo(word: u32) -> vec3f {
   let srgb = vec3f(
@@ -198,17 +210,31 @@ fn unpackBrickAlbedo(word: u32) -> vec3f {
   return pow(srgb, vec3f(2.2));
 }
 
+// Matches pagedEmissive() in paged-bricks-wgsl.ts:53-55 (3-bit HDR emissive in [0, 4.0]).
 fn unpackBrickEmissive(word: u32) -> f32 {
-  return f32((word >> 16u) & 15u) * 0.5;
+  return f32((word >> 16u) & 7u) * (4.0 / 7.0);
 }
 
-fn sharcLookup(posRel: vec3f, n: vec3f) -> vec4f {
+fn sharcPointInEdit(posRel: vec3f) -> bool {
+  let editCount = min(sp.traceU.x, 4u);
+  for (var ei = 0u; ei < editCount; ei++) {
+    let eb = sp.editBoxes[ei];
+    let d = posRel - eb.xyz;
+    let r = eb.w + f32(max(sp.traceU.w, 1u)) * 1.5;
+    if (dot(d, d) <= r * r) { return true; }
+  }
+  return false;
+}
+
+fn sharcLookup(posRel: vec3f, n: vec3f, rejectEdited: bool) -> vec4f {
+  if (rejectEdited && sharcPointInEdit(posRel)) { return vec4f(0.0); }
   let mask = u32(sp.anchorMask.w);
-  let key = sharcMakeKey(posRel, n, sp.camEyeNear.xyz, sp.gridOriginCells.xyz, sp.anchorMask.xyz, max(sp.traceU.w, 1u), mask);
+  let key = sharcMakeKey(posRel, n, sp.camEyeNear.xyz, sp.anchorMask.xyz, max(sp.traceU.w, 1u), mask);
   for (var p = 0u; p < SHARC_PROBE_STEPS; p++) {
     let idx = (key.slot0 + p) & mask;
     let t = atomicLoad(&sharcTable[idx].tag);
     if (t == 0u) { return vec4f(0.0); }
+    // Continue probing past SHARC_TOMBSTONE (2u) so evicted entries never hide later probe slots!
     if (t == key.sig) {
       let rg = unpack2x16float(sharcTable[idx].resolvedRG);
       let ba = unpack2x16float(sharcTable[idx].resolvedBA);
@@ -222,30 +248,76 @@ fn sharcLookup(posRel: vec3f, n: vec3f) -> vec4f {
 
 fn sharcAccumulate(posRel: vec3f, n: vec3f, rad: vec3f) {
   let mask = u32(sp.anchorMask.w);
-  let key = sharcMakeKey(posRel, n, sp.camEyeNear.xyz, sp.gridOriginCells.xyz, sp.anchorMask.xyz, max(sp.traceU.w, 1u), mask);
+  let key = sharcMakeKey(posRel, n, sp.camEyeNear.xyz, sp.anchorMask.xyz, max(sp.traceU.w, 1u), mask);
   let clean = sharcCleanRgb(rad, sp.skyZenithMax.w);
-  let qR = u32(clamp(round(clean.r * SHARC_FIXED_SCALE), 0.0, 2000000.0));
-  let qG = u32(clamp(round(clean.g * SHARC_FIXED_SCALE), 0.0, 2000000.0));
-  let qB = u32(clamp(round(clean.b * SHARC_FIXED_SCALE), 0.0, 2000000.0));
+  let qR = u32(clamp(round(clean.r * SHARC_FIXED_SCALE), 0.0, 65536.0));
+  let qG = u32(clamp(round(clean.g * SHARC_FIXED_SCALE), 0.0, 65536.0));
+  let qB = u32(clamp(round(clean.b * SHARC_FIXED_SCALE), 0.0, 65536.0));
 
+  // Probe all 4 slots for an existing matching key first (prevents duplicate insertion past tombstones).
+  var targetIdx: u32 = 0xffffffffu;
+  var freeIdx: u32 = 0xffffffffu;
+  var freeExpected: u32 = 0u;
   for (var p = 0u; p < SHARC_PROBE_STEPS; p++) {
     let idx = (key.slot0 + p) & mask;
-    let res = atomicCompareExchangeWeak(&sharcTable[idx].tag, 0u, key.sig);
+    let t = atomicLoad(&sharcTable[idx].tag);
+    if (t == key.sig) {
+      targetIdx = idx;
+      break;
+    }
+    if ((t == 0u || t == SHARC_TOMBSTONE) && freeIdx == 0xffffffffu) {
+      freeIdx = idx;
+      freeExpected = t;
+    }
+    if (t == 0u) { break; }
+  }
+
+  if (targetIdx == 0xffffffffu && freeIdx != 0xffffffffu) {
+    let res = atomicCompareExchangeWeak(&sharcTable[freeIdx].tag, freeExpected, key.sig);
     if (res.exchanged || res.old_value == key.sig) {
       if (res.exchanged) {
-        sharcTable[idx].posPacked = key.posPacked;
+        sharcTable[freeIdx].posPacked = key.posPacked;
+        sharcTable[freeIdx].resolvedRG = 0u;
+        sharcTable[freeIdx].resolvedBA = 0u;
       }
-      atomicAdd(&sharcTable[idx].accR, qR);
-      atomicAdd(&sharcTable[idx].accG, qG);
-      atomicAdd(&sharcTable[idx].accB, qB);
-      atomicAdd(&sharcTable[idx].accCount, 1u);
-      return;
+      targetIdx = freeIdx;
+    } else {
+      // Another thread claimed freeIdx; retry remaining slots once cleanly.
+      for (var p = 0u; p < SHARC_PROBE_STEPS; p++) {
+        let idx = (key.slot0 + p) & mask;
+        let t = atomicLoad(&sharcTable[idx].tag);
+        if (t == key.sig) {
+          targetIdx = idx;
+          break;
+        }
+        if (t == 0u || t == SHARC_TOMBSTONE) {
+          let r2 = atomicCompareExchangeWeak(&sharcTable[idx].tag, t, key.sig);
+          if (r2.exchanged || r2.old_value == key.sig) {
+            if (r2.exchanged) {
+              sharcTable[idx].posPacked = key.posPacked;
+              sharcTable[idx].resolvedRG = 0u;
+              sharcTable[idx].resolvedBA = 0u;
+            }
+            targetIdx = idx;
+            break;
+          }
+        }
+      }
     }
   }
+
+  if (targetIdx == 0xffffffffu) { return; }
+  // Overflow-safe accumulation: reserve a slot < 256 before adding RGB (256 * 65536 << 2^32).
+  let prevCnt = atomicAdd(&sharcTable[targetIdx].accCount, 1u);
+  if (prevCnt >= SHARC_MAX_ACCUM_SAMPLES) { return; }
+  atomicAdd(&sharcTable[targetIdx].accR, qR);
+  atomicAdd(&sharcTable[targetIdx].accG, qG);
+  atomicAdd(&sharcTable[targetIdx].accB, qB);
 }
 
 struct SharcHit {
   hit: bool,
+  covered: bool,
   tCells: f32,
   normal: vec3f,
   posRel: vec3f,
@@ -303,11 +375,21 @@ fn sharcTraceSingleBrick(
   return BrickRayHit(false, tCur, vec3f(0.0), 0u, vec3i(0));
 }
 
-fn sharcTraceRay(originCells: vec3f, rd: vec3f, maxDistCells: f32, maxSteps: u32, useNaadf: bool) -> SharcHit {
-  let brickCells = max(sp.gridOriginCells.w, 1.0);
-  let invBrick = 1.0 / brickCells;
-  let roLocal = (originCells - sp.gridOriginCells.xyz) * invBrick;
+fn sharcTraceCascade(
+  originCells: vec3f,
+  rd: vec3f,
+  tStartCells: f32,
+  maxDistCells: f32,
+  maxSteps: u32,
+  useNaadf: bool,
+  gridOrigin: vec3f,
+  brickCells: f32,
+  cascadeIdx: u32,
+) -> SharcHit {
+  let invBrick = 1.0 / max(brickCells, 1.0);
+  let roLocal = (originCells - gridOrigin) * invBrick;
   let invRd = raySafeInvDir(rd);
+  let tStartBrick = tStartCells * invBrick;
   let maxTBrick = maxDistCells * invBrick;
 
   let gridMax = vec3f(NAADF_DIM);
@@ -316,21 +398,21 @@ fn sharcTraceRay(originCells: vec3f, rd: vec3f, maxDistCells: f32, maxSteps: u32
   let t1v = select(vec3f(1e20), (gridMax - roLocal) * invRd, axisOn);
   let tNearV = min(t0v, t1v);
   let tFarV = max(t0v, t1v);
-  let tEnter = max(0.0, max(tNearV.x, max(tNearV.y, tNearV.z)));
+  let tEnter = max(tStartBrick, max(tNearV.x, max(tNearV.y, tNearV.z)));
   let tLeave = min(maxTBrick, min(tFarV.x, min(tFarV.y, tFarV.z)));
   if (tEnter >= tLeave) {
-    return SharcHit(false, -1.0, vec3f(0.0), originCells, 0u);
+    return SharcHit(false, false, -1.0, vec3f(0.0), originCells, 0u);
   }
   if (
     (!axisOn.x && (roLocal.x < 0.0 || roLocal.x >= gridMax.x))
     || (!axisOn.y && (roLocal.y < 0.0 || roLocal.y >= gridMax.y))
     || (!axisOn.z && (roLocal.z < 0.0 || roLocal.z >= gridMax.z))
   ) {
-    return SharcHit(false, -1.0, vec3f(0.0), originCells, 0u);
+    return SharcHit(false, false, -1.0, vec3f(0.0), originCells, 0u);
   }
 
   var t = tEnter;
-  var p = roLocal + rd * (t + select(0.0, 1e-4, tEnter > 0.0));
+  var p = roLocal + rd * t;
   var b = clamp(vec3i(floor(p)), vec3i(0), NAADF_DIM_I - vec3i(1));
   var enterAxis = 0u;
   if (tNearV.y >= tNearV.x && tNearV.y >= tNearV.z) { enterAxis = 1u; }
@@ -343,7 +425,7 @@ fn sharcTraceRay(originCells: vec3f, rd: vec3f, maxDistCells: f32, maxSteps: u32
     if (iter >= stepLimit || t >= tLeave) { break; }
     if (any(b < vec3i(0)) || any(b >= NAADF_DIM_I)) { break; }
 
-    let idx = naadfIndex(vec3u(b), 0u);
+    let idx = naadfIndex(vec3u(b), cascadeIdx);
     var jumpBox = unitBox;
     var isOcc = false;
 
@@ -366,7 +448,7 @@ fn sharcTraceRay(originCells: vec3f, rd: vec3f, maxDistCells: f32, maxSteps: u32
       let sub = sharcTraceSingleBrick(roLocal, rd, invRd, b, t, tLeave, occ, enterAxis);
       if (sub.hit) {
         let hitDist = sub.tCells * brickCells;
-        return SharcHit(true, hitDist, sub.normal, originCells + rd * hitDist, idx);
+        return SharcHit(true, true, hitDist, sub.normal, originCells + rd * hitDist, idx);
       }
       let stepOut = naadfExitEmptyBox(roLocal, rd, invRd, b, unitBox, t);
       t = stepOut.tExit;
@@ -379,11 +461,26 @@ fn sharcTraceRay(originCells: vec3f, rd: vec3f, maxDistCells: f32, maxSteps: u32
       b = stepOut.nextBrick;
     }
   }
-  return SharcHit(false, -1.0, vec3f(0.0), originCells, 0u);
+  return SharcHit(false, true, tLeave * brickCells, vec3f(0.0), originCells + rd * (tLeave * brickCells), 0u);
+}
+
+// Multi-cascade trace: Cascade 0 (L0, 0.4 m/brick) handing off cleanly to Cascade 1 (L2, 1.6 m/brick) when active.
+fn sharcTraceRay(originCells: vec3f, rd: vec3f, maxDistCells: f32, maxSteps: u32, useNaadf: bool) -> SharcHit {
+  let c0 = sharcTraceCascade(originCells, rd, 0.0, maxDistCells, maxSteps, useNaadf, sp.gridOriginCells.xyz, sp.gridOriginCells.w, 0u);
+  if (c0.hit) { return c0; }
+  if (sp.gridOriginC1.w > 0.5) {
+    let nextT = select(0.0, max(c0.tCells, 0.0), c0.covered);
+    if (nextT < maxDistCells) {
+      let c1 = sharcTraceCascade(originCells, rd, nextT, maxDistCells, maxSteps, useNaadf, sp.gridOriginC1.xyz, sp.gridOriginC1.w, 1u);
+      if (c1.hit) { return c1; }
+      return SharcHit(false, c0.covered || c1.covered, -1.0, vec3f(0.0), originCells, 0u);
+    }
+  }
+  return SharcHit(false, c0.covered, -1.0, vec3f(0.0), originCells, 0u);
 }
 
 // Evaluates direct sun + emissive + cached multi-bounce SHaRC radiance at a secondary hit point.
-fn evalHitRadiance(hit: SharcHit, useNaadf: bool, maxSteps: u32) -> vec3f {
+fn evalHitRadiance(hit: SharcHit, useNaadf: bool, maxSteps: u32, rejectEditedCache: bool) -> vec3f {
   let cWord = brickColor[hit.brickIdx];
   let alb = clamp(unpackBrickAlbedo(cWord), vec3f(0.0), vec3f(0.90));
   let emi = alb * unpackBrickEmissive(cWord);
@@ -392,20 +489,19 @@ fn evalHitRadiance(hit: SharcHit, useNaadf: bool, maxSteps: u32) -> vec3f {
   let ndotl = max(dot(hit.normal, sunDir), 0.0);
   var direct = vec3f(0.0);
   if (ndotl > 1e-4) {
-    // 1 shadow ray from the secondary hit toward the sun ensures sealed rooms never get false sun bounce.
     let sunShadow = sharcTraceRay(hit.posRel + hit.normal * 0.45, sunDir, 256.0, min(maxSteps, 64u), useNaadf);
     if (!sunShadow.hit) {
       direct = alb * sp.sunIrrBounce.xyz * ndotl;
     }
   }
 
-  // Recursive multi-bounce lookup in SHaRC at the secondary hit point (energy-conserving feedback <= 0.85).
-  let cached = sharcLookup(hit.posRel, hit.normal);
+  // Recursive multi-bounce lookup in SHaRC at the secondary hit point (rejecting stale edited cells).
+  let cached = sharcLookup(hit.posRel, hit.normal, rejectEditedCache);
   let bounce = alb * cached.rgb * sp.sunIrrBounce.w;
   return sharcCleanRgb(direct + emi + bounce, sp.skyZenithMax.w);
 }
 
-// Pass 1: Update SHaRC entries from visible pixels (seeds multi-bounce radiance into 32-bit hash cache).
+// Pass 1a: Direct 2D SHaRC update (used when wavefront sorting is disabled via ?ray_sort=0).
 @compute @workgroup_size(8, 8, 1)
 fn cs_sharc_update(@builtin(global_invocation_id) gid: vec3u) {
   let renderSize = vec2u(sp.renderInfo.xy);
@@ -415,7 +511,7 @@ fn cs_sharc_update(@builtin(global_invocation_id) gid: vec3u) {
   let n = rayDecodeNormal(textureLoad(normalTex, px, 0).xyz, (sp.configU.w & 2u) != 0u);
   if (rawDepth <= 1e-7 || dot(n, n) < 0.25) { return; }
 
-  let uv = (vec2f(gid.xy) + vec2f(0.5)) * sp.renderInfo.zw;
+  let uv = (vec2f(gid.xy) + vec2f(0.5) + sp.jitterInfo.xy) * sp.renderInfo.zw;
   let sx = (uv.x * 2.0 - 1.0) * sp.camRightTan.w * sp.camUpAspect.w;
   let sy = (1.0 - uv.y * 2.0) * sp.camRightTan.w;
   let viewStep = sp.camFwdFar.xyz + sp.camRightTan.xyz * sx + sp.camUpAspect.xyz * sy;
@@ -439,21 +535,50 @@ fn cs_sharc_update(@builtin(global_invocation_id) gid: vec3u) {
   let rd = normalize(basis * vec3f(rad * cos(phi), rad * sin(phi), sqrt(max(0.0, 1.0 - u2))));
   let origin = worldPos + n * 0.45;
 
-  let hit = sharcTraceRay(origin, rd, 220.0, maxSteps, useNaadf);
+  let maxTraceDist = select(220.0, 480.0, sp.gridOriginC1.w > 0.5);
+  let hit = sharcTraceRay(origin, rd, maxTraceDist, maxSteps, useNaadf);
   var incoming = vec3f(0.0);
   if (hit.hit) {
-    incoming = evalHitRadiance(hit, useNaadf, maxSteps);
-  } else {
+    incoming = evalHitRadiance(hit, useNaadf, maxSteps, true);
+  } else if (hit.covered) {
     incoming = sharcEvalSky(rd, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz);
+  } else {
+    // Surface outside active brick cascade coverage: conservative attenuated sky fill instead of unoccluded sky leak.
+    incoming = sharcEvalSky(rd, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz) * 0.35;
   }
 
-  // Deposit incoming irradiance into the origin surface's 6-face SHaRC cell.
   sharcAccumulate(worldPos, n, incoming);
 }
 
+// Pass 1b: Wavefront-sorted indirect SHaRC update consuming compacted 256-bin sorted rays (#1768).
+@compute @workgroup_size(64, 1, 1)
+fn cs_sharc_update_sorted(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.y * (RAY_WG_X * 64u) + gid.x;
+  if (idx >= sortedArgsIn.activeCount) { return; }
+  let r = sortedRaysIn[idx];
+  let rayMeta = bitcast<u32>(r.dirMeta.w);
+  let px = rayUnpackPx(rayMeta);
+  let n = rayDecodeNormal(textureLoad(normalTex, px, 0).xyz, (sp.configU.w & 2u) != 0u);
+  if (dot(n, n) < 0.25) { return; }
+
+  let useNaadf = (sp.configU.w & 1u) != 0u;
+  let maxSteps = sp.traceU.z;
+  let sunDir = normalize(sp.sunSplit.xyz);
+  let maxTraceDist = select(r.originTMax.w, max(r.originTMax.w, 480.0), sp.gridOriginC1.w > 0.5);
+  let hit = sharcTraceRay(r.originTMax.xyz, r.dirMeta.xyz, maxTraceDist, maxSteps, useNaadf);
+  var incoming = vec3f(0.0);
+  if (hit.hit) {
+    incoming = evalHitRadiance(hit, useNaadf, maxSteps, true);
+  } else if (hit.covered) {
+    incoming = sharcEvalSky(r.dirMeta.xyz, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz);
+  } else {
+    incoming = sharcEvalSky(r.dirMeta.xyz, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz) * 0.35;
+  }
+  let surfPos = r.originTMax.xyz - n * 0.45;
+  sharcAccumulate(surfPos, n, incoming);
+}
+
 // Pass 3: Split Radiance Cascades + SHaRC Screen-Space Query.
-// Splits near-field [0, rSplit] exact brick+NAADF rays (zero thin-wall leakage!) from far-field
-// cascade rays + SHaRC multi-bounce lookup, with immediate cold-cache fallback on breached walls.
 @compute @workgroup_size(8, 8, 1)
 fn cs_sharc_query(@builtin(global_invocation_id) gid: vec3u) {
   let renderSize = vec2u(sp.renderInfo.xy);
@@ -466,7 +591,7 @@ fn cs_sharc_query(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
-  let uv = (vec2f(gid.xy) + vec2f(0.5)) * sp.renderInfo.zw;
+  let uv = (vec2f(gid.xy) + vec2f(0.5) + sp.jitterInfo.xy) * sp.renderInfo.zw;
   let sx = (uv.x * 2.0 - 1.0) * sp.camRightTan.w * sp.camUpAspect.w;
   let sy = (1.0 - uv.y * 2.0) * sp.camRightTan.w;
   let viewStep = sp.camFwdFar.xyz + sp.camRightTan.xyz * sx + sp.camUpAspect.xyz * sy;
@@ -478,6 +603,7 @@ fn cs_sharc_query(@builtin(global_invocation_id) gid: vec3u) {
   let maxSteps = sp.traceU.z;
   let spp = clamp(sp.traceU.y, 1u, 2u);
   let rSplit = max(sp.sunSplit.w, 8.0);
+  let maxTraceDist = select(220.0, 480.0, sp.gridOriginC1.w > 0.5);
   let frameIdx = sp.configU.x;
   let sunDir = normalize(sp.sunSplit.xyz);
   let basis = rayMakeBasis(n);
@@ -500,30 +626,35 @@ fn cs_sharc_query(@builtin(global_invocation_id) gid: vec3u) {
     let rd = normalize(basis * vec3f(rad * cos(phi), rad * sin(phi), sqrt(max(0.0, 1.0 - u2))));
 
     if (enableSrc) {
-      // Split Radiance Cascades near interval [0, rSplit]: exact 10 cm brick occlusion (0 light leak!).
       let nearHit = sharcTraceRay(origin, rd, rSplit, min(maxSteps, 64u), useNaadf);
       if (nearHit.hit) {
-        sumRad += evalHitRadiance(nearHit, useNaadf, maxSteps);
-        sumOpen += clamp(nearHit.tCells / 220.0, 0.0, 0.95);
+        sumRad += evalHitRadiance(nearHit, useNaadf, maxSteps, false);
+        sumOpen += clamp(nearHit.tCells / maxTraceDist, 0.0, 0.95);
       } else {
-        // Far interval [rSplit, 220]: continue from rSplit with angular-coherent far trace + SHaRC reuse.
-        let farHit = sharcTraceRay(origin + rd * rSplit, rd, 220.0 - rSplit, maxSteps, useNaadf);
+        let farHit = sharcTraceRay(origin + rd * rSplit, rd, maxTraceDist - rSplit, maxSteps, useNaadf);
         if (farHit.hit) {
-          sumRad += evalHitRadiance(farHit, useNaadf, maxSteps);
-          sumOpen += clamp((rSplit + farHit.tCells) / 220.0, 0.0, 0.98);
-        } else {
+          sumRad += evalHitRadiance(farHit, useNaadf, maxSteps, false);
+          sumOpen += clamp((rSplit + farHit.tCells) / maxTraceDist, 0.0, 0.98);
+        } else if (nearHit.covered || farHit.covered) {
           sumRad += sharcEvalSky(rd, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz);
           sumOpen += 1.0;
+        } else {
+          // Outside active cascade coverage: conservative ambient fill (never false unoccluded sky through far buildings).
+          sumRad += sharcEvalSky(rd, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz) * 0.35;
+          sumOpen += 0.35;
         }
       }
     } else {
-      let hit = sharcTraceRay(origin, rd, 220.0, maxSteps, useNaadf);
+      let hit = sharcTraceRay(origin, rd, maxTraceDist, maxSteps, useNaadf);
       if (hit.hit) {
-        sumRad += evalHitRadiance(hit, useNaadf, maxSteps);
-        sumOpen += clamp(hit.tCells / 220.0, 0.0, 0.98);
-      } else {
+        sumRad += evalHitRadiance(hit, useNaadf, maxSteps, false);
+        sumOpen += clamp(hit.tCells / maxTraceDist, 0.0, 0.98);
+      } else if (hit.covered) {
         sumRad += sharcEvalSky(rd, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz);
         sumOpen += 1.0;
+      } else {
+        sumRad += sharcEvalSky(rd, sunDir, sp.skyZenithMax.xyz, sp.skyHorAlpha.xyz) * 0.35;
+        sumOpen += 0.35;
       }
     }
   }
@@ -532,11 +663,8 @@ fn cs_sharc_query(@builtin(global_invocation_id) gid: vec3u) {
   let rayIrr = sumRad * invSpp;
   let open = sumOpen * invSpp;
 
-  // Blend with local SHaRC entry ONLY when warm (samples >= 2), while keeping cold newly-exposed
-  // interiors immediately driven by live Frame-0 rays (zero lag on wall breach!).
-  let localCache = sharcLookup(worldPos, n);
+  let localCache = sharcLookup(worldPos, n, false);
   let cacheConf = clamp((localCache.a - 1.0) / 8.0, 0.0, 0.65);
-  // Prevent any stale cache entry from brightening a dark/sealed ray: bound cache blend smoothly.
   let finalIrr = mix(rayIrr, localCache.rgb, cacheConf);
   textureStore(giOutTex, px, vec4f(sharcCleanRgb(finalIrr, sp.skyZenithMax.w), clamp(open, 0.0, 1.0)));
 }
@@ -545,14 +673,18 @@ fn cs_sharc_query(@builtin(global_invocation_id) gid: vec3u) {
 /**
  * Pass 2 (`cs_sharc_resolve`):
  * Resolves per-frame 32-bit atomic radiance accumulators into temporally filtered HDR cache entries,
- * evicts stale entries (> maxStaleFrames), and immediately clears entries touching active destruction
- * edit boxes (`editBoxes[0..editBoxCount)`).
+ * evicts stale entries with SHARC_TOMBSTONE (preserving linear-probing chains), and immediately drops
+ * stale history for entries overlapping world-locked edit boxes (invariant to camera/window shifts!).
  */
 export const SHARC_RESOLVE_WGSL = /* wgsl */ `
 ${SHARC_COMMON_WGSL}
 
 @group(0) @binding(0) var<uniform> sp: SharcParams;
 @group(0) @binding(1) var<storage, read_write> sharcTable: array<SharcEntry>;
+
+fn wrapDelta10(aMod: i32, bMod: i32) -> i32 {
+  return ((aMod - bMod + 1536) & 1023) - 512;
+}
 
 @compute @workgroup_size(64, 1, 1)
 fn cs_sharc_resolve(@builtin(global_invocation_id) gid: vec3u) {
@@ -574,38 +706,53 @@ fn cs_sharc_resolve(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   let curTag = atomicLoad(&sharcTable[idx].tag);
-  if (curTag == 0u) { return; }
+  if (curTag == 0u || curTag == SHARC_TOMBSTONE) { return; }
 
-  // Immediate spatial invalidation for active destruction / world-edit regions (0 ghost light!):
-  // drops 100% of stale pre-edit history while letting fresh post-edit Pass-1 samples populate on Frame 0.
+  // World-locked wrapped edit-box check (invariant to camera motion and brick-window shifts!).
   var inEditBox = false;
   let editCount = min(sp.traceU.x, 4u);
   if (editCount > 0u) {
     let packed = sharcTable[idx].posPacked;
-    let rx = i32(packed & 1023u) - 512;
-    let ry = i32((packed >> 10u) & 1023u) - 512;
-    let rz = i32((packed >> 20u) & 1023u) - 512;
+    let wxMod = i32(packed & 1023u);
+    let wyMod = i32((packed >> 10u) & 1023u);
+    let wzMod = i32((packed >> 20u) & 1023u);
     let lvl = (packed >> 30u) & 3u;
-    let cellSize = f32(max(sp.traceU.w, 1u) << lvl);
-    let cellCenter = sp.gridOriginCells.xyz + (vec3f(f32(rx), f32(ry), f32(rz)) + vec3f(0.5)) * cellSize;
+    let baseCell = max(sp.traceU.w, 1u);
+    let cellDiv = i32(baseCell << lvl);
+    let cellSize = f32(cellDiv);
+    let invCell = 1.0 / cellSize;
+    let anchorShift = vec3i(
+      sp.anchorMask.x / cellDiv,
+      sp.anchorMask.y / cellDiv,
+      sp.anchorMask.z / cellDiv,
+    );
     for (var ei = 0u; ei < editCount; ei++) {
       let eb = sp.editBoxes[ei];
-      let d = cellCenter - eb.xyz;
+      let ebCellF = eb.xyz * invCell;
+      let ebCellI = vec3i(floor(ebCellF)) + anchorShift;
+      let ebFrac = fract(ebCellF);
+      let dCells = vec3f(
+        f32(wrapDelta10(wxMod, ebCellI.x & 1023)) + 0.5 - ebFrac.x,
+        f32(wrapDelta10(wyMod, ebCellI.y & 1023)) + 0.5 - ebFrac.y,
+        f32(wrapDelta10(wzMod, ebCellI.z & 1023)) + 0.5 - ebFrac.z,
+      ) * cellSize;
       let r = eb.w + cellSize * 1.5;
-      if (dot(d, d) <= r * r) {
+      if (dot(dCells, dCells) <= r * r) {
         inEditBox = true;
         break;
       }
     }
   }
 
-  let n = atomicExchange(&sharcTable[idx].accCount, 0u);
+  let rawN = atomicExchange(&sharcTable[idx].accCount, 0u);
+  let n = min(rawN, SHARC_MAX_ACCUM_SAMPLES);
   let sumR = atomicExchange(&sharcTable[idx].accR, 0u);
   let sumG = atomicExchange(&sharcTable[idx].accG, 0u);
   let sumB = atomicExchange(&sharcTable[idx].accB, 0u);
 
   if (inEditBox && n == 0u) {
-    atomicStore(&sharcTable[idx].tag, 0u);
+    // Write SHARC_TOMBSTONE (never 0u) so subsequent probe entries remain reachable!
+    atomicStore(&sharcTable[idx].tag, SHARC_TOMBSTONE);
     sharcTable[idx].posPacked = 0u;
     sharcTable[idx].resolvedRG = 0u;
     sharcTable[idx].resolvedBA = 0u;
@@ -633,7 +780,7 @@ fn cs_sharc_resolve(@builtin(global_invocation_id) gid: vec3u) {
   } else {
     let nextAge = prevAge + 1u;
     if (nextAge > maxStale) {
-      atomicStore(&sharcTable[idx].tag, 0u);
+      atomicStore(&sharcTable[idx].tag, SHARC_TOMBSTONE);
       sharcTable[idx].posPacked = 0u;
       sharcTable[idx].resolvedRG = 0u;
       sharcTable[idx].resolvedBA = 0u;

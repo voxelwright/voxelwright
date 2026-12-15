@@ -21,6 +21,7 @@ export const RAY_KIND_AO = 2
 export const SECONDARY_RAY_COMMON_WGSL = /* wgsl */ `
 const RAY_PI: f32 = 3.14159265359;
 const RAY_SORT_BINS: u32 = 256u;
+const RAY_WG_X: u32 = 32768u;
 const RAY_KIND_DIFFUSE: u32 = 0u;
 const RAY_KIND_SPECULAR: u32 = 1u;
 const RAY_KIND_AO: u32 = 2u;
@@ -56,14 +57,18 @@ struct SecondaryRayParams {
   distParams: vec4f,
   // xyz: sunDir, w: capacityRays
   sunCap: vec4f,
+  // xy: sub-pixel half-res G-Buffer jitter matching gbuffer.ts (jx * 0.5 - 0.25, jy * 0.5 - 0.25), zw: pad
+  jitterInfo: vec4f,
 }
 
 struct RayDispatchArgsRW {
   wgX: atomic<u32>,
-  wgY: u32,
+  wgY: atomic<u32>,
   wgZ: u32,
   activeCount: atomic<u32>,
 }
+
+const RAY_SCAN_WG_X: u32 = 32768u;
 
 struct RayDispatchArgsRO {
   wgX: u32,
@@ -160,7 +165,7 @@ fn generateSecondaryRay(
   if (rawDepth <= 1e-7 || dot(n, n) < 0.25) {
     return GeneratedRay(false, SecondaryRay(vec4f(0.0), vec4f(0.0)), 0u);
   }
-  let uv = (vec2f(px) + vec2f(0.5)) * p.renderInfo.zw;
+  let uv = (vec2f(px) + vec2f(0.5) + p.jitterInfo.xy) * p.renderInfo.zw;
   let sx = (uv.x * 2.0 - 1.0) * p.camRightTan.w * p.camUpAspect.w;
   let sy = (1.0 - uv.y * 2.0) * p.camRightTan.w;
   let viewStep = p.camFwdFar.xyz + p.camRightTan.xyz * sx + p.camUpAspect.xyz * sy;
@@ -283,10 +288,12 @@ fn cs_ray_gen_and_hist(@builtin(global_invocation_id) gid: vec3u) {
 export const SECONDARY_RAY_SCAN_WGSL = /* wgsl */ `
 struct RayDispatchArgsRW {
   wgX: atomic<u32>,
-  wgY: u32,
+  wgY: atomic<u32>,
   wgZ: u32,
   activeCount: atomic<u32>,
 }
+
+const RAY_SCAN_WG_X: u32 = 32768u;
 
 @group(0) @binding(0) var<storage, read_write> scanCounts: array<u32>;
 @group(0) @binding(1) var<storage, read_write> scanOffsets: array<u32>;
@@ -317,9 +324,11 @@ fn cs_ray_prefix_sum(@builtin(local_invocation_id) lid: vec3u) {
   if (tid == 0u) {
     let total = wgScan[255u];
     wgScan[255u] = 0u;
-    let wgCount = (total + 63u) / 64u;
-    atomicStore(&scanArgs.wgX, wgCount);
-    scanArgs.wgY = 1u;
+    let totalWg = (total + 63u) / 64u;
+    let wgX = min(totalWg, RAY_SCAN_WG_X);
+    let wgY = select(1u, (totalWg + RAY_SCAN_WG_X - 1u) / RAY_SCAN_WG_X, totalWg > 0u);
+    atomicStore(&scanArgs.wgX, wgX);
+    atomicStore(&scanArgs.wgY, wgY);
     scanArgs.wgZ = 1u;
     atomicStore(&scanArgs.activeCount, total);
   }
@@ -358,7 +367,7 @@ ${SECONDARY_RAY_COMMON_WGSL}
 
 @compute @workgroup_size(64, 1, 1)
 fn cs_ray_scatter(@builtin(global_invocation_id) gid: vec3u) {
-  let idx = gid.x;
+  let idx = gid.y * (RAY_WG_X * 64u) + gid.x;
   if (idx >= scatArgs.activeCount) { return; }
   let bin = min(scatBins[idx], 255u);
   let dst = scatOffsets[bin] + atomicAdd(&scatCursors[bin], 1u);
@@ -547,10 +556,10 @@ fn shadeSecondaryHit(hit: BrickRayHit, rd: vec3f, rayKind: u32, maxDist: f32) ->
   return vec4f(lit, hit.tCells);
 }
 
-// Sorted indirect wavefront trace: 64 coherent rays per workgroup.
+// Sorted indirect wavefront trace: 64 coherent rays per workgroup (2D indirect grid safe past 4M rays).
 @compute @workgroup_size(64, 1, 1)
 fn cs_ray_trace_sorted(@builtin(global_invocation_id) gid: vec3u) {
-  let idx = gid.x;
+  let idx = gid.y * (RAY_WG_X * 64u) + gid.x;
   if (idx >= traceArgs.activeCount) { return; }
   let r = sortedRaysIn[idx];
   let rayMeta = bitcast<u32>(r.dirMeta.w);

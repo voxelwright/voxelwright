@@ -1,10 +1,12 @@
 // Phase 6 (#1768): Opt-in GI & Secondary-Ray Acceleration Orchestrator for the Paged SBV Renderer.
 //
 // Coordinates:
-//   1. `NaadfBrickAccel` (6-axis asymmetric empty-space brick acceleration built from paged L0 bricks)
-//   2. `WavefrontSecondaryRays` (256-bin direction+tile sorted secondary rays)
+//   1. `NaadfBrickAccel` (6-axis asymmetric empty-space brick acceleration built from paged L0/L2 bricks;
+//      1 cascade on High, 2 cascades on Ultra)
+//   2. `WavefrontSecondaryRays` (256-bin direction+tile sorted secondary rays — feeds SHaRC update on Ultra
+//      or runs standalone for `?ray_sort=1` benchmarks)
 //   3. `SharcRadianceCache` (32-bit WebGPU SHaRC + Split Radiance Cascades)
-//   4. Shared destruction/edit-region ring feeding both SHaRC cache eviction and ReSTIR Frame-0 invalidation.
+//   4. Shared destruction/edit-region ring feeding SHaRC cache eviction, NAADF rebuilds, and ReSTIR invalidation.
 //
 // Preserves `min` / `med` / `phone` budgets unconditionally (0 B VRAM and 0 pipelines compiled unless
 // opted in on desktop `high` / `ultra`) and cleans up all GPU allocations on `destroy()` / Studio teardown.
@@ -30,11 +32,14 @@ export interface Phase6GiDispatchInput {
   readonly normal: GPUTextureView
   readonly albedo: GPUTextureView
   readonly material: GPUTextureView
-  /** Optional `march.beamBind0` (`g`, `pool`, `top`) to extract live L0 paged bricks directly on GPU. */
+  /** Optional `march.beamBind0` (`g`, `pool`, `top`) to extract live L0/L2 paged bricks directly on GPU. */
   readonly worldBindGroup?: GPUBindGroup
-  /** Optional explicit brick occupancy (`vec2u[131072]`) + RGB565 color (`u32[131072]`) buffers for standalone/test harnesses. */
+  /** Optional explicit brick occupancy (`vec2u[131072 * cascades]`) + RGB565 color (`u32[131072 * cascades]`) buffers for standalone/test harnesses. */
   readonly brickOccBuffer?: GPUBuffer
   readonly brickColorBuffer?: GPUBuffer
+  /** Optional explicit Cascade 0/1 world-cell origins for standalone tests using explicit brick buffers. */
+  readonly gridOriginWorld?: readonly [number, number, number]
+  readonly gridOriginC1World?: readonly [number, number, number]
   readonly renderSize: readonly [number, number]
   readonly camera: {
     readonly eyeWorld: readonly [number, number, number]
@@ -47,6 +52,8 @@ export interface Phase6GiDispatchInput {
     readonly far?: number
   }
   readonly anchorCells?: readonly [number, number, number]
+  /** Optional half-res pixel jitter offset `(jx, jy)` matching the half-res G-buffer (`[-0.5, 0.5]`). */
+  readonly jitter?: readonly [number, number]
   readonly sunDir: readonly [number, number, number]
   readonly sunIrradiance: readonly [number, number, number]
   readonly skyZenith: readonly [number, number, number]
@@ -54,6 +61,7 @@ export interface Phase6GiDispatchInput {
   readonly rayKind?: SecondaryRayKind
   readonly frameIndex?: number
   readonly dt?: number
+  readonly forceRefresh?: boolean
   readonly reset?: boolean
 }
 
@@ -69,13 +77,16 @@ export interface Phase6GiStats {
 }
 
 function buildExtractPagedBricksWgsl(world: World): string {
+  const isPaged = Boolean(world.options.pagedCore)
   return /* wgsl */ `
 ${GLOBALS}
 ${NAADF_COMMON_WGSL}
 
 struct ExtractParams {
-  // xyz: snapped world-brick origin (in 4-cell brick units) minus anchor/4, w: level (0)
+  // xyz: snapped world-brick origin (in this cascade's brick units) minus anchor/brickCells, w: brickCells (4 or 16)
   originBrickRel: vec4i,
+  // x: cascadeIdx (0 or 1), y: targetLevel (0 for c0, 2 for c1), z/w: pad
+  cascadeMeta: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -88,20 +99,44 @@ struct ExtractParams {
 
 ${treeCommonWgsl(world)}
 
+fn packPagedBrickColor(attr: u32) -> u32 {
+  if (attr == 0u) { return 0x7befu; }
+  let rgb565 = attr & 0xffffu;
+  let emi = (attr >> 27u) & 7u;
+  return rgb565 | (emi << 16u);
+}
+
+fn packUniformKind(kind: u32) -> vec3u {
+  let st = kind & 15u;
+  if (st == 0u || st == 11u) {
+    return vec3u(0u, 0u, 0u);
+  }
+  ${isPaged
+    ? `let attr = pagedUniform(kind);
+  if ((attr & 0x80000000u) != 0u) {
+    return vec3u(0u, 0u, 0u);
+  }
+  return vec3u(0xffffffffu, 0xffffffffu, packPagedBrickColor(attr));`
+    : `return vec3u(0xffffffffu, 0xffffffffu, 0x7befu);`}
+}
+
 // Extracts 64-bit brick occupancy (occ_lo, occ_hi) and representative RGB565+emissive color directly
-// from the live L0 64-tree / paged SBV pool into the 64x32x64 NAADF & SHaRC brick window.
+// from the live L0/L2 64-tree / paged SBV pool into the 64x32x64 NAADF & SHaRC brick cascade window.
 @compute @workgroup_size(4, 4, 4)
 fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
   if (any(gid >= NAADF_DIM)) { return; }
-  let outIdx = naadfIndex(gid, 0u);
+  let cascadeIdx = ep.cascadeMeta.x;
+  let outIdx = naadfIndex(gid, cascadeIdx);
   if (g.levels == 0u) {
     outOcc[outIdx] = vec2u(0u, 0u);
     outColor[outIdx] = 0u;
     return;
   }
-  let lv = g.level[0];
+  let targetL = min(ep.cascadeMeta.y, g.levels - 1u);
+  let lv = g.level[targetL];
+  let brickCells = max(ep.originBrickRel.w, 4);
   let bWorldRel = ep.originBrickRel.xyz + vec3i(gid);
-  let cellRel = vec3f(bWorldRel * 4) + vec3f(2.0);
+  let cellRel = vec3f(bWorldRel * brickCells) + vec3f(f32(brickCells) * 0.5);
   let q = (cellRel - lv.boxMin) * lv.scale;
   let c = vec3i(floor(q));
   if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) {
@@ -110,9 +145,9 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let kSec = c >> vec3u(6u);
-  let lg = levelGrid(0u);
+  let lg = levelGrid(targetL);
   let w = wrapSec(vec3u(kSec), lv.wrap, lg);
-  let base = levelBase(0u);
+  let base = levelBase(targetL);
   let entry = top[base + w.x + lg.x * (w.z + lg.z * w.y)];
   if (entry == UNREADY) {
     outOcc[outIdx] = vec2u(0u, 0u);
@@ -120,15 +155,9 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   if ((entry & UNIFORM) != 0u) {
-    let kind = entry & 0xffffu;
-    let st = kind & 15u;
-    if (st == 0u || st == 11u) {
-      outOcc[outIdx] = vec2u(0u, 0u);
-      outColor[outIdx] = 0u;
-    } else {
-      outOcc[outIdx] = vec2u(0xffffffffu, 0xffffffffu);
-      outColor[outIdx] = 0x7befu;
-    }
+    let packed = packUniformKind(entry & 0xffffu);
+    outOcc[outIdx] = packed.xy;
+    outColor[outIdx] = packed.z;
     return;
   }
   let rootLo = pool[entry];
@@ -145,19 +174,35 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
   let midNode = rootChild + 4u * before(rootLo, rootHi, mBit);
   let midInfo = pool[midNode + 3u];
   if ((midInfo & UNIFORM) != 0u) {
-    let st = midInfo & 15u;
-    if (st == 0u || st == 11u) {
-      outOcc[outIdx] = vec2u(0u, 0u);
-      outColor[outIdx] = 0u;
-    } else {
-      outOcc[outIdx] = vec2u(0xffffffffu, 0xffffffffu);
-      outColor[outIdx] = 0x7befu;
-    }
+    let packed = packUniformKind(midInfo & 0xffffu);
+    outOcc[outIdx] = packed.xy;
+    outColor[outIdx] = packed.z;
     return;
   }
   let midLo = pool[midNode];
   let midHi = pool[midNode + 1u];
   let midChild = entry + (pool[midNode + 2u] & 0xfffffu);
+  // If extracting a 16-cell coarse brick from L0 (single-level world fallback), the midNode's own
+  // 64-bit mask represents the exact 4x4x4 occupancy of 4-cell leaves inside this 16-cell brick.
+  let leafWorldCells = 4.0 / max(lv.scale, 1e-4);
+  if (f32(brickCells) >= leafWorldCells * 3.5) {
+    outOcc[outIdx] = vec2u(midLo, midHi);
+    if (midLo == 0u && midHi == 0u) {
+      outColor[outIdx] = 0u;
+      return;
+    }
+    let firstNode = leafNode(entry, midChild, 0u);
+    let fInfo = pool[firstNode + 3u];
+    if ((fInfo & UNIFORM) != 0u) {
+      let packed = packUniformKind(fInfo & 0xffffu);
+      outColor[outIdx] = select(0x7befu, packed.z, packed.z != 0u);
+    } else {
+      ${isPaged
+        ? `outColor[outIdx] = packPagedBrickColor(pool[firstNode + 4u]);`
+        : `outColor[outIdx] = 0x7befu;`}
+    }
+    return;
+  }
   let kLeaf = c >> vec3u(2u);
   let lc = vec3u(kLeaf) & vec3u(3u);
   let lBit = lc.x + 4u * lc.z + 16u * lc.y;
@@ -169,26 +214,24 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
   let lNode = leafNode(entry, midChild, before(midLo, midHi, lBit));
   let lInfo = pool[lNode + 3u];
   if ((lInfo & UNIFORM) != 0u) {
-    let st = lInfo & 15u;
-    if (st == 0u || st == 11u) {
-      outOcc[outIdx] = vec2u(0u, 0u);
-      outColor[outIdx] = 0u;
-    } else {
-      outOcc[outIdx] = vec2u(0xffffffffu, 0xffffffffu);
-      outColor[outIdx] = 0x7befu;
-    }
+    let packed = packUniformKind(lInfo & 0xffffu);
+    outOcc[outIdx] = packed.xy;
+    outColor[outIdx] = packed.z;
     return;
   }
   let lo = pool[lNode];
   let hi = pool[lNode + 1u];
-  outOcc[outIdx] = vec2u(lo, hi);
-  // Extract representative RGB565 + emissive from the paged brick mip_attr (word +4) when pagedCore is active.
-  ${world.options.pagedCore
+  ${isPaged
     ? `let attr = pool[lNode + 4u];
-  let rgb565 = attr & 0xffffu;
-  let emi = (attr >> 27u) & 7u;
-  outColor[outIdx] = select(0x7befu, rgb565 | (emi << 16u), attr != 0u);`
-    : `outColor[outIdx] = 0x7befu;`}
+  if (!leafOpaque(lInfo) && (attr & 0x80000000u) != 0u) {
+    outOcc[outIdx] = vec2u(0u, 0u);
+    outColor[outIdx] = 0u;
+    return;
+  }
+  outOcc[outIdx] = vec2u(lo, hi);
+  outColor[outIdx] = packPagedBrickColor(attr);`
+    : `outOcc[outIdx] = vec2u(lo, hi);
+  outColor[outIdx] = 0x7befu;`}
 }
 `
 }
@@ -203,12 +246,18 @@ export class Phase6GiController {
   private sharc: SharcRadianceCache | null = null
   private ownedOccBuf: GPUBuffer | null = null
   private ownedColorBuf: GPUBuffer | null = null
-  private extractParamsBuf: GPUBuffer | null = null
-  private readonly extractParamsI32 = new Int32Array(new ArrayBuffer(16))
+  private extractParamsBuf0: GPUBuffer | null = null
+  private extractParamsBuf1: GPUBuffer | null = null
+  private readonly extractParamsRaw = new ArrayBuffer(32)
+  private readonly extractParamsI32 = new Int32Array(this.extractParamsRaw)
+  private readonly extractParamsU32 = new Uint32Array(this.extractParamsRaw)
   private extractPipe: GPUComputePipeline | null = null
-  private extractBg1: GPUBindGroup | null = null
+  private extractBg1C0: GPUBindGroup | null = null
+  private extractBg1C1: GPUBindGroup | null = null
   private readonly pendingEdits: SharcEditRegion[] = []
-  private lastOriginBrick: [number, number, number] | null = null
+  private lastOriginBrickC0: [number, number, number] | null = null
+  private lastOriginBrickC1: [number, number, number] | null = null
+  private dirtyBrickWindow = true
   private brickExtracts = 0
   private destroyed = false
 
@@ -221,8 +270,9 @@ export class Phase6GiController {
   }
 
   get activeSpec(): Phase6GiSpec { return this.spec }
+  /** Active only when a GI-producing pass (SHaRC or standalone Wavefront secondary rays) is enabled. */
   get isActive(): boolean {
-    return !this.destroyed && (this.spec.sharcGi || this.spec.wavefrontRaySort || this.spec.naadfAccel)
+    return !this.destroyed && (this.spec.sharcGi || this.spec.wavefrontRaySort)
   }
   get giView(): GPUTextureView | null {
     return this.sharc?.outputView ?? this.rays?.outputView ?? null
@@ -246,9 +296,16 @@ export class Phase6GiController {
     return this.spec
   }
 
-  /** Registers a destruction / world-edit sphere (world cells) for immediate Frame-0 NAADF + SHaRC + ReSTIR invalidation. */
+  /** Marks extracted brick occupancy & NAADF cascades dirty (called when L0/L2 sectors stream in or publish edits). */
+  markDirty(): void {
+    if (this.destroyed) return
+    this.dirtyBrickWindow = true
+  }
+
+  /** Registers a destruction / world-edit sphere (world cells) for immediate Frame-0 NAADF + SHaRC invalidation. */
   notifyEdit(centerWorld: readonly [number, number, number], radiusCells: number): void {
     if (this.destroyed) return
+    this.dirtyBrickWindow = true
     if (this.pendingEdits.length >= SHARC_MAX_EDIT_BOXES) {
       this.pendingEdits.shift()
     }
@@ -258,26 +315,29 @@ export class Phase6GiController {
     })
   }
 
-  /** Peeks active edit regions for forwarding to `RestirDIPass.dispatch({ editRegions })`. */
+  /** Peeks active edit regions queued for this frame. */
   peekEditRegions(): readonly SharcEditRegion[] {
     return this.pendingEdits
   }
 
-  /** Consumes and clears queued edit regions after all lighting passes (SHaRC + ReSTIR) have read them for this frame. */
+  /** Clears queued edit regions (also cleared automatically inside `dispatch()` once consumed). */
   clearEditRegions(): void {
     this.pendingEdits.length = 0
   }
 
   reset(): void {
     this.sharc?.reset()
-    this.lastOriginBrick = null
+    this.lastOriginBrickC0 = null
+    this.lastOriginBrickC1 = null
+    this.dirtyBrickWindow = true
     this.pendingEdits.length = 0
   }
 
   private syncAllocations(): void {
     if (this.destroyed || !this.isActive) return
+    const cascades = Math.max(1, Math.min(2, this.spec.naadfCascades || 1))
     if (this.spec.naadfAccel && !this.naadf) {
-      this.naadf = new NaadfBrickAccel(this.device, { cascades: Math.max(1, this.spec.naadfCascades) })
+      this.naadf = new NaadfBrickAccel(this.device, { cascades })
     }
     if (this.spec.wavefrontRaySort && !this.rays) {
       this.rays = new WavefrontSecondaryRays(this.device, { maxSize: this.maxSize })
@@ -291,19 +351,26 @@ export class Phase6GiController {
     if (this.world && !this.ownedOccBuf) {
       this.ownedOccBuf = this.device.createBuffer({
         label: 'phase6-live-brick-occ',
-        size: NAADF_BRICKS_PER_CASCADE * 8,
+        size: cascades * NAADF_BRICKS_PER_CASCADE * 8,
         usage: GPUBufferUsage.STORAGE,
       })
       this.ownedColorBuf = this.device.createBuffer({
         label: 'phase6-live-brick-color',
-        size: NAADF_BRICKS_PER_CASCADE * 4,
+        size: cascades * NAADF_BRICKS_PER_CASCADE * 4,
         usage: GPUBufferUsage.STORAGE,
       })
-      this.extractParamsBuf = this.device.createBuffer({
-        label: 'phase6-extract-params',
-        size: 16,
+      this.extractParamsBuf0 = this.device.createBuffer({
+        label: 'phase6-extract-params-c0',
+        size: 32,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       })
+      this.extractParamsBuf1 = cascades >= 2
+        ? this.device.createBuffer({
+            label: 'phase6-extract-params-c1',
+            size: 32,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          })
+        : null
       const worldBgl0 = this.device.createBindGroupLayout({
         label: 'phase6-extract-bgl0',
         entries: [
@@ -329,15 +396,26 @@ export class Phase6GiController {
         layout: this.device.createPipelineLayout({ bindGroupLayouts: [worldBgl0, outBgl1] }),
         compute: { module: mod, entryPoint: 'cs_extract_paged_bricks' },
       }, { warmPhase: 'lazy' })
-      this.extractBg1 = this.device.createBindGroup({
-        label: 'phase6-extract-bg1',
+      this.extractBg1C0 = this.device.createBindGroup({
+        label: 'phase6-extract-bg1-c0',
         layout: outBgl1,
         entries: [
-          { binding: 0, resource: { buffer: this.extractParamsBuf } },
+          { binding: 0, resource: { buffer: this.extractParamsBuf0 } },
           { binding: 1, resource: { buffer: this.ownedOccBuf } },
           { binding: 2, resource: { buffer: this.ownedColorBuf } },
         ],
       })
+      this.extractBg1C1 = this.extractParamsBuf1
+        ? this.device.createBindGroup({
+            label: 'phase6-extract-bg1-c1',
+            layout: outBgl1,
+            entries: [
+              { binding: 0, resource: { buffer: this.extractParamsBuf1 } },
+              { binding: 1, resource: { buffer: this.ownedOccBuf } },
+              { binding: 2, resource: { buffer: this.ownedColorBuf } },
+            ],
+          })
+        : null
     }
   }
 
@@ -349,47 +427,164 @@ export class Phase6GiController {
     const ay = input.anchorCells ? Math.floor(input.anchorCells[1] / 64) * 64 : Math.floor(eyeW[1] / 64) * 64
     const az = input.anchorCells ? Math.floor(input.anchorCells[2] / 64) * 64 : Math.floor(eyeW[2] / 64) * 64
 
-    // Snap brick window origin (in 4-cell bricks) to 4-brick increments centered around eye.
-    const obx = Math.floor((eyeW[0] / 4 - NAADF_DIM_X * 0.5) / 4) * 4
-    const oby = Math.floor((eyeW[1] / 4 - NAADF_DIM_Y * 0.5) / 4) * 4
-    const obz = Math.floor((eyeW[2] / 4 - NAADF_DIM_Z * 0.5) / 4) * 4
-    const gridOriginWorld: [number, number, number] = [obx * 4, oby * 4, obz * 4]
-
-    const originMoved =
-      !this.lastOriginBrick
-      || this.lastOriginBrick[0] !== obx
-      || this.lastOriginBrick[1] !== oby
-      || this.lastOriginBrick[2] !== obz
-    const needsBrickRefresh = originMoved || this.pendingEdits.length > 0 || Boolean(input.reset)
+    // Cascade 0: snap brick window origin (in 4-cell bricks) to 4-brick increments centered around eye.
+    const obx0 = input.gridOriginWorld
+      ? Math.floor(input.gridOriginWorld[0] / 4)
+      : Math.floor((eyeW[0] / 4 - NAADF_DIM_X * 0.5) / 4) * 4
+    const oby0 = input.gridOriginWorld
+      ? Math.floor(input.gridOriginWorld[1] / 4)
+      : Math.floor((eyeW[1] / 4 - NAADF_DIM_Y * 0.5) / 4) * 4
+    const obz0 = input.gridOriginWorld
+      ? Math.floor(input.gridOriginWorld[2] / 4)
+      : Math.floor((eyeW[2] / 4 - NAADF_DIM_Z * 0.5) / 4) * 4
+    const gridOriginWorld: [number, number, number] = [obx0 * 4, oby0 * 4, obz0 * 4]
 
     const occBuf = input.brickOccBuffer ?? this.ownedOccBuf
     const colorBuf = input.brickColorBuffer ?? this.ownedColorBuf
     if (!occBuf || !colorBuf) return null
 
-    if (!input.brickOccBuffer && input.worldBindGroup && this.extractPipe && this.extractBg1 && this.extractParamsBuf && needsBrickRefresh) {
-      this.extractParamsI32[0] = (obx - ax / 4) | 0
-      this.extractParamsI32[1] = (oby - ay / 4) | 0
-      this.extractParamsI32[2] = (obz - az / 4) | 0
-      this.extractParamsI32[3] = 0
-      this.device.queue.writeBuffer(this.extractParamsBuf, 0, this.extractParamsI32)
-      const p = encoder.beginComputePass({ label: 'phase6-extract-paged-bricks' })
+    const hasCascade1Buffer = occBuf.size >= 2 * NAADF_BRICKS_PER_CASCADE * 8
+      && colorBuf.size >= 2 * NAADF_BRICKS_PER_CASCADE * 4
+    const useCascade1 = (this.spec.naadfCascades >= 2) && hasCascade1Buffer
+
+    const obx1 = input.gridOriginC1World
+      ? Math.floor(input.gridOriginC1World[0] / 16)
+      : Math.floor((eyeW[0] / 16 - NAADF_DIM_X * 0.5) / 4) * 4
+    const oby1 = input.gridOriginC1World
+      ? Math.floor(input.gridOriginC1World[1] / 16)
+      : Math.floor((eyeW[1] / 16 - NAADF_DIM_Y * 0.5) / 4) * 4
+    const obz1 = input.gridOriginC1World
+      ? Math.floor(input.gridOriginC1World[2] / 16)
+      : Math.floor((eyeW[2] / 16 - NAADF_DIM_Z * 0.5) / 4) * 4
+    const gridOriginC1World: [number, number, number] = [obx1 * 16, oby1 * 16, obz1 * 16]
+
+    const originMovedC0 =
+      !this.lastOriginBrickC0
+      || this.lastOriginBrickC0[0] !== obx0
+      || this.lastOriginBrickC0[1] !== oby0
+      || this.lastOriginBrickC0[2] !== obz0
+    const originMovedC1 =
+      !this.lastOriginBrickC1
+      || this.lastOriginBrickC1[0] !== obx1
+      || this.lastOriginBrickC1[1] !== oby1
+      || this.lastOriginBrickC1[2] !== obz1
+
+    const forceRefresh = this.dirtyBrickWindow || this.pendingEdits.length > 0 || Boolean(input.forceRefresh || input.reset)
+    const refreshC0 = originMovedC0 || forceRefresh
+    const refreshC1 = useCascade1 && (originMovedC1 || forceRefresh)
+
+    if (!input.brickOccBuffer && input.worldBindGroup && this.extractPipe && this.extractBg1C0 && this.extractParamsBuf0 && refreshC0) {
+      this.extractParamsI32[0] = (obx0 - ax / 4) | 0
+      this.extractParamsI32[1] = (oby0 - ay / 4) | 0
+      this.extractParamsI32[2] = (obz0 - az / 4) | 0
+      this.extractParamsI32[3] = 4
+      this.extractParamsU32[4] = 0
+      this.extractParamsU32[5] = 0
+      this.extractParamsU32[6] = 0
+      this.extractParamsU32[7] = 0
+      this.device.queue.writeBuffer(this.extractParamsBuf0, 0, this.extractParamsRaw)
+      const p = encoder.beginComputePass({ label: 'phase6-extract-paged-bricks-c0' })
       p.setPipeline(this.extractPipe)
       p.setBindGroup(0, input.worldBindGroup)
-      p.setBindGroup(1, this.extractBg1)
+      p.setBindGroup(1, this.extractBg1C0)
       p.dispatchWorkgroups(Math.ceil(NAADF_DIM_X / 4), Math.ceil(NAADF_DIM_Y / 4), Math.ceil(NAADF_DIM_Z / 4))
       p.end()
       this.brickExtracts++
     }
 
-    if (this.naadf && needsBrickRefresh) {
+    if (!input.brickOccBuffer && input.worldBindGroup && this.extractPipe && this.extractBg1C1 && this.extractParamsBuf1 && refreshC1) {
+      this.extractParamsI32[0] = (obx1 - ax / 16) | 0
+      this.extractParamsI32[1] = (oby1 - ay / 16) | 0
+      this.extractParamsI32[2] = (obz1 - az / 16) | 0
+      this.extractParamsI32[3] = 16
+      this.extractParamsU32[4] = 1
+      this.extractParamsU32[5] = 2
+      this.extractParamsU32[6] = 0
+      this.extractParamsU32[7] = 0
+      this.device.queue.writeBuffer(this.extractParamsBuf1, 0, this.extractParamsRaw)
+      const p = encoder.beginComputePass({ label: 'phase6-extract-paged-bricks-c1' })
+      p.setPipeline(this.extractPipe)
+      p.setBindGroup(0, input.worldBindGroup)
+      p.setBindGroup(1, this.extractBg1C1)
+      p.dispatchWorkgroups(Math.ceil(NAADF_DIM_X / 4), Math.ceil(NAADF_DIM_Y / 4), Math.ceil(NAADF_DIM_Z / 4))
+      p.end()
+      this.brickExtracts++
+    }
+
+    if (this.naadf && refreshC0) {
       this.naadf.build(encoder, occBuf, 0)
     }
-    this.lastOriginBrick = [obx, oby, obz]
+    if (this.naadf && refreshC1 && this.naadf.stats().cascades >= 2) {
+      this.naadf.build(encoder, occBuf, 1)
+    }
+    this.lastOriginBrickC0 = [obx0, oby0, obz0]
+    if (useCascade1) this.lastOriginBrickC1 = [obx1, oby1, obz1]
+    this.dirtyBrickWindow = false
 
     const naadfBuf = this.naadf?.naadfBuffer ?? occBuf
+    const editsForFrame = this.pendingEdits.length ? this.pendingEdits.slice() : undefined
+    let outView: GPUTextureView | null = null
 
-    if (this.rays && !this.sharc) {
-      return this.rays.dispatch(encoder, {
+    if (this.sharc) {
+      let sortedRays: { readonly raysBuffer: GPUBuffer; readonly dispatchArgsBuffer: GPUBuffer } | undefined
+      if (this.rays) {
+        this.rays.sortOnly(encoder, {
+          depth: input.depth,
+          normal: input.normal,
+          material: input.material,
+          brickOccBuffer: occBuf,
+          naadfBuffer: naadfBuf,
+          renderSize: input.renderSize,
+          camera: {
+            eyeRel: [eyeW[0] - ax, eyeW[1] - ay, eyeW[2] - az],
+            forward: input.camera.forward,
+            right: input.camera.right,
+            up: input.camera.up,
+            tanHalf: input.camera.tanHalf,
+            aspect: input.camera.aspect,
+            near: input.camera.near,
+            far: input.camera.far,
+          },
+          gridOriginCells: [gridOriginWorld[0] - ax, gridOriginWorld[1] - ay, gridOriginWorld[2] - az],
+          jitter: input.jitter,
+          rayKind: input.rayKind ?? RAY_KIND_DIFFUSE,
+          frameIndex: input.frameIndex,
+        })
+        sortedRays = {
+          raysBuffer: this.rays.sortedRaysBuffer,
+          dispatchArgsBuffer: this.rays.dispatchArgsBuffer,
+        }
+      }
+      outView = this.sharc.dispatch(encoder, {
+        depth: input.depth,
+        normal: input.normal,
+        albedo: input.albedo,
+        brickOccBuffer: occBuf,
+        brickColorBuffer: colorBuf,
+        naadfBuffer: naadfBuf,
+        renderSize: input.renderSize,
+        camera: input.camera,
+        anchorCells: [ax, ay, az],
+        jitter: input.jitter,
+        gridOriginWorld,
+        ...(useCascade1 ? { gridOriginC1World, brickCellsC1: 16 } : {}),
+        sunDir: input.sunDir,
+        sunIrradiance: input.sunIrradiance,
+        skyZenith: input.skyZenith,
+        skyHorizon: input.skyHorizon,
+        rSplitCells: this.spec.rSplitCells,
+        spp: (this.spec.spp === 2 ? 2 : 1),
+        maxSteps: this.spec.maxSteps,
+        useNaadf: Boolean(this.naadf),
+        enableSplitCascades: this.spec.splitRadianceCascades,
+        frameIndex: input.frameIndex,
+        dt: input.dt,
+        editRegions: editsForFrame,
+        sortedRays,
+        reset: input.reset,
+      })
+    } else if (this.rays) {
+      outView = this.rays.dispatch(encoder, {
         depth: input.depth,
         normal: input.normal,
         material: input.material,
@@ -406,6 +601,7 @@ export class Phase6GiController {
           near: input.camera.near,
           far: input.camera.far,
         },
+        jitter: input.jitter,
         gridOriginCells: [gridOriginWorld[0] - ax, gridOriginWorld[1] - ay, gridOriginWorld[2] - az],
         rayKind: input.rayKind ?? RAY_KIND_DIFFUSE,
         frameIndex: input.frameIndex,
@@ -416,35 +612,10 @@ export class Phase6GiController {
       })
     }
 
-    if (this.sharc) {
-      return this.sharc.dispatch(encoder, {
-        depth: input.depth,
-        normal: input.normal,
-        albedo: input.albedo,
-        brickOccBuffer: occBuf,
-        brickColorBuffer: colorBuf,
-        naadfBuffer: naadfBuf,
-        renderSize: input.renderSize,
-        camera: input.camera,
-        anchorCells: [ax, ay, az],
-        gridOriginWorld,
-        sunDir: input.sunDir,
-        sunIrradiance: input.sunIrradiance,
-        skyZenith: input.skyZenith,
-        skyHorizon: input.skyHorizon,
-        rSplitCells: this.spec.rSplitCells,
-        spp: (this.spec.spp === 2 ? 2 : 1),
-        maxSteps: this.spec.maxSteps,
-        useNaadf: Boolean(this.naadf),
-        enableSplitCascades: this.spec.splitRadianceCascades,
-        frameIndex: input.frameIndex,
-        dt: input.dt,
-        editRegions: this.pendingEdits,
-        reset: input.reset,
-      })
+    if (outView) {
+      this.pendingEdits.length = 0
     }
-
-    return null
+    return outView
   }
 
   stats(): Phase6GiStats {
@@ -471,11 +642,16 @@ export class Phase6GiController {
     this.ownedOccBuf = null
     this.ownedColorBuf?.destroy()
     this.ownedColorBuf = null
-    this.extractParamsBuf?.destroy()
-    this.extractParamsBuf = null
+    this.extractParamsBuf0?.destroy()
+    this.extractParamsBuf0 = null
+    this.extractParamsBuf1?.destroy()
+    this.extractParamsBuf1 = null
     this.extractPipe = null
-    this.extractBg1 = null
-    this.lastOriginBrick = null
+    this.extractBg1C0 = null
+    this.extractBg1C1 = null
+    this.lastOriginBrickC0 = null
+    this.lastOriginBrickC1 = null
+    this.dirtyBrickWindow = true
   }
 
   destroy(): void {

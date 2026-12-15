@@ -736,6 +736,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const sceneRenderer = getSceneRenderer()
       if (giEditPending && world.stats.stale === 0) {
         giEditPending = false
+        march.notifySectorReady?.()
         sceneRenderer.bumpGiForceFull()
         sceneRenderer.giSvgfReset = true
       }

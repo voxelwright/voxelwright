@@ -256,10 +256,14 @@ export interface Marcher {
   setExternalPasses(ext: MarcherExternalPasses): void
   /** Whether compute GTAO ran on the most recent `draw()`. */
   readonly gtaoRan: boolean
-  /** Whether live Voxel-Native GI + SVGF ran on the most recent `draw()`. */
+  /** Whether live Voxel-Native GI + SVGF (or Phase 6 SHaRC GI) ran on the most recent `draw()`. */
   readonly giRan: boolean
+  /** Whether legacy Voxel-Native GI cascades (`extGi`) ran on the most recent `draw()` (false when Phase 6 SHaRC handled GI). */
+  readonly legacyGiRan: boolean
   /** Whether live ReSTIR-DI shadowed local-light resampling ran on the most recent `draw()`. */
   readonly restirRan: boolean
+  /** Tier/query-controlled LOD & disocclusion-aware ReSTIR temporal reuse switch (#1768). */
+  restirLodAware: boolean
   /** Shared compute `@group(1)` bind group layout (`g`, `pool`, `top`) for ReSTIR-DI voxel shadow traversal. */
   readonly worldBindGroupLayout: GPUBindGroupLayout
   /** 64-tree voxel occlusion WGSL (`traceShadowRay`) wired into `createRestirDI({ occlusionWgsl })`. */
@@ -270,6 +274,8 @@ export interface Marcher {
   readonly sunComputeStats: SunComputeStats | null
   /** Notifies temporal lighting & Phase 6 caches (SHaRC/NAADF/ReSTIR) of a destroyed/edited world box `[x0,y0,z0,x1,y1,z1]` in cells (#1768). */
   notifyWorldEdit?(box: readonly [number, number, number, number, number, number]): void
+  /** Notifies Phase 6 brick/NAADF caches that an L0/L2 world sector streamed in or published an edit (#1768). */
+  notifySectorReady?(editBox?: readonly [number, number, number, number, number, number] | null): void
   /** The world's buffers on the GPU are others than they were (world.ts `trade`): they are bound again. */
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */

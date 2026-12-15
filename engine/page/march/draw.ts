@@ -546,6 +546,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   }
 
   st.lastGiRan = false
+  st.lastLegacyGiRan = false
   st.lastRestirRan = false
   st.lastReflRan = false
 
@@ -849,7 +850,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         },
       })
 
-      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH)
+      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy)
 
       if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
     }
@@ -1063,8 +1064,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
 
     st.marchGraph.execute(encoder)
-    st.extPhase6Gi?.clearEditRegions()
-    st.pendingEditRegions.length = 0
+    if (!isReadback && st.pendingEditRegions.length) {
+      let keep = 0
+      for (let i = 0; i < st.pendingEditRegions.length; i++) {
+        const e = st.pendingEditRegions[i]
+        const age = (e.age ?? 0) + 1
+        if (age <= 4) {
+          e.age = age
+          st.pendingEditRegions[keep++] = e
+        }
+      }
+      st.pendingEditRegions.length = keep
+    }
   } else {
     st.lastGtaoRan = false
     st.glassReady = !wantsMirrors || mirrors

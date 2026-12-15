@@ -176,7 +176,6 @@ export function createLazyPasses(context: LazyPassesContext) {
     create: (preset: 'low' | 'high') => modules.brickSurface().then(({ createBrickSurface }) => createBrickSurface(device, { preset })),
     install: (pass) => {
       ctrl().brickSurface = pass
-      deps.world.onSectorReady = (sx, sy, sz, editBox) => { ctrl().brickSurface?.notifySectorReady(sx, sy, sz, editBox) }
       march.setExternalPasses({ brickSurface: pass })
     },
     dispose: (pass) => pass.destroy(),

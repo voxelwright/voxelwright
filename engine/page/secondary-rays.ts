@@ -65,6 +65,8 @@ export interface SecondaryRayDispatchInput {
   readonly maxDistAo?: number
   readonly normalBiasCells?: number
   readonly sunDir?: readonly [number, number, number]
+  /** Optional half-res G-Buffer jitter `[jx * 0.5 - 0.25, jy * 0.5 - 0.25]` matching `gbuffer.ts`. */
+  readonly jitter?: readonly [number, number]
   /** When false, runs the unsorted baseline 2D compute shader for honest A/B benchmarking. */
   readonly sorted?: boolean
 }
@@ -107,20 +109,36 @@ export function octBin64Cpu(dx: number, dy: number, dz: number): number {
   return qy * 8 + qx
 }
 
-const PARAMS_FLOATS = 36 // 9 x vec4 = 144 bytes
+const PARAMS_FLOATS = 40 // 10 x vec4 = 160 bytes
+const MAX_COORD_DIM = 4095
+const DEFAULT_MAX_STORAGE_BYTES = 128 * 1024 * 1024
+
+function clampPortableSize(device: GPUDevice, wIn: number, hIn: number): [number, number, number] {
+  const maxDim = Math.min(MAX_COORD_DIM, device.limits?.maxTextureDimension2D ?? MAX_COORD_DIM)
+  const w = Math.max(16, Math.min(maxDim, Math.round(wIn)))
+  const h = Math.max(16, Math.min(maxDim, Math.round(hIn)))
+  const maxBinding = Math.min(
+    device.limits?.maxStorageBufferBindingSize ?? DEFAULT_MAX_STORAGE_BYTES,
+    device.limits?.maxBufferSize ?? DEFAULT_MAX_STORAGE_BYTES,
+  )
+  const maxRaysByBuf = Math.max(256, Math.floor(maxBinding / RAY_RECORD_BYTES))
+  const cap = Math.min(w * h, maxRaysByBuf)
+  return [w, h, cap]
+}
 
 export class WavefrontSecondaryRays {
   private readonly device: GPUDevice
-  readonly maxSize: readonly [number, number]
-  readonly capacityRays: number
-  readonly outputTexture: GPUTexture
-  readonly outputView: GPUTextureView
-  readonly sortedRaysBuffer: GPUBuffer
+  private capW: number
+  private capH: number
+  private capRays: number
+  private outTex: GPUTexture
+  private outView: GPUTextureView
+  private sortedRaysBuf: GPUBuffer
   readonly dispatchArgsBuffer: GPUBuffer
   readonly traceStatsBuffer: GPUBuffer
 
-  private readonly unsortedRaysBuf: GPUBuffer
-  private readonly rayBinsBuf: GPUBuffer
+  private unsortedRaysBuf: GPUBuffer
+  private rayBinsBuf: GPUBuffer
   private readonly binCountsBuf: GPUBuffer
   private readonly binOffsetsBuf: GPUBuffer
   private readonly binCursorsBuf: GPUBuffer
@@ -145,36 +163,42 @@ export class WavefrontSecondaryRays {
   private readonly traceUnsortedPipe: GPUComputePipeline
 
   private readonly scanBindGroup: GPUBindGroup
-  private readonly scatterBindGroup: GPUBindGroup
+  private scatterBindGroup: GPUBindGroup
   private sortDispatches = 0
   private unsortedDispatches = 0
   private destroyed = false
 
+  get maxSize(): readonly [number, number] { return [this.capW, this.capH] }
+  get capacityRays(): number { return this.capRays }
+  get outputTexture(): GPUTexture { return this.outTex }
+  get outputView(): GPUTextureView { return this.outView }
+  get sortedRaysBuffer(): GPUBuffer { return this.sortedRaysBuf }
+
   constructor(device: GPUDevice, options?: WavefrontSecondaryRaysOptions) {
     this.device = device
-    const maxW = Math.max(16, Math.round(options?.maxSize?.[0] ?? 960))
-    const maxH = Math.max(16, Math.round(options?.maxSize?.[1] ?? 540))
-    this.maxSize = [maxW, maxH]
-    this.capacityRays = maxW * maxH
+    const [maxW, maxH, cap] = clampPortableSize(device, options?.maxSize?.[0] ?? 960, options?.maxSize?.[1] ?? 540)
+    this.capW = maxW
+    this.capH = maxH
+    this.capRays = cap
 
-    const raysBytes = this.capacityRays * RAY_RECORD_BYTES
-    const binsBytes = this.capacityRays * 4
+    const raysBytes = this.capRays * RAY_RECORD_BYTES
+    const binsBytes = this.capRays * 4
     const histBytes = RAY_SORT_BINS * 4
 
-    this.outputTexture = device.createTexture({
+    this.outTex = device.createTexture({
       label: 'phase6-secondary-ray-out',
       size: [maxW, maxH],
       format: 'rgba16float',
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
     })
-    this.outputView = this.outputTexture.createView()
+    this.outView = this.outTex.createView()
 
     this.unsortedRaysBuf = device.createBuffer({
       label: 'phase6-rays-unsorted',
       size: raysBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     })
-    this.sortedRaysBuffer = device.createBuffer({
+    this.sortedRaysBuf = device.createBuffer({
       label: 'phase6-rays-sorted',
       size: raysBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
@@ -332,7 +356,11 @@ export class WavefrontSecondaryRays {
         { binding: 3, resource: { buffer: this.dispatchArgsBuffer } },
       ],
     })
-    this.scatterBindGroup = device.createBindGroup({
+    this.scatterBindGroup = this.makeScatterBindGroup()
+  }
+
+  private makeScatterBindGroup(): GPUBindGroup {
+    return this.device.createBindGroup({
       label: 'phase6-ray-scatter-bg',
       layout: this.scatterLayout,
       entries: [
@@ -341,15 +369,53 @@ export class WavefrontSecondaryRays {
         { binding: 2, resource: { buffer: this.rayBinsBuf } },
         { binding: 3, resource: { buffer: this.binOffsetsBuf } },
         { binding: 4, resource: { buffer: this.binCursorsBuf } },
-        { binding: 5, resource: { buffer: this.sortedRaysBuffer } },
+        { binding: 5, resource: { buffer: this.sortedRaysBuf } },
         { binding: 6, resource: { buffer: this.dispatchArgsBuffer } },
       ],
     })
   }
 
+  /** Grow-only resize matching `restir.ts` so viewport growth never silently clamps output resolution (#1768). */
+  ensureSize(reqW: number, reqH: number): void {
+    if (this.destroyed) return
+    const [nextW, nextH, nextCap] = clampPortableSize(this.device, Math.max(this.capW, reqW), Math.max(this.capH, reqH))
+    if (nextW <= this.capW && nextH <= this.capH && nextCap <= this.capRays) return
+    this.capW = nextW
+    this.capH = nextH
+    this.capRays = nextCap
+    this.outTex.destroy()
+    this.unsortedRaysBuf.destroy()
+    this.sortedRaysBuf.destroy()
+    this.rayBinsBuf.destroy()
+    this.outTex = this.device.createTexture({
+      label: 'phase6-secondary-ray-out',
+      size: [this.capW, this.capH],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+    })
+    this.outView = this.outTex.createView()
+    this.unsortedRaysBuf = this.device.createBuffer({
+      label: 'phase6-rays-unsorted',
+      size: this.capRays * RAY_RECORD_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    this.sortedRaysBuf = this.device.createBuffer({
+      label: 'phase6-rays-sorted',
+      size: this.capRays * RAY_RECORD_BYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    this.rayBinsBuf = this.device.createBuffer({
+      label: 'phase6-ray-bins',
+      size: this.capRays * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    this.scatterBindGroup = this.makeScatterBindGroup()
+  }
+
   private writeParams(input: SecondaryRayDispatchInput): [number, number] {
-    const w = Math.max(1, Math.min(this.maxSize[0], Math.round(input.renderSize[0])))
-    const h = Math.max(1, Math.min(this.maxSize[1], Math.round(input.renderSize[1])))
+    this.ensureSize(input.renderSize[0], input.renderSize[1])
+    const w = Math.max(1, Math.min(this.capW, Math.round(input.renderSize[0])))
+    const h = Math.max(1, Math.min(this.capH, Math.round(input.renderSize[1])))
     const f = this.paramsF32
     const u = this.paramsU32
     const cam = input.camera
@@ -375,10 +441,72 @@ export class WavefrontSecondaryRays {
     f[31] = input.normalBiasCells ?? 0.55
 
     const sun = input.sunDir ?? [0.4, 0.85, 0.34]
-    f[32] = sun[0]; f[33] = sun[1]; f[34] = sun[2]; f[35] = this.capacityRays
+    f[32] = sun[0]; f[33] = sun[1]; f[34] = sun[2]; f[35] = this.capRays
+    f[36] = input.jitter?.[0] ?? 0
+    f[37] = input.jitter?.[1] ?? 0
+    f[38] = 0
+    f[39] = 0
 
     this.device.queue.writeBuffer(this.paramsBuf, 0, this.paramsRaw)
     return [w, h]
+  }
+
+  /**
+   * Runs only the 3-pass compaction + 256-bin direction/tile counting sort (`gen+hist` -> `prefix_sum` -> `scatter`),
+   * populating `sortedRaysBuffer` and `dispatchArgsBuffer` for downstream wavefront consumers like `SharcRadianceCache`.
+   */
+  sortOnly(encoder: GPUCommandEncoder, input: SecondaryRayDispatchInput, timing?: GPUComputePassTimestampWrites): void {
+    if (this.destroyed) return
+    const [w, h] = this.writeParams(input)
+
+    encoder.copyBufferToBuffer(this.zeroCountsBuf, 0, this.binCountsBuf, 0, RAY_SORT_BINS * 4)
+    encoder.copyBufferToBuffer(this.zeroArgsBuf, 0, this.dispatchArgsBuffer, 0, 16)
+
+    const genBg = this.device.createBindGroup({
+      label: 'phase6-ray-gen-bg',
+      layout: this.genLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.paramsBuf } },
+        { binding: 1, resource: input.depth },
+        { binding: 2, resource: input.normal },
+        { binding: 3, resource: input.material },
+        { binding: 4, resource: { buffer: this.unsortedRaysBuf } },
+        { binding: 5, resource: { buffer: this.rayBinsBuf } },
+        { binding: 6, resource: { buffer: this.binCountsBuf } },
+        { binding: 7, resource: { buffer: this.dispatchArgsBuffer } },
+        { binding: 8, resource: this.outView },
+      ],
+    })
+
+    const pGen = encoder.beginComputePass({
+      label: 'phase6-ray-gen-hist',
+      ...(timing?.beginningOfPassWriteIndex !== undefined
+        ? { timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } }
+        : {}),
+    })
+    pGen.setPipeline(this.genPipe)
+    pGen.setBindGroup(0, genBg)
+    pGen.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1)
+    pGen.end()
+
+    const pScan = encoder.beginComputePass({ label: 'phase6-ray-prefix-sum' })
+    pScan.setPipeline(this.scanPipe)
+    pScan.setBindGroup(0, this.scanBindGroup)
+    pScan.dispatchWorkgroups(1, 1, 1)
+    pScan.end()
+
+    const pScatter = encoder.beginComputePass({
+      label: 'phase6-ray-scatter',
+      ...(timing?.endOfPassWriteIndex !== undefined
+        ? { timestampWrites: { querySet: timing.querySet, endOfPassWriteIndex: timing.endOfPassWriteIndex } }
+        : {}),
+    })
+    pScatter.setPipeline(this.scatterPipe)
+    pScatter.setBindGroup(0, this.scatterBindGroup)
+    pScatter.dispatchWorkgroupsIndirect(this.dispatchArgsBuffer, 0)
+    pScatter.end()
+
+    this.sortDispatches++
   }
 
   /**
@@ -387,25 +515,22 @@ export class WavefrontSecondaryRays {
    */
   dispatch(encoder: GPUCommandEncoder, input: SecondaryRayDispatchInput, timing?: SecondaryRayTiming): GPUTextureView {
     if (this.destroyed) return this.outputView
-    const [w, h] = this.writeParams(input)
-
-    encoder.copyBufferToBuffer(this.zeroStatsBuf, 0, this.traceStatsBuffer, 0, 16)
-
-    const traceBg0 = this.device.createBindGroup({
-      label: 'phase6-ray-trace0-bg',
-      layout: this.traceLayout0,
-      entries: [
-        { binding: 0, resource: { buffer: this.paramsBuf } },
-        { binding: 1, resource: { buffer: this.sortedRaysBuffer } },
-        { binding: 2, resource: { buffer: this.dispatchArgsBuffer } },
-        { binding: 3, resource: { buffer: input.brickOccBuffer } },
-        { binding: 4, resource: { buffer: input.naadfBuffer } },
-        { binding: 5, resource: this.outputView },
-        { binding: 6, resource: { buffer: this.traceStatsBuffer } },
-      ],
-    })
-
     if (input.sorted === false) {
+      const [w, h] = this.writeParams(input)
+      encoder.copyBufferToBuffer(this.zeroStatsBuf, 0, this.traceStatsBuffer, 0, 16)
+      const traceBg0 = this.device.createBindGroup({
+        label: 'phase6-ray-trace0-bg',
+        layout: this.traceLayout0,
+        entries: [
+          { binding: 0, resource: { buffer: this.paramsBuf } },
+          { binding: 1, resource: { buffer: this.sortedRaysBuf } },
+          { binding: 2, resource: { buffer: this.dispatchArgsBuffer } },
+          { binding: 3, resource: { buffer: input.brickOccBuffer } },
+          { binding: 4, resource: { buffer: input.naadfBuffer } },
+          { binding: 5, resource: this.outView },
+          { binding: 6, resource: { buffer: this.traceStatsBuffer } },
+        ],
+      })
       const traceBg1 = this.device.createBindGroup({
         label: 'phase6-ray-trace1-bg',
         layout: this.traceLayout1,
@@ -425,59 +550,26 @@ export class WavefrontSecondaryRays {
       pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1)
       pass.end()
       this.unsortedDispatches++
-      return this.outputView
+      return this.outView
     }
 
-    // Reset histogram and indirect counters on GPU (0 CPU sync).
-    encoder.copyBufferToBuffer(this.zeroCountsBuf, 0, this.binCountsBuf, 0, RAY_SORT_BINS * 4)
-    encoder.copyBufferToBuffer(this.zeroArgsBuf, 0, this.dispatchArgsBuffer, 0, 16)
+    // Passes 1-3: Compact + 256-bin direction/tile sort.
+    this.sortOnly(encoder, input, timing?.sort)
+    encoder.copyBufferToBuffer(this.zeroStatsBuf, 0, this.traceStatsBuffer, 0, 16)
 
-    const genBg = this.device.createBindGroup({
-      label: 'phase6-ray-gen-bg',
-      layout: this.genLayout,
+    const traceBg0 = this.device.createBindGroup({
+      label: 'phase6-ray-trace0-bg',
+      layout: this.traceLayout0,
       entries: [
         { binding: 0, resource: { buffer: this.paramsBuf } },
-        { binding: 1, resource: input.depth },
-        { binding: 2, resource: input.normal },
-        { binding: 3, resource: input.material },
-        { binding: 4, resource: { buffer: this.unsortedRaysBuf } },
-        { binding: 5, resource: { buffer: this.rayBinsBuf } },
-        { binding: 6, resource: { buffer: this.binCountsBuf } },
-        { binding: 7, resource: { buffer: this.dispatchArgsBuffer } },
-        { binding: 8, resource: this.outputView },
+        { binding: 1, resource: { buffer: this.sortedRaysBuf } },
+        { binding: 2, resource: { buffer: this.dispatchArgsBuffer } },
+        { binding: 3, resource: { buffer: input.brickOccBuffer } },
+        { binding: 4, resource: { buffer: input.naadfBuffer } },
+        { binding: 5, resource: this.outView },
+        { binding: 6, resource: { buffer: this.traceStatsBuffer } },
       ],
     })
-
-    // Pass 1: Compact + generate rays + histogram.
-    const pGen = encoder.beginComputePass({
-      label: 'phase6-ray-gen-hist',
-      ...(timing?.sort?.beginningOfPassWriteIndex !== undefined
-        ? { timestampWrites: { querySet: timing.sort.querySet, beginningOfPassWriteIndex: timing.sort.beginningOfPassWriteIndex } }
-        : {}),
-    })
-    pGen.setPipeline(this.genPipe)
-    pGen.setBindGroup(0, genBg)
-    pGen.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8), 1)
-    pGen.end()
-
-    // Pass 2: 256-bin exclusive prefix sum + indirect dispatch setup.
-    const pScan = encoder.beginComputePass({ label: 'phase6-ray-prefix-sum' })
-    pScan.setPipeline(this.scanPipe)
-    pScan.setBindGroup(0, this.scanBindGroup)
-    pScan.dispatchWorkgroups(1, 1, 1)
-    pScan.end()
-
-    // Pass 3: Indirect scatter into direction+tile sorted buffer.
-    const pScatter = encoder.beginComputePass({
-      label: 'phase6-ray-scatter',
-      ...(timing?.sort?.endOfPassWriteIndex !== undefined
-        ? { timestampWrites: { querySet: timing.sort.querySet, endOfPassWriteIndex: timing.sort.endOfPassWriteIndex } }
-        : {}),
-    })
-    pScatter.setPipeline(this.scatterPipe)
-    pScatter.setBindGroup(0, this.scatterBindGroup)
-    pScatter.dispatchWorkgroupsIndirect(this.dispatchArgsBuffer, 0)
-    pScatter.end()
 
     // Pass 4: Indirect wavefront trace of coherent direction-sorted rays.
     const pTrace = encoder.beginComputePass({
@@ -489,8 +581,7 @@ export class WavefrontSecondaryRays {
     pTrace.dispatchWorkgroupsIndirect(this.dispatchArgsBuffer, 0)
     pTrace.end()
 
-    this.sortDispatches++
-    return this.outputView
+    return this.outView
   }
 
   stats(): WavefrontSecondaryRaysStats {
@@ -510,9 +601,9 @@ export class WavefrontSecondaryRays {
   destroy(): void {
     if (this.destroyed) return
     this.destroyed = true
-    this.outputTexture.destroy()
+    this.outTex.destroy()
     this.unsortedRaysBuf.destroy()
-    this.sortedRaysBuffer.destroy()
+    this.sortedRaysBuf.destroy()
     this.rayBinsBuf.destroy()
     this.binCountsBuf.destroy()
     this.binOffsetsBuf.destroy()

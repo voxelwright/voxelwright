@@ -85,8 +85,10 @@ fn naadfExitEmptyBox(
   box: NaadfBox,
   curT: f32,
 ) -> NaadfStep {
-  let bMin = vec3f(b - vec3i(i32(box.nx), i32(box.ny), i32(box.nz)));
-  let bMax = vec3f(b + vec3i(i32(box.px), i32(box.py), i32(box.pz)) + vec3i(1));
+  let bMinI = b - vec3i(i32(box.nx), i32(box.ny), i32(box.nz));
+  let bMaxI = b + vec3i(i32(box.px), i32(box.py), i32(box.pz));
+  let bMin = vec3f(bMinI);
+  let bMax = vec3f(bMaxI + vec3i(1));
   let exitPlane = select(bMin, bMax, rd >= vec3f(0.0));
   let axisOn = abs(rd) >= vec3f(1e-6);
   let tAxes = select(vec3f(1e20), (exitPlane - roLocal) * invRd, axisOn);
@@ -102,15 +104,15 @@ fn naadfExitEmptyBox(
     axis = 2u;
   }
   let tSafe = max(tNext, curT);
-  let pExit = roLocal + rd * (tSafe + 1e-4);
-  var nb = vec3i(floor(pExit));
-  // Guarantee forward progress across the exact winning exit plane even under grazing angles.
+  // Exact plane intersection without off-axis bias so grazing rays near corners never skip adjacent solid bricks (#1768).
+  let pExit = roLocal + rd * tSafe;
+  var nb = clamp(vec3i(floor(pExit)), bMinI, bMaxI);
   if (axis == 0u) {
-    nb.x = select(b.x - i32(box.nx) - 1, b.x + i32(box.px) + 1, rd.x >= 0.0);
+    nb.x = select(bMinI.x - 1, bMaxI.x + 1, rd.x >= 0.0);
   } else if (axis == 1u) {
-    nb.y = select(b.y - i32(box.ny) - 1, b.y + i32(box.py) + 1, rd.y >= 0.0);
+    nb.y = select(bMinI.y - 1, bMaxI.y + 1, rd.y >= 0.0);
   } else {
-    nb.z = select(b.z - i32(box.nz) - 1, b.z + i32(box.pz) + 1, rd.z >= 0.0);
+    nb.z = select(bMinI.z - 1, bMaxI.z + 1, rd.z >= 0.0);
   }
   return NaadfStep(tSafe, axis, nb);
 }
@@ -389,17 +391,24 @@ fn cs_naadf_sweep_z(
   }
 }
 
-// Pass 4: Fail-safe bounding-box invalidation (clears NAADF_VALID_BIT so rays immediately
-// fall back to exact 1-brick traversal until the next sweep rebuild completes).
+// Pass 4: Fail-safe conservative invalidation: clears NAADF_VALID_BIT on every brick whose cached
+// 6-axis empty jump box overlaps the mutated AABB [minB, maxB] (as well as bricks inside [minB, maxB]),
+// so no neighboring empty jump box can ever skip newly occupied geometry (#1768).
 @compute @workgroup_size(4, 4, 4)
 fn cs_naadf_invalidate_box(@builtin(global_invocation_id) gid: vec3u) {
   if (any(gid >= NAADF_DIM)) { return; }
+  let cIdx = u32(max(bp.info0.x, 0));
+  let idx = naadfIndex(gid, cIdx);
+  let word = naadfOut[idx];
+  if ((word & NAADF_VALID_BIT) == 0u) { return; }
   let p = vec3i(gid);
   let minB = vec3i(bp.info0.z, bp.info1.x, bp.info1.z);
   let maxB = vec3i(bp.info0.w, bp.info1.y, bp.info1.w);
-  if (any(p < minB) || any(p > maxB)) { return; }
-  let cIdx = u32(max(bp.info0.x, 0));
-  let idx = naadfIndex(gid, cIdx);
-  naadfOut[idx] = naadfOut[idx] & ~NAADF_VALID_BIT;
+  let nb = naadfUnpack(word);
+  let boxMin = select(p - vec3i(i32(nb.nx), i32(nb.ny), i32(nb.nz)), p, nb.occupied);
+  let boxMax = select(p + vec3i(i32(nb.px), i32(nb.py), i32(nb.pz)), p, nb.occupied);
+  if (all(boxMax >= minB) && all(boxMin <= maxB)) {
+    naadfOut[idx] = word & ~NAADF_VALID_BIT;
+  }
 }
 `
