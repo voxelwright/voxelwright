@@ -5,8 +5,9 @@ import { dirname, join, resolve } from 'node:path'
 import { place } from '../../../engine/page/bay.ts'
 import { Route, START_M } from '../places/sf/intro/chase.ts'
 import { FREE_ROAM } from '../places/sf/north-beach-course.ts'
+import { snapToRoad } from '../../../engine/page/gps.ts'
 import { parseMap } from '../../../engine/page/nav-data.ts'
-import { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, opensOnto, shoreNear } from '../../../engine/page/player-recovery.ts'
+import { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear } from '../../../engine/page/player-recovery.ts'
 import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
 import { arg, here } from '../../../engine/test/kit.mjs'
 
@@ -54,6 +55,10 @@ const ground = {
 }
 const map = parseMap(Uint8Array.from(readFileSync(join(dist, 'bay/map.bin'))).buffer)
 assert.ok(map)
+ground.street = (x, z, reach) => {
+  const road = snapToRoad(map, x / 10, z / 10, reach / 10, true)
+  return road && { x: road.x * 10, z: road.z * 10 }
+}
 const start = place(37.7987, -122.4097)
 const hospital = facilityNear(map.places, 'hospital', start)
 assert.ok(hospital)
@@ -115,6 +120,82 @@ for (const [label, center, from, body] of arrivals) {
   }
   console.log(`ok   ${label} arrives facing ${CLEAR_AHEAD / 10} m of open ground from every start heading`)
 }
+// Walking out (#1821). SF General's map point is in a courtyard 24 m by 32 m with the building all round it. It has
+// 8 m of open ground, so a death there left the player shut in. This walker shares no code with the one recovery uses:
+// it spreads over 30 cm steps with a body 50 cm wide that climbs half a metre, so a landing it cannot leave is sealed.
+const WALK_OUT = 1000
+const walks = (from) => {
+  const key = (x, z) => x * 2_000_000 + z, seen = new Set([key(from.x, from.z)])
+  // Furthest from the start first, so open ground is settled quickly and only a sealed place is walked in full.
+  const rings = [[from]]
+  let furthest = 0
+  for (let ring = 0; ring >= 0;) {
+    const p = rings[ring]?.pop()
+    if (!p) { ring--; continue }
+    for (const [dx, dz] of [[3, 0], [-3, 0], [0, 3], [0, -3]]) {
+      const x = p.x + dx, z = p.z + dz
+      if (seen.has(key(x, z))) continue
+      ground.loaded(x, z, 4)
+      const y = core.feet_at(x, z)
+      if (Math.abs(y - p.y) > 5 || y < 1 || ground.occupied(x, y + 5, z, 2, 12)) continue
+      seen.add(key(x, z))
+      const away = Math.hypot(x - from.x, z - from.z), at = Math.floor(away / 3)
+      furthest = Math.max(furthest, away)
+      if (furthest >= WALK_OUT) return furthest;
+      (rings[at] ??= []).push({ x, y, z })
+      ring = Math.max(ring, at)
+    }
+  }
+  return furthest
+}
+const general = map.places.find((p) => p.kind === 'hospital' && p.name.includes('SF General'))
+assert.ok(general)
+const pin = { x: Math.round(general.x * 10), z: Math.round(general.z * 10) }
+ground.loaded(pin.x, pin.z, 1500)
+const pinned = { ...pin, y: ground.feet(pin.x, pin.z) }
+assert.ok(opensOnto(ground, pinned, ON_FOOT_LANDING, true) && walks(pinned) < 300, 'the hospital courtyard is no longer sealed, so this check needs another site')
+for (const p of map.places.filter((p) => p.kind === 'hospital' || p.kind === 'police')) {
+  const center = { x: Math.round(p.x * 10), z: Math.round(p.z * 10) }
+  const land = findOpenLanding(ground, center, center, ON_FOOT_LANDING, true)
+  assert.ok(land, `no landing at ${p.name}`)
+  const out = walks(land)
+  assert.ok(out >= WALK_OUT, `${p.name}: the player can only walk ${Math.round(out) / 10} m from the landing at ${land.x}, ${land.z}`)
+}
+console.log(`ok   every hospital and police station lands the player where they can walk ${WALK_OUT / 10} m away`)
+// Where the report ended, inside that courtyard. Unstuck must get out in one go.
+const shut = { x: 524622, z: 711433 }
+for (const [label, body] of [['on foot', ON_FOOT_LANDING], ['in a car', { radius: 34, height: 28, rise: 5 }]]) {
+  const land = findOpenLanding(ground, shut, shut, body, true, Math.max(10, body.radius))
+  assert.ok(land && walks(land) >= WALK_OUT, `Unstuck ${label} stays in the hospital courtyard`)
+}
+console.log('ok   Unstuck gets out of the hospital courtyard, on foot and in a car')
+// The same place with only the nearest 15 m loaded: the walls are out of sight, and that must not pass for a way out.
+const cold = { ...ground, loaded: (x, z, radius) => Math.hypot(x - pin.x, z - pin.z) + radius < 150 && ground.loaded(x, z, radius) }
+assert.equal(findOpenLanding(cold, pin, pin, ON_FOOT_LANDING, true)?.way, 'unknown')
+console.log('ok   the courtyard with its surroundings still loading is not taken for a way out')
+// A tile that never came, at the beach and by the hospital: the walk looks at everything else first. The reads are
+// counted, not timed, so a busy machine cannot fail this; a read costs about a microsecond.
+const beach = place(37.7596, -122.5107)
+for (const [label, at, reach] of [['Ocean Beach', { x: Math.round(beach.x), z: Math.round(beach.z) }, 850], ['SF General', pin, 650]]) {
+  ground.loaded(at.x, at.z, 1000)
+  for (const body of [ON_FOOT_LANDING, { radius: 34, height: 28, rise: 5 }]) {
+    let reads = 0, before = 0, most = 0, longest = 0, step
+    const count = (read) => (...a) => { reads++; return read(...a) }
+    const partial = { ...ground, feet: count(ground.feet), kind: count(ground.kind), under: count(ground.under), loaded: (x, z, r) => Math.max(Math.abs(x - at.x), Math.abs(z - at.z)) + r <= reach }
+    const search = openLandingSearch(partial, at, at, body, true), began = performance.now()
+    do {
+      const t = performance.now()
+      step = search.next()
+      longest = Math.max(longest, performance.now() - t)
+      most = Math.max(most, reads - before)
+      before = reads
+    } while (!step.done)
+    assert.ok(step.value, `no landing at ${label} with a tile missing`)
+    assert.ok(most < 12_000, `${label}: ${most} reads without a pause`)
+    console.log(`info ${label} partly loaded, radius ${body.radius}: ${step.value.way}, ${Math.round(performance.now() - began)} ms in all, ${longest.toFixed(1)} ms and ${most} reads at a time`)
+  }
+}
+console.log('ok   a search with a tile missing pauses every few milliseconds')
 const { x, z, layer } = new Route().spot(START_M * 10)
 ground.loaded(x, z, 50)
 const deck = core.bay_bridge_y(Math.round(x), Math.round(z), layer)
@@ -130,4 +211,4 @@ ground.loaded(street.x, street.z, CLEAR_AHEAD + car.radius)
 const y = ground.feet(street.x, street.z)
 assert.ok(y > 0 && clearAhead(ground, { ...street, y }, FREE_ROAM.yaw, car, true) >= CLEAR_AHEAD)
 console.log('ok   the starter faces open road in North Beach')
-console.log('sf-recovery: 9 checks passed')
+console.log('sf-recovery: 13 checks passed')
