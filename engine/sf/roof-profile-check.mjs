@@ -6,17 +6,23 @@
 //   2. Parapet outline stray & straightness — a flat roof's parapet sits strictly on the 1-cell outline
 //      (`strayCells <= 1.0`) at one uniform height along straight edges (`parapetSpread === 0`).
 //
+// Those two read only roofs fitted as flat. A roof on several levels keeps its scan's shape, so fourteen are looked
+// at by place (`ROOFS` in roof-profile-steps.mjs, #1825; `--roofs` runs these alone, `--tiles` and `--dense` leave them out):
+//   3. No fin: a crane's boom in the lidar is not a wall of roof, and no pillar is left where its tip was.
+//   4. Level decks, and everything a metre high still standing where the scan has it.
+//
 // Bounds come from what a person should see, never from a baseline run's numbers.
 // Fails on raw/unfitted lidar scans (`skyline-day` 207_264, `hill-day-car` 204_263) and passes fitted roofs.
 //
 // Usage:
 //   node engine/sf/roof-profile-check.mjs [--dist <dir>] [--tiles 207_264,204_263] [--dense 40]
-//                                         [--compare] [--raw] [--check] [--wasm <path>] [--json <out.json>]
+//                                         [--roofs] [--far] [--compare] [--raw] [--check] [--wasm <path>] [--json <out.json>]
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { parseArgs } from 'node:util'
+import { brokenOf, decksOf, finsOf, lostOf, MOST_BROKEN, MOST_LOST, movedOf, roofGrid, ROOFS } from './roof-profile-steps.mjs'
 
 const engineRoot = new URL('..', import.meta.url).pathname
 
@@ -376,6 +382,8 @@ const { values } = parseArgs({
     dist: { type: 'string' },
     tiles: { type: 'string' },
     dense: { type: 'string' },
+    far: { type: 'boolean', default: false },
+    roofs: { type: 'boolean', default: false },
     compare: { type: 'boolean', default: false },
     raw: { type: 'boolean', default: false },
     check: { type: 'boolean', default: false },
@@ -386,6 +394,12 @@ const { values } = parseArgs({
 
 if (values.compare && values.check) {
   console.error('roof-profile-check: --check judges one mode, so run it without --compare')
+  process.exit(2)
+}
+
+if (values.far && !values.roofs) throw Error('use --far with --roofs to compare the distant model at the crane sites')
+if (values.roofs && (values.tiles || values.dense || values.compare || values.raw)) {
+  console.error('roof-profile-check: --roofs runs the roofs looked at by place alone, so run it without --tiles, --dense, --compare or --raw')
   process.exit(2)
 }
 
@@ -433,8 +447,96 @@ async function runMode(modeName, rawMode, measureGeometry) {
   return summarize(modeName, results)
 }
 
+/** The roofs looked at by place, each with what is wrong with it. */
+async function lookAtRoofs() {
+  const fresh = async () => (await WebAssembly.instantiate(wasmMod, {})).exports
+  const [drawn, raw] = [await fresh(), await fresh()]
+  return ROOFS.map(({ name, at: [x, z], level = false, fin = false, checkEdge = false }) => {
+    const key = `${Math.floor(x / level0.size)}_${Math.floor(z / level0.size)}`
+    const entry = level0.tiles[key]
+    if (!entry) throw Error(`${name}: tile ${key} is not in the release`)
+    const bytes = readFileSync(join(releaseDir, entry.path))
+    const parsed = parseBuildings(bytes)
+    const b = parsed.buildings.find((one) => probeBuilding(parsed.verts, one, x, z).inside)
+    if (!b) throw Error(`${name}: no building at ${x}, ${z} in tile ${key}`)
+    // A fin does not end at a tile's edge, so for those a building that tiles cut is looked at whole, as a player sees it.
+    const at = (v) => Math.floor(v / level0.size), tiles = []
+    for (let tz = at(b.low[1]); tz <= at(b.high[1]); tz++) for (let tx = at(b.low[0]); tx <= at(b.high[0]); tx++) {
+      const one = level0.tiles[`${tx}_${tz}`]
+      if (one) tiles.push(readFileSync(join(releaseDir, one.path)))
+    }
+    const [seen, scan] = [[drawn, 1], [raw, 0]].map(([api, fit]) => {
+      api.bay_roofs(fit)
+      for (const tile of tiles) {
+        const ptr = api.bay_room(tile.length) // first: it can move the memory
+        new Uint8Array(api.memory.buffer, ptr, tile.length).set(tile)
+        if (api.bay_load() < 1) throw Error(`${name}: bay_load failed`)
+      }
+      const grid = { ...roofGrid(api, parsed, b), whole: roofGrid(api, parsed, b, true) }
+      // At a tower a single cell can switch between the eave and a low deck.
+      // A half-metre grid or an area threshold misses that vertical cliff.
+      if (checkEdge) grid.edge = Array.from({ length: 21 * 21 }, (_, i) =>
+        api.feet_at(x + i % 21 - 10, z + Math.floor(i / 21) - 10))
+      for (const { gx0, gz0, gstep } of tiles.map(parseBuildings)) api.bay_drop(gx0, gz0, gstep)
+      return grid
+    })
+    const decks = decksOf(seen), fins = finsOf(seen.whole), moved = movedOf(decks, decksOf(scan))
+    const broken = +brokenOf(seen, decks).toFixed(3), lost = lostOf(seen, scan)
+    const shift = checkEdge ? Math.max(...seen.edge.map((height, i) => Math.abs(height - scan.edge[i]))) : 0
+    const wrong = [
+      ...(shift > 30 ? [`a roof edge moved ${shift / 10} m`] : []),
+      ...(fin ? [] : fins).map((f) => `a fin ${f.longM} m long climbs ${f.climbM} m, ${f.overM} m over the roof beside it`),
+      ...(level && broken > MOST_BROKEN ? [`${Math.round(broken * 100)}% of its decks is broken`] : []),
+      ...(lost > MOST_LOST ? [`a thing of ${lost} m² is drawn a metre or more from its scan`] : []),
+      ...moved.map((d) => `the deck at ${d.at} is gone`),
+    ]
+    return { name, tile: key, building: b.bi, decks, broken, judgedLevel: level, fins: fins.length, lost, wrong }
+  })
+}
+
 const out = { release: releaseId.slice(0, 12), tiles: tileKeys }
-if (values.compare) {
+let roofsWrong = 0
+if (values.roofs || !(values.tiles || values.dense || values.compare || values.raw)) {
+  out.roofs = await lookAtRoofs()
+  for (const r of out.roofs) {
+    console.log(`${r.wrong.length ? 'FAIL' : 'ok  '} ${r.name} (${r.tile} #${r.building}): ${r.wrong.join('; ') || `${Math.round(r.broken * 100)}% broken${r.judgedLevel ? '' : ' (not judged)'}, ${r.lost} m² lost, ${r.fins ? `${r.fins} fin (not judged)` : 'no fin'}`}`)
+    if (r.wrong.length) roofsWrong++
+  }
+  if (values.check && roofsWrong) {
+    console.error(`FAIL roof-profile-check: ${roofsWrong}/${out.roofs.length} roofs looked at by place`)
+    process.exitCode = 1
+  } else if (values.check) console.log(`PASS roof-profile-check: ${out.roofs.length}/${out.roofs.length} roofs looked at by place`)
+}
+if (values.roofs) {
+  // The far faces are separately baked. A new core can fix the nearby
+  // skyline while an old release still draws the cranes beyond 500 m.
+  if (values.far) {
+    const { striker } = await import('./far/strike.mjs')
+    const strike = striker(releaseDir)
+    const near = (await WebAssembly.instantiate(wasmMod, {})).exports
+    near.bay_roofs(1)
+    const loaded = new Set()
+    out.distant = []
+    for (const [x, z] of [[524915, 699995], [525025, 699995], [525015, 700005], [511485, 688485], [511495, 688515]]) {
+      const key = `${Math.floor(x / level0.size)}_${Math.floor(z / level0.size)}`
+      if (!loaded.has(key)) {
+        const bytes = readFileSync(join(releaseDir, level0.tiles[key].path))
+        const ptr = near.bay_room(bytes.length)
+        new Uint8Array(near.memory.buffer, ptr, bytes.length).set(bytes)
+        if (near.bay_load() < 1) throw Error(`could not load ${key}`)
+        loaded.add(key)
+      }
+      const roof = near.feet_at(x, z) - 1
+      const hit = strike([x, 2000, z], [0, -1, 0], 2000)
+      if (!hit) throw Error(`no distant roof at ${x}, ${z}`)
+      const far = hit.at[1]
+      const failed = Math.abs(far - roof) >= 200 // same 20 m rise as the near fin detector
+      out.distant.push({ x, z, roof, far, failed })
+      console.log(`${failed ? 'FAIL' : 'ok  '} crane site ${x}, ${z}: near ${roof / 10} m, distant ${far / 10} m`)
+      if (failed && values.check) process.exitCode = 1
+    }
+  }
+} else if (values.compare) {
   const geom = tileKeys.length <= 10
   out.raw = await runMode('raw', true, geom)
   out.fitted = await runMode('fitted', false, geom)

@@ -5,6 +5,8 @@
 //! (`WRL1`), and streamed landmarks (`LND1`) anchored around a Place's local `(0, 0, 0)` origin
 //! (with optional geo-projection baseline translation via `world_source::PlaceOriginFrame`).
 
+mod booms;
+mod decks;
 mod frontage;
 pub mod furniture;
 mod park_walks;

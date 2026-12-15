@@ -1831,6 +1831,10 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     if STATE.with(|st| st.bridges_loaded.get()) {
         level_street_mounds(&mut p);
     }
+    let mut top = std::mem::take(&mut p.top);
+    let margin = if p.tstep > 0 { ((p.gx0 - p.tx0) / p.tstep).max(0) as usize } else { 0 };
+    booms::lower_booms(&mut top, &p.class, tw, p.tstep, margin, |i, j| p.ground(p.tx0 + i * p.tstep, p.tz0 + j * p.tstep));
+    p.top = top;
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p, raw_class);
     if p.tstep > 0 {
