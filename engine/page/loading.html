@@ -29,7 +29,7 @@
 <style>
   @font-face { font-family: "Vox Zakon Loader"; src: url("../kit/fonts/vox-zakon/vox-zakon-400-normal.woff2") format("woff2"); font-display: swap; }
   /* Over everything of the page's own (its controls are 2 to 40), under the site's notice (50). */
-  #loading { position: fixed; inset: 0; z-index: 45; overflow: hidden; cursor: progress; touch-action: none; background: linear-gradient(var(--sky0, #72aee8), var(--sky1, #839db4) 40%, var(--sky2, #848583)); }
+  #loading { position: fixed; inset: 0; z-index: 45; overflow: hidden; cursor: progress; touch-action: pan-y; background: linear-gradient(var(--sky0, #72aee8), var(--sky1, #839db4) 40%, var(--sky2, #848583)); }
   #loading canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   /* The podium and the postcards: a reel of layers under the card, on the dark of a studio or of a dusk. */
   #loading[data-loader=podium] { background: #050507; }
@@ -41,22 +41,24 @@
   #loading .reel > video, #loading .reel > img.fill { width: 100%; height: 100%; object-fit: cover; }
   #loading .reel > .on { opacity: 1; }
   #loading.failed .reel { filter: brightness(0.38) saturate(0.6); transition: filter 0.4s ease-out; }
-  /* How far, for the reels: a hairline under the cells, eased as the page says more. */
-  #loading .bar { display: none; height: 2px; margin-top: 2px; border-radius: 1px; background: rgba(232, 236, 241, 0.14); overflow: hidden; }
-  #loading .bar i { display: block; height: 100%; background: #e8ecf1; transform-origin: 0 50%; transform: scaleX(0); transition: transform 1s linear; }
-  #loading:not([data-loader=fog]) .bar { display: block; }
+  #loading .bar { height: 5px; background: #090b10; box-shadow: inset 0 1px 2px #000, 0 1px #ffffff30; overflow: hidden; }
+  #loading .bar i { display: block; height: 100%; background: #ff4f24; box-shadow: inset 0 1px #ffb194; transform-origin: left; transform: scaleX(0); }
+  #loading .readout { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 500 13px/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #d5dae1; }
+  #loading .percent { font-size: 18px; color: #f4f1ea; }
+  #loading .elapsed { margin-left: auto; }
+  #loading .job { min-height: 2.7em; overflow-wrap: anywhere; font: 500 14px/1.35 system-ui, sans-serif; }
+  #loading .compile { color: #cfd6df; font-size: 13px; }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
-  #loading .card { position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: grid; gap: 8px; min-width: 210px; padding: 12px 14px 13px; border-radius: 12px; background: rgba(12, 16, 22, 0.66); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(8, 12, 18, 0.28); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; transition: opacity 0.4s ease-out, translate 0.4s ease-out; }
+  #loading .card { position: absolute; grid-template-columns: minmax(0, 1fr); left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: grid; gap: 8px; width: 360px; max-height: calc(100dvh - 2 * max(16px, env(safe-area-inset-top), env(safe-area-inset-bottom))); overflow: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 12px 14px 13px; border-radius: 6px; border: 1px solid #ffffff35; background: rgba(12, 16, 22, 0.9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(8, 12, 18, 0.28); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; transition: opacity 0.4s ease-out, translate 0.4s ease-out; }
   #loading .car-feature { display: flex; align-items: center; gap: 8px; font: 600 13px/1.25 system-ui, sans-serif; }
   #loading .car-feature[hidden] { display: none; }
-  #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; }
-  #loading p { margin: 0; font: 500 13px/1.3 -apple-system, system-ui, sans-serif; color: #cfd6df; }
-  #loading p.next { animation: loading-say 0.22s ease-out; }
+  #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; overflow-wrap: anywhere; }
+  #loading p { margin: 0; font-variant-numeric: tabular-nums; }
   /* One cell for each stage, lit as it ends: the stage in hand breathes. */
-  #loading ol { display: flex; gap: 4px; margin: 2px 0 0; padding: 0; list-style: none; }
+  #loading ol { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
   #loading li { width: 10px; height: 10px; border-radius: 2px; background: rgba(232, 236, 241, 0.14); box-shadow: inset 0 1px rgba(255, 255, 255, 0.06); transition: background 0.2s ease-out; }
   #loading li.done { background: #e8ecf1; box-shadow: inset 0 1px #fff, inset 0 -2px rgba(16, 20, 26, 0.18); }
-  #loading li.now { animation: loading-breathe 1.1s ease-in-out infinite alternate; }
+  #loading li.now { background: #ff4f24; animation: loading-breathe 1.1s ease-in-out infinite alternate; }
   #loading.done { pointer-events: none; }
   #loading.bare { background: none; }
   #loading.done .card { opacity: 0; translate: 0 6px; }
@@ -71,11 +73,12 @@
   dialog.vw-fail::backdrop { background: transparent; }
   /* (The card keeps its margin on both sides, however long what it says: on a phone the stall's words ran to the edge.) */
   #loading .card { box-sizing: border-box; max-inline-size: min(360px, calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right)))); }
+  #loading .skip span { flex: 1 1 160px; }
   #loading .skip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 2px; font: 400 12px/1.35 -apple-system, system-ui, sans-serif; color: rgba(207, 214, 223, 0.88); }
   #loading .skip[hidden] { display: none; }
-  #loading .skip button { min-height: 44px; padding: 0 14px; border: 1px solid rgba(232, 236, 241, 0.22); border-radius: 10px; font: 600 13px/1 -apple-system, system-ui, sans-serif; color: #e8ecf1; background: rgba(232, 236, 241, 0.14); cursor: pointer; touch-action: manipulation; transition: background 0.15s ease-out; }
-  #loading .skip button:hover { background: rgba(232, 236, 241, 0.22); }
-  #loading .skip button:focus-visible, #loading .slow button:focus-visible { outline: 2px solid #8cc4ff; outline-offset: 2px; }
+  #loading .reaction button, #loading .skip button { min-height: 44px; padding: 0 14px; border: 1px solid rgba(232, 236, 241, 0.22); border-radius: 10px; font: 600 13px/1 -apple-system, system-ui, sans-serif; color: #e8ecf1; background: rgba(232, 236, 241, 0.14); cursor: pointer; touch-action: manipulation; transition: background 0.15s ease-out; }
+  #loading .reaction button:hover, #loading .skip button:hover { background: rgba(232, 236, 241, 0.22); }
+  #loading .reaction button:focus-visible, #loading .skip button:focus-visible, #loading .slow button:focus-visible { outline: 2px solid #8cc4ff; outline-offset: 2px; }
   #loading .slow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font: 500 13px/1.3 -apple-system, system-ui, sans-serif; color: #e8ecf1; }
   #loading .slow[hidden] { display: none; }
   #loading .slow button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; font: 600 14px/1 -apple-system, system-ui, sans-serif; color: #10151c; background: #e8ecf1; cursor: pointer; touch-action: manipulation; }
@@ -89,13 +92,27 @@
   .vw-fail a { color: #a9d0ff; text-underline-offset: 3px; }
   @media (max-width: 420px) { .vw-fail .keys button { flex: 1 1 100%; } }
   @keyframes loading-in { from { opacity: 0; translate: 0 8px; } }
-  @keyframes loading-say { from { opacity: 0.35; translate: 0 2px; } }
-  @keyframes loading-breathe { from { background: rgba(232, 236, 241, 0.2); } to { background: rgba(232, 236, 241, 0.55); } }
+  #loading .reaction button { width: 100%; border-radius: 4px; background: linear-gradient(#333944, #222731); box-shadow: inset 0 1px #ffffff26, 0 2px #07090d; }
+  #loading .reaction button:active { translate: 0 1px; box-shadow: inset 0 2px 4px #0008; }
+  #loading .reaction button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 10px; border-radius: 50%; background: #121419; box-shadow: 0 1px #ffffff40, inset 0 2px 3px #000; }
+  #loading .reaction [data-light=wait]::before { background: #ff4f24; box-shadow: 0 0 6px #ff4f24; }
+  #loading .reaction [data-light=go]::before { background: #2ee578; box-shadow: 0 0 6px #2ee578; }
+  @keyframes loading-breathe { from { opacity: 0.45; } to { opacity: 1; } }
+  @media (max-height: 440px) { #loading .card { gap: 4px; padding-block: 8px; } #loading .car-feature img { width: 26px; height: 26px; } }
   @media (prefers-reduced-motion: reduce) { #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
-<div id="loading" data-loader="fog" tabindex="-1" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="6" aria-valuenow="0">
+<div id="loading" data-loader="fog" tabindex="-1">
   <canvas aria-hidden="true"></canvas>
-  <div class="card"><h1>{{name}}</h1><div class="car-feature" hidden><img class="car-brand-mark" alt="" width="48" height="48" fetchpriority="low"><span></span></div><p></p><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li><li></li></ol><div class="bar" aria-hidden="true"><i></i></div><div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div><div class="slow" role="status" hidden><span>Still going — a slow connection can take a while.</span><button type="button">Reload</button></div></div>
+  <div class="card">
+    <h1>{{name}}</h1>
+    <div class="car-feature" hidden><img class="car-brand-mark" alt="" width="36" height="36" fetchpriority="low"><span></span></div>
+    <div class="job"><p></p><div class="compile"></div></div>
+    <div class="bar" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="elapsed"></span><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li><li></li></ol></div>
+    <div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div>
+    <div class="slow" role="status" hidden><span>Still going, but progress has paused. You can wait or reload.</span><button type="button">Reload</button></div>
+    <div class="reaction" hidden><button type="button" aria-live="polite">Play a reaction test</button></div>
+  </div>
 </div>
 <script>
 (() => {
@@ -109,9 +126,9 @@
   /** The postcards: each card's file and size, and its pan for each framing, from and to [x, y, zoom] (sf/loading-postcards.mjs). */
   const POSTCARDS = /*postcards*/null
   /** The stages, in the order the page passes them (main.ts / boot-gate.ts), what each is called while it lasts, and its share of the progress bar. */
-  const STAGES = [['gpu', 'Waking the graphics card', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.36], ['fleet', 'Fleet meshes', 0.16], ['shaders', 'Shaders & warmup', 0.26]]
-  const WORLD_STAGE = STAGES.findIndex(([s]) => s === 'world'), FLEET_STAGE = STAGES.findIndex(([s]) => s === 'fleet'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
-  const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), pips = [...root.querySelectorAll('li')], bar = root.querySelector('.bar i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
+  const STAGES = [['gpu', 'Loading game files', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.36], ['fleet', 'Fleet meshes', 0.16], ['shaders', 'Shaders & warmup', 0.26]]
+  const WORLD_STAGE = STAGES.findIndex(([s]) => s === 'world'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
+  const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), pips = [...root.querySelectorAll('li')], meter = root.querySelector('.bar'), bar = meter.querySelector('i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   // Which picture is the eye the page opens with: main.ts says (`view`) once it has chosen, and again as it reframes. Until
   // then a guess by the same rule: upright where taller than wide, and none where the address puts the eye elsewhere.
@@ -132,24 +149,24 @@
   }
   const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')
 
-  let reached = 0, share = 0, since = performance.now(), finishing = 0, over = false, failed = false, shadersSkipped = false
+  let started = performance.now(), hiddenAt = document.hidden ? started : null
+  let reached = 0, share = 0, since = started, finishing = 0, over = false, failed = false, shadersSkipped = false
   const skipCallbacks = []
-  /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order, and how far the bar shows. */
-  let ticking = 0, film = null, slides = null, onTop = -1, layer = 0, reach = 0
-  const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(reached === SHADERS_STAGE && !finishing && !shadersSkipped && !over && !failed) }
-  const say = () => {
-    const now = Math.min(reached, STAGES.length - 1)
-    card.textContent = STAGES[now][1]
-    card.classList.remove('next'); void card.offsetWidth; card.classList.add('next')
+  /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order. */
+  let ticking = 0, film = null, slides = null, onTop = -1, layer = 0
+  const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(skipCallbacks.length && reached === SHADERS_STAGE && share < 0.9 && !finishing && !shadersSkipped && !over && !failed) }
+  const say = (detail) => {
+    card.textContent = detail || STAGES[reached]?.[1] || 'Opening the city'
     pips.forEach((p, i) => { p.classList.toggle('done', i < reached); p.classList.toggle('now', i === reached) })
-    root.setAttribute('aria-valuenow', String(reached))
-    root.setAttribute('aria-valuetext', reached < STAGES.length ? STAGES[now][1] : 'Ready')
     syncSkip()
   }
   say()
   // Until the place is ready, keys and the wheel are not the page's: the eye stays where the picture shows it. (Held at
   // the window before any of the page's own listeners, which come later; what the browser does with a key is left alone.)
-  const hold = (e) => e.stopImmediatePropagation()
+  const hold = (e) => {
+    e.stopImmediatePropagation()
+    if (e.repeat && e.target === play) e.preventDefault()
+  }
   for (const type of ['keydown', 'wheel']) addEventListener(type, hold, { capture: true })
   // Nor can the keyboard reach what is under it: focus that lands on anything not itself on top at its middle (under the
   // fog, or under something over it) comes back to it. (What is shown over it, such as the site's notice, is reached as
@@ -314,20 +331,13 @@
   }
 
   // ── How far it has gone ──
-  /** Where it is going: the stages ended, and of the one in hand how far the page says (the view alone says), crept on a little while nothing is said, never all of it. */
-  const goal = (now) => {
-    let before = 0
-    for (let i = 0; i < Math.min(reached, STAGES.length); i++) before += STAGES[i][2]
+  // Only accepted milestones move the meter. The fog eases toward that same target.
+  const goal = () => {
     if (finishing) return 1
-    if (reached >= STAGES.length) return before
-    const part = reached === WORLD_STAGE || reached === FLEET_STAGE || reached === SHADERS_STAGE ? share : 0, crept = part + (0.94 - part) * 0.4 * (1 - Math.exp(-(now - since) / 1600))
-    return before + STAGES[reached][2] * Math.min(0.94, still ? Math.floor(part * 3) / 3 * 0.94 : crept)
+    let completed = 0
+    for (let i = 0; i < reached; i++) completed += STAGES[i][2]
+    return Math.min(0.99, completed + (STAGES[reached]?.[2] ?? 0) * share)
   }
-  /**
-   * Where it is going at the furthest yet (the creep, begun again as the page says more, would otherwise fall back);
-   * where it is, chasing that, so that nothing ever jumps or goes back; how much of that the fog shows (none with no
-   * picture under it, eased there if the picture fails late); when it was last drawn.
-   */
   let aim = 0, v = 0, lift = null, last = 0, drawn = -1
   /**
    * Without motion: the fog a step fades from and how far it had gone, how far the one it steps to has, since when;
@@ -340,7 +350,7 @@
   const render = (now, advance) => {
     const dt = advance ? Math.min(0.1, (now - (last || now)) / 1000) : 0, t = now / 1000
     if (advance) last = now
-    aim = Math.max(aim, goal(now))
+    aim = still ? Math.floor(goal() * 18) / 18 : goal()
     // At the end the last of the fog goes in a second and a half, and the picture into the live one under it in most of that.
     const left = finishing ? 1 - ease((now - finishing) / 1500) : 1, through = finishing ? 1 - ease((now - finishing) / 1200) : 1
     if (finishing && !left) { remove(); return false }
@@ -512,9 +522,6 @@
     else if (slides?.[onTop]) pan(slides[onTop])
     turned = now
   }
-  /** The bar: where the stages have gone, as the fog's way down would be, never back. */
-  const mark = () => { if (kind === 'fog') return; reach = Math.max(reach, goal(performance.now())); bar.style.transform = `scaleX(${reach.toFixed(3)})` }
-
   if (kind === 'fog') {
     size()
     addEventListener('resize', resize)
@@ -525,66 +532,149 @@
     if (kind === 'podium') podium()
     else cards(POSTCARDS.cards)
     addEventListener('resize', reframe)
-    mark()
   }
 
-  // Twenty seconds with no step and no progress, it says it is still going and offers a reload (#385): the fog creeping
-  // to 94% and stopping there said nothing at all.
+  const percent = root.querySelector('.percent'), eta = root.querySelector('.eta'), elapsed = root.querySelector('.elapsed')
+  const compile = root.querySelector('.compile'), jobs = new Set()
+  // A burst of short compiles costs at most one paint. Keep the longest
+  // running active name visible when other work finishes out of order.
+  let compileFrame = 0
+  const schedule = () => {
+    if (!compileFrame && !finishing && !over && !failed) compileFrame = requestAnimationFrame(() => { compileFrame = 0; mark() })
+  }
   const slow = root.querySelector('.slow')
   slow.querySelector('button').addEventListener('click', () => location.reload())
-  const STALL_MS = Number(asked.get('stall')) || 20_000
-  const stalled = setInterval(() => {
-    if (over || finishing || failed) { clearInterval(stalled); slow.hidden = true; return }
+  const testTimeout = Number(asked.get('stall'))
+  let timeout = 20_000, gatedWorld = false
+  const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+  const write = (el, text) => { if (el.textContent !== text) el.textContent = text }
+
+  // Opt-in, one timer per start. No assets, frame loop or separate input handler.
+  const reaction = root.querySelector('.reaction'), play = reaction.querySelector('button')
+  let lightTimer, greenAt = 0
+  const resetLight = (text) => {
+    clearTimeout(lightTimer)
+    greenAt = 0
+    play.dataset.light = ''
+    play.textContent = text
+  }
+  play.addEventListener('click', () => {
+    if (!slow.hidden || finishing || failed || over) return
+    if (play.dataset.light === 'wait') return resetLight('Too soon · Try again')
+    if (play.dataset.light === 'go') return resetLight(`${Math.round(performance.now() - greenAt)} ms · Try again`)
+    play.dataset.light = 'wait'
+    play.textContent = 'Wait for GO…'
+    lightTimer = setTimeout(() => {
+      play.dataset.light = 'go'
+      play.textContent = 'GO! Press now'
+      greenAt = performance.now()
+    }, 900 + Math.random() * 1600)
+  })
+
+  // Estimate from this visit's average rate of weighted work. Never count down
+  // on a stopped stage or predict a finish for an unmeasured handoff.
+  const mark = () => {
+    const now = hiddenAt ?? performance.now(), seconds = (now - started) / 1000
+    const fraction = goal(), value = Math.floor(fraction * 100 + 1e-8)
+    const stalled = !finishing && now - since >= (testTimeout > 0 ? testTimeout : timeout)
+    slow.hidden = !stalled
+    reaction.hidden = seconds < 2 || stalled || !!finishing
+    if (stalled && play.dataset.light) resetLight('Play a reaction test')
+    const remaining = fraction ? Math.ceil((since - started) / 1000 * (1 - fraction) / fraction) : 0
+    const estimate = finishing ? '' : stalled ? 'Waiting' : value === 99 ? 'Almost ready'
+      : seconds < 2 || reached < WORLD_STAGE || !remaining || now - since > 5000 ? 'Estimating…' : `~${clock(remaining)} left`
+    write(eta, estimate)
+    write(elapsed, clock(Math.floor(seconds)) + ' elapsed')
+    write(percent, value + '%')
+    const job = jobs.values().next().value
+    write(compile, job ? 'Compiling ' + job.label.split(/[/:]| \(/, 1)[0] : '')
+    const text = finishing ? 'Ready' : [value + '%', card.textContent, compile.textContent, estimate].filter(Boolean).join(', ')
+    meter.setAttribute('aria-valuenow', String(value))
+    meter.setAttribute('aria-valuetext', text)
+    bar.style.transform = `scaleX(${value / 100})`
+  }
+  mark()
+  const heartbeat = setInterval(mark, 1000)
+  const resume = () => {
+    const now = performance.now()
+    if (document.hidden) {
+      hiddenAt = now
+      resetLight('Play a reaction test')
+    } else if (hiddenAt !== null) {
+      started += now - hiddenAt
+      since = Math.min(now, since + now - hiddenAt)
+      hiddenAt = null
+      mark()
+    }
+  }
+  document.addEventListener('visibilitychange', resume)
+  const stop = () => {
+    clearInterval(heartbeat)
+    if (compileFrame) cancelAnimationFrame(compileFrame)
+    document.removeEventListener('visibilitychange', resume)
+    clearTimeout(lightTimer)
+    jobs.clear()
+    skipCallbacks.length = 0
+    root.inert = true
+  }
+  const advance = (index, part, detail, timeoutMs) => {
+    if (over || failed || finishing || index < reached || !Number.isFinite(part) || part < 0) return
+    const moved = index > reached
+    if (timeoutMs > 0) timeout = timeoutMs
+    const next = Math.min(1, part)
+    if (!moved && (next < share || (next === share && (!detail || detail === card.textContent)))) return
+    if (moved || next > share || (index < WORLD_STAGE && detail)) since = performance.now()
+    reached = index
+    share = next
+    if (moved) say(detail)
+    else if (detail) write(card, detail)
+    if (index === SHADERS_STAGE) syncSkip()
     mark()
-    if (slow.hidden && performance.now() - since > STALL_MS) slow.hidden = false
-  }, 1000)
+    if (filmPending && reached >= 1) startFilm()
+  }
   const triggerSkip = () => {
     if (shadersSkipped || finishing || over || failed) return
     shadersSkipped = true
     syncSkip()
     const cbs = skipCallbacks.splice(0)
-    if (cbs.length) {
-      for (const cb of cbs) { try { cb() } catch {} }
-    } else {
-      globalThis.villageLoading.done()
-    }
+    for (const cb of cbs) { try { cb() } catch {} }
   }
   skipBtn.addEventListener('click', triggerSkip)
   globalThis.villageLoading = {
-    step(stage) {
-      if (over || failed || finishing) return
-      if (stage === 'streets') {
-        if (reached < WORLD_STAGE) { reached = WORLD_STAGE; share = 0; since = performance.now(); say(); slow.hidden = true; mark(); if (filmPending) startFilm() }
-        return
-      }
-      const i = STAGES.findIndex(([s]) => s === stage)
-      if (i < 0 || i + 1 <= reached) return
-      reached = i + 1; share = 0; since = performance.now(); say(); slow.hidden = true; mark()
-      if (filmPending) startFilm()
+    step(stage, next) {
+      const i = stage === 'streets' ? WORLD_STAGE - 1 : STAGES.findIndex(([s]) => s === stage)
+      if (i >= reached) advance(i + 1, 0, next)
     },
-    progress(part) { if (!over && !failed && reached <= WORLD_STAGE && Number.isFinite(part) && part >= 0 && Math.min(1, part) > share) { share = Math.min(1, part); since = performance.now(); slow.hidden = true; mark() } },
-    stageProgress(stage, part) {
-      if (over || finishing || failed || !Number.isFinite(part) || part < 0) return
-      const idx = STAGES.findIndex(([s]) => s === stage)
-      if (idx < 0 || idx < reached) return
-      if (idx > reached) { reached = idx; share = 0; since = performance.now(); say(); if (filmPending) startFilm() }
-      const clamped = Math.min(1, part)
-      if (clamped > share) share = clamped
-      since = performance.now(); slow.hidden = true; mark(); syncSkip()
+    // Once the spawn gate owns the world, the legacy map's 96% hint
+    // cannot overtake the measured sector count.
+    progress(part) { if (!gatedWorld && reached <= WORLD_STAGE) advance(reached, part) },
+    stageProgress(stage, part, detail, timeoutMs) {
+      if (stage === 'world') gatedWorld = true
+      advance(STAGES.findIndex(([s]) => s === stage), part, detail, timeoutMs)
+    },
+    compiling(label) {
+      if (over || finishing || failed) return
+      const job = { label }
+      jobs.add(job)
+      schedule()
+      return () => {
+        if (!jobs.delete(job)) return
+        if (reached < WORLD_STAGE) since = performance.now()
+        schedule()
+      }
     },
     shaderProgress(done, total) {
-      if (over || finishing || shadersSkipped || failed) return
-      if (reached < SHADERS_STAGE) { reached = SHADERS_STAGE; share = 0; since = performance.now(); say(); if (filmPending) startFilm() }
-      const part = total > 0 ? Math.max(0, Math.min(1, done / total)) : 1
-      if (part > share) share = part
-      since = performance.now(); slow.hidden = true; mark(); syncSkip()
+      if (shadersSkipped || !Number.isInteger(done) || !Number.isInteger(total) || total <= 0 || done > total) return
+      // These are warmup steps, some of which cover multiple shaders. Leave
+      // the final tenth for providers, hidden frames and the GPU queue.
+      advance(SHADERS_STAGE, 0.9 * done / total, `Warming graphics · ${done}/${total}`)
     },
-    onSkipShaders(cb) { if (typeof cb !== 'function') return; if (shadersSkipped) { try { cb() } catch {}; return } skipCallbacks.push(cb) },
+    onSkipShaders(cb) { if (typeof cb !== 'function') return; if (shadersSkipped) { try { cb() } catch {}; return } skipCallbacks.push(cb); syncSkip() },
     view(eye) { if (over || failed) return; told = eye; if (kind === 'fog') size() },
     // The place is ready: from now every touch and key is the page's, while the last of the fog clears over it.
     done() {
       if (finishing || over || failed) return
-      finishing = performance.now(); reached = STAGES.length; say(); slow.hidden = true; root.classList.add('done'); free()
+      finishing = performance.now() || 1; reached = STAGES.length; stop(); say('Ready'); mark(); root.classList.add('done'); free()
       if (document.documentElement.hasAttribute('data-bay-run')) {
         root.replaceChildren()
         root.style.background = '#000'
@@ -592,7 +682,7 @@
         return
       }
       // A reel dissolves into the live picture under it, and goes.
-      if (kind !== 'fog') { mark(); root.classList.add('out'); if (document.hidden) remove(); else setTimeout(remove, still ? 350 : 950); return }
+      if (kind !== 'fog') { root.classList.add('out'); if (document.hidden) remove(); else setTimeout(remove, still ? 350 : 950); return }
       // The live picture is under its own; with none (or none come yet), the sky goes with the fog.
       if (picture) root.classList.add('bare')
       else if (!still) { root.style.transition = 'opacity 1.5s ease-in'; root.style.opacity = '0' }
@@ -602,10 +692,10 @@
     fail() {
       if (over || failed) return
       failed = true
-      free()
+      stop(); free()
       // (The site's notices read this, #81: nothing else is shown over why the realm did not open.)
       document.documentElement.dataset.failed = '1'
-      root.classList.add('failed'); root.removeAttribute('aria-valuenow'); root.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
+      root.classList.add('failed'); meter.removeAttribute('aria-valuenow'); meter.setAttribute('aria-valuetext', 'Could not open'); syncSkip()
       // (A reel stops where it is.)
       clearTimeout(filmDelay); filmPending = null
       if (kind !== 'fog') { clearTimeout(ticking); film?.pause(); for (const x of reel.getAnimations({ subtree: true })) x.pause(); return }

@@ -1313,9 +1313,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     waitGpuWorkDone: () => (gpuSvc.device?.queue.onSubmittedWorkDone?.().then(() => undefined, () => undefined) ?? Promise.resolve()),
     markPipelinesReadyFinal: () => pipelines.markShadersReadyFinal(),
     loader: {
-      step: (s) => loading.step(s),
-      stageProgress: (s, part) => loading.stageProgress?.(s, part),
-      shaderProgress: (done, total) => loading.shaderProgress?.(done, total),
+      step: (s) => loading.step(s, s === 'shaders' ? (arrivalAsked ? 'Opening the city map' : 'Opening the street view') : undefined),
+      stageProgress: (...args) => loading.stageProgress?.(...args),
     },
     isStopped: () => deviceLoss.isLost() || gpuSvc.gpuGeneration !== bootGen || ctx.signal.aborted,
     stageTimeoutMs: phone ? 45_000 : 30_000,

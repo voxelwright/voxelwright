@@ -765,6 +765,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const MAIN_KEEPS = BUDGET.mainKeeps
   const MOVER_KEEPS = BUDGET.moverKeeps
   const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
+  loading.stageProgress?.('engine', 0, 'Starting city workers')
   const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
   const applyMainBudget = (cur: Core) => {
     if (typeof cur.world_budget === 'function') cur.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
@@ -1183,16 +1184,18 @@ export interface BootShell extends LobbyJoinResult, BootWorldResult {
 export async function bootEngineShell(deps: BootEngineShellDeps): Promise<BootShell> {
   deps.report.env = environment()
   const lobby = await resolveLobbyJoin({ query: deps.query, over: deps.over, controls: deps.controls, place: deps.place })
+  loading.stageProgress?.('gpu', 0, 'Opening graphics and loading the engine')
   const { gpu, innerInit } = await openGpuAndCore()
   let bootLost = false
   gpu.onLost(() => { bootLost = true })
   const isBootLost = () => bootLost || deps.isLost()
   try {
     initPipelineRegistry(gpu.device, {
+      onBootCompile: loading.compiling,
       mode: deps.stageWorkbench ? 'studio' : deps.podiumActive ? 'podium' : 'play',
     })
     if (isBootLost()) throw new Error('WebGPU device lost during startup')
-    loading.step('gpu')
+    loading.step('gpu', 'Checking graphics settings')
     const worldBoot = await bootWorldAndConfig({
       gpu,
       innerInit,

@@ -50,6 +50,7 @@ async function runUnitChecks() {
   {
     const events = []
     const steps = []
+    const reports = []
     let sectorsReady = 0
     const sectorsTotal = 10
     let surveyReady = false
@@ -114,8 +115,7 @@ async function runUnitChecks() {
       },
       loader: {
         step: (s) => { steps.push(s); events.push(`step:${s}`) },
-        stageProgress: () => {},
-        shaderProgress: () => {},
+        stageProgress: (...args) => reports.push(args),
       },
     })
 
@@ -173,6 +173,10 @@ async function runUnitChecks() {
       steps.join(',') === 'world,fleet,shaders',
       `loader steps emitted strictly in order (${steps.join(' -> ')})`,
     )
+    check(reports.some(([stage, , detail, timeout]) => stage === 'world' && detail && timeout === 5000)
+      && reports.some(([, , detail]) => detail?.includes('/10'))
+      && reports.some(([, , detail]) => detail === 'Drawing the first frames')
+      && reports.at(-1)[2] === 'Finishing the first frames', 'gate reports the timeout, live sector count, warm frames and queue drain')
     const idxShaders = events.indexOf('shaders-done')
     const idxProvider = events.indexOf('provider-warm')
     const idxHidden = events.indexOf('hidden-frames:2')

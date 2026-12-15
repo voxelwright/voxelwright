@@ -632,3 +632,27 @@ test('priority scheduling and max-1-heavy cap keep lightweight compiles moving b
   assert.equal(active, 0)
   assert.equal(peakHeavy, 1, 'never more than 1 heavy march-shade compile in flight concurrently')
 })
+
+test('boot observer follows actual compile slots, including rejection, and detaches at handoff', async () => {
+  const blocked = Promise.withResolvers()
+  const active = new Set()
+  const device = makeMockDevice({ asyncGate: ({ label }) => label === 'march night' ? blocked.promise : undefined })
+  initPipelineRegistry(device, {
+    maxConcurrentCompiles: 1,
+    onBootCompile(label) {
+      active.add(label)
+      return () => active.delete(label)
+    },
+  })
+  const first = createRenderPipelineAsync(device, { label: 'march night' }, { warmPhase: 'boot' })
+  const next = createComputePipelineAsync(device, { label: 'sky' }, { warmPhase: 'first5m' })
+  assert.deepEqual([...active], ['march night'])
+  blocked.reject(new Error('compile error'))
+  await assert.rejects(first, /compile error/)
+  await next
+  assert.equal(active.size, 0)
+  markLoaderDismissed(device)
+  const later = createRenderPipelineAsync(device, { label: 'late' }, { warmPhase: 'lazy' })
+  assert.equal(active.size, 0)
+  await later
+})
