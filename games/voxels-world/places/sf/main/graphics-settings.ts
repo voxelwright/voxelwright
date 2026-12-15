@@ -610,8 +610,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   }
 
   const setUpscaleMode = (next: UpscaleMode, keep = true) => {
-    if (keep) userSetUpscale = true
     if (!(UPSCALE_MODES as readonly string[]).includes(next)) return
+    if (keep) { userSetUpscale = true; previewTsr = false }
     const taaPass = getTaaPass()
     if (next !== 'off' && !taaPass && hasCompute) {
       upscaleMode = next
@@ -1116,7 +1116,10 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     get activeMaxCanvasPixels() { return activeMaxCanvasPixels },
     get autoTier() { return autoTier },
     get upscaleMode() { return upscaleMode },
-    set upscaleMode(m: UpscaleMode) { upscaleMode = m },
+    set upscaleMode(m: UpscaleMode) {
+      upscaleMode = m
+      if (m === 'off') previewTsr = false // Also called when lazy TAA initialization fails.
+    },
     get pendingUpscaleMode() { return pendingUpscaleMode },
     set pendingUpscaleMode(m: UpscaleMode) { pendingUpscaleMode = m },
     get taaEnabled() { return taaEnabled },

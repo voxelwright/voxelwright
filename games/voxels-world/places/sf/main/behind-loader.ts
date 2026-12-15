@@ -43,3 +43,14 @@ export const headway = (lower: boolean, stallMs = STALL_MS) => {
   }
   return Object.assign(on, { reset: () => { best = lower ? Infinity : -Infinity } })
 }
+
+/** A slow boot may outlast the handoff watchdog. Leave both compilation and retry to the gate,
+ * then lift a stuck cover once the gate has passed. The caller cancels on ordinary dismissal. */
+export function handoffFallback(delayMs: number, ready: () => boolean, dismiss: () => void) {
+  const check = () => {
+    if (ready()) dismiss()
+    else timer = setTimeout(check, 10_000)
+  }
+  let timer = setTimeout(check, delayMs)
+  return () => clearTimeout(timer)
+}

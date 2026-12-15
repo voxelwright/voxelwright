@@ -5,7 +5,8 @@
 // The page check (test/arrival-ready.mjs) runs it in San Francisco.
 //
 //   node test/behind-loader.mjs
-import { STALL_MS, behind, behindNames, behindSettled, headway } from '../places/sf/main/behind-loader.ts'
+import { mock } from 'node:test'
+import { handoffFallback, STALL_MS, behind, behindNames, behindSettled, headway } from '../places/sf/main/behind-loader.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -50,6 +51,23 @@ console.log('headway')
   const life = headway(false)
   check(life(0, 0) && !life(0, STALL_MS), 'street life that never comes (its index failed) is not waited for after STALL_MS')
   check(life(3, STALL_MS + 1) && life(3, 2 * STALL_MS), 'street life arriving is waited for')
+}
+
+{
+  mock.timers.enable({ apis: ['setTimeout'] })
+  let ready = false, dismissed = 0
+  const start = () => handoffFallback(120_000, () => ready, () => dismissed++)
+  start()
+  mock.timers.tick(120_000)
+  check(!dismissed, 'a slow shader batch keeps the loader after the shell deadline')
+  ready = true
+  mock.timers.tick(10_000)
+  check(dismissed === 1, 'the fallback still covers a stuck handoff after a slow boot')
+  const cancel = start()
+  cancel()
+  mock.timers.tick(120_000)
+  check(dismissed === 1, 'a normal handoff cancels the fallback')
+  mock.timers.reset()
 }
 
 console.warn = warn

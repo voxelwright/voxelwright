@@ -4,7 +4,7 @@ import { strict as assert } from 'node:assert'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
-import { assertStarterPaint } from '../../../engine/test/lib/car-inspection.mjs'
+import { assertStablePaint, assertStarterPaint } from '../../../engine/test/lib/car-inspection.mjs'
 import { parseQualityTier } from '../../../engine/page/perf-mode.ts'
 import { plain } from '../../../engine/player/serve.mjs'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
@@ -40,7 +40,16 @@ const shot = async name => {
   const inspect = name === 'hoshi_wrt' && !has('phone') && !has('quality') && !has('service') && !has('replay')
   if (!inspect && !has('shots')) return
   const png = await page.screenshot(has('shots') ? { path: join(out, name + '.png') } : {})
-  if (inspect) assertStarterPaint(png)
+  if (inspect) {
+    assertStarterPaint(png)
+    let previous = png
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const next = await page.screenshot()
+      assertStablePaint(previous, next)
+      previous = next
+    }
+  }
 }
 const read = () => page.evaluate(() => {
   const e = globalThis.engine, hero = e.alive.riding && e.alive.pieces(e.alive.riding).worn[0]?.hero

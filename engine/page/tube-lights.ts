@@ -224,10 +224,13 @@ fn evalTubeLights(
 }
 
 fn evalTubeGlass(p: vec3f, n: vec3f, rd: vec3f, mirror: f32) -> vec3f {
+  return evalTubeReflection(p, n, rd, mirror, 0.013);
+}
+
+fn evalTubeReflection(p: vec3f, n: vec3f, rd: vec3f, mirror: f32, alpha: f32) -> vec3f {
   let nTubes = u32(tubeLights.header.x + 0.5);
   if (nTubes == 0u || mirror <= 0.001) { return vec3f(0.0); }
   let rVec = reflect(rd, n);
-  let alpha = 0.013;
   let a2 = alpha * alpha;
   let alphaSoft = 0.042;
   let as2 = alphaSoft * alphaSoft;

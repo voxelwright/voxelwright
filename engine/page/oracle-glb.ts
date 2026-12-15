@@ -496,6 +496,11 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let nLen = length(nSrc);
   let nRaw = select(vec3f(0.0, 1.0, 0.0), nSrc / max(nLen, 1e-6), nLen > 1e-6);
   var n = nRaw * select(-1.0, 1.0, front);
+  // Integrate the reflected strip over a pixel on curved lacquer. Measure before rain, damage
+  // and detail branches so the derivatives have uniform control flow. Keep glass and trim sharp.
+  let dxN = dpdx(n);
+  let dyN = dpdy(n);
+  let coatVariance = min(0.0012, (dot(dxN, dxN) + dot(dyN, dyN)) / 12.0);
   let v = normalize(u.eye.xyz - in.world);
   let l = u.sun.xyz;
   // The world's shadow on this point (a hook: the source view has no world, the street's mesh car reads the sun's maps).
@@ -657,7 +662,8 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
     skyCoat = evalZebraDome(reflectionDir, coatR * coatR) * environmentGain;
   } else if (tubeLights.header.y > 0.15) {
     let sbGain = environmentGain * knobs.lighting0.w;
-    sky += evalStudioSoftboxes(anchorP, reflectionDir, rough) * sbGain;
+    // Bare metal has no diffuse lobe. Include the room bounce between the bright panels.
+    sky += (evalStudioSoftboxes(anchorP, reflectionDir, rough) + vec3f(0.085 * metal * (1.0 - paintMask))) * sbGain;
     skyCoat += evalStudioSoftboxes(anchorP, reflectionDir, coatR) * sbGain;
   } else if (studio > 0.11) {
     // Street / outdoor environment hook: real envProbeTex cubemap + sky SH irradiance + chassis/specular AO.
@@ -674,7 +680,8 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
     * coatTransDiff * knobs.lighting0.w * 0.32 * exposure;
   var coatTerm = vec3f(0.0);
   if (coat > 0.001) {
-    let studioCoat = evalTubeGlass(anchorP, n, -v, coatV) * knobs.lighting0.w;
+    let width = sqrt(0.013 * 0.013 + paintMask * (coatVariance + 0.00021));
+    let studioCoat = evalTubeReflection(anchorP, n, -v, coatV * sqrt(0.013 / width), width) * knobs.lighting0.w;
     coatTerm = (directCoat + skyCoat * coatV + studioCoat) * reflectGain * exposure;
   }
   // Retro-reflection on mask.a reflectors under nearby headlights / view-aligned lights.

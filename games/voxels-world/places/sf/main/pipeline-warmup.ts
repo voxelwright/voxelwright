@@ -9,6 +9,7 @@ import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Marcher } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
+import { headway } from './behind-loader.ts'
 import type { ShaderWarmupProvider } from './boot-gate.ts'
 import {
   getPipelineRegistrySnapshot,
@@ -460,18 +461,18 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
 
     // One slice can wait for a whole batch of async driver compiles. Count completions, never submissions.
     const deadline = performance.now() + maxMs
+    // A single cold night variant took 54 s on integrated graphics. Allow another normal boot stage for contention.
+    const stallMs = 90_000
     const progress = () => compiledSlices + getPipelineRegistrySnapshot(device).totalCompiled
-    let lastProgress = progress()
-    let lastAdvance = performance.now()
+    const advancing = headway(false, stallMs)
+    advancing(progress(), performance.now())
     const checkProgress = () => {
       const now = performance.now()
-      const count = progress()
-      if (count > lastProgress) { lastProgress = count; lastAdvance = now }
-      const remaining = Math.min(deadline - now, 65_000 - (now - lastAdvance))
-      if (remaining <= 0) doneNow(true)
+      const remaining = deadline - now
+      if (remaining <= 0 || !advancing(progress(), now)) doneNow(true)
       else timer = setTimeout(checkProgress, Math.min(remaining, 1000))
     }
-    timer = maxMs <= 65_000 ? setTimeout(() => doneNow(true), maxMs) : setTimeout(checkProgress, 1000)
+    timer = maxMs <= stallMs ? setTimeout(() => doneNow(true), maxMs) : setTimeout(checkProgress, 1000)
 
     loaderLoopPromise = runPacedSlices(slices, {
       startIndex: nextSliceIndex,

@@ -7,7 +7,7 @@ import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, PUBLIC_RELEASE } from '../../../../../engine/page/local.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import type { EnginePlugin } from '../../../../../engine/runtime/create-engine.ts'
-import { behind } from './behind-loader.ts'
+import { behind, handoffFallback } from './behind-loader.ts'
 import { hasSupportedIntroScript } from './boot.ts'
 import type { GameServices } from './services.ts'
 import type { LoadGameplay } from './gameplay-loader.ts'
@@ -82,13 +82,14 @@ export function buildAppShellPlugin(
           // Unlock behind-loader subsystems immediately so `BootGate` (driven from `tier2.ts`) can overlap world tiles,
           // street-life cars, HUD, audio, and shaders while keeping the loading cover opaque until all 4 pillars pass (#1611).
           pipelines.releaseBehindLoader()
-          const fallback = setTimeout(() => {
-            // A running gate owns its deadlines and failure screen. Dismissing here cancels in-flight shader slices.
-            if (gpuSvc.bootGate && !gpuSvc.bootGate.ready) return
-            gpuSvc.bootGate?.markDismissed()
-            pipelines.finishLoading()
-          }, env.phone ? 160_000 : 120_000)
-          void pipelines.loaderDone.then(() => clearTimeout(fallback))
+          const cancelFallback = handoffFallback(env.phone ? 160_000 : 120_000,
+            () => !gpuSvc.bootGate || gpuSvc.bootGate.ready,
+            () => {
+              gpuSvc.bootGate?.markDismissed()
+              pipelines.finishLoading()
+            })
+          ctx.signal.addEventListener('abort', cancelFallback, { once: true })
+          void pipelines.loaderDone.then(cancelFallback)
           void pipelines.loaderDone.then(() => new Promise((r) => setTimeout(r, 1000))).then(() => env.pwa.registerSw())
         } else {
           void pipelines.nearPicture.then(async () => {
