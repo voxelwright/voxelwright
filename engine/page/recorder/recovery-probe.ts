@@ -510,6 +510,7 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
         ? opts.windowTarget
         : (typeof window !== 'undefined' ? window : null)
       const docObj = docObjDefault()
+      pageHidden = Boolean(docObj?.hidden)
 
       const installers: (() => () => void)[] = []
       if (docObj && typeof docObj.addEventListener === 'function') {
