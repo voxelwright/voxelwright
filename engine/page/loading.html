@@ -45,7 +45,10 @@
   #loading .bar i { display: block; height: 100%; background: #ff4f24; box-shadow: inset 0 1px #ffb194; transform-origin: left; transform: scaleX(0); }
   #loading .readout { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 500 13px/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #d5dae1; }
   #loading .percent { font-size: 18px; color: #f4f1ea; }
-  #loading .elapsed { margin-left: auto; }
+  #loading .timer { margin-left: auto; display: inline-flex; align-items: center; }
+  #loading .digits { display: flex; overflow: hidden; height: 18px; line-height: 18px; white-space: pre; }
+  #loading .digits span { align-self: start; }
+  #loading .digits + .elapsed { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #loading .job { min-height: 2.7em; overflow-wrap: anywhere; font: 500 14px/1.35 system-ui, sans-serif; }
   #loading .compile { color: #cfd6df; font-size: 13px; }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
@@ -54,7 +57,7 @@
   #loading .car-feature[hidden] { display: none; }
   #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; overflow-wrap: anywhere; }
   #loading p { margin: 0; font-variant-numeric: tabular-nums; }
-  #loading .elapsed::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
+  #loading .timer::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
   #loading.done { pointer-events: none; }
   #loading.bare { background: none; }
   #loading.done .card { opacity: 0; translate: 0 6px; }
@@ -98,7 +101,7 @@
     #loading .card > .reaction { grid-area: 1 / 2 / 6 / 3; align-self: end; }
     #loading .card > .skip { grid-column: 1 / -1; }
   }
-  @media (prefers-reduced-motion: reduce) { #loading .elapsed::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
+  @media (prefers-reduced-motion: reduce) { #loading .timer::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
 <div id="loading" data-loader="fog" tabindex="-1">
   <canvas aria-hidden="true"></canvas>
@@ -107,7 +110,7 @@
     <div class="car-feature" hidden><img class="car-brand-mark" alt="" width="36" height="36" fetchpriority="low"><span></span></div>
     <div class="job"><p></p><div class="compile"></div></div>
     <div class="bar" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
-    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="elapsed"></span></div>
+    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="timer"><span class="elapsed"></span></span></div>
     <div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div>
     <div class="reaction" hidden><button type="button" aria-live="polite">Play a reaction test</button></div>
   </div>
@@ -147,7 +150,8 @@
   }
   const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')
 
-  let started = performance.now(), hiddenAt = document.hidden ? started : null
+  const started = performance.now()
+  let hiddenAt = document.hidden ? started : null
   let reached = 0, share = 0, since = started, finishing = 0, over = false, failed = false, shadersSkipped = false
   const skipCallbacks = []
   /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order. */
@@ -548,6 +552,35 @@
   const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
   const write = (el, text) => { if (el.textContent !== text) el.textContent = text }
 
+  // Four short strips tick on the compositor through synchronous startup work.
+  // Whole-second cuts only, even under reduced motion. Keep real text for
+  // assistive technology and as a fallback when animation is unavailable.
+  const digits = document.createElement('span')
+  const ticks = []
+  if (digits.animate) {
+    digits.className = 'digits'
+    digits.setAttribute('aria-hidden', 'true')
+    elapsed.before(digits)
+    const column = (count, period) => {
+      const strip = digits.appendChild(document.createElement('span'))
+      strip.textContent = Array.from({ length: count }, (_, i) => i).join('\n')
+      const tick = strip.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-100%)' }],
+        { duration: count * period, easing: `steps(${count})`, iterations: Infinity })
+      tick.startTime = started
+      ticks.push(tick)
+    }
+    column(10, 600000)
+    column(10, 60000)
+    digits.append(':')
+    column(6, 10000)
+    column(10, 1000)
+    digits.append(' elapsed')
+  }
+  const stopClock = () => {
+    for (const tick of ticks) tick.cancel()
+    digits.remove()
+  }
+
   // Opt-in, one timer per start. No assets, frame loop or separate input handler.
   const reaction = root.querySelector('.reaction'), play = reaction.querySelector('button')
   let lightTimer, greenAt = 0
@@ -570,22 +603,78 @@
     }, 900 + Math.random() * 1600)
   })
 
-  // A city arrival can spend a fixed wait on traffic even on a fast connection.
-  // Predict only the work up to handoff from the measured loading rate.
-  const beforeHandoff = 1 - STAGES[SHADERS_STAGE + 1][2]
-  let arrivalMs = 0
-  // Estimate from this visit's average rate of weighted work. Never count down
-  // on a stopped stage or predict a finish for an unmeasured handoff.
+  // Durations are independent of the bar weights. First-visit ranges (seconds)
+  // come from local SF launches at 25–200 Mbit/s (#1808). The last complete
+  // visit supplies per-stage times. Only reuse its handoff for the same route.
+  const initial = { gpu: [1, 12], engine: [1, 2], skyline: [0, 0], world: [6, 16], fleet: [0, 1], shaders: [0.8, 6] }
+  const timingKey = 'voxelwright.loadingTimes.v1'
+  const previous = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(timingKey))
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) return saved
+    } catch {}
+    return {}
+  })()
+  const measured = {}
+  let stageStart = started, arrivalMs, interrupted = document.hidden
+  const recordStage = (now) => {
+    const name = STAGES[reached][0]
+    measured[name] = Math.round(now - stageStart)
+    stageStart = now
+  }
+  const remember = (now) => {
+    if (interrupted || shadersSkipped || reached !== SHADERS_STAGE + 1 || !measured.world || !measured.shaders) return
+    recordStage(now)
+    measured.map = !!arrivalMs
+    try { localStorage.setItem(timingKey, JSON.stringify(measured)) } catch {}
+  }
+  const forecast = (now) => {
+    const budget = (arrivalMs ?? 5000) / 1000
+    let low = 0, high = 0
+    for (let i = reached; i < STAGES.length; i++) {
+      const name = STAGES[i][0], handoff = name === 'handoff'
+      const sample = previous[name]
+      const known = Number.isFinite(sample) && sample >= 0 && sample < 600000
+        && (!handoff || arrivalMs === undefined || previous.map === !!arrivalMs)
+      let [min, max] = known ? [sample / 1000, sample / 1000] : handoff ? [budget, budget] : initial[name]
+      // Cached sectors can make the next visit much faster. Keep the fast
+      // end of the range until this visit supplies its own sector timings.
+      if (known && i === WORLD_STAGE) min = Math.min(min, initial.world[0])
+      if (i === reached) {
+        const spent = (now - stageStart) / 1000
+        // Fleet items run in parallel. Handoff's halfway marker is a status
+        // change, not a measurement of the remaining traffic wait.
+        if (!handoff && share > 0) {
+          const observed = (since - stageStart) / 1000
+          // Blend the expected duration with this stage's measured pace.
+          // At 25% through, the observation accounts for 25% of the forecast.
+          const timed = (i === WORLD_STAGE || i === SHADERS_STAGE) && observed > 0
+          const adjust = (total) => {
+            const duration = timed ? total * (1 - share) + observed : total
+            return observed + (1 - share) * duration
+          }
+          min = adjust(min)
+          max = adjust(max)
+        }
+        min = Math.max(0, min - spent)
+        max = Math.max(0, max - spent)
+      }
+      low += min
+      high += max
+    }
+    if (high <= 0) return 'Finishing up'
+    if (high - low < 2) return `~${clock(Math.max(1, Math.round((low + high) / 2)))} left`
+    return `${clock(Math.max(1, Math.floor(low)))}–${clock(Math.ceil(high))} left`
+  }
   const mark = () => {
-    const now = hiddenAt ?? performance.now(), seconds = (now - started) / 1000
+    const now = performance.now(), seconds = (now - started) / 1000
     const fraction = goal(), value = Math.floor(fraction * 100 + 1e-8)
     const stalled = !finishing && now - lastWork >= (testTimeout > 0 ? testTimeout : timeout)
     reaction.hidden = seconds < 2 || !!finishing
-    const remaining = fraction ? Math.ceil(((since - started) * beforeHandoff / fraction + arrivalMs) / 1000 - seconds) : 0
-    const estimate = finishing ? '' : stalled ? 'Waiting'
-      : seconds < 2 || reached < WORLD_STAGE || reached > SHADERS_STAGE || remaining <= 0 || now - since > 5000 ? 'Estimating…' : `~${clock(remaining)} left`
+    const estimate = finishing ? '' : stalled ? 'Waiting' : forecast(now)
     write(eta, estimate)
-    write(elapsed, clock(Math.floor(seconds)) + ' elapsed')
+    if (seconds >= 6000 && digits.isConnected) stopClock()
+    write(elapsed, clock(Math.floor(seconds)).padStart(5, '0') + ' elapsed')
     write(percent, value + '%')
     const job = jobs.values().next().value
     write(compile, job ? 'Compiling shader · ' + job.label.split(/[/:]| \(/, 1)[0] : '')
@@ -599,11 +688,10 @@
   const resume = () => {
     const now = performance.now()
     if (document.hidden) {
+      interrupted = true
       hiddenAt = now
       resetLight('Play a reaction test')
     } else if (hiddenAt !== null) {
-      started += now - hiddenAt
-      since = Math.min(now, since + now - hiddenAt)
       lastWork = Math.min(now, lastWork + now - hiddenAt)
       hiddenAt = null
       mark()
@@ -613,6 +701,7 @@
   const stop = () => {
     resources?.disconnect()
     clearInterval(heartbeat)
+    stopClock()
     if (compileFrame) cancelAnimationFrame(compileFrame)
     document.removeEventListener('visibilitychange', resume)
     clearTimeout(lightTimer)
@@ -627,13 +716,14 @@
     root.inert = true
   }
   const advance = (index, part, detail, timeoutMs) => {
-    if (over || failed || finishing || index < reached || !Number.isFinite(part) || part < 0) return
+    if (over || failed || finishing || index >= STAGES.length || index < reached || !Number.isFinite(part) || part < 0) return
     const moved = index > reached
     if (timeoutMs > 0) timeout = timeoutMs
     const next = Math.min(1, part)
     if (!moved && (next < share || (next === share && (!detail || detail === card.textContent)))) return
     if (moved || next > share) since = lastWork = performance.now()
     else if (index < WORLD_STAGE && detail) lastWork = performance.now()
+    if (moved) recordStage(since)
     if (index > 0) resources?.disconnect()
     reached = index
     share = next
@@ -663,7 +753,7 @@
       if (stage === 'world') gatedWorld = true
       advance(STAGES.findIndex(([s]) => s === stage), part, detail, timeoutMs)
     },
-    arrivalEstimate(ms) { arrivalMs = ms },
+    arrivalEstimate(ms) { if (Number.isFinite(ms) && ms >= 0) arrivalMs = ms },
     compiling(label) {
       if (over || finishing || failed) return
       const job = { label }
@@ -686,7 +776,9 @@
     // The place is ready: from now every touch and key is the page's, while the last of the fog clears over it.
     done() {
       if (finishing || over || failed) return
-      finishing = performance.now() || 1; reached = STAGES.length; stop(); say('Ready'); mark(); root.classList.add('done'); free()
+      finishing = performance.now() || 1
+      remember(finishing)
+      reached = STAGES.length; stop(); say('Ready'); mark(); root.classList.add('done'); free()
       if (document.documentElement.hasAttribute('data-bay-run')) {
         root.replaceChildren()
         root.style.background = '#000'
