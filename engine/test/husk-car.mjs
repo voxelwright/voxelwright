@@ -452,11 +452,13 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     const hs = createHuskStreet(dev, ['rove', 'patrol'], { variant: 'phone' })
     // 1. Over-budget desktop pack is rejected on phone and its GPU resources are immediately destroyed.
     await assert.rejects(() => hs.loadModel('rove', '/big.bin'), /over 30 MB phone budget/)
+    assert.match(hs.packError('rove'), /over 30 MB phone budget/, 'a failed pack does not leave the starter waiting')
     assert.ok(dev.destroyed.includes('husk-vertex') && dev.destroyed.some((l) => l.startsWith('husk-colour')), 'rejected over-budget phone pack destroys all allocated GPU buffers and textures')
 
     // 2. Two <=30 MB phone packs (one uncut, one with glass pane) load, match pack-side `huskGpuBytes` byte-for-byte,
     // and step strictly <=1 upload call per frame across both models.
     const r1 = await hs.loadModel('rove', '/p1.phone.bin')
+    assert.equal(hs.packError('rove'), null, 'a new request clears the previous error')
     const r2 = await hs.loadModel('patrol', '/p2.phone.bin')
     assert.ok(r1.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES && r2.gpuBytes <= huskCar.HUSK_PHONE_MAX_BYTES)
     assert.equal(r1.gpuBytes, huskPack.huskGpuBytes(smallPhonePack).total, 'loader gpuBytes matches huskGpuBytes byte-for-byte on uncut phone pack')

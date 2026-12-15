@@ -1022,7 +1022,13 @@ export function living(o: LivingOptions): Living {
       return orig?.hero?.root.driverDoor?.(thing.motor.front, orig.low, orig.per)
     },
     heroStatus: (thing) => {
-      if (thing.husk) return { status: huskStreet()?.hasFullPackReady?.(thing.husk.id, true) ? 'ready' : 'loading' }
+      // Restored vehicles can carry a secondary HSK1 reference beside a
+      // mounted hero. Only a coarse-only Factory car waits on the street pack.
+      if (thing.husk && thing.coarseMesh && !thing.hero) {
+        const hs = huskStreet(), error = hs?.packError?.(thing.husk.id)
+        if (error) return { status: 'failed', error }
+        return { status: hs?.hasFullPackReady?.(thing.husk.id, true) ? 'ready' : 'loading' }
+      }
       return heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' }
     },
     arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return ls.heroRenderer?.occupancyWrites() ?? null } },

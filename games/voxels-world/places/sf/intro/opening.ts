@@ -16,10 +16,11 @@ export const OPENING_WAIT_S = 90
 export async function waitForOpeningCar(alive: Pick<Living, 'heroStatus' | 'pieces'>, car: Thing, live: () => boolean = () => true) {
   const until = performance.now() + OPENING_WAIT_S * 1000
   while (car.alive && live()) {
-    const status = car.hero || car.husk ? alive.heroStatus(car).status : 'ready'
+    const factory = car.coarseMesh && car.husk && !car.hero
+    const status = car.hero || factory ? alive.heroStatus(car).status : 'ready'
     // A streamed Factory pack can still be uploading after the solver
     // starts. The mesh pass hides this exact body's cells when it takes over.
-    if (car.state && status === 'ready' && (!car.husk || alive.pieces(car).body?.meshDrawn)) return true
+    if (car.state && status === 'ready' && (!factory || alive.pieces(car).body?.meshDrawn)) return true
     if (status === 'failed' || performance.now() >= until) return false
     await new Promise(requestAnimationFrame)
   }

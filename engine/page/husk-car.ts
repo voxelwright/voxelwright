@@ -501,6 +501,8 @@ export interface HuskStreetPass {
   readonly fleetLod2Bytes?: number
   /** True when `name` has a full HSK1 `.bin` pack on the GPU. The starter picker waits for all its levels, including the close-up. */
   hasFullPackReady?(name: string, allLevels?: boolean): boolean
+  /** Terminal load or upload failure for this model, cleared by a new request. */
+  packError?(name: string): string | null
   /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */
   demoteToLod2?(name: string): boolean
   /** Releases GPU resources for all loaded models (#1495). */

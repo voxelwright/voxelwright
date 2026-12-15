@@ -79,7 +79,7 @@ test('a cold first car can finish loading after 30 seconds without concealing a 
 
 test('the picker withholds a Factory car until the renderer replaces its collision body', async t => {
   const body = { meshDrawn: false }
-  const car = { alive: true, state: {}, husk: { id: 'hoshi_wrt' } }
+  const car = { alive: true, state: {}, coarseMesh: {}, husk: { id: 'hoshi_wrt' } }
   let frames = 0
   const alive = {
     heroStatus: () => ({ status: frames ? 'ready' : 'loading' }),
@@ -93,6 +93,8 @@ test('the picker withholds a Factory car until the renderer replaces its collisi
   globalThis.requestAnimationFrame = cb => { assert.ok(++frames <= 2); body.meshDrawn = frames === 2; cb(0) }
   assert.equal(await waitForOpeningCar(alive, car), true)
   assert.ok(body.meshDrawn)
+  alive.heroStatus = () => ({ status: 'failed' })
+  assert.equal(await waitForOpeningCar(alive, car), false, 'fail immediately if the model could not load')
 })
 
 test('each confirmed starter publishes the ID, paint, one car and recovery point together', async () => {

@@ -147,6 +147,7 @@ interface ShadowCascadePlan {
 interface ModelSlot {
   readonly name: string
   slice: HuskSlices | null
+  loadError: string | null
   loaded: HuskLoaded | null
   lampAt: VehicleLampAt | null
   url: string | null
@@ -226,6 +227,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     const slot: ModelSlot = {
       name: modelName,
       slice: null,
+      loadError: null,
       loaded: null,
       lampAt: null,
       url: null,
@@ -1621,6 +1623,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   }
 
   async function loadModel(modelName: string, urls: string | readonly string[]): Promise<HuskLoadResult> {
+    const slot = byName.get(modelName) ?? makeSlot(modelName)
+    slot.loadError = null
     const candidates = typeof urls === 'string' ? [urls] : urls
     let next: HuskSlices | null = null
     let chosenUrl = ''
@@ -1628,16 +1632,21 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     for (const url of candidates) {
       try { next = await gpu.loadSliced(url); chosenUrl = url; break } catch (e) { lastErr = e }
     }
-    if (!next) throw lastErr instanceof Error ? lastErr : new Error(`husk pack load failed for ${modelName}`)
+    if (!next) {
+      const error = lastErr instanceof Error ? lastErr : new Error(`husk pack load failed for ${modelName}`)
+      if (!slot.loaded) slot.loadError = error.message
+      throw error
+    }
     const gpuBytes = loadedGpuBytes(next.loaded)
     // Defensive runtime safety net (packHusk enforces <= 30 MB at build time and huskPackUrls requests `.phone.bin`
     // only on phone; because `husk-view.ts` `loadSliced` allocates before returning, reject and immediately destroy
     // buffers/textures if an over-budget pack somehow arrives on phone).
     if (variant === 'phone' && gpuBytes > HUSK_PHONE_MAX_BYTES) {
       gpu.destroy(next.loaded)
-      throw new Error(`husk pack ${modelName} (${chosenUrl}) allocates ${(gpuBytes / 1e6).toFixed(2)} MB GPU, over ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB phone budget`)
+      const error = new Error(`husk pack ${modelName} (${chosenUrl}) allocates ${(gpuBytes / 1e6).toFixed(2)} MB GPU, over ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB phone budget`)
+      if (!slot.loaded) slot.loadError = error.message
+      throw error
     }
-    const slot = byName.get(modelName) ?? makeSlot(modelName)
     if (slot.loaded) {
       gpu.destroy(slot.loaded)
       megaOpaqueGroups.clear()
@@ -1816,6 +1825,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     get fleetLod2Bytes() { return fleetLod2InfoNow?.gpuBytes ?? 0 },
     preloadFleetLod2,
     hasFullPackReady,
+    packError(name) {
+      const slot = byName.get(name)
+      return slot?.loadError ?? slot?.slice?.failed() ?? null
+    },
     demoteToLod2,
     get hasVisible() { return totalVisible > 0 },
     ownsPiece(piece) { return hidden.has(piece) },
