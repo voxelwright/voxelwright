@@ -748,6 +748,42 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       })
       check(cut, 'the opening releases input and clears its black cover on the second frame')
     }
+    if (kind === 'fog') {
+      // Read the presented digits during a long task, before JS can catch up.
+      // Hold everything behind the clock still, including the heartbeat dot.
+      await page.setViewportSize({ width: 420, height: 290 })
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.reload()
+      await page.addStyleTag({ content: '#loading canvas { display: none }' })
+      await page.locator('#loading .reaction button').waitFor({ state: 'visible' })
+      const box = await page.locator('#loading .readout').boundingBox()
+      const cdp = await context.newCDPSession(page)
+      const frames = []
+      cdp.on('Page.screencastFrame', ({ sessionId, metadata, data }) => {
+        void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+        frames.push([metadata.timestamp * 1000, data])
+      })
+      await cdp.send('Page.startScreencast', { format: 'png' })
+      const [start, end] = await page.evaluate(() => {
+        const start = Date.now(), until = performance.now() + 3300
+        while (performance.now() < until) { /* synchronous startup work */ }
+        return [start, Date.now()]
+      })
+      await cdp.send('Page.stopScreencast')
+      const readings = new Set()
+      for (const [at, data] of frames) {
+        if (at < start || at >= end) continue
+        const { width, rgb } = decodePng(Buffer.from(data, 'base64'))
+        const right = Math.floor(box.x + box.width)
+        let ink = ''
+        for (let y = Math.ceil(box.y); y < box.y + box.height; y++) {
+          const edge = (y * width + right) * 3
+          ink += rgb.toString('base64', edge - 75 * 3, edge)
+        }
+        readings.add(ink)
+      }
+      check(readings.size >= 3, `elapsed clock shows at least three distinct seconds while JS is blocked for 3.3 s (saw ${readings.size})`)
+    }
     if (kind !== 'postcards') return
     // Measure the synchronous start with a real clock before controlling time.
     await page.reload()
@@ -783,7 +819,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     })
     await page.clock.runFor(2100)
     const early = await read()
-    check(early.percent === '6%' && early.eta === 'Estimating…' && early.visible, 'no timed creep or ETA from GPU setup alone')
+    check(early.percent === '6%' && early.eta.includes('left') && early.visible, 'a first launch shows a range without timed percentage creep')
     await page.evaluate(() => {
       villageLoading.stageProgress('world', 0.5, 'Streaming city sectors · 5/10', 4000)
       villageLoading.progress(0.96)
@@ -843,8 +879,8 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       villageLoading.stageProgress('handoff', 0.5, 'Streaming the street view')
     })
     const handoff = await read()
-    check(handoff.percent === '90%' && handoff.eta === 'Estimating…' && handoff.label.includes('street view'),
-      'the real handoff has work left with no countdown')
+    check(handoff.percent === '90%' && handoff.eta === '~0:05 left' && handoff.label.includes('street view'),
+      'handoff counts down its traffic wait independently of percentage')
     await page.evaluate(() => {
       const button = document.querySelector('#loading .reaction button')
       button.click()
@@ -860,6 +896,56 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     await page.clock.runFor(3000)
     check(await page.evaluate(() => !document.querySelector('#loading') && globalThis.testButton.dataset.light !== 'go'),
       'handoff clears the reaction timer and removes the loader')
+    // Replay unequal stages. A long renderer must not make a short fleet
+    // or shader stage look slow, and a cached renderer must not erase them.
+    await page.evaluate(() => localStorage.clear())
+    const launch = async (rendererMs, fleetMs = 1000) => {
+      await page.reload()
+      await page.clock.runFor(2000)
+      await page.evaluate(() => { villageLoading.step('gpu'); villageLoading.arrivalEstimate(5000) })
+      await page.clock.runFor(rendererMs)
+      const renderer = await read()
+      await page.evaluate(() => { villageLoading.step('engine'); villageLoading.step('skyline') })
+      await page.clock.runFor(10000)
+      await page.evaluate(() => { villageLoading.step('world'); villageLoading.stageProgress('fleet', 0.9) })
+      const fleet = await read()
+      await page.clock.runFor(fleetMs)
+      await page.evaluate(() => villageLoading.step('fleet'))
+      const shaders = await read()
+      await page.clock.runFor(8000)
+      await page.evaluate(() => villageLoading.step('shaders'))
+      await page.clock.runFor(5000)
+      await page.evaluate(() => villageLoading.done())
+      return { renderer, fleet, shaders }
+    }
+    const cold = await launch(16000), warm = await launch(1000, 8000)
+    check(cold.renderer.percent === '6%' && cold.renderer.eta.includes('left'), 'a long first renderer keeps a time range through a quiet percentage')
+    const range = /^0:(\d+)–0:(\d+) left$/.exec(warm.fleet.eta)
+    check(warm.fleet.percent === '57%' && range && Number(range[1]) <= 13 && Number(range[2]) >= 21,
+      `57% covers both an immediate vehicle finish and an 8s wait for the last vehicle (saw ${warm.fleet.eta})`)
+    const seconds = /^~0:(\d+) left$/.exec(warm.shaders.eta)?.[1]
+    check(Math.abs(Number(seconds) - 13) <= 1, `repeat forecast within 1s of 13s left despite a 15s faster renderer (saw ${warm.shaders.eta})`)
+    await page.reload()
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await page.clock.runFor(65000)
+    await page.evaluate(() => {
+      delete document.hidden
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    const back = await read()
+    check(back.elapsed === '01:05 elapsed' && back.eta !== 'Waiting', 'time away counts as elapsed without triggering a stall')
+    await page.evaluate(() => villageLoading.step('skyline'))
+    await page.clock.runFor(1000)
+    await page.evaluate(() => villageLoading.step('fleet'))
+    await page.clock.runFor(1000)
+    await page.evaluate(() => { villageLoading.step('shaders'); villageLoading.done() })
+    await page.reload()
+    await page.evaluate(() => { villageLoading.arrivalEstimate(5000); villageLoading.step('fleet') })
+    check((await read()).eta === '~0:13 left', 'an interrupted visit does not displace the last complete timing sample')
+
   } finally { await context.close() }
 }
 

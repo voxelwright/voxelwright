@@ -563,6 +563,12 @@ Chrome's counters for the same build (`stress-memory.mjs --guard`) put the JS he
 
 Run `node engine/test/wasm-core-memory-soak.mjs` for a 5 km headless replay with streamed cooked tiles, live navigation, vehicle impacts, rocket fire, and car swaps. The destructive replay checks retained edit counts and a combined Wasm slope of at most 2 MiB/km after the first 500 m. Set `VW_SF_RELEASE` to the release directory under a built San Francisco distribution to use its tiles, or `VW_CORE_WASM` to compare another core binary. The browser drive soak samples the full process footprint and worker memory (#544).
 
+## Loading time
+
+The loader runs the elapsed digits as stepped transforms on the browser compositor. A text clock remains available to screen readers. Both use the same start time. Time in a hidden tab counts towards elapsed time and pauses the stall check.
+
+The loader estimates each remaining stage separately. A first visit uses ranges from timed city launches. As sectors and shader steps finish, the current stage’s pace gets more weight. The handoff uses the expected traffic wait until a matching map or street arrival has been timed. The loader keeps stage durations and arrival modes for the last three successful, uninterrupted launches locally in `voxelwright.loadingTimes.v1`. Failed, skipped or backgrounded loads leave those samples alone.
+
 ## When it cannot open, or the GPU is lost
 
 The assembled public realm checks for WebGPU and recognizable social in-app browsers before requesting the game. The fallback suggests opening the link in a WebGPU-capable browser and offers **Copy link**. If clipboard access is blocked, it selects the address for manual copying. If a game module fails to download or run, the page offers **Try again**. Public links always open the solo realm. The shared-world address options are available in development builds. [The deploy guide](/deploy#assembly) describes the static check and its metadata.

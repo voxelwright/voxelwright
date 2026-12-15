@@ -83,7 +83,7 @@
         { "id": "perf-play-gate-ally", "text": "ROG Ally / iGPU holds >=30 fps on minimal settings", "done": false },
         { "id": "perf-play-gate-iphone", "text": "iPhone WebKit passes play-gate & memory footprint", "done": false },
         { "id": "perf-stream-r3", "text": "150 mph SF hairpin, unannounced shortcut and 180° J-turn meet frame, forward detail, surrounding coverage and collision targets on desktop and phone", "done": false },
-        { "id": "perf-loader-feedback", "text": "Slow launches show measured progress, an adaptive ETA, current work and a heartbeat through handoff. Long waits keep the reaction test playable. Reload appears only on failure. The optional reaction test opens in under 50 ms without delaying startup.", "done": false },
+        { "id": "perf-loader-feedback", "text": "Slow launches show measured progress, a first-load range, an ETA checked against actual stage times, current work and an elapsed clock that ticks through main-thread stalls. Long waits keep the reaction test playable. Reload appears only on failure. The optional reaction test opens in under 50 ms without delaying startup.", "done": false },
         { "id": "perf-loader-ready", "text": "Cold & warm loader holds until 3rd-person handoff has zero hitches", "done": false }
       ],
       "signoffs": []
