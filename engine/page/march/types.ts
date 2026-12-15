@@ -14,6 +14,7 @@ import type { CatenaryWires } from '../catenary-wires.ts'
 import type { SkyLut } from '../sky-lut.ts'
 import type { VolumetricClouds } from '../volumetric-clouds.ts'
 import type { VoxelGIPass } from '../gi.ts'
+import type { Phase6GiController } from '../phase6-gi.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { TaaPass, TaaInput, FrameInterpInput } from '../taa.ts'
 import type { FroxelFogPass, FroxelOrographicParams, FroxelWakeInput, FroxelFogUpdateParams } from '../froxel-fog.ts'
@@ -126,6 +127,10 @@ export interface MarcherDrawExtra {
   readonly restirFrame?: number
   /** Seconds since the last drawn frame (not slowed): ReSTIR's temporal cap and denoise blend follow it (#662). A 60 Hz frame when left out. */
   readonly restirDt?: number
+  /** Phase 6 (#1768): Enable LOD/disocclusion-aware ReSTIR reservoir reuse (default `true`). */
+  readonly restirLodAware?: boolean
+  /** Phase 6 (#1768): Active destruction/world-edit spheres invalidating ReSTIR temporal history on Frame 0. */
+  readonly restirEditRegions?: readonly { readonly centerWorld: readonly [number, number, number]; readonly radiusCells: number }[]
   /** Monotonic frame counter seeding 2x2 Bayer temporal rough GGX reflection accumulation. */
   readonly reflFrame?: number
   /** Optional dynamic neon/video/headlight/blast GI emitters forwarded into `WorldVoxelizer`. */
@@ -213,6 +218,7 @@ export interface MarcherExternalPasses {
   readonly skyLut?: SkyLut | null
   readonly volClouds?: VolumetricClouds | null
   readonly gi?: VoxelGIPass | null
+  readonly phase6Gi?: Phase6GiController | null
   readonly restir?: RestirDIPass | null
   readonly glow?: GlowPass | null
   readonly taa?: TaaPass | null
@@ -250,10 +256,14 @@ export interface Marcher {
   setExternalPasses(ext: MarcherExternalPasses): void
   /** Whether compute GTAO ran on the most recent `draw()`. */
   readonly gtaoRan: boolean
-  /** Whether live Voxel-Native GI + SVGF ran on the most recent `draw()`. */
+  /** Whether live Voxel-Native GI + SVGF (or Phase 6 SHaRC GI) ran on the most recent `draw()`. */
   readonly giRan: boolean
+  /** Whether legacy Voxel-Native GI cascades (`extGi`) ran on the most recent `draw()` (false when Phase 6 SHaRC handled GI). */
+  readonly legacyGiRan: boolean
   /** Whether live ReSTIR-DI shadowed local-light resampling ran on the most recent `draw()`. */
   readonly restirRan: boolean
+  /** Tier/query-controlled LOD & disocclusion-aware ReSTIR temporal reuse switch (#1768). */
+  restirLodAware: boolean
   /** Shared compute `@group(1)` bind group layout (`g`, `pool`, `top`) for ReSTIR-DI voxel shadow traversal. */
   readonly worldBindGroupLayout: GPUBindGroupLayout
   /** 64-tree voxel occlusion WGSL (`traceShadowRay`) wired into `createRestirDI({ occlusionWgsl })`. */
@@ -262,6 +272,10 @@ export interface Marcher {
   readonly gtaoStats: GtaoStats | null
   /** Latest single-dispatch compute sun-tile updater statistics (null when `?sun_compute=0` or unavailable). */
   readonly sunComputeStats: SunComputeStats | null
+  /** Notifies temporal lighting & Phase 6 caches (SHaRC/NAADF/ReSTIR) of a destroyed/edited world box `[x0,y0,z0,x1,y1,z1]` in cells (#1768). */
+  notifyWorldEdit?(box: readonly [number, number, number, number, number, number]): void
+  /** Notifies Phase 6 brick/NAADF caches that an L0/L2 world sector streamed in or published an edit (#1768). */
+  notifySectorReady?(editBox?: readonly [number, number, number, number, number, number] | null): void
   /** The world's buffers on the GPU are others than they were (world.ts `trade`): they are bound again. */
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */

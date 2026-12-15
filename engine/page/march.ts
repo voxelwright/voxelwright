@@ -8,6 +8,7 @@ import type { World } from './world.ts'
 import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air, Beacon, NeonLight } from './march/types.ts'
 import { MarchState } from './march/state.ts'
 import { DEVICE, BUDGET } from './bay.ts'
+import { parsePhase6GiQuery } from './perf-mode.ts'
 import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS } from './march/config.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
@@ -60,10 +61,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   const isPhone = options?.phone ?? (DEVICE === 'phone')
   st.isPhone = isPhone
+  st.restirLodQuery = parsePhase6GiQuery().restirLod ?? null
+  st.lastLegacyGiRan = false
   st.detailedRain = (options?.detailedRain ?? !isPhone) && !isPhone
   st.gtaoWanted = options?.gtao ?? (gtaoQuery === '1' || (gtaoQuery !== '0' && BUDGET.gtao))
   st.giOn = options?.gi ?? (giQuery === '1' || (giQuery !== '0' && BUDGET.gi))
   st.fastShadeOn = options?.fastShade ?? (fastShadeQuery === '1' || (fastShadeQuery !== '0' && BUDGET.fastShade))
+  st.restirLodEnabled = !isPhone && !st.fastShadeOn && (st.restirLodQuery ?? true)
   st.autotileOn = options?.autotile ?? (autotileQuery === '1' || (autotileQuery !== '0' && AUTOTILE_ON && !st.fastShadeOn))
   st.taaMetaOn = options?.taaMeta ?? BUDGET.taaMeta
   st.sparseVisInit = options?.sparseVis ?? BUDGET.sparseVis
@@ -269,6 +273,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.pendingRunoffParked = undefined
   createFallbacks(st)
   st.extGi = null
+  st.extPhase6Gi = null
   st.extRestir = null
   st.extGlow = null
   st.extTaa = null
@@ -489,7 +494,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get gtaoRan() { return st.lastGtaoRan },
     get shadeDrawn() { return { key: st.lastShadeKey, wanted: st.lastShadeWanted, localLights: st.lastDrawnShade?.night ?? false, mirrors: st.lastDrawnShade?.mirrors ?? false } },
     get giRan() { return st.lastGiRan },
+    get legacyGiRan() { return st.lastLegacyGiRan },
     get restirRan() { return st.lastRestirRan },
+    get restirLodAware() { return !st.isPhone && !st.fastShadeOn && st.restirLodEnabled },
+    set restirLodAware(v: boolean) { st.restirLodEnabled = !st.isPhone && Boolean(v) },
     get worldBindGroupLayout() { return st.beamLayout0 },
     get restirOcclusionWgsl() { return restirOcclusionWgsl(st.world, st.traceDeps) },
     get gtaoStats() { return st.gtaoPass?.stats() ?? null },
@@ -897,6 +905,19 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get maps() { return st.maps },
     set maps(v: boolean) { st.maps = v },
     setExternalPasses(ext) { return setExternalPasses(st, ext) },
+    notifyWorldEdit(box) {
+      const cx = (box[0] + box[3]) * 0.5
+      const cy = (box[1] + box[4]) * 0.5
+      const cz = (box[2] + box[5]) * 0.5
+      const radius = Math.max(4, Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) * 0.5)
+      if (st.pendingEditRegions.length >= 4) st.pendingEditRegions.shift()
+      st.pendingEditRegions.push({ centerWorld: [cx, cy, cz], radiusCells: radius, age: 0 })
+      st.extPhase6Gi?.notifyEdit([cx, cy, cz], radius)
+    },
+    notifySectorReady(editBox) {
+      st.extPhase6Gi?.markDirty()
+      if (editBox) st.self.notifyWorldEdit?.(editBox)
+    },
     tend(encoder, rawView, ready, most, timing) { return tendSunTiles(st, encoder, rawView, ready, most, timing) },
     rebind() {
       st.beamBind0 = makeBeamBind0(st)
