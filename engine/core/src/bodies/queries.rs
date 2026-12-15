@@ -1287,7 +1287,7 @@ impl Ground {
     }
 
     #[inline]
-    fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+    pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         if let Some(kept) = self.kept.get_mut(&key) {

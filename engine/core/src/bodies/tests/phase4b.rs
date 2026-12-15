@@ -871,3 +871,115 @@ fn review_regressions_carve_budget_handles_and_rubble_reconcile() {
         "original stale handle must stay permanently rejected after >4095 registrations"
     );
 }
+
+#[test]
+fn rereview_regressions_confirmed_detach_joint_retry_carve_parent_and_predict_rollback() {
+    // 1. Immediate retry after removing a joint succeeds without requiring advance().
+    let mut b = Bodies::new();
+    flat_asphalt_plain(&mut b, 2400);
+    b.set_sbv_budget(1);
+    let h1 = b.register_region(vec![kind(CONCRETE, OWN); 64], [4, 4, 4], [660, 2420, 4020], 1, 0).unwrap();
+    let id1 = b.detach_region(h1, [0.0; 3], [0.0; 3]).unwrap();
+    let jid = b.joints.add(crate::joints::Joint::fixed(
+        0,
+        id1,
+        [662.0, 2422.0, 4022.0],
+        [0.0; 3],
+        crate::joints::FixedJoint::default(),
+    ));
+    let h2 = b.register_region(vec![kind(CONCRETE, OWN); 64], [4, 4, 4], [680, 2420, 4020], 2, 0).unwrap();
+    assert_eq!(b.detach_region(h2, [0.0; 3], [0.0; 3]), None, "jointed SBV blocks detach at cap 1");
+    assert!(b.joints.remove(jid));
+    let id2 = b.detach_region(h2, [0.0; 3], [0.0; 3]).expect("immediate retry after removing joint must succeed");
+    assert_ne!(id2, id1);
+    assert_eq!(b.active_sbv_count(), 1);
+
+    // 2. Downgrading 25 jointed SBVs to Phone (cap 24), then removing all joints and advancing,
+    //    must enforce cap 24 on both active count and exported descriptors.
+    let mut b2 = Bodies::new();
+    flat_asphalt_plain(&mut b2, 2400);
+    let mut jids = Vec::new();
+    for i in 0..25 {
+        let h = b2
+            .register_region(
+                vec![kind(BRICK, OWN); 64],
+                [4, 4, 4],
+                [650 + (i % 10) * 6, 2420, 4010 + (i / 10) * 6],
+                100 + i as u32,
+                0,
+            )
+            .unwrap();
+        let bid = b2.detach_region(h, [0.0; 3], [0.0; 3]).unwrap();
+        jids.push(b2.joints.add(crate::joints::Joint::fixed(
+            0,
+            bid,
+            [652.0 + ((i % 10) * 6) as f32, 2422.0, 4012.0 + ((i / 10) * 6) as f32],
+            [0.0; 3],
+            crate::joints::FixedJoint::default(),
+        )));
+    }
+    b2.set_budget(Tier::Phone, 16, 0, 0);
+    for j in jids {
+        assert!(b2.joints.remove(j));
+    }
+    b2.advance(STEP);
+    assert_eq!(b2.active_sbv_count(), DEFAULT_SBV_LIMIT_PHONE);
+    assert_eq!(b2.sync_dynamic_sbvs().len(), DEFAULT_SBV_LIMIT_PHONE);
+
+    // 3. Carving a Dynamic SBV at cap 1 must NEVER evict its surviving parent.
+    let mut b3 = Bodies::new();
+    flat_asphalt_plain(&mut b3, 2400);
+    b3.set_sbv_budget(1);
+    let hc = b3.register_region(vec![kind(BRICK, OWN); 9 * 4 * 4], [9, 4, 4], [680, 2420, 4040], 9, 0).unwrap();
+    let parent_id = b3.detach_region(hc, [0.0; 3], [0.0; 3]).unwrap();
+    b3.out.clear();
+    let removed = b3.carve_plane(parent_id, [684.5, 2422.0, 4042.0], [1.0, 0.0, 0.0], 1.1);
+    assert!(removed > 0);
+    assert_eq!(b3.active_sbv_count(), 1);
+    assert!(
+        b3.list.iter().any(|body| body.id == parent_id),
+        "surviving carved parent must not be evicted at SBV cap 1"
+    );
+
+    // 4. After paged_confirm, detach_region and release_brick_structure clear world_solid, and
+    //    reconcile_rubble_runs ignores speculative predicted blasts (surviving rollback) while
+    //    still honoring authoritative clearing edits over confirmed bricks.
+    let mut b4 = Bodies::new();
+    flat_asphalt_plain(&mut b4, 2400);
+    let mut store = crate::paged::Store::new(1 << 20);
+    let mut scratch = Scratch::new();
+    let mut packet = Vec::new();
+    // Seed a floating 4x4x4 brick cluster in paged::Store and confirm it into b4.ground.
+    let seed_runs: Vec<Run> = (2410..2414)
+        .flat_map(|y| (4010..4014).map(move |z| Run { x0: 660, x1: 664, y, z, kind: kind(BRICK, OWN) }))
+        .collect();
+    store.stamp_rubble_batch(1, &seed_runs, &mut scratch, &mut packet).unwrap();
+    b4.ground.confirm(&packet, &store.damage).unwrap();
+    assert!(b4.ground.solid_no_alloc(661, 2411, 4011));
+    let (n1, s1) = b4.release_brick_structure([656, 2400, 4008], [3, 4, 3], true);
+    assert_eq!(n1, 1);
+    assert_eq!(s1.len(), 1);
+    assert!(!b4.ground.solid_no_alloc(661, 2411, 4011), "structural release must clear confirmed cells");
+    let (n2, s2) = b4.release_brick_structure([656, 2400, 4008], [3, 4, 3], true);
+    assert_eq!(n2, 0, "second structural check after confirmed release must not spawn duplicate");
+    assert!(s2.is_empty());
+
+    // Speculative predicted blast over settled rubble must NOT drop pending cells on drain!
+    for _ in 0..360 {
+        b4.out.clear();
+        b4.advance(1.0 / 60.0);
+        if b4.active_sbv_count() == 0 {
+            break;
+        }
+    }
+    assert!(!b4.rubble_stamp_pending.is_empty());
+    let sample = b4.rubble_stamp_pending[0];
+    assert!(b4.predict_blast(1, [sample.x0, sample.y, sample.z], 8));
+    let drained = b4.drain_rubble_stamp_runs();
+    b4.rollback_predicted_blast(1);
+    let drained_cells: i32 = drained.iter().map(|r| r.x1 - r.x0).sum();
+    assert!(
+        drained_cells >= 60,
+        "speculative predicted blast must not drop authoritative settled rubble before rollback, got {drained_cells}"
+    );
+}

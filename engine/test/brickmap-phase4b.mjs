@@ -222,4 +222,31 @@ test('Rubble stamp retry, post-drain edit reconciliation, and world_forget isola
   const pubAfterReset = core.paged_stamp_rubble(1)
   assert.equal(pubAfterReset, 0, 'world_forget must discard previous world staged rubble')
   assert.equal(core.paged_stat(20), 0, 'no delta packet from previous world after world_forget')
+
+  // world_podium switch must also discard stale edits_room words so fallback cannot leak them.
+  const stale = [1, 1, 690, 692, 2401, 4040, BRICK_KIND]
+  const ep = core.edits_room(stale.length)
+  new Int32Array(core.memory.buffer, ep, stale.length).set(stale)
+  core.world_podium(1)
+  assert.equal(core.paged_open(1 << 20), 1)
+  assert.equal(core.paged_stamp_rubble(1), 0, 'world_podium must clear edit scratch fallback')
+  assert.equal(core.paged_stat(20), 0)
+  core.world_podium(0)
+
+  // Immediate detach preserves out_pending so the next bodies_advance delivers EDIT_BOXES (tag 15).
+  writeEditBox(core, 640, 760, 2398, 2401, 4000, 4100, ASPHALT_KIND)
+  writeEditBox(core, 710, 714, 2404, 2408, 4040, 4044, BRICK_KIND)
+  const h3 = core.bodies_region_register(0x9004, 710, 2404, 4040, 4, 4, 4, BRICK_KIND)
+  assert.ok(core.bodies_region_detach(h3, 0, 0, 0, 0, 0, 0) > 0)
+  const wLen = core.bodies_advance(1 / 120)
+  const wPtr = core.bodies_words()
+  const words = new Uint32Array(core.memory.buffer, wPtr, wLen)
+  let sawEditBoxes = false
+  for (let off = 0; off + 1 < words.length; ) {
+    const tag = words[off]
+    const len = words[off + 1]
+    if (tag === 15) sawEditBoxes = true
+    off += 2 + len
+  }
+  assert.ok(sawEditBoxes, 'immediate bodies_region_detach must preserve EDIT_BOXES for the next bodies_advance')
 })

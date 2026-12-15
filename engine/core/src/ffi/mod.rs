@@ -127,10 +127,12 @@ thread_local! {
     });
 }
 
-/// Clears staged rubble batches and advances `world_epoch` whenever a world is forgotten or switched (#1777).
+/// Clears staged rubble batches and edit scratch and advances `world_epoch` whenever a world is
+/// forgotten or switched (#1777).
 pub(super) fn reset_world_rubble_stamp(i: &mut Instance) {
     i.rubble_stamp_runs.clear();
     i.rubble_stamp_words.clear();
+    reclaim_edits_scratch(&mut i.edits);
     i.world_epoch = i.world_epoch.wrapping_add(1).max(1);
     i.rubble_stamp_epoch = i.world_epoch;
 }

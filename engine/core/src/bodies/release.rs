@@ -367,8 +367,8 @@ impl Bodies {
             }
             let island_is_sbv = island.is_sbv_tracked();
             if island_is_sbv && self.active_sbv_count() >= self.active_sbv_limit {
-                self.requeue_unjointed_sbvs();
-                if !self.evict_one_sbv_fast(false) {
+                let spared: Vec<u32> = kept.iter().map(|k| k.0).collect();
+                if !self.evict_one_sbv_fast(false, &spared) {
                     let at = self.origin.words(island.pos);
                     let k = island.cells.iter().copied().find(|&k| k != 0).unwrap_or(0);
                     self.record(DUST, &[at[0], at[1], at[2], k as u32, island.count as u32]);

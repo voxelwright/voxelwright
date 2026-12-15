@@ -1863,10 +1863,10 @@ pub struct Bodies {
     active_sbv_count: usize,
     /// Strict `O(1)` map from active Dynamic SBV `body_id` to its current index in `self.list` (#1777).
     sbv_slot_of: Map<u32, usize>,
-    /// Strict `O(1)` FIFO retirement queue of unjointed active Dynamic SBV `body_id`s (#1777).
-    sbv_evict_queue: std::collections::VecDeque<u32>,
-    /// Active Dynamic SBV `body_id`s skipped during eviction while jointed; re-enqueued once unjointed (#1777).
-    sbv_jointed_wait: Vec<u32>,
+    /// Strict `O(1)` doubly-linked FIFO queue of live, unjointed active Dynamic SBV `body_id`s (zero stale/jointed entries, #1777).
+    sbv_elig: Map<u32, SbvEligNode>,
+    sbv_elig_head: u32,
+    sbv_elig_tail: u32,
     /// Resting/grounded evicted SBVs whose expensive voxel-resampling `rest()` is deferred out of `detach_region` (#1777).
     sbv_pending_rest: Vec<Body>,
     /// Detached static region world boxes whose sleeper/joint wakes are deferred out of `detach_region` (#1777).
@@ -1881,6 +1881,13 @@ pub struct Bodies {
     pub(crate) capturing_sbv_rubble: bool,
     #[cfg(test)]
     test_shift: Option<(i32, i32)>,
+}
+
+/// Doubly-linked node for the strict `O(1)` FIFO queue of eligible unjointed active Dynamic SBVs (#1777).
+#[derive(Clone, Copy, Debug)]
+struct SbvEligNode {
+    prev: u32,
+    next: u32,
 }
 
 /// Per-touch transient state tracked across substeps inside one `Bodies::step` (#1496).
@@ -2164,8 +2171,9 @@ impl Bodies {
             active_sbv_limit: crate::sbv::DEFAULT_SBV_LIMIT_DESKTOP,
             active_sbv_count: 0,
             sbv_slot_of: Map::default(),
-            sbv_evict_queue: std::collections::VecDeque::new(),
-            sbv_jointed_wait: Vec::new(),
+            sbv_elig: Map::default(),
+            sbv_elig_head: 0,
+            sbv_elig_tail: 0,
             sbv_pending_rest: Vec::new(),
             sbv_pending_wakes: Vec::new(),
             sbv_pending_departures: Vec::new(),
@@ -2258,6 +2266,46 @@ impl Bodies {
         self.active_sbv_count
     }
 
+    /// Strict `O(1)` push of an eligible unjointed SBV `id` onto the tail of `self.sbv_elig` (#1777).
+    #[inline]
+    fn sbv_elig_push_back(&mut self, id: u32) {
+        if id == 0 || self.sbv_elig.contains_key(&id) {
+            return;
+        }
+        let prev = self.sbv_elig_tail;
+        if prev != 0 {
+            if let Some(tail) = self.sbv_elig.get_mut(&prev) {
+                tail.next = id;
+            }
+        } else {
+            self.sbv_elig_head = id;
+        }
+        self.sbv_elig.insert(id, SbvEligNode { prev, next: 0 });
+        self.sbv_elig_tail = id;
+    }
+
+    /// Strict `O(1)` unlink of `id` from `self.sbv_elig` (#1777).
+    #[inline]
+    fn sbv_elig_remove(&mut self, id: u32) {
+        let Some(node) = self.sbv_elig.remove(&id) else {
+            return;
+        };
+        if node.prev != 0 {
+            if let Some(p) = self.sbv_elig.get_mut(&node.prev) {
+                p.next = node.next;
+            }
+        } else {
+            self.sbv_elig_head = node.next;
+        }
+        if node.next != 0 {
+            if let Some(n) = self.sbv_elig.get_mut(&node.next) {
+                n.prev = node.prev;
+            }
+        } else {
+            self.sbv_elig_tail = node.prev;
+        }
+    }
+
     /// Pushes an active Dynamic SBV body into `self.list` and updates `O(1)` SBV accounting (#1777).
     #[inline]
     pub(crate) fn push_sbv_body(&mut self, body: Body) {
@@ -2266,7 +2314,9 @@ impl Bodies {
         self.list.push(body);
         self.active_sbv_count += 1;
         self.sbv_slot_of.insert(id, idx);
-        self.sbv_evict_queue.push_back(id);
+        if !self.joints.body_has_active_joint(id) {
+            self.sbv_elig_push_back(id);
+        }
         self.broadphase_stale = true;
     }
 
@@ -2276,6 +2326,7 @@ impl Bodies {
         if removed.is_sbv_tracked() {
             self.active_sbv_count = self.active_sbv_count.saturating_sub(1);
             self.sbv_slot_of.remove(&removed.id);
+            self.sbv_elig_remove(removed.id);
         }
         if self.active_sbv_count == 0 {
             return;
@@ -2293,47 +2344,42 @@ impl Bodies {
         }
     }
 
-    /// Moves any previously-jointed SBVs whose joints have since broken or been removed back into
-    /// `self.sbv_evict_queue` so they become eligible for `O(1)` eviction again (#1777).
-    pub(crate) fn requeue_unjointed_sbvs(&mut self) {
-        if self.sbv_jointed_wait.is_empty() {
-            return;
-        }
-        let mut i = 0;
-        while i < self.sbv_jointed_wait.len() {
-            let id = self.sbv_jointed_wait[i];
+    /// Applies incremental `0 -> 1` and `1 -> 0` joint-state transitions to `self.sbv_elig` in `O(1)`
+    /// per transition (zero work when no joint changed) (#1777).
+    #[inline]
+    pub(crate) fn sync_sbv_joint_eligibility(&mut self) {
+        let changes = self.joints.take_joint_state_changes();
+        for id in changes {
             if !self.sbv_slot_of.contains_key(&id) {
-                self.sbv_jointed_wait.swap_remove(i);
-            } else if !self.joints.body_has_active_joint(id) {
-                self.sbv_jointed_wait.swap_remove(i);
-                self.sbv_evict_queue.push_back(id);
+                continue;
+            }
+            if self.joints.body_has_active_joint(id) {
+                self.sbv_elig_remove(id);
             } else {
-                i += 1;
+                self.sbv_elig_push_back(id);
             }
         }
     }
 
-    /// Strict `O(1)` amortized eviction of one eligible (non-living, unjointed) active Dynamic SBV.
+    /// Strict `O(1)` eviction of one eligible (non-living, unjointed, not in `spare_ids`) active Dynamic SBV.
     /// When `defer_rest` is true (during `detach_region`), skips synchronous `rest()` voxel resampling
     /// and sleeper-list scans, queueing them for `flush_pending_sbv_work()` on the next tick (#1777).
-    pub(crate) fn evict_one_sbv_fast(&mut self, defer_rest: bool) -> bool {
-        let mut victim_idx: Option<usize> = None;
-        while let Some(id) = self.sbv_evict_queue.pop_front() {
-            let Some(&idx) = self.sbv_slot_of.get(&id) else {
-                continue;
-            };
-            if idx >= self.list.len() || self.list[idx].id != id {
-                self.sbv_slot_of.remove(&id);
-                continue;
+    pub(crate) fn evict_one_sbv_fast(&mut self, defer_rest: bool, spare_ids: &[u32]) -> bool {
+        self.sync_sbv_joint_eligibility();
+        let mut cur = self.sbv_elig_head;
+        let mut victim_id = 0u32;
+        while cur != 0 {
+            if !spare_ids.contains(&cur) {
+                victim_id = cur;
+                break;
             }
-            if self.joints.body_has_active_joint(id) {
-                self.sbv_jointed_wait.push(id);
-                continue;
-            }
-            victim_idx = Some(idx);
-            break;
+            cur = self.sbv_elig.get(&cur).map_or(0, |n| n.next);
         }
-        let Some(idx) = victim_idx else {
+        if victim_id == 0 {
+            return false;
+        }
+        let Some(&idx) = self.sbv_slot_of.get(&victim_id) else {
+            self.sbv_elig_remove(victim_id);
             return false;
         };
         if defer_rest {
@@ -2391,10 +2437,13 @@ impl Bodies {
     }
 
     /// Flushes all deferred work queued by strict `O(1)` `detach_region` calls (waking sleepers in
-    /// cleared static boxes, waking dependents of evicted sleeping SBVs, and resting deferred evicted
-    /// SBVs) at the start of `advance()` (#1777).
+    /// cleared static boxes, waking dependents of evicted sleeping SBVs, resting deferred evicted
+    /// SBVs, and enforcing `active_sbv_limit` if previously-jointed SBVs became unjointed) (#1777).
     pub(crate) fn flush_pending_sbv_work(&mut self) {
-        self.requeue_unjointed_sbvs();
+        self.sync_sbv_joint_eligibility();
+        if self.active_sbv_count > self.active_sbv_limit {
+            self.enforce_sbv_budget(0);
+        }
         if !self.sbv_pending_wakes.is_empty() {
             let wakes = std::mem::take(&mut self.sbv_pending_wakes);
             let mut need_joint_check = false;
@@ -2496,40 +2545,13 @@ impl Bodies {
             hi[a] = low[a].checked_add(span)?;
         }
         let clear_boxes = Self::build_region_clear_boxes(&cells, size, low, hi);
-        let template = Body::new(0, cells, size, low);
-        self.regions.register(template, pool_root, lod, clear_boxes, (low, hi))
-    }
-
-    /// Queues an attached [`crate::sbv::RegionHandle`] for `O(1)` detach on the next `advance()` tick (#1777).
-    pub fn queue_region_detach(&mut self, handle: crate::sbv::RegionHandle, vel: V, spin: V) -> bool {
-        self.regions.queue_detach(handle, vel, spin)
-    }
-
-    /// Strict `O(1)` detach of a pre-grouped [`crate::sbv::RegionHandle`] into an active Dynamic SBV (#1777).
-    /// Reserves active-SBV capacity before consuming the handle, transfers static `Ground` ownership
-    /// via precomputed clearing boxes, and performs zero body/joint/brick scans and zero face meshing.
-    pub fn detach_region(&mut self, handle: crate::sbv::RegionHandle, vel: V, spin: V) -> Option<u32> {
-        if !vel.iter().all(|v| v.is_finite()) || !spin.iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        if !self.regions.can_detach(handle) {
-            return None;
-        }
-        // Reserve capacity BEFORE consuming `handle`: if all active SBVs are jointed and no
-        // eligible victim exists, reject cleanly without consuming the handle (#1777).
-        if self.active_sbv_count >= self.active_sbv_limit && !self.evict_one_sbv_fast(true) {
-            return None;
-        }
-        let id = self.next;
-        let payload = self.regions.take_for_detach(handle, id)?;
-        self.next = self.next.wrapping_add(1).max(1);
-        // Transfer static world ownership immediately so `world_solid` clears on detach.
-        if !payload.clear_boxes.is_empty() {
-            let (lo, hi) = payload.clear_bounds;
-            let mut words: Vec<u32> = Vec::with_capacity(6 + payload.clear_boxes.len() * 7);
-            words.extend(lo.iter().chain(hi.iter()).map(|&v| v as u32));
-            for b in &payload.clear_boxes {
-                words.extend_from_slice(&[
+        let mut clear_edit_words: Vec<u32> = Vec::with_capacity(8 + clear_boxes.len() * 7);
+        if !clear_boxes.is_empty() {
+            clear_edit_words.push(EDIT_BOXES);
+            clear_edit_words.push((6 + clear_boxes.len() * 7) as u32);
+            clear_edit_words.extend(low.iter().chain(hi.iter()).map(|&v| v as u32));
+            for b in &clear_boxes {
+                clear_edit_words.extend_from_slice(&[
                     b.x0 as u32,
                     b.x1 as u32,
                     b.y0 as u32,
@@ -2539,7 +2561,38 @@ impl Bodies {
                     b.kind as u32,
                 ]);
             }
-            self.record(EDIT_BOXES, &words);
+        }
+        let template = Body::new(0, cells, size, low);
+        self.regions.register(template, pool_root, lod, clear_boxes, clear_edit_words, (low, hi))
+    }
+
+    /// Queues an attached [`crate::sbv::RegionHandle`] for `O(1)` detach on the next `advance()` tick (#1777).
+    pub fn queue_region_detach(&mut self, handle: crate::sbv::RegionHandle, vel: V, spin: V) -> bool {
+        self.regions.queue_detach(handle, vel, spin)
+    }
+
+    /// Strict `O(1)` detach of a pre-grouped [`crate::sbv::RegionHandle`] into an active Dynamic SBV (#1777).
+    /// Reserves active-SBV capacity before consuming the handle, transfers static `Ground` ownership
+    /// via precomputed clearing boxes/words, and performs zero body/joint/brick scans and zero face meshing.
+    pub fn detach_region(&mut self, handle: crate::sbv::RegionHandle, vel: V, spin: V) -> Option<u32> {
+        if !vel.iter().all(|v| v.is_finite()) || !spin.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if !self.regions.can_detach(handle) {
+            return None;
+        }
+        // Reserve capacity BEFORE consuming `handle`: if all active SBVs are jointed and no
+        // eligible victim exists, reject cleanly without consuming the handle (#1777).
+        if self.active_sbv_count >= self.active_sbv_limit && !self.evict_one_sbv_fast(true, &[]) {
+            return None;
+        }
+        let id = self.next;
+        let payload = self.regions.take_for_detach(handle, id)?;
+        self.next = self.next.wrapping_add(1).max(1);
+        // Transfer static world ownership immediately using pre-encoded wire words so `world_solid` clears on detach.
+        if !payload.clear_boxes.is_empty() {
+            let (lo, hi) = payload.clear_bounds;
+            self.out.extend_from_slice(&payload.clear_edit_words);
             self.ground.push(Edit::Boxes(payload.clear_boxes), true, None);
             self.sbv_pending_wakes.push((lo, hi));
         }
@@ -2557,10 +2610,10 @@ impl Bodies {
     /// Enforces `self.active_sbv_limit` (reserving `reserve_slots` free slots) by retiring or
     /// re-stamping the oldest eligible non-living unjointed Dynamic SBVs in deterministic FIFO order (#1777).
     pub(crate) fn enforce_sbv_budget(&mut self, reserve_slots: usize) {
-        self.requeue_unjointed_sbvs();
+        self.sync_sbv_joint_eligibility();
         let target = self.active_sbv_limit.saturating_sub(reserve_slots);
         while self.active_sbv_count > target {
-            if !self.evict_one_sbv_fast(false) {
+            if !self.evict_one_sbv_fast(false, &[]) {
                 break;
             }
         }
@@ -2637,7 +2690,7 @@ impl Bodies {
                 if last_cell == Some(pos) {
                     continue;
                 }
-                let live = ground.kind_no_alloc(x, r.y, r.z);
+                let live = ground.kind_unpredicted_no_alloc(x, r.y, r.z);
                 if live != 0 && live == r.kind {
                     last_cell = Some(pos);
                     match &mut open {
@@ -2821,8 +2874,7 @@ impl Bodies {
         }
 
         for (cells, size, low, cell_count) in pending_clusters {
-            self.requeue_unjointed_sbvs();
-            if self.active_sbv_count >= self.active_sbv_limit && !self.evict_one_sbv_fast(false) {
+            if self.active_sbv_count >= self.active_sbv_limit && !self.evict_one_sbv_fast(false, &spawned) {
                 let mid = [
                     low[0] as f32 + size[0] as f32 * 0.5,
                     low[1] as f32 + size[1] as f32 * 0.5,

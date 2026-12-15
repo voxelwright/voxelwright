@@ -387,15 +387,14 @@ impl Bodies {
                 }
             }
             let frag_is_sbv = whole.is_sbv_tracked();
-            if frag_is_sbv && self.active_sbv_count() >= self.active_sbv_limit {
-                self.requeue_unjointed_sbvs();
-                if !self.evict_one_sbv_fast(false) {
-                    if let Some(c) = share.first() {
-                        let p = self.origin.words(add(whole.pos, r));
-                        self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
-                    }
-                    continue;
+            if frag_is_sbv && self.active_sbv_count() >= self.active_sbv_limit
+                && !self.evict_one_sbv_fast(false, &made_here)
+            {
+                if let Some(c) = share.first() {
+                    let p = self.origin.words(add(whole.pos, r));
+                    self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
                 }
+                continue;
             }
             let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
             let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];

@@ -84,6 +84,8 @@ pub struct JointSet {
     sensor_broken_joints: Vec<u32>,
     /// O(1) active (unbroken) joint reference count per body ID (#1777).
     body_joint_counts: IdMap<u32>,
+    /// Body IDs whose `body_has_active_joint` state transitioned `0 -> 1` or `1 -> 0` since last drain (#1777).
+    joint_state_changes: Vec<u32>,
 }
 
 impl Default for JointSet {
@@ -115,16 +117,25 @@ impl JointSet {
             cable_snaps: Vec::new(),
             sensor_broken_joints: Vec::new(),
             body_joint_counts: IdMap::default(),
+            joint_state_changes: Vec::new(),
         }
     }
 
     #[inline]
     pub(super) fn inc_body_joints(&mut self, a: u32, b: u32) {
         if a != 0 {
-            *self.body_joint_counts.entry(a).or_insert(0) += 1;
+            let entry = self.body_joint_counts.entry(a).or_insert(0);
+            if *entry == 0 {
+                self.joint_state_changes.push(a);
+            }
+            *entry += 1;
         }
         if b != 0 && b != a {
-            *self.body_joint_counts.entry(b).or_insert(0) += 1;
+            let entry = self.body_joint_counts.entry(b).or_insert(0);
+            if *entry == 0 {
+                self.joint_state_changes.push(b);
+            }
+            *entry += 1;
         }
     }
 
@@ -135,6 +146,7 @@ impl JointSet {
                 *c = c.saturating_sub(1);
                 if *c == 0 {
                     self.body_joint_counts.remove(&a);
+                    self.joint_state_changes.push(a);
                 }
             }
         }
@@ -143,6 +155,7 @@ impl JointSet {
                 *c = c.saturating_sub(1);
                 if *c == 0 {
                     self.body_joint_counts.remove(&b);
+                    self.joint_state_changes.push(b);
                 }
             }
         }
@@ -152,6 +165,16 @@ impl JointSet {
     #[inline]
     pub fn body_has_active_joint(&self, body_id: u32) -> bool {
         body_id != 0 && self.body_joint_counts.get(&body_id).copied().unwrap_or(0) > 0
+    }
+
+    /// Drains body IDs whose active-jointedness transitioned `0 -> 1` or `1 -> 0` (#1777).
+    #[inline]
+    pub(crate) fn take_joint_state_changes(&mut self) -> Vec<u32> {
+        if self.joint_state_changes.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.joint_state_changes)
+        }
     }
 
     /// Drains joint IDs broken by `SensorAction::BreakJoint` on the latest `evaluate_sensors` call.

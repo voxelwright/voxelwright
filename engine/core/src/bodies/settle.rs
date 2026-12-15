@@ -844,12 +844,11 @@ impl Bodies {
                 spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
                 continue;
             }
-            if parent_is_sbv && self.active_sbv_count() >= self.active_sbv_limit {
-                self.requeue_unjointed_sbvs();
-                if !self.evict_one_sbv_fast(false) {
-                    spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
-                    continue;
-                }
+            if parent_is_sbv && self.active_sbv_count() >= self.active_sbv_limit
+                && !self.evict_one_sbv_fast(false, &[])
+            {
+                spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
+                continue;
             }
             let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
             for c in cells {

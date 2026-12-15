@@ -33,7 +33,14 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
             i.fine_buf.trim_phone();
         }
         if let Some(b) = i.bodies.as_mut() {
+            if !i.out_pending {
+                b.out.clear();
+            }
+            let before = b.out.len();
             b.set_budget(tier, clamped, max_bodies, max_fires);
+            if b.out.len() > before {
+                i.out_pending = true;
+            }
             i.last_pruned_edit_gen = 0;
             i.last_pruned_focus_xz = None;
             i.last_pruned_figure_xz = None;
@@ -909,7 +916,19 @@ pub extern "C" fn bodies_sbv_count() -> usize {
 /// Sets the active Dynamic SBV cap (clamped to `1..=256`; defaults: 64 desktop, 48 tablet, 24 phone) (#1777).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sbv_budget(max_active: usize) -> usize {
-    INSTANCE.with_borrow_mut(|i| moving(i).set_sbv_budget(max_active))
+    INSTANCE.with_borrow_mut(|i| {
+        let clear = !i.out_pending;
+        let b = moving(i);
+        if clear {
+            b.out.clear();
+        }
+        let before = b.out.len();
+        let cap = b.set_sbv_budget(max_active);
+        if b.out.len() > before {
+            i.out_pending = true;
+        }
+        cap
+    })
 }
 
 /// Registers a pre-grouped brick region for strict `O(1)` detach into a Dynamic SBV (#1777).
@@ -979,9 +998,19 @@ pub extern "C" fn bodies_region_detach(
     wz: f32,
 ) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
-        moving(i)
+        let clear = !i.out_pending;
+        let b = moving(i);
+        if clear {
+            b.out.clear();
+        }
+        let before = b.out.len();
+        let id = b
             .detach_region(crate::sbv::RegionHandle(handle), [vx, vy, vz], [wx, wy, wz])
-            .unwrap_or(0)
+            .unwrap_or(0);
+        if b.out.len() > before {
+            i.out_pending = true;
+        }
+        id
     })
 }
 
@@ -1063,7 +1092,16 @@ pub extern "C" fn bodies_structural_brick_check(
         return -1;
     }
     INSTANCE.with_borrow_mut(|i| {
-        let (detached_count, _spawned) = moving(i).release_brick_structure([x0, y0, z0], dims, true);
+        let clear = !i.out_pending;
+        let b = moving(i);
+        if clear {
+            b.out.clear();
+        }
+        let before = b.out.len();
+        let (detached_count, _spawned) = b.release_brick_structure([x0, y0, z0], dims, true);
+        if b.out.len() > before {
+            i.out_pending = true;
+        }
         detached_count as i32
     })
 }

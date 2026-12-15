@@ -179,8 +179,10 @@ pub(crate) struct DetachedPayload {
     pub body: Body,
     pub pool_root: u32,
     pub lod: u8,
-    /// Precomputed clearing boxes (built once at registration) to transfer static `Ground` ownership in `O(1)`.
+    /// Precomputed clearing boxes (built once at registration) to transfer static `Ground` ownership.
     pub clear_boxes: Vec<crate::scratch::BoxRun>,
+    /// Pre-encoded `EDIT_BOXES` wire record (`[tag, len, lo.., hi.., boxes..]`) built once at registration.
+    pub clear_edit_words: Vec<u32>,
     pub clear_bounds: ([i32; 3], [i32; 3]),
 }
 
@@ -193,6 +195,7 @@ struct RegionEntry {
     /// Moved out via `Option::take()` in `O(1)` on detach without touching its voxel/brick array.
     template: Option<Body>,
     clear_boxes: Vec<crate::scratch::BoxRun>,
+    clear_edit_words: Vec<u32>,
     clear_bounds: ([i32; 3], [i32; 3]),
 }
 
@@ -224,6 +227,7 @@ impl RegionRegistry {
         pool_root: u32,
         lod: u8,
         clear_boxes: Vec<crate::scratch::BoxRun>,
+        clear_edit_words: Vec<u32>,
         clear_bounds: ([i32; 3], [i32; 3]),
     ) -> Option<RegionHandle> {
         if template.count == 0 || template.inv_mass <= 0.0 || !template.inv_mass.is_finite() {
@@ -242,6 +246,7 @@ impl RegionRegistry {
                 entry.lod = lod & (SBV_LOD_MASK as u8);
                 entry.template = Some(template);
                 entry.clear_boxes = clear_boxes;
+                entry.clear_edit_words = clear_edit_words;
                 entry.clear_bounds = clear_bounds;
                 break idx;
             } else {
@@ -256,6 +261,7 @@ impl RegionRegistry {
                     lod: lod & (SBV_LOD_MASK as u8),
                     template: Some(template),
                     clear_boxes,
+                    clear_edit_words,
                     clear_bounds,
                 });
                 break idx;
@@ -329,6 +335,7 @@ impl RegionRegistry {
         }
         let mut body = entry.template.take()?;
         let clear_boxes = std::mem::take(&mut entry.clear_boxes);
+        let clear_edit_words = std::mem::take(&mut entry.clear_edit_words);
         let clear_bounds = entry.clear_bounds;
         body.id = body_id;
         entry.state = RegionState::Detached { body_id };
@@ -338,6 +345,7 @@ impl RegionRegistry {
             pool_root: entry.pool_root,
             lod: entry.lod,
             clear_boxes,
+            clear_edit_words,
             clear_bounds,
         })
     }
@@ -360,6 +368,7 @@ impl RegionRegistry {
         entry.state = RegionState::Settled;
         entry.template = None;
         entry.clear_boxes.clear();
+        entry.clear_edit_words.clear();
         if entry.generation < RegionHandle::MAX_GEN {
             self.free_slots.push(idx);
         }
