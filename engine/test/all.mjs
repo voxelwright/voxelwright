@@ -158,6 +158,7 @@ let checks = [
   ['dynamic-sbv-gpu', 'node', ['test/dynamic-sbv-gpu.mjs'], true, here, { noCore: true }],
   ['phase4c-gpu', 'node', ['test/phase4c-gpu.mjs'], true],
   ['phase5-surfaces-gpu', 'node', ['test/phase5-surfaces-gpu.mjs'], true],
+  ['phase6-gi-rays-gpu', 'node', ['test/phase6-gi-rays-gpu.mjs'], true, here, { noCore: true }],
   ['brickmap-live', 'node', ['test/brickmap-live.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],
   ['gpu-driven-culling', 'node', ['test/gpu-driven-culling.mjs'], true],

@@ -14,7 +14,7 @@ type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo
  * GI trace with its temporal and a-trous filters, and ReSTIR direct light from the clustered local lights. Both read
  * the half-res G-buffer that `drawMarch` writes first.
  */
-export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], giAtrousCount: number, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number): RgTextureHandle | null {
+export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], giAtrousCount: number, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number): RgTextureHandle | null {
   let outH: RgTextureHandle | null = null
   const giRawH = st.marchGraph.createTransient({
     label: 'gi-raw',
@@ -63,6 +63,47 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       st.giSkyGroundBuf[2] = gndDay * (0.84 - 0.08 * golden) * st.f[lb + 7]
       st.giSkyObj.sunGlow = (0.15 + 0.32 * st.low) * hDay * (1 - Math.max(st.rain, st.cloud))
 
+      if (st.extPhase6Gi?.isActive) {
+        const p6View = st.extPhase6Gi.dispatch(enc, {
+          depth: st.halfDepthView,
+          normal: resolveView(half.normal),
+          albedo: st.halfAlbedoView,
+          material: st.halfMatView,
+          worldBindGroup: st.beamBind0,
+          renderSize: [halfW, halfH],
+          camera: {
+            eyeWorld: view.eye,
+            forward: view.forward,
+            right: view.right,
+            up: view.up,
+            tanHalf: view.tanHalf,
+            aspect: w / h,
+            near: NEAR,
+            far: FAR,
+          },
+          anchorCells: anchor,
+          jitter: [jx, jy],
+          fullRes: [w, h],
+          sunDir: st.sunMaps.s,
+          sunIrradiance: st.giSunIrrBuf,
+          skyZenith: st.giSkyZenithBuf,
+          skyHorizon: st.giSkyHorizonBuf,
+          dt: extra?.dt,
+          forceRefresh: Boolean(extra?.giForceFull || extra?.giReset),
+          reset: Boolean(extra?.giReset),
+        })
+        if (p6View) {
+          if (p6View !== st.boundGiView) {
+            st.boundGiView = p6View
+            rebuildShadeBind1(st)
+          }
+          paceRan(PACE_GPU_GI)
+          st.lastGiRan = true
+          st.lastLegacyGiRan = false
+          return
+        }
+      }
+      if (!st.extGi || !st.voxelizer) return
       const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
       const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
       const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : st.skylineFeed
@@ -134,6 +175,7 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       }
       paceRan(PACE_GPU_GI)
       st.lastGiRan = true
+      st.lastLegacyGiRan = true
     },
   }))
   return outH
@@ -199,11 +241,18 @@ export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: 
           reset: Boolean(extra?.restirReset),
           frameIndex: extra?.restirFrame,
           dt: extra?.restirDt,
+          lodDisocclusionAware: extra?.restirLodAware
+            ?? st.extPhase6Gi?.activeSpec.restirLodAware
+            ?? (!st.isPhone && !st.fastShadeOn && st.restirLodEnabled),
+          editRegions: extra?.restirEditRegions ?? (st.pendingEditRegions?.length ? st.pendingEditRegions : undefined),
           scratchA: scratchAView,
           scratchB: scratchBView,
           outputLayers: layers,
         },
       )
+      if (!extra?.restirEditRegions && st.pendingEditRegions?.length) {
+        st.pendingEditRegions.length = 0
+      }
       // The scene denoiser wrote the light into the shade's two layers itself (#1681); any other evaluator is copied in.
       if (restirOut !== layers.diffuse) {
         const packed = ensureRestirPacked(st, halfW, halfH)

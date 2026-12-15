@@ -108,7 +108,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   let shadeUseGtao = !isReadback && !wantUnder && (runGtao || (st.gtaoWanted && st.hasCompute && !st.behind && !only && (st.deferNonCritical || (st.gtaoPass !== null && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))))
 
   let runGi = Boolean(
-    !podiumFast && runCompute && st.extGi && st.voxelizer && st.halfGbufPipeline
+    !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && st.halfGbufPipeline
     && extra?.giActive
     && !isReadback && !wantUnder && !only
     && (flags & SHADOWS) !== 0
@@ -546,6 +546,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   }
 
   st.lastGiRan = false
+  st.lastLegacyGiRan = false
   st.lastRestirRan = false
   st.lastReflRan = false
 
@@ -701,7 +702,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     // refl-raw) and automatic merging of adjacent color-only overlays (march-neon + march-sdf-clay).
     if ((runGi || runRestir) && st.halfGbufPipeline) ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
     const runHalfGbuf = Boolean((runGi || runRestir) && st.halfGbufPipeline && st.halfGbufBind1)
-    const runGiPass = Boolean(runHalfGbuf && runGi && st.extGi && st.voxelizer)
+    const runGiPass = Boolean(runHalfGbuf && runGi && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive))
     const runRestirPass = Boolean(runHalfGbuf && runRestir && st.extRestir && st.localLights.clustered)
     const reflTracePipe = runSplitRefl && st.reflClassifyPipe && st.reflDenoisePipe
       ? (useNight ? st.reflTraceNightPipe : st.reflTraceDayPipe)
@@ -849,7 +850,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         },
       })
 
-      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH)
+      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy)
 
       if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
     }
@@ -1063,6 +1064,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
 
     st.marchGraph.execute(encoder)
+    if (!isReadback && st.pendingEditRegions.length) {
+      let keep = 0
+      for (let i = 0; i < st.pendingEditRegions.length; i++) {
+        const e = st.pendingEditRegions[i]
+        const age = (e.age ?? 0) + 1
+        if (age <= 4) {
+          e.age = age
+          st.pendingEditRegions[keep++] = e
+        }
+      }
+      st.pendingEditRegions.length = keep
+    }
   } else {
     st.lastGtaoRan = false
     st.glassReady = !wantsMirrors || mirrors
