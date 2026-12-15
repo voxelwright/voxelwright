@@ -2009,6 +2009,7 @@ pub(super) struct RoofRepairScratch {
     xs: Vec<f32>,
     edges: Vec<(f32, f32, f32, f32)>,
     fit: RoofFitScratch,
+    decks: decks::DeckScratch,
 }
 
 thread_local! {
@@ -2067,11 +2068,12 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
         p.roofs.clear();
         p.roof_boxes.clear();
     }
+    let mut levelled: Vec<(u32, i16, i16)> = Vec::new(); // where, as scanned, as levelled
     ROOF_SCRATCH.with(|cell| {
     let mut sc = cell.borrow_mut();
     let RoofRepairScratch {
         inside, min_roof, repaired, filled, valid_pad, med_buf, closed_buf, b2_pad, b2_writes,
-        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges, fit,
+        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges, fit, decks,
     } = &mut *sc;
     for bi in 0..nb {
         if p.buildings[bi].special != 0 {
@@ -3209,6 +3211,51 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
             }
         }
         p.buildings[bi].eave_med = best_street.map_or(roof_lo as i32, |(_, ev)| ev);
+        // A roof of several levels takes one height a deck (#1825). Other buildings' repairs read this roof as scanned,
+        // so the decks go in when all of them are done.
+        if fit_enabled && tstep == 5 {
+            let place = |k: usize| (j0 as usize + k / w) * tw as usize + i0 as usize + k % w;
+            for k in 0..w * h {
+                let scanned = p.top[place(k)];
+                closed_buf[k] = if inside[k] && scanned >= min_roof[k] { scanned } else { NONE };
+            }
+            if decks::level_decks(closed_buf, w, tstep, decks) {
+                // A court this near the least height a roof may have stays as scanned: a column under that height is
+                // drawn at the building's eave, storeys up.
+                let roof = (0..w * h).filter(|&k| closed_buf[k] != NONE);
+                let clear = |k: usize| {
+                    let low = i32::from(closed_buf[k].min(p.top[place(k)]));
+                    if low < i32::from(min_roof[k]) + 10 { return false; }
+                    // roof_raster can use this sample from any of eight neighbouring
+                    // cells. On a slope, changing it past a neighbour's floor can
+                    // swap a low terrace for the eave of a tower or vice versa.
+                    if flat_ground { return true; }
+                    let (i, j) = (k % w, k / w);
+                    (j.saturating_sub(1)..(j + 2).min(h)).all(|z| {
+                        (i.saturating_sub(1)..(i + 2).min(w)).all(|x| low >= i32::from(min_roof[z * w + x]) + 10)
+                    })
+                };
+                // A tile's samples reach `over` past its edge. Unless that takes in the whole of a building for the tiles
+                // on both sides of an edge, they may find other levels in it. Such a roof is as scanned at the edge,
+                // where both have the same samples, and level 8 m in.
+                let (wide, over) = ((p.gw - 1) * p.gstep, p.gx0 - tx0);
+                let cut = [(b_low[0], b_high[0], p.gx0), (b_low[1], b_high[1], p.gz0)].iter().any(|&(low, high, edge)| {
+                    [edge, edge + wide].iter().any(|&e| low < e && high >= e && (low < e - over || high >= e + over))
+                });
+                let eased = |k: usize| {
+                    let (x, z) = (tx0 + (i0 + (k % w) as i32) * tstep + 2, tz0 + (j0 + (k / w) as i32) * tstep + 2);
+                    let from_edge = (x - p.gx0).min(z - p.gz0).min(p.gx0 + wide - 1 - x).min(p.gz0 + wide - 1 - z);
+                    let part = if cut { (from_edge - 5).clamp(0, 80) } else { 80 };
+                    let scanned = i32::from(p.top[place(k)]);
+                    (scanned + (i32::from(closed_buf[k]) - scanned) * part / 80) as i16
+                };
+                levelled.extend(roof.filter(|&k| clear(k)).map(|k| (place(k) as u32, p.top[place(k)], eased(k))));
+            }
+        }
     }
     });
+    // Outlines overlap at some party walls. A sample that a later building has since written is that building's.
+    for (at, scanned, height) in levelled {
+        if p.top[at as usize] == scanned { p.top[at as usize] = height; }
+    }
 }
