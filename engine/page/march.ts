@@ -16,6 +16,7 @@ import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxF
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
+import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme } from './looks.ts'
 import { makeSunBind0, tendSunTiles } from './march/sun-tiles.ts'
 import { colours, lightsNow, wrap2048 } from './march/globals.ts'
@@ -273,6 +274,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.extFroxelFog = null
   st.extRewind = null
   st.extVoxelBvh = null
+  st.extDynamicSbv = null
+  st.ownedDynamicSbv = null
   let ownedVoxelBvh: VoxelBvh | null = null
   st.extDecals = null
   st.ownedDecals = null
@@ -819,6 +822,26 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     setVoxelBvh(bvh) {
       st.extVoxelBvh = bvh
+    },
+    get dynamicSbv() { return st.extDynamicSbv ?? st.ownedDynamicSbv },
+    async ensureDynamicSbv(opts) {
+      if (!st.world.options.pagedCore || st.marchDestroyed) return null
+      const existing = st.extDynamicSbv ?? st.ownedDynamicSbv
+      if (existing) {
+        await existing.warm()
+        return existing
+      }
+      const created = createDynamicSbvRenderer(st.device, {
+        format: st.format,
+        constrained: isPhone,
+        ...opts,
+      })
+      st.ownedDynamicSbv = created
+      await created.warm()
+      return created
+    },
+    setDynamicSbv(sbv) {
+      st.extDynamicSbv = sbv
     },
     get voxelizer() { return st.voxelizer },
     setSkylineRadiance(feed) {

@@ -19,6 +19,7 @@ import type { TaaPass, TaaInput, FrameInterpInput } from '../taa.ts'
 import type { FroxelFogPass, FroxelOrographicParams, FroxelWakeInput, FroxelFogUpdateParams } from '../froxel-fog.ts'
 import type { Rewind } from '../rewind.ts'
 import type { VoxelBvh, VoxelBvhOptions } from '../voxel-bvh.ts'
+import type { DynamicSbvRenderer, DynamicSbvRendererOptions } from '../dynamic-sbv.ts'
 import type { DecalSystem, WorldDecalInput } from '../decals.ts'
 import type { SdfSculpt } from '../sdf-sculpt.ts'
 import type { GroundTrails } from '../ground-trails.ts'
@@ -216,6 +217,7 @@ export interface MarcherExternalPasses {
   readonly froxelFog?: FroxelFogPass | null
   readonly rewind?: Rewind | null
   readonly voxelBvh?: VoxelBvh | null
+  readonly dynamicSbv?: DynamicSbvRenderer | null
   readonly decalSystem?: DecalSystem | null
   readonly sdfSculpt?: SdfSculpt | null
   readonly groundTrails?: GroundTrails | null
@@ -483,6 +485,12 @@ export interface Marcher {
   initVoxelBvh(options?: VoxelBvhOptions): VoxelBvh
   /** Attaches or clears an external `VoxelBvh`. */
   setVoxelBvh(bvh: VoxelBvh | null): void
+  /** Opt-in raytraced tile-binned Dynamic SBV renderer (Phase 4A `#1776`, active only behind `?brickmap=paged`). */
+  readonly dynamicSbv: DynamicSbvRenderer | null
+  /** Lazily initializes an owned `DynamicSbvRenderer` when `world.options.pagedCore` is enabled (null on PR1 cutline). */
+  ensureDynamicSbv(options?: DynamicSbvRendererOptions): Promise<DynamicSbvRenderer | null>
+  /** Attaches or clears an external `DynamicSbvRenderer`. */
+  setDynamicSbv(sbv: DynamicSbvRenderer | null): void
   /** Live 3D clipmap `WorldVoxelizer` (exposes `addNeon`, `addHeadlight`, `addBlast`, `addSkylineQuadrants`, `clearEmitters`). */
   readonly voxelizer: WorldVoxelizer | null
   /** Sets the active skyscraper YouTube/video quadrant radiance feed for GI and live video gobo updates. */

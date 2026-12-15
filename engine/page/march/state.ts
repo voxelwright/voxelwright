@@ -26,6 +26,7 @@ import type { TaaPass } from '../taa.ts'
 import type { FroxelFogPass, FroxelOrographicParams } from '../froxel-fog.ts'
 import type { Rewind } from '../rewind.ts'
 import type { VoxelBvh } from '../voxel-bvh.ts'
+import type { DynamicSbvRenderer } from '../dynamic-sbv.ts'
 import type { DecalSystem } from '../decals.ts'
 import type { SdfSculpt } from '../sdf-sculpt.ts'
 import type { PhotoModePass } from '../photo.ts'
@@ -384,6 +385,8 @@ export class MarchState {
   extFroxelFog!: FroxelFogPass | null
   extRewind!: Rewind | null
   extVoxelBvh!: VoxelBvh | null
+  extDynamicSbv!: DynamicSbvRenderer | null
+  ownedDynamicSbv!: DynamicSbvRenderer | null
   extDecals!: DecalSystem | null
   ownedDecals!: DecalSystem | null
   extSdfSculpt!: SdfSculpt | null

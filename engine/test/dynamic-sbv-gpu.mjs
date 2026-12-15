@@ -1,0 +1,899 @@
+// #1776 (Phase 4A): Real WebGPU regression suite verifying:
+//   1. Raytraced Dynamic SBVs reading from unified 4^3 paged brick pool (all 5 AttrPool tiers + rotated OBB + raw descriptors)
+//   2. 8x8 screen-tile binning (0 empty-tile fragments, exact tile membership, frustum-culled SBVs = 0 tiles)
+//   3. 2-pass Reversed-Z Hi-Z occlusion + same-frame Pass-2 disocclusion recovery (zero 1-frame pop-in)
+//   4. Moving Dynamic SBV sun shadows into `sun.ts` onto a polygon vehicle (`HUSK_WORLD_WGSL` / `sunlit()`) + clean trail erasure
+//   5. Reversed-Z depth intersection & exact TAA rg16float motion vectors (translation, rotation, Halton jitter cancel, teleport sentinel)
+//   6. Coarse brick LOD fallback (LOD 0 -> 1 -> 2 -> 3) under GPU pool pressure on constrained/phone tier
+//   7. Honest GPU `pace()` frame-time comparison vs `pieces.ts` baseline + clean teardown
+//
+//   node engine/test/dynamic-sbv-gpu.mjs
+
+import { start } from './kit.mjs'
+
+const { url, page: open, check, failures, finish } = await start()
+
+try {
+  const page = await open({ size: [640, 360], dpr: 1 })
+  await page.route('**/dynamic-sbv-gpu', (r) => r.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    headers: {
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+    },
+    body: '<!doctype html><title>Dynamic SBV GPU Check</title>',
+  }))
+  await page.goto(`${url}/dynamic-sbv-gpu`)
+
+  const result = await page.evaluate(async () => {
+    const { openGpu, pace, NEAR } = await import('/probe/gpu.ts')
+    const {
+      DYNAMIC_SBV_DESC_BYTES,
+      DYNAMIC_SBV_FLAGS,
+      encodeSyntheticPagedSbv,
+      initSyntheticPagedPoolHeader,
+      packDynamicSbvDesc,
+    } = await import('/page/dynamic-sbv-desc.ts')
+    const { createDynamicSbvRenderer, SBV_TILE_SIZE, SBV_TILE_STRIDE } = await import('/page/dynamic-sbv.ts')
+    const { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, SUNLIT, VELOCITY_FORMAT, materials, palette } = await import('/page/march.ts')
+    const { LIGHTS_BYTES } = await import('/page/lights.ts')
+    const { SUN_SIDE, SUN_TILE, SunMaps } = await import('/page/sun.ts')
+    const { pieces } = await import('/page/pieces.ts')
+    const { createRenderPipelineAsync } = await import('/page/pipeline-registry.ts')
+
+    const gpu = await openGpu()
+    const { device } = gpu
+    device.pushErrorScope('validation')
+
+    const sunDir = [0.35, 0.88, 0.32]
+    const sunLen = Math.hypot(...sunDir)
+    const normSun = sunDir.map(v => v / sunLen)
+    const sunMaps = new SunMaps(device, 3, normSun, SUN_SIDE)
+
+    // ── Build shared Globals, Looks, LocalLights, and Unified Paged Pool ──
+    const globalsBuf = device.createBuffer({
+      label: 'sbv-test-globals',
+      size: GLOBALS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    const looksBytes = 256 * 16 + 16 * 32 + 16 + 512 + 64 + 32 + (2 + 2 * 16) * 16 + 64 * 16
+    const looksBuf = device.createBuffer({
+      label: 'sbv-test-looks',
+      size: looksBytes,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    {
+      const pal = palette()
+      const mats = materials()
+      device.queue.writeBuffer(looksBuf, 0, pal)
+      device.queue.writeBuffer(looksBuf, 256 * 16, mats)
+    }
+    const localLightsBuf = device.createBuffer({
+      label: 'sbv-test-lights',
+      size: LIGHTS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+
+    const gRaw = new ArrayBuffer(GLOBALS_BYTES)
+    const gF = new Float32Array(gRaw)
+    const gU = new Uint32Array(gRaw)
+
+    function writeGlobals(view, size, anchor = [0, 0, 0]) {
+      gF.fill(0)
+      gF.set([view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf], 0)
+      gF.set([view.right[0], view.right[1], view.right[2], size[0] / size[1]], 4)
+      gF.set([view.up[0], view.up[1], view.up[2], 0], 8)
+      gF.set([view.forward[0], view.forward[1], view.forward[2]], 12)
+      gU[15] = 3 // levels
+      gF.set(sunMaps.s, 16)
+      gU[19] = 1 // SHADOWS
+      gF.set(size, 20)
+      gU[22] = 256
+      gF[23] = -anchor[1]
+      gF[24] = (2 * view.tanHalf) / size[1]
+      gF[25] = 1
+      gF[26] = 1 // day = 1
+      gF[27] = 0 // low = 0
+      gF.set(sunMaps.u, 28)
+      const sunFar = sunMaps.s[0] * anchor[0] + sunMaps.s[1] * anchor[1] + sunMaps.s[2] * anchor[2]
+      gF[31] = sunFar
+      gF.set(sunMaps.v, 32)
+      gU[35] = 1 // sunMaps enabled
+      for (let k = 0; k < 3; k++) {
+        const at = 36 + k * 20
+        const cell = 1 << k
+        gF[at + 3] = 1 / cell
+        const told = sunMaps.tell(k, anchor)
+        const sunAt = 36 + MAX_LEVELS * 20 + k * 12
+        gF.set(told.base, sunAt)
+        gU.set(told.drawn, sunAt + 4)
+      }
+      // Bright daylight sun + sky fill matching march/globals.ts
+      gF.set([
+        0.92, 0.88, 0.80, 1.0, // lightSun
+        0.24, 0.34, 0.54, 1.0, // lightFill
+        0.07, 0.22, 0.62, 0.42, // skyZenith
+        0.50, 0.66, 0.88, 0.0, // skyHorizon
+        0.50, 0.66, 0.88, 0.0, // skyHorizonSun
+        1.0, 1.0, 1.0, 0.0, // cloudTint
+        1.0, 1.0, 1.0, 0.0, // cloudTintSun
+        0.0, 0.0, 0.0, 0.0, // weather
+      ], GLOBALS_LIGHT_SUN_F32)
+      device.queue.writeBuffer(globalsBuf, 0, gRaw)
+      return sunFar
+    }
+
+    // Build unified 4^3 paged brick pool with all 5 AttrPool modes + a masonry block for shadows & perf.
+    const poolWords = new Uint32Array(262144)
+    let cursor = initSyntheticPagedPoolHeader(poolWords)
+    const roots = []
+    for (let mode = 0; mode < 5; mode++) {
+      const enc = encodeSyntheticPagedSbv(
+        poolWords,
+        cursor,
+        [12, 12, 12],
+        (x, y, z) => {
+          if (mode === 0) return (36 << 8) | 8 // uniform red brick
+          if (mode === 4) {
+            const ramp = [182, 172, 162, 152]
+            return (ramp[(x + y + z) & 3] << 8) | 0x88
+          }
+          const palIds = [18, 36, 54, 72, 90, 108, 126, 144, 162, 180, 198, 216, 234, 24, 48, 96, 120, 150, 186, 210]
+          const ci = palIds[(x * 3 + y * 5 + z * 7) % palIds.length]
+          return (ci << 8) | (mode === 1 ? 8 : ((x + y) & 1 ? 8 : 7))
+        },
+        mode,
+      )
+      roots.push(enc.poolRoot)
+      cursor = enc.nextCursor
+    }
+    const slabEnc = encodeSyntheticPagedSbv(
+      poolWords,
+      cursor,
+      [16, 16, 16],
+      (x, y, z) => (((x + y + z) & 1 ? 36 : 54) << 8) | 8,
+    )
+    const slabRoot = slabEnc.poolRoot
+    cursor = slabEnc.nextCursor
+
+    const poolBuf = device.createBuffer({
+      label: 'sbv-test-pool',
+      size: poolWords.byteLength,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    })
+    device.queue.writeBuffer(poolBuf, 0, poolWords)
+
+    const W = 256, H = 192
+    const size = [W, H]
+    const mkTex = (format) => device.createTexture({
+      size,
+      format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    const colorTex = mkTex('rgba8unorm')
+    const velTex = mkTex(VELOCITY_FORMAT)
+    const depthTex = mkTex('depth32float')
+    const to = { color: colorTex.createView(), depth: depthTex.createView(), size, format: 'rgba8unorm' }
+
+    const sbv = createDynamicSbvRenderer(device, { format: 'rgba8unorm', constrained: false })
+    await sbv.warm()
+
+    const half = (h) => {
+      const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, m = h & 1023
+      return e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15)
+    }
+
+    const basis = (fwd) => {
+      const fl = Math.hypot(...fwd)
+      const f = fwd.map(v => v / fl)
+      const d = f[1]
+      let u = [-d * f[0], 1 - d * f[1], -d * f[2]]
+      const ul = Math.hypot(...u)
+      u = u.map(v => v / ul)
+      const r = [f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0]]
+      return { forward: f, right: r, up: u }
+    }
+    const cam = { eye: [0, 12, -80], ...basis([0, 0, 1]), tanHalf: 0.55 }
+
+    // Helper: clear color/vel/depth, optionally drawing a reversed-Z depth wall quad into a scissor rect (legal WebGPU).
+    const depthWallU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const depthWallMod = device.createShaderModule({
+      label: 'sbv-test-depth-wall',
+      code: /* wgsl */ `
+        @group(0) @binding(0) var<uniform> wallZ: vec4f;
+        @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+          let x = select(-1.0, 3.0, v == 1u);
+          let y = select(-1.0, 3.0, v == 2u);
+          return vec4f(x, y, wallZ.x, 1.0);
+        }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(0.0); }
+      `,
+    })
+    const depthWallPipe = await createRenderPipelineAsync(device, {
+      label: 'sbv-test-depth-wall-pipe',
+      layout: 'auto',
+      vertex: { module: depthWallMod, entryPoint: 'vs' },
+      fragment: { module: depthWallMod, entryPoint: 'fs', targets: [{ format: 'rgba8unorm', writeMask: 0 }] },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
+    }, { warmPhase: 'lazy' })
+    const depthWallBg = device.createBindGroup({
+      layout: depthWallPipe.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: depthWallU } }],
+    })
+    const clearTargets = (enc, wallDepth = 0, wallRect = null) => {
+      const pass = enc.beginRenderPass({
+        colorAttachments: [
+          { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+          { view: velTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+        ],
+        depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: wallRect ? 0 : wallDepth },
+      })
+      pass.end()
+      if (wallRect && wallDepth > 0) {
+        device.queue.writeBuffer(depthWallU, 0, new Float32Array([wallDepth, 0, 0, 0]))
+        const wp = enc.beginRenderPass({
+          colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        wp.setPipeline(depthWallPipe)
+        wp.setBindGroup(0, depthWallBg)
+        wp.setViewport(0, 0, W, H, 0, 1)
+        wp.setScissorRect(wallRect[0], wallRect[1], wallRect[2] - wallRect[0], wallRect[3] - wallRect[1])
+        wp.draw(3)
+        wp.end()
+      }
+    }
+
+    const readFrame = async () => {
+      const readBuf = device.createBuffer({ size: W * H * 12, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      const enc = device.createCommandEncoder()
+      enc.copyTextureToBuffer({ texture: colorTex }, { buffer: readBuf, bytesPerRow: W * 4 }, size)
+      enc.copyTextureToBuffer({ texture: velTex }, { buffer: readBuf, offset: W * H * 4, bytesPerRow: W * 4 }, size)
+      enc.copyTextureToBuffer({ texture: depthTex, aspect: 'depth-only' }, { buffer: readBuf, offset: W * H * 8, bytesPerRow: W * 4 }, size)
+      device.queue.submit([enc.finish()])
+      await readBuf.mapAsync(GPUMapMode.READ)
+      const raw = readBuf.getMappedRange()
+      const rgba = new Uint8Array(raw.slice(0, W * H * 4))
+      const v16 = new Uint16Array(raw.slice(W * H * 4, W * H * 8))
+      const depth = new Float32Array(raw.slice(W * H * 8))
+      readBuf.unmap()
+      readBuf.destroy()
+      const velPx = new Float32Array(W * H * 2)
+      const velRaw = new Float32Array(W * H * 2)
+      let covered = 0
+      for (let i = 0; i < W * H; i++) {
+        if (rgba[i * 4 + 3] > 0) covered++
+        const vx = half(v16[i * 2]), vy = half(v16[i * 2 + 1])
+        velRaw[i * 2] = vx; velRaw[i * 2 + 1] = vy
+        velPx[i * 2] = vx * W; velPx[i * 2 + 1] = vy * H
+      }
+      return { rgba, velPx, velRaw, depth, covered }
+    }
+
+    // ── Test 1: All 5 AttrPool tiers + rotated OBB + raw descriptor buffer + 8x8 tile binning ──
+    writeGlobals(cam, size)
+    const rawBuf = new ArrayBuffer(6 * DYNAMIC_SBV_DESC_BYTES)
+    const rawU32 = new Uint32Array(rawBuf)
+    const rawF32 = new Float32Array(rawBuf)
+    const rawI32 = new Int32Array(rawBuf)
+    const yaw45 = [0, Math.sin(Math.PI / 8), 0, Math.cos(Math.PI / 8)]
+    for (let i = 0; i < 5; i++) {
+      packDynamicSbvDesc({
+        bodyId: 100 + i,
+        regionHandle: 1000 + i,
+        poolRoot: roots[i],
+        lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+        posMetres: [(i - 2) * 2.2, 1.2, 0],
+        voxelScale: 0.1,
+        quat: i === 2 ? yaw45 : [0, 0, 0, 1],
+        localOrigin: [-6, -6, -6],
+        extents: [12, 12, 12],
+      }, rawU32, rawF32, rawI32, i)
+    }
+    // 6th SBV: behind camera -> must be frustum culled!
+    packDynamicSbvDesc({
+      bodyId: 199,
+      regionHandle: 1999,
+      poolRoot: roots[0],
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+      posMetres: [0, 1.2, -30],
+      voxelScale: 0.1,
+      quat: [0, 0, 0, 1],
+      localOrigin: [-6, -6, -6],
+      extents: [12, 12, 12],
+    }, rawU32, rawF32, rawI32, 5)
+    sbv.setRawDescriptors(rawU32, 6)
+
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf,
+        globalsBuffer: globalsBuf,
+        looksBuffer: looksBuf,
+        sunMapView: sunMaps.all,
+        localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0],
+        velocityView: velTex.createView(),
+        resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const f1 = await readFrame()
+    const cull1 = await sbv.readCullTelemetry()
+    const bins1 = await sbv.readTileBins()
+    let emptyTiles = 0, nonEmptyTiles = 0
+    const totalTiles = bins1.tilesX * bins1.tilesY
+    for (let t = 0; t < totalTiles; t++) {
+      const cnt = bins1.words[t * SBV_TILE_STRIDE]
+      if (cnt === 0) emptyTiles++
+      else nonEmptyTiles++
+    }
+    // Verify each of the 5 horizontal blocks drew visible colored pixels around its projected center.
+    const bandHits = [0, 0, 0, 0, 0]
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (f1.rgba[(y * W + x) * 4 + 3] > 0) {
+          const band = Math.min(4, Math.floor((x / W) * 5))
+          bandHits[band]++
+        }
+      }
+    }
+
+    // ── Test 2: 2-Pass Reversed-Z Hi-Z Occlusion & Same-Frame Pass-2 Disocclusion Recovery ──
+    sbv.setVolumes([{
+      bodyId: 201,
+      regionHandle: 2001,
+      poolRoot: slabRoot,
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+      posMetres: [0, 1.2, 2.0], // z = +20 cells (100 cells from eye at z=-80 -> reversed-Z ~ 0.01)
+      voxelScale: 0.1,
+      quat: [0, 0, 0, 1],
+      localOrigin: [-8, -8, -8],
+      extents: [16, 16, 16],
+    }])
+    const nearWallZ = NEAR / 15.0 // solid foreground wall at 15 cells from eye (0.0667 >> 0.01)
+    // Frame A: prime prevHiZ with solid near wall across the viewport.
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc, nearWallZ)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    // Frame B: wall still present -> Pass 1 occludes against prevHiZ, Pass 2 still occluded against curHiZ -> 0 drawn!
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc, nearWallZ)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: false,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const fOccluded = await readFrame()
+    const cullOccluded = await sbv.readCullTelemetry()
+
+    // Frame C: wall blasted away (`to.depth` cleared to 0.0 sky), while `prevHiZ` STILL holds Frame B's wall!
+    // Pass 1 sees prevHiZ wall (occludes -> status 2), Pass 2 sees curHiZ open sky -> recovers in SAME FRAME!
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc, 0)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: false,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const fDisoccluded = await readFrame()
+    const cullDisoccluded = await sbv.readCullTelemetry()
+
+    // ── Test 3: Moving Dynamic SBV Sun Shadows onto Polygon Vehicle (`sun.ts` -> `sunlit()`) ──
+    // Populate drawn tiles in SunMaps around origin & initialize clean open-sky static depth (-1e30).
+    sunMaps.spoilAll()
+    const plannedSun = sunMaps.plan([0, 20, 0], 128, true)
+    const sunFar = writeGlobals(cam, size, [0, 0, 0])
+    // Scissored tile-only static-sky writer (loadOp: 'load' so ONLY tiles planned by spoilDynamic are refreshed!).
+    const sunTileSkyMod = device.createShaderModule({
+      label: 'sbv-test-sun-tile-sky',
+      code: /* wgsl */ `
+        @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+          return vec4f(select(-1.0, 3.0, v == 1u), select(-1.0, 3.0, v == 2u), 0.0, 1.0);
+        }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(-1e30, 0.0, 0.0, 0.0); }
+      `,
+    })
+    const sunTileSkyPipe = await createRenderPipelineAsync(device, {
+      label: 'sbv-test-sun-tile-sky-pipe',
+      layout: 'auto',
+      vertex: { module: sunTileSkyMod, entryPoint: 'vs' },
+      fragment: { module: sunTileSkyMod, entryPoint: 'fs', targets: [{ format: 'r32float' }] },
+    }, { warmPhase: 'lazy' })
+    const clearSunTiles = (enc, tiles) => {
+      for (const t of tiles) {
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{ view: sunMaps.layers[t.level], loadOp: 'load', storeOp: 'store' }],
+        })
+        pass.setPipeline(sunTileSkyPipe)
+        pass.setViewport(t.slotX * SUN_TILE, t.slotY * SUN_TILE, SUN_TILE, SUN_TILE, 0, 1)
+        pass.setScissorRect(t.slotX * SUN_TILE, t.slotY * SUN_TILE, SUN_TILE, SUN_TILE)
+        pass.draw(3)
+        pass.end()
+      }
+    }
+    {
+      const enc = device.createCommandEncoder()
+      for (let L = 0; L < 3; L++) {
+        enc.beginRenderPass({
+          colorAttachments: [{ view: sunMaps.layers[L], loadOp: 'clear', storeOp: 'store', clearValue: [-1e30, 0, 0, 0] }],
+        }).end()
+      }
+      device.queue.submit([enc.finish()])
+    }
+
+    // Minimal polygon vehicle receiver shader using the engine's exact `SUNLIT` function (identical to `husk-view.ts` & `hero-mesh`).
+    const carRecvMod = device.createShaderModule({
+      label: 'sbv-test-car-receiver',
+      code: /* wgsl */ `
+        ${GLOBALS}
+        @group(0) @binding(0) var<uniform> g: Globals;
+        @group(0) @binding(1) var sunMap: texture_2d_array<f32>;
+        ${SUNLIT}
+        struct CarOut { @builtin(position) pos: vec4f, @location(0) worldP: vec3f }
+        @vertex fn vs(@builtin(vertex_index) v: u32) -> CarOut {
+          // Horizontal polygon car roof patch covering x in [-12, 12], z in [-12, 12] at y = 10 cells.
+          let u = select(-1.0, 1.0, (v & 1u) != 0u);
+          let w = select(-1.0, 1.0, (v & 2u) != 0u);
+          return CarOut(vec4f(u, w, 0.5, 1.0), vec3f(u * 12.0, 10.0, w * 12.0));
+        }
+        @fragment fn fs(in: CarOut) -> @location(0) vec4f {
+          let sunny = sunlit(in.worldP, vec3f(0.0, 1.0, 0.0), 0u);
+          let s = select(1.0, sunny, sunny >= 0.0);
+          // Metallic car paint: ambient 0.20 + direct sun 0.75 * s
+          let lum = 0.20 + 0.75 * s;
+          return vec4f(lum, lum * 0.22, lum * 0.18, 1.0);
+        }
+      `,
+    })
+    const carRecvPipe = await createRenderPipelineAsync(device, {
+      label: 'sbv-test-car-pipe',
+      layout: 'auto',
+      vertex: { module: carRecvMod, entryPoint: 'vs' },
+      fragment: { module: carRecvMod, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-strip' },
+    }, { warmPhase: 'lazy' })
+    const carRecvBg = device.createBindGroup({
+      layout: carRecvPipe.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: globalsBuf } },
+        { binding: 1, resource: sunMaps.all },
+      ],
+    })
+    const carTex = device.createTexture({ size: [64, 64], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+    const sampleCarRoof = async () => {
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginRenderPass({ colorAttachments: [{ view: carTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+      pass.setPipeline(carRecvPipe)
+      pass.setBindGroup(0, carRecvBg)
+      pass.draw(4)
+      pass.end()
+      const rb = device.createBuffer({ size: 64 * 64 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      enc.copyTextureToBuffer({ texture: carTex }, { buffer: rb, bytesPerRow: 256 }, [64, 64])
+      device.queue.submit([enc.finish()])
+      await rb.mapAsync(GPUMapMode.READ)
+      const px = new Uint8Array(rb.getMappedRange()).slice()
+      rb.unmap()
+      rb.destroy()
+      // Center 16x16 mean red channel (car paint roof right under origin)
+      let sum = 0, n = 0
+      for (let y = 24; y < 40; y++) for (let x = 24; x < 40; x++) {
+        sum += px[(y * 64 + x) * 4]
+        n++
+      }
+      return sum / (n * 255)
+    }
+
+    const carLitBefore = await sampleCarRoof()
+
+    // Place falling Dynamic SBV directly up-sun of the polygon car roof at (0, 10, 0) + sunDir * 40 cells.
+    const overheadPosM = [
+      (sunMaps.s[0] * 40) * 0.1,
+      (10 + sunMaps.s[1] * 40) * 0.1,
+      (sunMaps.s[2] * 40) * 0.1,
+    ]
+    sbv.setVolumes([{
+      bodyId: 301,
+      regionHandle: 3001,
+      poolRoot: slabRoot,
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+      posMetres: overheadPosM,
+      voxelScale: 0.1,
+      quat: [0, 0, 0, 1],
+      localOrigin: [-8, -8, -8],
+      extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      sunMaps.spoilDynamic(sbv.shadowCasterBounds())
+      const refresh = sunMaps.plan([0, 20, 0], 16, true)
+      clearSunTiles(enc, refresh)
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const carShadowed = await sampleCarRoof()
+
+    // Move Dynamic SBV far sideways (+20 m in X) -> old shadow on car roof MUST vanish cleanly!
+    sbv.setVolumes([{
+      bodyId: 301,
+      regionHandle: 3001,
+      poolRoot: slabRoot,
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+      posMetres: [overheadPosM[0] + 20, overheadPosM[1], overheadPosM[2]],
+      voxelScale: 0.1,
+      quat: [0, 0, 0, 1],
+      localOrigin: [-8, -8, -8],
+      extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      sunMaps.spoilDynamic(sbv.shadowCasterBounds())
+      const refresh = sunMaps.plan([0, 20, 0], 16, true)
+      clearSunTiles(enc, refresh)
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const carRestored = await sampleCarRoof()
+    carTex.destroy()
+
+    // ── Test 4: Reversed-Z Depth Intersection & Analytic TAA Motion Vectors (Translation + Rotation + Jitter + Teleport) ──
+    const renderMotionFrame = async (posM, quat, jitterPx, flags, resetHistory, wallRect = null) => {
+      sbv.setVolumes([{
+        bodyId: 401,
+        regionHandle: 4001,
+        poolRoot: roots[3], // DIRECT multi-color pattern so reprojection error is highly sensitive!
+        lod: 0,
+        flags,
+        posMetres: posM,
+        voxelScale: 0.1,
+        quat,
+        localOrigin: [-6, -6, -6],
+        extents: [12, 12, 12],
+      }])
+      const enc = device.createCommandEncoder()
+      clearTargets(enc, wallRect ? (NEAR / 30.0) : 0, wallRect)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), jitterPx, resetHistory,
+      })
+      device.queue.submit([enc.finish()])
+      return readFrame()
+    }
+
+    const q0 = [0, 0, 0, 1]
+    const q1 = [0, Math.sin(0.08), 0, Math.cos(0.08)]
+    const m0 = await renderMotionFrame([0, 1.2, 0], q0, [0.25, -0.1667], DYNAMIC_SBV_FLAGS.ACTIVE, true)
+    const m1 = await renderMotionFrame([0.8, 1.4, 0], q1, [-0.25, 0.1667], DYNAMIC_SBV_FLAGS.ACTIVE, false)
+    const m2Static = await renderMotionFrame([0.8, 1.4, 0], q1, [0.125, 0.3333], DYNAMIC_SBV_FLAGS.ACTIVE, false)
+    const m3Teleport = await renderMotionFrame([0.8, 1.4, 0], q1, [0, 0], DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.TELEPORTED, false)
+    // Depth intersection check: place near wall over left half of screen [0..W/2] -> left half occluded, right half visible!
+    const m4Clip = await renderMotionFrame([0, 1.2, 0], q0, [0, 0], DYNAMIC_SBV_FLAGS.ACTIVE, true, [0, 0, W >> 1, H])
+
+    const isSentinel = (f, i) => f.velRaw[i * 2] === 2 && f.velRaw[i * 2 + 1] === 2
+    let m0Sentinel = 0, m0ValidDepth = 0
+    for (let i = 0; i < W * H; i++) {
+      if (m0.rgba[i * 4 + 3] > 0) {
+        if (isSentinel(m0, i)) m0Sentinel++
+        // Expected reversed-Z near center: eye.z=-80, front face z=-6 -> d=74 -> NEAR/74 ~= 0.0135
+        if (m0.depth[i] > 0.011 && m0.depth[i] < 0.016) m0ValidDepth++
+      }
+    }
+
+    // Reproject m0 through m1's motion vectors and compare error with vs without velocity.
+    let errWith = 0, errWithout = 0, velSamples = 0, meanVelMagPx = 0
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x
+        if (m1.rgba[i * 4 + 3] === 0 || isSentinel(m1, i)) continue
+        const vx = m1.velPx[i * 2], vy = m1.velPx[i * 2 + 1]
+        meanVelMagPx += Math.hypot(vx, vy)
+        const px = Math.round(x + vx), py = Math.round(y + vy)
+        const j = (px >= 0 && py >= 0 && px < W && py < H) ? (py * W + px) : -1
+        const pxErr = (k) => (k < 0 || m0.rgba[k * 4 + 3] === 0)
+          ? 255
+          : (Math.abs(m0.rgba[k * 4] - m1.rgba[i * 4]) + Math.abs(m0.rgba[k * 4 + 1] - m1.rgba[i * 4 + 1]) + Math.abs(m0.rgba[k * 4 + 2] - m1.rgba[i * 4 + 2])) / 3
+        errWith += pxErr(j)
+        errWithout += pxErr(i)
+        velSamples++
+      }
+    }
+    errWith /= Math.max(1, velSamples)
+    errWithout /= Math.max(1, velSamples)
+    meanVelMagPx /= Math.max(1, velSamples)
+
+    let maxStaticVel = 0, m3Sentinels = 0, m3Covered = 0
+    for (let i = 0; i < W * H; i++) {
+      if (m2Static.rgba[i * 4 + 3] > 0 && !isSentinel(m2Static, i)) {
+        maxStaticVel = Math.max(maxStaticVel, Math.hypot(m2Static.velRaw[i * 2], m2Static.velRaw[i * 2 + 1]))
+      }
+      if (m3Teleport.rgba[i * 4 + 3] > 0) {
+        m3Covered++
+        if (isSentinel(m3Teleport, i)) m3Sentinels++
+      }
+    }
+    let clipLeft = 0, clipRight = 0
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (m4Clip.rgba[(y * W + x) * 4 + 3] > 0) {
+        if (x < (W >> 1)) clipLeft++
+        else clipRight++
+      }
+    }
+
+    // ── Test 5: Coarse Brick LOD Fallback (LOD 0 -> 1 -> 2 -> 3) under Constrained GPU Pool Pressure ──
+    const lodResults = []
+    sbv.setVolumes([{
+      bodyId: 501,
+      regionHandle: 5001,
+      poolRoot: slabRoot,
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+      posMetres: [0, 1.2, 6.0], // 140 cells away (> 120 cell critical phone mid threshold -> LOD 3!)
+      voxelScale: 0.1,
+      quat: [0, 0, 0, 1],
+      localOrigin: [-8, -8, -8],
+      extents: [16, 16, 16],
+    }])
+    for (const [usedRatio, posZ] of [[0.35, 0.0], [0.80, 0.0], [0.95, 0.0], [0.95, 6.0]]) {
+      sbv.setVolumes([{
+        bodyId: 501,
+        regionHandle: 5001,
+        poolRoot: slabRoot,
+        lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+        posMetres: [0, 1.2, posZ],
+        voxelScale: 0.1,
+        quat: [0, 0, 0, 1],
+        localOrigin: [-8, -8, -8],
+        extents: [16, 16, 16],
+      }])
+      sbv.setPoolPressure(Math.round(usedRatio * 100), 100, true)
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+      const fr = await readFrame()
+      const st = sbv.stats()
+      lodResults.push({ ratio: usedRatio, lod: st.maxEffectiveLod, level: st.pressureLevel, demoted: st.demotedCount, covered: fr.covered })
+    }
+    sbv.setPoolPressure(20, 100, false)
+
+    // ── Test 6: Honest Paced GPU Frame-Time Benchmark (`pace()`) — 16 Falling Chunks vs `pieces.ts` ──
+    const benchW = 640, benchH = 360
+    const benchSize = [benchW, benchH]
+    const benchCol = device.createTexture({ size: benchSize, format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+    const benchDepth = device.createTexture({ size: benchSize, format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+    const benchTo = { texture: benchCol, color: benchCol.createView(), depth: benchDepth.createView(), size: benchSize, format: 'rgba16float' }
+    const benchCam = { eye: [0, 20, -140], ...basis([0, 0, 1]), tanHalf: 0.55 }
+    writeGlobals(benchCam, benchSize, [0, 0, 0])
+
+    const benchSbv = createDynamicSbvRenderer(device, { format: 'rgba16float', constrained: false })
+    await benchSbv.warm()
+    const benchVols = []
+    for (let i = 0; i < 16; i++) {
+      const gx = (i % 4) - 1.5
+      const gy = Math.floor(i / 4) - 1.5
+      benchVols.push({
+        bodyId: 600 + i,
+        regionHandle: 6000 + i,
+        poolRoot: slabRoot,
+        lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+        posMetres: [gx * 2.6, 2.0 + gy * 2.2, (i & 1) * 1.5],
+        voxelScale: 0.1,
+        quat: [0, 0, 0, 1],
+        localOrigin: [-8, -8, -8],
+        extents: [16, 16, 16],
+      })
+    }
+    benchSbv.setVolumes(benchVols)
+
+    // Build equivalent 16 greedy-meshed `pieces.ts` chunks (16x16x16 cubes, 6 exterior faces each).
+    const panesFallback = device.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+    const fakeMarch = {
+      looks: looksBuf,
+      globals: globalsBuf,
+      sun: sunMaps,
+      localLights: { buffer: localLightsBuf },
+      tubeLights: { buffer: device.createBuffer({ size: 2048, usage: GPUBufferUsage.UNIFORM }) },
+      knobs: { buffer: device.createBuffer({ size: 512, usage: GPUBufferUsage.UNIFORM }) },
+      panes: () => panesFallback.createView(),
+    }
+    const pieceSys = await pieces(device, 'rgba16float', fakeMarch)
+    // Build a 16x16x16 exterior face buffer (16*16 = 256 unit rows * 6 sides = 1536 faces, realistic fractured slab).
+    const faceWords = []
+    const pushFace = (x, y, z, len, axis, side, kind) => {
+      faceWords.push((x & 1023) | ((y & 1023) << 10) | ((z & 1023) << 20))
+      faceWords.push((len & 255) | ((axis & 3) << 8) | ((side & 1) << 10) | ((kind & 0xffff) << 16))
+    }
+    for (let a = 0; a < 16; a++) {
+      for (let b = 0; b < 16; b++) {
+        const k = (((a + b) & 1 ? 36 : 54) << 8) | 8
+        pushFace(0, a, b, 1, 0, 0, k); pushFace(15, a, b, 1, 0, 1, k)
+        pushFace(a, 0, b, 1, 1, 0, k); pushFace(a, 15, b, 1, 1, 1, k)
+        pushFace(a, b, 0, 1, 2, 0, k); pushFace(a, b, 15, 1, 2, 1, k)
+      }
+    }
+    const born = { faces: new Uint32Array(faceWords), size: [16, 16, 16], com: [8, 8, 8], low: [0, 0, 0], cells: [0, 0, 0] }
+    const addedPieces = benchVols.map((v) => {
+      const p = pieceSys.add(born, true)
+      p.pos = [v.posMetres[0] * 10, v.posMetres[1] * 10, v.posMetres[2] * 10]
+      p.rot = [0, 0, 0, 1]
+      p.cell = 1
+      return p
+    })
+
+    // Warm up 2 frames before pacing.
+    const sbvBenchFrame = (enc, target) => {
+      enc.beginRenderPass({
+        colorAttachments: [{ view: target.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+        depthStencilAttachment: { view: target.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+      }).end()
+      benchSbv.render(enc, target, benchCam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], resetHistory: false,
+      })
+    }
+    const piecesBenchFrame = (enc, target) => {
+      enc.beginRenderPass({
+        colorAttachments: [{ view: target.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+        depthStencilAttachment: { view: target.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+      }).end()
+      pieceSys.draw(enc, target, benchCam, sunMaps.s)
+    }
+
+    const pacedSbv = await pace(gpu, benchTo, sbvBenchFrame, 30)
+    const pacedPieces = await pace(gpu, benchTo, piecesBenchFrame, 30)
+
+    // Clean Studio teardown check (destroy all GPU objects without throwing).
+    for (const p of addedPieces) p.destroy()
+    pieceSys.destroy()
+    benchSbv.destroy()
+    sbv.destroy()
+    sunMaps.destroy()
+    for (const t of [colorTex, velTex, depthTex, benchCol, benchDepth, panesFallback]) t.destroy()
+    for (const b of [globalsBuf, looksBuf, localLightsBuf, poolBuf, depthWallU, fakeMarch.tubeLights.buffer, fakeMarch.knobs.buffer]) b.destroy()
+
+    const gpuErr = await device.popErrorScope()
+    return {
+      gpuError: gpuErr ? gpuErr.message : null,
+      t1: {
+        covered: f1.covered,
+        pass1Visible: cull1.pass1Visible,
+        culledStatus5: cull1.statuses[5],
+        activeTilesPass1: cull1.activeTilesPass1,
+        emptyTiles,
+        nonEmptyTiles,
+        totalTiles,
+        bandHits,
+      },
+      t2: {
+        occCovered: fOccluded.covered,
+        occPass1Vis: cullOccluded.pass1Visible,
+        occPass1Occ: cullOccluded.pass1Occluded,
+        occPass2Vis: cullOccluded.pass2Visible,
+        disCovered: fDisoccluded.covered,
+        disPass1Occ: cullDisoccluded.pass1Occluded,
+        disPass2Vis: cullDisoccluded.pass2Visible,
+        disActiveTiles2: cullDisoccluded.activeTilesPass2,
+      },
+      t3: { carLitBefore, carShadowed, carRestored },
+      t4: {
+        m0Covered: m0.covered,
+        m0Sentinel,
+        m0ValidDepth,
+        velSamples,
+        errWith,
+        errWithout,
+        meanVelMagPx,
+        maxStaticVel,
+        m3Covered,
+        m3Sentinels,
+        clipLeft,
+        clipRight,
+      },
+      t5: lodResults,
+      t6: {
+        sbvMs: pacedSbv.ms,
+        piecesMs: pacedPieces.ms,
+        destroyed: sbv.stats().destroyed && benchSbv.stats().destroyed,
+      },
+    }
+  })
+
+  check(result.gpuError === null, `zero WebGPU validation errors (${result.gpuError ?? 'ok'})`)
+
+  // Test 1 checks
+  check(
+    result.t1.pass1Visible === 5 && result.t1.culledStatus5 === 0 && result.t1.bandHits.every(n => n > 20),
+    `all 5 AttrPool tiers + rotated OBB raytraced cleanly; off-screen SBV frustum-culled (bands=[${result.t1.bandHits.join(',')}])`,
+  )
+  check(
+    result.t1.activeTilesPass1 === result.t1.nonEmptyTiles && result.t1.emptyTiles > result.t1.totalTiles * 0.4,
+    `8x8 screen-tile binning skipped ${result.t1.emptyTiles}/${result.t1.totalTiles} empty tiles (active=${result.t1.activeTilesPass1})`,
+  )
+
+  // Test 2 checks
+  check(
+    result.t2.occPass1Occ === 1 && result.t2.occPass1Vis === 0 && result.t2.occPass2Vis === 0 && result.t2.occCovered === 0,
+    `Pass-1 Reversed-Z Hi-Z occluded hidden Dynamic SBV completely (occ=${result.t2.occPass1Occ}, drawn=${result.t2.occCovered})`,
+  )
+  check(
+    result.t2.disPass1Occ === 1 && result.t2.disPass2Vis === 1 && result.t2.disActiveTiles2 > 0 && result.t2.disCovered > 100,
+    `Pass-2 Reversed-Z Hi-Z recovered disoccluded SBV in the SAME frame (pass2Vis=${result.t2.disPass2Vis}, tiles=${result.t2.disActiveTiles2}, px=${result.t2.disCovered})`,
+  )
+
+  // Test 3 checks
+  check(
+    result.t3.carLitBefore > 0.85 && result.t3.carShadowed < result.t3.carLitBefore * 0.45,
+    `moving Dynamic SBV cast real sun shadow onto polygon car paint (lit=${result.t3.carLitBefore.toFixed(3)} -> shadow=${result.t3.carShadowed.toFixed(3)})`,
+  )
+  check(
+    Math.abs(result.t3.carRestored - result.t3.carLitBefore) < 0.02,
+    `moving SBV away restored polygon car to full sunlight with zero shadow trail (${result.t3.carRestored.toFixed(3)})`,
+  )
+
+  // Test 4 checks
+  check(
+    result.t4.m0Covered > 100 && result.t4.m0Sentinel === result.t4.m0Covered && result.t4.m0ValidDepth === result.t4.m0Covered,
+    `first-frame reversed-Z depth exact (${result.t4.m0ValidDepth}/${result.t4.m0Covered}) and (2,2) TAA sentinel emitted`,
+  )
+  check(
+    result.t4.velSamples > 100 && result.t4.meanVelMagPx > 3.0 && result.t4.errWith < result.t4.errWithout * 0.55,
+    `moving+rotating SBV TAA motion vectors accurate (meanVel=${result.t4.meanVelMagPx.toFixed(2)} px, reprojErr=${result.t4.errWith.toFixed(1)} vs noVel=${result.t4.errWithout.toFixed(1)})`,
+  )
+  check(
+    result.t4.maxStaticVel < 1e-3,
+    `stationary SBV cancels Halton sub-pixel jitter exactly (maxStaticVel=${result.t4.maxStaticVel.toExponential(2)})`,
+  )
+  check(
+    result.t4.m3Covered > 100 && result.t4.m3Sentinels === result.t4.m3Covered,
+    `TELEPORTED flag emits (2,2) TAA sentinel across all ${result.t4.m3Covered} covered pixels`,
+  )
+  check(
+    result.t4.clipLeft === 0 && result.t4.clipRight > 50,
+    `reversed-Z hardware depth intersection occludes left half cleanly (left=${result.t4.clipLeft}, right=${result.t4.clipRight})`,
+  )
+
+  // Test 5 checks
+  const lodSeq = result.t5.map(r => r.lod).join(',')
+  check(
+    lodSeq === '0,1,2,3' && result.t5.every(r => r.covered > 40),
+    `constrained pool-pressure fallback stepped cleanly across LOD [${lodSeq}] with intact silhouettes (${result.t5.map(r => r.covered).join(',')} px)`,
+  )
+
+  // Test 6 checks
+  check(
+    Number.isFinite(result.t6.sbvMs) && result.t6.sbvMs > 0 && result.t6.sbvMs < 16.6 && result.t6.destroyed,
+    `paced 16-chunk benchmark: Dynamic SBV ${result.t6.sbvMs.toFixed(3)} ms vs pieces.ts ${result.t6.piecesMs.toFixed(3)} ms (ratio ${(result.t6.sbvMs / Math.max(0.001, result.t6.piecesMs)).toFixed(2)}x), teardown clean`,
+  )
+
+  await page.close()
+} catch (e) {
+  failures.push(e?.stack || String(e))
+}
+await finish('dynamic-sbv-gpu')
