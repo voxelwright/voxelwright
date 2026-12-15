@@ -38,6 +38,7 @@
 // It reads the tiles through this checkout's core (`npm run core`), so a release and a core can be judged apart.
 // Every failing place is printed with where it is, so the count is visible. Exit 1 if (a) or (c) fails.
 // `--line` prints what the surface is every metre along a line and checks nothing.
+import { rulesFile } from './place-rules.mjs'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { place } from '../page/bay.ts'
@@ -129,7 +130,7 @@ const give = (bytes, call, what) => {
 }
 api.bay_begin()
 const bay = join(dist, 'bay')
-for (const [file, call] of [['landmarks.bin', api.world_landmark_load], ['tunnels.bin', api.world_tunnel_load], ['rules.bin', api.world_rules_load]]) {
+for (const [file, call] of [['landmarks.bin', api.world_landmark_load], ['tunnels.bin', api.world_tunnel_load], [rulesFile(pointer), api.world_rules_load]]) {
   if (call && existsSync(join(bay, file))) give(readFileSync(join(bay, file)), call, file)
 }
 for (const h of existsSync(join(bay, 'heroes.json')) ? JSON.parse(readFileSync(join(bay, 'heroes.json'), 'utf8')) : []) {

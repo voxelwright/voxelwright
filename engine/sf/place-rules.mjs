@@ -54,13 +54,37 @@ export const SF_PLACE_RULES = {
   ],
 }
 
+// #1826. The original 25 cm returns and aerial imagery cover the whole
+// outline. Keep each decision only while every tile it covers is unchanged.
+export function reviewedLots(tiles) {
+  const lots = []
+  if (tiles?.['212_277']?.sha256 === 'c5f40762fcc81e8fe2929fdc9823b9d0e22dcd1f03a783c005a85b2b84263d12' &&
+      tiles?.['213_277']?.sha256 === '796c3d50c7a28235b8940652717573d36a1530a5e1fd03228b35b70fbdf47dec') {
+    lots.push([532330, 693860, 533029, 694556]) // ground on both sides of the seam
+  }
+  if (tiles?.['213_278']?.sha256 === '37a2ab47c4d8065100e2aa10748fc74f6b95f767a52b0f01ca6ba43739c68085') {
+    lots.push([533933, 696795, 533971, 696832]) // multiple returns along the tree canopy
+    lots.push([534019, 696650, 534048, 696680]) // low planting, no return above 1.76 m
+  }
+  return lots
+}
+
+// Only the digest comes from a release pointer, never a relative path.
+export function rulesFile(pointer) {
+  if (pointer.rulesSha256 == null) return 'rules.bin'
+  if (!/^[a-f0-9]{64}$/.test(pointer.rulesSha256)) throw Error('invalid place rules digest')
+  return `rules-${pointer.rulesSha256}.bin`
+}
+
 /** Encodes a place rules object into compact little-endian `WRL1` binary bytes. */
 export function encodePlaceRules(rules = SF_PLACE_RULES) {
   const roofN = rules.roofPairs.length
   const ovN = rules.wallOverrides.length
+  const lots = rules.clearedLots ?? []
+  if (lots.length > 255) throw new RangeError('too many reviewed lots for WRL1')
   const roofBytes = roofN * 2
   const paddedRoofBytes = (roofBytes + 3) & ~3
-  const totalBytes = 32 + 24 + paddedRoofBytes + ovN * 44
+  const totalBytes = 32 + 24 + paddedRoofBytes + ovN * 44 + lots.length * 16
   const buf = new ArrayBuffer(totalBytes)
   const u8 = new Uint8Array(buf)
   const dv = new DataView(buf)
@@ -75,7 +99,7 @@ export function encodePlaceRules(rules = SF_PLACE_RULES) {
     ((rules.guessToneMask & 0xffff) | ((rules.splitHue & 0xff) << 16) | ((rules.splitTone & 0xff) << 24)) >>> 0,
     true,
   )
-  dv.setUint32(24, ((rules.splitTarget & 0xff) | ((roofN & 0xffff) << 8)) >>> 0, true)
+  dv.setUint32(24, ((rules.splitTarget & 0xff) | ((roofN & 0xffff) << 8) | (lots.length << 24)) >>> 0, true)
   dv.setUint32(28, ovN >>> 0, true)
 
   for (let i = 0; i < 24; i++) u8[32 + i] = rules.hueRemap[i] & 0xff
@@ -99,15 +123,18 @@ export function encodePlaceRules(rules = SF_PLACE_RULES) {
     dv.setInt32(off + 40, ov.colour & 0xff, true)
     off += 44
   }
+  for (const bounds of lots) {
+    for (const v of bounds) {
+      dv.setInt32(off, v, true)
+      off += 4
+    }
+  }
   return u8
 }
 
-let cached = null
-
-/** Returns cached `WRL1` bytes for San Francisco. */
-export function placeRulesBin() {
-  if (!cached) cached = encodePlaceRules(SF_PLACE_RULES)
-  return cached
+/** SF place rules. Unlisted tiles keep the ordinary survey checks. */
+export function placeRulesBin(tiles) {
+  return encodePlaceRules({ ...SF_PLACE_RULES, clearedLots: reviewedLots(tiles) })
 }
 
 /** Stages and loads SF's streamed `WRL1` rules into a Wasm core instance. */
