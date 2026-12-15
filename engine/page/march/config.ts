@@ -84,8 +84,14 @@ export const SHADE_EXTRA_CLOUD_SHADOW0_F32 = SHADE_EXTRA_WIND_STATE_F32 + 4
 /** Float32 index of `ShadeExtra.cloudShadow1` (`vec4f`: invPatchCells, sunProjX, sunProjZ, cloudAltCells, #1568). */
 export const SHADE_EXTRA_CLOUD_SHADOW1_F32 = SHADE_EXTRA_CLOUD_SHADOW0_F32 + 4
 
+/** Float32/Uint32 index of `ShadeExtra.pagedMipInfo` (`vec4u`: mipBase, slotMask, modeFlags, pad, #1767). */
+export const SHADE_EXTRA_PAGED_MIP_F32 = SHADE_EXTRA_CLOUD_SHADOW1_F32 + 4
+
+/** Float32 index of `ShadeExtra.deferredParams0..2` (`3 x vec4f`: packed `.vxshader` `DeferredSurfaceParams`, #1767). */
+export const SHADE_EXTRA_DEFERRED_PARAMS_F32 = SHADE_EXTRA_PAGED_MIP_F32 + 4
+
 /** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
-export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_CLOUD_SHADOW1_F32 + 4) * 4
+export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_DEFERRED_PARAMS_F32 + 12) * 4
 
 /** Where `Looks.edits` begins in the looks buffer, bytes: after the palette, materials, far, cover, wedge, bear, keep and letters. */
 export const EDITS_AT = 256 * 16 + 16 * 32 + 16 + 512 + 64 + (2 + 2 * LIT_LETTERS) * 16

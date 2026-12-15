@@ -3,7 +3,9 @@ import type { MarchState } from './state.ts'
 import { type Target, viewProjection, NEAR, FAR } from '../../probe/gpu.ts'
 import type { View, MarcherDrawExtra } from './types.ts'
 import { marchView, tell, lightsNow, wrap2048 } from './globals.ts'
-import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, BEAM_ON, VIS_NORMAL_FORMAT } from './config.ts'
+import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT } from './config.ts'
+import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
+import type { QualityTier } from '../perf-mode.ts'
 import { ensureVisPodium, warmVis, warmShade, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeKeyOf, warmShadeWith, trackCShadeMask, requireShadePipelineWith, warmSparseVis, requireVisPipeline } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE } from '../style.ts'
 import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
@@ -501,6 +503,29 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     st.shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 1] = 0
     st.shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 2] = 0
     st.shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 3] = 0
+  }
+  if (st.world.options.pagedCore && st.world.paged && !isReadback) {
+    const mip = st.world.paged.cascadeMipLayout
+    const tier: QualityTier = st.fastShadeOn ? 'min'
+      : !st.brickSurfaceEnabled ? 'med'
+      : st.extVolClouds ? 'ultra'
+      : 'high'
+    const constrained = !st.detailedRain && !st.brickSurfaceEnabled
+    // Align directional cascade mip tier with engine-architecture.md:
+    // 0 = min (linear), 1 = med/phone (6-face + emissive), 2 = high (+ SGGX), 3 = ultra (+ recess).
+    const mipMode = tier === 'min' ? 0 : (tier === 'med' || constrained) ? 1 : tier === 'high' ? 2 : 3
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32] = mip.mipBase >>> 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 1] = mip.slotCount >>> 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 2] = mipMode >>> 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 3] = mip.stageEpoch >>> 0
+    const dst = st.shadeExtraBuf.subarray(SHADE_EXTRA_DEFERRED_PARAMS_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32 + 12)
+    packDeferredSurfaceWords(tier, constrained, undefined, dst)
+  } else {
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32] = 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 1] = 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 2] = 0
+    st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 3] = 0
+    for (let i = 0; i < 12; i++) st.shadeExtraBuf[SHADE_EXTRA_DEFERRED_PARAMS_F32 + i] = 0
   }
   st.device.queue.writeBuffer(st.shadeExtra, 0, st.shadeExtraRaw)
   if (useCaustics && st.waterCausticsFeed) {

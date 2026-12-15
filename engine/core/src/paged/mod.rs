@@ -15,7 +15,7 @@ mod surface;
 pub use arena::Upload;
 pub use codec::{Bmd2Header, BrickRecord, MAGIC, VERSION};
 pub use crate::sbv::{DynamicSbvDesc, RegionHandle};
-pub use surface::{roughness, surface};
+pub use surface::{emissive, material, metallic, pack_rgb565, pack_surface, roughness, surface, unpack_srgb};
 
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Hash)]
 #[repr(C)]

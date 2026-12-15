@@ -14,8 +14,9 @@ const sample = async (page, point, level) => {
 }
 const settled = page => page.waitForFunction(() => {
   const w = engine.world
-  return w.stats.full || w.stats.crashed || (w.levels.every(l => l.isWhole && !l.dirty && !l.stale && !l.flying)
-    && !w.paged?.stats.pending)
+  return typeof engine.coreMem === 'function' && (w.stats.full || w.stats.crashed
+    || (w.levels.every(l => l.isWhole && !l.dirty && !l.stale && !l.flying)
+      && !w.paged?.stats.pending))
 }, null, { timeout: 90000 })
 const report = page => page.evaluate(() => {
   const w = engine.world, s = w.stats
@@ -48,6 +49,8 @@ try {
       check(start.uploaded < baseline.uploaded, 'streamed fewer GPU bytes than the same default street')
       check(start.paged.workerWasmBytes > start.used && start.paged.shadowWasmBytes === 0,
         'the worker owns the only paged arena')
+      check(start.paged.cascadeMips?.slotCount > 0 && start.paged.cascadeMips.sectorsBuilt > 0,
+        `Plane 3 GPU directional cascade mips built on streamed SF tiles (${start.paged.cascadeMips?.sectorsBuilt ?? 0} sectors across ${start.paged.cascadeMips?.slotCount ?? 0} slots)`)
       console.log(`  GPU pool ${start.used} / ${start.capacity} B, main Wasm ${start.mainWasm} B (+${start.paged.shadowWasmBytes} receiver), world worker Wasm ${start.paged.workerWasmBytes} B`)
       for (const [i, v] of before.entries()) check(v.solid > 0 && v.hash === seeds[i].hash, `all 262144 L${i} GPU cells match`)
     }
@@ -125,8 +128,9 @@ try {
     await ready()
     const painted = await probeSector(page, atLevel(point, 6), 0, ramp)
     const aux = await probeSector(page, atLevel(point, 6), 0, ramp, true)
+    const expectedRamp = [6376, 6440, 6536, 6600]
     check(painted.samples.join() === paint.join() && painted.modes[0] === 4
-      && painted.attrs.slice(0, 4).every((v, i) => (v & 65535) === 8491 + i * 96 && (v >> 20 & 15) === 7),
+      && painted.attrs.slice(0, 4).every((v, i) => (v & 65535) === expectedRamp[i] && (v >> 20 & 15) === 7),
       'GPU interpolates both endpoints and two interior colours, preserving POLISHED')
     check(painted.attrs[4] !== 0 && painted.attrs[4] === uniform.attrs[0] && painted.rough[4] === uniform.rough[0],
       'whole and mixed sectors give the same surface and nonlinear roughness')
@@ -153,10 +157,17 @@ try {
       w.setPodium(true)
       const podium = w.paged
       w.setPodium(false)
-      return [city, podium].map(p => ({ closed: p.closed, ...p.stats }))
+      const resumed = w.paged
+      return {
+        old: [city, podium].map(p => ({ closed: p.closed, ...p.stats })),
+        resumedEpoch: resumed?.stats.cascadeMips?.stageEpoch ?? 0,
+      }
     })
-    check(released.every(s => s.closed && !s.sectors && !s.slotBytes && !s.pending && !s.workerWasmBytes),
-      'changing stages releases the previous worker and every directory, brick, attribute and sideband reference')
+    check(released.old.every(s => s.closed && !s.sectors && !s.slotBytes && !s.pending && !s.workerWasmBytes
+      && s.cascadeMips && s.cascadeMips.pending === 0 && s.cascadeMips.pendingInvalidations === 0)
+      && released.resumedEpoch > released.old[0].cascadeMips.stageEpoch
+      && released.resumedEpoch > released.old[1].cascadeMips.stageEpoch,
+      'changing stages releases the previous worker, drains cascade mip queues, and advances stageEpoch')
     await ready()
     await settled(page)
     const again = await probeSector(page, sector)

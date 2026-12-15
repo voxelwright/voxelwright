@@ -867,18 +867,18 @@ fn evalSbvTilePixel(fragPos: vec2f, tileIdx: u32) -> SbvPixelResult {
   let q = sbvQuat(desc);
   let worldN = normalize(sbvQuatRotate(q, bestHit.localNormal));
 
-  // Unpack PBR material properties from paged 32-bit SurfaceAttr (with Kind fallback).
-  let attr = bestHit.attr;
-  let matIdx = (attr >> 16u) & 15u;
+  // Unpack full PBR material properties from paged 32-bit SurfaceAttr via shared pagedUnpackSurface (#1767).
+  let ps = pagedUnpackSurface(bestHit.attr);
+  let matIdx = select(bestHit.kind & 15u, ps.materialClass, ps.valid);
   let m = looks.material[matIdx];
-  var albedo = decodeRgb565Linear(attr & 65535u);
-  if ((attr & 65535u) == 0u) {
+  var albedo = ps.albedo;
+  if (!ps.valid) {
     let ci = (bestHit.kind >> 8u) & 255u;
     albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u);
   }
-  let rough = select(pagedRoughness(attr), m.rough, attr == 0u);
-  let metallic = max(m.metallic, f32((attr >> 24u) & 7u) * (1.0 / 7.0));
-  let glow = max(m.glow, f32((attr >> 27u) & 7u) * (1.0 / 7.0));
+  let rough = select(m.rough, ps.roughness, ps.valid);
+  let metallic = select(m.metallic, ps.metallic, ps.valid);
+  let glow = select(m.glow, ps.emissive, ps.valid);
 
   var direct = max(dot(worldN, g.sun), 0.0);
   if (direct > 0.0) {

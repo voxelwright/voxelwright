@@ -851,3 +851,166 @@ fn speculative_prediction_preserves_joint_anchors_and_rescues_deep_buried_spawns
     assert!(tc0[1] >= gy_tall + 2600, "rescued body must clear the 2600-cell column roof (at y={})", tc0[1]);
     assert!(!bodies.ground.stops(tc0[0], tc0[1], tc0[2]), "tall column rescue pose must be verified open air");
 }
+
+#[test]
+fn phase5_arbitrary_rgb565_pbr_roundtrips_without_collapsing_to_palette() {
+    use crate::kinds::{BRICK, GLASS, LAMP, PLASTER, STEEL};
+
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+
+    // 1. Mixed brick with arbitrary 65K RGB565 colors + nonlinear sqrt(r) roughness + metallic + emissive.
+    let c_brick = surface::pack_surface(0.73, 0.29, 0.19, BRICK, 0.88, 0.0, 0.0, false, false);
+    let c_plaster = surface::pack_surface(0.91, 0.77, 0.62, PLASTER, 0.64, 0.0, 0.0, false, false);
+    let c_chrome = surface::pack_surface(0.84, 0.86, 0.90, STEEL, 0.12, 0.95, 0.0, false, false);
+    let c_neon = surface::pack_surface(0.10, 0.92, 0.98, LAMP, 0.25, 0.0, 3.4, false, false);
+    let c_glass = surface::pack_surface(0.32, 0.61, 0.78, GLASS, 0.05, 0.0, 0.6, false, true);
+
+    let mut attrs = [0u32; 64];
+    for (i, slot) in attrs.iter_mut().enumerate() {
+        *slot = match i % 5 {
+            0 => c_brick,
+            1 => c_plaster,
+            2 => c_chrome,
+            3 => c_neon,
+            _ => c_glass,
+        };
+    }
+
+    let mut packet = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(0, &attrs, &mut packet);
+    apply(&mut s, packet);
+
+    for (bit, &expected) in attrs.iter().enumerate() {
+        let got = s.active[&key].sector.attr(&s.arena, 0, bit);
+        assert_eq!(got, expected, "bit {bit} SurfaceAttr must roundtrip bit-exact");
+    }
+
+    // Verify nonlinear sqrt(r) roughness, metallic, emissive, and materialClass decode accurately.
+    assert!((surface::roughness(c_glass) - 0.05).abs() < 0.02);
+    assert!((surface::roughness(c_chrome) - 0.12).abs() < 0.03);
+    assert!((surface::metallic(c_chrome) - 1.0).abs() < 0.15);
+    assert!((surface::emissive(c_neon) - 3.43).abs() < 0.3);
+    assert_eq!(surface::material(c_neon), LAMP);
+
+    // 2. Two distinct arbitrary RGB565 colors sharing the same material class must NOT collapse to UNIFORM.
+    let mut two_tone = [0u32; 64];
+    let tone_a = surface::pack_surface(0.67, 0.34, 0.21, BRICK, 0.85, 0.0, 0.0, false, false);
+    let tone_b = surface::pack_surface(0.41, 0.22, 0.16, BRICK, 0.85, 0.0, 0.0, false, false);
+    assert_ne!(tone_a & 0xffff, tone_b & 0xffff);
+    for i in 0..64 {
+        two_tone[i] = if i < 32 { tone_a } else { tone_b };
+    }
+    let mut p2 = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(1, &two_tone, &mut p2);
+    apply(&mut s, p2);
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 1, 0), tone_a);
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 1, 63), tone_b);
+    let brick_rec = record(&s, key, 1);
+    assert_eq!(brick_rec[3] & UNIFORM, 0, "multi-RGB565 brick must never be tagged UNIFORM");
+
+    // 3. Snapshot roundtrip preserves arbitrary RGB565/PBR identically.
+    let mut snap = Vec::new();
+    s.active[&key].sector.snapshot(&s.arena, key, &mut snap);
+    let mut s2 = Store::new(1 << 20);
+    apply(&mut s2, snap);
+    for (bit, &expected) in attrs.iter().enumerate() {
+        assert_eq!(s2.active[&key].sector.attr(&s2.arena, 0, bit), expected);
+    }
+    assert_eq!(s2.active[&key].sector.attr(&s2.arena, 1, 0), tone_a);
+    assert_eq!(s2.active[&key].sector.attr(&s2.arena, 1, 63), tone_b);
+}
+
+#[test]
+fn phase5_edit_eviction_reload_and_undo_preserve_untouched_authored_attrs() {
+    use crate::kinds::{CONCRETE, WOOD};
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+
+    // Install brick 0 filled with arbitrary authored RGB565 + metallic + emissive SurfaceAttr.
+    let authored = 0x2a88_1234u32;
+    assert_ne!(authored, surface::surface(surface::kind(authored)));
+    let attrs = [authored; 64];
+    let mut packet = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(0, &attrs, &mut packet);
+    apply(&mut s, packet);
+
+    // Edit cell (0,0,0) -> concrete; all 63 untouched neighbors MUST retain exact `authored`.
+    let mut delta_pkt = Vec::new();
+    let mut scratch = crate::Scratch::new();
+    s.mutate(1, 0, &mut scratch, &[1, 1, 0, 1, 0, 0, i32::from(CONCRETE)], &mut delta_pkt)
+        .expect("edit 1 cell");
+    assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 0), Kind::from(CONCRETE));
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 0, 0), surface::surface(Kind::from(CONCRETE)));
+    for bit in 1..64 {
+        assert_eq!(
+            s.active[&key].sector.attr(&s.arena, 0, bit),
+            authored,
+            "untouched cell bit {bit} lost authored SurfaceAttr after edit"
+        );
+    }
+
+    // Cover cell (1,0,0) with removable group 7, then retire group 7 (undo) -> authored attr restored!
+    let mut cover_pkt = Vec::new();
+    s.mutate(2, 7, &mut scratch, &[1, 1, 1, 2, 0, 0, i32::from(WOOD)], &mut cover_pkt)
+        .expect("removable cover");
+    assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 1), Kind::from(WOOD));
+    assert_eq!(s.active[&key].sector.attr(&s.arena, 0, 2), authored);
+    let mut retire_pkt = Vec::new();
+    s.retire(3, 7, &mut retire_pkt).expect("retire undo");
+    for bit in 1..64 {
+        assert_eq!(
+            s.active[&key].sector.attr(&s.arena, 0, bit),
+            authored,
+            "cell bit {bit} lost authored SurfaceAttr after removable undo"
+        );
+    }
+
+    // Evict and re-seed: overlay must restore edited cell AND all 63 untouched authored attrs!
+    s.remove(key);
+    assert!(!s.active.contains_key(&key));
+    seed(&mut s, key, 0);
+    assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 0), Kind::from(CONCRETE));
+    for bit in 1..64 {
+        assert_eq!(
+            s.active[&key].sector.attr(&s.arena, 0, bit),
+            authored,
+            "cell bit {bit} lost authored SurfaceAttr after eviction + re-seed"
+        );
+    }
+}
+
+#[test]
+fn phase5_encode_brick_attrs_supports_all_upper_window_glass_swatches() {
+    use crate::kinds::{self, BRICK, GLASS};
+    let mut s = Store::new(1 << 20);
+    let key = Key::default();
+    seed(&mut s, key, 0);
+
+    // Every single upper-window glass swatch 242..=255 must produce valid BMD2 in uniform AND mixed bricks.
+    for swatch in 242u8..=255u8 {
+        let glass_k = kinds::kind(GLASS, swatch);
+        let glass_a = surface::surface(glass_k);
+        let uniform_attrs = [glass_a; 64];
+        let mut pkt = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+        codec::encode_brick_attrs(0, &uniform_attrs, &mut pkt);
+        apply(&mut s, pkt);
+        assert_eq!(s.active[&key].sector.attr(&s.arena, 0, 0), glass_a);
+        assert_eq!(s.active[&key].sector.cell(&s.arena, 0, 0), glass_k);
+    }
+
+    // Mixed brick with custom brick + all 14 upper-window glass swatches + explicit 0x883b40e6 case.
+    let mut mixed = [surface::pack_surface(0.71, 0.30, 0.20, BRICK, 0.85, 0.0, 0.0, false, false); 64];
+    for (i, swatch) in (242u8..=255u8).enumerate() {
+        mixed[i] = surface::surface(kinds::kind(GLASS, swatch));
+    }
+    mixed[20] = 0x883b_40e6u32;
+    let mut pkt = vec![MAGIC, VERSION, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+    codec::encode_brick_attrs(1, &mixed, &mut pkt);
+    apply(&mut s, pkt);
+    for (bit, &expected) in mixed.iter().enumerate() {
+        assert_eq!(s.active[&key].sector.attr(&s.arena, 1, bit), expected, "mixed bit {bit}");
+    }
+}

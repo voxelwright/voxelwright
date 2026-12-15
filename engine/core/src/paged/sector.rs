@@ -63,6 +63,44 @@ impl Sector {
         Self::read_cell(arena, arena.read(ptr), bit)
     }
 
+    /// Reads the full 32-bit `SurfaceAttr` (RGB565 + PBR + material class) for `(id, bit)`.
+    #[cfg(test)]
+    pub fn attr(self, arena: &Arena, id: usize, bit: usize) -> u32 {
+        if self.root & UNIFORM != 0 {
+            return surface::surface(self.root as Kind);
+        }
+        let ptr = self.address(arena, id);
+        if ptr == 0 {
+            return 0;
+        }
+        let b = arena.read(ptr);
+        if mask(b) & (1 << bit) == 0 {
+            return 0;
+        }
+        let attr_off = b[2] & OFFSET;
+        let attrs = if attr_off != 0 { arena.read(attr_off) } else { &[] };
+        surface::read(b[2] >> 28, b[4], attrs, bit)
+    }
+
+    /// Reads all 64 full 32-bit `SurfaceAttr` words for brick `id`.
+    pub fn attrs(self, arena: &Arena, id: usize) -> [u32; 64] {
+        if self.root & UNIFORM != 0 {
+            return [surface::surface(self.root as Kind); 64];
+        }
+        let ptr = self.address(arena, id);
+        let mut out = [0u32; 64];
+        if ptr != 0 {
+            let b = arena.read(ptr);
+            let mode = b[2] >> 28;
+            let attr_off = b[2] & OFFSET;
+            let block = if attr_off != 0 { arena.read(attr_off) } else { &[] };
+            for bit in bits(mask(b)) {
+                out[bit] = surface::read(mode, b[4], block, bit);
+            }
+        }
+        out
+    }
+
     /// Look the directory and pointer table up only once per brick, even
     /// for a blast that tests thousands of candidates for a small opening.
     pub fn cells(self, arena: &Arena, id: usize) -> [Kind; 64] {
@@ -314,7 +352,7 @@ impl Node {
         Self { occupancy: 0, lo: [15; 3], hi: [0; 3], kinds: [0; 64], same: true }
     }
 
-    fn add(&mut self, i: usize, info: u32, lo: [u32; 3], hi: [u32; 3]) {
+    fn add(&mut self, i: usize, info: u32, lo: [u32; 3], hi: [u32; 3], standard_uniform: bool) {
         let origin = xyz(i);
         for a in 0..3 {
             self.lo[a] = self.lo[a].min(origin[a] as u32 * 4 + lo[a]);
@@ -322,7 +360,7 @@ impl Node {
         }
         let n = self.occupancy.count_ones() as usize;
         self.kinds[n] = info as Kind;
-        self.same &= self.kinds[0] == info as Kind && info & UNIFORM != 0;
+        self.same &= self.kinds[0] == info as Kind && info & UNIFORM != 0 && standard_uniform;
         self.occupancy |= 1 << i;
     }
 
@@ -376,9 +414,13 @@ fn directory(
                 if b == 0 {
                     continue;
                 }
-                let meta = arena.read(b)[3];
+                let rec = arena.read(b);
+                let meta = rec[3];
                 let bounds = |start: u32| std::array::from_fn(|a| (meta >> (start + a as u32 * 2)) & 3);
-                mid.add(i, meta, bounds(16), bounds(22));
+                // Only collapse a mid/root to UNIFORM when the brick's SurfaceAttr matches
+                // the canonical legacy Kind swatch, preserving arbitrary 65K RGB565 bricks.
+                let standard_uniform = rec[2] == 0 && rec[4] == surface::surface(meta as Kind);
+                mid.add(i, meta, bounds(16), bounds(22), standard_uniform);
                 row[n] = b;
                 n += 1;
             }
@@ -389,7 +431,7 @@ fn directory(
             mid.write(&mut dir[dst..], INDIRECT | (TABLES + m) as u32);
         }
         let bounds = |word: u32, shift: u32| std::array::from_fn(|a| (word >> (shift + 4 * a as u32)) & 3);
-        root.add(m, dir[dst + 3], bounds(dir[dst + 3], 18), bounds(dir[dst + 2], 22));
+        root.add(m, dir[dst + 3], bounds(dir[dst + 3], 18), bounds(dir[dst + 2], 22), true);
         words += 7 * mask(&dir[dst..]).count_ones() as usize;
     }
     if root.occupancy == 0 {

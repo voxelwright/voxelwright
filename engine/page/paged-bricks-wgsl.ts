@@ -39,6 +39,46 @@ fn pagedRoughness(attr: u32) -> f32 {
   let r = f32((attr >> 20u) & 15u) / 15.0;
   return max(0.045, r * r);
 }
+fn pagedAlbedoLinear(attr: u32) -> vec3f {
+  let srgb = vec3f(
+    f32((attr >> 11u) & 31u) * (1.0 / 31.0),
+    f32((attr >> 5u) & 63u) * (1.0 / 63.0),
+    f32(attr & 31u) * (1.0 / 31.0),
+  );
+  return pow(srgb, vec3f(2.2));
+}
+fn pagedMetallic(attr: u32) -> f32 {
+  return f32((attr >> 24u) & 7u) * (1.0 / 7.0);
+}
+fn pagedEmissive(attr: u32) -> f32 {
+  return f32((attr >> 27u) & 7u) * (4.0 / 7.0);
+}
+struct PagedSurface {
+  albedo: vec3f,
+  roughness: f32,
+  metallic: f32,
+  emissive: f32,
+  materialClass: u32,
+  rubble: bool,
+  translucent: bool,
+  valid: bool,
+}
+fn pagedUnpackSurface(attr: u32) -> PagedSurface {
+  let mat = (attr >> 16u) & 15u;
+  if (attr == 0u || mat == 0u) {
+    return PagedSurface(vec3f(0.0), 0.85, 0.0, 0.0, 0u, false, false, false);
+  }
+  return PagedSurface(
+    pagedAlbedoLinear(attr),
+    pagedRoughness(attr),
+    pagedMetallic(attr),
+    pagedEmissive(attr),
+    mat,
+    ((attr >> 30u) & 1u) != 0u,
+    ((attr >> 31u) & 1u) != 0u,
+    true,
+  );
+}
 fn pagedExtra(base: u32, bit: u32) -> u32 {
   if (base == 0u) { return 0u; }
   let word = ${pool}[base + (bit >> 5u)];

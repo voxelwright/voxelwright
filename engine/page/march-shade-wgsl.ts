@@ -232,6 +232,12 @@ struct ShadeExtra {
   cloudShadow0: vec4f,
   // Rolling volumetric cloud ground shadows (#1568): x = invPatchCells, y = sunProjX, z = sunProjZ, w = cloudAltCells.
   cloudShadow1: vec4f,
+  // Phase 5 (#1767) Plane 3 GPU directional cascade mip cache header: x = mipBase, y = slotMask, z = modeFlags (0..3), w = pad.
+  pagedMipInfo: vec4u,
+  // Phase 5 (#1767) Packed bounded .vxshader DeferredSurfaceParams (12 f32 words across 3 x vec4f).
+  deferredParams0: vec4f,
+  deferredParams1: vec4f,
+  deferredParams2: vec4f,
 }
 
 fn cloudHash21(cell: vec2i) -> f32 {
