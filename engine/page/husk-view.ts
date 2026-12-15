@@ -21,7 +21,7 @@ import type { createCarPreview } from './workbench-material.ts'
 import type { Piece } from './pieces.ts'
 import type { DriverDoor } from './car-entry.ts'
 import { HERO_PART_ID } from './hero-limits.mjs'
-import { HUSK_ANIM_DOOR_FL, HUSK_ANIM_DOOR_FR, huskDoorCount, huskDoorModelMatrix, huskOpenDoors, huskVisibleRanges, type HuskDoorPose, type HuskPartRange } from './husk-car.ts'
+import { HUSK_ANIM_DOOR_FL, HUSK_ANIM_DOOR_FR, huskDoorCount, huskExtraPaintVertices, huskDoorModelMatrix, huskOpenDoors, huskVisibleRanges, type HuskDoorPose, type HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
@@ -560,7 +560,7 @@ export function huskDrawPlan(header: HuskHeader, level = 0, separatePaintCorners
   let vertices = 0, indices = 0
   const stem = (name: string) => level === 0 ? name : `${name}.L${level}`
   const ranges = order.map((p) => {
-    const separate = separatePaintCorners && p.kind === 'paint' && p.indexCount > p.vertexCount
+    const separate = separatePaintCorners && huskExtraPaintVertices(p.kind, p.vertexCount, p.indexCount) > 0
     const r = { part: p, stem: stem(p.name), baseVertex: vertices, firstIndex: indices, separate }
     vertices += separate ? p.indexCount : p.vertexCount
     indices += p.indexCount

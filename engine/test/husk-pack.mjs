@@ -694,7 +694,10 @@ const faceSet = (index) => {
 
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phonePack = decodeHuskPack(phoneBytes)
-  const phoneGpu = huskGpuBytes(phoneBytes)
+  const phoneGpu = huskGpuBytes(phoneBytes, { separatePaintCorners: true })
+  const extra = huskDrawPlan(phonePack.header, 1, true).vertices - huskDrawPlan(phonePack.header, 1).vertices
+  assert.ok(extra > 0, 'the nearest paint mesh has shared vertices')
+  assert.equal(phoneGpu.total - huskGpuBytes(phoneBytes).total, extra * (9 + 9) * 4, 'phone cap includes the nearest Intel paint vertices and frames')
   assert.equal(phonePack.header.variant, 'phone')
   assert.deepEqual(phonePack.levels.map((L) => L.level), [1, 2, 3, 4], 'phone variant omits L0 and keeps L1..L4')
   assert.ok(phonePack.levels[0].triangles <= (15000 + 2000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)

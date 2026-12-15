@@ -48,6 +48,11 @@ export type HuskVariant = 'desktop' | 'phone'
 /** Hard per-model GPU memory ceiling on the phone variant (30 MB, #961). */
 export const HUSK_PHONE_MAX_BYTES = 30_000_000
 
+/** Additional vertex and tangent records for the closest Intel paint mesh (#1818). */
+export function huskExtraPaintVertices(kind: string, vertexCount: number, indexCount: number): number {
+  return kind === 'paint' ? Math.max(0, indexCount - vertexCount) : 0
+}
+
 /** Street model entry for multi-model mesh car rollout (#961). */
 export interface HuskStreetModelConfig {
   /** Street model id (`street.ts` `Car.model.id`, e.g. `rove`, `patrol`, `furia`). */
