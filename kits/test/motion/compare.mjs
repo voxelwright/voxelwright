@@ -44,6 +44,7 @@ export function compare(a, b, { time, yaw = 65, focus } = {}, png) {
   assert.ok(A.scenario === B.scenario && A.seed === B.seed, 'Use the same scenario and seed')
   const fps = Math.min(A.fps, B.fps)
   const length = Math.min(A.frames.length * fps / A.fps, B.frames.length * fps / B.fps)
+  assert.ok(Number.isInteger(length) && length >= count, 'Insufficient common samples')
   const da = diagnose(A), db = diagnose(B)
   const fault = db.findings[0] ?? da.findings[0]
   time ??= fault?.time ?? length / fps / 2
@@ -59,7 +60,12 @@ export function compare(a, b, { time, yaw = 65, focus } = {}, png) {
     }
   }
   const times = [...samples].sort((l, r) => l - r).map(i => i / fps)
-  const W = left + count * (w + gap), H = top + 2 * (h + gap)
+  // A fault can last just one tick of the faster clock. Keep all five
+  // matched pairs and show that extra frame, without inventing a pose.
+  const fast = Math.max(A.fps, B.fps)
+  const target = Math.min(Math.round(time * fast), length * fast / fps - 1) / fast
+  if (!times.includes(target)) { times.push(target); times.sort((l, r) => l - r) }
+  const W = left + times.length * (w + gap), H = top + 2 * (h + gap)
   const pixels = Buffer.alloc(W * H * 3)
   for (let i = 0; i < pixels.length; i += 3) { pixels[i] = 22; pixels[i+1] = 31; pixels[i+2] = 43 }
   const draw = ['-gravity', 'NorthWest', '-font', 'Liberation-Sans-Bold', '-pointsize', '16']
@@ -76,16 +82,26 @@ export function compare(a, b, { time, yaw = 65, focus } = {}, png) {
     label(12, y + 66, run.trace.fps + ' Hz')
     for (const [col, t] of times.entries()) {
       const x = left + col * (w + gap)
-      const anchor = A.frames[Math.round(t * A.fps)]
-      const f = run.trace.frames[Math.round(t * run.trace.fps)]
-      assert.equal(anchor.time, f.time, 'Unsynchronized sample')
-      if (!row) {
-        columns.push({ time: t, center: anchor.at })
-        label(x + 9, 14, t.toFixed(3) + ' s')
+      const frameAt = trace => {
+        const frame = trace.frames[Math.round(t * trace.fps)]
+        return frame?.time === t ? frame : null
       }
+      const baseline = frameAt(A), candidate = frameAt(B)
+      const anchor = baseline ?? candidate
+      const f = row ? candidate : baseline
+      if (!row) {
+        columns.push({ time: t, center: anchor.at, baseline: baseline?.frame ?? null, candidate: candidate?.frame ?? null })
+        label(x + 9, 14, t.toFixed(3) + ' s' + (t === target ? '    TARGET' : ''))
+      }
+      if (!f) { label(x+24, y+h/2, 'No sample at ' + run.trace.fps + ' Hz'); continue }
       const { rgb } = renderCharacter(posed(run, f, anchor.at), { w, h, yawDeg: yaw, camera, textures,
         useNormalMap: false, bg: [210, 220, 228] })
       for (let j = 0; j < h; j++) pixels.set(rgb.subarray(j*w*3, (j+1)*w*3), ((y+j)*W+x)*3)
+      const slip = (row ? db : da).findings.find(issue => issue.symptom.endsWith('slip') && issue.frame === f.frame)
+      if (slip) {
+        draw.push('-fill', '#a73c21', '-draw', `rectangle ${x},${y} ${x+w-1},${y+24}`)
+        label(x+8, y+3, slip.symptom + '  ' + slip.value.toFixed(1) + ' cm')
+      }
       const floor = y + camera.oy
       if (focus !== 'arms') {
         draw.push('-fill', '#536779', '-draw', `rectangle ${x},${floor} ${x+w-1},${floor+1}`)

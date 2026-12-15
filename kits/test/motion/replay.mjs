@@ -18,7 +18,7 @@ function* script(scenario, fps, seed) {
     stride: [[0.5, 0], [1.6, walk], [0.9, 0]],
     reverse: [[0.5, 0], [1.2, 1], [1.2, 1, Math.PI], [0.9, 0]],
     wall: [[2, 1, -Math.PI / 9]],
-    late: [[2, walk]],
+    late: [[3, walk]],
   }
   for (const [seconds, strength, yaw = 0] of segments[scenario]) {
     for (let i = 0; i < Math.round(seconds * fps); i++) {
@@ -51,7 +51,7 @@ export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60
   cacheSupportSkin(mesh)
   const asset = { ...mesh, staticVertices: new Float32Array(), skinJoints: new Uint16Array(),
     skinWeights: new Uint16Array(), indices: new Uint32Array(), images: [], ao: undefined }
-  let sample
+  let sample, lastContacts
   const step = street(fps, { wall: scenario === 'wall', wide: scenario === 'fuzz', mesh, asset, override: hooks.override,
     observe(state) { hooks.draw?.(state); sample = state } })
   let transition = 'start'
@@ -80,8 +80,18 @@ export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60
       const center = skinnedMiddle(mesh, inst.currJoints, vertices)
       const tip = skinnedMiddle(mesh, inst.currJoints, [contacts[i].vertex])
       const world = (k, [x, y, z]) => model[k]*x + model[4+k]*y + model[8+k]*z + model[12+k]
-      return { x: world(0, center), z: world(2, center), lowX: world(0, tip), lowZ: world(2, tip), heightCm: soles[i] * 10 }
+      // Track the same piece of tread between frames, even as the
+      // lowest point rolls from the heel toward the toe.
+      let slideCm = null
+      if (previous && previous.shoes[i].heightCm < 1.5 && soles[i] < 0.15) {
+        const prev = previous.shoes[i]
+        const patch = skinnedMiddle(mesh, inst.currJoints, [lastContacts[i].vertex])
+        if (world(1, patch) - 513 < 0.15)
+          slideCm = 10 * Math.hypot(world(0, patch) - prev.lowX, world(2, patch) - prev.lowZ)
+      }
+      return { slideCm, x: world(0, center), z: world(2, center), lowX: world(0, tip), lowZ: world(2, tip), heightCm: soles[i] * 10 }
     })
+    lastContacts = contacts
     assert.ok(inst.currJoints.every(Number.isFinite) && model.every(Number.isFinite), 'Invalid pose at ' + t)
     palettes.push(Buffer.from(inst.currJoints.slice().buffer))
     frames.push({ frame: frames.length, time: t, input, at: [...p.at], speed, facing, clip, clipTime: pose.activeTime,

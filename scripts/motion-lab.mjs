@@ -4,12 +4,12 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { parseCharacterPack } from '../../../engine/page/character-format.ts'
-import { motionTools } from '../../../engine/studio/motion.mjs'
-import { file } from './cast.mjs'
-import { compare } from './compare.mjs'
-import { diagnose } from './doctor.mjs'
-import { hash, replay } from './replay.mjs'
+import { parseCharacterPack } from '../engine/page/character-format.ts'
+import { motionTools } from '../engine/studio/motion.mjs'
+import { file } from '../kits/test/motion/cast.mjs'
+import { compare } from '../kits/test/motion/compare.mjs'
+import { diagnose } from '../kits/test/motion/doctor.mjs'
+import { hash, replay } from '../kits/test/motion/replay.mjs'
 
 const root = join(homedir(), '.cache', 'voxelwright', 'motion-lab')
 const token = () => randomBytes(16).toString('hex')
@@ -24,7 +24,8 @@ export function save({ trace, palettes }) {
   const run = token(), dir = directory(run)
   const mesh = Buffer.from(file('sf/characters/' + trace.rig + '.chr'))
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim()
-  const metadata = { commit, wasm: hash(file('page/core.wasm')), mesh: hash(mesh), palettes: hash(palettes) }
+  const dirty = !!execFileSync('git', ['status', '--porcelain'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim()
+  const metadata = { commit, dirty, wasm: hash(file('page/core.wasm')), mesh: hash(mesh), palettes: hash(palettes) }
   const json = JSON.stringify({ ...trace, ...metadata })
   const path = join(dir, 'trace.json')
   mkdirSync(dir, { recursive: true, mode: 0o700 })

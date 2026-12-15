@@ -31,13 +31,15 @@ function sampler(asset) {
     const wrists = hands.map(key => {
       const node = asset.bones[key]
       const track = clip.channels.find(ch => ch.node === node && ch.path === 'rotation')
-      let sweep = 0
+      let sweep = 0, referenceTime = null
       if (track) {
         const cubic = track.interpolation === 'CUBICSPLINE'
-        for (let j = cubic ? 4 : 0; j < track.values.length; j += cubic ? 12 : 4)
-          sweep = Math.max(sweep, rotationDegrees(r, node * 4, track.values, j))
+        for (let k = 0; k < track.times.length && track.times[k] <= time; k++) {
+          const difference = rotationDegrees(r, node * 4, track.values, cubic ? 12*k+4 : 4*k)
+          if (difference > sweep) { sweep = difference; referenceTime = track.times[k] }
+        }
       }
-      return { sweep, bend: rotationDegrees(r, node * 4, asset.nodes[node].rotation, 0) }
+      return { sweep, referenceTime, bend: rotationDegrees(r, node * 4, asset.nodes[node].rotation, 0) }
     })
     return { turns, wrists }
   }
@@ -72,9 +74,10 @@ export function probe(mesh) {
 }
 
 const stages = ['source', 'retarget', 'graph', 'contact']
-export function diagnose({ frames, rig, clips }) {
+export function diagnose({ frames, rig, clips, fps }) {
   const findings = new Map()
-  let anchor, drift, peakSlipCm = 0, peakSinkCm = 0
+  const patches = [[], []]
+  let airborne = 0, anchor, drift, peakSlipCm = 0, peakSinkCm = 0
   for (const f of frames) {
     const { frame, time, transition, clip, clipTime } = f
     const provenance = clips[clip]
@@ -92,20 +95,45 @@ export function diagnose({ frames, rig, clips }) {
     }
     for (const [i, joint] of hands.entries()) {
       if (['walk', 'stroll', 'briskWalk'].includes(provenance.slot)) {
-        flag('source', 'wrist sweep', joint, f.source[i].sweep, 'deg', 45, 'recorded wrist track')
+        flag('source', 'wrist sweep', joint, f.source[i].sweep, 'deg', 45, 'recorded wrist track', { referenceTime: f.source[i].referenceTime })
         flag('source', 'sideways wrist', joint, f.source[i].bend, 'deg', 65, 'recorded wrist offset')
       }
       flag('graph', 'fitted wrist', joint, f.graph.wristDegrees[i], 'deg', 20, 'free-arm fit or blend residual')
     }
     for (const arm of f.retarget ?? [])
       flag('retarget', 'arm deformation', arm.joint, arm.degrees, 'deg', 20, 'borrowed model-space turn differs from donor')
-    const prev = frames[frame - 1], next = frames[frame + 1]
-    if (prev && next && prev.clip === next.clip && prev.clip !== clip &&
-        [prev, next].every(g => g.input.strength === f.input.strength && g.input.yaw === f.input.yaw)) {
-      flag('graph', 'gait flicker', 'hips', 1, 'frame', 0, 'one-frame selection under unchanged input',
-        { hipStepDegrees: rotationDegrees(prev.graph.hips, 0, f.graph.hips, 0) })
+    const prev = frames[frame - 1]
+    if (prev && prev.clip !== clip) {
+      let end = frame + 1
+      while (frames[end]?.clip === clip && end - frame <= fps / 30) end++
+      const span = end - frame
+      if (span <= fps / 30 && frames[end]?.clip === prev.clip && frames.slice(frame - 1, end + 1)
+        .every(g => g.input.strength === f.input.strength && g.input.yaw === f.input.yaw)) {
+        flag('graph', 'gait flicker', 'hips', span, 'frame', 0, 'brief selection under unchanged input',
+          { durationMs: 1000 * span / fps, hipStepDegrees: rotationDegrees(prev.graph.hips, 0, f.graph.hips, 0) })
+      }
     }
+    const lower = f.shoes[0].heightCm <= f.shoes[1].heightCm ? 0 : 1
+    const height = f.shoes[lower].heightCm
+    // Running has a flight phase. Walking and standing need support.
+    airborne = height > 5 && !['run', 'sprint'].includes(provenance.slot) ? airborne + 1 : 0
+    if (airborne >= fps / 10) flag('contact', 'floating', lower ? 'rightFoot' : 'leftFoot', height,
+      'cm', 5, 'neither sole reaches the ground for 100 ms')
     for (const [k, shoe] of f.shoes.entries()) {
+      // Under load, follow the tread, excluding heel/toe hand-offs.
+      // Use the same 60% travel ceiling as the street slide test.
+      const window = patches[k]
+      if (k !== lower || shoe.slideCm == null || f.shoes[1-k].heightCm < 3 || !f.input.strength) window.length = 0
+      else {
+        window.push({ slide: shoe.slideCm, travel: 10 * f.speed / fps })
+        if (window.length > fps / 15) window.shift()
+        if (window.length === fps / 15) {
+          const slide = window.reduce((sum, sample) => sum + sample.slide, 0)
+          const travel = window.reduce((sum, sample) => sum + sample.travel, 0)
+          flag('contact', 'moving slip', k ? 'rightFoot' : 'leftFoot', slide, 'cm',
+            Math.max(5, 0.6 * travel), 'loaded tread moving during a step', { travelCm: travel })
+        }
+      }
       peakSinkCm = Math.max(peakSinkCm, -shoe.heightCm)
       flag('contact', 'sole sink', k ? 'rightFoot' : 'leftFoot', -shoe.heightCm, 'cm', 1.5, 'floor fit or skin weights')
     }

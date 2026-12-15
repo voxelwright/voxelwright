@@ -38,7 +38,7 @@ export async function callMotion(name, args) {
   if (busy) throw new Error('Motion Lab is busy. Retry after the active run.')
   busy = true
   try {
-    const cli = fileURLToPath(new URL('../../kits/test/motion/cli.mjs', import.meta.url))
+    const cli = fileURLToPath(new URL('../../scripts/motion-lab.mjs', import.meta.url))
     const { stdout } = await promisify(execFile)(process.execPath, [cli, name, JSON.stringify(args)], { timeout: 60000 })
     return JSON.parse(stdout)
   } finally {
