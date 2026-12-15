@@ -16,7 +16,7 @@
 //
 // Usage:
 //   node engine/sf/roof-profile-check.mjs [--dist <dir>] [--tiles 207_264,204_263] [--dense 40]
-//                                         [--roofs] [--compare] [--raw] [--check] [--wasm <path>] [--json <out.json>]
+//                                         [--roofs] [--far] [--compare] [--raw] [--check] [--wasm <path>] [--json <out.json>]
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -382,6 +382,7 @@ const { values } = parseArgs({
     dist: { type: 'string' },
     tiles: { type: 'string' },
     dense: { type: 'string' },
+    far: { type: 'boolean', default: false },
     roofs: { type: 'boolean', default: false },
     compare: { type: 'boolean', default: false },
     raw: { type: 'boolean', default: false },
@@ -396,6 +397,7 @@ if (values.compare && values.check) {
   process.exit(2)
 }
 
+if (values.far && !values.roofs) throw Error('use --far with --roofs to compare the distant model at the crane sites')
 if (values.roofs && (values.tiles || values.dense || values.compare || values.raw)) {
   console.error('roof-profile-check: --roofs runs the roofs looked at by place alone, so run it without --tiles, --dense, --compare or --raw')
   process.exit(2)
@@ -506,7 +508,34 @@ if (values.roofs || !(values.tiles || values.dense || values.compare || values.r
   } else if (values.check) console.log(`PASS roof-profile-check: ${out.roofs.length}/${out.roofs.length} roofs looked at by place`)
 }
 if (values.roofs) {
-  // These alone.
+  // The far faces are separately baked. A new core can fix the nearby
+  // skyline while an old release still draws the cranes beyond 500 m.
+  if (values.far) {
+    const { striker } = await import('./far/strike.mjs')
+    const strike = striker(releaseDir)
+    const near = (await WebAssembly.instantiate(wasmMod, {})).exports
+    near.bay_roofs(1)
+    const loaded = new Set()
+    out.distant = []
+    for (const [x, z] of [[524915, 699995], [525025, 699995], [525015, 700005], [511485, 688485], [511495, 688515]]) {
+      const key = `${Math.floor(x / level0.size)}_${Math.floor(z / level0.size)}`
+      if (!loaded.has(key)) {
+        const bytes = readFileSync(join(releaseDir, level0.tiles[key].path))
+        const ptr = near.bay_room(bytes.length)
+        new Uint8Array(near.memory.buffer, ptr, bytes.length).set(bytes)
+        if (near.bay_load() < 1) throw Error(`could not load ${key}`)
+        loaded.add(key)
+      }
+      const roof = near.feet_at(x, z) - 1
+      const hit = strike([x, 2000, z], [0, -1, 0], 2000)
+      if (!hit) throw Error(`no distant roof at ${x}, ${z}`)
+      const far = hit.at[1]
+      const failed = Math.abs(far - roof) >= 200 // same 20 m rise as the near fin detector
+      out.distant.push({ x, z, roof, far, failed })
+      console.log(`${failed ? 'FAIL' : 'ok  '} crane site ${x}, ${z}: near ${roof / 10} m, distant ${far / 10} m`)
+      if (failed && values.check) process.exitCode = 1
+    }
+  }
 } else if (values.compare) {
   const geom = tileKeys.length <= 10
   out.raw = await runMode('raw', true, geom)
