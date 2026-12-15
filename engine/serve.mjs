@@ -102,7 +102,9 @@ const worldFile = arg('world', '')
 /** The release every world here stands on, read once (ground.mjs), or null: the generated town. */
 const ground = arg('release', '') ? await groundOf(arg('release', ''), { cache: arg('release-cache', undefined), arrive: arrival(arg('arrive', '')) }).catch((e) => { console.error(e.message); process.exit(1) }) : null
 if (ground && !ground.squares && !ground.remote) {
-  const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
+  const k = await import('./sf/kerbs.mjs')
+  const releaseDir = join(dirname(fileURLToPath(ground.pointer)), 'releases', ground.release)
+  const graphs = process.env.VILLAGE_BAY_GRAPHS ?? k.cityGraphs(releaseDir, join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph'))
   if (!ground.bridges) {
     try { const b = await import('./sf/bridges.mjs'); ground.bridges = b.bridgesBin() } catch (e) { console.error(`no surveyed bridges: ${e.message}: highways keep the bare-earth DEM`) }
   }
@@ -113,7 +115,7 @@ if (ground && !ground.squares && !ground.remote) {
     ground.marks = m.marksBytes(made); ground.squares = m.squaresBytes(made)
   } catch (e) { console.error(`no road marks from ${graphs}: ${e.message}: the world and its pages keep the bake's paint`) }
   if (!ground.kerbs) {
-    try { const k = await import('./sf/kerbs.mjs'); ground.kerbs = k.kerbsBytes(k.kerbsIn(graphs)) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
+    try { ground.kerbs = k.kerbsBytes(k.kerbsIn(graphs)) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
   }
 }
 if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {

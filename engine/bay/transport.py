@@ -1,4 +1,4 @@
-"""Add surveyed road levels and traffic controls to city graphs without rewriting a verified bake."""
+"""Add traffic controls without changing the levels used to bake tiles and clip kerbs."""
 
 import argparse
 import fcntl
@@ -8,10 +8,9 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from coverage import bounds
-from street_graph import cells
+from street_graph import cells, check_transport
 from full_run import PILOT, save, digest
 
-ROAD_TAGS = ("tunnel", "bridge", "layer", "highway")
 BOX = "37.68,-122.54,37.85,-122.34"
 
 
@@ -20,7 +19,7 @@ def snapshot(cache):
     if dest.exists():
         return dest
     cache.mkdir(parents=True, exist_ok=True)
-    q = f'[out:json][timeout:90][bbox:{BOX}];(way[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)(_link)?$"];node[highway~"^(stop|traffic_signals)$"];);out tags;'
+    q = f'[out:json][timeout:90][bbox:{BOX}];node[highway~"^(stop|traffic_signals)$"];out tags;'
     req = Request(
         "https://overpass-api.de/api/interpreter",
         data=urlencode({"data": q}).encode(),
@@ -30,17 +29,14 @@ def snapshot(cache):
         data = json.load(reply)
     if data.get("remark") or not data.get("elements"):
         raise ValueError("incomplete OSM inventory")
-    ways, controls = {}, {}
+    controls = {}
     for e in data["elements"]:
         t = e.get("tags", {})
-        if e["type"] == "way":
-            ways[e["id"]] = {k: t[k] for k in ROAD_TAGS if k in t}
-        else:
-            controls[e["id"]] = {
-                k: t[k]
-                for k in ("highway", "stop", "direction", "traffic_signals:direction")
-                if k in t
-            }
+        controls[e["id"]] = {
+            k: t[k]
+            for k in ("highway", "stop", "direction", "traffic_signals:direction")
+            if k in t
+        }
     survey = {}
     for key, dataset, fields in (
         ("stopSigns", "4542-gpa3", "objectid,shape,cnn,st_facing,status"),
@@ -67,7 +63,7 @@ def snapshot(cache):
     tmp.write_bytes(
         gzip.compress(
             json.dumps(
-                dict(ways=ways, controls=controls, **survey), separators=(",", ":")
+                dict(controls=controls, **survey), separators=(",", ":")
             ).encode(),
             mtime=0,
         )
@@ -82,14 +78,7 @@ def enrich(data, obs, photos, city):
     def inside(p):
         return x <= p[0] < e and z <= p[1] < s
 
-    for r in data["roads"]:
-        way = r["id"].split("/")[0]
-        tags = city["ways"].get(way)
-        r["highway"] = obs["ways"][way]["tags"]["highway"]
-        for k in ("tunnel", "bridge", "layer"):
-            r[k] = (
-                tags.get(k, "0" if k == "layer" else "no") if tags is not None else None
-            )
+    check_transport(data)
     controls = []
     for ident, node in obs["nodes"].items():
         tags = city["controls"].get(ident, {})
@@ -129,7 +118,7 @@ def build_locked(root, dest, names):
     city = json.loads(gzip.decompress(snap.read_bytes()))
     dest.mkdir(parents=True, exist_ok=True)
     state = json.loads((root / "state.json").read_text())["done"]
-    stamp = digest(snap)
+    stamp = digest(snap) + ":" + digest(Path(__file__))
     log = dest.parent / "transport" / "checkpoints.json"
     done = json.loads(log.read_text()) if log.exists() else {}
     for s in names:

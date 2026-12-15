@@ -16,7 +16,7 @@ from shapely.strtree import STRtree
 
 from bake import CONCRETE, PYRAMID_CITY_ID, palette, grow
 from frontage import rotation
-from street_graph import cells
+from street_graph import cells, check_transport, ground_way, MOTORWAY_HW
 
 
 def roof_returns(src, tw):
@@ -46,6 +46,7 @@ def enhance(pack, archive, observations, graph, *, photo_rows=None):
     trunks = take("<i4", 4 * h[14]).reshape(-1, 4)
     stats = Counter()
     network = json.loads(graph.read_text())
+    check_transport(network)
     with zipfile.ZipFile(archive) as src:
         # Keep roof relief and parapets. The second highest of four measured subcells
         # rejects a single high return; retain the old roof where coverage is sparse.
@@ -61,7 +62,7 @@ def enhance(pack, archive, observations, graph, *, photo_rows=None):
         # for a covered public frontage. Require sampled points inside its outline.
         covered = Counter()
         for pavement in network["pavements"]:
-            if pavement["kind"] != "sidewalk":
+            if pavement["kind"] != "sidewalk" or not ground_way(pavement):
                 continue
             a, b = np.array(pavement["line"], dtype=float)
             length = np.linalg.norm(b - a)
@@ -102,6 +103,8 @@ def enhance(pack, archive, observations, graph, *, photo_rows=None):
         # Opposing directed edges share one OSM centreline.
         lanes = Counter()
         for segment in network["roads"]:
+            if segment["highway"] in MOTORWAY_HW and not ground_way(segment):
+                continue
             a, b = map(tuple, segment["line"])
             lanes[tuple(sorted((a, b)))] += segment["lanes"]
         centre, corridor, curbs = (Image.new("1", (tw, tw)) for _ in range(3))
@@ -139,7 +142,7 @@ def enhance(pack, archive, observations, graph, *, photo_rows=None):
         marks = Image.new("L", (tw, tw))
         draw = ImageDraw.Draw(marks)
         for c in network["crossings"]:
-            if c["markings"] in (None, "no", "unmarked"):
+            if not ground_way(c) or c["markings"] in (None, "no", "unmarked"):
                 continue
             a, b = np.array([xy(p) for p in c["line"]])
             length = np.linalg.norm(b - a)

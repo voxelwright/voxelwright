@@ -476,7 +476,7 @@ class StreetMoundsRepairTests(unittest.TestCase):
             "roads": [{"id": "60/1/2", "nodes": [1, 2], "line": [[x0, z0 + 60], [x0 + 1000, z0 + 60]], "lanes": 2, "bridge": "no", "tunnel": "no"}],
             "closed": [],
             "kerbs": [],
-            "pavements": [{"id": "fw1", "kind": "footway", "line": [[x0 + 500, z0 + 600], [x0 + 500, z0 + 900]]}],
+            "pavements": [{"id": "fw1", "kind": "footway", "bridge": "no", "tunnel": "no", "line": [[x0 + 500, z0 + 600], [x0 + 500, z0 + 900]]}],
         }
         stats = Counter()
         with make_archive(leafy=True) as src:
@@ -536,8 +536,8 @@ class StreetMoundsRepairTests(unittest.TestCase):
             "closed": [],
             "kerbs": [],
             "pavements": [
-                {"id": "sw_osm", "kind": "sidewalk", "line": [[x0, z0 + 700], [x0 + 1000, z0 + 700]]},
-                {"id": "ped_br", "kind": "pedestrian", "bridge": "yes", "line": [[x0 + 750, z0 + 680], [x0 + 850, z0 + 680]]},
+                {"id": "sw_osm", "kind": "sidewalk", "bridge": "no", "tunnel": "no", "line": [[x0, z0 + 700], [x0 + 1000, z0 + 700]]},
+                {"id": "ped_br", "kind": "pedestrian", "bridge": "yes", "tunnel": "no", "line": [[x0 + 750, z0 + 680], [x0 + 850, z0 + 680]]},
             ],
         }
         stats = Counter()
@@ -662,7 +662,7 @@ class StreetMoundsRepairTests(unittest.TestCase):
             with gzip.open(sidecar, "wt") as f:
                 json.dump({"version": 1, "square": "test_sq"}, f)
             graph = root / "test_sq.graph.json"
-            graph.write_text(json.dumps({"roads": [], "closed": [], "kerbs": [], "pavements": []}))
+            graph.write_text(json.dumps({"transportVersion": 1, "roads": [], "closed": [], "crossings": [], "kerbs": [], "pavements": []}))
             archive = root / "test_sq.zip"
             with zipfile.ZipFile(archive, "w"):
                 pass
@@ -692,7 +692,7 @@ class StreetMoundsRepairTests(unittest.TestCase):
     def test_motorway_embankment_paving_reclassified_while_local_sidewalk_kept(self):
         # Upper local street at z = z0 + 200 (33.0 m), motorway at z = z0 + 400 (30.0 m),
         # 3 m steep embankment at z = z0 + 260..320 (rows 52..64).
-        # An untagged elevated footway crossing the motorway must not protect embankment concrete below.
+        # A surveyed elevated footway crossing the motorway must not protect embankment concrete below.
         x0, z0 = 520000, 670000
         sq = SyntheticSquare(x0, z0, base_g=300)
         sq.cls[:, :] = 1  # PAVEMENT everywhere initially
@@ -707,12 +707,12 @@ class StreetMoundsRepairTests(unittest.TestCase):
         network = {
             "roads": [
                 {"id": "1/1/2", "nodes": [1, 2], "line": [[x0, z0 + 200], [x0 + 1000, z0 + 200]], "highway": "residential", "lanes": 1, "bridge": "no", "tunnel": "no"},
-                {"id": "2/3/4", "nodes": [3, 4], "line": [[x0, z0 + 400], [x0 + 1000, z0 + 400]], "highway": "motorway", "lanes": 4, "bridge": "no", "tunnel": "no"},
+                {"id": "2/3/4", "nodes": [3, 4], "line": [[x0, z0 + 400], [x0 + 1000, z0 + 400]], "highway": "motorway", "lanes": 4, "layer": "0", "bridge": "no", "tunnel": "no"},
             ],
             "closed": [],
             "kerbs": [],
             "pavements": [
-                {"id": "fw/5/6", "nodes": [5, 6], "line": [[x0 + 500, z0 + 220], [x0 + 500, z0 + 500]], "kind": "footway", "bridge": "no", "tunnel": "no"},
+                {"id": "fw/5/6", "nodes": [5, 6], "line": [[x0 + 500, z0 + 220], [x0 + 500, z0 + 500]], "kind": "footway", "bridge": "yes", "tunnel": "no"},
             ],
         }
         stats = Counter()

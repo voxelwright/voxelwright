@@ -47,6 +47,7 @@ export const RULES = [
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'build-server-regressions', 'podium', ...REALM]],
+  [/^engine\/(sf\/check-highway-grades\.mjs|bay\/sf-way-levels\.json)$/, 'highway survey and detector prerequisites', ['highway-grades-options', 'kerbs']],
   [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
   [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'racing-line', 'sf-junctions', 'sf-grid']],
   [/^engine\/sf\/(?:kerbs\.mjs|sidewalk-widths\.(?:mjs|json))$/, 'surveyed kerbs and sidewalk widths', ['kerbs', 'street', ...REALM]],
