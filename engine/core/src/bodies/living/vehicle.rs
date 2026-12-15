@@ -108,6 +108,8 @@ pub struct VehicleState {
     /// Progressive steering input (-1..1) and current front steering angle (radians).
     pub steer_now: f32,
     pub steer_rad: f32,
+    /// Handbrake-initiated power slide, 0..1. Fades while the driver holds the same turn.
+    drift: f32,
     /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
     pub sport: f32,
     pub heavy: f32,
@@ -211,6 +213,7 @@ impl VehicleState {
         Self {
             steer_now: 0.0,
             steer_rad: 0.0,
+            drift: 0.0,
             sport,
             heavy,
             wheelbase,
@@ -300,6 +303,7 @@ impl VehicleState {
         self.detached_panels = 0;
         self.panel_health = [1.0; 6];
         self.steer_rad = 0.0;
+        self.drift = 0.0;
         self.road_grade = 0.0;
         self.road_cross = 0.0;
     }
@@ -316,6 +320,7 @@ impl VehicleState {
 
     pub fn reset_on_place(&mut self) {
         (self.steer_now, self.steer_rad) = (0.0, 0.0);
+        self.drift = 0.0;
         (self.burnout_charge, self.launch_timer, self.launch_power) = (0.0, 0.0, 0.0);
         (self.boost_ask, self.boost_on, self.boost_cd, self.air_time, self.overturned) =
             (false, false, 0.0, 0.0, 0.0);
@@ -332,6 +337,7 @@ impl VehicleState {
     }
 
     pub fn reset_on_sleep(&mut self) {
+        self.drift = 0.0;
         self.wetness = 0.0;
         self.abs_active = false;
         self.tc_active = false;
@@ -1079,7 +1085,22 @@ pub(super) fn step_vehicle(
     let pull_speed_scale = (rolls.abs() / 35.0).clamp(0.0, 1.0);
     let steer_pull = front_pull_asym * 0.14 * pull_speed_scale;
 
-    // Progressive steering ramp, speed falloff, and gentle rear-axle counter-steer assist.
+    // Let a handbrake tap start a powered slide without making normal throttle a drift command.
+    // Build over 0.2 s and fade over 2 s at most. Unwinding, reversing lock or lifting cancels it.
+    let assisted = live.upright == 0.0 && !flies && veh.tc_enabled && veh.pilot_steer.is_none();
+    veh.drift = if assisted && turning * veh.steer_now >= 0.0 && turning.abs() > 0.1
+        && go > 0.25 && rolls > 35.0 && live.on >= 2
+    {
+        (veh.drift - 0.5 * h).max(handbrake.min(veh.drift + 5.0 * h))
+    } else {
+        0.0
+    };
+
+    // The friction ellipse already trades thrust for cornering. Reserve the extra rear
+    // grip cut for intentional slides. Preserve the existing unassisted and pilot paths.
+    let mut power_slide = if assisted { veh.drift } else { 1.0 };
+
+    // Progressive steering ramp, speed falloff, and rear-axle counter-steer assist.
     let steer_rad = {
         let rate = if turning == 0.0 {
             8.5 + 2.0 * sport - 1.0 * heavy
@@ -1105,14 +1126,30 @@ pub(super) fn step_vehicle(
         let rear_lat = lat_vel - b.spin[1] * rear_along;
         let rear_slip = if rolls > 20.0 { rear_lat.atan2(rolls.max(15.0)) } else { 0.0 };
         let speed_fade = ((rolls - 20.0) / 25.0).clamp(0.0, 1.0);
-        let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
         let hb_fade = 1.0 - ((handbrake - 0.5) / 0.3).clamp(0.0, 1.0);
-        let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
         if let Some(wheel) = veh.pilot_steer {
             let wheel = wheel.clamp(-live.steer * 1.1, live.steer * 1.1);
             veh.steer_now = (wheel / (live.steer * curve).max(1e-3)).clamp(-1.0, 1.0);
             wheel
+        } else if assisted && rolls > 0.0 {
+            // Bicycle model: wheel angle ≈ wheelbase / radius, with radius = v² / (μg).
+            // Keep 15% extra lock for turn-in. Use nominal dry grip so slick surfaces still push wide.
+            let lock = live.steer * curve;
+            let corner = (1.15 * veh.wheelbase * G * live.grip / (rolls * rolls).max(1.0)).min(lock);
+            // Give steering back to the driver during a drift. Catch slides beyond 0.30..0.40 rad.
+            power_slide *= ((0.40 - rear_slip.abs()) / 0.10).clamp(0.0, 1.0);
+            let blend = hb_fade * (1.0 - power_slide);
+            let angle = lock + (corner - lock) * blend;
+            // Ignore uneven-road chatter below 0.015 rad. Steer slightly past the rear travel
+            // direction to unwind yaw, bounded by rack travel and a 7 rad/s reversal rate.
+            let engagement = ((rear_slip.abs() - 0.015) / 0.025).clamp(0.0, 1.0);
+            let catch = (rear_slip * 1.25).clamp(-0.55, 0.55) * engagement * speed_fade * blend;
+            let target = (angle * veh.steer_now + catch + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1);
+            let slew = 7.0 * h;
+            target.clamp(veh.steer_rad - slew, veh.steer_rad + slew)
         } else {
+            let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
+            let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
             (live.steer * veh.steer_now * curve + assist + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1)
         }
     };
@@ -1723,7 +1760,7 @@ pub(super) fn step_vehicle(
                     && veh.steer_now.abs() > 0.4
                     && rolls > 45.0 - 10.0 * sport
                 {
-                    w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * veh.steer_now.abs())
+                    w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * veh.steer_now.abs() * power_slide)
                 } else {
                     w.base_most
                 }

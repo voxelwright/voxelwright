@@ -687,6 +687,49 @@ for (const id of ['saloon', 'patrol']) {
   check(m.feet.length === 4, `${id} keeps 4 wheel feet (${m.feet.length})`)
 }
 
+// 7. A normal steering input must turn the car without starting a drift (#1816).
+// Measure chassis vs travel direction throughout, including after centering with
+// the gas still down. A steady circle or peak yaw alone misses runaway oversteer.
+function poweredTurn(car, kmh, turn, frames, handbrakeFrames = 0, rain = 0) {
+  const h = createHarness(SKIDPAD)
+  core.bodies_set_env(0, 0, rain)
+  const { id } = h.spawn(car, [1800, PAD_Y + 3, 4000])
+  let s = h.settle(id)
+  for (let i = 0; i < 600 && s.speed * 0.36 < kmh; i++) s = h.step(id, 1)
+  if (!(s.speed * 0.36 >= kmh)) throw new Error(`${car} failed to reach ${kmh} km/h`)
+  const deg = 180 / Math.PI
+  let peak = 0, slip = 0, heading = 0
+  const exitFrames = handbrakeFrames ? 60 : 30
+  for (let i = 0; i < frames + exitFrames; i++) {
+    s = h.step(id, 1, i < frames ? turn : 0, i < handbrakeFrames ? 1 : 0)
+    const [x, , z] = rotateVec(s.rot, [1, 0, 0])
+    const [vx, , vz] = s.vel
+    slip = Math.abs(Math.atan2(x * vz - z * vx, x * vx + z * vz)) * deg
+    peak = Math.max(peak, slip)
+    heading += s.yawRate * DT * deg * Math.sign(turn)
+  }
+  const yaw = Math.abs(s.yawRate) * deg
+  const settled = !h.isBroken(id) && s.feet === 4 && s.speed * 0.36 > kmh / 2 && slip < 3 && yaw < 6
+  const note = `${car} ${kmh} km/h steer ${turn}, peak ${peak.toFixed(1)}°, heading ${heading.toFixed(1)}°, exit ${slip.toFixed(1)}° at ${yaw.toFixed(1)}°/s`
+  return { peak, heading, settled, note }
+}
+
+for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'adler', 'paymo', 'pious']) {
+  // Stay below the game's drift threshold (~10°). A key tap corrects a lane,
+  // a sustained input must still make the bend and half stick must be useful.
+  for (const [kmh, turn, frames, min, max] of [
+    [80, 1, 12, 3, 12], [80, 0.5, 60, 10, 24], [60, -1, 60, 25, 50], [100, 1, 60, 15, 35],
+  ]) {
+    const r = poweredTurn(car, kmh, turn, frames)
+    check(r.settled && r.peak < 9 && r.heading >= min && r.heading <= max, `powered turn: ${r.note}`)
+  }
+}
+const wet = poweredTurn('furia', 100, 1, 60, 0, 1)
+const dry = poweredTurn('furia', 100, 1, 60)
+check(wet.settled && wet.peak < 10 && wet.heading > 5 && wet.heading < dry.heading, `rain widens the turn: ${wet.note}`)
+const slide = poweredTurn('furia', 80, 1, 45, 15)
+check(slide.settled && slide.peak > 15 && slide.peak < 40, `handbrake tap starts a recoverable slide: ${slide.note}`)
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length})\n  ${failures.join('\n  ')}`)
   process.exit(1)

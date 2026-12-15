@@ -2385,8 +2385,8 @@ fn liftoff_engine_braking_is_moderate_and_independent_of_power() {
 /// #307 chain risk: power-oversteer rear lateral grip cut applies only to driven rear wheels (`!steers && drives`),
 /// never to undriven rear wheels on a front-wheel-drive car.
 #[test]
-fn power_oversteer_cut_only_affects_driven_rear_wheels() {
-    let step_corner = |rear_drives: bool| {
+fn power_oversteer_cut_only_affects_driven_rear_wheels_with_tc_off() {
+    let step_corner = |rear_drives: bool, tc: bool| {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = fleet(&mut bodies, "turbo", low);
@@ -2394,6 +2394,7 @@ fn power_oversteer_cut_only_affects_driven_rear_wheels() {
             let live = bodies.list.iter_mut().find(|b| b.id == id).unwrap().live.as_mut().unwrap();
             // Zero drive power so longitudinal thrust is identical; isolate the rear lateral grip cap.
             live.power = 0.0;
+            live.vehicle_mut().unwrap().tc_enabled = tc;
             for f in &mut live.feet {
                 f.drives = if f.steers { !rear_drives } else { rear_drives };
             }
@@ -2410,8 +2411,11 @@ fn power_oversteer_cut_only_affects_driven_rear_wheels() {
         let b = the(&bodies, id);
         (b.vel[2], b.spin[1])
     };
-    let (fwd_lat, fwd_yaw) = step_corner(false);
-    let (rwd_lat, rwd_yaw) = step_corner(true);
+    let (fwd_lat, fwd_yaw) = step_corner(false, false);
+    let (rwd_lat, rwd_yaw) = step_corner(true, false);
+    let (fwd_tc, _) = step_corner(false, true);
+    let (rwd_tc, _) = step_corner(true, true);
+    assert!((rwd_tc - fwd_tc).abs() < 0.01, "TC must leave the rear grip budget intact at zero torque");
     assert!(
         rwd_lat > fwd_lat + 0.8,
         "driven rear wheels must slide more under power-oversteer than undriven FWD rears: rwd_lat={rwd_lat:.3} vs fwd_lat={fwd_lat:.3} (yaw rwd={rwd_yaw:.4} fwd={fwd_yaw:.4})"
