@@ -740,7 +740,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         sceneRenderer.giSvgfReset = true
       }
       if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) {
-        for (const edit of spoiled) march.sun.spoil(edit)
+        for (const edit of spoiled) {
+          march.sun.spoil(edit)
+          march.notifyWorldEdit?.(edit.box)
+        }
         spoiled.length = 0
         giSunPending = true
         sceneRenderer.bumpGiForceFull()

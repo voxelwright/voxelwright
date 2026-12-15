@@ -63,6 +63,40 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       st.giSkyGroundBuf[2] = gndDay * (0.84 - 0.08 * golden) * st.f[lb + 7]
       st.giSkyObj.sunGlow = (0.15 + 0.32 * st.low) * hDay * (1 - Math.max(st.rain, st.cloud))
 
+      if (st.extPhase6Gi?.isActive) {
+        const p6View = st.extPhase6Gi.dispatch(enc, {
+          depth: st.halfDepthView,
+          normal: resolveView(half.normal),
+          albedo: st.halfAlbedoView,
+          material: st.halfMatView,
+          worldBindGroup: st.beamBind0,
+          renderSize: [halfW, halfH],
+          camera: {
+            eyeWorld: view.eye,
+            forward: view.forward,
+            right: view.right,
+            up: view.up,
+            tanHalf: view.tanHalf,
+            aspect: w / h,
+            near: NEAR,
+            far: FAR,
+          },
+          anchorCells: anchor,
+          sunDir: st.sunMaps.s,
+          sunIrradiance: st.giSunIrrBuf,
+          skyZenith: st.giSkyZenithBuf,
+          skyHorizon: st.giSkyHorizonBuf,
+          dt: extra?.dt,
+          reset: Boolean(extra?.giReset),
+        })
+        if (p6View && p6View !== st.boundGiView) {
+          st.boundGiView = p6View
+          rebuildShadeBind1(st)
+        }
+        paceRan(PACE_GPU_GI)
+        st.lastGiRan = true
+        return
+      }
       const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
       const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
       const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : st.skylineFeed
@@ -199,6 +233,8 @@ export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: 
           reset: Boolean(extra?.restirReset),
           frameIndex: extra?.restirFrame,
           dt: extra?.restirDt,
+          lodDisocclusionAware: extra?.restirLodAware ?? st.extPhase6Gi?.activeSpec.restirLodAware ?? true,
+          editRegions: extra?.restirEditRegions ?? (st.pendingEditRegions.length ? st.pendingEditRegions : st.extPhase6Gi?.peekEditRegions()),
           scratchA: scratchAView,
           scratchB: scratchBView,
           outputLayers: layers,

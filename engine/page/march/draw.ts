@@ -108,7 +108,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   let shadeUseGtao = !isReadback && !wantUnder && (runGtao || (st.gtaoWanted && st.hasCompute && !st.behind && !only && (st.deferNonCritical || (st.gtaoPass !== null && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))))
 
   let runGi = Boolean(
-    !podiumFast && runCompute && st.extGi && st.voxelizer && st.halfGbufPipeline
+    !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && st.halfGbufPipeline
     && extra?.giActive
     && !isReadback && !wantUnder && !only
     && (flags & SHADOWS) !== 0
@@ -701,7 +701,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     // refl-raw) and automatic merging of adjacent color-only overlays (march-neon + march-sdf-clay).
     if ((runGi || runRestir) && st.halfGbufPipeline) ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
     const runHalfGbuf = Boolean((runGi || runRestir) && st.halfGbufPipeline && st.halfGbufBind1)
-    const runGiPass = Boolean(runHalfGbuf && runGi && st.extGi && st.voxelizer)
+    const runGiPass = Boolean(runHalfGbuf && runGi && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive))
     const runRestirPass = Boolean(runHalfGbuf && runRestir && st.extRestir && st.localLights.clustered)
     const reflTracePipe = runSplitRefl && st.reflClassifyPipe && st.reflDenoisePipe
       ? (useNight ? st.reflTraceNightPipe : st.reflTraceDayPipe)
@@ -1063,6 +1063,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
 
     st.marchGraph.execute(encoder)
+    st.extPhase6Gi?.clearEditRegions()
+    st.pendingEditRegions.length = 0
   } else {
     st.lastGtaoRan = false
     st.glassReady = !wantsMirrors || mirrors

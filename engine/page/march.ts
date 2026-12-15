@@ -268,6 +268,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.pendingRunoffParked = undefined
   createFallbacks(st)
   st.extGi = null
+  st.extPhase6Gi = null
   st.extRestir = null
   st.extGlow = null
   st.extTaa = null
@@ -896,6 +897,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get maps() { return st.maps },
     set maps(v: boolean) { st.maps = v },
     setExternalPasses(ext) { return setExternalPasses(st, ext) },
+    notifyWorldEdit(box) {
+      const cx = (box[0] + box[3]) * 0.5
+      const cy = (box[1] + box[4]) * 0.5
+      const cz = (box[2] + box[5]) * 0.5
+      const radius = Math.max(4, Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) * 0.5)
+      if (st.pendingEditRegions.length >= 4) st.pendingEditRegions.shift()
+      st.pendingEditRegions.push({ centerWorld: [cx, cy, cz], radiusCells: radius })
+      st.extPhase6Gi?.notifyEdit([cx, cy, cz], radius)
+    },
     tend(encoder, rawView, ready, most, timing) { return tendSunTiles(st, encoder, rawView, ready, most, timing) },
     rebind() {
       st.beamBind0 = makeBeamBind0(st)

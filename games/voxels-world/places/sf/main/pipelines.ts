@@ -17,6 +17,7 @@ import type { First } from '../../../../../engine/page/first.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
 import type { VoxelGIPass } from '../../../../../engine/page/gi.ts'
+import { Phase6GiController } from '../../../../../engine/page/phase6-gi.ts'
 import { glow, type GlowPass } from '../../../../../engine/page/glow.ts'
 import type { GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import type { BrickSurfacePass } from '../../../../../engine/page/brick-surface.ts'
@@ -32,7 +33,7 @@ import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest
 import { readPlaceAtmosphereExt } from '../../../../../engine/runtime/place-loader.ts'
 import { marcher, type Marcher } from '../../../../../engine/page/march.ts'
 import type { People } from '../../../../../engine/page/people.ts'
-import { environmentEffects, environmentLimits, qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
+import { environmentEffects, environmentLimits, parsePhase6GiQuery, qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
@@ -224,6 +225,7 @@ export interface PipelinesController {
   volClouds: VolumetricClouds | null
   froxelFog: FroxelFogPass | null
   giPass: VoxelGIPass | null
+  phase6Gi: Phase6GiController | null
   restirPass: RestirDIPass | null
   catenaryWires: CatenaryWires | null
   groundTrails: GroundTrails | null
@@ -643,6 +645,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ctrl.giNeedsReset = true
     ctrl.giForceFullFrames = 2
     ctrl.giPass?.reset()
+    ctrl.phase6Gi?.reset()
     deps.onResetGi?.()
   }
 
@@ -785,6 +788,17 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
     : world.levels
 
+  const phase6Query = parsePhase6GiQuery(query)
+  const initPhase6Gi = hasCompute && !phone && phase6Query.optedIn
+    ? new Phase6GiController(gpu.device, {
+        tier: deps.getActiveTier(),
+        phone,
+        overrides: phase6Query,
+        maxSize: halfInitMax,
+        world,
+      })
+    : null
+
   let air = initAmbientAir
   const ctrl: PipelinesController = {
     march,
@@ -799,6 +813,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     volClouds: initVolClouds,
     froxelFog: initFroxelFog,
     giPass: initGi,
+    phase6Gi: initPhase6Gi,
     restirPass: initRestir,
     catenaryWires: initCatenaryWires,
     groundTrails: null,
@@ -992,6 +1007,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.volClouds?.destroy()); ctrl.volClouds = null
       safe(() => ctrl.froxelFog?.destroy()); ctrl.froxelFog = null
       safe(() => ctrl.giPass?.destroy()); ctrl.giPass = null
+      safe(() => ctrl.phase6Gi?.destroy()); ctrl.phase6Gi = null
       safe(() => ctrl.restirPass?.destroy()); ctrl.restirPass = null
       safe(() => ctrl.catenaryWires?.destroy()); ctrl.catenaryWires = null
       safe(() => ctrl.groundTrails?.destroy()); ctrl.groundTrails = null
@@ -1041,6 +1057,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     skyLut: ctrl.skyLut,
     volClouds: ctrl.volClouds,
     gi: ctrl.giPass,
+    ...(ctrl.phase6Gi ? { phase6Gi: ctrl.phase6Gi } : {}),
     glow: blit,
     taa: ctrl.taaPass,
     froxelFog: ctrl.froxelFog,

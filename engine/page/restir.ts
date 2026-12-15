@@ -60,7 +60,8 @@ export const DEFAULT_RESTIR_SPATIAL_RADIUS = 18
 export const DEFAULT_RESTIR_SHADOW_BIAS = 0.15
 
 const LIGHT_FLOATS = 16
-const PARAMS_BYTES = 18 * 16 // 18 x vec4 (288 bytes)
+const RESTIR_MAX_EDIT_REGIONS = 4
+const PARAMS_BYTES = 22 * 16 // 22 x vec4 (352 bytes: 18 base + 4 editRegions)
 const POINT_COS_OUTER = -2.0
 const POINT_COS_INNER = -1.0
 
@@ -71,6 +72,7 @@ const FLAG_USE_ALIAS = 1 << 3
 const FLAG_USE_CLUSTERS = 1 << 4
 const FLAG_VIEW_NORMALS = 1 << 5
 const FLAG_SCENE_EVAL = 1 << 6
+const FLAG_LOD_DISOCC_AWARE = 1 << 7
 
 const RIS_PASS_DESC: GPUComputePassDescriptor = { label: 'restir-ris-initial' }
 const TEMPORAL_PASS_DESC: GPUComputePassDescriptor = { label: 'restir-temporal-reuse' }
@@ -160,6 +162,12 @@ fn restirCleanRgb(c: vec3f) -> vec3f {
 
 fn decodeSurfTagNorm(val: f32) -> u32 {
   return u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
+}
+
+// Decodes 1-based cascade LOD level (1..16 -> 0..15; 0 or >16 -> 255u untagged for backward compatibility).
+fn decodeLodLevelNorm(val: f32) -> u32 {
+  let raw = u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
+  return select(255u, raw - 1u, raw >= 1u && raw <= 16u);
 }
 
 fn restirPackAgeFlags(visible: bool, frameTag: u32, lightHash24: u32) -> u32 {
@@ -409,8 +417,47 @@ struct RestirParams {
   configU: vec4u,
   // 16: x = clusterX, y = clusterY, z = clusterZ, w = clusterIndexPoolCap
   clusterU: vec4u,
-  // 17: xyz = the anchor doubled (whole cells, wrapped to u32), for light hashes in world space; w = pad
+  // 17: xyz = the anchor doubled (whole cells, wrapped to u32), for light hashes in world space; w = active editRegionCount (0..4)
   anchor2: vec4u,
+  // 18..21: active destruction / world-edit spheres (anchor-relative xyz, w = radius in cells) for Frame-0 history invalidation (#1768)
+  editRegions: array<vec4f, 4>,
+}
+
+fn restirPointInEdit(p: vec3f) -> bool {
+  let n = min(params.anchor2.w, 4u);
+  for (var i = 0u; i < n; i++) {
+    let eb = params.editRegions[i];
+    let d = p - eb.xyz;
+    let r = eb.w + 8.0;
+    if (dot(d, d) <= r * r) { return true; }
+  }
+  return false;
+}
+
+fn restirSegmentHitsEdit(p0: vec3f, p1: vec3f) -> bool {
+  let n = min(params.anchor2.w, 4u);
+  if (n == 0u) { return false; }
+  let seg = p1 - p0;
+  let segLen2 = max(dot(seg, seg), 1e-6);
+  for (var i = 0u; i < n; i++) {
+    let eb = params.editRegions[i];
+    let t = clamp(dot(eb.xyz - p0, seg) / segLen2, 0.0, 1.0);
+    let closest = p0 + seg * t;
+    let d = closest - eb.xyz;
+    let r = eb.w + 4.0;
+    if (dot(d, d) <= r * r) { return true; }
+  }
+  return false;
+}
+
+// LOD-consistent depth tolerance (Wang et al. SIGGRAPH 2026): relaxes by coarse voxel size only across adjacent |dLOD| == 1 transitions.
+fn restirSameDepthLod(prevZ: f32, expectedPrevZ: f32, maxLod: u32, isLodTransition: bool) -> bool {
+  if (prevZ <= 0.0 || expectedPrevZ <= 0.0) { return false; }
+  let baseTol = 0.05 * expectedPrevZ;
+  if (!isLodTransition) { return abs(expectedPrevZ - prevZ) < baseTol; }
+  let lodCells = f32(1u << min(maxLod, 6u));
+  let lodTol = max(baseTol, lodCells * 1.5);
+  return abs(expectedPrevZ - prevZ) < lodTol;
 }
 
 fn pcgInit(px: vec2u, frameIdx: u32, stageTag: u32) -> u32 {
@@ -613,11 +660,13 @@ fn cs_ris_initial(@builtin(global_invocation_id) gid: vec3u) {
     );
   }
 
-  // Persist reconstructed (worldNormal, linearDepth) and plane tag for Pass 2 & Pass 3 validation.
+  // Persist reconstructed (worldNormal, linearDepth) and (planeTag, lodCode) for Pass 2 & Pass 3 validation.
   textureStore(geomOut, px, vec4f(N, linearZ));
   let matLim = max(vec2i(textureDimensions(materialTex, 0)) - vec2i(1), vec2i(0));
   let mat = textureLoad(materialTex, min(px, matLim), 0);
-  textureStore(surfTagOut, px, vec4f(mat.a, 0.0, 0.0, 1.0));
+  let albLimInit = max(vec2i(textureDimensions(albedoTex, 0)) - vec2i(1), vec2i(0));
+  let albRawInit = textureLoad(albedoTex, min(px, albLimInit), 0);
+  textureStore(surfTagOut, px, vec4f(mat.a, albRawInit.a, 0.0, 1.0));
 
   let lightCount = params.frameU.z;
   if (lightCount == 0u) {
@@ -777,7 +826,9 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
   let flags = params.configU.w;
   let hasHistory = (flags & ${FLAG_HAS_HISTORY}u) != 0u;
   let enableTemporal = (flags & ${FLAG_ENABLE_TEMPORAL}u) != 0u;
+  let lodAware = (flags & ${FLAG_LOD_DISOCC_AWARE}u) != 0u;
   let lightCount = params.frameU.z;
+  let disoccFlag = select(0u, 0x40000000u, lodAware);
 
   if (!hasHistory || !enableTemporal || lightCount == 0u || rCur.M == 0u) {
     reservoirOut[idx] = rCur;
@@ -795,9 +846,14 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
   // Motion vector sign convention (matching taa.ts): prevUV = curUV + vel.
   let curUV = (vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) * params.renderInfo.zw;
   let vel = textureLoad(velTex, px, 0).rg;
+  if (abs(vel.x) >= 1.99 && abs(vel.y) >= 1.99) {
+    // Explicit disocclusion sentinel (moving dynamic overlay / falling slab edge): reject history cleanly.
+    reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag | 0x80000000u, rCur.ageFlags);
+    return;
+  }
   let prevUV = curUV + vel;
   if (prevUV.x < 0.0 || prevUV.x >= 1.0 || prevUV.y < 0.0 || prevUV.y >= 1.0) {
-    reservoirOut[idx] = rCur;
+    reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag, rCur.ageFlags);
     return;
   }
 
@@ -811,10 +867,22 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
   let geomPrev = textureLoad(geomPrevTex, prevPx, 0);
   let prevZ = geomPrev.w;
   let prevN = geomPrev.xyz;
-  let curTag = decodeSurfTagNorm(textureLoad(tagCurrTex, px, 0).r);
-  let prevTag = decodeSurfTagNorm(textureLoad(tagPrevTex, prevPx, 0).r);
-  if (curTag > 0u && prevTag > 0u && curTag != prevTag) {
-    reservoirOut[idx] = rCur;
+  let tagCurRaw = textureLoad(tagCurrTex, px, 0);
+  let tagPrevRaw = textureLoad(tagPrevTex, prevPx, 0);
+  let curTag = decodeSurfTagNorm(tagCurRaw.r);
+  let prevTag = decodeSurfTagNorm(tagPrevRaw.r);
+  let curLod = decodeLodLevelNorm(tagCurRaw.g);
+  let prevLod = decodeLodLevelNorm(tagPrevRaw.g);
+  let lodTagged = curLod < 16u && prevLod < 16u;
+  let lodDiff = select(0u, u32(abs(i32(curLod) - i32(prevLod))), lodTagged);
+  let isAdjLodTransition = lodAware && lodTagged && lodDiff == 1u;
+
+  if (lodAware && lodTagged && lodDiff >= 2u) {
+    reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag, rCur.ageFlags);
+    return;
+  }
+  if (!isAdjLodTransition && curTag > 0u && prevTag > 0u && curTag != prevTag) {
+    reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag, rCur.ageFlags);
     return;
   }
 
@@ -830,18 +898,27 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
     params.fwdAspect.w,
   );
 
+  // Destruction / world-edit spatial disocclusion guard (#1768): under a still camera (vel == 0),
+  // a freshly breached or stamped surface must immediately drop stale temporal history on Frame 0.
+  if (lodAware && restirPointInEdit(curWorldPos)) {
+    reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag | 0x80000000u, rCur.ageFlags);
+    return;
+  }
+
   // Compare previous buffer depth against the current surface point projected into the previous camera,
-  // so camera forward/backward motion keeps temporal history while depth edges are strictly rejected.
+  // with LOD-consistent depth/normal relaxation only across verified |dLOD| == 1 cascade boundaries.
   let expectedPrevZ = restirExpectedPrevZ(curWorldPos, curZ, curJitterUV + vel);
-  if (!restirSameDepth(prevZ, expectedPrevZ) || dot(curN, prevN) <= 0.90) {
-    reservoirOut[idx] = rCur;
+  let minNdot = select(0.90, 0.96, isAdjLodTransition);
+  let maxLod = max(curLod, prevLod);
+  if (!restirSameDepthLod(prevZ, expectedPrevZ, maxLod, isAdjLodTransition) || dot(curN, prevN) <= minNdot) {
+    reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag, rCur.ageFlags);
     return;
   }
 
   let prevIdx = u32(prevPx.y) * params.sizeU.x + u32(prevPx.x);
   let rPrev = reservoirPrev[prevIdx];
   if (rPrev.M == 0u) {
-    reservoirOut[idx] = rCur;
+    reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag, rCur.ageFlags);
     return;
   }
 
@@ -876,32 +953,38 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
 
   var prevY = rPrev.y;
   var prevW = restirCleanWeight(bitcast<f32>(rPrev.wSum));
-  var prevM = min(rPrev.M & 0x7fffffffu, maxM);
+  let lodMMax = select(maxM, max(2u, maxM >> 2u), isAdjLodTransition);
+  var prevM = min(rPrev.M & 0x3fffffffu, lodMMax);
   var prevVis = restirUnpackVisible(rPrev.ageFlags);
   var prevSampleId = restirUnpackFrameTag(rPrev.ageFlags);
   var prevLightHash = restirUnpackLightHash24(rPrev.ageFlags);
   var visInvalidated: bool = false;
 
-  // Detect moving or altered lights via the 24-bit light hash packed into ageFlags.
+  // Detect moving or altered lights via the 24-bit light hash packed into ageFlags,
+  // OR a destruction/edit region intersecting the shadow ray from curWorldPos to prevY (#1768).
   if (prevY != RESTIR_INVALID_LIGHT) {
     if (prevY >= lightCount) {
-      reservoirOut[idx] = rCur;
+      reservoirOut[idx] = Reservoir(rCur.y, rCur.wSum, (rCur.M & 0x3fffffffu) | disoccFlag, rCur.ageFlags);
       return;
     }
     let curHash = restirLightHash24(lights[prevY], params.anchor2.xyz);
     if (curHash != prevLightHash) {
-      // The light at this index moved or changed, or it is another light now (indices shift as lights come and go):
-      // the old weight was made for a light that is not this one, so it is dropped rather than reused (#407).
       prevLightHash = curHash;
       prevW = 0.0;
       prevM = 0u;
       prevVis = false;
+    } else if (lodAware && restirSegmentHitsEdit(curWorldPos, lights[prevY].posRange.xyz)) {
+      // Sightline to previous light crossed a freshly breached/collapsed wall: drop stale occluded/lit confidence on Frame 0!
+      prevW = 0.0;
+      prevM = 0u;
+      prevVis = false;
+      visInvalidated = true;
     }
   }
 
   let curY = rCur.y;
   let curW = restirCleanWeight(bitcast<f32>(rCur.wSum));
-  let curM = max(rCur.M & 0x7fffffffu, 1u);
+  let curM = max(rCur.M & 0x3fffffffu, 1u);
   // Confirmed visibility recovery: the same light was occluded last frame (!prevVis, prevW == 0)
   // and is now directly visible in rCur (curW > 0). Drop stale occluded confidence prevM so the
   // reopened light recovers immediately instead of taking 1/(1 + prevM) on the first frame (#1492).
@@ -1065,7 +1148,9 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
   let wetness = params.clusterFloat.y;
   let albLim = max(vec2i(textureDimensions(albedoTex, 0)) - vec2i(1), vec2i(0));
   let matLim = max(vec2i(textureDimensions(materialTex, 0)) - vec2i(1), vec2i(0));
-  let curAlbedo = select(max(textureLoad(albedoTex, min(px, albLim), 0).rgb, vec3f(0.0)), max(textureLoad(albedoTex, min(px, albLim), 0).rgb, vec3f(0.04)), isScene);
+  let curAlbRaw = textureLoad(albedoTex, min(px, albLim), 0);
+  let curAlbedo = select(max(curAlbRaw.rgb, vec3f(0.0)), max(curAlbRaw.rgb, vec3f(0.04)), isScene);
+  let curLod = decodeLodLevelNorm(curAlbRaw.a);
   let curMat = textureLoad(materialTex, min(px, matLim), 0);
   let curTag = decodeSurfTagNorm(curMat.a);
   let curRough = clamp(curMat.r, 0.045, 1.0);
@@ -1073,15 +1158,19 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
   let curWet = clamp(curMat.b, 0.0, 1.0);
 
   let enableSpatial = (flags & ${FLAG_ENABLE_SPATIAL}u) != 0u;
-  let spatialK = select(0u, min(params.configU.z, MAX_SPATIAL_K), enableSpatial);
-  let spatialRadius = max(params.tuning.y, 1.0);
+  let lodAware = (flags & ${FLAG_LOD_DISOCC_AWARE}u) != 0u;
+  let curVisInvalidated = (rCenter.M & 0x80000000u) != 0u;
+  let curDisoccluded = (rCenter.M & 0x40000000u) != 0u;
+  let baseSpatialK = select(0u, min(params.configU.z, MAX_SPATIAL_K), enableSpatial);
+  let spatialK = select(baseSpatialK, min(baseSpatialK + 2u, MAX_SPATIAL_K), enableSpatial && lodAware && curDisoccluded);
+  let baseSpatialRadius = max(params.tuning.y, 1.0);
+  let spatialRadius = select(baseSpatialRadius, min(baseSpatialRadius * 1.5, 48.0), lodAware && curDisoccluded);
   let frameIdx = params.frameU.w;
   var rng = pcgInit(gid.xy, frameIdx, 3u);
 
   let curY = rCenter.y;
   let curW = restirCleanWeight(bitcast<f32>(rCenter.wSum));
-  let curVisInvalidated = (rCenter.M & 0x80000000u) != 0u;
-  let curM = max(rCenter.M & 0x7fffffffu, 1u);
+  let curM = max(rCenter.M & 0x3fffffffu, 1u);
   let c0 = f32(curM);
   let curVis = restirUnpackVisible(rCenter.ageFlags);
   let curSampleId = restirUnpackFrameTag(rCenter.ageFlags);
@@ -1150,6 +1239,7 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
 
       var nbWorldPos = vec3f(0.0);
       var nbMat = vec4f(0.0);
+      var nbAlbRaw = vec4f(0.0);
       var nbRough: f32 = 0.5;
       if (slotValid) {
         let nbUV = (vec2f(f32(nPx.x) + 0.5, f32(nPx.y) + 0.5) + params.jitterInfo.xy) * params.renderInfo.zw;
@@ -1167,9 +1257,19 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
           slotValid = false;
         } else {
           nbMat = textureLoad(materialTex, min(nPx, matLim), 0);
+          nbAlbRaw = textureLoad(albedoTex, min(nPx, albLim), 0);
           let nbTag = decodeSurfTagNorm(nbMat.a);
+          let nbLod = decodeLodLevelNorm(nbAlbRaw.a);
+          let spLodTagged = curLod < 16u && nbLod < 16u;
+          let spLodDiff = select(0u, u32(abs(i32(curLod) - i32(nbLod))), spLodTagged);
+          let spAdjLod = lodAware && spLodTagged && spLodDiff == 1u;
           nbRough = clamp(nbMat.r, 0.045, 1.0);
-          if ((curTag > 0u && nbTag > 0u && curTag != nbTag) || abs(nbRough - curRough) > 0.35) {
+          if (
+            (lodAware && spLodTagged && spLodDiff >= 2u)
+            || (!spAdjLod && curTag > 0u && nbTag > 0u && curTag != nbTag)
+            || (spAdjLod && dot(curN, nbN) < 0.96)
+            || abs(nbRough - curRough) > 0.35
+          ) {
             slotValid = false;
           }
         }
@@ -1180,7 +1280,7 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
       if (slotValid) {
         let nbIdx = u32(nPx.y) * params.sizeU.x + u32(nPx.x);
         rNb = reservoirIn[nbIdx];
-        nbM = rNb.M & 0x7fffffffu;
+        nbM = rNb.M & 0x3fffffffu;
         if (nbM == 0u) {
           slotValid = false;
         }
@@ -1194,7 +1294,7 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
       totalM += nbM;
       let ci = f32(nbM);
       let nbV = normalize(params.eyeTanHalf.xyz - nbWorldPos);
-      let nbAlbedo = select(max(textureLoad(albedoTex, min(nPx, albLim), 0).rgb, vec3f(0.0)), max(textureLoad(albedoTex, min(nPx, albLim), 0).rgb, vec3f(0.04)), isScene);
+      let nbAlbedo = select(max(nbAlbRaw.rgb, vec3f(0.0)), max(nbAlbRaw.rgb, vec3f(0.04)), isScene);
       let nbMetal = clamp(nbMat.g, 0.0, 1.0);
       let nbWet = clamp(nbMat.b, 0.0, 1.0);
 
@@ -1301,8 +1401,9 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
     }
     let specLum = min(max(restirLuma(specRgb), 0.0), 65000.0);
     textureStore(outputTex, px, vec4f(diffIrr, specLum));
-    // Encode confirmed temporal visibility transition in specOutputTex.a (0 = reject denoiser history, 1 = normal EMA).
-    textureStore(specOutputTex, px, vec4f(specRgb, select(1.0, 0.0, curVisInvalidated)));
+    // Encode confirmed temporal visibility transition OR active edit-region disocclusion in specOutputTex.a (0 = reject denoiser history).
+    let rejectDenoiseHist = curVisInvalidated || (lodAware && restirPointInEdit(curWorldPos));
+    textureStore(specOutputTex, px, vec4f(specRgb, select(1.0, 0.0, rejectDenoiseHist)));
     return;
   }
 
@@ -1409,6 +1510,10 @@ export interface RestirDispatchInput {
   readonly scratchA?: GPUTextureView
   /** Render Graph aliased transient scratch view B (reused across `specOutputTex` & `denoiseSpecTmpTex` in `scene` mode, #1495). */
   readonly scratchB?: GPUTextureView
+  /** Phase 6 (#1768): Enable LOD-transition & disocclusion-aware reservoir reuse + spatial stabilization (default `true`). */
+  readonly lodDisocclusionAware?: boolean
+  /** Phase 6 (#1768): Up to 4 active destruction / world-edit spheres (world cells, anchor subtracted in f64) invalidating stale temporal history on Frame 0. */
+  readonly editRegions?: readonly { readonly centerWorld: RestirVec3; readonly radiusCells: number }[]
 }
 
 export interface RestirTimingWrites {
@@ -1483,7 +1588,10 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let curN = gC.xyz;
-  let curTag = decodeSurfTagNorm(textureLoad(tagCurrTex, px, 0).r);
+  let tagCurRaw = textureLoad(tagCurrTex, px, 0);
+  let curTag = decodeSurfTagNorm(tagCurRaw.r);
+  let curLod = decodeLodLevelNorm(tagCurRaw.g);
+  let lodAware = (params.configU.w & ${FLAG_LOD_DISOCC_AWARE}u) != 0u;
   let rawC = max(textureLoad(rawTex, px, 0), vec4f(0.0));
   let rawSpecFull = textureLoad(rawSpecTex, px, 0);
   let visInvalidated = rawSpecFull.a < 0.5;
@@ -1572,11 +1680,18 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     let tc = baseI + offs[i];
     if (tc.x < 0 || tc.y < 0 || tc.x >= prevSizeI.x || tc.y >= prevSizeI.y) { continue; }
     let gP = textureLoad(geomPrev, tc, 0);
-    if (gP.w <= 0.0 || dot(curN, gP.xyz) < 0.88) { continue; }
-    let pTag = decodeSurfTagNorm(textureLoad(tagPrevTex, tc, 0).r);
-    if (curTag > 0u && pTag > 0u && curTag != pTag) { continue; }
-    if (!restirSameDepth(gP.w, expectedPrevZ)) { continue; }
-    let w = bW[i];
+    if (gP.w <= 0.0) { continue; }
+    let tagPrevRaw = textureLoad(tagPrevTex, tc, 0);
+    let pTag = decodeSurfTagNorm(tagPrevRaw.r);
+    let pLod = decodeLodLevelNorm(tagPrevRaw.g);
+    let lodTagged = curLod < 16u && pLod < 16u;
+    let lodDiff = select(0u, u32(abs(i32(curLod) - i32(pLod))), lodTagged);
+    let isAdjLod = lodAware && lodTagged && lodDiff == 1u;
+    if (lodAware && lodTagged && lodDiff >= 2u) { continue; }
+    if (!isAdjLod && curTag > 0u && pTag > 0u && curTag != pTag) { continue; }
+    if (dot(curN, gP.xyz) < select(0.88, 0.95, isAdjLod)) { continue; }
+    if (!restirSameDepthLod(gP.w, expectedPrevZ, max(curLod, pLod), isAdjLod)) { continue; }
+    let w = bW[i] * select(1.0, 0.65, isAdjLod);
     sumH += max(textureLoad(histIn, tc, 0), vec4f(0.0)) * w;
     sumHS += max(textureLoad(histSpecIn, tc, 0).rgb, vec3f(0.0)) * w;
     sumW += w;
@@ -2561,6 +2676,7 @@ export async function createRestirDI(
       if (useClusters) flags |= FLAG_USE_CLUSTERS
       if (viewSpaceNormals) flags |= FLAG_VIEW_NORMALS
       if (sceneEval) flags |= FLAG_SCENE_EVAL
+      if (input.lodDisocclusionAware !== false) flags |= FLAG_LOD_DISOCC_AWARE
 
       // Pack 272-byte RestirParams uniform buffer (zero GC).
       // Express previous eye relative to the CURRENT anchor so temporal reprojection never breaks on 64-cell anchor hops.
@@ -2585,7 +2701,24 @@ export async function createRestirDI(
       paramsU32[60] = candidates; paramsU32[61] = maxTemporalM; paramsU32[62] = spatialNeighbors; paramsU32[63] = flags
       paramsU32[64] = clusterX; paramsU32[65] = clusterY; paramsU32[66] = clusterZ; paramsU32[67] = clusterPoolCap
       // The anchor is whole cells (a multiple of 64 on the page); doubled and wrapped to u32 as the hash's integers are.
-      paramsU32[68] = (Math.round(ax) * 2) >>> 0; paramsU32[69] = (Math.round(ay) * 2) >>> 0; paramsU32[70] = (Math.round(az) * 2) >>> 0; paramsU32[71] = 0
+      const editRegions = input.editRegions ?? []
+      const editRegionCount = Math.min(RESTIR_MAX_EDIT_REGIONS, editRegions.length)
+      paramsU32[68] = (Math.round(ax) * 2) >>> 0
+      paramsU32[69] = (Math.round(ay) * 2) >>> 0
+      paramsU32[70] = (Math.round(az) * 2) >>> 0
+      paramsU32[71] = editRegionCount >>> 0
+      for (let ei = 0; ei < RESTIR_MAX_EDIT_REGIONS; ei++) {
+        const off = 72 + ei * 4
+        if (ei < editRegionCount) {
+          const er = editRegions[ei]
+          paramsF32[off] = er.centerWorld[0] - ax
+          paramsF32[off + 1] = er.centerWorld[1] - ay
+          paramsF32[off + 2] = er.centerWorld[2] - az
+          paramsF32[off + 3] = Math.max(1.0, er.radiusCells)
+        } else {
+          paramsF32[off] = 0; paramsF32[off + 1] = 0; paramsF32[off + 2] = 0; paramsF32[off + 3] = 0
+        }
+      }
 
       device.queue.writeBuffer(paramsBuffer, 0, paramsRaw)
 

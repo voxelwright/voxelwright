@@ -210,6 +210,7 @@ export function destroyMarcher(st: MarchState) {
   safe(() => st.ownedDecals?.destroy()); st.ownedDecals = null
   safe(() => st.ownedDynamicSbv?.destroy()); st.ownedDynamicSbv = null
   st.extDynamicSbv = null
+  st.extPhase6Gi = null
   safe(() => st.envProbe?.destroy()); st.envProbe = null
   safe(() => st.pendingEnvProbe?.destroy()); st.pendingEnvProbe = null
   safe(() => st.photoPass?.destroy()); st.photoPass = null
@@ -364,6 +365,17 @@ export function setExternalPasses(st: MarchState, ext: MarcherExternalPasses) {
     if (st.extGi && st.voxelizer && !st.behind) {
       warmShade(st, true, false, false, st.under, false, undefined, st.format, false, defaultUseGtao(st), false, true, false)
     }
+  }
+  if (ext.phase6Gi !== undefined && ext.phase6Gi !== st.extPhase6Gi) {
+    st.extPhase6Gi = ext.phase6Gi ?? null
+    if (st.extPhase6Gi?.isActive && st.extPhase6Gi.giView) {
+      st.boundGiView = st.extPhase6Gi.giView
+      changedBind1 = true
+    } else if (st.extGi) {
+      st.boundGiView = st.extGi.giView
+      changedBind1 = true
+    }
+    if (st.extPhase6Gi?.isActive && !st.behind) ensureHalfGbuf(st)
   }
   if (ext.restir !== undefined && ext.restir !== st.extRestir) {
     st.extRestir = ext.restir ?? null

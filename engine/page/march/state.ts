@@ -20,6 +20,7 @@ import type { GroundTrails } from '../ground-trails.ts'
 import type { BrickSurfacePass } from '../brick-surface.ts'
 import type { WindFieldPass } from '../wind-field.ts'
 import type { VoxelGIPass } from '../gi.ts'
+import type { Phase6GiController } from '../phase6-gi.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { GlowPass } from '../glow.ts'
 import type { TaaPass } from '../taa.ts'
@@ -379,7 +380,9 @@ export class MarchState {
   extWindField!: WindFieldPass | null
   visBind0Cache!: WeakMap<GPUTextureView, GPUBindGroup>
   extGi!: VoxelGIPass | null
+  extPhase6Gi!: Phase6GiController | null
   extRestir!: RestirDIPass | null
+  pendingEditRegions: { readonly centerWorld: readonly [number, number, number]; readonly radiusCells: number }[] = []
   extGlow!: GlowPass | null
   extTaa!: TaaPass | null
   extFroxelFog!: FroxelFogPass | null
