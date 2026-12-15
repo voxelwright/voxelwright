@@ -53,7 +53,7 @@ export const JUST_ADD_Z_EXPORTS_DIR = process.env.JUST_ADD_Z_EXPORTS
  */
 export const DEFAULT_FACET_CREASE_DEG = 0
 
-const LOCOMOTION_SLOTS = new Set(['idle', 'walk', 'run', 'sprint', 'crouch', 'crouchWalk'])
+const LOCOMOTION_SLOTS = new Set(['idle', 'walk', 'stroll', 'run', 'sprint', 'crouch', 'crouchWalk'])
 
 export function slugifyCharacterName(raw) {
   const base = basename(String(raw || 'character'), extname(String(raw || ''))).toLowerCase()

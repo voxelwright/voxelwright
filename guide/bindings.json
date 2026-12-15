@@ -928,6 +928,7 @@
     "kits/characters/character-graph.ts": "file",
     "kits/characters/character-anim.ts": "file",
     "kits/test/character-graph.mjs": "file",
+    "kits/test/character-street.mjs": "file",
     "engine/page/foot-ground.ts": "file",
     "kits/characters/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(|ankleLY =|toeLY =",
     "kits/test/character-motion.mjs": "lines:^ok\\(",
