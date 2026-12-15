@@ -70,6 +70,9 @@ pub struct PlaceRules {
     pub guess_tone_mask: u16,
     /// Coordinate-scoped building wall colour overrides (empty by default).
     pub wall_overrides: Vec<WallOverride>,
+    /// Exact [west, north, east, south] footprint bounds reviewed against the
+    /// whole survey for this release, including any parts in other tiles.
+    pub cleared_lots: Vec<[i32; 4]>,
 }
 
 impl Default for PlaceRules {
@@ -125,6 +128,7 @@ impl Default for PlaceRules {
             guess_hue_mask,
             guess_tone_mask,
             wall_overrides: Vec::new(),
+            cleared_lots: Vec::new(),
         }
     }
 }
@@ -194,6 +198,12 @@ impl PlaceRules {
         if origin_x == 0 && origin_y == 0 && origin_z == 0 {
             return;
         }
+        for bounds in &mut self.cleared_lots {
+            for pair in bounds.chunks_exact_mut(2) {
+                pair[0] = pair[0].saturating_sub(origin_x);
+                pair[1] = pair[1].saturating_sub(origin_z);
+            }
+        }
         for ov in &mut self.wall_overrides {
             ov.min_x = ov.min_x.saturating_sub(origin_x);
             ov.max_x = ov.max_x.saturating_sub(origin_x);
@@ -214,7 +224,8 @@ impl PlaceRules {
     pub fn encode_wrl1(&self) -> Vec<u8> {
         let roof_n = self.roof_pairs.len().min(MAX_ROOF_PAIRS);
         let ov_n = self.wall_overrides.len().min(MAX_WALL_OVERRIDES);
-        let mut out = Vec::with_capacity(64 + roof_n * 2 + ov_n * 44);
+        let lot_n = self.cleared_lots.len().min(u8::MAX as usize);
+        let mut out = Vec::with_capacity(64 + roof_n * 2 + ov_n * 44 + lot_n * 16);
         // Header (32 bytes = 8 u32)
         for w in [
             MAGIC_WRL1,
@@ -225,7 +236,7 @@ impl PlaceRules {
             u32::from(self.guess_tone_mask)
                 | (u32::from(self.split_hue) << 16)
                 | (u32::from(self.split_tone) << 24),
-            u32::from(self.split_target) | ((roof_n as u32) << 8),
+            u32::from(self.split_target) | ((roof_n as u32) << 8) | ((lot_n as u32) << 24),
             ov_n as u32,
         ] {
             out.extend_from_slice(&w.to_le_bytes());
@@ -259,6 +270,9 @@ impl PlaceRules {
                 out.extend_from_slice(&w.to_le_bytes());
             }
         }
+        for &v in self.cleared_lots[..lot_n].as_flattened() {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         out
     }
 
@@ -286,6 +300,8 @@ impl PlaceRules {
         let packed_meta = rd_u32(24)?;
         let split_target = (packed_meta & 0xFF) as u8;
         let roof_n = ((packed_meta >> 8) & 0xFFFF) as usize;
+        // Previously reserved high byte is zero on older packs.
+        let lot_n = (packed_meta >> 24) as usize;
         let ov_n = rd_u32(28)? as usize;
 
         if roof_n > MAX_ROOF_PAIRS || ov_n > MAX_WALL_OVERRIDES {
@@ -310,7 +326,7 @@ impl PlaceRules {
             cursor += 1;
         }
         let expected_end = cursor.checked_add(ov_n.checked_mul(44)?)?;
-        if bytes.len() != expected_end {
+        if bytes.len() != expected_end + lot_n * 16 {
             return None;
         }
         let mut wall_overrides = Vec::with_capacity(ov_n);
@@ -338,7 +354,17 @@ impl PlaceRules {
             });
         }
 
+        let mut cleared_lots = Vec::with_capacity(lot_n);
+        for _ in 0..lot_n {
+            let bounds = [rd_i32(cursor)?, rd_i32(cursor + 4)?, rd_i32(cursor + 8)?, rd_i32(cursor + 12)?];
+            if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+                return None;
+            }
+            cleared_lots.push(bounds);
+            cursor += 16;
+        }
         Some(Self {
+            cleared_lots,
             roof_pairs,
             loud_hue_mask,
             off_plate_mask,
@@ -390,10 +416,12 @@ mod tests {
             bldg_high: [300, 380],
             colour: grey(4),
         });
+        rules.cleared_lots.push([50, 25, 160, 270]);
         let wire = rules.encode_wrl1();
         let mut decoded = PlaceRules::decode_wrl1(&wire).expect("WRL1 decodes");
         assert_eq!(decoded.roof_pairs.len(), rules.roof_pairs.len());
         assert_eq!(decoded.wall_overrides.len(), 1);
+        assert_eq!(decoded.cleared_lots, rules.cleared_lots);
         assert_eq!(
             decoded.wall_override_colour(120, 230, 220, 300, [100, 180], [300, 380]),
             Some(grey(4))
@@ -405,6 +433,7 @@ mod tests {
 
         // Origin shift translates override into local (0,0,0) coordinates
         decoded.apply_origin(100, 0, 200);
+        assert_eq!(decoded.cleared_lots, [[-50, -175, 60, 70]]);
         assert_eq!(
             decoded.wall_override_colour(20, 230, 20, 300, [0, -20], [200, 180]),
             Some(grey(4))

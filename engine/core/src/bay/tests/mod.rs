@@ -138,6 +138,24 @@ fn surveyed_open_lot_does_not_grow_walls_in_raw_or_cooked_tiles() {
     assert!(stands(&clipped), "a roof may stand across the seam");
     raw[first_vertex + 8..first_vertex + 12].copy_from_slice(&(3i32 | 128 | 220 << 8).to_le_bytes());
     assert!(stands(&raw), "surveyed eave");
+
+    // The cook doesn't have the full survey. The same cached bytes must
+    // still work if a review is absent or names a slightly different row.
+    let mut cooked = Vec::new();
+    write_bayc(&read(&clipped).unwrap(), &mut cooked);
+    for tile in [&clipped, &cooked] {
+        for (lots, reviewed) in [(vec![[200, 200, 680, 400]], true), (vec![[200, 200, 681, 400]], false), (vec![], false)] {
+            let rules = PlaceRules { cleared_lots: lots, ..PlaceRules::default() };
+            STATE.with(|st| *st.room.borrow_mut() = rules.encode_wrl1());
+            assert_eq!(load_rules(), 0);
+            STATE.with(|st| st.room.borrow_mut().clone_from(tile));
+            assert_eq!(load(), 1);
+            assert_eq!(building_at(300, 300).is_none(), reviewed);
+            assert_eq!(street_probe(300, 199)[3] == 0, reviewed, "wall projection");
+            assert_eq!(drop(0, 0, 10), 0);
+        }
+    }
+    reset();
 }
 
 #[test]

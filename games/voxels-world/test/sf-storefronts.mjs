@@ -17,7 +17,7 @@ import { writeCoreEdits, writeWorldEdit } from '../../../engine/page/wasm.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../../../engine/page/realms.ts'
 import { boxes, moverEdit } from '../../../engine/page/edits.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
-import { placeRulesBin } from '../../../engine/sf/place-rules.mjs'
+import { placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.mjs'
 
 const styleC = process.argv.includes('--style-c')
 const dist = resolve(here, arg('dist', 'dist-sf'))
@@ -31,8 +31,8 @@ const isPin = release.release === pin
 const releaseNote = isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
 console.log(releaseNote)
 // Coordinate wall overrides (Vallejo's upper setback) moved from the core into the streamed WRL1 rules pack (#1524).
-// The pinned release must ship bay/rules.bin; older builds before that pack fall back to the repository's rules.
-const rulesPath = join(dist, 'bay/rules.bin')
+// The pinned release must ship the listed rules pack; older builds before that pack fall back to the repository's rules.
+const rulesPath = join(dist, 'bay', rulesFile(release))
 const hasRules = existsSync(rulesPath)
 if (isPin) assert.ok(hasRules, `pinned release ${pin.slice(0, 12)} is missing ${rulesPath}`)
 const rules = hasRules ? readFileSync(rulesPath) : placeRulesBin()

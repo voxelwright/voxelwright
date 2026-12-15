@@ -759,6 +759,7 @@ pub extern "C" fn world_tunnel_count() -> usize {
     bay::tunnels_count()
 }
 
+/// Load before bay tiles. Open-lot decisions apply when each tile enters the core.
 /// Loads a `WRL1` streamed place rules / palette / facade-override pack staged in `bay_room`. Returns override count, or `-1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_rules_load() -> i32 {
