@@ -1087,8 +1087,9 @@ pub(super) fn step_vehicle(
 
     // Let a handbrake tap start a powered slide without making normal throttle a drift command.
     // Build over 0.2 s and fade over 2 s at most. Unwinding, reversing lock or lifting cancels it.
+    let recent_hit = b.apart < 0.35 || b.touched > 0 || live.impact_cool > 0.0;
     let assisted = live.upright == 0.0 && !flies && veh.tc_enabled && veh.pilot_steer.is_none();
-    veh.drift = if assisted && turning * veh.steer_now >= 0.0 && turning.abs() > 0.1
+    veh.drift = if assisted && !recent_hit && turning * veh.steer_now >= 0.0 && turning.abs() > 0.1
         && go > 0.25 && rolls > 35.0 && live.on >= 2
     {
         (veh.drift - 0.5 * h).max(handbrake.min(veh.drift + 5.0 * h))
@@ -1143,7 +1144,11 @@ pub(super) fn step_vehicle(
             // Ignore uneven-road chatter below 0.015 rad. Steer slightly past the rear travel
             // direction to unwind yaw, bounded by rack travel and a 7 rad/s reversal rate.
             let engagement = ((rear_slip.abs() - 0.015) / 0.025).clamp(0.0, 1.0);
-            let catch = (rear_slip * 1.25).clamp(-0.55, 0.55) * engagement * speed_fade * blend;
+            let catch = if told && !recent_hit {
+                (rear_slip * 1.25).clamp(-0.55, 0.55) * engagement * speed_fade * blend
+            } else {
+                0.0
+            };
             let target = (angle * veh.steer_now + catch + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1);
             let slew = 7.0 * h;
             target.clamp(veh.steer_rad - slew, veh.steer_rad + slew)
@@ -2132,7 +2137,6 @@ pub(super) fn step_vehicle(
     {
         let new_rolls = dot(b.vel, flat);
         let body_up = turn(b.rot, [0.0, 1.0, 0.0]);
-        let recent_hit = b.apart < 0.35 || b.touched > 0 || live.impact_cool > 0.0;
         if live.on >= 2 && body_up[1] > 0.85 {
             if told && !recent_hit {
                 let slip_now = if new_rolls > 15.0 { dot(b.vel, right).atan2(new_rolls) } else { 0.0 };

@@ -2552,13 +2552,14 @@ fn boost_delivers_arcade_jet_thrust_without_inflating_tyre_grip() {
 /// wheels (into the slide), and the handbrake fades it out. Without the assist `steer_rad` stays 0.
 #[test]
 fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
-    let steer_in_slide = |handbrake: f32| {
+    let steer_in_slide = |handbrake: f32, impact_cool: f32| {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = fleet(&mut bodies, "prius", low);
         run(&mut bodies, 1.0, id, [0.0; 3]);
         {
             let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.live.as_mut().unwrap().impact_cool = impact_cool;
             b.vel = [120.0, 0.0, 40.0];
             b.spin = [0.0, 0.0, 0.0];
         }
@@ -2567,8 +2568,10 @@ fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
         bodies.advance(1.0 / 120.0);
         the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().steer_rad
     };
-    let free = steer_in_slide(0.0);
-    let held = steer_in_slide(1.0);
+    let free = steer_in_slide(0.0, 0.0);
+    let held = steer_in_slide(1.0, 0.0);
+    let struck = steer_in_slide(0.0, 0.35);
+    assert!(struck.abs() < 1e-5, "counter-steer must leave collision rebound alone: {struck:.3} rad");
     eprintln!("counter-steer in a slide: {free:.3} rad, with the handbrake {held:.3} rad");
     assert!(free.abs() > 0.03, "the rear sliding at speed must bring counter-steer: {free:.3} rad");
     assert!(held.abs() < free.abs() * 0.2, "the handbrake fades counter-steer: {held:.3} against {free:.3} rad");
