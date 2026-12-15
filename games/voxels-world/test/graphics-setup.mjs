@@ -11,10 +11,14 @@ import assert from 'node:assert/strict'
 
 const { pacingFeature: pacing } = await import('../../../engine/page/features/pacing.ts')
 const { activeStepMask, createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await import('../../../engine/page/graphics-setup.ts')
-const { PHONE_MED_MAX_CANVAS_PIXELS, QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, qualitySpecFor, readResolutionPrefs } = await import('../../../engine/page/perf-mode.ts')
+const { PHONE_MED_MAX_CANVAS_PIXELS, EMERGENCY_PHONE_MIN_SCALE, QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, qualitySpecFor, readResolutionPrefs } = await import('../../../engine/page/perf-mode.ts')
 const { QUALITY_STEPS } = await import('../../../engine/page/res-governor.ts')
 const { BUDGETS, setBudgetTier } = await import('../../../engine/page/bay.ts')
 const { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MED_MIN_SCALE, CRISP_PHONE_MIN_SCALE, createCoreHandle, scaleRangeFor } = await import('../places/sf/main/boot.ts')
+const { worldTakeBudgetMs } = await import('../places/sf/main/frame-budget.ts')
+const { createGpuTimes } = await import('../places/sf/main/frame-gpu-times.ts')
+const { createLocalLights } = await import('../places/sf/main/local-lights.ts')
+const { World } = await import('../../../engine/page/world.ts')
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
@@ -878,6 +882,40 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       assert.equal(pacing.governor.emergency, false, 'phone min (480k px) does not enter emergency scale-down below 0.90')
       assert.ok(phoneMin.ctrl.scale >= 0.9 - 1e-6, `phone min holds 0.90 floor (saw ${phoneMin.ctrl.scale})`)
 
+      // 3b3. #1797: upscaler presets ('performance' 0.50 / 'ultra' 0.35) MUST NEVER push phone `min` below 0.90
+      //      or phone non-`min` governed range below EMERGENCY_PHONE_MIN_SCALE (0.55), and switching `high -> min`
+      //      from a lower manual scale lifts pinned scale to >= 0.90 so 480k px never compounds with 0.5x into mush.
+      for (const preset of ['performance', 'balanced', 'quality', 'ultra']) {
+        phoneMin.ctrl.graphics.upscaler.setPreset(preset)
+        assert.equal(phoneMin.ctrl.graphics.resolution.get().auto, true, `phone min stays auto after preset=${preset}`)
+        assert.ok(phoneMin.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6, `phone min refuses ${preset} below ${CRISP_PHONE_MIN_SCALE} (saw ${phoneMin.ctrl.scale})`)
+        assert.ok(pacing.governor.floor >= CRISP_PHONE_MIN_SCALE - 1e-6, `phone min floor stays >= ${CRISP_PHONE_MIN_SCALE} (saw ${pacing.governor.floor})`)
+      }
+      const phoneHighPerf = scaleRangeFor('tsr', 'high', false, true, 0.5)
+      assert.ok(phoneHighPerf.min >= EMERGENCY_PHONE_MIN_SCALE - 1e-6 && phoneHighPerf.max >= EMERGENCY_PHONE_MIN_SCALE - 1e-6,
+        `phone high governed range clamps above 0.50 mush (min=${phoneHighPerf.min}, max=${phoneHighPerf.max})`)
+      const phoneSwitchMin = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'high', dpr: 3, cssW: 826, cssH: 378, canTime: false })
+      phoneSwitchMin.ctrl.graphics.resolution.set({ auto: false, scale: 0.5 })
+      assert.equal(phoneSwitchMin.ctrl.scale, 0.5)
+      phoneSwitchMin.ctrl.graphics.set('min')
+      assert.ok(phoneSwitchMin.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
+        `switching phone high (manual 0.5) -> min lifts scale to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneSwitchMin.ctrl.scale})`)
+      // Custom Fast mode toggle (keeps base tier 'high'!) must also lift manual 0.5 -> >= 0.90 on phone.
+      const phoneCustomFast = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'high', dpr: 3, cssW: 826, cssH: 378, canTime: false })
+      phoneCustomFast.ctrl.graphics.resolution.set({ auto: false, scale: 0.5 })
+      assert.equal(phoneCustomFast.ctrl.scale, 0.5)
+      phoneCustomFast.ctrl.graphics.resolution.set({ features: { fastShade: true } })
+      assert.ok(phoneCustomFast.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
+        `enabling Custom fastShade on phone lifts manual 0.5 to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneCustomFast.ctrl.scale})`)
+      // Reloading saved manual `min` preferences at 0.5 must also lift to >= 0.90 on phone.
+      const phoneReloadMin = makeCtrl({
+        phone: true, budgetTier: 'phone', tier: 'min', dpr: 3, cssW: 826, cssH: 378, canTime: false,
+        savedRes: { auto: false, scale: 0.5, setup: 'min' },
+      })
+      phoneReloadMin.ctrl.keptGraphics()
+      assert.ok(phoneReloadMin.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
+        `reloading saved manual phone min at 0.5 lifts scale to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneReloadMin.ctrl.scale})`)
+
       // 3c. Selecting 'quality' preset on phone while Dynamic Resolution ON keeps governor active and actively sheds under 20 fps load.
       const phonePreset = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956, canTime: false })
       phonePreset.ctrl.graphics.upscaler.setPreset('quality')
@@ -912,6 +950,110 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
     if (prevInnerH === undefined) delete globalThis.innerHeight; else globalThis.innerHeight = prevInnerH
     if (prevDpr === undefined) delete globalThis.devicePixelRatio; else globalThis.devicePixelRatio = prevDpr
   }
+})
+
+ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, and stale gtaoMs reset on tier switch', () => {
+  // 1. Phone driving takeBudgetMs stays <= 1.5 ms (desktop scales up to 3.25 ms), and drainPendingTakes honors urgentTakeBudgetMs.
+  assert.equal(worldTakeBudgetMs(0, 0, true), 1.0)
+  assert.equal(worldTakeBudgetMs(30, 200, true), 1.5)
+  assert.equal(worldTakeBudgetMs(30, 200, false), 3.25)
+  {
+    let fakeNow = 100
+    const origNow = performance.now
+    performance.now = () => fakeNow
+    try {
+      const fakeWorld = {
+        levels: [{}],
+        pendingTakes: Array.from({ length: 5 }, (_, i) => ({ level: 0, sx: i, sz: 0, words: new Uint32Array(16) })),
+        pendingTakeHead: 0,
+        takeBudgetMs: 1.5,
+        urgentTakeBudgetMs: 2.0,
+        uploadBudgetBytes: 1 << 20,
+        frameUploadBytes: 0,
+        streamHint: { eye: [0, 0, 0], dir: [1, 0], speed: 20 },
+        turnBurstActive: false,
+        hasFrustum: false,
+        paged: null,
+        isNearL0Ring: () => true,
+        columnInFrustum: () => true,
+        protectedColumn: () => true,
+        applyAnswer: () => { fakeNow += 1.0 },
+      }
+      const drainedPhone = World.prototype.drainPendingTakes.call(fakeWorld, fakeWorld.takeBudgetMs)
+      assert.equal(drainedPhone, 2, `phone urgent drainPendingTakes must stop at urgentTakeBudgetMs=2.0 ms (drained ${drainedPhone}, not 5)`)
+    } finally {
+      performance.now = origNow
+    }
+  }
+
+  // 2. Phone `high` has activeFeatures.gi=true but qualitySpecFor('high', true).gi=false -> local-light quality must be 'medium' (LOCAL_OCCLUDE=0).
+  const seenQualities = []
+  let activeSpecNow = qualitySpecFor('high', true)
+  const localLights = createLocalLights({
+    core: { world_kind: () => 0 },
+    pose: { x: 0, y: 50, z: 0 },
+    march: {
+      lights: 1,
+      rain: 0,
+      day: 0,
+      localLights: {
+        beginFrame: (_v, _ax, _ay, _az, q) => { seenQualities.push(q) },
+        finishFrame: () => {},
+        clear: () => {},
+        addPoint: () => {},
+        addSpot: () => {},
+      },
+    },
+    off: new Set(),
+    started: 0,
+    features: { lights: () => {} },
+    getPlayHooks: () => null,
+    getActiveFeatures: () => ({ fastShade: false, gi: true }),
+    getActiveSpec: () => activeSpecNow,
+    getInteriorSys: () => null,
+    getPodiumActive: () => false,
+    getStreetLife: () => null,
+    getFalling: () => null,
+    getSmoke: () => null,
+    getPillars: () => null,
+    getClusterLightsEnabled: () => true,
+  })
+  const view = { eye: [0, 50, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+  localLights.updateLocalLights(view, 0)
+  activeSpecNow = qualitySpecFor('high', false)
+  localLights.updateLocalLights(view, 0)
+  assert.deepEqual(seenQualities, ['medium', 'high'], 'phone high must select medium local-light quality (LOCAL_OCCLUDE=0), desktop high selects high')
+
+  // 3. Switching high -> min clears stale gtaoMs when gtaoRan becomes false so clock-mode marchShade is never distorted.
+  const sceneRenderer = { giMs: 0, giCascadeMs: 0, giTraceMs: 0, giSvgfMs: 0 }
+  const gpuTimes = createGpuTimes({
+    deps: {
+      query: new URLSearchParams('framecost=0'),
+      gpu: { canTime: true, adapter: { info: {} }, faults: { note: () => {} } },
+      device: {},
+      isLost: () => false,
+      pacing,
+      clocked: false,
+      report: { notes: [] },
+      getSceneRenderer: () => sceneRenderer,
+      fixedGpuMs: () => 0,
+    },
+    clock: { busy: false, read: {} },
+    sunRoom: { tileMs: 0.5 },
+    onReadbackDone: () => {},
+  })
+  const words = new BigUint64Array(18)
+  words[0] = 0n; words[1] = 10_000_000n // 10 ms marchMs
+  words[6] = 0n; words[7] = 2_000_000n  // 2 ms gtaoMs
+  gpuTimes.sample.phase = 0
+  gpuTimes.sample.gtaoRan = true
+  gpuTimes.readbackOptions.onWords(words)
+  assert.ok(gpuTimes.gtaoMs > 1.5, `gtaoMs recorded when gtaoRan=true (got ${gpuTimes.gtaoMs})`)
+  // Now switch to min where gtaoRan=false: stale gtaoMs must reset to 0 immediately.
+  gpuTimes.sample.gtaoRan = false
+  gpuTimes.readbackOptions.onWords(words)
+  assert.equal(gpuTimes.gtaoMs, 0, 'gtaoMs resets to 0 when gtaoRan=false')
+  assert.equal(gpuTimes.snapshotGpuPassMs().gtao, 0, 'snapshotGpuPassMs().gtao reports 0 after switching off GTAO')
 })
 
 pacing.destroy()

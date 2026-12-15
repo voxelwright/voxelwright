@@ -41,6 +41,7 @@ import { nearInTurn } from '../../../../../engine/page/near-in-turn.ts'
 import { bounded, FINE_ASKED, MAX_LEVELS } from '../../../../../engine/page/march.ts'
 import {
   detectQualityTier,
+  EMERGENCY_PHONE_MIN_SCALE,
   parseQualityTier,
   parseTier,
   qualityFeaturesOf,
@@ -123,9 +124,17 @@ export function scaleRangeFor(
     : CRISP_DESKTOP_MIN_SCALE
   const baseMin = Math.max(crispMin, BUDGET.minRenderScale, spec.minRenderScale)
   const baseDriveMin = Math.max(crispMin, BUDGET.driveMinRenderScale, baseMin)
-  const max = presetScale !== null && Number.isFinite(presetScale)
+  const rawMax = presetScale !== null && Number.isFinite(presetScale)
     ? Math.max(0.3, Math.min(BUDGET.maxRenderScale, presetScale))
     : BUDGET.maxRenderScale
+  // `min` / `fastShade` already caps the backing canvas to 480k px: never let an upscaler preset push
+  // the governor below its crisp floor (`>= 0.90x` phone / `>= 0.80x` desktop). On phone non-`min`
+  // tiers, also never let an active governor drop below `EMERGENCY_PHONE_MIN_SCALE` (`0.55x`, #1598, #1797).
+  const max = (tier === 'min' || fastShade)
+    ? Math.max(baseMin, rawMax)
+    : phone
+      ? Math.max(EMERGENCY_PHONE_MIN_SCALE, rawMax)
+      : rawMax
   // If an explicit upscaler preset ceiling sits below the default crisp floor (e.g. Quality 0.67), clamp the floor to
   // that preset ceiling so the governor stays active to shed optional passes without dropping below the preset into 0.5x mush.
   const min = Math.min(baseMin, max)

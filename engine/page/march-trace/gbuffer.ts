@@ -101,10 +101,13 @@ struct HalfGbufOut {
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((kind & 128u) != 0u) || ci == 0u));
   let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
   let surfTagNorm = f32(visSurfTag(v0, true)) / 255.0;
+  let lodLevel = (v0.w >> 16u) & 15u;
+  // Pack 1-based cascade LOD level (1..16 -> 1/255..16/255; 0/255 = untagged) into albedo.a for LOD-aware ReSTIR (#1768).
+  let lodCodeNorm = f32(min(lodLevel + 1u, 16u)) / 255.0;
   var baseAlb = m.colour;
   if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
-  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, surfTagNorm), d);
+  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, lodCodeNorm), d);
 }
 `
 }

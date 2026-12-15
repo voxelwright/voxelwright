@@ -277,6 +277,8 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
         constants: {
           MIRRORS: s.mirrors && !s.isUnder ? 1 : 0,
           SPLIT_REFL: s.mirrors && s.useSplitRefl && !s.isUnder ? 1 : 0,
+          INLINE_REFL: st.isPhone ? 0 : 1,
+          SUN_SHADOW_TRACE: (st.isPhone && st.maps) ? 0 : 1,
           FOGGY: s.foggy ? 1 : 0,
           NIGHT: s.night ? 1 : 0,
           UNDERWATER: s.isUnder ? 1 : 0,

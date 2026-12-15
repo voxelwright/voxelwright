@@ -423,6 +423,109 @@ export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
   }
 }
 
+/**
+ * Phase 6 (#1768): Quality-tier scaling & opt-in comparison gates for wavefront secondary-ray sorting,
+ * optional NAADF coarse acceleration, 32-bit WebGPU SHaRC / Split Radiance Cascades, and LOD/disocclusion ReSTIR.
+ * Strictly OFF on `min`, `med`, and constrained `phone` tiers; heavy Phase 6 passes remain opt-in behind
+ * `?gi_phase6=1` (or individual feature query flags) so the Public Release 1 cutline pays 0 B VRAM and 0 ms.
+ */
+export interface Phase6GiSpec {
+  readonly wavefrontRaySort: boolean
+  readonly naadfAccel: boolean
+  readonly naadfCascades: 0 | 1 | 2
+  readonly sharcGi: boolean
+  readonly sharcCapacity: number
+  readonly splitRadianceCascades: boolean
+  readonly restirLodAware: boolean
+  readonly raySortBins: 0 | 256
+  readonly spp: 0 | 1 | 2
+  readonly maxSteps: number
+  readonly rSplitCells: number
+}
+
+export interface Phase6GiQueryOverrides {
+  readonly optedIn: boolean
+  readonly raySort?: boolean
+  readonly naadf?: boolean
+  readonly sharc?: boolean
+  readonly src?: boolean
+  readonly restirLod?: boolean
+}
+
+const parseBoolFlag = (raw: string | null): boolean | undefined =>
+  raw === '1' || raw === 'true' ? true : raw === '0' || raw === 'false' ? false : undefined
+
+/** Parses opt-in Phase 6 comparison query switches (`?gi_phase6=1`, `?ray_sort=0|1`, `?naadf=0|1`, `?sharc=0|1`, `?src=0|1`, `?restir_lod=0|1`). */
+export function parsePhase6GiQuery(query?: URLSearchParams | string | null): Phase6GiQueryOverrides {
+  const params = typeof query === 'string'
+    ? new URLSearchParams(query)
+    : query ?? new URLSearchParams(globalThis.location?.search ?? '')
+  const raySort = parseBoolFlag(params.get('ray_sort'))
+  const naadf = parseBoolFlag(params.get('naadf'))
+  const sharc = parseBoolFlag(params.get('sharc'))
+  const src = parseBoolFlag(params.get('src'))
+  const restirLod = parseBoolFlag(params.get('restir_lod'))
+  const phase6 = parseBoolFlag(params.get('gi_phase6'))
+  const optedIn = phase6 === true || raySort === true || naadf === true || sharc === true || src === true
+  return { optedIn, raySort, naadf, sharc, src, restirLod }
+}
+
+const PHASE6_OFF: Phase6GiSpec = {
+  wavefrontRaySort: false,
+  naadfAccel: false,
+  naadfCascades: 0,
+  sharcGi: false,
+  sharcCapacity: 0,
+  splitRadianceCascades: false,
+  restirLodAware: false,
+  raySortBins: 0,
+  spp: 0,
+  maxSteps: 0,
+  rSplitCells: 0,
+}
+
+/**
+ * Resolves the active Phase 6 GI & secondary-ray specification for a graphics tier and device class (#1768).
+ * Preserves `min` / `med` / `phone` budgets unconditionally (0 B VRAM, 0 pipelines compiled).
+ */
+export function phase6GiSpecFor(
+  tier: QualityTier,
+  phone = false,
+  overrides?: Phase6GiQueryOverrides | boolean,
+): Phase6GiSpec {
+  const ov: Phase6GiQueryOverrides = typeof overrides === 'boolean'
+    ? { optedIn: overrides }
+    : overrides ?? { optedIn: false }
+
+  // Constrained phones and min/med tiers never allocate heavy Phase 6 GI or secondary-ray caches.
+  if (phone || tier === 'min' || tier === 'med') return PHASE6_OFF
+
+  const isUltra = tier === 'ultra'
+  const restirLodAware = ov.restirLod ?? true
+  if (!ov.optedIn) {
+    return { ...PHASE6_OFF, restirLodAware }
+  }
+
+  const wavefrontRaySort = ov.raySort ?? true
+  const naadfAccel = ov.naadf ?? true
+  const sharcGi = ov.sharc ?? true
+  const splitRadianceCascades = (ov.src ?? true) && sharcGi
+
+  return {
+    wavefrontRaySort,
+    naadfAccel,
+    naadfCascades: naadfAccel ? (isUltra ? 2 : 1) : 0,
+    sharcGi,
+    sharcCapacity: sharcGi ? (isUltra ? 131_072 : 65_536) : 0,
+    splitRadianceCascades,
+    restirLodAware,
+    raySortBins: wavefrontRaySort ? 256 : 0,
+    spp: sharcGi ? (isUltra ? 2 : 1) : 0,
+    maxSteps: isUltra ? 128 : 96,
+    rSplitCells: isUltra ? 48 : 32,
+  }
+}
+
 /** Fixed for the visit. Warmup keeps its slice list stable even when a preset changes mid-compile. */
 export function environmentLimits(query: URLSearchParams, phone: boolean, hasCompute: boolean, stageWorkbench: boolean) {
   const allowed = (key: string) => query.get(key) !== '0' && (!phone || query.get(key) === '1')

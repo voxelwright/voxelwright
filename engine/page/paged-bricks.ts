@@ -564,6 +564,23 @@ export class BrickPages {
   }
 
   /**
+   * Encodes Plane 3 directional cascade mip updates onto the active frame's command encoder (when `enabled` is true),
+   * or disables mip tracking/dispatch entirely on `min` / `FAST_SHADE` where `mipMode === 0` (#1797).
+   */
+  syncCascadeMips(
+    levels: readonly Level[],
+    poolBuffer: GPUBuffer,
+    enabled: boolean,
+    budget: number,
+    encoder?: GPUCommandEncoder,
+  ): number {
+    if (this.stopped || !this.cascadeMips) return 0
+    this.cascadeMips.setEnabled(enabled, levels)
+    if (!enabled) return 0
+    return this.cascadeMips.dispatch(levels, poolBuffer, budget, encoder)
+  }
+
+  /**
    * Synchronizes GPU subtractive prediction onto `topBuffer` / `poolBuffer[scratchBase..]` right
    * after `World.flush` has committed confirmed staging uploads and dirty `level.top` tables.
    * Restores confirmed `level.top` cleanly before replaying unacked intents or clearing overlays.
@@ -586,20 +603,17 @@ export class BrickPages {
         this.prediction.gpuApplied = false
       }
       this.prediction.dirty = false
-      this.cascadeMips?.dispatch(levels, poolBuffer)
       return false
     }
     let topOverwritten = false
     for (let i = 0; i < maxCascade; i++) if (flushedLevels[i]) topOverwritten = true
     if (!this.prediction.dirty && !topOverwritten && this.prediction.gpuApplied) {
-      this.cascadeMips?.dispatch(levels, poolBuffer)
       return false
     }
     if (this.prediction.gpuApplied) this.restoreConfirmedTop(flushedLevels)
     if (!this.predictor || this.predictor.isFailed) {
       this.prediction.gpuApplied = false
       this.prediction.dirty = false
-      this.cascadeMips?.dispatch(levels, poolBuffer)
       return false
     }
     if (!this.predictor.ready) {
@@ -618,7 +632,6 @@ export class BrickPages {
       this.prediction.ring,
       this.prediction.confirmedRev,
     )
-    this.cascadeMips?.dispatch(levels, poolBuffer)
     if (status === 'dispatched') {
       this.prediction.gpuApplied = true
       this.prediction.stats.gpuDispatches++

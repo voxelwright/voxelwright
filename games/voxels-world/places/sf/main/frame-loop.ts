@@ -697,7 +697,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // Keep sector `take()` uploads unthrottled on desktop (8 ms paced on phones to avoid upload bursts/spikes)
       // while the opaque loading cover is up; apply normal take budgeting once the loader dismisses (#1611).
       const loaderUp = isLoaderDismissed ? !isLoaderDismissed() : false
-      if (seen.near > 0) world.takeBudgetMs = loaderUp ? (pacing.tier === 'phone' ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted)
+      if (seen.near > 0) {
+        const isPhone = pacing.tier === 'phone'
+        world.takeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted, isPhone)
+        world.urgentTakeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : (isPhone ? 2.0 : 5.0)
+      }
       world.update(worldEye)
       if (!podiumActive && seen.near > 0 && now - seen.near >= 3000 && !resetInProgress && getResetWarmFrames() === 0) {
         const newlyLate = world.auditFrustumLateness(worldEye)
@@ -736,11 +740,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const sceneRenderer = getSceneRenderer()
       if (giEditPending && world.stats.stale === 0) {
         giEditPending = false
+        march.notifySectorReady?.()
         sceneRenderer.bumpGiForceFull()
         sceneRenderer.giSvgfReset = true
       }
       if (spoiled.length && !off.has('spoil') && world.stats.stale === 0 && world.stats.wanted === 0) {
-        for (const edit of spoiled) march.sun.spoil(edit)
+        for (const edit of spoiled) {
+          march.sun.spoil(edit)
+          march.notifyWorldEdit?.(edit.box)
+        }
         spoiled.length = 0
         giSunPending = true
         sceneRenderer.bumpGiForceFull()

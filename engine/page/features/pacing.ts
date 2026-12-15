@@ -164,7 +164,7 @@ const screenOf = (): string => {
 let fixed: FixedStep = createFixedStep(profile.simHz)
 let blurStrength = 1
 let opts: PacingInit | null = null
-const DEFAULT_RANGE: GovernorRange = { min: 0.5, max: 1, quality: 0.67 }
+const DEFAULT_RANGE: GovernorRange = { min: 0.8, max: 1, quality: 0.8 }
 let governor: Governor = createGovernor(DEFAULT_RANGE)
 const feed = createGovernorFeed()
 

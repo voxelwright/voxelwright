@@ -49,8 +49,8 @@ try {
       check(start.uploaded < baseline.uploaded, 'streamed fewer GPU bytes than the same default street')
       check(start.paged.workerWasmBytes > start.used && start.paged.shadowWasmBytes === 0,
         'the worker owns the only paged arena')
-      check(start.paged.cascadeMips?.slotCount > 0 && start.paged.cascadeMips.sectorsBuilt > 0,
-        `Plane 3 GPU directional cascade mips built on streamed SF tiles (${start.paged.cascadeMips?.sectorsBuilt ?? 0} sectors across ${start.paged.cascadeMips?.slotCount ?? 0} slots)`)
+      check(start.paged.cascadeMips?.slotCount > 0 && start.paged.cascadeMips.sectorsBuilt === 0 && start.paged.cascadeMips.dispatches === 0,
+        `Plane 3 GPU directional cascade mips cleanly gated off on quality=min (0 dispatches, ${start.paged.cascadeMips?.slotCount ?? 0} reserved slots, #1797)`)
       console.log(`  GPU pool ${start.used} / ${start.capacity} B, main Wasm ${start.mainWasm} B (+${start.paged.shadowWasmBytes} receiver), world worker Wasm ${start.paged.workerWasmBytes} B`)
       for (const [i, v] of before.entries()) check(v.solid > 0 && v.hash === seeds[i].hash, `all 262144 L${i} GPU cells match`)
     }

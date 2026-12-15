@@ -85,7 +85,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       }
     }` : ''}
   }
-  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u && !refinedRoad(v0Center.w, roadMeta)) {
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u && !refinedRoad(v0Center.w, roadMeta)) {
     let c = hit.cell - lvCells;
     let up = vec3i(0, 1, 0);
     var step = false;
@@ -115,7 +115,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       }
     }
   }` : ''}
-  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
     let c = hit.cell - lvCells;
     var inward = 0u;
     var outside = 0u;
@@ -474,8 +474,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
       else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
     }
-    if ((SHADE_CUT & 512u) != 0u && sunny < 0.0) { sunny = 1.0; }
-    if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
+    if (((SHADE_CUT & 512u) != 0u || !SUN_SHADOW_TRACE) && sunny < 0.0) { sunny = 1.0; }
+    if (SUN_SHADOW_TRACE && sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
       let o = roadRayPoint(at, v0Center.w, roadMeta, ROAD_UNIT) + geomN * (0.05 * lvInvScale);
       var past = 0.0;
       var level = hit.level;
@@ -587,73 +587,93 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   ${world.options.pagedCore ? `var pagedEmiColor = vec3f(0.0);
   var authoredEmi = false;
   if (pagedSurf.valid && !bwSmooth) {
-    // Evaluate compiled .vxshader Pass 2 deferred surface layers (brick/stucco/stone grain,
-    // wet asphalt sheen, glass optics, weathering, ultra recess contrast, emissive preserve).
-    let wCell = hit.cell * i32(1u << hit.level);
-    let wallFace = abs(geomN.y) < 0.5;
-    let fa = select(qc.x, qc.z, abs(geomN.x) > 0.5);
-    let fu = select(qc.z, qc.y, wallFace);
-    let alongI = select(wCell.x, wCell.z, abs(geomN.x) > 0.5);
-    let upI = select(wCell.z, wCell.y, wallFace);
-    let sharpPx = 1.0 / (max(hit.t, 1.0) * g.pixel);
-    let detFade = select(0.0, clamp((sharpPx - 1.5) / 4.5, 0.0, 1.0), hit.level == 0u && faced && !onWall);
-    let gA = hash3i(wCell & vec3i(2047), 11u);
-    let gB = hash3i((wCell >> vec3u(1u)) & vec3i(2047), 23u);
-    var mortarM = 0.0;
-    if (wallFace && stuff == 8u) {
-      let starts = ((alongI + (upI & 1)) & 1) == 0;
-      mortarM = max(step(fu, 0.16), select(0.0, step(fa, 0.11), starts));
-    } else if (wallFace && stuff == 9u) {
-      mortarM = select(0.0, 1.0, (upI & 1) != 0 && fu > 0.80);
-    }
-    var wRain = 0.0;
-    var wDamp = 0.0;
-    var wSun = 0.0;
-    if (USE_BRICK_SURFACE && brickPacked.x != 0u) {
-      let bwW = bitcast<f32>(brickPacked.y);
-      wRain = f32((brickPacked.x >> 20u) & 15u) * (1.0 / 15.0) * bwW;
-      wDamp = f32((brickPacked.x >> 24u) & 15u) * (1.0 / 15.0) * bwW;
-      wSun = f32((brickPacked.x >> 28u) & 15u) * (1.0 / 15.0) * bwW;
-    }
-    let roadMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), stuff == 6u && hit.out >= 0.0)' : '0.0'};
-    let dsWet = select(0.0, primaryWater.x, stuff == 6u && n.y > 0.5${world.options.surveyedWalls ? ' && !(USE_LAYERED_ASPHALT && !FAST_SHADE)' : ''});
-    let dsIn = DeferredSurfaceIn(
-      albedo,
-      clamp(max(surfRough, dirSggxRough), 0.045, 1.0),
-      clamp(surfMet, 0.0, 1.0),
-      dirEmissive,
-      f32(pagedSurf.materialClass),
-      select(0.0, 1.0, pagedSurf.rubble),
-      select(0.0, 1.0, pagedSurf.translucent),
-      clamp(dot(n, -rd), 0.0, 1.0),
-      clamp(n.y, 0.0, 1.0),
-      detFade,
-      gA,
-      gB,
-      mortarM,
-      dsWet,
-      roadMark,
-      wRain,
-      wDamp,
-      wSun,
-      dirRecess,
-      dirEmissiveTint,
-    );
+    // Evaluate compiled .vxshader Pass 2 deferred surface layers only when at least one layer's
+    // guard can activate on this pixel; skips hash3i/mortarM/struct setup on ~85% of pixels (#1797).
     let dp0 = shadeExtra.deferredParams0;
     let dp1 = shadeExtra.deferredParams1;
-    let dp2 = shadeExtra.deferredParams2;
-    let dsParams = DeferredSurfaceParams(
-      dp0.x, dp0.y, dp0.z, dp0.w,
-      dp1.x, dp1.y, dp1.z, dp1.w,
-      dp2.x, dp2.y, dp2.z, dp2.w,
+    let detFade = select(
+      0.0,
+      clamp((1.0 / (max(hit.t, 1.0) * g.pixel) - 1.5) / 4.5, 0.0, 1.0),
+      !FAST_SHADE && hit.level == 0u && faced && !onWall,
     );
-    let dsOut = deferred_surface_eval(dsIn, dsParams);
-    albedo = dsOut.albedo;
-    surfRough = clamp(max(dsOut.roughness, dirSggxRough), 0.045, 1.0);
-    surfMet = dsOut.metallic;
-    authoredEmi = !(stuff == 15u && ci == 46u) && select(pagedSurf.emissive > 0.005, dirEmissive > 0.005, dirMipUsed);
-    surfGlow = max(select(dsOut.emissive, 0.0, sign && !authoredEmi), bwEmit);
-    pagedEmiColor = dsOut.emissive_color;
+    let needMicro = !FAST_SHADE && dp0.x > 0.0 && detFade > 0.01 && !pagedSurf.rubble
+      && (stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u);
+    let dsWet = select(0.0, primaryWater.x, !FAST_SHADE && stuff == 6u && n.y > 0.5${world.options.surveyedWalls ? ' && !(USE_LAYERED_ASPHALT && !FAST_SHADE)' : ''});
+    let roadMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), !FAST_SHADE && stuff == 6u && hit.out >= 0.0)' : '0.0'};
+    let needWetAsph = !FAST_SHADE && dp0.z > 0.0 && stuff == 6u && n.y > 0.5 && dsWet > 0.03 && roadMark < 0.5;
+    let needGlass = dp0.w > 0.0 && (pagedSurf.translucent || stuff == 11u);
+    let needWeather = !FAST_SHADE && dp0.y > 0.0 && !pagedSurf.translucent && USE_BRICK_SURFACE && brickPacked.x != 0u;
+    let needRecess = !FAST_SHADE && dp1.x > 0.0 && dirRecess > 0.01;
+    let needEmi = dirEmissive > 0.001;
+    if (needMicro || needWetAsph || needGlass || needWeather || needRecess || needEmi) {
+      var gA = 0.0;
+      var gB = 0.0;
+      var mortarM = 0.0;
+      if (needMicro) {
+        let wCell = hit.cell * i32(1u << hit.level);
+        gA = hash3i(wCell & vec3i(2047), 11u);
+        gB = hash3i((wCell >> vec3u(1u)) & vec3i(2047), 23u);
+        let wallFace = abs(geomN.y) < 0.5;
+        if (wallFace && stuff == 8u) {
+          let fa = select(qc.x, qc.z, abs(geomN.x) > 0.5);
+          let fu = qc.y;
+          let alongI = select(wCell.x, wCell.z, abs(geomN.x) > 0.5);
+          let starts = ((alongI + (wCell.y & 1)) & 1) == 0;
+          mortarM = max(step(fu, 0.16), select(0.0, step(fa, 0.11), starts));
+        } else if (wallFace && stuff == 9u) {
+          mortarM = select(0.0, 1.0, (wCell.y & 1) != 0 && qc.y > 0.80);
+        }
+      }
+      var wRain = 0.0;
+      var wDamp = 0.0;
+      var wSun = 0.0;
+      if (needWeather) {
+        let bwW = bitcast<f32>(brickPacked.y);
+        wRain = f32((brickPacked.x >> 20u) & 15u) * (1.0 / 15.0) * bwW;
+        wDamp = f32((brickPacked.x >> 24u) & 15u) * (1.0 / 15.0) * bwW;
+        wSun = f32((brickPacked.x >> 28u) & 15u) * (1.0 / 15.0) * bwW;
+      }
+      let dsIn = DeferredSurfaceIn(
+        albedo,
+        clamp(max(surfRough, dirSggxRough), 0.045, 1.0),
+        clamp(surfMet, 0.0, 1.0),
+        dirEmissive,
+        f32(pagedSurf.materialClass),
+        select(0.0, 1.0, pagedSurf.rubble),
+        select(0.0, 1.0, pagedSurf.translucent),
+        clamp(dot(n, -rd), 0.0, 1.0),
+        clamp(n.y, 0.0, 1.0),
+        detFade,
+        gA,
+        gB,
+        mortarM,
+        dsWet,
+        roadMark,
+        wRain,
+        wDamp,
+        wSun,
+        dirRecess,
+        dirEmissiveTint,
+      );
+      let dp2 = shadeExtra.deferredParams2;
+      let dsParams = DeferredSurfaceParams(
+        dp0.x, dp0.y, dp0.z, dp0.w,
+        dp1.x, dp1.y, dp1.z, dp1.w,
+        dp2.x, dp2.y, dp2.z, dp2.w,
+      );
+      let dsOut = deferred_surface_eval(dsIn, dsParams);
+      albedo = dsOut.albedo;
+      surfRough = clamp(max(dsOut.roughness, dirSggxRough), 0.045, 1.0);
+      surfMet = dsOut.metallic;
+      authoredEmi = !(stuff == 15u && ci == 46u) && select(pagedSurf.emissive > 0.005, dirEmissive > 0.005, dirMipUsed);
+      surfGlow = max(select(dsOut.emissive, 0.0, sign && !authoredEmi), bwEmit);
+      pagedEmiColor = dsOut.emissive_color;
+    } else {
+      surfRough = clamp(max(surfRough, dirSggxRough), 0.045, 1.0);
+      surfMet = clamp(surfMet, 0.0, 1.0);
+      authoredEmi = false;
+      surfGlow = max(select(dirEmissive, 0.0, sign), bwEmit);
+    }
   } else if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
     let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
     albedo = weathered.rgb;
