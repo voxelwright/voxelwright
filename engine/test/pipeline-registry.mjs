@@ -9,6 +9,7 @@
 //      for every non-'studio' pipeline while excluding 'studio'.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { transientNightWarmup } from '../page/march/pipelines.ts'
 import {
   createComputePipeline,
   createComputePipelineAsync,
@@ -656,4 +657,18 @@ test('boot observer follows actual compile slots, including rejection, and detac
   const later = createRenderPipelineAsync(device, { label: 'late' }, { warmPhase: 'lazy' })
   assert.equal(active.size, 0)
   await later
+})
+
+test('cold night warmups skip transitional lighting paths only while those passes attach', () => {
+  const device = {}
+  const st = { device, deferNonCritical: true, hasCompute: true, clusterExpected: true, restirExpected: true }
+  assert.equal(transientNightWarmup(st, false, false, false), true)
+  assert.equal(transientNightWarmup(st, true, true, false), true)
+  assert.equal(transientNightWarmup(st, true, true, true), false)
+  assert.equal(transientNightWarmup(st, true, false, false), false)
+  assert.equal(transientNightWarmup({ ...st, restirExpected: false }, true, true, false), false)
+  assert.equal(transientNightWarmup({ ...st, clusterExpected: false }, false, false, false), false)
+  markLoaderDismissed(device)
+  assert.equal(transientNightWarmup(st, false, false, false), false)
+  assert.equal(transientNightWarmup(st, true, true, false), false)
 })
