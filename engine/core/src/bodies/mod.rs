@@ -2602,23 +2602,43 @@ impl Bodies {
                     }
                 }
             }
-            // Candidate 3 (guaranteed fallback): ascend to open air above the solid column so a body
-            // spawned deep inside a wide solid block is never left buried on rollback (#1765).
+            // Candidate 3 (verified open-air ascent): ascend exponentially then linearly above the solid
+            // column so even a body spawned inside an arbitrarily tall/wide block is only placed at a
+            // verified non-overlapping pose (never accepts an unchecked solid pose, #1765).
             if escape.is_none() {
                 let b_aabb = self.list[idx].aabb();
                 let b_half_y = f64::from(b_aabb.max[1] - b_aabb.min[1]) * 0.5;
                 let w_pos = origin.world(cur_pos);
                 let base_y = w_pos[1].max(f64::from(hi[1]) + b_half_y + 1.0);
-                for step in 0..=1024 {
-                    let cand = origin.local([w_pos[0], base_y + f64::from(step * 2), w_pos[2]]);
+                let mut dy = 0.0f64;
+                let mut step = 2.0f64;
+                while dy <= 65_536.0 {
+                    let cand = origin.local([w_pos[0], base_y + dy, w_pos[2]]);
                     if !Self::body_overlaps_solid(&mut self.ground, origin, &self.list[idx], cand, cur_rot) {
-                        escape = Some((cand, cur_rot));
+                        // Refine downward to rest just above the solid roof rather than overshooting high.
+                        let mut best = cand;
+                        let mut lo_y = (dy - step).max(0.0);
+                        let mut hi_y = dy;
+                        for _ in 0..8 {
+                            if hi_y - lo_y <= 1.0 {
+                                break;
+                            }
+                            let mid_y = (lo_y + hi_y) * 0.5;
+                            let mid_cand = origin.local([w_pos[0], base_y + mid_y, w_pos[2]]);
+                            if !Self::body_overlaps_solid(&mut self.ground, origin, &self.list[idx], mid_cand, cur_rot) {
+                                best = mid_cand;
+                                hi_y = mid_y;
+                            } else {
+                                lo_y = mid_y;
+                            }
+                        }
+                        escape = Some((best, cur_rot));
                         break;
                     }
-                }
-                if escape.is_none() {
-                    let sky_y = base_y + 2050.0;
-                    escape = Some((origin.local([w_pos[0], sky_y, w_pos[2]]), cur_rot));
+                    dy += step;
+                    if dy >= 64.0 && step < 1024.0 {
+                        step *= 2.0;
+                    }
                 }
             }
             if let Some((safe_pos, safe_rot)) = escape {

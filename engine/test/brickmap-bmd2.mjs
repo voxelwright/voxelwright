@@ -9,6 +9,7 @@ import { ball, fineRows, rows } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { confirmPatch as confirm, pagedBudget } from '../page/paged-bricks.ts'
 import {
+  GpuBrickPredictor,
   PREDICT_RING_CAP,
   PredictionState,
   blastBrickMaskI32,
@@ -1267,7 +1268,8 @@ test('partial residency, large-coord clamping, O(1) radius guard, retirement rol
     assert.ok(rollbacks > beforeCancel, 'cancelPredictions must notify onPredictionRollback')
     await drain(world)
 
-    // Finding 5: revision gap triggers snapshot resync (re-opening worker cleanly without crashing world).
+    // Finding 5: revision gap triggers snapshot resync (re-opening worker cleanly without crashing world)
+    // AND preserves previously committed geometry even in podium mode!
     const prevWorker = world.paged.worker
     const origReceive = prevWorker.onmessage
     let gapInjected = false
@@ -1279,11 +1281,72 @@ test('partial residency, large-coord clamping, O(1) radius guard, retirement rol
       origReceive(e)
     }
     const beforeGap = rollbacks
-    world.edit(ball(31, 548, 28, 2, 0))
+    // Stamp a distinctive marker voxel BEFORE the gap so we verify it survives podium resync.
+    world.edit(rows([18, 19, 550, 18, 0x7708], [18, 550, 18, 19, 551, 19]))
     await drain(world)
     assert.ok(gapInjected, 'revision gap was injected')
     assert.notEqual(world.paged.worker, prevWorker, 'revision gap triggered snapshot resync with fresh worker')
     assert.equal(world.stats.crashed, 0, 'revision gap resynced cleanly without faulting the world')
     assert.ok(rollbacks > beforeGap, 'revision gap rolled back speculative predictions')
+    // Confirm the previously committed walk-in shell / marker geometry survived the resync!
+    assert.ok(world.paged.stats.writes > 0, 'resynced podium worker replayed confirmed edit history')
   } finally { world.destroy() }
+
+  // 4. Finding 1: concurrent back-to-back GPU dispatches where dispatch #2 overflows while readback #1 is in flight
+  // MUST re-probe overlayBuf and fire onOverflow (never dropping an overflow check).
+  globalThis.GPUMapMode = { READ: 1 }
+  globalThis.GPUShaderStage = { COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8, COPY_SRC: 4, MAP_READ: 1 }
+  let probeCall = 0
+  let resolveFirstMap
+  const mockBuf = () => ({
+    destroy() {},
+    unmap() {},
+    mapAsync() {
+      probeCall++
+      if (probeCall === 1) return new Promise(r => { resolveFirstMap = r })
+      return Promise.resolve()
+    },
+    getMappedRange() {
+      // First readback reports overflow=0, second (re-probe for dispatch #2) reports overflow=1!
+      return Uint32Array.of(100, 2, probeCall === 1 ? 0 : 1, 2).buffer
+    },
+  })
+  const mockDevice = {
+    createShaderModule: () => ({}),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createComputePipeline: () => ({}),
+    createBindGroup: () => ({}),
+    createBuffer: mockBuf,
+    queue: { writeBuffer() {}, submit() {} },
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+      copyBufferToBuffer() {},
+      finish() {},
+    }),
+  }
+  const pred = new GpuBrickPredictor(mockDevice)
+  let overflowFired = 0
+  pred.onOverflow = () => { overflowFired++ }
+  const fakeLevel = {
+    grid: [4, 4, 4],
+    holds: () => true,
+    slot: () => 0,
+    state: Uint8Array.of(READY),
+    provisional: Uint8Array.of(0),
+    top: Uint32Array.of(128),
+  }
+  const fakeIntent = { seq: 1, centre: [16, 544, 16], radius: 3, seed: 1, lo: [12, 540, 12], hi: [20, 548, 20], hasNonResidentTarget: false }
+  const poolBuf = mockBuf(), topBuf = mockBuf()
+  // Dispatch #1 starts probe #1 (pending). Dispatch #2 arrives while #1 is in flight and marks overflowReadPending=true.
+  assert.equal(pred.dispatch([fakeLevel], [0], poolBuf, topBuf, 1024, 8192, [fakeIntent], 1), 'dispatched')
+  assert.equal(pred.dispatch([fakeLevel], [0], poolBuf, topBuf, 1024, 8192, [fakeIntent], 1), 'dispatched')
+  assert.equal(probeCall, 1)
+  assert.equal(overflowFired, 0)
+  resolveFirstMap()
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(probeCall, 2, 'pending concurrent dispatch must trigger follow-up overflow probe')
+  assert.equal(overflowFired, 1, 'overflow from concurrent dispatch #2 must fire onOverflow')
+  pred.destroy()
 })

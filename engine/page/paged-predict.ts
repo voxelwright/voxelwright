@@ -389,9 +389,13 @@ export class PredictionState {
         const pz = Math.floor(prev.hi[2] / 64) - Math.floor(prev.lo[2] / 64) + 1
         estBricks += estimateBlastBricks(prev.radius, Math.max(1, px * py * pz))
       }
+      const totalIntents = this.ring.length + 1
       const estMids = Math.min(unionSectors * 64, estBricks)
-      // 3 levels of directories (324 w) + uniform setup (144 w) + mid tables (64 w) + aligned bricks (8 w).
-      const estWords = unionSectors * (324 * 3 + 144) + estMids * 64 + estBricks * 8
+      // Strict upper bound across all replayed intents: repeated L0 dirs + L1/L2 dirs + uniform setup + repeated mid tables + aligned bricks.
+      const estWords = unionSectors * (324 * (totalIntents + 2) + 3 * 144)
+        + Math.min(unionSectors * 64 * totalIntents, estBricks * 64)
+        + estMids * 64 * 2
+        + estBricks * 16
       if (scratchWords < 4096 || estBricks > MAX_OVERLAY_BRICKS || estWords > scratchWords) {
         return { status: 'overflow', rolledBackAll: this.failClosedOverflow() }
       }
@@ -607,6 +611,7 @@ export class GpuBrickPredictor {
   readonly overlayBuf: GPUBuffer
   private readonly overflowReadBuf: GPUBuffer
   private overflowReadBusy = false
+  private overflowReadPending = false
   private readonly paramsCpu = new Int32Array((MAX_PASS_SLICES * PARAMS_STRIDE_BYTES) / 4)
   private readonly workCpu = new Int32Array(MAX_PREDICT_TOTAL_SECTORS * SECTOR_WORK_WORDS)
   private readonly zeroHeader = new Uint32Array(OVERLAY_HEADER_WORDS)
@@ -900,27 +905,50 @@ export class GpuBrickPredictor {
       pass.end()
     }
 
-    const checkOverflow = !this.overflowReadBusy && !!this.onOverflow && typeof GPUMapMode !== 'undefined'
-    if (checkOverflow) {
+    const canProbe = !!this.onOverflow && typeof GPUMapMode !== 'undefined'
+    const startProbe = canProbe && !this.overflowReadBusy
+    if (startProbe) {
       this.overflowReadBusy = true
+      this.overflowReadPending = false
       enc.copyBufferToBuffer(this.overlayBuf, 0, this.overflowReadBuf, 0, OVERLAY_HEADER_WORDS * 4)
+    } else if (canProbe) {
+      this.overflowReadPending = true
     }
     this.device.queue.submit([enc.finish()])
-    if (checkOverflow) {
-      this.overflowReadBuf.mapAsync(GPUMapMode.READ).then(() => {
-        if (this.destroyed) return
-        const overflow = new Uint32Array(this.overflowReadBuf.getMappedRange())[2]
-        this.overflowReadBuf.unmap()
-        this.overflowReadBusy = false
-        if (overflow !== 0) this.onOverflow?.()
-      }, () => { this.overflowReadBusy = false })
-    }
+    if (startProbe) this.finishOverflowProbe()
     return 'dispatched'
+  }
+
+  private finishOverflowProbe() {
+    this.overflowReadBuf.mapAsync(GPUMapMode.READ).then(() => {
+      if (this.destroyed) { this.overflowReadBusy = false; return }
+      const overflow = new Uint32Array(this.overflowReadBuf.getMappedRange())[2]
+      this.overflowReadBuf.unmap()
+      if (overflow !== 0) {
+        this.overflowReadBusy = false
+        this.overflowReadPending = false
+        this.onOverflow?.()
+        return
+      }
+      if (this.overflowReadPending && this.onOverflow) {
+        this.overflowReadPending = false
+        const enc = this.device.createCommandEncoder({ label: 'paged-predict-overflow-recheck' })
+        enc.copyBufferToBuffer(this.overlayBuf, 0, this.overflowReadBuf, 0, OVERLAY_HEADER_WORDS * 4)
+        this.device.queue.submit([enc.finish()])
+        this.finishOverflowProbe()
+      } else {
+        this.overflowReadBusy = false
+      }
+    }, () => {
+      this.overflowReadBusy = false
+      this.overflowReadPending = false
+    })
   }
 
   destroy() {
     if (this.destroyed) return
     this.destroyed = true
+    this.overflowReadPending = false
     this.onOverflow = undefined
     this.bindGroup = null
     this.boundPool = null

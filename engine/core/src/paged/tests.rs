@@ -832,4 +832,22 @@ fn speculative_prediction_preserves_joint_anchors_and_rescues_deep_buried_spawns
         let c = bodies.origin.cell(wp);
         assert!(!bodies.ground.stops(c[0], c[1], c[2]), "rescued body point {c:?} must not overlap solid");
     }
+
+    // 3. Wide (>200 cells) & tall (>2500 cells) solid column rescue: horizontal/downward search cannot exit,
+    // so Candidate 3 ascends exponentially past the 2600-cell roof to verified open air.
+    let gy_tall = crate::city::ground(220, 220);
+    let tall = Edit::Boxes(vec![BoxRun {
+        x0: 100, x1: 340, y0: gy_tall - 20, y1: gy_tall + 2600, z0: 100, z1: 340, kind: kind(BRICK, OWN),
+    }]);
+    bodies.ground.push(tall, false, None);
+    let tall_center = [220, gy_tall + 10, 220];
+    assert!(bodies.predict_blast(3, tall_center, 6));
+    let tall_id = bodies.figure([2, 4, 2], [219, gy_tall + 8, 219]);
+    assert_ne!(tall_id, 0);
+    assert_eq!(bodies.rollback_predicted_blast(3), 1);
+    let tidx = bodies.list.iter().position(|b: &Body| b.id == tall_id).unwrap();
+    let tb = &bodies.list[tidx];
+    let tc0 = bodies.origin.cell(tb.pos);
+    assert!(tc0[1] >= gy_tall + 2600, "rescued body must clear the 2600-cell column roof (at y={})", tc0[1]);
+    assert!(!bodies.ground.stops(tc0[0], tc0[1], tc0[2]), "tall column rescue pose must be verified open air");
 }

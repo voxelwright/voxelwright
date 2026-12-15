@@ -1453,7 +1453,7 @@ export class World {
     this.plan = true
   }
 
-  private openPages() {
+  private openPages(replayPodium = false) {
     const o = this.options
     const pages = new BrickPages(o.pagedCore!, o.poolWords, this.levels, {
       furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater,
@@ -1461,9 +1461,9 @@ export class World {
     })
     pages.wake = () => this.flush()
     pages.onPredictionRollback = intent => this.onPredictionRollback?.(intent)
-    // Only a new epoch (resume, undo, or log compaction) re-seeds the
+    // Only a new epoch (resume, undo, log compaction, or revision-gap resync) re-seeds the
     // authority. There is no history transfer on ordinary sector arrival.
-    if (!this.podium) for (const e of this.edits) if (e.words.length) pages.edit(e)
+    if (!this.podium || replayPodium) for (const e of this.edits) if (e.words.length) pages.edit(e)
     return pages
   }
 
@@ -1474,7 +1474,7 @@ export class World {
     this.pool.used = 0
   }
 
-  private resetPages() {
+  private resetPages(replayPodium = false) {
     this.closePages()
     this.dropPendingTakes()
     this.pendingL0EditBoxes.clear()
@@ -1484,7 +1484,7 @@ export class World {
       for (let slot = 0; slot < l.state.length; slot++) l.vacate(slot)
       l.dirty = true
     }
-    this.paged = this.openPages()
+    this.paged = this.openPages(replayPodium)
     this.plan = true
   }
 
@@ -1543,7 +1543,7 @@ export class World {
     },
     reclaim: () => this.reclaimPaged(),
     resync: () => {
-      this.resetPages()
+      this.resetPages(true)
     },
     failed: message => {
       this.stats.crashed++
