@@ -45,7 +45,10 @@
   #loading .bar i { display: block; height: 100%; background: #ff4f24; box-shadow: inset 0 1px #ffb194; transform-origin: left; transform: scaleX(0); }
   #loading .readout { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 500 13px/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #d5dae1; }
   #loading .percent { font-size: 18px; color: #f4f1ea; }
-  #loading .elapsed { margin-left: auto; }
+  #loading .timer { position: relative; margin-left: auto; display: inline-flex; align-items: center; }
+  #loading .digits { display: flex; overflow: hidden; height: 18px; line-height: 18px; white-space: pre; }
+  #loading .digits span { align-self: start; }
+  #loading .digits + .elapsed { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #loading .job { min-height: 2.7em; overflow-wrap: anywhere; font: 500 14px/1.35 system-ui, sans-serif; }
   #loading .compile { color: #cfd6df; font-size: 13px; }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
@@ -54,7 +57,7 @@
   #loading .car-feature[hidden] { display: none; }
   #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; overflow-wrap: anywhere; }
   #loading p { margin: 0; font-variant-numeric: tabular-nums; }
-  #loading .elapsed::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
+  #loading .timer::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
   #loading.done { pointer-events: none; }
   #loading.bare { background: none; }
   #loading.done .card { opacity: 0; translate: 0 6px; }
@@ -67,17 +70,13 @@
   .vw-fail { position: fixed; inset: 0; z-index: 46; box-sizing: border-box; margin: auto; height: fit-content; width: min(26rem, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; display: grid; gap: 10px; padding: 22px 22px 18px; border-radius: 14px; background: rgba(12, 16, 22, 0.82); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 12px 40px rgba(8, 12, 18, 0.45), 0 0 0 200vmax rgba(6, 9, 13, 0.4); font: 400 16px/1.45 -apple-system, system-ui, sans-serif; text-align: left; animation: loading-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
   dialog.vw-fail { border: 0; max-width: none; max-height: calc(100dvh - 32px); }
   dialog.vw-fail::backdrop { background: transparent; }
-  /* (The card keeps its margin on both sides, however long what it says: on a phone the stall's words ran to the edge.) */
   #loading .card { box-sizing: border-box; max-inline-size: min(360px, calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right)))); }
   #loading .skip span { flex: 1 1 160px; }
   #loading .skip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 2px; font: 400 12px/1.35 -apple-system, system-ui, sans-serif; color: rgba(207, 214, 223, 0.88); }
   #loading .skip[hidden] { display: none; }
   #loading .reaction button, #loading .skip button { min-height: 44px; padding: 0 14px; border: 1px solid rgba(232, 236, 241, 0.22); border-radius: 10px; font: 600 13px/1 -apple-system, system-ui, sans-serif; color: #e8ecf1; background: rgba(232, 236, 241, 0.14); cursor: pointer; touch-action: manipulation; transition: background 0.15s ease-out; }
   #loading .reaction button:hover, #loading .skip button:hover { background: rgba(232, 236, 241, 0.22); }
-  #loading .reaction button:focus-visible, #loading .skip button:focus-visible, #loading .slow button:focus-visible { outline: 2px solid #8cc4ff; outline-offset: 2px; }
-  #loading .slow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font: 500 13px/1.3 -apple-system, system-ui, sans-serif; color: #e8ecf1; }
-  #loading .slow[hidden] { display: none; }
-  #loading .slow button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; font: 600 14px/1 -apple-system, system-ui, sans-serif; color: #10151c; background: #e8ecf1; cursor: pointer; touch-action: manipulation; }
+  #loading .reaction button:focus-visible, #loading .skip button:focus-visible { outline: 2px solid #8cc4ff; outline-offset: 2px; }
   .vw-fail h2 { margin: 0 0 4px; font: 400 21px/1.3 "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.05em; text-transform: uppercase; }
   .vw-fail p { margin: 0; color: #cfd6df; }
   .vw-fail .keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
@@ -100,9 +99,9 @@
     #loading .card { width: 512px; max-inline-size: calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right))); grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
     #loading .card > * { grid-column: 1; }
     #loading .card > .reaction { grid-area: 1 / 2 / 6 / 3; align-self: end; }
-    #loading .card > .slow, #loading .card > .skip { grid-column: 1 / -1; }
+    #loading .card > .skip { grid-column: 1 / -1; }
   }
-  @media (prefers-reduced-motion: reduce) { #loading .elapsed::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
+  @media (prefers-reduced-motion: reduce) { #loading .timer::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
 <div id="loading" data-loader="fog" tabindex="-1">
   <canvas aria-hidden="true"></canvas>
@@ -111,9 +110,8 @@
     <div class="car-feature" hidden><img class="car-brand-mark" alt="" width="36" height="36" fetchpriority="low"><span></span></div>
     <div class="job"><p></p><div class="compile"></div></div>
     <div class="bar" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
-    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="elapsed"></span></div>
+    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="timer"><span class="elapsed"></span></span></div>
     <div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div>
-    <div class="slow" role="status" hidden><span>Still going — this step is taking longer than expected. You can wait or reload.</span><button type="button">Reload</button></div>
     <div class="reaction" hidden><button type="button" aria-live="polite">Play a reaction test</button></div>
   </div>
 </div>
@@ -152,7 +150,8 @@
   }
   const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')
 
-  let started = performance.now(), hiddenAt = document.hidden ? started : null
+  const started = performance.now()
+  let hiddenAt = document.hidden ? started : null
   let reached = 0, share = 0, since = started, finishing = 0, over = false, failed = false, shadersSkipped = false
   const skipCallbacks = []
   /** The reel's next turn, its film, its cards (each with its image, whether it has come, and its pans), the card on top, the layers' order. */
@@ -543,8 +542,6 @@
   const schedule = () => {
     if (!compileFrame && !finishing && !over && !failed) compileFrame = requestAnimationFrame(() => { compileFrame = 0; mark() })
   }
-  const slow = root.querySelector('.slow')
-  slow.querySelector('button').addEventListener('click', () => location.reload())
   const testTimeout = Number(asked.get('stall'))
   let timeout = 20_000, gatedWorld = false, lastWork = started
   // A slow first download can precede the engine's first callback.
@@ -554,6 +551,35 @@
   resources?.observe({ entryTypes: ['resource'] })
   const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
   const write = (el, text) => { if (el.textContent !== text) el.textContent = text }
+
+  // Four short strips tick on the compositor through synchronous startup work.
+  // Whole-second cuts only, even under reduced motion. Keep real text for
+  // assistive technology and as a fallback when animation is unavailable.
+  const digits = document.createElement('span')
+  const ticks = []
+  if (digits.animate) {
+    digits.className = 'digits'
+    digits.setAttribute('aria-hidden', 'true')
+    elapsed.before(digits)
+    const column = (count, period) => {
+      const strip = digits.appendChild(document.createElement('span'))
+      strip.textContent = Array.from({ length: count }, (_, i) => i).join('\n')
+      const tick = strip.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-100%)' }],
+        { duration: count * period, easing: `steps(${count})`, iterations: Infinity })
+      tick.startTime = started
+      ticks.push(tick)
+    }
+    column(10, 600000)
+    column(10, 60000)
+    digits.append(':')
+    column(6, 10000)
+    column(10, 1000)
+    digits.append(' elapsed')
+  }
+  const stopClock = () => {
+    for (const tick of ticks) tick.cancel()
+    digits.remove()
+  }
 
   // Opt-in, one timer per start. No assets, frame loop or separate input handler.
   const reaction = root.querySelector('.reaction'), play = reaction.querySelector('button')
@@ -565,7 +591,7 @@
     play.textContent = text
   }
   play.addEventListener('click', () => {
-    if (!slow.hidden || finishing || failed || over) return
+    if (finishing || failed || over) return
     if (play.dataset.light === 'wait') return resetLight('Too soon · Try again')
     if (play.dataset.light === 'go') return resetLight(`${Math.round(performance.now() - greenAt)} ms · Try again`)
     play.dataset.light = 'wait'
@@ -577,24 +603,87 @@
     }, 900 + Math.random() * 1600)
   })
 
-  // A city arrival can spend a fixed wait on traffic even on a fast connection.
-  // Predict only the work up to handoff from the measured loading rate.
-  const beforeHandoff = 1 - STAGES[SHADERS_STAGE + 1][2]
-  let arrivalMs = 0
-  // Estimate from this visit's average rate of weighted work. Never count down
-  // on a stopped stage or predict a finish for an unmeasured handoff.
+  // Durations are independent of the bar weights. First-visit ranges (seconds)
+  // come from local SF launches at 25–200 Mbit/s (#1808). Use the median of
+  // recent complete visits, matching the handoff to the arrival mode.
+  const initial = { gpu: [1, 12], engine: [1, 2], skyline: [0, 0], world: [6, 16], fleet: [0, 1], shaders: [0.8, 6] }
+  const timingKey = 'voxelwright.loadingTimes.v1'
+  const visits = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(timingKey))
+      if (Array.isArray(saved)) return saved.slice(0, 3).filter(v => v && typeof v.map === 'boolean')
+    } catch {}
+    return []
+  })()
+  const typical = (name, map) => {
+    const samples = visits.filter(v => map === undefined || v.map === map)
+      .map(v => v[name]).filter(t => Number.isFinite(t) && t >= 0 && t < 600000).sort((a, b) => a - b)
+    if (!samples.length) return undefined
+    return samples.length === 2 ? (samples[0] + samples[1]) / 2000 : samples[samples.length >> 1] / 1000
+  }
+  const previous = Object.fromEntries(STAGES.map(([name]) => [name, typical(name)]))
+  const measured = {}
+  let stageStart = started, arrivalMs, interrupted = document.hidden
+  const recordStage = (now) => {
+    const name = STAGES[reached][0]
+    measured[name] = Math.round(now - stageStart)
+    stageStart = now
+  }
+  const remember = (now) => {
+    if (interrupted || shadersSkipped || reached !== SHADERS_STAGE + 1 || !measured.world || !measured.shaders) return
+    recordStage(now)
+    measured.map = !!arrivalMs
+    try { localStorage.setItem(timingKey, JSON.stringify([measured, ...visits.slice(0, 2)])) } catch {}
+  }
+  const forecast = (now) => {
+    const budget = (arrivalMs ?? 5000) / 1000
+    let low = 0, high = 0
+    for (let i = reached; i < STAGES.length; i++) {
+      const name = STAGES[i][0], handoff = name === 'handoff'
+      const sample = previous[name]
+      let [min, max] = sample !== undefined ? [sample, sample] : handoff ? [budget, budget] : initial[name]
+      // Cached sectors can make the next visit much faster. Keep the fast
+      // end of the range until this visit supplies its own sector timings.
+      if (i === WORLD_STAGE) min = Math.min(min, initial.world[0])
+      if (i === reached) {
+        const spent = (now - stageStart) / 1000
+        // Parallel vehicle loads can finish together or wait on one last
+        // item (7.7 s at 57% in #1808). Their weights tell us nothing about
+        // time. Keep the range until the fleet actually completes.
+        if (name === 'fleet' && share < 1) {
+          min = 0
+          max = Math.max(8, max)
+        } else if (!handoff && share > 0) {
+          const observed = (since - stageStart) / 1000
+          // Blend the expected duration with this stage's measured pace.
+          // At 25% through, the observation accounts for 25% of the forecast.
+          const timed = (i === WORLD_STAGE || i === SHADERS_STAGE) && observed > 0
+          const adjust = (total) => {
+            const duration = timed ? total * (1 - share) + observed : total
+            return observed + (1 - share) * duration
+          }
+          min = adjust(min)
+          max = adjust(max)
+        }
+        min = Math.max(0, min - spent)
+        max = Math.max(0, max - spent)
+      }
+      low += min
+      high += max
+    }
+    if (high <= 0) return 'Finishing up'
+    if (high - low < 2) return `~${clock(Math.max(1, Math.round((low + high) / 2)))} left`
+    return `${clock(Math.max(1, Math.floor(low)))}–${clock(Math.ceil(high))} left`
+  }
   const mark = () => {
-    const now = hiddenAt ?? performance.now(), seconds = (now - started) / 1000
+    const now = performance.now(), seconds = (now - started) / 1000
     const fraction = goal(), value = Math.floor(fraction * 100 + 1e-8)
     const stalled = !finishing && now - lastWork >= (testTimeout > 0 ? testTimeout : timeout)
-    slow.hidden = !stalled
-    reaction.hidden = seconds < 2 || stalled || !!finishing
-    if (stalled && play.dataset.light) resetLight('Play a reaction test')
-    const remaining = fraction ? Math.ceil(((since - started) * beforeHandoff / fraction + arrivalMs) / 1000 - seconds) : 0
-    const estimate = finishing ? '' : stalled ? 'Waiting'
-      : seconds < 2 || reached < WORLD_STAGE || reached > SHADERS_STAGE || remaining <= 0 || now - since > 5000 ? 'Estimating…' : `~${clock(remaining)} left`
+    reaction.hidden = seconds < 2 || !!finishing
+    const estimate = finishing ? '' : stalled ? 'Waiting' : forecast(now)
     write(eta, estimate)
-    write(elapsed, clock(Math.floor(seconds)) + ' elapsed')
+    if (seconds >= 6000 && digits.isConnected) stopClock()
+    write(elapsed, clock(Math.floor(seconds)).padStart(5, '0') + ' elapsed')
     write(percent, value + '%')
     const job = jobs.values().next().value
     write(compile, job ? 'Compiling shader · ' + job.label.split(/[/:]| \(/, 1)[0] : '')
@@ -608,12 +697,16 @@
   const resume = () => {
     const now = performance.now()
     if (document.hidden) {
+      interrupted = true
       hiddenAt = now
       resetLight('Play a reaction test')
     } else if (hiddenAt !== null) {
-      started += now - hiddenAt
-      since = Math.min(now, since + now - hiddenAt)
-      lastWork = Math.min(now, lastWork + now - hiddenAt)
+      // Only the elapsed clock includes time away. Work can still report
+      // progress in a hidden tab, so clamp each timestamp to the return.
+      const away = now - hiddenAt
+      stageStart = Math.min(now, stageStart + away)
+      since = Math.min(now, since + away)
+      lastWork = Math.min(now, lastWork + away)
       hiddenAt = null
       mark()
     }
@@ -622,6 +715,7 @@
   const stop = () => {
     resources?.disconnect()
     clearInterval(heartbeat)
+    stopClock()
     if (compileFrame) cancelAnimationFrame(compileFrame)
     document.removeEventListener('visibilitychange', resume)
     clearTimeout(lightTimer)
@@ -636,13 +730,14 @@
     root.inert = true
   }
   const advance = (index, part, detail, timeoutMs) => {
-    if (over || failed || finishing || index < reached || !Number.isFinite(part) || part < 0) return
+    if (over || failed || finishing || index >= STAGES.length || index < reached || !Number.isFinite(part) || part < 0) return
     const moved = index > reached
     if (timeoutMs > 0) timeout = timeoutMs
     const next = Math.min(1, part)
     if (!moved && (next < share || (next === share && (!detail || detail === card.textContent)))) return
     if (moved || next > share) since = lastWork = performance.now()
     else if (index < WORLD_STAGE && detail) lastWork = performance.now()
+    if (moved) recordStage(since)
     if (index > 0) resources?.disconnect()
     reached = index
     share = next
@@ -672,7 +767,12 @@
       if (stage === 'world') gatedWorld = true
       advance(STAGES.findIndex(([s]) => s === stage), part, detail, timeoutMs)
     },
-    arrivalEstimate(ms) { arrivalMs = ms },
+    arrivalEstimate(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return
+      arrivalMs = ms
+      previous.handoff = typical('handoff', ms > 0)
+      schedule()
+    },
     compiling(label) {
       if (over || finishing || failed) return
       const job = { label }
@@ -695,7 +795,9 @@
     // The place is ready: from now every touch and key is the page's, while the last of the fog clears over it.
     done() {
       if (finishing || over || failed) return
-      finishing = performance.now() || 1; reached = STAGES.length; stop(); say('Ready'); mark(); root.classList.add('done'); free()
+      finishing = performance.now() || 1
+      remember(finishing)
+      reached = STAGES.length; stop(); say('Ready'); mark(); root.classList.add('done'); free()
       if (document.documentElement.hasAttribute('data-bay-run')) {
         root.replaceChildren()
         root.style.background = '#000'
