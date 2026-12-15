@@ -6,7 +6,7 @@ import { paintName } from '../../../../engine/page/paint.ts'
 import type { PhoneApp } from '../../../../engine/page/phone.ts'
 import { save, type OwnedCarRecord } from '../../../../engine/page/save.ts'
 import { carColors, carModels, type CarChoice } from '../../../../engine/page/summon.ts'
-import { isStarter, STARTERS, starterIds } from '../../../../engine/page/driver.ts'
+import { isStarter, STARTERS, starterIds, starterPaint } from '../../../../engine/page/driver.ts'
 import { freeValetModels } from '../../../../engine/page/valet-models.ts'
 
 /** Reuse the fleet portraits, including the civilian coupe's red paint as a mask for yellow. */
@@ -283,7 +283,8 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         }
         // A service coat survives a first mount. The default gift paint,
         // however, must yield to a matching purchase in the collection.
-        const gift = isStarter(choice.model) && choice.respray?.finish === 1 && choice.respray.colour === STARTERS[choice.model].colour
+        const defaults = isStarter(choice.model) ? starterPaint(choice.model) : null
+        const gift = defaults && choice.respray?.finish === defaults.finish && choice.respray.colour === defaults.colour
         if (before ? JSON.stringify(before.find(c => c.model === choice.model) ?? null) !== JSON.stringify(mine()) : !choice.respray || gift) wearOwn()
         updateVehicle()
       }
