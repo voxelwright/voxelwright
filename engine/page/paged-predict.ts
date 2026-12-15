@@ -17,16 +17,28 @@ export const MAX_PREDICT_TOTAL_SECTORS = MAX_PREDICT_L0_SECTORS + MAX_PREDICT_L1
 export const MAX_OVERLAY_BRICKS = 8192
 
 const UNREADY = 0x80000000
+const I32_MIN = -2147483648
+const I32_MAX = 2147483647
 const PARAMS_STRIDE_BYTES = 256
 const MAX_PASS_SLICES = PREDICT_RING_CAP + 4
-const SECTOR_WORK_WORDS = 20
+const SECTOR_WORK_HEADER_WORDS = 20
+const SECTOR_WORK_DIRTY_WORDS = 128
+const SECTOR_WORK_WORDS = SECTOR_WORK_HEADER_WORDS + SECTOR_WORK_DIRTY_WORDS
 const OVERLAY_HEADER_WORDS = 4
 const OVERLAY_ENTRY_WORDS = 8
 const PALETTE_WORDS = (65536 / 4) + 8192
 
+const clampI32 = (v: number): number => (v < I32_MIN ? I32_MIN : v > I32_MAX ? I32_MAX : v)
+
+function estimateBlastBricks(r: number, sectorCount: number): number {
+  const reach = blastMaxReachI32(r)
+  const br = Math.ceil(reach / 4) + 1
+  return Math.min(sectorCount * 4096, Math.ceil((4 / 3) * Math.PI * br * br * br))
+}
+
 /**
- * Reserves a bounded prediction scratch tail inside `world.poolBuffer` so GPU prediction
- * never mutates Rust's confirmed arena `[0, poolWords - scratchWords)` and adds zero bindings.
+ * Reserves a bounded, 4-word-aligned prediction scratch tail inside `world.poolBuffer` so GPU
+ * prediction never mutates Rust's confirmed arena `[0, poolWords - scratchWords)` and adds zero bindings.
  */
 export function predictScratchWords(poolWords: number): number {
   const avail = poolWords - PALETTE_WORDS
@@ -260,9 +272,9 @@ export class PredictionState {
       return
     }
     for (const intent of this.ring) {
-      const x0 = intent.lo[0] >> 6, x1 = intent.hi[0] >> 6
-      const y0 = intent.lo[1] >> 6, y1 = intent.hi[1] >> 6
-      const z0 = intent.lo[2] >> 6, z1 = intent.hi[2] >> 6
+      const x0 = Math.floor(intent.lo[0] / 64), x1 = Math.floor(intent.hi[0] / 64)
+      const y0 = Math.floor(intent.lo[1] / 64), y1 = Math.floor(intent.hi[1] / 64)
+      const z0 = Math.floor(intent.lo[2] / 64), z1 = Math.floor(intent.hi[2] / 64)
       for (let sy = y0; sy <= y1; sy++) {
         for (let sz = z0; sz <= z1; sz++) {
           for (let sx = x0; sx <= x1; sx++) {
@@ -276,6 +288,18 @@ export class PredictionState {
     this.syncStats()
   }
 
+  /** Fail closed immediately (e.g. GPU scratch/overlay overflow or failed dispatch). */
+  failClosedOverflow(): boolean {
+    const had = this.ring.length > 0 || this.gpuApplied
+    this.overflowed = true
+    this.ring.length = 0
+    this.pinned.clear()
+    this.dirty = true
+    this.stats.overflows++
+    this.syncStats()
+    return had
+  }
+
   hasActivePrediction(): boolean {
     return this.ring.length > 0 && !this.overflowed && !this.resyncPending && this.pausedUntilIntent <= this.lastAckedIntent
   }
@@ -287,12 +311,15 @@ export class PredictionState {
   /**
    * Submits a single subtractive blast intent `(intentSeq, centre, radius)` for resident-L0 prediction.
    * `isResidentL0(sx, sy, sz)` returns true iff the L0 sector is confirmed resident on GPU (not MISSING/FLYING/provisional).
+   * Declines partial residency (`nonResident > 0`) and preflights scratch/overlay/sector bounds in O(1)
+   * so GPU and collision always agree on the exact same 100% resident footprint.
    */
   submitBlast(
     intentSeq: number,
     centre: readonly [number, number, number],
     radius: number,
     isResidentL0: (sx: number, sy: number, sz: number) => boolean,
+    scratchWords?: number,
   ): SubmitBlastOutcome {
     const cx = centre[0] | 0, cy = centre[1] | 0, cz = centre[2] | 0, r = radius | 0
     if (intentSeq <= this.lastSubmittedIntent || r <= 0 || r > BLAST_I32_MAX_RADIUS) {
@@ -307,48 +334,67 @@ export class PredictionState {
     }
 
     if (this.ring.length >= PREDICT_RING_CAP) {
-      const had = this.ring.length > 0 || this.gpuApplied
-      this.overflowed = true
-      this.ring.length = 0
-      this.pinned.clear()
-      this.dirty = true
-      this.stats.overflows++
-      this.syncStats()
-      return { status: 'overflow', rolledBackAll: had }
+      return { status: 'overflow', rolledBackAll: this.failClosedOverflow() }
     }
 
     const reach = blastMaxReachI32(r)
-    const lo: [number, number, number] = [cx - reach, cy - reach, cz - reach]
-    const hi: [number, number, number] = [cx + reach, cy + reach, cz + reach]
-    const x0 = lo[0] >> 6, x1 = hi[0] >> 6
-    const y0 = lo[1] >> 6, y1 = hi[1] >> 6
-    const z0 = lo[2] >> 6, z1 = hi[2] >> 6
+    const lo: [number, number, number] = [clampI32(cx - reach), clampI32(cy - reach), clampI32(cz - reach)]
+    const hi: [number, number, number] = [clampI32(cx + reach), clampI32(cy + reach), clampI32(cz + reach)]
+    const x0 = Math.floor(lo[0] / 64), x1 = Math.floor(hi[0] / 64)
+    const y0 = Math.floor(lo[1] / 64), y1 = Math.floor(hi[1] / 64)
+    const z0 = Math.floor(lo[2] / 64), z1 = Math.floor(hi[2] / 64)
 
-    let residentCount = 0
-    let nonResidentCount = 0
+    // O(1) pre-enumeration sector bound (prevents 700M-cell loops at r=8192 and enforces MAX_PREDICT_L0_SECTORS).
+    const spanX = x1 - x0 + 1
+    const spanY = y1 - y0 + 1
+    const spanZ = z1 - z0 + 1
+    if (spanX <= 0 || spanY <= 0 || spanZ <= 0
+      || spanX > MAX_PREDICT_L0_SECTORS || spanY > MAX_PREDICT_L0_SECTORS || spanZ > MAX_PREDICT_L0_SECTORS
+      || spanX * spanY * spanZ > MAX_PREDICT_L0_SECTORS) {
+      return { status: 'overflow', rolledBackAll: this.failClosedOverflow() }
+    }
+
+    const touchedKeys: string[] = []
     for (let sy = y0; sy <= y1; sy++) {
       for (let sz = z0; sz <= z1; sz++) {
         for (let sx = x0; sx <= x1; sx++) {
-          if (isResidentL0(sx, sy, sz)) residentCount++
-          else nonResidentCount++
+          // Decline partial residency: every L0 sector overlapping the blast must be confirmed resident
+          // so GPU prediction and collision never diverge across a resident/non-resident sector seam.
+          if (!isResidentL0(sx, sy, sz)) {
+            this.stats.nonResidentSkips++
+            this.syncStats()
+            return { status: 'non_resident' }
+          }
+          touchedKeys.push(secKey(0, sx, sy, sz))
         }
       }
     }
 
-    if (residentCount === 0) {
-      this.stats.nonResidentSkips++
-      this.syncStats()
-      return { status: 'non_resident' }
+    // Union sector cap across the active replay ring.
+    let unionSectors = this.pinned.size
+    for (let i = 0; i < touchedKeys.length; i++) {
+      if (!this.pinned.has(touchedKeys[i])) unionSectors++
+    }
+    if (unionSectors > MAX_PREDICT_L0_SECTORS) {
+      return { status: 'overflow', rolledBackAll: this.failClosedOverflow() }
     }
 
-    if (residentCount > MAX_PREDICT_L0_SECTORS) {
-      this.overflowed = true
-      this.ring.length = 0
-      this.pinned.clear()
-      this.dirty = true
-      this.stats.overflows++
-      this.syncStats()
-      return { status: 'overflow', rolledBackAll: true }
+    // Preflight GPU scratch & overlay capacity before admitting prediction or opening collision.
+    if (scratchWords !== undefined) {
+      let estBricks = estimateBlastBricks(r, touchedKeys.length)
+      for (let i = 0; i < this.ring.length; i++) {
+        const prev = this.ring[i]
+        const px = Math.floor(prev.hi[0] / 64) - Math.floor(prev.lo[0] / 64) + 1
+        const py = Math.floor(prev.hi[1] / 64) - Math.floor(prev.lo[1] / 64) + 1
+        const pz = Math.floor(prev.hi[2] / 64) - Math.floor(prev.lo[2] / 64) + 1
+        estBricks += estimateBlastBricks(prev.radius, Math.max(1, px * py * pz))
+      }
+      const estMids = Math.min(unionSectors * 64, estBricks)
+      // 3 levels of directories (324 w) + uniform setup (144 w) + mid tables (64 w) + aligned bricks (8 w).
+      const estWords = unionSectors * (324 * 3 + 144) + estMids * 64 + estBricks * 8
+      if (scratchWords < 4096 || estBricks > MAX_OVERLAY_BRICKS || estWords > scratchWords) {
+        return { status: 'overflow', rolledBackAll: this.failClosedOverflow() }
+      }
     }
 
     const intent: PredictedIntent = {
@@ -358,16 +404,10 @@ export class PredictionState {
       seed: blastLumps(cx, cy, cz),
       lo,
       hi,
-      hasNonResidentTarget: nonResidentCount > 0,
+      hasNonResidentTarget: false,
     }
     this.ring.push(intent)
-    for (let sy = y0; sy <= y1; sy++) {
-      for (let sz = z0; sz <= z1; sz++) {
-        for (let sx = x0; sx <= x1; sx++) {
-          if (isResidentL0(sx, sy, sz)) this.pinned.add(secKey(0, sx, sy, sz))
-        }
-      }
-    }
+    for (let i = 0; i < touchedKeys.length; i++) this.pinned.add(touchedKeys[i])
     this.dirty = true
     this.stats.predicted++
     this.syncStats()
@@ -565,6 +605,8 @@ export class GpuBrickPredictor {
   private readonly paramsBuf: GPUBuffer
   private readonly workBuf: GPUBuffer
   readonly overlayBuf: GPUBuffer
+  private readonly overflowReadBuf: GPUBuffer
+  private overflowReadBusy = false
   private readonly paramsCpu = new Int32Array((MAX_PASS_SLICES * PARAMS_STRIDE_BYTES) / 4)
   private readonly workCpu = new Int32Array(MAX_PREDICT_TOTAL_SECTORS * SECTOR_WORK_WORDS)
   private readonly zeroHeader = new Uint32Array(OVERLAY_HEADER_WORDS)
@@ -572,6 +614,7 @@ export class GpuBrickPredictor {
   private boundPool: GPUBuffer | null = null
   private boundTop: GPUBuffer | null = null
   private destroyed = false
+  onOverflow?: () => void
 
   constructor(device: GPUDevice) {
     this.device = device
@@ -606,6 +649,11 @@ export class GpuBrickPredictor {
       label: 'paged-predict-overlay',
       size: (OVERLAY_HEADER_WORDS + MAX_OVERLAY_BRICKS * OVERLAY_ENTRY_WORDS) * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    })
+    this.overflowReadBuf = device.createBuffer({
+      label: 'paged-predict-overflow-read',
+      size: OVERLAY_HEADER_WORDS * 4,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
   }
 
@@ -642,30 +690,36 @@ export class GpuBrickPredictor {
     scratchWords: number,
     intents: readonly PredictedIntent[],
     confirmedRev: number,
-  ): boolean {
-    if (this.destroyed || !intents.length || scratchWords < 4096 || !levels.length) return false
+  ): 'dispatched' | 'noop' | 'overflow' {
+    if (this.destroyed || !intents.length || !levels.length) return 'noop'
+    if (scratchWords < 4096) return 'overflow'
     const l0 = levels[0]
-    if (!l0) return false
+    if (!l0) return 'noop'
+
+    const alignedScratchBase = (scratchBase + 3) & ~3
+    const alignedScratchWords = Math.max(0, (scratchWords - (alignedScratchBase - scratchBase)) & ~3)
+    if (alignedScratchWords < 4096) return 'overflow'
 
     const targets: ResidentTarget[] = []
     const l0Map = new Map<string, number>()
 
     for (let i = 0; i < intents.length; i++) {
       const b = intents[i]
-      const x0 = b.lo[0] >> 6, x1 = b.hi[0] >> 6
-      const y0 = b.lo[1] >> 6, y1 = b.hi[1] >> 6
-      const z0 = b.lo[2] >> 6, z1 = b.hi[2] >> 6
+      const x0 = Math.floor(b.lo[0] / 64), x1 = Math.floor(b.hi[0] / 64)
+      const y0 = Math.floor(b.lo[1] / 64), y1 = Math.floor(b.hi[1] / 64)
+      const z0 = Math.floor(b.lo[2] / 64), z1 = Math.floor(b.hi[2] / 64)
       for (let sy = y0; sy <= y1; sy++) {
         for (let sz = z0; sz <= z1; sz++) {
           for (let sx = x0; sx <= x1; sx++) {
-            if (!l0.holds(sx, sy, sz)) continue
+            if (!l0.holds(sx, sy, sz)) return 'overflow'
             const slot = l0.slot(sx, sy, sz)
-            if (l0.state[slot] < READY || l0.provisional[slot]) continue
+            if (l0.state[slot] < READY || l0.provisional[slot]) return 'overflow'
             const root = l0.top[slot] >>> 0
-            if (root === 0 || root === UNREADY) continue
+            if (root === UNREADY) return 'overflow'
+            if (root === 0) continue
             const key = secKey(0, sx, sy, sz)
             if (l0Map.has(key)) continue
-            if (targets.length >= MAX_PREDICT_L0_SECTORS) return false
+            if (targets.length >= MAX_PREDICT_L0_SECTORS) return 'overflow'
             const { supWordOff, supBit } = superMaskCoords(l0, slot, levelOffsets[0])
             l0Map.set(key, targets.length)
             targets.push({
@@ -681,7 +735,7 @@ export class GpuBrickPredictor {
     }
 
     const l0Count = targets.length
-    if (l0Count === 0) return false
+    if (l0Count === 0) return 'noop'
 
     // Collect resident L1 parents of touched L0 sectors.
     const l1Offset = targets.length
@@ -770,6 +824,7 @@ export class GpuBrickPredictor {
       w[off + 10] = 0
       w[off + 11] = 0
       for (let o = 0; o < 8; o++) w[off + 12 + o] = t.childIdx[o]
+      w.fill(0, off + SECTOR_WORK_HEADER_WORDS, off + SECTOR_WORK_WORDS)
     }
     this.device.queue.writeBuffer(this.workBuf, 0, w, 0, totalCount * SECTOR_WORK_WORDS)
     this.device.queue.writeBuffer(this.overlayBuf, 0, this.zeroHeader, 0, OVERLAY_HEADER_WORDS)
@@ -791,8 +846,8 @@ export class GpuBrickPredictor {
       p[base + 5] = intentSeq | 0
       p[base + 6] = confirmedRev | 0
       p[base + 7] = sectorCount
-      p[base + 8] = scratchBase
-      p[base + 9] = scratchWords
+      p[base + 8] = alignedScratchBase
+      p[base + 9] = alignedScratchWords
       p[base + 10] = MAX_OVERLAY_BRICKS
       p[base + 11] = workOffset
       p[base + 12] = parentCount
@@ -845,18 +900,34 @@ export class GpuBrickPredictor {
       pass.end()
     }
 
+    const checkOverflow = !this.overflowReadBusy && !!this.onOverflow && typeof GPUMapMode !== 'undefined'
+    if (checkOverflow) {
+      this.overflowReadBusy = true
+      enc.copyBufferToBuffer(this.overlayBuf, 0, this.overflowReadBuf, 0, OVERLAY_HEADER_WORDS * 4)
+    }
     this.device.queue.submit([enc.finish()])
-    return true
+    if (checkOverflow) {
+      this.overflowReadBuf.mapAsync(GPUMapMode.READ).then(() => {
+        if (this.destroyed) return
+        const overflow = new Uint32Array(this.overflowReadBuf.getMappedRange())[2]
+        this.overflowReadBuf.unmap()
+        this.overflowReadBusy = false
+        if (overflow !== 0) this.onOverflow?.()
+      }, () => { this.overflowReadBusy = false })
+    }
+    return 'dispatched'
   }
 
   destroy() {
     if (this.destroyed) return
     this.destroyed = true
+    this.onOverflow = undefined
     this.bindGroup = null
     this.boundPool = null
     this.boundTop = null
     try { this.paramsBuf.destroy() } catch { /* ignore */ }
     try { this.workBuf.destroy() } catch { /* ignore */ }
     try { this.overlayBuf.destroy() } catch { /* ignore */ }
+    try { this.overflowReadBuf.destroy() } catch { /* ignore */ }
   }
 }

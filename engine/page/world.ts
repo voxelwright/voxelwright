@@ -1542,6 +1542,9 @@ export class World {
       }
     },
     reclaim: () => this.reclaimPaged(),
+    resync: () => {
+      this.resetPages()
+    },
     failed: message => {
       this.stats.crashed++
       this.stats.lastFailure = { cause: 'failed', message, level: 0, sx: 0, sz: 0 }
@@ -3289,6 +3292,11 @@ export class World {
   /** Whether `(cx, cy, cz)` with material `kind` lies inside an active resident-L0 speculative blast opening (#1765). */
   isPredictedOpening(cx: number, cy: number, cz: number, kind = 0): boolean {
     return this.paged?.isPredictedOpening(cx, cy, cz, kind) ?? false
+  }
+
+  /** Cancels any active GPU/collision speculative predictions and restores confirmed state (#1765). */
+  cancelPredictions(): void {
+    this.paged?.cancelPredictions()
   }
 
   /** Called when paged GPU prediction fails closed and rolls back speculative blasts (`intent === 0` clears all, #1765). */

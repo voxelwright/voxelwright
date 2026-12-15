@@ -881,11 +881,11 @@ impl Ground {
         y
     }
 
+    /// Confirmed-world solidity ignoring speculative GPU-predicted openings (#1765).
+    /// Used by irreversible structural checks (joint/cable world anchors, contraption sensors) so
+    /// a later-rejected speculative blast can never permanently destroy a joint or cable.
     #[inline]
-    pub fn solid(&mut self, x: i32, y: i32, z: i32) -> bool {
-        if self.predicted.may_hit(x, y, z) {
-            return self.kind_no_alloc(x, y, z) != 0;
-        }
+    pub fn solid_confirmed(&mut self, x: i32, y: i32, z: i32) -> bool {
         if let Some(k) = self.confirmed.get(x, y, z) { return k != 0; }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
@@ -909,6 +909,14 @@ impl Ground {
                 bits[i >> 6] >> (i & 63) & 1 != 0
             }
         }
+    }
+
+    #[inline]
+    pub fn solid(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.predicted.may_hit(x, y, z) {
+            return self.kind_no_alloc(x, y, z) != 0;
+        }
+        self.solid_confirmed(x, y, z)
     }
 
     /// Whether the cell is there and stops a body that goes into it: solid, and not of a stuff that gives way to it

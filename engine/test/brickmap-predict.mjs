@@ -282,14 +282,117 @@ try {
     check(false, 'expected at least one UNIFORM inline L0 sector in SF street')
   }
 
-  // ── Test E: Rollback & scratch-overflow fail-closed on real GPU (zero stuck ghost holes) ──
+  // ── Test E: FINE payload brick — carved & surviving FINE sub-cells match Rust authority bit-for-bit ──
+  const finePts = [[bx + 24, by, bz], [bx + 27, by, bz]]
+  await page.evaluate(async ({ bx, by, bz }) => {
+    const { fineRows } = await import('/page/edits.ts')
+    // Stamp two 4x4x4 fine sub-cell blocks in the same brick: one near the blast (carved), one outside (survives).
+    const runs = Int32Array.of(
+      (bx + 24) * 4, (bx + 24) * 4 + 4, by * 4, bz * 4, 0x2208,
+      (bx + 27) * 4, (bx + 27) * 4 + 4, by * 4, bz * 4, 0x330c,
+    )
+    engine.world.edit(fineRows(runs, [bx + 24, by, bz, bx + 28, by + 1, bz + 1], 4))
+  }, { bx, by, bz })
+  await ready()
+  await settled(page)
+  const preFine = await probeSector(page, target.sec0, 0, finePts)
+  check(preFine.fineWords[0] === 4 && preFine.fineWords[2] === 4,
+    `stamped FINE payload cells (${preFine.fineWords.join(',')})`)
+  const f0Fine = await predictFrame0(page, [[bx + 24, by, bz, 2]])
+  const predFine = await probeSector(page, target.sec0, 0, finePts)
+  check(predFine.fineWords[0] === 0 && predFine.fineWords[2] === 4,
+    `Frame-0 FINE brick carved hit cell & preserved surviving FINE block (${predFine.fineWords.join(',')}, ${f0Fine.dispatchMs.toFixed(2)} ms)`)
+  await resumeAndWait(page, ready)
+  const authFine = await probeSector(page, target.sec0, 0, finePts)
+  check(predFine.hash === authFine.hash && predFine.fineWords.every((v, i) => v === authFine.fineWords[i]),
+    'Frame-0 FINE payload prediction matches Rust authority bit-for-bit')
+
+  // ── Test F: Special inline sideband (POLISHED|CHARGED UNIFORM sector) + 4-word sideAddr alignment ──
+  const sideSec = await page.evaluate(() => {
+    const l = engine.world.levels[0]
+    for (let s = 0; s < l.state.length; s++) {
+      const top = l.top[s] >>> 0
+      if (l.state[s] === 3 && !l.provisional[s] && (top & 0x80000000) !== 0 && (top & 15) !== 0) {
+        return [...l.key.slice(s * 3, s * 3 + 3)]
+      }
+    }
+    return null
+  })
+  if (sideSec) {
+    // Temporarily inject a POLISHED|CHARGED uniform root (0x80000000 | 0x22a8 = POLISHED(128)|CHARGED(32)|BRICK(8))
+    // on GPU to verify aligned inline sideband allocation after prior 6-word allocations.
+    const sidePt = sideSec.map(v => v * 64 + 2)
+    const sideCheck = await page.evaluate(async ({ sideSec }) => {
+      const w = engine.world
+      const l = w.levels[0]
+      const slot = l.slot(...sideSec)
+      const savedTop = l.top[slot]
+      l.top[slot] = (0x80000000 | 0x22a8) >>> 0 // UNIFORM POLISHED|CHARGED BRICK
+      w.device.queue.writeBuffer(w.topBuffer, (w.levelOffsets[0] + slot) * 4, Uint32Array.of(l.top[slot]))
+      const nextSeq = w.paged.prediction.lastSubmittedIntent + 1
+      const uc = sideSec.map(v => v * 64 + 32)
+      const sub = w.paged.prediction.submitBlast(nextSeq, uc, 4, () => true)
+      const applied = w.paged.syncPrediction(w.device, w.levels, w.levelOffsets, w.poolBuffer, w.topBuffer, w.levels.map(() => false))
+      window.__restoreSide1765 = () => {
+        l.top[slot] = savedTop
+        w.paged.cancelPredictions()
+        w.device.queue.writeBuffer(w.topBuffer, (w.levelOffsets[0] + slot) * 4, Uint32Array.of(savedTop))
+      }
+      return { status: sub.status, applied }
+    }, { sideSec })
+    const probedSide = await probeSector(page, sideSec, 0, [sidePt])
+    await page.evaluate(() => { window.__restoreSide1765?.(); delete window.__restoreSide1765 })
+    check(
+      sideCheck.status === 'predicted' && sideCheck.applied && probedSide.samples[0] === 0x22a8,
+      `aligned POLISHED|CHARGED UNIFORM inline sideband preserved exact Kind 0x${probedSide.samples[0].toString(16)}`,
+    )
+  }
+
+  // ── Test G: Empty-sector super-mask clear & restoration + rollback + integrated overflow fail-closed ──
+  // Find an air sector, stamp a single small brick, blast it completely empty (newRoot == 0 -> atomicAnd clears super-mask),
+  // then roll back and verify exact restoration of both the sector AND its super-sector bit!
+  const emptySec = await page.evaluate(() => {
+    const l = engine.world.levels[0]
+    for (let sx = l.origin[0] + 2; sx < l.origin[0] + l.grid[0] - 2; sx++) {
+      for (let sz = l.origin[2] + 2; sz < l.origin[2] + l.grid[2] - 2; sz++) {
+        const sy = l.origin[1] + l.grid[1] - 1
+        const slot = l.slot(sx, sy, sz)
+        if (l.state[slot] === 3 && !l.provisional[slot] && l.top[slot] === 0) return [sx, sy, sz]
+      }
+    }
+    return null
+  })
+  if (emptySec) {
+    const ec = emptySec.map(v => v * 64 + 32)
+    await page.evaluate(async ({ ec }) => {
+      const { rows } = await import('/page/edits.ts')
+      engine.world.edit(rows([ec[0], ec[0] + 2, ec[1], ec[2], 0x2208], [ec[0], ec[1], ec[2], ec[0] + 2, ec[1] + 1, ec[2] + 1]))
+    }, { ec })
+    await ready()
+    await settled(page)
+    const preEmpty = await probeSector(page, emptySec, 0)
+    await page.evaluate(({ ec }) => {
+      const w = engine.world
+      const nextSeq = w.paged.prediction.lastSubmittedIntent + 1
+      w.paged.prediction.submitBlast(nextSeq, ec, 4, () => true)
+      w.paged.syncPrediction(w.device, w.levels, w.levelOffsets, w.poolBuffer, w.topBuffer, w.levels.map(() => false))
+    }, { ec })
+    const duringEmpty = await probeSector(page, emptySec, 0)
+    await page.evaluate(() => { engine.world.cancelPredictions() })
+    const restoredEmpty = await probeSector(page, emptySec, 0)
+    check(
+      preEmpty.solid === 2 && duringEmpty.solid === 0 && restoredEmpty.hash === preEmpty.hash && restoredEmpty.solid === 2,
+      `empty-sector super-mask clear & restoration exact (${preEmpty.solid} -> ${duringEmpty.solid} -> ${restoredEmpty.solid})`,
+    )
+  }
+
+  // Verify rollback restores exact confirmed L0, L1, L2 hashes (zero stuck ghost holes)
   const preE0 = await probeSector(page, target.sec0, 0)
   const preE1 = await probeSector(page, target.sec1, 1)
   const preE2 = await probeSector(page, target.sec2, 2)
   const rollbackCheck = await page.evaluate(async ({ sec0, bx, by, bz }) => {
     const w = engine.world
     const paged = w.paged
-    // Submit a speculative blast directly into PredictionState (without sending to worker) to test GPU rollback.
     const nextSeq = paged.prediction.lastSubmittedIntent + 1
     const sub = paged.prediction.submitBlast(nextSeq, [bx + 4, by + 4, bz + 4], 6, () => true)
     const flushedLevels = w.levels.map(() => false)
@@ -300,7 +403,6 @@ try {
   const midE0 = await probeSector(page, target.sec0, 0)
   check(midE0.solid < preE0.solid, `injected blast visibly carved L0 before rollback (${preE0.solid} -> ${midE0.solid})`)
 
-  // Simulate authoritative refusal / eviction rollback and verify GPU L0/L1/L2 restore exact pre-blast hashes!
   await page.evaluate(({ sec0 }) => {
     const w = engine.world
     const paged = w.paged
@@ -315,12 +417,17 @@ try {
     'GPU rollback restored exact confirmed L0, L1, L2 hashes (zero stuck ghost holes)',
   )
 
-  // Verify scratch-overflow fail-closed inside cs_commit_top leaves topBuffer completely unchanged!
+  // Verify scratch-overflow fail-closed inside cs_commit_top leaves topBuffer completely unchanged
+  // AND integrated onOverflow callback fires rollback notification!
   const preOverU = await probeSector(page, uniSec, 0)
   const overflowCheck = await page.evaluate(async ({ uniSec }) => {
     const { GpuBrickPredictor, blastLumps } = await import('/page/paged-predict.ts')
     const w = engine.world
     const pred = new GpuBrickPredictor(w.device)
+    let overflowNotified = false
+    const notifiedPromise = new Promise(resolve => {
+      pred.onOverflow = () => { overflowNotified = true; resolve(true) }
+    })
     const uc = uniSec.map(v => v * 64 + 32)
     // A radius-20 blast inside a full 262K-cell sector touches hundreds of bricks (> 4096 scratch words).
     const bigIntent = {
@@ -332,8 +439,9 @@ try {
       hi: [uc[0] + 24, uc[1] + 24, uc[2] + 24],
       hasNonResidentTarget: false,
     }
-    const scratchBase = Math.floor(w.poolBuffer.size / 4) - 4096
-    const dispatched = pred.dispatch(w.levels, w.levelOffsets, w.poolBuffer, w.topBuffer, scratchBase, 4096, [bigIntent], 1)
+    const scratchBase = (Math.floor(w.poolBuffer.size / 4) - 4096) & ~3
+    const status = pred.dispatch(w.levels, w.levelOffsets, w.poolBuffer, w.topBuffer, scratchBase, 4096, [bigIntent], 1)
+    await Promise.race([notifiedPromise, new Promise(r => setTimeout(r, 2000))])
     const read = w.device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const enc = w.device.createCommandEncoder()
     enc.copyBufferToBuffer(pred.overlayBuf, 0, read, 0, 16)
@@ -342,16 +450,17 @@ try {
     const hdr = [...new Uint32Array(read.getMappedRange())]
     read.destroy()
     pred.destroy()
-    return { dispatched, cursor: hdr[0], overlayCount: hdr[1], overflow: hdr[2] }
+    return { status, cursor: hdr[0], overlayCount: hdr[1], overflow: hdr[2], overflowNotified }
   }, { uniSec })
   const afterOverflowU = await probeSector(page, uniSec, 0)
   check(
-    overflowCheck.dispatched && overflowCheck.overflow === 1 && afterOverflowU.hash === preOverU.hash,
-    `GPU scratch overflow failed closed cleanly (cursor=${overflowCheck.cursor}, overflow=${overflowCheck.overflow}, topBuffer untouched)`,
+    overflowCheck.status === 'dispatched' && overflowCheck.overflow === 1 && overflowCheck.overflowNotified && afterOverflowU.hash === preOverU.hash,
+    `GPU scratch overflow failed closed & notified rollback (cursor=${overflowCheck.cursor}, overflow=${overflowCheck.overflow}, notified=${overflowCheck.overflowNotified}, topBuffer untouched)`,
   )
 
   console.log(`  GPU prediction metrics: Frame-0 dispatch ${f0A.dispatchMs.toFixed(2)} ms (mixed 5-tier), ${f0B.dispatchMs.toFixed(2)} ms (cascade), ${f0C.dispatchMs.toFixed(2)} ms (3x overlapping)`)
   await page.close()
-} finally {
-  await finish('brickmap-predict')
+} catch (e) {
+  failures.push(e?.stack || String(e))
 }
+await finish('brickmap-predict')

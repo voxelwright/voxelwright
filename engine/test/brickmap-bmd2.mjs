@@ -982,6 +982,7 @@ test('PredictionState stress: out-of-order deltas, rejections, wraparound, evict
   let rng = 0x1765a5a5
   const nextRand = () => { rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0; return rng }
 
+  let intermediateReplayChecks = 0
   for (let step = 0; step < 48; step++) {
     const seq = nextSeq++
     const cx = bx + ((nextRand() % 7) - 1)
@@ -1038,8 +1039,46 @@ test('PredictionState stress: out-of-order deltas, rejections, wraparound, evict
         assert.ok(state.ring[k].seq > state.lastAckedIntent)
         if (k > 0) assert.ok(state.ring[k].seq > state.ring[k - 1].seq)
       }
+      // Verify intermediate partial-ack replay mask bit-for-bit against a fresh Rust core holding
+      // confirmed edits + surviving unacked intents in submission order.
+      if (rec.status === 'replay' && rec.intents.length > 0) {
+        const ref = open()
+        ref.world_podium(1)
+        let rptr = ref.edits_room(stamp.words.length)
+        new Int32Array(ref.memory.buffer, rptr, stamp.words.length).set(stamp.words)
+        ref.world_edit(stamp.words.length)
+        for (const acc of acceptedBlasts) {
+          const b = ball(acc.centre[0], acc.centre[1], acc.centre[2], acc.radius, 0)
+          rptr = ref.edits_room(b.words.length)
+          new Int32Array(ref.memory.buffer, rptr, b.words.length).set(b.words)
+          ref.world_edit(b.words.length)
+        }
+        for (const pend of rec.intents) {
+          const b = ball(pend.centre[0], pend.centre[1], pend.centre[2], pend.radius, 0)
+          rptr = ref.edits_room(b.words.length)
+          new Int32Array(ref.memory.buffer, rptr, b.words.length).set(b.words)
+          ref.world_edit(b.words.length)
+        }
+        let refLo = 0, refHi = 0
+        for (let ly = 0; ly < 4; ly++) {
+          for (let lz = 0; lz < 4; lz++) {
+            for (let lx = 0; lx < 4; lx++) {
+              const bit = lx + 4 * lz + 16 * ly
+              if (ref.world_kind(bx + lx, by + ly, bz + lz) !== 0) {
+                if (bit < 32) refLo |= (1 << bit)
+                else refHi |= (1 << (bit - 32))
+              }
+            }
+          }
+        }
+        const [predLo, predHi] = evalPredictedPair()
+        assert.equal(predLo, refLo >>> 0, `intermediate replay lo mismatch at step=${step} rev=${rev}`)
+        assert.equal(predHi, refHi >>> 0, `intermediate replay hi mismatch at step=${step} rev=${rev}`)
+        intermediateReplayChecks++
+      }
     }
   }
+  assert.ok(intermediateReplayChecks >= 10, `expected >= 10 intermediate replay checks, got ${intermediateReplayChecks}`)
 
   // Drain all remaining authoritative intents.
   while (queue.length > 0) {
@@ -1143,4 +1182,108 @@ test('high-speed movement into a predicted opening avoids invisibleHit and rollb
   assert.ok(moved, 'rescued living figure still active after rollback')
   assert.equal(c.world_solid(Math.floor(moved.pos[0]), Math.floor(moved.pos[1]), Math.floor(moved.pos[2])), 0,
     `rescued body at (${moved.pos.map(v => v.toFixed(1)).join(',')}) must not be trapped in solid voxels`)
+
+  // Measured high-speed vehicle traversal (~134 mph = 600 cells/s) through a predicted opening,
+  // verifying full passage past x=26 with zero wall invisibleHits, plus mid-wall rollback rescue.
+  const vCells = new Int32Array(2 * 2 * 4).fill(0x220c)
+  ptr = c.edits_room(vCells.length)
+  new Int32Array(c.memory.buffer, ptr, vCells.length).set(vCells)
+  c.living_spawn(4, 2, 2, 10, 514, 21, 0)
+  const car = c.living_last()
+  assert.ok(car > 0)
+  c.bodies_advance(0.016)
+  assert.equal(c.paged_predict_blast(2, 23, 515, 22, 7), 1)
+  c.living_kick(car, 600, 0, 0)
+  let carX = 10
+  let carSnags = 0
+  for (let f = 0; f < 5; f++) {
+    const vn = c.bodies_advance(0.016)
+    const vt = readTold(new Uint32Array(c.memory.buffer, c.bodies_words(), vn).slice())
+    carSnags += vt.struck.filter(s => s.a === car && s.b === 0
+      && state.isPredictedOpening(Math.floor(s.at[0]), Math.floor(s.at[1]), Math.floor(s.at[2]), s.kindB || 8)).length
+    const m = vt.moves.find(mv => mv.id === car)
+    if (m) carX = m.pos[0]
+  }
+  assert.equal(carSnags, 0, 'high-speed vehicle passing through predicted opening must have 0 invisibleHits')
+  assert.ok(carX > 26, `high-speed vehicle must traverse past wall x=26 (reached x=${carX.toFixed(1)})`)
+  // Place vehicle mid-wall and reject prediction -> rescues cleanly without trapping.
+  c.living_place(car, 23, 515, 22, 0, 0, 0, 1)
+  assert.ok(c.paged_predict_rollback(2) >= 1, 'mid-wall vehicle must be rescued on rollback')
+  const postCarN = c.bodies_advance(0.016)
+  const postCarMove = readTold(new Uint32Array(c.memory.buffer, c.bodies_words(), postCarN).slice()).moves.find(mv => mv.id === car)
+  assert.ok(postCarMove && c.world_solid(Math.floor(postCarMove.pos[0]), Math.floor(postCarMove.pos[1]), Math.floor(postCarMove.pos[2])) === 0)
+})
+
+test('partial residency, large-coord clamping, O(1) radius guard, retirement rollback, mover cancel, and revision-gap resync', async () => {
+  // 1. Finding 2: partial residency across x=64 seam declines prediction cleanly.
+  const st = new PredictionState()
+  const partialRes = (sx, sy, sz) => sx === 0 && sy === 8 && sz === 0
+  const acrossSeam = st.submitBlast(1, [62, 544, 32], 6, partialRes)
+  assert.equal(acrossSeam.status, 'non_resident', 'partial residency across sector seam must fail closed')
+  assert.equal(st.ring.length, 0)
+
+  // 2. Finding 10: i32::MAX near-overflow does not wrap negative, and r=8192 fails in O(1) with 0 residency calls.
+  let calls = 0
+  const countingRes = () => { calls++; return true }
+  const bigR = st.submitBlast(2, [32, 544, 32], 8192, countingRes)
+  assert.equal(bigR.status, 'overflow')
+  assert.equal(calls, 0, 'r=8192 must reject in O(1) before enumerating sectors')
+  st.onResyncCommitted(1, 2)
+  const nearMax = st.submitBlast(3, [2147483640, 544, 32], 4, (sx, sy, sz) => sx === Math.floor(2147483640 / 64) && sy === 8 && sz === 0)
+  assert.equal(nearMax.status, 'predicted', 'near-i32::MAX blast must clamp hi without wrapping negative')
+  assert.ok([...st.pinned].every(k => !k.includes(':-')))
+
+  // 3. Finding 8 & 9 & 5: overlapping retirement rollback, cancelPredictions (mover rehire), and revision-gap resync.
+  const { world } = setup(MiB, { podium: true })
+  let rollbacks = 0
+  world.onPredictionRollback = () => { rollbacks++ }
+  try {
+    column(world, 0, 8, make(0x2208), 1)
+    await drain(world)
+    // Stamp a walk-in shell and commit it so we can retire it over an active predicted blast.
+    const shell = rows([28, 34, 548, 28, 0x2208], [28, 548, 28, 34, 549, 29])
+    Object.assign(shell, { walkInShell: true, walkInGroup: 9 })
+    world.edit(shell)
+    await drain(world)
+
+    // Submit a blast inside the resident L0 sector -> enters prediction ring.
+    world.edit(ball(31, 548, 28, 3, 0))
+    assert.equal(world.paged.prediction.ring.length, 1)
+
+    // Overlapping walk-in retirement (no onPredicted callback) MUST fire global onPredictionRollback!
+    const beforeRetire = rollbacks
+    world.onRetireWalkIns = () => {}
+    assert.ok(world.retireWalkIns([world.submittedEditCount - 1]))
+    assert.equal(world.paged.prediction.ring.length, 0)
+    assert.ok(rollbacks > beforeRetire, 'overlapping retirement must trigger global onPredictionRollback')
+    await drain(world)
+
+    // Mover rehire cancelPredictions() must clear active predictions and notify rollback.
+    world.edit(ball(31, 548, 28, 3, 0))
+    assert.equal(world.paged.prediction.ring.length, 1)
+    const beforeCancel = rollbacks
+    world.cancelPredictions()
+    assert.equal(world.paged.prediction.ring.length, 0)
+    assert.ok(rollbacks > beforeCancel, 'cancelPredictions must notify onPredictionRollback')
+    await drain(world)
+
+    // Finding 5: revision gap triggers snapshot resync (re-opening worker cleanly without crashing world).
+    const prevWorker = world.paged.worker
+    const origReceive = prevWorker.onmessage
+    let gapInjected = false
+    prevWorker.onmessage = e => {
+      if (!gapInjected && e.data?.stats) {
+        gapInjected = true
+        e.data.stats[4] += 5 // inject forward revision gap with intact ack
+      }
+      origReceive(e)
+    }
+    const beforeGap = rollbacks
+    world.edit(ball(31, 548, 28, 2, 0))
+    await drain(world)
+    assert.ok(gapInjected, 'revision gap was injected')
+    assert.notEqual(world.paged.worker, prevWorker, 'revision gap triggered snapshot resync with fresh worker')
+    assert.equal(world.stats.crashed, 0, 'revision gap resynced cleanly without faulting the world')
+    assert.ok(rollbacks > beforeGap, 'revision gap rolled back speculative predictions')
+  } finally { world.destroy() }
 })

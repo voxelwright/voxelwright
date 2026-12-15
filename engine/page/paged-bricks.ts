@@ -52,6 +52,7 @@ export interface PageHooks {
   made(l: Level, slot: number, x: number, y: number, z: number, changed: boolean): void
   rejected(l: Level, slot: number, seed: Result['rejected'][number]): void
   reclaim(): boolean | 'defer'
+  resync?(): void
   failed(reason: string): void
 }
 
@@ -62,6 +63,7 @@ export class BrickPages {
   private samples: ((mask: Uint8Array<ArrayBuffer>) => void)[] = []
   private reply?: Result
   private fault?: string
+  private resyncGap?: { worldRev: number; ackedIntent: number; expectedRev: number }
   private lastBudget = 0
   private readonly impacts = { count: 0, masks: 0, prepare: 0, mutation: 0, effects: 0, wall: 0 }
   private stopped = false
@@ -84,6 +86,7 @@ export class BrickPages {
   private readonly scratchWords: number
   readonly prediction = new PredictionState()
   private readonly predictor?: GpuBrickPredictor
+  private lastSync?: { device: GPUDevice; levels: readonly Level[]; levelOffsets: readonly number[]; topBuffer: GPUBuffer }
   readonly rooms = new Set<string>()
   farSeeded = false
   wake?: () => void
@@ -95,13 +98,15 @@ export class BrickPages {
     options: { furniture: boolean; podium: boolean; fine: boolean; device?: GPUDevice }) {
     this.levels = levels
     this.scratchWords = predictScratchWords(words)
-    this.scratchBase = words - this.scratchWords
+    this.scratchBase = (words - this.scratchWords) & ~3
+    this.scratchWords = (words - this.scratchBase) & ~3
     const dev = options.device as Partial<GPUDevice> | undefined
     if (dev && this.scratchWords >= 4096
       && typeof dev.createShaderModule === 'function'
       && typeof dev.createBindGroupLayout === 'function'
       && typeof dev.createComputePipeline === 'function') {
       this.predictor = new GpuBrickPredictor(options.device!)
+      this.predictor.onOverflow = () => this.failClosedPrediction()
     }
     this.opening = { words: this.scratchBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
@@ -110,13 +115,27 @@ export class BrickPages {
     this.worker.onmessage = (event: MessageEvent<Result | { error: string }>) => {
       if (this.stopped) return
       if ('error' in event.data) this.fault = event.data.error
-      else if (!this.busy || this.reply || !this.ordered(event.data)) this.fault = 'Out-of-order paged world reply'
+      else if (!this.busy || this.reply) this.fault = 'Out-of-order paged world reply'
       else {
-        this.reply = event.data
-        // A completed impact (or the batch now blocking one) warrants
-        // its own ordered upload. Waiting for another RAF here can add
-        // a whole GPU frame of input and sound latency.
-        if (event.data.samples.length || event.data.reactions.some(r => r.impact) || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.wake?.()
+        const check = this.ordered(event.data)
+        if (check === 'fault') this.fault = 'Out-of-order paged world reply'
+        else if (check === 'resync') {
+          let seeds = 0
+          for (let i = 7; i < event.data.roots.length; i += 9) if (event.data.roots[i] !== -1) seeds++
+          this.resyncGap = {
+            worldRev: event.data.stats[4],
+            ackedIntent: event.data.stats[5],
+            expectedRev: this.status[4] + seeds + event.data.reactions.length,
+          }
+          this.busy = false
+          this.wake?.()
+        } else {
+          this.reply = event.data
+          // A completed impact (or the batch now blocking one) warrants
+          // its own ordered upload. Waiting for another RAF here can add
+          // a whole GPU frame of input and sound latency.
+          if (event.data.samples.length || event.data.reactions.some(r => r.impact) || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.wake?.()
+        }
       }
     }
     this.worker.onerror = e => { this.fault = e.message || 'Paged world worker stopped' }
@@ -126,20 +145,23 @@ export class BrickPages {
   // A seed consumes one revision. Every write consumes one revision and
   // one intent, including refusals and no-ops. Derived roots consume neither.
   // Check the whole turn before any address, top or callback is published.
-  private ordered(r: Result): boolean {
+  private ordered(r: Result): 'ok' | 'resync' | 'fault' {
     let revision = this.status[4], intent = this.status[5]
-    if (r.samples.length > this.samples.length || r.roots.length % 9 || r.stats[5] > this.nextIntent) return false
+    if (r.samples.length > this.samples.length || r.roots.length % 9 || r.stats[5] > this.nextIntent || r.stats[5] < intent) return 'fault'
     for (let i = 7; i < r.roots.length; i += 9) if (r.roots[i] !== -1) revision++
-    if (r.stats[4] !== revision + r.reactions.length) return false
+    const expectedRev = revision + r.reactions.length
+    if (r.stats[4] < expectedRev) return 'fault'
+    const isGap = r.stats[4] > expectedRev
     revision = this.status[4]
     for (const { intent: id, patch, damage } of r.reactions) {
-      if (id !== ++intent) return false
+      if (id !== ++intent) return 'fault'
       if (patch) {
-        if (!damage?.length || patch[3] !== id || patch[2] <= revision || patch[2] > r.stats[4]) return false
+        if (!damage?.length || patch[3] !== id || patch[2] <= revision || patch[2] > r.stats[4]) return 'fault'
         revision = patch[2]
       } else revision++
     }
-    return intent === r.stats[5] && revision <= r.stats[4]
+    if (intent !== r.stats[5] || revision > r.stats[4]) return 'fault'
+    return isGap ? 'resync' : 'ok'
   }
 
   get stats() {
@@ -178,7 +200,41 @@ export class BrickPages {
     return this.predictor?.overlayBuf
   }
 
-  get hasReactions() { return !!this.reply?.reactions.length || !!this.reply?.samples.length }
+  private restoreConfirmedTop(flushedLevels?: readonly boolean[]) {
+    if (!this.lastSync) return
+    const { device, levels, levelOffsets, topBuffer } = this.lastSync
+    const maxCascade = Math.min(3, levels.length)
+    for (let i = 0; i < maxCascade; i++) {
+      if (!flushedLevels?.[i]) {
+        device.queue.writeBuffer(topBuffer, levelOffsets[i] * 4, levels[i].top)
+      }
+    }
+  }
+
+  private failClosedPrediction() {
+    const had = this.prediction.failClosedOverflow()
+    if (this.prediction.gpuApplied) {
+      this.restoreConfirmedTop()
+      this.prediction.gpuApplied = false
+    }
+    this.prediction.dirty = false
+    if (had) this.onPredictionRollback?.(0)
+  }
+
+  /** Cancels all active speculative predictions and restores confirmed GPU roots + collision (#1765). */
+  cancelPredictions() {
+    const had = this.prediction.ring.length > 0 || this.prediction.gpuApplied
+    if (this.prediction.gpuApplied) {
+      this.restoreConfirmedTop()
+      this.prediction.gpuApplied = false
+    }
+    this.prediction.ring.length = 0
+    this.prediction.pinned.clear()
+    this.prediction.dirty = false
+    if (had) this.onPredictionRollback?.(0)
+  }
+
+  get hasReactions() { return !!this.reply?.reactions.length || !!this.reply?.samples.length || !!this.resyncGap }
   get words() { return this.status[0] }
   get waitingBytes() { return this.queuedBytes }
   get unconfirmed() { return this.stagedEdits }
@@ -223,11 +279,26 @@ export class BrickPages {
         [edit.words[1], edit.words[2], edit.words[3]],
         edit.words[4],
         this.isResidentL0,
+        this.predictor ? this.scratchWords : undefined,
       )
+      if (outcome.status === 'overflow' && outcome.rolledBackAll) {
+        if (this.prediction.gpuApplied) {
+          this.restoreConfirmedTop()
+          this.prediction.gpuApplied = false
+        }
+        this.onPredictionRollback?.(0)
+      }
       hooks?.onPredicted?.(intent, outcome.status === 'predicted', outcome.status === 'overflow' && outcome.rolledBackAll)
     } else {
       const paused = this.prediction.submitNonBlast(intent, edit.box)
-      if (paused) hooks?.onPredicted?.(intent, false, true)
+      if (paused) {
+        if (this.prediction.gpuApplied) {
+          this.restoreConfirmedTop()
+          this.prediction.gpuApplied = false
+        }
+        this.onPredictionRollback?.(0)
+        hooks?.onPredicted?.(intent, false, true)
+      }
     }
     // Only the group number crosses to Rust. Display windows, mover
     // serials and the original save/recovery words stay on the page.
@@ -259,6 +330,12 @@ export class BrickPages {
     this.stopped = true
     this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null
     this.worker.terminate()
+    if (this.prediction.gpuApplied) {
+      this.restoreConfirmedTop()
+      this.prediction.gpuApplied = false
+    }
+    this.lastSync = undefined
+    this.resyncGap = undefined
     this.predictor?.destroy()
     this.prediction.reset()
     this.onPredictionRollback?.(0)
@@ -296,6 +373,26 @@ export class BrickPages {
   flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks): number {
     if (this.stopped) return 0
     if (this.fault) { this.close(); hooks.failed(this.fault); return 0 }
+    if (this.resyncGap) {
+      const gap = this.resyncGap
+      this.resyncGap = undefined
+      if (this.prediction.gpuApplied) {
+        this.restoreConfirmedTop()
+        this.prediction.gpuApplied = false
+      }
+      this.prediction.reconcileDelta(gap.worldRev, gap.ackedIntent, {
+        expectedRev: gap.expectedRev,
+        isResidentL0: this.isResidentL0,
+      })
+      this.onPredictionRollback?.(0)
+      if (hooks.resync) {
+        hooks.resync()
+      } else {
+        this.close()
+        hooks.failed('Paged world revision gap')
+      }
+      return 0
+    }
     this.lastBudget = budget
     const r = this.reply
     let bytes = 0
@@ -399,18 +496,12 @@ export class BrickPages {
     flushedLevels: readonly boolean[],
   ): boolean {
     if (this.stopped) return false
+    this.lastSync = { device, levels, levelOffsets, topBuffer }
     const hasActive = this.prediction.hasActivePrediction()
     const maxCascade = Math.min(3, levels.length)
-    const restoreConfirmedTop = () => {
-      for (let i = 0; i < maxCascade; i++) {
-        if (!flushedLevels[i]) {
-          device.queue.writeBuffer(topBuffer, levelOffsets[i] * 4, levels[i].top)
-        }
-      }
-    }
     if (!hasActive) {
       if (this.prediction.gpuApplied) {
-        restoreConfirmedTop()
+        this.restoreConfirmedTop(flushedLevels)
         this.prediction.gpuApplied = false
       }
       this.prediction.dirty = false
@@ -419,8 +510,12 @@ export class BrickPages {
     let topOverwritten = false
     for (let i = 0; i < maxCascade; i++) if (flushedLevels[i]) topOverwritten = true
     if (!this.prediction.dirty && !topOverwritten && this.prediction.gpuApplied) return false
-    if (this.prediction.gpuApplied) restoreConfirmedTop()
-    const dispatched = this.predictor?.dispatch(
+    if (this.prediction.gpuApplied) this.restoreConfirmedTop(flushedLevels)
+    if (!this.predictor) {
+      this.prediction.dirty = false
+      return false
+    }
+    const status = this.predictor.dispatch(
       levels,
       levelOffsets,
       poolBuffer,
@@ -429,14 +524,19 @@ export class BrickPages {
       this.scratchWords,
       this.prediction.ring,
       this.prediction.confirmedRev,
-    ) ?? false
-    if (dispatched) {
+    )
+    if (status === 'dispatched') {
       this.prediction.gpuApplied = true
       this.prediction.stats.gpuDispatches++
-    } else {
-      this.prediction.gpuApplied = false
+      this.prediction.dirty = false
+      return true
     }
+    if (status === 'overflow') {
+      this.failClosedPrediction()
+      return false
+    }
+    this.prediction.gpuApplied = false
     this.prediction.dirty = false
-    return dispatched
+    return false
   }
 }

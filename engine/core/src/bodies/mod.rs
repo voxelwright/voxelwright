@@ -2586,7 +2586,12 @@ impl Bodies {
                     [0.0, 0.0, -1.0],
                     [0.0, -1.0, 0.0],
                 ];
-                'search: for step in 1..=32 {
+                let box_span = (hi[0].saturating_sub(lo[0]))
+                    .max(hi[1].saturating_sub(lo[1]))
+                    .max(hi[2].saturating_sub(lo[2]))
+                    .saturating_add(8)
+                    .clamp(32, 96);
+                'search: for step in 1..=box_span {
                     let dist = step as f32;
                     for &d in &dirs {
                         let cand = add(cur_pos, scale(d, dist));
@@ -2595,6 +2600,25 @@ impl Bodies {
                             break 'search;
                         }
                     }
+                }
+            }
+            // Candidate 3 (guaranteed fallback): ascend to open air above the solid column so a body
+            // spawned deep inside a wide solid block is never left buried on rollback (#1765).
+            if escape.is_none() {
+                let b_aabb = self.list[idx].aabb();
+                let b_half_y = f64::from(b_aabb.max[1] - b_aabb.min[1]) * 0.5;
+                let w_pos = origin.world(cur_pos);
+                let base_y = w_pos[1].max(f64::from(hi[1]) + b_half_y + 1.0);
+                for step in 0..=1024 {
+                    let cand = origin.local([w_pos[0], base_y + f64::from(step * 2), w_pos[2]]);
+                    if !Self::body_overlaps_solid(&mut self.ground, origin, &self.list[idx], cand, cur_rot) {
+                        escape = Some((cand, cur_rot));
+                        break;
+                    }
+                }
+                if escape.is_none() {
+                    let sky_y = base_y + 2050.0;
+                    escape = Some((origin.local([w_pos[0], sky_y, w_pos[2]]), cur_rot));
                 }
             }
             if let Some((safe_pos, safe_rot)) = escape {

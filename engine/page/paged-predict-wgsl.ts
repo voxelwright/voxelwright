@@ -48,6 +48,8 @@ struct SectorWork {
   pad1: u32,
   childIdx0: vec4i,
   childIdx1: vec4i,
+  // 4096-bit dirty-brick bitmask (64 mids x 64 bricks) matching Rust cascade.rs:61-66 (#1765).
+  dirtyBricks: array<u32, 128>,
 }
 
 struct OverlayEntry {
@@ -102,8 +104,10 @@ fn xyzOf(i: u32) -> vec3u {
 }
 
 fn allocScratch(count: u32) -> u32 {
-  let off = atomicAdd(&overlay.cursor, count);
-  if (off + count > params.scratchLimit) {
+  // Always align scratch allocations to 4 words (16 bytes) so (sideAddr >> 2u) never loses bits (#1765).
+  let aligned = (count + 3u) & ~3u;
+  let off = atomicAdd(&overlay.cursor, aligned);
+  if (off + aligned > params.scratchLimit) {
     atomicStore(&overlay.overflow, 1u);
     return 0u;
   }
@@ -399,11 +403,10 @@ fn cs_predict_blast(
   var secSy = 0;
   var secSz = 0;
   if (inRange) {
-    let sec = work[secIdx];
-    curRoot = sec.currentRoot;
-    secSx = sec.sx;
-    secSy = sec.sy;
-    secSz = sec.sz;
+    curRoot = work[secIdx].currentRoot;
+    secSx = work[secIdx].sx;
+    secSy = work[secIdx].sy;
+    secSz = work[secIdx].sz;
   }
   let skip = !inRange || (curRoot == 0u) || (curRoot == UNREADY) || (atomicLoad(&overlay.overflow) != 0u);
   let isUniformSec = !skip && ((curRoot & UNIFORM) != 0u);
@@ -444,12 +447,14 @@ fn cs_predict_blast(
       }
     }
   }
+  storageBarrier();
   workgroupBarrier();
 
   let isActive = !skip && (atomicLoad(&overlay.overflow) == 0u) && (!isUniformSec || wgUniTable != 0u);
   if (isActive && isUniformSec) {
     pool[wgUniTable + m] = wgUniBrick;
   }
+  storageBarrier();
   workgroupBarrier();
 
   wgMidOccLo[m] = 0u;
@@ -505,6 +510,8 @@ fn cs_predict_blast(
         var midFirst = 0u;
         var midSame = true;
         var midChanged = false;
+        var midDirtyLo = 0u;
+        var midDirtyHi = 0u;
         var newTable = 0u;
         var newCount = 0u;
         var oldRank = 0u;
@@ -521,6 +528,7 @@ fn cs_predict_blast(
 
           var finalAddr = srcAddr;
           if ((carved.x | carved.y) != 0u) {
+            if (b < 32u) { midDirtyLo |= 1u << b; } else { midDirtyHi |= 1u << (b - 32u); }
             if (!midChanged) {
               midChanged = true;
               newTable = allocScratch(64u);
@@ -572,6 +580,8 @@ fn cs_predict_blast(
           wgMidInfo[m] = oldMidInfo;
           wgMidTable[m] = oldTable;
         } else {
+          work[secIdx].dirtyBricks[m * 2u + 0u] |= midDirtyLo;
+          work[secIdx].dirtyBricks[m * 2u + 1u] |= midDirtyHi;
           atomicStore(&wgAnyChanged, 1u);
           if (newCount > 0u && newTable != 0u) {
             let packLo = mLo.x | (mLo.y << 4u) | (mLo.z << 8u);
@@ -588,22 +598,23 @@ fn cs_predict_blast(
     }
   }
 
+  storageBarrier();
   workgroupBarrier();
   if (isActive && m == 0u && atomicLoad(&wgAnyChanged) != 0u) {
     compactRootDirectory(secIdx);
   }
 }
 
-fn getChildIdx(sec: SectorWork, octant: u32) -> i32 {
+fn getChildIdx(c0: vec4i, c1: vec4i, octant: u32) -> i32 {
   switch (octant) {
-    case 0u: { return sec.childIdx0.x; }
-    case 1u: { return sec.childIdx0.y; }
-    case 2u: { return sec.childIdx0.z; }
-    case 3u: { return sec.childIdx0.w; }
-    case 4u: { return sec.childIdx1.x; }
-    case 5u: { return sec.childIdx1.y; }
-    case 6u: { return sec.childIdx1.z; }
-    default: { return sec.childIdx1.w; }
+    case 0u: { return c0.x; }
+    case 1u: { return c0.y; }
+    case 2u: { return c0.z; }
+    case 3u: { return c0.w; }
+    case 4u: { return c1.x; }
+    case 5u: { return c1.y; }
+    case 6u: { return c1.z; }
+    default: { return c1.w; }
   }
 }
 
@@ -643,11 +654,13 @@ fn cs_propagate_cascade(
   let secIdx = params.workOffset + wg.x;
   let m = lid.x;
   let inRange = secIdx < params.workOffset + params.parentCount;
-  var sec: SectorWork;
   var curRoot = 0u;
+  var childIdx0 = vec4i(-1);
+  var childIdx1 = vec4i(-1);
   if (inRange) {
-    sec = work[secIdx];
-    curRoot = sec.currentRoot;
+    curRoot = work[secIdx].currentRoot;
+    childIdx0 = work[secIdx].childIdx0;
+    childIdx1 = work[secIdx].childIdx1;
   }
   let skip = !inRange || (curRoot == 0u) || (curRoot == UNREADY) || (atomicLoad(&overlay.overflow) != 0u);
   let isUniformSec = !skip && ((curRoot & UNIFORM) != 0u);
@@ -688,12 +701,14 @@ fn cs_propagate_cascade(
       }
     }
   }
+  storageBarrier();
   workgroupBarrier();
 
   let isActive = !skip && (atomicLoad(&overlay.overflow) == 0u) && (!isUniformSec || wgUniTable != 0u);
   if (isActive && isUniformSec) {
     pool[wgUniTable + m] = wgUniBrick;
   }
+  storageBarrier();
   workgroupBarrier();
 
   wgMidOccLo[m] = 0u;
@@ -727,7 +742,7 @@ fn cs_propagate_cascade(
     if (midPresent) {
       let mXyz = xyzOf(m);
       let octant = (mXyz.x >> 1u) + 2u * (mXyz.z >> 1u) + 4u * (mXyz.y >> 1u);
-      let childWorkIdx = getChildIdx(sec, octant);
+      let childWorkIdx = getChildIdx(childIdx0, childIdx1, octant);
       if (childWorkIdx < 0 || work[u32(childWorkIdx)].changed == 0u) {
         wgMidOccLo[m] = oldMidLo;
         wgMidOccHi[m] = oldMidHi;
@@ -735,7 +750,8 @@ fn cs_propagate_cascade(
         wgMidInfo[m] = oldMidInfo;
         wgMidTable[m] = oldTable;
       } else {
-        let childRoot = work[u32(childWorkIdx)].currentRoot;
+        let childIdxU = u32(childWorkIdx);
+        let childRoot = work[childIdxU].currentRoot;
         let uniAttr = select(0u, pagedUniformAttr(uniKind), isUniformSec);
         let uniSideFaces = select(0u, pool[wgUniBrick + 5u], isUniformSec);
         var newMidLo = 0u;
@@ -746,6 +762,8 @@ fn cs_propagate_cascade(
         var midFirst = 0u;
         var midSame = true;
         var midChanged = false;
+        var midDirtyLo = 0u;
+        var midDirtyHi = 0u;
         var newTable = 0u;
         var newCount = 0u;
         var oldRank = 0u;
@@ -756,52 +774,62 @@ fn cs_propagate_cascade(
           oldRank++;
           let bXyz = xyzOf(b);
           let pBrick = (mXyz & vec3u(1u)) * 4u + bXyz;
-          let occLo = select(pool[srcAddr + 0u], 0xffffffffu, isUniformSec);
-          let occHi = select(pool[srcAddr + 1u], 0xffffffffu, isUniformSec);
-          var remLo = 0u;
-          var remHi = 0u;
-
-          var scanLo = occLo;
-          while (scanLo != 0u) {
-            let bit = countTrailingZeros(scanLo);
-            scanLo &= scanLo - 1u;
-            let c0 = pBrick * 8u + xyzOf(bit) * 2u;
-            if (childHas2x2x2(childRoot, c0)) {
-              remLo |= 1u << bit;
-            }
-          }
-          var scanHi = occHi;
-          while (scanHi != 0u) {
-            let b32 = countTrailingZeros(scanHi);
-            scanHi &= scanHi - 1u;
-            let bit = b32 + 32u;
-            let c0 = pBrick * 8u + xyzOf(bit) * 2u;
-            if (childHas2x2x2(childRoot, c0)) {
-              remHi |= 1u << b32;
-            }
-          }
+          // Project ONLY parent bricks whose 2x2x2 child bricks were actually dirtied (matching Rust cascade.rs).
+          let cMid = (pBrick.x >> 1u) + 4u * (pBrick.z >> 1u) + 16u * (pBrick.y >> 1u);
+          let cb0 = (pBrick & vec3u(1u)) * 2u;
+          let cFirst = cb0.x + 4u * cb0.z + 16u * cb0.y;
+          let cDirtyWord = work[childIdxU].dirtyBricks[cMid * 2u + select(0u, 1u, cFirst >= 32u)];
+          let brickDirty = (cDirtyWord & (0x00330033u << (cFirst & 31u))) != 0u;
 
           var finalAddr = srcAddr;
-          if (remLo != occLo || remHi != occHi) {
-            if (!midChanged) {
-              midChanged = true;
-              newTable = allocScratch(64u);
-              if (newTable != 0u) {
-                var prevRank = 0u;
-                var copyIdx = 0u;
-                for (var pb = 0u; pb < b; pb++) {
-                  if (hasBit(oldMidLo, oldMidHi, pb)) {
-                    pool[newTable + copyIdx] = select(pool[oldTable + prevRank], wgUniBrick, isUniformSec);
-                    prevRank++;
-                    copyIdx++;
+          if (brickDirty) {
+            let occLo = select(pool[srcAddr + 0u], 0xffffffffu, isUniformSec);
+            let occHi = select(pool[srcAddr + 1u], 0xffffffffu, isUniformSec);
+            var remLo = 0u;
+            var remHi = 0u;
+
+            var scanLo = occLo;
+            while (scanLo != 0u) {
+              let bit = countTrailingZeros(scanLo);
+              scanLo &= scanLo - 1u;
+              let c0 = pBrick * 8u + xyzOf(bit) * 2u;
+              if (childHas2x2x2(childRoot, c0)) {
+                remLo |= 1u << bit;
+              }
+            }
+            var scanHi = occHi;
+            while (scanHi != 0u) {
+              let b32 = countTrailingZeros(scanHi);
+              scanHi &= scanHi - 1u;
+              let bit = b32 + 32u;
+              let c0 = pBrick * 8u + xyzOf(bit) * 2u;
+              if (childHas2x2x2(childRoot, c0)) {
+                remHi |= 1u << b32;
+              }
+            }
+
+            if (remLo != occLo || remHi != occHi) {
+              if (b < 32u) { midDirtyLo |= 1u << b; } else { midDirtyHi |= 1u << (b - 32u); }
+              if (!midChanged) {
+                midChanged = true;
+                newTable = allocScratch(64u);
+                if (newTable != 0u) {
+                  var prevRank = 0u;
+                  var copyIdx = 0u;
+                  for (var pb = 0u; pb < b; pb++) {
+                    if (hasBit(oldMidLo, oldMidHi, pb)) {
+                      pool[newTable + copyIdx] = select(pool[oldTable + prevRank], wgUniBrick, isUniformSec);
+                      prevRank++;
+                      copyIdx++;
+                    }
                   }
                 }
               }
-            }
-            if ((remLo | remHi) == 0u) {
-              finalAddr = 0u;
-            } else {
-              finalAddr = writeClonedBrick(srcAddr, remLo, remHi, isUniformSec, wgUniMeta, uniAttr, uniSideFaces);
+              if ((remLo | remHi) == 0u) {
+                finalAddr = 0u;
+              } else {
+                finalAddr = writeClonedBrick(srcAddr, remLo, remHi, isUniformSec, wgUniMeta, uniAttr, uniSideFaces);
+              }
             }
           }
 
@@ -830,6 +858,8 @@ fn cs_propagate_cascade(
           wgMidInfo[m] = oldMidInfo;
           wgMidTable[m] = oldTable;
         } else {
+          work[secIdx].dirtyBricks[m * 2u + 0u] |= midDirtyLo;
+          work[secIdx].dirtyBricks[m * 2u + 1u] |= midDirtyHi;
           atomicStore(&wgAnyChanged, 1u);
           if (newCount > 0u && newTable != 0u) {
             let packLo = mLo.x | (mLo.y << 4u) | (mLo.z << 8u);
@@ -846,6 +876,7 @@ fn cs_propagate_cascade(
     }
   }
 
+  storageBarrier();
   workgroupBarrier();
   if (isActive && m == 0u && atomicLoad(&wgAnyChanged) != 0u) {
     compactRootDirectory(secIdx);
@@ -858,12 +889,12 @@ fn cs_commit_top(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.x;
   if (idx >= params.totalCommitCount) { return; }
   if (atomicLoad(&overlay.overflow) != 0u) { return; }
-  let sec = work[idx];
-  if (sec.changed == 0u) { return; }
-  let newRoot = sec.currentRoot;
-  atomicStore(&top[sec.slotWordOff], newRoot);
+  let changed = work[idx].changed;
+  if (changed == 0u) { return; }
+  let newRoot = work[idx].currentRoot;
+  atomicStore(&top[work[idx].slotWordOff], newRoot);
   if (newRoot == 0u) {
-    atomicAnd(&top[sec.supWordOff], ~(1u << sec.supBit));
+    atomicAnd(&top[work[idx].supWordOff], ~(1u << work[idx].supBit));
   }
 }
 `

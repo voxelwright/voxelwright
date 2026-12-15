@@ -139,7 +139,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'paged' | 'onPageRetire' | 'onPredictionRollback' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
+  readonly world: Pick<World, 'paged' | 'onPageRetire' | 'onPredictionRollback' | 'cancelPredictions' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited' | 'applyEdit' | 'listing' | 'snapshotExclusions'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -553,12 +553,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       pendingDisplayHits.accept(committed.outcome)
     }
+    // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
+    world.cancelPredictions()
     pendingDisplayHits.clearLiveChecks()
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
     const rehire = () => {
       if (moverWorker || isLost()) return
       // Hits made during backoff never reached the lost worker.
-      pendingDisplayHits.clearLiveChecks()
+      // Roll back any active GPU/core speculative blasts so the replacement mover starts in exact confirmed lockstep (#1765).
+    world.cancelPredictions()
+    pendingDisplayHits.clearLiveChecks()
       moverWorker = hireMover()
       moverLost()
     }
@@ -796,11 +800,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (age === moverAge && !far && (blastAsk || queued.some(ask => ask.release))) waiting = Math.max(0, waiting - 1)
       resolve(false)
     }
-    const onPredicted = (intent: number, predicted: boolean, rolledBackAll: boolean) => {
-      if (rolledBackAll) {
-        getInner().paged_predict_rollback?.(0)
-        if (!far && age === moverAge) mover.postMessage({ rollbackPredict: 0 })
-      } else if (predicted && !far) {
+    const onPredicted = (intent: number, predicted: boolean) => {
+      if (predicted && !far) {
         predictedIntent = intent
         const cx = edit.words[1], cy = edit.words[2], cz = edit.words[3], radius = edit.words[4]
         getInner().paged_predict_blast?.(intent, cx, cy, cz, radius)

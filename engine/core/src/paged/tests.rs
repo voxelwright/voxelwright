@@ -781,3 +781,55 @@ fn predicted_openings_ring_overflow_and_rollback_rescue_keep_bodies_untrapped() 
     assert!(bodies.predict_blast(34, [24, gy + 4, 22], 4), "ring accepts new intents after ack drains");
     bodies.ack_predicted_blasts(34);
 }
+
+#[test]
+fn speculative_prediction_preserves_joint_anchors_and_rescues_deep_buried_spawns() {
+    use crate::bodies::{Bodies, Body};
+    use crate::kinds::{BRICK, OWN, kind};
+    use crate::scratch::BoxRun;
+    use crate::Edit;
+
+    let mut bodies = Bodies::with_unshifted_origin();
+    let gy = crate::city::ground(40, 40);
+    // 80x40x80 solid brick block standing on the ground.
+    let block = Edit::Boxes(vec![BoxRun {
+        x0: 0, x1: 80, y0: gy, y1: gy + 40, z0: 0, z1: 80, kind: kind(BRICK, OWN),
+    }]);
+    bodies.ground.push(block, false, None);
+
+    // 1. Finding 3: anchored world-cell hinge must NOT break under a speculative blast + step + rollback.
+    let anchor = [40, gy + 38, 40];
+    assert!(bodies.ground.solid_confirmed(anchor[0], anchor[1], anchor[2]));
+    let door = bodies.figure([2, 4, 2], [40, gy + 41, 40]);
+    assert_ne!(door, 0);
+    let joint = bodies.add_hinge(0, door, [40.0, (gy + 39) as f32, 40.0], [0.0, 1.0, 0.0], anchor);
+    assert_ne!(joint, 0);
+    assert_eq!(bodies.joints.active_count(), 1);
+
+    assert!(bodies.predict_blast(1, anchor, 6));
+    assert!(!bodies.ground.solid(anchor[0], anchor[1], anchor[2]), "speculative opening visible to movement");
+    assert!(bodies.ground.solid_confirmed(anchor[0], anchor[1], anchor[2]), "confirmed solidity preserved for anchors");
+    bodies.advance(1.0 / 60.0);
+    assert_eq!(bodies.joints.active_count(), 1, "speculative blast must not permanently destroy joint anchors");
+    let _ = bodies.rollback_predicted_blast(1);
+    assert_eq!(bodies.joints.active_count(), 1, "joint must remain intact after rollback");
+    assert!(bodies.ground.solid(anchor[0], anchor[1], anchor[2]));
+
+    // 2. Finding 4: figure spawned directly inside a speculative opening in the middle of an 80-cell-wide block
+    // (no pre-entry safe pose, > 32 cells from any horizontal edge) must be rescued cleanly on rollback.
+    let deep = [40, gy + 6, 40];
+    assert!(bodies.predict_blast(2, deep, 6));
+    let buried_id = bodies.figure([2, 4, 2], [39, gy + 4, 39]);
+    assert_ne!(buried_id, 0);
+    let rescued = bodies.rollback_predicted_blast(2);
+    assert!(rescued >= 1, "deeply buried spawn inside 80-cell block must be rescued on rollback");
+    let idx = bodies.list.iter().position(|b: &Body| b.id == buried_id).unwrap();
+    let b = &bodies.list[idx];
+    let c0 = bodies.origin.cell(b.pos);
+    assert!(!bodies.ground.stops(c0[0], c0[1], c0[2]), "rescued body center {c0:?} must be in open air");
+    for &p in &b.points {
+        let wp = [b.pos[0] + p[0], b.pos[1] + p[1], b.pos[2] + p[2]];
+        let c = bodies.origin.cell(wp);
+        assert!(!bodies.ground.stops(c[0], c[1], c[2]), "rescued body point {c:?} must not overlap solid");
+    }
+}
