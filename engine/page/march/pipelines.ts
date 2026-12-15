@@ -185,7 +185,7 @@ export function trackCShadeMask(st: MarchState, isUnder: boolean, readback: bool
   | (st.upperWindowEnabled && !isUnder && !readback && !st.fastShadeOn ? 16 : 0)
 }
 
-export function shadeKeyOf(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) { return `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !st.fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (st.fastShadeOn ? 4096 : 0) | (st.autotileOn ? 8192 : 0) | (useStudioPodium && !isUnder && !readback ? 32768 : 0)}:tc${trackCShadeMask(st, isUnder, readback)}` }
+export function shadeKeyOf(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) { return `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !st.fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (st.fastShadeOn ? 4096 : 0) | (st.autotileOn ? 8192 : 0) | (useStudioPodium && !isUnder && !readback ? 32768 : 0) | (st.isPhone && !st.maps ? 65536 : 0)}:tc${trackCShadeMask(st, isUnder, readback)}` }
 
 export function shadeLabel(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) {
   const sr = mirrors && useSplitRefl && !isUnder && !readback
@@ -216,7 +216,7 @@ export function shadeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean
       MIRRORS: mirrors && !isUnder ? 1 : 0,
       SPLIT_REFL: mirrors && useSplitRefl && !isUnder && !readback ? 1 : 0,
       INLINE_REFL: st.isPhone ? 0 : 1,
-      SUN_SHADOW_TRACE: st.isPhone ? 0 : 1,
+      SUN_SHADOW_TRACE: (st.isPhone && st.maps) ? 0 : 1,
       FOGGY: foggy ? 1 : 0,
       NIGHT: night ? 1 : 0,
       UNDERWATER: isUnder ? 1 : 0,

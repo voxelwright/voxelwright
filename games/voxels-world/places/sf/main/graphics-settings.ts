@@ -738,9 +738,9 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     pacing.governor.setRange(nextRange, prev !== tier)
     if (steered()) {
       scale = pacing.governor.scale
-    } else if (!fixed && prev !== tier && (tier === 'min' || features.fastShade) && scale < nextRange.min) {
-      // Switching into `min` / `fastShade` already caps backing pixels to 480k px; do not inherit a lower
-      // manual scale (e.g. 0.5–0.67 from `high`'s 1.6M px canvas) into compounded blurry mush (#1598, #1797).
+    } else if (!fixed && (tier === 'min' || features.fastShade) && scale < nextRange.min) {
+      // `min` / `fastShade` (including Custom Fast mode and restored prefs) already caps backing pixels to 480k px;
+      // enforce its crisp floor so a lower manual scale (e.g. 0.5–0.67 from `high`) never compounds into blurry mush (#1598, #1797).
       scale = nextRange.min
       pacing.governor.pin(scale)
     }

@@ -18,6 +18,7 @@ const { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MED_MIN_SCALE, CRISP_PHONE_MIN_SCAL
 const { worldTakeBudgetMs } = await import('../places/sf/main/frame-budget.ts')
 const { createGpuTimes } = await import('../places/sf/main/frame-gpu-times.ts')
 const { createLocalLights } = await import('../places/sf/main/local-lights.ts')
+const { World } = await import('../../../engine/page/world.ts')
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
@@ -899,6 +900,21 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       phoneSwitchMin.ctrl.graphics.set('min')
       assert.ok(phoneSwitchMin.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
         `switching phone high (manual 0.5) -> min lifts scale to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneSwitchMin.ctrl.scale})`)
+      // Custom Fast mode toggle (keeps base tier 'high'!) must also lift manual 0.5 -> >= 0.90 on phone.
+      const phoneCustomFast = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'high', dpr: 3, cssW: 826, cssH: 378, canTime: false })
+      phoneCustomFast.ctrl.graphics.resolution.set({ auto: false, scale: 0.5 })
+      assert.equal(phoneCustomFast.ctrl.scale, 0.5)
+      phoneCustomFast.ctrl.graphics.resolution.set({ features: { fastShade: true } })
+      assert.ok(phoneCustomFast.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
+        `enabling Custom fastShade on phone lifts manual 0.5 to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneCustomFast.ctrl.scale})`)
+      // Reloading saved manual `min` preferences at 0.5 must also lift to >= 0.90 on phone.
+      const phoneReloadMin = makeCtrl({
+        phone: true, budgetTier: 'phone', tier: 'min', dpr: 3, cssW: 826, cssH: 378, canTime: false,
+        savedRes: { auto: false, scale: 0.5, setup: 'min' },
+      })
+      phoneReloadMin.ctrl.keptGraphics()
+      assert.ok(phoneReloadMin.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
+        `reloading saved manual phone min at 0.5 lifts scale to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneReloadMin.ctrl.scale})`)
 
       // 3c. Selecting 'quality' preset on phone while Dynamic Resolution ON keeps governor active and actively sheds under 20 fps load.
       const phonePreset = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956, canTime: false })
@@ -937,10 +953,38 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
 })
 
 ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, and stale gtaoMs reset on tier switch', () => {
-  // 1. Phone driving takeBudgetMs stays <= 1.5 ms (desktop scales up to 3.25 ms).
+  // 1. Phone driving takeBudgetMs stays <= 1.5 ms (desktop scales up to 3.25 ms), and drainPendingTakes honors urgentTakeBudgetMs.
   assert.equal(worldTakeBudgetMs(0, 0, true), 1.0)
   assert.equal(worldTakeBudgetMs(30, 200, true), 1.5)
   assert.equal(worldTakeBudgetMs(30, 200, false), 3.25)
+  {
+    let fakeNow = 100
+    const origNow = performance.now
+    performance.now = () => fakeNow
+    try {
+      const fakeWorld = {
+        levels: [{}],
+        pendingTakes: Array.from({ length: 5 }, (_, i) => ({ level: 0, sx: i, sz: 0, words: new Uint32Array(16) })),
+        pendingTakeHead: 0,
+        takeBudgetMs: 1.5,
+        urgentTakeBudgetMs: 2.0,
+        uploadBudgetBytes: 1 << 20,
+        frameUploadBytes: 0,
+        streamHint: { eye: [0, 0, 0], dir: [1, 0], speed: 20 },
+        turnBurstActive: false,
+        hasFrustum: false,
+        paged: null,
+        isNearL0Ring: () => true,
+        columnInFrustum: () => true,
+        protectedColumn: () => true,
+        applyAnswer: () => { fakeNow += 1.0 },
+      }
+      const drainedPhone = World.prototype.drainPendingTakes.call(fakeWorld, fakeWorld.takeBudgetMs)
+      assert.equal(drainedPhone, 2, `phone urgent drainPendingTakes must stop at urgentTakeBudgetMs=2.0 ms (drained ${drainedPhone}, not 5)`)
+    } finally {
+      performance.now = origNow
+    }
+  }
 
   // 2. Phone `high` has activeFeatures.gi=true but qualitySpecFor('high', true).gi=false -> local-light quality must be 'medium' (LOCAL_OCCLUDE=0).
   const seenQualities = []

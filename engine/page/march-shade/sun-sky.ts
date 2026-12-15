@@ -89,7 +89,8 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitc
     let s01 = step(r01, d);
     let s11 = step(r11, d);
     let baseVis = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
-    if (L > 2u || (SHADE_CUT & 256u) != 0u) { return baseVis; }
+    // Night moonlight is 8% intensity (MOON_DIRECT): return after updating sunBlock so terraceUpSun stays intact while skipping 12 Vogel/edge loads (#1797).
+    if (L > 2u || (SHADE_CUT & 256u) != 0u || g.day <= 0.01) { return baseVis; }
 
     if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let invNds = -texel / max(nS, 0.18);

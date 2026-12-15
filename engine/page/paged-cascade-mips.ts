@@ -10,6 +10,7 @@ export const DIR_MIP_STRIDE_WORDS = 12
 export const DIR_MIP_VALID_BIT = 0x80000000
 export const MAX_MIP_JOBS_PER_FRAME = 16
 export const MAX_MIP_INVAL_PER_FRAME = 64
+const MIP_RING_SLOTS = 4
 const JOB_WORDS = 16
 const INVAL_WORDS = 4
 const PARAMS_STRIDE_BYTES = 256
@@ -173,6 +174,7 @@ export class GpuCascadeMips {
   private bindGroup?: GPUBindGroup
   private boundPool?: GPUBuffer
   private lastEncoder?: GPUCommandEncoder
+  private ringCursor = 0
   private enabled = true
   private needsPoolClear = true
   private destroyed = false
@@ -228,17 +230,17 @@ export class GpuCascadeMips {
     }, { warmPhase: 'boot', allowSync: true })
     this.paramsBuf = device.createBuffer({
       label: 'paged-cascade-mips-params',
-      size: 5 * PARAMS_STRIDE_BYTES,
+      size: MIP_RING_SLOTS * 5 * PARAMS_STRIDE_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
     this.jobsBuf = device.createBuffer({
       label: 'paged-cascade-mips-jobs',
-      size: MAX_MIP_JOBS_PER_FRAME * JOB_WORDS * 4,
+      size: MIP_RING_SLOTS * MAX_MIP_JOBS_PER_FRAME * JOB_WORDS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
     this.invalBuf = device.createBuffer({
       label: 'paged-cascade-mips-inval',
-      size: MAX_MIP_INVAL_PER_FRAME * INVAL_WORDS * 4,
+      size: MIP_RING_SLOTS * MAX_MIP_INVAL_PER_FRAME * INVAL_WORDS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
     this.claimsBuf = device.createBuffer({
@@ -524,26 +526,33 @@ export class GpuCascadeMips {
       })
     }
 
+    // Allocate a disjoint ring slot in paramsBuf/jobsBuf/invalBuf so multiple outstanding unsubmitted
+    // caller encoders never overwrite one another's staged dispatch descriptors (#1797).
+    const ringSlot = (this.ringCursor++) & (MIP_RING_SLOTS - 1)
+    const jobBase = ringSlot * MAX_MIP_JOBS_PER_FRAME
+    const invalBase = ringSlot * MAX_MIP_INVAL_PER_FRAME
+    const paramBaseBytes = ringSlot * 5 * PARAMS_STRIDE_BYTES
+
     for (let i = 0; i < levelRanges.length; i++) {
       const r = levelRanges[i]!
       const pOff = (i * PARAMS_STRIDE_BYTES) / 4
       this.paramsScratch[pOff + 0] = r.buildCount >>> 0
       this.paramsScratch[pOff + 1] = this.mipBase >>> 0
       this.paramsScratch[pOff + 2] = this.slotCount >>> 0
-      this.paramsScratch[pOff + 3] = r.buildOffset >>> 0
+      this.paramsScratch[pOff + 3] = (jobBase + r.buildOffset) >>> 0
       this.paramsScratch[pOff + 4] = (r.lvIdx + 1) >>> 0
       this.paramsScratch[pOff + 5] = this.stageEpoch >>> 0
-      this.paramsScratch[pOff + 6] = r.invalOffset >>> 0
+      this.paramsScratch[pOff + 6] = (invalBase + r.invalOffset) >>> 0
       this.paramsScratch[pOff + 7] = r.invalCount >>> 0
     }
     if (jobCursor > 0) {
-      this.device.queue.writeBuffer(this.jobsBuf, 0, this.jobsScratch, 0, jobCursor * JOB_WORDS)
+      this.device.queue.writeBuffer(this.jobsBuf, jobBase * JOB_WORDS * 4, this.jobsScratch, 0, jobCursor * JOB_WORDS)
     }
     if (invalCursor > 0) {
-      this.device.queue.writeBuffer(this.invalBuf, 0, this.invalScratch, 0, invalCursor * INVAL_WORDS)
+      this.device.queue.writeBuffer(this.invalBuf, invalBase * INVAL_WORDS * 4, this.invalScratch, 0, invalCursor * INVAL_WORDS)
     }
     if (levelRanges.length > 0) {
-      this.device.queue.writeBuffer(this.paramsBuf, 0, this.paramsScratch, 0, levelRanges.length * (PARAMS_STRIDE_BYTES / 4))
+      this.device.queue.writeBuffer(this.paramsBuf, paramBaseBytes, this.paramsScratch, 0, levelRanges.length * (PARAMS_STRIDE_BYTES / 4))
     }
 
     const ownedEncoder = encoder === undefined
@@ -557,7 +566,7 @@ export class GpuCascadeMips {
     for (let i = 0; i < levelRanges.length; i++) {
       const r = levelRanges[i]!
       const lv = r.lvIdx + 1
-      dynOff[0] = i * PARAMS_STRIDE_BYTES
+      dynOff[0] = paramBaseBytes + i * PARAMS_STRIDE_BYTES
       const lvSlots = directionalMipLevelCount(this.slotCount, lv)
 
       if (r.invalCount > 0) {

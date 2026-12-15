@@ -635,29 +635,56 @@ try {
       [0, 768 * 64, 0, 1, 1, 0, 0],
     ])
 
-    // 4E. #1797: GpuCascadeMips disabled gating (min tier) & caller-supplied GPUCommandEncoder path (zero extra queue.submit).
+    // 4E. #1797: GpuCascadeMips disabled gating (min tier), non-vacuous duplicate-encoder guard,
+    //     and concurrent unsubmitted caller encoders (encA + encB) via disjoint ring slices.
+    const rootRingCyan = applyBrickAttrs(1, -256, 0, 1, 0, bSolidCyan, true)
+    const ringLevels = [
+      makeMapLevel(0, []),
+      makeMapLevel(1, [[0, -256, 0, rootNegY], [1, -256, 0, rootRingCyan]]),
+    ]
     const dispatchesBeforeDisable = cascadeMips.stats.dispatches
     cascadeMips.setEnabled(false)
     cascadeMips.markSector(1, 0, -256, 0, rootNegY)
-    const disabledBuilt = cascadeMips.dispatch(negYLevels, poolBuf, 16)
+    const disabledBuilt = cascadeMips.dispatch(ringLevels, poolBuf, 16)
     const disabledCheck = {
       built: disabledBuilt,
       pending: cascadeMips.stats.pending,
       pendingInval: cascadeMips.stats.pendingInvalidations,
       dispatchesDelta: cascadeMips.stats.dispatches - dispatchesBeforeDisable,
     }
-    cascadeMips.setEnabled(true, negYLevels)
-    const extEnc = device.createCommandEncoder({ label: 'p5-ext-mip-enc' })
+    cascadeMips.setEnabled(true, ringLevels)
+    const extEncA = device.createCommandEncoder({ label: 'p5-ext-mip-enc-a' })
+    const extEncB = device.createCommandEncoder({ label: 'p5-ext-mip-enc-b' })
     const origSubmit = device.queue.submit.bind(device.queue)
     let extraSubmits = 0
     device.queue.submit = (...args) => { extraSubmits++; return origSubmit(...args) }
-    const extBuilt = cascadeMips.dispatch(negYLevels, poolBuf, 16, extEnc)
-    // A second dispatch on the exact same encoder must no-op (prevents jobsBuf/paramsBuf overwrite race).
-    const dupBuilt = cascadeMips.dispatch(negYLevels, poolBuf, 16, extEnc)
+    // Dispatch 1 of 2 pending sectors onto extEncA, then call dispatch AGAIN on extEncA while 1 sector is still pending:
+    // duplicate call MUST return 0 and leave pending === 1 untouched.
+    const extBuiltA = cascadeMips.dispatch(ringLevels, poolBuf, 1, extEncA)
+    const pendingAfterA = cascadeMips.stats.pending
+    const dupBuilt = cascadeMips.dispatch(ringLevels, poolBuf, 1, extEncA)
+    const pendingAfterDup = cascadeMips.stats.pending
+    // Now dispatch the 2nd pending sector onto a second unsubmitted encoder extEncB BEFORE submitting extEncA:
+    // disjoint ring slices ensure both encA (red) and encB (cyan) execute with distinct job descriptors.
+    const extBuiltB = cascadeMips.dispatch(ringLevels, poolBuf, 1, extEncB)
     device.queue.submit = origSubmit
-    origSubmit([extEnc.finish()])
-    const [afterExtEnc] = await queryMips([[0, -256 * 64, 0, 1, 1, 0, 0]])
-    const extEncCheck = { extraSubmits, extBuilt, dupBuilt, valid: afterExtEnc.valid, red: afterExtEnc.albedo[0] }
+    origSubmit([extEncA.finish(), extEncB.finish()])
+    const [afterExtA, afterExtB] = await queryMips([
+      [0, -256 * 64, 0, 1, 1, 0, 0],
+      [64, -256 * 64, 0, 1, 1, 0, 0],
+    ])
+    const extEncCheck = {
+      extraSubmits,
+      extBuiltA,
+      pendingAfterA,
+      dupBuilt,
+      pendingAfterDup,
+      extBuiltB,
+      validA: afterExtA.valid,
+      redA: afterExtA.albedo[0],
+      validB: afterExtB.valid,
+      blueB: afterExtB.albedo[2],
+    }
     const dsMod = device.createShaderModule({
       label: 'p5-vxshader-deferred',
       code: /* wgsl */ `
@@ -799,6 +826,7 @@ try {
       st.canF16 = useF16
       st.behind = false
       st.isPhone = true
+      st.maps = true
       st.fastShadeOn = false
       st.autotileOn = true
       st.gtaoWanted = true
@@ -1214,8 +1242,13 @@ try {
     `out-of-range mip coord (0,768,0) fails closed without aliasing in-range (0,-256,0)`)
   check(sd.disabledCheck.built === 0 && sd.disabledCheck.pending === 0 && sd.disabledCheck.pendingInval === 0 && sd.disabledCheck.dispatchesDelta === 0,
     `GpuCascadeMips setEnabled(false) drains queues and skips all dispatches on min tier (#1797)`)
-  check(sd.extEncCheck.extraSubmits === 0 && sd.extEncCheck.extBuilt === 1 && sd.extEncCheck.dupBuilt === 0 && sd.extEncCheck.valid && sd.extEncCheck.red > 0.80,
-    `GpuCascadeMips encodes onto caller command encoder with 0 extra queue.submit calls and rebuilds on re-enable (#1797)`)
+  check(sd.extEncCheck.extraSubmits === 0
+    && sd.extEncCheck.extBuiltA === 1 && sd.extEncCheck.pendingAfterA === 1
+    && sd.extEncCheck.dupBuilt === 0 && sd.extEncCheck.pendingAfterDup === 1
+    && sd.extEncCheck.extBuiltB === 1
+    && sd.extEncCheck.validA && sd.extEncCheck.redA > 0.80
+    && sd.extEncCheck.validB && sd.extEncCheck.blueB > 0.80,
+    `GpuCascadeMips guards same-encoder reuse (pending=${sd.extEncCheck.pendingAfterDup}) and isolates concurrent unsubmitted encoders encA/encB via ring slots with 0 extra queue.submit (#1797)`)
 
   // Test 5: .vxshader deferred_surface tiers
   const to = result.tierOutputs

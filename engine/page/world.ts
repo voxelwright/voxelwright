@@ -741,6 +741,8 @@ export class World {
    * instead of creating 6-8 ms main-thread spikes in a single frame.
    */
   takeBudgetMs = 0
+  /** Urgent driving upload cap (ms) while `streamHint` is active; phones cap at 2.0 ms to avoid 5+ ms driving spikes (#1797). */
+  urgentTakeBudgetMs = 5.0
   private pendingTakes: Answer[] = []
   private pendingTakeHead = 0
   private answerSendsThisFrame = 0
@@ -4158,7 +4160,7 @@ export class World {
       const nextBytes = nextMsg.words?.byteLength ?? 0
       const isUrgent = Boolean(this.streamHint) && this.pendingTakeHead < urgentEnd
       if (!unlimited && drained > 0) {
-        const msCap = isUrgent ? Math.max(budgetMs, 5.0) : budgetMs
+        const msCap = isUrgent ? Math.max(budgetMs, this.urgentTakeBudgetMs) : budgetMs
         const bytesLimit = isUrgent ? urgentByteCap : byteCap
         if (performance.now() - start >= msCap) break
         if (this.frameUploadBytes >= bytesLimit) break

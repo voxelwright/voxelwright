@@ -697,7 +697,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // Keep sector `take()` uploads unthrottled on desktop (8 ms paced on phones to avoid upload bursts/spikes)
       // while the opaque loading cover is up; apply normal take budgeting once the loader dismisses (#1611).
       const loaderUp = isLoaderDismissed ? !isLoaderDismissed() : false
-      if (seen.near > 0) world.takeBudgetMs = loaderUp ? (pacing.tier === 'phone' ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted, pacing.tier === 'phone')
+      if (seen.near > 0) {
+        const isPhone = pacing.tier === 'phone'
+        world.takeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted, isPhone)
+        world.urgentTakeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : (isPhone ? 2.0 : 5.0)
+      }
       world.update(worldEye)
       if (!podiumActive && seen.near > 0 && now - seen.near >= 3000 && !resetInProgress && getResetWarmFrames() === 0) {
         const newlyLate = world.auditFrustumLateness(worldEye)

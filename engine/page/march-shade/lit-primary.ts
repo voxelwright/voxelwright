@@ -471,8 +471,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     sunBlock = 1e9;
     if (g.sunMaps != 0u) {
       let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, f32(hit.cell.y + 1) + g.sea, ROAD_UNIT);
-      // Night moonlight is 8% intensity (MOON_DIRECT): single-tap shadow lookup avoids 12 Vogel/edge loads per pixel (#1797).
-      if (FAST_SHADE || g.day <= 0.01) { sunny = sunlit(receiver, geomN, hit.level); }
+      if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
       else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
     }
     if (((SHADE_CUT & 512u) != 0u || !SUN_SHADOW_TRACE) && sunny < 0.0) { sunny = 1.0; }
