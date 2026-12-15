@@ -3186,7 +3186,21 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
                 // drawn at the building's eave, storeys up.
                 let roof = (0..w * h).filter(|&k| closed_buf[k] != NONE);
                 let clear = |k: usize| closed_buf[k].min(p.top[place(k)]) >= min_roof[k] + 10;
-                levelled.extend(roof.filter(|&k| clear(k)).map(|k| (place(k) as u32, closed_buf[k])));
+                // A tile's samples reach `over` past its edge. Unless that takes in the whole of a building for the tiles
+                // on both sides of an edge, they may find other levels in it. Such a roof is as scanned at the edge,
+                // where both have the same samples, and level 8 m in.
+                let (wide, over) = ((p.gw - 1) * p.gstep, p.gx0 - tx0);
+                let cut = [(b_low[0], b_high[0], p.gx0), (b_low[1], b_high[1], p.gz0)].iter().any(|&(low, high, edge)| {
+                    [edge, edge + wide].iter().any(|&e| low < e && high >= e && (low < e - over || high >= e + over))
+                });
+                let eased = |k: usize| {
+                    let (x, z) = (tx0 + (i0 + (k % w) as i32) * tstep + 2, tz0 + (j0 + (k / w) as i32) * tstep + 2);
+                    let from_edge = (x - p.gx0).min(z - p.gz0).min(p.gx0 + wide - 1 - x).min(p.gz0 + wide - 1 - z);
+                    let part = if cut { (from_edge - 5).clamp(0, 80) } else { 80 };
+                    let scanned = i32::from(p.top[place(k)]);
+                    (scanned + (i32::from(closed_buf[k]) - scanned) * part / 80) as i16
+                };
+                levelled.extend(roof.filter(|&k| clear(k)).map(|k| (place(k) as u32, eased(k))));
             }
         }
     }
