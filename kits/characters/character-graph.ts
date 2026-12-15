@@ -8,7 +8,7 @@
 // blends, and inertializes real recorded clips without synthesizing full-body procedural poses.
 import type { CanonicalClipKey, CharacterAsset } from '../../engine/page/character-format.ts'
 import { NAMED } from '../../engine/page/moves.ts'
-import { weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from '../../engine/page/people.ts'
+import { isPistolAnimTool, weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from '../../engine/page/people.ts'
 
 /** Cross-fade / inertialization duration (seconds) between locomotion and stance clips. */
 export const CLIP_BLEND_SECONDS = 0.16
@@ -51,6 +51,8 @@ import type { CharacterClipOverride } from '../../engine/page/character-renderer
 
 export interface ClipChoice {
   readonly clip: number
+  /** Blend only the carrying arm over locomotion, leaving the free arm and spine in stride. */
+  readonly lowCarry?: boolean
   readonly loop: boolean
   readonly rate: number
   /** Optional clip end time clamp (seconds) to avoid Mixamo loop-back seams on one-shot actions. */
@@ -239,10 +241,10 @@ export function resolveWeaponLayerClip(asset: CharacterAsset, wa: PersonWeaponAn
     if (aimIdx >= 0) return { clip: aimIdx, loop: true, rate: 1 }
   }
 
-  // The ordinary idle leaves one hand by the thigh. Layer it over walking legs too.
+  // Use the relaxed arm from Idle. The rest of the body keeps its recorded swing.
   if (own && (fam === 'pistol1h' || fam === 'pistol2h')) {
     const idle = pickClipAlias(asset, 'idle')
-    if (idle >= 0) return { clip: idle, loop: true, rate: 1 }
+    if (idle >= 0) return { clip: idle, loop: true, rate: 1, lowCarry: true }
   }
 
   const holdIdx =
@@ -331,9 +333,10 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
       base = { clip: c >= 0 ? c : 0, loop: true, rate: 1 }
     }
   } else if (isMoving) {
-    // Shipped Sprint clips are armed sprints (#1136); unarmed runners play Run faster so arms pump naturally.
-    const armed = Boolean(p.weaponAnim?.tool)
-    if (gait === 3 && asset.clipAliases.sprint !== undefined && (armed || asset.clipAliases.run === undefined)) {
+    // Sprint holds both hands at chest height. Keep the same free-swinging Run
+    // underneath a one-handed carry even as the other layer changes.
+    const braced = p.weaponAnim?.tool && !(p.own && isPistolAnimTool(p.weaponAnim.tool))
+    if (gait === 3 && asset.clipAliases.sprint !== undefined && (braced || asset.clipAliases.run === undefined)) {
       const c = asset.clipAliases.sprint
       base = { clip: c, loop: true, rate: dir * deps.gaitRate(asset, c, pace, SPRINT_REF_PACE) }
     } else if (gait >= 2) {
