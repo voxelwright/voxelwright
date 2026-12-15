@@ -37,11 +37,12 @@ page.on('console', m => {
 })
 page.on('pageerror', e => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
 const shot = async name => {
-  const inspect = name === 'hoshi_wrt' && !has('phone') && !has('quality') && !has('service') && !has('replay')
+  const inspect = name === 'hoshi_wrt' && !has('landscape') && !has('quality') && !has('service') && !has('replay')
   if (!inspect && !has('shots')) return
   const png = await page.screenshot(has('shots') ? { path: join(out, name + '.png') } : {})
   if (inspect) {
     assertStarterPaint(png)
+    if (has('phone')) return
     let previous = png
     for (let i = 0; i < 3; i++) {
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))

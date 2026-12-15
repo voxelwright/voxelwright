@@ -426,7 +426,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.
     // On `min` / `igpu`, `activeMaxCanvasPixels` caps the backing store so the display compositor upscales for free, #811.)
     const dpr = Math.min(devicePixelRatio || 1, 2)
-    const maxPx = Math.min(BUDGET.maxCanvasPixels, previewTsr ? Math.max(activeMaxCanvasPixels, 1280 * 720) : activeMaxCanvasPixels)
+    const maxPx = Math.min(BUDGET.maxCanvasPixels, previewTsr && !phone ? Math.max(activeMaxCanvasPixels, 1280 * 720) : activeMaxCanvasPixels)
     if (laid.w !== lastFitLaidW || laid.h !== lastFitLaidH || dpr !== lastFitDpr || maxPx !== lastFitMaxPx) {
       const capped = capCanvasSize(laid.w * dpr, laid.h * dpr, maxPx)
       fitW = capped[0]
@@ -1150,11 +1150,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     fixedGpuMs,
     steer,
     shedding,
-    // Give the stationary starter inspection a full 720p resolve on low-end desktop defaults.
+    // Temporally resolve the stationary preview. Keep the phone canvas budget and allow 720p on desktop.
     // Never persist a temporary mode or override a player's explicit choice.
     setVehiclePreview(active) {
       if (active) {
-        if (phone || !activeFeatures.fastShade || !hasCompute || getTaaFailed() || upscalePinned ||
+        if (!activeFeatures.fastShade || !hasCompute || getTaaFailed() || upscalePinned ||
           userSetUpscale || savedUpPrefs?.mode != null || upscaleMode !== 'off') return
         previewTsr = true
         upscaleMode = pendingUpscaleMode = 'tsr'

@@ -36,6 +36,20 @@ export function assertStablePaint(first, second) {
 // away from seams and reflections so the checks tolerate differences in exposure and GPU filtering.
 export function assertStarterPaint(png) {
   const { width, height, data } = readPng(png)
+  if (width === 390 && height === 844) {
+    // Portrait phone. A bright spoke or lamp should span its neighbours. Fewer than 1% of the
+    // pixels around the front wheel and lamp may jump by over a quarter of the green range.
+    const green = (x, y) => data[(y * width + x) * 4 + 1]
+    let spikes = 0, paint = 0
+    for (let y = 375; y < 436; y++) for (let x = 127; x < 201; x++) {
+      const mean = (green(x - 1, y) + green(x + 1, y) + green(x, y - 1) + green(x, y + 1)) / 4
+      if (Math.abs(green(x, y) - mean) > 64) spikes++
+      if (data[(y * width + x) * 4 + 2] > green(x, y) + 60) paint++
+    }
+    assert.ok(paint > 300, 'the painted fender must be visible around the wheel')
+    assert.ok(spikes < 74 * 61 * 0.01, `jagged wheel and lamp edges on phone (${spikes} isolated pixels)`)
+    return
+  }
   assert.deepEqual([width, height], [1280, 720])
   const sample = (x, y, w, h, channel) => {
     const values = []
