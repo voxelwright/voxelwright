@@ -711,13 +711,26 @@ export function createTrafficReactive(tc: TrafficShared) {
       const relVx = m.vx - cvx, relVz = m.vz - cvz
       const relSpeed = Math.hypot(relVx, relVz)
       const closing = relVx * nx + relVz * nz
+      const routeBound = !c.model.motor || (tc.racing && c.racer !== undefined)
+      const cooling = now - (c.hitAt ?? -99) <= 0.45
+      if (routeBound && (cooling || (closing <= 0 && gap < 0))) {
+        // Don't queue corrections repeatedly against the same worker pose.
+        const motion = m.ridden ? tc.rideMotion : m.car?.going
+        if (motion?.dt) return
+        // Steering can rotate the nose into the bus even as the centre moves
+        // away. Restore up to one cell of clearance over two 30 Hz frames.
+        const clearance = Math.min(CONTACT_BAND, Math.max(0, CONTACT_BAND - gap))
+        const stop = closing + clearance * 15
+        if (stop > 0) shove(m, -nx * stop, 0, -nz * stop)
+        return
+      }
       if (closing <= 0) return
       const top = m.y + m.thing.size[1] * 0.5
       const hitAt: [number, number, number] = [(m.x + c.x) * 0.5, Math.max(top, c.y + c.model.size[1] * 0.4), (m.z + c.z) * 0.5]
       const force = Math.min(1, Math.max(0.18, relSpeed / 150))
       // A slowly rolling wreck only needs to wake its neighbour at contact.
       if (c.model.motor && !m.ridden && closing < ROLLS && gap > CONTACT_BAND) return
-      if (c.model.motor && !(tc.racing && c.racer !== undefined)) {
+      if (!routeBound) {
         const by = tc.movers[0].ridden ? tc.movers[0] : m
         makeCrashRoom(by.x, by.z, riding, m.thing, now)
         if (c.kind === 'traffic') { const idx = tc.traffic.indexOf(c); if (idx >= 0) tc.traffic.splice(idx, 1); tc.letGo(c); c.kind = 'parked' }
@@ -736,7 +749,7 @@ export function createTrafficReactive(tc: TrafficShared) {
         for (const tCar of tc.traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = now - 2.5
         if (m.ridden || closing > 30) tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing.id })
         if (m.ridden) tc.o.onPlayerCollision?.(closing, [m.x, m.y, m.z], true)
-      } else if (now - (c.hitAt ?? -99) > 0.45) {
+      } else {
         c.hitAt = now
         // Route-bound vehicles never become solver bodies. Only velocity into
         // their face can rebound. A fast scrape must not convert travel along it

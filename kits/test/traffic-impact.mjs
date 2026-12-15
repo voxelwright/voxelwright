@@ -22,9 +22,10 @@ const fleet = id => {
 const sport = fleet('furia'), taxi = fleet('paymo'), parked = fleet('pious')
 const bus = { name: 'bus', long: 122, wide: 26, size: [122, 33, 26] }
 const h = 1 / 120, road = 2400, x = 500, z = 400
+const busSpeed = 139
 const steps = process.argv.includes('--steps')
 
-async function replay(hz, scene) {
+async function replay(hz, scene, scrape) {
   const { exports: core } = await WebAssembly.instantiate(wasm)
   const things = new Map(), kicks = [], crashes = [], impacts = [], hits = []
   let tick = 0, finish, closing
@@ -66,8 +67,8 @@ async function replay(hz, scene) {
   // original approach misses the taxi, so it cannot exercise that handoff.
   const chain = scene === 'chain'
   const delay = scene === 'stall' ? 24 : scene === 'late' ? 8 : 0
-  const heading = chain ? 0.225 : 0.229, start = [x, rider.at[1] + (chain ? 1.5 : 0), z]
-  const motion = chain ? [243, 0, -154, 0, 0, 0] : [257, 0, 34, 0, -0.45, 0]
+  const heading = scrape?.heading ?? (chain ? 0.225 : 0.229), start = [x, rider.at[1] + (chain ? 1.5 : 0), z]
+  const motion = scrape ? [scrape.vx, 0, scrape.vz, 0, 0, 0] : chain ? [243, 0, -154, 0, 0, 0] : [257, 0, 34, 0, -0.45, 0]
   assert.ok(core.bodies_set_pose(rider.id, ...start, ...turnOf(sport, heading, 0), ...motion))
   ingest(core.bodies_flush())
   const alive = {
@@ -106,6 +107,7 @@ async function replay(hz, scene) {
     tc.traffic.push(c)
   }
   tc.reactiveDrive(1 / hz)
+  if (scrape) add(bus, scrape.dx, 28, 0, busSpeed)
   if (scene === 'bus' || scene === 'street') add(bus, -22.2, 34.3, -0.039)
   if (scene === 'street') {
     add(taxi, 115.8, -74.1, 3.123, 30.1)
@@ -120,13 +122,20 @@ async function replay(hz, scene) {
     add(fleet('suv'), 155.4, -80.6, 3.122)
   }
   if (scene === 'wake' || delay) add(taxi, 80, 0, 3.123, 30.1)
+  let overlap = 0, heldPose = false
   let dz = 0, minZ = 0, maxExtra = 0, priorVz = motion[2]
-  for (tick = 1; tick <= (chain ? 78 : 104); tick++) {
+  for (tick = 1; tick <= (scrape ? 240 : chain ? 78 : 104); tick++) {
     const last = rider.at
-    // W + A at the start, W alone by 533.187 s, no handbrake.
-    core.living_drive(rider.id, 1, !chain && tick <= 24 ? -1 : 0, 0, 0, 0)
+    // The recorded approach releases steering by 533.187 s. Sustained scrapes hold the input.
+    core.living_drive(rider.id, scrape?.throttle ?? 1, scrape?.turn ?? (!chain && tick <= 24 ? -1 : 0), 0, 0, 0)
     ingest(core.bodies_advance(h))
     assert.equal(core.bodies_last_steps(), 1)
+    if (scrape) {
+      // Measure at each physics step, including between street updates.
+      const gap = tc.obbOverlap(rider.at[0], rider.at[2], rider.front[0], rider.front[2],
+        sport.long / 2, sport.wide / 2, x + scrape.dx + busSpeed * tick * h, z + 28, 1, 0, bus.long / 2, bus.wide / 2)
+      overlap = Math.max(overlap, -gap)
+    }
     const dx = rider.at[0] - last[0], stepZ = rider.at[2] - last[2]
     // Free travel follows post-step speed to f32 precision. At contact,
     // substep integration and overlap correction can both add to this residual.
@@ -149,6 +158,13 @@ async function replay(hz, scene) {
       // The street indexes pending and landing cars too, at their last street pose.
       for (const c of vehicles.records) if (c) tc.allVehicleGrid.insertPoint(c.slotIdx, c.x, c.z)
       tc.reactiveDrive(1 / hz)
+      if (scrape && !heldPose && kicks.length > hits.length) {
+        // A late worker can leave the same pose on screen for several frames.
+        const count = kicks.length
+        for (let i = 0; i < Math.ceil(hz * 0.15); i++) tc.reactiveDrive(1 / hz)
+        assert.equal(kicks.length, count, 'no repeated separation kicks on a stale pose')
+        heldPose = true
+      }
       if (tc.pending.size && !finish) await new Promise(setImmediate)
       // A headless spawn has no worker round trip. Keep the minimum measured
       // lag deterministic on a busy host after the first immediate wake.
@@ -161,7 +177,7 @@ async function replay(hz, scene) {
     }
     priorVz = stepZ / h
   }
-  return { dz, minZ, maxExtra, kicks, hits, crashes, impacts, closing, speed: rider.state.horizontalSpeed }
+  return { overlap, dz, minZ, maxExtra, kicks, hits, crashes, impacts, closing, speed: rider.state.horizontalSpeed }
 }
 
 const results = []
@@ -217,4 +233,27 @@ for (const { free, bus, street, chain, wake, late, stall } of results) {
 }
 const offsets = results.map(({ street }) => street.dz)
 assert.ok(Math.max(...offsets) - Math.min(...offsets) < 1, 'scrape ends within one cell across frame rates')
-console.log('traffic-impact: 7 scenarios at 3 presentation rates passed')
+
+// Maintain throttle or steer into the bus beyond the initial impact.
+const scrapes = [
+  { heading: 0.03, vx: 150, vz: 4.5, dx: 20, throttle: 1, turn: 0.3 },
+  { heading: 0.05, vx: 250, vz: 12.5, dx: 40, throttle: 1, turn: 0 },
+  { heading: 0.03, vx: 250, vz: 8, dx: 40, throttle: 1, turn: 0.5 },
+  { heading: 0.03, vx: 195, vz: 6, dx: 20, throttle: 0.3, turn: 0.2 },
+]
+for (const hz of [30, 60, 120]) {
+  let worst = 0
+  for (const scrape of scrapes) {
+    const run = await replay(hz, 'scrape', scrape)
+    worst = Math.max(worst, run.overlap)
+    assert.ok(run.overlap <= 1, `${hz} Hz turn ${scrape.turn}: bus overlap ${run.overlap} exceeds one cell`)
+    assert.ok(run.minZ > -sport.wide / 2, 'continued contact cannot fling the rider away')
+    assert.ok(run.kicks.length > run.hits.length && run.hits.length > 0, 'contact persists between impacts')
+    assert.equal(run.hits.length, run.crashes.length)
+    for (let i = 1; i < run.hits.length; i++) {
+      assert.ok((run.hits[i][0] - run.hits[i - 1][0]) * h >= 0.45 - 1e-9, 'damage stays on cooldown')
+    }
+  }
+  console.log(`${hz} Hz, largest sustained bus overlap: ${worst.toFixed(3)} cells`)
+}
+console.log('traffic-impact: 11 scenarios at 3 presentation rates passed')
