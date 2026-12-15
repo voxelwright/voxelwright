@@ -2033,7 +2033,7 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
         p.roofs.clear();
         p.roof_boxes.clear();
     }
-    let mut levelled: Vec<(u32, i16)> = Vec::new();
+    let mut levelled: Vec<(u32, i16, i16)> = Vec::new(); // where, as scanned, as levelled
     ROOF_SCRATCH.with(|cell| {
     let mut sc = cell.borrow_mut();
     let RoofRepairScratch {
@@ -3200,10 +3200,13 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
                     let scanned = i32::from(p.top[place(k)]);
                     (scanned + (i32::from(closed_buf[k]) - scanned) * part / 80) as i16
                 };
-                levelled.extend(roof.filter(|&k| clear(k)).map(|k| (place(k) as u32, eased(k))));
+                levelled.extend(roof.filter(|&k| clear(k)).map(|k| (place(k) as u32, p.top[place(k)], eased(k))));
             }
         }
     }
     });
-    for (at, height) in levelled { p.top[at as usize] = height; }
+    // Outlines overlap at some party walls. A sample that a later building has since written is that building's.
+    for (at, scanned, height) in levelled {
+        if p.top[at as usize] == scanned { p.top[at as usize] = height; }
+    }
 }

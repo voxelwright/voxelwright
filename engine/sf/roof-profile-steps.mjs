@@ -136,6 +136,9 @@ export const ROOFS = [
   { name: 'control: a real stepped roof', at: [503900, 701860] },
   { name: 'control: a real spire', at: [525800, 667420] },
 ]
-/** A person takes a deck for level when only the edges of what stands on it differ: an edge or two in seven samples. */
+/**
+ * The outline of what stands on a deck counts as broken, and cannot be level: a 2 m box every 6 m takes a seventh of the
+ * deck round it. Terraces over open deck are what a person sees, and take it past that.
+ */
 export const MOST_BROKEN = 0.15
 export const MOST_LOST = 0.02
