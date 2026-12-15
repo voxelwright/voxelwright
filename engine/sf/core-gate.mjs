@@ -192,8 +192,32 @@ export function exteriorPointsFromHms(hms, restBox) {
   return Float32Array.from(pts)
 }
 
+// A phone level can represent an entire flat panel with two faces. Their
+// centroids alone leave the core with no nearby surface at the panel edges.
+// Sample the same triangle in 25 mm pack coordinates until each piece fits
+// within one 100 mm cell. Bisect the longest edge to handle thin slivers.
+function samplePanel(pts, a, b, c, cw, cd) {
+  if (pts.length >= 3 * 1_000_000) throw new Error('exterior surface exceeds the core gate sample budget')
+  const ab = edgeLength2(a, b), bc = edgeLength2(b, c), ca = edgeLength2(c, a)
+  const longest = Math.max(ab, bc, ca)
+  if (longest > 4 * 4) {
+    if (!Number.isFinite(longest)) throw new Error('invalid exterior triangle in core gate')
+    if (bc === longest) [a, b, c] = [b, c, a]
+    else if (ca === longest) [a, b, c] = [c, a, b]
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+    samplePanel(pts, a, mid, c, cw, cd)
+    samplePanel(pts, mid, b, c, cw, cd)
+    return
+  }
+  pts.push((a[0] + b[0] + c[0]) / 12 + cw / 2, (a[1] + b[1] + c[1]) / 12, (a[2] + b[2] + c[2]) / 12 + cd / 2)
+}
+
+function edgeLength2(a, b) {
+  return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+}
+
 /**
- * Extracts coarse-frame exterior surface centroids from an assembled `car.glb` + `car.json`
+ * Extracts coarse-frame exterior surface samples from an assembled `car.glb` + `car.json`
  * (`outside` + optional `pane_*` nodes, mapped via `huskModelMatrix`: `packPos / 4 + [cw/2, 0, cd/2]`).
  */
 export function exteriorPointsFromAssembled(glbBytes, manifest, coarseSize) {
@@ -211,17 +235,13 @@ export function exteriorPointsFromAssembled(glbBytes, manifest, coarseSize) {
       const a = frame.point(p.positions[i0 * 3], p.positions[i0 * 3 + 1], p.positions[i0 * 3 + 2])
       const b = frame.point(p.positions[i1 * 3], p.positions[i1 * 3 + 1], p.positions[i1 * 3 + 2])
       const c = frame.point(p.positions[i2 * 3], p.positions[i2 * 3 + 1], p.positions[i2 * 3 + 2])
-      pts.push(
-        (a[0] + b[0] + c[0]) / 12 + cw / 2,
-        (a[1] + b[1] + c[1]) / 12,
-        (a[2] + b[2] + c[2]) / 12 + cd / 2,
-      )
+      samplePanel(pts, a, b, c, cw, cd)
     }
   }
   return Float32Array.from(pts)
 }
 
-/** Extracts coarse-frame exterior surface centroids from an HSK1 pack's top level (`outside` + `pane_*`). */
+/** Extracts coarse-frame exterior surface samples from an HSK1 pack's top level (`outside` + `pane_*`). */
 export function exteriorPointsFromHuskPack(packBytes, coarseSize) {
   const { levels } = decodeHuskPack(packBytes)
   const top = levels[0]
@@ -235,11 +255,7 @@ export function exteriorPointsFromHuskPack(packBytes, coarseSize) {
       const a = idx[t * 3] * PACK_VERTEX_FLOATS
       const b = idx[t * 3 + 1] * PACK_VERTEX_FLOATS
       const c = idx[t * 3 + 2] * PACK_VERTEX_FLOATS
-      pts.push(
-        (v[a] + v[b] + v[c]) / 12 + cw / 2,
-        (v[a + 1] + v[b + 1] + v[c + 1]) / 12,
-        (v[a + 2] + v[b + 2] + v[c + 2]) / 12 + cd / 2,
-      )
+      samplePanel(pts, v.subarray(a, a + 3), v.subarray(b, b + 3), v.subarray(c, c + 3), cw, cd)
     }
   }
   return Float32Array.from(pts)

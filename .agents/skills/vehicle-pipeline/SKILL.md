@@ -14,11 +14,20 @@ Use **Car Factory** (`factory_car_create`, `engine/factory/workflows/car.json`, 
 3. **Car assembler (`engine/sf/assemble/run.mjs`, `engine/sf/assemble/nodes.json`, `engine/sf/interior-kit.mjs`, `engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`)**: paint, mask map for glass and lamps, arch wheels (`wheel_build.py`, `wheelview.py`), 12-bit octahedral normal maps (`engine/sf/oracle-diff.mjs` `vertexTangentFrames`), 10 cm coarse core, and output gates.
 4. **Game pack & Valet portraits (`engine/sf/husk-pack.mjs`, `engine/sf/husk-read.mjs`, `engine/sf/valet-podium.mjs`, `engine/sf/workbench.mjs`)**: packs desktop (`car.bin`) and phone (`car.phone.bin`) HSK1 bundles, stages them on the warm Asset Workbench podium (`workbench.mjs serve|load|shot`), and photographs Valet portraits (`valet-podium.mjs`).
 
+## Blender refinement before approval
+
+1. Ask for the owner's private photos. Keep originals, generated images and model files outside git. Use the existing brand from `factory_brands`. For Nano Banana 3 use Antigravity CLI for images only. Check `factory_workflow` before creating a job. Reuse a version with `sheet`, `nowheels` and `key` set to `import`, or fork the car workflow and set those steps to `import` first. Use the workflow prompts and supply the three files with `factory_step_import`. Check paid steps and the owner's scope, then reuse one `intent` on retries. A completed mesh can be reused without another paid call.
+2. At review, call `factory_job_refinement` with the job ID, approved in-game `markings` and any additional generated `studies`. Give a fresh GPT-6.3 Astra task with persistent reasoning the returned private brief and manifest. The tool only prepares files. Start from the measured `source/car.glb` and inspect it against every original and generated view. Record the five most visible issues before editing.
+3. Follow [the Blender brief](../../../engine/factory/refine.md) for bodywork and paint, fitted cabin and doors, reusable wheels, four fitted lamps and in-game branding. Resolve conflicts in favour of the original photos. Identify inferred details. Keep editable and game exports separate.
+4. Compare the original Factory export, refined master and both game packs from matching viewpoints. A studio GLB still needs a flat packable export, its own core, the separate wheel and fresh checks. `factory_job_add` uses the job's own outputs. Verify the actual files before adding a car.
+
 ## Retired Gen 2 HMS1 pipeline (#1601)
 
 The legacy Gen 2 curve-sliced HMS1 baking scripts and per-car cut specs were retired in #1601. Reusable helpers (`readGlb` in `engine/sf/glb-read.mjs`, `standingOut` in `engine/sf/standing-out.mjs`, `bakeHeroRimCenter` in `engine/sf/wheel-rim.mjs`, and `WHEEL_PRESETS` in `engine/sf/hero-vehicles.mjs`) remain active for Car Factory, wheels, and voxel fleet tooling.
 
 ## Checks
+
+Review the paired export from `husk-pack.mjs --phone-out`. A desktop file over 25 MiB needs a smaller exterior normal map, which can change reflections. Inspect both badges, including rear plate clearance, and photograph each door alone and together with `workbench.mjs shot --doors leftRad,rightRad` on the actual export.
 
 - `node engine/test/factory.mjs` — Car Factory workflow, runner, queue, and MCP checks.
 - `node engine/test/husk-pack.mjs` and `node engine/test/husk-car.mjs` — HSK1 pack round-trip and runtime decoding.

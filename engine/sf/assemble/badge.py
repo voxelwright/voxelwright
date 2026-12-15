@@ -297,6 +297,10 @@ def plate_lip(S, end, lamps):
     inset = depth[:, [0, 4]].min(axis=1) - depth[:, 2]
     for i in np.flatnonzero(step >= 20)[::-1]:
         if i >= 6 and np.median(inset[i - 6:i + 1]) > 8:
+            # The 20 mm stencil can span the same sharp step twice. Use the
+            # first sample over its lip, including when the rise took one bin.
+            if (depth[i + 1, 1:4] - depth[i, 1:4]).min() >= 20:
+                return float(y[i + 1])
             return float(y[i + 2])
     return None
 

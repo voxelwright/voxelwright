@@ -91,12 +91,11 @@ function pushBox(out, x0, x1, y0, y1, z0, z1, step = 0) {
 }
 
 /** Builds a synthetic watertight car-shaped mesh with empty wheel arches in assembler metres (x forward, y up, z right). */
-function buildSyntheticAssembledCar(occupants) {
+function buildSyntheticAssembledCar(occupants, s = 0.20) {
   // Car length = 4.6 m (46 coarse cells), width = 1.8 m (18 coarse cells), height = 1.44 m (15 coarse cells).
   // Car body floor sits at y = 0.25 m above tyre bottom (ground y = 0).
   // Wheel arches carved at front x = +1.35 m and rear x = -1.35 m (radius = 0.34 m, width = 0.24 m).
   const out = { pos: [], idx: [], uvs: [] }
-  const s = 0.20
   // 1. Center chassis spine running full length between left/right wheel wells (x in [-2.30, +2.30], |z| <= 0.50 m).
   pushBox(out, -2.30, 2.30, 0.25, 0.85, -0.50, 0.50, s)
   // 2. Upper beltline & fenders running full width ABOVE the wheel arches (y in [0.76, 0.96], |z| <= 0.90 m).
@@ -386,6 +385,11 @@ test('assembled GLB -> core.mjs -> coregate.mjs emits a fine-skin-free core that
 
   const direct = gateAssembledCar({ record: built.record, glbBytes, manifest })
   assert.equal(direct.pass, true, `expected assembled gate to pass: ${direct.why} (${JSON.stringify(direct.rows)})`)
+
+  // The same flat panels can be just two triangles each in a reduced level.
+  const sparse = buildSyntheticAssembledCar(undefined, 0)
+  const reduced = gateAssembledCar({ record: built.record, glbBytes: sparse.glbBytes, manifest })
+  assert.equal(reduced.pass, true, `unchanged panels at lower detail: ${reduced.why}`)
 
   // Also test the CLI stage wrappers (`assemble/core.mjs` + `assemble/coregate.mjs`) on disk.
   const tmp = mkdtempSync(join(tmpdir(), 'vw-coarse-core-'))
