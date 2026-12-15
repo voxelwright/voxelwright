@@ -415,8 +415,9 @@ export function warmSparseVis(st: MarchState, mirrors: boolean, far: boolean, is
 }
 
 export function warmVis(st: MarchState, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false) {
-  if (!st.hasCompute || !st.visModNow || isUnder) return
-  warmSparseVis(st, mirrors, far, isUnder, foliageWarp)
+  if (!st.hasCompute || !st.visModNow) return
+  if (isUnder && (mirrors || far || foliageWarp)) return
+  if (!isUnder) warmSparseVis(st, mirrors, far, false, foliageWarp)
   const k = visKeyOf(st, mirrors, far, isUnder, foliageWarp)
   if (st.visPipelines.has(k) || st.visMaking.has(k)) return
   const of = st.visModNow
@@ -776,6 +777,10 @@ export function createLayouts(st: MarchState): void {
 }
 
 export async function bootPipelines(st: MarchState, dive: boolean) {
+  const diveFailed = (error: unknown) => {
+    console.warn('Underwater warmup failed. Retrying on approach to water.', error)
+    return null
+  }
   st.bootMirrorsOnly = Boolean(st.bootMirrorsRequested && !st.behind && !st.podiumBoot && st.deferNonCritical)
   st.bootMirrors = (!st.deferMirrors && !st.deferNonCritical) || st.bootMirrorsOnly
   // Keep `USE_GTAO = 1` in `march-shade` whenever GTAO is wanted (even while `createGtao()` is deferred),
@@ -799,7 +804,7 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
     withShader(st.device, 'march-shade', shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, false, st.canGroundTrails), async (mod) => {
       const [[mirrorsPipe, plainPipe], under] = await Promise.all([
         shading(st, mod, !st.bootMirrors, st.initUseGtao, st.initUseSplitRefl, st.bootMirrorsOnly),
-        dive ? shadingAs(st, mod, false, false, true, true) : null,
+        dive ? shadingAs(st, mod, false, false, true, true).catch(diveFailed) : null,
       ])
       return { mod, mirrorsPipe, plainPipe, under }
     }),
@@ -811,7 +816,7 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
           const [plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors] = await Promise.all([
             makeVisPipeline(st, mod, false, false, false),
             st.bootMirrors ? makeVisPipeline(st, mod, true, false, false) : Promise.resolve(null),
-            dive ? makeVisPipeline(st, mod, false, false, true) : null,
+            dive ? makeVisPipeline(st, mod, false, false, true).catch(diveFailed) : null,
             bootSparseVis ? makeVisCoarsePipeline(st, mod, false, false, false) : Promise.resolve(null),
             bootSparseVis ? makeVisFlatPipeline(st, mod, false, false, false) : Promise.resolve(null),
             bootSparseVis ? makeVisEdgePipeline(st, mod, false, false, false) : Promise.resolve(null),

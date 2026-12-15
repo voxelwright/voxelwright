@@ -122,6 +122,11 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, reflPbrGlow, surfMet);
   if (authoredEmi) { col += emiTint * (surfGlow * 3.2); }`
     : 'var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(surfGlow, 0.0, sign), surfMet);'}
+  // This evaluator also shades primary submerged hits. Keep the nearby
+  // light list there without tracing a second set of shadow rays.
+  if (UNDERWATER && NIGHT && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && hit.t < 1600.0) {
+    col += evalLocalLights(p, n, rd, albedo, surfRough, 0.0, 0.0, false, hit.t);
+  }
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     if (sign${world.options.pagedCore ? ' && !authoredEmi' : ''}) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }

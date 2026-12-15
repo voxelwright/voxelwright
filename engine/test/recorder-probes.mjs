@@ -704,8 +704,8 @@ test('a pause inside a stalled frame preserves the active part and the uncapped 
   frame(27907)
   doc.hidden = false
   doc.dispatch('visibilitychange')
-  now += 2000
-  frame(2000)
+  now += 1500
+  frame(1500)
   assert.equal(rec.summary().stalls, 0)
   assert.equal(rec.summary().worstGapMs, 16)
   now += 27907
@@ -741,4 +741,26 @@ test('a recorder attached in a background tab suppresses throttled frames (#1820
   } finally {
     rec.dispose()
   }
+})
+
+for (const resumed of [false, true]) test(`a long stall crossing the tab grace period keeps its active tail (resumed=${resumed})`, t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const { deps, doc } = makeDeps()
+  const rec = createRecorder(deps)
+  t.after(() => rec.dispose())
+  now = 5000
+  rec.frame(0.016, 16, now)
+  doc.hidden = true
+  doc.dispatch('visibilitychange')
+  now += 10000
+  doc.hidden = false
+  doc.dispatch('visibilitychange')
+  if (resumed) rec.frame(0.1, 11000, now + 1000)
+  const gap = resumed ? 9000 : 15000
+  now += resumed ? 10000 : 5000
+  rec.frame(0.1, gap, now)
+  assert.equal(rec.summary().stalls, 1)
+  assert.equal(rec.summary().worstGapMs, resumed ? 8500 : 3500)
+  assert.equal(rec.anomalies.find(a => a.kind === 'frame_stall').detail.frameGapMs, gap)
 })

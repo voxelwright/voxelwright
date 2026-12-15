@@ -263,8 +263,11 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       // Without a timestamp we cannot split a legacy menu transition.
       const unknownEdge = !interrupted && paused !== wasPaused
       if (!interrupted) wasPaused = paused
+      // A delayed refresh may span both the hidden interval and a real
+      // foreground stall. Suppress only the time through the resume grace.
       let from = now - gapMs
-      let skip = hidden || p.resting || unknownEdge || (hiddenUntil > 0 && from < hiddenUntil)
+      if (hiddenUntil > 0) from = Math.max(from, hiddenUntil)
+      let skip = hidden || p.resting || unknownEdge
       if (activeHolds.size > 0 || holdUntil > 0 || holdSpanned) {
         const held = isHeld(performance.now())
         if (holdSpanned) from = Math.max(from, lastHoldEndedAt)

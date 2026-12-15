@@ -110,6 +110,28 @@ try {
       await page.evaluate(() => { engine.pose.y = 5 })
       await page.waitForFunction(() => !engine.march.under)
     }
+    if (!cycle && hour === 19) {
+      // Look at the bed from two metres up. A red point at the eye must
+      // light it even with the lean shading path and no local shadow rays.
+      const frame = await page.evaluate(ground => {
+        engine.pose.y = Math.min(-1.01, ground + 2)
+        engine.pose.pitch = -1.45
+        return engine.frames
+      }, boot.ground)
+      await page.waitForFunction(f => engine.march.under && engine.frames > f + 12, frame, { timeout })
+      const { rgb: [dark] } = await seen(page)
+      const added = await page.evaluate(() => {
+        const lights = engine.march.localLights, finish = lights.finishFrame
+        lights.finishFrame = function () {
+          lights.addPoint(lights.eyeX, lights.eyeY, lights.eyeZ, 30, 0, 0, 100, 40, 0, 1000)
+          return finish.call(lights)
+        }
+        return engine.frames
+      })
+      await page.waitForFunction(f => engine.frames > f + 12, added, { timeout })
+      const { rgb: [lit] } = await seen(page)
+      check(lit > dark + 0.03, `seabed responds to local light, red ${dark.toFixed(3)} → ${lit.toFixed(3)}`)
+    }
     await page.close()
   }
 } catch (err) { failures.push(err.stack) }

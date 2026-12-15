@@ -76,6 +76,7 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
     warmSparseVis(st, true, false, false)
   }
   st.shadePipelines.clear()
+  st.diveWarmFormat = undefined
   st.shadeMaking.clear()
   st.coldShadeToken++
   st.coldShadePending = false

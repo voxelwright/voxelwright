@@ -1141,8 +1141,13 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
   // passes must actually run before the first playable frame (#1820).
   const underUses = [], underCompiles = []
   let submitted = false, drained = false
+  let bedShader = ''
   const diveDev = {
     ...dev1796,
+    createShaderModule(desc) {
+      if (desc.code.includes('fn litReflect(')) bedShader = desc.code.split('fn litReflect(')[1].split('fn net(')[0]
+      return dev1796.createShaderModule(desc)
+    },
     queue: {
       ...dev1796.queue,
       submit() { submitted = underUses.length === 2 },
@@ -1182,6 +1187,8 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     'underwater visibility and shading were compiled asynchronously and exercised before play')
   check(drained && underUses[1]?.constants?.FAST_SHADE === 1,
     'the lean underwater draw was submitted and its queue fence resolved before handoff')
+  check(underUses[1]?.constants?.NIGHT === 1 && bedShader.includes('evalLocalLights('),
+    'the shared underwater shader keeps local illumination on submerged surfaces')
   markLoaderDismissed(diveDev)
   underCompiles.length = 0
   for (const fastShade of [true, false]) {
@@ -1197,6 +1204,41 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
   check(!underCompiles.length && underUses.length === 10 && underUses.every((pipe, i) => pipe === underUses[i % 2]),
     'day and night dives across graphics changes reuse both exercised pipelines with no late compiles')
   dive.destroy()
+
+  // A world that didn't prewarm, or lost the optional compile, still
+  // prepares both passes asynchronously as the camera reaches the water.
+  for (const failures of [0, 1, 2]) {
+    let attempts = 0
+    const fallbackDev = {
+      ...diveDev,
+      async createRenderPipelineAsync(desc) {
+        if (desc.label.includes(' under') && ++attempts <= failures) throw new Error('test dive rejection')
+        return diveDev.createRenderPipelineAsync(desc)
+      },
+    }
+    underCompiles.length = 0
+    const fallback = await marcher(fallbackDev, target.format, pagedWorld, false, false, target.size, {
+      warmUnderwater: failures > 0, deferNonCritical: true,
+    })
+    fallback.warmSecondary()
+    await fallback.whenWarm()
+    fallback.draw(fallbackDev.createCommandEncoder(), target, { ...view, eye: [100, 5, 100] }, SHADOWS, 0)
+    await fallback.whenWarm()
+    if (failures === 2) {
+      fallback.draw(fallbackDev.createCommandEncoder(), target, { ...view, eye: [100, 5, 100] }, SHADOWS, 0)
+      await fallback.whenWarm()
+      check(attempts === 2, 'a repeatedly rejected optional compile does not retry every frame')
+      fallback.destroy()
+      continue
+    }
+    check(underCompiles.includes('createComputePipelineAsync') && underCompiles.includes('createRenderPipelineAsync'),
+      'both dive pipelines ready on approach after ' + (failures ? 'a rejected warmup' : 'a boot without warmup'))
+    underCompiles.length = 0
+    fallback.under = true
+    fallback.draw(fallbackDev.createCommandEncoder(), target, view, SHADOWS, 0)
+    check(!underCompiles.length, 'crossing reuses the fallback pipelines')
+    fallback.destroy()
+  }
 
   // 7d. createEnvProbe caches prefilter pipeline per GPUDevice across tier resizes (128 -> 64 -> 128).
   const envDev = { ...dev1796 }

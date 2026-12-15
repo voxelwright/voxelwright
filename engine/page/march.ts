@@ -1159,10 +1159,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     warmSecondary() { return warmSecondary(st) },
     updateEnvProbe(encoder, worldPos, opts) { return updateEnvProbe(st, encoder, worldPos, opts) },
   }
+  if (dive.vis) st.visPipelines.set(visKeyOf(st, false, false, true), dive.vis)
+  if (dive.shade) st.shadePipelines.set(shadeKeyOf(st, false, false, true, true), dive.shade)
   if (dive.vis && dive.shade) {
-    st.visPipelines.set(visKeyOf(st, false, false, true), dive.vis)
-    st.shadePipelines.set(shadeKeyOf(st, false, false, true, true), dive.shade)
-    await warmUnderwater(st)
+    try { await warmUnderwater(st) }
+    catch (error) { console.warn('Underwater warmup draw failed', error) }
   }
   return st.self
 }

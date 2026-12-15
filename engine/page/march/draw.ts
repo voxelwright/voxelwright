@@ -88,6 +88,15 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
   }
 
+  // Studio, portals and replacement shaders may have no boot pair.
+  // The ordinary SF loader has already populated both caches.
+  // Try once per target format, even if the driver rejects a pipeline.
+  if (!isReadback && !wantUnder && !podiumFast && st.secondaryWarmStarted && rawView.eye[1] < 24 && st.diveWarmFormat !== targetFormat) {
+    st.diveWarmFormat = targetFormat
+    warmVis(st, false, false, true)
+    warmShadeWith(st, false, false, true, true, false, undefined, targetFormat)
+  }
+
   const allocSize = to.allocSize ?? to.size
   const w = Math.max(1, to.size[0]), h = Math.max(1, to.size[1])
 
