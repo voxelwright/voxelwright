@@ -5,9 +5,8 @@ description: Versions, verified recipes and limits for Jolt Physics in JavaScrip
 
 # Jolt Physics (JS/wasm)
 
-Adopted in #74: `jolt-physics` 1.1.1 (published October 23, 2026), the wasm build of Jolt
-by Jorrit Rouwe. The home's adapter is `home/src/engine/jolt.ts` (promoted from the bench,
-`home/bench/physics/jolt.ts`). Verified November 8, 2026 in Node 25.1 and in headless Chrome
+Adopted in #74 for the retired Village home prototype: `jolt-physics` 1.1.1 (published October 23, 2026), the wasm build of Jolt
+by Jorrit Rouwe. Verified November 8, 2026 in Node 25.1 and in headless Chrome
 on an M1 Pro, single thread.
 
 Primary sources: the bindings' IDL and examples at
@@ -22,9 +21,8 @@ names). Check the IDL before assuming a C++ method is exposed.
   `/wasm` loads `jolt-physics.wasm.wasm` (1.98 MB raw, 735 KB gzip). Use `/wasm`
   in the browser. Multithread builds need SharedArrayBuffer, so cross-origin
   isolation (COOP/COEP), which the home does not have.
-- Both need `'wasm-unsafe-eval'` in the page CSP. `home/vite.config.ts` adds it to every
-  page but one opened with `?physics=0` (physics is on by default since November 8, 2026;
-  one middleware owns the dev policy; `server.headers` is
+- Both need `'wasm-unsafe-eval'` in the page CSP (added in the retired home Vite config for every
+  page except `?physics=0`; one middleware owned the dev policy because `server.headers` is
   applied at send time and would overwrite a middleware's choice). A CSP change needs the
   seven-lens review (Sentinel).
 - Load the wasm in Vite with `initJolt({ locateFile: () => url })` and
@@ -32,8 +30,8 @@ names). Check the IDL before assuming a C++ method is exposed.
   (2.0 MB, 761 KB gzip) and the glue as their own lazy chunk.
 - In Node (the street's world process, #118) `initJolt()` with no `locateFile` finds the wasm
   beside the package's script. `loadJolt()` chooses by `typeof document`, so never define a
-  stand-in `document` in Node. `World` loads there through Vite's in-process module runner
-  (`server.ssrLoadModule`), as `home/scripts/check-engine-no-page.mjs` does: it is written for a
+  stand-in `document` in Node. `World` loaded there through Vite's in-process module runner
+  (`server.ssrLoadModule`): it was written for a
   bundler (imports without extensions, parameter properties), which Node alone refuses.
 - Cold load: about 75 ms in Node, 40 to 48 ms in the page (fetch and compile).
 
@@ -100,7 +98,7 @@ names). Check the IDL before assuming a C++ method is exposed.
   `mSliderAxis1/2`, `mNormalAxis1/2`, limits) driven by `SetMotorState(EMotorState_Velocity)`,
   `SetTargetVelocity` and `GetMotorSettings().mMax/MinForceLimit`; dynamic bodies get LinearCast.
 - Kinematic bodies make no contacts with statics, so a walking capsule reports no floor
-  contact: footsteps come from the stride (`home/src/engine/world.ts`).
+  contact: footsteps came from the stride in the home world loop.
 - In the page: 70 to 74 bodies (31 home things as compounds of 1279 boxes, the pinball
   table, light toys, 3 villagers) step in 0.2 to 0.3 ms median, 0.4 ms p95 per frame
   (performance.now resolution is 0.1 ms there), main thread. Statics on the non-moving layer

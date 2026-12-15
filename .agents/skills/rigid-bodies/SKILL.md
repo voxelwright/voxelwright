@@ -6,7 +6,7 @@ description: How loose things move, touch and come apart in Voxelwright's own en
 # Rigid bodies, contacts and destruction
 
 Version 1, 2026-12-01 (#304). A discipline skill: the mechanics and the engineering judgment, not a library's
-API. Jolt appears only in the paused `home/` (see `jolt-physics`); the active engine uses none. For tyres,
+API. Jolt appeared only in the retired Village home (see `jolt-physics`); the active engine uses none. For tyres,
 suspension and car handling see `vehicle-dynamics`; for wasm hot loops see `rust-wasm-core`; fixed steps, float
 determinism and performance budgets have their own discipline skills (#304) and are only touched here.
 

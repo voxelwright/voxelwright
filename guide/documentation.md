@@ -13,7 +13,7 @@ Five checks run in `npm run check -- --ci`:
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 
-Run `npm ci --prefix home` once for the repository's TypeScript parser. Then, from the root:
+Run `npm ci --prefix engine --ignore-scripts` once for the repository's TypeScript parser. Then, from the root:
 
 ```sh
 node scripts/skills.mjs check       # skill frontmatter and symlinks

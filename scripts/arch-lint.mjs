@@ -24,20 +24,17 @@ const SOURCE_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs
 const SKIP_DIRS = new Set(['node_modules', 'target', '.git', '.check', 'dist', 'dist-sf'])
 
 function loadTypeScript() {
-  for (const candidate of [
-    join(REPO_ROOT, 'engine', 'package.json'),
-    join(REPO_ROOT, 'home', 'package.json'),
-  ]) {
-    if (!existsSync(candidate)) continue
+  const candidate = join(REPO_ROOT, 'engine', 'package.json')
+  if (existsSync(candidate)) {
     try {
       const req = createRequire(candidate)
       return req('typescript')
     } catch {
-      // Try next workspace package.
+      // Fall through to error message.
     }
   }
   throw new Error(
-    'arch-lint: could not load "typescript" from engine/node_modules or home/node_modules. Run `npm ci --prefix engine --ignore-scripts` or `node scripts/worktree-link.mjs`.',
+    'arch-lint: could not load "typescript" from engine/node_modules. Run `npm ci --prefix engine --ignore-scripts` or `node scripts/worktree-link.mjs`.',
   )
 }
 

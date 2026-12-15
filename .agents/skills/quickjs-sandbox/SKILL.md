@@ -14,10 +14,7 @@ Primary sources: <https://github.com/justjake/quickjs-emscripten> (README, `doc/
 installed `node_modules/quickjs-emscripten-core/dist/index.d.ts` (the source of truth for
 names), and <https://bellard.org/quickjs/quickjs.html>.
 
-The home's code: `home/src/invent/` (`sandbox.ts` page side, `relay.ts` the frame's document
-and policy, `box/worker.ts` the interpreter's host, `prelude.ts` and `contract.ts` what the
-guest sees, `limits.ts`), and `home/src/engine/invent.ts`, which checks everything that comes
-back. The proof is `home/scripts/check-invent.mjs`.
+The active engine sandbox lives in `engine/rules/box.mjs` (Node `Worker` threads); the browser sealed-frame prototype below was verified in the retired Village home prototype.
 
 ## Why this shape (the experiment, November 10, 2026)
 

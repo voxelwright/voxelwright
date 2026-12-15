@@ -197,7 +197,7 @@ Each rule: why, the chain it prevents, how to spot the root mistake, when it doe
 ## Review rubric
 
 The rubric is a floor, not the list of what to look for. Read the code as a whole first; in batch 1, reviewers
-handed a checklist found fewer defects than reviewers given none (#304, the `sports.rs` test of
+handed a checklist found fewer defects than reviewers given none (#304, the former sports-module test of
 2026-12-01). Then check at least:
 
 1. **Edges:** for each export or message touched, what the host sends, what the core validates, what a trap

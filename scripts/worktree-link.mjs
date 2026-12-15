@@ -4,7 +4,7 @@
 // `engine/dist-sf/` (about 6 GB, not in git) exists only where `node sf/build.mjs` ran, so a fresh worktree has none and
 // every check that reads it (network-opt, sf-carriageway, the `npm run sf` suite, game_session_spawn realm "sf") skips
 // or fails there. This makes `<worktree>/engine/dist-sf` a symlink to one shared build instead of building a copy.
-// It does the same for `engine/node_modules` and `home/node_modules` when the worktree has none, so a fresh worktree can
+// It does the same for `engine/node_modules` when the worktree has none, so a fresh worktree can
 // run `tsc --noEmit` and `npm run check -- --profile=fast` at once, without an `npm ci` per worktree.
 //
 //   node scripts/worktree-link.mjs [--worktree DIR] [--from DIR] [--check] [--unlink] [--force] [--no-modules] [--json]
@@ -22,7 +22,7 @@ import { parseArgs } from 'node:util'
 
 const USAGE = `Usage: node scripts/worktree-link.mjs [options]
 
-Symlinks the main checkout's engine/dist-sf (the built SF release), engine/node_modules and home/node_modules into this git worktree.
+Symlinks the main checkout's engine/dist-sf (the built SF release) and engine/node_modules into this git worktree.
 
 Options:
   -h, --help        Show this help and exit
@@ -32,7 +32,7 @@ Options:
   --check           Report what is there and exit 1 unless the link is in place and good; change nothing
   --unlink          Remove the link (a real directory is never removed)
   --force           Replace a symlink that points somewhere else
-  --no-modules      Link only dist-sf, not engine/node_modules and home/node_modules (a real folder is never replaced)
+  --no-modules      Link only dist-sf, not engine/node_modules (a real folder is never replaced)
   --json            Print one line of JSON instead of text`
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -124,12 +124,12 @@ export function linkDistSf({ dir = process.cwd(), from = null, check = false, un
   return done('linked', true, `linked ${target} -> ${source} (release ${build.release}, built ${build.builtAt})${added ? '; hid it from git status' : ''}`, info)
 }
 
-const MODULE_DIRS = ['engine/node_modules', 'home/node_modules']
+const MODULE_DIRS = ['engine/node_modules']
 
 const sameFile = (a, b) => { try { return readFileSync(a, 'utf8') === readFileSync(b, 'utf8') } catch { return false } }
 
 /**
- * Link (or check, or unlink) each of engine/node_modules and home/node_modules from the main checkout. Returns one
+ * Link (or check, or unlink) engine/node_modules from the main checkout. Returns one
  * { state, ok, message, ... } per folder. A real folder is never replaced; a folder the main checkout lacks is skipped
  * (state `skipped`, still ok: run `npm ci --prefix <dir>` there). Warns when the worktree's package-lock.json differs from
  * the main checkout's, because the linked packages are the main checkout's.

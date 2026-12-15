@@ -72,23 +72,12 @@ pub fn clamp_len3(a: Vec3, max_len: f32) -> Vec3 {
 }
 
 #[inline]
-#[cfg_attr(not(feature = "sports"), allow(dead_code))]
-pub fn normalize_or3(a: Vec3, fallback: Vec3) -> Vec3 {
-    let l2 = dot3(a, a);
-    if l2.is_finite() && l2 > 1e-12 {
-        scale3(a, 1.0 / l2.sqrt())
-    } else {
-        fallback
-    }
-}
-
-#[inline]
 pub fn quat_conj(q: Quat) -> Quat {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
+#[cfg(test)]
 #[inline]
-#[cfg_attr(not(feature = "sports"), allow(dead_code))]
 pub fn quat_normalize(q: Quat) -> Quat {
     let l2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
     if l2.is_finite() && l2 > 1e-12 {

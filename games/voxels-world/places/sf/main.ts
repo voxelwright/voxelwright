@@ -444,11 +444,6 @@ async function bootGame(fromColdStudio: boolean, loadGameplay: LoadGameplay): Pr
 const COLD_STUDIO_PATH = /^\/studio(?:\/(?:podium|audio|finish|ui-kit))?\/?$/
 
 async function main(loadGameplay: LoadGameplay) {
-  if (!PUBLIC_RELEASE && query.get('brickmap') === '1') {
-    const { runBrickmapSpike } = await import('../../../../engine/page/brickmap-spike.ts')
-    await runBrickmapSpike({ canvas, query })
-    return
-  }
   let store: Storage | null = null
   try { store = localStorage } catch { store = null }
   const shellOff = new URLSearchParams(location.search).get('appshell') === '0' || store?.getItem('vw.appShell') === '0'

@@ -5,7 +5,7 @@ description: Versions, verified policy and limits for Anthropic's sandbox runtim
 
 # Sandbox runtime in the Elder
 
-Pinned in `host/package.json` (verified November 6, 2026, macOS 27.2, M1 Pro, Node 25.1):
+Historical reference from the retired Village host prototype (verified November 6, 2026, macOS 27.2, M1 Pro, Node 25.1):
 `@anthropic-ai/sandbox-runtime` 0.0.81 (CLI `srt`, Seatbelt on macOS) and
 `pngjs` 7.0.0 (with `@types/pngjs` 6.0.5).
 
@@ -15,7 +15,7 @@ research preview; recheck the settings schema on every upgrade.
 
 ## How the host uses it
 
-`host/src/sandbox.ts` writes a settings file per call and runs
+The Elder's sandbox wrapper wrote a settings file per call and ran
 `srt --settings <file> -- <cmd> <args>`. The child gets only the environment
 passed to `srt`, so the host passes a fixed one (PATH, HOME and TMPDIR set to
 the per-run temp directory, LANG, the npm cache). srt adds its proxy variables.
@@ -27,7 +27,7 @@ Settings used (`filesystem` and `network` are both required):
   `**/.env`, `**/.env.*`. `allowRead` (wins over `denyRead`, except for the
   more specific `.env` globs): the candidate repo, the Node install, the run's
   temp directory.
-- `filesystem.allowWrite`: the candidate's `home/` and the temp directory;
+- `filesystem.allowWrite`: the candidate's home folder and the temp directory;
   `denyWrite` its `node_modules` (except during the install).
 - `network.allowedDomains`: empty, or `registry.npmjs.org` for `npm ci`.
   `allowLocalBinding: true` only for `vite preview`.
@@ -43,9 +43,8 @@ Settings used (`filesystem` and `network` are both required):
   for both, while the candidate stays readable.
 - Writes outside the allowed paths and `curl`/`fetch` to the internet fail
   with EPERM or a proxy refusal.
-- A `vite.config.ts` that writes outside the candidate makes `vite build` exit
-  non-zero with EPERM (`npm run regressions`, case
-  `malicious-vite-config-under-srt`).
+- A Vite config that writes outside the candidate makes `vite build` exit
+  non-zero with EPERM (case `malicious-vite-config-under-srt`).
 - `vite preview` binds 127.0.0.1 with `allowLocalBinding`, and a process
   outside the sandbox can connect to it.
 

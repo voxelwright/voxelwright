@@ -32,9 +32,6 @@ export function copyModules(out) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, js.replace(/(from ['"]\.[^'"]*)\.ts(['"])/g, '$1.js$2'));
   }
-  for (const file of ['desk-controls.js', 'lamp-dial.js', 'build-settings.js', 'switch-sound.js', 'contour-fader.js', 'scan-key.js', 'desk.css', 'materials']) {
-    fs.cpSync(path.join(root, 'showcase', file), path.join(kit, 'showcase', file), { recursive: true });
-  }
 }
 
 if (import.meta.main && fs.existsSync(path.join(root, 'src'))) {

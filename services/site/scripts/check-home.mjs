@@ -31,8 +31,7 @@ const require = createRequire(import.meta.url);
 function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT,
-    path.join(REPO_ROOT, "home/node_modules/playwright"),
-    path.join(REPO_ROOT, "street/node_modules/playwright"),
+    path.join(REPO_ROOT, "engine/node_modules/playwright"),
     "playwright",
   ].filter(Boolean);
   for (const c of candidates) {
@@ -40,7 +39,7 @@ function loadPlaywright() {
       return require(c);
     } catch {}
   }
-  throw new Error("Playwright not found. Run `npm ci --prefix home` or set PLAYWRIGHT=<path>.");
+  throw new Error("Playwright not found. Run `npm ci --prefix engine` or set PLAYWRIGHT=<path>.");
 }
 
 function parseArgs(argv) {

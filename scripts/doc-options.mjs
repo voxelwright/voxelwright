@@ -5,10 +5,10 @@ import { createRequire } from 'node:module'
 
 let ts
 try {
-  ts = createRequire(new URL('../home/package.json', import.meta.url))('typescript')
+  ts = createRequire(new URL('../engine/package.json', import.meta.url))('typescript')
 } catch (error) {
   if (error.code !== 'MODULE_NOT_FOUND') throw error
-  console.error('Install the docs parser with npm ci --prefix home')
+  console.error('Install the docs parser with npm ci --prefix engine --ignore-scripts')
   process.exit(1)
 }
 export { ts }

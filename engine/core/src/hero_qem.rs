@@ -771,7 +771,7 @@ fn reduce_within(
     if labels.len() != faces.len()
         || parts.len() != faces.len()
         || labels.iter().any(|&l| l > 6 || l == 5)
-        || parts.iter().any(|&p| p > crate::hero_preqem::MAX_PART_ID)
+        || parts.iter().any(|&p| p > crate::hero_format::MAX_PART_ID)
         || target < 4
     {
         return None;
@@ -1060,7 +1060,7 @@ mod tests {
         for (f, &[a, b, c]) in reduced.faces.iter().enumerate() {
             let l = reduced.labels[f];
             let p = reduced.parts[f];
-            assert!(p <= crate::hero_preqem::MAX_PART_ID);
+            assert!(p <= crate::hero_format::MAX_PART_ID);
             seen.insert((l, p));
             let pa = reduced.points[a as usize];
             let pb = reduced.points[b as usize];

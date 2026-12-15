@@ -33,8 +33,7 @@ matter as much; for agents that is the brief (`agentic-development`).
 
 Read [references/facts.md](references/facts.md) first. The load-bearing ones:
 
-- **Two different `npm run check`s.** At the root: `scripts/check.mjs`, the docs gate plus 60 checks of the paused
-  `home/`, `host/` and `street/` (18 run in CI on pushes to `main` or PRs touching `home/`/`host/`; PRs outside them run only the active root gates). In `engine/`: `test/all.mjs`, `cargo test`, `tsc` and about 150
+- **Two different `npm run check`s.** At the root: `scripts/check.mjs`, covering skills, the docs gate, hygiene, architecture and pipeline lints, and local built-SF geometry checks. In `engine/`: `test/all.mjs`, `cargo test`, `tsc` and about 150
   check scripts, about 100 of which open the real page in Chrome. CI skips drawing, `npm run sf` and `npm run lobby`.
   It compiles the core once in `engine-core-build` and runs the core's lib tests across twelve shards (as is and shifted, skipped
   when `engine/core` is untouched on a PR or matches a run that passed). It also checks types, architecture and pipeline rules,

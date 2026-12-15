@@ -13,14 +13,14 @@ Mac while it was busy (load 6 to 16), so a quiet machine does better.
 
 ## What a thing of cells is
 
-- A block (`voxels.ts`): `size`, `cell` (edge in metres), `cells` (a `Uint8Array`, 0 is air,
+- A block (the retired Village voxel module): `size`, `cell` (edge in metres), `cells` (a `Uint8Array`, 0 is air,
   k is `kinds[k - 1]`), `kinds` (a material from `materials.ts` and perhaps a paint). A layer
   (one y) is contiguous: `x + nx * (z + nz * y)`. At most 255 kinds and 1024 cells a side.
 - A cell stores a material, never a colour: weight, burning and the look follow from it.
 - Each thing has its own block and its own pose. There is no one world grid. A still thing
   (a house, the ground) is held by its lowest `held` layers; a loose piece is a body that turns freely.
-- `voxels.ts` imports nothing and uses whole numbers for every edit, so the world process and
-  each page run the same edit and hold the same cells. Keep it that way: no three, no floats in
+- The voxel module imported nothing and used whole numbers for every edit, so the world process and
+  each page ran the same edit and held the same cells. Keep it that way: no three, no floats in
   an edit's result. `chance(x, y, z, seed)` is the one source of randomness an edit may use.
 
 ## Measured (10 cm cells unless said)
@@ -50,8 +50,8 @@ cost 9 to 19 ms a blow. `loosened()` replaced it.
   loose piece. For a loose thing, when the cells round a hole are still one group, nothing came
   loose. For a standing thing that shortcut is wrong (cut a post at its base and the one group is
   the loose one): it must find its footing. Adding cells to a loose thing needs the whole-block
-  search (`pieces`). `home/scripts/check-voxels.mjs` holds `loosened` to `pieces` on thousands of
-  random breaks; run it after any change here.
+  search (`pieces`). The retired Village voxel check held `loosened` to `pieces` on thousands of
+  random breaks.
 - **Colliders**: a still thing is one static body per 32-cell chunk, each a compound of boxes from
   `boxesOf` (grow along x, then z, then y). A blow rebuilds only the chunks its box reaches. A
   moving thing is one compound body; rebuilding it keeps its pose and speeds. A moving part marked
@@ -60,7 +60,7 @@ cost 9 to 19 ms a blow. `loosened()` replaced it.
 - **Replication**: a cut is told as data (`CutRecord`: the ball, its ragged edge's seed, the dust
   cells, the pieces taken with their own packed cells). The page applies it with `World.applyCut`;
   loose pieces follow as ordinary `add` lines. A page that arrives later gets each toy with its
-  cells as they stand (`World.partNow`). `street/test/cells.ts` compares a sum of every block on
+  cells as they stand (`World.partNow`). The retired street cell test compared a sum of every block on
   two pages, a late page and the world.
 - **Packing**: each row is "same as the row below", "same as the row before" or its own runs;
   equal answers are counted. Built things are mostly repeats.
@@ -78,8 +78,7 @@ cost 9 to 19 ms a blow. `loosened()` replaced it.
   cell stays up. Nothing weighs on anything.
 - A still thing is not held by the thing under it: blocks do not support each other.
 - What has been broken is not saved: a restart builds the street whole (made things are kept).
-- `toy.ts` must stay loadable by plain Node: only type imports there. Runtime cells code lives in
-  `cells.ts`, which is loaded through Vite like `world.ts`.
+- In the retired prototype, the toy schema stayed loadable by plain Node (only type imports), while runtime cells code loaded through Vite.
 - A loose piece that falls out of the world is put back where it came loose (the engine's guard
   for lost things), not removed.
 - The adapter calls `OptimizeBroadPhase` on the step after any body is added. Not yet measured

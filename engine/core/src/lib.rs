@@ -31,15 +31,11 @@ pub mod heroes {
 #[cfg(feature = "offline-tools")]
 mod hero_topology;
 #[cfg(feature = "offline-tools")]
-mod hero_preqem;
-#[cfg(feature = "offline-tools")]
 mod hero_qem;
 #[cfg(feature = "offline-tools")]
 mod hero_surface;
 #[cfg(feature = "offline-tools")]
 mod hero_format;
-#[cfg(feature = "offline-tools")]
-mod hero_cut;
 pub mod bodies;
 pub mod broadphase;
 pub mod city;
@@ -65,8 +61,6 @@ pub mod simd;
 pub mod solver;
 #[cfg(feature = "offline-tools")]
 mod source_gate;
-#[cfg(feature = "sports")]
-pub mod sports;
 pub mod support;
 pub mod tree;
 pub mod water;
@@ -1439,7 +1433,7 @@ mod tests {
     }
 
     #[test]
-    fn sports_and_eqs_exports_respect_world_budget() {
+    fn eqs_exports_respect_world_budget() {
         let reset_budget = || {
             world_forget();
             INSTANCE.with_borrow_mut(|i| {
@@ -1456,24 +1450,6 @@ mod tests {
                 assert_eq!(b.max_fires, 9, "{label}: max_fires must follow world_budget");
             });
         };
-
-        // 1. sports_step
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = sports_step(1, 1);
-        check_budget("sports_step");
-
-        // 2. sports_ball_replay_step
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = sports_ball_replay_step(1, 1, 1);
-        check_budget("sports_ball_replay_step");
-
-        // 3. sports_rollback
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = sports_rollback(1, 1);
-        check_budget("sports_rollback");
 
         #[cfg(feature = "test-ffi")]
         {

@@ -1,12 +1,12 @@
 // End to end on one machine with real WebRTC: the release master on 127.0.0.1:5990,
-// a host built from the probe's lib/rtc-load.mjs (node-datachannel) holding the
+// a host built from test/lib/rtc-load.mjs (node-datachannel) holding the
 // master's WebSocket, and a page in Playwright Chromium that lists the lobbies,
 // joins one and opens its channels. Then the same through a private lobby's code.
 //
-// Usage (from the repo root, after `npm ci` in probes/lobby-transport):
-//   node master/test/e2e.mjs [joins=5]
+// Usage (from the repo root, after `npm ci --prefix engine`):
+//   node services/master/test/e2e.mjs [joins=5]
 // E2E_STUN=1 also has the master answer STUN on udp 5992 and hand itself out in
-// /ice, and checks a STUN binding with the probe's lib/stun.mjs (what stun-check.mjs runs).
+// /ice, and checks a STUN binding with test/lib/stun.mjs.
 // Ports: 5990 master (tcp), 5991 the page (tcp), 5992 the master's STUN (udp),
 // 5993-5999 the host's ICE (udp).
 import { spawn, spawnSync } from 'node:child_process';
@@ -18,13 +18,13 @@ import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const master = join(here, '..');
-const probe = join(master, '..', 'probes', 'lobby-transport');
-const need = createRequire(join(probe, 'package.json'));
+const repoRoot = join(master, '..', '..');
+const need = createRequire(join(repoRoot, 'engine', 'package.json'));
 const { RTCPeerConnection } = await import(pathToFileURL(need.resolve('node-datachannel/polyfill')).href);
 const pw = await import(pathToFileURL(need.resolve('playwright')).href);
 const { chromium } = pw.chromium ? pw : pw.default;
-const L = await import(pathToFileURL(join(probe, 'lib', 'rtc-load.mjs')).href);
-const S = await import(pathToFileURL(join(probe, 'lib', 'stun.mjs')).href);
+const L = await import(pathToFileURL(join(here, 'lib', 'rtc-load.mjs')).href);
+const S = await import(pathToFileURL(join(here, 'lib', 'stun.mjs')).href);
 const STUN = !!process.env.E2E_STUN;
 
 const JOINS = Number(process.argv[2] ?? 5);
@@ -111,7 +111,7 @@ for (const l of lobbies) {
 }
 window.ready = true;
 </script>`;
-const files = { '/': ['text/html', page], '/rtc-load.mjs': ['text/javascript', readFileSync(join(probe, 'lib', 'rtc-load.mjs'))] };
+const files = { '/': ['text/html', page], '/rtc-load.mjs': ['text/javascript', readFileSync(join(here, 'lib', 'rtc-load.mjs'))] };
 const web = createServer((req, res) => {
   const f = files[new URL(req.url, 'http://x').pathname];
   res.writeHead(f ? 200 : 404, { 'content-type': f?.[0] ?? 'text/plain' });

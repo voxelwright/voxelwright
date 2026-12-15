@@ -58,7 +58,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
 
   | Piece | Solo SF page | Shared world (`world.mjs`) |
   |---|---|---|
-  | Traffic, robotaxis, SF walkers, panic (`street.ts`, `traffic-ai.ts`) | Yes | No, and joined pages draw none |
+  | Traffic, robotaxis, SF walkers, panic (`kits/open-world/street/index.ts`, `traffic-ai.ts`) | Yes | No, and joined pages draw none |
   | Procedural town walkers (`residents.ts`) | Outside SF | Outside SF (no `GROUND`), same rule on server and pages |
   | Rule actors: path, A*, ORCA (`about.mjs`) | No | Yes, 10 Hz |
   | Rule-driven vehicles (`rules/things.mjs`, `world.drive`) | No | Yes |
@@ -70,7 +70,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
 - **Three walker stacks.** SF walkers: rule from place and time (`sf-walks.mjs`), plus ORCA and a panic flow field
   in rings 1 and 2, never a path search. Town walkers: rule from place and time and an analytic sidestep, no ORCA
   and no nav. Rule actors: `nav_find_path` or a JS A*, plus ORCA. Name the stack before judging a line.
-- **Clocks.** Page AI steps on the frame `dt` (at most 0.1 s); `street.ts` also reads `performance.now()` for
+- **Clocks.** Page AI steps on the frame `dt` (at most 0.1 s); `kits/open-world/street/index.ts` also reads `performance.now()` for
   robotaxi, horn and spawn timers and `folkClock` (wall clock, or the world's) for lights and walkers. The world
   moves actors every 100 ms on a wall-clock `dt`; `living-city.mjs` and `sight.mjs` take `Date.now()` ms, while
   `memory.mjs`, `dispatch.mjs` and `barks.mjs` take seconds.
@@ -81,7 +81,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
    `living-city.mjs` calls itself "ready for `world.mjs` and rules to drive", but nothing reads its intents back
    into movement; `perception.rs` and `eqs.rs` are exported and called only by a test. *Broken:* a reviewer
    tunes code that never runs, or files a play bug against it. *Spot:* trace every export to a live caller
-   (`main/street-kept.ts`, `street.ts`, `world.mjs`, `about.mjs`) before judging it. *Does not apply:* never.
+   (`main/street-kept.ts`, `kits/open-world/street/index.ts`, `world.mjs`, `about.mjs`) before judging it. *Does not apply:* never.
 
 2. **Keep the three layers apart: choose, steer, move.** Reynolds splits motion into "action selection,
    steering, and locomotion". A decision says where and why; steering turns that into a wanted velocity;
@@ -109,7 +109,7 @@ them. A reviewer judges what runs, and a claim (a comment, a doc, a test name) t
    bit-exact determinism but sends state; lockstep sends only inputs and needs every bit the same, and
    Age of Empires' authors describe a desync that grows from "a deer slightly out of alignment" into a villager
    coming home with no meat. *Broken:* a page-only car or walker that can hit, block or witness a player
-   diverges for good. *Spot:* gameplay reading anything from `street.ts` or another page-only simulation while
+   diverges for good. *Spot:* gameplay reading anything from `kits/open-world/street/index.ts` or another page-only simulation while
    `far` is set. *Does not apply:* cosmetic crowds nobody can touch; traffic today, which is off when joined.
 
 6. **Steering is a velocity with limits, and arrival slows down.** Reynolds' vehicle truncates the steering

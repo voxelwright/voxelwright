@@ -47,13 +47,13 @@ Read next:
 - [How the project is built](guide/building.md): agents, skills, the gate and the documentation check.
 - [Contributing](CONTRIBUTING.md): how to test each part.
 
-## Earlier prototypes (paused)
+## Earlier prototypes (removed)
 
-Village, a private home for a family with villagers, reminders and the Elder, came first. It and its shared street are paused. Their code and commands are in [home/](home/README.md), [host/](host/README.md) and [street/](street/README.md), and [Village](guide/village.md) says what they were and which ideas carry forward.
+Village, a private home for a family with villagers, reminders and the Elder, came first alongside a shared street prototype. Both have been removed from the repository in favor of `engine/`; [Village](guide/village.md) records what they were and which ideas carried forward.
 
 ## Checks
 
-The root check runner covers skills, the documentation, the paused Village folders and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway, street surfaces, Greenwich steps and hotspot geometry (`sf-carriageway`, `sf-streets`, `sf-steps`, `sf-spots`). Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Install the dependencies with `npm ci` in both `home/` and `host/`, then run from the repository root:
+The root check runner covers skills, the documentation, hygiene, architecture lints and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway, street surfaces, Greenwich steps and hotspot geometry (`sf-carriageway`, `sf-streets`, `sf-steps`, `sf-spots`). Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Install dependencies with `npm ci --prefix engine --ignore-scripts`, then run from the repository root:
 
 ```sh
 npm run check

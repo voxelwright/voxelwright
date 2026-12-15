@@ -12,8 +12,6 @@ import { bundlePage } from '../../../../engine/sf/bundle.mjs'
 import { formatUsage } from '../../../../engine/sf/workbench.mjs'
 import { createWorkbenchHandler } from '../../../../engine/serve/workbench.mjs'
 import { makeAssetWorkbenchExtension } from '../../../../engine/page/studio/workbench-ext.ts'
-import { hasSportsExports, SportsWasm } from '../../../../engine/page/sports-court.ts'
-import { createCombatTools } from '../../../../kits/combat/combat-tools.ts'
 import { PlayerHealth } from '../../../../kits/combat/player-health.ts'
 import { PoliceSystem } from '../../src/police.ts'
 import { seesCar } from '../../places/sf/intro/act-zero.ts'
@@ -31,18 +29,12 @@ execFileSync(process.execPath, ['core/build.mjs', '--fast', '--out', dev], { cwd
 const instantiate = async path => (await WebAssembly.instantiate(readFileSync(path), {})).instance
 const lean = await instantiate(browser), full = await instantiate(dev)
 
-test('only the developer core supplies sports and can start a tennis court', async () => {
+test('neither browser nor developer core exports removed sports/tennis symbols', async () => {
   assert.deepEqual(Object.keys(lean.exports).filter(name => /^(sports|tennis)_/.test(name)), [])
-  assert.throws(() => SportsWasm.fromInstance(lean), /missing required sports/)
-  assert.ok(hasSportsExports(full.exports))
-  for (const sports of [null, SportsWasm.fromInstance(full)]) {
-    const tools = await createCombatTools(null, 'rgba16float', { sports, groundAt: () => 0 })
-    assert.equal(tools.tennisSetup([0, 0, 0]), !!sports)
-    assert.equal(tools.state().tennis.ready, !!sports)
-  }
+  assert.deepEqual(Object.keys(full.exports).filter(name => /^(sports|tennis)_/.test(name)), [])
 })
 
-test('both static JS builds omit the tennis controller, including lazy chunks', async () => {
+test('both static JS builds omit the removed tennis controller', async () => {
   const pages = []
   await bundlePage({ root, out, landing: true, fail: assert.fail, esbuild: {
     ...esbuild,
@@ -67,7 +59,7 @@ test('SF connects the shared ray query to both features and exposes no tennis to
   assert.match(play, /hasLos: [^]*?return losCore\.world_los\(from\[0\][^)]*\) !== 0/)
   assert.match(play, /const los = losCore\.world_los[^]*?losCore\.world_los![^]*?registerAndStart\(introFeature,[^]*?\{ los \}/)
   assert.doesNotMatch(source('tools-api'), /name:\s*['"]tennis['"]/i)
-  assert.match(source('combat-spells'), /sports:\s*null/)
+  assert.doesNotMatch(source('combat-spells'), /sports:/)
 })
 
 test('Studio offers load and mask editing without retired bake actions or CLI instructions', () => {

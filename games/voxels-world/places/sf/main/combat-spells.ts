@@ -1030,7 +1030,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       holder: weaponHolder,
       viewWeaponMesh: () => firstPersonWeapon !== null,
       melee: hasMeleeExports(core) ? core : null,
-      sports: null,
       combatAudio: combatEars,
       emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
       emitImpactDust: (at, normal, material, caliber) => smoke.combatImpactDust(at, normal, material, caliber),

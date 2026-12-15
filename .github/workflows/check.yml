@@ -25,7 +25,6 @@ jobs:
     outputs:
       deploy: ${{ steps.filter.outputs.deploy }}
       site: ${{ steps.filter.outputs.site }}
-      legacy: ${{ steps.filter.outputs.legacy }}
       docs_site: ${{ steps.filter.outputs.docs_site }}
       core: ${{ steps.filter.outputs.core }}
     steps:
@@ -39,7 +38,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            for k in deploy site legacy docs_site core; do emit "$k" true; done
+            for k in deploy site docs_site core; do emit "$k" true; done
             exit 0
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
@@ -49,12 +48,10 @@ jobs:
           match() { if grep -Eq "$1" <<< "$CHANGED"; then echo true; else echo false; fi; }
           emit deploy "$(match '^(services/deploy/|services/site/|engine/kit/|engine/sound/|engine/podium/|engine/runtime/utm\.ts$|engine/page/(hw-ui/|valet/|bay\.ts$|landing-setup\.ts$|map-gpu\.ts$|nav-data\.ts$|paint\.ts$|pedal-icons\.ts$|save\.ts$|tachometer\.ts$)|engine/test/kit\.mjs$|guide/kit\.md$|\.github/workflows/check\.yml$)')"
           emit site "$(match '^(services/site/|engine/kit/|engine/blocks/(renderer|stage|pass)\.ts$|engine/probe/gpu\.ts$|engine/page/(pipeline-registry|stall-blame)\.ts$|kits/open-world/astronomy\.ts$|games/voxels-world/places/sf/almanac\.ts$|\.github/workflows/check\.yml$)')"
-          emit legacy "$(match '^(home/|host/|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
 
-  # Required status check: always runs. On PRs that do not touch paused home/ or host/,
-  # runs only the active root gates (skipping host/ npm ci and home/host checks).
+  # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
     needs: changes
     runs-on: ubuntu-latest
@@ -65,26 +62,15 @@ jobs:
         with:
           node-version: 25
           cache: npm
-          cache-dependency-path: |
-            home/package-lock.json
-            host/package-lock.json
-      - if: needs.changes.outputs.legacy == 'true'
-        run: npm ci
-        working-directory: home
-      - if: needs.changes.outputs.legacy == 'true'
-        run: npm ci
-        working-directory: host
-      - if: needs.changes.outputs.legacy == 'true'
-        run: npm run check -- --ci --webgl --timeout 240
-      # scripts/docs.mjs loads TypeScript from home/node_modules; --ignore-scripts skips Playwright.
-      - if: needs.changes.outputs.legacy != 'true'
-        env:
+          cache-dependency-path: engine/package-lock.json
+      # scripts/docs.mjs loads TypeScript from engine/node_modules; --ignore-scripts skips Playwright.
+      - env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
         run: npm ci --ignore-scripts
-        working-directory: home
-      - if: needs.changes.outputs.legacy != 'true' && needs.changes.outputs.docs_site == 'true'
+        working-directory: engine
+      - if: needs.changes.outputs.docs_site == 'true'
         run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene arch-lint pipeline-registry-lint antigravity-mcp --timeout 240
-      - if: needs.changes.outputs.legacy != 'true' && needs.changes.outputs.docs_site != 'true'
+      - if: needs.changes.outputs.docs_site != 'true'
         run: npm run check -- --ci --profile=fast --timeout 240
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
