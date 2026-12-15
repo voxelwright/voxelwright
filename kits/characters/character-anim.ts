@@ -66,6 +66,8 @@ export type {
 
 /** How fast the drawn body turns to the way it faces (1/s, exponential): a quarter turn is mostly done in a tenth of a second. */
 const TURN_RATE = 14
+/** Peak angular speed (rad/s) when turning freely, including an abrupt reversal. */
+const MAX_FREE_TURN = 14
 /** Faster when a weapon is out and the body follows the aim. */
 const TURN_RATE_ARMED = 28
 /** Backwards locomotion (armed, moving against the way the body faces): enter beyond 105 degrees, leave inside 75. */
@@ -181,6 +183,8 @@ export interface CharacterAnimInstance {
   upperLoop: boolean
   upperMaxTime: number
   upperRestartToken: number
+  upperLowCarry: boolean
+  upperPrevLowCarry: boolean
   upperPrevClip: number
   upperPrevTime: number
   upperPrevLoop: boolean
@@ -249,6 +253,11 @@ export interface CharacterAnimInstance {
   hasLastAt: boolean
   velX: number
   velZ: number
+  /** Slower velocity sample for the change in momentum through starts, corners and stops. */
+  trailingX: number
+  trailingZ: number
+  /** Signed look into a turn (radians), eased independently of the root. */
+  lookAhead: number
   /** Rise over run of the ground under the feet along the way they go, eased (+ uphill). */
   grade: number
   /** The way the drawn body faces (radians, `Person.yaw`'s convention), turned smoothly toward `p.yaw`. */
@@ -334,6 +343,8 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     upperLoop: true,
     upperMaxTime: Infinity,
     upperRestartToken: 0,
+    upperLowCarry: false,
+    upperPrevLowCarry: false,
     upperPrevClip: -1,
     upperPrevTime: 0,
     upperPrevLoop: true,
@@ -388,6 +399,9 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     hasLastAt: false,
     velX: 0,
     velZ: 0,
+    trailingX: 0,
+    trailingZ: 0,
+    lookAhead: 0,
     grade: 0,
     facing: 0,
     hasFacing: false,
@@ -774,6 +788,31 @@ function evalClipTrs(
   }
   if (hipsYawOffset !== 0 && asset.bones.hips >= 0) {
     applyHipsYawOffset(outR, asset.bones.hips, hipsYawOffset)
+  }
+}
+
+// Build the layer against the current gait before crossfading it. Do this for
+// the outgoing layer and the inertializer's look-ahead sample too, so a quick
+// interruption never blends through a frame of standing shoulders.
+function composeUpper(
+  asset: CharacterAsset, lowCarry: boolean,
+  baseT: Float32Array, baseR: Float32Array, baseS: Float32Array,
+  t: Float32Array, r: Float32Array, s: Float32Array,
+): void {
+  const arm = lowCarry && limbRigFor(asset).armR
+  if (!arm) {
+    compensateSpineForHips(baseR, r, asset.bones.hips, asset.bones.spine)
+    return
+  }
+  t.set(baseT)
+  s.set(baseS)
+  for (let i = 0; i < asset.nodes.length; i++) {
+    if (i === arm[0] || i === arm[1]) {
+      blendRotation(baseR, r, i * 4, 0.62)
+    } else if (i !== arm[2] && asset.upperBodyMask[i]) {
+      const j = i * 4
+      r[j] = baseR[j]; r[j + 1] = baseR[j + 1]; r[j + 2] = baseR[j + 2]; r[j + 3] = baseR[j + 3]
+    }
   }
 }
 
@@ -1184,7 +1223,16 @@ function adjustPose(
   const sloped = Math.abs(gmx) + Math.abs(gmz) > 0.02
   const reel = p.struck && (p.down ?? 0) < 0.5 ? reelEnvelope(p.struck.t) : 0
   const standing = !plan.upper && !reel && isStandingClip(asset, plan.base.clip)
-  if (!warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround) return
+  // The difference between two filtered ground velocities points into a
+  // corner, forward at push-off and back when braking. Keep it in world
+  // space until now so turning the camera alone cannot tip a stationary body.
+  const free = grounded && inst.activeState === 'locomotion' && !p.crouching && !reel &&
+    (!plan.upper || plan.upper.lowCarry) && !isAimingFacing(p)
+  const dx = free ? inst.velX - inst.trailingX : 0
+  const dz = free ? inst.velZ - inst.trailingZ : 0
+  const shifting = Math.abs(dx) + Math.abs(dz) > 0.12
+  const look = free && Math.abs(inst.lookAhead) > 0.001 ? inst.lookAhead : 0
+  if (!shifting && !look && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround) return
 
   const wm = inst.worldMats
   const n = rig.spine.length
@@ -1213,6 +1261,16 @@ function adjustPose(
     let mx = c * wx + s * wz, mz = -s * wx + c * wz
     const ml = Math.hypot(mx, mz)
     if (ml > 1e-4) { mx /= ml; mz /= ml; tx += mx * REEL_CHEST_MAX * reel; tz += mz * REEL_CHEST_MAX * reel }
+  }
+  if (shifting) {
+    const c = Math.cos(inst.facing), s = Math.sin(inst.facing)
+    // A small pivot above the pelvis preserves the captured foot contacts.
+    tx += Math.max(-0.15, Math.min(0.15, (c * dx + s * dz) * 0.009))
+    tz += Math.max(-0.09, Math.min(0.09, (c * dz - s * dx) * 0.005))
+  }
+  if (look) {
+    const head = rig.neck >= 0 ? rig.neck : rig.head
+    rotateNodeModelAxis(asset, wm, inst.localR, head, 0, 1, 0, -look)
   }
   const tilt = Math.hypot(tx, tz)
   if (tilt > 1e-4) {
@@ -1720,6 +1778,25 @@ function isAimingFacing(p: Person): boolean {
   return Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
 }
 
+// Keep the model and the held pose on the same clock. Bound the first
+// frame of a reversal, then ease the last few degrees into the new heading.
+function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean): void {
+  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || isAimingFacing(p)) {
+    inst.facing = target
+    inst.hasFacing = true
+    inst.lookAhead = 0
+    return
+  }
+  const free = !armed(p) || inst.upperLowCarry
+  const error = wrapAngle(target - inst.facing)
+  const rate = free ? TURN_RATE : TURN_RATE_ARMED
+  const delta = error * (1 - Math.exp(-dt * rate))
+  const limit = free ? MAX_FREE_TURN * dt : Math.PI
+  inst.facing = wrapAngle(inst.facing + Math.max(-limit, Math.min(limit, delta)))
+  const look = free ? Math.max(-0.32, Math.min(0.32, error * 0.7)) : 0
+  inst.lookAhead += (look - inst.lookAhead) * (1 - Math.exp(-dt * 22))
+}
+
 // Per-rig scale factor (model cells per joint-local translation unit) so inertializer translation speed caps
 // apply in consistent model cells/s regardless of whether a rig is authored in metres or centimetres.
 const nodeTransScales = new WeakMap<CharacterAsset['nodes'], Float32Array<ArrayBuffer>>()
@@ -1759,8 +1836,8 @@ function nodeTransScaleFor(asset: CharacterAsset): Float32Array<ArrayBuffer> {
  */
 function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): boolean {
   const feetAt = p.ragdollPose?.feetPos ?? p.at
-  let teleported = !inst.hasLastAt
-  if (inst.hasLastAt && dt > 1e-4) {
+  let teleported = !inst.hasLastAt || !inst.hasPrevPose
+  if (!teleported && dt > 1e-4) {
     const dx = feetAt[0] - inst.lastAt[0], dy = feetAt[1] - inst.lastAt[1], dz = feetAt[2] - inst.lastAt[2]
     const run = Math.hypot(dx, dz)
     if (run > TELEPORT_CELLS || Math.abs(dy) > TELEPORT_CELLS) teleported = true
@@ -1768,6 +1845,9 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
       const k = 1 - Math.exp(-dt * 10)
       inst.velX += (dx / dt - inst.velX) * k
       inst.velZ += (dz / dt - inst.velZ) * k
+      const follow = 1 - Math.exp(-dt * 7)
+      inst.trailingX += (inst.velX - inst.trailingX) * follow
+      inst.trailingZ += (inst.velZ - inst.trailingZ) * follow
       // Rise over run while on the ground and going somewhere; a step of a stepped slope is one frame's jump in
       // height, so the grade is eased over a fifth of a second. Standing, it fades (the way uphill is not known).
       // (Each frame's own rise is not clamped: a one-cell step over 0.6 cells of run is a grade of 1.7 for that frame,
@@ -1778,7 +1858,11 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
       } else if (!p.aloft || inst.loco.aloftFor >= ALOFT_GRACE_SECONDS) inst.grade *= Math.exp(-dt * 3)
     }
   }
-  if (teleported) { inst.velX = 0; inst.velZ = 0; inst.grade = 0 }
+  if (teleported || p.inCar || p.carEntry || p.ragdollPose) {
+    inst.velX = inst.trailingX = 0
+    inst.velZ = inst.trailingZ = 0
+    inst.grade = 0
+  }
   inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
   inst.hasLastAt = true
   inst.loco.aloftFor = p.aloft ? inst.loco.aloftFor + dt : 0
@@ -2036,11 +2120,7 @@ export function stepCharacterRootOnly(
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
   const teleported = advanceRootMotion(inst, p, dt)
 
-  const isArmed = Boolean(p.weaponAnim?.tool)
-  const aiming = isAimingFacing(p)
-  if (!inst.hasFacing || teleported || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || aiming) inst.facing = targetYaw
-  else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (isArmed ? TURN_RATE_ARMED : TURN_RATE))))
-  inst.hasFacing = true
+  advanceFacing(inst, p, targetYaw, dt, teleported)
 
   // Keep clip clocks (base and upper) advancing smoothly with shared standing-loop wrap bookkeeping.
   const activeClipObj = inst.activeClip >= 0 ? asset.clips[inst.activeClip] : undefined
@@ -2247,7 +2327,10 @@ export function stepCharacterAnim(
   const wantUpper = plan.upper
   const upperTokenChanged = wantUpper !== null && wantUpper.restartToken !== undefined && wantUpper.restartToken !== inst.upperRestartToken
   const wantUpperIdx = wantUpper ? wantUpper.clip : -1
-  if (wantUpperIdx !== inst.upperClip || upperTokenChanged) {
+  const lowCarry = Boolean(wantUpper?.lowCarry)
+  if (wantUpperIdx !== inst.upperClip || upperTokenChanged || lowCarry !== inst.upperLowCarry) {
+    inst.upperPrevLowCarry = inst.upperLowCarry
+    inst.upperLowCarry = lowCarry
     const fullInertPending = !snapImmediate && inst.inertializer.pending && inst.inertializer.mask === null
     const upperMidBlend = !snapImmediate && !fullInertPending && inst.upperBlendElapsed < inst.upperBlendDuration
     if (upperMidBlend) snapshotPose(inst, COMBAT_BLEND_SECONDS, asset.upperBodyMask)
@@ -2300,7 +2383,6 @@ export function stepCharacterAnim(
   }
 
   const mask = asset.upperBodyMask
-  const hipsNode = asset.bones.hips
   const spineNode = asset.bones.spine
   // Fully settled into the same stance: the base already sampled this exact pose.
   const stance = wantUpper === want && blendAlpha === 1 && upperAlpha === 1
@@ -2310,14 +2392,14 @@ export function stepCharacterAnim(
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, inst.upperTime, inst.upperT, inst.upperR, inst.upperS, false, upperYawOff)
       fitFreeArms(asset, inst.upperClip, inst.upperR)
-      compensateSpineForHips(inst.localR, inst.upperR, hipsNode, spineNode)
+      composeUpper(asset, inst.upperLowCarry, inst.localT, inst.localR, inst.localS, inst.upperT, inst.upperR, inst.upperS)
       if (inst.upperPrevClip >= 0 && upperAlpha < 1) {
         const upPrev = asset.clips[inst.upperPrevClip]
         if (upPrev) {
           const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
           evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
           fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
-          compensateSpineForHips(inst.localR, inst.upperPrevR, hipsNode, spineNode)
+          composeUpper(asset, inst.upperPrevLowCarry, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
           blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.upperT, inst.upperR, inst.upperS, smoothU, mask)
         }
       } else if (upperAlpha < 1) {
@@ -2339,7 +2421,7 @@ export function stepCharacterAnim(
         const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
         evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
         fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
-        compensateSpineForHips(inst.localR, inst.upperPrevR, hipsNode, spineNode)
+        composeUpper(asset, inst.upperPrevLowCarry, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
         blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.localT, inst.localR, inst.localS, smoothU, mask)
       }
     }
@@ -2382,7 +2464,7 @@ export function stepCharacterAnim(
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
       if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
-      compensateSpineForHips(inst.blendR, inst.upperPrevR, hipsNode, spineNode)
+      composeUpper(asset, inst.upperLowCarry, inst.blendT, inst.blendR, inst.blendS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
       for (let i = 0; i < nNodes; i++) {
         if (!mask[i]) continue
         const o3 = i * 3, o4 = i * 4
@@ -2410,8 +2492,7 @@ export function stepCharacterAnim(
   // The drawn body turns to its facing over a few frames (#1083). The
   // driver's pivot already has a timed turn tied to the planted shoe.
   const wa = p.weaponAnim
-  const sidearmCarry = p.own && wa && isPistolAnimTool(wa.tool) && !wa.ads && !wa.transition &&
-    !p.move?.aim && (p.down ?? 0) < 0.2 && !p.inCar && !p.ragdollPose && (plan.upper ?? plan.base).clip === asset.clipAliases.idle
+  const sidearmCarry = plan.upper?.lowCarry && !wa?.transition && !p.move?.aim
   const targetGrip = sidearmCarry ? 1 : 0
   const remaining = targetGrip - inst.carryWeight
   const gripStep = !remaining || snapImmediate || teleported || !p.own || !isPistolAnimTool(wa?.tool)
@@ -2419,9 +2500,7 @@ export function stepCharacterAnim(
   inst.carryWeight += remaining * gripStep
   if (inst.carryWeight) holdSidearm(inst, inst.carryWeight)
   const aiming = isAimingFacing(p)
-  if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || aiming) inst.facing = targetYaw
-  else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (armed ? TURN_RATE_ARMED : TURN_RATE))))
-  inst.hasFacing = true
+  advanceFacing(inst, p, targetYaw, dt, snapImmediate || teleported)
   inst.lastSidearmCarry = Boolean(sidearmCarry)
   // The legs' turn toward the way they go, relative to the drawn facing.
   let warpWant = 0
