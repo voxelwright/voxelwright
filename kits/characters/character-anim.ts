@@ -1235,7 +1235,7 @@ function adjustPose(
   // corner, forward at push-off and back when braking. Keep it in world
   // space until now so turning the camera alone cannot tip a stationary body.
   const free = grounded && inst.activeState === 'locomotion' && !p.crouching && !reel &&
-    (!plan.upper || plan.upper.lowCarry) && !isAimingFacing(p)
+    (!plan.upper || followsTravel(p) && !p.weaponAnim?.transition) && !isAimingFacing(p)
   const dx = free ? inst.velX - inst.trailingX : 0
   const dz = free ? inst.velZ - inst.trailingZ : 0
   const shifting = Math.abs(dx) + Math.abs(dz) > 0.12
@@ -1840,6 +1840,13 @@ function armed(p: Person): boolean {
   return Boolean(p.weaponAnim?.tool)
 }
 
+// The third-person controller turns a lowered carry with travel. A fixed
+// aim point (including the grapple) still allows independent leg steering.
+function followsTravel(p: Person): boolean {
+  const wa = p.weaponAnim
+  return !!p.own && !!wa && !wa.ads && !p.move?.aim && weaponAnimFamilyOf(wa.tool) !== 'other'
+}
+
 function isAimingFacing(p: Person): boolean {
   const wa = p.weaponAnim
   return Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
@@ -1854,7 +1861,7 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     inst.lookAhead = 0
     return
   }
-  const free = !armed(p) || inst.upperLowCarry
+  const free = !armed(p) || followsTravel(p)
   const error = wrapAngle(target - inst.facing)
   const rate = free ? TURN_RATE : TURN_RATE_ARMED
   const delta = error * (1 - Math.exp(-dt * rate))
@@ -2251,11 +2258,10 @@ export function stepCharacterAnim(
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).
   const armed = Boolean(p.weaponAnim?.tool)
   const speedH = Math.hypot(inst.velX, inst.velZ)
-  // A lowered one-hand carry turns with travel. On a reversal the old
-  // velocity briefly points behind the new heading. Only steer independently
-  // when the controller keeps the chest on a target (including the grapple).
-  const followsTravel = p.own && isPistolAnimTool(p.weaponAnim?.tool) && !p.weaponAnim?.ads && !p.move?.aim
-  const steering = armed && !followsTravel && !p.inCar && !p.ragdollPose?.limbs?.length && (p.walking ?? 0) > 0.12 && speedH > 2 && !override?.clip
+  // On a reversal the filtered velocity briefly points behind the new
+  // heading. A free turn should still play the forward stride.
+  const freeCarry = followsTravel(p)
+  const steering = armed && !freeCarry && !p.inCar && !p.ragdollPose?.limbs?.length && (p.walking ?? 0) > 0.12 && speedH > 2 && !override?.clip
   // Crouched, the cycle plays in reverse like any other, but the legs are not turned to the way they go.
   const directional = steering && !p.crouching
   let relMove = 0
@@ -2634,7 +2640,7 @@ export function stepCharacterAnim(
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   if (lodTier === 0 && !snapImmediate && !teleported && inst.activeState === 'locomotion' &&
       isGaitClip(asset, inst.activeClip) && !p.crouching && !p.aloft && !p.frame && !p.struck &&
-      (!plan.upper || plan.upper.lowCarry && followsTravel) && Math.abs(inst.lookAhead) > 0.005 &&
+      (!plan.upper || freeCarry && !p.weaponAnim?.transition) && Math.abs(inst.lookAhead) > 0.005 &&
       Math.abs(inst.grade) < 0.01 && Math.abs(inst.footOffL) + Math.abs(inst.footOffR) < 0.01) {
     plantTurn(inst, p, anchor)
   } else inst.turnToe = -1

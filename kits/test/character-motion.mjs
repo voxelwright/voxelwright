@@ -251,7 +251,7 @@ check(() => {
 // died away. Keep the stride moving forward through that reversal. Aiming
 // while backing up deliberately still needs the reverse cycle.
 check(() => {
-  for (const fps of [30, 60, 120]) {
+  for (const tool of ['sixSeven', 'rifle']) for (const fps of [30, 60, 120]) {
     const inst = createAnimInstance(player)
     let z = 0, speed = -45
     for (let f = -fps; f <= fps; f++) {
@@ -261,11 +261,11 @@ check(() => {
       stepCharacterAnim(inst, {
         own: true, seed: 1, at: [0, 0, z], yaw: f < 0 || ads ? 0 : Math.PI,
         walking: 1, running: 1, pace: Math.abs(speed),
-        weaponAnim: { tool: 'sixSeven', ads, fireAge: Infinity },
+        weaponAnim: { tool, ads, fireAge: Infinity },
       }, [0, 0, 0], 1 + f / fps)
       if (!ads) {
-        assert.ok(inst.activeRate > 0, `${fps} Hz: free turn reversed the stride on frame ${f}`)
-        assert.ok(Math.abs(inst.warp) < 0.01, `${fps} Hz: free turn twisted the legs on frame ${f}`)
+        assert.ok(inst.activeRate > 0, `${tool} ${fps} Hz: free turn reversed the stride on frame ${f}`)
+        assert.ok(Math.abs(inst.warp) < 0.01, `${tool} ${fps} Hz: free turn twisted the legs on frame ${f}`)
       }
     }
     assert.ok(inst.activeRate < 0, 'deliberate backpedaling still reverses the gait')
