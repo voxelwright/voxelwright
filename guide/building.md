@@ -35,7 +35,7 @@ A mocked provider or a saved model reply proves the pipeline, never a model inte
 
 ## The root check runner
 
-`scripts/check.mjs` runs the checks listed in `scripts/checks.mjs` with free ports, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers skills, documentation, hygiene, architecture lints and four local checks of the built San Francisco release (`sf-carriageway`, `sf-streets`, `sf-steps` and `sf-spots`, where `engine/dist-sf` exists). It runs none of the engine's, kit's, master's, site's or deploy's own tests.
+`scripts/check.mjs` runs the checks listed in `scripts/checks.mjs` with free ports, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers skills, documentation, hygiene, architecture lints and five local checks of the built San Francisco release (`sf-carriageway`, `sf-streets`, `sf-steps`, `sf-mission-bay` and `sf-spots`, where `engine/dist-sf` exists). It runs none of the engine's, kit's, master's, site's or deploy's own tests.
 
 ## The documentation gate
 

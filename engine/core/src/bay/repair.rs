@@ -2016,7 +2016,7 @@ thread_local! {
 }
 
 /// An old footprint can outlive the building (#1826). Only reconsider a row
-/// without any usable roof heights, on a complete half-metre survey. A clipped
+/// without any usable roof heights in the baked half-metre grid. A clipped
 /// outline, sparse returns or a measured eave still need the usual fallback.
 fn surveyed_open_lot(p: &Pack, b: &Building, i0: i32, j0: i32, w: usize, inside: &[bool], heights: &[i16]) -> bool {
     if p.tstep != 5 || p.gstep != 10
@@ -2043,7 +2043,8 @@ fn surveyed_open_lot(p: &Pack, b: &Building, i0: i32, j0: i32, w: usize, inside:
         }
     }
     // Require at least 4 m² and ground within half a metre across 80% of
-    // the footprint, including any missing samples in the denominator.
+    // the footprint. The bake fills narrow gaps from neighbours. Any samples
+    // still missing in the tile remain in the denominator.
     area >= 16 && bare * 5 >= area * 4
 }
 
