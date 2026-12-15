@@ -404,6 +404,7 @@ let checks = [
   ['frame-worker-page', 'node', ['test/frame-worker-page.mjs'], true],
   ['phone-budget-node', 'node', ['../kits/test/phone-budget-node.mjs'], false],
   ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false],
+  ['phone-input-overlay', 'node', ['test/phone-input-overlay.mjs'], false],
   ['tiers-streaming', 'node', ['test/tiers-streaming.mjs'], false],
   ['canvas-readback', 'node', ['test/canvas-readback.mjs'], false],
   ['night-racing-shade', 'node', ['test/night-racing-shade.mjs'], true],
