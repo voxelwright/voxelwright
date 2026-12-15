@@ -294,6 +294,7 @@ let checks = [
   ['rain-cover', 'node', ['test/rain-cover.mjs'], false, here, { noCore: true }],
   ['character-motion', 'node', ['../kits/test/character-motion.mjs'], false, here, { noCore: true }],
   ['character-street', 'node', ['../kits/test/character-street.mjs'], false],
+  ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],
   ['car-entry-clips', 'node', ['../kits/test/car-entry-clips.mjs'], false, here, { noCore: true }],
   ['car-entry', 'node', ['../games/voxels-world/test/car-entry.mjs'], false, here, { noCore: true }],
