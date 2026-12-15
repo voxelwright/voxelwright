@@ -47,20 +47,17 @@ const WGSL_NUM_AFTER_RE = /^(?:[uif]\b|\s*(?:<=|>=|<|>|\+|-|\*|\/))/
 const STATIC_STRUCT_PROPS = new Set(['length', 'LIT_LETTERS', 'EDITS', 'LEVELS', 'MAX_LIGHTS', 'MAX_LEVELS', 'SHADOW_CASCADES', 'SUN_SIDE', 'PANE_LIGHT', 'stride'])
 
 function loadTypeScript() {
-  for (const candidate of [
-    join(REPO_ROOT, 'engine', 'package.json'),
-    join(REPO_ROOT, 'home', 'package.json'),
-  ]) {
-    if (!existsSync(candidate)) continue
+  const candidate = join(REPO_ROOT, 'engine', 'package.json')
+  if (existsSync(candidate)) {
     try {
       const req = createRequire(candidate)
       return req('typescript')
     } catch {
-      // Try next workspace package.
+      // Fall through to error message.
     }
   }
   throw new Error(
-    'pipeline-registry-lint: could not load "typescript" from engine/node_modules or home/node_modules.',
+    'pipeline-registry-lint: could not load "typescript" from engine/node_modules.',
   )
 }
 

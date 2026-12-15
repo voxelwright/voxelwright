@@ -27,7 +27,7 @@ flowchart LR
 
 1. Work is tracked in a GitHub issue. The branch is `feature/<issue>-<name>`. Commit subjects are `[#<issue>] <change>`.
 2. Run the flow you changed, then its own tests. Each part has its own: `npm --prefix engine run check` (core tests, types and page checks in Chrome; `--changed` while iterating), `npm --prefix services/site run check`, the Python tests in `engine/bay`. [CONTRIBUTING.md](https://github.com/voxelwright/voxelwright/blob/main/CONTRIBUTING.md) lists the command for every part.
-3. Merge current main into the branch and run the root gate from the repository root: `npm run check -- --ci --webgl --timeout 240` (docs, skills, hygiene, and the paused home/host — no engine code). Put both the active package's check line and the root gate result line in the pull request.
+3. Merge current main into the branch and run the root gate from the repository root: `npm run check -- --ci --webgl --timeout 240` (docs, skills, hygiene, and lint checks — no engine code). Put both the active package's check line and the root gate result line in the pull request.
 4. GitHub runs the check workflow on pull requests and pushes to main: the root gate, `services/deploy/` and `services/site/` tests, the core's `cargo test`, and the engine's TypeScript check, none of which needs a GPU or the city's data. The master workflow tests `services/master/` on pull requests and pushes that touch it. Include local check results in the pull request.
 5. Reviews are a tool, not a gate. Run `.agents/skills/adversarial-review` when you expect it to find something: a change you cannot fully test, a format others will build on, anything that touches real people's data.
 
@@ -35,7 +35,7 @@ A mocked provider or a saved model reply proves the pipeline, never a model inte
 
 ## The root check runner
 
-`scripts/check.mjs` runs the checks listed in `scripts/checks.mjs` with free ports and one shared dev server, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers the documentation, the paused Village folders (`home/`, `host/`, `street/`) and four local checks of the built San Francisco release (`sf-carriageway`, `sf-streets`, `sf-steps` and `sf-spots`, where `engine/dist-sf` exists). It runs none of the engine's, kit's, master's, site's or deploy's own tests.
+`scripts/check.mjs` runs the checks listed in `scripts/checks.mjs` with free ports, at most four at a time. `--ci` skips checks marked local-only, and `--webgl` runs Chrome with software WebGL2. Logs are written to `.check/<name>.log`. [Repository checks](/checks) lists every check and [Check runner](/check-cli) its options; both pages are generated from those files. The list covers skills, documentation, hygiene, architecture lints and four local checks of the built San Francisco release (`sf-carriageway`, `sf-streets`, `sf-steps` and `sf-spots`, where `engine/dist-sf` exists). It runs none of the engine's, kit's, master's, site's or deploy's own tests.
 
 ## The documentation gate
 

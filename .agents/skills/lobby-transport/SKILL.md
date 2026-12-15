@@ -5,8 +5,7 @@ description: "Verified facts and recipes for player-hosted multiplayer from an h
 
 # Lobby transport
 
-Verified November 24-25, 2026 by `probes/lobby-transport/` (exact commands in its
-README, results in `results/`). Library versions and the seat-protocol facts are in
+Verified November 24-25, 2026 by the historical lobby-transport probe (since removed after its helpers were folded into `engine/door.mjs`, `engine/page/wire.ts`, and `services/master/test/lib/`). Library versions and the seat-protocol facts are in
 `.agents/skills/seat-transport/SKILL.md`; this pack adds what internet play needs.
 
 | Package | Version | Role |
@@ -37,7 +36,7 @@ addresses behind a permission.
   requests). The door closes any other channel. Pace `down` by
   `bufferedAmount` and the `bufferedamountlow` event.
 
-## Measured (see `results/`)
+## Measured (probe run)
 
 - **Across a real NAT, both ways** (Mac on a home NAT and a runner on Azure, no port
   forward): Node, Chromium 158 and Safari 27.2 clients all opened, every time through
@@ -75,7 +74,7 @@ addresses behind a permission.
   `node-datachannel/polyfill` in Node. The polyfill reports `getStats()` round trips in a
   different unit; read candidate types, not RTT, from it.
 - **WebTransport by hash works in Safari 27.2** (connect 97 ms on one machine) and Chromium
-  158 (37 ms). Cert: ECDSA P-256, at most 14 days (`lib/cert.mjs`). With the
+  158 (37 ms). Cert: ECDSA P-256, at most 14 days (generated with openssl). With the
   fails-components Node client, pass `requireUnreliable: true`, or a failed QUIC
   handshake falls back to HTTP/2 and rejects later, unhandled.
 - **Slow reader**: a data channel has no receive backpressure. The host's `bufferedAmount`
@@ -109,7 +108,7 @@ addresses behind a permission.
 - `node-datachannel` 0.33.6 ships prebuilt N-API 8 addons as optional packages:
   darwin-arm64, darwin-x64, linux-x64-gnu/musl, linux-arm64-gnu/musl, win32-x64-msvc,
   win32-arm64-msvc, android-arm64. **Loaded and opened a channel** on darwin-arm64 (Mac),
-  linux-x64 and linux-arm64 (`ubuntu-24.04-arm`) and win32-x64 runners (`loads.mjs`).
+  linux-x64 and linux-arm64 (`ubuntu-24.04-arm`) and win32-x64 runners in the probe.
   A packaged server would carry the right `.node` file on disk beside the executable;
   packaging was not tried, and whether a single-file executable can embed it was not read.
 - `werift` 0.28.0 (released November 19, 2026) is pure TypeScript with its own `ice`, `dtls`

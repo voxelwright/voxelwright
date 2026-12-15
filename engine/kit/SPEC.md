@@ -6,15 +6,13 @@ control is a small solid made of voxels, lit by one light.
 This file is the rule book, for anyone building or changing a part: the exact sizes, colours,
 heights, timings and behaviours every part obeys. The overview is in the guide
 ([The kit](../../guide/kit.md)); how to build a part is in [BUILDING.md](BUILDING.md). Paths and
-commands here start in `engine/kit`. `voxelmorphism.css` and `src/` implement it. Open the
-examples at `http://127.0.0.1:5989/kit/showcase/` (`PORT=5989 node tools/serve.mjs`).
+commands here start in `engine/kit`. `voxelmorphism.css` and `src/` implement it. Preview live
+examples in Studio at `/studio/ui-kit` (`npm --prefix engine run dev`).
 
 ## Hardware look
 
-Set `data-vx-look="lit"` on a region to use the hardware shown in
-[the deploy panel](showcase/lit.html?still) and [the parts](showcase/parts/).
-The following dimensions apply to this look. The original showcase illustrates
-the construction rules in the numbered sections.
+Set `data-vx-look="lit"` on a region to use the hardware look (previewed live in Studio at `/studio/ui-kit`).
+The following dimensions apply to this look.
 
 - A full enclosure has fourteen courses, from its inset foot through the casting and gasket
   to the removable cover. A cover wider than 100 voxels and at least 46 voxels tall
@@ -171,7 +169,7 @@ use software styling. The hardware build does not set the shared HUD or software
   Call `auditionSwitchSound(id)` from an explicit gesture to hear both strokes at the current
   sound volume, independently of the UI click setting.
 
-The [hardware craft specimen](showcase/hardware-craft.html) shows the markup and wiring with
+The live Studio UI Kit (`/studio/ui-kit`) shows the hardware-craft markup and wiring with
 each preset. The headless hardware-craft gate checks the presets, DOM, stylesheet and synthesis.
 
 The engine draws these parts with WebGPU by default on supported devices (#1360, `engine/page/hw-ui/`).
@@ -592,12 +590,11 @@ text face on top of them.
   `unicode-range`, fetched only by a page that has Cyrillic in it.
 - Lowercase in lettering exists as a set (Vox Sentence) and is not used: headings are capitals.
   The same set, laid flat, is Vox Text.
-- The type study that chose these faces is `/kit/showcase/type.html` (`?lang=uk` for Ukrainian).
-  How the fonts are built is in the guide ([Blocks and the Vox fonts](../../guide/blocks-and-fonts.md)).
+- How the fonts are built is in the guide ([Blocks and the Vox fonts](../../guide/blocks-and-fonts.md)).
 
 ## 16. The kit
 
 Every registered part is in `components` in `src/index.js`, grouped in the guide
 ([The kit](../../guide/kit.md#the-parts)); which tool each uses is in [BUILDING.md](BUILDING.md).
 A part's file in `src/components/` opens with a comment describing it, usually with its markup.
-The catalogue pages are under `showcase/parts/`. Button icons are in `src/core/icons.js`.
+Live part previews are in Studio at `/studio/ui-kit`. Button icons are in `src/core/icons.js`.

@@ -16,7 +16,7 @@ const RANGE_STRIDE: usize = 16;
 const VERTEX_STRIDE: usize = 20;
 const INPUT_STRIDE: usize = 36; // Eight f32 attributes and four u8 tags.
 /// Vertex byte 19 is the authored part. Parts index a 32-bit instance mask.
-const MAX_PART_ID: u8 = 31;
+pub(crate) const MAX_PART_ID: u8 = 31;
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(

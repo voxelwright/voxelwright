@@ -25,8 +25,7 @@ Primary sources: each package's README and shipped `dist/` types;
   `sessionStream('/path')` before `startServer()`, then `await server.ready`.
   Prebuilt quiche binaries load on darwin-arm64; no build needed.
 - **Self-signed certs**: browsers accept `serverCertificateHashes` only for an
-  ECDSA P-256 cert valid at most 14 days. `lib/cert.mjs` makes one with openssl
-  (13 days). No browser flags. Both Chromium 158 and Playwright WebKit 27.2
+  ECDSA P-256 cert valid at most 14 days (e.g. a 13-day cert generated with openssl). No browser flags. Both Chromium 158 and Playwright WebKit 27.2
   accepted the hash. The page must be a secure context, so the probe serves it
   from `http://localhost`.
 - **Datagrams**: the library has both `datagrams.writable` (logs "deprecated")

@@ -50,7 +50,7 @@ Every part answers the same physics, so the kit reads as one set of objects.
 - **Materials have jobs.** A material is what a cube is made of and says what it is for: `enamel` for the one main action, `signal` and `light` for what is on, `chalk` for surfaces that carry content, `slate` for trays and tracks, `steel` for hardware and anything switched off, `brick` and `light-stop` for destructive or failed, `leaf` and `light-go` for done. Each has a day and a night colour (`MATERIALS`, `defineMaterial`). Dark mode is night, not an inversion: lights glow and throw halos.
 - **Motion is springs.** Anything a hand touches moves on a spring and can be interrupted: `PRESS`, `RELEASE`, `SLIDE`, `CALM` and critically damped `PANEL` (for large enclosures) in `engine/kit/src/core/motion.js`, plus `rubberBand` and `projectMomentum` for 2-phase direct manipulation. The stylesheet carries the same springs as CSS `linear()` curves (`--vx-panel-*`, `--vx-sheet-ease`), so a plain key moves like a voxel one. High-frequency overlays take `data-vx-instant` to skip enter/exit assembly.
 - **Slim HUD & hardware v2 finishes.** `applySlimFinish('alloy' | 'walnut' | 'smoke' | 'opal')` and `[data-vx-finish]` in `engine/kit/css/hardware-v2.css` share dark anodized alloy, oiled walnut, smoked polycarbonate, and frosted opal finishes across the 3D `slim` look and its zero-shift CSS fallback (`.vx-deck`, `.vx-led-meter`, `.vx-oled`, `.vx-swatch`, `.vx-hold`, `.vx-hit-44`, `.vx-fade-y`), honouring `prefers-reduced-transparency` and `prefers-contrast`.
-- **Studio hardware builds.** Mark a hardware root with `data-vx-surface="hardware"` and call `applyHardwareBuild(root)` to fit the saved `vw.hwBuild`. `HARDWARE_PRESETS` supplies seven choices, with Obsidian & Walnut as the default. The enclosure, cap material, lighting mode, color, brightness, metal finish, mat, mat matching and switch sound can each be edited. Forest Weave can follow the Jade enclosure or be saved as an independent mat choice. A nested BayOS or World Map surface can set `data-vx-surface="software"` to keep its own styling. The [hardware craft specimen](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/showcase/hardware-craft.html) shows the control markup. The hosted Car Podium (`engine/page/podium-ui.ts`, #1359) is the first page to wear the build: it marks each of its fixed surfaces as a hardware root, applies the saved build to each, offers the seven presets as keys, and re-applies when another tab writes `vw.hwBuild`.
+- **Studio hardware builds.** Mark a hardware root with `data-vx-surface="hardware"` and call `applyHardwareBuild(root)` to fit the saved `vw.hwBuild`. `HARDWARE_PRESETS` supplies seven choices, with Obsidian & Walnut as the default. The enclosure, cap material, lighting mode, color, brightness, metal finish, mat, mat matching and switch sound can each be edited. Forest Weave can follow the Jade enclosure or be saved as an independent mat choice. A nested BayOS or World Map surface can set `data-vx-surface="software"` to keep its own styling. Studio's `/studio/ui-kit` page previews the control markup live. The hosted Car Podium (`engine/page/podium-ui.ts`, #1359) is the first page to wear the build: it marks each of its fixed surfaces as a hardware root, applies the saved build to each, offers the seven presets as keys, and re-applies when another tab writes `vw.hwBuild`.
 - **Physical controls.** A key’s groove stays visible when its light is off. The hardware pass measures the groove inside the key and directs the reflected light onto the nearest socket wall. An active key keeps its light when released and rises back to its resting height. Settings and the UI Kit use the same seven-segment clock face and keep a text reading for assistive technology.
 - **Things are built, and they break.** A new object assembles from bricks and a removed one crumbles. Nothing else animates for show, and nothing moves while someone reads.
 
@@ -85,7 +85,7 @@ Tokens are CSS custom properties on `:root` in `engine/kit/css/_kit.css`, redefi
 | Heavy | calendar (*behaviour*), date picker (*behaviour*), carousel, data table (*behaviour*), resizable, theme picker |
 | Conversation | bubble, message scroller (*behaviour*), attachment, questionnaire (*behaviour*) |
 
-Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge, breadcrumb, code block, figure, item, label, separator, empty state and others. The catalogue pages are under `engine/kit/showcase/parts/` (the core parts are shown on the main showcase instead), and a part's script opens with a comment describing it, usually with its markup.
+Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge, breadcrumb, code block, figure, item, label, separator, empty state and others. Live part previews are in Studio at `/studio/ui-kit`, and a part's script opens with a comment describing it, usually with its markup.
 
 ## Using it on a page
 
@@ -195,7 +195,7 @@ Every part must meet these, plain and live:
 
 ## Building a part
 
-A part is a definition object passed to `define`, or added to `components`. `engine/kit/src/components/kbd.js` is a short complete example; the checkbox (`checkbox.js`, `css/checkbox.css`, `showcase/parts/checkbox.html`) is the one to hold a new part beside.
+A part is a definition object passed to `define`, or added to `components`. `engine/kit/src/components/kbd.js` is a short complete example; the checkbox (`checkbox.js`, `css/checkbox.css`) is the one to hold a new part beside.
 
 ```js
 export const thing = {
@@ -220,7 +220,7 @@ Before writing one, decide what real object it is. BUILDING.md has the five tool
 4. One mechanism everywhere: something pressed is the keycap (`cap()` on `ring()`), something that slides is a knob in a bezelled slot.
 5. Write the plain HTML and CSS first, then the voxels.
 
-A new part owns its script in `engine/kit/src/components/`, its sheet in `engine/kit/css/`, its page in `engine/kit/showcase/parts/`, and, if it has behaviour, a check in `engine/kit/tools/parts/`. Then:
+A new part owns its script in `engine/kit/src/components/`, its sheet in `engine/kit/css/`, and, if it has behaviour, a check in `engine/kit/tools/parts/`. Then:
 
 ```sh
 cd engine/kit

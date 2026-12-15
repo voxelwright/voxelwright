@@ -5,7 +5,7 @@ description: Versions, verified recipes and limits for the Village home scene st
 
 # Village home stack
 
-Pinned in `home/package.json` (verified November 6, 2026):
+Historical reference from the retired Village home prototype (verified November 6, 2026):
 three 0.187.0, cordis 4.0.0-rc.12, vite 8.3.6, typescript 5.9.3, playwright 1.65.0.
 
 ## Verified recipes
@@ -13,7 +13,7 @@ three 0.187.0, cordis 4.0.0-rc.12, vite 8.3.6, typescript 5.9.3, playwright 1.65
 - Cordis 4 in the browser: `ctx.effect(() => cleanup)`, `ctx.provide(name, value)`
   and `ctx.on(event)` are all reversed by `fiber.dispose()`. Services remove
   themselves too, and plugins with `inject: ['stage']` wait for the service.
-  Proven in Node and in Chrome with `home/scripts/measure.mjs --unload`.
+  Proven in Node and in Chrome in the retired Village home unload check.
 - Cordis 4 has no `'dispose'` event in its types. Use `ctx.effect` instead.
 - Hot reload: each plugin module calls `import.meta.hot.accept(m => replace(m.default))`.
   Cordis's own HMR plugin targets Node file watching; it isn't used here.
@@ -26,7 +26,7 @@ three 0.187.0, cordis 4.0.0-rc.12, vite 8.3.6, typescript 5.9.3, playwright 1.65
 - Frame stats: `renderer.info.render.drawCalls`, `.triangles`;
   memory: `renderer.info.memory.geometries`, `.textures`.
 
-- GPU time per frame (#42, verified November 6, 2026): `src/gpu-time.js`
+- GPU time per frame (#42, verified November 6, 2026): the GPU timer helper
   wraps `device.createCommandEncoder` so each render and compute pass gets
   `timestampWrites` into one query set (set on three's reused descriptor for
   the call only, then cleared); after the frame's submits, `endFrame()`
@@ -43,7 +43,7 @@ three 0.187.0, cordis 4.0.0-rc.12, vite 8.3.6, typescript 5.9.3, playwright 1.65
   (clearcoat, sheen, glass transmission) +4 ms; csm +2 ms and +286 draw calls;
   gtao at half resolution +5 to 9 ms; traa alone +5 ms, but traa with phys and
   csm 9.1 ms because it drops 4x MSAA; ssgi 294 ms. Runs vary by 1 to 3 ms.
-  Full table in `home/README.md`.
+  Full table was recorded in the retired Village home notes.
 - Tiers: high DPR 2 phys+traa (step down above 13 ms), medium DPR 1.5
   phys+traa (step down above 12 ms), low DPR 1. `?q=` overrides, `?fx=` names
   features exactly. TRAA needs `pass(scene, camera, { samples: 0 })` and an MRT

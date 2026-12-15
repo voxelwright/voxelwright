@@ -46,15 +46,12 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 | `engine/kit/fonts/geist-pixel` | geist-pixel | [Copyright 2026 The Geist Project Authors](https://github.com/vercel/geist-font) | OFL-1.1 | Yes |
 | `engine/kit/fonts/ibm-plex-mono` | ibm-plex-mono | [Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"](https://github.com/IBM/plex) | OFL-1.1 | Yes |
 | `engine/kit/fonts/ibm-plex-sans` | ibm-plex-sans | [Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"](https://github.com/IBM/plex) | OFL-1.1 | Yes |
-| `engine/landing/site/fonts/literata` | literata | [Copyright 2017 The Literata Project Authors](https://github.com/googlefonts/literata) | OFL-1.1 | Yes |
-| `engine/kit/fonts/overpass`<br>`engine/landing/site/fonts/overpass`<br>`site/static/fonts/overpass` | overpass | [Copyright 2021 The Overpass Project Authors](https://github.com/RedHatOfficial/Overpass) | OFL-1.1 | Yes |
+| `engine/kit/fonts/overpass`<br>`site/static/fonts/overpass` | overpass | [Copyright 2021 The Overpass Project Authors](https://github.com/RedHatOfficial/Overpass) | OFL-1.1 | Yes |
 | `engine/kit/fonts/overpass-mono`<br>`site/static/fonts/overpass-mono`<br>`site/static/support/fonts` | overpass-mono | [Copyright 2021 The Overpass Project Authors](https://github.com/RedHatOfficial/Overpass) | OFL-1.1 | Yes (family-specific notices in support/fonts) |
 | `site/static/fonts/source-serif-4` | source-serif-4 | [Copyright 2014 The Source Serif 4 Project Authors](https://github.com/adobe-fonts/source-serif) | OFL-1.1 | Yes |
 | `engine/kit/fonts/vox-*`, `engine/kit/src/core/fonts`, packaged kit fonts and CSS | Vox typefaces and embedded Block and Sign | Pavlo Zahynailo | OFL-1.1 with reserved names | Yes, also distributed with embedded fonts |
 | `engine/kit/src/core/audio` | Press and release excerpts | [Mechvibes, Hải Nguyễn](https://github.com/hainguyents13/mechvibes/tree/16afce45bd7cf12be399e2d1a8d20f221067f534/soundpacks/keyboard/cherrymx-brown-pbt) | MIT | Yes, adjacent LICENSE |
 | `tools/engine-sim`, `engine/page/sound/ai/engines/*.mp3` | Engine simulator and the engine loops rendered with it | [engine-sim, Ange Yaghi](https://github.com/ange-yaghi/engine-sim) | MIT | Yes, `tools/engine-sim/LICENSE` |
-| `home/public/audio/groove-music.ogg` | Groove Music | [benpm, Freesound](https://freesound.org/s/203099/) | CC BY 4.0 | Adjacent credit and licence link |
-| `home/public/audio/sfx/*.ogg` | 14 recordings in 11 sprites | Freesound, individual credits and links above | CC0 1.0 | Adjacent credits and licence link |
 | `site/static/landing/ina.webp`, `ina.faces.gz` | Landing render and geometry | Frank Schulenburg, Wikimedia Commons (above) | CC BY-SA 4.0 | Link in root credits |
 | `kits/open-world/astronomy.ts`, `site/generator/pages.mjs` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
 | `deploy/worker.mjs` | Weather observations at runtime | US National Weather Service | US public domain | Source linked above |
@@ -89,12 +86,12 @@ Dependencies are fetched by their respective package managers. Their lockfiles i
 - Author: benpm (https://freesound.org/people/benpm/)
 - Source: https://freesound.org/s/203099/
 - Licence: Creative Commons Attribution 4.0 International (Attribution 4.0, CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
-- Where: `home/public/audio/groove-music.ogg`, played by `home/src/plugins/music.ts` with `?talk=npc`. The home shows the credit on hover of the music note.
-- Changes: re-encoded from the original WAV to Ogg Opus (112 kb/s), played at a lower level and ducked under villagers' voices. Not trimmed or crossfaded. Details: `home/public/audio/CREDITS.md`.
+- Where: formerly used in the retired Village home prototype (removed from the repository).
+- Changes: re-encoded from the original WAV to Ogg Opus (112 kb/s), played at a lower level and ducked under villagers' voices. Not trimmed or crossfaded.
 
 ## Sound effects: fourteen Freesound recordings (CC0)
 
-Licence for all fourteen: Creative Commons CC0 1.0 Universal (Public Domain Dedication), https://creativecommons.org/publicdomain/zero/1.0/ . Where: `home/public/audio/sfx/`, played by the recorded variants in `home/src/sound/palette/index.ts`, which also exports them as `SAMPLE_CREDITS` for an in-app credit. Changes, for all: takes cut out with short fades, mixed to mono, filtered (90 Hz high-pass, 11 kHz low-pass), loudness-matched and encoded to Ogg Opus at 56 kb/s as one sprite per sound; played shorter, quieter, filtered or retuned. Details and the exact takes: `home/public/audio/sfx/CREDITS.md`.
+Licence for all fourteen: Creative Commons CC0 1.0 Universal (Public Domain Dedication), https://creativecommons.org/publicdomain/zero/1.0/ . Formerly shipped in the retired Village home prototype (removed from the repository). Changes, for all: takes cut out with short fades, mixed to mono, filtered (90 Hz high-pass, 11 kHz low-pass), loudness-matched and encoded to Ogg Opus at 56 kb/s as one sprite per sound; played shorter, quieter, filtered or retuned.
 
 - "Wooden clicks.wav" by Anzbot (https://freesound.org/people/Anzbot/), https://freesound.org/s/565027/ : six clicks, `wood-clicks.ogg`.
 - "G4 soft - kalimba" by hollandm (https://freesound.org/people/hollandm/), https://freesound.org/s/691805/ : one note (it measures G5), `kalimba-g5.ogg`.

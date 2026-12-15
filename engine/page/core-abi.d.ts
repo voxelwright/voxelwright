@@ -405,13 +405,6 @@ export interface CoreOfflineExports {
   hero_mechanical_pack(): number
   hero_mechanical_bounds(): number
   hero_mechanical_ptr(): number
-  // hero_preqem.rs
-  hero_panel_rims(depth: number, inset: number, part_mask: number): number
-  hero_rims_vertices(): number
-  hero_rims_positions(): number
-  hero_rims_normals(): number
-  hero_rims_indices(): number
-  hero_rims_parts(): number
   // hero_topology.rs
   hero_topology_room(vertices: number, triangles: number): number
   hero_topology_indices(): number
@@ -425,20 +418,6 @@ export interface CoreOfflineExports {
   hero_mask_votes_ptr(): number
   hero_seeds_ptr(): number
   hero_parts_ptr(): number
-  hero_param_room(len: number): number
-  hero_mesh_vertices(): number
-  hero_mesh_triangles(): number
-  hero_mesh_positions(): number
-  hero_mesh_indices(): number
-  hero_mesh_labels(): number
-  hero_mesh_parts(): number
-  hero_despeckle(min_island_tris: number): number
-  hero_clip_undertray(zone_count: number): number
-  hero_slice_semantic(passes: number): number
-  hero_slice_cuts(cut_count: number, recess_depth: number): number
-  hero_bilateral_fair(normal_iters: number, vertex_iters: number, crease_deg: number, max_disp: number): number
-  hero_label_cut(): number
-  hero_labels_ptr(): number
   hero_reduce(target: number): number
   hero_reduced_vertices(): number
   hero_reduced_positions(): number
@@ -525,46 +504,15 @@ export interface CoreTestExports {
 }
 
 /**
- * Exports enabled by Cargo feature `sports` (480 Hz tennis/sports physics and rollback;
- * enabled in default local/Node builds, omitted from v1 `--browser` builds, #1601).
+ * Full `core.wasm` export surface with all default Cargo features (`offline-tools` + `test-ffi`).
  */
-export interface CoreSportsExports {
-  // ffi/sports.rs
-  sports_reset(): void
-  sports_set_origin(ox: number, oy: number, oz: number): void
-  sports_set_court(surface: number, ground_y: number, net_z: number, enabled: number, net_x: number): number
-  sports_spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
-  sports_remove(id: number): number
-  sports_count(): number
-  sports_racket_swing(p0x: number, p0y: number, p0z: number, q0x: number, q0y: number, q0z: number, q0w: number, p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number, q1w: number): number
-  sports_ball_hit(id: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, sweet_spot_offset: number): number
-  sports_clear_rackets(): void
-  sports_step(ticks: number, use_world: number): number
-  sports_impacts_ptr(): number
-  sports_impacts_count(): number
-  sports_impacts_dropped(): number
-  sports_ball_read(id: number): number
-  sports_ball_read_ring(id: number, tick: number): number
-  sports_ball_shift(id: number, dx: number, dy: number, dz: number): number
-  sports_ball_snap(id: number, snap_tick: number, px: number, py: number, pz: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, mark_server_tick: number): number
-  sports_replay_racket_swing(p0x: number, p0y: number, p0z: number, q0x: number, q0y: number, q0z: number, q0w: number, p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number, q1w: number): number
-  sports_replay_ball_hit(id: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number, sweet_spot_offset: number): number
-  sports_ball_replay_step(id: number, record_tick: number, use_world: number): number
-  sports_snapshot_write(id: number): number
-  sports_snapshot_room(): number
-  sports_rollback(id: number, use_world: number): number
-}
-
-/**
- * Full `core.wasm` export surface with all default Cargo features (`offline-tools` + `test-ffi` + `sports`).
- */
-export type CoreFullExports = CoreBrowserExports & CoreOfflineExports & CoreTestExports & CoreSportsExports
+export type CoreFullExports = CoreBrowserExports & CoreOfflineExports & CoreTestExports
 
 /**
  * Runtime `core.wasm` export surface safe for both slim browser builds and full builds:
- * browser exports are required; `offline-tools`, `test-ffi`, and `sports` exports are optional.
+ * browser exports are required; `offline-tools` and `test-ffi` exports are optional.
  */
-export type CoreExports = CoreBrowserExports & Partial<CoreOfflineExports> & Partial<CoreTestExports> & Partial<CoreSportsExports>
+export type CoreExports = CoreBrowserExports & Partial<CoreOfflineExports> & Partial<CoreTestExports>
 
 /**
  * Helper for declaring a typed subset of `core.wasm` exports with required and optional methods,

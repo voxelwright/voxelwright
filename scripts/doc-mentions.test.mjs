@@ -25,14 +25,14 @@ test('renaming only leaves a diagnostic at the documented command, even with a s
 
 test('look up scripts, paths, and flags in the documented package', () => {
   const content = [
-    '`npm --prefix home run missing-script`',
-    '```sh', 'cd home', 'node missing-entry', '```',
+    '`npm --prefix engine run missing-script`',
+    '```sh', 'cd engine', 'node missing-entry', '```',
     '[missing link](guide/missing-page.md)',
     '`python engine/sf/street_sheet.py --not-an-option`',
     '`./target/release/village-master --not-an-option`',
   ].join('\n')
   assert.deepEqual(mentions('README.md', content), [
-    'README.md:1: missing npm script missing-script in home/package.json',
+    'README.md:1: missing npm script missing-script in engine/package.json',
     'README.md:4: missing command file missing-entry',
     'README.md:6: missing link guide/missing-page.md',
     'README.md:7: unknown --not-an-option in engine/sf/street_sheet.py',

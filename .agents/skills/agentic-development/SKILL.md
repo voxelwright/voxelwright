@@ -33,14 +33,13 @@ Read [references/facts.md](references/facts.md) before judging anything in this 
 - **A skill did not load itself.** In #304 (one run) a fresh Opus agent with every skill linked answered a braking question
   in `living.rs` without loading `vehicle-dynamics`. Builders get their skills named in the brief from
   `node scripts/skills.mjs for <path>`.
-- **Material handed to reviewers narrowed them.** On `sports.rs` and `sports-court.ts` (one run per arm), plain
+- **Material handed to reviewers narrowed them.** On the former sports physics and court modules (one run per arm), plain
   reviewers returned 14 and 13 findings; those given the skill, its checklist or only its facts returned 8 to 10,
   and all three missed four rollback-client defects. The lead could not tell whether any material read up front
   narrows a review or one "host-authoritative" fact steered them. Only those with facts sized the worst bug right.
 - **The sweep shape that followed:** two plain reviewers (one Opus, one Neon), then a judge given the area's facts.
   Round 1: 136 findings, 108 defects; the lead re-checked the 14 worst and all were real.
-- **Two different checks are called `npm run check`**: the root one covers the docs gate and the paused
-  `home/`, `host/`, `street/`; `engine/`'s covers the active engine.
+- **Two different checks are called `npm run check`**: the root one covers skills, the docs gate, hygiene, and arch/pipeline lints; `engine/`'s covers the active engine.
 - **The dispatch log** (`.claude/hooks/dispatch-log.mjs`) writes to the shared machine-level `~/.village/dispatch-log.jsonl` (outside worktrees, overridable via `VOXELWRIGHT_DISPATCH_LOG`) and records both `effort` and Neon's `thought_level` for `delegate_task`, `t3_thread_launch`, and native `Agent` calls. Codex and Antigravity harnesses do not run `.claude/hooks/`.
 - **Six skill descriptions are cut short in Claude Code** by an unquoted ` #`, which YAML reads as a comment;
   `scripts/skills.mjs check` uses its own parser and passes them.

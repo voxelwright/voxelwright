@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// One command that runs every stub check once: node scripts/check.mjs (npm run check).
-// Ports: the runner picks free ports for every check and starts one shared dev server for the
-// checks that open a page on one, so nothing depends on a fixed port. Full logs: .check/<name>.log.
+// One command that runs every root check once: node scripts/check.mjs (npm run check).
+// Ports: the runner picks free ports for every check, so nothing depends on a fixed port. Full logs: .check/<name>.log.
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -53,7 +52,7 @@ if (wanted) {
     process.exit(2)
   }
 } else if (positionals.length) {
-  console.error('names go after --only: npm run check -- --only kernel notebook')
+  console.error('names go after --only: npm run check -- --only skills docs')
   process.exit(2)
 }
 
@@ -144,26 +143,12 @@ const results = new Map()
 for (const c of todo) { const s = status(c); if (s) results.set(c.name, { c, state: 'skip', note: s.slice(6, -1), seconds: 0 }) }
 const toRun = todo.filter((c) => !results.has(c.name))
 
-let dev = null
-let base = null
-if (toRun.some((c) => c.needs === 'devServer')) {
-  const port = await freePort()
-  dev = start([join(root, 'home/node_modules/.bin/vite'), '--port', String(port), '--strictPort', '--host', '127.0.0.1'], join(root, 'home'), { VILLAGER_PORT: String(await freePort()) }) // a port with no host behind it, so the page's own host is away
-  dev.done.then(() => { dev.gone = true })
-  base = `http://127.0.0.1:${port}/`
-  const t0 = Date.now()
-  while (!(await fetch(base).then((r) => r.ok, () => false))) {
-    if (dev.gone || Date.now() - t0 > 60_000) { console.error(`dev server ${dev.gone ? 'exited before starting' : 'did not start'}:\n${dev.output().split('\n').slice(-10).join('\n')}`); process.exit(1) }
-    await new Promise((r) => setTimeout(r, 200))
-  }
-}
-
 async function runOne(c) {
   const scratch = mkdtempSync(join(tmpdir(), `check-${c.name}-`))
-  // Any {name} but {base} and {scratch} is a free port: the same port for the same name within one check.
+  // Any {name} but {scratch} is a free port: the same port for the same name within one check.
   const ports = { away: await freePort() }
   const fill = async (a) => {
-    let out = a.replace('{base}', base ?? '').replace('{scratch}', scratch)
+    let out = a.replace('{scratch}', scratch)
     for (const [, name] of out.matchAll(/\{(\w+)\}/g)) {
       ports[name] ??= await freePort()
       out = out.replaceAll(`{${name}}`, String(ports[name]))
@@ -203,9 +188,6 @@ async function worker() {
 }
 let running = 0
 await Promise.all(Array.from({ length: jobs }, worker))
-// The shared dev server must have lived through every check that used it.
-const devDied = Boolean(dev?.gone)
-if (dev) killTree(dev.child, 'SIGKILL')
 
 const rows = todo.map((c) => results.get(c.name))
 const w = Math.max(...rows.map((r) => r.c.name.length))
@@ -214,9 +196,8 @@ const failed = rows.filter((r) => r.state === 'fail')
 for (const r of failed) console.log(`\n--- ${r.c.name} (${r.note}), full log .check/${r.c.name}.log\n${r.tail}`)
 const n = (s) => rows.filter((r) => r.state === s).length
 console.log(`\n${n('pass')} passed, ${failed.length} failed, ${n('skip')} skipped in ${((Date.now() - t0) / 1000).toFixed(0)}s`)
-if (devDied) console.log(`the shared dev server stopped during the run:\n${dev.output().trimEnd().split('\n').slice(-10).join('\n')}`)
 // A check asked for by name and skipped, or a run in which nothing ran, is not a pass.
 const unrun = wanted ? rows.filter((r) => r.state === 'skip').map((r) => r.c.name) : []
 if (unrun.length) console.log(`asked for but not run: ${unrun.join(', ')}`)
 if (!n('pass') && !failed.length) console.log('no check ran')
-process.exit(failed.length || devDied || unrun.length || !n('pass') ? 1 : 0)
+process.exit(failed.length || unrun.length || !n('pass') ? 1 : 0)

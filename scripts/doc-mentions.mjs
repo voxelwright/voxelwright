@@ -147,7 +147,6 @@ export function mentions(page, content, fs = workingTree, ignores = {}) {
         }
         const direct = part.trim().match(/^([.\w-]+\/[\w./-]+)(?:\s|$)/)
         if (direct && !script) script = find(direct[1], bases, fs.file)
-        if (script === 'street/run.mjs' && fs.file(script) && fs.read(script).includes("ssrLoadModule('/src/server.ts')")) script = 'street/src/server.ts'
         if (/^(?:\.\/target\/(?:debug|release)\/)?village-master\b/.test(part.trim()) ||
             (/^cargo run\b/.test(part.trim()) && find('Cargo.toml', bases) === 'services/master/Cargo.toml')) {
           script = 'services/master/src/config.rs'

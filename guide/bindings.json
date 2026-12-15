@@ -38,10 +38,7 @@
     "tools/animation-colab/generate_motion.mjs": "options"
   },
   ".agents/skills/claude-agent-sdk/SKILL.md": {
-    "host/package.json": [
-      "dependencies.@anthropic-ai/claude-agent-sdk",
-      "dependencies.zod"
-    ]
+    "guide/village.md": "lines:^## "
   },
   ".agents/skills/claude-code-headless/SKILL.md": {
     "engine/make/model.mjs": "lines:^const args =|^if .*args.push"
@@ -163,10 +160,7 @@
     "engine/page/sound/ai.ts": "lines:^export (interface|function) (AiManifest|AiAudio|createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)"
   },
   ".agents/skills/jolt-physics/SKILL.md": {
-    "home/package.json": [
-      "dependencies.jolt-physics"
-    ],
-    "home/src/engine/jolt.ts": "lines:^import .*jolt-physics"
+    "guide/village.md": "lines:^## "
   },
   ".agents/skills/juice/SKILL.md": {
     "AGENTS.md": "lines:^Before building or changing UI"
@@ -175,9 +169,10 @@
     "AGENTS.md": "lines:^- The lead decides|^- GitHub's check workflows"
   },
   ".agents/skills/lobby-transport/SKILL.md": {
-    "probes/lobby-transport/package.json": [
-      "dependencies"
-    ]
+    "engine/package.json": [
+      "dependencies.node-datachannel"
+    ],
+    "engine/door.mjs": "lines:^//"
   },
   ".agents/skills/master-server/SKILL.md": {
     "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
@@ -235,11 +230,11 @@
     "engine/serve.mjs": "lines:^const HEADERS ="
   },
   ".agents/skills/quickjs-sandbox/SKILL.md": {
-    "home/package.json": [
+    "engine/package.json": [
       "dependencies.@jitl/quickjs-wasmfile-release-sync",
       "dependencies.quickjs-emscripten-core"
     ],
-    "home/src/invent/limits.ts": "lines:^\\w+:"
+    "engine/rules/box.mjs": "lines:^const |^export "
   },
   ".agents/skills/raw-webgpu/SKILL.md": {
     "engine/blocks/renderer.ts": "lines:^export async function renderer"
@@ -297,24 +292,15 @@
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|^const built =|out = join"
   },
   ".agents/skills/sandbox-runtime/SKILL.md": {
-    "host/package.json": [
-      "dependencies.@anthropic-ai/sandbox-runtime",
-      "dependencies.pngjs",
-      "dependencies.@types/pngjs"
-    ]
+    "guide/village.md": "lines:^## "
   },
   ".agents/skills/sdf-sculpting/SKILL.md": {
-    "home/src/engine/world.ts": "lines:^snapshot\\(\\): Snapshot|^restore\\(s: Snapshot"
+    "engine/page/sdf-sculpt.ts": "lines:^export "
   },
   ".agents/skills/seat-transport/SKILL.md": {
-    "street/package.json": [
-      "dependencies.@modelcontextprotocol/sdk",
-      "dependencies.@fails-components/webtransport",
-      "devDependencies.playwright",
-      "dependencies.zod"
-    ],
     "engine/package.json": [
-      "dependencies.node-datachannel"
+      "dependencies.node-datachannel",
+      "devDependencies.playwright"
     ]
   },
   ".agents/skills/sf-sky/SKILL.md": {
@@ -386,10 +372,7 @@
     "AGENTS.md": "lines:^- When work enters|^Adding a vendor"
   },
   ".agents/skills/tsl-stylised-post/SKILL.md": {
-    "home/package.json": [
-      "dependencies.three"
-    ],
-    "home/src/plugins/postfx.ts": "types:Chain"
+    "guide/village.md": "lines:^## "
   },
   ".agents/skills/ui-craft/SKILL.md": {
     "AGENTS.md": "lines:^- Look before you score|^reference. A listed defect",
@@ -410,11 +393,7 @@
     "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles"
   },
   ".agents/skills/village-home-stack/SKILL.md": {
-    "home/package.json": [
-      "dependencies.three",
-      "dependencies.cordis",
-      "scripts.measure"
-    ]
+    "guide/village.md": "lines:^## "
   },
   ".agents/skills/visual-effects/SKILL.md": {
     "engine/page/crumbs.ts": "lines:^const (MOST|CARRIED_MOST) =|return vec4f\\(clamp\\(tone, vec3f\\(0\\.0\\), vec3f\\(1\\.0\\)\\), 1\\.0\\);|let gravity = select\\(",
@@ -426,13 +405,10 @@
     "games/voxels-world/places/sf/main/frame-overlays.ts": "lines:^export const OVERLAY_STAGES = "
   },
   ".agents/skills/voxel-world/SKILL.md": {
-    "home/src/engine/voxels.ts": "lines:^export (interface Voxels|const KINDS|function voxels)"
+    "guide/village.md": "lines:^## "
   },
   ".agents/skills/web-audio-voice/SKILL.md": {
-    "home/src/voice/context.ts": "types:AudioUser,SharedAudio",
-    "home/package.json": [
-      "devDependencies.playwright"
-    ]
+    "guide/village.md": "lines:^## "
   },
   ".agents/skills/webkit-footprint/SKILL.md": {
     "engine/test/webkit/host.swift": "file",
@@ -623,14 +599,12 @@
   },
   "engine/player/README.md": {
     "engine/package.json": [
-      "scripts.player",
-      "scripts.landing"
+      "scripts.player"
     ],
     "engine/player/scene.ts": "types:Scene",
     "engine/player/index.html": "lines:^(unsupported|loading|ready|error) +\\{",
     "engine/player/serve.mjs": "lines:arg\\('(port|dir)'",
-    "engine/player/build.mjs": "lines:^const pages =",
-    "engine/landing/landing.ts": "lines:e.key ===|^const MEND_AFTER"
+    "engine/player/build.mjs": "lines:^const pages ="
   },
   "engine/podium/README.md": {
     "engine/podium/build.mjs": "lines:^export function|^//   node podium/build\\.mjs"
@@ -1442,7 +1416,7 @@
     "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\"",
-    "engine/page/realm-ui/controls.ts": "lines:Your AI\u2026"
+    "engine/page/realm-ui/controls.ts": "lines:Your AI…"
   },
   "guide/racing.md": {
     "engine/page/racing/courses.ts": "lines:^export const (COURSES_SCHEMA|COURSES_FRAME|SF_BOUNDS|SF_WORLD_BOX|ROAD_MAX_M|GATE_RADIUS_M|MAX_LAPS) =|^export (async )?function ",
@@ -1585,17 +1559,11 @@
     "services/deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
     "services/deploy/studio-render.mjs": "file",
     "services/deploy/studio-optics.mjs": "file",
-    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
+    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB · VW-00|SIGNAL DESK · SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {
-    "scripts/checks.mjs": "lines:cwd: '(home|host|street)'",
-    "host/src/village.ts": "lines:^(port: \\{ type|const approvalPort)",
-    "host/src/approval.ts": "lines:^//   [1-7]\\.",
-    "host/src/villager-input.ts": "lines:^export const ROUTES",
-    "street/src/block.ts": "lines:^import .*from '../../home/src/engine/world.ts'",
-    "street/src/server.ts": "lines:^const port =",
-    "home/src/features.ts": "lines:^export const"
+    "guide/project.md": "lines:^\\| "
   },
   "guide/visual-shaders-compute.md": {
     "release/v1-vision.md": "lines:#1569"
@@ -1623,56 +1591,6 @@
       "timezone"
     ],
     "games/sandbox/main.ts": "lines:^export (interface|async function) "
-  },
-  "home/README.md": {
-    "home/package.json": [
-      "scripts",
-      "dependencies.three",
-      "dependencies.cordis",
-      "dependencies.jolt-physics"
-    ],
-    "home/src/features.ts": "lines:^export const",
-    "home/src/plugins/renderer.ts": "lines:^(const TIER_NAMES|const asked|const gpuMode|const fxParam|const forceWebGL|high:|medium:|low:)",
-    "home/src/plugins/camera.ts": "lines:^(const cam =|export const MODE)",
-    "home/src/main.ts": "lines:^(const start =|const only =|const GLOBAL =)",
-    "home/vite.config.ts": "lines:^(const port =|\"script-src|\"connect-src|const physicsCsp)",
-    "home/src/plugins/reminders.ts": "lines:^const POLL_MS",
-    "home/src/sealed.ts": "lines:^export (function|const)",
-    "scripts/checks.mjs": "lines:cwd: 'home'"
-  },
-  "home/bench/physics/README.md": {
-    "home/bench/physics/package.json": [
-      "scripts",
-      "dependencies"
-    ],
-    "home/bench/physics/core.ts": "types",
-    "home/bench/physics/run.ts": "lines:^const (quick|SHOTS)",
-    "home/src/engine/jolt.ts": "lines:^import initJolt",
-    "home/vite.config.ts": "lines:^const physicsCsp"
-  },
-  "host/README.md": {
-    "host/package.json": [
-      "scripts",
-      "dependencies.@anthropic-ai/claude-agent-sdk"
-    ],
-    "host/src/village.ts": "lines:^(//   npm run village|const DEFAULT_LABEL|port: \\{ type|const approvalPort|if \\(command ===|else if \\(command ===)",
-    "host/src/villager-cli.ts": "lines:^(agent|model|root|operators|'elder-executor'|'elder-timeout-ms'|'elder-per-hour'|'approval-port'|'approval-url'): \\{ type:",
-    "host/src/pairing.ts": "lines:^(export const (CODE_TTL_MS|SESSION_TTL_MS)|const COOKIE_PREFIX|  return `\\$\\{cookieName)",
-    "host/src/approval.ts": "lines:^//   [1-7]\\.",
-    "host/src/approval-server.ts": "lines:content-security-policy",
-    "host/src/promote.ts": "lines:^const PROMOTABLE",
-    "host/src/plugins/home-checks.ts": "lines:^(export const MIN_CHANGED_SHARE|// - (controller-files|build|screenshot))",
-    "host/src/plugins/claude-code.ts": "lines:^'--",
-    "host/src/sandbox.ts": "lines:^(allowedDomains|denyRead)",
-    "host/src/persona.ts": "lines:^const COMMANDS",
-    "host/src/villager-input.ts": "lines:^export const ROUTES",
-    "scripts/checks.mjs": "lines:cwd: 'host'"
-  },
-  "probes/lobby-transport/README.md": {
-    "probes/lobby-transport/server.mjs": "lines:^const PORT",
-    "probes/lobby-transport/helper.mjs": "lines:^const PORT",
-    "probes/lobby-transport/host.mjs": "lines:process.argv|portRangeBegin|new Http3Server",
-    "services/master/test/e2e.mjs": "lines:probes', 'lobby-transport'|lib', '(rtc-load|stun)\\.mjs'"
   },
   "release/v1-vision.md": {
     "release/rubric.json": [
@@ -1747,17 +1665,6 @@
     "services/site/static/landing/beacons.js": "lines:^const (TALL|MOST|REACH) =",
     "services/site/generator/build.mjs": "lines:mounted \\? \\[\\]"
   },
-  "street/README.md": {
-    "street/package.json": [
-      "scripts"
-    ],
-    "street/src/block.ts": "lines:^import .*from '../../home/src/engine/world.ts'",
-    "street/src/server.ts": "lines:^(//\\s+(Usage|\\[--)|const hosts =|if \\(hosts|const port =|const withProblems|const cell =)",
-    "street/src/make.ts": "lines:^export const STREET_LIMITS",
-    "street/src/agents.ts": "lines:^const KEY_HOURS",
-    "street/vite.config.ts": "lines:server: \\{ port",
-    "scripts/checks.mjs": "lines:cwd: 'street'"
-  },
   "tools/animation-colab/README.md": {
     "tools/animation-colab/generate_motion.mjs": "options",
     "tools/animation-colab/hymotion_colab.py": "file"
@@ -1767,12 +1674,6 @@
     "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|^//       \\[--|v_theta = -units::rpm",
     "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
     "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
-  },
-  "tools/hms1/README.md": {
-    "tools/hms1/fit.py": "lines:^def training|^def fit|^HALF_PAIRS|parser.add_argument",
-    "tools/hms1/shader.wgsl": "lines:^struct OemMaterial|^fn oemReflect",
-    "tools/hms1/verify.py": "lines:^def acceptance|result\\(\"Alloy held-out log RMSE\"",
-    "tools/hms1/results/residuals.json": "lines:all_log_rmse"
   },
   ".agents/skills/dev-blog/SKILL.md": {
     "scripts/devblog-media.mjs": "lines:^export const (REMOTE|CACHE_DIR|TOPICS|EXCLUDE_DIRS)|^export function (makeSideBySide|convertWebmToMp4|buildCatalog|isExcluded)"

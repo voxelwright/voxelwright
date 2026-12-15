@@ -7,9 +7,8 @@
 //   node kits/test/combat-tools.mjs        (after `npm --prefix engine run core`)
 import { readFileSync } from 'node:fs'
 import { start } from '../../engine/test/kit.mjs'
-import { MeleeWasm, RALLY_SPEED, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../combat/combat-tools.ts'
+import { MeleeWasm, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../combat/combat-tools.ts'
 import { figure, EACH } from '../../engine/page/people.ts'
-import { ITF_COURT, SportsWasm } from '../../engine/page/sports-court.ts'
 import { weaponPose } from '../../engine/page/weapon-pose.ts'
 import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
 
@@ -265,145 +264,11 @@ try {
     check(tools.drawList(eye, [0, -1, 0]).count >= 16, 'grapple: the cable is drawn as a sagging line')
     tools.destroy()
   }
-  {
-    // Tennis on the real sports core: serve, bounces, the far side's return.
-    const sports = SportsWasm.fromInstance(await fresh())
-    const audio = recorder()
-    const events = []
-    const tools = await createCombatTools(null, 'rgba16float', { sports, combatAudio: audio.proxy, groundAt: () => 0, onTennisEvent: (e) => events.push(e) })
-    tools.select('tennis')
-    check(tools.tennisClick(eye, [0, 0, 1]) === 'serve', 'tennis: first click sets up a court round the player and serves')
-    check(audio.calls.tennisPop?.length === 1 && tools.state().tennis.ballId > 0, 'tennis: serve pops (tennisPop) and a ball is live')
-    for (let f = 0; f < 240; f++) tools.update(1 / 60, eye, [0, 0, 1])
-    const t = tools.state().tennis
-    check(t.bounces >= 1 && audio.calls.tennisBounce?.length >= 1, `tennis: the ball bounces on court (${t.bounces}, tennisBounce)`)
-    check(tools.drawList(eye, [0, 0, 1]).count > 8, 'tennis: court lines, net and ball drawn')
-    check(t.score !== null, `tennis: score ${t.score?.call}`)
 
-    // A rally: serve, the far side returns it, the player swings at it after it bounces on the near side.
-    const rally = async () => {
-      events.length = 0
-      tools.secondary(eye, [0, 0, 1])
-      tools.tennisClick(eye, [0, 0, 1])
-      let nearBounceAt = -1, swungAt = -1
-      for (let f = 0; f < 600; f++) {
-        tools.update(1 / 120, eye, [0, 0, 1])
-        const last = events.at(-1)
-        if (nearBounceAt < 0 && last?.type === 'bounce' && last.side === 'near') nearBounceAt = f
-        if (swungAt < 0 && nearBounceAt >= 0 && f === nearBounceAt + 12) {
-          const ball = sports.readBall(tools.state().tennis.ballId)
-          // The player has run to it: the eye a little behind and above the ball.
-          const ballWorld = events.findLast((e) => e.type === 'bounce').pos
-          const at = [ballWorld[0], 14, ballWorld[2] - 6]
-          if (ball) { tools.tennisClick(at, [0, 0, 1]); swungAt = f }
-        }
-        if (swungAt >= 0 && events.some((e, i) => i > 0 && e.type === 'bounce' && e.side === 'far' && events.slice(0, i).some((r) => r.type === 'racket' && r.side === 'near' && r.tick > 0))) break
-      }
-      const hit = events.find((e) => e.type === 'racket' && e.side === 'near' && e.tick > 0)
-      const landed = events.filter((e) => e.type === 'bounce' && e.side === 'far').at(-1)
-      const exitHoriz = hit ? Math.hypot(hit.vel[0], hit.vel[2]) : 0
-      return { nearBounce: nearBounceAt >= 0, hit, landed, exitHoriz }
-    }
-    const r1 = await rally()
-    const runs = []
-    for (let k = 0; k < 6; k++) runs.push(await rally())
-    const returned = runs.filter((r) => r.nearBounce)
-    const struck = returned.filter((r) => r.hit)
-    const inCourt = struck.filter((r) => r.landed?.inBounds)
-    check(returned.length >= 5, `tennis: the far side returns the serve onto the near court (${returned.length}/6)`)
-    check(struck.length === returned.length, `tennis: a swing at the returned ball strikes it (${struck.length}/${returned.length}, ${struck.map((r) => (r.hit.speedCellsPerSec * 0.36).toFixed(0)).join(', ')} km/h)`)
-    check(
-      struck.every((r) => r.exitHoriz >= RALLY_SPEED * 0.85 && r.exitHoriz <= RALLY_SPEED * 1.15),
-      `tennis: assisted swing exits near RALLY_SPEED ${RALLY_SPEED} cells/s (got ${struck.map((r) => r.exitHoriz.toFixed(1)).join(', ')})`,
-    )
-    check(inCourt.length === struck.length, `tennis: assisted returns land in the far court (${inCourt.length}/${struck.length}, z ${struck.map((r) => r.landed?.pos[2].toFixed(0)).join(', ')})`)
-    tools.destroy()
-
-    // Mid-court & service-box assisted return grid: baseline to service box on both sides of the centre line.
-    {
-      const sfOrigin = [516466.6, 859.8, 664141.45]
-      const sfEye = [sfOrigin[0], sfOrigin[1] + 16, sfOrigin[2] - ITF_COURT.halfLength]
-      const cellO = sfOrigin.map((v) => Math.round(v))
-      let gridTotal = 0, gridOk = 0
-      for (const pz of [-118.85, -90, -64, -40, -25]) {
-        for (const px of [-35, -20, 0, 20, 35]) {
-          for (const h of [3, 7, 13]) {
-            gridTotal++
-            const sGrid = SportsWasm.fromInstance(await fresh())
-            const gEv = []
-            const gTools = await createCombatTools(null, 'rgba16float', { sports: sGrid, groundAt: () => sfOrigin[1], onTennisEvent: (e) => gEv.push(e) })
-            gTools.select('tennis')
-            gTools.tennisClick(sfEye, [0, 0, 1])
-            sGrid.snapBall(gTools.state().tennis.ballId, sGrid.tick, [sfOrigin[0] + px - cellO[0], sfOrigin[1] + h - cellO[1], sfOrigin[2] + pz - cellO[2]], [0, -10, -220], [-150, 0, 0])
-            gEv.length = 0
-            const from = [sfOrigin[0] + px, sfOrigin[1] + 16, sfOrigin[2] + pz - 6]
-            gTools.tennisClick(from, [0, 0, 1])
-            let hit = false, sawNet = false, farBounce = null, sawOut = false
-            for (let f = 0; f < 360; f++) {
-              gTools.update(1 / 120, from, [0, 0, 1])
-              for (const e of gEv) {
-                if (e.type === 'racket' && e.side === 'near') hit = true
-                if (e.type === 'net') sawNet = true
-                if (e.type === 'out') sawOut = true
-                if (!farBounce && e.type === 'bounce' && e.side === 'far') farBounce = e
-              }
-              if (farBounce || sawOut) break
-            }
-            if (hit && !sawNet && farBounce?.inBounds && !sawOut) gridOk++
-            gTools.destroy()
-          }
-        }
-      }
-      check(gridOk === gridTotal, `tennis: assisted returns from baseline to service box clear net and land in bounds (${gridOk}/${gridTotal})`)
-    }
-
-    // farReturn division guard: ball coinciding with exact return target (dist == 0) must produce finite velocity.
-    {
-      const savedRand = Math.random
-      try {
-        Math.random = () => 0.5 // target = [o[0], o[1], o[2] - ITF_COURT.halfLength * 0.6]
-        const sGuard = SportsWasm.fromInstance(await fresh())
-        const gEvents = []
-        const gTools = await createCombatTools(null, 'rgba16float', { sports: sGuard, groundAt: () => 0, onTennisEvent: (e) => gEvents.push(e) })
-        gTools.select('tennis')
-        gTools.tennisClick(eye, [0, 0, 1]) // serve; origin = [eye[0], 0, eye[2] + ITF_COURT.halfLength]
-        let sawFarBounce = false
-        for (let f = 0; f < 300 && !sawFarBounce; f++) {
-          gTools.update(1 / 120, eye, [0, 0, 1])
-          sawFarBounce = gEvents.some((e) => e.type === 'bounce' && e.side === 'far' && e.inBounds && e.bounceCount === 1)
-        }
-        // Snap ball in court-local coordinates directly onto farReturn's target (x=0, z=-halfLength*0.6).
-        const bid = gTools.state().tennis.ballId
-        sGuard.snapBall(bid, sGuard.tick, [0, 10, -118.85 * 0.6], [0, 0, 0], [0, 0, 0])
-        for (let f = 0; f < 20; f++) gTools.update(1 / 120, eye, [0, 0, 1])
-        const afterRet = sGuard.readBall(gTools.state().tennis.ballId)
-        check(
-          !!afterRet && afterRet.pos.every(Number.isFinite) && afterRet.vel.every(Number.isFinite),
-          'tennis: farReturn at zero horizontal distance stays finite (guarded division)',
-        )
-        gTools.destroy()
-      } finally {
-        Math.random = savedRand
-      }
-    }
-
-    // Non-10 cm cellScale (?fine=1/2) disables tennis loudly.
-    const fineTools = await createCombatTools(
-      null,
-      'rgba16float',
-      { sports: SportsWasm.fromInstance(await fresh()), groundAt: () => 0 },
-      { cellScale: 2 },
-    )
-    fineTools.select('tennis')
-    check(fineTools.tennisSetup(eye) === false && fineTools.tennisClick(eye, [0, 0, 1]) === 'off', 'tennis: cellScale=2 (?fine=1) is rejected cleanly')
-    fineTools.destroy()
-  }
-
-  // ── 2b. Third-person character holding & swinging all six weapons ──
+  // ── 2b. Third-person character holding & swinging weapons ──
   {
     const melee = new MeleeWasm(await fresh())
     melee.reset()
-    const sports = SportsWasm.fromInstance(await fresh())
     const audio = recorder(), world = recorder()
     const feet = [100, 0, 100]
     const camEye = [100, 18.5, 146] // 46 cells behind the character (standard third-person desk offset)
@@ -423,7 +288,6 @@ try {
       holder: () => activeHolder,
       melee,
       meleeGround: 'none',
-      sports,
       raycast,
       groundAt: () => 0,
       combatAudio: audio.proxy,
@@ -523,22 +387,6 @@ try {
       if (Math.abs(bz - feet[2]) < 15) { previewToChar = true; break }
     }
     check(previewToChar, '3p grapple: pending cable connects to character hand, not camera eye')
-
-    // Tennis: court is centered around the character's feet (near baseline at z = 100), NOT around the camera (z = 146).
-    tools.select('tennis')
-    syncAndStep(1 / 60)
-    check(tools.tennisClick(camEye, camDir) === 'serve', '3p tennis: serves from character feet')
-    const courtView = tools.drawList([100, 18.5, 50], [0, 0, 1])
-    let nearBaselineZ = Infinity
-    for (let i = 0; i < courtView.count; i++) {
-      const o = i * 16
-      const ax = courtView.data[o], ay = courtView.data[o + 1], az = courtView.data[o + 2]
-      const bx = courtView.data[o + 4], by = courtView.data[o + 5], bz = courtView.data[o + 6]
-      if (Math.abs(ay - by) < 0.01 && Math.abs(az - bz) < 0.01 && Math.abs(ax - bx) > 50) {
-        nearBaselineZ = Math.min(nearBaselineZ, 50 + az)
-      }
-    }
-    check(Math.abs(nearBaselineZ - feet[2]) < 2, `3p tennis: near baseline is at character feet (z ${nearBaselineZ.toFixed(1)}, char z ${feet[2]}, cam z ${camEye[2]})`)
 
     tools.destroy()
   }

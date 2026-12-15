@@ -21,26 +21,27 @@ recordings under MIT; `NOTICE` lists all three.
 | `css/` | `_kit.css` (tokens and the first parts) and one sheet per part |
 | `voxelmorphism.css` | Generated from `css/` by `tools/css.mjs`. Never edit it by hand |
 | `fonts/` | IBM Plex, the Vox faces, and the faces the type study compared |
-| `showcase/` | Signal Desk, the parts catalogue (`showcase/parts/`) and design studies |
 | `tools/` | The local server and the checks |
 | `browser.mjs` | `copyModules(out)`, for static hosts and `npm pack` |
 | [SPEC.md](SPEC.md) | The rule book: grid, projection, materials, light, depth, motion, sound, accessibility |
 | [BUILDING.md](BUILDING.md) | How to build a part, and which tool each part uses |
 | [HILL.md](HILL.md) | The gates every change passes, and how a change to the look is judged |
 
-## Run the showcase
+## Preview the kit
+
+The kit's live UI showcase lives in Studio at `/studio/ui-kit` (start the local server with
+`npm --prefix engine run dev`). To serve only the kit and blocks folders locally:
 
 ```sh
 cd engine/kit
 PORT=5989 node tools/serve.mjs
 ```
 
-Open [the showcase](http://127.0.0.1:5989/kit/showcase/). The bare server address opens Signal
-Desk: turn its dial, press a lamp key or change the enclosure. Without `PORT` the server uses 5985.
-These docs use 5989; give every tool the same `PORT` as the server.
+Without `PORT` the server uses 5985. These docs use 5989; give every tool the same `PORT` as the
+server.
 
 The server sends the `kit/`, `blocks/` and `probe/` folders of `engine/`, with TypeScript types
-stripped, so the kit's pages run on the engine's renderer straight from the checkout.
+stripped, so kit pages run on the engine's renderer straight from the checkout.
 
 ## Use it on a page
 

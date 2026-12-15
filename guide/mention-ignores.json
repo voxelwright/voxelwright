@@ -129,11 +129,6 @@
   "engine/sf/far/README.md": {
     "far.json": "Generated far release index."
   },
-  "host/README.md": {
-    "persona.json": "File written in the installed home or candidate.",
-    "voice.json": "File written in the installed home or candidate.",
-    "../": "Deliberately invalid path in the notes containment test."
-  },
   "services/site/README.md": {
     "photo.jpg": "Example attachment relative to a post.",
     ".dev/": "Generated directory under the build, evidence or installation root described on this page."
@@ -219,7 +214,8 @@
     "CATALOG.md": "Index file under dev-blog/ in private cloud backup storage; not in the repository.",
     "drafts/": "Subfolder under dev-blog/ in private cloud backup storage; not in the repository.",
     "raw-archives/": "Subfolder under dev-blog/ in private cloud backup storage; not in the repository.",
-    "logs/": "Folder in the owner's private cloud backup storage; not in the repository."
+    "logs/": "Folder in the owner's private cloud backup storage; not in the repository.",
+    "NOTES.md": "Notes file under dev-blog/inbox/ in private cloud backup storage; not in the repository."
   },
   "tools/engine-sim/README.md": {
     "tools/engine-sim/build/engine-sim-render": "Build output of the cmake commands above it.",
@@ -253,7 +249,8 @@
     "stream-report.json": "Written by scripts/stream-bench.mjs into its --out folder.",
     "stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
     "out/stream/v20/stream.json": "Written by scripts/stream-bench.mjs into its --out folder.",
-    "out/stream/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder."
+    "out/stream/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
+    "places.json": "Generated San Francisco release places index written by engine/sf/build.mjs."
   },
   ".agents/skills/juice/SKILL.md": {
     "juice.html": "File the skill tells an agent to download a Juice generation to; not in the repository.",
@@ -271,5 +268,14 @@
   },
   "guide/sf-release.md": {
     "engine/page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113)."
+  },
+  ".agents/skills/dev-blog/SKILL.md": {
+    "NOTES.md": "Notes file under dev-blog/inbox/ in private cloud backup storage; not in the repository."
+  },
+  "guide/site.md": {
+    "llms.txt": "Generated static site output file written by services/site/generator/build.mjs."
+  },
+  "guide/gameplay.md": {
+    "places.json": "Generated San Francisco release places index written by engine/sf/build.mjs."
   }
 }

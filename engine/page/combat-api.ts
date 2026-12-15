@@ -6,7 +6,6 @@ import type { WeaponAction } from './weapon-pose.ts'
 import type { WeaponMount, WeaponToolName } from './weapon-mesh.ts'
 import type { BoneId } from './ragdoll-bridge.ts'
 import type { ShooterTelemetry, ZoomStage } from './hud-shell.ts'
-import type { CourtSurface, SportsWasm, TennisCourtEvent, TennisScoreSnapshot, RallyPhase } from './sports-court.ts'
 
 export type Vec3 = readonly [number, number, number]
 export type ToolName = WeaponToolName
@@ -95,8 +94,6 @@ export interface CombatToolCallbacks {
   melee?: MeleeExports | WebAssembly.Instance | null
   /** Where the arena's blades meet the world (default `world`: the solver's cells in that instance). `plane` asks `groundAt`. */
   meleeGround?: 'none' | 'plane' | 'world'
-  /** The sports core for the tennis court (`SportsWasm` over core.wasm). */
-  sports?: SportsWasm | null
   combatAudio?: Partial<CombatSound> | null
   emitSparks?(at: Vec3, dir: Vec3, count: number, color: Vec3): void
   /** Spawns soft depth-faded forward-scattering impact dust/smoke clouds on firearm hits (#1566). */
@@ -105,7 +102,7 @@ export interface CombatToolCallbacks {
   raycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
   /** Firearm impact query with exact bone hits and cover occlusion. Defaults to the ordinary raycast. */
   firearmRaycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
-  /** Height of the ground's top (cells) at a column, for `meleeGround: 'plane'` and the tennis court. */
+  /** Height of the ground's top (cells) at a column, for `meleeGround: 'plane'`. */
   groundAt?(x: number, z: number): number
   /** Cells a blade carved out of the world (x, y, z triplets): the page edits them out. */
   carveCells?(cells: Int32Array): void
@@ -128,15 +125,12 @@ export interface CombatToolCallbacks {
   jointsSetWinch?(jointId: number, speed: number): number | boolean
   /** Where an anchor is now (it moves with its body). Without it an anchor stays where it was set. */
   anchorAt?(anchor: CableAnchor): Vec3 | null
-  /** Every racket, bounce, net, fault and point on the court, for a HUD. */
-  onTennisEvent?(event: TennisCourtEvent): void
 }
 
 export interface CombatToolsOptions {
   /** Plasma colour of the saber (linear RGB; brightness is added by the renderer). */
   saberColor?: Vec3
-  courtSurface?: CourtSurface
-  /** World cell scale relative to 10 cm cells (`1` normally; `?fine=1/2` passes `2` or `4` and disables tennis loudly). */
+  /** World cell scale relative to 10 cm cells (`1` normally). */
   cellScale?: number
   /** Deterministic PRNG seed for firearm spread dispersion (default `0x5eeda11`). */
   seed?: number
@@ -155,7 +149,6 @@ export interface CombatToolsState {
   rocket: { fired: number; inFlight: number; blasts: number }
   laser: { firing: boolean; segments: number; reflections: number }
   grapple: { phase: 'idle' | 'anchored' ; cables: number; refused: number; pending: Vec3 | null; winch: number }
-  tennis: { ready: boolean; phase: RallyPhase | 'off'; ballId: number; score: TennisScoreSnapshot | null; hits: number; bounces: number }
   glowCells: number
 }
 
@@ -196,7 +189,7 @@ export interface CombatTools {
   zoomBy(direction: 1 | -1): boolean
   readonly raised: boolean
   readonly shoulderZoom: number
-  /** Tap input: saber on/off, AWP 2-stage scope cycle, grapple cancel, tennis new match. */
+  /** Tap input: saber on/off, AWP 2-stage scope cycle, grapple cancel. */
   secondary(eye: Vec3, dir: Vec3): void
   /** Starts reloading the active firearm (`KeyR`); returns true if a reload began. */
   reload(): boolean
@@ -217,8 +210,6 @@ export interface CombatTools {
   fireLaser(eye: Vec3, dir: Vec3, dt: number): void
   stopLaser(): void
   grappleClick(eye: Vec3, dir: Vec3): 'anchored' | 'linked' | 'missed' | 'refused'
-  tennisSetup(at: Vec3): boolean
-  tennisClick(eye: Vec3, dir: Vec3): 'serve' | 'swing' | 'off'
   /** Advances every tool by `dt` seconds with the eye where it is now. */
   update(dt: number, eye: Vec3, dir: Vec3): void
   /** What would be drawn now: `count` primitives of `PRIM_FLOATS` each, relative to `eye`. */
