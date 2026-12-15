@@ -351,6 +351,29 @@ async function handleWeather(request, event) {
   }
 }
 
+// Transient 5xx / network errors on cold Cloudflare Workers Static Assets bursts (dozens of parallel
+// ES module chunks right after a deploy) would poison the page's module map if returned directly.
+const ASSET_RETRY_DELAYS_MS = [200, 600]
+
+async function fetchAssetWithRetry(request) {
+  let lastRes = null
+  let lastErr = null
+  for (let attempt = 0; attempt <= ASSET_RETRY_DELAYS_MS.length; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, ASSET_RETRY_DELAYS_MS[attempt - 1]))
+    }
+    try {
+      const res = await fetch(request)
+      if (res.status < 500) return res
+      lastRes = res
+    } catch (err) {
+      lastErr = err
+    }
+  }
+  if (lastRes) return lastRes
+  throw lastErr
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event
   if (request.method !== 'GET') return
@@ -391,7 +414,7 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(SHELL_CACHE)
       const hit = await cache.match(request)
       if (hit) return hit
-      const res = await fetch(request)
+      const res = await fetchAssetWithRetry(request)
       if (res.ok) event.waitUntil(cache.put(request, res.clone()))
       return res
     })())
