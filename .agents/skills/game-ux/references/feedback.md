@@ -18,7 +18,7 @@ NN/g, *Progress Indicators*: a looped indicator for "between 2-10 seconds"; unde
 percent-done "for actions that take 10 seconds or more". Apple HIG Loading: show something at once, since an
 empty wait reads as a fault, and "let people do other things … while they wait".
 
-**In Voxelwright.** The loader has five named stages with weights and a real `role="progressbar"`. A Make
+**In Voxelwright.** The loader has seven weighted stages and a `role="progressbar"` with a percentage and current task. Elapsed time shows responsiveness even with reduced motion. A Make
 shows stage cues ("Drawing … from five sides · N s") and a bring-your-own-AI Make counts letters as they
 arrive. Good shapes. The gap is a helper Make that can sit on one cue with only a 15 s `/hello` watchdog
 (`ask.ts` `QUIET`) and no Stop.

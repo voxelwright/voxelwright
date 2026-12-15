@@ -50,15 +50,11 @@
   #loading .compile { color: #cfd6df; font-size: 13px; }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
   #loading .card { position: absolute; grid-template-columns: minmax(0, 1fr); left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: grid; gap: 8px; width: 360px; max-height: calc(100dvh - 2 * max(16px, env(safe-area-inset-top), env(safe-area-inset-bottom))); overflow: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 12px 14px 13px; border-radius: 6px; border: 1px solid #ffffff35; background: rgba(12, 16, 22, 0.9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(8, 12, 18, 0.28); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; transition: opacity 0.4s ease-out, translate 0.4s ease-out; }
-  #loading .car-feature { display: flex; align-items: center; gap: 8px; font: 600 13px/1.25 system-ui, sans-serif; }
+  #loading .car-feature { margin-bottom: -4px; display: flex; align-items: center; gap: 8px; font: 600 13px/1.25 system-ui, sans-serif; }
   #loading .car-feature[hidden] { display: none; }
   #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; overflow-wrap: anywhere; }
   #loading p { margin: 0; font-variant-numeric: tabular-nums; }
-  /* One cell for each stage, lit as it ends: the stage in hand breathes. */
-  #loading ol { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
-  #loading li { width: 10px; height: 10px; border-radius: 2px; background: rgba(232, 236, 241, 0.14); box-shadow: inset 0 1px rgba(255, 255, 255, 0.06); transition: background 0.2s ease-out; }
-  #loading li.done { background: #e8ecf1; box-shadow: inset 0 1px #fff, inset 0 -2px rgba(16, 20, 26, 0.18); }
-  #loading li.now { background: #ff4f24; animation: loading-breathe 1.1s ease-in-out infinite alternate; }
+  #loading .elapsed::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
   #loading.done { pointer-events: none; }
   #loading.bare { background: none; }
   #loading.done .card { opacity: 0; translate: 0 6px; }
@@ -92,14 +88,21 @@
   .vw-fail a { color: #a9d0ff; text-underline-offset: 3px; }
   @media (max-width: 420px) { .vw-fail .keys button { flex: 1 1 100%; } }
   @keyframes loading-in { from { opacity: 0; translate: 0 8px; } }
-  #loading .reaction button { width: 100%; border-radius: 4px; background: linear-gradient(#333944, #222731); box-shadow: inset 0 1px #ffffff26, 0 2px #07090d; }
+  #loading .reaction { justify-self: start; }
+  #loading .reaction button { min-width: 174px; border-radius: 4px; background: linear-gradient(#262c36, #191d24); box-shadow: inset 0 1px #ffffff18, 0 2px #07090d; font-weight: 500; }
   #loading .reaction button:active { translate: 0 1px; box-shadow: inset 0 2px 4px #0008; }
   #loading .reaction button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 10px; border-radius: 50%; background: #121419; box-shadow: 0 1px #ffffff40, inset 0 2px 3px #000; }
   #loading .reaction [data-light=wait]::before { background: #ff4f24; box-shadow: 0 0 6px #ff4f24; }
   #loading .reaction [data-light=go]::before { background: #2ee578; box-shadow: 0 0 6px #2ee578; }
   @keyframes loading-breathe { from { opacity: 0.45; } to { opacity: 1; } }
-  @media (max-height: 440px) { #loading .card { gap: 4px; padding-block: 8px; } #loading .car-feature img { width: 26px; height: 26px; } }
-  @media (prefers-reduced-motion: reduce) { #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
+  @media (max-height: 440px) { #loading .card { gap: 5px; padding-block: 12px 8px; } #loading .car-feature img { width: 26px; height: 26px; } }
+  @media (max-height: 440px) and (min-width: 640px) {
+    #loading .card { width: 512px; max-inline-size: calc(100vw - 2 * max(16px, env(safe-area-inset-left), env(safe-area-inset-right))); grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
+    #loading .card > * { grid-column: 1; }
+    #loading .card > .reaction { grid-area: 1 / 2 / 6 / 3; align-self: end; }
+    #loading .card > .slow, #loading .card > .skip { grid-column: 1 / -1; }
+  }
+  @media (prefers-reduced-motion: reduce) { #loading .elapsed::before, #loading *, #loading, .vw-fail { animation: none !important; transition: none !important; } #loading.faded, #loading.out { transition: opacity 0.3s linear !important; } #loading.done .card { transition: opacity 0.3s linear !important; } }
 </style>
 <div id="loading" data-loader="fog" tabindex="-1">
   <canvas aria-hidden="true"></canvas>
@@ -108,9 +111,9 @@
     <div class="car-feature" hidden><img class="car-brand-mark" alt="" width="36" height="36" fetchpriority="low"><span></span></div>
     <div class="job"><p></p><div class="compile"></div></div>
     <div class="bar" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
-    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="elapsed"></span><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li><li></li></ol></div>
+    <div class="readout"><b class="percent"></b><span class="eta"></span><span class="elapsed"></span></div>
     <div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div>
-    <div class="slow" role="status" hidden><span>Still going, but progress has paused. You can wait or reload.</span><button type="button">Reload</button></div>
+    <div class="slow" role="status" hidden><span>Still going — a slow connection can take a while. You can wait or reload.</span><button type="button">Reload</button></div>
     <div class="reaction" hidden><button type="button" aria-live="polite">Play a reaction test</button></div>
   </div>
 </div>
@@ -126,9 +129,9 @@
   /** The postcards: each card's file and size, and its pan for each framing, from and to [x, y, zoom] (sf/loading-postcards.mjs). */
   const POSTCARDS = /*postcards*/null
   /** The stages, in the order the page passes them (main.ts / boot-gate.ts), what each is called while it lasts, and its share of the progress bar. */
-  const STAGES = [['gpu', 'Loading game files', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.36], ['fleet', 'Fleet meshes', 0.16], ['shaders', 'Shaders & warmup', 0.26]]
+  const STAGES = [['gpu', 'Loading game files', 0.06], ['engine', 'Starting the engine', 0.08], ['skyline', 'Raising the skyline', 0.08], ['world', 'World & collision', 0.28], ['fleet', 'Fleet meshes', 0.08], ['shaders', 'Shaders & warmup', 0.22], ['handoff', 'Opening the city', 0.20]]
   const WORLD_STAGE = STAGES.findIndex(([s]) => s === 'world'), SHADERS_STAGE = STAGES.findIndex(([s]) => s === 'shaders')
-  const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), pips = [...root.querySelectorAll('li')], meter = root.querySelector('.bar'), bar = meter.querySelector('i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
+  const root = document.getElementById('loading'), shown = root.querySelector('canvas'), card = root.querySelector('p'), meter = root.querySelector('.bar'), bar = meter.querySelector('i'), skipRow = root.querySelector('.skip'), skipBtn = skipRow.querySelector('button')
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   // Which picture is the eye the page opens with: main.ts says (`view`) once it has chosen, and again as it reframes. Until
   // then a guess by the same rule: upright where taller than wide, and none where the address puts the eye elsewhere.
@@ -157,7 +160,6 @@
   const syncSkip = () => { skipRow.hidden = html.hasAttribute('data-public-release') || !(skipCallbacks.length && reached === SHADERS_STAGE && share < 0.9 && !finishing && !shadersSkipped && !over && !failed) }
   const say = (detail) => {
     card.textContent = detail || STAGES[reached]?.[1] || 'Opening the city'
-    pips.forEach((p, i) => { p.classList.toggle('done', i < reached); p.classList.toggle('now', i === reached) })
     syncSkip()
   }
   say()
@@ -545,7 +547,12 @@
   const slow = root.querySelector('.slow')
   slow.querySelector('button').addEventListener('click', () => location.reload())
   const testTimeout = Number(asked.get('stall'))
-  let timeout = 20_000, gatedWorld = false
+  let timeout = 20_000, gatedWorld = false, lastWork = started
+  // A slow first download can precede the engine's first callback.
+  const resources = typeof PerformanceObserver === 'function' ? new PerformanceObserver((list) => {
+    if (reached === 0 && list.getEntries().some(e => e.initiatorType === 'script' || /\.wasm(?:$|[?#])/.test(e.name))) lastWork = performance.now()
+  }) : null
+  resources?.observe({ entryTypes: ['resource'] })
   const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
   const write = (el, text) => { if (el.textContent !== text) el.textContent = text }
 
@@ -576,18 +583,18 @@
   const mark = () => {
     const now = hiddenAt ?? performance.now(), seconds = (now - started) / 1000
     const fraction = goal(), value = Math.floor(fraction * 100 + 1e-8)
-    const stalled = !finishing && now - since >= (testTimeout > 0 ? testTimeout : timeout)
+    const stalled = !finishing && now - lastWork >= (testTimeout > 0 ? testTimeout : timeout)
     slow.hidden = !stalled
     reaction.hidden = seconds < 2 || stalled || !!finishing
     if (stalled && play.dataset.light) resetLight('Play a reaction test')
-    const remaining = fraction ? Math.ceil((since - started) / 1000 * (1 - fraction) / fraction) : 0
-    const estimate = finishing ? '' : stalled ? 'Waiting' : value === 99 ? 'Almost ready'
-      : seconds < 2 || reached < WORLD_STAGE || !remaining || now - since > 5000 ? 'Estimating…' : `~${clock(remaining)} left`
+    const remaining = fraction ? Math.ceil((since - started) / 1000 / fraction - seconds) : 0
+    const estimate = finishing ? '' : stalled ? 'Waiting'
+      : seconds < 2 || reached < WORLD_STAGE || reached > SHADERS_STAGE || remaining <= 0 || now - since > 5000 ? 'Estimating…' : `~${clock(remaining)} left`
     write(eta, estimate)
     write(elapsed, clock(Math.floor(seconds)) + ' elapsed')
     write(percent, value + '%')
     const job = jobs.values().next().value
-    write(compile, job ? 'Compiling ' + job.label.split(/[/:]| \(/, 1)[0] : '')
+    write(compile, job ? 'Compiling shader · ' + job.label.split(/[/:]| \(/, 1)[0] : '')
     const text = finishing ? 'Ready' : [value + '%', card.textContent, compile.textContent, estimate].filter(Boolean).join(', ')
     meter.setAttribute('aria-valuenow', String(value))
     meter.setAttribute('aria-valuetext', text)
@@ -603,12 +610,14 @@
     } else if (hiddenAt !== null) {
       started += now - hiddenAt
       since = Math.min(now, since + now - hiddenAt)
+      lastWork = Math.min(now, lastWork + now - hiddenAt)
       hiddenAt = null
       mark()
     }
   }
   document.addEventListener('visibilitychange', resume)
   const stop = () => {
+    resources?.disconnect()
     clearInterval(heartbeat)
     if (compileFrame) cancelAnimationFrame(compileFrame)
     document.removeEventListener('visibilitychange', resume)
@@ -623,7 +632,9 @@
     if (timeoutMs > 0) timeout = timeoutMs
     const next = Math.min(1, part)
     if (!moved && (next < share || (next === share && (!detail || detail === card.textContent)))) return
-    if (moved || next > share || (index < WORLD_STAGE && detail)) since = performance.now()
+    if (moved || next > share) since = lastWork = performance.now()
+    else if (index < WORLD_STAGE && detail) lastWork = performance.now()
+    if (index > 0) resources?.disconnect()
     reached = index
     share = next
     if (moved) say(detail)
@@ -657,9 +668,9 @@
       const job = { label }
       jobs.add(job)
       schedule()
-      return () => {
+      return (success) => {
         if (!jobs.delete(job)) return
-        if (reached < WORLD_STAGE) since = performance.now()
+        if (success && (reached < WORLD_STAGE || reached === SHADERS_STAGE)) lastWork = performance.now()
         schedule()
       }
     },

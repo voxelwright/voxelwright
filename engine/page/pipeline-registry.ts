@@ -144,7 +144,7 @@ interface AsyncCompileWaiter {
   readonly start: () => void
 }
 
-type CompileObserver = (label: string) => (() => void) | undefined
+type CompileObserver = (label: string) => ((success: boolean) => void) | undefined
 
 interface DeviceRegistryState {
   onBootCompile?: CompileObserver
@@ -529,15 +529,19 @@ function trackedAsyncCompile<T>(
   let endBootCompile: ReturnType<CompileObserver>
   const heavy = isHeavyCompile(kind, label, meta)
   const priority = compilePriorityFor(meta.warmPhase, heavy)
+  const finish = (success: boolean) => {
+    release?.()
+    try { endBootCompile?.(success) } catch { /* preserve the compile result */ }
+  }
   return runBoundedAsyncCompile(st, priority, heavy, () => {
     if (!release && countsInPlay(st, meta)) release = countPlayCompile(st, label)
     // Queued requests have no device slot yet. Only name jobs that have actually started.
     try { endBootCompile = st.onBootCompile?.(label) } catch { /* telemetry must never prevent a compile */ }
     return run()
-  }).finally(() => {
-    release?.()
-    try { endBootCompile?.() } catch { /* preserve the compile result */ }
-  })
+  }).then(
+    result => { finish(true); return result },
+    error => { finish(false); throw error },
+  )
 }
 
 /**

@@ -1411,7 +1411,15 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       claim: (at) => getNeighborhood()?.claim(at),
       hold: (at) => getNeighborhood()?.hold(at),
       settled: () => getNeighborhood()?.built ?? true,
-      playable: () => (deps.isBootGateReady ? deps.isBootGateReady() : true) && loaderWaits().length === 0,
+      playable: () => {
+        if (deps.isBootGateReady && !deps.isBootGateReady()) return false
+        // Calling playable means the map, footing and neighborhood are ready.
+        const waiting = loaderWaits()
+        const detail = waiting.includes('world') ? 'Streaming the street view'
+          : waiting.includes('street life squares') ? 'Preparing traffic' : 'Opening the city map'
+        loading.stageProgress?.('handoff', 0.5, detail)
+        return waiting.length === 0
+      },
       restore: async ({ kind, left }, by) => {
         const ask = remadeOf(kind, kind.respray ?? null)
         if (!ask) return null

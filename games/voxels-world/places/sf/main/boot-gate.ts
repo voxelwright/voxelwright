@@ -963,11 +963,11 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
 
         // Compile any external `'boot'` / `'first5m'` providers (hook for `#1610` `pipeline-registry.ts`).
         if (!deps.isStopped?.() && requiredFailed.length === 0 && !safeShaderStatus().skipped) {
-          for (const provider of pendingProviders) {
+          for (const [i, provider] of pendingProviders.entries()) {
             if (deps.isStopped?.() || safeShaderStatus().skipped) break
             const subId = `shader-provider:${provider.id}`
             clearNote(subId)
-            deps.loader.stageProgress('shaders', 0.90, 'Warming scene effects')
+            deps.loader.stageProgress('shaders', 0.90 + 0.05 * i / pendingProviders.length, `Warming scene effects · ${i + 1}/${pendingProviders.length}`)
             const provRes = await settleWithTimeout(() => provider.warm(), stageTimeoutMs)
             if (provRes.status === 'ok') {
               warmedProviders.add(provider.id)

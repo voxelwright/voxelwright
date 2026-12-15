@@ -37,7 +37,7 @@ async function runUnitChecks() {
     const stagesMatch = /const STAGES = (\[[\s\S]*?\])\n/.exec(rawHtml)
     const stages = stagesMatch ? JSON.parse(stagesMatch[1].replaceAll("'", '"')) : []
     check(
-      stages.length === 6
+      stages.length === 7 && stages[6]?.[0] === 'handoff'
         && stages[3]?.[0] === 'world' && stages[3]?.[1] === 'World & collision'
         && stages[4]?.[0] === 'fleet' && stages[4]?.[1] === 'Fleet meshes'
         && stages[5]?.[0] === 'shaders' && stages[5]?.[1] === 'Shaders & warmup',

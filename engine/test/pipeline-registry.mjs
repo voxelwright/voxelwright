@@ -635,13 +635,13 @@ test('priority scheduling and max-1-heavy cap keep lightweight compiles moving b
 
 test('boot observer follows actual compile slots, including rejection, and detaches at handoff', async () => {
   const blocked = Promise.withResolvers()
-  const active = new Set()
+  const active = new Set(), finished = []
   const device = makeMockDevice({ asyncGate: ({ label }) => label === 'march night' ? blocked.promise : undefined })
   initPipelineRegistry(device, {
     maxConcurrentCompiles: 1,
     onBootCompile(label) {
       active.add(label)
-      return () => active.delete(label)
+      return (ok) => { active.delete(label); finished.push([label, ok]) }
     },
   })
   const first = createRenderPipelineAsync(device, { label: 'march night' }, { warmPhase: 'boot' })
@@ -650,6 +650,7 @@ test('boot observer follows actual compile slots, including rejection, and detac
   blocked.reject(new Error('compile error'))
   await assert.rejects(first, /compile error/)
   await next
+  assert.deepEqual(finished.sort(), [['march night', false], ['sky', true]])
   assert.equal(active.size, 0)
   markLoaderDismissed(device)
   const later = createRenderPipelineAsync(device, { label: 'late' }, { warmPhase: 'lazy' })
