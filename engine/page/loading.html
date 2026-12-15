@@ -60,7 +60,8 @@
   #loading .timer::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; animation: loading-breathe 1s ease-in-out infinite alternate; }
   #loading.done { pointer-events: none; }
   #loading.bare { background: none; }
-  #loading.done .card { opacity: 0; translate: 0 6px; }
+  /* A reel and its card dissolve as one. Fading the card sooner exposes the bright picture underneath. */
+  #loading[data-loader=fog].done .card { opacity: 0; translate: 0 6px; }
   #loading.faded { opacity: 0; transition: opacity 0.3s ease-out; }
   /* The page's own words (z-index 20) say what went wrong: over the picture, darkened for them. */
   #loading.failed { z-index: 19; cursor: default; }
@@ -469,7 +470,7 @@
     c.img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: onTop < 0 ? 900 : CROSS, easing: 'ease-in-out', fill: 'forwards' })
     onTop = i
     fetchCard(i + 1)
-    if (under) setTimeout(() => { if (slides && slides[onTop] !== under) for (const x of under.img.getAnimations()) x.cancel() }, CROSS + 100)
+    if (under) setTimeout(() => { if (!finishing && !failed && slides && slides[onTop] !== under) for (const x of under.img.getAnimations()) x.cancel() }, CROSS + 100)
     ticking = setTimeout(next, SLOT)
   }
   /** The reel as cards: the postcards, or the podium's stills over its poster. */

@@ -724,7 +724,11 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       const l = document.getElementById('loading')
       const waiting = l.querySelector('.percent').textContent
       vl.done()
+      // Inspect the card at the end of its own animations, while the parent still dissolves.
+      const card = l.querySelector('.card')
+      for (const animation of card.getAnimations()) animation.finish()
       return {
+        cardOpacity: getComputedStyle(card).opacity,
         waiting,
         valNow: l?.querySelector('.bar')?.getAttribute('aria-valuenow'),
         valText: l?.querySelector('.bar')?.getAttribute('aria-valuetext'),
@@ -733,6 +737,8 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     })
     check(completed.waiting === '80%' && completed.valNow === '100' && completed.valText === 'Ready' && completed.skipHidden === true,
       `${name}: only handoff sets aria-valuenow=100, aria-valuetext="Ready", and hides Skip`)
+
+    if (kind !== 'fog') check(completed.cardOpacity === '1', `${name}: the card and reel fade as one layer without exposing a bright poster`)
 
     if (kind === 'podium') {
       await page.reload()
