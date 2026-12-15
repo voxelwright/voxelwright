@@ -1,5 +1,5 @@
 import { actions } from '../../../../../engine/page/actions.ts'
-import { ON as BAY_ON, STREAM, holds, need } from '../../../../../engine/page/bay.ts'
+import { ON as BAY_ON, STREAM, ground as bayGround, holds, unpin } from '../../../../../engine/page/bay.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
@@ -9,8 +9,8 @@ import type { MapData } from '../../../../../engine/page/nav-data.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import {
-  facilityNear, findLanding, findOpenLanding, landingAt, LEVEL_BAND, ON_FOOT_LANDING, openHeading, SEABED_DEPTH, SEARCH_REACH, shoreNear, stuckDetector, tipped, WATERLINE,
-  type Column, type Footprint, type Landing, type OpenLanding, type RecoveryGround,
+  facilityNear, footingAt, headingSearch, landingGround, landingSearch, LEVEL_BAND, nearestLandingSearch, ON_FOOT_LANDING, openLandingSearch, SEABED_DEPTH, shoreNear, stuckDetector, tipped, WATERLINE,
+  type Column, type Footprint, type Landing, type OpenLanding, type RecoveryGround, type Search,
 } from '../../../../../engine/page/player-recovery.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import { wasmView } from '../../../../../engine/page/wasm.ts'
@@ -89,7 +89,7 @@ interface RecoveryOptions {
   onTransition?(from: RecoveryState, to: RecoveryState): void
 }
 
-interface Choice { land: Landing; destination: string; keepCar: boolean; level?: number }
+interface Choice { land: Landing; destination: string; keepCar: boolean; level?: number; /** The heading to arrive with. */ yaw: number }
 
 /** One move, from the request to the placement. Dropping it from `job` cancels it. */
 interface Job {
@@ -112,6 +112,38 @@ interface Job {
   deferred: 'map' | 'tiles' | null
   releaseInput: (() => void) | null
   releaseGround: (() => void) | null
+}
+
+/** A search gives the page back after this long, so frames, sound and the network go on behind the black screen. */
+const SLICE_MS = 6
+/** Lets everything else the page has waiting run. A timer would add 4 ms to every slice. */
+const breathe = () => new Promise<void>((resolve) => {
+  const { port1, port2 } = new MessageChannel()
+  port1.onmessage = () => { port1.close(); resolve() }
+  port2.postMessage(null)
+})
+/** Runs a search a slice at a time. Null once the move it was for is gone. */
+export async function inSlices<T>(search: Search<T>, live: () => boolean): Promise<T | null> {
+  for (;;) {
+    const until = performance.now() + SLICE_MS
+    do {
+      const step = search.next()
+      if (step.done) return step.value
+    } while (performance.now() < until)
+    await breathe()
+    if (!live()) return null
+  }
+}
+
+/** The page's tiles. `need` adds what it waited on to `pins`, and those stay until `unpin`. */
+interface Tiles {
+  holds: typeof holds
+  need(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within: number, mode: 'staged', pins: object[]): Promise<unknown>
+  unpin?(pins: object[]): void
+}
+const pageTiles: Tiles = {
+  holds, unpin,
+  need: (core, x0, z0, x1, z1, cell, within, mode, pins) => bayGround(core, x0, z0, x1, z1, cell, within, pins, mode),
 }
 
 const drive = (thing: Thing | null): thing is Thing => !!thing?.alive && (thing.controls ?? 'drive') === 'drive'
@@ -146,7 +178,7 @@ export function stageRecoveryGround(worker: Worker, x: number, z: number, radius
 }
 
 /** Solo recovery owns the move from request through placement. Reset invalidates any outstanding tile/map work. */
-export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
+export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   const { core, controls, me, alive, pose } = o
   const scrim = document.createElement('div')
   scrim.id = 'recovery-fade'
@@ -180,6 +212,16 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   let mapGaveUp = false
   /** Tries of what is owed that ended with its ground still loading. A new `release` clears it. */
   let groundTries = 0
+  /**
+   * The tiles the last search asked for. They stay through the pause before a retry too: a phone keeps few, and would
+   * otherwise let go of the destination's between tries, to show the place the player is leaving.
+   */
+  let pins: object[] = []
+  const dropPins = () => {
+    const old = pins
+    pins = []
+    if (old.length) tiles.unpin?.(old)
+  }
   let wastedAt = 0
   const mapAsk = { loading: false, nextAt: 0 }
   /** What each frame learns about the player. One reset clears it all; `lastDry` outlives a move and only a reset forgets it. */
@@ -208,6 +250,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     job.releaseInput?.()
     scrim.classList.remove('covered')
     clearSense()
+    if (job.deferred !== 'tiles') dropPins()
     job = null
   }
   const releaseGround = (move: Job) => {
@@ -270,7 +313,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
           if (!release) { retry(move, 'Ground is still loading. Try Unstuck again.'); return }
           // Traffic or a world edit can enter the footprint while the mover stages its terrain.
           const moving = choice.keepCar && move.car?.alive && alive.riding === move.car
-          const confirmed = landingAt(moving ? move.ground : move.footGround, x, z, footprint, BAY_ON, choice.level)
+          const confirmed = await inSlices(landingSearch(moving ? move.ground : move.footGround, x, z, footprint, BAY_ON, choice.level), () => current(move))
+          if (!proceed(move)) return
           if (confirmed) { move.confirmed = confirmed; go('placing'); return }
           if (move.attempt < 2) go('searching')
           else retry(move, 'The landing became blocked. Try Unstuck again.')
@@ -380,8 +424,9 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
         const road = map?.roadGrid ? snapToRoad(map, x / M, z / M, reach / M, true) : null
         return road && { x: road.x * M, z: road.z * M }
       },
+      tunnel: core.bay_tunnel_y,
+      taken: (x, y, z, radius) => o.occupied(x, y, z, radius, moving),
       occupied(x, y, z, radius, height) {
-        if (o.occupied(x, y, z, radius, moving)) return true
         const width = radius * 2 + 1
         // Stay within the solver's byte limit even for long vehicles.
         const slab = Math.max(1, Math.floor(262144 / (width * width)))
@@ -407,13 +452,17 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     go('fading')
   }
 
-  const searchThere = async (move: Job, center: Column, nearest = center): Promise<OpenLanding | null> => {
-    const x = Math.round(center.x), z = Math.round(center.z), r = SEARCH_REACH + move.body.radius
-    if (!loaded(x, z, r)) {
-      // The search only needs its landings and the way from them to a street. Loading the full view while black delays the move unnecessarily.
-      await tiles.need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500, 'staged')
+  /** Looks for a landing once the ground it would judge is in, or has been waited for long enough. */
+  const searchThere = async (move: Job, center: Column, { nearest = center, min = 0, onFoot = false } = {}): Promise<OpenLanding | null> => {
+    const body = onFoot ? ON_FOOT_LANDING : move.body
+    const x = Math.round(center.x), z = Math.round(center.z), r = landingGround(body)
+    const fresh: object[] = []
+    // Asked for even when it is in, so that it stays while the search takes its turns. Loading the full view while black would delay the move for nothing.
+    try { await tiles.need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500, 'staged', fresh) } finally {
+      // A reset or a new move may hold tiles of its own by now.
+      if (job === move) { dropPins(); pins = fresh } else tiles.unpin?.(fresh)
     }
-    return current(move) ? findOpenLanding(move.ground, center, nearest, move.body, BAY_ON) : null
+    return current(move) ? inSlices(openLandingSearch(onFoot ? move.footGround : move.ground, center, nearest, body, BAY_ON, min), () => current(move)) : null
   }
   /**
    * The arrest or death goes to the nearest map place of its kind. Its tiles may still be loading. With no landing at
@@ -423,7 +472,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   const landingAtFacility = async (move: Job, center: Column) => {
     const landing = await searchThere(move, center)
     if (landing?.way === 'open' || !current(move)) return landing
-    if (loaded(Math.round(center.x), Math.round(center.z), SEARCH_REACH + move.body.radius)) return landing
+    if (loaded(Math.round(center.x), Math.round(center.z), landingGround(move.body))) return landing
     if (landing && ++groundTries >= GROUND_TRIES) return landing
     move.deferred = 'tiles'
     return null
@@ -449,24 +498,24 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
         const gx = Math.round(from.x), gz = Math.round(from.z)
         const tunnel = core.bay_tunnel_y?.(gx, gz) ?? -Infinity
         if (floor > core.ground_at(gx, gz) + LEVEL_BAND || Math.abs(tunnel - floor) <= LEVEL_BAND) {
-          land = findLanding(ground, from, from, body, BAY_ON, min, floor)
+          land = await inSlices(nearestLandingSearch(ground, from, from, body, BAY_ON, min, floor), () => current(move))
           if (land) level = floor
         }
       }
-      land ??= findOpenLanding(ground, from, from, body, BAY_ON, min)
+      land ??= await searchThere(move, from, { min })
       // A narrow bank may fit a person even when the car cannot land there.
-      if (!land && reason === 'shore' && car) {
-        land = findOpenLanding(move.footGround, from, from, ON_FOOT_LANDING, BAY_ON)
+      if (current(move) && !land && reason === 'shore' && car) {
+        land = await searchThere(move, from, { onFoot: true })
         if (land) keepCar = false
       }
-      if (!land && reason === 'shore') {
+      if (current(move) && !land && reason === 'shore') {
         if (!o.map()) await Promise.race([o.ensureMap(), wait(1800)])
         const map = o.map(), shore = map ? shoreNear(map, from) : null
         if (current(move) && shore) {
-          land = await searchThere(move, shore, from)
+          land = await searchThere(move, shore, { nearest: from })
           // A seawall or pier may have room to stand but no room to park the vehicle.
           if (!land && car && current(move)) {
-            land = findOpenLanding(move.footGround, shore, from, ON_FOOT_LANDING, BAY_ON)
+            land = await searchThere(move, shore, { nearest: from, onFoot: true })
             if (land) keepCar = false
           }
         }
@@ -477,7 +526,12 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
       if (current(move) && !land && sense.lastDry) land = await searchThere(move, sense.lastDry)
       if (current(move) && !land) land = await searchThere(move, o.home)
     }
-    return land ? { land, destination, keepCar, level } : null
+    if (!land || !current(move)) return null
+    // Arrive facing open ground. The heading the player had can point at a wall, or at the water they just left.
+    // A landing on a deck or in a tunnel keeps its heading: the street-level ground query cannot judge it.
+    const yaw = level !== undefined ? move.yaw
+      : await inSlices(headingSearch(keepCar ? ground : move.footGround, land, move.yaw, keepCar ? body : ON_FOOT_LANDING, BAY_ON), () => current(move))
+    return yaw === null ? null : { land, destination, keepCar, level, yaw }
   }
 
   /** Put the player on the confirmed landing. */
@@ -486,15 +540,10 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     const { destination, keepCar } = move.choice!
     const { car, seated, reason } = move
     const moving = keepCar && car?.alive && alive.riding === car && seated
-    // Arrive facing open ground. The heading the player had can point at a wall, or at the water they just left.
-    // A landing on a deck or in a tunnel keeps its heading: the street-level ground query cannot judge it.
-    const body = moving ? move.body : ON_FOOT_LANDING
-    let yaw = move.yaw
-    if (move.choice!.level === undefined) {
-      const open = openHeading(moving ? move.ground : move.footGround, move.confirmed!, yaw, body, BAY_ON)
-      // The landing was confirmed with the wheels at the old heading. Turned, they must still stand on level ground, or the car keeps the old heading.
-      if (open === yaw || !moving || landingAt(move.ground, x, z, { ...body, wheels: move.wheelsFor(open) }, BAY_ON)) yaw = open
-    }
+    // The landing was confirmed with the wheels at the old heading. Turned, they must still stand on level ground, or the car keeps the old heading.
+    const open = move.choice!.yaw
+    const turns = !moving || footingAt(move.ground, x, z, { ...move.body, wheels: move.wheelsFor(open) }, BAY_ON, move.choice!.level) !== null
+    const yaw = turns ? open : move.yaw
     if (moving) {
       // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
       alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))
@@ -547,6 +596,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     mapGaveUp = false
     groundTries = 0
     sense.lastDry = null
+    dropPins()
     mapAsk.nextAt = 0
     go('idle')
     clearSense()

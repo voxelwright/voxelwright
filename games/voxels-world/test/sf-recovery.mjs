@@ -7,7 +7,7 @@ import { Route, START_M } from '../places/sf/intro/chase.ts'
 import { FREE_ROAM } from '../places/sf/north-beach-course.ts'
 import { snapToRoad } from '../../../engine/page/gps.ts'
 import { parseMap } from '../../../engine/page/nav-data.ts'
-import { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, opensOnto, shoreNear } from '../../../engine/page/player-recovery.ts'
+import { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear } from '../../../engine/page/player-recovery.ts'
 import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
 import { arg, here } from '../../../engine/test/kit.mjs'
 
@@ -173,6 +173,29 @@ console.log('ok   Unstuck gets out of the hospital courtyard, on foot and in a c
 const cold = { ...ground, loaded: (x, z, radius) => Math.hypot(x - pin.x, z - pin.z) + radius < 150 && ground.loaded(x, z, radius) }
 assert.equal(findOpenLanding(cold, pin, pin, ON_FOOT_LANDING, true)?.way, 'unknown')
 console.log('ok   the courtyard with its surroundings still loading is not taken for a way out')
+// A tile that never came, at the beach and by the hospital: the walk looks at everything else first. The reads are
+// counted, not timed, so a busy machine cannot fail this; a read costs about a microsecond.
+const beach = place(37.7596, -122.5107)
+for (const [label, at, reach] of [['Ocean Beach', { x: Math.round(beach.x), z: Math.round(beach.z) }, 850], ['SF General', pin, 650]]) {
+  ground.loaded(at.x, at.z, 1000)
+  for (const body of [ON_FOOT_LANDING, { radius: 34, height: 28, rise: 5 }]) {
+    let reads = 0, before = 0, most = 0, longest = 0, step
+    const count = (read) => (...a) => { reads++; return read(...a) }
+    const partial = { ...ground, feet: count(ground.feet), kind: count(ground.kind), under: count(ground.under), loaded: (x, z, r) => Math.max(Math.abs(x - at.x), Math.abs(z - at.z)) + r <= reach }
+    const search = openLandingSearch(partial, at, at, body, true), began = performance.now()
+    do {
+      const t = performance.now()
+      step = search.next()
+      longest = Math.max(longest, performance.now() - t)
+      most = Math.max(most, reads - before)
+      before = reads
+    } while (!step.done)
+    assert.ok(step.value, `no landing at ${label} with a tile missing`)
+    assert.ok(most < 12_000, `${label}: ${most} reads without a pause`)
+    console.log(`info ${label} partly loaded, radius ${body.radius}: ${step.value.way}, ${Math.round(performance.now() - began)} ms in all, ${longest.toFixed(1)} ms and ${most} reads at a time`)
+  }
+}
+console.log('ok   a search with a tile missing pauses every few milliseconds')
 const { x, z, layer } = new Route().spot(START_M * 10)
 ground.loaded(x, z, 50)
 const deck = core.bay_bridge_y(Math.round(x), Math.round(z), layer)
@@ -188,4 +211,4 @@ ground.loaded(street.x, street.z, CLEAR_AHEAD + car.radius)
 const y = ground.feet(street.x, street.z)
 assert.ok(y > 0 && clearAhead(ground, { ...street, y }, FREE_ROAM.yaw, car, true) >= CLEAR_AHEAD)
 console.log('ok   the starter faces open road in North Beach')
-console.log('sf-recovery: 12 checks passed')
+console.log('sf-recovery: 13 checks passed')

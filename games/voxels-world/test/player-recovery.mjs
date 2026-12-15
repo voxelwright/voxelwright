@@ -15,7 +15,7 @@ const { createRecovery, RECOVERY_EDGES } = await import('../places/sf/main/recov
 const { actions } = await import('../../../engine/page/actions.ts')
 const { policeFeature } = await import('../places/sf/features/police.ts')
 const { jumpSpeedOf } = await import('../../../engine/page/person.ts')
-const { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, opensOnto, shoreNear, stuckDetector, tipped } = await import('../../../engine/page/player-recovery.ts')
+const { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear, stuckDetector, tipped } = await import('../../../engine/page/player-recovery.ts')
 delete globalThis.location
 
 const flat = {
@@ -141,6 +141,101 @@ test('ground that has not loaded is neither a way out nor a wall', () => {
   // Where every landing is sealed someone still arrives, and the answer says so.
   const island = { ...courtyard(), feet: (x, z) => inYard({ x, z }) ? 11 : NaN }
   deepEqual(findOpenLanding(island, pin, pin, ON_FOOT_LANDING, false), { x: 0, y: 11, z: 0, way: 'sealed' })
+})
+
+/** A world by its floor heights: `floor(x, z)` is a height in cells, or null where a wall stands. */
+const terrain = (floor, more = {}) => {
+  const counts = { reads: 0, loadedAsks: 0 }
+  const g = {
+    counts, loaded: () => true,
+    ground: (x, z) => (floor(x, z) ?? 11) - 1,
+    feet: (x, z) => { counts.reads++; return floor(x, z) ?? 100 },
+    kind: (x, y, z) => { counts.reads++; const f = floor(x, z); return y < (f ?? 100) ? more.paved?.(x, z) ? 6 : 7 : 0 },
+    occupied: (x, _y, z, radius) => { counts.reads++; for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) if (floor(x + dx, z + dz) === null) return true; return false },
+    ...more.ground,
+  }
+  return g
+}
+const car = { radius: 34, height: 28, rise: 5 }
+
+test('leaving the searched area takes loaded ground a body can stand on just past its edge', () => {
+  // A yard 40 m wide near the edge of the disc, its far wall one cell past the edge of the walk.
+  const yard = (x, z) => x > 500 && x < 901 && Math.abs(z) < 100 ? 11 : Math.max(x - 910, 490 - x, Math.abs(z) - 110) < 0 ? null : NaN
+  const ask = (ground) => findOpenLanding(ground, pin, { x: 510, z: 0 }, ON_FOOT_LANDING, false)
+  equal(ask(terrain(yard)).way, 'sealed')
+  // The same yard with that wall still to load.
+  const reach = 900, asked = []
+  const inReach = (x, z, r) => Math.max(Math.abs(x), Math.abs(z)) + r <= reach
+  const cold = terrain(yard, { ground: { loaded: inReach } })
+  equal(ask({ ...cold, feet: (x, z) => { if (!inReach(x, z, 0)) asked.push([x, z]); return cold.feet(x, z) } }).way, 'unknown')
+  deepEqual(asked, [], 'nothing is read where no ground has loaded')
+  // Open country runs on past the edge.
+  equal(ask(terrain(() => 11)).way, 'open')
+})
+
+test('a yard beside a street, under a viaduct or over a tunnel is not on the street', () => {
+  const walled = (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 100 ? 11 : Math.max(Math.abs(x), Math.abs(z)) < 110 ? null : 11
+  const paved = () => true, road = (at) => ({ street: (x, z, reach) => Math.abs(x - at) <= reach ? { x: at, z } : null })
+  const inside = (land) => Math.abs(land.x) < 100 && Math.abs(land.z) < 100
+  // The street's middle is 2.5 m past the wall, and 4 m from the yard's edge.
+  const beside = findOpenLanding(terrain(walled, { paved, ground: road(135) }), pin, pin, ON_FOOT_LANDING, false)
+  deepEqual([inside(beside), beside.way], [false, 'open'])
+  // The map's line crosses the yard itself, on a deck 6 m up or in a tunnel 8 m down.
+  const deck = (x, y, z, depth) => { for (let h = y; h > y - depth; h--) if (h < (walled(x, z) ?? 100) || (Math.abs(x) < 40 && h >= 70 && h < 75)) return h + 1; return -(2 ** 31) }
+  for (const [label, more] of [['deck', { under: deck }], ['tunnel', { tunnel: () => -70 }]]) {
+    const land = findOpenLanding(terrain(walled, { paved, ground: { ...road(0), ...more } }), pin, pin, ON_FOOT_LANDING, false)
+    deepEqual([label, inside(land), land.way], [label, false, 'open'])
+  }
+  // A street that does cross the place is one.
+  const street = findOpenLanding(terrain(walled, { paved, ground: road(0) }), pin, pin, ON_FOOT_LANDING, false)
+  deepEqual([street.x, street.z, street.way], [0, 0, 'open'])
+})
+
+test('a pit a body can drop into but not climb out of stays sealed, whichever side is judged first', () => {
+  const block = (x, z) => x > -150 && x < 90 && Math.abs(z) < 140
+  // The way down: the middle falls evenly, and both sides meet it 30 cm higher at the bottom.
+  const middle = [20, 18, 16, 14, 12, 10, 10, 10], sides = [20, 18, 16, 14, 14, 13, 12, 10]
+  const floor = (x, z) => {
+    if (x >= -130 && x < -7 && Math.abs(z) < 60) return 10
+    if (x >= -7 && x <= 0 && Math.abs(z - 5) <= 4) return (z === 5 ? middle : sides)[-x]
+    if (x > 0 && x < 60 && Math.abs(z) < 30) return 20
+    // Out of the room above by a door, then along a passage, so that nothing near the pit has 8 m of clear ground.
+    if (x >= 60 && x < 66 && z > -28 && z < -14) return 20
+    if (x >= 66 && x < 80 && z > -140 && z < -10) return 20
+    return block(x, z) ? null : 20
+  }
+  // The street is on the far side of the pit, so a walk from the room goes down there before it finds the passage.
+  const ground = terrain(floor, { paved: (x) => x < -300, ground: { street: (x, z, reach) => Math.abs(x + 350) <= reach ? { x: -350, z } : null } }), room = { x: 15, z: 0 }
+  const land = findOpenLanding(ground, room, room, ON_FOOT_LANDING, false)
+  equal(land.way, 'open')
+  ok(floor(land.x, land.z) === 20, `landed in the pit at ${land.x}, ${land.z}`)
+  const alone = terrain((x, z) => x > 0 || !block(x, z) ? NaN : floor(x, z))
+  equal(findOpenLanding(alone, { x: -60, z: 0 }, { x: -60, z: 0 }, ON_FOOT_LANDING, false).way, 'sealed')
+})
+
+test('a search stops for breath often, however much ground it has to look at (#1821)', () => {
+  const big = (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 800 ? 11 : null
+  const loaded = (x, z, r) => Math.max(Math.abs(x), Math.abs(z)) + r <= 850
+  const cases = [
+    ['a tile still to come', () => terrain(() => 11, { ground: { loaded } }), 'unknown'],
+    ['160 m walled in', () => terrain(big), 'sealed'],
+    ['no room for the body', () => terrain(() => 11, { ground: { occupied: () => true } }), undefined],
+  ]
+  for (const [label, make, way] of cases) for (const body of [ON_FOOT_LANDING, car]) {
+    const ground = make(), search = openLandingSearch(ground, pin, pin, body, false)
+    let most = 0, steps = 0, before = 0, step
+    do {
+      step = search.next()
+      most = Math.max(most, ground.counts.reads - before)
+      before = ground.counts.reads
+      steps++
+    } while (!step.done)
+    equal(step.value?.way, way, label)
+    ok(most < 25_000, `${label}, radius ${body.radius}: ${most} reads without a pause`)
+    // Every column's floor and headroom are read once, however many landings share the ground.
+    ok(before < 1900 ** 2 * 17, `${label}, radius ${body.radius}: ${before} reads in all`)
+    ok(steps > 100)
+  }
 })
 
 test('combat respawn chooses the nearest hospital in world metres', () => {
@@ -576,6 +671,48 @@ for (const arrives of [true, false]) test(arrives ? 'a death waits for the tiles
     equal(asks, arrives ? 2 : 3)
     equal(inYard({ x: pose.x * 10 - hx, z: pose.z * 10 - hz }), !arrives)
   } finally {
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+test('the page keeps running while a death looks for a landing, and the tiles it waited for stay until it lands (#1821)', { timeout: 20_000 }, async () => {
+  recoveryDocument()
+  const hx = hospitalX, hz = hospitalZ, pose = { x: 0, y: 3, z: 0, yaw: 0, pitch: 0 }, trace = []
+  let asks = 0, turns = 0, relocated
+  const pinned = new Set(), arrived = new Promise((resolve) => { relocated = resolve })
+  const controller = createRecovery({
+    core: { ground_at: () => 10, feet_at: () => 11, world_kind: (_x, y) => y <= 10 ? 7 : 0, world_solid: (_x, y) => Number(y <= 10) },
+    inner: () => ({}), controls: { push: () => () => {}, always: () => () => {} },
+    me: { on: false, feet: null, walk() {}, down() {} }, alive: { riding: null }, pose, home: pin,
+    hud: { notice() {} }, map: () => ({ places: [{ kind: 'hospital', name: 'Test Hospital', x: hx / 10, z: hz / 10 }] }), ensureMap: async () => true,
+    available: () => true, racing: () => false, promptAllowed: () => false, outcomePending: () => false,
+    occupied: () => false, prepare: async () => { ok(pinned.size, 'staging starts with the tiles still held'); return () => {} }, jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
+    onTransition: (from, to) => trace.push([to, turns, pinned.size]),
+  }, {
+    // The tiles 70 m out come on the second ask. Until then the walk looks at everything inside them.
+    holds: (_core, x0, z0, x1, z1) => asks >= 2 || Math.max(hx - x0, x1 - hx, hz - z0, z1 - hz) < 700,
+    async need(_core, _x0, _z0, _x1, _z1, _cell, _within, _mode, pins) { const tile = { ask: ++asks }; pinned.add(tile); pins.push(tile) },
+    unpin(pins) { for (const tile of pins.splice(0)) pinned.delete(tile) },
+  })
+  let running = true
+  const spin = () => { turns++; if (running) globalThis.setImmediate(spin) }
+  try {
+    spin()
+    controller.release('wasted', pin)
+    let landed = false
+    void arrived.then(() => { landed = true })
+    while (!landed) { controller.frame(0.02); await nap(20) }
+    const at = (name) => trace.filter(([to]) => to === name)
+    const searched = at('cooldown')[0][1] - at('searching')[0][1]
+    ok(searched > 5, `the page got ${searched} turns while the search ran`)
+    equal(at('cooldown')[0][2], 1, 'the tiles that came stay through the pause before the next try')
+    equal(asks, 2)
+    await nap(3000)
+    equal(controller.state, 'idle')
+    equal(pinned.size, 0, 'and go once the player has landed')
+  } finally {
+    running = false
     controller.reset()
     delete globalThis.document
   }
