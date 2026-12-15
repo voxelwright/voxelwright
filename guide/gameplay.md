@@ -120,7 +120,7 @@ From its first byte until it is ready, the realm's page shows a loader (`engine/
 
 The percentage follows completed work across seven stages, including the final wait for the map or street view. The card shows how many city sectors are ready, then counts graphics warmup steps. One step can involve several shaders. While a shader compiles, its name appears below the current task. Only handoff to the city reaches 100%.
 
-The elapsed clock ticks in whole seconds while the game loads, even during long stretches of work and with reduced motion on. It includes time spent in another tab. On a first visit, the card shows a range for the time left. Later visits use the last complete load on this browser and adjust for the pace of the current stage. The estimate includes the traffic wait for a map arrival. If the last step runs past its estimate, the card says **Finishing up**.
+The elapsed clock ticks in whole seconds while the game loads, even during long stretches of work and with reduced motion on. It includes time spent in another tab. On a first visit, the card shows a range for the time left. Later visits use up to three recent complete loads on this browser and adjust for the pace of the current stage. The estimate includes the traffic wait for a map arrival. If the last step runs past its estimate, the card says **Finishing up**.
 
 After two seconds you can press **Play a reaction test**. Wait for **GO!**, then press again to see your time. The city opens as soon as it is ready, even mid-round. If the estimate changes to **Waiting**, you can keep playing.
 

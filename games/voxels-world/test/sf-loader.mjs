@@ -899,7 +899,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     // Replay unequal stages. A long renderer must not make a short fleet
     // or shader stage look slow, and a cached renderer must not erase them.
     await page.evaluate(() => localStorage.clear())
-    const launch = async (rendererMs) => {
+    const launch = async (rendererMs, fleetMs = 1000) => {
       await page.reload()
       await page.clock.runFor(2000)
       await page.evaluate(() => { villageLoading.step('gpu'); villageLoading.arrivalEstimate(5000) })
@@ -909,18 +909,22 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       await page.clock.runFor(10000)
       await page.evaluate(() => { villageLoading.step('world'); villageLoading.stageProgress('fleet', 0.9) })
       const fleet = await read()
-      await page.clock.runFor(1000)
+      await page.clock.runFor(fleetMs)
       await page.evaluate(() => villageLoading.step('fleet'))
+      const shaders = await read()
       await page.clock.runFor(8000)
       await page.evaluate(() => villageLoading.step('shaders'))
       await page.clock.runFor(5000)
       await page.evaluate(() => villageLoading.done())
-      return { renderer, fleet }
+      return { renderer, fleet, shaders }
     }
-    const cold = await launch(16000), warm = await launch(1000)
+    const cold = await launch(16000), warm = await launch(1000, 8000)
     check(cold.renderer.percent === '6%' && cold.renderer.eta.includes('left'), 'a long first renderer keeps a time range through a quiet percentage')
-    const seconds = /^~0:(\d+) left$/.exec(warm.fleet.eta)?.[1]
-    check(Math.abs(Number(seconds) - 14) <= 1, `repeat forecast within 1s of 14s left despite a 15s faster renderer (saw ${warm.fleet.eta})`)
+    const range = /^0:(\d+)–0:(\d+) left$/.exec(warm.fleet.eta)
+    check(warm.fleet.percent === '57%' && range && Number(range[1]) <= 13 && Number(range[2]) >= 21,
+      `57% covers both an immediate vehicle finish and an 8s wait for the last vehicle (saw ${warm.fleet.eta})`)
+    const seconds = /^~0:(\d+) left$/.exec(warm.shaders.eta)?.[1]
+    check(Math.abs(Number(seconds) - 13) <= 1, `repeat forecast within 1s of 13s left despite a 15s faster renderer (saw ${warm.shaders.eta})`)
     await page.reload()
     await page.evaluate(() => {
       Object.defineProperty(document, 'hidden', { configurable: true, value: true })
@@ -939,8 +943,8 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     await page.clock.runFor(1000)
     await page.evaluate(() => { villageLoading.step('shaders'); villageLoading.done() })
     await page.reload()
-    await page.evaluate(() => { villageLoading.arrivalEstimate(5000); villageLoading.step('world') })
-    check((await read()).eta === '~0:14 left', 'an interrupted visit does not displace the last complete timing sample')
+    await page.evaluate(() => { villageLoading.arrivalEstimate(5000); villageLoading.step('fleet') })
+    check((await read()).eta === '~0:13 left', 'an interrupted visit does not displace the last complete timing sample')
 
   } finally { await context.close() }
 }

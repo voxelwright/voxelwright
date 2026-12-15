@@ -567,7 +567,7 @@ Run `node engine/test/wasm-core-memory-soak.mjs` for a 5 km headless replay with
 
 The loader runs the elapsed digits as stepped transforms on the browser compositor. A text clock remains available to screen readers. Both use the same start time. Time in a hidden tab counts towards elapsed time and pauses the stall check.
 
-The loader estimates each remaining stage separately. A first visit uses ranges from timed city launches. As sectors and shader steps finish, the current stage’s pace gets more weight. The handoff uses the expected traffic wait until a matching map or street arrival has been timed. A successful, uninterrupted load saves one set of stage durations and the arrival mode locally in `voxelwright.loadingTimes.v1`. Failed, skipped or backgrounded loads leave that sample alone.
+The loader estimates each remaining stage separately. A first visit uses ranges from timed city launches. As sectors and shader steps finish, the current stage’s pace gets more weight. The handoff uses the expected traffic wait until a matching map or street arrival has been timed. The loader keeps stage durations and arrival modes for the last three successful, uninterrupted launches locally in `voxelwright.loadingTimes.v1`. Failed, skipped or backgrounded loads leave those samples alone.
 
 ## When it cannot open, or the GPU is lost
 

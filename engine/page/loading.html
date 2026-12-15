@@ -45,7 +45,7 @@
   #loading .bar i { display: block; height: 100%; background: #ff4f24; box-shadow: inset 0 1px #ffb194; transform-origin: left; transform: scaleX(0); }
   #loading .readout { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 500 13px/1.3 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #d5dae1; }
   #loading .percent { font-size: 18px; color: #f4f1ea; }
-  #loading .timer { margin-left: auto; display: inline-flex; align-items: center; }
+  #loading .timer { position: relative; margin-left: auto; display: inline-flex; align-items: center; }
   #loading .digits { display: flex; overflow: hidden; height: 18px; line-height: 18px; white-space: pre; }
   #loading .digits span { align-self: start; }
   #loading .digits + .elapsed { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -604,17 +604,24 @@
   })
 
   // Durations are independent of the bar weights. First-visit ranges (seconds)
-  // come from local SF launches at 25–200 Mbit/s (#1808). The last complete
-  // visit supplies per-stage times. Only reuse its handoff for the same route.
+  // come from local SF launches at 25–200 Mbit/s (#1808). Use the median of
+  // recent complete visits, matching the handoff to the arrival mode.
   const initial = { gpu: [1, 12], engine: [1, 2], skyline: [0, 0], world: [6, 16], fleet: [0, 1], shaders: [0.8, 6] }
   const timingKey = 'voxelwright.loadingTimes.v1'
-  const previous = (() => {
+  const visits = (() => {
     try {
       const saved = JSON.parse(localStorage.getItem(timingKey))
-      if (saved && typeof saved === 'object' && !Array.isArray(saved)) return saved
+      if (Array.isArray(saved)) return saved.slice(0, 3).filter(v => v && typeof v.map === 'boolean')
     } catch {}
-    return {}
+    return []
   })()
+  const typical = (name, map) => {
+    const samples = visits.filter(v => map === undefined || v.map === map)
+      .map(v => v[name]).filter(t => Number.isFinite(t) && t >= 0 && t < 600000).sort((a, b) => a - b)
+    if (!samples.length) return undefined
+    return samples.length === 2 ? (samples[0] + samples[1]) / 2000 : samples[samples.length >> 1] / 1000
+  }
+  const previous = Object.fromEntries(STAGES.map(([name]) => [name, typical(name)]))
   const measured = {}
   let stageStart = started, arrivalMs, interrupted = document.hidden
   const recordStage = (now) => {
@@ -626,7 +633,7 @@
     if (interrupted || shadersSkipped || reached !== SHADERS_STAGE + 1 || !measured.world || !measured.shaders) return
     recordStage(now)
     measured.map = !!arrivalMs
-    try { localStorage.setItem(timingKey, JSON.stringify(measured)) } catch {}
+    try { localStorage.setItem(timingKey, JSON.stringify([measured, ...visits.slice(0, 2)])) } catch {}
   }
   const forecast = (now) => {
     const budget = (arrivalMs ?? 5000) / 1000
@@ -634,17 +641,19 @@
     for (let i = reached; i < STAGES.length; i++) {
       const name = STAGES[i][0], handoff = name === 'handoff'
       const sample = previous[name]
-      const known = Number.isFinite(sample) && sample >= 0 && sample < 600000
-        && (!handoff || arrivalMs === undefined || previous.map === !!arrivalMs)
-      let [min, max] = known ? [sample / 1000, sample / 1000] : handoff ? [budget, budget] : initial[name]
+      let [min, max] = sample !== undefined ? [sample, sample] : handoff ? [budget, budget] : initial[name]
       // Cached sectors can make the next visit much faster. Keep the fast
       // end of the range until this visit supplies its own sector timings.
-      if (known && i === WORLD_STAGE) min = Math.min(min, initial.world[0])
+      if (i === WORLD_STAGE) min = Math.min(min, initial.world[0])
       if (i === reached) {
         const spent = (now - stageStart) / 1000
-        // Fleet items run in parallel. Handoff's halfway marker is a status
-        // change, not a measurement of the remaining traffic wait.
-        if (!handoff && share > 0) {
+        // Parallel vehicle loads can finish together or wait on one last
+        // item (7.7 s at 57% in #1808). Their weights tell us nothing about
+        // time. Keep the range until the fleet actually completes.
+        if (name === 'fleet' && share < 1) {
+          min = 0
+          max = Math.max(8, max)
+        } else if (!handoff && share > 0) {
           const observed = (since - stageStart) / 1000
           // Blend the expected duration with this stage's measured pace.
           // At 25% through, the observation accounts for 25% of the forecast.
@@ -692,7 +701,12 @@
       hiddenAt = now
       resetLight('Play a reaction test')
     } else if (hiddenAt !== null) {
-      lastWork = Math.min(now, lastWork + now - hiddenAt)
+      // Only the elapsed clock includes time away. Work can still report
+      // progress in a hidden tab, so clamp each timestamp to the return.
+      const away = now - hiddenAt
+      stageStart = Math.min(now, stageStart + away)
+      since = Math.min(now, since + away)
+      lastWork = Math.min(now, lastWork + away)
       hiddenAt = null
       mark()
     }
@@ -753,7 +767,12 @@
       if (stage === 'world') gatedWorld = true
       advance(STAGES.findIndex(([s]) => s === stage), part, detail, timeoutMs)
     },
-    arrivalEstimate(ms) { if (Number.isFinite(ms) && ms >= 0) arrivalMs = ms },
+    arrivalEstimate(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return
+      arrivalMs = ms
+      previous.handoff = typical('handoff', ms > 0)
+      schedule()
+    },
     compiling(label) {
       if (over || finishing || failed) return
       const job = { label }
