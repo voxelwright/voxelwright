@@ -601,6 +601,8 @@ export interface MarcherOptions {
   readonly eagerRestir?: boolean
   /** Keep night split-reflection & env-probe pipelines awaited when starting at dusk/night. */
   readonly eagerNight?: boolean
+  /** Exercise the submerged view offscreen before handing over a world with a sea. */
+  readonly warmUnderwater?: boolean
   /** True on phone / constrained mobile form-factors: compiles out Track C shader blocks & foliage warp (#1594). */
   readonly phone?: boolean
   /** Optional explicit overrides for Track C WGSL compile-time constants (#1594, #1600). */

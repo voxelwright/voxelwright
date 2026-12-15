@@ -145,6 +145,7 @@ export class MarchState {
   initVisEdgeMirrors!: GPUComputePipeline | null
   reshadeGen!: number
   secondaryWarmStarted!: boolean
+  diveWarmFormat?: GPUTextureFormat
   shadeModNow!: GPUShaderModule
   visModNow!: GPUShaderModule | null
   reflModNow!: GPUShaderModule | null

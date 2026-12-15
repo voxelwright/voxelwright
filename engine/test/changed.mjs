@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sbv-hit', 'sf-dive', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-motion']],
@@ -21,7 +21,7 @@ export const RULES = [
   [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
   [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil', 'weapon-names']],
   [/^(games\/voxels-world\/places\/sf\/main\/tools-api\.ts|games\/voxels-world\/test\/weapon-names\.mjs)$/, 'the SF tool table naming each firearm (#1302)', ['types', 'weapon-names']],
-  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-drivers', 'crowd-wiring', 'sf-life']],
+  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-impact', 'traffic-drivers', 'crowd-wiring', 'sf-life']],
   [/^games\/voxels-world\/src\/police/, 'police response and HUD', ['types', 'police', 'police-hud']],
   [/^games\/voxels-world\/src\/neighborhood/, 'neighborhoods', ['types', 'neighborhood', 'map-search', 'sf-neighborhood']],
   [/^games\/voxels-world\/places\/sf\/intro\//, 'intro chase', ['types', 'intro-route', 'intro-hud-rules', 'intro-chase', 'act-zero', 'mack']],

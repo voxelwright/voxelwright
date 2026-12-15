@@ -658,8 +658,9 @@ export interface Street {
   readonly people: readonly Person[]
   /** Active resolved place configuration (`drivingSide`, `speedUnit`, `activityProfile` density scales). */
   readonly placeConfig: StreetPlaceConfig
-  /** Drives, parks and draws the vehicles: once a frame, before the pieces are drawn. */
-  frame(dt: number, view: View): void
+  /** Drive, park and draw once per frame. While a solver step is outstanding,
+   * keep traffic moving but defer reactions against the old body poses. */
+  frame(dt: number, view: View, solverPending?: boolean): void
   readonly parkedCars?: ReadonlyMap<number, Car>
   meshCars(view: View): readonly StreetMeshCar[]
   /** Cars within `r` cells of `eye`, nearest first, with what drew each on the last frame (feedback reports, #1679). */

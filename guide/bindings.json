@@ -994,6 +994,7 @@
     "engine/page/people.ts": "lines:^fn weapon(Glb)?Light|^@(vertex|fragment) fn weapon|^var col = shade(Pbr)?\\(albedo, n,|^col \\+= evalLocalLights\\(at, n,|lamplight\\(at, n,|^export function packWeaponFrame|weaponPipeline\\(|syncWeaponMuzzle\\(|^pass\\.draw(Indexed)?\\(",
     "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type|function)|^const \\w+Mesh = glbWeapon\\(|verts\\[dst",
     "kits/combat/combat-tools.ts": "lines:^const (barrel|obstruction|blocked|origin|shotDir|muzzleHit) =|cb\\.ballisticsFire\\?\\.\\(|bulletImpact",
+    "kits/open-world/street/traffic-reactive.ts": "lines:^const CONTACT_BAND|gap < -CONTACT_BAND|const bounce = closing|push: .*cvx, 0, cvz|followed.*horizontalSpeed",
     "kits/open-world/street/traffic-system.ts": "lines:^snapshot\\(|distance === 'extent'",
     "kits/open-world/street/ped-system.ts": "lines:pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
     "kits/open-world/street/vehicles.ts": "lines:^export class VehicleTable|^export function canTransitionVehicleLifecycle",

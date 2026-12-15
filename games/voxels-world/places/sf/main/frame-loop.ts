@@ -304,6 +304,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   hsm.setShared(Boolean(joined))
   hsm.setExternalMenuPauseCheck(() => Boolean(getSettingsOpen()) || hasMenuMode(controls))
   simClock.setShared(Boolean(joined))
+  const stopPauseTiming = hsm.subscribe(({ pause }) => {
+    const recorder = getTelemetry()
+    if (recorder?.enabled) recorder.probes.timing.pauseChanged(pause.simPaused, performance.now())
+  })
 
   let rafHandle: number | null = null, saying = '', wasMenuPaused = false
   const scheduleFrame = () => {
@@ -643,17 +647,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // (Never last frame's: their skins may have been released since.)
       streetMeshCars = EMPTY_STREET_MESH_CARS
       if (!resetInProgress) {
-        if (!menuPaused) ph?.fallOn(dt)
-        lap('fallOn')
         if (!indoors) {
           const warmFrames = getResetWarmFrames()
           if (warmFrames > 0) {
             // Stagger post-reset world cut, street repopulation, and neighborhood hydration across frames (#255).
-            if (warmFrames <= 2) streetLife?.frame(dt * worldRate, v)
+            if (warmFrames <= 2) streetLife?.frame(dt * worldRate, v, getTicking())
             if (warmFrames <= 1) neighborhood?.frame(v)
             decResetWarmFrames()
           } else {
-            streetLife?.frame(dt * worldRate, v)
+            streetLife?.frame(dt * worldRate, v, getTicking())
             neighborhood?.frame(v)
           }
           // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
@@ -671,9 +673,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           }
         }
         lap('street')
-      } else {
+        // Post street impulses before the tick that will report their effect.
+        // Otherwise a moving pre-impact pose can trigger a second recoil.
+        if (!menuPaused) ph?.fallOn(dt)
         lap('fallOn')
+      } else {
         lap('street')
+        lap('fallOn')
       }
       const worldEye = eyeFine(interiorSys?.streetAnchor ?? getAhead() ?? v.eye)
       if (bayOn && !podiumActive && !indoors && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
@@ -1568,6 +1574,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     destroy() {
       if (loopDestroyed) return
       loopDestroyed = true
+      stopPauseTiming()
       if (hiddenWarmupResolve) {
         const resolve = hiddenWarmupResolve
         hiddenWarmupResolve = null

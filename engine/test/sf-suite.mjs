@@ -37,6 +37,7 @@ const STEPS = [
   ['sf-memory', 'stress-memory'],
   ['sf-webkit', 'webkit-footprint'],
   ['sbv-hit', 'sbv-hit'],
+  ['sf-dive', 'sf-dive'],
   ['brickmap-paged', 'brickmap-paged'],
   ['sf-drive', 'drive-soak'],
   ['sf-chaos', 'chaos-soak'],
@@ -94,6 +95,7 @@ if (run.includes('sf-style-c') && node('test/style-c-sky.mjs', [...distArgs, ...
 if (run.includes('sf-memory') && node('test/stress-memory.mjs', ['--guard', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // Profile the source checkout against the pinned SF tiles, independent of the static build.
 if (run.includes('sbv-hit') && node('test/sbv-hit.mjs', []) !== 0) process.exit(1)
+if (run.includes('sf-dive') && node('test/sf-dive.mjs', []) !== 0) process.exit(1)
 if (run.includes('brickmap-paged') && node('test/brickmap-paged.mjs', []) !== 0) process.exit(1)
 // What the phone's tab holds as jetsam counts it (#255, test/webkit-footprint.mjs `--guard`), in this Mac's WebKit, on the same folder.
 if (run.includes('sf-webkit') && node('test/webkit-footprint.mjs', ['--guard', ...distArgs]) !== 0) process.exit(1)
