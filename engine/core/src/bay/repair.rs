@@ -165,6 +165,7 @@ pub(super) fn detect_skybridges(p: &Pack, others: &[Pack]) -> Vec<Skybridge> {
     let mut merged: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
     let mut edges: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
     for (bi, b) in p.buildings.iter().enumerate() {
+        if !b.stands() { continue; }
         let own = &p.verts[b.first..b.first + b.count];
         // Outer ring: up to and including the first vertex with bit 4 set.
         let ring_end = own.iter().position(|v| v[2] & 4 != 0).map_or(own.len(), |i| i + 1);
@@ -1364,6 +1365,7 @@ pub(super) fn clean_sidewalks(p: &mut Pack) {
 
     for bi in 0..p.buildings.len() {
         let b = &p.buildings[bi];
+        if !b.stands() { continue; }
         let mut start = 0usize;
         let first = b.first;
         let count = b.count;
@@ -2014,6 +2016,39 @@ thread_local! {
     static ROOF_SCRATCH: std::cell::RefCell<RoofRepairScratch> = std::cell::RefCell::new(RoofRepairScratch::default());
 }
 
+/// An old footprint can outlive the building (#1826). Only reconsider a row
+/// without any usable roof heights in the baked half-metre grid. A clipped
+/// outline, sparse returns or a measured eave still need the usual fallback.
+fn surveyed_open_lot(p: &Pack, b: &Building, i0: i32, j0: i32, w: usize, inside: &[bool], heights: &[i16]) -> bool {
+    if p.tstep != 5 || p.gstep != 10
+        || !p.holds(b.low[0] - OUT, b.low[1] - OUT)
+        || !p.holds(b.high[0] + OUT, b.high[1] + OUT)
+        || p.cell(b.low[0], b.low[1]).is_none() || p.cell(b.high[0], b.high[1]).is_none()
+        || p.verts[b.first..b.first + b.count].iter().any(|v| v[2] & 128 != 0)
+    {
+        return false;
+    }
+    let mut area = 0;
+    let mut bare = 0;
+    for (j, row) in inside.chunks_exact(w).enumerate() {
+        let z = p.tz0 + (j0 + j as i32) * 5 + 2;
+        for (i, &in_ring) in row.iter().enumerate() {
+            if !in_ring { continue; }
+            area += 1;
+            let top = heights[j * w + i];
+            if top == NONE { continue; }
+            let x = p.tx0 + (i0 + i as i32) * 5 + 2;
+            let rise = i32::from(top) - p.ground(x, z);
+            if rise >= 22 { return false; }
+            if rise.abs() <= 5 { bare += 1; }
+        }
+    }
+    // Require at least 4 m² and ground within half a metre across 80% of
+    // the footprint. The bake fills narrow gaps from neighbours. Any samples
+    // still missing in the tile remain in the denominator.
+    area >= 16 && bare * 5 >= area * 4
+}
+
 /// Repairs collapsed perimeter/interior ground-level lidar dropouts (relative to local terrain elevation), denoises
 /// single-cell rooftop spikes/potholes with a 3x3 building-interior median, runs a ray-bounded 4-axis morphological
 /// closing pass to heal narrow downward craters and V-bites without bridging polygon holes or open porches,
@@ -2170,6 +2205,9 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
             }
         }
         if valid_heights.is_empty() {
+            if surveyed_open_lot(p, &p.buildings[bi], i0, j0, w, inside, repaired) {
+                p.buildings[bi].eave_med = i32::from(NONE);
+            }
             continue;
         }
         if fit_enabled {

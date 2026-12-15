@@ -137,8 +137,9 @@ export const ROOFS = [
   { name: 'control: a real spire', at: [525800, 667420] },
 ]
 /**
- * The outline of what stands on a deck counts as broken, and cannot be level: a 2 m box every 6 m takes a seventh of the
- * deck round it. Terraces over open deck are what a person sees, and take it past that.
+ * Low things under 60 cm (ducts, kerbs) rightly have such edges: a 2 m one every 6 m takes an eighth of its deck. The
+ * limit is a judgement just over that. In pictures from above, the roofs under it read as level and those at a fifth
+ * or more as broken.
  */
 export const MOST_BROKEN = 0.15
 export const MOST_LOST = 0.02

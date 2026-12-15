@@ -480,6 +480,7 @@ let checks = [
   ['ped-yield-car', 'node', ['../kits/test/ped-yield-car.mjs'], false],
   ['npc-avoid-physics', 'node', ['../kits/test/npc-avoid-physics.mjs'], false],
   ['traffic-ai', 'node', ['../games/voxels-world/test/traffic-ai.mjs'], false],
+  ['traffic-impact', 'node', ['../games/voxels-world/test/traffic-impact.mjs'], false],
   ['traffic-drivers', 'node', ['../kits/test/traffic-drivers.mjs'], false],
   ['traffic-dead-end', 'node', ['../kits/test/traffic-dead-end.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],

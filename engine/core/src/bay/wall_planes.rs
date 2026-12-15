@@ -46,7 +46,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
         FACES.with_borrow_mut(|faces| {
         for p in packs.iter().filter(|p| p.gstep <= 10) {
             for b in &p.buildings {
-                if b.special != 0
+                if !b.stands() || b.special != 0
                     || x + REACH < b.low[0] - 12 || z + REACH < b.low[1] - 12
                     || x - REACH > b.high[0] + 12 || z - REACH > b.high[1] + 12
                 { continue; }
