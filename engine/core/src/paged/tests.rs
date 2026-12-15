@@ -621,3 +621,163 @@ fn failed_commit_cannot_change_a_hidden_wall() {
     s.retire(2, 17, &mut packet).unwrap();
     assert_eq!(s.kind(19, 18, 18), 0x1203);
 }
+
+#[test]
+fn blast_brick_mask_i32_matches_scratch_and_blown_across_mixed_materials() {
+    use crate::kinds::{self, CHARGED, FINE, POLISHED, RUBBLE};
+    use crate::scratch::{BLAST_I32_MAX_RADIUS, BlastBounds, Scratch, blast_brick_mask_i32, blast_cell_hits_i32, blown, lumps};
+
+    // Mixed-material bricks across negative, origin, and SF Bay coordinates.
+    let origins = [[-64, -12, -68], [-4, 0, -4], [0, 0, 0], [52008, 72, 67056]];
+    let radii = [1, 2, 3, 4, 8, 12, 24, 64, BLAST_I32_MAX_RADIUS];
+    for origin in origins {
+        let mut cells = [0 as Kind; 64];
+        let mut mats = [0u8; 64];
+        let mut occ = 0u64;
+        for bit in 0..64 {
+            let mat = ((bit % 15) + 1) as u8;
+            let flags = match bit % 5 {
+                0 => CHARGED,
+                1 => FINE,
+                2 => POLISHED,
+                3 => RUBBLE,
+                _ => 0,
+            };
+            let k = kinds::kind(mat, (bit as u8).wrapping_mul(17)) | flags;
+            if bit % 11 != 0 {
+                cells[bit] = k;
+                mats[bit] = mat;
+                occ |= 1u64 << bit;
+            }
+        }
+        for &r in &radii {
+            for offset in [[0, 0, 0], [2, 1, 3], [-5, 4, -7], [11, -9, 13]] {
+                let centre = [origin[0] + offset[0], origin[1] + offset[1], origin[2] + offset[2]];
+                let seed = lumps(&centre);
+                let mask = blast_brick_mask_i32(origin, occ, &mats, centre, r, seed);
+                let bb = BlastBounds::new(centre, r, seed);
+                for bit in 0..64 {
+                    let [lx, ly, lz] = codec::xyz(bit);
+                    let wx = origin[0] + lx as i32;
+                    let wy = origin[1] + ly as i32;
+                    let wz = origin[2] + lz as i32;
+                    let expected = if (occ >> bit) & 1 != 0 {
+                        let dx = wx as i64 - centre[0] as i64;
+                        let dy = wy as i64 - centre[1] as i64;
+                        let dz = wz as i64 - centre[2] as i64;
+                        let d2 = dx * dx + dy * dy + dz * dz;
+                        let hit_blown = blown([wx as i64, wy as i64, wz as i64], cells[bit], centre.map(i64::from), r as i64, seed);
+                        let hit_bb = bb.hits(wx as i64, wy as i64, wz as i64, d2, cells[bit]);
+                        assert_eq!(hit_blown, hit_bb);
+                        assert_eq!(hit_blown, blast_cell_hits_i32([wx, wy, wz], mats[bit], centre, r, seed));
+                        hit_blown
+                    } else {
+                        false
+                    };
+                    assert_eq!(((mask >> bit) & 1) != 0, expected, "origin={origin:?} r={r} centre={centre:?} bit={bit} mat={}", mats[bit]);
+                }
+            }
+        }
+    }
+
+    // Small blasts (r <= 3) must NOT carve STEEL even at distance 0 (out = (3 * 32) >> 7 = 0).
+    let steel_mats = [kinds::STEEL; 64];
+    for r in 1..=3 {
+        assert_eq!(blast_brick_mask_i32([0, 0, 0], u64::MAX, &steel_mats, [1, 1, 1], r, lumps(&[1, 1, 1])), 0);
+    }
+    // Invalid / oversized radii fail closed to 0.
+    assert_eq!(blast_brick_mask_i32([0, 0, 0], u64::MAX, &steel_mats, [1, 1, 1], 0, 0), 0);
+    assert_eq!(blast_brick_mask_i32([0, 0, 0], u64::MAX, &steel_mats, [1, 1, 1], -5, 0), 0);
+    assert_eq!(blast_brick_mask_i32([0, 0, 0], u64::MAX, &steel_mats, [1, 1, 1], BLAST_I32_MAX_RADIUS + 1, 0), 0);
+
+    // Full Scratch::blast sector parity on a mixed-material wall at negative coordinates.
+    let mut s = Scratch::new();
+    s.start(-1, 0, -1, 0);
+    for y in 0..64 {
+        for z in 0..64 {
+            for x in 0..64 {
+                let mat = (((x + y * 3 + z * 7) % 15) + 1) as u8;
+                s.cells[at(x, y, z)] = kinds::kind(mat, 0) | if (x + z) & 1 == 0 { CHARGED } else { 0 };
+            }
+        }
+    }
+    let before = s.cells.clone();
+    let centre = [-32, 28, -30];
+    let r = 12;
+    let seed = lumps(&centre);
+    s.blast(centre, r, seed);
+    for id in 0..4096 {
+        let [bx, by, bz] = codec::brick_xyz(id);
+        let origin = [-64 + (bx as i32) * 4, (by as i32) * 4, -64 + (bz as i32) * 4];
+        let mut mats = [0u8; 64];
+        let mut occ = 0u64;
+        for bit in 0..64 {
+            let [lx, ly, lz] = codec::xyz(bit);
+            let k = before[at(bx * 4 + lx, by * 4 + ly, bz * 4 + lz)];
+            if k != 0 {
+                occ |= 1u64 << bit;
+                mats[bit] = kinds::material(k);
+            }
+        }
+        let carved = blast_brick_mask_i32(origin, occ, &mats, centre, r, seed);
+        for bit in 0..64 {
+            let [lx, ly, lz] = codec::xyz(bit);
+            let after_k = s.cells[at(bx * 4 + lx, by * 4 + ly, bz * 4 + lz)];
+            assert_eq!(after_k == 0, ((carved >> bit) & 1) != 0, "sector brick {id} bit {bit}");
+        }
+    }
+}
+
+#[test]
+fn predicted_openings_ring_overflow_and_rollback_rescue_keep_bodies_untrapped() {
+    use crate::bodies::{Bodies, Body};
+    use crate::kinds::{BRICK, OWN, kind};
+    use crate::scratch::BoxRun;
+    use crate::Edit;
+
+    let mut bodies = Bodies::with_unshifted_origin();
+    let gy = crate::city::ground(24, 22);
+    // Place a solid brick wall standing on the ground at x = 20..28, y = gy..gy+12, z = 16..28.
+    let wall = Edit::Boxes(vec![BoxRun { x0: 20, x1: 28, y0: gy, y1: gy + 12, z0: 16, z1: 28, kind: kind(BRICK, OWN) }]);
+    bodies.ground.push(wall, false, None);
+    assert!(bodies.ground.stops(24, gy + 4, 22));
+
+    // Spawn a living figure standing in open air just outside the wall at (13, gy + 1, 21).
+    let id = bodies.figure([2, 4, 2], [13, gy + 1, 21]);
+    assert_ne!(id, 0);
+
+    // Predict a blast through the wall at (24, gy + 4, 22), radius 8.
+    assert!(bodies.predict_blast(1, [24, gy + 4, 22], 8));
+    assert_eq!(bodies.ground.predicted.len(), 1);
+    // Speculative opening makes the wall passable immediately before authoritative commit.
+    assert!(!bodies.ground.stops(24, gy + 4, 22));
+    assert_eq!(bodies.ground.kind_no_alloc(24, gy + 4, 22), 0);
+
+    // Simulate the living body moving inside the predicted opening (e.g. high-speed entry).
+    assert!(bodies.place(id, [24.0, (gy + 4) as f32, 22.0], [0.0, 0.0, 0.0, 1.0]));
+    // Authoritative rejection rolls back intent 1: wall becomes solid again AND body is rescued out.
+    let rescued = bodies.rollback_predicted_blast(1);
+    assert_eq!(rescued, 1, "body inside rolled-back predicted opening must be rescued");
+    assert!(bodies.ground.stops(24, gy + 4, 22), "wall must be solid again after rollback");
+    let idx = bodies.list.iter().position(|b: &Body| b.id == id).unwrap();
+    let b = &bodies.list[idx];
+    let c0 = bodies.origin.cell(b.pos);
+    assert!(!bodies.ground.stops(c0[0], c0[1], c0[2]), "rescued body center must not be trapped in solid");
+    for &p in &b.points {
+        let wp = [b.pos[0] + p[0], b.pos[1] + p[1], b.pos[2] + p[2]];
+        let c = bodies.origin.cell(wp);
+        assert!(!bodies.ground.stops(c[0], c[1], c[2]), "rescued body point {c:?} must not overlap solid");
+    }
+
+    // Verify bounded replay-ring cap (32 intents) fails closed on the 33rd and accepts again after ack.
+    for seq in 2..=33u32 {
+        assert!(bodies.predict_blast(seq, [24, gy + 4, 22], 4), "intent {seq} should fit");
+    }
+    assert_eq!(bodies.ground.predicted.len(), 32);
+    assert!(!bodies.predict_blast(34, [24, gy + 4, 22], 4), "33rd concurrent intent must fail closed on ring overflow");
+    assert!(!bodies.predict_blast(33, [24, gy + 4, 22], 4), "non-monotonic intent must fail closed");
+    bodies.ack_predicted_blasts(33);
+    assert!(bodies.ground.predicted.is_empty());
+    assert!(bodies.predict_blast(34, [24, gy + 4, 22], 4), "ring accepts new intents after ack drains");
+    bodies.ack_predicted_blasts(34);
+}

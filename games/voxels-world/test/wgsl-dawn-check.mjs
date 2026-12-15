@@ -66,6 +66,7 @@ try {
     ])
     const { STREET_FURNITURE_WGSL } = await import('/page/street-furniture-view.ts'), { STREET_SPARKS_WGSL } = await import('/page/street-sparks.ts')
     const { BRICKMAP_EDIT_WGSL, BRICKMAP_MIP_WGSL, BRICKMAP_TRACE_WGSL, BRICKMAP_LEGACY_TRACE_WGSL, BRICKMAP_BLIT_WGSL } = await import('/page/brickmap-spike-wgsl.ts')
+    const { PAGED_PREDICT_WGSL } = await import('/page/paged-predict-wgsl.ts')
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
     const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
@@ -87,6 +88,8 @@ try {
       BRICKMAP_TRACE_WGSL,
       BRICKMAP_LEGACY_TRACE_WGSL,
       BRICKMAP_BLIT_WGSL,
+      // #1765 Resident-L0 subtractive GPU blast prediction + cascade propagation + fail-closed commit.
+      PAGED_PREDICT_WGSL,
       // Street lamps, stop signs, poles and the sparks of a fallen one (#1450).
       STREET_FURNITURE_WGSL,
       STREET_SPARKS_WGSL,

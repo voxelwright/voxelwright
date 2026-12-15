@@ -8,9 +8,17 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { ball, fineRows, rows } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { confirmPatch as confirm, pagedBudget } from '../page/paged-bricks.ts'
+import {
+  PREDICT_RING_CAP,
+  PredictionState,
+  blastBrickMaskI32,
+  blastCellHitsI32,
+  blastLumps,
+} from '../page/paged-predict.ts'
 import { MISSING, READY, STALE } from '../page/world-slots.ts'
 import { UNREADY, World } from '../page/world.ts'
 import { materials } from '../page/march/materials.ts'
+import { read as readTold } from '../page/told.ts'
 
 const MiB = 1 << 20, paletteWords = (65536 / 4) + 8192
 const module = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
@@ -808,4 +816,331 @@ test('a long live history never travels with maker requests, including fine and 
     assert.equal(world.paged.stats.lastDelta, 0)
     assert.equal(world.paged.stats.writes, 257)
   } finally { world.destroy() }
+})
+
+test('TS i32 brick-relative blast rule matches Rust authority bit-for-bit across mixed materials and coordinates', () => {
+  const c = open()
+  c.world_podium(1)
+  const origins = [
+    [0, 544, 0],
+    [-64, 544, -64],
+    [24576, 544, -18432],
+    [-4096, 548, 8192],
+  ]
+  const radii = [1, 2, 3, 4, 6, 12, 24]
+  let totalBricks = 0
+  let totalVoxelsChecked = 0
+  for (let oi = 0; oi < origins.length; oi++) {
+    const [bx, by, bz] = origins[oi]
+    // Build a 4x4x4 mixed-material brick covering all 15 material classes (1..15) + CHARGED/POLISHED/RUBBLE flags.
+    const mats = new Uint8Array(64)
+    const runs = []
+    for (let ly = 0; ly < 4; ly++) {
+      for (let lz = 0; lz < 4; lz++) {
+        for (let lx = 0; lx < 4; lx++) {
+          const bit = lx + 4 * lz + 16 * ly
+          const mat = ((bit + oi * 5) % 15) + 1
+          const flag = (bit % 3 === 0 ? 32 : 0) | (bit % 5 === 0 ? 128 : 0) | (bit % 7 === 0 ? 16 : 0)
+          const kind = (((bit * 17 + 9) & 0xff) << 8) | flag | mat
+          mats[bit] = mat
+          runs.push(bx + lx, bx + lx + 1, by + ly, bz + lz, kind)
+        }
+      }
+    }
+    const stampEdit = rows(runs, [bx, by, bz, bx + 4, by + 4, bz + 4])
+    for (const r of radii) {
+      for (const delta of [[0, 0, 0], [2, 1, 3], [-r + 1, 2, r - 1], [r, 0, -2]]) {
+        const cx = bx + delta[0], cy = by + delta[1], cz = bz + delta[2]
+        c.world_forget()
+        c.world_podium(1)
+        let ptr = c.edits_room(stampEdit.words.length)
+        new Int32Array(c.memory.buffer, ptr, stampEdit.words.length).set(stampEdit.words)
+        c.world_edit(stampEdit.words.length)
+        const b = ball(cx, cy, cz, r, 0)
+        ptr = c.edits_room(b.words.length)
+        new Int32Array(c.memory.buffer, ptr, b.words.length).set(b.words)
+        c.world_edit(b.words.length)
+
+        const seed = blastLumps(cx, cy, cz)
+        const [carveLo, carveHi] = blastBrickMaskI32(bx, by, bz, 0xffffffff, 0xffffffff, mats, cx, cy, cz, r, seed)
+        let rustCarveLo = 0
+        let rustCarveHi = 0
+        for (let ly = 0; ly < 4; ly++) {
+          for (let lz = 0; lz < 4; lz++) {
+            for (let lx = 0; lx < 4; lx++) {
+              const bit = lx + 4 * lz + 16 * ly
+              const remaining = c.world_kind(bx + lx, by + ly, bz + lz)
+              const carved = remaining === 0
+              const cellHit = blastCellHitsI32(bx + lx, by + ly, bz + lz, mats[bit], cx, cy, cz, r, seed)
+              assert.equal(cellHit, carved, `cell mismatch at (${bx + lx},${by + ly},${bz + lz}) mat=${mats[bit]} r=${r}`)
+              if (carved) {
+                if (bit < 32) rustCarveLo |= (1 << bit)
+                else rustCarveHi |= (1 << (bit - 32))
+              }
+              totalVoxelsChecked++
+            }
+          }
+        }
+        assert.equal(carveLo >>> 0, rustCarveLo >>> 0, `lo mask mismatch at origin=${origins[oi]} r=${r} delta=${delta}`)
+        assert.equal(carveHi >>> 0, rustCarveHi >>> 0, `hi mask mismatch at origin=${origins[oi]} r=${r} delta=${delta}`)
+        totalBricks++
+      }
+    }
+  }
+  assert.ok(totalBricks === origins.length * radii.length * 4 && totalVoxelsChecked === totalBricks * 64)
+})
+
+test('PredictionState stress: out-of-order deltas, rejections, wraparound, evictions, and rapid overlapping blasts converge bit-exact with Rust', () => {
+  const c = open()
+  c.world_podium(1)
+  const bx = 16, by = 544, bz = 16
+  // Mixed-material brick containing STEEL(12), ROCK(2), CONCRETE(7), BRICK(8), WOOD(10), GLASS(11), PLASTER(9), LAMP(15) + CHARGED(32).
+  const mats = new Uint8Array(64)
+  const runs = []
+  const cycle = [12, 2, 7, 8, 10, 11, 9, 15]
+  for (let ly = 0; ly < 4; ly++) {
+    for (let lz = 0; lz < 4; lz++) {
+      for (let lx = 0; lx < 4; lx++) {
+        const bit = lx + 4 * lz + 16 * ly
+        const mat = cycle[(lx + ly * 3 + lz * 5) & 7]
+        mats[bit] = mat
+        const kind = (0x4400) | (bit & 1 ? 32 : 0) | mat
+        runs.push(bx + lx, bx + lx + 1, by + ly, bz + lz, kind)
+      }
+    }
+  }
+  const stamp = rows(runs, [bx, by, bz, bx + 4, by + 4, bz + 4])
+  let ptr = c.edits_room(stamp.words.length)
+  new Int32Array(c.memory.buffer, ptr, stamp.words.length).set(stamp.words)
+  c.world_edit(stamp.words.length)
+
+  const state = new PredictionState()
+  const resident = new Set(['0:0,8,0'])
+  const isRes = (sx, sy, sz) => resident.has(`0:${sx},${sy},${sz}`)
+
+  // 1. Non-resident L0 target fails closed without mutating ring or pins.
+  const nonRes = state.submitBlast(1, [500, 544, 500], 6, isRes)
+  assert.equal(nonRes.status, 'non_resident')
+  assert.equal(state.ring.length, 0)
+  assert.equal(state.pinned.size, 0)
+  assert.equal(state.stats.nonResidentSkips, 1)
+
+  // 2. Replay-ring wraparound & overflow (> PREDICT_RING_CAP = 32): fails closed cleanly and recovers on drain.
+  for (let i = 2; i <= 1 + PREDICT_RING_CAP; i++) {
+    const out = state.submitBlast(i, [bx + (i & 3), by + ((i >> 2) & 3), bz + ((i >> 4) & 3)], 2, isRes)
+    assert.equal(out.status, 'predicted')
+  }
+  assert.equal(state.ring.length, PREDICT_RING_CAP)
+  assert.ok(state.isPinned(0, 0, 8, 0))
+  const overflow = state.submitBlast(2 + PREDICT_RING_CAP, [bx, by, bz], 2, isRes)
+  assert.equal(overflow.status, 'overflow')
+  assert.equal(overflow.rolledBackAll, true)
+  assert.equal(state.ring.length, 0)
+  assert.equal(state.pinned.size, 0)
+  assert.equal(state.hasActivePrediction(), false)
+  // Subsequent blasts stay paused while overflowed until all submitted intents drain.
+  const whileOver = state.submitBlast(3 + PREDICT_RING_CAP, [bx, by, bz], 2, isRes)
+  assert.equal(whileOver.status, 'paused')
+
+  // 3. Stale & out-of-order deltas rejected without mutating state.
+  assert.equal(state.reconcileDelta(0, 0).status, 'stale')
+  // Revision gap (expected rev = 1, received rev = 5) triggers resync cleanly.
+  assert.equal(state.reconcileDelta(5, 3 + PREDICT_RING_CAP).status, 'resync')
+  assert.equal(state.resyncPending, true)
+  assert.equal(state.hasActivePrediction(), false)
+  // Stale resync rejected; valid resync clears overflow + resyncPending.
+  assert.equal(state.onResyncCommitted(5, 3 + PREDICT_RING_CAP, isRes).status, 'converged')
+  assert.equal(state.resyncPending, false)
+  assert.equal(state.overflowed, false)
+  assert.equal(state.confirmedRev, 5)
+  assert.equal(state.lastAckedIntent, 3 + PREDICT_RING_CAP)
+
+  // 4. Rapid overlapping blasts on the same mixed-material brick with out-of-order deltas, rejections,
+  // forced sector eviction, and non-blast overlap — verify bit-exact convergence with Rust authority!
+  let nextSeq = 4 + PREDICT_RING_CAP
+  let rev = 5
+  let confirmedLo = 0xffffffff
+  let confirmedHi = 0xffffffff
+  const acceptedBlasts = []
+  const queue = []
+
+  const applyMaskToPair = (lo, hi, centre, r) => {
+    const [cLo, cHi] = blastBrickMaskI32(bx, by, bz, lo, hi, mats, centre[0], centre[1], centre[2], r, blastLumps(...centre))
+    return [(lo & ~cLo) >>> 0, (hi & ~cHi) >>> 0]
+  }
+  const evalPredictedPair = () => {
+    let lo = confirmedLo, hi = confirmedHi
+    if (state.hasActivePrediction()) {
+      for (const intent of state.ring) {
+        [lo, hi] = applyMaskToPair(lo, hi, intent.centre, intent.radius)
+      }
+    }
+    return [lo, hi]
+  }
+
+  // deterministic LCG
+  let rng = 0x1765a5a5
+  const nextRand = () => { rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0; return rng }
+
+  for (let step = 0; step < 48; step++) {
+    const seq = nextSeq++
+    const cx = bx + ((nextRand() % 7) - 1)
+    const cy = by + ((nextRand() % 7) - 1)
+    const cz = bz + ((nextRand() % 7) - 1)
+    const radius = (nextRand() % 6) + 1
+    const sub = state.submitBlast(seq, [cx, cy, cz], radius, isRes)
+    const rejected = (step % 5) === 2
+    queue.push({ seq, centre: [cx, cy, cz], radius, rejected })
+    if (sub.status === 'predicted') {
+      assert.ok(state.isPinned(0, 0, 8, 0))
+    }
+
+    // Periodically inject stale / duplicate deltas and verify zero corruption.
+    if (step % 4 === 1) {
+      assert.equal(state.reconcileDelta(rev, state.lastAckedIntent).status, 'stale')
+      assert.equal(state.reconcileDelta(rev + 1, Math.max(0, state.lastAckedIntent - 1)).status, 'stale')
+    }
+
+    // Periodically simulate forced eviction of the pinned L0 sector.
+    if (step === 19) {
+      const evicted = state.onSectorEvicted(0, 0, 8, 0)
+      assert.equal(evicted, true)
+      assert.equal(state.ring.length, 0)
+      assert.equal(state.pinned.size, 0)
+      assert.equal(state.hasActivePrediction(), false)
+    }
+
+    // Periodically submit an overlapping non-blast edit (pauses prediction until acked).
+    if (step === 31) {
+      const nbSeq = nextSeq++
+      const paused = state.submitNonBlast(nbSeq, [bx, by, bz, bx + 4, by + 4, bz + 4])
+      assert.equal(paused, true)
+      assert.equal(state.hasActivePrediction(), false)
+      queue.push({ seq: nbSeq, nonBlast: true, rejected: false })
+    }
+
+    // Drain 1 or 2 deltas from the authoritative queue in submission order.
+    while (queue.length > (step % 7)) {
+      const item = queue.shift()
+      rev++
+      if (!item.rejected && !item.nonBlast) {
+        [confirmedLo, confirmedHi] = applyMaskToPair(confirmedLo, confirmedHi, item.centre, item.radius)
+        acceptedBlasts.push(item)
+        const b = ball(item.centre[0], item.centre[1], item.centre[2], item.radius, 0)
+        ptr = c.edits_room(b.words.length)
+        new Int32Array(c.memory.buffer, ptr, b.words.length).set(b.words)
+        c.world_edit(b.words.length)
+      }
+      const rec = state.reconcileDelta(rev, item.seq, { refused: item.rejected, isResidentL0: isRes })
+      assert.ok(rec.status === 'converged' || rec.status === 'replay')
+      // Every surviving unacked intent in the ring must satisfy strict intent_seq > acked_seq and ascending order.
+      for (let k = 0; k < state.ring.length; k++) {
+        assert.ok(state.ring[k].seq > state.lastAckedIntent)
+        if (k > 0) assert.ok(state.ring[k].seq > state.ring[k - 1].seq)
+      }
+    }
+  }
+
+  // Drain all remaining authoritative intents.
+  while (queue.length > 0) {
+    const item = queue.shift()
+    rev++
+    if (!item.rejected && !item.nonBlast) {
+      [confirmedLo, confirmedHi] = applyMaskToPair(confirmedLo, confirmedHi, item.centre, item.radius)
+      acceptedBlasts.push(item)
+      const b = ball(item.centre[0], item.centre[1], item.centre[2], item.radius, 0)
+      ptr = c.edits_room(b.words.length)
+      new Int32Array(c.memory.buffer, ptr, b.words.length).set(b.words)
+      c.world_edit(b.words.length)
+    }
+    state.reconcileDelta(rev, item.seq, { refused: item.rejected, isResidentL0: isRes })
+  }
+
+  assert.equal(state.ring.length, 0)
+  assert.equal(state.pinned.size, 0)
+  assert.equal(state.hasActivePrediction(), false)
+  assert.ok(state.stats.staleDeltas >= 10 && state.stats.rejected >= 8 && state.stats.evictions === 1)
+
+  // Compare final converged occupancy bit-for-bit against Rust `core.wasm`.
+  let rustLo = 0, rustHi = 0
+  for (let ly = 0; ly < 4; ly++) {
+    for (let lz = 0; lz < 4; lz++) {
+      for (let lx = 0; lx < 4; lx++) {
+        const bit = lx + 4 * lz + 16 * ly
+        if (c.world_kind(bx + lx, by + ly, bz + lz) !== 0) {
+          if (bit < 32) rustLo |= (1 << bit)
+          else rustHi |= (1 << (bit - 32))
+        }
+      }
+    }
+  }
+  const [finalLo, finalHi] = evalPredictedPair()
+  assert.equal(finalLo, rustLo >>> 0, 'final lo occupancy matches Rust authority bit-for-bit')
+  assert.equal(finalHi, rustHi >>> 0, 'final hi occupancy matches Rust authority bit-for-bit')
+  assert.ok(acceptedBlasts.length > 20)
+})
+
+test('high-speed movement into a predicted opening avoids invisibleHit and rollback rescues bodies without trapping', () => {
+  const c = open()
+  c.world_podium(1)
+  // Build a solid brick wall across x = 20..26, y = 513..525, z = 16..28 above the podium floor (y <= 512).
+  const wallRuns = []
+  for (let y = 513; y < 525; y++) {
+    for (let z = 16; z < 28; z++) {
+      wallRuns.push(20, 26, y, z, 0x3308) // BRICK (kind 8)
+    }
+  }
+  const wall = rows(wallRuns, [20, 513, 16, 26, 525, 28])
+  let ptr = c.edits_room(wall.words.length)
+  new Int32Array(c.memory.buffer, ptr, wall.words.length).set(wall.words)
+  c.world_edit(wall.words.length)
+  assert.equal(c.world_solid(22, 515, 22), 1)
+
+  // Spawn a living figure just in front of the wall and record its pre-entry safe pose.
+  c.living_figure(14, 513, 21, 2, 4, 2)
+  const fig = c.living_last()
+  assert.ok(fig > 0)
+  c.bodies_advance(0.016)
+
+  // Predict a blast opening through the wall (intent 1, centre (23, 515, 22), r = 6).
+  const state = new PredictionState()
+  const sub = state.submitBlast(1, [23, 515, 22], 6, () => true)
+  assert.equal(sub.status, 'predicted')
+  // Verify invisibleHit detector identifies stale collisions inside the predicted opening for BRICK(8),
+  // but NOT for STEEL(12) outside its 4/16 reach (or at r <= 3).
+  assert.equal(state.isPredictedOpening(22, 515, 22, 0x3308), true)
+  assert.equal(state.isPredictedOpening(20, 515, 22, 0x330c), false)
+  const stateSmall = new PredictionState()
+  stateSmall.submitBlast(1, [23, 515, 22], 2, () => true)
+  assert.equal(stateSmall.isPredictedOpening(23, 515, 22, 0x330c), false) // STEEL at r=2 survives
+
+  assert.equal(c.paged_predict_blast(1, 23, 515, 22, 6), 1)
+  assert.equal(c.world_solid(22, 515, 22), 0, 'core sees predicted opening immediately')
+  assert.equal(c.world_solid(23, 515, 22), 0, 'core sees predicted opening centre immediately')
+
+  // Launch figure at ~134 mph (600 cells/s = 60 m/s) straight into the predicted opening.
+  c.living_kick(fig, 600, 0, 0)
+  const enterN = c.bodies_advance(0.016)
+  const enterTold = readTold(new Uint32Array(c.memory.buffer, c.bodies_words(), enterN).slice())
+  const snags = enterTold.struck.filter(s => s.a === fig && s.b === 0
+    && state.isPredictedOpening(Math.floor(s.at[0]), Math.floor(s.at[1]), Math.floor(s.at[2]), s.kindB || 8))
+  assert.equal(snags.length, 0, 'high-speed movement into predicted opening must not trigger invisibleHit')
+
+  // Place figure squarely inside the predicted tunnel to verify rollback rescue even under deep penetration.
+  c.living_place(fig, 23, 515, 22, 0, 0, 0, 1)
+  c.bodies_advance(0.008)
+
+  // Authoritative rejection: roll back intent 1 -> restores solid wall AND rescues figure without trapping!
+  const rescued = c.paged_predict_rollback(1)
+  assert.ok(rescued >= 1, 'rollback rescued the body from the restored solid wall')
+  assert.equal(c.world_solid(22, 515, 22), 1, 'solid wall restored immediately on rollback')
+  assert.equal(c.world_solid(23, 515, 22), 1, 'solid wall centre restored immediately on rollback')
+
+  // Verify the figure's rescued pose does NOT overlap solid wall voxels after stepping.
+  const n = c.bodies_advance(0.016)
+  const afterTold = readTold(new Uint32Array(c.memory.buffer, c.bodies_words(), n).slice())
+  const moved = afterTold.moves.find(m => m.id === fig)
+  assert.ok(moved, 'rescued living figure still active after rollback')
+  assert.equal(c.world_solid(Math.floor(moved.pos[0]), Math.floor(moved.pos[1]), Math.floor(moved.pos[2])), 0,
+    `rescued body at (${moved.pos.map(v => v.toFixed(1)).join(',')}) must not be trapped in solid voxels`)
 })

@@ -7,6 +7,7 @@ import type { QualityTier } from './perf-mode.ts'
 import type { SectorUploadRing } from './sector-upload.ts'
 import type { Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
 import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
+import { GpuBrickPredictor, PredictionState, predictScratchWords } from './paged-predict.ts'
 import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
@@ -42,6 +43,7 @@ export interface EditHooks {
   request: ReactionRequest
   receive(reply: Reaction): void
   cancel?(): void
+  onPredicted?(intent: number, predicted: boolean, rolledBackAll: boolean): void
 }
 
 export interface PageHooks {
@@ -78,16 +80,30 @@ export class BrickPages {
   private queuedBytes = 0
   private opening?: Turn['open']
   private held: Uint8Array[]
+  private readonly scratchBase: number
+  private readonly scratchWords: number
+  readonly prediction = new PredictionState()
+  private readonly predictor?: GpuBrickPredictor
   readonly rooms = new Set<string>()
   farSeeded = false
   wake?: () => void
+  onPredictionRollback?: (intent: number) => void
 
   private readonly levels: readonly Level[]
 
   constructor(module: WebAssembly.Module, words: number, levels: readonly Level[],
-    options: { furniture: boolean; podium: boolean; fine: boolean }) {
+    options: { furniture: boolean; podium: boolean; fine: boolean; device?: GPUDevice }) {
     this.levels = levels
-    this.opening = { words, levels: levels.length, ...options, module: options.podium ? module : undefined }
+    this.scratchWords = predictScratchWords(words)
+    this.scratchBase = words - this.scratchWords
+    const dev = options.device as Partial<GPUDevice> | undefined
+    if (dev && this.scratchWords >= 4096
+      && typeof dev.createShaderModule === 'function'
+      && typeof dev.createBindGroupLayout === 'function'
+      && typeof dev.createComputePipeline === 'function') {
+      this.predictor = new GpuBrickPredictor(options.device!)
+    }
+    this.opening = { words: this.scratchBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
     const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
     this.worker = options.podium ? worker : share(worker, false, { url: null, module })
@@ -138,8 +154,28 @@ export class BrickPages {
       changedBricks: a[19], writes: a[21],
       deltaBytes: this.deltaBytes, deltas: this.deltas, lastDelta: this.lastDelta,
       impacts: { ...this.impacts },
+      prediction: { ...this.prediction.stats },
       uploaded: this.uploaded, shadowWasmBytes: 0, workerWasmBytes: this.bytes, fault: this.fault,
     }
+  }
+
+  private readonly isResidentL0 = (sx: number, sy: number, sz: number): boolean => {
+    const l0 = this.levels[0]
+    if (!l0 || !l0.holds(sx, sy, sz)) return false
+    const slot = l0.slot(sx, sy, sz)
+    return l0.state[slot] >= READY && !l0.provisional[slot] && (l0.top[slot] >>> 0) !== 0x80000000
+  }
+
+  isPinned(level: number, sx: number, sy: number, sz: number): boolean {
+    return this.prediction.isPinned(level, sx, sy, sz)
+  }
+
+  isPredictedOpening(x: number, y: number, z: number, kind: number): boolean {
+    return this.prediction.isPredictedOpening(x, y, z, kind)
+  }
+
+  get predictionOverlayBuffer(): GPUBuffer | undefined {
+    return this.predictor?.overlayBuf
   }
 
   get hasReactions() { return !!this.reply?.reactions.length || !!this.reply?.samples.length }
@@ -160,7 +196,12 @@ export class BrickPages {
     if (this.stopped || !this.held[l.index][slot]) return
     this.held[l.index][slot] = 0
     const p = slot * 3
-    this.commands.push({ type: 'drop', level: l.index, x: l.key[p], y: l.key[p + 1], z: l.key[p + 2] })
+    const x = l.key[p], y = l.key[p + 1], z = l.key[p + 2]
+    if (this.prediction.onSectorEvicted(l.index, x, y, z)) {
+      l.dirty = true
+      this.onPredictionRollback?.(0)
+    }
+    this.commands.push({ type: 'drop', level: l.index, x, y, z })
   }
 
   edit(edit: Edit, hooks?: EditHooks) {
@@ -174,6 +215,19 @@ export class BrickPages {
     if (hooks) {
       this.receivers.set(intent, { edit, hooks, queued: performance.now() })
       if (!hooks.request.retire) this.stagedEdits++
+    }
+    const isSingleBlast = !hooks?.request.retire && edit.words.length === 6 && edit.words[0] === 0 && edit.words[5] === 0
+    if (isSingleBlast) {
+      const outcome = this.prediction.submitBlast(
+        intent,
+        [edit.words[1], edit.words[2], edit.words[3]],
+        edit.words[4],
+        this.isResidentL0,
+      )
+      hooks?.onPredicted?.(intent, outcome.status === 'predicted', outcome.status === 'overflow' && outcome.rolledBackAll)
+    } else {
+      const paused = this.prediction.submitNonBlast(intent, edit.box)
+      if (paused) hooks?.onPredicted?.(intent, false, true)
     }
     // Only the group number crosses to Rust. Display windows, mover
     // serials and the original save/recovery words stay on the page.
@@ -205,6 +259,10 @@ export class BrickPages {
     this.stopped = true
     this.worker.onmessage = this.worker.onerror = this.worker.onmessageerror = null
     this.worker.terminate()
+    this.predictor?.destroy()
+    this.prediction.reset()
+    this.onPredictionRollback?.(0)
+    this.onPredictionRollback = undefined
     this.wake = undefined
     for (const entry of this.receivers.values()) entry.hooks.cancel?.()
     this.receivers.clear()
@@ -280,6 +338,14 @@ export class BrickPages {
         const l = this.levels[s.level], slot = l.slot(s.x, s.y, s.z)
         if (l.holds(s.x, s.y, s.z) && l.awaits(slot, s.ask)) hooks.rejected(l, slot, s)
       }
+      if (r.stats[4] > this.prediction.confirmedRev) {
+        const outcome = this.prediction.reconcileDelta(r.stats[4], r.stats[5], {
+          refused: r.reactions.some(rx => rx.refused),
+          expectedRev: r.stats[4],
+          isResidentL0: this.isResidentL0,
+        })
+        if (outcome.status === 'resync') this.onPredictionRollback?.(0)
+      }
       for (const reaction of r.reactions) {
         if (reaction.patch) hooks.confirm(reaction.patch, reaction.damage)
         for (const room of reaction.rooms) this.rooms.add(room.key)
@@ -317,5 +383,60 @@ export class BrickPages {
     }
     this.send(budget)
     return bytes
+  }
+
+  /**
+   * Synchronizes GPU subtractive prediction onto `topBuffer` / `poolBuffer[scratchBase..]` right
+   * after `World.flush` has committed confirmed staging uploads and dirty `level.top` tables.
+   * Restores confirmed `level.top` cleanly before replaying unacked intents or clearing overlays.
+   */
+  syncPrediction(
+    device: GPUDevice,
+    levels: readonly Level[],
+    levelOffsets: readonly number[],
+    poolBuffer: GPUBuffer,
+    topBuffer: GPUBuffer,
+    flushedLevels: readonly boolean[],
+  ): boolean {
+    if (this.stopped) return false
+    const hasActive = this.prediction.hasActivePrediction()
+    const maxCascade = Math.min(3, levels.length)
+    const restoreConfirmedTop = () => {
+      for (let i = 0; i < maxCascade; i++) {
+        if (!flushedLevels[i]) {
+          device.queue.writeBuffer(topBuffer, levelOffsets[i] * 4, levels[i].top)
+        }
+      }
+    }
+    if (!hasActive) {
+      if (this.prediction.gpuApplied) {
+        restoreConfirmedTop()
+        this.prediction.gpuApplied = false
+      }
+      this.prediction.dirty = false
+      return false
+    }
+    let topOverwritten = false
+    for (let i = 0; i < maxCascade; i++) if (flushedLevels[i]) topOverwritten = true
+    if (!this.prediction.dirty && !topOverwritten && this.prediction.gpuApplied) return false
+    if (this.prediction.gpuApplied) restoreConfirmedTop()
+    const dispatched = this.predictor?.dispatch(
+      levels,
+      levelOffsets,
+      poolBuffer,
+      topBuffer,
+      this.scratchBase,
+      this.scratchWords,
+      this.prediction.ring,
+      this.prediction.confirmedRev,
+    ) ?? false
+    if (dispatched) {
+      this.prediction.gpuApplied = true
+      this.prediction.stats.gpuDispatches++
+    } else {
+      this.prediction.gpuApplied = false
+    }
+    this.prediction.dirty = false
+    return dispatched
   }
 }

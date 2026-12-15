@@ -354,6 +354,9 @@ export interface CoreBrowserExports {
   paged_rubble_tile(x: number, z: number, from: number): number
   paged_damage(): number
   paged_confirm(damage_words: number): number
+  paged_predict_blast(intent: number, cx: number, cy: number, cz: number, radius: number): number
+  paged_predict_ack(acked_intent: number): void
+  paged_predict_rollback(intent: number): number
 }
 
 /**
@@ -505,6 +508,8 @@ export interface CoreTestExports {
   ragdoll_hand_tip(id: number, hand_bone: number): number
   // ffi/systemic.rs
   joints_count(): number
+  // paged/ffi.rs
+  paged_blast_brick_mask(bx: number, by: number, bz: number, cx: number, cy: number, cz: number, radius: number, occ_lo: number, occ_hi: number): number
   // water_ffi.rs
   water_layer_count(): number
   water_layers_stacked(): number

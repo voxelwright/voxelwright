@@ -456,6 +456,7 @@ fn display_glass(kind: Kind) -> bool {
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
     pub(crate) confirmed: crate::paged::Confirmed,
+    pub(crate) predicted: crate::paged::PredictedOpenings,
     pub(crate) edits: Vec<Edit>,
     /// Monotonic generation incremented on every mutation to `Ground` (every edit regardless of insertion
     /// index, `undo`, `forget_columns`, `forget_all`) so deferred `SupportJob`s never miss middle-inserted
@@ -1835,6 +1836,9 @@ pub struct Bodies {
     cutting: Option<Vec<u32>>,
     /// The shift a test gives every origin this counts places from, in place of `PROBE_SHIFT`'s: `(0, 0)` for the
     /// few tests that set and assert the origin itself, or any other to sweep origins in one process (#350).
+    /// World-space safe poses (`origin.world(pos)`, `rot`) captured for living bodies outside active
+    /// speculative predicted openings so rollback/rejection never traps a player or car in solid voxels (#1765).
+    predict_safe_poses: Map<u32, ([f64; 3], Q)>,
     #[cfg(test)]
     test_shift: Option<(i32, i32)>,
 }
@@ -2114,6 +2118,7 @@ impl Bodies {
             max_bodies: 320,
             max_fires: crate::fire::MOST,
             cutting: None,
+            predict_safe_poses: Map::default(),
             #[cfg(test)]
             test_shift: None,
         }
@@ -2459,6 +2464,167 @@ impl Bodies {
         if far(at[0], self.origin.x) || far(at[2], self.origin.z) {
             self.recentre_on(Origin { x: at[0], z: at[2] });
         }
+    }
+
+    /// Records safe world-space poses for living bodies that are not overlapping any active
+    /// speculative predicted opening, so rollback/rejection can eject a body cleanly (#1765).
+    pub(crate) fn record_predict_safe_poses(&mut self) {
+        if self.ground.predicted.is_empty() {
+            self.predict_safe_poses.clear();
+            return;
+        }
+        let origin = self.origin;
+        for b in &self.list {
+            if b.live.is_none() || b.ghostly() {
+                continue;
+            }
+            let aabb = b.aabb();
+            let lo = origin.cell(aabb.min);
+            let hi = origin.cell(aabb.max);
+            if !self.ground.predicted.touches_box(lo, hi) {
+                self.predict_safe_poses.insert(b.id, (origin.world(b.pos), b.rot));
+            }
+        }
+    }
+
+    /// Registers one speculative resident-L0 predicted blast for collision so high-speed vehicles
+    /// and players moving into the opening do not snag before authoritative commit (#1765).
+    pub fn predict_blast(&mut self, intent: u32, centre: [i32; 3], radius: i32) -> bool {
+        if self.ground.predicted.is_empty() {
+            // Capture every living body's confirmed-safe pose before the first speculative opening.
+            let origin = self.origin;
+            self.predict_safe_poses.clear();
+            for b in &self.list {
+                if b.live.is_some() && !b.ghostly() {
+                    self.predict_safe_poses.insert(b.id, (origin.world(b.pos), b.rot));
+                }
+            }
+        } else {
+            self.record_predict_safe_poses();
+        }
+        self.ground.predicted.push(intent, centre, radius)
+    }
+
+    /// Evicts predicted blasts up to `acked_intent` once the authoritative crater has been applied.
+    pub fn ack_predicted_blasts(&mut self, acked_intent: u32) {
+        self.ground.predicted.ack(acked_intent);
+        if self.ground.predicted.is_empty() {
+            self.predict_safe_poses.clear();
+        }
+    }
+
+    /// Tests whether `body` placed at `(pos, rot)` overlaps any stopping world cell.
+    fn body_overlaps_solid(ground: &mut Ground, origin: Origin, b: &Body, pos: V, rot: Q) -> bool {
+        let c0 = origin.cell(pos);
+        if ground.stops(c0[0], c0[1], c0[2]) {
+            return true;
+        }
+        for &p in &b.points {
+            let wp = add(pos, turn(rot, p));
+            let c = origin.cell(wp);
+            if ground.stops(c[0], c[1], c[2]) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Rolls back a rejected predicted blast (`intent`, or `0` to clear all) and rescues any living
+    /// body that moved inside the speculative opening so rollback never traps a player or car (#1765).
+    /// Returns the number of rescued bodies.
+    pub fn rollback_predicted_blast(&mut self, intent: u32) -> u32 {
+        let Some((lo, hi)) = self.ground.predicted.rollback(intent) else {
+            return 0;
+        };
+        let origin = self.origin;
+        let mut rescued = 0u32;
+        let pad_lo = [lo[0].saturating_sub(2), lo[1].saturating_sub(2), lo[2].saturating_sub(2)];
+        let pad_hi = [hi[0].saturating_add(2), hi[1].saturating_add(2), hi[2].saturating_add(2)];
+        let n = self.list.len();
+        for idx in 0..n {
+            if self.list[idx].live.is_none() || self.list[idx].ghostly() {
+                continue;
+            }
+            let aabb = self.list[idx].aabb();
+            let b_lo = origin.cell(aabb.min);
+            let b_hi = origin.cell(aabb.max);
+            if b_hi[0] < pad_lo[0] || b_lo[0] > pad_hi[0]
+                || b_hi[1] < pad_lo[1] || b_lo[1] > pad_hi[1]
+                || b_hi[2] < pad_lo[2] || b_lo[2] > pad_hi[2]
+            {
+                continue;
+            }
+            let (id, cur_pos, cur_rot, cur_vel) = {
+                let b = &self.list[idx];
+                (b.id, b.pos, b.rot, b.vel)
+            };
+            if !Self::body_overlaps_solid(&mut self.ground, origin, &self.list[idx], cur_pos, cur_rot) {
+                continue;
+            }
+            // Candidate 1: last confirmed-safe pose captured before entering the predicted opening.
+            let mut escape: Option<(V, Q)> = None;
+            if let Some(&(world_pos, saved_rot)) = self.predict_safe_poses.get(&id) {
+                let cand = origin.local(world_pos);
+                if !Self::body_overlaps_solid(&mut self.ground, origin, &self.list[idx], cand, saved_rot) {
+                    escape = Some((cand, saved_rot));
+                }
+            }
+            // Candidate 2: step backward along velocity, upward, or along cardinal axes until clear.
+            if escape.is_none() {
+                let speed = dot(cur_vel, cur_vel).sqrt();
+                let back_dir = if speed > 1.0 {
+                    [-cur_vel[0] / speed, -cur_vel[1] / speed, -cur_vel[2] / speed]
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                let dirs: [V; 7] = [
+                    back_dir,
+                    [0.0, 1.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [-1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0, -1.0],
+                    [0.0, -1.0, 0.0],
+                ];
+                'search: for step in 1..=32 {
+                    let dist = step as f32;
+                    for &d in &dirs {
+                        let cand = add(cur_pos, scale(d, dist));
+                        if !Self::body_overlaps_solid(&mut self.ground, origin, &self.list[idx], cand, cur_rot) {
+                            escape = Some((cand, cur_rot));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            if let Some((safe_pos, safe_rot)) = escape {
+                let b = &mut self.list[idx];
+                b.pos = safe_pos;
+                b.rot = safe_rot;
+                b.vel = [0.0; 3];
+                b.spin = [0.0; 3];
+                b.turned = b.points.iter().map(|&p| turn(safe_rot, p)).collect();
+                b.rouse();
+                if let Some(live) = b.live.as_mut() {
+                    if let Some(veh) = live.vehicle_mut() {
+                        veh.reset_on_place();
+                    }
+                    if let Some(wk) = live.walker_mut() {
+                        wk.reset_on_place();
+                    }
+                    for foot in &mut live.feet {
+                        (foot.road, foot.rise, foot.surf) = (f32::NAN, 0.0, 1.0);
+                        foot.surf_cell = [i32::MIN; 3];
+                    }
+                }
+                self.broadphase_stale = true;
+                rescued += 1;
+            }
+        }
+        if self.ground.predicted.is_empty() {
+            self.predict_safe_poses.clear();
+        }
+        rescued
     }
 
     /// Whether any enabled contraption sensor is mounted on a live body in this world.

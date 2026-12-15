@@ -190,6 +190,127 @@ impl BlastBounds {
     }
 }
 
+/// Maximum blast radius supported by the brick-relative `i32` rule without intermediate overflow
+/// (`max_reach = (8192 * 44) / 16 + 1 = 22529`, `3 * (22529 + 3)^2 = 1_523_073_072 <= i32::MAX`).
+pub const BLAST_I32_MAX_RADIUS: i32 = 8192;
+
+/// Maximum reach of a blast of radius `r` (glass gives 44/16 of `r`, plus 1 cell margin), in L0 cells.
+#[inline]
+pub const fn blast_max_reach_i32(r: i32) -> i32 {
+    if r > 0 { (r * 44) / 16 + 1 } else { 0 }
+}
+
+/// Single deterministic voxel blast test in brick-relative `i32` arithmetic (#1765).
+///
+/// Mirrors the WGSL GPU prediction compute shader bit-for-bit with zero `f32`/`i64` intermediates:
+/// - `brick_origin`: world-space L0 cell origin of the `4³` brick (each coordinate a multiple of 4).
+/// - `local`: voxel offset inside the brick (`0..=3` each axis).
+/// - `mat`: 4-bit physical material class (`0..=15`, resolved per voxel from `Kind` or `SurfaceAttr`).
+/// - `rel`: `brick_origin - centre` in `i32` (caller must verify `rel` lies within `[-max_reach - 3, max_reach]`).
+/// - `r`: blast radius in L0 cells (`0 < r <= BLAST_I32_MAX_RADIUS`).
+/// - `seed`: `lumps(&centre)`.
+#[inline]
+pub fn blast_hits_i32(
+    brick_origin: [i32; 3],
+    local: [i32; 3],
+    mat: u8,
+    rel: [i32; 3],
+    r: i32,
+    seed: u32,
+) -> bool {
+    if r <= 0 || r > BLAST_I32_MAX_RADIUS {
+        return false;
+    }
+    let m = mat & 15;
+    let g = gives(m);
+    if g <= 0 {
+        return false;
+    }
+    let dx = rel[0] + local[0];
+    let dy = rel[1] + local[1];
+    let dz = rel[2] + local[2];
+    let max_reach = blast_max_reach_i32(r);
+    if dx < -max_reach || dx > max_reach || dy < -max_reach || dy > max_reach || dz < -max_reach || dz > max_reach {
+        return false;
+    }
+    let d2 = dx * dx + dy * dy + dz * dz;
+    // `brick_origin` is a multiple of 4, so `(brick_origin[a] + local[a]) >> 1 == (brick_origin[a] >> 1) + (local[a] >> 1)`
+    // identically for both positive and negative coordinates.
+    let hx = (brick_origin[0] >> 1) + (local[0] >> 1);
+    let hy = (brick_origin[1] >> 1) + (local[1] >> 1);
+    let hz = (brick_origin[2] >> 1) + (local[2] >> 1);
+    let lump = (hash3(hx, hy, hz, seed) & 15) as i32 - 8;
+    let factor = g * 8 + crumbles(m) * lump;
+    if factor <= 0 {
+        return false;
+    }
+    let out = (r * factor) >> 7;
+    out > 0 && d2 <= out * out
+}
+
+/// Evaluates [`blast_hits_i32`] for a single world-space L0 cell `pos` and material `mat`.
+#[inline]
+pub fn blast_cell_hits_i32(pos: [i32; 3], mat: u8, centre: [i32; 3], r: i32, seed: u32) -> bool {
+    if r <= 0 || r > BLAST_I32_MAX_RADIUS {
+        return false;
+    }
+    let brick_origin = [pos[0] & !3, pos[1] & !3, pos[2] & !3];
+    let local = [pos[0] & 3, pos[1] & 3, pos[2] & 3];
+    let max_reach = blast_max_reach_i32(r);
+    let limit = max_reach + 3;
+    let (Some(rx), Some(ry), Some(rz)) = (
+        brick_origin[0].checked_sub(centre[0]),
+        brick_origin[1].checked_sub(centre[1]),
+        brick_origin[2].checked_sub(centre[2]),
+    ) else {
+        return false;
+    };
+    if rx < -limit || rx > max_reach || ry < -limit || ry > max_reach || rz < -limit || rz > max_reach {
+        return false;
+    }
+    blast_hits_i32(brick_origin, local, mat, [rx, ry, rz], r, seed)
+}
+
+/// Evaluates the single deterministic blast rule across one `4³` brick (`bit = lx + 4*lz + 16*ly`)
+/// in brick-relative `i32` arithmetic, resolving material class per voxel for mixed-material bricks.
+/// Returns the 64-bit mask of occupied voxels carved to air.
+pub fn blast_brick_mask_i32(
+    brick_origin: [i32; 3],
+    occ: u64,
+    materials: &[u8; 64],
+    centre: [i32; 3],
+    r: i32,
+    seed: u32,
+) -> u64 {
+    if occ == 0 || r <= 0 || r > BLAST_I32_MAX_RADIUS {
+        return 0;
+    }
+    let max_reach = blast_max_reach_i32(r);
+    let limit = max_reach + 3;
+    let (Some(rx), Some(ry), Some(rz)) = (
+        brick_origin[0].checked_sub(centre[0]),
+        brick_origin[1].checked_sub(centre[1]),
+        brick_origin[2].checked_sub(centre[2]),
+    ) else {
+        return 0;
+    };
+    if rx < -limit || rx > max_reach || ry < -limit || ry > max_reach || rz < -limit || rz > max_reach {
+        return 0;
+    }
+    let rel = [rx, ry, rz];
+    let mut carved = 0u64;
+    let mut rem = occ;
+    while rem != 0 {
+        let bit = rem.trailing_zeros() as usize;
+        rem &= rem - 1;
+        let local = [(bit & 3) as i32, ((bit >> 4) & 3) as i32, ((bit >> 2) & 3) as i32];
+        if blast_hits_i32(brick_origin, local, materials[bit], rel, r, seed) {
+            carved |= 1u64 << bit;
+        }
+    }
+    carved
+}
+
 /// Whether a blast of radius `r` at `centre` empties a cell of `kind` whose middle is `at`: each material as far out
 /// as it gives (kinds.rs), the edge left ragged by `seed` where it crumbles. Cells in fours share a number, so the
 /// edge breaks in pieces bigger than a cell.

@@ -75,6 +75,9 @@ impl Bodies {
         self.steps = 0;
         self.tried = 0;
         self.paired = 0;
+        if !self.ground.predicted.is_empty() {
+            self.record_predict_safe_poses();
+        }
         if !self.display_locals.is_empty() { self.resume_display_locals(); }
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,

@@ -883,6 +883,9 @@ impl Ground {
 
     #[inline]
     pub fn solid(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.predicted.may_hit(x, y, z) {
+            return self.kind_no_alloc(x, y, z) != 0;
+        }
         if let Some(k) = self.confirmed.get(x, y, z) { return k != 0; }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
@@ -920,6 +923,9 @@ impl Ground {
     /// How the cell gives way to a body in it (kinds.rs `gives_way`): 0 for air and for what stops a body.
     #[inline]
     pub fn yields(&mut self, x: i32, y: i32, z: i32) -> f32 {
+        if self.predicted.may_hit(x, y, z) {
+            return gives_way(material(self.kind_no_alloc(x, y, z)));
+        }
         if let Some(k) = self.confirmed.get(x, y, z) { return gives_way(material(k)); }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
@@ -1265,6 +1271,12 @@ impl Ground {
     /// and never thrashes `fill_of`. Falls back to `kind` in non-Bay procedural town mode.
     #[inline]
     pub fn kind_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        let k = self.kind_unpredicted_no_alloc(x, y, z);
+        if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k }
+    }
+
+    #[inline]
+    fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         if let Some(kept) = self.kept.get_mut(&key) {
@@ -1293,13 +1305,13 @@ impl Ground {
                     Sector::Solid => {}
                 }
             }
-            return self.kind(x, y, z);
+            return self.kind_unpredicted(x, y, z);
         }
         if !self.sector_edits.contains_key(&key) {
             return crate::bay::kind_single(x, y, z);
         }
         let Some((base, saw_blast)) = self.eval_edits_at(x, y, z, key, true) else {
-            return self.kind(x, y, z);
+            return self.kind_unpredicted(x, y, z);
         };
         let (start_pos, k) = match base {
             Some((pos, kind)) => (pos + 1, kind),
@@ -1318,6 +1330,9 @@ impl Ground {
     /// in non-Bay procedural town mode.
     #[inline]
     pub fn solid_no_alloc(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.predicted.may_hit(x, y, z) {
+            return self.kind_no_alloc(x, y, z) != 0;
+        }
         if let Some(k) = self.confirmed.get(x, y, z) { return k != 0; }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
@@ -1373,6 +1388,11 @@ impl Ground {
     /// What the cell is made of. Slower than `solid`: its sector is made whole, and the last few asked about are kept.
     /// In unedited Bay columns, answers directly from the single column without building a 262,144-cell sector (#73).
     pub fn kind(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        let k = self.kind_unpredicted(x, y, z);
+        if k != 0 && self.predicted.carves(x, y, z, k) { 0 } else { k }
+    }
+
+    fn kind_unpredicted(&mut self, x: i32, y: i32, z: i32) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);

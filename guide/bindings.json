@@ -715,7 +715,10 @@
   "guide/cells.md": {
     "engine/page/brickmap-live.ts": "lines:fn leafKind|attrRef|mode ==",
     "engine/page/worker.ts": "lines:make_brickmap_sector|paged_encode",
-    "engine/page/paged-bricks.ts": "lines:^const tierMiB|const (cap|wanted) =|maxStorageBuffersPerShaderStage <|shadowWasmBytes|private ordered",
+    "engine/page/paged-bricks.ts": "lines:^const tierMiB|const (cap|wanted) =|maxStorageBuffersPerShaderStage <|shadowWasmBytes|private ordered|syncPrediction",
+    "engine/page/paged-predict.ts": "lines:PREDICT_RING_CAP|blastBrickMaskI32|class PredictionState|class GpuBrickPredictor",
+    "engine/page/paged-predict-wgsl.ts": "lines:fn cs_predict_blast|fn cs_propagate_cascade|fn cs_commit_top|fn blastHitsI32",
+    "engine/core/src/paged/predict.rs": "lines:PREDICT_RING_CAP|struct PredictedOpenings|fn rollback",
     "engine/page/paged-runtime.ts": "lines:paged_(advance|edit|retire|install)|lastDelta = c",
     "engine/core/src/paged/mutation.rs": "lines:fn (mutate|publish|restore|begin)|keys[.]len[(][)] == 256",
     "engine/core/src/paged/retire.rs": "lines:fn retire|struct Saved",
