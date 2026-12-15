@@ -23,6 +23,7 @@ export type AnimPath = 'translation' | 'rotation' | 'scale'
 export type CanonicalClipKey =
   | 'idle'
   | 'walk'
+  | 'stroll'
   | 'briskWalk'
   | 'run'
   | 'sprint'
@@ -470,6 +471,7 @@ const CLIP_PATTERNS: readonly (readonly [CanonicalClipKey, readonly RegExp[]])[]
   ['crouch', [/^crouch$/i, /crouch.*idle/i, /sneak/i]],
   ['sprint', [/^sprint/i, /fast.*run/i, /dash/i]],
   ['run', [/^run$/i, /^running/i, /\brun\b/i, /jog/i]],
+  ['stroll', [/^standard walk$/i]],
   ['walk', [/^walk$/i, /^walking/i, /\bwalk\b/i]],
   ['idle', [/^idle$/i, /standing.*idle/i, /breathing.*idle/i, /\bidle\b/i, /stand/i]],
   ['jump', [/^jump$/i, /jumping/i, /\bjump\b/i, /leap/i]],

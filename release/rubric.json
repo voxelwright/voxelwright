@@ -190,12 +190,14 @@
         "node kits/test/character-gpu.mjs",
         "node kits/test/character-skin.mjs",
         "node kits/test/character-motion.mjs",
+        "node kits/test/character-street.mjs",
         "node games/voxels-world/test/car-entry.mjs",
         "node kits/test/car-collision-entry.mjs"
       ],
       "watchedPaths": [
         "kits/characters/characters.ts",
         "kits/characters/character-anim.ts",
+        "kits/characters/character-graph.ts",
         "kits/characters/character-borrow.ts",
         "engine/sf/characters/",
         "engine/page/person.ts",
@@ -224,7 +226,8 @@
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
         { "id": "chars-facets", "text": "Player and crowd match the day and night concepts in facial and hair detail, garment folds, natural posture and distinct statures beside vehicles and doors (#1065, #1423)", "done": false },
         { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and distinct skin, hair and matte-satin cloth in sun and night lighting (#1066, #1423) + flat-road shoe height (#1078)", "done": false },
-        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed and knees bend smoothly over uneven pavement and curbs. The free arm swings with the stride during a low carry. Weight shifts naturally through starts, turns, stops, changes of gait, strafing and shooting on every rig. Repeated everyday actions stay responsive at gameplay speed and vary recognizably with the character and situation (#1083, #1405, #1812)", "done": false },
+        { "id": "chars-locomotion", "text": "An empty street is fun to walk. Change direction and speed for 30 seconds with immediate control. Match the next recorded step to the supporting foot, pose and path through starts, pivots, braking and interruptions. Weight shifts naturally through distinct walks, runs, sprints, sideways and backward steps, strafing and shooting on every rig. The free arm swings with the stride during a low carry. Repeated everyday actions stay responsive at gameplay speed and vary recognizably with the character and situation (#1083, #1405, #1812)", "done": false },
+        { "id": "chars-street", "text": "Player and NPC feet plant at speed and knees bend smoothly over uneven ground, curbs and stairs. Hands meet the surfaces they reach for. Landings and recoveries fit the impact. Watch a crossing for a minute and see distinct gaits, glances, changes of posture and people making room or catching their balance when they meet (#1405)", "done": false },
         { "id": "chars-car-motion", "text": "Face the driver’s door and pull with the left hand. Keep the handle ahead of the left shoulder, the head up and the free arm relaxed. The body clears the glass and trim and the feet carry weight through entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
       ],
       "signoffs": []

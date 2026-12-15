@@ -104,6 +104,14 @@ export type TransitionMode = 'immediate' | 'crossfade' | 'phaseSync' | 'inertial
 export interface LocoState {
   /** 0 standing, 1 walk, 2 run, 3 sprint. */
   gait: number
+  /** Reversing course, the feet slow before the body faces its new heading. */
+  pivoting?: boolean
+  /** Hysteresis for light stick pressure within the walking gait. */
+  strolling?: boolean
+  /** Time the player travelled well below the requested pace. */
+  limitedFor?: number
+  /** The current frame repeats the previous horizontal position. */
+  heldPosition?: boolean
   /** Seconds off the ground in a row. */
   aloftFor: number
   /** Moving against the way the body faces (armed): the walk or run plays backwards. */
@@ -126,7 +134,7 @@ export interface GraphEvaluation extends LayeredClipPlan {
 
 export interface AnimGraphDeps {
   findClipIndex(asset: CharacterAsset, query: string): number
-  gaitRate(asset: CharacterAsset, clip: number, pace: number, fallback: number): number
+  gaitRate(asset: CharacterAsset, clip: number, pace: number, fallback: number, minRate?: number): number
   maxWalkPace(asset: CharacterAsset): number
   timeAtGaitPhase(asset: CharacterAsset, clip: number, phase: number): number
 }
@@ -311,23 +319,48 @@ const NAMED_CAR_MOVES: readonly (readonly [unknown, CanonicalClipKey])[] = [
 
 // ── Declarative locomotion blend tree ──
 
+// Allow a start to build speed before treating a shortfall as a constraint.
+export function limitedByGround(loco?: LocoState | null): boolean {
+  return (loco?.limitedFor ?? 0) >= 0.15
+}
+
 function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   const { asset, person: p, loco, deps } = ctx
   const action = resolveUpperAction(ctx)
-  const walking = p.walking ?? 0
-  const running = p.running ?? 0
-  const pace = p.pace ?? (walking > 0.1 ? (running > 0.3 ? 32 : WALK_REF_PACE) : 0)
-
+  let walking = p.walking ?? 0
+  let running = p.running ?? 0
+  let pace = p.pace ?? (walking > 0.1 ? (running > 0.3 ? 32 : WALK_REF_PACE) : 0)
+  // The controller smooths speed and then smooths walking again. At
+  // cruise that masks late physics frames. At a stop the walk kept
+  // cycling for another 400 ms. Use the quicker measurement at the edges.
+  const motion = !action || action.lowCarry ? p.footMotion : undefined
+  const released = motion && motion.requested < 1
+  if (motion) {
+    pace = motion.measured
+    // Coast on a run for its last step. Between motor replies the last
+    // speed can sustain a stride, but cannot start one from rest.
+    const continuing = !!loco?.gait
+    walking = released ? +(pace > RUN_ENTER_PACE && continuing) : +(pace > 1 && (continuing || !loco?.heldPosition))
+    running = 0
+  }
   const isMoving = walking > 0.12
-  const gait = gaitFor(walking, running, pace, loco ? loco.gait : 0)
-  if (loco) loco.gait = gait
-  const dir = loco?.backwards && isMoving ? -1 : 1
+  // Pick the gait for the next step, but time it against actual travel.
+  const intent = motion && !released && !limitedByGround(loco) ? motion.requested : pace
+  const gait = gaitFor(walking, running, intent, loco ? loco.gait : 0)
+  const stroll = motion && gait === 1 && intent < (loco?.strolling ? 13.5 : 12)
+  if (loco) {
+    loco.gait = gait
+    loco.strolling = !!stroll
+  }
+  // Gait thresholds are in simulation units. The animation clock
+  // advances in play seconds even while the motor is in slow motion.
+  const playback = (loco?.backwards && isMoving ? -1 : 1) * (motion?.timeScale ?? 1)
 
   let base: ClipChoice
   if (p.crouching) {
     if (isMoving) {
       const c = pickClipAlias(asset, 'crouchWalk', 'walk', 'crouch', 'idle')
-      base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * Math.max(0.55, Math.min(1.6, pace / 12)) }
+      base = { clip: c >= 0 ? c : 0, loop: true, rate: playback * Math.max(0.55, Math.min(1.6, pace / 12)) }
     } else {
       const c = pickClipAlias(asset, 'crouch', 'idle')
       base = { clip: c >= 0 ? c : 0, loop: true, rate: 1 }
@@ -338,15 +371,19 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
     const braced = p.weaponAnim?.tool && !(p.own && isPistolAnimTool(p.weaponAnim.tool))
     if (gait === 3 && asset.clipAliases.sprint !== undefined && (braced || asset.clipAliases.run === undefined)) {
       const c = asset.clipAliases.sprint
-      base = { clip: c, loop: true, rate: dir * deps.gaitRate(asset, c, pace, SPRINT_REF_PACE) }
+      base = { clip: c, loop: true, rate: playback * deps.gaitRate(asset, c, pace, SPRINT_REF_PACE) }
     } else if (gait >= 2) {
       const c = pickClipAlias(asset, 'run', 'sprint', 'walk', 'idle')
       const ref = c === asset.clipAliases.sprint ? SPRINT_REF_PACE : c === asset.clipAliases.walk ? WALK_REF_PACE : RUN_REF_PACE
-      base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * deps.gaitRate(asset, c, pace, ref) }
+      base = { clip: c >= 0 ? c : 0, loop: true, rate: playback * deps.gaitRate(asset, c, pace, ref) }
     } else {
       const brisk = asset.clipAliases.briskWalk
-      const c = brisk !== undefined && pace > deps.maxWalkPace(asset) ? brisk : pickClipAlias(asset, 'walk', 'run', 'idle')
-      base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * deps.gaitRate(asset, c, pace, WALK_REF_PACE) }
+      const c = stroll && asset.clipAliases.stroll !== undefined ? asset.clipAliases.stroll
+        : brisk !== undefined && intent > deps.maxWalkPace(asset) ? brisk : pickClipAlias(asset, 'walk', 'run', 'idle')
+      // A near head-on wall slide can be slower than the minimum
+      // cadence used for a crowd walk. Let that step follow the motor.
+      const rate = deps.gaitRate(asset, c, pace, WALK_REF_PACE, motion ? 0 : undefined)
+      base = { clip: c >= 0 ? c : 0, loop: true, rate: playback * rate }
     }
   } else {
     const idle = pickClipAlias(asset, 'idle')
@@ -354,14 +391,16 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   }
 
   // Keep the combat layer running across starts and stops (#1405) so arms never fade back to locomotion mid-blend.
+  const stop = motion && !isMoving
+  const blend = stop ? Math.min(CLIP_BLEND_SECONDS, 0.035 + pace * 0.0045) : CLIP_BLEND_SECONDS
   if (action) {
     if (!isMoving && !p.crouching) {
-      const blendDuration = action.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : CLIP_BLEND_SECONDS
+      const blendDuration = action.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : blend
       return { state: 'locomotion', base: action, upper: p.weaponAnim ? action : null, blendDuration, transitionMode: 'inertialize' }
     }
     return { state: 'locomotion', base, upper: action, blendDuration: CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
   }
-  return { state: 'locomotion', base, upper: null, blendDuration: CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
+  return { state: 'locomotion', base, upper: null, blendDuration: blend, transitionMode: 'inertialize' }
 }
 
 /**
@@ -850,6 +889,8 @@ export interface PoseInertializer {
   elapsed: number
   duration: number
   mask: Uint8Array | null
+  /** On a free stop the hips and arms settle after the feet. */
+  followThrough: Uint8Array | null
   blendModel: boolean
 }
 
@@ -882,6 +923,7 @@ export function createPoseInertializer(nNodes: number): PoseInertializer {
     elapsed: 0,
     duration: 0,
     mask: null,
+    followThrough: null,
     blendModel: false,
   }
 }
@@ -893,6 +935,7 @@ export function resetPoseInertializer(inert: PoseInertializer): void {
   inert.elapsed = 0
   inert.duration = 0
   inert.mask = null
+  inert.followThrough = null
   inert.blendModel = false
   inert.hasVelocity = false
   inert.lastVelT.fill(0)
@@ -1109,6 +1152,7 @@ export function requestPoseInertialize(
   inert.duration = duration
   inert.elapsed = 0
   inert.mask = mask
+  inert.followThrough = null
   inert.blendModel = blendModel
   inert.pending = true
 }
@@ -1251,19 +1295,27 @@ export function stepPoseInertializer(
   }
   const u2 = u * u
   const u3 = u2 * u
-  const h0 = 1 - 3 * u2 + 2 * u3
-  const h1T = (u - 2 * u2 + u3) * dur
+  const body = 1 - 3 * u2 + 2 * u3
+  const bodyVel = (u - 2 * u2 + u3) * dur
+  const v = Math.min(1, 2 * u)
+  const legs = 1 - v*v * (3 - 2*v)
+  const legVel = v * (1 - v) * (1 - v) * dur * 0.5
 
   const n = inert.nNodes
   const mask = inert.mask
   const { offT, velT, offR, velR, offS, velS } = inert
   for (let i = 0; i < n; i++) {
     if (mask && !mask[i]) continue
+    const plant = inert.followThrough && !inert.followThrough[i]
+    const h0 = plant ? legs : body
+    const h1T = plant ? legVel : bodyVel
     const o3 = i * 3
     const o4 = i * 4
-    localT[o3] += offT[o3] * h0 + velT[o3] * h1T
-    localT[o3 + 1] += offT[o3 + 1] * h0 + velT[o3 + 1] * h1T
-    localT[o3 + 2] += offT[o3 + 2] * h0 + velT[o3 + 2] * h1T
+    // The recorded hip translation carries the body's weight. Let it
+    // rise out of the last step over the full blend, as the arms settle.
+    localT[o3] += offT[o3] * body + velT[o3] * bodyVel
+    localT[o3 + 1] += offT[o3 + 1] * body + velT[o3 + 1] * bodyVel
+    localT[o3 + 2] += offT[o3 + 2] * body + velT[o3 + 2] * bodyVel
 
     // Preserve authored negative scales (e.g. mirrored GLB X-scale = -1) while keeping scales away from zero.
     for (let k = 0; k < 3; k++) {

@@ -18,6 +18,7 @@ import type { Input } from './input.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { rainCover } from './rain-cover.ts'
 import { numbers, type Motor } from './living.ts'
+import { getActiveSimClock } from '../runtime/sim-clock.ts'
 import { playClock } from './play-clock.ts'
 import type { Answer, Ask } from './mover.ts'
 import { runningAt, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
@@ -25,6 +26,11 @@ import type { CarEntryPose } from './car-entry.ts'
 import { NAMED, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
 import type { Told } from './told.ts'
+
+function groundSpeed(previous: number, measured: number, dt: number): number {
+  const next = previous + (measured - previous) * (1 - Math.exp(-dt * 45))
+  return measured < 0.5 && next < 1.5 ? 0 : next
+}
 
 /** How big someone's body is in cells (wide, tall, deep): a box 1.4 m tall on a leg that reaches 0.6 m down, 1.76 m in all. */
 export const BODY: [number, number, number] = [4, 14, 3]
@@ -234,6 +240,8 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12) }
+  const footMotion = { requested: 0, measured: 0, timeScale: 1 }
+  let pendingFootTime = 0, motorScale = 1
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
   const cover = o.kind ? rainCover(o.kind) : null
   const shelteredAt = (p: readonly [number, number, number]): boolean => !!cover && !flying() && cover.at(p, playClock.now())
@@ -269,6 +277,7 @@ export function person(o: {
         walking: carEntryPose.walking,
         running: carEntryPose.running,
         pace: carEntryPose.pace,
+        footMotion: undefined,
         down: 0,
         struck: undefined,
         reading: 0,
@@ -328,6 +337,7 @@ export function person(o: {
     const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
     Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
+    shown.footMotion = off || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
     shown.sheltered = shelteredAt(shown.at)
     return [shown]
   })
@@ -387,6 +397,7 @@ export function person(o: {
   const walk = (to: boolean, streamingGround = false) => {
     if (to === on) return
     on = to
+    footMotion.measured = footMotion.requested = pendingFootTime = 0
     leave?.()
     leave = null
     if (!on) {
@@ -507,6 +518,26 @@ export function person(o: {
         if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
         else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
       }
+      // A render frame without a new position says nothing about the
+      // player's speed. Use the time covered by the reply, including when
+      // it contains several frames or no complete physics step at all.
+      if (answer.step && hadPosition && at) {
+        const dt = answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0
+        if (dt > 0) {
+          // A long frame can hit the physics substep cap. Track the
+          // seconds the motor actually completed per play second. Spread
+          // the correction over several frames so a single late reply
+          // and its catch-up do not double the next step.
+          if (pendingFootTime > 0) {
+            const shortfall = pendingFootTime * footMotion.timeScale - dt
+            footMotion.timeScale = Math.max(0, Math.min(motorScale,
+              footMotion.timeScale - shortfall / Math.max(0.4, pendingFootTime)))
+            pendingFootTime = 0
+          }
+          const distance = Math.hypot(at[0] - previousX, at[2] - previousZ)
+          footMotion.measured = distance < 20 ? groundSpeed(footMotion.measured, distance / dt, dt) : 0
+        }
+      }
       for (const l of told.live) if (l.id === id) {
         frame[0] = l.frame[0]; frame[1] = l.frame[1]; frame[2] = l.frame[2]; frame[3] = l.frame[3]
         const wasOff = off
@@ -561,6 +592,14 @@ export function person(o: {
       lying += ((isDown ? 1 : 0) - lying) * Math.min(1, dt * (isDown ? 7 : 2.2))
       if (isDown) { go = 0; side = 0; jump = false }
       const long = Math.hypot(go, side)
+      footMotion.requested = Math.min(1, long) * can.pace
+      // A shared world's local body can be exempt from slow motion.
+      const scale = o.own ? clock : getActiveSimClock().unpausedRate
+      if (motorScale !== scale || !footMotion.measured) {
+        motorScale = footMotion.timeScale = scale
+        pendingFootTime = 0
+      }
+      pendingFootTime += dt
       // Behind it, the body turns to face the way it goes; in its head it faces where the eye looks and steps aside.
       const looks = o.pose.yaw - Math.PI / 2
       let ask: NonNullable<Ask['walk']> | null = null
@@ -657,8 +696,7 @@ export function person(o: {
           const instSpeed = dt > 1e-4 ? step / dt : 0
           stride += step / strideAt(speed)
           speed += (instSpeed - speed) * Math.min(1, dt * 10)
-          moveSpeed += (instSpeed - moveSpeed) * (1 - Math.exp(-dt * 45))
-          if (instSpeed < 0.5 && moveSpeed < 1.5) moveSpeed = 0
+          moveSpeed = groundSpeed(moveSpeed, instSpeed, dt)
         }
         if (dt > 0 && Math.abs(rise) < 60) sinking += (-rise / dt - sinking) * Math.min(1, dt * 10)
         const halfStride = Math.floor(stride * 2)

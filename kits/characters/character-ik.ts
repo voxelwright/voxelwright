@@ -355,6 +355,26 @@ export function solveTwoBone(
   qmul(QI, 0, want, 0, localR, c * 4)
 }
 
+/** Carry the captured knee bend to a new ankle target. Project against
+ * the original leg first. Using the new target can reverse a shallow bend,
+ * and a raised shoe can point behind the runner during the swing. */
+export function solveLeg(
+  asset: CharacterAsset, w: Float32Array, localR: Float32Array,
+  leg: readonly [number, number, number], x: number, y: number, z: number, endRot?: Float64Array,
+): void {
+  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12, f = leg[2] * 16 + 12
+  const ax = w[f] - w[h], ay = w[f+1] - w[h+1], az = w[f+2] - w[h+2]
+  const kx = w[k] - w[h], ky = w[k+1] - w[h+1], kz = w[k+2] - w[h+2]
+  const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
+  const px = kx - along*ax, py = ky - along*ay, pz = kz - along*az
+  // Keep the lateral bend. Reflect hyperextension toward model forward
+  // (-Z) and round off the last 2 cm so the pole never vanishes or flips
+  // as the leg straightens. A normal forward bend passes through unchanged.
+  const depth = Math.abs(pz)
+  const forward = depth < 0.2 ? 0.1 + depth*depth / 0.4 : depth
+  solveTwoBone(asset, w, localR, leg, x, y, z, px, py, -forward, 1, endRot)
+}
+
 /** Wraps an angle to (-pi, pi]. */
 export function wrapAngle(a: number): number {
   if (!Number.isFinite(a)) return 0

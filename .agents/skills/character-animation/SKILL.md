@@ -23,14 +23,19 @@ Real skeletal clips only, authored once onto the single donor rig (`engine/sf/ch
 ## Single donor rig architecture
 
 - Every shipped character (`engine/sf/characters/*.chr`, 22 packs total) uses a Mixamo T-pose skeleton normalized to `1.76 m` (`17.6` cells), facing `-Z`, feet grounded at `Y = 0` (`engine/page/character-format.ts`).
-- `engine/sf/characters/style-c.chr` (packed from `Voxelwright Style C - Combat Animation Master.glb`) is the canonical animation donor pack.
+- `engine/sf/characters/style-c.chr` (packed from `Voxelwright Style C - Street Animation Master.glb`) is the canonical animation donor pack.
 - `kits/characters/character-borrow.ts` (`borrowClips`, `retargetClip`, `BORROWED_CLIPS`) samples donor clips at `30` fps and retargets each bone delta in model space (`world * bindWorld^-1`, hips path scaled by `standHipYCells` ratio) onto the 21 other packs at runtime.
 - Adding a clip once to `style-c.chr` and listing its `CanonicalClipKey` in `BORROWED_CLIPS` fills that slot for each eligible pack that does not already carry its own clip for that key, except where the rig cannot wear it (`canBorrow` in `character-borrow.ts`: a pack whose wrist joints are outside its hands is never lent `phoneRead`, #1293; every shipped pack passes since the bodega clerk was re-rigged, #1319). Packs that already embed a clip for an existing slot (for example `npc-s01-sfpd-patrol`'s `walk` alias in `engine/sf/characters/manifest.json`) keep their own clip unless those packs are also re-packed or that slot is removed from them. `stepBorrow` in `kits/characters/characters.ts` lends missing slots, including `carOpen`, `carPull` and `carEnter` (#1279), onto every loaded pack, player avatars included; only `style-c`, the primary donor, is skipped while it is the selected player.
 - If a clip passes the pack checks but disappears in play, check for an older local import with the same name. The development server serves the local version first. For `style-c` the renderer equips the local rig first and fetches missing donor motions from `/characters/style-c.chr?shipped=1` in the background. Inspect the live model after the transfer. The initial load result lists only the takes available at equip time. Test a stalled response and replacement with `node games/voxels-world/test/phone-streaming-lifecycle.mjs`.
-- `briskWalk` is a runtime alias for the donor's walk when the character's own short steps cannot cover walking speed. Preserve the slow take. When testing a borrowed walk, check both support and swing. The retargeter restores up to 5 cm of toe clearance from the donor using the leg solver.
+- `briskWalk` is a runtime alias for the donor's walk when the character's own short steps cannot cover walking speed. Preserve the slow take. When testing a borrowed walk, check both support and swing. The retargeter restores up to 5 cm of toe clearance from the donor. Use the same knee bend as the ground solver even when no lift is needed. A longer shin can reverse a nearly straight knee, then a 2 mm bump can snap it forward. Check the full swing and the change on both higher and lower pavement with `node kits/test/character-motion.mjs`.
 - Check vehicle contacts after blending and IK in world cells. For a moving door, compare the palm to a tagged vertex transformed around the render hinge over the entire swing. Track the planted ankle and body clearance separately. For a takeover check both actors at the same simulation time, including the step after release. Measure both palms after the second hand has been fitted to the posed forearm. Check the landing against independently skinned vertices after the renderer drops the CPU mesh. Exercise the standing recovery beside a wall too. Run `node games/voxels-world/test/car-entry.mjs` and `node kits/test/car-collision-entry.mjs`.
 - Put combat slots in `ACTION_CLIPS` (#1405). The renderer bakes one missing clip per frame, prioritising the player and then NPCs with combat actions. Other bystanders skip those slots. Leave scene nodes above the hips in the target rig’s frame. Two exports can share the same helper name with different axes. Verify both the full-body action and the moving upper-body layer with `node kits/test/character-motion.mjs`.
 - `style-c` is not the only donor: `donorSlugs` also lends from the courier pack and `residentRoster[0]`, using whichever donors have loaded. If one of those loads before `style-c`, any slot it fills keeps its clip after `style-c` arrives, because `borrowKeys` skips slots that already have an alias. The same holds for the rest of the session if `style-c` fails to load (`failedDonors` is not retried). So a new `style-c` clip is not guaranteed to be the one played for a slot the courier or first resident also carries.
+
+## Choosing a step (#1405)
+
+- Use a [pose and future path query](https://theorangeduck.com/media/uploads/other_stuff/Learned_Motion_Matching.pdf#page=3) when a free first step or reversal needs a new contact. The graph selects the gait. `matchStep` searches only that recording, using two toe positions per frame from the shared 60-sample stride pass. Use the last displayed pose and keep anchors in absolute world cells. A speed change alone preserves the old stride phase.
+- Check `node kits/test/character-street.mjs` with a built core. The movement motor can settle a fraction of a millimetre below the road. Sample a fixed surface independently of the body. Use the simulation steps in each reply to time the stride. A skipped reply and zero travel mean different things. Keep gait thresholds in simulation seconds and apply the local body’s time scale to playback. Check distance per cycle at full and reduced speed. Check glancing wall slides as well as head-on stops, releases at several phases, one-handed carries and reversals at speed. Also run `node kits/test/character-motion.mjs` for the cast, raised surfaces and wrist checks.
 
 ## Autonomous clip sourcing (Tier 1 -> Tier 2)
 
@@ -59,7 +64,7 @@ node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit d
 Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP server on `http://127.0.0.1:8765`, data directory `~/.local/share/just-add-z`).
 
 1. **Load the Style C master rig:**
-   - `load` with `path: "~/.local/share/just-add-z/exports/Voxelwright Style C - Combat Animation Master.glb"` and `as: "model"` (also check `~/.local/share/just-add-z/inbox/` if not yet exported).
+   - `load` with `path: "~/.local/share/just-add-z/exports/Voxelwright Style C - Street Animation Master.glb"` and `as: "model"` (also check `~/.local/share/just-add-z/inbox/` if not yet exported).
 2. **Attach each new clip:**
    - `load` with `path: "~/.local/share/just-add-z/inbox/<clip-file>"` and `as: "animation"` (accepts `.fbx` or `.bvh`; Just Add Z fits the motion to the character's bones and floor).
 3. **Strip root travel on locomotion clips:**
@@ -67,6 +72,7 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
 4. **Run `motion_check` and visually inspect the contact sheet:**
    - Call `motion_check` (`{ clips: ["<clipName>"] }`) and **open/read the returned `picture` PNG (`check.png`)** before accepting any clip.
    - Verify verdict `"clean"`, zero foot float/tilt/under-floor on weight-bearing frames, zero feet crossing, and zero hand-through-torso red-dot clusters.
+   - Inspect the trailing wrist in the front view. The hand can swing out sideways without crossing the torso. Compare its whole local rotation over the raw walk as well as the skinned knuckles after fitting. For a loose walk reject a wrist sweeping over 45 degrees relative to its cuff.
    - If a clip fails (`"fix"`), remove it with `remove_clip { clip: "<clipName>" }` and retry with another Mixamo take/arm-space or HY-Motion `--seed` / prompt phrasing.
 5. **Export `.glb` from Just Add Z:**
    - Run `export` with `{ format: "glb" }`. Just Add Z writes the updated master `.glb` to `~/.local/share/just-add-z/exports/`.
@@ -74,6 +80,8 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    ```sh
    node engine/sf/character-pack.mjs --latest --name style-c --base-tex 2048 --ship
    ```
+   The current source for the shipped walk is `Voxelwright Style C - Street Animation Master.glb`. Check a temporary pack against the shipped one with `parseCharacterPack` before replacing it. Preserve every existing channel, especially the fitted left-hand reach in `car_open` from #1425. Earlier exports lack that fit. A round trip can also add a scene parent. Check joint indices, bind matrices, the scene root and previous clips.
+
    Keep the 2048 colour map for the player (#1423). Pass the explicit `.glb` path instead of `--latest` if another export was written more recently, and always keep `--name style-c` when the exported filename differs so `character-pack.mjs` writes `style-c.chr` rather than deriving a slug from the master filename.
 7. **Register new canonical clip aliases (when adding a new slot):**
    - Add the new key to `CanonicalClipKey` and `CLIP_PATTERNS` in `engine/page/character-format.ts`.

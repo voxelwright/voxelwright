@@ -14,7 +14,7 @@
 // Pure TypeScript with no GPU imports, so `engine/test/character-skin.mjs` runs it in Node on the shipped packs.
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from '../../engine/page/character-format.ts'
 import { buildClipNameLookup, CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
-import { forwardKinematics, limbRigFor, quatFromMat, solveTwoBone } from './character-ik.ts'
+import { forwardKinematics, limbRigFor, solveLeg } from './character-ik.ts'
 import { needsBriskWalk, sampleClipPose } from './character-anim.ts'
 import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
@@ -28,7 +28,7 @@ export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
 export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
   'getUpProne', 'hitArmed', 'hit', 'drive', 'sit', 'phoneRead', 'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
-  'briskWalk', ...ACTION_CLIPS,
+  'briskWalk', 'stroll', ...ACTION_CLIPS,
 ]
 
 const BAKE_FPS = 30
@@ -188,7 +188,7 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   const rs = decomposeSimilarity(target.rootNorm, 0, rq, 0)
   const delta = new Float64Array(4), want = new Float64Array(4), inv = new Float64Array(4), loc = new Float64Array(4)
   const v = new Float64Array(3)
-  const legs = clipIdx === donor.clipAliases.walk ? limbRigFor(target) : null
+  const legs = clipIdx === donor.clipAliases.walk || clipIdx === donor.clipAliases.stroll ? limbRigFor(target) : null
   const wm = legs ? new Float32Array(tn * 16) : null
   for (let f = 0; f < frames; f++) {
     sampleClipPose(donor, clip, times[f], dT, dR, dS)
@@ -233,13 +233,11 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
         const leg = side ? legs.legR : legs.legL
         const toe = side ? legs.toeR : legs.toeL
         if (!leg || toe < 0 || match[toe] < 0) continue
-        const dy = Math.min(0.5, dwp[match[toe] * 3 + 1] * hipScale - twp[toe * 3 + 1])
-        if (dy <= 0) continue
-        const [hip, knee, ankle] = leg
-        const a = ankle * 16, b = knee * 16, h = hip * 16
-        quatFromMat(wm, a, want, 0)
-        solveTwoBone(target, wm, tR, leg, wm[a + 12], wm[a + 13] + dy, wm[a + 14],
-          wm[b + 12] - wm[h + 12], wm[b + 13] - wm[h + 13], wm[b + 14] - wm[h + 14], 1, want)
+        // A longer shin can put the knee behind the hip-ankle line even
+        // when the toe already clears. Use the same bend as the ground fit.
+        const dy = Math.max(0, Math.min(0.5, dwp[match[toe] * 3 + 1] * hipScale - twp[toe * 3 + 1]))
+        const a = leg[2] * 16
+        solveLeg(target, wm, tR, leg, wm[a + 12], wm[a + 13] + dy, wm[a + 14])
       }
     }
     driven.forEach((i, k) => {
