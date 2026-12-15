@@ -3223,7 +3223,18 @@ pub(super) fn repair_building_roofs(p: &mut Pack) {
                 // A court this near the least height a roof may have stays as scanned: a column under that height is
                 // drawn at the building's eave, storeys up.
                 let roof = (0..w * h).filter(|&k| closed_buf[k] != NONE);
-                let clear = |k: usize| closed_buf[k].min(p.top[place(k)]) >= min_roof[k] + 10;
+                let clear = |k: usize| {
+                    let low = i32::from(closed_buf[k].min(p.top[place(k)]));
+                    if low < i32::from(min_roof[k]) + 10 { return false; }
+                    // roof_raster can use this sample from any of eight neighbouring
+                    // cells. On a slope, changing it past a neighbour's floor can
+                    // swap a low terrace for the eave of a tower or vice versa.
+                    if flat_ground { return true; }
+                    let (i, j) = (k % w, k / w);
+                    (j.saturating_sub(1)..(j + 2).min(h)).all(|z| {
+                        (i.saturating_sub(1)..(i + 2).min(w)).all(|x| low >= i32::from(min_roof[z * w + x]) + 10)
+                    })
+                };
                 // A tile's samples reach `over` past its edge. Unless that takes in the whole of a building for the tiles
                 // on both sides of an edge, they may find other levels in it. Such a roof is as scanned at the edge,
                 // where both have the same samples, and level 8 m in.

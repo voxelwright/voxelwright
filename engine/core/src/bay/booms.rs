@@ -30,6 +30,7 @@ const CRANE_TIP: i32 = 100;
 #[derive(Default)]
 pub(super) struct BoomScratch {
     drop: Vec<i16>,
+    overlap: Vec<i16>,
     queue: Vec<u32>,
     /// What each sample's part of a boom across an edge was judged, for the edges along z and along x: 0 where there
     /// is none, `LEFT`, or `LEFT` + 1 + the line's place in `lines`.
@@ -75,14 +76,15 @@ pub(super) fn lower_booms(top: &mut [i16], class: &[u8], tw: usize, tstep: i32, 
         sc.drop.clear();
         sc.drop.resize(n, 0);
         let roof = |top: &[i16], k: usize| if class[k] & CANOPY == 0 { top[k] } else { NONE };
-        let drop_at = |top: &[i16], i: usize, j: usize| {
+        let full = [0, tw, 0, tw];
+        let drop_at = |i: usize, j: usize, held: [usize; 4]| {
             let k = j * tw + i;
             let v = roof(top, k);
             if v == NONE {
                 return 0;
             }
-            let (left, right) = (i >= ru, i + ru < tw);
-            let (up, down) = (j >= ru, j + ru < tw);
+            let (left, right) = (i >= held[0] + ru, i + ru < held[1]);
+            let (up, down) = (j >= held[2] + ru, j + ru < held[3]);
             let mut most = 0;
             let mut pair = |a: usize, b: usize| {
                 let (a, b) = (roof(top, a), roof(top, b));
@@ -102,21 +104,26 @@ pub(super) fn lower_booms(top: &mut [i16], class: &[u8], tw: usize, tstep: i32, 
         };
         // At 0.5 m a boom is several samples wide, so every other one tells whether the tile has anything to look at.
         let skip = if tstep <= 5 { 2 } else { 1 };
-        if !(0..tw).step_by(skip).any(|j| (0..tw).step_by(skip).any(|i| drop_at(top, i, j) >= LEAST_RISE)) {
+        let meets_edge = |i: usize, j: usize| margin > ru && margin < tw
+            && [i, j].into_iter().any(|v| v.abs_diff(margin) <= 1 || v.abs_diff(tw - margin) <= 1);
+        if !(0..tw).step_by(skip).any(|j| (0..tw).step_by(skip).any(|i| {
+            let drop = drop_at(i, j, full);
+            drop >= LEAST_RISE || (drop >= SIDE_DROP && meets_edge(i, j))
+        })) {
             return 0;
         }
         for j in 0..tw {
             for i in 0..tw {
-                let most = drop_at(top, i, j);
+                let most = drop_at(i, j, full);
                 if most >= SIDE_DROP {
                     sc.drop[j * tw + i] = most.min(i32::from(i16::MAX)) as i16;
                 }
             }
         }
-        judge_edges(top, sc, tw, tstep, margin, ru);
+        judge_edges(top, sc, tw, tstep, margin, ru, drop_at);
         let mut found = 0;
         for k in 0..n {
-            if i32::from(sc.drop[k]) < LEAST_RISE {
+            if sc.drop[k] <= 0 || (i32::from(sc.drop[k]) < LEAST_RISE && !sc.judged.iter().any(|axis| axis[k] > LEFT)) {
                 continue;
             }
             gather(&mut sc.drop, &mut sc.queue, tw, k, [0, tw, 0, tw]);
@@ -136,9 +143,11 @@ pub(super) fn lower_booms(top: &mut [i16], class: &[u8], tw: usize, tstep: i32, 
     })
 }
 
-/// Judges the part of each narrow group that both tiles at an edge hold, `ru` in from where their samples end so that
-/// both have the roof to its sides too.
-fn judge_edges(top: &[i16], sc: &mut BoomScratch, tw: usize, tstep: i32, margin: usize, ru: usize) {
+/// Use the full overlap. Near its ends only pairs parallel to the edge have
+/// both flanks in view. Discarding those samples can hide the high end of
+/// a diagonal boom at its first crossing but leave it visible at the next.
+fn judge_edges(top: &[i16], sc: &mut BoomScratch, tw: usize, tstep: i32, margin: usize, ru: usize,
+    drop_at: impl Fn(usize, usize, [usize; 4]) -> i32) {
     sc.lines.clear();
     for axis in 0..2 {
         sc.judged[axis].clear();
@@ -147,23 +156,40 @@ fn judge_edges(top: &[i16], sc: &mut BoomScratch, tw: usize, tstep: i32, margin:
             continue;
         }
         for edge in [margin, tw - margin] {
-            let (from, to) = (edge - (margin - ru), edge + (margin - ru));
+            let on_edge = |i: usize| if axis == 0 { i * tw + edge } else { edge * tw + i };
+            if !(0..tw).any(|i| sc.drop[on_edge(i)] > 0) {
+                continue;
+            }
+            let (from, to) = (edge - margin, edge + margin);
             let held = if axis == 0 { [from, to, 0, tw] } else { [0, tw, from, to] };
-            let mut gathered: Vec<u32> = Vec::new();
+            // Only the strip in `held` is read by gather. Reuse its storage between edges.
+            sc.overlap.resize(tw * tw, 0);
             for j in held[2]..held[3] {
                 for i in held[0]..held[1] {
                     let k = j * tw + i;
-                    if i32::from(sc.drop[k]) < LEAST_RISE {
+                    let drop = if sc.drop[k] > 0 { drop_at(i, j, held) } else { 0 };
+                    sc.overlap[k] = if drop >= SIDE_DROP { drop.min(i32::from(i16::MAX)) as i16 } else { 0 };
+                }
+            }
+            for j in held[2]..held[3] {
+                for i in held[0]..held[1] {
+                    let k = j * tw + i;
+                    if sc.overlap[k] <= 0 {
                         continue;
                     }
-                    gather(&mut sc.drop, &mut sc.queue, tw, k, held);
-                    gathered.extend_from_slice(&sc.queue);
+                    gather(&mut sc.overlap, &mut sc.queue, tw, k, held);
                     let along = |q: u32| if axis == 0 { q as usize % tw } else { q as usize / tw };
                     if !(sc.queue.iter().any(|&q| along(q) < edge) && sc.queue.iter().any(|&q| along(q) >= edge)) {
                         continue;
                     }
                     let mut judged = LEFT;
-                    if let Some(line) = boom_line(top, &sc.drop, &sc.queue, tw, tstep, true)
+                    // A low end crossing one edge can run out of the shared strip
+                    // before the high end crosses a second edge. Require the full
+                    // 6 m climb in view if the 20 m rise is clipped.
+                    let high = sc.queue.iter().any(|&q| i32::from(sc.overlap[q as usize]) <= -LEAST_RISE);
+                    let clipped = sc.queue.iter().any(|&q| along(q) == from || along(q) + 1 == to);
+                    if (high || clipped)
+                        && let Some(line) = boom_line(top, &sc.overlap, &sc.queue, tw, tstep, true)
                         && sc.lines.len() < 200
                     {
                         sc.lines.push(line);
@@ -172,7 +198,6 @@ fn judge_edges(top: &[i16], sc: &mut BoomScratch, tw: usize, tstep: i32, margin:
                     for &q in &sc.queue { sc.judged[axis][q as usize] = judged; }
                 }
             }
-            for q in gathered { sc.drop[q as usize] = -sc.drop[q as usize]; }
         }
     }
 }
@@ -276,7 +301,8 @@ fn boom_line(top: &[i16], drop: &[i16], group: &[u32], tw: usize, tstep: i32, pa
     let long = (reach[1] - reach[0] + 1.0) * m;
     let wide = count * m * m / long;
     let climb = (sh / ss).abs() * (reach[1] - reach[0]);
-    let climbs = climb >= SIDE_DROP as f32 * if part { long / 16.0 } else { 1.0 };
+    let high = group.iter().any(|&q| i32::from(drop[q as usize]) <= -LEAST_RISE);
+    let climbs = climb >= SIDE_DROP as f32 * if part && high { long / 16.0 } else { 1.0 };
     let steady = sh * sh >= 0.81 * ss * hh; // correlation of height and place >= 0.9
     let level_roof = sf.abs() <= 0.2 * sh.abs();
     (long >= least && wide <= 5.0 && long >= 1.5 * wide && climbs && steady && level_roof).then_some(line)
@@ -440,6 +466,31 @@ mod tests {
         }
         let tip = two_tiles(|i, j| if (30..84).contains(&i) && (40..45).contains(&j) { (300 + 3 * (i - 30)) as i16 } else { 200 });
         assert!(tip.iter().flatten().all(|&h| h == 200), "a boom 4 m past the edge was left");
+    }
+
+    #[test]
+    fn diagonal_boom_crosses_two_edges_without_leaving_a_cliff() {
+        // Four 30 m tiles meet at (0, 0). Only the upper end of the boom
+        // reaches 20 m above the roof. The lower crossing sees it in the margin.
+        const W: usize = 92;
+        for offset in [30, 33, 35, 39, 41] {
+            for (x0, z0) in [(-60, -60), (0, -60), (-60, 0), (0, 0)] {
+                let mut top = vec![200; W * W];
+                for (k, v) in top.iter_mut().enumerate() {
+                    let x = x0 + (k % W) as i32 - 16;
+                    let z = z0 + (k / W) as i32 - 16;
+                    if (-38..2).contains(&x) && (x + offset - z).abs() <= 4 {
+                        *v = (300 + 5 * (x + 38)) as i16;
+                    }
+                }
+                lower_booms(&mut top, &vec![0; W * W], W, 5, 16, |_, _| 100);
+                for z in 16..76 {
+                    for x in 16..76 {
+                        assert_eq!(top[z * W + x], 200, "offset {offset}, tile {x0},{z0} at {x},{z}");
+                    }
+                }
+            }
+        }
     }
 
     /// The boom on San Bruno Avenue ends in a block 2.5 m wide, past a metre of plain roof and 8 m higher.

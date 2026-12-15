@@ -143,7 +143,7 @@ export const movedOf = (drawn, raw) => raw.filter((r) => r.share >= 0.2 && !draw
 /**
  * Roofs that `--check` looks at by place (cells), whatever kind the fitter gave them. `level` roofs must have level decks;
  * the other reported ones are under construction or cut by a tile's edge, and only their fins and losses are judged.
- * `fin`: the roof has a tall narrow thing under 16 m long, which is not taken for a boom and stays as scanned.
+ * `fin`: existing spires or towers trigger the fin detector. `checkEdge` compares a 2 m patch at full resolution.
  */
 export const ROOFS = [
   { name: 'pin 13, west part of the roof under the crane', at: [524914, 699993] },
@@ -157,6 +157,8 @@ export const ROOFS = [
   { name: 'raised patches on a stepped roof', at: [463907, 682232] },
   { name: 'raised patches on a wide roof', at: [518972, 660587], fin: true },
   { name: 'control: a real stepped roof', at: [503900, 701860] },
+  { name: 'control: low roof beside a tower', at: [534472, 676387], checkEdge: true, fin: true },
+  { name: 'control: low roof on rising ground', at: [535082, 675547], checkEdge: true, fin: true },
   { name: 'control: a real spire', at: [525800, 667420] },
 ]
 /**

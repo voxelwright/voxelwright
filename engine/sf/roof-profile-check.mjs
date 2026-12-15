@@ -6,7 +6,7 @@
 //   2. Parapet outline stray & straightness — a flat roof's parapet sits strictly on the 1-cell outline
 //      (`strayCells <= 1.0`) at one uniform height along straight edges (`parapetSpread === 0`).
 //
-// Those two read only roofs fitted as flat. A roof on several levels keeps its scan's shape, so twelve are looked
+// Those two read only roofs fitted as flat. A roof on several levels keeps its scan's shape, so fourteen are looked
 // at by place (`ROOFS` in roof-profile-steps.mjs, #1825; `--roofs` runs these alone, `--tiles` and `--dense` leave them out):
 //   3. No fin: a crane's boom in the lidar is not a wall of roof, and no pillar is left where its tip was.
 //   4. Level decks, and everything a metre high still standing where the scan has it.
@@ -449,7 +449,7 @@ async function runMode(modeName, rawMode, measureGeometry) {
 async function lookAtRoofs() {
   const fresh = async () => (await WebAssembly.instantiate(wasmMod, {})).exports
   const [drawn, raw] = [await fresh(), await fresh()]
-  return ROOFS.map(({ name, at: [x, z], level = false, fin = false }) => {
+  return ROOFS.map(({ name, at: [x, z], level = false, fin = false, checkEdge = false }) => {
     const key = `${Math.floor(x / level0.size)}_${Math.floor(z / level0.size)}`
     const entry = level0.tiles[key]
     if (!entry) throw Error(`${name}: tile ${key} is not in the release`)
@@ -471,12 +471,18 @@ async function lookAtRoofs() {
         if (api.bay_load() < 1) throw Error(`${name}: bay_load failed`)
       }
       const grid = { ...roofGrid(api, parsed, b), whole: roofGrid(api, parsed, b, true) }
+      // At a tower a single cell can switch between the eave and a low deck.
+      // A half-metre grid or an area threshold misses that vertical cliff.
+      if (checkEdge) grid.edge = Array.from({ length: 21 * 21 }, (_, i) =>
+        api.feet_at(x + i % 21 - 10, z + Math.floor(i / 21) - 10))
       for (const { gx0, gz0, gstep } of tiles.map(parseBuildings)) api.bay_drop(gx0, gz0, gstep)
       return grid
     })
     const decks = decksOf(seen), fins = finsOf(seen.whole), moved = movedOf(decks, decksOf(scan))
     const broken = +brokenOf(seen, decks).toFixed(3), lost = lostOf(seen, scan)
+    const shift = checkEdge ? Math.max(...seen.edge.map((height, i) => Math.abs(height - scan.edge[i]))) : 0
     const wrong = [
+      ...(shift > 30 ? [`a roof edge moved ${shift / 10} m`] : []),
       ...(fin ? [] : fins).map((f) => `a fin ${f.longM} m long climbs ${f.climbM} m, ${f.overM} m over the roof beside it`),
       ...(level && broken > MOST_BROKEN ? [`${Math.round(broken * 100)}% of its decks is broken`] : []),
       ...(lost > MOST_LOST ? [`a thing of ${lost} m² is drawn a metre or more from its scan`] : []),
