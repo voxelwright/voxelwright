@@ -571,7 +571,7 @@ Once the engine starts, `loading.fail()` dims the opening view, cancels pending 
 
 On backgrounding, the frame loop skips drawing. On return it resets its timing and worker watchdog and reconfigures the canvas for a surviving device. If the browser loses the device, the frame loop stops and the recovery dialog gives the player a way to reload. If the loss happens after `pagehide`, the dialog appears when the cached page returns. Showing the dialog silences the game and releases pointer lock.
 
-A browser that blocks storage keeps progress in memory for the current visit. The game explains this once the loader clears and the gameplay controls are visible. A slow load still offers **Reload** after 20 seconds without progress. The manual shader skip control is available in local builds.
+A browser that blocks storage keeps progress in memory for the current visit. The game explains this once the loader clears and the gameplay controls are visible. After 20 seconds without progress or the stage’s own timeout, the estimate reads **Waiting** and the reaction test stays available. The manual shader skip control is available in local builds.
 
 `node games/voxels-world/test/public-launch.mjs` checks the public rules, blocked storage, WebGPU adapter failure and deferred device-loss recovery without a GPU. `engine/test/sf-lost.mjs` tests a live device loss with another dialog open.
 

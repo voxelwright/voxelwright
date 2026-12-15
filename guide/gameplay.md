@@ -120,7 +120,7 @@ From its first byte until it is ready, the realm's page shows a loader (`engine/
 
 The percentage follows completed work across seven stages, including the final wait for the map or street view. The card shows how many city sectors are ready, then counts graphics warmup steps. One step can involve several shaders. While a shader compiles, its name appears below the current task. The elapsed clock keeps ticking even with reduced motion. Once enough work has finished, the estimate of time left updates with your loading speed. When you arrive by map, the estimate includes time for traffic to get ready. It returns to **Estimating…** if progress pauses or the final wait cannot be timed. Only handoff to the city reaches 100%.
 
-After two seconds you can press **Play a reaction test**. Wait for **GO!**, then press again to see your time. The city opens as soon as it is ready, even mid-round. If a stage stops advancing for its timeout, **Reload** appears. You can also keep waiting. The button goes away when progress resumes.
+After two seconds you can press **Play a reaction test**. Wait for **GO!**, then press again to see your time. The city opens as soon as it is ready, even mid-round. If the estimate changes to **Waiting**, you can keep playing.
 
 When the city is ready, the podium and postcards hold their current frame as it dissolves into the live picture. This keeps a cut in the film from flashing across the map. With reduced motion they hold still and cross-fade; on a link that asks to save data the podium shows its stills rather than the film. A phone held upright gets the podium's upright film and the postcards' own pans. Where the build carries nothing for the one chosen, the fog loads instead.
 

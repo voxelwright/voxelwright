@@ -772,7 +772,7 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
       return {
         percent: get('.percent').textContent, eta: get('.eta').textContent, elapsed: get('.elapsed').textContent,
         label: get('.bar').getAttribute('aria-valuetext'), job: get('.compile').textContent,
-        stalled: !get('.slow').hidden, skip: !get('.skip').hidden, reaction: get('.reaction button').textContent,
+        warning: /taking longer|reload/i.test(get('.card').innerText), skip: !get('.skip').hidden, reaction: get('.reaction button').textContent,
         visible: !get('.reaction').hidden, fits: get('.card').scrollWidth <= get('.card').clientWidth,
       }
     })
@@ -803,13 +803,16 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     })
     await page.clock.runFor(1100)
     const live = await read()
-    check(!live.stalled && live.percent === first.percent && live.elapsed !== first.elapsed, 'reduced motion still has a heartbeat with stationary progress')
+    check(live.eta !== 'Waiting' && live.percent === first.percent && live.elapsed !== first.elapsed, 'reduced motion still has a heartbeat with stationary progress')
+    await page.keyboard.press('Enter')
     await page.clock.runFor(1200)
     const stuck = await read()
-    check(stuck.stalled && !stuck.visible && stuck.eta === 'Waiting', 'unchanged polls cannot postpone recovery beyond the gate timeout')
+    check(stuck.eta === 'Waiting' && !stuck.warning && stuck.visible && /Wait for GO|GO!/.test(stuck.reaction),
+      'a long wait keeps the round running without a warning or Reload')
+    await page.keyboard.press('Enter')
     await page.evaluate(() => villageLoading.stageProgress('world', 0.75, 'Streaming city sectors · 8/10'))
     const resumed = await read()
-    check(!resumed.stalled && resumed.eta !== first.eta && resumed.percent === '43%', 'new headway hides Reload and updates ETA')
+    check(resumed.eta !== 'Waiting' && resumed.eta !== first.eta && resumed.percent === '43%', 'new headway updates ETA')
     await page.evaluate(() => {
       villageLoading.onSkipShaders(() => {})
       villageLoading.shaderProgress(12, 32)
@@ -824,10 +827,10 @@ const shadersStage = async (name, kind, ask, view, mobile) => {
     await page.clock.runFor(50)
     check((await read()).job === 'Compiling shader · hero-colour', 'next concurrent shader replaces the settled job without internal flags')
     await page.clock.runFor(2000)
-    check(!(await read()).stalled, 'completed shader refreshes the timeout even while its warmup step is pending')
+    check((await read()).eta !== 'Waiting', 'completed shader refreshes the timeout even while its warmup step is pending')
     await page.evaluate(() => globalThis.releaseHero(false))
     await page.clock.runFor(3000)
-    check((await read()).stalled, 'a failed shader is not headway')
+    check((await read()).eta === 'Waiting', 'a failed shader is not headway')
     await page.evaluate(() => {
       villageLoading.shaderProgress(13, 13)
       villageLoading.stageProgress('shaders', 0.90, 'Warming scene effects · 1/2')
