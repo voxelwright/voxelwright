@@ -7,6 +7,9 @@
 //! - long and steadily climbing (a stack or a mast is compact, a sign or a wall is level);
 //! - over a roof that does not climb with it (the sloping edges of the Transamerica Pyramid do climb).
 //!
+//! Two tiles that share an edge both hold the samples 8 m to either side of it, and nothing more of each other. A boom
+//! across the edge is judged on those alone, so that both take it down or both leave it.
+//!
 //! Where the samples beside it are the ground (an outline over a building site or a pier), it comes down to the lowest
 //! roof there can be: a hole there would be filled from what still stands, such as the next crane.
 use super::{CANOPY, NONE};
@@ -16,25 +19,32 @@ const SIDE_DROP: i32 = 60;
 const LEAST_RISE: i32 = 200;
 /// The least a roof stands over the ground: `bay::repair` takes a lower sample for a hole in the scan.
 const LEAST_ROOF: i32 = 22;
-/// What stands this far over the roof beside a found boom is the rest of the crane.
+/// What is joined to a found boom and stands this far over the roof beside it is the rest of the crane, as long as it
+/// is no further than a storey or two from the sample it is joined by.
 const CRANE_OVER: i32 = 40;
+const CRANE_JOIN: i32 = 60;
 
 #[derive(Default)]
 pub(super) struct BoomScratch {
     drop: Vec<i16>,
     queue: Vec<u32>,
-    flank: [Vec<i16>; 2],
+    /// What each sample's part of a boom across an edge was judged, for the edges along z and along x: 0 where there
+    /// is none, `LEFT`, or `LEFT` + 1 + the line's place in `lines`.
+    judged: [Vec<u8>; 2],
+    lines: Vec<Line>,
 }
+
+const LEFT: u8 = 1;
 
 thread_local! {
     static SCRATCH: std::cell::RefCell<BoomScratch> = std::cell::RefCell::new(BoomScratch::default());
 }
 
-/// The line a boom runs along: a point of it in samples, its direction, and how far it reaches both ways.
+/// The line a boom runs along: a point of it in samples, and its direction.
+#[derive(Clone, Copy)]
 struct Line {
     at: [f32; 2],
     dir: [f32; 2],
-    reach: [f32; 2],
 }
 
 impl Line {
@@ -45,9 +55,9 @@ impl Line {
     }
 }
 
-/// Lowers every crane boom over a roof to the roof beside it. `ground` is the ground's height at a sample. Returns
-/// how many it found.
-pub(super) fn lower_booms(top: &mut [i16], class: &[u8], tw: usize, tstep: i32, ground: impl Fn(i32, i32) -> i32) -> usize {
+/// Lowers every crane boom over a roof to the roof beside it. `margin` is how many samples the
+/// tile holds past each of its edges, `ground` the ground's height at a sample. Returns how many it found.
+pub(super) fn lower_booms(top: &mut [i16], class: &[u8], tw: usize, tstep: i32, margin: usize, ground: impl Fn(i32, i32) -> i32) -> usize {
     if !(1..=20).contains(&tstep) {
         return 0;
     }
@@ -100,18 +110,22 @@ pub(super) fn lower_booms(top: &mut [i16], class: &[u8], tw: usize, tstep: i32, 
                 }
             }
         }
+        judge_edges(top, sc, tw, tstep, margin, ru);
         let mut found = 0;
         for k in 0..n {
             if i32::from(sc.drop[k]) < LEAST_RISE {
                 continue;
             }
-            gather(&mut sc.drop, &mut sc.queue, tw, k);
-            let line = boom_line(top, &sc.drop, &sc.queue, tw, tstep);
+            gather(&mut sc.drop, &mut sc.queue, tw, k, [0, tw, 0, tw]);
+            let line = match across(&sc.queue, &sc.judged, tw, margin) {
+                Some(judged) => judged.map(|at| sc.lines[at]),
+                None => boom_line(top, &sc.drop, &sc.queue, tw, tstep, false),
+            };
             for &q in &sc.queue {
                 sc.drop[q as usize] = 0;
             }
             if let Some(line) = line {
-                lower(top, class, &line, sc, tw, tstep, &ground);
+                lower(top, class, &line, &sc.queue, tw, tstep, &ground);
                 found += 1;
             }
         }
@@ -119,8 +133,71 @@ pub(super) fn lower_booms(top: &mut [i16], class: &[u8], tw: usize, tstep: i32, 
     })
 }
 
-/// Collects the narrow samples joined to `first` in `queue`, marking each by turning its drop negative.
-fn gather(drop: &mut [i16], queue: &mut Vec<u32>, tw: usize, first: usize) {
+/// Judges the part of each narrow group that both tiles at an edge hold, `ru` in from where their samples end so that
+/// both have the roof to its sides too.
+fn judge_edges(top: &[i16], sc: &mut BoomScratch, tw: usize, tstep: i32, margin: usize, ru: usize) {
+    sc.lines.clear();
+    for axis in 0..2 {
+        sc.judged[axis].clear();
+        sc.judged[axis].resize(tw * tw, 0);
+        if margin <= ru || tw <= margin * 2 {
+            continue;
+        }
+        for edge in [margin, tw - margin] {
+            let (from, to) = (edge - (margin - ru), edge + (margin - ru));
+            let held = if axis == 0 { [from, to, 0, tw] } else { [0, tw, from, to] };
+            let mut gathered: Vec<u32> = Vec::new();
+            for j in held[2]..held[3] {
+                for i in held[0]..held[1] {
+                    let k = j * tw + i;
+                    if i32::from(sc.drop[k]) < LEAST_RISE {
+                        continue;
+                    }
+                    gather(&mut sc.drop, &mut sc.queue, tw, k, held);
+                    gathered.extend_from_slice(&sc.queue);
+                    let along = |q: u32| if axis == 0 { q as usize % tw } else { q as usize / tw };
+                    if !(sc.queue.iter().any(|&q| along(q) < edge) && sc.queue.iter().any(|&q| along(q) >= edge)) {
+                        continue;
+                    }
+                    let mut judged = LEFT;
+                    if let Some(line) = boom_line(top, &sc.drop, &sc.queue, tw, tstep, true)
+                        && sc.lines.len() < 200
+                    {
+                        sc.lines.push(line);
+                        judged = LEFT + sc.lines.len() as u8;
+                    }
+                    for &q in &sc.queue { sc.judged[axis][q as usize] = judged; }
+                }
+            }
+            for q in gathered { sc.drop[q as usize] = -sc.drop[q as usize]; }
+        }
+    }
+}
+
+/// For a group that crosses an edge of the tile, what was judged there: the line of the boom if every crossing is one.
+/// `None` for a group that crosses no edge.
+fn across(group: &[u32], judged: &[Vec<u8>; 2], tw: usize, margin: usize) -> Option<Option<usize>> {
+    let mut line = None;
+    for (axis, judged) in judged.iter().enumerate() {
+        for edge in [margin, tw - margin] {
+            let along = |q: u32| if axis == 0 { q as usize % tw } else { q as usize / tw };
+            if margin == 0 || !(group.iter().any(|&q| along(q) < edge) && group.iter().any(|&q| along(q) >= edge)) {
+                continue;
+            }
+            for &q in group.iter().filter(|&&q| along(q) == edge || along(q) + 1 == edge) {
+                if judged[q as usize] <= LEFT {
+                    return Some(None);
+                }
+                line = line.or(Some(Some((judged[q as usize] - LEFT - 1) as usize)));
+            }
+        }
+    }
+    line
+}
+
+/// Collects the narrow samples joined to `first` in `queue`, marking each by turning its drop negative. It keeps to the
+/// columns and rows `held`: from, to, from, to.
+fn gather(drop: &mut [i16], queue: &mut Vec<u32>, tw: usize, first: usize, held: [usize; 4]) {
     queue.clear();
     queue.push(first as u32);
     drop[first] = -drop[first];
@@ -128,8 +205,8 @@ fn gather(drop: &mut [i16], queue: &mut Vec<u32>, tw: usize, first: usize) {
     while head < queue.len() {
         let k = queue[head] as usize;
         head += 1;
-        for j in (k / tw).saturating_sub(1)..=(k / tw + 1).min(tw - 1) {
-            for i in (k % tw).saturating_sub(1)..=(k % tw + 1).min(tw - 1) {
+        for j in (k / tw).saturating_sub(1).max(held[2])..(k / tw + 2).min(held[3]) {
+            for i in (k % tw).saturating_sub(1).max(held[0])..(k % tw + 2).min(held[1]) {
                 let q = j * tw + i;
                 if drop[q] > 0 {
                     drop[q] = -drop[q];
@@ -140,12 +217,14 @@ fn gather(drop: &mut [i16], queue: &mut Vec<u32>, tw: usize, first: usize) {
     }
 }
 
-/// The line of a group of narrow samples, if the group is a boom.
-fn boom_line(top: &[i16], drop: &[i16], group: &[u32], tw: usize, tstep: i32) -> Option<Line> {
+/// The line of a group of narrow samples, if the group is a boom: 16 m long and 6 m of climb, or for the `part` of one
+/// that both tiles at an edge hold, 6 m long and as steep.
+fn boom_line(top: &[i16], drop: &[i16], group: &[u32], tw: usize, tstep: i32, part: bool) -> Option<Line> {
     let m = tstep as f32 * 0.1;
     let count = group.len() as f32;
-    // Width 5 m at most and 8 m long at least: a group too small to be one needs no fitting.
-    if count * m * m < 8.0 {
+    let least = if part { 6.0 } else { 16.0 };
+    // A group too small to be a boom a metre wide needs no fitting.
+    if count * m * m < least {
         return None;
     }
     let place = |k: u32| ((k as usize % tw) as f32, (k as usize / tw) as f32);
@@ -172,12 +251,10 @@ fn boom_line(top: &[i16], drop: &[i16], group: &[u32], tw: usize, tstep: i32) ->
     if len <= 0.0 {
         return None;
     }
-    let mut line = Line { at, dir: [dx / len, dz / len], reach: [0.0, 0.0] };
+    let line = Line { at, dir: [dx / len, dz / len] };
+    let mut reach = [0.0f32, 0.0f32];
     let (mut ss, mut sh, mut sf, mut h_sum, mut f_sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    let mut border = false;
     for &k in group {
-        let (i, j) = (k as usize % tw, k as usize / tw);
-        border |= i == 0 || j == 0 || i + 1 == tw || j + 1 == tw;
         h_sum += f32::from(top[k as usize]);
         f_sum += f32::from(top[k as usize]) + f32::from(drop[k as usize]); // `drop` is negative in a gathered group
     }
@@ -185,7 +262,7 @@ fn boom_line(top: &[i16], drop: &[i16], group: &[u32], tw: usize, tstep: i32) ->
     let mut hh = 0.0f32;
     for &k in group {
         let (s, _) = line.place((k as usize % tw) as i32, (k as usize / tw) as i32);
-        line.reach = [line.reach[0].min(s), line.reach[1].max(s)];
+        reach = [reach[0].min(s), reach[1].max(s)];
         let h = f32::from(top[k as usize]);
         let f = h + f32::from(drop[k as usize]) - f_mean;
         ss += s * s;
@@ -193,69 +270,82 @@ fn boom_line(top: &[i16], drop: &[i16], group: &[u32], tw: usize, tstep: i32) ->
         sf += s * f;
         hh += (h - h_mean) * (h - h_mean);
     }
-    let long = (line.reach[1] - line.reach[0] + 1.0) * m;
+    let long = (reach[1] - reach[0] + 1.0) * m;
     let wide = count * m * m / long;
-    let climb = (sh / ss).abs() * (line.reach[1] - line.reach[0]);
-    // A tile's 8 m margin holds at least that much of a boom that reaches into the tile itself.
-    let least = if border { 8.0 } else { 16.0 };
+    let climb = (sh / ss).abs() * (reach[1] - reach[0]);
+    let climbs = climb >= SIDE_DROP as f32 * if part { long / 16.0 } else { 1.0 };
     let steady = sh * sh >= 0.81 * ss * hh; // correlation of height and place >= 0.9
     let level_roof = sf.abs() <= 0.2 * sh.abs();
-    (long >= least && wide <= 5.0 && climb >= SIDE_DROP as f32 && steady && level_roof).then_some(line)
+    (long >= least && wide <= 5.0 && long >= 1.5 * wide && climbs && steady && level_roof).then_some(line)
 }
 
-/// Puts the crane along `line` down to the roof beside it: the boom, and past its ends the cab and the tip.
-fn lower(top: &mut [i16], class: &[u8], line: &Line, sc: &mut BoomScratch, tw: usize, tstep: i32, ground: &impl Fn(i32, i32) -> i32) {
+/// Puts a crane down to the roof beside it: the boom, which is `group`, and what is joined to it along its line.
+fn lower(top: &mut [i16], class: &[u8], line: &Line, group: &[u32], tw: usize, tstep: i32, ground: &impl Fn(i32, i32) -> i32) {
     let per_m = 10.0 / tstep as f32;
-    let (body, beside, past) = (4.0 * per_m, 8.0 * per_m, 12.0 * per_m);
-    let (s0, s1) = (line.reach[0] - past, line.reach[1] + past);
-    let ends = [s0, s1].map(|s| [line.at[0] + line.dir[0] * s, line.at[1] + line.dir[1] * s]);
-    let span = |a: usize| {
-        let lo = (ends[0][a].min(ends[1][a]) - beside).floor().max(0.0) as i32;
-        let hi = (ends[0][a].max(ends[1][a]) + beside).ceil().min(tw as f32 - 1.0) as i32;
-        (lo, hi)
+    let (body, beside, past, stretch) = (4.0 * per_m, 7.0 * per_m, 12.0 * per_m, 2.0 * per_m);
+    let place = |k: usize| line.place((k % tw) as i32, (k / tw) as i32);
+    let (mut s0, mut s1) = (f32::MAX, f32::MIN);
+    let mut taken = vec![false; top.len()];
+    for &k in group {
+        let (s, _) = place(k as usize);
+        (s0, s1) = (s0.min(s), s1.max(s));
+        taken[k as usize] = true;
+    }
+    (s0, s1) = (s0 - past, s1 + past);
+    let there = |k: usize| top[k] != NONE && class[k] & CANOPY == 0;
+    // The roof to each side, by stretches of 2 m counted from the line's own middle, each read 2 m up and down the line.
+    let first = (s0 / stretch).floor() as i32;
+    let count = ((s1 / stretch).floor() as i32 - first + 1) as usize;
+    let mut flanks: Vec<[Vec<i16>; 2]> = vec![Default::default(); count];
+    for k in (0..top.len()).filter(|&k| there(k) && !taken[k]) {
+        let (s, d) = place(k);
+        if s < s0 - stretch || s > s1 + stretch || d.abs() <= body || d.abs() > beside {
+            continue;
+        }
+        let at = (s / stretch).floor() as i32 - first;
+        for near in at - 1..=at + 1 {
+            if let Some(flank) = usize::try_from(near).ok().and_then(|near| flanks.get_mut(near)) {
+                flank[usize::from(d > 0.0)].push(top[k]);
+            }
+        }
+    }
+    let roofs: Vec<[Option<i16>; 2]> = flanks.iter_mut().map(|sides| sides.each_mut().map(|side| {
+        let mid = side.len() / 2;
+        (side.len() >= 4).then(|| *side.select_nth_unstable(mid).1)
+    })).collect();
+    let roof_at = |k: usize| {
+        let (s, d) = place(k);
+        let sides = roofs.get(usize::try_from((s / stretch).floor() as i32 - first).ok()?)?;
+        let high = sides.iter().flatten().max().copied()?;
+        Some((high, sides[usize::from(d > 0.0)].unwrap_or(high)))
     };
-    let ((i0, i1), (j0, j1)) = (span(0), span(1));
-    let steps = ((s1 - s0) / (2.0 * per_m)).ceil() as i32;
-    // Read every stretch's roof before any is lowered: each is 2 m long and looks 4 m up and down the line.
-    let mut edits: Vec<(usize, i16)> = Vec::new();
-    for step in 0..steps {
-        let from = s0 + step as f32 * 2.0 * per_m;
-        let to = from + 2.0 * per_m;
-        for f in &mut sc.flank { f.clear(); }
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let k = j as usize * tw + i as usize;
-                let (s, d) = line.place(i, j);
-                if top[k] != NONE && class[k] & CANOPY == 0 && d.abs() > body && d.abs() <= beside
-                    && s >= from - 4.0 * per_m && s < to + 4.0 * per_m
-                {
-                    sc.flank[usize::from(d > 0.0)].push(top[k]);
-                }
-            }
-        }
-        let mut side = [None; 2];
-        for (f, out) in sc.flank.iter_mut().zip(&mut side) {
-            if f.len() >= 4 {
-                let mid = f.len() / 2;
-                *out = Some(*f.select_nth_unstable(mid).1);
-            }
-        }
-        let Some(high) = side.iter().flatten().max().copied() else { continue };
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let k = j as usize * tw + i as usize;
-                let (s, d) = line.place(i, j);
-                if top[k] == NONE || class[k] & CANOPY != 0 || d.abs() > body || s < from || s >= to {
+    let mut crane = group.to_vec();
+    let mut head = 0;
+    while head < crane.len() {
+        let k = crane[head] as usize;
+        let boom = head < group.len();
+        head += 1;
+        for j in (k / tw).saturating_sub(1)..=(k / tw + 1).min(tw - 1) {
+            for i in (k % tw).saturating_sub(1)..=(k % tw + 1).min(tw - 1) {
+                let q = j * tw + i;
+                let (s, d) = place(q);
+                if taken[q] || !there(q) || d.abs() > body || s < s0 || s > s1 {
                     continue;
                 }
-                if i32::from(top[k]) > i32::from(high) + CRANE_OVER {
-                    let beside = i32::from(side[usize::from(d > 0.0)].unwrap_or(high));
-                    let least = (ground(i, j) + LEAST_ROOF).min(i32::from(top[k]));
-                    edits.push((k, beside.max(least) as i16));
+                let joined = boom || (i32::from(top[q]) - i32::from(top[k])).abs() <= CRANE_JOIN;
+                if joined && roof_at(q).is_some_and(|(high, _)| i32::from(top[q]) > i32::from(high) + CRANE_OVER) {
+                    taken[q] = true;
+                    crane.push(q as u32);
                 }
             }
         }
     }
+    let edits: Vec<(usize, i16)> = crane.iter().filter_map(|&k| {
+        let k = k as usize;
+        let (_, roof) = roof_at(k)?;
+        let least = ground((k % tw) as i32, (k / tw) as i32) + LEAST_ROOF;
+        Some((k, i32::from(roof).max(least).min(i32::from(top[k])) as i16))
+    }).collect();
     for (k, v) in edits {
         top[k] = v;
     }
@@ -273,7 +363,7 @@ mod tests {
     }
 
     fn run(top: &mut [i16]) -> usize {
-        lower_booms(top, &vec![0; TW * TW], TW, 5, |_, _| 100)
+        lower_booms(top, &vec![0; TW * TW], TW, 5, 0, |_, _| 100)
     }
 
     /// 25 m long, 2 m wide, climbing from 6 m to 50 m over the roof across the grid's diagonal, on a 4 m cab.
@@ -287,7 +377,7 @@ mod tests {
     #[test]
     fn a_crane_on_open_ground_leaves_the_lowest_roof() {
         let mut top = crane();
-        assert_eq!(lower_booms(&mut top, &vec![0; TW * TW], TW, 5, |_, _| 190), 1);
+        assert_eq!(lower_booms(&mut top, &vec![0; TW * TW], TW, 5, 0, |_, _| 190), 1);
         assert_eq!(top.iter().max(), Some(&212));
     }
 
@@ -314,5 +404,45 @@ mod tests {
             assert_eq!(run(&mut after), 0, "{name} was taken for a boom");
             assert_eq!(after, before, "{name} changed");
         }
+    }
+
+    /// Two tiles of 60 samples side by side, each with the 16 past its edges, over a roof that is 200 high.
+    fn two_tiles(stands: impl Fn(i32, i32) -> i16) -> [Vec<i16>; 2] {
+        const W: i32 = 92;
+        [0, 60].map(|from| {
+            let mut top: Vec<i16> = (0..W * W).map(|k| stands(from + k % W, k / W).max(200)).collect();
+            lower_booms(&mut top, &vec![0; (W * W) as usize], W as usize, 5, 16, |_, _| 100);
+            top
+        })
+    }
+
+    #[test]
+    fn both_tiles_at_an_edge_do_the_same_with_a_boom() {
+        // The edge is at 76. A boom 25 m long ends `past` samples over it, so the second tile holds only its tip.
+        for past in -6..24 {
+            for width in [3, 5] {
+                let tiles = two_tiles(|i, j| {
+                    let s = i - (26 + past);
+                    if (0..50).contains(&s) && (40..40 + width).contains(&j) { (300 + 3 * s) as i16 } else { 200 }
+                });
+                // As drawn, each tile up to the edge: the boom is whole, or gone.
+                let drawn = |i: usize| if i < 76 { tiles[0][41 * 92 + i] } else { tiles[1][41 * 92 + i - 60] };
+                let left = (26 + past..76 + past).filter(|&i| drawn(i as usize) > 200).count();
+                assert!(left == 0 || left == 50, "a boom {past} past the edge, {width} wide, was cut: {left} of 50 left");
+                assert!(left == 0 || (1..4).contains(&past), "a boom {past} past the edge, {width} wide, was left");
+            }
+        }
+        let tip = two_tiles(|i, j| if (30..84).contains(&i) && (40..45).contains(&j) { (300 + 3 * (i - 30)) as i16 } else { 200 });
+        assert!(tip.iter().flatten().all(|&h| h == 200), "a boom 4 m past the edge was left");
+    }
+
+    #[test]
+    fn a_stack_behind_a_boom_stays() {
+        let mut top = crane();
+        for j in 0..6 { for i in 0..6 { top[(62 + j) * TW + 62 + i] = 290; } }
+        let before = top.clone();
+        assert_eq!(run(&mut top), 1);
+        for j in 62..68 { for i in 62..68 { assert_eq!(top[j * TW + i], before[j * TW + i], "stack at {i}, {j}"); } }
+        assert!(top.iter().all(|&h| h == 200 || h == 290));
     }
 }

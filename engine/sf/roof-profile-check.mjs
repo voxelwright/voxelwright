@@ -6,7 +6,7 @@
 //   2. Parapet outline stray & straightness — a flat roof's parapet sits strictly on the 1-cell outline
 //      (`strayCells <= 1.0`) at one uniform height along straight edges (`parapetSpread === 0`).
 //
-// Those two read only roofs fitted as flat. A roof on several levels keeps its scan's shape, so nine of them are looked
+// Those two read only roofs fitted as flat. A roof on several levels keeps its scan's shape, so twelve are looked
 // at by place (`ROOFS` in roof-profile-steps.mjs, #1825; `--roofs` runs these alone, `--tiles` and `--dense` leave them out):
 //   3. No fin: a crane's boom in the lidar is not a wall of roof.
 //   4. Level decks, and everything a metre high still standing where the scan has it.
@@ -449,7 +449,7 @@ async function runMode(modeName, rawMode, measureGeometry) {
 async function lookAtRoofs() {
   const fresh = async () => (await WebAssembly.instantiate(wasmMod, {})).exports
   const [drawn, raw] = [await fresh(), await fresh()]
-  return ROOFS.map(({ name, at: [x, z], level = false }) => {
+  return ROOFS.map(({ name, at: [x, z], level = false, fin = false }) => {
     const key = `${Math.floor(x / level0.size)}_${Math.floor(z / level0.size)}`
     const entry = level0.tiles[key]
     if (!entry) throw Error(`${name}: tile ${key} is not in the release`)
@@ -467,14 +467,14 @@ async function lookAtRoofs() {
       return grid
     })
     const decks = decksOf(seen), fins = finsOf(seen), moved = movedOf(decks, decksOf(scan))
-    const broken = +brokenOf(seen, decks).toFixed(3), lost = +lostOf(seen, scan).toFixed(4)
+    const broken = +brokenOf(seen, decks).toFixed(3), lost = lostOf(seen, scan)
     const wrong = [
-      ...fins.map((f) => `a fin ${f.longM} m long climbs ${f.climbM} m, ${f.overM} m over the roof beside it`),
+      ...(fin ? [] : fins).map((f) => `a fin ${f.longM} m long climbs ${f.climbM} m, ${f.overM} m over the roof beside it`),
       ...(level && broken > MOST_BROKEN ? [`${Math.round(broken * 100)}% of its decks is broken`] : []),
-      ...(lost > MOST_LOST ? [`${(lost * 100).toFixed(1)}% of the roof is a metre or more from its scan`] : []),
+      ...(lost > MOST_LOST ? [`a thing of ${lost} m² is drawn a metre or more from its scan`] : []),
       ...moved.map((d) => `the deck at ${d.at} is gone`),
     ]
-    return { name, tile: key, building: b.bi, decks, broken, judgedLevel: level, lost, wrong }
+    return { name, tile: key, building: b.bi, decks, broken, judgedLevel: level, fins: fins.length, lost, wrong }
   })
 }
 
@@ -483,7 +483,7 @@ let roofsWrong = 0
 if (values.roofs || !(values.tiles || values.dense || values.compare || values.raw)) {
   out.roofs = await lookAtRoofs()
   for (const r of out.roofs) {
-    console.log(`${r.wrong.length ? 'FAIL' : 'ok  '} ${r.name} (${r.tile} #${r.building}): ${r.wrong.join('; ') || `${Math.round(r.broken * 100)}% broken${r.judgedLevel ? '' : ' (not judged)'}, ${(r.lost * 100).toFixed(1)}% lost, no fin`}`)
+    console.log(`${r.wrong.length ? 'FAIL' : 'ok  '} ${r.name} (${r.tile} #${r.building}): ${r.wrong.join('; ') || `${Math.round(r.broken * 100)}% broken${r.judgedLevel ? '' : ' (not judged)'}, ${r.lost} m² lost, ${r.fins ? `${r.fins} fin (not judged)` : 'no fin'}`}`)
     if (r.wrong.length) roofsWrong++
   }
   if (values.check && roofsWrong) {

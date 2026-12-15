@@ -3,7 +3,7 @@
 //
 //   fins    a thin wall of roof that climbs across a building with nothing under it: a crane's boom, caught by the lidar
 //   broken  the part of a roof's decks that is terraces and crumbs: a deck is one height
-//   lost    the part of the roof that stands a metre or more from its own scan: what levelling must not take
+//   lost    the largest thing on the roof that is drawn a metre or more from its own scan: what levelling must not take
 export const STEP = 5 // cells between samples
 const OFF = -1e6 // not roof
 
@@ -107,15 +107,28 @@ export function brokenOf({ g, w, h }, decks) {
   return deck ? broken / deck : 0
 }
 
-/** The part of the roof drawn a metre or more from its scan (`raw`, the same building with fitting off). */
+/**
+ * The largest thing the drawn roof has lost, in square metres: samples that the scan holds at one height over a square
+ * metre or more, all now a metre or more from it. A strip half a metre wide is where a box's edge runs, not a thing.
+ */
 export function lostOf(drawn, raw) {
-  let roof = 0, lost = 0
-  for (let k = 0; k < raw.g.length; k++) {
-    if (raw.g[k] === OFF) continue
-    roof++
-    if (Math.abs(raw.g[k] - drawn.g[k]) >= 10) lost++
+  const { w, h, g } = raw, gone = new Uint8Array(w * h)
+  const moved = (k) => g[k] !== OFF && Math.abs(g[k] - drawn.g[k]) >= 10
+  for (let j = 0; j + 1 < h; j++) for (let i = 0; i + 1 < w; i++) {
+    const at = [j * w + i, j * w + i + 1, (j + 1) * w + i, (j + 1) * w + i + 1], heights = at.map((k) => g[k])
+    if (at.every(moved) && Math.max(...heights) - Math.min(...heights) <= 6) for (const k of at) gone[k] = 1
   }
-  return roof ? lost / roof : 0
+  let largest = 0
+  for (let k = 0; k < w * h; k++) {
+    if (gone[k] !== 1) continue
+    const run = [k]
+    gone[k] = 2
+    for (const q of run) for (const n of [q % w ? q - 1 : -1, (q + 1) % w ? q + 1 : -1, q - w, q + w]) {
+      if (gone[n] === 1) { gone[n] = 2; run.push(n) }
+    }
+    largest = Math.max(largest, run.length)
+  }
+  return largest * (STEP / 10) ** 2
 }
 
 /** The scan's decks of a fifth of the roof or more that are not drawn within 20 cm of where they were, or have shrunk. */
@@ -124,6 +137,7 @@ export const movedOf = (drawn, raw) => raw.filter((r) => r.share >= 0.2 && !draw
 /**
  * Roofs that `--check` looks at by place (cells), whatever kind the fitter gave them. `level` roofs must have level decks;
  * the other reported ones are under construction or cut by a tile's edge, and only their fins and losses are judged.
+ * `fin`: the roof has a tall narrow thing under 16 m long, which is not taken for a boom and stays as scanned.
  */
 export const ROOFS = [
   { name: 'pin 13, west part of the roof under the crane', at: [524914, 699993] },
@@ -133,6 +147,9 @@ export const ROOFS = [
   { name: 'pin 17, north part of the roof under the crane', at: [525005, 700135] },
   { name: 'pin 18, one deck with plant', at: [524681, 698707], level: true },
   { name: 'a second crane', at: [511515, 688605] },
+  { name: 'raised patches on a low roof', at: [480087, 720312] },
+  { name: 'raised patches on a stepped roof', at: [463907, 682232] },
+  { name: 'raised patches on a wide roof', at: [518972, 660587], fin: true },
   { name: 'control: a real stepped roof', at: [503900, 701860] },
   { name: 'control: a real spire', at: [525800, 667420] },
 ]
@@ -142,4 +159,5 @@ export const ROOFS = [
  * or more as broken.
  */
 export const MOST_BROKEN = 0.15
-export const MOST_LOST = 0.02
+/** Square metres. A box 1.5 m square is a thing. */
+export const MOST_LOST = 2

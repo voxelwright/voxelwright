@@ -4,7 +4,7 @@
 //! skylights has none, and used to keep its lidar scan: every deck a patchwork of 10 cm terraces, every box a crumbling
 //! heap. Most of such a roof still lies at a few heights. This finds them and gives each deck its one height. What
 //! stands on a deck and is 1.5 m square or more stays, as a level box or one with a single sloping top, and so does a
-//! 1 m box that stands a metre clear of every deck it touches. What levels do not explain (a dome, a mansard, a pitched wing) stays as scanned.
+//! 1 m box that stands a metre clear of every deck it touches. Nothing that is of one height over such a square is moved. What levels do not explain (a dome, a mansard, a pitched wing) stays as scanned.
 use super::NONE;
 
 /// How far a sample of a deck may lie from its height, in 10 cm cells.
@@ -13,6 +13,8 @@ const JOIN: i32 = 3;
 const DRAIN: i32 = 5;
 /// How far a box only 1 m square must stand over every deck beside it to be more than a smear between them.
 const CLEAR: i32 = 10;
+/// How far two samples side by side on one thing may differ; more is the edge of another thing.
+const STEP: i32 = 6;
 /// The furthest a sample may move. More than this is the edge of a tower, and where that runs is not decided here.
 const MOST_MOVE: i32 = 30;
 const MOST_LEVELS: usize = 12;
@@ -29,6 +31,7 @@ pub(super) struct DeckScratch {
     seen: Vec<bool>,
     group: Vec<u32>,
     heights: Vec<i16>,
+    scan: Vec<i16>,
 }
 
 /// Levels the decks of a roof in place. `heights` is the repaired scan of a `w` wide outline window, NONE where there
@@ -49,6 +52,8 @@ pub(super) fn level_decks(heights: &mut [i16], w: usize, tstep: i32, sc: &mut De
     if decks.is_empty() {
         return false;
     }
+    sc.scan.clear();
+    sc.scan.extend_from_slice(heights);
     sc.label.clear();
     sc.label.extend(heights.iter().map(|&v| {
         if v == NONE { return OUT; }
@@ -59,12 +64,15 @@ pub(super) fn level_decks(heights: &mut [i16], w: usize, tstep: i32, sc: &mut De
         return false;
     }
     let box_least = (9 * a_metre / 4).max(4) as usize; // 1.5 m square
-    each_patch(w, sc, |l| l < LOOSE, |group, label, _| {
+    each_patch(w, sc, |l| l < LOOSE, |_, _| true, |group, label, _| {
         if group.len() < box_least || !is_wide(3, group, w, label) {
             for &k in group { label[k as usize] = LOOSE; }
         }
     });
-    each_patch(w, sc, |l| l == LOOSE, |group, label, sorted| {
+    // Two boxes that touch are two things: a patch ends where the scan steps.
+    let scan = std::mem::take(&mut sc.scan);
+    let one_thing = |a: usize, b: usize| (i32::from(scan[a]) - i32::from(scan[b])).abs() <= STEP;
+    each_patch(w, sc, |l| l == LOOSE, one_thing, |group, label, sorted| {
         if (group.len() >= box_least && is_wide(3, group, w, label))
             || (is_wide(2, group, w, label) && stands_clear(heights, w, group, label, sorted, &decks)) {
             settle_box(heights, w, group, label, sorted, &mut decks);
@@ -74,19 +82,64 @@ pub(super) fn level_decks(heights: &mut [i16], w: usize, tstep: i32, sc: &mut De
     straighten(w, sc);
     // A long shed roof climbs a metre over so many samples that each band looks like a deck. It is not one: more than a
     // few of its samples lie off the height it would get.
-    each_patch(w, sc, |l| l < LOOSE, |group, label, _| {
+    each_patch(w, sc, |l| l < LOOSE, |_, _| true, |group, label, _| {
         let level = decks[label[group[0] as usize] as usize];
         let off = group.iter().filter(|&&k| (i32::from(heights[k as usize]) - level).abs() > DRAIN).count();
         if off * 6 > group.len() {
             for &k in group { label[k as usize] = KEEP; }
         }
     });
-    for (v, &l) in heights.iter_mut().zip(&sc.label) {
-        if l < LOOSE && (i32::from(*v) - decks[l as usize]).abs() <= MOST_MOVE {
+    for ((v, &l), &scanned) in heights.iter_mut().zip(&sc.label).zip(&scan) {
+        if l < LOOSE {
             *v = decks[l as usize] as i16;
         }
+        // The planes of sloping tops are held to it as well.
+        if (i32::from(*v) - i32::from(scanned)).abs() > MOST_MOVE {
+            *v = scanned;
+        }
     }
+    keep_things(heights, &scan, w, sc);
+    sc.scan = scan;
     true
+}
+
+/// Gives back its scan to every thing the decks would have taken: samples of one height over 1.5 m square that moved
+/// more than `STEP`, or over 1 m square that moved `CLEAR`, and what is joined to them and moved as they did.
+fn keep_things(heights: &mut [i16], scan: &[i16], w: usize, sc: &mut DeckScratch) {
+    let n = heights.len();
+    let moved = |heights: &[i16], k: usize| if scan[k] == NONE { 0 } else { (i32::from(heights[k]) - i32::from(scan[k])).abs() };
+    sc.group.clear();
+    sc.seen.clear();
+    sc.seen.resize(n, false);
+    for (side, least) in [(3, STEP + 1), (2, CLEAR)] {
+        for k in 0..n {
+            if moved(heights, k) < least || k % w + side > w || k + (side - 1) * w >= n {
+                continue;
+            }
+            let square = || (0..side * side).map(|at| k + at / side * w + at % side);
+            let (lo, hi) = square().fold((i16::MAX, i16::MIN), |(lo, hi), q| (lo.min(scan[q]), hi.max(scan[q])));
+            if i32::from(hi) - i32::from(lo) <= STEP && square().all(|q| moved(heights, q) >= least) {
+                for q in square() {
+                    if !sc.seen[q] {
+                        sc.seen[q] = true;
+                        sc.group.push(q as u32);
+                    }
+                }
+            }
+        }
+    }
+    let mut head = 0;
+    while head < sc.group.len() {
+        let k = sc.group[head] as usize;
+        head += 1;
+        for q in beside(k, w, n).into_iter().flatten() {
+            if !sc.seen[q] && moved(heights, q) > STEP && (i32::from(scan[q]) - i32::from(scan[k])).abs() <= STEP {
+                sc.seen[q] = true;
+                sc.group.push(q as u32);
+            }
+        }
+    }
+    for &k in &sc.group { heights[k as usize] = scan[k as usize]; }
 }
 
 /// The heights the roof's samples crowd round, most crowded first.
@@ -145,12 +198,12 @@ fn keep_slopes(heights: &[i16], w: usize, decks: &[i32], total: u32, sc: &mut De
     // Levels come most crowded first, so a deck that drains is named after its commonest height.
     let smooth = |a: usize, b: usize| {
         let (all, smooth) = meet[a.min(b)][a.max(b)];
-        if all >= 12 && smooth * 2 > all { smooth } else { 0 }
+        if all >= 12 && smooth * 2 > all { u64::from(smooth) } else { 0 }
     };
     let mut run: [usize; MOST_LEVELS] = std::array::from_fn(|l| l);
     for a in 0..decks.len() {
         for b in a + 1..decks.len() {
-            if run[a] == a && run[b] == b && (decks[a] - decks[b]).abs() <= DRAIN && smooth(a, b).pow(2) * 4 > held[b] {
+            if run[a] == a && run[b] == b && (decks[a] - decks[b]).abs() <= DRAIN && smooth(a, b).pow(2) * 4 > u64::from(held[b]) {
                 run[b] = a;
             }
         }
@@ -164,7 +217,7 @@ fn keep_slopes(heights: &[i16], w: usize, decks: &[i32], total: u32, sc: &mut De
         for b in a + 1..decks.len() {
             if run[a] != run[b] {
                 let along = smooth(a, b).pow(2);
-                for r in [run[a], run[b]] { slope[r] |= along > size[r]; }
+                for r in [run[a], run[b]] { slope[r] |= along > u64::from(size[r]); }
             }
         }
     }
@@ -178,8 +231,8 @@ fn keep_slopes(heights: &[i16], w: usize, decks: &[i32], total: u32, sc: &mut De
     level * 2 >= total
 }
 
-/// Runs `on` for each connected patch of one label that `wanted` picks, with its samples and a buffer to sort in.
-fn each_patch(w: usize, sc: &mut DeckScratch, wanted: impl Fn(u8) -> bool, mut on: impl FnMut(&[u32], &mut [u8], &mut Vec<i16>)) {
+/// Runs `on` for each patch of one label that `wanted` picks, connected where `joined` holds for neighbours, with its samples and a buffer to sort in.
+fn each_patch(w: usize, sc: &mut DeckScratch, wanted: impl Fn(u8) -> bool, joined: impl Fn(usize, usize) -> bool, mut on: impl FnMut(&[u32], &mut [u8], &mut Vec<i16>)) {
     let n = sc.label.len();
     sc.seen.clear();
     sc.seen.resize(n, false);
@@ -196,7 +249,7 @@ fn each_patch(w: usize, sc: &mut DeckScratch, wanted: impl Fn(u8) -> bool, mut o
             let k = sc.group[head] as usize;
             head += 1;
             for q in beside(k, w, n).into_iter().flatten() {
-                if sc.label[q] == l && !sc.seen[q] {
+                if sc.label[q] == l && !sc.seen[q] && joined(k, q) {
                     sc.seen[q] = true;
                     sc.group.push(q as u32);
                 }
@@ -381,6 +434,47 @@ mod tests {
         assert!(level_decks(&mut roof, W, 5, &mut DeckScratch::default()));
         assert!(roof[30 * W + 20] >= 288);
         assert_eq!(heights(&roof).len(), 3, "{:?}", heights(&roof));
+    }
+
+    #[test]
+    fn a_raised_part_of_a_thing_stays() {
+        // A 4 m plant room 1.5 m over its deck, with a 1.5 m square 1.4 m higher in its corner.
+        let before = scan(|i, j| {
+            if (12..15).contains(&i) && (12..15).contains(&j) { return 240; }
+            if (12..20).contains(&i) && (12..20).contains(&j) { return 226; }
+            if i < 30 { 211 } else { 290 }
+        });
+        let mut roof = before.clone();
+        assert!(level_decks(&mut roof, W, 5, &mut DeckScratch::default()));
+        for j in 12..20 { for i in 12..20 {
+            let k = j * W + i;
+            assert!((roof[k] - before[k]).abs() <= 4, "sample {i}, {j} went from {} to {}", before[k], roof[k]);
+        } }
+    }
+
+    #[test]
+    fn a_box_on_a_sloping_top_stays_and_nothing_moves_more_than_3_m() {
+        // A 20 by 30 m top on an 80 m roof, climbing 8 m, with 2.5 m square plant 6.5 m over it.
+        const WIDE: usize = 160;
+        let plant = |i: usize, j: usize| (37..42).contains(&i) && (27..32).contains(&j);
+        let before: Vec<i16> = (0..WIDE * WIDE).map(|k| {
+            let (i, j) = (k % WIDE, k / WIDE);
+            let top = if (10..50).contains(&i) && (10..70).contains(&j) { 300 + 2 * (i - 10) } else if i < 80 { 200 } else { 240 };
+            (top + if plant(i, j) { 65 } else { 0 }) as i16
+        }).collect();
+        let mut roof = before.clone();
+        assert!(level_decks(&mut roof, WIDE, 5, &mut DeckScratch::default()));
+        for (k, (a, b)) in roof.iter().zip(&before).enumerate() {
+            let most = if plant(k % WIDE, k / WIDE) { 6 } else { 30 };
+            assert!((a - b).abs() <= most, "sample {}, {} went from {b} to {a}", k % WIDE, k / WIDE);
+        }
+    }
+
+    #[test]
+    fn a_roof_of_many_meeting_bands_does_not_overflow() {
+        let mut roof: Vec<i16> = (0..200 * 200).map(|k| if (k % 200 + k / 200) % 2 == 0 { 200 } else { 204 }).collect();
+        level_decks(&mut roof, 200, 5, &mut DeckScratch::default());
+        assert!(roof.iter().all(|&h| (200..=204).contains(&h)));
     }
 
     #[test]
