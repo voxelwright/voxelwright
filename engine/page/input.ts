@@ -731,9 +731,16 @@ export function input(
     }
   })
   hsm.onPointerUnlockCancel(cancel)
+  // The BayOS phone is laid over the picture, not beside it (#1823): a click on the world seen past it is not the world's.
+  // Not its press, not its click (the pointer lock is not taken back behind it, which would also send every later
+  // click to the canvas and none to the phone), and not the click that ends a press which began under it, even when
+  // that press itself put the phone away (a tap on the open world stows the sheet on pointer-up, before the click).
+  const overlayOpen = () => hsm.hasModal('phone')
+  let overlayPress = false
   canvas.addEventListener('mousedown', (e) => {
     pressTaken = false
-    if (phone || still()) return
+    overlayPress = overlayOpen()
+    if (overlayPress || phone || still()) return
     if (document.pointerLockElement !== canvas) {
       if (e.button === 0 && lockFailures > 0) dragLook = { startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, moved: false }
       return
@@ -753,7 +760,9 @@ export function input(
     if (e.button === 2 && !phone) releaseAim()
   })
   canvas.addEventListener('click', () => {
-    if (phone || still()) return
+    const underOverlay = overlayPress || overlayOpen()
+    overlayPress = false
+    if (underOverlay || phone || still()) return
     if (suppressClickAfterDrag) { suppressClickAfterDrag = false; return }
     if (document.pointerLockElement === canvas) { if (pressTaken) pressTaken = false; else use() }
     else requestLock()

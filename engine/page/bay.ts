@@ -1471,7 +1471,7 @@ async function cookFormat(level: number, strip: boolean) {
   const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
     b ? sha256(new Uint8Array(b).slice().buffer) : 'none').catch(() => 'none'))
   const build = await cookDigest
-  return survey && build ? `bayc2-1-${+STYLE_C}-${+strip}-${survey}-${build}` : ''
+  return survey && build ? `bayc2-2-${+STYLE_C}-${+strip}-${survey}-${build}` : ''
 }
 
 // ── Local unhashed tile validator + content-hash OPFS reuse (#1655) ──
