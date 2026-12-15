@@ -62,12 +62,28 @@ try {
       size: looksBytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
+    const pal = palette()
     {
-      const pal = palette()
       const mats = materials()
       device.queue.writeBuffer(looksBuf, 0, pal)
       device.queue.writeBuffer(looksBuf, 256 * 16, mats)
     }
+    // Find distinct palette color indices for red, green, blue, yellow, and magenta so Test 1 verifies
+    // actual decoded RGB colors across all 5 AttrPool modes (not just alpha coverage).
+    const pickPal = (scoreFn) => {
+      let best = 16, bestScore = -Infinity
+      for (let i = 16; i < 240; i++) {
+        const r = pal[i * 4], g = pal[i * 4 + 1], b = pal[i * 4 + 2]
+        const s = scoreFn(r, g, b)
+        if (s > bestScore) { bestScore = s; best = i }
+      }
+      return best
+    }
+    const ciRed = pickPal((r, g, b) => r - Math.max(g, b))
+    const ciGreen = pickPal((r, g, b) => g - Math.max(r, b))
+    const ciBlue = pickPal((r, g, b) => b - Math.max(r, g))
+    const ciYellow = pickPal((r, g, b) => Math.min(r, g) - b)
+    const ciMagenta = pickPal((r, g, b) => Math.min(r, b) - g)
     const localLightsBuf = device.createBuffer({
       label: 'sbv-test-lights',
       size: LIGHTS_BYTES,
@@ -78,14 +94,14 @@ try {
     const gF = new Float32Array(gRaw)
     const gU = new Uint32Array(gRaw)
 
-    function writeGlobals(view, size, anchor = [0, 0, 0]) {
+    function writeGlobals(view, size, anchor = [0, 0, 0], maps = sunMaps) {
       gF.fill(0)
       gF.set([view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf], 0)
       gF.set([view.right[0], view.right[1], view.right[2], size[0] / size[1]], 4)
       gF.set([view.up[0], view.up[1], view.up[2], 0], 8)
       gF.set([view.forward[0], view.forward[1], view.forward[2]], 12)
       gU[15] = 3 // levels
-      gF.set(sunMaps.s, 16)
+      gF.set(maps.s, 16)
       gU[19] = 1 // SHADOWS
       gF.set(size, 20)
       gU[22] = 256
@@ -94,16 +110,16 @@ try {
       gF[25] = 1
       gF[26] = 1 // day = 1
       gF[27] = 0 // low = 0
-      gF.set(sunMaps.u, 28)
-      const sunFar = sunMaps.s[0] * anchor[0] + sunMaps.s[1] * anchor[1] + sunMaps.s[2] * anchor[2]
+      gF.set(maps.u, 28)
+      const sunFar = maps.s[0] * anchor[0] + maps.s[1] * anchor[1] + maps.s[2] * anchor[2]
       gF[31] = sunFar
-      gF.set(sunMaps.v, 32)
+      gF.set(maps.v, 32)
       gU[35] = 1 // sunMaps enabled
       for (let k = 0; k < 3; k++) {
         const at = 36 + k * 20
         const cell = 1 << k
         gF[at + 3] = 1 / cell
-        const told = sunMaps.tell(k, anchor)
+        const told = maps.tell(k, anchor)
         const sunAt = 36 + MAX_LEVELS * 20 + k * 12
         gF.set(told.base, sunAt)
         gU.set(told.drawn, sunAt + 4)
@@ -123,8 +139,8 @@ try {
       return sunFar
     }
 
-    // Build unified 4^3 paged brick pool with all 5 AttrPool modes + a masonry block for shadows & perf.
-    const poolWords = new Uint32Array(262144)
+    // Build unified 4^3 paged brick pool with all 5 AttrPool modes + masonry/glass/sparse-LOD volumes.
+    const poolWords = new Uint32Array(524288)
     let cursor = initSyntheticPagedPoolHeader(poolWords)
     const roots = []
     for (let mode = 0; mode < 5; mode++) {
@@ -133,14 +149,23 @@ try {
         cursor,
         [12, 12, 12],
         (x, y, z) => {
-          if (mode === 0) return (36 << 8) | 8 // uniform red brick
-          if (mode === 4) {
-            const ramp = [182, 172, 162, 152]
-            return (ramp[(x + y + z) & 3] << 8) | 0x88
+          if (mode === 0) return (ciRed << 8) | 8 // UNIFORM red
+          if (mode === 1) {
+            const gSet = [ciGreen, ciGreen - 1, ciGreen + 1, ciGreen]
+            return (gSet[(x + y + z) & 3] << 8) | 8 // PALETTE4 green
           }
-          const palIds = [18, 36, 54, 72, 90, 108, 126, 144, 162, 180, 198, 216, 234, 24, 48, 96, 120, 150, 186, 210]
-          const ci = palIds[(x * 3 + y * 5 + z * 7) % palIds.length]
-          return (ci << 8) | (mode === 1 ? 8 : ((x + y) & 1 ? 8 : 7))
+          if (mode === 2) {
+            const bBase = Math.max(16, Math.min(230, ciBlue - 2))
+            return ((bBase + ((x + y * 2 + z) % 5)) << 8) | 8 // PALETTE16 blue
+          }
+          if (mode === 3) {
+            const yBase = Math.max(16, Math.min(230, ciYellow - 1))
+            return ((yBase + ((x + y + z) % 3)) << 8) | 8 // DIRECT yellow
+          }
+          // ENDPOINT (mode 4): magenta ramp
+          const mBase = Math.max(16, Math.min(230, ciMagenta - 1))
+          const ramp = [mBase, mBase + 1, mBase + 2, mBase + 1]
+          return (ramp[(x + y + z) & 3] << 8) | 0x88
         },
         mode,
       )
@@ -155,6 +180,38 @@ try {
     )
     const slabRoot = slabEnc.poolRoot
     cursor = slabEnc.nextCursor
+
+    // Translucent GLASS volume (mat == 11) to verify shadow rays pass through glass (Finding 9).
+    const glassEnc = encodeSyntheticPagedSbv(
+      poolWords,
+      cursor,
+      [16, 16, 16],
+      () => (ciBlue << 8) | 11,
+      0,
+    )
+    const glassRoot = glassEnc.poolRoot
+    cursor = glassEnc.nextCursor
+
+    // Sparse hollow/separated 32x32x32 volume for genuine LOD 0 -> 1 -> 2 -> 3 geometry + depth transitions:
+    //   - Left 16^3 mid-node (x in 0..15): thin 1-voxel checkerboard corner pillars inside 4x4 bricks with hollow interior.
+    //   - Right 16^3 mid-node (x in 16..31): separated thin vertical spar at x=28..29, y=0..15, z=0..3.
+    const sparseLodEnc = encodeSyntheticPagedSbv(
+      poolWords,
+      cursor,
+      [32, 16, 16],
+      (x, y, z) => {
+        if (x < 16) {
+          // Only occupy (x%4 === 0 && y%4 === 0 && z%4 === 0) plus outer corner frame -> sparse voxels in 2^3/4^3/16^3!
+          const onFrame = (x === 0 || x === 15) && (y === 0 || y === 15) && z < 4
+          const onSparseDot = (x === 4 || x === 12) && (y === 4 || y === 12) && z === 2
+          return (onFrame || onSparseDot) ? ((ciRed << 8) | 8) : 0
+        }
+        if (x === 28 && y < 12 && z === 2) return (ciGreen << 8) | 8
+        return 0
+      },
+    )
+    const sparseLodRoot = sparseLodEnc.poolRoot
+    cursor = sparseLodEnc.nextCursor
 
     const poolBuf = device.createBuffer({
       label: 'sbv-test-pool',
@@ -284,7 +341,7 @@ try {
         poolRoot: roots[i],
         lod: 0,
         flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
-        posMetres: [(i - 2) * 2.2, 1.2, 0],
+        posMetres: [-(i - 2) * 2.2, 1.2, 0],
         voxelScale: 0.1,
         quat: i === 2 ? yaw45 : [0, 0, 0, 1],
         localOrigin: [-6, -6, -6],
@@ -331,16 +388,25 @@ try {
       if (cnt === 0) emptyTiles++
       else nonEmptyTiles++
     }
-    // Verify each of the 5 horizontal blocks drew visible colored pixels around its projected center.
+    // Verify each of the 5 horizontal blocks drew visible colored pixels with distinct expected RGB channels.
     const bandHits = [0, 0, 0, 0, 0]
+    const bandRgb = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
-        if (f1.rgba[(y * W + x) * 4 + 3] > 0) {
+        const off = (y * W + x) * 4
+        if (f1.rgba[off + 3] > 0) {
           const band = Math.min(4, Math.floor((x / W) * 5))
           bandHits[band]++
+          bandRgb[band][0] += f1.rgba[off]
+          bandRgb[band][1] += f1.rgba[off + 1]
+          bandRgb[band][2] += f1.rgba[off + 2]
         }
       }
     }
+    const bandMeanRgb = bandRgb.map((s, bi) => {
+      const n = Math.max(1, bandHits[bi])
+      return [s[0] / n, s[1] / n, s[2] / n]
+    })
 
     // ── Test 2: 2-Pass Reversed-Z Hi-Z Occlusion & Same-Frame Pass-2 Disocclusion Recovery ──
     sbv.setVolumes([{
@@ -504,6 +570,7 @@ try {
     const carLitBefore = await sampleCarRoof()
 
     // Place falling Dynamic SBV directly up-sun of the polygon car roof at (0, 10, 0) + sunDir * 40 cells.
+    // Note: NO static `clearSunTiles` / `spoilDynamic` needed — DynamicSbvRenderer preserves & restores clean static depth!
     const overheadPosM = [
       (sunMaps.s[0] * 40) * 0.1,
       (10 + sunMaps.s[1] * 40) * 0.1,
@@ -523,15 +590,32 @@ try {
     }])
     {
       const enc = device.createCommandEncoder()
-      sunMaps.spoilDynamic(sbv.shadowCasterBounds())
-      const refresh = sunMaps.plan([0, 20, 0], 16, true)
-      clearSunTiles(enc, refresh)
       sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
       device.queue.submit([enc.finish()])
     }
     const carShadowed = await sampleCarRoof()
 
-    // Move Dynamic SBV far sideways (+20 m in X) -> old shadow on car roof MUST vanish cleanly!
+    // Finding 2 regression: sub-cell downward movement (0.2 cells) + pure rotation + moving away WITHOUT static tile redraw.
+    // Clean static cache must prevent stale shadow depth accumulation and restore clean sunlight immediately!
+    const rot30 = [0, Math.sin(0.26), 0, Math.cos(0.26)]
+    sbv.setVolumes([{
+      bodyId: 301,
+      regionHandle: 3001,
+      poolRoot: slabRoot,
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+      posMetres: [overheadPosM[0], overheadPosM[1] - 0.02, overheadPosM[2]], // 0.2 cells downward
+      voxelScale: 0.1,
+      quat: rot30,
+      localOrigin: [-8, -8, -8],
+      extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    // Move sideways (+20 m) -> clean static backup restores car roof tile with zero static raytracing!
     sbv.setVolumes([{
       bodyId: 301,
       regionHandle: 3001,
@@ -546,13 +630,194 @@ try {
     }])
     {
       const enc = device.createCommandEncoder()
-      sunMaps.spoilDynamic(sbv.shadowCasterBounds())
-      const refresh = sunMaps.plan([0, 20, 0], 16, true)
-      clearSunTiles(enc, refresh)
       sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
       device.queue.submit([enc.finish()])
     }
     const carRestored = await sampleCarRoof()
+
+    // Disappearing casters (`clear()`) must restore remaining cached tiles and drop hasActiveSunOverlays.
+    sbv.clear()
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const overlaysAfterClear = sbv.hasActiveSunOverlays
+
+    // Finding 9 regression: GLASS (mat == 11) SBV must NOT cast an opaque shadow, while STONE behind it DOES.
+    sbv.setVolumes([{
+      bodyId: 302,
+      regionHandle: 3002,
+      poolRoot: glassRoot,
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+      posMetres: overheadPosM,
+      voxelScale: 0.1,
+      quat: [0, 0, 0, 1],
+      localOrigin: [-8, -8, -8],
+      extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const carUnderGlass = await sampleCarRoof()
+
+    // Place a STONE SBV behind (down-sun of) the GLASS SBV along the same sun ray -> must cast shadow!
+    const behindGlassPosM = [
+      (sunMaps.s[0] * 22) * 0.1,
+      (10 + sunMaps.s[1] * 22) * 0.1,
+      (sunMaps.s[2] * 22) * 0.1,
+    ]
+    sbv.setVolumes([
+      {
+        bodyId: 302,
+        regionHandle: 3002,
+        poolRoot: glassRoot,
+        lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+        posMetres: overheadPosM,
+        voxelScale: 0.1,
+        quat: [0, 0, 0, 1],
+        localOrigin: [-8, -8, -8],
+        extents: [16, 16, 16],
+      },
+      {
+        bodyId: 303,
+        regionHandle: 3003,
+        poolRoot: slabRoot,
+        lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+        posMetres: behindGlassPosM,
+        voxelScale: 0.1,
+        quat: [0, 0, 0, 1],
+        localOrigin: [-8, -8, -8],
+        extents: [16, 16, 16],
+      },
+    ])
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const carBehindGlassStone = await sampleCarRoof()
+
+    // Finding 4 regression: caster 400 cells DOWN-SUN from eye must still cast shadow onto car roof!
+    sbv.clear()
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const farUpSunEye = [sunMaps.s[0] * 400, 20 + sunMaps.s[1] * 400, sunMaps.s[2] * 400]
+    sbv.setVolumes([{
+      bodyId: 304,
+      regionHandle: 3004,
+      poolRoot: slabRoot,
+      lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+      posMetres: overheadPosM,
+      voxelScale: 0.1,
+      quat: [0, 0, 0, 1],
+      localOrigin: [-8, -8, -8],
+      extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: farUpSunEye, sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const carDownSun = await sampleCarRoof()
+
+    // Restore clean sun map before Test 4+.
+    sbv.clear()
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+
+    // Finding 8 regression: 512 sun map sampled by DYNAMIC_SBV_TRACE_WGSL `sunlitSbv` uses runtime textureDimensions(sunMap).
+    const sunMaps512 = new SunMaps(device, 3, normSun, 512)
+    const camTop512 = { eye: [0, 48, -42], ...basis([0, -0.65, 0.76]), tanHalf: 0.55 }
+    sunMaps512.plan(camTop512.eye, 128, true)
+    {
+      const enc = device.createCommandEncoder()
+      for (let L = 0; L < 3; L++) {
+        enc.beginRenderPass({
+          colorAttachments: [{ view: sunMaps512.layers[L], loadOp: 'clear', storeOp: 'store', clearValue: [-1e30, 0, 0, 0] }],
+        }).end()
+      }
+      device.queue.submit([enc.finish()])
+    }
+    const sf512 = writeGlobals(camTop512, size, [0, 0, 0], sunMaps512)
+    const meanLitRgb = (f) => {
+      let s = 0, n = 0
+      for (let i = 0; i < W * H; i++) if (f.rgba[i * 4 + 3] > 0) { s += (f.rgba[i * 4] + f.rgba[i * 4 + 1] + f.rgba[i * 4 + 2]) / 3; n++ }
+      return s / Math.max(1, n)
+    }
+    // Render receiver SBV at (0, 1.2, 0) unshadowed in 512 sun map (looking down at its sunlit +Y top face).
+    sbv.setVolumes([{
+      bodyId: 310, regionHandle: 3010, poolRoot: slabRoot, lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE, posMetres: [0, 1.2, 0], voxelScale: 0.1,
+      quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, camTop512, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps512.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const sbvLit512 = meanLitRgb(await readFrame())
+    // Add overhead caster in 512 sun map directly up-sun of receiver SBV -> receiver top face must darken!
+    sbv.setVolumes([
+      {
+        bodyId: 310, regionHandle: 3010, poolRoot: slabRoot, lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE, posMetres: [0, 1.2, 0], voxelScale: 0.1,
+        quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+      },
+      {
+        bodyId: 311, regionHandle: 3011, poolRoot: slabRoot, lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+        posMetres: [(sunMaps512.s[0] * 35) * 0.1, (20 + sunMaps512.s[1] * 35) * 0.1, (sunMaps512.s[2] * 35) * 0.1],
+        voxelScale: 0.1, quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+      },
+    ])
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps512, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: camTop512.eye, sunFar: sf512 })
+      device.queue.submit([enc.finish()])
+    }
+    // Render only receiver SBV so meanLitRgb measures the receiver's shadowed top face directly.
+    sbv.setVolumes([{
+      bodyId: 310, regionHandle: 3010, poolRoot: slabRoot, lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE, posMetres: [0, 1.2, 0], voxelScale: 0.1,
+      quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, camTop512, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps512.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const sbvShadowed512 = meanLitRgb(await readFrame())
+    sbv.clear()
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps512, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: camTop512.eye, sunFar: sf512 })
+      device.queue.submit([enc.finish()])
+    }
+    sunMaps512.destroy()
+    writeGlobals(cam, size, [0, 0, 0])
     carTex.destroy()
 
     // ── Test 4: Reversed-Z Depth Intersection & Analytic TAA Motion Vectors (Translation + Rotation + Jitter + Teleport) ──
@@ -639,32 +904,20 @@ try {
       }
     }
 
-    // ── Test 5: Coarse Brick LOD Fallback (LOD 0 -> 1 -> 2 -> 3) under Constrained GPU Pool Pressure ──
+    // ── Test 5: Coarse Brick LOD Fallback (LOD 0 -> 1 -> 2 -> 3) on Sparse Hollow/Separated Geometry ──
     const lodResults = []
-    sbv.setVolumes([{
-      bodyId: 501,
-      regionHandle: 5001,
-      poolRoot: slabRoot,
-      lod: 0,
-      flags: DYNAMIC_SBV_FLAGS.ACTIVE,
-      posMetres: [0, 1.2, 6.0], // 140 cells away (> 120 cell critical phone mid threshold -> LOD 3!)
-      voxelScale: 0.1,
-      quat: [0, 0, 0, 1],
-      localOrigin: [-8, -8, -8],
-      extents: [16, 16, 16],
-    }])
     for (const [usedRatio, posZ] of [[0.35, 0.0], [0.80, 0.0], [0.95, 0.0], [0.95, 6.0]]) {
       sbv.setVolumes([{
         bodyId: 501,
         regionHandle: 5001,
-        poolRoot: slabRoot,
+        poolRoot: sparseLodRoot,
         lod: 0,
         flags: DYNAMIC_SBV_FLAGS.ACTIVE,
         posMetres: [0, 1.2, posZ],
         voxelScale: 0.1,
         quat: [0, 0, 0, 1],
-        localOrigin: [-8, -8, -8],
-        extents: [16, 16, 16],
+        localOrigin: [-16, -8, -8],
+        extents: [32, 16, 16],
       }])
       sbv.setPoolPressure(Math.round(usedRatio * 100), 100, true)
       const enc = device.createCommandEncoder()
@@ -677,9 +930,157 @@ try {
       device.queue.submit([enc.finish()])
       const fr = await readFrame()
       const st = sbv.stats()
-      lodResults.push({ ratio: usedRatio, lod: st.maxEffectiveLod, level: st.pressureLevel, demoted: st.demotedCount, covered: fr.covered })
+      let maxD = 0
+      for (let i = 0; i < W * H; i++) if (fr.depth[i] > maxD) maxD = fr.depth[i]
+      lodResults.push({ ratio: usedRatio, lod: st.maxEffectiveLod, level: st.pressureLevel, demoted: st.demotedCount, covered: fr.covered, maxD })
     }
     sbv.setPoolPressure(20, 100, false)
+
+    // ── Test 7: Near-Plane Straddling SBV Overlapping a Farther Visible SBV (Finding 1) ──
+    // Straddling volume covers z in [-96, -79.5] around eye.z = -80 (ends at viewZ = +0.5 < NEAR = 1.0),
+    // while farther visible SBV sits directly behind it at z in [-58, -42] (viewZ = 22..38).
+    // Before Finding 1 fix, the near-clipped hit at t=0 beat the farther SBV and discarded the pixel!
+    sbv.setVolumes([
+      {
+        bodyId: 701, regionHandle: 7001, poolRoot: slabRoot, lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+        posMetres: [0, 1.2, -8.75], // z in [-95.5, -79.5]
+        voxelScale: 0.1, quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+      },
+      {
+        bodyId: 702, regionHandle: 7002, poolRoot: slabRoot, lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+        posMetres: [0, 1.2, -5.0], // z in [-58, -42] -> viewZ = 22 -> expected depth ~ NEAR/22 = 0.0454
+        voxelScale: 0.1, quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+      },
+    ])
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const fNearStraddle = await readFrame()
+    const centerIdx = (H >> 1) * W + (W >> 1)
+    const straddleCenterDepth = fNearStraddle.depth[centerIdx]
+
+    // ── Test 8: Aux-Camera History Preservation (Finding 5), Empty-Frame ID Reuse (Finding 6), & Bottom-Right Tile Overflow (Finding 7) ──
+    const auxCam = { eye: [200, 80, 200], ...basis([-1, -0.3, -1]), tanHalf: 0.7 }
+    // Frame A: main camera sees body 801 at x = 0.
+    sbv.setVolumes([{
+      bodyId: 801, regionHandle: 8001, poolRoot: slabRoot, lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE, posMetres: [0, 1.2, 0], voxelScale: 0.1,
+      quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const hasHiZBeforeAux = sbv.stats().hasPrevHiZ
+    // Interleaved aux-camera draw with preserveHistory: true MUST NOT clobber main-camera pose or Hi-Z history!
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, auxCam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true, preserveHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const hasHiZAfterAux = sbv.stats().hasPrevHiZ
+    // Frame B: main camera sees body 801 moved +0.8 m in X -> must still have real non-sentinel velocity!
+    sbv.setVolumes([{
+      bodyId: 801, regionHandle: 8001, poolRoot: slabRoot, lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE, posMetres: [0.8, 1.2, 0], voxelScale: 0.1,
+      quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: false,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const fAfterAux = await readFrame()
+    let auxVelValid = 0, auxMeanVelPx = 0
+    for (let i = 0; i < W * H; i++) {
+      if (fAfterAux.rgba[i * 4 + 3] > 0 && !isSentinel(fAfterAux, i)) {
+        auxVelValid++
+        auxMeanVelPx += Math.hypot(fAfterAux.velPx[i * 2], fAfterAux.velPx[i * 2 + 1])
+      }
+    }
+    auxMeanVelPx /= Math.max(1, auxVelValid)
+
+    // Finding 6 regression: empty transition (`clear()`) then reappearing with the SAME bodyId 801 -> MUST emit (2, 2) sentinel!
+    sbv.clear()
+    sbv.setVolumes([{
+      bodyId: 801, regionHandle: 8001, poolRoot: slabRoot, lod: 0,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE, posMetres: [-0.6, 1.2, 0], voxelScale: 0.1,
+      quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: false,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const fReappear = await readFrame()
+    let reappearSentinels = 0
+    for (let i = 0; i < W * H; i++) {
+      if (fReappear.rgba[i * 4 + 3] > 0 && isSentinel(fReappear, i)) reappearSentinels++
+    }
+
+    // Finding 7 regression: 18 overlapping SBVs in the bottom-right corner tile (tilesX-1, tilesY-1) ->
+    // triggers SBV_TILE_STRIDE (16) overflow fallback with zero OOB read / zero WebGPU validation errors!
+    const overflowVols = []
+    for (let i = 0; i < 18; i++) {
+      overflowVols.push({
+        bodyId: 900 + i,
+        regionHandle: 9000 + i,
+        poolRoot: slabRoot,
+        lod: 0,
+        flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+        // Bottom-right corner of frustum at d = 80 cells (cam.right = (-1, 0, 0)): x = -58.6, y = -32
+        posMetres: [-5.4 - (i % 3) * 0.05, -2.8 - Math.floor(i / 6) * 0.05, (i % 6) * 0.25],
+        voxelScale: 0.1,
+        quat: [0, 0, 0, 1],
+        localOrigin: [-8, -8, -8],
+        extents: [16, 16, 16],
+      })
+    }
+    sbv.setVolumes(overflowVols)
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const fOverflow = await readFrame()
+    const binsOverflow = await sbv.readTileBins()
+    const lastTileIdx = binsOverflow.tilesX * binsOverflow.tilesY - 1
+    const lastTileBinCount = binsOverflow.words[lastTileIdx * SBV_TILE_STRIDE]
 
     // ── Test 6: Honest Paced GPU Frame-Time Benchmark (`pace()`) — 16 Falling Chunks vs `pieces.ts` ──
     const benchW = 640, benchH = 360
@@ -790,6 +1191,7 @@ try {
         nonEmptyTiles,
         totalTiles,
         bandHits,
+        bandMeanRgb,
       },
       t2: {
         occCovered: fOccluded.covered,
@@ -801,7 +1203,17 @@ try {
         disPass2Vis: cullDisoccluded.pass2Visible,
         disActiveTiles2: cullDisoccluded.activeTilesPass2,
       },
-      t3: { carLitBefore, carShadowed, carRestored },
+      t3: {
+        carLitBefore,
+        carShadowed,
+        carRestored,
+        overlaysAfterClear,
+        carUnderGlass,
+        carBehindGlassStone,
+        carDownSun,
+        sbvLit512,
+        sbvShadowed512,
+      },
       t4: {
         m0Covered: m0.covered,
         m0Sentinel,
@@ -822,15 +1234,35 @@ try {
         piecesMs: pacedPieces.ms,
         destroyed: sbv.stats().destroyed && benchSbv.stats().destroyed,
       },
+      t7: {
+        straddleCovered: fNearStraddle.covered,
+        straddleCenterDepth,
+      },
+      t8: {
+        hasHiZBeforeAux,
+        hasHiZAfterAux,
+        auxVelValid,
+        auxMeanVelPx,
+        reappearCovered: fReappear.covered,
+        reappearSentinels,
+        lastTileBinCount,
+        overflowCovered: fOverflow.covered,
+      },
     }
   })
 
   check(result.gpuError === null, `zero WebGPU validation errors (${result.gpuError ?? 'ok'})`)
 
-  // Test 1 checks
+  // Test 1 checks (coverage + distinct decoded RGB per AttrPool tier)
+  const [c0, c1, c2, c3, c4] = result.t1.bandMeanRgb
+  const colorsDistinct = c0[0] > c0[1] && c0[0] > c0[2] // band 0 (UNIFORM): red
+    && c1[1] > c1[0] && c1[1] > c1[2] // band 1 (PALETTE4): green
+    && c2[2] > c2[0] && c2[2] > c2[1] // band 2 (PALETTE16): blue
+    && c3[0] > c3[2] && c3[1] > c3[2] // band 3 (DIRECT): yellow
+    && c4[0] > c4[1] && c4[2] > c4[1] // band 4 (ENDPOINT): magenta
   check(
-    result.t1.pass1Visible === 5 && result.t1.culledStatus5 === 0 && result.t1.bandHits.every(n => n > 20),
-    `all 5 AttrPool tiers + rotated OBB raytraced cleanly; off-screen SBV frustum-culled (bands=[${result.t1.bandHits.join(',')}])`,
+    result.t1.pass1Visible === 5 && result.t1.culledStatus5 === 0 && result.t1.bandHits.every(n => n > 20) && colorsDistinct,
+    `all 5 AttrPool tiers decoded distinct authored RGB + rotated OBB; off-screen culled (bands=[${result.t1.bandHits.join(',')}])`,
   )
   check(
     result.t1.activeTilesPass1 === result.t1.nonEmptyTiles && result.t1.emptyTiles > result.t1.totalTiles * 0.4,
@@ -853,8 +1285,20 @@ try {
     `moving Dynamic SBV cast real sun shadow onto polygon car paint (lit=${result.t3.carLitBefore.toFixed(3)} -> shadow=${result.t3.carShadowed.toFixed(3)})`,
   )
   check(
-    Math.abs(result.t3.carRestored - result.t3.carLitBefore) < 0.02,
-    `moving SBV away restored polygon car to full sunlight with zero shadow trail (${result.t3.carRestored.toFixed(3)})`,
+    Math.abs(result.t3.carRestored - result.t3.carLitBefore) < 0.02 && result.t3.overlaysAfterClear === false,
+    `sub-cell motion + sideways move restored clean static sunlight via static cache with zero trails (${result.t3.carRestored.toFixed(3)})`,
+  )
+  check(
+    result.t3.carUnderGlass > 0.85 && result.t3.carBehindGlassStone < result.t3.carLitBefore * 0.45,
+    `GLASS SBV passed sun rays cleanly (${result.t3.carUnderGlass.toFixed(3)}) while STONE behind glass cast shadow (${result.t3.carBehindGlassStone.toFixed(3)})`,
+  )
+  check(
+    result.t3.carDownSun < result.t3.carLitBefore * 0.45,
+    `caster 400 cells down-sun of eye still cast shadow accurately (${result.t3.carDownSun.toFixed(3)})`,
+  )
+  check(
+    result.t3.sbvLit512 > 20 && result.t3.sbvShadowed512 < result.t3.sbvLit512 * 0.72,
+    `512 sun map sampled accurately via runtime textureDimensions (${result.t3.sbvLit512.toFixed(1)} -> ${result.t3.sbvShadowed512.toFixed(1)})`,
   )
 
   // Test 4 checks
@@ -879,17 +1323,42 @@ try {
     `reversed-Z hardware depth intersection occludes left half cleanly (left=${result.t4.clipLeft}, right=${result.t4.clipRight})`,
   )
 
-  // Test 5 checks
+  // Test 5 checks (sparse hollow/separated geometry across LOD 0 -> 1 -> 2 -> 3)
   const lodSeq = result.t5.map(r => r.lod).join(',')
+  const sparseExpansionOk = result.t5[0].covered > 5
+    && result.t5[1].covered > result.t5[0].covered
+    && result.t5[2].covered >= result.t5[1].covered
+    && result.t5[3].covered > 20
+    && result.t5.every(r => r.maxD > 0.005 && r.maxD < 0.03)
   check(
-    lodSeq === '0,1,2,3' && result.t5.every(r => r.covered > 40),
-    `constrained pool-pressure fallback stepped cleanly across LOD [${lodSeq}] with intact silhouettes (${result.t5.map(r => r.covered).join(',')} px)`,
+    lodSeq === '0,1,2,3' && sparseExpansionOk,
+    `sparse hollow geometry stepped across LOD [${lodSeq}] with expected fill/depth progression (${result.t5.map(r => r.covered).join(',')} px)`,
   )
 
   // Test 6 checks
   check(
     Number.isFinite(result.t6.sbvMs) && result.t6.sbvMs > 0 && result.t6.sbvMs < 16.6 && result.t6.destroyed,
     `paced 16-chunk benchmark: Dynamic SBV ${result.t6.sbvMs.toFixed(3)} ms vs pieces.ts ${result.t6.piecesMs.toFixed(3)} ms (ratio ${(result.t6.sbvMs / Math.max(0.001, result.t6.piecesMs)).toFixed(2)}x), teardown clean`,
+  )
+
+  // Test 7 checks (Finding 1: near-plane straddling SBV)
+  check(
+    result.t7.straddleCovered > 100 && result.t7.straddleCenterDepth > 0.03 && result.t7.straddleCenterDepth < 0.06,
+    `near-plane straddling SBV did not erase farther visible SBV (px=${result.t7.straddleCovered}, centerZ=${result.t7.straddleCenterDepth.toFixed(4)})`,
+  )
+
+  // Test 8 checks (Findings 5, 6, 7)
+  check(
+    result.t8.hasHiZBeforeAux && result.t8.hasHiZAfterAux && result.t8.auxVelValid > 100 && result.t8.auxMeanVelPx > 3.0,
+    `aux-camera preserveHistory kept main-camera Hi-Z & TAA velocity intact (valid=${result.t8.auxVelValid}, meanVel=${result.t8.auxMeanVelPx.toFixed(2)} px)`,
+  )
+  check(
+    result.t8.reappearCovered > 100 && result.t8.reappearSentinels === result.t8.reappearCovered,
+    `reappearing body ID after clear() emitted (2,2) TAA sentinel (${result.t8.reappearSentinels}/${result.t8.reappearCovered})`,
+  )
+  check(
+    result.t8.lastTileBinCount === 16 && result.t8.overflowCovered > 20,
+    `bottom-right tile overflow (18 overlapping SBVs) rendered cleanly with zero OOB read (binCount=${result.t8.lastTileBinCount}, px=${result.t8.overflowCovered})`,
   )
 
   await page.close()

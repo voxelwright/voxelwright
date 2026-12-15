@@ -543,7 +543,7 @@ export function encodeSyntheticPagedSbv(
                     if (cy > bHiY) bHiY = cy
                     if (cz > bHiZ) bHiZ = cz
                     if (firstKind === 0) firstKind = k
-                    if ((k & 15) === 11) hasTrans = true
+                    if ((k & 15) === 11 || (k & 15) === 12) hasTrans = true
                     kinds[bit] = k
                     const attr = encodePagedSurfaceAttr(k, pool)
                     attrs[bit] = attr

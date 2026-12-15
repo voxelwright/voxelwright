@@ -75,9 +75,6 @@ export function tendSunTiles(st: MarchState, encoder: GPUCommandEncoder, rawView
   const anchor = tell(st, view, [1, 1], 0, 0)
   const sbv = st.world.options.pagedCore ? (st.extDynamicSbv ?? st.ownedDynamicSbv) : null
   const sbvBounds = sbv && sbv.count > 0 ? sbv.shadowCasterBounds() : null
-  if (st.world.options.pagedCore) {
-    st.sunMaps.spoilDynamic(sbvBounds ?? [])
-  }
   const tiles = st.sunMaps.plan(view.eye, Math.min(useCompute ? MAX_SUN_TILES : SUN_TILES_A_FRAME, most), ready)
   let updated = 0
   if (tiles.length) {
@@ -103,8 +100,9 @@ export function tendSunTiles(st: MarchState, encoder: GPUCommandEncoder, rawView
       updated = tiles.length
     }
   }
-  // Composite active Dynamic SBV moving shadows directly into `sunMaps.texture` (sampled by polygon cars and world).
-  if (sbv && sbvBounds && sbvBounds.length > 0 && typeof encoder.beginComputePass === 'function') {
+  // Composite active Dynamic SBV moving shadows directly into `sunMaps.texture` (preserving and restoring
+  // clean static depth via `sunStaticCacheTex` without starving ordinary `sunMaps.plan` tiles, #1776).
+  if (sbv && ((sbvBounds && sbvBounds.length > 0) || sbv.hasActiveSunOverlays) && typeof encoder.beginComputePass === 'function') {
     const pagedStats = st.world.paged?.stats
     if (pagedStats) sbv.setPoolPressure(pagedStats.committedBytes, st.world.poolBuffer.size)
     sbv.castSunShadows(encoder, st.sunMaps, {

@@ -138,6 +138,8 @@ export interface MarcherDrawExtra {
   readonly dt?: number
   /** Pure Studio Podium fast-path (#584): replaces 3D octree beam+vis+GTAO+GI+ReSTIR with analytic floor visibility. */
   readonly podiumActive?: boolean
+  /** True for auxiliary camera renders (`renderAuxView`) so stateful sub-renderers keep main-camera TAA/Hi-Z history intact. */
+  readonly preserveHistory?: boolean
 }
 
 export interface SkylineRadianceFeed {

@@ -10,7 +10,7 @@
 import { DYNAMIC_SBV_DESC_WGSL } from './dynamic-sbv-desc.ts'
 import { HIZ_OCCLUSION_WGSL } from './hiz-cull.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
-import { GLOBALS, LIGHT, SUNLIT } from './march/wgsl-lib.ts'
+import { GLOBALS, LIGHT } from './march/wgsl-lib.ts'
 import { pagedWgsl } from './paged-bricks-wgsl.ts'
 
 /** Shared uniform and metadata structs bound by Dynamic SBV cull, bin, and trace shaders. */
@@ -404,20 +404,33 @@ fn sbvMeetBox(bLo: vec3f, bHi: vec3f, ro: vec3f, invRd: vec3f) -> vec4f {
   return vec4f(nearV, tExit);
 }
 
-fn sbvEntryNormal(nearV: vec3f, enterT: f32, negSign: vec3f) -> vec3f {
+fn sbvEntryNormal(nearV: vec3f, enterT: f32, negSign: vec3f, localRd: vec3f) -> vec3f {
+  let maxNear = max(nearV.x, max(nearV.y, nearV.z));
+  if (enterT > maxNear + 1e-4) {
+    return normalize(-localRd);
+  }
   if (nearV.x >= enterT - 1e-5) { return vec3f(negSign.x, 0.0, 0.0); }
   if (nearV.y >= enterT - 1e-5) { return vec3f(0.0, negSign.y, 0.0); }
   return vec3f(0.0, 0.0, negSign.z);
 }
 
+// Matches march-trace/core.ts shadow material rules for overlay levels 0..1:
+// air (0), GLASS (mat == 11), and FINE WATER ((kind & 79) == 76) do not cast opaque sun shadows.
+fn sbvCastsShadow(kind: u32) -> bool {
+  let mat = kind & 15u;
+  return mat != 0u && mat != 11u && (kind & 79u) != 76u;
+}
+
 // Traces a ray in anchor-relative world cells (ro, rd) against one Dynamic SBV in pool.
-// Returns hit distance t in world cells (<= maxWorldT), local voxel position, local face normal,
+// Starts at minWorldT (e.g. NEAR / dot(rd, forward) for primary rays) and stops at maxWorldT.
+// Returns hit distance t in world cells, local voxel position, local face normal,
 // and decoded 32-bit SurfaceAttr / 16-bit Kind. Single-exit inner traversal for fast Metal compile.
 fn traceDynamicSbv(
   desc: DynamicSbvDesc,
   sbvInfo: DynamicSbvMeta,
   ro: vec3f,
   rd: vec3f,
+  minWorldT: f32,
   maxWorldT: f32,
   lodOverride: u32,
   shadowOnly: bool,
@@ -449,10 +462,11 @@ fn traceDynamicSbv(
   let ahead = max(sign(localRd), vec3f(0.0));
   let toward = vec3i(sign(localRd));
 
+  let minLocalT = max(0.0, minWorldT) * invCellScale;
   let maxLocalT = maxWorldT * invCellScale;
   let boxMax = vec3f(min(ext, vec3u(64u)));
   let outerM = sbvMeetBox(vec3f(0.0), boxMax, localRo, invRd);
-  let outerEnter = max(max(outerM.x, max(outerM.y, outerM.z)), 0.0);
+  let outerEnter = max(max(outerM.x, max(outerM.y, outerM.z)), minLocalT);
   let outerExit = min(outerM.w, maxLocalT);
   if (outerEnter >= outerExit) {
     return res;
@@ -461,11 +475,11 @@ fn traceDynamicSbv(
   // Uniform whole-volume shortcut (bit 31 set, low 16 bits = Kind).
   if ((root & SBV_UNIFORM_BIT) != 0u) {
     let k = root & 0xffffu;
-    if (k != 0u) {
+    if (k != 0u && (!shadowOnly || sbvCastsShadow(k))) {
       res.hit = true;
       res.t = outerEnter * cellScale;
       res.localPos = localRo + localRd * outerEnter;
-      res.localNormal = sbvEntryNormal(outerM.xyz, outerEnter, negSign);
+      res.localNormal = sbvEntryNormal(outerM.xyz, outerEnter, negSign, localRd);
       res.kind = k;
       res.attr = select(pagedUniform(k), 0u, shadowOnly);
       res.steps = 1u;
@@ -492,7 +506,7 @@ fn traceDynamicSbv(
   let rHiI = max(rLoI, vec3i(rHi) - vec3i(1));
   let eps = 0.002;
   var t = rEnter;
-  var n = sbvEntryNormal(rM.xyz, rEnter, negSign);
+  var n = sbvEntryNormal(rM.xyz, rEnter, negSign, localRd);
   var found = false;
   var hitAttr = 0u;
   var hitKind = 0u;
@@ -523,12 +537,12 @@ fn traceDynamicSbv(
       let mEnter = max(mMeet.x, max(mMeet.y, mMeet.z));
       if (mMeet.w > max(mEnter, t)) {
         if (mEnter > t) {
-          n = sbvEntryNormal(mMeet.xyz, mEnter, negSign);
+          n = sbvEntryNormal(mMeet.xyz, mEnter, negSign, localRd);
           t = mEnter;
         }
         if (lodOverride >= 3u || (midInfo & SBV_UNIFORM_BIT) != 0u) {
           let mk = midInfo & 0xffffu;
-          if (mk != 0u) {
+          if (mk != 0u && (!shadowOnly || sbvCastsShadow(mk))) {
             found = true;
             hitKind = mk;
             hitAttr = select(pagedUniform(mk), 0u, shadowOnly);
@@ -553,14 +567,18 @@ fn traceDynamicSbv(
             let bEnter = max(bMeet.x, max(bMeet.y, bMeet.z));
             if (bMeet.w > max(bEnter, t)) {
               if (bEnter > t) {
-                n = sbvEntryNormal(bMeet.xyz, bEnter, negSign);
+                n = sbvEntryNormal(bMeet.xyz, bEnter, negSign, localRd);
                 t = bEnter;
               }
+              let brickOpaque = (bInfo & 0x30000000u) == 0u;
+              let brickRepKind = bInfo & 0xffffu;
               if (lodOverride == 2u || (bInfo & SBV_UNIFORM_BIT) != 0u) {
-                found = true;
-                hitAttr = select(pool[brickAddr + 4u], 0u, shadowOnly);
-                hitKind = bInfo & 0xffffu;
-              } else if (lodOverride == 1u) {
+                if (!shadowOnly || brickOpaque || sbvCastsShadow(brickRepKind)) {
+                  found = true;
+                  hitAttr = select(pool[brickAddr + 4u], 0u, shadowOnly);
+                  hitKind = brickRepKind;
+                }
+              } else if (lodOverride == 1u && (!shadowOnly || brickOpaque)) {
                 // LOD 1: 2x2x2 sub-brick octant stepping (single bitmask op per octant, zero AttrPool reads).
                 let occLo = pool[brickAddr];
                 let occHi = pool[brickAddr + 1u];
@@ -574,7 +592,7 @@ fn traceDynamicSbv(
                   if ((octWord & octMask) != 0u) {
                     found = true;
                     hitAttr = select(pool[brickAddr + 4u], 0u, shadowOnly);
-                    hitKind = bInfo & 0xffffu;
+                    hitKind = brickRepKind;
                     break;
                   }
                   if (side.x <= side.y && side.x <= side.z) {
@@ -593,7 +611,7 @@ fn traceDynamicSbv(
                   advanced = true;
                 }
               } else {
-                // LOD 0: Exact 1x1x1 voxel 64-bit bitmask HDDA inside the 4^3 brick.
+                // LOD 0 (and shadow rays through translucent/mixed bricks): Exact 1x1x1 voxel 64-bit bitmask HDDA.
                 let occLo = pool[brickAddr];
                 let occHi = pool[brickAddr + 1u];
                 var vc = clamp(vec3i(floor(localRo + localRd * (t + eps))), kBrick * 4, kBrick * 4 + vec3i(3));
@@ -603,14 +621,23 @@ fn traceDynamicSbv(
                   let lcc = vec3u(vc) & vec3u(3u);
                   let vBit = lcc.x + 4u * lcc.z + 16u * lcc.y;
                   if (sbvHasBit(occLo, occHi, vBit)) {
-                    found = true;
                     if (!shadowOnly) {
+                      found = true;
                       hitAttr = pagedAttr(brickAddr, vBit);
                       hitKind = pagedKind(brickAddr, vBit);
+                      break;
+                    } else if (brickOpaque) {
+                      found = true;
+                      hitKind = brickRepKind;
+                      break;
                     } else {
-                      hitKind = bInfo & 0xffffu;
+                      let kv = pagedKind(brickAddr, vBit);
+                      if (sbvCastsShadow(kv)) {
+                        found = true;
+                        hitKind = kv;
+                        break;
+                      }
                     }
-                    break;
                   }
                   if (side.x <= side.y && side.x <= side.z) {
                     t = side.x; side.x += each.x; vc.x += toward.x; n = vec3f(negSign.x, 0.0, 0.0);
@@ -686,7 +713,45 @@ struct SbvLooks { palette: array<vec4f, 256>, material: array<SbvMaterial, 16> }
 
 ${pagedWgsl('pool')}
 ${SBV_CORE_TRACE_WGSL}
-${SUNLIT}
+
+// Runtime-dimensioned sun shadow sampler matching wgsl-lib.ts sunlitText(false) without baking
+// module-load SUN_SIDE, so setSunSide(512) / setSunSide(1024) always use the bound sunMap dimensions.
+fn sunlitSbv(p: vec3f, n: vec3f, level: u32) -> f32 {
+  let sunSide = i32(textureDimensions(sunMap).x);
+  let wrap = vec2i(sunSide - 1);
+  let tilesSide = u32(sunSide >> 6);
+  let aroundLimit = f32(((sunSide >> 6) >> 1) - 1) * 64.0 - 2.0;
+  let pU = dot(p, g.sunU);
+  let pV = dot(p, g.sunV);
+  let pS = dot(p, g.sun) + g.sunFar;
+  let nU = dot(n, g.sunU);
+  let nV = dot(n, g.sunV);
+  let nS = dot(n, g.sun);
+  let eU = dot(g.eye, g.sunU);
+  let eV = dot(g.eye, g.sunV);
+  for (var L = level; L < g.levels; L++) {
+    let scale = g.level[L].scale;
+    let uv = vec2f(pU * scale + 0.6 * nU, pV * scale + 0.6 * nV);
+    let eye = vec2f(eU * scale, eV * scale);
+    if (any(abs(uv - eye) > vec2f(aroundLimit))) { continue; }
+    let sl = g.sunLevel[L];
+    let at = (vec2i(floor(uv + sl.base)) + sunSide) & wrap;
+    let tile = u32(at.x >> 6) + tilesSide * u32(at.y >> 6);
+    let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+    if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
+    let d = pS + (0.6 * nS + 0.35) / scale;
+    let between = uv + sl.base - 0.5;
+    let low = vec2i(floor(between)) + sunSide;
+    let f = fract(between);
+    let s00 = step(textureLoad(sunMap, low & wrap, L, 0).r, d);
+    let s10 = step(textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r, d);
+    let s01 = step(textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r, d);
+    let s11 = step(textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r, d);
+    return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+  }
+  return -1.0;
+}
+
 ${LIGHT}
 ${localLightsEval()}
 
@@ -758,6 +823,9 @@ fn evalSbvTilePixel(fragPos: vec2f, tileIdx: u32) -> SbvPixelResult {
   var rd = normalize(forward + right * (ndc.x * tanHalf * aspect) - up * (ndc.y * tanHalf));
   rd = select(rd, vec3f(1e-5), abs(rd) < vec3f(1e-5));
 
+  let cosView = max(dot(rd, forward), 1e-4);
+  let minWorldT = (SBV_NEAR + 1e-3) / cosView;
+
   var bestT = 1e20;
   var bestIdx = 0u;
   var bestHit: SbvHit;
@@ -766,11 +834,16 @@ fn evalSbvTilePixel(fragPos: vec2f, tileIdx: u32) -> SbvPixelResult {
   let isOverflow = binCount >= SBV_TILE_STRIDE;
   let loopLimit = select(binCount, min(cullState.activeVisibleCount, SBV_MAX_ACTIVE), isOverflow);
   for (var i = 0u; i < loopLimit; i++) {
-    let sbvIdx = select(tileBins[binBase + 1u + i], cullState.visibleIdx[i], isOverflow);
+    var sbvIdx = 0u;
+    if (isOverflow) {
+      sbvIdx = cullState.visibleIdx[i];
+    } else {
+      sbvIdx = tileBins[binBase + 1u + i];
+    }
     let desc = descs[sbvIdx];
     let sbvInfo = metas[sbvIdx];
     let effLod = bitcast<u32>(sbvInfo.aabbMinLod.w) & SBV_LOD_MASK;
-    let h = traceDynamicSbv(desc, sbvInfo, eye, rd, bestT, effLod, false);
+    let h = traceDynamicSbv(desc, sbvInfo, eye, rd, minWorldT, bestT, effLod, false);
     if (h.hit && h.t < bestT) {
       bestT = h.t;
       bestIdx = sbvIdx;
@@ -808,7 +881,7 @@ fn evalSbvTilePixel(fragPos: vec2f, tileIdx: u32) -> SbvPixelResult {
 
   var direct = max(dot(worldN, g.sun), 0.0);
   if (direct > 0.0) {
-    let sunny = sunlit(worldHit, worldN, 0u);
+    let sunny = sunlitSbv(worldHit, worldN, 0u);
     if (sunny >= 0.0) {
       direct *= sunny;
     }
@@ -839,7 +912,7 @@ fn evalSbvTilePixel(fragPos: vec2f, tileIdx: u32) -> SbvPixelResult {
   res.hit = true;
   res.color = vec4f(max(col, vec3f(0.0)), 1.0);
   res.velocity = vel;
-  res.depth = SBV_NEAR / viewZ;
+  res.depth = clamp(SBV_NEAR / viewZ, 0.0, 0.999999);
   return res;
 }
 
@@ -890,7 +963,7 @@ struct SbvSunTileDesc {
   slotX: u32,
   slotY: u32,
   fineSunMask: u32,
-  pad: u32,
+  cacheLayer: u32,
 }
 
 struct SbvSunUniforms {
@@ -923,7 +996,7 @@ fn cs_sbv_sun_overlay(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let tile = sunU.tiles[gid.z];
-  let staticDist = textureLoad(sunStaticScratch, vec2i(i32(gid.x), i32(gid.y)), i32(gid.z), 0).r;
+  let staticDist = textureLoad(sunStaticScratch, vec2i(i32(gid.x), i32(gid.y)), i32(tile.cacheLayer), 0).r;
 
   let sunDir = sunU.sunDirFar.xyz;
   let sunFar = sunU.sunDirFar.w;
@@ -947,7 +1020,7 @@ fn cs_sbv_sun_overlay(@builtin(global_invocation_id) gid: vec3u) {
     let desc = descs[idx];
     let sbvInfo = metas[idx];
     let effLod = bitcast<u32>(sbvInfo.aabbMinLod.w) & SBV_LOD_MASK;
-    let h = traceDynamicSbv(desc, sbvInfo, ro, rd, bestT, effLod, true);
+    let h = traceDynamicSbv(desc, sbvInfo, ro, rd, 0.0, bestT, effLod, true);
     if (h.hit && h.t < bestT) {
       bestT = h.t;
       anyHit = true;

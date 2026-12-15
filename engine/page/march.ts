@@ -886,6 +886,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         st.self.draw(encoder, to, view, flags, time, undefined, options?.only, options?.clip, {
           ...options?.extra,
           resetHistory: true,
+          preserveHistory: true,
         })
       } finally {
         restoreMainState(st, saved)

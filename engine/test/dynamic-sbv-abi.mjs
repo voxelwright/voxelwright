@@ -235,6 +235,75 @@ check(
   sunMaps.recordDynamicShadowTiles(tilesB)
   const dirtiedClear = sunMaps.spoilDynamic([])
   check(dirtiedClear >= tilesB.length, `clearing all casters dirtied ${dirtiedClear} tiles to restore clean static shadows`)
+
+  // Sub-cell downward movement (0.2 cells) triggers spoilDynamic and tileStaticGen increments on static plan().
+  sunMaps.plan([0, 20, 0], 16, true)
+  const genBefore = sunMaps.tileStaticGen(tilesA[0].level, tilesA[0].slotX, tilesA[0].slotY, tilesA[0].tx, tilesA[0].ty)
+  const subCell0 = [-16, 10.0, -16, 16, 42.0, 16]
+  const subCell1 = [-16, 9.8, -16, 16, 41.8, 16]
+  sunMaps.spoilDynamic([subCell0])
+  sunMaps.plan([0, 20, 0], 16, true)
+  const dirtiedSubCell = sunMaps.spoilDynamic([subCell1])
+  const genAfter = sunMaps.tileStaticGen(tilesA[0].level, tilesA[0].slotX, tilesA[0].slotY, tilesA[0].tx, tilesA[0].ty)
+  check(dirtiedSubCell > 0 && genAfter > genBefore, `0.2-cell downward motion dirtied ${dirtiedSubCell} tiles and static gen rose ${genBefore} -> ${genAfter}`)
+
+  // Finding 3 regression: moving dynamic caster every frame MUST NOT starve undrawn tiles even at cap = 1.
+  const sunStarve = new SunMaps(fakeDevice, 3, [0.4, 0.8, 0.44], 512)
+  sunStarve.plan([0, 20, 0], 4, true)
+  const undrawnStart = sunStarve.undrawn
+  let distinctDrawn = new Set()
+  for (let frame = 0; frame < 12; frame++) {
+    const movedBox = [-16, 10 - frame * 0.25, -16, 16, 42 - frame * 0.25, 16]
+    sunStarve.spoilDynamic([movedBox])
+    const picked = sunStarve.plan([0, 20, 0], 1, true)
+    for (const t of picked) distinctDrawn.add(`${t.level}:${t.tx}:${t.ty}`)
+  }
+  const undrawnEnd = sunStarve.undrawn
+  check(
+    undrawnEnd <= undrawnStart - 12 && distinctDrawn.size >= 12,
+    `cap=1 moving caster did not starve undrawn tiles (undrawn ${undrawnStart} -> ${undrawnEnd}, distinct=${distinctDrawn.size})`,
+  )
+}
+
+// 7. UTM-scale raw descriptor precision across anchor crossings (originMetres + positionsF64 sidecar).
+{
+  const originM = [500_000.0, 10.0, 4_183_000.0]
+  const localPosM = [12.3456, 2.5, -7.8901]
+  const trueWorldM = [originM[0] + localPosM[0], originM[1] + localPosM[1], originM[2] + localPosM[2]]
+  const rawBuf = new ArrayBuffer(DYNAMIC_SBV_DESC_BYTES)
+  const u32 = new Uint32Array(rawBuf), f32 = new Float32Array(rawBuf), i32 = new Int32Array(rawBuf)
+  // Pack region-relative f32 position into the 64-byte ABI descriptor.
+  packDynamicSbvDesc({
+    bodyId: 501,
+    regionHandle: 1,
+    poolRoot: 0x80000008,
+    lod: 0,
+    flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+    posMetres: localPosM,
+    voxelScale: 0.1,
+    quat: [0, 0, 0, 1],
+    localOrigin: [-4, -4, -4],
+    extents: [8, 8, 8],
+  }, u32, f32, i32, 0)
+  // Verify naive world f32 loses >= 0.05 m at 4.183e6 m, whereas f64 origin + f32 relative preserves < 1e-4 m (< 1e-3 cells).
+  const naiveF32Z = Math.fround(trueWorldM[2])
+  const relPlusOriginZ = originM[2] + f32[SBV_WORD_POS_Z]
+  const errNaiveCells = Math.abs(naiveF32Z - trueWorldM[2]) * 10
+  const errOriginCells = Math.abs(relPlusOriginZ - trueWorldM[2]) * 10
+  // Also test anchor crossing across a 64-cell boundary near UTM 4.183e6 m.
+  const worldCells = [
+    (originM[0] + f32[SBV_WORD_POS_X]) * 10,
+    (originM[1] + f32[SBV_WORD_POS_Y]) * 10,
+    (originM[2] + f32[SBV_WORD_POS_Z]) * 10,
+  ]
+  const anchorA = [Math.floor((worldCells[0] - 1) / 64) * 64, 0, Math.floor((worldCells[2] - 1) / 64) * 64]
+  const anchorB = [anchorA[0] + 64, 0, anchorA[2] + 64]
+  const relA = worldCells[2] - anchorA[2]
+  const relB = worldCells[2] - anchorB[2]
+  check(
+    errNaiveCells > 0.5 && errOriginCells < 1e-3 && Math.abs((relA - relB) - 64) < 1e-6,
+    `UTM-scale f64 origin + f32 relative avoids f32 drift (err=${errOriginCells.toExponential(2)} vs naive=${errNaiveCells.toFixed(2)} cells)`,
+  )
 }
 
 assert.equal(failed, 0, `${failed} check(s) failed`)

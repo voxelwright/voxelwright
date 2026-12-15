@@ -67,6 +67,9 @@ export class SunMaps {
   private curDynScratch: Uint32Array[]
   private lastDynHash = 0
   private when: Float64Array[]
+  /** Monotonic static-render generation per slot so Dynamic SBV clean-static cache detects fresh static draws (#1776). */
+  private renderGen: Uint32Array[]
+  private renderClock = 0
   private readonly tileMask: number
   private readonly wantRank: Float64Array
   private readonly wantData: Int32Array
@@ -103,6 +106,7 @@ export class SunMaps {
     this.prevDyn = Array.from({ length: levels }, () => new Uint32Array(8))
     this.curDynScratch = Array.from({ length: levels }, () => new Uint32Array(8))
     this.when = Array.from({ length: levels }, () => new Float64Array(this.tiles * this.tiles))
+    this.renderGen = Array.from({ length: levels }, () => new Uint32Array(this.tiles * this.tiles))
     this.turn(sun)
   }
 
@@ -197,6 +201,7 @@ export class SunMaps {
           if (held[hOff] !== tx || held[hOff + 1] !== ty) {
             held[hOff] = tx; held[hOff + 1] = ty
             drawnBits[word] &= ~bit; wrongBits[word] &= ~bit; dynBits[word] &= ~bit
+            this.renderGen[level][slot] = 0
           }
           const isDrawn = (drawnBits[word] & bit) !== 0
           const isDynWrong = isDrawn && (dynBits[word] & bit) !== 0
@@ -231,11 +236,21 @@ export class SunMaps {
     this.spoiled = spoiled
     if (cap <= 0 || (!wantCount && !dynCount && !wrongCount && !agedCount && !hasOldest)) return []
     // A tile that is used meanwhile is not worth a frame's time: two of those a frame, each a pass of long rays.
-    // Moving Dynamic SBV shadow tiles (`dynCount`) refresh first up to `cap` so falling slabs never stall or leave trails
-    // behind distant undrawn tiles during fast driving (#1776).
+    // Moving Dynamic SBV shadow invalidations (`dynCount`) share budget without starving undrawn (`wantCount`)
+    // or overdue (`wrongCount`/`agedCount`) tiles even when `cap === 1` (#1776).
     const limit = Math.min(cap, dynCount + wantTotal + 2)
     const out: SunTile[] = []
-    for (let i = 0; i < dynCount && out.length < limit; i++) {
+    let dynBudget = dynCount
+    if (dynCount > 0) {
+      if (wantCount > 0) {
+        const reserveWant = Math.min(wantCount, Math.max(1, Math.ceil(limit / 2)))
+        dynBudget = Math.min(dynCount, Math.max(0, limit - reserveWant))
+      } else if (wrongCount > 0 || agedCount > 0) {
+        const reserveOverdue = limit >= 2 ? 1 : ((this.clock & 1) === 1 ? 1 : 0)
+        dynBudget = Math.min(dynCount, Math.max(0, limit - reserveOverdue))
+      }
+    }
+    for (let i = 0; i < dynBudget && out.length < limit; i++) {
       const a = i * 5
       out.push({ level: dynData[a], slotX: dynData[a + 1], slotY: dynData[a + 2], tx: dynData[a + 3], ty: dynData[a + 4] })
     }
@@ -251,6 +266,10 @@ export class SunMaps {
       const a = i * 5
       out.push({ level: agedData[a], slotX: agedData[a + 1], slotY: agedData[a + 2], tx: agedData[a + 3], ty: agedData[a + 4] })
     }
+    for (let i = dynBudget; i < dynCount && out.length < limit; i++) {
+      const a = i * 5
+      out.push({ level: dynData[a], slotX: dynData[a + 1], slotY: dynData[a + 2], tx: dynData[a + 3], ty: dynData[a + 4] })
+    }
     if (out.length < cap && hasOldest && this.clock - oldestRank > 600) {
       out.push({ level: oldestLevel, slotX: oldestSlotX, slotY: oldestSlotY, tx: oldestTx, ty: oldestTy })
     }
@@ -261,6 +280,7 @@ export class SunMaps {
       this.wrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
       this.dynWrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
       this.when[t.level][slot] = this.clock
+      this.renderGen[t.level][slot] = ++this.renderClock
     }
     return out
   }
@@ -393,7 +413,21 @@ export class SunMaps {
     for (const w of this.wrong) w.fill(0)
     for (const dw of this.dynWrong) dw.fill(0)
     for (const pd of this.prevDyn) pd.fill(0)
+    for (const rg of this.renderGen) rg.fill(0)
     this.lastDynHash = 0
+  }
+
+  /**
+   * Returns the monotonic static-render generation for `(level, slotX, slotY)` if it is currently drawn
+   * and still holds world tile `(tx, ty)`, or `0` otherwise (#1776).
+   */
+  tileStaticGen(level: number, slotX: number, slotY: number, tx: number, ty: number): number {
+    if (level < 0 || level >= this.levels) return 0
+    const slot = slotX + this.tiles * slotY
+    if (!this.isDrawn(level, slot)) return 0
+    const hOff = slot << 1
+    if (this.held[level][hOff] !== tx || this.held[level][hOff + 1] !== ty) return 0
+    return this.renderGen[level][slot]
   }
 
   /**
@@ -407,7 +441,7 @@ export class SunMaps {
     for (let i = 0; i < boxes.length; i++) {
       const b = boxes[i]
       for (let k = 0; k < 6; k++) {
-        h = (Math.imul(h ^ Math.round(b[k] * 2), 0x45d9f3b)) | 0
+        h = (Math.imul(h ^ Math.round(b[k] * 16), 0x45d9f3b)) | 0
       }
     }
     if (h === this.lastDynHash) return 0

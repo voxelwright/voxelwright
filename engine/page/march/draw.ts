@@ -1075,21 +1075,26 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   // Pass 2c-sbv: Opt-in raytraced tile-binned Dynamic SBVs reading from the unified 4^3 paged brick pool (#1776).
   // Runs strictly behind `?brickmap=paged` (`world.options.pagedCore`) with 0 cost on the Public Release 1 cutline.
   const activeSbv = st.world.options.pagedCore ? (st.extDynamicSbv ?? st.ownedDynamicSbv) : null
-  if (!isReadback && !only && runCompute && activeSbv && activeSbv.count > 0 && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
-    const pagedStats = st.world.paged?.stats
-    if (pagedStats) activeSbv.setPoolPressure(pagedStats.committedBytes, st.world.poolBuffer.size)
-    activeSbv.render(encoder, to, view, {
-      poolBuffer: st.world.poolBuffer,
-      globalsBuffer: st.globals,
-      looksBuffer: st.looks,
-      sunMapView: st.sunMaps.all,
-      localLightsBuffer: st.localLights.buffer,
-      anchor: anchor as [number, number, number],
-      velocityView: aux.velocityView,
-      jitterPx: [jx, jy],
-      resetHistory: Boolean(extra?.resetHistory) || !st.hasPrevView,
-      format: targetFormat,
-    })
+  if (!isReadback && !only && runCompute && activeSbv && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
+    if (activeSbv.count > 0) {
+      const pagedStats = st.world.paged?.stats
+      if (pagedStats) activeSbv.setPoolPressure(pagedStats.committedBytes, st.world.poolBuffer.size)
+      activeSbv.render(encoder, to, view, {
+        poolBuffer: st.world.poolBuffer,
+        globalsBuffer: st.globals,
+        looksBuffer: st.looks,
+        sunMapView: st.sunMaps.all,
+        localLightsBuffer: st.localLights.buffer,
+        anchor: anchor as [number, number, number],
+        velocityView: aux.velocityView,
+        jitterPx: [jx, jy],
+        resetHistory: Boolean(extra?.resetHistory) || !st.hasPrevView,
+        preserveHistory: Boolean(extra?.preserveHistory),
+        format: targetFormat,
+      })
+    } else if (!extra?.preserveHistory) {
+      activeSbv.noteEmptyFrame()
+    }
   }
 
   // Pass 2d: Optional local time-bubble overlay (rewind.ts) when bubbles are active.
