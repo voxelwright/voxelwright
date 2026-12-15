@@ -122,6 +122,7 @@ function createHarness(boxes, rain = 0) {
       const s = state.get(l.id)
       if (!s) continue
       s.speed = l.speed
+      s.boosting = l.boosting
       s.feet = l.feet
       s.touches = l.touches
       s.steerRad = l.frame[0]
@@ -703,6 +704,7 @@ function poweredTurn(car, kmh, turn, frames, { handbrakeFrames = 0, rain = 0, bo
   const exitFrames = handbrakeFrames ? 60 : 30
   for (let i = 0; i < frames + exitFrames; i++) {
     s = h.step(id, 1, i < frames ? turn : 0, i < handbrakeFrames ? 1 : 0, boost)
+    if (boost && !s.boosting) throw new Error(`${car} lost boost during the highway test at frame ${i}`)
     const [x, , z] = rotateVec(s.rot, [1, 0, 0])
     const [vx, , vz] = s.vel
     slip = Math.abs(Math.atan2(x * vz - z * vx, x * vx + z * vz)) * deg
