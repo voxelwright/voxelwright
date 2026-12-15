@@ -17,6 +17,7 @@
 //     sent while a blast's answer is on its way;
 //   - whether each stage-1 feature works from plain files, and that no model's helper is reached however one is offered.
 // `--plainly` serves every file as it is, as a host with no Brotli copies would: the page must work the same.
+import { rulesFile } from '../sf/place-rules.mjs'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -450,7 +451,9 @@ try {
   const tilesAsked = site.asked.filter((a) => isTile(a.path))
   const tileFiles = new Set(tilesAsked.map((a) => a.path))
   const failedOnPurpose = tilesAsked.filter((a) => a.status === 503).length
-  const outside = site.asked.filter((a) => !(a.path.startsWith('/assets/') || a.path.startsWith('/page/') || a.path.startsWith('/probe/') || a.path.startsWith('/kit/') || a.path.startsWith('/blocks/') || a.path.startsWith('/make/') || a.path === '/text.js' || a.path === '/sf-walks.js' || a.path === '/sf/index.html' || a.path.startsWith('/sf/loading-') || a.path.startsWith('/sf/shelf/') || a.path === '/bay/heroes.json' || a.path === '/bay/places.json' || a.path === '/bay/marks.bin' || a.path === '/bay/marks-squares.bin' || a.path === '/bay/kerbs.bin' || a.path === '/bay/bridges.bin' || a.path === '/bay/landmarks.bin' || a.path === '/bay/tunnels.bin' || a.path === '/bay/rules.bin' || a.path === '/bay/map.bin' || a.path === '/sf/current.json' || a.path.startsWith('/sf/kept/') || a.path.startsWith(releaseAt + 'packs/') || eggIndexes.has(a.path) || listed.has(a.path)))
+  const rulesPath = '/bay/' + rulesFile(pointer)
+  check(site.asked.some(a => a.path === rulesPath && a.status === 200), 'the page fetched the place rules named by the build')
+  const outside = site.asked.filter((a) => !(a.path.startsWith('/assets/') || a.path.startsWith('/page/') || a.path.startsWith('/probe/') || a.path.startsWith('/kit/') || a.path.startsWith('/blocks/') || a.path.startsWith('/make/') || a.path === '/text.js' || a.path === '/sf-walks.js' || a.path === '/sf/index.html' || a.path.startsWith('/sf/loading-') || a.path.startsWith('/sf/shelf/') || a.path === '/bay/heroes.json' || a.path === '/bay/places.json' || a.path === '/bay/marks.bin' || a.path === '/bay/marks-squares.bin' || a.path === '/bay/kerbs.bin' || a.path === '/bay/bridges.bin' || a.path === '/bay/landmarks.bin' || a.path === '/bay/tunnels.bin' || a.path === rulesPath || a.path === '/bay/map.bin' || a.path === '/sf/current.json' || a.path.startsWith('/sf/kept/') || a.path.startsWith(releaseAt + 'packs/') || eggIndexes.has(a.path) || listed.has(a.path)))
   const pointerAsked = site.asked.filter((a) => a.path === '/sf/current.json').length
   const notFound = site.asked.filter((a) => a.status === 404)
   // No member of any downloaded VXPK release pack may also be fetched individually (#1112).

@@ -2659,7 +2659,9 @@ async function prepareRegistered(core: Core, opts?: PrepareOptions) {
       if (workerBridges === toldBridges) { toldBridges = undefined; bridging = null; dropWorkerBuf(workerBridges) }
       if (lines === toldSquares) { toldSquares = undefined; squaring = null; dropWorkerBuf(lines) }
       if (tunBytes === toldTunnels) { toldTunnels = undefined; tunnelsPack = null; dropWorkerBuf(tunBytes) }
-      if (rulBytes === toldRules) { toldRules = undefined; rulesPack = null; dropWorkerBuf(rulBytes) }
+      // Keep the tiny rules pack for replacement cores. Workers have no shell
+      // digest, and refetching rules.bin would restore the legacy geometry.
+      if (!rulBytes) { toldRules = undefined; rulesPack = null }
       if (toldAckPacks) {
         toldAckPacks = false
         try { port?.postMessage({ packsApplied: true }) } catch { /* ignore */ }
@@ -2778,9 +2780,10 @@ const placePackFileOnce = async (name: string, without: string): Promise<{ ok: b
     return { ok: false, buf: null }
   }
 }
-const placePackFile = async (name: string, without: string, onTransientFail: () => void): Promise<TileBuffer | null> => {
+const placePackFile = async (name: string, without: string, onTransientFail: () => void, onMissing?: string): Promise<TileBuffer | null> => {
   for (let tries = 3; ; tries--) {
     const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
+    if (res.missing && onMissing) return placePackFile(onMissing, without, onTransientFail)
     if (res.ok || !(ON && FRAME === '10n4250')) return toShared(res.buf)
     if (tries <= 1) {
       onTransientFail()
@@ -2804,11 +2807,19 @@ const streamedTunnels = () => (tunnelsPack ??= (
     : !owns ? portReady.then(() => (toldTunnels !== undefined ? toldTunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })))
       : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })
 ))
+// Shared worlds serve the pack held by their process. A static shell
+// names the exact bytes it was built with, even across cached upgrades.
+const fetchRules = () => {
+  const hash = LOCAL?.pinned?.rulesSha256
+  const name = WORLD?.release ? `rules.bin?lots=1&release=${WORLD.release}`
+    : hash && /^[a-f0-9]{64}$/.test(hash) ? `rules-${hash}.bin` : 'rules.bin'
+  return placePackFile(name, 'streamed place rules are unavailable', () => { rulesPack = null }, name.startsWith('rules-') ? 'rules.bin' : undefined)
+}
 let rulesPack: Promise<TileBuffer | null> | null = null
 const streamedRules = () => (rulesPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })))
-      : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })
+    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : fetchRules()))
+      : fetchRules()
 ))
 /**
  * The marks themselves (marks.bin, 1.5 MB, 0.4 MB as Brotli), for the march (marks.ts): asked for once the place is

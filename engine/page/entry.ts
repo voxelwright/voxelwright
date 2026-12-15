@@ -91,6 +91,8 @@ export interface Arrival {
    * (owner, 2026-12-09). Without it the map is shown as soon as it is drawn.
    */
   playable?(): boolean
+  /** Required boot work has its own deadline and retry UI. The map timeout only covers optional scenery. */
+  bootReady?(): boolean
   /** Each drop of the camera begins (its number from 0): a sound. */
   drop?(i: number): void
   /** The player is down and the title is up: what is theirs round them may be pointed out. */
@@ -1030,7 +1032,7 @@ export function createEntry(o: EntryNeeds): EntryController {
             if (hidden) {
               show({ ...a.from, yaw: yawNow }, 1)
               // (The map has drawn over the canvas, and what the player will need is in: the loader and cover over the page may dissolve now.)
-              if ((t > 0.15 && ready()) || t > HOLD_MOST) {
+              if ((a.bootReady?.() ?? true) && ((t > 0.15 && ready()) || t > HOLD_MOST)) {
                 hidden = false
                 times.shown = now
                 tellShown()

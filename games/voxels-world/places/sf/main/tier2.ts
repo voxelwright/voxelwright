@@ -1020,7 +1020,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
     if (!camera.ahead) camera.ahead = arrivalGoalCells
   }
+  // A cancelled arrival or a map fallback may request dismissal before the gate resolves.
+  // Starting background warmup then would interrupt the required shader batch.
+  let handoffRequested = false
   const finishLoadingWithGate = () => {
+    if (honestBoot && !bootGate?.ready) { handoffRequested = true; return }
     bootGate?.markDismissed()
     pipelines.finishLoading()
   }
@@ -1346,7 +1350,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
   if (honestBoot) {
     bootGateDone = bootGate.run().then((snap) => {
-      if (!arrivalAsked && !isIntroAct && !ctx.signal.aborted && !deviceLoss.isLost()) {
+      if (snap.ready && (handoffRequested || (!arrivalAsked && !isIntroAct)) && !ctx.signal.aborted && !deviceLoss.isLost()) {
         finishLoadingWithGate()
       }
       return snap

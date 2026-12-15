@@ -935,6 +935,7 @@ pub fn load() -> i32 {
         }));
     }
     let Some(mut pack) = pack else { return -1 };
+    STATE.with(|st| pack.apply_cleared_lots(&st.rules.borrow().cleared_lots));
     STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(&mut pack, k)));
     let held = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
@@ -959,6 +960,41 @@ pub fn load() -> i32 {
 }
 
 impl Pack {
+    // A sector worker may never hold the other half of a building. Apply
+    // whole-survey decisions on ingest, after either decoder, so even a
+    // cached tile cooked without place rules gets the same answer (#1826).
+    fn apply_cleared_lots(&mut self, lots: &[[i32; 4]]) {
+        if lots.is_empty() || self.gstep != 10 || self.tstep != 5 {
+            return;
+        }
+        let mut changed = false;
+        for b in &mut self.buildings {
+            if b.special == 0 && b.stands() && lots.contains(&[b.low[0], b.low[1], b.high[0], b.high[1]]) {
+                b.eave_med = i32::from(NONE);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        // Compact the patch lists in place. Keep row and edge numbers stable.
+        let PatchIndex { offsets, data } = &mut self.near;
+        let mut read = 0;
+        let mut kept = 0;
+        for end in offsets {
+            while read < *end as usize {
+                let i = data[read];
+                if self.buildings[i as usize].stands() {
+                    data[kept] = i;
+                    kept += 1;
+                }
+                read += 1;
+            }
+            *end = kept as u32;
+        }
+        data.truncate(kept);
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         self.ground.capacity() * 2
             + self.top.capacity() * 2

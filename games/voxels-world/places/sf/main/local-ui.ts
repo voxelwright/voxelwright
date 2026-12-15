@@ -1412,7 +1412,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       hold: (at) => getNeighborhood()?.hold(at),
       settled: () => getNeighborhood()?.built ?? true,
       playable: () => {
-        if (deps.isBootGateReady && !deps.isBootGateReady()) return false
         // Calling playable means the map, footing and neighborhood are ready.
         const waiting = loaderWaits()
         const detail = waiting.includes('world') ? 'Streaming the street view'
@@ -1455,7 +1454,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     Object.assign(engineObj, { homecoming: home.arrived, carSummon, behind: () => loaderWaits(true) })
     deps.onArrivalGoal?.([Math.round(home.arrived.goal.x * M), 0, Math.round(home.arrived.goal.z * M)])
     remembering.hold('arrival', true)
-    void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
+    void ctrl.arrive({ ...home.arrival, bootReady: deps.isBootGateReady }).finally(() => remembering.hold('arrival', false))
   }
 
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
