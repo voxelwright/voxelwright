@@ -5,7 +5,7 @@ description: "Load before building, polishing, packing, or reviewing any vehicle
 
 # Vehicle pipeline
 
-Use **Car Factory** (`factory_car_create`, `engine/factory/workflows/car.json`, review, then `factory_job_add`) for every car. The same HSK1 car pack (`engine/sf/husk-pack.mjs`) drives parked, traffic, and player vehicles with a 10 cm coarse core (`engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`), open driver door and closed glass on one body, and bespoke `WHL1` wheels (`engine/sf/wheel-pack.mjs`, `engine/sf/wheel-rim.mjs`). Ship its garage id with `engine/sf/ship-cars.mjs --add <id>`. See `engine/factory/README.md` and `engine/sf/assemble/README.md`.
+Use **Car Factory** (`factory_car_create`, `engine/factory/workflows/car.json`, review, then `factory_job_add`) for every car. The same HSK1 car pack (`engine/sf/husk-pack.mjs`) drives parked, traffic, and player vehicles with a 10 cm coarse core (`engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`), two independently opening front doors carrying their glass and inner trim, and bespoke `WHL1` wheels (`engine/sf/wheel-pack.mjs`, `engine/sf/wheel-rim.mjs`). Ship its garage id with `engine/sf/ship-cars.mjs --add <id>`. See `engine/factory/README.md` and `engine/sf/assemble/README.md`.
 
 ## Pipeline stages
 

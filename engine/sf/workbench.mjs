@@ -116,10 +116,10 @@ export function formatUsage() {
     'Usage: node engine/sf/workbench.mjs <command> [args]',
     '  run <suite|spec.json> [--out <dir>] [--shots s1,s2] [--glb <glb>] [--baseline <dir>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--refs <dir>] [--knobs <json|@file>] [--no-reload] [--allow-blank] [--oracle <dir>|--no-oracle] [--no-gates] [--strict] [--keep]  (an <id>-all suite ends with the diff oracle and the gates\' scorecard; it fails the run only on a blocking gate, `--strict` on any)',
     '  check [--static] [--no-reload] [--state <file>]',
-    '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
+    '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--quality high] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>] [--core <car-core.json>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--lamps head,brake] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--lamps head,brake] [--doors leftRad,rightRad] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -936,6 +936,7 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
       'serve',
       '--workbench-dir', workbenchDir,
       '--viewport', String(viewport),
+      ...(flag('quality') ? ['--quality', flag('quality')] : []),
       '--idle', String(idle),
       '--state', targetStatePath,
     ],
@@ -1066,6 +1067,12 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
   return { st, autoStarted, autoReloaded }
 }
 
+// The local bridge credential belongs only in the private state file.
+export function serveSummary(state) {
+  const { secret, ...summary } = state
+  return { ok: true, ...summary }
+}
+
 async function cmdServe() {
   if (hasFlag('detached')) {
     const logPath = resolve(flag('log', logBeside(statePath)))
@@ -1077,7 +1084,7 @@ async function cmdServe() {
       logPath,
       targetStatePath: statePath,
     })
-    console.log(JSON.stringify({ ok: true, ...st }, null, 2))
+    console.log(JSON.stringify(serveSummary(st), null, 2))
     return st
   }
 
@@ -1145,7 +1152,7 @@ async function cmdServe() {
   const session = await bridge.hub.spawnHeadless({
     agentId: 'workbench-cli',
     realm: 'workbench',
-    url: `${srv.url}/city?seat=1&scale=1`,
+    url: `${srv.url}/city?seat=1&scale=1${flag('quality') ? '&tier=desktop&quality=' + encodeURIComponent(flag('quality')) : ''}`,
     device: 'desktop',
     viewport,
     timeoutMs: 60_000,
@@ -1170,7 +1177,7 @@ async function cmdServe() {
   }
   writeDaemonState(state, statePath)
   clearStarting(process.pid, statePath)
-  console.log(JSON.stringify({ ok: true, ...state }, null, 2))
+  console.log(JSON.stringify(serveSummary(state), null, 2))
 
   const idleTimer = setTimeout(() => {
     console.log(`[workbench] idle limit (${idleSec}s) reached, stopping`)
@@ -1620,13 +1627,21 @@ async function cmdShot(opts = {}) {
   if (opts.lamps === undefined && hasFlag('lamps') && flag('lamps') === undefined) throw new Error('--lamps needs head[,brake]')
   const lamps = parseLamps(opts.lamps ?? flag('lamps'))
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
-  const renderer = paint && lamps ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
+  const renderer = (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
   if (paint || renderer === 'hero-mesh' || renderer === 'husk') {
     const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
   }
   if (lamps || renderer === 'husk') {
     await invokeTool(st, 'game_ext_workbench_action', { action: 'setLamps', params: lamps ?? { head: 0, brake: 0 } })
+  }
+  if (renderer === 'husk' || hasFlag('doors') || opts.doors !== undefined) {
+    const angles = opts.doors ?? flag('doors', hasFlag('doors') ? '' : '0,0')
+    const pair = String(angles).split(',')
+    if (pair.length !== 2 || pair.some(v => !v.trim() || !Number.isFinite(Number(v)))) throw new Error('--doors needs leftRad,rightRad')
+    const [left, right] = pair.map(Number)
+    const result = await invokeTool(st, 'game_ext_workbench_action', { action: 'setDoors', params: { left, right } })
+    if (!result?.ok) throw new Error('Could not pose front doors')
   }
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')

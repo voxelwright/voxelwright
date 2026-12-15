@@ -312,13 +312,15 @@ export function parseCabinEntry(raw, groundMm, cabinTriCount) {
 // Split triangles crossing the aperture so long triangles cannot leave spikes on the
 // frame or carry part of the roof away. Interpolate the original UVs and tangent frame.
 // Do this after simplification on both near meshes to keep the edges straight on phones.
-function doorPlanes({ rear, front, bottom, belt, top, halfWidth }, glass) {
-  // Leave the roof and pillars on the shell. Only side glass travels above the belt.
-  const cap = glass ? top + 2 : belt + 0.5
+function doorPlanes({ rear, front, bottom, belt, top, halfWidth }, glass, side) {
+  // The mirror projects beyond the door skin. Carry its housing and stem above
+  // the belt while leaving the inboard roof and pillars attached to the body.
+  const cap = glass ? (x, y) => top + 2 - y
+    : (x, y, z) => belt + 0.5 + Math.min(9, Math.max(0, side * z - halfWidth) * 3) - y
   return [
-    (x, y, z) => -z - halfWidth * 0.60,
+    (x, y, z) => side * z - halfWidth * 0.60,
     (x) => x - rear, (x) => front - x,
-    (x, y) => y - bottom, (x, y) => cap - y,
+    (x, y) => y - bottom, cap,
   ]
 }
 
@@ -346,7 +348,8 @@ function cutDoor(mesh, labels, planesFor) {
       }
     }
     let poly = [index[i], index[i + 1], index[i + 2]]
-    const planes = planesFor(labels.pane[i / 3])
+    const z = poly.reduce((sum, v) => sum + vertex[v * F + 2], 0)
+    const planes = planesFor(labels.pane[i / 3], z)
     if (!planes || planes.some(plane => poly.every(v => distance(plane, v) < 0))) { write(poly, 0); continue }
     for (const plane of planes) {
       if (poly.length < 3) break
@@ -371,7 +374,7 @@ function cutDoor(mesh, labels, planesFor) {
       if (outside.length >= 3 && poly.some(v => distance(plane, v) < 0)) write(outside, 0)
       poly = inside
     }
-    write(poly, HUSK_ANIM_ID.DOOR_FL)
+    write(poly, z < 0 ? HUSK_ANIM_ID.DOOR_FL : HUSK_ANIM_ID.DOOR_FR)
   }
   const append = (array, extra) => {
     const joined = new Float32Array(array.length + extra.length)
@@ -382,51 +385,53 @@ function cutDoor(mesh, labels, planesFor) {
     ...rangeIndices(Uint32Array.from(out), parts, panes, anim) }
 }
 
-/** Classifies driver-side (`DOOR_FL`) moving triangles on a cut glass pane (`pane_*`) node (#1409). */
-function classifyDoorFLGlass(geo, zone, entry) {
+/** Classifies moving triangles on a cut glass pane (`pane_*`) node (#1409). */
+function classifyDoorGlass(geo, zone, entry) {
   const anim = new Uint8Array(geo.count)
-  if (zone !== 2) return anim
+  if (zone !== 2 && zone !== 3) return anim
+  const group = zone === 2 ? HUSK_ANIM_ID.DOOR_FL : HUSK_ANIM_ID.DOOR_FR
   const { rear, front, bottom, top } = entry
   let inArea = 0, totalArea = 0
   for (let i = 0; i < geo.count; i++) {
     const a = geo.area[i]
     totalArea += a
     const mx = geo.mid[i * 3], my = geo.mid[i * 3 + 1], mz = geo.mid[i * 3 + 2]
-    if (mz < 0 && mx >= rear && mx <= front && my >= bottom && my <= top + 1.0) {
-      anim[i] = HUSK_ANIM_ID.DOOR_FL
+    if ((zone === 2 ? mz < 0 : mz > 0) && mx >= rear && mx <= front && my >= bottom && my <= top + 1.0) {
+      anim[i] = group
       inArea += a
     }
   }
-  // If this cut pane node is predominantly the front-left door window, attach the whole pane cleanly.
-  if (totalArea > 0 && inArea >= 0.6 * totalArea) anim.fill(HUSK_ANIM_ID.DOOR_FL)
+  // If this cut pane node is predominantly the front door window, attach the whole pane cleanly.
+  if (totalArea > 0 && inArea >= 0.6 * totalArea) anim.fill(group)
   return anim
 }
 
-/** Computes driver front-left door hinge pivot `[x, y, z]` in pack fine cells from `entry` and outer door skin (#1409). */
-function doorFLHinge(outside, L, entry) {
+/** Computes each front door hinge pivot `[x, y, z]` in pack fine cells from `entry` and outer door skin (#1409). */
+function doorHinge(outside, L, entry, group) {
+  const side = group === HUSK_ANIM_ID.DOOR_FL ? -1 : 1
   const span = entry.front - entry.rear
   // Pivot on the front seam so the leading lip cannot sweep into the fender.
   const hx = entry.front
   const hy = 0.5 * (entry.bottom + entry.top)
-  let hzFront = Infinity, hzLower = Infinity
+  let hzFront = -Infinity, hzLower = -Infinity
   if (outside && L?.anim) {
     const { vertex, index } = outside
     const { geo, anim, pane } = L
     const yCap = entry.bottom + 0.85 * (entry.belt - entry.bottom)
     const xFront = entry.front - 0.25 * span
     for (let i = 0; i < geo.count; i++) {
-      if (anim[i] !== HUSK_ANIM_ID.DOOR_FL || pane[i] >= 0) continue
+      if (anim[i] !== group || pane[i] >= 0) continue
       const mx = geo.mid[i * 3], my = geo.mid[i * 3 + 1]
       if (my > entry.belt) continue
       for (let k = 0; k < 3; k++) {
-        const z = vertex[index[i * 3 + k] * F + 2]
-        if (z < hzLower) hzLower = z
-        if (my <= yCap && mx >= xFront && z < hzFront) hzFront = z
+        const z = side * vertex[index[i * 3 + k] * F + 2]
+        if (z > hzLower) hzLower = z
+        if (my <= yCap && mx >= xFront && z > hzFront) hzFront = z
       }
     }
   }
-  const hz = Number.isFinite(hzFront) ? hzFront : Number.isFinite(hzLower) ? hzLower : -entry.halfWidth
-  return [round2(hx), round2(hy), round2(hz)]
+  const hz = Number.isFinite(hzFront) ? hzFront : Number.isFinite(hzLower) ? hzLower : entry.halfWidth
+  return [round2(hx), round2(hy), round2(side * hz)]
 }
 
 /** Uniform-grid lookup of the nearest labelled triangle middle that faces within 90 degrees of `n`. */
@@ -560,7 +565,7 @@ export function rangeIndices(index, part, pane, anim = null) {
 /**
  * Labels for every part of level 0 (`base`: `{ name, kind, vertex, index }`, pack frame) and the pack's binding table.
  * `masks` maps a paint part's name to its mask PNG bytes. When `entry` (cabin `node.extras.entry`) is provided, also
- * classifies driver door (`DOOR_FL`) animation labels and computes `doors` metadata (#1409).
+ * classifies both front doors’ animation labels and computes `doors` metadata (#1409).
  * Returns `{ labels: Map(name -> level-0 labels), bindings, doors }`.
  */
 export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null, groundMm = 0 } = {}) {
@@ -572,7 +577,6 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
   const grid = bodyGrid(bodySize ?? recordBodySize(lo, hi, lengthMm))
   const labels = new Map(), panes = []
   let glassIn = 0, glassAll = 0, paneArea = 0
-  let anyDoorFL = false
   for (const p of base) {
     const t = p.index.length / 3
     if (p.kind === 'paint' || p.kind === 'badge') {   // a badge (#1373) goes with the panel it sits on
@@ -592,29 +596,35 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
         }
       }
       if (parsedEntry) {
-        const metal = doorPlanes(parsedEntry, false), glass = doorPlanes(parsedEntry, true)
-        L.planes = pane => pane < 0 ? metal : panes[pane]?.zone === 2 ? glass : null
-        L.anim = Uint8Array.from({ length: t }, (_, i) => Number(L.planes(L.pane[i])?.every(f =>
-          f(L.geo.mid[3 * i], L.geo.mid[3 * i + 1], L.geo.mid[3 * i + 2]) >= 0)))
-        if (!anyDoorFL && L.anim.some((v) => v === HUSK_ANIM_ID.DOOR_FL)) anyDoorFL = true
+        const left = doorPlanes(parsedEntry, false, -1), right = doorPlanes(parsedEntry, false, 1)
+        const glassL = doorPlanes(parsedEntry, true, -1), glassR = doorPlanes(parsedEntry, true, 1)
+        L.planes = (pane, z) => {
+          if (pane < 0) return z < 0 ? left : right
+          return panes[pane]?.zone === (z < 0 ? 2 : 3) ? (z < 0 ? glassL : glassR) : null
+        }
+        L.anim = new Uint8Array(t)
+        for (let i = 0; i < t; i++) {
+          const x = L.geo.mid[3 * i], y = L.geo.mid[3 * i + 1], z = L.geo.mid[3 * i + 2]
+          if (L.planes(L.pane[i], z)?.every(f => f(x, y, z) >= 0)) {
+            L.anim[i] = z < 0 ? HUSK_ANIM_ID.DOOR_FL : HUSK_ANIM_ID.DOOR_FR
+          }
+        }
       }
       labels.set(p.name, L)
     } else if (p.kind === 'glass') {
       const geo = triangleGeometry(p.vertex, p.index), w = weighted(Array.from({ length: t }, (_, i) => i), geo)
       const id = panes.length, zone = paneNodeZone(p.name) ?? windowZone(w.normal)
       panes.push({ id, zone, zoneName: WINDOW_ZONES[zone], source: 'node', part: p.name, triangles: t, areaCm2: Math.round(w.area * CM2_PER_FINE2), centre: w.centre.map((v) => Math.round(v * 100) / 100) })
-      const anim = parsedEntry ? classifyDoorFLGlass(geo, zone, parsedEntry) : null
-      if (anim && !anyDoorFL && anim.some((v) => v === HUSK_ANIM_ID.DOOR_FL)) anyDoorFL = true
+      const anim = parsedEntry ? classifyDoorGlass(geo, zone, parsedEntry) : null
       labels.set(p.name, { part: new Uint8Array(t).fill(HERO_PART_ID.GLASS_FIXED), pane: new Int16Array(t).fill(id), geo, ...(anim ? { anim } : {}) })
     } else {
       let anim = null
       if (parsedEntry) {
         anim = new Uint8Array(t)
         const [firstTri, count] = parsedEntry.left
-        for (let i = firstTri; i < firstTri + count; i++) anim[i] = HUSK_ANIM_ID.DOOR_FL
+        anim.fill(HUSK_ANIM_ID.DOOR_FL, firstTri, firstTri + count)
         const [firstRight, rightCount] = parsedEntry.right
         anim.fill(HUSK_ANIM_ID.DOOR_FR, firstRight, firstRight + rightCount)
-        if (count > 0) anyDoorFL = true
       }
       labels.set(p.name, { part: new Uint8Array(t).fill(HERO_PART_ID.COCKPIT), pane: new Int16Array(t).fill(-1), geo: triangleGeometry(p.vertex, p.index), ...(anim ? { anim } : {}) })
     }
@@ -632,15 +642,12 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
     // How much of the mask map's glass the pane triangles hold, and how much of their area is glass (four samples each).
     glass: glassAll > 0 ? { coverage: +(glassIn / glassAll).toFixed(3), purity: +(glassIn / (paneArea || 1)).toFixed(3) } : null,
   }
-  const doors = parsedEntry && anyDoorFL ? {
-    fl: {
-      hinge: doorFLHinge(outside, labels.get('outside'), parsedEntry),
-      aperture: [
-        round2(parsedEntry.rear), round2(parsedEntry.front), round2(parsedEntry.bottom),
-        round2(parsedEntry.belt), round2(parsedEntry.top), round2(parsedEntry.halfWidth),
-      ],
-    },
-  } : null
+  const door = group => ({
+    hinge: doorHinge(outside, labels.get('outside'), parsedEntry, group),
+    aperture: [parsedEntry.rear, parsedEntry.front, parsedEntry.bottom, parsedEntry.belt,
+      parsedEntry.top, parsedEntry.halfWidth].map(round2),
+  })
+  const doors = parsedEntry ? { fl: door(HUSK_ANIM_ID.DOOR_FL), fr: door(HUSK_ANIM_ID.DOOR_FR) } : null
   return { labels, bindings, doors }
 }
 

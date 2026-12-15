@@ -50,7 +50,7 @@ import { PACK_VERTEX_FLOATS, vertexTangentFrames, wheelArchFit, writeContainer }
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
-import { decodeHuskPack, HUSK_MAGIC, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
+import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
 import { assertValidWheelId } from '../page/wheel-pack.ts'
 
 export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
@@ -241,7 +241,7 @@ function downsamplePng(pngBytes, maxSize, mode) {
 }
 
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */
-export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
+export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize, maxBytes, bodySize = null, wheelId = null } = {}) {
   const rawWheelId = wheelId ?? (typeof manifest?.wheel_id === 'string' && manifest.wheel_id ? manifest.wheel_id : null)
   const resolvedWheelId = rawWheelId ? assertValidWheelId(rawWheelId) : null
   const spec = HUSK_VARIANTS[variant]
@@ -304,17 +304,19 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
       if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
       base[base.length - 1].frame = f
-      const nm = packNormalMap(p.normalPng, capTex)
-      sections[`${p.name}.normalOct`] = nm.bytes
       meta.normal = `${p.name}.normalOct`
-      meta.normalMap = nm.meta
+      if (!(maxBytes && p === outside)) {
+        const nm = packNormalMap(p.normalPng, capTex)
+        sections[meta.normal] = nm.bytes
+        meta.normalMap = nm.meta
+      }
       meta.frame = true
     }
     metas.push(meta)
   }
   // Panel and pane bindings (#1150, sf/husk-bindings.mjs): labelled on the unsimplified parts, each level's index
   // buffer reordered into contiguous (part, pane) ranges. When the cabin node carries `extras.entry` (#1409), near and shadow levels
-  // also order independent driver-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
+  // also order independent front-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
   const cabinPart = parts.find((p) => p.name === 'cabin')
   const { labels, bindings, doors } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
     lengthMm: frame.lengthMm, bodySize, entry: cabinPart?.extras?.entry ?? null, groundMm: frame.groundMm,
@@ -366,7 +368,23 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     lamps: lampCentres(lampSums), levels, bindings,
     ...(doors && hasAnyAnimRanges ? { doors } : {}),
   }
+  // Factory pairs go to the static asset store. Fit just the exterior normal map
+  // into the remaining bytes, preserving every vertex, colour texel, badge and mask.
+  const skin = metas.find(m => m.name === 'outside')
+  if (maxBytes && skin.normal) {
+    const { width, height } = pngDimensions(outside.normalPng)
+    const side = Math.max(width, height)
+    // The octahedral map uses four bytes per pixel. Reserve space for its header.
+    const room = maxBytes - writeContainer(HUSK_MAGIC, header, sections).byteLength - 256
+    const scale = Math.sqrt(Math.max(0, room) / (4 * width * height))
+    const limit = Math.min(capTex || side, side, Math.floor(side * scale))
+    if (limit < Math.min(side, HUSK_VARIANTS.phone.maxTextureSize)) throw new Error('No room for a phone-quality exterior normal map')
+    const nm = packNormalMap(outside.normalPng, limit)
+    sections[skin.normal] = nm.bytes
+    skin.normalMap = nm.meta
+  }
   const container = writeContainer(HUSK_MAGIC, header, sections)
+  if (maxBytes && container.byteLength > maxBytes) throw new Error(`Husk pack exceeds ${maxBytes} bytes`)
   if (variant === 'phone') {
     const gpu = huskGpuBytes(container)
     if (gpu.total > HUSK_PHONE_MAX_BYTES) {
@@ -430,10 +448,10 @@ function lampCentres(sums) {
   return { head: pair(sums.head), tail: pair(sums.tail) }
 }
 
-function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
+function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, maxBytes, bodySize = null, wheelId = null } = {}) {
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, bodySize, wheelId })
+  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, maxBytes, bodySize, wheelId })
   const gpu = huskGpuBytes(bytes)
   return { outPath, bytes, gpu, variant }
 }
@@ -481,7 +499,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(2)
   }
   const t0 = performance.now()
-  const prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
+  const prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId, maxBytes: phoneOut ? HUSK_RELEASE_MAX_FILE_BYTES : undefined })
   if (phoneOut) {
     const { checkEntry } = await import('./factory-car.mjs')
     if (variant !== 'desktop' || phoneOut === outPath) throw new Error('--phone-out needs separate desktop and phone paths')

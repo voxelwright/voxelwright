@@ -12,16 +12,19 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 
 export function checkEntry(header) {
-  if (!header.doors?.fl) throw new Error('Missing driver door. Rerun Factory assembly and packing.')
-  for (const level of header.levels.filter(l => l.level <= 3)) {
-    const moves = (name, glass) => level.parts.find(p => p.name === name)?.animRanges?.some(
-      ([, pane, anim, , count]) => anim === HUSK_ANIM_ID.DOOR_FL && count > 0 && (pane >= 0) === glass)
-    if (level.level >= 2) {
-      if (!moves('outside', false)) throw new Error(`L${level.level} shadow mesh needs a moving driver door`)
-      continue
+  for (const [key, group, name, side] of [['fl', HUSK_ANIM_ID.DOOR_FL, 'driver', -1], ['fr', HUSK_ANIM_ID.DOOR_FR, 'passenger', 1]]) {
+    const hinge = header.doors?.[key]?.hinge
+    if (!Array.isArray(hinge) || hinge.length !== 3 || !hinge.every(Number.isFinite) || side * hinge[2] <= 0) {
+      throw new Error(`Missing ${name} door hinge. Rerun Factory assembly and packing.`)
     }
-    if (!moves('cabin', false) || !moves('outside', false) || !moves('outside', true)) {
-      throw new Error(`L${level.level} driver door needs attached trim, skin and glass`)
+    for (const level of header.levels.filter(l => l.level <= 3)) {
+      const moves = (part, glass) => level.parts.find(p => p.name === part)?.animRanges?.some(
+        ([, pane, anim, , count]) => anim === group && count > 0 && (pane >= 0) === glass)
+      if (level.level >= 2) {
+        if (!moves('outside', false)) throw new Error(`L${level.level} shadow mesh needs a moving ${name} door`)
+      } else if (!moves('cabin', false) || !moves('outside', false) || !moves('outside', true)) {
+        throw new Error(`L${level.level} ${name} door needs attached trim, skin and glass`)
+      }
     }
   }
 }

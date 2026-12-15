@@ -34,7 +34,7 @@ import {
   assertZeroSessionErrors,
   buildContactSheetRgba,
   buildRefCompareRgba,
-  buildReloadUrl,
+  buildReloadUrl, serveSummary,
   compareAndBuildDiffPng,
   computeImageLumaStats,
   cropRgbaImage,
@@ -236,6 +236,8 @@ try {
       secret: 'test-secret-123',
       sessionId: 'headless_abc12345',
     }
+    assert.equal('secret' in serveSummary(fakeState), false, 'no bridge credentials in workbench output')
+    assert.equal(fakeState.secret, 'test-secret-123', 'state still authenticates')
     const reloadUrl = new URL(buildReloadUrl('http://127.0.0.1:5740/city?seat=1&scale=1&stage=workbench&hour=12.5', fakeState, 424242))
     assert.equal(reloadUrl.pathname, '/city', 'keeps pathname')
     assert.equal(reloadUrl.searchParams.get('seat'), '1', 'preserves existing query params')
@@ -1043,6 +1045,12 @@ try {
       const rAfterWreck = await wb.stageShot({ env: 'podium', scenario: 'pristine', preset: 'three-quarter' })
       assert.deepEqual(scenarioCalls, ['night-front', 'pristine', 'wreck', 'pristine'], 'pristine after wreck is never skipped')
       assert.equal(rAfterWreck.staged.skippedPristine, false)
+      const anchored = []
+      wb.getHuskDisplay = () => true
+      wb.setHuskDisplay = async on => { if (on) anchored.push(curEnv); return on }
+      await wb.setEnvironment('city')
+      await wb.setEnvironment('podium')
+      assert.deepEqual(anchored, ['city', 'podium'], 'the mesh follows the moved core in both environments')
     } finally {
       globalThis.requestAnimationFrame = prevRaf
     }

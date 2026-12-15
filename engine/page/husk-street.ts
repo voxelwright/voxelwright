@@ -22,12 +22,12 @@ import {
 } from './crash-field.ts'
 import { upholsteryFor, VEHICLE_NEAR_FADE_START, writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
-import { createHuskGpu, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
+import { createHuskGpu, drawHuskRanges, movingHuskDoors, writeHuskDoors, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import { estimateTextureBytes } from '../probe/gpu.ts'
 import {
-  fleetLod2SlotName, HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES,
-  huskCarHasDamage, huskCarHasHiddenRanges, huskCarHasOpenDoor, huskCarNeedsCarved, huskDoorModelMatrix, huskLampAt,
-  huskModelMatrix, huskVisibleRanges, isFleetLod2SlotName, markFleetLod2Ready, planHuskLevelsMulti, resetFleetLod2Ready,
+  fleetLod2SlotName, huskDoorCount, HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES,
+  huskCarHasDamage, huskCarHasHiddenRanges, huskCarNeedsCarved, huskLampAt,
+  huskModelMatrix, isFleetLod2SlotName, markFleetLod2Ready, planHuskLevelsMulti, resetFleetLod2Ready,
   type FleetArchetypeId, type FleetLod2ReadyInfo, type HuskCamera, type HuskCarCoarseLive, type HuskCarPose,
   type HuskModelStats, type HuskPlanGroup, type HuskPlanned, type HuskStreetPass, type HuskStreetStats, type HuskVariant,
 } from './husk-car.ts'
@@ -101,13 +101,13 @@ export interface HuskStreet extends HuskStreetPass {
   unload(): void
 }
 
-interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; doorFL: number; seen: number }
+interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; doorFL: number; doorFR: number; seen: number }
 
 interface SpecialDraw {
   readonly level: number
   readonly instance: number
-  /** Extra instance slot carrying the rotated driver-door matrix when open at a door-enabled level, or -1 (#1409). */
-  readonly doorInstance: number
+  /** Moving panels occupy the slots immediately following the body. */
+  readonly doors: number
   readonly partMask: number
   readonly shatteredGlass: number
   readonly occEntry: OccEntry | null
@@ -339,7 +339,6 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
   const words = new Float32Array(LIT_WORDS)
   const vp = new Float32Array(16), prevVp = new Float32Array(16), world = new Float32Array(16), prevWorld = new Float32Array(16)
-  const doorWorld = new Float32Array(16), doorPrevWorld = new Float32Array(16)
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0], origin: [number, number, number] = [0, 0, 0]
   // One shared uniform for the view and the sun; each model owns its own storage buffer of per-car records read by `instance_index`.
   const uniform = device.createBuffer({ label: 'husk-street-u', size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -670,14 +669,6 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     if (!g) { g = gpu.shadowModelGroup(m.shadowCars!, occView, crashView); byCrash.set(cv, g) }
     return g
   }
-  /** Returns the driver door hinge pivot when `car` has an attached open door and `level` carries door `animRanges` (#1409). */
-  const doorHingeFor = (m: ModelSlot, level: number, car: HuskCarPose): V3 | null => {
-    if (!huskCarHasOpenDoor(car)) return null
-    const hinge = m.loaded?.header.doors?.fl?.hinge
-    if (!hinge) return null
-    const L = m.loaded?.levels.find((x) => x.level === level)
-    return L?.hasDoorFL ? hinge : null
-  }
   /** Packs a car's shadow record (`world`, `lamps.w` = hasOcc, `damage.w` = planeCount, `boxOffset`, `planes`, `occOrigin`, `crashInfo`). */
   const writeShadowRec = (
     recs: Float32Array,
@@ -685,8 +676,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     car: HuskCarPose,
     hasOcc: boolean,
     crashEntry: HuskCrashEntry | null,
-    doorSlotIdx = -1,
-    doorHinge: V3 | null = null,
+    doors = 0,
+    hinges?: HuskLoaded['header']['doors'],
   ) => {
     const o = slotIdx * CAR_REC_WORDS
     huskModelMatrix(world, car, shadowAnchor)
@@ -723,12 +714,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     recs[o + CAR_REC_CRASH_OFFSET + 1] = crashEntry ? 1 : 0
     recs[o + CAR_REC_CRASH_OFFSET + 2] = Number(crashSettings().detail)
     recs[o + CAR_REC_CRASH_OFFSET + 3] = 0
-    if (doorSlotIdx >= 0 && doorHinge) {
-      const doOff = doorSlotIdx * CAR_REC_WORDS
-      recs.copyWithin(doOff, o, o + CAR_REC_WORDS)
-      huskDoorModelMatrix(doorWorld, world, doorHinge, car.doorFL ?? 0)
-      recs.set(doorWorld, doOff)
-    }
+    if (doors) writeHuskDoors(recs, slotIdx, doors, hinges!, car, 0, 0)
   }
 
   function castShadows(shadows: DynamicShadows): boolean {
@@ -762,7 +748,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
       const c0Batch: HuskCarPose[] = []
       const c1Batch: HuskCarPose[] = []
-      const specials: { car: HuskCarPose; mask: number; carved: boolean; crashEntry: HuskCrashEntry | null; doorHinge: V3 | null }[] = []
+      const specials: { car: HuskCarPose; mask: number; carved: boolean; crashEntry: HuskCrashEntry | null; doors: number }[] = []
       let extraDoorSlots = 0
       for (let i = 0; i < m.planned.length; i++) {
         const car = m.planned[i].car
@@ -784,13 +770,13 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const needsCarved = huskCarNeedsCarved(car)
         const hasHidden = huskCarHasHiddenRanges(car)
         const crashEntry = crashEntryFor(m, carDeformOf(car), true)
-        const doorHinge = ((mask & 1) ? doorHingeFor(m, lvl0, car) : null) ?? ((mask & 2) ? doorHingeFor(m, lvl1, car) : null)
-        if (!needsCarved && !hasHidden && !crashEntry && !doorHinge) {
+        const doors = ((mask & 1) ? movingHuskDoors(m.loaded, lvl0, car) : 0) | ((mask & 2) ? movingHuskDoors(m.loaded, lvl1, car) : 0)
+        if (!needsCarved && !hasHidden && !crashEntry && !doors) {
           if (mask & 1) c0Batch.push(car)
           if (mask & 2) c1Batch.push(car)
         } else {
-          if (doorHinge) extraDoorSlots++
-          specials.push({ car, mask, carved: needsCarved, crashEntry, doorHinge })
+          extraDoorSlots += huskDoorCount(doors)
+          specials.push({ car, mask, carved: needsCarved, crashEntry, doors })
         }
       }
       const totalSlots = c0Batch.length + c1Batch.length + specials.length + extraDoorSlots
@@ -817,18 +803,18 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       for (let i = 0; i < specials.length; i++) {
         const s = specials[i]
         const slotIdx = cursor++
-        const doorSlotIdx = s.doorHinge ? cursor++ : -1
+        cursor += huskDoorCount(s.doors)
         const occEntry = s.carved && s.car.coarseLive ? occEntryFor(m, s.car.key, s.car.coarseLive, s.car.planes) : null
         const crashEntry = s.crashEntry
-        writeShadowRec(m.shadowRecs, slotIdx, s.car, occEntry !== null, crashEntry, doorSlotIdx, s.doorHinge)
+        writeShadowRec(m.shadowRecs, slotIdx, s.car, occEntry !== null, crashEntry, s.doors, m.loaded.header.doors)
         const partMask = (s.car.partMask ?? 0xffffffff) >>> 0
         const shatteredGlass = (s.car.shatteredGlass ?? 0) >>> 0
         if (s.mask & 1) {
-          const item: SpecialDraw = { level: lvl0, instance: slotIdx, doorInstance: doorHingeFor(m, lvl0, s.car) ? doorSlotIdx : -1, partMask, shatteredGlass, occEntry, crashEntry }
+          const item: SpecialDraw = { level: lvl0, instance: slotIdx, doors: s.doors, partMask, shatteredGlass, occEntry, crashEntry }
           if (s.carved) c0Plan.carvedDraws.push(item); else c0Plan.solidRanges.push(item)
         }
         if (s.mask & 2) {
-          const item: SpecialDraw = { level: lvl1, instance: slotIdx, doorInstance: doorHingeFor(m, lvl1, s.car) ? doorSlotIdx : -1, partMask, shatteredGlass, occEntry, crashEntry }
+          const item: SpecialDraw = { level: lvl1, instance: slotIdx, doors: s.doors, partMask, shatteredGlass, occEntry, crashEntry }
           if (s.carved) c1Plan.carvedDraws.push(item); else c1Plan.solidRanges.push(item)
         }
       }
@@ -876,29 +862,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         }
       }
       const drawShadowItem = (item: SpecialDraw, d: HuskDraw) => {
-        if (item.doorInstance >= 0 && d.hasDoorFL && d.ranges && d.ranges.length > 0) {
-          const bodySpans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch, HUSK_ANIM_BODY)
-          for (let s = 0; s < bodySpans.length; s++) {
-            pass.drawIndexed(bodySpans[s].indexCount, 1, bodySpans[s].firstIndex, 0, item.instance)
-            shadowDrawsNow++
-          }
-          const doorSpans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL)
-          for (let s = 0; s < doorSpans.length; s++) {
-            pass.drawIndexed(doorSpans[s].indexCount, 1, doorSpans[s].firstIndex, 0, item.doorInstance)
-            shadowDrawsNow++
-          }
-          return
-        }
-        if (d.ranges && d.ranges.length > 0 && (item.partMask !== 0xffffffff || item.shatteredGlass !== 0)) {
-          const spans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch)
-          for (let s = 0; s < spans.length; s++) {
-            pass.drawIndexed(spans[s].indexCount, 1, spans[s].firstIndex, 0, item.instance)
-            shadowDrawsNow++
-          }
-        } else {
-          pass.drawIndexed(d.indexCount, 1, d.firstIndex, 0, item.instance)
-          shadowDrawsNow++
-        }
+        shadowDrawsNow += drawHuskRanges(pass, d, item.instance, item.doors, item.partMask, item.shatteredGlass, rangeScratch)
       }
       if (plan.solidRanges.length > 0) {
         const solidPipe = gpu.shadowPipelineIfReady('solid')
@@ -1110,20 +1074,20 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         return dx * dx + dy * dy + dz * dz < nearFadeSq
       }
       const crashByCar: (HuskCrashEntry | null)[] = new Array(m.shown.length)
-      const doorHingeByCar: (V3 | null)[] = new Array(m.shown.length)
+      const doorsByCar = new Uint8Array(m.shown.length)
       const nearCamByCar: boolean[] = new Array(m.shown.length)
       let openDoorCount = 0
       for (let i = 0; i < m.shown.length; i++) {
         const p = m.shown[i]
         const ce = crashEntryFor(m, carDeformOf(p.car), true)
-        const dh = doorHingeFor(m, p.level, p.car)
+        const doors = movingHuskDoors(m.loaded, p.level, p.car)
         const nc = carNearCam(p.car)
         crashByCar[i] = ce
-        doorHingeByCar[i] = dh
+        doorsByCar[i] = doors
         nearCamByCar[i] = nc
-        if (dh) openDoorCount++
+        openDoorCount += huskDoorCount(doors)
         if (!nc) {
-          if (!huskCarNeedsCarved(p.car) && !huskCarHasHiddenRanges(p.car) && !ce && !dh) m.batchedByLevel[p.level]++
+          if (!huskCarNeedsCarved(p.car) && !huskCarHasHiddenRanges(p.car) && !ce && !doors) m.batchedByLevel[p.level]++
         }
       }
       const totalSlots = m.shown.length + openDoorCount
@@ -1149,23 +1113,22 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         car: HuskCarPose,
         hasOcc: boolean,
         crashEntry: HuskCrashEntry | null,
-        doorSlotIdx = -1,
-        doorHinge: V3 | null = null,
+        doors = 0,
       ) => {
         const o = slotIdx * CAR_REC_WORDS
         huskModelMatrix(world, car, origin)
-        const curDoorFL = doorHinge ? (car.doorFL ?? 0) : 0
+        const curDoorFL = car.doorFL ?? 0, curDoorFR = car.doorFR ?? 0
         // Last frame's pose, absolute, rebased on this frame's origin; a car first seen (or after a cut) has no motion.
         const was = m.last.get(car.key)
         const hasPrev = Boolean(was && usePrev && was.seen === frameNo - 1)
-        const prevDoorFL = hasPrev ? was!.doorFL : curDoorFL
+        const prevDoorFL = hasPrev ? was!.doorFL : curDoorFL, prevDoorFR = hasPrev ? was!.doorFR : curDoorFR
         if (hasPrev) huskModelMatrix(prevWorld, was!, origin)
         else prevWorld.set(world)
         if (was) {
           was.pos[0] = car.pos[0]; was.pos[1] = car.pos[1]; was.pos[2] = car.pos[2]
           was.rot[0] = car.rot[0]; was.rot[1] = car.rot[1]; was.rot[2] = car.rot[2]; was.rot[3] = car.rot[3]
-          was.off[0] = car.off[0]; was.off[1] = car.off[1]; was.off[2] = car.off[2]; was.size = car.size; was.doorFL = curDoorFL; was.seen = frameNo
-        } else m.last.set(car.key, { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, doorFL: curDoorFL, seen: frameNo })
+          was.off[0] = car.off[0]; was.off[1] = car.off[1]; was.off[2] = car.off[2]; was.size = car.size; was.doorFL = curDoorFL; was.doorFR = curDoorFR; was.seen = frameNo
+        } else m.last.set(car.key, { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, doorFL: curDoorFL, doorFR: curDoorFR, seen: frameNo })
         const recs = m.recs, loaded = m.loaded!
         recs.set(world, o); recs.set(prevWorld, o + 16)
         // Its lamps as the street drives its voxel look's (#961): the mask map's head lamps and tail lamps glow with them.
@@ -1218,14 +1181,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         recs[o + CAR_REC_CRASH_OFFSET + 1] = crashEntry ? 1 : 0
         recs[o + CAR_REC_CRASH_OFFSET + 2] = Number(crashSettings().detail)
         recs[o + CAR_REC_CRASH_OFFSET + 3] = upholsteryFor(car)
-        if (doorSlotIdx >= 0 && doorHinge) {
-          const doOff = doorSlotIdx * CAR_REC_WORDS
-          recs.copyWithin(doOff, o, o + CAR_REC_WORDS)
-          huskDoorModelMatrix(doorWorld, world, doorHinge, curDoorFL)
-          huskDoorModelMatrix(doorPrevWorld, prevWorld, doorHinge, prevDoorFL)
-          recs.set(doorWorld, doOff)
-          recs.set(doorPrevWorld, doOff + 16)
-        }
+        if (doors) writeHuskDoors(recs, slotIdx, doors, loaded.header.doors!, car, prevDoorFL, prevDoorFR)
       }
       for (let i = 0; i < m.shown.length; i++) {
         const p = m.shown[i], car = p.car
@@ -1233,8 +1189,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const nearCam = nearCamByCar[i]
         const hasHidden = huskCarHasHiddenRanges(car)
         const crashEntry = crashByCar[i]
-        const doorHinge = doorHingeByCar[i]
-        if (!needsCarved && !nearCam && !hasHidden && !crashEntry && !doorHinge) {
+        const doors = doorsByCar[i]
+        if (!needsCarved && !nearCam && !hasHidden && !crashEntry && !doors) {
           const slotIdx = m.cursor[p.level]++
           writeRec(slotIdx, car, false, null)
           // Anchor-relative world AABB + bounding sphere for GPU frustum & Hi-Z occlusion culling (#1495).
@@ -1257,13 +1213,13 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           m.bounds[bo + 7] = cx + ex; m.bounds[bo + 8] = cy + ey; m.bounds[bo + 9] = cz + ez
         } else {
           const slotIdx = specialCursor++
-          const doorSlotIdx = doorHinge ? specialCursor++ : -1
+          specialCursor += huskDoorCount(doors)
           const occEntry = needsCarved && car.coarseLive ? occEntryFor(m, car.key, car.coarseLive, car.planes) : null
-          writeRec(slotIdx, car, occEntry !== null, crashEntry, doorSlotIdx, doorHinge)
+          writeRec(slotIdx, car, occEntry !== null, crashEntry, doors)
           const item: SpecialDraw = {
             level: p.level,
             instance: slotIdx,
-            doorInstance: doorSlotIdx,
+            doors,
             partMask: (car.partMask ?? 0xffffffff) >>> 0,
             shatteredGlass: (car.shatteredGlass ?? 0) >>> 0,
             occEntry,
@@ -1289,7 +1245,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const item = m.solidRangeDraws[si]
         const L = m.loaded.levels.find((x) => x.level === item.level)
         if (!L) continue
-        const extra = item.doorInstance >= 0 ? L.draws.reduce((a, d) => a + (d.hasDoorFL ? 1 : 0), 0) : 0
+        const extra = item.doors ? L.draws.reduce((a, d) => a + huskDoorCount(item.doors & (d.doorMask ?? 0)), 0) : 0
         m.drawsNow += L.draws.length + extra
         m.solidDrawsNow += L.draws.length + extra
         m.trianglesNow += L.triangles
@@ -1298,7 +1254,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const item = m.carvedDrawsList[ci]
         const L = m.loaded.levels.find((x) => x.level === item.level)
         if (!L) continue
-        const extra = item.doorInstance >= 0 ? L.draws.reduce((a, d) => a + (d.hasDoorFL ? 1 : 0), 0) : 0
+        const extra = item.doors ? L.draws.reduce((a, d) => a + huskDoorCount(item.doors & (d.doorMask ?? 0)), 0) : 0
         m.drawsNow += L.draws.length + extra
         m.carvedDrawsNow += L.draws.length + extra
         m.trianglesNow += L.triangles
@@ -1538,25 +1494,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   /** Draws one special (crumpled, range-skipped, open-door, or carved) car using v3 `(part, pane, anim?)` ranges. */
   function drawSpecial(pass: GPURenderPassEncoder, m: ModelSlot, item: SpecialDraw, d: HuskDraw) {
     pass.setBindGroup(0, groupFor(m, d.set, drawInput!, item.occEntry?.view ?? null, item.crashEntry?.view ?? null), zeroDynOffset)
-    if (item.doorInstance >= 0 && d.hasDoorFL && d.ranges && d.ranges.length > 0) {
-      const bodySpans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch, HUSK_ANIM_BODY)
-      for (let s = 0; s < bodySpans.length; s++) {
-        pass.drawIndexed(bodySpans[s].indexCount, 1, bodySpans[s].firstIndex, 0, item.instance)
-      }
-      const doorSpans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL)
-      for (let s = 0; s < doorSpans.length; s++) {
-        pass.drawIndexed(doorSpans[s].indexCount, 1, doorSpans[s].firstIndex, 0, item.doorInstance)
-      }
-      return
-    }
-    if (d.ranges && d.ranges.length > 0 && (item.partMask !== 0xffffffff || item.shatteredGlass !== 0)) {
-      const spans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch)
-      for (let s = 0; s < spans.length; s++) {
-        pass.drawIndexed(spans[s].indexCount, 1, spans[s].firstIndex, 0, item.instance)
-      }
-    } else {
-      pass.drawIndexed(d.indexCount, 1, d.firstIndex, 0, item.instance)
-    }
+    drawHuskRanges(pass, d, item.instance, item.doors, item.partMask, item.shatteredGlass, rangeScratch)
   }
 
   /** One drawIndexed per model, level, and texture set for Early-Z solid cars, plus separate carved/cleaved pass (#1141). */
@@ -2024,8 +1962,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     },
     get lampAt() { return (models.find((m) => m.loaded !== null) ?? models[0])?.lampAt ?? null },
     lampAtFor: (modelName) => byName.get(modelName)?.lampAt ?? null,
-    driverDoorFor(name, size) {
-      const door = byName.get(name)?.loaded?.driverDoor
+    driverDoorFor(name, size, side = 'fl') {
+      const model = byName.get(name)?.loaded
+      const door = side === 'fl' ? model?.driverDoor : model?.passengerDoor
       if (!door) return undefined
       const [x, y, z] = door.hinge
       return { ...door, hinge: [size[0] / 2 + x, y, size[2] / 2 + z] }

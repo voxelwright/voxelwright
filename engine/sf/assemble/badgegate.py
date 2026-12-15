@@ -111,6 +111,10 @@ def judge(car, before, wells, expect, badge_arg=None, why_missing=None):
     # mount: rays from the badge to the body
     from PIL import Image
     S = BD.Surface(Omm, o['idx'], o['uv'], np.asarray(Image.open(io.BytesIO(BD.view_bytes(J0, B0, views['mask']))).convert('RGBA')))
+    lip = BD.plate_lip(S, -fs, BD.lamp_height(S, -fs, 2))
+    if lip is not None and 'rear' in found:
+        bottom = float(P[vlab == found['rear']['group'], 1].min())
+        rows['plate'] = dict(pass_=bottom > lip, why=f'rear badge starts at {bottom:.0f} mm, plate pocket ends at {lip:.0f} mm')
     fp, fn = P[face], site_n[face]
     hit_out, q, _, _ = S.cast(fp + fn * 0.05, fn)   # the body in front of a face point: the face is sunk into it
     sunk = hit_out & (np.linalg.norm(q - fp, axis=1) < 200)
@@ -215,6 +219,17 @@ def selftest():
     from PIL import Image, ImageDraw
     d = tempfile.mkdtemp(prefix='vw-badge-'); bad = []
     try:
+        import badge as BD
+        class Boot:
+            P = np.array([[-2200], [2200]])
+            def __init__(self, recessed): self.recessed = recessed
+            def cast(self, origins, directions):
+                q = origins.copy()
+                low = q[:, 1] < 745
+                q[:, 0] = -2200 + 40 * (low & ((abs(q[:, 2]) < 300) | (not self.recessed)))
+                return np.ones(len(q), bool), q, None, None
+        if BD.plate_lip(Boot(True), -1, 710) != 750 or BD.plate_lip(Boot(False), -1, 710) is not None:
+            bad.append('a plate recess must move the badge up, a full-width step must not')
         car, wells, icon = box_car(d)
         env = {**os.environ, 'CAR_MM': str(BOX[0])}; here = os.path.dirname(os.path.abspath(__file__)); os.environ['CAR_MM'] = str(BOX[0])
         def stage(out, *extra, want=0, on=car):

@@ -51,7 +51,7 @@ KEY_SPREAD, KEY_TOL = 0.12, 0.06   # a backdrop's border may vary by 0.12 (sRGB,
 ATLAS, ICON_PX = 256, 224
 CHROME_PATCH, PLINTH_PATCH = (4, 232, 24, 252), (232, 232, 252, 252)   # x0, y0, x1, y1 px
 WALL_MM, ROUND_MM, BEVEL_MM = 1.2, 1.4, 2.2
-EDGE_STEP_MM, FILL_STEP_MM = 1.2, 7.0
+EDGE_STEP_MM, FILL_STEP_MM = 0.75, 7.0
 SEARCH_MM, STEP_MM, MAX_GAP_MM, PITCH_MAX_DEG, RAY_PAST = 220.0, 5.0, 35.0, 20.0, 1.5
 SIZE_SHARE, SIZE_MM, MIN_MM = 0.064, (100.0, 140.0), 70.0
 METAL = (0, 64, 255, 255); ENAMEL = (0, 31, 0, 255); PLINTH = (0, 115, 0, 255)   # material texels: roughness 0.25, 0.12, 0.45
@@ -284,6 +284,23 @@ def site_at(S, end, y, z, size, pitch=None):
     return dict(centre_mm=c0 + n * (300.0 - front), normal=n, right=r, up=u, size_mm=size, gap_mm=gap, pitch_deg=float(pitch)), None
 
 
+def plate_lip(S, end, lamps):
+    """Top of a recessed plate pocket, in mm. A broad step out above a panel
+    set back from both flanks distinguishes a pocket from the bumper or a crease."""
+    if lamps is None: return None
+    y = np.arange(lamps - 220, lamps + 161, 10)
+    yy, zz = np.meshgrid(y, [-350, -140, 0, 140, 350], indexing='ij')
+    origin = np.stack((np.full_like(yy, end * (np.ptp(S.P[:, 0]) / 2 + 300)), yy, zz), axis=-1).reshape(-1, 3)
+    hit, q, _, _ = S.cast(origin, np.tile([-end, 0, 0], (len(origin), 1)))
+    depth = np.where(hit, end * q[:, 0], np.nan).reshape(yy.shape)
+    step = (depth[2:, 1:4] - depth[:-2, 1:4]).min(axis=1)
+    inset = depth[:, [0, 4]].min(axis=1) - depth[:, 2]
+    for i in np.flatnonzero(step >= 20)[::-1]:
+        if i >= 6 and np.median(inset[i - 6:i + 1]) > 8:
+            return float(y[i + 2])
+    return None
+
+
 def place(S, end, name, width, end_height, override):
     if override is False: return None, 'off (--place)'
     o = override or {}; size = float(o.get('size_mm', np.clip(SIZE_SHARE * width, *SIZE_MM)))
@@ -291,14 +308,17 @@ def place(S, end, name, width, end_height, override):
         st, why = site_at(S, end, float(o['y_mm']), float(o.get('z_mm', 0.0)), size, o.get('pitch_deg'))
         return (dict(st, anchor='--place') if st else None), why
     anchor = lamp_height(S, end, 1 if name == 'front' else 2); how = 'lamps'
+    lip = plate_lip(S, end, anchor) if name == 'rear' else None
     if anchor is None: anchor = 0.55 * end_height; how = 'end height'
     ys = anchor + np.r_[0.0, np.repeat(np.arange(STEP_MM, SEARCH_MM + 1e-6, STEP_MM), 2) * np.tile([1.0, -1.0], int(SEARCH_MM / STEP_MM))]
     why = 'no spot'
     while size >= MIN_MM - 1e-6:
         best = None
         for y in ys:
+            if lip is not None and y < lip + size / 2: continue
             st, why = site_at(S, end, float(y), 0.0, size)
             if st is None: continue
+            if lip is not None and st['centre_mm'][1] - size / 2 < lip + 10: continue
             score = st['gap_mm'] + 0.5 * abs(st['pitch_deg']) + 0.05 * abs(y - anchor)   # 1 mm shallower is worth 20 mm nearer the anchor
             if best is None or score < best[0] - 1e-9: best = (score, st)
         if best: return dict(best[1], anchor=f'{how} {anchor:.0f} mm'), None

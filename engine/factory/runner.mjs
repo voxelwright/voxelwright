@@ -13,7 +13,7 @@ import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readd
 import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
-import { EXT, newJobId, slug, sniff } from './store.mjs'
+import { CAR_ID, EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
 import { isValidWheelId } from '../page/wheel-pack.ts'
 
@@ -629,7 +629,9 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const asm = job.snapshot.nodes.find((n) => n.assembler)
     const pack = job.snapshot.nodes.find((n) => n.out?.pack)
     if (!asm || !pack) throw Object.assign(new Error('this workflow makes no game car'), { status: 400 })
-    const name = slug(carId ?? job.inputs.name ?? `${job.inputs.brand?.name ?? 'car'}-${job.id.slice(-4)}`, 40) || `car-${job.id.slice(-4)}`
+    // Explicit fleet IDs use underscores. Preserve a valid one across the garage and release library.
+    const name = typeof carId === 'string' && CAR_ID.test(carId) ? carId
+      : slug(carId ?? job.inputs.name ?? `${job.inputs.brand?.name ?? 'car'}-${job.id.slice(-4)}`, 40) || `car-${job.id.slice(-4)}`
     const dir = store.garageDir(name)
     if (existsSync(dir)) throw Object.assign(new Error(`a car named ${name} is already in the garage; give another name`), { status: 409 })
     const asmDir = nodeDir(job, asm.id)

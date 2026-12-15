@@ -39,6 +39,7 @@ export function newJobId(now = new Date()) {
   const t = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
   return `j${t}-${randomBytes(2).toString('hex')}`
 }
+export const CAR_ID = /^[a-z0-9][a-z0-9_-]{0,62}$/
 export const JOB_ID = /^j\d{8}-\d{6}-[0-9a-f]{4}$/
 export const UPLOAD_ID = /^u[0-9a-f]{24}\.(png|jpg|webp|glb)$/
 
@@ -137,7 +138,7 @@ export function openStore(dir = DEFAULT_DATA) {
     },
 
     garageDir(carId) {
-      if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(carId)) throw new Error(`car id ${carId} is not a short lower-case name`)
+      if (!CAR_ID.test(carId)) throw new Error(`car id ${carId} is not a short lower-case name`)
       return join(d.garage, carId)
     },
     listGarage() {
