@@ -181,7 +181,8 @@ try {
     const slabRoot = slabEnc.poolRoot
     cursor = slabEnc.nextCursor
 
-    // Translucent GLASS volume (mat == 11) to verify shadow rays pass through glass (Finding 9).
+    // Translucent GLASS volume (mat == 11) and a MIXED glass+stone single volume (GLASS rep kind at y=0, STONE core at y=2..14)
+    // to verify shadow rays pass through glass and still hit opaque voxels behind glass even at coarse LOD 2 & LOD 3 (Finding 9).
     const glassEnc = encodeSyntheticPagedSbv(
       poolWords,
       cursor,
@@ -191,6 +192,15 @@ try {
     )
     const glassRoot = glassEnc.poolRoot
     cursor = glassEnc.nextCursor
+
+    const mixedGlassStoneEnc = encodeSyntheticPagedSbv(
+      poolWords,
+      cursor,
+      [16, 16, 16],
+      (x, y, z) => (y < 2 || y > 13) ? ((ciBlue << 8) | 11) : ((ciRed << 8) | 8),
+    )
+    const mixedGlassStoneRoot = mixedGlassStoneEnc.poolRoot
+    cursor = mixedGlassStoneEnc.nextCursor
 
     // Sparse hollow/separated 32x32x32 volume for genuine LOD 0 -> 1 -> 2 -> 3 geometry + depth transitions:
     //   - Left 16^3 mid-node (x in 0..15): thin 1-voxel checkerboard corner pillars inside 4x4 bricks with hollow interior.
@@ -703,6 +713,31 @@ try {
     }
     const carBehindGlassStone = await sampleCarRoof()
 
+    // Mixed single volume (glass rep kind + opaque stone core inside same brick/mid-node) at coarse LOD 3 MUST cast shadow,
+    // while pure GLASS at coarse LOD 3 MUST still pass sunlight!
+    sbv.setVolumes([{
+      bodyId: 305, regionHandle: 3005, poolRoot: mixedGlassStoneRoot, lod: 3,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+      posMetres: overheadPosM, voxelScale: 0.1, quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const carUnderMixedLod3 = await sampleCarRoof()
+    sbv.setVolumes([{
+      bodyId: 306, regionHandle: 3006, poolRoot: glassRoot, lod: 3,
+      flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
+      posMetres: overheadPosM, voxelScale: 0.1, quat: [0, 0, 0, 1], localOrigin: [-8, -8, -8], extents: [16, 16, 16],
+    }])
+    {
+      const enc = device.createCommandEncoder()
+      sbv.castSunShadows(enc, sunMaps, { poolBuffer: poolBuf, anchor: [0, 0, 0], eye: [0, 20, 0], sunFar })
+      device.queue.submit([enc.finish()])
+    }
+    const carUnderGlassLod3 = await sampleCarRoof()
+
     // Finding 4 regression: caster 400 cells DOWN-SUN from eye must still cast shadow onto car roof!
     sbv.clear()
     {
@@ -1210,6 +1245,8 @@ try {
         overlaysAfterClear,
         carUnderGlass,
         carBehindGlassStone,
+        carUnderMixedLod3,
+        carUnderGlassLod3,
         carDownSun,
         sbvLit512,
         sbvShadowed512,
@@ -1289,8 +1326,9 @@ try {
     `sub-cell motion + sideways move restored clean static sunlight via static cache with zero trails (${result.t3.carRestored.toFixed(3)})`,
   )
   check(
-    result.t3.carUnderGlass > 0.85 && result.t3.carBehindGlassStone < result.t3.carLitBefore * 0.45,
-    `GLASS SBV passed sun rays cleanly (${result.t3.carUnderGlass.toFixed(3)}) while STONE behind glass cast shadow (${result.t3.carBehindGlassStone.toFixed(3)})`,
+    result.t3.carUnderGlass > 0.85 && result.t3.carBehindGlassStone < result.t3.carLitBefore * 0.45
+    && result.t3.carUnderGlassLod3 > 0.85 && result.t3.carUnderMixedLod3 < result.t3.carLitBefore * 0.45,
+    `GLASS SBV passed sun rays (LOD0=${result.t3.carUnderGlass.toFixed(3)}, LOD3=${result.t3.carUnderGlassLod3.toFixed(3)}) while STONE behind/inside glass cast shadow (sep=${result.t3.carBehindGlassStone.toFixed(3)}, mixedLOD3=${result.t3.carUnderMixedLod3.toFixed(3)})`,
   )
   check(
     result.t3.carDownSun < result.t3.carLitBefore * 0.45,

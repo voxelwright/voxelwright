@@ -540,7 +540,7 @@ fn traceDynamicSbv(
           n = sbvEntryNormal(mMeet.xyz, mEnter, negSign, localRd);
           t = mEnter;
         }
-        if (lodOverride >= 3u || (midInfo & SBV_UNIFORM_BIT) != 0u) {
+        if ((!shadowOnly && lodOverride >= 3u) || (midInfo & SBV_UNIFORM_BIT) != 0u) {
           let mk = midInfo & 0xffffu;
           if (mk != 0u && (!shadowOnly || sbvCastsShadow(mk))) {
             found = true;
@@ -572,7 +572,8 @@ fn traceDynamicSbv(
               }
               let brickOpaque = (bInfo & 0x30000000u) == 0u;
               let brickRepKind = bInfo & 0xffffu;
-              if (lodOverride == 2u || (bInfo & SBV_UNIFORM_BIT) != 0u) {
+              let brickUniform = (bInfo & SBV_UNIFORM_BIT) != 0u;
+              if ((!shadowOnly && lodOverride == 2u) || (shadowOnly && lodOverride >= 2u && brickOpaque) || brickUniform) {
                 if (!shadowOnly || brickOpaque || sbvCastsShadow(brickRepKind)) {
                   found = true;
                   hitAttr = select(pool[brickAddr + 4u], 0u, shadowOnly);

@@ -379,6 +379,7 @@ export function createDynamicSbvRenderer(
   interface SunCacheEntry {
     active: boolean
     sunMaps: SunMaps | null
+    tradeEpoch: number
     level: number
     slotX: number
     slotY: number
@@ -389,6 +390,7 @@ export function createDynamicSbvRenderer(
   const sunCacheSlots: SunCacheEntry[] = Array.from({ length: SBV_SUN_CACHE_SLOTS }, () => ({
     active: false,
     sunMaps: null,
+    tradeEpoch: 0,
     level: 0,
     slotX: 0,
     slotY: 0,
@@ -1273,6 +1275,12 @@ export function createDynamicSbvRenderer(
       for (let s = 0; s < SBV_SUN_CACHE_SLOTS; s++) {
         const entry = sunCacheSlots[s]
         if (!entry.active || entry.sunMaps !== sunMaps) continue
+        if (entry.tradeEpoch !== sunMaps.tradeEpoch) {
+          // Portal world-swap (`sunMaps.trade()`) occurred: drop cache entry without restoring stale world pixels.
+          entry.active = false
+          entry.sunMaps = null
+          continue
+        }
         const curGen = sunMaps.tileStaticGen(entry.level, entry.slotX, entry.slotY, entry.tx, entry.ty)
         if (curGen === 0) {
           entry.active = false
@@ -1305,6 +1313,7 @@ export function createDynamicSbvRenderer(
               [SUN_TILE, SUN_TILE, 1],
             )
           }
+          sunMaps.clearDynamicShadowTile(entry.level, entry.slotX, entry.slotY)
           entry.active = false
           entry.sunMaps = null
         }
@@ -1338,6 +1347,7 @@ export function createDynamicSbvRenderer(
         const entry = sunCacheSlots[freeSlot]
         entry.active = true
         entry.sunMaps = sunMaps
+        entry.tradeEpoch = sunMaps.tradeEpoch
         entry.level = tile.level
         entry.slotX = tile.slotX
         entry.slotY = tile.slotY
@@ -1418,6 +1428,7 @@ export function createDynamicSbvRenderer(
       pass.dispatchWorkgroups(SUN_TILE / 8, SUN_TILE / 8, tileCount)
       pass.end()
 
+      sunMaps.recordDynamicShadowTiles(desiredTiles.slice(0, tileCount))
       lastSunTiles = tileCount
       return tileCount
     },

@@ -4,6 +4,7 @@
 //   node engine/test/dynamic-sbv-abi.mjs
 
 import assert from 'node:assert/strict'
+import { createDynamicSbvRenderer } from '../page/dynamic-sbv.ts'
 import {
   DYNAMIC_SBV_DESC_BYTES,
   DYNAMIC_SBV_DESC_VERSION,
@@ -263,46 +264,102 @@ check(
     undrawnEnd <= undrawnStart - 12 && distinctDrawn.size >= 12,
     `cap=1 moving caster did not starve undrawn tiles (undrawn ${undrawnStart} -> ${undrawnEnd}, distinct=${distinctDrawn.size})`,
   )
+
+  // Finding 3b regression: overdue (>600 frames) tiles MUST NOT starve at cap = 1 under repeated dynamic invalidation.
+  const sunOverdue = new SunMaps(fakeDevice, 1, [0.4, 0.8, 0.44], 512)
+  sunOverdue.plan([0, 20, 0], 64, true) // draw all 49 tiles at level 0
+  const overdueTilesPicked = new Set()
+  for (let frame = 0; frame < 1250; frame++) {
+    const movedBox = [-16, 10 - (frame & 7) * 0.25, -16, 16, 42 - (frame & 7) * 0.25, 16]
+    sunOverdue.spoilDynamic([movedBox])
+    const picked = sunOverdue.plan([0, 20, 0], 1, true)
+    for (const t of picked) overdueTilesPicked.add(`${t.tx}:${t.ty}`)
+  }
+  check(
+    overdueTilesPicked.size >= 40,
+    `cap=1 moving caster did not starve 600-frame overdue tiles (distinct=${overdueTilesPicked.size}/49 over 1250 frames)`,
+  )
+
+  // Finding 2b regression: SunMaps.trade() transfers renderGen, increments tradeEpoch, and spoils transferred overlays.
+  const tradeDevice = {
+    createTexture() { return { createView() { return {} }, destroy() {} } },
+    createCommandEncoder() { return { copyTextureToTexture() {}, finish() { return {} } } },
+    queue: { submit() {} },
+  }
+  const sunA = new SunMaps(tradeDevice, 2, [0.4, 0.8, 0.44], 512)
+  const sunB = new SunMaps(tradeDevice, 2, [0.4, 0.8, 0.44], 512)
+  const plannedTradeA = sunA.plan([0, 20, 0], 64, true)
+  sunA.recordDynamicShadowTiles([plannedTradeA[0]])
+  const genBeforeTrade = sunA.tileStaticGen(plannedTradeA[0].level, plannedTradeA[0].slotX, plannedTradeA[0].slotY, plannedTradeA[0].tx, plannedTradeA[0].ty)
+  const epA0 = sunA.tradeEpoch, epB0 = sunB.tradeEpoch
+  sunA.trade(sunB, tradeDevice)
+  const genOnB = sunB.tileStaticGen(plannedTradeA[0].level, plannedTradeA[0].slotX, plannedTradeA[0].slotY, plannedTradeA[0].tx, plannedTradeA[0].ty)
+  const genOnA = sunA.tileStaticGen(plannedTradeA[0].level, plannedTradeA[0].slotX, plannedTradeA[0].slotY, plannedTradeA[0].tx, plannedTradeA[0].ty)
+  const refreshedOnB = sunB.plan([0, 20, 0], 4, true)
+  check(
+    sunA.tradeEpoch === epA0 + 1 && sunB.tradeEpoch === epB0 + 1
+    && genBeforeTrade > 0 && genOnB === genBeforeTrade && genOnA === 0
+    && refreshedOnB.some(t => t.level === plannedTradeA[0].level && t.slotX === plannedTradeA[0].slotX && t.slotY === plannedTradeA[0].slotY),
+    `SunMaps.trade() bumped tradeEpoch, transferred renderGen (${genBeforeTrade}), and queued transferred overlay for clean refresh`,
+  )
 }
 
-// 7. UTM-scale raw descriptor precision across anchor crossings (originMetres + positionsF64 sidecar).
+// 7. Actual `createDynamicSbvRenderer.setRawDescriptors` UTM-scale precision (`originMetres` + `positionsF64` sidecar).
 {
+  globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256 }
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  const mockGpuDevice = {
+    createShaderModule() { return { getCompilationInfo: () => Promise.resolve({ messages: [] }) } },
+    createComputePipelineAsync() { return Promise.resolve({}) },
+    createBindGroupLayout() { return {} },
+    createPipelineLayout() { return {} },
+    createBindGroup() { return {} },
+    createBuffer({ size }) {
+      const ab = new ArrayBuffer(size)
+      return { size, getMappedRange() { return ab }, unmap() {}, destroy() {} }
+    },
+    createTexture() { return { createView() { return {} }, destroy() {} } },
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+  }
+  const sbv = createDynamicSbvRenderer(mockGpuDevice)
   const originM = [500_000.0, 10.0, 4_183_000.0]
   const localPosM = [12.3456, 2.5, -7.8901]
   const trueWorldM = [originM[0] + localPosM[0], originM[1] + localPosM[1], originM[2] + localPosM[2]]
   const rawBuf = new ArrayBuffer(DYNAMIC_SBV_DESC_BYTES)
   const u32 = new Uint32Array(rawBuf), f32 = new Float32Array(rawBuf), i32 = new Int32Array(rawBuf)
-  // Pack region-relative f32 position into the 64-byte ABI descriptor.
   packDynamicSbvDesc({
     bodyId: 501,
     regionHandle: 1,
     poolRoot: 0x80000008,
     lod: 0,
-    flags: DYNAMIC_SBV_FLAGS.ACTIVE,
+    flags: DYNAMIC_SBV_FLAGS.ACTIVE | DYNAMIC_SBV_FLAGS.CAST_SHADOW,
     posMetres: localPosM,
     voxelScale: 0.1,
     quat: [0, 0, 0, 1],
     localOrigin: [-4, -4, -4],
     extents: [8, 8, 8],
   }, u32, f32, i32, 0)
-  // Verify naive world f32 loses >= 0.05 m at 4.183e6 m, whereas f64 origin + f32 relative preserves < 1e-4 m (< 1e-3 cells).
-  const naiveF32Z = Math.fround(trueWorldM[2])
-  const relPlusOriginZ = originM[2] + f32[SBV_WORD_POS_Z]
-  const errNaiveCells = Math.abs(naiveF32Z - trueWorldM[2]) * 10
-  const errOriginCells = Math.abs(relPlusOriginZ - trueWorldM[2]) * 10
-  // Also test anchor crossing across a 64-cell boundary near UTM 4.183e6 m.
-  const worldCells = [
-    (originM[0] + f32[SBV_WORD_POS_X]) * 10,
-    (originM[1] + f32[SBV_WORD_POS_Y]) * 10,
-    (originM[2] + f32[SBV_WORD_POS_Z]) * 10,
-  ]
-  const anchorA = [Math.floor((worldCells[0] - 1) / 64) * 64, 0, Math.floor((worldCells[2] - 1) / 64) * 64]
-  const anchorB = [anchorA[0] + 64, 0, anchorA[2] + 64]
-  const relA = worldCells[2] - anchorA[2]
-  const relB = worldCells[2] - anchorB[2]
+
+  // Path A: setRawDescriptors with shared f64 `originMetres` + region-relative f32 descriptor.
+  sbv.setRawDescriptors(u32, 1, { originMetres: originM })
+  const boxOrigin = sbv.shadowCasterBounds()[0]
+  const centerOriginZ = (boxOrigin[2] + boxOrigin[5]) * 0.5
+  const errOriginCells = Math.abs(centerOriginZ - trueWorldM[2] * 10)
+
+  // Path B: setRawDescriptors with authoritative f64 `positionsF64` sidecar across an anchor boundary.
+  const shiftedWorldM = new Float64Array([trueWorldM[0] + 6.4, trueWorldM[1], trueWorldM[2] + 6.41234])
+  sbv.setRawDescriptors(u32, 1, { positionsF64: shiftedWorldM })
+  const boxSidecar = sbv.shadowCasterBounds()[0]
+  const centerSidecarZ = (boxSidecar[2] + boxSidecar[5]) * 0.5
+  const errSidecarCells = Math.abs(centerSidecarZ - shiftedWorldM[2] * 10)
+  const anchorA = Math.floor((centerOriginZ - 1) / 64) * 64
+  const anchorB = Math.floor((centerSidecarZ - 1) / 64) * 64
+  const deltaAcrossAnchor = (centerSidecarZ - anchorB) - (centerOriginZ - anchorA) + (anchorB - anchorA)
+  sbv.destroy()
+
   check(
-    errNaiveCells > 0.5 && errOriginCells < 1e-3 && Math.abs((relA - relB) - 64) < 1e-6,
-    `UTM-scale f64 origin + f32 relative avoids f32 drift (err=${errOriginCells.toExponential(2)} vs naive=${errNaiveCells.toFixed(2)} cells)`,
+    errOriginCells < 1e-3 && errSidecarCells < 1e-6 && anchorB !== anchorA && Math.abs(deltaAcrossAnchor - 64.1234) < 1e-3,
+    `setRawDescriptors preserved UTM precision via originMetres (err=${errOriginCells.toExponential(2)}) and positionsF64 (err=${errSidecarCells.toExponential(2)}) across anchor shift`,
   )
 }
 

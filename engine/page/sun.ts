@@ -70,6 +70,8 @@ export class SunMaps {
   /** Monotonic static-render generation per slot so Dynamic SBV clean-static cache detects fresh static draws (#1776). */
   private renderGen: Uint32Array[]
   private renderClock = 0
+  /** Monotonic counter incremented on `trade()` so Dynamic SBV caches never restore stale pixels across world swaps (#1776). */
+  tradeEpoch = 0
   private readonly tileMask: number
   private readonly wantRank: Float64Array
   private readonly wantData: Int32Array
@@ -138,7 +140,23 @@ export class SunMaps {
     device.queue.submit([encoder.finish()])
     spare.destroy()
     const a = this as unknown as Record<string, unknown>, b = other as unknown as Record<string, unknown>
-    for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'dynWrong', 'prevDyn', 'lastDynHash', 'when', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
+    for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'dynWrong', 'prevDyn', 'lastDynHash', 'when', 'renderGen', 'renderClock', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
+    // Bump tradeEpoch on both maps so Dynamic SBV static caches invalidate, and schedule any
+    // transferred dynamic shadow overlays for clean static refresh (#1776).
+    this.tradeEpoch++
+    other.tradeEpoch++
+    for (const map of [this, other]) {
+      for (let L = 0; L < map.levels; L++) {
+        for (let w = 0; w < 8; w++) {
+          const prev = map.prevDyn[L][w] & map.drawn[L][w]
+          if (prev !== 0) {
+            map.dynWrong[L][w] |= prev
+            map.prevDyn[L][w] = 0
+          }
+        }
+      }
+      map.lastDynHash = 0
+    }
   }
 
   private isDrawn(level: number, slot: number) { return (this.drawn[level][slot >> 5] >>> (slot & 31)) & 1 }
@@ -237,15 +255,16 @@ export class SunMaps {
     if (cap <= 0 || (!wantCount && !dynCount && !wrongCount && !agedCount && !hasOldest)) return []
     // A tile that is used meanwhile is not worth a frame's time: two of those a frame, each a pass of long rays.
     // Moving Dynamic SBV shadow invalidations (`dynCount`) share budget without starving undrawn (`wantCount`)
-    // or overdue (`wrongCount`/`agedCount`) tiles even when `cap === 1` (#1776).
+    // or overdue (`wrongCount`/`agedCount`/600-frame `oldest`) tiles even when `cap === 1` (#1776).
     const limit = Math.min(cap, dynCount + wantTotal + 2)
+    const oldestDue = hasOldest && this.clock - oldestRank > 600
     const out: SunTile[] = []
     let dynBudget = dynCount
     if (dynCount > 0) {
       if (wantCount > 0) {
         const reserveWant = Math.min(wantCount, Math.max(1, Math.ceil(limit / 2)))
         dynBudget = Math.min(dynCount, Math.max(0, limit - reserveWant))
-      } else if (wrongCount > 0 || agedCount > 0) {
+      } else if (wrongCount > 0 || agedCount > 0 || oldestDue) {
         const reserveOverdue = limit >= 2 ? 1 : ((this.clock & 1) === 1 ? 1 : 0)
         dynBudget = Math.min(dynCount, Math.max(0, limit - reserveOverdue))
       }
@@ -266,12 +285,12 @@ export class SunMaps {
       const a = i * 5
       out.push({ level: agedData[a], slotX: agedData[a + 1], slotY: agedData[a + 2], tx: agedData[a + 3], ty: agedData[a + 4] })
     }
+    if (out.length < cap && oldestDue) {
+      out.push({ level: oldestLevel, slotX: oldestSlotX, slotY: oldestSlotY, tx: oldestTx, ty: oldestTy })
+    }
     for (let i = dynBudget; i < dynCount && out.length < limit; i++) {
       const a = i * 5
       out.push({ level: dynData[a], slotX: dynData[a + 1], slotY: dynData[a + 2], tx: dynData[a + 3], ty: dynData[a + 4] })
-    }
-    if (out.length < cap && hasOldest && this.clock - oldestRank > 600) {
-      out.push({ level: oldestLevel, slotX: oldestSlotX, slotY: oldestSlotY, tx: oldestTx, ty: oldestTy })
     }
     for (let i = 0; i < out.length; i++) {
       const t = out[i]
@@ -542,7 +561,7 @@ export class SunMaps {
     return out
   }
 
-  /** Records tiles that received a Dynamic SBV shadow overlay so their static depth refreshes once casters move away (#1776). */
+  /** Records tiles that received a Dynamic SBV shadow overlay so a portal `trade()` refreshes them cleanly (#1776). */
   recordDynamicShadowTiles(tiles: readonly SunTile[]): void {
     for (let i = 0; i < tiles.length; i++) {
       const t = tiles[i]
@@ -550,6 +569,13 @@ export class SunMaps {
       const slot = t.slotX + this.tiles * t.slotY
       this.prevDyn[t.level][slot >> 5] |= 1 << (slot & 31)
     }
+  }
+
+  /** Clears a tile from `prevDyn` once its clean static depth has been restored (#1776). */
+  clearDynamicShadowTile(level: number, slotX: number, slotY: number): void {
+    if (level < 0 || level >= this.levels) return
+    const slot = slotX + this.tiles * slotY
+    this.prevDyn[level][slot >> 5] &= ~(1 << (slot & 31))
   }
 
   /** Where a map's texels are counted from, for the shader: the anchor's place in the map, in texels, wrapped. And which tiles are drawn. */
