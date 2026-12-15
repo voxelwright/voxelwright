@@ -82,6 +82,10 @@ pub struct JointSet {
     cable_snaps: Vec<CableSnapEvent>,
     /// Joint IDs broken by `SensorAction::BreakJoint` during the most recent `evaluate_sensors` call.
     sensor_broken_joints: Vec<u32>,
+    /// O(1) active (unbroken) joint reference count per body ID (#1777).
+    body_joint_counts: IdMap<u32>,
+    /// Body IDs whose `body_has_active_joint` state transitioned `0 -> 1` or `1 -> 0` since last drain (#1777).
+    joint_state_changes: Vec<u32>,
 }
 
 impl Default for JointSet {
@@ -112,6 +116,64 @@ impl JointSet {
             creak_events: Vec::new(),
             cable_snaps: Vec::new(),
             sensor_broken_joints: Vec::new(),
+            body_joint_counts: IdMap::default(),
+            joint_state_changes: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn inc_body_joints(&mut self, a: u32, b: u32) {
+        if a != 0 {
+            let entry = self.body_joint_counts.entry(a).or_insert(0);
+            if *entry == 0 {
+                self.joint_state_changes.push(a);
+            }
+            *entry += 1;
+        }
+        if b != 0 && b != a {
+            let entry = self.body_joint_counts.entry(b).or_insert(0);
+            if *entry == 0 {
+                self.joint_state_changes.push(b);
+            }
+            *entry += 1;
+        }
+    }
+
+    #[inline]
+    pub(super) fn dec_body_joints(&mut self, a: u32, b: u32) {
+        if a != 0 {
+            if let Some(c) = self.body_joint_counts.get_mut(&a) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    self.body_joint_counts.remove(&a);
+                    self.joint_state_changes.push(a);
+                }
+            }
+        }
+        if b != 0 && b != a {
+            if let Some(c) = self.body_joint_counts.get_mut(&b) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    self.body_joint_counts.remove(&b);
+                    self.joint_state_changes.push(b);
+                }
+            }
+        }
+    }
+
+    /// Strict `O(1)` check for whether `body_id` participates in any unbroken joint (#1777).
+    #[inline]
+    pub fn body_has_active_joint(&self, body_id: u32) -> bool {
+        body_id != 0 && self.body_joint_counts.get(&body_id).copied().unwrap_or(0) > 0
+    }
+
+    /// Drains body IDs whose active-jointedness transitioned `0 -> 1` or `1 -> 0` (#1777).
+    #[inline]
+    pub(crate) fn take_joint_state_changes(&mut self) -> Vec<u32> {
+        if self.joint_state_changes.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.joint_state_changes)
         }
     }
 
@@ -125,6 +187,9 @@ impl JointSet {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         joint.id = id;
+        if !joint.broken {
+            self.inc_body_joints(joint.body_a, joint.body_b);
+        }
         self.joints.push(joint);
         id
     }
@@ -132,7 +197,28 @@ impl JointSet {
     /// Removes a joint by ID. Returns true if it existed.
     pub fn remove(&mut self, id: u32) -> bool {
         if let Some(pos) = self.joints.iter().position(|j| j.id == id) {
-            self.joints.remove(pos);
+            let removed = self.joints.remove(pos);
+            if !removed.broken {
+                self.dec_body_joints(removed.body_a, removed.body_b);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Marks a joint broken by ID, keeping `body_joint_counts` exact. Returns true if it transitioned to broken.
+    pub fn break_joint(&mut self, id: u32) -> bool {
+        let mut broke_pair = None;
+        if let Some(j) = self.get_mut(id) {
+            if !j.broken {
+                j.broken = true;
+                j.cache.zero_impulses();
+                broke_pair = Some((j.body_a, j.body_b));
+            }
+        }
+        if let Some((a, b)) = broke_pair {
+            self.dec_body_joints(a, b);
             true
         } else {
             false
@@ -339,6 +425,7 @@ impl JointSet {
     /// snaps immediately. Returns the snapped joint IDs in deterministic order.
     pub fn invalidate_world_cells(&mut self, is_solid: impl Fn([i32; 3]) -> bool) -> Vec<u32> {
         let mut snapped = Vec::new();
+        let mut broken_pairs: Vec<(u32, u32)> = Vec::new();
         for joint in &mut self.joints {
             if joint.broken {
                 continue;
@@ -348,8 +435,12 @@ impl JointSet {
             if a_dead || b_dead {
                 joint.broken = true;
                 joint.cache.zero_impulses();
+                broken_pairs.push((joint.body_a, joint.body_b));
                 snapped.push(joint.id);
             }
+        }
+        for (a, b) in broken_pairs {
+            self.dec_body_joints(a, b);
         }
         for cable in &mut self.cables {
             cable.invalidate_world_cells(&is_solid);
@@ -372,6 +463,7 @@ impl JointSet {
         is_solid: impl Fn([usize; 3]) -> bool,
     ) -> Vec<u32> {
         let mut snapped = Vec::new();
+        let mut broken_pairs: Vec<(u32, u32)> = Vec::new();
         for joint in &mut self.joints {
             if joint.broken {
                 continue;
@@ -387,8 +479,12 @@ impl JointSet {
             if a_dead || b_dead {
                 joint.broken = true;
                 joint.cache.zero_impulses();
+                broken_pairs.push((joint.body_a, joint.body_b));
                 snapped.push(joint.id);
             }
+        }
+        for (a, b) in broken_pairs {
+            self.dec_body_joints(a, b);
         }
         for thruster in &mut self.thrusters {
             if matches!(

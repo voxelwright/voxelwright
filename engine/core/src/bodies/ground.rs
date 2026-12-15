@@ -1010,6 +1010,9 @@ impl Ground {
         let b = reach(&e);
         let last = at == self.edits.len();
         if !last { self.clip_display_cuts(at, &e, b); }
+        if last {
+            self.confirmed.apply_edit(&e);
+        }
         match (&e, last) {
             // Rows and boxes put last change the sectors already made in place.
             (Edit::Runs(runs) | Edit::Rows(runs), true) => self.rows(runs),

@@ -21,8 +21,9 @@ use crate::bay::street_faces::StreetFace;
 use crate::bay::upper_rooms::UpperWindowInfo;
 use crate::brickmap::{Bmd1Record, BrickTopo, MidNode};
 use crate::paged::{Bmd2Header, BrickRecord, Key, Publication, Upload};
+use crate::sbv::DynamicSbvDesc;
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
-use core::mem::{offset_of, size_of};
+use core::mem::{align_of, offset_of, size_of};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -67,6 +68,8 @@ const _: () = assert!(size_of::<ClusterLight>() == 64);
 const _: () = assert!(size_of::<BrickTopo>() == 16);
 const _: () = assert!(size_of::<MidNode>() == 32);
 const _: () = assert!(size_of::<Bmd1Record>() == 16);
+const _: () = assert!(size_of::<DynamicSbvDesc>() == 64);
+const _: () = assert!(align_of::<DynamicSbvDesc>() == 16);
 
 /// `"Name":{"size":N,"floats":F,"offsets":{"field":N,…}}`, one per `#[repr(C)]` mirror. `floats` is `size / 4`, the count of
 /// 32-bit lanes the other side reads, which is what the TypeScript `*_FLOATS` constants say.
@@ -331,6 +334,7 @@ pub fn layout_json() -> String {
     layout!(s, Key, x, y, z, level);
     layout!(s, Publication, key, root, high, words);
     layout!(s, Upload, dst, src, words);
+    layout!(s, DynamicSbvDesc, body_id, region_handle, pool_root, flags_lod, pos_x, pos_y, pos_z, voxel_scale, quat_x, quat_y, quat_z, quat_w, local_origin_x, local_origin_y, local_origin_z, extents_packed);
     s.pop(); // the last comma
     s.push_str("},\"streams\":{");
     streams_json(&mut s);
@@ -378,6 +382,7 @@ mod tests {
             "\"BvhTlasNode\":{\"size\":32,",
             "\"BvhInstance\":{\"size\":96,",
             "\"ClusterLight\":{\"size\":64,",
+            "\"DynamicSbvDesc\":{\"size\":64,\"floats\":16,",
             "\"CrashImpact\":{\"size\":32,\"floats\":8,\"offsets\":{\"point\":0,\"inward\":12,\"closing_speed\":24,\"impulse\":28}}",
         ] {
             assert!(j.contains(needle), "{needle} missing from {j}");

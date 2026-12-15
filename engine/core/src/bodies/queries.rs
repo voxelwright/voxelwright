@@ -1224,6 +1224,9 @@ impl Ground {
         if bay {
             return self.kind_no_alloc(cx, cy, cz);
         }
+        if let Some(k) = self.confirmed.get(cx, cy, cz) {
+            return if k != 0 && self.predicted.carves(cx, cy, cz, k) { 0 } else { k };
+        }
         let has_col_edit = self.box_hits_col(cx, cz, cy, cy);
         if !has_col_edit {
             let g = crate::city::ground(cx, cz);
@@ -1284,7 +1287,7 @@ impl Ground {
     }
 
     #[inline]
-    fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
+    pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         if let Some(kept) = self.kept.get_mut(&key) {

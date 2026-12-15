@@ -1716,9 +1716,11 @@ impl JointSet {
                 let shear_force = shear_imp * inv_h;
                 shear_ratio = shear_force / cfg.shear_break_force.max(1e-6);
                 if shear_force > cfg.shear_break_force {
+                    let (a, b) = (j.body_a, j.body_b);
                     j.broken = true;
                     j.cache.zero_impulses();
                     events.push(JointEvent::Broken { id: j.id, impulse: shear_imp });
+                    self.dec_body_joints(a, b);
                     return;
                 }
             }
@@ -1726,14 +1728,18 @@ impl JointSet {
                 // The joint pushes B back toward A along the line between them when they are pulled apart.
                 let tension = (-v_dot(j.cache.lin, j.cache.pull_axis)).max(0.0) * inv_h;
                 if tension > j.break_force || lin_force > j.break_force * PUSH_SHARE {
+                    let (a, b) = (j.body_a, j.body_b);
                     j.broken = true;
                     j.cache.zero_impulses();
                     events.push(JointEvent::Broken { id: j.id, impulse: lin_imp });
+                    self.dec_body_joints(a, b);
                     return;
                 } else if ang_torque > j.break_torque {
+                    let (a, b) = (j.body_a, j.body_b);
                     j.broken = true;
                     j.cache.zero_impulses();
                     events.push(JointEvent::Broken { id: j.id, impulse: ang_imp });
+                    self.dec_body_joints(a, b);
                     return;
                 }
                 let stress = shear_ratio
@@ -1764,13 +1770,17 @@ impl JointSet {
             }
         }
         if lin_force > j.break_force {
+            let (a, b) = (j.body_a, j.body_b);
             j.broken = true;
             j.cache.zero_impulses();
             events.push(JointEvent::Broken { id: j.id, impulse: lin_imp });
+            self.dec_body_joints(a, b);
         } else if ang_torque > j.break_torque {
+            let (a, b) = (j.body_a, j.body_b);
             j.broken = true;
             j.cache.zero_impulses();
             events.push(JointEvent::Broken { id: j.id, impulse: ang_imp });
+            self.dec_body_joints(a, b);
         }
     }
 
@@ -1838,9 +1848,11 @@ impl JointSet {
         j.kind = JointKind::Fixed(cfg);
         if snapped {
             let impulse = v_len(j.cache.ang);
+            let (a, b) = (j.body_a, j.body_b);
             j.broken = true;
             j.cache.zero_impulses();
             events.push(JointEvent::Broken { id: j.id, impulse });
+            self.dec_body_joints(a, b);
         }
     }
 

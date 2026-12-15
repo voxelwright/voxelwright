@@ -43,19 +43,38 @@ impl Bodies {
     /// millisecond for 1,200, so they are laid `HEAPS` to a 60 Hz slice and not in the call that spilt them. Until
     /// then they are nowhere, for a few calls, and `busy` counts the pending queue as one active job.
     pub(super) fn lay_spilt(&mut self, most: usize) {
-        if most == 0 || self.spilt.is_empty() {
+        if most == 0 || (self.spilt.is_empty() && self.spilt_sbv.is_empty()) {
             return;
         }
-        let take = most.min(self.spilt.len());
-        if take < self.spilt.len() {
-            self.spilt.select_nth_unstable_by_key(take - 1, |c| c.0[1]);
+        let mut rem = most;
+        if !self.spilt.is_empty() {
+            let take = rem.min(self.spilt.len());
+            if take < self.spilt.len() {
+                self.spilt.select_nth_unstable_by_key(take - 1, |c| c.0[1]);
+            }
+            let mut now: Vec<([i32; 3], Kind)> = self.spilt.drain(..take).collect();
+            if self.spilt.is_empty() && self.spilt.capacity() > 4096 {
+                self.spilt.shrink_to(1024);
+            }
+            now.sort_unstable_by_key(|c| c.0[1]);
+            rem = rem.saturating_sub(now.len());
+            self.heap(&now);
         }
-        let mut now: Vec<([i32; 3], Kind)> = self.spilt.drain(..take).collect();
-        if self.spilt.is_empty() && self.spilt.capacity() > 4096 {
-            self.spilt.shrink_to(1024);
+        if rem > 0 && !self.spilt_sbv.is_empty() {
+            let take = rem.min(self.spilt_sbv.len());
+            if take < self.spilt_sbv.len() {
+                self.spilt_sbv.select_nth_unstable_by_key(take - 1, |c| c.0[1]);
+            }
+            let mut now: Vec<([i32; 3], Kind)> = self.spilt_sbv.drain(..take).collect();
+            if self.spilt_sbv.is_empty() && self.spilt_sbv.capacity() > 4096 {
+                self.spilt_sbv.shrink_to(1024);
+            }
+            now.sort_unstable_by_key(|c| c.0[1]);
+            let prev_capture = self.capturing_sbv_rubble;
+            self.capturing_sbv_rubble = true;
+            self.heap(&now);
+            self.capturing_sbv_rubble = prev_capture;
         }
-        now.sort_unstable_by_key(|c| c.0[1]);
-        self.heap(&now);
     }
 
     /// Loose cells, the lowest first, each where it was when it came loose, come down as rubble: see `pour`.
@@ -543,6 +562,9 @@ impl Bodies {
                 _ => runs.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind }),
             }
         }
+        if self.capturing_sbv_rubble && !runs.is_empty() {
+            self.rubble_stamp_pending.extend(runs.iter().copied());
+        }
         self.change(runs);
     }
 }
@@ -811,12 +833,20 @@ impl Bodies {
         // What does not sit is a body again, where it is, and will not be asked this twice. With the list full it is
         // rubble instead, and so is a chunk too small to be a body: none of it is lost.
         let body_cap = self.body_limit();
+        let parent_is_sbv = body.is_sbv_tracked();
+        let parent_sbv_lod = body.sbv_lod;
         let mut spill: Vec<([i32; 3], Kind)> = Vec::new();
         for (k, cells) in chunks.iter().enumerate() {
             if sits[k] {
                 continue;
             }
             if cells.len() < 4 || self.list.len() >= body_cap {
+                spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
+                continue;
+            }
+            if parent_is_sbv && self.active_sbv_count() >= self.active_sbv_limit
+                && !self.evict_one_sbv_fast(false, &[])
+            {
                 spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
                 continue;
             }
@@ -835,11 +865,17 @@ impl Bodies {
             let mut chunk = Body::new(self.next, grid, part, low).seat(self.origin);
             self.next += 1;
             chunk.broken = 1;
+            chunk.sbv_dynamic = parent_is_sbv;
+            chunk.sbv_lod = if parent_is_sbv { parent_sbv_lod } else { 0 };
             chunk.lump = chunk.count < 400;
             chunk.limit_points(if chunk.count < SMALL { LUMP_POINTS } else { 48 });
             self.born(&chunk);
-            self.list.push(chunk);
-            self.broadphase_stale = true;
+            if parent_is_sbv {
+                self.push_sbv_body(chunk);
+            } else {
+                self.list.push(chunk);
+                self.broadphase_stale = true;
+            }
         }
         (Some(chunk_of.iter().map(|&k| k != 0 && sits[k as usize - 1]).collect()), spill)
     }

@@ -782,6 +782,7 @@ pub extern "C" fn world_podium(on: u32) {
         i.finer_of = None;
         i.bodies = None;
         i.out_pending = false;
+        reset_world_rubble_stamp(i);
         i.nav.reset();
     });
 }

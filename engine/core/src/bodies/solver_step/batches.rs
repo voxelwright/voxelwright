@@ -407,6 +407,9 @@ pub(super) fn island_solver_schedule(
     } else if has_big_bb && n_touches <= 24 && max_mass_ratio >= 1.5 {
         // High mass-ratio stacks & pinned car-crate-wall chains (takes precedence over `has_hull`).
         64
+    } else if has_big_bb && max_mass_ratio >= 3.0 && n_touches <= 96 {
+        // Heavy-slab-on-vehicle & multi-slab high-mass-ratio islands (clamped by 4,096 push budget, #1777).
+        48
     } else if has_big_bb && n_touches <= 48 {
         if has_hull { 10 } else { 24 }
     } else if has_hull {

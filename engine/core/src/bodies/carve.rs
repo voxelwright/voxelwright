@@ -764,6 +764,8 @@ fn finalize_carve(
     let feet_held = feet_held(body, &removed_cells);
     let old_orig_born = body.orig_born;
     let old_orig_size = body.orig_size;
+    let old_is_sbv = body.is_sbv_tracked();
+    let old_sbv_lod = body.sbv_lod;
     let effective_skin_parent = if body.skin_parent != 0 {
         body.skin_parent
     } else if body.live.as_ref().is_some_and(|l| l.rides()) {
@@ -964,6 +966,10 @@ fn finalize_carve(
                     hold: Default::default(),
                     ballast: old_ballast.clone(),
                     felled: None,
+                    sbv_region_handle: 0,
+                    sbv_pool_root: 0,
+                    sbv_lod: if old_is_sbv { old_sbv_lod } else { 0 },
+                    sbv_dynamic: old_is_sbv,
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);
                 let com_in_parent = [

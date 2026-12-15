@@ -83,6 +83,16 @@ export interface CoreBrowserExports {
   bodies_flowing(): number
   bodies_throw(x: number, y: number, z: number, vx: number, vy: number, vz: number, radius: number, kind: number): number
   bodies_release(x: number, y: number, z: number, radius: number): number
+  bodies_sbv_sync(): number
+  bodies_sbv_ptr(): number
+  bodies_sbv_count(): number
+  bodies_sbv_budget(max_active: number): number
+  bodies_region_register(pool_root: number, ox: number, oy: number, oz: number, sx: number, sy: number, sz: number, kind: number): number
+  bodies_region_detach(handle: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
+  bodies_region_queue_detach(handle: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
+  bodies_rubble_stamp_drain(): number
+  bodies_rubble_stamp_ptr(): number
+  bodies_structural_brick_check(x0: number, y0: number, z0: number, bx: number, by: number, bz: number): number
   // ffi/fine.rs
   fine_cells_room(n: number): number
   fine_cells_ptr(): number
@@ -340,6 +350,7 @@ export interface CoreBrowserExports {
   paged_apply_bmd2(): number
   paged_install(x: number, y: number, z: number, level: number, limit_words: number, provisional: number): number
   paged_edit(intent: number, group: number): number
+  paged_stamp_rubble(intent: number): number
   paged_retire(intent: number, group: number): number
   paged_kind(x: number, y: number, z: number): number
   paged_solid_box(ox: number, oy: number, oz: number, step: number, side: number): number

@@ -328,13 +328,19 @@ fn step_walker_inner(
         let mut surface = None;
         let hit = cast.and_then(|(mut far, cell)| {
             if refine && (cell != foot.surf_cell || surf_gen != foot.surf_gen) {
-                let mat = material(surface_kind_at(ground, cell));
+                let kind = surface_kind_at(ground, cell);
+                let mat = material(kind);
                 foot.surf_cell = cell;
                 foot.surf_gen = surf_gen;
-                foot.asphalt = mat == ASPHALT;
+                foot.rubble = rubble(kind);
+                foot.asphalt = mat == ASPHALT && !foot.rubble;
                 foot.sheltered = None;
             }
-            if refine && foot.asphalt && far > 0.0 {
+            if refine
+                && foot.asphalt
+                && far > 0.0
+                && !ground.solid_no_alloc(cell[0], cell[1] + 1, cell[2])
+            {
                 let q = sub(add(start, scale(down, far)), o.corner(cell));
                 (fx, fz) = (q[0], q[2]);
                 surface = crate::bay::road::profile(cell, fx, fz);

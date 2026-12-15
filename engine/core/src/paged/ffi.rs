@@ -143,6 +143,55 @@ pub extern "C" fn paged_edit(intent: u32, group: u32) -> i32 {
     })
 }
 
+/// Atomically batch-stamps drained settled Dynamic SBV rubble (from `bodies_rubble_stamp_drain`,
+/// or `edits_room` if no staged rubble batch is present) into static paged bricks, advancing
+/// `world_rev` and `acked_intent_id = intent` and writing the BMD2 delta packet to `paged_packet()`.
+/// Reconciles staged runs against live `Ground` before mutation, preserves the batch on error, and
+/// partitions batches exceeding BMD2's 256-sector transaction cap across intents (#1777).
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_stamp_rubble(intent: u32) -> i32 {
+    access(Error::Invalid as i32, |s| {
+        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+            PACKET.with_borrow_mut(|packet| {
+                if i.rubble_stamp_epoch != i.world_epoch {
+                    i.rubble_stamp_runs.clear();
+                    i.rubble_stamp_words.clear();
+                    i.rubble_stamp_epoch = i.world_epoch;
+                }
+                if !i.rubble_stamp_runs.is_empty() {
+                    let reconciled = if let Some(b) = i.bodies.as_mut() {
+                        crate::bodies::Bodies::reconcile_rubble_runs(&mut b.ground, &i.rubble_stamp_runs)
+                    } else {
+                        i.rubble_stamp_runs.clone()
+                    };
+                    let (batch, remaining) =
+                        crate::bodies::Bodies::partition_runs_by_sector_limit(reconciled, 256);
+                    let res = if batch.is_empty() {
+                        s.stamp_rubble_batch(intent, &[], &mut i.scratch, packet)
+                            .map_or_else(|e| e as i32, |_| 0)
+                    } else {
+                        let batch_words = crate::bodies::Bodies::encode_runs_words(&batch);
+                        s.mutate(intent, 0, &mut i.scratch, &batch_words, packet)
+                            .map_or_else(|e| e as i32, |_| s.publications.len() as i32)
+                    };
+                    if res >= 0 {
+                        i.rubble_stamp_runs = remaining;
+                        i.rubble_stamp_words =
+                            crate::bodies::Bodies::encode_runs_words(&i.rubble_stamp_runs);
+                    }
+                    res
+                } else if i.edits.is_empty() {
+                    s.stamp_rubble_batch(intent, &[], &mut i.scratch, packet)
+                        .map_or_else(|e| e as i32, |_| 0)
+                } else {
+                    s.mutate(intent, 0, &mut i.scratch, &i.edits, packet)
+                        .map_or_else(|e| e as i32, |_| s.publications.len() as i32)
+                }
+            })
+        })
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_retire(intent: u32, group: u32) -> i32 {
     access(Error::Invalid as i32, |s| {

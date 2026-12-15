@@ -38,6 +38,20 @@ impl Cells {
             Self::Mixed(k) => k[i],
         }
     }
+
+    fn set(&mut self, i: usize, kind: Kind) {
+        match self {
+            Self::Same(old) if *old == kind => {}
+            Self::Same(old) => {
+                let mut arr = Box::new([*old; 64]);
+                arr[i] = kind;
+                *self = Self::Mixed(arr);
+            }
+            Self::Mixed(arr) => {
+                arr[i] = kind;
+            }
+        }
+    }
 }
 
 struct Projected {
@@ -168,6 +182,164 @@ impl Confirmed {
                     cells[tree::at(x * 4 + a, y * 4 + b, z * 4 + c)] = image.cells.get(bit);
                 }
             }
+        }
+    }
+
+    /// Applies a newer authoritative local `Edit` to any already-projected L0 bricks in `self.sectors`
+    /// so subsequent local edits (such as `detach_region`, `release_brick_structure`, or `world_edit`)
+    /// are never shadowed by stale earlier `paged_confirm` projections (#1777).
+    pub fn apply_edit(&mut self, edit: &crate::Edit) {
+        if self.sectors.is_empty() {
+            return;
+        }
+        let mut set_box = |lo: [i32; 3], hi: [i32; 3], kind: Kind| {
+            if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+                return;
+            }
+            let high = [hi[0] - 1, hi[1] - 1, hi[2] - 1];
+            for sy in (lo[1] >> 6)..=(high[1] >> 6) {
+                for sz in (lo[2] >> 6)..=(high[2] >> 6) {
+                    for sx in (lo[0] >> 6)..=(high[0] >> 6) {
+                        let Some(blocks) = self.sectors.get_mut(&[sx, sy, sz]) else {
+                            continue;
+                        };
+                        let y0 = lo[1].max(sy << 6);
+                        let y1 = hi[1].min((sy + 1) << 6);
+                        let z0 = lo[2].max(sz << 6);
+                        let z1 = hi[2].min((sz + 1) << 6);
+                        let x0 = lo[0].max(sx << 6);
+                        let x1 = hi[0].min((sx + 1) << 6);
+                        let by0 = ((y0 & 63) >> 2) as usize;
+                        let by1 = (((y1 - 1) & 63) >> 2) as usize;
+                        let bz0 = ((z0 & 63) >> 2) as usize;
+                        let bz1 = (((z1 - 1) & 63) >> 2) as usize;
+                        let bx0 = ((x0 & 63) >> 2) as usize;
+                        let bx1 = (((x1 - 1) & 63) >> 2) as usize;
+                        for by in by0..=by1 {
+                            let cy_lo = (y0 - (sy << 6)).max((by as i32) * 4) as usize;
+                            let cy_hi = (y1 - (sy << 6)).min((by as i32) * 4 + 4) as usize;
+                            for bz in bz0..=bz1 {
+                                let cz_lo = (z0 - (sz << 6)).max((bz as i32) * 4) as usize;
+                                let cz_hi = (z1 - (sz << 6)).min((bz as i32) * 4 + 4) as usize;
+                                for bx in bx0..=bx1 {
+                                    let Some(proj) = blocks.get_mut(&brick_id([bx, by, bz])) else {
+                                        continue;
+                                    };
+                                    let cx_lo = (x0 - (sx << 6)).max((bx as i32) * 4) as usize;
+                                    let cx_hi = (x1 - (sx << 6)).min((bx as i32) * 4 + 4) as usize;
+                                    if cx_lo == bx * 4
+                                        && cx_hi == bx * 4 + 4
+                                        && cy_lo == by * 4
+                                        && cy_hi == by * 4 + 4
+                                        && cz_lo == bz * 4
+                                        && cz_hi == bz * 4 + 4
+                                    {
+                                        proj.cells = Cells::Same(kind);
+                                        continue;
+                                    }
+                                    for cy in cy_lo..cy_hi {
+                                        for cz in cz_lo..cz_hi {
+                                            for cx in cx_lo..cx_hi {
+                                                proj.cells.set(lane([cx, cy, cz]), kind);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        match edit {
+            crate::Edit::Boxes(boxes) => {
+                for b in boxes {
+                    set_box([b.x0, b.y0, b.z0], [b.x1, b.y1, b.z1], crate::scratch::plain(b.kind));
+                }
+            }
+            crate::Edit::Runs(runs) | crate::Edit::Rows(runs) => {
+                for r in runs {
+                    set_box(
+                        [r.x0, r.y, r.z],
+                        [r.x1, r.y.saturating_add(1), r.z.saturating_add(1)],
+                        crate::scratch::plain(r.kind),
+                    );
+                }
+            }
+            crate::Edit::Ball { centre, radius, kind } => {
+                if *radius <= 0 {
+                    return;
+                }
+                let fill_k = crate::scratch::plain(*kind);
+                let reach = if fill_k == 0 {
+                    crate::scratch::blast_max_reach_i32(*radius).max(*radius)
+                } else {
+                    *radius
+                };
+                let lo = [
+                    centre[0].saturating_sub(reach),
+                    centre[1].saturating_sub(reach),
+                    centre[2].saturating_sub(reach),
+                ];
+                let hi = [
+                    centre[0].saturating_add(reach).saturating_add(1),
+                    centre[1].saturating_add(reach).saturating_add(1),
+                    centre[2].saturating_add(reach).saturating_add(1),
+                ];
+                let high = [hi[0] - 1, hi[1] - 1, hi[2] - 1];
+                let r2 = i64::from(*radius) * i64::from(*radius);
+                let seed = crate::scratch::lumps(centre);
+                for sy in (lo[1] >> 6)..=(high[1] >> 6) {
+                    for sz in (lo[2] >> 6)..=(high[2] >> 6) {
+                        for sx in (lo[0] >> 6)..=(high[0] >> 6) {
+                            let Some(blocks) = self.sectors.get_mut(&[sx, sy, sz]) else {
+                                continue;
+                            };
+                            for (&bid, proj) in blocks.iter_mut() {
+                                let [bx, by, bz] = brick_xyz(bid);
+                                let bx0 = (sx << 6) + (bx as i32) * 4;
+                                let by0 = (sy << 6) + (by as i32) * 4;
+                                let bz0 = (sz << 6) + (bz as i32) * 4;
+                                if bx0 + 4 <= lo[0] || bx0 >= hi[0] || by0 + 4 <= lo[1] || by0 >= hi[1] || bz0 + 4 <= lo[2] || bz0 >= hi[2] {
+                                    continue;
+                                }
+                                let brick_origin = [bx0, by0, bz0];
+                                let rel = [
+                                    bx0.saturating_sub(centre[0]),
+                                    by0.saturating_sub(centre[1]),
+                                    bz0.saturating_sub(centre[2]),
+                                ];
+                                for bit in 0..64 {
+                                    let [lx, ly, lz] = xyz(bit);
+                                    if fill_k == 0 {
+                                        let cur = proj.cells.get(bit);
+                                        if cur != 0
+                                            && crate::scratch::blast_hits_i32(
+                                                brick_origin,
+                                                [lx as i32, ly as i32, lz as i32],
+                                                crate::kinds::material(cur),
+                                                rel,
+                                                *radius,
+                                                seed,
+                                            )
+                                        {
+                                            proj.cells.set(bit, 0);
+                                        }
+                                    } else {
+                                        let dx = i64::from(bx0 + lx as i32 - centre[0]);
+                                        let dy = i64::from(by0 + ly as i32 - centre[1]);
+                                        let dz = i64::from(bz0 + lz as i32 - centre[2]);
+                                        if dx * dx + dy * dy + dz * dz <= r2 {
+                                            proj.cells.set(bit, fill_k);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            crate::Edit::Fine(_, _) => {}
         }
     }
 }

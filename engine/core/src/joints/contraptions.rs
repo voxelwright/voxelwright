@@ -879,12 +879,17 @@ impl JointSet {
                 }
                 SensorAction::BreakJoint { joint_id } => {
                     if triggered {
+                        let mut broke_pair = None;
                         if let Some(j) = self.get_mut(joint_id) {
                             if !j.broken {
                                 j.broken = true;
                                 j.cache.zero_impulses();
+                                broke_pair = Some((j.body_a, j.body_b));
                                 self.sensor_broken_joints.push(joint_id);
                             }
+                        }
+                        if let Some((a, b)) = broke_pair {
+                            self.dec_body_joints(a, b);
                         }
                     }
                 }

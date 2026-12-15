@@ -965,6 +965,10 @@ impl Bodies {
         } else {
             self.broadphase_stale = true;
         }
+        self.on_body_removed_sbv(&removed, idx, in_order);
+        if removed.sbv_region_handle != 0 {
+            self.regions.mark_settled(crate::sbv::RegionHandle(removed.sbv_region_handle));
+        }
         removed
     }
 
@@ -1128,6 +1132,7 @@ impl Bodies {
         } else {
             self.broadphase_stale = true;
         }
+        self.on_body_removed_sbv(&body, idx, in_order);
         let mut head = 1usize;
         while head < queue.len() {
             let woken_id = queue[head];
@@ -1145,6 +1150,9 @@ impl Bodies {
             }
         }
         self.sleep_scratch.wake = queue;
+        if body.sbv_region_handle != 0 {
+            self.regions.mark_settled(crate::sbv::RegionHandle(body.sbv_region_handle));
+        }
         body
     }
 

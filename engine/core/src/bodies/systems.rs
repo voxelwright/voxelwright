@@ -60,9 +60,7 @@ impl Bodies {
             }
         }
         for &jid in &snapped {
-            if let Some(j) = self.joints.get_mut(jid) {
-                j.broken = true;
-            }
+            self.joints.break_joint(jid);
         }
         self.wake_joint_bodies(&snapped);
         for other in partners {
