@@ -13,7 +13,8 @@ import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { landmarksBin } from './sf/landmarks.mjs'
 import { tunnelsBin } from './sf/tunnels.mjs'
-import { placeRulesBin } from './sf/place-rules.mjs'
+import { createHash } from 'node:crypto'
+import { placeRulesBin, rulesFile } from './sf/place-rules.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 /** Where an address's objects are kept once checked: one folder a host. */
@@ -52,16 +53,20 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   const fetchOnce = once()
   const { read, passed } = reading({ pointer, bytes, cache, remote, fetcher: fetchOnce })
   /** What lies beside the release for every core (landmarks, the road's marks), kept as it was found: null where it is not there. */
-  const beside = async (name) => {
+  const beside = async (name, sha256) => {
     const url = new URL(name, bay).href
     if (!remote) { try { return readFileSync(fileURLToPath(url)) } catch { return null } }
     const path = keptAt(cache, url)
-    if (path && existsSync(path)) return readFileSync(path)
+    const matches = body => !sha256 || createHash('sha256').update(body).digest('hex') === sha256
+    if (path && existsSync(path)) {
+      const kept = readFileSync(path)
+      if (matches(kept)) return kept
+    }
     // Within the same time as anything of a release: a host that says nothing does not hold the server's start for ever.
     const answer = await fetch(url, { signal: AbortSignal.timeout(FETCH_MOST) }).catch((e) => { console.error(`${url}: ${e.name === 'TimeoutError' ? `nothing came in ${FETCH_MOST / 1000} s` : e.message}`); return null })
     if (!answer?.ok) return null
     const body = await answer.arrayBuffer().then((b) => Buffer.from(b), () => null)
-    if (body && path) keep(path, body)
+    if (body && path && matches(body)) keep(path, body)
     return body
   }
   // The landmarks and the squares the marks cover are what every core holds before it makes anything (bay.ts `prepare`).
@@ -71,7 +76,7 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   const manifest = remote ? new URL(said.manifest ?? '', pointer).href : null
   const [heroesKept, squares, marks, kerbs, bridges, landmarksKept, tunnelsKept, rulesKept, mapBin, listed] = await Promise.all([
     beside('heroes.json'), beside('marks-squares.bin'), beside('marks.bin'), beside('kerbs.bin'), beside('bridges.bin'),
-    beside('landmarks.bin'), beside('tunnels.bin'), beside('rules.bin'), beside('map.bin'),
+    beside('landmarks.bin'), beside('tunnels.bin'), beside(rulesFile(said), said.rulesSha256), beside('map.bin'),
     manifest && (existsSync(keptAt(cache, manifest) ?? '') ? { status: 200 } : fetchOnce(manifest)),
   ])
   if (listed && listed.status !== 200) throw new Error(`no release at ${pointer}: its manifest did not come (${listed.status === 503 ? `nothing came in ${FETCH_MOST / 1000} s, or the host could not be reached` : listed.status})`)
@@ -86,6 +91,9 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
     return Buffer.from(placeRulesBin(index?.levels?.[0]?.tiles))
   }
   const rules = rulesKept ?? await fallbackRules()
+  if (said.rulesSha256 && createHash('sha256').update(rules).digest('hex') !== said.rulesSha256) {
+    throw Error(`place rules do not match release ${release}`)
+  }
   const realm = JSON.parse(readFileSync(join(here, 'sf', 'realm.json'), 'utf8'))
   return {
     release, pointer, bytes, read, passed, heroes, squares, marks, kerbs, bridges, landmarks, tunnels, rules, map: mapBin, remote, cache, fetchOnce,

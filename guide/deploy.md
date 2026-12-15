@@ -63,7 +63,7 @@ To regenerate the wordmark, favicon, app icons and social card from the approved
 | Path | Headers |
 | --- | --- |
 | `/*` | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `Permissions-Policy: camera=(), microphone=(), geolocation=()` and the CSP |
-| `/current.json` | `Cache-Control: no-cache`, so a new pin shows at once |
+| `/current.json` | `Cache-Control: no-cache`, so a new pin shows at once. The SF pointer and shell also carry the SHA-256 of the place rules. Their filename changes with the pack, and cached older shells keep their original pack. |
 | `/sw.js` | `Cache-Control: no-cache`, so service worker shell updates take effect promptly |
 | `/build.json` | `Cache-Control: no-cache`: the live build and the earlier builds whose chunks are still served (below) |
 | `/manifest.webmanifest` | `Content-Type: application/manifest+json; charset=utf-8` and `Cache-Control: public, max-age=3600` |

@@ -56,7 +56,7 @@ export const SF_PLACE_RULES = {
 
 // #1826. The original 25 cm returns and aerial imagery cover the whole
 // outline. Keep each decision only while every tile it covers is unchanged.
-function reviewedLots(tiles) {
+export function reviewedLots(tiles) {
   const lots = []
   if (tiles?.['212_277']?.sha256 === 'c5f40762fcc81e8fe2929fdc9823b9d0e22dcd1f03a783c005a85b2b84263d12' &&
       tiles?.['213_277']?.sha256 === '796c3d50c7a28235b8940652717573d36a1530a5e1fd03228b35b70fbdf47dec') {
@@ -67,6 +67,13 @@ function reviewedLots(tiles) {
     lots.push([534019, 696650, 534048, 696680]) // low planting, no return above 1.76 m
   }
   return lots
+}
+
+// Only the digest comes from a release pointer, never a relative path.
+export function rulesFile(pointer) {
+  if (pointer.rulesSha256 == null) return 'rules.bin'
+  if (!/^[a-f0-9]{64}$/.test(pointer.rulesSha256)) throw Error('invalid place rules digest')
+  return `rules-${pointer.rulesSha256}.bin`
 }
 
 /** Encodes a place rules object into compact little-endian `WRL1` binary bytes. */

@@ -45,7 +45,7 @@ export interface Local extends Realm {
   /** Where the world's tiles come from: a release pointer beside the page (sf/release.md), read once a page load. */
   release?: string
   /** Build-inlined release pointer (sf/build.mjs), eliminating the cold-boot current.json RTT before manifest fetch. */
-  pinned?: { version: number; release: string; manifest: string }
+  pinned?: { version: number; release: string; manifest: string; rulesSha256?: string }
   /** The eye's angle from top to bottom, degrees, where the address does not say. */
   fov?: number
   /**

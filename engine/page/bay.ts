@@ -2804,11 +2804,19 @@ const streamedTunnels = () => (tunnelsPack ??= (
     : !owns ? portReady.then(() => (toldTunnels !== undefined ? toldTunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })))
       : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })
 ))
+// Shared worlds serve the pack held by their process. A static shell
+// names the exact bytes it was built with, even across cached upgrades.
+const fetchRules = () => {
+  const hash = LOCAL?.pinned?.rulesSha256
+  const name = WORLD?.release ? `rules.bin?lots=1&release=${WORLD.release}`
+    : hash && /^[a-f0-9]{64}$/.test(hash) ? `rules-${hash}.bin` : 'rules.bin'
+  return placePackFile(name, 'streamed place rules are unavailable', () => { rulesPack = null })
+}
 let rulesPack: Promise<TileBuffer | null> | null = null
 const streamedRules = () => (rulesPack ??= (
   !(ON && FRAME === '10n4250') ? Promise.resolve(null)
-    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })))
-      : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })
+    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : fetchRules()))
+      : fetchRules()
 ))
 /**
  * The marks themselves (marks.bin, 1.5 MB, 0.4 MB as Brotli), for the march (marks.ts): asked for once the place is

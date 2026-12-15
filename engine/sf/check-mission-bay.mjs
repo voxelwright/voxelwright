@@ -1,26 +1,60 @@
 // #1826. Exercise the pinned survey through both the direct reader and the page's tile cook.
 // Run after building the release core and a private SF build, passing --dist <build>.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { ground } from '../ground.mjs'
-import { placeRulesBin } from './place-rules.mjs'
+import { placeRulesBin, rulesFile } from './place-rules.mjs'
 
 const { values: { dist } } = parseArgs({ options: { dist: { type: 'string' } } })
 assert.ok(dist, 'supply --dist <current SF build>')
 const pin = JSON.parse(readFileSync(new URL('./pilot/current.json', import.meta.url)))
-const { release } = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
+const pointer = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
+const { release, rulesSha256 } = pointer
 assert.equal(release, pin.release, 'use a fresh build of the pinned release')
 const core = await WebAssembly.compile(readFileSync(new URL('../page/core.wasm', import.meta.url)))
 const root = join(dist, 'sf/releases', release)
 const graph = JSON.parse(readFileSync(join(root, 'graph/552.7_4179.5.json')))
 const tiles = ['211_278', '214_279', '212_277', '213_277', '212_278', '213_278']
-const rules = readFileSync(join(dist, 'bay/rules.bin'))
+const rules = readFileSync(join(dist, 'bay', rulesFile(pointer)))
+assert.equal(createHash('sha256').update(rules).digest('hex'), rulesSha256)
+assert.ok(readFileSync(join(dist, 'sf/index.html'), 'utf8').includes(rulesSha256), 'shell pins the pack')
+const legacy = readFileSync(join(dist, 'bay/rules.bin'))
+assert.deepEqual(legacy, Buffer.from(placeRulesBin()), 'a previously cached shell can read the original rules')
 const listed = JSON.parse(readFileSync(join(root, 'manifest.json'))).levels[0].tiles
 const fallback = await ground(fileURLToPath(new URL('./pilot/', import.meta.url)))
 assert.ok(rules.equals(fallback.rules), 'the SF build and the server fallback must agree on place rules')
+// Upgrade on one host with a warm server cache, without changing the city pin.
+const cache = mkdtempSync(join(tmpdir(), 'mission-bay-rules-'))
+const originalFetch = globalThis.fetch
+try {
+  const url = 'https://city.example.invalid/sf/current.json'
+  const assets = new Map([
+    ['/sf/current.json', JSON.stringify(pin)],
+    ['/sf/' + pin.manifest, readFileSync(join(root, 'manifest.json'))],
+    ['/bay/rules.bin', legacy],
+  ])
+  globalThis.fetch = async input => {
+    const bytes = assets.get(new URL(input).pathname)
+    return bytes ? new Response(bytes) : new Response(null, { status: 404 })
+  }
+  assert.deepEqual((await ground(url, { cache })).rules, legacy)
+  assets.set('/sf/current.json', JSON.stringify(pointer))
+  const path = '/bay/' + rulesFile(pointer)
+  assets.set(path, legacy)
+  await assert.rejects(ground(url, { cache }), /place rules do not match/)
+  assets.set(path, rules)
+  assert.deepEqual((await ground(url, { cache })).rules, rules)
+  assets.delete(path)
+  assert.deepEqual((await ground(url, { cache })).rules, rules)
+} finally {
+  globalThis.fetch = originalFetch
+  rmSync(cache, { recursive: true, force: true })
+}
 // A changed or missing neighbour invalidates the whole cross-tile decision.
 for (const key of ['212_277', '213_277']) {
   const changed = { ...listed, [key]: { sha256: '0'.repeat(64) } }

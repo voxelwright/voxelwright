@@ -1,4 +1,5 @@
 // Checks recovery landings against the shipped map and actual SF collision geometry.
+import { rulesFile } from '../../../engine/sf/place-rules.mjs'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -22,7 +23,7 @@ const give = (file, load) => {
   assert.ok(load() >= 0, `core rejected ${file}`)
 }
 core.bay_begin()
-for (const [file, load] of [['landmarks.bin', core.world_landmark_load], ['tunnels.bin', core.world_tunnel_load], ['rules.bin', core.world_rules_load]]) {
+for (const [file, load] of [['landmarks.bin', core.world_landmark_load], ['tunnels.bin', core.world_tunnel_load], [rulesFile(pointer), core.world_rules_load]]) {
   if (load && existsSync(join(dist, 'bay', file))) give(join(dist, 'bay', file), load)
 }
 for (const h of JSON.parse(readFileSync(join(dist, 'bay/heroes.json')))) {

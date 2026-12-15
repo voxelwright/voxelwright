@@ -42,7 +42,7 @@ import { kerbsBytes, kerbsIn, said as kerbsSaid } from './kerbs.mjs'
 import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { landmarksBin } from './landmarks.mjs'
 import { tunnelsBin } from './tunnels.mjs'
-import { placeRulesBin } from './place-rules.mjs'
+import { placeRulesBin, reviewedLots, rulesFile } from './place-rules.mjs'
 import { said as wiresSaid, wiresForRelease } from './wires.mjs'
 import { buildMap } from './map.mjs'
 import { buildPlaces } from './places.mjs'
@@ -465,7 +465,13 @@ writeFileSync(join(out, 'bay/landmarks.bin'), landmarksPack)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 const rulesPack = placeRulesBin(manifest.levels[0].tiles)
-writeFileSync(join(out, 'bay/rules.bin'), rulesPack)
+// Keep the original length for older cores. The new shell and server
+// request an immutable pack, even on a previously visited deployment.
+pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
+writeFileSync(join(out, 'bay', rulesFile(pointer)), rulesPack)
+writeFileSync(join(out, 'bay/rules.bin'), placeRulesBin())
+const cleared = reviewedLots(manifest.levels[0].tiles)
+console.log(`  Mission Bay open lots: ${cleared.length} applied, ${3 - cleared.length} withdrawn after tile changes`)
 console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${rulesPack.length}B`)
 // Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
 // and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
@@ -597,7 +603,7 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 // Inline the pinned release pointer so bay.ts fetches manifest.json immediately (0-RTT instead of waiting on current.json).
 // Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
 // always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
-realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest }
+realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256 }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
   `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,
