@@ -75,6 +75,11 @@ export function directionalMipSlot(
   return (base + (h & mask)) >>> 0
 }
 
+/** Supported signed sector coordinate bounds for 2-word logical mip tags (`sx/sz`: s18, `sy`: s10). */
+export function inDirectionalMipCoordRange(sx: number, sy: number, sz: number): boolean {
+  return sx >= -131072 && sx <= 131071 && sy >= -512 && sy <= 511 && sz >= -131072 && sz <= 131071
+}
+
 /** Exact CPU mirrors of `dirMipTag0` and `dirMipTag1` in `paged-cascade-mips-wgsl.ts`. */
 export function directionalMipTag0(sx: number, sy: number, level: number): number {
   return (
@@ -230,7 +235,7 @@ export class GpuCascadeMips {
 
   /** Enqueues a newly published or modified coarse sector (L1..L5) for GPU directional mip filtering. */
   markSector(level: number, sx: number, sy: number, sz: number, root: number) {
-    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5) return
+    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
     // Always invalidate previous slots of this sector so carved/deleted bricks never stay stale.
     this.pendingInval.set(key, { level, sx, sy, sz })
@@ -247,7 +252,7 @@ export class GpuCascadeMips {
 
   /** Marks an evicted, cleared, or uniform-collapsed sector for slot invalidation. */
   invalidateSector(level: number, sx: number, sy: number, sz: number) {
-    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5) return
+    if (this.destroyed || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
     this.pending.delete(key)
     this.pendingInval.set(key, { level, sx, sy, sz })

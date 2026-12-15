@@ -107,7 +107,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
           if (dm.emissive > 0.005) {
             surfGlow = max(surfGlow, dm.emissive);
             emiTint = dm.emissiveTint;
-            authoredEmi = true;
+            authoredEmi = !(stuff == 15u && ci == 46u);
           }
         }
       }
@@ -734,7 +734,16 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
       }
       if (glass) {
-        let through2 = glassTint(hit.kind, 1.5) * 0.94 * (1.0 - mirror) * select(1.0 - lamp, 1.0, upperParallax);
+        ${world.options.pagedCore ? `var glass2Col = glassTint(hit.kind, 1.5);
+        let ciG2 = (hit.kind >> 8u) & 255u;
+        if ((hit.kind & 64u) == 0u && ciG2 < ${UPPER_WINDOW_CI_MIN}u) {
+          let g2Surf = pagedUnpackSurface(pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level).x);
+          if (g2Surf.valid && g2Surf.materialClass == 11u) {
+            let absorb2 = max(vec3f(1.0) - clamp(g2Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
+            glass2Col = exp(-absorb2 * 1.5 * 0.45);
+          }
+        }
+        let through2 = glass2Col * 0.94 * (1.0 - mirror) * select(1.0 - lamp, 1.0, upperParallax);` : 'let through2 = glassTint(hit.kind, 1.5) * 0.94 * (1.0 - mirror) * select(1.0 - lamp, 1.0, upperParallax);'}
         var room2 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
         if (upperParallax) {
           let fineU = hit.cell * i32(1u << hit.level);

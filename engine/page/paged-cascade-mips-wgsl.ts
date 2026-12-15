@@ -75,6 +75,10 @@ fn dirMipSlot(sx: i32, sy: i32, sz: i32, brickId: u32, level: u32, slotCount: u3
   return base + (h & mask);
 }
 
+fn dirMipInCoordRange(sx: i32, sy: i32, sz: i32) -> bool {
+  return sx >= -131072 && sx <= 131071 && sy >= -512 && sy <= 511 && sz >= -131072 && sz <= 131071;
+}
+
 fn dirMipTag0(sx: i32, sy: i32, level: u32) -> u32 {
   return DIR_MIP_VALID
     | ((level & 7u) << 28u)
@@ -121,6 +125,9 @@ fn sampleDirectionalMip(
   let sx = worldCell.x >> 6u;
   let sy = worldCell.y >> 6u;
   let sz = worldCell.z >> 6u;
+  if (!dirMipInCoordRange(sx, sy, sz)) {
+    return out;
+  }
   let brickId = dirMipBrickIdFromCell(worldCell);
   let slot = dirMipSlot(sx, sy, sz, brickId, level, slotCount);
   let base = mipBase + slot * DIR_MIP_STRIDE;
@@ -280,6 +287,10 @@ fn mipSlot(sx: i32, sy: i32, sz: i32, brickId: u32, level: u32, slotCount: u32) 
   return base + (h & mask);
 }
 
+fn mipInCoordRange(sx: i32, sy: i32, sz: i32) -> bool {
+  return sx >= -131072 && sx <= 131071 && sy >= -512 && sy <= 511 && sz >= -131072 && sz <= 131071;
+}
+
 fn mipTag0(sx: i32, sy: i32, level: u32) -> u32 {
   return DIR_MIP_VALID
     | ((level & 7u) << 28u)
@@ -405,7 +416,7 @@ fn uniformKindBrickMip(rawRoot: u32) -> BrickMipData {
 
 fn loadCachedBrickMip(sx: i32, sy: i32, sz: i32, brickId: u32, level: u32) -> BrickMipData {
   var d = emptyBrickMip();
-  if (params.slotCount < 16u || level == 0u || level > 5u) {
+  if (params.slotCount < 16u || level == 0u || level > 5u || !mipInCoordRange(sx, sy, sz)) {
     return d;
   }
   let slot = mipSlot(sx, sy, sz, brickId, level, params.slotCount);
@@ -789,6 +800,9 @@ fn cs_claim_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let job = jobs[params.buildOffset + jobLocal];
+  if (!mipInCoordRange(job.sx, job.sy, job.sz)) {
+    return;
+  }
   let brickAddr = resolveBrickAddr(job.root, mid, loc);
   if (brickAddr == 0u) {
     return;
@@ -809,6 +823,9 @@ fn cs_write_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let job = jobs[params.buildOffset + jobLocal];
+  if (!mipInCoordRange(job.sx, job.sy, job.sz)) {
+    return;
+  }
   let brickAddr = resolveBrickAddr(job.root, mid, loc);
   if (brickAddr == 0u) {
     return;

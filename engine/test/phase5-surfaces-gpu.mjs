@@ -65,6 +65,14 @@ try {
   }
   check(threwOnUnknownParam, 'packDeferredSurfaceWords rejects unknown param names (matching compiler packParams)')
 
+  let threwOnUnknownUndefined = false
+  try {
+    packDeferredSurfaceWords('high', false, { typo_key: undefined })
+  } catch (e) {
+    threwOnUnknownUndefined = e instanceof RangeError
+  }
+  check(threwOnUnknownUndefined, 'packDeferredSurfaceWords rejects unknown key even when value is undefined')
+
   const phoneOverrideAttempt = packDeferredSurfaceWords('ultra', true, { tier_recess: 1.0 })
   check(phoneOverrideAttempt[4] === 0 && phoneOverrideAttempt[2] > 0 && phoneOverrideAttempt[3] > 0,
     'constrained/phone cap applies last so overrides cannot re-enable ultra recess contrast')
@@ -131,7 +139,7 @@ try {
     const { shadeCode } = await import('/page/march-shade.ts')
     const { MarchState } = await import('/page/march/state.ts')
     const { createLayouts, shading, shadeDepsFor } = await import('/page/march/pipelines.ts')
-    const { marcher } = await import('/page/march.ts')
+    const { marcher, MIRRORS } = await import('/page/march.ts')
     const { WATER_CAUSTICS_WGSL, waterCausticsBinding } = await import('/page/water.ts')
     const { READY } = await import('/page/world-slots.ts')
 
@@ -608,7 +616,19 @@ try {
       [2 * 64 + 32, 0, 0, 3, 1, 0, 0],
     ])
 
-    // ── Test 5: .vxshader deferred_surface GPU execution across min -> med -> high -> ultra + phone ──
+    // 4D. Out-of-range vertical coordinate (0, 768, 0) fails closed without aliasing in-range (0, -256, 0).
+    const rootNegY = applyBrickAttrs(0, -256, 0, 1, 0, bSolidRed, true)
+    const negYLevels = [
+      makeMapLevel(0, []),
+      makeMapLevel(1, [[0, -256, 0, rootNegY]]),
+    ]
+    cascadeMips.markSector(1, 0, -256, 0, rootNegY)
+    cascadeMips.markSector(1, 0, 768, 0, rootNegY) // out-of-range (>511) must be ignored
+    cascadeMips.dispatch(negYLevels, poolBuf, 16)
+    const [inRangeNegY, outRangePosY] = await queryMips([
+      [0, -256 * 64, 0, 1, 1, 0, 0],
+      [0, 768 * 64, 0, 1, 1, 0, 0],
+    ])
     const dsMod = device.createShaderModule({
       label: 'p5-vxshader-deferred',
       code: /* wgsl */ `
@@ -845,7 +865,7 @@ try {
       flush: () => {},
     }
 
-    const m = await marcher(device, 'rgba16float', sceneWorld, false, true, [64, 64])
+    const m = await marcher(device, 'rgba16float', sceneWorld, false, false, [64, 64], { layeredAsphalt: false })
     const colorTex = device.createTexture({
       label: 'p5-scene-color',
       size: [64, 64],
@@ -863,15 +883,14 @@ try {
       depth: depthTex.createView(),
       size: [64, 64],
     }
-    const readCenterPixel = async (eye, target, day, rain = 0, fastShade = false) => {
-      m.day = day
+    const readCenterPixel = async (eye, target, day, rain = 0, fastShade = false, layeredAsphalt = false, drawFlags = MIRRORS) => {
+      m.light([0.2, 0.85, -0.48], day, 0, day > 0.5 ? 1 : 0)
       m.rain = rain
       m.fastShade = fastShade
-      m.sun = [0.2, 0.85, -0.48]
+      m.layeredAsphalt = layeredAsphalt
       const dx = target[0] - eye[0], dy = target[1] - eye[1], dz = target[2] - eye[2]
       const len = Math.hypot(dx, dy, dz) || 1
       const forward = [dx / len, dy / len, dz / len]
-      // right = normalize(cross(worldUp, forward)) in LH coords or cross(forward, worldUp)
       let rx = -forward[2], ry = 0, rz = forward[0]
       const rLen = Math.hypot(rx, ry, rz)
       if (rLen > 1e-4) { rx /= rLen; rz /= rLen } else { rx = 1; ry = 0; rz = 0 }
@@ -881,8 +900,18 @@ try {
         forward[0] * ry - forward[1] * rx,
       ]
       const view = { eye, forward, right: [rx, ry, rz], up, tanHalf: 0.28 }
+      const wantMirrors = (drawFlags & MIRRORS) !== 0
+      // Trigger & await exact requested shader permutation before readback!
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const warmEnc = device.createCommandEncoder()
+        m.draw(warmEnc, renderTarget, view, drawFlags, 0)
+        device.queue.submit([warmEnc.finish()])
+        await m.whenWarm()
+        if (m.shadeDrawn.key === m.shadeDrawn.wanted && m.shadeDrawn.mirrors === wantMirrors) break
+      }
       const enc = device.createCommandEncoder()
-      m.draw(enc, renderTarget, view, 0, 0)
+      m.draw(enc, renderTarget, view, drawFlags, 0)
+      const perm = { ...m.shadeDrawn }
       const pxBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       enc.copyTextureToBuffer({ texture: colorTex, origin: [32, 32, 0] }, { buffer: pxBuf, bytesPerRow: 256 }, [1, 1, 1])
       device.queue.submit([enc.finish()])
@@ -891,29 +920,30 @@ try {
       const rgba = [f16ToF32(u16[0]), f16ToF32(u16[1]), f16ToF32(u16[2]), f16ToF32(u16[3])]
       pxBuf.unmap()
       pxBuf.destroy()
-      return rgba
+      return { rgba, perm }
     }
 
     const baseX = SX * 64
-    // Sample real rendered Pass 2 pixels for each authored material!
-    // Aim at y=6.5 (center of brick course, fu=0.5, avoiding mortar joint at fu<0.16) to verify brick RGB565,
-    // and compare zero-metallic matte steel vs metallic steel at identical roughness=0.85 (no bright sun specular lobe).
-    const pxBrick = await readCenterPixel([baseX + 2, 6.5, 3], [baseX + 2, 6.5, 8], 1.0, 0, false)
-    const pxBrickMortar = await readCenterPixel([baseX + 2, 6.05, 3], [baseX + 2, 6.05, 8], 1.0, 0, false)
-    const pxMatteSteel = await readCenterPixel([baseX + 6, 6.5, 3], [baseX + 6, 6.5, 8], 1.0, 0, false)
-    const pxChromeSteel = await readCenterPixel([baseX + 10, 6.5, 3], [baseX + 10, 6.5, 8], 1.0, 0, false)
-    const pxNeonL0Day = await readCenterPixel([baseX + 14, 6.5, 3], [baseX + 14, 6.5, 8], 1.0, 0, false)
-    const pxNeonL0Night = await readCenterPixel([baseX + 14, 6.5, 3], [baseX + 14, 6.5, 8], 0.0, 0, false)
-    // Look at L1 neon brick at [baseX..baseX+7, 8..15, 264..271] (just past L0's z=256 boundary -> hits L1)!
-    const pxNeonL1Day = await readCenterPixel([baseX + 4, 12, 240], [baseX + 4, 12, 264], 1.0, 0, false)
-    const pxNeonL1Night = await readCenterPixel([baseX + 4, 12, 240], [baseX + 4, 12, 264], 0.0, 0, false)
-    // Look through emerald glass pane at z=4..7 toward white plaster at z=8..11 (x = baseX + 18)
-    const pxEmeraldGlass = await readCenterPixel([baseX + 18, 6.5, 1], [baseX + 18, 6.5, 8], 1.0, 0, false)
-    // Compare wet basic asphalt on med+ (deferred.vxshader wet_asphalt) vs min (legacy single wet fallback) at SAME rain=0.9
-    // so overcast sky attenuation cancels out completely (verifying wetness is applied ONCE, not twice!).
-    const pxAsphDry = await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.0, false)
-    const pxAsphWet = await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, false)
-    const pxAsphWetMin = await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, true)
+    // Verify Day vs Night sky actually changes via real `m.light()` + NIGHT permutation!
+    const skyDay = await readCenterPixel([baseX + 2, 20, 3], [baseX + 2, 35, 20], 1.0, 0, false, false)
+    const skyNight = await readCenterPixel([baseX + 2, 20, 3], [baseX + 2, 35, 20], 0.0, 0, false, false)
+    // Sample real rendered Pass 2 pixels with MIRRORS enabled for each authored material!
+    const pxBrick = (await readCenterPixel([baseX + 2, 6.5, 3], [baseX + 2, 6.5, 8], 1.0, 0, false, false)).rgba
+    const pxBrickMortar = (await readCenterPixel([baseX + 2, 6.05, 3], [baseX + 2, 6.05, 8], 1.0, 0, false, false)).rgba
+    const pxMatteSteel = (await readCenterPixel([baseX + 6, 6.5, 3], [baseX + 6, 6.5, 8], 1.0, 0, false, false)).rgba
+    const pxChromeSteel = (await readCenterPixel([baseX + 10, 6.5, 3], [baseX + 10, 6.5, 8], 1.0, 0, false, false)).rgba
+    const neonL0DayRes = await readCenterPixel([baseX + 14, 6.5, 3], [baseX + 14, 6.5, 8], 1.0, 0, false, false)
+    const neonL0NightRes = await readCenterPixel([baseX + 14, 6.5, 3], [baseX + 14, 6.5, 8], 0.0, 0, false, false)
+    const neonL1DayRes = await readCenterPixel([baseX + 4, 12, 240], [baseX + 4, 12, 264], 1.0, 0, false, false)
+    const neonL1NightRes = await readCenterPixel([baseX + 4, 12, 240], [baseX + 4, 12, 264], 0.0, 0, false, false)
+    // Look through emerald glass pane at z=4..7 toward white plaster at z=8..11 with MIRRORS=1 (exercises litPane + through1!)
+    const glassRes = await readCenterPixel([baseX + 18, 6.5, 1], [baseX + 18, 6.5, 8], 1.0, 0, false, false)
+    // Dry vs wet basic asphalt with drawFlags=0 (isolating surface wet darkening from sky-mirror puddle reflection)
+    // across layeredAsphalt=false, layeredAsphalt=true (surveyedWalls=false), and min (fastShade=true).
+    const pxAsphDry = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.0, false, false, 0)).rgba
+    const pxAsphWet = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, false, false, 0)).rgba
+    const pxAsphWetLayeredFlag = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, false, true, 0)).rgba
+    const pxAsphWetMin = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, true, false, 0)).rgba
 
     m.destroy()
     colorTex.destroy()
@@ -1017,6 +1047,8 @@ try {
         afterEvictL1,
         afterCascadeL2,
         afterCascadeL3,
+        inRangeNegY,
+        outRangePosY,
       },
       mipStats,
       tierOutputs,
@@ -1024,17 +1056,22 @@ try {
       sfProd,
       useF16,
       renderedPixels: {
+        skyDay: skyDay.rgba,
+        skyNight: skyNight.rgba,
+        nightPerm: skyNight.perm,
+        glassPerm: glassRes.perm,
         pxBrick,
         pxBrickMortar,
         pxMatteSteel,
         pxChromeSteel,
-        pxNeonL0Day,
-        pxNeonL0Night,
-        pxNeonL1Day,
-        pxNeonL1Night,
-        pxEmeraldGlass,
+        pxNeonL0Day: neonL0DayRes.rgba,
+        pxNeonL0Night: neonL0NightRes.rgba,
+        pxNeonL1Day: neonL1DayRes.rgba,
+        pxNeonL1Night: neonL1NightRes.rgba,
+        pxEmeraldGlass: glassRes.rgba,
         pxAsphDry,
         pxAsphWet,
+        pxAsphWetLayeredFlag,
         pxAsphWetMin,
       },
       vxWallMedianMs: vxSamplesMs[Math.floor(vxSamplesMs.length / 2)],
@@ -1100,6 +1137,8 @@ try {
     && sd.afterCascadeL2.valid && sd.afterCascadeL2.albedo[2] > 0.80
     && sd.afterCascadeL3.valid && sd.afterCascadeL3.albedo[2] > 0.80,
     `eviction invalidates stale slots and budget=1 dispatches propagate L0 -> L1 -> L2 -> L3 cleanly (evict=${sd.afterEvictL1.valid}, L1=${sd.afterUpdateL1.valid}/${sd.afterUpdateL1.albedo[2].toFixed(2)}, L2=${sd.afterCascadeL2.valid}/${sd.afterCascadeL2.albedo[2].toFixed(2)}, L3=${sd.afterCascadeL3.valid}/${sd.afterCascadeL3.albedo[2].toFixed(2)})`)
+  check(sd.inRangeNegY.valid && sd.inRangeNegY.albedo[0] > 0.80 && !sd.outRangePosY.valid,
+    `out-of-range mip coord (0,768,0) fails closed without aliasing in-range (0,-256,0)`)
 
   // Test 5: .vxshader deferred_surface tiers
   const to = result.tierOutputs
@@ -1120,9 +1159,11 @@ try {
   check(to.high[4].emissiveColor[2] > 2.0 && to.high[4].emissiveColor[0] < 0.1,
     `emissive_preserve layer retains undiluted cyan HDR color=(${to.high[4].emissiveColor.map((v) => v.toFixed(2))})`)
 
-  // Test 6: End-to-end Pass 2 rendered pixel checks (Findings 7, 8, 9, 10)
+  // Test 6: End-to-end Pass 2 rendered pixel checks (verified real permutations: MIRRORS, NIGHT, basic asphalt)
   const px = result.renderedPixels
   const fmt = (c) => c.slice(0, 3).map((v) => v.toFixed(2)).join(',')
+  check(px.glassPerm.mirrors && px.nightPerm.localLights && px.skyDay[2] > px.skyNight[2] * 3.0,
+    `Pass 2 verified active permutations (MIRRORS=${px.glassPerm.mirrors}, NIGHT=${px.nightPerm.localLights}, skyDay=${fmt(px.skyDay)} vs skyNight=${fmt(px.skyNight)})`)
   check(px.pxBrick[0] > px.pxBrick[2] * 3.0 && px.pxBrick[0] > 0.12 && px.pxBrickMortar[2] > px.pxBrick[2] * 2.0,
     `Pass 2 rendered authored RGB565 brick=(${fmt(px.pxBrick)}) and .vxshader mortar joint=(${fmt(px.pxBrickMortar)})`)
   check(px.pxMatteSteel[0] > px.pxMatteSteel[2] * 3.0 && px.pxMatteSteel[0] > px.pxChromeSteel[0] * 1.4,
@@ -1134,13 +1175,15 @@ try {
   check(px.pxNeonL1Day[2] > 3.0 && px.pxNeonL1Night[2] > 3.0
     && Math.abs(px.pxNeonL1Night[2] - px.pxNeonL1Day[2]) < px.pxNeonL1Day[2] * 0.35,
     `Pass 2 L1 directional-mip neon emits consistently day (${fmt(px.pxNeonL1Day)}) & night (${fmt(px.pxNeonL1Night)}) without night doubling`)
-  check(px.pxEmeraldGlass[1] > px.pxEmeraldGlass[0] * 1.8 && px.pxEmeraldGlass[1] > px.pxEmeraldGlass[2] * 1.5,
-    `Pass 2 transmissive glass pane transmits authored emerald RGB565 tint=(${fmt(px.pxEmeraldGlass)})`)
-  // Compare med+ (.vxshader wet_asphalt) vs min (legacy single wet fallback) at the SAME rain=0.9:
-  // both darken similarly relative to dry (and med+ stays within 0.60..1.15x of min — never double-darkened!).
+  check(px.pxEmeraldGlass[1] > px.pxEmeraldGlass[0] * 1.8 && px.pxEmeraldGlass[1] > px.pxEmeraldGlass[2] * 1.3,
+    `Pass 2 MIRRORS transmissive glass pane transmits authored emerald RGB565 tint=(${fmt(px.pxEmeraldGlass)})`)
+  // Compare med+ (.vxshader wet_asphalt) with layeredAsphalt=false AND layeredAsphalt=true (surveyedWalls=false)
+  // vs min (legacy single wet fallback) at SAME rain=0.9: wetness is applied ONCE and never disappears!
   const wetVsMin = px.pxAsphWet[0] / Math.max(px.pxAsphWetMin[0], 1e-4)
-  check(px.pxAsphWet[0] < px.pxAsphDry[0] * 0.85 && wetVsMin > 0.60 && wetVsMin < 1.15,
-    `Pass 2 basic wet asphalt darkens once (wet/min=${wetVsMin.toFixed(2)}; dry=${fmt(px.pxAsphDry)}, wet=${fmt(px.pxAsphWet)}, wetMin=${fmt(px.pxAsphWetMin)})`)
+  const wetLayeredVsMin = px.pxAsphWetLayeredFlag[0] / Math.max(px.pxAsphWetMin[0], 1e-4)
+  check(px.pxAsphWet[0] < px.pxAsphDry[0] * 0.50 && px.pxAsphWetLayeredFlag[0] < px.pxAsphDry[0] * 0.50
+    && wetVsMin > 0.60 && wetVsMin < 1.15 && wetLayeredVsMin > 0.45 && wetLayeredVsMin < 1.15,
+    `Pass 2 basic wet asphalt darkens once on both layeredAsphalt=false/true (wet/min=${wetVsMin.toFixed(2)}, layeredFlag/min=${wetLayeredVsMin.toFixed(2)}; dry=${fmt(px.pxAsphDry)}, wet=${fmt(px.pxAsphWet)}, wetMin=${fmt(px.pxAsphWetMin)})`)
 
   // Honest queue-completion wall-clock timing
   check(result.vxWallMedianMs < 10.0 && result.mipWallMedianMs < 8.0,

@@ -137,11 +137,11 @@ export function packDeferredSurfaceWords(
   for (let i = 0; i < DEFERRED_SURFACE_PARAM_WORDS; i++) out[i] = base[i]!
   if (overrides) {
     for (const [name, v] of Object.entries(overrides)) {
-      if (v === undefined) continue
       const spec = DEFERRED_SURFACE_PARAM_MAP.get(name)
       if (!spec) {
         throw new RangeError(\`Unknown deferred surface param '\${name}'\`)
       }
+      if (v === undefined) continue
       if (!Number.isFinite(v) || v < spec.min || v > spec.max) {
         throw new RangeError(\`Deferred surface param '\${spec.name}' value \${v} outside [\${spec.min}, \${spec.max}]\`)
       }

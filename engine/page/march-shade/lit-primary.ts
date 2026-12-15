@@ -434,7 +434,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       albedo = select(leanAlbedo * (1.0 - 0.26 * primaryWater.x), leanAlbedo, deferWet);` : `asphRough = mix(leanRough, 0.32, primaryWater.x);
       albedo = leanAlbedo * (1.0 - 0.26 * primaryWater.x);`}
     }
-  }` : `if (stuff == 6u && n.y > 0.5 && shadeExtra.skyReflect.w < 0.0) {
+  }` : `if (stuff == 6u && n.y > 0.5${world.options.pagedCore ? '' : ' && shadeExtra.skyReflect.w < 0.0'}) {
     ${world.options.pagedCore ? `let deferWet = pagedSurf.valid && shadeExtra.deferredParams0.z > 0.001;
     if (!deferWet) {
       asphRough = mix(m.rough, 0.32, primaryWater.x);
@@ -616,7 +616,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       wSun = f32((brickPacked.x >> 28u) & 15u) * (1.0 / 15.0) * bwW;
     }
     let roadMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), stuff == 6u && hit.out >= 0.0)' : '0.0'};
-    let dsWet = select(0.0, primaryWater.x, stuff == 6u && n.y > 0.5 && !(USE_LAYERED_ASPHALT && !FAST_SHADE));
+    let dsWet = select(0.0, primaryWater.x, stuff == 6u && n.y > 0.5${world.options.surveyedWalls ? ' && !(USE_LAYERED_ASPHALT && !FAST_SHADE)' : ''});
     let dsIn = DeferredSurfaceIn(
       albedo,
       clamp(max(surfRough, dirSggxRough), 0.045, 1.0),
@@ -651,7 +651,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     albedo = dsOut.albedo;
     surfRough = clamp(max(dsOut.roughness, dirSggxRough), 0.045, 1.0);
     surfMet = dsOut.metallic;
-    authoredEmi = select(pagedSurf.emissive > 0.005 && !(stuff == 15u && ci == 46u), dirEmissive > 0.005, dirMipUsed);
+    authoredEmi = !(stuff == 15u && ci == 46u) && select(pagedSurf.emissive > 0.005, dirEmissive > 0.005, dirMipUsed);
     surfGlow = max(select(dsOut.emissive, 0.0, sign && !authoredEmi), bwEmit);
     pagedEmiColor = dsOut.emissive_color;
   } else if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
