@@ -8,7 +8,7 @@ import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, INLOOP, VIS_NORMAL_FORM
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from '../sun.ts'
 import { shader, DEPTH, withShader } from '../../probe/gpu.ts'
 import { sunCode, beamCode, visCode, visPodiumCode, halfGbufCode, reflCode } from '../march-trace.ts'
-import { createComputePipelineAsync, createRenderPipelineAsync, createComputePipeline, createRenderPipeline } from '../pipeline-registry.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync, createComputePipeline, createRenderPipeline, isLoaderDismissed } from '../pipeline-registry.ts'
 import type { WorldVoxelizer } from '../gi-world.ts'
 import { lightsNow } from './globals.ts'
 import { mark, SHADER_COMPILE } from '../pace-probe.ts'
@@ -501,7 +501,16 @@ export function warmActiveShadeVariants(st: MarchState, opts?: { readonly includ
   }
 }
 
+// While the loader attaches clustered lights and ReSTIR, a frame, sun change or far-map
+// update can request a temporary night pipeline. Each cost 50–64 s on cold integrated graphics.
+// Filter only speculative warmups. A required draw still goes through requireShadePipelineWith.
+export function transientNightWarmup(st: MarchState, cluster: boolean, occ: boolean, restir: boolean): boolean {
+  if (!st.deferNonCritical || isLoaderDismissed(st.device)) return false
+  return (!cluster && preferClusteredLights(st)) || (occ && !restir && (st.restirExpected || !!st.extRestir))
+}
+
 export function warmShadeWith(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, onReady?: () => void, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = defaultUseGtao(st), useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = defaultSplitRefl(st, mirrors), useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) {
+  if (night && !isUnder && !readback && transientNightWarmup(st, useCluster, occ, useRestir)) return
   const k = shadeKeyOf(st, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium)
   if (st.shadePipelines.has(k) || st.shadeMaking.has(k)) return
   const of = st.shadeModNow

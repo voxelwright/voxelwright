@@ -630,6 +630,8 @@ The shutter drops and Mack opens the frunk. The cyan-and-gold object he lifts ou
 2. Choose a car to see it full size in the bay. Try the blue **Hoshi WRT** for grip, the yellow **Valor Duelist** for sliding, or the crimson **Marconi 3** for electric acceleration. On a keyboard, use the left and right arrows outside the name field. Confirm with **Take the …**. Viewing a car costs nothing. You keep one car, with its paint, in your Valet collection.
 3. Listen to Mack’s tip about losing the police before you come back to the shop. Choose **Drive out** and take the wheel. If you step out, get back into your starter to continue. The same shop is available for repairs and paint once you leave.
 
+In Bay 2, the workshop lights reflect across the starter cars as you inspect the paint, glass and wheels. The three starters come in metallic rally blue, yellow and crimson. When Valet opens, paint from a purchase replaces the starter default. A later service respray takes precedence.
+
 The Hoshi WRT uses its own rally sedan body, wheels and all-wheel-drive setup in the starter bay and on the street. Choosing it unlocks the same car in Valet. Both front doors have independent hinges for animation. Driver entry uses the left one.
 
 ### Act 2 on the street

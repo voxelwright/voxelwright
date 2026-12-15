@@ -15,6 +15,7 @@ import { drawHuskRanges, movingHuskDoors, writeHuskDoors, GLASS_WGSL, HUSK_WORLD
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
+import { assertStablePaint } from './lib/car-inspection.mjs'
 import { readSource } from './lib/page-source.mjs'
 
 const { HUSK_UNIT, HUSK_STREET_MODELS, huskCarHasDamage, huskCarNeedsCarved, huskCarParam, huskCarsParam, huskModelMatrix, huskPackUrls, huskStreetModels, huskVariantFor, huskVisibleRanges, planHuskLevelsMulti, transformPoint } = huskCar
@@ -338,6 +339,11 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.equal(planned.draws.filter((d) => d.glass).length, 0, 'no cabin: mask glass stays opaque')
   const cabinHeader = { ...planHeader, parts: [...planHeader.parts, { name: 'cabin', kind: 'cabin', vertexCount: 3, indexCount: 3, triangles: 1, colour: 'k', normal: null, frame: false, tint: null, ranges: [[10, -1, 0, 3]] }] }
   const seen = huskDrawPlan(cabinHeader, 0)
+  const separate = huskDrawPlan(cabinHeader, 0, true)
+  assert.equal(seen.vertices, 9)
+  assert.equal(separate.vertices, 15)
+  assert.deepEqual(separate.ranges.map(r => [r.baseVertex, r.separate]), [[0, true], [12, false]])
+  assert.deepEqual(separate.draws, seen.draws, 'separate paint vertices leave the index ranges, doors and glass unchanged')
   const paintDraw = seen.draws.find((d) => d.parts.includes('outside') && !d.glass), glassDraw = seen.draws.find((d) => d.glass)
   assert.deepEqual([paintDraw.firstIndex, paintDraw.indexCount, paintDraw.ranges.length], [0, 6, 1], 'cabin: the paint draw keeps only the body range')
   assert.deepEqual([glassDraw.firstIndex, glassDraw.indexCount, glassDraw.ranges.map((r) => r.zone)], [6, 6, [0, 1]], 'cabin: both mask panes draw as one see-through glass draw')
@@ -991,4 +997,18 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(streetSrc, /\.\.\.\(c\.doorFL && c\.doorFL > 0 \? \{ doorFL: c\.doorFL \} : \{\}\)/, 'street.ts forwards doorFL for parked/asleep HSK1 cars')
   assert.match(livingSrc, /\.\.\.\(t\.doorFL && t\.doorFL > 0 \? \{ doorFL: t\.doorFL \} : \{\}\)/, 'living.ts forwards doorFL for shared/living HSK1 cars')
   ok('both front doors swing independently with their previous poses, shattered glass and detached panels, closed batching unaffected')
+}
+
+// Optional full-size workbench sequence, in capture order. Keep the camera and strip lights fixed.
+const frames = process.argv.indexOf('--paint-frames')
+if (frames !== -1) {
+  const files = process.argv.slice(frames + 1)
+  assert.ok(files.length >= 2, 'supply at least two PNG frames')
+  let before = readFileSync(files[0])
+  for (const file of files.slice(1)) {
+    const after = readFileSync(file)
+    assertStablePaint(before, after)
+    before = after
+  }
+  console.log('stable paint across', files.length, 'frames')
 }

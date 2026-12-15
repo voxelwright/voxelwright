@@ -73,7 +73,26 @@ export function bayStage(d: PlayFeaturesDeps, bay: Bay, toro: Thing | null, ui: 
     const reveal = shot === 'shutter' || shot === 'arrival' || shot === 'core' || shot === 'case' || shot === 'name'
     const portrait = shot === 'id'
     const display = shot === 'offer' || shot === 'cars' || shot === 'keys' || shot === 'heat' || shot === 'open'
-    if (display && !cleared) { props.clearBench(); cleared = true }
+    if (display && !cleared) {
+      props.clearBench()
+      cleared = true
+      d.setVehiclePreview(true)
+      const strip = (label: string, a: Vec3, b: Vec3, intensity: number, radius: number) => ({
+        id: label, label, a, b, intensity, radius, enabled: true, color: [0.96, 0.98, 1] as Vec3,
+      })
+      d.march.tubeLights.setConfig({
+        fixturesInScene: true, darkBackdrop: 0, floorGloss: 0, envDim: 0.94, stageCenter: point(0, 0, 44),
+        tubes: [
+          strip('ceiling', point(-16, 30, 36), point(16, 30, 36), 3.8, 1.2),
+          strip('skylight', point(-12, 29, 16), point(-12, 29, 65), 1.8, 0.8),
+          strip('left', point(-21, 23, 15), point(-21, 23, 70), 3.2, 0.8),
+          strip('right', point(24, 22, 14), point(24, 22, 71), 4.2, 0.8),
+          strip('bench', point(23, 8, 20), point(23, 8, 68), 4.2, 1.4),
+          strip('shutter', point(-22, 24, 2), point(22, 24, 2), 2.5, 1.1),
+        ],
+      })
+      d.resetTaa()
+    }
     cast.length = 0
     if (portrait && photo) { photo.time = time; cast.push(photo) }
     else if (!portrait && shot !== 'cars' && shot !== 'open') cast.push(mack)
@@ -164,9 +183,9 @@ export function bayStage(d: PlayFeaturesDeps, bay: Bay, toro: Thing | null, ui: 
     } else if (shot === 'heat' || shot === 'open') {
       from = point(17, 19, 87); to = point(-3, 11, 30)
     } else {
-      from = point(24, 14, 4); to = point(0, 7.2, 46)
+      from = point(24, 14, 4); to = point(0, 7.2, 49)
       const width = Math.max(150, box?.width ?? w)
-      degrees = Math.max(36, Math.min(96, Math.atan(0.47 * h / width) * 360 / Math.PI))
+      degrees = Math.max(36, Math.min(96, Math.atan(0.43 * h / width) * 360 / Math.PI))
     }
     const k = Math.tan(degrees * Math.PI / 360) * 2 / h
     const a = yaw(from, to) + Math.atan((w / 2 - cx) * k)
@@ -188,14 +207,15 @@ export function bayStage(d: PlayFeaturesDeps, bay: Bay, toro: Thing | null, ui: 
     lights(sink: LocalLightSink) {
       const add = (p: Vec3, r: number, g: number, b: number, range: number) => sink.addPoint(...p, r, g, b, range, 42, 0.6, 85)
       if (props.core.cell) add(props.core.pos, 0.06, 1.5, 2.3, 17)
-      if (shot === 'id') {
+      if (cleared) {
+        add(point(0, 27, 37), 0.65, 0.68, 0.72, 56)
+      } else if (shot === 'id') {
         add(point(4, 20, 57), 1.6, 1.43, 1.28, 32)
         add(point(19, 19, 72), 0.3, 1.15, 1.5, 25)
       } else {
         add(point(-6, 22, 49), 1.7, 1.24, 0.73, 56)
         add(point(-18, 20, 80), 0.36, 0.79, 1.08, 39)
       }
-      if (cleared) add(point(3, 25, 13), 1.3, 1.68, 2.35, 72)
       if (close < 1) {
         const light = 1 - close
         add(point(0, 16, 3), light * 2, light * 3, light * 5, 66)
@@ -207,6 +227,7 @@ export function bayStage(d: PlayFeaturesDeps, bay: Bay, toro: Thing | null, ui: 
       voice()?.setWorldHushFloor(0)
       const i = d.folk.from.indexOf(actors)
       if (i >= 0) d.folk.from.splice(i, 1)
+      if (cleared) { d.march.tubeLights.clear(); d.setVehiclePreview(false) }
       props.destroy()
       d.setShot(null)
       d.setFov(lens)

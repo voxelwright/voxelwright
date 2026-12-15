@@ -42,6 +42,8 @@ export interface TubeLightSpec {
 
 export interface TubeLightsConfig {
   tubes: readonly TubeLightSpec[]
+  /** The room already models these fixtures. Light the overlays without drawing duplicate bars or switching the world to podium shading. */
+  fixturesInScene?: boolean
   /** 0..1: darkroom studio void blend (blacks out sky + fades distant floor into pitch black). */
   darkBackdrop: number
   /** 0..1: polished epoxy podium floor gloss + micro-roughness mottling. */
@@ -222,10 +224,13 @@ fn evalTubeLights(
 }
 
 fn evalTubeGlass(p: vec3f, n: vec3f, rd: vec3f, mirror: f32) -> vec3f {
+  return evalTubeReflection(p, n, rd, mirror, 0.013);
+}
+
+fn evalTubeReflection(p: vec3f, n: vec3f, rd: vec3f, mirror: f32, alpha: f32) -> vec3f {
   let nTubes = u32(tubeLights.header.x + 0.5);
   if (nTubes == 0u || mirror <= 0.001) { return vec3f(0.0); }
   let rVec = reflect(rd, n);
-  let alpha = 0.013;
   let a2 = alpha * alpha;
   let alphaSoft = 0.042;
   let as2 = alphaSoft * alphaSoft;
@@ -352,7 +357,8 @@ fn evalStudioSoftboxes(p: vec3f, rVec: vec3f, rough: f32) -> vec3f {
       let hit = lp + rVec * tSide;
       let rect = softboxRect(vec2f(hit.x, hit.y - 21.5), vec2f(52.0, 16.5), feather);
       let floorRolloff = smoothstep(3.5, 16.5, hit.y) * (1.0 - smoothstep(32.0, 44.0, hit.y) * 0.30);
-      let horizonRibbon = 0.72 + 0.28 * exp(-pow((hit.y - 19.0) * 0.095, 2.0));
+      let offset = (hit.y - 19.0) * 0.095;
+      let horizonRibbon = 0.72 + 0.28 * exp(-offset * offset);
       let distAtten = 1.0 / (1.0 + tSide * tSide * 0.000016);
       let wallTint = select(leftTint, rightTint, sideSign > 0.0);
       col += wallTint * (rect * floorRolloff * horizonRibbon * distAtten * 0.44 * roughGain);
@@ -505,6 +511,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
 
   let tubes: TubeLightSpec[] = []
   let activeCount = 0
+  let fixturesInScene = false
   let darkBackdrop = 0
   let floorGloss = 0
   let envDim = 0
@@ -647,7 +654,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     get envDim() { return envDim },
     get stageCenter() { return stageCenter },
     get fadeRadius() { return fadeRadius },
-    get active() { return activeCount > 0 || darkBackdrop > 0.001 || (floorGlossOverride >= 0 ? floorGlossOverride : floorGloss) > 0.001 || envDim > 0.001 },
+    get active() { return !fixturesInScene && (activeCount > 0 || darkBackdrop > 0.001 || (floorGlossOverride >= 0 ? floorGlossOverride : floorGloss) > 0.001 || envDim > 0.001) },
     setKnobOverrides(tubeIntensity: number, glossOverride: number) {
       const nextInt = Number.isFinite(tubeIntensity) ? Math.max(0, tubeIntensity) : 1.0
       const nextGloss = Number.isFinite(glossOverride) ? (glossOverride >= 0 ? Math.max(0, Math.min(1, glossOverride)) : -1.0) : -1.0
@@ -659,6 +666,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
       }
     },
     setConfig(cfg: TubeLightsConfig) {
+      fixturesInScene = !!cfg.fixturesInScene
       tubes = cfg.tubes.slice(0, MAX_TUBE_LIGHTS).map((t) => ({
         id: t.id,
         label: t.label,
@@ -681,6 +689,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     },
     clear() {
       const wasActive = activeCount > 0 || darkBackdrop > 0 || floorGloss > 0 || envDim > 0
+      fixturesInScene = false
       tubes = []
       activeCount = 0
       darkBackdrop = 0
@@ -696,7 +705,7 @@ export function createTubeLights(device: GPUDevice, sceneFormat: GPUTextureForma
     },
     upload,
     prepare(size, view, temporal) {
-      if (activeCount <= 0) return false
+      if (fixturesInScene || activeCount <= 0) return false
       ensurePipelines()
       if (!pipeColor || !bindGroup) return false
       const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]

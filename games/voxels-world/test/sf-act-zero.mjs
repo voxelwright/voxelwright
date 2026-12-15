@@ -4,6 +4,7 @@ import { strict as assert } from 'node:assert'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
+import { assertStablePaint, assertStarterPaint } from '../../../engine/test/lib/car-inspection.mjs'
 import { parseQualityTier } from '../../../engine/page/perf-mode.ts'
 import { plain } from '../../../engine/player/serve.mjs'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
@@ -35,7 +36,22 @@ page.on('console', m => {
   }
 })
 page.on('pageerror', e => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
-const shot = async name => { if (has('shots')) await page.screenshot({ path: join(out, name + '.png') }) }
+const shot = async name => {
+  const inspect = (name === 'hoshi_wrt' || (name === 'valor_duelist' && !has('phone'))) && !has('landscape') && !has('quality') && !has('service') && !has('replay')
+  if (!inspect && !has('shots')) return
+  const png = await page.screenshot(has('shots') ? { path: join(out, name + '.png') } : {})
+  if (inspect) {
+    assertStarterPaint(png, name)
+    if (has('phone') || name !== 'hoshi_wrt') return
+    let previous = png
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const next = await page.screenshot()
+      assertStablePaint(previous, next)
+      previous = next
+    }
+  }
+}
 const read = () => page.evaluate(() => {
   const e = globalThis.engine, hero = e.alive.riding && e.alive.pieces(e.alive.riding).worn[0]?.hero
   return { failed: document.querySelector('#vw-fail-detail')?.textContent, state: e.intro?.state, scene: e.intro?.scene, m: Math.round(e.intro?.metres), model: e.alive.riding?.modelId,
@@ -97,7 +113,8 @@ async function begin() {
     url.searchParams.set('quality', quality)
   }
   await page.goto(url.href)
-  await wait(() => globalThis.engine?.bootGate?.failed || (globalThis.engine?.intro && !document.querySelector('#loading')))
+  await wait(() => globalThis.engine?.bootGate?.failed || (globalThis.engine?.intro && !document.querySelector('#loading')),
+    ['ultra', 'high'].includes(arg('quality', '')) ? 400_000 : 120_000)
   assert.equal(await page.evaluate(() => engine.bootGate?.failed), false, 'the opening must pass the startup checks')
   if (resume) {
     const gate = await page.evaluate(() => engine.bootGate)

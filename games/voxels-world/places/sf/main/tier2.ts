@@ -1020,7 +1020,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
     if (!camera.ahead) camera.ahead = arrivalGoalCells
   }
+  // A cancelled arrival or a map fallback may request dismissal before the gate resolves.
+  // Starting background warmup then would interrupt the required shader batch.
+  let handoffRequested = false
   const finishLoadingWithGate = () => {
+    if (honestBoot && !bootGate?.ready) { handoffRequested = true; return }
     bootGate?.markDismissed()
     pipelines.finishLoading()
   }
@@ -1206,6 +1210,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
+    setVehiclePreview: graphics.setVehiclePreview,
     grip: toolsApi.grip, march, marine, sky: atmos, resetTaa: () => pipelines.resetTaa(),
     getHour: () => atmos.hour, getEars: () => pipelines.ears,
     falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
@@ -1320,6 +1325,10 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     },
     isStopped: () => deviceLoss.isLost() || gpuSvc.gpuGeneration !== bootGen || ctx.signal.aborted,
     stageTimeoutMs: phone ? 45_000 : 30_000,
+    // A cold 25 Mbps load can transfer 170 MB alongside the initial survey and required tiles.
+    worldTimeoutMs: STREAM ? 90_000 : undefined,
+    // Cold night variants compile serially on some desktop drivers. Only shader preparation can borrow this time.
+    shaderTimeoutMs: !phone && (graphics.activeTier === 'ultra' || graphics.activeTier === 'high') ? 360_000 : undefined,
   })
   gpuSvc.bootGate = bootGate
   if (honestBoot && !phone) {
@@ -1341,7 +1350,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
   if (honestBoot) {
     bootGateDone = bootGate.run().then((snap) => {
-      if (!arrivalAsked && !isIntroAct && !ctx.signal.aborted && !deviceLoss.isLost()) {
+      if (snap.ready && (handoffRequested || (!arrivalAsked && !isIntroAct)) && !ctx.signal.aborted && !deviceLoss.isLost()) {
         finishLoadingWithGate()
       }
       return snap

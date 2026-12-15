@@ -438,7 +438,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
   const container = writeContainer(HUSK_MAGIC, header, sections)
   if (maxBytes && container.byteLength > maxBytes) throw new Error(`Husk pack exceeds ${maxBytes} bytes`)
   if (variant === 'phone') {
-    const gpu = huskGpuBytes(container)
+    const gpu = huskGpuBytes(container, { separatePaintCorners: true })
     if (gpu.total > HUSK_PHONE_MAX_BYTES) {
       throw new Error(`phone husk pack GPU footprint ${(gpu.total / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)
     }
@@ -504,7 +504,7 @@ function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxT
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, maxBytes, bodySize, wheelId })
-  const gpu = huskGpuBytes(bytes)
+  const gpu = huskGpuBytes(bytes, { separatePaintCorners: variant === 'phone' })
   return { outPath, bytes, gpu, variant }
 }
 
@@ -562,7 +562,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const out = publishPack(prepared)
   const buf = prepared.bytes
   const { header, levels } = decodeHuskPack(buf)
-  const gpu = huskGpuBytes(buf)
+  const gpu = prepared.gpu
   console.log(`${out.path} (${variant}): ${out.bytes} bytes on disk, ${(gpu.total / 1e6).toFixed(2)} MB GPU (geom ${(gpu.geometry / 1e6).toFixed(2)} + tex ${(gpu.textures / 1e6).toFixed(2)}) in ${Math.round(performance.now() - t0)} ms`)
   for (const L of levels) console.log(`  L${L.level}: ${String(L.triangles).padStart(6)} tris  ${L.parts.map((p) => `${p.name} ${p.triangles}`).join(', ')}`)
   for (const p of header.parts) console.log(`  ${p.name.padEnd(22)} ${p.kind.padEnd(6)} ${String(p.triangles).padStart(6)} tris${p.colour ? ' colour' : ''}${p.normal ? ' normal' : ''}${p.mask ? ' mask' : ''}${p.material ? ' material' : ''}`)

@@ -1,7 +1,7 @@
 // Zero-dependency readers for assembled GLBs (`outside`, `cabin`, `pane_*`) and HSK1 packs (#961, #1213).
 // Split out from `husk-pack.mjs` so coarse-core building, gating, and tests never pull in `meshoptimizer`.
 import { PACK_VERTEX_FLOATS, readContainer } from './oracle-diff.mjs'
-import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
+import { HUSK_PHONE_MAX_BYTES, huskExtraPaintVertices } from '../page/husk-car.ts'
 import { mipChainBytes } from '../page/normal-oct.ts'
 
 export const HUSK_MAGIC = 'HSK1'
@@ -126,7 +126,7 @@ export function pngDimensions(bytes) {
  * referenced by the kept levels (normal maps are only bound above level 2). The normal map's `rg16uint` or
  * `rgba8unorm` staging texture (mip 0 only, freed once the chain is built) is transient and not counted.
  */
-export function huskGpuBytes(buf) {
+export function huskGpuBytes(buf, { separatePaintCorners = false } = {}) {
   const { header, section } = readContainer(buf, HUSK_MAGIC)
   const meta = new Map(header.parts.map((p) => [p.name, p]))
   const levels = header.levels ?? [{ level: 0, parts: header.parts }]
@@ -145,6 +145,7 @@ export function huskGpuBytes(buf) {
       totalVertices += lp.vertexCount
       totalIndices += lp.indexCount
       const m = meta.get(lp.name) ?? lp
+      if (separatePaintCorners && L === levels[0]) totalVertices += huskExtraPaintVertices(m.kind, lp.vertexCount, lp.indexCount)
       if (m.kind === 'glass') {
         tintSeen.add(JSON.stringify(m.tint ?? null))
       } else {
@@ -180,7 +181,7 @@ export function inspectHuskPackFile(fileName, buf, { release = false } = {}) {
   const { header } = readContainer(bytes, HUSK_MAGIC)
   const id = m[1]
   const variant = m[2] ? 'phone' : 'desktop'
-  const gpu = huskGpuBytes(bytes)
+  const gpu = huskGpuBytes(bytes, { separatePaintCorners: variant === 'phone' })
   if (variant === 'phone') {
     if (!Array.isArray(header.levels) || header.levels.length === 0 || header.levels.some((l) => l.level === 0)) {
       throw new Error(`${fileName}: phone pack must declare levels and omit L0 (repack with sf/husk-pack.mjs --phone)`)

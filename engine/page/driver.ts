@@ -25,10 +25,11 @@ export const STARTERS = {
 export type Starter = keyof typeof STARTERS
 export const starterIds = Object.keys(STARTERS) as Starter[]
 export const isStarter = (model: unknown): model is Starter => typeof model === 'string' && Object.hasOwn(STARTERS, model)
+export const starterPaint = (model: Starter): Respray => ({ colour: STARTERS[model].colour, finish: 0 })
 export function starterCar(model: Starter, paint?: Respray | null) {
-  const { color, colour } = STARTERS[model]
+  const { color } = STARTERS[model]
   // No service yet uses the gift paint. A factory reset deliberately removes it.
-  const respray = paint === undefined ? { colour, finish: 1 } : paint ?? undefined
+  const respray = paint === undefined ? starterPaint(model) : paint ?? undefined
   return { model, color, respray } satisfies CarChoice
 }
 

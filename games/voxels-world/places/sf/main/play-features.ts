@@ -114,6 +114,7 @@ export interface PlayFeaturesDeps {
   readonly marine: Fog
   /** The sky and its sun, which an Auto Store's showroom turns to night and back. */
   readonly sky: Pick<Atmosphere, 'hour' | 'shown' | 'grade' | 'setHour' | 'setSunAngles' | 'lightBy'>
+  readonly setVehiclePreview: (active: boolean) => void
   readonly resetTaa: () => void
   readonly getHour: () => number | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null

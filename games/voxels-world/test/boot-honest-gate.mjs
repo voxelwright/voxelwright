@@ -69,6 +69,8 @@ async function runUnitChecks() {
       hiddenWarmupFrames: 2,
       pollMs: 5,
       stageTimeoutMs: 5000,
+      worldTimeoutMs: 90_000,
+      shaderTimeoutMs: 360_000,
       getSpawnCenterCells: () => [521250, 180, 663400],
       checkWorldSectors: () => ({
         ready: sectorsReady,
@@ -86,7 +88,8 @@ async function runUnitChecks() {
       awaitUiReady: () => new Promise((r) => { uiResolve = r }),
       soundEnabled: true,
       awaitAudioReady: () => new Promise((r) => { audioResolve = r }),
-      warmBootAndFirst5mShaders: async () => {
+      warmBootAndFirst5mShaders: async ({ maxMs }) => {
+        check(maxMs === 360_000, 'shader batches get their own deadline without extending world or fleet waits')
         events.push('shaders-start')
         shaderCompiled = shaderTotal
         shaderReady = true
@@ -173,7 +176,8 @@ async function runUnitChecks() {
       steps.join(',') === 'world,fleet,shaders',
       `loader steps emitted strictly in order (${steps.join(' -> ')})`,
     )
-    check(reports.some(([stage, , detail, timeout]) => stage === 'world' && detail && timeout === 5000)
+    check(reports.some(([stage, , detail, timeout]) => stage === 'world' && detail && timeout === 90_000)
+      && reports.some(([stage, , , timeout]) => stage === 'fleet' && timeout === 5000)
       && reports.some(([, , detail]) => detail?.includes('/10'))
       && reports.some(([, , detail]) => detail === 'Drawing the first frames')
       && reports.at(-1)[2] === 'Finishing the first frames', 'gate reports the timeout, live sector count, warm frames and queue drain')
@@ -603,10 +607,24 @@ async function runUnitChecks() {
       )
     }
 
+    // The streamed survey may settle more than one stall interval before the first sector upload.
+    {
+      const start = performance.now()
+      const { deps } = baseDeps({
+        worldTimeoutMs: 2000,
+        checkWorldSectors: () => performance.now() - start < 650
+          ? { ready: 0, total: 10, share: 0, done: false }
+          : { ready: 10, total: 10, share: 1, done: true },
+      })
+      const result = await createBootGate(deps).run()
+      check(result.ready && result.world.sectorsDone, 'a late first streamed batch can arrive inside the world deadline')
+    }
+
     // 7c. Partial world sectors (sectorsReady > 0, stalled) degrades playably and recovers via retry()
     {
       let partial = true
       const { deps } = baseDeps({
+        worldTimeoutMs: 2000,
         checkWorldSectors: () => (partial
           ? { ready: 6, total: 10, share: 0.6, done: false }
           : { ready: 10, total: 10, share: 1, done: true }),

@@ -177,12 +177,15 @@ fn nrmOctSampleMip(tex: texture_2d<f32>, uv: vec2f, mip: i32) -> vec3f {
   return select(n00, n * inverseSqrt(max(l2, 1e-12)), l2 > 1e-12);
 }
 fn nrmOctSample(tex: texture_2d<f32>, uv: vec2f) -> vec3f {
+  return nrmOctFiltered(tex, uv, 0.0);
+}
+fn nrmOctFiltered(tex: texture_2d<f32>, uv: vec2f, bias: f32) -> vec3f {
   let dim0 = vec2f(textureDimensions(tex, 0));
   let dx = dpdx(uv) * dim0;
   let dy = dpdy(uv) * dim0;
   let rho = max(dot(dx, dx), dot(dy, dy));
   let maxMip = i32(textureNumLevels(tex)) - 1;
-  let lod = clamp(0.5 * log2(max(rho, 1e-12)), 0.0, f32(maxMip));
+  let lod = clamp(0.5 * log2(max(rho, 1e-12)) + bias, 0.0, f32(maxMip));
   let m0 = i32(floor(lod));
   let m1 = min(m0 + 1, maxMip);
   let frac = lod - f32(m0);

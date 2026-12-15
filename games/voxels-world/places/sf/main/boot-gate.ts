@@ -188,6 +188,9 @@ export interface BootGateDeps {
   readonly stallMs?: number
   /** Optional per-stage hard timeout cap (ms; default 30_000 desktop / 45_000 phone). */
   readonly stageTimeoutMs?: number
+  /** Survey and main tile fetches share the streamed world budget. */
+  readonly worldTimeoutMs?: number
+  readonly shaderTimeoutMs?: number
   /** Optional poll interval for sector readiness checks (ms; default 40). */
   readonly pollMs?: number
 }
@@ -282,6 +285,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
   const targetWarmupFrames = Math.max(0, Math.floor(deps.hiddenWarmupFrames ?? DEFAULT_HIDDEN_WARMUP_FRAMES))
   const stallMs = Math.max(500, deps.stallMs ?? STALL_MS)
   const stageTimeoutMs = Math.max(2000, deps.stageTimeoutMs ?? 30_000)
+  const worldTimeoutMs = deps.worldTimeoutMs ?? stageTimeoutMs
   const pollMs = Math.max(5, deps.pollMs ?? 40)
 
   const providers = new Map<string, ShaderWarmupProvider>()
@@ -547,7 +551,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
 
       const startMainTiles = (gen: number, x: number, z: number, vel?: readonly [number, number]): Promise<boolean> => {
         clearNote('main-tiles')
-        return settleWithTimeout(() => deps.ensureMainTiles(x, z, vel), stageTimeoutMs).then((res) => {
+        return settleWithTimeout(() => deps.ensureMainTiles(x, z, vel), worldTimeoutMs).then((res) => {
           if (myAttempt !== attempt || tileGen !== gen) return false
           mainTilesSettled = true
           if (res.status === 'ok' && res.value) {
@@ -769,8 +773,8 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
         clearNote('survey-timeout')
         clearNote('survey-error')
         stage = 'world-collision'
-        deps.loader.stageProgress('world', 0, 'Loading nearby streets', stageTimeoutMs)
-        const worldDeadline = performance.now() + stageTimeoutMs
+        deps.loader.stageProgress('world', 0, 'Loading nearby streets', worldTimeoutMs)
+        const worldDeadline = performance.now() + worldTimeoutMs
         const sectorHeadway = headway(true, stallMs)
         let lastCenterX = spawn0[0], lastCenterZ = spawn0[2]
         let stage1FatalError = false
@@ -828,18 +832,19 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
             : !moverSettled ? 'Preparing street collisions' : 'Checking nearby streets'
           deps.loader.stageProgress('world', Math.min(0.99, subShare), detail)
 
-          // Fast-fail Stage 1 as soon as required main-tiles fails so we never stall 30 s waiting on downstream work.
+          // Fast-fail Stage 1 as soon as required main-tiles fails without waiting on downstream work.
           if (mainTilesFailed) {
             stage1FatalError = true
             break
           }
 
           const left = Math.max(0, prog.total - prog.ready)
-          // Start the sector headway stall clock only after survey & main Bay tiles have settled so slow
-          // network tile downloads never trip a premature sector stall before makers receive tiles.
-          if (!surveyReady || !mainTilesSettled || left === 0) sectorHeadway.reset()
-          const sectorsMoving = !surveyReady || !mainTilesSettled || (left > 0 && sectorHeadway(left, now))
-          // Exit Stage 1 once dependencies have settled (even if degraded) rather than hanging until `stageTimeoutMs`.
+          // A streamed survey can finish while workers are still fetching and building the first
+          // batch. Bound that wait by the world deadline. Measure gaps between uploads once they start.
+          const awaitingInput = !surveyReady || !mainTilesSettled || (deps.worldTimeoutMs !== undefined && sectorsReady === 0)
+          if (awaitingInput || left === 0) sectorHeadway.reset()
+          const sectorsMoving = awaitingInput || (left > 0 && sectorHeadway(left, now))
+          // Exit Stage 1 once dependencies have settled (even if degraded) rather than hanging until the world deadline.
           const stage1Done = surveyReady && mainTilesSettled && furnitureSettled && moverSettled && (sectorsDone || !sectorsMoving)
           if (stage1Done) {
             if (!sectorsDone) {
@@ -853,7 +858,7 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
           }
           if (now >= worldDeadline) {
             if (!surveyReady) {
-              recordFailure('survey-timeout', 'world-collision', 'required', 'timeout', `survey did not become ready within ${stageTimeoutMs} ms`)
+              recordFailure('survey-timeout', 'world-collision', 'required', 'timeout', `survey did not become ready within ${worldTimeoutMs} ms`)
             }
             if (!sectorsDone) {
               if (sectorsReady === 0) {
@@ -933,15 +938,16 @@ export function createBootGate(deps: BootGateDeps): BootGateController {
       if (!deps.isStopped?.() && needStage3) {
         stage = 'shaders-warmup'
         // The paced compiler reports its own manifest. Frames and queue drain are separate work.
-        deps.loader.stageProgress('shaders', 0, 'Preparing shaders', stageTimeoutMs)
+        const shaderTimeoutMs = deps.shaderTimeoutMs ?? stageTimeoutMs
+        deps.loader.stageProgress('shaders', 0, 'Preparing shaders', shaderTimeoutMs)
 
         // Compile all `'boot'` + `'first5m'` pipelines owned by `pipelines.ts` + Tier 2 overlays.
         if (!bootAndFirst5mReady) {
           clearNote('shaders-failed')
           clearNote('shaders-incomplete')
           const warmRes = await settleWithTimeout(
-            () => deps.warmBootAndFirst5mShaders({ maxMs: stageTimeoutMs, deferMarkReady: true }),
-            stageTimeoutMs,
+            () => deps.warmBootAndFirst5mShaders({ maxMs: shaderTimeoutMs, deferMarkReady: true }),
+            shaderTimeoutMs,
           )
           const stAfterWarm = safeShaderStatus()
           if (warmRes.status !== 'ok' && !stAfterWarm.skipped) {

@@ -21,7 +21,7 @@ import type { createCarPreview } from './workbench-material.ts'
 import type { Piece } from './pieces.ts'
 import type { DriverDoor } from './car-entry.ts'
 import { HERO_PART_ID } from './hero-limits.mjs'
-import { HUSK_ANIM_DOOR_FL, HUSK_ANIM_DOOR_FR, huskDoorCount, huskDoorModelMatrix, huskOpenDoors, huskVisibleRanges, type HuskDoorPose, type HuskPartRange } from './husk-car.ts'
+import { HUSK_ANIM_DOOR_FL, HUSK_ANIM_DOOR_FR, huskDoorCount, huskExtraPaintVertices, huskDoorModelMatrix, huskOpenDoors, huskVisibleRanges, type HuskDoorPose, type HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
@@ -546,7 +546,7 @@ fn huskShadowRimD(q: vec3f, cell: vec3i, mask: u32) -> f32 {
  * The header's `parts` give each part's textures; the level's own list gives its counts. From `HUSK_FLAT_FROM` the
  * panes that are left draw as opaque parts (nothing sits behind them once the cabin is gone) and no normal map is read.
  */
-export function huskDrawPlan(header: HuskHeader, level = 0) {
+export function huskDrawPlan(header: HuskHeader, level = 0, separatePaintCorners = false) {
   const meta = new Map(header.parts.map((p) => [p.name, p]))
   const src = header.levels?.find((l) => l.level === level)?.parts ?? header.parts
   if (header.levels && !header.levels.some((l) => l.level === level)) throw new Error(`husk pack has no level ${level}`)
@@ -560,8 +560,10 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   let vertices = 0, indices = 0
   const stem = (name: string) => level === 0 ? name : `${name}.L${level}`
   const ranges = order.map((p) => {
-    const r = { part: p, stem: stem(p.name), baseVertex: vertices, firstIndex: indices }
-    vertices += p.vertexCount; indices += p.indexCount
+    const separate = separatePaintCorners && huskExtraPaintVertices(p.kind, p.vertexCount, p.indexCount) > 0
+    const r = { part: p, stem: stem(p.name), baseVertex: vertices, firstIndex: indices, separate }
+    vertices += separate ? p.indexCount : p.vertexCount
+    indices += p.indexCount
     return r
   })
   const paneZone = new Map<number, number>()
@@ -1099,7 +1101,10 @@ export function createHuskGpu(device: GPUDevice) {
       return readSection(name)
     }
     const levelNos = header.levels ? header.levels.map((l) => l.level) : [0]
-    const plans = levelNos.map((n) => huskDrawPlan(header, n))
+    // On Intel UHD, shared indices intermittently give a face another UV or normal (#1818).
+    // Separate only the closest painted shell at upload. Preserve all face, door and damage ranges.
+    const intel = device.adapterInfo?.vendor === 'intel'
+    const plans = levelNos.map((n, i) => huskDrawPlan(header, n, intel && i === 0))
     const totalVertices = plans.reduce((a, pl) => a + pl.vertices, 0), totalIndices = plans.reduce((a, pl) => a + pl.indices, 0)
     device.pushErrorScope('validation')
     const copySrc = GPUBufferUsage.COPY_SRC ?? 0
@@ -1199,11 +1204,25 @@ export function createHuskGpu(device: GPUDevice) {
         for (const r of plan.ranges) {
           const v = section(`${r.stem}.vertex`), ix = section(`${r.stem}.index`)
           if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.stem} does not match its header`)
-          vd.set(asF32(v), r.baseVertex * VERTEX_FLOATS)
           const src = asU32(ix), gv = u.v + r.baseVertex
-          for (let k = 0; k < src.length; k++) id[r.firstIndex + k] = src[k] + gv
+          const verts = asF32(v)
           // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
-          if (r.part.frame) fd.set(asF32(section(`${r.stem}.frame`)), r.baseVertex * 9)
+          const frames = r.part.frame ? asF32(section(`${r.stem}.frame`)) : null
+          if (frames && frames.length !== r.part.vertexCount * 9) throw new Error(`husk pack: ${r.stem}.frame does not match its header`)
+          if (r.separate) {
+            for (let k = 0; k < src.length; k++) {
+              const at = src[k]
+              if (at >= r.part.vertexCount) throw new Error(`husk pack: ${r.stem} index outside vertex range`)
+              const dst = r.baseVertex + k
+              for (let j = 0; j < VERTEX_FLOATS; j++) vd[dst * VERTEX_FLOATS + j] = verts[at * VERTEX_FLOATS + j]
+              if (frames) for (let j = 0; j < 9; j++) fd[dst * 9 + j] = frames[at * 9 + j]
+              id[r.firstIndex + k] = gv + k
+            }
+          } else {
+            vd.set(verts, r.baseVertex * VERTEX_FLOATS)
+            if (frames) fd.set(frames, r.baseVertex * 9)
+            for (let k = 0; k < src.length; k++) id[r.firstIndex + k] = src[k] + gv
+          }
         }
         add(vertex, u.v * VERTEX_FLOATS * 4, bytesOf(vd)); add(frame, u.v * 36, bytesOf(fd)); add(index, u.i * 4, bytesOf(id))
       }

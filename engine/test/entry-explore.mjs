@@ -67,6 +67,8 @@ function makeDom({ reducedMotion = false } = {}) {
   Object.assign(globalThis, {
     document: {
       createElement: makeEl,
+      addEventListener: addListener,
+      removeEventListener: removeListener,
       getElementById: (id) => appended.find((n) => n.id === id) ?? null,
       querySelector: (sel) => (sel.startsWith('#') ? appended.find((n) => n.id === sel.slice(1)) ?? null : null),
       head,
@@ -76,7 +78,7 @@ function makeDom({ reducedMotion = false } = {}) {
       pointerLockElement: null,
       exitPointerLock() {},
     },
-    window: { setTimeout: realTimeout, clearTimeout: globalThis.clearTimeout },
+    window: { setTimeout: realTimeout, clearTimeout: globalThis.clearTimeout, addEventListener: addListener, removeEventListener: removeListener },
     matchMedia: () => ({ matches: reducedMotion }),
     addEventListener: addListener,
     removeEventListener: removeListener,
@@ -437,7 +439,9 @@ test('entry.ts arrive() fallback to runMapDive when map cannot load fires ready/
   }
 })
 
-test('entry.ts arrive() with slow peripheral streaming still finds underfoot footing and lands (#1071)', async () => {
+for (const lateBoot of [false, true]) test(lateBoot
+  ? 'entry.ts keeps a cold shader batch covered past the 45 second map fallback (#1818)'
+  : 'entry.ts arrive() with slow peripheral streaming still finds underfoot footing and lands (#1071)', async (t) => {
   const dom = makeDom({ reducedMotion: true })
   try {
     const { createEntry } = await import('../page/entry.ts')
@@ -497,7 +501,19 @@ test('entry.ts arrive() with slow peripheral streaming still finds underfoot foo
 
     // Drive `activeShot.after()` on a real interval while advancing through reduced-motion map drops
     // (~0.15s hidden + 1.0s OPEN + 0.2s drop + 3.2s WAIT_MOST grace = ~4.6s, far below the 45s HOLD_MOST stall).
-    const arriveP = entry.arrive(arrival)
+    let ready = !lateBoot, shown = false
+    const arriveP = entry.arrive({ ...arrival, bootReady: () => ready, shown: () => { shown = true } })
+    if (lateBoot) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert.ok(activeShot?.after)
+      const now = performance.now.bind(performance)
+      t.mock.method(performance, 'now', () => now() + 46_000)
+      activeShot.after()
+      assert.equal(shown, false, 'arrival must not cancel required startup work at 45 seconds')
+      ready = true
+      activeShot.after()
+      assert.equal(shown, true, 'the pending handoff runs when shaders are ready')
+    }
     const start = performance.now()
     while (!arrived.landed && performance.now() - start < 9000) {
       activeShot?.after?.()
