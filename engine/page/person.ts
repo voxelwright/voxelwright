@@ -234,6 +234,7 @@ export function person(o: {
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
   // `sheltered` is the flag street pedestrians carry (`ped-system.ts`); characters.ts keeps a sheltered body's clothes dry.
   const shown: Person & { sheltered?: boolean } = { at: [0, 0, 0], yaw: 0, seed: o.seed, own: true, handR: new Float64Array(12) }
+  const footMotion = { requested: 0, measured: 0 }
   // Whether rain reaches the body (#1666): an explicit overhead probe, so it holds with character GI off.
   const cover = o.kind ? rainCover(o.kind) : null
   const shelteredAt = (p: readonly [number, number, number]): boolean => !!cover && !flying() && cover.at(p, playClock.now())
@@ -269,6 +270,7 @@ export function person(o: {
         walking: carEntryPose.walking,
         running: carEntryPose.running,
         pace: carEntryPose.pace,
+        footMotion: undefined,
         down: 0,
         struck: undefined,
         reading: 0,
@@ -328,6 +330,7 @@ export function person(o: {
     const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
     Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
+    shown.footMotion = off || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
     shown.sheltered = shelteredAt(shown.at)
     return [shown]
   })
@@ -561,6 +564,7 @@ export function person(o: {
       lying += ((isDown ? 1 : 0) - lying) * Math.min(1, dt * (isDown ? 7 : 2.2))
       if (isDown) { go = 0; side = 0; jump = false }
       const long = Math.hypot(go, side)
+      footMotion.requested = Math.min(1, long) * can.pace
       // Behind it, the body turns to face the way it goes; in its head it faces where the eye looks and steps aside.
       const looks = o.pose.yaw - Math.PI / 2
       let ask: NonNullable<Ask['walk']> | null = null
@@ -669,6 +673,7 @@ export function person(o: {
           }
         }
         walking += ((speed > 3 ? 1 : 0) - walking) * Math.min(1, dt * 8)
+        footMotion.measured = moveSpeed
         crouchBlend += ((crouching ? 1 : 0) - crouchBlend) * (1 - Math.exp(-dt * 14))
         if (!crouching && crouchBlend < 1e-3) crouchBlend = 0
         shown.at = f.at

@@ -268,6 +268,8 @@ export interface Person {
   running?: number
   /** How fast it is going, cells a second: the feet stay where they are put at that pace. Left out, it is taken from `running`, which cannot tell a fast run from a faster one. */
   pace?: number
+  /** Local ground controller in cells/s. Intent leads the eased pace, measured speed falls to zero against a wall. */
+  footMotion?: { readonly requested: number; readonly measured: number }
   /** What it is doing with its limbs (moves.ts): the move, how many seconds into it, and where it is aimed (the world's cells), if it is aimed. Laid over the walk or the standing. */
   move?: Doing
   /** The move it was in before this one, still running: this one takes over from it without a jump. */

@@ -190,12 +190,14 @@
         "node kits/test/character-gpu.mjs",
         "node kits/test/character-skin.mjs",
         "node kits/test/character-motion.mjs",
+        "node kits/test/character-street.mjs",
         "node games/voxels-world/test/car-entry.mjs",
         "node kits/test/car-collision-entry.mjs"
       ],
       "watchedPaths": [
         "kits/characters/characters.ts",
         "kits/characters/character-anim.ts",
+        "kits/characters/character-graph.ts",
         "kits/characters/character-borrow.ts",
         "engine/sf/characters/",
         "engine/page/person.ts",

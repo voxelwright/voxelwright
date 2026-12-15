@@ -362,6 +362,26 @@ function wholeLoop(inst, person, look) {
   assert.ok(gone >= duration, `${inst.asset.name}: the standing loop was seen round once (${gone.toFixed(1)} of ${duration.toFixed(1)} s)`)
 }
 
+// Inspect the source too, before the relaxed-hand fit can hide a bad
+// recording. In a loose walk a wrist should not swing through more than
+// an eighth of a turn relative to the cuff, including on the backswing.
+check(() => {
+  for (const slot of ['walk', 'stroll']) {
+    const clip = player.clips[player.clipAliases[slot]]
+    for (const hand of [player.bones.leftHand, player.bones.rightHand]) {
+      const track = clip.channels.find(c => c.node === hand && c.path === 'rotation')
+      if (!track) continue
+      const q = track.values
+      for (let i = 0; i < q.length; i += 4) for (let j = 0; j < i; j += 4) {
+        const cosHalf = Math.abs(q[i]*q[j] + q[i+1]*q[j+1] + q[i+2]*q[j+2] + q[i+3]*q[j+3])
+        assert.ok(cosHalf >= Math.cos(Math.PI / 8),
+          `${clip.name} ${player.nodes[hand].name} swings over 45° between samples ${j / 4} and ${i / 4}`)
+      }
+    }
+  }
+  ok('#1405 both recorded walks keep a loose wrist through each backswing')
+})
+
 // Compare moving shoulders and skinned hands with each rig's own rest pose.
 // The knuckle pivot can be off centre, especially on the commuter, so check
 // the change in the visible hand's angle and each finger's local turn.
@@ -390,7 +410,7 @@ check(() => {
       return { angle, neutral: angle(joints), elbow, hand }
     })
     const digits = asset.nodes.flatMap((node, i) => /hand(index|thumb)/i.test(node.name) ? [i] : [])
-    for (const slot of ['idle', 'walk', 'briskWalk', 'run']) {
+    for (const slot of ['idle', 'walk', 'stroll', 'briskWalk', 'run']) {
       const clip = asset.clips[asset.clipAliases[slot]]
       if (!clip) continue
       for (let i = 0; i < 32; i++) {
@@ -408,6 +428,11 @@ check(() => {
             const drop = local(inst, elbow)[1] - local(inst, hand)[1]
             assert.ok(drop > 0.5, at + ' empty wrist should hang below the elbow')
           }
+          // The hand can swivel outward without changing its angle to the
+          // forearm. Check its whole local rotation, including that twist.
+          const q = asset.nodes[hand].rotation
+          const cosHalf = Math.abs(q.reduce((sum, x, k) => sum + x * inst.localR[4 * hand + k], 0))
+          assert.ok(cosHalf > Math.cos(Math.PI / 18), at + ' loose wrist turns more than 20 degrees from rest')
           const bend = Math.abs(angle(inst.currJoints) - neutral)
           assert.ok(bend < 20, `${at} wrist changed by ${bend.toFixed(1)} degrees at the cuff`)
           worst = Math.max(worst, bend)
@@ -1301,7 +1326,7 @@ check(() => {
 // #1405: a sideways stride can still run the wrong way. Measure how fast a planted toe
 // actually travels over the road, signed along the direction of travel, through several strides.
 for (const [label, pace, lateral, armed] of [
-  ['walking', 14.5, 0, false], ['running', 32, 0, false], ['sprinting', 45, 0, false],
+  ['strolling', 10, 0, false], ['walking', 14.5, 0, false], ['running', 32, 0, false], ['sprinting', 45, 0, false],
   ['armed sprint', 45, 0, true], ['strafing right', 32, 1, true], ['strafing left', 32, -1, true],
 ]) check(() => {
   let worst = 0
@@ -1314,9 +1339,14 @@ for (const [label, pace, lateral, armed] of [
       const t = frame * DT
       stepCharacterAnim(inst, {
         at: [dx * pace * t, 0, dz * pace * t], seed: 1, yaw: 0, walking: 1, running: +(pace >= 24), pace,
+        footMotion: label === 'strolling' ? { requested: pace, measured: pace } : undefined,
         weaponAnim: armed ? { tool: 'rifle', ads: true, fireAge: Infinity } : undefined,
       }, [0, 0, 0], t)
       if (frame < 45) continue
+      if (label === 'strolling') {
+        assert.equal(inst.activeClip, asset.clipAliases.stroll, asset.name)
+        assert.notEqual(inst.activeClip, asset.clipAliases.walk, asset.name)
+      }
       tracks[0].push(world(inst, rig.toeL))
       tracks[1].push(world(inst, rig.toeR))
     }

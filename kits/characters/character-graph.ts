@@ -104,6 +104,10 @@ export type TransitionMode = 'immediate' | 'crossfade' | 'phaseSync' | 'inertial
 export interface LocoState {
   /** 0 standing, 1 walk, 2 run, 3 sprint. */
   gait: number
+  /** Reversing course, the feet slow before the body faces its new heading. */
+  pivoting?: boolean
+  /** Hysteresis for light stick pressure within the walking gait. */
+  strolling?: boolean
   /** Seconds off the ground in a row. */
   aloftFor: number
   /** Moving against the way the body faces (armed): the walk or run plays backwards. */
@@ -314,13 +318,33 @@ const NAMED_CAR_MOVES: readonly (readonly [unknown, CanonicalClipKey])[] = [
 function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   const { asset, person: p, loco, deps } = ctx
   const action = resolveUpperAction(ctx)
-  const walking = p.walking ?? 0
-  const running = p.running ?? 0
-  const pace = p.pace ?? (walking > 0.1 ? (running > 0.3 ? 32 : WALK_REF_PACE) : 0)
-
+  let walking = p.walking ?? 0
+  let running = p.running ?? 0
+  let pace = p.pace ?? (walking > 0.1 ? (running > 0.3 ? 32 : WALK_REF_PACE) : 0)
+  // The controller smooths speed and then smooths walking again. At
+  // cruise that masks late physics frames. At a stop the walk kept
+  // cycling for another 400 ms. Use the quicker measurement at the edges.
+  const motion = !action || action.lowCarry ? p.footMotion : undefined
+  const released = motion && motion.requested < 1
+  if (motion) {
+    // Trust the fast signal only between the smoothed and requested speeds.
+    // A delayed worker can report two frames of travel together at cruise.
+    const lo = Math.min(pace, motion.requested), hi = Math.max(pace, motion.requested)
+    pace = loco?.pivoting ? Math.min(hi, motion.measured) : Math.max(lo, Math.min(hi, motion.measured))
+    // Coast on the current run for its last step. Never restart it from
+    // a late report after the feet have already settled.
+    walking = released ? +(pace > RUN_ENTER_PACE && !!loco?.gait) : +(motion.measured > 1)
+    running = 0
+  }
   const isMoving = walking > 0.12
-  const gait = gaitFor(walking, running, pace, loco ? loco.gait : 0)
-  if (loco) loco.gait = gait
+  // Pick the gait for the next step, but time it against actual travel.
+  const intent = motion && !released ? motion.requested : pace
+  const gait = gaitFor(walking, running, intent, loco ? loco.gait : 0)
+  const stroll = motion && gait === 1 && intent < (loco?.strolling ? 13.5 : 12)
+  if (loco) {
+    loco.gait = gait
+    loco.strolling = !!stroll
+  }
   const dir = loco?.backwards && isMoving ? -1 : 1
 
   let base: ClipChoice
@@ -345,7 +369,8 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
       base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * deps.gaitRate(asset, c, pace, ref) }
     } else {
       const brisk = asset.clipAliases.briskWalk
-      const c = brisk !== undefined && pace > deps.maxWalkPace(asset) ? brisk : pickClipAlias(asset, 'walk', 'run', 'idle')
+      const c = stroll && asset.clipAliases.stroll !== undefined ? asset.clipAliases.stroll
+        : brisk !== undefined && pace > deps.maxWalkPace(asset) ? brisk : pickClipAlias(asset, 'walk', 'run', 'idle')
       base = { clip: c >= 0 ? c : 0, loop: true, rate: dir * deps.gaitRate(asset, c, pace, WALK_REF_PACE) }
     }
   } else {
@@ -354,14 +379,16 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
   }
 
   // Keep the combat layer running across starts and stops (#1405) so arms never fade back to locomotion mid-blend.
+  const stop = motion && !isMoving
+  const blend = stop ? Math.min(CLIP_BLEND_SECONDS, 0.045 + pace * 0.0045) : CLIP_BLEND_SECONDS
   if (action) {
     if (!isMoving && !p.crouching) {
-      const blendDuration = action.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : CLIP_BLEND_SECONDS
+      const blendDuration = action.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : blend
       return { state: 'locomotion', base: action, upper: p.weaponAnim ? action : null, blendDuration, transitionMode: 'inertialize' }
     }
     return { state: 'locomotion', base, upper: action, blendDuration: CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
   }
-  return { state: 'locomotion', base, upper: null, blendDuration: CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
+  return { state: 'locomotion', base, upper: null, blendDuration: blend, transitionMode: 'inertialize' }
 }
 
 /**
@@ -850,6 +877,8 @@ export interface PoseInertializer {
   elapsed: number
   duration: number
   mask: Uint8Array | null
+  /** On a free stop the arms finish their swing after the feet have settled. */
+  followThrough: Uint8Array | null
   blendModel: boolean
 }
 
@@ -882,6 +911,7 @@ export function createPoseInertializer(nNodes: number): PoseInertializer {
     elapsed: 0,
     duration: 0,
     mask: null,
+    followThrough: null,
     blendModel: false,
   }
 }
@@ -893,6 +923,7 @@ export function resetPoseInertializer(inert: PoseInertializer): void {
   inert.elapsed = 0
   inert.duration = 0
   inert.mask = null
+  inert.followThrough = null
   inert.blendModel = false
   inert.hasVelocity = false
   inert.lastVelT.fill(0)
@@ -1109,6 +1140,7 @@ export function requestPoseInertialize(
   inert.duration = duration
   inert.elapsed = 0
   inert.mask = mask
+  inert.followThrough = null
   inert.blendModel = blendModel
   inert.pending = true
 }
@@ -1251,14 +1283,20 @@ export function stepPoseInertializer(
   }
   const u2 = u * u
   const u3 = u2 * u
-  const h0 = 1 - 3 * u2 + 2 * u3
-  const h1T = (u - 2 * u2 + u3) * dur
+  const body = 1 - 3 * u2 + 2 * u3
+  const bodyVel = (u - 2 * u2 + u3) * dur
+  const v = Math.min(1, 2 * u)
+  const legs = 1 - v*v * (3 - 2*v)
+  const legVel = v * (1 - v) * (1 - v) * dur * 0.5
 
   const n = inert.nNodes
   const mask = inert.mask
   const { offT, velT, offR, velR, offS, velS } = inert
   for (let i = 0; i < n; i++) {
     if (mask && !mask[i]) continue
+    const plant = inert.followThrough && !inert.followThrough[i]
+    const h0 = plant ? legs : body
+    const h1T = plant ? legVel : bodyVel
     const o3 = i * 3
     const o4 = i * 4
     localT[o3] += offT[o3] * h0 + velT[o3] * h1T

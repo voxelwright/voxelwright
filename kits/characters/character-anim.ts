@@ -712,10 +712,11 @@ const freeArmFits = new WeakMap<CharacterClip, FreeArmFit>()
 
 function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void {
   const a = asset.clipAliases
-  if (clip !== a.idle && clip !== a.walk && clip !== a.briskWalk && clip !== a.run) return
-  // A borrowed brisk walk has a different donor from the elder’s slow
-  // shuffle. Calibrate it separately and leave the original stoop alone.
-  const ref = asset.clips[clip === a.briskWalk ? clip : a.idle ?? -1]
+  if (clip !== a.idle && clip !== a.walk && clip !== a.stroll && clip !== a.briskWalk && clip !== a.run) return
+  // The borrowed walks have a different donor from the elder's slow
+  // shuffle. Calibrate them separately and leave the original stoop alone.
+  const borrowedWalk = clip === a.briskWalk || clip === a.stroll
+  const ref = asset.clips[borrowedWalk ? clip : a.idle ?? -1]
   if (!ref) return
   let fit = freeArmFits.get(ref)
   if (!fit) {
@@ -729,7 +730,7 @@ function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void
     for (const chain of [rig.armL, rig.armR]) {
       if (!chain) continue
       if (ref.name === 'Old Man Idle') fit.elbows.push(chain[1])
-      if (ref.name !== 'Idle' && clip !== a.briskWalk) continue
+      if (ref.name !== 'Idle' && !borrowedWalk) continue
       const arm = chain[0], shoulder = asset.nodes[arm].parent
       if (shoulder < 0 || !/shoulder$/i.test(asset.nodes[shoulder].name)) continue
       const channel = ref.channels.find(c => c.node === shoulder && c.path === 'rotation')
@@ -962,7 +963,7 @@ export function isStandingClip(asset: CharacterAsset, clip: number): boolean {
 /** A walking, running or sprinting cycle, whose feet must stay in step across a change of gait. */
 export function isGaitClip(asset: CharacterAsset, clip: number): boolean {
   const a = asset.clipAliases
-  return clip >= 0 && (clip === a.walk || clip === a.briskWalk || clip === a.run || clip === a.sprint || clip === a.crouchWalk)
+  return clip >= 0 && (clip === a.walk || clip === a.stroll || clip === a.briskWalk || clip === a.run || clip === a.sprint || clip === a.crouchWalk)
 }
 
 /**
@@ -977,7 +978,7 @@ export function cadenceFor(phase: number, cycle: number): number {
 }
 
 // Each clip belongs to one rig, even as borrowing replaces its pack object.
-interface Stride { lead: number; pace: number; beats: number[] }
+interface Stride { lead: number; pace: number; beats: number[]; feet?: Float32Array }
 const strides = new WeakMap<CharacterClip, Stride>()
 const GAIT_SAMPLES = 60
 
@@ -1025,7 +1026,7 @@ function measureStride(asset: CharacterAsset, clip: number): Stride {
     let lead = Infinity
     const count = GAIT_SAMPLES
     const reach = new Float32Array(count)
-    const y = new Float32Array(count * 2), z = new Float32Array(count * 2)
+    const feet = stride.feet = new Float32Array(count * 2 * 3)
     const left = (rig.toeL >= 0 ? rig.toeL : lf) * 16
     const right = (rig.toeR >= 0 ? rig.toeR : rf) * 16
     for (let k = 0; k < count; k++) {
@@ -1035,8 +1036,10 @@ function measureStride(asset: CharacterAsset, clip: number): Stride {
       const ahead = wm[lf * 16 + 14] - wm[rf * 16 + 14]
       reach[k] = ahead
       if (ahead < lead) { lead = ahead; stride.lead = time }
-      y[k] = wm[left + 13]; z[k] = wm[left + 14]
-      y[k + count] = wm[right + 13]; z[k + count] = wm[right + 14]
+      for (let axis = 0; axis < 3; axis++) {
+        feet[k * 3 + axis] = wm[left + 12 + axis]
+        feet[(k + count) * 3 + axis] = wm[right + 12 + axis]
+      }
     }
     // The elder shuffles and a sprinter flies. They pass the supporting foot
     // at different fractions of the cycle. Match both passes and both reaches.
@@ -1053,10 +1056,11 @@ function measureStride(asset: CharacterAsset, clip: number): Stride {
     }
     const speeds: number[] = []
     for (const start of [0, count]) {
-      const floor = Math.min(...y.subarray(start, start + count))
+      let floor = Infinity
+      for (let k = 0; k < count; k++) floor = Math.min(floor, feet[(start + k) * 3 + 1])
       for (let k = 0; k < count; k++) {
-        if (y[start + k] > floor + 0.15) continue
-        const dz = z[start + (k + 1) % count] - z[start + (k + count - 1) % count]
+        if (feet[(start + k) * 3 + 1] > floor + 0.15) continue
+        const dz = feet[(start + (k + 1) % count) * 3 + 2] - feet[(start + (k + count - 1) % count) * 3 + 2]
         if (dz > 0) speeds.push(dz * count / (2 * c.duration))
       }
     }
@@ -1065,6 +1069,62 @@ function measureStride(asset: CharacterAsset, clip: number): Stride {
   }
   strides.set(c, stride)
   return stride
+}
+
+// At push-off and on an abrupt reversal, find a frame with a foot ready
+// to bear weight under the incoming path. Reuse the stride samples across
+// all wearers. Travel remains under the controller's authority.
+const STEP_BLEND = 0.10
+function matchStep(inst: CharacterAnimInstance, p: Person, clip: number, pivot: boolean): number {
+  const { asset, worldMats: wm } = inst
+  const rig = limbRigFor(asset)
+  const { feet, pace } = measureStride(asset, clip)
+  const motion = p.footMotion
+  if (!feet || !motion || pace <= 0 || rig.toeL < 0 || rig.toeR < 0) return 0
+  const scale = STEP_BLEND * 0.5 / inst.variety.heightScale
+  // A reversing motor brakes along the old heading before taking off again.
+  // The body can only get partway round during the blend.
+  const turn = Math.max(-MAX_FREE_TURN * STEP_BLEND, Math.min(MAX_FREE_TURN * STEP_BLEND, wrapAngle(p.yaw - inst.facing)))
+  const c = Math.cos(turn), s = Math.sin(turn)
+  const travel = (motion.measured + (pivot ? 0 : motion.requested)) * scale
+  const duration = asset.clips[clip].duration
+  const count = GAIT_SAMPLES
+  const ahead = Math.max(1, Math.round(travel * count / (pace * duration)))
+  let best = Infinity, frame = 0, foot = -1
+  for (let k = 0; k < count; k++) {
+    let pose = 0, support = Infinity, planted = -1
+    for (let side = 0; side < 2; side++) {
+      const toe = (side ? rig.toeR : rig.toeL) * 16 + 12
+      const x = wm[toe], z = wm[toe+2]
+      const floor = side ? rig.toeRY : rig.toeLY
+      const at = (side * count + k) * 3
+      const next = (side * count + (k + ahead) % count) * 3
+      // Both feet should match the departure pose. The supporting one
+      // should still be down at the same world point after the blend.
+      const dx = c * feet[next] - s * feet[next+2] - x + (pivot ? 0 : s * travel)
+      const dz = s * feet[next] + c * feet[next+2] - z - (pivot ? travel : c * travel)
+      const offset = (feet[at] - x)**2 + (feet[at+2] - z)**2
+      pose += offset + (feet[at+1] - wm[toe+1])**2
+      // At the slow point of a reversal the next shoe must be down
+      // even if the outgoing frame happens to be airborne.
+      const lift = (wm[toe+1] - floor)**2 + (feet[at+1] - floor)**2 + (pivot ? 6 : 1) * (feet[next+1] - floor)**2
+      const cost = offset + dx*dx + dz*dz + 4 * lift
+      if (cost < support) {
+        support = cost
+        planted = side ? rig.toeR : rig.toeL
+      }
+    }
+    const cost = pose + 12 * support
+    if (cost < best) { best = cost; frame = k; foot = planted }
+  }
+  // Carry the chosen contact across the cut in absolute coordinates.
+  const t = foot * 16 + 12, m = inst.outModel
+  if (foot >= 0 && wm[t+1] - (foot === rig.toeL ? rig.toeLY : rig.toeRY) < 0.3) {
+    inst.turnToe = foot
+    inst.turnX = inst.outAnchor[0] + m[12] + m[0]*wm[t] + m[8]*wm[t+2]
+    inst.turnZ = inst.outAnchor[2] + m[14] + m[2]*wm[t] + m[10]*wm[t+2]
+  } else inst.turnToe = -1
+  return frame * duration / count
 }
 
 /** Where a gait clip is in its stride at `time`, 0..1 from the left foot's furthest reach forward. */
@@ -1495,17 +1555,27 @@ function fitFootContact(
     wm[k] - wm[h], wm[k+1] - wm[h+1], wm[k+2] - wm[h+2], 1)
 }
 
+// A standing body's suspension can settle a fraction of a millimetre
+// below the plane it stands on. Preserve even a 2 mm change of support.
+const LEVEL_GROUND = 0.005
+
 /** During a bend the outside foot covers more ground than the inside one.
  * Hold the loaded toe in world space, then roll off it as the heel rises.
  * Let the terrain solver own every step with a change of support height. */
-function plantTurn(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
+function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], stopping: boolean): void {
   const { asset, model: m, worldMats: wm } = inst
   // Each half-cycle starts at the corresponding foot’s forward reach.
   // Wait for the toe to land and fade out after the passing pose at 0.25.
-  const phase = inst.loco.stridePhase ?? 0
-  const left = phase < 0.5
-  const beat = left ? phase : phase - 0.5
   const rig = limbRigFor(asset)
+  const phase = inst.loco.stridePhase ?? 0
+  let left = phase < 0.5
+  if (stopping && rig.toeL >= 0 && rig.toeR >= 0) {
+    // Once the body has braked, keep the loaded foot at its landing
+    // point through the idle. A new step blends out of that exact pose.
+    left = inst.turnToe >= 0 ? inst.turnToe === rig.toeL :
+      wm[rig.toeL * 16 + 13] - rig.toeLY < wm[rig.toeR * 16 + 13] - rig.toeRY
+  }
+  const beat = stopping ? 0.25 : left ? phase : phase - 0.5
   const leg = left ? rig.legL : rig.legR
   const toe = left ? rig.toeL : rig.toeR
   if (!leg || toe < 0 || beat < 0.13 || beat >= 0.45) {
@@ -1530,7 +1600,7 @@ function plantTurn(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   }
   const dx = inst.turnX - x, dz = inst.turnZ - z
   const inv = 1 / (m[0] * m[0] + m[2] * m[2])
-  const weight = contact * smoothstep01(Math.abs(inst.lookAhead) / 0.09)
+  const weight = p.footMotion ? contact : contact * smoothstep01(Math.abs(inst.lookAhead) / 0.09)
   // Cap horizontal travel at 15 cm. Project onto the reachable disk at
   // the recorded ankle height, keeping a little bend in the loaded knee.
   // A full 3D reach clamp here would lift the sole on the outside of a bend.
@@ -1545,8 +1615,8 @@ function plantTurn(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   const reach = Math.min(1, Math.sqrt((ax*ax + az*az + 0.8*slack) / Math.max(1e-6, targetX*targetX + targetZ*targetZ)))
   const shiftX = (targetX*reach - ax) * weight, shiftZ = (targetZ*reach - az) * weight
   // A turn can sweep the sole sideways onto a curb missed by the unmodified step.
-  if (p.footGround && sampleFootGround(wm, leg[2], toe, p.at[0], p.at[1], p.at[2],
-      Math.cos(inst.facing), Math.sin(inst.facing), inst.variety.heightScale, p.footGround, shiftX, shiftZ) !== 0) {
+  if (p.footGround && Math.abs(sampleFootGround(wm, leg[2], toe, p.at[0], p.at[1], p.at[2],
+      Math.cos(inst.facing), Math.sin(inst.facing), inst.variety.heightScale, p.footGround, shiftX, shiftZ)) >= LEVEL_GROUND) {
     inst.turnToe = -1
     return
   }
@@ -2103,7 +2173,7 @@ function enforceInertializedFootFloor(inst: CharacterAnimInstance, p: Person): v
   for (let k = 0; k < 2; k++) {
     const ankle = legs[k][2]
     const explicit = k === 0 ? p.footGroundL : p.footGroundR
-    let d = 0
+    let d = NaN
     if (explicit !== undefined) {
       d = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (explicit - py) / scale))
     } else if (p.footGround) {
@@ -2117,14 +2187,20 @@ function enforceInertializedFootFloor(inst: CharacterAnimInstance, p: Person): v
         d = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (g - py) / scale))
       }
     }
-    if (!(d > 0.08)) continue
+    const level = Math.abs(d) < LEVEL_GROUND && p.footMotion && inst.activeState === 'locomotion'
+    if (!level && !(d > 0.08)) continue
     const ankleBindY = k === 0 ? rig.ankleLY : rig.ankleRY
     const targetAnkleY = k === 0 ? inst.targetFootAnkleL : inst.targetFootAnkleR
     // Only undo downward pull caused by the inertializer residual below BOTH the raised-step floor
     // and the incoming target pose's own fitted ankle height.
     const floorAnkleY = Math.min(targetAnkleY, ankleBindY + d - 0.08)
     const curAnkleY = wm[ankle * 16 + 13]
-    const pen = floorAnkleY - curAnkleY
+    // On level ground a blend between bent and straight knees can drive
+    // the toe through the pavement even when its ankle clears the surface.
+    const toe = k === 0 ? rig.toeL : rig.toeR
+    const toeFloor = k === 0 ? rig.toeLY : rig.toeRY
+    const pen = level ? Math.max(ankleBindY - curAnkleY, toe >= 0 ? toeFloor - wm[toe * 16 + 13] : 0)
+      : floorAnkleY - curAnkleY
     if (pen > 1e-3) {
       // Full-weight 2-bone floor solve for any reachable ankle pulled below the raised-step floor.
       quatFromMat(wm, ankle * 16, FOOT_Q, 0)
@@ -2272,6 +2348,10 @@ export function stepCharacterAnim(
     inst.loco.backwards = inst.loco.backwards ? a > BACK_EXIT : a > BACK_ENTER
   } else inst.loco.backwards = false
 
+  // Re-select a landing just once per reversal, even on the same run.
+  const error = p.footMotion && !teleported && !override?.clip ? Math.abs(wrapAngle(targetYaw - inst.facing)) : 0
+  const pivot = !inst.loco.pivoting && error > BACK_ENTER && isGaitClip(asset, inst.activeClip)
+  inst.loco.pivoting = error > (inst.loco.pivoting ? BACK_EXIT : BACK_ENTER)
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
   const plan = chooseClipPlanForPerson(asset, p, override, inst.loco)
   inst.activeState = plan.state
@@ -2283,9 +2363,12 @@ export function stepCharacterAnim(
   const backwardsFlipped = !snapImmediate && !teleported && inst.hasOut && inst.loco.backwards !== inst.prevBackwards && isGaitClip(asset, want.clip)
   inst.prevBackwards = inst.loco.backwards
 
-  if (want.clip !== inst.activeClip || tokenChanged) {
-    // A change of gait (walk, briskWalk, run, sprint, crouchWalk) keeps the feet in step via stride phase.
-    const isGaitPair = isGaitClip(asset, inst.activeClip) && isGaitClip(asset, want.clip)
+  const freeStep = !!p.footMotion && !snapImmediate && !teleported && !override?.clip && plan.state === 'locomotion' &&
+    isGaitClip(asset, want.clip) && (!plan.upper || plan.upper.lowCarry)
+  if (want.clip !== inst.activeClip || tokenChanged || freeStep && pivot) {
+    const match = freeStep && (pivot || inst.activeClip === asset.clipAliases.idle)
+    // Ordinary gait changes keep the feet in step via stride phase.
+    const isGaitPair = !match && isGaitClip(asset, inst.activeClip) && isGaitClip(asset, want.clip)
     const stride = !override?.clip && want.drivenTime === undefined && !tokenChanged && isGaitPair
       ? gaitPhase(asset, inst.activeClip, inst.activeTime) : -1
     // Leaving the car sequence on foot must keep the last drawn grip, plants, and seat fit.
@@ -2300,7 +2383,7 @@ export function stepCharacterAnim(
       drivenTarget: want.drivenTime !== undefined,
       midBlend,
       leftCarMotion,
-      planDuration: plan.blendDuration,
+      planDuration: match ? STEP_BLEND : plan.blendDuration,
     })
 
     if (decision.mode === 'immediate') {
@@ -2308,7 +2391,10 @@ export function stepCharacterAnim(
       inst.blendElapsed = inst.blendDuration
       resetPoseInertializer(inst.inertializer)
     } else if (decision.mode === 'inertialize') {
-      snapshotPose(inst, decision.duration, null, decision.blendModel)
+      const stop = p.footMotion && !plan.upper && plan.state === 'locomotion' &&
+        want.clip === asset.clipAliases.idle && isGaitClip(asset, inst.activeClip)
+      snapshotPose(inst, stop ? 2 * decision.duration : decision.duration, null, decision.blendModel)
+      if (stop) inst.inertializer.followThrough = asset.upperBodyMask
       inst.prevClip = -1
       inst.blendElapsed = inst.blendDuration
     } else {
@@ -2325,6 +2411,7 @@ export function stepCharacterAnim(
     inst.activeClip = want.clip
     // A looping clip that runs free starts at this person's own phase (#1097); gait transitions keep exact foot phase.
     inst.activeTime = want.drivenTime ?? (plan.upper === want && inst.upperClip === want.clip ? inst.upperTime
+      : match ? matchStep(inst, p, want.clip, pivot)
       : stride >= 0 ? timeAtGaitPhase(asset, want.clip, stride)
       : want.loop && !override?.clip ? startTime(inst.variety, asset, want.clip) : 0)
     inst.activeLoop = want.loop
@@ -2638,11 +2725,13 @@ export function stepCharacterAnim(
   // Keep the pose snapshot and tracked joint velocities in sync with the actual displayed pose.
   const wm = inst.worldMats
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+  const stopping = !!p.footMotion && p.footMotion.measured < 4 && inst.activeClip === asset.clipAliases.idle &&
+    !!inst.inertializer.followThrough
   if (lodTier === 0 && !snapImmediate && !teleported && inst.activeState === 'locomotion' &&
-      isGaitClip(asset, inst.activeClip) && !p.crouching && !p.aloft && !p.frame && !p.struck &&
-      (!plan.upper || freeCarry && !p.weaponAnim?.transition) && Math.abs(inst.lookAhead) > 0.005 &&
+      (stopping || isGaitClip(asset, inst.activeClip) && (Math.abs(inst.lookAhead) > 0.005 || freeStep && inst.turnToe >= 0)) &&
+      !p.crouching && !p.aloft && !p.frame && !p.struck && (!plan.upper || freeCarry && !p.weaponAnim?.transition) &&
       Math.abs(inst.grade) < 0.01 && Math.abs(inst.footOffL) + Math.abs(inst.footOffR) < 0.01) {
-    plantTurn(inst, p, anchor)
+    plantStep(inst, p, anchor, stopping)
   } else inst.turnToe = -1
   if (!override?.clip && !ragOn) {
     if (inst.inertializer.active && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {

@@ -28,7 +28,7 @@ export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
 export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
   'getUpProne', 'hitArmed', 'hit', 'drive', 'sit', 'phoneRead', 'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
-  'briskWalk', ...ACTION_CLIPS,
+  'briskWalk', 'stroll', ...ACTION_CLIPS,
 ]
 
 const BAKE_FPS = 30
@@ -188,7 +188,7 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   const rs = decomposeSimilarity(target.rootNorm, 0, rq, 0)
   const delta = new Float64Array(4), want = new Float64Array(4), inv = new Float64Array(4), loc = new Float64Array(4)
   const v = new Float64Array(3)
-  const legs = clipIdx === donor.clipAliases.walk ? limbRigFor(target) : null
+  const legs = clipIdx === donor.clipAliases.walk || clipIdx === donor.clipAliases.stroll ? limbRigFor(target) : null
   const wm = legs ? new Float32Array(tn * 16) : null
   for (let f = 0; f < frames; f++) {
     sampleClipPose(donor, clip, times[f], dT, dR, dS)
