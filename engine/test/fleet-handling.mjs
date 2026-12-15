@@ -714,7 +714,7 @@ function poweredTurn(car, kmh, turn, frames, handbrakeFrames = 0, rain = 0) {
   return { peak, heading, settled, note }
 }
 
-for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'adler', 'paymo', 'pious']) {
+for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'adler', 'paymo', 'pious', 'hoshi_wrt']) {
   // Stay below the game's drift threshold (~10°). A key tap corrects a lane,
   // a sustained input must still make the bend and half stick must be useful.
   for (const [kmh, turn, frames, min, max] of [
