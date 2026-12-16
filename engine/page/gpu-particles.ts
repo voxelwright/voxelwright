@@ -1286,7 +1286,6 @@ export async function createGpuParticles(
   let prevAnchorX = 0
   let prevAnchorY = 0
   let prevAnchorZ = 0
-  let anchorInitialized = false
   let cachedComputeDepth: GPUTextureView | null = null
   let cachedVoxelPool: GPUBuffer | null = null
   let cachedVoxelTop: GPUBuffer | null = null
@@ -1434,12 +1433,6 @@ export async function createGpuParticles(
     anchorX = anchor[0]
     anchorY = anchor[1]
     anchorZ = anchor[2]
-    if (!anchorInitialized) {
-      prevAnchorX = anchorX
-      prevAnchorY = anchorY
-      prevAnchorZ = anchorZ
-      anchorInitialized = true
-    }
     shardsSys?.setAnchor(anchor)
   }
 
@@ -1590,29 +1583,15 @@ export async function createGpuParticles(
     const dt = Math.max(0, opts.dt)
     simTime += dt
 
-    const emitAnchorX = anchorX
-    const emitAnchorY = anchorY
-    const emitAnchorZ = anchorZ
-    if (opts.anchor) {
-      setAnchor(opts.anchor)
-    }
+    // setAnchor moves staged spawns. Only existing GPU slots need the
+    // shift from the last step (initially the implicit zero origin).
+    if (opts.anchor) setAnchor(opts.anchor)
     const shiftX = prevAnchorX - anchorX
     const shiftY = prevAnchorY - anchorY
     const shiftZ = prevAnchorZ - anchorZ
     prevAnchorX = anchorX
     prevAnchorY = anchorY
     prevAnchorZ = anchorZ
-    const stagedShiftX = emitAnchorX - anchorX
-    const stagedShiftY = emitAnchorY - anchorY
-    const stagedShiftZ = emitAnchorZ - anchorZ
-    if (pendingSpawns > 0 && (stagedShiftX !== 0 || stagedShiftY !== 0 || stagedShiftZ !== 0)) {
-      for (let i = 0; i < pendingSpawns; i++) {
-        const o = i * PARTICLE_STRIDE_FLOATS
-        spawnStagingF32[o + 0] += stagedShiftX
-        spawnStagingF32[o + 1] += stagedShiftY
-        spawnStagingF32[o + 2] += stagedShiftZ
-      }
-    }
 
     const vw = Math.max(1, opts.viewport[0])
     const vh = Math.max(1, opts.viewport[1])
