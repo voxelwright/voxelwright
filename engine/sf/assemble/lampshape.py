@@ -45,8 +45,15 @@ def judge(pred, ref, seen):
         p, q = pred & half, ref & half & seen
         u = (p | q).sum()
         rows[name] = {'pred_px': int(p.sum()), 'ref_px': int(q.sum()), 'iou': round(float((p & q).sum() / u), 3) if u else 0.0}
-    ok = all(r['ref_px'] >= 30 and r['iou'] >= IOU_FLOOR for r in rows.values())
+    # A red body can join the two lights into the convex hull of the boot.
+    # A mask that covers more of the visible rear than the remaining body
+    # cannot independently establish the shape of two lamps.
+    ok = not flooded_reference(rows, seen) and all(r['ref_px'] >= 30 and r['iou'] >= IOU_FLOOR for r in rows.values())
     return rows, ok
+
+
+def flooded_reference(rows, seen):
+    return 2 * sum(r['ref_px'] for r in rows.values()) > np.count_nonzero(seen)
 
 
 def main():
@@ -72,6 +79,8 @@ def main():
     rows, ok = judge(pred, ref, seen)
     res = {'iou_floor': IOU_FLOOR, 'sides': rows, 'registration': {'mesh_reg_mm': reg, 'ref_fit': fit}, 'compared_with': 'the reference rear view (red and dark-red lamp pixels), which the lampmask stage does not read',
            'PASS': ok, 'why': 'each side\'s tail lamp has the reference lamp\'s shape' if ok else 'a tail lamp side is under the IoU floor or finds no reference lamp: ' + ', '.join(f'{k} {v["iou"]}' for k, v in rows.items())}
+    if flooded_reference(rows, seen):
+        res['why'] = 'The reference marks most of the rear as tail lamps. Use a neutral body colour in the reference sheet and keep the red lenses.'
     json.dump(res, open(outp, 'w'), indent=1)
     d = os.path.dirname(os.path.abspath(outp)); sc = lambda m: (m * 255).astype(np.uint8)
     Image.fromarray(np.stack([sc(pred), sc(ref), sc(seen) // 4], -1)).save(f'{d}/lampshape.png')  # R game lamp, G reference lamp, dim blue the car

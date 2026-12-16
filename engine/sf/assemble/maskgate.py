@@ -251,7 +251,9 @@ def project_view(body, pt, nr, v, mv):
     u, w = cam.proj(pt); wt = np.clip((nr @ cam.t - LM.MIN_GRAZE) / 0.3, 0, 1)
     inside = (u > 1) & (u < W - 2) & (w > 1) & (w < H - 2); cand = np.where(inside & (wt > 0.3))[0]
     cand = cand[cached[3][cand]] if cached else LM.visible(body.scn, cam, u, w, pt, cand)
-    iy, ix = np.clip(w[cand].astype(int), 0, H - 1), np.clip(u[cand].astype(int), 0, W - 1)
+    # register_view fits integer pixel centres and vote_texels samples there.
+    # Truncating the projected coordinates shifts both masks up and left.
+    iy, ix = np.rint(w[cand]).astype(int), np.rint(u[cand]).astype(int)
     return cam, reg, cand, iy, ix, H, W
 
 

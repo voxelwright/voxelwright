@@ -94,8 +94,15 @@ def frontal(S, end, L, H, pitch=1.0, half=400.0):
     zs = np.arange(-half, half, pitch) + pitch / 2; ys = np.arange(0, H, pitch) + pitch / 2; Z, Y = np.meshgrid(zs, ys[::-1])
     O = np.c_[np.full(Z.size, end * (L / 2 + 600.0)), Y.ravel(), Z.ravel()]; D = np.tile([-end, 0.0, 0.0], (Z.size, 1))
     hit, part, pt, badge, mat, sn = S.cast(O, D, normals=False)
-    img = badge.reshape(Z.shape); lab, n = ndi.label(img)
-    if not n: return None, img
+    img = badge.reshape(Z.shape)
+    if not img.any(): return None, img
+    # With a dedicated emblem, paint_parts excludes every other material.
+    # Its visible strokes share one plane even when separated by body paint.
+    # Legacy decals still need connected components to isolate them from trim.
+    if any(p['name'].startswith('badge') for p in S.parts):
+        lab = img.astype(np.int32)
+    else:
+        lab, _ = ndi.label(img)
     best = None
     area = np.bincount(lab.ravel()) * pitch * pitch
     total_z = np.bincount(lab.ravel(), weights=Z.ravel())
