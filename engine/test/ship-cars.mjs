@@ -35,7 +35,7 @@ test('ensureStagedRelease auto-fetches when missing and services/deploy/data.jso
   const from = ensureStagedRelease(pin, {
     paintDir: '/paint',
     repoDir: '/repo',
-    exists: (p) => p === '/repo/services/services/deploy/data.json' || (staged && p === `/paint/releases/${pin}/cars`),
+    exists: (p) => p === '/repo/services/deploy/data.json' || (staged && p === `/paint/releases/${pin}/cars`),
     readFile: () => JSON.stringify({ pin }),
     fetchFn: () => { fetched++; staged = true },
   })
@@ -51,11 +51,11 @@ test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and t
       paintDir: '/paint',
       repoDir: '/repo',
       autoFetch: false,
-      exists: (p) => p === '/repo/services/services/deploy/data.json',
+      exists: (p) => p === '/repo/services/deploy/data.json',
       readFile: () => JSON.stringify({ pin }),
       fetchFn: () => { fetched++ },
     }),
-    /node deploy\/data\.mjs fetch.*engine\/sf\/release\.md/,
+    /node services\/deploy\/data\.mjs fetch.*engine\/sf\/release\.md/,
   )
   assert.equal(fetched, 0)
 
@@ -63,11 +63,11 @@ test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and t
     () => ensureStagedRelease(pin, {
       paintDir: '/paint',
       repoDir: '/repo',
-      exists: (p) => p === '/repo/services/services/deploy/data.json',
+      exists: (p) => p === '/repo/services/deploy/data.json',
       readFile: () => JSON.stringify({ pin: 'd'.repeat(64) }),
       fetchFn: () => { fetched++ },
     }),
-    /node deploy\/data\.mjs fetch.*engine\/sf\/release\.md/,
+    /node services\/deploy\/data\.mjs fetch.*engine\/sf\/release\.md/,
   )
   assert.equal(fetched, 0)
 })
@@ -79,11 +79,11 @@ test('sf/build.mjs and sf/intro/route.mjs tell callers to run node services/depl
     const env = { ...process.env, HOME: fakeHome }
     const build = spawnSync(process.execPath, [join(repo, 'engine/sf/build.mjs'), '--fast', '--out', outDir], { cwd: repo, env, encoding: 'utf8' })
     assert.notEqual(build.status, 0)
-    assert.match(build.stderr, /node deploy\/data\.mjs fetch/)
+    assert.match(build.stderr, /node services\/deploy\/data\.mjs fetch/)
 
     const route = spawnSync(process.execPath, [join(repo, 'engine/sf/intro/route.mjs'), '--check'], { cwd: repo, env, encoding: 'utf8' })
     assert.notEqual(route.status, 0)
-    assert.match(route.stderr, /node deploy\/data\.mjs fetch/)
+    assert.match(route.stderr, /node services\/deploy\/data\.mjs fetch/)
   } finally {
     rmSync(fakeHome, { recursive: true, force: true })
   }

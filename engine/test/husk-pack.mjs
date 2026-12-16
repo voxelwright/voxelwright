@@ -20,6 +20,7 @@ import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../s
 import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16 } from '../sf/detail.mjs'
+import { assertHoodJoints } from './lib/hood-joint.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
 import { huskDrawPlan, huskDriverDoor } from '../page/husk-view.ts'
 
@@ -1183,6 +1184,7 @@ const faceSet = (index) => {
   if (packs.length === 0) console.log(`  skip real packs (none in ${dir}: node sf/husk-pack.mjs <car.glb> <car.json> ${dir}/<name>.bin)`)
   for (const file of packs.sort()) {
     const pack = decodeHuskPack(readFileSync(join(dir, file)))
+    if (file === 'hoshi_wrt.bin' || file === 'hoshi_wrt.phone.bin') assertHoodJoints(pack)
     const kinds = pack.parts.map((p) => p.kind)
     // An uncut car (#1002) is one sealed body with its glass in the mask map: no cabin until its interior part comes.
     assert.ok(kinds.includes('paint') && (kinds.includes('cabin') || !kinds.includes('glass')), `${file}: outside, and a cabin behind cut panes`)

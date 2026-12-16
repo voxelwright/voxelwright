@@ -15,7 +15,7 @@ import { drawHuskRanges, movingHuskDoors, writeHuskDoors, GLASS_WGSL, HUSK_WORLD
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
-import { assertStablePaint } from './lib/car-inspection.mjs'
+import { assertStablePaint, assertStudioFinish } from './lib/car-inspection.mjs'
 import { readSource } from './lib/page-source.mjs'
 
 const { HUSK_UNIT, HUSK_STREET_MODELS, huskCarHasDamage, huskCarNeedsCarved, huskCarParam, huskCarsParam, huskModelMatrix, huskPackUrls, huskStreetModels, huskVariantFor, huskVisibleRanges, planHuskLevelsMulti, transformPoint } = huskCar
@@ -1011,4 +1011,12 @@ if (frames !== -1) {
     before = after
   }
   console.log('stable paint across', files.length, 'frames')
+}
+
+const studio = process.argv.indexOf('--studio-frames')
+if (studio !== -1) {
+  const files = process.argv.slice(studio + 1).filter(arg => arg !== '--phone' && arg !== '--check-trim')
+  assert.ok(files.length, 'supply a workbench frame')
+  for (const file of files) assertStudioFinish(readFileSync(file), process.argv.includes('--phone'), process.argv.includes('--check-trim'))
+  console.log('studio reflections and badge passed across', files.length, 'frames')
 }
