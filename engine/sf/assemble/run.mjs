@@ -172,9 +172,18 @@ export function staleBecause(r, extra = []) {
   const outs = [...r.outputs, ...(r.stdout ? [r.stdout] : [])]
   const missing = outs.find((p) => !statSync(p, { throwIfNoEntry: false })?.size)
   if (missing) return `no ${missing}`
-  if (r.name === 'wheelpack') {
-    const meta = JSON.parse(readFileSync(outs[0], 'utf8'))
-    if (meta.ok && !statSync(join(dirname(outs[0]), 'wheel.bin'), { throwIfNoEntry: false })?.size) return 'missing wheel.bin'
+  if (r.name === 'wheelpack' || r.name === 'game') {
+    const file = r.name === 'wheelpack' ? outs[0] : r.inputs.find(p => basename(p) === 'wheel.json')
+    if (file) {
+      let meta
+      try { meta = JSON.parse(readFileSync(file, 'utf8')) } catch { return 'missing or unreadable wheel.json' }
+      if (meta?.ok) {
+        const path = join(dirname(file), 'wheel.bin')
+        if (!statSync(path, { throwIfNoEntry: false })?.size) return 'missing wheel.bin'
+        if (createHash('sha256').update(readFileSync(path)).digest('hex') !== meta.sha256) return 'changed wheel.bin'
+        if (r.name === 'wheelpack') outs.push(path)
+      }
+    }
   }
   const oldest = Math.min(...outs.map(mtime))
   for (const p of [...r.inputs, ...r.deps, ...extra]) {
@@ -220,7 +229,24 @@ function writeJson(path, value) {
   renameSync(tmp, path)
 }
 
-export async function runStage(r, work, env, signal) {
+// Share the expensive committed ray scenes. An inherited pipe releases
+// consumers of the first product while the child is still working. When
+// the second step needs another input (the final UVs), the scheduler grants
+// it via stdin. Both halves are invalidated if either fails.
+export function jointStage(first, second, args, work, env, signal, waitForInput = false) {
+  const { promise: ready, resolve, reject } = Promise.withResolvers()
+  const input = waitForInput ? Promise.withResolvers() : null
+  const combined = { ...first, cmd: [...first.cmd, ...args], outputs: [...first.outputs, ...second.outputs] }
+  const done = runStage(combined, work, env, signal, () => {
+    const missing = first.outputs.find(p => !statSync(p, { throwIfNoEntry: false })?.size)
+    if (missing) reject(new Error(first.name + ' signalled before writing ' + missing))
+    else resolve()
+  }, input?.promise)
+  done.then(resolve, reject)
+  return { ready, done, resume: input?.resolve }
+}
+
+export async function runStage(r, work, env, signal, checkpoint = null, input = null) {
   signal.throwIfAborted()
   const outputs = products(r)
   const log = join(work, 'logs', `${r.name}.log`)
@@ -236,7 +262,18 @@ export async function runStage(r, work, env, signal) {
     await new Promise((resolve, reject) => {
       // A Python stage may itself run Node. Stop the whole group on a failed sibling or cancellation.
       const detached = process.platform !== 'win32'
-      const child = spawn(cmd[0], cmd.slice(1), { cwd: work, detached, env: { ...env, ...r.env }, stdio: ['ignore', outFd, logFd] })
+      const stdio = [input ? 'pipe' : 'ignore', outFd, logFd]
+      if (checkpoint) stdio.push('pipe')
+      const child = spawn(cmd[0], cmd.slice(1), { cwd: work, detached, env: { ...env, ...r.env }, stdio })
+      if (input) {
+        // Cancellation may already have closed the child's read end. Its
+        // exit code and the output checks below determine success.
+        child.stdin.on('error', () => {})
+        input.then(() => child.stdin.end('R'))
+      }
+      if (checkpoint) child.stdio[3]?.once('data', data => {
+        if (data.toString() === 'R') checkpoint()
+      })
       let killTimer
       const kill = (sig) => {
         if (detached && child.pid) {
@@ -371,26 +408,56 @@ async function main() {
   const stop = () => abort.abort(new Error('assembly interrupted'))
   process.once('SIGTERM', stop)
   process.once('SIGINT', stop)
+  const canShare = jobs > 1 && route === 'uncut' && process.platform !== 'win32' && selected.has('pack')
+  const normals = canShare && reduce === 'fast' && tasks.find(r => r.name === 'normals')
+  const mask = canShare && jobs >= 3 && tasks.find(r => r.name === 'lampmask')
+  // The consumer must never be scheduled before its shared producer, even
+  // for a partial run where the colour layout happens to be fresh.
+  const after = new Map()
+  if (mask && selected.has('wells')) after.set(mask, tasks.find(r => r.name === 'wells'))
+  const shared = new Map()
   let ran = 0, skipped = 0
   try {
     await schedule(tasks, jobs, async (r, signal) => {
       const key = createHash('sha256').update(JSON.stringify({ r, lengthMm, node: process.execPath })).digest('hex')
       const prev = times[r.name], budget = budgets.get(r.name)
-      const why = o.force ? 'forced' : prev?.key !== key ? 'new or changed step'
+      const why = shared.has(r) ? 'shared source' : o.force ? 'forced' : prev?.key !== key ? 'new or changed step'
         : budget && prev.ms > budget * 1000 ? 'previous run over budget' : staleBecause(r)
       if (!why) { skipped++; console.log('  ' + r.name.padEnd(12) + ' fresh'); return }
       delete times[r.name]
+      if (normals && r.name === 'reduce') delete times.normals
+      if (mask && r.name === 'wells') delete times.lampmask
       writeJson(timesPath, times)
       if (r.name === 'manifest') writeJson(join(work, 'stages.json'), Object.fromEntries(Object.entries(times).map(([k, v]) => [k + '_ms', v.ms])))
       const start = Date.now()
-      await runStage(r, work, env, signal)
-      const ms = Date.now() - start
+      let ms
+      if (normals && r.name === 'reduce') {
+        const task = jointStage(r, normals, ['--join-normals', normals.outputs[0]], work, env, signal)
+        shared.set(normals, task)
+        await task.ready
+      } else if (mask && r.name === 'wells') {
+        const args = ['--register', ...mask.cmd.slice(mask.cmd.indexOf(mask.program) + 1)]
+        const task = jointStage(r, mask, args, work, env, signal, true)
+        shared.set(mask, task)
+        await task.ready
+      } else if (shared.has(r)) {
+        const task = shared.get(r)
+        task.resume?.()
+        await task.done
+        if (r === normals) {
+          // Baking began as soon as the vertex frames were available.
+          ms = Math.round(1000 * JSON.parse(readFileSync(r.outputs[1], 'utf8')).seconds)
+          if (!Number.isFinite(ms) || ms < 0) throw new Error('Missing normal bake timing')
+        }
+      } else await runStage(r, work, env, signal)
+      ms ??= Date.now() - start
       times[r.name] = { ms, at: new Date().toISOString(), key }
       writeJson(timesPath, times)
       ran++
       console.log('  ' + r.name.padEnd(12) + ' ' + String(ms).padStart(7) + ' ms   (' + why + ')')
-    }, abort.signal)
+    }, abort.signal, after)
   } finally {
+    await Promise.allSettled([...shared.values()].map(t => t.done))
     process.off('SIGTERM', stop)
     process.off('SIGINT', stop)
   }

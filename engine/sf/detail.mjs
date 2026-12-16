@@ -92,7 +92,9 @@ function unfilterPng(bytes) {
 
 /** An RGB or RGBA PNG as { width, height, data } (RGBA, 8 bits: a 16-bit PNG's samples are rounded to 8). */
 export function readPng(bytes) {
-  const { width, height, depth, channels, raw } = unfilterPng(bytes), data = new Uint8Array(width * height * 4)
+  const { width, height, depth, channels, raw } = unfilterPng(bytes)
+  if (depth === 8 && channels === 4) return { width, height, data: raw }
+  const data = new Uint8Array(width * height * 4)
   for (let t = 0, o = 0; t < width * height; t++, o += 4) {
     for (let c = 0; c < 4; c++) {
       if (c >= channels) { data[o + c] = 255; continue }

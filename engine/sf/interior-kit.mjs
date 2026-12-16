@@ -150,8 +150,17 @@ function chair(parts, x, y, z, w, height, floor, kind = 'plain', inboard = 0) {
   }
   const spine = { lean, taper: 0.13 }
   pad([back(h / 2), y + h / 2, z], [0.135, h + 0.045, w], 'bolster', 0.052, spine)
+  // Continue the upholstery right up to the posts. The two inset shoulder
+  // bands angle out towards the bolsters, leaving the centre in body trim.
   pad([back(h / 2) + 0.06, y + h / 2, z], [0.06, h, w * 0.68], 'seat', 0.027, spine)
   for (const s of [-1, 1]) {
+    const high = h * .84
+    const band = box([back(high) + .09, y + high, z + s * w * .158], [.009, .085, w * .255], 'metal', { steps: 1 })
+    for (const p of band.P) {
+      p[1] += .45 * (s * (p[2] - z) - w * .158)
+      p[0] -= lean * (p[1] - y - high)
+    }
+    parts.push(band)
     pad([x + 0.097, y + 0.021, z + s * w * 0.398], [0.461, 0.135, w * 0.22], 'bolster', 0.055, { axis: 2, taper: 0.23 })
     pad([back(h * 0.48) + 0.049, y + h * 0.48, z + s * w * 0.378], [0.194, h * 0.91, w * 0.24], 'bolster', 0.055, { ...spine, axis: 2 })
     parts.push(box([back(h) - 0.014, y + h + 0.046, z + s * 0.065], [0.016, 0.10, 0.016], 'metal', { steps: 1, tilt: 0.216 }))
@@ -161,11 +170,18 @@ function chair(parts, x, y, z, w, height, floor, kind = 'plain', inboard = 0) {
 
 // Card coordinates run from latch to hinge and from sill to window. The pull, armrest,
 // release and lower pocket all belong to the moving panel, including their brightwork.
-function door(parts, side, rear, front, bottom, belt, wall, window, fixed = false) {
+function door(parts, side, rear, front, bottom, belt, wall, window, fixed = false, foot = null) {
   const length = front - rear, height = belt - bottom
   const card = (u, v, depth, w, h, thick, slot, tilt = 0, bevel = false) => {
     const c = [rear + length * u, bottom + v * height, wall - side * depth * 0.68]
     const size = [length * w, height * h, thick * 0.68]
+    // The backing is a single closed panel. Continue its lower corners to
+    // the photographed shut line, tapering clear of the fixed sill.
+    const lower = foot && slot === 'card'
+    if (lower) {
+      size[1] = belt - foot[0] - 0.012
+      c[1] = belt - size[1] / 2
+    }
     const p = loft(c, size, slot, Math.min(0.037, height * h / 3), { axis: 2, bevel })
     if (tilt) for (const q of p.P) q[0] += (q[1] - c[1]) * tilt
     // Follow the inward rake of the glass at the belt. Otherwise the shell
@@ -173,7 +189,13 @@ function door(parts, side, rear, front, bottom, belt, wall, window, fixed = fals
     const rake = rakeOf(window)
     for (const q of p.P) {
       if (slot === 'card' && (q[2] - wall) * side > -0.03) q[2] += side * 0.035
-      else q[2] -= side * rake * (q[1] - bottom) / height
+      else q[2] -= side * rake * Math.max(0, q[1] - bottom) / height
+      if (lower && q[1] < bottom + 0.06) {
+        const t = clamp((bottom + 0.06 - q[1]) / (bottom + 0.048 - foot[0]), 0, 1)
+        const u = (q[0] - rear) / length
+        q[0] += t * ((1 - u) * (Math.max(rear, foot[1] + .012) - rear) + u * (Math.min(front, foot[2] - .015) - front))
+        q[2] += t * (wall - side * .039 - q[2]) * .42
+      }
     }
     if (!fixed) p.door = side
     parts.push(p)
@@ -404,7 +426,6 @@ export function furnish(spec) {
   const bottom = opening?.bottom ?? floorY + 0.073
   for (const side of [-1, 1]) {
     const wall = middle + side * sides[Number(side > 0)]
-    let apron = null
     for (const [a, b] of [[xBack - 0.06, rear], [hinge, front + 0.1]]) {
       if (b <= a) continue
       parts.push(box([(a + b) / 2, (belt + floorY) / 2, wall + side * 0.025], [b - a, belt - floorY, 0.21], 'card', { steps: [4, 2, 1] }))
@@ -415,14 +436,10 @@ export function furnish(spec) {
       [hinge - rear, bottom - floorY, deep], 'cap', { steps: [4, 1, 2] }))
     parts.push(box([(rear + hinge) / 2, bottom, wall - side * 0.082], [(hinge - rear) * 0.67, 0.006, 0.033], 'hub', { steps: 1 }))
     if (spec.sill < bottom) {
-      // The outline's foot is under the floor: the sill's own face, and the door's lining down to it.
-      const tall = bottom - spec.sill, low = (bottom + spec.sill) / 2, mid = (rear + hinge) / 2
+      const mid = (rear + hinge) / 2
       // It stops where the sill's box starts: the clamp brings both to the same distance from the skin.
       const face = Math.min(floorY, bottom) - spec.sill + 0.015
       if (face > 0.02) parts.push(box([mid, spec.sill - 0.015 + face / 2, wall - side * 0.085], [hinge - rear + 0.1, face, 0.014], 'cap', { steps: [4, 1, 1] }))
-      const foot = box([mid, low + 0.012, wall - side * 0.046], [(hinge - rear) * 0.95, tall - 0.012, 0.03], 'card', { steps: [4, 1, 1] })
-      foot.door = side
-      apron = foot
     }
     if (cabin) doorway(parts, side, rear, hinge, bottom, belt, wall, spec.window, spec.sill < bottom ? 0.1 : 0.01)
     else {
@@ -432,9 +449,8 @@ export function furnish(spec) {
     // The second door of a four-door car, from the latch pillar back to its own window's end.
     const second = rear - 0.135
     if (cabin && rears.length && spec.second < second - 0.4) door(parts, side, spec.second, second, bottom, belt, wall - side * 0.05, null, true)
-    // The card hangs 14 mm over the sill it swings across, and its leading edge 12 mm clear of the hinge post.
-    if (apron) parts.push(apron)
-    door(parts, side, rear, hinge - 0.012, bottom + 0.014, belt, wall, spec.window)
+    // The card clears the sill by 14 mm unless it extends down outside it.
+    door(parts, side, rear, hinge - 0.012, bottom + 0.014, belt, wall, spec.window, false, spec.doorFoot)
   }
   return { parts, wheel, layout: rears.length ? 'bench' : 'two-seat', entry: { rear, front: hinge, bottom, belt, halfWidth: half } }
 }

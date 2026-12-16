@@ -5,10 +5,25 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { bodyData, fairSourceGlb, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, thinProtrusions, verifiedFair, writeGlb } from '../../sf/source-fair.mjs'
+import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, thinProtrusions, verifiedFair, writeGlb } from '../../sf/source-fair.mjs'
 import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.mjs'
 import { filterSource } from '../../sf/fair-native.mjs'
 import { writePng } from '../../sf/detail.mjs'
+
+{
+  // The same blue shoulder crossed the brightness split in both doors.
+  // Red optics and neutral trim must not join it.
+  const shades = [[12,31,88], [50,125,245], [24,70,170], [50,120,242], [3,4,8], [20,20,20], [82,18,13], [200,200,202]]
+  const uv = shades.flatMap((_, i) => [(i + .5) / shades.length, .5])
+  const classify = (rgb, mode) => paintClasses({ width: rgb.length, height: 1, data: rgb.flatMap(c => [...c, 255]) }, uv, mode)
+  const bright = classify(shades, false), panel = classify(shades, true)
+  assert.deepEqual([...bright.active], [0,1,0,1,0,0,0,1])
+  assert.deepEqual([...panel.active], [1,1,1,1,0,0,0,1])
+  assert.equal(panel.joined, 2)
+  const neutral = shades.map(([r]) => [r,r,r])
+  assert.deepEqual(classify(neutral, true), classify(neutral, false))
+  console.log('ok  continuous paint keeps the shadowed shoulder and excludes other pigments and trim')
+}
 
 // A closed block with two colours. The second pass on an old bright-only
 // GLB must do real work. The same call on a combined one must be a copy.

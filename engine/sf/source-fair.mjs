@@ -159,18 +159,43 @@ export function bodyData(json, bin, changePositions = false) {
   return { body, n, local, normalsLocal, indices, uvs, single: prims.length === 1 }
 }
 
-export function paintClasses(base, uvs) {
+// Otsu alone cuts a saturated body in two where the light rolls off the
+// shoulder. An abrupt 6° jump across the old split followed the same paint
+// through both doors. Join only the dominant, highly chromatic pigment.
+// Neutral cars and isolated lamp or decal colours keep their original class.
+export function paintClasses(base, uvs, continuous = false) {
   const n = uvs.length / 2
   const active = new Uint8Array(n), hist = new Float64Array(256)
+  const hue = continuous ? new Uint8Array(n).fill(255) : null
+  const bins = new Uint32Array(36)
   for (let i = 0; i < n; i++) {
     const o = texel(base, uvs[i * 2], uvs[i * 2 + 1])
     active[i] = Math.round(0.2126 * base.data[o] + 0.7152 * base.data[o + 1] + 0.0722 * base.data[o + 2])
     hist[active[i]]++
+    if (hue) {
+      const r = base.data[o], g = base.data[o + 1], b = base.data[o + 2]
+      const hi = Math.max(r, g, b), sat = hi - Math.min(r, g, b)
+      if (hi < 55 || sat < Math.max(32, .34 * hi)) continue
+      const h = hi === r ? (g - b) / sat : hi === g ? 2 + (b - r) / sat : 4 + (r - g) / sat
+      const bin = hue[i] = (Math.round(h * 6) + 36) % 36
+      bins[bin]++
+    }
   }
   const split = otsu(hist)
   let paint = 0
   for (let i = 0; i < n; i++) { active[i] = +(active[i] >= split); paint += active[i] }
-  return { active, paint, split }
+  let joined = 0
+  if (hue) {
+    const mode = bins.indexOf(Math.max(...bins))
+    if (bins[(mode+35)%36] + bins[mode] + bins[(mode+1)%36] > n * .12) {
+      for (let i = 0; i < n; i++) {
+        if (active[i] || hue[i] === 255) continue
+        const d = Math.abs(hue[i] - mode)
+        if (Math.min(d, 36-d) <= 2) { active[i] = 1; joined++ }
+      }
+    }
+  }
+  return { active, paint: paint + joined, split, joined }
 }
 
 /** The legacy dark pass measured unposed positions in exact 25 mm cells. */
@@ -462,7 +487,7 @@ export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront 
   ({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos: 0.72 })
 
 /** Fairs and erases one GLB's body (its largest primitive). Returns the new GLB bytes and a report. */
-export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, lengthMm = null, textures = null, shape = false, preflight = false, log = () => {} }) {
+export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, lengthMm = null, textures = null, shape = false, continuous = false, preflight = false, log = () => {} }) {
   const { json, bin } = parseGlb(glbBytes)
   const { readGlb } = await import('./glb-read.mjs')
   const { describeCoreFailure, wasmBakePose } = await import('../page/fine-core.ts')
@@ -533,9 +558,9 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   }
   if (baseImage === null || json.images[baseImage].mimeType !== 'image/png') throw new Error('source fairing needs a PNG base colour (run generate-car-glb first)')
   base ??= readPng(imageBytes(baseImage))
-  const { active, paint, split } = paintClasses(base, uvs)
+  const { active, paint, split, joined } = paintClasses(base, uvs, continuous)
   log(`paint: ${paint} of ${n} vertices (luminance split ${split})`)
-  const report = { vertices: n, paintVertices: paint, lumaSplit: split, poseResidual: residual }
+  const report = { vertices: n, paintVertices: paint, joinedPigment: joined, lumaSplit: split, poseResidual: residual }
   // Erase boxes before fairing, so the fit's normals are faired into the paint around them.
   let erased = null
   if (erase.length) {
@@ -635,7 +660,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
     log(`topology: ${droppedSlivers} sliver faces dropped, ${badEdges} pinched edges tolerated`)
     Object.assign(report, { droppedSlivers, pinchedEdges: badEdges })
   }
-  const mark = combined ? { version: FAIR_VERSION, lengthMm, fair, shape, vertices: n, darkVertices: n - paint, lumaSplit: split } : null
+  const mark = combined ? { version: FAIR_VERSION, lengthMm, fair, shape, ...(continuous ? { continuous: true } : {}), vertices: n, darkVertices: n - paint, lumaSplit: split } : null
   return { bytes: writeGlb(json, bin, replace, mark), report }
 }
 

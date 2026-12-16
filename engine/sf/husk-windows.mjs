@@ -27,8 +27,24 @@ export function windowFields(surfaces, frame) {
 export function setWindowNormals(vertex, index, pane, fields, duplicate) {
   const copies = new Map()
   const paint = new Uint8Array(vertex.length/F)
-  for (let i = 0; i < index.length; i += 3) if (pane[i/3] < 0) {
-    paint[index[i]] = paint[index[i+1]] = paint[index[i+2]] = 1
+  // A clipped corner often inherits a normal from the metal roof. The
+  // transparent pass uses the vertex normal directly. Accumulate normals
+  // from glass faces alone so a new LOD edge cannot kink the reflection.
+  const glass = new Float64Array(paint.length*3)
+  for (let i = 0; i < index.length; i += 3) {
+    if (pane[i/3] < 0) {
+      paint[index[i]] = paint[index[i+1]] = paint[index[i+2]] = 1
+      continue
+    }
+    const a = index[i]*F, b = index[i+1]*F, c = index[i+2]*F
+    const bx = vertex[b]-vertex[a], by = vertex[b+1]-vertex[a+1], bz = vertex[b+2]-vertex[a+2]
+    const cx = vertex[c]-vertex[a], cy = vertex[c+1]-vertex[a+1], cz = vertex[c+2]-vertex[a+2]
+    for (let j = i; j < i+3; ++j) {
+      const k = index[j]*3
+      glass[k] += by*cz-bz*cy
+      glass[k+1] += bz*cx-bx*cz
+      glass[k+2] += bx*cy-by*cx
+    }
   }
   for (let i = 0; i < index.length; ++i) {
     if (pane[Math.floor(i/3)] < 0) continue
@@ -46,7 +62,12 @@ export function setWindowNormals(vertex, index, pane, fields, duplicate) {
     const x = vertex[k]-origin[0], y = vertex[k+1]-origin[1], z = vertex[k+2]-origin[2]
     const n = normal.map((a, j) => a + x*m[3*j] + y*m[3*j+1] + z*m[3*j+2])
     const length = Math.hypot(...n)
-    if (!(length > 0 && Number.isFinite(length) && dot(n) > length * Math.cos(22 * Math.PI / 180))) continue
+    if (!(length > 0 && Number.isFinite(length))) continue
+    const threshold = length * Math.cos(22 * Math.PI / 180)
+    if (dot(n) <= threshold) {
+      const j = v*3, gx = glass[j], gy = glass[j+1], gz = glass[j+2]
+      if (gx*n[0]+gy*n[1]+gz*n[2] <= Math.hypot(gx,gy,gz)*threshold) continue
+    }
     const unit = n.map(c => c/length)
     if (!paint[v]) vertex.set(unit, k+3)
     index[i] = paint[v] ? duplicate(v, unit) : v

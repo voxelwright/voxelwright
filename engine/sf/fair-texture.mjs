@@ -19,7 +19,7 @@ if (parentPort && workerData?.image) {
   const { image, encode, base } = workerData
   const png = encode ? execFileSync('ffmpeg', [
     '-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-pix_fmt', 'rgba', '-f', 'image2pipe', '-vcodec', 'png',
-    '-compression_level', '1', 'pipe:1',
+    '-pred', 'up', '-compression_level', '1', 'pipe:1',
   ], { input: image, maxBuffer: 128 * 1024 * 1024 }) : image
   const decoded = base ? readPng(png) : null
   parentPort.postMessage({ png: encode ? png : null, decoded }, [...(encode ? [png.buffer] : []), ...(base ? [decoded.data.buffer] : [])])

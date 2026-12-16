@@ -55,7 +55,7 @@ EDGE_STEP_MM, FILL_STEP_MM = 0.75, 7.0
 SEARCH_MM, STEP_MM, MAX_GAP_MM, PITCH_MAX_DEG, RAY_PAST = 220.0, 5.0, 35.0, 20.0, 1.5
 SIZE_SHARE, SIZE_MM, MIN_MM = 0.064, (100.0, 140.0), 70.0
 METAL = (0, 64, 255, 255); ENAMEL = (0, 31, 0, 255); PLINTH = (0, 115, 0, 255)   # material texels: roughness 0.25, 0.12, 0.45
-SATIN = (0, 96, 92, 255)
+SATIN = (0, 108, 77, 255)
 CHROME_F0, PLINTH_RGB = (0.80, 0.80, 0.82), (0.025, 0.025, 0.028)                  # linear
 
 
@@ -346,7 +346,9 @@ def maps(alpha, colour):
     li = lin(rgb); lum = li @ np.array([0.2126, 0.7152, 0.0722]); sat = rgb.max(-1) - rgb.min(-1)
     metal = (lum > 0.18) & (sat < 0.55)
     col = np.zeros((ATLAS, ATLAS, 3)); mat = np.zeros((ATLAS, ATLAS, 4), np.uint8); mat[:] = PLINTH
-    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.maximum(li, 0.04), li)
+    # Bright metal ink must remain visible when the flat emblem reflects a
+    # dark garage, without lifting the black enamel of the icon itself.
+    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.clip(li * 1.32, .04, 1), li)
     mat[:ICON_PX, :ICON_PX] = np.where(metal[..., None], SATIN, ENAMEL)
     x0, y0, x1, y1 = CHROME_PATCH; col[y0:y1, x0:x1] = CHROME_F0; mat[y0:y1, x0:x1] = METAL
     x0, y0, x1, y1 = PLINTH_PATCH; col[y0:y1, x0:x1] = PLINTH_RGB; mat[y0:y1, x0:x1] = PLINTH

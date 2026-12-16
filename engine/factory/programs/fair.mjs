@@ -2,7 +2,7 @@
 // generators return JPEG or WebP), then the source fairing (engine/sf/source-fair.mjs) in the posed frame of a car
 // `<length mm>` long (25 mm cells). The scratch runs of #1001 did the same with a Python repack and the CLI.
 //
-//   node engine/factory/programs/fair.mjs <raw.glb> <fair.glb> <length mm> [--shape]
+//   node engine/factory/programs/fair.mjs <raw.glb> <fair.glb> <length mm> [--shape] [--continuous]
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -10,10 +10,10 @@ import { isEngineReadablePng, normalizeGlbImagesToPng } from '../../sf/generate-
 import { textureWorker } from '../../sf/fair-texture.mjs'
 import { parseGlb, publishFair, fairSourceGlb, SOURCE_FAIR_DEFAULTS, sourcePose } from '../../sf/source-fair.mjs'
 
-const [input, out, lengthMm, option] = process.argv.slice(2)
+const [input, out, lengthMm, ...options] = process.argv.slice(2)
 const mm = Number(lengthMm)
-if ((option && option !== '--shape') || !input || !out || !(mm >= 1000 && mm <= 20000)) {
-  console.error('usage: node engine/factory/programs/fair.mjs <raw.glb> <fair.glb> <length mm> [--shape]')
+if (options.some(o => !['--shape', '--continuous'].includes(o)) || !input || !out || !(mm >= 1000 && mm <= 20000)) {
+  console.error('usage: node engine/factory/programs/fair.mjs <raw.glb> <fair.glb> <length mm> [--shape] [--continuous]')
   process.exit(2)
 }
 const t0 = Date.now()
@@ -38,7 +38,7 @@ if (prims.length === 1 && Number.isInteger(base) && json.images?.[base] && !json
   glbBytes = normalizeGlbImagesToPng(raw).glbBytes
 }
 const pose = sourcePose({ long: Math.round(mm / 25) })
-const { bytes, report } = await fairSourceGlb({ glbBytes, textures, lengthMm: mm, preflight: true, shape: option === '--shape', pose, fair: SOURCE_FAIR_DEFAULTS, log: (s) => console.error(`source-fair: ${s}`) })
+const { bytes, report } = await fairSourceGlb({ glbBytes, textures, lengthMm: mm, preflight: true, shape: options.includes('--shape'), continuous: options.includes('--continuous'), pose, fair: SOURCE_FAIR_DEFAULTS, log: (s) => console.error(`source-fair: ${s}`) })
 publishFair(out, bytes)
 const sha = (b) => createHash('sha256').update(b).digest('hex')
 const summary = { input: resolve(input), inputSha256: sha(raw), output: resolve(out), sha256: sha(bytes), byteLength: bytes.length, lengthMm: mm, cells: pose.long, ms: Date.now() - t0, ...report }

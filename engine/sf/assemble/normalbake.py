@@ -195,6 +195,46 @@ def bake_tiles(low, T, B, hs, hnf, W, H, pool):
     img = img.reshape(H, W, 3)
     return img[iy, ix], cv, float(used_miss.mean()), float(fast.mean())
 
+def bake_part(low, hs, hnf, Wd, Hd, mm, mark, highp):
+    pitch = lambda: math.sqrt(area_mm2 / (uv_area * Wd * Hd))
+    e1, e2 = low['pos'][low['idx'][:, 1]] - low['pos'][low['idx'][:, 0]], low['pos'][low['idx'][:, 2]] - low['pos'][low['idx'][:, 0]]
+    area_mm2 = np.linalg.norm(np.cross(e1, e2), axis=1).sum() / 2 * mm ** 2
+    u1, u2 = low['uv'][low['idx'][:, 1]] - low['uv'][low['idx'][:, 0]], low['uv'][low['idx'][:, 2]] - low['uv'][low['idx'][:, 0]]
+    uv_area = np.abs(u1[:, 0] * u2[:, 1] - u1[:, 1] * u2[:, 0]).sum() / 2
+    while pitch() > PITCH_MM and max(Wd, Hd) * 2 <= MAX_SIDE: Wd, Hd = Wd * 2, Hd * 2
+    T, Bt = frames.vertex_frames(low['pos'], low['nrm'], low['uv'], low['idx']); mark('frames')
+    img, cov, miss, share = bake(low, T, Bt, hs, hnf, Wd, Hd); mark('bake')
+    if miss > MAX_FALLBACK:
+        sys.exit(f'normalbake: {miss:.1%} of {low.get("name")} texels found no agreeing high surface (limit {MAX_FALLBACK:.0%}): '
+                 f'{highp} is not the source of {lowp}, or they are not in one frame')
+    pixels = np.round((img * 0.5 + 0.5) * 65535).astype(np.uint16)
+    return pixels, {'texture_px': [Wd, Hd], 'pitch_mm': round(pitch(), 2), 'texels': int(cov.sum()), 'fallback': round(miss, 4), 'supersampled': round(share, 4)}
+
+
+def bake_outside(highp, lowp, outp, high, scene, low, size):
+    """Use the reducer's committed scene. Match the standalone GLB reader's
+    f32 storage and normalisation at both ends so retries give the same map."""
+    started = time.time()
+    times = {}
+    def mark(key):
+        times[key] = round(time.time() - started - sum(times.values()), 3)
+    n = high['nrm'].astype(np.float64)
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    hnf = unit(n.astype(np.float32))[high['idx']]
+    m = {k: a.astype(np.float32).astype(np.float64) for k, a in low.items() if k != 'idx'}
+    m['idx'], m['name'] = low['idx'], 'outside'
+    m['nrm'] /= np.maximum(np.linalg.norm(m['nrm'], axis=1, keepdims=True), 1e-12)
+    mm = float(os.environ['CAR_MM']) / float(np.ptp(m['pos'][:, 0]))
+    mark('load')
+    pixels, part = bake_part(m, scene, hnf, size, size, mm, mark, highp)
+    np.save(outp, pixels, allow_pickle=False)
+    mark('encode')
+    report = {'in': lowp, 'high': highp, 'out': outp, 'parts': {'outside': part},
+              'phases_s': times, 'seconds': round(time.time() - started, 3)}
+    with open(os.path.splitext(outp)[0] + '.json', 'w') as f:
+        json.dump(report, f, indent=1)
+
+
 def main(lowp, highp, outp, only=None):
     t0 = time.time(); ph = {}; last = [t0]
     def mark(k): now = time.time(); ph[k] = round(now - last[0], 2); last[0] = now
@@ -222,24 +262,13 @@ def main(lowp, highp, outp, only=None):
         v = J['bufferViews'][view]; o = v.get('byteOffset', 0); old = Bn[o:o + v['byteLength']]
         from PIL import Image; import io
         Wd, Hd = Image.open(io.BytesIO(old)).size
-        pitch = lambda: math.sqrt(area_mm2 / (uv_area * Wd * Hd))
-        e1, e2 = low['pos'][low['idx'][:, 1]] - low['pos'][low['idx'][:, 0]], low['pos'][low['idx'][:, 2]] - low['pos'][low['idx'][:, 0]]
-        area_mm2 = np.linalg.norm(np.cross(e1, e2), axis=1).sum() / 2 * mm ** 2
-        u1, u2 = low['uv'][low['idx'][:, 1]] - low['uv'][low['idx'][:, 0]], low['uv'][low['idx'][:, 2]] - low['uv'][low['idx'][:, 0]]
-        uv_area = np.abs(u1[:, 0] * u2[:, 1] - u1[:, 1] * u2[:, 0]).sum() / 2
-        while pitch() > PITCH_MM and max(Wd, Hd) * 2 <= MAX_SIDE: Wd, Hd = Wd * 2, Hd * 2
-        T, Bt = frames.vertex_frames(low['pos'], low['nrm'], low['uv'], low['idx']); mark('frames')
-        img, cov, miss, share = bake(low, T, Bt, hs, hnf, Wd, Hd); mark('bake')
-        if miss > MAX_FALLBACK:
-            sys.exit(f'normalbake: {miss:.1%} of {node.get("name")} texels found no agreeing high surface (limit {MAX_FALLBACK:.0%}): '
-                     f'{highp} is not the source of {lowp}, or they are not in one frame')
-        pixels = np.round((img * 0.5 + 0.5) * 65535).astype(np.uint16)
+        name = node.get('name', '')
+        pixels, rep['parts'][name] = bake_part(low, hs, hnf, Wd, Hd, mm, mark, highp)
         if raw:
             np.save(outp, pixels, allow_pickle=False)
         else:
             replace[view] = png16.write(pixels)
         mark('encode')
-        rep['parts'][node.get('name', '')] = {'texture_px': [Wd, Hd], 'pitch_mm': round(pitch(), 2), 'texels': int(cov.sum()), 'fallback': round(miss, 4), 'supersampled': round(share, 4)}
         if not raw: rep['parts'][node['name']]['png_bytes'] = len(replace[view])
     if not rep['parts']: sys.exit(f'normalbake: {lowp} has no part with a normal map')
     if not raw: glbw.save(outp, J, Bn, replace)

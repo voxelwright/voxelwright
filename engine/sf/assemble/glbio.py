@@ -27,6 +27,10 @@ def read(path, want_image=True, want_normal=False, *, compact=False, image_pool=
     def attr(name):
         return acc(p['attributes'][name]).astype(np.float32 if compact else np.float64, copy=not compact)
     out = {'pos': attr('POSITION'), 'idx': acc(p['indices']).reshape(-1, 3).astype(np.uint32 if compact else np.int64, copy=not compact)}
+    # A committed scene can serve both transfers only when the standalone
+    # normal baker would read precisely this primitive in the same frame.
+    out['single_local'] = len(prims) == 1 and len(J.get('nodes', [])) == 1 and not any(
+        k in J['nodes'][0] for k in ('matrix', 'scale', 'rotation', 'translation'))
     if 'NORMAL' in p['attributes']: out['nrm'] = attr('NORMAL')
     if 'TEXCOORD_0' in p['attributes']: out['uv'] = attr('TEXCOORD_0')
     if want_image:

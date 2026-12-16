@@ -229,6 +229,16 @@ def entry_fault(J, C, CT, uv=None):
         outside = np.max(card[:, :, 2] * side) + 100
         rays = [[x + dx, y + dy, side * outside, 0, 0, -side] for dx in (0, 90, 180) for dy in (60, 120, 180)]
         panel_scene = I.body_scene(C, panel)
+        # A separate lower apron can leave daylight through the moving door
+        # just below the main card. Sweep across that joint on the actual
+        # trim, clear of the rounded ends and the fixed sill.
+        if entry.get('profile'):
+            foot, rear, front = entry['profile'][0]
+            if foot < entry['bottom'] - 25:
+                probes = [[rear + u * (front-rear), h, side * outside, 0, 0, -side]
+                          for u in (.25, .5, .75) for h in np.arange(foot+25, entry['bottom']+60, 2)]
+                if not np.isfinite(distances(panel_scene, probes)).all():
+                    return f'{name} gap below the door card'
         shut = distances(panel_scene, rays)
         fixed = distances(I.body_scene(C, np.delete(CT, np.s_[start:start + count], axis=0)), rays)
         if np.count_nonzero(np.isfinite(shut) & (fixed > shut + 50)) < 6:

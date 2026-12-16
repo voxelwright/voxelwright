@@ -15,6 +15,7 @@ Strictly zero real-world vehicle or wheel brand names in wheel IDs, filenames, o
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -629,8 +630,30 @@ def analyze_wheel_reference(
         coat = 0.30 if satin else 0.88
         side_met, side_rgh = met * 0.8, rgh + 0.06
 
+    # Measure diffuse colours in the folded crop. Use the middle of the
+    # sidewall, avoiding the lip, lettering and outside background. At the
+    # spoke roots reject deep holes and the specular peak. A style override
+    # keeps the authored finish, independent of the original photograph.
+    wall = fold_lum[(r_frac > rim_share + (1-rim_share)*.35) & (r_frac < .94)]
+    tyre_luma = float(np.median(wall))
+    rubber = float(np.clip(srgb_to_linear(tyre_luma)*.45, .004, .016))
+    metal_luma = float(np.percentile(in_lum, 70))
+    if not style_override:
+        limits = (.14, .70) if style in ("two-tone-machined", "silver-alloy") else (.015, .14)
+        target = float(np.clip(srgb_to_linear(metal_luma), *limits))
+        gain = target / float(rgb_luma(np.array(base_col)))
+        def corrected(col):
+            return [round(float(v), 5) for v in np.clip(np.array(col) * gain, .004, .94)]
+        base_col, side_col = corrected(base_col), corrected(side_col)
+        if style != "gloss-black-polished-lip":
+            lip_col = corrected(lip_col)
+        if style == 'graphite-alloy':
+            rgh, side_rgh = .34, .40
+
     return {
         "rim_share": round(rim_share, 4),
+        "rubber": rubber,
+        "reference": dict(sidewall=round(tyre_luma, 4), spoke=round(metal_luma, 4)),
         "rim_share_clamped": rim_share_clamped,
         "spoke_count": int(spoke_count),
         "style": style,
@@ -1192,12 +1215,14 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
     tread_kind = TREAD if analysis["tread"] == "block" else TREAD
     shoulder = float(analysis["shoulder"])
 
-    rubber = (0.044, 0.045, 0.049)
-    rubber_tread = (0.038, 0.039, 0.042)
-    barrel_dark = (0.032, 0.034, 0.038)
-    rotor_col = (0.64, 0.66, 0.70)
-    rotor_hat_col = (0.14, 0.15, 0.17)
-    lug_nut_col = (0.84, 0.86, 0.90)
+    shade = analysis.get('rubber', .013)
+    rubber = (shade, shade*1.025, shade*1.08)
+    rubber_tread = tuple(v*.77 for v in rubber)
+    barrel_dark = (0.012, 0.013, 0.015)
+    # The disc sits in the shade of the arch and spokes.
+    rotor_col = (0.12, 0.125, 0.13)
+    rotor_hat_col = (0.047, 0.05, 0.055)
+    lug_nut_col = (0.30, 0.31, 0.33)
 
     if lod == 2:
         # Ultra-light distant LOD (<= 120 tris, <= 80 verts) preserving wheel color & silhouette.
@@ -1233,7 +1258,7 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
         (r_sh, z_sw * 0.96, 0.42, 0.91, 0.85),
         (0.985, z_cr * 1.08, 0.78, 0.62, 1.00),
     ]
-    mb.add_lathe_strip(sw_out, segs, rubber, met=0.0, rgh=0.76, kind=SIDEWALL)
+    mb.add_lathe_strip(sw_out, segs, rubber, met=0.0, rgh=0.86, kind=SIDEWALL)
 
     # Contact patch tread crown
     tread_prof = [
@@ -1243,7 +1268,7 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
         (1.000, -z_cr * 0.70, 0.99, -0.10, 0.80),
         (0.985, -z_cr * 1.08, 0.78, -0.62, 1.00),
     ]
-    mb.add_lathe_strip(tread_prof, segs, rubber_tread, met=0.0, rgh=0.84, kind=tread_kind)
+    mb.add_lathe_strip(tread_prof, segs, rubber_tread, met=0.0, rgh=0.93, kind=tread_kind)
 
     # Inner sidewall
     sw_in = [
@@ -1527,6 +1552,7 @@ def encode_whl1(wheel_id: str, analysis: dict, lods: list[dict]) -> bytes:
         "version": WHEEL_PACK_VERSION,
         "id": wheel_id,
         "source": "reference-image",
+        "reference": analysis["reference"],
         "rimShare": float(analysis["rim_share"]),
         "spokeCount": int(analysis["spoke_count"]),
         "style": str(analysis["style"]),
@@ -1689,6 +1715,7 @@ def build_wheel_from_refs(
         "cap": analysis["cap"],
         "center_lock": analysis["center_lock"],
         "bytes": len(packed),
+        "sha256": hashlib.sha256(packed).hexdigest(),
         "gate": audit,
     }
     out_meta.parent.mkdir(parents=True, exist_ok=True)

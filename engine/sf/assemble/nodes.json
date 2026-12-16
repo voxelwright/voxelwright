@@ -132,9 +132,9 @@
       "outputs": ["{work}/car-normal.glb", "{work}/car-normal.json"]
     },
     {
-      "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py", "projection.py"],
+      "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py", "projection.py", "optics.py"],
       "when": "keyViews",
-      "args": ["{body}", "{work}/car-packed.glb", "{keyViews}", "{keyMeshViews}", "{work}/projection.npz", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png", "--project"],
+      "args": ["{body}", "{work}/car-packed.glb", "{keyViews}", "{keyMeshViews}", "{work}/projection.npz", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png", "--project", "{route}"],
       "inputs": ["{body}", "{work}/car-packed.glb",
         "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
         "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
@@ -148,17 +148,17 @@
       "outputs": ["{work}/car-masked.glb"]
     },
     {
-      "name": "maskapply", "routes": ["uncut"], "tool": "python", "program": "attach_mask.py", "uses": ["glbw.py"],
+      "name": "maskapply", "routes": ["uncut"], "tool": "python", "program": "attach_mask.py", "uses": ["glbw.py", "glbio.py", "projection.py"],
       "when": "keyViews",
-      "args": ["{work}/car-packed.glb", "{work}/lampmask.png", "{work}/car-masked.glb"],
-      "inputs": ["{work}/car-packed.glb", "{work}/lampmask.png"],
+      "args": ["{work}/car-packed.glb", "{work}/lampmask.png", "{work}/car-masked.glb", "{work}/projection.npz"],
+      "inputs": ["{work}/car-packed.glb", "{work}/lampmask.png", "{work}/projection.npz"],
       "outputs": ["{work}/car-masked.glb"]
     },
     {
-      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py", "badge.py", "furnish.mjs", "../interior-kit.mjs", "archetype.py", "doorline.py", "interiorgate.py"],
+      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py", "badge.py", "furnish.mjs", "../interior-kit.mjs", "archetype.py", "doorline.py", "interiorgate.py", "skin.py", "optics.py", "cutlamps.py"],
       "when": "keyViews",
-      "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json", "--archetype", "auto", "--door-outline"],
-      "inputs": ["{work}/car-masked.glb", "{work}/wheels.json"],
+      "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json", "--archetype", "auto", "--door-outline", "--surfaces", "{work}/projection.npz"],
+      "inputs": ["{work}/car-masked.glb", "{work}/wheels.json", "{work}/projection.npz"],
       "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"],
       "optional": [{ "when": "badge", "args": ["--badge", "{badge}"], "inputs": ["{badge}"] }]
     },
@@ -267,7 +267,7 @@
     },
     {
       "name": "game", "routes": ["uncut"], "when": "game", "tool": "node", "program": "game.mjs",
-      "uses": ["review-browser.mjs", "studio.mjs", "../../page/core.wasm", "../husk-pack.mjs", "../husk-read.mjs", "../factory-car.mjs", "../husk-bindings.mjs", "../husk-windows.mjs", "../oracle-diff.mjs", "../chassis.mjs", "../normal-carry.mjs", "../trim-settle.mjs", "../detail.mjs", "../packed-review.mjs", "../../page/husk-car.ts", "../../page/husk-view.ts", "../../page/husk-materials.ts", "../../page/hero-limits.mjs", "../../page/wheel-pack.ts", "../../page/workbench.ts", "../../page/workbench-lights.ts", "../../probe/gpu.ts", "../../page/workbench-knobs.ts", "../../page/tube-lights.ts", "../../page/march/globals.ts", "../../page/march/config.ts", "../../page/lights.ts", "../../page/wheels.ts", "../../page/normal-oct.ts", "../../test/kit.mjs", "../../../games/voxels-world/places/sf/main/stage-boot.ts"],
+      "uses": ["review-browser.mjs", "studio.mjs", "../../page/core.wasm", "../husk-pack.mjs", "../husk-read.mjs", "../factory-car.mjs", "../husk-bindings.mjs", "../husk-windows.mjs", "../oracle-diff.mjs", "../chassis.mjs", "../normal-carry.mjs", "../trim-settle.mjs", "../detail.mjs", "../packed-review.mjs", "../../page/husk-car.ts", "../../page/husk-candidate.ts", "../../page/husk-view.ts", "../../page/husk-materials.ts", "../../page/hero-limits.mjs", "../../page/wheel-pack.ts", "../../page/workbench.ts", "../../page/workbench-lights.ts", "../../probe/gpu.ts", "../../page/workbench-knobs.ts", "../../page/tube-lights.ts", "../../page/march/globals.ts", "../../page/march/config.ts", "../../page/lights.ts", "../../page/wheels.ts", "../../page/normal-oct.ts", "../../test/kit.mjs", "../../../games/voxels-world/places/sf/main/stage-boot.ts"],
       "args": ["{out}"],
       "inputs": ["{out}/car.glb", "{out}/car.json", "{out}/car-core.json"],
       "optional": [{ "when": "refViews", "args": [], "inputs": ["{out}/wheel.json"] }, { "when": "scene", "args": ["--scene"] }],

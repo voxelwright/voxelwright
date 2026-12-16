@@ -171,8 +171,16 @@ def clean_glass_mask(raw_bin, covered, smooth_sigma=GLASS_SMOOTH_SIGMA, ramp_gai
         ramp = np.clip(0.5 + (sm - 0.5) * ramp_gain, 0.0, 1.0)
         out[y0:y1, x0:x1][sub_cov] = ramp[sub_cov]
     if covered.any() and not covered.all():
-        _, near = ndi.distance_transform_edt(~covered, return_indices=True)
+        near = ndi.distance_transform_edt(~covered, return_distances=False, return_indices=True)
         out[~covered] = out[near[0][~covered], near[1][~covered]]
+        # A one-texel gutter can be equally close to a glass chart
+        # and a paint chart. Nearest-neighbour tie breaking depends on atlas
+        # orientation. Share that sample equally so neither chart gets a
+        # full-strength stripe of its neighbour. Leave covered texels alone.
+        glass = (out > .5) & covered
+        paint = ~glass & covered
+        shared = ~covered & ndi.binary_dilation(glass) & ndi.binary_dilation(paint)
+        out[shared] = .5
     return np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8)
 
 
@@ -193,16 +201,7 @@ def build_mask_rgba(num, den, yy, xx, size, has_panes=False):
     return rgba
 
 
-def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE, cache=None):
-    """Returns (rgba uint8 (size, size, 4), report dict, per-texel covered-triangle ids, outside part in mesh mm)."""
-    t0 = time.time(); mm = float(os.environ['CAR_MM'])
-    body = CL.Body(CL.read_glb(body_path)[0], mm, geometry_only=True)
-    parts = CL.read_glb(car_path)
-    out = [p for p in parts if p['name'] == 'outside'][0]
-    has_panes = any(p['name'].startswith('pane_') for p in parts)
-    P = (out['pos'] - body.c0) * body.MM; N = out['nrm'] / np.maximum(np.linalg.norm(out['nrm'], axis=1, keepdims=True), 1e-12)
-    ids = raster_ids(out['uv'], out['idx'], size)
-    yy, xx, tri, pt, nr = texel_points(P, N, out['uv'], out['idx'], ids, size)
+def register(body, key_dir, mesh_dir):
     cams, rep, masks, fits = {}, {}, {}, {}
     for v in CL.VIEWS:
         k8 = np.asarray(Image.open(f'{key_dir}/{v}.png').convert('RGB')); mv = CL.load_rgb(f'{mesh_dir}/{v}.png'); H, W = mv.shape[:2]
@@ -215,24 +214,66 @@ def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE, cache=None):
             m = np.asarray(Image.fromarray(key_mask(k8, KEYS[c]).astype(np.float32), 'F').resize((W, H), Image.Resampling.BILINEAR))
             masks[v][c] = ndi.gaussian_filter(CL.warp_frame(q, m, (H, W)), 0.7)
         rep[v] = dict(mesh_reg_mm=reg, key_fit=fit, key_px={c: int((masks[v][c] > 0.5).sum()) for c in CLASSES})
+    return cams, rep, masks, fits
+
+
+def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE, cache=None, sockets=False, body=None, registered=None):
+    """Returns (rgba uint8 (size, size, 4), report dict, per-texel covered-triangle ids, outside part in mesh mm)."""
+    t0 = time.time(); mm = float(os.environ['CAR_MM'])
+    if body is None: body = CL.Body(CL.read_glb(body_path)[0], mm, geometry_only=True)
+    parts = CL.read_glb(car_path)
+    out = [p for p in parts if p['name'] == 'outside'][0]
+    has_panes = any(p['name'].startswith('pane_') for p in parts)
+    P = (out['pos'] - body.c0) * body.MM; N = out['nrm'] / np.maximum(np.linalg.norm(out['nrm'], axis=1, keepdims=True), 1e-12)
+    ids = raster_ids(out['uv'], out['idx'], size)
+    yy, xx, tri, pt, nr = texel_points(P, N, out['uv'], out['idx'], ids, size)
+    cams, rep, masks, fits = registered or register(body, key_dir, mesh_dir)
     visibility = {} if cache else None
     num, den, seen, extra = vote_texels(body.scn, cams, masks, pt, nr, visibility=visibility)
     if cache:
-        projection.save(cache, body_path, body, out, size, mesh_dir, key_dir, ids, cams, fits, visibility)
+        geometry = {}
+        if sockets:
+            import optics
+            sample = optics.samples(pt, nr, cams, masks, visibility, num, den)
+            positions = optics.recess(P, N, out['idx'], sample)
+            pos = (positions / body.MM + body.c0).astype(np.float32).astype(np.float64)
+            depth = np.linalg.norm((pos - out['pos']) * body.MM, axis=1)
+            moved = depth > .001
+            rep['sockets'] = dict(points=len(sample), vertices=int(moved.sum()), depth_mm=round(float(depth.max()), 3))
+            geometry.update(before=projection.shell_id(out, size), positions=pos, lens=sample)
+            out['pos'] = pos
+            # Visibility must describe the final surface. Recast the small
+            # subset of samples whose supporting triangles have moved.
+            affected = moved[out['idx']].any(1)[tri]
+            if affected.any():
+                placed = texel_points((pos - body.c0)*body.MM, N, out['uv'], out['idx'], ids, size)[3]
+                for v, cam in cams.items():
+                    u, w = cam.proj(placed)
+                    H, W = masks[v]['glass'].shape
+                    ray = np.flatnonzero(affected & (nr @ cam.t > MIN_GRAZE) &
+                                         (u > 1) & (u < W-2) & (w > 1) & (w < H-2))
+                    visibility[v][affected] = False
+                    if ray.size:
+                        visibility[v][visible(body.scn, cam, u, w, placed, ray)] = True
+        projection.save(cache, body_path, body, out, size, mesh_dir, key_dir, ids, cams, fits, visibility, **geometry)
     for v in cams: rep[v]['texels_seen'] = seen[v]
     rep['unmarked_votes_added'] = extra
     rep['has_panes'] = has_panes
     rgba = build_mask_rgba(num, den, yy, xx, size, has_panes=has_panes)
+    if cache and sockets:
+        optics.illumination(rgba, yy, xx, pt, sample, num, den)
     rep['s'] = round(time.time() - t0, 1)
     return rgba, rep, ids, out, body
 
 
-def main():
-    body_p, car_p, key_dir, mesh_dir, glb_out, png_out, json_out = sys.argv[1:8]; dbg = sys.argv[8] if len(sys.argv) > 8 else None
+def main(args, body=None, registered=None):
+    body_p, car_p, key_dir, mesh_dir, glb_out, png_out, json_out = args[:7]
+    dbg = args[7] if len(args) > 7 else None
     # --project writes a projection cache in place of the GLB. The graph attaches
     # this PNG to the normal bake once both parallel branches have completed.
-    cache = glb_out if sys.argv[9:] == ['--project'] else None
-    rgba, rep, ids, out, body = paint_texels(body_p, car_p, key_dir, mesh_dir, cache=cache)
+    cache = glb_out if args[8:9] == ['--project'] else None
+    rgba, rep, ids, out, body = paint_texels(body_p, car_p, key_dir, mesh_dir, cache=cache, sockets=args[9:] == ['uncut'],
+                                                   body=body, registered=registered)
     buf = io.BytesIO(); Image.fromarray(rgba, 'RGBA').save(buf, 'PNG'); png = buf.getvalue()
     open(png_out, 'wb').write(png)
     if not cache: attach_mask(car_p, glb_out, png)
@@ -244,4 +285,4 @@ def main():
         Image.fromarray(t).save(dbg)
 
 
-if __name__ == '__main__': main()
+if __name__ == '__main__': main(sys.argv[1:])

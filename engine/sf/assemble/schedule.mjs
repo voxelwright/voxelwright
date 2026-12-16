@@ -2,7 +2,7 @@
 // is a file on disk, just as in a serial partial run. Include redirected stdout.
 export const products = (r) => r.stdout ? [...r.outputs, r.stdout] : r.outputs
 
-export async function schedule(nodes, jobs, execute, signal) {
+export async function schedule(nodes, jobs, execute, signal, after = new Map()) {
   if (!Number.isSafeInteger(jobs) || jobs < 1) throw new Error('--jobs needs a positive integer')
   const owner = new Map()
   for (const node of nodes) for (const file of products(node)) {
@@ -10,6 +10,9 @@ export async function schedule(nodes, jobs, execute, signal) {
     owner.set(file, node)
   }
   const pending = new Map(nodes.map((r) => [r, new Set(r.inputs.map((p) => owner.get(p)).filter(Boolean))]))
+  // Process sharing imposes an order, not a file dependency. It must not
+  // invalidate a successful partial build when the worker count changes.
+  for (const [consumer, producer] of after) pending.get(consumer).add(producer)
   const running = new Set()
   const abort = new AbortController()
   const stop = () => abort.abort(signal.reason)

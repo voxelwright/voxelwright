@@ -11,12 +11,13 @@
 // Without --no-python, a missing assembler Python venv fails instead of silently skipping selftest.py.
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { schedule } from '../sf/assemble/schedule.mjs'
-import { LIST, ROUTES, runStage, budgetFaults, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
+import { LIST, ROUTES, jointStage, runStage, staleBecause, budgetFaults, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
 
 let noPython = false
 let path = LIST
@@ -166,6 +167,10 @@ console.log('  ok   only the views node reads the source views; a node reading t
   }), /stage failure/)
   assert.ok(drained && !consumed)
   await schedule([c], 1, (r) => assert.equal(r, c)) // --only uses existing producer files
+  const ordered = []
+  await schedule([b, a], 2, r => ordered.push(r.name), undefined, new Map([[b, a]]))
+  assert.deepEqual(ordered, ['a', 'b'])
+  assert.deepEqual(b.inputs, ['disk'])
   const dir = mkdtempSync(join(tmpdir(), 'car-assembly-'))
   try {
     mkdirSync(join(dir, 'logs'))
@@ -178,6 +183,45 @@ console.log('  ok   only the views node reads the source views; a node reading t
     assert.ok(!existsSync(out))
     await stage("require('node:fs').writeFileSync('file', 'complete')")
     assert.ok(existsSync(out))
+    if (process.platform !== 'win32') {
+      const next = join(dir, 'second')
+      const pair = (conclude, abort = new AbortController()) => {
+        const code = `const fs = require('node:fs')
+          fs.writeFileSync('file', 'ready')
+          fs.writeSync(3,'R')
+          process.stdin.once('data', data => {
+            if (data.toString() !== 'R') process.exit(7)
+            fs.writeFileSync('second', 'done')
+            ${conclude}
+          })`
+        return jointStage({ ...a, cmd: [process.execPath, '-e', code], outputs: [out] },
+          { outputs: [next] }, [], dir, process.env, abort.signal, true)
+      }
+      const ok = pair('')
+      await ok.ready
+      assert.ok(existsSync(out) && !existsSync(next))
+      ok.resume()
+      await ok.done
+      assert.ok(existsSync(next))
+      const failed = pair('process.exit(5)')
+      await failed.ready
+      failed.resume()
+      await assert.rejects(failed.done, /exit 5/)
+      assert.ok(!existsSync(out) && !existsSync(next))
+      const ctrl = new AbortController(), cancelled = pair('', ctrl)
+      await cancelled.ready
+      ctrl.abort()
+      await assert.rejects(cancelled.done, /SIGTERM|aborted/)
+      assert.ok(!existsSync(out) && !existsSync(next))
+    }
+    const file = join(dir, 'wheel.json'), bin = join(dir, 'wheel.bin')
+    const wheel = { name: 'wheelpack', inputs: [], outputs: [file], deps: [] }
+    writeFileSync(file, JSON.stringify({ ok: true, sha256: createHash('sha256').update('one').digest('hex') }))
+    assert.equal(staleBecause(wheel), 'missing wheel.bin')
+    writeFileSync(bin, 'one')
+    assert.equal(staleBecause(wheel), null)
+    writeFileSync(bin, 'two')
+    assert.equal(staleBecause(wheel), 'changed wheel.bin')
   } finally { rmSync(dir, { recursive: true, force: true }) }
   console.log('  ok   bounded parallel execution joins producers, drains failures and rejects stale, partial and missing results')
 }

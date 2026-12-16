@@ -21,6 +21,7 @@ import glbio
 HERE = os.path.dirname(os.path.abspath(__file__))
 parser = argparse.ArgumentParser()
 parser.add_argument('--outside-only', action='store_true')
+parser.add_argument('--join-normals', help=argparse.SUPPRESS)
 parser.add_argument('--atlas', choices=['panels', 'xatlas'], default='xatlas',
                     help='UV layout for uncut bodies (default xatlas)')
 parser.add_argument('--tiles', action='store_true',
@@ -55,6 +56,7 @@ def node(script, *args):
 # ---- load, split, weld ---------------------------------------------------------------------------------------------------
 image_pool = ThreadPoolExecutor(1)
 m = glbio.read(src, want_image=True, compact=args.tiles, image_pool=image_pool)
+single_local = m['single_local']
 pos, nrm, uv, idx, col = m['pos'], m['nrm'], m['uv'], m['idx'], m['img']
 lab = np.zeros(len(idx), np.uint8) if OUTSIDE_ONLY else np.load(labp)
 assert len(idx) == len(lab), f'face count {len(idx)} != labels {len(lab)}'
@@ -306,6 +308,13 @@ def transfer(name, p):
     hix, hn, huv = hi['idx'], hi['nrm'], hi['uv']
     hs = source.result() if name == 'outside' else prepare_source(hi)
     ln = vertex_normals(hs, hi, lp, li, sampled=want_nrm); mark(f'{name}-normals')
+    if args.join_normals and single_local:
+        import normalbake
+        # Geometry is now final. Colour and normals trace this same read-only
+        # scene. The graph can attach the mask as soon as colour finishes.
+        low = dict(pos=lp, nrm=ln, uv=luv, idx=li)
+        p['baking'] = normal_pool.submit(normalbake.bake_outside, src, f'{out}/outside.glb',
+                                          args.join_normals, hi, hs, low, res)
     bake_normal = want_nrm and not OUTSIDE_ONLY
     if bake_normal:
         fl = luv.astype(np.float64).copy(); fl[:, 1] = 1 - fl[:, 1]; lt, ls = mikk(lp, ln, fl, li, name); mark(f'{name}-mikktspace')
@@ -393,6 +402,10 @@ def write_glb(name, lp, ln, luv, li, imgs):
         fh.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(B))); fh.write(struct.pack('<II', len(js), 0x4E4F534A)); fh.write(js); fh.write(struct.pack('<II', len(B), 0x004E4942)); fh.write(B)
 
 rep = {'route': 'fast', 'atlas': args.atlas, 'tiles': args.tiles, 'mm_per_unit': MM, 'parts': {}}
+if args.join_normals:
+    if not args.tiles or not OUTSIDE_ONLY or not args.join_normals.endswith('.npy'):
+        parser.error('joint bake requires an uncut tiled reduction and a raw normal map')
+    normal_pool = ThreadPoolExecutor(1)
 col = col.result()
 image_pool.shutdown()
 parts['outside']['col'] = col
@@ -405,3 +418,14 @@ for k, p in parts.items():
 shutil.rmtree(tmp, ignore_errors=True)
 rep['phases_s'] = T; rep['total_s'] = round(time.time() - t0, 1)
 json.dump(rep, open(f'{out}/reduce.json', 'w'), indent=1); print('TOTAL', rep['total_s'])
+
+if args.join_normals:
+    # A one-byte checkpoint on an inherited pipe, never a flag left on disk.
+    # The parent waits for process exit as well before accepting the bake.
+    os.write(3, b'R')
+    with normal_pool:
+        if 'baking' in parts['outside']:
+            parts['outside']['baking'].result()
+        else:
+            import normalbake
+            normalbake.main(f'{out}/outside.glb', src, args.join_normals, {'outside'})

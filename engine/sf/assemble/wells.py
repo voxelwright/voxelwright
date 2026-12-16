@@ -60,23 +60,32 @@ def find_arch(outer, cols, xg, yg):
     return yb, sill, run
 
 
-def main(tag, path):
-    m = glbio.read(path, want_image=False)
-    L = np.ptp(m['pos'][:, 0]); MM = float(os.environ['CAR_MM']) / L
-    P = (m['pos'] - (m['pos'].min(0) + m['pos'].max(0)) / 2) * MM; P[:, 1] -= P[:, 1].min()  # mm, y from ground
-    s = o3d.t.geometry.RaycastingScene(); s.add_triangles(o3d.core.Tensor(P.astype(np.float32)), o3d.core.Tensor(m['idx'].astype(np.uint32)))
+def main(tag, path, body=None):
+    if body is None:
+        m = glbio.read(path, want_image=False)
+        scale = float(os.environ['CAR_MM']) / np.ptp(m['pos'][:, 0])
+        P = (m['pos'] - (m['pos'].min(0) + m['pos'].max(0)) / 2) * scale
+        faces = m['idx']
+        s = o3d.t.geometry.RaycastingScene()
+        s.add_triangles(o3d.core.Tensor(P.astype(np.float32)), o3d.core.Tensor(faces.astype(np.uint32)))
+    else:
+        P, faces, s = body.P.copy(), body.I, body.scn
+    # Keep the acceleration structure in the registered photograph frame.
+    # Arch measurements are relative to the lowest point of the car.
+    bottom = P[:, 1].min()
+    P[:, 1] -= bottom
     # front: the end whose last 12% of length stands lower (bonnet) than the other's (roof/hatch)
     xs = P[:, 0]; top = lambda sel: P[sel, 1].max()
     neg, pos = top(xs < xs.min() + 0.12 * float(os.environ['CAR_MM'])), top(xs > xs.max() - 0.12 * float(os.environ['CAR_MM']))
     front_sign = -1 if neg < pos else 1
-    occ_scene = s
     H = P[:, 1].max(); xg = np.arange(-2300, 2300, PITCH); yg = np.arange(0, 0.62 * H, PITCH)
     X, Y = np.meshgrid(xg, yg)
     res = {'front_is': 'x<0' if front_sign < 0 else 'x>0', 'end_heights_mm': {'x<0': round(float(neg)), 'x>0': round(float(pos))}, 'wheels': {}}
     os.makedirs(f'{HERE}/wells', exist_ok=True)
+    bounds = None
     for side, sname in ((1, 'left' if front_sign < 0 else 'right'), (-1, 'right' if front_sign < 0 else 'left')):
         # z>0 is the car's left when front is x<0 and y is up (right-handed: x back, y up, z left)
-        org = np.stack([X.ravel(), Y.ravel(), np.full(X.size, side * 2000.0)], 1)
+        org = np.stack([X.ravel(), Y.ravel() + bottom, np.full(X.size, side * 2000.0)], 1)
         dirs = np.tile([0, 0, -side], (X.size, 1))
         r = s.cast_rays(o3d.core.Tensor(np.concatenate([org, dirs], 1).astype(np.float32)))
         t = r['t_hit'].numpy().reshape(X.shape); n = r['primitive_normals'].numpy().reshape(*X.shape, 3)
@@ -121,6 +130,7 @@ def main(tag, path):
             rng = np.random.default_rng(1); k = 20000; a = rng.uniform(0, 2 * np.pi, k); rad = TR * np.sqrt(rng.random(k))
             zz = side * (lip - INSET - rng.random(k) * TW)
             pts = np.stack([cx + rad * np.cos(a), ty + rad * np.sin(a), zz], 1).astype(np.float32)
+            pts[:, 1] += bottom
             occ = float(s.compute_occupancy(o3d.core.Tensor(pts)).numpy().mean())
             key = f'{ename}_{sname}'
             res['wheels'][key] = {
@@ -136,7 +146,12 @@ def main(tag, path):
             }
             np.savez_compressed(f'{HERE}/wells/{tag}-{key}.npz', depth=np.where(inside | disc, depth, np.nan)[::2, ::2], cx=cx, cy=cy, R=R, ty=ty, lip=lip, x0=xg[0], y0=yg[0], pitch=PITCH * 2, side=side)
             # section across the car at x = cx: triangle/plane intersection segments in (z, y)
-            tri = P[m['idx']]; dx = tri[:, :, 0] - cx; cross = (dx.min(1) < 0) & (dx.max(1) > 0); tri = tri[cross]; dx = dx[cross]
+            if bounds is None:
+                a, b, c = (P[faces[:, i], 0] for i in range(3))
+                bounds = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
+                del a, b, c
+            tri = P[faces[(bounds[0] < cx) & (bounds[1] > cx)]]
+            dx = tri[:, :, 0] - cx
             segs = []
             for (i, j) in ((0, 1), (1, 2), (2, 0)):
                 e = (dx[:, i] * dx[:, j]) < 0; tt = dx[e, i] / (dx[e, i] - dx[e, j]); q = tri[e, i] + (tri[e, j] - tri[e, i]) * tt[:, None]
@@ -158,5 +173,27 @@ def main(tag, path):
     json.dump(res, open(f'{HERE}/wells/{tag}.json', 'w'), indent=1)
     print(json.dumps(res, indent=1))
 
+def register_and_measure(tag, path, args):
+    from concurrent.futures import ThreadPoolExecutor
+    import lampmask
+    import cutlamps as CL
+    if args[0] != path:
+        raise ValueError('registration and arch measurements require the same source')
+    body = CL.Body(CL.read_glb(path)[0], float(os.environ['CAR_MM']), geometry_only=True)
+    # Open3D commits the scene lazily. Never race the first query.
+    CL.cast(body.scn, np.zeros((1, 3)), [0, 1, 0])
+    with ThreadPoolExecutor(1) as pool:
+        registered = pool.submit(lampmask.register, body, args[2], args[3])
+        main(tag, path, body)
+        os.write(3, b'R')
+        # The mask may only read this run's published colour layout.
+        if sys.stdin.buffer.read(1) != b'R':
+            raise RuntimeError('reduction was cancelled')
+        lampmask.main(args, body, registered.result())
+
+
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2])
+    if sys.argv[3:4] == ['--register']:
+        register_and_measure(sys.argv[1], sys.argv[2], sys.argv[4:])
+    else:
+        main(sys.argv[1], sys.argv[2])

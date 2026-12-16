@@ -14,12 +14,13 @@ import { serve } from '../../test/kit.mjs'
 import { assertValidWheelId } from '../../page/wheel-pack.ts'
 import { digest, packs, pictures, tiers } from '../packed-review.mjs'
 
-function build(out, game, signal) {
+function build(out, game, desktop, signal, onDesktop) {
   const script = fileURLToPath(new URL('../husk-pack.mjs', import.meta.url))
   const args = [script, join(out, 'car.glb'), join(out, 'car.json'), join(game, packs.desktop),
-    '--core', join(out, 'car-core.json'), '--phone-out', join(game, packs.phone)]
+    '--core', join(out, 'car-core.json'), '--phone-out', join(game, packs.phone), '--preview-desktop', desktop]
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, args, { signal, stdio: 'inherit' })
+    const p = spawn(process.execPath, args, { signal, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+    p.once('message', onDesktop)
     p.once('error', reject)
     p.once('close', code => code === 0 ? resolve() : reject(new Error('Pack process exited ' + code)))
   })
@@ -62,11 +63,11 @@ export async function collectFrames(origin, save) {
 
 // [name, camera relative to span, driver angle, passenger angle, lamps, rig yaw]
 const poses = [
-  ['front34', .86, .23, .82], ['repeat', .86, .23, .82],
-  ['front', .99, .08, 0], ['headlights', .99, .08, 0, 0, 0, 1],
+  ['front34', .92, .24, .88], ['repeat', .92, .24, .88],
+  ['front', 1.14, .08, 0], ['headlights', 1.14, .08, 0, 0, 0, 1],
   ['right', 0, .12, 1.22], ['open-right', 0, .12, 1.22, 0, 1.03],
-  ['rear34', -.85, .19, -.7, 0, 0, 0, 180],
-  ['rear', -.99, .08, 0, 0, 0, 0, 180], ['brakes', -.99, .08, 0, 0, 0, 1, 180],
+  ['rear34', -.92, .21, -.81, 0, 0, 0, 180],
+  ['rear', -1.14, .08, 0, 0, 0, 0, 180], ['brakes', -1.14, .08, 0, 0, 0, 1, 180],
   ['left', 0, .12, -1.22, 0, 0, 0, 180], ['open-left', 0, .12, -1.22, 1.03, 0, 0, 180],
 ]
 
@@ -137,15 +138,22 @@ export async function renderGame(out, { existing = false, scene = false } = {}) 
     return bytes
   }
   const wheel = JSON.parse(read(out, 'car.json')).wheel_id
+  let wheelMeta
   if (wheel) {
     assertValidWheelId(wheel)
-    if (JSON.parse(read(out, 'wheel.json')).id !== wheel) throw new Error('Wrong wheel pack')
+    wheelMeta = JSON.parse(read(out, 'wheel.json'))
+    if (!wheelMeta.ok || wheelMeta.id !== wheel) throw new Error('Wrong wheel pack')
   }
   read(out, 'car.glb')
   const root = mkdtempSync(join(tmpdir(), 'car-review-'))
+  mkdirSync(join(root, 'husk'))
+  const desktop = join(root, 'husk', 'desktop.bin')
   const abort = new AbortController()
-  const packing = (existing ? Promise.resolve() : build(out, game, abort.signal)).then(() => { times.packed = ms() })
-  packing.catch(() => {})
+  const preview = Promise.withResolvers()
+  const packing = (existing ? Promise.resolve() : build(out, game, desktop, abort.signal, preview.resolve)).then(() => { times.packed = ms() })
+  // Settle the request even if the child exits before it can send a preview.
+  packing.then(preview.resolve, preview.reject)
+  preview.promise.catch(() => {})
   let browser, server, collector
   const errors = []
   const close = () => { abort.abort(); void browser?.close().catch(() => {}); server?.stop() }
@@ -167,15 +175,19 @@ export async function renderGame(out, { existing = false, scene = false } = {}) 
     await page.route('**/favicon.ico', r => r.fulfill({ status: 204 }))
     if (wheel) {
       const bytes = read(out, 'wheel.bin')
+      if (wheelMeta.sha256 && wheelMeta.sha256 !== hashes['wheel.bin']) throw new Error('Wheel bytes differ from the fitted wheel')
       await page.route('**/page/wheels/' + wheel + '.bin', r => r.fulfill({ body: bytes }))
     }
-    mkdirSync(join(root, 'husk'))
     for (const t of tiers) {
       await page.route('**/workbench/asset/husk/' + t + '.bin*', async route => {
         try {
-          await packing
+          const early = await (t === 'desktop' ? preview.promise : packing)
           times[t + 'Requested'] = ms()
-          writeFileSync(join(root, 'husk', t + '.bin'), read(game, packs[t]))
+          if (early) {
+            const data = readFileSync(desktop)
+            sizes[packs[t]] = data.byteLength
+            hashes[packs[t]] = digest(data)
+          } else writeFileSync(join(root, 'husk', t + '.bin'), read(game, packs[t]))
           return route.continue()
         } catch (e) { errors.push(e.message); return route.abort() }
       })
@@ -211,6 +223,7 @@ export async function renderGame(out, { existing = false, scene = false } = {}) 
         times[tier] = ms()
       }
     }
+    if (hashes[packs.desktop] !== digest(readFileSync(join(game, packs.desktop)))) throw new Error('Desktop pack changed during review')
     for (const tier of tiers) {
       if (!hashes[packs[tier]] || frames[tier]?.name !== tier || (!scene && frames[tier].bytes !== sizes[packs[tier]])) {
         throw new Error('Game did not display ' + tier)

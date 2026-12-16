@@ -1,6 +1,7 @@
 """Geometry shared by mask construction and the independent readings of the final atlas.
 
-Only store ray visibility and camera fits. No mask samples or acceptance numbers.
+The gates reuse visibility and camera fits. They read the mask directly from the
+final car. The uncut route also carries the fitted socket positions to the assembler.
 A changed surface or reference must be registered again, including during --only runs.
 """
 import hashlib
@@ -8,7 +9,6 @@ import os
 from types import SimpleNamespace
 
 import numpy as np
-import cutlamps as CL
 
 
 def digest(path):
@@ -25,7 +25,8 @@ def shell_id(out, size):
     return h.hexdigest()
 
 
-def save(path, body_path, body, out, size, mesh_dir, key_dir, ids, cameras, fits, visible):
+def save(path, body_path, body, out, size, mesh_dir, key_dir, ids, cameras, fits, visible, **geometry):
+    import cutlamps as CL
     data = dict(shell=shell_id(out, size), length=float(os.environ['CAR_MM']), source=digest(body_path),
                 origin=body.c0, scale=body.MM, ids=ids.astype(np.int32))
     for v in CL.VIEWS:
@@ -34,11 +35,12 @@ def save(path, body_path, body, out, size, mesh_dir, key_dir, ids, cameras, fits
         data[v + '_fit'] = fits[v]
         data[v + '_camera'] = cameras[v].A
         data[v + '_visible'] = visible[v]
-    np.savez(path, **data)
+    np.savez(path, **data, **geometry)
 
 
 def load(path, body_path, out, size, mesh_dir, key_dir=None):
     """Return None for an edited shell. A new fit is then made directly on that shell."""
+    import cutlamps as CL
     with np.load(path, allow_pickle=False) as d:
         if d['shell'] != shell_id(out, size) or d['length'] != float(os.environ['CAR_MM']) or d['source'] != digest(body_path):
             return None

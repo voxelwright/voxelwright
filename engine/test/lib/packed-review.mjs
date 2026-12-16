@@ -69,6 +69,12 @@ export async function checkPackedReview() {
     assert.ok(Math.abs(nx - (panes[Math.floor(i/3)] >= 0 ? .1 : 0)) < 1e-6)
   }
   assert.throws(() => windowFields([{}], {}), /glass origin/)
+  // The same pane, simplified to a roof edge with a normal on the metal
+  // side of the crease. It must reflect like the rest of the pane.
+  const roof = new Float32Array(vertex.slice(0,3).flat())
+  roof.set([-.5, 0, Math.sqrt(.75)], 3)
+  setWindowNormals(roof, [0,1,2], [0], fields, () => assert.fail('no shared paint vertex'))
+  assert.ok(Math.abs(roof[3]-.1) < 1e-6)
   console.log('  ok   masked pane clipping preserves shared edges and hinge ids, fitted normals leave the adjacent paint alone')
 
   const origin = 'http://127.0.0.1:19755', saved = []

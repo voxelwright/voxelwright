@@ -285,6 +285,11 @@ def normal_bake(bad):
     d = tempfile.mkdtemp(prefix='vw-normalbake-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
     a = np.random.default_rng(1).integers(0, 65536, (37, 53, 3)).astype(np.uint16)
     enc = png16.write(a)
+    import zlib
+    for block in [31, 32, 2048]:
+        raw = memoryview(a).cast('B')[:2048]
+        if zlib.decompress(png16.compress(raw, block)) != raw:
+            bad.append('parallel 16-bit deflate block broke the PNG stream')
     if png16.is16(b'\x89PNG\r\n\x1a\nshort') or not (png16.is16(enc) and np.array_equal(png16.read(enc), a)):
         bad.append('png16 does not read back what it wrote or failed short-buffer guard'); return
     pil8 = np.asarray(Image.open(io.BytesIO(enc)).convert('RGB'))
@@ -444,6 +449,14 @@ def glass_edge_check(bad):
     leak = int((new_r[chart_b] > 0).sum())
     if not q_new['PASS'] or leak > 0:
         bad.append(f'lampmask.clean_glass_mask: fixed glass mask failed ({q_new}) or leaked {leak} px into neighboring chart')
+    # At half resolution a single gutter sample can belong to two charts.
+    # Rotating the layout must not turn the gutter from solid paint to glass.
+    for reverse in (False, True):
+        charts = (xx != 128)
+        pane = (xx > 128) if reverse else (xx < 128)
+        ramp = LM.clean_glass_mask(pane, charts)
+        if not (np.all(ramp[:, 128] == 128) and np.all(ramp[pane] == 255) and np.all(ramp[charts & ~pane] == 0)):
+            bad.append('a one-texel glass gutter bled into its neighbour or favoured one chart')
     # Over-blurred (~10+ texel) ramp must fail aa_ramp_width_px ceiling
     blur_r = LM.clean_glass_mask(raw, covered, smooth_sigma=4.0, ramp_gain=1.0)
     q_blur = MG.judge_edge_quality(MG.glass_edge_quality(blur_r, covered))

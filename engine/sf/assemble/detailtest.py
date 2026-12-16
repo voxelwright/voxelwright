@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import archetype, glbw, interior as I, interiorgate as G, wheel_build as W, wheel_trace as T  # noqa: E402
+import archetype, glbw, interior as I, interiorgate as G, optics, wheel_build as W, wheel_trace as T  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LENGTH, HALF, BELT = 4500.0, 900.0, 860.0
@@ -115,6 +115,17 @@ def cabins(tmp, bad):
     glass_top = np.interp(1300, rows[:, 0], rows[:, 2])
     if not 300 < glass_top < 520: bad.append(f'the window frame leans to {glass_top:.0f} mm at 1300 mm')
     if not gate['PASS']: bad.append(f"outlined door: {gate['why']}")
+    J, B = glbw.load(f'{tmp}/out.glb')
+    C, CT = G.cabin_of(J, B)
+    entry = next(n for n in J['nodes'] if n.get('name') == 'cabin')['extras']['entry']
+    start, count = entry['left']
+    # Expose a strip of daylight above the sill of one door.
+    foot = entry['profile'][0][0]
+    entry['bottom'] = max(entry['bottom'], foot + 70)
+    left = np.unique(CT[start:start+count])
+    C[left, 1] = np.maximum(C[left, 1], foot+48)
+    if G.entry_fault(J, C, CT) != 'left gap below the door card':
+        bad.append('a gap between the door backing and the sill passed')
     print(f'  ok   the door outline follows the painted lines within {worst:.0f} mm and stops at the sill line over the sill\'s own edge')
     for name, flags in (('one-sided', dict(one_sided=True)), ('unlined', dict(seams=False))):
         car('sedan', f'{tmp}/{name}.glb', **flags); rep, gate = fit(name, '--archetype', 'auto', '--door-outline')
@@ -169,9 +180,31 @@ def wheel(bad):
     print(f"  ok   its mesh passes the audit with {wide['spoke_gap_mm']} mm between spoke and caliper, and a wheel too thin for the caliper fails")
 
 
+def sockets(bad):
+    image = np.zeros((60, 60))
+    image[5:55, 5:55] = 1
+    image[12, 12] = 0
+    image[21:39, 21:39] = 0
+    d = optics.distances(image, 1)
+    if d[12,12] < 0 or d[29,29] > 0 or optics.distances(np.eye(50), 1) is not None:
+        bad.append('a socket lost a ring, kept a pinhole or recessed a speck')
+    # One square split in the UV map. Both copies of its diagonal must move
+    # exactly together, and the rest of the shell must not move.
+    p = np.array([[0,0,0], [8,0,0], [0,8,0], [0,8,0], [8,0,0], [8,8,0], [80,0,0]], dtype=float)
+    normal = np.tile([0.,0.,1.], (len(p),1))
+    x, y = np.mgrid[-8:17:2, -8:17:2]
+    samples = np.c_[x.ravel(), y.ravel(), np.zeros(x.size), np.full(x.size, 20.)]
+    moved = optics.recess(p, normal, np.array([[0,1,2], [3,4,5]]), samples)
+    expected = p.copy()
+    expected[:6,2] = -optics.DEPTH_MM
+    if not np.allclose(moved, expected):
+        bad.append('the socket split a UV cut, left a floating lamp or moved adjacent paint')
+    print('  ok   shallow sockets span UV cuts, reject specks and preserve holes in lamp rings')
+
+
 def main():
     bad = []; tmp = tempfile.mkdtemp(prefix='vw-details-')
-    try: archetype.selftest(); wheel(bad); cabins(tmp, bad)
+    try: archetype.selftest(); sockets(bad); wheel(bad); cabins(tmp, bad)
     finally: shutil.rmtree(tmp, ignore_errors=True)
     if bad: raise SystemExit('detailtest: ' + '\n  '.join(bad))
     print('detailtest ok')

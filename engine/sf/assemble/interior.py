@@ -195,7 +195,9 @@ def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None
             m['seam_rear_x'], m['seam_front_x'] = seams
             spec['opening'].update(rear=seams[0] / 1000, front=seams[1] / 1000)
     # A door that reaches under the floor needs a sill face to open off and a lining down to its own foot.
-    if outline and outline[0][0] < spec['opening']['bottom'] * 1000 - 20: spec['sill'] = outline[0][0] / 1000
+    if outline and outline[0][0] < spec['opening']['bottom'] * 1000 - 20:
+        spec['doorFoot'] = [v / 1000 for v in outline[0]]
+        spec['sill'] = spec['doorFoot'][0]
     kit = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'furnish.mjs')
     result = json.loads(subprocess.check_output([os.environ.get('VW_NODE', 'node'), kit], input=json.dumps(spec).encode()))
     parts = []
@@ -402,6 +404,11 @@ def pillar_lining(scene, glass, m, lining):
                     fit = np.polyval(np.polyfit(h[keep], g[keep, j, k], 2), h); keep = np.abs(g[:, j, k] - fit) < 30
                     if keep.sum() < 5: break
                 g[:, j, k] = fit
+        # Lap the edge of the lining under the rubber, including the gaps
+        # left by the glass classification at each end of the pillar.
+        for j in (0, 2):
+            edge = g[:, j] - g[:, 1]
+            g[:, j] += 14 * edge / np.maximum(1, np.linalg.norm(edge, axis=1, keepdims=True))
         out.append(g.tolist())
     return out
 
@@ -563,6 +570,7 @@ def main():
     ap.add_argument('--badge', help='brand id or picture for the steering wheel')
     ap.add_argument('--archetype', default='generic', choices=['generic', 'auto', 'sedan', 'coupe', 'hatch', 'suv', 'supercar'],
                     help='the cabin that fits any car, the one this body measures as, or one by name')
+    ap.add_argument('--surfaces', help='socket registration for the baked paint and joints')
     ap.add_argument('--door-outline', action='store_true', help="cut the front doors along the car's painted shut lines")
     o = ap.parse_args()
     t0 = time.time()
@@ -577,6 +585,21 @@ def main():
     P, N, U, T, rep = build(pos, tri, uv, mask, o.length_mm, sx, bool(o.badge), colour,
                             None if o.archetype == 'generic' else wheels, ground_of(wheels), None if o.archetype == 'auto' else o.archetype, o.door_outline)
     J2, blobs = add_cabin(J, B, P, N, U, T, rep, o.badge)
+    if o.surfaces:
+        import skin
+        view = J['images'][J['textures'][tex['index']]['source']]['bufferView']
+        blobs[view], pbr, rep['surfaces'] = skin.finish(colour, mask, pos, tri, uv, Frame(pos, o.length_mm, sx),
+                                                       rep['entry'], o.surfaces)
+        # Preserve an explicitly authored material map on reworked cars.
+        mat = J2['materials'][J2['meshes'][node['mesh']]['primitives'][0].get('material', 0)]
+        extras = mat.setdefault('extras', {})
+        if 'materialTexture' not in extras:
+            idx = len(J2['bufferViews'])
+            J2['bufferViews'].append(dict(buffer=0, byteLength=len(pbr)))
+            blobs[idx] = pbr
+            J2['images'].append(dict(bufferView=idx, mimeType='image/png', name='outside_material'))
+            J2['textures'].append(dict(source=len(J2['images'])-1))
+            extras['materialTexture'] = dict(index=len(J2['textures'])-1, extras=dict(usage='body-finish'))
     # glbw.save re-lays every view: the old ones from B, the new ones from `blobs`.
     glbw.save(o.out, J2, B, blobs)
     rep['ms'] = round((time.time() - t0) * 1000)

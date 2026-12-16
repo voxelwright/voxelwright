@@ -306,7 +306,7 @@ export function downsampleNormals({ width, height, normals }, maxSize) {
           r += normals[i] * w; g += normals[i + 1] * w; b += normals[i + 2] * w
         }
       }
-      const l = Math.hypot(r, g, b), o = (y * tw + x) * 3
+      const l = Math.sqrt(r * r + g * g + b * b), o = (y * tw + x) * 3
       if (l > 1e-6) { out[o] = r / l; out[o + 1] = g / l; out[o + 2] = b / l } else out[o + 2] = 1
     }
   }
@@ -339,9 +339,10 @@ export function packHusk(parts, manifest, options = {}) {
 
 /** Immutable geometry, image decodes and bindings live exactly as long as the pair.
  * A phone retry may change its near budget but must never inherit a desktop door cut. */
-export function packHuskPair(parts, manifest, options = {}) {
+export function packHuskPair(parts, manifest, options = {}, onDesktop) {
   const shared = {}
   const desktop = packVariant(parts, manifest, { ...options, variant: 'desktop', maxBytes: HUSK_RELEASE_MAX_FILE_BYTES }, shared)
+  onDesktop?.(desktop)
   const phone = packVariant(parts, manifest, { ...options, variant: 'phone' }, shared)
   return { desktop, phone }
 }
@@ -455,13 +456,22 @@ function packVariant(parts, manifest, options, shared) {
   const full = legacyTrim ? new Map((shared.level0 ??= buildLevels(base, HUSK_LEVELS.slice(0, 1))[0].parts)
     .map((p) => [p.name, { ...p, texels: base.find(q => q.name === p.name).texels }])) : null
   const from = full ? base.map((p) => p.kind === 'paint' && p.name !== 'outside' ? full.get(p.name) : p) : base
-  const built = buildLevels(from, levelSpecs)
+  // L2 and below have identical budgets and bindings. A legacy trim stack
+  // derives its phone paint from L0, so its input geometry is different.
+  const coarse = shared.coarse ??= new Map()
+  const built = levelSpecs.map(b => {
+    if (full || b.level < 2) return buildLevels(from, [b])[0]
+    if (!coarse.has(b)) coarse.set(b, buildLevels(from, [b])[0])
+    return coarse.get(b)
+  })
   if (built[0].level === 0) shared.level0 = built[0].parts.slice()
   const cuts = new WeakMap()
+  const far = shared.far ??= new WeakMap()
   function bind(part, level) {
-    if (level <= 1 && cuts.has(part)) return cuts.get(part)
+    const cache = level <= 1 ? cuts : far
+    if (cache.has(part)) return cache.get(part)
     const result = bindLevelPart(labels, part, part.index === baseIndex.get(part.name), { includeAnim: level <= 3, cut: level <= 1 })
-    if (level <= 1) cuts.set(part, result)
+    cache.set(part, result)
     return result
   }
   if (doors) built.forEach((L, li) => {
@@ -648,11 +658,12 @@ function publishPack({ outPath, bytes, gpu, variant }) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2)
-  let phoneOut = null, variant = 'desktop', bodySize = null, corePath = null, wheelId = null
+  let phoneOut = null, preview = null, variant = 'desktop', bodySize = null, corePath = null, wheelId = null
   const pos = []
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--phone') variant = 'phone'
     else if (args[i] === '--phone-out' && args[i + 1]) phoneOut = args[++i]
+    else if (args[i] === '--preview-desktop' && args[i + 1] && process.send) preview = args[++i]
     else if (args[i] === '--core' && args[i + 1]) { corePath = args[++i] }
     else if (args[i] === '--wheel-id' && args[i + 1]) { wheelId = args[++i] }
     else if (args[i] === '--body-size') {
@@ -683,8 +694,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (variant !== 'desktop' || resolve(phoneOut) === resolve(outPath)) throw new Error('--phone-out needs separate desktop and phone paths')
     const parts = readGlbParts(readFileSync(glbPath))
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    const pair = packHuskPair(parts, manifest, { source: glbPath.split('/').pop(), bodySize, wheelId })
-    for (const bytes of Object.values(pair)) checkEntry(decodeHuskPack(bytes).header)
+    const pair = packHuskPair(parts, manifest, { source: glbPath.split('/').pop(), bodySize, wheelId }, desktop => {
+      checkEntry(decodeHuskPack(desktop).header)
+      // The isolated workbench can draw the desktop file while we build
+      // the phone. Sending the bytes themselves blocks until Node can
+      // drain the pipe, after the synchronous packer returns.
+      if (preview) {
+        writeFileSync(preview, desktop, { flag: 'wx' })
+        process.send(true)
+      }
+    })
+    checkEntry(decodeHuskPack(pair.phone).header)
     prepared = { outPath, bytes: pair.desktop, gpu: huskGpuBytes(pair.desktop), variant }
     publishPack({ outPath: phoneOut, bytes: pair.phone, gpu: huskGpuBytes(pair.phone), variant: 'phone' })
   } else prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
