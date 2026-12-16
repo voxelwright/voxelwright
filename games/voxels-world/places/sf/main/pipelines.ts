@@ -33,7 +33,7 @@ import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest
 import { readPlaceAtmosphereExt } from '../../../../../engine/runtime/place-loader.ts'
 import { marcher, type Marcher } from '../../../../../engine/page/march.ts'
 import type { People } from '../../../../../engine/page/people.ts'
-import { environmentEffects, environmentLimits, parsePhase6GiQuery, phase6GiSpecFor, qualitySpecFor, type BudgetTier, type QualityFeatures, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
+import { environmentLimits, parsePhase6GiQuery, phase6GiSpecFor, qualitySpecFor, type BudgetTier, type QualityFeatures, type QualityProfile, type QualitySpec, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { PodiumHost } from '../../../../../engine/page/podium.ts'
@@ -105,6 +105,8 @@ export interface PipelinesDeps {
   readonly halfInitMax: readonly [number, number]
   readonly envProbeSize: EnvProbeSize
   readonly bootSpec: QualitySpec
+  /** Boot's tier, features and `?query` resolved once by `qualityProfileFor` (#1664). */
+  readonly bootProfile: QualityProfile
   readonly bootFastShade: boolean
   readonly bootAutotile: boolean
   readonly gtaoAlloc: boolean
@@ -151,6 +153,8 @@ export interface PipelinesDeps {
   readonly getPodiumActive: () => boolean
   readonly getActiveTier: () => QualityTier
   readonly getActiveFeatures: () => QualityFeatures
+  /** The live profile (`graphics.activeSpec`) once graphics exists, else boot's. */
+  readonly getActiveSpec: () => QualityProfile
   readonly getScale: () => number
   readonly getLost: () => boolean
   readonly getHour: () => number | null
@@ -405,6 +409,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     halfInitMax,
     envProbeSize,
     bootSpec,
+    bootProfile,
     bootFastShade,
     bootAutotile,
     gtaoAlloc,
@@ -445,7 +450,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const deferPass = { defer: !eagerAll }
   const wanted = environmentLimits(query, phone, hasCompute, stageWorkbench)
-  const effects = environmentEffects(bootSpec, bootFastShade, query, phone, wanted)
+  const effects = bootProfile.effects
   const upperWindowWanted = query.get('upperparallax') !== '0'
   let marchRef: Marcher | null = null
   const bootMirrors = deps.getActiveFeatures().mirrors && query.get('mirrors') !== '0'
@@ -463,7 +468,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     deferNonCritical: !eagerAll,
     bootMirrors,
     clusterExpected: deps.initialClusterLightsEnabled && hasCompute,
-    restirExpected: deps.restirAlloc && hasCompute && !phone && budgetTier !== 'xr' && restirParam !== '0',
+    restirExpected: restirAlloc && hasCompute,
     podium: getPodiumActive(),
     warmUnderwater: !stageWorkbench && !getPodiumActive() && !globalThis.VW_LANDING,
     eagerGtao,

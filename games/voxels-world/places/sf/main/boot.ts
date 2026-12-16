@@ -45,11 +45,13 @@ import {
   parseQualityTier,
   parseTier,
   qualityFeaturesOf,
+  qualityProfileFor,
   qualitySpecFor,
   QUALITY_SPECS,
   readResolutionPrefs,
   type BudgetTier,
   type QualityFeatures,
+  type QualityProfile,
   type QualitySpec,
   type QualityTier,
 } from '../../../../../engine/page/perf-mode.ts'
@@ -535,6 +537,8 @@ export interface BootWorldResult {
   readonly bootTier: QualityTier
   readonly bootFeatures: QualityFeatures
   readonly bootSpec: QualitySpec
+  /** Every tier, feature and query override resolved once (`qualityProfileFor`, #1664): what boot allocates and warms. */
+  readonly bootProfile: QualityProfile
   readonly MAIN_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly MOVER_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly applyMainBudget: (cur: Core) => void
@@ -982,32 +986,33 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const userSetSharpness = savedSharpness !== null || sharpPinned
   const userSetMotionBlur = savedBlurPref !== null
   const clusterLightsAsked = query.get('cluster_lights') !== '0'
-  const dynShadowsParam = query.get('dyn_shadows')
-  const dynShadowsAsked = dynShadowsParam !== null ? dynShadowsParam !== '0' : bootFeatures.shadows && !bootFeatures.fastShade && bootSpec.dynShadows
-  const skyLutAsked = query.get('sky_lut') !== '0'
-  const bootVolForced = !phone && bootFeatures.volumetrics && !bootFeatures.fastShade && !bootSpec.volumetrics
-  const volCloudsParam = query.get('vol_clouds')
-  const volCloudsAsked = volCloudsParam !== null ? volCloudsParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && (bootSpec.volClouds || bootVolForced)
-  const froxelFogParam = query.get('froxel_fog')
-  const froxelFogAsked = froxelFogParam !== null ? froxelFogParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && (bootSpec.froxelFog || bootVolForced)
+  // One owner (#1664): `qualityProfileFor` resolves every tier, feature and `?query` override once, and the
+  // allocations below read its answer instead of re-deriving defaults here, so what boot allocates is what the frame dispatches.
   const giParam = query.get('gi')
   const restirParam = query.get('restir')
   const gtaoParam = query.get('gtao')
   const fastShadeParam = query.get('fast_shade')
   const autotileParam = query.get('autotile')
   const splitReflParam = query.get('split_refl')
-  const bootGi = phone ? (bootFeatures.gi && !bootFeatures.fastShade && bootSpec.gi) : (bootFeatures.gi && !bootFeatures.fastShade)
-  const giAlloc = giParam === '1' || (giParam !== '0' && bootGi)
-  const bootRestir = bootGi && (phone ? bootSpec.restir : (bootFeatures.gi === bootSpec.gi ? bootSpec.restir : true))
-  const restirAlloc = restirParam === '1' || (restirParam !== '0' && bootRestir && budgetTier !== 'xr')
-  const gtaoFromFeatures = phone ? bootSpec.gtao : (bootFeatures.volumetrics === bootSpec.volumetrics ? bootSpec.gtao : bootFeatures.volumetrics)
-  const gtaoAlloc = gtaoParam === '1' || (gtaoParam !== '0' && gtaoFromFeatures && !bootFeatures.fastShade)
-  const sparseVisAlloc = bootSpec.sparseVis && (!bootFeatures.fastShade || phone)
-  const splitReflAlloc = splitReflParam !== '0' && bootSpec.splitRefl && bootFeatures.mirrors && !bootFeatures.fastShade
-  const bootFastShade = fastShadeParam === '1' ? true : fastShadeParam === '0' ? false : bootFeatures.fastShade
-  const bootAutotile = autotileParam === '1' ? true : autotileParam === '0' ? false : !bootFastShade
   const giOverride: boolean | null = giParam === '1' ? true : giParam === '0' ? false : null
   const restirOverride: boolean | null = restirParam === '1' ? true : restirParam === '0' ? false : null
+  const bootProfile = qualityProfileFor(bootTier, bootFeatures, {
+    phone, xr: budgetTier === 'xr', hasCompute, stageWorkbench, query, giOverride, restirOverride,
+  })
+  const dynShadowsParam = query.get('dyn_shadows')
+  const dynShadowsAsked = bootProfile.dynShadows
+  const skyLutAsked = query.get('sky_lut') !== '0'
+  const volCloudsParam = query.get('vol_clouds')
+  const volCloudsAsked = bootProfile.volClouds
+  const froxelFogParam = query.get('froxel_fog')
+  const froxelFogAsked = bootProfile.froxelFog
+  const giAlloc = bootProfile.gi
+  const restirAlloc = bootProfile.restir
+  const gtaoAlloc = bootProfile.gtao
+  const sparseVisAlloc = bootProfile.sparseVis
+  const splitReflAlloc = bootProfile.splitRefl
+  const bootFastShade = bootProfile.fastShade
+  const bootAutotile = bootProfile.autotile
   const halfInitMax: [number, number] = [Math.max(1, (renderMax[0] + 1) >> 1), Math.max(1, (renderMax[1] + 1) >> 1)]
   const clusterLightsEnabled = clusterLightsAsked && hasCompute
   const dynShadowsEnabled = dynShadowsAsked
@@ -1065,6 +1070,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     bootTier,
     bootFeatures,
     bootSpec,
+    bootProfile,
     MAIN_BUDGET,
     MOVER_BUDGET,
     applyMainBudget,

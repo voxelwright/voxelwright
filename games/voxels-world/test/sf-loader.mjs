@@ -159,6 +159,7 @@ const runUnitChecks = async () => {
     globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
 
     const { openPipelines } = await import('../places/sf/main/pipelines.ts')
+    const { qualityProfileFor } = await import('../../../engine/page/perf-mode.ts')
     const device = makeMockDevice(stepGate)
     const pipeStats = { declared: 0, stepped: 0, readyCalls: 0, syncAfterReady: 0, peakInFlightPostBoot: 1 }
     const gpu = {
@@ -201,13 +202,14 @@ const runUnitChecks = async () => {
       maxCanvasPixels: 1280 * 720, marchDetail: 1, autotile: false, dynShadows: false, dynShadowSize: 512,
       gtao: false, volClouds: false, froxelFog: false, froxelDims: [64, 32, 64], taaMeta: false,
     }
+    const bootProfile = qualityProfileFor('med', undefined, { query: new URLSearchParams(search) })
     const ctrl = await openPipelines({
       gpu, world,
       core: { memory: new WebAssembly.Memory({ initial: 1 }), ground_at: () => 0, paving_at: () => 0, feet_at: () => 0, edits_room: () => 0, world_edit: () => {}, world_kind: () => 0 },
       controls: {}, over: {}, query: new URLSearchParams(search), canvas: { width: 1280, height: 720 },
       pwa: { bindRadio() {} }, phone: false, stageWorkbench, podiumHost: undefined, hasCompute: true,
       budgetTier: 'desktop', renderMax: [1280, 720], initMax: [1280, 720], halfInitMax: [640, 360], envProbeSize: 64,
-      bootSpec, bootFastShade: false, bootAutotile: false, gtaoAlloc: false, giAlloc: false, sparseVisAlloc: false, splitReflAlloc: false, restirAlloc: false,
+      bootSpec, bootProfile, bootFastShade: false, bootAutotile: false, gtaoAlloc: false, giAlloc: false, sparseVisAlloc: false, splitReflAlloc: false, restirAlloc: false,
       taaAsked: false, dynShadowsAsked: false, skyLutAsked: false, volCloudsAsked: false, froxelFogAsked: false,
       initialUpscaleMode: 'off', initialTaaEnabled: false, initialClusterLightsEnabled: false, initialDynShadowsEnabled: false,
       initialSkyLutEnabled: false, initialVolCloudsEnabled: false, initialFroxelFogEnabled: false, initialGiOverride: null, initialRestirOverride: null,
@@ -215,7 +217,7 @@ const runUnitChecks = async () => {
       eagerGi: false, eagerRestir: false, eagerCluster: false, eagerGtao: false, eagerFog: false, eagerSpace: false, eagerNight: false,
       giParam: null, restirParam: null, farAsked: null, releasedPromise: Promise.resolve(null),
       earlyEye: [0, 20, 0], earlyYaw: 0, earlyPitch: 0, earlyFov: 60, applyOpeningFrustum() {},
-      getPodiumActive: () => false, getActiveTier: () => 'med', getActiveFeatures: () => bootSpec,
+      getPodiumActive: () => false, getActiveTier: () => 'med', getActiveFeatures: () => bootSpec, getActiveSpec: () => bootProfile,
       getScale: () => 1, getLost: () => false, getHour: () => 12, getFlames: () => new Float32Array(0), getBodies: () => 0,
       getPlayHooks: () => null, getPillars: () => null, getFirst: () => null, getSyncRadioTriggers: () => null,
     })

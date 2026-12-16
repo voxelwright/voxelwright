@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { environmentLimits, qualitySpecFor } from '../../../engine/page/perf-mode.ts'
+import { environmentLimits, qualityFeaturesOf, qualityProfileFor, qualitySpecFor } from '../../../engine/page/perf-mode.ts'
 import { createLazyOwner } from '../places/sf/main/lazy-owner.ts'
 import { buildWithLatestOptions, createLazyPasses, PASS_MODULES } from '../places/sf/main/lazy-passes.ts'
 
@@ -77,6 +77,7 @@ function rig({ tier = 'high', phone = false, query = new URLSearchParams(), hasC
       canvas: { width: 800, height: 400 }, hasCompute, budgetTier: phone ? 'phone' : 'desktop', giParam: null, restirParam: query.get('restir'),
       stageWorkbench: false, initMax: [1280, 720], renderMax: [1000, 500],
       getActiveTier: () => state.tier, getActiveFeatures: () => ({ fastShade: state.fastShade, gi: state.gi }), getScale: () => 1,
+      getActiveSpec: () => qualityProfileFor(state.tier, { ...qualityFeaturesOf(state.tier), fastShade: state.fastShade, gi: state.gi }, { phone, hasCompute, query }),
       getLost: () => state.lost, getUpscaleMode: () => state.mode,
       onUpscaleReady: (mode, enabled) => ready.push([mode, enabled]),
     },

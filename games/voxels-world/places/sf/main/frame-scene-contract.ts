@@ -19,7 +19,7 @@ import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { HeroPosed } from '../../../../../engine/page/hero-vehicle.ts'
 import type { Marcher, MarcherDrawExtra, OverlayTemporal, View } from '../../../../../engine/page/march.ts'
 import type { People, Person } from '../../../../../engine/page/people.ts'
-import type { BudgetTier, QualityFeatures, QualitySpec } from '../../../../../engine/page/perf-mode.ts'
+import type { BudgetTier, QualityFeatures, QualityProfile } from '../../../../../engine/page/perf-mode.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
 import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
@@ -84,7 +84,7 @@ export interface SceneRendererDeps {
   readonly clearPendingShaderProbe: () => void
   readonly getLost: () => boolean
   readonly getActiveFeatures: () => QualityFeatures
-  readonly getActiveSpec?: () => QualitySpec
+  readonly getActiveSpec: () => QualityProfile
   readonly getBudgetTier: () => BudgetTier
   readonly getUpscaleMode: () => UpscaleMode
   readonly getTaaEnabled: () => boolean
