@@ -688,7 +688,7 @@ try {
       const eye = [664000.03, 0, 520000]
       // Aim above the bottles (local y = 23). Straddle the room corner by
       // a quarter cell to clear the vertex depth bias without crossing a shelf.
-      async function sample(material, sunZ = -1, slope = 0, wall = 0, x = 0, day = 0.5, pane = 0) {
+      async function sample(material, sunZ = -1, slope = 0, wall = 0, x = 0, day = 0.5, pane = 0, translate = false) {
         const k = 1 / Math.hypot(slope, 1)
         const view = { eye, forward: [k*slope, 0, k], right: [k, 0, -k*slope], up: [0, 1, 0], tanHalf: 0.5 }
         const finish = material === 26 ? [40, 0.4, 0.4, 0.4] : [40, 0, 36, pane]
@@ -696,7 +696,9 @@ try {
           0.03 + x + 100*slope, material === 1 ? -9 : 0, 100, -material, 20, 0, 0, 1, 0, 18, 0, 0, 0, 0, -1, 830, ...finish,
         ]) })
         device.queue.writeBuffer(march.globals, 0, globals)
-        signs.prepare({ size }, view, [0, 0, sunZ], day, 0, null, { writeVelocity: true, ndcJitter: [0, 0] })
+        // A lateral step of 100/256 at depth 100 is exactly 1/256 UV.
+        const prevView = translate ? { ...view, eye: [eye[0] - 100 / 256, 0, eye[2]] } : view
+        signs.prepare({ size }, view, [0, 0, sunZ], day, 0, null, { writeVelocity: true, ndcJitter: [0, 0], prevView, prevAspect: 1 })
         const encoder = device.createCommandEncoder()
         const pass = encoder.beginRenderPass({
           colorAttachments: [colour, velocity].map(t => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })),
@@ -709,16 +711,20 @@ try {
         device.queue.submit([encoder.finish()])
         await copy.mapAsync(GPUMapMode.READ)
         const data = copy.getMappedRange()
-        const pixel = { rgb: [...new Uint8Array(data, 0, 3)], motion: [...new Uint16Array(data, 256, 2)] }
+        const pixel = { rgb: [...new Uint8Array(data, 0, 3)], motion: [...new Float16Array(data, 256, 2)] }
         copy.unmap()
         return pixel
       }
       const trim = await sample(15), back = await sample(15, 1), fascia = await sample(3)
       const sashes = []
-      for (const mat of [10,11]) {
-        sashes.push([await sample(mat,-1,0,0,7), await sample(mat,-1,0,0,7,0,250),
-          await sample(mat), await sample(mat,-1,0,0,19.5)])
+      for (const translate of [false, true]) {
+        for (const mat of [10, 11]) {
+          const sash = (x, day = 0.5, pane = 0) => sample(mat, -1, 0, 0, x, day, pane, translate)
+          sashes.push({ translate, glass: await sash(7), lit: await sash(7, 0, 250), rail: await sash(0), casing: await sash(19.5) })
+        }
       }
+      const movingTrim = await sample(15, -1, 0, 0, 0, 0.5, 0, true)
+      const movingRoom = await sample(1, -1, 20.1 / 27.25, 0, 0, 0.5, 0, true)
       // Seed the march depth buffer with opaque walls on either side of the 10 m rail.
       const occlusion = []
       for (const scale of [1, 2, 4]) {
@@ -942,7 +948,7 @@ try {
         device.queue.writeBuffer = write
         painter.paint = paint
       }
-      return { sashes, beforeAerial, diffuse, paneGaps, windowGlass, viewport, glint, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+      return { sashes, movingTrim, movingRoom, beforeAerial, diffuse, paneGaps, windowGlass, viewport, glint, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
         moving, movingFascia, staticOnly, shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
         fitted, reverted, waiting, restored, signReady, signPixels, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
     } finally {
@@ -959,10 +965,15 @@ try {
     `A retained sign sits 9.97 cells away and moves by 0.01 cells during fallback (got ${street.fallbackOffset}, ${street.fallbackMotion})`)
   check(street.signPixels.length === 3 && street.signPixels.every(n => n > 100 && n === street.signPixels[0]),
     `The fascia covers the same pixels before, during and after the fallback (got ${street.signPixels.join(', ')})`)
-  check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'The display rejects history and the trim keeps motion with half-float (2, 2)')
-  check(street.sashes.every(([glass, lit, rail, casing]) => glass.motion.every(v => v === 0x4000)
-    && [lit,rail,casing].every(p => p.rgb.some(v => v > 0) && p.motion.every(v => v === 0))),
-    'Reflective sash glass rejects history while fixed frames, rails and fully lit rooms keep pane motion')
+  // Allow one half-float step at 1/256 for the rasterized sash depth.
+  const follows = ({ motion: [x, y] }, translate) => y === 0 && (translate ? Math.abs(x - 1 / 256) <= 2 ** -18 : x === 0)
+  const rejects = p => p.motion.every(v => v === 2)
+  check(follows(trim, false) && follows(room, false), 'Stationary trim and the display both keep history')
+  check(follows(street.movingTrim, true) && rejects(street.movingRoom), 'In translation the display rejects history and trim follows its wall')
+  check(street.sashes.every(({ translate, glass, lit, rail, casing }) =>
+    (translate ? rejects(glass) : follows(glass, false)) &&
+    [lit, rail, casing].every(p => p.rgb.some(v => v > 0) && follows(p, translate))),
+    'Reflective sash glass rejects translation only, while fixed frames, rails and fully lit rooms keep pane motion')
   check(room.rgb.some(v => v > 0) && side.rgb.some(v => v > 0), 'Both sides of the display corner have visible colour')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
   const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)
