@@ -17,10 +17,13 @@ import { furnish, leather } from '../sf/interior-kit.mjs'
 import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../sf/husk-bindings.mjs'
-import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
+import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, normalsFromPng, packHusk, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
+import { carryNormals } from '../sf/normal-carry.mjs'
+import { settleTrim, turnedOver } from '../sf/trim-settle.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
-import { readPng, readPng16 } from '../sf/detail.mjs'
+import { readPng, readPng16, writePng } from '../sf/detail.mjs'
 import { assertHoodJoints } from './lib/hood-joint.mjs'
+import { chartJumps, lostSwatches, shadingDrift, wrongColour } from './lib/near-trim.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
 import { huskDrawPlan, huskDriverDoor } from '../page/husk-view.ts'
 
@@ -701,7 +704,7 @@ const faceSet = (index) => {
   assert.equal(phoneGpu.total - huskGpuBytes(phoneBytes).total, extra * (9 + 9) * 4, 'phone cap includes the nearest Intel paint vertices and frames')
   assert.equal(phonePack.header.variant, 'phone')
   assert.deepEqual(phonePack.levels.map((L) => L.level), [1, 2, 3, 4], 'phone variant omits L0 and keeps L1..L4')
-  assert.ok(phonePack.levels[0].triangles <= (15000 + 2000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)
+  assert.ok(phonePack.levels[0].triangles <= (23500 + 2000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)
   for (const t of phoneGpu.textureList) {
     assert.ok(t.width <= 1024 && t.height <= 1024, `phone texture ${t.name} capped at 1K (${t.width}x${t.height})`)
   }
@@ -737,6 +740,137 @@ const faceSet = (index) => {
   const v1Bytes = writeContainer(HUSK_MAGIC, v1Header, v1Sections)
   assert.throws(() => inspectHuskPackFile('rove.phone.bin', v1Bytes, { release: true }), /phone pack must declare levels and omit L0/)
   ok(`phone variant: L1..L4 (${phonePack.levels.map((L) => `L${L.level} ${L.triangles}`).join(', ')}), 1K textures, GPU ${(phoneGpu.total / 1e6).toFixed(2)} MB <= 30 MB (desktop was ${(deskGpu.total / 1e6).toFixed(2)} MB); over-budget & release-path validators pass`)
+}
+
+// ── The phone's nearest mesh keeps its colours (#1818): no body face across two charts, no small swatch dropped ──
+{
+  const { nodes, manifest } = bigCar({ panes: false })
+  // A dented shell with an even texture scale. Each quad joins the nearest of 1,600 jittered seeds, for charts with ragged
+  // borders like an unwrapped car's, and the charts are scattered over the atlas.
+  const side = 200, tiles = 40, jitter = (n) => (Math.sin(n * 127.1) * 43758.5453) % 1 * 2
+  const shell = nodes[0] = grid('outside', side, side, (u, v) => [-2.3 + 4.6 * u, 0.5 + 0.5 * Math.sin(v * Math.PI) + 0.02 * Math.sin(u * 40) * Math.sin(v * 30), -0.9 + 1.8 * v], { basePng: nodes[0].basePng })
+  const seeds = Array.from({ length: tiles * tiles }, (_, t) => [(t % tiles + 0.5) * 5 + jitter(t), (Math.floor(t / tiles) + 0.5) * 5 + jitter(t + 5000)])
+  const made = { positions: [], normals: [], uvs: [], indices: [] }, corners = new Map()
+  for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) {
+    let t = 0, near = Infinity
+    for (let y = Math.max(0, (j / 5 | 0) - 1); y <= Math.min(tiles - 1, (j / 5 | 0) + 1); y++) for (let x = Math.max(0, (i / 5 | 0) - 1); x <= Math.min(tiles - 1, (i / 5 | 0) + 1); x++) {
+      const [sx, sy] = seeds[y * tiles + x], d = Math.hypot(i + 0.5 - sx, j + 0.5 - sy)
+      if (d < near) { near = d; t = y * tiles + x }
+    }
+    const slot = (t * 171) % (tiles * tiles)
+    const ids = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([a, b]) => {
+      const x = i + a, y = j + b, key = `${t} ${x} ${y}`, k = y * (side + 1) + x
+      if (!corners.has(key)) {
+        corners.set(key, corners.size)
+        made.positions.push(...shell.positions.subarray(k * 3, k * 3 + 3)); made.normals.push(...shell.normals.subarray(k * 3, k * 3 + 3))
+        made.uvs.push((slot % tiles + 0.5 + (x - seeds[t][0]) / 24) / tiles, (Math.floor(slot / tiles) + 0.5 + (y - seeds[t][1]) / 24) / tiles)
+      }
+      return corners.get(key)
+    })
+    made.indices.push(ids[0], ids[1], ids[2], ids[0], ids[2], ids[3])
+  }
+  Object.assign(shell, { positions: new Float32Array(made.positions), normals: new Float32Array(made.normals), uvs: new Float32Array(made.uvs), indices: new Uint32Array(made.indices) })
+  // A 16 x 12 mm ribbed red badge on a wavy black grille, each one texel of a swatch atlas.
+  const flat = (part, u) => ({ ...part, uvs: part.uvs.map((_, i) => i % 2 ? 0.5 : u) })
+  const grille = flat(grid('lamp_finish', 60, 60, (u, v) => [2.3 + 0.01 * Math.sin(u * 60) * Math.sin(v * 60), 0.3 + 0.3 * v, -0.5 + u]), 0.25)
+  const badge = flat(grid('badge', 24, 6, (u, v) => [2.32 + 0.002 * (Math.round(u * 24) % 2), 0.4 + 0.012 * v, 0.2 + 0.016 * u]), 0.75)
+  const base = grille.positions.length / 3, join = (k) => Float32Array.from([...grille[k], ...badge[k]])
+  const swatches = new Uint8Array([10, 10, 12, 255, 200, 20, 30, 255])
+  nodes.push({ name: 'lamp_finish', positions: join('positions'), normals: join('normals'), uvs: join('uvs'),
+    indices: Uint32Array.from([...grille.indices, ...Array.from(badge.indices, (i) => i + base)]), basePng: writePng(2, 1, swatches) })
+  const read = readGlbParts(glb(nodes))
+  const desk = decodeHuskPack(packHusk(read, manifest)), phone = decodeHuskPack(packHusk(read, manifest, { variant: 'phone' }))
+  const spanning = ({ parts }) => {
+    const { vertex, index } = parts.find((p) => p.name === 'outside')
+    const chart = (i) => Math.floor(vertex[i * 9 + 6] * tiles) + tiles * Math.floor(vertex[i * 9 + 7] * tiles)
+    return index.filter((v, i) => i % 3 === 0 && (chart(v) !== chart(index[i + 1]) || chart(v) !== chart(index[i + 2]))).length
+  }
+  assert.equal(spanning(phone.levels[0]), 0, 'no phone body face spans two charts')
+  assert.deepEqual(lostSwatches(desk.levels[0], phone.levels[0]), [], 'the badge stays on the phone')
+  // The same shell under a budget as tight as a car's 60,000 faces are for a phone, with the guard off and on.
+  const parts = desk.parts.filter((p) => p.kind === 'paint').map((p) => ({ ...p, frame: null, texels: readPng(p.colourBytes) }))
+  const [loose, kept] = [0, 600].map((trim) => buildLevels(parts, [{ level: 1, body: 6000, trim }])[0])
+  assert.ok(spanning(loose) > 10, `the old reduction spans charts (${spanning(loose)} faces)`)
+  assert.equal(chartJumps(desk.levels[0], loose).faces, spanning(loose), 'the check that reads real packs finds the same faces')
+  assert.equal(spanning(kept), 0, 'the guarded one does not')
+  // A corner the full mesh does not have, as a door cut makes, pulled across the atlas.
+  const torn = { parts: kept.parts.map((p) => p.name === 'outside' ? { ...p, vertex: p.vertex.slice() } : p) }
+  const skin = torn.parts.find((p) => p.name === 'outside'), corner = skin.index[0] * 9
+  skin.vertex[corner + 6] = skin.vertex[corner + 6] > 0.5 ? 0.001 : 0.999
+  assert.ok(chartJumps(desk.levels[0], torn).faces > 0, 'a torn corner of no chart is found')
+  const plain = { parts: desk.parts.filter((p) => p.name === 'outside'), levels: [{ parts: desk.levels[0].parts.filter((p) => p.name === 'outside') }] }
+  assert.deepEqual([wrongColour(plain, plain).trim, wrongColour(plain, plain).shell], [0, 0], 'a car with no trim of its own has none wrong')
+  assert.equal(lostSwatches(desk.levels[0], loose).length, 1, 'the old reduction drops the badge')
+  assert.deepEqual(lostSwatches(desk.levels[0], kept), [], 'the guarded one keeps it')
+  ok(`the phone's nearest mesh: no face across charts and the 2 cm² badge kept; unguarded, ${spanning(loose)} faces span charts and the badge goes`)
+}
+
+// ── Lamp and trim sheets a millimetre apart come back in order after a reduction (#1818) ──
+{
+  // Seen from the front: the shell, a black surround 2.5 mm over it and a clear lens 1 mm over that. The near surround has risen 2 mm.
+  const plate = (name, x, size, colour, n = 6) => {
+    const vertex = [], index = []
+    for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) vertex.push(x, (i / n - 0.5) * size, (j / n - 0.5) * size, 1, 0, 0, 0.5, 0.5, 0)
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const a = i * (n + 1) + j; index.push(a, a + 1, a + n + 1, a + 1, a + n + 2, a + n + 1) }
+    return { name, kind: 'paint', vertex: new Float32Array(vertex), index: new Uint32Array(index), texels: { width: 1, height: 1, data: new Uint8Array([...colour, 255]) } }
+  }
+  const car = (surround) => [plate('outside', 0, 12, [20, 40, 160]), plate('lamp_finish', surround, 8, [5, 5, 5]), plate('lamp_optics', 0.14, 6, [200, 200, 205])]
+  const near = car(0.18), before = near.map((p) => p.vertex.slice()), [shell, surround, lens] = settleTrim(car(0.1), near)
+  const middle = (p) => p.vertex[(3 * 7 + 3) * 9]
+  assert.ok(middle(lens) > middle(surround), 'the lens is back over its surround')
+  assert.deepEqual(shell.vertex, before[0], 'the shell does not move')
+  assert.deepEqual(near.map((p) => p.vertex), before, 'and the parts handed in are left alone')
+  for (const [i, p] of [surround, lens].entries()) for (let k = 0; k < p.vertex.length; k++) assert.ok(Math.abs(p.vertex[k] - before[i + 1][k]) * 25 < 2.001, 'no corner moves over 2 mm')
+  const still = settleTrim(car(0.1), car(0.1))
+  assert.deepEqual(still.map((p) => p.vertex), car(0.1).map((p) => p.vertex), 'sheets in order stay where they are')
+  // The risen surround with a lip 0.25 mm deep across its middle. Pushing the surround back past the lip's foot would turn the lip over.
+  const lipped = car(0.18), v = [...lipped[1].vertex], foot = v.length / 9, index = [...lipped[1].index]
+  for (let i = 0; i < 7; i++) v.push(0.17, ...v.slice((21 + i) * 9 + 1, (21 + i) * 9 + 9))
+  for (let i = 0; i < 6; i++) index.push(21 + i, 22 + i, foot + i, 22 + i, foot + i + 1, foot + i)
+  lipped[1] = { ...lipped[1], vertex: new Float32Array(v), index: new Uint32Array(index) }
+  const set = settleTrim(car(0.1), lipped)[1]
+  for (let f = 0; f < index.length; f += 3) assert.ok(!turnedOver(lipped[1].vertex, set.vertex, set.index, f), `settling turned face ${f / 3} over`)
+  ok('a lamp surround that cut through its lens goes back behind it, the shell untouched and no face turned over')
+}
+
+// ── The phone's nearest mesh reflects like the full one (#1818): the normal map is carried to the corners that are left ──
+{
+  const { nodes, manifest } = bigCar({ panes: false })
+  // Panels parted by 4 cm grooves with steep walls, a few columns of the grid wide, so a reduced corner often comes from a groove's wall.
+  const gap = (u) => 0.04 * Math.exp(-((((u * 10) % 1 - 0.5) / 0.08) ** 2))
+  nodes[0] = grid('outside', 200, 200, (u, v) => [-2.3 + 4.6 * u, 0.5 + 0.5 * Math.sin(v * Math.PI) - gap(u), -0.9 + 1.8 * v], { basePng: nodes[0].basePng, normalPng: patternPng(512, 512, () => [128, 128, 255, 255]) })
+  const read = readGlbParts(glb(nodes))
+  const desk = decodeHuskPack(packHusk(read, manifest)), shell = desk.parts.find((p) => p.name === 'outside')
+  // Cut until corners stand for more than their own spot, as a whole car is at a phone's budget.
+  const full = { ...shell, frame: shell.frameData, texels: readPng(shell.colourBytes) }
+  const near = buildLevels([full], [{ level: 1, body: 500, trim: 1 }])[0].parts[0]
+  const pack = ({ bytes, meta }) => ({ parts: [{ name: 'outside', normalBytes: bytes, normalMap: meta }], levels: [{ parts: [{ ...near, frameData: near.frame }] }] })
+  const map = normalsFromPng(nodes[0].normalPng)
+  const before = shadingDrift(desk, pack(packNormals(map))), carried = shadingDrift(desk, pack(packNormals(carryNormals(full, near, map))))
+  assert.ok(before > 0.05, `the uncarried map turns panels (${(before * 100).toFixed(1)}%)`)
+  assert.ok(carried < 0.01, `the carried map does not (${(carried * 100).toFixed(1)}%)`)
+  const bare = { ...pack(packNormals(map)), parts: [{ name: 'outside' }] }
+  assert.deepEqual([shadingDrift(desk, bare), shadingDrift(bare, desk), shadingDrift(bare, bare)], [1, 1, 0], 'a map only one pack has is a fault')
+  // Texels that no one face owns, on a map two texels wide.
+  const mesh = (faces) => {
+    const vertex = [], frame = []
+    for (const { uvs, turn = 0 } of faces) uvs.forEach(([u, w], i) => {
+      vertex.push(i === 1 ? 1 : 0, i === 2 ? 1 : 0, 0, 0, 0, 1, u, w, 0)
+      frame.push(Math.cos(turn), 0, -Math.sin(turn), 0, 1, 0, Math.sin(turn), 0, Math.cos(turn))
+    })
+    return { vertex: new Float32Array(vertex), index: Uint32Array.from({ length: faces.length * 3 }, (_, i) => i), frame: new Float32Array(frame) }
+  }
+  const two = { width: 2, height: 1, normals: new Float32Array([0, 0, 1, 0.6, 0, 0.8]) }
+  const left = [[0, 0], [0.5, 0], [0, 2]], dot = [[0.75, 0.5], [0.75, 0.5], [0.75, 0.5]]
+  const point = mesh([{ uvs: left }, { uvs: dot }])
+  assert.deepEqual(carryNormals(point, point, two).normals, two.normals, 'a face that reads one texel keeps it')
+  const shared = [0, 1].map((flip) => {
+    const turns = flip ? [0, 0.7] : [0.7, 0]
+    const at = (t) => mesh(t.map((turn, i) => ({ uvs: left.map(([u, w]) => [u, w + (i === flip ? 0 : 0.01)]), turn })))
+    return carryNormals(at([0, 0]), at(turns), two).normals
+  })
+  assert.deepEqual(shared[0], shared[1], 'where two faces need different values, their order does not decide')
+  ok(`the phone's nearest mesh shades like the full one: ${(carried * 100).toFixed(2)}% of the body over 20° off, ${(before * 100).toFixed(1)}% with the map not carried`)
 }
 
 // ── Off by default: no import, no draw ──
@@ -796,11 +930,12 @@ const faceSet = (index) => {
 // The photographed opening must remain round even in a heavily reduced phone lamp.
 {
   const { nodes, manifest } = bigCar({ panes: false })
-  const n = 24
-  const lamp = grid('lamp_projector', n, 12, (u, v) => {
+  // More faces than the phone's whole trim budget, so the lamp must shrink around its pins.
+  const n = 24, rows = 240
+  const lamp = grid('lamp_projector', n, rows, (u, v) => {
     const radius = 0.02 + v * 0.023, angle = 2 * Math.PI * u
     return [1.96 + v * 0.014, 0.73 + radius * Math.cos(angle), 0.74 + radius * Math.sin(angle)]
-  }, { basePng: png(2, 2, [50, 50, 50, 255]), extras: { nearPins: Array.from({ length: n }, (_, i) => (n + 1) * 6 + i) } })
+  }, { basePng: png(2, 2, [50, 50, 50, 255]), extras: { nearPins: Array.from({ length: n }, (_, i) => (n + 1) * rows / 2 + i) } })
   const parts = readGlbParts(glb([...nodes, lamp]))
   const pack = decodeHuskPack(packHusk(parts, manifest, { variant: 'phone' }))
   const { vertex, index } = pack.levels[0].parts.find(p => p.name === lamp.name)
@@ -1186,6 +1321,21 @@ const faceSet = (index) => {
     const pack = decodeHuskPack(readFileSync(join(dir, file)))
     if (file === 'hoshi_wrt.bin' || file === 'hoshi_wrt.phone.bin') assertHoodJoints(pack)
     const kinds = pack.parts.map((p) => p.kind)
+    if (pack.header.variant === 'phone') {
+      const full = join(dir, file.replace('.phone.bin', '.bin'))
+      if (existsSync(full)) {
+        const desk = decodeHuskPack(readFileSync(full)), drift = shadingDrift(desk, pack), jumps = chartJumps(desk.levels[0], pack.levels[0])
+        assert.ok(jumps.cm2 < 50, `${file}: ${jumps.faces} body faces (${jumps.cm2.toFixed(0)} cm²) draw texels from between two charts`)
+        assert.deepEqual(lostSwatches(desk.levels[0], pack.levels[0]), [], `${file}: trim colours`)
+        // A pack at 3.3% drew a grey patch over the fuel door; one at 0.4% showed no such patch.
+        assert.ok(drift < 0.01, `${file}: ${(drift * 100).toFixed(1)}% of the body shades over 20° off the desktop pack`)
+        // Judged on frames: black wedges showed in the clear lamps at 2.6 % of the trim and above, none at 2.0 %. A black speck on the
+        // hood and stray lines on the windscreen came with 1.5 % of the body, and not with 1.4 %. A hole in the body counts here too.
+        const wrong = wrongColour(desk, pack)
+        assert.ok(wrong.trim < 0.025, `${file}: ${(wrong.trim * 100).toFixed(1)}% of the lamps and trim shows another colour`)
+        assert.ok(wrong.shell < 0.015, `${file}: ${(wrong.shell * 100).toFixed(2)}% of the body shows another colour`)
+      }
+    }
     // An uncut car (#1002) is one sealed body with its glass in the mask map: no cabin until its interior part comes.
     assert.ok(kinds.includes('paint') && (kinds.includes('cabin') || !kinds.includes('glass')), `${file}: outside, and a cabin behind cut panes`)
     for (const p of pack.parts) {

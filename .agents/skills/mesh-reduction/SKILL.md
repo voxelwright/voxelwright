@@ -63,6 +63,19 @@ source is a triangle soup with split normals.
 - **Do not use `reduceSoup`** (the repository's decimator): both parts are open shells, so it takes its uniform-grid clustering fallback,
   which welds the two sides of thin panels.
 - A normal bake has to be judged against the high mesh, not against the Blender reference: the reference has a bumper wedge and squiggles of its own.
+- **`Permissive` draws what lies between charts** (#1818, `engine/sf/husk-pack.mjs`). It lets a collapse cross a UV seam, and the triangle
+  then samples everything between the two charts: blue paint in black inserts. 398 faces, 1,602 cm² on the Hoshi's phone mesh. Use it
+  only below the count where the mesh stalls without it.
+- **A reduced mesh needs its normal map rewritten** (#1818, `engine/sf/normal-carry.mjs`). A collapse keeps the corner's old normal, so a
+  corner from a groove tilts the whole panel it ends up on. With the full mesh's map 5.8% of the Hoshi's body shaded over 20 degrees off,
+  0.4% after the rewrite. Recomputing the corner normals instead barely helped.
+- **A flat-coloured swatch is the cheapest thing to collapse.** Trim that takes its colour from one texel has no UV error to slow a collapse,
+  so whole badges go first. Lock the smallest swatches.
+- **Thin sheets change places** (#1818, `engine/sf/trim-settle.mjs`). A lens, its black surround and the paint lie about a millimetre apart, and
+  a reduction moves each by as much, so black wedges cut through clear lamps. More triangles did not cure it: at 11,500 for the trim 3.7% of
+  it still showed the wrong colour, 2.9% when cut from the full level and not from the GLB, under 2% once corners moved back into order.
+- **Give trim and shell their own weights.** Loose normals (0.03) suit trim, but on the shell they left a black speck on the hood and stray
+  lines on the windscreen.
 
 ## Measured, one process (December 8, 2026)
 

@@ -27,7 +27,7 @@ The legacy Gen 2 curve-sliced HMS1 baking scripts and per-car cut specs were ret
 
 ## Checks
 
-Review the paired export from `husk-pack.mjs --phone-out`. A desktop file over 25 MiB needs a smaller exterior normal map, which can change reflections. Inspect both badges, including rear plate clearance, and photograph each door alone and together with `workbench.mjs shot --doors leftRad,rightRad` on the actual export.
+Review the paired export from `husk-pack.mjs --phone-out`. A desktop file over 25 MiB needs a smaller exterior normal map, which can change reflections. The phone file starts at its own near mesh (`HUSK_VARIANTS.phone.near`). Compare it with the desktop file from the `close-side`, `close-rear`, `close-front-left`, `front` and `rear` presets, since the three-quarter view hides most of the car. Inspect both badges, including rear plate clearance, and photograph each door alone and together with `workbench.mjs shot --doors leftRad,rightRad` on the actual export.
 
 - `node engine/test/factory.mjs` — Car Factory workflow, runner, queue, and MCP checks.
 - `node engine/test/husk-pack.mjs` and `node engine/test/husk-car.mjs` — HSK1 pack round-trip and runtime decoding.

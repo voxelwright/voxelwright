@@ -201,7 +201,7 @@ Why a mesh (December 11, 2026, PR #1382; matched Cycles renders from fixed world
 | mesh at the decal's sites | 55 deg up | squash 0.61 | 0% / 0% | — | — |
 | mesh on its own mount (shipped) | 3.6 deg | 132 mm | 0% / 0% | — | 126.10 MB |
 
-The shipped badge on the Rove: front 132 mm at 582 mm up on the grille, its plinth 32 mm deep, pitched 3.9 deg down; rear 132 mm at 721 mm on the tailgate, 1.0 mm deep. 6,336 triangles, 0.72 s. The phone pack is 19.72 MB GPU (cap 30 MB).
+The shipped badge on the Rove: front 132 mm at 582 mm up on the grille, its plinth 32 mm deep, pitched 3.9 deg down; rear 132 mm at 721 mm on the tailgate, 1.0 mm deep. 6,336 triangles, 0.72 s. The phone pack was 19.72 MB GPU (cap 30 MB) before the near mesh got its own budget (#1818).
 
 Geometry. In the badge's plane the icon's alpha edge (a signed distance, upsampled 4x) gives rings at 0, 1.1 and 2.2 mm inside the edge and a 7 mm fill; their Delaunay triangles inside the edge are the face. Its height is 1.2 + 1.4 sin(pi/2 d / 2.2) mm, so the edge rolls over like a pressed badge and highlights run round it; the face's normals are that surface's own, with no normal map. The outline drops as a chrome wall to the badge's back, then as the plinth to 1.5 mm behind the body under each outline point.
 
