@@ -97,7 +97,8 @@ const B_SUN = 19
 const B_OTHER = 20
 const BUCKET_COUNT = GPU_PASS_KEYS.length
 
-export interface GpuPassBreakdown {
+/** Only full mode accounts for every bucket. In clock and none modes null means unmeasured. */
+export interface GpuPassBreakdown extends Record<GpuPassKey, number | null> {
   /** Whether WebGPU `timestamp-query` is supported on this device. */
   supported: boolean
   /** Active profiling mode: `'full'` (all passes stamped), `'clock'` (round-robin clock subset), or `'none'`. */
@@ -110,32 +111,15 @@ export interface GpuPassBreakdown {
   spanMs: number
   /** Count of passes stamped in the latest completed GPU frame (0 when unavailable). */
   stampedPasses: number
-  marchVis: number
-  marchShade: number
-  gtao: number
-  froxelFog: number
-  volClouds: number
-  water: number
-  /** Standalone hero/husk passes (`husk-gpu-cull`, `gpu-indirect-cull`, `hero-aux`, `husk-aux`, `podium-refl-scene`, `hero-shader-probe`); opaque body draws inside TBDR-merged `overlay-tbdr` are accounted under `overlays`. */
-  heroMesh: number
-  glow: number
-  taa: number
-  groundTrails: number
-  windField: number
-  brickSurface: number
-  optics: number
-  overlays: number
-  gi: number
-  restir: number
-  dynShadows: number
-  clusterLights: number
-  skyLut: number
-  sun: number
-  other: number
+  /** Clock-only combined beam, visibility and shading span, including nested passes. Never add to buckets. */
+  marchSpan: number | null
+  /** Submission to fence callback, including browser scheduling. Independent of GPU timestamp support. */
+  queueWaitMs: number | null
+  gpuInFlight: number
 }
 
-/** Creates a zero-initialized `GpuPassBreakdown` with monomorphic key order. */
 export function createGpuPassBreakdown(supported = false, mode: GpuPassMode = 'none'): GpuPassBreakdown {
+  const initial = mode === 'full' ? 0 : null
   return {
     supported,
     mode,
@@ -143,27 +127,30 @@ export function createGpuPassBreakdown(supported = false, mode: GpuPassMode = 'n
     marchMs: 0,
     spanMs: 0,
     stampedPasses: 0,
-    marchVis: 0,
-    marchShade: 0,
-    gtao: 0,
-    froxelFog: 0,
-    volClouds: 0,
-    water: 0,
-    heroMesh: 0,
-    glow: 0,
-    taa: 0,
-    groundTrails: 0,
-    windField: 0,
-    brickSurface: 0,
-    optics: 0,
-    overlays: 0,
-    gi: 0,
-    restir: 0,
-    dynShadows: 0,
-    clusterLights: 0,
-    skyLut: 0,
-    sun: 0,
-    other: 0,
+    marchSpan: null,
+    queueWaitMs: null,
+    gpuInFlight: 0,
+    marchVis: initial,
+    marchShade: initial,
+    gtao: initial,
+    froxelFog: initial,
+    volClouds: initial,
+    water: initial,
+    heroMesh: initial,
+    glow: initial,
+    taa: initial,
+    groundTrails: initial,
+    windField: initial,
+    brickSurface: initial,
+    optics: initial,
+    overlays: initial,
+    gi: initial,
+    restir: initial,
+    dynShadows: initial,
+    clusterLights: initial,
+    skyLut: initial,
+    sun: initial,
+    other: initial,
   }
 }
 
@@ -567,6 +554,7 @@ export function createFrameCost(opts: {
       const marchCore = passSmoothMs[B_MARCH_VIS] + passSmoothMs[B_MARCH_SHADE] + passSmoothMs[B_GTAO] + passSmoothMs[B_GI] + passSmoothMs[B_RESTIR]
       out.supported = true
       out.mode = on ? 'full' : 'none'
+      out.marchSpan = null
       out.marchVis = marchVis
       out.marchShade = marchShade
       out.gtao = gtao

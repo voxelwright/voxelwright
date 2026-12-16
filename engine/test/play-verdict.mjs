@@ -93,12 +93,13 @@ function governorSays(g, scale) {
  *   targetFps  the frame rate the session aimed at (`engine.graphics.resolution.target`); 60 when not said
  *   samples    `[{ gpuMs, scale, governor: { role, scale, floor, shed }, laps: { draw, street, ... } }]`, one a second or so
  *   stalls     `frame_stall` anomaly details (`{ gapMs, gpuMs, rawCpuMs, laps, scale }`): what a report carries of its frames
+ *   pipelines  Live gate registry snapshot. Historical reports may omit it.
  *   pace       `{ evenShareByItsSecond, evenShare, usualGapMs, refreshMs }` (`evenShares`, play-gate.mjs `paceOf`),
  *              where the session kept its gaps: a report a player sent does not, and `even` is then not judged. (A
  *              run kept before the share by its second was is judged on `evenShare`, the whole run's.)
  * Returns `{ ok, failures: [{ rule, message }], facts }`; `failures` is empty only when every rule held.
  */
-export function judgePlay({ summary, targetFps = 60, samples = [], stalls = [], pace = null, bounds = PLAY_BOUNDS } = {}) {
+export function judgePlay({ summary, targetFps = 60, samples = [], stalls = [], pace = null, pipelines, bounds = PLAY_BOUNDS } = {}) {
   const failures = []
   const fail = (rule, message) => failures.push({ rule, message })
   const target = num(targetFps) && targetFps > 0 ? targetFps : 60
@@ -107,6 +108,10 @@ export function judgePlay({ summary, targetFps = 60, samples = [], stalls = [], 
   const frames = num(s.frames) ?? 0, durationS = num(s.durationS) ?? 0
   const facts = { targetFps: target, budgetMs: r1(budgetMs), frames, durationS, fpsP50: num(s.fpsP50), fpsP95: num(s.fpsP95), worstGapMs: num(s.worstGapMs), stalls: num(s.stalls) }
 
+  if (pipelines !== undefined) {
+    const message = judgePlayCompiles(pipelines)
+    if (message) fail('pipeline-compile', message)
+  }
   if (frames < bounds.minFrames || durationS < bounds.minSeconds) {
     fail('evidence', `only ${frames} frames over ${durationS} s: not a session to judge (needs ${bounds.minFrames} frames and ${bounds.minSeconds} s), and a run that measured nothing is not a pass`)
     return { ok: false, failures, facts }
@@ -288,20 +293,19 @@ export function sayHuskLoad(v) {
   return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} (${f.gapRule ?? '-'}) · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars · longest husk upload call ${f.callWorstMs ?? '-'} ms${f.callWorst ? ` (${f.callWorst})` : ''} · worst frame burst ${f.frameWorstMs ?? '-'} ms (${f.frameWorstCalls} calls)${f.decodes ? ` · textures decoded ${f.decodes.worker} in the worker, ${f.decodes.thread} on the page's thread${f.decodes.fellBack ? ` (${f.decodes.fellBack} after the worker failed)` : ''}` : ''}`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
 }
 
-/** One line a failure, for a console. */
 /**
- * On a phone profile, every pipeline compile in play after the loader fails a run (#1736): one held an iPhone's frames
- * for up to a second. `pipelines` is the page's `pipelineRegistry()` snapshot; `playCompilesStarted` counts requests
- * or starts after the loader (idle, failed and unfinished compiles too). No count fails: it cannot rule compiles out.
- * Returns null when the run passes this rule, else the reason.
+ * Every profile requires zero pipeline requests after loader handoff, including idle, failed
+ * and unfinished work. The older late count only covers completed, non-idle compiles.
  */
-export function judgePhoneCompiles(profileName, pipelines) {
-  if (!String(profileName).startsWith('phone')) return null
-  if (typeof pipelines?.playCompilesStarted !== 'number') {
+export function judgePlayCompiles(pipelines) {
+  const started = pipelines?.playCompilesStarted
+  const late = pipelines?.latePipelineCompiles ?? 0
+  if (!Number.isSafeInteger(started) || started < 0) {
     return 'no compile telemetry: the page does not report pipelineRegistry().playCompilesStarted, so compiles in play cannot be ruled out'
   }
-  if (pipelines.playCompilesStarted === 0) return null
-  return `${pipelines.playCompilesStarted} pipeline compile(s) in play after the loader (${pipelines.playCompilesPending ?? '?'} unfinished): ${(pipelines.playCompileLabels ?? []).join(', ')}`
+  if (started === 0 && late === 0) return null
+  const labels = new Set([...(pipelines.playCompileLabels ?? []), ...(pipelines.lateCompiles ?? []).map(c => c.label)])
+  return `${Math.max(started, late)} pipeline compile(s) in play after the loader (${pipelines.playCompilesPending ?? '?'} unfinished): ${[...labels].join(', ') || 'labels unavailable'}`
 }
 
 export function sayVerdict(verdict, label = 'play') {
@@ -341,12 +345,11 @@ if (isMain) {
   const by = Object.fromEntries(reported.map((one) => [one.name, judgeReport(one)]))
 
   // A compile in play on a phone fails the run, counted from its request: idle, failed and unfinished ones too (#1736).
-  check(judgePhoneCompiles('phone-landscape', { latePipelineCompiles: 0, playCompilesStarted: 2, playCompilesPending: 1, playCompileLabels: ['hw-ui-cover-blend', 'gtao-horizon-vis'] })?.includes('hw-ui-cover-blend'),
+  check(judgePlayCompiles({ latePipelineCompiles: 0, playCompilesStarted: 2, playCompilesPending: 1, playCompileLabels: ['hw-ui-cover-blend', 'gtao-horizon-vis'] })?.includes('hw-ui-cover-blend'),
     'a phone run with an idle or unfinished compile in play fails, though latePipelineCompiles is 0')
-  check(/no compile telemetry/.test(judgePhoneCompiles('phone', { latePipelineCompiles: 0 }) ?? ''), 'a phone run without compile telemetry fails instead of passing')
-  check(/no compile telemetry/.test(judgePhoneCompiles('phone', null) ?? ''), 'a phone run with no pipeline registry fails')
-  check(judgePhoneCompiles('phone', { playCompilesStarted: 0, playCompilesPending: 0, playCompileLabels: [] }) === null, 'a phone run with no compile in play passes this rule')
-  check(judgePhoneCompiles('desktop', null) === null, 'desktop runs are not judged on compiles')
+  check(/no compile telemetry/.test(judgePlayCompiles({ latePipelineCompiles: 0 }) ?? ''), 'a phone run without compile telemetry fails instead of passing')
+  check(/no compile telemetry/.test(judgePlayCompiles(null) ?? ''), 'a phone run with no pipeline registry fails')
+  check(judgePlayCompiles({ playCompilesStarted: 0, playCompilesPending: 0, playCompileLabels: [] }) === null, 'a phone run with no compile in play passes this rule')
   check(by['desktop-ultra-night-16fps'].failures.some((x) => x.rule === 'rate' && /GPU-bound: 54\.7 ms/.test(x.message)), 'the 16 fps desktop session is named GPU-bound, with its GPU time')
   check(by['desktop-ultra-night-16fps'].failures.some((x) => x.rule === 'thread' && /`draw`/.test(x.message)), 'its 211 ms `draw` lap is named')
   check(rules(by['phone-min-59fps-with-freezes']).includes('freeze') && !rules(by['phone-min-59fps-with-freezes']).includes('rate'), 'a session at 59 fps with a 3.8 s freeze fails on the freeze, not on its rate')
@@ -354,6 +357,14 @@ if (isMain) {
   // A smooth session passes: 60 s at 60 fps, a GPU inside its budget, no lap of note.
   const smoothSamples = Array.from({ length: 60 }, () => ({ gpuMs: 9.5, scale: 0.85, governor: { role: 'drive', scale: 0.85, floor: 0.5, shed: 0 }, laps: { draw: 2.1, street: 1.4 } }))
   const smooth = { summary: { durationS: 60, frames: 3590, fpsP50: 60, fpsP95: 58, worstGapMs: 41, stalls: 0 }, targetFps: 60, samples: smoothSamples }
+  const desktop = pipelines => judgePlay({ ...smooth, pipelines })
+  check(rules(desktop(null)) === 'pipeline-compile', 'a desktop run needs compile telemetry')
+  check(desktop({ playCompilesStarted: 0 }).ok, 'a desktop run without compiles passes')
+  const late = desktop({ playCompilesStarted: 2, latePipelineCompiles: 1, playCompileLabels: ['dust', 'pieces'] })
+  check(rules(late) === 'pipeline-compile' && late.failures[0].message.includes('dust, pieces'),
+    'the desktop gate names completed and unfinished pipelines even on a smooth run')
+  check(rules(desktop({ playCompilesStarted: 0, latePipelineCompiles: 1 })) === 'pipeline-compile',
+    'a contradictory zero request count cannot hide a late compile')
   check(judgePlay(smooth).ok, 'a smooth minute at 60 fps passes')
   check(judgePlay({ summary: { durationS: 60, frames: 1795, fpsP50: 30, fpsP95: 29, worstGapMs: 52, stalls: 0 }, targetFps: 30 }).ok, 'a locked 30 that holds passes against its own target')
   check(!judgePlay({ summary: { durationS: 60, frames: 1795, fpsP50: 30, fpsP95: 29, worstGapMs: 52, stalls: 0 }, targetFps: 60 }).ok, 'the same 30 fps fails a session that aimed at 60')

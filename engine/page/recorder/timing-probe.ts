@@ -2,7 +2,7 @@
 // Keeps steady-state per-frame sampling allocation-free via pre-allocated Float32Array rings and hoisted stall handler.
 import type { GovernorFacts, RecorderDeps } from '../recorder.ts'
 import { r1, r2, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
-import { blameWindow, type FrameSample } from '../stall-blame.ts'
+import { blameWindow, type FrameSample, type StallCulprit } from '../stall-blame.ts'
 
 export const GAPS_MAX = 600
 export const STALL_MS = 150
@@ -48,6 +48,15 @@ export function selectKth(a: Float32Array, n: number, k: number): number {
 const governorOf = (g: GovernorFacts | null | undefined): GovernorFacts | null =>
   g ? { role: String(g.role).slice(0, 24), scale: r2(g.scale), floor: r2(g.floor), shed: g.shed } : null
 
+/** One outstanding fence per loop. Depth counts frames submitted before its callback. */
+export interface QueueSample {
+  startMs: number
+  endMs: number | null
+  depth: number
+}
+type TimingCulprit = Omit<StallCulprit, 'kind'> & { kind: StallCulprit['kind'] | 'gpu-queue' }
+type TimingSample = FrameSample & { readonly queue?: QueueSample }
+
 export interface TimingProbeOptions {
   startedMs: number
   settings: RecorderDeps['settings']
@@ -66,7 +75,7 @@ export interface TimingProbe extends RecorderProbe {
     gapMs: number,
     now: number,
     p: ReturnType<RecorderDeps['perf']>,
-    rawPerf?: FrameSample,
+    rawPerf?: TimingSample,
   ): void
   pauseChanged(paused: boolean, at: number): void
   suppressHidden(untilMs: number, hidden: boolean): void
@@ -127,7 +136,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     stallMs: number,
     endMs: number,
     p: ReturnType<RecorderDeps['perf']>,
-    rawPerf?: FrameSample,
+    rawPerf?: TimingSample,
     frameGapMs = stallMs,
   ) => {
     stalls++
@@ -152,18 +161,37 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     // The gap is between frame timestamps (`now`), so it is blamed over exactly that span, not up to the call.
     // Choose from the full ring before truncating the report. Parallel
     // async compiles can otherwise crowd a blocking call out of the top four.
-    const culprits = blameWindow(endMs - stallMs, endMs, Infinity)
+    const culprits: TimingCulprit[] = blameWindow(endMs - stallMs, endMs, Infinity)
     const outsideFrameMs = measured ? Math.max(0, stallMs - (rawCpuMs ?? 0)) : undefined
-    // An ordinary lap cannot account for a gap spent mostly outside the callback.
-    // Prefer a named operation covering most of the broader lap or browser long task.
-    const blocking = culprits.filter(c => c.kind !== 'async-compile')
-    if (culprits.length > 4) culprits.length = 4
-    const broadestMs = Math.max(longestMs, blocking[0]?.overlapMs ?? 0)
+    const queue = rawPerf?.queue
+    let queueWaitMs: number | undefined
+    if (queue && queue.depth > 0) {
+      // A delayed callback also includes browser scheduling. Clip to this gap for blame, keep
+      // full latency (or elapsed time for a pending fence) separately, never as a CPU lap.
+      const end = queue.endMs ?? endMs
+      const overlap = Math.min(end, endMs) - Math.max(queue.startMs, endMs - stallMs)
+      if (overlap >= 1) {
+        queueWaitMs = r1(end - queue.startMs)
+        culprits.push({ kind: 'gpu-queue', name: queue.endMs === null ? 'pending' : 'fence', ms: queueWaitMs, overlapMs: r1(overlap) })
+        culprits.sort((a, b) => b.overlapMs - a.overlapMs)
+      }
+    }
+    // A promise can span unrelated blocking work. Prefer a measured block or frame lap,
+    // then the longest async overlap. A routine short fence cannot explain an external stall.
+    const blocking = culprits.filter(c => c.kind !== 'async-compile' && c.kind !== 'gpu-queue')
+    const wait = culprits.find(c => c.kind === 'async-compile' || (c.kind === 'gpu-queue' && c.overlapMs > (outsideFrameMs ?? stallMs) / 2))
+    const broadestMs = Math.max(longestMs, blocking[0]?.overlapMs ?? 0, wait?.overlapMs ?? 0)
     const specific = blocking.find(c => c.kind !== 'longtask' && c.overlapMs > broadestMs / 2)
     const top = specific ?? blocking[0]
     const frameLeads = !specific && longestMs > (outsideFrameMs ?? 0) && longestMs >= (top?.overlapMs ?? 0)
-    const culprit = frameLeads ? `frame ${longestLap}` : top ? `${top.kind} ${top.name}` : 'unknown'
-    const overlapMs = frameLeads ? longestMs : top?.overlapMs
+    // A small upload or worker message does not outweigh a wait spanning the gap.
+    const lead = wait && wait.overlapMs > 2 * (top?.overlapMs ?? 0) ? wait : top
+    if (culprits.length > 4) {
+      if (!frameLeads && lead && culprits.indexOf(lead) >= 4) culprits[3] = lead
+      culprits.length = 4
+    }
+    const culprit = frameLeads ? `frame ${longestLap}` : lead ? `${lead.kind} ${lead.name}` : 'unknown'
+    const overlapMs = frameLeads ? longestMs : lead?.overlapMs
     opts.pushAnomaly(
       'frame_stall',
       'medium',
@@ -172,6 +200,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
         ...(frameGapMs > stallMs ? { frameGapMs: r1(frameGapMs) } : {}),
         gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
         culprit,
+        ...(queueWaitMs !== undefined && queue ? { queueWaitMs, gpuInFlight: queue.depth } : {}),
         ...(outsideFrameMs !== undefined ? { outsideFrameMs: r1(outsideFrameMs) } : {}),
         ...(longestLap ? { longestLap } : {}),
         ...(culprits.length ? { culprits } : {}),
@@ -189,7 +218,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
 
   const measureActive = (
     ms: number, end: number, frameGapMs: number,
-    p: ReturnType<RecorderDeps['perf']>, rawPerf?: FrameSample,
+    p: ReturnType<RecorderDeps['perf']>, rawPerf?: TimingSample,
   ) => {
     if (ms > worstGapMs) worstGapMs = ms
     if (ms > STALL_MS && end - opts.startedMs > 3000) recordFrameStall(ms, end, p, rawPerf, frameGapMs)

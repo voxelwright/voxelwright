@@ -25,6 +25,7 @@ import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import { FrameTimeline } from '../../../../../engine/page/stall-blame.ts'
+import type { QueueSample } from '../../../../../engine/page/recorder/timing-probe.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
@@ -228,8 +229,23 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let gpuFenceArmed = false
   let gpuSubmitSeq = 0
   let gpuFenceSeq = 0
-  const onGpuFenceDone = () => { gpuFenceArmed = false; gpuInFlight = Math.max(0, gpuSubmitSeq - gpuFenceSeq) }
-  const onGpuFenceErr = () => { gpuFenceArmed = false; gpuInFlight = 0 }
+  // The recorder reads the previous submission before this frame submits. Reuse its
+  // fence and scratch slot, including on devices where the clock readback is the fence.
+  const queue: QueueSample = { startMs: 0, endMs: null, depth: 0 }
+  let queueWaitMs: number | null = null
+  const beginFence = (now: number) => {
+    gpuFenceSeq = gpuSubmitSeq
+    queue.startMs = now
+    queue.endMs = null
+    queue.depth = 1
+  }
+  const finishFence = () => {
+    queue.endMs = performance.now()
+    queue.depth = gpuSubmitSeq - gpuFenceSeq + 1
+    queueWaitMs = queue.endMs - queue.startMs
+  }
+  const onGpuFenceDone = () => { finishFence(); gpuFenceArmed = false; gpuInFlight = gpuSubmitSeq - gpuFenceSeq }
+  const resetFence = () => { queue.depth = 0; gpuFenceArmed = false; gpuInFlight = 0 }
 
   const sunRoom: SunRoomStats = {
     tileMs: 1,
@@ -254,7 +270,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
 
   let frames = 0
-  const gpuTimes = createGpuTimes({ deps, clock, sunRoom, onReadbackDone: () => { gpuInFlight = 0 } })
+  const gpuTimes = createGpuTimes({ deps, clock, sunRoom, onReadbackDone: resetFence, onReadbackSuccess: finishFence })
   const { frameCost } = gpuTimes
   /** Frames drawn since the page began, and the display's time of the last one, ms. */
   let drawnFrames = 0, drawnAt = 0
@@ -279,7 +295,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   // The pace probe keeps inclusive draw timings. The flight recorder needs disjoint
   // intervals on the browser clock so it can clip each lap to the actual stalled gap.
   const timeline = new FrameTimeline()
-  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps, timeline }
+  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps, timeline, queue }
   const recordLastFramePerf = (rawMs: number, fullFrame: boolean) => {
     lastRawCpuMs = rawMs
     lastLaps.steer = laps.steer ?? 0
@@ -1222,16 +1238,19 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         device.queue.submit([readback.finish()])
       }
       frameCost?.submitted()
+      const seq = ++gpuSubmitSeq
       if (clock) {
         // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
+        if (timed) beginFence(uiBegan)
+        else if (clock.busy) queue.depth++
         gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
       } else if (typeof device.queue.onSubmittedWorkDone === 'function') {
-        const seq = ++gpuSubmitSeq
         if (!gpuFenceArmed && (frameMs > budget * 0.85 || (seq & 3) === 0)) {
           gpuFenceArmed = true
-          gpuFenceSeq = seq
-          void device.queue.onSubmittedWorkDone().then(onGpuFenceDone, onGpuFenceErr)
+          beginFence(performance.now())
+          void device.queue.onSubmittedWorkDone().then(onGpuFenceDone, resetFence)
         } else if (gpuFenceArmed) {
+          queue.depth++
           gpuInFlight = Math.min(4, gpuInFlight + 1)
         }
       } else {
@@ -1533,7 +1552,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get fastestMs() { return fastestMs },
     get gpuMs() { return gpuTimes.gpuMs },
     get totalGpuMs() { return gpuTimes.computeTotalGpuMs() },
-    get gpuPassMs() { return gpuTimes.snapshotGpuPassMs() },
+    get gpuPassMs() {
+      const out = gpuTimes.snapshotGpuPassMs()
+      out.queueWaitMs = queueWaitMs
+      out.gpuInFlight = queue.endMs === null ? queue.depth : gpuInFlight
+      return out
+    },
     get marchMs() { return gpuTimes.marchMs },
     get windowMs() { return gpuTimes.windowMs },
     get cpuMs() { return cpuMs },
