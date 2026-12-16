@@ -460,7 +460,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const i = (144 + MAX_LEVELS * 128 + 128) / 4 + 12
       return [st.f[i], st.f[i + 1], st.f[i + 2]]
     },
-    light(sun, isDay, isLow, isDirect = 1) {
+    light(light, isDay, isLow, isDirect = 1) {
+      // A ray that runs exactly along an axis divides by zero in the march, as reflRayAt's do without the same guard: the
+      // sun maps then stop inside the first cell they meet and nothing throws a shadow. A light off it by 0.006 degrees.
+      const away = 1e-4 * Math.hypot(light[0], light[1], light[2])
+      const sun = light.map((c) => Math.abs(c) < away ? (c < 0 ? -away : away) : c) as [number, number, number]
       if (Math.abs(isDay - st.day) > 0.08 || Math.abs(isLow - st.low) > 0.08 || Math.hypot(sun[0] - st.sunMaps.s[0], sun[1] - st.sunMaps.s[1], sun[2] - st.sunMaps.s[2]) > 0.05) {
         st.reflNeedsReset = true
       }

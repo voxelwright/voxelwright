@@ -317,6 +317,18 @@ try {
     const splitMirrorMean = regionMean(mixedSplit, 250, 120, 390, 240)
     const inlineMirrorMean = regionMean(mixedInline, 250, 120, 390, 240)
 
+    // 1b': the same glass facing a lamp, still with the inline pipeline on. The two paths may differ by the lamp's stored
+    // colour (above), but a lamp that stops glowing in either one is a fault.
+    uploadWorld(({ fillBox }) => {
+      fillBox(0, 0, 0, 128, 12, 128, CONCRETE)
+      fillBox(48, 12, 64, 80, 52, 68, GLASS | 128)
+      fillBox(48, 12, 68, 80, 52, 70, CONCRETE)
+      fillBox(20, 12, 12, 108, 64, 14, LAMP_WARM)
+    })
+    const lampInline = regionMean(await drawAndRead(mixedView, [640, 360], SHADOWS | MIRRORS, 1.0, { reflFrame: 0, resetHistory: true }), 250, 120, 390, 240)
+    const lampSplitReady = await ensureModeReady(true, mixedView, [640, 360], SHADOWS | MIRRORS, 1.0)
+    const lampSplit = regionMean(await drawAndRead(mixedView, [640, 360], SHADOWS | MIRRORS, 1.0, { reflFrame: 0, resetHistory: true }), 250, 120, 390, 240)
+
     // 1c: Speedup benchmark at 1280x720 on mostly-matte + small reflective window strip (~10% reflective).
     uploadWorld(({ fillBox }) => {
       fillBox(0, 0, 0, 128, 12, 128, CONCRETE)
@@ -383,6 +395,9 @@ try {
       mirrorParityRmse,
       splitMirrorMean,
       inlineMirrorMean,
+      lampSplitReady,
+      lampSplit,
+      lampInline,
       splitBench,
       inlineBench,
       benchStats,
@@ -540,10 +555,10 @@ try {
       // Thin 1-cell vertical wall at z=96 (facing sun on -Z side), x=56..72, y=11..24
       fillBox(56, 11, 96, 72, 24, 97, WHITE_PLASTER)
     })
-    // A hair off the X axis: a sun component of exactly 0 divides by zero in the march, and its lines stop inside the
-    // first solid cells they meet, so nothing taller than the floor throws a shadow.
-    const sunLen = Math.hypot(0.02, 0.76, -0.65)
-    m.light([0.02 / sunLen, 0.76 / sunLen, -0.65 / sunLen], 1, 0, 1)
+    // Exactly on the X plane on purpose: without the guard in `light`, a zero here leaves the sun maps without one
+    // shadow, and the penumbra checks below then read a flat floor (span 0.003).
+    const sunLen = Math.hypot(0.0, 0.76, -0.65)
+    m.light([0.0, 0.76 / sunLen, -0.65 / sunLen], 1, 0, 1)
     m.maps = true
     // Overhead steep camera looking at z=84 floor region (strictly south of low curb z=80 and tall blocker z=48!)
     const shadowView2 = lookAt([64, 54, 114], [64, 11, 84], 0.45)
@@ -755,6 +770,11 @@ try {
   check(
     w.matteParityRmse < 0.01 && w.mirrorParityRmse < 0.12 && w.splitMirrorMean.r > 0.35 && w.inlineMirrorMean.r > 0.35,
     `split vs inline reflection parity holds (matteRmse=${w.matteParityRmse.toFixed(4)}, mirrorRmse=${w.mirrorParityRmse.toFixed(4)}, splitMirrorR=${w.splitMirrorMean.r.toFixed(3)}, inlineMirrorR=${w.inlineMirrorMean.r.toFixed(3)})`,
+  )
+  // The painted wall above mirrors at about 0.6; a glowing lamp has to be well past it on both paths.
+  check(
+    w.lampSplitReady && Math.min(w.lampSplit.r, w.lampInline.r) > w.splitMirrorMean.r * 2 && Math.abs(w.lampSplit.r - w.lampInline.r) < 0.15 * w.lampInline.r,
+    `a mirrored lamp glows on both reflection paths (splitR=${w.lampSplit.r.toFixed(3)}, inlineR=${w.lampInline.r.toFixed(3)}, painted wall R=${w.splitMirrorMean.r.toFixed(3)})`,
   )
   const benchRatio = w.inlineBench.ms / Math.max(w.splitBench.ms, 1e-4)
   check(
