@@ -70,7 +70,7 @@ try {
       await page.evaluate(() => {
         const wb = engine.workbench, set = wb.setHuskPaint
         wb.setHuskPaint = paint => { globalThis.huskPaint = paint; return set(paint) }
-        return wb.action('setPaint', { colour: [200, 20, 20], material: 13 })
+        return wb.action('setPaint', { colour: [200, 20, 20], material: 2 })
       })
       const next = husks.find(car => car !== original)
       assert.ok(await page.evaluate(() => huskPaint.finish), 'the first car took a finish')
