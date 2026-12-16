@@ -53,6 +53,18 @@ import {
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
 
+/** The car a parking spot holds: the highest draw among those offered, so a spot keeps its car while that model stays in the cast. */
+export function pickStable<T extends { readonly id: string }>(seed: number, cars: readonly T[]): T {
+  let best = cars[0], top = -1
+  for (const c of cars) {
+    let h = seed | 0
+    for (let i = 0; i < c.id.length; i++) h = Math.imul(h ^ c.id.charCodeAt(i), 16777619)
+    const draw = chance(h, 4)
+    if (draw > top) { top = draw; best = c }
+  }
+  return best
+}
+
 export function createTrafficSpawn(tc: TrafficShared) {
   const {
     roads,
@@ -142,7 +154,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       .filter((c) => c.kind === 'car')
       .map((c) => ready.get(c.id))
       .filter((m): m is Model => {
-        if (!m) return false
+        if (!m || !tc.models.inCast(m)) return false
         const livery = policeLiveryName(m)
         return !livery || m.variants.some((v) => v.name !== livery)
       })
@@ -603,7 +615,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
             const g = tc.o.land.ground_at(Math.round(s.x), Math.round(s.z))
             if (g <= -25) continue
             const van = tc.o.onlyModel ? undefined : ready.get('van')
-            const m = van && chance(s.seed, 8) < 0.08 ? van : cars[Math.floor(chance(s.seed, 4) * cars.length)]
+            const m = van && chance(s.seed, 8) < 0.08 ? van : pickStable(s.seed, cars)
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
             if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }

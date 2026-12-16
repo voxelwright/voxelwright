@@ -1,0 +1,129 @@
+// Which full mesh cars (HSK1 packs) are on the GPU (#1861). A desktop pack holds about 60 MB of GPU memory and a phone
+// pack about 23 MB, so a fleet of twenty cannot all load at boot. The page asks for the models it needs now, nearest
+// first, and this keeps at most `HUSK_RESIDENT_CAP` of them. Everything else draws as the preloaded polygon fleet.
+//
+// The planner and the cast are pure, so a check can drive them without a GPU (engine/test/husk-residency.mjs).
+import type { HuskVariant } from './husk-car.ts'
+
+/** Most full packs on the GPU at once: about 490 MB on a desktop and 92 MB on a phone. */
+export const HUSK_RESIDENT_CAP: Readonly<Record<HuskVariant, number>> = Object.freeze({ desktop: 8, phone: 4 })
+/** Ordinary car models that street traffic draws from at one time. The rest of the cap is left for the car being driven, robotaxis and transit. */
+export const STREET_CAST: Readonly<Record<HuskVariant, number>> = Object.freeze({ desktop: 5, phone: 2 })
+/** One model of the street cast changes this often, so a long drive meets the whole fleet. */
+export const CAST_TURN_MS = 180_000
+/** A wanted model is only displaced by one this much nearer, so two cars at similar distances do not swap every second. */
+export const DISPLACE_RATIO = 0.7
+/** A failed pack is not asked for again for this long. */
+export const HUSK_RETRY_MS = 60_000
+
+/** Distances (cells) that stand for a need rather than a place. */
+export const NEED_RIDDEN = -2
+export const NEED_SUMMONED = -1
+/** The street cast before any of its cars are near: wanted, but after everything in sight. */
+export const NEED_CAST = 1e9
+
+export interface HuskResidencyPlan {
+  /** The next pack to fetch, or null. One at a time, so a load never competes with another. */
+  load: string | null
+  /** Packs to drop first, to make room for `load`. */
+  evict: string[]
+}
+
+/**
+ * Picks the next load and what it displaces. `wants` is each model's nearest need in cells. A model in use on the GPU is
+ * kept unless the cap is reached and something clearly nearer is waiting. Unwanted models go first.
+ */
+export function planHuskResidency(wants: ReadonlyMap<string, number>, resident: readonly string[], cap: number, blocked: ReadonlySet<string> = new Set()): HuskResidencyPlan {
+  const held = new Set(resident)
+  let load: string | null = null, need = Infinity
+  for (const [id, d] of wants) if (!held.has(id) && !blocked.has(id) && (d < need || (d === need && load !== null && id < load))) { load = id; need = d }
+  if (load === null) return { load: null, evict: [] }
+  const far = [...resident].sort((a, b) => (wants.get(b) ?? Infinity) - (wants.get(a) ?? Infinity))
+  const evict: string[] = []
+  for (let i = 0; resident.length - evict.length + 1 > cap; i++) {
+    const id = far[i]
+    if (id === undefined) return { load: null, evict: [] }
+    const d = wants.get(id)
+    // The car in the player's hands is never dropped, and neither is a wanted one for something only slightly nearer.
+    if (d !== undefined && (d <= NEED_SUMMONED || need >= d * DISPLACE_RATIO)) return { load: null, evict: [] }
+    evict.push(id)
+  }
+  return { load, evict }
+}
+
+const mix = (n: number) => { let h = Math.imul(n ^ (n >>> 16), 0x45d9f3b); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); return (h ^ (h >>> 16)) >>> 0 }
+const idHash = (id: string) => { let h = 2166136261; for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619); return h >>> 0 }
+
+/**
+ * The `size` models street traffic draws from at `nowMs`. The fleet stands in one shuffled ring and the cast is a window
+ * on it that moves by one model each `CAST_TURN_MS`. With a fleet no larger than `size` the cast is the fleet.
+ */
+export function streetCast(ids: readonly string[], size: number, nowMs: number, seed = 0): string[] {
+  const ring = [...ids].sort((a, b) => mix(idHash(a) ^ seed) - mix(idHash(b) ^ seed) || (a < b ? -1 : 1))
+  if (ring.length <= size) return ring
+  const at = Math.floor(nowMs / CAST_TURN_MS) % ring.length
+  return Array.from({ length: size }, (_, i) => ring[(at + i) % ring.length])
+}
+
+/** What the controller needs of the street pass (husk-street.ts). */
+export interface HuskResidencyHost {
+  loadModel(name: string, urls: string | readonly string[]): Promise<unknown>
+  demoteToLod2(name: string): boolean
+}
+
+export interface HuskResidency {
+  /** Asks for a model at once (a Valet summon, the starter choice) and keeps it wanted for `ms`. */
+  request(id: string, ms?: number): void
+  /** Plans once and starts at most one load. Resolves when that load settles, with the model it loaded. */
+  tick(now: number): Promise<string | null> | null
+  readonly resident: readonly string[]
+  readonly loading: string | null
+  readonly cap: number
+}
+
+export function createHuskResidency(opts: {
+  host: HuskResidencyHost
+  /** Shipped model id to its pack URLs. */
+  urls: ReadonlyMap<string, readonly string[]>
+  variant: HuskVariant
+  /** Writes each model's nearest need (cells) into `out`. */
+  demand(out: Map<string, number>): void
+  onLoaded?(id: string, result: unknown): void
+  onFailed?(id: string, error: unknown): void
+  cap?: number
+}): HuskResidency {
+  const cap = opts.cap ?? HUSK_RESIDENT_CAP[opts.variant]
+  const resident: string[] = []
+  const asked = new Map<string, number>(), askedFor = new Map<string, number>(), failedUntil = new Map<string, number>()
+  const wants = new Map<string, number>(), blocked = new Set<string>()
+  let loading: string | null = null
+  return {
+    request(id, ms = 60_000) {
+      if (!opts.urls.has(id)) return
+      askedFor.set(id, ms)
+      failedUntil.delete(id)
+    },
+    tick(now) {
+      for (const [id, ms] of askedFor) asked.set(id, now + ms)
+      askedFor.clear()
+      if (loading !== null) return null
+      wants.clear(); blocked.clear()
+      opts.demand(wants)
+      for (const [id, until] of asked) { if (until <= now) asked.delete(id); else wants.set(id, Math.min(NEED_SUMMONED, wants.get(id) ?? Infinity)) }
+      for (const id of wants.keys()) if (!opts.urls.has(id)) wants.delete(id)
+      for (const [id, until] of failedUntil) if (until > now) blocked.add(id); else failedUntil.delete(id)
+      const plan = planHuskResidency(wants, resident, cap, blocked)
+      if (plan.load === null) return null
+      for (const id of plan.evict) { opts.host.demoteToLod2(id); resident.splice(resident.indexOf(id), 1) }
+      const id = plan.load
+      loading = id
+      return opts.host.loadModel(id, opts.urls.get(id)!).then(
+        (result) => { loading = null; resident.push(id); opts.onLoaded?.(id, result); return id },
+        (error) => { loading = null; failedUntil.set(id, now + HUSK_RETRY_MS); opts.onFailed?.(id, error); return null },
+      )
+    },
+    get resident() { return resident },
+    get loading() { return loading },
+    cap,
+  }
+}

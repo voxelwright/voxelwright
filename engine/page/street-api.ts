@@ -418,6 +418,10 @@ export interface Model {
   heroSubMeshes?: unknown
   heroCockpit?: unknown
   heroLivery?: { variant?: string }
+  /** The release's full mesh packs (HSK1), read by the pack residency. */
+  husk?: { desktop?: { url: string; sha256: string }; phone?: { url: string; sha256: string }; wheel?: { url: string; sha256: string } }
+  /** How a vehicle that keeps its own route (bus, tram) drives when a player takes one from the Valet. The street reads only its wheels. */
+  drive?: Pick<Making, 'motor' | 'size'> & { wheelProfile?: unknown }
   id: string
   name: string
   kind: string
@@ -667,6 +671,8 @@ export interface Street {
   nearCars?(eye: readonly number[], r?: number): NearCarFact[]
   meshWheels(): readonly WheelVehicle[]
   huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
+  /** Writes each car model's nearest need (cells from `eye`) into `out`, for husk-residency.ts. */
+  huskNeeds(eye: readonly number[], out: Map<string, number>): void
   reset(): void
   raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
   hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[]): boolean

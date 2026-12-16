@@ -364,6 +364,7 @@ let checks = [
   ['matmap', 'node', ['test/matmap.mjs'], false, here, { noCore: true, ciSkip: 'needs assembler Python venv (~/.village/engine/assemble/venv)' }],
   ['factory', 'node', ['test/factory.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
+  ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-lamps', 'node', ['test/husk-lamps.mjs'], true],

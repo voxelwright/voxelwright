@@ -12,6 +12,7 @@ import {
   isFleetLod2SlotName,
   type HuskCarPose,
 } from '../../../engine/page/husk-car.ts'
+import { NEED_CAST, NEED_RIDDEN, STREET_CAST, streetCast } from '../../../engine/page/husk-residency.ts'
 import { archetypeForModel, carPaintOverrideFor, type FleetArchetypeId } from '../../../engine/page/fleet-lod2.ts'
 import type { HuskPaintOverride } from '../../../engine/page/husk-materials.ts'
 import type { Piece } from '../../../engine/page/pieces.ts'
@@ -1222,6 +1223,34 @@ export function createModelsRender(
     return out
   }
 
+  /** The mesh models traffic draws from now (#1861). Null while the fleet is small enough for all of them to stay loaded. */
+  const castNow = (): readonly string[] | null => {
+    const ids = library.filter((c) => c.kind === 'car' && ready.get(c.id)?.husk?.desktop).map((c) => c.id)
+    const size = STREET_CAST[DEVICE === 'phone' ? 'phone' : 'desktop']
+    return ids.length > size ? streetCast(ids, size, (o.clock?.() ?? hooks.getSimTime()) * 1000) : null
+  }
+  let castKept: ReadonlySet<string> | null = null, castAt = -Infinity
+  /** Whether traffic may spawn this model. Cars already out stay out, whatever the cast does. */
+  const inCast = (m: Model): boolean => {
+    const t = performance.now()
+    if (t - castAt > 1000) { castAt = t; const c = castNow(); castKept = c && new Set(c) }
+    return !castKept || !m.husk?.desktop || castKept.has(m.id)
+  }
+  /** Each model's nearest need in cells, for the pack residency (husk-residency.ts): cars on the street, then the cast. */
+  const huskNeeds = (eye: readonly number[], out: Map<string, number>) => {
+    const need = (id: string, d: number) => { if (d < (out.get(id) ?? Infinity)) out.set(id, d) }
+    const at = (c: Car) => need(c.model.id, Math.hypot(c.x - eye[0], c.y - eye[1], c.z - eye[2]))
+    for (const c of hooks.getLivingCars()) {
+      const t = vehicleThingOf(c.lifecycle)
+      if (t?.alive && t === o.alive.riding) need(c.model.id, NEED_RIDDEN)
+      else if (t?.alive) at(c)
+    }
+    for (const c of drawn) at(c)
+    const cast = castNow()
+    cast?.forEach((id, i) => need(id, NEED_CAST + i))
+    if (!cast) for (const c of library) if (ready.get(c.id)?.husk?.desktop) need(c.id, NEED_CAST)
+  }
+
   const maybeTrimPhoneFineKept = (nowMs: number) => {
     if (DEVICE === 'phone' && fineKept.size > 0 && nowMs - lastFineTrimAt >= 2000) {
       lastFineTrimAt = nowMs
@@ -1274,6 +1303,8 @@ export function createModelsRender(
     meshCars,
     meshWheels: () => meshWheelList,
     huskCars,
+    huskNeeds,
+    inCast,
     nearCars,
     hasDetailedExterior,
     maybeTrimPhoneFineKept,

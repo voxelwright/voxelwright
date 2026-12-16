@@ -516,6 +516,11 @@ export interface HuskStreetPass {
   unload?(): void
 }
 
+let requestPack: ((id: string) => void) | null = null
+/** Asks for a model's full pack now, before any car wears it (a Valet summon, the starter choice). Does nothing while no pack is shipped. */
+export const requestHusk = (id: string) => requestPack?.(id)
+export function setHuskRequest(ask: ((id: string) => void) | null) { requestPack = ask }
+
 let current: HuskStreetPass | null = null
 /** The pass, or null while no husk model is loaded (nothing is imported, fetched or made while off). */
 export const huskStreet = () => current

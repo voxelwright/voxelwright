@@ -137,7 +137,7 @@ export function living(o: LivingOptions): Living {
     offered: () => false, eyeOf: () => [0, 0, 0], view: () => {}, nextView: () => {},
     tell: () => {}, tellWrecked: () => {}, rows: () => [], offAt: () => [0, 0, 0],
     mount: () => {}, setSeat: () => {},
-    huskCars: (_id, out) => out, forget: () => {}, heard: () => {}, hit: () => {},
+    huskCars: (_id, out) => out, huskNeeds: () => {}, forget: () => {}, heard: () => {}, hit: () => {},
     lights: () => {}, frame: () => false,
   }
 

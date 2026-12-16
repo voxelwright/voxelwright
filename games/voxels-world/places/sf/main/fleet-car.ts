@@ -3,7 +3,7 @@
 import { valetAsset } from '../../../../../engine/page/valet-assets.ts'
 import { carsPackFetch } from '../../../../../engine/page/pack.ts'
 import { fetchStored } from '../../../../../engine/page/stored.ts'
-import { huskCandidate } from '../../../../../engine/page/husk-car.ts'
+import { huskCandidate, requestHusk } from '../../../../../engine/page/husk-car.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { SummonOptions } from '../../../../../engine/page/summon.ts'
 import type { Kept } from './street-kept.ts'
@@ -13,6 +13,7 @@ export function fleetCarLoader(meshFleet: readonly string[], decodeKept: LocalRe
   const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   const candidate = huskCandidate(location.href)
   return async (id, ...finish) => {
+    requestHusk(id)
     if (candidate?.id === id) {
       const url = new URL(candidate.core, location.href)
       const response = await fetch(url, { cache: 'no-store' })
