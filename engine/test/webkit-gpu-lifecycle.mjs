@@ -1695,6 +1695,15 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     const constants = shadeConstants(st, shadeVariant(st, { mirrors: true, useGtao: true }))
     check(Object.values(constants).every(Number.isFinite),
       '#1850 standalone shader construction has finite WebGPU override constants')
+    // Only a page that draws without sun maps pays for the inline ray to the sun, and it is a pipeline of its own.
+    const { shadeKeyOf } = await import('../page/march/pipelines.ts')
+    for (const phone of [false, true]) for (const fast of [false, true]) {
+      st.isPhone = phone
+      st.fastShadeOn = fast
+      const [mapped, bare] = [true, false].map((maps) => { st.maps = maps; return shadeVariant(st, { mirrors: true, night: true, useCluster: true }) })
+      check(shadeConstants(st, mapped).SUN_SHADOW_TRACE === 0 && shadeConstants(st, bare).SUN_SHADOW_TRACE === 1 && shadeKeyOf(mapped) !== shadeKeyOf(bare),
+        `#1880 the inline sun trace is compiled only where no sun maps are drawn (${phone ? 'phone' : 'desktop'}${fast ? ', fast shade' : ''})`)
+    }
   }
 
   // Changing just the trace mode must not put a speculative night compile

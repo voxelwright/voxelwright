@@ -228,7 +228,9 @@ export function shadeVariant(st: MarchState, r: ShadeRequest) {
     useFastShade: isUnder || !!st.fastShadeOn,
     useAutotile: !isUnder && !!st.autotileOn,
     trackCMask: surface && !st.fastShadeOn ? trackCShadeMask(st) : 0,
-    tracePhoneSun: st.isPhone && !st.maps,
+    // The sun maps answer every lit point; the ray to the sun is only for a page that draws without them (flight.ts).
+    // Inlined, its loop was 44% of the shader's instructions on Intel (#1880).
+    traceSun: !st.maps,
   }
 }
 
@@ -242,7 +244,7 @@ export function shadeKeyOf(s: ShadeVariant) {
     | (s.useGtao ? 32 : 0) | (s.useCluster ? 64 : 0) | (s.useGi ? 128 : 0) | (s.useRestir ? 256 : 0)
     | (s.useSplitRefl ? 512 : 0) | (s.useClusterGobo ? 1024 : 0) | (s.useCaustics ? 2048 : 0)
     | (s.useFastShade ? 4096 : 0) | (s.useAutotile ? 8192 : 0) | (s.useStudioPodium ? 32768 : 0)
-    | (s.tracePhoneSun ? 65536 : 0)
+    | (s.traceSun ? 65536 : 0)
   return `${s.format}:${s.readback ? 'rb:' : ''}${mask}:tc${s.trackCMask}`
 }
 
@@ -266,7 +268,7 @@ export function shadeConstants(st: MarchState, s: ShadeVariant) {
     MIRRORS: +s.mirrors,
     SPLIT_REFL: +s.useSplitRefl,
     INLINE_REFL: st.isPhone ? 0 : 1,
-    SUN_SHADOW_TRACE: !st.isPhone || s.tracePhoneSun ? 1 : 0,
+    SUN_SHADOW_TRACE: +s.traceSun,
     FOGGY: +s.foggy,
     NIGHT: +s.night,
     UNDERWATER: +s.isUnder,
