@@ -62,7 +62,7 @@ class Building(unittest.TestCase):
     DOOR = {'mass': 0, 'face': 1, 'kind': 'door', 'a': [1, 2], 'y': [1, 3.2], 'deep': .8, 'entry': [.6, 2.4], 'transom': [3.2, 3.7], 'handle': 'bar', 'kick': .2, 'behind': 'dark'}
 
     def test_a_set_back_door_is_closed_all_round(self):
-        for change in ({}, {'deep': 0}, {'deep': .6, 'entry': [1, 2]}, {'fill': 'bars'}, {'fill': 'solid', 'leaves': 2, 'handle': 'left'}, {'deep': 2, 'entry': [.2, 2.8]}):
+        for change in ({}, {'deep': 0}, {'deep': .6, 'entry': [1, 2]}, {'fill': 'bars'}, {'fill': 'solid', 'leaves': 2, 'handle': 'left'}, {'deep': 2, 'entry': [.2, 2.8]}, {'deep': 2.5, 'entry': [.2, 2.8]}):
             with self.subTest(change):
                 grid, *_ = made({**self.DOOR, **change})
                 self.assertTrue(self.closed(grid))

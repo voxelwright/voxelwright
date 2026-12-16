@@ -145,8 +145,9 @@ def build(spec):
                 source[x, y, z] = why
 
     fronts = []
-    for m in spec['masses']:
-        f = Front(m['front'], spec['origin'], spec['along'], REACH)
+    for n, m in enumerate(spec['masses']):
+        deepest = max((q.get('deep', 0) for q in spec['marks'] if q['kind'] == 'door' and q['mass'] == n), default=0)
+        f = Front(m['front'], spec['origin'], spec['along'], max(REACH, deepest + .6))      # a leaf out of reach would leave its entry open
         fronts.append(f)
         y0, y1 = (int(np.floor(v * 10 + 1e-9)) for v in m['y'])
         q = (f.d < 0) & (f.d >= -m.get('thick', .3))
