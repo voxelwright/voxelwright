@@ -106,6 +106,7 @@ def save(name, s, root):
     now = datetime.datetime.now(datetime.timezone.utc)
     for _ in range(2):      # twice, because a lane may write a file while it is being copied
         rclone('copy', s['local'], f"{root}/{s['remote']}", '--checksum', '--transfers', 8, '--checkers', 16,
+               '--stats', '1m', '--stats-one-line', '--stats-log-level', 'NOTICE',
                '--backup-dir', f"{root}/replaced/{now:%Y%m%dT%H%M%SZ}/{s['remote']}", *rules(s), ok=range(0, 10), quiet=False)
         missing, held = unsaved(s, root)
         if not missing:
@@ -113,10 +114,11 @@ def save(name, s, root):
     if missing:
         print(f'{name}: NOT SAVED, {len(missing)} of {len(missing) + held} files are missing or changed, such as {missing[:3]}', flush=True)
         return False
-    size = json.loads(rclone('size', s['local'], '--json', *rules(s)).stdout)
+    # Counted there, not here: some sets keep only their lists on this disk once the photographs are saved.
+    size = json.loads(rclone('size', f"{root}/{s['remote']}", '--json').stdout)
     catalogue(root, name, dict(folder=s['remote'], what=s['what'], licence=s['licence'], files=size['count'], bytes=size['bytes'],
                                checked=now.isoformat(timespec='seconds'), local=str(s['local']).replace(str(HOME), '~')))
-    print(f"{name}: saved, {held} files, {size['bytes'] / 1e9:.2f} GB, every hash checked", flush=True)
+    print(f"{name}: saved, {held} files here match by hash. The backup holds {size['count']}, {size['bytes'] / 1e9:.2f} GB", flush=True)
     return True
 
 

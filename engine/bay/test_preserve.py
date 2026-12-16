@@ -77,6 +77,8 @@ class Preserve(unittest.TestCase):
         self.run_it('save')
         path.unlink()
         self.assertEqual(self.run_it('save')[0], 0)
+        # The catalogue says what the backup holds, not what is left on this disk.
+        self.assertEqual(json.loads((self.remote / 'sf-city/CATALOG.json').read_text())['sets']['a']['files'], 2)
         self.assertEqual(self.run_it('restore', 'a', 'area')[0], 0)
         self.assertEqual(path.read_text(), 'pixels')
 
