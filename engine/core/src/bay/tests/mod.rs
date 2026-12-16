@@ -1332,31 +1332,35 @@ fn the_far_bay_is_sea_not_its_bed() {
     assert_eq!(under_the_sea(40, 64), 40, "land keeps its ground");
 }
 
+fn check_streamed_sector(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32) {
+    let size = 1 << lod;
+    s.start(sx, sy, sz, lod);
+    make_base(s);
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        for dz in (0..64).step_by(5) {
+            for dx in (0..64).step_by(5) {
+                let x = (s.low[0] + dx) * size + size / 2;
+                let z = (s.low[2] + dz) * size + size / 2;
+                let mut c = column(packs, x, z, size);
+                c.g = under_the_sea(c.g, size);
+                for dy in 0..64 {
+                    let y = (s.low[1] + dy) * size;
+                    let v = s.cells[at(dx as usize, dy as usize, dz as usize)];
+                    assert_eq!(v, kind_at(&c, x, y, z, size), "L{lod} at {x},{y},{z}");
+                }
+            }
+        }
+    }));
+}
+
 #[test]
 fn streamed_ground_and_walls_match_individual_queries_across_levels() {
     with_pack(|| {
         let mut s = Scratch::new();
         for lod in 0..=3 {
-            let size = 1 << lod;
             let sx = 4 >> lod;
             for sy in 0..=2 >> lod {
-                s.start(sx, sy, sx, lod);
-                make_base(&mut s);
-                STATE.with(|st| state_with_ref(&st.packs, |packs| {
-                    for dz in (0..64).step_by(5) {
-                        for dx in (0..64).step_by(5) {
-                            let x = (s.low[0] + dx) * size + size / 2;
-                            let z = (s.low[2] + dz) * size + size / 2;
-                            let mut c = column(packs, x, z, size);
-                            c.g = under_the_sea(c.g, size);
-                            for dy in 0..64 {
-                                let y = (s.low[1] + dy) * size;
-                                let v = s.cells[at(dx as usize, dy as usize, dz as usize)];
-                                assert_eq!(v, kind_at(&c, x, y, z, size), "L{lod} at {x},{y},{z}");
-                            }
-                        }
-                    }
-                }));
+                check_streamed_sector(&mut s, sx, sy, sx, lod);
             }
         }
     });
@@ -3250,6 +3254,10 @@ fn elevated_bridge_supports_vehicles_above_and_underneath_and_reclassifies_steep
     unsafe { std::ptr::copy_nonoverlapping(br.as_ptr(), room(br.len()), br.len()) };
     assert_eq!(bridges(), 1);
 
+    // The pier intersects the ground fill. Check both the buried and exposed portions.
+    let mut sector = Scratch::new();
+    for sy in 1..=3 { check_streamed_sector(&mut sector, 4, sy, 3, 0); }
+
     // 3. Inside the motorway corridor, the sheer 120% embankment cliff at x=450 becomes CONCRETE retaining wall!
     assert_eq!(material(kind_single(450, 160, 200)), CONCRETE, "sheer highway cliff near motorway becomes concrete retaining wall");
     assert_eq!(material(kind_single(200, 100, 200)), ASPHALT, "flat road under motorway stays asphalt");
@@ -3892,6 +3900,7 @@ fn streamed_twin_bore_tunnel_is_continuous_drivable_and_architecturally_detailed
     assert!(sy_lo <= floor_sy && sy_hi >= ceil_sy, "span ({sy_lo}..={sy_hi}) must cover tunnel ({floor_sy}..={ceil_sy})");
     let mut s = Scratch::new();
     s.finer = true;
+    let mut coarse = Scratch::new();
     let (wx_cut, wz_cut) = to_xz(t.len + 90.0, 86.0);
     let (wx_port, wz_port) = to_xz(t.len, 0.0);
     for (sx, sy, sz) in [
@@ -3901,6 +3910,7 @@ fn streamed_twin_bore_tunnel_is_continuous_drivable_and_architecturally_detailed
         (wx_cut.div_euclid(SIDE as i32), 545i32.div_euclid(SIDE as i32), wz_cut.div_euclid(SIDE as i32)),
         (wx_cut.div_euclid(SIDE as i32), 609i32.div_euclid(SIDE as i32), wz_cut.div_euclid(SIDE as i32)),
     ] {
+        check_streamed_sector(&mut coarse, sx, sy, sz, 0);
         s.start(sx, sy, sz, 0);
         make(&mut s);
         assert_eq!(s.refused, 0, "tunnel sector ({sx},{sy},{sz}) must not exceed FINE_BLOCKS or TREE_WORDS");
