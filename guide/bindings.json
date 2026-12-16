@@ -494,7 +494,8 @@
     "engine/bay/recon/lidar_points.py": "lines:^EPT =",
     "engine/bay/recon/skyline.py": "lines:^def ",
     "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
-    "engine/bay/recon/cells.py": "lines:^def "
+    "engine/bay/recon/cells.py": "lines:^def ",
+    "engine/bay/recon/fronts.py": "lines:^def |add_argument|'slab'|'heldout':"
   },
   "engine/blocks/README.md": {
     "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",
