@@ -500,7 +500,8 @@
     "engine/bay/recon/check_cameras.py": "file",
     "engine/bay/recon/beside.py": "lines:^def |^TILE|beside\\.py (views|sheet|score)",
     "engine/bay/recon/photograph.mjs": "lines:^export (async )?function |^const (MAX_NATIVE_|MAX_SECTORS_)",
-    "engine/bay/recon/check_photograph.mjs": "lines:^const (MARKER_KIND|MAX_ERR_PX)"
+    "engine/bay/recon/check_photograph.mjs": "lines:^const (MARKER_KIND|MAX_ERR_PX)",
+    "engine/bay/recon/fronts.py": "lines:^def |add_argument|'slab'|'heldout':"
   },
   "engine/blocks/README.md": {
     "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",

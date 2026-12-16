@@ -10,6 +10,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `photos.py` | Fetches every full-size panorama Mapillary has in a box, and the metadata of every image. Needs the private Mapillary token. |
 | `lidar_points.py` | Fetches every USGS 3DEP return over a box at full density. |
 | `skyline.py` | Gives a panorama a first pose by matching its skyline to the lidar's. |
+| `fronts.py` | Finds each building's wall lines, bays, round corners and roofline in the lidar. |
 | `build.py` | Turns a parsed frontage (wall lines, windows, trim, colours, in metres) into cells. Its docstring is the contract between the steps that find things and the one that builds them. |
 | `cameras.py` | Solves 136 panoramas together, fits them to surveyed surfaces and registers perspective images with the panoramas fixed. |
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
@@ -26,6 +27,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_cells.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_build.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_beside.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_fronts.py
 ```
 
 ## The route
@@ -148,3 +150,21 @@ Measured on 900 Valencia from five panoramas and one held-out photograph:
 | The same, lowered by 50 cm | 19.9% | 3 cm down |
 
 The hand parse was measured before the cameras were solved. Every one of the six views found the error alone (49 to 60 cm), and the survey's highest return agrees with the lowered parapet.
+
+## Fronts from lidar
+
+`fronts.py` finds every building front on both sides of a street between two cross streets, from lidar returns alone. It uses no photograph, no learned model and no number about any one building.
+
+```sh
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/fronts.py "VALENCIA ST" "20TH ST" "21ST ST" --survey <survey tile>.zip
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_fronts.py
+```
+
+The survey tile supplies footprints, street lines and addresses. They say which building is which and how far out to look; they do not place the wall. The run writes one JSON file and one plan picture per front into the area's `fronts` folder, with an index, in about 45 seconds for the block. Ids count from the first cross street, `E` and `W` by side.
+
+- **What counts as wall.** Returns at four or more half-metre heights on one thin line in plan. A bay must also have open air in front of it, and a depth that many returns pass through is not a wall. The test removes these guards and checks that its tree is then taken for wall.
+- **What a file holds.** The `build.py` form, plus `parts` (returns, residual, confidence and `measured` or `assumed` for each face), `bays`, `arcs`, `heldout` errors, the plan `outline` and a 0.5 m `roof` grid. Masses marked `slab` close the underside and top of bays. They come last and are not walls, so skip them when unrolling photographs.
+- **What is assumed.** The ground floor has few returns, so it takes the main wall's line. Sides and back come from the footprint, unless the side faces open air and lidar saw it.
+- **How the error is measured.** The shape is fitted to a random half of the returns and measured on the other half. The shipped shape then uses all of them.
+
+On the Valencia block it finds 24 fronts. Bays on 900 Valencia come out 0.90 and 0.91 m deep and the turret's radius 1.73 m. The aim was a median under 4 cm and a 90th percentile under 12 cm along 90% of the street. It is **not met**: about a third of the length has the median and just under half the 90th percentile. Window reveals and trim are real relief that one line per storey range cannot follow, and the narrow houses on the east side have too few wall returns. Known gaps: upper storeys set back from the street are not separate masses, and a front hidden by trees rests on little evidence.
