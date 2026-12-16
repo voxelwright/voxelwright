@@ -14,6 +14,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `cameras.py` | Solves 136 panoramas together, fits them to surveyed surfaces and registers perspective images with the panoramas fixed. |
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
 | `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
+| `beside.py` | Puts the game beside a photograph from that photograph's own camera, and measures how well the edges agree. |
 | `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
@@ -24,6 +25,7 @@ uv venv -p 3.13 ~/.village/engine/bay/recon-1867/venv
 uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "laspy[lazrs]" pyproj shapely opencv-python-headless
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_cells.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_build.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_beside.py
 ```
 
 ## The route
@@ -121,3 +123,28 @@ node engine/bay/recon/check_photograph.mjs
 ```
 
 `check_photograph.mjs` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
+
+`photograph.mjs` reports cleared cells that the city fills again (a shop's interior, for example) as `intruders`. A wrong solid cell still fails.
+
+### The game beside the photograph
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python
+O=~/.cache/vw-1867/beside/try
+"$P" engine/bay/recon/beside.py views 50980,26,70838 "$O" --metres 16 --count 6 --from both
+node engine/bay/recon/photograph.mjs --depth --shots "$O/shots.json" --out "$O/game" --cells front.json
+"$P" engine/bay/recon/beside.py sheet "$O"
+"$P" engine/bay/recon/beside.py score "$O" 509700,150,708260,509950,400,708520
+```
+
+`agree` is the share of picture tiles whose edges best match the photograph within 15 cm of where they are. `shared_up_cm` and `shared_across_cm` say how far, and which way, the photograph lies from the game when many tiles give the same answer. `share` is how many do. Trees, cars and reflections keep `agree` well under 1, so compare fronts with each other and not with 1.
+
+Measured on 900 Valencia from five panoramas and one held-out photograph:
+
+| Front | `agree` | Shared shift |
+| --- | ---: | --- |
+| The generated building | 0.4% | none (3% of tiles) |
+| Parsed by hand at the skyline poses | 0.4% | 52 cm down |
+| The same, lowered by 50 cm | 19.9% | 3 cm down |
+
+The hand parse was measured before the cameras were solved. Every one of the six views found the error alone (49 to 60 cm), and the survey's highest return agrees with the lowered parapet.
