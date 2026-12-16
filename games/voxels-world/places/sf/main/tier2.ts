@@ -38,6 +38,7 @@ import { createLocalRealmUi, type LocalRealmUiController } from './local-ui.ts'
 import { createMapNav } from './map-nav.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import { runPacedSlices, secondarySliceDelayMs } from './pipelines.ts'
+import { firstUseWarmupProviders } from './first-use-warmup.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
 import { createRecovery, stageRecoveryGround } from './recovery.ts'
 import { gameLaunches } from '../../../../../engine/page/pwa-play.ts'
@@ -1340,6 +1341,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   gpuSvc.bootGate = bootGate
   if (honestBoot && !phone) {
     // Warm neighborhood + walk-in storefront sign pipelines during Stage 3 via the modular ShaderWarmupProvider hook (#1611, #1610).
+    // Desktop only: it also builds the neighbourhood's sign pass and the play features, which a phone makes after the loader to keep
+    // its boot memory lean. The sign pipelines themselves are compiled for phones too, by `first-use-storefront-signs` below (#1878).
     bootGate.registerShaderProvider({
       id: 'tier2-storefront-signs',
       phases: ['first5m'],
@@ -1349,6 +1352,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         await playFeat?.walkIn?.warm?.()
       },
     })
+  }
+  if (honestBoot) {
+    // The pipelines a first storefront, car normal map or destruction would compile in play, made behind the loader on every device (#1878).
+    for (const provider of firstUseWarmupProviders({ device, format: gpu.sceneFormat, query, off, phone })) {
+      bootGate.registerShaderProvider(provider)
+    }
   }
   compat.define({
     get bootGate() { return gpuSvc.bootGate?.snapshot() ?? null },

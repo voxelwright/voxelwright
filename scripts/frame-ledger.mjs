@@ -80,49 +80,56 @@
 // switch turned off (`wgsl:NEAR_PROBES=false`), for which B - A is what the cut saves.
 //   ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --paired wgsl:NEAR_PROBES=false,wgsl:OCTANT_SKIP=false
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
-const { installRacePilot } = await import(join(root, 'scripts', 'race-pilot.mjs'))
-
-const { values: opt } = parseArgs({
-  options: {
-    dist: { type: 'string' }, overlay: { type: 'boolean' }, out: { type: 'string', default: 'frame-ledger-out' }, only: { type: 'string', default: 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' },
-    size: { type: 'string', default: '1920x1080' }, sizes: { type: 'string', default: '1280x720,2560x1440,3440x1440' },
-    scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
-    'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, shared: { type: 'boolean' }, paired: { type: 'string' }, pairs: { type: 'string', default: '6' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
-    reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
-    'march-at': { type: 'string', default: 'embarcadero' }, 'march-scales': { type: 'string', default: '0.5,0.8' }, 'march-parts': { type: 'string' },
-    'budget-vis-per-mp': { type: 'string' }, 'budget-shade-per-mp': { type: 'string' },
-    query: { type: 'string', default: '' }, course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string', default: '22' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, 'paired-burst': { type: 'string', default: '30' }, help: { type: 'boolean', short: 'h' },
-  },
-})
-if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); process.exit(0) }
 const say = (s) => console.log(`frame-ledger: ${s}`)
-const only = new Set(opt.paired ? ['paired', ...(opt.only.includes('census') && opt.only !== 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' ? ['census'] : [])] : opt.only.split(',').filter(Boolean))
-const requestedBudgets = [
-  ['vis', opt['budget-vis-per-mp']],
-  ['shade', opt['budget-shade-per-mp']],
-].filter(([, v]) => v !== undefined)
-if (requestedBudgets.length && !opt.report) {
-  for (const [partName, rawCeiling] of requestedBudgets) {
-    const ceiling = Number(rawCeiling)
-    if (!Number.isFinite(ceiling) || ceiling <= 0) {
-      say(`FAIL: invalid --budget-${partName}-per-mp value ${JSON.stringify(rawCeiling)} (expected positive ms/MP number)`)
-      process.exit(1)
-    }
-  }
-  if (!only.has('march')) {
-    say(`FAIL: ${requestedBudgets.map(([p]) => `--budget-${p}-per-mp`).join(', ')} requested without --only march; refusing to pass unmeasured`)
-    process.exit(1)
-  }
-}
-const REPS = Number(opt.reps), LOCK = Number(opt.lock)
-/** The short and the long burst of a measurement, frames. */
+/** Short and long burst frame counts. */
 const BURST = [6, 30]
+/** Metres along the rail of each station (the names are the brief's). */
+const STATIONS = { start: 0, embarcadero: 240, tunnel: 1900, broadway: 4440 }
+/** Every part `engine.off` leaves out, in the order measured. `gi+restir` shows the half-res G-buffer the two share. */
+const PARTS = ['shade', 'refl', 'gi', 'restir', 'gi+restir', 'taa', 'froxelFog', 'far', 'lights', 'skyLut', 'dynShadows', 'volClouds', 'pieces', 'wheels', 'under', 'people', 'signs', 'water', 'grass', 'puffs', 'shedAll']
+const CUTS = { floor: 1, normals: 2, tiles: 4, sunTaps: 8, night: 16, marks: 32, mirrors: 64, haze: 128, allButFloor: 254, penumbra: 256, sunTrace: 512 }
+const SUN_CUT_BITS = CUTS.sunTaps | CUTS.penumbra | CUTS.sunTrace
+
+/**
+ * Resolves the default `--hour` for a ledger run. When `--paired` includes sun-dependent cuts
+ * (`cut:sunTaps`, `cut:penumbra`, `cut:sunTrace`), defaults to daytime (`'14'`) unless `--hour` was explicitly passed.
+ */
+export function resolveDefaultHour(opt) {
+  if (opt.hour !== undefined) return opt.hour
+  const pairedParts = (opt.paired ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  const needsDaylight = pairedParts.some((part) => {
+    if (!part.startsWith('cut:')) return false
+    const key = part.slice(4)
+    const mask = CUTS[key] ?? Number(key)
+    return Number.isFinite(mask) && (mask & SUN_CUT_BITS) !== 0
+  })
+  return needsDaylight ? '14' : '22'
+}
+
+export function parseLedgerArgs(argv = process.argv.slice(2)) {
+  const { values: opt } = parseArgs({
+    args: argv,
+    options: {
+      dist: { type: 'string' }, overlay: { type: 'boolean' }, out: { type: 'string', default: 'frame-ledger-out' }, only: { type: 'string', default: 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' },
+      size: { type: 'string', default: '1920x1080' }, sizes: { type: 'string', default: '1280x720,2560x1440,3440x1440' },
+      scales: { type: 'string', default: '0.35,0.5,0.7,1' }, stations: { type: 'string', default: 'start,embarcadero,tunnel,broadway' },
+      'ablate-at': { type: 'string', default: 'embarcadero,tunnel' }, 'quiet-within': { type: 'string', default: '1200' }, 'hold-min': { type: 'string', default: '15' }, 'rest-min': { type: 'string', default: '5' }, 'ablate-scale': { type: 'string', default: '0.5' }, names: { type: 'string' }, shared: { type: 'boolean' }, paired: { type: 'string' }, pairs: { type: 'string', default: '6' }, chain: { type: 'string', default: 'taa,froxelFog,far,pieces,people+signs+under+wheels+puffs+water+grass,lights,gi,shade' },
+      reps: { type: 'string', default: '3' }, lock: { type: 'string', default: '31' },
+      'march-at': { type: 'string', default: 'embarcadero' }, 'march-scales': { type: 'string', default: '0.5,0.8' }, 'march-parts': { type: 'string' },
+      'budget-vis-per-mp': { type: 'string' }, 'budget-shade-per-mp': { type: 'string' },
+      query: { type: 'string', default: '' }, course: { type: 'string', default: 'bay-to-broadway' }, hour: { type: 'string' }, fog: { type: 'string', default: '0.1' }, rain: { type: 'string', default: '0' }, report: { type: 'string' }, 'race-seconds': { type: 'string', default: '60' }, 'paired-burst': { type: 'string', default: '30' }, help: { type: 'boolean', short: 'h' },
+    },
+  })
+  opt.hour = resolveDefaultHour(opt)
+  return opt
+}
 
 // ── the report: ledger.md from ledger.json ──
 /** Least squares of y on the columns of X (with a constant): returns the constant first. Solved by Gauss-Jordan on the normal equations. */
@@ -138,7 +145,7 @@ function regress(X, y) {
   }
   return A.map((row, i) => row[n] / row[i])
 }
-function renderLedger(l) {
+export function renderLedger(l) {
   const x = l.experiments ?? {}, f = (v, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? '-' : v.toFixed(d)), lines = []
   const C = (row) => (row.contended ? ' C' : '')
   lines.push(`# Frame-cost ledger`, '', `Measured ${l.startedAt} to ${l.finishedAt ?? '(not finished)'} by scripts/frame-ledger.mjs. Hour ${l.options?.hour}, fog ${l.options?.fog}, rain ${l.options?.rain}. Page: tier ${l.page?.tier}, preset ${l.page?.preset}, DPR ${l.page?.devicePixelRatio}, ${l.page?.userAgent?.match(/Chrome\/[\d.]+/)?.[0] ?? ''}. Machine: ${l.machine?.cpus}, load average at start ${l.machine?.loadavg?.join(' / ')}.`, '', `Quiet GPU: ${l.quiet}.${l.contended?.length ? ` Rows marked C were measured beside: ${l.contended.join('; ')}.` : ''}`, '', 'All times are ms a frame. `burst` is `engine.burst`: whole frames back to back, timed until the GPU has done them, as the slope between a burst of 6 and one of 30 (the mean of two, then of the repeats; `spread` is the range of the repeats; `least` the least slope seen). A measurement repeats its bursts until two slopes in a row agree within 3%; `unsettled` counts those where none did in six tries, which is something else drawing on the GPU. `march` is the frame clock\'s span from the beam pass to the end of shading, which holds GTAO, GI, ReSTIR and the split reflections.', '')
@@ -184,10 +191,11 @@ function renderLedger(l) {
     for (const p of m.parts) lines.push(`| ${p.part}${p.contended ? ' C' : ''}${p.wrongPipeline ? ' (another pipeline drew)' : ''} | ${p.saved.map((v) => f(v)).join(' | ')} | ${p.spread.map((v) => f(v)).join(', ')} | ${f(p.fit.fixedMs)} | ${f(p.fit.perMP)} | ${f((100 * p.fit.perMP) / m.baselineFit.perMP, 0)}% |`)
     lines.push('')
   }
-  if (x.paired?.length) {
-    const p0 = x.paired[0]
+  const pairedParts = (x.paired ?? []).filter((p) => Array.isArray(p?.scales))
+  if (pairedParts.length) {
+    const p0 = pairedParts[0]
     lines.push(`## Paired: each part as shipped (A) and switched (B) in turn at ${p0.at}`, '', `One page, one ordinary GPU turn, other work drawing beside it (${l.quiet}). A B A B, ${p0.pairs} pairs, a burst of ${p0.frames} frames each. A time alone says little here; the difference B - A is of two bursts seconds apart under the same load. For a shipped cut's switch turned off (\`wgsl:...=false\`), B - A is what the cut saves.`, '', '| part | scale | render MP | A median | B median | B - A median | least to most | a megapixel |', '|---|---|---|---|---|---|---|---|')
-    for (const p of x.paired) for (const [i, scale] of p.scales.entries()) lines.push(`| ${i ? '' : `\`${p.part}\`${p.wrongPipeline ? ' (another pipeline drew)' : ''}`} | ${scale} | ${f(p.renderMP[i])} | ${f(p.a[i])} | ${f(p.b[i])} | ${f(p.diff[i])} | ${f(p.diffLeast[i])} to ${f(p.diffMost[i])} | ${i === p.scales.length - 1 ? f(p.perMP) : ''} |`)
+    for (const p of pairedParts) for (const [i, scale] of p.scales.entries()) lines.push(`| ${i ? '' : `\`${p.part}\`${p.wrongPipeline ? ' (another pipeline drew)' : ''}`} | ${scale} | ${f(p.renderMP?.[i])} | ${f(p.a?.[i])} | ${f(p.b?.[i])} | ${f(p.diff?.[i])} | ${f(p.diffLeast?.[i])} to ${f(p.diffMost?.[i])} | ${i === p.scales.length - 1 ? f(p.perMP) : ''} |`)
     lines.push('')
   }
   for (const c of x.census ?? []) {
@@ -218,29 +226,16 @@ function renderLedger(l) {
     for (const r of x.cpuProfile.functions.slice(0, 24)) lines.push(`| ${r.name} | ${f(r.perFrameMs)} | ${Math.round(r.share * 100)}% |`)
     lines.push('')
   }
-  if (l.experiments.paired?.length) {
+  const pairedSwitches = (x.paired ?? []).filter((r) => Array.isArray(r?.savesRange))
+  if (pairedSwitches.length) {
     lines.push('## Paired switches (A: the page as it is, B: with the switch; interleaved in one page, on a shared GPU)', '', '| station | switch | saves (median of pairs) | range | A median | B median | pairs | load average |', '|---|---|---|---|---|---|---|---|')
-    for (const r of l.experiments.paired) lines.push(`| ${r.at} | ${r.switch} | ${r.savesMedianMs} | ${r.savesRange.join(' to ')} | ${r.aMedianMs} | ${r.bMedianMs} | ${r.pairs} | ${r.loadavg} |`)
+    for (const r of pairedSwitches) lines.push(`| ${r.at} | ${r.switch} | ${r.savesMedianMs} | ${r.savesRange.join(' to ')} | ${r.aMedianMs} | ${r.bMedianMs} | ${r.pairs} | ${r.loadavg} |`)
     lines.push('')
   }
   if (l.failed) lines.push('## Not measured', '', ...Object.entries(l.failed).map(([k, v]) => `- ${k}: ${v}`), '')
   if (l.gpuFaults?.length) lines.push('## GPU faults', '', ...l.gpuFaults.map((g) => `- ${g}`), '')
   return `${lines.join('\n')}\n`
 }
-if (opt.report) {
-  const path = resolve(opt.report)
-  writeFileSync(join(dirname(path), 'ledger.md'), renderLedger(JSON.parse(readFileSync(path, 'utf8'))))
-  say(`wrote ${join(dirname(path), 'ledger.md')}`)
-  process.exit(0)
-}
-const out = resolve(opt.out)
-mkdirSync(out, { recursive: true })
-
-/** Metres along the rail of each station (the names are the brief's). */
-const STATIONS = { start: 0, embarcadero: 240, tunnel: 1900, broadway: 4440 }
-/** Every part `engine.off` leaves out, in the order measured. `gi+restir` shows the half-res G-buffer the two share. */
-const PARTS = ['shade', 'refl', 'gi', 'restir', 'gi+restir', 'taa', 'froxelFog', 'far', 'lights', 'skyLut', 'dynShadows', 'volClouds', 'pieces', 'wheels', 'under', 'people', 'signs', 'water', 'grass', 'puffs', 'shedAll']
-const rail = JSON.parse(readFileSync(join(root, 'scripts', 'frame-ledger-rail.json'), 'utf8'))
 
 // ── page side ──
 /** Installs the probe: the frame's submit wrapped (doneMs), a tick a refresh (intervals, laps, the clock's readings), the rail. */
@@ -331,14 +326,45 @@ function installLedgerProbe(rail) {
 }
 
 // ── node side ──
-const kit = await import(join(engine, 'test', 'kit.mjs'))
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length
-const spread = (a) => Math.max(...a) - Math.min(...a)
-const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 100) / 100)
-/** Whoever else holds a GPU turn now (another lane drawing): a run beside one is CONTENDED. */
-const others = () => kit.holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} ${String(h.what).slice(0, 80)}`)
-const os = await import('node:os')
+async function main() {
+  const opt = parseLedgerArgs()
+  if (opt.help) { console.log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); return 0 }
+  const only = new Set(opt.paired ? ['paired', ...(opt.only.includes('census') && opt.only !== 'calibrate,sweep,chain,ablate,cars,race,speed,sizes' ? ['census'] : [])] : opt.only.split(',').filter(Boolean))
+  const requestedBudgets = [
+    ['vis', opt['budget-vis-per-mp']],
+    ['shade', opt['budget-shade-per-mp']],
+  ].filter(([, v]) => v !== undefined)
+  if (requestedBudgets.length && !opt.report) {
+    for (const [partName, rawCeiling] of requestedBudgets) {
+      const ceiling = Number(rawCeiling)
+      if (!Number.isFinite(ceiling) || ceiling <= 0) {
+        say(`FAIL: invalid --budget-${partName}-per-mp value ${JSON.stringify(rawCeiling)} (expected positive ms/MP number)`)
+        return 1
+      }
+    }
+    if (!only.has('march')) {
+      say(`FAIL: ${requestedBudgets.map(([p]) => `--budget-${p}-per-mp`).join(', ')} requested without --only march; refusing to pass unmeasured`)
+      return 1
+    }
+  }
+  if (opt.report) {
+    const path = resolve(opt.report)
+    writeFileSync(join(dirname(path), 'ledger.md'), renderLedger(JSON.parse(readFileSync(path, 'utf8'))))
+    say(`wrote ${join(dirname(path), 'ledger.md')}`)
+    return 0
+  }
+  const REPS = Number(opt.reps), LOCK = Number(opt.lock)
+  const out = resolve(opt.out)
+  mkdirSync(out, { recursive: true })
+  const rail = JSON.parse(readFileSync(join(root, 'scripts', 'frame-ledger-rail.json'), 'utf8'))
+  const { installRacePilot } = await import(join(root, 'scripts', 'race-pilot.mjs'))
+  const kit = await import(join(engine, 'test', 'kit.mjs'))
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length
+  const spread = (a) => Math.max(...a) - Math.min(...a)
+  const r2 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 100) / 100)
+  /** Whoever else holds a GPU turn now (another lane drawing): a run beside one is CONTENDED. */
+  const others = () => kit.holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} ${String(h.what).slice(0, 80)}`)
 
 const ledger = { schema: 'voxelwright.frame-ledger/1', startedAt: new Date().toISOString(), options: opt, rail: { source: rail.source, stations: STATIONS }, machine: { cpus: os.cpus()[0]?.model, loadavg: os.loadavg().map(r2) }, contended: [], experiments: {} }
 const save = () => { writeFileSync(join(out, 'ledger.json'), `${JSON.stringify(ledger, null, 1)}\n`); writeFileSync(join(out, 'ledger.md'), renderLedger(ledger)) }
@@ -554,39 +580,6 @@ try {
     for (const r of rows) say(`  then without ${r.step}: saves ${r.stepSavesMs} ms more (${r.left} ms left, spread ${r.spread})`)
   })
 
-  // A switch against the page as it is, A B A B in one page: what it saves, valid however busy the GPU is (both arms
-  // share the contention). Each arm's sample is the mean of two slopes between bursts of the same two lengths.
-  await experiment('paired', async () => {
-    const switches = (opt.paired ?? '').split(',').filter(Boolean), scale = Number(opt['ablate-scale']), n = Math.max(5, Number(opt.pairs))
-    if (!switches.length) throw new Error('paired needs --paired <switch[,switch...]>')
-    const slope = async () => {
-      const ss = []
-      for (let i = 0; i < 2; i++) {
-        const [a, b] = await page.evaluate(async ([n1, n2]) => { const e = globalThis.engine; return [await e.burst(n1), await e.burst(n2)] }, BURST)
-        ss.push((b.ms * b.frames - a.ms * a.frames) / (b.frames - a.frames))
-      }
-      return mean(ss)
-    }
-    const median = (xs) => { const v = [...xs].sort((x, y) => x - y), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2 }
-    ledger.experiments.paired = []
-    await pin(scale)
-    for (const station of opt['ablate-at'].split(',').map((s) => s.split('@')[0])) {
-      await stand(station)
-      for (const sw of switches) {
-        const a = [], b = [], d = []
-        for (let i = 0; i < n; i++) {
-          await setOff([]); await sleep(300); const x = await slope()
-          await setOff(sw.split('+')); await sleep(300); const y = await slope()
-          a.push(x); b.push(y); d.push(x - y)
-        }
-        await setOff([])
-        const row = { at: station, scale, switch: sw, pairs: n, savesMedianMs: r2(median(d)), savesRange: [r2(Math.min(...d)), r2(Math.max(...d))], aMedianMs: r2(median(a)), bMedianMs: r2(median(b)), diffs: d.map(r2), loadavg: r2(os.loadavg()[0]), beside: others() }
-        ledger.experiments.paired.push(row)
-        say(`  paired ${station} ${sw}: saves ${row.savesMedianMs} ms (median of ${n} pairs; range ${row.savesRange.join(' to ')}), A ${row.aMedianMs}, B ${row.bMedianMs}, load ${row.loadavg}`)
-      }
-    }
-  })
-
   const parts = opt.names ? opt.names.split(',') : PARTS
   /** At a second station only the parts a first look found dear, or that a place changes (the bore has lamps and no sky). */
   const FEWER = ['shade', 'refl', 'gi', 'restir', 'gi+restir', 'taa', 'froxelFog', 'lights', 'pieces']
@@ -622,7 +615,6 @@ try {
   // The march in parts. A pass frozen keeps its last outputs, so it is frozen only once a frame at this scale has
   // been drawn whole; a cut is a shader of its own, and the timing waits until that shader is the one drawing.
   const FROZEN = ['beam', 'visCoarse', 'visFlat', 'visEdges', 'vis', 'gtao', 'refl', 'shade', 'glow']
-  const CUTS = { floor: 1, normals: 2, tiles: 4, sunTaps: 8, night: 16, marks: 32, mirrors: 64, haze: 128, allButFloor: 254, penumbra: 256, sunTrace: 512 }
   const keyNow = () => page.evaluate(() => globalThis.engine.march.shadeDrawn)
   /** The shading pipeline's key as the view is first drawn: a swap is done when that one draws again. */
   let baseKey = null
@@ -658,6 +650,8 @@ try {
   }
   // Each part as shipped (A) and switched (B) in turn, in this one page: a difference that holds beside other work.
   await experiment('paired', async () => {
+    const pairedParts = (opt.paired ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+    if (!pairedParts.length) throw new Error('paired needs --paired <part[,part...]>')
     const station = opt['march-at'], sc = opt['march-scales'].split(',').map(Number), pairs = Math.max(1, Number(opt.pairs)), frames = Number(opt['paired-burst'])
     await pin(sc[0]); await stand(station)
     const median = (a) => { const v = [...a].sort((x, y) => x - y); return v.length % 2 ? v[v.length >> 1] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2 }
@@ -674,7 +668,7 @@ try {
       return out
     }
     ledger.experiments.paired = []
-    for (const part of opt.paired.split(',')) {
+    for (const part of pairedParts) {
       const A = sc.map(() => []), B = sc.map(() => []), D = sc.map(() => [])
       let wrong = false
       try {
@@ -857,12 +851,18 @@ try {
   save()
   say(`FAILED: ${error?.message ?? error}`)
   process.exitCode = 1
-} finally {
-  // The turns first: a browser that died can leave `close` waiting for good, and a runner that waits there with
-  // every turn held stops every other lane (it did, for 25 minutes, on 2026-12-05).
-  quietBack?.()
-  back()
-  await Promise.race([browser?.close().catch(() => {}), sleep(5000)])
-  stopServer()
+  } finally {
+    // The turns first: a browser that died can leave `close` waiting for good, and a runner that waits there with
+    // every turn held stops every other lane (it did, for 25 minutes, on 2026-12-05).
+    quietBack?.()
+    back()
+    await Promise.race([browser?.close().catch(() => {}), sleep(5000)])
+    stopServer()
+  }
+  return process.exitCode ?? 0
 }
-process.exit(process.exitCode ?? 0)
+
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  process.exit(await main())
+}

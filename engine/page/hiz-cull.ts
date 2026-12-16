@@ -474,19 +474,24 @@ export interface HiZPyramid {
   destroy(): void
 }
 
-/**
- * Creates a reusable Reversed-Z Hi-Z min-depth pyramid builder using shared-memory SPD (#1557).
- * Folds up to 4 mip levels per compute dispatch in workgroup shared memory (cutting a 512x256
- * 10-mip pyramid from 10 dispatches to 3 in one compute pass) with bit-for-bit parity against
- * the sequential 2x2 reference pyramid, zero steady-state allocations, and baseline WebGPU limits.
- */
-export function createHiZPyramid(
-  device: GPUDevice,
-  opts: { readonly maxWidth?: number; readonly maxHeight?: number } = {},
-): HiZPyramid {
-  const maxW = opts.maxWidth ?? HIZ_MAX_WIDTH
-  const maxH = opts.maxHeight ?? HIZ_MAX_HEIGHT
+interface HizLayouts {
+  readonly spdBaseBgl: GPUBindGroupLayout
+  readonly spdTailBgl: GPUBindGroupLayout
+  readonly baseMod: GPUShaderModule
+  readonly tailMod: GPUShaderModule
+  readonly basePl: GPUPipelineLayout
+  readonly tailPl: GPUPipelineLayout
+}
 
+/**
+ * The SPD layouts and shader modules, once a device (#1878). Each pyramid used to make its own, and so its own two
+ * pipelines: the previous and current Hi-Z of a renderer compiled the same pair twice.
+ */
+const hizLayoutMemo = new WeakMap<GPUDevice, HizLayouts>()
+
+function hizLayoutsFor(device: GPUDevice): HizLayouts {
+  let made = hizLayoutMemo.get(device)
+  if (!made) {
   const spdBaseBgl = device.createBindGroupLayout({
     label: 'hiz-spd-base-bgl',
     entries: [
@@ -514,7 +519,52 @@ export function createHiZPyramid(
   const tailMod = device.createShaderModule({ label: 'hiz-spd-tail', code: HIZ_SPD_TAIL_WGSL })
   const basePl = device.createPipelineLayout({ label: 'hiz-spd-base-pl', bindGroupLayouts: [spdBaseBgl] })
   const tailPl = device.createPipelineLayout({ label: 'hiz-spd-tail-pl', bindGroupLayouts: [spdTailBgl] })
+    made = { spdBaseBgl, spdTailBgl, baseMod, tailMod, basePl, tailPl }
+    hizLayoutMemo.set(device, made)
+  }
+  return made
+}
 
+const hizPipelineMemo = new WeakMap<GPUDevice, Promise<{ readonly base: GPUComputePipeline; readonly tail: GPUComputePipeline }>>()
+
+/** The two SPD pipelines, once a device, in `first5m`; a failed build is forgotten so the next pyramid tries again. */
+function hizPipelinesFor(device: GPUDevice): Promise<{ readonly base: GPUComputePipeline; readonly tail: GPUComputePipeline }> {
+  let made = hizPipelineMemo.get(device)
+  if (!made) {
+    const { baseMod, tailMod, basePl, tailPl } = hizLayoutsFor(device)
+    const mk = typeof device.createComputePipelineAsync === 'function'
+      ? (d: GPUComputePipelineDescriptor) => createComputePipelineAsync(device, d, { warmPhase: 'first5m' })
+      : (d: GPUComputePipelineDescriptor) => Promise.resolve(createComputePipeline(device, d, { warmPhase: 'first5m', allowSync: true }))
+    const building = Promise.all([
+      mk({ label: 'hiz-spd-base-pipe', layout: basePl, compute: { module: baseMod, entryPoint: 'cs_hiz_spd_base' } }),
+      mk({ label: 'hiz-spd-tail-pipe', layout: tailPl, compute: { module: tailMod, entryPoint: 'cs_hiz_spd_tail' } }),
+    ]).then(([base, tail]) => ({ base, tail }))
+    made = building
+    hizPipelineMemo.set(device, building)
+    building.catch(() => { if (hizPipelineMemo.get(device) === building) hizPipelineMemo.delete(device) })
+  }
+  return made
+}
+
+/** Compiles the Hi-Z SPD pipelines and nothing else (no pyramid textures), for the loader's warmup (#1878). */
+export async function warmHizPipelines(device: GPUDevice): Promise<void> {
+  await hizPipelinesFor(device)
+}
+
+/**
+ * Creates a reusable Reversed-Z Hi-Z min-depth pyramid builder using shared-memory SPD (#1557).
+ * Folds up to 4 mip levels per compute dispatch in workgroup shared memory (cutting a 512x256
+ * 10-mip pyramid from 10 dispatches to 3 in one compute pass) with bit-for-bit parity against
+ * the sequential 2x2 reference pyramid, zero steady-state allocations, and baseline WebGPU limits.
+ */
+export function createHiZPyramid(
+  device: GPUDevice,
+  opts: { readonly maxWidth?: number; readonly maxHeight?: number } = {},
+): HiZPyramid {
+  const maxW = opts.maxWidth ?? HIZ_MAX_WIDTH
+  const maxH = opts.maxHeight ?? HIZ_MAX_HEIGHT
+
+  const { spdBaseBgl, spdTailBgl } = hizLayoutsFor(device)
   let basePipe: GPUComputePipeline | null = null
   let tailPipe: GPUComputePipeline | null = null
   let warmError: string | null = null
@@ -522,19 +572,16 @@ export function createHiZPyramid(
   const warm = (): Promise<void> => {
     if (basePipe && tailPipe) return Promise.resolve()
     if (warmPromise) return warmPromise
-    const mk = typeof device.createComputePipelineAsync === 'function'
-      ? (d: GPUComputePipelineDescriptor) => createComputePipelineAsync(device, d, { warmPhase: 'first5m' })
-      : (d: GPUComputePipelineDescriptor) => Promise.resolve(createComputePipeline(device, d, { warmPhase: 'first5m', allowSync: true }))
-    warmPromise = Promise.all([
-      mk({ label: 'hiz-spd-base-pipe', layout: basePl, compute: { module: baseMod, entryPoint: 'cs_hiz_spd_base' } }),
-      mk({ label: 'hiz-spd-tail-pipe', layout: tailPl, compute: { module: tailMod, entryPoint: 'cs_hiz_spd_tail' } }),
-    ]).then(([bp, tp]) => {
-      if (!dead) { basePipe = bp; tailPipe = tp }
+    const warming: Promise<void> = hizPipelinesFor(device).then(({ base, tail }) => {
+      if (!dead) { basePipe = base; tailPipe = tail }
     }, (err: unknown) => {
       warmError = err instanceof Error ? err.message : String(err)
+      // Forgotten, so the next `warm()` builds again rather than replaying this rejection (#1878).
+      if (warmPromise === warming) warmPromise = null
       throw err instanceof Error ? err : new Error(warmError)
     })
-    return warmPromise
+    warmPromise = warming
+    return warming
   }
   void warm().catch(() => {})
 

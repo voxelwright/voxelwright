@@ -2,7 +2,7 @@
 // the engine's root (#1430) it answered 404, street.ts failed to load, and every check through it ran a realm with no
 // street life and a line in the console. Run with node --test engine/test/sf-overlay-modules.mjs.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -31,5 +31,37 @@ test('every module the page imports is served', async (t) => {
   assert.deepEqual(missing, [])
   for (const kit of ['vehicles', 'characters', 'combat', 'open-world']) {
     assert.ok([...seen].some(url => new URL(url).pathname.startsWith(`/kits/${kit}/`)), kit)
+  }
+})
+
+test('serves static wheels, css, wav, fonts, and AI audio manifest from the local checkout', async (t) => {
+  const dist = mkdtempSync(join(tmpdir(), 'overlay-assets-'))
+  t.after(() => rmSync(dist, { recursive: true, force: true }))
+  mkdirSync(join(dist, 'sf'))
+  writeFileSync(join(dist, 'sf', 'index.html'), '<!doctype html><body></body>')
+  const codeDir = new URL('..', import.meta.url).pathname
+  const site = await overlay(dist, codeDir, { allowMissingWasm: true })
+  t.after(() => site.stop())
+
+  const routes = [
+    ['page/wheels/caliber_hawk.bin', 'application/octet-stream'],
+    ['page/wheels/marconi_polygon.bin', 'application/octet-stream'],
+    ['page/minimap/minimap.css', 'text/css; charset=utf-8'],
+    ['page/realm-ui/realm-ui.css', 'text/css; charset=utf-8'],
+    ['page/play-hud/play-hud.css', 'text/css; charset=utf-8'],
+    ['kit/voxelmorphism.css', 'text/css; charset=utf-8'],
+    ['kit/src/core/audio/press.wav', 'audio/wav'],
+    ['kit/src/core/audio/release.wav', 'audio/wav'],
+    ['page/sound/ai/manifest.json', 'application/json'],
+    ['page/sound/ai/music/town.mp3', 'audio/mpeg'],
+    ['kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2', 'font/woff2'],
+  ]
+  for (const [rel, expectedType] of routes) {
+    const res = await fetch(`${site.url}/${rel}`)
+    assert.equal(res.status, 200, `${rel} returned ${res.status}`)
+    assert.equal(res.headers.get('content-type'), expectedType, `${rel} content-type`)
+    const got = Buffer.from(await res.arrayBuffer())
+    const expected = readFileSync(join(codeDir, rel))
+    assert.deepEqual(got, expected, `${rel} body mismatch`)
   }
 })
