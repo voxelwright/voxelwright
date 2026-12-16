@@ -515,3 +515,12 @@ check(
 
 assert.equal(failed, 0, `${failed} check(s) failed`)
 console.log(`dynamic-sbv-abi: ${passed}/${passed} checks passed`)
+
+{
+  const { SHARD_COMPUTE_WGSL, SHARD_COMPUTE_SUBGROUPS_WGSL } = await import('../page/debris-shards.ts')
+  for (const code of [SHARD_COMPUTE_WGSL, SHARD_COMPUTE_SUBGROUPS_WGSL]) {
+    assert.match(code, /pagedKind\(brickAddr, cell\)/)
+    assert.doesNotMatch(code, /leafNode\(|leafKind\(|paged: bool/)
+  }
+  check(true, 'both debris kernels use only paged collision lookups')
+}

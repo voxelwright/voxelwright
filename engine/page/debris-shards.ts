@@ -6,14 +6,14 @@
 //   - Per-shard vertex lighting: samples `sunMap` (`texture_2d_array<f32>`) + L2 `skySh[0..8]`
 //     spherical harmonics + GGX-style HDR specular sun glints & HDR emissive glow in the vertex stage.
 //   - Compute physics (`@workgroup_size(64)`): gravity, 3D quaternion spin, collision against reversed-Z
-//     `depthTex` + L0 occupancy (both legacy octree and `?brickmap=paged` 4^3 brick occupancy),
+//     `depthTex` + paged L0 occupancy,
 //     material-specific bounce & friction, 5–10 s resting rubble lock before smooth fade/shrink,
 //     6-plane frustum culling, and `< ~1 px` sub-pixel culling in compute.
 //   - Continuous `taa-reactive` weight output (high for spinning/glinting shards, low for resting rubble).
 //
 // Baseline WebGPU only: <= 8 storage buffers per stage (7 compute, 4 render), deterministic WGSL.
 
-import { leafKindWgsl } from './brickmap-live.ts'
+import { pagedWgsl } from './paged-bricks-wgsl.ts'
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -106,7 +106,7 @@ export interface DebrisShardsStepOptions {
   readonly groundBounce?: boolean
   readonly collisionDepth?: GPUTextureView
   readonly screenBounce?: boolean
-  readonly voxelWorld?: (VoxelCollisionWorld & { readonly paged?: boolean }) | null
+  readonly voxelWorld?: VoxelCollisionWorld | null
   readonly anchor?: Vec3
   readonly sun?: Vec3
   readonly day?: number
@@ -366,7 +366,7 @@ struct ShardUniforms {
   sunLightCol: vec4f,  // rgb = linear HDR sun color, w = sunLayer + (sunEnabled * 256.0)
   simParams: vec4f,    // x = gravity, y = groundY (anchor-rel), z = restSpeedThresh, w = time
   renderParams: vec4f, // x = viewportW, y = viewportH, z = clipFar, w = minPixelSize
-  counts: vec4u,       // x = capacity, y = capacityMask, z = spawnCount, w = flags (1:ground,2:screen,4:frustum,8:voxel,16:pagedVoxel,32:subpixelCull)
+  counts: vec4u,       // x = capacity, y = capacityMask, z = spawnCount, w = flags (1:ground,2:screen,4:frustum,8:voxel,32:subpixelCull)
   planes: array<vec4f, 6>,
   anchorShift: vec4f,  // xyz = prevAnchor - curAnchor, w = 0
   voxelOrigin: vec4i,  // xyz = l0Origin - curAnchor, w = slots
@@ -480,28 +480,20 @@ fn voxHasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
 
-${leafKindWgsl('voxelPool', true)}
+${pagedWgsl('voxelPool')}
 
 fn voxBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
 }
 
-// Unified L0 occupancy query supporting both legacy octree ((flags & 16) == 0) and
-// Phase 4 paged 4^3 brick occupancy ((flags & 16) != 0).
-fn shardVoxIsSolid(relPos: vec3f, paged: bool) -> bool {
+fn shardVoxIsSolid(relPos: vec3f) -> bool {
   let c = vec3i(floor(relPos)) - u.voxelOrigin.xyz;
   let boxSize = u.voxelBox.xyz;
   if (any(c < vec3i(0)) || any(c >= vec3i(boxSize))) { return false; }
   let grid = u.voxelGrid.xyz;
   let wrap = u.voxelWrap.xyz;
-  let slots = u32(u.voxelOrigin.w);
   let w = (vec3u(c >> vec3u(6u)) + wrap) % max(grid, vec3u(1u));
-  if (!paged) {
-    let sup = w >> vec3u(2u);
-    let at = slots + 2u * (sup.x + (grid.x >> 2u) * (sup.z + (grid.z >> 2u) * sup.y));
-    if (!voxHasBit64(voxelTop[at], voxelTop[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return false; }
-  }
   let entry = voxelTop[w.x + grid.x * (w.z + grid.z * w.y)];
   if (entry == 0u || entry == 0x80000000u) { return false; }
   var kind = 0u;
@@ -525,29 +517,15 @@ fn shardVoxIsSolid(relPos: vec3f, paged: bool) -> bool {
       if (!voxHasBit64(midLo, midHi, mbit)) { return false; }
       let cc = vec3u(c) & vec3u(3u);
       let cell = cc.x + 4u * cc.z + 16u * cc.y;
-      if (paged) {
-        let tableAddr = voxelPool[entry + (voxelPool[mid + 2u] & 0x7ffffu)];
-        let brickAddr = voxelPool[tableAddr + voxBeforeBit64(midLo, midHi, mbit)];
-        let bInfo = voxelPool[brickAddr + 3u];
-        if ((bInfo & VOX_UNIFORM_BIT) != 0u) {
-          kind = bInfo & 0xffffu;
-        } else {
-          if (!voxHasBit64(voxelPool[brickAddr], voxelPool[brickAddr + 1u], cell)) { return false; }
-          // Decode the exact occupied cell's Kind via shared pagedKind() so mixed water+solid bricks collide accurately (#1778).
-          kind = pagedKind(brickAddr, cell);
-        }
+      let tableAddr = voxelPool[entry + (voxelPool[mid + 2u] & 0x7ffffu)];
+      let brickAddr = voxelPool[tableAddr + voxBeforeBit64(midLo, midHi, mbit)];
+      let bInfo = voxelPool[brickAddr + 3u];
+      if ((bInfo & VOX_UNIFORM_BIT) != 0u) {
+        kind = bInfo & 0xffffu;
       } else {
-        let leaf = leafNode(entry, entry + (voxelPool[mid + 2u] & 0xfffffu), voxBeforeBit64(midLo, midHi, mbit));
-        let lInfo = voxelPool[leaf + 3u];
-        if ((lInfo & VOX_UNIFORM_BIT) != 0u) {
-          kind = lInfo & 0xffffu;
-        } else {
-          let leafLo = voxelPool[leaf];
-          let leafHi = voxelPool[leaf + 1u];
-          if (!voxHasBit64(leafLo, leafHi, cell)) { return false; }
-          let nth = voxBeforeBit64(leafLo, leafHi, cell);
-          kind = leafKind(leafPayload(entry, leaf), cell, nth);
-        }
+        if (!voxHasBit64(voxelPool[brickAddr], voxelPool[brickAddr + 1u], cell)) { return false; }
+        // Decode the exact occupied cell's Kind via shared pagedKind() so mixed water+solid bricks collide accurately (#1778).
+        kind = pagedKind(brickAddr, cell);
       }
     }
   }
@@ -646,13 +624,12 @@ fn cs_shard_step(
             }
           }
 
-          // 2. L0 voxel occupancy collision (legacy octree or ?brickmap=paged 4^3 bricks).
+          // 2. Paged L0 voxel collision.
           if ((u.counts.w & 8u) != 0u) {
-            let paged = (u.counts.w & 16u) != 0u;
-            if (shardVoxIsSolid(pos, paged)) {
-              let sx = shardVoxIsSolid(vec3f(pos.x, oldPos.y, oldPos.z), paged);
-              let sy = shardVoxIsSolid(vec3f(oldPos.x, pos.y, oldPos.z), paged);
-              let sz = shardVoxIsSolid(vec3f(oldPos.x, oldPos.y, pos.z), paged);
+            if (shardVoxIsSolid(pos)) {
+              let sx = shardVoxIsSolid(vec3f(pos.x, oldPos.y, oldPos.z));
+              let sy = shardVoxIsSolid(vec3f(oldPos.x, pos.y, oldPos.z));
+              let sz = shardVoxIsSolid(vec3f(oldPos.x, oldPos.y, pos.z));
               var nrm = vec3f(0.0);
               if (sx) { nrm.x = select(1.0, -1.0, vel.x > 0.0); }
               if (sy) { nrm.y = select(1.0, -1.0, vel.y > 0.0); }
@@ -1535,7 +1512,6 @@ export async function createDebrisShards(
       | (opts.screenBounce && opts.collisionDepth ? 2 : 0)
       | (opts.frustumCull !== false ? 4 : 0)
       | (vox ? 8 : 0)
-      | (vox?.paged ? 16 : 0)
       | (minPx > 0 ? 32 : 0)
 
     const relEyeX = cam.eye[0] - anchorX
