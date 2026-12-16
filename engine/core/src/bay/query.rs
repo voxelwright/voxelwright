@@ -3080,12 +3080,13 @@ pub fn building_at(x: i32, z: i32) -> Option<u64> {
     Some(h(a) ^ h(b).rotate_left(16) ^ h(c).rotate_left(32) ^ h(d).rotate_left(48))
 }
 
-/// Survey identity for offline reconstruction. Coordinates are in pack cells.
+/// The survey corners of the building a column is in, in pack cells. A reconstruction that replaces the building keeps
+/// its lot's: a Cleave stops at its party wall too.
 pub fn building_bounds(x: i32, z: i32) -> Option<[i32; 4]> {
     let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
-        let (bi, probe) = p.building_idx(x, z)?;
+        let (bi, probe) = p.outline_idx(x, z, true)?;
         if !probe.inside {
             return None;
         }

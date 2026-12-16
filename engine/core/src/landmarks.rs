@@ -1076,7 +1076,7 @@ pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
             return None;
         }
         let (a, b) = (x.checked_add(g.u0_dm)?, z.checked_add(g.w0_dm)?);
-        Some([a, b, a.checked_add(g.nu as i32)?, b.checked_add(g.nw as i32)?])
+        Some([a, b, a.checked_add(i32::try_from(g.nu).ok()?)?, b.checked_add(i32::try_from(g.nw).ok()?)?])
     })
 }
 

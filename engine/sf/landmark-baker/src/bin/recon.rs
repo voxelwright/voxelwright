@@ -112,6 +112,7 @@ fn reinforce(r: &mut Region) {
     let [nx, _, nz] = r.size;
     let mut loose = support::loose(r);
     let layer = nx * nz;
+    let (mut framed, mut glass) = (0, 0);
     for _ in 0..6 {
         let mut n = 0;
 
@@ -125,19 +126,17 @@ fn reinforce(r: &mut Region) {
                 if k == 0 {
                     break;
                 }
-                if material(k) != STEEL {
+                if material(k) != STEEL && material(k) != EARTH {
+                    glass += usize::from(material(k) == GLASS);
                     r.cells[p] = kind(STEEL, if material(k) == GLASS { 14 } else { (k >> 8) as u8 });
                     n += 1;
                 }
             }
         }
-        println!(
-            "inferred framing {n} cells, loose {}",
-            loose.iter().filter(|&&v| v).count()
-        );
         if n == 0 {
             break;
         }
+        framed += n;
         loose = support::loose(r);
     }
     if loose.contains(&true) {
@@ -152,6 +151,10 @@ fn reinforce(r: &mut Region) {
         }
         panic!("nothing holds up the cells from {lo:?} to {hi:?}");
     }
+    // Steel looks and breaks differently, and needing a lot of it means the shape is wrong.
+    let solid = r.cells.iter().filter(|&&k| k != 0 && material(k) != EARTH).count();
+    println!("inferred framing {framed} of {solid} cells, {glass} of them glass");
+    assert!(framed * 100 < solid, "a frame of {framed} cells would hide a fault in the shape");
 }
 
 // Seat slabs on the surveyed grade. Ground is a temporary support anchor,
@@ -222,6 +225,22 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
     let kept = owns.iter().filter(|&&o| o != 0).count();
     let given = lost.len();
     assert!(given * 20 < kept, "a neighbour holds {given} of this plan's {} columns", given + kept);
+    // Side walls are three cells thick: a deeper overlap would cut through one and open the rooms.
+    let taken: HashSet<_> = lost.iter().copied().collect();
+    for &i in &lost {
+        let (x, z) = ((i % nx) as i32, (i / nx) as i32);
+        let edge = (-2..=2).any(|a: i32| {
+            (-2..=2).any(|b: i32| {
+                let (x, z) = (x + a, z + b);
+                let inside = x >= 0 && z >= 0 && (x as usize) < nx && (z as usize) < nz;
+                let j = x as usize + z as usize * nx;
+                !inside || owns[j] == 0 && !taken.contains(&j)
+            })
+        });
+        assert!(edge, "a neighbour cuts through the side wall at {} {}", ox + x, oz + z);
+    }
+    let solid = r.cells.iter().filter(|&&k| k != 0 && material(k) != EARTH).count();
+    assert!(clipped * 3 < solid, "the ground buries {clipped} cells and leaves {solid}");
     println!(
         "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {given} of {}",
         ground.iter().min().unwrap(),
@@ -392,6 +411,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use village_core::kinds::PLASTER;
 
     fn sample() -> (Region, LandmarkPack) {
         let mut r = Region::new([0; 3], [16; 3]);
