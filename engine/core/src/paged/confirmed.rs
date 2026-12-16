@@ -1,9 +1,14 @@
 //! Read-only projection for synchronous eye, audio and picking queries.
-//! No arena, seeds, history, fine tables, LODs or GPU pointers on the page.
+//! No arena, seeds, history, LODs or GPU pointers on the page.
 //! Only the last confirmed Kind of touched L0 bricks overrides the survey.
-//! A cell split by a local edit keeps its fine cells until the next packet.
-use super::{Error, FastMap, Kind, MAGIC, VERSION, codec::*, surface};
-use crate::{kinds::FINE, tree};
+//! A marked cell keeps its packed fine cells, for the local edits that cut them.
+use super::{
+    Error, FastMap, Kind, MAGIC, VERSION,
+    codec::*,
+    mutation::{self, Fine, Image},
+    surface,
+};
+use crate::{Scratch, scratch::Run, tree};
 
 // Optional suffix after all damage masks: tag, count, sorted record indices.
 // Only the last temporary owner of an otherwise untouched brick can release it.
@@ -15,26 +20,46 @@ enum Cells {
 }
 
 impl Cells {
-    fn read(r: Record<'_>) -> Self {
+    /// A record's cells, and the fine cells of those it marks.
+    fn read(r: Record<'_>) -> Option<(Self, Fine)> {
+        let mut fine = Fine::new();
         if r.occ == 0 {
-            return Self::Same(0);
+            return Some((Self::Same(0), fine));
         }
         if r.side.is_empty() && r.mode == 0 && r.occ == u64::MAX {
-            return Self::Same(r.meta as Kind);
+            return Some((Self::Same(r.meta as Kind), fine));
         }
+        let mut blocks = r.fine;
         let mut cells = Box::new([0; 64]);
         let side = if r.side.is_empty() { 0 } else { mask(r.side) };
         let mut nth = 2;
         for i in bits(r.occ) {
             let k = surface::kind(surface::read(r.mode, r.mip, r.attrs, i));
             cells[i] = if side & (1 << i) != 0 {
+                let word = r.side[nth];
                 nth += 1;
-                add_side(k, r.side[nth - 1])
+                if word & SUB != 0 {
+                    let eight = word & EIGHT != 0;
+                    let n = fine_len(blocks, eight)?;
+                    fine.push((i, eight, take(&mut blocks, n)?.into()));
+                }
+                add_side(k, word)
             } else {
                 k
             };
         }
-        Self::Mixed(cells)
+        Some((Self::Mixed(cells), fine))
+    }
+
+    fn of(cells: [Kind; 64]) -> Self {
+        if cells.iter().all(|&k| k == cells[0]) { Self::Same(cells[0]) } else { Self::Mixed(Box::new(cells)) }
+    }
+
+    fn all(&self) -> [Kind; 64] {
+        match self {
+            Self::Same(k) => [*k; 64],
+            Self::Mixed(k) => **k,
+        }
     }
 
     fn get(&self, i: usize) -> Kind {
@@ -62,8 +87,8 @@ impl Cells {
 struct Projected {
     cells: Cells,
     damage: u64,
-    // By bit, and read only while that cell has the mark.
-    fine: Vec<(usize, Box<[Kind; 512]>)>,
+    // A coarse edit leaves the block of a cell it unmarks: only a marked cell's is read.
+    fine: Fine,
 }
 
 #[derive(Default)]
@@ -108,7 +133,8 @@ impl Confirmed {
                 }
                 seen[r.id / 64] |= bit;
                 let affected = mask(take(&mut damage, 2).ok_or(Error::Invalid)?);
-                incoming.push((key, r.id, Some(Cells::read(r)), affected));
+                let id = r.id;
+                incoming.push((key, id, Some(Cells::read(r).ok_or(Error::Invalid)?), affected));
             }
         }
         if !data.is_empty() {
@@ -128,7 +154,7 @@ impl Confirmed {
             }
         }
         for (key, id, cells, mut damage) in incoming {
-            let Some(cells) = cells else {
+            let Some((cells, fine)) = cells else {
                 if let Some(bricks) = self.sectors.get_mut(&key) {
                     bricks.remove(&id);
                     if bricks.is_empty() {
@@ -141,7 +167,7 @@ impl Confirmed {
             if let Some(prior) = bricks.get(&id) {
                 damage |= prior.damage;
             }
-            bricks.insert(id, Projected { cells, damage, fine: Vec::new() });
+            bricks.insert(id, Projected { cells, damage, fine });
         }
         (self.revision, self.ack) = (h[2], h[3]);
         Ok(keys)
@@ -222,7 +248,8 @@ impl Confirmed {
     /// Applies a newer authoritative local `Edit` to any already-projected L0 bricks in `self.sectors`
     /// so subsequent local edits (such as `detach_region`, `release_brick_structure`, or `world_edit`)
     /// are never shadowed by stale earlier `paged_confirm` projections (#1777).
-    pub fn apply_edit(&mut self, edit: &crate::Edit) {
+    /// Finer cells are tried in `s`, where `fill` puts a sector as it stands without what is confirmed here.
+    pub fn apply_edit(&mut self, edit: &crate::Edit, s: &mut Scratch, fill: impl FnMut(&mut Scratch, [i32; 3])) {
         if self.sectors.is_empty() {
             return;
         }
@@ -373,62 +400,58 @@ impl Confirmed {
                     }
                 }
             }
-            crate::Edit::Fine(runs, shift) => self.apply_fine(runs, *shift, crate::bodies::reach(edit)),
+            crate::Edit::Fine(runs, shift) => self.apply_fine(runs, *shift, crate::bodies::reach(edit), s, fill),
         }
     }
 
-    /// Rows of finer cells over the projected cells they reach, by `Scratch::sector_fine_runs`'s rules: a cell left
-    /// empty is air, one left whole is plain, and any other keeps the mark and the kind most of it is. A packet does
-    /// not say what its marked cells are made of here, so one stays as it is until rows have covered all of it, or
-    /// the worker's next packet says what it came to.
-    fn apply_fine(&mut self, runs: &[crate::scratch::Run], shift: u32, (lo, hi): ([i32; 3], [i32; 3])) {
-        // The mark alone is never the kind of a fine cell.
-        const UNKNOWN: Kind = FINE;
-        if !(2..=3).contains(&shift) || (0..3).any(|a| lo[a] >= hi[a]) {
+    /// Rows of finer cells, in each sector where they reach a projected brick. The sector's own scratch takes or
+    /// refuses them (`Scratch::sector_fine_runs`), holding all it holds, so its limits and rules are the ones here.
+    fn apply_fine(
+        &mut self,
+        runs: &[Run],
+        shift: u32,
+        (lo, hi): ([i32; 3], [i32; 3]),
+        s: &mut Scratch,
+        mut fill: impl FnMut(&mut Scratch, [i32; 3]),
+    ) {
+        if !s.finer || !(2..=3).contains(&shift) || (0..3).any(|a| lo[a] >= hi[a]) {
             return;
         }
-        let (per, wide) = (1i64 << shift, (8 >> shift) as usize);
-        let mut counts = Vec::new();
-        'sectors: for (key, bricks) in &mut self.sectors {
+        for (&key, bricks) in &mut self.sectors {
             if (0..3).any(|a| key[a] < lo[a] >> 6 || key[a] > (hi[a] - 1) >> 6) {
                 continue;
             }
-            let low = i64::from(key[0]) * 64 * per;
-            let mut blocks = FastMap::<(usize, usize), Box<[Kind; 512]>>::default();
-            for r in runs {
-                let (y, z, kind) = (r.y >> shift, r.z >> shift, crate::scratch::plain(r.kind));
-                let (x0, x1) = ((i64::from(r.x0) - low).max(0), (i64::from(r.x1) - low).min(64 * per));
-                if y >> 6 != key[1] || z >> 6 != key[2] || x0 >= x1 {
+            let mut reached = [0u64; 64];
+            for r in runs.iter().filter(|r| r.x0 < r.x1) {
+                let (y, z) = (r.y >> shift, r.z >> shift);
+                let (x0, x1) = ((r.x0 >> shift).max(key[0] * 64), ((r.x1 - 1) >> shift).min(key[0] * 64 + 63));
+                if y >> 6 != key[1] || z >> 6 != key[2] || x0 > x1 {
                     continue;
                 }
-                let part = |v: i32| (i64::from(v) & (per - 1)) as usize * wide;
-                for x in x0 >> shift..=(x1 - 1) >> shift {
-                    let p = [x as usize, (y & 63) as usize, (z & 63) as usize];
-                    let at = (brick_id(p.map(|v| v >> 2)), lane(p));
-                    let Some(brick) = bricks.get(&at.0) else { continue };
-                    let was = brick.cells.get(at.1);
-                    if blocks.len() >= crate::scratch::FINE_BLOCKS && !blocks.contains_key(&at) {
-                        // More than a sector takes of one edit: it is refused there whole.
-                        continue 'sectors;
+                for bx in (x0 & 63) >> 2..=(x1 & 63) >> 2 {
+                    let id = brick_id([bx as usize, (y & 63) as usize >> 2, (z & 63) as usize >> 2]);
+                    if bricks.contains_key(&id) {
+                        reached[id / 64] |= 1 << (id & 63);
                     }
-                    let block = blocks.entry(at).or_insert_with(|| {
-                        if was & FINE == 0 {
-                            return Box::new([was; 512]);
-                        }
-                        brick.fine.iter().find(|f| f.0 == at.1).map_or_else(|| Box::new([UNKNOWN; 512]), |f| f.1.clone())
-                    });
-                    let (from, to) = ((x0.max(x * per) - x * per) as usize * wide, (x1.min((x + 1) * per) - x * per) as usize * wide);
-                    crate::scratch::paint_fine_row(block, from, to, part(r.y), part(r.z), wide, kind);
                 }
             }
-            for ((id, bit), block) in blocks {
-                let Some(brick) = bricks.get_mut(&id) else { continue };
-                if !block.contains(&UNKNOWN) {
-                    brick.cells.set(bit, crate::scratch::fine_kind(&block, &mut counts));
-                }
-                brick.fine.retain(|f| f.0 != bit);
-                if brick.cells.get(bit) & FINE != 0 {
-                    brick.fine.push((bit, block));
+            if reached == [0; 64] {
+                continue;
+            }
+            fill(s, key);
+            for (&id, brick) in bricks.iter() {
+                mutation::load(&brick.cells.all(), &brick.fine, s, id);
+            }
+            if !s.sector_fine_runs(runs, shift) {
+                continue;
+            }
+            for (m, &mids) in reached.iter().enumerate() {
+                for b in bits(mids) {
+                    let id = m * 64 + b;
+                    let now = Image::read(s, id);
+                    if let Some(brick) = bricks.get_mut(&id) {
+                        (brick.cells, brick.fine) = (Cells::of(now.cells), now.fine);
+                    }
                 }
             }
         }

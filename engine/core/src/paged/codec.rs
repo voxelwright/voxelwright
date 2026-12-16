@@ -245,17 +245,19 @@ fn from_leaf(id: usize, tree: &[u32], node: usize, out: &mut Vec<u32>) -> Result
     let mut cells = [0; 64];
     let mut fine = [0; 64];
     let occ = mask(leaf);
-    // Where the leaf has a table of kinds, two to a word, one fine pointer a cell follows it.
-    let table = leaf[2] as usize;
-    let pointers = table + (occ.count_ones() as usize).div_ceil(2);
-    if table != 0 && table >> 30 == 0 && pointers > tree.len() {
-        return Err(Error::Invalid);
-    }
+    // An untagged reference is a table of kinds, two to a word, and one fine pointer a cell follows it. A tagged one
+    // (`brick_attr.rs`) has no pointers, and near the top of 32 bits it is no number to add to.
+    let pointers = if leaf[2] != 0 && leaf[2] >> 30 == 0 {
+        let end = (leaf[2] as usize).checked_add((occ.count_ones() as usize).div_ceil(2));
+        Some(end.filter(|&end| end <= tree.len()).ok_or(Error::Invalid)?)
+    } else {
+        None
+    };
     for (rank, i) in bits(occ).enumerate() {
         let k = tree::leaf_kind(tree, node, i, rank);
         cells[i] = k;
         if k & FINE != 0 {
-            fine[i] = *tree.get(pointers + rank).ok_or(Error::Invalid)?;
+            fine[i] = *pointers.and_then(|p| tree.get(p.checked_add(rank)?)).ok_or(Error::Invalid)?;
         }
     }
     encode_brick(id, &cells, &fine, tree, out)

@@ -343,7 +343,7 @@ pub const fn plain(kind: Kind) -> Kind {
 
 /// Both the sector and the adjacent grade guard use the same 8³ block.
 #[inline]
-pub(crate) fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: usize, wide: usize, kind: Kind) {
+fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: usize, wide: usize, kind: Kind) {
     for dy in 0..wide {
         for dz in 0..wide {
             let line = 8 * (lz + dz) + 64 * (ly + dy);
@@ -352,7 +352,7 @@ pub(crate) fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: us
     }
 }
 
-pub(crate) fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
+fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
     use crate::kinds::FINE;
     counts.clear();
     for &k in b.iter().filter(|&&k| k != 0) {

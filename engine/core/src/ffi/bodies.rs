@@ -522,10 +522,11 @@ fn resolve_rubble_unedited(c: RubbleCol, from_y: i32, depth: i32, up: i32) -> f3
 /// Looks down `depth` cells from `from_y`, and if already solid at `from_y` looks up `up` cells (returning
 /// `from_y + 1000` when still solid, so tall walls deflect rubble horizontally while low roofs/uphill slopes return
 /// their true top). Evaluates terrain, buildings and edits, including confirmed paged cells, per column without
-/// building 64³ sectors. Returns a pointer to `n * n` `f32` values in Wasm linear memory.
+/// building 64³ sectors. Returns a pointer to `n * n` `f32` values in Wasm linear memory, or null while another
+/// call has the instance.
 #[unsafe(no_mangle)]
 pub extern "C" fn rubble_tile(x0: i32, z0: i32, step: i32, n: i32, from_y: i32, depth: i32, up: i32) -> *const f32 {
-    INSTANCE.with_borrow_mut(|inst| {
+    super::instance(std::ptr::null(), |inst| {
         let n_u = (n.max(1) as usize).min(128);
         let step = step.max(1);
         let depth = depth.clamp(1, 127);

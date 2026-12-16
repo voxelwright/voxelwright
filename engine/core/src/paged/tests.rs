@@ -1268,6 +1268,24 @@ fn a_damaged_maker_tree_is_refused_and_the_next_encode_still_works() {
 }
 
 #[test]
+fn a_fine_mark_without_a_pointer_table_is_refused() {
+    // The root, one mid, and one leaf of one cell at 12.
+    let leaf = |attr_ref: u32, kind: Kind| {
+        let mut tree = vec![1, 0, 4, 0, 1, 0, 8, 0, 1, 0, attr_ref, u32::from(kind)];
+        tree.extend([0; 8]);
+        tree
+    };
+    for attr_ref in [0, 1 << 30, (1 << 30) | 12, 2 << 30, 3 << 30, u32::MAX - 1, u32::MAX] {
+        assert_ne!(encode_tree(&leaf(attr_ref, 0x110b), [0; 6], 1), 0, "{attr_ref:#x} has no mark to point from");
+        // Those two read their kind from the tree itself, the rest from the leaf.
+        if attr_ref >> 30 != 1 {
+            assert_eq!(encode_tree(&leaf(attr_ref, 0x110b | FINE), [0; 6], 1), 0, "{attr_ref:#x}");
+        }
+    }
+    assert_eq!(encode_tree(&leaf((1 << 30) - 1, 0x110b), [0; 6], 1), 0, "a table past the end");
+}
+
+#[test]
 fn a_busy_instance_is_an_error_code_not_a_second_borrow() {
     assert_eq!(ffi::paged_open(1 << 20), 1);
     crate::ffi::INSTANCE.with_borrow_mut(|_| {
@@ -1276,6 +1294,8 @@ fn a_busy_instance_is_an_error_code_not_a_second_borrow() {
         assert_eq!(ffi::paged_stamp_rubble(1), Error::Invalid as i32);
         assert_eq!(ffi::paged_confirm(0), Error::Invalid as i32);
         assert!(ffi::paged_solid_box(0, 0, 0, 1, 4).is_null());
+        assert!(ffi::paged_rubble_tile(0, 0, 8192).is_null());
+        assert!(crate::rubble_tile(0, 0, 4, 4, 8192, 96, 64).is_null());
         assert_eq!(ffi::paged_predict_blast(1, 0, 0, 0, 4), 0);
         ffi::paged_predict_ack(1);
         assert_eq!(ffi::paged_predict_rollback(0), 0);
@@ -1283,6 +1303,7 @@ fn a_busy_instance_is_an_error_code_not_a_second_borrow() {
     // The store was not lost to the refusal, and the next call is served.
     assert_eq!(ffi::paged_stat(0), surface::PALETTE_WORDS);
     assert!(!ffi::paged_solid_box(0, 8192, 0, 1, 4).is_null());
+    assert!(!ffi::paged_rubble_tile(0, 0, 8192).is_null());
 }
 
 #[test]
@@ -1311,6 +1332,13 @@ fn addresses_no_slot_holds_read_as_air_and_release_nothing() {
     // A second release of a slot already given back is not a count below nothing.
     s.arena.release(root);
     assert_eq!(s.arena.used, 0);
+}
+
+/// A local edit over confirmed cells, in a world of air.
+fn local(eye: &mut Confirmed, e: &Edit) {
+    let mut s = crate::Scratch::new();
+    s.finer = true;
+    eye.apply_edit(e, &mut s, |s, [x, y, z]| s.start(x, y, z, 0));
 }
 
 /// A column of temporary support: projected cells that are not damage.
@@ -1375,7 +1403,7 @@ fn a_local_fine_edit_changes_projected_cells_as_the_worker_does() {
         let mut eye = Confirmed::default();
         let (mut s, mut scratch) = supported(&mut eye, y);
         for e in &crate::read_edits(&words) {
-            eye.apply_edit(e);
+            local(&mut eye, e);
         }
         if what.starts_with("rows that run") {
             // Too long for one intent of the worker. The projected part still changes.
@@ -1392,26 +1420,84 @@ fn a_local_fine_edit_changes_projected_cells_as_the_worker_does() {
 }
 
 #[test]
-fn a_fine_edit_over_a_cell_of_unknown_fine_cells_is_settled_only_by_covering_it() {
+fn a_confirmed_cell_loses_its_last_fine_cell_to_a_local_edit() {
     let y = 8192;
-    let mut eye = Confirmed::default();
-    let (mut s, mut scratch) = supported(&mut eye, y);
-    let cut = |ys: std::ops::Range<i32>| Edit::Fine(ys.flat_map(|j| (0..4).map(move |z| Run { x0: 0, x1: 4, y: y * 4 + j, z, kind: 0 })).collect(), 2);
-    // The worker's packet marks the cell and does not say here which of its fine cells are left.
-    let mut packet = vec![];
-    s.mutate(2, 0, &mut scratch, &[3, 1, 0, 4, y * 4, 0, 0], &mut packet).unwrap();
-    eye.accept(&packet, &s.damage).unwrap();
-    for part in [0..1, 1..2, 2..3] {
-        eye.apply_edit(&cut(part));
+    // In quarters and in eighths: the worker leaves one fine cell of the first cell, and a local edit takes it.
+    for (tag, shift) in [(3, 2), (4, 3)] {
+        let per = 1 << shift;
+        let mut eye = Confirmed::default();
+        let (mut s, mut scratch) = supported(&mut eye, y);
+        let mut words = vec![tag, per * per];
+        for (j, z) in (0..per).flat_map(|j| (0..per).map(move |z| (j, z))) {
+            words.extend([i32::from((j, z) == (0, 0)), per, y * per + j, z, 0]);
+        }
+        let mut packet = vec![];
+        s.mutate(2, 0, &mut scratch, &words, &mut packet).unwrap();
+        eye.accept(&packet, &s.damage).unwrap();
         assert_eq!(eye.get(0, y, 0), Some(0x2208 | FINE));
+        let cut = |x0: i32, x1: i32| Edit::Fine(vec![Run { x0, x1, y: y * per, z: 0, kind: 0 }], shift);
+        local(&mut eye, &cut(1, per));
+        assert_eq!(eye.get(0, y, 0), Some(0x2208 | FINE), "the one left is not in that row");
+        local(&mut eye, &cut(0, 1));
+        assert_eq!(eye.get(0, y, 0), Some(0), "no phantom of the last fine cell");
+        assert_eq!(eye.get(1, y, 0), Some(0x2208));
     }
-    eye.apply_edit(&cut(3..4));
-    assert_eq!(eye.get(0, y, 0), Some(0));
     // No such size of cell: refused, as a sector refuses it.
+    let mut eye = Confirmed::default();
+    supported(&mut eye, y);
     for shift in [0, 1, 4, 32, u32::MAX] {
-        eye.apply_edit(&Edit::Fine(vec![Run { x0: i32::MIN, x1: i32::MAX, y, z: 0, kind: 0 }], shift));
+        local(&mut eye, &Edit::Fine(vec![Run { x0: i32::MIN, x1: i32::MAX, y, z: 0, kind: 0 }], shift));
     }
     assert_eq!(eye.get(1, y, 0), Some(0x2208));
+}
+
+#[test]
+fn confirmed_cells_refuse_the_fine_edits_their_sector_refuses() {
+    use crate::scratch::FINE_BLOCKS;
+    // One fine cell in each of the cells of whole layers, and a cell of many kinds, the biggest block there is.
+    let dots = |layers: &[i32]| layers.iter().flat_map(|&y| (0..4096).map(move |i| Run { x0: i % 64 * 8, x1: i % 64 * 8 + 1, y: y * 8, z: i / 64 * 8, kind: 0x0509 })).collect::<Vec<_>>();
+    let noise = |cells: std::ops::Range<i32>| {
+        cells
+            .flat_map(|c| (0..512).map(move |i| (c, i)))
+            .map(|(c, i)| Run { x0: c % 64 * 8 + i % 8, x1: c % 64 * 8 + i % 8 + 1, y: c / 4096 * 8 + i / 64, z: c / 64 % 64 * 8 + i / 8 % 8, kind: 0x0109 + ((i % 7) << 8) as Kind })
+            .collect::<Vec<_>>()
+    };
+    let row = |x1: i32, y: i32, kind: Kind| Run { x0: 0, x1, y, z: 0, kind };
+    let full = dots(&[0, 1, 2, 4]);
+    assert_eq!(full.len(), FINE_BLOCKS);
+    for (what, base, edit, taken) in [
+        ("one block more than a sector holds", full.clone(), vec![row(1, 24, 0x0509)], false),
+        ("one more and one less, refused whole", full.clone(), vec![row(1, 0, 0), row(2, 24, 0x0509), row(10, 24, 0x0509)], false),
+        ("a block given back and one taken", full.clone(), vec![row(1, 0, 0), row(1, 24, 0x0509)], true),
+        ("more air cut than a sector may reach, and one cell", dots(&[0]), [dots(&[1, 2, 3, 4, 5]).into_iter().map(|r| Run { kind: 0, ..r }).collect(), vec![row(1, 0, 0)]].concat(), true),
+        ("more cells than one edit may reach", dots(&[0]), dots(&[1, 2, 3, 4, 5]), false),
+        ("more words than a tree holds", noise(0..1300), noise(1300..1500), false),
+        ("as many as it holds", noise(0..1300), noise(1300..1301), true),
+    ] {
+        let mut truth = crate::Scratch::new();
+        truth.finer = true;
+        truth.start(0, 0, 0, 0);
+        assert!(truth.sector_fine_runs(&base, 3), "{what}");
+        // A mark on every brick of the two lowest rows, so that their air is confirmed too.
+        for id in (0..4096).filter(|&id| codec::brick_xyz(id)[1] < 2) {
+            let i = mutation::index(id, 63);
+            if truth.cells[i] == 0 {
+                truth.cells[i] = 0x2208;
+            }
+        }
+        let mut tree = vec![];
+        tree::encode_fine(&truth.cells, &truth.fine_of, &truth.fine, &mut tree);
+        let mut patch = vec![];
+        encode_sector(Key::default(), &tree, None, true, &mut patch).unwrap();
+        (patch[2], patch[3], patch[9]) = (1, 1, 0);
+        let mut eye = Confirmed::default();
+        eye.accept(&patch, &vec![0; patch[10] as usize * 2]).unwrap();
+        assert_eq!(truth.sector_fine_runs(&edit, 3), taken, "{what}");
+        local(&mut eye, &Edit::Fine(edit, 3));
+        for (y, z, x) in (0..8).flat_map(|y| (0..64).flat_map(move |z| (0..64).map(move |x| (y, z, x)))) {
+            assert_eq!(eye.get(x, y, z), Some(truth.cells[at(x as usize, y as usize, z as usize)]), "{what}: {x}, {y}, {z}");
+        }
+    }
 }
 
 #[test]

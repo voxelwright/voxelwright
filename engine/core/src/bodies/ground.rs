@@ -1010,9 +1010,12 @@ impl Ground {
         let b = reach(&e);
         let last = at == self.edits.len();
         if !last { self.clip_display_cuts(at, &e, b); }
-        // Finer cells are refused here while the switch is off, over a confirmed cell as over any other.
-        if last && (self.scratch.finer || !matches!(e, Edit::Fine(..))) {
-            self.confirmed.apply_edit(&e);
+        if last {
+            let (edits, index) = (&self.edits, &self.sector_edits);
+            self.confirmed.apply_edit(&e, &mut self.scratch, |s, key| {
+                let reaching = index.get(&key).into_iter().flatten();
+                fill_of(s, key[0], key[1], key[2], 0, reaching.map(|&i| &edits[i as usize]));
+            });
         }
         match (&e, last) {
             // Rows and boxes put last change the sectors already made in place.

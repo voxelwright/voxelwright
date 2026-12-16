@@ -1,6 +1,7 @@
 //! The maker and the per-World receiver run in separate Wasm instances. Neither
 //! shares storage or passes a pointer to another instance.
 use super::{Error, Key, Publication, Store, Upload, codec};
+use crate::ffi::instance;
 use std::cell::Cell;
 thread_local! {
     // Taken out while in use and put back after, so neither holds a borrow. A call that
@@ -21,14 +22,6 @@ fn access<T>(fallback: T, f: impl FnOnce(&mut Store) -> T) -> T {
     let out = f(&mut store);
     PAGES.set(Some(store));
     out
-}
-
-/// The shared instance, or `fallback` while another call has it: a second borrow would trap.
-fn instance<T>(fallback: T, f: impl FnOnce(&mut crate::ffi::Instance) -> T) -> T {
-    crate::ffi::INSTANCE.with(|i| match i.try_borrow_mut() {
-        Ok(mut i) => f(&mut i),
-        Err(_) => fallback,
-    })
 }
 
 #[unsafe(no_mangle)]
@@ -356,6 +349,9 @@ pub extern "C" fn paged_rubble_tile(x: i32, z: i32, from: i32) -> *const f32 {
         return std::ptr::null();
     }
     let ptr = crate::rubble_tile(x, z, 4, 64, from, 96, 64);
+    if ptr.is_null() {
+        return ptr;
+    }
     access(std::ptr::null(), |s| {
         instance(std::ptr::null(), |i| {
             s.patch_floor(x, z, from, &mut i.rubble_heights);

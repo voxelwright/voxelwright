@@ -16,7 +16,7 @@ mod car_normals;
 pub mod ballistics;
 pub mod bay;
 pub mod beams;
-pub mod brick_attr;
+mod brick_attr;
 pub mod brickmap;
 pub mod paged;
 pub mod bridges;

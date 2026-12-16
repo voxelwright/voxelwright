@@ -30,6 +30,9 @@ pub(super) enum Retention {
     Restore,
 }
 
+/// The fine cells of a brick's marked cells: the bit, whether in eighths, and the packed block.
+pub(super) type Fine = Vec<(usize, bool, Box<[u32]>)>;
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Image {
     pub retention: Retention,
@@ -38,13 +41,45 @@ pub(super) struct Image {
     // `None` means every occupied cell uses its default `surface::surface(cells[bit])`.
     pub attrs: Option<[u32; 64]>,
     // Keep nested blocks packed. A street has many identical 4³ grades.
-    pub fine: Vec<(usize, bool, Box<[u32]>)>,
+    pub fine: Fine,
 }
 
 pub(super) fn index(id: usize, bit: usize) -> usize {
     let [x, y, z] = brick_xyz(id);
     let [a, b, c] = xyz(bit);
     tree::at(x * 4 + a, y * 4 + b, z * 4 + c)
+}
+
+/// Puts a brick's cells and their fine blocks in the scratch of its sector.
+pub(super) fn load(cells: &[Kind; 64], fine: &Fine, s: &mut Scratch, id: usize) {
+    for (bit, &k) in cells.iter().enumerate() {
+        let i = index(id, bit);
+        if s.cells[i] & FINE != 0 {
+            s.fine_of.remove(&(i as u32));
+        }
+        s.cells[i] = k;
+    }
+    for &(bit, eight, ref words) in fine {
+        let mut block = [0; 512];
+        let n = if eight { 16 } else { 2 };
+        let mut rank = 0;
+        for (w, &mask) in words[..n].iter().enumerate() {
+            for b in bits(mask as u64) {
+                let k = if words[n] & UNIFORM != 0 { words[n] as Kind } else { (words[n + 1 + rank / 2] >> (16 * (rank & 1))) as Kind };
+                let at = 32 * w + b;
+                if eight {
+                    block[at] = k;
+                } else {
+                    let [x, y, z] = xyz(at);
+                    for j in [0, 1, 8, 9, 64, 65, 72, 73] {
+                        block[2 * x + 16 * z + 128 * y + j] = k;
+                    }
+                }
+                rank += 1;
+            }
+        }
+        s.restore_fine(index(id, bit) as u32, block, words.len());
+    }
 }
 
 impl Image {
@@ -126,34 +161,7 @@ impl Image {
     }
 
     pub fn load(&self, s: &mut Scratch, id: usize) {
-        for (bit, &k) in self.cells.iter().enumerate() {
-            let i = index(id, bit);
-            if s.cells[i] & FINE != 0 {
-                s.fine_of.remove(&(i as u32));
-            }
-            s.cells[i] = k;
-        }
-        for &(bit, eight, ref words) in &self.fine {
-            let mut block = [0; 512];
-            let n = if eight { 16 } else { 2 };
-            let mut rank = 0;
-            for (w, &mask) in words[..n].iter().enumerate() {
-                for b in bits(mask as u64) {
-                    let k = if words[n] & UNIFORM != 0 { words[n] as Kind } else { (words[n + 1 + rank / 2] >> (16 * (rank & 1))) as Kind };
-                    let at = 32 * w + b;
-                    if eight {
-                        block[at] = k;
-                    } else {
-                        let [x, y, z] = xyz(at);
-                        for j in [0, 1, 8, 9, 64, 65, 72, 73] {
-                            block[2 * x + 16 * z + 128 * y + j] = k;
-                        }
-                    }
-                    rank += 1;
-                }
-            }
-            s.restore_fine(index(id, bit) as u32, block, words.len());
-        }
+        load(&self.cells, &self.fine, s, id);
     }
 
     fn encode(&self, id: usize, out: &mut Vec<u32>) -> Result<(), Error> {
