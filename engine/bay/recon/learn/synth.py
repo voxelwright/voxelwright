@@ -37,7 +37,7 @@ import unroll
 import world
 from front import CELL, MAT, NOT, K, Atlas, Mass, Mesh, cells, lin, look
 from sheets import KINDS, PX, wrong
-from styles import BODY, LOUD, METAL, board, front, pick, tint
+from styles import BODY, LOUD, METAL, board, front, mural, pick, tint
 
 unroll.SCALE = round(PX / CELL)
 PANO = 6144      # pixels round. The real ones have 7680, but hold no more detail than this
@@ -224,9 +224,10 @@ class Street:
             self.rod((x, h, d), (x, h + .5, d + 1.8), .035, 'metal', c)
             self.box(x - .12, x + .12, h + .42, h + .55, d + 1.6, d + 2.3, 'metal', c)
             if r.random() < .4:
-                b = tint(r, pick(r, LOUD))
-                for s in (-1, 1):
-                    self.box(*sorted((x + s * .1, x + s * .75)), 3.6, 5.2, d - .01, d + .01, 'cloth', b)
+                im = self.atlas.add(mural(r, .65, 1.6))
+                for s in (-1, 1) if im else ():
+                    a0, a1 = sorted((x + s * .1 + self.far, x + s * .75 + self.far))
+                    self.m.box(a0, a1, 3.6, 5.2, d - .01, d + .01, None, 'image', (.5, .5, .5), im=im)
         elif k < .75:
             self.rod((x, 0, d), (x, 3, d), .025, 'metal', c)
             self.box(x - .22, x + .22, 2.3, 2.95, d + .03, d + .04, 'gloss', tint(r, pick(r, [(240, 240, 240), (170, 30, 30), (30, 90, 60)])))
@@ -521,7 +522,7 @@ def finish(seed, work, out, exact=False, keep=False):
     solved = [answer(b, k) for k in range(len(given))]
     cast = np.array([1, 1, 1.]) + (b['warm'] - .68) * np.array([.3, .04, -.36])
     bright, rough = np.exp(r.uniform(np.log(.045), np.log(.26))), r.uniform(.8, 1.4)
-    pano = np.zeros((PANO // 2, PANO, 3), np.uint8)
+    pano, light = np.zeros((PANO // 2, PANO, 3), np.uint8), {'wall': [], 'pale glass': []}
     for i, v in enumerate(views):
         x0, y0, x1, y1 = v['box']
         img = exr(d / f'{i}-c.exr')
@@ -558,7 +559,12 @@ def finish(seed, work, out, exact=False, keep=False):
                     inside = (u >= 0) & (z >= 0) & (u < far.shape[1]) & (z < far.shape[0])
                     met = far[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
                     got += inside & (met > np.linalg.norm(p, axis=-1) - .15) & (sine[col] >= unroll.SLANT) & (dist[col] < unroll.FAR)
+                    if dx == dy == 4:
+                        own, lum = solved[k][2].astype(float).mean(-1), img.mean(-1)[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
             hits[k].append(got >= 5)
+            for name, on in (('wall', solved[k][0] == K['wall']), ('pale glass', (solved[k][0] == K['glass']) & (own > .4))):
+                on = on & (got == 9)
+                light[name] += (lum[on] / np.maximum(own[on], .02)).tolist()
     notes = []
     for k, g in enumerate(given):
         h, w = size[k]
@@ -577,6 +583,10 @@ def finish(seed, work, out, exact=False, keep=False):
         p = pathlib.Path(out) / f'{seed:06d}-{k}.npz'
         np.savez_compressed(p, **s)
         notes.append(f'{p.name} {h}x{w} {len(views)}v {p.stat().st_size / 1e6:.0f}MB shown {s["shown"].mean():.2f}')
+    # a drawn curtain must look about as bright as its own colour says. Panes that kept light out once made every one black
+    if min(map(len, light.values())) > 30:
+        ratio = np.median(light['pale glass']) / np.median(light['wall'])
+        notes.append(f'pale glass at {ratio:.2f} of the wall\'s light' + (' TOO DARK' if ratio < .2 else ''))
     note = (d / 'drawn').read_text()
     if not keep:
         shutil.rmtree(d)

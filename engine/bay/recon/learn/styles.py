@@ -239,8 +239,8 @@ class House:
         c, half = (a0 + a1) / 2, (a1 - a0) / 2
         pts = np.c_[c + half * np.cos(t), y + rise * np.sin(t)]
         k = n // 2
-        m.poly(np.r_[[[a0, y + rise]], pts[:k + 1]] if n % 2 else np.r_[[[a0, y + rise]], pts[:k], [[c, y + rise]]], -.12, 0, 'wall', mat, col)
-        m.poly(np.r_[pts[k:], [[a1, y + rise], [c, y + rise]]], -.12, 0, 'wall', mat, col)
+        m.poly(np.r_[[[a0, y + rise]], pts[:k + 1]] if n % 2 else np.r_[[[a0, y + rise]], pts[:k], [[c, y + rise]]], -.12, .001, 'wall', mat, col)
+        m.poly(np.r_[pts[k:], [[a1, y + rise], [c, y + rise]]], -.12, .001, 'wall', mat, col)
         return pts
 
     def window(self, m, a0, a1, y0, y1, style=None, arch=0, case=None, hood=None, sill=True, wall=('stucco', None), deep=2.2, recess=None):
@@ -546,6 +546,15 @@ class House:
                 m.poly([(q[0] - .06, y0), (q[0] + .06, y0), (q[1] + .06, y1), (q[1] - .06, y1)], 0, .02, 'trim', 'wood', c)
 
 
+def french(h, m, a0, a1, y, high):
+    """Glazed doors on an upper floor behind a small rail: they look like windows and open like doors."""
+    r = h.r
+    top = y + min(high - .5, r.uniform(2.1, 2.5))
+    h.door(m, a0, a1, y + .05, top, r.uniform(.04, .14), pick(r, ['glazed', 'bars']), False, h.sash)
+    h.ring(m, a0 - .1, a1 + .1, y + .05, top + .1, .1, 0, .035, 'trim', 'gloss', h.trim, 0)
+    h.rail(m, a0 - .15, a1 + .15, y, r.uniform(.9, 1.05), r.uniform(.15, .5), r.uniform(.1, .14))
+
+
 def r_(r, a, b):
     return float(r.uniform(a, b))
 
@@ -601,6 +610,9 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
                     if pan and high - tall > 1:
                         h.panel(m, a0 + .08, a1 - .08, y + sill - .85, y + sill - .2, pan)
             else:
+                if i and t == 'flat' and 1.6 < w < 4 and r.random() < .12:
+                    french(h, m, a0 + w / 2 - .7, a0 + w / 2 + .7, y, high)
+                    continue
                 k = h.case + .12
                 c = max(1, round(w / r.uniform(1.6, 2.3))) if t == 'flat' else max(1, round(w / 2.1))
                 for j in range(c):
@@ -636,9 +648,9 @@ def victorian(h, g):
         h.window(m0, c - .5, c + .5, g + .7, y - .4, hood='none')
     e0 = o + (a + bw + .3 if flip else .35)
     ew = max(W - bw - 1.1, 1.3)
-    steps = max(4, int(base / .18))
+    steps, tread = max(4, int(base / .18)), tint(r, pick(r, [(190, 185, 178), (150, 148, 142), (140, 70, 60), (205, 200, 190)]))
     for i in range(steps):      # the stoop stands out over the pavement
-        m0.box(e0, e0 + ew, g, g + base * (i + 1) / steps, .02, 1.7 * (1 - i / steps) + .1, 'trim', 'concrete', tint(r, (190, 185, 178)))
+        m0.box(e0, e0 + ew, g, g + base * (i + 1) / steps, .02, 1.7 * (1 - i / steps) + .1, 'trim', 'concrete', tread)
     for x in (e0 - .02, e0 + ew + .02):
         m0.bar((x, g + .9, 1.8), (x, y, .1), .03, 'metalwork', 'metal', h.metal)
     h.band(m0, [1], y - .14, .14, .06)

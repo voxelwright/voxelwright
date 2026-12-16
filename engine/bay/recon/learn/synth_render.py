@@ -101,10 +101,12 @@ def material(name, atlas):
         n.set(gloss.inputs['Normal'], wave.outputs[0])
         clear = n('ShaderNodeBsdfTransparent')
         clear.inputs[0].default_value = (.82, .86, .85, 1)
-        f = n('ShaderNodeFresnel')
-        f.inputs['IOR'].default_value = 1.95      # two panes reflect about twice what one does
-        n.set(f.inputs['Normal'], wave.outputs[0])
-        mix = n('ShaderNodeMixShader', f.outputs[0], clear.outputs[0], gloss.outputs[0])
+        # a thin pane reflects alike from both sides. The Fresnel node takes the back of it for the inside of solid glass,
+        # and then hardly any light reaches what stands behind a window
+        g = n('ShaderNodeNewGeometry')
+        dot = n('ShaderNodeVectorMath', g.outputs['Normal'], g.outputs['Incoming'], operation='DOT_PRODUCT').outputs['Value']
+        rim = n.math('POWER', n.math('SUBTRACT', 1., n.math('ABSOLUTE', dot)), 5.)
+        mix = n('ShaderNodeMixShader', n.math('ADD', .11, n.math('MULTIPLY', rim, .89)), clear.outputs[0], gloss.outputs[0])
         n.set(out.inputs[0], mix.outputs[0])
         return m
     if name in ('curtain', 'leaf'):
