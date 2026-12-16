@@ -200,7 +200,7 @@ fn detailView(at: vec2f, lo: vec2f, span: vec2f, layer: i32, dx: vec2f, dy: vec2
   let lamps = DETAIL_LAMPS + (lo + clamp(at, vec2f(2.0), span - 2.0)) * 0.25;
   let what = textureSampleLevel(detailTex, detailSamp, lamps / DETAIL_LAYER, layer, 0.0);
   let seen = select(1.0 - smoothstep(3.5, 5.5, deep - what.b * 255.0), 1.0, u.detailSpan.w > 0.5);
-  return array<vec4f, 2>(textureSampleGrad(detailTex, detailSamp, q / DETAIL_LAYER, layer, dx / DETAIL_LAYER, dy / DETAIL_LAYER), vec4f(what.r, what.g, 0.0, seen));
+  return array<vec4f, 2>(textureSampleGrad(detailTex, detailSamp, q / DETAIL_LAYER, layer, dx * u.textureScale / DETAIL_LAYER, dy * u.textureScale / DETAIL_LAYER), vec4f(what.r, what.g, 0.0, seen));
 }
 fn detailAt(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> Detail {
   let code = u32(u.detail);

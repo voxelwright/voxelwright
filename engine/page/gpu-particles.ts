@@ -1100,7 +1100,10 @@ struct ReactiveOut {
 @fragment
 fn fs_reactive(in: VOut) -> ReactiveOut {
   let c = evalParticleFs(in);
-  let react = clamp(c.a * 1.15, 0.0, 0.92);
+  // Hot particles add light even at very low opacity. Match the ambient
+  // particles' luminance response so bright embers release their history.
+  let light = dot(max(c.rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+  let react = clamp(max(c.a * 1.15, light / (0.35 + light)), 0.0, 0.92);
   return ReactiveOut(c, react);
 }
 `

@@ -81,6 +81,8 @@ Owner bar (verbatim):
 
 ## Pillar 3 — Artstyle C Cohesion Floor (`v1:art`)
 
+- **Analytical temporal super-resolution (#1844, December 15)** Keep thin wires, street lettering and road markings legible as the camera moves. A fast approach or a render-scale change must preserve valid detail. Newly visible surfaces, changing light and moving effects must clear stale history promptly. Check against supersampled motion and real street views within the existing resolution and memory budgets.
+
 Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s SEGA Arcade × Clean Sculpted Low-Poly Planar 3D) and tracker `#1039`.
 
 - **Launch 1 Bar ("Cohesion Floor" = `#1039` Phase 2 + Tier 1/2/3 alignment + artbook road surfaces):**

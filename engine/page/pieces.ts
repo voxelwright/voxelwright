@@ -87,6 +87,7 @@ struct U {
   prevC1: vec3f, jitterY: f32,
   prevC2: vec3f, hasPrevCam: f32,
   prevViewProj: mat4x4f,
+  textureScale: f32,
 }
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, pad: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16> }
@@ -119,6 +120,7 @@ fn loadPieceU(pieceIdx: u32, forVertex: bool) {
   u.detailSpan = pr.detailSpan;
   u.hasPrevObj = pr.prevPosHas.w;
   u.hasPrevCam = frameU.forwardHasPrevCam.w;
+  u.textureScale = frameU.sunPad.w;
   if (forVertex) {
     u.prevPos = pr.prevPosHas.xyz;
     u.prevC0 = pr.prevC0.xyz; u.jitterX = frameU.jitterDebug.x;
@@ -601,8 +603,8 @@ function emittersOf(born: Born): readonly PieceEmitter[] {
 /** A piece's own numbers (struct U): twelve rows of four, crashInfo, four window crack origins, lampMask, texOffChar, detailSpan, then previous frame + VP temporal state. */
 const OWN = 192, CRASH_INFO_BYTES = 16, CRASH_INFO_AT = OWN / 4, CRACKS_BYTES = 16 * 4, CRACKS_AT = (OWN + CRASH_INFO_BYTES) / 4
 const LAMP_MASK_AT = CRACKS_AT + 16, TEX_OFF_CHAR_AT = LAMP_MASK_AT + 4, DETAIL_SPAN_AT = TEX_OFF_CHAR_AT + 4
-const TEMPORAL_AT = DETAIL_SPAN_AT + 4, TEMPORAL_BYTES = 32 * 4
-const UNIFORMS = OWN + CRASH_INFO_BYTES + CRACKS_BYTES + 48 + TEMPORAL_BYTES // 448 bytes (fits uniformStride=512)
+const TEMPORAL_AT = DETAIL_SPAN_AT + 4, TEMPORAL_BYTES = 36 * 4
+const UNIFORMS = OWN + CRASH_INFO_BYTES + CRACKS_BYTES + 48 + TEMPORAL_BYTES // 464 bytes (fits uniformStride=512)
 
 /** Drawn frames between publication of a bent mesh and the next sort for new blows (#958). */
 export const BENT_GAP = 4
@@ -1830,7 +1832,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         ff[4] = rx; ff[5] = ry; ff[6] = rz; ff[7] = aspect
         ff[8] = ux; ff[9] = uy; ff[10] = uz; ff[11] = mirrorsF
         ff[12] = fx; ff[13] = fy; ff[14] = fz; ff[15] = hasPrevCam ? 1 : 0
-        ff[16] = sun0; ff[17] = sun1; ff[18] = sun2; ff[19] = 0
+        ff[16] = sun0; ff[17] = sun1; ff[18] = sun2; ff[19] = temporal?.textureScale ?? 1
         ff[20] = jx; ff[21] = jy; ff[22] = debugCode; ff[23] = 0 // hizEnabled set in dispatchCull
         fu[24] = 1; fu[25] = 1; fu[26] = 0; fu[27] = 0 // hizDims + candidateCount
         const curVP = writeLitViewProj(curVpScratch, cullEye, cullCam, aspect, NEAR, FAR)
@@ -2051,6 +2053,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
         if (prevVP) f.set(prevVP, tOff + 16)
         else f.fill(0, tOff + 16, tOff + 32)
+        f[tOff + 32] = temporal?.textureScale ?? 1
         // Far coarse voxel pieces (near edge > 26 m, matching HERO_LOD1_DIST = 260, cell >= 1, non-ghost) draw glass
         // faces opaque in the single solid pass (#957) instead of 3 separate transparent glass passes, matching distant
         // hero cars' `opaqueGlass` rule while keeping smooth curved fine windows (#262) on the unculled glass pipeline.

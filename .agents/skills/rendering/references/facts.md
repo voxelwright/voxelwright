@@ -87,7 +87,7 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
 
 ## Time and history
 
-- Jitter (scale-adaptive 8–64 Halton(2, 3) via `upscaleJitter` in `taa.ts`, `ceil(8 * (outW / renderW)^2)`) is applied to
+- Jitter (8–64 Halton points via a `createUpscaleJitter` cursor per view in `taa-config.ts`) is applied to
   the march and to `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `catenary-wires.ts`, `under.ts`, `tracks.ts`,
   `crumbs.ts`, `screens.ts`, and `billows.ts` when `upscaleMode === 'tsr'`.
 - Motion vectors: `march-shade.ts` computes analytic camera + virtual-reflection motion vectors (`hit.t + reflT` when
@@ -95,13 +95,17 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
   post-GTAO as `[0.25, 1.0]`-clamped matte demodulation albedo in `.rgb` and voxel-property reactive weight in `.a`).
   `grass.ts` and `overlay-tbdr` track per-object motion (`pieces.ts` rigid body, `wheels.ts` hub frame with the previous roll,
   `people.ts` per-limb-box previous pose, `storefront-signs.ts` `eyeDelta`, `catenary-wires.ts` f64-anchored `prevViewProj`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
-  glints/shadows/billows); `crumbs`, `screens`, flame tongues, and foreground `farModel` (`march.patchVelocity` via
-  `farDepth < marchDepth` test) write sentinel `(2, 2)`, which `taa.ts` reconstructs with 12-tap FSR 1 EASU in Karis
-  HDR space. Flowing and brick water (`water.ts`) also blend `(2, 2)` via `march.velocityFor`. Desktop/tablet keep
-  `rgba8unorm` `metaTex` (`BUDGET.taaMeta`, disabled on phones) storing 16-bit log-depth, `visSurfTag` plane/face ID,
-  and packed `lock`/`reactive`, and use `0.15` 90° face anti-leak weighting, unjittered 1:1 irradiance demodulation (`usesNativeDemod`, #1129; live jittered TSR Native takes the `prepared` path without single-sample albedo remodulation),
-  quadratic `reactFloor = min(0.88, surfReactive^2 * 1.45)`, `clipEps` quantization guard against `rgba16float` zero-span
-  collapse, and 3-stage compacted sparse visibility (`BUDGET.sparseVis`, disabled on phones).
+  glints/shadows/billows). The far model and 3D flame tongues write tracked motion too. Rubble, drones, crumbs,
+  screens and flowing or brick water can write the no-history sentinel `(2, 2)`.
+- TSR (#1844) tracks the nearest jittered sample, or the foreground where both motion and depth separate.
+  The depth, plane ID and vector travel together. Motion alone can mark a blended edge over a background
+  that kept its depth. A neighbouring sentinel never invalidates the centre. The continuous effects mask and
+  `surfaceAux.a` weight reactive surfaces. Unjittered 1:1 views can use irradiance demodulation. Live TSR Native stays jittered.
+- The optional output-size `rg32uint` metadata pair holds 11-bit log depth, an 8-bit plane tag, 3 bits of stability
+  state, two 5-bit luminance bounds and four 8-bit subpixel luminances. An inverted interval records a reactive
+  layer so it can be rejected when it leaves. Phones skip this pair and use cubic colour history.
+  Both paths work in one exposure and store scene radiance. Test with `node engine/test/tsr-motion.mjs` and
+  `node engine/test/taa.mjs`. See [temporal.md](temporal.md) for the invariants.
 - Histories and what resets them: TAA (`resetTaa` on hour, sky and own-light jumps; `reset: true` on camera cuts;
   `taa.ts` itself on canvas size, not render scale); GI clipmap and SVGF, ReSTIR (on cuts and hour jumps; both
   reproject across dynamic render-scale steps via `prevRenderInfo` without resetting and reject cross-plane samples

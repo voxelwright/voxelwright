@@ -18,7 +18,7 @@ const INSTANCE_FLOATS = 21
 const MOST = 2048
 /** Room kept among them for what lies about (the solver keeps 48, core/src/bodies/knock.rs `lie_about`), each with two streets' names. */
 const FALLEN = 64
-const UNIFORM_FLOATS = 48
+const UNIFORM_FLOATS = 52
 /** Near shapes to here, then far ones; gone past the last (cells). */
 const NEAR_TO = 420, NEAR_PHONE = 220
 /** The streets' names: a slot of the atlas each, in columns and rows; how far off they are printed and how far drawn; and how many are printed a frame. Slot 0 is a plate too far off to read. */
@@ -59,6 +59,7 @@ struct U {
   tint: vec3f, hasPrev: f32,
   jitter: vec2f, pixel: f32, fadeTo: f32,
   eye: vec3f, clock: f32,
+  textureScale: f32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -197,8 +198,8 @@ fn bayer4x4(px: vec2f) -> f32 {
 }
 
 fn lit(in: Out) -> vec4f {
-  let uvX = dpdx(in.uv);
-  let uvY = dpdy(in.uv);
+  let uvX = dpdx(in.uv) * u.textureScale;
+  let uvY = dpdy(in.uv) * u.textureScale;
   let to = in.seen - u.eye;
   let dist = length(to);
   let rd = to / max(dist, 1e-3);
@@ -591,6 +592,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
         u[36] = light.tint[0]; u[37] = light.tint[1]; u[38] = light.tint[2]; u[39] = temporal?.prevView ? 1 : 0
         u[40] = temporal?.ndcJitter[0] ?? 0; u[41] = temporal?.ndcJitter[1] ?? 0; u[42] = (2 * view.tanHalf) / Math.max(1, to.size[1]); u[43] = reach
         u[44] = eye[0] - anchor[0]; u[45] = eye[1] - anchor[1]; u[46] = eye[2] - anchor[2]; u[47] = from.clock
+        u[48] = temporal?.textureScale ?? 1
         device.queue.writeBuffer(uniform, 0, u)
         group = ownBindGroup
         lightGroup = worldGroup(w)

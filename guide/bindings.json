@@ -1122,6 +1122,7 @@
     "games/voxels-world/places/sf/main/boot.ts": "lines:^world\\.update\\(|openPageCore",
     "games/voxels-world/places/sf/main/camera.ts": "lines:^world\\.update\\(",
     "games/voxels-world/places/sf/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)|glowRcasSharp",
+    "games/voxels-world/places/sf/main/frame-scratch.ts": "lines:function prepareResolve|input[.](prevView|view|renderSize|exposureBuffer) =",
     "games/voxels-world/places/sf/main/frame-overlays.ts": "lines:^if \\(!off\\.has\\('|pluginDraws\\.draw\\(encoder, to, v",
     "games/voxels-world/places/sf/main/frame-scene.ts": "lines:^march\\.draw\\(|farModel\\.draw\\(encoder|portalDraw\\?\\.\\(encoder",
     "games/voxels-world/places/sf/main/physics-bridge.ts": "lines:^if \\(!off\\.has\\('",

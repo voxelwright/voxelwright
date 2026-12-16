@@ -1,33 +1,13 @@
-// Standalone WebGPU Image Upscaling Engine: Custom FSR 2/3 + Unreal TSR Temporal Super-Resolution,
-// AMD FSR 1 EASU (12-tap Edge-Adaptive Spatial Upsampling), and Perceptual Noise-Aware FSR RCAS (#165, #578).
-//
-// Designed for zero-GC dynamic-resolution rendering (0.30x-1.0x active sub-rect inside persistent
-// allocated color/depth/velocity textures) reconstructing crisp native-resolution linear HDR output
-// ready for glow.ts.
-//
-// Pipeline:
-//   - Temporal Super-Resolution mode (`mode: 'tsr'`, default):
-//     1. `cs_resolve` (@workgroup_size(8, 8)):
-//        - Unjittered dynamic overlays (`velocity == (2, 2)`: cars, wheels, people, signs, grass, water)
-//          reconstructed with 12-tap edge-adaptive directional Lanczos2 (AMD FSR 1 EASU in Karis HDR space)
-//          with strict 4-tap anti-ringing clamp — razor-sharp edges, zero jitter vibration, zero halos.
-//        - 3x3 closest-depth velocity dilation + depth envelope `[minLinZ3, maxLinZ3]` in render-res space.
-//        - Deringed Lanczos2 sub-pixel accumulation kernel + rounded (3x3 + 5-tap cross) proximity-weighted
-//          YCoCg variance clipping in reversible Karis luminance space.
-//        - Anti-ringing 5-tap Catmull-Rom bicubic history resampling (clamped to local 5-tap bounds).
-//        - Optional 16-bit log-depth + luma-stability metadata history (`rgba8unorm`, disabled on phones for
-//          zero extra VRAM) for instant depth-disocclusion rejection and thin-feature anti-shimmer lock.
-//        - Crisp FSR 1 EASU fallback on frame 0, camera cuts, off-screen edges, and hard disocclusions.
-//     2. `cs_sharpen` (@workgroup_size(8, 8), skipped when sharpness <= 0):
-//        - Perceptual-space (`sqrt(karisFwd)`) AMD FSR RCAS with per-channel lobe limiting, speckle noise
-//          attenuation, and 5-tap anti-ringing bounds (zero dark halos around HDR emissives).
-//   - Spatial-only mode (`mode: 'easu'`):
-//     1. `cs_easu` (@workgroup_size(8, 8)): Pure 12-tap AMD FSR 1 EASU in Karis HDR space (zero history).
-//     2. `cs_sharpen` (optional perceptual RCAS).
-import { shader } from '../probe/gpu.ts'
+// WebGPU temporal super-resolution, spatial EASU and optional perceptual RCAS.
+// Both temporal paths use the same reconstruction and history validation. The prepared
+// path caches render-pixel neighbourhoods in shared memory. The single pass trades extra
+// fetches for lower memory on phones and supports unjittered native irradiance demodulation.
+// Inputs occupy the top-left active rectangle. History is full output size, scene-linear HDR.
+import { shader, type Camera, type V3 } from '../probe/gpu.ts'
 import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import {
   DT_BLEND_WGSL,
+  dtSampleCap,
   frameRatio,
   usesNativeDemod,
   type NativeDemodParams,
@@ -40,6 +20,7 @@ import { fittedAllocationSize } from './target-fit.ts'
 export {
   blendTau,
   clampFrameDt,
+  createUpscaleJitter,
   DT_BLEND_WGSL,
   dtBlendAlpha,
   dtSampleCap,
@@ -69,7 +50,7 @@ export {
 export const REACTIVE_FORMAT: GPUTextureFormat = 'r8unorm'
 
 export interface TaaOptions {
-  /** Allocate `rgba8unorm` 16-bit depth + luma-stability history textures (default `true`; disable on phones to save VRAM). */
+  /** Allocate `rg32uint` depth, stability and subpixel luminance histories (default `true`; disable on phones to save VRAM). */
   depthHistory?: boolean
   /**
    * Resolve through the prepared path (#704, default `true`): a render-size pass packs what each render texel offers
@@ -95,6 +76,16 @@ export interface TaaInput {
   outputSize: readonly [number, number]
   /** Current frame's pixel jitter `[jx, jy]` in render-resolution pixels (`[-0.5, 0.5]`). */
   jitter: readonly [number, number]
+  /** Unjittered camera pair used for the motion vectors. Omit both for a screen-space source. */
+  view?: Camera
+  prevView?: Camera | null
+  prevAspect?: number
+  /** Marched depth units per world cell. Raster depth stays in world cells. */
+  marchScale?: number
+  /** Glow's most recent exposure (first f32, COPY_SRC). Input and history stay scene-linear. */
+  exposureBuffer?: GPUBuffer | null
+  /** Omit on edits or when geometry changes are unknown. Streaming may replace nearby sectors. */
+  voxelHistory?: 'steady' | 'streaming'
   /** Optional primary visibility buffer 0 (`march.vis0View`) for voxel plane/face-ID disocclusion & 90° corner anti-leak. */
   vis0?: GPUTextureView | null
   /** Optional primary visibility buffer 1 (`march.vis1View`) matching `vis0`. */
@@ -107,11 +98,11 @@ export interface TaaInput {
   disableDemod?: boolean
   /** Hard history reset on teleport, camera cut, or realm switch. */
   reset?: boolean
-  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. History settles in the same time at any frame rate. */
+  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. Static sample budgets retain a minimum number of frames at low refresh rates. */
   dt?: number
   /** Optional perceptual FSR RCAS sharpening strength in `[0, 1]` (default `0.30`; `0` skips sharpening). */
   sharpness?: number
-  /** Upscaling pipeline mode: `'tsr'` (temporal FSR/TSR + EASU, default) or `'easu'` (spatial FSR 1 EASU only). */
+  /** Upscaling pipeline mode: `'tsr'` (temporal reconstruction, default) or `'easu'` (spatial FSR 1 EASU only). */
   mode?: 'tsr' | 'easu'
   /** This frame's resolve path, over the pass's own (`TaaOptions.prepared`): a measurement switch (`engine.off`, #957). */
   prepared?: boolean
@@ -126,7 +117,7 @@ export interface TaaStats {
   resets: number
   /** Whether temporal history is valid for the next frame. */
   historyValid: boolean
-  /** Whether 16-bit depth + luma-stability metadata history is allocated. */
+  /** Whether depth, stability and subpixel luminance history is allocated. */
   depthHistory: boolean
   /** Active upscaling mode on the last resolved frame. */
   mode: 'tsr' | 'easu'
@@ -194,7 +185,7 @@ export interface TaaPass {
 }
 
 const DEFAULT_SHARPNESS = 0.34
-const PARAMS_FLOATS = 28
+const PARAMS_FLOATS = 40
 const PARAMS_BYTES = PARAMS_FLOATS * 4
 const RESOLVE_PASS_DESC: GPUComputePassDescriptor = { label: 'taa-resolve' }
 const EASU_PASS_DESC: GPUComputePassDescriptor = { label: 'fsr-easu' }
@@ -211,23 +202,47 @@ const metaUsage = () =>
   GPUTextureUsage.TEXTURE_BINDING |
   GPUTextureUsage.STORAGE_BINDING
 
+// Compose current view rays with the previous camera once per frame. Subtract city-sized eyes
+// in doubles before writing the 3x4 transform. For q = (ndc.x * z, ndc.y * z, z, 1), the three
+// dot products give previous clip x,y (in signed half-UV units) and previous view depth.
+function putCameraRow(dst: Float32Array, i: number, view: Camera, prev: Camera, aspect: number, axis: V3, scale: number) {
+  const x = axis[0] * scale, y = axis[1] * scale, z = axis[2] * scale
+  const { right, up, forward, eye, tanHalf } = view
+  dst[i] = (right[0] * x + right[1] * y + right[2] * z) * tanHalf * aspect
+  dst[i + 1] = (up[0] * x + up[1] * y + up[2] * z) * tanHalf
+  dst[i + 2] = forward[0] * x + forward[1] * y + forward[2] * z
+  dst[i + 3] = (eye[0] - prev.eye[0]) * x + (eye[1] - prev.eye[1]) * y + (eye[2] - prev.eye[2]) * z
+}
+
+// Roll, jitter and FOV alone cannot change view-space depth. Avoid
+// projecting every output sample again if the depth axis did not move.
+function changesViewDepth(view: Camera, prev: Camera): boolean {
+  for (let i = 0; i < 3; i++) {
+    if (view.eye[i] !== prev.eye[i] || view.forward[i] !== prev.forward[i]) return true
+  }
+  return false
+}
+
 const COMMON_WGSL = /* wgsl */ `
 struct TaaParams {
   // xy: active renderSize, zw: 1 / renderSize
   renderInfo: vec4f,
-  // xy: allocated input texture size, zw: 1 / allocSize
-  allocInfo: vec4f,
+  // x: current sample cap, y: moving sample cap, z: previous exposure, w: upscale blend
+  sampleInfo: vec4f,
   // xy: active outputSize, zw: 1 / outputSize
   outputInfo: vec4f,
   // xy: persistent history/output capacity, zw: 1 / capacity
   capInfo: vec4f,
   // xy: pixel jitter in render-res pixels, z: RCAS sharpness (0..1), w: reset flag (1 = reset, 0 = normal)
   jitterFlags: vec4f,
-  // x: hasMeta (1 = depth/plane/luma history active, 0 = off), y: hasVis (vis0/vis1 bound), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
+  // x: subpixel sampling active, y: visibility (0 absent, 1 present, 2 streaming, 3 steady), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
   metaFlags: vec4f,
   // x: frame ratio (dt * 60, clamped [0.25, 4]): every per-frame keep-factor below is raised to it;
-  // y: hasReactive (1 = continuous VFX/translucent reactive mask bound, 0 = off); zw: pad
+  // y: hasReactive, z: previous frame's sample cap, w: march units per cell (0 without a camera pair)
   timeInfo: vec4f,
+  prevX: vec4f,
+  prevY: vec4f,
+  prevZ: vec4f,
 }
 ${DT_BLEND_WGSL}
 
@@ -271,22 +286,9 @@ fn linearizeDepth(z: f32) -> f32 {
   return min(1.0 / z, 100000.0);
 }
 
-// 16-bit normalized log2 linear depth packed into two rgba8unorm channels (~0.02% precision across 0.5..131072).
+// Log depth over 0.5..131072, so rejecting a relative separation costs one subtraction.
 fn depthToLogNorm(linZ: f32) -> f32 {
   return clamp((log2(max(linZ, 0.5)) + 1.0) / 18.0, 0.0, 1.0);
-}
-
-fn packDepthNorm16(norm: f32) -> vec2f {
-  let v16 = floor(clamp(norm, 0.0, 1.0) * 65535.0 + 0.5);
-  let hi = floor(v16 / 256.0);
-  let lo = v16 - hi * 256.0;
-  return vec2f(hi / 255.0, lo / 255.0);
-}
-
-fn unpackDepthNorm16(rg: vec2f) -> f32 {
-  let hi = floor(clamp(rg.x, 0.0, 1.0) * 255.0 + 0.5);
-  let lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);
-  return (hi * 256.0 + lo) / 65535.0;
 }
 
 // Fast AMD FSR Lanczos2 polynomial approximation (exact zero crossings at r=1 and r=sqrt(clp), unit at r=0).
@@ -305,20 +307,62 @@ fn isMarchedDepth(dScene: f32, dMarch: f32) -> bool {
 
 ${VIS_SURF_TAG_WGSL}
 
-fn packLockReact(lockVal: f32, reactive: f32) -> f32 {
-  let l4 = u32(floor(clamp(lockVal, 0.0, 1.0) * 15.0 + 0.5));
-  let r4 = u32(floor(clamp(reactive, 0.0, 1.0) * 15.0 + 0.5));
-  return f32((l4 << 4u) | r4) / 255.0;
+`
+
+const TEMPORAL_WGSL = /* wgsl */ `
+// Compare current and historical colours at the same adaptation gain. The ping-pong
+// textures themselves contain radiance, so there is no exposure ratio to compound.
+fn workExposure() -> f32 {
+  let x = params.sampleInfo.z;
+  return select(1.0, x, x >= 0.05 && x <= 16.0);
+}
+fn workFwd(c: vec3f) -> vec3f { return karisFwd(c * workExposure()); }
+fn workInv(c: vec3f) -> vec3f { return cleanRgb(karisInv(c) / workExposure()); }
+
+fn unknownMotion(v: vec2f) -> bool { return !all(abs(v) < vec2f(1.5)); }
+
+// Sum differences to the eight neighbours. Smooth camera motion cancels
+// across the footprint, including the linear expansion of a dolly. A wire
+// with the sky's depth still leaves a residual. Ignore the (2,2) sentinel
+// and allow for half-float rounding on long vectors.
+fn motionDelta(own: vec2f, neighbour: vec2f) -> vec2f {
+  return select(own - neighbour, vec2f(0.0), unknownMotion(neighbour));
+}
+fn separateMotion(own: vec2f, sum: vec2f) -> bool {
+  let delta = sum * params.outputInfo.xy;
+  let motion = own * params.outputInfo.xy;
+  return dot(delta, delta) > 0.10 + 0.000016 * dot(motion, motion);
 }
 
-fn unpackLock(packed: f32) -> f32 {
-  let byte = u32(floor(clamp(packed, 0.0, 1.0) * 255.0 + 0.5));
-  return f32(byte >> 4u) / 15.0;
+// Where motion separates two depths, track the foreground for the
+// silhouette's whole footprint. Motion alone (a blended, depthless wire)
+// has no reliable owner, and cannot safely carry old detail forward.
+const LAYER_GAP = 0.008;
+fn followFront(separate: bool, gap: f32, bypass: bool) -> bool {
+  return separate && gap > LAYER_GAP && !bypass;
+}
+fn colourCorrelation(moment: vec2f, mu: vec3f, sigma: vec3f) -> vec2f {
+  let cov = moment - mu.x * mu.yz;
+  return clamp(cov / max(vec2f(1e-6), sigma.x * sigma.yz), vec2f(-1.0), vec2f(1.0));
 }
 
-fn unpackReactive(packed: f32) -> f32 {
-  let byte = u32(floor(clamp(packed, 0.0, 1.0) * 255.0 + 0.5));
-  return f32(byte & 15u) / 15.0;
+// A compact, signed Lanczos reconstruction. Distance in output pixels sets which
+// phases carry information. Keep a separate positive estimate for a sparse footprint.
+fn tapWeights(d: vec2f, scale: vec2f) -> vec2f {
+  let r = d * scale;
+  let d2 = dot(r, r);
+  let bilinear = max(vec2f(0.0), 1.0 - abs(d));
+  return vec2f(lanczos2Fast(d2, 0.5, 2.0), bilinear.x * bilinear.y);
+}
+fn reconstruct(sum: vec3f, weight: f32, fallback: vec3f, lo: vec3f, hi: vec3f) -> vec3f {
+  let sharp = clamp(sum / max(weight, 1e-4), lo, hi);
+  return mix(fallback, sharp, smoothstep(0.02, 0.24, weight));
+}
+
+// Only damp signed taps on another face. The positive estimate must
+// preserve coverage of both sides when the history is rejected.
+fn faceWeight(a: u32, b: u32) -> vec2f {
+  return vec2f(select(1.0, 0.15, a != 0u && b != 0u && a != b), 1.0);
 }
 `
 
@@ -334,23 +378,9 @@ struct ClipResult {
 
 fn clipTowardMu(boxMin: vec3f, boxMax: vec3f, mu: vec3f, hist: vec3f) -> ClipResult {
   let d = hist - mu;
-  var t = 1.0;
-  if (d.x > 1e-6) {
-    t = min(t, (boxMax.x - mu.x) / d.x);
-  } else if (d.x < -1e-6) {
-    t = min(t, (boxMin.x - mu.x) / d.x);
-  }
-  if (d.y > 1e-6) {
-    t = min(t, (boxMax.y - mu.y) / d.y);
-  } else if (d.y < -1e-6) {
-    t = min(t, (boxMin.y - mu.y) / d.y);
-  }
-  if (d.z > 1e-6) {
-    t = min(t, (boxMax.z - mu.z) / d.z);
-  } else if (d.z < -1e-6) {
-    t = min(t, (boxMin.z - mu.z) / d.z);
-  }
-  let tc = clamp(t, 0.0, 1.0);
+  let limit = select(mu - boxMin, boxMax - mu, d >= vec3f(0.0));
+  let t = limit / max(abs(d), vec3f(1e-6));
+  let tc = clamp(min(t.x, min(t.y, t.z)), 0.0, 1.0);
   return ClipResult(mu + d * tc, 1.0 - tc);
 }
 
@@ -518,26 +548,37 @@ fn sampleEasuKaris(renderPos: vec2f, renderMaxI: vec2i, hasVis: bool) -> vec3f {
   return outKaris;
 }
 
-// Anti-ringing 5-tap Catmull-Rom bicubic history fetch in Karis tone-mapped space.
-// Clamps the bicubic result to the 5-tap bounds [min5, max5] so negative lobes never ring around HDR lights.
-fn fetchHistoryBicubic(prevUV: vec2f, outSize: vec2f, invCap: vec2f) -> vec4f {
+// The full path reconstructs detail on the denser luminance grid below.
+// Keep colour and confidence on the native grid. On devices without the
+// extra history, retain the 5-tap Catmull-Rom reconstruction of colour.
+// Isoluminant stripes have no useful luminance signal. Reconstruct those
+// with a sharper Keys cubic, including when the denser history is present.
+override DENSE_HISTORY: bool = true;
+
+fn fetchHistory(prevUV: vec2f, outSize: vec2f, invCap: vec2f, chroma: bool) -> vec4f {
   let pos = prevUV * outSize;
+  if (DENSE_HISTORY && !chroma) {
+    let sp = clamp(pos, vec2f(0.5), outSize - 0.5);
+    let s = textureSampleLevel(historyIn, linSamp, sp * invCap, 0.0);
+    return vec4f(workFwd(cleanRgb(s.rgb)), s.a);
+  }
   let texPos1 = floor(pos - 0.5) + 0.5;
   let f = pos - texPos1;
 
-  // Exact Catmull-Rom identity when prevUV lands on a texel center (static camera / integer motion):
+  // Exact cubic identity when prevUV lands on a texel center (static camera / integer motion):
   // w0 = w2 = w3 = 0, w1 = 1 -> 1 textureLoad instead of 5 bicubic bilinear fetches (20 texels).
-  if (abs(f.x) < 0.015 && abs(f.y) < 0.015) {
-    let sp = clamp(vec2i(floor(texPos1)), vec2i(0), vec2i(outSize) - vec2i(1, 1));
+  if (all(min(f, 1.0 - f) < vec2f(0.001))) {
+    let sp = clamp(vec2i(floor(pos)), vec2i(0), vec2i(outSize) - vec2i(1, 1));
     let s = textureLoad(historyIn, sp, 0);
     let conf = clamp(select(0.0, s.a, s.a >= 0.0 && s.a <= 1.0), 0.0, 1.0);
-    return vec4f(karisFwd(cleanRgb(s.rgb)), conf);
+    return vec4f(workFwd(cleanRgb(s.rgb)), conf);
   }
 
-  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-  let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-  let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-  let w3 = f * f * (-0.5 + 0.5 * f);
+  let k = select(0.5, 0.75, chroma);
+  let w0 = -k * f * (1.0 - f) * (1.0 - f);
+  let w1 = 1.0 + f * f * (k - 3.0 + (2.0 - k) * f);
+  let w2 = f * (k + f * (3.0 - 2.0 * k + (k - 2.0) * f));
+  let w3 = -k * f * f * (1.0 - f);
 
   let w12 = w1 + w2;
   let off12 = w2 / max(w12, vec2f(1e-5));
@@ -561,11 +602,11 @@ fn fetchHistoryBicubic(prevUV: vec2f, outSize: vec2f, invCap: vec2f) -> vec4f {
   let wt4 = w12.x * w3.y;
   let wtSum = max(wt0 + wt1 + wt2 + wt3 + wt4, 1e-4);
 
-  let k0 = karisFwd(cleanRgb(s0.rgb));
-  let k1 = karisFwd(cleanRgb(s1.rgb));
-  let k2 = karisFwd(cleanRgb(s2.rgb));
-  let k3 = karisFwd(cleanRgb(s3.rgb));
-  let k4 = karisFwd(cleanRgb(s4.rgb));
+  let k0 = workFwd(cleanRgb(s0.rgb));
+  let k1 = workFwd(cleanRgb(s1.rgb));
+  let k2 = workFwd(cleanRgb(s2.rgb));
+  let k3 = workFwd(cleanRgb(s3.rgb));
+  let k4 = workFwd(cleanRgb(s4.rgb));
 
   let min5 = min(k2, min(min(k0, k1), min(k3, k4)));
   let max5 = max(k2, max(max(k0, k1), max(k3, k4)));
@@ -581,16 +622,444 @@ fn fetchHistoryBicubic(prevUV: vec2f, outSize: vec2f, invCap: vec2f) -> vec4f {
   return vec4f(max(bicubic, vec3f(0.0)), conf);
 }
 
-fn storeMeta(px: vec2i, hasMeta: bool, depthNorm: f32, surfTag: u32, lockVal: f32, reactive: f32) {
-  if (hasMeta) {
-    let d16 = packDepthNorm16(depthNorm);
-    textureStore(metaOut, px, vec4f(d16.x, d16.y, f32(surfTag) / 255.0, packLockReact(lockVal, reactive)));
+// Keep depth, plane ID, the local luminance range and recent sign changes in
+// the first word. The second holds four subpixel luminances, never exposed.
+// 11 log depth bits give 0.61% steps versus the 5% minimum rejection interval.
+fn storeMeta(px: vec2i, depth: f32, tag: u32, rangeY: vec2f, state: u32, sub: vec4f, reactive: f32) {
+  if (DENSE_HISTORY) {
+    let y = clamp(rangeY, vec2f(0.0), vec2f(1.0));
+    let scene = y / max(y + (1.0 - y) * workExposure(), vec2f(1e-5));
+    // An inverted interval cannot be a luminance range. Use it for the
+    // strength of a reactive layer, which carries the background's motion.
+    let bounds = select(vec2u(round(scene * 31.0)), vec2u(max(1u, u32(round(reactive * 31.0))), 0u), reactive > 0.0);
+    let bits = u32(round(depth * 2047.0)) | (tag << 11u) | (state << 19u) | (bounds.x << 22u) | (bounds.y << 27u);
+    textureStore(metaOut, px, vec4u(bits, pack4x8unorm(sub / (1.0 + sub)), 0u, 0u));
   }
+}
+
+// One word per output pixel stores the four luminances at (+/-0.25, +/-0.25).
+// Ordinary history only keeps their average. Repeated fractional reprojection
+// low-passes that image every frame. A half-pixel pan here is an exact shift.
+// Pack/display in scene-linear units with a reversible shoulder for highlights.
+fn loadSub(p: vec2i) -> vec4f {
+  let q = clamp(p, vec2i(0), vec2i(params.outputInfo.xy) - 1);
+  return unpack4x8unorm(textureLoad(metaIn, q, 0).y);
+}
+
+// Each invocation shifts both rows (or both columns) in parallel. For offsets
+// up to one subpixel the entire cubic support fits into three adjacent pairs.
+fn shiftPair(a: vec4f, b: vec4f, c: vec4f, left: vec4f, right: vec4f, delta: f32) -> vec4f {
+  let f = abs(delta);
+  let g = 1.0 - f;
+  let slope = select(left - right, right - left, delta >= 0.0);
+  let mid = select(left, right, delta >= 0.0);
+  let outer = select(a, c, delta >= 0.0);
+  let t = f * f * (3.0 - 2.0 * f);
+  let tangent = fma(vec4f(g), slope, f * (b - outer));
+  let v = fma(vec4f(0.64 * f * g), tangent, fma(vec4f(t), mid - b, b));
+  // Bound the cubic before the inverse shoulder turns ringing into a bright
+  // outlier. Leave a few code steps for phase detail, tapering to zero in HDR.
+  let hi = max(b, mid);
+  return clamp(v, max(min(b, mid) - 0.012, vec4f(0.0)), hi + 0.018 * (1.0 - hi));
+}
+
+fn subRow(p: vec2i, delta: f32) -> vec4f {
+  let a = loadSub(p - vec2i(1, 0));
+  let b = loadSub(p);
+  let c = loadSub(p + vec2i(1, 0));
+  return shiftPair(a, b, c, vec4f(a.y, b.x, a.w, b.z), vec4f(b.y, c.x, b.w, c.z), delta);
+}
+
+fn subHistory(prevUV: vec2f) -> vec4f {
+  let pos = prevUV * params.outputInfo.xy;
+  let p = vec2i(floor(pos));
+  let delta = 2.0 * fract(pos) - 1.0;
+  // Integer motion (including a still view) is an exact copy of one quartet.
+  if (all(abs(delta) < vec2f(0.002))) { return loadSub(p); }
+  let a = subRow(p - vec2i(0, 1), delta.x);
+  let b = subRow(p, delta.x);
+  let c = subRow(p + vec2i(0, 1), delta.x);
+  return shiftPair(a, b, c, vec4f(a.zw, b.xy), vec4f(b.zw, c.xy), delta.y);
+}
+
+fn subWeights(d: vec2f) -> vec4f {
+  // Expand 1 - 2 * |d + (+/-0.25, +/-0.25)|² for all four samples.
+  let k = 0.75 - 2.0 * dot(d, d);
+  let w = max(vec4f(k - d.x, k + d.x, k - d.x, k + d.x)
+    + vec4f(-d.y, -d.y, d.y, d.y), vec4f(0.0));
+  return w * w;
+}
+
+fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32) -> vec4f {
+  // Reproject before computing the four tap weights. Keeping those
+  // vectors live across the cubic raises register pressure on integrated GPUs.
+  let code = subHistory(prevUV);
+  let scale = params.outputInfo.xy * params.renderInfo.zw;
+  let d = -fract(renderPos - params.jitterFlags.xy - 0.5) * scale;
+  let a = subWeights(d);
+  let b = subWeights(d + vec2f(scale.x, 0.0));
+  let c = subWeights(d + vec2f(0.0, scale.y));
+  let e = subWeights(d + scale);
+  let lum = taps / (max(1.0 - taps, vec4f(1e-4)) * workExposure());
+  let sum = a * lum.x + b * lum.y + c * lum.z + e * lum.w;
+  let old = code / max(1.0 - code, vec4f(1.0 / 255.0));
+  return old + (sum - old * (a + b + c + e)) * min(0.95, 1.3 / max(prior, 1.0));
+}
+
+struct Surface {
+  depth: f32,
+  span: f32,
+  vel: vec2f,
+  tag: u32,
+  marched: bool,
+  divergent: bool,
+  mixed: bool,
+  albedoEdge: f32,
+  reactive: f32,
+  effect: bool,
+}
+
+struct Footprint {
+  taps: vec4f,
+  corr: vec2f,
+  colour: vec3f,
+  spatial: vec3f,
+  weight: f32,
+  mean: vec3f,
+  sigma: vec3f,
+  lo: vec3f,
+  hi: vec3f,
+}
+
+// The projection is relative to the current eye. Test at the actual jittered sample
+// that supplied the vector. A moving object or a virtual reflection can have a different
+// trajectory. In that case the camera cannot tell us its previous depth.
+fn expectedDepth(s: Surface, centerI: vec2i) -> f32 {
+  let units = params.timeInfo.w;
+  var expected = s.depth;
+  if (units > 0.0 && s.depth < 0.978) {
+    let uv = (vec2f(centerI) + 0.5 + params.jitterFlags.xy) * params.renderInfo.zw;
+    let ndc = (uv - 0.5) * vec2f(2.0, -2.0);
+    let z = exp2(s.depth * 18.0 - 1.0);
+    let q = vec4f(ndc * z, z, select(1.0, units, s.marched));
+    let prevZ = dot(q, params.prevZ);
+    if (prevZ <= 1e-4) {
+      expected = -1.0;
+    } else {
+      let cameraUV = 0.5 + vec2f(dot(q, params.prevX), dot(q, params.prevY)) / prevZ;
+      let delta = abs(cameraUV - (uv + s.vel)) * params.renderInfo.xy;
+      if (max(delta.x, delta.y) <= 1.0) { expected = depthToLogNorm(prevZ); }
+    }
+  }
+  return expected;
+}
+
+struct Validation {
+  stretch: f32,
+  reject: f32,
+  shading: f32,
+  keepDetail: f32,
+  state: u32,
+}
+
+// Jitter can swap the visible side of a corner. Find the same plane at its
+// expected depth in the opposite frame. At a still grazing edge, streaming
+// can change which facets were sampled. In that case each depth must fit
+// the range of the other frame. An edit always needs the exact match.
+fn sameBoundary(
+  p: vec2i, outMax: vec2i, tag: u32, depth: f32, centerI: vec2i, oldTag: u32, oldDepth: f32, grazing: bool,
+) -> bool {
+  var nearest = vec2f(1.0);
+  var farthest = vec2f(0.0);
+  let renderMax = vec2i(params.renderInfo.xy) - 1;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let offset = vec2i(x, y);
+      let bits = textureLoad(metaIn, clamp(p + offset, vec2i(0), outMax), 0).x;
+      let z = f32(bits & 2047u) / 2047.0;
+      if (((bits >> 11u) & 255u) == tag && abs(z - depth) < 0.004) { return true; }
+      if (oldTag != 0u || grazing) {
+        let near = nearbySurface(clamp(centerI + offset, vec2i(0), renderMax));
+        if (oldTag != 0u && u32(near.y) == oldTag && abs(near.x - oldDepth) < 0.004) { return true; }
+        nearest = min(nearest, vec2f(z, near.x));
+        farthest = max(farthest, vec2f(z, near.x));
+      }
+    }
+  }
+  let targets = vec2f(depth, oldDepth);
+  return grazing && all(targets >= nearest - 0.004) && all(targets <= farthest + 0.004);
+}
+
+// A cubic tap can include a moving wire even when the central sample
+// was clear. Never lock its trail as a strand missed by the current jitter.
+fn wasMovingEdge(p: vec2i, outMax: vec2i) -> bool {
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let bits = textureLoad(metaIn, clamp(p + vec2i(x, y), vec2i(0), outMax), 0).x;
+      if (((bits >> 19u) & 7u) == 7u) { return true; }
+    }
+  }
+  return false;
+}
+
+fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, histY: f32) -> Validation {
+  var stretch = 0.0;
+  var reject = select(0.0, 1.0, s.divergent);
+  var shading = 0.0;
+  var keep = 0.0;
+  var state = 0u;
+  if (DENSE_HISTORY) {
+    let outMax = vec2i(params.outputInfo.xy) - 1;
+    let texel = clamp(vec2i(floor(prevUV * params.outputInfo.xy)), vec2i(0), outMax);
+    let bits = textureLoad(metaIn, texel, 0).x;
+    let tag = (bits >> 11u) & 255u;
+    let storedZ = f32(bits & 2047u) * (1.0 / 2047.0);
+    let expected = expectedDepth(s, centerI);
+    let gap = abs(expected - storedZ);
+    // For small changes d(log z) ~= dz/z. A forward camera move spreads
+    // one old sample over a larger footprint on the next frame.
+    stretch = max(0.0, expected - s.depth) * 12.47665; // 18 * ln(2)
+    // Allow a one-texel depth slope on a grazing surface, never the entire interval
+    // between near and far layers. 0.004..0.012 in log units is a 5..16% separation.
+    let tolerance = min(s.span * 0.5, 0.008);
+    reject = max(reject, smoothstep(0.004, 0.012, gap - tolerance));
+    if (s.tag != tag && (params.metaFlags.w > 0.5 || (s.tag != 0u && tag != 0u))) {
+      // Use the same owner for colour, depth and plane validation, including still-camera edits.
+      reject = 1.0;
+    }
+
+    // A lighting step tends to shift both dark and light samples together. A
+    // subpixel edge repeatedly vanishes from one end of the range as we jitter.
+    // Evaluate the range at one exposure, allowing for its quantization step.
+    let y = vec2f(vec2u(bits >> 22u, bits >> 27u) & vec2u(31u)) / 31.0;
+    let den = 1.0 + y * (workExposure() - 1.0);
+    let oldRange = y * workExposure() / den;
+    let delta = vec2f(cur.lo.x, cur.hi.x) - oldRange;
+    let margin = (0.55 / 31.0) * workExposure() / (den * den);
+    let shift = max(min(delta.x - margin.x, delta.y - margin.y),
+                    min(-delta.x - margin.x, -delta.y - margin.y));
+    // A bright strand leaving as a dark one enters can move both bounds
+    // without changing the background. Check for that shared endpoint too.
+    let sharedEnd = min(abs(cur.hi.x - oldRange.x) - margin.x, abs(cur.lo.x - oldRange.y) - margin.y);
+    shading = smoothstep(0.007, 0.036, min(shift, sharedEnd)) * smoothstep(0.06, 0.15, abs(delta.x + delta.y));
+
+    // On uncovering the background, its current mask is empty. Drop the
+    // previous subpixel samples before a moving particle can leave a trail.
+    let wasReactive = y.x > y.y;
+    if (wasReactive) { shading = smoothstep(0.04, 0.15, y.x - select(0.0, s.reactive, s.effect)); }
+
+    let prevState = (bits >> 19u) & 7u;
+    let prevSign = prevState & 3u;
+    // Jitter can alternate between two layers of one edge. While moving,
+    // also require a depth match so a newly uncovered wall stays clean.
+    let edge = s.span > 0.012 || s.mixed;
+    let stationary = !s.divergent && all(abs(s.vel * params.outputInfo.xy) < vec2f(0.05))
+        && abs(expected - s.depth) < 0.004 && any(abs(params.jitterFlags.xy) > vec2f(1e-4));
+    let stillEdge = stationary && edge;
+    let sameCorner = gap < 0.004 && (edge || prevState == 3u) && s.tag != 0u && tag != 0u
+        && all(abs(delta) < margin + 0.008);
+    let boundary = prevSign == 3u && edge && (stationary || gap < 0.004);
+    // A distant strip can be narrower than a sample. Different phases
+    // can see disjoint sets of faces at different depths along one street.
+    let stable = stationary && !wasReactive && !s.effect;
+    let steadyEdge = stable && edge && prevState == 3u;
+    let grazing = steadyEdge && params.metaFlags.y > 1.5 && gap < s.span + 0.004 && (s.tag != 0u || tag != 0u);
+    if (grazing && params.metaFlags.y > 2.5) { reject = 0.0; }
+    if (stable && (reject == 0.0 || grazing) && shading > 0.0) {
+      // Jitter can move both endpoints unequally. Retain overlapping
+      // distributions unless a common lighting gain explains the shift.
+      // For each endpoint bound the ratio of scene luminances Y/(1-Y).
+      // The prepared pass rounded its bounds outwards by up to 3.2/31
+      // standard deviations. A gain inside both intervals is plausible.
+      let range = clamp(vec2f(cur.lo.x, cur.hi.x), vec2f(0.0), vec2f(1.0));
+      // On a persistent mixed edge use half the quantisation interval.
+      // A single endpoint moving through jitter is common on these edges.
+      let sensitivity = select(1.0, 0.5, steadyEdge);
+      let radius = sensitivity * (3.2 / 31.0) * cur.sigma.x + 5e-4;
+      let lowOld = max(vec2f(0.0), oldRange - margin * sensitivity);
+      let highOld = min(vec2f(1.0), oldRange + margin * sensitivity);
+      let lowNow = max(vec2f(0.0), range - vec2f(0.0, radius));
+      let highNow = min(vec2f(1.0), range + vec2f(radius, 0.0));
+      let low = lowOld * (1.0 - highNow) / max(vec2f(1e-5), highNow * (1.0 - lowOld));
+      let high = highOld * (1.0 - lowNow) / max(vec2f(1e-5), lowNow * (1.0 - highOld));
+      let unequal = smoothstep(0.0, select(0.15, 0.02, steadyEdge), max(low.x, low.y) - min(high.x, high.y));
+      let width = max(0.025, min(range.y - range.x, oldRange.y - oldRange.x));
+      let overlap = min(range.y, oldRange.y) - max(range.x, oldRange.x);
+      let close = 1.0 - smoothstep(0.22, 0.32, abs(delta.x + delta.y));
+      let extent = select(0.55 * width, 0.001, steadyEdge);
+      shading *= 1.0 - unequal * select(close, 1.0, steadyEdge) * smoothstep(0.0, extent, overlap);
+    }
+    let reverseTag = select(0u, tag, sameCorner || stationary);
+    if (!s.divergent && reject > 0.0 && (shading < 0.1 || stable) && (boundary || sameCorner)
+        && sameBoundary(texel, outMax, s.tag, expected, centerI, reverseTag, storedZ + s.depth - expected, grazing)) {
+      reject = 0.0;
+    }
+    let change = ycocgLuma(cur.colour) - histY;
+    let signNow = select(0u, select(1u, 2u, change > 0.0), abs(change) > 0.012);
+    let flip = signNow != 0u && prevSign + signNow == 3u;
+    let trust = (1.0 - reject) * (1.0 - shading) * (1.0 - s.reactive);
+    let flicker = flip || (prevState >= 4u && prevState != 7u);
+    // One more frame for a missed thin feature. A flat run must let it go.
+    let spread = oldRange.y - oldRange.x;
+    let missed = spread > 0.04 && cur.sigma.x < 0.008;
+    let detail = smoothstep(0.012, 0.06, max(cur.sigma.x, select(spread * 0.4, 0.06, flicker)));
+    keep = trust * detail * select(0.60, 1.0, flicker);
+    state = select(0u, signNow | select(0u, 4u, flip || missed), trust > 0.6);
+    // Low two bits 0/1/2 are flat/darker/brighter. Bit 2 extends a
+    // lock by one frame. Reserve 3 and 7 for stationary and moving edges.
+    if (wasReactive || (prevSign == 3u && !stillEdge)) { keep = 0.0; }
+    if (cur.sigma.x < 0.008 && keep > 0.05 && wasMovingEdge(texel, outMax)) { keep = 0.0; }
+    if (edge || s.divergent) { state = select(7u, 3u, stillEdge); }
+  }
+  return Validation(stretch, reject, shading, keep, state);
+}
+
+// No correspondence for a procedural overlay. Reconstruct it at the fixed
+// display position even while the underlying geometry follows the jitter.
+fn untrackedColour(pos: vec2f) -> vec3f {
+  let tl = vec2i(floor(pos - 0.5));
+  let f = fract(pos - 0.5);
+  let hi = vec2i(params.renderInfo.xy) - 1;
+  return mix(
+    mix(loadKarisClamped(tl, hi), loadKarisClamped(tl + vec2i(1, 0), hi), f.x),
+    mix(loadKarisClamped(tl + vec2i(0, 1), hi), loadKarisClamped(tl + 1, hi), f.x), f.y);
+}
+
+// Both temporal passes converge here with the same current neighbourhood.
+fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool) {
+  let outSize = params.outputInfo.xy;
+  let curUV = (vec2f(px) + 0.5) * params.outputInfo.zw;
+  let renderPos = curUV * params.renderInfo.xy;
+  let prevUV = curUV + s.vel;
+  let demod = params.metaFlags.w > 0.5;
+  let upscale = params.sampleInfo.w;
+  let cap = params.sampleInfo.x;
+  let fr = params.timeInfo.x;
+  var hist = vec4f(0.0);
+  let inView = all(prevUV >= vec2f(0.0)) && all(prevUV <= vec2f(1.0));
+  if (!bypass && params.jitterFlags.w < 0.5 && inView) {
+    let chroma = max(cur.sigma.y, cur.sigma.z) > max(0.02, cur.sigma.x);
+    hist = fetchHistory(prevUV, outSize, params.capInfo.zw, chroma);
+  }
+
+  var history = vec3f(0.0);
+  var alpha = 1.0;
+  var state = 0u;
+  var useDetail = 0.0;
+  var fresh = cur.colour;
+  var weight = max(cur.weight, 0.08);
+  if (bypass) {
+    if (upscale > 0.05) { fresh = untrackedColour(renderPos); }
+    weight = 0.0;
+  } else if (hist.a <= 0.001) {
+    if (upscale > 0.05) {
+      // At the screen edge a single sparse sample can exaggerate a thin
+      // line. As sample spacing grows, include more of the local average.
+      let missing = clamp(1.0 - params.renderInfo.x * params.outputInfo.z, 0.0, 1.0);
+      let uncovered = !inView && params.jitterFlags.w < 0.5 && !s.divergent;
+      fresh = mix(cur.spatial, yCoCgToRgb(cur.mean), select(0.0, missing * (1.0 - s.reactive), uncovered));
+    }
+  } else {
+    let histYcc = rgbToYCoCg(hist.rgb);
+    let v = validateHistory(s, cur, centerI, prevUV, histYcc.x);
+    state = v.state;
+    let motion = clamp(length(s.vel * outSize) * 0.16, 0.0, 1.0);
+    let invalid = max(v.reject, v.shading);
+    let response = max(invalid, s.reactive);
+    let hdr = smoothstep(0.56, 0.86, max(cur.hi.x, histYcc.x));
+    if (DENSE_HISTORY && !s.divergent && params.metaFlags.x > 0.5) {
+      let coverage = select(0.0, 1.0, cur.sigma.x > 0.008 || v.keepDetail > 0.05);
+      useDetail = coverage * (1.0 - invalid) * (1.0 - smoothstep(0.0, 0.65, s.reactive)) * (1.0 - hdr);
+    }
+    var gamma = mix(1.28, 0.92, motion);
+    gamma *= 1.0 - 0.18 * motion * s.albedoEdge;
+    gamma = mix(gamma, 2.1, v.keepDetail);
+    gamma = mix(gamma, 0.30, response);
+    // The low-memory path has no phase history to rescue a missed line.
+    // Leave a small margin on detailed footprints. At speed accumulate
+    // positive samples for longer. Flat colours, HDR and effects stay tight.
+    let lite = select(0.0, (1.0 - response) * (1.0 - hdr), !DENSE_HISTORY && params.metaFlags.x > 0.5);
+    let hold = lite * smoothstep(0.60, 1.0, motion);
+    gamma = mix(gamma, 1.6, lite);
+    let pad = min(0.05, cur.sigma.x) * lite;
+    let eps = vec3f(5e-4, 1.5e-3, 1.5e-3) + pad * vec3f(1.0, 0.33, 0.33);
+    let lo = min(max(cur.lo, cur.mean - gamma * cur.sigma), cur.mean) - eps;
+    let hi = max(min(cur.hi, cur.mean + gamma * cur.sigma), cur.mean) + eps;
+    let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);
+    history = yCoCgToRgb(clipped.col);
+    let spatial = mix(invalid, 0.75 * smoothstep(0.40, 0.85, v.reject), smoothstep(0.0, 0.05, motion));
+    fresh = mix(fresh, cur.spatial, max(spatial * upscale, 0.70 * hold));
+
+    let motionCap = mix(cap, params.sampleInfo.y, motion * (1.0 - max(v.keepDetail, hold)));
+    var prior = min(hist.a * params.timeInfo.z, motionCap);
+    // Halve the weight on detailed surfaces when the footprint roughly
+    // doubles over a typical 14-sample window. A receding wall stays sharp.
+    prior /= 1.0 + 14.0 * v.stretch * smoothstep(0.008, 0.03, cur.sigma.x);
+    prior *= (1.0 - 0.72 * clipped.amount * (1.0 - max(useDetail, hold))) * (1.0 - invalid) * (1.0 - 0.88 * s.reactive);
+    let floorW = mix(mix(0.32, 0.018, upscale), 0.52, max(invalid, clipped.amount));
+    let incoming = max(cur.weight, max(floorW, s.reactive * 0.75));
+    let reactiveAlpha = dtAlpha(min(0.95, s.reactive * s.reactive * 1.45), fr);
+    weight = prior + incoming;
+    alpha = max(clamp(incoming / max(weight, 1e-4), 0.005, 1.0), reactiveAlpha);
+  }
+  var rgb = workInv(mix(history, fresh, alpha));
+  let luma = ycocgLuma(rgb);
+  var sub = vec4f(luma);
+  let fineDetail = cur.sigma.x > 0.008 || abs(ycocgLuma(hist.rgb) - cur.mean.x) > 0.01;
+  if (DENSE_HISTORY && useDetail > 0.0 && !demod && fineDetail) {
+    // Clipping at a stationary edge can drain colour confidence even
+    // while the quadrants still cover both sides. Treat the previous
+    // grid as at least four samples to limit the influence of one phase.
+    let prior = max(hist.a * params.timeInfo.z, select(0.0, 4.0, state == 3u && !s.effect));
+    var gathered = accumulateSub(prevUV, renderPos, cur.taps, prior);
+    // Bound the luminance on mixed layers and strong colour edges. On
+    // a flat footprint keep the brief hold for a missed subpixel feature.
+    let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
+    if (cur.sigma.x >= 0.008 && mixed) {
+      let y = clamp(vec2f(cur.lo.x, cur.hi.x), vec2f(0.0), vec2f(0.9999));
+      let bounds = y / ((1.0 - y) * workExposure());
+      gathered = clamp(gathered, vec4f(bounds.x), vec4f(bounds.y));
+    }
+    // Keep the colour resolve in charge of hue and HDR outliers. The denser
+    // history contributes only detail when the surface and lighting agree.
+    let subY = dot(gathered, vec4f(0.25));
+    let contrast = max(abs(subY - luma), cur.sigma.x);
+    let strength = useDetail * smoothstep(0.005, 0.025, contrast);
+    sub = mix(sub, gathered, useDetail);
+    rgb *= mix(1.0, clamp(subY / max(luma, 1e-5), 0.15, 3.5), strength);
+    if (max(cur.sigma.y, cur.sigma.z) > 0.002) {
+      // A two-colour edge has nearly linear chroma as a function of luma.
+      // Follow the recovered detail only on channels with a good fit. At
+      // unrelated colour changes leave the clipped RGB history in control.
+      let ycc = rgbToYCoCg(rgb);
+      let denom = ycc.x + 1.0 / workExposure();
+      let slope = cur.corr * cur.sigma.yz / max(cur.sigma.x, 0.008);
+      let pred = cur.mean.yz + (ycc.x / denom - cur.mean.x) * slope;
+      let fit = clamp(pred, cur.lo.yz, cur.hi.yz);
+      // At rest the colour sample is already aligned. Fitting it to each
+      // phase of a multi-colour edge can make the hue pulse as we jitter.
+      let moving = smoothstep(0.02, 0.18, length(s.vel * outSize));
+      let trust = smoothstep(vec2f(0.7), vec2f(1.0), abs(cur.corr)) * strength * moving;
+      rgb = yCoCgToRgb(vec3f(ycc.x, mix(ycc.yz, fit * denom, trust)));
+      // A gold line on green can have nearly constant blue. Scaling it by
+      // the recovered luminance makes it flash. Convert the fitted slopes
+      // to RGB, then undo the Karis shoulder to get dRGB/dY in scene space.
+      // Use the local mean where a channel barely responds to luminance.
+      let gradient = vec3f(1.0 + slope.x - slope.y, 1.0 + slope.y, 1.0 - slope.x - slope.y);
+      let mean = yCoCgToRgb(cur.mean);
+      let response = abs(mean + (1.0 - cur.mean.x) * gradient);
+      let constant = 1.0 - smoothstep(vec3f(0.025), vec3f(0.095), response);
+      rgb = mix(rgb, workInv(mean), constant * strength);
+    }
+  }
+  textureStore(historyOut, px, vec4f(cleanRgb(rgb), clamp(weight / cap, 0.0, 1.0)));
+  storeMeta(px, s.depth, s.tag, vec2f(cur.lo.x, cur.hi.x), state, sub, select(0.0, s.reactive, s.effect));
 }
 `
 
 const RESOLVE_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
+${TEMPORAL_WGSL}
 
 @group(0) @binding(0) var colorTex: texture_2d<f32>;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
@@ -599,15 +1068,15 @@ ${COMMON_WGSL}
 @group(0) @binding(4) var historyOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var linSamp: sampler;
 @group(0) @binding(6) var<uniform> params: TaaParams;
-@group(0) @binding(7) var metaIn: texture_2d<f32>;
-@group(0) @binding(8) var metaOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(7) var metaIn: texture_2d<u32>;
+@group(0) @binding(8) var metaOut: texture_storage_2d<rg32uint, write>;
 @group(0) @binding(9) var vis0Tex: texture_2d<u32>;
 @group(0) @binding(10) var vis1Tex: texture_2d<f32>;
 @group(0) @binding(11) var surfaceAuxTex: texture_2d<f32>;
 @group(0) @binding(12) var reactiveTex: texture_2d<f32>;
 
 fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
-  return karisFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
+  return workFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
 }
 
 fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
@@ -615,6 +1084,12 @@ fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
   let d = textureLoad(depthTex, q, 0);
   let marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
   return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
+}
+
+fn nearbySurface(q: vec2i) -> vec2f {
+  let d = textureLoad(depthTex, q, 0);
+  let march = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
+  return vec2f(depthToLogNorm(linearizeDepth(d)), f32(visSurfTag(textureLoad(vis0Tex, q, 0), march)));
 }
 
 
@@ -634,16 +1109,9 @@ fn cs_easu(@builtin(global_invocation_id) gid: vec3u) {
   let renderMaxI = vec2i(renderSizeF) - vec2i(1, 1);
   let renderPos = curUV * renderSizeF;
   let hasVis = params.metaFlags.y > 0.5;
-  let hasMeta = params.metaFlags.x > 0.5;
 
   let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
-  textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
-  if (hasMeta) {
-    let centerI = clamp(vec2i(floor(renderPos)), vec2i(0), renderMaxI);
-    let dRaw = textureLoad(depthTex, centerI, 0);
-    let tag = select(0u, loadSurfTagClamped(centerI, renderMaxI), hasVis);
-    storeMeta(px, true, depthToLogNorm(linearizeDepth(dRaw)), tag, 0.0, 0.0);
-  }
+  textureStore(historyOut, px, vec4f(workInv(easuKaris), 0.01));
 }
 
 @compute @workgroup_size(8, 8)
@@ -661,8 +1129,6 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let invRender = params.renderInfo.zw;
   let renderMaxI = vec2i(renderSizeF) - vec2i(1, 1);
   let jitter = params.jitterFlags.xy;
-  let resetFlag = params.jitterFlags.w;
-  let hasMeta = params.metaFlags.x > 0.5;
   let hasVis = params.metaFlags.y > 0.5;
   let hasSurfAux = params.metaFlags.z > 0.5;
   let demodMode = params.metaFlags.w > 0.5;
@@ -673,35 +1139,17 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let unjitCenterI = clamp(vec2i(floor(renderPos)), vec2i(0), renderMaxI);
   let scaleRatio = outSizeF * invRender;
 
-  // Untracked overlays / teleports / occlusions tagged with velocity == (2.0, 2.0) bypass temporal
-  // blending and reconstruct via 12-tap FSR 1 EASU (or exact 1:1 demodulated passthrough under demodMode).
-  let centerVel = textureLoad(velTex, unjitCenterI, 0).xy;
-  if (centerVel.x > 1.5 && centerVel.y > 1.5) {
-    let ovDepth = textureLoad(depthTex, unjitCenterI, 0);
-    let ovDepthNorm = depthToLogNorm(linearizeDepth(ovDepth));
-    let ovMarched = hasVis && isMarchedDepth(ovDepth, textureLoad(vis1Tex, unjitCenterI, 0).w);
-    let ovTag = select(0u, visSurfTag(textureLoad(vis0Tex, unjitCenterI, 0), true), ovMarched);
-    if (demodMode && ovMarched) {
-      let cRaw = cleanRgb(textureLoad(colorTex, unjitCenterI, 0).rgb);
-      let cAlb = clamp(textureLoad(surfaceAuxTex, unjitCenterI, 0).rgb, vec3f(0.25), vec3f(1.0));
-      textureStore(historyOut, px, vec4f(cRaw / cAlb, 0.01));
-    } else {
-      let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
-      textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
-    }
-    storeMeta(px, hasMeta, ovDepthNorm, ovTag, 0.0, 1.0);
-    return;
-  }
-
-  let centerI = clamp(vec2i(floor(renderPos - jitter)), vec2i(0), renderMaxI);
+  let unjitVel = textureLoad(velTex, unjitCenterI, 0).xy;
+  let bypass = unknownMotion(unjitVel);
+  let nearest = clamp(vec2i(floor(renderPos - jitter)), vec2i(0), renderMaxI);
+  let nearestVel = textureLoad(velTex, nearest, 0).xy;
+  let useUnjittered = bypass || unknownMotion(nearestVel);
+  let centerI = select(nearest, unjitCenterI, useUnjittered);
+  let ownVel = select(nearestVel, unjitVel, useUnjittered);
   let centerDepthRaw = textureLoad(depthTex, centerI, 0);
   var centerVis0 = vec4u(0u);
   var centerFace = 0u;
   var centerTag = 0u;
-  var tagL = 0u;
-  var tagR = 0u;
-  var tagU = 0u;
-  var tagD = 0u;
   var centerMarched = false;
   var surfReactive = 0.0;
   var centerVfxReact = 0.0;
@@ -714,16 +1162,6 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       if (((centerVis0.w >> 23u) & 1u) != 0u) {
         centerFace = (centerVis0.w >> 20u) & 7u;
         centerTag = visSurfTag(centerVis0, true);
-        if (hasMeta && centerTag != 0u) {
-          let cL = clamp(centerI + vec2i(-1, 0), vec2i(0), renderMaxI);
-          let cR = clamp(centerI + vec2i( 1, 0), vec2i(0), renderMaxI);
-          let cU = clamp(centerI + vec2i( 0,-1), vec2i(0), renderMaxI);
-          let cD = clamp(centerI + vec2i( 0, 1), vec2i(0), renderMaxI);
-          tagL = visSurfTag(textureLoad(vis0Tex, cL, 0), isMarchedDepth(textureLoad(depthTex, cL, 0), textureLoad(vis1Tex, cL, 0).w));
-          tagR = visSurfTag(textureLoad(vis0Tex, cR, 0), isMarchedDepth(textureLoad(depthTex, cR, 0), textureLoad(vis1Tex, cR, 0).w));
-          tagU = visSurfTag(textureLoad(vis0Tex, cU, 0), isMarchedDepth(textureLoad(depthTex, cU, 0), textureLoad(vis1Tex, cU, 0).w));
-          tagD = visSurfTag(textureLoad(vis0Tex, cD, 0), isMarchedDepth(textureLoad(depthTex, cD, 0), textureLoad(vis1Tex, cD, 0).w));
-        }
       }
     }
   }
@@ -734,35 +1172,31 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     centerVfxReact = clamp(textureLoad(reactiveTex, centerI, 0).r, 0.0, 1.0);
   }
 
-  // Single 3x3 render-space pass:
-  //   - Closest & farthest raw depth search (converted to linear Z only twice outside the loop).
-  //   - 90-degree voxel face anti-leak weighting & albedo demodulation (native 1:1).
-  //   - Strictly-positive output Gaussian accumulation + full 3x3 YCoCg moments/bounds.
-  var closestDepth = -1.0;
-  var farthestDepth = 2.0;
-  var closestCoord = centerI;
-  var centerDepth = centerDepthRaw;
-
+  var closestDepth = centerDepthRaw;
+  var frontCoord = centerI;
+  var frontVel = ownVel;
+  var frontTag = centerTag;
+  var frontMarched = centerMarched;
+  var farthestDepth = centerDepthRaw;
+  var flow = vec2f(0.0);
+  var mixed = false;
+  var centerColour = vec3f(0.0);
+  var minTap = vec3f(1e6);
+  var maxTap = vec3f(0.0);
   var sharpSum = vec3f(0.0);
   var sharpW = 0.0;
   var fallbackSum = vec3f(0.0);
   var fallbackW = 0.0;
-
-  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
-  let kSharp = mix(-5.5, -4.2, upscaleT);
+  var taps = vec4f(0.0);
 
   var m1 = vec3f(0.0);
+  var crossMom = vec2f(0.0);
   var m2 = vec3f(0.0);
   var boxMin = vec3f(1e6);
   var boxMax = vec3f(-1e6);
-  var cM1 = vec3f(0.0);
-  var cM2 = vec3f(0.0);
-  var cMin = vec3f(1e6);
-  var cMax = vec3f(-1e6);
   var albMin = vec3f(1.0);
   var albMax = vec3f(0.0);
   var statCount = 0.0;
-  var crossCount = 0.0;
 
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
@@ -772,24 +1206,32 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       if (hasReactive) {
         maxNbrVfxReact = max(maxNbrVfxReact, clamp(textureLoad(reactiveTex, tc, 0).r, 0.0, 1.0));
       }
-      if (d > closestDepth) {
-        closestDepth = d;
-        closestCoord = tc;
-      }
-      farthestDepth = min(farthestDepth, d);
+      let tapVel = textureLoad(velTex, tc, 0).xy;
+      flow += motionDelta(ownVel, tapVel);
+      if (!unknownMotion(tapVel)) { farthestDepth = min(farthestDepth, d); }
 
       var tapMarched = false;
       var tapFace = 0u;
+      var tapTag = 0u;
       if (hasVis) {
         tapMarched = isMarchedDepth(d, textureLoad(vis1Tex, tc, 0).w);
         if (tapMarched) {
           let tv0 = textureLoad(vis0Tex, tc, 0);
+          if (DENSE_HISTORY) { tapTag = visSurfTag(tv0, true); }
           if (((tv0.w >> 23u) & 1u) != 0u) {
             tapFace = (tv0.w >> 20u) & 7u;
           }
         }
       }
 
+      if (d > closestDepth && !unknownMotion(tapVel)) {
+        closestDepth = d;
+        frontCoord = tc;
+        frontVel = tapVel;
+        frontTag = tapTag;
+        frontMarched = tapMarched;
+      }
+      mixed = mixed || tapTag != centerTag;
       if (demodMode && tapMarched != centerMarched && (dx != 0 || dy != 0)) {
         continue;
       }
@@ -805,245 +1247,72 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
           albMax = max(albMax, tapAlb);
         }
       }
-      let cKaris = karisFwd(cWork);
+      let cKaris = workFwd(cWork);
       let cYcc = rgbToYCoCg(cKaris);
 
       statCount += 1.0;
       m1 += cYcc;
+      crossMom += cYcc.x * cYcc.yz;
       m2 += cYcc * cYcc;
       boxMin = min(boxMin, cYcc);
       boxMax = max(boxMax, cYcc);
-      if (abs(dx) + abs(dy) <= 1) {
-        crossCount += 1.0;
-        cM1 += cYcc;
-        cM2 += cYcc * cYcc;
-        cMin = min(cMin, cYcc);
-        cMax = max(cMax, cYcc);
-      }
 
-      // Anti-leak 90-degree voxel face bilateral factor (prevents bright walls bleeding onto shaded corners).
-      let faceWeight = select(1.0, 0.15, hasVis && centerFace != 0u && tapFace != 0u && tapFace != centerFace);
-
-      // Exact distance from this render texel's jittered sample to the current output pixel center.
-      let dRender = (vec2f(tc) + 0.5 + jitter) - renderPos;
-      let dOut = dRender * scaleRatio;
-      let dist2Out = dot(dOut, dOut);
-      let dist2Render = dot(dRender, dRender);
-
-      if (dist2Out < 3.2) {
-        let ws = exp(kSharp * dist2Out) * faceWeight;
-        sharpSum += cKaris * ws;
-        sharpW += ws;
-      }
-
-      let wf = exp(-2.35 * dist2Render) * faceWeight;
-      fallbackSum += cKaris * wf;
-      fallbackW += wf;
-    }
-  }
-
-  let fallbackKaris = fallbackSum / max(fallbackW, 1e-5);
-  let sharpKaris = select(fallbackKaris, sharpSum / max(sharpW, 1e-5), sharpW > 1e-4);
-  let curKaris = mix(fallbackKaris, sharpKaris, smoothstep(0.02, 0.18, sharpW));
-
-  let minDepthNorm = depthToLogNorm(linearizeDepth(closestDepth));
-  let maxDepthNorm = depthToLogNorm(linearizeDepth(farthestDepth));
-
-  // Dilated velocity at closest foreground depth (prevUV - curUV).
-  let velRaw = textureLoad(velTex, closestCoord, 0).xy;
-  if (velRaw.x > 1.5 && velRaw.y > 1.5) {
-    if (demodMode) {
-      textureStore(historyOut, px, vec4f(karisInv(curKaris), 0.01));
-    } else {
-      let easuKaris = sampleEasuKaris(renderPos, renderMaxI, hasVis);
-      textureStore(historyOut, px, vec4f(karisInv(easuKaris), 0.01));
-    }
-    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
-    return;
-  }
-  let vel = select(vec2f(0.0), velRaw, abs(velRaw) < vec2f(10.0));
-  let prevUV = curUV + vel;
-  let velPx = length(vel * outSizeF);
-
-  let offScreen = prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0;
-
-  // Max effective sample capacity scales with upscaling area to match adaptive Halton phase coverage.
-  let upscaleArea = clamp(scaleRatio.x * scaleRatio.y, 1.0, 9.0);
-  // Caps are tuned as frames at 60 Hz. Above 60 Hz the static cap grows to the same wall-clock window; below, it keeps
-  // its 60 Hz count, because a still picture has nothing to ghost and fewer samples would only alias more at 30 fps.
-  let fr = params.timeInfo.x;
-  let cap60 = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
-  let maxSamples = max(cap60, dtCap(cap60, fr));
-
-  if (resetFlag > 0.5 || offScreen) {
-    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
-    let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
-    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
-    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
-    return;
-  }
-
-  let hist = fetchHistoryBicubic(prevUV, outSizeF, params.capInfo.zw);
-  let histConf = hist.a;
-  if (histConf <= 0.001) {
-    let resetKaris = select(mix(fallbackKaris, sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis), 0.5), curKaris, demodMode);
-    let initConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
-    textureStore(historyOut, px, vec4f(karisInv(resetKaris), initConf));
-    storeMeta(px, hasMeta, minDepthNorm, centerTag, 0.0, 1.0);
-    return;
-  }
-
-  // Depth + Voxel Plane/Face ID disocclusion & temporal luma-stability lock from metadata history.
-  var disocc = 0.0;
-  var prevLock = 0.0;
-  var prevReactive = 0.0;
-  if (hasMeta) {
-    let outMaxI = outSizeI - vec2i(1, 1);
-    let prevBase = vec2i(floor(prevUV * outSizeF - vec2f(0.5)));
-    let m00 = textureLoad(metaIn, clamp(prevBase, vec2i(0), outMaxI), 0);
-    let m10 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 0), vec2i(0), outMaxI), 0);
-    let m01 = textureLoad(metaIn, clamp(prevBase + vec2i(0, 1), vec2i(0), outMaxI), 0);
-    let m11 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 1), vec2i(0), outMaxI), 0);
-
-    let p00 = unpackDepthNorm16(m00.xy);
-    let p10 = unpackDepthNorm16(m10.xy);
-    let p01 = unpackDepthNorm16(m01.xy);
-    let p11 = unpackDepthNorm16(m11.xy);
-    let prevMinNorm = min(min(p00, p10), min(p01, p11));
-    let prevMaxNorm = max(max(p00, p10), max(p01, p11));
-
-    // log2(1.25)/18 = 0.0179, log2(1.85)/18 = 0.0493.
-    let logGap = max(minDepthNorm - prevMaxNorm, prevMinNorm - maxDepthNorm);
-    disocc = smoothstep(0.0179, 0.0493, logGap);
-
-    // Exact Voxel Plane/Face ID disocclusion & demodulation boundary rejection.
-    if (hasVis) {
-      let t00 = u32(floor(m00.z * 255.0 + 0.5));
-      let t10 = u32(floor(m10.z * 255.0 + 0.5));
-      let t01 = u32(floor(m01.z * 255.0 + 0.5));
-      let t11 = u32(floor(m11.z * 255.0 + 0.5));
-      if (centerTag != 0u && velPx > 0.25 && t00 != 0u && t10 != 0u && t01 != 0u && t11 != 0u) {
-        let m00Hit = t00 == centerTag || t00 == tagL || t00 == tagR || t00 == tagU || t00 == tagD;
-        let m10Hit = t10 == centerTag || t10 == tagL || t10 == tagR || t10 == tagU || t10 == tagD;
-        let m01Hit = t01 == centerTag || t01 == tagL || t01 == tagR || t01 == tagU || t01 == tagD;
-        let m11Hit = t11 == centerTag || t11 == tagL || t11 == tagR || t11 == tagU || t11 == tagD;
-        if (!m00Hit && !m10Hit && !m01Hit && !m11Hit) {
-          disocc = max(disocc, smoothstep(0.25, 0.85, velPx) * 0.88);
-        }
-      }
-      if (demodMode && velPx > 0.1) {
-        let crossBoundary = (!centerMarched && (t00 != 0u || t10 != 0u || t01 != 0u || t11 != 0u))
-          || (centerMarched && (t00 == 0u || t10 == 0u || t01 == 0u || t11 == 0u));
-        if (crossBoundary) {
-          disocc = max(disocc, smoothstep(0.1, 0.5, velPx) * 0.85);
-        }
+      if (dx == 0 && dy == 0) { centerColour = cKaris; }
+      let dist = vec2f(centerI + vec2i(dx, dy)) + 0.5 + jitter - renderPos;
+      if (all(abs(dist) < vec2f(1.0))) {
+        let slot = select(0u, 1u, dist.x > 0.0) + select(0u, 2u, dist.y > 0.0);
+        taps[slot] = cYcc.x;
+        let weight = tapWeights(dist, scaleRatio) * faceWeight(centerFace, tapFace);
+        minTap = min(minTap, cKaris);
+        maxTap = max(maxTap, cKaris);
+        sharpSum += cKaris * weight.x;
+        sharpW += weight.x;
+        fallbackSum += cKaris * weight.y;
+        fallbackW += weight.y;
       }
     }
-
-    prevLock = 0.25 * (unpackLock(m00.w) + unpackLock(m10.w) + unpackLock(m01.w) + unpackLock(m11.w));
-    prevReactive = max(max(unpackReactive(m00.w), unpackReactive(m10.w)), max(unpackReactive(m01.w), unpackReactive(m11.w)));
-  } else {
-    // Lightweight velocity-discontinuity fallback on phones when metaTex is disabled.
-    let velDiffPx = length((vel - select(vec2f(0.0), centerVel, abs(centerVel) < vec2f(10.0))) * outSizeF);
-    disocc = select(0.0, smoothstep(1.2, 4.0, velDiffPx) * 0.55, depthToLogNorm(linearizeDepth(centerDepth)) > minDepthNorm + 1e-4);
   }
 
-  // Rounded (3x3 + 5-tap cross) YCoCg variance clipping:
-  //   - Static: gamma ~ 1.28 (up to 1.48 when depth-stable & luma-locked for zero thin-line shimmer).
-  //   - Moving: tightens to 0.78 (and tightens further where albedo texture variance is high under sub-native motion).
-  //   - Depth/Plane disoccluded or property-reactive (water/lamps/mixed-glass): tightens fast for zero ghosts.
   let invStat = 1.0 / max(statCount, 1.0);
   let mu3 = m1 * invStat;
   let sig3 = sqrt(max(m2 * invStat - mu3 * mu3, vec3f(0.0)));
-  let invCross = 1.0 / max(crossCount, 1.0);
-  let mu5 = cM1 * invCross;
-  let sig5 = sqrt(max(cM2 * invCross - mu5 * mu5, vec3f(0.0)));
-  let mu = select(mu3, 0.5 * (mu3 + mu5), crossCount > 0.5);
-  let sigma = select(sig3, 0.5 * (sig3 + sig5), crossCount > 0.5);
-  let rBoxMin = select(boxMin, 0.5 * (boxMin + cMin), crossCount > 0.5);
-  let rBoxMax = select(boxMax, 0.5 * (boxMax + cMax), crossCount > 0.5);
 
-  let vfxReactive = max(centerVfxReact, 0.75 * maxNbrVfxReact);
-  let effReactive = max(surfReactive, vfxReactive);
-  let motionT = clamp(velPx * 0.16, 0.0, 1.0);
-  let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc) * (1.0 - effReactive);
-  var gamma = mix(1.28, 0.78, motionT);
-  gamma = mix(gamma, 1.48, staticLock * 0.65);
-  if (hasSurfAux && !demodMode && centerMarched) {
-    let albDiff = max(albMax - albMin, vec3f(0.0));
-    let albSpan = max(albDiff.r, max(albDiff.g, albDiff.b));
-    gamma *= mix(1.0, 0.82, clamp(albSpan * 2.0, 0.0, 1.0) * motionT);
-  }
-  gamma = mix(gamma, 0.45, effReactive * 0.85);
-  gamma = mix(gamma, 0.30, disocc);
-
-  // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
-  // preventing clipTowardMu from collapsing t -> 0 on neutral concrete, roads, sky, and fog.
-  let clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3);
-  let clipMin = min(max(rBoxMin, mu - gamma * sigma), mu) - clipEps;
-  let clipMax = max(min(rBoxMax, mu + gamma * sigma), mu) + clipEps;
-
-  let histYcc = rgbToYCoCg(hist.rgb);
-  let clipped = clipTowardMu(clipMin, clipMax, mu, histYcc);
-  let clippedKaris = yCoCgToRgb(clipped.col);
-
-  // On strong depth/plane disocclusion, blend in crisp edge-adaptive EASU (when upscaling).
-  var incomingKaris = curKaris;
-  if (disocc > 0.40 && !demodMode && upscaleT > 0.05) {
-    let easuFresh = sampleEasuKaris(renderPos - jitter, renderMaxI, hasVis);
-    incomingKaris = mix(curKaris, easuFresh, smoothstep(0.40, 0.85, disocc) * 0.75 * upscaleT);
-  }
-
-  // Confidence-driven spatial-temporal accumulation:
-  var hPrev = histConf * maxSamples;
-  // Under motion history is held to the same time window at any rate. Rejection (clip, disocclusion, reactive) stays per
-  // frame: a wrong history is wrong whenever it is seen, and spreading its rejection over time would ghost at 120 Hz.
-  let motionCap = mix(maxSamples, dtCap(mix(4.0, 7.5, upscaleT), fr), motionT);
-  hPrev = min(hPrev, motionCap);
-  hPrev *= (1.0 - 0.72 * clipped.amount);
-  hPrev *= (1.0 - 0.94 * disocc);
-  hPrev *= (1.0 - 0.88 * effReactive);
-
-  let invalidT = max(clipped.amount, disocc);
-  let baseFloor = mix(0.42, 0.018, upscaleT);
-  let motionFloor = mix(0.46, 0.11, upscaleT);
-  var wFloor = mix(baseFloor, motionFloor, motionT);
-  wFloor = mix(wFloor, 0.52, invalidT);
-  wFloor = max(wFloor, effReactive * 0.75);
-  let wIn = max(sharpW, wFloor);
-
-  let reactFloor = dtAlpha(min(0.95, effReactive * effReactive * 1.45), fr);
-  let alpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
-  let resolvedKaris = mix(clippedKaris, incomingKaris, alpha);
-  let hNew = min(hPrev + wIn, maxSamples);
-
-  // Update temporal luma stability lock (high when static & luma-consistent, instantly released on disocc/motion/reactive).
-  let lCur = ycocgLuma(incomingKaris);
-  let lHist = ycocgLuma(hist.rgb);
-  let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
-  let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - effReactive);
-  let newLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
-  let newReactive = clamp(max(max(disocc, effReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
-
-  textureStore(historyOut, px, vec4f(karisInv(resolvedKaris), clamp(hNew / maxSamples, 0.01, 1.0)));
-  storeMeta(px, hasMeta, minDepthNorm, centerTag, newLock, newReactive);
+  let spatial = fallbackSum / max(fallbackW, 1e-5);
+  let current = reconstruct(sharpSum, sharpW, spatial, minTap, maxTap);
+  let minDepthNorm = depthToLogNorm(linearizeDepth(closestDepth));
+  let maxDepthNorm = depthToLogNorm(linearizeDepth(farthestDepth));
+  let albDiff = max(albMax - albMin, vec3f(0.0));
+  let albedoEdge = clamp(max(albDiff.r, max(albDiff.g, albDiff.b)) * 2.0, 0.0, 1.0);
+  let effect = max(centerVfxReact, 0.75 * maxNbrVfxReact);
+  let centerDepth = depthToLogNorm(linearizeDepth(centerDepthRaw));
+  let span = maxDepthNorm - minDepthNorm;
+  let separate = separateMotion(ownVel, flow);
+  let front = followFront(separate, centerDepth - minDepthNorm, bypass || demodMode);
+  let surface = Surface(select(centerDepth, minDepthNorm, front), span,
+    select(ownVel, frontVel, front), select(centerTag, frontTag, front), select(centerMarched, frontMarched, front),
+    separate && (span < LAYER_GAP || demodMode), mixed, albedoEdge, max(surfReactive, effect), effect > 0.015);
+  let corr = colourCorrelation(crossMom * invStat, mu3, sig3);
+  let local = Footprint(taps, corr, select(current, centerColour, bypass), spatial, sharpW, mu3, sig3, boxMin, boxMax);
+  finishTsr(px, select(centerI, frontCoord, front), surface, local, bypass);
 }
 `
 
 // The prepared TSR path (#704): runs at render resolution once per render texel instead of once per output pixel
 // (4x fewer pixels at scale 0.5, 8x at 0.35). Uses a 10x10 workgroup shared-memory tile to compute the entire 3x3
-// render-space neighborhood (Karis YCoCg mean/stddev/AABB, dilated velocity, min/max log depth, albedo span) in one
+// render-space neighborhood (Karis YCoCg moments/AABB, motion discontinuities, min/max log depth, albedo span) in one
 // pass, packing into two render-size rgba32uint textures so output-size cs_accumulate only loads a 2x2 cell + 1 stat:
 //   prepTex:
 //     x: Karis-weighted colour r, g (f16 pair)
-//     y: b (f16, low half) | 16-bit log depth (high half: center depth on bypass, else 3x3 min depth)
-//     z: 3x3 closest-depth dilated velocity (f16 pair; (2,2) sentinel preserved)
-//     w: face(3) | tag(8)<<3 | react7(7)<<11 | marched(1)<<18 | centerBypass(1)<<19 | depthDiff(1)<<20 | albSpan3(3)<<21 | maxDepthDelta8(8)<<24
+//     y: b (f16, low half) | 12-bit log depth | owner offset x,y (2 bits each)
+//     z: surface velocity (f16 pair, with (2,2) preserved)
+//     w: face(3) | tag(8)<<3 | react7(7)<<11 | marched(1)<<18 | centerBypass(1)<<19 | divergentVelocity(1)<<20 | albSpan3(3)<<21 | maxDepthDelta8(8)<<24
 //   statTex:
 //     x: YCoCg mu.xy (f16)      y: mu.z, sigma.x (f16)      z: sigma.yz (f16)
-//     w: 6 x 5-bit Chebyshev AABB ratios ((mu - boxMin) / (2.83*sigma), (boxMax - mu) / (2.83*sigma))
+//     w: lower/upper bounds relative to mu in units of 3.2*sigma (5/3/3 bits each),
+//        two signed luma-chroma correlations (4 bits each), mixed planes in bit 30, effects in bit 31
 const PREPARE_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
+${TEMPORAL_WGSL}
 
 @group(0) @binding(0) var colorTex: texture_2d<f32>;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
@@ -1107,7 +1376,7 @@ fn cs_prepare(
     if (hasReactive) {
       vfxReact8 = u32(floor(clamp(textureLoad(reactiveTex, q, 0).r, 0.0, 1.0) * 255.0 + 0.5));
     }
-    shCol[i] = karisFwd(cleanRgb(textureLoad(colorTex, q, 0).rgb));
+    shCol[i] = workFwd(cleanRgb(textureLoad(colorTex, q, 0).rgb));
     shDepth[i] = depthToLogNorm(linearizeDepth(d));
     shVel[i] = textureLoad(velTex, q, 0).xy;
     shAlb[i] = alb;
@@ -1127,19 +1396,18 @@ fn cs_prepare(
   let centerNorm = shDepth[ci];
   let rawVel = shVel[ci];
   let centerMeta = shMeta[ci];
-  let centerBypass = rawVel.x > 1.5 && rawVel.y > 1.5;
+  let centerBypass = unknownMotion(rawVel);
 
-  var closestNorm = 2.0;
-  var farthestNorm = -1.0;
-  var closestVel = rawVel;
+  var closestNorm = centerNorm;
+  var frontOffset = vec2i(0);
+  var farthestNorm = centerNorm;
+  var flow = vec2f(0.0);
+  var mixed = false;
   var m1 = vec3f(0.0);
+  var crossMom = vec2f(0.0);
   var m2 = vec3f(0.0);
   var boxMin = vec3f(1e6);
   var boxMax = vec3f(-1e6);
-  var cM1 = vec3f(0.0);
-  var cM2 = vec3f(0.0);
-  var cMin = vec3f(1e6);
-  var cMax = vec3f(-1e6);
   var albMin = vec3f(1.0);
   var albMax = vec3f(0.0);
   var anyAlb = false;
@@ -1150,11 +1418,17 @@ fn cs_prepare(
     for (var dx: i32 = -1; dx <= 1; dx++) {
       let ti = row + u32(i32(cx) + dx);
       let dNorm = shDepth[ti];
-      if (dNorm < closestNorm) {
-        closestNorm = dNorm;
-        closestVel = shVel[ti];
+      if (!unknownMotion(shVel[ti])) {
+        if (dNorm < closestNorm) {
+          frontOffset = vec2i(dx, dy);
+          closestNorm = dNorm;
+        }
+        farthestNorm = max(farthestNorm, dNorm);
       }
-      farthestNorm = max(farthestNorm, dNorm);
+      if (dx != 0 || dy != 0) {
+        flow += motionDelta(rawVel, shVel[ti]);
+        mixed = mixed || ((shMeta[ti] ^ centerMeta) & (255u << 3u)) != 0u;
+      }
       if (hasReactive) {
         maxNbrVfx8 = max(maxNbrVfx8, (shMeta[ti] >> 19u) & 255u);
       }
@@ -1166,77 +1440,79 @@ fn cs_prepare(
       }
       let cYcc = rgbToYCoCg(shCol[ti]);
       m1 += cYcc;
+      crossMom += cYcc.x * cYcc.yz;
       m2 += cYcc * cYcc;
       boxMin = min(boxMin, cYcc);
       boxMax = max(boxMax, cYcc);
-      if (abs(dx) + abs(dy) <= 1) {
-        cM1 += cYcc;
-        cM2 += cYcc * cYcc;
-        cMin = min(cMin, cYcc);
-        cMax = max(cMax, cYcc);
-      }
     }
   }
 
-  let baseMeta = centerMeta & 0x7ffffu;
+  let separate = separateMotion(rawVel, flow);
+  let front = followFront(separate, centerNorm - closestNorm, centerBypass);
+  let offset = select(vec2i(0), frontOffset, front);
+  let owner = u32(i32(ci) + offset.x + 10 * offset.y);
+  // The face and reaction belong to the current tap. The vector, depth,
+  // plane and march/raster units must all come from one motion sample.
+  let ownerMask = (255u << 3u) | (1u << 18u);
+  let baseMeta = (centerMeta & (7u | (127u << 11u))) | (shMeta[owner] & ownerMask);
   var mergedMeta = baseMeta;
+  var effect = false;
   if (hasReactive) {
     let surfReact = f32((baseMeta >> 11u) & 127u) * (1.0 / 127.0);
     let centerVfx = f32((centerMeta >> 19u) & 255u) * (1.0 / 255.0);
     let nbrVfx = f32(maxNbrVfx8) * (1.0 / 255.0);
     let vfxReact = max(centerVfx, 0.75 * nbrVfx);
+    effect = vfxReact > 0.015;
     let effReact7 = u32(floor(clamp(max(surfReact, vfxReact), 0.0, 1.0) * 127.0 + 0.5));
     mergedMeta = (baseMeta & ~(127u << 11u)) | (effReact7 << 11u);
   }
 
-  // Rounded (3x3 + 5-tap cross) moments and AABB: tightens diagonal silhouette ghosts with zero extra reads.
-  let mu3 = m1 * (1.0 / 9.0);
-  let sig3 = sqrt(max(m2 * (1.0 / 9.0) - mu3 * mu3, vec3f(0.0)));
-  let mu5 = cM1 * (1.0 / 5.0);
-  let sig5 = sqrt(max(cM2 * (1.0 / 5.0) - mu5 * mu5, vec3f(0.0)));
-  let mu = 0.5 * (mu3 + mu5);
-  let sigma = 0.5 * (sig3 + sig5);
-  let rBoxMin = min(0.5 * (boxMin + cMin), mu);
-  let rBoxMax = max(0.5 * (boxMax + cMax), mu);
-
-  // Chebyshev bound for rounded 3x3 + cross: pack ratios against 3.2 * sigma with ceil so bounds never over-tighten.
+  // Keep the full local range. A corner tap can be the only sample of a
+  // thin strand. Trimming it makes a shift in coverage look like relighting.
+  let mu = m1 * (1.0 / 9.0);
+  let sigma = sqrt(max(m2 * (1.0 / 9.0) - mu * mu, vec3f(0.0)));
+  // For nine samples the greatest possible deviation is sqrt(8) sigma.
   let safeSig = max(sigma, vec3f(1e-6));
-  let loR = clamp((mu - rBoxMin) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
-  let hiR = clamp((rBoxMax - mu) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
-  let bLo = vec3u(min(vec3f(31.0), ceil(loR * 31.0)));
-  let bHi = vec3u(min(vec3f(31.0), ceil(hiR * 31.0)));
-  let boxBits = bLo.x | (bLo.y << 5u) | (bLo.z << 10u) | (bHi.x << 15u) | (bHi.y << 20u) | (bHi.z << 25u);
+  let loR = clamp((mu - boxMin) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
+  let hiR = clamp((boxMax - mu) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
+  let scale = vec3f(31.0, 7.0, 7.0);
+  let bLo = vec3u(ceil(loR * scale));
+  let bHi = vec3u(ceil(hiR * scale));
+  let corr = colourCorrelation(crossMom * (1.0 / 9.0), mu, sigma);
+  let cov = vec2u(round(corr * 7.0 + 7.0));
+  let boxBits = bLo.x | (bLo.y << 5u) | (bLo.z << 8u) | (bHi.x << 11u) | (bHi.y << 16u) | (bHi.z << 19u)
+    | (cov.x << 22u) | (cov.y << 26u);
 
   let albDiff = max(albMax - albMin, vec3f(0.0));
   let albSpan = select(0.0, max(albDiff.r, max(albDiff.g, albDiff.b)), anyAlb);
   let albSpan3 = u32(floor(clamp(albSpan * 2.0, 0.0, 1.0) * 7.0 + 0.5));
-  let depthDiff = centerNorm > closestNorm + 1e-4;
-  let dStore = select(closestNorm, centerNorm, centerBypass);
-  let d16 = u32(floor(clamp(dStore, 0.0, 1.0) * 65535.0 + 0.5));
+  let d12 = u32(round(shDepth[owner] * 4095.0));
+  let ownerBits = (u32(offset.x + 1) << 28u) | (u32(offset.y + 1) << 30u);
   let maxDepthDelta8 = u32(floor(clamp((farthestNorm - closestNorm) * 4.0, 0.0, 1.0) * 255.0 + 0.5));
   let flags = mergedMeta
     | (select(0u, 1u, centerBypass) << 19u)
-    | (select(0u, 1u, depthDiff) << 20u)
+    | (select(0u, 1u, separate && farthestNorm - closestNorm < LAYER_GAP) << 20u)
     | (albSpan3 << 21u)
     | (maxDepthDelta8 << 24u);
 
   textureStore(prepOut, px, vec4u(
     pack2x16float(centerCol.rg),
-    (pack2x16float(vec2f(centerCol.b, 0.0)) & 0xffffu) | (d16 << 16u),
-    pack2x16float(closestVel),
+    (pack2x16float(vec2f(centerCol.b, 0.0)) & 0xffffu) | (d12 << 16u) | ownerBits,
+    pack2x16float(shVel[owner]),
     flags,
   ));
   textureStore(statOut, px, vec4u(
     pack2x16float(mu.xy),
     pack2x16float(vec2f(mu.z, sigma.x)),
     pack2x16float(sigma.yz),
-    boxBits,
+    boxBits | select(0u, 1u << 30u, mixed) | select(0u, 1u << 31u, effect),
   ));
 }
 `
 
 const ACCUM_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
+${TEMPORAL_WGSL}
 
 @group(0) @binding(0) var prepTex: texture_2d<u32>;
 @group(0) @binding(1) var statTex: texture_2d<u32>;
@@ -1244,9 +1520,8 @@ ${COMMON_WGSL}
 @group(0) @binding(3) var historyOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(4) var linSamp: sampler;
 @group(0) @binding(5) var<uniform> params: TaaParams;
-@group(0) @binding(6) var metaIn: texture_2d<f32>;
-@group(0) @binding(7) var metaOut: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(8) var velTex: texture_2d<f32>;
+@group(0) @binding(6) var metaIn: texture_2d<u32>;
+@group(0) @binding(7) var metaOut: texture_storage_2d<rg32uint, write>;
 
 fn prepCol(q: vec4u) -> vec3f {
   return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
@@ -1257,19 +1532,13 @@ fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
   return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
 }
 
-fn prepBilinKaris(pos: vec2f, maxI: vec2i) -> vec3f {
-  let p = pos - vec2f(0.5);
-  let i0 = vec2i(floor(p));
-  let f = fract(p);
-  let c00 = prepCol(textureLoad(prepTex, clamp(i0, vec2i(0), maxI), 0));
-  let c10 = prepCol(textureLoad(prepTex, clamp(i0 + vec2i(1, 0), vec2i(0), maxI), 0));
-  let c01 = prepCol(textureLoad(prepTex, clamp(i0 + vec2i(0, 1), vec2i(0), maxI), 0));
-  let c11 = prepCol(textureLoad(prepTex, clamp(i0 + vec2i(1, 1), vec2i(0), maxI), 0));
-  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
-}
-
 fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
   return (textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0).w >> 3u) & 255u;
+}
+
+fn nearbySurface(coord: vec2i) -> vec2f {
+  let q = textureLoad(prepTex, coord, 0);
+  return vec2f(f32((q.y >> 16u) & 4095u) / 4095.0, f32((q.w >> 3u) & 255u));
 }
 
 ${RESOLVE_SHARED_WGSL}
@@ -1289,20 +1558,14 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let invRender = params.renderInfo.zw;
   let renderMaxI = vec2i(renderSizeF) - vec2i(1, 1);
   let jitter = params.jitterFlags.xy;
-  let resetFlag = params.jitterFlags.w;
-  let hasMeta = params.metaFlags.x > 0.5;
-  let hasVis = params.metaFlags.y > 0.5;
-  let hasSurfAux = params.metaFlags.z > 0.5;
-  let demodMode = false;
 
   let renderPos = curUV * renderSizeF;
   let unjitCenterI = clamp(vec2i(floor(renderPos)), vec2i(0), renderMaxI);
   let scaleRatio = outSizeF * invRender;
-  let upscaleT = smoothstep(1.02, 1.25, max(scaleRatio.x, scaleRatio.y));
 
   // Since |jitter| <= 0.5, both unjitCenterI = floor(renderPos) and centerI = floor(renderPos - jitter)
   // are guaranteed to lie inside the 2x2 cell [base2 .. base2 + (1,1)], so 4 unconditional prepTex loads
-  // cover bypass checks, center metadata, and sub-pixel Gaussian reconstruction with zero branch divergence.
+  // cover bypass checks, center metadata, and sub-pixel reconstruction with zero branch divergence.
   let sampleCenter = renderPos - jitter;
   let centerI = clamp(vec2i(floor(sampleCenter)), vec2i(0), renderMaxI);
   let base2 = vec2i(floor(sampleCenter - vec2f(0.5)));
@@ -1320,284 +1583,50 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let uY = unjitCenterI.y != c00.y;
   let unjitQ = select(select(q00, q10, uX), select(q01, q11, uX), uY);
 
-  // Single-exit state so sampleEasuKaris is inlined ONCE (not 5x) across bypass/reset/disocclusion paths,
-  // avoiding GRF register spilling on iGPUs (#1677) and never eagerly evaluating EASU inside WGSL select().
-  // easuExit: 0 = temporal resolve, 1 = overlay bypass, 2 = reset / offscreen / cold history.
-  var easuExit = 0u;
-  var easuNeeded = false;
-  var easuPos = renderPos;
-  var easuBase = vec3f(0.0);
-  var easuBlend = 0.0;
-  var outConf = 0.01;
-  var outDepth = 0.0;
-  var outTag = 0u;
-  var outLock = 0.0;
-  var outReact = 1.0;
-  var blendHist = vec3f(0.0);
-  var blendAlpha = 1.0;
-  var histRgb = vec3f(0.0);
-  var prevLock = 0.0;
-  var stableMask = 0.0;
-  let fr = params.timeInfo.x;
+  let bypass = ((unjitQ.w >> 19u) & 1u) != 0u;
+  let cX = centerI.x != c00.x;
+  let cY = centerI.y != c00.y;
+  let nearest = select(select(q00, q10, cX), select(q01, q11, cX), cY);
+  let useUnjittered = bypass || ((nearest.w >> 19u) & 1u) != 0u;
+  let centerQ = select(nearest, unjitQ, useUnjittered);
+  let coord = select(centerI, unjitCenterI, useUnjittered);
+  let st = textureLoad(statTex, coord, 0);
+  let flags = centerQ.w;
+  let face = flags & 7u;
+  let offset = vec2i(i32((centerQ.y >> 28u) & 3u), i32(centerQ.y >> 30u)) - 1;
+  let surface = Surface(
+    f32((centerQ.y >> 16u) & 4095u) / 4095.0, f32(flags >> 24u) * (0.25 / 255.0),
+    unpack2x16float(centerQ.z), (flags >> 3u) & 255u, ((flags >> 18u) & 1u) != 0u,
+    ((flags >> 20u) & 1u) != 0u, ((st.w >> 30u) & 1u) != 0u,
+    f32((flags >> 21u) & 7u) / 7.0, f32((flags >> 11u) & 127u) / 127.0, (st.w >> 31u) != 0u,
+  );
 
-  // Check center overlay bypass ((2,2) velocity sentinel packed into prepTex.w bit 19).
-  // Reconstruct upscaled overlays with 12-tap Silhouette-Guided EASU instead of blurry bilinear.
-  if (((unjitQ.w >> 19u) & 1u) != 0u) {
-    easuExit = 1u;
-    easuBase = prepCol(unjitQ);
-    easuPos = renderPos;
-    easuNeeded = upscaleT > 0.05;
-    easuBlend = 1.0;
-    outConf = 0.01;
-    outDepth = f32(unjitQ.y >> 16u) / 65535.0;
-    outTag = (unjitQ.w >> 3u) & 255u;
-  } else {
-    let cX = centerI.x != c00.x;
-    let cY = centerI.y != c00.y;
-    let centerQ = select(select(q00, q10, cX), select(q01, q11, cX), cY);
+  let d = vec2f(base2) + 0.5 - sampleCenter;
+  let a = prepCol(q00);
+  let b = prepCol(q10);
+  let c = prepCol(q01);
+  let e = prepCol(q11);
+  let wa = tapWeights(d, scaleRatio) * faceWeight(face, q00.w & 7u);
+  let wb = tapWeights(d + vec2f(1, 0), scaleRatio) * faceWeight(face, q10.w & 7u);
+  let wc = tapWeights(d + vec2f(0, 1), scaleRatio) * faceWeight(face, q01.w & 7u);
+  let we = tapWeights(d + 1.0, scaleRatio) * faceWeight(face, q11.w & 7u);
+  let weights = wa + wb + wc + we;
+  let spatial = (a * wa.y + b * wb.y + c * wc.y + e * we.y) / max(weights.y, 1e-5);
+  let current = reconstruct(a * wa.x + b * wb.x + c * wc.x + e * we.x, weights.x, spatial,
+    min(min(a, b), min(c, e)), max(max(a, b), max(c, e)));
 
-    let cFlags = centerQ.w;
-    let centerFace = cFlags & 7u;
-    let centerTag = (cFlags >> 3u) & 255u;
-    let centerMarched = ((cFlags >> 18u) & 1u) != 0u;
-    let effReactive = f32((cFlags >> 11u) & 127u) * (1.0 / 127.0);
-    let minDepthNorm = f32(centerQ.y >> 16u) / 65535.0;
-    let maxDepthNorm = min(1.0, minDepthNorm + f32((cFlags >> 24u) & 255u) * (0.25 / 255.0));
-    outDepth = minDepthNorm;
-    outTag = centerTag;
-
-    // Dilated velocity at closest foreground depth (precomputed in cs_prepare).
-    let velRaw = unpack2x16float(centerQ.z);
-    if (velRaw.x > 1.5 && velRaw.y > 1.5) {
-      easuExit = 1u;
-      easuBase = prepCol(unjitQ);
-      easuPos = renderPos;
-      easuNeeded = upscaleT > 0.05;
-      easuBlend = 1.0;
-      outConf = 0.01;
-    } else {
-      // Unrolled 4-tap tight sub-pixel reconstruction over the 2x2 cell using hardware exp2.
-      // Tighter at 1:1 native (-5.5) so neighbor texels never pre-blur native AA; crisp FSR 2 footprint (-4.2) when upscaling.
-      var sharpSum = vec3f(0.0);
-      var sharpW = 0.0;
-      var fallbackSum = vec3f(0.0);
-      var fallbackW = 0.0;
-      let kSharp = mix(-5.5, -4.2, upscaleT) * 1.44269504;
-      let kFall = -3.3903333;  // -2.35 * log2(e)
-
-      {
-        let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q00.w & 7u) != 0u && (q00.w & 7u) != centerFace);
-        let dR = (vec2f(c00) + 0.5 + jitter) - renderPos;
-        let dO = dR * scaleRatio;
-        let d2O = dot(dO, dO);
-        let col = prepCol(q00);
-        if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
-        let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
-      }
-      {
-        let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q10.w & 7u) != 0u && (q10.w & 7u) != centerFace);
-        let dR = (vec2f(c10) + 0.5 + jitter) - renderPos;
-        let dO = dR * scaleRatio;
-        let d2O = dot(dO, dO);
-        let col = prepCol(q10);
-        if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
-        let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
-      }
-      {
-        let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q01.w & 7u) != 0u && (q01.w & 7u) != centerFace);
-        let dR = (vec2f(c01) + 0.5 + jitter) - renderPos;
-        let dO = dR * scaleRatio;
-        let d2O = dot(dO, dO);
-        let col = prepCol(q01);
-        if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
-        let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
-      }
-      {
-        let fw = select(1.0, 0.15, hasVis && centerFace != 0u && (q11.w & 7u) != 0u && (q11.w & 7u) != centerFace);
-        let dR = (vec2f(c11) + 0.5 + jitter) - renderPos;
-        let dO = dR * scaleRatio;
-        let d2O = dot(dO, dO);
-        let col = prepCol(q11);
-        if (d2O < 3.2) { let ws = exp2(kSharp * d2O) * fw; sharpSum += col * ws; sharpW += ws; }
-        let wf = exp2(kFall * dot(dR, dR)) * fw; fallbackSum += col * wf; fallbackW += wf;
-      }
-
-      let fallbackKaris = fallbackSum / max(fallbackW, 1e-5);
-      let sharpKaris = select(fallbackKaris, sharpSum / max(sharpW, 1e-5), sharpW > 1e-4);
-      let curKaris = mix(fallbackKaris, sharpKaris, smoothstep(0.02, 0.18, sharpW));
-
-      let vel = select(vec2f(0.0), velRaw, abs(velRaw) < vec2f(10.0));
-      let prevUV = curUV + vel;
-      let velPx = length(vel * outSizeF);
-      let offScreen = prevUV.x < 0.0 || prevUV.x > 1.0 || prevUV.y < 0.0 || prevUV.y > 1.0;
-
-      // Max effective sample capacity scales with upscaling area to match adaptive Halton phase coverage.
-      let upscaleArea = clamp(scaleRatio.x * scaleRatio.y, 1.0, 9.0);
-      let cap60 = mix(10.0, 18.0, clamp((upscaleArea - 1.0) / 5.0, 0.0, 1.0));
-      let maxSamples = max(cap60, dtCap(cap60, fr));
-
-      var hist = vec4f(0.0);
-      if (!(resetFlag > 0.5 || offScreen)) {
-        hist = fetchHistoryBicubic(prevUV, outSizeF, params.capInfo.zw);
-      }
-      if (resetFlag > 0.5 || offScreen || hist.a <= 0.001) {
-        easuExit = 2u;
-        easuBase = select(curKaris, fallbackKaris, upscaleT > 0.05);
-        easuPos = renderPos - jitter;
-        easuNeeded = upscaleT > 0.05;
-        easuBlend = 0.65;
-        outConf = clamp(max(sharpW, 0.08) / maxSamples, 0.01, 1.0);
-      } else {
-        let histConf = hist.a;
-        histRgb = hist.rgb;
-
-        // Depth + Voxel Plane/Face ID disocclusion & temporal luma-stability lock from metadata history.
-        var disocc = 0.0;
-        var prevReactive = 0.0;
-        if (hasMeta) {
-          if (velPx < 0.02) {
-            let m00 = textureLoad(metaIn, px, 0);
-            let p00 = unpackDepthNorm16(m00.xy);
-            let logGap = max(minDepthNorm - p00, p00 - maxDepthNorm);
-            disocc = smoothstep(0.0179, 0.0493, logGap);
-            prevLock = unpackLock(m00.w);
-            prevReactive = unpackReactive(m00.w);
-          } else {
-            let outMaxI = outSizeI - vec2i(1, 1);
-            let prevBase = vec2i(floor(prevUV * outSizeF - vec2f(0.5)));
-            let m00 = textureLoad(metaIn, clamp(prevBase, vec2i(0), outMaxI), 0);
-            let m10 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 0), vec2i(0), outMaxI), 0);
-            let m01 = textureLoad(metaIn, clamp(prevBase + vec2i(0, 1), vec2i(0), outMaxI), 0);
-            let m11 = textureLoad(metaIn, clamp(prevBase + vec2i(1, 1), vec2i(0), outMaxI), 0);
-
-            let p00 = unpackDepthNorm16(m00.xy);
-            let p10 = unpackDepthNorm16(m10.xy);
-            let p01 = unpackDepthNorm16(m01.xy);
-            let p11 = unpackDepthNorm16(m11.xy);
-            let prevMinNorm = min(min(p00, p10), min(p01, p11));
-            let prevMaxNorm = max(max(p00, p10), max(p01, p11));
-
-            // log2(1.25)/18 = 0.0179, log2(1.85)/18 = 0.0493.
-            let logGap = max(minDepthNorm - prevMaxNorm, prevMinNorm - maxDepthNorm);
-            disocc = smoothstep(0.0179, 0.0493, logGap);
-
-            // Exact Voxel Plane/Face ID disocclusion: check centerTag first and only load axial neighbor tags on mismatch.
-            if (hasVis) {
-              let t00 = u32(floor(m00.z * 255.0 + 0.5));
-              let t10 = u32(floor(m10.z * 255.0 + 0.5));
-              let t01 = u32(floor(m01.z * 255.0 + 0.5));
-              let t11 = u32(floor(m11.z * 255.0 + 0.5));
-              if (centerTag != 0u && velPx > 0.25 && t00 != 0u && t10 != 0u && t01 != 0u && t11 != 0u) {
-                if (t00 != centerTag && t10 != centerTag && t01 != centerTag && t11 != centerTag) {
-                  let tagL = loadSurfTagClamped(centerI + vec2i(-1, 0), renderMaxI);
-                  let tagR = loadSurfTagClamped(centerI + vec2i( 1, 0), renderMaxI);
-                  let tagU = loadSurfTagClamped(centerI + vec2i( 0,-1), renderMaxI);
-                  let tagD = loadSurfTagClamped(centerI + vec2i( 0, 1), renderMaxI);
-                  let m00Hit = t00 == tagL || t00 == tagR || t00 == tagU || t00 == tagD;
-                  let m10Hit = t10 == tagL || t10 == tagR || t10 == tagU || t10 == tagD;
-                  let m01Hit = t01 == tagL || t01 == tagR || t01 == tagU || t01 == tagD;
-                  let m11Hit = t11 == tagL || t11 == tagR || t11 == tagU || t11 == tagD;
-                  if (!m00Hit && !m10Hit && !m01Hit && !m11Hit) {
-                    disocc = max(disocc, smoothstep(0.25, 0.85, velPx) * 0.88);
-                  }
-                }
-              }
-            }
-
-            prevLock = 0.25 * (unpackLock(m00.w) + unpackLock(m10.w) + unpackLock(m01.w) + unpackLock(m11.w));
-            prevReactive = max(max(unpackReactive(m00.w), unpackReactive(m10.w)), max(unpackReactive(m01.w), unpackReactive(m11.w)));
-          }
-        } else if (((cFlags >> 20u) & 1u) != 0u) {
-          // Lightweight velocity-discontinuity fallback on phones when metaTex is disabled.
-          let centerVel = textureLoad(velTex, unjitCenterI, 0).xy;
-          let velDiffPx = length((vel - select(vec2f(0.0), centerVel, abs(centerVel) < vec2f(10.0))) * outSizeF);
-          disocc = smoothstep(1.2, 4.0, velDiffPx) * 0.55;
-        }
-
-        // Unpack precomputed 3x3 YCoCg mean, stddev, and AABB from statTex (1 load instead of 9 taps).
-        let st = textureLoad(statTex, centerI, 0);
-        let s1 = unpack2x16float(st.y);
-        let mu = vec3f(unpack2x16float(st.x), s1.x);
-        let sigma = vec3f(s1.y, unpack2x16float(st.z));
-        let bb = st.w;
-        let loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 31u), f32((bb >> 10u) & 31u)) * (3.2 / 31.0);
-        let hiR = vec3f(f32((bb >> 15u) & 31u), f32((bb >> 20u) & 31u), f32((bb >> 25u) & 31u)) * (3.2 / 31.0);
-        let boxMin = mu - loR * sigma;
-        let boxMax = mu + hiR * sigma;
-
-        let motionT = clamp(velPx * 0.16, 0.0, 1.0);
-        let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc) * (1.0 - effReactive);
-        var gamma = mix(1.28, 0.78, motionT);
-        gamma = mix(gamma, 1.48, staticLock * 0.65);
-        if (hasSurfAux && !demodMode && centerMarched) {
-          let albT = f32((cFlags >> 21u) & 7u) * (1.0 / 7.0);
-          gamma *= mix(1.0, 0.82, albT * motionT);
-        }
-        gamma = mix(gamma, 0.45, effReactive * 0.85);
-        gamma = mix(gamma, 0.30, disocc);
-
-        // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
-        // preventing clipTowardMu from collapsing t -> 0 on neutral concrete, roads, sky, and fog.
-        let clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3);
-        let clipMin = min(max(boxMin, mu - gamma * sigma), mu) - clipEps;
-        let clipMax = max(min(boxMax, mu + gamma * sigma), mu) + clipEps;
-
-        let histYcc = rgbToYCoCg(hist.rgb);
-        let clipped = clipTowardMu(clipMin, clipMax, mu, histYcc);
-        blendHist = yCoCgToRgb(clipped.col);
-
-        // On strong depth/plane disocclusion while upscaling, blend crisp 12-tap Silhouette-Guided EASU.
-        easuBase = curKaris;
-        easuPos = renderPos - jitter;
-        easuNeeded = disocc > 0.40 && upscaleT > 0.05;
-        easuBlend = smoothstep(0.40, 0.85, disocc) * 0.75 * upscaleT;
-
-        // Confidence-driven spatial-temporal accumulation:
-        // Separate valid smooth motion from actual disocclusion/clipping so Quality/Balanced/Perf retain
-        // accumulated sub-pixel super-resolution while driving instead of collapsing to single-frame blur.
-        var hPrev = histConf * maxSamples;
-        let motionCap = mix(maxSamples, dtCap(mix(4.0, 7.5, upscaleT), fr), motionT);
-        hPrev = min(hPrev, motionCap);
-        hPrev *= (1.0 - 0.72 * clipped.amount);
-        hPrev *= (1.0 - 0.94 * disocc);
-        hPrev *= (1.0 - 0.88 * effReactive);
-
-        let invalidT = max(clipped.amount, disocc);
-        let baseFloor = mix(0.42, 0.018, upscaleT);
-        let motionFloor = mix(0.46, 0.11, upscaleT);
-        var wFloor = mix(baseFloor, motionFloor, motionT);
-        wFloor = mix(wFloor, 0.52, invalidT);
-        wFloor = max(wFloor, effReactive * 0.75);
-        let wIn = max(sharpW, wFloor);
-
-        let reactFloor = dtAlpha(min(0.95, effReactive * effReactive * 1.45), fr);
-        blendAlpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
-        let hNew = min(hPrev + wIn, maxSamples);
-        outConf = clamp(hNew / maxSamples, 0.01, 1.0);
-        stableMask = (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - effReactive);
-        outReact = clamp(max(max(disocc, effReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
-      }
-    }
-  }
-
-  var incomingKaris = easuBase;
-  if (easuNeeded) {
-    let easuCol = sampleEasuKaris(easuPos, renderMaxI, hasVis);
-    incomingKaris = mix(easuBase, easuCol, easuBlend);
-  }
-  var outCol = incomingKaris;
-  if (easuExit == 0u) {
-    outCol = mix(blendHist, incomingKaris, blendAlpha);
-    // Update temporal luma stability lock (high when static & luma-consistent, instantly released on disocc/motion/reactive).
-    let lCur = ycocgLuma(incomingKaris);
-    let lHist = ycocgLuma(histRgb);
-    let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
-    let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * stableMask;
-    outLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
-  }
-
-  textureStore(historyOut, px, vec4f(karisInv(outCol), outConf));
-  storeMeta(px, hasMeta, outDepth, outTag, outLock, outReact);
+  let s1 = unpack2x16float(st.y);
+  let mu = vec3f(unpack2x16float(st.x), s1.x);
+  let sigma = vec3f(s1.y, unpack2x16float(st.z));
+  let bb = st.w;
+  let unscale = vec3f(3.2 / 31.0, 3.2 / 7.0, 3.2 / 7.0);
+  let loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 7u), f32((bb >> 8u) & 7u)) * unscale;
+  let hiR = vec3f(f32((bb >> 11u) & 31u), f32((bb >> 16u) & 7u), f32((bb >> 19u) & 7u)) * unscale;
+  let corr = vec2f(f32((bb >> 22u) & 15u), f32((bb >> 26u) & 15u)) / 7.0 - 1.0;
+  let taps = vec4f(ycocgLuma(a), ycocgLuma(b), ycocgLuma(c), ycocgLuma(e));
+  let local = Footprint(taps, corr, select(current, prepCol(unjitQ), bypass), spatial, weights.x,
+    mu, sigma, mu - loR * sigma, mu + hiR * sigma);
+  finishTsr(px, clamp(coord + offset, vec2i(0), renderMaxI), surface, local, bypass);
 }
 `
 
@@ -1882,7 +1911,7 @@ fn cs_interp_frame(@builtin(global_invocation_id) gid: vec3u) {
 `
 
 /**
- * Creates a persistent, zero-GC WebGPU Image Upscaling Engine (Custom FSR/TSR + FSR 1 EASU + Perceptual RCAS).
+ * Creates a persistent WebGPU upscaler with a temporal or spatial resolve and optional RCAS.
  *
  * Persistent ping-pong `rgba16float` history textures are allocated once at `maxOutputSize` and
  * only grow if `input.outputSize` exceeds that capacity; dynamic `renderSize` changes never reallocate.
@@ -1928,9 +1957,8 @@ export async function createTaa(
       { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rg32uint' } },
     ],
   })
 
@@ -1944,8 +1972,8 @@ export async function createTaa(
       { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rg32uint' } },
       { binding: 9, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
       { binding: 10, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 11, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
@@ -1982,16 +2010,17 @@ export async function createTaa(
 
   const resolvePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [resolveBindLayout] })
   const interpPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [interpBindLayout] })
+  const constants = { DENSE_HISTORY: useDepthHistory ? 1 : 0 }
   const [resolvePipeline, easuPipeline, sharpenPipeline, interpDilatePipeline, interpFramePipeline, preparePipeline, accumPipeline] = await Promise.all([
     createComputePipelineAsync(device, {
       label: 'taa-resolve',
       layout: resolvePipelineLayout,
-      compute: { module: resolveModule, entryPoint: 'cs_resolve' },
+      compute: { module: resolveModule, entryPoint: 'cs_resolve', constants },
     }, { warmPhase: 'first5m', minTier: 'med' }),
     createComputePipelineAsync(device, {
       label: 'fsr-easu',
       layout: resolvePipelineLayout,
-      compute: { module: resolveModule, entryPoint: 'cs_easu' },
+      compute: { module: resolveModule, entryPoint: 'cs_easu', constants },
     }, { warmPhase: 'first5m', minTier: 'med' }),
     createComputePipelineAsync(device, {
       label: 'fsr-rcas',
@@ -2016,7 +2045,7 @@ export async function createTaa(
     createComputePipelineAsync(device, {
       label: 'taa-accumulate',
       layout: device.createPipelineLayout({ bindGroupLayouts: [accumBindLayout] }),
-      compute: { module: accumModule, entryPoint: 'cs_accumulate' },
+      compute: { module: accumModule, entryPoint: 'cs_accumulate', constants },
     }, { warmPhase: 'first5m', minTier: 'med' }),
   ])
 
@@ -2042,11 +2071,11 @@ export async function createTaa(
   const makeTarget = (label: string, w: number, h: number) =>
     device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: historyUsage() })
   const makeMeta = (label: string, w: number, h: number) =>
-    device.createTexture({ label, size: [w, h], format: 'rgba8unorm', usage: metaUsage() })
+    device.createTexture({ label, size: [w, h], format: 'rg32uint', usage: metaUsage() })
 
   let histTex: [GPUTexture, GPUTexture] = [makeTarget('taa-hist-0', capW, capH), makeTarget('taa-hist-1', capW, capH)]
   let histView: [GPUTextureView, GPUTextureView] = [histTex[0].createView(), histTex[1].createView()]
-  // Depth + luma-stability history (4 B/px on desktop/tablet; 1x1 dummy on phones for zero extra VRAM).
+  // Two 32-bit words per pixel. Phones bind only 1x1 dummies and skip the metadata path.
   const metaSize = (w: number, h: number): [number, number] => (useDepthHistory ? [w, h] : [1, 1])
   const [m0W, m0H] = metaSize(capW, capH)
   let metaTex: [GPUTexture, GPUTexture] = [makeMeta('taa-meta-0', m0W, m0H), makeMeta('taa-meta-1', m0W, m0H)]
@@ -2166,7 +2195,6 @@ export async function createTaa(
   let prepBind: GPUBindGroup | null = null
   let prepBindKey: readonly GPUTextureView[] = []
   let accumBinds: [GPUBindGroup, GPUBindGroup] | null = null
-  let accumVelocity: GPUTextureView | null = null
   let accumPrep: GPUTextureView | null = null
   let accumStat: GPUTextureView | null = null
   let accumHist: GPUTextureView | null = null
@@ -2222,11 +2250,10 @@ export async function createTaa(
     return prepBind
   }
 
-  const getAccumBinds = (prep: GPUTextureView, stat: GPUTextureView, velocity: GPUTextureView): [GPUBindGroup, GPUBindGroup] => {
-    if (accumBinds && accumPrep === prep && accumStat === stat && accumVelocity === velocity && accumHist === histView[0]) return accumBinds
+  const getAccumBinds = (prep: GPUTextureView, stat: GPUTextureView): [GPUBindGroup, GPUBindGroup] => {
+    if (accumBinds && accumPrep === prep && accumStat === stat && accumHist === histView[0]) return accumBinds
     accumPrep = prep
     accumStat = stat
-    accumVelocity = velocity
     accumHist = histView[0]
     const make = (from: 0 | 1): GPUBindGroup => {
       const to = from === 0 ? 1 : 0
@@ -2242,7 +2269,6 @@ export async function createTaa(
           { binding: 5, resource: { buffer: uniformBuffer } },
           { binding: 6, resource: metaView[from] },
           { binding: 7, resource: metaView[to] },
-          { binding: 8, resource: velocity },
         ],
       })
     }
@@ -2261,6 +2287,7 @@ export async function createTaa(
   let lastRenderH = 0
   let lastMode: 'tsr' | 'easu' = 'tsr'
   let lastDemodMode = false
+  let lastSampleCap = 1
   let lastTexture: GPUTexture = histTex[0]
   let destroyed = false
 
@@ -2554,10 +2581,15 @@ export async function createTaa(
       uniformF32[1] = renderH
       uniformF32[2] = 1 / renderW
       uniformF32[3] = 1 / renderH
-      uniformF32[4] = allocW
-      uniformF32[5] = allocH
-      uniformF32[6] = 1 / allocW
-      uniformF32[7] = 1 / allocH
+      // Cap confidence in samples, independent of scale and refresh rate. The history alpha
+      // was normalized by the previous cap, even when the governor changed the active rect.
+      const cap60 = 10 + 8 * Math.max(0, Math.min(1, (outW * outH / (renderW * renderH) - 1) / 5))
+      const up = Math.max(0, Math.min(1, (Math.max(outW / renderW, outH / renderH) - 1.02) / 0.23))
+      const upscaleT = up * up * (3 - 2 * up)
+      uniformF32[4] = Math.max(cap60, dtSampleCap(cap60, input.dt ?? 0))
+      uniformF32[5] = dtSampleCap(4 + 3.5 * upscaleT, input.dt ?? 0)
+      uniformF32[6] = 1
+      uniformF32[7] = upscaleT
       uniformF32[8] = outW
       uniformF32[9] = outH
       uniformF32[10] = 1 / outW
@@ -2570,13 +2602,25 @@ export async function createTaa(
       uniformF32[17] = input.jitter[1]
       uniformF32[18] = sharpness
       uniformF32[19] = doReset ? 1 : 0
-      uniformF32[20] = useDepthHistory ? 1 : 0
-      uniformF32[21] = hasVis ? 1 : 0
+      uniformF32[20] = upscaleT > 0 || Math.max(Math.abs(input.jitter[0]), Math.abs(input.jitter[1])) > 1e-4 ? 1 : 0
+      uniformF32[21] = !hasVis ? 0 : input.voxelHistory === 'steady' ? 3 : input.voxelHistory === 'streaming' ? 2 : 1
       uniformF32[22] = hasSurfAux ? 1 : 0
       uniformF32[23] = demodMode ? 1 : 0
       uniformF32[24] = frameRatio(input.dt ?? 0)
       uniformF32[25] = hasReactive ? 1 : 0
+      uniformF32[26] = lastSampleCap
+      uniformF32[27] = 0
+      const { view, prevView } = input
+      if (!doReset && useDepthHistory && view && prevView && changesViewDepth(view, prevView)) {
+        const aspect = renderW / renderH
+        const prevAspect = input.prevAspect ?? lastRenderW / lastRenderH
+        uniformF32[27] = input.marchScale ?? 1
+        putCameraRow(uniformF32, 28, view, prevView, aspect, prevView.right, 0.5 / (prevView.tanHalf * prevAspect))
+        putCameraRow(uniformF32, 32, view, prevView, aspect, prevView.up, -0.5 / prevView.tanHalf)
+        putCameraRow(uniformF32, 36, view, prevView, aspect, prevView.forward, 1)
+      }
       device.queue.writeBuffer(uniformBuffer, 0, uniformRaw)
+      if (input.exposureBuffer && mode === 'tsr') encoder.copyBufferToBuffer(input.exposureBuffer, 0, uniformBuffer, 6 * 4, 4)
 
       const vis0 = input.vis0 ?? dummyVis0View
       const vis1 = input.vis1 ?? dummyVis1View
@@ -2608,7 +2652,7 @@ export async function createTaa(
             : ACCUM_PASS_DESC,
         )
         accumPass.setPipeline(accumPipeline)
-        accumPass.setBindGroup(0, getAccumBinds(prep, stat, input.velocity)[readIdx])
+        accumPass.setBindGroup(0, getAccumBinds(prep, stat)[readIdx])
         accumPass.dispatchWorkgroups(groupsX, groupsY)
         accumPass.end()
       } else {
@@ -2638,6 +2682,7 @@ export async function createTaa(
       lastRenderH = renderH
       lastMode = mode
       lastDemodMode = demodMode
+      lastSampleCap = uniformF32[4]
 
       if (!runPass2) {
         lastTexture = histTex[writeIdx]
@@ -2700,7 +2745,7 @@ export async function createTaa(
       cachedColor = null; cachedDepth = null; cachedVelocity = null
       cachedVis0 = null; cachedVis1 = null; cachedSurfAux = null; cachedReactive = null
       cachedSharpDepth = null; cachedSharpVis1 = null; cachedSharpSurfAux = null
-      accumVelocity = null; accumPrep = null; accumStat = null; accumHist = null
+      accumPrep = null; accumStat = null; accumHist = null
       historyValid = false
     },
     destroy() {

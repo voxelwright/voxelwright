@@ -385,12 +385,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     overlayInputScratch,
     combatOpticsPacedScratch,
     taaInputScratch,
+    prepareResolve,
     froxelApplyScratch,
     portalMaskUvMaxScratch,
     portalMaskUvClampScratch,
     portalMaskScratch,
     settlerSample,
-  } = createFrameScratch(clock, shown.rawSun, getActiveTier())
+  } = createFrameScratch(clock, shown.rawSun, getActiveTier(), world)
   let eyeWasValid = false
   let taaPrevValid = false
   let taaPrevTanHalf = 1
@@ -1016,37 +1017,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       let taaRan = false
       const taaPass = getTaaPass()
       const froxelFog = getFroxelFog()
-      const foldRcasIntoGlow = !off.has('glow')
       let glowRcasSharp = 0
       if (sceneOut.upscaleActive && taaPass) {
         paceRan(PACE_GPU_POST_FX)
-        canvasSizeScratch[0] = canvas.width
-        canvasSizeScratch[1] = canvas.height
-        taaInputScratch.color = to.color
-        taaInputScratch.depth = to.depth
-        taaInputScratch.velocity = march.velocityView
-        taaInputScratch.vis0 = march.vis0View
-        taaInputScratch.vis1 = march.vis1View
-        taaInputScratch.surfaceAux = march.surfaceAuxView
-        taaInputScratch.disableDemod = sceneRenderer.lastFroxelFogActive && deferredFroxelSkyWeight === null
-        taaInputScratch.renderSize = to.size
-        taaInputScratch.allocSize = to.allocSize
-        taaInputScratch.outputSize = canvasSizeScratch
-        taaInputScratch.jitter = sceneOut.jitter
-        taaInputScratch.reset = sceneOut.taaReset
-        taaInputScratch.dt = dt
-        const rawSharp = getTaaSharpness()
-        // Fold RCAS into glow's final composite so TAA skips sharpTex and the separate output-res fsr-rcas pass (#1182).
-        taaInputScratch.sharpness = foldRcasIntoGlow ? 0 : rawSharp
-        if (foldRcasIntoGlow && rawSharp > 1e-4) {
-          const upRatio = Math.max(canvas.width / Math.max(1, to.size[0]), canvas.height / Math.max(1, to.size[1]))
-          const st = Math.max(0, Math.min(1, (upRatio - 1.05) / 0.80))
-          const scaleBoost = 1 + 0.28 * st * st * (3 - 2 * st)
-          glowRcasSharp = Math.max(0, Math.min(1, rawSharp * scaleBoost))
-        }
-        taaInputScratch.mode = upscaleMode === 'easu' ? 'easu' : 'tsr'
-        // (`engine.off` `tsrPrepared` / `tsrLegacy`: the other resolve path, to cost one against the other in one page.)
-        taaInputScratch.prepared = off.has('tsrPrepared') ? true : off.has('tsrLegacy') ? false : undefined
+        glowRcasSharp = prepareResolve(
+          sceneOut, march, upscaleMode, off, sceneRenderer.lastFroxelFogActive && deferredFroxelSkyWeight === null,
+          canvas, blit.exposureBuffer, getTaaSharpness(),
+        )
         const resolvedView = taaPass.resolve(
           encoder,
           taaInputScratch,
