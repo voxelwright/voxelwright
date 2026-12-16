@@ -632,8 +632,7 @@ export function createHiZPyramid(
   let fullView: GPUTextureView | null = null
   let mipViews: GPUTextureView[] = []
   let tailStages: TailStage[] = []
-  let cachedBaseDepthView: GPUTextureView | null = null
-  let cachedBaseBindGroup: GPUBindGroup | null = null
+  let baseGroups = new WeakMap<GPUTextureView, GPUBindGroup>()
   let curW = 0
   let curH = 0
   let curMips = 0
@@ -716,8 +715,7 @@ export function createHiZPyramid(
       tailStages.push({ bg, wgX: (d0W + 15) >>> 4, wgY: (d0H + 15) >>> 4 })
     }
 
-    cachedBaseDepthView = null
-    cachedBaseBindGroup = null
+    baseGroups = new WeakMap()
     lastSrcW = 0
     lastSrcH = 0
     snapshot.view = fullView
@@ -740,7 +738,7 @@ export function createHiZPyramid(
       if (dead || !basePipe || !tailPipe) return null
       const sw = Math.max(1, Math.floor(viewW))
       const sh = Math.max(1, Math.floor(viewH))
-      ensureSize(sw, sh)
+      if (sw !== lastSrcW || sh !== lastSrcH) ensureSize(sw, sh)
       if (!hizTex || !fullView) return null
 
       if (sw !== lastSrcW || sh !== lastSrcH) {
@@ -754,9 +752,9 @@ export function createHiZPyramid(
         lastSrcW = sw
         lastSrcH = sh
       }
-      if (cachedBaseDepthView !== depthView || !cachedBaseBindGroup) {
-        cachedBaseDepthView = depthView
-        cachedBaseBindGroup = device.createBindGroup({
+      let baseGroup = baseGroups.get(depthView)
+      if (!baseGroup) {
+        baseGroup = device.createBindGroup({
           label: 'hiz-spd-base-bg',
           layout: spdBaseBgl,
           entries: [
@@ -768,11 +766,12 @@ export function createHiZPyramid(
             { binding: 5, resource: mipViewOrScratch(3, 2) },
           ],
         })
+        baseGroups.set(depthView, baseGroup)
       }
 
       const pass = encoder.beginComputePass({ label: 'hiz-pyramid-spd' })
       pass.setPipeline(basePipe)
-      pass.setBindGroup(0, cachedBaseBindGroup)
+      pass.setBindGroup(0, baseGroup)
       pass.dispatchWorkgroups((curW + 15) >>> 4, (curH + 15) >>> 4, 1)
       let dispatches = 1
 
@@ -799,8 +798,7 @@ export function createHiZPyramid(
       fullView = null
       mipViews = []
       tailStages = []
-      cachedBaseDepthView = null
-      cachedBaseBindGroup = null
+      baseGroups = new WeakMap()
       try { dummyTex.destroy() } catch { /* ignore */ }
       for (let i = 0; i < scratchStorageTexs.length; i++) {
         try { scratchStorageTexs[i].destroy() } catch { /* ignore */ }

@@ -719,7 +719,7 @@ export class GpuBrickPredictor {
    * Replays all active unacked intents in submission order onto resident L0 bricks, propagates
    * conservative dirty occupancy through resident L1 and L2 sectors, and atomically publishes
    * predicted roots to `topBuffer` (failing closed cleanly on scratch/overlay overflow).
-   * Returns `true` if a GPU compute dispatch was submitted.
+   * A supplied frame encoder must be submitted synchronously before yielding to the event loop.
    */
   dispatch(
     levels: readonly Level[],
@@ -730,6 +730,7 @@ export class GpuBrickPredictor {
     scratchWords: number,
     intents: readonly PredictedIntent[],
     confirmedRev: number,
+    encoder?: GPUCommandEncoder,
   ): 'dispatched' | 'noop' | 'overflow' {
     if (this.destroyed || !intents.length || !levels.length || !this.blastPipe || !this.cascadePipe || !this.commitPipe) return 'noop'
     if (scratchWords < 4096) return 'overflow'
@@ -909,7 +910,7 @@ export class GpuBrickPredictor {
     this.device.queue.writeBuffer(this.paramsBuf, 0, p, 0, (slice * PARAMS_STRIDE_BYTES) / 4)
 
     const bg = this.ensureBindGroup(poolBuffer, topBuffer)
-    const enc = this.device.createCommandEncoder({ label: 'paged-predict' })
+    const enc = encoder ?? this.device.createCommandEncoder({ label: 'paged-predict' })
 
     for (let i = 0; i < blastOffsets.length; i++) {
       const pass = enc.beginComputePass({ label: 'paged-predict-blast' })
@@ -949,8 +950,12 @@ export class GpuBrickPredictor {
     } else if (canProbe) {
       this.overflowReadPending = true
     }
-    this.device.queue.submit([enc.finish()])
-    if (startProbe) this.finishOverflowProbe()
+    if (!encoder) this.device.queue.submit([enc.finish()])
+    if (startProbe) {
+      // Mapping before frame submission would invalidate the encoded copy.
+      if (encoder) queueMicrotask(() => { if (!this.destroyed) this.finishOverflowProbe() })
+      else this.finishOverflowProbe()
+    }
     return 'dispatched'
   }
 

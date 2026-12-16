@@ -17,8 +17,6 @@ import {
   SBV_WORD_EXTENTS_PACKED,
   SBV_WORD_FLAGS_LOD,
   SBV_WORD_LOCAL_ORIGIN_X,
-  SBV_WORD_LOCAL_ORIGIN_Y,
-  SBV_WORD_LOCAL_ORIGIN_Z,
   SBV_WORD_POOL_ROOT,
   SBV_WORD_POS_X,
   SBV_WORD_POS_Y,
@@ -44,7 +42,7 @@ import {
   DYNAMIC_SBV_TRACE_WGSL,
 } from './dynamic-sbv-wgsl.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
-import { computeHiZDims, createHiZPyramid, warmHizPipelines, type HiZPyramid, type HiZSnapshot } from './hiz-cull.ts'
+import { createHiZPyramid, warmHizPipelines, type HiZSnapshot } from './hiz-cull.ts'
 import { VELOCITY_FORMAT } from './march/config.ts'
 import type { View } from './march/types.ts'
 import {
@@ -160,7 +158,7 @@ export interface DynamicSbvRawOptions {
 }
 
 export interface DynamicSbvRenderer {
-  /** Resolves when all compute and render pipelines (including ping-pong Hi-Z pyramids) have compiled. */
+  /** Resolves when all compute and render pipelines (including the Hi-Z pyramid) have compiled. */
   warm(): Promise<void>
   /** True once all pipelines are compiled and ready to execute. */
   readonly ready: boolean
@@ -187,7 +185,7 @@ export interface DynamicSbvRenderer {
   /**
    * Runs Pass 1 (frustum + prev-frame Reversed-Z Hi-Z cull -> 8x8 tile bin -> indirect raytrace),
    * updates current-frame Reversed-Z Hi-Z from `to.depth`, then runs Pass 2 (disocclusion recovery ->
-   * indirect 8x8 tile bin -> indirect raytrace) and swaps Hi-Z ping-pong pyramids.
+   * indirect 8x8 tile bin -> indirect raytrace) when a previous pyramid was available.
    */
   render(encoder: GPUCommandEncoder, to: Target, view: View, opts: DynamicSbvRenderOptions): boolean
   /**
@@ -406,9 +404,9 @@ export function createDynamicSbvRenderer(
   const hizMaxW = options.hizMaxWidth ?? (constrained ? 256 : 512)
   const hizMaxH = options.hizMaxHeight ?? (constrained ? 128 : 256)
 
-  // Two ping-pong Reversed-Z Hi-Z pyramids so Pass 1 reads prevHiZ while Pass 2 reads curHiZ.
-  let prevHiZ: HiZPyramid = createHiZPyramid(device, { maxWidth: hizMaxW, maxHeight: hizMaxH })
-  let curHiZ: HiZPyramid = createHiZPyramid(device, { maxWidth: hizMaxW, maxHeight: hizMaxH })
+  // Pass 1 finishes reading last frame's depth before the SPD pass overwrites it.
+  // Separate passes on the same encoder order these uses, so both cull groups keep a stable view.
+  const hiz = createHiZPyramid(device, { maxWidth: hizMaxW, maxHeight: hizMaxH })
 
   // ── Bind Group Layouts (one set per device, shared with the pipelines-only warmup, #1878) ──
   const { cullBgl, binBgl, traceBgl0, traceBgl1, sunBgl } = sbvLayoutsFor(device)
@@ -521,6 +519,25 @@ export function createDynamicSbvRenderer(
     ty: 0,
     staticGen: 0,
   }))
+  // A slot owns a clean backup only while the same world tile and generation occupy it.
+  function releaseSlot(encoder: GPUCommandEncoder, layer: number): void {
+    const entry = sunCacheSlots[layer]
+    const maps = entry.sunMaps
+    if (maps && entry.tradeEpoch === maps.tradeEpoch) {
+      const gen = maps.tileStaticGen(entry.level, entry.slotX, entry.slotY, entry.tx, entry.ty)
+      if (gen && gen === entry.staticGen) {
+        encoder.copyTextureToTexture(
+          { texture: sunScratchTex, origin: [0, 0, layer] },
+          { texture: maps.texture, origin: [entry.slotX * SUN_TILE, entry.slotY * SUN_TILE, entry.level] },
+          [SUN_TILE, SUN_TILE, 1],
+        )
+      }
+      if (gen) maps.clearDynamicShadowTile(entry.level, entry.slotX, entry.slotY)
+    }
+    entry.active = false
+    entry.sunMaps = null
+  }
+
   const assignedCacheLayers = new Int32Array(SBV_SUN_MAX_TILES)
 
   // Grow-only tile buffers sized to viewport tilesX * tilesY.
@@ -537,10 +554,7 @@ export function createDynamicSbvRenderer(
   let cachedSunPool: GPUBuffer | null = null
   let cachedSunOut: GPUTextureView | null = null
   let cachedSunBg: GPUBindGroup | null = null
-  let cachedCull1HizView: GPUTextureView | null = null
-  let cachedCull1Bg: GPUBindGroup | null = null
-  let cachedCull2HizView: GPUTextureView | null = null
-  let cachedCull2Bg: GPUBindGroup | null = null
+  const cullGroups = [new WeakMap<GPUTextureView, GPUBindGroup>(), new WeakMap<GPUTextureView, GPUBindGroup>()]
   let cachedTrace1Key: { g: GPUBuffer; l: GPUBuffer; s: GPUTextureView; ll: GPUBuffer } | null = null
   let cachedTrace1Bg: GPUBindGroup | null = null
 
@@ -552,8 +566,12 @@ export function createDynamicSbvRenderer(
     const need = tx * ty
     if (tileBinsBuf && activeTilesBuf && need <= tileCap) return
     const nextCap = Math.max(need, tileCap * 2, 1024)
-    tileBinsBuf?.destroy()
-    activeTilesBuf?.destroy()
+    if (tileBinsBuf && activeTilesBuf) {
+      const bins = tileBinsBuf, tiles = activeTilesBuf
+      const retire = () => { bins.destroy(); tiles.destroy() }
+      // Include draws recorded earlier in this turn in the fence.
+      queueMicrotask(() => { void device.queue.onSubmittedWorkDone().then(retire, retire) })
+    }
     tileBinsBuf = device.createBuffer({
       label: 'dynamic-sbv-tile-bins',
       size: nextCap * SBV_TILE_STRIDE * 4,
@@ -622,12 +640,11 @@ export function createDynamicSbvRenderer(
     }
     if (warmPromise) return warmPromise
     const warming: Promise<void> = Promise.all([
-      prevHiZ.warm(),
-      curHiZ.warm(),
+      hiz.warm(),
       sbvComputePipelinesFor(device),
       ensureTracePipeline(defaultFormat, false),
       ensureTracePipeline(defaultFormat, true),
-    ]).then(([, , compute]) => {
+    ]).then(([, compute]) => {
       if (!destroyed) {
         cullPass1Pipe = compute.cull1
         cullPass2Pipe = compute.cull2
@@ -660,6 +677,36 @@ export function createDynamicSbvRenderer(
   const sunMetaF32 = new Float32Array(sunMetaRaw)
   const sunMetaU32 = new Uint32Array(sunMetaRaw)
   const sunCasterIndices = new Uint32Array(DYNAMIC_SBV_MAX_ACTIVE)
+  const emptyTiles: readonly SunTile[] = []
+  const lastCasterWords = new Uint32Array(descU32.length)
+  const lastCasterPositions = new Float64Array(posF64.length)
+  const lastCasterLods = new Uint32Array(DYNAMIC_SBV_MAX_ACTIVE)
+  const lastSunAnchor = new Float64Array(3)
+  let lastCasterCount = 0
+  let lastFineSun = false
+
+  // Compare the actual caster inputs, including f64 sidecars and camera-dependent LOD.
+  // Physics republishes descriptors even at rest. A dirty upload alone says nothing about motion.
+  function sameCasters(count: number, maps: SunMaps, opts: DynamicSbvSunCastOptions): boolean {
+    if (count !== lastCasterCount || cachedSunPool !== opts.poolBuffer || cachedSunOut !== maps.all ||
+        lastFineSun !== Boolean(opts.fineSun) || sunUF32[3] !== Math.fround(opts.sunFar)) return false
+    for (let k = 0; k < 3; k++) {
+      if (lastSunAnchor[k] !== opts.anchor[k] || sunUF32[k] !== Math.fround(maps.s[k]) ||
+          sunUF32[k + 4] !== Math.fround(maps.u[k]) || sunUF32[k + 8] !== Math.fround(maps.v[k])) return false
+    }
+    for (let c = 0; c < count; c++) {
+      const i = sunCasterIndices[c]
+      if (lastCasterLods[c] !== sunMetaU32[i * META_FLOATS + 15]) return false
+      for (let k = 0; k < 3; k++) {
+        if (lastCasterPositions[c * 3 + k] !== posF64[i * 3 + k]) return false
+      }
+      for (let k = 0; k < DYNAMIC_SBV_DESC_WORDS; k++) {
+        if (lastCasterWords[c * DYNAMIC_SBV_DESC_WORDS + k] !== descU32[i * DYNAMIC_SBV_DESC_WORDS + k]) return false
+      }
+    }
+    return true
+  }
+
   const sunURaw = new ArrayBuffer(SUN_U_BYTES)
   const sunUF32 = new Float32Array(sunURaw)
   const sunUU32 = new Uint32Array(sunURaw)
@@ -669,7 +716,14 @@ export function createDynamicSbvRenderer(
   const frameUU32 = new Uint32Array(frameURaw)
   const frustumScratch = new Float32Array(24)
   const boundsScratch: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
+  const posScratch: [number, number, number] = [0, 0, 0]
+  const quatScratch: [number, number, number, number] = [0, 0, 0, 1]
+  const originScratch: [number, number, number] = [0, 0, 0]
+  const lodPolicy = { poolUsageRatio: 0, constrained, activeCount: 0, distanceCells: 0, baseLod: 0 }
+  const lodResult = { effectiveLod: 0, pressureLevel: 'normal' as DynamicSbvPressureLevel, demotedByPressure: false }
+  const noJitter = [0, 0] as const
   const extScratch: [number, number, number] = [0, 0, 0]
+  let boundsDirty = true
   const shadowBoundsPool: [number, number, number, number, number, number][] = Array.from(
     { length: DYNAMIC_SBV_MAX_ACTIVE },
     () => [0, 0, 0, 0, 0, 0],
@@ -713,6 +767,29 @@ export function createDynamicSbvRenderer(
   let lastShadowCasterCount = 0
   let lastSunTiles = 0
 
+  function resetTemporal(): void {
+    prevPoses.clear()
+    frameSeq = 0
+    hasPrevHiZ = false
+    hasPrevCam = false
+  }
+
+  function readBounds(i: number, out: typeof boundsScratch): void {
+    const d = i * DYNAMIC_SBV_DESC_WORDS
+    const scale = descF32[d + SBV_WORD_VOXEL_SCALE]
+    for (let k = 0; k < 3; k++) {
+      posScratch[k] = posF64[i * 3 + k]
+      originScratch[k] = descI32[d + SBV_WORD_LOCAL_ORIGIN_X + k]
+    }
+    for (let k = 0; k < 4; k++) quatScratch[k] = descF32[d + SBV_WORD_QUAT_X + k]
+    unpackExtents(descU32[d + SBV_WORD_EXTENTS_PACKED], extScratch)
+    sbvWorldBoundsCells(posScratch, scale > 1e-5 ? scale : 0.1, quatScratch, originScratch, extScratch, out)
+  }
+
+  function prunePose(st: StoredPose, id: number): void {
+    if (st.frame !== frameSeq) prevPoses.delete(id)
+  }
+
   function rebuildMeta(
     targetF32: Float32Array,
     targetU32: Uint32Array,
@@ -721,7 +798,7 @@ export function createDynamicSbvRenderer(
     usage: number,
     recordHistory: boolean,
     resetHistory: boolean,
-  ): { shadowCasters: number } {
+  ): number {
     const ax = anchor[0], ay = anchor[1], az = anchor[2]
     let demoted = 0
     let maxLod = 0
@@ -743,11 +820,6 @@ export function createDynamicSbvRenderer(
       const qy = descF32[dOff + SBV_WORD_QUAT_Y]
       const qz = descF32[dOff + SBV_WORD_QUAT_Z]
       const qw = descF32[dOff + SBV_WORD_QUAT_W]
-      const lox = descI32[dOff + SBV_WORD_LOCAL_ORIGIN_X]
-      const loy = descI32[dOff + SBV_WORD_LOCAL_ORIGIN_Y]
-      const loz = descI32[dOff + SBV_WORD_LOCAL_ORIGIN_Z]
-      unpackExtents(descU32[dOff + SBV_WORD_EXTENTS_PACKED], extScratch)
-
       const wxM = posF64[i * 3 + 0]
       const wyM = posF64[i * 3 + 1]
       const wzM = posF64[i * 3 + 2]
@@ -758,14 +830,7 @@ export function createDynamicSbvRenderer(
       const relY = wyCells - ay
       const relZ = wzCells - az
 
-      sbvWorldBoundsCells(
-        [wxM, wyM, wzM],
-        voxelScale > 1e-5 ? voxelScale : 0.1,
-        [qx, qy, qz, qw],
-        [lox, loy, loz],
-        extScratch,
-        boundsScratch,
-      )
+      readBounds(i, boundsScratch)
       const minX = boundsScratch[0] - ax
       const minY = boundsScratch[1] - ay
       const minZ = boundsScratch[2] - az
@@ -785,13 +850,12 @@ export function createDynamicSbvRenderer(
         (boundsScratch[1] + boundsScratch[4]) * 0.5 - eyeCells[1],
         (boundsScratch[2] + boundsScratch[5]) * 0.5 - eyeCells[2],
       )
-      const lodDecision = evaluateDynamicSbvLod({
-        poolUsageRatio: usage,
-        constrained,
-        activeCount,
-        distanceCells: distCells,
-        baseLod,
-      })
+      lodPolicy.poolUsageRatio = usage
+      lodPolicy.constrained = constrained
+      lodPolicy.activeCount = activeCount
+      lodPolicy.distanceCells = distCells
+      lodPolicy.baseLod = baseLod
+      const lodDecision = evaluateDynamicSbvLod(lodPolicy, lodResult)
       if (lodDecision.demotedByPressure) demoted++
       if (lodDecision.effectiveLod > maxLod) maxLod = lodDecision.effectiveLod
       if (lodDecision.pressureLevel === 'critical') pressureLevel = 'critical'
@@ -884,11 +948,9 @@ export function createDynamicSbvRenderer(
       lastDemotedCount = demoted
       lastMaxEffectiveLod = maxLod
       lastShadowCasterCount = shadowCasters
-      for (const [id, st] of prevPoses) {
-        if (st.frame < frameSeq) prevPoses.delete(id)
-      }
+      prevPoses.forEach(prunePose)
     }
-    return { shadowCasters }
+    return shadowCasters
   }
 
   function flushDescs(): void {
@@ -898,14 +960,11 @@ export function createDynamicSbvRenderer(
   }
 
   function writeFrameUniform(
-    targetBuf: GPUBuffer,
     view: View,
     anchor: readonly [number, number, number],
     w: number,
     h: number,
-    passIndex: 0 | 1,
     hizSnap: HiZSnapshot | null,
-    useHiZ: boolean,
     jitterPx: readonly [number, number],
     usePrevCam: boolean,
   ): void {
@@ -935,7 +994,7 @@ export function createDynamicSbvRenderer(
     frameUF32[0] = relEyeScratch[0]; frameUF32[1] = relEyeScratch[1]; frameUF32[2] = relEyeScratch[2]; frameUF32[3] = view.tanHalf
     frameUF32[4] = view.right[0]; frameUF32[5] = view.right[1]; frameUF32[6] = view.right[2]; frameUF32[7] = aspect
     frameUF32[8] = view.up[0]; frameUF32[9] = view.up[1]; frameUF32[10] = view.up[2]; frameUF32[11] = usePrevCam ? 1 : 0
-    frameUF32[12] = view.forward[0]; frameUF32[13] = view.forward[1]; frameUF32[14] = view.forward[2]; frameUF32[15] = useHiZ && hizSnap ? 1 : 0
+    frameUF32[12] = view.forward[0]; frameUF32[13] = view.forward[1]; frameUF32[14] = view.forward[2]; frameUF32[15] = hizSnap ? 1 : 0
     // resTiles
     frameUU32[16] = w >>> 0
     frameUU32[17] = h >>> 0
@@ -943,11 +1002,11 @@ export function createDynamicSbvRenderer(
     frameUU32[19] = curTilesY >>> 0
     // countsPass
     frameUU32[20] = activeCount >>> 0
-    frameUU32[21] = passIndex
-    frameUU32[22] = (useHiZ && hizSnap ? hizSnap.width : 0) >>> 0
-    frameUU32[23] = (useHiZ && hizSnap ? hizSnap.height : 0) >>> 0
+    frameUU32[21] = 0
+    frameUU32[22] = (hizSnap ? hizSnap.width : 0) >>> 0
+    frameUU32[23] = (hizSnap ? hizSnap.height : 0) >>> 0
     // hizJitter
-    frameUF32[24] = useHiZ && hizSnap ? hizSnap.maxMip : 0
+    frameUF32[24] = hizSnap ? hizSnap.maxMip : 0
     frameUF32[25] = jitterPx[0]
     frameUF32[26] = jitterPx[1]
     frameUF32[27] = NEAR
@@ -958,44 +1017,28 @@ export function createDynamicSbvRenderer(
     // frustum (24 floats: 60..83)
     frameUF32.set(frustumScratch, 60)
 
-    device.queue.writeBuffer(targetBuf, 0, frameURaw, 0, FRAME_U_BYTES)
+    device.queue.writeBuffer(frameUBuf1, 0, frameURaw, 0, FRAME_U_BYTES)
   }
 
   function getCullBg(passIndex: 0 | 1, hizView: GPUTextureView): GPUBindGroup {
-    if (passIndex === 0) {
-      if (cachedCull1HizView !== hizView || !cachedCull1Bg) {
-        cachedCull1HizView = hizView
-        cachedCull1Bg = device.createBindGroup({
-          label: 'dynamic-sbv-cull1-bg',
-          layout: cullBgl,
-          entries: [
-            { binding: 0, resource: { buffer: frameUBuf1 } },
-            { binding: 1, resource: { buffer: descBuf } },
-            { binding: 2, resource: { buffer: metaBuf } },
-            { binding: 3, resource: { buffer: cullStateBuf } },
-            { binding: 4, resource: { buffer: binIndirect1 } },
-            { binding: 5, resource: hizView },
-          ],
-        })
-      }
-      return cachedCull1Bg
-    }
-    if (cachedCull2HizView !== hizView || !cachedCull2Bg) {
-      cachedCull2HizView = hizView
-      cachedCull2Bg = device.createBindGroup({
-        label: 'dynamic-sbv-cull2-bg',
+    const cache = cullGroups[passIndex]
+    let group = cache.get(hizView)
+    if (!group) {
+      group = device.createBindGroup({
+        label: passIndex ? 'dynamic-sbv-cull2-bg' : 'dynamic-sbv-cull1-bg',
         layout: cullBgl,
         entries: [
-          { binding: 0, resource: { buffer: frameUBuf2 } },
+          { binding: 0, resource: { buffer: passIndex ? frameUBuf2 : frameUBuf1 } },
           { binding: 1, resource: { buffer: descBuf } },
           { binding: 2, resource: { buffer: metaBuf } },
           { binding: 3, resource: { buffer: cullStateBuf } },
-          { binding: 4, resource: { buffer: binIndirect2 } },
+          { binding: 4, resource: { buffer: passIndex ? binIndirect2 : binIndirect1 } },
           { binding: 5, resource: hizView },
         ],
       })
+      cache.set(hizView, group)
     }
-    return cachedCull2Bg
+    return group
   }
 
   function getTraceBg0(passIndex: 0 | 1, poolBuffer: GPUBuffer): GPUBindGroup {
@@ -1030,6 +1073,16 @@ export function createDynamicSbvRenderer(
     }
     return passIndex === 0 ? traceBg0Pass1 : traceBg0Pass2
   }
+
+  // The actual target views are set synchronously immediately before encoding.
+  const color: GPURenderPassColorAttachment = { view: hiz.dummyView, loadOp: 'load', storeOp: 'store' }
+  const velocity: GPURenderPassColorAttachment = { ...color }
+  const depth: GPURenderPassDepthStencilAttachment = { view: hiz.dummyView, depthLoadOp: 'load', depthStoreOp: 'store' }
+  function traceDescriptors(colorAttachments: GPURenderPassColorAttachment[]): GPURenderPassDescriptor[] {
+    return [1, 2].map(i => ({ label: `dynamic-sbv-trace-pass${i}`, colorAttachments, depthStencilAttachment: depth }))
+  }
+  const traceColor = traceDescriptors([color])
+  const traceVelocity = traceDescriptors([color, velocity])
 
   function getTraceBg1(opts: DynamicSbvRenderOptions): GPUBindGroup {
     const k = cachedTrace1Key
@@ -1081,18 +1134,18 @@ export function createDynamicSbvRenderer(
         posF64[i * 3 + 1] = v.posMetres[1]
         posF64[i * 3 + 2] = v.posMetres[2]
       }
-      if (n === 0 && activeCount > 0) {
-        prevPoses.clear()
-        frameSeq++
-      }
+      if (!n) resetTemporal()
       activeCount = n
+      boundsDirty = true
       descsDirty = true
     },
     setRawDescriptors(words, count, options) {
       const maxFromWords = Math.floor(words.length / DYNAMIC_SBV_DESC_WORDS)
       const n = Math.min(count ?? maxFromWords, maxFromWords, DYNAMIC_SBV_MAX_ACTIVE)
       if (n > 0) {
-        descU32.set(words.subarray(0, n * DYNAMIC_SBV_DESC_WORDS), 0)
+        const wordCount = n * DYNAMIC_SBV_DESC_WORDS
+        if (words.length === wordCount) descU32.set(words)
+        else for (let i = 0; i < wordCount; i++) descU32[i] = words[i]
         const sidecar = options?.positionsF64
         const origin = options?.originMetres
         if (sidecar && sidecar.length >= n * 3) {
@@ -1117,11 +1170,9 @@ export function createDynamicSbvRenderer(
             posF64[i * 3 + 2] = descF32[o + SBV_WORD_POS_Z]
           }
         }
-      } else if (activeCount > 0) {
-        prevPoses.clear()
-        frameSeq++
-      }
+      } else resetTemporal()
       activeCount = n
+      boundsDirty = true
       descsDirty = true
     },
     clear() {
@@ -1129,21 +1180,17 @@ export function createDynamicSbvRenderer(
       lastShadowCasterCount = 0
       lastSunTiles = 0
       descsDirty = false
-      prevPoses.clear()
-      hasPrevHiZ = false
-      hasPrevCam = false
-      frameSeq++
+      boundsDirty = true
+      resetTemporal()
     },
-    noteEmptyFrame() {
-      prevPoses.clear()
-      hasPrevHiZ = false
-      frameSeq++
-    },
+    noteEmptyFrame: resetTemporal,
     setPoolPressure(committedBytes, capacityBytes, isConstrained) {
       if (isConstrained !== undefined) constrained = isConstrained
       poolUsageRatio = capacityBytes > 0 ? Math.max(0, Math.min(1, committedBytes / capacityBytes)) : 0
     },
     shadowCasterBounds() {
+      if (!boundsDirty) return shadowBoundsList
+      boundsDirty = false
       shadowBoundsList.length = 0
       for (let i = 0; i < activeCount; i++) {
         const dOff = i * DYNAMIC_SBV_DESC_WORDS
@@ -1152,17 +1199,8 @@ export function createDynamicSbvRenderer(
         if (poolRoot === 0 || (flags & DYNAMIC_SBV_FLAGS.ACTIVE) === 0 || (flags & DYNAMIC_SBV_FLAGS.CAST_SHADOW) === 0) {
           continue
         }
-        const voxelScale = descF32[dOff + SBV_WORD_VOXEL_SCALE]
-        unpackExtents(descU32[dOff + SBV_WORD_EXTENTS_PACKED], extScratch)
         const box = shadowBoundsPool[shadowBoundsList.length]
-        sbvWorldBoundsCells(
-          [posF64[i * 3 + 0], posF64[i * 3 + 1], posF64[i * 3 + 2]],
-          voxelScale > 1e-5 ? voxelScale : 0.1,
-          [descF32[dOff + SBV_WORD_QUAT_X], descF32[dOff + SBV_WORD_QUAT_Y], descF32[dOff + SBV_WORD_QUAT_Z], descF32[dOff + SBV_WORD_QUAT_W]],
-          [descI32[dOff + SBV_WORD_LOCAL_ORIGIN_X], descI32[dOff + SBV_WORD_LOCAL_ORIGIN_Y], descI32[dOff + SBV_WORD_LOCAL_ORIGIN_Z]],
-          extScratch,
-          box,
-        )
+        readBounds(i, box)
         shadowBoundsList.push(box)
       }
       return shadowBoundsList
@@ -1171,11 +1209,7 @@ export function createDynamicSbvRenderer(
       const preserve = Boolean(opts.preserveHistory)
       if (destroyed) return false
       if (activeCount <= 0) {
-        if (!preserve) {
-          prevPoses.clear()
-          hasPrevHiZ = false
-          frameSeq++
-        }
+        if (!preserve) resetTemporal()
         return false
       }
       if (!cullPass1Pipe || !cullPass2Pipe || !binPipe) {
@@ -1197,10 +1231,7 @@ export function createDynamicSbvRenderer(
 
       const reset = preserve || Boolean(opts.resetHistory) || w !== prevRenderW || h !== prevRenderH
       if (!preserve) {
-        if (reset) {
-          hasPrevCam = false
-          hasPrevHiZ = false
-        }
+        if (reset) resetTemporal()
         frameSeq++
       }
 
@@ -1209,39 +1240,32 @@ export function createDynamicSbvRenderer(
       device.queue.writeBuffer(metaBuf, 0, metaRaw, 0, activeCount * META_BYTES)
 
       const hizOn = !preserve && opts.hizEnabled !== false
-      const jitterPx = opts.jitterPx ?? [0, 0]
-      const prevSnap = hizOn && hasPrevHiZ ? prevHiZ.current() : null
+      const jitterPx = opts.jitterPx ?? noJitter
+      const prevSnap = hizOn && hasPrevHiZ ? hiz.current() : null
       const usePrevHiZ = Boolean(prevSnap)
 
-      // Prepare Pass 1 uniform (tests against prevHiZ when available) and Pass 2 uniform (tests against curHiZ).
-      writeFrameUniform(frameUBuf1, view, opts.anchor, w, h, 0, prevSnap, usePrevHiZ, jitterPx, !preserve && hasPrevCam)
-      if (hizOn) {
-        // Pre-compute curHiZ dimensions for Pass 2 uniform via the single owner `computeHiZDims`.
-        const curSnapPreview = curHiZ.current()
-        const pass2Dims = computeHiZDims(w, h, hizMaxW, hizMaxH)
-        const pass2SnapInfo: HiZSnapshot = {
-          view: curSnapPreview?.view ?? curHiZ.dummyView,
-          width: pass2Dims.width,
-          height: pass2Dims.height,
-          maxMip: Math.max(0, pass2Dims.mipCount - 1),
-          version: curSnapPreview?.version ?? 0,
-        }
-        writeFrameUniform(frameUBuf2, view, opts.anchor, w, h, 1, pass2SnapInfo, true, jitterPx, hasPrevCam)
-      }
-
+      writeFrameUniform(view, opts.anchor, w, h, prevSnap, jitterPx, !preserve && hasPrevCam)
       // Reset GPU counters & indirect buffers for Pass 1 inside the command encoder.
       encoder.copyBufferToBuffer(resetZero32, 0, cullStateBuf, 0, 32)
       encoder.copyBufferToBuffer(resetZero32, 0, binIndirect1, 0, 12)
       encoder.copyBufferToBuffer(resetDraw4, 0, drawIndirect1, 0, 16)
+      // Keep diagnostic counts accurate even on frames without recovery.
+      encoder.copyBufferToBuffer(resetDraw4, 0, drawIndirect2, 0, 16)
 
       const cullWg = Math.ceil(activeCount / 64)
       const traceBg1 = getTraceBg1(opts)
+
+      // Reuse both attachment lists across draws and both passes.
+      color.view = to.color
+      if (opts.velocityView) velocity.view = opts.velocityView
+      depth.view = to.depth
+      const trace = writeVel ? traceVelocity : traceColor
 
       // ── Pass 1: Frustum + Previous-Frame Hi-Z Cull -> 8x8 Screen-Tile Bin -> Indirect Tile-Quad Raytrace ──
       {
         const pass = encoder.beginComputePass({ label: 'dynamic-sbv-cull-pass1' })
         pass.setPipeline(cullPass1Pipe)
-        pass.setBindGroup(0, getCullBg(0, usePrevHiZ && prevSnap ? prevSnap.view : prevHiZ.dummyView))
+        pass.setBindGroup(0, getCullBg(0, usePrevHiZ && prevSnap ? prevSnap.view : hiz.dummyView))
         pass.dispatchWorkgroups(cullWg, 1, 1)
         pass.end()
       }
@@ -1253,17 +1277,7 @@ export function createDynamicSbvRenderer(
         pass.end()
       }
       {
-        const colorAttachments: GPURenderPassColorAttachment[] = writeVel
-          ? [
-              { view: to.color, loadOp: 'load', storeOp: 'store' },
-              { view: opts.velocityView!, loadOp: 'load', storeOp: 'store' },
-            ]
-          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }]
-        const pass = encoder.beginRenderPass({
-          label: 'dynamic-sbv-trace-pass1',
-          colorAttachments,
-          depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
-        })
+        const pass = encoder.beginRenderPass(trace[0])
         pass.setViewport(0, 0, w, h, 0, 1)
         pass.setScissorRect(0, 0, w, h)
         pass.setPipeline(tracePipe)
@@ -1274,54 +1288,42 @@ export function createDynamicSbvRenderer(
       }
 
       // ── Build Current-Frame Reversed-Z Hi-Z Pyramid from updated `to.depth` & Run Pass 2 Disocclusion Recovery ──
-      if (hizOn) {
-        const curSnap = curHiZ.build(encoder, to.depth, w, h)
-        if (curSnap) {
-          // Reset activeVisibleCount (word 3 = byte offset 12), binIndirect2, drawIndirect2 while preserving pass1 counters.
-          encoder.copyBufferToBuffer(resetZero32, 0, cullStateBuf, 12, 4)
-          encoder.copyBufferToBuffer(resetZero32, 0, binIndirect2, 0, 12)
-          encoder.copyBufferToBuffer(resetDraw4, 0, drawIndirect2, 0, 16)
+      const curSnap = hizOn ? hiz.build(encoder, to.depth, w, h) : null
+      if (!preserve) hasPrevHiZ = curSnap !== null
+      if (usePrevHiZ && curSnap) {
+        // Both passes use the same camera. Only the pass index and pyramid change.
+        frameUU32[21] = 1
+        frameUU32[22] = curSnap.width
+        frameUU32[23] = curSnap.height
+        frameUF32[24] = curSnap.maxMip
+        device.queue.writeBuffer(frameUBuf2, 0, frameURaw, 0, FRAME_U_BYTES)
+        // Reset activeVisibleCount (word 3 = byte offset 12) and binIndirect2 while preserving pass1 counters.
+        encoder.copyBufferToBuffer(resetZero32, 0, cullStateBuf, 12, 4)
+        encoder.copyBufferToBuffer(resetZero32, 0, binIndirect2, 0, 12)
 
-          {
-            const pass = encoder.beginComputePass({ label: 'dynamic-sbv-cull-pass2' })
-            pass.setPipeline(cullPass2Pipe)
-            pass.setBindGroup(0, getCullBg(1, curSnap.view))
-            pass.dispatchWorkgroups(cullWg, 1, 1)
-            pass.end()
-          }
-          {
-            const pass = encoder.beginComputePass({ label: 'dynamic-sbv-bin-pass2' })
-            pass.setPipeline(binPipe)
-            pass.setBindGroup(0, binBg2!)
-            pass.dispatchWorkgroupsIndirect(binIndirect2, 0)
-            pass.end()
-          }
-          {
-            const colorAttachments: GPURenderPassColorAttachment[] = writeVel
-              ? [
-                  { view: to.color, loadOp: 'load', storeOp: 'store' },
-                  { view: opts.velocityView!, loadOp: 'load', storeOp: 'store' },
-                ]
-              : [{ view: to.color, loadOp: 'load', storeOp: 'store' }]
-            const pass = encoder.beginRenderPass({
-              label: 'dynamic-sbv-trace-pass2',
-              colorAttachments,
-              depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
-            })
-            pass.setViewport(0, 0, w, h, 0, 1)
-            pass.setScissorRect(0, 0, w, h)
-            pass.setPipeline(tracePipe)
-            pass.setBindGroup(0, getTraceBg0(1, opts.poolBuffer))
-            pass.setBindGroup(1, traceBg1)
-            pass.drawIndirect(drawIndirect2, 0)
-            pass.end()
-          }
-
-          // Swap ping-pong pyramids: curHiZ becomes next frame's prevHiZ (zero-copy).
-          const tmp = prevHiZ
-          prevHiZ = curHiZ
-          curHiZ = tmp
-          hasPrevHiZ = true
+        {
+          const pass = encoder.beginComputePass({ label: 'dynamic-sbv-cull-pass2' })
+          pass.setPipeline(cullPass2Pipe)
+          pass.setBindGroup(0, getCullBg(1, curSnap.view))
+          pass.dispatchWorkgroups(cullWg, 1, 1)
+          pass.end()
+        }
+        {
+          const pass = encoder.beginComputePass({ label: 'dynamic-sbv-bin-pass2' })
+          pass.setPipeline(binPipe)
+          pass.setBindGroup(0, binBg2!)
+          pass.dispatchWorkgroupsIndirect(binIndirect2, 0)
+          pass.end()
+        }
+        {
+          const pass = encoder.beginRenderPass(trace[1])
+          pass.setViewport(0, 0, w, h, 0, 1)
+          pass.setScissorRect(0, 0, w, h)
+          pass.setPipeline(tracePipe)
+          pass.setBindGroup(0, getTraceBg0(1, opts.poolBuffer))
+          pass.setBindGroup(1, traceBg1)
+          pass.drawIndirect(drawIndirect2, 0)
+          pass.end()
         }
       }
 
@@ -1346,14 +1348,14 @@ export function createDynamicSbvRenderer(
       }
 
       let shadowCasters = 0
-      let desiredTiles: readonly SunTile[] = []
+      let desiredTiles = emptyTiles
       if (activeCount > 0) {
         if (!sunPipe) {
           void warm().catch(() => {})
         } else {
           flushDescs()
           const usage = opts.poolUsageRatio ?? poolUsageRatio
-          shadowCasters = rebuildMeta(sunMetaF32, sunMetaU32, opts.anchor, opts.eye, usage, false, false).shadowCasters
+          shadowCasters = rebuildMeta(sunMetaF32, sunMetaU32, opts.anchor, opts.eye, usage, false, false)
           if (shadowCasters > 0) {
             desiredTiles = opts.tiles ?? sunMaps.dynamicTilesFor(this.shadowCasterBounds(), SBV_SUN_MAX_TILES)
           }
@@ -1362,6 +1364,7 @@ export function createDynamicSbvRenderer(
       lastShadowCasterCount = shadowCasters
       const tileCount = Math.min(desiredTiles.length, SBV_SUN_MAX_TILES)
       assignedCacheLayers.fill(-1, 0, tileCount)
+      let unchanged = sameCasters(shadowCasters, sunMaps, opts)
 
       // Step A: Reconcile previously overlaid tiles against clean static backups.
       // Any tile no longer overlapped (or when all casters vanish) is restored directly from clean static depth;
@@ -1391,6 +1394,7 @@ export function createDynamicSbvRenderer(
         }
         if (matchIdx >= 0) {
           if (curGen !== entry.staticGen) {
+            unchanged = false
             encoder.copyTextureToTexture(
               { texture: sunMaps.texture, origin: [entry.slotX * SUN_TILE, entry.slotY * SUN_TILE, entry.level] },
               { texture: sunScratchTex, origin: [0, 0, s] },
@@ -1400,16 +1404,7 @@ export function createDynamicSbvRenderer(
           }
           assignedCacheLayers[matchIdx] = s
         } else {
-          if (curGen === entry.staticGen) {
-            encoder.copyTextureToTexture(
-              { texture: sunScratchTex, origin: [0, 0, s] },
-              { texture: sunMaps.texture, origin: [entry.slotX * SUN_TILE, entry.slotY * SUN_TILE, entry.level] },
-              [SUN_TILE, SUN_TILE, 1],
-            )
-          }
-          sunMaps.clearDynamicShadowTile(entry.level, entry.slotX, entry.slotY)
-          entry.active = false
-          entry.sunMaps = null
+          releaseSlot(encoder, s)
         }
       }
 
@@ -1421,6 +1416,7 @@ export function createDynamicSbvRenderer(
       // Step B: Snapshot clean static depth for newly overlapped tiles into free cache layers.
       for (let i = 0; i < tileCount; i++) {
         if (assignedCacheLayers[i] >= 0) continue
+        unchanged = false
         let freeSlot = -1
         for (let s = 0; s < SBV_SUN_CACHE_SLOTS; s++) {
           if (!sunCacheSlots[s].active) { freeSlot = s; break }
@@ -1430,7 +1426,9 @@ export function createDynamicSbvRenderer(
             if (sunCacheSlots[s].sunMaps !== sunMaps) { freeSlot = s; break }
           }
         }
-        if (freeSlot < 0) freeSlot = i % SBV_SUN_CACHE_SLOTS
+        // At most 16 of the 32 layers belong to this map after reconciliation.
+        if (freeSlot < 0) throw new Error('Dynamic SBV sun cache exhausted')
+        if (sunCacheSlots[freeSlot].active) releaseSlot(encoder, freeSlot)
         const tile = desiredTiles[i]
         const curGen = sunMaps.tileStaticGen(tile.level, tile.slotX, tile.slotY, tile.tx, tile.ty)
         encoder.copyTextureToTexture(
@@ -1451,6 +1449,14 @@ export function createDynamicSbvRenderer(
         assignedCacheLayers[i] = freeSlot
       }
 
+      if (unchanged) {
+        lastSunTiles = 0
+        return 0
+      }
+      lastCasterCount = shadowCasters
+      lastFineSun = Boolean(opts.fineSun)
+      lastSunAnchor.set(opts.anchor)
+
       // Compute exact sun-axis span covering every active shadow caster regardless of up-sun or down-sun distance.
       const sx = sunMaps.s[0], sy = sunMaps.s[1], sz = sunMaps.s[2]
       const eyeRelX = opts.eye[0] - opts.anchor[0]
@@ -1462,6 +1468,11 @@ export function createDynamicSbvRenderer(
       for (let i = 0; i < shadowCasters; i++) {
         const idx = sunCasterIndices[i]
         const mOff = idx * META_FLOATS
+        lastCasterLods[i] = sunMetaU32[mOff + 15]
+        for (let k = 0; k < 3; k++) lastCasterPositions[i * 3 + k] = posF64[idx * 3 + k]
+        for (let k = 0; k < DYNAMIC_SBV_DESC_WORDS; k++) {
+          lastCasterWords[i * DYNAMIC_SBV_DESC_WORDS + k] = descU32[idx * DYNAMIC_SBV_DESC_WORDS + k]
+        }
         const cx = sunMetaF32[mOff + 20]
         const cy = sunMetaF32[mOff + 21]
         const cz = sunMetaF32[mOff + 22]
@@ -1522,7 +1533,7 @@ export function createDynamicSbvRenderer(
       pass.dispatchWorkgroups(SUN_TILE / 8, SUN_TILE / 8, tileCount)
       pass.end()
 
-      sunMaps.recordDynamicShadowTiles(desiredTiles.slice(0, tileCount))
+      sunMaps.recordDynamicShadowTiles(desiredTiles.length === tileCount ? desiredTiles : desiredTiles.slice(0, tileCount))
       lastSunTiles = tileCount
       return tileCount
     },
@@ -1596,17 +1607,15 @@ export function createDynamicSbvRenderer(
       if (destroyed) return
       destroyed = true
       activeCount = 0
-      hasPrevHiZ = false
-      hasPrevCam = false
-      prevPoses.clear()
+      boundsDirty = true
+      resetTemporal()
       for (let i = 0; i < SBV_SUN_CACHE_SLOTS; i++) {
         sunCacheSlots[i].active = false
         sunCacheSlots[i].sunMaps = null
       }
       tracePipes.clear()
       const safe = (fn: () => void) => { try { fn() } catch { /* already destroyed or device lost */ } }
-      safe(() => prevHiZ.destroy())
-      safe(() => curHiZ.destroy())
+      safe(() => hiz.destroy())
       for (const buf of [
         descBuf, metaBuf, sunMetaBuf, frameUBuf1, frameUBuf2, cullStateBuf,
         binIndirect1, binIndirect2, drawIndirect1, drawIndirect2,
@@ -1622,8 +1631,7 @@ export function createDynamicSbvRenderer(
       traceBg0Pass1 = null
       traceBg0Pass2 = null
       cachedSunBg = null
-      cachedCull1Bg = null
-      cachedCull2Bg = null
+      cullGroups.length = 0
       cachedTrace1Bg = null
     },
   }
