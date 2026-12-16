@@ -77,6 +77,49 @@ fn pack() -> Vec<u8> {
 }
 
 #[test]
+fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
+    use crate::landmarks::{self as l, Grid2D, LandmarkPack, LandmarkVolume};
+    reset();
+    style(true);
+    landmarks(true);
+    let raw = pack();
+    let mut cooked = Vec::new();
+    write_bayc(&read(&raw).unwrap(), &mut cooked);
+    let replacement = LandmarkPack {
+        id: 10000, flags: l::FLAG_REPLACES_LOT, reach: [0., 0., 0., 20., 12., 20.],
+        night: [0.; 12],
+        volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
+        owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
+        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+    };
+    for bytes in [&raw, &cooked] {
+        for offset in [None, Some(1), Some(0)] {
+            reset();
+            landmarks(true);
+            if let Some(dx) = offset {
+                assert_eq!(l::load(&replacement.encode_lnd1()), 1);
+                assert_eq!(hero(10000, 200 + dx, 200, 140, 0), 1);
+            }
+            STATE.with(|st| st.room.borrow_mut().clone_from(bytes));
+            assert_eq!(load(), 1);
+            assert_eq!(building_at(300, 300).is_none(), offset == Some(0));
+            STATE.with(|st| {
+                let packs = st.packs.borrow();
+                let p = &packs[0];
+                assert!(p.outline_idx(300, 199, true).is_some(), "sidewalk lost its boundary");
+                assert_eq!(p.building_idx(300, 199).is_none(), offset == Some(0));
+                assert_eq!(p.building_inside(300, 300).is_none(), offset == Some(0));
+            });
+            if offset == Some(0) {
+                street_faces::bay_street_faces_local(300, 160);
+                assert_eq!(street_faces::bay_street_face_count(), 0, "generated facade survived");
+            }
+        }
+    }
+    reset();
+}
+
+#[test]
 fn surveyed_open_lot_does_not_grow_walls_in_raw_or_cooked_tiles() {
     // Same sloping parcel as pack(), but lidar saw bare ground all the way across it.
     let top = 64 + 65 * 65 * 2;
