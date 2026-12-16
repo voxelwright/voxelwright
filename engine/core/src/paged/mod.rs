@@ -118,7 +118,10 @@ impl Store {
     // While new makers come online, the prior build remains visible but can
     // no longer override the new build's first seeds through the cascade.
     fn invalidate_sources(&mut self) {
-        self.pending.clear();
+        // Cold edits have no maker to requeue their distant reductions.
+        if !self.overlay.live {
+            self.pending.clear();
+        }
         for resident in self.active.values_mut() {
             resident.edited = None;
         }

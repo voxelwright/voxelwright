@@ -21,8 +21,18 @@ pub(super) struct Overlay {
     pub writes: usize,
 }
 
+// An absolute image with any permanent change must survive reseeding,
+// including a cut hidden under a temporary cover.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Retention {
+    Permanent,
+    Temporary,
+    Restore,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Image {
+    pub retention: Retention,
     pub cells: [Kind; 64],
     // Preserves authored 32-bit SurfaceAttr words for untouched cells across edits/overlays/undo (#1767).
     // `None` means every occupied cell uses its default `surface::surface(cells[bit])`.
@@ -39,7 +49,7 @@ pub(super) fn index(id: usize, bit: usize) -> usize {
 
 impl Image {
     pub fn coarse(cells: [Kind; 64]) -> Self {
-        Self { cells, attrs: None, fine: Vec::new() }
+        Self { retention: Retention::Permanent, cells, attrs: None, fine: Vec::new() }
     }
 
     pub(super) fn attr_at(&self, bit: usize) -> u32 {
@@ -91,7 +101,7 @@ impl Image {
                 fine.push((bit, eight, words.into()));
             }
         }
-        Self { cells, attrs: custom.then_some(raw_attrs), fine }
+        Self { retention: Retention::Permanent, cells, attrs: custom.then_some(raw_attrs), fine }
     }
 
     pub(super) fn read(s: &Scratch, id: usize) -> Self {
@@ -107,7 +117,7 @@ impl Image {
             }
             k
         });
-        Self { cells, attrs: None, fine }
+        Self { retention: Retention::Permanent, cells, attrs: None, fine }
     }
 
     pub fn load(&self, s: &mut Scratch, id: usize) {
@@ -181,11 +191,21 @@ impl Overlay {
     pub fn restore(&self, arena: &mut Arena, key: Key, seed: Sector, mut dirty: Dirty) -> Result<(Sector, Dirty), Error> {
         let Some(patches) = self.sectors.get(&key) else { return Ok((seed, dirty)) };
         let mut data = Vec::new();
+        let mut count = 0;
         for (&id, image) in patches {
+            // A final reduction may still need this old image if evicted.
+            // A fresh seed already supplies the current base.
+            if image.retention == Retention::Restore {
+                continue;
+            }
             image.encode(id, &mut data);
             dirty.add(id);
+            count += 1;
         }
-        let result = sector::build(arena, seed, &mut data.as_slice(), patches.len() as u32);
+        if count == 0 {
+            return Ok((seed, dirty));
+        }
+        let result = sector::build(arena, seed, &mut data.as_slice(), count);
         seed.release(arena);
         result.map(|(sector, _)| (sector, dirty))
     }
@@ -426,6 +446,10 @@ impl Store {
                 after.preserve_untouched(&old, cell_diff);
                 let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
                 if group != 0 {
+                    let previous = self.overlay.sectors.get(&key).and_then(|b| b.get(&id));
+                    if previous.is_none_or(|b| b.retention == Retention::Temporary) {
+                        after.retention = Retention::Temporary;
+                    }
                     self.removable.cover(group, (key, id), old, changed, &edits, &mut undo);
                 }
                 if changed != 0 {
@@ -452,17 +476,19 @@ impl Store {
     ) -> Result<(), Error> {
         let mut cold = Vec::new();
         let mut cold_damage = Vec::new();
+        let mut releases = Vec::new();
+        let mut cold_releases = Vec::new();
         let mut absent = 0;
         if patches.len() > 256 {
             return Err(Error::Invalid);
         }
         for (key, images) in &patches {
-            let (records, masks) = if self.active.contains_key(key) {
+            let (records, masks, release) = if self.active.contains_key(key) {
                 packet[4] += 1;
-                (&mut *packet, &mut self.damage)
+                (&mut *packet, &mut self.damage, &mut releases)
             } else {
                 absent += 1;
-                (&mut cold, &mut cold_damage)
+                (&mut cold, &mut cold_damage, &mut cold_releases)
             };
             records.extend([key.x as u32, key.y as u32, key.z as u32, 0, 0, images.len() as u32]);
             // BMD2 stays unchanged. The page's fitted panels also need
@@ -470,6 +496,9 @@ impl Store {
             let changed = damage.get(key);
             for (i, (&id, image)) in images.iter().enumerate() {
                 image.encode(id, records);
+                if image.retention == Retention::Restore {
+                    release.push((masks.len() / 2) as u32);
+                }
                 let m = changed.map_or(0, |v| v[i]);
                 masks.extend([m as u32, (m >> 32) as u32]);
             }
@@ -488,7 +517,15 @@ impl Store {
         // No GPU slot is allocated for them until a seed arrives.
         packet[4] += absent;
         packet.extend(cold);
+        let resident_count = (self.damage.len() / 2) as u32;
         self.damage.extend(cold_damage);
+        // The private page sidecar follows packet order (resident, then cold).
+        // BMD2 itself always carries the full restored image.
+        if !releases.is_empty() || !cold_releases.is_empty() {
+            self.damage.extend([super::confirmed::RELEASE, (releases.len() + cold_releases.len()) as u32]);
+            self.damage.extend(releases);
+            self.damage.extend(cold_releases.into_iter().map(|i| i + resident_count));
+        }
         if packet[4] == 0 {
             packet.clear();
         }

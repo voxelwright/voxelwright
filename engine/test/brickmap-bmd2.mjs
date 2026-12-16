@@ -677,6 +677,7 @@ test('retiring a walk-in preserves a later fine edit outside L0 and drops its pr
     await drain(world)
     assert.ok(world.paged === writer, 'retiring one group must not restart the world')
     assert.equal(writer.stats.writes, writes + 1)
+    assert.equal(writer.stats.changedBricks, 1, 'only the permanent fine edit remains')
     assert.equal(eye.world_kind(31, 550, 31), 0)
     assert.ok(eye.world_kind(31, 575, 31) & 64)
   } finally { world.destroy() }

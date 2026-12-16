@@ -125,6 +125,8 @@ The worker also sends the page the absolute L0 replacements. The existing page c
 
 L1 and L2 update with L0. Each 2³ group takes its most frequent occupied kind and preserves any occupancy. L3 through L5 follow in slices of up to 32 bricks per worker turn. The GPU keeps a mixed sector’s directional mips until the same dispatch can replace them. Evictions and transitions to air or uniform material queue a separate invalidation even if a replacement arrives immediately. Later seeds pick up the current filtered bricks. More distant survey levels stay at their original resolution. Temporary storefronts and solver groups keep before-images of the bricks they cover and a mask of the cells they own. A permanent edit also changes the covered cells. When a storefront disappears, a blast through its doorway stays open and a finer cut keeps its exact shape.
 
+After the last temporary cover leaves a brick with no permanent edits, the worker restores it and releases the page’s copy. A new survey can replace it immediately. Each filtered parent remains while any child still has edits. An evicted child’s final restoration stays available until its queued parent has read it. Switching to furniture drawn as cells preserves those pending reductions, including edits outside the resident box.
+
 ### Resident-L0 1-frame GPU prediction
 
 In `?brickmap=paged` mode, single subtractive blasts (`engine/page/paged-predict.ts`, `engine/page/paged-predict-wgsl.ts`, `engine/core/src/paged/predict.rs`, #1765) render on Frame 0 before the world worker's authoritative `BMD2` delta returns:

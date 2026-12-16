@@ -4,6 +4,10 @@
 use super::{Error, FastMap, Kind, MAGIC, VERSION, codec::*, surface};
 use crate::tree;
 
+// Optional suffix after all damage masks: tag, count, sorted record indices.
+// Only the last temporary owner of an otherwise untouched brick can release it.
+pub(super) const RELEASE: u32 = u32::from_le_bytes(*b"REL1");
+
 enum Cells {
     Same(Kind),
     Mixed(Box<[Kind; 64]>),
@@ -101,13 +105,35 @@ impl Confirmed {
                 }
                 seen[r.id / 64] |= bit;
                 let affected = mask(take(&mut damage, 2).ok_or(Error::Invalid)?);
-                incoming.push((key, r.id, Cells::read(r), affected));
+                incoming.push((key, r.id, Some(Cells::read(r)), affected));
             }
         }
-        if !data.is_empty() || !damage.is_empty() {
+        if !data.is_empty() {
             return Err(Error::Invalid);
         }
+        if !damage.is_empty() {
+            let [RELEASE, count, indices @ ..] = damage else { return Err(Error::Invalid) };
+            if indices.is_empty() || *count as usize != indices.len() || indices.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(Error::Invalid);
+            }
+            for &index in indices {
+                let (key, id, cells, mask) = incoming.get_mut(index as usize).ok_or(Error::Invalid)?;
+                if *mask != 0 || self.sectors.get(key).and_then(|b| b.get(id)).is_some_and(|p| p.damage != 0) {
+                    return Err(Error::Invalid);
+                }
+                *cells = None;
+            }
+        }
         for (key, id, cells, mut damage) in incoming {
+            let Some(cells) = cells else {
+                if let Some(bricks) = self.sectors.get_mut(&key) {
+                    bricks.remove(&id);
+                    if bricks.is_empty() {
+                        self.sectors.remove(&key);
+                    }
+                }
+                continue;
+            };
             let bricks = self.sectors.entry(key).or_default();
             if let Some(prior) = bricks.get(&id) {
                 damage |= prior.damage;
