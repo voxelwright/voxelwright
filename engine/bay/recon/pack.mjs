@@ -31,11 +31,15 @@ for (const h of existing) {
 }
 const places = json(join(bay, 'places.json'))
 function position(x, z) {
-  // latLon rounds to a millionth of a degree, about one cell: step off it until it names this very cell.
+  // latLon rounds to a millionth of a degree, about one cell: step off it until it names this very cell, and by a
+  // margin (2e-8 degrees, 2 mm), as another browser's sines end in other last digits.
   const { lat, lon } = latLon(x, z, '10n4250')
   for (const a of [0, -4e-7, 4e-7]) for (const b of [0, -4e-7, 4e-7]) {
-    const at = [lat + a, lon + b], check = place(...at)
-    if (check.x === x && check.z === z) return at
+    const at = [lat + a, lon + b]
+    if ([[0, 0], [2e-8, 2e-8], [2e-8, -2e-8], [-2e-8, 2e-8], [-2e-8, -2e-8]].every(([c, d]) => {
+      const check = place(at[0] + c, at[1] + d)
+      return check.x === x && check.z === z
+    })) return at
   }
   assert.fail('anchor lost precision')
 }

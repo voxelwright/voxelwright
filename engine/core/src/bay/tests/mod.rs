@@ -102,7 +102,8 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
             }
             STATE.with(|st| st.room.borrow_mut().clone_from(bytes));
             assert_eq!(load(), 1);
-            assert_eq!(building_at(300, 300).is_none(), offset == Some(0));
+            // A Cleave stops at the wall of whatever stands on the lot now, as it did before.
+            assert!(building_at(300, 300).is_some(), "a cut would run on into the neighbour");
             STATE.with(|st| {
                 let packs = st.packs.borrow();
                 let p = &packs[0];
