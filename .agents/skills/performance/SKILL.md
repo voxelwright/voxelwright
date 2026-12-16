@@ -90,8 +90,12 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
     #1617; a column's edits merged on a maker, `tidyAway`), `engine/page/tidy.ts` (`planTidy`, `mergeRows`, shared by the page and `worker.ts`'s `TidyAsk`, #704),
     `engine/page/worker.ts`, `engine/page/mover.ts`, `engine/page/told.ts`, `engine/page/bay.ts` (`share`,
     `open`), `engine/page/fine-core.ts`.
+  - To diagnose a cold frame, compare `shadeDrawn.key` with `shadeDrawn.requestedKey`.
+    A fallback can draw while the requested pipeline is warming or waiting to retry.
+    Require `shadeDrawn.wanted` before measuring a specific variant. The graphics tier
+    comes from the settings controller and stays independent of single feature toggles.
   - GPU & timing: `engine/page/march/pipelines.ts` (`warmVis`, `requireVisPipeline`, `warmShade`,
-    `requireShadePipeline`), `engine/page/march/sun-tiles.ts` (`tendSunTiles`, the marcher's `tend`), `engine/page/pieces.ts`, `engine/page/sun.ts`, `engine/probe/gpu.ts` (`openGpu`, `attachGpuLedger`,
+    `requireShade`), `engine/page/march/sun-tiles.ts` (`tendSunTiles`, the marcher's `tend`), `engine/page/pieces.ts`, `engine/page/sun.ts`, `engine/probe/gpu.ts` (`openGpu`, `attachGpuLedger`,
     `pace`, `passTime`), `engine/test/bench.mjs` (`SLOWER = 1.1`, `BUSY = 1.3`), `engine/serve.mjs` (`HEADERS`).
 
 - **Whether it is smooth is the play gate's to say (#940).** `node engine/test/play-gate.mjs` plays San Francisco in the
@@ -245,7 +249,7 @@ apply.
     (`raw-webgpu`, which owns WGSL/GPU-side rules). *Broken:* sync pipeline compilation causes half-second hitches
     on first blast, night, or fog. *Spot:* `device.createRenderPipeline(` or `createComputePipeline(` reachable
     from `frame()`, or per-frame `mapAsync` staging writes. *Does not apply:* documented sync fallbacks for
-    deterministic single-frame tests (`engine/page/march/pipelines.ts` `requireShadePipeline`) when common modes pre-warm.
+    deterministic single-frame tests (`engine/page/march/pipelines.ts` `requireShade`) when common modes pre-warm.
 
 12. **Bound GPU upload bytes, readbacks, and resource churn per frame.** Pre-allocate grow-only targets
     (`engine/probe/gpu.ts` `offscreen`, `engine/page/march.ts` G-buffers) so `steerScale` only updates viewports

@@ -1,4 +1,5 @@
 // The marcher's public interface, its options and the feeds other passes hand it (#1603).
+import type { QualityTier } from '../perf-mode.ts'
 import type { GtaoTimestampWrites, GtaoStats } from '../gtao.ts'
 import type { GiEmissiveInput, WorldVoxelizer } from '../gi-world.ts'
 import type { FlowingPoolBounds, WaterCausticsInput } from '../water.ts'
@@ -241,6 +242,7 @@ export interface OverlayTemporal {
 }
 
 export interface MarcherQualityFlags {
+  readonly qualityTier?: QualityTier
   readonly gtao?: boolean
   readonly autotile?: boolean
   readonly taaMeta?: boolean
@@ -410,7 +412,14 @@ export interface Marcher {
   ablate: ReadonlySet<string> | null
   /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
    *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
-  readonly shadeDrawn: { key: string; wanted: boolean; localLights: boolean; mirrors: boolean }
+  readonly shadeDrawn: {
+    key: string
+    wanted: boolean
+    requestedKey: string
+    requestedState: 'cold' | 'warming' | 'ready' | 'failed'
+    localLights: boolean
+    mirrors: boolean
+  }
   /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
    *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without
    *  this it is one plain ray a pixel. */
@@ -575,6 +584,7 @@ export interface Marcher {
 }
 
 export interface MarcherOptions {
+  readonly qualityTier?: QualityTier
   /** Env-probe cubemap face size; defaults to 64 (the phone tier). */
   readonly envProbeSize?: EnvProbeSize
   /** Faces traced per frame in steady state (1..6, default 1). */
