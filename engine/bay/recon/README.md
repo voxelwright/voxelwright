@@ -13,6 +13,8 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `build.py` | Turns a parsed frontage (wall lines, windows, trim, colours, in metres) into cells. Its docstring is the contract between the steps that find things and the one that builds them. |
 | `cameras.py` | Solves 136 panoramas together, fits them to surveyed surfaces and registers perspective images with the panoramas fixed. |
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
+| `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
+| `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -32,6 +34,27 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 4. **Build.** `build.py` lays cells from that description, in the game's own materials. A photograph's pixels are evidence for a colour or an edge. They are never copied into cells: that brings in shadows, trees and noise.
 
 Each part says whether it was seen, repeated from a seen one, or guessed.
+
+## Advertising placements
+
+A billboard, poster frame, shelter panel, hoarding or screen is kept as a place whose picture can change (owner, December 16, 2026). `placements.json` in an area lists them. The frame and its supports become cells. The face carries no cells and no artwork.
+
+```
+{"version": 1, "placements": [{
+  "id": "ad-7k2m9q",                       minted once, then kept
+  "kind": "billboard" | "wall" | "poster" | "shelter" | "hoarding" | "digital" | "kiosk",
+  "mount": "facade" | "roof" | "freestanding" | "shelter",
+  "host": "way/123" | null,                the building or structure it is fixed to
+  "face": {"centre": [x, y, z], "turn": degrees clockwise from north, "tilt": degrees up, "size": [wide, tall]},
+  "frame": {"border": metres, "deep": metres, "posts": [[x, y0, y1, z], ...]},
+  "light": "none" | "front" | "back" | "led",
+  "source": "seen" | "guessed",            per the table above; a guessed one is never counted as real
+  "evidence": [{"image": id, "taken": ms, "corners": [[u, v] x 4]}],
+  "error_cm": how far apart the views put its corners,
+  "state": "standing" | "gone"}]}
+```
+
+Metres and axes are those of `world.py`. `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements.
 
 ## What is measured so far
 
@@ -86,3 +109,15 @@ The joint fit passes overall. **It misses the section target.** Of 26 sections, 
 The fixed solution registered all 141 October 2023 SONY images and 57 of 94 December 2019 iPhone candidates. The median of the per-image inlier errors was 1.63 and 4.62 pixels respectively. These describe the fit on each perspective image. Only the panorama results above use reserved tracks.
 
 Use `--crosswalks` to compare road paint in 13 frames against survey intensity at two intersections. Intensity stays out of the fit. On a 6 cm grid the best match for frames 67 and 68 was 30 cm north of the solved pose. Changing shadows, road markings and panorama stitching can affect the match. Treat this as a warning about along-street accuracy. The wall check alone cannot establish that every corner lands within one cell.
+
+## Photographing the game
+
+`photograph.mjs` serves a pinned SF release on `127.0.0.1` (`--dist`, default `~/.cache/vw-1867/dist-base`, read-only), hides the HUD, held tools, traffic and people, disables TAA/jitter and sparse-vis approximation (`scale=1`, `taa=0`, `roll=0`, `sparseVis=false`), applies optional `runs`/`rows` cell tables via `engine.world.edit` (sorted by `(y, z, x0)`, waiting for `editSeq` and verifying every cell via `engine.kind`), and writes one PNG and one JSON sidecar per shot matching `world.View`'s pinhole convention. When the engine supports the requested `(w, h, f)` natively (inverting `fov.ts`'s wide-aspect cap above 16:9), it saves 1:1 native pixels (`projection.mode = "native"`); otherwise it renders wider and resamples with separable Lanczos-3 (`projection.mode = "resampled"`). Pass `--depth` to also save `<name>.depth` (little-endian `uint16` decimetre ray ranges, `0` for sky) and `<name>.cells.bin` (`int32[4]` `[x, y, z, kind]` first-hit cells from `vis0Texture`/`vis1Texture`).
+
+```sh
+node engine/bay/recon/photograph.mjs --shots shots.json --out ~/.cache/vw-1867/renders \
+  --cells ~/.cache/vw-1867/dist-base/recon/b01.json:floor --hour 14 --depth
+node engine/bay/recon/check_photograph.mjs
+```
+
+`check_photograph.mjs` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
