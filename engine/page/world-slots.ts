@@ -43,6 +43,17 @@ export class Level {
    */
   top: Uint32Array<ArrayBuffer>
   dirty = true
+  // Independent inclusive ranges in top: slot pointers, occupancy masks,
+  // column roofs and 4x4 roof maxima. Never join across the gaps between them.
+  readonly topLow = new Int32Array(4).fill(0x7fffffff)
+  readonly topHigh = new Int32Array(4).fill(-1)
+  readonly dirtyColumns: Uint8Array
+  readonly madeHeights: Int32Array
+  readonly openColumns: Uint8Array
+  private touch(section: number, word: number) {
+    this.topLow[section] = Math.min(this.topLow[section], word)
+    this.topHigh[section] = Math.max(this.topHigh[section], word)
+  }
   /** Whether this level's cached slot/word stats need recomputing (#330). */
   statsDirty = true
   ready = 0
@@ -97,6 +108,9 @@ export class Level {
     this.asked = new Int32Array(slots)
     this.high = new Uint8Array(slots)
     this.provisional = new Uint8Array(slots)
+    this.dirtyColumns = new Uint8Array(gx * gz)
+    this.madeHeights = new Int32Array(gx * gz)
+    this.openColumns = new Uint8Array(gx * gz)
     this.top = new Uint32Array(slots + (slots / 64) * 2 + gx * gz + (gx * gz) / 16)
   }
   slot(sx: number, sy: number, sz: number): number {
@@ -127,6 +141,12 @@ export class Level {
     const bit = (wx & 3) + 4 * (wz & 3) + 16 * (wy & 3)
     if (word) this.top[mask + (bit >> 5)] |= 1 << (bit & 31)
     else this.top[mask + (bit >> 5)] &= ~(1 << (bit & 31))
+    const column = wx + gx * wz, columns = slots + slots / 32
+    this.dirtyColumns[column] = 1
+    this.touch(0, slot)
+    this.touch(1, mask + (bit >> 5))
+    this.touch(2, columns + column)
+    this.touch(3, columns + gx * gz + (wx >> 2) + (gx >> 2) * (wz >> 2))
     this.dirty = true
   }
 
@@ -228,9 +248,10 @@ export class Level {
   }
   /** Empties a slot (its tree, if any, already detached by the caller): MISSING, and the shader reads nothing there. */
   vacate(slot: number): void {
+    const made = this.state[slot] >= READY
     this.state[slot] = MISSING
     this.provisional[slot] = 0
     this.statsDirty = true
-    if (this.top[slot] || this.previousCore?.[slot]) this.show(slot, 0, 0)
+    if (made || this.top[slot] || this.previousCore?.[slot]) this.show(slot, 0, 0)
   }
 }

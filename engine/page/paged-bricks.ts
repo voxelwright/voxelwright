@@ -30,7 +30,7 @@ export function pagedBudget(limits: Pick<GPUSupportedLimits, 'maxBufferSize' | '
  * Damage accompanies a delta separately so the BMD2 wire stays unchanged. */
 export function confirmPatch(core: CoreSubset<never, 'paged_room' | 'paged_confirm'>, patch: Uint32Array | null, damage?: Uint32Array) {
   const length = (patch?.length ?? 0) + (damage?.length ?? 0)
-  const ptr = core.paged_room!(length)
+  const ptr = core.paged_room!(length) >>> 0
   if (patch) {
     if (!ptr || !damage?.length) return -1
     const data = new Uint32Array(core.memory.buffer, ptr, length)

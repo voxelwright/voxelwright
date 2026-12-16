@@ -122,26 +122,6 @@ impl Image {
         self.attrs = custom.then_some(merged);
     }
 
-    fn resident(arena: &Arena, sector: Sector, id: usize) -> Self {
-        let mut fine = Vec::new();
-        let mut cells = sector.cells(arena, id);
-        let raw_attrs = sector.attrs(arena, id);
-        let mut custom = false;
-        for (bit, k) in cells.iter_mut().enumerate() {
-            if *k != 0 && raw_attrs[bit] != surface::surface(*k) {
-                custom = true;
-            }
-            if *k & FINE != 0 {
-                // The mark without a block is not a cell any record can hold: it is the plain cell it mostly is.
-                match sector.fine(arena, id, bit) {
-                    Some((eight, words)) => fine.push((bit, eight, words.into())),
-                    None => *k &= !FINE,
-                }
-            }
-        }
-        Self { retention: Retention::Permanent, cells, attrs: custom.then_some(raw_attrs), fine }
-    }
-
     pub(super) fn read(s: &Scratch, id: usize) -> Self {
         let mut fine = Vec::new();
         let cells = std::array::from_fn(|bit| {
@@ -195,7 +175,7 @@ impl Overlay {
 
     pub fn remember_parent(&mut self, arena: &Arena, key: Key, sector: Sector, dirty: Dirty) {
         for id in dirty.ids() {
-            self.insert(key, id, Image::resident(arena, sector, id));
+            self.insert(key, id, sector.image(arena, id));
         }
     }
 
@@ -294,6 +274,26 @@ impl Store {
     #[inline]
     pub fn sample_kind(&self, x: i32, y: i32, z: i32) -> Kind {
         self.kind(x, y, z)
+    }
+
+    /// One directory walk for aligned structural queries. Preserve the cell
+    /// path for unaligned crops which can straddle sectors.
+    pub(crate) fn sample_brick(&self, origin: [i32; 3]) -> [Kind; 64] {
+        let [x, y, z] = origin;
+        if (x | y | z) & 3 == 0 {
+            let key = Key { x: x >> 6, y: y >> 6, z: z >> 6, level: 0 };
+            let id = brick_id(origin.map(|v| (v as usize & 63) >> 2));
+            if let Some(r) = self.active.get(&key).filter(|r| !r.provisional) {
+                return r.sector.cells(&self.arena, id);
+            }
+            if let Some(b) = self.overlay.sectors.get(&key).and_then(|m| m.get(&id)) {
+                return b.cells;
+            }
+        }
+        std::array::from_fn(|bit| {
+            let [a, b, c] = xyz(bit);
+            self.kind(x + a as i32, y + b as i32, z + c as i32)
+        })
     }
 
     /// Atomically batch-stamps settled Dynamic SBV rubble `Run`s back into static paged bricks,
@@ -405,7 +405,7 @@ impl Store {
                 if fine {
                     r.sector.fine_bricks(&self.arena, |id| {
                         if dirty.0[id / 64] & (1 << (id & 63)) == 0 {
-                            Image::resident(&self.arena, r.sector, id).load(s, id);
+                            r.sector.image(&self.arena, id).load(s, id);
                         }
                     });
                 }
@@ -422,7 +422,7 @@ impl Store {
                             continue;
                         }
                     }
-                    let image = Image::resident(&self.arena, r.sector, id);
+                    let image = r.sector.image(&self.arena, id);
                     if blast.is_some() && image.cells == [0; 64] && !hidden.contains_key(&id) {
                         continue;
                     }
@@ -587,4 +587,23 @@ impl Store {
             }
         }
     }
+}
+
+#[test]
+fn edit_image_and_structural_brick_each_resolve_the_directory_once() {
+    let mut store = Store::new(1 << 20);
+    let mut cells = [8; 64];
+    cells[12] = 0;
+    cells[13] = 7 | crate::kinds::POLISHED;
+    let mut records = Vec::new();
+    encode_brick(0, &cells, &[0; 64], &[], &mut records).unwrap();
+    let (sector, _) = sector::build(&mut store.arena, Sector::default(), &mut records.as_slice(), 1).unwrap();
+    store.active.insert(Key::default(), super::Resident { sector, ..Default::default() });
+    sector::DIRECTORY_LOOKUPS.set(0);
+    assert_eq!(sector.image(&store.arena, 0).cells, cells);
+    assert_eq!(sector::DIRECTORY_LOOKUPS.get(), 1);
+    sector::DIRECTORY_LOOKUPS.set(0);
+    let graph = crate::support::BrickGraph::from_paged_store(&store, [0; 3], [1; 3], false);
+    assert_eq!(graph.bricks[0].occ, !(1 << 12));
+    assert_eq!(sector::DIRECTORY_LOOKUPS.get(), 1);
 }

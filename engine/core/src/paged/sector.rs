@@ -18,6 +18,11 @@ pub(super) struct Sector {
     pub words: u32,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static DIRECTORY_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Sector {
     pub fn uniform(k: Kind) -> Self {
         if k == 0 {
@@ -40,6 +45,8 @@ impl Sector {
     }
 
     pub fn address(self, arena: &Arena, id: usize) -> u32 {
+        #[cfg(test)]
+        DIRECTORY_LOOKUPS.set(DIRECTORY_LOOKUPS.get() + 1);
         let table = self.table(arena, id / 64);
         if table == 0 {
             return 0;
@@ -82,23 +89,47 @@ impl Sector {
         surface::read(b[2] >> 28, b[4], attrs, bit)
     }
 
-    /// Reads all 64 full 32-bit `SurfaceAttr` words for brick `id`.
-    pub fn attrs(self, arena: &Arena, id: usize) -> [u32; 64] {
+    /// Resolve the directory, palette and side table once for the whole edit image.
+    pub fn image(self, arena: &Arena, id: usize) -> super::mutation::Image {
+        use super::mutation::Image;
         if self.root & UNIFORM != 0 {
-            return [surface::surface(self.root as Kind); 64];
+            return Image::coarse([self.root as Kind; 64]);
         }
         let ptr = self.address(arena, id);
-        let mut out = [0u32; 64];
-        if ptr != 0 {
-            let b = arena.read(ptr);
-            let mode = b[2] >> 28;
-            let attr_off = b[2] & OFFSET;
-            let block = if attr_off != 0 { arena.read(attr_off) } else { &[] };
-            for bit in bits(mask(b)) {
-                out[bit] = surface::read(mode, b[4], block, bit);
-            }
+        let mut image = Image::coarse([0; 64]);
+        if ptr == 0 {
+            return image;
         }
-        out
+        let b = arena.read(ptr);
+        let attr = b[2] & OFFSET;
+        let block = if attr == 0 { &[] } else { arena.read(attr) };
+        let extras = (b[5] & 0x03ff_ffff) << 2;
+        let side = if extras == 0 { &[] } else { arena.read(extras) };
+        let special = if extras == 0 { 0 } else { mask(side) };
+        let mut attrs = [0; 64];
+        let mut custom = false;
+        let mut rank = 2;
+        for bit in bits(mask(b)) {
+            let a = surface::read(b[2] >> 28, b[4], block, bit);
+            attrs[bit] = a;
+            let mut k = if attr == 0 && extras == 0 { b[3] as Kind } else { surface::kind(a) };
+            if special & (1 << bit) != 0 {
+                let word = side[rank];
+                rank += 1;
+                k = add_side(k, word);
+                if word & SUB != 0 {
+                    if let Some((eight, words)) = Self::fine_data(arena, word) {
+                        image.fine.push((bit, eight, words.into()));
+                    } else {
+                        k &= !crate::kinds::FINE;
+                    }
+                }
+            }
+            image.cells[bit] = k;
+            custom |= k != 0 && a != surface::surface(k);
+        }
+        image.attrs = custom.then_some(attrs);
+        image
     }
 
     /// Look the directory and pointer table up only once per brick, even
@@ -166,6 +197,7 @@ impl Sector {
     /// Only FINE cells have a nested block. Keep its packed representation
     /// when an adjacent cell changes, including across eviction and re-seed.
     /// Nothing where the cell holds none.
+    #[cfg(test)]
     pub fn fine(self, arena: &Arena, id: usize, bit: usize) -> Option<(bool, &[u32])> {
         let brick = arena.read(self.address(arena, id));
         let side = arena.read((brick[5] & 0x03ff_ffff) << 2);
@@ -173,6 +205,10 @@ impl Sector {
         if mask(side) & (1 << bit) == 0 || word & SUB == 0 {
             return None;
         }
+        Self::fine_data(arena, word)
+    }
+
+    fn fine_data(arena: &Arena, word: u32) -> Option<(bool, &[u32])> {
         let data = arena.read(word & OFFSET);
         let eight = word & EIGHT != 0;
         Some((eight, &data[..fine_len(data, eight)?]))

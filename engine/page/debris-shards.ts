@@ -139,7 +139,7 @@ function linearToSrgb(c: number): number {
  * Packs a 32-bit `SurfaceAttr` matching `engine/core/src/brickmap.rs::SurfaceAttr::pack`:
  * - `[15:0]`  sRGB RGB565 albedo
  * - `[19:16]` material class (`0..15`, `kinds.rs`)
- * - `[23:20]` roughness (`0..15` -> `0.045..1.0`)
+ * - `[23:20]` roughness (`round(15 * sqrt(r))`)
  * - `[26:24]` metallic (`0..7` -> `0.0..1.0`)
  * - `[29:27]` emissive HDR (`0..7` -> `0.0..4.0`)
  * - `[30]`    rubble / scorch flag
@@ -161,7 +161,7 @@ export function packShardSurfaceAttr(
   const b5 = Math.max(0, Math.min(31, Math.round(Math.max(0, Math.min(1, bSrgb)) * 31)))
   const rgb565 = (r5 << 11) | (g6 << 5) | b5
   const m4 = mat & 15
-  const r4 = Math.max(0, Math.min(15, Math.round(Math.max(0, Math.min(1, (roughness - 0.045) / 0.955)) * 15)))
+  const r4 = Math.round(Math.sqrt(Math.max(0, Math.min(1, roughness))) * 15)
   const met3 = Math.max(0, Math.min(7, Math.round(Math.max(0, Math.min(1, metallic)) * 7)))
   const emi3 = Math.max(0, Math.min(7, Math.round(Math.max(0, Math.min(1, emissive / 4.0)) * 7)))
   return (
@@ -886,7 +886,8 @@ fn vs_shard(
   // Unpack inherited 32-bit SurfaceAttr (RGB565 albedo, roughness, metallic, emissive, translucent).
   let attr = s.packed.x;
   let albedo = unpackRgb565Linear(attr);
-  let roughness = 0.045 + f32((attr >> 20u) & 15u) * (0.955 / 15.0);
+  let r = f32((attr >> 20u) & 15u) / 15.0;
+  let roughness = max(0.045, r * r);
   let metallic = f32((attr >> 24u) & 7u) / 7.0;
   let emissive = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
   let translucent = (attr & 0x80000000u) != 0u;
@@ -1055,6 +1056,7 @@ export async function createDebrisShards(
     size: DRAW_INDEXED_INDIRECT_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
   })
+  // Only instanceCount changes. Reset that word in the command stream, preserving indexCount.
   const indirectReset = new Uint32Array([SHARD_INDEX_COUNT, 0, 0, 0, 0])
   device.queue.writeBuffer(indirectBuffer, 0, indirectReset)
 
@@ -1223,6 +1225,7 @@ export async function createDebrisShards(
     return q & 0xff
   }
 
+  let destroyed = false
   let pendingSpawns = 0
   let simTime = 0
   let liveUntil = 0
@@ -1297,6 +1300,7 @@ export async function createDebrisShards(
   }
 
   function setAnchor(anchor: Vec3): void {
+    if (destroyed) return
     const dx = anchorX - anchor[0]
     const dy = anchorY - anchor[1]
     const dz = anchorZ - anchor[2]
@@ -1322,7 +1326,7 @@ export async function createDebrisShards(
     seed: number,
     fadeSeconds = 1.2,
   ): boolean {
-    if (pendingSpawns >= maxSpawnsPerFrame || life <= 0) return false
+    if (destroyed || pendingSpawns >= maxSpawnsPerFrame || life <= 0) return false
     const o = pendingSpawns * SHARD_STRIDE_WORDS
     // Deterministic initial unit quaternion from seed.
     const a1 = ((seed & 63) / 63) * Math.PI * 2
@@ -1364,6 +1368,7 @@ export async function createDebrisShards(
   }
 
   function emitShardBurst(opts: ShardBurstOptions): number {
+    if (destroyed) return 0
     const count = Math.max(0, Math.min(opts.count | 0, maxSpawnsPerFrame - pendingSpawns))
     if (count <= 0) return 0
     const rad = Math.max(1.5, opts.radius)
@@ -1480,6 +1485,7 @@ export async function createDebrisShards(
   }
 
   function step(encoder: GPUCommandEncoder, opts: DebrisShardsStepOptions): void {
+    if (destroyed) return
     const dt = Math.max(0, opts.dt)
     simTime += dt
 
@@ -1562,7 +1568,7 @@ export async function createDebrisShards(
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, uniformU32)
-    device.queue.writeBuffer(indirectBuffer, 0, indirectReset)
+    encoder.clearBuffer(indirectBuffer, 4, 4)
 
     const bg = getComputeBG(opts.collisionDepth ?? dummyDepthView, vox?.poolBuffer ?? dummyVoxelPool, vox?.topBuffer ?? dummyVoxelTop)
     const pass = encoder.beginComputePass({
@@ -1581,6 +1587,7 @@ export async function createDebrisShards(
   }
 
   function draw(renderPass: GPURenderPassEncoder, opts: DebrisShardsDrawOptions): void {
+    if (destroyed) return
     const pipe = opts.withReactive && renderReactivePipe ? renderReactivePipe : renderPipe
     renderPass.setPipeline(pipe)
     renderPass.setBindGroup(0, getRenderBG(opts.depth, opts.sunMap ?? dummySunView, opts.skySh ?? dummySkySh))
@@ -1589,14 +1596,17 @@ export async function createDebrisShards(
   }
 
   function clear(encoder: GPUCommandEncoder): void {
+    if (destroyed) return
     pendingSpawns = 0
     liveUntil = simTime
     encoder.clearBuffer(shardBuffer)
     encoder.clearBuffer(simStateBuffer)
-    device.queue.writeBuffer(indirectBuffer, 0, indirectReset)
+    encoder.clearBuffer(indirectBuffer, 4, 4)
   }
 
   function destroy(): void {
+    if (destroyed) return
+    destroyed = true
     uniformBuffer.destroy()
     shardBuffer.destroy()
     spawnBuffer.destroy()
@@ -1620,7 +1630,7 @@ export async function createDebrisShards(
     indirectBuffer,
     meshBuffer,
     indexBuffer,
-    get active() { return pendingSpawns > 0 || simTime < liveUntil + 0.1 },
+    get active() { return !destroyed && (pendingSpawns > 0 || simTime < liveUntil + 0.1) },
     get dispatches() { return dispatches },
     setAnchor,
     emitShardRaw,

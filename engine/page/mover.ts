@@ -601,6 +601,7 @@ async function handle(data: Ask): Promise<void> {
     }
     // Sample idle state BEFORE mutating/detaching so the first regionDetach or structuralBrickCheck wakes the page!
     const rested = (ask.edit || ask.retireEdits || ask.regionDetach || ask.structuralBrickCheck) && core.bodies_count() === 0
+    let queuedDetach = false
     let regionHandle: number | undefined
     let breakawayId: number | undefined
     if (ask.regionRegister && core.bodies_region_register) {
@@ -611,7 +612,7 @@ async function handle(data: Ask): Promise<void> {
     }
     if (ask.regionDetach) {
       const { handle, vel = [0, 0, 0], spin = [0, 0, 0], queued } = ask.regionDetach
-      if (queued) core.bodies_region_queue_detach?.(handle, vel[0], vel[1], vel[2], spin[0], spin[1], spin[2])
+      if (queued) queuedDetach = core.bodies_region_queue_detach?.(handle, vel[0], vel[1], vel[2], spin[0], spin[1], spin[2]) === 1
       else core.bodies_region_detach?.(handle, vel[0], vel[1], vel[2], spin[0], spin[1], spin[2])
     }
     if (ask.structuralBrickCheck && core.bodies_structural_brick_check) {
@@ -631,11 +632,13 @@ async function handle(data: Ask): Promise<void> {
       // An edit may leave the solver something to do where nothing moves (a pole it cut the foot of, #1450): the page,
       // which steps a world only while it is busy, is told that it is. Also dispatch any remaining overflow or refused
       // rubble stamp batch immediately after an `ackRubbleStamp` so an idle solver never strands pending rubble (#1778).
-      const pagedSbv = (ask.ackRubbleStamp !== undefined || (rested && core.bodies_count() > 0))
+      // An accepted detach needs a step even if the core counts only spawned bodies.
+      const busy = rested ? Math.max(core.bodies_count(), Number(queuedDetach)) : 0
+      const pagedSbv = (ask.ackRubbleStamp !== undefined || busy > 0)
         ? collectPagedSbv(core)
         : undefined
-      if ((rested && core.bodies_count() > 0) || pagedSbv?.rubbleStampWords) {
-        post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv }, ask.age)
+      if (busy > 0 || pagedSbv?.rubbleStampWords) {
+        post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: busy || core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv }, ask.age)
       }
       return
     }
@@ -689,10 +692,12 @@ async function handle(data: Ask): Promise<void> {
     let words = wasmView(Uint32Array, core.memory, core.bodies_words(), n).slice()
     if (coreBudget?.pagedMode && ask.blast && (ask.radius ?? 0) >= 6 && (ask.radius ?? 0) <= 24 && core.bodies_structural_brick_check) {
       const [bx, by, bz] = ask.blast
-      const lowX = (Math.round(bx) - 12) & ~3
-      const lowY = (Math.round(by) - 8) & ~3
-      const lowZ = (Math.round(bz) - 12) & ~3
-      const detached = core.bodies_structural_brick_check(lowX, lowY, lowZ, 6, 10, 6)
+      // Enclose the blast plus an intact brick on each side. The largest
+      // crop is 16³ bricks, the structural solver's 4096-brick limit.
+      const half = Math.ceil((ask.radius ?? 0) / 4) + 2
+      const side = 2 * half
+      const low = (c: number) => (Math.floor(c / 4) - half) * 4
+      const detached = core.bodies_structural_brick_check(low(bx), low(by), low(bz), side, side, side)
       if (detached > 0) {
         const extraLen = core.bodies_flush ? core.bodies_flush() : 0
         if (extraLen > 0) {

@@ -420,3 +420,47 @@ test('fixtures follow a tile\'s bytes: same hash keeps them, new or unhashed byt
   assert.equal(ledger.owns('0/1_1', 'hash-c'), false, 'the oldest fixtures were let go')
   assert.ok(log.some(([op, name]) => op === 'evict' && name === '0/1_1'))
 })
+
+test('one dirty slot uploads its pointer, mask, column and block and reads only that column', () => {
+  const h = harness({ grid: [12, 8, 8] })
+  try {
+    const { world } = h
+    const level = world.levels[0]
+    level.origin = [-8, -3, -5]
+    const [gx, gy, gz] = level.grid
+    for (let y = -3; y < gy - 3; y++) for (let z = -5; z < gz - 5; z++) for (let x = -8; x < gx - 8; x++) {
+      const slot = level.slot(x, y, z)
+      level.key.set([x, y, z], slot * 3)
+      level.publish(slot, 0, 0, 0)
+    }
+    const gpu = new Uint32Array(level.top.length)
+    let uploaded = 0, reads = 0
+    world.device.queue.writeBuffer = (buffer, offset, data, from = 0, size = data.length - from) => {
+      if (buffer !== world.topBuffer) return
+      uploaded += size
+      gpu.set(data.subarray(from, from + size), offset / 4)
+    }
+    world.flush()
+    level.high = new Proxy(level.high, {
+      get(target, key) { if (Number.isInteger(Number(key))) reads++; return target[key] },
+    })
+    const slot = level.slot(-5, 2, -2)
+    for (const height of [64, 17, 0, -1, 0]) {
+      if (height < 0) level.vacate(slot)
+      else level.publish(slot, height ? 1234 : 0, height, 0)
+      reads = uploaded = 0
+      world.flush()
+      assert.equal(uploaded, 4)
+      assert.ok(reads <= gy + 1, 'no other column needs its sector heights read')
+      assert.deepEqual(gpu, level.top)
+      assert.equal(level.unmade, height < 0)
+      assert.equal(level.roof, height > 0 ? 128 + height : -1e9)
+      const saved = gpu.slice(), quarters = level.roofs.slice()
+      level.topOrigin = null
+      level.dirty = true
+      world.flush()
+      assert.deepEqual(gpu, saved, 'full rebuild agrees even when the highest sector is removed')
+      assert.deepEqual(level.roofs, quarters)
+    }
+  } finally { h.done() }
+})

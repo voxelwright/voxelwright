@@ -164,8 +164,6 @@ const IDLE_TRIM_MS = 1500
 const PROACTIVE_TRIM_GROWTH_BYTES = 12 << 20
 let scratch = new Uint32Array(0)
 let touchedScratch = new Uint8Array(64)
-let activeAsks = 0
-let pendingTrim = false
 let columnsSinceTrim = 0
 let idleTrimTimer: ReturnType<typeof setTimeout> | null = null
 const maxScratchWords = () => (workerTier === 2 ? MAX_SCRATCH_WORDS_PHONE : MAX_SCRATCH_WORDS_DESKTOP)
@@ -179,15 +177,17 @@ function trimArenaInPlace(core: Core, dropTiles: boolean): void {
 function scheduleLeanTrim() {
   if (workerTier !== 2) return
   if (idleTrimTimer !== null) clearTimeout(idleTrimTimer)
-  idleTrimTimer = setTimeout(() => {
-    idleTrimTimer = null
-    if (activeAsks > 0) return
-    scratch = new Uint32Array(0)
-    void ready.then((core) => {
-      if (activeAsks > 0) return
+  const timer = idleTrimTimer = setTimeout(() => {
+    // Serialize with every ask, including core swaps. A newer column may
+    // have cancelled this timer while its callback waited in the FIFO.
+    queue = queue.then(async () => {
+      if (idleTrimTimer !== timer || workerTier !== 2) return
+      idleTrimTimer = null
+      const core = await ready
+      scratch = new Uint32Array(0)
       bayMod.releaseMakerTiles?.(core)
-      try { core.bay_trim_lean?.() } catch { /* ignore */ }
-    }, () => {})
+      core.bay_trim_lean?.()
+    }).catch(() => { /* best-effort idle reclamation, the next ask reports boot failure */ })
   }, IDLE_TRIM_MS)
 }
 function ensureScratch(need: number, used: number): Uint32Array<ArrayBuffer> {
@@ -268,12 +268,7 @@ async function handle(data: WorkerAsk): Promise<void> {
   const trimMsg = (data as unknown as { trim?: boolean }).trim
   if (trimMsg === true) {
     const core = await ready
-    if (activeAsks === 0) {
-      pendingTrim = false
-      trimArenaInPlace(core, workerTier === 2)
-    } else {
-      pendingTrim = true
-    }
+    trimArenaInPlace(core, workerTier === 2)
     return
   }
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
@@ -289,7 +284,6 @@ async function handle(data: WorkerAsk): Promise<void> {
   }
   if (isPillarAsk(data)) { await handlePillars(data); return }
   const ask = data, t0 = performance.now()
-  activeAsks++
   if (idleTrimTimer !== null) { clearTimeout(idleTrimTimer); idleTrimTimer = null }
   try {
     const core = await ready
@@ -326,15 +320,15 @@ async function handle(data: WorkerAsk): Promise<void> {
       }
     }
     const loadEdits = !finer && anyTouched && ask.edits.length > 0
-    if (loadEdits) {
-      // The column's edits are told to the core once: it keeps them for every sector asked of it after.
-      const roomAt = core.edits_room(ask.edits.length)
-      wasmView(Int32Array, core.memory, roomAt, ask.edits.length).set(ask.edits)
-    } else {
-      core.edits_room(0)
-    }
     let words: Uint32Array<ArrayBuffer>
     try {
+      if (loadEdits) {
+        // The column's edits are told to the core once: it keeps them for every sector asked of it after.
+        const roomAt = core.edits_room(ask.edits.length)
+        wasmView(Int32Array, core.memory, roomAt, ask.edits.length).set(ask.edits)
+      } else {
+        core.edits_room(0)
+      }
       for (let i = 0; i < count; i++) {
         const sy = ask.y0 + i
         if (!touched[i] && sy > hi) continue
@@ -391,11 +385,6 @@ async function handle(data: WorkerAsk): Promise<void> {
     const answer: Answer = { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words, ms: performance.now() - t0, refused: 0, failed: String(failed), ...(stack ? { stack } : {}) }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } finally {
-    activeAsks = Math.max(0, activeAsks - 1)
-    if (activeAsks === 0 && pendingTrim) {
-      pendingTrim = false
-      void ready.then((core) => trimArenaInPlace(core, workerTier === 2), () => {})
-    }
     // Free transferred edit/height buffers synchronously so tiny-heap workers never accumulate dead V8 backing (#544).
     releaseBuffer(ask.edits?.buffer)
     releaseBuffer(ask.heights?.buffer)

@@ -477,6 +477,30 @@ check(
   check(copies.length === 32, 'eviction restores each old map tile before overwriting the backup')
   renderer.destroy()
 
+  const { createDebrisShards, SHARD_INDEX_COUNT } = await import('../page/debris-shards.ts')
+  const shards = await createDebrisShards(device, { capacity: 64 })
+  const args = shards.indirectBuffer
+  assert.equal(writes.get(args.label)[0], SHARD_INDEX_COUNT)
+  writes.delete(args.label)
+  const commands = []
+  const shardEncoder = {
+    clearBuffer(b, offset, size) { if (b === args) commands.push([offset, size]) },
+    beginComputePass(d) { commands.push('compute'); return begin(d) },
+  }
+  shards.step(shardEncoder, { camera, dt: 1 / 60, viewport: [160, 120] })
+  shards.clear(shardEncoder)
+  check(!writes.has(args.label) && JSON.stringify(commands) === '[[4,4],"compute",[4,4]]',
+    'instance count resets in encoder order before compute and again on clear')
+  let destroys = 0
+  args.destroy = () => { destroys++ }
+  shards.destroy()
+  shards.destroy()
+  shards.step(shardEncoder, { camera, dt: 1 / 60, viewport: [160, 120] })
+  shards.clear(shardEncoder)
+  const emitted = shards.emitShardRaw(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1)
+  check(destroys === 1 && commands.length === 3 && !shards.active && !emitted, 'destroyed debris stays inert')
+
+
   globalThis.GPUMapMode ??= { READ: 1 }
   const { BrickPages } = await import('../page/paged-bricks.ts')
   const { GpuBrickPredictor } = await import('../page/paged-predict.ts')
@@ -513,9 +537,6 @@ check(
   cascadeMips.destroy()
 }
 
-assert.equal(failed, 0, `${failed} check(s) failed`)
-console.log(`dynamic-sbv-abi: ${passed}/${passed} checks passed`)
-
 {
   const { SHARD_COMPUTE_WGSL, SHARD_COMPUTE_SUBGROUPS_WGSL } = await import('../page/debris-shards.ts')
   for (const code of [SHARD_COMPUTE_WGSL, SHARD_COMPUTE_SUBGROUPS_WGSL]) {
@@ -524,3 +545,20 @@ console.log(`dynamic-sbv-abi: ${passed}/${passed} checks passed`)
   }
   check(true, 'both debris kernels use only paged collision lookups')
 }
+
+{
+  const { packShardSurfaceAttr, SHARD_RENDER_WGSL } = await import('../page/debris-shards.ts')
+  const attr = packShardSurfaceAttr(1, 1, 1, 12, 0.25, 1, 0)
+  check(((attr >>> 20) & 15) === 8 && SHARD_RENDER_WGSL.includes('max(0.045, r * r)'),
+    'shards encode sqrt roughness and square the inherited code for lighting')
+  const pool = new Uint32Array(65536)
+  const start = initSyntheticPagedPoolHeader(pool)
+  for (const mat of [5, 7, 11, 12, 13, 15]) {
+    const { poolRoot } = encodeSyntheticPagedSbv(pool, start, [4, 4, 4], () => mat | 256)
+    const meta = pool[pool[pool[poolRoot + 260]] + 3]
+    check(Boolean(meta & 0x10000000) === [5, 11, 13, 15].includes(mat), 'synthetic brick transparency for material ' + mat)
+  }
+}
+
+assert.equal(failed, 0, `${failed} check(s) failed`)
+console.log(`dynamic-sbv-abi: ${passed}/${passed} checks passed`)

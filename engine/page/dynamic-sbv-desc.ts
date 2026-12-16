@@ -447,7 +447,7 @@ export function initSyntheticPagedPoolHeader(pool: Uint32Array): number {
     const roughCode = Math.max(0, Math.min(15, Math.round(15 * Math.sqrt(rough))))
     const metCode = Math.max(0, Math.min(7, Math.round(7 * MAT_METALLIC[mat])))
     const emitCode = mat === 15 ? 7 : 0
-    const translucent = mat === 11 ? 1 : 0
+    const translucent = mat === 11 || mat === 5 ? 1 : 0
     pool[16384 + idx] = (
       rgb
       | (mat << 16)
@@ -546,7 +546,9 @@ export function encodeSyntheticPagedSbv(
                     if (cy > bHiY) bHiY = cy
                     if (cz > bHiZ) bHiZ = cz
                     if (firstKind === 0) firstKind = k
-                    if ((k & 15) === 11 || (k & 15) === 12) hasTrans = true
+                    // Match paged/codec.rs flags: water, glass, leaves and lamps.
+                    const mat = k & 15
+                    if (mat === 5 || mat === 11 || mat === 13 || mat === 15) hasTrans = true
                     kinds[bit] = k
                     const attr = encodePagedSurfaceAttr(k, pool)
                     attrs[bit] = attr

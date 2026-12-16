@@ -65,11 +65,12 @@ try {
   }
 
   // A core that opens: every export a mover calls, counted; `fail` names the ones that trap.
-  const fakeCore = (fail = new Set()) => {
+  const fakeCore = (fail = new Set(), overrides = {}) => {
     const calls = [], memory = new WebAssembly.Memory({ initial: 2 })
     const core = new Proxy({}, {
       get(_, name) {
         if (name === 'memory') return memory
+        if (Object.hasOwn(overrides, name)) return overrides[name]
         if (typeof name !== 'string' || name === 'then') return undefined
         return (...args) => { calls.push(name); if (fail.has(name)) throw new WebAssembly.RuntimeError('unreachable'); return name === 'edits_room' || name === 'bodies_words' ? 64 : 0 }
       },
@@ -77,8 +78,8 @@ try {
     })
     return { core, calls }
   }
-  const moverWith = async (tag, fail) => {
-    const { core, calls } = fakeCore(fail)
+  const moverWith = async (tag, fail, overrides) => {
+    const { core, calls } = fakeCore(fail, overrides)
     globalThis.fetch = () => Promise.resolve(new Response(new Uint8Array(0)))
     WebAssembly.instantiateStreaming = async () => ({ instance: { exports: core } })
     const self = fakeSelf()
@@ -98,6 +99,71 @@ try {
     m.on({ data: { drive: { id: 5, go: 1, turn: 0, rise: 0 }, edit: new Int32Array([1, 0, 0, 0]), after: -1, age: 2 } })
     await until(() => m.calls.includes('world_edit'), 300)
     check(m.calls.includes('living_drive') && m.calls.includes('world_edit'), '{ drive, edit } drives and applies the edit')
+  }
+
+  {
+    const boxes = []
+    const m = await moverWith('idle-queue', undefined, {
+      bodies_region_queue_detach: handle => Number(handle === 9),
+      bodies_structural_brick_check: (...args) => { boxes.push(args); return 0 },
+    })
+    m.on({ data: { regionDetach: { handle: 8, queued: true }, age: 3 } })
+    m.on({ data: { regionDetach: { handle: 9, queued: true }, age: 4 } })
+    m.on({ data: { budget: { tier: 0, keeps: 4, pagedMode: true } } })
+    m.on({ data: { blast: [-3, 20, 31], radius: 24, age: 5 } })
+    await until(() => m.answers().some(a => a.age === 5))
+    check(m.answers().length === 2 && m.answers()[0].age === 4 && m.answers()[0].bodies > 0,
+      'only an accepted queued detach wakes an idle page when the core still counts zero')
+    const [x, y, z, dx, dy, dz] = boxes[0] ?? []
+    check(x < -27 && x + 4 * dx > 21 && y < -4 && y + 4 * dy > 44 &&
+      z < 7 && z + 4 * dz > 55 && dx * dy * dz <= 4096, 'bounded structural crop surrounds the blast on every axis')
+  }
+  {
+    const { core, calls } = fakeCore()
+    WebAssembly.instantiateStreaming = async () => ({ instance: { exports: core } })
+    const on = await boot('../page/worker.ts', fakeSelf(), 'fifo-trim')
+    await on({ data: { tier: 2 } })
+    await on({ data: { podium: true } })
+    const timer = globalThis.setTimeout
+    let idle
+    try {
+      globalThis.setTimeout = (fn, ms, ...args) => {
+        if (ms === 1500) { idle = fn; return 1 }
+        return timer(fn, ms, ...args)
+      }
+      await on({ data: { id: 1, level: 0, sx: 0, sz: 0, y0: 0, y1: 0, edits: new Int32Array(), heights: new Int32Array() } })
+    } finally { globalThis.setTimeout = timer }
+    calls.length = 0
+    const before = on({ data: { podium: false } })
+    idle()
+    await before
+    await on({ data: { podium: true } })
+    check(calls.filter(c => c === 'world_podium' || c === 'bay_trim_lean').join() === 'world_podium,bay_trim_lean,world_podium',
+      'lean trim runs between the asks queued before and after the timer')
+  }
+  {
+    const { PagedRuntime } = await import('../page/paged-runtime.ts')
+    for (const type of ['edit', 'rubbleStamp']) {
+      const rooms = []
+      const trap = () => { throw Error('mutation trap') }
+      const { core } = fakeCore(undefined, {
+        paged_open: () => 1, edits_room: n => { rooms.push(n); return 64 },
+        paged_edit: trap, paged_stamp_rubble: trap,
+      })
+      const runtime = new PagedRuntime(core, { words: 1024, levels: 1 }, async () => true)
+      const words = Int32Array.of(1, 0), box = [0, 0, 0, 1, 1, 1]
+      let error
+      try { await runtime.run({ commands: [{ type, words, box, edit: { words, box }, intent: 1, group: 0 }] }) }
+      catch (e) { error = e }
+      check(error?.message === 'mutation trap' && rooms.join() === '2,0', type + ' releases the Wasm edit room on a trap')
+    }
+    const { confirmPatch } = await import('../page/paged-bricks.ts')
+    // Virtual reservation only. Touch just the two words straddling the signed pointer boundary.
+    const buffer = new ArrayBuffer(0x80000008)
+    const core = { memory: { buffer }, paged_room: () => -0x80000000, paged_confirm: n => n }
+    let result
+    try { result = confirmPatch(core, Uint32Array.of(17), Uint32Array.of(42)) } catch {}
+    check(result === 1 && new Uint32Array(buffer, 0x80000000, 2).join() === '17,42', 'confirmPatch accepts high Wasm addresses')
   }
 
   // ── 4. A birth that fails ──

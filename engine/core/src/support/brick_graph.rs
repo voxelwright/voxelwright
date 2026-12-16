@@ -430,6 +430,33 @@ struct GraphEdge {
     torn: bool,
 }
 
+const MAX_BUCKETS: usize = 128;
+
+#[derive(Default)]
+struct GraphScratch {
+    nodes: Vec<GraphNode>,
+    ranges: Vec<(usize, usize)>,
+    offsets: Vec<usize>,
+    edges: Vec<GraphEdge>,
+    cost: Vec<u16>,
+    parent: Vec<usize>,
+    parent_face: Vec<u8>,
+    parent_area: Vec<u8>,
+    settled: Vec<bool>,
+    order: Vec<usize>,
+    carried_mass: Vec<u64>,
+    moment_x: Vec<i64>,
+    moment_z: Vec<i64>,
+    hang_moment: Vec<u64>,
+    failures: Vec<Option<BrickFailureReason>>,
+    buckets: Vec<VecDeque<usize>>,
+    stack: Vec<usize>,
+}
+
+thread_local! {
+    static GRAPH: std::cell::RefCell<GraphScratch> = Default::default();
+}
+
 impl BrickGraph {
     /// Allocates an empty brick grid of dimensions `dims` (in `4³` bricks) starting at `low_cell`.
     pub fn new(low_cell: [i32; 3], dims: [usize; 3]) -> Self {
@@ -581,28 +608,53 @@ impl BrickGraph {
                 let cz0 = low_cell[2] + (bz * 4) as i32;
                 for bx in 0..dims[0] {
                     let cx0 = low_cell[0] + (bx * 4) as i32;
-                    let mut cells = [0 as Kind; 64];
-                    let mut any = false;
-                    for ly in 0..4 {
-                        for lz in 0..4 {
-                            for lx in 0..4 {
-                                let k = ground.kind_no_alloc(
-                                    cx0 + lx as i32,
-                                    cy0 + ly as i32,
-                                    cz0 + lz as i32,
-                                );
-                                if k != 0 {
-                                    cells[lx + 4 * lz + 16 * ly] = k;
-                                    any = true;
+                    let origin = [cx0, cy0, cz0];
+                    let cells = ground.structural_brick(origin);
+                    if cells == [0; 64] {
+                        continue;
+                    }
+                    graph.set_brick_cells(bx, by, bz, &cells, ground_bottom && by == 0);
+                    if ground_bottom {
+                        // This is a crop, not a cut. Only anchor components with a real
+                        // face contact continuing beyond a side or the ceiling.
+                        let idx = graph.brick_index(bx, by, bz);
+                        let b = &mut graph.bricks[idx];
+                        let boundary = [bx == 0, bx + 1 == dims[0], false, by + 1 == dims[1], bz == 0, bz + 1 == dims[2]];
+                        for (face, is_boundary) in boundary.into_iter().enumerate() {
+                            if !is_boundary || (b.grounded && b.internal_components == 1) {
+                                continue;
+                            }
+                            let mut bits = b.occ & FACE_MASKS[face];
+                            while bits != 0 {
+                                let bit = bits.trailing_zeros() as usize;
+                                bits &= bits - 1;
+                                let offsets = [bit & 3, bit >> 4, (bit >> 2) & 3];
+                                let mut p = origin;
+                                for a in 0..3 {
+                                    p[a] += offsets[a] as i32;
+                                }
+                                let axis = face / 2;
+                                let Some(outside) = p[axis].checked_add(FACE_DIRS[face][axis]) else { continue };
+                                p[axis] = outside;
+                                let k = ground.kind_no_alloc(p[0], p[1], p[2]);
+                                if k == 0 || rubble(k) || material(k) == crate::kinds::WATER
+                                    || (material(k) == LEAVES) != (material(cells[bit]) == LEAVES) {
+                                    continue;
+                                }
+                                b.grounded = true;
+                                b.ground_mask |= 1 << bit;
+                                if let Some(comps) = graph.seam_components.get_mut(&idx) {
+                                    for c in comps.iter_mut().filter(|c| c.occ & (1 << bit) != 0) {
+                                        c.grounded = true;
+                                        c.mass_g = 0;
+                                        c.is_rubble = false;
+                                        bits &= !c.occ;
+                                    }
+                                } else {
+                                    break;
                                 }
                             }
                         }
-                    }
-                    if any {
-                        let base_grounded = ground_bottom
-                            && by == 0
-                            && cells[..16].iter().any(|&k| k != 0);
-                        graph.set_brick_cells(bx, by, bz, &cells, base_grounded);
                     }
                 }
             }
@@ -627,28 +679,9 @@ impl BrickGraph {
                 let cz0 = low_cell[2] + (bz * 4) as i32;
                 for bx in 0..dims[0] {
                     let cx0 = low_cell[0] + (bx * 4) as i32;
-                    let mut cells = [0 as Kind; 64];
-                    let mut any = false;
-                    for ly in 0..4 {
-                        for lz in 0..4 {
-                            for lx in 0..4 {
-                                let k = store.sample_kind(
-                                    cx0 + lx as i32,
-                                    cy0 + ly as i32,
-                                    cz0 + lz as i32,
-                                );
-                                if k != 0 {
-                                    cells[lx + 4 * lz + 16 * ly] = k;
-                                    any = true;
-                                }
-                            }
-                        }
-                    }
-                    if any {
-                        let base_grounded = ground_bottom
-                            && by == 0
-                            && cells[..16].iter().any(|&k| k != 0);
-                        graph.set_brick_cells(bx, by, bz, &cells, base_grounded);
+                    let cells = store.sample_brick([cx0, cy0, cz0]);
+                    if cells != [0; 64] {
+                        graph.set_brick_cells(bx, by, bz, &cells, ground_bottom && by == 0);
                     }
                 }
             }
@@ -658,6 +691,17 @@ impl BrickGraph {
 
     /// Runs deterministic brick-level 6-face connectivity + coarse load-bearing stress propagation.
     pub fn evaluate(&self) -> BrickStructuralResult {
+        GRAPH.with_borrow_mut(|scratch| {
+            let result = self.evaluate_with(scratch);
+            // Don't retain a pathological seam explosion on the worker.
+            if scratch.nodes.capacity() > 8192 {
+                *scratch = GraphScratch::default();
+            }
+            result
+        })
+    }
+
+    fn evaluate_with(&self, scratch: &mut GraphScratch) -> BrickStructuralResult {
         let [dx, dy, dz] = self.dims;
         let total = dx.saturating_mul(dy).saturating_mul(dz);
         if total == 0 || self.bricks.len() < total || checked_brick_bounds(self.low_cell, self.dims).is_none() {
@@ -665,8 +709,12 @@ impl BrickGraph {
         }
 
         // 1. Expand occupied bricks into graph nodes (1 per intact brick; k per fractured seam brick).
-        let mut nodes: Vec<GraphNode> = Vec::new();
-        let mut brick_node_range: Vec<(usize, usize)> = vec![(0, 0); total];
+        let GraphScratch { nodes, ranges: brick_node_range, offsets, edges: adj, cost, parent, parent_face,
+            parent_area, settled, order, carried_mass, moment_x, moment_z, hang_moment,
+            failures: node_fail_reason, buckets, stack } = scratch;
+        nodes.clear();
+        brick_node_range.clear();
+        brick_node_range.resize(total, (0, 0));
         let mut seam_bricks_split = 0usize;
 
         for by in 0..dy {
@@ -737,8 +785,12 @@ impl BrickGraph {
         }
 
         // 2. Build 6-face adjacency edges with exact face-abutment contact area (1..=16 voxels).
-        let mut adj: Vec<Vec<GraphEdge>> = vec![Vec::new(); n_nodes];
+        // Contiguous edges avoid one heap allocation per occupied brick. Preserve
+        // face and neighbour order for deterministic equal-cost paths.
+        adj.clear();
+        offsets.clear();
         for ni in 0..n_nodes {
+            offsets.push(adj.len());
             let a = nodes[ni];
             let [bx, by, bz] = a.bpos;
             let a_faces = brick_face_occ(a.occ);
@@ -757,15 +809,11 @@ impl BrickGraph {
                 if ns == ne {
                     continue;
                 }
-                let opp = opposite_face(face);
                 for nj in ns..ne {
                     let b = nodes[nj];
-                    if brick_face_occ(b.occ) & (1 << opp) == 0 {
-                        continue;
-                    }
                     let area = face_abut_count(a.occ, b.occ, face);
                     if area > 0 {
-                        adj[ni].push(GraphEdge {
+                        adj.push(GraphEdge {
                             to: nj,
                             face: face as u8,
                             contact_cells: area,
@@ -776,30 +824,32 @@ impl BrickGraph {
             }
         }
 
+        offsets.push(adj.len());
+        let range = |i: usize| offsets[i]..offsets[i + 1];
+
         // 3. Deterministic multi-round connectivity + load-bearing stress propagation.
         const UNREACHED: u16 = u16::MAX;
-        const MAX_BUCKETS: usize = 128;
         const MAX_STRESS_ROUNDS: u32 = 6;
 
-        let mut cost = vec![UNREACHED; n_nodes];
-        let mut parent = vec![usize::MAX; n_nodes];
-        let mut parent_face = vec![0u8; n_nodes];
-        let mut parent_area = vec![0u8; n_nodes];
-        let mut settled = vec![false; n_nodes];
-        let mut order: Vec<usize> = Vec::with_capacity(n_nodes);
-        let mut carried_mass = vec![0u64; n_nodes];
-        let mut moment_x = vec![0i64; n_nodes];
-        let mut moment_z = vec![0i64; n_nodes];
-        let mut hang_moment = vec![0u64; n_nodes];
-        let mut node_fail_reason: Vec<Option<BrickFailureReason>> = vec![None; n_nodes];
+        cost.resize(n_nodes, UNREACHED);
+        parent.resize(n_nodes, usize::MAX);
+        parent_face.resize(n_nodes, 0);
+        parent_area.resize(n_nodes, 0);
+        settled.resize(n_nodes, false);
+        carried_mass.resize(n_nodes, 0);
+        moment_x.resize(n_nodes, 0);
+        moment_z.resize(n_nodes, 0);
+        hang_moment.resize(n_nodes, 0);
+        node_fail_reason.clear();
+        node_fail_reason.resize(n_nodes, None);
         let mut overloaded_edges: Vec<StressFailureEdge> = Vec::new();
         let mut max_stress_permille = 0u32;
         let mut stress_rounds = 0u32;
         let mut last_round_torn = false;
 
-        let mut buckets: Vec<VecDeque<usize>> = (0..MAX_BUCKETS).map(|_| VecDeque::new()).collect();
+        buckets.resize_with(MAX_BUCKETS, VecDeque::new);
 
-        let run_connectivity = |adj: &[Vec<GraphEdge>],
+        let run_connectivity = |adj: &[GraphEdge],
                                 cost: &mut [u16],
                                 parent: &mut [usize],
                                 parent_face: &mut [u8],
@@ -834,7 +884,7 @@ impl BrickGraph {
                     settled[u] = true;
                     order.push(u);
                     let src = nodes[u];
-                    for e in &adj[u] {
+                    for e in &adj[range(u)] {
                         if e.torn {
                             continue;
                         }
@@ -875,14 +925,14 @@ impl BrickGraph {
         for round in 0..MAX_STRESS_ROUNDS {
             stress_rounds = round + 1;
             run_connectivity(
-                &adj,
-                &mut cost,
-                &mut parent,
-                &mut parent_face,
-                &mut parent_area,
-                &mut settled,
-                &mut order,
-                &mut buckets,
+                adj,
+                cost,
+                parent,
+                parent_face,
+                parent_area,
+                settled,
+                order,
+                buckets,
             );
 
             // Reverse topological load + signed horizontal bending-moment propagation in pure integer grams / g·cells.
@@ -957,7 +1007,7 @@ impl BrickGraph {
 
             // Evaluate every active parent->child load-bearing edge against contact-area-scaled capacities.
             let mut torn_any = false;
-            for &v in &order {
+            for &v in order.iter() {
                 let u = parent[v];
                 if u == usize::MAX || nodes[v].grounded {
                     continue;
@@ -1030,13 +1080,13 @@ impl BrickGraph {
                 if let Some(reason) = fail_reason {
                     torn_any = true;
                     // Tear both directions of this overloaded edge so re-propagation cannot traverse it.
-                    for e in &mut adj[u] {
+                    for e in &mut adj[range(u)] {
                         if e.to == v && e.face == face {
                             e.torn = true;
                         }
                     }
                     let opp = opposite_face(face as usize) as u8;
-                    for e in &mut adj[v] {
+                    for e in &mut adj[range(v)] {
                         if e.to == u && e.face == opp {
                             e.torn = true;
                         }
@@ -1068,20 +1118,20 @@ impl BrickGraph {
         // last remaining support broke on the final round are classified as detached (#1777).
         if last_round_torn {
             run_connectivity(
-                &adj,
-                &mut cost,
-                &mut parent,
-                &mut parent_face,
-                &mut parent_area,
-                &mut settled,
-                &mut order,
-                &mut buckets,
+                adj,
+                cost,
+                parent,
+                parent_face,
+                parent_area,
+                settled,
+                order,
+                buckets,
             );
         }
 
         // 4. Group all unreached nodes into 6-connected detached brick clusters (deterministic order).
-        let mut visited = vec![false; n_nodes];
-        let mut stack: Vec<usize> = Vec::new();
+        let visited = settled;
+        visited.fill(false);
         let mut detached: Vec<DetachedBrickCluster> = Vec::new();
 
         for start in 0..n_nodes {
@@ -1119,7 +1169,7 @@ impl BrickGraph {
                     low_cell[a] = low_cell[a].min(origin[a] + lo[a] as i32);
                     high_cell[a] = high_cell[a].max(origin[a] + hi[a] as i32 + 1);
                 }
-                for e in &adj[u] {
+                for e in &adj[range(u)] {
                     if e.torn {
                         continue;
                     }
@@ -1157,4 +1207,19 @@ impl BrickGraph {
             stress_rounds,
         }
     }
+}
+
+#[test]
+fn dense_graph_reuses_flat_edges_and_resets_empty_ranges() {
+    let mut g = BrickGraph::new([0; 3], [16; 3]);
+    g.bricks.fill(BrickSummary::from_mask(u64::MAX, BRICK, true));
+    assert!(g.evaluate().detached.is_empty());
+    let layout = || GRAPH.with_borrow(|s| (s.edges.as_ptr(), s.edges.len(), s.offsets.len()));
+    let first = layout();
+    assert_eq!(first.1, 6 * 15 * 16 * 16);
+    assert_eq!(first.2, 4097);
+    g.bricks.fill(BrickSummary::default());
+    g.set_brick(1, 1, 1, 1, BRICK, false);
+    assert_eq!(g.evaluate().detached.len(), 1);
+    assert_eq!(layout(), (first.0, 0, 2));
 }
