@@ -202,7 +202,7 @@ const runUnitChecks = async () => {
       maxCanvasPixels: 1280 * 720, marchDetail: 1, autotile: false, dynShadows: false, dynShadowSize: 512,
       gtao: false, volClouds: false, froxelFog: false, froxelDims: [64, 32, 64], taaMeta: false,
     }
-    const bootProfile = qualityProfileFor('med', undefined, { query: new URLSearchParams(search) })
+    const bootProfile = qualityProfileFor('min', undefined, { query: new URLSearchParams(search) })
     const ctrl = await openPipelines({
       gpu, world,
       core: { memory: new WebAssembly.Memory({ initial: 1 }), ground_at: () => 0, paving_at: () => 0, feet_at: () => 0, edits_room: () => 0, world_edit: () => {}, world_kind: () => 0 },

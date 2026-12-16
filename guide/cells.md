@@ -3,7 +3,7 @@ title: Worlds as cells
 description: A world is a function plus a history of edits, stored as 10 cm cells in sectors. The formats behind it.
 ---
 
-A world in [the engine](/engine) is a function plus a history, fronted by the place-agnostic `VoxelWorldSource` contract in `engine/core/src/world_source.rs` (#1505). A source (`ProceduralTown` in `city.rs`, `Podium` in `podium.rs`, or `StreamedPacks` over `BAY1`/`BAYC`, `brickmap-v1` `BRK1`/`BMD1`, `LND1` landmarks, `TUN1` tunnels, and `WRL1` rules anchored around a Place's local `(0, 0, 0)` origin via `PlaceOriginFrame`) says what every cell is before anyone touches it. The edits since then say what changed. Nothing else is stored: any sector, at any coarseness, is made again on demand from the source and the edits.
+A world in [the engine](/engine) is a function plus a history, fronted by the place-agnostic `VoxelWorldSource` contract in `engine/core/src/world_source.rs` (#1505). A source (`ProceduralTown` in `city.rs`, `Podium` in `podium.rs`, or `StreamedPacks` over `BAY1`/`BAYC`, `LND1` landmarks, `TUN1` tunnels, and `WRL1` rules anchored around a Place's local `(0, 0, 0)` origin via `PlaceOriginFrame`) says what every cell is before anyone touches it. The edits since then say what changed. Nothing else is stored: any sector, at any coarseness, is made again on demand from the source and the edits.
 
 ## Concepts
 
@@ -94,7 +94,7 @@ Each 4³ brick has a 24-byte record. Two words hold occupancy in `x + 4z + 16y` 
 
 Endpoints require an exactly representable ramp with identical material, finish and flags. All fields of a shared block are immutable. Changing a colour, adding rubble or opening a room replaces only the affected bricks and their directory paths. A sparse mask selects cells with `CHARGED`, `POLISHED`, `FINE` or glass window IDs 242–255. Fine blocks travel inline and receive a local address during installation. Ordinary masonry allocates no side data.
 
-`BMD2` stores roughness as `round(15 × sqrt(r))`, calibrated RGB565 albedo (`engine/core/src/paged/surface.rs`), 3-bit metallic, 3-bit HDR emissive (`0..4.0`), 4-bit `materialClass`, and `rubble`/`translucent` flags. The palette-backed path round-trips `surface::kind(surface::surface(k)) == k` exactly, while `paged_encode_brick_attrs` encodes arbitrary 65,536-color authored RGB565/PBR bricks directly without collapsing back through the 8-bit palette. Shading squares the normalized roughness with a `0.045` floor and feeds the unpacked 32-bit `SurfaceAttr` directly into Pass 2 deferred shading (`engine/page/march-shade/lit-primary.ts`, `finish.ts`) and Dynamic SBV raytracing (`engine/page/dynamic-sbv-wgsl.ts`). `BRK1` keeps its linear encoding.
+`BMD2` stores roughness as `round(15 × sqrt(r))`, calibrated RGB565 albedo (`engine/core/src/paged/surface.rs`), 3-bit metallic, 3-bit HDR emissive (`0..4.0`), 4-bit `materialClass`, and `rubble`/`translucent` flags. The palette-backed path round-trips `surface::kind(surface::surface(k)) == k` exactly, while `paged_encode_brick_attrs` encodes arbitrary 65,536-color authored RGB565/PBR bricks directly without collapsing back through the 8-bit palette. Shading squares the normalized roughness with a `0.045` floor and feeds the unpacked 32-bit `SurfaceAttr` directly into Pass 2 deferred shading (`engine/page/march-shade/lit-primary.ts`, `finish.ts`) and Dynamic SBV raytracing (`engine/page/dynamic-sbv-wgsl.ts`).
 
 ### Directional cascade mips &amp; `.vxshader` Pass 2 surfaces (Phase 5)
 

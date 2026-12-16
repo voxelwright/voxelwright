@@ -71,7 +71,7 @@ const { values: opt, positionals } = parseArgs({
     judge: { type: 'string', description: 'judge again the rings a run left in this folder (v<speed>/), with no browser' },
     'stall-budget': { type: 'string', description: 'ms: name every hold of the page\'s thread over it in each run (stream-probe.ts `stallsOver`) and exit 1 if any (#704: 8)' },
     shared: { type: 'boolean', description: 'one ordinary GPU turn, beside whatever else draws (no wait for every turn): for interleaved A/B, where both arms see the same contention' },
-    paired: { type: 'string', description: 'a switch the rail alternates in one page, old (A) then new (B), --repeat pairs at each speed: tidy (world.ts tidyOnMakers). Reports each arm\'s median and the paired differences, B - A' },
+    paired: { type: 'string', description: 'a switch the rail alternates in one page, old (A) then new (B), --repeat pairs at each speed. No switch is left since World.tidyOnMakers was retired (#1876). Reports each arm\'s median and the paired differences, B - A' },
     profile: { type: 'boolean', description: 'a CPU profile of the page\'s thread over each rail run or the race (CDP): main.cpuprofile and profile.json (ms a second by function, self and with callees). It costs the thread a little: name work with it, never time frames with it' },
     help: { type: 'boolean', short: 'h', description: 'this text' },
   },
@@ -387,8 +387,10 @@ try {
   }
   const runs = []
   // --paired: A (the old way) and B (the new) one after the other at each speed, --repeat pairs, in this one page.
-  const SWITCHES = { tidy: (arm) => { globalThis.engine.world.tidyOnMakers = arm === 'B' } }
-  if (opt.paired && !SWITCHES[opt.paired]) throw new Error(`--paired: no switch ${opt.paired} (${Object.keys(SWITCHES).join(', ')})`)
+  // No switch is left: `world.tidyOnMakers` went with the legacy slab path (#1876), and setting a property the World no longer has
+  // would run two identical arms and report their noise as a result. A new switch is a function of the arm that sets one the page reads.
+  const SWITCHES = {}
+  if (opt.paired && !SWITCHES[opt.paired]) throw new Error(`--paired: no switch ${opt.paired} (${Object.keys(SWITCHES).join(', ') || 'none are left: World.tidyOnMakers was retired in #1876'})`)
   const plan = []
   for (let k = 0; k < repeats; k++) for (const speed of speeds) for (const arm of opt.paired ? ['A', 'B'] : [null]) plan.push({ k, speed, arm })
   for (const { k, speed, arm } of plan) {

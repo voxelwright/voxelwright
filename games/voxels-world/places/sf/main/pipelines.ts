@@ -464,7 +464,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     gi: giAlloc,
     sparseVis: sparseVisAlloc,
     splitRefl: splitReflAlloc,
-    taaMeta: bootSpec.taaMeta && !bootFastShade,
+    taaMeta: bootProfile.taaMeta,
     deferNonCritical: !eagerAll,
     bootMirrors,
     clusterExpected: deps.initialClusterLightsEnabled && hasCompute,
@@ -549,7 +549,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerTaa && taaAsked && hasCompute
       ? import('../../../../../engine/page/taa.ts').then(({ createTaa }) =>
           createTaa(device, initMax, {
-            depthHistory: bootSpec.taaMeta && !bootFastShade,
+            depthHistory: bootProfile.taaMeta,
             prepared: BUDGET.taaPrepared && query.get('tsr') !== 'legacy',
           }))
       : Promise.resolve<TaaPass | null>(null),

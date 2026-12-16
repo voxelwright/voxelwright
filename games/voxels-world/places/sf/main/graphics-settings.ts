@@ -814,6 +814,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (bootingGraphics) {
       activeTier = tier
       activeFeatures = features
+      // The warmup and lazy passes read `activeSpec` for GI and ReSTIR (#1664): keep it the answer for the tier they will be told.
+      activeSpec = profileFor(tier, features)
       pendingBootTier = { tier, features }
       return
     }
