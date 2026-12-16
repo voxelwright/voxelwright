@@ -36,6 +36,7 @@ import {
   type UpscalePresetSpec,
 } from './taa-config.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'
+import { fittedAllocationSize } from './target-fit.ts'
 export {
   blendTau,
   clampFrameDt,
@@ -184,6 +185,8 @@ export interface TaaPass {
   setFrameReactive(active: boolean): void
   /** Marks temporal history invalid so the next `resolve()` starts fresh without blending stale history. */
   reset(): void
+  /** Destroys screen-sized history/sharp/prep/reactive/interp textures (recreated on next resolve) for orientation re-fit or background trim (#1733). */
+  releaseTargets(): void
   /** Returns allocation and frame statistics. */
   stats(): TaaStats
   /** Destroys all GPU resources owned by this upscaler instance. */
@@ -2173,8 +2176,9 @@ export async function createTaa(
     if (!prepTex || !statTex || w > prepCapW || h > prepCapH) {
       prepTex?.destroy()
       statTex?.destroy()
-      prepCapW = Math.max(prepCapW, w)
-      prepCapH = Math.max(prepCapH, h)
+      const { size } = fittedAllocationSize([prepCapW, prepCapH], [w, h])
+      prepCapW = size[0]
+      prepCapH = size[1]
       prepTex = device.createTexture({
         label: 'taa-prepared',
         size: [prepCapW, prepCapH],
@@ -2262,8 +2266,9 @@ export async function createTaa(
 
   const ensureCapacity = (outW: number, outH: number) => {
     if (outW <= capW && outH <= capH) return
-    capW = Math.max(capW, outW)
-    capH = Math.max(capH, outH)
+    const { size } = fittedAllocationSize([capW, capH], [outW, outH])
+    capW = size[0]
+    capH = size[1]
     histTex[0].destroy()
     histTex[1].destroy()
     metaTex[0].destroy()
@@ -2393,8 +2398,9 @@ export async function createTaa(
       interpDummyView = interpDummyTex.createView()
     }
     if (!interpOutTex || w > interpCapW || h > interpCapH) {
-      interpCapW = Math.max(interpCapW, w)
-      interpCapH = Math.max(interpCapH, h)
+      const { size } = fittedAllocationSize([interpCapW, interpCapH], [w, h])
+      interpCapW = size[0]
+      interpCapH = size[1]
       interpDilateTex?.destroy()
       interpOutTex?.destroy()
       interpDilateTex = makeTarget('taa-interp-dilate', interpCapW, interpCapH)
@@ -2671,6 +2677,31 @@ export async function createTaa(
         renderSize: [lastRenderW, lastRenderH] as const,
         path: lastPath,
       }
+    },
+    releaseTargets() {
+      if (destroyed) return
+      histTex[0].destroy()
+      histTex[1].destroy()
+      metaTex[0].destroy()
+      metaTex[1].destroy()
+      reactiveTex?.destroy(); reactiveTex = null; reactiveView = null; reactiveCapW = 0; reactiveCapH = 0
+      sharpTex?.destroy(); sharpTex = null; sharpView = null; sharpBinds = null
+      prepTex?.destroy(); prepTex = null; prepView = null
+      statTex?.destroy(); statTex = null; statView = null; prepCapW = 0; prepCapH = 0; prepBind = null; accumBinds = null
+      interpDilateTex?.destroy(); interpDilateTex = null; interpDilateView = null
+      interpOutTex?.destroy(); interpOutTex = null; interpOutView = null; interpCapW = 0; interpCapH = 0
+      capW = 1; capH = 1
+      histTex = [makeTarget('taa-hist-0', 1, 1), makeTarget('taa-hist-1', 1, 1)]
+      histView = [histTex[0].createView(), histTex[1].createView()]
+      metaTex = [makeMeta('taa-meta-0', 1, 1), makeMeta('taa-meta-1', 1, 1)]
+      metaView = [metaTex[0].createView(), metaTex[1].createView()]
+      lastTexture = histTex[0]
+      resolveBinds = null
+      cachedColor = null; cachedDepth = null; cachedVelocity = null
+      cachedVis0 = null; cachedVis1 = null; cachedSurfAux = null; cachedReactive = null
+      cachedSharpDepth = null; cachedSharpVis1 = null; cachedSharpSurfAux = null
+      accumVelocity = null; accumPrep = null; accumStat = null; accumHist = null
+      historyValid = false
     },
     destroy() {
       if (destroyed) return

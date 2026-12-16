@@ -6,6 +6,7 @@
 // against the 4^3 paged brick occupancy grid with optional 6-axis NAADF empty-space acceleration.
 import { FAR, NEAR } from '../probe/gpu.ts'
 import { createComputePipeline } from './pipeline-registry.ts'
+import { fittedAllocationSize } from './target-fit.ts'
 import {
   RAY_KIND_AO,
   RAY_KIND_DIFFUSE,
@@ -377,11 +378,13 @@ export class WavefrontSecondaryRays {
     })
   }
 
-  /** Grow-only resize matching `restir.ts` so viewport growth never silently clamps output resolution (#1768). */
+  /** Resize output texture and ray buffers (grow-only in same orientation; re-fits exact on aspect flip, #1733, #1768). */
   ensureSize(reqW: number, reqH: number): void {
     if (this.destroyed) return
-    const [nextW, nextH, nextCap] = clampPortableSize(this.device, Math.max(this.capW, reqW), Math.max(this.capH, reqH))
-    if (nextW <= this.capW && nextH <= this.capH && nextCap <= this.capRays) return
+    const [clampedW, clampedH] = clampPortableSize(this.device, reqW, reqH)
+    if (clampedW <= this.capW && clampedH <= this.capH) return
+    const { size } = fittedAllocationSize([this.capW, this.capH], [clampedW, clampedH])
+    const [nextW, nextH, nextCap] = clampPortableSize(this.device, size[0], size[1])
     this.capW = nextW
     this.capH = nextH
     this.capRays = nextCap

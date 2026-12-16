@@ -13,7 +13,7 @@ import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_R
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, shadeKeyOf, trackCShadeMask, warmShadeWith, warmShade, ensureReflNightPipelines, defaultUseGtao, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
-import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff } from './march/resources.ts'
+import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
@@ -134,6 +134,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.marchDestroyed = false
   st.gtaoPass = st.initGtao
   st.gtaoGrowing = null
+  st.gtaoGen = 0
   st.gtaoFailed = false
   st.voxelizer = st.initVoxelizer
   st.voxelizerLoading = null
@@ -1101,6 +1102,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     reshade(change, changeTrace) { return reshade(st, change, changeTrace) },
     draw(encoder, to, rawView, flags, time, timing, only, starts, extra) { return drawMarch(st, encoder, to, rawView, flags, time, timing, only, starts, extra) },
     renderGraphStats() { return st.marchGraph.stats() },
+    releaseScreenTargets() { return releaseScreenTargets(st) },
     destroy() { return destroyMarcher(st) },
     get envProbeStats() { return (st.pendingEnvProbe ?? st.envProbe)?.stats ?? null },
     // Under ?style=c also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.

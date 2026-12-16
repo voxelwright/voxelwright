@@ -110,6 +110,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     getScale,
     getFlags,
     fit,
+    fitOrDrain,
+    releaseScreenTargets,
+    phone = false,
     steer,
     shedding,
     fixedGpuMs,
@@ -167,6 +170,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     getPillars,
     getMapSys,
     getSettingsOpen,
+    getFeedback,
     getTelemetry,
     report,
     isMainSurveyReady,
@@ -409,8 +413,16 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let loopDestroyed = false
   let removeVisibilityListeners: (() => void) | null = null
   if (typeof document !== 'undefined') {
-    const resume = () => {
-      if (loopDestroyed || document.hidden || isLost()) return
+    const onVisibility = () => {
+      if (loopDestroyed || isLost()) return
+      if (document.hidden) {
+        // Release screen-sized GPU targets when backgrounded on phone so iOS jetsam is less likely to reclaim the tab (#1733).
+        if (phone && !bursting && hiddenWarmupPending === 0) {
+          releaseScreenTargets?.()
+          taaPrevValid = false
+        }
+        return
+      }
       const now = performance.now()
       frameClock.resumed = true
       frameClock.last = now
@@ -420,11 +432,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
       try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
     }
-    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) resume() }
-    document.addEventListener('visibilitychange', resume)
+    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) onVisibility() }
+    document.addEventListener('visibilitychange', onVisibility)
     globalThis.addEventListener?.('pageshow', onPageShow)
     removeVisibilityListeners = () => {
-      document.removeEventListener('visibilitychange', resume)
+      document.removeEventListener('visibilitychange', onVisibility)
       globalThis.removeEventListener?.('pageshow', onPageShow)
     }
   }
@@ -507,8 +519,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const telemetry = getTelemetry()
       const mapSys = getMapSys()
+      const feedbackUi = getFeedback?.()
       hsm.setEngaged(!first || first.engaged)
       hsm.setPauseReason('settings-apply', isPendingSettingsApply())
+      // Pause 3D rendering while the feedback modal is open (after its initial canvas screenshot completes) so typing
+      // stays at 60 fps and on-screen keyboard resizes never reallocate GPU targets behind the modal (#1733).
+      hsm.setPauseReason('feedback', Boolean(feedbackUi?.isOpen && !feedbackUi.isCapturing))
       hsm.setPauseReason('opaque-map', Boolean(mapSys?.opaque))
       rawPerfScratch.rawCpuMs = lastRawCpuMs
       if (hsm.renderPaused) {
@@ -629,7 +645,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       rainTime += dt * worldRate
       const smokeRef = getSmoke()
       smokeRef?.setRate(worldRate)
-      const v = view(), to = fit()
+      const v = view(), to = fitOrDrain ? fitOrDrain(inBurst !== true) : fit()
+      if (!to) {
+        // Orientation re-fit on phone destroyed old targets and is draining the GPU queue for ~1 frame before allocating (#1733).
+        drawnFrames = Math.max(0, drawnFrames - 1)
+        taaPrevValid = false
+        timeline.end('paused', performance.now())
+        return false
+      }
       // How fast the eye goes, metres a second.
       const eyeSpeed = eyeWasValid ? Math.hypot(v.eye[0] - eyeWasScratch[0], v.eye[1] - eyeWasScratch[1], v.eye[2] - eyeWasScratch[2]) / M / Math.max(dt, 1e-3) : 0
       eyeWasScratch[0] = v.eye[0]; eyeWasScratch[1] = v.eye[1]; eyeWasScratch[2] = v.eye[2]; eyeWasValid = true
@@ -852,7 +875,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // Scale smooth-motion jump allowance with prior driving speed (capped at 18 m) so smooth 150 mph
       // traversal never falsely triggers `cameraCut` / SVGF history resets on a transient slow frame (#1617).
       const smoothJumpLimitM = Math.min(18, Math.max(5, prevEyeSpeedMps * Math.min(dt, 0.2) * 1.8))
-      const cameraCut = eyeJumpM > smoothJumpLimitM || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
+      const cameraCut = !taaPrevValid || eyeJumpM > smoothJumpLimitM || fwdDot < 0.7 || fovJump > 0.15 || stateChanged
       prevEyeSpeedMps = cameraCut ? 0 : eyeSpeed
       const extView = indoors ? (interiorSys?.exteriorView(v, 1) ?? v) : v
 

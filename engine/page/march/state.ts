@@ -176,6 +176,7 @@ export class MarchState {
   marchDestroyed!: boolean
   gtaoPass!: GtaoPass | null
   gtaoGrowing!: Promise<void> | null
+  gtaoGen!: number
   gtaoFailed!: boolean
   voxelizer!: WorldVoxelizer | null
   voxelizerLoading!: Promise<void> | null
@@ -336,7 +337,7 @@ export class MarchState {
   sdfClayMaking!: Set<GPUTextureFormat>
   sdfClayBind!: GPUBindGroup | null
   sdfClayBoundBuf!: GPUBuffer | null
-  auxCache!: { get(size: readonly [number, number]): TargetAux; setActive(item: TargetAux | null): void; pin(item: TargetAux): void; unpin(item: TargetAux): void; readonly size: number; has(size: readonly [number, number]): boolean; destroyAll(immediate?: ((item: TargetAux) => void) | undefined): void; }
+  auxCache!: { get(size: readonly [number, number]): TargetAux; setActive(item: TargetAux | null): void; pin(item: TargetAux): void; unpin(item: TargetAux): void; evict(item: TargetAux): boolean; readonly size: number; has(size: readonly [number, number]): boolean; destroyAll(immediate?: ((item: TargetAux) => void) | undefined): void; }
   lastAux!: TargetAux
   glassReady!: boolean
   panesWritten!: WeakSet<GPUTexture>

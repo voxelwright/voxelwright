@@ -1,5 +1,6 @@
 // Bloom: the shared-memory single-pass downsampler pyramid and the grow-only targets it draws into (#1557, #1603).
 import { BLOOM_DAY_MATTE_OVER, BLOOM_NIGHT_OVER, BLOOM_MATTE_KNEE } from '../../probe/gpu.ts'
+import { fittedAllocationSize } from '../target-fit.ts'
 import type { GlowState } from './state.ts'
 import type { GlowSource, Kept } from './types.ts'
 import { bind } from './binds.ts'
@@ -267,7 +268,7 @@ export function keep(gs: GlowState, from: GlowSource): { k: Kept; binds: GPUBind
   const needGrow = !gs.kept || alloc[0] > gs.kept.alloc[0] || alloc[1] > gs.kept.alloc[1]
   if (needGrow) {
     const nextAlloc: readonly [number, number] = gs.kept
-      ? [Math.max(alloc[0], gs.kept.alloc[0]), Math.max(alloc[1], gs.kept.alloc[1])]
+      ? fittedAllocationSize(gs.kept.alloc, alloc).size
       : [alloc[0], alloc[1]]
     const quarter: readonly [number, number] = [Math.max(1, Math.ceil(nextAlloc[0] / 4)), Math.max(1, Math.ceil(nextAlloc[1] / 4))]
     const mipCount = Math.min(4, Math.floor(Math.log2(Math.max(quarter[0], quarter[1]))) + 1)

@@ -7,6 +7,7 @@
 import { FAR, NEAR } from '../probe/gpu.ts'
 import { createComputePipeline } from './pipeline-registry.ts'
 import { dtBlendAlpha } from './taa-config.ts'
+import { fittedAllocationSize } from './target-fit.ts'
 import {
   SHARC_ENTRY_BYTES,
   SHARC_MAX_EDIT_BOXES,
@@ -279,15 +280,16 @@ export class SharcRadianceCache {
     })
   }
 
-  /** Grow-only resize matching `restir.ts` so viewport growth never silently clamps GI resolution (#1768). */
+  /** Resize output texture (grow-only in same orientation; re-fits exact on aspect flip, #1733, #1768). */
   ensureSize(reqW: number, reqH: number): void {
     if (this.destroyed) return
     const maxDim = Math.min(4095, this.device.limits?.maxTextureDimension2D ?? 4095)
-    const nextW = Math.max(this.capW, Math.min(maxDim, Math.round(reqW)))
-    const nextH = Math.max(this.capH, Math.min(maxDim, Math.round(reqH)))
-    if (nextW <= this.capW && nextH <= this.capH) return
-    this.capW = nextW
-    this.capH = nextH
+    const clampedW = Math.max(1, Math.min(maxDim, Math.round(reqW)))
+    const clampedH = Math.max(1, Math.min(maxDim, Math.round(reqH)))
+    if (clampedW <= this.capW && clampedH <= this.capH) return
+    const { size } = fittedAllocationSize([this.capW, this.capH], [clampedW, clampedH])
+    this.capW = size[0]
+    this.capH = size[1]
     this.outTex.destroy()
     this.outTex = this.device.createTexture({
       label: 'phase6-sharc-gi-out',

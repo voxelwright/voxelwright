@@ -6,6 +6,7 @@ import { variantLabel, compositeConstants } from './binds.ts'
 import { DEPTH, shader } from '../../probe/gpu.ts'
 import { LOOK_UNIFORM_BYTES, MOTION_UNIFORM_BYTES, DOF_UNIFORM_BYTES, LOOK_FRAG_WGSL, BRIGHT_ALBEDO_WGSL, MOTION_BLUR_WGSL, DOF_BOKEH_WGSL, MOTION_TILE_K } from '../looks.ts'
 import { HEAD, DISPLAY } from './tonemap.ts'
+import { fittedAllocationSize } from '../target-fit.ts'
 
 export function lookPipeFor(gs: GlowState, ls: LookState, mask: number): GPURenderPipeline {
   const ready = ls.lookPipes[mask]
@@ -248,8 +249,9 @@ export function ensureLookComputeTargets(gs: GlowState, ls: LookState, w: number
   const rh = Math.max(1, h)
   const grow = rw > ls.capW || rh > ls.capH
   if (grow) {
-    ls.capW = Math.max(ls.capW, rw)
-    ls.capH = Math.max(ls.capH, rh)
+    const { size } = fittedAllocationSize([ls.capW, ls.capH], [rw, rh])
+    ls.capW = size[0]
+    ls.capH = size[1]
     ls.tileW = Math.max(1, Math.ceil(ls.capW / MOTION_TILE_K))
     ls.tileH = Math.max(1, Math.ceil(ls.capH / MOTION_TILE_K))
     ls.tileMaxTex?.destroy(); ls.tileMaxTex = null; ls.tileMaxView = null

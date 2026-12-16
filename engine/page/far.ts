@@ -1540,6 +1540,8 @@ export interface Far {
   held(): string[]
   /** Destroys all resident far-band GPU face buffers and depth/mask textures when leaving SF for Studio (#1367). */
   releaseHeld(): void
+  /** Destroys screen-sized far depth and portal mask textures (recreated on next draw) for orientation re-fit or background trim (#1733). */
+  releaseScreenTargets(): void
   setStreamHint?(hint: StreamHint | null): void
   /** Pauses band-1/2 fetches and GPU uploads during sharp turn bursts so 100% of upload bandwidth goes to the newly swung forward frustum (#1617). */
   setTurnBurst?(active: boolean): void
@@ -1588,7 +1590,7 @@ export async function far(
 ): Promise<Far> {
   const getMarch = typeof march === 'function' ? march : () => march
   const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
-  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
+  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, releaseScreenTargets() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
   // A folder with far.json in it, or a release's manifest (engine/sf/release.md), whose `far` is the same listing.
@@ -2085,6 +2087,12 @@ export async function far(
       stats.sections = 0
       stats.tiles = 0
       stats.covered = 0
+    },
+    releaseScreenTargets() {
+      own?.texture.destroy()
+      own = null
+      maskTex?.texture.destroy()
+      maskTex = null
     },
     destroy() {
       try { self.releaseHeld() } catch { /* ignore */ }

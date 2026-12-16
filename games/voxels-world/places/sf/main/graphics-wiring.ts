@@ -90,6 +90,14 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
       getVolCloudsMs: () => gpuSvc.frameLoop?.volCloudsMs ?? 0,
       onWakeEggsAudio: () => { worldUi.eggs?.wakeAudio?.() },
       onCharPbrLod: (lod) => { gpuSvc.pipelines?.folk?.characters?.setPbrLod(lod) },
+      onReleaseScreenTargets: () => {
+        const p = gpuSvc.pipelines
+        if (!p) return
+        p.march.releaseScreenTargets()
+        p.taaPass?.releaseTargets()
+        p.blit.releaseScreenTargets()
+        p.farModel.releaseScreenTargets()
+      },
       onTierChanged: (tier, spec) => {
         mountHwUiIfWanted(ctx)
         gpuSvc.pipelines?.updatePhase6Tier(tier)

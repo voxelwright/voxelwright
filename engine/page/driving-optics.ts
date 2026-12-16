@@ -16,6 +16,7 @@ import type { GlowSource } from './glow.ts'
 import { speedOpticsScale, type SpeedOpticsLevel } from './hud-shell.ts'
 import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraph, type RgTextureHandle } from './render-graph.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'
+import { fittedAllocationSize } from './target-fit.ts'
 
 /** Consecutive idle frames before lazily allocated driving-optics GPU targets are released. */
 export const DRIVING_OPTICS_IDLE_TRIM_FRAMES = 60
@@ -57,6 +58,8 @@ export interface DrivingOpticsPass {
   whenReady(): Promise<void>
   apply(encoder: GPUCommandEncoder, src: GlowSource, input: DrivingOpticsInput | null | undefined, exposureOverride?: number): GlowSource
   stats(): DrivingOpticsStats
+  /** Destroys screen-sized optics output and transient pool targets immediately (#1733). */
+  releaseTargets?(): void
   destroy(): void
 }
 
@@ -419,8 +422,9 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
     if (outTex && w <= capW && h <= capH) return
     outTex?.destroy()
     clearBindGroupCaches()
-    capW = Math.max(w, capW)
-    capH = Math.max(h, capH)
+    const { size } = fittedAllocationSize([capW, capH], [w, h])
+    capW = size[0]
+    capH = size[1]
     outTex = device.createTexture({
       label: 'driving-optics-out',
       size: [capW, capH],
@@ -621,6 +625,11 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
     },
     stats() {
       return lastStats
+    },
+    releaseTargets() {
+      if (destroyed) return
+      releaseIdleTargets()
+      graph.releaseAll()
     },
     destroy() {
       if (destroyed) return

@@ -143,6 +143,8 @@ export interface TransientTexturePool {
   resetReservations(): void
   allocateInterval(desc: RgTransientDesc, firstPass: number, lastPass: number): PooledTexture
   trim(maxIdleFrames?: number): number
+  /** Immediately destroys all pooled transient textures while keeping the pool reusable for future frames (#1733). */
+  releaseAll(): number
   stats(): TransientPoolStats
   destroy(): void
   readonly destroyed: boolean
@@ -164,6 +166,8 @@ export interface RenderGraph {
   resolveView(handle: RgTextureHandle): GPUTextureView
   stats(): RenderGraphStats
   trim(maxIdleFrames?: number): number
+  /** Immediately destroys all pooled transient textures without tearing down the graph (#1733). */
+  releaseAll(): number
   destroy(): void
 }
 
@@ -446,6 +450,22 @@ export function createTransientTexturePool(
         list.length = keep
         if (keep === 0) buckets.delete(key)
       }
+      return freed
+    },
+    releaseAll() {
+      if (dead) return 0
+      let freed = 0
+      for (const list of buckets.values()) {
+        for (let i = 0; i < list.length; i++) {
+          try { list[i].texture.destroy() } catch { /* already destroyed or device lost */ }
+          freed++
+        }
+      }
+      buckets.clear()
+      virtualCount = 0
+      virtualBytes = 0
+      physicalCount = 0
+      physicalBytes = 0
       return freed
     },
     stats() {
@@ -1128,6 +1148,13 @@ export function createRenderGraph(device: GPUDevice, options: RenderGraphOptions
     },
     trim(maxIdleFrames?: number) {
       return pool.trim(maxIdleFrames)
+    },
+    releaseAll() {
+      textures.length = 0
+      buffers.length = 0
+      passes.length = 0
+      compiled = null
+      return pool.releaseAll()
     },
     destroy() {
       pool.destroy()

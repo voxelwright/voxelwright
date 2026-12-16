@@ -860,9 +860,18 @@ try {
   })
   await new Promise((r) => setTimeout(r, 20))
   const hiddenUnclean = afterHiddenJetsam.anomalies.find((a) => a.kind === 'unclean_exit')
+  const hiddenSnap = await afterHiddenJetsam.snapshot({ reason: 'hidden-check' })
   check(
-    Boolean(hiddenUnclean && hiddenUnclean.detail?.hidden === true && hiddenUnclean.summary.includes('while hidden')),
-    `hidden-then-killed session recovers as unclean_exit (${hiddenUnclean?.summary})`,
+    Boolean(
+      hiddenUnclean
+      && hiddenUnclean.severity === 'low'
+      && hiddenSnap.summary.criticalCount === 0
+      && hiddenUnclean.detail?.hidden === true
+      && typeof hiddenUnclean.detail?.hiddenDurationS === 'number'
+      && hiddenUnclean.detail.hiddenDurationS >= 0
+      && /while hidden \d/.test(hiddenUnclean.summary),
+    ),
+    `hidden-then-killed session recovers as low-severity unclean_exit with criticalCount=0 and hiddenDurationS (${hiddenUnclean?.severity}: ${hiddenUnclean?.summary})`,
   )
   afterHiddenJetsam.clear()
   const afterClearSnap = await afterHiddenJetsam.snapshot({ reason: 'clear-check' })
