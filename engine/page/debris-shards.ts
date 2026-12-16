@@ -75,7 +75,7 @@ export interface ShardBurstOptions {
   readonly count: number
   /** Material archetype selector (default `'mixed'`). */
   readonly material?: DebrisMaterial | 'wood' | 'ember'
-  /** Optional raw 32-bit `SurfaceAttr` inherited directly from the struck voxel (`brickmap.rs` layout). */
+  /** Optional raw 32-bit `SurfaceAttr` inherited directly from the struck voxel (`paged/surface.rs` layout). */
   readonly surfaceAttr?: number
   /** Optional legacy 16-bit `Kind` of the struck voxel (used to derive `SurfaceAttr` + mesh archetype). */
   readonly struckKind?: number
@@ -128,7 +128,7 @@ export interface DebrisShardsDrawOptions {
   readonly skySh?: GPUBuffer | null
 }
 
-// ── 32-bit SurfaceAttr Packing (Exact Match to engine/core/src/brickmap.rs) ─
+// ── 32-bit SurfaceAttr Packing (engine/core/src/paged/surface.rs) ─
 
 function linearToSrgb(c: number): number {
   const x = Math.max(0, Math.min(1, c))
@@ -136,7 +136,7 @@ function linearToSrgb(c: number): number {
 }
 
 /**
- * Packs a 32-bit `SurfaceAttr` matching `engine/core/src/brickmap.rs::SurfaceAttr::pack`:
+ * Packs a 32-bit `SurfaceAttr` matching `engine/core/src/paged/surface.rs::pack_surface`:
  * - `[15:0]`  sRGB RGB565 albedo
  * - `[19:16]` material class (`0..15`, `kinds.rs`)
  * - `[23:20]` roughness (`round(15 * sqrt(r))`)
