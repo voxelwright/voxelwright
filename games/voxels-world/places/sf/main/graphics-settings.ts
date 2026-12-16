@@ -338,7 +338,9 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   const farDetailPinned = query.has('fardetail')
   const profileFor = (tier: QualityTier, features: QualityFeatures) => qualityProfileFor(tier, features, {
     phone, xr: budgetTier === 'xr', hasCompute, stageWorkbench, query,
-    giOverride: getGiOverride(), restirOverride: getRestirOverride(),
+    // GI's override is not baked in: consumers apply `getGiOverride() ?? profile.gi`, so ReSTIR's default stays the tier's own
+    // when GI is turned off and on again (#1664).
+    restirOverride: getRestirOverride(),
   })
   const probeSizeAsked = Number(query.get('probeSize'))
   const upscalePinned = query.has('taa')

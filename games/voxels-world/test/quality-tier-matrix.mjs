@@ -42,6 +42,7 @@ const {
   TRACK_C_KNOB_NAMES,
   environmentEffects, environmentLimits,
   qualityFeaturesOf,
+  qualityProfileFor,
   qualitySpecFor,
 } = await import('../../../engine/page/perf-mode.ts')
 const { BUDGETS, setBudgetTier } = await import('../../../engine/page/bay.ts')
@@ -775,6 +776,15 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
     assert.doesNotMatch(src, /\(phone\s*\?\s*[\w.]*spec[\w.]*\.restir\b|\(!phone \|\| [\w.]*[sS]pec\w*\.(restir|gi)\)|features\.gi === spec\.gi|activeFeatures\.gi === activeSpec\.gi/i,
       `${f} does not re-derive the phone or tier GI/ReSTIR default; it reads the live QualityProfile`)
   }
+
+  // GI's runtime override is applied by its consumers (`giOverride ?? profile.gi`), never baked into the live profile: a
+  // profile built while GI was forced off would keep ReSTIR off after GI is turned back on (#1664).
+  const settingsSrc = readPage('main/graphics-settings.ts')
+  const profileForSrc = settingsSrc.slice(settingsSrc.indexOf('const profileFor ='), settingsSrc.indexOf('const probeSizeAsked'))
+  assert.match(profileForSrc, /restirOverride: getRestirOverride\(\)/, 'the live profile carries the ReSTIR override')
+  assert.doesNotMatch(profileForSrc, /giOverride/, 'the live profile does not bake in the GI override')
+  assert.equal(qualityProfileFor('ultra', undefined, { giOverride: false }).restir, false, 'a profile built with GI forced off has no ReSTIR')
+  assert.equal(qualityProfileFor('ultra').restir, true, 'the same tier without the override keeps ReSTIR')
 
   const sceneSrc = readPage('main/frame-scene.ts')
   assert.match(sceneSrc, /const contactShadowsActive\s*=[^\n]*activeSpec\.contactShadows/,

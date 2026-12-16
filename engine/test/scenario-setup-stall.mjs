@@ -67,3 +67,33 @@ test('a setup the page never answers is cut at the deadline and says the step it
   assert.ok(Date.now() - t0 < 8000)
   assert.equal(await withSetupDeadline(page, 'x', Promise.resolve({ ok: true }), 80).then((r) => r.ok), true)
 })
+
+test('a summon that arrives after it was given up on is taken out of the world, not left untracked (#1664)', async () => {
+  let deliver
+  const eng = fakeEngine({ summon: () => new Promise((res) => { deliver = res }) })
+  const scenarios = createScenarios(eng, { stallMs: 100 })
+  const res = await within(scenarios.setup('night-police-chase', { seed: 1 }))
+  assert.equal(res.meta.vehicle, 'coupe')
+  const stray = { id: 999, alive: true, motor: { front: 0 } }
+  deliver(stray)
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(stray.alive, false, 'the late car was vanished')
+})
+
+test('only the chase gives up on a slow spawn; other scenarios still wait for their cars (#1664)', async () => {
+  let release
+  const slow = new Promise((res) => { release = res })
+  const eng = fakeEngine({ summon: never, spawn: () => slow })
+  const scenarios = createScenarios(eng, { stallMs: 60 })
+  const setup = scenarios.setup('pileup-intersection', { seed: 1 })
+  const state = await Promise.race([setup.then(() => 'done'), new Promise((r) => setTimeout(() => r('waiting'), 700))])
+  assert.equal(state, 'waiting', 'a slow spawn outside the chase is waited for, past the chase\'s stall time')
+  release({ id: 1, alive: true, motor: { front: 0 } })
+})
+
+test('a setup that rejects leaves no deadline timer behind (#1664)', async () => {
+  const timers = () => process.getActiveResourcesInfo().filter((n) => n === 'Timeout').length
+  const before = timers()
+  await assert.rejects(withSetupDeadline({ evaluate: async () => null }, 'x', Promise.reject(new Error('boom')), 60_000), /boom/)
+  assert.equal(timers(), before)
+})

@@ -377,12 +377,15 @@ export function createScenarios(e: ScenarioEngine, options: { stallMs?: number }
    * returned, so a load that never settles (a car mesh, a spawn answer) is named and routed around instead of
    * holding the whole run for ever. A rejection is the caller's, as ever.
    */
-  const within = async <T>(at: string, work: Promise<T>, fallback: T): Promise<T> => {
+  const within = async <T>(at: string, work: Promise<T>, fallback: T, onLate?: (value: T) => void): Promise<T> => {
     stage = at
     let timer: ReturnType<typeof setTimeout> | undefined
+    let gaveUp = false
     const late = new Promise<T>((resolve) => {
-      timer = setTimeout(() => { stalls.push(at); resolve(fallback) }, stallMs)
+      timer = setTimeout(() => { gaveUp = true; stalls.push(at); resolve(fallback) }, stallMs)
     })
+    // What arrives after the step was given up on is the caller's to dispose of (a car nobody tracks).
+    if (onLate) work.then((value) => { if (gaveUp) onLate(value) }, () => {})
     try { return await Promise.race([work, late]) } finally { clearTimeout(timer) }
   }
   const trackedVehicles: Array<{
@@ -458,9 +461,12 @@ export function createScenarios(e: ScenarioEngine, options: { stallMs?: number }
     impacts?: ScenarioImpact[]
     burning?: boolean
     waitFine?: boolean
+    /** Give up on the spawn after `stallMs` (the night police chase); other scenarios wait as long as it takes. */
+    bounded?: boolean
   }) => {
     const rx = Math.round(opts.x), ry = Math.round(opts.y), rz = Math.round(opts.z)
-    const car = await within('spawn-car', e.alive.spawn(e.fineCar([rx, ry, rz])), null)
+    const spawning = e.alive.spawn(e.fineCar([rx, ry, rz]))
+    const car = opts.bounded ? await within('spawn-car', spawning, null, (late) => { if (late?.alive) e.alive.vanish(late) }) : await spawning
     if (!car?.alive) return null
     const rot = opts.rot ?? headingQuat(car.motor.front, opts.heading ?? 0, opts.pitch ?? 0, opts.roll ?? 0)
     e.alive.place(car, [rx, ry + 3, rz], rot)
@@ -1219,6 +1225,7 @@ export function createScenarios(e: ScenarioEngine, options: { stallMs?: number }
         heading: heading + (rng() - 0.5) * 0.05,
         role: 'traffic',
         waitFine: i === 0,
+        bounded: true,
       })
       if (car?.alive) trafficSpawned++
     }
@@ -1237,7 +1244,7 @@ export function createScenarios(e: ScenarioEngine, options: { stallMs?: number }
     let summonedModel = 'coupe'
     stage = 'summon-polygon'
     let playerCar = typeof e.carSummon?.summon === 'function'
-      ? await within('summon-polygon', e.carSummon.summon({ model: 'polygon', color: 'Red' }).catch(() => null), null)
+      ? await within('summon-polygon', e.carSummon.summon({ model: 'polygon', color: 'Red' }).catch(() => null), null, (late) => { if (late?.alive) e.alive.vanish(late) })
       : null
     if (playerCar?.alive) {
       summonedModel = 'polygon'
@@ -1253,6 +1260,7 @@ export function createScenarios(e: ScenarioEngine, options: { stallMs?: number }
         heading,
         role: 'player',
         waitFine: true,
+        bounded: true,
       })
     }
 

@@ -112,8 +112,10 @@ export const SETUP_DEADLINE_MS = 120_000
 export async function withSetupDeadline(page, name, setup, timeoutMs = SETUP_DEADLINE_MS) {
   let timer
   const expired = Symbol('expired')
-  const result = await Promise.race([setup, new Promise((resolve) => { timer = setTimeout(() => resolve(expired), timeoutMs) })])
-  clearTimeout(timer)
+  let result
+  try {
+    result = await Promise.race([setup, new Promise((resolve) => { timer = setTimeout(() => resolve(expired), timeoutMs) })])
+  } finally { clearTimeout(timer) }
   if (result !== expired) return result
   setup.catch(() => {})
   let stage = null
