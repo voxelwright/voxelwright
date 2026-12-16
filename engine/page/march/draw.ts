@@ -381,7 +381,6 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     st.shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 3] = 0
   }
   if (st.world.options.pagedCore && st.world.paged && !isReadback) {
-    const mip = st.world.paged.cascadeMipLayout
     const tier = st.qualityTier
     // Phone caps directional mips at six faces + emissive regardless of material toggles.
     const mipMode = tier === 'min' ? 0 : (tier === 'med' || st.isPhone) ? 1 : tier === 'high' ? 2 : 3
@@ -396,6 +395,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         runCompute ? encoder : undefined,
       )
     }
+    // Snapshot cascadeMipLayout after syncCascadeMips so stageEpoch is never uploaded 1 frame stale (#1875).
+    const mip = st.world.paged.cascadeMipLayout
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32] = mip.mipBase >>> 0
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 1] = mip.slotCount >>> 0
     st.shadeExtraU32[SHADE_EXTRA_PAGED_MIP_F32 + 2] = mipMode >>> 0

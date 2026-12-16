@@ -324,15 +324,15 @@ export function setExternalPasses(st: MarchState, ext: MarcherExternalPasses) {
     }
   }
   if (ext.phase6Gi !== undefined) {
-    st.extPhase6Gi = ext.phase6Gi ?? null
-    const nextGiView = (st.extPhase6Gi?.isActive && st.extPhase6Gi.giView)
-      ? st.extPhase6Gi.giView
-      : (st.extGi?.giView ?? st.zeroHalfView)
+    // QUARANTINED POST-V1 (#1875): keep default v1 paths isolated from inactive Phase 6 controllers.
+    const activeP6 = ext.phase6Gi?.isActive ? ext.phase6Gi : null
+    st.extPhase6Gi = activeP6
+    const nextGiView = activeP6?.giView ?? (st.extGi?.giView ?? st.zeroHalfView)
     if (nextGiView !== st.boundGiView) {
       st.boundGiView = nextGiView
       changedBind1 = true
     }
-    if (st.extPhase6Gi?.isActive && !st.behind) ensureHalfGbuf(st)
+    if (activeP6 && !st.behind) ensureHalfGbuf(st)
   }
   if (ext.restir !== undefined && ext.restir !== st.extRestir) {
     st.extRestir = ext.restir ?? null

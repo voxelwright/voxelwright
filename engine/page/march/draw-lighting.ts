@@ -63,6 +63,7 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       st.giSkyGroundBuf[2] = gndDay * (0.84 - 0.08 * golden) * st.f[lb + 7]
       st.giSkyObj.sunGlow = (0.15 + 0.32 * st.low) * hDay * (1 - Math.max(st.rain, st.cloud))
 
+      // QUARANTINED POST-V1 (#1875): Phase 6 GI only executes when explicitly opted in and active.
       if (st.extPhase6Gi?.isActive) {
         const p6View = st.extPhase6Gi.dispatch(enc, {
           depth: st.halfDepthView,
@@ -242,7 +243,7 @@ export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: 
           frameIndex: extra?.restirFrame,
           dt: extra?.restirDt,
           lodDisocclusionAware: extra?.restirLodAware
-            ?? st.extPhase6Gi?.activeSpec.restirLodAware
+            ?? (st.extPhase6Gi?.isActive ? st.extPhase6Gi.activeSpec.restirLodAware : undefined)
             ?? (!st.isPhone && !st.fastShadeOn && st.restirLodEnabled),
           editRegions: extra?.restirEditRegions ?? (st.pendingEditRegions?.length ? st.pendingEditRegions : undefined),
           scratchA: scratchAView,
@@ -250,9 +251,6 @@ export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: 
           outputLayers: layers,
         },
       )
-      if (!extra?.restirEditRegions && st.pendingEditRegions?.length) {
-        st.pendingEditRegions.length = 0
-      }
       // The scene denoiser wrote the light into the shade's two layers itself (#1681); any other evaluator is copied in.
       if (restirOut !== layers.diffuse) {
         const packed = ensureRestirPacked(st, halfW, halfH)

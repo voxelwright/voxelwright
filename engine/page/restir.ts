@@ -1099,12 +1099,11 @@ ${occlusionWgsl}
 @group(0) @binding(0) var<uniform> params: RestirParams;
 @group(0) @binding(1) var<storage, read> lights: array<ClusterLight>;
 @group(0) @binding(2) var<storage, read> reservoirIn: array<Reservoir>;
-@group(0) @binding(3) var<storage, read_write> reservoirOut: array<Reservoir>;
-@group(0) @binding(4) var geomCurrTex: texture_2d<f32>;
-@group(0) @binding(5) var albedoTex: texture_2d<f32>;
-@group(0) @binding(6) var materialTex: texture_2d<f32>;
-@group(0) @binding(7) var outputTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(8) var specOutputTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var geomCurrTex: texture_2d<f32>;
+@group(0) @binding(4) var albedoTex: texture_2d<f32>;
+@group(0) @binding(5) var materialTex: texture_2d<f32>;
+@group(0) @binding(6) var outputTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var specOutputTex: texture_storage_2d<rgba16float, write>;
 
 const MAX_SPATIAL_K: u32 = 8u;
 
@@ -1124,7 +1123,6 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
   let flags = params.configU.w;
   let isScene = (flags & ${FLAG_SCENE_EVAL}u) != 0u;
   if (curZ <= 0.0 || lightCount == 0u) {
-    reservoirOut[idx] = rCenter;
     textureStore(outputTex, px, vec4f(0.0, 0.0, 0.0, select(1.0, 0.0, isScene)));
     if (isScene) {
       textureStore(specOutputTex, px, vec4f(0.0, 0.0, 0.0, 0.0));
@@ -1174,14 +1172,11 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
   let c0 = f32(curM);
   let curVis = restirUnpackVisible(rCenter.ageFlags);
   let curSampleId = restirUnpackFrameTag(rCenter.ageFlags);
-  let curHash = restirUnpackLightHash24(rCenter.ageFlags);
 
   var outY: u32 = RESTIR_INVALID_LIGHT;
   var outW: f32 = 0.0;
-  var outM: u32 = curM;
   var outVis: bool = curVis;
   var outSampleId: u32 = curSampleId;
-  var outHash: u32 = curHash;
   var fromNeighbor: bool = false;
 
   if (spatialK == 0u) {
@@ -1212,7 +1207,6 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
     var wSum: f32 = 0.0;
     var winPHat: f32 = 0.0;
     var mis0Accum: f32 = 0.0;
-    var totalM: u32 = curM;
 
     for (var s = 0u; s < spatialK; s++) {
       let theta = baseAngle + (f32(s) + randF32(&rng)) * (6.28318530718 * invK);
@@ -1291,7 +1285,6 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
         continue;
       }
 
-      totalM += nbM;
       let ci = f32(nbM);
       let nbV = normalize(params.eyeTanHalf.xyz - nbWorldPos);
       let nbAlbedo = select(max(nbAlbRaw.rgb, vec3f(0.0)), max(nbAlbRaw.rgb, vec3f(0.04)), isScene);
@@ -1339,7 +1332,6 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
           winPHat = pAt0;
           outVis = restirUnpackVisible(rNb.ageFlags);
           outSampleId = restirUnpackFrameTag(rNb.ageFlags);
-          outHash = restirUnpackLightHash24(rNb.ageFlags);
           fromNeighbor = true;
         }
       }
@@ -1356,13 +1348,11 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
           winPHat = p0At0;
           outVis = curVis;
           outSampleId = curSampleId;
-          outHash = curHash;
           fromNeighbor = false;
         }
       }
     }
 
-    outM = min(totalM, max(params.configU.y, 1u) * (spatialK + 1u));
     if (outY != RESTIR_INVALID_LIGHT && winPHat > RESTIR_PHAT_EPS && wSum > 0.0) {
       outW = restirCleanWeight(wSum / winPHat);
     }
@@ -1386,9 +1376,6 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
       }
     }
   }
-
-  let outFlags = restirPackAgeFlags(outVis && outW > 0.0, outSampleId, outHash);
-  reservoirOut[idx] = Reservoir(outY, bitcast<u32>(outW), outM, outFlags);
 
   if (isScene) {
     var diffIrr = vec3f(0.0);
@@ -2088,12 +2075,11 @@ export async function createRestirDI(
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
     ],
   })
 
@@ -2222,7 +2208,6 @@ export async function createRestirDI(
     makeReservoirBuf('restir-res-temporal-0', capW, capH),
     makeReservoirBuf('restir-res-temporal-1', capW, capH),
   ]
-  let resSpatial = makeReservoirBuf('restir-res-spatial', capW, capH)
   let geomTex: [GPUTexture, GPUTexture] = [makeGeomTex('restir-geom-0', capW, capH), makeGeomTex('restir-geom-1', capW, capH)]
   let geomView: [GPUTextureView, GPUTextureView] = [geomTex[0].createView(), geomTex[1].createView()]
   let surfTagTex: [GPUTexture, GPUTexture] = [makeTagTex('restir-tag-0', capW, capH), makeTagTex('restir-tag-1', capW, capH)]
@@ -2316,7 +2301,6 @@ export async function createRestirDI(
     resInitial.destroy()
     resTemporal[0].destroy()
     resTemporal[1].destroy()
-    resSpatial.destroy()
     geomTex[0].destroy()
     geomTex[1].destroy()
     surfTagTex[0].destroy()
@@ -2334,7 +2318,6 @@ export async function createRestirDI(
       makeReservoirBuf('restir-res-temporal-0', capW, capH),
       makeReservoirBuf('restir-res-temporal-1', capW, capH),
     ]
-    resSpatial = makeReservoirBuf('restir-res-spatial', capW, capH)
     geomTex = [makeGeomTex('restir-geom-0', capW, capH), makeGeomTex('restir-geom-1', capW, capH)]
     geomView = [geomTex[0].createView(), geomTex[1].createView()]
     surfTagTex = [makeTagTex('restir-tag-0', capW, capH), makeTagTex('restir-tag-1', capW, capH)]
@@ -2499,12 +2482,11 @@ export async function createRestirDI(
           { binding: 0, resource: { buffer: paramsBuffer } },
           { binding: 1, resource: { buffer: lightsBuf } },
           { binding: 2, resource: { buffer: resTemporal[currIdx] } },
-          { binding: 3, resource: { buffer: resSpatial } },
-          { binding: 4, resource: geomView[currIdx] },
-          { binding: 5, resource: albedo },
-          { binding: 6, resource: material },
-          { binding: 7, resource: activeOut },
-          { binding: 8, resource: activeSpecOut },
+          { binding: 3, resource: geomView[currIdx] },
+          { binding: 4, resource: albedo },
+          { binding: 5, resource: material },
+          { binding: 6, resource: activeOut },
+          { binding: 7, resource: activeSpecOut },
         ],
       })
     cachedSpatial = [make(0), make(1)]
@@ -2850,7 +2832,7 @@ export async function createRestirDI(
           initialCandidates: paramsU32[60], maxTemporalM: paramsU32[61],
           spatialNeighbors: paramsU32[62], spatialRadius: paramsF32[45],
         } : null,
-        reservoirBytes: capW * capH * RESTIR_RESERVOIR_BYTES * 4,
+        reservoirBytes: capW * capH * RESTIR_RESERVOIR_BYTES * 3,
       }
     },
 
@@ -2860,7 +2842,6 @@ export async function createRestirDI(
       resInitial.destroy()
       resTemporal[0].destroy()
       resTemporal[1].destroy()
-      resSpatial.destroy()
       geomTex[0].destroy()
       geomTex[1].destroy()
       surfTagTex[0].destroy()

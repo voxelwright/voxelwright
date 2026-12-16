@@ -90,6 +90,8 @@ export class BrickPages {
   readonly prediction = new PredictionState()
   private readonly predictor?: GpuBrickPredictor
   private readonly cascadeMips?: GpuCascadeMips
+  private cascadeMipsEnabled = false
+  private cascadeMipsBudget = 0
   private lastSync?: { device: GPUDevice; levels: readonly Level[]; levelOffsets: readonly number[]; topBuffer: GPUBuffer }
   readonly rooms = new Set<string>()
   farSeeded = false
@@ -574,10 +576,12 @@ export class BrickPages {
     budget: number,
     encoder?: GPUCommandEncoder,
   ): number {
+    this.cascadeMipsEnabled = enabled
+    this.cascadeMipsBudget = enabled ? Math.max(0, budget) : 0
     if (this.stopped || !this.cascadeMips) return 0
     this.cascadeMips.setEnabled(enabled, levels)
     if (!enabled) return 0
-    return this.cascadeMips.dispatch(levels, poolBuffer, budget, encoder)
+    return this.cascadeMips.dispatch(levels, poolBuffer, this.cascadeMipsBudget, encoder)
   }
 
   /**
@@ -619,7 +623,9 @@ export class BrickPages {
     if (!this.predictor.ready) {
       this.prediction.gpuApplied = false
       this.prediction.dirty = true
-      this.cascadeMips?.dispatch(levels, poolBuffer)
+      if (this.cascadeMipsEnabled && this.cascadeMipsBudget > 0) {
+        this.cascadeMips?.dispatch(levels, poolBuffer, this.cascadeMipsBudget)
+      }
       return false
     }
     const status = this.predictor.dispatch(

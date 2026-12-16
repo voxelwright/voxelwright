@@ -24,7 +24,7 @@ import {
   type OverlayTemporal,
   type View,
 } from '../../../../../engine/page/march.ts'
-import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
+import { parsePhase6GiQuery, qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { DEFAULT_ATMOSPHERE } from '../../../../../engine/page/sky-lut.ts'
 import { BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, STYLE_C_SKY_CONTROLS, type ResolvedSkyExposures } from '../../../../../engine/page/style.ts'
@@ -125,6 +125,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getPillars,
     getPlayHooks,
   } = deps
+  const phase6Experimental = Boolean(query && parsePhase6GiQuery(query).optedIn)
 
   const windForced = query?.get('wind') === '1'
   const trailsForced = query?.get('trails') === '1'
@@ -914,7 +915,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       lightStepsScratch.giOff = shedding('giOff')
       lightStepsScratch.fastShade = activeFeatures.fastShade
       const lit = lightBudgetFor(lightStepsScratch); setLightBudget(lit)
-      const giActive = Boolean(!podiumActive && giPass && giWanted && lit.gi && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
+      const giActive = Boolean(!podiumActive && (giPass || phase6Experimental) && giWanted && lit.gi && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) state.volCloudsNeedsReset = true
       if (!froxelFogActive) state.froxelFogNeedsReset = true
       if (!giActive) { state.giNeedsReset = true; state.giMs = 0; state.giCascadeMs = 0; state.giTraceMs = 0; state.giSvgfMs = 0 }
@@ -1439,8 +1440,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       )
       out.gtaoRan = march.gtaoRan
       const giRan = march.giRan
-      // Skinned people take their ambient light from the cascades the march's legacy GI just wrote (#1066), before the overlays draw them.
-      if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.recordGiProbe(encoder, march.legacyGiRan ? giPass : null)
+      // Skinned people take their ambient light from the cascades the march's VoxelGI just wrote (#1066), before the overlays draw them.
+      if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.recordGiProbe(encoder, (phase6Experimental ? march.legacyGiRan : giRan) ? giPass : null)
       const restirRan = march.restirRan
       out.giRan = giRan
       out.restirRan = restirRan
