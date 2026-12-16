@@ -40,7 +40,7 @@ await check('the street cast fits under the cap, is stable, and the whole fleet 
   assert.equal(streetCast(fleet.slice(0, 3), size, 0).length, 3)
 })
 
-const rig = (variant, demand, fail = new Set()) => {
+const rig = (variant, demand, fail = new Set(), uploaded = async () => {}) => {
   const held = new Set(); let most = 0
   const events = []
   const r = createHuskResidency({
@@ -48,6 +48,7 @@ const rig = (variant, demand, fail = new Set()) => {
     host: {
       async loadModel(id) { if (fail.has(id)) throw new Error('404'); held.add(id); most = Math.max(most, held.size); return { id } },
       demoteToLod2(id) { assert.ok(held.delete(id), `${id} was not loaded`); return true },
+      whenModelReady: uploaded,
     },
     onLoaded: (id) => events.push(id), onFailed: (id) => events.push(`!${id}`),
   })
@@ -85,6 +86,24 @@ await check('a failed pack waits before it is tried again and does not block the
   assert.deepEqual(t.events, ['!car_0', 'car_1'])
   await t.r.tick(HUSK_RETRY_MS + 1)
   assert.deepEqual(t.events, ['!car_0', 'car_1', '!car_0'])
+})
+
+await check('the next pack waits until the last one is on the GPU, uploaded or failed', async () => {
+  const done = []
+  const t = rig('desktop', (out) => { out.set('car_0', 5); out.set('car_1', 9); out.set('car_2', 12) }, new Set(), () => new Promise((ok, no) => done.push({ ok, no })))
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  const first = t.r.tick(0)
+  await settle()
+  assert.deepEqual(t.events, ['car_0'])
+  assert.equal(t.r.tick(1), null, 'car_0 is still uploading')
+  done[0].ok(); await first
+  const second = t.r.tick(2)
+  await settle()
+  assert.equal(t.r.tick(3), null, 'car_1 is still uploading')
+  done[1].no(new Error('out of memory')); await second
+  void t.r.tick(4)
+  await settle()
+  assert.deepEqual(t.events, ['car_0', 'car_1', 'car_2'])
 })
 
 console.log(`${count} husk residency checks passed`)

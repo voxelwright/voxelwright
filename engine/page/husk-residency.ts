@@ -24,7 +24,7 @@ export const NEED_SUMMONED = -1
 export const NEED_CAST = 1e9
 
 export interface HuskResidencyPlan {
-  /** The next pack to fetch, or null. One at a time, so a load never competes with another. */
+  /** The next pack to fetch, or null. One at a time: packs uploading together share the frame's slice and all finish last. */
   load: string | null
   /** Packs to drop first, to make room for `load`. */
   evict: string[]
@@ -70,10 +70,12 @@ export function streetCast(ids: readonly string[], size: number, nowMs: number, 
 export interface HuskResidencyHost {
   loadModel(name: string, urls: string | readonly string[]): Promise<unknown>
   demoteToLod2(name: string): boolean
+  /** Resolves once the pack's levels are on the GPU. They are written a slice per frame, shared by every pack in hand. */
+  whenModelReady(name: string): Promise<void>
 }
 
 export interface HuskResidency {
-  /** Plans once and starts at most one load. Resolves when that load settles, with the model it loaded. */
+  /** Plans once and starts at most one load. Resolves when that pack can be drawn or has failed, with the model it loaded. */
   tick(now: number): Promise<string | null> | null
   readonly resident: readonly string[]
   readonly loading: string | null
@@ -109,7 +111,14 @@ export function createHuskResidency(opts: {
       const id = plan.load
       loading = id
       return opts.host.loadModel(id, opts.urls.get(id)!).then(
-        (result) => { loading = null; resident.push(id); opts.onLoaded?.(id, result); return id },
+        async (result) => {
+          resident.push(id)
+          opts.onLoaded?.(id, result)
+          // A failed upload is `onLoaded`'s to report. Its slot stays taken until something nearer needs it.
+          await opts.host.whenModelReady(id).catch(() => {})
+          loading = null
+          return id
+        },
         (error) => { loading = null; failedUntil.set(id, now + HUSK_RETRY_MS); opts.onFailed?.(id, error); return null },
       )
     },

@@ -1680,11 +1680,12 @@ export function createCharacterRenderer(
     if (!donors.length) return
     let next: GpuCharacterModel | undefined
     for (const m of models.values()) {
-      // The default skin borrows only while someone else is the player (it lacks `sit`, which others lend it).
-      if (m.id === SF_PLAYER_SKIN && playerAvatarId === SF_PLAYER_SKIN) continue
+      // As the player the default skin has every clip of its own but `sit`: without it the driver of a kart stood on
+      // the seat (#1861).
+      const onlySit = m.id === SF_PLAYER_SKIN && playerAvatarId === SF_PLAYER_SKIN
       if (m.borrowFor !== donors.length) {
         m.borrowFor = donors.length
-        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined &&
+        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined && (!onlySit || k === 'sit') &&
           (m.needsActions || !ACTION_CLIPS.includes(k)))
       }
       if (!m.borrowKeys.length) continue
