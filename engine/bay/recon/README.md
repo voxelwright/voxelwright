@@ -17,6 +17,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
 | `beside.py` | Puts the game beside a photograph from that photograph's own camera, and measures how well the edges agree. |
 | `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
+| `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air, an edge moved away from where the photographs put it. Add a rule here for each fault someone finds by eye. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -28,6 +29,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_build.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_beside.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_fronts.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_check_parsed.py
 ```
 
 ## The route
