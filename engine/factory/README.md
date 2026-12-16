@@ -53,6 +53,8 @@ An agent asked to add a car uses these tools rather than running the stages by h
 
 Run `node scripts/fleet-factory.mjs` from the repository root with the pinned SF city staged. An optional positional argument selects a different copy of the pinned `cars` folder. The command compares the release, Valet, starters and shared catalog, verifies primary asset hashes and file signatures, and reports which bodies still need work. It runs locally without starting a job or contacting a provider. A paired pack still needs inspection in play.
 
+Before replacing a driving record, run `node scripts/fleet-factory.mjs --compare <target> <car-core.json>` with the target from the audit. This read-only check exits nonzero if the role, seat count, steering or driven axles, or motor settings differ. It supports the four-wheel, X-forward cars in the pin. It allows new wheel art and measured anchor positions. Check their fit, passenger access and handling in play. New cars and specialist rigs need their own gameplay review.
+
 ## Workflows
 
 A workflow is a list of steps. Each step reads files and writes files, and is one of three kinds:
