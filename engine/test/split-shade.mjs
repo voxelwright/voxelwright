@@ -301,7 +301,7 @@ try {
       fillBox(48, 12, 68, 80, 52, 70, CONCRETE)
       // A sunlit red wall behind the camera for the glass to mirror. Painted, because its colour index means one colour on
       // both paths: for a lamp or an unpainted cell the inline path reads the brick's own surface and the split pass reads
-      // the material table, and the two differ by about 8 % (#1877).
+      // the material table, and the two differ by about 8 % (#1905).
       fillBox(20, 12, 12, 108, 64, 14, RED_PLASTER)
     })
     const mixedView = lookAt([64, 28, 28], [64, 28, 64])
@@ -318,7 +318,7 @@ try {
     const inlineMirrorMean = regionMean(mixedInline, 250, 120, 390, 240)
 
     // 1b': the same glass facing a lamp, still with the inline pipeline on. The two paths may differ by the lamp's stored
-    // colour (above), but a lamp that stops glowing in either one is a fault.
+    // surface (#1905, whose fix tightens the 15 % below), but a lamp that stops glowing in either one is a fault.
     uploadWorld(({ fillBox }) => {
       fillBox(0, 0, 0, 128, 12, 128, CONCRETE)
       fillBox(48, 12, 64, 80, 52, 68, GLASS | 128)
