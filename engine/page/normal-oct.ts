@@ -274,28 +274,53 @@ export function mipChainBytes(width: number, height: number, bpp = 4): number {
   return bytes
 }
 
+interface NormalOctPipelines { readonly oct: GPURenderPipeline; readonly rgb: GPURenderPipeline; readonly mip: GPURenderPipeline }
+
+/**
+ * The three build pipelines, once a device (#1878). They were made per `createNormalOctGpu` on the first car's normal
+ * map, after the loader, as `lazy` compiles: on an iPhone `fs_oct`, `fs_rgb` and `fs_mip` each showed up as a late
+ * compile. The warmup now makes them behind the loader and every later instance reuses them.
+ */
+const normalOctMemo = new WeakMap<GPUDevice, Promise<NormalOctPipelines>>()
+
+function normalOctPipelinesFor(device: GPUDevice): Promise<NormalOctPipelines> {
+  let made = normalOctMemo.get(device)
+  if (!made) {
+    made = (async () => {
+      const module = device.createShaderModule({ label: 'normal-oct-build', code: NORMAL_OCT_BUILD_WGSL })
+      const make = (entryPoint: string) => createRenderPipelineAsync(device, {
+        label: `normal-oct-${entryPoint}`, layout: 'auto',
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint, targets: [{ format: NORMAL_OCT_FORMAT }] },
+        primitive: { topology: 'triangle-list' },
+      }, { warmPhase: 'first5m' })
+      const [oct, rgb, mip] = await Promise.all([make('fs_oct'), make('fs_rgb'), make('fs_mip')])
+      return { oct, rgb, mip }
+    })()
+    normalOctMemo.set(device, made)
+    // A failed build is forgotten so the next caller can try again.
+    const failed = made
+    failed.catch(() => { if (normalOctMemo.get(device) === failed) normalOctMemo.delete(device) })
+  }
+  return made
+}
+
+/** Compiles the normal map build pipelines behind the loader so the first car's normal map compiles nothing (#1878). */
+export async function warmNormalOctPipelines(device: GPUDevice): Promise<void> {
+  await normalOctPipelinesFor(device)
+}
+
 /**
  * The page's one route for a car's normal map to the GPU (husk-view.ts and oracle-glb.ts both use it). `texture`
  * makes the `rg16float` target with its full chain; `begin` fills it from a pack section or a legacy PNG, a band of
  * rows a `step`, then converts mip 0 and builds the chain on the GPU in one submit and frees the staging texture.
  */
 export function createNormalOctGpu(device: GPUDevice) {
-  // Made once, asynchronously, on the first `begin` (which callers await off the frame's path): a first pipeline from
-  // unseen shader text can take a second in Safari (raw-webgpu), which must not land inside a frame's upload step, and a
-  // page that never loads a normal map compiles nothing.
-  let pipes: { oct: GPURenderPipeline; rgb: GPURenderPipeline; mip: GPURenderPipeline } | null = null
-  let compiling: Promise<void> | null = null
-  const ready = () => compiling ??= (async () => {
-    const module = device.createShaderModule({ label: 'normal-oct-build', code: NORMAL_OCT_BUILD_WGSL })
-    const make = (entryPoint: string) => createRenderPipelineAsync(device, {
-      label: `normal-oct-${entryPoint}`, layout: 'auto',
-      vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint, targets: [{ format: NORMAL_OCT_FORMAT }] },
-      primitive: { topology: 'triangle-list' },
-    }, { warmPhase: 'lazy' })
-    const [oct, rgb, mip] = await Promise.all([make('fs_oct'), make('fs_rgb'), make('fs_mip')])
-    pipes = { oct, rgb, mip }
-  })()
+  // Made once a device, asynchronously, by the loader's warmup (`warmNormalOctPipelines`) or, failing that, on the first
+  // `begin` (which callers await off the frame's path): a first pipeline from unseen shader text can take a second in
+  // Safari (raw-webgpu), which must not land inside a frame's upload step.
+  let pipes: NormalOctPipelines | null = null
+  const ready = () => normalOctPipelinesFor(device).then((made) => { pipes = made })
   /** The target: `rg16float`, its full chain. `extraUsage` is for checks that read it back (`COPY_SRC`). */
   const texture = (label: string, width: number, height: number, extraUsage = 0) => device.createTexture({
     label, size: [width, height], format: NORMAL_OCT_FORMAT, mipLevelCount: normalMips(width, height),

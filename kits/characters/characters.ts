@@ -537,6 +537,163 @@ export function canClaimSkinnedPerson(p: Person): boolean {
   return skinnedDeclineReason(p) === null
 }
 
+interface CharBase {
+  readonly bgl0: GPUBindGroupLayout
+  readonly bgl1: GPUBindGroupLayout
+  readonly bgl2: GPUBindGroupLayout
+  readonly layout: GPUPipelineLayout
+  readonly module: GPUShaderModule
+}
+
+/**
+ * The layouts and shader module every character pipeline is made against, once a device (#1878). Both the kit's first
+ * draw and `warmCharacterPipelines` use them, so a pipeline warmed behind the loader is the one the kit draws with.
+ */
+const charBaseMemo = new WeakMap<GPUDevice, Promise<CharBase>>()
+
+function charBaseFor(device: GPUDevice): Promise<CharBase> {
+  let made = charBaseMemo.get(device)
+  if (!made) {
+    const building = buildCharBase(device)
+    made = building
+    charBaseMemo.set(device, building)
+    // A failed build is forgotten so the next caller can try again.
+    building.catch(() => { if (charBaseMemo.get(device) === building) charBaseMemo.delete(device) })
+  }
+  return made
+}
+
+async function buildCharBase(device: GPUDevice): Promise<CharBase> {
+  const bgl0 = device.createBindGroupLayout({
+    label: 'char-bgl0',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+    ],
+  })
+  const bgl1 = device.createBindGroupLayout({
+    label: 'char-bgl1',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+    ],
+  })
+  const bgl2 = device.createBindGroupLayout({
+    label: 'char-bgl2',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ],
+  })
+  const layout = device.createPipelineLayout({ label: 'char-layout', bindGroupLayouts: [bgl0, bgl1, bgl2] })
+  const module = await shader(device, 'characters', CHAR_WGSL)
+  return { bgl0, bgl1, bgl2, layout, module }
+}
+
+/** Character pipelines made so far on a device, keyed `[cache:]kind:format:doubleSided`; they outlive any one kit. */
+const charPipelineMemo = new WeakMap<GPUDevice, Map<string, GPURenderPipeline>>()
+
+function charPipelinesFor(device: GPUDevice): Map<string, GPURenderPipeline> {
+  let map = charPipelineMemo.get(device)
+  if (!map) { map = new Map(); charPipelineMemo.set(device, map) }
+  return map
+}
+
+const charPipelineKey = (kind: 'lit' | 'vel' | 'aux', fmt: GPUTextureFormat, doubleSided: boolean, cached: boolean) =>
+  `${cached ? 'cache:' : ''}${kind}:${fmt}:${doubleSided ? 1 : 0}`
+
+function charPipelineDescriptor(
+  base: Pick<CharBase, 'layout' | 'module'>,
+  kind: 'lit' | 'vel' | 'aux',
+  fmt: GPUTextureFormat,
+  doubleSided: boolean,
+  cached: boolean,
+): GPURenderPipelineDescriptor {
+  const vertex: GPUVertexState = {
+    module: base.module,
+    entryPoint: cached ? 'vs_cached' : 'vs',
+    buffers: [
+      {
+        arrayStride: CHR_STATIC_FLOATS * 4,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x3' },
+          { shaderLocation: 2, offset: 24, format: 'float32x4' },
+          { shaderLocation: 3, offset: 40, format: 'float32x2' },
+        ],
+      },
+      cached ? {
+        arrayStride: 48,
+        attributes: [
+          { shaderLocation: 4, offset: 0, format: 'float32x4' },
+          { shaderLocation: 5, offset: 16, format: 'float32x4' },
+          { shaderLocation: 7, offset: 32, format: 'float32x4' },
+        ],
+      } : {
+        arrayStride: 16,
+        attributes: [
+          { shaderLocation: 4, offset: 0, format: 'uint16x4' },
+          { shaderLocation: 5, offset: 8, format: 'unorm16x4' },
+        ],
+      },
+      { arrayStride: 4, attributes: [{ shaderLocation: 6, offset: 0, format: 'unorm8x4' }] },
+    ],
+  }
+  const targets: GPUColorTargetState[] =
+    kind === 'aux'
+      ? [{ format: VIS_NORMAL_FORMAT }]
+      : kind === 'vel'
+        ? [{ format: fmt }, { format: VELOCITY_FORMAT }]
+        : [{ format: fmt }]
+  return {
+    label: `char-${charPipelineKey(kind, fmt, doubleSided, cached)}`,
+    layout: base.layout,
+    vertex,
+    fragment: {
+      module: base.module,
+      entryPoint: kind === 'aux' ? 'fs_aux' : kind === 'vel' ? 'fs_vel' : 'fs',
+      targets,
+    },
+    primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: doubleSided ? 'none' : 'back' },
+    depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'greater-equal' : 'greater' },
+  }
+}
+
+/**
+ * Compiles the character draw pipelines (lit, velocity and normal-aux, single and double sided) for a scene format and
+ * nothing else: no instance, joint or probe buffers and no textures, so a phone holds the pipeline objects alone (#1878).
+ * Without it each first showed up in play as a `char-lit` or `char-vel` late compile. `skinCache` also warms the variants
+ * drawn once the compute skinning cache is on (desktop with compute); a phone never uses them.
+ */
+export async function warmCharacterPipelines(device: GPUDevice, format: GPUTextureFormat, opts: { readonly skinCache: boolean }): Promise<void> {
+  const base = await charBaseFor(device)
+  const made = charPipelinesFor(device)
+  const jobs: Promise<void>[] = []
+  for (const cached of opts.skinCache ? [false, true] : [false]) {
+    for (const [kind, fmt] of [['lit', format], ['vel', format], ['aux', VIS_NORMAL_FORMAT]] as const) {
+      for (const doubleSided of [false, true]) {
+        const key = charPipelineKey(kind, fmt, doubleSided, cached)
+        if (made.has(key)) continue
+        jobs.push(createRenderPipelineAsync(device, charPipelineDescriptor(base, kind, fmt, doubleSided, cached), { warmPhase: 'first5m' })
+          .then((pipe) => { if (!made.has(key)) made.set(key, pipe) }))
+      }
+    }
+  }
+  await Promise.all(jobs)
+}
+
 interface CharGpuState {
   bgl0: GPUBindGroupLayout
   bgl1: GPUBindGroupLayout
@@ -729,41 +886,7 @@ export function createCharacterRenderer(
     if (gpu) return gpu
     if (gpuInitPromise) return gpuInitPromise
     gpuInitPromise = (async (): Promise<CharGpuState> => {
-      const bgl0 = device.createBindGroupLayout({
-        label: 'char-bgl0',
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        ],
-      })
-      const bgl1 = device.createBindGroupLayout({
-        label: 'char-bgl1',
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
-          { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
-          { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
-          { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-          { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        ],
-      })
-      const bgl2 = device.createBindGroupLayout({
-        label: 'char-bgl2',
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-        ],
-      })
-      const layout = device.createPipelineLayout({ label: 'char-layout', bindGroupLayouts: [bgl0, bgl1, bgl2] })
-      const module = await shader(device, 'characters', CHAR_WGSL)
+      const { bgl0, bgl1, bgl2, layout, module } = await charBaseFor(device)
       if (useCompute && DEVICE !== 'phone') {
         const inputs = device.createBindGroupLayout({ entries: [0, 1, 2].map(binding => ({
           binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' as const },
@@ -876,7 +999,7 @@ export function createCharacterRenderer(
         frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
         group0,
-        pipelines: new Map(),
+        pipelines: charPipelinesFor(device),
       }
       gpu = state
       return state
@@ -967,57 +1090,10 @@ export function createCharacterRenderer(
     fmt: GPUTextureFormat,
     doubleSided: boolean,
   ): GPURenderPipeline {
-    const key = `${cached ? 'cache:' : ''}${kind}:${fmt}:${doubleSided ? 1 : 0}`
+    const key = charPipelineKey(kind, fmt, doubleSided, cached)
     let p = g.pipelines.get(key)
     if (p) return p
-    const vertex: GPUVertexState = {
-      module: g.module,
-      entryPoint: cached ? 'vs_cached' : 'vs',
-      buffers: [
-        {
-          arrayStride: CHR_STATIC_FLOATS * 4,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x3' },
-            { shaderLocation: 1, offset: 12, format: 'float32x3' },
-            { shaderLocation: 2, offset: 24, format: 'float32x4' },
-            { shaderLocation: 3, offset: 40, format: 'float32x2' },
-          ],
-        },
-        cached ? {
-          arrayStride: 48,
-          attributes: [
-            { shaderLocation: 4, offset: 0, format: 'float32x4' },
-            { shaderLocation: 5, offset: 16, format: 'float32x4' },
-            { shaderLocation: 7, offset: 32, format: 'float32x4' },
-          ],
-        } : {
-          arrayStride: 16,
-          attributes: [
-            { shaderLocation: 4, offset: 0, format: 'uint16x4' },
-            { shaderLocation: 5, offset: 8, format: 'unorm16x4' },
-          ],
-        },
-        { arrayStride: 4, attributes: [{ shaderLocation: 6, offset: 0, format: 'unorm8x4' }] },
-      ],
-    }
-    const targets: GPUColorTargetState[] =
-      kind === 'aux'
-        ? [{ format: VIS_NORMAL_FORMAT }]
-        : kind === 'vel'
-          ? [{ format: fmt }, { format: VELOCITY_FORMAT }]
-          : [{ format: fmt }]
-    p = createRenderPipeline(device, {
-      label: `char-${key}`,
-      layout: g.layout,
-      vertex,
-      fragment: {
-        module: g.module,
-        entryPoint: kind === 'aux' ? 'fs_aux' : kind === 'vel' ? 'fs_vel' : 'fs',
-        targets,
-      },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: doubleSided ? 'none' : 'back' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'greater-equal' : 'greater' },
-    }, { warmPhase: 'first5m', allowSync: true })
+    p = createRenderPipeline(device, charPipelineDescriptor(g, kind, fmt, doubleSided, cached), { warmPhase: 'first5m', allowSync: true })
     g.pipelines.set(key, p)
     return p
   }
@@ -2288,7 +2364,6 @@ export function createCharacterRenderer(
         gpu.currJointsBuf.destroy()
         gpu.prevJointsBuf.destroy()
         gpu.giProbeBuf.destroy()
-        gpu.pipelines.clear()
         gpu = null
       }
       gpuInitPromise = null

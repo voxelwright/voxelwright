@@ -231,9 +231,38 @@ const cross = (out: V3, a: Readonly<V3>, b: Readonly<V3>) => set(out, a[1] * b[2
 const unit = (v: V3) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; v[0] /= l; v[1] /= l; v[2] /= l; return v }
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
-export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.sceneFormat, options: CleaveOptions = {}): Promise<Cleave> {
-  const { device } = gpu
-  const reach = options.reach ?? REACH
+interface CleavePipelines {
+  readonly layout: GPUBindGroupLayout
+  readonly ribbonPipe: GPURenderPipeline
+  readonly glintPipe: GPURenderPipeline
+}
+
+/**
+ * The seam and glint pipelines, once a device and scene format (#1878). They were made by `createCleave` after the
+ * loader as `lazy` compiles; the warmup now makes them behind it (`warmCleavePipelines`, no rune atlas) and the tool reuses them.
+ */
+const cleavePipelineMemo = new WeakMap<GPUDevice, Map<string, Promise<CleavePipelines>>>()
+
+function cleavePipelinesFor(device: GPUDevice, format: GPUTextureFormat): Promise<CleavePipelines> {
+  let byFormat = cleavePipelineMemo.get(device)
+  if (!byFormat) { byFormat = new Map(); cleavePipelineMemo.set(device, byFormat) }
+  let made = byFormat.get(format)
+  if (!made) {
+    const building = buildCleavePipelines(device, format)
+    made = building
+    byFormat.set(format, building)
+    // A failed build is forgotten so the next caller can try again.
+    building.catch(() => { if (byFormat.get(format) === building) byFormat.delete(format) })
+  }
+  return made
+}
+
+/** Compiles the cleave pipelines and nothing else (#1878). */
+export async function warmCleavePipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
+  await cleavePipelinesFor(device, format)
+}
+
+async function buildCleavePipelines(device: GPUDevice, format: GPUTextureFormat): Promise<CleavePipelines> {
   const module = await shader(device, 'cleave', CODE)
   const layout = device.createBindGroupLayout({
     entries: [
@@ -250,14 +279,21 @@ export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       vertex: { module, entryPoint: 'ribbonVs', buffers: [{ arrayStride: 20, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }] }] },
       fragment: { module, entryPoint: 'ribbonFs', targets: [{ format, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: keepAlpha } }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    }, { warmPhase: 'lazy' }),
+    }, { warmPhase: 'first5m' }),
     createRenderPipelineAsync(device, {
       label: 'cleave point', layout: pipelineLayout,
       vertex: { module, entryPoint: 'glintVs' },
       fragment: { module, entryPoint: 'glintFs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: keepAlpha } }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    }, { warmPhase: 'lazy' }),
+    }, { warmPhase: 'first5m' }),
   ])
+  return { layout, ribbonPipe, glintPipe }
+}
+
+export async function createCleave(gpu: Gpu, format: GPUTextureFormat = gpu.sceneFormat, options: CleaveOptions = {}): Promise<Cleave> {
+  const { device } = gpu
+  const reach = options.reach ?? REACH
+  const { layout, ribbonPipe, glintPipe } = await cleavePipelinesFor(device, format)
   const atlas = runeAtlas()
   const runeTex = device.createTexture({ label: 'cleave runes', size: [atlas.width, atlas.height], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: runeTex }, atlas.data, { bytesPerRow: atlas.width }, [atlas.width, atlas.height])

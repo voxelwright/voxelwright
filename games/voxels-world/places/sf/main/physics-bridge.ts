@@ -2,6 +2,7 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
+import { createSbvEnsureGate } from './sbv-ensure-gate.ts'
 import { DYNAMIC_SBV_DESC_WORDS, SBV_WORD_BODY_ID, SBV_WORD_POOL_ROOT } from '../../../../../engine/page/dynamic-sbv-desc.ts'
 import { playerImpactSpeed } from '../../../../../engine/page/damage-events.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
@@ -712,7 +713,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Only body IDs with a valid non-zero `pool_root` are drawn by `DynamicSbvRenderer`; unbaked/carved
   // bodies (`pool_root === 0`) keep their accurate `pieces.ts` voxel mesh rendered (Finding #7).
   const sbvDrawnIds = new Set<number>()
-  let sbvEnsureInFlight = false
+  const sbvEnsure = createSbvEnsureGate(() => performance.now())
   let sbvSnapshotGen = 0
   let latestSbvSnapshot: { gen: number; descs: Uint32Array; count: number; posF64?: Float64Array } | null = null
   const clearDynamicSbvState = () => {
@@ -801,18 +802,18 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         // Keep only the single newest snapshot while pipelines warm; never replay a stale snapshot over a newer one!
         latestSbvSnapshot = { gen, descs: descs.slice(), count: sbvCount, posF64: answer.sbvPosF64?.slice() }
         syncSbvPieceFlags(false)
-        if (!sbvEnsureInFlight) {
-          sbvEnsureInFlight = true
+        const ticket = sbvEnsure.begin()
+        if (ticket !== null) {
           const ageAtLaunch = moverAge
           void march.ensureDynamicSbv().then((created) => {
-            sbvEnsureInFlight = false
+            if (!sbvEnsure.settle(ticket, true)) return
             if (!created || !created.ready || moverAge !== ageAtLaunch) return
             if (latestSbvSnapshot && latestSbvSnapshot.gen === sbvSnapshotGen) {
               created.setRawDescriptors(latestSbvSnapshot.descs, latestSbvSnapshot.count, { positionsF64: latestSbvSnapshot.posF64 })
               latestSbvSnapshot = null
               syncSbvPieceFlags(true)
             }
-          }, () => { sbvEnsureInFlight = false })
+          }, () => { sbvEnsure.settle(ticket, false) })
         }
       }
     } else if (sbvDrawnIds.size > 0 || latestSbvSnapshot || (march.dynamicSbv?.count ?? 0) > 0) {
@@ -1709,7 +1710,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       world = next.world
       farModel = next.farModel
       march = next.march
-      sbvEnsureInFlight = false
+      sbvEnsure.reset()
       clearDynamicSbvState()
       if (next.staff) staff = next.staff
       if (next.falling) {
