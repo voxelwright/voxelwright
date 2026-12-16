@@ -1,5 +1,8 @@
-// What a car's nearest reduced mesh does to its colours (#1818), read from the pack's own triangles.
+// What a car's nearest reduced mesh does to its colours and its reflections (#1818), read from the pack's own triangles.
+import { decodeNormalOctSection, octDecode, octFromStored } from '../../page/normal-oct.ts'
+import { downsampleNormals } from '../../sf/husk-pack.mjs'
 import { MM_PER_FINE } from '../../sf/husk-read.mjs'
+import { surfaceNormals } from '../../sf/normal-carry.mjs'
 import { PACK_VERTEX_FLOATS as F } from '../../sf/oracle-diff.mjs'
 
 function area(v, a, b, c) {
@@ -48,4 +51,34 @@ export function lostSwatches(full, near) {
   const kept = sum(near)
   return [...sum(full)].filter(([key, cm2]) => cm2 >= 1 && (kept.get(key) ?? 0) < cm2 / 2)
     .map(([key, cm2]) => `${key}: ${(kept.get(key) ?? 0).toFixed(1)} of ${cm2.toFixed(1)} cm²`)
+}
+
+/** A pack part's stored normal map as unit normals, cut to `side` texels. */
+export function partNormals(part, side) {
+  const { width, height } = part.normalMap, pairs = decodeNormalOctSection(part.normalBytes, width, height)
+  const normals = new Float32Array(width * height * 3)
+  for (let t = 0; t < width * height; t++) normals.set(octDecode(octFromStored(pairs[t * 2]), octFromStored(pairs[t * 2 + 1])), t * 3)
+  return downsampleNormals({ width, height, normals }, side)
+}
+
+/**
+ * The share of the body (by texel) that the near pack shades over 20 degrees away from the full one. Reduction moves the
+ * surface by millimetres, but a corner's leftover normal, or a map read in frames it was not made for, turns whole panels.
+ */
+export function shadingDrift(full, near) {
+  const body = ({ parts, levels }) => {
+    const { vertex, index, frameData: frame } = levels[0].parts.find((p) => p.name === 'outside')
+    return { vertex, index, frame, part: parts.find((p) => p.name === 'outside') }
+  }
+  const a = body(full), b = body(near), map = partNormals(b.part, 0)
+  const fine = partNormals(a.part, map.width)
+  if (fine.width !== map.width || fine.height !== map.height) throw new Error('the two packs need maps of one shape')
+  const x = surfaceNormals(a, fine), y = surfaceNormals(b, map)
+  let seen = 0, off = 0
+  for (let i = 0; i < x.length; i += 3) {
+    if ((!x[i] && !x[i + 1] && !x[i + 2]) || (!y[i] && !y[i + 1] && !y[i + 2])) continue
+    seen++
+    if (x[i] * y[i] + x[i + 1] * y[i + 1] + x[i + 2] * y[i + 2] < Math.cos(Math.PI / 9)) off++
+  }
+  return off / seen
 }

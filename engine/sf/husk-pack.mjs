@@ -38,7 +38,8 @@
 //
 // Phone variant (`--phone` / `{ variant: 'phone' }`, #961): top level L1 (omits L0) and caps every texture at 1024 px
 // so each model's GPU allocation (geometry buffers + full 4-byte-a-texel mip chains) stays within `HUSK_PHONE_MAX_BYTES` (30 MB).
-// A phone has no closer mesh than its L1, so that level gets its own budget and keeps trim colours (#1818, `HUSK_VARIANTS.phone.near`).
+// A phone has no closer mesh than its L1, so that level gets its own budget and keeps trim colours (#1818, `HUSK_VARIANTS.phone.near`),
+// and the normal map is rewritten for the corners it has left (`normal-carry.mjs`).
 //
 //   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone]
 
@@ -47,6 +48,7 @@ import { dirname } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
 import { readPng, readPng16, writePng } from './detail.mjs'
+import { carryNormals } from './normal-carry.mjs'
 import { PACK_VERTEX_FLOATS, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
@@ -303,8 +305,11 @@ export function downsampleNormals({ width, height, normals }, maxSize) {
 }
 
 /** A normal map PNG as the pack keeps it (#976): `{ bytes, meta }`, the `.normalOct` section and the part's `normalMap`. */
-export function packNormalMap(pngBytes, maxSize = 0) {
-  const { width, height, normals } = downsampleNormals(normalsFromPng(pngBytes), maxSize)
+export const packNormalMap = (pngBytes, maxSize = 0) => packNormals(normalsFromPng(pngBytes), maxSize)
+
+/** The same from unit normals `{ width, height, normals }`. */
+export function packNormals(map, maxSize = 0) {
+  const { width, height, normals } = downsampleNormals(map, maxSize)
   const bytes = encodeNormalOctSection(quantiseNormals(normals, width * height), width, height)
   return { bytes, meta: { encoding: NORMAL_OCT_ENCODING, bits: NORMAL_OCT_BITS, width, height } }
 }
@@ -386,7 +391,9 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
       base[base.length - 1].frame = f
       meta.normal = `${p.name}.normalOct`
-      if (!(maxBytes && p === outside)) {
+      // A near level's map waits for the mesh it will be read on.
+      if (spec.near) sections[meta.normal] = null
+      else if (!(maxBytes && p === outside)) {
         const nm = packNormalMap(p.normalPng, capTex)
         sections[meta.normal] = nm.bytes
         meta.normalMap = nm.meta
@@ -456,6 +463,14 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false; m.ranges = []
     }
   }
+  if (spec.near) for (const m of metas) {
+    if (!m.normal) continue
+    const top = `${m.name}.L${levels[0].level}`
+    const near = { vertex: sections[`${top}.vertex`], index: sections[`${top}.index`], frame: sections[`${top}.frame`] }
+    const nm = packNormals(carryNormals(base.find((p) => p.name === m.name), near, normalsFromPng(parts.find((p) => p.name === m.name).normalPng)), capTex)
+    sections[m.normal] = nm.bytes
+    m.normalMap = nm.meta
+  }
   const hasAnyAnimRanges = levels.some((L) => L.parts.some((p) => p.animRanges && p.animRanges.length > 0))
   const header = {
     version: 3, variant, maxTextureSize: capTex || null, source,
@@ -469,7 +484,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
   // Factory pairs go to the static asset store. Fit just the exterior normal map
   // into the remaining bytes, preserving every vertex, colour texel, badge and mask.
   const skin = metas.find(m => m.name === 'outside')
-  if (maxBytes && skin.normal) {
+  if (maxBytes && skin.normal && !spec.near) {
     const { width, height } = pngDimensions(outside.normalPng)
     const side = Math.max(width, height)
     // The octahedral map uses four bytes per pixel. Reserve space for its header.

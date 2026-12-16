@@ -17,11 +17,12 @@ import { furnish, leather } from '../sf/interior-kit.mjs'
 import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../sf/husk-bindings.mjs'
-import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
+import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, normalsFromPng, packHusk, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
+import { carryNormals } from '../sf/normal-carry.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16, writePng } from '../sf/detail.mjs'
 import { assertHoodJoints } from './lib/hood-joint.mjs'
-import { chartJumps, lostSwatches } from './lib/near-trim.mjs'
+import { chartJumps, lostSwatches, shadingDrift } from './lib/near-trim.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
 import { huskDrawPlan, huskDriverDoor } from '../page/husk-view.ts'
 
@@ -796,6 +797,25 @@ const faceSet = (index) => {
   ok(`the phone's nearest mesh: no face across charts and the 2 cm² badge kept; unguarded, ${spanning(loose)} faces span charts and the badge goes`)
 }
 
+// ── The phone's nearest mesh reflects like the full one (#1818): the normal map is carried to the corners that are left ──
+{
+  const { nodes, manifest } = bigCar({ panes: false })
+  // Panels parted by 4 cm grooves with steep walls, a few columns of the grid wide, so a reduced corner often comes from a groove's wall.
+  const gap = (u) => 0.04 * Math.exp(-((((u * 10) % 1 - 0.5) / 0.08) ** 2))
+  nodes[0] = grid('outside', 200, 200, (u, v) => [-2.3 + 4.6 * u, 0.5 + 0.5 * Math.sin(v * Math.PI) - gap(u), -0.9 + 1.8 * v], { basePng: nodes[0].basePng, normalPng: patternPng(512, 512, () => [128, 128, 255, 255]) })
+  const read = readGlbParts(glb(nodes))
+  const desk = decodeHuskPack(packHusk(read, manifest)), shell = desk.parts.find((p) => p.name === 'outside')
+  // Cut until corners stand for more than their own spot, as a whole car is at a phone's budget.
+  const full = { ...shell, frame: shell.frameData, texels: readPng(shell.colourBytes) }
+  const near = buildLevels([full], [{ level: 1, body: 500, trim: 1 }])[0].parts[0]
+  const pack = ({ bytes, meta }) => ({ parts: [{ name: 'outside', normalBytes: bytes, normalMap: meta }], levels: [{ parts: [{ ...near, frameData: near.frame }] }] })
+  const map = normalsFromPng(nodes[0].normalPng)
+  const before = shadingDrift(desk, pack(packNormals(map))), carried = shadingDrift(desk, pack(packNormals(carryNormals(full, near, map))))
+  assert.ok(before > 0.05, `the uncarried map turns panels (${(before * 100).toFixed(1)}%)`)
+  assert.ok(carried < 0.01, `the carried map does not (${(carried * 100).toFixed(1)}%)`)
+  ok(`the phone's nearest mesh shades like the full one: ${(carried * 100).toFixed(2)}% of the body over 20° off, ${(before * 100).toFixed(1)}% with the map not carried`)
+}
+
 // ── Off by default: no import, no draw ──
 {
   const boot = readFileSync(join(here, '../games/voxels-world/places/sf/main/stage-boot.ts'), 'utf8')
@@ -1247,7 +1267,12 @@ const faceSet = (index) => {
     if (pack.header.variant === 'phone') {
       const jumps = chartJumps(pack.levels[0]), full = join(dir, file.replace('.phone.bin', '.bin'))
       assert.ok(jumps.cm2 < 50, `${file}: ${jumps.faces} body faces (${jumps.cm2.toFixed(0)} cm²) draw texels from between two charts`)
-      if (existsSync(full)) assert.deepEqual(lostSwatches(decodeHuskPack(readFileSync(full)).levels[0], pack.levels[0]), [], `${file}: trim colours`)
+      if (existsSync(full)) {
+        const desk = decodeHuskPack(readFileSync(full)), drift = shadingDrift(desk, pack)
+        assert.deepEqual(lostSwatches(desk.levels[0], pack.levels[0]), [], `${file}: trim colours`)
+        // A pack at 3.3% drew a grey patch over the fuel door; one at 0.4% showed no such patch.
+        assert.ok(drift < 0.01, `${file}: ${(drift * 100).toFixed(1)}% of the body shades over 20° off the desktop pack`)
+      }
     }
     // An uncut car (#1002) is one sealed body with its glass in the mask map: no cabin until its interior part comes.
     assert.ok(kinds.includes('paint') && (kinds.includes('cabin') || !kinds.includes('glass')), `${file}: outside, and a cabin behind cut panes`)
