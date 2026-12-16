@@ -14,6 +14,7 @@ import { createTubeLights } from '../tube-lights.ts'
 import { createWorkbenchKnobs } from '../workbench-knobs.ts'
 import { WIRE_SHADOW_UNIFORM_BYTES } from '../march-shade-wgsl.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES } from '../wind-field.ts'
+import { fittedAllocationSize } from '../target-fit.ts'
 
 /** Shared by the march and the storefront pass before the sky tables are ready. */
 export function createSkyShFallback(device: GPUDevice) {
@@ -66,6 +67,17 @@ export function createAuxCache<T>(
       if (n > 0) pins.set(item, n)
       else pins.delete(item)
     },
+    evict(item: T): boolean {
+      if (isProtected(item)) return false
+      for (const [k, v] of kept) {
+        if (v === item) {
+          kept.delete(k)
+          destroy(v)
+          return true
+        }
+      }
+      return false
+    },
     get size(): number { return kept.size },
     has(size: readonly [number, number]): boolean {
       return kept.has(`${Math.max(1, size[0])}x${Math.max(1, size[1])}`)
@@ -102,8 +114,9 @@ export function restirPackedLayers(st: MarchState, w: number, h: number) {
 export function ensureRestirPacked(st: MarchState, w: number, h: number): GPUTexture {
   if (!st.restirPackedTex || st.restirPackedW < w || st.restirPackedH < h) {
     st.restirPackedTex?.destroy()
-    st.restirPackedW = Math.max(st.restirPackedW, w)
-    st.restirPackedH = Math.max(st.restirPackedH, h)
+    const { size } = fittedAllocationSize([st.restirPackedW, st.restirPackedH], [w, h])
+    st.restirPackedW = size[0]
+    st.restirPackedH = size[1]
     st.restirPackedTex = st.device.createTexture({
       label: 'march-restir-packed',
       size: [st.restirPackedW, st.restirPackedH, 2],
@@ -139,13 +152,16 @@ export function rebuildShadeBind1(st: MarchState) {
 
 export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
   if (st.marchDestroyed || !st.gtaoWanted || !st.hasCompute || st.behind || st.gtaoGrowing || st.gtaoFailed) return
+  if (needW < 16 || needH < 16) return
   if (st.gtaoPass && needW <= st.gtaoMax[0] && needH <= st.gtaoMax[1]) return
-  const nextMax: [number, number] = [Math.max(st.gtaoMax[0], needW), Math.max(st.gtaoMax[1], needH)]
-  st.gtaoGrowing = import('../gtao.ts')
+  const { size } = fittedAllocationSize(st.gtaoPass ? st.gtaoMax : [0, 0], [needW, needH])
+  const nextMax: [number, number] = [Math.max(16, size[0]), Math.max(16, size[1])]
+  const gen = st.gtaoGen
+  const p = import('../gtao.ts')
     .then(({ createGtao }) => createGtao(st.device, nextMax, { halfRes: true, temporal: st.taaMetaOn, visInput: true, skipPrivateRaw: true }))
     .then(
       (nextPass) => {
-        if (st.marchDestroyed) { nextPass.destroy(); return }
+        if (st.marchDestroyed || gen !== st.gtaoGen) { nextPass.destroy(); return }
         const oldPass = st.gtaoPass
         st.gtaoPass = nextPass
         st.gtaoMax = nextMax
@@ -156,16 +172,21 @@ export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
           else oldPass.destroy()
         }
       },
-      (error: unknown) => { st.gtaoFailed = true; console.error('GTAO init/resize failed', error); void noteLazyFailure('GTAO', error) },
-    ).finally(() => { st.gtaoGrowing = null })
+      (error: unknown) => {
+        if (st.marchDestroyed || gen !== st.gtaoGen) return
+        st.gtaoFailed = true; console.error('GTAO init/resize failed', error); void noteLazyFailure('GTAO', error)
+      },
+    ).finally(() => { if (st.gtaoGrowing === p) st.gtaoGrowing = null })
+  st.gtaoGrowing = p
 }
 
 export function ensureHalfGbufTextures(st: MarchState, w: number, h: number) {
   const needHalfW = Math.max(1, (w + 1) >> 1)
   const needHalfH = Math.max(1, (h + 1) >> 1)
   if (needHalfW <= st.halfAllocW && needHalfH <= st.halfAllocH && st.halfDepthTex && st.halfVelTex && st.halfMatTex && st.halfAlbedoTex) return
-  st.halfAllocW = Math.max(st.halfAllocW, needHalfW)
-  st.halfAllocH = Math.max(st.halfAllocH, needHalfH)
+  const { size } = fittedAllocationSize([st.halfAllocW, st.halfAllocH], [needHalfW, needHalfH])
+  st.halfAllocW = size[0]
+  st.halfAllocH = size[1]
   st.halfDepthTex?.destroy()
   st.halfVelTex?.destroy()
   st.halfMatTex?.destroy()
@@ -184,8 +205,9 @@ export function ensureHalfGbufTextures(st: MarchState, w: number, h: number) {
 export function ensureVisTextures(st: MarchState, w: number, h: number) {
   const needW = Math.max(1, w), needH = Math.max(1, h)
   if (needW <= st.visAllocW && needH <= st.visAllocH && st.beamTex && st.vis0Tex && st.vis1Tex) return
-  st.visAllocW = Math.max(st.visAllocW, needW)
-  st.visAllocH = Math.max(st.visAllocH, needH)
+  const { size } = fittedAllocationSize([st.visAllocW, st.visAllocH], [needW, needH])
+  st.visAllocW = size[0]
+  st.visAllocH = size[1]
   const bw = Math.max(1, Math.ceil(st.visAllocW / 4))
   const bh = Math.max(1, Math.ceil(st.visAllocH / 4))
   st.beamTex?.destroy()
@@ -252,8 +274,9 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
     st.visEdgeBind1 = null
   }
   if (needW > st.coarseAllocW || needH > st.coarseAllocH || !st.vis0CoarseTex || !st.vis1CoarseTex) {
-    st.coarseAllocW = Math.max(st.coarseAllocW, needW)
-    st.coarseAllocH = Math.max(st.coarseAllocH, needH)
+    const { size } = fittedAllocationSize([st.coarseAllocW, st.coarseAllocH], [needW, needH])
+    st.coarseAllocW = size[0]
+    st.coarseAllocH = size[1]
     st.vis0CoarseTex?.destroy()
     st.vis1CoarseTex?.destroy()
     st.vis0CoarseTex = st.device.createTexture({ label: 'march-vis0-coarse', size: [st.coarseAllocW, st.coarseAllocH], format: 'rgba32uint', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
@@ -533,8 +556,9 @@ export function ensureReflTextures(st: MarchState, w: number, h: number, activeR
   }
   if (!st.reflHistTex || !st.reflMetaTex || needW > st.reflAllocW || needH > st.reflAllocH) {
     const hadTex = st.reflHistTex !== null
-    st.reflAllocW = Math.max(st.reflAllocW, needW)
-    st.reflAllocH = Math.max(st.reflAllocH, needH)
+    const { size } = fittedAllocationSize([st.reflAllocW, st.reflAllocH], [needW, needH])
+    st.reflAllocW = size[0]
+    st.reflAllocH = size[1]
     if (st.reflHistTex) { st.reflHistTex[0].destroy(); st.reflHistTex[1].destroy() }
     if (st.reflMetaTex) { st.reflMetaTex[0].destroy(); st.reflMetaTex[1].destroy() }
     const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING
@@ -792,4 +816,51 @@ export function createFallbacks(st: MarchState): void {
   st.lastBrickSurfaceBuf = null
   st.extWindField = null
   st.visBind0Cache = new WeakMap<GPUTextureView, GPUBindGroup>()
+}
+
+/**
+ * Releases all screen-sized GPU targets owned by the marcher (vis0/vis1/beam, coarse vis + edge list, half G-buffer,
+ * aux MRT cache, GTAO, split reflection history, packed ReSTIR array, and transient render-graph pool) while leaving
+ * pipelines, world bindings, and 1x1 fallback placeholders intact so the next draw recreates them cleanly (#1733).
+ */
+export function releaseScreenTargets(st: MarchState): void {
+  if (st.marchDestroyed) return
+  st.gtaoGen++
+  st.gtaoGrowing = null
+  const safe = (fn: () => void) => { try { fn() } catch { /* already destroyed or device lost */ } }
+  if (st.gtaoPass) { safe(() => st.gtaoPass!.destroy()); st.gtaoPass = null }
+  st.gtaoMax = [0, 0]
+  // Reset shade bind-group views to 1x1 fallbacks BEFORE destroying textures and rebuilding shadeBind1,
+  // so no bind group can retain a destroyed ReSTIR, half-geom, or transient GI view if those passes skip a frame (#1733).
+  st.boundGiView = st.zeroHalfView
+  st.boundRestirView = st.zeroHalfArrayView
+  st.halfGeomView = null
+  if (st.restirPackedTex) { safe(() => st.restirPackedTex!.destroy()); st.restirPackedTex = null; st.restirPackedView = null }
+  st.restirPackedW = 0; st.restirPackedH = 0
+  if (st.vis0CoarseTex) { safe(() => st.vis0CoarseTex!.destroy()); st.vis0CoarseTex = null; st.vis0CoarseView = null }
+  if (st.vis1CoarseTex) { safe(() => st.vis1CoarseTex!.destroy()); st.vis1CoarseTex = null; st.vis1CoarseView = null }
+  if (st.edgeListBuf) { safe(() => st.edgeListBuf!.destroy()); st.edgeListBuf = null }
+  st.coarseAllocW = 0; st.coarseAllocH = 0; st.edgeListCapPixels = 0
+  st.visCoarseBind1 = null; st.visFlatBind1 = null; st.visEdgeBind1 = null
+  for (const tex of [st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex]) {
+    if (tex) safe(() => tex.destroy())
+  }
+  st.halfDepthTex = null; st.halfVelTex = null; st.halfMatTex = null; st.halfAlbedoTex = null
+  st.halfAllocW = 0; st.halfAllocH = 0
+  if (st.reflHistTex) { safe(() => st.reflHistTex![0].destroy()); safe(() => st.reflHistTex![1].destroy()); st.reflHistTex = null; st.reflHistView = null }
+  if (st.reflMetaTex) { safe(() => st.reflMetaTex![0].destroy()); safe(() => st.reflMetaTex![1].destroy()); st.reflMetaTex = null; st.reflMetaView = null }
+  if (st.reflListBuf) { safe(() => st.reflListBuf!.destroy()); st.reflListBuf = null }
+  st.reflAllocW = 0; st.reflAllocH = 0; st.reflListCap = 0; st.reflNeedsReset = true
+  st.reflClassifyBind1 = null; st.reflTraceBind1 = null; st.reflDenoiseBind1 = null
+  st.visAllocW = 0; st.visAllocH = 0
+  ensureVisTextures(st, 1, 1)
+  st.lastRenderW = 0; st.lastRenderH = 0; st.lastAllocW = 0; st.lastAllocH = 0
+  st.auxCache.destroyAll((gone) => {
+    safe(() => gone.panes.destroy())
+    safe(() => gone.velocity.destroy())
+    safe(() => gone.visNormal.destroy())
+  })
+  st.lastAux = auxFor(st, [1, 1])
+  st.auxCache.setActive(st.lastAux)
+  st.marchGraph.releaseAll()
 }

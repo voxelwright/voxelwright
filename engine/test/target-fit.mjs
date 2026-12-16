@@ -1,25 +1,27 @@
-// How often the screen targets grow when a phone is turned (#1733, engine/page/target-fit.ts).
+// How screen targets size at boot and re-fit when a phone is turned (#1733, engine/page/target-fit.ts).
 //
 //   node engine/test/target-fit.mjs
 //
-// The owner's iPhone (826x378 CSS at dpr 2 drawn, `med`, scale 0.59) died turned while riding. Measured in headless
-// Chrome at `med` (canvas 1652x756): one turn grew every screen target twice (to 1652x1569, then 1652x1652), texture
-// bytes 142 -> 335 MB. The old rule grew to this frame's size: once for every size iOS passes through while it turns,
-// and again for every governor step up after it. The new one grows once, to the tier's largest scale, after the size
-// holds still.
+// The owner's iPhone (440x764 portrait <-> 826x378 landscape, `med`, pinned scale 0.67, report
+// fb-20261216-032626Z-ea654d49) died inside `targets_grown` ({from:[880,1528], to:[1107,1528]}):
+//   1. Boot allocated 1.0x (880x1528) despite pinned 0.67x (590x1024).
+//   2. Per-axis max growth turned landscape 1107x507 into a 1107x1528 union square (3.0x pixel bloat)
+//      and TAA 1652x756 into a 1652x1528 square (2.0x pixel bloat), spiking past iOS's 2 GB jetsam ceiling.
+// The fixed rule uses `growScaleFor` at boot and on resize, holds still for RESIZE_SETTLE_MS, and re-fits
+// both axes (`refit: true`) whenever a union square would exceed the exact target area by > REFIT_UNION_RATIO.
 import assert from 'node:assert/strict'
-import { RESIZE_SETTLE_MS, growScaleFor, planTargetFit } from '../page/target-fit.ts'
+import { REFIT_UNION_RATIO, RESIZE_SETTLE_MS, fittedAllocationSize, growScaleFor, planTargetFit } from '../page/target-fit.ts'
 import { BUDGETS } from '../page/bay.ts'
 import { NOTABLE_CRASH_EVENTS } from '../page/recorder/recovery-probe.ts'
 
 const ALLOC_SCALE = BUDGETS.phone.maxRenderScale // what graphics-settings.ts allocates for (`allocScale`)
 
-/** What a growth allocates for, as graphics-settings.ts `fit` asks it: steered by default, at the governor's ceiling. */
+/** What boot and growth allocate for, as graphics-settings.ts `fitOrDrain` asks it. */
 const newCap = (canvas, e) => {
   const s = growScaleFor({ pinned: !!e.pinned, scale: e.scale, governorMax: e.governorMax ?? ALLOC_SCALE, allocScale: e.allocScale ?? ALLOC_SCALE })
   return [Math.round(canvas[0] * s), Math.round(canvas[1] * s)]
 }
-/** The cap before the review of #1733: the budget's largest scale, pinned or not. */
+/** The old boot/growth cap: the budget's largest scale, pinned or not. */
 const oldCap = (canvas, e) => {
   const s = Math.max(e.allocScale ?? ALLOC_SCALE, e.scale)
   return [Math.round(canvas[0] * s), Math.round(canvas[1] * s)]
@@ -27,19 +29,31 @@ const oldCap = (canvas, e) => {
 
 /** The rule before #1733 (graphics-settings.ts `fit`): grow to the size drawn this frame, at once. */
 const oldPlan = ({ draw, alloc }) => (draw[0] > alloc[0] || draw[1] > alloc[1])
-  ? { grow: [Math.max(draw[0], alloc[0]), Math.max(draw[1], alloc[1])], draw, settling: false }
-  : { grow: null, draw, settling: false }
+  ? { grow: [Math.max(draw[0], alloc[0]), Math.max(draw[1], alloc[1])], draw, settling: false, refit: false }
+  : { grow: null, draw, settling: false, refit: false }
+
+/** The union-square rule from the first #1733 pass: settled once, but grew per-axis max into a square. */
+const unionPlan = ({ draw, alloc, cap, sinceResizeMs }) => {
+  if (draw[0] <= alloc[0] && draw[1] <= alloc[1]) return { grow: null, draw, settling: false, refit: false }
+  if (sinceResizeMs < RESIZE_SETTLE_MS) {
+    const k = Math.min(alloc[0] / draw[0], alloc[1] / draw[1])
+    return { grow: null, draw: [Math.max(1, Math.floor(draw[0] * k)), Math.max(1, Math.floor(draw[1] * k))], settling: true, refit: false }
+  }
+  return { grow: [Math.max(alloc[0], cap[0], draw[0]), Math.max(alloc[1], cap[1], draw[1])], draw, settling: false, refit: false }
+}
 
 /**
- * Frames every 16 ms through `timeline` (canvas device px and governor scale by time); returns the growths and the
- * largest draw seen outside the allocation.
+ * Frames every 16 ms through `timeline` (canvas device px and governor scale by time); returns the growths,
+ * peak allocated pixel count, and largest draw seen outside the allocation.
  */
-function run(plan, timeline, endMs, capFor = newCap) {
+function run(plan, timeline, endMs, capFor = newCap, bootCapFor = capFor) {
   const at = (t) => { let cur = timeline[0]; for (const e of timeline) if (e.t <= t) cur = e; return cur }
   let canvas = at(0).canvas, changedAt = -Infinity
   const first = at(0)
-  // (The first allocation is at the budget's largest scale, as `fit` makes it.)
-  let alloc = [Math.round(first.canvas[0] * Math.max(first.allocScale ?? ALLOC_SCALE, first.scale)), Math.round(first.canvas[1] * Math.max(first.allocScale ?? ALLOC_SCALE, first.scale))]
+  const bootDraw = [Math.round(first.canvas[0] * first.scale), Math.round(first.canvas[1] * first.scale)]
+  const bootC = bootCapFor(first.canvas, first)
+  let alloc = [Math.max(bootDraw[0], bootC[0]), Math.max(bootDraw[1], bootC[1])]
+  let peakPixels = alloc[0] * alloc[1]
   const growths = []
   let overflow = 0
   for (let t = 0; t <= endMs; t += 16) {
@@ -49,10 +63,14 @@ function run(plan, timeline, endMs, capFor = newCap) {
     const c = capFor(canvas, e)
     const cap = [Math.max(draw[0], c[0]), Math.max(draw[1], c[1])]
     const p = plan({ draw, alloc, cap, sinceResizeMs: t - changedAt })
-    if (p.grow) { growths.push({ t, to: p.grow }); alloc = [...p.grow] }
+    if (p.grow) {
+      growths.push({ t, to: p.grow, refit: Boolean(p.refit) })
+      alloc = [...p.grow]
+      peakPixels = Math.max(peakPixels, alloc[0] * alloc[1])
+    }
     if (p.draw[0] > alloc[0] || p.draw[1] > alloc[1]) overflow++
   }
-  return { growths, alloc, overflow }
+  return { growths, alloc, peakPixels, overflow }
 }
 
 const LAND = [1652, 756], PORT = [756, 1652]
@@ -73,42 +91,68 @@ assert.equal(ALLOC_SCALE, 1, 'the phone budget allocates for a full-scale frame 
 const before = run(oldPlan, turn, 4000, oldCap)
 assert.ok(before.growths.length >= 3, `old rule grows ${before.growths.length} times in one turn`)
 
-// The new rule: one growth, after the size holds still, to the tier's largest scale; nothing drawn outside it.
+// The new rule: one refit once the size holds still, exact portrait cap (no union square), and zero governor reallocs.
 const after = run(planTargetFit, turn, 4000)
-assert.equal(after.growths.length, 1, `one growth a turn: ${JSON.stringify(after.growths)}`)
-assert.ok(after.growths[0].t >= 700 + RESIZE_SETTLE_MS, `grew at ${after.growths[0].t} ms, before the size held still`)
-// (Wider than the governor's ceiling across, the first allocation's full scale; as tall as its ceiling in portrait.)
-assert.deepEqual(after.alloc, [LAND[0], Math.round(PORT[1] * 0.67)])
+assert.equal(after.growths.length, 1, `one refit a turn: ${JSON.stringify(after.growths)}`)
+assert.ok(after.growths[0].t >= 700 + RESIZE_SETTLE_MS, `refit at ${after.growths[0].t} ms, before the size held still`)
+assert.equal(after.growths[0].refit, true, 'orientation flip marks refit=true so downstream targets re-fit instead of union-growing')
+assert.deepEqual(after.alloc, [Math.round(PORT[0] * 0.67), Math.round(PORT[1] * 0.67)])
 assert.equal(after.overflow, 0, 'a frame was drawn larger than what is allocated')
 
-// Ten turns back and forth: memory flat after the first.
-const flips = [{ t: 0, canvas: LAND, scale: 0.59 }]
-for (let i = 0; i < 10; i++) flips.push({ t: 1000 + i * 1000, canvas: i % 2 ? LAND : PORT, scale: 0.59 })
-const ten = run(planTargetFit, flips, 12000)
-assert.equal(ten.growths.length, 1, `ten turns grow ${ten.growths.length} times`)
+// Exact reproduction of report fb-20261216-032626Z-ea654d49 (iPhone portrait 880x1528 -> landscape 1652x756, pinned 0.67).
+const PHONE_PORT = [880, 1528]
+const crashTurn = [
+  { t: 0, canvas: PHONE_PORT, scale: 0.67, pinned: true },
+  { t: 500, canvas: [1248, 1154], scale: 0.67, pinned: true },
+  { t: 600, canvas: LAND, scale: 0.67, pinned: true },
+]
+const prevUnion = run(unionPlan, crashTurn, 2000, newCap, oldCap)
+assert.deepEqual(prevUnion.alloc, [1107, 1528], 'previous union rule bloated portrait->landscape to 1107x1528 (3.0x landscape area)')
+const fixedCrash = run(planTargetFit, crashTurn, 2000)
+assert.equal(fixedCrash.growths.length, 1)
+assert.equal(fixedCrash.growths[0].refit, true)
+assert.deepEqual(fixedCrash.alloc, [1107, 507], 'fixed rule allocates exact landscape 1107x507 (no 1107x1528 union square)')
+assert.ok(fixedCrash.peakPixels <= 610_000, `peak pixels stay <= 610k (got ${fixedCrash.peakPixels} vs old ${prevUnion.peakPixels})`)
 
-// A pinned (manual) scale grows to itself, not to the budget's ceiling (review of #1733: 4x the pixels on a desk).
+// Ten turns back and forth: peak allocated pixels stay flat at single-orientation size (never square-bloating).
+const flips = [{ t: 0, canvas: LAND, scale: 0.59, pinned: true }]
+for (let i = 0; i < 10; i++) flips.push({ t: 1000 + i * 1000, canvas: i % 2 ? LAND : PORT, scale: 0.59, pinned: true })
+const ten = run(planTargetFit, flips, 12000)
+const singleOrientPx = Math.round(LAND[0] * 0.59) * Math.round(LAND[1] * 0.59)
+assert.equal(ten.peakPixels, singleOrientPx, `ten turns keep peak allocated pixels flat at single-orientation ${singleOrientPx} (got ${ten.peakPixels})`)
+assert.equal(ten.growths.length, 10, 'each settled orientation flip re-fits once without intermediate-size thrashing')
+assert.equal(ten.overflow, 0)
+
+// A pinned (manual) scale allocates to itself on desktop too (no 4x over-allocation on 4K resize).
 const desk = [{ t: 0, canvas: [1280, 720], scale: 0.5, pinned: true }, { t: 100, canvas: [3840, 2160], scale: 0.5, pinned: true }]
 assert.deepEqual(run(planTargetFit, desk, 1000).alloc, [1920, 1080], 'pinned 50%, 1280x720 -> 3840x2160')
 assert.deepEqual(run(planTargetFit, desk, 1000, oldCap).alloc, [3840, 2160], 'the old cap grew to the full scale')
-const pinnedTurn = [{ t: 0, canvas: LAND, scale: 0.59, pinned: true }, { t: 100, canvas: PORT, scale: 0.59, pinned: true }]
-assert.deepEqual(run(planTargetFit, pinnedTurn, 1000).alloc, [1652, 975], 'pinned 59%, a phone turned')
-assert.deepEqual(run(planTargetFit, pinnedTurn, 1000, oldCap).alloc, [1652, 1652], 'the old cap grew to a square')
-// Steered with no lower ceiling: the governor may climb to the full scale, so the turn grows to it, once.
+
+// Steered with no lower ceiling: portrait turn re-fits to full-scale portrait (756x1652), never 1652x1652 square.
 const steeredTurn = [{ t: 0, canvas: LAND, scale: 0.59 }, { t: 100, canvas: PORT, scale: 0.59 }, { t: 1500, canvas: PORT, scale: 1 }]
 const steered = run(planTargetFit, steeredTurn, 3000)
 assert.equal(steered.growths.length, 1)
-assert.deepEqual(steered.alloc, [1652, 1652])
+assert.deepEqual(steered.alloc, PORT)
+
+// Shared `fittedAllocationSize` rule (used by TAA, march, glow, optics):
+// - portrait -> landscape TAA canvas flips to exact 1652x756 (not 1652x1528 union square)
+assert.deepEqual(fittedAllocationSize([880, 1528], [1652, 756]), { size: [1652, 756], refit: true })
+// - minor address-bar / window wiggle stays grow-only (union/exact <= REFIT_UNION_RATIO)
+const minor = fittedAllocationSize([1200, 720], [1250, 700])
+assert.equal(minor.refit, false)
+assert.deepEqual(minor.size, [1250, 720])
+assert.ok((1250 * 720) / (1250 * 700) <= REFIT_UNION_RATIO)
 
 // Settling keeps the frame's shape: it is drawn smaller inside the allocation, not squashed.
 const settling = planTargetFit({ draw: [446, 975], alloc: [1107, 507], cap: [507, 1107], sinceResizeMs: 50 })
 assert.equal(settling.grow, null)
+assert.equal(settling.refit, false)
 assert.ok(settling.settling && settling.draw[0] <= 1107 && settling.draw[1] <= 507)
 assert.ok(Math.abs(settling.draw[0] / settling.draw[1] - 446 / 975) < 0.01, 'aspect kept while settling')
 // A size that fits needs nothing.
-assert.deepEqual(planTargetFit({ draw: [400, 300], alloc: [500, 400], cap: [500, 400], sinceResizeMs: 0 }), { grow: null, draw: [400, 300], settling: false })
+assert.deepEqual(planTargetFit({ draw: [400, 300], alloc: [500, 400], cap: [500, 400], sinceResizeMs: 0 }), { grow: null, draw: [400, 300], settling: false, refit: false })
 
 // The crash box hears a resize and a growth (written at once, so `last:` names them if the tab dies there).
 assert.ok(NOTABLE_CRASH_EVENTS.has('resize') && NOTABLE_CRASH_EVENTS.has('targets_grown'), 'crash box records resize and targets_grown')
 
-console.log(`target-fit: ok (old rule ${before.growths.length} growths a turn, new 1; ten turns 1)`)
+console.log(`target-fit: ok (old rule ${before.growths.length} growths a turn, new 1 refit; crash turn peak ${Math.round(prevUnion.peakPixels / 1000)}k -> ${Math.round(fixedCrash.peakPixels / 1000)}k px)`)

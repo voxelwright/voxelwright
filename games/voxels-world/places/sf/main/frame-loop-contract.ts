@@ -131,6 +131,12 @@ export interface FrameLoopDeps {
   readonly getScale: () => number
   readonly getFlags: () => number
   readonly fit: () => Offscreen
+  /** Fits screen targets or returns null for ~1 frame while draining the GPU queue on phone orientation flips (#1733). */
+  readonly fitOrDrain?: (allowDrain: boolean) => Offscreen | null
+  /** Releases offscreen & downstream screen-sized GPU targets when backgrounded on phone (#1733). */
+  readonly releaseScreenTargets?: () => void
+  /** True on phone-tier devices (gates aggressive background GPU target trim and orientation queue drain, #1733). */
+  readonly phone?: boolean
   readonly steer: (budget: number, gap: number, calm?: boolean, heldMs?: number, arriving?: boolean, workMs?: number) => void
   readonly shedding: (step: QualityStep) => boolean
   readonly fixedGpuMs: () => number
@@ -194,6 +200,7 @@ export interface FrameLoopDeps {
   readonly getPillars: () => PillarsLoop | null
   readonly getMapSys: () => MapSystem | null
   readonly getSettingsOpen: () => boolean
+  readonly getFeedback?: () => { readonly isOpen: boolean; readonly isCapturing: boolean } | null
   readonly getTelemetry: () => Recorder | null
   readonly report: Pick<Report, 'notes'>
   readonly isMainSurveyReady: () => boolean

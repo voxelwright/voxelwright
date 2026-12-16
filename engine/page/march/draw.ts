@@ -101,9 +101,9 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   const w = Math.max(1, to.size[0]), h = Math.max(1, to.size[1])
 
   let runGtao = false
-  if (st.gtaoWanted && !podiumFast && runCompute && st.gtaoPass && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
-    if (allocSize[0] <= st.gtaoMax[0] && allocSize[1] <= st.gtaoMax[1]) runGtao = true
-    else ensureGtaoSize(st, allocSize[0], allocSize[1])
+  if (st.gtaoWanted && !podiumFast && runCompute && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
+    if (st.gtaoPass && allocSize[0] <= st.gtaoMax[0] && allocSize[1] <= st.gtaoMax[1]) runGtao = true
+    else if (st.gtaoPass || st.secondaryWarmStarted || !st.deferNonCritical) ensureGtaoSize(st, allocSize[0], allocSize[1])
   }
   // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) while GTAO warms
   // (reading `gtaoFallbackView` = 1.0 when `runGtao` is false) and when shadows are off or FLAT is set.
@@ -370,8 +370,15 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
   }
 
+  const prevMainAux = !isReadback ? st.lastAux : null
   const aux = isReadback ? st.lastAux : auxFor(st, allocSize)
-  if (!isReadback) { st.lastAux = aux; st.auxCache.setActive(aux) }
+  if (!isReadback) {
+    st.lastAux = aux
+    st.auxCache.setActive(aux)
+    if (st.isPhone && prevMainAux && prevMainAux !== aux && prevMainAux.panes.width * prevMainAux.panes.height > 1) {
+      st.auxCache.evict(prevMainAux)
+    }
+  }
   const jx = isReadback ? 0 : (extra?.jitter?.[0] ?? 0)
   const jy = isReadback ? 0 : (extra?.jitter?.[1] ?? 0)
   const aoW = runGtao ? Math.max(1, (w + 1) >> 1) : 1

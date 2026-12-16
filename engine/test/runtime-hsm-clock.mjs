@@ -220,6 +220,16 @@ await check('all 6 pause reasons are independently owned and never clobber each 
   hsm.setPauseReason('opaque-map', false)
   assert.equal(hsm.simPaused, false)
 
+  // Feedback modal pauses rendering & audio independently so typing stays at 60 fps (#1733).
+  hsm.setPauseReason('feedback', true)
+  assert.equal(hsm.renderPaused, true)
+  assert.equal(hsm.simPaused, true)
+  assert.equal(hsm.audioPaused, true)
+  assert.equal(hsm.frameSuspended, false)
+  hsm.setPauseReason('feedback', false)
+  assert.equal(hsm.renderPaused, false)
+  assert.equal(hsm.simPaused, false)
+
   // Device loss is terminal over all states.
   hsm.setPauseReason('lost', true)
   assert.equal(hsm.activity, 'lost')

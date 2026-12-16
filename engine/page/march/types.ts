@@ -447,6 +447,8 @@ export interface Marcher {
   moon: Moon
   /** Latest Render Graph transient VRAM aliasing & pass-merge telemetry (#1495). */
   renderGraphStats(): RenderGraphStats
+  /** Destroys screen-sized targets (vis/aux/GTAO/reflections/transient pool) so orientation flips or background hides avoid overlapping VRAM (#1733). */
+  releaseScreenTargets(): void
   /** Releases all GPU buffers, textures, render graph pools, and sub-passes owned by the marcher (#1495). */
   destroy(): void
   /** Active stylised look theme (`'natural'` default, loaded from saved preference). */

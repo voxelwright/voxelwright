@@ -227,6 +227,8 @@ export interface GraphicsSettingsDeps {
   readonly onUpscaleModeChanged?: (mode: UpscaleMode) => void
   /** Propagates Track C character PBR LOD tier (`'low' | 'med' | 'high'`) to `characters.ts` (#1600). */
   readonly onCharPbrLod?: (lod: CharPbrLod) => void
+  /** Releases downstream screen-sized targets (march, TAA, glow, far) before an orientation re-fit or background hide (#1733). */
+  readonly onReleaseScreenTargets?: () => void
 }
 
 export interface GraphicsSettingsController {
@@ -262,6 +264,10 @@ export interface GraphicsSettingsController {
   shedding(step: QualityStep): boolean
   setVehiclePreview(active: boolean): void
   fit(): Offscreen
+  /** Fits or reallocates screen targets; on phone orientation flips, destroys old targets and returns `null` for ~1 frame while the GPU queue drains (#1733). */
+  fitOrDrain(allowDrain: boolean): Offscreen | null
+  /** Releases the offscreen HDR target and all downstream screen-sized targets (recreated lazily on next frame, #1733). */
+  releaseScreenTargets(): void
   setWindowEffect(mode: WindowEffect, keep?: boolean): void
   steered(): boolean
   keepResolution(): void
@@ -417,12 +423,40 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   let laidChangedAt = -Infinity
   let fitW = 1
   let fitH = 1
+  let drainingTargets = false
+  let drainGen = 0
   const fitSize: [number, number] = [1, 1]
   const fitGrow: [number, number] = [1, 1]
   const fitCap: [number, number] = [1, 1]
   const fitInit: [number, number] = [1, 1]
 
-  const fit = (): Offscreen => {
+  const releaseScreenTargets = (): void => {
+    target?.destroy()
+    target = null
+    deps.onReleaseScreenTargets?.()
+  }
+
+  const clearDrain = (): void => {
+    drainGen++
+    drainingTargets = false
+  }
+  const startTargetDrain = (): void => {
+    const q = device.queue
+    if (!q || typeof q.onSubmittedWorkDone !== 'function') return
+    clearDrain()
+    const gen = drainGen
+    drainingTargets = true
+    const finish = () => {
+      if (gen !== drainGen) return
+      drainingTargets = false
+    }
+    // Keep allocation blocked until submitted GPU work actually completes (or device-loss recovery calls `clearDrain`),
+    // so a stalled GPU never holds both orientations' targets simultaneously (#1733).
+    void q.onSubmittedWorkDone().then(finish, finish)
+  }
+
+  const fitOrDrain = (allowDrain: boolean): Offscreen | null => {
+    if (allowDrain && drainingTargets) return null
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.
     // On `min` / `igpu`, `activeMaxCanvasPixels` caps the backing store so the display compositor upscales for free, #811.)
     const dpr = Math.min(devicePixelRatio || 1, 2)
@@ -446,7 +480,6 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     // it: the swapchain and what follows the canvas (TAA history, interpolation) are made once a turn, #1733.)
     const holding = target !== null && canvas.width > 1 && performance.now() - laidChangedAt < RESIZE_SETTLE_MS
     const w = holding ? canvas.width : fitW, h = holding ? canvas.height : fitH
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     fitSize[0] = Math.max(1, Math.round(w * scale))
     fitSize[1] = Math.max(1, Math.round(h * scale))
     // (`engine.off` `targetFit`: the targets allocated at the size drawn, to cost the allocation in one page. They are
@@ -454,36 +487,51 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const fitted = off.has('targetFit')
     if (target && (fitted !== fitWas || (fitted && (target.allocSize[0] !== fitSize[0] || target.allocSize[1] !== fitSize[1])))) { target.destroy(); target = null }
     fitWas = fitted
-    const capScale = fitted ? scale : Math.max(allocScale, scale)
-    const capW = Math.max(fitSize[0], Math.round(w * capScale)), capH = Math.max(fitSize[1], Math.round(h * capScale))
+    // Allocate for the highest scale reachable now (pinned scale when manual, else governor ceiling bounded by allocScale),
+    // both at boot and on resize (#1733), so a pinned 0.67 phone never over-allocates 1.0x render targets.
+    const growScale = fitted ? scale : growScaleFor({ pinned: fixed || pacing.governor.pinned, scale, governorMax: pacing.governor.range.max, allocScale })
+    fitCap[0] = Math.max(fitSize[0], Math.round(w * growScale))
+    fitCap[1] = Math.max(fitSize[1], Math.round(h * growScale))
     if (!target) {
-      // Pre-allocate the Linear HDR target at the tier's max render scale so dynamic resolution (`steer`) updates only the active viewport with zero GPU texture reallocations (#255).
-      fitInit[0] = capW
-      fitInit[1] = capH
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+      fitInit[0] = fitCap[0]
+      fitInit[1] = fitCap[1]
       target = offscreen(gpu, fitInit, gpu.sceneFormat)
       target.resize(fitSize)
     } else {
-      // One growth a turn of the phone, at the highest scale reachable now (target-fit.ts, #1733): not one for every size
-      // iOS passes through while it turns, and not another for each governor step up after it; a pinned scale grows
-      // to itself, not to the tier's ceiling.
-      const growScale = fitted ? scale : growScaleFor({ pinned: fixed || pacing.governor.pinned, scale, governorMax: pacing.governor.range.max, allocScale })
-      fitCap[0] = Math.max(fitSize[0], Math.round(w * growScale))
-      fitCap[1] = Math.max(fitSize[1], Math.round(h * growScale))
       const plan = planTargetFit({ draw: fitSize, alloc: target.allocSize, cap: fitCap, sinceResizeMs: fitted ? Infinity : performance.now() - laidChangedAt })
       if (plan.grow) {
         fitGrow[0] = plan.grow[0]
         fitGrow[1] = plan.grow[1]
         // (Written to the crash box before the textures are made: if they are what the phone cannot hold, it says so.)
-        getTelemetry()?.event('targets_grown', { from: [target.allocSize[0], target.allocSize[1]], to: [fitGrow[0], fitGrow[1]] })
-        target.resize(fitGrow)
-      } else if (plan.settling) {
-        fitSize[0] = plan.draw[0]
-        fitSize[1] = plan.draw[1]
+        getTelemetry()?.event('targets_grown', { from: [target.allocSize[0], target.allocSize[1]], to: [fitGrow[0], fitGrow[1]], ...(plan.refit ? { refit: true } : {}) })
+        if (plan.refit) {
+          // Orientation / aspect flip: destroy old targets before allocating exact new-orientation targets so we never
+          // bloat into a maxW x maxH union square, and drain the GPU queue on phone so old & new VRAM don't overlap (#1733).
+          releaseScreenTargets()
+          if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+          if (allowDrain && phone && typeof device.queue?.onSubmittedWorkDone === 'function') {
+            startTargetDrain()
+            return null
+          }
+          target = offscreen(gpu, fitGrow, gpu.sceneFormat)
+        } else {
+          if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+          target.resize(fitGrow)
+        }
+      } else {
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+        if (plan.settling) {
+          fitSize[0] = plan.draw[0]
+          fitSize[1] = plan.draw[1]
+        }
       }
       target.resize(fitSize)
     }
     return target
   }
+
+  const fit = (): Offscreen => fitOrDrain(false)!
 
   // ── Graphics / Settings / Auto-detect ────────────────────────────────────
   let windowEffect: WindowEffect = 'ambilight'
@@ -1166,6 +1214,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       }
     },
     fit,
+    fitOrDrain,
+    releaseScreenTargets,
     setWindowEffect,
     steered,
     keepResolution,
@@ -1181,6 +1231,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     onSettingsOpenChanged,
     onViewportChanged: () => { autoDetectCtrl.onViewportChanged(currentDisplayHints()) },
     rebindGpu(next) {
+      clearDrain()
       target?.destroy()
       target = null
       gpu = next.gpu
@@ -1194,6 +1245,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       setWindowEffect(windowEffect, false)
     },
     destroy() {
+      clearDrain()
       settingsNoticeClear?.()
       settingsNoticeClear = undefined
       applyingListeners.clear()

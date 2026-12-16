@@ -10,6 +10,7 @@ export type PauseReason =
   | 'shell'
   | 'graphics-probe'
   | 'settings-apply'
+  | 'feedback'
   | 'opaque-map'
   | 'manual'
   | 'lost'
@@ -299,7 +300,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
 
   const isFrameSuspended = (): boolean => pauseReasons.has('lost') || pauseReasons.has('shell')
   const isRenderPaused = (): boolean =>
-    pauseReasons.has('graphics-probe') || pauseReasons.has('settings-apply') || pauseReasons.has('manual')
+    pauseReasons.has('graphics-probe') || pauseReasons.has('settings-apply') || pauseReasons.has('feedback') || pauseReasons.has('manual')
   const isOpaqueCover = (): boolean => {
     if (pauseReasons.has('opaque-map')) return true
     for (let i = 0; i < modals.length; i++) {

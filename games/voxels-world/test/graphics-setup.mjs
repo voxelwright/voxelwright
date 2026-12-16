@@ -1056,5 +1056,173 @@ ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, an
   assert.equal(gpuTimes.snapshotGpuPassMs().gtao, 0, 'snapshotGpuPassMs().gtao reports 0 after switching off GTAO')
 })
 
+await okAsync('#1733 phone orientation refit: boot honors pinned scale, rotation drains GPU queue before exact re-fit, and background trim releases targets', async () => {
+  const prevWin = globalThis.window
+  const prevDpr = globalThis.devicePixelRatio
+  const prevTexUsage = globalThis.GPUTextureUsage
+  const prevNow = performance.now.bind(performance)
+  let fakeNow = 1000
+  performance.now = () => fakeNow
+  globalThis.GPUTextureUsage = globalThis.GPUTextureUsage ?? {
+    COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16,
+  }
+  const laid = { w: 440, h: 764 }
+  const canvas = { width: 1, height: 1 }
+  let releaseCalls = 0
+  let destroyedTextures = 0
+  let createdTextures = 0
+  let resolveDrain = null
+  const mockDevice = {
+    createTexture({ size }) {
+      createdTextures++
+      return {
+        width: size[0],
+        height: size[1],
+        createView: () => ({}),
+        destroy: () => { destroyedTextures++ },
+      }
+    },
+    queue: {
+      onSubmittedWorkDone: () => new Promise((r) => { resolveDrain = r }),
+    },
+  }
+  const gpu = { device: mockDevice, format: 'bgra8unorm', sceneFormat: 'rg11b10ufloat' }
+  const events = []
+  try {
+    globalThis.devicePixelRatio = 3
+    globalThis.window = { innerWidth: 440, innerHeight: 764 }
+    setBudgetTier('phone')
+    const features = qualityFeaturesOf('med', true)
+    const ctrl = createGraphicsSettings({
+      query: new URLSearchParams(),
+      canvas,
+      laid,
+      gpu,
+      device: mockDevice,
+      march: { detail: 2, fastShade: false, autotile: true, setGtao: () => {}, setMirrors: () => {}, setFoliageWarp: () => {}, setMotionBlur: () => {}, setEnvProbeSize: () => {} },
+      farModel: { detail: 2, fineDetail: false },
+      over: { notice: () => {} },
+      pacing,
+      off: new Set(),
+      phone: true,
+      budgetTier: 'phone',
+      hasCompute: true,
+      stageWorkbench: false,
+      podiumHost: false,
+      eagerAll: false,
+      adapterHints: { vendor: 'apple', architecture: '', description: '', canF16: true, hasCompute: true, isAppleMobileWebKit: true },
+      bootAuto: { memoryTier: 'constrained', fingerprint: 'test-1733', rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, probed: true },
+      bootDisplay: { cssWidth: 440, cssHeight: 764, dpr: 2, refreshHz: 60 },
+      bootTier: 'med',
+      bootFeatures: features,
+      initialAutoTier: 'med',
+      hasExplicitTier: false,
+      hasSavedTier: true,
+      savedResPrefs: { auto: false, scale: 0.67 },
+      savedLegacyGfx: null,
+      savedUpPrefs: null,
+      initialActiveMaxCanvasPixels: PHONE_MED_MAX_CANVAS_PIXELS,
+      initialUpscaleMode: 'tsr',
+      initialTaaEnabled: true,
+      initialTaaSharpness: 0.34,
+      initialUserSetUpscale: false,
+      initialUserSetSharpness: false,
+      initialUserSetMotionBlur: false,
+      storage: { getItem: () => null, setItem: () => {} },
+      getTelemetry: () => ({ event: (kind, data) => events.push({ kind, data }) }),
+      getSettingsOpen: () => false,
+      getNearPainted: () => true,
+      getFirstDrawn: () => true,
+      isLost: () => false,
+      setPaused: () => {},
+      getWorkCpuMs: () => 4,
+      getFlags: () => 0,
+      setFlags: () => {},
+      getGiOverride: () => null,
+      getRestirOverride: () => null,
+      getTaaPass: () => null,
+      getTaaFailed: () => false,
+      ensureTaa: () => {},
+      resetTaa: () => {},
+      getDynShadowsEnabled: () => false,
+      setDynShadowsEnabled: () => {},
+      getDynShadows: () => null,
+      getDynShadowsSize: () => 0,
+      ensureDynShadows: () => {},
+      getVolCloudsEnabled: () => false,
+      setVolCloudsEnabled: () => {},
+      getVolClouds: () => null,
+      ensureVolClouds: () => {},
+      getFroxelFogEnabled: () => false,
+      setFroxelFogEnabled: () => {},
+      getFroxelFog: () => null,
+      ensureFroxelFog: () => {},
+      getGiPass: () => null,
+      ensureGiPass: () => {},
+      getRestirPass: () => null,
+      ensureRestirPass: () => {},
+      getOpeningPasses: () => [],
+      getTaaMs: () => 1,
+      getLastFroxelFogActive: () => false,
+      getFroxelFogMs: () => 0,
+      getLastDynShadowActive: () => false,
+      getDynShadowsMs: () => 0,
+      getLastVolCloudsActive: () => false,
+      getVolCloudsMs: () => 0,
+      onReleaseScreenTargets: () => { releaseCalls++ },
+    })
+
+    // 1. Portrait boot with pinned 0.67x must allocate [590, 1024], NOT 1.0x [880, 1528].
+    const t0 = ctrl.fitOrDrain(true)
+    assert.ok(t0, 'boot fit returns offscreen target')
+    assert.deepEqual([...t0.allocSize], [590, 1024], `portrait boot honors pinned 0.67x (got ${t0.allocSize})`)
+    assert.equal(canvas.width, 880)
+    assert.equal(canvas.height, 1528)
+
+    // 2. Rotate to landscape (826x378 -> 1652x756): while settling (< 300ms), no reallocation occurs.
+    fakeNow = 2000
+    laid.w = 826; laid.h = 378
+    const tSettling = ctrl.fitOrDrain(true)
+    assert.ok(tSettling && tSettling === t0, 'settling frame keeps existing target')
+    assert.equal(releaseCalls, 0)
+
+    // 3. Past RESIZE_SETTLE_MS (300ms): refit destroys old target, invokes onReleaseScreenTargets, drains queue (returns null).
+    fakeNow = 2400
+    const createdBeforeDrain = createdTextures
+    const tDraining1 = ctrl.fitOrDrain(true)
+    assert.equal(tDraining1, null, 'phone orientation refit returns null while GPU queue drains')
+    assert.equal(releaseCalls, 1, 'onReleaseScreenTargets called before drain')
+    assert.equal(destroyedTextures, 2, 'old offscreen color+depth destroyed before drain')
+    assert.equal(createdTextures, createdBeforeDrain, 'no new textures allocated before queue drain completes')
+    assert.ok(events.some((e) => e.kind === 'targets_grown' && e.data?.refit === true && e.data?.to?.[0] === 1107 && e.data?.to?.[1] === 507))
+
+    // Still draining on next rAF -> still returns null with zero new allocations.
+    assert.equal(ctrl.fitOrDrain(true), null)
+    assert.equal(createdTextures, createdBeforeDrain)
+
+    // 4. Queue finishes -> next frame allocates exact landscape [1107, 507] (NOT 1107x1528 union square).
+    resolveDrain()
+    await Promise.resolve()
+    await Promise.resolve()
+    const tLandscape = ctrl.fitOrDrain(true)
+    assert.ok(tLandscape, 'post-drain fit returns fresh landscape target')
+    assert.deepEqual([...tLandscape.allocSize], [1107, 507], `exact landscape alloc (got ${tLandscape.allocSize})`)
+    assert.equal(canvas.width, 1652)
+    assert.equal(canvas.height, 756)
+
+    // 5. Background hide trim releases offscreen target + downstream passes cleanly.
+    ctrl.releaseScreenTargets()
+    assert.equal(ctrl.target, null)
+    assert.equal(releaseCalls, 2)
+    ctrl.destroy()
+  } finally {
+    performance.now = prevNow
+    globalThis.window = prevWin
+    globalThis.devicePixelRatio = prevDpr
+    if (prevTexUsage === undefined) delete globalThis.GPUTextureUsage
+    else globalThis.GPUTextureUsage = prevTexUsage
+  }
+})
+
 pacing.destroy()
 console.log(`graphics-setup: ${n} checks passed`)

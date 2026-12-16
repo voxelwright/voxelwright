@@ -11,6 +11,7 @@ import { NEAR } from '../probe/gpu.ts'
 import type { GlowSource } from './glow.ts'
 import { createRenderGraph, type RenderGraph } from './render-graph.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'
+import { fittedAllocationSize } from './target-fit.ts'
 
 const HEAT_MIRAGE_UNIFORM_BYTES = 112
 const IDLE_TRIM_FRAMES = 60
@@ -47,6 +48,8 @@ export interface AtmosphereOpticsStats {
 export interface AtmosphereOpticsPass {
   apply(encoder: GPUCommandEncoder, src: GlowSource, input: AtmosphereOpticsInput | null): GlowSource
   stats(): AtmosphereOpticsStats
+  /** Destroys screen-sized optics output and transient pool targets immediately (#1733). */
+  releaseTargets?(): void
   destroy(): void
 }
 
@@ -248,8 +251,9 @@ export function createAtmosphereOptics(device: GPUDevice): AtmosphereOpticsPass 
   const ensureOut = (w: number, h: number) => {
     if (!outTex || capW < w || capH < h) {
       outTex?.destroy()
-      capW = Math.max(capW, w)
-      capH = Math.max(capH, h)
+      const { size } = fittedAllocationSize([capW, capH], [w, h])
+      capW = size[0]
+      capH = size[1]
       outTex = device.createTexture({
         label: 'atmosphere-mirage-out',
         size: [capW, capH],
@@ -388,6 +392,11 @@ export function createAtmosphereOptics(device: GPUDevice): AtmosphereOpticsPass 
         idleFrames,
         allocatedBytes: outTex ? capW * capH * 8 : 0,
       }
+    },
+    releaseTargets() {
+      if (destroyed) return
+      releaseTargets()
+      rg.releaseAll()
     },
     destroy() {
       if (destroyed) return

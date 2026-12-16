@@ -198,5 +198,7 @@ export type GlowPass = GlowDraw & {
   drivingOpticsStats(): DrivingOpticsStats | null
   /** Stats from the lazy Render Graph atmosphere optics pass (`null` until first active mirage frame, #1568). */
   atmosphereOpticsStats(): AtmosphereOpticsStats | null
+  /** Destroys screen-sized bloom/motion/DoF/optics targets (recreated lazily on next draw) for orientation re-fit or background trim (#1733). */
+  releaseScreenTargets(): void
   destroy(): void
 }

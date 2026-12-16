@@ -310,7 +310,9 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
           },
         }
       },
-      onUncleanExit: ({ reported }) => {
+      onUncleanExit: ({ breadcrumb, reported }) => {
+        // Background tab reclamation by iOS/Android is expected OS behavior, not a foreground crash toast (#1733).
+        if (breadcrumb.hidden && !breadcrumb.lost) return
         // (How to send one, said where it is: F8 on a keyboard, Settings' Report… anywhere. #385)
         const how = matchMedia('(pointer: coarse)').matches ? 'Settings → Report…' : 'F8, or Settings → Report…'
         const msg = reported

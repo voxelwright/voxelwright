@@ -957,7 +957,13 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     (laid.h || innerHeight || 720) * initDpr,
     activeMaxCanvasPixels,
   )
-  const initRenderScale = query.has('scale') ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5) : BUDGET.maxRenderScale
+  const savedPinnedScale =
+    savedResPrefs?.auto === false && typeof savedResPrefs.scale === 'number' && Number.isFinite(savedResPrefs.scale)
+      ? Math.max(0.25, Math.min(1.5, savedResPrefs.scale))
+      : null
+  const initRenderScale = query.has('scale')
+    ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5)
+    : (savedPinnedScale ?? BUDGET.maxRenderScale)
   const renderMax: [number, number] = [Math.max(1, Math.round(initMax[0] * initRenderScale)), Math.max(1, Math.round(initMax[1] * initRenderScale))]
   const savedUpMode =
     typeof savedUpPrefs?.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)

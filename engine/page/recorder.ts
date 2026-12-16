@@ -375,6 +375,8 @@ export interface CrashBreadcrumb {
   clean: boolean
   /** True when the tab was hidden (`visibilitychange`); clean stays false so background jetsam reports `unclean_exit` (#395). */
   hidden?: boolean
+  /** Epoch ms when the tab transitioned to hidden, so recovery can report how long it was backgrounded (#1733). */
+  hiddenAt?: number
   /** Populated when the WebGPU device was lost in this session so Reload never marks the breadcrumb clean (#392). */
   lost?: { reason: string; message?: string }
   mode: 'flying' | 'foot' | 'riding'
@@ -1055,8 +1057,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       recoveredCrashAnomaly = anomaly
       totalAnomalyCount++
       lifetimeByKind.unclean_exit = (lifetimeByKind.unclean_exit ?? 0) + 1
-      lifetimeCriticalCount++
-      if (!firstCriticalAnomaly) firstCriticalAnomaly = anomaly
+      if (anomaly.severity === 'critical') {
+        lifetimeCriticalCount++
+        if (!firstCriticalAnomaly) firstCriticalAnomaly = anomaly
+      }
       anomalies.push(anomaly)
     },
     onVisibilityChange: (hidden, pNow) => {

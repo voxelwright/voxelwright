@@ -15,6 +15,8 @@ export interface FeedbackUi {
   close(): void
   submit(message: string, category?: string, pin?: readonly [number, number] | null): Promise<{ sent: boolean; queued?: boolean; id?: string; payload: FeedbackPayload }>
   readonly isOpen: boolean
+  /** True while the initial canvas screenshot / crosshair pick capture is still in flight (#1733). */
+  readonly isCapturing: boolean
 }
 
 const CATEGORIES = [
@@ -1278,9 +1280,14 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     prevFocus = active instanceof HTMLElement && !panel.contains(active) ? active : null
   }
 
+  let capturing = false
+  let pinSeq = 0
+
   const close = (opts?: { discardDraft?: boolean }) => {
     openToken++
+    pinSeq++
     pendingCapture = null
+    capturing = false
     if (!opts?.discardDraft && !panel.hidden) {
       draftText = textIn.value
       draftCat = selectedCat
@@ -1319,8 +1326,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     if (frozen.pick?.geo?.street) parts.push(frozen.pick.geo.street)
     if (frozen.pick?.nearVehicle) parts.push(`near ${frozen.pick.nearVehicle.name}`)
     metaPlace.title = metaPlace.textContent = parts.join(' · ')
-    const inv = frozen.diagnostics?.workers?.invisibleHit ?? frozen.summary.invisibleHit ?? 0
-    const late = frozen.diagnostics?.workers?.lateSectorInFrustum ?? frozen.summary.lateSectorInFrustum ?? 0
+    const inv = frozen.diagnostics?.workers?.invisibleHit ?? frozen.summary?.invisibleHit ?? 0
+    const late = frozen.diagnostics?.workers?.lateSectorInFrustum ?? frozen.summary?.lateSectorInFrustum ?? 0
     const streamNote = inv || late ? ` · invHit ${inv} · lateSec ${late}` : ''
     const counts = `${frozen.keyframes.length} frames · ${frozen.anomalies.length} anomalies${streamNote}`
     metaCounts.textContent = (parts.length ? ' · ' : '') + counts + (frozen.previousCrash ? ' · includes previous crash' : '')
@@ -1366,8 +1373,13 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     shotCap.textContent = `Pinned (${Math.round(mapped.u * 100)}%, ${Math.round(mapped.v * 100)}%)`
     syncThumbSummary()
     syncCatButtons()
+    const pinReq = ++pinSeq
+    const token = openToken
     void o.recorder.pickAt(pin).then((picked) => {
-      if (frozen && picked) { frozen.pick = picked; updateMeta() }
+      if (token !== openToken || pinReq !== pinSeq || !frozen) return
+      // Replace stale pick metadata with the pinned result (or clear it if visibility buffers were released while hidden, #1733).
+      frozen.pick = picked ?? null
+      updateMeta()
     })
   })
 
@@ -1444,6 +1456,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     updateMeta()
     focusIn()
 
+    capturing = true
     pendingCapture = Promise.all([
       o.recorder.captureCanvas(960),
       o.recorder.pickAt(null),
@@ -1465,6 +1478,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     }).catch(() => {
       if (token !== openToken || panel.hidden) return
       if (!shotImg.getAttribute('src')) shotWrap.hidden = true
+    }).finally(() => {
+      if (token === openToken) capturing = false
     })
     return pendingCapture
   }
@@ -1620,5 +1635,6 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
       return { sent: r.sent, queued: r.queued, id: r.id, payload: r.payload }
     },
     get isOpen() { return !panel.hidden },
+    get isCapturing() { return capturing },
   }
 }

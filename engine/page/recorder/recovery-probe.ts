@@ -156,6 +156,13 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
   return { body, bytes, trimmed: true }
 }
 
+const formatHiddenDuration = (seconds: number): string => {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0s'
+  if (seconds < 60) return `${r1(seconds)}s`
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`
+  return `${r1(seconds / 3600)}h`
+}
+
 const compactCrashData = (data?: Record<string, unknown>): Record<string, unknown> | undefined => {
   if (!data) return undefined
   const out: Record<string, unknown> = {}
@@ -261,6 +268,7 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
 
   let pageClosed = false
   let pageHidden = Boolean(docObjDefault()?.hidden)
+  let hiddenAtEpochMs: number | null = pageHidden ? Date.now() : null
   let deviceLostInfo: { reason: string; message?: string } | null = null
   let lockGen = 0
   let lockActive = false
@@ -341,7 +349,7 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
       uptimeS: r1((performance.now() - startedMs) / 1000),
       seq: heartbeatSeq,
       clean: deviceLostInfo ? false : clean,
-      ...(pageHidden && !clean ? { hidden: true } : {}),
+      ...(pageHidden && !clean ? { hidden: true, ...(hiddenAtEpochMs !== null ? { hiddenAt: hiddenAtEpochMs } : {}) } : {}),
       ...(deviceLostInfo ? { lost: deviceLostInfo } : {}),
       mode,
       pos: [r1(cell[0] / 10), r1(cell[1] / 10), r1(cell[2] / 10)],
@@ -452,12 +460,14 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
     opts.onVisibilityChange(hidden, pNow)
     if (hidden) {
       pageHidden = true
+      if (hiddenAtEpochMs === null) hiddenAtEpochMs = Date.now()
       opts.pushEvent('visibility', { state })
       // Keep clean=false with hidden=true so background jetsam kills still report unclean_exit (#395).
       // Never overwrite a clean pagehide breadcrumb when visibilitychange fires after pagehide on reload/close.
       if (!pageClosed) writeBreadcrumb(false)
     } else {
       pageHidden = false
+      hiddenAtEpochMs = null
       pageClosed = false
       opts.pushEvent('visibility', { state })
       writeBreadcrumb(false)
@@ -637,9 +647,13 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
         const gpuMb = crumb.memory?.gpu ? Math.round(crumb.memory.gpu.totalBytes / 1048576) : null
         const wasmMb = crumb.memory ? Math.round(crumb.memory.totalWasm / 1048576) : null
         const lastEv = crumb.events?.length ? crumb.events[crumb.events.length - 1]?.kind : null
+        const backgroundKill = Boolean(crumb.hidden && !crumb.lost)
+        const hiddenDurationS = crumb.hidden
+          ? r1(Math.max(0, (Date.now() - (typeof crumb.hiddenAt === 'number' && Number.isFinite(crumb.hiddenAt) ? crumb.hiddenAt : crumb.at)) / 1000))
+          : null
         const bits: string[] = []
         if (crumb.lost) bits.push(`device lost: ${crumb.lost.reason}`)
-        if (crumb.hidden) bits.push('while hidden')
+        if (crumb.hidden) bits.push(hiddenDurationS !== null ? `while hidden ${formatHiddenDuration(hiddenDurationS)}` : 'while hidden')
         if (crumb.street) bits.push(crumb.street)
         if (crumb.ui?.settings) bits.push('settings open')
         if (gpuMb !== null && gpuMb > 0) bits.push(`GPU ${gpuMb} MB`)
@@ -652,19 +666,25 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
           t: 0,
           at: new Date().toISOString(),
           kind: 'unclean_exit',
-          severity: 'critical',
+          // Background tab evictions by iOS jetsam are expected OS behavior, not foreground crashes (#1733).
+          severity: backgroundKill ? 'low' : 'critical',
           summary,
           ...(where ? { where } : {}),
           detail: {
             previousSessionId: crumb.sessionId,
             ageMs,
-            ...(crumb.hidden ? { hidden: true } : {}),
+            ...(crumb.hidden ? { hidden: true, ...(hiddenDurationS !== null ? { hiddenDurationS } : {}) } : {}),
             ...(crumb.lost ? { lost: crumb.lost } : {}),
             breadcrumb: crumb,
           },
         }
         opts.onRecordRecoveredAnomaly(anomaly)
-        opts.pushEvent('unclean_exit', { previousSessionId: crumb.sessionId, uptimeS: crumb.uptimeS, lastEvent: lastEv, ...(crumb.hidden ? { hidden: true } : {}) })
+        opts.pushEvent('unclean_exit', {
+          previousSessionId: crumb.sessionId,
+          uptimeS: crumb.uptimeS,
+          lastEvent: lastEv,
+          ...(crumb.hidden ? { hidden: true, ...(hiddenDurationS !== null ? { hiddenDurationS } : {}) } : {}),
+        })
       }
 
       const flushRecovery = () => {

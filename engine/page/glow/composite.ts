@@ -642,6 +642,24 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
   }
 }
 
+export function releaseScreenTargets(gs: GlowState) {
+  if (gs.destroyed) return
+  gs.kept?.pyrTex.destroy()
+  gs.kept?.spreadTex.destroy()
+  gs.kept = null
+  gs.drivingOpticsPass?.releaseTargets?.()
+  gs.atmosphereOpticsPass?.releaseTargets?.()
+  if (gs.lookState) {
+    gs.lookState.tileMaxTex?.destroy(); gs.lookState.tileMaxTex = null; gs.lookState.tileMaxView = null
+    gs.lookState.neighborMaxTex?.destroy(); gs.lookState.neighborMaxTex = null; gs.lookState.neighborMaxView = null
+    gs.lookState.motionOutTex?.destroy(); gs.lookState.motionOutTex = null; gs.lookState.motionOutView = null
+    gs.lookState.dofCocTex?.destroy(); gs.lookState.dofCocTex = null; gs.lookState.dofCocView = null
+    gs.lookState.dofOutTex?.destroy(); gs.lookState.dofOutTex = null; gs.lookState.dofOutView = null
+    gs.lookState.capW = 0; gs.lookState.capH = 0
+    gs.lookState.tileW = 0; gs.lookState.tileH = 0
+  }
+}
+
 export function destroy(gs: GlowState) {
   gs.destroyed = true
   gs.kept?.pyrTex.destroy()

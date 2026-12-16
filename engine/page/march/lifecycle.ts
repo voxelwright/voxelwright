@@ -275,6 +275,7 @@ export function destroyMarcher(st: MarchState) {
   if (st.marchDestroyed) return
   st.marchDestroyed = true
   st.reshadeGen++
+  st.gtaoGen++
   st.envProbeResize++
   const safe = (fn: () => void) => { try { fn() } catch { /* already destroyed or device lost */ } }
   safe(() => st.marchGraph.destroy())
