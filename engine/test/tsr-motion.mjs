@@ -403,13 +403,15 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const motion = []
     const residual = (p, j) => Math.sqrt(p[j]) - Math.sqrt(p[j + W * H * 4])
     const taa = await createTaa(device, size, { prepared: true, depthHistory: true })
-    const phone = await createTaa(device, size, { prepared: false, depthHistory: false })
+    const phone = await createTaa(device, size, { prepared: true, depthHistory: false })
+    const phoneLegacy = await createTaa(device, size, { prepared: false, depthHistory: false })
     const switches = [1, 0.8, 0.67, 0.59, 0.8]
-    for (const [scale, step, ratio = 1, pattern = 3, pass = taa] of [
+    for (const [scale, step, ratio = 1, pattern = 3, pass = taa, phoneTag = ''] of [
       [0.67, [7, 1]], [0.8, [3.375, -0.25]], [1, [1.5, 0.5]],
       [0.8, [0, 0], 1.08], [0.8, [0, 0], 0.93],
       [0.8, [1.375, -0.25], 1, 18], [switches, [7, 1]],
-      [0.67, [7, 1], 1, 3, phone], [switches, [7, 1], 1, 3, phone], [0.8, [1.375, -0.25], 1, 18, phone],
+      [0.67, [7, 1], 1, 3, phone, 'phone-prep'], [switches, [7, 1], 1, 3, phone, 'phone-prep'], [0.8, [1.375, -0.25], 1, 18, phone, 'phone-prep'],
+      [0.67, [7, 1], 1, 3, phoneLegacy, 'phone-legacy'], [switches, [7, 1], 1, 3, phoneLegacy, 'phone-legacy'], [0.8, [1.375, -0.25], 1, 18, phoneLegacy, 'phone-legacy'],
     ]) {
       const dolly = ratio !== 1
       const changing = Array.isArray(scale)
@@ -447,9 +449,9 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         }
         previous = data
       }
-      await save(previous, pass === phone ? 'phone-' + label : label)
+      await save(previous, phoneTag ? `${phoneTag}-${label}` : label)
       await save(previous, `ref-${changing ? label : name === 'pan' ? scale : name}`, W * H * 4)
-      motion.push({ scale, name, phone: pass === phone, rmse: Math.sqrt(err / n), shimmer: Math.sqrt(changes / n),
+      motion.push({ scale, name, phone: Boolean(phoneTag), phoneTag, rmse: Math.sqrt(err / n), shimmer: Math.sqrt(changes / n),
         first: samples ? Math.sqrt(first / samples) : null, border: samples ? Math.sqrt(border / (4 * samples)) : null })
     }
     // A one-pixel sample exactly in the centre of the asphalt gap cannot
@@ -469,8 +471,9 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       }
       return Math.sqrt(tint / count)
     }
-    const gapTint = await stripeTint(taa), phoneTint = await stripeTint(phone)
+    const gapTint = await stripeTint(taa), phoneTint = await stripeTint(phone), phoneLegacyTint = await stripeTint(phoneLegacy)
     phone.destroy()
+    phoneLegacy.destroy()
     // Track both the colour of the moving sign and its stability after
     // stopping. No mixture of the two colours can leave their blue range.
     const sign = []
@@ -549,7 +552,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { gapTint, phoneTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { gapTint, phoneTint, phoneLegacyTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -585,8 +588,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   }
   for (const m of report.motion) {
     const scales = Array.isArray(m.scale) ? m.scale.join('x → ') : m.scale
-    const path = m.phone ? 'phone ' : ''
-    // The single-pass path has no subpixel grid. Still require stable motion
+    const path = m.phoneTag ? `${m.phoneTag} ` : ''
+    // The low-memory path has no subpixel grid. Still require stable motion
     // below 2.5% and the same fidelity on stripes of constant luminance.
     const limit = m.phone && m.name === 'pan' ? 0.105 : 0.075
     check(m.rmse < limit, `${path}${m.name} at ${scales}x, display RMSE ${fmt(m.rmse)} against 64 samples`)
@@ -598,7 +601,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       }
     }
   }
-  check(report.phoneTint < 0.05, `phone neutral asphalt between moving yellow lines, RMS red/blue difference ${fmt(report.phoneTint)}`)
+  check(report.phoneTint < 0.05, `phone-prep neutral asphalt between moving yellow lines, RMS red/blue difference ${fmt(report.phoneTint)}`)
+  check(report.phoneLegacyTint < 0.05, `phone-legacy neutral asphalt between moving yellow lines, RMS red/blue difference ${fmt(report.phoneLegacyTint)}`)
   for (const s of report.sign) {
     check(s.shimmer < 0.025 && s.worstBlue < 0.025,
       `gold sign at ${s.scale}x, peak blue outside source range ${fmt(s.worstBlue)}, RMS colour change after stopping ${fmt(s.shimmer)}`)

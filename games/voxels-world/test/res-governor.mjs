@@ -376,8 +376,9 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     // not the legacy pass that reads every raw buffer for every output pixel: 2 ms a frame at 1280 by 720 on that Mac.
     assert.equal(BUDGETS.igpu.taaPrepared, true, 'an integrated GPU resolves through the prepared path')
     for (const tier of ['tablet', 'desktop', 'ultra']) assert.equal(BUDGETS[tier].taaPrepared, true, `${tier} resolves through the prepared path`)
-    // (A phone and a headset keep the single pass: the prepared path's two render-size textures are 32 B a texel.)
-    for (const tier of ['phone', 'xr']) assert.equal(BUDGETS[tier].taaPrepared, false, `${tier} keeps the single-pass resolve`)
+    // #1880: with compact rg32uint statTex (24 B/px vs 32 B/px, allocated at target-fit allocSize), phone & xr
+    // also resolve through the prepared path (>2x faster than single-pass legacy with zero DRS churn).
+    for (const tier of ['phone', 'xr']) assert.equal(BUDGETS[tier].taaPrepared, true, `${tier} resolves through the compact prepared path`)
     console.log('res-governor #903 guards: PASS (budget, refresh meter, phone ultra floor & VRAM caps)')
   } finally {
     if (prevLoc === undefined) delete globalThis.location
