@@ -213,7 +213,7 @@ node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
 VW_RECON=<area> python engine/bay/recon/block.py "$fast_dist" "$solids"
 ```
 
-It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. On Valencia between 20th and 21st all 24 fronts find their lot and the whole block packs, stands and streams, in about 3 s for the solids and 30 s for the pack. The roof is one level: a lower part at the back is built as high as the front. A front that photographs have not been read for yet stands in plain grey.
+It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. On Valencia between 20th and 21st all 24 fronts find their lot, and the whole block passes the support check and packs, in about 3 s for the solids and 30 s for the pack. The roof is one level: a lower part at the back is built as high as the front. A front that photographs have not been read for yet stands in plain grey.
 
 Neighbours' surveyed outlines overlap by slivers. The release has already given each such column to one building, and it stays there. A building may lose a twentieth of its plan that way before the bake refuses it. Ground may climb up to 6 m behind the pavement.
 

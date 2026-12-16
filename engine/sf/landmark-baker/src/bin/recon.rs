@@ -163,7 +163,7 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
     let mut ground = vec![0; nx * nz];
     let mut clipped = 0;
     let mut party = 0;
-    let mut lost = 0;
+    let mut lost = Vec::new();
     for z in 0..nz {
         for x in 0..nx {
             let i = x + z * nx;
@@ -201,8 +201,10 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
                     if bounds != lot {
                         // Surveyed outlines of neighbours overlap by slivers. The release
                         // already gave each such column to one of them, and it stays there.
-                        lost += usize::from(owns[i] != 0);
-                        owns[i] = 0;
+                        if owns[i] != 0 {
+                            lost.push(i);
+                            owns[i] = 0;
+                        }
                         for y in (g - oy + 1) as usize..ny {
                             let at = r.at(x, y, z);
                             party += usize::from(r.cells[at] != 0);
@@ -218,18 +220,23 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
     }
     assert!(found, "lot missing from release");
     let kept = owns.iter().filter(|&&o| o != 0).count();
-    assert!(lost * 20 < kept, "a neighbour holds {lost} of this plan's {} columns", lost + kept);
+    let given = lost.len();
+    assert!(given * 20 < kept, "a neighbour holds {given} of this plan's {} columns", given + kept);
     println!(
-        "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {lost} of {}",
+        "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {given} of {}",
         ground.iter().min().unwrap(),
         ground.iter().max().unwrap(),
-        lost + kept
+        given + kept
     );
     reinforce(r);
     for (i, k) in r.cells.iter_mut().enumerate() {
         if oy + (i / (nx * nz)) as i32 <= ground[i % (nx * nz)] {
             *k = 0;
         }
+    }
+    // The audit asks for air over the plan's ground. It may not where a neighbour stands.
+    for i in lost {
+        ground[i] = i32::MAX;
     }
     ground
 }
