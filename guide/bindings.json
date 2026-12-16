@@ -491,6 +491,7 @@
   },
   "engine/bay/recon/README.md": {
     "engine/bay/recon/world.py": "lines:^(World|Camera): |^ROOT =|^def |^class ",
+    "engine/bay/recon/photos.py": "lines:^TOKEN =|photos\\.py EAST0",
     "engine/bay/recon/lidar_points.py": "lines:^EPT =",
     "engine/bay/recon/skyline.py": "lines:^def ",
     "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
