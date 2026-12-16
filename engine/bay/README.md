@@ -189,7 +189,7 @@ bay="$HOME/.village/engine/bay"
 out=$(mktemp -d "$bay/street-audit.XXXXXX")
 "$bay/venv/bin/python" engine/bay/street_audit.py "$out/city.json" --references 3
 (cd engine/bay && "$bay/venv/bin/python" -m unittest test_street_audit)
-node --test engine/bay/street-audit.test.mjs
+node engine/bay/street-audit.test.mjs
 ```
 
 Use `--core FILE` to compare a second full core in a fresh report. Use `--release DIR` for a different local release only when the graph and terrain records match the pin. The audit hashes the graphs and each sampled L0 tile, builds the same kerbs as the game and records the core, kerb and manifest digests. The retained fallback graph can differ from the graph in the release. Check the kerb digest too when comparing reports.
