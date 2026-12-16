@@ -571,6 +571,7 @@ def main():
     ap.add_argument('--archetype', default='generic', choices=['generic', 'auto', 'sedan', 'coupe', 'hatch', 'suv', 'supercar'],
                     help='the cabin that fits any car, the one this body measures as, or one by name')
     ap.add_argument('--surfaces', help='socket registration for the baked paint and joints')
+    ap.add_argument('--front', help='registered front mesh view for repeated intake detail')
     ap.add_argument('--door-outline', action='store_true', help="cut the front doors along the car's painted shut lines")
     o = ap.parse_args()
     t0 = time.time()
@@ -589,7 +590,7 @@ def main():
         import skin
         view = J['images'][J['textures'][tex['index']]['source']]['bufferView']
         blobs[view], pbr, rep['surfaces'] = skin.finish(colour, mask, pos, tri, uv, Frame(pos, o.length_mm, sx),
-                                                       rep['entry'], o.surfaces)
+                                                       rep['entry'], o.surfaces, o.front)
         # Preserve an explicitly authored material map on reworked cars.
         mat = J2['materials'][J2['meshes'][node['mesh']]['primitives'][0].get('material', 0)]
         extras = mat.setdefault('extras', {})

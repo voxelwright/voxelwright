@@ -4,7 +4,7 @@ export const leather = {
   seat: [107, 99, 91], bolster: [73, 68, 65], base: [39, 40, 43], dash: [57, 59, 64],
   dashTop: [38, 40, 45], lower: [46, 47, 52], card: [51, 52, 58], cap: [34, 36, 41],
   floor: [28, 30, 35], rim: [31, 32, 35], hub: [52, 53, 58], metal: [116, 120, 126],
-  recess: [16, 18, 23], display: [35, 83, 97], insert: [81, 77, 74], light: [107, 187, 194],
+  recess: [16, 18, 23], display: [35, 83, 97], insert: [81, 77, 74], weave: [128, 94, 80],
 }
 const DOOR_DEPTH = 0.178 // how far a front door's trim reaches in from the wall with its pull and armrest
 const rakeOf = (window) => Math.min(0.06, (window?.inset ?? 0) * 0.25)
@@ -155,7 +155,7 @@ function chair(parts, x, y, z, w, height, floor, kind = 'plain', inboard = 0) {
   pad([back(h / 2) + 0.06, y + h / 2, z], [0.06, h, w * 0.68], 'seat', 0.027, spine)
   for (const s of [-1, 1]) {
     const high = h * .84
-    const band = box([back(high) + .09, y + high, z + s * w * .158], [.009, .085, w * .255], 'metal', { steps: 1 })
+    const band = box([back(high) + .09, y + high, z + s * w * .158], [.009, .085, w * .255], 'weave', { steps: 1 })
     for (const p of band.P) {
       p[1] += .45 * (s * (p[2] - z) - w * .158)
       p[0] -= lean * (p[1] - y - high)
@@ -251,7 +251,7 @@ function instruments(parts, { xf, top0, middle, floorY, half, eye, sy, window },
   panel(xf - 0.034, top0 - stack / 2, middle, 0.287, stack, 0.096, 'cap')
   panel(xf - 0.087, top0 - 0.119, middle, 0.227, 0.119, 0.018, 'recess')
   panel(xf - 0.098, top0 - 0.119, middle, 0.187, 0.091, 0.007, 'display')
-  block([xf - 0.103, top0 - 0.144, middle], [0.004, 0.006, 0.144], 'light')
+  block([xf - 0.103, top0 - 0.144, middle], [0.004, 0.006, 0.144], 'metal')
   for (const s of [-1, 1]) {
     for (const dz of [0.064, Math.min(half * 0.76, half - doorDepth(window) - 0.068)]) {
       const z = middle + s * dz, x = xf - (dz < 0.1 ? 0.086 : 0.016)

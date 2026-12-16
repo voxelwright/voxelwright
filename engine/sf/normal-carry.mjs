@@ -25,9 +25,21 @@ export function vertexCharts(full, near) {
     root[find(full.index[i + 2])] = a
   }
   const key = ({ vertex }, i) => { const o = i * F; return `${vertex[o]},${vertex[o + 1]},${vertex[o + 2]},${vertex[o + 6]},${vertex[o + 7]}` }
-  const charts = Int32Array.from({ length: n }, (_, i) => find(i)), at = new Map()
-  for (let i = 0; i < n; i++) at.set(key(full, i), charts[i])
-  return { full: charts, near: Int32Array.from({ length: near.vertex.length / F }, (_, i) => at.get(key(near, i)) ?? -1) }
+  // A sharp glass edge has separate normals on identical position/UV
+  // corners. Join those copies before labelling islands, or the last
+  // copy visited steals the chart id from its neighbour. A UV seam at
+  // the same point still has two different keys.
+  const at = new Map()
+  for (let i = 0; i < n; i++) {
+    const id = key(full, i), earlier = at.get(id)
+    if (earlier === undefined) at.set(id, i)
+    else root[find(i)] = find(earlier)
+  }
+  const charts = Int32Array.from({ length: n }, (_, i) => find(i))
+  return { full: charts, near: Int32Array.from({ length: near.vertex.length / F }, (_, i) => {
+    const v = at.get(key(near, i))
+    return v === undefined ? -1 : charts[v]
+  }) }
 }
 
 // The only values across this ABI are flat typed arrays. Use the offline

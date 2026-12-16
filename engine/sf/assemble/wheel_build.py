@@ -636,11 +636,14 @@ def analyze_wheel_reference(
     # keeps the authored finish, independent of the original photograph.
     wall = fold_lum[(r_frac > rim_share + (1-rim_share)*.35) & (r_frac < .94)]
     tyre_luma = float(np.median(wall))
-    rubber = float(np.clip(srgb_to_linear(tyre_luma)*.45, .004, .016))
+    rubber = float(np.clip(srgb_to_linear(tyre_luma)*.23, .0025, .014))
     metal_luma = float(np.percentile(in_lum, 70))
     if not style_override:
         limits = (.14, .70) if style in ("two-tone-machined", "silver-alloy") else (.015, .14)
-        target = float(np.clip(srgb_to_linear(metal_luma), *limits))
+        # The bright spoke sample already includes the studio reflection.
+        # Graphite gets a satin finish. The machined shader adds a second
+        # polished highlight which is only present on bright alloy.
+        target = float(np.clip(srgb_to_linear(metal_luma) * (.43 if style == 'graphite-alloy' else 1.), *limits))
         gain = target / float(rgb_luma(np.array(base_col)))
         def corrected(col):
             return [round(float(v), 5) for v in np.clip(np.array(col) * gain, .004, .94)]
@@ -648,6 +651,7 @@ def analyze_wheel_reference(
         if style != "gloss-black-polished-lip":
             lip_col = corrected(lip_col)
         if style == 'graphite-alloy':
+            top_kind = side_kind = lip_kind = PLAIN
             rgh, side_rgh = .34, .40
 
     return {
@@ -1220,7 +1224,7 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
     rubber_tread = tuple(v*.77 for v in rubber)
     barrel_dark = (0.012, 0.013, 0.015)
     # The disc sits in the shade of the arch and spokes.
-    rotor_col = (0.12, 0.125, 0.13)
+    rotor_col = (0.068, 0.071, 0.075)
     rotor_hat_col = (0.047, 0.05, 0.055)
     lug_nut_col = (0.30, 0.31, 0.33)
 
@@ -1552,7 +1556,6 @@ def encode_whl1(wheel_id: str, analysis: dict, lods: list[dict]) -> bytes:
         "version": WHEEL_PACK_VERSION,
         "id": wheel_id,
         "source": "reference-image",
-        "reference": analysis["reference"],
         "rimShare": float(analysis["rim_share"]),
         "spokeCount": int(analysis["spoke_count"]),
         "style": str(analysis["style"]),
@@ -1701,6 +1704,7 @@ def build_wheel_from_refs(
         "ok": True,
         "id": wheel_id,
         "source": "reference-image",
+        "reference": analysis["reference"],
         "rim_share": analysis["rim_share"],
         "rim_share_clamped": analysis["rim_share_clamped"],
         "spoke_count": analysis["spoke_count"],

@@ -73,6 +73,8 @@ export function assertStarterPaint(png, model = 'hoshi_wrt') {
   // passes the contrast test alone, so also require visible variation within the mesh.
   const spread = values => values[Math.floor(values.length * .9)] - values[Math.floor(values.length * .1)]
   const grille = sample(517, 426, 43, 17, 1)
+  const trim = [0,1,2].map(channel => median(sample(517, 426, 43, 17, channel)))
+  assert.ok(Math.max(...trim) - Math.min(...trim) <= 20, `body repaint reached the grille (${trim})`)
   assert.ok(spread(grille) > 8 && median(sample(570, 426, 22, 21, 1)) > median(grille) + 30,
     'the grille mesh and its centre badge must both be visible')
   assert.ok(spread(sample(337, 400, 108, 44, 1)) > 180, 'the lamp needs a bright rim and a dark projector')

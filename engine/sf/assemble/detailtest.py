@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import archetype, glbw, interior as I, interiorgate as G, optics, wheel_build as W, wheel_trace as T  # noqa: E402
+import cutlamps as CL, grille, skin  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LENGTH, HALF, BELT = 4500.0, 900.0, 860.0
@@ -171,6 +172,22 @@ def wheel(bad):
     an = W.analyze_wheel_reference(W.sample_polar(img, c, c, 300), spoke_override=n, rim_share_override=rim)
     an['traced'], an['rotor'] = got['arms'], got['rotor']; lods = [W.build_wheel_lod(an, k) for k in (0, 1, 2)]; audit = W.audit_lods(lods)
     if not audit['ok']: bad.append(f"the traced wheel's mesh: {audit['errors']}")
+    # Render the same spoke pattern in two finishes. Read actual diffuse
+    # vertex colours from the meshes, independently of the style report.
+    finishes = []
+    for scale, wall in [(.45, .1), (1., .27)]:
+        sample = W.sample_polar(img, c, c, 300)*scale
+        sample[np.linspace(0, 1, len(sample)) > rim] = wall
+        shade = W.analyze_wheel_reference(sample, spoke_override=n, rim_share_override=rim)
+        v = W.build_wheel_lod(shade, 0)['vertices'].reshape(-1, W.VERT_FLOATS)
+        r = np.hypot(v[:, 0], v[:, 1])
+        spokes = (r > .4) & (r < rim*.99) & (v[:, 2] > .23) & (v[:, 9] > .5)
+        finishes.append([np.median(v[v[:, 13] == W.SIDEWALL, 6:9]), np.median(v[spokes, 6:9])])
+    dark, bright = np.array(finishes)
+    if not (np.all(np.isfinite(finishes)) and np.all(dark < bright*.75) and dark[0] < .01):
+        bad.append(f'wheel finishes do not follow the crop: {finishes}')
+    else:
+        print('  ok   both rubber and alloy on the actual mesh follow dark and bright crops')
     fit = lambda width: {'wheels': {'front_left': {'default': {'radius_mm': 330, 'width_mm': width}}}}
     wide, thin = W.wheel_clearance(lods[0], fit(245)), W.wheel_clearance(lods[0], fit(60))
     if not wide['ok']: bad.append(f'a 245 mm wheel does not clear its caliper: {wide}')
@@ -202,9 +219,40 @@ def sockets(bad):
     print('  ok   shallow sockets span UV cuts, reject specks and preserve holes in lamp rings')
 
 
+def surfaces(bad):
+    # At 5 mm/px the reference shows 40 by 20 mm diamond mesh. The
+    # grille lies below the centre and leaves the same paint on both sides.
+    cam = CL.Cam('front', [.2, .2, 125, 45])
+    y, x = np.mgrid[0:32, 0:144]
+    pattern = np.cos(x*np.pi/4)*np.cos(y*np.pi/2)
+    view = np.full((120, 250, 3), [24, 86, 161], np.float32)
+    for sample in [np.zeros_like(pattern), np.cos(x*np.pi/4), np.cos(y*np.pi/2),
+                   np.random.default_rng(3).uniform(-1, 1, pattern.shape), pattern]:
+        view[64:96, 53:197] = (26+23*sample)[..., None]
+        found = list(grille.fit(view, cam))
+        if sample is not pattern and found:
+            bad.append('a blank, slatted or noisy panel was recognised as mesh')
+    if len(found) != 1 or not np.allclose(found[0][-2:], [8,4], atol=.1):
+        bad.append('expected a single diamond mesh with the photographed pitch')
+        return
+    y, x = np.mgrid[0:128, 0:576]
+    # Project the finished surface back at four times the input resolution.
+    p = np.c_[np.full(x.size, 2100), (45-64-y.ravel()/4)*5, (125-53-x.ravel()/4)*5]
+    rgb = np.full((x.size, 3), 24., np.float32)
+    rgb[0] = [24, 86, 161]
+    grille.apply(rgb, p, cam, found, np.zeros(len(p)))
+    measured = grille.pitch(rgb[:, 0].reshape(x.shape), 1.25)
+    if not measured or not np.allclose(measured, [32,16], atol=.5) or not np.array_equal(rgb[0], [24,86,161]):
+        bad.append(f'grille reconstruction altered body paint or lost its diamond spacing: {measured}')
+    mat = skin.material(view.astype(np.uint8), np.array([0., 62/137, 1.]))
+    if mat[300, 200, 0] != 0 or mat[40, 40, 0] != 255:
+        bad.append('repainting affects the grille or misses the blue body')
+    print('  ok   the projected intake keeps both diagonals and exempts dark trim from repaint')
+
+
 def main():
     bad = []; tmp = tempfile.mkdtemp(prefix='vw-details-')
-    try: archetype.selftest(); sockets(bad); wheel(bad); cabins(tmp, bad)
+    try: archetype.selftest(); sockets(bad); wheel(bad); surfaces(bad); cabins(tmp, bad)
     finally: shutil.rmtree(tmp, ignore_errors=True)
     if bad: raise SystemExit('detailtest: ' + '\n  '.join(bad))
     print('detailtest ok')

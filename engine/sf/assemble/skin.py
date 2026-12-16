@@ -10,6 +10,7 @@ from PIL import Image
 from scipy import ndimage
 import cutlamps as CL
 import doorline
+import grille
 from optics import field, ramp
 
 
@@ -40,13 +41,22 @@ def hood(points, faces, uv, colour):
     # sticker or floating trim. A robust cubic excludes handles and vents.
     evidence = ndimage.maximum_filter1d(dips, 3, axis=2).min(0)
     best = np.argmax(np.minimum(evidence, 32).mean(0))
-    path = doorline.follow(evidence, best, 25)
-    good = evidence[np.arange(len(x)), path] > 10
+    # A dark windscreen border or headlight can be stronger than the
+    # panel gap. Stay near the line which persists along the bonnet and
+    # use a local centre of contrast for sub-pixel alignment.
+    evidence[:, abs(z-z[best]) > .02*width] = 0
+    path = doorline.follow(evidence, best, 4)
+    good = evidence[np.arange(len(x)), path] > doorline.DIP
+    weights = np.maximum(dips, 0).mean(0) * (abs(z - z[path, None]) <= 10.)
+    joint = np.divide(weights @ z, weights.sum(1), out=z[path].copy(), where=weights.sum(1) > 0)
     for _ in range(3):
         if good.mean() < .58:
             return None
-        line = np.polyval(np.polyfit(x[good], z[path[good]], 3), x)
-        good &= abs(z[path]-line) < 15
+        line = np.polyval(np.polyfit(x[good], joint[good], 3), x)
+        good &= abs(joint-line) < 15
+    if not good.any():
+        return None
+    line = ndimage.gaussian_filter1d(np.interp(x, x[good], joint[good]), 6.)
     if np.max(np.abs(np.diff(line))) > .7 * step:
         return None
     ends = np.flatnonzero(good)
@@ -132,7 +142,7 @@ def png(array):
     return buf.getvalue()
 
 
-def finish(colour, mask, pos, tri, uv, frame, profile, projection):
+def finish(colour, mask, pos, tri, uv, frame, profile, projection, front=None):
     h, w = colour.shape[:2]
     points = frame.to(pos)
     bonnet = hood(points, tri, uv, colour)
@@ -141,6 +151,8 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection):
         if not np.array_equal(d['positions'], pos):
             raise ValueError('socket positions do not match the car')
         ids = d['ids']
+        camera = CL.Cam('front', d['front_camera'])
+    openings = list(grille.fit(CL.load_rgb(front)*255, camera)) if front else []
     # Conservative coarse selection. Evaluate the actual pixel centres on
     # the full-resolution mesh, including the other side of every UV cut.
     centre = points[tri].mean(1)
@@ -148,12 +160,16 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection):
     take = ((abs(centre[:, 2])+span > profile['halfWidth']*.70) &
             (centre[:, 1]-span < profile['belt']*1.12))
     take |= (paths(centre, profile, bonnet) < span + 40)
+    if openings:
+        take |= (centre[:, 0]+span > points[:, 0].max() - 350)
     band = np.maximum(mask[..., 1], mask[..., 2]) > 30
-    roi = ndimage.maximum_filter(band, 17) | ((ids > 0) & take[ids-1])
+    roi = ndimage.maximum_filter(band, 17) | ndimage.maximum_filter((ids > 0) & take[ids-1], 7)
     y, x = np.nonzero(ndimage.zoom(roi, (h / len(roi), w / roi.shape[1]), order=0, grid_mode=True, mode='nearest'))
     layout = CL.scene_of(np.c_[uv, np.zeros(len(uv))], tri)
     hit = CL.cast(layout, np.c_[(x+.5)/w, (y+.5)/h, np.ones(len(x))], [0, 0, -1])
     ok = np.isfinite(hit['t_hit'])
+    empty = np.zeros((h, w), bool)
+    empty[y[~ok], x[~ok]] = True
     y, x = y[ok], x[ok]
     bw = hit['primitive_uvs'][ok]
     f = tri[hit['primitive_ids'][ok]]
@@ -167,10 +183,10 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection):
     mode = pigment(coated, xyz[paint], profile['halfWidth'], profile['belt'])
     rgb[paint] = coated
     seam = paths(xyz, profile, bonnet)
-    # A 4 mm joint, prefiltered to the albedo footprint. The signed lamp
-    # field is continuous even where a lens is split over many UV islands.
-    weight = np.exp(-.5*(seam / 2.2)**2) * paint
-    rgb *= (1-.56*weight[:, None])
+    # The joint has a 4 mm core and a softer shadow at either lip. One
+    # dark texel alone vanishes when the phone pack filters in linear light.
+    weight = (1-ramp((seam - 2)/5)) * paint
+    rgb *= (1-.69*weight[:, None])
     optic = ndimage.maximum_filter(band, 13)[my, mx] & keep
     dist = field(lens, (p[optic]-origin)*scale)
     # Let the recessed mesh supply the rim. A second dark line drawn
@@ -180,9 +196,30 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection):
     # Restore the dark projector and bright lens while preserving hue.
     q += glass[:, None] * .68 * (q-132)
     rgb[optic] = q
+    nose = paint & (xyz[:, 0] > points[:, 0].max()-350)
+    trim = rgb[nose]
+    weight_g = np.zeros(len(trim), np.float32)
+    grilles = grille.apply(trim, (p[nose]-origin)*scale, camera, openings, weight_g)
+    rgb[nose] = trim
     out = colour[:, :, :3].copy()
     out[y, x] = np.clip(rgb+.5, 0, 255).astype(np.uint8)
+    # The recessed joint and the mesh behind the grille have no clear
+    # coat. Filter their coverage, too, or a reflected bar bridges a
+    # dark gap and makes it disappear on the lower-resolution pack.
+    aperture = np.zeros((h, w), np.float32)
+    aperture[y, x] = weight
+    if grilles:
+        aperture[y[nose], x[nose]] = weight_g
+    # Both maps must carry the new pigment through the filter footprint
+    # outside every island. Leaving the old padding produces a sawtooth
+    # along a joint that happens to coincide with a UV cut.
+    iy, ix = ndimage.distance_transform_edt(empty, return_distances=False, return_indices=True)
+    near = iy[empty], ix[empty]
+    out[empty] = out[near]
+    aperture[empty] = aperture[near]
     mat = material(out, mode)
+    a = np.asarray(Image.fromarray(aperture).resize(mat.shape[1::-1], Image.Resampling.BOX))
+    mat = np.rint(mat + a[..., None]*(np.array([0, 198, 245, 0]) - mat)).astype(np.uint8)
     measured = dict(hood_samples=0 if bonnet is None else len(bonnet[0]), seam_texels=int((weight > .5).sum()),
-                    paint_share=round(float(np.mean(mat[..., 0] > 127)), 3))
+                    paint_share=round(float(np.mean(mat[..., 0] > 127)), 3), grilles=grilles)
     return png(out), png(mat), measured

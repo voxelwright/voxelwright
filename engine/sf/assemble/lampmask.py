@@ -184,7 +184,7 @@ def clean_glass_mask(raw_bin, covered, smooth_sigma=GLASS_SMOOTH_SIGMA, ramp_gai
     return np.clip(np.round(out * 255.0), 0, 255).astype(np.uint8)
 
 
-def build_mask_rgba(num, den, yy, xx, size, has_panes=False):
+def build_mask_rgba(num, den, yy, xx, size, has_panes=False, sockets=False):
     """Packs per-texel votes into the RGBA8 mask atlas (R glass, G head, B tail, A reflector).
     On two-mesh cars (`has_panes=True`), glass is drawn by `pane_*` parts so R stays 0 on `outside`."""
     rgba = np.zeros((size, size, 4), np.uint8)
@@ -192,6 +192,8 @@ def build_mask_rgba(num, den, yy, xx, size, has_panes=False):
     on = den > 0.05
     for k, c in enumerate(CLASSES):
         if c == 'glass' and has_panes: continue
+        if sockets and c in ('head', 'tail'):
+            continue  # optics.illumination owns both channels on this route
         m = np.zeros((size, size), bool); m[yy[on], xx[on]] = (num[c][on] / den[on]) > 0.5
         if c == 'glass':
             rgba[..., k] = clean_glass_mask(m, covered)
@@ -259,7 +261,7 @@ def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE, cache=None, 
     for v in cams: rep[v]['texels_seen'] = seen[v]
     rep['unmarked_votes_added'] = extra
     rep['has_panes'] = has_panes
-    rgba = build_mask_rgba(num, den, yy, xx, size, has_panes=has_panes)
+    rgba = build_mask_rgba(num, den, yy, xx, size, has_panes=has_panes, sockets=cache and sockets)
     if cache and sockets:
         optics.illumination(rgba, yy, xx, pt, sample, num, den)
     rep['s'] = round(time.time() - t0, 1)

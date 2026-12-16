@@ -34,6 +34,17 @@ export async function checkPackedReview() {
   assert.equal(compare(hole, still).largest, 30)
   assert.equal(compare(still, hole).largest, 30)
   assert.ok(bad.desktop_flicker.pass)
+  const blown = frame(still, [[280, 320, 35, 13, 255], [630, 320, 35, 13, 255]])
+  const rear = frame(still, []), spill = frame(lit, [])
+  for (let y = 333; y < 339; ++y) for (let x = 280; x < 310; ++x) {
+    const i = 4*(y*width+x)
+    rear.data.set([20, 70, 136], i)
+    spill.data.set([241, 72, 139], i)
+  }
+  const lostDetail = rows({ 'desktop-headlights.png': blown, 'phone-rear.png': rear, 'phone-brakes.png': spill })
+  assert.match(lostDetail.desktop_actions.why, /lens detail/)
+  assert.match(lostDetail.phone_actions.why, /spills/)
+  assert.equal(lostDetail.phone_actions.measures.brakes.largest, 180)
   assert.throws(() => rows({ 'desktop-front.png': { width: 640, height: 360 } }), /16:9/)
   console.log('  ok   packed frames catch a stuck door, a single lamp, flicker, holes in either tier and missing highlights')
 

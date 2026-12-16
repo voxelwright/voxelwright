@@ -348,7 +348,7 @@ def maps(alpha, colour):
     col = np.zeros((ATLAS, ATLAS, 3)); mat = np.zeros((ATLAS, ATLAS, 4), np.uint8); mat[:] = PLINTH
     # Bright metal ink must remain visible when the flat emblem reflects a
     # dark garage, without lifting the black enamel of the icon itself.
-    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.clip(li * 1.32, .04, 1), li)
+    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.clip(li * 1.5, .04, 1), li)
     mat[:ICON_PX, :ICON_PX] = np.where(metal[..., None], SATIN, ENAMEL)
     x0, y0, x1, y1 = CHROME_PATCH; col[y0:y1, x0:x1] = CHROME_F0; mat[y0:y1, x0:x1] = METAL
     x0, y0, x1, y1 = PLINTH_PATCH; col[y0:y1, x0:x1] = PLINTH_RGB; mat[y0:y1, x0:x1] = PLINTH

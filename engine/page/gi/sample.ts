@@ -70,6 +70,19 @@ struct GiSpecularParams {
 @group(${group}) @binding(${baseBinding + 4}) var<uniform> giSpec: GiSpecularParams;
 `
 }
+export const GI_ENV_BRDF_WGSL = /* wgsl */ `
+// Environment BRDF for GGX (Karis 2014, the analytic fit): Fresnel and the lobe's energy for a
+// pre-integrated reflection, so rough dielectrics reflect less than smooth ones.
+fn giSpecEnvBrdf(f0: vec3f, roughness: f32, nDotV: f32) -> vec3f {
+  let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
+  let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
+  let r = roughness * c0 + c1;
+  let a004 = min(r.x * r.x, exp2(-9.28 * nDotV)) * r.x + r.y;
+  let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
+  return clamp(f0 * ab.x + ab.y, vec3f(0.0), vec3f(1.0));
+}
+`
+
 /**
  * Glossy reflections from the same radiance cache the diffuse bounce uses. Expects
  * `giSpecularBindings()`. Reads only the cascade textures (no storage buffer), so a fragment
@@ -153,16 +166,7 @@ fn giSpecCone(ro: vec3f, dir: vec3f, tanHalfAngle: f32, startJitter: f32) -> vec
   return vec4f(min(accRgb, vec3f(65000.0)), skyVis);
 }
 
-// Environment BRDF for GGX (Karis 2014, the analytic fit): Fresnel and the lobe's energy for a
-// pre-integrated reflection, so rough dielectrics reflect less than smooth ones.
-fn giSpecEnvBrdf(f0: vec3f, roughness: f32, nDotV: f32) -> vec3f {
-  let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
-  let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
-  let r = roughness * c0 + c1;
-  let a004 = min(r.x * r.x, exp2(-9.28 * nDotV)) * r.x + r.y;
-  let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
-  return clamp(f0 * ab.x + ab.y, vec3f(0.0), vec3f(1.0));
-}
+${GI_ENV_BRDF_WGSL}
 
 // Reflected radiance at a surface point, already multiplied by Fresnel: add it to the lit colour.
 //   worldPos, normal: the surface, in cells and world space; viewDir: unit, surface -> eye.
