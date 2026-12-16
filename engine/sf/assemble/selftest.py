@@ -93,6 +93,16 @@ def wells_cases(bad):
     if r.returncode == 0 or 'Traceback' in r.stderr or 'no wheel arch found' not in r.stderr: bad.append(f'wells on a body with no arch: want a plain stop, got exit {r.returncode}: {r.stderr.strip()[-200:]}')
     else: print('  ok   wells stops on a body with no arch: ' + r.stderr.strip().splitlines()[-1][:100])
 def lamp_shape(bad):
+    # Registering and sampling a view uses integer pixel centres. Projecting
+    # back from either side of a centre must recover the same pixel.
+    from types import SimpleNamespace
+    import maskgate as MG, cutlamps as CL
+    cam = CL.Cam('rear', [1, 1, 10, 10])
+    body = SimpleNamespace(views={'rear': (cam, None, None, np.ones(3, bool))})
+    points = np.array([[0, .4, -.4], [0, -.4, .4], [0, -.6, .6]])
+    _, _, _, iy, ix, _, _ = MG.project_view(body, points, np.tile(cam.t, (3, 1)), 'rear', np.zeros((20, 20)))
+    if list(zip(iy, ix)) != [(10, 10), (10, 10), (11, 11)]:
+        bad.append(f'projected mask shifted off pixel centres: {iy}, {ix}')
     # lampshape.py (#1002): the tail-lamp shape row. A synthetic rear view, 1000 x 560: a white car on grey, and on each side a tail lamp of TWO red
     # rings (dark inside) side by side, plus a small red reflector low on the bumper. reference_lamps must give each side's two rings filled and
     # drop the reflectors; judge must pass the game lamp equal to it and FAIL one with a ring removed on one side (IoU about 0.5, floor 0.7) and one
