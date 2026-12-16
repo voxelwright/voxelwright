@@ -40,7 +40,7 @@ Each part says whether it was seen, repeated from a seen one, or guessed.
 python engine/bay/recon/unroll.py ID FRONTAGE.json   # unrolled/ID: the views, about 30 s
 python detect.py ID                                  # on a GPU, inside unrolled/: adds detections.json and look-*.seg.png
 python engine/bay/recon/parse.py ID                  # parsed/ID.json, ID-overlay.png, ID-beside.png, ID-signs/, about 20 s
-python engine/bay/recon/build.py parsed/ID.json runs.json
+python engine/bay/recon/build.py ID.json runs.json   # the file parse.py wrote
 ```
 
 `detect.py` needs nothing else from here, so a Colab machine gets that file and one folder. No language model takes part, and no length in the code was chosen for one building.
