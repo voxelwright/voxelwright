@@ -3,7 +3,6 @@
 // extracted from `engine/page/main.ts` (#73, #140, #165, #255, #330, #450, #704, #840).
 import { huskStreet, type HuskCarPose } from '../../../../../engine/page/husk-car.ts'
 import { readMappedTimestampBuffer, type Offscreen } from '../../../../../engine/probe/gpu.ts'
-import type { AutoSettlerSample } from '../../../../../engine/page/auto-detect.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
 import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
@@ -11,21 +10,19 @@ import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from 
 import { names as streetsNear } from '../bay.ts'
 import { releaseBuffer } from '../../../../../engine/page/wasm.ts'
 import type { DrivingFrame } from '../../../../../engine/page/feature-registry.ts'
-import { isDofActive, isLookCompositeActive, type HeroChassisMask } from '../../../../../engine/page/looks.ts'
-import type { AtmosphereOpticsInput, CombatOpticsInput, DrivingOpticsInput, GlowSource, PortalMask } from '../../../../../engine/page/glow.ts'
-import type { SpeedOpticsLevel } from '../../../../../engine/page/hud-shell.ts'
+import { isDofActive, isLookCompositeActive } from '../../../../../engine/page/looks.ts'
+import type { GlowSource } from '../../../../../engine/page/glow.ts'
 import type { HeroFrame } from '../../../../../engine/page/hero-mesh.ts'
-import { isReducedMotion, weaponHasScope } from '../../../../../engine/page/hud-shell.ts'
+import { weaponHasScope } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
-import { SUN_TILES_A_FRAME, bounded, type View } from '../../../../../engine/page/march.ts'
-import { PACE_CLOCK_PHASE, PACE_GPU_POST_FX, paceOn, paceProbe, paceRan } from '../../../../../engine/page/pace-probe.ts'
+import type { View } from '../../../../../engine/page/march.ts'
+import { PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import { FrameTimeline } from '../../../../../engine/page/stall-blame.ts'
-import type { QueueSample } from '../../../../../engine/page/recorder/timing-probe.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
@@ -38,10 +35,10 @@ import { playClock } from '../../../../../engine/page/play-clock.ts'
 import { getActiveAppHsm } from '../../../../../engine/runtime/app-hsm.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { REST_MS } from './camera.ts'
-import type { OverlayFrameInput } from './frame-overlays.ts'
 import type { ActiveShaderProbe, SceneRenderer } from './frame-scene.ts'
-import type { SunRoomStats } from './local-ui.ts'
 import { M, type PlayHooks } from '../../../../../engine/page/main/types.ts'
+import { populateOverlayInput, prepareBlitOptics, readbackActiveShaderProbe, resolveGlowLook, resolveTaaAndFroxel, type ResolvedBlitOptics, type TaaResolveOut } from './frame-optics.ts'
+import { createGpuQueueFence, createHiddenWarmupController, installFrameVisibilityListeners, runFrameBurst, tickFrameSettler } from './frame-settler.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -62,7 +59,7 @@ export function hasMenuMode(controls: Pick<Input, 'top' | 'has'>): boolean {
 import { createFrameScratch, EMPTY_STREET_MESH_CARS } from './frame-scratch.ts'
 import { createGpuTimes } from './frame-gpu-times.ts'
 import { createStreamHint } from './frame-stream-hint.ts'
-import { governorBudgetMs, SUN_SHARE, worldTakeBudgetMs } from './frame-budget.ts'
+import { governorBudgetMs, worldTakeBudgetMs } from './frame-budget.ts'
 import type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
 
 export type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
@@ -224,59 +221,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     : null
 
   // ── The sun's maps and the frame (#73) ──
-  /** Estimated GPU frames still awaiting completion, used to shed optional shadow-tile refreshes before queue depth builds latency. Uses `clock.busy` directly (zero IPC) when timestamps exist, or a single non-overlapping `onSubmittedWorkDone` fence otherwise. */
-  let gpuInFlight = 0
-  let gpuFenceArmed = false
-  let gpuSubmitSeq = 0
-  let gpuFenceSeq = 0
-  // The recorder reads the previous submission before this frame submits. Reuse its
-  // fence and scratch slot, including on devices where the clock readback is the fence.
-  const queue: QueueSample = { startMs: 0, endMs: null, depth: 0 }
-  let queueWaitMs: number | null = null
-  const beginFence = (now: number) => {
-    gpuFenceSeq = gpuSubmitSeq
-    queue.startMs = now
-    queue.endMs = null
-    queue.depth = 1
-  }
-  const finishFence = () => {
-    queue.endMs = performance.now()
-    queue.depth = gpuSubmitSeq - gpuFenceSeq + 1
-    queueWaitMs = queue.endMs - queue.startMs
-  }
-  const onGpuFenceDone = () => { finishFence(); gpuFenceArmed = false; gpuInFlight = gpuSubmitSeq - gpuFenceSeq }
-  const resetFence = () => { queue.depth = 0; gpuFenceArmed = false; gpuInFlight = 0 }
-
-  const sunRoom: SunRoomStats = {
-    tileMs: 1,
-    share: 0,
-    owed: 0,
-    most: 0,
-    drew: 0,
-    moving: false,
-    fixed: query.has('suntiles') ? bounded(query.get('suntiles'), 8, 0, 64, true) : null,
-  }
-  /** How many tiles this frame has room for: `budget` is the frame's time (ms), `moving` whether the eye moved. */
-  const sunMost = (budget: number, moving: boolean): number => {
-    if (sunRoom.fixed !== null) return sunRoom.fixed
-    if (off.has('sun')) return 0
-    if (!moving) { sunRoom.owed = 0; return gpuInFlight >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
-    // When 2+ submitted frames are already queued on the GPU, pause optional sun-tile ray work so queue latency drains.
-    if (gpuInFlight >= 2) return 0
-    // Quality step `sunTilesHalfShare` (res-governor.ts): half the share while the governor sheds it.
-    const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
-    sunRoom.owed = Math.min(sunRoom.owed + share, Math.max(share, sunRoom.tileMs))
-    return Math.min(SUN_TILES_A_FRAME, Math.floor(sunRoom.owed / sunRoom.tileMs))
-  }
+  const gpuFence = createGpuQueueFence(query, off, shedding)
+  const { queue, sunRoom } = gpuFence
+  const sunMost = gpuFence.sunMost
 
   let frames = 0
-  const gpuTimes = createGpuTimes({ deps, clock, sunRoom, onReadbackDone: resetFence, onReadbackSuccess: finishFence })
+  const gpuTimes = createGpuTimes({ deps, clock, sunRoom, onReadbackDone: gpuFence.resetFence, onReadbackSuccess: gpuFence.finishFence })
   const { frameCost } = gpuTimes
   /** Frames drawn since the page began, and the display's time of the last one, ms. */
   let drawnFrames = 0, drawnAt = 0
-  /** Hidden full-scene warmup frames requested behind the loading cover before camera handoff (#1611). */
-  let hiddenWarmupPending = 0, hiddenWarmupDone = 0
-  let hiddenWarmupResolve: ((ran: number) => void) | null = null
   /** Whether the frame clock times the frame being drawn, and the frames drawn since it last timed one. */
   let clockFrame = false, sinceClockFrame = 2
   const frameClock = createFrameClock(started)
@@ -384,30 +337,31 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const eyeTrack = trackEye()
   const drivingNow: DrivingFrame = { kmh: 0, slip: 0, drifting: false }
   // The objects each frame is filled into, made once so that `frame()` allocates nothing (frame-scratch.ts).
+  const frameScratch = createFrameScratch(clock, shown.rawSun, getActiveTier(), world)
   const {
     heroMaskScratch,
     glowLookScratch,
-    drivingOpticsScratch,
-    atmosphereOpticsScratch,
     eyeWasScratch,
     taaPrevEyeScratch,
     hwUiSizeScratch,
     taaPrevFwdScratch,
     frustumScratch,
-    canvasSizeScratch,
     sunTendTimingScratch,
-    taaTimingScratch,
     sceneInputScratch,
     overlayInputScratch,
-    combatOpticsPacedScratch,
-    taaInputScratch,
-    prepareResolve,
-    froxelApplyScratch,
-    portalMaskUvMaxScratch,
-    portalMaskUvClampScratch,
-    portalMaskScratch,
     settlerSample,
-  } = createFrameScratch(clock, shown.rawSun, getActiveTier(), world)
+  } = frameScratch
+  const blitOpticsScratch: ResolvedBlitOptics = {
+    portalMask: null,
+    combatOptics: null,
+    drivingOptics: null,
+    atmosphereOptics: null,
+  }
+  const taaResolveScratch: TaaResolveOut = {
+    blitSrc: taaGlowSrc,
+    taaRan: false,
+    glowRcasSharp: 0,
+  }
   let eyeWasValid = false
   let taaPrevValid = false
   let taaPrevTanHalf = 1
@@ -428,35 +382,23 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const onDissolveShown = () => farModel.shown()
 
   let loopDestroyed = false
-  let removeVisibilityListeners: (() => void) | null = null
-  if (typeof document !== 'undefined') {
-    const onVisibility = () => {
-      if (loopDestroyed || isLost()) return
-      if (document.hidden) {
-        // Release screen-sized GPU targets when backgrounded on phone so iOS jetsam is less likely to reclaim the tab (#1733).
-        if (phone && !bursting && hiddenWarmupPending === 0) {
-          releaseScreenTargets?.()
-          taaPrevValid = false
-        }
-        return
-      }
-      const now = performance.now()
+  let removeVisibilityListeners = installFrameVisibilityListeners({
+    isStopped: () => loopDestroyed || isLost(),
+    phone,
+    canReleaseTargets: () => !bursting && hiddenWarmup.pending === 0,
+    releaseScreenTargets: () => { releaseScreenTargets?.(); taaPrevValid = false },
+    onResume: (now) => {
       frameClock.resumed = true
       frameClock.last = now
       frameRan = now
       world.resetWatchdog(now)
       if (getTicking() && getTickSentAt() > 0) setTickSentAt(now)
+    },
+    reconfigureSwapchain: () => {
       // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
       try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
-    }
-    const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) onVisibility() }
-    document.addEventListener('visibilitychange', onVisibility)
-    globalThis.addEventListener?.('pageshow', onPageShow)
-    removeVisibilityListeners = () => {
-      document.removeEventListener('visibilitychange', onVisibility)
-      globalThis.removeEventListener?.('pageshow', onPageShow)
-    }
-  }
+    },
+  })
 
   // Reusable prepared-frame state passed from `prepareFrame` (`frame` hook) to `renderPrepared` (`render` hook) with zero allocations.
   const prepared = {
@@ -555,7 +497,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         timeline.end('paused', performance.now())
         return false
       }
-      if (hsm.opaqueCover && hiddenWarmupPending === 0) {
+      if (hsm.opaqueCover && hiddenWarmup.pending === 0) {
         if (externalDriver && inBurst !== true) simClock.applyRewindDelta(0, 0, now, true)
         simClock.setPaused(true, now)
         getEars()?.setPaused(true)
@@ -758,7 +700,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and
       // sector uploads; draw immediately during hidden warmup frames or as soon as the opening frustum is ready (#840, #1611).
       const cover = seen.first > 0 && !podiumActive ? document.getElementById('loading') : null
-      if (hiddenWarmupPending > 0) {
+      if (hiddenWarmup.pending > 0) {
         lastCoveredDraw = now
       } else if (cover && !seen.near) {
         const fp = world.frustumProgress(nearLevels)
@@ -919,44 +861,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const pillars = getPillars()
       const lowTierNow = pacing.tier === 'phone' || activeTierNow === 'min'
       const rawGlowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
-      // Attach tracked hero vehicle chassis OBB so velocity blur keeps the player car razor-crisp while wheels & world streak (#1567).
-      // Mobile / Low and tiers with `motionBlur: false` skip velocity blur cleanly unless explicitly enabled by the player (#1600).
-      const dvNow = ph?.alive.drivingVisuals ?? null
-      const suppressMotionBlur = lowTierNow || (!activeSpecNow.motionBlur && !getUserSetMotionBlur?.())
-      let glowLook = rawGlowLook
-      if (rawGlowLook && ((suppressMotionBlur && (rawGlowLook.motionBlur ?? 0) > 0) || (dvNow && !ph?.alive.inside && (rawGlowLook.motionBlur ?? 0) > 0.001))) {
-        glowLookScratch.theme = rawGlowLook.theme
-        glowLookScratch.buffers = rawGlowLook.buffers
-        glowLookScratch.worldAnchor = rawGlowLook.worldAnchor
-        glowLookScratch.motionBlurMaxPx = rawGlowLook.motionBlurMaxPx
-        glowLookScratch.reducedMotion = rawGlowLook.reducedMotion
-        glowLookScratch.cameraCut = rawGlowLook.cameraCut
-        glowLookScratch.dof = rawGlowLook.dof
-        glowLookScratch.inkScale = rawGlowLook.inkScale
-        glowLookScratch.exposureEv = rawGlowLook.exposureEv
-        glowLookScratch.albedoPreserveBloom = rawGlowLook.albedoPreserveBloom
-        glowLookScratch.letterbox = rawGlowLook.letterbox
-        glowLookScratch.time = rawGlowLook.time
-        glowLookScratch.cityLamps = rawGlowLook.cityLamps
-        if (suppressMotionBlur) {
-          glowLookScratch.motionBlur = 0
-          glowLookScratch.view = rawGlowLook.view
-          glowLookScratch.aspect = rawGlowLook.aspect
-          glowLookScratch.heroMask = null
-        } else {
-          heroMaskScratch.center = dvNow!.center
-          heroMaskScratch.right = dvNow!.right
-          heroMaskScratch.up = dvNow!.up
-          heroMaskScratch.forward = dvNow!.forward
-          heroMaskScratch.halfExtents = dvNow!.halfExtents
-          heroMaskScratch.wheels = dvNow!.wheels
-          glowLookScratch.motionBlur = rawGlowLook.motionBlur
-          glowLookScratch.view = v
-          glowLookScratch.aspect = sceneOut.aspect
-          glowLookScratch.heroMask = heroMaskScratch as HeroChassisMask
-        }
-        glowLook = glowLookScratch
-      }
+      const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch)
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let heroFrame: HeroFrame | undefined
       let reflectedHeroFrame: HeroFrame | undefined
@@ -964,61 +869,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       let froxelFogRan = false
       let deferredFroxelSkyWeight: number | null = null
       if (!sceneOut.inSpace) {
-        overlayInputScratch.encoder = encoder
-        overlayInputScratch.to = to
-        overlayInputScratch.view = v
-        overlayInputScratch.overlayTemporal = sceneOut.overlayTemporal
-        overlayInputScratch.seconds = sceneOut.seconds
-        overlayInputScratch.dt = dt
-        overlayInputScratch.worldRate = worldRate
-        overlayInputScratch.qualityTier = activeTierNow
-        overlayInputScratch.qualitySpec = activeSpecNow
-        const gx = v.eye[0], gz = v.eye[2]
-        const hasGroundAtEye = !indoors && heldAt(gx, gz)
-        overlayInputScratch.groundY = hasGroundAtEye ? groundAtFloor(gx, gz) : undefined
-        if (hasGroundAtEye && heldAt(gx + 80, gz) && heldAt(gx - 80, gz) && heldAt(gx, gz + 80) && heldAt(gx, gz - 80)) {
-          const sx = Math.abs(groundAtFloor(gx + 80, gz) - groundAtFloor(gx - 80, gz)) / 160
-          const sz = Math.abs(groundAtFloor(gx, gz + 80) - groundAtFloor(gx, gz - 80)) / 160
-          overlayInputScratch.groundSlope = sx > sz ? sx : sz
-        } else {
-          overlayInputScratch.groundSlope = 0
-        }
-        overlayInputScratch.aspect = sceneOut.aspect
-        overlayInputScratch.flags = flags
-        overlayInputScratch.indoors = indoors
-        overlayInputScratch.podiumActive = podiumActive
-        overlayInputScratch.podiumDarkroom = sceneOut.podiumDarkroom
-        overlayInputScratch.studioDarkBackdrop = sceneOut.studioDarkBackdrop
-        overlayInputScratch.isDebugOrPlain = sceneOut.isDebugOrPlain
-        overlayInputScratch.cameraCut = cameraCut
-        overlayInputScratch.taaActive = sceneOut.taaActive
-        overlayInputScratch.overlayAuxNeeded = overlayAuxNeeded
-        overlayInputScratch.taaReset = sceneOut.taaReset
-        overlayInputScratch.upscaleActive = sceneOut.upscaleActive
-        overlayInputScratch.upscaleMode = upscaleMode
-        overlayInputScratch.jitter = sceneOut.jitter
-        overlayInputScratch.fogLvl = sceneOut.fogLvl
-        overlayInputScratch.overcast = sceneOut.overcast
-        overlayInputScratch.goldenHaze = sceneOut.goldenHaze
-        overlayInputScratch.twilight = sceneOut.twilight
-        overlayInputScratch.dayFade = sceneOut.dayFade
-        overlayInputScratch.physSun = sceneOut.physSun
-        overlayInputScratch.skyLutActive = sceneOut.skyLutActive
-        overlayInputScratch.giActive = sceneOut.giActive
-        overlayInputScratch.skyExposure = sceneOut.skyExposure
-        overlayInputScratch.aerialStrength = sceneOut.aerialStrength
-        overlayInputScratch.shownDirect = shown.direct
-        overlayInputScratch.shownLow = shown.low
-        overlayInputScratch.lampPhases = sceneOut.lampPhases
-        overlayInputScratch.drawPeople = sceneOut.drawPeople
-        overlayInputScratch.catenaryWanted = sceneOut.catenaryWanted
-        overlayInputScratch.froxelFogActive = sceneOut.froxelFogActive
-        overlayInputScratch.contactShadowsActive = sceneOut.contactShadowsActive
-        overlayInputScratch.timedBase = timedBase
-        overlayInputScratch.timedPace = timedPace
-        overlayInputScratch.streetMeshCars = streetMeshCars
-        overlayInputScratch.activeProbe = sceneOut.activeProbe
-        const overlayOut = getOverlayRenderer().draw(overlayInputScratch as OverlayFrameInput)
+        const overlayOut = getOverlayRenderer().draw(populateOverlayInput(
+          overlayInputScratch, encoder, to, v, sceneOut, dt, worldRate, activeTierNow, activeSpecNow,
+          flags, indoors, podiumActive, cameraCut, overlayAuxNeeded, upscaleMode,
+          shown.direct, shown.low, timedBase, timedPace, streetMeshCars, heldAt, groundAtFloor,
+        ))
         heroFrame = overlayOut.heroFrame
         reflectedHeroFrame = overlayOut.reflectedHeroFrame
         drewPieces = overlayOut.drewPieces
@@ -1029,47 +884,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
 
       // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
       const fxNow = ph ? ph.drawSpells(encoder, to, v, (now - started) / 1000) : null
-      let blitSrc: GlowSource = to
-      let taaRan = false
-      const taaPass = getTaaPass()
-      const froxelFog = getFroxelFog()
-      let glowRcasSharp = 0
-      if (sceneOut.upscaleActive && taaPass) {
-        paceRan(PACE_GPU_POST_FX)
-        glowRcasSharp = prepareResolve(
-          sceneOut, march, upscaleMode, off, sceneRenderer.lastFroxelFogActive && deferredFroxelSkyWeight === null,
-          canvas, blit.exposureBuffer, getTaaSharpness(),
-        )
-        const resolvedView = taaPass.resolve(
-          encoder,
-          taaInputScratch,
-          timedBase || timedPace ? taaTimingScratch : undefined,
-        )
-        if (deferredFroxelSkyWeight !== null && froxelFog) {
-          froxelApplyScratch.target = resolvedView
-          froxelApplyScratch.format = 'rgba16float'
-          froxelApplyScratch.depth = to.depth
-          froxelApplyScratch.farDepth = farModel.depth
-          froxelApplyScratch.viewportSize = canvasSizeScratch
-          froxelApplyScratch.skyWeight = deferredFroxelSkyWeight
-          froxelApplyScratch.view = v
-          froxelApplyScratch.aspect = sceneOut.aspect
-          froxelFog.apply(encoder, froxelApplyScratch)
-        }
-        const cap = taaPass.stats().capacity
-        taaGlowSrc.texture = taaPass.texture
-        taaGlowSrc.color = resolvedView
-        taaGlowSrc.size[0] = canvas.width; taaGlowSrc.size[1] = canvas.height
-        taaGlowSrc.allocSize[0] = cap[0]; taaGlowSrc.allocSize[1] = cap[1]
-        taaGlowSrc.bloomSize[0] = to.size[0]; taaGlowSrc.bloomSize[1] = to.size[1]
-        taaGlowSrc.bloomAllocSize[0] = to.allocSize[0]; taaGlowSrc.bloomAllocSize[1] = to.allocSize[1]
-        blitSrc = pillars ? pillars.applyFrameInterp(encoder, taaGlowSrc, to.size, to.allocSize, canvasSizeScratch, sceneOut.taaReset) : taaGlowSrc
-        taaRan = true
-        if (sceneOut.taaActive) sceneRenderer.taaFrame++
-        sceneRenderer.taaNeedsReset = false
-      } else {
-        gpuTimes.clearTaa()
-      }
+      const { blitSrc, taaRan, glowRcasSharp } = resolveTaaAndFroxel(
+        taaResolveScratch, encoder, to, v, sceneOut, sceneRenderer, march, farModel.depth,
+        canvas, blit.exposureBuffer, taaGlowSrc, getTaaPass(), getFroxelFog(), pillars,
+        upscaleMode, getTaaSharpness(), off, deferredFroxelSkyWeight, timedBase, timedPace,
+        frameScratch, gpuTimes.clearTaa,
+      )
       sceneRenderer.taaWasActive = sceneOut.taaActive
       taaPrevEyeScratch[0] = v.eye[0]; taaPrevEyeScratch[1] = v.eye[1]; taaPrevEyeScratch[2] = v.eye[2]
       taaPrevFwdScratch[0] = v.forward[0]; taaPrevFwdScratch[1] = v.forward[1]; taaPrevFwdScratch[2] = v.forward[2]
@@ -1095,89 +915,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       timeline.end('draw', texBegan)
       timeline.end('present', texEnd)
       const texMs = texEnd - texBegan
-      let portalMask: PortalMask | null = null
-      if (portalAlpha && march.screen.portal && march.screen.up > 0 && farModel.portalMask) {
-        portalMaskUvMaxScratch[0] = to.size[0] / to.allocSize[0]
-        portalMaskUvMaxScratch[1] = to.size[1] / to.allocSize[1]
-        portalMaskUvClampScratch[0] = Math.max(0.5 / to.allocSize[0], (to.size[0] - 0.5) / to.allocSize[0])
-        portalMaskUvClampScratch[1] = Math.max(0.5 / to.allocSize[1], (to.size[1] - 0.5) / to.allocSize[1])
-        portalMaskScratch.view = farModel.portalMask
-        portalMask = portalMaskScratch
-      }
       if (!off.has('glow')) {
         // Reset eye adaptation strictly on real camera cuts/teleports (never on taaReset so walking out of interiors adapts smoothly).
         if (cameraCut) blit.resetAutoExposure()
         const glowNight = march.under || pose.y > spaceY ? 0 : 1 - march.day
-        const rawCombatOptics = activeSpecNow.combatOptics !== 'off' && ph?.combatOptics && !off.has('combatOptics')
-          ? ph.combatOptics(to, v, rainTime, glowNight)
-          : null
-        let combatOpticsNow: CombatOpticsInput | null = rawCombatOptics
-        if (rawCombatOptics && activeSpecNow.combatOptics === 'paced' && (rawCombatOptics.adsBokeh ?? 0) > 0) {
-          combatOpticsPacedScratch.view = rawCombatOptics.view
-          combatOpticsPacedScratch.time = rawCombatOptics.time
-          combatOpticsPacedScratch.depth = rawCombatOptics.depth
-          combatOpticsPacedScratch.depthSize = rawCombatOptics.depthSize
-          combatOpticsPacedScratch.night = rawCombatOptics.night
-          combatOpticsPacedScratch.exposure = rawCombatOptics.exposure
-          combatOpticsPacedScratch.adsBokeh = 0
-          combatOpticsPacedScratch.adsFocusDepth = rawCombatOptics.adsFocusDepth
-          combatOpticsPacedScratch.thermalMode = rawCombatOptics.thermalMode
-          combatOpticsPacedScratch.reticle = rawCombatOptics.reticle
-          combatOpticsPacedScratch.ambientRim = rawCombatOptics.ambientRim
-          combatOpticsPacedScratch.hitPulse = rawCombatOptics.hitPulse
-          combatOpticsPacedScratch.hitAngleRad = rawCombatOptics.hitAngleRad
-          combatOpticsPacedScratch.suppression = rawCombatOptics.suppression
-          combatOpticsPacedScratch.reducedFlash = rawCombatOptics.reducedFlash
-          combatOpticsPacedScratch.wakes = rawCombatOptics.wakes
-          combatOpticsPacedScratch.wakeCount = rawCombatOptics.wakeCount
-          combatOpticsPacedScratch.emitters = rawCombatOptics.emitters
-          combatOpticsPacedScratch.emitterCount = rawCombatOptics.emitterCount
-          combatOpticsNow = combatOpticsPacedScratch
-        }
-        let drivingOpticsNow: DrivingOpticsInput | null = null
-        if (activeSpecNow.drivingOptics !== 'off' && dvNow && !indoors && !podiumActive && !march.under && pose.y <= spaceY && !off.has('drivingOptics')) {
-          const ds = typeof document !== 'undefined' ? document.documentElement.dataset : null
-          const chromaRaw = ds?.vxChromatic
-          const chromaticLevel: SpeedOpticsLevel = chromaRaw === 'off' || chromaRaw === 'low' || chromaRaw === 'high' ? chromaRaw : 'high'
-          const reducedMotion = isReducedMotion()
-          drivingOpticsScratch.night = glowNight
-          drivingOpticsScratch.rain = march.rain
-          drivingOpticsScratch.speedKmh = dvNow.kmh
-          drivingOpticsScratch.boost = Math.max(dvNow.boostEnergy, getDriveEnergy() * 0.65)
-          drivingOpticsScratch.chromaticLevel = chromaticLevel
-          drivingOpticsScratch.reducedMotion = reducedMotion
-          drivingOpticsScratch.surfaceAux = march.surfaceAuxView
-          drivingOpticsScratch.lowTier = lowTierNow || activeSpecNow.drivingOptics !== 'full'
-          drivingOpticsNow = drivingOpticsScratch
-        }
-        // Hot-asphalt heat mirage (#1568, #1600): Ultra `'full'` gpuFluids while driving (or `?mirage=1`),
-        // keeping default standing `#1407` SF daylight frames and non-Ultra/Mobile/Low/reducedMotion at strictly 0 ms.
-        let atmosphereOpticsNow: AtmosphereOpticsInput | null = null
-        const reducedMotionAtmo = isReducedMotion()
-        const forceMirage = query.get('mirage') === '1'
-        const fastRoadHeat = activeSpecNow.gpuFluids === 'full' && dvNow && dvNow.kmh > 35 && march.day > 0.85 && shown.direct > 0.65 && march.rain < 0.01 && march.cloud < 0.15
-        const mirageAllowed = !indoors && !podiumActive && !march.under && !lowTierNow && !reducedMotionAtmo && !off.has('mirage')
-          && pose.y <= spaceY && (forceMirage || fastRoadHeat)
-        if (mirageAllowed) {
-          const groundHere = core.ground_at(Math.round(v.eye[0]), Math.round(v.eye[2]))
-          const aboveGnd = Math.max(0, v.eye[1] - groundHere)
-          if (aboveGnd < 95) {
-            const sunHeat = forceMirage
-              ? 0.85
-              : Math.max(0, Math.min(1, (march.day - 0.80) / 0.20)) * Math.max(0, Math.min(1, (shown.direct - 0.55) / 0.45)) * (1 - march.cloud * 2.0)
-            atmosphereOpticsScratch.heatMirage = Math.max(0, Math.min(0.85, sunHeat * 0.78))
-            atmosphereOpticsScratch.time = rainTime
-            atmosphereOpticsScratch.depthView = to.depth
-            atmosphereOpticsScratch.depthSize = to.size
-            atmosphereOpticsScratch.forward = v.forward
-            atmosphereOpticsScratch.right = v.right
-            atmosphereOpticsScratch.up = v.up
-            atmosphereOpticsScratch.tanHalf = v.tanHalf
-            atmosphereOpticsScratch.eyeAboveGroundCells = aboveGnd
-            atmosphereOpticsScratch.disabled = false
-            atmosphereOpticsNow = atmosphereOpticsScratch
-          }
-        }
+        const opt = prepareBlitOptics(
+          blitOpticsScratch, frameScratch, portalAlpha, farModel.portalMask, to, v, march, core, query, off,
+          activeSpecNow, lowTierNow, indoors, podiumActive, pose.y, spaceY, rainTime, glowNight, shown.direct, ph, getDriveEnergy,
+        )
         const underCover = march.rain > 0 && rainSheltered()
         blit(
           encoder,
@@ -1193,18 +938,18 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           getDriveEnergy(),
           getDriveDrift(),
           fxNow,
-          fxNow || ph?.me.scoped || combatOpticsNow || underCover ? to.depth : null,
-          portalMask,
+          fxNow || ph?.me.scoped || opt.combatOptics || underCover ? to.depth : null,
+          opt.portalMask,
           glowLook,
           march.day,
           worldRate,
           shown.low,
           glowRcasSharp,
           ph?.me.scoped ? to.size : weaponHasScope(ph?.me.weapon?.anim?.tool) ? 'warm' : undefined,
-          combatOpticsNow,
+          opt.combatOptics,
           underCover ? to.size : undefined,
-          drivingOpticsNow,
-          atmosphereOpticsNow,
+          opt.drivingOptics,
+          opt.atmosphereOptics,
         )
       }
       if (timed && clock) {
@@ -1238,24 +983,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         device.queue.submit([readback.finish()])
       }
       frameCost?.submitted()
-      const seq = ++gpuSubmitSeq
-      if (clock) {
-        // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
-        if (timed) beginFence(uiBegan)
-        else if (clock.busy) queue.depth++
-        gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
-      } else if (typeof device.queue.onSubmittedWorkDone === 'function') {
-        if (!gpuFenceArmed && (frameMs > budget * 0.85 || (seq & 3) === 0)) {
-          gpuFenceArmed = true
-          beginFence(performance.now())
-          void device.queue.onSubmittedWorkDone().then(onGpuFenceDone, resetFence)
-        } else if (gpuFenceArmed) {
-          queue.depth++
-          gpuInFlight = Math.min(4, gpuInFlight + 1)
-        }
-      } else {
-        gpuInFlight = 0
-      }
+      gpuFence.noteSubmitted(clock, timed, uiBegan, device, frameMs, budget)
       heroFrame?.submitted()
       reflectedHeroFrame?.submitted()
       if ((podiumPicturePending === 'hero' && heroFrame) || (podiumPicturePending === 'pieces' && drewPieces)) {
@@ -1265,26 +993,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const activeProbe: ActiveShaderProbe | null = sceneOut.activeProbe
       const shaderProbeGpu = getShaderProbeGpu()
       if (activeProbe && shaderProbeGpu) {
-        const doneProbe = activeProbe
-        const srgbSamples: [number, number, number][] = []
-        try {
-          const cw = Math.max(1, canvas.width), ch = Math.max(1, canvas.height)
-          if (!probeSrgbCanvas || probeSrgbCanvas.width !== cw || probeSrgbCanvas.height !== ch) {
-            probeSrgbCanvas = new OffscreenCanvas(cw, ch)
-          }
-          const ctx2d = probeSrgbCanvas.getContext('2d', { willReadFrequently: true })
-          if (ctx2d) {
-            ctx2d.drawImage(canvas, 0, 0)
-            for (let i = 0; i < doneProbe.uvs.length; i++) {
-              const [u, vv] = doneProbe.uvs[i]
-              const sx = Math.max(0, Math.min(cw - 1, Math.floor(Math.max(0, Math.min(1, u)) * cw)))
-              const sy = Math.max(0, Math.min(ch - 1, Math.floor(Math.max(0, Math.min(1, vv)) * ch)))
-              const px = ctx2d.getImageData(sx, sy, 1, 1).data
-              srgbSamples.push([px[0], px[1], px[2]])
-            }
-          }
-        } catch { /* fallback zeros if canvas readback unavailable */ }
-        void shaderProbeGpu.readback(doneProbe.uvs.length, srgbSamples).then(doneProbe.resolve, doneProbe.reject)
+        probeSrgbCanvas = readbackActiveShaderProbe(canvas, probeSrgbCanvas, activeProbe, shaderProbeGpu)
       }
       if (pose.y <= spaceY && !indoors) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
       const presentMs = texMs + (performance.now() - subBegan - uiWorkMs)
@@ -1370,37 +1079,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       frameCost?.note(gap, workMs, presentMs)
       drawnScale.renderScale = to.size[0] / Math.max(1, canvas.width)
       drawnScale.shed = pacing.governor.shed
-      if (pacing.refreshKnown) autoDetectCtrl.onRefreshKnown(pacing.refreshHz)
-      {
-        const g = pacing.governor
-        const settlerBudget = pacing.interval > 0 ? pacing.interval : pacing.refreshMs
-        settlerSample.dtMs = gap
-        settlerSample.eligible = Boolean(
-          choice.setup !== 'custom' && !hasExplicitTier && !hasSavedTier && !fixed && !query.has('quality')
-          && !navigator.webdriver && !document.hidden
-          && (!first || first.engaged) && !hsm.opaqueCover && !globalThis.VW_LANDING && !podiumActive
-          && !interiorSys?.active && !hsm.simPaused && !resetInProgress && getResetWarmFrames() === 0
-          // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
-          // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
-          // `floorMs` to zero during active driving, #941. Menus, landing, cold shaders and resets still clear on phones.)
-          && seen.near > 0 && (now - seen.near >= 3000 || world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > coldShadeGuardMs),
-        )
-        settlerSample.tier = getActiveTier()
-        settlerSample.driving = g.role === 'drive'
-        settlerSample.scale = g.scale
-        settlerSample.floor = g.floor
-        settlerSample.shed = g.shed
-        settlerSample.clocked = g.clocked
-        // (The frame's whole cost where the governor has it, #941; else the frame clock's march and fixed passes.)
-        settlerSample.totalGpuMs = g.whole ? g.fixedMs + g.costPerScale2 * g.scale * g.scale : gpuTimes.gpuMs + fixedGpuMs()
-        settlerSample.budgetMs = settlerBudget
-        settlerSample.lateShare = g.lateShare
-        settlerSample.workCpuMs = workCpuMs
-        settlerSample.given = g.given
-        settlerSample.whole = g.whole
-        settlerSample.canLock30 = pacing.tier !== 'xr' && pacing.rate > 30
-        autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
-      }
+      tickFrameSettler(
+        settlerSample, pacing, choice, hasExplicitTier, hasSavedTier, fixed, query, first, hsm,
+        podiumActive, Boolean(interiorSys?.active), resetInProgress, getResetWarmFrames(),
+        seen, now, world.stats.stale, lastColdShadeDrawAt, coldShadeGuardMs, gap,
+        getActiveTier(), gpuTimes.gpuMs, fixedGpuMs(), workCpuMs, autoDetectCtrl,
+      )
       paceProbe.noteStructuralFrame(gap)
       paceProbe.notePeakInFlightPostBoot(gpu.pipelines.peakInFlightPostBoot)
       paceProbe.frameEnd(laps, engineFrame, drawnScale)
@@ -1408,15 +1092,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // Softly drain at most 1 background `'idle'` pipeline compile per 200 ms when frame CPU work < 10 ms (#1610).
       // Use `workCpuMs` (CPU frame work time) rather than rAF interval `frameMs` (~16.7 ms at 60 Hz) so 60 Hz displays drain cleanly.
       tickIdlePrewarm(device, { nowMs: now, frameMs: workCpuMs, isStopped: isLost, onDrained: deps.onIdlePrewarmDrained })
-      if (hiddenWarmupPending > 0) {
-        hiddenWarmupPending--
-        hiddenWarmupDone++
-        if (hiddenWarmupPending === 0) {
-          const resolve = hiddenWarmupResolve
-          hiddenWarmupResolve = null
-          resolve?.(hiddenWarmupDone)
-        }
-      }
+      hiddenWarmup.noteFrameDrawn()
       timeline.end('tail', performance.now())
     } catch (err) {
       handleFrameError(err)
@@ -1431,31 +1107,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     }
   }
 
-  /**
-   * Debug only (#704, scripts/frame-ledger.mjs): `n` whole frames drawn back to back, with no screen refresh waited for,
-   * and what each took, ms: `ms` until the GPU had done them all (the frame's cost at the device's own pace, the GPU's
-   * where it is the slower), `cpuMs` on this thread. Chrome on a Mac cannot be made to draw past the refresh rate, so
-   * a frame under a refresh long is timed this way or not at all. The screen's own frames wait meanwhile, and what was
-   * handed to the GPU before is done first, so the burst's frames are all it has; each is drawn in a task of its own,
-   * as a frame is, so its commands go to the GPU while the next is encoded. The world's time moves by what they took.
-   */
-  const burst = async (n = 24): Promise<BurstResult> => {
-    // A lost device draws nothing, and its frames return at once: say so instead of timing them as 0 ms (#704).
-    if (isLost()) return { frames: 0, ms: NaN, cpuMs: NaN, lost: getLostWhy() || 'lost' }
-    const turn = new MessageChannel()
-    const nextTask = () => new Promise<void>((done) => { turn.port1.onmessage = () => done(); turn.port2.postMessage(0) })
-    bursting = true
-    onBurstState?.(true)
-    try {
-      await device.queue.onSubmittedWorkDone()
-      const t0 = performance.now()
-      let cpu = 0
-      for (let i = 0; i < n; i++) { const t = performance.now(); frame(t, true); cpu += performance.now() - t; await nextTask() }
-      await device.queue.onSubmittedWorkDone()
-      const lostNow = isLost()
-      return { frames: n, ms: lostNow ? NaN : (performance.now() - t0) / n, cpuMs: cpu / n, lost: lostNow ? getLostWhy() || 'lost' : null }
-    } finally { bursting = false; onBurstState?.(false); turn.port1.close() }
-  }
+  const burst = (n = 24): Promise<BurstResult> => runFrameBurst(n, {
+    device,
+    isLost,
+    getLostWhy,
+    setBursting: (on) => { bursting = on; onBurstState?.(on) },
+    drawOne: (t) => frame(t, true),
+  })
 
   // The road's paint and rails (#450): lines the march draws over the asphalt (marks.ts), asked for once the place is
   // shown round the eye, so the first picture waits on none of their bytes. Until then a road is bare asphalt.
@@ -1471,41 +1129,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     })
   }
 
-  const runHiddenWarmupFrames = (count = 2): Promise<number> => {
-    const want = Math.max(0, Math.floor(count))
-    if (want === 0 || loopDestroyed || isLost()) return Promise.resolve(0)
-    if (hiddenWarmupResolve) {
-      const prev = hiddenWarmupResolve
-      hiddenWarmupResolve = null
-      prev(hiddenWarmupDone)
-    }
-    hiddenWarmupPending = want
-    hiddenWarmupDone = 0
-    return new Promise<number>((resolve) => {
-      let pumpTimer: ReturnType<typeof setTimeout> | null = null
-      const finish = (ran: number) => {
-        if (pumpTimer !== null) { clearTimeout(pumpTimer); pumpTimer = null }
-        resolve(ran)
-      }
-      hiddenWarmupResolve = finish
-      // Fallback pump when the tab is hidden or rAF is throttled so hidden warmup frames still execute cleanly.
-      const fallbackPump = () => {
-        if (hiddenWarmupPending <= 0 || loopDestroyed || isLost()) {
-          if (hiddenWarmupResolve === finish) {
-            hiddenWarmupResolve = null
-            hiddenWarmupPending = 0
-            finish(hiddenWarmupDone)
-          }
-          return
-        }
-        if (document.hidden && !bursting && !hsm.frameSuspended) {
-          if (prepareFrame(performance.now(), true)) renderPrepared()
-        }
-        if (hiddenWarmupPending > 0) pumpTimer = setTimeout(fallbackPump, 50)
-      }
-      pumpTimer = setTimeout(fallbackPump, 120)
-    })
-  }
+  const hiddenWarmup = createHiddenWarmupController({
+    isStopped: () => loopDestroyed || isLost(),
+    canPumpHidden: () => document.hidden && !bursting && !hsm.frameSuspended,
+    runSingleFrame: () => { if (prepareFrame(performance.now(), true)) renderPrepared() },
+  })
+  const runHiddenWarmupFrames = (count = 2): Promise<number> => hiddenWarmup.run(count)
 
   let startedLoop = false
   const start = (): void => {
@@ -1546,7 +1175,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     seen,
     get streetMeshCars() { return streetMeshCars },
     get marksAsked() { return marksAsked },
-    get gpuInFlight() { return gpuInFlight },
+    get gpuInFlight() { return gpuFence.inFlight },
     get frameMs() { return frameMs },
     get screenMs() { return screenMs },
     get fastestMs() { return fastestMs },
@@ -1554,8 +1183,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get totalGpuMs() { return gpuTimes.computeTotalGpuMs() },
     get gpuPassMs() {
       const out = gpuTimes.snapshotGpuPassMs()
-      out.queueWaitMs = queueWaitMs
-      out.gpuInFlight = queue.endMs === null ? queue.depth : gpuInFlight
+      out.queueWaitMs = gpuFence.waitMs
+      out.gpuInFlight = queue.endMs === null ? queue.depth : gpuFence.inFlight
       return out
     },
     get marchMs() { return gpuTimes.marchMs },
@@ -1599,12 +1228,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (loopDestroyed) return
       loopDestroyed = true
       stopPauseTiming()
-      if (hiddenWarmupResolve) {
-        const resolve = hiddenWarmupResolve
-        hiddenWarmupResolve = null
-        hiddenWarmupPending = 0
-        resolve(hiddenWarmupDone)
-      }
+      hiddenWarmup.cancel()
       cancelScheduledFrame()
       surveyScheduler.dispose()
       removeVisibilityListeners?.()

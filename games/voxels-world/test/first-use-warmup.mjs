@@ -111,7 +111,9 @@ test('the rubble pipelines stay out when the page runs without them', () => {
 })
 
 test('tier2 registers the first-use providers for every honest boot, not only on desktop', () => {
-  const src = readFileSync(new URL('../places/sf/main/tier2.ts', import.meta.url), 'utf8')
+  const src =
+    readFileSync(new URL('../places/sf/main/tier2.ts', import.meta.url), 'utf8') + '\n'
+    + readFileSync(new URL('../places/sf/main/tier2-boot-gate.ts', import.meta.url), 'utf8')
   const at = src.indexOf('firstUseWarmupProviders({')
   assert.ok(at > 0, 'tier2 calls firstUseWarmupProviders')
   const guard = src.lastIndexOf('if (', at)

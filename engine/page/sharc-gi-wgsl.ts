@@ -10,6 +10,7 @@
 //     (Rendering Rule 3: invariant to camera motion, window shifts, and SF 516k/664k coordinates).
 //   - 2-cascade brick+NAADF traversal (Cascade 0 L0 0.4 m/brick + Ultra Cascade 1 L2 1.6 m/brick).
 //   - Split Radiance Cascades near/far split (`rSplit`) + optional wavefront-sorted update entry point.
+import { PAGED_BRICK_TRACE_4X4X4_WGSL } from './paged-brick-trace-wgsl.ts'
 import { NAADF_COMMON_WGSL } from './secondary-accel-wgsl.ts'
 import { SECONDARY_RAY_COMMON_WGSL } from './secondary-rays-wgsl.ts'
 
@@ -223,6 +224,7 @@ fn sharcUnpackAge(packed: f32) -> u32 {
 export const SHARC_TRACE_WGSL = /* wgsl */ `
 ${NAADF_COMMON_WGSL}
 ${SECONDARY_RAY_COMMON_WGSL}
+${PAGED_BRICK_TRACE_4X4X4_WGSL}
 ${SHARC_COMMON_WGSL}
 
 @group(0) @binding(0) var<uniform> sp: SharcParams;
@@ -358,57 +360,6 @@ struct SharcHit {
   brickIdx: u32,
 }
 
-fn sharcTraceSingleBrick(
-  roLocal: vec3f,
-  rd: vec3f,
-  invRd: vec3f,
-  b: vec3i,
-  tEnterBrick: f32,
-  maxTBrick: f32,
-  occ: vec2u,
-  initAxis: u32,
-) -> BrickRayHit {
-  let bMin = vec3f(b);
-  let pIn = clamp((roLocal + rd * tEnterBrick - bMin) * 4.0, vec3f(0.0), vec3f(3.9995));
-  var cell = vec3i(floor(pIn));
-  let stepDir = select(vec3i(-1), vec3i(1), rd >= vec3f(0.0));
-  let ahead = select(vec3f(0.0), vec3f(1.0), rd >= vec3f(0.0));
-  let axisOn = abs(rd) >= vec3f(1e-6);
-  var tSide = select(
-    vec3f(1e20),
-    (bMin + (vec3f(cell) + ahead) * 0.25 - roLocal) * invRd,
-    axisOn,
-  );
-  let tDelta = select(vec3f(1e20), abs(invRd) * 0.25, axisOn);
-  var tCur = tEnterBrick;
-  var curAxis = initAxis;
-
-  for (var s = 0u; s < 12u; s++) {
-    if (tCur > maxTBrick) { break; }
-    if (hasBrickVoxel(occ, u32(cell.x), u32(cell.y), u32(cell.z))) {
-      return BrickRayHit(true, tCur, axisNormal(curAxis, rd), s + 1u, b * 4 + cell);
-    }
-    if (tSide.x <= tSide.y && tSide.x <= tSide.z) {
-      tCur = tSide.x;
-      tSide.x += tDelta.x;
-      cell.x += stepDir.x;
-      curAxis = 0u;
-    } else if (tSide.y <= tSide.z) {
-      tCur = tSide.y;
-      tSide.y += tDelta.y;
-      cell.y += stepDir.y;
-      curAxis = 1u;
-    } else {
-      tCur = tSide.z;
-      tSide.z += tDelta.z;
-      cell.z += stepDir.z;
-      curAxis = 2u;
-    }
-    if (any(cell < vec3i(0)) || any(cell >= vec3i(4))) { break; }
-  }
-  return BrickRayHit(false, tCur, vec3f(0.0), 0u, vec3i(0));
-}
-
 fn sharcTraceCascade(
   originCells: vec3f,
   rd: vec3f,
@@ -479,7 +430,7 @@ fn sharcTraceCascade(
 
     if (isOcc) {
       let occ = brickOcc[idx];
-      let sub = sharcTraceSingleBrick(roLocal, rd, invRd, b, t, tLeave, occ, enterAxis);
+      let sub = traceSingleBrick4x4x4(roLocal, rd, invRd, b, t, tLeave, occ, enterAxis);
       if (sub.hit) {
         let hitDist = sub.tCells * brickCells;
         return SharcHit(true, true, hitDist, sub.normal, originCells + rd * hitDist, idx);
