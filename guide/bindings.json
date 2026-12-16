@@ -508,6 +508,7 @@
     "engine/bay/recon/check_photograph.mjs": "lines:^const (MARKER_KIND|MAX_ERR_PX)",
     "engine/bay/recon/fronts.py": "lines:^def |add_argument|'slab'|'heldout':",
     "engine/bay/recon/solid.py": "lines:^def |parser.add_argument",
+    "engine/bay/recon/block.py": "lines:^def |^(COVER|BEHIND|STOREY) =",
     "engine/bay/recon/pack.mjs": "lines:^const \\[folder|^install|^skyline",
     "engine/bay/recon/far.mjs": "lines:^export function",
     "engine/bay/recon/check_pack.mjs": "lines:^export async|^async function",

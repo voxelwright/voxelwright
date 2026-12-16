@@ -21,6 +21,9 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `beside.py` | Puts the game beside a photograph from that photograph's own camera, and measures how well the edges agree. |
 | `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air, an edge moved away from where the photographs put it. Add a rule here for each fault someone finds by eye. |
+| `block.py` | Turns every front of an area into a whole building with nothing typed in: finds its lot, reads its roof and storeys, and merges what the photographs said. |
+| `solid.py` | Closes one front into a building: floors, roof, side walls, a frame that holds it up. |
+| `pack.mjs` | Installs those buildings in a private city build. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -34,6 +37,8 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_fronts.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_check_parsed.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_parse.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_solid.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_block.py
 ```
 
 ## The route
@@ -202,6 +207,16 @@ node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder"
 node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
 ```
 
-The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls, adds inferred framing until the support check passes, and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command takes a GPU turn and checks every packed cell and the air above grade inside the plan through the game.
+`block.py` writes the first step's files for a whole area, with nothing typed in:
 
-This route handles a block. Every core holds the bundle, capped at 256 landmarks. Overlapping claims, three overlapping landmark boxes, an ambiguous far survey or a tile in the landing cut stop the bake. Large areas need tile-local bricks with shared ownership across seams. Guessed rooms have no furnishings or working shop entrances. Glass colours 242–247 use the upper-window shader, with 242 dark. Use 248–253 for ordinary panes and 254–255 for lit shop glass. Signs need their own board placements.
+```sh
+VW_RECON=<area> python engine/bay/recon/block.py "$fast_dist" "$solids"
+```
+
+It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. On Valencia between 20th and 21st all 24 fronts find their lot and the whole block packs, stands and streams, in about 3 s for the solids and 30 s for the pack. The roof is one level: a lower part at the back is built as high as the front. A front that photographs have not been read for yet stands in plain grey.
+
+Neighbours' surveyed outlines overlap by slivers. The release has already given each such column to one building, and it stays there. A building may lose a twentieth of its plan that way before the bake refuses it. Ground may climb up to 6 m behind the pavement.
+
+The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls, adds inferred framing until the support check passes (or says which cells nothing holds up), and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command takes a GPU turn and checks every packed cell and the air above grade inside the plan through the game.
+
+This route handles a block. Every core holds the bundle, capped at 256 landmarks. Overlapping claims, three overlapping landmark boxes, an ambiguous far survey or a tile in the landing cut stop the bake. Large areas need tile-local bricks with shared ownership across seams. Guessed rooms have no furnishings or working shop entrances. Glass colours 242–247 use the upper-window shader, with 242 dark. Use 248–253 for ordinary panes and 254–255 for lit shop glass. Signs need their own board placements. A wall at an angle to the grid steps by a cell every metre or so, and each step shows as a dark line: the generated city does not have this fault, reconstructed buildings do.

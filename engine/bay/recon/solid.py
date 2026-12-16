@@ -47,7 +47,9 @@ def solid(spec, outline, roof, floors):
     front, kinds, sources = build.build({**spec, 'masses': backed})
     masses = sorted(spec['masses'], key=lambda m: m['y'][0])
     # Reinforced sill and lintel courses carry projecting bays across openings.
-    courses = set()
+    # One more ties the parapet over a projecting bay to the roof.
+    eave = int(cells.index(roof))
+    courses = set(range(eave - 3, eave))
     for m in masses[1:]:
         start = int(cells.index(m['y'][0]))
         courses.update(range(start, start + 3))

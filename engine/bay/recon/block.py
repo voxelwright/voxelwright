@@ -1,0 +1,137 @@
+"""Turns measured fronts into whole buildings, ready for pack.mjs. Nothing about a building is typed in.
+
+    block.py RELEASE_DIST OUT [ID ...]      every front of ROOT/fronts, or the ones named
+
+For each front: its lot is the building of the pinned release that its outline covers, its roof is what lidar saw just
+behind the street wall, its storeys divide the height between the shopfront and the roof. What was read from photographs comes from
+ROOT/parsed/<id>.json (openings, trim, colours) and ROOT/ground/<id>.json (the ground floor), where they exist for the
+automatic shape. A front with neither still gets its true shape, in plain grey."""
+import json
+import pathlib
+import struct
+import sys
+
+import numpy as np
+import shapely as sh
+
+import solid
+import world
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import compact_store  # noqa: E402
+
+TILE = 2500         # cells along a release tile
+STOREY = 3.1        # metres, the usual height of one floor where no window says otherwise
+COVER = .8          # share of the front's outline its lot must hold, and the other way round
+BEHIND = 9.         # metres behind the street wall in which the roof's height is read
+PLAIN = {'wall': [9, 4], 'trim': [9, 2], 'glass': [11, 242], 'sash': [10, 14], 'shade': [9, 9], 'blind': [10, 3]}
+
+
+def rows(path):
+    """The buildings of one release tile: their corners (x, z, flags) in cells."""
+    b = compact_store.read(path)
+    h = struct.unpack('<16i', b[:64])
+    gw, tw, nb, nv = h[5], h[9], h[12], h[13]
+    at = 64 + 2 * gw * gw + (2 + 1 + 1 + (2 if h[15] & 1 else 0)) * tw * tw
+    row = np.frombuffer(b, '<i4', nb * 6, at).reshape(nb, 6)
+    corner = np.frombuffer(b, '<i4', nv * 3, at + row.nbytes).reshape(nv, 3)
+    return [corner[r[0]:r[0] + r[1]] for r in row]
+
+
+def ring(corners):
+    """The outer ring: the corners up to the first that closes one."""
+    ends = np.flatnonzero(corners[:, 2] & 4)
+    return corners[:ends[0] + 1 if len(ends) else len(corners), :2]
+
+
+def frame(front):
+    along = np.array(front['along']) / np.linalg.norm(front['along'])
+    return np.array(front['origin']), along, np.array([-along[1], along[0]])
+
+
+def lot(front, tiles):
+    """The release building this front belongs to. Refused when the two outlines are not the same building."""
+    o, a, n = frame(front)
+    mine = sh.Polygon([(o + s * a + d * n) * 10 for s, d in front['outline']]).buffer(0)
+    x, z = np.array(mine.bounds)[[0, 2]] // TILE, np.array(mine.bounds)[[1, 3]] // TILE
+    best = (0, 0, None)
+    for tx in range(int(x[0]), int(x[1]) + 1):
+        for tz in range(int(z[0]), int(z[1]) + 1):
+            for c in rows(tiles / f'{tx}_{tz}.bay'):
+                if len(ring(c)) < 3:
+                    continue
+                p = sh.Polygon(ring(c)).buffer(0)
+                if p.is_empty or not p.intersects(mine):
+                    continue
+                both = p.intersection(mine).area
+                best = max(best, (both / mine.area, both / p.area, ring(c).tolist()), key=lambda b: min(b[:2]))
+    if min(best[:2]) < COVER:
+        raise ValueError(f"no lot of the release is this building: the best shares {best[0]:.2f} and {best[1]:.2f}")
+    return best[2]
+
+
+def heights(front):
+    """Roof and upper floors in metres. The roof is the middle of what lidar saw just behind the street wall: many of
+    these buildings have a lower part at the back, which this shape does not have yet."""
+    g, r = front['ground'], front['roof']
+    y = np.array([[np.nan if v is None else v for v in row] for row in r['y']], float)
+    along, deep = np.indices(y.shape)
+    plan, s, d = sh.Polygon(front['outline']), r['s0'] + (along + .5) * r['step'], r['d0'] + (deep + .5) * r['step']
+    seen = y[sh.contains_xy(plan.buffer(-1.), s, d) & (d > plan.bounds[3] - BEHIND) & np.isfinite(y)]
+    seen = seen[seen > g + 2.4]
+    if len(seen) < 20:
+        raise ValueError('lidar saw too little of the roof')
+    roof = round(float(np.median(seen)), 1)
+    walls = [m for m in front['masses'] if not m.get('slab')]
+    first = walls[1]['y'][0] if len(walls) > 1 and walls[1]['y'][0] - g >= 2.4 else g + min(4.2, max(2.6, (roof - g) / max(1, round((roof - g) / 3.4))))
+    if roof - first < 2.4:
+        return roof, []
+    n = max(1, round((roof - first) / STOREY))
+    return roof, [round(first + k * (roof - first) / n, 2) for k in range(n)]
+
+
+def described(front):
+    """The front with what photographs said about it, if that was read on this very shape."""
+    spec = {k: front[k] for k in ('origin', 'along', 'masses')} | {'colours': dict(PLAIN), 'marks': []}
+    path, own = world.ROOT / f"parsed/{front['id']}.json", 'none'
+    if path.exists():
+        read = json.loads(path.read_text())
+        if np.allclose(read['origin'], front['origin']) and len(read['masses']) == len(front['masses']):
+            spec, own = {**spec, 'masses': read['masses'], 'marks': read['marks'], 'colours': PLAIN | read['colours']}, 'parsed'
+            spec['colours']['wall'] = next(read['colours'][k] for k in ('wall1', 'wall0') if k in read['colours'])
+    path = world.ROOT / f"ground/{front['id']}.json"
+    if path.exists():
+        read = json.loads(path.read_text())
+        spec['marks'] = [m for m in spec['marks'] if m['mass'] != 0] + read['marks']
+        spec['colours'] |= read.get('colours', {})
+        own += '+ground'
+    # solid.py closes the undersides itself
+    walls = [k for k, m in enumerate(spec['masses']) if not m.get('slab')]
+    spec['marks'] = [{**m, 'mass': walls.index(m['mass'])} for m in spec['marks'] if m['mass'] in walls]
+    spec['masses'] = [spec['masses'][k] for k in walls]
+    return spec, own
+
+
+if __name__ == '__main__':
+    dist, out = [pathlib.Path(p).expanduser() for p in sys.argv[1:3]]
+    pointer = json.loads((dist / 'sf/current.json').read_text())
+    tiles = (dist / 'sf' / pointer['manifest']).resolve().parent / 'tiles/0'
+    out.mkdir(parents=True)
+    index = json.loads((world.ROOT / 'fronts/index.json').read_text())['fronts']
+    failed = 0
+    for row in index:
+        if sys.argv[3:] and row['id'] not in sys.argv[3:]:
+            continue
+        front = json.loads((world.ROOT / 'fronts' / row['file']).read_text())
+        try:
+            roof, floors = heights(front)
+            spec, own = described(front)
+            spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
+            spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
+            made = solid.solid(spec, lot(front, tiles), roof, floors)
+            (out / f"{row['id']}.json").write_text(json.dumps(made | {'release': pointer['release']}))
+            print(row['id'], f'roof {roof}, floors {floors}, {len(spec["marks"])} marks ({own})')
+        except (ValueError, AssertionError) as e:
+            failed += 1
+            print(row['id'], 'REFUSED:', e)
+    sys.exit(bool(failed))

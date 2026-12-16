@@ -31,10 +31,13 @@ for (const h of existing) {
 }
 const places = json(join(bay, 'places.json'))
 function position(x, z) {
+  // latLon rounds to a millionth of a degree, about one cell: step off it until it names this very cell.
   const { lat, lon } = latLon(x, z, '10n4250')
-  const check = place(lat, lon)
-  assert(check.x === x && check.z === z, 'anchor lost precision')
-  return [lat, lon]
+  for (const a of [0, -4e-7, 4e-7]) for (const b of [0, -4e-7, 4e-7]) {
+    const at = [lat + a, lon + b], check = place(...at)
+    if (check.x === x && check.z === z) return at
+  }
+  assert.fail('anchor lost precision')
 }
 for (const file of files) {
   const { lot, base, plan, guessed, runs, release } = json(join(folder, file))

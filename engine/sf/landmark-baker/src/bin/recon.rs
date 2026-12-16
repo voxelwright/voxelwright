@@ -8,7 +8,7 @@ use std::{
 };
 use village_core::{
     bay,
-    kinds::{CONCRETE, EARTH, GLASS, PLASTER, STEEL, WOOD, kind, material},
+    kinds::{CONCRETE, EARTH, GLASS, STEEL, kind, material},
     landmarks::{self, Grid2D, LandmarkBrick, LandmarkPack, LandmarkVolume, OWNS_ALL, OwnsCell},
     support::{self, Region},
 };
@@ -107,7 +107,7 @@ fn verify(pack: &LandmarkPack, r: &Region) {
 }
 
 // Promote only unsupported vertical runs rooted on supported material.
-// The hidden structure is inferred, including dark mullions in glazing.
+// The hidden structure is inferred, including dark mullions in glazing and the edge of a roof.
 fn reinforce(r: &mut Region) {
     let [nx, _, nz] = r.size;
     let mut loose = support::loose(r);
@@ -125,7 +125,7 @@ fn reinforce(r: &mut Region) {
                 if k == 0 {
                     break;
                 }
-                if matches!(material(k), PLASTER | WOOD | GLASS) {
+                if material(k) != STEEL {
                     r.cells[p] = kind(STEEL, if material(k) == GLASS { 14 } else { (k >> 8) as u8 });
                     n += 1;
                 }
@@ -140,18 +140,30 @@ fn reinforce(r: &mut Region) {
         }
         loose = support::loose(r);
     }
-    assert!(!loose.contains(&true), "unsupported building");
+    if loose.contains(&true) {
+        // Say where, so the front that made it can be looked at.
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for (i, _) in loose.iter().enumerate().filter(|&(_, &l)| l) {
+            let cell = [i % nx, i / layer, i % layer / nx];
+            for j in 0..3 {
+                lo[j] = lo[j].min(r.low[j] + cell[j] as i32);
+                hi[j] = hi[j].max(r.low[j] + cell[j] as i32);
+            }
+        }
+        panic!("nothing holds up the cells from {lo:?} to {hi:?}");
+    }
 }
 
 // Seat slabs on the surveyed grade. Ground is a temporary support anchor,
 // never copied into a landmark. The original street owns it at runtime.
-fn seat(r: &mut Region, owns: &[u32], lot: [i32; 4], base: i32, claimed: &mut HashSet<(i32, i32)>) -> Vec<i32> {
+fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mut HashSet<(i32, i32)>) -> Vec<i32> {
     let [ox, oy, oz] = r.low;
     let [nx, ny, nz] = r.size;
     let mut found = false;
     let mut ground = vec![0; nx * nz];
     let mut clipped = 0;
     let mut party = 0;
+    let mut lost = 0;
     for z in 0..nz {
         for x in 0..nx {
             let i = x + z * nx;
@@ -162,8 +174,9 @@ fn seat(r: &mut Region, owns: &[u32], lot: [i32; 4], base: i32, claimed: &mut Ha
             let raised =
                 owns[i] == 0 && surface == 1 && i32::from(bay::kind_single(wx, grade + 1, wz)) == ground_kind;
             let g = grade + i32::from(raised);
+            // A deep lot on a hillside climbs well over its own pavement: up to two floors here.
             assert!(
-                class >= 0 && g >= oy && g < base + 20,
+                class >= 0 && g >= oy && g < base + 60,
                 "missing grade at {wx} {wz}: {g}"
             );
             ground[i] = g;
@@ -186,7 +199,10 @@ fn seat(r: &mut Region, owns: &[u32], lot: [i32; 4], base: i32, claimed: &mut Ha
             if occupied || owns[i] != 0 {
                 if let Some(bounds) = bay::building_bounds(wx, wz) {
                     if bounds != lot {
-                        assert_eq!(owns[i], 0, "survey overlaps neighbour at {wx} {wz}");
+                        // Surveyed outlines of neighbours overlap by slivers. The release
+                        // already gave each such column to one of them, and it stays there.
+                        lost += usize::from(owns[i] != 0);
+                        owns[i] = 0;
                         for y in (g - oy + 1) as usize..ny {
                             let at = r.at(x, y, z);
                             party += usize::from(r.cells[at] != 0);
@@ -201,10 +217,13 @@ fn seat(r: &mut Region, owns: &[u32], lot: [i32; 4], base: i32, claimed: &mut Ha
         }
     }
     assert!(found, "lot missing from release");
+    let kept = owns.iter().filter(|&&o| o != 0).count();
+    assert!(lost * 20 < kept, "a neighbour holds {lost} of this plan's {} columns", lost + kept);
     println!(
-        "grade {}..{}, buried cells {clipped}, party wall trim {party}",
+        "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {lost} of {}",
         ground.iter().min().unwrap(),
-        ground.iter().max().unwrap()
+        ground.iter().max().unwrap(),
+        lost + kept
     );
     reinforce(r);
     for (i, k) in r.cells.iter_mut().enumerate() {
@@ -316,7 +335,7 @@ fn main() {
             let path = format!("{}/{}_{}.bay", args[5], next(), next());
             load(&fs::read(&path).expect(&path), bay::load);
         }
-        let ground = seat(&mut r, &owns, lot, base, &mut claimed);
+        let ground = seat(&mut r, &mut owns, lot, base, &mut claimed);
         let [a, b, c, d] = lot;
         let mut data = Vec::new();
         for z in b..d {
