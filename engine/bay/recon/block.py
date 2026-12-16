@@ -1,6 +1,8 @@
 """Turns measured fronts into whole buildings, ready for pack.mjs. Nothing about a building is typed in.
 
-    block.py RELEASE_DIST OUT [ID ...]      every front of ROOT/fronts, or the ones named
+    block.py RELEASE_DIST OUT [--bare] [ID ...]      every front of ROOT/fronts, or the ones named
+
+--bare leaves out everything photographs said. What that scores is the floor: a reader that does no better reads nothing.
 
 For each front: its lot is the building of the pinned release that its outline covers, its roof is what lidar saw just
 behind the street wall, its storeys divide the height between the shopfront and the roof. What was read from photographs comes from
@@ -90,17 +92,17 @@ def heights(front):
     return roof, [round(first + k * (roof - first) / n, 2) for k in range(n)]
 
 
-def described(front):
+def described(front, bare=False):
     """The front with what photographs said about it, if that was read on this very shape."""
     spec = {k: front[k] for k in ('origin', 'along', 'masses')} | {'colours': dict(PLAIN), 'marks': []}
     path, own = world.ROOT / f"parsed/{front['id']}.json", 'none'
-    if path.exists():
+    if path.exists() and not bare:
         read = json.loads(path.read_text())
         if np.allclose(read['origin'], front['origin']) and len(read['masses']) == len(front['masses']):
             spec, own = {**spec, 'masses': read['masses'], 'marks': read['marks'], 'colours': PLAIN | read['colours']}, 'parsed'
             spec['colours']['wall'] = next(read['colours'][k] for k in ('wall1', 'wall0') if k in read['colours'])
     path = world.ROOT / f"ground/{front['id']}.json"
-    if path.exists():
+    if path.exists() and not bare:
         read = json.loads(path.read_text())
         spec['marks'] = [m for m in spec['marks'] if m['mass'] != 0] + read['marks']
         spec['colours'] |= read.get('colours', {})
@@ -113,19 +115,20 @@ def described(front):
 
 
 if __name__ == '__main__':
-    dist, out = [pathlib.Path(p).expanduser() for p in sys.argv[1:3]]
+    args = [a for a in sys.argv[1:] if a != '--bare']
+    dist, out = [pathlib.Path(p).expanduser() for p in args[:2]]
     pointer = json.loads((dist / 'sf/current.json').read_text())
     tiles = (dist / 'sf' / pointer['manifest']).resolve().parent / 'tiles/0'
     out.mkdir(parents=True)
     index = json.loads((world.ROOT / 'fronts/index.json').read_text())['fronts']
     failed = 0
     for row in index:
-        if sys.argv[3:] and row['id'] not in sys.argv[3:]:
+        if args[2:] and row['id'] not in args[2:]:
             continue
         front = json.loads((world.ROOT / 'fronts' / row['file']).read_text())
         try:
             roof, floors = heights(front)
-            spec, own = described(front)
+            spec, own = described(front, '--bare' in sys.argv)
             spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
             spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
             made = solid.solid(spec, lot(front, tiles), roof, floors)
