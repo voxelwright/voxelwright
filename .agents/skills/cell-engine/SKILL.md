@@ -2540,7 +2540,7 @@ and on main: `engine/README.md` "Engine plugins" has the numbers. What was learn
   call to take a body with a velocity), fire and water as the cells alight or flowing. Not built.
 - **Not swapped**: a person's own body on foot (`shadow`, a mover with a core of its own) and the lone page's
   mover. They would take the same message a sector worker takes, and then need the body made again in the new core.
-- **A test that changes `page/core.wasm` must put it back in `finally`** (`test/swap.mjs` appends a custom section,
+- **A test that changes `page/core.wasm` must put it back in `finally`** (the retired legacy hot-swap test appended a custom section,
   which makes it another file to everyone and the same module to WebAssembly). The real proof was done once by
   hand: a change to `city.rs`, built, taken by a running game, pictures in `~/.village/engine/workshop/`.
 - **A script that builds with `execFileSync` and then fetches** met `ECONNRESET`: the server had closed the

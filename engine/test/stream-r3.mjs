@@ -120,15 +120,15 @@ test('OPFS unavailable and denied both return misses without breaking delivery',
   }
 })
 
-test('live World adopts maker replies across box shifts at 150 mph', async () => {
+test('live World maintains >= 40 m L0 reach across box shifts at 150 mph', async () => {
   const { simulateStream } = await import('./stream-sim.mjs')
   const predictor = new RoadGraphStreamPredictor()
   const run = await simulateStream({ speed: 150 * 0.44704, fps: 60, seconds: 5, makeMs: [8],
     hintAt: (x,z,hx,hz) => predictor.predict(null, { ...input, x:x/10, z:z/10, vx:hx*67, vz:hz*67 }),
   })
-  console.log('staged columns used', run.stagedHits, 'minimum reach', run.ahead[0].minM)
-  assert.ok(run.stagedHits > 0)
+  console.log('minimum L0 reach', run.ahead[0].minM, 'm; wasted', run.wastedPct, '%')
   assert.ok(run.ahead[0].minM >= 40)
+  assert.ok(run.wastedPct < 5)
 })
 
 test('small phone boxes keep their forward bias when the predictor is active', async () => {

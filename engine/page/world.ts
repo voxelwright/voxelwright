@@ -391,6 +391,7 @@ export class World {
   readonly options: WorldOptions
 
   constructor(device: GPUDevice, options: WorldOptions) {
+    if (options.fine) throw new Error('Legacy shifted-grid ?fine= mode was retired (#1876); use paged FINE bricks')
     this.device = device
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
@@ -857,6 +858,7 @@ export class World {
    * draws either binds its buffers again (march.ts `rebind`). Sectors that were being made are asked for again.
    */
   trade(other: World) {
+    if (!!this.paged !== !!other.paged) throw new Error('Portal worlds must use the same sector storage')
     this.dropPendingTakes()
     other.dropPendingTakes()
     this.arrivals.fill(0)
@@ -881,7 +883,8 @@ export class World {
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
-    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'paged', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'paged', 'poolBuffer', 'poolCapacity', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    const poolWords = this.stats.poolWords; this.stats.poolWords = other.stats.poolWords; other.stats.poolWords = poolWords
     for (const world of [this, other]) {
       if (world.paged) {
         world.paged.wake = () => world.flush()
@@ -2691,12 +2694,17 @@ export class World {
         this.paged.seed(level, answer.sx, sy, answer.sz, answer.id, answer.words.slice(from, from + n), provisional)
         continue
       }
-      // Headless mock-device tests omit `pagedCore`: publish uniform/air or mock words directly to `Level`.
+      // Headless mock-device tests omit `pagedCore`: stage mock words through `uploadRing`
+      // so upload accounting and stream simulations see real uploaded bytes.
       if (n <= 1) {
         this.dropTree(level, slot)
         const kind = n === 1 ? answer.words[from] & 0xffff : 0
         level.publish(slot, kind ? (UNIFORM | answer.words[from]) >>> 0 : 0, kind ? SIDE : 0, provisional)
       } else {
+        const uploaded = this.uploadRing.stage(this.poolBuffer, 0, answer.words, from, n)
+        this.uploadBytes += uploaded
+        this.frameUploadBytes += uploaded
+        this.tookWords += n
         level.at[slot] = 0
         level.size[slot] = n
         level.publish(slot, 0, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4, provisional)

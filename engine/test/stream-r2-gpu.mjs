@@ -3,8 +3,8 @@
 //   1. Zero WebGPU validation errors, zero page errors, and zero device loss across boot + traversal.
 //   2. Toroidal 3D slab updates (`gi-world.ts` hardware `copyTextureToTexture` overlap shift) execute cleanly on GPU.
 //   3. Toroidal strip invalidation (`SunMaps.age(level, shift)`) ages only wrapped strip tiles on smooth shifts.
-//   4. Slab-bucketed `Pool` + coalesced 3-buffer `SectorUploadRing` sustain traversal with zero pool-full failures.
-//   5. Main-thread frame-time stability (`p99` & max hitch) + GPU pass stability + breadcrumb J-turn reuse.
+//   4. Paged SBV brick pool (`world.paged`) + coalesced 3-buffer `SectorUploadRing` sustain traversal with zero pool-full failures.
+//   5. Main-thread frame-time stability (`p99` & max hitch) + GPU pass stability.
 //
 //   node engine/test/stream-r2-gpu.mjs
 import { start } from './kit.mjs'
@@ -42,9 +42,8 @@ try {
     e.pose.pitch = 0
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
 
-    const startPool = w.pool.slabStats()
+    const pagedActive = Boolean(w.paged)
     const startRing = { ...w.uploadRing.stats }
-    const startBreadcrumbHits = w.stats.breadcrumbHits
     const startGiSlabShifts = vox?.stats?.slabShifts ?? 0
     const startGiFullVoxelizes = vox?.stats?.fullVoxelizes ?? 0
     const startGiResets = gi?.resets ?? 0
@@ -132,8 +131,9 @@ try {
       gpuP99: pct(gpuTimes, 0.99),
       gpuMax: maxOf(gpuTimes),
       poolFull: w.stats.full,
-      slabEnabled: startPool.slabEnabled,
-      endPool: w.pool.slabStats(),
+      pagedActive,
+      poolUsedWords: w.stats.poolUsed,
+      poolCapWords: w.stats.poolWords,
       ringUsesRing: w.uploadRing.usesRing,
       ringBatches: w.uploadRing.stats.batchesSubmitted - startRing.batchesSubmitted,
       ringCopies: w.uploadRing.stats.copyCommands - startRing.copyCommands,
@@ -142,7 +142,6 @@ try {
       sunAgedCount: sunAgedSamples.length,
       sunAgedMax: maxOf(sunAgedSamples),
       sunAgedMedian: pct(sunAgedSamples, 0.5),
-      breadcrumbHitsDelta: w.stats.breadcrumbHits - startBreadcrumbHits,
       giActive: Boolean(vox),
       giSlabShiftsDelta: (vox?.stats?.slabShifts ?? 0) - startGiSlabShifts,
       giFullVoxelizesDelta: (vox?.stats?.fullVoxelizes ?? 0) - startGiFullVoxelizes,
@@ -162,14 +161,13 @@ try {
     `       ring(batches=${run.ringBatches} copies=${run.ringCopies} merges=${run.ringMerges})` +
     ` sunStrip(samples=${run.sunAgedCount} med=${run.sunAgedMedian}/${run.sunTilesTotal} max=${run.sunAgedMax})` +
     ` gi(slabShifts=${run.giSlabShiftsDelta} full=${run.giFullVoxelizesDelta} sprintSvgfResets=${run.giResetsSprint} totalSvgfResets=${run.giResetsDelta})` +
-    ` breadcrumbHits=${run.breadcrumbHitsDelta}` +
-    ` pool(pages=${run.endPool.slabPages} directRuns=${run.endPool.directFreeRuns} full=${run.poolFull})`
+    ` paged(active=${run.pagedActive} used=${run.poolUsedWords}/${run.poolCapWords} full=${run.poolFull})`
   )
 
   check(pageErrors.length === 0, `zero page errors during high-speed traversal + J-turn (got ${pageErrors.length})`)
   check(run.gpuFaults.length === 0, `zero WebGPU validation/device faults (got ${run.gpuFaults.join('; ')})`)
   check(run.frames >= 30, `collected >= 30 traversal frames (got ${run.frames})`)
-  check(run.slabEnabled && run.poolFull === 0, `slab Pool active with 0 pool-full failures (pages=${run.endPool.slabPages}, full=${run.poolFull})`)
+  check(run.pagedActive && run.poolFull === 0, `paged SBV pool active with 0 pool-full failures (used=${run.poolUsedWords}/${run.poolCapWords}, full=${run.poolFull})`)
   check(run.ringUsesRing && run.ringBatches > 0, `SectorUploadRing active on live WebGPU (batches=${run.ringBatches}, copies=${run.ringCopies}, merges=${run.ringMerges})`)
   check(run.sunAgedCount > 0 && run.sunAgedMax < run.sunTilesTotal,
     `SunMaps toroidal strip invalidation aged < 100% of cascade on smooth shifts (max=${run.sunAgedMax}/${run.sunTilesTotal})`)
