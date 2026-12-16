@@ -487,7 +487,9 @@
     "engine/bay/panel_gate.py": "lines:^SHADE_BLUE =",
     "engine/bay/render_checks.py": "lines:^JUDGE_MODEL =",
     "engine/bay/run-paint.sh": "lines:usage:",
-    "engine/bay/paint_service.py": "lines:hold-acceptance"
+    "engine/bay/paint_service.py": "lines:hold-acceptance",
+    "engine/bay/preserve.py": "lines:^    '|choices=",
+    "engine/bay/originals.py": "lines:^FIELDS =|add_argument"
   },
   "engine/blocks/README.md": {
     "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",

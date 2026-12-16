@@ -18,6 +18,22 @@ cd engine && node serve.mjs --port 5920   # then open http://127.0.0.1:5920/city
 
 `VILLAGE_BAY_ROOT` points these scripts and the page server at another root than `~/.village/engine/bay`.
 
+## Keep what was downloaded or computed
+
+The photographs, lidar, solved cameras, labels and results behind the street reconstruction (#1867) are kept in the owner's private cloud backup, for that work and for training the [real-time image model](https://github.com/voxelwright/voxelwright/milestone/11). Run this on a machine with backup access whenever a step finishes. It needs only Python and rclone.
+
+```sh
+python3 engine/bay/preserve.py status              # what is not saved yet
+python3 engine/bay/preserve.py save                # copy it, then compare every file's hash
+python3 engine/bay/preserve.py restore recon haight   # bring one area back
+```
+
+`SETS` in `preserve.py` lists the folders. Add one when a step writes somewhere new. A catalogue in the backup's San Francisco folder says what each set is, its licence, size and last check. A changed file's earlier version moves to a dated folder there, and deleting a file here never deletes it there. Keys and tokens are never copied.
+
+`originals.py` fetches the city's panoramas at their original size, with each photographer's name and the full camera metadata. The first sweep kept 2048 px copies, which lose trim and signs. Each square becomes one tar in the backup with its metadata beside it, and nothing stays on this disk. Run it again to carry on after a stop.
+
+Game renders do not need keeping for training. They can be made again from a photograph's solved camera, and will be better each time the buildings are. The photograph, its camera and its labels are what cannot be replaced.
+
 ### North Beach comparison (#1437)
 
 This offline experiment needs the verified `$bay/pilot450/packs/551.7_4183.5.bay` seed, five retained files from `$bay/sf-450-city/inputs` and a built `engine/dist-sf` with BAY1 near tiles. Supply `551.7_4183.5` with all five suffixes, `.zip` for observations, `.json.gz` for streets, `.detail.json.gz` for property records, `.fixtures.json.gz` for Public Works and `.stops.json.gz` for stop signs. The street libraries and terrain must share a release pin. Use a fresh output folder with space for two uncompressed builds. Build the WebAssembly core before staging if you plan to capture frames. The city pin and the shared build stay untouched.
