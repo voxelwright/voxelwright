@@ -586,7 +586,10 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const len = axis < 2 ? st.doc.size[0] : st.doc.size[2]
       const wide = axis < 2 ? st.doc.size[2] : st.doc.size[0]
       const tall = st.doc.size[1]
-      const d = Math.max(len, wide)
+      // Cars keep their reviewed distances. A vehicle taller for its length (scooter, cable car) or longer than a car
+      // (bus, tram) stands far enough away to be seen whole.
+      const d = Math.max(len, wide, tall * (tall > 24 ? 2.8 : 2.45))
+      const ahead = Math.max(22, tall * 1.15), beside = Math.max(37, len * 0.78)
       const off = (along: number, up: number, side: number) => orientOffset(fwd, along, up, side)
       // The Richter front emblem sits on the sloping bonnet, the rear one on the hatch.
       const badge = (front: boolean) => {
@@ -615,9 +618,9 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         { name: 'side-glass', offset: off(-1, 16, door * (wide * 0.5 + 5)), lookOffset: off(eyeAlong + 1, local[1] - 9, -door), fov: 62 },
         { name: 'three-quarter', offset: off(d * 0.80, tall * 0.18 + 2.4, d * 0.66), lookOffset: [0, -0.5, 0], fov: 41 },
         { name: 'three-quarter-high', offset: off(d * 1.15, tall * 0.9 + 5, d * 0.95), lookOffset: [0, 0, 0], fov: 56 },
-        { name: 'front', offset: off(len * 0.5 + 22, tall * 0.18 + 1.4, 0), lookOffset: [0, -0.3, 0], fov: 40 },
-        { name: 'rear', offset: off(-(len * 0.5 + 22), tall * 0.18 + 1.4, 0), lookOffset: [0, -0.3, 0], fov: 40 },
-        { name: 'side', offset: off(0, tall * 0.16 + 1.4, wide * 0.5 + 37), lookOffset: [0, -0.4, 0], fov: 41 },
+        { name: 'front', offset: off(len * 0.5 + ahead, tall * 0.18 + 1.4, 0), lookOffset: [0, -0.3, 0], fov: 40 },
+        { name: 'rear', offset: off(-(len * 0.5 + ahead), tall * 0.18 + 1.4, 0), lookOffset: [0, -0.3, 0], fov: 40 },
+        { name: 'side', offset: off(0, tall * 0.16 + 1.4, wide * 0.5 + beside), lookOffset: [0, -0.4, 0], fov: 41 },
         { name: 'top', offset: off(0, tall + d * 1.25, 2), lookOffset: [0, 0, 0], fov: 54 },
         { name: 'close', offset: off(d * 0.78, tall * 0.25 + 2.5, d * 0.62), lookOffset: [0, -0.4, 0], fov: 42 },
         { name: 'close-front', offset: off(len * 0.5 + 18, 1.4, wide * 0.35 + 11.5), lookOffset: off(len * 0.25, -0.8, 0), fov: 40 },

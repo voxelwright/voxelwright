@@ -1292,7 +1292,12 @@ async function cmdLoad(opts = {}) {
     const sideCore = [explicitCore, join(dirname(absBin), `${huskName}.json`), join(dirname(absBin), 'car-core.json')]
       .filter(Boolean).find((p) => existsSync(p))
     const coreDest = join(wbDir, `${huskName}.json`)
-    if (sideCore) copyFileSync(resolve(sideCore), coreDest)
+    if (sideCore) {
+      // A bus or tram keeps the body a player drives in `drive` (factory-car.mjs): the stage shows that one.
+      const core = JSON.parse(readFileSync(resolve(sideCore), 'utf8'))
+      if (core.drive) writeFileSync(coreDest, JSON.stringify({ ...core, ...core.drive }))
+      else copyFileSync(resolve(sideCore), coreDest)
+    }
     else writeFileSync(coreDest, JSON.stringify(buildHuskStageCore(absBin, huskName)))
     const wheelId = (() => {
       try {

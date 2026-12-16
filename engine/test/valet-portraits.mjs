@@ -82,13 +82,20 @@ async function decode(page, path) {
 }
 const HUE = { Red: 0, Green: 1, Blue: 2 }
 const luma = (p, i) => 0.2126 * p[i * 3] + 0.7152 * p[i * 3 + 1] + 0.0722 * p[i * 3 + 2]
+// What a vehicle does not have, by name: a kart and a scooter are open and unlit, the cable car's windows are open
+// frames, and the streetcar's one headlamp is part of its painted nose. Every other vehicle must show both.
+const LACKS = { kart: ['glass', 'lamp'], scooter: ['glass', 'lamp'], 'cable-car': ['glass', 'lamp'], streetcar: ['lamp'] }
+// Lamps that are there and do not glow in the model as it was made (#1861): nothing else may join them unseen.
+const UNLIT = ['bus', 'furia']
+const ENOUGH = { paint: 5000, glass: 300, lamp: 40 }
+
 const median = (v) => v.sort((a, b) => a - b)[v.length >> 1]
 
 /**
  * What is wrong with portrait `img` of a car in `colour` against its role masks (`faults`, empty when none), and the
  * shares and lumas it was judged by (`measured`).
  */
-export function portraitFaults(img, colour, masks) {
+export function portraitFaults(img, colour, masks, { unlit = false } = {}) {
   const p = img.rgb, faults = [], measured = {}
   const share = (list, test) => list.filter(test).length / list.length
   const pct = (v) => `${Math.round(v * 100)}%`
@@ -99,7 +106,9 @@ export function portraitFaults(img, colour, masks) {
       const own = p[i * 3 + c], other = Math.max(...[0, 1, 2].filter((k) => k !== c).map((k) => p[i * 3 + k]))
       return own - other > 40 && (c !== 0 || p[i * 3 + 1] < 0.45 * own)
     }
-    const paint = share(masks.paint, hued), glass = share(masks.glass, hued), lamp = share(masks.lamp, hued)
+    // A two-tone livery's lower half is dark in any colour, so its paint is told by hue and not by how far it stands out.
+    const painted = (i) => hued(i) || (p[i * 3 + c] > 20 && p[i * 3 + c] > 1.8 * Math.max(...[0, 1, 2].filter((k) => k !== c).map((k) => p[i * 3 + k])))
+    const paint = share(masks.paint, painted), glass = masks.glass.length ? share(masks.glass, hued) : 0, lamp = masks.lamp.length ? share(masks.lamp, hued) : 0
     Object.assign(measured, { paint, glass, lamp })
     if (paint < 0.6) faults.push(`car not where the podium frame has it: ${pct(paint)} of its paint pixels are ${colour}`)
     if (glass > 0.25) faults.push(`glass painted: ${pct(glass)} of its glass pixels are ${colour}`)
@@ -109,13 +118,17 @@ export function portraitFaults(img, colour, masks) {
     const paint = share(masks.paint, neutral)
     measured.paint = paint
     if (paint < 0.6) faults.push(`car not where the podium frame has it: ${pct(paint)} of its paint pixels are ${colour}`)
-    const paintLuma = median(masks.paint.map((i) => luma(p, i))), glassLuma = median(masks.glass.map((i) => luma(p, i)))
-    Object.assign(measured, { paintLuma, glassLuma })
-    if (glassLuma > paintLuma - 20) faults.push(`glass as light as the paint: luma ${Math.round(glassLuma)} against ${Math.round(paintLuma)}`)
+    const paintLuma = median(masks.paint.map((i) => luma(p, i)))
+    measured.paintLuma = paintLuma
+    if (masks.glass.length) {
+      const glassLuma = measured.glassLuma = median(masks.glass.map((i) => luma(p, i)))
+      if (glassLuma > paintLuma - 20) faults.push(`glass as light as the paint: luma ${Math.round(glassLuma)} against ${Math.round(paintLuma)}`)
+    }
   }
+  if (!masks.lamp.length) return { faults, measured }
   const lit = share(masks.lamp, (i) => Math.max(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) > 200)
   measured.lit = lit
-  if (lit < 0.04) faults.push(`lamps dark: ${pct(lit)} of its lamp pixels are lit`)
+  if (lit < 0.04 && !unlit) faults.push(`lamps dark: ${pct(lit)} of its lamp pixels are lit`)
   return { faults, measured }
 }
 
@@ -128,13 +141,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       const role = readPng(readFileSync(join(rolesDir, `${id}.png`)))
       assert.deepEqual([role.width, role.height], [W, H], `${id}: role frame is ${role.width} x ${role.height}`)
       const masks = roleMasks(role)
-      // A frame with no lamps or glass would pass every portrait: the podium shows both on every car of the fleet.
-      assert.ok(masks.paint.length > 5000 && masks.glass.length > 300 && masks.lamp.length > 40,
-        `${id}: role frame has ${masks.paint.length} paint, ${masks.glass.length} glass, ${masks.lamp.length} lamp pixels`)
+      // A frame with no lamps or glass would pass every portrait, so only a vehicle named in LACKS may have none.
+      for (const part of Object.keys(ENOUGH)) {
+        if (LACKS[id]?.includes(part)) masks[part] = []
+        else if (masks[part].length <= ENOUGH[part]) failed.push(`${id}: role frame has only ${masks[part].length} ${part} pixels`)
+      }
       const seen = []
       for (const colour of Object.keys(carColors)) {
         const file = `${id}-${colour}.webp`
-        const { faults, measured } = portraitFaults(await decode(page, join(dir, file)), colour, masks)
+        const { faults, measured } = portraitFaults(await decode(page, join(dir, file)), colour, masks, { unlit: UNLIT.includes(id) })
         if (faults.length) failed.push(`${file}: ${faults.join('; ')}`)
         seen.push(`${colour} ${Object.entries(measured).map(([k, v]) => `${k} ${v < 1 ? v.toFixed(2) : Math.round(v)}`).join(' ')}`)
       }
