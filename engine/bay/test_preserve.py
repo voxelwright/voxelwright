@@ -82,6 +82,15 @@ class Preserve(unittest.TestCase):
         self.assertEqual(self.run_it('restore', 'a', 'area')[0], 0)
         self.assertEqual(path.read_text(), 'pixels')
 
+    def test_built_cities_stay_here_and_the_work_beside_them_is_saved(self):
+        self.sets['a']['cities'] = True
+        for name in ('steps/try [2]/sf/current.json', 'steps/try [2]/page/core.wasm', 'steps/solids/E01.json', 'steps/kerb.py'):
+            self.put(name, 'x')
+        self.assertEqual(self.run_it('save')[0], 0)
+        there = self.remote / 'sf-city/a'
+        self.assertEqual(sorted(str(p.relative_to(there)) for p in there.rglob('*') if p.is_file()),
+                         ['steps/kerb.py', 'steps/solids/E01.json'])
+
     def test_a_set_that_outgrew_its_limit_is_refused_by_name(self):
         self.put('notes.md', 'small')
         self.put('city/tiles.bay', 'x' * 3000)

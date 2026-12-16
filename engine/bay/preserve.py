@@ -12,6 +12,7 @@ import datetime
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,8 @@ SECRETS = ['keys/**', '*.token', '.env*', '.netrc', 'rclone.conf']
 JUNK = ['__pycache__/**', '*.part', '*.lock', 'node_modules/**']
 
 # local folder, its folder under sf-city/, what it is, its licence. `only` keeps just those paths, `skip` leaves some out.
-# `most` is the GB a set that agents write to may reach. Beyond it nothing is copied until someone has looked: on its first
+# `cities` leaves out built copies of the game, wherever agents put them: they can be made again. The scripts and results
+# beside them cannot. `most` is the GB a set that agents write to may reach. Beyond it nothing is copied until someone has looked: on its first
 # day recon-work went from 1.3 to 68 GB, nearly all of it built cities that can be made again.
 SETS = {
     'recon': dict(local=BAY / 'recon-1867', remote='recon-1867', skip=['/venv/**'], most=60, licence=MAPILLARY,
@@ -45,8 +47,8 @@ SETS = {
                    what='Lidar grids, elevation, aerial photographs, city records and streets for all 155 squares'),
     'models': dict(local=HOME / '.cache/huggingface/hub', remote='models', only=['/models--*/snapshots/**'], links=True,
                    licence="each model's own", what='Open model weights as used, by revision. Load one from its snapshot folder'),
-    'recon-work': dict(local=HOME / '.cache/vw-1867', remote='recon-1867-work', most=10, licence=MAPILLARY,
-                       skip=['/dist-*/**', '/block/**', '/steps/**', '**/sf/releases/**'],
+    'recon-work': dict(local=HOME / '.cache/vw-1867', remote='recon-1867-work', cities=True, most=20,
+                       licence=MAPILLARY,
                        what='Scripts, notes and measurements behind the reconstruction, with the game photographed from real cameras'),
 }
 
@@ -71,9 +73,19 @@ def rclone(*args, ok=(0,), quiet=True):
     return done
 
 
+def cities(folder):
+    """Built copies of the game under a folder, as rclone patterns. engine/sf/build.mjs gives each one sf/current.json."""
+    found = []
+    for at, folders, _ in os.walk(folder):
+        if os.path.lexists(os.path.join(at, 'sf', 'current.json')):
+            folders.clear()
+            found.append('/' + re.sub(r'([][*?{}\\])', r'\\\1', os.path.relpath(at, folder)) + '/**')
+    return found
+
+
 def rules(s):
     """rclone takes the first rule that fits a path, so secrets come first."""
-    out = [f'- {p}' for p in SECRETS + JUNK + s.get('skip', [])]
+    out = [f'- {p}' for p in SECRETS + JUNK + s.get('skip', []) + (cities(s['local']) if s.get('cities') else [])]
     if 'only' in s:
         out += [f'+ {p}' for p in s['only']] + ['- **']
     return [a for r in out for a in ('--filter', r)] + (['--copy-links'] if s.get('links') else [])
