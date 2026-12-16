@@ -114,13 +114,21 @@ export function createHuskResidency(opts: {
         async (result) => {
           resident.push(id)
           opts.onLoaded?.(id, result)
-          // A failed upload is `onLoaded`'s to report. Its slot stays taken until something nearer needs it.
-          await opts.host.whenModelReady(id).catch(() => {})
-          loading = null
+          try {
+            await opts.host.whenModelReady(id)
+          } catch (error) {
+            // A pack that was fetched but never got to the GPU whole draws nothing: it gives its slot and memory back.
+            opts.host.demoteToLod2(id)
+            resident.splice(resident.indexOf(id), 1)
+            throw error
+          }
           return id
         },
-        (error) => { loading = null; failedUntil.set(id, now + HUSK_RETRY_MS); opts.onFailed?.(id, error); return null },
-      )
+      ).catch((error: unknown) => {
+        failedUntil.set(id, now + HUSK_RETRY_MS)
+        opts.onFailed?.(id, error)
+        return null
+      }).finally(() => { loading = null })
     },
     get resident() { return resident },
     get loading() { return loading },

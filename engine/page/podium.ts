@@ -63,7 +63,8 @@ const record = JSON.parse(recordText) as PodiumRecord
 const requested = new URLSearchParams(location.search).get('model')
 const selected = record.cars?.find((model) => model.car === requested)
 if (selected) {
-  Object.assign(record, selected)
+  // The record starts as the first car, whose pack is not the chosen one's.
+  Object.assign(record, { pack: undefined, phonePack: undefined }, selected)
   document.title = `Car Podium · ${selected.carName}`
 }
 
@@ -90,7 +91,8 @@ function showroom(workbench: AssetWorkbench) {
     const data: unknown = await response.json()
     if (item.pack) {
       await workbench.setHuskDisplay!(true, idOf(item))
-      workbench.setHuskPaint!(null)
+      // Through the action, which also forgets the paint and finish the last car was given.
+      await workbench.action('setPaint', { reset: true })
     }
     await workbench.load({ url, data, type: 'vehicle', id: idOf(item), provenanceUrl: '' })
     // The body it stands on has just been placed, so the mesh is put over it again.

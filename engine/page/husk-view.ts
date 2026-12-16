@@ -1327,9 +1327,14 @@ export function createHuskGpu(device: GPUDevice) {
   async function load(url: string) {
     const t0 = performance.now()
     const s = await loadSliced(url)
-    while (s.step(Infinity)) await new Promise<void>((r) => setTimeout(r, 0))
-    await s.whenReady()
-    await device.queue.onSubmittedWorkDone()
+    try {
+      while (s.step(Infinity)) await new Promise<void>((r) => setTimeout(r, 0))
+      await s.whenReady()
+      await device.queue.onSubmittedWorkDone()
+    } catch (error) {
+      destroy(s.loaded)
+      throw error
+    }
     const { loaded, bytes } = s
     return { loaded, bytes, parts: loaded.header.parts.length, triangles: loaded.levels[0].triangles, levelTriangles: loaded.levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header: loaded.header }
   }

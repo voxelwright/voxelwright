@@ -64,6 +64,25 @@ try {
       return record.pack ? asset?.renderer === 'husk' && asset.huskName === id && engine.workbench.huskWheelsDrawn()
         : asset?.renderer !== 'husk' && asset?.heroMesh?.status === 'ready'
     }, [car, idOf(car)])
+    // A colour and a finish given to one car are that car's: the next one, coloured, gets no finish with it.
+    const husks = await page.evaluate(() => engine.podium.record.cars.filter(c => c.pack).map(c => c.car))
+    if (husk && husks.length > 1) {
+      await page.evaluate(() => {
+        const wb = engine.workbench, set = wb.setHuskPaint
+        wb.setHuskPaint = paint => { globalThis.huskPaint = paint; return set(paint) }
+        return wb.action('setPaint', { colour: [200, 20, 20], material: 13 })
+      })
+      const next = husks.find(car => car !== original)
+      assert.ok(await page.evaluate(() => huskPaint.finish), 'the first car took a finish')
+      await models.selectOption(next)
+      await waitForStaged(next)
+      await page.evaluate(() => engine.workbench.action('setPaint', { colour: [20, 20, 200] }))
+      assert.equal(await page.evaluate(() => huskPaint.finish), undefined, "a car does not wear the last one's finish")
+      await page.evaluate(() => engine.workbench.action('setPaint', { reset: true }))
+      assert.equal(await page.locator('.reverse').isVisible(), false, 'a full mesh car has no reverse lamp to switch')
+      await models.selectOption(original)
+      await waitForStaged(original)
+    }
     for (const car of [...choices.filter(value => value !== original), original]) {
       const before = meshes.length, started = Date.now()
       await models.selectOption(car)
@@ -107,6 +126,16 @@ try {
   await page.locator('#radio-picker[open]').waitFor()
   await page.waitForFunction(() => document.querySelector('.rt-trig').classList.contains('playing'))
   assert.match(await page.locator('.rt-trig').getAttribute('aria-label'), /Bay Drive FM/)
+  // A link to a car in the older mesh format, whatever the first car is.
+  const older = await page.evaluate(() => engine.podium.record.cars?.find(c => !c.pack)?.car)
+  if (husk && older) {
+    const link = new URL(url); link.searchParams.set('model', older)
+    await page.goto(link.href, { waitUntil: 'domcontentloaded' })
+    await page.locator('#podium-load').waitFor({ state: 'detached' })
+    const linked = await page.evaluate(() => ({ car: engine.podium.record.car, asset: engine.workbench.status().asset }))
+    assert.equal(linked.car, older)
+    assert.equal(linked.asset.heroMesh?.status, 'ready')
+  }
   await page.route('**/car/**/*.json', route => route.fulfill({ status: 503, body: 'Unavailable' }))
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.getByRole('link', { name: 'Reload the podium' }).waitFor()

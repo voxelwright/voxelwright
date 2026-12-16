@@ -33,6 +33,9 @@ try {
     return Boolean(m && m.virtualCount >= 3)
   }, null, { timeout: 60_000 })
 
+  // The car pass holds device resources too, and comes back with them (#1861).
+  const fleetUp = () => globalThis.engine?.fleetLod2Ready?.() === true && globalThis.engine?.huskStreet?.().fleetLod2Ready === true
+  await page.waitForFunction(fleetUp, null, { timeout: 60_000 })
   const before = await page.evaluate(() => {
     const token = `no-reload-${Math.random().toString(36).slice(2)}`
     window.__vwNoReloadToken = token
@@ -85,6 +88,7 @@ try {
     rg: globalThis.engine.renderGraphStats(),
     faults: globalThis.engine.gpu.faults?.count ?? 0,
   }))
+  check(await page.waitForFunction(fleetUp, null, { timeout: 30_000 }).then(() => true, () => false), 'the street car pass is drawn again on the new device')
   const postFrameErrors = consoleErrors.slice(errorsAfterRecoveryStart).filter((m) => m.startsWith('[error]'))
   const shot = await page.screenshot({ type: 'png' })
 

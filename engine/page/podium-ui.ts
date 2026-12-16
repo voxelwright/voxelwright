@@ -1813,6 +1813,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     // A full mesh car has one set of textures; Paint & Finish colours it.
     const names = wb.getHuskDisplay?.() ? [] : asset?.variants ?? []
     variantsSec.hidden = names.length === 0
+    // Its lamps are the head and brake ones: it has no reverse lamp to switch.
+    $<HTMLButtonElement>('.reverse').hidden = !!wb.getHuskDisplay?.()
     if (variants.dataset.names !== names.join('|')) {
       variants.dataset.names = names.join('|')
       variants.classList.toggle('cols-2', names.length === 2)

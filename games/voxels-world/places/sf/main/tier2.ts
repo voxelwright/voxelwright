@@ -326,20 +326,23 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
   let resolveHuskWarm!: (ok: boolean) => void
   const huskWarmPromise = new Promise<boolean>((resolve) => { resolveHuskWarm = resolve })
-  {
+  // Once at boot, and again on the device that replaces a lost one: the street pass and what it holds go with the old one.
+  const bootHuskStreet = (device: GPUDevice, sceneFormat: GPUTextureFormat) => {
+    const gen = gpuSvc.gpuGeneration
+    const stale = () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../../../../../engine/page/husk-street.ts').then(async (m) => {
-      if (gpuSvc.gpuGeneration !== bootGen) { resolveHuskWarm(false); return }
+      if (stale()) { resolveHuskWarm(false); return }
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
       // Pre-warm husk render + shadow pipelines asynchronously BEFORE uploading fleet buffers or publishing `hs`
       // so a failed warm or generation change unloads cleanly without leaving stale fleet readiness (#961, #1796).
       try {
-        await hs.warm(gpu.sceneFormat)
+        await hs.warm(sceneFormat)
       } catch (warmErr) {
         hs.unload()
         throw warmErr
       }
-      if (gpuSvc.gpuGeneration !== bootGen) {
+      if (stale()) {
         hs.unload()
         resolveHuskWarm(false)
         return
@@ -393,16 +396,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
           loads[id] = load
           const rec = { startedAt: loadStarted.get(id) ?? performance.now(), readyAt: null as number | null, error: null as string | null, bytes: load.bytes, gpuBytes: load.gpuBytes, variant: load.variant, url: load.url }
           stamps.models[id] = rec
-          hs.whenModelReady(id).then(
-            () => { rec.readyAt = performance.now() },
-            (e) => {
-              rec.error = e instanceof Error ? e.message : String(e)
-              if (!stamps.error) stamps.error = `${id}: ${rec.error}`
-              console.warn(`huskCar(${id}) upload: ${rec.error}`)
-            },
-          )
+          // A failed upload drops the model and comes to `onFailed`.
+          hs.whenModelReady(id).then(() => { rec.readyAt = performance.now() }, () => {})
         },
         onFailed(id, e) {
+          if (stale()) return
           const msg = e instanceof Error ? e.message : String(e)
           if (!stamps.error) stamps.error = `${id}: ${msg}`
           console.warn(`huskCar(${id}): ${msg}`)
@@ -410,7 +408,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       })
       compat.attach({ huskResidency: () => ({ resident: [...residency.resident], loading: residency.loading, cap: residency.cap }) })
       for (;;) {
-        if (gpuSvc.gpuGeneration !== bootGen) return
+        if (stale()) return
         const loading = residency.tick(performance.now())
         if (loading) await loading
         // The first quiet moment after a load ends the load window the play gate judges.
@@ -419,6 +417,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       }
     }).catch((e) => { resolveHuskWarm(false); console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
   }
+  bootHuskStreet(device, gpu.sceneFormat)
 
   const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => simClock.nowMs() })
   pipelines.ragdolls = ragdolls
@@ -814,6 +813,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         water: nextPipelines.water,
         ragdolls: nextPipelines.ragdolls,
       })
+      bootHuskStreet(nextDevice, nextGpu.sceneFormat)
       // Rebind tools/wand handlers (`powers`/`oncast`) onto the replacement staff & GPU passes.
       toolsApi?.rebindGpu({
         gpu: nextGpu,

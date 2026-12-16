@@ -1,5 +1,5 @@
 // Every vehicle the Valet lists, called, sat in and driven in San Francisco (#1861): it is delivered on the street, its
-// full mesh draws it, it stands on its wheels, and it moves off and stays upright when the throttle is held. Frames
+// full mesh draws it, it stands on its wheels, and it moves off and stays upright while the throttle is held. Frames
 // are saved to look at: the vehicle from outside, and the view from its seat.
 //
 //   node test/valet-drive.mjs --dist <an SF build> [--only bus,kart] [--phone] [--shots <dir>]
@@ -43,14 +43,16 @@ try {
       if (!thing) return { why: 'not delivered' }
       const t0 = performance.now()
       // The police car is the one model still in the older mesh format, which comes with its record.
-      const packed = e.huskStreet().models[id] !== undefined
+      const packed = id !== 'patrol'
       while (packed && performance.now() - t0 < 45_000 && !e.huskLoad.models[id]?.readyAt) await sleep(200)
       const ready = !packed || e.huskLoad.models[id]?.readyAt ? Math.round(performance.now() - t0) : null
       e.alive.mount(thing)
       await sleep(1500)
       globalThis.__thing = thing
       const w = e.alive.where(thing)
-      return { name: thing.name, ready, y: w.at[1] - e.ground(w.at[0] / 10, w.at[2] / 10) * 10, tall: thing.size?.[1], error: e.huskLoad.models[id]?.error ?? null }
+      // A car near the eye with its pack loaded is drawn from it, the police car from its own mesh.
+      const drawn = packed ? (e.huskStreet().models[id]?.visible ?? 0) > 0 : !!thing.hero
+      return { drawn, wheels: e.wheels.state.get(thing.id)?.wheels.length ?? 0, name: thing.name, ready, y: w.at[1] - e.ground(w.at[0] / 10, w.at[2] / 10) * 10, tall: thing.size?.[1], error: e.huskLoad.error }
     }, { id, at: AT })
     if (got.why) { failed.push(`${id}: ${got.why}`); console.log(`FAIL ${id}: ${got.why}`); continue }
     await page.screenshot({ path: join(shots, `${id}${phone ? '-phone' : ''}-out.png`) })
@@ -60,19 +62,23 @@ try {
       const a = [...e.alive.where(t).at]
       let least = up(), top = 0
       e.input.hold('KeyW', true)
-      for (let i = 0; i < 25; i++) { await sleep(100); least = Math.min(least, up()); top = Math.max(top, e.alive.telemetry?.kmh ?? 0) }
+      // Until it has gone 4 m: the game runs slower than the clock where frames are slow, so a fixed time says nothing.
+      const gone = () => { const b = e.alive.where(t).at; return Math.hypot(b[0] - a[0], b[2] - a[2]) / 10 }
+      for (let i = 0; i < 25 || (gone() < 4 && i < 200); i++) { await sleep(100); least = Math.min(least, up()); top = Math.max(top, e.alive.telemetry?.kmh ?? 0) }
       e.input.hold('KeyW', false)
-      const b = e.alive.where(t).at
+      const metres = gone()
       e.input.hold('KeyS', true); await sleep(1200); e.input.hold('KeyS', false)
       e.alive.view(true)
       await sleep(900)
-      return { metres: Math.hypot(b[0] - a[0], b[2] - a[2]) / 10, upright: least, kmh: top }
+      return { metres, upright: least, kmh: top }
     })
     await page.screenshot({ path: join(shots, `${id}${phone ? '-phone' : ''}-seat.png`) })
     await page.evaluate(() => globalThis.engine.alive.view(false))
     const faults = []
     if (got.ready === null) faults.push(`its mesh never loaded${got.error ? ` (${got.error})` : ''}`)
-    if (run.metres < 1) faults.push(`moved only ${run.metres.toFixed(1)} m in 2.5 s`)
+    else if (!got.drawn) faults.push('it is not drawn from its full mesh')
+    if (got.wheels < 2) faults.push(`it has ${got.wheels} wheels`)
+    if (run.metres < 4) faults.push(`moved only ${run.metres.toFixed(1)} m in 20 s`)
     if (run.upright < 0.85) faults.push(`tipped over (up ${run.upright.toFixed(2)})`)
     console.log(`${faults.length ? 'FAIL' : 'ok  '} ${id} (${got.name}): mesh in ${got.ready} ms, ${run.metres.toFixed(1)} m, ${Math.round(run.kmh)} km/h, up ${run.upright.toFixed(2)}${faults.length ? `: ${faults.join('; ')}` : ''}`)
     for (const f of faults) failed.push(`${id}: ${f}`)
