@@ -89,23 +89,25 @@ class Street:
         for _ in range(6):
             a, h = r.uniform(0, 6.3), r.uniform(stem, high * .7)
             self.rod((x, h, d), (x + span * .7 * np.cos(a), h + r.uniform(.5, 1.6), d + span * .7 * np.sin(a)), .035, 'bark', tint(r, (95, 80, 68)))
-        k = int(r.integers(30, 60))
+        k = int(r.integers(35, 70))
         q = r.normal(size=(k, 3))
         q *= (r.uniform(.25, 1, k) ** .5 / np.linalg.norm(q, axis=1))[:, None]
         tall = (high - stem) / 2
-        blobs, size = q * [span, tall, span] + [x, stem + tall + .2, d], r.uniform(.3, .62, k)
-        n = int(r.integers(14000, 30000))
+        blobs, size = q * [span, tall, span] + [x, stem + tall + .2, d], r.uniform(.4, .8, k)
+        for c, z in zip(blobs, size) if r.random() < .8 else ():      # the shade inside the crown
+            self.lathe(c[0], c[2], [(0, c[1] - z * .4), (z * .33, c[1] - z * .2), (z * .38, c[1]), (z * .3, c[1] + z * .22), (0, c[1] + z * .4)], 'leaf', lin(26, 38, 20), 7)
+        n = int(r.integers(30000, 60000) * (span / 2) ** 2)
         b = r.integers(0, k, n)
         q = r.normal(size=(n, 3))
-        q *= (size[b] * r.uniform(.5, 1.15, n) / np.linalg.norm(q, axis=1))[:, None]
+        q *= (size[b] * r.uniform(.15, 1, n) ** .5 / np.linalg.norm(q, axis=1))[:, None]
         c = blobs[b] + q
         u, w = r.normal(size=(2, n, 3))
         u /= np.linalg.norm(u, axis=1)[:, None]
         w -= (w * u).sum(1)[:, None] * u
         w /= np.linalg.norm(w, axis=1)[:, None]
-        s = (r.uniform(.03, .065) * r.uniform(.7, 1.3, n))[:, None]
+        s = (r.uniform(.035, .07) * r.uniform(.7, 1.3, n))[:, None]
         v = np.stack([c - u * s, c - w * s * .45, c + u * s, c + w * s * .45], 1)
-        leaf = np.array(pick(r, [(70, 95, 45), (55, 80, 45), (95, 110, 55), (80, 100, 70), (110, 95, 45)]), float)
+        leaf = np.array(pick(r, [(62, 88, 42), (50, 75, 42), (55, 78, 48), (72, 95, 50), (78, 95, 68), (45, 66, 38), (105, 95, 48)]), float)
         col = np.array([lin(np.clip(leaf * f, 0, 255)) for f in np.linspace(.7, 1.35, 8)])[(r.integers(0, 4, n) + b % 5)]
         self.mesh.many(self.place(v.reshape(-1, 3)), n, MAT['leaf'], col)
 
@@ -437,28 +439,30 @@ def film(img, r, cast, bright, rough):
     img = img * (bright / np.exp(np.log(lum[::4, ::4] + 1e-3).mean())) * cast.astype(np.float32)
     wide = cv2.GaussianBlur(np.minimum(img, 4), (0, 0), 25)      # light scattered in the lens
     img = img * .97 + wide * .03
-    s = r.uniform(.45, .9) * rough
+    s = r.uniform(.6, 1.15) * rough
     soft = cv2.GaussianBlur(img, (0, 0), s)
     if r.random() < .6:      # stitched from several lenses: softer toward one edge of the picture
-        far = cv2.GaussianBlur(img, (0, 0), s * r.uniform(1.8, 3.2))
+        far = cv2.GaussianBlur(img, (0, 0), s * r.uniform(1.6, 2.6))
         q = np.clip(np.abs(np.arange(w) / w - r.uniform(-.2, 1.2)) * 2.2 - .9, 0, 1)[None, :, None].astype(np.float32)
         soft = soft * (1 - q) + far * q
     if r.random() < .35:      # and a seam where two of them do not quite meet
         x, k = int(r.uniform(.1, .9) * w), np.float32([[1, 0, r.normal(0, 1.6)], [0, 1, r.normal(0, 1.6)]])
         q = np.clip((np.arange(w) - x) / 24 + .5, 0, 1)[None, :, None].astype(np.float32)
         soft = soft * (1 - q) + cv2.warpAffine(soft, k, (w, h), borderMode=cv2.BORDER_REPLICATE) * q
-    noise = r.normal(size=(h, w, 3)).astype(np.float32)
-    noise = noise + .8 * cv2.GaussianBlur(noise, (0, 0), 1.2) * 2.5
-    soft = soft + noise * np.sqrt(np.maximum(soft, .002)) * r.uniform(.002, .012)
-    x = np.clip(soft, 0, None)
-    x = x * (1 + x / 2.6 ** 2) / (1 + x)      # bright things roll off
-    x = np.where(x <= .0031308, 12.92 * x, 1.055 * np.maximum(x, 1e-6) ** (1 / 2.4) - .055)
-    x = np.clip(x - r.uniform(.01, .06) * np.sin(2 * np.pi * x), 0, 1)      # a little contrast
+    noise = r.normal(size=(h, w, 3)).astype(np.float32) * np.float32([1, .7, 1.2])
+    noise = .7 * noise + 2.2 * cv2.GaussianBlur(noise, (0, 0), 1.3)
+    soft = np.maximum(soft + noise * np.sqrt(np.maximum(soft, .0015)) * r.uniform(.006, .022), 0)
+    x = soft * (1 + soft / 2.6 ** 2) / (1 + soft)      # bright things roll off
+    x = np.where(x <= .0031308, 12.92 * x, 1.055 * np.maximum(x, 1e-6) ** (1 / 2.4) - .055).astype(np.float32)
+    x = np.clip((x - r.uniform(0, .05)) * r.uniform(1.05, 1.3), 0, 1)
+    x = np.clip(x - r.uniform(.02, .09) * np.sin(2 * np.pi * x), 0, 1).astype(np.float32)      # contrast
+    if r.random() < .8:      # the camera rubs out its noise, and fine texture with it
+        x = cv2.bilateralFilter(x, 5, float(r.uniform(.03, .09)), 2)
     grey = x.mean(2, keepdims=True)
-    x = grey + (x - grey) * r.uniform(.85, 1.2)
-    x = x + r.uniform(.3, 1.3) * (x - cv2.GaussianBlur(x, (0, 0), r.uniform(1.2, 2.2)))      # the halo of sharpening
+    x = grey + (x - grey) * r.uniform(.7, 1.1)
+    x = x + r.uniform(.8, 2.4) * (x - cv2.GaussianBlur(x, (0, 0), r.uniform(1.1, 2.)))      # then sharpens what is left: the halo at every edge
     x = (np.clip(x, 0, 1) * 255 + .5).astype(np.uint8)
-    return cv2.imdecode(cv2.imencode('.jpg', x[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, int(r.integers(72, 93))])[1], 1)[..., ::-1]
+    return cv2.imdecode(cv2.imencode('.jpg', x[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, int(r.integers(58, 92))])[1], 1)[..., ::-1]
 
 
 def crooked(spec, r):
@@ -515,8 +519,8 @@ def finish(seed, work, out, exact=False, keep=False):
     size = [(s.h // PX, s.w // PX) for s in given]
     rgb, seen, ray, hits = ([[] for _ in given] for _ in range(4))
     solved = [answer(b, k) for k in range(len(given))]
-    cast = np.array([1, 1, 1.]) + (b['warm'] - .62) * np.array([.28, 0, -.3])
-    bright, rough = r.uniform(.07, .24), r.uniform(.8, 1.5)
+    cast = np.array([1, 1, 1.]) + (b['warm'] - .68) * np.array([.3, .04, -.36])
+    bright, rough = np.exp(r.uniform(np.log(.045), np.log(.26))), r.uniform(.8, 1.4)
     pano = np.zeros((PANO // 2, PANO, 3), np.uint8)
     for i, v in enumerate(views):
         x0, y0, x1, y1 = v['box']
@@ -649,6 +653,7 @@ def wall(folder, real, to, high=420, wide=760):
             mine.append(tile(cv2.resize(img, None, fx=.625, fy=.625, interpolation=cv2.INTER_AREA)[..., ::-1]))      # unroll.py's 2 cm a pixel
     mine = [mine[i] for i in r.permutation(len(mine))[:12]]
     real = [tile(cv2.imread(p)) for p in real[:12]]
+    mine, real = ((q + [np.zeros_like(q[0])] * 12)[:12] for q in (mine, real))
     rows = [np.hstack(q[i:i + 2]) for q in (mine, real) for i in range(0, 12, 2)]
     cv2.imwrite(to, np.hstack([np.vstack(rows[:6]), np.full((rows[0].shape[0] * 6, 30, 3), 255, np.uint8), np.vstack(rows[6:])]))
 

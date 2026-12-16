@@ -15,7 +15,7 @@ WORDS = ('LUCKY STAR|GOLDEN POPPY|LA PALOMA|SUNNY SIDE|BLUE HERON|EL NOPAL|FOGLI
          'CASA LUNA|PEARL|JUNIPER|OLD CROW|HAPPY GARDEN|LITTLE FOX|MARIPOSA|NORTH STAR|PAPER CRANE|TIDEWATER|CACTUS|VELVET').split('|')
 TRADES = ('CAFE|TAQUERIA|LAUNDRY|LIQUORS|NAILS|BAKERY|BOOKS|HARDWARE|MARKET|PIZZA|BARBER|FLOWERS|YOGA|THRIFT|CYCLES|DENTAL|NOODLES|PRODUCE|'
           'RECORDS|TAILOR|KEYS & LOCKS|PANADERIA|PHARMACY|GALLERY|BAR|SMOKE SHOP|TRAVEL|OPTICAL').split('|')
-BODY = [(214, 206, 190), (196, 203, 205), (150, 165, 172), (222, 208, 170), (178, 190, 165), (232, 224, 208), (170, 120, 105), (120, 140, 150), (205, 175, 150), (90, 100, 112),
+BODY = [(188, 186, 180), (160, 162, 164), (205, 202, 192), (225, 222, 212), (135, 138, 142), (212, 204, 184), (214, 206, 190), (196, 203, 205), (150, 165, 172), (222, 208, 170), (178, 190, 165), (232, 224, 208), (170, 120, 105), (120, 140, 150), (205, 175, 150), (90, 100, 112),
         (236, 214, 140), (190, 160, 175), (235, 235, 230), (140, 150, 130), (100, 125, 145), (165, 80, 70), (70, 75, 80), (225, 180, 165), (130, 175, 180), (205, 205, 200), (60, 90, 90)]
 TRIM = [(244, 241, 232), (250, 250, 248), (235, 225, 200), (220, 222, 220), (70, 72, 75), (245, 235, 210), (205, 190, 160)]
 LOUD = [(150, 40, 45), (30, 75, 120), (200, 160, 60), (40, 95, 70), (90, 45, 90), (25, 30, 35), (190, 90, 40), (30, 120, 130), (220, 60, 50), (240, 200, 60)]
@@ -31,7 +31,9 @@ def pick(r, seq):
 
 
 def tint(r, c, by=10):
-    return lin(np.clip(np.asarray(c, float) + r.normal(0, by / 2) + r.normal(0, by / 3, 3), 8, 252))
+    c = np.asarray(c, float)
+    c = c + (c.mean() - c) * r.uniform(0, .45)      # paint fades
+    return lin(np.clip(c + r.normal(0, by / 2) + r.normal(0, by / 3, 3), 8, 252))
 
 
 def fonts():
@@ -188,13 +190,13 @@ class House:
                     m.box(x - .07, x + .07, y, y + .14, d - z - .07, d - z + .07, None, 'lit', (14, 10, 6))
             return out
         q = r.random()
-        if q < .4:
+        if q < .45:
             c, low = tint(r, pick(r, [(235, 232, 222), (225, 215, 190), (240, 240, 238), (150, 140, 125)]), 6), y1 - (y1 - y0) * pick(r, [.3, .5, .5, .7, 1, 1, r.uniform(.1, 1)])
             m.box(a0, a1, low, y1, d - .05, d - .05, None, 'blind', c)
             out.append((low, y1, c))
-        elif q < .72:
-            c = tint(r, pick(r, [(240, 238, 230), (245, 243, 238), (215, 200, 180), (150, 60, 60), (120, 130, 150)]), 8)
-            if r.random() < .5:
+        elif q < .86:
+            c = tint(r, pick(r, [(240, 238, 230), (245, 243, 238), (250, 250, 250), (235, 235, 228), (228, 220, 205), (215, 200, 180), (150, 60, 60), (120, 130, 150)]), 8)
+            if r.random() < .65:
                 m.box(a0, a1, y0, y1, d - .07, d - .07, None, 'curtain', c)
                 out.append((y0, y1, c))
             else:

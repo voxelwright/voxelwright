@@ -100,9 +100,9 @@ def material(name, atlas):
         gloss.inputs['Roughness'].default_value = .01
         n.set(gloss.inputs['Normal'], wave.outputs[0])
         clear = n('ShaderNodeBsdfTransparent')
-        clear.inputs[0].default_value = (.72, .78, .76, 1)
+        clear.inputs[0].default_value = (.82, .86, .85, 1)
         f = n('ShaderNodeFresnel')
-        f.inputs['IOR'].default_value = 1.75      # two panes reflect about twice what one does
+        f.inputs['IOR'].default_value = 1.95      # two panes reflect about twice what one does
         n.set(f.inputs['Normal'], wave.outputs[0])
         mix = n('ShaderNodeMixShader', f.outputs[0], clear.outputs[0], gloss.outputs[0])
         n.set(out.inputs[0], mix.outputs[0])
@@ -125,6 +125,11 @@ def material(name, atlas):
     rough, height, deep = .75, None, .01
     runs = n('ShaderNodeVectorMath', uv, (7., .5, 1.), operation='MULTIPLY').outputs[0]
     dirt = n.math('MULTIPLY', n.math('MULTIPLY', span(noise(.7, 6.), .8, 1.14), span(noise(22., 4.), .9, 1.1)), span(noise(1., 4., runs), .82, 1.14))
+    old = n('ShaderNodeMapRange')      # patches: paint gone thin, repairs, grime
+    n.set(old.inputs['Value'], noise(2.3, 7.))
+    for k, x in (('From Min', .6), ('From Max', .66), ('To Min', 1.), ('To Max', .8)):
+        old.inputs[k].default_value = x
+    dirt = n.math('MULTIPLY', dirt, old.outputs[0])
     if name == 'image':
         tex = n('ShaderNodeTexImage', image=atlas)
         n.set(tex.inputs[0], n('ShaderNodeUVMap', uv_map='im').outputs[0])
@@ -153,7 +158,7 @@ def material(name, atlas):
             k.offset, rough = 0, .25
         col, height, deep = k.outputs[0], n.math('SUBTRACT', 1., k.outputs[1]), .008
     elif name in ('stucco', 'concrete'):
-        height, deep = noise(55. if name == 'stucco' else 20., 5.), .008
+        height, deep = noise(28. if name == 'stucco' else 14., 8.), .03
     elif name == 'wood':
         st = n('ShaderNodeVectorMath', uv, (90., 5., 1.), operation='MULTIPLY').outputs[0]
         col, rough = shade(col, span(noise(1., 3., st), .85, 1.12)), .45
