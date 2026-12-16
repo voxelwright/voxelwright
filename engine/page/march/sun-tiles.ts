@@ -73,7 +73,7 @@ export function tendSunTiles(st: MarchState, encoder: GPUCommandEncoder, rawView
     return 0
   }
   const anchor = tell(st, view, [1, 1], 0, 0)
-  const sbv = st.world.options.pagedCore ? (st.extDynamicSbv ?? st.ownedDynamicSbv) : null
+  const sbv = st.extDynamicSbv ?? st.ownedDynamicSbv
   const sbvBounds = sbv && sbv.count > 0 ? sbv.shadowCasterBounds() : null
   const tiles = st.sunMaps.plan(view.eye, Math.min(useCompute ? MAX_SUN_TILES : SUN_TILES_A_FRAME, most), ready)
   let updated = 0

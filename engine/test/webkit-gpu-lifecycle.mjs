@@ -1137,6 +1137,80 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     `min-tier day <-> night after tier switch triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(dev1796).latePipelineCompiles - lateBeforeMinNight})`)
   check(syncCalls.length === 0, `min-tier day <-> night triggers 0 sync compiles (got ${syncCalls.length})`)
 
+  // 7d. A blast, a grab and a click ask `march.pick()` what is ahead. It used to draw a readback variant no frame uses, so
+  // the first one in play compiled `march-vis plain far` (a 3.3 s hold on a ROG Ally) and, synchronously, `march without
+  // mirrors readback (rgba8unorm)` (#1877). The device here compiles nothing: it proves which pipelines are asked for.
+  {
+    const asked = []
+    let words = [0, 0, 0, 0], hitT = -1
+    const pickDev = {
+      ...dev1796,
+      createBuffer: (d) => ({ ...d, destroy() {}, mapAsync: async () => {}, unmap() {}, getMappedRange: () => {
+        const raw = new ArrayBuffer(Math.max(32, d.size))
+        new Uint32Array(raw).set(words)
+        new Float32Array(raw)[4] = hitT
+        return raw
+      } }),
+      createCommandEncoder() {
+        const enc = dev1796.createCommandEncoder()
+        return { ...enc, beginComputePass: (d) => ({ ...enc.beginComputePass(), setPipeline(pipe) { if (d?.label === 'march-pick') asked.push(pipe?.label) } }) }
+      },
+    }
+    initPipelineRegistry(pickDev, { activeTier: 'high', mode: 'play' })
+    const picker = await marcher(pickDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true, bootMirrors: true, clusterExpected: true, gtao: true, splitRefl: false, fastShade: false,
+    })
+    const held = new Uint32Array(128)
+    picker.warmSecondary()
+    picker.farCover([0, 0], 64, 32, held)
+    await picker.whenWarm()
+    const frame = () => picker.draw(pickDev.createCommandEncoder(), target, view, SHADOWS | MIRRORS, 0)
+    frame()
+    await picker.whenWarm()
+    markLoaderDismissed(pickDev)
+
+    const compiled = () => {
+      const snap = getPipelineRegistrySnapshot(pickDev)
+      return { late: snap.latePipelineCompiles, play: snap.playCompilesStarted, sync: syncCalls.length, vis: asyncComputeDescs.length, shade: asyncRenderDescs.length }
+    }
+    const quiet = async (what, ask) => {
+      const before = compiled()
+      await ask()
+      await new Promise((r) => setTimeout(r, 5))
+      const after = compiled()
+      const fresh = [...asyncComputeDescs.slice(before.vis), ...asyncRenderDescs.slice(before.shade), ...syncCalls.slice(before.sync)].map((d) => d.label)
+      check(JSON.stringify(after) === JSON.stringify(before), `${what} compiles nothing (got ${fresh.join(', ') || 'none'})`)
+    }
+    words = [7, 8, 9, (0x1234 | (1 << 23)) >>> 0]
+    hitT = 10.3
+    let hit = null
+    await quiet('the first pick in play, with a far model', async () => { hit = await picker.pick(view) })
+    check(asked.at(-1) === 'march-vis far', `a pick traces with the pipeline the frames use (got ${asked.at(-1)})`)
+    check(hit?.t === 10.25 && hit.material === 4 && hit.colour === 0x12,
+      `a pick answers distance to an eighth of a cell, material and colour (got ${JSON.stringify(hit)})`)
+    await quiet('a plain pick', () => picker.pick(view, true))
+    words = [0, 0, 0, 0]; hitT = -1
+    check(await picker.pick(view) === null, 'a pick into the sky answers null')
+
+    // The same after the switches that replace what the frames draw with.
+    picker.applyQualityFlags({ gtao: false, fastShade: true })
+    await picker.whenWarm()
+    await quiet('a pick after a graphics change', () => picker.pick(view))
+    picker.farCover([0, 0], 64, 0, held)
+    await quiet('a pick with no far model', () => picker.pick(view))
+    check(asked.at(-1) === 'march-vis', `a pick without a far model never traces a stale one (got ${asked.at(-1)})`)
+    picker.destroy()
+
+    // A far model that arrives while its variant still compiles: the pick takes the cells alone, as a frame does.
+    const early = await marcher(pickDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
+      deferNonCritical: true, bootMirrors: true, gtao: true, splitRefl: false, fastShade: false,
+    })
+    early.farCover([0, 0], 64, 32, held)
+    await quiet('a pick before the far variant is warm', () => early.pick(view))
+    check(asked.at(-1) === 'march-vis', `a pick before the far variant is warm traces the cells alone (got ${asked.at(-1)})`)
+    early.destroy()
+  }
+
   // A first draw can specialize on the GPU even after create*Async. Both
   // passes must actually run before the first playable frame (#1820).
   const underUses = [], underCompiles = []
@@ -1495,7 +1569,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     check(hg.shadowPipelineIfReady(false) === null && hg.shadowPipelineIfReady(true) === null,
       'husk-view async warmShadowPipelineFor does not resurrect pipelines after destroyShadow()')
     const tier2Src7 = readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
-    const warmIdx = tier2Src7.indexOf('await hs.warm(gpu.sceneFormat)')
+    const warmIdx = tier2Src7.indexOf('await hs.warm(sceneFormat)')
     const preloadIdx = tier2Src7.indexOf('hs.preloadFleetLod2()')
     const pubIdx = tier2Src7.indexOf('setHuskStreet(hs)')
     check(warmIdx > 0 && preloadIdx > warmIdx && pubIdx > preloadIdx && /catch\s*\(warmErr\)\s*\{\s*hs\.unload\(\)/.test(tier2Src7),

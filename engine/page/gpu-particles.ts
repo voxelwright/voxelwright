@@ -22,7 +22,7 @@
 //        global `drawIndirectBuffer`, per-instance `multiDrawIndirectBuffer`, and per-bucket
 //        `bucketIndirectBuffer` counts with zero CPU culling overhead.
 
-import { leafKindWgsl } from './brickmap-live.ts'
+import { pagedLeafWgsl } from './paged-bricks-wgsl.ts'
 import { DEPTH, FAR, NEAR, shader } from '../probe/gpu.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -528,7 +528,7 @@ fn voxHasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
 
-${leafKindWgsl('voxelPool', true)}
+${pagedLeafWgsl('voxelPool')}
 fn voxBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
@@ -566,7 +566,7 @@ fn voxIsSolid(relPos: vec3f) -> bool {
       let midHi = voxelPool[mid + 1u];
       let mbit = cl.x + 4u * cl.z + 16u * cl.y;
       if (!voxHasBit64(midLo, midHi, mbit)) { return false; }
-      let leaf = leafNode(entry, entry + (voxelPool[mid + 2u] & 0xfffffu), voxBeforeBit64(midLo, midHi, mbit));
+      let leaf = leafNode(entry + (voxelPool[mid + 2u] & 0xfffffu), voxBeforeBit64(midLo, midHi, mbit));
       let lInfo = voxelPool[leaf + 3u];
       if ((lInfo & VOX_UNIFORM_BIT) != 0u) {
         kind = lInfo & 0xffffu;
@@ -576,8 +576,7 @@ fn voxIsSolid(relPos: vec3f) -> bool {
         let cc = vec3u(c) & vec3u(3u);
         let cell = cc.x + 4u * cc.z + 16u * cc.y;
         if (!voxHasBit64(leafLo, leafHi, cell)) { return false; }
-        let nth = voxBeforeBit64(leafLo, leafHi, cell);
-        kind = leafKind(leafPayload(entry, leaf), cell, nth);
+        kind = pagedKind(leaf, cell);
       }
     }
   }

@@ -3,15 +3,42 @@ import type { MarchState } from './state.ts'
 import type { View, PhotoCaptureOptions, BufferCaptureOptions } from './types.ts'
 import { PICK, CELLS, PLAIN, SHADOWS, MIRRORS } from './config.ts'
 import { DEPTH, type Target } from '../../probe/gpu.ts'
-import { marchView, wrap2048, lightsNow } from './globals.ts'
+import { marchView, tell, wrap2048, lightsNow } from './globals.ts'
 import { shadeCode } from '../march-shade.ts'
-import { shadeDepsFor, shadeKeyOf, shadeConstants } from './pipelines.ts'
+import { shadeDepsFor, shadeKeyOf, shadeConstants, visKeyOf, requireVisPipeline } from './pipelines.ts'
 import { createRenderPipeline } from '../pipeline-registry.ts'
-import { resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureVisTextures, resolveShadeBind2, resolveShadeBind3, resolveVisBind0 } from './resources.ts'
+
+/** A visibility hit as a pick answers it: material is the kind's low four bits, colour its high byte. Null for no hit. */
+export function pickedHit(st: MarchState, kind: number, hitT: number) {
+  const material = hitT >= 0 ? kind & 15 : 0
+  return material ? { t: hitT / st.fineScale, material, colour: (kind >> 8) & 255 } : null
+}
+
+/**
+ * The pipeline a pick traces with. Under `PICK` the shader looks past no pane and sways no tree (`vis.ts`, `core.ts`,
+ * `g.flags & 16u`), so every dry variant with the same far model answers alike, and the one the frames already use
+ * serves. A pick never warms its own: the first blast did, and held the page 3.3 s on a ROG Ally (#1877). While the
+ * far variant is still warming it traces the cells alone, as the frames do.
+ */
+function pickPipeline(st: MarchState) {
+  const far = st.farMap[3] > 0
+  for (const withFar of far ? [true, false] : [false]) {
+    for (const mirrors of [st.warmMirrors, !st.warmMirrors]) {
+      for (const warp of [false, true]) {
+        const ready = st.visPipelines.get(visKeyOf(st, mirrors, withFar, false, warp))
+        if (ready) return ready
+      }
+    }
+  }
+  return requireVisPipeline(st, st.warmMirrors, far, false)
+}
 
 export async function once(st: MarchState, view: View, plain: boolean) {
   const encoder = st.device.createCommandEncoder()
-  st.self.draw(encoder, st.point, { ...view, tanHalf: 0.0001 }, PICK | CELLS | (plain ? PLAIN : 0), 0)
+  const flags = PICK | CELLS | (plain ? PLAIN : 0)
+  if (st.hasCompute) return onceTraced(st, encoder, { ...view, tanHalf: 0.0001 }, flags)
+  st.self.draw(encoder, st.point, { ...view, tanHalf: 0.0001 }, flags, 0)
   encoder.copyTextureToBuffer({ texture: st.pointTexture }, { buffer: st.pointRead }, [1, 1])
   st.device.queue.submit([encoder.finish()])
   await st.pointRead.mapAsync(GPUMapMode.READ)
@@ -20,6 +47,33 @@ export async function once(st: MarchState, view: View, plain: boolean) {
   const v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)
   const material = (v >>> 20) & 15
   return material ? { t: (v & 0xfffff) / (8 * st.fineScale), material, colour: v >>> 24 } : null
+}
+
+/** One ray through the visibility pass, its texel copied out before anything else can draw over it. */
+async function onceTraced(st: MarchState, encoder: GPUCommandEncoder, rawView: View, flags: number) {
+  // The cells as they are now: a pick right after an edit must not answer from before it (#330).
+  if (st.world.paged?.flushFrame) st.world.paged.flushFrame(st.world, encoder)
+  else st.world.flush()
+  tell(st, marchView(st, rawView), [1, 1], flags, 0)
+  ensureVisTextures(st, 1, 1)
+  st.traceParamsU32.fill(0) // no beam, no jitter, no podium
+  st.traceParamsU32[2] = 1; st.traceParamsU32[3] = 1 // onlyRect: the one pixel
+  st.device.queue.writeBuffer(st.traceParams, 0, st.traceParamsRaw)
+  const pass = encoder.beginComputePass({ label: 'march-pick' })
+  pass.setPipeline(pickPipeline(st))
+  pass.setBindGroup(0, resolveVisBind0(st))
+  pass.setBindGroup(1, st.visBind1!)
+  pass.dispatchWorkgroups(1, 1, 1)
+  pass.end()
+  encoder.copyTextureToBuffer({ texture: st.vis0Tex! }, { buffer: st.pointRead }, [1, 1])
+  encoder.copyTextureToBuffer({ texture: st.vis1Tex! }, { buffer: st.pointRead, offset: 16 }, [1, 1])
+  st.device.queue.submit([encoder.finish()])
+  await st.pointRead.mapAsync(GPUMapMode.READ)
+  const read = st.pointRead.getMappedRange()
+  const packed = new Uint32Array(read)[3], hitT = new Float32Array(read)[4]
+  st.pointRead.unmap()
+  // Bit 23 says the ray met something. An eighth of a cell, rounded towards the eye, as a drawn pick packs it.
+  return pickedHit(st, packed, packed & (1 << 23) ? Math.floor(Math.min(hitT, 131071) * 8) / 8 : -1)
 }
 
 export function saveMainState(st: MarchState) {

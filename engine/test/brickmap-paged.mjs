@@ -117,14 +117,12 @@ try {
   }, { paint, ramp })
   await ready()
   const painted = await probeSector(page, atLevel(point, 6), 0, ramp)
-  const aux = await probeSector(page, atLevel(point, 6), 0, ramp, true)
   const expectedRamp = [6376, 6440, 6536, 6600]
   check(painted.samples.join() === paint.join() && painted.modes[0] === 4
     && painted.attrs.slice(0, 4).every((v, i) => (v & 65535) === expectedRamp[i] && (v >> 20 & 15) === 7),
     'GPU interpolates both endpoints and two interior colours, preserving POLISHED')
   check(painted.attrs[4] !== 0 && painted.attrs[4] === uniform.attrs[0] && painted.rough[4] === uniform.rough[0],
     'whole and mixed sectors give the same surface and nonlinear roughness')
-  check(aux.hash === painted.hash && aux.modes[0] === 4, 'auxiliary auto decoder agrees across the sector')
 
   // The final sub-cell of both refinements exercises the sparse pointer,
   // its grain flag and the high bit in the last mask word.

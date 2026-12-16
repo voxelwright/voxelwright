@@ -13,7 +13,7 @@
 //   - Stores everything in ONE single `GPUBuffer` (`brickSurf: array<u32>`) using a power-of-2
 //     toroidal directory + collision-free 32-bit quotient owner keys + sparse 4x4x4 voxel pool
 //     (~10.1 MiB desktop / ~3.0 MiB phone).
-import { leafKindWgsl } from './brickmap-live.ts'
+import { pagedLeafWgsl } from './paged-bricks-wgsl.ts'
 import { shader } from '../probe/gpu.ts'
 import type { World } from './world.ts'
 import {
@@ -115,7 +115,7 @@ const UNIFORM_BIT: u32 = 0x80000000u;
 fn hasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
-${leafKindWgsl('pool', true)}
+${pagedLeafWgsl('pool')}
 fn beforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
@@ -148,7 +148,7 @@ fn l0KindExact(c: vec3i, boxSize: vec3u, wrap: vec3u, grid: vec3u, slots: u32) -
   let midHi = pool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!hasBit64(midLo, midHi, mbit)) { return 0u; }
-  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), beforeBit64(midLo, midHi, mbit));
+  let leaf = leafNode(entry + (pool[mid + 2u] & 0xfffffu), beforeBit64(midLo, midHi, mbit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM_BIT) != 0u) { return lInfo & 0xffffu; }
   let leafLo = pool[leaf];
@@ -156,8 +156,7 @@ fn l0KindExact(c: vec3i, boxSize: vec3u, wrap: vec3u, grid: vec3u, slots: u32) -
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!hasBit64(leafLo, leafHi, cell)) { return 0u; }
-  let nth = beforeBit64(leafLo, leafHi, cell);
-  return leafKind(leafPayload(entry, leaf), cell, nth);
+  return pagedKind(leaf, cell);
 }
 
 // Fast leaf summary for sector scanning:
@@ -187,7 +186,7 @@ fn l0LeafSummary(cBrickCorner: vec3i, boxSize: vec3u, wrap: vec3u, grid: vec3u, 
   let midHi = pool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!hasBit64(midLo, midHi, mbit)) { return 0u; }
-  let leaf = leafNode(entry, entry + (pool[mid + 2u] & 0xfffffu), beforeBit64(midLo, midHi, mbit));
+  let leaf = leafNode(entry + (pool[mid + 2u] & 0xfffffu), beforeBit64(midLo, midHi, mbit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM_BIT) != 0u) {
     let k = lInfo & 0xffffu;

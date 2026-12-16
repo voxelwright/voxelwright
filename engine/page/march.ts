@@ -22,7 +22,7 @@ import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme } from './looks
 import { makeSunBind0, tendSunTiles } from './march/sun-tiles.ts'
 import { colours, lightsNow, wrap2048 } from './march/globals.ts'
 import { DEPTH } from '../probe/gpu.ts'
-import { once, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
+import { once, pickedHit, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
 import { restirOcclusionWgsl } from './march-trace.ts'
 import { warmSdfClay, createMarchDecalSystem } from './march/overlays.ts'
 import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
@@ -398,12 +398,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.moon = WHOLE_MOON
   colours(st)
 
-  // One pixel to ask what is under a point (always 4-byte rgba8unorm for exact integer bit-packing readback).
+  // One pixel to ask what is under a point: rgba8unorm where a pick must be drawn (no compute), and room to read one
+  // texel of both visibility textures where it is traced.
   st.pickFormat = 'rgba8unorm'
   st.pointTexture = st.device.createTexture({ size: [1, 1], format: st.pickFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
   st.pointDepthTex = st.device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
   st.point = { color: st.pointTexture.createView(), depth: st.pointDepthTex.createView(), size: [1, 1], format: st.pickFormat }
-  st.pointRead = st.device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  st.pointRead = st.device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
   let picking: Promise<unknown> = Promise.resolve()
 
 
@@ -876,9 +877,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     async pickDrawn(u, v) {
       const hit = await st.self.pickVis0(u, v)
-      // The same words the readback shade packs (march-shade.ts `g.flags & 16u`): material is kind's low four bits, colour its high byte.
-      const material = hit && hit.hitT >= 0 ? hit.kind & 15 : 0
-      return hit && material ? { t: hit.hitT / st.fineScale, material, colour: (hit.kind >> 8) & 255 } : null
+      return hit && pickedHit(st, hit.kind, hit.hitT)
     },
     setHoverHighlight(hit) {
       if (hit) {
@@ -939,7 +938,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     get dynamicSbv() { return st.extDynamicSbv ?? st.ownedDynamicSbv },
     async ensureDynamicSbv(opts) {
-      if (!st.world.options.pagedCore || st.marchDestroyed) return null
+      if (st.marchDestroyed) return null
       const existing = st.extDynamicSbv ?? st.ownedDynamicSbv
       if (existing) {
         await existing.warm()

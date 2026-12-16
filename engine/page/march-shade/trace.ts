@@ -91,7 +91,7 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
     var size = 0;
     var low = c;
     var kind = 0u;
-    ${world.options.pagedCore ? 'var opaqueNode = 0u; var opaqueBit = 0u;' : ''}
+    var opaqueNode = 0u; var opaqueBit = 0u;
     if (have == 0u) {
       let kSec = c >> vec3u(6u);
       let w = wrapSec(vec3u(kSec), lvWrap, lvGrid);
@@ -198,7 +198,7 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
         size = 4;
         low = kLeaf * 4;
       } else {
-        let node = leafNode(entry, midChild, before(midLo, midHi, bit));
+        let node = leafNode(midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
@@ -218,18 +218,14 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
           }
           let leafLo = pool[node];
           let leafHi = pool[node + 1u];
-          let payload = leafPayload(entry, node);
           var side = ((vec3f(cell) + ahead) - q0) * k;
           let each = abs(k);
           loop {
             let lcc = vec3u(cell) & vec3u(3u);
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             if (has(leafLo, leafHi, lbit)) {
-              let nth = before(leafLo, leafHi, lbit);
-              ${world.options.pagedCore ? `if (leafOpaque(info)) {
-                opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break;
-              }` : ''}
-              kind = leafKind(payload, lbit, nth) | 0x10000u;
+              if (leafOpaque(info)) { opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break; }
+              kind = pagedKind(node, lbit) | 0x10000u;
               ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
             }
             if (side.x <= side.y && side.x <= side.z) {
@@ -249,7 +245,7 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
     if (kind != 0u) {
       hit.t = t;
       hit.kind = kind & 0xffffu;
-      ${world.options.pagedCore ? 'if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }' : ''}
+      if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }
       hit.n = n;
       hit.level = L;
       hit.cell = cell + g.level[L].cells;

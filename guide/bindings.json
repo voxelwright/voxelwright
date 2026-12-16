@@ -688,7 +688,6 @@
     ".githooks/pre-push": "file"
   },
   "guide/cells.md": {
-    "engine/page/brickmap-live.ts": "lines:fn leafKind|attrRef|mode ==",
     "engine/page/worker.ts": "lines:paged_encode",
     "engine/page/paged-bricks.ts": "lines:^const tierMiB|const (cap|wanted) =|maxStorageBuffersPerShaderStage <|shadowWasmBytes|private ordered|syncPrediction",
     "engine/page/paged-predict.ts": "lines:PREDICT_RING_CAP|blastBrickMaskI32|class PredictionState|class GpuBrickPredictor",
@@ -705,7 +704,7 @@
     "engine/core/src/paged/arena.rs": "lines:^const (PAGE|SIZES)|^pub.*const ROOT",
     "engine/core/src/paged/codec.rs": "lines:^pub.*const |^const (CHARGE|POLISH)|^pub struct (BrickRecord|Bmd2Header)|pub (occ_|attr_ref|meta|mip_attr|side_faces|world_rev|acked_intent_id)",
     "engine/core/src/paged/surface.rs": "lines:const (ENDPOINT|BLOCK_WORDS|INVERSE|PALETTE_WORDS)|fn finish|r[.]sqrt|r [*] r",
-    "engine/page/paged-bricks-wgsl.ts": "lines:fn pagedRoughness|0[.]045|fn pagedAttr|fn pagedExtra",
+    "engine/page/paged-bricks-wgsl.ts": "lines:fn pagedRoughness|0[.]045|fn pagedAttr|fn pagedExtra|fn leaf(Node|Opaque|FineWord|FineBlock)",
     "engine/test/play-census.mjs": "lines:^export function worldStorage|usedBytes: poolUsed|(main|receiver|worldWorker)WasmBytes:",
     "engine/test/play-gate.mjs": "lines:got[.]pageMem[.]world =|const memory = .*page: got[.]pageMem",
     "engine/core/src/scratch.rs": "lines:boxes_with|let below = if EDGES|let height = side|cy as i64 - below|if EDGES|sy0, sz0|sy1, sz1|let (cell_y0|under_y|sh|has) =|all_v >= full_vol|under_v [*] 2|fine_kind|paint_fine_row",
