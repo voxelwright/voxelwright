@@ -10,8 +10,8 @@
 import assert from 'node:assert/strict'
 
 const { pacingFeature: pacing } = await import('../../../engine/page/features/pacing.ts')
-const { activeStepMask, createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await import('../../../engine/page/graphics-setup.ts')
-const { PHONE_MED_MAX_CANVAS_PIXELS, EMERGENCY_PHONE_MIN_SCALE, QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, qualitySpecFor, readResolutionPrefs } = await import('../../../engine/page/perf-mode.ts')
+const { activeStepMask, createGraphicsSetup, profileStepMask } = await import('../../../engine/page/graphics-setup.ts')
+const { PHONE_MED_MAX_CANVAS_PIXELS, EMERGENCY_PHONE_MIN_SCALE, QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, qualitySpecFor, qualityProfileFor, readResolutionPrefs } = await import('../../../engine/page/perf-mode.ts')
 const { QUALITY_STEPS } = await import('../../../engine/page/res-governor.ts')
 const { BUDGETS, setBudgetTier } = await import('../../../engine/page/bay.ts')
 const { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MED_MIN_SCALE, CRISP_PHONE_MIN_SCALE, createCoreHandle, scaleRangeFor } = await import('../places/sf/main/boot.ts')
@@ -299,18 +299,29 @@ ok('address overrides (?quality=, ?mode=, ?fps=max) and engineer rate (--bench) 
   choice.setEngineerRate(60); assert.equal(pacing.lockedFps, 55)
 })
 
-ok('tier and feature shedding match QUALITY_STEPS', () => {
-  assert.deepEqual([...QUALITY_STEPS], ['fogHalfRate', 'giHalfRate', 'giFarLean', 'sunTilesHalfShare', 'lightsBudget', 'restirOff', 'giOff'])
-  const shed = (level) => QUALITY_STEPS.filter((step) => levelSheds(level, step))
-  assert.deepEqual(shed('min'), ['fogHalfRate', 'giHalfRate', 'giFarLean', 'sunTilesHalfShare', 'lightsBudget', 'restirOff', 'giOff'])
-  assert.deepEqual(shed('med'), ['fogHalfRate'])
-  assert.deepEqual(shed('high'), [])
-  assert.deepEqual(shed('ultra'), [])
-  assert.deepEqual(LEVEL_SHED, { min: 7, med: 1, high: 0, ultra: 0 })
-
-  // Custom toggling GI on from min un-sheds everything.
-  const customWithGi = QUALITY_STEPS.filter((step) => featuresShed({ ...qualityFeaturesOf('min'), fastShade: false, gi: true }, 'min', step))
-  assert.deepEqual(customWithGi, [])
+const stepsOf = (mask) => QUALITY_STEPS.filter((_, i) => mask & (1 << i))
+const leanSteps = ['sunTilesHalfShare', 'lightsBudget', 'rcasOff', 'coarseDetail']
+ok('one profile drives pass settings and the exact shed mask for all tiers and custom overrides', () => {
+  for (const tier of ['min', 'med', 'high', 'ultra']) for (const phone of [false, true]) {
+    const p = qualityProfileFor(tier, undefined, { phone })
+    const spec = qualitySpecFor(tier, phone)
+    assert.equal(p.tier, tier)
+    for (const key of ['gi', 'restir', 'sparseVis', 'gtao', 'taaSharp', 'marchDetail', 'maxCanvasPixels', 'dynShadows', 'froxelFog']) {
+      assert.equal(p[key], spec[key], tier + ' ' + key)
+    }
+    assert.equal(activeStepMask(qualityFeaturesOf(tier), tier, phone), profileStepMask(p))
+    assert.deepEqual(stepsOf(profileStepMask(p)), tier === 'min' ? ['coarseDetail'] : phone || tier === 'med' ? leanSteps : QUALITY_STEPS)
+  }
+  const custom = qualityProfileFor('med', { ...qualityFeaturesOf('med'), gi: true, volumetrics: true })
+  assert.equal(custom.restir, true)
+  assert.equal(custom.froxelFog, true)
+  assert.deepEqual(stepsOf(profileStepMask(custom)), QUALITY_STEPS)
+  const optIn = qualityProfileFor('high', undefined, { phone: true, restirOverride: true })
+  assert.equal(optIn.gi, false)
+  assert.ok(stepsOf(profileStepMask(optIn)).includes('restirOff'))
+  for (const context of [{ xr: true }, { hasCompute: false }, { restirOverride: false }, { query: new URLSearchParams('restir=0') }]) {
+    assert.equal(stepsOf(profileStepMask(qualityProfileFor('high', undefined, context))).includes('restirOff'), false)
+  }
 })
 
 ok('lower (#941): a chosen tier that does not hold the rate runs lower this session, and the choice is still what is kept', () => {
@@ -440,11 +451,7 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(scaleRangeFor('tsr', 'high', false, false, 1.0).driveMin, CRISP_DESKTOP_MIN_SCALE)
   assert.equal(scaleRangeFor('tsr', 'high', false, false, 0.67).max, 0.67)
   assert.equal(scaleRangeFor('tsr', 'high', false, false, 0.67).driveMin, 0.67)
-  // activeStepMask skips already-disabled steps on med/phone/min so shedding hits real passes immediately (#1598).
-  assert.equal(activeStepMask(qualityFeaturesOf('high'), 'high', false), (1 << QUALITY_STEPS.length) - 1)
-  assert.equal(activeStepMask(qualityFeaturesOf('med'), 'med', false), (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget')))
-  assert.equal(activeStepMask(qualityFeaturesOf('high'), 'high', true), (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget')))
-  assert.equal(activeStepMask(qualityFeaturesOf('min'), 'min', false), 0)
+
 })
 
 const { createGraphicsSettings } = await import('../places/sf/main/graphics-settings.ts')
@@ -652,7 +659,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
   globalThis.window = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
   globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0)
   try {
-    const makeCtrl = ({ phone, budgetTier, tier, dpr, cssW, cssH, savedRes = null, savedUp = null, canTime = !phone, podiumHost = false }) => {
+    const makeCtrl = ({ phone, budgetTier, tier, dpr, cssW, cssH, savedRes = null, savedUp = null, canTime = !phone, podiumHost = false, search = '' }) => {
       globalThis.innerWidth = cssW
       globalThis.innerHeight = cssH
       globalThis.devicePixelRatio = dpr
@@ -678,8 +685,9 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
         whenWarm: () => Promise.resolve(),
         setEnvProbeSize: () => Promise.resolve(),
       }
+      const events = []
       const ctrl = createGraphicsSettings({
-        query: new URLSearchParams(''),
+        query: new URLSearchParams(search),
         canvas: { width: cssW * Math.min(dpr, 2), height: cssH * Math.min(dpr, 2) },
         laid: { w: cssW, h: cssH },
         gpu: { device, canTime },
@@ -706,14 +714,14 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
         savedLegacyGfx: null,
         savedUpPrefs: savedUp,
         initialActiveMaxCanvasPixels: phone && tier === 'med' ? PHONE_MED_MAX_CANVAS_PIXELS : BUDGETS[budgetTier].maxCanvasPixels,
-        initialUpscaleMode: 'tsr',
-        initialTaaEnabled: true,
-        initialTaaSharpness: 0.34,
+        initialUpscaleMode: spec.upscale,
+        initialTaaEnabled: spec.upscale !== 'off',
+        initialTaaSharpness: spec.taaSharp ? 0.34 : 0,
         initialUserSetUpscale: false,
         initialUserSetSharpness: false,
         initialUserSetMotionBlur: false,
         storage,
-        getTelemetry: () => null,
+        getTelemetry: () => ({ event: (name, data) => events.push({ name, data }) }),
         getSettingsOpen: () => false,
         getNearPainted: () => true,
         getFirstDrawn: () => true,
@@ -754,8 +762,94 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
         getLastVolCloudsActive: () => false,
         getVolCloudsMs: () => 0,
       })
-      return { ctrl, storeMap }
+      return { ctrl, storeMap, march, events }
     }
+
+    const mobile = { phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956 }
+    ok('saved, address, manual and switch pins explain the fixed floor and survive the Auto upscaler preset', () => {
+      for (const [search, reason] of [['', 'saved-scale'], ['scale=0.63', 'query-scale']]) {
+        const { ctrl, events, storeMap } = makeCtrl({ ...mobile, search, savedRes: { auto: false, scale: 0.67 } })
+        ctrl.keptGraphics()
+        ctrl.graphics.upscaler.setPreset('auto')
+        ctrl.steer(16.67, 55, false, 4, false, 4)
+        const snapshot = ctrl.engineGraphics.resolution
+        assert.equal(snapshot.pinned, true)
+        assert.equal(snapshot.pinnedReason, reason)
+        assert.equal(snapshot.scale, search ? 0.63 : 0.67)
+        assert.equal(snapshot.floor, snapshot.scale)
+        assert.equal(snapshot.floor, pacing.governor.floor)
+        assert.equal(events.find(e => e.name === 'graphics_effective').data.pinnedReason, reason)
+        ctrl.resolve({ auto: true })
+        assert.equal(ctrl.engineGraphics.resolution.pinnedReason, search ? reason : null)
+        if (!search) assert.ok(ctrl.scale >= 0.95)
+        else assert.equal(JSON.parse(storeMap.get('village.resolution')).scale, 0.67)
+      }
+      const { ctrl } = makeCtrl(mobile)
+      ctrl.resolve({ auto: false })
+      assert.equal(ctrl.engineGraphics.resolution.pinnedReason, 'dynamic-off')
+      ctrl.resolve({ scale: 0.67 })
+      assert.equal(ctrl.engineGraphics.resolution.pinnedReason, 'manual-scale')
+    })
+
+    ok('phone and iGPU shed real work before pixels and restore in reverse after sustained headroom', () => {
+      for (const config of [mobile, { ...mobile, phone: false, budgetTier: 'igpu', dpr: 1 }]) {
+        const { ctrl, march } = makeCtrl(config)
+        ctrl.keptGraphics()
+        const tick = (ms) => {
+          if (!config.phone) pacing.governor.sample(ctrl.scale, ms * 0.75, 0, ms)
+          ctrl.steer(16.67, ms > 16.67 ? 33.33 : 16.67, false, 4, false, 4)
+        }
+        for (let i = 0; i < 180; i++) tick(8)
+        const initial = ctrl.engineGraphics.resolution.effective
+        assert.ok(initial.sharpness > 0)
+        assert.equal(initial.tier, 'med')
+        assert.equal(initial.restirRan, null)
+        march.gtaoRan = true
+        march.restirRan = false
+        const seen = []
+        const sample = () => {
+          const e = ctrl.engineGraphics.resolution.effective
+          assert.equal(e.gtaoRan, true)
+          assert.equal(e.restirRan, false)
+          assert.equal(e.marchDetail, march.detail)
+          assert.equal(e.sharpness, ctrl.taaSharpness)
+          if (e.steps.length !== seen.at(-1)) seen.push(e.steps.length)
+          return e
+        }
+        sample()
+        for (let i = 0; i < 260; i++) {
+          tick(config.phone ? 30 : 18 * ctrl.scale ** 2)
+          const e = sample()
+          if (ctrl.scale < 1) assert.deepEqual(e.steps, leanSteps, config.budgetTier + ' shed every active step before lowering scale')
+        }
+        assert.deepEqual(seen, [0, 1, 2, 3, 4])
+        assert.equal(ctrl.taaSharpness, 0)
+        assert.equal(march.detail, QUALITY_SPECS.min.marchDetail)
+        assert.ok(ctrl.graphics.upscaler.get().sharpness > 0, 'shedding preserves the saved preference')
+        for (let i = 0; i < 10; i++) tick(7)
+        assert.deepEqual(sample().steps, leanSteps, 'brief headroom does not undo cuts')
+        for (let i = 0; i < 1600; i++) { tick(7); sample() }
+        assert.deepEqual(seen, [0, 1, 2, 3, 4, 3, 2, 1, 0])
+        assert.equal(ctrl.taaSharpness, initial.sharpness)
+        assert.equal(march.detail, initial.marchDetail)
+        assert.equal(ctrl.scale, 1)
+        for (let i = 0; i < 300; i++) {
+          tick(60)
+          assert.ok(ctrl.scale >= (config.phone ? 0.95 : 0.8), 'severe pressure preserves the automatic floor')
+        }
+        ctrl.resolve({ auto: false })
+        assert.equal(march.detail, initial.marchDetail)
+        assert.equal(ctrl.taaSharpness, initial.sharpness)
+        assert.deepEqual(sample().steps, [])
+      }
+    })
+
+    ok('masked detail and RCAS never override address settings or count as recoverable work', () => {
+      const { ctrl } = makeCtrl({ ...mobile, search: 'detail=1&taa_sharp=0.34' })
+      assert.deepEqual(stepsOf(pacing.governor.range.stepMask), leanSteps.slice(0, 2))
+      for (let i = 0; i < 150; i++) ctrl.steer(16.67, 50, false, 4, false, 4)
+      assert.equal(ctrl.taaSharpness, 0.34)
+    })
 
     // 1. Desktop with Dynamic Resolution OFF: strictly honored across all upscaler presets, upscaler modes, load, and reload.
     {
@@ -868,22 +962,22 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       const renderedPx = Math.round(PHONE_MED_MAX_CANVAS_PIXELS * minPhoneScale * minPhoneScale)
       assert.ok(renderedPx >= 1_290_000 && renderedPx <= 1_600_000, `3x DPR phone rendered pixels stay sharp (~1.3-1.6M px, got ${renderedPx})`)
 
-      // 3b. Severe sustained <24 fps overload (60 ms) after passes are shed unlocks emergency escape (#1704) instead of deadlocking.
+      // Even severe overload may not send an automatic phone profile below its crisp floor.
       for (let i = 0; i < 120; i++) ctrl.steer(16.67, 60, false, 4, false, 4)
-      assert.equal(pacing.governor.emergency, true, 'sustained <24 fps overload after shed exhaustion unlocks emergency escape (#1704)')
-      assert.equal(pacing.governor.floor, CRISP_PHONE_MED_MIN_SCALE, 'governor.floor stays at crispFloor so auto-settler stays active')
-      assert.equal(pacing.governor.activeFloor, 0.55, 'governor.activeFloor drops to 0.55 during emergency escape')
-      assert.ok(ctrl.scale < CRISP_PHONE_MED_MIN_SCALE - 0.05, `emergency escape lowers scale below crisp floor (saw ${ctrl.scale})`)
-      assert.ok(ctrl.scale >= 0.55 - 1e-6, `emergency escape stays bounded >= 0.55 (saw ${ctrl.scale})`)
+      assert.equal(pacing.governor.emergency, false)
+      assert.equal(pacing.governor.activeFloor, CRISP_PHONE_MED_MIN_SCALE)
+      assert.equal(ctrl.scale, CRISP_PHONE_MED_MIN_SCALE)
 
       // 3b2. Phone `min` (fastShade, already 480k px capped) does not unlock emergency scaling down into 145k px mush.
       const phoneMin = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'min', dpr: 2, cssW: 1366, cssH: 992, canTime: false })
       for (let i = 0; i < 160; i++) phoneMin.ctrl.steer(16.67, 60, false, 4, false, 4)
+      assert.deepEqual(phoneMin.ctrl.engineGraphics.resolution.effective.steps, ['coarseDetail'])
+      assert.ok(phoneMin.ctrl.engineGraphics.resolution.effective.marchDetail > QUALITY_SPECS.min.marchDetail)
       assert.equal(pacing.governor.emergency, false, 'phone min (480k px) does not enter emergency scale-down below 0.90')
       assert.ok(phoneMin.ctrl.scale >= 0.9 - 1e-6, `phone min holds 0.90 floor (saw ${phoneMin.ctrl.scale})`)
 
       // 3b3. #1797: upscaler presets ('performance' 0.50 / 'ultra' 0.35) MUST NEVER push phone `min` below 0.90
-      //      or phone non-`min` governed range below EMERGENCY_PHONE_MIN_SCALE (0.55), and switching `high -> min`
+      //      or phone non-`min` governed range below EMERGENCY_PHONE_MIN_SCALE (0.90), and switching `high -> min`
       //      from a lower manual scale lifts pinned scale to >= 0.90 so 480k px never compounds with 0.5x into mush.
       for (const preset of ['performance', 'balanced', 'quality', 'ultra']) {
         phoneMin.ctrl.graphics.upscaler.setPreset(preset)
@@ -933,6 +1027,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       assert.equal(pacing.governor.role, 'off', 'podiumHost keeps governor pinned off')
       assert.equal(ctrl.graphics.upscaler.get().preset, 'quality', 'podiumHost reports quality preset')
       assert.equal(ctrl.scale, 0.67, 'podiumHost pins scale at 0.67')
+      assert.equal(ctrl.engineGraphics.resolution.pinnedReason, 'podium')
       for (let i = 0; i < 240; i++) {
         pacing.governor.sample(28, 16.67, 16)
         ctrl.steer(16.67, 28, false, 4, false, 4)
