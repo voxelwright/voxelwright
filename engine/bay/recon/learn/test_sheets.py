@@ -1,0 +1,44 @@
+"""A sheet that breaks the contract must be refused, and a wrong answer must score worse than a right one."""
+import unittest
+
+import numpy as np
+
+from sheets import KINDS, PX, agree, wrong
+
+
+def sheet(h=6, w=9, v=2):
+    ray = np.zeros((v, h, w, 3), np.float16)
+    ray[..., 2] = 1
+    kind = np.ones((h, w), np.uint8)
+    kind[2:4, 3:6] = KINDS.index('glass')
+    return {'rgb': np.zeros((v, h * PX, w * PX, 3), np.uint8), 'seen': np.ones((v, h * PX, w * PX), bool), 'ray': ray,
+            'relief': np.full((h, w), np.nan, np.float16), 'turn': np.zeros(w, np.int16), 'kind': kind,
+            'out': np.where(kind == 1, 0, -2).astype(np.int8), 'colour': np.full((h, w, 3), .5, np.float16),
+            'sure': np.ones((h, w), np.float16), 'shown': np.ones((h, w), bool)}
+
+
+class Sheets(unittest.TestCase):
+    def test_a_good_sheet_passes(self):
+        self.assertEqual(wrong(sheet()), [])
+
+    def test_faults_are_named(self):
+        for key, value, word in (('rgb', np.zeros((2, 6, 9, 3), np.uint8), 'rgb is'), ('ray', np.ones((2, 6, 9, 3), np.float16), 'unit'),
+                                 ('kind', np.full((6, 9), 99, np.uint8), 'named'), ('kind', np.zeros((6, 9), np.uint8), 'unknown')):
+            self.assertIn(word, ' '.join(wrong(sheet() | {key: value})))
+
+    def test_a_missed_window_and_a_flat_wall_cost(self):
+        truth = sheet()
+        blank = truth | {'kind': np.ones_like(truth['kind']), 'out': np.zeros_like(truth['out'])}
+        self.assertEqual(agree(truth, truth)['mean overlap'], 1)
+        got = agree(blank, truth)
+        self.assertEqual(got['overlap']['glass'], 0)
+        self.assertLess(got['depth within a cell'], 1)
+
+    def test_cells_nobody_knows_do_not_count(self):
+        truth = sheet()
+        truth['sure'][2:4, 3:6] = 0
+        self.assertEqual(agree(truth | {'kind': np.ones_like(truth['kind'])}, truth)['same kind'], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

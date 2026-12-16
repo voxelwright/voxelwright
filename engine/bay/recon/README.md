@@ -55,6 +55,14 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 
 Each part says whether it was seen, repeated from a seen one, or guessed.
 
+## The learned route
+
+The goal is a trained model that turns the photographs and the lidar of a building into its 10 cm cells (owner, December 16, 2026). `parse.py` and `groundfloor.py` are baseline 0. Their rules are frozen once the Valencia block is scored, and a model replaces them only by beating that score on the same views and on neighbourhoods neither has seen.
+
+`learn/sheets.py` is the contract between whatever makes training data, whatever is trained and whatever builds the answer: one wall laid flat, several photographs of it in, and for each cell out what it is, how far it stands out and its own colour. It checks files and compares an answer with a known one.
+
+Valencia is for development. Haight, Outer Sunset and North Beach are only ever tested on. Real streets to train on come from elsewhere. Test labels are never made by `parse.py`: it once called a door a window, and a label would carry that on.
+
 ## Advertising placements
 
 A billboard, poster frame, shelter panel, hoarding or screen is kept as a place whose picture can change (owner, December 16, 2026). Each area has one list of them, in this form: The frame and its supports become cells. The face carries no cells and no artwork.

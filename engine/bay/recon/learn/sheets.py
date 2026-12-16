@@ -1,0 +1,93 @@
+"""A sheet: one wall of a building laid flat, as a model reads it and as it must answer. The contract between whatever
+makes training data, whatever is trained, and whatever builds the answer.
+
+The wall is a strip along one mass's front line (build.py's `masses`): distance along the line across, height up, row 0
+at the top. Sides of bays and turrets are part of the strip. A sheet is an .npz
+named by its id: H by W cells of 10 cm, and PX pixels a cell in the pictures.
+
+What is read:
+    rgb     uint8   V, H*PX, W*PX, 3   each view of the wall, unrolled from its own photograph, sRGB as taken
+    seen    bool    V, H*PX, W*PX      False where the view does not reach the wall (off the picture, behind a corner).
+                                       A tree or a car in front is NOT marked: telling is the model's work
+    ray     float16 V, H, W, 3         unit direction from the cell to the camera: along the wall, up, out of the wall
+    relief  float16 H, W               lidar, metres out of the wall line (in is negative), NaN where nothing returned
+    turn    int16   W                  which face of the strip a column is on
+What is answered, and what training data knows exactly:
+    kind    uint8   H, W               KINDS below
+    out     int8    H, W               how many cells the surface stands out of (+) or is set into (-) the wall line
+    colour  float16 H, W, 3            its own colour, linear RGB 0..1, with no light or shade in it
+    sure    float16 H, W               0..1. Training data holds 1, or 0 where the answer is unknown and must not count
+    shown   bool    H, W               at least one view really shows this cell. False means the answer is inferred
+
+    sheets.py FILE.npz ...             # checks files against this page
+"""
+import pathlib
+import sys
+
+import numpy as np
+
+PX = 8          # pixels a cell: 1.25 cm. A panorama 10 m away holds about 0.8 cm a pixel
+KINDS = ['unknown', 'wall', 'trim', 'glass', 'frame', 'door', 'opening', 'awning', 'sign', 'metalwork', 'shutter', 'not the building']
+# trim: casings, sills, cornices, bands, brackets, panels that stand off the wall. frame: sashes, bars and mullions in
+# or round glass. door: a solid leaf; its lights are glass. opening: nothing there, as in an entry or an open gate.
+# awning: cloth or a fixed canopy. sign: a board or letters. metalwork: fire escapes, railings, grilles, gates.
+# shutter: garage doors and roll-down shutters. not the building: sky over the parapet, the house next door.
+READ, ANSWER = ('rgb', 'seen', 'ray', 'relief', 'turn'), ('kind', 'out', 'colour', 'sure', 'shown')
+
+
+def wrong(s, read=True, answer=True):
+    """What breaks the contract, as a list of sentences. Empty when the sheet is good."""
+    out = [f'no {k}' for k in (READ if read else ()) + (ANSWER if answer else ()) if k not in s]
+    if out:
+        return out
+    h, w = s['kind'].shape if answer else s['relief'].shape
+    v = len(s['rgb']) if read else 0
+    want = {'rgb': ('uint8', (v, h * PX, w * PX, 3)), 'seen': ('bool', (v, h * PX, w * PX)), 'ray': ('float16', (v, h, w, 3)),
+            'relief': ('float16', (h, w)), 'turn': ('int16', (w,)), 'kind': ('uint8', (h, w)), 'out': ('int8', (h, w)),
+            'colour': ('float16', (h, w, 3)), 'sure': ('float16', (h, w)), 'shown': ('bool', (h, w))}
+    for k in (READ if read else ()) + (ANSWER if answer else ()):
+        if (str(s[k].dtype), s[k].shape) != want[k]:
+            out.append(f'{k} is {s[k].dtype} {s[k].shape}, not {want[k][0]} {want[k][1]}')
+    if out:
+        return out
+    if read:
+        long = np.linalg.norm(s['ray'].astype(float), axis=-1)
+        if v and not np.allclose(long[np.isfinite(long)], 1, atol=.02):
+            out.append('a ray is not a unit direction')
+        if v and not s['seen'].any():
+            out.append('no view sees the wall')
+    if answer:
+        if s['kind'].max() >= len(KINDS):
+            out.append('a kind nobody named')
+        if not (np.isfinite(s['colour']).all() and s['colour'].min() >= 0 and s['colour'].max() <= 1):
+            out.append('a colour outside 0..1')
+        if ((s['sure'] > 0) & (s['kind'] == 0)).any():
+            out.append('sure of an unknown kind')
+    return out
+
+
+def agree(mine, truth, shown=True):
+    """How an answer compares with a known one, over the cells that are known (and, with `shown`, really seen)."""
+    on = (truth['sure'] > 0) & (truth['shown'] if shown else True)
+    a, b = mine['kind'][on], truth['kind'][on]
+    each = {}
+    for k, name in enumerate(KINDS):
+        both, either = ((a == k) & (b == k)).sum(), ((a == k) | (b == k)).sum()
+        if (b == k).any():
+            each[name] = round(float(both / either), 3)
+    off = np.abs(mine['out'][on].astype(int) - truth['out'][on])
+    c = np.abs(mine['colour'][on].astype(float) ** (1 / 2.2) - truth['colour'][on].astype(float) ** (1 / 2.2)).mean(-1)
+    return {'cells': int(on.sum()), 'same kind': round(float((a == b).mean()), 3), 'overlap': each,
+            'mean overlap': round(float(np.mean(list(each.values()))), 3), 'depth within a cell': round(float((off <= 1).mean()), 3),
+            'colour off': round(float(np.median(c)), 3)}
+
+
+if __name__ == '__main__':
+    bad = 0
+    for p in sys.argv[1:]:
+        with np.load(p) as f:
+            s = dict(f)
+        faults = wrong(s, read='rgb' in s, answer='kind' in s)
+        bad += bool(faults)
+        print(pathlib.Path(p).stem, '; '.join(faults) or 'good')
+    sys.exit(bool(bad))
