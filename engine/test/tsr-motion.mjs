@@ -1,6 +1,6 @@
-// Read the unsharpened HDR resolve itself (#1844). Alpha carries its confidence. The camera crosses a
-// 64-cell anchor at city coordinates. A second run changes the occluder, not the camera or the vectors.
-// The pan has exact world-space velocities and a 64-sample reference independent of the temporal filter.
+// Read the unsharpened HDR resolve and its confidence (#1844). Test changes in depth, lighting,
+// exposure, surface identity and reactive coverage, including a camera crossing a 64-cell anchor.
+// Pans, zooms and moving railings use a separate 8x8 integration of the scene at each output pixel.
 //   node engine/test/tsr-motion.mjs [--capture <directory>]
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -54,13 +54,36 @@ struct Scene {
 }
 const OUTPUT = vec2f(320, 160);
 fn wires(p: vec2f) -> vec3f {
+  // Alternating colours with equal luminance exercise colour history alone.
+  if (u.mode == 18.0) {
+    let d = abs(fract((p.x + 0.4 * p.y) / 7.0) - 0.5);
+    return select(vec3f(0.06, 0.42, 0.70), vec3f(0.75, 0.36, 0.13), d < 0.18);
+  }
   // Sunlit cables, dark mullions, and pairs of fine horizontal dividers.
   let h = abs(fract((p.y + p.x * 0.13) / 11.0) - 0.5) * 11.0;
   let v = abs(fract((p.x - p.y * 0.28) / 17.0) - 0.5) * 17.0;
   let a = select(vec3f(0.18, 0.24, 0.31), vec3f(0.95, 0.91, 0.80), h < 0.47 || abs(h - 2.3) < 0.31);
   return select(a, vec3f(0.035, 0.045, 0.06), v < 0.55) * u.gain;
 }
-struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @location(2) vis: vec4f, @builtin(frag_depth) depth: f32 }
+// Two intersecting families of narrow treads and posts over a second surface.
+fn railing(p: vec2f) -> bool {
+  let tread = abs(fract((p.y - 0.45 * p.x) / 5.5) - 0.5) * 5.5;
+  let post = abs(fract((p.x + 0.08 * p.y) / 9.0) - 0.5) * 9.0;
+  return tread < 0.74 || post < 0.82;
+}
+fn railingColour(front: bool) -> vec3f { return vec3f(select(0.68, 0.075, front)); }
+@fragment fn planes(@builtin(position) pixel: vec4f) -> @location(0) vec4u {
+  if (u.mode == 16.0 || u.mode == 14.0) {
+    // At a mixed edge, vary the two plane IDs independently of the depth.
+    let face = select(1u, 3u, i32(pixel.x) % 2 == 0);
+    return vec4u(vec3u(u32(u.gain)), (1u << 23u) | (face << 20u));
+  }
+  if (u.mode != 15.0) { return vec4u(0u); }
+  let front = railing((pixel.xy + u.jitter) / u.size * OUTPUT + u.offset);
+  return select(vec4u(48u, 48u, 48u, (1u << 23u) | (1u << 20u)),
+                vec4u(18u, 18u, 18u, (1u << 23u) | (3u << 20u)), front);
+}
+struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @location(2) vis: vec4f, @location(3) reactive: f32, @builtin(frag_depth) depth: f32 }
 @fragment fn scene(@builtin(position) pixel: vec4f) -> Pixel {
   let uv = (pixel.xy + u.jitter) / u.size;
   var vel = (uv - 0.5) * (u.z / u.prevZ - 1.0);
@@ -72,8 +95,19 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     vel = vec2f(2.0);
     col = vec3f(1.0);
   }
-  if (u.mode == 3.0) {
+  if (u.mode == 17.0) {
+    // A fixed wall grows as the camera approaches. The previous and
+    // current views give the same motion as the analytic depth ratio.
+    col = wires((uv - 0.5) * OUTPUT * (u.z / 30.0) + 0.5 * OUTPUT);
+  }
+  if (u.mode == 3.0 || u.mode == 18.0) {
     col = wires(uv * OUTPUT + u.offset);
+    vel = u.stepPx / OUTPUT;
+  }
+  if (u.mode == 13.0) {
+    let p = uv * OUTPUT + u.offset;
+    let d = abs(p.x - 160.0 + (p.y - 80.0) * 0.76);
+    col = select(vec3f(0.18), vec3f(0.94, 0.78, 0.038), abs(d - 2.75) < 1.3);
     vel = u.stepPx / OUTPUT;
   }
   if (u.mode == 4.0) {
@@ -81,16 +115,18 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     // within the new local bounds on many pixels so a max/min or variance clip alone will ghost.
     col = vec3f(select(0.18, 0.72, i32(pixel.x + pixel.y) % 2 == 0) * u.gain);
   }
-  if (u.mode == 5.0 || u.mode == 6.0 || u.mode == 8.0) {
+  if (u.mode == 5.0 || u.mode == 6.0 || u.mode == 8.0 || u.mode == 12.0) {
     // A cable with real foreground depth against a sky moving at a different
     // rate. Colour-only wire patterns cannot expose a fan trailing the edge.
     let p = uv * OUTPUT;
-    let front = abs(p.x + u.offset.x - 242.0 - (p.y - 80.0) * 0.47) < 1.4;
+    let d = abs(p.x + u.offset.x - 242.0 - (p.y - 80.0) * 0.47);
+    let coverage = select(select(0.0, 1.0, d < 1.4), 1.0 - smoothstep(0.87, 1.93, d), u.mode == 12.0);
+    let front = coverage > 0.008;
     // Antialiased overhead lines blend over the retained background depth.
-    z = select(1e8, 7.0, front && u.mode != 8.0);
-    let skyMotion = select(vec2f(2.375, 0.0), vec2f(0.0), u.mode == 6.0);
+    z = select(1e8, 7.0, front && u.mode != 8.0 && u.mode != 12.0);
+    let skyMotion = select(vec2f(2.375, 0.0), vec2f(0.0), u.stepPx.x == 0.0);
     vel = select(skyMotion, u.stepPx, front) / OUTPUT;
-    col = select(vec3f(0.2, 0.38, 0.8), vec3f(0.018), front);
+    col = mix(vec3f(0.2, 0.38, 0.8), vec3f(0.018), coverage);
   }
   if (u.mode == 9.0) {
     // Same luminance bounds as the old checkerboard. Swap its phase as a new surface
@@ -98,58 +134,95 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     col = vec3f(select(0.72, 0.18, i32(pixel.x + pixel.y) % 2 == 0));
     z = select(u.z, u.z * 0.25, u.z == 30.0 && i32(pixel.x) % 2 == 0);
   }
+  if (u.mode == 16.0) {
+    let bright = (i32(pixel.x + pixel.y) % 2 == 0) == (u.gain == 32.0);
+    col = vec3f(select(0.18, 0.72, bright));
+  }
+  if (u.mode == 14.0) {
+    // Both frames already have a sharp depth edge. A stationary edit
+    // replaces BOTH layers without changing the local luminance bounds.
+    z = select(u.z, u.z * 0.25, i32(pixel.x) % 2 == 0);
+    let bright = (i32(pixel.x + pixel.y) % 2 == 0) == (u.z == 30.0);
+    col = vec3f(select(0.18, 0.72, bright));
+  }
   if (u.mode == 7.0) {
     col = vec3f(0.2, 0.4, 0.8) * u.gain;
+  }
+  if (u.mode == 15.0) {
+    let front = railing(uv * OUTPUT + u.offset);
+    col = railingColour(front);
+    z = select(u.z, 10.0, front);
+    vel = select(vec2f(u.gain, 0.0), u.stepPx, front) / OUTPUT;
+  }
+  var mask = 0.0;
+  if (u.mode == 11.0) {
+    // A reactive sprite crosses the sky without changing its depth or motion.
+    // Once gone, the revealed background has no reaction mask of its own.
+    let d = uv * OUTPUT + u.offset - vec2f(242.0, 80.0);
+    let sprite = abs(d.x) < 2.75 && abs(d.y) < 2.5;
+    z = 1e8;
+    // u.z supplies the strength for this sky-only case.
+    mask = select(0.0, u.z, sprite);
+    col = mix(vec3f(0.20, 0.38, 0.8), vec3f(u.gain), mask);
+    vel = vec2f(2.375, 0.0) / OUTPUT;
   }
   // The same wall in 2.5 cm march cells on the left and 10 cm raster units
   // on the right. Only a matching vis1.w means that the march supplied depth.
   let fine = u.mode == 10.0 && pixel.x < 160.0;
   let depth = 1.0 / select(z, z * 4.0, fine);
-  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine)), depth);
+  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0)), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   var sum = vec3f(0.0);
   for (var y = 0; y < 8; y++) {
     for (var x = 0; x < 8; x++) {
-      sum += wires(floor(pixel.xy) + (vec2f(f32(x), f32(y)) + 0.5) / 8.0 + u.offset);
+      let p = floor(pixel.xy) + (vec2f(f32(x), f32(y)) + 0.5) / 8.0 + u.offset;
+      let wall = (p - 0.5 * OUTPUT) * (u.z / 30.0) + 0.5 * OUTPUT;
+      sum += select(wires(select(p, wall, u.mode == 17.0)), railingColour(railing(p)), u.mode == 15.0);
     }
   }
   return vec4f(sum / 64.0, 1.0);
 }`)
     const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
     const bind = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniform } }] })
-    const targets = [color, velocity, vis1]
-    const pipeline = reference => device.createRenderPipelineAsync({
+    const reactive = tex('r8unorm')
+    const targets = [color, velocity, vis1, reactive]
+    const pipeline = (entryPoint, colors) => device.createRenderPipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: reference ? 'reference' : 'scene', targets: (reference ? [ref] : targets).map(t => ({ format: t.format })) },
-      depthStencil: reference ? undefined : { format: depth.format, depthWriteEnabled: true, depthCompare: 'always' },
+      fragment: { module, entryPoint, targets: colors.map(t => ({ format: t.format })) },
+      depthStencil: entryPoint === 'scene' ? { format: depth.format, depthWriteEnabled: true, depthCompare: 'always' } : undefined,
     })
-    const draw = await pipeline(false), drawRef = await pipeline(true)
+    // The two 16-byte visibility attachments cannot share one pass with the HDR inputs.
+    const draw = await pipeline('scene', targets), drawRef = await pipeline('reference', [ref]), drawPlanes = await pipeline('planes', [vis0])
     const read = device.createBuffer({ size: W * H * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const eye = device.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
     const input = { color: color.createView(), velocity: velocity.createView(), depth: depth.createView(), allocSize: size, outputSize: size, sharpness: 0 }
     const view = z => camera([516000.03, 13.12, 663998.01 + z], [516000.03, 13.12, 663998.01], 70)
     const render = async (taa, frame, { z = 30, prevZ = z, delta = prevZ - z, mode = 0, gain = 1, scale = 1,
-      jitter = [0, 0], step = [0, 0], reference = false, pixels = true, exposure, dt } = {}) => {
+      jitter = [0, 0], step = [0, 0], offset = [step[0] * frame, step[1] * frame], reference = false, pixels = true, exposure, dt } = {}) => {
       const renderSize = size.map(s => Math.round(s * scale))
-      device.queue.writeBuffer(uniform, 0, new Float32Array([...renderSize, ...jitter, mode, z, prevZ, gain, step[0] * frame, step[1] * frame, ...step]))
+      device.queue.writeBuffer(uniform, 0, new Float32Array([...renderSize, ...jitter, mode, z, prevZ, gain, ...offset, ...step]))
       const enc = device.createCommandEncoder()
-      const scene = isRef => {
+      const scene = (pipe, colors) => {
         const pass = enc.beginRenderPass({
-          colorAttachments: (isRef ? [ref] : targets).map(t => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })),
-          depthStencilAttachment: isRef ? undefined : { view: input.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+          colorAttachments: colors.map(t => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })),
+          depthStencilAttachment: pipe !== draw ? undefined : { view: input.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
         })
-        pass.setPipeline(isRef ? drawRef : draw)
+        pass.setPipeline(pipe)
         pass.setBindGroup(0, bind)
-        if (!isRef) pass.setViewport(0, 0, ...renderSize, 0, 1)
+        if (pipe !== drawRef) pass.setViewport(0, 0, ...renderSize, 0, 1)
         pass.draw(3)
         pass.end()
       }
-      scene(false)
-      if (reference) scene(true)
+      scene(draw, targets)
+      const tagged = mode === 15 || mode === 16 || (mode === 14 && gain !== 1)
+      if (mode === 10 || tagged) scene(drawPlanes, [vis0])
+      if (reference) scene(drawRef, [ref])
       if (exposure !== undefined) device.queue.writeBuffer(eye, 0, new Float32Array([exposure]))
       taa.resolve(enc, {
-        ...input, ...(mode === 10 && visibility), renderSize, jitter, reset: frame === 0, view: view(30 - delta), prevView: view(30), prevAspect: W / H,
+        ...input, reactive: mode === 11 ? reactive.createView() : null,
+        ...(mode === 10 && visibility), ...(tagged && { ...visibility, marchScale: 1 }),
+        renderSize, jitter, reset: frame === 0, view: view(30 - delta), prevView: view(30), prevAspect: W / H,
         dt, exposureBuffer: exposure !== undefined ? eye : null,
       })
       if (pixels) {
@@ -170,6 +243,44 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       let sum = 0
       for (let y = 44; y < 116; y++) for (let x = x0; x < x1; x++) sum += data[(y * W + x) * 4 + c]
       return sum / ((x1 - x0) * 72)
+    }
+    const spriteTrail = async (taa, gain, strength) => {
+      const sky = [0.2, 0.38, 0.8].map(Math.sqrt)
+      let worst = 0
+      const speed = 7.375
+      for (let f = 0; f < 20; f++) {
+        const data = await render(taa, f, { mode: 11, z: strength, step: [speed, 0], scale: 0.8, jitter: upscaleJitter(f, 256, W), gain })
+        const center = 242 - f * speed
+        for (let y = 74; y < 86; y++) for (let x = Math.ceil(center + 5); x < center + 26; x++) {
+          const i = (y * W + x) * 4
+          for (let k = 0; k < 3; k++) {
+            worst = Math.max(worst, Math.abs(Math.sqrt(data[i + k]) - sky[k]))
+          }
+        }
+      }
+      return worst
+    }
+    const railingError = async (taa, z, backgroundSpeed) => {
+      let sq = 0, n = 0, maxChange = 0, previous
+      // A hard stop leaves the rails fixed, with the sampling jitter still cycling.
+      for (let f = 0; f < 34; f++) {
+        const moving = f <= 10
+        const data = await render(taa, f, { mode: 15, z, gain: moving ? backgroundSpeed : 0,
+          step: [moving ? 1.375 : 0, 0], offset: [1.375 * Math.min(f, 10), 0], scale: 0.8,
+          jitter: upscaleJitter(f, 256, W), reference: moving && f >= 5, pixels: f >= 5 })
+        if (!data) continue
+        for (let y = 10; y < H - 10; y++) for (let x = 14; x < W - 14; x++) {
+          const i = (y * W + x) * 4
+          if (moving) {
+            sq += (Math.sqrt(data[i]) - Math.sqrt(data[i + W * H * 4])) ** 2
+            n++
+          } else if (f >= 14) {
+            maxChange = Math.max(maxChange, Math.abs(Math.sqrt(data[i]) - Math.sqrt(previous[i])))
+          }
+        }
+        previous = data
+      }
+      return { error: Math.sqrt(sq / n), maxChange }
     }
     const controls = []
     for (const [prepared, depthHistory] of [[true, true], [false, true], [true, false], [false, false]]) {
@@ -201,7 +312,20 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       }
       const revealError = await compareFresh({ mode: 9, z: 12, prevZ: 30 }, { mode: 4, z: 12 }, 1)
       const editError = await compareFresh({ mode: 9, jitter: [-0.125, -0.125] }, { mode: 4 }, 2)
-      controls.push({ marched, raster, revealError, editError, prepared, depthHistory, zoom, reveal, chase, still, beside, centre, light, dark })
+      const layered = { mode: 14, jitter: [-0.125, -0.125] }
+      const layeredError = await compareFresh({ ...layered, z: 12 }, layered, 1)
+      // Tags are 8-bit hashes. An edit can keep the same hash at a different depth.
+      const reused = { ...layered, gain: 32 }
+      const reusedError = await compareFresh({ ...reused, z: 12 }, reused, 1)
+      const pair = { mode: 16, gain: 32, jitter: [-0.125, -0.125] }
+      const planeError = await compareFresh({ ...pair, gain: 71 }, pair, 1)
+      const vfx = Math.max(await spriteTrail(taa, 0.95, 0.875), await spriteTrail(taa, 0.012, 0.875), await spriteTrail(taa, 1, 0.1))
+      const rail = depthHistory ? await railingError(taa, 18, 0.75) : null
+      const flush = depthHistory ? await railingError(taa, 10, 1.375) : null
+      controls.push({
+        prepared, depthHistory, rail, flush, vfx, reusedError, layeredError, planeError, marched, raster,
+        revealError, editError, zoom, reveal, chase, still, beside, centre, light, dark,
+      })
       taa.destroy()
     }
 
@@ -216,11 +340,23 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const motion = []
     const residual = (p, j) => Math.sqrt(p[j]) - Math.sqrt(p[j + W * H * 4])
     const taa = await createTaa(device, size, { prepared: true, depthHistory: true })
-    for (const [scale, step] of [[0.67, [7, 1]], [0.8, [3.375, -0.25]], [1, [1.5, 0.5]]]) {
+    for (const [scale, step, ratio = 1, pattern = 3] of [
+      [0.67, [7, 1]], [0.8, [3.375, -0.25]], [1, [1.5, 0.5]],
+      [0.8, [0, 0], 1.08], [0.8, [0, 0], 0.93],
+      [0.8, [1.375, -0.25], 1, 18], [[1, 0.8, 0.67, 0.59, 0.8], [7, 1]],
+    ]) {
+      const dolly = ratio !== 1
+      const changing = Array.isArray(scale)
+      const name = dolly ? (ratio > 1 ? 'approach' : 'retreat') : pattern === 18 ? 'equal-luminance' : 'pan'
+      const label = changing ? 'scale-switch' : `${name}-${scale}`
       let err = 0, changes = 0, n = 0, previous = null
-      for (let f = 0; f < 32; f++) {
-        const jitter = upscaleJitter(f, Math.round(scale * W), W)
-        const data = await render(taa, f, { mode: 3, step, scale, jitter, reference: f >= 15, pixels: f >= 15 })
+      for (let f = 0; f < (dolly ? 22 : 32); f++) {
+        // Change scale mid-cycle and keep the live phase cursor across transitions.
+        const active = changing ? scale[Math.floor(f / 4) % scale.length] : scale
+        const jitter = nextJitter(Math.round(active * W), W, f === 0)
+        const z = 30 * ratio ** (12 - f), measure = f >= (dolly ? 7 : 15)
+        const data = await render(taa, f, { mode: dolly ? 17 : pattern, step, scale: active, jitter, z, prevZ: z * ratio,
+          reference: measure, pixels: measure })
         if (!data) continue
         // Residual vs the 8x8 reference in display space. Reproject the residual by integer motion
         // for the whole-pixel pan. Fractional pans measure spatial error, avoiding a second filter.
@@ -229,24 +365,42 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
           for (let j = i; j < i + 3; j++) {
             const d = residual(data, j)
             err += d * d
-            if (Number.isInteger(step[0])) changes += (d - residual(previous, j + (step[0] + W * step[1]) * 4)) ** 2
+            if (!dolly && Number.isInteger(step[0])) changes += (d - residual(previous, j + (step[0] + W * step[1]) * 4)) ** 2
             n++
           }
         }
         previous = data
       }
-      await save(previous, `pan-${scale}`)
-      await save(previous, `ref-${scale}`, W * H * 4)
-      motion.push({ scale, rmse: Math.sqrt(err / n), shimmer: Math.sqrt(changes / n) })
+      await save(previous, label)
+      await save(previous, `ref-${changing ? label : name === 'pan' ? scale : name}`, W * H * 4)
+      motion.push({ scale, name, rmse: Math.sqrt(err / n), shimmer: Math.sqrt(changes / n) })
     }
+    // A one-pixel sample exactly in the centre of the asphalt gap cannot
+    // contain either yellow line, even after a full pixel box integration.
+    let tint = 0, count = 0
+    for (let f = 0; f < 22; f++) {
+      const step = [3.375, -0.25]
+      const data = await render(taa, f, { mode: 13, scale: 0.8, jitter: upscaleJitter(f, 256, W), step, pixels: f >= 9 })
+      if (!data) continue
+      for (let y = 12; y < H - 12; y++) {
+        const x = Math.floor(160 - step[0] * f - (y + 0.5 - 80 + step[1] * f) * 0.76)
+        const i = (y * W + x) * 4
+        tint += (Math.sqrt(data[i]) - Math.sqrt(data[i + 2])) ** 2
+        count++
+      }
+    }
+    const gapTint = Math.sqrt(tint / count)
     const cable = []
-    for (const [mode, speed] of [[5, 7.375], [6, 0], [8, 7.375]]) {
+    for (const [mode, speed] of [[5, 7.375], [6, 0], [8, 7.375], [8, 3.125], [12, 7.375], [12, 2.95]]) {
       let prev = null, maxTrail = 0, trail = 0, n = 0, edge = 0, ne = 0
       for (let f = 0; f < 24; f++) {
         const jitter = upscaleJitter(f, 256, W)
-        const data = await render(taa, f, { mode, step: [speed, 0], scale: 0.8, jitter, pixels: f >= 8 })
+        // The last four frames are a hard stop. The line and its background
+        // stay at their final positions, with both velocities set to zero.
+        const dx = Math.min(f, 19) * speed
+        const data = await render(taa, f, { mode, step: [f > 19 ? 0 : speed, 0], offset: [dx, 0], scale: 0.8, jitter, pixels: f >= 8 })
         if (prev) for (let y = 8; y < H - 8; y++) {
-          const center = 242 + (y + 0.5 - 80) * 0.47 - f * speed
+          const center = 242 + (y + 0.5 - 80) * 0.47 - dx
           for (let x = Math.floor(center) - 3; x < center + 32; x++) {
             const i = (y * W + x) * 4 + 1
             if (x + 0.5 - center > 4) {
@@ -262,8 +416,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         }
         prev = data
       }
-      await save(prev, mode === 8 ? 'transparent' : speed ? 'parallax' : 'still-edge')
-      cable.push({ speed, maxTrail, trail: Math.sqrt(trail / n), edge: Math.sqrt(edge / Math.max(1, ne)) })
+      await save(prev, `cable-${mode}-${speed}`)
+      cable.push({ mode, speed, maxTrail, trail: Math.sqrt(trail / n), edge: Math.sqrt(edge / Math.max(1, ne)) })
     }
 
     // Known input radiance and nontrivial exposure steps make accidental pre-exposure or
@@ -289,9 +443,9 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const drs = { half, native, trimmed, confidence: resumed[i], value: resumed[i - 3], reset: taa.stats().resets - stats.resets }
     taa.destroy()
     read.destroy(); uniform.destroy(); eye.destroy()
-    for (const t of [color, velocity, depth, ref, vis0, vis1]) t.destroy()
+    for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { gapTint, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -300,24 +454,41 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   const fmt = x => x.toFixed(4)
   for (const r of report.controls) {
     const path = `${r.prepared ? 'prepared' : 'single pass'} ${r.depthHistory ? 'depth' : 'no meta'}`
+    check(r.vfx < 0.015, `${path} no residual when a reactive particle leaves the sky, max ${fmt(r.vfx)}`)
     if (r.depthHistory) {
+      check(r.rail.error < 0.075 && r.flush.error < 0.075,
+        `${path} moving railing vs 64 samples, display RMSE ${fmt(r.rail.error)} with parallax, ${fmt(r.flush.error)} flush to the wall`)
+      const worst = Math.max(r.rail.maxChange, r.flush.maxChange)
+      check(worst < 0.08, `${path} no flashing rail after stopping, max display change ${fmt(worst)}`)
       check(r.zoom > r.reveal * 2 && r.reveal < 0.2, `${path} dolly retains the wall and rejects a reveal, confidence ${fmt(r.zoom)} vs ${fmt(r.reveal)}`)
       check(Math.abs(r.zoom - r.marched) < 0.01 && Math.abs(r.zoom - r.raster) < 0.01,
         `${path} same wall at 4x march scale and 1x raster scale, confidence ${fmt(r.marched)} and ${fmt(r.raster)}`)
       check(r.revealError < 0.003 && r.editError < 0.003, `${path} newly visible pixels match a fresh resolve, max radiance error ${fmt(r.revealError)} in motion, ${fmt(r.editError)} on edit`)
+      check(r.layeredError < 0.003, `${path} replacing an existing pair of depth edges, max radiance error ${fmt(r.layeredError)}`)
+      check(r.reusedError < 0.003, `${path} changed depth with reused plane IDs, max radiance error ${fmt(r.reusedError)}`)
+      check(r.planeError < 0.003, `${path} replacing both plane IDs at one depth, max radiance error ${fmt(r.planeError)}`)
       check(r.chase > 0.8 * r.still, `${path} object moving with the camera keeps its own vector ${fmt(r.chase)} vs ${fmt(r.still)}`)
       check(Math.abs(r.light - r.dark) < 0.015, `${path} switched light settles within 1.5% radiance on first frame ${fmt(r.light)} vs ${fmt(r.dark)}`)
     }
     check(r.beside > 0.8 * r.still && r.centre < 0.05, `${path} no-history mask stays on its surface, neighbour ${fmt(r.beside)}, centre ${fmt(r.centre)}`)
   }
   for (const m of report.motion) {
-    check(m.rmse < 0.075, `moving fine detail at ${m.scale}x, display RMSE ${fmt(m.rmse)} against 64 samples`)
-    if (m.scale === 0.67) check(m.shimmer < 0.025, `world-aligned shimmer under 2.5% on the 7 px pan, RMS ${fmt(m.shimmer)}`)
+    const scales = Array.isArray(m.scale) ? m.scale.join('x → ') : m.scale
+    check(m.rmse < 0.075, `${m.name} at ${scales}x, display RMSE ${fmt(m.rmse)} against 64 samples`)
+    if (m.scale === 0.67 || Array.isArray(m.scale)) {
+      check(m.shimmer < 0.025, `world-aligned shimmer under 2.5% on the 7 px pan at ${scales}x, RMS ${fmt(m.shimmer)}`)
+    }
   }
-  const [moving, still, transparent] = report.cable
-  check(transparent.trail < 0.005 && transparent.maxTrail < 0.03, `no trail with retained background depth, RMS ${fmt(transparent.trail)}, max ${fmt(transparent.maxTrail)}`)
-  check(moving.trail < 0.005 && moving.maxTrail < 0.03, `no trail beyond the moving cable, display RMS ${fmt(moving.trail)}, max ${fmt(moving.maxTrail)}`)
-  check(still.edge < 0.025, `stationary foreground edge shimmer under 2.5%, RMS ${fmt(still.edge)}`)
+  check(report.gapTint < 0.05, `neutral asphalt between moving yellow lines, RMS red/blue difference ${fmt(report.gapTint)}`)
+  for (const c of report.cable) {
+    if (!c.speed) {
+      check(c.edge < 0.025, `stationary foreground edge shimmer under 2.5%, RMS ${fmt(c.edge)}`)
+    } else {
+      const surface = c.mode === 5 ? 'opaque' : c.mode === 12 ? 'antialiased' : 'retained sky depth'
+      check(c.trail < 0.005 && c.maxTrail < 0.03,
+        `no trail during motion or after stopping, ${surface}, ${fmt(c.speed - 2.375)} px relative speed, RMS ${fmt(c.trail)}, max ${fmt(c.maxTrail)}`)
+    }
+  }
   check(report.exposureError < 0.003 && report.lastConfidence > 0.9, `exposure changes keep scene radiance and history, max error ${fmt(report.exposureError)}, confidence ${fmt(report.lastConfidence)}`)
   check(report.jitterOK, 'per-view jitter continues across scale changes, resets on cuts, and leaves photo phases in order')
   const d = report.drs

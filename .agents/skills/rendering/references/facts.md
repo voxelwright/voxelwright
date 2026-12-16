@@ -97,11 +97,13 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
   `people.ts` per-limb-box previous pose, `storefront-signs.ts` `eyeDelta`, `catenary-wires.ts` f64-anchored `prevViewProj`) via 2-target `*Vel` pipelines (`writeMask: 0` on transparent
   glints/shadows/billows). The far model and 3D flame tongues write tracked motion too. Rubble, drones, crumbs,
   screens and flowing or brick water can write the no-history sentinel `(2, 2)`.
-- TSR (#1844) validates the centre's own vector against the previous camera, depth, voxel plane and local velocity
-  spread. A neighbouring sentinel never invalidates the centre. The continuous effects mask and `surfaceAux.a`
-  weight reactive surfaces. Unjittered 1:1 views can use irradiance demodulation. Live TSR Native stays jittered.
+- TSR (#1844) tracks the nearest jittered sample, or the foreground where both motion and depth separate.
+  The depth, plane ID and vector travel together. Motion alone can mark a blended edge over a background
+  that kept its depth. A neighbouring sentinel never invalidates the centre. The continuous effects mask and
+  `surfaceAux.a` weight reactive surfaces. Unjittered 1:1 views can use irradiance demodulation. Live TSR Native stays jittered.
 - The optional output-size `rg32uint` metadata pair holds 11-bit log depth, an 8-bit plane tag, 3 bits of stability
-  state, two 5-bit luminance bounds and four 8-bit subpixel luminances. Phones skip it and use cubic colour history.
+  state, two 5-bit luminance bounds and four 8-bit subpixel luminances. An inverted interval records a reactive
+  layer so it can be rejected when it leaves. Phones skip this pair and use cubic colour history.
   Both paths work in one exposure and store scene radiance. Test with `node engine/test/tsr-motion.mjs` and
   `node engine/test/taa.mjs`. See [temporal.md](temporal.md) for the invariants.
 - Histories and what resets them: TAA (`resetTaa` on hour, sky and own-light jumps; `reset: true` on camera cuts;

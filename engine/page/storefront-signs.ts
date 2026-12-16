@@ -177,7 +177,7 @@ const FAR = 100000.0;
   let front = select(0.0, 1.0, dot(n, relCenter) < 0.0);
   // Derive horizontal face handedness from cross(hu, hv) so double-sided blade signs read left-to-right on both sides even if norm differs.
   let uFront = select(0.0, 1.0, dot(cross(huBoth.xyz, hvPad.xyz), relCenter) < 0.0);
-  var p = relCenter + huBoth.xyz * (corner.x * 2.0 - 1.0) + hvPad.xyz * (corner.y * 2.0 - 1.0);
+  let p = relCenter + huBoth.xyz * (corner.x * 2.0 - 1.0) + hvPad.xyz * (corner.y * 2.0 - 1.0);
   var out: Out;
   // Keep the sun receiver on the physical plane before applying camera bias.
   ${atmosphere ? 'out.receiver = p * u.fineScale;' : ''}
@@ -186,13 +186,15 @@ const FAR = 100000.0;
   ${STYLE_C && WALLS_ON ? `// The backing inside a bay's painted faces is there to be hidden. At a corner the smooth wall covers it by a quarter of
   // a cell, less than this bias, and its dark edges drew a seam down the bay (#1440). Past the smooth walls it keeps it.
   let pull = select(1.0, smoothstep(520.0, 600.0, dist), atGlow.w == -26.0);` : 'let pull = 1.0;'}
-  p -= (p / dist) * min(2.2, 0.35 + dist * 0.0012) * pull;
+  // Apply the pull to reversed Z only. Scaling p would also shift the
+  // previous camera's projection, so lettering would slide over its wall.
+  let depthScale = 1.0 - min(2.2, 0.35 + dist * 0.0012) * pull / dist;
   let d = dot(p, u.forward);
   let clip = vec4f(
     dot(p, u.right) / (u.tanHalf * u.aspect),
     dot(p, u.up) / u.tanHalf,
     // Keep w in world cells for reprojection. The march encodes reversed-Z depth at NEAR / (d * fineScale).
-    NEAR / u.fineScale,
+    NEAR / (u.fineScale * depthScale),
     d,
   );
   out.curClip = clip;
@@ -275,7 +277,9 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 
 @fragment fn fs_vel(in: Out) -> SignVelOut {
   let col = evalFs(in);
-  ${STYLE_C ? 'if (rejectPaneHistory) { return SignVelOut(col, vec2f(2.0)); }' : ''}
+  // A turn about a fixed eye maps the entire view ray to the same old
+  // pixel. Only translation separates the room or reflection from its pane.
+  ${STYLE_C ? 'if (rejectPaneHistory && any(u.eyeDelta != vec3f(0.0))) { return SignVelOut(col, vec2f(2.0)); }' : ''}
   if (u.hasPrevCam < 0.5) { return SignVelOut(col, vec2f(0.0)); }
   if (in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) { return SignVelOut(col, vec2f(2.0, 2.0)); }
   let curNdc = in.curClip.xy / in.curClip.w;

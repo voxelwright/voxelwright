@@ -26,9 +26,10 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 
 - Karis: "Need velocity (motion vectors) for everything – Motion without correct velocity will smear"; he stores
   "16:16 RG velocity" and dilates it: "Take front most velocity". Pedersen (INSIDE, 2016) uses the "velocity of
-  closest (depth) fragment within 3x3 region". Our resolve uses the closest jittered sample's own depth, tag and
-  vector together. Check all eight neighbours for incompatible motion, even on uniform depth. A blended wire can
-  retain the sky's depth. Dilation of the foreground vector into the sky leaves a trail behind the wire.
+  closest (depth) fragment within 3x3 region". Check all eight neighbours. Smooth camera motion cancels
+  in the sum of velocity differences. When both depth and motion separate, track the foreground with its
+  own sample location, depth, units, plane tag and velocity. A blended wire can retain the sky's depth.
+  When only motion separates, reject old detail. Dilation across a depthless wire leaves a trail.
 - Playdead TAA notes tagging moving meshes avoids smearing. `pieces.ts` (rigid transform + `prevViewProj`),
   `wheels.ts` (the hub's previous frame turned by the wheel's previous roll; calipers do not spin), `people.ts`
   (each limb box's previous centre and axes, root motion where a box has no history), `storefront-signs.ts`, and
@@ -38,6 +39,12 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 - Glass glints, shadows and transparent effects preserve the underlying velocity. Mirror-dominant glass and smooth
   puddles use virtual reflection distance. Combine `surfaceAux.a` with the max-blended `r8unorm` VFX mask and
   its attenuated 3×3 maximum. Tighten clipping and raise the incoming weight as the surface becomes more reactive.
+  Hot particles need a luminance response too. Opacity alone misses the light added by a thin ember.
+  Store the previous reaction too. A particle's last position has no mask once it leaves.
+- Apply a sign's wall bias to clip Z only. Pulling the point toward the current camera also changes the previous
+  projection, which slides the letters across the wall. For a view-dependent pane, translation requires
+  separate motion for the virtual scene behind it. A turn around a fixed eye preserves the entire ray.
+  Measure both cases and the sign's depth in `temporal-velocity.mjs`.
 
 ## History rectification
 
@@ -51,6 +58,8 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 - Reproject the current point into the old camera for the depth comparison. Subtract the eyes before converting to
   f32. Scale the translation for fine march units only on a marched hit. If the camera prediction disagrees with
   the real vector by more than a render pixel, keep the object's correspondence and fall back to its current depth.
+  On approach, the log-depth change estimates how fast the old footprint grows. Shorten the history on
+  magnified detail. A flat surface can keep its confidence.
 - To tell flicker from relighting, compare both ends of the luminance range using the same exposure. Alternating
   residuals can extend the hold on a strand for one frame. A stationary mixed boundary needs evidence before
   a face switch can be attributed to jitter. Check the old depth, plane ID and local velocity agreement before
@@ -59,11 +68,15 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   resolution and frame-rate changes. Each optional `rg32uint` record packs log depth, plane tag, flicker state,
   luminance bounds and a 2×2 grid of subpixel luminances. Interpolate that grid with a bounded cubic and use
   tracked current samples to update each quadrant. Guard the inverse highlight curve against overshoot.
+  Where luminance predicts chroma in a 3×3 footprint, reconstruct hue from the same recovered detail.
+  A luminance-only gain can leave a yellow cast in the grey gap between two painted lines.
 - `cs_prepare` fills two `rgba32uint` textures using a 10×10 shared tile. `cs_accumulate` reads four prepared
   texels and one statistics texel. The single pass (`?tsr=legacy`) and prepared path share `finishTsr`.
   Both use a signed Lanczos approximation and a positive fallback. Spatial EASU is a separate mode.
   `node engine/test/tsr-motion.mjs` reads HDR and confidence and compares fine geometry with a 64-sample
-  reference. `node engine/test/taa.mjs` covers voxel planes, reactive effects, HDR, parity and cost. Inspect
+  reference. It also checks departing particles, cables during and after a turn, stationary edge edits,
+  equal-luminance stripes, scale changes during a pan and neutral colour between moving road stripes.
+  `node engine/test/taa.mjs` covers voxel planes, reactive effects, HDR, parity and cost. Inspect
   the street during a turn as well. Global means hide seams, saturated colours and newly uncovered pixels.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field
   and post come after, on an already stable image. Bloom scratch (`glow.ts` `bloomSize`/`bloomAllocSize`) still

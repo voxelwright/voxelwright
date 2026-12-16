@@ -177,7 +177,7 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
     // ══════════════════════════════════════════════════════════════════════════
     // TEST 1: 65,536-Particle Compute Step + Frustum Culling + drawIndirect
     // ══════════════════════════════════════════════════════════════════════════
-    const particles = await createGpuParticles(device, { capacity: 65536, colorFormat: 'rgba16float' })
+    const particles = await createGpuParticles(device, { capacity: 65536, colorFormat: 'rgba16float', reactiveTarget: true })
 
     // Emit 32,768 strictly inside frustum (z in [-140, -20], well inside FOV cone)
     // and 32,768 strictly behind camera (z in [+20, +140]).
@@ -349,9 +349,11 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
 
     // Write depth wall at z = -30, step particles (dt = 0 to keep exact probe positions), render via pass.drawIndirect().
     device.queue.writeBuffer(wallUBuf, 0, new Float32Array([wallZ, NEAR, FAR, 0]))
+    const mask = device.createTexture({ size: [W, H], format: 'r8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
     const hdrBufSize = W * H * 16
     const hdrStorage = device.createBuffer({ size: hdrBufSize, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
-    const hdrRead = device.createBuffer({ size: hdrBufSize, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const hdrRead = device.createBuffer({ size: hdrBufSize + W * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
     const copyBG = device.createBindGroup({
       layout: copyPipe.getBindGroupLayout(0),
       entries: [
@@ -398,10 +400,22 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
       cp.dispatchWorkgroups(Math.ceil(W / 8), Math.ceil(H / 8))
       cp.end()
       enc.copyBufferToBuffer(hdrStorage, 0, hdrRead, 0, hdrBufSize)
+
+      // Repeat the same draw with the reactive attachment. Fire adds a lot
+      // of light with very little opacity, so coverage alone misses it.
+      const dual = enc.beginRenderPass({
+        colorAttachments: [hdrView, mask.createView()].map(view => ({ view, loadOp: 'clear', storeOp: 'store' })),
+      })
+      particles.draw(dual, { depth: depthView, withReactive: true })
+      dual.end()
+      enc.copyTextureToBuffer({ texture: mask }, { buffer: hdrRead, bytesPerRow: W, offset: hdrBufSize }, [W, H])
       device.queue.submit([enc.finish()])
     }
     await hdrRead.mapAsync(GPUMapMode.READ)
-    const hdrPixels = new Float32Array(hdrRead.getMappedRange().slice(0))
+    const raw = hdrRead.getMappedRange().slice(0)
+    const hdrPixels = new Float32Array(raw, 0, W * H * 4)
+    const reaction = new Uint8Array(raw, hdrBufSize)
+    let bright = 0, minReaction = 1, leakedReaction = 0
     hdrRead.unmap()
 
     let nonZeroPixels = 0, badHdrValues = 0, maxHdrChannel = 0
@@ -413,6 +427,11 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
         const m = Math.max(r, g, b)
         if (m > maxHdrChannel) maxHdrChannel = m
         if (m > 1e-4) nonZeroPixels++
+        if (0.2126 * r + 0.7152 * g + 0.0722 * b >= 1) {
+          bright++
+          minReaction = Math.min(minReaction, reaction[i / 4] / 255)
+        }
+        if (m === 0 && reaction[i / 4] !== 0) leakedReaction++
       }
     }
 
@@ -688,7 +707,7 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
     // Clean up all GPU resources.
     particles.destroy()
     culler.destroy()
-    hdrTex.destroy(); depthTex.destroy()
+    hdrTex.destroy(); depthTex.destroy(); mask.destroy()
     wallUBuf.destroy(); copyUBuf.destroy()
     hdrStorage.destroy(); hdrRead.destroy()
     await device.queue.onSubmittedWorkDone()
@@ -712,7 +731,7 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
       nonZeroPixels,
       badHdrValues,
       maxHdrChannel,
-      probeLum,
+      probeLum, bright, minReaction, leakedReaction,
       particleFallbackVisible,
       // Test 2
       cullVisibleCount,
@@ -757,6 +776,8 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
     lumFar > lumMid && lumMid > lumNear && lumNear > 0.005 && lumBehind < 1e-5,
     `soft-particle depth fade near wall: far=${lumFar.toFixed(4)} > mid=${lumMid.toFixed(4)} > near=${lumNear.toFixed(4)} > 0, behind=${lumBehind.toFixed(6)}`,
   )
+  check(result.bright > 0 && result.minReaction >= 0.7 && result.leakedReaction === 0,
+    `emissive particles mark their HDR footprint for TSR (${result.bright} bright pixels, min reaction ${result.minReaction.toFixed(3)}, ${result.leakedReaction} outside)`)
   if (result.particleFallbackVisible !== null) {
     check(
       result.particleFallbackVisible === 32768,

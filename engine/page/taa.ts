@@ -96,11 +96,11 @@ export interface TaaInput {
   disableDemod?: boolean
   /** Hard history reset on teleport, camera cut, or realm switch. */
   reset?: boolean
-  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. History settles in the same time at any frame rate. */
+  /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. Static sample budgets retain a minimum number of frames at low refresh rates. */
   dt?: number
   /** Optional perceptual FSR RCAS sharpening strength in `[0, 1]` (default `0.30`; `0` skips sharpening). */
   sharpness?: number
-  /** Upscaling pipeline mode: `'tsr'` (temporal FSR/TSR + EASU, default) or `'easu'` (spatial FSR 1 EASU only). */
+  /** Upscaling pipeline mode: `'tsr'` (temporal reconstruction, default) or `'easu'` (spatial FSR 1 EASU only). */
   mode?: 'tsr' | 'easu'
   /** This frame's resolve path, over the pass's own (`TaaOptions.prepared`): a measurement switch (`engine.off`, #957). */
   prepared?: boolean
@@ -310,12 +310,29 @@ fn workInv(c: vec3f) -> vec3f { return cleanRgb(karisInv(c) / workExposure()); }
 
 fn unknownMotion(v: vec2f) -> bool { return !all(abs(v) < vec2f(1.5)); }
 
-// A translucent edge may carry motion with the background's depth. Compare
-// the vectors themselves, including on flat depth, and keep the centre's
-// correspondence. A (2,2) neighbour must never disable a tracked pixel.
-fn separateMotion(own: vec2f, neighbour: vec2f) -> bool {
-  let delta = (own - neighbour) * params.outputInfo.xy;
-  return !unknownMotion(neighbour) && dot(delta, delta) > 1.0;
+// Sum differences to the eight neighbours. Smooth camera motion cancels
+// across the footprint, including the linear expansion of a dolly. A wire
+// with the sky's depth still leaves a residual. Ignore the (2,2) sentinel
+// and allow for half-float rounding on long vectors.
+fn motionDelta(own: vec2f, neighbour: vec2f) -> vec2f {
+  return select(own - neighbour, vec2f(0.0), unknownMotion(neighbour));
+}
+fn separateMotion(own: vec2f, sum: vec2f) -> bool {
+  let delta = sum * params.outputInfo.xy;
+  let motion = own * params.outputInfo.xy;
+  return dot(delta, delta) > 0.10 + 0.000016 * dot(motion, motion);
+}
+
+// Where motion separates two depths, track the foreground for the
+// silhouette's whole footprint. Motion alone (a blended, depthless wire)
+// has no reliable owner, and cannot safely carry old detail forward.
+const LAYER_GAP = 0.008;
+fn followFront(separate: bool, gap: f32, bypass: bool) -> bool {
+  return separate && gap > LAYER_GAP && !bypass;
+}
+fn colourCorrelation(moment: vec2f, mu: vec3f, sigma: vec3f) -> vec2f {
+  let cov = moment - mu.x * mu.yz;
+  return clamp(cov / max(vec2f(1e-6), sigma.x * sigma.yz), vec2f(-1.0), vec2f(1.0));
 }
 
 // A compact, signed Lanczos reconstruction. Distance in output pixels sets which
@@ -331,8 +348,10 @@ fn reconstruct(sum: vec3f, weight: f32, fallback: vec3f, lo: vec3f, hi: vec3f) -
   return mix(fallback, sharp, smoothstep(0.02, 0.24, weight));
 }
 
-fn faceWeight(a: u32, b: u32) -> f32 {
-  return select(1.0, 0.15, a != 0u && b != 0u && a != b);
+// Only damp signed taps on another face. The positive estimate must
+// preserve coverage of both sides when the history is rejected.
+fn faceWeight(a: u32, b: u32) -> vec2f {
+  return vec2f(select(1.0, 0.15, a != 0u && b != 0u && a != b), 1.0);
 }
 `
 
@@ -595,11 +614,13 @@ fn fetchHistory(prevUV: vec2f, outSize: vec2f, invCap: vec2f, chroma: bool) -> v
 // Keep depth, plane ID, the local luminance range and recent sign changes in
 // the first word. The second holds four subpixel luminances, never exposed.
 // 11 log depth bits give 0.61% steps versus the 5% minimum rejection interval.
-fn storeMeta(px: vec2i, depth: f32, tag: u32, rangeY: vec2f, state: u32, sub: vec4f) {
+fn storeMeta(px: vec2i, depth: f32, tag: u32, rangeY: vec2f, state: u32, sub: vec4f, reactive: f32) {
   if (DENSE_HISTORY) {
     let y = clamp(rangeY, vec2f(0.0), vec2f(1.0));
     let scene = y / max(y + (1.0 - y) * workExposure(), vec2f(1e-5));
-    let bounds = vec2u(round(scene * 31.0));
+    // An inverted interval cannot be a luminance range. Use it for the
+    // strength of a reactive layer, which carries the background's motion.
+    let bounds = select(vec2u(round(scene * 31.0)), vec2u(max(1u, u32(round(reactive * 31.0))), 0u), reactive > 0.0);
     let bits = u32(round(depth * 2047.0)) | (tag << 11u) | (state << 19u) | (bounds.x << 22u) | (bounds.y << 27u);
     textureStore(metaOut, px, vec4u(bits, pack4x8unorm(sub / (1.0 + sub)), 0u, 0u));
   }
@@ -649,10 +670,10 @@ fn subHistory(prevUV: vec2f) -> vec4f {
 }
 
 fn subWeights(d: vec2f) -> vec4f {
-  let x = d.x + vec4f(0.25, -0.25, 0.25, -0.25);
-  let y = d.y + vec4f(0.25, 0.25, -0.25, -0.25);
-  // A compact positive kernel. An absent tap contributes exactly zero evidence.
-  let w = max(1.0 - 2.0 * (x * x + y * y), vec4f(0.0));
+  // Expand 1 - 2 * |d + (+/-0.25, +/-0.25)|² for all four samples.
+  let k = 0.75 - 2.0 * dot(d, d);
+  let w = max(vec4f(k - d.x, k + d.x, k - d.x, k + d.x)
+    + vec4f(-d.y, -d.y, d.y, d.y), vec4f(0.0));
   return w * w;
 }
 
@@ -680,10 +701,12 @@ struct Surface {
   mixed: bool,
   albedoEdge: f32,
   reactive: f32,
+  effect: bool,
 }
 
 struct Footprint {
   taps: vec4f,
+  corr: vec2f,
   colour: vec3f,
   spatial: vec3f,
   weight: f32,
@@ -717,13 +740,47 @@ fn expectedDepth(s: Surface, centerI: vec2i) -> f32 {
 }
 
 struct Validation {
+  stretch: f32,
   reject: f32,
   shading: f32,
   keepDetail: f32,
   state: u32,
 }
 
+// Reprojection can land on the opposite side of a one-pixel edge. Only
+// override a mismatch if that surface actually exists in the other frame.
+// At rest or on a shallow corner with matching ranges, look back from
+// the previous owner too. Match depth in both directions because the
+// compact plane hash can repeat at a different depth.
+fn sameBoundary(p: vec2i, outMax: vec2i, tag: u32, depth: f32, centerI: vec2i, oldTag: u32, oldDepth: f32) -> bool {
+  let renderMax = vec2i(params.renderInfo.xy) - 1;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let offset = vec2i(x, y);
+      let bits = textureLoad(metaIn, clamp(p + offset, vec2i(0), outMax), 0).x;
+      if (((bits >> 11u) & 255u) == tag && abs(f32(bits & 2047u) / 2047.0 - depth) < 0.004) { return true; }
+      if (oldTag != 0u && matchesSurface(clamp(centerI + offset, vec2i(0), renderMax), oldTag, oldDepth)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// A cubic tap can include a moving wire even when the central sample
+// was clear. Never lock its trail as a strand missed by the current jitter.
+fn wasMovingEdge(p: vec2i, outMax: vec2i) -> bool {
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let bits = textureLoad(metaIn, clamp(p + vec2i(x, y), vec2i(0), outMax), 0).x;
+      if (((bits >> 19u) & 7u) == 7u) { return true; }
+    }
+  }
+  return false;
+}
+
 fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, histY: f32) -> Validation {
+  var stretch = 0.0;
   var reject = select(0.0, 1.0, s.divergent);
   var shading = 0.0;
   var keep = 0.0;
@@ -736,6 +793,9 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     let storedZ = f32(bits & 2047u) * (1.0 / 2047.0);
     let expected = expectedDepth(s, centerI);
     let gap = abs(expected - storedZ);
+    // For small changes d(log z) ~= dz/z. A forward camera move spreads
+    // one old sample over a larger footprint on the next frame.
+    stretch = max(0.0, expected - s.depth) * 12.47665; // 18 * ln(2)
     // Allow a one-texel depth slope on a grazing surface, never the entire interval
     // between near and far layers. 0.004..0.012 in log units is a 5..16% separation.
     let tolerance = min(s.span * 0.5, 0.008);
@@ -760,20 +820,29 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     let sharedEnd = min(abs(cur.hi.x - oldRange.x) - margin.x, abs(cur.lo.x - oldRange.y) - margin.y);
     shading = smoothstep(0.007, 0.036, min(shift, sharedEnd)) * smoothstep(0.06, 0.15, abs(delta.x + delta.y));
 
+    // On uncovering the background, its current mask is empty. Drop the
+    // previous subpixel samples before a moving particle can leave a trail.
+    let wasReactive = y.x > y.y;
+    if (wasReactive) { shading = smoothstep(0.04, 0.15, y.x - select(0.0, s.reactive, s.effect)); }
+
     let change = ycocgLuma(cur.colour) - histY;
     let signNow = select(0u, select(1u, 2u, change > 0.0), abs(change) > 0.012);
     let prevState = (bits >> 19u) & 7u;
     let prevSign = prevState & 3u;
-    // At rest, jitter can alternate between two layers of the same edge.
-    // Require edge evidence in both frames. At a shallow corner one jitter
-    // can just miss a face, so also accept matching depth AND both colours.
+    // Jitter can alternate between two layers of one edge. While moving,
+    // also require a depth match so a newly uncovered wall stays clean.
     let edge = s.span > 0.012 || s.mixed;
     let stationary = !s.divergent && all(abs(s.vel * params.outputInfo.xy) < vec2f(0.05))
         && abs(expected - s.depth) < 0.004 && any(abs(params.jitterFlags.xy) > vec2f(1e-4));
     let stillEdge = stationary && edge;
     let sameCorner = gap < 0.004 && (edge || prevState == 3u) && s.tag != 0u && tag != 0u
         && all(abs(delta) < margin + 0.008);
-    if (stationary && shading < 0.1 && ((prevState == 3u && edge) || sameCorner)) { reject = 0.0; }
+    let boundary = prevSign == 3u && edge && (stationary || gap < 0.004);
+    let reverseTag = select(0u, tag, sameCorner || stationary);
+    if (!s.divergent && reject > 0.0 && shading < 0.1 && (boundary || sameCorner)
+        && sameBoundary(texel, outMax, s.tag, expected, centerI, reverseTag, storedZ + s.depth - expected)) {
+      reject = 0.0;
+    }
     let flip = signNow != 0u && prevSign + signNow == 3u;
     let trust = (1.0 - reject) * (1.0 - shading) * (1.0 - s.reactive);
     let flicker = flip || (prevState >= 4u && prevState != 7u);
@@ -785,10 +854,11 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     state = select(0u, signNow | select(0u, 4u, flip || missed), trust > 0.6);
     // Low two bits 0/1/2 are flat/darker/brighter. Bit 2 extends a
     // lock by one frame. Reserve 3 and 7 for stationary and moving edges.
-    if (prevSign == 3u && !stillEdge) { keep = 0.0; }
+    if (wasReactive || (prevSign == 3u && !stillEdge)) { keep = 0.0; }
+    if (cur.sigma.x < 0.008 && keep > 0.05 && wasMovingEdge(texel, outMax)) { keep = 0.0; }
     if (edge || s.divergent) { state = select(7u, 3u, stillEdge); }
   }
-  return Validation(reject, shading, keep, state);
+  return Validation(stretch, reject, shading, keep, state);
 }
 
 // No correspondence for a procedural overlay. Reconstruct it at the fixed
@@ -838,9 +908,8 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let response = max(invalid, s.reactive);
     let hdr = smoothstep(0.56, 0.86, max(cur.hi.x, histYcc.x));
     if (DENSE_HISTORY && !s.divergent && params.metaFlags.x > 0.5) {
-      let separation = smoothstep(0.004, 0.025, s.span) * smoothstep(0.012, 0.16, motion);
       let coverage = select(0.0, 1.0, cur.sigma.x > 0.008 || v.keepDetail > 0.05);
-      useDetail = coverage * (1.0 - separation) * (1.0 - invalid) * (1.0 - smoothstep(0.0, 0.65, s.reactive)) * (1.0 - hdr);
+      useDetail = coverage * (1.0 - invalid) * (1.0 - smoothstep(0.0, 0.65, s.reactive)) * (1.0 - hdr);
     }
     var gamma = mix(1.28, 0.92, motion);
     gamma *= 1.0 - 0.18 * motion * s.albedoEdge;
@@ -855,6 +924,9 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
 
     let motionCap = mix(cap, params.sampleInfo.y, motion * (1.0 - v.keepDetail));
     var prior = min(hist.a * params.timeInfo.z, motionCap);
+    // Halve the weight on detailed surfaces when the footprint roughly
+    // doubles over a typical 14-sample window. A receding wall stays sharp.
+    prior /= 1.0 + 14.0 * v.stretch * smoothstep(0.008, 0.03, cur.sigma.x);
     prior *= (1.0 - 0.72 * clipped.amount * (1.0 - useDetail)) * (1.0 - invalid) * (1.0 - 0.88 * s.reactive);
     let floorW = mix(mix(0.32, 0.018, upscale), 0.52, max(invalid, clipped.amount));
     let incoming = max(cur.weight, max(floorW, s.reactive * 0.75));
@@ -867,7 +939,15 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
   var sub = vec4f(luma);
   let fineDetail = cur.sigma.x > 0.008 || abs(ycocgLuma(hist.rgb) - cur.mean.x) > 0.01;
   if (DENSE_HISTORY && useDetail > 0.0 && !demod && fineDetail) {
-    let gathered = accumulateSub(prevUV, renderPos, cur.taps, hist.a * params.timeInfo.z);
+    var gathered = accumulateSub(prevUV, renderPos, cur.taps, hist.a * params.timeInfo.z);
+    // Bound the luminance on mixed layers and strong colour edges. On
+    // a flat footprint keep the brief hold for a missed subpixel feature.
+    let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
+    if (cur.sigma.x >= 0.008 && mixed) {
+      let y = clamp(vec2f(cur.lo.x, cur.hi.x), vec2f(0.0), vec2f(0.9999));
+      let bounds = y / ((1.0 - y) * workExposure());
+      gathered = clamp(gathered, vec4f(bounds.x), vec4f(bounds.y));
+    }
     // Keep the colour resolve in charge of hue and HDR outliers. The denser
     // history contributes only detail when the surface and lighting agree.
     let subY = dot(gathered, vec4f(0.25));
@@ -875,9 +955,18 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let strength = useDetail * smoothstep(0.005, 0.025, contrast);
     sub = mix(sub, gathered, useDetail);
     rgb *= mix(1.0, clamp(subY / max(luma, 1e-5), 0.15, 3.5), strength);
+    // A two-colour edge has nearly linear chroma as a function of luma.
+    // Follow the recovered detail only on channels with a good fit. At
+    // unrelated colour changes leave the clipped RGB history in control.
+    let ycc = rgbToYCoCg(rgb);
+    let denom = ycc.x + 1.0 / workExposure();
+    let scaled = (ycc.x / denom - cur.mean.x) / max(cur.sigma.x, 0.008);
+    let fit = clamp(cur.mean.yz + scaled * cur.corr * cur.sigma.yz, cur.lo.yz, cur.hi.yz);
+    let trust = smoothstep(vec2f(0.7), vec2f(1.0), abs(cur.corr)) * strength;
+    rgb = yCoCgToRgb(vec3f(ycc.x, mix(ycc.yz, fit * denom, trust)));
   }
   textureStore(historyOut, px, vec4f(cleanRgb(rgb), clamp(weight / cap, 0.0, 1.0)));
-  storeMeta(px, s.depth, s.tag, vec2f(cur.lo.x, cur.hi.x), state, sub);
+  storeMeta(px, s.depth, s.tag, vec2f(cur.lo.x, cur.hi.x), state, sub, select(0.0, s.reactive, s.effect));
 }
 `
 
@@ -908,6 +997,13 @@ fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
   let d = textureLoad(depthTex, q, 0);
   let marched = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
   return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
+}
+
+fn matchesSurface(q: vec2i, tag: u32, depth: f32) -> bool {
+  let d = textureLoad(depthTex, q, 0);
+  return abs(depthToLogNorm(linearizeDepth(d)) - depth) < 0.004
+    && isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w)
+    && visSurfTag(textureLoad(vis0Tex, q, 0), true) == tag;
 }
 
 
@@ -991,8 +1087,12 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   var closestDepth = centerDepthRaw;
+  var frontCoord = centerI;
+  var frontVel = ownVel;
+  var frontTag = centerTag;
+  var frontMarched = centerMarched;
   var farthestDepth = centerDepthRaw;
-  var divergent = false;
+  var flow = vec2f(0.0);
   var mixed = false;
   var centerColour = vec3f(0.0);
   var minTap = vec3f(1e6);
@@ -1004,6 +1104,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   var taps = vec4f(0.0);
 
   var m1 = vec3f(0.0);
+  var crossMom = vec2f(0.0);
   var m2 = vec3f(0.0);
   var boxMin = vec3f(1e6);
   var boxMax = vec3f(-1e6);
@@ -1019,11 +1120,9 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       if (hasReactive) {
         maxNbrVfxReact = max(maxNbrVfxReact, clamp(textureLoad(reactiveTex, tc, 0).r, 0.0, 1.0));
       }
-      closestDepth = max(d, closestDepth);
-      if (dx != 0 || dy != 0) {
-        divergent = divergent || separateMotion(ownVel, textureLoad(velTex, tc, 0).xy);
-      }
-      farthestDepth = min(farthestDepth, d);
+      let tapVel = textureLoad(velTex, tc, 0).xy;
+      flow += motionDelta(ownVel, tapVel);
+      if (!unknownMotion(tapVel)) { farthestDepth = min(farthestDepth, d); }
 
       var tapMarched = false;
       var tapFace = 0u;
@@ -1039,6 +1138,13 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
 
+      if (d > closestDepth && !unknownMotion(tapVel)) {
+        closestDepth = d;
+        frontCoord = tc;
+        frontVel = tapVel;
+        frontTag = tapTag;
+        frontMarched = tapMarched;
+      }
       mixed = mixed || tapTag != centerTag;
       if (demodMode && tapMarched != centerMarched && (dx != 0 || dy != 0)) {
         continue;
@@ -1060,6 +1166,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 
       statCount += 1.0;
       m1 += cYcc;
+      crossMom += cYcc.x * cYcc.yz;
       m2 += cYcc * cYcc;
       boxMin = min(boxMin, cYcc);
       boxMax = max(boxMax, cYcc);
@@ -1090,11 +1197,17 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let maxDepthNorm = depthToLogNorm(linearizeDepth(farthestDepth));
   let albDiff = max(albMax - albMin, vec3f(0.0));
   let albedoEdge = clamp(max(albDiff.r, max(albDiff.g, albDiff.b)) * 2.0, 0.0, 1.0);
-  let effReactive = max(surfReactive, max(centerVfxReact, 0.75 * maxNbrVfxReact));
-  let surface = Surface(depthToLogNorm(linearizeDepth(centerDepthRaw)), maxDepthNorm - minDepthNorm,
-    ownVel, centerTag, centerMarched, divergent, mixed, albedoEdge, effReactive);
-  let local = Footprint(taps, select(current, centerColour, bypass), spatial, sharpW, mu3, sig3, boxMin, boxMax);
-  finishTsr(px, centerI, surface, local, bypass);
+  let effect = max(centerVfxReact, 0.75 * maxNbrVfxReact);
+  let centerDepth = depthToLogNorm(linearizeDepth(centerDepthRaw));
+  let span = maxDepthNorm - minDepthNorm;
+  let separate = separateMotion(ownVel, flow);
+  let front = followFront(separate, centerDepth - minDepthNorm, bypass || demodMode);
+  let surface = Surface(select(centerDepth, minDepthNorm, front), span,
+    select(ownVel, frontVel, front), select(centerTag, frontTag, front), select(centerMarched, frontMarched, front),
+    separate && (span < LAYER_GAP || demodMode), mixed, albedoEdge, max(surfReactive, effect), effect > 0.015);
+  let corr = colourCorrelation(crossMom * invStat, mu3, sig3);
+  let local = Footprint(taps, corr, select(current, centerColour, bypass), spatial, sharpW, mu3, sig3, boxMin, boxMax);
+  finishTsr(px, select(centerI, frontCoord, front), surface, local, bypass);
 }
 `
 
@@ -1104,12 +1217,13 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 // pass, packing into two render-size rgba32uint textures so output-size cs_accumulate only loads a 2x2 cell + 1 stat:
 //   prepTex:
 //     x: Karis-weighted colour r, g (f16 pair)
-//     y: b (f16, low half) | 16-bit center log depth (high half)
+//     y: b (f16, low half) | 12-bit log depth | owner offset x,y (2 bits each)
 //     z: surface velocity (f16 pair, with (2,2) preserved)
 //     w: face(3) | tag(8)<<3 | react7(7)<<11 | marched(1)<<18 | centerBypass(1)<<19 | divergentVelocity(1)<<20 | albSpan3(3)<<21 | maxDepthDelta8(8)<<24
 //   statTex:
 //     x: YCoCg mu.xy (f16)      y: mu.z, sigma.x (f16)      z: sigma.yz (f16)
-//     w: 6 x 5-bit AABB ratios ((mu - boxMin) / (3.2*sigma), (boxMax - mu) / (3.2*sigma)), mixed plane IDs in bit 30
+//     w: lower/upper bounds relative to mu in units of 3.2*sigma (5/3/3 bits each),
+//        two signed luma-chroma correlations (4 bits each), mixed planes in bit 30, effects in bit 31
 const PREPARE_WGSL = /* wgsl */ `
 ${COMMON_WGSL}
 ${TEMPORAL_WGSL}
@@ -1199,10 +1313,12 @@ fn cs_prepare(
   let centerBypass = unknownMotion(rawVel);
 
   var closestNorm = centerNorm;
-  var farthestNorm = -1.0;
-  var divergent = false;
+  var frontOffset = vec2i(0);
+  var farthestNorm = centerNorm;
+  var flow = vec2f(0.0);
   var mixed = false;
   var m1 = vec3f(0.0);
+  var crossMom = vec2f(0.0);
   var m2 = vec3f(0.0);
   var boxMin = vec3f(1e6);
   var boxMax = vec3f(-1e6);
@@ -1216,12 +1332,17 @@ fn cs_prepare(
     for (var dx: i32 = -1; dx <= 1; dx++) {
       let ti = row + u32(i32(cx) + dx);
       let dNorm = shDepth[ti];
-      closestNorm = min(dNorm, closestNorm);
+      if (!unknownMotion(shVel[ti])) {
+        if (dNorm < closestNorm) {
+          frontOffset = vec2i(dx, dy);
+          closestNorm = dNorm;
+        }
+        farthestNorm = max(farthestNorm, dNorm);
+      }
       if (dx != 0 || dy != 0) {
-        divergent = divergent || separateMotion(rawVel, shVel[ti]);
+        flow += motionDelta(rawVel, shVel[ti]);
         mixed = mixed || ((shMeta[ti] ^ centerMeta) & (255u << 3u)) != 0u;
       }
-      farthestNorm = max(farthestNorm, dNorm);
       if (hasReactive) {
         maxNbrVfx8 = max(maxNbrVfx8, (shMeta[ti] >> 19u) & 255u);
       }
@@ -1233,19 +1354,29 @@ fn cs_prepare(
       }
       let cYcc = rgbToYCoCg(shCol[ti]);
       m1 += cYcc;
+      crossMom += cYcc.x * cYcc.yz;
       m2 += cYcc * cYcc;
       boxMin = min(boxMin, cYcc);
       boxMax = max(boxMax, cYcc);
     }
   }
 
-  let baseMeta = centerMeta & 0x7ffffu;
+  let separate = separateMotion(rawVel, flow);
+  let front = followFront(separate, centerNorm - closestNorm, centerBypass);
+  let offset = select(vec2i(0), frontOffset, front);
+  let owner = u32(i32(ci) + offset.x + 10 * offset.y);
+  // The face and reaction belong to the current tap. The vector, depth,
+  // plane and march/raster units must all come from one motion sample.
+  let ownerMask = (255u << 3u) | (1u << 18u);
+  let baseMeta = (centerMeta & (7u | (127u << 11u))) | (shMeta[owner] & ownerMask);
   var mergedMeta = baseMeta;
+  var effect = false;
   if (hasReactive) {
     let surfReact = f32((baseMeta >> 11u) & 127u) * (1.0 / 127.0);
     let centerVfx = f32((centerMeta >> 19u) & 255u) * (1.0 / 255.0);
     let nbrVfx = f32(maxNbrVfx8) * (1.0 / 255.0);
     let vfxReact = max(centerVfx, 0.75 * nbrVfx);
+    effect = vfxReact > 0.015;
     let effReact7 = u32(floor(clamp(max(surfReact, vfxReact), 0.0, 1.0) * 127.0 + 0.5));
     mergedMeta = (baseMeta & ~(127u << 11u)) | (effReact7 << 11u);
   }
@@ -1258,32 +1389,37 @@ fn cs_prepare(
   let safeSig = max(sigma, vec3f(1e-6));
   let loR = clamp((mu - boxMin) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
   let hiR = clamp((boxMax - mu) / (safeSig * 3.2), vec3f(0.0), vec3f(1.0));
-  let bLo = vec3u(min(vec3f(31.0), ceil(loR * 31.0)));
-  let bHi = vec3u(min(vec3f(31.0), ceil(hiR * 31.0)));
-  let boxBits = bLo.x | (bLo.y << 5u) | (bLo.z << 10u) | (bHi.x << 15u) | (bHi.y << 20u) | (bHi.z << 25u);
+  let scale = vec3f(31.0, 7.0, 7.0);
+  let bLo = vec3u(ceil(loR * scale));
+  let bHi = vec3u(ceil(hiR * scale));
+  let corr = colourCorrelation(crossMom * (1.0 / 9.0), mu, sigma);
+  let cov = vec2u(round(corr * 7.0 + 7.0));
+  let boxBits = bLo.x | (bLo.y << 5u) | (bLo.z << 8u) | (bHi.x << 11u) | (bHi.y << 16u) | (bHi.z << 19u)
+    | (cov.x << 22u) | (cov.y << 26u);
 
   let albDiff = max(albMax - albMin, vec3f(0.0));
   let albSpan = select(0.0, max(albDiff.r, max(albDiff.g, albDiff.b)), anyAlb);
   let albSpan3 = u32(floor(clamp(albSpan * 2.0, 0.0, 1.0) * 7.0 + 0.5));
-  let d16 = u32(floor(clamp(centerNorm, 0.0, 1.0) * 65535.0 + 0.5));
+  let d12 = u32(round(shDepth[owner] * 4095.0));
+  let ownerBits = (u32(offset.x + 1) << 28u) | (u32(offset.y + 1) << 30u);
   let maxDepthDelta8 = u32(floor(clamp((farthestNorm - closestNorm) * 4.0, 0.0, 1.0) * 255.0 + 0.5));
   let flags = mergedMeta
     | (select(0u, 1u, centerBypass) << 19u)
-    | (select(0u, 1u, divergent) << 20u)
+    | (select(0u, 1u, separate && farthestNorm - closestNorm < LAYER_GAP) << 20u)
     | (albSpan3 << 21u)
     | (maxDepthDelta8 << 24u);
 
   textureStore(prepOut, px, vec4u(
     pack2x16float(centerCol.rg),
-    (pack2x16float(vec2f(centerCol.b, 0.0)) & 0xffffu) | (d16 << 16u),
-    pack2x16float(rawVel),
+    (pack2x16float(vec2f(centerCol.b, 0.0)) & 0xffffu) | (d12 << 16u) | ownerBits,
+    pack2x16float(shVel[owner]),
     flags,
   ));
   textureStore(statOut, px, vec4u(
     pack2x16float(mu.xy),
     pack2x16float(vec2f(mu.z, sigma.x)),
     pack2x16float(sigma.yz),
-    boxBits | select(0u, 1u << 30u, mixed),
+    boxBits | select(0u, 1u << 30u, mixed) | select(0u, 1u << 31u, effect),
   ));
 }
 `
@@ -1312,6 +1448,12 @@ fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
 
 fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
   return (textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0).w >> 3u) & 255u;
+}
+
+fn matchesSurface(coord: vec2i, tag: u32, depth: f32) -> bool {
+  let q = textureLoad(prepTex, coord, 0);
+  let z = f32((q.y >> 16u) & 4095u) / 4095.0;
+  return ((q.w >> 3u) & 255u) == tag && abs(z - depth) < 0.004;
 }
 
 ${RESOLVE_SHARED_WGSL}
@@ -1366,10 +1508,12 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let st = textureLoad(statTex, coord, 0);
   let flags = centerQ.w;
   let face = flags & 7u;
+  let offset = vec2i(i32((centerQ.y >> 28u) & 3u), i32(centerQ.y >> 30u)) - 1;
   let surface = Surface(
-    f32(centerQ.y >> 16u) / 65535.0, f32(flags >> 24u) * (0.25 / 255.0),
+    f32((centerQ.y >> 16u) & 4095u) / 4095.0, f32(flags >> 24u) * (0.25 / 255.0),
     unpack2x16float(centerQ.z), (flags >> 3u) & 255u, ((flags >> 18u) & 1u) != 0u,
-    ((flags >> 20u) & 1u) != 0u, (st.w >> 30u) != 0u, f32((flags >> 21u) & 7u) / 7.0, f32((flags >> 11u) & 127u) / 127.0,
+    ((flags >> 20u) & 1u) != 0u, ((st.w >> 30u) & 1u) != 0u,
+    f32((flags >> 21u) & 7u) / 7.0, f32((flags >> 11u) & 127u) / 127.0, (st.w >> 31u) != 0u,
   );
 
   let d = vec2f(base2) + 0.5 - sampleCenter;
@@ -1390,12 +1534,14 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let mu = vec3f(unpack2x16float(st.x), s1.x);
   let sigma = vec3f(s1.y, unpack2x16float(st.z));
   let bb = st.w;
-  let loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 31u), f32((bb >> 10u) & 31u)) * (3.2 / 31.0);
-  let hiR = vec3f(f32((bb >> 15u) & 31u), f32((bb >> 20u) & 31u), f32((bb >> 25u) & 31u)) * (3.2 / 31.0);
+  let unscale = vec3f(3.2 / 31.0, 3.2 / 7.0, 3.2 / 7.0);
+  let loR = vec3f(f32(bb & 31u), f32((bb >> 5u) & 7u), f32((bb >> 8u) & 7u)) * unscale;
+  let hiR = vec3f(f32((bb >> 11u) & 31u), f32((bb >> 16u) & 7u), f32((bb >> 19u) & 7u)) * unscale;
+  let corr = vec2f(f32((bb >> 22u) & 15u), f32((bb >> 26u) & 15u)) / 7.0 - 1.0;
   let taps = vec4f(ycocgLuma(a), ycocgLuma(b), ycocgLuma(c), ycocgLuma(e));
-  let local = Footprint(taps, select(current, prepCol(unjitQ), bypass), spatial, weights.x,
+  let local = Footprint(taps, corr, select(current, prepCol(unjitQ), bypass), spatial, weights.x,
     mu, sigma, mu - loR * sigma, mu + hiR * sigma);
-  finishTsr(px, coord, surface, local, bypass);
+  finishTsr(px, clamp(coord + offset, vec2i(0), renderMaxI), surface, local, bypass);
 }
 `
 
@@ -1680,7 +1826,7 @@ fn cs_interp_frame(@builtin(global_invocation_id) gid: vec3u) {
 `
 
 /**
- * Creates a persistent, zero-GC WebGPU Image Upscaling Engine (Custom FSR/TSR + FSR 1 EASU + Perceptual RCAS).
+ * Creates a persistent WebGPU upscaler with a temporal or spatial resolve and optional RCAS.
  *
  * Persistent ping-pong `rgba16float` history textures are allocated once at `maxOutputSize` and
  * only grow if `input.outputSize` exceeds that capacity; dynamic `renderSize` changes never reallocate.
