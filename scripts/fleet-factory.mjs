@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { carModels } from '../engine/page/summon.ts'
 import { STARTERS } from '../engine/page/driver.ts'
 import { VOXELS_WORLD_FLEET } from '../games/voxels-world/catalog/index.ts'
@@ -47,7 +48,7 @@ export function fleetInventory(records, valet = carModels, catalog = VOXELS_WORL
   return [...rows.values()].sort((a, b) => a.target.localeCompare(b.target))
 }
 
-export function pinnedFleet(dir = join(homedir(), '.village/engine/bay/450-city-paint/sf/releases', pin.release, 'cars')) {
+function pinnedRecords(dir = join(homedir(), '.village/engine/bay/450-city-paint/sf/releases', pin.release, 'cars')) {
   function checked(name, ref) {
     const bytes = readFileSync(join(dir, name))
     if (createHash('sha256').update(bytes).digest('hex') !== ref.sha256) throw new Error(`Wrong or stale pinned file: ${name}`)
@@ -63,11 +64,56 @@ export function pinnedFleet(dir = join(homedir(), '.village/engine/bay/450-city-
     }
     records[id] = record
   }
-  return fleetInventory(records)
+  return records
+}
+
+export function pinnedFleet(dir) {
+  return fleetInventory(pinnedRecords(dir))
+}
+
+// New shells move the axles, hip points and wheel centres. Compare what the player
+// can do, independent of those coordinates and the generator's wheel ordering.
+function driveProfile(record) {
+  if (record.controls !== 'drive' || record.motor?.front !== 0 || !Array.isArray(record.seats) ||
+      !record.seats.length || !Array.isArray(record.motor.feet) || record.motor.feet.length !== 4) {
+    throw new Error('Expected a four-wheel, X-forward driving record')
+  }
+  const { feet, wheels, ...handling } = record.motor
+  const points = [...record.seats, ...feet.map(f => f.at)]
+  if (points.some(p => !Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) ||
+      feet.some(f => typeof f.steers !== 'boolean' || typeof f.drives !== 'boolean')) {
+    throw new Error('Invalid seat or wheel anchors')
+  }
+  const sorted = feet.toSorted((a, b) => b.at[0] - a.at[0])
+  const axle = pair => pair.sort((a, b) => a.at[2] - b.at[2]).map(f => ({ steers: f.steers, drives: f.drives }))
+  const settings = Object.fromEntries(Object.entries(handling).map(([key, value]) => [`motor.${key}`, value]))
+  return { kind: record.kind, seats: record.seats.length, frontAxle: axle(sorted.slice(0, 2)),
+    rearAxle: axle(sorted.slice(2)), ...settings }
+}
+
+export function profileChanges(live, candidate) {
+  const before = driveProfile(live), after = driveProfile(candidate)
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => !isDeepStrictEqual(before[key], after[key]))
+}
+
+export function compareReplacement(records, target, candidate) {
+  const row = fleetInventory(records).find(r => r.target === target)
+  if (!row?.source) throw new Error(`No pinned replacement for ${target}`)
+  return profileChanges(records[row.source], candidate)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const rows = pinnedFleet(process.argv[2])
-  console.table(rows)
-  console.log(`${rows.length} distinct bodies across the pin, Valet, starters and shared catalog`)
+  const [arg, target, file, dir] = process.argv.slice(2)
+  if (arg === '--compare') {
+    if (!target || !file) throw new Error('Expected --compare <target> <car-core.json> [pinned cars directory]')
+    const changed = compareReplacement(pinnedRecords(dir), target, read(file))
+    if (changed.length) {
+      console.error(`${target} changes ${changed.join(', ')}`)
+      process.exitCode = 1
+    } else console.log(`${target} matches the pinned role, seat count, axles and handling`)
+  } else {
+    const rows = pinnedFleet(arg)
+    console.table(rows)
+    console.log(`${rows.length} distinct bodies across the pin, Valet, starters and shared catalog`)
+  }
 }
