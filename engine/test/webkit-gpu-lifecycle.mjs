@@ -1575,6 +1575,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     check(hg.shadowPipelineIfReady(false) === null && hg.shadowPipelineIfReady(true) === null,
       'husk-view async warmShadowPipelineFor does not resurrect pipelines after destroyShadow()')
     const tier2Src7 = readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
+      + '\n' + readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2-husk-residency.ts'), 'utf8')
     const warmIdx = tier2Src7.indexOf('await hs.warm(sceneFormat)')
     const preloadIdx = tier2Src7.indexOf('hs.preloadFleetLod2()')
     const pubIdx = tier2Src7.indexOf('setHuskStreet(hs)')

@@ -57,7 +57,6 @@ export async function rebindTier2Gpu(
   const combatSpells = deps.getCombatSpells()
   const streetKept = deps.getStreetKept()
   const racingBoot = deps.getRacingBoot()
-  const avatarCtrl = deps.getAvatarCtrl()
   const toolsApi = deps.getToolsApi()
 
   // Rebind mover bridge so solo terrain edits, edit retirement, far exclusions, surviving pieces, and water target the replacement GPU stack.
@@ -136,6 +135,7 @@ export async function rebindTier2Gpu(
   }
   if (combatSpells?.grass && gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = true
   // Reload optional skinned avatars with a short wait budget so slow network fetches can never hang GPU recovery.
+  const avatarCtrl = deps.getAvatarCtrl()
   if (avatarCtrl && nextPipelines.folk) {
     const avatarReload = avatarCtrl.rebindGpu({ device: nextDevice, march: nextMarch, folk: nextPipelines.folk }).catch(() => {})
     await Promise.race([avatarReload, new Promise<void>((r) => setTimeout(r, 2_000))])

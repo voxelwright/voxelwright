@@ -105,7 +105,10 @@ test('composition roots keep live GPU clock, pipelines.nearLevels, and no eager 
 
   const tier2Src = read(join(mainDir, 'tier2.ts'))
   // The factories main.ts wired itself until #1674 moved their wiring out: the same rule follows them.
-  const wiringSrc = ['frame-loop-wiring.ts', 'overlay-wiring.ts', 'graphics-wiring.ts'].map((f) => read(join(mainDir, f))).join('\n')
+  const wiringSrc = [
+    'frame-loop-wiring.ts', 'overlay-wiring.ts', 'graphics-wiring.ts',
+    'tier2-boot-gate.ts', 'tier2-husk-residency.ts', 'tier2-recovery.ts',
+  ].map((f) => read(join(mainDir, f))).join('\n')
   const factoryCalls = [...`${mainSrc}\n${tier2Src}\n${wiringSrc}`.matchAll(/\bcreate[A-Z]\w*\(\{([\s\S]*?)\n\s*\}\)/g)]
   for (const m of factoryCalls) {
     assert.doesNotMatch(
