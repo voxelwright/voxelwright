@@ -82,6 +82,17 @@ class Preserve(unittest.TestCase):
         self.assertEqual(self.run_it('restore', 'a', 'area')[0], 0)
         self.assertEqual(path.read_text(), 'pixels')
 
+    def test_a_set_that_outgrew_its_limit_is_refused_by_name(self):
+        self.put('notes.md', 'small')
+        self.put('city/tiles.bay', 'x' * 3000)
+        self.sets['a']['most'] = 1e-6       # GB, so 1,000 bytes
+        code, out = self.run_it('save')
+        self.assertEqual(code, 1)
+        self.assertIn('(city 0.0 GB', out)
+        self.assertFalse((self.remote / 'sf-city').exists())
+        self.sets['a']['skip'] = ['/city/**']
+        self.assertEqual(self.run_it('save')[0], 0)
+
     def test_a_copy_that_fails_is_not_called_saved(self):
         self.put('a.json', 'one')
         (self.remote / 'sf-city').write_text('a file where the folder should be')

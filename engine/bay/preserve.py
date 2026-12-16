@@ -25,11 +25,11 @@ SECRETS = ['keys/**', '*.token', '.env*', '.netrc', 'rclone.conf']
 JUNK = ['__pycache__/**', '*.part', '*.lock', 'node_modules/**']
 
 # local folder, its folder under sf-city/, what it is, its licence. `only` keeps just those paths, `skip` leaves some out.
+# `most` is the GB a set that agents write to may reach. Beyond it nothing is copied until someone has looked: on its first
+# day recon-work went from 1.3 to 68 GB, nearly all of it built cities that can be made again.
 SETS = {
-    'recon': dict(local=BAY / 'recon-1867', remote='recon-1867', skip=['/venv/**'], licence=MAPILLARY,
+    'recon': dict(local=BAY / 'recon-1867', remote='recon-1867', skip=['/venv/**'], most=60, licence=MAPILLARY,
                   what='Street reconstruction by area: full-size photographs, every lidar return, solved cameras, fronts, parses, labels'),
-    'recon-work': dict(local=HOME / '.cache/vw-1867', remote='recon-1867-work', skip=['/dist-*/**'], licence=MAPILLARY,
-                       what='Scripts, notes and measurements behind the reconstruction, with the game photographed from real cameras'),
     'colab': dict(local=BAY / 'colab-1867', remote='colab-1867', licence=MAPILLARY,
                   what='Colab benchmark bundles, inputs and outputs'),
     'panoramas': dict(local=BAY / 'prestage-1867/dense-360', remote='mapillary-dense', licence=MAPILLARY,
@@ -45,6 +45,9 @@ SETS = {
                    what='Lidar grids, elevation, aerial photographs, city records and streets for all 155 squares'),
     'models': dict(local=HOME / '.cache/huggingface/hub', remote='models', only=['/models--*/snapshots/**'], links=True,
                    licence="each model's own", what='Open model weights as used, by revision. Load one from its snapshot folder'),
+    'recon-work': dict(local=HOME / '.cache/vw-1867', remote='recon-1867-work', most=10, licence=MAPILLARY,
+                       skip=['/dist-*/**', '/block/**', '/steps/**', '**/sf/releases/**'],
+                       what='Scripts, notes and measurements behind the reconstruction, with the game photographed from real cameras'),
 }
 
 
@@ -102,7 +105,25 @@ def catalogue(root, name, entry):
         rclone('copyto', path, f'{root}/CATALOG.json')
 
 
+def too_big(s):
+    """Why a set has outgrown its limit, with its largest folders, or None."""
+    if 'most' not in s:
+        return None
+    sizes = {}
+    for f in json.loads(rclone('lsjson', s['local'], '-R', '--files-only', '--no-modtime', '--no-mimetype', *rules(s)).stdout):
+        top = f['Path'].split('/')[0]
+        sizes[top] = sizes.get(top, 0) + f['Size'] / 1e9
+    if sum(sizes.values()) <= s['most']:
+        return None
+    large = ', '.join(f'{k} {v:.1f} GB' for k, v in sorted(sizes.items(), key=lambda kv: -kv[1])[:4])
+    return f"{sum(sizes.values()):.1f} GB is over its {s['most']} GB limit ({large}). Skip what can be made again, or raise `most`"
+
+
 def save(name, s, root):
+    why = too_big(s)
+    if why:
+        print(f'{name}: NOT SAVED, {why}', flush=True)
+        return False
     now = datetime.datetime.now(datetime.timezone.utc)
     for _ in range(2):      # twice, because a lane may write a file while it is being copied
         rclone('copy', s['local'], f"{root}/{s['remote']}", '--checksum', '--transfers', 8, '--checkers', 16,
@@ -126,6 +147,7 @@ def main(argv=None, sets=SETS):
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument('do', choices=['save', 'status', 'restore'])
     cli.add_argument('names', nargs='*', metavar='SET', help=', '.join(sets))
+    cli.add_argument('--wait', action='store_true', help='wait for a save that is already running, instead of giving up')
     args = cli.parse_args(argv)
     names = args.names[:1] if args.do == 'restore' else args.names or list(sets)
     if not names or set(names) - set(sets) or (args.do == 'restore' and len(args.names) > 2):
@@ -155,7 +177,7 @@ def main(argv=None, sets=SETS):
         return int(bad > 0)
     with open(Path(tempfile.gettempdir()) / f'vw-preserve-{os.getuid()}.lock', 'w') as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if args.wait else fcntl.LOCK_NB))
         except BlockingIOError:
             sys.exit('Another save is running. Nothing done.')
         for n in here:
