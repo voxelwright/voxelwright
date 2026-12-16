@@ -142,6 +142,38 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
     const W = 512, H = 288
     const cam = camera([0, 20, 0], [0, 20, -100], 60)
 
+    // Freeze motion and read actual storage after compute. A parent may have
+    // already rebased its nested shards before their own step sees the anchor.
+    const { createDebrisShards } = await import('/page/debris-shards.ts')
+    const direct = await createDebrisShards(device, { capacity: 64 })
+    const parent = await createGpuParticles(device, { capacity: 64, shardCapacity: 64 })
+    const positions = []
+    const point = [101.25, 82.5, -37.75]
+    let count = 0
+    for (const [label, anchor, pre] of [
+      ['implicit origin', undefined, false],
+      ['first explicit anchor', [64, 64, -64], false],
+      ['step rebase', [128, 0, -128], false],
+      ['pre-rebased', [0, 64, 0], true],
+    ]) {
+      parent.emitRaw(...point, 0, 0, 0, 5, 1, 1, 1, 1, 0, 0, 0, PARTICLE_FIRE, 1, 0, 1)
+      for (const shards of [direct, parent.shards]) shards.emitShardRaw(...point, 0, 0, 0, 5, 1, 0x80001, 0, 0, 0, 0, 1)
+      const enc = device.createCommandEncoder()
+      for (const sys of [parent, direct]) {
+        if (pre) sys.setAnchor(anchor)
+        sys.step(enc, { dt: 0, camera: cam, viewport: [W, H], anchor })
+      }
+      device.queue.submit([enc.finish()])
+      for (const [name, buffer] of [['particle', parent.particleBuffer], ['shard', direct.shardBuffer], ['nested', parent.shards.shardBuffer]]) {
+        const records = await readF32(buffer, (count + 1) * 16)
+        const world = i => point.map((_, a) => records[i * 16 + a] + (anchor?.[a] ?? 0))
+        positions.push({ name, label, fresh: world(count), live: world(0) })
+      }
+      count++
+    }
+    direct.destroy()
+    parent.destroy()
+
     // ══════════════════════════════════════════════════════════════════════════
     // TEST 1: 65,536-Particle Compute Step + Frustum Culling + drawIndirect
     // ══════════════════════════════════════════════════════════════════════════
@@ -663,6 +695,7 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
 
     return {
       faults,
+      positions, point,
       canTime,
       adapterHasSubgroups,
       hasSubgroups,
@@ -699,6 +732,9 @@ fn copyHdr(@builtin(global_invocation_id) gid: vec3u) {
 
   // ── Assertions ──────────────────────────────────────────────────────────────
   check(result.faults.length === 0, `zero WebGPU faults (got ${result.faults.length}: ${result.faults.join('; ')})`)
+  for (const { name, label, fresh, live } of result.positions) {
+    check(result.point.every((v, a) => v === fresh[a] && v === live[a]), `${name} ${label} world position, fresh ${fresh}, live ${live}`)
+  }
 
   // Test 1: 65,536 particles compute step, frustum culling, expiration, ground bounce, HDR soft-particle drawIndirect
   check(result.vertexCountArg === 6, `drawIndirectArgs.vertexCount === 6 (got ${result.vertexCountArg})`)

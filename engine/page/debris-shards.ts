@@ -1253,7 +1253,6 @@ export async function createDebrisShards(
   let seedState = 0x4c177829
   let anchorX = 0, anchorY = 0, anchorZ = 0
   let prevAnchorX = 0, prevAnchorY = 0, prevAnchorZ = 0
-  let anchorInitialized = false
 
   let cachedComputeDepth: GPUTextureView | null = null
   let cachedVoxelPool: GPUBuffer | null = null
@@ -1333,10 +1332,6 @@ export async function createDebrisShards(
       }
     }
     anchorX = anchor[0]; anchorY = anchor[1]; anchorZ = anchor[2]
-    if (!anchorInitialized) {
-      prevAnchorX = anchorX; prevAnchorY = anchorY; prevAnchorZ = anchorZ
-      anchorInitialized = true
-    }
   }
 
   function emitShardRaw(
@@ -1511,21 +1506,13 @@ export async function createDebrisShards(
     const dt = Math.max(0, opts.dt)
     simTime += dt
 
-    const emitAnchorX = anchorX, emitAnchorY = anchorY, emitAnchorZ = anchorZ
+    // setAnchor moves staged spawns. Only existing GPU slots need the
+    // shift from the last step (initially the implicit zero origin).
     if (opts.anchor) setAnchor(opts.anchor)
     const shiftX = prevAnchorX - anchorX
     const shiftY = prevAnchorY - anchorY
     const shiftZ = prevAnchorZ - anchorZ
     prevAnchorX = anchorX; prevAnchorY = anchorY; prevAnchorZ = anchorZ
-    const sdx = emitAnchorX - anchorX, sdy = emitAnchorY - anchorY, sdz = emitAnchorZ - anchorZ
-    if (pendingSpawns > 0 && (sdx !== 0 || sdy !== 0 || sdz !== 0)) {
-      for (let i = 0; i < pendingSpawns; i++) {
-        const o = i * SHARD_STRIDE_WORDS
-        spawnF32[o + 0] += sdx
-        spawnF32[o + 1] += sdy
-        spawnF32[o + 2] += sdz
-      }
-    }
 
     const spawnCount = pendingSpawns
     if (spawnCount > 0) {
