@@ -17,7 +17,7 @@
 //! of the kind word, the high corner in bits 20 to 31 of the children word, whose low 20 bits
 //! are where the children are). High corners are the last cell that holds something.
 
-use crate::brickmap::{BrickTopo, pack_attributes};
+use crate::brick_attr::{attr_ref, pack_attributes, read_attr};
 
 pub const SIDE: usize = 64;
 pub const CELLS: usize = SIDE * SIDE * SIDE;
@@ -387,8 +387,8 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
 }
 
 /// In live brickmap mode the root and mids retain their tight bounds. Each ordinary
-/// leaf is a BrickTopo with a lossless Kind attribute (the mip also carries the box).
-/// Offset zero means inline, a tagged offset selects a BRK1 palette or direct block,
+/// leaf is a 16-byte brick record with a lossless Kind attribute (the mip also carries the box).
+/// Offset zero means inline, a tagged offset selects a palette or direct block (`brick_attr.rs`),
 /// and untagged nonzero offsets still address legacy kinds and fine tables.
 pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
     cells: &[Kind],
@@ -456,7 +456,7 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
             let mut block = [0; 64];
             let (mode, len) = pack_attributes(&vals, &mut block);
             let off = dedup_slice(leaf_table, cur_leaf_stamp, kinds_out, &block[..len]);
-            Leaf { mask, kinds_off: BrickTopo::make_attr_ref(mode, off),
+            Leaf { mask, kinds_off: attr_ref(mode, off),
                 word3: pack_leaf_word3(most(kinds), lo, hi, TAG_MULTI) }
         };
         // Leaves: 16 a side, each 4 cells a side.
@@ -896,8 +896,7 @@ pub(crate) fn leaf_kind(tree: &[u32], node: usize, bit: usize, rank: usize) -> K
     if attr_ref != 0 && attr_ref >> 30 == 0 {
         return (tree[attr_ref as usize + rank / 2] >> (16 * (rank % 2))) as Kind;
     }
-    let brick = BrickTopo { occ_lo: tree[node], occ_hi: tree[node + 1], attr_ref, mip_attr: tree[node + 3] };
-    brick.sample_attr(tree, bit & 3, bit >> 4, (bit >> 2) & 3).0 as Kind
+    read_attr(tree, attr_ref, tree[node + 3], bit) as Kind
 }
 
 /// The kind of one cell of a sector's tree. `x`, `y`, `z` are 0 to 63.

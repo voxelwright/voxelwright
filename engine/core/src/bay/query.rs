@@ -1963,9 +1963,6 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
 /// Fast single-cell kind query for unedited Bay columns (#73). Uses a 2048-entry direct-mapped cache for open columns
 /// and upper-air bounds across non-bridge columns, skips kerb SDF above ground+kerb, and fast-checks open air above roofs/fixtures.
 pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
-    if let Some(k) = crate::world_source::brickmap_kind_single(x, y, z) {
-        return k;
-    }
     let [px, py, pz] = crate::world_source::origin().local_to_pack(x, y, z);
     kind_single_pack(px, py, pz)
 }
@@ -2107,9 +2104,6 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
 /// debris never build 262k-cell sectors or pay full `column()` cost in open air or underground.
 #[inline]
 pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
-    if let Some(s) = crate::world_source::brickmap_solid_single(x, y, z) {
-        return s;
-    }
     let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
     if in_tunnel {
@@ -2150,9 +2144,6 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
 /// answered from the column cache without building the column; only a cell in what stands on it asks what it is.
 #[inline]
 pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
-    if let Some(k) = crate::world_source::brickmap_kind_single(x, y, z) {
-        return crate::kinds::gives_way(crate::kinds::material(k));
-    }
     let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
     if !STATE.with(|st| st.tunnels.borrow().near(x, z)) {
         let epoch = STATE.with(|st| st.pack_gen.get());
@@ -2172,21 +2163,6 @@ pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
 
 /// Fast single-column top solid cell + 1 at or below `y` within `depth` cells (#73), or `i32::MIN` if none.
 pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
-    if crate::world_source::has_brickmaps() {
-        let end = y.saturating_sub(depth);
-        let mut at = y;
-        while at > end {
-            if let Some(solid) = crate::world_source::brickmap_solid_single(x, at, z) {
-                if solid {
-                    return at + 1;
-                }
-            }
-            at -= 1;
-        }
-        if !on() {
-            return i32::MIN;
-        }
-    }
     let origin = crate::world_source::origin();
     let oy = origin.origin_cells[1];
     let [x, y, z] = origin.local_to_pack(x, y, z);

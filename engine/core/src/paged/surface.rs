@@ -4,7 +4,7 @@
 //! 3-bit HDR emissive (`0..4.0`), 4-bit material class, and rubble/translucent flags.
 //! Arbitrary 65,536-color authored RGB565/PBR values pass through losslessly without
 //! collapsing back to the legacy 8-bit palette swatch.
-use crate::brickmap::{ATTR_MODE_PALETTE4, pack_attributes};
+use crate::brick_attr::{ATTR_MODE_PALETTE4, pack_attributes};
 use crate::kinds::{self, POLISHED, RUBBLE};
 use crate::tree::Kind;
 use std::sync::LazyLock;

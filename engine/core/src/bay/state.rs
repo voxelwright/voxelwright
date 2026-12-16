@@ -140,7 +140,6 @@ impl BayState {
         self.heroes.borrow_mut().clear();
         *self.rules.borrow_mut() = PlaceRules::default();
         crate::landmarks::clear();
-        crate::world_source::clear_brickmaps();
         self.room.borrow_mut().clear();
         self.cooked.borrow_mut().clear();
         self.reuse_packs.set(false);

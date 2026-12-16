@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::brick_attr::{ATTR_MODE_DIRECT, ATTR_MODE_PALETTE16, ATTR_MODE_PALETTE4, ATTR_MODE_UNIFORM, attr_ref, pack_attributes, read_attr};
 use crate::kinds;
 use crate::scratch::Scratch;
 use crate::tree::{Kind, at};
@@ -22,12 +23,6 @@ pub const MIDS_PER_SECTOR: usize = 64;
 pub const BRICKS_PER_MID: usize = 64;
 pub const VOXELS_PER_BRICK: usize = 64;
 pub const INVALID_OFFSET: u32 = u32::MAX;
-
-/// Brick attribute encoding modes stored in `BrickTopo::attr_ref[31:30]`.
-pub const ATTR_MODE_UNIFORM: u32 = 0;
-pub const ATTR_MODE_PALETTE4: u32 = 1;
-pub const ATTR_MODE_PALETTE16: u32 = 2;
-pub const ATTR_MODE_DIRECT: u32 = 3;
 
 /// `MidNode::flags`: cold/streamed sector using popcount-compact child offsets in `brick_table_off`.
 pub const MID_FLAG_COMPACT: u32 = 1 << 0;
@@ -350,7 +345,7 @@ impl BrickTopo {
 
     #[inline]
     pub const fn make_attr_ref(mode: u32, pool_off: u32) -> u32 {
-        ((mode & 3) << 30) | (pool_off & 0x3FFF_FFFF)
+        attr_ref(mode, pool_off)
     }
 
     #[inline]
@@ -384,33 +379,7 @@ impl BrickTopo {
         if !self.is_solid(lx, ly, lz) {
             return SurfaceAttr::EMPTY;
         }
-        let bit = Self::bit_index(lx, ly, lz);
-        let off = self.pool_offset();
-        match self.mode() {
-            ATTR_MODE_UNIFORM => SurfaceAttr(self.mip_attr),
-            ATTR_MODE_PALETTE4 => {
-                if off + 8 > attr_pool.len() {
-                    return SurfaceAttr(self.mip_attr);
-                }
-                let word = attr_pool[off + 4 + (bit >> 4)];
-                let idx = ((word >> ((bit & 15) * 2)) & 3) as usize;
-                SurfaceAttr(attr_pool[off + idx])
-            }
-            ATTR_MODE_PALETTE16 => {
-                if off + 24 > attr_pool.len() {
-                    return SurfaceAttr(self.mip_attr);
-                }
-                let word = attr_pool[off + 16 + (bit >> 3)];
-                let idx = ((word >> ((bit & 7) * 4)) & 15) as usize;
-                SurfaceAttr(attr_pool[off + idx])
-            }
-            _ => {
-                if off + 64 > attr_pool.len() {
-                    return SurfaceAttr(self.mip_attr);
-                }
-                SurfaceAttr(attr_pool[off + bit])
-            }
-        }
+        SurfaceAttr(read_attr(attr_pool, self.attr_ref, self.mip_attr, Self::bit_index(lx, ly, lz)))
     }
 }
 
@@ -1224,39 +1193,6 @@ fn dominant_material(counts: &[u32; 16]) -> u8 {
         }
     }
     best_m
-}
-
-/// Shared by BRK1 and live Kind bricks. Index by physical bit, including holes,
-/// so a change in occupancy never shifts the attributes of surviving cells.
-pub(crate) fn pack_attributes(vals: &[u32; 64], out: &mut [u32; 64]) -> (u32, usize) {
-    let mut n = 0;
-    let mut indices = [0u32; 64];
-    out.fill(0);
-    for (bit, &v) in vals.iter().enumerate() {
-        if v == 0 { continue; }
-        let idx = out[..n].iter().position(|&u| u == v).unwrap_or(n);
-        if idx == n {
-            if n == 16 {
-                *out = *vals;
-                return (ATTR_MODE_DIRECT, 64);
-            }
-            out[n] = v;
-            n += 1;
-        }
-        indices[bit] = idx as u32;
-    }
-    if n <= 1 { return (ATTR_MODE_UNIFORM, 0); }
-    if n <= 4 {
-        for (bit, idx) in indices.into_iter().enumerate() {
-            out[4 + (bit >> 4)] |= idx << ((bit & 15) * 2);
-        }
-        (ATTR_MODE_PALETTE4, 8)
-    } else {
-        for (bit, idx) in indices.into_iter().enumerate() {
-            out[16 + (bit >> 3)] |= idx << ((bit & 7) * 4);
-        }
-        (ATTR_MODE_PALETTE16, 24)
-    }
 }
 
 fn pack_brick(

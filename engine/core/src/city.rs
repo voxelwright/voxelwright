@@ -731,7 +731,7 @@ pub fn footing(x: i32, z: i32) -> (i32, bool, i32) {
     if crate::podium::on() {
         return crate::podium::footing(x, z);
     }
-    if crate::bay::on() || crate::world_source::has_brickmaps() {
+    if crate::bay::on() {
         return StreamedPackSource.footing(x, z);
     }
     let g = ground(x, z);
@@ -746,7 +746,7 @@ pub fn top(x: i32, z: i32) -> Kind {
     if crate::podium::on() {
         return crate::podium::top(x, z);
     }
-    if crate::bay::on() || crate::world_source::has_brickmaps() {
+    if crate::bay::on() {
         return StreamedPackSource.top(x, z);
     }
     surface(x, z, ground(x, z)).0
@@ -2006,7 +2006,7 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
     if crate::podium::on() {
         return crate::podium::span(sx, sz, lod);
     }
-    if crate::bay::on() || crate::world_source::has_brickmaps() {
+    if crate::bay::on() {
         return StreamedPackSource.span(sx, sz, lod);
     }
     let size = (SIDE as i32) << lod;
@@ -2038,7 +2038,7 @@ pub fn make(s: &mut Scratch) {
     if crate::podium::on() {
         return crate::podium::make(s);
     }
-    if crate::bay::on() || crate::world_source::has_brickmaps() {
+    if crate::bay::on() {
         return StreamedPackSource.make_sector(s);
     }
     let (k, half) = (s.lod, (1 << s.lod) / 2);
