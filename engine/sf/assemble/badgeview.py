@@ -189,11 +189,11 @@ def rim(pic, alpha):
                 _pics=(E, bad, X, Y))
 
 
-def judge(car, wells, badge_arg, expect=True, pics=None):
+def judge(car, wells, badge_arg, expect=True, pics=None, rear_arg=None):
     import badge as BD
     length = float(os.environ['CAR_MM']); fs = 1.0 if json.load(open(wells)).get('front_is', 'x>0') == 'x>0' else -1.0
     parts = paint_parts(car, length); S = Scene(parts); o = next(p for p in parts if p['name'] == 'outside')
-    L = np.ptp(o['mm'][:, 0]); H = np.ptp(o['mm'][:, 1]); alpha = icon_alpha(badge_arg) if expect else None
+    L = np.ptp(o['mm'][:, 0]); H = np.ptp(o['mm'][:, 1])
     rows = {}
     for name, end in (('front', fs), ('rear', -fs)):
         fr, img = frontal(S, end, L, H)
@@ -201,6 +201,7 @@ def judge(car, wells, badge_arg, expect=True, pics=None):
         if fr is None:
             rows[name] = dict(pass_=not expect, why='no badge at this end' if expect else 'not present (no brand)'); continue
         if not expect: rows[name] = dict(pass_=False, why='a badge on a car with no brand'); continue
+        alpha = icon_alpha(rear_arg if name == 'rear' and rear_arg else badge_arg)
         ia = alpha > 0.5; ir, ic = np.nonzero(ia); icon_aspect = (np.ptp(ir) + 1) / (np.ptp(ic) + 1)
         squash = (fr['height_mm'] / fr['width_mm']) / icon_aspect; span = max(fr['width_mm'], fr['height_mm'])
         okf = fr['facing_deg'] <= FACING_DEG and span >= SPAN_MM and squash >= SQUASH
@@ -246,11 +247,11 @@ def main(argv):
     def opt(k):
         if k not in argv: return None
         i = argv.index(k); v = argv[i + 1]; del argv[i:i + 2]; return v
-    badge_arg, pics = opt('--badge'), opt('--pics')
-    if len(argv) != 3: sys.exit('usage: badgeview.py <car.glb> <wells/car.json> <out json> [--badge <brand id | picture>] [--pics <dir>]')
+    badge_arg, pics, rear_arg = opt('--badge'), opt('--pics'), opt('--rear-badge')
+    if len(argv) != 3: sys.exit('usage: badgeview.py <car.glb> <wells/car.json> <out json> [--badge <brand id | picture>] [--rear-badge <picture>] [--pics <dir>]')
     car, wells, out = argv
     if pics: os.makedirs(pics, exist_ok=True)
-    g = judge(car, wells, badge_arg, expect=bool(badge_arg), pics=pics)
+    g = judge(car, wells, badge_arg, expect=bool(badge_arg), pics=pics, rear_arg=rear_arg)
     json.dump(g, open(out, 'w'), indent=1); print(json.dumps(dict(PASS=g['PASS'], why=g['why'])))
 
 

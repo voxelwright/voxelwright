@@ -125,6 +125,14 @@ export function resolveBadge(value, icons = join(HERE, '../../page/brands')) {
   throw new Error(`--badge ${v} is neither a picture nor a brand with an icon in ${icons}`)
 }
 
+// Factory reuse and the assembler must depend on the same artwork. Do not
+// search alongside custom uploads for a second emblem.
+export function badgeFiles(value, icons = join(HERE, '../../page/brands')) {
+  const badge = resolveBadge(value, icons)
+  if (!badge) return {}
+  return badge === join(icons, 'jager-icon.webp') ? { badge, rearBadge: join(icons, 'jager-rear.webp') } : { badge }
+}
+
 /** A node's command, environment and files with every {name} filled in from `vals`; null when its `when` is not given. */
 export function resolveNode(base, vals, tools) {
   if (base.routes && !base.routes.includes(vals.route)) return null   // a node of the other route
@@ -365,11 +373,9 @@ async function main() {
   }
   if (route === 'uncut') vals.keyMeshViews ??= vals.views   // the views the body was made from are the views --views names
   // #1373: the factory hands the job's brand over in VW_BADGE; only the uncut route has the badge node, so another route skips it.
-  const badge = resolveBadge(o.badge ?? (route === 'uncut' ? process.env.VW_BADGE : '') ?? '')
-  if (badge) {
-    if (route !== 'uncut') throw new Error('--badge is for the uncut route')
-    vals.badge = badge
-  }
+  const artwork = badgeFiles(o.badge ?? (route === 'uncut' ? process.env.VW_BADGE : '') ?? '')
+  if (artwork.badge && route !== 'uncut') throw new Error('--badge is for the uncut route')
+  Object.assign(vals, artwork)
   if (o['badge-place']) {
     const p = resolve(o['badge-place'])
     if (!existsSync(p)) throw new Error(`--badge-place ${p} does not exist`)

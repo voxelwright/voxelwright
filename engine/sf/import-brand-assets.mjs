@@ -89,12 +89,19 @@ for (const brand of BRANDS) {
     '-define', 'webp:alpha-quality=100',
   ])
 
+  if (brand === 'jager') {
+    // Leave a one-pixel rim for the die along thin strokes at the antler tips.
+    buildSquareAsset(join(srcDir, 'jager-rear.png'), join(uiOutDir, 'jager-rear.webp'), 512,
+      ['-channel', 'RGBA', '-morphology', 'Dilate', 'Disk:1', '+channel', '-quality', '94'])
+  }
+
   const pSz = statSync(badgePngOut).size
   const iSz = statSync(iconWebpOut).size
   const bSz = statSync(badgeWebpOut).size
   totalPng += pSz
   totalIconWebp += iSz
   totalBadgeWebp += bSz
+  if (brand === 'jager') totalBadgeWebp += statSync(join(uiOutDir, 'jager-rear.webp')).size
   console.log(`${brand.padEnd(8)} png256=${(pSz / 1024).toFixed(1).padStart(5)}KB  icon256=${(iSz / 1024).toFixed(1).padStart(4)}KB  badge512=${(bSz / 1024).toFixed(1).padStart(5)}KB`)
 }
 

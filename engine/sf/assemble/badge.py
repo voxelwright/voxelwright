@@ -1,6 +1,6 @@
 # The car's brand badge (#1373): the brand's emblem as its own small mesh on the nose and the tailgate, raised and bevelled, standing on
 # a plinth, with its own 256 px colour and material maps. The outside's mesh and maps are not touched; the badge is one more node, `badge`.
-#   python -I -B badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--place <json>]
+#   python -I -B badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--rear-badge <picture>] [--place <json>]
 # Without --badge (or with an empty one) the car passes through unchanged and badge.json says why (a car with no brand). With one, a
 # picture that cannot be made into an emblem stops the stage (exit 1): a branded car never passes as an unbranded one. So does an end
 # with no mount, unless --place turned that end off: a car never ships with one badge by accident.
@@ -417,7 +417,9 @@ def main(argv):
         if k not in argv: return None
         i = argv.index(k); v = argv[i + 1]; del argv[i:i + 2]; return v
     badge_arg, place_arg = opt('--badge'), opt('--place')
-    if len(argv) != 4: sys.exit('usage: badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--place <json>]')
+    rear_arg = opt('--rear-badge')
+    if rear_arg and not badge_arg: sys.exit('badge: --rear-badge requires --badge')
+    if len(argv) != 4: sys.exit('usage: badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--rear-badge <picture>] [--place <json>]')
     src, wells_p, dst, rep_p = argv
     t0 = time.time(); rep = dict(present=False, part=None, sites={})
     def write(): json.dump(rep, open(rep_p, 'w'), indent=1)
@@ -430,8 +432,18 @@ def main(argv):
     alpha, colour, how = load_icon(path)
     if alpha is None: rep['why'] = colour; write(); sys.exit(f'badge: the brand\'s picture cannot be made into an emblem: {colour}')
     rep['badge']['alpha'] = how
+    icons = [(alpha, colour)]
+    if rear_arg:
+        rear = resolve_badge(rear_arg)
+        ra, rc, how = load_icon(rear)
+        if ra is None: rep['why'] = rc; write(); sys.exit(f'badge: bad rear emblem: {rc}')
+        icons.append((ra, rc))
+        rep['rear_badge'] = dict(path=os.path.basename(rear), sha256=hashlib.sha256(open(rear, 'rb').read()).hexdigest()[:16], alpha=how)
     length = float(os.environ['CAR_MM']); wells = json.load(open(wells_p)); fs = 1.0 if wells.get('front_is', 'x>0') == 'x>0' else -1.0
     override = json.load(open(place_arg)) if place_arg else {}
+    # Give the long leaping stag room for the pressed antlers. Explicit placement wins.
+    if rear_arg and override.get('rear') is not False:
+        override['rear'] = {'size_mm': 195.0, **(override.get('rear') or {})}
     import glbw
     J, B, part, views = read_outside(src)
     if views['mask'] is None: sys.exit('badge: the outside needs a mask map (run lampmask first)')
@@ -452,16 +464,23 @@ def main(argv):
         rep['why'] = f'no mount for the badge at the {" or the ".join(unmounted)}: ' if unmounted else 'no end has a mount for the badge: '
         rep['why'] += '; '.join(f'{k}: {v["why"]}' for k, v in rep['sites'].items()); write()
         sys.exit(f'badge: {rep["why"]}')
-    colour8, mat8, coat8, metal_share = maps(alpha, colour)
+    # Keep one draw and the same texel density at both ends.
+    tiles = [maps(*icon) for icon in icons]
+    colour8, mat8, coat8 = (np.hstack([t[k] for t in tiles]) for k in range(3))
+    metal_share = sum(t[3] for t in tiles) / len(tiles)
     Vs, Ns, UVs, Fs = [], [], [], []; nv = 0; built = {}
     for name, st in sites.items():
-        M = built.get(st['size_mm']) or build(alpha, st['size_mm']); built[st['size_mm']] = M
-        G, N, UV, F = badge_part(M, st, S, frame); Vs.append(G); Ns.append(N); UVs.append(UV); Fs.append(F + nv); nv += len(G)
+        tile = 1 if name == 'rear' and rear_arg else 0
+        key = tile, st['size_mm']
+        if key not in built: built[key] = build(icons[tile][0], st['size_mm'])
+        G, N, UV, F = badge_part(built[key], st, S, frame)
+        UV[:, 0] = (UV[:, 0] + tile) / len(tiles)
+        Vs.append(G); Ns.append(N); UVs.append(UV); Fs.append(F + nv); nv += len(G)
         rep['sites'][name] = dict(placed=True, centre_mm=[round(float(v), 1) for v in st['centre_mm']], normal=[round(float(v), 3) for v in st['normal']],
                                   size_mm=round(st['size_mm'], 1), gap_mm=round(st['gap_mm'], 1), pitch_deg=round(st['pitch_deg'], 1), anchor=st['anchor'], triangles=int(len(F)))
     J2, B2 = add_part(J, B, 'badge', np.vstack(Vs), np.vstack(Ns), np.vstack(UVs), np.vstack(Fs), png(colour8, 'RGB'), png(mat8, 'RGBA'), png(coat8, 'RGB'))
     glbw.save(dst, J2, B2, {})
-    rep.update(present=True, part='badge', why='badge on ' + ' and '.join(sites), triangles=int(sum(len(f) for f in Fs)), atlas_px=ATLAS, metal_share=round(metal_share, 2),
+    rep.update(present=True, part='badge', why='badge on ' + ' and '.join(sites), triangles=int(sum(len(f) for f in Fs)), atlas_px=ATLAS, atlas_tiles=len(tiles), metal_share=round(metal_share, 2),
                values=dict(paint=0, metal=dict(roughness=round(METAL[1] / 255, 3), metallic=1),
                            satin=dict(roughness=round(SATIN[1] / 255, 3), metallic=round(SATIN[2] / 255, 3)),
                            enamel=dict(roughness=round(ENAMEL[1] / 255, 3), metallic=0),

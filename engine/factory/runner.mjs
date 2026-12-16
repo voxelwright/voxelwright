@@ -17,6 +17,7 @@ import { generateImage } from './agy.mjs'
 import { CAR_ID, EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
 import { isValidWheelId } from '../page/wheel-pack.ts'
+import { badgeFiles } from '../sf/assemble/run.mjs'
 import { checkReview } from './programs/review.mjs'
 
 export const ACTIVE = ['queued', 'running', 'waiting']
@@ -48,6 +49,10 @@ export function contentHash(path) {
   const hash = h.digest('hex')
   hashCache.set(path, { tag, hash })
   return hash
+}
+
+export function badgeHashes(value, icons) {
+  return Object.fromEntries(Object.entries(badgeFiles(value, icons)).map(([end, path]) => [end, contentHash(path)]))
 }
 
 /** The gate rows a finished car carries: every row of the assembler's gate files, passing or not. */
@@ -151,7 +156,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (node.kind === 'program') {
       def.args = fill(node.args, ctx)
       def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job), ...badgeEnv(job, node) }
-      if (def.env.VW_BADGE) { const f = existsSync(def.env.VW_BADGE) ? def.env.VW_BADGE : join(REPO, 'engine/page/brands', `${def.env.VW_BADGE}-icon.webp`); def.badge = contentHash(f) }
+      if (def.env.VW_BADGE) Object.assign(def, badgeHashes(def.env.VW_BADGE))
       def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
     }
     // The cut also writes the mask and wheel references. Changing one of those alone must not buy a

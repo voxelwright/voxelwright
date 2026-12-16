@@ -20,7 +20,7 @@ import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
-import { createRunner, gateRows } from '../factory/runner.mjs'
+import { badgeHashes, createRunner, gateRows } from '../factory/runner.mjs'
 import { generatedPicture } from '../factory/agy.mjs'
 import { createFactory, createHttp, missingPackages } from '../factory/server.mjs'
 import { callTool, handle } from '../factory/mcp.mjs'
@@ -424,6 +424,21 @@ try {
     return { job: done, badge: existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')).badge : undefined }
   }
   assert.equal((await badgeRun({ id: 'richter' })).badge, 'richter', 'a shipped brand goes by its id (the stage reads its flat icon)')
+  assert.equal((await badgeRun({ id: 'jager' })).badge, 'jager')
+  const icons = mkdtempSync(join(data, 'emblems-'))
+  for (const id of ['jager', 'richter']) writeFileSync(join(icons, id + '-icon.webp'), 'front')
+  const stag = join(icons, 'jager-rear.webp')
+  writeFileSync(stag, 'stag')
+  const originalMarks = badgeHashes('jager', icons), otherMarks = badgeHashes('richter', icons)
+  writeFileSync(stag, 'revised stag')
+  const newMarks = badgeHashes('jager', icons)
+  assert.equal(newMarks.badge, originalMarks.badge)
+  assert.notEqual(newMarks.rearBadge, originalMarks.rearBadge, 'editing only the stag invalidates assembly')
+  assert.deepEqual(badgeHashes('richter', icons), otherMarks)
+  assert.deepEqual(Object.keys(badgeHashes(stag, icons)), ['badge'], 'a custom picture remains a single input')
+  rmSync(stag)
+  assert.throws(() => badgeHashes('jager', icons), /ENOENT/)
+  ok('the assembler key tracks both Jäger emblems and leaves other makes alone')
   const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1])
   for (const [name, pic] of [['Cutout Motors', PNG], ['Photo Motors', JPEG]]) {
     const r = await badgeRun({ name, badge: factory.store.saveUpload(pic).id })
