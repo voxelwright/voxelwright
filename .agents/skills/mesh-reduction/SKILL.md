@@ -63,6 +63,14 @@ source is a triangle soup with split normals.
 - **Do not use `reduceSoup`** (the repository's decimator): both parts are open shells, so it takes its uniform-grid clustering fallback,
   which welds the two sides of thin panels.
 - A normal bake has to be judged against the high mesh, not against the Blender reference: the reference has a bumper wedge and squiggles of its own.
+- **`Permissive` draws what lies between charts** (#1818, `engine/sf/husk-pack.mjs`). It lets a collapse cross a UV seam, and the triangle
+  then samples everything between the two charts: blue paint in black inserts. 498 faces, 1,448 cm² on the Hoshi's phone mesh. Use it
+  only below the count where the mesh stalls without it.
+- **A reduced mesh needs its normal map rewritten** (#1818, `engine/sf/normal-carry.mjs`). A collapse keeps the corner's old normal, so a
+  corner from a groove tilts the whole panel it ends up on. With the full mesh's map 14.6% of the Hoshi's body shaded over 20 degrees off,
+  0.4% after the rewrite. Recomputing corner normals instead was tried: the area-weighted mean changed the drift from 3.3% to 2.6%.
+- **A flat-coloured swatch is the cheapest thing to collapse.** Trim that takes its colour from one texel has no UV error to slow a collapse,
+  so whole badges go first. Lock the smallest swatches.
 
 ## Measured, one process (December 8, 2026)
 

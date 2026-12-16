@@ -378,6 +378,14 @@ During page startup (`games/voxels-world/places/sf/main.ts`, `engine/page/march.
 
 Run `VW_WORKBENCH_DIR=engine/dist-sf/sf node engine/test/husk-pack.mjs` against a built release. The test reads both Hoshi packs from the build's vehicle folder and measures each hood joint against the body every millimetre. The joint follows the lip on each reduced mesh. At least 3 mm of the strip must remain visible and no sample may rise more than 2 mm above the body. A strip copied from the full mesh can sink into the phone mesh near the windscreen.
 
+For each phone pack the same test compares the nearest mesh with the desktop one:
+
+- **Paint bleeding into trim.** Less than 50 cm² of the body may use triangles that span two pieces of the texture layout.
+- **Lost trim colours.** Every trim colour covering at least 1 cm² keeps half its area.
+- **Bent reflections.** Less than 1% of the body may shade more than 20 degrees away from the desktop pack.
+
+The phone's nearest mesh has its own triangle budget (`HUSK_VARIANTS.phone.near` in `engine/sf/husk-pack.mjs`), because a phone shows it in the garage while a desktop only shows its version down the street. Reducing a mesh leaves fewer corners for the normal map to be read from, so `engine/sf/normal-carry.mjs` rewrites the map for the corners that are left. If you change a pack's normal map or near mesh after packing, carry the map again.
+
 ## How a release stays fixed
 
 <Warning>
