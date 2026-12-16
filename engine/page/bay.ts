@@ -487,7 +487,7 @@ export const BUDGETS = {
     froxelDims: [80, 48, 32] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: false,
-    // Compact prepared TSR (rg32uint statTex = 24 B/px, render-sized ensurePrep: +15 MB at 0.67x, +27 MB at 0.90x)
+    // Compact prepared TSR (rg32uint statTex = 24 B/px vs 32 B/px, allocated at target-fit allocSize for zero DRS churn)
     // replaces the 7-texture single-pass legacy resolve to cut phone TAA GPU cost by >2x (#1880).
     taaPrepared: true,
     sparseVis: true,
@@ -777,7 +777,7 @@ export const BUDGETS = {
     froxelDims: [120, 68, 48] as readonly [number, number, number],
     taaSharp: true,
     taaMeta: false,
-    // Compact prepared TSR (rg32uint statTex = 24 B/px, render-sized ensurePrep, #1880).
+    // Compact prepared TSR (rg32uint statTex = 24 B/px vs 32 B/px, zero DRS churn, #1880).
     taaPrepared: true,
     sparseVis: true,
     splitRefl: true,

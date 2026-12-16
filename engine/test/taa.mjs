@@ -889,6 +889,7 @@ struct VsOut {
     const phoneTaa = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: false })
     let phoneRmse = 0
     let phoneNonFinite = 0
+    let phoneHdr = null
     for (let f = 0; f < 16; f++) {
       const j = taaMod.upscaleJitter(f, RENDER_W, OUT_W)
       writeSceneUniforms(RENDER_W, RENDER_H, staticCam, staticCam, staticBox, staticBox, j)
@@ -909,8 +910,29 @@ struct VsOut {
         const px = await readRgba16f(phoneTaa.texture)
         phoneRmse = rmseTone(px, staticRef)
         const h = inspectHdr(px, 0.25 * OUT_W, 0.30 * OUT_H)
+        phoneHdr = h
         phoneNonFinite = h.nans + h.infs + h.negatives
       }
+    }
+    // Also exercise upward DRS steps on compact prepared (`depthHistory: false`) to assert zero prep reallocs (#1880).
+    for (const [idx, sc] of [0.50, 0.65, 0.85, 0.55].entries()) {
+      const rw = Math.max(1, Math.round(OUT_W * sc))
+      const rh = Math.max(1, Math.round(OUT_H * sc))
+      const j = taaMod.upscaleJitter(idx, rw, OUT_W)
+      writeSceneUniforms(rw, rh, staticCam, staticCam, staticBox, staticBox, j)
+      const enc = device.createCommandEncoder()
+      encodeScene(enc, rw, rh)
+      phoneTaa.resolve(enc, {
+        color: colorView,
+        depth: depthView,
+        velocity: velView,
+        renderSize: [rw, rh],
+        allocSize: [OUT_W, OUT_H],
+        outputSize: [OUT_W, OUT_H],
+        jitter: j,
+        sharpness: 0,
+      })
+      device.queue.submit([enc.finish()])
     }
     const phoneStats = phoneTaa.stats()
     phoneTaa.destroy()
@@ -1829,6 +1851,7 @@ struct DvOut {
         adaptiveUnique: adaptiveSet.size === phases.perf,
         phoneRmse,
         phoneNonFinite,
+        phoneHdr,
         phoneDepthHistory: phoneStats.depthHistory,
         phoneReallocs: phoneStats.reallocs,
       },
@@ -1906,8 +1929,9 @@ struct DvOut {
   const t7 = report.test7
   check(
     t7.phases.native === 8 && t7.phases.quality >= 16 && t7.phases.perf === 32 && t7.phases.ultra === 64 &&
-    t7.adaptiveInRange && t7.adaptiveUnique && !t7.phoneDepthHistory && t7.phoneReallocs === 0 && t7.phoneNonFinite === 0 && t7.phoneRmse < t1.rmseBilin * 0.5,
-    `Test 7 (adaptive phases & phone zero-meta): phases=${JSON.stringify(t7.phases)}, phoneRMSE=${t7.phoneRmse.toFixed(4)} (depthHistory=${t7.phoneDepthHistory}, reallocs=${t7.phoneReallocs})`,
+    t7.adaptiveInRange && t7.adaptiveUnique && !t7.phoneDepthHistory && t7.phoneReallocs === 0 && t7.phoneNonFinite === 0 &&
+    t7.phoneRmse < t1.rmseBilin * 0.5 && t7.phoneHdr.maxDot0Lum > 2.5 && t7.phoneHdr.maxDot1Lum > 4.0 && t7.phoneHdr.minRingChan >= 0.205,
+    `Test 7 (adaptive phases & phone compact zero-meta + HDR + DRS): phases=${JSON.stringify(t7.phases)}, phoneRMSE=${t7.phoneRmse.toFixed(4)}, hdr=(${t7.phoneHdr.maxDot0Lum.toFixed(2)}, ${t7.phoneHdr.maxDot1Lum.toFixed(2)}, ring ${t7.phoneHdr.minRingChan.toFixed(3)}), reallocs=${t7.phoneReallocs}`,
   )
   const t8 = report.test8
   check(

@@ -1334,7 +1334,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
 //       x: Karis-weighted colour r, g (f16 pair)
 //       y: b (f16, low half) | react7(7)<<16 | centerBypass(1)<<23 | divergentVelocity(1)<<24 | albSpan3(3)<<25 | hiR.z(4)<<28
 //       z: surface velocity (f16 pair, with (2,2) preserved)
-//       w: sigma.y(6) | sigma.z(6)<<6 (sqrt-encoded over [0, 2]) | loR.x(4)<<12 | hiR.x(4)<<16 | loR.y(4)<<20 | hiR.y(4)<<24 | loR.z(4)<<28
+//       w: sigma.y(6) | sigma.z(6)<<6 (sqrt-encoded over [0, 2]) | loR.x(4)<<12 | hiR.x(4, 0..3.2s)<<16 | loR.y(4)<<20 | hiR.y(4)<<24 | loR.z(4)<<28
 //     statTex (`rg32uint`, 8 B/px):
 //       x: YCoCg mu.xy (f16)      y: mu.z, sigma.x (f16)
 function prepareWgsl(statFormat: 'rgba32uint' | 'rg32uint'): string {
@@ -1547,8 +1547,9 @@ fn cs_prepare(
       boxBits | select(0u, 1u << 30u, mixed) | select(0u, 1u << 31u, effect),
     ));
   } else {
-    // When !DENSE_HISTORY, gamma <= 1.6 in finishTsr, so bounds beyond 1.6*sigma are clamped away;
-    // encoding over [0, 1.6] doubles precision across all 3 YCoCg channels with zero extra bits (#1880).
+    // When !DENSE_HISTORY, gamma <= 1.6 in finishTsr so variance clipping clamps bounds past 1.6*sigma;
+    // encode loC.xyz and hiC.yz over [0, 1.6] for 2x chroma precision, but keep hiR.x over the full [0, 3.2]
+    // range (rounded up) so finishTsr's isolated-HDR highlight guard (cur.hi.x) never misses bright 1-px peaks (#1880).
     let loC = clamp((mu - boxMin) / (safeSig * 1.6), vec3f(0.0), vec3f(1.0));
     let hiC = clamp((boxMax - mu) / (safeSig * 1.6), vec3f(0.0), vec3f(1.0));
     let react7 = (mergedMeta >> 11u) & 127u;
@@ -1561,7 +1562,7 @@ fn cs_prepare(
     let sigY6 = u32(round(sqrt(clamp(sigma.y * 0.5, 0.0, 1.0)) * 63.0));
     let sigZ6 = u32(round(sqrt(clamp(sigma.z * 0.5, 0.0, 1.0)) * 63.0));
     let loX4 = u32(round(loC.x * 15.0));
-    let hiX4 = u32(round(hiC.x * 15.0));
+    let hiX4 = u32(ceil(hiR.x * 15.0));
     let loY4 = u32(round(loC.y * 15.0));
     let hiY4 = u32(round(hiC.y * 15.0));
     let loZ4 = u32(round(loC.z * 15.0));
@@ -1673,6 +1674,8 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let b = prepCol(q10);
   let c = prepCol(q01);
   let e = prepCol(q11);
+  // Compact (!DENSE_HISTORY) mode skips vis0 (16 B/px) in cs_prepare, so voxel face-ID tap attenuation
+  // runs only when DENSE_HISTORY is enabled; compact mode relies on its 2x2 min/max reconstruction bounds.
   let face = select(0u, centerQ.w & 7u, DENSE_HISTORY);
   let wa = tapWeights(d, scaleRatio) * select(vec2f(1.0), faceWeight(face, q00.w & 7u), DENSE_HISTORY);
   let wb = tapWeights(d + vec2f(1, 0), scaleRatio) * select(vec2f(1.0), faceWeight(face, q10.w & 7u), DENSE_HISTORY);
@@ -1718,9 +1721,9 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
     let sy = f32(cs & 63u) * (1.0 / 63.0);
     let sz = f32((cs >> 6u) & 63u) * (1.0 / 63.0);
     sigma = vec3f(s1.y, sy * sy * 2.0, sz * sz * 2.0);
-    let unscale = 1.6 / 15.0;
-    loR = vec3f(f32((cs >> 12u) & 15u), f32((cs >> 20u) & 15u), f32((cs >> 28u) & 15u)) * unscale;
-    hiR = vec3f(f32((cs >> 16u) & 15u), f32((cs >> 24u) & 15u), f32((flags16 >> 12u) & 15u)) * unscale;
+    loR = vec3f(f32((cs >> 12u) & 15u), f32((cs >> 20u) & 15u), f32((cs >> 28u) & 15u)) * (1.6 / 15.0);
+    hiR = vec3f(f32((cs >> 16u) & 15u), f32((cs >> 24u) & 15u), f32((flags16 >> 12u) & 15u))
+      * vec3f(3.2 / 15.0, 1.6 / 15.0, 1.6 / 15.0);
   }
   let taps = select(vec4f(0.0), vec4f(ycocgLuma(a), ycocgLuma(b), ycocgLuma(c), ycocgLuma(e)), DENSE_HISTORY);
   let local = Footprint(taps, corr, select(current, prepCol(unjitQ), bypass), spatial, weights.x,
@@ -2324,6 +2327,7 @@ export async function createTaa(
 
   const ensurePrep = (w: number, h: number): { prep: GPUTextureView; stat: GPUTextureView } => {
     if (!prepTex || !statTex || w > prepCapW || h > prepCapH) {
+      if (prepTex) reallocs++
       prepTex?.destroy()
       statTex?.destroy()
       const { size } = fittedAllocationSize([prepCapW, prepCapH], [w, h])
@@ -2758,8 +2762,8 @@ export async function createTaa(
       lastPath = mode === 'easu' ? 'easu' : prepared ? 'prepared' : 'legacy'
       if (prepared) {
         // Render size first (where the clock starts), then the output-size accumulate (where it ends unless RCAS runs).
-        // Grow-only at active renderSize (not full allocSize) to save VRAM on upscaled presets (#1880).
-        const { prep, stat } = ensurePrep(renderW, renderH)
+        // Allocate at allocSize (already capped by target-fit.ts growScaleFor) so DRS governor steps never reallocate (#1880).
+        const { prep, stat } = ensurePrep(allocW, allocH)
         const prepPass = encoder.beginComputePass(
           timing
             ? { label: PREPARE_PASS_DESC.label, timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: timing.beginningOfPassWriteIndex } }
