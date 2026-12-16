@@ -174,7 +174,9 @@ class House:
         r, out = self.r, []
         mat = 'lit' if r.random() < (.5 if shop else .3 if self.lit else .07) else 'room'
         wall, floor = tint(r, pick(r, BODY + TRIM)), tint(r, (110, 85, 65))
-        a, b, lo, hi, back = a0 - .12, a1 + .12, y0 - (.1 if shop else .7), y1 + .15, d - deep
+        f = m.face((a0 + a1) / 2)      # a room stays behind its own face, or it would show through the next one round a corner
+        a, b = max(a0 - .12, m.start[f] + .02), min(a1 + .12, m.start[f + 1] - .02)
+        lo, hi, back = y0 - (.1 if shop else .7), y1 + .15, d - deep
         m.box(a, b, lo, hi, back, back, None, mat, wall)
         for q in ((a, a + .01), (b - .01, b)):
             m.box(*q, lo, hi, back, d - .06, None, mat, wall)
@@ -355,9 +357,26 @@ class House:
         for f in faces:
             m.box(m.start[f], m.start[f + 1], y, y + high, 0, out, 'trim', 'gloss', col or self.trim)
 
+    def passage(self, m, a0, a1, y0, y1, deep, car=False):
+        """Nothing there: a way through to the back, an open garage. `out` is how far in the first thing behind it stands."""
+        r, side = self.r, tint(self.r, pick(self.r, BODY + BRICK))
+        m.hole(a0, a1, y0, y1)
+        m.box(a0, a1, y0, y1, -deep, -deep, 'opening', 'paint', tuple(.5 * c for c in side))
+        for q in ((a0, a0 + .02), (a1 - .02, a1)):
+            m.box(*q, y0, y1, -deep, 0, None, pick(r, ['paint', 'brick', 'stucco']), side)
+        m.box(a0, a1, y1 - .02, y1, -deep, 0, None, 'paint', side)
+        m.box(a0, a1, y0 - .02, y0, -deep, 0, None, 'concrete', tint(r, (120, 118, 112)))
+        if car:
+            for x, w, h, z in ((r.uniform(a0 + .2, a1 - .8), .6, r.uniform(.5, 1.8), r.uniform(1, deep - .7)) for _ in range(3)):
+                m.box(x, x + w, y0, y0 + h, -z - .5, -z, None, 'paint', tint(r, pick(r, LOUD + BODY)))
+        elif r.random() < .5:
+            self.rail(m, a0 + .03, a1 - .03, y0, min(y1 - y0 - .05, r.uniform(1.9, 2.6)), -.05, r.uniform(.11, .14))
+
     def door(self, m, a0, a1, y0, y1, back, look=None, transom=True, leaf=None):
         """A door `back` metres behind the wall line, in a recess whose sides and floor are there. back 0 is a door at the wall plane."""
         r, d = self.r, -back
+        if look is None and r.random() < .1 or look == 'glazed' and back > .3 and r.random() < .08:
+            return self.passage(m, a0, a1, y0, y1, r.uniform(2.5, 3.6))
         look = look or pick(r, ['panel', 'panel', 'half', 'half', 'glazed', 'glazed', 'bars', 'plain'])
         col = leaf or tint(r, pick(r, LOUD + SASH + [(95, 60, 40), (120, 80, 50), (70, 45, 35)]))
         m.hole(a0, a1, y0, y1)
@@ -412,6 +431,8 @@ class House:
 
     def garage(self, m, a0, a1, y0, y1, back=.12):
         r, d = self.r, -back
+        if r.random() < .08:
+            return self.passage(m, a0, a1, y0, y1, 3.6, True)
         col = tint(r, pick(r, TRIM + BODY + [(110, 80, 60), (90, 60, 45)]))
         m.hole(a0, a1, y0, y1)
         m.box(a0, a1, y0, y1, d - .04, d, 'shutter', 'wood', col)
@@ -526,7 +547,7 @@ class House:
                     m.box(x, x + .4, y, y + .55, d + .004 + .003 * i, d + .004 + .003 * i, 'sign', 'image', (.5, .5, .5), im=im)
         if r.random() < .8:
             self.sign(m, a0 + .08, a1 - .08, top + .06, y1 - .06, 0, r.uniform(.03, .15))
-        if r.random() < .35:
+        if r.random() < .42:
             self.awning(m, a0, a1, top + .05, r.uniform(.4, .9), r.uniform(.6, 1.3))
         if r.random() < .3:      # a blade sign, side on to the wall
             a = r.uniform(a0 + .2, a1 - .2)
@@ -935,7 +956,7 @@ def infill(h, g):
     return [m0, m1]
 
 
-STYLES = {victorian: .26, edwardian: .28, stucco: .16, commercial: .18, infill: .12}
+STYLES = {victorian: .25, edwardian: .27, stucco: .16, commercial: .18, infill: .14}
 
 
 def front(r, atlas, g=0., style=None):

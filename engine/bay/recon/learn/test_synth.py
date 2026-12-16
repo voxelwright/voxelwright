@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 import synth
-from front import DARK, NOT, K, Atlas, Mass, Mesh, cells, lin, look, prism
+from front import DARK, MAT, NOT, K, Atlas, Mass, Mesh, cells, lin, look, prism
 from sheets import PX
 from styles import STYLES, House, front
 
@@ -148,6 +148,18 @@ class Streets(unittest.TestCase):
                 a = mesh.arrays()
                 self.assertEqual(a['sizes'].sum(), len(a['loops']))
                 self.assertLess(a['loops'].max(), len(a['v']))
+
+    def test_nothing_indoors_comes_out_through_a_wall(self):
+        indoors = {MAT[k] for k in ('room', 'lit', 'blind', 'curtain')}
+        for style in STYLES:
+            for seed in range(12):
+                for m in front(np.random.default_rng(seed), Atlas(), 0., style):
+                    shape = (m.line * 1000).astype(np.int32)
+                    for p in m.parts:
+                        if p['mat'] in indoors:
+                            v, _ = prism(m, p)
+                            for x, d in m.fold(m.face((v[:, 0].min() + v[:, 0].max()) / 2), v[:, 0], v[:, 2]):
+                                self.assertGreater(cv2.pointPolygonTest(shape, (x * 1000, d * 1000), True), -2, (style.__name__, seed))
 
     def test_a_seed_gives_one_street(self):
         a, b = synth.build(11), synth.build(11)

@@ -95,8 +95,9 @@ class Street:
         tall = (high - stem) / 2
         blobs, size = q * [span, tall, span] + [x, stem + tall + .2, d], r.uniform(.4, .8, k)
         for c, z in zip(blobs, size) if r.random() < .8 else ():      # the shade inside the crown
-            self.lathe(c[0], c[2], [(0, c[1] - z * .4), (z * .33, c[1] - z * .2), (z * .38, c[1]), (z * .3, c[1] + z * .22), (0, c[1] + z * .4)], 'leaf', lin(26, 38, 20), 7)
-        n = int(r.integers(30000, 60000) * (span / 2) ** 2)
+            self.lathe(c[0], c[2], [(0, c[1] - z * .4), (z * .25, c[1] - z * .2), (z * .3, c[1]), (z * .22, c[1] + z * .22), (0, c[1] + z * .4)], 'leaf', lin(26, 38, 20), 7)
+        leaf = r.uniform(.035, .07)
+        n = int(min((size ** 2).sum() * r.uniform(1500, 2600) * (.05 / leaf) ** 2, 90000))      # so many that a crown is closed, whatever its size
         b = r.integers(0, k, n)
         q = r.normal(size=(n, 3))
         q *= (size[b] * r.uniform(.15, 1, n) ** .5 / np.linalg.norm(q, axis=1))[:, None]
@@ -105,10 +106,10 @@ class Street:
         u /= np.linalg.norm(u, axis=1)[:, None]
         w -= (w * u).sum(1)[:, None] * u
         w /= np.linalg.norm(w, axis=1)[:, None]
-        s = (r.uniform(.035, .07) * r.uniform(.7, 1.3, n))[:, None]
+        s = (leaf * r.uniform(.7, 1.3, n))[:, None]
         v = np.stack([c - u * s, c - w * s * .45, c + u * s, c + w * s * .45], 1)
-        leaf = np.array(pick(r, [(62, 88, 42), (50, 75, 42), (55, 78, 48), (72, 95, 50), (78, 95, 68), (45, 66, 38), (105, 95, 48)]), float)
-        col = np.array([lin(np.clip(leaf * f, 0, 255)) for f in np.linspace(.7, 1.35, 8)])[(r.integers(0, 4, n) + b % 5)]
+        green = np.array(pick(r, [(62, 88, 42), (50, 75, 42), (55, 78, 48), (72, 95, 50), (78, 95, 68), (45, 66, 38), (105, 95, 48)]), float)
+        col = np.array([lin(np.clip(green * f, 0, 255)) for f in np.linspace(.7, 1.35, 8)])[(r.integers(0, 4, n) + b % 5)]
         self.mesh.many(self.place(v.reshape(-1, 3)), n, MAT['leaf'], col)
 
     def car(self, x, d, side=1):

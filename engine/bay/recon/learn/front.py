@@ -13,6 +13,8 @@ The sampling rule
        the line between two cells belongs to the one that holds more of it, the first on a tie.
     3. `out` is the median depth, and `colour` the mean own colour, of the points of the chosen kind alone.
     Glass takes the colour of a blind or curtain close behind it, else a dark grey: it has no colour of its own.
+    An `opening` has nothing at the wall line; its `out` is how far in the first thing behind it stands. The back wall
+    beside a door in a recess is `wall`, as deep as it is.
     A picture painted on a wall is `wall`, in the colours of the paint, whatever it shows. A poster or a board is `sign`.
     Cells over the roofline, under the pavement or behind the house next door are `not the building`, with out and
     colour 0."""
