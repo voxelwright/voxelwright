@@ -899,7 +899,7 @@ const faceSet = (index) => {
   const overlays = readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8')
   const imports = [...boot.matchAll(/import\(huskMod\)/g)]
   assert.equal(imports.length, 1, 'stage-boot imports the husk view in one place')
-  assert.match(boot, /const ensureHusk = \(\) => husk \?\?= \(import\(huskMod\)/, 'the import is lazy, behind ensureHusk')
+  assert.match(boot, /const ensureHusk = \(\) => husk \?\?= \(\(podiumHost \? podiumHost\.husk\(\) : import\(huskMod\)\)/, 'the import is lazy, behind ensureHusk')
   assert.match(boot, /if \(huskWanted && setHuskDisplay\) await setHuskDisplay\(true, huskParam\)/, 'the page shows the husk only when ?husk= asks')
   assert.equal([...boot.matchAll(/ensureHusk\(\)/g)].length, 1, 'only turning the switch on creates the view')
   assert.match(boot, /const huskMod = \['\/page\/husk-view', 'ts'\]\.join\('\.'\)/, 'stage-boot resolves the lazy husk-view module under /page/')
