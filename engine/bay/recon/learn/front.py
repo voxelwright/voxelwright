@@ -74,6 +74,9 @@ class Mass:
 
     # parts ------------------------------------------------------------------------------------------------------------
     def put(self, shape, a, y, d, kind, mat, col, **more):
+        if shape in ('box', 'poly') and (d[1] > d[0] or mat in ('room', 'lit')):     # two faces in one place draw black: each part gets its own hair of depth
+            hair = 1e-5 * (len(self.parts) % 499)
+            d = (d[0], d[1] + hair) if d[1] > d[0] else (d[0] - hair, d[1] - hair)
         self.parts.append({'shape': shape, 'a': a, 'y': y, 'd': d, 'kind': K[kind] if kind else None, 'mat': MAT[mat] if mat else None, 'col': tuple(col), **more})
 
     def box(self, a0, a1, y0, y1, d0, d1, kind, mat, col, **more):

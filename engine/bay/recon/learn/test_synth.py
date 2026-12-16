@@ -149,6 +149,17 @@ class Streets(unittest.TestCase):
                 self.assertEqual(a['sizes'].sum(), len(a['loops']))
                 self.assertLess(a['loops'].max(), len(a['v']))
 
+    def test_no_two_parts_share_a_front_face(self):
+        """Faces in one place draw black: two lintels that overlapped left a dark notch between them."""
+        for style in STYLES:
+            for seed in range(12):
+                for m in front(np.random.default_rng(seed), Atlas(), 0., style):
+                    b = np.array([(*p['a'], *p['y'], p['d'][1]) for p in m.parts if p['shape'] == 'box' and p['mat'] is not None], float)
+                    wide = np.minimum(b[:, None, 1], b[None, :, 1]) - np.maximum(b[:, None, 0], b[None, :, 0])
+                    tall = np.minimum(b[:, None, 3], b[None, :, 3]) - np.maximum(b[:, None, 2], b[None, :, 2])
+                    same = np.triu((abs(b[:, None, 4] - b[None, :, 4]) < 3e-6) & (wide > .02) & (tall > .02), 1)
+                    self.assertFalse(same.any(), (style, seed, b[np.argwhere(same)[:1]].round(3).tolist(), int(same.sum())))
+
     def test_nothing_indoors_comes_out_through_a_wall(self):
         indoors = {MAT[k] for k in ('room', 'lit', 'blind', 'curtain')}
         for style in STYLES:
