@@ -1927,8 +1927,8 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
     'Phase6GiController tier downgrade/upgrade (ultra -> min -> high) and Studio destroy() manage GPU resources cleanly',
   )
 
-  await finish()
+  await finish('phase6-gi-rays-gpu')
 } catch (err) {
   console.error(err)
-  await finish(1)
+  await finish('phase6-gi-rays-gpu', 1, 'error')
 }
