@@ -374,7 +374,7 @@ export class BrickPages {
       }
       this.onPredictionRollback?.(0)
     }
-    this.commands.push({ type: 'rubbleStamp', intent, words: words.slice() })
+    this.commands.push({ type: 'rubbleStamp', intent, box, words: words.slice() })
     if (!this.opening) this.send(this.lastBudget)
   }
 

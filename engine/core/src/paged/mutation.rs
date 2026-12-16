@@ -270,13 +270,6 @@ impl Store {
         s: &mut Scratch,
         packet: &mut Vec<u32>,
     ) -> Result<usize, Error> {
-        if runs.is_empty() {
-            self.begin(intent, packet)?;
-            self.revision = packet[2];
-            self.ack = intent;
-            packet.clear();
-            return Ok(0);
-        }
         let mut cells = 0usize;
         let mut words: Vec<i32> = Vec::with_capacity(2 + runs.len() * 5);
         words.push(1);
@@ -290,13 +283,8 @@ impl Store {
             cells = cells.saturating_add((r.x1 - r.x0) as usize);
             count += 1;
         }
-        if count == 0 {
-            self.begin(intent, packet)?;
-            self.revision = packet[2];
-            self.ack = intent;
-            packet.clear();
-            return Ok(0);
-        }
+        // Even an empty or fully reconciled batch uses the ordinary no-op
+        // publication so its ACK, packet length and damage agree.
         words[1] = count;
         self.mutate(intent, 0, s, &words, packet)?;
         Ok(cells)

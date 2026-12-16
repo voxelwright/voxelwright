@@ -33,6 +33,7 @@ interface Write {
 }
 interface RubbleStamp {
   type: 'rubbleStamp'
+  box: Edit['box']
   intent: number
   words: Int32Array<ArrayBuffer>
 }
@@ -150,6 +151,8 @@ export class PagedRuntime {
       } else if (cmd.type === 'resetRooms') {
         this.effects.resetRooms()
       } else if (cmd.type === 'rubbleStamp') {
+        // A cold brick keeps every neighbour of the stamped cells.
+        if (!await this.load(cmd.box)) throw new Error('Missing survey for paged rubble stamp ' + cmd.intent)
         const { words } = cmd
         const ptr = c.edits_room(words.length)
         wasmView(Int32Array, c.memory, ptr, words.length).set(words)

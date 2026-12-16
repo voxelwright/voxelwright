@@ -489,6 +489,59 @@ test('a temporary lamp removal cannot take ownership of a surviving light', asyn
   assert.deepEqual(reactions[3].lamps.map(l => l.x), [10, 55])
 })
 
+test('a cold rubble stamp waits for its full survey before freezing neighbouring cells', async () => {
+  const { world } = setup()
+  const box = [-1, 255, 3, 1, 256, 4]
+  const c = open(), loaded = []
+  const runtime = new PagedRuntime(c, {
+    levels: 1, words: MiB, furniture: false, podium: false, fine: false,
+  }, async bounds => {
+    loaded.push(bounds)
+    // Supply a known floor only when the survey arrives.
+    c.world_podium(1)
+    return true
+  })
+  try {
+    world.paged.stampRubble(Int32Array.of(1, 0), box)
+    world.paged.stampRubble(Int32Array.of(1, 1, -1, 1, 255, 3, 0x5518), box)
+    const commands = world.paged.commands
+    assert.equal(commands.length, 1)
+    const { reactions } = await runtime.run({ budget: 0, commands })
+    const floor = open()
+    floor.world_podium(1)
+    floor.paged_open(MiB)
+    for (const x of [-2, 1]) assert.equal(c.paged_kind(x, 255, 3), floor.paged_kind(x, 255, 3))
+    assert.deepEqual(loaded, [box])
+    assert.equal(reactions[0].patch[4], 2)
+    assert.equal(c.paged_kind(-1, 255, 3), 0x5518)
+  } finally { world.destroy() }
+})
+
+test('an unavailable rubble survey cannot consume the intent or mutate the overlay', async () => {
+  const c = open()
+  const runtime = new PagedRuntime(c, {
+    levels: 1, words: MiB, furniture: false, podium: false, fine: false,
+  }, async () => false)
+  const stamp = { type: 'rubbleStamp', intent: 1, words: Int32Array.of(1, 1, 0, 1, 550, 0, 0x5518), box: [0, 550, 0, 1, 551, 1] }
+  await assert.rejects(runtime.run({ budget: 0, commands: [stamp] }), /Missing survey/)
+  assert.deepEqual([c.paged_stat(4), c.paged_stat(5), c.paged_stat(19)], [0, 0, 0])
+})
+
+test('direct Wasm empty rubble acknowledges once without exposing the previous delta', () => {
+  const c = open()
+  c.world_podium(1)
+  assert.equal(c.paged_open(MiB), 1)
+  const words = Int32Array.of(1, 1, 0, 1, 550, 0, 0x5518)
+  const ptr = c.edits_room(words.length)
+  new Int32Array(c.memory.buffer, ptr, words.length).set(words)
+  assert.ok(c.paged_stamp_rubble(1) >= 0)
+  assert.ok(c.paged_stat(20) > 0 && c.paged_stat(22) > 0)
+  c.edits_room(0)
+  assert.equal(c.paged_stamp_rubble(2), 0)
+  assert.deepEqual([4, 5, 20, 22].map(i => c.paged_stat(i)), [2, 2, 0, 0])
+  assert.equal(c.paged_stamp_rubble(2), -2)
+})
+
 test('the survey covers the entire shifted smoke grid and the rubble tiles it touches', async () => {
   const loaded = []
   const runtime = new PagedRuntime(open(), {
