@@ -118,7 +118,7 @@ impl Store {
     // While new makers come online, the prior build remains visible but can
     // no longer override the new build's first seeds through the cascade.
     fn invalidate_sources(&mut self) {
-        self.pending.clear();
+        self.retain_edit_filters();
         for resident in self.active.values_mut() {
             resident.edited = None;
         }

@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { Worker as Thread } from 'node:worker_threads'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ball, fineRows, rows } from '../page/edits.ts'
+import { GpuCascadeMips } from '../page/paged-cascade-mips.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { confirmPatch as confirm, pagedBudget } from '../page/paged-bricks.ts'
 import {
@@ -489,6 +490,59 @@ test('a temporary lamp removal cannot take ownership of a surviving light', asyn
   assert.deepEqual(reactions[3].lamps.map(l => l.x), [10, 55])
 })
 
+test('a cold rubble stamp waits for its full survey before freezing neighbouring cells', async () => {
+  const { world } = setup()
+  const box = [-1, 255, 3, 1, 256, 4]
+  const c = open(), loaded = []
+  const runtime = new PagedRuntime(c, {
+    levels: 1, words: MiB, furniture: false, podium: false, fine: false,
+  }, async bounds => {
+    loaded.push(bounds)
+    // Supply a known floor only when the survey arrives.
+    c.world_podium(1)
+    return true
+  })
+  try {
+    world.paged.stampRubble(Int32Array.of(1, 0), box)
+    world.paged.stampRubble(Int32Array.of(1, 1, -1, 1, 255, 3, 0x5518), box)
+    const commands = world.paged.commands
+    assert.equal(commands.length, 1)
+    const { reactions } = await runtime.run({ budget: 0, commands })
+    const floor = open()
+    floor.world_podium(1)
+    floor.paged_open(MiB)
+    for (const x of [-2, 1]) assert.equal(c.paged_kind(x, 255, 3), floor.paged_kind(x, 255, 3))
+    assert.deepEqual(loaded, [box])
+    assert.equal(reactions[0].patch[4], 2)
+    assert.equal(c.paged_kind(-1, 255, 3), 0x5518)
+  } finally { world.destroy() }
+})
+
+test('an unavailable rubble survey cannot consume the intent or mutate the overlay', async () => {
+  const c = open()
+  const runtime = new PagedRuntime(c, {
+    levels: 1, words: MiB, furniture: false, podium: false, fine: false,
+  }, async () => false)
+  const stamp = { type: 'rubbleStamp', intent: 1, words: Int32Array.of(1, 1, 0, 1, 550, 0, 0x5518), box: [0, 550, 0, 1, 551, 1] }
+  await assert.rejects(runtime.run({ budget: 0, commands: [stamp] }), /Missing survey/)
+  assert.deepEqual([c.paged_stat(4), c.paged_stat(5), c.paged_stat(19)], [0, 0, 0])
+})
+
+test('direct Wasm empty rubble acknowledges once without exposing the previous delta', () => {
+  const c = open()
+  c.world_podium(1)
+  assert.equal(c.paged_open(MiB), 1)
+  const words = Int32Array.of(1, 1, 0, 1, 550, 0, 0x5518)
+  const ptr = c.edits_room(words.length)
+  new Int32Array(c.memory.buffer, ptr, words.length).set(words)
+  assert.ok(c.paged_stamp_rubble(1) >= 0)
+  assert.ok(c.paged_stat(20) > 0 && c.paged_stat(22) > 0)
+  c.edits_room(0)
+  assert.equal(c.paged_stamp_rubble(2), 0)
+  assert.deepEqual([4, 5, 20, 22].map(i => c.paged_stat(i)), [2, 2, 0, 0])
+  assert.equal(c.paged_stamp_rubble(2), -2)
+})
+
 test('the survey covers the entire shifted smoke grid and the rubble tiles it touches', async () => {
   const loaded = []
   const runtime = new PagedRuntime(open(), {
@@ -623,6 +677,7 @@ test('retiring a walk-in preserves a later fine edit outside L0 and drops its pr
     await drain(world)
     assert.ok(world.paged === writer, 'retiring one group must not restart the world')
     assert.equal(writer.stats.writes, writes + 1)
+    assert.equal(writer.stats.changedBricks, 1, 'only the permanent fine edit remains')
     assert.equal(eye.world_kind(31, 550, 31), 0)
     assert.ok(eye.world_kind(31, 575, 31) & 64)
   } finally { world.destroy() }
@@ -817,6 +872,54 @@ test('a long live history never travels with maker requests, including fine and 
     assert.equal(world.paged.stats.lastDelta, 0)
     assert.equal(world.paged.stats.writes, 257)
   } finally { world.destroy() }
+})
+
+test('directional mips invalidate with their budgeted replacement, or immediately on removal', () => {
+  globalThis.GPUShaderStage = { COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 }
+  const invalidated = [], built = []
+  const device = {
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createShaderModule: () => ({}),
+    createComputePipeline: () => ({}), createBindGroup: () => ({}), createBuffer: d => d,
+    queue: { writeBuffer(buffer, offset, data, start, count) {
+      if (buffer.label === 'paged-cascade-mips-inval') {
+        for (let i = 0; i < count; i += 4) invalidated.push(data[i])
+      }
+      if (buffer.label === 'paged-cascade-mips-jobs') {
+        for (let i = 0; i < count; i += 16) built.push(data[i + 2])
+      }
+    } },
+  }
+  const mips = new GpuCascadeMips(device, 0, 1024)
+  const top = Uint32Array.of(128, 132, 136, 140)
+  const levels = [null, { holds: () => true, slot: x => x, state: new Uint8Array(4).fill(READY), top }]
+  const pool = {}
+  const dispatch = budget => {
+    invalidated.length = built.length = 0
+    mips.dispatch(levels, pool, budget, {
+      clearBuffer() {},
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+    })
+  }
+  for (const x of top.keys()) mips.markSector(1, x, 0, 0, top[x])
+  dispatch(4)
+  assert.deepEqual(built, [0, 1, 2, 3])
+  assert.deepEqual(invalidated, [])
+  mips.markSector(1, 0, 0, 0, top[0])
+  mips.markSector(1, 1, 0, 0, top[1])
+  mips.markSector(1, 2, 0, 0, 0)
+  mips.invalidateSector(1, 3, 0, 0)
+  // Even a quick re-entry cannot keep mip slots from an evicted sector.
+  mips.markSector(1, 3, 0, 0, top[3])
+  dispatch(1)
+  assert.deepEqual(built, [0])
+  assert.deepEqual(invalidated, [0, 2, 3])
+  dispatch(1)
+  assert.deepEqual(built, [1])
+  assert.deepEqual(invalidated, [1])
+  dispatch(1)
+  assert.deepEqual(built, [3])
+  assert.deepEqual(invalidated, [])
 })
 
 test('TS i32 brick-relative blast rule matches Rust authority bit-for-bit across mixed materials and coordinates', () => {

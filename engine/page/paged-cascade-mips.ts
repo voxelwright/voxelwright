@@ -328,19 +328,15 @@ export class GpuCascadeMips {
   markSector(level: number, sx: number, sy: number, sz: number, root: number) {
     if (this.destroyed || this.failed || !this.enabled || this.slotCount < 16 || level < 1 || level > 5 || !inDirectionalMipCoordRange(sx, sy, sz)) return
     const key = `${level}:${sx},${sy},${sz}`
-    // Only invalidate if this sector already has published slots in the mip table since last clear (#1797).
-    if (this.builtSectors.has(key)) {
-      this.pendingInval.set(key, { level, sx, sy, sz })
-    }
     const r = root >>> 0
-    if (r === 0 || r === UNREADY || (r & UNREADY) !== 0) {
-      // Transitioned to air or uniform: invalidate only, cancel any pending mixed build.
-      this.pending.delete(key)
-    } else {
-      this.pending.set(key, { level, sx, sy, sz, root: r })
+    if (r === 0 || (r & UNREADY) !== 0) {
+      this.invalidateSector(level, sx, sy, sz)
+      return
     }
+    // Keep the current filter until this mixed sector wins a build slot.
+    // An explicit eviction already queued for the key still runs immediately.
+    this.pending.set(key, { level, sx, sy, sz, root: r })
     this.stats.pending = this.pending.size
-    this.stats.pendingInvalidations = this.pendingInval.size
   }
 
   /** Marks an evicted, cleared, or uniform-collapsed sector for slot invalidation. */
@@ -438,13 +434,13 @@ export class GpuCascadeMips {
         }
         buildByLevel[lv - 1]!.push({ level: item.level, sx: item.sx, sy: item.sy, sz: item.sz, root: liveRoot })
         builtKeys.add(k)
-        this.builtSectors.add(k)
-        // Consume its paired invalidation together with the rebuild so old brick slots clear first.
-        if (this.pendingInval.has(k) && pickedInvals < MAX_MIP_INVAL_PER_FRAME) {
+        // Builds run first and their cap is smaller than the invalidation cap.
+        if (this.builtSectors.has(k)) {
           this.pendingInval.delete(k)
           invalByLevel[lv - 1]!.push({ level: lv, sx: item.sx, sy: item.sy, sz: item.sz })
           pickedInvals++
         }
+        this.builtSectors.add(k)
         pickedBuilds++
         if (pickedBuilds >= cap) break
       }

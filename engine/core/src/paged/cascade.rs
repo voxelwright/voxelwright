@@ -3,7 +3,7 @@
 use super::{
     Change, Error, FastMap, Key, Resident, Store,
     codec::*,
-    mutation::{Image, Layer, index},
+    mutation::{Image, Layer, Retention, index},
     sector,
 };
 use crate::{
@@ -59,10 +59,8 @@ impl Dirty {
         self.0.iter().enumerate().flat_map(|(m, &word)| bits(word).map(move |i| m * 64 + i))
     }
     fn project(&self, key: Key, dest: &mut Self) {
-        let offset = [key.x, key.y, key.z].map(|n| (n as usize & 1) * 8);
         for id in self.ids() {
-            let p = brick_xyz(id);
-            dest.add(brick_id(std::array::from_fn(|a| offset[a] + p[a] / 2)));
+            dest.add(key.parent_brick(id));
         }
     }
 }
@@ -70,6 +68,12 @@ impl Dirty {
 impl Key {
     pub(super) fn parent(self) -> Self {
         Self { x: self.x >> 1, y: self.y >> 1, z: self.z >> 1, level: self.level + 1 }
+    }
+
+    fn parent_brick(self, id: usize) -> usize {
+        let offset = [self.x, self.y, self.z].map(|n| (n as usize & 1) * 8);
+        let p = brick_xyz(id);
+        brick_id(std::array::from_fn(|a| offset[a] + p[a] / 2))
     }
 
     fn child(self, offset: [usize; 3]) -> Self {
@@ -83,7 +87,52 @@ pub(super) struct Job {
     dirty: Dirty,
 }
 
+fn child_bricks(id: usize) -> impl Iterator<Item = usize> {
+    let [x, y, z] = brick_xyz(id).map(|v| (v & 7) * 2);
+    (0..8).map(move |i| brick_id([x + (i & 1), y + (i >> 2), z + ((i >> 1) & 1)]))
+}
+
 impl Store {
+    // A restored image cannot override a new seed. Retain it only until
+    // its queued parent consumes it, in case the source is evicted first.
+    pub(super) fn release_overlay(&mut self, key: Key, id: usize) {
+        if let Some(resident) = self.active.get_mut(&key)
+            && let Some(dirty) = &mut resident.edited
+        {
+            dirty.0[id / 64] &= !(1 << (id & 63));
+            if dirty.empty() {
+                resident.edited = None;
+            }
+        }
+        if key.level >= 2 && key.level < self.filter_to {
+            if let Some(image) = self.overlay.sectors.get_mut(&key).and_then(|b| b.get_mut(&id)) {
+                image.retention = Retention::Restore;
+            }
+        } else {
+            self.forget_overlay(key, id);
+        }
+    }
+
+    fn forget_overlay(&mut self, key: Key, id: usize) {
+        let Some(blocks) = self.overlay.sectors.get_mut(&key) else { return };
+        if blocks.remove(&id).is_none() {
+            return;
+        }
+        if key.level == 0 {
+            self.overlay.bricks -= 1;
+        }
+        let parent_id = key.parent_brick(id);
+        // A permanent or still-covered sibling keeps the filtered parent.
+        let keep = child_bricks(parent_id).any(|b| blocks.contains_key(&b));
+        if blocks.is_empty() {
+            self.overlay.sectors.remove(&key);
+            self.overlay.live = !self.overlay.sectors.is_empty();
+        }
+        if !keep && key.level < self.filter_to {
+            self.release_overlay(key.parent(), parent_id);
+        }
+    }
+
     fn newest<'a>(&'a self, changes: &'a [Change], key: Key) -> Option<&'a Resident> {
         changes.iter().find(|c| c.key == key).map(|c| &c.resident).or_else(|| self.active.get(&key))
     }
@@ -177,6 +226,47 @@ impl Store {
         } else {
             self.pending.push_back(Job { key, dirty });
         }
+    }
+
+    // When the survey changes, a queued restoration belongs to the old
+    // ground. Only ancestors of extant L0 edits can override fresh seeds.
+    // Reconstruct ownership once at fallback, including jobs shared with
+    // permanent edits and cold bricks with no resident maker to retry them.
+    pub(super) fn retain_edit_filters(&mut self) {
+        if !self.overlay.live {
+            self.pending.clear();
+            return;
+        }
+        let mut owned = FastMap::<Key, Dirty>::default();
+        for (&key, blocks) in &self.overlay.sectors {
+            if key.level != 0 {
+                continue;
+            }
+            for &id in blocks.keys() {
+                let (mut child, mut brick) = (key, id);
+                while child.level < self.filter_to {
+                    brick = child.parent_brick(brick);
+                    child = child.parent();
+                    owned.entry(child).or_default().add(brick);
+                }
+            }
+        }
+        self.overlay.sectors.retain(|key, blocks| {
+            if key.level == 0 {
+                return true;
+            }
+            let Some(keep) = owned.get(key) else { return false };
+            blocks.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
+            !blocks.is_empty()
+        });
+        self.overlay.live = !self.overlay.sectors.is_empty();
+        self.pending.retain_mut(|job| {
+            let Some(keep) = owned.get(&job.key) else { return false };
+            for (word, mask) in job.dirty.0.iter_mut().zip(&keep.0) {
+                *word &= mask;
+            }
+            !job.dirty.empty()
+        });
     }
 
     // A lost or invalidated source contributes one octant of its parent.
@@ -290,6 +380,18 @@ impl Store {
             self.derived[key.level as usize] += count;
             self.overlay.merge(staged);
             self.commit(changes);
+        }
+        // Only after a successful slice. A later edit to the same brick
+        // replaces the restoration, so its value stays live.
+        if self.overlay.live {
+            for id in slice.ids() {
+                let child = key.child(brick_xyz(id).map(|v| v / 8));
+                for b in child_bricks(id) {
+                    if self.overlay.sectors.get(&child).and_then(|m| m.get(&b)).is_some_and(|i| i.retention == Retention::Restore) {
+                        self.forget_overlay(child, b);
+                    }
+                }
+            }
         }
         Ok(count)
     }
