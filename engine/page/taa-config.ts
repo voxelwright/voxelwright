@@ -123,10 +123,12 @@ export function haltonJitter(
   return HALTON_64[(frameIndex | 0) & 15]
 }
 
-/**
- * Scale-adaptive Halton(2, 3) pixel jitter using `jitterPhaseCount(renderWidth, outputWidth)`.
- * Zero-GC: returns a pre-allocated tuple from `HALTON_64`.
- */
+// Consecutive base-3 offsets often advance by 1/3. A 2/3-scale vertical pan can then
+// sample the same part of a wire for most of the cycle. Swap the middle two phases in
+// each quartet. Use a fixed permutation so changing the period can't repeat a point.
+const TEMPORAL_JITTER = HALTON_64.map((_, i) => HALTON_64[(i & ~3) | ((i & 1) << 1) | ((i & 2) >> 1)])
+
+/** Scale-adaptive temporal jitter. Photo accumulation uses the original, ordered sequence. */
 export function upscaleJitter(
   frameIndex: number,
   renderWidth: number,
@@ -134,7 +136,20 @@ export function upscaleJitter(
 ): readonly [number, number] {
   const count = jitterPhaseCount(renderWidth, outputWidth)
   const idx = (((frameIndex | 0) % count) + count) % count
-  return HALTON_64[idx]
+  return TEMPORAL_JITTER[idx]
+}
+
+/**
+ * One phase cursor per rendered view. Changing the period of frameNumber % period can repeat
+ * the previous sample or skip half a cycle. Finish the current run of Halton points up to the
+ * new limit, then wrap to zero. A cut starts a new sequence. Photo sampling stays stateless.
+ */
+export function createUpscaleJitter() {
+  let next = 0
+  return (renderWidth: number, outputWidth: number, reset: boolean): readonly [number, number] => {
+    if (reset || next >= jitterPhaseCount(renderWidth, outputWidth)) next = 0
+    return TEMPORAL_JITTER[next++]
+  }
 }
 
 /**

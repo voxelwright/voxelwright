@@ -264,6 +264,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     format: sceneFormat,
   }
   const heroTemporalMainScratch: MutableHeroTemporal = {
+    textureScale: 1,
     ndcJitter: NDC_ZERO,
     prevVP: undefined,
     previousOrigin: heroOriginScratch,
@@ -272,6 +273,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     main: true,
   }
   const heroTemporalReflScratch: MutableHeroTemporal = {
+    textureScale: 1,
     ndcJitter: NDC_ZERO,
     prevVP: undefined,
     previousOrigin: heroOriginScratch,
@@ -885,6 +887,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         heroTargetScratch.format = target.format
 
         const heroTemporal = reflected ? heroTemporalReflScratch : heroTemporalMainScratch
+        heroTemporal.textureScale = reflected ? 1 : temporal?.textureScale ?? 1
         heroTemporal.ndcJitter = temporal?.ndcJitter ?? NDC_ZERO
         heroTemporal.writeVelocity = temporal?.writeVelocity ?? false
         heroTemporal.prevVP = prevVP

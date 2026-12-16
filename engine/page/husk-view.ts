@@ -1679,7 +1679,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       writeLitViewProj(prevVp, prevEye, pv, input.prevAspect ?? aspect, NEAR, FAR)
     } else prevVp.set(vp)
     words.set(vp, 0); words.set(prevVp, 32)
-    words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = input.width; words[67] = input.height
+    words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = Math.log2(input.temporal?.textureScale ?? 1); words[67] = 0
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04

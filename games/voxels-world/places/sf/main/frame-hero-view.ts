@@ -66,6 +66,7 @@ export interface MutableHeroTarget {
 }
 
 export interface MutableHeroTemporal {
+  textureScale: number
   ndcJitter: readonly [number, number]
   prevVP: Float32Array | undefined
   previousOrigin: [number, number, number]

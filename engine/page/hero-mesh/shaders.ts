@@ -293,7 +293,7 @@ ${HERO_SUBROLE_WGSL}
 ${CAMERA_NEAR_DITHER_WGSL}
 
 struct View {
-  vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
+  vp: mat4x4f, prevVP: mat4x4f, jitter: vec2f, textureScale: f32, viewPad: f32, eye: vec4f,
   sun: vec4f, sunColour: vec4f, ambient: vec4f, tubeAnchor: vec4f, skySunExposure: vec4f,
   envProbe: vec4f, localLampFrame: vec4f,${STYLE_C ? ' night: vec4f,' : ''}
 }
@@ -398,7 +398,7 @@ fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: v
     // The crash grid has no previous frame: a crash frame's own bend reads as still, never as a dent-shaped jump.
     prev = view.prevVP * (obj.prevWorldMat * vec4f(bent.pos, 1));
   }
-  let clip = vec4f(cur.xy - view.jitterSize.xy * cur.w, cur.zw);
+  let clip = vec4f(cur.xy - view.jitter * cur.w, cur.zw);
   return SurfaceVertex(clip, p, world.xyz, (obj.worldMat * vec4f(bent.norm, 0)).xyz,
     uv, cur, prev, tags, rect, vec4f(supportP, bent.scuff), n, bakedAO);
 }
@@ -976,7 +976,7 @@ struct Material {
 }
 fn heroAtlas(uv: vec2f, x: vec2f, y: vec2f) -> vec4f {
   // Keep footprints within the two-texel base chart gutters, at this atlas's own side (128 or 256).
-  let scale = min(1.0, (2.0/f32(textureDimensions(atlas).x)) / max(max(length(x),length(y)),1e-7));
+  let scale = min(view.textureScale, (2.0/f32(textureDimensions(atlas).x)) / max(max(length(x),length(y)),1e-7));
   return textureSampleGrad(atlas,atlasSampler,uv,x*scale,y*scale);
 }
 fn material(in: SurfaceVertex, front: bool) -> Material {
@@ -1683,7 +1683,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
     if (focal) {
       let inset = .5/vec2f(textureDimensions(detailAtlas));
       let span = scale - 2.0*inset;
-      let detailSample = textureSampleGrad(detailAtlas,atlasSampler,zone+tile+inset+clamp(uv,vec2f(0),vec2f(1))*span,du*span,dv*span);
+      let detailSample = textureSampleGrad(detailAtlas,atlasSampler,zone+tile+inset+clamp(uv,vec2f(0),vec2f(1))*span,du*span*view.textureScale,dv*span*view.textureScale);
       if (detailSample.a > .001) { m.albedo = mix(m.albedo,detailSample.rgb,detailSample.a); }
     }
   }

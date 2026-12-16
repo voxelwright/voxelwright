@@ -40,7 +40,7 @@ import { REST_MS } from './camera.ts'
 import type { OverlayFrameInput } from './frame-overlays.ts'
 import type { ActiveShaderProbe, SceneRenderer } from './frame-scene.ts'
 import type { SunRoomStats } from './local-ui.ts'
-import { M, type PlayHooks } from '../../../../../engine/page/main/types.ts'
+import { FINE, M, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -1033,6 +1033,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         taaInputScratch.allocSize = to.allocSize
         taaInputScratch.outputSize = canvasSizeScratch
         taaInputScratch.jitter = sceneOut.jitter
+        taaInputScratch.view = v
+        taaInputScratch.prevView = sceneOut.overlayTemporal.prevView
+        taaInputScratch.prevAspect = sceneOut.overlayTemporal.prevAspect
+        taaInputScratch.marchScale = FINE
+        taaInputScratch.exposureBuffer = foldRcasIntoGlow ? blit.exposureBuffer : null
         taaInputScratch.reset = sceneOut.taaReset
         taaInputScratch.dt = dt
         const rawSharp = getTaaSharpness()

@@ -138,6 +138,7 @@ export interface HeroTarget {
   readonly format: GPUTextureFormat
 }
 export interface HeroTemporal {
+  readonly textureScale?: number
   readonly ndcJitter: readonly [number,number]
   readonly prevVP?: ArrayLike<number>
   /** Origin used by prevVP. Pose history is rebased from the previous submitted view's origin. */
@@ -1210,7 +1211,7 @@ export async function createHeroRenderer(
       const viewWords = viewWordsScratch
       viewWords.set(view.vp,0)
       viewWords.set(temporal.prevVP ?? view.vp,16)
-      viewWords[32] = temporal.ndcJitter[0]; viewWords[33] = temporal.ndcJitter[1]; viewWords[34] = target.width; viewWords[35] = target.height
+      viewWords[32] = temporal.ndcJitter[0]; viewWords[33] = temporal.ndcJitter[1]; viewWords[34] = temporal.textureScale ?? 1; viewWords[35] = 0
       viewWords[36] = view.eye[0]; viewWords[37] = view.eye[1]; viewWords[38] = view.eye[2]; viewWords[39] = view.sky?.blend ?? 0
       viewWords[40] = view.sun[0]; viewWords[41] = view.sun[1]; viewWords[42] = view.sun[2]; viewWords[43] = view.sun[3]
       viewWords[44] = view.sunColour[0]; viewWords[45] = view.sunColour[1]; viewWords[46] = view.sunColour[2]; viewWords[47] = view.sunColour[3]
