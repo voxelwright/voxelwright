@@ -101,10 +101,9 @@ our code where it is wrong and change this file. What does not bend: float spaci
    (`map-gpu.ts`, 2D `blocks/pass.ts`), which keep standard-Z; and the march itself, which knows its own t.
 
 5. **Every pixel in a temporal pass has a true motion vector, or says it has none.** Karis: "Need velocity (motion
-   vectors) for everything – Motion without correct velocity will smear". Ours: camera-only vectors for the march,
+   vectors) for everything – Motion without correct velocity will smear". The march uses camera and reflection vectors,
    per-object vectors for moving raster bodies (a wheel's spin from its previous roll, a figure's limbs from each box's
-   previous pose, held by `engine/test/temporal-velocity.mjs`, #1682), a sentinel that switches history off where
-   other raster draws in front, and a continuous `r8unorm` VFX/translucent reactive mask
+   previous pose, held by `engine/test/temporal-velocity.mjs`, #1682), a sentinel for untracked samples and a continuous `r8unorm` VFX/translucent reactive mask
    (`TaaPass.reactiveTarget`, max-blended by `puffs.ts`, `billows.ts`, and `froxel-fog.ts`, #1492) that weakens TAA
    history continuously over smoke, fire, explosions, and moving volumetric beams while `billows.ts` writes analytic
    prev-frame motion vectors for 3D flame tongues. *Broken:* anything new that moves but writes neither velocity nor
@@ -113,10 +112,12 @@ our code where it is wrong and change this file. What does not bend: float spaci
    draw into `to.color` before TAA; ask what velocity and reactive weight its pixels end with. *Does not apply:*
    passes drawn after TAA, which then must not need anti-aliasing.
 
-6. **Everything in the jittered image is jittered the same way.** Karis used Halton(2, 3); we use 16 of them.
+6. **Everything in the jittered image is jittered the same way.** Live TSR advances 8–64 Halton points per view.
+   Share the cursor's sample across passes and send the render/display ratio to tracked mipmapped albedo.
+   Check `engine/test/tsr-motion.mjs` for camera motion, disocclusion, light changes and scale transitions.
    A pass that draws unjittered over a jittered one disagrees with it by up to half a pixel, every frame
    differently. *Broken:* depth fighting at seams (the far model's margin in `ours` exists for this), edges that
-   crawl at the overlap. *Spot:* a raster pass whose projection lacks `haltonJitterNdc`. *Does not apply:* passes
+   crawl at the overlap. *Spot:* a tracked raster pass whose projection ignores `ndcJitter`. *Does not apply:* passes
    that skip history by the sentinel, as long as that stays deliberate.
 
 7. **Every history is reprojected, validated, bounded and reset.** For each accumulator say how it finds last
