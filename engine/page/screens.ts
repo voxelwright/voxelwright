@@ -33,11 +33,13 @@ struct U {
   bend: vec3f, pad: f32,
   ndcJitter: vec2f, feedMode: u32, pad1: f32,
   feedUV: vec2f, sceneSize: vec2f,
+  sun: vec3f, mode: u32,
+  lightParams: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
-struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) front: f32 }
+struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) front: f32, @location(2) @interpolate(flat) normal: vec3f }
 const NEAR = 1.0;
 const FAR = 100000.0;
 @vertex fn vs(@builtin(vertex_index) v: u32) -> Out {
@@ -60,6 +62,7 @@ const FAR = 100000.0;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = vec2f(s, t);
   out.front = select(0.0, 1.0, dot(baseN, u.at) < 0.0);
+  out.normal = baseN;
   return out;
 }
 fn evalFs(in: Out) -> vec4f {
@@ -83,6 +86,34 @@ fn evalFs(in: Out) -> vec4f {
     let c = textureSampleGrad(picture, smooth_, at, dAtX, dAtY);
     if (c.a < 0.5) { discard; }
     let lin = pow(max(c.rgb, vec3f(0.0)), vec3f(2.2));
+    if (u.mode != 0u) {
+      let n = select(-in.normal, in.normal, in.front > 0.5);
+      let day = u.lightParams.x;
+      let dull = u.lightParams.y;
+      let nightL = u.lightParams.z;
+      let lamps = max(1.0, u.lightParams.w);
+      let ndotl = max(0.0, dot(n, u.sun));
+      // Calibrated to the engine's linear HDR wall radiance (AgX exposure 0.43):
+      // shaded print matches shaded plaster walls (~0.65 irrad), sunlit print matches sunlit walls (~1.9 irrad), never blooming by day.
+      let sunIrrad = vec3f(1.02, 0.95, 0.84) * (1.25 * ndotl * day * (1.0 - 0.72 * dull));
+      let skyHem = mix(vec3f(0.58, 0.56, 0.54), vec3f(0.62, 0.72, 0.88), 0.5 + 0.5 * n.y);
+      let ambIrrad = skyHem * (0.95 * day * (1.0 - 0.25 * dull));
+      let nightAmb = vec3f(0.055, 0.072, 0.115) * (1.0 - day);
+      var col = lin * 0.82 * (sunIrrad + ambIrrad + nightAmb);
+      if (u.mode == 2u) {
+        let down = clamp(1.0 - in.uv.y, 0.0, 1.0);
+        let phase = fract(in.uv.x * lamps) - 0.5;
+        let cone = 0.62 + 0.38 * exp(-(phase * phase) * (7.5 / (0.30 + down)));
+        let falloff = 1.0 / (0.55 + 1.20 * down * down);
+        col += lin * 0.82 * vec3f(1.0, 0.86, 0.66) * (1.28 * nightL * cone * falloff);
+      } else if (u.mode == 3u) {
+        let edge = smoothstep(0.0, 0.07, in.uv.x) * smoothstep(0.0, 0.07, 1.0 - in.uv.x)
+                 * smoothstep(0.0, 0.07, in.uv.y) * smoothstep(0.0, 0.07, 1.0 - in.uv.y);
+        let diff = 0.76 + 0.24 * edge;
+        col += lin * vec3f(0.98, 0.96, 0.90) * ((0.08 * day + 1.45 * nightL) * diff);
+      }
+      return vec4f(col, 1.0);
+    }
     // Linear HDR radiance: cloth matches sunlit walls by day and dims naturally at night; glowing logos/faces lift into bloom.
     return vec4f(lin * pow(max(u.lit, 0.0), 1.7) * (1.55 + u.glow * 14.0), 1.0);
   }
@@ -103,7 +134,7 @@ struct ScreenVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn fs_vel(in: Out) -> ScreenVelOut { return ScreenVelOut(evalFs(in), vec2f(2.0, 2.0)); }
 `
 
-export interface Style { /** Its ground and its letters, CSS colours; a second ground makes it a wash from the first, left to right. */ ground: string; ink: string; ground2?: string; /** Lit of itself (a screen), or by the day (cloth). */ glows: boolean; /** Cloth: the least light it has, 0 to 1, as a lamp on it gives by night. */ least?: number; /** Lit of itself: how much of a screen's glow by night it has (1 where not said), how bright it is by night (dim, 1) and by day (day, 1). */ glow?: number; dim?: number; day?: number }
+export interface Style { /** Its ground and its letters, CSS colours; a second ground makes it a wash from the first, left to right. */ ground: string; ink: string; ground2?: string; /** Lit of itself (a screen), or by the day (cloth). */ glows: boolean; /** Cloth: the least light it has, 0 to 1, as a lamp on it gives by night. */ least?: number; /** Lit of itself: how much of a screen's glow by night it has (1 where not said), how bright it is by night (dim, 1) and by day (day, 1). */ glow?: number; dim?: number; day?: number; /** Physical placement face lighting mode: 'printed' (daylight only), 'front' (daylight + night floodlamps), 'back' (softly backlit shelter/kiosk panel). */ surface?: 'printed' | 'front' | 'back'; /** Number of overhead front-light fixtures across the width (for 'front' surface). */ lamps?: number }
 
 export type CameraKind = 'rear-view' | 'left-mirror' | 'right-mirror' | 'dashcam' | 'backup' | 'security' | 'drone' | 'phone-director'
 export interface CameraDescriptor {
@@ -248,10 +279,12 @@ export interface Screens {
   /** Updates dirty mip chains on the GPU before an enclosing render pass begins (#957). */
   prepareMips(encoder: GPUCommandEncoder): boolean
   /** Records visible, in-frustum screens into an active render pass (e.g. `overlay-tbdr`) without opening a separate pass. */
-  record(pass: GPURenderPassEncoder, to: Target, view: View, time: number, day: number, dull?: number, faced?: GPUTextureView | null, writeVel?: boolean, temporal?: OverlayTemporal): boolean
+  record(pass: GPURenderPassEncoder, to: Target, view: View, time: number, day: number, dull?: number, faced?: GPUTextureView | null, writeVel?: boolean, temporal?: OverlayTemporal, sun?: readonly [number, number, number], nightLights?: number): boolean
   /** `day` is how far it is day (0 to 1), `dull` how far cloud, rain or fog take the daylight off cloth (0 to 1). */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, /** The far model's depth, where there is one (far.ts). */ faced?: GPUTextureView | null, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, time: number, day: number, dull?: number, /** The far model's depth, where there is one (far.ts). */ faced?: GPUTextureView | null, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal, sun?: readonly [number, number, number], nightLights?: number): void
   readonly count: number
+  /** Allocated GPU texture memory across live screens (bytes, including mip levels) and last-frame draw count. */
+  stats(): { count: number; drawn: number; textureBytes: number }
 }
 
 /**
@@ -359,9 +392,11 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
   const nearest = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
   interface MipStep { bind: GPUBindGroup; dst: GPUTextureView }
-  interface Held extends Screen { uniforms: GPUBuffer; bind(crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void; mipsDirty: boolean; mipSteps: MipStep[] }
+  interface Held extends Screen { uniforms: GPUBuffer; bind(crisp: boolean): GPUBindGroup; tiles: [number, number]; both: boolean; leds: [number, number]; style: Style; tick(): void; mipsDirty: boolean; mipSteps: MipStep[]; textureBytes: number }
   const live = new Set<Held>()
-  const block = new ArrayBuffer(176), f = new Float32Array(block), u = new Uint32Array(block)
+  let totalTextureBytes = 0
+  let lastDrawn = 0
+  const block = new ArrayBuffer(208), f = new Float32Array(block), u = new Uint32Array(block)
   const recordInto = (
     pass: GPURenderPassEncoder,
     to: Target,
@@ -372,7 +407,10 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
     faced: GPUTextureView | null = null,
     writeVel = false,
     temporal?: OverlayTemporal,
+    sun: readonly [number, number, number] = [0.55, 0.72, 0.42],
+    nightLights?: number,
   ): boolean => {
+    lastDrawn = 0
     if (!live.size) return false
     const jx = temporal?.ndcJitter[0] ?? 0
     const jy = temporal?.ndcJitter[1] ?? 0
@@ -383,6 +421,9 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
     const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
     const tanY = view.tanHalf * 1.05, tanX = tanY * aspect
     const secX = Math.hypot(1, tanX), secY = Math.hypot(1, tanY)
+    const sunLen = Math.hypot(sun[0], sun[1], sun[2]) || 1
+    const sx = sun[0] / sunLen, sy = sun[1] / sunLen, sz = sun[2] / sunLen
+    const nightL = nightLights ?? Math.max(0, Math.min(1, 1 - day))
     let bound = false
     for (const s of live) {
       if (s.hidden || !s.mask) continue
@@ -405,7 +446,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       f[12] = fx; f[13] = fy; f[14] = fz
       f[15] = glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull))
       f[16] = s.hu[0]; f[17] = s.hu[1]; f[18] = s.hu[2]; f[19] = s.wave
-      f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : 0
+      f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : s.push
       u[24] = s.mask >>> 0; u[25] = s.tiles[0]; u[26] = s.tiles[1]; u[27] = s.both ? 1 : 0
       // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
       f[28] = s.leds[0]; f[29] = s.leds[1]; f[30] = glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0; f[31] = s.twist
@@ -414,19 +455,30 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       const feed = s.feed
       u[38] = feed ? (feed.projection === 'scene' ? 2 : 1) : 0
       if (feed) { f[40] = feed.uvScale[0] * (feed.mirrorX ? -1 : 1); f[41] = feed.uvScale[1]; f[42] = to.size[0]; f[43] = to.size[1] }
+      f[44] = sx; f[45] = sy; f[46] = sz
+      const surf = s.style.surface
+      u[47] = surf === 'printed' ? 1 : surf === 'front' ? 2 : surf === 'back' ? 3 : 0
+      f[48] = day; f[49] = dull; f[50] = s.unlit ? 0 : nightL; f[51] = s.style.lamps ?? 2
       device.queue.writeBuffer(s.uniforms, 0, block)
       pass.setBindGroup(0, s.bind(s.crisp))
       pass.draw((SEGMENTS + 1) * 2)
+      lastDrawn++
     }
     return bound
   }
 
   return {
     get count() { return live.size },
+    stats() { return { count: live.size, drawn: lastDrawn, textureBytes: totalTextureBytes } },
     add({ pixels, tiles = [1, 1], both = false, leds = false, style }) {
       const mipCount = leds ? 1 : Math.min(5, Math.floor(Math.log2(Math.max(pixels[0], pixels[1]))) + 1)
+      let textureBytes = 0
+      for (let lvl = 0; lvl < mipCount; lvl++) {
+        textureBytes += Math.max(1, pixels[0] >> lvl) * Math.max(1, pixels[1] >> lvl) * 4
+      }
+      totalTextureBytes += textureBytes
       const texture = device.createTexture({ size: pixels, mipLevelCount: mipCount, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-      const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const uniforms = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
       const mipSteps: MipStep[] = []
       for (let lvl = 1; lvl < mipCount; lvl++) {
@@ -493,10 +545,21 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
         pass.end()
         device.queue.submit([enc.finish()])
       }
-      /** A picture laid over the whole of it, cut to fit and not squeezed. */
+      /** A picture laid over the whole of it, cut to fit (cover-cropped to the face's aspect) and not squeezed. */
       const cover = (source: CanvasImageSource, w: number, h: number) => {
-        const scale = Math.max(pixels[0] / w, pixels[1] / h)
-        pen.drawImage(source, (pixels[0] - w * scale) / 2, (pixels[1] - h * scale) / 2, w * scale, h * scale)
+        if (w <= 0 || h <= 0) return
+        ground()
+        const faceAspect = held.aspect > 0 ? held.aspect : pixels[0] / pixels[1]
+        const srcAspect = w / h
+        let sx = 0, sy = 0, sw = w, sh = h
+        if (srcAspect > faceAspect) {
+          sw = h * faceAspect
+          sx = (w - sw) * 0.5
+        } else {
+          sh = w / faceAspect
+          sy = (h - sh) * 0.5
+        }
+        pen.drawImage(source, sx, sy, sw, sh, 0, 0, pixels[0], pixels[1])
       }
       const ground = () => paintGround(pen, pixels[0], pixels[1], style)
       let video: HTMLVideoElement | null = null, frame = -1, asked = 0, showing = { kind: 'nothing', ready: false }
@@ -530,7 +593,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       }
       const held: Held = {
         at: [0, 0, 0], hu: [1, 0, 0], hv: [0, 1, 0], mask: 0xffffffff, hidden: false, unlit: false, crisp: false, wave: 0, push: 0, aspect: 0, bend: [0, 0, 0], twist: 0, uniforms, bind, tiles, both, leds: leds ? pixels : [0, 0], style,
-        feed: null, mipsDirty: false, mipSteps,
+        feed: null, mipsDirty: false, mipSteps, textureBytes,
         get showing() { return held.feed ? { kind: 'camera', ready: true } : showing },
         show(content) {
           const mine = ++asked
@@ -566,7 +629,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
           frame = video.currentTime
           try { cover(video, video.videoWidth, video.videoHeight); sent(); showing = { kind: 'video', ready: true } } catch { /* a frame that may not be read (another origin's): the last one stays */ }
         },
-        destroy() { if (!live.delete(held)) return; asked++; texture.destroy(); uniforms.destroy() },
+        destroy() { if (!live.delete(held)) return; totalTextureBytes -= textureBytes; asked++; texture.destroy(); uniforms.destroy() },
       }
       live.add(held)
       return held
@@ -592,7 +655,8 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       return anyVisible
     },
     record: recordInto,
-    draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
+    draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal, sun, nightLights) {
+      lastDrawn = 0
       if (!live.size) return
       const aspect = to.size[0] / to.size[1]
       const r0 = view.right[0], r1 = view.right[1], r2 = view.right[2]
@@ -635,7 +699,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      recordInto(pass, to, view, time, day, dull, faced, writeVel, temporal)
+      recordInto(pass, to, view, time, day, dull, faced, writeVel, temporal, sun, nightLights)
       pass.end()
     },
   }

@@ -904,7 +904,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     watchers: frameLoop.watchers, isLost: () => deviceLoss.isLost(), seen, sunRoom: frameLoop.sunRoom, probePixels,
     resetTaa: () => pipelines.resetTaa(), getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h),
     setSky: (h, sky, ease) => atmos.setSky(h, sky, ease), ownLight: () => atmos.ownLight(), setMood: (m) => atmos.setMood(m),
-    realmLook: atmos.realmLook, realm, signs, getSignboards: () => streetKept?.signboards ?? null,
+    realmLook: atmos.realmLook, realm, signs, getSignboards: () => streetKept?.signboards ?? null, getPlacements: () => streetKept?.placements ?? null,
     setPortal: (on) => shell.setPortal(on), getMapSys: () => mapNav.mapSys,
     ensureMapSystem: mapNav.ensureMapSystem, ensureMap: mapNav.ensureMap,
     carplay, ensureCarplay: mapNav.ensureCarplay,
