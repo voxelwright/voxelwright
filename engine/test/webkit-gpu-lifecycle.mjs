@@ -1616,6 +1616,31 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
       '#1850 standalone shader construction has finite WebGPU override constants')
   }
 
+  // Changing just the trace mode must not put a speculative night compile
+  // between the daytime glass request and its first draw.
+  {
+    const m = await marcher(dev1796, target.format, pagedWorld, false, false, target.size, {
+      gi: false, gtao: true, splitRefl: true, fastShade: false,
+    })
+    m.cloud = 0
+    m.rain = 0
+    m.fog = 0
+    m.light([0.35, 0.80, 0.48], 1, 0, 1)
+    await m.whenWarm()
+    const first = asyncRenderDescs.length
+    m.splitRefl = false
+    await m.whenWarm()
+    const inline = asyncRenderDescs.slice(first).filter(d => d.constants.MIRRORS && !d.constants.SPLIT_REFL)
+    check(inline.length === 1 && !inline[0].constants.NIGHT,
+      `#1850 a daytime reflection change only requests daytime glass (got ${inline.length})`)
+    m.light([0, -0.3, 0.95], 0, 1)
+    await m.whenWarm()
+    m.draw(dev1796.createCommandEncoder(), target, view, MIRRORS, 0)
+    check(m.shadeDrawn.localLights && m.shadeDrawn.mirrors && m.shadeDrawn.wanted && !m.reflRan,
+      '#1850 a later night transition still draws inline reflections')
+    m.destroy()
+  }
+
   // A caller can defer glass independently of the other secondary passes.
   {
     const m = await marcher(dev1796, target.format, pagedWorld, false, true, target.size, {

@@ -549,7 +549,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       st.splitReflOn = next
       st.reflNeedsReset = true
       if (next && st.secondaryWarmStarted) ensureReflPipelines(st)
-      if (st.warmMirrors) warmActiveShadeVariants(st)
+      // A standalone trace-mode switch needs the current light only. Compiling
+      // the opposite lighting can stall the first draw of the ready variant.
+      if (st.warmMirrors) warmActiveShadeVariants(st, 'current')
     },
     get fastShade() { return st.fastShadeOn },
     set fastShade(v: boolean) {
