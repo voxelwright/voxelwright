@@ -149,7 +149,7 @@ def prism(m, p):
     if s == 'prof':
         y, d, n = np.asarray(p['y']), np.asarray(p['d']), len(p['y'])
         v = np.r_[np.c_[np.full(n, a0), y, d], np.c_[np.full(n, a1), y, d]]
-        return v, [[i, n + i, n + i + 1, i + 1] for i in range(n - 1)] + [list(range(n))[::-1], list(range(n, 2 * n)), [0, n - 1, 2 * n - 1, n]]
+        return v, [[i, n + i, n + i + 1, i + 1] for i in range(n - 1)] + [list(range(n)), list(range(n, 2 * n))[::-1], [0, n - 1, 2 * n - 1, n]]
     e = np.array([[p['a'][i], p['y'][i], p['d'][i]] for i in (0, 1)])
     w = (e[1] - e[0]) / max(np.linalg.norm(e[1] - e[0]), 1e-9)
     u = np.cross(w, [0, 0, 1.] if abs(w[2]) < .9 else [1., 0, 0])

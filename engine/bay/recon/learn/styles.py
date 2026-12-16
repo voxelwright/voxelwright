@@ -185,7 +185,7 @@ class House:
             if r.random() < .6:
                 for _ in range(int(r.integers(1, 5))):
                     x, y, z = r.uniform(a0, a1), hi - r.uniform(.3, .9), r.uniform(.5, deep - .3)
-                    m.box(x - .07, x + .07, y, y + .14, d - z - .07, d - z + .07, None, 'lit', (6, 4.5, 2.6))
+                    m.box(x - .07, x + .07, y, y + .14, d - z - .07, d - z + .07, None, 'lit', (14, 10, 6))
             return out
         q = r.random()
         if q < .4:
@@ -517,11 +517,11 @@ class House:
                 m.box(b0, b1, trans, top, d, d, 'glass', 'glass', DARK)
                 m.box(b0, b1, top - .05, top, d - .03, d + .03, 'frame', 'gloss', self.sash)
                 self.lights(m, b0, b1, trans, top, int((b1 - b0) / r.uniform(.2, .6)), 1, d, .035)
-            for _ in range(int(r.integers(0, 4))):
+            for i in range(int(r.integers(0, 4))):
                 x, y = r.uniform(b0 + .1, max(b1 - .6, b0 + .11)), r.uniform(bulk + .1, max(trans - .9, bulk + .11))
                 im = self.atlas.add(poster(r)) if x + .4 < b1 and y + .55 < trans else None
                 if im:
-                    m.box(x, x + .4, y, y + .55, d + .004, d + .004, 'sign', 'image', (.5, .5, .5), im=im)
+                    m.box(x, x + .4, y, y + .55, d + .004 + .003 * i, d + .004 + .003 * i, 'sign', 'image', (.5, .5, .5), im=im)
         if r.random() < .8:
             self.sign(m, a0 + .08, a1 - .08, top + .06, y1 - .06, 0, r.uniform(.03, .15))
         if r.random() < .35:
@@ -556,8 +556,9 @@ def line(width, bays=(), back=4.):
             p.append((a0, 0))
             tag.append('flat')
         if shape == 'round':
-            c, half, n = (a0 + a1) / 2, (a1 - a0) / 2, max(6, int((a1 - a0) / .35))
-            for t in np.linspace(np.pi, 0, n + 1)[1:]:
+            c, half = (a0 + a1) / 2, (a1 - a0) / 2
+            n = max(3, int((a1 - a0) / .85))      # flat panes between narrow piers, as round bays are built
+            for t in np.pi * (1 - np.cumsum([.14] + [.72, .28] * (n - 1) + [.72, .14]) / n):
                 p.append((c + half * np.cos(t), deep * np.sin(t) if t > 1e-9 else 0))
                 tag.append('round')
         else:
@@ -589,8 +590,8 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
             if t == 'side' or f in skip:
                 continue
             if t == 'round':
-                if w > .5 and f % 2 or w > .75:
-                    h.window(m, a0 + .07, a1 - .07, y + sill, y + sill + tall, 'hung' if h.win != 'case' else 'case', case=0, hood='none', deep=.5)
+                if w > .45:
+                    h.window(m, a0 + .04, a1 - .04, y + sill, y + sill + tall, 'hung' if h.win != 'case' else 'case', case=0, hood='none', deep=.5)
             elif t == 'cheek':
                 if w > .62:
                     k = min(h.case, (w - .42) / 2)

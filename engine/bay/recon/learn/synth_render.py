@@ -117,7 +117,7 @@ def material(name, atlas):
         return m
     if name in ('room', 'lit'):
         a = n('ShaderNodeBsdfDiffuse', shade(col, span(noise(3.), .5, 1.2)))
-        e = n('ShaderNodeEmission', col, .05 if name == 'room' else 1.1)
+        e = n('ShaderNodeEmission', col, .03 if name == 'room' else .38)
         n.set(out.inputs[0], n('ShaderNodeAddShader', a.outputs[0], e.outputs[0]).outputs[0])
         return m
     b = n('ShaderNodeBsdfPrincipled')

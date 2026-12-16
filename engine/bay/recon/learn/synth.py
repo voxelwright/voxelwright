@@ -1,6 +1,7 @@
 """Makes sheets (sheets.py) of streets that never stood: real geometry, photographed the way our cameras do, with exact answers.
 
     synth.py run FIRST LAST --out DIR [--blender PATH] [--samples 48] [--exact] [--keep]
+    synth.py wall DIR OUT.png REAL.png ...   # twelve synthetic views beside twelve real ones from unroll.py
     synth.py overlay SHEET.npz OUT.png   # the edges of `kind` over a view; use sheets made with --exact
 
 One seed is one front (styles.py) between neighbours, across from other fronts, with a street before it. It gives one
@@ -88,21 +89,24 @@ class Street:
         for _ in range(6):
             a, h = r.uniform(0, 6.3), r.uniform(stem, high * .7)
             self.rod((x, h, d), (x + span * .7 * np.cos(a), h + r.uniform(.5, 1.6), d + span * .7 * np.sin(a)), .035, 'bark', tint(r, (95, 80, 68)))
-        blobs = np.c_[r.normal(0, .42, 22) * span, r.uniform(0, 1, 22), r.normal(0, .42, 22) * span]
-        size = r.uniform(.35, .75, 22)
-        n = int(r.integers(5000, 11000))
-        b = r.integers(0, 22, n)
+        k = int(r.integers(30, 60))
+        q = r.normal(size=(k, 3))
+        q *= (r.uniform(.25, 1, k) ** .5 / np.linalg.norm(q, axis=1))[:, None]
+        tall = (high - stem) / 2
+        blobs, size = q * [span, tall, span] + [x, stem + tall + .2, d], r.uniform(.3, .62, k)
+        n = int(r.integers(14000, 30000))
+        b = r.integers(0, k, n)
         q = r.normal(size=(n, 3))
-        q *= (size[b] * r.uniform(.55, 1, n) / np.linalg.norm(q, axis=1))[:, None]
-        c = np.c_[x + blobs[b, 0], stem + .5 + blobs[b, 1] * (high - stem - .8), d + blobs[b, 2]] + q
+        q *= (size[b] * r.uniform(.5, 1.15, n) / np.linalg.norm(q, axis=1))[:, None]
+        c = blobs[b] + q
         u, w = r.normal(size=(2, n, 3))
         u /= np.linalg.norm(u, axis=1)[:, None]
         w -= (w * u).sum(1)[:, None] * u
         w /= np.linalg.norm(w, axis=1)[:, None]
-        s = r.uniform(.05, .11, n)[:, None]
-        v = np.stack([c - u * s, c - w * s * .5, c + u * s, c + w * s * .5], 1)
+        s = (r.uniform(.03, .065) * r.uniform(.7, 1.3, n))[:, None]
+        v = np.stack([c - u * s, c - w * s * .45, c + u * s, c + w * s * .45], 1)
         leaf = np.array(pick(r, [(70, 95, 45), (55, 80, 45), (95, 110, 55), (80, 100, 70), (110, 95, 45)]), float)
-        col = np.array([lin(np.clip(leaf * f, 0, 255)) for f in np.linspace(.7, 1.35, 8)])[r.integers(0, 8, n)]
+        col = np.array([lin(np.clip(leaf * f, 0, 255)) for f in np.linspace(.7, 1.35, 8)])[(r.integers(0, 4, n) + b % 5)]
         self.mesh.many(self.place(v.reshape(-1, 3)), n, MAT['leaf'], col)
 
     def car(self, x, d, side=1):
@@ -164,6 +168,34 @@ class Street:
         self.lathe(x, d, [(.05, h * .85), (.09, h * .9), (.1, h * .95), (.06, h)], 'paint', skin)
         if r.random() < .8:
             self.lathe(x, d - .02, [(.1, h * .93), (.115, h * .96), (.07, h * 1.015), (0, h * 1.02)], 'paint', tint(r, pick(r, [(30, 22, 18), (60, 40, 28), (190, 160, 110), (40, 60, 90)])))
+
+    def thing(self, x, d):
+        """A bin, a wheeled bin, a news box, a utility box, a bicycle rack or a board on the pavement."""
+        r, k = self.r, self.r.integers(5)
+        if k == 0:
+            c = tint(r, (45, 62, 52))
+            self.lathe(x, d, [(.27, 0), (.3, .1), (.3, .85), (.33, .87), (.33, .95), (.2, 1.08)], 'gloss', c, 14)
+        elif k == 1:
+            for i, c in enumerate([(40, 70, 120), (45, 95, 60), (45, 45, 48)][:int(r.integers(1, 4))]):
+                a, c = x + i * .68, tint(r, c)
+                self.poly([(a + .05, .08), (a + .5, .08), (a + .58, .95), (a, .95)], d - .6, d, 'gloss', c)
+                self.poly([(a - .02, .95), (a + .6, .95), (a + .56, 1.06), (a + .02, 1.06)], d - .64, d + .04, 'gloss', tuple(.7 * v for v in c))
+        elif k == 2:
+            for i in range(int(r.integers(1, 5))):
+                c = tint(r, pick(r, LOUD))
+                self.box(x + i * .5, x + i * .5 + .44, .35, 1.2, d - .4, d, 'gloss', c)
+                self.box(x + i * .5 + .05, x + i * .5 + .39, .75, 1.12, d, d + .005, 'mirror', (.03, .03, .03))
+                self.rod((x + i * .5 + .22, 0, d - .2), (x + i * .5 + .22, .4, d - .2), .04, 'metal', (.1, .1, .1))
+        elif k == 3:
+            c = tint(r, (150, 155, 145))
+            self.box(x, x + .9, 0, 1.35, d - .5, d, 'metal', c)
+            self.box(x + .44, x + .46, .1, 1.28, d, d + .004, 'paint', tuple(.3 * v for v in c))
+        else:
+            t = np.linspace(0, np.pi, 9)
+            q = np.c_[x + .35 * np.cos(t), .55 + .35 * np.sin(t)]
+            q = np.r_[[[x + .35, 0]], q, [[x - .35, 0]]]
+            for i in range(len(q) - 1):
+                self.rod((*q[i], d), (*q[i + 1], d), .025, 'metal', lin(120, 122, 125))
 
     def parklet(self, x, d, w):
         r = self.r
@@ -306,9 +338,8 @@ def build(seed):
         s.post(r.uniform(-8, W + 8), walk - r.uniform(.25, .6))
     for _ in range(int(r.poisson(2))):
         s.person(r.uniform(-6, W + 6), r.uniform(.6, walk - .4))
-    for _ in range(int(r.integers(0, 3))):      # bins and boxes at the kerb
-        x, c = r.uniform(-4, W + 4), tint(r, pick(r, [(40, 60, 50), (50, 52, 55), (30, 70, 120), (190, 70, 40)]))
-        s.box(x, x + r.uniform(.4, .6), 0, r.uniform(.9, 1.25), walk - .9, walk - .4, 'gloss', c)
+    for _ in range(int(r.integers(0, 4))):      # what stands at the kerb
+        s.thing(r.uniform(-4, W + 4), walk - r.uniform(.45, .9))
     s.wires()
     s.done()
     # the drive
@@ -600,6 +631,28 @@ def overlay(path, to):
     cv2.imwrite(to, img[..., ::-1])
 
 
+def wall(folder, real, to, high=420, wide=760):
+    """Twelve synthetic views beside twelve real ones, the same metres to a pixel, synthetic on the left."""
+    def tile(img):
+        on = np.flatnonzero(img.any((0, 2)))
+        img = img[:, on[0]:on[-1] + 1] if len(on) else img
+        x = max(0, (img.shape[1] - wide) // 2)
+        img = img[-high:, x:x + wide]
+        return np.pad(img, ((high - img.shape[0], 6), (0, wide - img.shape[1] + 6), (0, 0)), constant_values=90)
+    mine, r = [], np.random.default_rng(1)
+    for p in sorted(pathlib.Path(folder).glob('*.npz')):
+        with np.load(p) as f:
+            s = {k: f[k] for k in ('rgb', 'seen', 'ray')}
+        v = int(r.integers(len(s['rgb']))) if r.random() < .5 else best(s)
+        img = s['rgb'][v if s['seen'][v].mean() > .25 else best(s)]
+        if img.shape[0] > 250:
+            mine.append(tile(cv2.resize(img, None, fx=.625, fy=.625, interpolation=cv2.INTER_AREA)[..., ::-1]))      # unroll.py's 2 cm a pixel
+    mine = [mine[i] for i in r.permutation(len(mine))[:12]]
+    real = [tile(cv2.imread(p)) for p in real[:12]]
+    rows = [np.hstack(q[i:i + 2]) for q in (mine, real) for i in range(0, 12, 2)]
+    cv2.imwrite(to, np.hstack([np.vstack(rows[:6]), np.full((rows[0].shape[0] * 6, 30, 3), 255, np.uint8), np.vstack(rows[6:])]))
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='what', required=True)
@@ -616,5 +669,9 @@ if __name__ == '__main__':
     q = sub.add_parser('overlay')
     q.add_argument('sheet')
     q.add_argument('to')
+    q = sub.add_parser('wall')
+    q.add_argument('folder')
+    q.add_argument('to')
+    q.add_argument('real', nargs='+')
     a = ap.parse_args()
-    run(a) if a.what == 'run' else overlay(a.sheet, a.to)
+    {'run': lambda: run(a), 'overlay': lambda: overlay(a.sheet, a.to), 'wall': lambda: wall(a.folder, a.real, a.to)}[a.what]()
