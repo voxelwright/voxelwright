@@ -3,15 +3,16 @@
 //
 //   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>]
 //
-// The car is what the workbench bake wrote (`<workbench dir>/suv.json`): its JSON and every content-named sidecar it
-// names (`<sha256>.hms`, `<sha256>.png`), each checked against its name, copied to `car/`. Provenance and the bake's
-// other files stay behind: they are the workshop's. deploy/studio.mjs publishes the folder for one commit.
+// The car is a record from an SF release's `cars/` folder: its JSON and every content-named sidecar it names
+// (`<sha256>.bin`, `.hms`, `.png`), each checked against its name, copied to `car/`. A full mesh car's own wheel goes
+// to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.mjs publishes the folder for one commit.
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { bundlePage } from '../sf/bundle.mjs'
+import { factoryAssets } from '../sf/factory-car.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -40,11 +41,11 @@ export function copyRadioIcons(out) {
   }
 }
 
-/** Every content-named sidecar a baked car's JSON names, wherever in it (heroMesh, heroLod1, subMeshes, the mask). */
+/** Every content-named sidecar a car's JSON names, wherever in it (husk, heroMesh, heroLod1, subMeshes, the mask). */
 export function carSidecars(doc) {
   const found = new Set()
   const walk = (v) => {
-    if (typeof v === 'string') { if (/^[0-9a-f]{64}\.(hms|png)$/.test(v)) found.add(v) }
+    if (typeof v === 'string') { if (/^[0-9a-f]{64}\.(bin|hms|png)$/.test(v)) found.add(v) }
     else if (Array.isArray(v)) v.forEach(walk)
     else if (v && typeof v === 'object') Object.values(v).forEach(walk)
   }
@@ -52,14 +53,20 @@ export function carSidecars(doc) {
   return [...found].sort()
 }
 
-/** Copies a baked car's JSON and its sidecars into `dir`, each sidecar checked against the hash it is named by. */
-export function copyCar(carJson, dir) {
-  const doc = JSON.parse(readFileSync(carJson, 'utf8'))
+/**
+ * Copies a car's JSON and its sidecars into `dir`, each sidecar checked against the hash it is named by, and its wheel
+ * into `wheels`. A bus or tram keeps the body a player drives in `drive` (factory-car.mjs): the stage shows that one.
+ */
+export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
+  const source = JSON.parse(readFileSync(carJson, 'utf8'))
+  const { drive, ...record } = source
+  const doc = drive ? { ...record, ...drive, looks: [] } : source
   if (!doc.body || !doc.size || !doc.motor) throw new Error(`${carJson} is not a baked car (no body, size or motor)`)
   mkdirSync(dir, { recursive: true })
   const name = basename(carJson)
-  copyFileSync(carJson, join(dir, name))
-  const files = carSidecars(doc)
+  writeFileSync(join(dir, name), JSON.stringify(doc))
+  const wheel = factoryAssets(dirname(carJson), basename(name, '.json'), source).find((a) => a.wheel)
+  const files = carSidecars({ ...doc, husk: { ...doc.husk, wheel: undefined } })
   for (const file of files) {
     const from = join(dirname(carJson), file)
     if (!existsSync(from)) throw new Error(`${name} names ${file}, which is not beside it`)
@@ -67,7 +74,15 @@ export function copyCar(carJson, dir) {
     if (createHash('sha256').update(bytes).digest('hex') !== file.slice(0, 64)) throw new Error(`${file} does not hash to its name`)
     writeFileSync(join(dir, file), bytes)
   }
-  return { file: name, name: doc.name ?? name.replace(/\.json$/, ''), sidecars: files.length }
+  if (wheel) {
+    const bytes = readFileSync(wheel.file)
+    if (createHash('sha256').update(bytes).digest('hex') !== wheel.sha256) throw new Error(`${wheel.name} does not hash to its name`)
+    mkdirSync(wheels, { recursive: true })
+    writeFileSync(join(wheels, wheel.name), bytes)
+  }
+  const title = doc.name ?? name.replace(/\.json$/, '')
+  return { file: name, name: title[0].toUpperCase() + title.slice(1), sidecars: files.length,
+    ...(doc.husk ? { pack: doc.husk.desktop.url, phonePack: doc.husk.phone.url } : {}) }
 }
 
 async function main() {
@@ -85,10 +100,12 @@ async function main() {
   mkdirSync(out, { recursive: true })
   copyRadioIcons(out)
   const { bundleCount, entryFiles } = await bundlePage({ root, out, esbuild, extra: { podium: 'page/podium.ts' }, fail })
+  cpSync(join(root, 'page/wheels'), join(out, 'assets/wheels'), { recursive: true })
   const cars = carFiles.map((source, i) => {
     const dir = i === 0 ? 'car' : `car/${i + 1}`
-    const made = copyCar(source, join(out, dir))
-    return { car: `${dir}/${encodeURIComponent(made.file)}`, carName: made.name }
+    const made = copyCar(source, join(out, dir), join(out, 'assets/wheels'))
+    return { car: `${dir}/${encodeURIComponent(made.file)}`, carName: made.name,
+      ...(made.pack ? { pack: `${dir}/${made.pack}`, phonePack: `${dir}/${made.phonePack}` } : {}) }
   })
 
   const page = readFileSync(join(root, 'page/index.html'), 'utf8')
@@ -96,7 +113,6 @@ async function main() {
   if (!page.includes(script)) fail('page/index.html no longer loads /games/voxels-world/places/sf/client.ts as its one script: change the build')
   const record = { commit, branch, subject, date, ...cars[0], cars }
   cpSync(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'), { recursive: true })
-  cpSync(join(root, 'page/wheels'), join(out, 'assets/wheels'), { recursive: true })
   cpSync(join(root, 'page/brands'), join(out, 'page/brands'), { recursive: true })
   const loader = readFileSync(join(root, 'podium/loading.html'), 'utf8')
   const html = page

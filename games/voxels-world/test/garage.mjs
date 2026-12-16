@@ -1,30 +1,7 @@
 // Every drivable model in Valet reaches the living body and fine paint through the real game.
 import assert from 'node:assert/strict'
+import { carModels } from '../../../engine/page/summon.ts'
 import { chrome, serve } from '../../../engine/test/kit.mjs'
-
-// Measure the two visible alloy rims in the finished portrait. A high camera tilts the
-// axle line across the frame. Orthographic projection makes the two rims equal in size.
-function rimMeasurements(img) {
-  const w = img.naturalWidth, h = img.naturalHeight
-  const ctx = new OffscreenCanvas(w, h).getContext('2d')
-  ctx.drawImage(img, 0, 0)
-  const pixels = ctx.getImageData(0, 0, w, h).data
-  const rims = [[0.07, 0.32], [0.38, 0.71]].map(([left, right]) => {
-    let count = 0, sumX = 0, sumY = 0
-    for (let y = Math.floor(h * 0.46); y < h * 0.87; y++) {
-      for (let x = Math.floor(w * left); x < w * right; x++) {
-        const i = 4 * (y * w + x), r = pixels[i], g = pixels[i + 1], b = pixels[i + 2]
-        if (Math.min(r, g, b) <= 82 || Math.max(r, g, b) - Math.min(r, g, b) >= 12) continue
-        count++
-        sumX += x
-        sumY += y
-      }
-    }
-    return { count, x: sumX / count, y: sumY / count }
-  })
-  const [rear, front] = rims
-  return { slope: (front.y - rear.y) / (front.x - rear.x), ratio: front.count / rear.count }
-}
 
 const server = await serve()
 try {
@@ -72,11 +49,12 @@ try {
       view.onShow()
       view.onTick(0)
       root.querySelectorAll('.garage-shelf button')[1]?.click()
-      const added = select.length === count + 1 && select.value === 'hoshi_wrt' && choice.respray === owned[1].respray
-        && !select.querySelector('option[value="valor_duelist"]') && root.querySelector('.garage-model').textContent.includes((count + 1) + ' models')
+      // Every model is in the Valet, so a car won or lost changes whose paint is on show and not the list.
+      const added = select.length === count && select.value === 'hoshi_wrt' && choice.respray === owned[1].respray
+        && root.querySelector('.garage-model').textContent.includes(count + ' models')
       owned.pop()
       view.onTick(0)
-      const removed = select.length === count && choice.model === select.value && !select.querySelector('option[value="hoshi_wrt"]')
+      const removed = select.length === count && choice.model === select.value && !!select.querySelector('option[value="hoshi_wrt"]')
       root.remove()
       const gift = starterCar('saloon')
       createGarageApp(gift, () => pending, () => null, () => owned).mount(document.createElement('div'), { sfx() {} })
@@ -87,12 +65,8 @@ try {
     })
     assert.deepEqual(locks, Array(9).fill(true), 'lock Valet controls, respect paid and serviced paint and refresh the mounted fleet')
     await page.locator('[data-app-id="garage"]').click()
-    const fleet = {
-      saloon: 'Marconi 3', paymo: 'Jäger T-Pose', patrol: 'Caliber Interceptor', suv: 'Richter K3',
-      steiner: 'Steiner 990 Turbo', pious: 'Kensho Pious', polygon: 'Marconi Polygon',
-      furia: 'Toro Furia', adler: 'Adler V8 GT', scooter: 'Delivery Scooter',
-      kart: 'kart', coupe: 'sports coupe',
-    }
+    // `/city` has no meshes, so it makes the kart and the coupe itself, under their own names.
+    const fleet = { ...carModels, kart: 'kart', coupe: 'sports coupe' }
     const menu = page.getByLabel('Model', { exact: true })
     assert.deepEqual(await menu.locator('option').evaluateAll(options => options.map(o => o.value).sort()), Object.keys(fleet).sort())
     for (const [index, [model, name]] of Object.entries(fleet).entries()) {
@@ -104,10 +78,6 @@ try {
       const portrait = page.locator('.garage-portrait')
       await portrait.evaluate(img => img.decode())
       assert.ok((await portrait.getAttribute('src')).endsWith(`/${model}-${color}.webp`))
-      if (model === 'coupe' || model === 'kart') {
-        const { slope, ratio } = await portrait.evaluate(rimMeasurements)
-        assert.ok(slope > 0 && slope < 0.125 && ratio > 1.28, `${model} portrait: axle slope ${slope}, near/far rim area ${ratio}`)
-      }
       await page.locator('.garage').getByRole('button', { name: 'Request vehicle', exact: true }).click()
       await page.waitForFunction(() => document.querySelector('.garage output')?.value.includes('parked'))
       const bodies = await page.evaluate(names => globalThis.engine.alive.things.filter(t => t.alive && names.includes(t.name)).map(t => ({

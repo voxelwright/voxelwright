@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { furnish, leather } from '../sf/interior-kit.mjs'
 import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
+import { decodeCoarseRuns, encodeCoarseRuns } from '../sf/coarse-core.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../sf/husk-bindings.mjs'
 import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, normalsFromPng, packHusk, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
@@ -1274,8 +1275,10 @@ const faceSet = (index) => {
     mkdirSync(lib)
     writeFileSync(join(lib, 'index.json'), JSON.stringify({ version: 1, cars: [] }))
     writeFileSync(join(dir, 'car-meta.json'), JSON.stringify({ id: 'tourer', title: 'Tourer' }))
-    writeFileSync(join(dir, 'tourer.json'), JSON.stringify({ coreFrom: 'mesh', kind: 'car', size: [46, 14, 18],
-      body: { runs: 'sample' }, variants: [], motor: { front: 0 }, eye: [20, 10, 5], seats: [[20, 5, 5]] }))
+    const cells = 46 * 14 * 18, foot = { at: [9, 3.3, 2], reach: 5.5 }
+    const tourer = { coreFrom: 'mesh', kind: 'car', size: [46, 14, 18], body: { ...encodeCoarseRuns(new Uint16Array(cells).fill(652)), roles: [] },
+      variants: [], motor: { front: 0, feet: [foot] }, eye: [20, 10, 5], seats: [[20, 5, 5]] }
+    writeFileSync(join(dir, 'tourer.json'), JSON.stringify(tourer))
     writeFileSync(join(dir, 'tourer.bin'), packBytes)
     assert.throws(() => addFactoryCar(lib, scratch, 'tourer'), /tourer.phone.bin/)
     assert.throws(() => checkEntry(legacyPack.header), /Missing driver door/)
@@ -1300,6 +1303,27 @@ const faceSet = (index) => {
     assert.throws(() => factoryAssets(lib, 'tourer', { husk: { ...saved.husk, wheel: {} } }), /Invalid wheel/)
     assert.deepEqual(assets.map(a => a.name), ['tourer.bin', 'tourer.phone.bin'])
     for (const asset of assets) checkEntry(inspectHuskPackFile(asset.name, readFileSync(asset.file)).header)
+    const kept = decodeCoarseRuns(saved.body, cells)
+    assert.ok(kept.subarray(0, 46 * 18).every((k) => k === 0) && kept.subarray(46 * 18).every((k) => k === 652), 'only the row on the road is emptied')
+
+    // A bus on its route keeps its motorless record, and takes the mesh and a driving core beside it. It needs no front doors.
+    const closed = [['bus.bin', packBytes], ['bus.phone.bin', phoneBytes]]
+    mkdirSync(join(scratch, 'bus'))
+    for (const [name, bytes] of closed) writeFileSync(join(scratch, 'bus', name), bytes)
+    writeFileSync(join(scratch, 'bus', 'car-meta.json'), JSON.stringify({ id: 'bus', title: 'City bus' }))
+    writeFileSync(join(scratch, 'bus', 'bus.json'), JSON.stringify({ ...tourer, kind: 'bus' }))
+    const route = { name: 'city bus', kind: 'bus', size: [120, 30, 25], looks: [{ per: 8 }], variants: [{ name: 'red' }] }
+    writeFileSync(join(lib, 'bus.json'), JSON.stringify(route))
+    listing.cars.push({ id: 'bus' })
+    writeFileSync(join(lib, 'index.json'), JSON.stringify(listing))
+    addFactoryCar(lib, scratch, 'bus')
+    const bus = JSON.parse(readFileSync(join(lib, 'bus.json')))
+    assert.equal(bus.motor, undefined, 'a motor would take the bus off its route')
+    assert.deepEqual([bus.name, bus.size, bus.looks], [route.name, route.size, route.looks])
+    assert.deepEqual([bus.drive.size, bus.drive.motor.front, bus.drive.husk], [tourer.size, 0, undefined])
+    assert.match(bus.husk.desktop.url, /^[a-f0-9]{64}\.bin$/)
+    writeFileSync(join(scratch, 'bus', 'bus.json'), JSON.stringify({ ...tourer, kind: 'car' }))
+    assert.throws(() => addFactoryCar(lib, scratch, 'bus'), /is a bus in the release, not a car/)
     ok('one reviewed car keeps its core, mobile and desktop door ranges in the release library')
   } finally { rmSync(scratch, { recursive: true, force: true }) }
   assert.ok(phoneDoorPack.header.doors?.fl, 'phone variant retains header.doors.fl')

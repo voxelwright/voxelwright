@@ -55,6 +55,30 @@ export function encodeCoarseRuns(cells) {
   return { palette: kinds, runs: Buffer.from(bytes).toString('base64') }
 }
 
+/**
+ * Empties the lowest row of a body whose box stands on the road, and says how many cells that was. Wheels carry such a
+ * body, so a lip or sill in that row has no clearance: it scrapes when the body rolls and throws the car into a spin
+ * (#1861). Grids run x, then z, then y, so the row is the first `w * d` cells.
+ */
+export function clearRoad(record) {
+  const [w, h, d] = record.size
+  const clearance = Math.min(...record.motor.feet.map((f) => f.reach * (1 - SUSPENSION_SAG) - f.at[1]))
+  if (clearance >= 0.25) return 0
+  const cells = decodeCoarseRuns({ runs: record.body.runs, palette: record.body.palette.map((_, i) => i) }, w * h * d)
+  let gone = 0
+  for (let i = 0; i < w * d; i++) if (cells[i]) { cells[i] = 0; gone++ }
+  if (!gone) return 0
+  const bytes = []
+  for (let i = 0; i < cells.length;) {
+    let j = i + 1
+    while (j < cells.length && cells[j] === cells[i]) j++
+    leb(bytes, j - i); leb(bytes, cells[i])
+    i = j
+  }
+  record.body.runs = Buffer.from(bytes).toString('base64')
+  return gone
+}
+
 /** Decodes `{ palette, runs }` back into a `Uint16Array` of length `expectedLen`. */
 export function decodeCoarseRuns(r, expectedLen) {
   if (!r || typeof r.runs !== 'string' || !Array.isArray(r.palette)) {
@@ -447,6 +471,7 @@ export function buildCoarseCoreRecordFromAssembled({
     variants,
     coreFrom: 'mesh',
   }
+  clearRoad(record)
 
   return {
     record,

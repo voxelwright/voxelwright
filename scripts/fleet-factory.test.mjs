@@ -2,24 +2,21 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { compareReplacement, fleetInventory } from './fleet-factory.mjs'
 
-test('distinct targets include non-Valet transit, hidden cars and starter placeholders', () => {
-  const records = { bus: { kind: 'bus' }, rove: { heroMesh: {} }, patrol: { heroMesh: {} }, saloon: {}, furia: {} }
-  const rows = fleetInventory(records, { saloon: 'Marconi 3', scooter: 'Delivery Scooter', kart: 'Kart', coupe: 'Coupe' },
-    [{ id: 'marconi_3' }, { id: 'caliber_hawk' }, { id: 'toro_furia_60' }],
-    { valor_duelist: { body: 'patrol' }, saloon: { body: 'saloon' } })
+test('distinct targets include non-Valet transit, and the police car is not the Caliber Hawk', () => {
+  const records = { bus: { kind: 'bus' }, rove: { heroMesh: {} }, patrol: { heroMesh: {} }, caliber_hawk: {}, saloon: {}, furia: {} }
+  const rows = fleetInventory(records, { saloon: 'Marconi 3', kart: 'Kart' },
+    [{ id: 'marconi_3' }, { id: 'caliber_hawk' }, { id: 'toro_furia_60' }])
   const cars = Object.fromEntries(rows.map(r => [r.target, r]))
-  assert.equal(rows.length, 10)
+  assert.equal(rows.length, 8)
   assert.equal(cars.marconi_3.source, 'saloon')
   assert.equal(cars.marconi_3.valet, true)
   assert.equal(cars.marconi_3.catalog, true)
-  assert.equal(cars.caliber_hawk.source, 'patrol')
-  assert.equal(cars.valor_duelist.starterBody, 'patrol')
-  assert.equal(cars.valor_duelist.format, 'missing')
+  assert.equal(cars.patrol.source, 'patrol')
+  assert.equal(cars.caliber_hawk.source, 'caliber_hawk')
   assert.equal(cars.toro_furia_classic.source, 'furia')
   assert.equal(cars.toro_furia_60.format, 'missing')
-  assert.equal(cars.kensho_rove.hidden, true)
   assert.equal(cars.bus.format, 'cells')
-  for (const id of ['kart', 'scooter', 'coupe']) assert.equal(cars[id].format, 'procedural')
+  assert.equal(cars.kart.format, 'missing')
 })
 
 test('a single device pack, missing wheel or stale Valet entry cannot count as a paired build', () => {
@@ -34,7 +31,7 @@ test('a single device pack, missing wheel or stale Valet entry cannot count as a
 })
 
 test('a new release ID alongside its previous body requires reconciliation', () => {
-  assert.throws(() => fleetInventory({ patrol: {}, caliber_hawk: {} }), /Multiple release bodies/)
+  assert.throws(() => fleetInventory({ rove: {}, kensho_rove: {} }), /Multiple release bodies/)
 })
 
 function drivingRecord() {
@@ -64,16 +61,16 @@ test('a replacement may move its anchors and change its wheels but may not swap 
     foot.at[0] += 0.1
     foot.drives = !foot.steers
   }
-  assert.deepEqual(compareReplacement({ patrol: live }, 'caliber_hawk', draft), [])
+  assert.deepEqual(compareReplacement({ rove: live }, 'kensho_rove', draft), [])
   for (const foot of draft.motor.feet) foot.drives = foot.steers
-  assert.deepEqual(compareReplacement({ patrol: live }, 'caliber_hawk', draft), ['frontAxle', 'rearAxle'])
+  assert.deepEqual(compareReplacement({ rove: live }, 'kensho_rove', draft), ['frontAxle', 'rearAxle'])
 })
 
 test('a borrowed starter, a transit body and a malformed core cannot pass as a driving replacement', () => {
-  const records = { patrol: drivingRecord(), trolley: { kind: 'trolley' } }
+  const records = { rove: drivingRecord(), trolley: { kind: 'trolley' } }
   const candidate = drivingRecord()
   assert.throws(() => compareReplacement(records, 'valor_duelist', candidate), /No pinned replacement/)
   assert.throws(() => compareReplacement(records, 'trolley', candidate), /four-wheel/)
   delete candidate.motor.feet[0].steers
-  assert.throws(() => compareReplacement(records, 'caliber_hawk', candidate), /Invalid seat or wheel anchors/)
+  assert.throws(() => compareReplacement(records, 'kensho_rove', candidate), /Invalid seat or wheel anchors/)
 })

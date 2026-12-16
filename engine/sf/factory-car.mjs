@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
+import { clearRoad } from './coarse-core.mjs'
 import { HUSK_ANIM_ID } from '../page/husk-car.ts'
 import { isValidWheelId } from '../page/wheel-pack.ts'
 
@@ -54,6 +55,8 @@ export function addFactoryCar(lib, garage, id) {
     if (DOORED.has(record.kind)) checkEntry(header)
     return keep(bytes)
   }
+  // A core built before this rule still has cells on the road.
+  clearRoad(record)
   record.name = meta.title || id
   record.husk = { desktop: pack('.bin'), phone: pack('.phone.bin') }
   if (wheel) {

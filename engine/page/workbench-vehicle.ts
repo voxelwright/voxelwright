@@ -357,7 +357,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const counts = deps.previewPaint && doc.heroMesh ? new Uint32Array((primaryLook?.palette ?? doc.body.palette).length) : undefined
       const spawned = await spawnDoc(doc, spec, variantIdx, detailId, host, null, counts)
 
-      // Resolve the lazy mesh analysis during showroom preload, before the visitor can select this car.
+      // Resolve the lazy mesh analysis while the car loads, before a visitor sees it.
       if (deps.previewPaint) void spawned.primaryPiece?.hero?.skin.lampSources
 
       const frontAxis = (doc.motor.front ?? 0) & 3
@@ -386,12 +386,9 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         disposed: false,
       }
 
-      // Placement is asynchronous. Keep orbit and shot targets on the requested mark while
-      // the solver still reports the car in its previous bay.
-      let showroomX: number | undefined
       const getCenter = (): [number, number, number] => {
         const w = alive.where(st.thing)
-        if (w) return [showroomX ?? w.at[0], w.at[1], w.at[2]]
+        if (w) return [w.at[0], w.at[1], w.at[2]]
         const hulk = alive.chunks().find((c) => c.parentId === st.thing.id && c.cutKind === 4)
         if (hulk) return [hulk.piece.pos[0], hulk.piece.pos[1], hulk.piece.pos[2]]
         return [
@@ -410,8 +407,6 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         }
       }
 
-      const rest = alive.where(st.thing)
-      const stageX = rest ? rest.at[0] - (spec.at?.[0] ?? 0) : 0
       const handle: LoadedAssetHandle & { __state: VehicleInternalState } = {
         type: 'vehicle',
         id,
@@ -421,13 +416,6 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         yaw: spec.yaw ?? 0,
         boundsM: [doc.size[0] / 10, doc.size[1] / 10, doc.size[2] / 10],
         __state: st,
-
-        setShowroomX(x) {
-          const pose = alive.where(st.thing)
-          if (!pose) throw new Error(`Showroom vehicle unavailable: ${id}`)
-          showroomX = stageX + x
-          alive.place(st.thing, [showroomX, pose.at[1], pose.at[2]], pose.rot)
-        },
 
         inspectPieces(): readonly InspectablePiece[] {
           const out: InspectablePiece[] = []

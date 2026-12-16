@@ -340,7 +340,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       let huskView: HuskView | null = null
       let huskName = ''
       let huskLoad: Awaited<ReturnType<HuskView['load']>> | null = null
-      const ensureHusk = () => husk ??= (import(huskMod) as Promise<typeof import('../../../../../engine/page/husk-view.ts')>)
+      const ensureHusk = () => husk ??= ((podiumHost ? podiumHost.husk() : import(huskMod)) as Promise<typeof import('../../../../../engine/page/husk-view.ts')>)
         .then((m) => {
           const { device, march, format } = mesh
           return m.createHuskView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer, format)
@@ -361,7 +361,8 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         if (request !== meshRequest) return false
         huskView = h
         if (want !== huskName || reload) {
-          const loaded = await h.load(`/workbench/asset/husk/${want}.bin${reload ? `?t=${Date.now()}` : ''}`, () => request === meshRequest)
+          const url = podiumHost?.packUrl(want) ?? `/workbench/asset/husk/${want}.bin${reload ? `?t=${Date.now()}` : ''}`
+          const loaded = await h.load(url, () => request === meshRequest)
           if (request !== meshRequest) return false
           huskLoad = loaded
           accepted = undefined
@@ -483,8 +484,13 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
           await setSourceDisplay(true, sourceParam === '1' || sourceParam === 'true' ? 'full' : sourceParam)
         }
         if (huskWanted && setHuskDisplay) await setHuskDisplay(true, huskParam)
+        else if (podiumHost?.pack) await setHuskDisplay!(true, podiumHost.pack)
         await podiumHost?.ready(workbench, graphics)
-        if (podiumHost) {
+        if (podiumHost?.pack) {
+          // Its wheels are the last part to load, so the car is whole once they draw.
+          for (let waited = 0; waited < 10_000 && !workbench.huskWheelsDrawn!(); waited += 50) await new Promise((r) => setTimeout(r, 50))
+          podiumHost.pictured()
+        } else if (podiumHost) {
           const asset = workbench.status().asset as { heroMesh?: unknown }
           deps.setPodiumPicturePending(asset.heroMesh ? 'hero' : 'pieces')
         }

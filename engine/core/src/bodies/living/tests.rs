@@ -91,7 +91,7 @@ pub fn fast_car(bodies: &mut Bodies, low: [i32; 3], floor: usize) -> u32 {
     id
 }
 
-/// A streetcar's box (14.3 m by 3.1 m) with its running gear low down, as `engine/sf/fleet.mjs` `ROUTE_HANDLING` says.
+/// A streetcar's box (14.3 m by 3.1 m) with its running gear low down, as `engine/sf/fleet.mjs` `HANDLING` says.
 #[test]
 fn a_streetcar_stands_drives_and_turns() {
     let mut bodies = Bodies::new();

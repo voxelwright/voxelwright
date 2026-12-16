@@ -60,6 +60,21 @@ try {
     assert.throws(() => copyCar(join(bad, 'thing.json'), join(work, 'bad-out')), /not a baked car/)
   })
 
+  check('a full mesh car brings both packs and its wheel, and a bus stands as the body a player drives', () => {
+    const lib = join(work, 'lib'), made = {}
+    mkdirSync(lib)
+    const ref = (text) => { const b = Buffer.from(text), sha = sha256(b); writeFileSync(join(lib, `${sha}.bin`), b); return { url: `${sha}.bin`, sha256: sha } }
+    const husk = { desktop: ref('desktop pack'), phone: ref('phone pack'), wheel: ref('a wheel') }
+    const drive = { size: [4, 2, 2], body: { runs: '' }, motor: { wheels: { wheelId: 'bus_v1' } } }
+    writeFileSync(join(lib, 'bus.json'), JSON.stringify({ name: 'city bus', kind: 'bus', size: [9, 9, 9], body: { runs: 'route' }, looks: [{}], husk, drive }))
+    Object.assign(made, copyCar(join(lib, 'bus.json'), join(work, 'mesh'), join(work, 'mesh-wheels')))
+    assert.deepEqual(made, { file: 'bus.json', name: 'City bus', sidecars: 2, pack: husk.desktop.url, phonePack: husk.phone.url })
+    assert.deepEqual(readdirSync(join(work, 'mesh')).sort(), ['bus.json', husk.desktop.url, husk.phone.url].sort())
+    assert.equal(readFileSync(join(work, 'mesh-wheels', 'bus_v1.bin'), 'utf8'), 'a wheel')
+    const staged = JSON.parse(readFileSync(join(work, 'mesh', 'bus.json'), 'utf8'))
+    assert.deepEqual([staged.size, staged.motor, staged.looks, staged.drive], [drive.size, drive.motor, [], undefined])
+  })
+
   check('camera presets orbit around the car, land on the requested lens and retarget from the live eye', () => {
     const start = { x: 0, y: 0, z: 5, yaw: 0, pitch: 0, fov: 41 }
     const rear = shotTransition(start, [0, 0, 0], { lookOffset: [0, 0, 0], offset: [0, 0, -50], fov: 45 })

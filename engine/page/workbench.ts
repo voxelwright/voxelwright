@@ -228,8 +228,6 @@ export interface LoadedAssetHandle {
   origin: [number, number, number]
   yaw: number
   boundsM: [number, number, number]
-  /** Place a preloaded showroom car on its mark, or in its offstage bay (world cells). */
-  setShowroomX?(x: number): void
   emitLampLights?(sink: LocalLightSink, phases: number): void
   inspectHero?(): readonly HeroInstance[]
   inspectPieces(): readonly InspectablePiece[]
@@ -301,7 +299,6 @@ export interface AssetWorkbench {
   registerAdapter(adapter: AssetWorkbenchAdapter): void
   adapters(): string[]
   load(spec: AssetLoadSpec): Promise<Record<string, unknown>>
-  preloadShowroom(urls: string[], unavailable: (url: string, error: unknown) => void): Promise<(url: string) => void>
   hotSwap(spec: AssetLoadSpec): Promise<Record<string, unknown>>
   patchMaskAndSwap(opts: Record<string, unknown>): Promise<Record<string, unknown>>
   unload(): Promise<void>
@@ -1233,7 +1230,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   adapters.set('piece', createGenericPieceAdapter())
 
   let active: LoadedAssetHandle | null = null
-  const showroom = new Map<string, { asset: LoadedAssetHandle; spec: AssetLoadSpec; bay: number }>()
   let lastSpec: AssetLoadSpec | null = null
   let lastPick: AssetPickResult | null = null
   let lastScenario: string | null = null
@@ -1241,10 +1237,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
   let customSeq = 1
 
   const stageFloorCenter = (): [number, number, number] => {
-    if (showroom.size) {
-      const [x, y, z] = defaultStageAnchor(host, {})
-      return [x, y + 1, z]
-    }
     if (active) {
       const gx = active.origin[0]
       const gz = active.origin[2]
@@ -1587,10 +1579,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       return [...adapters.keys()]
     },
     async unload() {
-      for (const entry of showroom.values()) {
-        if (entry.asset !== active) await entry.asset.dispose()
-      }
-      showroom.clear()
       if (!active) return
       const cur = active
       active = null
@@ -1610,42 +1598,6 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       syncLightingRig()
       await nextFrames(2)
       return workbench.status()
-    },
-    async preloadShowroom(urls, unavailable) {
-      const adapter = adapters.get('vehicle')
-      if (!active?.setShowroomX || !lastSpec?.url || !adapter) throw new Error('The showroom needs an active vehicle')
-      const initial = lastSpec.url
-      const [, floor, z] = defaultStageAnchor(host, {})
-      // The solver keeps each suspension settled on the flat podium floor. Bays beyond the
-      // view range leave the stage clear while the meshes, wheels and paint stay resident.
-      const baySpacing = 32768
-      showroom.set(initial, { asset: active, spec: lastSpec, bay: baySpacing })
-      for (const url of urls) {
-        if (showroom.has(url)) continue
-        const bay = (showroom.size + 1) * baySpacing
-        const spec: AssetLoadSpec = { url, type: 'vehicle', provenanceUrl: '', at: [bay, floor + 1, z] }
-        try {
-          const asset = await adapter.load(spec, host)
-          showroom.set(url, { asset, spec, bay })
-        } catch (error) {
-          unavailable(url, error)
-        }
-      }
-      let selected = initial
-      return (url) => {
-        const next = showroom.get(url), previous = showroom.get(selected)
-        if (!next || !previous) throw new Error('The model is unavailable')
-        if (selected === url) return
-        previous.asset.setShowroomX!(previous.bay)
-        next.asset.setShowroomX!(0)
-        active = next.asset
-        lastSpec = next.spec
-        selected = url
-        lastPick = null
-        orbitState = null
-        syncLightingRig()
-        host.resetTaa?.()
-      }
     },
     async hotSwap(spec) {
       const savedPose = { x: host.pose.x, y: host.pose.y, z: host.pose.z, yaw: host.pose.yaw, pitch: host.pose.pitch }

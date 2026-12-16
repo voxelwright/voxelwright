@@ -7,15 +7,26 @@
 // them, loads `asset`, and calls `ready` once the workbench exists.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { RealmPage } from './realm-ui.ts'
+import { DEVICE } from './bay.ts'
 import { brandForBake, setBrandMark } from './brands.ts'
-
 import { podiumCamera, type PodiumCamera } from './podium-camera.ts'
 import type { AssetWorkbench } from './workbench.ts'
 
 export type PodiumGraphics = Required<NonNullable<RealmPage['graphics']>>
 
 /** What podium/build.mjs writes into the page: which build this is and where its car is. */
-export interface PodiumRecord {
+export interface PodiumCar {
+  /** The car's JSON, relative to the page. */
+  car: string
+  carName: string
+  /** A full mesh car's HSK1 packs (husk-pack.mjs), relative to the page. Cars without one draw the mesh their JSON names. */
+  pack?: string
+  phonePack?: string
+  /** Set when this visit failed to load it. */
+  unavailable?: boolean
+}
+
+export interface PodiumRecord extends PodiumCar {
   /** The commit this page's engine was built from (40 hex). */
   commit: string
   /** The branch it was published from. */
@@ -24,12 +35,8 @@ export interface PodiumRecord {
   subject: string
   /** When the commit was made (ISO 8601). */
   date: string
-  /** The car's baked JSON, relative to the page. */
-  car: string
-  /** The car's name (Richter K3). */
-  carName: string
   /** Models included in this build, in display order. Older records have only car and carName. */
-  cars?: { car: string; carName: string; unavailable?: boolean }[]
+  cars?: PodiumCar[]
 }
 
 export interface PodiumHost {
@@ -39,6 +46,11 @@ export interface PodiumHost {
   attachCamera(...args: Parameters<typeof podiumCamera>): void
   workbench(): Promise<typeof import('./workbench.ts')>
   vehicle(): Promise<typeof import('./workbench-vehicle.ts')>
+  husk(): Promise<typeof import('./husk-view.ts')>
+  /** Where the named full mesh car's pack is, for this device. */
+  packUrl(name: string): string
+  /** The first car's pack name, when it is a full mesh car. */
+  pack: string | undefined
   /** The car main.ts loads first. */
   asset: string
   ready(workbench: AssetWorkbench, graphics: PodiumGraphics): Promise<void>
@@ -51,8 +63,7 @@ const record = JSON.parse(recordText) as PodiumRecord
 const requested = new URLSearchParams(location.search).get('model')
 const selected = record.cars?.find((model) => model.car === requested)
 if (selected) {
-  record.car = selected.car
-  record.carName = selected.carName
+  Object.assign(record, selected)
   document.title = `Car Podium · ${selected.carName}`
 }
 
@@ -61,6 +72,53 @@ const message = loader.querySelector('p')!
 const brandBadge = loader.querySelector('img')
 if (brandBadge) setBrandMark(brandBadge, brandForBake(record.car, record.carName)?.badgeUrl)
 let camera: PodiumCamera
+const path = (url: string) => new URL(url, location.href).pathname
+const idOf = (item: PodiumCar) => decodeURIComponent(item.car.split('/').pop()!).replace(/\.json$/, '')
+const cars: readonly PodiumCar[] = record.cars ?? [record]
+
+/**
+ * Puts one car on the stage at a time. A full mesh car is 25 MB, so each loads when it is picked, and the car on the
+ * stage stays until the next one can be drawn. Picks made meanwhile wait, and only the last of them is loaded.
+ */
+function showroom(workbench: AssetWorkbench) {
+  let shown = cars.find((item) => item.car === record.car)!, latest = 0
+  let turn: Promise<unknown> = Promise.resolve()
+  const put = async (item: PodiumCar) => {
+    const url = path(item.car)
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`car fetch failed (${response.status}): ${url}`)
+    const data: unknown = await response.json()
+    if (item.pack) {
+      await workbench.setHuskDisplay!(true, idOf(item))
+      workbench.setHuskPaint!(null)
+    }
+    await workbench.load({ url, data, type: 'vehicle', id: idOf(item), provenanceUrl: '' })
+    // The body it stands on has just been placed, so the mesh is put over it again.
+    await workbench.setHuskDisplay!(!!item.pack)
+  }
+  /** Resolves to the car on the stage (the previous one when `car` failed), or null when a later pick takes its place. */
+  return (car: string): Promise<string | null> => {
+    const ticket = ++latest
+    const result = turn.then(async () => {
+      if (ticket !== latest) return null
+      const item = cars.find((c) => c.car === car)
+      if (item && item !== shown) {
+        try {
+          await put(item)
+          shown = item
+        } catch (error) {
+          console.warn(`Podium could not load ${car}`, error)
+          item.unavailable = true
+          await put(shown)
+        }
+      }
+      return ticket === latest ? shown.car : null
+    })
+    turn = result.catch(() => {})
+    return result
+  }
+}
+
 const host: PodiumHost = {
   loadingCar() { message.textContent = `Loading ${record.carName}…` },
   pictured() {
@@ -77,18 +135,17 @@ const host: PodiumHost = {
   attachCamera(...args) { camera = podiumCamera(...args) },
   workbench: () => import('./workbench.ts'),
   vehicle: () => import('./workbench-vehicle.ts'),
-  asset: new URL(record.car, location.href).pathname,
+  husk: () => import('./husk-view.ts'),
+  packUrl(name) {
+    const item = cars.find((c) => idOf(c) === name)
+    if (!item?.pack) throw new Error(`no pack for ${name}`)
+    return path(DEVICE === 'phone' && item.phonePack ? item.phonePack : item.pack)
+  },
+  pack: record.pack && idOf(record),
+  asset: path(record.car),
   async ready(workbench, graphics) {
     const ui = await import('./podium-ui.ts')
-    const path = (car: string) => new URL(car, location.href).pathname
-    const cars = record.cars ?? []
-    if (cars.length > 1) message.textContent = 'Preparing the showroom…'
-    const choose = cars.length > 1 ? await workbench.preloadShowroom(cars.map(item => path(item.car)), (url, error) => {
-      const item = cars.find(item => path(item.car) === url)
-      if (item) item.unavailable = true
-      console.warn(`Podium could not prepare ${url}`, error)
-    }) : undefined
-    ui.mountPodium(workbench, record, graphics, camera, car => choose?.(path(car)))
+    ui.mountPodium(workbench, record, graphics, camera, showroom(workbench))
   },
 }
 ;(globalThis as unknown as { vwPodium: PodiumHost }).vwPodium = host

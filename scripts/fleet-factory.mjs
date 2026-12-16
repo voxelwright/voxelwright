@@ -6,23 +6,21 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { carModels } from '../engine/page/summon.ts'
-import { STARTERS } from '../engine/page/driver.ts'
 import { VOXELS_WORLD_FLEET } from '../games/voxels-world/catalog/index.ts'
-import { EXCLUDED_STREET_CARS } from '../kits/open-world/street/car-detail.ts'
 
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
 const pilot = new URL('../engine/sf/pilot/', import.meta.url)
 const pin = read(new URL('current.json', pilot))
 const manifest = read(new URL(pin.manifest, pilot)).cars
 
-// The existing pop-up Furia and the fixed-lamp intro car need different geometry.
+// The pop-up Furia and the fixed-lamp Furia 6.0 are two cars, as are the police car (`patrol`) and the Caliber Hawk.
 const aliases = {
-  saloon: 'marconi_3', patrol: 'caliber_hawk', furia: 'toro_furia_classic',
+  saloon: 'marconi_3', furia: 'toro_furia_classic',
   pious: 'kensho_pious', rove: 'kensho_rove', suv: 'richter_k3', polygon: 'marconi_polygon',
   steiner: 'steiner_990', adler: 'adler_v8',
 }
 
-export function fleetInventory(records, valet = carModels, catalog = VOXELS_WORLD_FLEET, starters = STARTERS) {
+export function fleetInventory(records, valet = carModels, catalog = VOXELS_WORLD_FLEET) {
   const rows = new Map()
   function row(id) {
     const target = aliases[id] ?? id
@@ -35,16 +33,12 @@ export function fleetInventory(records, valet = carModels, catalog = VOXELS_WORL
     r.source = id
     r.format = record.husk ? record.husk.desktop && record.husk.phone && record.husk.wheel ? 'HSK1' : 'incomplete'
       : record.heroMesh ? 'HMS1' : 'cells'
-    r.hidden = EXCLUDED_STREET_CARS.has(id)
     r.kind = record.kind
   }
   for (const id of Object.keys(valet)) {
-    const r = row(id)
-    r.valet = true
-    if (!r.source && ['scooter', 'coupe', 'kart'].includes(id)) r.format = 'procedural'
+    row(id).valet = true
   }
   for (const { id } of catalog) row(id).catalog = true
-  for (const [id, { body }] of Object.entries(starters)) row(id).starterBody = body
   return [...rows.values()].sort((a, b) => a.target.localeCompare(b.target))
 }
 
