@@ -6,7 +6,7 @@ const { instance } = await WebAssembly.instantiate(await readFile(here + 'page/c
 const core = instance.exports
 
 // --paged: the resident maker loop in worker.ts, over the same surveyed SF
-// columns on every pass. --wasm <file> interleaves a second release build.
+// columns on every pass. --wasm <file> selects a separate reference build.
 // Compare actual handoff bytes outside the timed window, including uniform
 // sectors and packet boundaries. No fetch, worker scheduling or receiver time.
 async function pagedMaker() {
@@ -20,9 +20,9 @@ async function pagedMaker() {
   const tile = tiles[tx + '_' + tz]
   const bytes = await readFile(dir + '/' + tile.path)
   if (createHash('sha256').update(bytes).digest('hex') !== tile.sha256) throw new Error('Wrong SF tile')
-  const builds = [core]
   const other = process.argv.indexOf('--wasm')
-  if (other > 0) builds.push((await WebAssembly.instantiate(await readFile(process.argv[other + 1]), {})).instance.exports)
+  const reference = other > 0 ? process.argv[other + 1] : here + 'page/core.wasm'
+  const builds = [(await WebAssembly.instantiate(await readFile(reference), {})).instance.exports, core]
   console.log('SF', tile.path, tile.sha256, 'resident maker, milliseconds per batch, median of 9')
   for (const c of builds) {
     c.bay_begin()
@@ -32,22 +32,28 @@ async function pagedMaker() {
     c.fine_cells(1)
     c.edits_room(0)
   }
+  const base = builds.map(c => c.memory.buffer.byteLength)
+  const peak = [0, 0], intermediate = [0, 0], totals = [0, 0], cpuTotals = [0, 0]
+  let count = 0
   for (const lod of [0, 1, 2, 3]) {
     const side = 64 << lod
     const sx = Math.ceil(tx * size / side), sz = Math.ceil(tz * size / side)
     const width = Math.min(8, Math.floor((tx + 1) * size / side) - sx, Math.floor((tz + 1) * size / side) - sz)
     // The min tier asks for an eight-sector vertical slice around the eye.
     const bottom = Math.floor(eyeY / side) - 4
-    const batch = c => {
+    const batch = (c, index) => {
       let scratch = new Uint32Array(8)
       return () => {
-        let make = 0, encode = 0, copy = 0, sectors = 0, packets = 0
+        let combined = 0, cpu = 0, sectors = 0, packets = 0
         const hash = createHash('sha256')
         for (let dz = 0; dz < width; dz++) for (let dx = 0; dx < width; dx++) {
           const a = sx + dx, b = sz + dz
           const span = c.sector_span(a, b, lod)
           const [lo, hi] = new Int32Array(c.memory.buffer, span, 2)
           const sizes = new Uint32Array(8)
+          // Keep wall time and on-thread time separate on shared hosts.
+          const usage = process.threadCpuUsage()
+          const start = performance.now()
           let total = 0
           for (let y = bottom; y <= Math.min(hi, bottom + 7); y++) {
             if (y < lo) {
@@ -55,19 +61,17 @@ async function pagedMaker() {
               scratch[total++] = 1 // EARTH, as in worker.ts
               continue
             }
-            const start = performance.now()
-            let n = c.make_sector(a, y, b, lod)
-            const made = performance.now()
+            let n = index ? c.paged_make_sector(a, y, b, lod, 0) : c.make_sector(a, y, b, lod)
+            if (n < 0) throw new Error('Direct maker refused a sector')
             const packet = n > 1
-            if (packet) {
+            if (packet) packets++
+            if (packet && !index) {
               n = c.paged_encode(a, y, b, lod, n, 1, 0, 0, 0, 0, 0, 0)
               if (!n) throw new Error('Could not encode sector')
-              packets++
             }
-            const encoded = packet ? performance.now() : made
             sizes[y - bottom] = n
             if (n) {
-              const at = packet ? c.paged_packet() : c.tree_words()
+              const at = index || packet ? c.paged_packet() : c.tree_words()
               if (scratch.length < total + n) {
                 const grown = new Uint32Array(2 * (total + n))
                 grown.set(scratch.subarray(0, total))
@@ -76,18 +80,18 @@ async function pagedMaker() {
               scratch.set(new Uint32Array(c.memory.buffer, at, n), total)
               total += n
             }
-            copy += performance.now() - encoded
-            make += made - start
-            encode += encoded - made
+            if (c.paged_maker_scratch_words) intermediate[index] = Math.max(intermediate[index], 4 * c.paged_maker_scratch_words())
             sectors++
           }
-          const start = performance.now()
           const words = scratch.slice(0, total)
-          copy += performance.now() - start
+          combined += performance.now() - start
+          const used = process.threadCpuUsage(usage)
+          cpu += (used.user + used.system) / 1000
+          peak[index] = Math.max(peak[index], scratch.byteLength)
           hash.update(sizes).update(words)
         }
         if (!packets) throw new Error('No paged sectors')
-        return { sectors, packets, hash: hash.digest('hex'), make, encode, copy, combined: make + encode + copy }
+        return { sectors, packets, hash: hash.digest('hex'), combined, cpu }
       }
     }
     const runs = builds.map(batch), samples = builds.map(() => [])
@@ -99,9 +103,22 @@ async function pagedMaker() {
       if (i >= 0) samples[index].push(row)
     }
     console.log(`lod ${lod}: ${width ** 2} columns, ${ref.sectors} made, ${ref.packets} encoded, sha256 ${ref.hash}`)
-    for (const [i, rows] of samples.entries()) console.log(i ? '--wasm' : 'current',
-      ...['make', 'encode', 'copy', 'combined'].map(key => key + ' ' + rows.map(r => r[key]).sort((a, b) => a - b)[4].toFixed(2)))
+    count += ref.sectors
+    for (const [i, rows] of samples.entries()) {
+      const ms = rows.map(r => r.combined).sort((a, b) => a - b)[4]
+      const cpu = rows.map(r => r.cpu).sort((a, b) => a - b)[4]
+      cpuTotals[i] += cpu
+      totals[i] += ms
+      console.log(i ? 'direct' : 'tree', ms.toFixed(2), 'ms', (ms / ref.sectors).toFixed(3), 'ms/sector', (cpu / ref.sectors).toFixed(3), 'CPU ms/sector')
+    }
   }
+  // Linear memory only grows. Its high water above the loaded survey includes
+  // scratch, packet storage and allocator slack, independent of JS staging.
+  for (const [i, c] of builds.entries()) console.log(i ? 'direct' : 'tree',
+    (totals[i] / count).toFixed(3), 'ms/sector', (cpuTotals[i] / count).toFixed(3), 'CPU ms/sector', c.memory.buffer.byteLength - base[i],
+    'bytes peak Wasm growth', peak[i], 'bytes peak JS scratch',
+    c.paged_maker_scratch_words ? intermediate[i] : 'unavailable', 'bytes peak tree or fine-block vector')
+  console.log(count, 'sectors', (totals[0] / totals[1]).toFixed(2) + 'x wall speedup', (cpuTotals[0] / cpuTotals[1]).toFixed(2) + 'x CPU speedup')
 }
 if (process.argv.includes('--paged')) {
   await pagedMaker()

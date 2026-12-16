@@ -2,6 +2,7 @@
 //! seeds. Resident directories and upload addresses live in the same arena.
 mod arena;
 mod codec;
+mod direct;
 mod confirmed;
 pub(crate) use confirmed::Confirmed;
 mod ffi;

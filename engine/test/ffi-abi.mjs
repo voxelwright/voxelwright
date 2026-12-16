@@ -8,6 +8,7 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { BLAST_I32_MAX_RADIUS, blastCrumbles, blastGives } from '../page/paged-predict.ts'
 import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { UPPER_WINDOW_LANES, UPPER_WINDOW_WORDS } from '../page/upper-window.ts'
 import { ROOM_FLOATS, PATH_FLOATS } from '../page/sound/acoustics.ts'
@@ -36,6 +37,12 @@ const eq = (what, got, want) => {
 const { instance } = await WebAssembly.instantiate(await readFile(here + 'page/core.wasm'), {})
 const core = instance.exports
 if (typeof core.abi_layout_json_ptr !== 'function') { console.error('FAIL page/core.wasm has no abi_layout_json_ptr: npm run core'); process.exit(1) }
+for (let m = 0; m < 16; m++) {
+  const packed = core.abi_blast_rule(m)
+  eq(`material ${m} gives`, blastGives(m), packed & 255)
+  eq(`material ${m} crumbles`, blastCrumbles(m), packed >> 8)
+}
+eq('blast radius bound', BLAST_I32_MAX_RADIUS, core.abi_blast_rule(16))
 // Call first, read the buffer after (it moves when the memory grows).
 const len = core.abi_layout_json_len(), ptr = core.abi_layout_json_ptr()
 const abiJson = JSON.parse(new TextDecoder().decode(new Uint8Array(core.memory.buffer, ptr, len)))
