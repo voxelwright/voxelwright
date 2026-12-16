@@ -50,8 +50,9 @@ def near(wall, p, slack=0):
 
 
 def say(e):
-    e = abs(e[np.isfinite(e)]) * 100
-    return {'n': len(e), 'median': round(float(np.median(e)), 1), 'p90': round(float(np.percentile(e, 90)), 1), 'within10': round(float((e <= 10).mean()), 2)} if len(e) else {'n': 0}
+    e = e[np.isfinite(e)] * 100
+    lean, e = float(np.median(e)) if len(e) else 0, abs(e)
+    return {'n': len(e), 'lean': round(lean, 1), 'median': round(float(np.median(e)), 1), 'p90': round(float(np.percentile(e, 90)), 1), 'within10': round(float((e <= 10).mean()), 2)} if len(e) else {'n': 0}
 
 
 def read(wall, sheet, strip, along, y):
@@ -97,7 +98,7 @@ def main(name, runs):
     for run, r in report.items():
         print(f"== {name} {run} shown {r['shown']} half {r['half']}")
         for g in groups:
-            print(f'  {g:20s}', *(f"{k} {v['n']:4d} {v.get('median')}/{v.get('p90')} {v.get('within10')}" for k, v in r[g].items()), sep='  ')
+            print(f'  {g:20s}', *(f"{k} {v['n']:4d} {v.get('lean')} {v.get('median')}/{v.get('p90')} {v.get('within10')}" for k, v in r[g].items()), sep='  ')
 
 
 if __name__ == '__main__':

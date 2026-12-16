@@ -8,14 +8,16 @@ import json
 import sys
 
 import numpy as np
+from scipy.optimize import least_squares
 
 import cut
 import sheets
 import split
-import unroll
+import world
 
 IN, OUT = -.8, 1.3      # metres out of the wall line that can still be the front: past a deep entry, past a cornice
 CELL = .1
+SAME = 1      # pixels the left and the right answer may differ by
 
 
 def locate(strips, p):
@@ -61,24 +63,83 @@ def rays(v, step=1):
     return np.stack([*np.meshgrid(u, t), np.ones((len(t), len(u)))], -1).astype(np.float32) @ np.array(v['axes'], np.float32)
 
 
+def project(v, pose, X):
+    """Pixel x, pixel y and depth of points in a pair's picture whose camera was moved by `pose` (metres, radians)."""
+    q = (X - np.array(v['centre']) - pose[:3]) @ world.rotation(pose[3:]).T @ np.array(v['axes']).T
+    return v['f'] * q[:, 0] / q[:, 2] + v['cx'], v['f'] * q[:, 1] / q[:, 2] + v['cy'], q[:, 2]
+
+
+def settle(pairs, returns, ids):
+    """One small move a camera that brings every pair's shifts onto the learning half of the lidar.
+
+    The solved cameras were fitted to walls, which hold them across the street and hardly along it, and a shift along a
+    row is made of exactly that. A return that a tree hides from a pair disagrees by metres, so each pair starts where
+    most of its returns agree and drops the rest."""
+    use = []
+    for p, shift in pairs:
+        x, y, z = project(p['L'], np.zeros(6), returns)
+        on = (z > 1) & (x > 2) & (x < p['L']['w'] - 3) & (y > 2) & (y < p['L']['h'] - 3)
+        seen = shift[y[on].astype(int), x[on].astype(int)]
+        off = p['base'] * p['L']['f'] * (1 / z[on] - 1 / p['zero']) - seen
+        A = np.stack([np.ones(on.sum()), (x[on] - p['L']['w'] / 2) / 1000, (y[on] - p['L']['h'] / 2) / 1000], -1)
+        at = np.arange(-25, 25, .5)
+        c = np.r_[at[np.argmax([(abs(off - a) < 2).sum() for a in at])], 0, 0]
+        for scale in (4, 3, 2, 2, 2):
+            g = 1 / (1 + ((off - A @ c) / scale) ** 2) ** 2
+            c = np.linalg.solve((A * g[:, None]).T @ A + np.diag([0, 2, 2]), (A * g[:, None]).T @ off)
+        good = abs(off - A @ c) < 3
+        if good.sum() >= 40:
+            use.append((p, returns[on][good], seen[good], ids.index(p['L']['view']), ids.index(p['R']['view'])))
+    firm = np.r_[.1, .05, .05, .006, .006, .006]
+
+    def cost(t):
+        t = t.reshape(-1, 6) * firm
+        r = [(t / firm).ravel()]
+        for p, X, seen, i, j in use:
+            # shift is zero on the plane at `zero`, because the right picture's centre was moved to make it so
+            e = project(p['L'], t[i], X)[0] - project(p['R'], t[j], X)[0] - seen
+            e = e / 1.5
+            r.append(np.sqrt(np.log1p(e ** 2)) * np.sign(e) * min(1, np.sqrt(60 / len(X))))
+        return np.concatenate(r)
+
+    t = least_squares(cost, np.zeros(6 * len(ids)), max_nfev=30).x.reshape(-1, 6) * firm
+    left = np.concatenate([project(p['L'], t[i], X)[0] - project(p['R'], t[j], X)[0] - seen for p, X, seen, i, j in use])
+    print(f'  {len(use)} pairs, shifts now {np.median(abs(left)):.2f} px from the lidar; cameras moved', np.round(np.hypot(*t[:, [0, 2]].T) * 100, 1), 'cm, turned', np.round(np.degrees(np.linalg.norm(t[:, 3:], axis=1)), 2), 'degrees')
+    return t
+
+
 def points(name, run):
-    """(views, world points) of every depth picture of a run."""
+    """(views, world points) of every depth picture of a run. `RUN+fit` first settles the cameras on the lidar."""
     index = json.loads((cut.PACK / name / 'index.json').read_text())
-    o, folder = np.array(index['origin']), split.OUT / 'out' / run / name
+    run, fit = run.removesuffix('+fit'), run.endswith('+fit')
+    o, folder, ids = np.array(index['origin']), split.OUT / 'out' / run / name, index['views']
     if run.startswith('stereo'):
-        for p in index['pair']:
-            if not (folder / f"{p['name']}-R.npz").exists():
-                continue
-            L, R = (np.load(folder / f"{p['name']}-{s}.npz")['shift'] for s in 'LR')
+        there = [p for p in index['pair'] if (folder / f"{p['name']}-R.npz").exists()]
+        load = lambda p, s: np.load(folder / f"{p['name']}-{s}.npz")['shift']
+        move = np.zeros((len(ids), 6))
+        if fit:
+            import measure
+            move = settle([(p, load(p, 'L')) for p in there], measure.near(cut.Wall(name), split.halves()[0])[0] - o, ids)
+            (split.OUT / 'stacks').mkdir(exist_ok=True)
+            np.save(split.OUT / f'stacks/move-{run}-{name}.npy', move)
+        for p in there:
+            L, R = load(p, 'L'), load(p, 'R')
             x = np.arange(L.shape[1])
             for side, d, other, sign in (('L', L, R, -1), ('R', R, L, 1)):
-                to = np.rint(x + sign * d).astype(int)
-                back = np.take_along_axis(other, np.clip(to, 0, L.shape[1] - 1), 1)
-                good = (abs(back - d) < 1) & (to >= 0) & (to < L.shape[1])
-                v = p[side]
-                z = p['base'] * v['f'] / (d + p['base'] * v['f'] / p['zero'])
-                q = (slice(None, None, 2),) * 2
-                yield (p['L']['view'], p['R']['view']), (o + np.array(v['centre']) + rays(v, 2) * z[q][..., None])[good[q]]
+                to = x + sign * d
+                at = np.rint(np.clip(to, 0, L.shape[1] - 1)).astype(int)
+                good = (abs(np.take_along_axis(other, at, 1) - d) < SAME) & (to >= 0) & (to < L.shape[1])
+                mine, yours = p[side], p['R' if side == 'L' else 'L']
+                A, B = (move[ids.index(v['view'])] for v in (mine, yours))
+                ray = rays(mine, 2) @ world.rotation(A[3:])
+                axes = np.array(yours['axes']) @ world.rotation(B[3:])
+                u = (to[::2, ::2] + .5 - yours['cx']) / yours['f']
+                across = np.cross(u[..., None] * axes[0] + axes[2], axes[1])      # the upright sheet of sight of the other camera
+                c, e = np.array(mine['centre']) + A[:3], np.array(yours['centre']) + B[:3]
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    z = (across @ (e - c)) / (across * ray).sum(-1)
+                q = good[::2, ::2] & np.isfinite(z) & (z > 1) & (z < 60)
+                yield (p['L']['view'], p['R']['view']), (o + c + ray * z[..., None])[q]
     else:
         for t in index['tile']:
             f = folder / f"{t['name']}.npz"
