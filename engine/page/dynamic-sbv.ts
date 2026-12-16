@@ -6,7 +6,7 @@
 // pinned 64-byte (`16 x u32`) `DynamicSbvDesc` ABI contract shared with Rust physics (#1777).
 // Baseline WebGPU only: <= 8 storage buffers per shader stage, atomic<u32>, zero steady-state GC.
 
-import { DEPTH, FAR, NEAR, viewProjection, type Target } from '../probe/gpu.ts'
+import { FAR, NEAR, viewProjection, type Target } from '../probe/gpu.ts'
 import {
   DYNAMIC_SBV_CELLS_PER_METRE,
   DYNAMIC_SBV_DESC_BYTES,
@@ -36,38 +36,27 @@ import {
   type DynamicSbvPressureLevel,
 } from './dynamic-sbv-desc.ts'
 import {
-  DYNAMIC_SBV_BIN_WGSL,
-  DYNAMIC_SBV_CULL_WGSL,
-  DYNAMIC_SBV_SUN_WGSL,
-  DYNAMIC_SBV_TRACE_WGSL,
-} from './dynamic-sbv-wgsl.ts'
+  CULL_HEADER_WORDS,
+  CULL_STATE_BYTES,
+  FRAME_U_BYTES,
+  META_BYTES,
+  META_FLOATS,
+  SBV_SUN_MAX_TILES,
+  SBV_TILE_SIZE,
+  SBV_TILE_STRIDE,
+  sbvComputePipelinesFor,
+  sbvLayoutsFor,
+  sbvTracePipelineFor,
+  warmDynamicSbvPipelines,
+} from './dynamic-sbv-pipelines.ts'
+import { createDynamicSbvSunCaster } from './dynamic-sbv-sun.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
-import { createHiZPyramid, warmHizPipelines, type HiZSnapshot } from './hiz-cull.ts'
-import { VELOCITY_FORMAT } from './march/config.ts'
+import { createHiZPyramid, type HiZSnapshot } from './hiz-cull.ts'
 import type { View } from './march/types.ts'
-import {
-  createComputePipelineAsync,
-  createRenderPipelineAsync,
-} from './pipeline-registry.ts'
-import { SUN_TILE, type SunMaps, type SunTile } from './sun.ts'
+import type { SunMaps, SunTile } from './sun.ts'
 
-export const SBV_TILE_SIZE = 8
-export const SBV_TILE_STRIDE = 16
-export const SBV_SUN_MAX_TILES = 16
-const SBV_SUN_CACHE_SLOTS = 32
+export { SBV_SUN_MAX_TILES, SBV_TILE_SIZE, SBV_TILE_STRIDE, warmDynamicSbvPipelines }
 
-const FRAME_U_BYTES = 336
-const META_FLOATS = 32
-const META_BYTES = META_FLOATS * 4 // 128 B per SBV
-const CULL_HEADER_WORDS = 8
-const CULL_STATE_BYTES = (
-  CULL_HEADER_WORDS
-  + DYNAMIC_SBV_MAX_ACTIVE // status
-  + DYNAMIC_SBV_MAX_ACTIVE // visibleIdx
-  + DYNAMIC_SBV_MAX_ACTIVE * 4 // tileRects
-  + DYNAMIC_SBV_MAX_ACTIVE * 4 // depthRange
-) * 4
-const SUN_U_BYTES = 64 + SBV_SUN_MAX_TILES * 32 // 576 B
 const TELEPORT_CELLS_SQ = 200 * 200 // 20 m single-frame jump resets temporal history
 
 export interface DynamicSbvRendererOptions {
@@ -209,188 +198,6 @@ interface StoredPose {
   frame: number
 }
 
-interface SbvLayouts {
-  readonly cullBgl: GPUBindGroupLayout
-  readonly binBgl: GPUBindGroupLayout
-  readonly traceBgl0: GPUBindGroupLayout
-  readonly traceBgl1: GPUBindGroupLayout
-  readonly sunBgl: GPUBindGroupLayout
-  readonly cullPl: GPUPipelineLayout
-  readonly binPl: GPUPipelineLayout
-  readonly tracePl: GPUPipelineLayout
-  readonly sunPl: GPUPipelineLayout
-  readonly cullMod: GPUShaderModule
-  readonly binMod: GPUShaderModule
-  readonly sunMod: GPUShaderModule
-  readonly traceMod: GPUShaderModule
-}
-
-/**
- * Everything the renderer's pipelines are made against, once a device (#1878). The loader's pipelines-only warmup
- * (`warmDynamicSbvPipelines`) and every renderer share it, so a phone compiles the pipelines behind the loader without
- * allocating the renderer's buffers, sun scratch texture or Hi-Z pyramids.
- */
-const sbvLayoutMemo = new WeakMap<GPUDevice, SbvLayouts>()
-
-function sbvLayoutsFor(device: GPUDevice): SbvLayouts {
-  let made = sbvLayoutMemo.get(device)
-  if (!made) {
-  const cullBgl = device.createBindGroupLayout({
-    label: 'dynamic-sbv-cull-bgl',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: FRAME_U_BYTES } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
-    ],
-  })
-  const binBgl = device.createBindGroupLayout({
-    label: 'dynamic-sbv-bin-bgl',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: FRAME_U_BYTES } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-    ],
-  })
-  const traceStage = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
-  const traceBgl0 = device.createBindGroupLayout({
-    label: 'dynamic-sbv-trace-bgl0',
-    entries: [
-      { binding: 0, visibility: traceStage, buffer: { type: 'uniform', minBindingSize: FRAME_U_BYTES } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-      { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-      { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-    ],
-  })
-  const traceBgl1 = device.createBindGroupLayout({
-    label: 'dynamic-sbv-trace-bgl1',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: 4608 } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-    ],
-  })
-  const sunBgl = device.createBindGroupLayout({
-    label: 'dynamic-sbv-sun-bgl',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: SUN_U_BYTES } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'r32float', viewDimension: '2d-array' } },
-    ],
-  })
-
-  const cullPl = device.createPipelineLayout({ label: 'dynamic-sbv-cull-pl', bindGroupLayouts: [cullBgl] })
-  const binPl = device.createPipelineLayout({ label: 'dynamic-sbv-bin-pl', bindGroupLayouts: [binBgl] })
-  const tracePl = device.createPipelineLayout({ label: 'dynamic-sbv-trace-pl', bindGroupLayouts: [traceBgl0, traceBgl1] })
-  const sunPl = device.createPipelineLayout({ label: 'dynamic-sbv-sun-pl', bindGroupLayouts: [sunBgl] })
-    made = {
-      cullBgl, binBgl, traceBgl0, traceBgl1, sunBgl, cullPl, binPl, tracePl, sunPl,
-      cullMod: device.createShaderModule({ label: 'dynamic-sbv-cull-mod', code: DYNAMIC_SBV_CULL_WGSL }),
-      binMod: device.createShaderModule({ label: 'dynamic-sbv-bin-mod', code: DYNAMIC_SBV_BIN_WGSL }),
-      sunMod: device.createShaderModule({ label: 'dynamic-sbv-sun-mod', code: DYNAMIC_SBV_SUN_WGSL }),
-      traceMod: device.createShaderModule({ label: 'dynamic-sbv-trace-mod', code: DYNAMIC_SBV_TRACE_WGSL }),
-    }
-    sbvLayoutMemo.set(device, made)
-  }
-  return made
-}
-
-/** Memoises an async build per device and key, forgetting it if it fails so the next caller builds again. */
-function memoPerDevice<T>(table: WeakMap<GPUDevice, Map<string, Promise<T>>>, device: GPUDevice, key: string, build: () => Promise<T>): Promise<T> {
-  let byKey = table.get(device)
-  if (!byKey) { byKey = new Map(); table.set(device, byKey) }
-  let made = byKey.get(key)
-  if (!made) {
-    const building = build()
-    made = building
-    byKey.set(key, building)
-    building.catch(() => { if (byKey.get(key) === building) byKey.delete(key) })
-  }
-  return made
-}
-
-interface SbvComputePipelines {
-  readonly cull1: GPUComputePipeline
-  readonly cull2: GPUComputePipeline
-  readonly bin: GPUComputePipeline
-  readonly sun: GPUComputePipeline
-}
-const sbvComputeMemo = new WeakMap<GPUDevice, Map<string, Promise<SbvComputePipelines>>>()
-const sbvTraceMemo = new WeakMap<GPUDevice, Map<string, Promise<GPURenderPipeline>>>()
-
-function sbvComputePipelinesFor(device: GPUDevice): Promise<SbvComputePipelines> {
-  return memoPerDevice(sbvComputeMemo, device, 'compute', async () => {
-    const { cullPl, binPl, sunPl, cullMod, binMod, sunMod } = sbvLayoutsFor(device)
-    const [cull1, cull2, bin, sun] = await Promise.all([
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-cull-pass1',
-        layout: cullPl,
-        compute: { module: cullMod, entryPoint: 'cs_sbv_cull_pass1' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-cull1' }),
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-cull-pass2',
-        layout: cullPl,
-        compute: { module: cullMod, entryPoint: 'cs_sbv_cull_pass2' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-cull2' }),
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-bin-tiles',
-        layout: binPl,
-        compute: { module: binMod, entryPoint: 'cs_sbv_bin_tiles' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-bin' }),
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-sun-overlay',
-        layout: sunPl,
-        compute: { module: sunMod, entryPoint: 'cs_sbv_sun_overlay' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-sun' }),
-    ])
-    return { cull1, cull2, bin, sun }
-  })
-}
-
-function sbvTracePipelineFor(device: GPUDevice, fmt: GPUTextureFormat, vel: boolean): Promise<GPURenderPipeline> {
-  const key = `${fmt}:${vel ? 1 : 0}`
-  return memoPerDevice(sbvTraceMemo, device, key, () => {
-    const { tracePl, traceMod } = sbvLayoutsFor(device)
-    return createRenderPipelineAsync(device, {
-      label: `dynamic-sbv-trace-${key}`,
-      layout: tracePl,
-      vertex: { module: traceMod, entryPoint: 'vs_sbv_tile' },
-      fragment: {
-        module: traceMod,
-        entryPoint: vel ? 'fs_sbv_trace_vel' : 'fs_sbv_trace',
-        targets: vel ? [{ format: fmt }, { format: VELOCITY_FORMAT }] : [{ format: fmt }],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }, { warmPhase: 'first5m', shaderId: `dynamic-sbv-trace-${vel ? 'vel' : 'col'}` })
-  })
-}
-
-/**
- * Compiles the Dynamic SBV pipelines (cull, bin, sun, the two trace pipelines for `format`) and the Hi-Z SPD pair, and
- * allocates no buffer or texture, so a phone's loader holds pipeline objects alone until a body is first drawn (#1878).
- */
-export async function warmDynamicSbvPipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
-  await Promise.all([
-    warmHizPipelines(device),
-    sbvComputePipelinesFor(device),
-    sbvTracePipelineFor(device, format, false),
-    sbvTracePipelineFor(device, format, true),
-  ])
-}
-
 /**
  * Creates a persistent, fixed-budget Dynamic SBV renderer + 2-pass Reversed-Z Hi-Z culler +
  * 8x8 tile binner + `sun.ts` moving shadow caster.
@@ -419,11 +226,6 @@ export function createDynamicSbvRenderer(
   })
   const metaBuf = device.createBuffer({
     label: 'dynamic-sbv-meta',
-    size: DYNAMIC_SBV_MAX_ACTIVE * META_BYTES,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  })
-  const sunMetaBuf = device.createBuffer({
-    label: 'dynamic-sbv-sun-meta',
     size: DYNAMIC_SBV_MAX_ACTIVE * META_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   })
@@ -480,66 +282,6 @@ export function createDynamicSbvRenderer(
   new Uint32Array(resetDraw4.getMappedRange()).set([4, 0, 0, 0])
   resetDraw4.unmap()
 
-  const sunUBuf = device.createBuffer({
-    label: 'dynamic-sbv-sun-u',
-    size: SUN_U_BYTES,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  })
-  const sunCasterIdxBuf = device.createBuffer({
-    label: 'dynamic-sbv-sun-casters',
-    size: DYNAMIC_SBV_MAX_ACTIVE * 4,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  })
-  const sunScratchTex = device.createTexture({
-    label: 'dynamic-sbv-sun-scratch',
-    size: [SUN_TILE, SUN_TILE, SBV_SUN_CACHE_SLOTS],
-    format: 'r32float',
-    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
-  })
-  const sunScratchView = sunScratchTex.createView({ dimension: '2d-array' })
-  interface SunCacheEntry {
-    active: boolean
-    sunMaps: SunMaps | null
-    tradeEpoch: number
-    level: number
-    slotX: number
-    slotY: number
-    tx: number
-    ty: number
-    staticGen: number
-  }
-  const sunCacheSlots: SunCacheEntry[] = Array.from({ length: SBV_SUN_CACHE_SLOTS }, () => ({
-    active: false,
-    sunMaps: null,
-    tradeEpoch: 0,
-    level: 0,
-    slotX: 0,
-    slotY: 0,
-    tx: 0,
-    ty: 0,
-    staticGen: 0,
-  }))
-  // A slot owns a clean backup only while the same world tile and generation occupy it.
-  function releaseSlot(encoder: GPUCommandEncoder, layer: number): void {
-    const entry = sunCacheSlots[layer]
-    const maps = entry.sunMaps
-    if (maps && entry.tradeEpoch === maps.tradeEpoch) {
-      const gen = maps.tileStaticGen(entry.level, entry.slotX, entry.slotY, entry.tx, entry.ty)
-      if (gen && gen === entry.staticGen) {
-        encoder.copyTextureToTexture(
-          { texture: sunScratchTex, origin: [0, 0, layer] },
-          { texture: maps.texture, origin: [entry.slotX * SUN_TILE, entry.slotY * SUN_TILE, entry.level] },
-          [SUN_TILE, SUN_TILE, 1],
-        )
-      }
-      if (gen) maps.clearDynamicShadowTile(entry.level, entry.slotX, entry.slotY)
-    }
-    entry.active = false
-    entry.sunMaps = null
-  }
-
-  const assignedCacheLayers = new Int32Array(SBV_SUN_MAX_TILES)
-
   // Grow-only tile buffers sized to viewport tilesX * tilesY.
   let tileBinsBuf: GPUBuffer | null = null
   let activeTilesBuf: GPUBuffer | null = null
@@ -551,9 +293,6 @@ export function createDynamicSbvRenderer(
   let cachedTracePool: GPUBuffer | null = null
   let traceBg0Pass1: GPUBindGroup | null = null
   let traceBg0Pass2: GPUBindGroup | null = null
-  let cachedSunPool: GPUBuffer | null = null
-  let cachedSunOut: GPUTextureView | null = null
-  let cachedSunBg: GPUBindGroup | null = null
   const cullGroups = [new WeakMap<GPUTextureView, GPUBindGroup>(), new WeakMap<GPUTextureView, GPUBindGroup>()]
   let cachedTrace1Key: { g: GPUBuffer; l: GPUBuffer; s: GPUTextureView; ll: GPUBuffer } | null = null
   let cachedTrace1Bg: GPUBindGroup | null = null
@@ -673,43 +412,8 @@ export function createDynamicSbvRenderer(
   const metaRaw = new ArrayBuffer(DYNAMIC_SBV_MAX_ACTIVE * META_BYTES)
   const metaF32 = new Float32Array(metaRaw)
   const metaU32 = new Uint32Array(metaRaw)
-  const sunMetaRaw = new ArrayBuffer(DYNAMIC_SBV_MAX_ACTIVE * META_BYTES)
-  const sunMetaF32 = new Float32Array(sunMetaRaw)
-  const sunMetaU32 = new Uint32Array(sunMetaRaw)
-  const sunCasterIndices = new Uint32Array(DYNAMIC_SBV_MAX_ACTIVE)
-  const emptyTiles: readonly SunTile[] = []
-  const lastCasterWords = new Uint32Array(descU32.length)
-  const lastCasterPositions = new Float64Array(posF64.length)
-  const lastCasterLods = new Uint32Array(DYNAMIC_SBV_MAX_ACTIVE)
-  const lastSunAnchor = new Float64Array(3)
-  let lastCasterCount = 0
-  let lastFineSun = false
-
-  // Compare the actual caster inputs, including f64 sidecars and camera-dependent LOD.
-  // Physics republishes descriptors even at rest. A dirty upload alone says nothing about motion.
-  function sameCasters(count: number, maps: SunMaps, opts: DynamicSbvSunCastOptions): boolean {
-    if (count !== lastCasterCount || cachedSunPool !== opts.poolBuffer || cachedSunOut !== maps.all ||
-        lastFineSun !== Boolean(opts.fineSun) || sunUF32[3] !== Math.fround(opts.sunFar)) return false
-    for (let k = 0; k < 3; k++) {
-      if (lastSunAnchor[k] !== opts.anchor[k] || sunUF32[k] !== Math.fround(maps.s[k]) ||
-          sunUF32[k + 4] !== Math.fround(maps.u[k]) || sunUF32[k + 8] !== Math.fround(maps.v[k])) return false
-    }
-    for (let c = 0; c < count; c++) {
-      const i = sunCasterIndices[c]
-      if (lastCasterLods[c] !== sunMetaU32[i * META_FLOATS + 15]) return false
-      for (let k = 0; k < 3; k++) {
-        if (lastCasterPositions[c * 3 + k] !== posF64[i * 3 + k]) return false
-      }
-      for (let k = 0; k < DYNAMIC_SBV_DESC_WORDS; k++) {
-        if (lastCasterWords[c * DYNAMIC_SBV_DESC_WORDS + k] !== descU32[i * DYNAMIC_SBV_DESC_WORDS + k]) return false
-      }
-    }
-    return true
-  }
-
-  const sunURaw = new ArrayBuffer(SUN_U_BYTES)
-  const sunUF32 = new Float32Array(sunURaw)
-  const sunUU32 = new Uint32Array(sunURaw)
+  const sunCaster = createDynamicSbvSunCaster(device, sunBgl, descBuf, descU32, posF64)
+  const sunCasterIndices = sunCaster.sunCasterIndices
 
   const frameURaw = new ArrayBuffer(352)
   const frameUF32 = new Float32Array(frameURaw)
@@ -764,8 +468,6 @@ export function createDynamicSbvRenderer(
   let lastPressureLevel: DynamicSbvPressureLevel = 'normal'
   let lastDemotedCount = 0
   let lastMaxEffectiveLod = 0
-  let lastShadowCasterCount = 0
-  let lastSunTiles = 0
 
   function resetTemporal(): void {
     prevPoses.clear()
@@ -947,7 +649,7 @@ export function createDynamicSbvRenderer(
       lastPressureLevel = pressureLevel
       lastDemotedCount = demoted
       lastMaxEffectiveLod = maxLod
-      lastShadowCasterCount = shadowCasters
+      sunCaster.setLastShadowCasterCount(shadowCasters)
       prevPoses.forEach(prunePose)
     }
     return shadowCasters
@@ -1111,6 +813,36 @@ export function createDynamicSbvRenderer(
     return cachedTrace1Bg
   }
 
+  function computeShadowCasterBounds(): readonly (readonly [number, number, number, number, number, number])[] {
+    if (!boundsDirty) return shadowBoundsList
+    boundsDirty = false
+    shadowBoundsList.length = 0
+    for (let i = 0; i < activeCount; i++) {
+      const dOff = i * DYNAMIC_SBV_DESC_WORDS
+      const poolRoot = descU32[dOff + SBV_WORD_POOL_ROOT]
+      const flags = unpackFlags(descU32[dOff + SBV_WORD_FLAGS_LOD])
+      if (poolRoot === 0 || (flags & DYNAMIC_SBV_FLAGS.ACTIVE) === 0 || (flags & DYNAMIC_SBV_FLAGS.CAST_SHADOW) === 0) {
+        continue
+      }
+      const box = shadowBoundsPool[shadowBoundsList.length]
+      readBounds(i, box)
+      shadowBoundsList.push(box)
+    }
+    return shadowBoundsList
+  }
+
+  // Pre-allocated host adapter passed to `sunCaster.castSunShadows` for zero per-frame allocations.
+  const sunHost = {
+    get destroyed() { return destroyed },
+    get activeCount() { return activeCount },
+    get sunPipe() { return sunPipe },
+    get poolUsageRatio() { return poolUsageRatio },
+    warm,
+    flushDescs,
+    rebuildMeta,
+    shadowCasterBounds: computeShadowCasterBounds,
+  }
+
   return {
     warm,
     get ready() {
@@ -1120,10 +852,7 @@ export function createDynamicSbvRenderer(
       return activeCount
     },
     get hasActiveSunOverlays() {
-      for (let i = 0; i < SBV_SUN_CACHE_SLOTS; i++) {
-        if (sunCacheSlots[i].active) return true
-      }
-      return false
+      return sunCaster.hasActiveOverlays
     },
     setVolumes(volumes) {
       const n = Math.min(volumes.length, DYNAMIC_SBV_MAX_ACTIVE)
@@ -1177,8 +906,7 @@ export function createDynamicSbvRenderer(
     },
     clear() {
       activeCount = 0
-      lastShadowCasterCount = 0
-      lastSunTiles = 0
+      sunCaster.clearStats()
       descsDirty = false
       boundsDirty = true
       resetTemporal()
@@ -1188,23 +916,7 @@ export function createDynamicSbvRenderer(
       if (isConstrained !== undefined) constrained = isConstrained
       poolUsageRatio = capacityBytes > 0 ? Math.max(0, Math.min(1, committedBytes / capacityBytes)) : 0
     },
-    shadowCasterBounds() {
-      if (!boundsDirty) return shadowBoundsList
-      boundsDirty = false
-      shadowBoundsList.length = 0
-      for (let i = 0; i < activeCount; i++) {
-        const dOff = i * DYNAMIC_SBV_DESC_WORDS
-        const poolRoot = descU32[dOff + SBV_WORD_POOL_ROOT]
-        const flags = unpackFlags(descU32[dOff + SBV_WORD_FLAGS_LOD])
-        if (poolRoot === 0 || (flags & DYNAMIC_SBV_FLAGS.ACTIVE) === 0 || (flags & DYNAMIC_SBV_FLAGS.CAST_SHADOW) === 0) {
-          continue
-        }
-        const box = shadowBoundsPool[shadowBoundsList.length]
-        readBounds(i, box)
-        shadowBoundsList.push(box)
-      }
-      return shadowBoundsList
-    },
+    shadowCasterBounds: computeShadowCasterBounds,
     render(encoder, to, view, opts) {
       const preserve = Boolean(opts.preserveHistory)
       if (destroyed) return false
@@ -1342,200 +1054,7 @@ export function createDynamicSbvRenderer(
       return true
     },
     castSunShadows(encoder, sunMaps, opts) {
-      if (destroyed) {
-        lastSunTiles = 0
-        return 0
-      }
-
-      let shadowCasters = 0
-      let desiredTiles = emptyTiles
-      if (activeCount > 0) {
-        if (!sunPipe) {
-          void warm().catch(() => {})
-        } else {
-          flushDescs()
-          const usage = opts.poolUsageRatio ?? poolUsageRatio
-          shadowCasters = rebuildMeta(sunMetaF32, sunMetaU32, opts.anchor, opts.eye, usage, false, false)
-          if (shadowCasters > 0) {
-            desiredTiles = opts.tiles ?? sunMaps.dynamicTilesFor(this.shadowCasterBounds(), SBV_SUN_MAX_TILES)
-          }
-        }
-      }
-      lastShadowCasterCount = shadowCasters
-      const tileCount = Math.min(desiredTiles.length, SBV_SUN_MAX_TILES)
-      assignedCacheLayers.fill(-1, 0, tileCount)
-      let unchanged = sameCasters(shadowCasters, sunMaps, opts)
-
-      // Step A: Reconcile previously overlaid tiles against clean static backups.
-      // Any tile no longer overlapped (or when all casters vanish) is restored directly from clean static depth;
-      // any tile freshly redrawn by static `sun-compute.ts` refreshes its clean static backup.
-      for (let s = 0; s < SBV_SUN_CACHE_SLOTS; s++) {
-        const entry = sunCacheSlots[s]
-        if (!entry.active || entry.sunMaps !== sunMaps) continue
-        if (entry.tradeEpoch !== sunMaps.tradeEpoch) {
-          // Portal world-swap (`sunMaps.trade()`) occurred: drop cache entry without restoring stale world pixels.
-          entry.active = false
-          entry.sunMaps = null
-          continue
-        }
-        const curGen = sunMaps.tileStaticGen(entry.level, entry.slotX, entry.slotY, entry.tx, entry.ty)
-        if (curGen === 0) {
-          entry.active = false
-          entry.sunMaps = null
-          continue
-        }
-        let matchIdx = -1
-        for (let i = 0; i < tileCount; i++) {
-          const t = desiredTiles[i]
-          if (t.level === entry.level && t.slotX === entry.slotX && t.slotY === entry.slotY && t.tx === entry.tx && t.ty === entry.ty) {
-            matchIdx = i
-            break
-          }
-        }
-        if (matchIdx >= 0) {
-          if (curGen !== entry.staticGen) {
-            unchanged = false
-            encoder.copyTextureToTexture(
-              { texture: sunMaps.texture, origin: [entry.slotX * SUN_TILE, entry.slotY * SUN_TILE, entry.level] },
-              { texture: sunScratchTex, origin: [0, 0, s] },
-              [SUN_TILE, SUN_TILE, 1],
-            )
-            entry.staticGen = curGen
-          }
-          assignedCacheLayers[matchIdx] = s
-        } else {
-          releaseSlot(encoder, s)
-        }
-      }
-
-      if (tileCount <= 0 || shadowCasters <= 0 || !sunPipe) {
-        lastSunTiles = 0
-        return 0
-      }
-
-      // Step B: Snapshot clean static depth for newly overlapped tiles into free cache layers.
-      for (let i = 0; i < tileCount; i++) {
-        if (assignedCacheLayers[i] >= 0) continue
-        unchanged = false
-        let freeSlot = -1
-        for (let s = 0; s < SBV_SUN_CACHE_SLOTS; s++) {
-          if (!sunCacheSlots[s].active) { freeSlot = s; break }
-        }
-        if (freeSlot < 0) {
-          for (let s = 0; s < SBV_SUN_CACHE_SLOTS; s++) {
-            if (sunCacheSlots[s].sunMaps !== sunMaps) { freeSlot = s; break }
-          }
-        }
-        // At most 16 of the 32 layers belong to this map after reconciliation.
-        if (freeSlot < 0) throw new Error('Dynamic SBV sun cache exhausted')
-        if (sunCacheSlots[freeSlot].active) releaseSlot(encoder, freeSlot)
-        const tile = desiredTiles[i]
-        const curGen = sunMaps.tileStaticGen(tile.level, tile.slotX, tile.slotY, tile.tx, tile.ty)
-        encoder.copyTextureToTexture(
-          { texture: sunMaps.texture, origin: [tile.slotX * SUN_TILE, tile.slotY * SUN_TILE, tile.level] },
-          { texture: sunScratchTex, origin: [0, 0, freeSlot] },
-          [SUN_TILE, SUN_TILE, 1],
-        )
-        const entry = sunCacheSlots[freeSlot]
-        entry.active = true
-        entry.sunMaps = sunMaps
-        entry.tradeEpoch = sunMaps.tradeEpoch
-        entry.level = tile.level
-        entry.slotX = tile.slotX
-        entry.slotY = tile.slotY
-        entry.tx = tile.tx
-        entry.ty = tile.ty
-        entry.staticGen = curGen
-        assignedCacheLayers[i] = freeSlot
-      }
-
-      if (unchanged) {
-        lastSunTiles = 0
-        return 0
-      }
-      lastCasterCount = shadowCasters
-      lastFineSun = Boolean(opts.fineSun)
-      lastSunAnchor.set(opts.anchor)
-
-      // Compute exact sun-axis span covering every active shadow caster regardless of up-sun or down-sun distance.
-      const sx = sunMaps.s[0], sy = sunMaps.s[1], sz = sunMaps.s[2]
-      const eyeRelX = opts.eye[0] - opts.anchor[0]
-      const eyeRelY = opts.eye[1] - opts.anchor[1]
-      const eyeRelZ = opts.eye[2] - opts.anchor[2]
-      const eyeSunDot = eyeRelX * sx + eyeRelY * sy + eyeRelZ * sz
-      let sMax = -Infinity
-      let sMin = Infinity
-      for (let i = 0; i < shadowCasters; i++) {
-        const idx = sunCasterIndices[i]
-        const mOff = idx * META_FLOATS
-        lastCasterLods[i] = sunMetaU32[mOff + 15]
-        for (let k = 0; k < 3; k++) lastCasterPositions[i * 3 + k] = posF64[idx * 3 + k]
-        for (let k = 0; k < DYNAMIC_SBV_DESC_WORDS; k++) {
-          lastCasterWords[i * DYNAMIC_SBV_DESC_WORDS + k] = descU32[idx * DYNAMIC_SBV_DESC_WORDS + k]
-        }
-        const cx = sunMetaF32[mOff + 20]
-        const cy = sunMetaF32[mOff + 21]
-        const cz = sunMetaF32[mOff + 22]
-        const r = sunMetaF32[mOff + 23]
-        const sCenter = cx * sx + cy * sy + cz * sz
-        if (sCenter + r > sMax) sMax = sCenter + r
-        if (sCenter - r < sMin) sMin = sCenter - r
-      }
-      const startS = sMax + 64
-      const rayStart = startS - eyeSunDot
-      const raySpan = Math.max(128, (startS - sMin) + 64)
-
-      device.queue.writeBuffer(sunMetaBuf, 0, sunMetaRaw, 0, activeCount * META_BYTES)
-      device.queue.writeBuffer(sunCasterIdxBuf, 0, sunCasterIndices.buffer, 0, shadowCasters * 4)
-
-      sunUF32[0] = sx; sunUF32[1] = sy; sunUF32[2] = sz; sunUF32[3] = opts.sunFar
-      sunUF32[4] = sunMaps.u[0]; sunUF32[5] = sunMaps.u[1]; sunUF32[6] = sunMaps.u[2]; sunUF32[7] = shadowCasters
-      sunUF32[8] = sunMaps.v[0]; sunUF32[9] = sunMaps.v[1]; sunUF32[10] = sunMaps.v[2]; sunUF32[11] = eyeSunDot
-      sunUF32[12] = rayStart; sunUF32[13] = raySpan; sunUF32[14] = tileCount; sunUF32[15] = 0
-
-      const fineMask = opts.fineSun ? 1 : 0
-      for (let i = 0; i < tileCount; i++) {
-        const tile = desiredTiles[i]
-        const corner = sunMaps.corner(tile, opts.anchor)
-        const o = 16 + i * 8
-        sunUF32[o + 0] = corner[0]
-        sunUF32[o + 1] = corner[1]
-        sunUF32[o + 2] = 1 << tile.level
-        sunUU32[o + 3] = tile.level >>> 0
-        sunUU32[o + 4] = tile.slotX >>> 0
-        sunUU32[o + 5] = tile.slotY >>> 0
-        sunUU32[o + 6] = fineMask
-        sunUU32[o + 7] = assignedCacheLayers[i] >>> 0
-      }
-      device.queue.writeBuffer(sunUBuf, 0, sunURaw, 0, 64 + tileCount * 32)
-
-      if (cachedSunPool !== opts.poolBuffer || cachedSunOut !== sunMaps.all || !cachedSunBg) {
-        cachedSunPool = opts.poolBuffer
-        cachedSunOut = sunMaps.all
-        cachedSunBg = device.createBindGroup({
-          label: 'dynamic-sbv-sun-bg',
-          layout: sunBgl,
-          entries: [
-            { binding: 0, resource: { buffer: sunUBuf } },
-            { binding: 1, resource: { buffer: opts.poolBuffer } },
-            { binding: 2, resource: { buffer: descBuf } },
-            { binding: 3, resource: { buffer: sunMetaBuf } },
-            { binding: 4, resource: { buffer: sunCasterIdxBuf } },
-            { binding: 5, resource: sunScratchView },
-            { binding: 6, resource: sunMaps.all },
-          ],
-        })
-      }
-
-      const pass = encoder.beginComputePass({ label: 'dynamic-sbv-sun-overlay' })
-      pass.setPipeline(sunPipe)
-      pass.setBindGroup(0, cachedSunBg)
-      pass.dispatchWorkgroups(SUN_TILE / 8, SUN_TILE / 8, tileCount)
-      pass.end()
-
-      sunMaps.recordDynamicShadowTiles(desiredTiles.length === tileCount ? desiredTiles : desiredTiles.slice(0, tileCount))
-      lastSunTiles = tileCount
-      return tileCount
+      return sunCaster.castSunShadows(encoder, sunMaps, opts, sunHost)
     },
     async readCullTelemetry() {
       const readSize = CULL_STATE_BYTES + 32
@@ -1589,7 +1108,7 @@ export function createDynamicSbvRenderer(
     stats() {
       return {
         activeCount,
-        shadowCasterCount: lastShadowCasterCount,
+        shadowCasterCount: sunCaster.lastShadowCasterCount,
         pressureLevel: lastPressureLevel,
         poolUsageRatio,
         demotedCount: lastDemotedCount,
@@ -1597,7 +1116,7 @@ export function createDynamicSbvRenderer(
         constrained,
         tilesX: curTilesX,
         tilesY: curTilesY,
-        lastSunTiles,
+        lastSunTiles: sunCaster.lastSunTiles,
         hasPrevHiZ,
         ready: !destroyed && Boolean(cullPass1Pipe && cullPass2Pipe && binPipe && sunPipe && tracePipes.size > 0),
         destroyed,
@@ -1609,28 +1128,23 @@ export function createDynamicSbvRenderer(
       activeCount = 0
       boundsDirty = true
       resetTemporal()
-      for (let i = 0; i < SBV_SUN_CACHE_SLOTS; i++) {
-        sunCacheSlots[i].active = false
-        sunCacheSlots[i].sunMaps = null
-      }
+      sunCaster.destroy()
       tracePipes.clear()
       const safe = (fn: () => void) => { try { fn() } catch { /* already destroyed or device lost */ } }
       safe(() => hiz.destroy())
       for (const buf of [
-        descBuf, metaBuf, sunMetaBuf, frameUBuf1, frameUBuf2, cullStateBuf,
+        descBuf, metaBuf, frameUBuf1, frameUBuf2, cullStateBuf,
         binIndirect1, binIndirect2, drawIndirect1, drawIndirect2,
-        resetZero32, resetDraw4, sunUBuf, sunCasterIdxBuf, tileBinsBuf, activeTilesBuf,
+        resetZero32, resetDraw4, tileBinsBuf, activeTilesBuf,
       ]) {
         if (buf) safe(() => buf.destroy())
       }
-      safe(() => sunScratchTex.destroy())
       tileBinsBuf = null
       activeTilesBuf = null
       binBg1 = null
       binBg2 = null
       traceBg0Pass1 = null
       traceBg0Pass2 = null
-      cachedSunBg = null
       cullGroups.length = 0
       cachedTrace1Bg = null
     },

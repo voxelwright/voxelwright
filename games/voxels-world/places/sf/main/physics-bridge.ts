@@ -2,308 +2,58 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
-import { createSbvEnsureGate } from './sbv-ensure-gate.ts'
-import { DYNAMIC_SBV_DESC_WORDS, SBV_WORD_BODY_ID, SBV_WORD_POOL_ROOT } from '../../../../../engine/page/dynamic-sbv-desc.ts'
 import { playerImpactSpeed } from '../../../../../engine/page/damage-events.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { BAY, FURNITURE_ON, ON as BAY_ON, STREAM, TIER, TIER_CODE, levels, share, silent } from '../../../../../engine/page/bay.ts'
-import type { Cleave } from '../../../../../engine/page/cleave.ts'
-import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
-import type { Door } from '../../../../../engine/page/door.ts'
-import type { PreparedImpact, ReactionRequest } from '../../../../../engine/page/paged-effects.ts'
-import type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
+import type { ReactionRequest } from '../../../../../engine/page/paged-effects.ts'
 import { DisplayHits, moverEdit, replayEdits, stream } from '../../../../../engine/page/edits.ts'
 import { createUpperWindowMaterializer, UPPER_PARALLAX_ON } from '../../../../../engine/page/upper-window.ts'
-import type { Edit, TransientEditGroup, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../../../../../engine/page/edits.ts'
-import type { Far } from '../../../../../engine/page/far.ts'
-import type { EngineFrame } from '../../../../../engine/page/feature-registry.ts'
-import type { PoliceFeature } from '../features/police.ts'
-import { HERO_SOOT } from '../../../../../engine/page/hero-constants.ts'
-import type { Hud } from '../../../../../engine/page/hud.ts'
+import type { Edit, TransientEditGroup } from '../../../../../engine/page/edits.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
-import type { Living, Thing } from '../../../../../engine/page/living.ts'
+import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
-import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
-import type { Person } from '../../../../../engine/page/people.ts'
-import type { Me } from '../../../../../engine/page/person.ts'
-import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
-import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
-import type { Puffs } from '../../../../../engine/page/puffs.ts'
-import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
-import type { Pose } from '../../../../../engine/page/realms.ts'
-import type { Recorder } from '../../../../../engine/page/recorder.ts'
-import type { Shock } from '../../../../../engine/page/residents.ts'
-import type { Rewind } from '../../../../../engine/page/rewind.ts'
-import { sampleStruckKind, type AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
-import type { shots as shotsFn } from '../../../../../engine/page/shots.ts'
-import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
+import type { Piece } from '../../../../../engine/page/pieces.ts'
+import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
 import { STYLE_C } from '../../../../../engine/page/style.ts'
 import { noteBusy } from '../../../../../engine/page/stall-blame.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
-import type { Street } from '../../../../../engine/page/street-api.ts'
 import { furniture, type Near } from '../../../../../engine/page/street-furniture.ts'
-import type { Told, createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, readInto as readIntoFn } from '../../../../../engine/page/told.ts'
-import type { Wand } from '../../../../../engine/page/wand.ts'
 import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../../../../../engine/page/wasm.ts'
 import type { Flowing } from '../../../../../engine/page/water.ts'
-import type { rehireDelay as rehireDelayFn } from '../../../../../engine/page/worker-recovery.ts'
-import type { World } from '../../../../../engine/page/world.ts'
-import type { Report } from '../../../../../engine/probe/tell.ts'
-import type { strikePedestrians as strikePedestriansFn } from '../../../../../engine/page/vehicle-pedestrian.ts'
-import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
+import { M, type Went } from '../../../../../engine/page/main/types.ts'
+import {
+  makeWent,
+  writePiecePose,
+  type FellStats,
+  type MoverBridge,
+  type MoverBridgeDeps,
+  type MoverFailure,
+  type MoverProxy,
+  type V3,
+} from './physics-bridge-contract.ts'
+import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
+import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
+import {
+  auditInvisibleHits,
+  createBallCarCollider,
+  emitSettledPieceEffects,
+  emitToldDustEffects,
+  rebindSurvivingPieces,
+} from './physics-mover-effects.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
 export type { Went } from '../../../../../engine/page/main/types.ts'
+export { makeWent } from './physics-bridge-contract.ts'
+export type { FellStats, MoverBridge, MoverBridgeDeps, MoverFailure, MoverProxy } from './physics-bridge-contract.ts'
 
 export { createPersonShadow } from './person-shadow.ts'
 export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './person-shadow.ts'
-type V3 = [number, number, number]
 
 const EMPTY_FLAMES = new Float32Array(0)
-const livingIdsScratch = new Set<number>()
-
-export interface MoverFailure {
-  cause: string
-  message: string
-  stack?: string
-}
-
-export interface FellStats {
-  asks: number
-  pieces: number
-  cells: number
-  dust: number
-  ms: number
-  stepMs: number
-  worstMs: number
-  steps: number
-  worstSteps: number
-  tried: number
-  most: number
-  bursts: number
-}
-
-export interface MoverProxy {
-  readonly shopWindows: boolean
-  postMessage(ask: Ask): void
-  onmessage: ((e: MessageEvent<Answer>) => void) | null
-  onerror: ((e: ErrorEvent) => void) | null
-}
-
-/** Creates double-buffered pose history for a loose body entering `drawAhead` extrapolation (#330). */
-export const makeWent = (
-  pos: readonly [number, number, number],
-  rot: readonly [number, number, number, number],
-): Went => ({
-  hasFrom: false,
-  fromPos: [pos[0], pos[1], pos[2]],
-  fromRot: [rot[0], rot[1], rot[2], rot[3]],
-  toPos: [pos[0], pos[1], pos[2]],
-  toRot: [rot[0], rot[1], rot[2], rot[3]],
-  drawPosA: [pos[0], pos[1], pos[2]],
-  drawPosB: [pos[0], pos[1], pos[2]],
-  drawRotA: [rot[0], rot[1], rot[2], rot[3]],
-  drawRotB: [rot[0], rot[1], rot[2], rot[3]],
-  flip: false,
-  at: 0,
-  took: 0,
-  step: -1,
-})
-
-const writePiecePose = (
-  piece: Piece,
-  w: Went,
-  px: number, py: number, pz: number,
-  qx: number, qy: number, qz: number, qw: number,
-): void => {
-  w.flip = !w.flip
-  const dp = w.flip ? w.drawPosA : w.drawPosB
-  const dr = w.flip ? w.drawRotA : w.drawRotB
-  dp[0] = px; dp[1] = py; dp[2] = pz
-  dr[0] = qx; dr[1] = qy; dr[2] = qz; dr[3] = qw
-  piece.pos = dp
-  piece.rot = dr
-}
-
-export interface MoverBridgeDeps {
-  readonly onBlast: (at: readonly [number, number, number], radius: number) => void
-  readonly onRoadContact: (car: Thing, told: Pick<Told, 'ploughed' | 'struck' | 'broke'>, physicalOnly: boolean) => void
-  readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
-  readonly query: URLSearchParams
-  readonly stageWorkbench: boolean
-  readonly flying: boolean
-  readonly joined: Door | null
-  readonly moverBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
-  readonly getInner: () => Core
-  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'paged' | 'onPageRetire' | 'onPredictionRollback' | 'cancelPredictions' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
-  readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
-  readonly farModel: Pick<Far, 'edited' | 'applyEdit' | 'listing' | 'snapshotExclusions'>
-  readonly march: Pick<Marcher, 'rain' | 'pick' | 'dynamicSbv' | 'ensureDynamicSbv'>
-  readonly staff: Pick<Wand, 'changed'>
-  readonly falling: Pick<Pieces, 'add'>
-  readonly smoke: Puffs
-  readonly debris: Crumbs
-  readonly water: Pick<Flowing, 'set' | 'landings'>
-  readonly ragdolls: Pick<RagdollLiveController, 'ingestPoses'>
-  readonly over: Hud
-  readonly pose: Pose
-  readonly view: () => View
-  readonly engineFrame: Pick<EngineFrame, 'eyeVelocity'>
-  readonly deliveryAsked: boolean
-  readonly scenarioAsked: string
-  readonly directLL: boolean
-  readonly afterDissolve: Promise<void>
-  readonly getDissolved: () => boolean
-  readonly getAhead: () => readonly [number, number, number] | null
-  readonly getPodiumActive: () => boolean
-  readonly isLost: () => boolean
-  readonly getResetInProgress: () => boolean
-  readonly getTicking: () => boolean
-  readonly setTicking: (v: boolean) => void
-  readonly getTickSentAt: () => number
-  readonly setTickSentAt: (v: number) => void
-  readonly getBodies: () => number
-  readonly setBodies: (v: number) => void
-  readonly getFlames: () => Float32Array
-  readonly setFlames: (v: Float32Array) => void
-  readonly getWorldPace: () => number
-  readonly getFrameMs: () => number
-  readonly getScale: () => number
-  readonly post: (stage: string) => Promise<boolean>
-  readonly report: Pick<Report, 'notes'> & { hand?: unknown }
-  readonly spent: Record<string, number>
-  readonly spoiled: Pick<Edit, 'box'>[]
-  readonly markGiEditPending: () => void
-  readonly trackLampEdit: (edit: Edit) => void
-  readonly showLamps: (lamps: PlacedLamp[]) => void
-  readonly shocks: Shock[]
-  readonly folkClock: { now(): number }
-  readonly folkSeen: Map<number, Person>
-  readonly off: ReadonlySet<string>
-  readonly colours: Float32Array
-  readonly stuff: Float32Array
-  readonly getAlive: () => Pick<Living, 'things' | 'riding' | 'chunks' | 'heard' | 'where'>
-  readonly getMe: () => Pick<Me, 'edit' | 'heard' | 'id' | 'feet'>
-  readonly getShadow: () => Worker | null
-  readonly loseShadow: (w: Worker | null, reason?: string) => void
-  readonly getCleave: () => Cleave | null
-  readonly getRewind: () => Pick<Rewind, 'state'> | null
-  readonly getRubble: () => Pick<AvbdRubble, 'refresh' | 'floors' | 'applyFloor'> | null
-  readonly getPillars: () => Pick<PillarsLoop, 'onBlast'> | null
-  readonly getEars: () => ReturnType<typeof rawHearingFn> | null
-  readonly getStreetLife: () => Pick<Street, 'raycast' | 'hitCar'> | null
-  readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
-  readonly getLocalRagdolls: () => boolean
-  readonly getKnockByVehicle: () => (p: Person, impulse: V3) => void
-  readonly getTelemetry: () => Pick<Recorder, 'edit' | 'recordInvisibleHit'> | null
-  readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number], prepared?: PreparedImpact) => void
-  readonly shots: typeof shotsFn
-  readonly createToldScratch: typeof createToldScratchFn
-  readonly extrapolatePose: typeof extrapolatePoseFn
-  readonly readInto: typeof readIntoFn
-  readonly rehireDelay: typeof rehireDelayFn
-  readonly ball: typeof ballFn
-  readonly boxEdit: typeof boxesFn
-  readonly clusterBoxes: typeof clusterBoxesFn
-  readonly rows: typeof rowsFn
-  readonly splitWideRemovals: typeof splitWideRemovalsFn
-  readonly strikePedestrians: typeof strikePedestriansFn
-  readonly isShielded?: () => boolean
-  /** Phase 4 / Layer 3 (#1774): Fired when settled rubble commits into static world (`fromPagedBmd2` = BMD2 batched stamp). */
-  readonly onRubbleSettled?: (box: Edit['box'], fromPagedBmd2: boolean) => void
-  /** Phase 4 / Layer 3 (#1774): Fired when a paged `BMD2` rubble commit is refused or cancelled. */
-  readonly onRubbleRejected?: (box: Edit['box']) => void
-  /** Phase 4 / Layer 3 (#1774): Fired with authoritative Dynamic SBV descriptors after each mover sync. */
-  readonly onSbvUpdate?: (descs: Uint32Array, count: number, posF64: Float64Array | undefined) => void
-  /** Phase 4 / Layer 3 (#1774): Fired with non-paged loose piece births/moves/settlements for pursuit-breaker tracking. */
-  readonly onLoosePiecesStep?: (born: Told['born'], moving: ReadonlyMap<number, Piece>, goneIds: readonly number[]) => void
-}
-
-export interface MoverBridge {
-  readonly sparks: boolean
-  readonly force: number
-  readonly far: Link | null
-  readonly mover: MoverProxy
-  readonly moverWorker: Worker | null
-  readonly moverWasmBytes: number
-  readonly lastMoverFailure: MoverFailure | null
-  moverPatience: number
-  moverAge: number
-  moverLosses: number
-  aheadOn: boolean
-  readonly moving: Map<number, Piece>
-  readonly went: WeakMap<Piece, Went>
-  lying: { piece: Piece; shown: number }[]
-  readonly putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box'] }[]
-  readonly asked: boolean[]
-  heard: number
-  waiting: number
-  owed: number
-  burning: number
-  running: boolean
-  adopted: boolean
-  hangOwed: number
-  moverHanging: number
-  asleepUnsupported: NonNullable<Answer['asleepUnsupported']> | null
-  readonly fell: FellStats
-  readonly stale: { answers: number }
-  /** Count of collisions against un-uploaded street furniture or L0 sectors (#1613). */
-  readonly invisibleHit: number
-  readonly wheelsOff: Map<number, number>
-  readonly ragdollMade: ((id: number) => void)[]
-  readonly cleftWaiters: (() => void)[]
-  readonly streaks: ReturnType<typeof shotsFn>
-  hue(kind: number): Float32Array
-  change(edit: Edit, farToo?: boolean): void | Promise<boolean>
-  clearPutting(): void
-  put(): void
-  drawAhead(now: number): void
-  leaning(): number
-  fallOn(dt: number): void
-  blockIfShielded(): boolean
-  blast(radius?: number, spark?: boolean): Promise<{ at: [number, number, number]; t: number; material: number; colour: number } | null>
-  strike(at: readonly [number, number, number], radius?: number, spark?: boolean): void
-  struck(at: readonly [number, number, number], radius: number, seen?: boolean): void
-  breachUpperWindow(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>
-  readonly upperWindows: {
-    readonly enabled: boolean
-    readonly materializedCount: number
-    hasMaterialized(key: string): boolean
-    breachAt(wx: number, wy: number, wz: number, radius?: number): boolean | Promise<boolean>
-    reset(): void
-  }
-  /** Phase 4C (#1778): Pre-registers a brick region for O(1) Dynamic SBV detach in `?brickmap=paged` mode, resolving to its `RegionHandle` (0 on failure). */
-  registerRegion(spec: NonNullable<Ask['regionRegister']>): Promise<number>
-  /** Phase 4C (#1778): Detaches a pre-grouped `RegionHandle` in O(1) into an active Dynamic SBV. */
-  detachRegion(spec: NonNullable<Ask['regionDetach']>): void
-  /** Phase 4C (#1778): Registers a tagged 20-40 cm breakaway support leg with capped shear impulse (5-12% dip), resolving to its support ID (0 on failure). */
-  registerBreakaway(spec: NonNullable<Ask['breakawayRegister']>): Promise<number>
-  /** Phase 4C (#1778): Evaluates brick-level 6-face connectivity and load-bearing stress over a 4^3 brick box. */
-  checkBrickStructure(spec: NonNullable<Ask['structuralBrickCheck']>): void
-  /** Awaits mover collision tile readiness around `(x, z)` cells (and optional forward velocity), returning true when loaded (#1611). */
-  waitMoverCollision(x: number, z: number, vel?: readonly [number, number], timeoutMs?: number): Promise<boolean>
-  setMoverLost(fn: () => void): void
-  /** Buffers incoming mover edits while GPU teardown/reacquisition is in flight so live physics never diverges from terrain (#1495). */
-  pauseForRecovery(): void
-  /** Rebinds GPU-backed world/render passes onto the replacement device after `device.lost` recovery (#1495). */
-  rebindGpu(next: {
-    readonly world: World
-    readonly farModel: Far
-    readonly march: Marcher
-    readonly staff: Wand | null
-    readonly falling: Pieces | null
-    readonly smoke: Puffs | null
-    readonly debris: Crumbs | null
-    readonly water: Flowing | null
-    readonly ragdolls: RagdollLiveController | null
-  }): void
-}
 
 /**
  * Connects the page to the `mover` physics worker (or shared-world `far` link), owns loose-body
@@ -708,119 +458,20 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     })
   }
   const moving = new Map<number, Piece>()
-  // Phase 4C (#1778): End-to-end 4B -> 4A Dynamic SBV descriptor + batched rubble re-stamping bridge
-  // (active strictly when `?brickmap=paged` is opted in; zero overhead on default PR1 path).
-  // Only body IDs with a valid non-zero `pool_root` are drawn by `DynamicSbvRenderer`; unbaked/carved
-  // bodies (`pool_root === 0`) keep their accurate `pieces.ts` voxel mesh rendered (Finding #7).
-  const sbvDrawnIds = new Set<number>()
-  const sbvEnsure = createSbvEnsureGate(() => performance.now())
-  let sbvSnapshotGen = 0
-  let latestSbvSnapshot: { gen: number; descs: Uint32Array; count: number; posF64?: Float64Array } | null = null
-  const clearDynamicSbvState = () => {
-    sbvSnapshotGen++
-    for (const id of sbvDrawnIds) {
-      const p = moving.get(id)
-      if (p) p.sbvDrawn = false
-    }
-    sbvDrawnIds.clear()
-    latestSbvSnapshot = null
-    march?.dynamicSbv?.clear()
-  }
-  const syncSbvPieceFlags = (rendererReady: boolean) => {
-    for (const [id, piece] of moving) {
-      piece.sbvDrawn = rendererReady && sbvDrawnIds.has(id)
-    }
-  }
-  const applyPagedSbvAnswer = (answer: Answer) => {
-    const pages = world.paged
-    if (!pages) return
-    if (answer.rubbleStampWords && answer.rubbleStampWords.length > 2) {
-      const w = answer.rubbleStampWords
-      const batchId = answer.rubbleStampBatchId ?? 0
-      const count = w[1]
-      if (count > 0 && w.length >= 2 + count * 5) {
-        let x0 = Infinity, y0 = Infinity, z0 = Infinity
-        let x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
-        for (let i = 0; i < count; i++) {
-          const o = 2 + i * 5
-          if (w[o] < x0) x0 = w[o]
-          if (w[o + 1] > x1) x1 = w[o + 1]
-          if (w[o + 2] < y0) y0 = w[o + 2]
-          if (w[o + 2] + 1 > y1) y1 = w[o + 2] + 1
-          if (w[o + 3] < z0) z0 = w[o + 3]
-          if (w[o + 3] + 1 > z1) z1 = w[o + 3] + 1
-        }
-        if (Number.isFinite(x0)) {
-          const box: Edit['box'] = [x0, y0, z0, x1, y1, z1]
-          const ageAtSend = moverAge
-          pages.stampRubble(w, box, {
-            receive: (reply) => {
-              if (moverAge !== ageAtSend) return
-              if (!reply.refused) {
-                spoiled.push({ box })
-                markGiEditPending()
-                farModel.edited(box)
-                deps.onRubbleSettled?.(box, true)
-              } else {
-                deps.onRubbleRejected?.(box)
-              }
-              mover.postMessage({ ackRubbleStamp: reply.refused ? 0 : batchId } satisfies Ask)
-            },
-            cancel: () => {
-              if (moverAge === ageAtSend) {
-                deps.onRubbleRejected?.(box)
-                mover.postMessage({ ackRubbleStamp: 0 } satisfies Ask)
-              }
-            },
-          })
-        } else if (batchId > 0) {
-          mover.postMessage({ ackRubbleStamp: batchId } satisfies Ask)
-        }
-      } else if (batchId > 0) {
-        mover.postMessage({ ackRubbleStamp: batchId } satisfies Ask)
-      }
-    }
-    // Replies that did not run `bodies_sbv_sync()` (e.g. `spawn`, `figure`, `ragdoll`) omit `sbvDescs`;
-    // never treat an omitted field as clearing active SBVs (Finding #12).
-    if (answer.sbvDescs === undefined) return
-    const descs = answer.sbvDescs
-    const sbvCount = Math.floor(descs.length / DYNAMIC_SBV_DESC_WORDS)
-    const gen = ++sbvSnapshotGen
-    if (sbvCount > 0) {
-      sbvDrawnIds.clear()
-      for (let i = 0; i < sbvCount; i++) {
-        const base = i * DYNAMIC_SBV_DESC_WORDS
-        const poolRoot = descs[base + SBV_WORD_POOL_ROOT] >>> 0
-        if (poolRoot !== 0) sbvDrawnIds.add(descs[base + SBV_WORD_BODY_ID] >>> 0)
-      }
-      const renderer = march.dynamicSbv
-      if (renderer && renderer.ready) {
-        latestSbvSnapshot = null
-        renderer.setRawDescriptors(descs, sbvCount, { positionsF64: answer.sbvPosF64 })
-        syncSbvPieceFlags(true)
-      } else {
-        // Keep only the single newest snapshot while pipelines warm; never replay a stale snapshot over a newer one!
-        latestSbvSnapshot = { gen, descs: descs.slice(), count: sbvCount, posF64: answer.sbvPosF64?.slice() }
-        syncSbvPieceFlags(false)
-        const ticket = sbvEnsure.begin()
-        if (ticket !== null) {
-          const ageAtLaunch = moverAge
-          void march.ensureDynamicSbv().then((created) => {
-            if (!sbvEnsure.settle(ticket, true)) return
-            if (!created || !created.ready || moverAge !== ageAtLaunch) return
-            if (latestSbvSnapshot && latestSbvSnapshot.gen === sbvSnapshotGen) {
-              created.setRawDescriptors(latestSbvSnapshot.descs, latestSbvSnapshot.count, { positionsF64: latestSbvSnapshot.posF64 })
-              latestSbvSnapshot = null
-              syncSbvPieceFlags(true)
-            }
-          }, () => { sbvEnsure.settle(ticket, false) })
-        }
-      }
-    } else if (sbvDrawnIds.size > 0 || latestSbvSnapshot || (march.dynamicSbv?.count ?? 0) > 0) {
-      clearDynamicSbvState()
-    }
-    deps.onSbvUpdate?.(descs, sbvCount, answer.sbvPosF64)
-  }
+  const pagedSbv = createPagedSbvBridge({
+    moving,
+    getWorld: () => world,
+    getMarch: () => march,
+    getFarModel: () => farModel,
+    getMoverAge: () => moverAge,
+    mover,
+    spoiled,
+    markGiEditPending,
+    onRubbleSettled: deps.onRubbleSettled,
+    onRubbleRejected: deps.onRubbleRejected,
+    onSbvUpdate: deps.onSbvUpdate,
+  })
+  const clearDynamicSbvState = () => pagedSbv.clear()
   // ── Where a moving thing is drawn (#73) ──
   // The mover is asked once a frame to move things on by the time the last frame took, and what it answers is what the
   // next frame draws: a thing is drawn where it was a frame ago. With every frame on time nobody can tell. But a frame
@@ -1073,7 +724,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const stale = { answers: 0 }
   const simClock = getActiveSimClock()
   const moverTold = createToldScratch()
-  const ballCarHits = new WeakMap<Piece, Map<number, number>>()
+  const applyBallCarCollisions = createBallCarCollider()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
     let countHeard = false
@@ -1143,35 +794,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // Invisible-hit detector (#1613): log if the player/driven car strikes a world voxel or fells a pole
       // whose visual L0 sector or furniture tile has not uploaded to the GPU yet.
       if (!far && !getResetInProgress() && world.stats.made > 0) {
-        const rideId = rideBefore?.id ?? 0
-        const tileSize = furnitureTileSize()
-        for (const s of told.struck) {
-          if (s.b !== 0 || s.speed < 15) continue
-          if (s.a !== rideId && s.a !== me.id) continue
-          if ((s.flags & 4) !== 0 && FURNITURE_ON && !furniture.isTileUploaded(s.at[0], s.at[2], tileSize)) {
-            invisibleHitCount++
-            const tx = Math.floor(s.at[0] / tileSize), tz = Math.floor(s.at[2] / tileSize)
-            getTelemetry()?.recordInvisibleHit(s.at, { kind: 'pole', speed: s.speed, tile: `${tx}_${tz}` })
-          } else if (!world.isSectorReady(0, s.at[0], s.at[1], s.at[2])) {
-            invisibleHitCount++
-            getTelemetry()?.recordInvisibleHit(s.at, { kind: 'sector', speed: s.speed })
-          } else if (
-            world.isPredictedOpening(Math.floor(s.at[0]), Math.floor(s.at[1]), Math.floor(s.at[2]), s.kindB || 8)
-            || world.isPredictedOpening(Math.round(s.at[0]), Math.round(s.at[1]), Math.round(s.at[2]), s.kindB || 8)
-          ) {
-            invisibleHitCount++
-            getTelemetry()?.recordInvisibleHit(s.at, { kind: 'predicted_opening', speed: s.speed })
-          }
-        }
-        if (FURNITURE_ON) {
-          for (const f of told.felled) {
-            if (!furniture.isTileUploaded(f.at[0], f.at[2], tileSize)) {
-              invisibleHitCount++
-              const tx = Math.floor(f.at[0] / tileSize), tz = Math.floor(f.at[2] / tileSize)
-              getTelemetry()?.recordInvisibleHit(f.at, { kind: 'pole', tile: `${tx}_${tz}` })
-            }
-          }
-        }
+        invisibleHitCount += auditInvisibleHits(told, world, rideBefore?.id ?? 0, me.id, furnitureTileSize(), getTelemetry())
       }
       const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
       for (const { runs, box, boxes: isBoxes, displayCut, serialBefore } of told.edits) {
@@ -1229,7 +852,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         } else { fell.pieces++; fell.cells += born.cells }
         moving.set(born.id, piece)
       }
-      if (world.paged) applyPagedSbvAnswer(answer)
+      if (world.paged) pagedSbv.applyAnswer(answer)
       // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
       if (FURNITURE_ON) for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
@@ -1304,52 +927,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const stepDt = answer.steppedSeconds ?? tickWorldDt
       const streetLife = getStreetLife()
       if (step && streetLife && stepDt > 0) {
-        const minStepSq = (150 * stepDt) ** 2
-        const nowMs = simClock.nowMs()
-        const policeFeat = getPoliceFeat()
-        livingIdsScratch.clear()
-        for (let i = 0; i < alive.things.length; i++) livingIdsScratch.add(alive.things[i].id)
-        for (const [id, piece] of moving) {
-          if (piece.born.cells > 512 || livingIdsScratch.has(id)) continue
-          const motion = went.get(piece)
-          if (!motion?.hasFrom || motion.step !== stepped) continue
-          const dx = motion.toPos[0] - motion.fromPos[0]
-          const dy = motion.toPos[1] - motion.fromPos[1]
-          const dz = motion.toPos[2] - motion.fromPos[2]
-          const distSq = dx * dx + dy * dy + dz * dz
-          if (distSq <= minStepSq || distSq >= 60 * 60) continue
-          const dist = Math.sqrt(distSq)
-          const dir: V3 = [dx / dist, dy / dist, dz / dist]
-          const ballR = Math.max(2, Math.min(6, piece.born.size[0] * (piece.cell || 1) * 0.5))
-          const carHit = streetLife.raycast(motion.fromPos, dir, dist + ballR)
-          if (!carHit) continue
-          let hitMap = ballCarHits.get(piece)
-          if (!hitMap) ballCarHits.set(piece, hitMap = new Map())
-          if (nowMs - (hitMap.get(carHit.id) ?? -9999) < 350) continue
-          hitMap.set(carHit.id, nowMs)
-          streetLife.hitCar(carHit.id, carHit.pos, dir, 'cannon', carHit.normal)
-          policeFeat?.onVehicleHit(carHit.id, carHit.emergency === 'police', 'cannon', carHit.pos)
-          debris.spark(carHit.pos, 14, { dir: carHit.normal, speed: 95, spread: 0.65, lasts: 0.4, size: 0.16 })
-          smoke.paint(carHit.pos, [carHit.normal[0] * 14, carHit.normal[1] * 14 + 5, carHit.normal[2] * 14], [0.48, 0.46, 0.44], true)
-          const vn = dir[0] * carHit.normal[0] + dir[1] * carHit.normal[1] + dir[2] * carHit.normal[2]
-          if (vn < 0 && !far) {
-            const speed = dist / stepDt
-            const bounceSpeed = Math.min(220, speed * 0.45)
-            const rx = dir[0] - 2 * vn * carHit.normal[0]
-            const ry = dir[1] - 2 * vn * carHit.normal[1]
-            const rz = dir[2] - 2 * vn * carHit.normal[2]
-            const bouncePos: V3 = [
-              carHit.pos[0] + carHit.normal[0] * (ballR + 0.5),
-              carHit.pos[1] + carHit.normal[1] * (ballR + 0.5),
-              carHit.pos[2] + carHit.normal[2] * (ballR + 0.5),
-            ]
-            const bounceVel: V3 = [rx * bounceSpeed, ry * bounceSpeed + 18, rz * bounceSpeed]
-            piece.pos = bouncePos
-            motion.hasFrom = false
-            motion.toPos[0] = bouncePos[0]; motion.toPos[1] = bouncePos[1]; motion.toPos[2] = bouncePos[2]
-            mover.postMessage({ pose: { id, pos: bouncePos, rot: [piece.rot[0], piece.rot[1], piece.rot[2], piece.rot[3]], vel: bounceVel, spin: [0, 0, 0] } } satisfies Ask)
-          }
-        }
+        applyBallCarCollisions(moving, went, stepped, stepDt, simClock.nowMs(), alive.things, streetLife, getPoliceFeat(), debris, smoke, far, mover)
       }
       for (let i = 0; i < told.gone.length; i++) {
         const at = told.gone[i], piece = moving.get(at.id)
@@ -1359,78 +937,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         const goneIds = told.gone.length ? told.gone.map((g) => g.id) : []
         deps.onLoosePiecesStep(told.born, moving, goneIds)
       }
-      for (const { id } of told.gone) {
-        const piece = moving.get(id)
-        if (!piece) continue
-        furniture.gone(id)
-        moving.delete(id)
-        lying.push({ piece, shown: 0 })
-        // Dust of what it is made of, where it came to rest.
-        const c = hue(piece.born.faces[1] >> 16), size = piece.born.size
-        // Paler than the stuff itself, and as the screen shows it.
-        if (piece.born.cells > 20) {
-          smoke.dust(piece.pos, (size[0] + size[2]) / 4, Math.min(8, 2 + Math.round(piece.born.cells / 120)), [0.35 + 0.5 * c[0] ** 0.45, 0.35 + 0.5 * c[1] ** 0.45, 0.35 + 0.5 * c[2] ** 0.45])
-          // And small bits of it, scattered round where it lies. They are for the eye only, and lie for most of a minute.
-          debris.burst(piece.pos, (size[0] + size[2]) / 4, Math.min(10, 1 + Math.round(piece.born.cells / 70)), [c[0], c[1], c[2]], 0.9, 40, 0.45)
-        }
-      }
+      emitSettledPieceEffects(told.gone, moving, lying, hue, smoke, debris)
       if ((!far || far.live) && told.dust.length) {
-        const hulks = alive.chunks().filter(chunk => chunk.cutKind === 4)
-        let impactPuffs = 0
-        let steelSparks = 0
-        for (const d of told.dust) {
-          const mat = d.kind & 15
-          if (d.kind === (5 | (1 << 8))) {
-            debris.dust(d.at, d.kind, d.amount, [0.88, 0.9, 0.92])
-          } else if (mat === 11) {
-            const nearHulk = hulks.some(chunk => {
-              const at = moving.get(chunk.id)?.pos
-              const radius = Math.max(...chunk.size) / chunk.per * .8
-              return at && Math.hypot(d.at[0] - at[0], d.at[1] - at[1], d.at[2] - at[2]) < radius
-            })
-            const c = hue(d.kind)
-            const glassCol: [number, number, number] = nearHulk
-              ? [0.14, 0.19, 0.22]
-              : [0.55 + c[0] * 0.45, 0.65 + c[1] * 0.35, 0.72 + c[2] * 0.28]
-            debris.burst(d.at, 1.4, Math.min(48, Math.max(10, d.amount * 3)), glassCol, 0.14, 1.8, 0.72, true)
-          } else if (mat === 15) {
-            debris.burst(d.at, 1.2, Math.min(28, Math.max(8, d.amount * 3)), [0.95, 0.90, 0.72], 0.12, 1.5, 0.7, true)
-            if (steelSparks < 8) {
-              steelSparks++
-              debris.spark(d.at, Math.min(12, Math.max(4, d.amount * 2)), { speed: 75, lasts: 0.35, size: 0.14 })
-            }
-          } else {
-            const nearHulk = hulks.some(chunk => {
-              const at = moving.get(chunk.id)?.pos
-              const radius = Math.max(...chunk.size) / chunk.per * .8
-              return at && Math.hypot(d.at[0] - at[0], d.at[1] - at[1], d.at[2] - at[2]) < radius
-            })
-            const c = hue(d.kind)
-            const col: [number, number, number] = nearHulk ? [HERO_SOOT[0], HERO_SOOT[1], HERO_SOOT[2]] : [c[0], c[1], c[2]]
-            if (mat === 10) {
-              debris.burst(d.at, 1.3, Math.min(32, Math.max(6, d.amount * 3)), col, 0.24, 2.2, 0.55, 'splinter')
-              if (impactPuffs < 6 && d.amount >= 2) {
-                impactPuffs++
-                smoke.paint(d.at, [0, 4, 0], [0.45 + 0.45 * col[0], 0.42 + 0.45 * col[1], 0.36 + 0.45 * col[2]], true)
-              }
-            } else if (mat === 12) {
-              debris.dust(d.at, d.kind, Math.max(3, d.amount), col)
-              if (!nearHulk && steelSparks < 8) {
-                steelSparks++
-                debris.spark(d.at, Math.min(16, Math.max(6, d.amount * 3)), { speed: 95, lasts: 0.40, size: 0.15 })
-              }
-            } else if (mat === 2 || mat === 6 || mat === 7 || mat === 8 || mat === 9) {
-              debris.dust(d.at, d.kind, Math.max(3, d.amount), col)
-              if (impactPuffs < 6) {
-                impactPuffs++
-                smoke.paint(d.at, [0, 3.5, 0], [0.42 + 0.45 * col[0] ** 0.5, 0.42 + 0.45 * col[1] ** 0.5, 0.42 + 0.45 * col[2] ** 0.5], true)
-              }
-            } else {
-              debris.dust(d.at, d.kind, d.amount, col)
-            }
-          }
-          fell.dust += d.amount
-        }
+        emitToldDustEffects(told.dust, alive, moving, hue, debris, smoke, fell)
       }
       setBodies(answer.bodies)
       burning = answer.burning
@@ -1710,35 +1219,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       world = next.world
       farModel = next.farModel
       march = next.march
-      sbvEnsure.reset()
+      pagedSbv.resetEnsure()
       clearDynamicSbvState()
       if (next.staff) staff = next.staff
       if (next.falling) {
-        const nextFalling = next.falling
-        falling = nextFalling
-        // Recreate GPU piece handles for all surviving loose bodies so pose-only mover replies render on the new device.
-        for (const [id, oldP] of moving) {
-          if (!oldP.born) continue
-          const nextP = nextFalling.add(oldP.born)
-          nextP.pos = [oldP.pos[0], oldP.pos[1], oldP.pos[2]]
-          nextP.rot = [oldP.rot[0], oldP.rot[1], oldP.rot[2], oldP.rot[3]]
-          nextP.cell = oldP.cell
-          nextP.skin = oldP.skin
-          nextP.hero = oldP.hero
-          nextP.opening = oldP.opening
-          nextP.ghost = oldP.ghost
-          nextP.meshDrawn = oldP.meshDrawn
-          nextP.unlit = oldP.unlit
-          nextP.lamps = oldP.lamps
-          nextP.parked = oldP.parked
-          nextP.strobes = oldP.strobes
-          nextP.deform = oldP.deform
-          nextP.cracks = oldP.cracks
-          nextP.lampMask = oldP.lampMask
-          const w = went.get(oldP)
-          if (w) { went.delete(oldP); went.set(nextP, w) }
-          moving.set(id, nextP)
-        }
+        falling = next.falling
+        rebindSurvivingPieces(next.falling, moving, went)
       }
       if (next.smoke) smoke = next.smoke
       if (next.debris) debris = next.debris
