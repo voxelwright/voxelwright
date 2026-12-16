@@ -519,6 +519,14 @@ def read(name, path):
 
     def mark(span, low, high, kind, **more):
         """One mark on the face it stands on. Heights are over the pavement at its middle; `measured` is left untouched by any rounding."""
+        parts = [] if kind == 'door' else [(max(span[0], w.start[f]), min(span[1], w.start[f + 1])) for f in np.unique(w.face[w.at(span[0]):w.at(span[1]) + 1])]
+        parts = [q for q in parts if q[1] - q[0] >= .1]
+        if len(parts) > 1:                  # a wall that steps a few centimetres is several faces, and the step itself is painted too
+            if kind == 'paint':
+                for f in range(int(w.face[w.at(span[0])]), int(w.face[w.at(span[1])])):
+                    if w.length[f] < .15:
+                        marks.append({'mass': 0, 'face': f, 'a': [0, float(w.length[f])], 'y': [round(float(w.ground[w.at(sum(span) / 2)]) + v, 3) for v in (low, high)], 'kind': kind, **more})
+            return [mark(q, low, high, kind, **{**more, 'mullions': []} if kind == 'window' else more) for q in parts]
         s = sum(span) / 2
         f, g = int(w.face[w.at(s)]), float(w.ground[w.at(s)])
         a = [round(float(v - w.start[f]), 3) for v in span]
@@ -584,8 +592,9 @@ def read(name, path):
         plain = float(np.percentile(img, 88) - np.percentile(img, 12))
         fill = 'bars' if bars else 'solid' if plain < 30 else 'glass'
         panel, strong = max((r.lying(plane, inner, v, .12) for v in np.arange(d['low'] + .2, d['low'] + .5, .1)), key=lambda q: q[1])
-        frame = tone(r.colour(plane, (s0 + .02, s0 + .1) if not bars else inner, d['low'] + .3, d['high'] - .2), 10)
-        extra = {'frame': frame, 'leaf': tone(r.colour(plane, inner, d['low'] + .9, d['high'] - .2), 10), 'fill': fill, 'deep': round(d['deep'], 2), 'behind': 'shade', 'leaves': 2 if d.get('pair') else 1,
+        tones = [r.colour(plane, (s0 + .02, s0 + .1), d['low'] + .3, d['high'] - .2), r.colour(plane, (s1 - .1, s1 - .02), d['low'] + .3, d['high'] - .2), r.colour(plane, inner, d['high'] - .09, d['high'] - .02)]
+        frame = tone(r.colour(plane, inner, d['low'] + .3, d['high'] - .2) if bars else sorted(tones, key=lambda t: parse.bake.palette()[t].sum())[1], 10)      # of the two stiles and the head, the middle one
+        extra = {'frame': frame, 'leaf': frame if fill == 'glass' else tone(r.colour(plane, inner, d['low'] + .9, d['high'] - .2), 10), 'fill': fill, 'deep': round(d['deep'], 2), 'behind': 'shade', 'leaves': 2 if d.get('pair') else 1,
                  'side': tone(r.colour(0., (s0 - .3, s0), .5, 1.5)), 'floor': tone(r.colour(0., (s0, s1), -.35, -.1)), 'ceiling': 'shade', 'handle': 'bar' if fill == 'glass' else 'right', 'handle_source': 'guessed',
                  'what': {'gate': 'iron gate', 'garage': 'garage door', 'shutter': 'roll-up gate'}.get(d['what'], 'door'), 'by': d['by'], 'edge': d['edge'],
                  'panel': round(float(np.clip(panel - d['low'], .2, .6)), 2) if fill == 'glass' else 0, 'source': 'seen', 'confidence': round(min(.95, 2 * d['total']), 2)}
