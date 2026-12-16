@@ -1569,3 +1569,56 @@ fn a_fine_edit_a_full_sector_refused_takes_none_of_its_room_from_the_next() {
         }
     }
 }
+
+#[test]
+fn direct_maker_matches_tree_handoff() {
+    let key = Key { x: -7, y: 2, z: 5, level: 1 };
+    let mut s = crate::scratch::Scratch::new();
+    let mut out = vec![123];
+    assert_eq!(direct::encode(key, &[], None, &mut out), Err(Error::Invalid));
+    assert!(out.is_empty());
+    for seed in 0..12 {
+        for (i, k) in s.cells.iter_mut().enumerate() {
+            let h = crate::hash::hash(i as i32, 0, seed);
+            *k = match seed {
+                0 => 0,
+                1 => 0x5503,
+                2 => if i == CELLS - 1 { 9 } else { 0 },
+                3 => if i < CELLS / 2 { 0xff0b } else { 0x5503 },
+                _ if h & 255 < (seed - 4) * 32 => 0,
+                _ => (h as Kind & 0xff00) | (1 + (h % 15) as Kind) | ((h >> 16) as Kind & (CHARGED | POLISHED)),
+            };
+        }
+        if seed == 11 {
+            s.fine.push([0x550b; 512]);
+            s.fine.push(std::array::from_fn(|i| if i % 3 == 0 { 0 } else { 1 + (i % 15) as Kind }));
+            for (i, b) in [(0, 0), (1, 1), (CELLS - 1, 1)] {
+                s.cells[i] = 0xfe0b | FINE | POLISHED;
+                s.fine_of.insert(i as u32, b);
+            }
+        }
+        let mut tree = vec![];
+        let mut expected = vec![];
+        match tree::encode_fine(&s.cells, &s.fine_of, &s.fine, &mut tree) {
+            tree::Whole::Empty => {}
+            tree::Whole::Uniform(k) => expected.push(k.into()),
+            tree::Whole::Tree(_) => encode_sector(key, &tree, None, true, &mut expected).unwrap(),
+        }
+        for _ in 0..2 {
+            direct::encode(key, &s.cells, Some(&s), &mut out).unwrap();
+            assert_eq!(out.len(), expected.len(), "seed {seed}");
+            assert_eq!(out.iter().zip(&expected).position(|(a, b)| a != b), None, "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn direct_maker_rejects_bad_levels_before_generation_and_never_stages_a_tree() {
+    for (x, level, fine) in [(0, 16, 0), (0, 1, 32), (i32::MIN, 0, 0)] {
+        assert_eq!(ffi::paged_make_sector(x, 0, 0, level, fine), -1);
+    }
+    crate::ffi::instance((), |i| i.tree = vec![123]);
+    assert!(ffi::paged_make_sector(0, 0, 0, 0, 0) >= 0);
+    assert!(ffi::paged_make_sector(-1, 0, 0, 0, 1) >= 0);
+    crate::ffi::instance((), |i| assert_eq!(i.tree, [123]));
+}

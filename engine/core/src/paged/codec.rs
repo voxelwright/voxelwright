@@ -274,11 +274,7 @@ pub(super) fn encode_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, sn
     result
 }
 
-fn write_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, snapshot: bool, out: &mut Vec<u32>) -> Result<(), Error> {
-    out.clear();
-    let dirty = if snapshot { None } else { bounds };
-    let cover = if bounds.is_some() && snapshot { COVER } else { 0 };
-    let base = if tree.len() == 1 { tree[0] } else { 0 };
+pub(super) fn header(key: Key, flags: u32, out: &mut Vec<u32>) {
     out.extend_from_slice(&[
         MAGIC,
         VERSION,
@@ -289,9 +285,17 @@ fn write_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, snapshot: bool
         key.y as u32,
         key.z as u32,
         key.level,
-        if dirty.is_some() { 0 } else { UNIFORM | base | cover },
+        flags,
         0,
     ]);
+}
+
+fn write_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, snapshot: bool, out: &mut Vec<u32>) -> Result<(), Error> {
+    out.clear();
+    let dirty = if snapshot { None } else { bounds };
+    let cover = if bounds.is_some() && snapshot { COVER } else { 0 };
+    let base = if tree.len() == 1 { tree[0] } else { 0 };
+    header(key, if dirty.is_some() { 0 } else { UNIFORM | base | cover }, out);
     if let Some(b) = bounds.filter(|_| snapshot) {
         for v in b.as_chunks::<3>().0 {
             out.push(v[0] as u32 | (v[1] as u32) << 8 | (v[2] as u32) << 16);

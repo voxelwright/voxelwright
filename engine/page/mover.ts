@@ -7,65 +7,11 @@ import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import type { DisplayOutcome } from './edits.ts'
 import { DISPLAY_CUT, type DisplayCore, installMarks, retireCoreEdits, supportsDisplayCuts, wasmView, writeCoreEdits } from './wasm.ts'
 
-/** Every field an ask can carry: a blast (where, how big, and how many of the mover's own edits the page had applied when it made it), or time to move on by, and the rest. `Ask` says which go together. */
-export interface AskFields {
-  /** Original crater sequence for a solo blast or a recheck after rehire. */
-  displayHit?: number
-  refill?: { id: number; share: number }
-  displayCursor?: number
-  /** Page edits already sent when asking for a deferred support step. */
-  displayThrough?: number
-  /** Resident-L0 speculative blast opening applied ahead of authoritative commit (#1765). */
-  predictBlast?: { intent: number; at: [number, number, number]; radius: number }
-  /** Acknowledge speculative blast openings through this intent sequence (#1765). */
-  ackPredict?: number
-  /** Roll back speculative blast opening `intent` (`0` clears all) and rescue trapped bodies (#1765). */
-  rollbackPredict?: number
-  /** Phase 4B/4C (#1777, #1778): Pre-register a static region for O(1) Dynamic SBV detach. */
-  regionRegister?: { cells: Int32Array; size: [number, number, number]; low: [number, number, number]; poolRoot: number; lod?: number }
-  /** Phase 4B/4C (#1777, #1778): Trigger O(1) instant or queued detach of a registered RegionHandle. */
-  regionDetach?: { handle: number; vel?: [number, number, number]; spin?: [number, number, number]; queued?: boolean }
-  /** Phase 4B/4C (#1777, #1778): Evaluate brick-level connectivity & load-bearing stress over a 4^3 brick box. */
-  structuralBrickCheck?: { low: [number, number, number]; dims: [number, number, number]; groundBottom?: boolean }
-  /** Phase 4C (#1778): Register a tagged 20-40 cm breakaway support leg with capped shear impulse (5-12% dip). */
-  breakawayRegister?: { lo: [number, number, number]; hi: [number, number, number]; shearDip?: number; triggerRegion?: number }
-  /** Phase 4C (#1778): Acknowledge a cross-worker settled-rubble stamp batch id (`0` releases inflight lock for retry). */
-  ackRubbleStamp?: number
-  /** Repairs a rolling vehicle by id. */ repair?: number; /** After any repair in the same ask: how much of a rolling vehicle's crumple reserve stays spent, 0..1 (#704: a racer's car put back on the course partly repaired). */ wear?: { id: number; wear: number }; /** Whether a blow that would break a rolling vehicle spares it and marks it wrecked instead (#704: a race keeps its driver in; told.ts `wrecked`). Alone, it gets no answer. */ keep?: { id: number; on: boolean }; /** Which world the page had when it asked (#450, main.ts `reset`): the answer says it again, and one of a world since put back is let by. */ age?: number; /** Forgets everything done to the world and everything that moves (#264): the page is leaving this world for another, whose edits are told next. */ forget?: true; blast?: [number, number, number]; radius?: number; after?: number; /** Whether the blast sets alight what can burn round it. */ spark?: boolean; tick?: number; /** Sets alight what can burn within `radius` of a point. */ ignite?: [number, number, number]; /** Edits made by the page (a cut, a thing placed), as edits.ts streams them; `release` is where to ask what they left unheld. */ edit?: Int32Array; editGroup?: number; walkInShell?: boolean; /** Sorted page group IDs followed by sorted solver serials. */ retireEdits?: Int32Array; retireGroupCount?: number; release?: [number, number, number]; /** A ball thrown: from where, how fast (cells a second), its radius and kind. */ ball?: { from: [number, number, number]; speed: [number, number, number]; radius: number; kind: number }; /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn?: { cells: Int32Array; size: [number, number, number]; low: [number, number, number]; take?: boolean; motor: Float32Array; mass?: { mass?: number; com?: [number, number, number]; moments?: [number, number, number] } }; /** What a living thing is told to do until it is told again, or for a second. Alone, it gets no answer. */ drive?: { id: number; go: number; turn: number; rise: number; roll?: boolean; jump?: boolean; boost?: boolean; wetness?: number; surfaceGrip?: number }; /** A living thing that lives no more: a loose body from now on. Alone, it gets no answer. */ end?: number; /** Someone's body to make (#264, person.ts): where its low corner is, its size, its motor's numbers. The answer says its id. */ figure?: { low: [number, number, number]; size: [number, number, number]; motor: Float32Array }; /** How someone's body is to go: the way it faces (its front at cos, 0, sin), forward and to its right from -1 to 1, up and down, a jump. Alone, it gets no answer. */ walk?: { id: number; heading: number; go: number; side: number; rise: number; jump: boolean }; /** A rolling vehicle driven along a line by the solver itself (#712, core bodies/pilot.rs): `line` x, z pairs in the world's cells (none keeps the line it has), held `offset` cells right of it at `speed` cells a second; no line and a negative speed takes the pilot off; `follow` holds `gap` cells behind body `lead` (pilot.rs `Follow`, null stops). Alone, it gets no answer. */ pilot?: { id: number; line?: Float32Array; offset: number; speed: number; follow?: { lead: number; gap: number } | null }; /** New numbers for a living thing's motor. Alone, it gets no answer. */ motor?: { id: number; numbers: Float32Array }; /** A living thing taken out of the world, leaving nothing. Alone, it gets no answer. */ vanish?: number; /** How a living thing falls (1 as everything does) and how high a wall it climbs (cells). Alone, it gets no answer. */ ways?: { id: number; fall: number; climb: number }; /** A push on a living thing: so much speed at once (cells a second). Alone, it gets no answer. */ kick?: { id: number; speed: [number, number, number] }; /** A living thing set at a place (its middle of mass, cells) and turned so (a quaternion), still: a car brought to life where it was drawn standing (#450, street.ts). Alone, it gets no answer. */ place?: { id: number; at: [number, number, number]; rot: [number, number, number, number] }; /** Which way is down for a living thing (all zero for the world's own), and whether it clings to whatever face it walks onto. Alone, it gets no answer. */ down?: { id: number; way: [number, number, number]; cling: boolean }; /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave?: { eye: [number, number, number]; normal: [number, number, number]; e1: [number, number, number]; e2: [number, number, number]; theta: number; reach: number; slide: [number, number, number] }; /** After a cleave, what was cut hangs in the air and is let go: moved on by the clock on the wall (seconds), whatever the world's own time does. Alone, it gets no answer. */ hang?: number; /** A loose body put at a place (its middle of mass, cells), turned so (a quaternion), going so (cells a second) and turning so (radians a second): time let go after it was wound back (rewind.ts). Alone, it gets no answer. */ pose?: { id: number; pos: [number, number, number]; rot: [number, number, number, number]; vel: [number, number, number]; spin: [number, number, number] }; /** Loose bodies within `radius` cells of `center` taken hold of, `max` of them at most, to be carried round it. Alone, it gets no answer. */ orbit?: { center: [number, number, number]; radius: number; max: number }; /** What is held is thrown: which way, and how fast (cells a second). Alone, it gets no answer. */ fling?: { dir: [number, number, number]; speed: number }; /** The sea (its top, cells, or null for none) and the rain (0 to 1) that loose bodies meet (#166). Alone, it gets no answer. */ env?: { sea: number | null; rain: number }; /** A weapon's work in the world (#166, combat-tools.ts): answered as a blast is (`released`), with what it cut, melted or set alight. */ combat?: Combat; /** A joint between two bodies (0: the world), known from here on by the page's own `handle` (so that a winch needs no answer). Alone, it gets no answer. */ joint?: Joint; /** A rope's winch (by the page's handle): cells a second, in if positive. Alone, it gets no answer. */ winch?: { handle: number; speed: number }; /** A joint let go (by the page's handle, #412): a grapple's oldest rope evicted, or its cables cleared. Alone, it gets no answer. */ removeJoint?: number; /** A person gone limp (#166, ragdoll-live.ts): their feet. The answer says the ragdoll's id (`ragdoll`), and nothing else. */ ragdoll?: [number, number, number]; /** A blow on a ragdoll's bone: its push (kg cells a second) and how much it cuts (0 none). Alone, it gets no answer. */ ragdollHit?: { id: number; bone: number; impulse: [number, number, number]; cut: number }; /** Enables autonomous PD survival reflexes on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollEnableReflexes?: number; /** Triggers a PD blast-cover survival pose on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollBlastCover?: { id: number; blastPos: [number, number, number]; intensity: number }; /** Latches a live ragdoll's forearm hand onto a world anchor (#601, #859). Alone, it gets no answer. */ ragdollGrab?: { id: number; hand: number; anchorPos: [number, number, number] }; /** Releases a latched forearm grab anchor on a live ragdoll (#601, #859). Alone, it gets no answer. */ ragdollReleaseGrab?: { id: number; hand: number }; /** Initiates dynamic prone/supine `GetUp` recovery on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollStandUp?: number }
-/**
- * The parts of an ask that the worker answers by itself and does only one of (#398): a blast, a release, a cleave, a
- * weapon, a ball, a repair, a birth (`spawn`, `figure`, `ragdoll`) or a step (`tick`). Orders (drive, kick, walk, ...), a fire
- * (`ignite`), edits and `hang` go with any of them and are done first.
- */
-export type Primary = 'blast' | 'release' | 'cleave' | 'combat' | 'ball' | 'spawn' | 'figure' | 'ragdoll' | 'tick' | 'repair'
-/**
- * What the page asks (#398, code-craft rule 12): any orders, and at most one primary, so that two of them in one ask
- * (`{ blast, ball }`) do not compile rather than one being quietly left undone.
- */
-export type Ask = { [K in Primary]: Omit<AskFields, Exclude<Primary, K>> & { [P in Exclude<Primary, K>]?: never } }[Primary]
-/** What `Ask` promises, held by `tsc` (#398): orders go with a primary; two primaries in one ask do not compile. */
-type Holds<T extends true> = T
-type Vec = [number, number, number]
-export type AskTypeHolds = [
-  Holds<{ kick: { id: number; speed: Vec }; blast: Vec; edit: Int32Array } extends Ask ? true : false>,
-  Holds<{ blast: Vec; ball: { from: Vec; speed: Vec; radius: number; kind: number } } extends Ask ? false : true>,
-  Holds<{ spawn: NonNullable<AskFields['spawn']>; tick: number } extends Ask ? false : true>,
-]
-/** Whether the page waits for an answer to this ask (#398): one with a primary, a fire or a hang. Orders and edits alone get none. */
-const answered = (ask: Ask): boolean => ask.repair !== undefined || ask.tick !== undefined || ask.hang !== undefined || !!(ask.blast || ask.release || ask.cleave || ask.combat || ask.ball || ask.spawn || ask.figure || ask.ragdoll || ask.ignite || ask.regionRegister || ask.breakawayRegister)
-/** A weapon's work (#166), each as the core's own call of that name takes it. */
-export type Combat =
-  | { op: 'carveSphere'; body: number; at: [number, number, number]; radius: number }
-  | { op: 'carveCapsule'; body: number; a: [number, number, number]; b: [number, number, number]; radius: number }
-  | { op: 'carvePlane'; body: number; at: [number, number, number]; normal: [number, number, number]; thick: number }
-  | { op: 'ballistics'; caliber: number; from: [number, number, number]; dir: [number, number, number] }
-  | { op: 'shockwave'; at: [number, number, number]; radius: number; pressure: number; shrapnel: number }
-  | { op: 'beams'; from: [number, number, number]; dir: [number, number, number]; power: number; dt: number }
-/** A joint (#166), as the core's `joints_add_*` take it: bodies `a` and `b` (0: the world). */
-export type Joint = { handle: number } & (
-  | { op: 'rope'; a: number; b: number; at: [number, number, number]; to: [number, number, number]; length: number; breaks: number }
-  | { op: 'hinge'; a: number; b: number; at: [number, number, number]; axis: [number, number, number]; cell: [number, number, number] }
-  | { op: 'fixed'; a: number; b: number; onA: [number, number, number]; onB: [number, number, number]; force: number; torque: number; yields: number; bends: number })
+declare const self: Pick<Worker, 'postMessage'> & { close(): void; onmessage: (e: MessageEvent<WorkerMessage>) => void }
+
+import { actionOf, type Ask, type Combat, type Joint } from './worker-messages.ts'
+export type { Ask, Combat, Joint, Primary } from './worker-messages.ts'
+
 /**
  * The asks of #226 as whoever holds this worker would call them: each is one `Ask` posted (`cleave`, `hang`, `pose`,
  * `orbit`, `fling`). This module is the worker itself and the page takes only its types, so the page builds these.
@@ -128,7 +74,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
   | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
   | 'bodies_sbv_sync' | 'bodies_sbv_ptr' | 'bodies_sbv_count' | 'bodies_sbv_pos_f64_ptr'
-  | 'bodies_sbv_budget' | 'bodies_set_sbv_rubble_batched'
+  | 'bodies_set_sbv_rubble_batched' | 'bodies_sbv_tier_budget'
   | 'bodies_region_register' | 'bodies_region_detach' | 'bodies_region_queue_detach'
   | 'bodies_rubble_stamp_drain' | 'bodies_rubble_stamp_ptr'
   | 'bodies_rubble_stamp_batch_id' | 'bodies_rubble_stamp_ack' | 'bodies_rubble_stamp_serials'
@@ -155,21 +101,28 @@ const join = (core: Core, j: Joint): number => {
     case 'fixed': return core.joints_add_fixed(j.a, j.b, j.onA[0], j.onA[1], j.onA[2], j.onB[0], j.onB[1], j.onB[2], j.force, j.torque, j.yields, j.bends)
   }
 }
+type TileCore = CoreSubset<never, 'world_regrow' | 'bay_furniture' | 'bay_furniture_told'>
+function isTileCore(c: object): c is TileCore {
+  return 'memory' in c && c.memory instanceof WebAssembly.Memory &&
+    (!('world_regrow' in c) || typeof c.world_regrow === 'function') &&
+    (!('bay_furniture' in c) || typeof c.bay_furniture === 'function') &&
+    (!('bay_furniture_told' in c) || typeof c.bay_furniture_told === 'function')
+}
 /**
  * A Bay tile taken by this core after the solver was asked about its place (#398 box 4): what it kept there (air, or a
  * coarser pack's ground) is made again from the tile, past its edge as far as a sector reaches, as the world's process
  * does (world.mjs `taken`), and what sleeps over it wakes to stand on it.
  */
-setTaken((c, x0, z0, size) => {
-  const core = c as Core
+setTaken((core, x0, z0, size) => {
+  if (!isTileCore(core)) return
   core.world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
   if (!core.bay_furniture || !core.bay_furniture_told) return
   const n = core.bay_furniture(x0, z0, size)
   if (!n) return
   const words = wasmView(Int32Array, core.memory, core.bay_furniture_told(), n * 8).slice()
-  ;(self as unknown as Worker).postMessage({ furnitureTile: `${x0 / size}_${z0 / size}`, words }, [words.buffer])
+  self.postMessage({ furnitureTile: `${x0 / size}_${z0 / size}`, words }, [words.buffer])
 })
-const reportMem = (core: Core): Core => { (self as unknown as Worker).postMessage({ wasmOnly: core.memory.buffer.byteLength }); return core }
+const reportMem = (core: Core): Core => { self.postMessage({ wasmOnly: core.memory.buffer.byteLength }); return core }
 /**
  * A core that will not open is reported by the next ask, whose `await ready` throws and posts `{ failed }` (#398):
  * the rejection is seen here as well only so that a boot that fails before any ask is not an unhandled rejection.
@@ -192,13 +145,14 @@ function clearDisplayChecks() {
 function displayOutcome(core: Core, ask: Ask): DisplayOutcome | undefined {
   // Consume untracked overflow on the call that produced it. A fuse
   // cannot abandon earlier player hits that were admitted successfully.
-  const status = core.bodies_display_status!()
+  if (!core.bodies_display_status || !core.world_display_hit_limit || !core.bodies_display_progress) throw new Error('Missing display status')
+  const status = core.bodies_display_status()
   const id = ask.displayHit
   const displayIncomplete = status === 2 ? id : undefined
   const at = ask.blast ?? ask.release
   if (status !== 2 && id !== undefined && at) {
     pendingDisplayHit = id
-    if (displayChecks.size >= core.world_display_hit_limit!()) {
+    if (displayChecks.size >= core.world_display_hit_limit()) {
       const oldest = displayChecks.keys().next().value
       if (oldest !== undefined) displayChecks.delete(oldest)
     }
@@ -211,7 +165,7 @@ function displayOutcome(core: Core, ask: Ask): DisplayOutcome | undefined {
   }
   let displayProgress: DisplayOutcome['displayProgress']
   for (const [seq, check] of displayChecks) {
-    const cursor = core.bodies_display_progress!(...check.at, check.radius, check.cursor)
+    const cursor = core.bodies_display_progress(...check.at, check.radius, check.cursor)
     if (cursor === check.cursor) continue
     if (cursor === -1) displayChecks.delete(seq)
     else check.cursor = cursor
@@ -242,12 +196,9 @@ function loadRoadMarks(core: Core): Core {
 }
 let rubbleStampInflightId = 0
 function applyPagedConfig(core: Core): void {
-  if (coreBudget?.pagedMode) {
-    core.bodies_set_sbv_rubble_batched?.(1)
-    core.bodies_sbv_budget?.(coreBudget.tier === 2 ? 8 : 32)
-  } else {
-    core.bodies_set_sbv_rubble_batched?.(0)
-  }
+  const paged = coreBudget?.pagedMode ? 1 : 0
+  core.bodies_set_sbv_rubble_batched?.(paged)
+  core.bodies_sbv_tier_budget?.(paged)
 }
 const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
@@ -363,8 +314,7 @@ function sendDisplayReceipt(words: Uint32Array<ArrayBuffer>, displayThrough: num
   }
   if (displayCuts || outcome) {
     const receipt: DisplayReceipt = { age, displayThrough, displayCuts: displayCuts ?? [], outcome: outcome ?? {} }
-    const worker = self as unknown as Worker
-    worker.postMessage(receipt, receipt.displayCuts.map(cut => cut.buffer))
+    self.postMessage(receipt, receipt.displayCuts.map(cut => cut.buffer))
   }
 }
 
@@ -373,7 +323,7 @@ const post = (answer: Answer, age?: number) => {
   if (answer.sbvDescs) transfer.push(answer.sbvDescs.buffer)
   if (answer.sbvPosF64) transfer.push(answer.sbvPosF64.buffer)
   if (answer.rubbleStampWords) transfer.push(answer.rubbleStampWords.buffer)
-  ;(self as unknown as Worker).postMessage(age === undefined ? answer : { ...answer, age }, transfer)
+  self.postMessage(age === undefined ? answer : { ...answer, age }, transfer)
 }
 
 /** Phase 4C (#1778): Extracts authoritative 4B `DynamicSbvDesc` + f64 positions + identified cross-worker rubble stamp batch when `?brickmap=paged` is active. */
@@ -454,36 +404,38 @@ async function prepareLanding({ id, x, z, radius, reply }: LandingGroundAsk): Pr
   reply.close()
 }
 
-async function handle(data: Ask): Promise<void> {
+type MoverMessage = Ask
+  | { podium: boolean }
+  | { budget: number | CoreBudget }
+  | { core: string; module?: WebAssembly.Module }
+  | { core?: string; module: WebAssembly.Module }
+  | { bayReady: { id: number; x: number; z: number; vel?: [number, number]; timeoutMs?: number } }
+  | { bay: [number, number]; branches?: number[]; vel?: [number, number] }
+
+async function handle(data: MoverMessage): Promise<void> {
   if (dead) return
-  const podium = (data as unknown as { podium?: boolean }).podium
-  if (typeof podium === 'boolean') {
-    podiumOn = podium
+  if ('podium' in data) {
+    podiumOn = data.podium
     rubbleStampInflightId = 0
     const core = await ready
     core.world_podium?.(podiumOn ? 1 : 0)
     applyPagedConfig(core)
     return
   }
-  const budget = (data as unknown as { budget?: number | CoreBudget }).budget
-  if (typeof budget === 'number' && Number.isFinite(budget)) {
-    coreBudget = { tier: 0, keeps: budget, maxBodies: 0, maxFires: 0 }
-    ready = watched(applyBudget(ready))
-    return
-  }
-  if (budget && typeof budget === 'object' && Number.isFinite(budget.keeps)) {
-    coreBudget = budget
+  if ('budget' in data) {
+    const { budget } = data
+    if (!Number.isFinite(typeof budget === 'number' ? budget : budget.keeps)) return
+    coreBudget = typeof budget === 'number' ? { tier: 0, keeps: budget, maxBodies: 0, maxFires: 0 } : budget
     ready = watched(applyBudget(ready))
     return
   }
   // The core built again (#264, main.ts `recore`): what is asked from here on is done by the new one, which knows
   // nothing yet: whoever sent this tells it the world's edits again and makes its bodies again.
-  const recoreMsg = data as unknown as { core?: string; module?: WebAssembly.Module }
-  if (recoreMsg.core || recoreMsg.module) {
+  if ('module' in data || 'core' in data) {
     const prev = ready
-    const next = recoreMsg.module
-      ? open<Core>(recoreMsg.core ?? '', { module: recoreMsg.module })
-      : open<Core>(recoreMsg.core!, { fresh: true })
+    const next = data.module
+      ? open<Core>(data.core ?? '', { module: data.module })
+      : open<Core>(data.core ?? '', { fresh: true })
     // Do not discard live stock or its solver if a replacement cannot keep
     // new cuts. The next queued hit must still reach the original instance.
     if (coreBudget?.shopWindows) {
@@ -501,10 +453,9 @@ async function handle(data: Ask): Promise<void> {
     branchTargets = []; bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
     return
   }
-  const bayReadyAsk = (data as unknown as { bayReady?: { id: number; x: number; z: number; vel?: [number, number]; timeoutMs?: number } }).bayReady
-  if (bayReadyAsk) {
+  if ('bayReady' in data) {
     branchTargets = []
-    const { id, x, z, vel, timeoutMs } = bayReadyAsk
+    const { id, x, z, vel, timeoutMs } = data.bayReady
     bayVel = vel && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) ? [vel[0], vel[1]] : null
     bayAt = [x, z]
     let ok = false
@@ -519,13 +470,12 @@ async function handle(data: Ask): Promise<void> {
     } catch {
       ok = false
     }
-    ;(self as unknown as Worker).postMessage({ bayReady: id, ok })
+    self.postMessage({ bayReady: id, ok })
     return
   }
-  const bay = (data as unknown as { bay?: [number, number] }).bay
-  if (bay) {
-    branchTargets = (data as { branches?: number[] }).branches ?? []
-    const vel = (data as unknown as { vel?: [number, number] }).vel
+  if ('bay' in data) {
+    const { bay, vel } = data
+    branchTargets = data.branches ?? []
     bayVel = vel && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) ? [vel[0], vel[1]] : null
     const jumped = !bayAt || Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) > 1500
     bayAt = [bay[0], bay[1]]
@@ -538,11 +488,12 @@ async function handle(data: Ask): Promise<void> {
   const ask = data, t0 = performance.now(), released = !!ask.blast || !!ask.release || !!ask.cleave || !!ask.combat
   const isStep = !released && !ask.ball && !ask.ignite && (ask.tick !== undefined || ask.hang !== undefined)
   try {
+    const action = actionOf(ask)
     const core = await ready
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
     // Do not wipe `pendingBay` here: Bay terrain packs are stateless geographic data, not world edits (#544).
     await here
-    if (ask.forget) { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); applyPagedConfig(core); return }
+    if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); applyPagedConfig(core); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
       // Every drive says whether boost is held (a drive without it means off, as in world.mjs); rain wetness is owned
@@ -627,7 +578,11 @@ async function handle(data: Ask): Promise<void> {
     if (ask.retireEdits) retireCoreEdits(core, ask.retireEdits, ask.retireGroupCount ?? 0)
     // Orders and edits told on their own are answered by the next step. Everything else in the ask was done above, so
     // the one primary it may carry (`Ask`) is done below and answered: none is left undone for want of an answer (#398).
-    if (!answered(ask)) {
+    if (action.kind === 'orders' && ask.hang === undefined && !ask.ignite) {
+      if (ask.regionRegister || ask.breakawayRegister) {
+        post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(coreBudget?.pagedMode ? collectPagedSbv(core) : {}) }, ask.age)
+        return
+      }
       if (ask.ackPredict !== undefined) core.paged_predict_ack?.(ask.ackPredict)
       // An edit may leave the solver something to do where nothing moves (a pole it cut the foot of, #1450): the page,
       // which steps a world only while it is busy, is told that it is. Also dispatch any remaining overflow or refused
@@ -642,25 +597,21 @@ async function handle(data: Ask): Promise<void> {
       }
       return
     }
-    if ((ask.regionRegister || ask.breakawayRegister) && ask.repair === undefined && ask.tick === undefined && ask.hang === undefined && !(ask.blast || ask.release || ask.cleave || ask.combat || ask.ball || ask.spawn || ask.figure || ask.ragdoll || ask.ignite)) {
-      post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(coreBudget?.pagedMode ? collectPagedSbv(core) : {}) }, ask.age)
-      return
-    }
-    if (ask.ragdoll) {
-      const ragdoll = core.ragdoll_spawn(ask.ragdoll[0], ask.ragdoll[1], ask.ragdoll[2])
+    if (action.kind === 'ragdoll') {
+      const ragdoll = core.ragdoll_spawn(action.value[0], action.value[1], action.value[2])
       post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll }, ask.age)
       return
     }
-    if (ask.figure) {
-      const { low, size } = ask.figure
+    if (action.kind === 'figure') {
+      const { low, size } = action.value
       const n = core.living_figure(low[0], low[1], low[2], size[0], size[1], size[2]), at = core.bodies_words()
       const words = wasmView(Uint32Array, core.memory, at, n).slice(), figure = core.living_last()
-      if (figure) motor(figure, ask.figure.motor)
+      if (figure) motor(figure, action.value.motor)
       post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, figure }, ask.age)
       return
     }
-    if (ask.spawn) {
-      const { cells, size, low, take, motor, mass } = ask.spawn
+    if (action.kind === 'spawn') {
+      const { cells, size, low, take, motor, mass } = action.value
       // The room first, then the memory: making room may grow it.
       let room = core.edits_room(cells.length)
       wasmView(Int32Array, core.memory, room, cells.length).set(cells)
@@ -684,8 +635,28 @@ async function handle(data: Ask): Promise<void> {
     const cleft = (c: NonNullable<Ask['cleave']>) => core.bodies_cleave(c.eye[0], c.eye[1], c.eye[2], c.normal[0], c.normal[1], c.normal[2], c.e1[0], c.e1[1], c.e1[2], c.e2[0], c.e2[1], c.e2[2], c.theta, c.reach, c.slide[0], c.slide[1], c.slide[2])
     const advanceOrFlush = (dt: number | undefined) => (dt !== undefined && dt > 0 ? core.bodies_advance(dt) : (core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0)))
     if (ask.displayHit !== undefined && !coreBudget?.shopWindows) throw new Error('Display recovery requires a stocked solo mover')
-    const n = ask.release && ask.displayHit !== undefined ? core.bodies_replay_display_blast!(...ask.release, ask.radius ?? 1, ask.displayCursor ?? 0)
-      : ask.cleave ? cleft(ask.cleave) : ask.combat ? fight(core, ask.combat) : ask.ball ? core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind) : ask.release ? core.bodies_release(ask.release[0], ask.release[1], ask.release[2], 0) : ask.blast ? core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0) : advanceOrFlush(ask.tick)
+    let n: number
+    switch (action.kind) {
+      case 'release':
+        if (ask.displayHit === undefined) n = core.bodies_release(...action.value, 0)
+        else {
+          if (!core.bodies_replay_display_blast) throw new Error('Missing display recovery')
+          n = core.bodies_replay_display_blast(...action.value, ask.radius ?? 1, ask.displayCursor ?? 0)
+        }
+        break
+      case 'cleave': n = cleft(action.value); break
+      case 'combat': n = fight(core, action.value); break
+      case 'ball': {
+        const { from, speed, radius, kind } = action.value
+        n = core.bodies_throw(...from, ...speed, radius, kind)
+        break
+      }
+      case 'blast': n = core.bodies_blast(...action.value, ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0); break
+      case 'tick': n = advanceOrFlush(action.value); break
+      case 'repair':
+      case 'orders': n = advanceOrFlush(undefined); break
+      default: action satisfies never; throw new Error('Unknown mover command')
+    }
     // Copy primary blast/action output BEFORE running any secondary brick-level structural check so
     // `bodies_structural_brick_check` never overwrites blast words, then flush and append any detached
     // structural words cleanly without leaving `out_pending` stale for the next tick (#1778).
@@ -728,7 +699,7 @@ async function handle(data: Ask): Promise<void> {
     dead = true
     post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), ...(ask.regionRegister ? { regionHandle: 0 } : {}), ...(ask.breakawayRegister ? { breakawayId: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) }, ask.age)
     // After the answer, never before it: a closed worker posts nothing more, and answers no ping (bay.ts `share`).
-    ;(self as unknown as { close?: () => void }).close?.()
+    self.close?.()
   }
 }
 
@@ -744,7 +715,9 @@ const unsupported = (core: Core): Pick<Answer, 'asleepUnsupported'> => {
   return { asleepUnsupported: { count, id: count && at ? at(0) : 0, at: count && at ? [at(1), at(2), at(3)] : [0, 0, 0], unjudged: core.bodies_asleep_unjudged?.() ?? 0 } }
 }
 
-self.onmessage = (e: MessageEvent<Ask | { roadMarks: Uint8Array } | { prepareLanding: LandingGroundAsk } | { finishLanding: number } | { furnitureLockstep: { on: boolean; tileSize: number } } | { furnitureReady: { tiles: [number, number, number][] } }>) => {
+type WorkerMessage = MoverMessage | { roadMarks: Uint8Array } | { prepareLanding: LandingGroundAsk } | { finishLanding: number } | { furnitureLockstep: { on: boolean; tileSize: number } } | { furnitureReady: { tiles: [number, number, number][] } }
+
+self.onmessage = (e) => {
   const data = e.data
   if ('prepareLanding' in data) {
     void prepareLanding(data.prepareLanding)

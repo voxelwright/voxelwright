@@ -362,6 +362,15 @@ pub extern "C" fn abi_stream_probe_len() -> usize {
     STREAM_PROBE.get_or_init(crate::bodies::Bodies::abi_stream_probe).len()
 }
 
+/// Independent check of the generated TS / shader constants against compiled Rust.
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_blast_rule(material: u32) -> i32 {
+    if material >= u32::from(crate::kinds::MATERIALS) {
+        return crate::scratch::BLAST_I32_MAX_RADIUS;
+    }
+    crate::kinds::gives(material as u8) | (crate::kinds::crumbles(material as u8) << 8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

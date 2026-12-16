@@ -4,11 +4,12 @@
 // Strictly erasable TypeScript with zero DOM globals required so both Node stress tests
 // and the WebGPU renderer run the exact same state machine and brick-relative i32 math.
 
+import { BLAST_CRUMBLES, BLAST_GIVES, BLAST_I32_MAX_RADIUS, BLAST_MAX_GIVE } from './blast-rules.ts'
 import { PAGED_PREDICT_WGSL } from './paged-predict-wgsl.ts'
 import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 import { type Level, READY } from './world-slots.ts'
 
-export const BLAST_I32_MAX_RADIUS = 8192
+export { BLAST_I32_MAX_RADIUS }
 export const PREDICT_RING_CAP = 32
 export const MAX_PREDICT_L0_SECTORS = 64
 export const MAX_PREDICT_L1_SECTORS = 64
@@ -67,34 +68,18 @@ export function blastLumps(cx: number, cy: number, cz: number): number {
   return blastHash(cx | 0, cz | 0, cy >>> 0)
 }
 
-/** Exact mirror of `engine/core/src/kinds.rs::gives`. */
 export function blastGives(mat: number): number {
-  switch (mat & 15) {
-    case 11: return 44
-    case 13: return 28
-    case 5: return 24
-    case 9: case 10: case 15: return 18
-    case 6: return 13
-    case 7: return 11
-    case 2: return 7
-    case 12: return 4
-    default: return 16
-  }
+  return BLAST_GIVES[mat & 15]
 }
 
-/** Exact mirror of `engine/core/src/kinds.rs::crumbles`. */
 export function blastCrumbles(mat: number): number {
-  switch (mat & 15) {
-    case 5: case 11: case 12: return 0
-    case 10: case 15: return 2
-    default: return 4
-  }
+  return BLAST_CRUMBLES[mat & 15]
 }
 
 /** Exact mirror of `engine/core/src/scratch.rs::blast_max_reach_i32`. */
 export function blastMaxReachI32(r: number): number {
   const ri = r | 0
-  return ri > 0 ? ((Math.imul(ri, 44) / 16) | 0) + 1 : 0
+  return ri > 0 ? ((Math.imul(ri, BLAST_MAX_GIVE) / 16) | 0) + 1 : 0
 }
 
 /** Exact brick-relative i32 mirror of `engine/core/src/scratch.rs::blast_hits_i32`. */

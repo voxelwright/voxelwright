@@ -1,5 +1,5 @@
 // A maker of sectors (#140): one instance of the core in a worker. It is asked for a column
-// of sectors at one coarseness and answers with each sector's tree. It keeps nothing between
+// of sectors at one coarseness and answers with each sector's packet or tree. It keeps nothing between
 // asks. Paged makers receive no history. Other renderers send the edits for this column.
 
 import * as bayMod from './bay.ts'
@@ -45,7 +45,7 @@ export interface Answer {
   sx: number
   sz: number
   y0: number
-  /** One a sector from y0 up: 0 for air, 1 for all one kind, else how many words its tree is. */
+  /** One a sector from y0 up: 0 for air, 1 for all one kind, else its packet or tree length in words. */
   sizes: Uint32Array<ArrayBuffer>
   /** Each sector's words one after another (a sector that is all one kind has one: the kind). */
   words: Uint32Array<ArrayBuffer>
@@ -98,7 +98,7 @@ import type { CoreSubset } from './core-abi.d.ts'
 
 type Core = PillarWasmCore & CoreSubset<
   | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
-  | 'tree_words' | 'sector_span' | 'paged_encode' | 'paged_packet',
+  | 'tree_words' | 'sector_span' | 'paged_make_sector' | 'paged_packet',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_lean_recycle' | 'bay_trim_lean'
   | 'world_budget'
@@ -333,17 +333,14 @@ async function handle(data: WorkerAsk): Promise<void> {
         const sy = ask.y0 + i
         if (!touched[i] && sy > hi) continue
         if (!touched[i] && sy < lo) { sizes[i] = 1; ensureScratch(total + 1, total)[total++] = EARTH; continue }
-        let n = finer ? core.make_finer(ask.sx, sy, ask.sz, finer)
+        const n = ask.paged ? core.paged_make_sector(ask.sx, sy, ask.sz, ask.level, fine)
+          : finer ? core.make_finer(ask.sx, sy, ask.sz, finer)
           : core.make_sector(ask.sx, sy, ask.sz, lod)
-        const packet = ask.paged && n > 1
-        if (packet) {
-          n = core.paged_encode(ask.sx, sy, ask.sz, ask.level, n, 1, 0, 0, 0, 0, 0, 0)
-          if (!n) throw new Error('Could not encode paged sector')
-        }
+        if (n < 0) throw new Error('Could not encode paged sector')
         sizes[i] = n
         if (!finer) refused += core.fine_refused()
         if (n) {
-          const wordsAt = packet ? core.paged_packet() : core.tree_words()
+          const wordsAt = ask.paged ? core.paged_packet() : core.tree_words()
           ensureScratch(total + n, total).set(wasmView(Uint32Array, core.memory, wordsAt, n), total)
           total += n
         }
