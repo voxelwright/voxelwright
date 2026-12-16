@@ -248,6 +248,32 @@ check(
   const genAfter = sunMaps.tileStaticGen(tilesA[0].level, tilesA[0].slotX, tilesA[0].slotY, tilesA[0].tx, tilesA[0].ty)
   check(dirtiedSubCell > 0 && genAfter > genBefore, `0.2-cell downward motion dirtied ${dirtiedSubCell} tiles and static gen rose ${genBefore} -> ${genAfter}`)
 
+  // #1880: the real sky moves the sun a quarter of a degree a minute. The maps must serve through it: with every
+  // tile thrown away the shadows went out for seconds, a minute apart.
+  {
+    const eye = [53074, 520, 66339], sky = (minutes) => { const a = 0.7 + 0.00436 * minutes; return [Math.cos(a) * 0.6, 0.64, Math.sin(a) * 0.6] }
+    const sun = new SunMaps(fakeDevice, 3, sky(0), 512)
+    const settle = () => { let n = 0; do { sun.plan(eye, 16, true); n++ } while (sun.undrawn > 0 && n < 400); return n }
+    settle()
+    const held = () => Array.from({ length: 3 }, (_, L) => [...sun.tell(L, eye).drawn]).flat().join()
+    const full = held(), far = [eye[0] + 60, eye[1] + 30, eye[2] - 40]
+    const before = [sun.uOf(eye), sun.vOf(eye), sun.sOf(eye)], farBefore = [sun.uOf(far), sun.vOf(far), sun.sOf(far)]
+    sun.turn(sky(1))
+    const off = Math.max(...[sun.uOf(eye), sun.vOf(eye), sun.sOf(eye)].map((v, i) => Math.abs(v - before[i])))
+    const farOff = Math.max(...[sun.uOf(far), sun.vOf(far), sun.sOf(far)].map((v, i) => Math.abs(v - farBefore[i])))
+    check(held() === full && off < 1e-6 && farOff < 0.5, `a minute's turn keeps every drawn sun tile in place (${off.toExponential(1)} cells out at the eye, ${farOff.toFixed(2)} at 8 m)`)
+    const corner = { level: 1, slotX: 0, slotY: 0, tx: Math.floor(sun.uOf(eye) / 128), ty: Math.floor(sun.vOf(eye) / 128) }
+    const [cu] = sun.corner(corner, eye), base = sun.tell(1, eye).base[0], texel = ((cu / 2 + base) % 512 + 512) % 512
+    check(Math.abs(texel - ((corner.tx * 64) % 512 + 512) % 512 - 0.5) < 1e-6, 'a tile is drawn where the shader then looks for it')
+    const again = new Set(); let frames = 0
+    for (; frames < 400; frames++) { const t = sun.plan(eye, 8, true); if (sun.undrawn) break; if (t.length < 8) break; for (const x of t) again.add(`${x.level}:${x.tx}:${x.ty}`) }
+    check(sun.undrawn === 0 && again.size >= 3 * 49 - 8, `and draws each of them again (${again.size} in ${frames} frames)`)
+    sun.turn(sky(2)); sun.turn(sky(3)); sun.plan(eye, 0, true)
+    check(sun.undrawn === 3 * 49, 'a tile two turns old is not used')
+    settle(); sun.turn(sky(60)); sun.plan(eye, 0, true)
+    check(sun.undrawn === 3 * 49, 'a new hour still draws everything again')
+  }
+
   // Finding 3 regression: moving dynamic caster every frame MUST NOT starve undrawn tiles even at cap = 1.
   const sunStarve = new SunMaps(fakeDevice, 3, [0.4, 0.8, 0.44], 512)
   sunStarve.plan([0, 20, 0], 4, true)

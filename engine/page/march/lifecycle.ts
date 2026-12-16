@@ -385,11 +385,10 @@ export function updateFroxelFog(st: MarchState, encoder: GPUCommandEncoder, para
       const told = st.sunMaps.tell(lvl, st.lastAnchor)
       if (countBits(told.drawn) >= needTiles) {
         const texel = 1 << lvl
-        const ex = params.view.eye[0], ey = params.view.eye[1], ez = params.view.eye[2]
-        const su = st.sunMaps.u, sv = st.sunMaps.v, sd = st.sunMaps.s
-        const eyeU = (((ex * su[0] + ey * su[1] + ez * su[2]) / texel) % SUN_SIDE + SUN_SIDE) % SUN_SIDE
-        const eyeV = (((ex * sv[0] + ey * sv[1] + ez * sv[2]) / texel) % SUN_SIDE + SUN_SIDE) % SUN_SIDE
-        const eyeS = ex * sd[0] + ey * sd[1] + ez * sd[2]
+        const eye = params.view.eye, su = st.sunMaps.u, sv = st.sunMaps.v, sd = st.sunMaps.s
+        const eyeU = ((st.sunMaps.uOf(eye) / texel) % SUN_SIDE + SUN_SIDE) % SUN_SIDE
+        const eyeV = ((st.sunMaps.vOf(eye) / texel) % SUN_SIDE + SUN_SIDE) % SUN_SIDE
+        const eyeS = st.sunMaps.sOf(eye)
         sunMapParam = {
           view: st.sunMaps.layers[lvl],
           u: su,

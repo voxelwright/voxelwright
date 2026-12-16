@@ -479,7 +479,7 @@ export function createPostOverlayFx(
           v4DebrisSunScratch.sunMap = march.sun.all
           v4DebrisSunScratch.sunU = march.sun.u
           v4DebrisSunScratch.sunV = march.sun.v
-          v4DebrisSunScratch.sunFar = march.sun.s[0] * v4AnchorScratch[0] + march.sun.s[1] * v4AnchorScratch[1] + march.sun.s[2] * v4AnchorScratch[2]
+          v4DebrisSunScratch.sunFar = march.sun.sOf(v4AnchorScratch)
           v4DebrisSunScratch.sunScale = 1
           v4DebrisSunScratch.sunSide = march.sun.side
           v4DebrisSunScratch.sunAroundTexels = march.sun.around * SUN_TILE - 2
