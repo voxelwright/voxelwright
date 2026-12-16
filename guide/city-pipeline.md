@@ -73,7 +73,7 @@ Existing packs get branching crowns and tiered palms immediately. A fresh street
 
 ## Finding streets that differ from the survey
 
-The [offline street audit](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#citywide-street-audit-1446) searches the city without player reports. It measures how much of the mapped network is near an archived camera and checks generated sidewalks for steep banks and misplaced asphalt. The output separates possible photo comparisons, missing views and map conflicts. A staircase can look like a broken sidewalk. A median can carry the width of the sidewalk across the road.
+The [offline street audit](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#citywide-street-audit-1446) searches the city without player reports. It measures how much of the mapped network is near an archived camera and checks generated sidewalks for banks, drops, buildings in the path and misplaced road surfaces. The output distinguishes missing sidewalk mapping from evidence of an actual conflict. It also reports which stretches have candidate photographs. A staircase can look like a broken sidewalk. A median can carry the width of the sidewalk across the road.
 
 For each suspected mismatch, compare the same section in the source survey, the baked tile, the cooked surface and the game. Correct the first stage that introduced the discrepancy. For example, a missing bridge deck needs a span in the bridge survey. Painting concrete on the ground below would still leave a gap in the walking route.
 

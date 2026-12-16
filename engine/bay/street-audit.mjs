@@ -3,14 +3,19 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { kerbsBytes, kerbsIn, cityGraphs } from '../sf/kerbs.mjs'
+import { kerbsBytes, kerbsOf, cityGraphs } from '../sf/kerbs.mjs'
 import { bridgesBin } from '../sf/bridges.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
+
+// Use the kerb-adjusted class from bay_street_probe. Road paint and rails
+// change the material without changing which side of the kerb is road.
+const onRoad = p => (p.drawn & 7) === 0
+const insideBuilding = p => p.tag === 1 || p.tag === 5
 
 // A triage signal, never permission to edit. Use the road at this same
 // station as datum so a long, steep climb has no effect on the test.
 export function inspectCurbs(runs, point) {
-  const summary = { total: 0, noWidth: 0, narrow: 0, noAsphalt: 0, stairs: 0, checked: 0 }
+  const summary = { total: 0, noWidth: 0, narrow: 0, noRoad: 0, stairs: 0, checked: 0 }
   const findings = []
   for (const { pts, widths, closed } of runs) {
     let run
@@ -35,8 +40,8 @@ export function inspectCurbs(runs, point) {
         const x = (ax + (bx - ax) * t) / 4, z = (az + (bz - az) * t) / 4
         const at = d => point(x + nx * d, z + nz * d)
         const road = at(-16)
-        if (road.material !== 6) {
-          summary.noAsphalt += step
+        if (!onRoad(road) || insideBuilding(road)) {
+          summary.noRoad += step
           flush()
           continue
         }
@@ -49,8 +54,10 @@ export function inspectCurbs(runs, point) {
         summary.checked += step
         const delta = walk.map(p => p.height - road.height)
         const high = Math.max(...delta), low = Math.min(...delta)
-        const kind = high - low > 2 && (high > 3 || low < -2) ? 'bank'
-          : walk.every(p => p.material === 6) ? 'asphalt' : null
+        let kind = null
+        if (walk.some(insideBuilding)) kind = 'building'
+        else if (high - low > 2 && (high > 3 || low < -2)) kind = -low > high ? 'drop' : 'bank'
+        else if (walk.every(onRoad)) kind = 'road'
         if (run && kind !== run.kind) flush()
         if (!kind) continue
         run ??= { kind, metres: 0, maxAcrossCm: 0, maxOffsetCm: 0, samples: [] }
@@ -68,15 +75,39 @@ export function inspectCurbs(runs, point) {
   return { curbMetres: summary, findings: findings.sort((a, b) => b.metres - a.metres) }
 }
 
+// Legacy builds use cached kerbs. Names and width lookups can differ,
+// but the release graph used for proximity must cover the same geometry.
+export function sameGeometry(a, b) {
+  const lines = edges => edges.map(e => JSON.stringify([e.id, e.kind, e.line])).sort()
+  return ['roads', 'pavements', 'crossings', 'kerbs'].every(field => {
+    const left = lines(a[field]), right = lines(b[field])
+    return left.length === right.length && left.every((line, i) => line === right[i])
+  })
+}
+
 async function survey(release, fallback, core) {
   const digest = bytes => createHash('sha256').update(bytes).digest('hex')
   const manifest = readFileSync(join(release, 'manifest.json'))
-  const level = JSON.parse(manifest).levels.find(l => l.level === 0)
+  const { levels, graph } = JSON.parse(manifest)
+  const level = levels.find(l => l.level === 0)
   const graphs = cityGraphs(release, fallback)
   const { lidar } = JSON.parse(readFileSync(new URL('sf-squares.json', import.meta.url)))
   const files = readdirSync(graphs).filter(f => f.endsWith('.json'))
   if (files.length !== lidar.length || !lidar.every(s => files.includes(s + '.json'))) throw Error('incomplete city curb survey')
-  const runs = kerbsIn(graphs)
+  const curbSource = graphs === fallback ? 'cache' : 'release'
+  const hash = createHash('sha256')
+  const surveyGraphs = files.sort().map(file => {
+    const bytes = readFileSync(join(graphs, file))
+    const row = graph[file.slice(0, -5)]
+    const g = JSON.parse(bytes)
+    const pinned = curbSource === 'cache' ? readFileSync(join(release, row.path)) : bytes
+    if (digest(pinned) !== row.sha256) throw Error('changed release graph ' + file)
+    if (curbSource === 'cache' && !sameGeometry(g, JSON.parse(pinned))) throw Error('curb geometry mismatch ' + file)
+    hash.update(file).update(digest(bytes))
+    return g
+  })
+  if (surveyGraphs.some(g => g.transportVersion !== surveyGraphs[0].transportVersion)) throw Error('mixed curb graphs')
+  const runs = kerbsOf(surveyGraphs)
   const kerbs = kerbsBytes(runs)
   const wasm = readFileSync(core)
   const { instance: { exports: api } } = await WebAssembly.instantiate(wasm)
@@ -124,16 +155,17 @@ async function survey(release, fallback, core) {
     z = Math.round(z)
     ensureTile(x, z)
     const ptr = api.bay_street_probe(x, z)
+    if (!ptr) throw Error('no street probe at ' + [x, z])
     const p = new Int32Array(api.memory.buffer, ptr, 8)
-    if (!ptr || p[0] < 0) throw Error('no street surface at ' + [x, z])
+    if (p[0] < 0 || p[1] < 0) throw Error('no street surface at ' + [x, z])
     const PAVEMENT = 1, STEPS = 64
-    return { steps: (p[0] & 7) === PAVEMENT && !!(p[0] & STEPS), height: p[2], material: p[7] & 15 }
+    return { steps: (p[0] & 7) === PAVEMENT && !!(p[0] & STEPS), drawn: p[1], height: p[2], tag: p[3] }
   }
 
   const measured = inspectCurbs(runs, point)
   return {
     manifest: digest(manifest), core: digest(wasm), kerbs: digest(kerbs),
-    tiles: visited.size, ...measured,
+    curbSource, curbGraphs: hash.digest('hex'), tiles: visited.size, ...measured,
   }
 }
 

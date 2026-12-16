@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inspectCurbs } from './street-audit.mjs'
+import { inspectCurbs, sameGeometry } from './street-audit.mjs'
 
 // Two adjoining 5 m curb faces running east across a tile boundary.
 const curb = { pts: [[9800, 0], [10000, 0], [10200, 0]], widths: [30, 30] }
 function uphill(x, z) {
-  return { material: z < 0 ? 6 : 7, height: Math.round(x * 0.25) + (z > 0 ? 1 : 0) }
+  return { drawn: z < 0 ? 0 : 1, material: z < 0 ? 6 : 7, height: Math.round(x * 0.25) + (z > 0 ? 1 : 0) }
 }
 
 test('a steep road can carry a level walk across it', () => {
@@ -31,10 +31,34 @@ test('detect a continuous bank across both faces, then remove only the bank', ()
 
 test('flag sustained asphalt, keep stairs and unknown widths out of measured length', () => {
   const { findings, curbMetres } = inspectCurbs([{ ...curb, widths: [30, 0] }],
-    (x, z) => ({ height: 0, material: 6, steps: x < 2460 && z > 0 }))
-  assert.equal(findings[0].kind, 'asphalt')
+    (x, z) => ({ height: 0, drawn: 0, material: 6, steps: x < 2460 && z > 0 }))
+  assert.equal(findings[0].kind, 'road')
   assert.equal(findings[0].metres, 4)
   assert.equal(curbMetres.stairs, 1)
   assert.equal(curbMetres.noWidth, 5)
   assert.equal(curbMetres.checked, 4)
+})
+
+test('paint and rails keep their road class on both sides of the curb', () => {
+  const { findings, curbMetres } = inspectCurbs([curb], (x, z) => ({
+    height: 0, drawn: z < 0 ? 64 : 32, material: z < 0 ? 12 : 7,
+  }))
+  assert.equal(curbMetres.checked, 10)
+  assert.equal(findings[0].kind, 'road')
+})
+
+test('a downward drop and an occupied probe are distinct from an uphill bank', () => {
+  const { findings } = inspectCurbs([curb], (x, z) => ({
+    ...uphill(x, z), height: z > 10 ? -6 : 0, tag: x >= 2500 && z > 10 ? 5 : 0,
+  }))
+  assert.deepEqual(findings.map(f => f.kind), ['drop', 'building'])
+})
+
+test('curb inputs must agree with the released axes even when names differ', () => {
+  const graph = { roads: [{ id: '1', name: 'Road', line: [[1, 2], [3, 4]] }], pavements: [], crossings: [], kerbs: [] }
+  const cache = structuredClone(graph)
+  cache.roads[0].name = 'Street'
+  assert.ok(sameGeometry(graph, cache))
+  cache.roads[0].line[0][0]++
+  assert.ok(!sameGeometry(graph, cache))
 })

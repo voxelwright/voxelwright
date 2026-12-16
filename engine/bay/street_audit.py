@@ -13,7 +13,7 @@ import zipfile
 
 from shapely import LineString, Point, STRtree
 
-from street_graph import cells
+from street_graph import assign_levels, cells, check_transport, ground_way
 
 HERE = Path(__file__).resolve().parent
 PILOT = HERE.parent / 'sf/pilot'
@@ -92,8 +92,16 @@ def network(release, graph, index):
         if sha256(data).hexdigest() != row['sha256']:
             raise ValueError('changed graph ' + square)
         g = json.loads(data)
+        # Legacy pedestrian edges can carry false 'no' bridge flags. Only
+        # restore them for the exact way inventory from the retained survey.
+        if g.get('transportVersion') == 1:
+            check_transport(g)
+        else:
+            assign_levels(g, {})
         for field in ('roads', 'pavements', 'crossings'):
             for edge in g[field]:
+                if not ground_way(edge) or int(edge['layer']) != 0:
+                    continue
                 key = field, edge['id'].split('/')[0], *sorted(edge['nodes'])
                 if key in seen:
                     continue
@@ -121,26 +129,26 @@ def network(release, graph, index):
 
 
 def triage(finding, index, trees, names):
-    """Check the entire run. A width tag can describe the wrong side of a median."""
+    """Choose one station for inspection. Preserve conflicts elsewhere in the run."""
     samples = finding.pop('samples')
-    path = LineString([s['target'] for s in samples])
-    # These are vetoes, never positive evidence. Include real stairs next
-    # to a landing even if the cooked cells lost their steps bit.
-    conflicts = []
-    for role, radius in [('steps', 30), ('roads', 12)]:
-        if trees[role].query(path, predicate='dwithin', distance=radius).size:
-            conflicts.append(role)
-    if not trees['sidewalk'].query(path, predicate='dwithin', distance=30).size:
-        conflicts.append('no-nearby-sidewalk')
-    # Do not miss a camera at the end of a long run. Pick the best supported
-    # single station, preferring the middle on a tie. Never pool views of
-    # different stations to manufacture agreement.
     middle = (len(samples) - 1) / 2
-    choices = [(views(index, row), i) for i, row in enumerate(samples)]
-    selected, i = max(choices, key=lambda pair: (len(pair[0]), -abs(pair[1] - middle)))
+    choices = []
+    # Check up to two adjacent stations on either side. Stairs or a crossing
+    # at one end must not veto the entire run. Missing linework is unknown.
+    for i, row in enumerate(samples):
+        point = Point(row['target'])
+        window = LineString([s['target'] for s in samples[max(0, i - 2):i + 3]])
+        conflicts = [role for role, radius in [('steps', 30), ('roads', 12)]
+                     if trees[role].query(window, predicate='dwithin', distance=radius).size]
+        mapped = bool(trees['sidewalk'].query(point, predicate='dwithin', distance=30).size)
+        candidates = views(index, row)
+        rank = (not conflicts, len(candidates), mapped, -abs(i - middle))
+        choices.append((rank, i, conflicts, candidates))
+    rank, i, conflicts, selected = max(choices, key=lambda choice: choice[0])
     finding.update(samples[i], start=samples[0]['target'], end=samples[-1]['target'],
                    nearestRoad=names[trees['roads'].nearest(Point(samples[i]['target']))],
-                   conflicts=conflicts, views=selected)
+                   conflicts=conflicts, views=selected, sidewalkMapped=rank[2],
+                   stations=len(samples), conflictStations=sum(bool(c[2]) for c in choices))
     finding['status'] = ('map-conflict' if conflicts else
                          'inspect' if selected else 'no-view')
 
@@ -198,20 +206,21 @@ def main():
     args = parser.parse_args()
     if args.references < 0:
         parser.error('reference count must be non-negative')
-    if args.output.exists():
-        parser.error('choose a fresh output file')
+    folder = args.output.with_suffix('.views')
+    if args.output.exists() or (args.references and (folder.exists() or folder == args.output)):
+        parser.error('choose a fresh output file and views directory')
     pin = json.loads((PILOT / 'current.json').read_bytes())
     release = args.release or args.bay / '450-city-paint/sf/releases' / pin['release']
     report = survey(release, args.bay, args.core)
     if args.references:
-        references(report, args.bay / 'sf-450-city/inputs',
-                   args.output.with_suffix('.views'), args.references)
+        references(report, args.bay / 'sf-450-city/inputs', folder, args.references)
     with args.output.open('x') as out:
         json.dump(report, out, indent=2)
     findings = report.pop('findings')
     print(json.dumps(report, indent=2))
     print('Suspects by kind:', dict(Counter(f['kind'] for f in findings)))
     print('Suspects by status:', dict(Counter(f['status'] for f in findings)))
+    print('Targets without a mapped sidewalk:', sum(not f['sidewalkMapped'] for f in findings))
     print('Suspects by candidate camera count:', dict(Counter(len(f['views']) for f in findings)))
 
 
