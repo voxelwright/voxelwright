@@ -241,7 +241,7 @@ try {
       const bytesPerRow = Math.ceil((W * 8) / 256) * 256
       const readBuf = device.createBuffer({ size: bytesPerRow * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
 
-      const makeBg0 = (albedoView, materialView, normalView = flatNormalTex.createView()) => device.createBindGroup({
+      const makeBg0 = (albedoView, materialView, normalView = flatNormalTex.createView(), maskView = maskTex.createView()) => device.createBindGroup({
         layout: gpu.bindLayout,
         entries: [
           { binding: 0, resource: { buffer: uniformBuf } },
@@ -250,7 +250,7 @@ try {
           { binding: 3, resource: { buffer: tubeBuf } },
           { binding: 4, resource: { buffer: knobsGpu.buffer } },
           { binding: 5, resource: normalView },
-          { binding: 6, resource: maskTex.createView() },
+          { binding: 6, resource: maskView },
           { binding: 7, resource: { buffer: carsBuf } },
           { binding: 8, resource: materialView },
           { binding: 9, resource: gpu.dummyOccView },
@@ -386,6 +386,24 @@ try {
       // ── 1. envProbeTex reflections vs flat hemisphere fallback ──
       localLights.clear()
       const inst50 = [{ world: identityWorld(0, -50, 0) }]
+      // Each swatch has constant pigment across the moving reflector bowls.
+      // Compare lamps on and off so the material's own highlights cancel.
+      const lampGain = async (name, mask, colours) => {
+        const area = makeTex('hm-' + name, 'rgba8unorm', () => mask)
+        const lens = makeTex('hm-lens', 'rgba8unorm', x => [...colours[Math.min(x, 2)], 255])
+        const bg = makeBg0(lens.createView(), gpu.defaultMatView, undefined, area.createView())
+        const draw = power => renderAndSample({
+          strip: pbrStrip, bg, useEnvProbe: false, sun: [0, 1, 0, 0],
+          instances: [{ ...inst50[0], [name]: power }],
+          sampleCoords: [-6, -2, 2, 6].flatMap(x => Array.from({ length: 9 }, (_, i) => [x - 1 + i * .25, 1, 0])),
+        })
+        const unlit = await draw(0), lit = await draw(1)
+        area.destroy()
+        lens.destroy()
+        return lit.map((p, i) => p[0] - unlit[i][0])
+      }
+      const brakeGain = await lampGain('brake', [0, 0, 255, 255], [[76, 76, 76], [18, 9, 9], [180, 12, 12]])
+      const headGain = await lampGain('head', [0, 255, 0, 255], [[6, 6, 6], [28, 28, 28], [200, 200, 200]])
       // A 64-texel swatch projects onto 32 render pixels. Colour each mip
       // differently so the real lit shader tells us which one it sampled.
       const mipSwatch = device.createTexture({ size: [64, 64], mipLevelCount: 2, format: 'rgba8unorm',
@@ -580,7 +598,7 @@ try {
       colorTex.destroy(); depthTex.destroy(); readBuf.destroy()
 
       return {
-        faults: faults.slice(), nativeMip, halfMip, noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
+        faults: faults.slice(), brakeGain, headGain, nativeMip, halfMip, noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
         perPart, fallbackMat,
         goldDiel, goldMetal, clearcoatPeak,
         trims, trimAux, cloth, leather, recolour, shadeLit, shadeDarkBase, matteOverride, auxTinted,
@@ -593,6 +611,17 @@ try {
   })
 
   check(!results.faults.length, results.faults[0] ?? 'stock mesh draws without GPU validation faults')
+  const clear = results.brakeGain.slice(0, 9), dim = results.brakeGain.slice(9, 18), bright = results.brakeGain.slice(18)
+  const spread = values => Math.max(...values) - Math.min(...values)
+  const peak = Math.min(...bright)
+  check(peak > .1 && Math.max(...clear.map(Math.abs)) < .01 * peak && Math.max(...dim) < peak,
+    `the red lens lights up while the clear reversing strip stays dark (red ${peak.toFixed(4)}, clear ${Math.max(...clear).toFixed(4)})`)
+  check(Math.max(spread(clear), spread(dim), spread(bright)) < .01 * peak,
+    `brake light follows the lens without reflector rings (dark red strip spread ${spread(dim).toFixed(4)})`)
+  const housing = results.headGain.slice(0, 9), projector = results.headGain.slice(9, 18), beam = results.headGain.slice(18)
+  check(Math.min(...beam) > .1 && Math.max(...housing) < .1 * Math.min(...beam) &&
+    Math.max(spread(housing), spread(projector), spread(beam)) < .01 * Math.min(...beam),
+    `headlamp reflectors do not transmit through the housing (spread ${spread(housing).toFixed(4)})`)
   const cyanExcess = (rgb) => (rgb[1] + rgb[2]) * 0.5 - rgb[0]
   const { nativeMip, halfMip } = results
   check(nativeMip[1] > 0.75 && nativeMip[0] < 0.35 && halfMip[0] > 0.75 && halfMip[1] < 0.35,
