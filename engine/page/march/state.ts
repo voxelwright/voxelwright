@@ -1,4 +1,7 @@
 // The marcher's shared state (#1603).
+import type { QualityTier } from '../perf-mode.ts'
+import type { CompiledShade } from './pipelines.ts'
+import { PipelineVariants } from './variants.ts'
 import type { World } from '../world.ts'
 import type { TraceCodeDeps, ReflCodeDeps } from '../march-trace.ts'
 import type { EnvProbeSize, EnvProbe } from '../env-probe.ts'
@@ -123,26 +126,11 @@ export class MarchState {
   reflExtraConstants!: Record<string, number>
   gtaoMax!: [number, number]
   bootMirrors!: boolean
-  initUseGtao!: boolean
-  initUseSplitRefl!: boolean
   initSunUpdater!: ComputeSunUpdater | null
   initGtao!: GtaoPass | null
   initVoxelizer!: WorldVoxelizer | null
-  initMirrors!: GPURenderPipeline | null
-  initPlain!: GPURenderPipeline | null
-  initMirrorsKey!: string | null
-  initPlainKey!: string | null
-  initFastShade!: boolean
-  initAutotile!: boolean
-  initTrackCMask!: number
-  initVisPlain!: GPUComputePipeline | null
-  initVisMirrors!: GPUComputePipeline | null
-  initVisCoarsePlain!: GPUComputePipeline | null
-  initVisFlatPlain!: GPUComputePipeline | null
-  initVisEdgePlain!: GPUComputePipeline | null
-  initVisCoarseMirrors!: GPUComputePipeline | null
-  initVisFlatMirrors!: GPUComputePipeline | null
-  initVisEdgeMirrors!: GPUComputePipeline | null
+  initMirrors!: CompiledShade | null
+  initPlain!: CompiledShade | null
   reshadeGen!: number
   secondaryWarmStarted!: boolean
   diveWarmFormat?: GPUTextureFormat
@@ -182,11 +170,11 @@ export class MarchState {
   voxelizerLoading!: Promise<void> | null
   voxelizerFailed!: boolean
   lastGtaoRan!: boolean
-  lastShadeKey!: string
-  lastShadeWanted!: boolean
+  requestedShadeKey = ''
   lastGiRan!: boolean
   lastLegacyGiRan!: boolean
   lastRestirRan!: boolean
+  qualityTier!: QualityTier
   isPhone!: boolean
   restirLodQuery!: boolean | null
   restirLodEnabled!: boolean
@@ -204,45 +192,20 @@ export class MarchState {
   restirPackedW!: number
   restirPackedH!: number
   sparseVisOn!: boolean
-  visPipelines!: Map<string, GPUComputePipeline>
-  visMaking!: Map<string, Promise<unknown>>
-  visCoarsePipelines!: Map<string, GPUComputePipeline>
-  visFlatPipelines!: Map<string, GPUComputePipeline>
-  visEdgePipelines!: Map<string, GPUComputePipeline>
-  visSparseMaking!: Map<string, Promise<unknown>>
-  shadePipelines!: Map<string, GPURenderPipeline>
-  shadeMaking!: Map<string, Promise<unknown>>
+  readonly visPipelines = new PipelineVariants<GPUComputePipeline>()
+  readonly sparsePipelines = new PipelineVariants<readonly [GPUComputePipeline, GPUComputePipeline, GPUComputePipeline]>()
+  readonly shadePipelines = new PipelineVariants<CompiledShade>()
   drawnShadePipelines!: WeakSet<GPURenderPipeline>
   coldShadeDraws!: number
   coldShadePending!: boolean
   coldShadeToken!: number
-  lastDrawnShade!: {
-    pipeline: GPURenderPipeline
-    mirrors: boolean
-    foggy: boolean
-    night: boolean
-    isUnder: boolean
-    occ: boolean
-    useGtao: boolean
-    useCluster: boolean
-    useClusterGobo: boolean
-    useGi: boolean
-    useRestir: boolean
-    useSplitRefl: boolean
-    useCaustics: boolean
-    useFastShade: boolean
-    useAutotile: boolean
-    trackCMask: number
-    useStudioPodium: boolean
-    format: GPUTextureFormat
-  } | null
+  lastDrawnShade: CompiledShade | null = null
   probeShadeMod!: GPUShaderModule | null
   probeShadeLayout1!: GPUBindGroupLayout | null
   probeShadeLayout3!: GPUBindGroupLayout | null
   probeShadeLayout!: GPUPipelineLayout | null
   probeShadePipelines!: Map<string, GPURenderPipeline>
-  mirrorsStarted!: boolean
-  mirrorsReady!: boolean
+  get warmMirrors() { return this.mirrorsEnabled && (this.bootMirrors || this.secondaryWarmStarted) }
   traceParams!: GPUBuffer
   shadeExtra!: GPUBuffer
   traceParamsRaw!: ArrayBuffer

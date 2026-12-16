@@ -479,6 +479,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
     const bootSpec = qualitySpecFor('med', phone)
     const march = {
       detail: bootSpec.marchDetail,
+      applyQualityFlags(flags) { Object.assign(this, flags) },
       taaMeta: bootSpec.taaMeta,
       fastShade: bootSpec.fastShade,
       autotile: !bootSpec.fastShade,
@@ -493,7 +494,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
       layeredAsphalt: bootSpec.roadSurface !== 'basic',
       envProbeStats: { size: bootSpec.envProbeSize },
       whenWarm: () => Promise.resolve(),
-      setEnvProbeSize: () => Promise.resolve(),
+      async setEnvProbeSize(size) { this.envProbeStats.size = size },
     }
     const storeMap = new Map()
     const storage = {
@@ -607,6 +608,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
       await desk.waitApply()
       const spec = qualitySpecFor(tier, false)
       assert.equal(desk.ctrl.activeSpec.roadSurface, spec.roadSurface, `desktop ${tier} activeSpec matches`)
+      assert.equal(desk.march.qualityTier, tier, 'the marcher receives the desktop tier')
       assert.equal(desk.march.fastShade, spec.fastShade, `desktop ${tier} fastShade`)
       assert.equal(desk.march.gtao, spec.gtao, `desktop ${tier} gtao`)
       assert.equal(desk.march.sparseVis, spec.sparseVis, `desktop ${tier} sparseVis`)
@@ -625,6 +627,15 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
       assert.equal(pacing.governor.role, 'off', `desktop ${tier} keeps governor role off when Dynamic Resolution OFF`)
     }
 
+    // High waits for paint. Returning immediately to the already-applied Min
+    // needs no new GPU work, but must still supersede the queued High request.
+    desk.ctrl.graphics.set('high')
+    assert.equal(desk.ctrl.pendingSettingsApply, true)
+    desk.ctrl.graphics.set('min')
+    await desk.waitApply()
+    assert.equal(desk.march.qualityTier, 'min', 'queued High cannot overwrite a newer Min selection')
+    assert.equal(desk.march.fastShade, true)
+
     // Custom mode from med base: toggling Volumetrics ON enables both volClouds and froxelFog on desktop.
     desk.ctrl.graphics.set('med')
     await desk.waitApply()
@@ -641,6 +652,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
     assert.equal(desk.march.detail, QUALITY_SPECS.min.marchDetail)
     desk.ctrl.graphics.resolution.set({ features: { fastShade: false } })
     await desk.waitApply()
+    assert.equal(desk.march.qualityTier, 'min', 'a custom toggle keeps the selected base tier')
     assert.equal(desk.march.detail, 1, 'Custom from min with fastShade=false restores crisp march.detail === 1')
 
     // Phone: cycle min -> med -> high -> ultra -> med and verify sparseVis ALWAYS true and pixel caps <= 1.6M.
@@ -649,6 +661,7 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
       mob.ctrl.graphics.set(tier)
       await mob.waitApply()
       const spec = qualitySpecFor(tier, true)
+      assert.equal(mob.march.qualityTier, tier, 'the marcher receives the phone tier')
       assert.equal(mob.march.sparseVis, true, `phone ${tier} keeps march.sparseVis === true`)
       assert.equal(mob.march.splitRefl, false, `phone ${tier} keeps march.splitRefl === false`)
       assert.equal(mob.getVolCloudsOn(), false, `phone ${tier} never enables volClouds`)

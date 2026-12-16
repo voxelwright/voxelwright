@@ -177,24 +177,78 @@ export function makeVoxelizer(st: MarchState) {
 // ── Deferred Shade pipeline cache (Pass 2: no FAR_MODEL permutation needed!) ──
 export function defaultSplitRefl(st: MarchState, mirrors: boolean) { return mirrors && st.splitReflOn && st.hasCompute && !st.behind }
 
-export function trackCShadeMask(st: MarchState, isUnder: boolean, readback: boolean) {
-  return (st.brickSurfaceEnabled && !isUnder && !readback && !st.fastShadeOn ? 1 : 0)
-  | (st.canGroundTrails && st.groundTrailsEnabled && !isUnder && !readback && !st.fastShadeOn ? 2 : 0)
-  | (st.foliageShadeEnabled && !isUnder && !readback && !st.fastShadeOn ? 4 : 0)
-  | (st.layeredAsphaltEnabled && !isUnder && !readback && !st.fastShadeOn ? 8 : 0)
-  | (st.upperWindowEnabled && !isUnder && !readback && !st.fastShadeOn ? 16 : 0)
+function trackCShadeMask(st: MarchState) {
+  return (st.brickSurfaceEnabled ? 1 : 0)
+    | (st.canGroundTrails && st.groundTrailsEnabled ? 2 : 0)
+    | (st.foliageShadeEnabled ? 4 : 0)
+    | (st.layeredAsphaltEnabled ? 8 : 0)
+    | (st.upperWindowEnabled ? 16 : 0)
 }
 
-export function shadeKeyOf(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) {
-  if (isUnder) return `${targetFormat}:under`
-  return `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !readback && !st.fastShadeOn ? 1024 : 0) | (useCaustics && !readback ? 2048 : 0) | (st.fastShadeOn ? 4096 : 0) | (st.autotileOn ? 8192 : 0) | (useStudioPodium && !readback ? 32768 : 0) | (st.isPhone && !st.maps ? 65536 : 0)}:tc${trackCShadeMask(st, isUnder, readback)}`
+// A variant captures every mutable specialization input before compilation starts.
+// The cache key, GPU constants, probe and fallback all describe that same draw.
+interface ShadeRequest {
+  mirrors: boolean
+  night?: boolean
+  foggy?: boolean
+  isUnder?: boolean
+  occ?: boolean
+  format?: GPUTextureFormat
+  readback?: boolean
+  useGtao?: boolean
+  useCluster?: boolean
+  useClusterGobo?: boolean
+  useGi?: boolean
+  useRestir?: boolean
+  useSplitRefl?: boolean
+  useCaustics?: boolean
+  useStudioPodium?: boolean
 }
 
-export function shadeLabel(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) {
-  const sr = mirrors && useSplitRefl && !isUnder && !readback
-  const cg = useCluster && useClusterGobo && night && !isUnder && !readback && !st.fastShadeOn
-  const wc = useCaustics && !isUnder && !readback
-  const sp = useStudioPodium && !isUnder && !readback
+export function shadeVariant(st: MarchState, r: ShadeRequest) {
+  const isUnder = r.isUnder ?? false
+  const readback = r.readback ?? false
+  const surface = !isUnder && !readback
+  const mirrors = surface && !!r.mirrors
+  // The night path checks darkness before adding lights and can also serve daylight underwater.
+  const night = isUnder || !!r.night
+  const useCluster = surface && night && !!r.useCluster
+  return {
+    format: r.format ?? st.format, readback, isUnder, mirrors, night,
+    foggy: surface && !!r.foggy,
+    occ: surface && !!r.occ,
+    useGtao: surface && !!r.useGtao,
+    useCluster,
+    useClusterGobo: useCluster && !st.fastShadeOn && !!r.useClusterGobo,
+    useGi: surface && !!r.useGi,
+    useRestir: surface && night && !!r.useRestir,
+    useSplitRefl: mirrors && !!r.useSplitRefl,
+    useCaustics: surface && !!r.useCaustics,
+    useStudioPodium: surface && (r.useStudioPodium ?? st.podiumBoot),
+    useFastShade: isUnder || st.fastShadeOn,
+    useAutotile: !isUnder && st.autotileOn,
+    trackCMask: surface && !st.fastShadeOn ? trackCShadeMask(st) : 0,
+    tracePhoneSun: st.isPhone && !st.maps,
+  }
+}
+
+export type ShadeVariant = ReturnType<typeof shadeVariant>
+export type CompiledShade = ShadeVariant & { key: string; pipeline: GPURenderPipeline }
+
+export function shadeKeyOf(s: ShadeVariant) {
+  // One underwater specialization per target, independent of surface settings (#1820).
+  if (s.isUnder) return `${s.format}:under`
+  const mask = (s.mirrors ? 1 : 0) | (s.foggy ? 2 : 0) | (s.night ? 4 : 0) | (s.occ ? 16 : 0)
+    | (s.useGtao ? 32 : 0) | (s.useCluster ? 64 : 0) | (s.useGi ? 128 : 0) | (s.useRestir ? 256 : 0)
+    | (s.useSplitRefl ? 512 : 0) | (s.useClusterGobo ? 1024 : 0) | (s.useCaustics ? 2048 : 0)
+    | (s.useFastShade ? 4096 : 0) | (s.useAutotile ? 8192 : 0) | (s.useStudioPodium ? 32768 : 0)
+    | (s.tracePhoneSun ? 65536 : 0)
+  return `${s.format}:${s.readback ? 'rb:' : ''}${mask}:tc${s.trackCMask}`
+}
+
+function shadeLabel(st: MarchState, s: ShadeVariant) {
+  const { mirrors, foggy, night, isUnder, occ, format: targetFormat, readback, useGtao, useCluster, useGi, useRestir,
+    useSplitRefl: sr, useClusterGobo: cg, useCaustics: wc, useStudioPodium: sp } = s
   if (!foggy && !night && !isUnder && !occ && !readback && !useCluster && !useGi && !useRestir && !sr && !cg && !wc && !sp && targetFormat === st.format) return `${mirrors ? 'march' : 'march without mirrors'}${useGtao ? ' gtao' : ''}`
   return `march${mirrors ? '' : ' without mirrors'}${foggy ? ' in fog' : ''}${night ? ' night' : ''}${isUnder ? ' under' : ''}${occ ? ' occ' : ''}${useGtao ? ' gtao' : ''}${useCluster ? ' cluster' : ''}${cg ? ' gobo' : ''}${useGi ? ' gi' : ''}${useRestir ? ' restir' : ''}${sr ? ' split-refl' : ''}${wc ? ' caustics' : ''}${sp ? ' studio' : ''}${readback ? ' readback' : ''} (${targetFormat})`
 }
@@ -207,57 +261,69 @@ export function shadeTargets(st: MarchState, mirrors: boolean, targetFormat: GPU
     : [{ format: targetFormat }, { format: VELOCITY_FORMAT }, { format: VIS_NORMAL_FORMAT }]
 }
 
-// One underwater specialization per target. The night path already checks
-// darkness before adding lights, so it can serve daylight too. Surface quality
-// changes must never invalidate the pair exercised before play (#1820).
-export function shadeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, foggy: boolean = false, night: boolean = false, isUnder: boolean = false, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot): GPURenderPipelineDescriptor {
-  if (isUnder) {
-    mirrors = foggy = occ = false
-    night = true
+export function shadeConstants(st: MarchState, s: ShadeVariant) {
+  return {
+    MIRRORS: +s.mirrors,
+    SPLIT_REFL: +s.useSplitRefl,
+    INLINE_REFL: st.isPhone ? 0 : 1,
+    SUN_SHADOW_TRACE: !st.isPhone || s.tracePhoneSun ? 1 : 0,
+    FOGGY: +s.foggy,
+    NIGHT: +s.night,
+    UNDERWATER: +s.isUnder,
+    LOCAL_OCCLUDE: +s.occ,
+    USE_GTAO: +s.useGtao,
+    USE_CLUSTER_LIGHTS: +s.useCluster,
+    USE_CLUSTER_GOBO: +s.useClusterGobo,
+    USE_GI: +s.useGi,
+    USE_RESTIR: +s.useRestir,
+    USE_WATER_CAUSTICS: +s.useCaustics,
+    USE_VOL_CLOUDS: !s.readback && !s.useFastShade ? 1 : 0,
+    USE_BRICK_SURFACE: s.trackCMask & 1,
+    USE_GROUND_TRAILS: (s.trackCMask >> 1) & 1,
+    USE_FOLIAGE_SHADE: (s.trackCMask >> 2) & 1,
+    USE_LAYERED_ASPHALT: (s.trackCMask >> 3) & 1,
+    USE_UPPER_WINDOW: (s.trackCMask >> 4) & 1,
+    USE_STUDIO_PODIUM: +s.useStudioPodium,
+    AUTOTILE: +s.useAutotile,
+    TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
+    FAST_SHADE: +s.useFastShade,
+    ...st.shadeExtraConstants,
   }
-  return ({
-  label: shadeLabel(st, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium),
-  layout: st.shadeLayout,
-  vertex: { module: mod, entryPoint: 'vs' },
-  fragment: {
-    module: mod,
-    entryPoint: 'fs',
-    constants: {
-      MIRRORS: mirrors && !isUnder ? 1 : 0,
-      SPLIT_REFL: mirrors && useSplitRefl && !isUnder && !readback ? 1 : 0,
-      INLINE_REFL: st.isPhone ? 0 : 1,
-      SUN_SHADOW_TRACE: (st.isPhone && st.maps) ? 0 : 1,
-      FOGGY: foggy ? 1 : 0,
-      NIGHT: night ? 1 : 0,
-      UNDERWATER: isUnder ? 1 : 0,
-      LOCAL_OCCLUDE: occ ? 1 : 0,
-      USE_GTAO: useGtao && !isUnder && !readback ? 1 : 0,
-      USE_CLUSTER_LIGHTS: useCluster && night && !isUnder && !readback ? 1 : 0,
-      USE_CLUSTER_GOBO: useCluster && useClusterGobo && night && !isUnder && !readback && !st.fastShadeOn ? 1 : 0,
-      USE_GI: useGi && !isUnder && !readback ? 1 : 0,
-      USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
-      USE_WATER_CAUSTICS: useCaustics && !isUnder && !readback ? 1 : 0,
-      USE_VOL_CLOUDS: !isUnder && !readback && !st.fastShadeOn ? 1 : 0,
-      USE_BRICK_SURFACE: st.brickSurfaceEnabled && !isUnder && !readback && !st.fastShadeOn ? 1 : 0,
-      USE_GROUND_TRAILS: st.canGroundTrails && st.groundTrailsEnabled && !isUnder && !readback && !st.fastShadeOn ? 1 : 0,
-      USE_FOLIAGE_SHADE: st.foliageShadeEnabled && !isUnder && !readback && !st.fastShadeOn ? 1 : 0,
-      USE_LAYERED_ASPHALT: st.layeredAsphaltEnabled && !isUnder && !readback && !st.fastShadeOn ? 1 : 0,
-      USE_UPPER_WINDOW: st.upperWindowEnabled && !isUnder && !readback && !st.fastShadeOn ? 1 : 0,
-      USE_STUDIO_PODIUM: useStudioPodium && !isUnder && !readback ? 1 : 0,
-      AUTOTILE: !isUnder && st.autotileOn ? 1 : 0,
-      TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
-      FAST_SHADE: isUnder || st.fastShadeOn ? 1 : 0,
-      ...st.shadeExtraConstants,
-    },
-    targets: shadeTargets(st, mirrors, targetFormat, readback),
-  },
-  depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
-})
 }
 
-export function shadingAs(st: MarchState, mod: GPUShaderModule, mirrors: boolean, foggy: boolean = false, night: boolean = false, isUnder: boolean = false, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) { return createRenderPipelineAsync(st.device, shadeDesc(st, mod, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium), { warmPhase: 'boot', heavy: true }) }
+function shadeDesc(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): GPURenderPipelineDescriptor {
+  return {
+    label: shadeLabel(st, s),
+    layout: st.shadeLayout,
+    vertex: { module: mod, entryPoint: 'vs' },
+    fragment: {
+      module: mod, entryPoint: 'fs',
+      constants: shadeConstants(st, s),
+      targets: shadeTargets(st, s.mirrors, s.format, s.readback),
+    },
+    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
+  }
+}
 
-export function shading(st: MarchState, mod: GPUShaderModule, defer: boolean = false, useGtao: boolean = st.gtaoWanted, useSplitRefl: boolean = defaultSplitRefl(st, true), skipPlain: boolean = false) { return Promise.all([defer ? null : shadingAs(st, mod, true, false, false, false, false, st.format, false, useGtao, false, false, false, useSplitRefl), skipPlain ? null : shadingAs(st, mod, false, false, false, false, false, st.format, false, useGtao, false, false, false, false)]) }
+async function shadingAs(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): Promise<CompiledShade> {
+  const pipeline = await createRenderPipelineAsync(st.device, shadeDesc(st, mod, s), { warmPhase: 'boot', heavy: true })
+  return { ...s, key: shadeKeyOf(s), pipeline }
+}
+
+export function shading(st: MarchState, mod: GPUShaderModule, defer: boolean, useGtao: boolean, useSplitRefl: boolean, skipPlain = false) {
+  return Promise.all([
+    defer ? null : shadingAs(st, mod, shadeVariant(st, { mirrors: true, useGtao, useSplitRefl })),
+    skipPlain ? null : shadingAs(st, mod, shadeVariant(st, { mirrors: false, useGtao })),
+  ])
+}
+
+export function installShadePair(st: MarchState, mirrors: CompiledShade | null, plain: CompiledShade | null) {
+  st.shadePipelines.clear()
+  st.initMirrors = mirrors
+  st.initPlain = plain
+  if (mirrors) st.shadePipelines.set(mirrors.key, mirrors)
+  if (plain) st.shadePipelines.set(plain.key, plain)
+}
 
 export function adoptPendingEnvProbe(st: MarchState) {
   if (!st.pendingEnvProbe) return
@@ -385,7 +451,7 @@ export function ensureVoxelizer(st: MarchState) {
       st.voxelizer = v
       st.voxelizer.rebind()
       if (st.extGi && !st.behind) {
-        warmShade(st, true, false, false, st.under, false, undefined, st.format, false, defaultUseGtao(st), false, true, false)
+        warmShade(st, { mirrors: st.warmMirrors, useGi: true })
       }
     },
     (error: unknown) => { st.voxelizerFailed = true; console.error('WorldVoxelizer lazy init failed', error); void noteLazyFailure('GI voxelizer', error) },
@@ -393,39 +459,26 @@ export function ensureVoxelizer(st: MarchState) {
 }
 
 export function warmSparseVis(st: MarchState, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false) {
-  if (!st.hasCompute || !st.visModNow || !st.sparseVisOn || isUnder) return
+  if (st.marchDestroyed || !st.hasCompute || !st.visModNow || !st.sparseVisOn || isUnder) return
   const k = visKeyOf(st, mirrors, far, isUnder, foliageWarp)
-  if ((st.visCoarsePipelines.has(k) && st.visFlatPipelines.has(k) && st.visEdgePipelines.has(k)) || st.visSparseMaking.has(k)) return
-  const of = st.visModNow
-  const p = Promise.all([
-    makeVisCoarsePipeline(st, of, mirrors, far, isUnder, foliageWarp),
-    makeVisFlatPipeline(st, of, mirrors, far, isUnder, foliageWarp),
-    makeVisEdgePipeline(st, of, mirrors, far, isUnder, foliageWarp),
-  ]).then(
-    ([coarse, flat, edge]) => {
-      if (coarse && flat && edge && of === st.visModNow) {
-        st.visCoarsePipelines.set(k, coarse)
-        st.visFlatPipelines.set(k, flat)
-        st.visEdgePipelines.set(k, edge)
-      }
-    },
-    (error: unknown) => { console.error('The sparse vis compute pipeline could not be compiled', error) },
-  ).finally(() => { if (st.visSparseMaking.get(k) === p) st.visSparseMaking.delete(k) })
-  st.visSparseMaking.set(k, p)
+  if (st.sparsePipelines.has(k)) return
+  const mod = st.visModNow
+  st.sparsePipelines.warm(k, 'march-vis sparse', async () => {
+    const [coarse, flat, edge] = await Promise.all([
+      makeVisCoarsePipeline(st, mod, mirrors, far, isUnder, foliageWarp),
+      makeVisFlatPipeline(st, mod, mirrors, far, isUnder, foliageWarp),
+      makeVisEdgePipeline(st, mod, mirrors, far, isUnder, foliageWarp),
+    ])
+    return coarse && flat && edge ? [coarse, flat, edge] as const : null
+  })
 }
 
-export function warmVis(st: MarchState, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false) {
-  if (!st.hasCompute || !st.visModNow) return
+export function warmVis(st: MarchState, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp = false) {
+  if (st.marchDestroyed || !st.hasCompute || !st.visModNow) return
   if (isUnder && (mirrors || far || foliageWarp)) return
   if (!isUnder) warmSparseVis(st, mirrors, far, false, foliageWarp)
   const k = visKeyOf(st, mirrors, far, isUnder, foliageWarp)
-  if (st.visPipelines.has(k) || st.visMaking.has(k)) return
-  const of = st.visModNow
-  const p = makeVisPipeline(st, of, mirrors, far, isUnder, foliageWarp).then(
-    (ready) => { if (ready && of === st.visModNow && !st.visPipelines.has(k)) st.visPipelines.set(k, ready) },
-    (error: unknown) => { console.error('The vis compute pipeline could not be compiled', error) },
-  ).finally(() => { if (st.visMaking.get(k) === p) st.visMaking.delete(k) })
-  st.visMaking.set(k, p)
+  st.visPipelines.warm(k, 'march-vis', () => makeVisPipeline(st, st.visModNow, mirrors, far, isUnder, foliageWarp))
 }
 
 export function requireVisPipeline(st: MarchState, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false) {
@@ -458,86 +511,62 @@ export function expectLocalOcc(st: MarchState): boolean {
   return st.giOn || ((st.localLights?.count ?? 0) > 0 && st.localLights?.stats.quality === 'high')
 }
 
-/** Warms the active tier's steady-state day + night shade variants for the active mirrors mode only (#1796). */
-export function warmActiveShadeVariants(st: MarchState, opts?: { readonly includeNight?: boolean }): void {
+// Immediate and paced startup share one list. Each slice reads the active
+// settings when it runs, even if the player changed tiers since scheduling.
+export function warmActiveShadeVariants(st: MarchState, slice: 'all' | 'current' | 'lighting' | 'alternate' = 'all') {
   if (st.marchDestroyed || st.behind || st.podiumBoot) return
-  const wantMirrors = st.mirrorsEnabled && (st.mirrorsStarted || st.mirrorsReady)
-  const shadeGtao = st.gtaoWanted && !st.behind && st.hasCompute
-  const targetSplit = wantMirrors && defaultSplitRefl(st, true)
-  const useCluster = preferClusteredLights(st)
-  const wantOcc = expectLocalOcc(st)
+  const base = { mirrors: st.warmMirrors, useGtao: st.gtaoWanted && st.hasCompute }
   const wantGi = !st.fastShadeOn && (st.giOn || Boolean(st.extGi && st.voxelizer))
   const wantRestir = !st.fastShadeOn && Boolean(st.extRestir || st.restirExpected)
-  const isNightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
-  const onMirrorsReady = wantMirrors ? () => { st.mirrorsReady = true } : undefined
-  const warmDay = () => {
-    warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrorsReady, st.format, false, shadeGtao, false, false, false, targetSplit)
-    if (wantGi) {
-      warmShadeWith(st, wantMirrors, false, false, st.under, false, onMirrorsReady, st.format, false, shadeGtao, false, true, false, targetSplit)
+  const nightNow = lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
+  const warm = (night: boolean) => {
+    const active = { ...base, night, useCluster: night && preferClusteredLights(st) }
+    const occ = night && expectLocalOcc(st)
+    if (slice !== 'lighting') warmShade(st, { ...active, occ })
+    if (slice === 'current') return
+    // Night with zero local lights skips local occlusion and ReSTIR (#1796).
+    if (occ && slice !== 'lighting') warmShade(st, active)
+    if (wantGi && (slice !== 'alternate' || night)) {
+      warmShade(st, { ...active, useGi: true })
+      if (occ && slice !== 'lighting') warmShade(st, { ...active, occ, useGi: true })
     }
+    if (night && wantRestir) warmShade(st, { ...active, occ: wantGi, useGi: wantGi, useRestir: true })
   }
-  const warmNight = () => {
-    warmShadeWith(st, wantMirrors, false, true, st.under, wantOcc, onMirrorsReady, st.format, false, shadeGtao, useCluster, false, false, targetSplit)
-    if (wantOcc) {
-      warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrorsReady, st.format, false, shadeGtao, useCluster, false, false, targetSplit)
-    }
-    if (wantGi) {
-      // Covers night frames with GI active and 0 local lights (wantOcc=false, runRestir=false) as well as non-ReSTIR GI night (#1796).
-      warmShadeWith(st, wantMirrors, false, true, st.under, false, onMirrorsReady, st.format, false, shadeGtao, useCluster, true, false, targetSplit)
-      if (wantOcc) {
-        warmShadeWith(st, wantMirrors, false, true, st.under, true, onMirrorsReady, st.format, false, shadeGtao, useCluster, true, false, targetSplit)
-      }
-    }
-    if (wantRestir) {
-      warmShadeWith(st, wantMirrors, false, true, st.under, wantGi, onMirrorsReady, st.format, false, shadeGtao, useCluster, wantGi, true, targetSplit)
-    }
-  }
-  if (isNightNow) {
-    if (opts?.includeNight !== false) warmNight()
-    warmDay()
-  } else {
-    warmDay()
-    if (opts?.includeNight !== false) warmNight()
-  }
+  if (slice !== 'alternate') warm(nightNow)
+  if (slice === 'alternate' || slice === 'all') warm(!nightNow)
 }
 
 // While the loader attaches clustered lights and ReSTIR, a frame, sun change or far-map
 // update can request a temporary night pipeline. Each cost 50–64 s on cold integrated graphics.
-// Filter only speculative warmups. A required draw still goes through requireShadePipelineWith.
+// Filter only speculative warmups. A required draw still goes through requireShade.
 export function transientNightWarmup(st: MarchState, cluster: boolean, occ: boolean, restir: boolean): boolean {
   if (!st.deferNonCritical || isLoaderDismissed(st.device)) return false
   return (!cluster && preferClusteredLights(st)) || (occ && !restir && (st.restirExpected || !!st.extRestir))
 }
 
-export function warmShadeWith(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, onReady?: () => void, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = defaultUseGtao(st), useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = defaultSplitRefl(st, mirrors), useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) {
-  if (night && !isUnder && !readback && transientNightWarmup(st, useCluster, occ, useRestir)) return
-  const k = shadeKeyOf(st, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium)
-  if (st.shadePipelines.has(k) || st.shadeMaking.has(k)) return
-  const of = st.shadeModNow
-  const p = shadingAs(st, of, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium).then(
-    (ready) => { if (of === st.shadeModNow) { if (!st.shadePipelines.has(k)) st.shadePipelines.set(k, ready); onReady?.() } },
-    (error: unknown) => { console.error('The march pipeline could not be compiled', error) },
-  ).finally(() => { if (st.shadeMaking.get(k) === p) st.shadeMaking.delete(k) })
-  st.shadeMaking.set(k, p)
+export function warmVariant(st: MarchState, s: ShadeVariant) {
+  if (st.marchDestroyed || (s.night && !s.isUnder && !s.readback && transientNightWarmup(st, s.useCluster, s.occ, s.useRestir))) return
+  st.shadePipelines.warm(shadeKeyOf(s), 'march-shade', () => shadingAs(st, st.shadeModNow, s))
 }
 
-export function warmShade(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, onReady?: () => void, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = defaultUseGtao(st), useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false) {
-  warmShadeWith(st, mirrors, foggy, night, isUnder, occ, onReady, targetFormat, readback, useGtao, useCluster, useGi, useRestir, defaultSplitRefl(st, mirrors))
+export function warmShade(st: MarchState, r: ShadeRequest) {
+  warmVariant(st, shadeVariant(st, {
+    isUnder: st.under,
+    useGtao: defaultUseGtao(st),
+    useSplitRefl: defaultSplitRefl(st, r.mirrors),
+    ...r,
+  }))
 }
 
-export function requireShadePipelineWith(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false, useSplitRefl: boolean = false, useClusterGobo: boolean = false, useCaustics: boolean = false, useStudioPodium: boolean = st.podiumBoot) {
-  const k = shadeKeyOf(st, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium)
-  let p = st.shadePipelines.get(k)
-  if (!p) {
-    mark(SHADER_COMPILE)
-    p = createRenderPipeline(st.device, shadeDesc(st, st.shadeModNow, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, useStudioPodium), { warmPhase: 'boot', allowSync: true })
-    st.shadePipelines.set(k, p)
-  }
-  return p
-}
-
-export function requireShadePipeline(st: MarchState, mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean = false, targetFormat: GPUTextureFormat = st.format, readback: boolean = false, useGtao: boolean = false, useCluster: boolean = false, useGi: boolean = false, useRestir: boolean = false) {
-  return requireShadePipelineWith(st, mirrors, foggy, night, isUnder, occ, targetFormat, readback, useGtao, useCluster, useGi, useRestir, false)
+export function requireShade(st: MarchState, s: ShadeVariant): CompiledShade {
+  const key = shadeKeyOf(s)
+  const ready = st.shadePipelines.get(key)
+  if (ready) return ready
+  mark(SHADER_COMPILE)
+  const pipeline = createRenderPipeline(st.device, shadeDesc(st, st.shadeModNow, s), { warmPhase: 'boot', allowSync: true })
+  const compiled = { ...s, key, pipeline }
+  st.shadePipelines.set(key, compiled)
+  return compiled
 }
 
 export function createLayouts(st: MarchState): void {
@@ -795,8 +824,8 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   // Keep `USE_GTAO = 1` in `march-shade` whenever GTAO is wanted (even while `createGtao()` is deferred),
   // because `USE_GTAO = 1` dead-code-eliminates the legacy `openness()` raymarch loop (preventing a ~10 s
   // cold SPIR-V/LLVM compile cliff on `FAST_SHADE = 0`) and samples `gtaoFallbackView` (1.0) until GTAO finishes.
-  st.initUseGtao = st.hasCompute && st.gtaoWanted && !st.behind
-  const bootGtaoPass = st.initUseGtao && (!st.deferNonCritical || st.eagerGtao)
+  const initUseGtao = st.hasCompute && st.gtaoWanted && !st.behind
+  const bootGtaoPass = initUseGtao && (!st.deferNonCritical || st.eagerGtao)
   const bootGi = st.hasCompute && st.giOn && !st.behind && (!st.deferNonCritical || st.eagerGi)
   const bootSparseVis = st.sparseVisInit && !st.deferNonCritical
   const bootSplitRefl = st.hasCompute && !st.behind && st.splitReflOn && !st.deferNonCritical
@@ -805,15 +834,15 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   const bootPodium = st.hasCompute && st.podiumBoot
   const bootSunCompute = st.hasCompute && SUN_COMPUTE_ON && !st.podiumBoot
   const bootSunRender = !bootSunCompute && !st.podiumBoot
-  st.initUseSplitRefl = defaultSplitRefl(st, true)
+  const initUseSplitRefl = defaultSplitRefl(st, true)
 
   // Start each pipeline concurrently with `getCompilationInfo()` (`withShader`) inside one Promise.all so
   // critical passes never stall on a serial IPC round-trip before Dawn/Metal begins compiling.
   const __marcher1 = await Promise.all([
     withShader(st.device, 'march-shade', shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, false, st.canGroundTrails), async (mod) => {
       const [[mirrorsPipe, plainPipe], under] = await Promise.all([
-        shading(st, mod, !st.bootMirrors, st.initUseGtao, st.initUseSplitRefl, st.bootMirrorsOnly),
-        dive ? shadingAs(st, mod, false, false, true, true).catch(diveFailed) : null,
+        shading(st, mod, !st.bootMirrors, initUseGtao, initUseSplitRefl, st.bootMirrorsOnly),
+        dive ? shadingAs(st, mod, shadeVariant(st, { mirrors: false, isUnder: true })).catch(diveFailed) : null,
       ])
       return { mod, mirrorsPipe, plainPipe, under }
     }),
@@ -866,16 +895,17 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   st.initSunUpdater = __marcher1[8]
   st.initGtao = __marcher1[9]
   st.initVoxelizer = __marcher1[10]
-  st.initMirrors = shadeInit.mirrorsPipe
-  st.initPlain = shadeInit.plainPipe
-  st.initVisPlain = visInit.plain
-  st.initVisMirrors = visInit.mirrors
-  st.initVisCoarsePlain = visInit.coarsePlain
-  st.initVisFlatPlain = visInit.flatPlain
-  st.initVisEdgePlain = visInit.edgePlain
-  st.initVisCoarseMirrors = visInit.coarseMirrors
-  st.initVisFlatMirrors = visInit.flatMirrors
-  st.initVisEdgeMirrors = visInit.edgeMirrors
+  installShadePair(st, shadeInit.mirrorsPipe, shadeInit.plainPipe)
+  const plainKey = visKeyOf(st, false, false, false)
+  const mirrorsKey = visKeyOf(st, true, false, false)
+  if (visInit.plain) st.visPipelines.set(plainKey, visInit.plain)
+  if (visInit.mirrors) st.visPipelines.set(mirrorsKey, visInit.mirrors)
+  if (visInit.coarsePlain && visInit.flatPlain && visInit.edgePlain) {
+    st.sparsePipelines.set(plainKey, [visInit.coarsePlain, visInit.flatPlain, visInit.edgePlain])
+  }
+  if (visInit.coarseMirrors && visInit.flatMirrors && visInit.edgeMirrors) {
+    st.sparsePipelines.set(mirrorsKey, [visInit.coarseMirrors, visInit.flatMirrors, visInit.edgeMirrors])
+  }
 
   st.reshadeGen = 0
   st.secondaryWarmStarted = !st.deferNonCritical
