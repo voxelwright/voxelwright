@@ -522,7 +522,7 @@ def finish(seed, work, out, exact=False, keep=False):
     solved = [answer(b, k) for k in range(len(given))]
     cast = np.array([1, 1, 1.]) + (b['warm'] - .68) * np.array([.3, .04, -.36])
     bright, rough = np.exp(r.uniform(np.log(.045), np.log(.26))), r.uniform(.8, 1.4)
-    pano, light = np.zeros((PANO // 2, PANO, 3), np.uint8), {'wall': [], 'pale glass': []}
+    pano = np.zeros((PANO // 2, PANO, 3), np.uint8)
     for i, v in enumerate(views):
         x0, y0, x1, y1 = v['box']
         img = exr(d / f'{i}-c.exr')
@@ -559,12 +559,7 @@ def finish(seed, work, out, exact=False, keep=False):
                     inside = (u >= 0) & (z >= 0) & (u < far.shape[1]) & (z < far.shape[0])
                     met = far[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
                     got += inside & (met > np.linalg.norm(p, axis=-1) - .15) & (sine[col] >= unroll.SLANT) & (dist[col] < unroll.FAR)
-                    if dx == dy == 4:
-                        own, lum = solved[k][2].astype(float).mean(-1), img.mean(-1)[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
             hits[k].append(got >= 5)
-            for name, on in (('wall', solved[k][0] == K['wall']), ('pale glass', (solved[k][0] == K['glass']) & (own > .4))):
-                on = on & (got == 9)
-                light[name] += (lum[on] / np.maximum(own[on], .02)).tolist()
     notes = []
     for k, g in enumerate(given):
         h, w = size[k]
@@ -583,10 +578,6 @@ def finish(seed, work, out, exact=False, keep=False):
         p = pathlib.Path(out) / f'{seed:06d}-{k}.npz'
         np.savez_compressed(p, **s)
         notes.append(f'{p.name} {h}x{w} {len(views)}v {p.stat().st_size / 1e6:.0f}MB shown {s["shown"].mean():.2f}')
-    # a drawn curtain must look about as bright as its own colour says. Panes that kept light out once made every one black
-    if min(map(len, light.values())) > 30:
-        ratio = np.median(light['pale glass']) / np.median(light['wall'])
-        notes.append(f'pale glass at {ratio:.2f} of the wall\'s light' + (' TOO DARK' if ratio < .2 else ''))
     note = (d / 'drawn').read_text()
     if not keep:
         shutil.rmtree(d)

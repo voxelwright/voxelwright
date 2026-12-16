@@ -1,10 +1,16 @@
-"""What a synthetic sheet answers, checked with no renderer: the sampling rule, a front whose answer is known, the streets."""
+"""What a synthetic sheet answers, checked with no renderer: the sampling rule, a front whose answer is known, the streets. One small picture of a pane
+needs Blender and is skipped without it."""
+import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent), str(pathlib.Path(__file__).resolve().parent.parent)]
+import cv2
 import numpy as np
 
 import synth
@@ -12,6 +18,7 @@ from front import DARK, NOT, K, Atlas, Mass, Mesh, cells, lin, look, prism
 from sheets import PX
 from styles import STYLES, House, front
 
+BLENDER = os.environ.get('VW_BLENDER', 'blender')
 WALL, TRIM = lin(200, 100, 90), lin(250, 250, 250)
 
 
@@ -167,6 +174,33 @@ class Streets(unittest.TestCase):
             p = pathlib.Path(d) / 'a.exr'
             p.write_bytes(head + bytes(8 * h) + body)
             np.testing.assert_array_equal(synth.exr(p), img)
+
+
+@unittest.skipUnless(shutil.which(BLENDER), 'no Blender here')
+class Drawn(unittest.TestCase):
+    def test_light_reaches_a_curtain_behind_a_pane(self):
+        """Two white cards under an even sky, one behind glass. The pane once held back nine tenths of the light."""
+        m, mesh = Mass([(-3, 0), (3, 0)], 0, 3), Mesh()
+        for a in (0, 3):
+            m.box(a, a + 3, 0, 3, -.06, -.06, None, 'paint', (.8, .8, .8))
+        m.box(0, 3, 0, 3, 0, 0, 'glass', 'glass', DARK)
+        mesh.mass(m)
+        R = [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
+        light = {'seed': 1., 'cloud': 3., 'grey': 1., 'sky': 1., 'sun': 0., 'zenith': [1, 1, 1], 'horizon': [1, 1, 1]}
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / '0'
+            p.mkdir()
+            np.savez(p / 'scene.npz', **mesh.arrays())
+            cv2.imwrite(str(p / 'atlas.png'), np.zeros((4, 4, 3), np.uint8))
+            (p / 'scene.json').write_text(json.dumps({'light': light, 'views': [{'c': [0, 1.5, 4], 'R': R, 'pano': [512, 256], 'box': [200, 110, 312, 146]}]}))
+            (p / 'ready').touch()
+            (pathlib.Path(d) / 'last').touch()
+            subprocess.run([BLENDER, '-b', '--factory-startup', '-P', str(synth.HERE / 'synth_render.py'), '--', d, '64'], check=True, capture_output=True, timeout=120)
+            img, far = synth.exr(p / '0-c.exr').mean(-1), synth.exr(p / '0-d.exr')[..., 0]
+        # what the pane mirrors is an even sky of 1, a ninth of it at most: take it off before comparing the cards
+        behind, bare = np.median(img[8:28, 25:45]) - .13, np.median(img[8:28, 67:87])
+        self.assertGreater(behind / bare, .4)
+        self.assertLess(abs(far[18, 56] - 4), .1)      # and distance is along the ray, in metres
 
 
 if __name__ == '__main__':
