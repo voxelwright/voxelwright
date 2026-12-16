@@ -20,7 +20,7 @@ cd engine && node serve.mjs --port 5920   # then open http://127.0.0.1:5920/city
 
 ## Keep what was downloaded or computed
 
-The photographs, lidar, solved cameras, labels and results behind the street reconstruction (#1867) are kept in the owner's private cloud backup, for that work and for training the [real-time image model](https://github.com/voxelwright/voxelwright/milestone/11). Run this on a machine with backup access whenever a step finishes. It needs only Python and rclone.
+The photographs, lidar, solved cameras, labels and results behind the street reconstruction (#1867) are kept in the owner's private cloud backup, for that work and for training the [real-time image model](https://github.com/voxelwright/voxelwright/milestone/11). Run this on a machine with backup access whenever a step finishes. It needs only Python and rclone. The always-on desktop also runs `save` every night (a systemd user timer, `vw-preserve.timer`, with the program as it is on `main`).
 
 ```sh
 python3 engine/bay/preserve.py status              # what is not saved yet
