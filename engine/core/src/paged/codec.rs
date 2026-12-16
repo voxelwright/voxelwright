@@ -1,7 +1,7 @@
 //! BMD2 carries absolute replacements by sector and logical brick, never a GPU
 //! address. A record with zero masks removes the brick. A new solid record
 //! allocates it. Full snapshots also define the value of omitted bricks.
-use super::{Key, surface};
+use super::{Error, Key, surface};
 use crate::kinds::{self, CHARGED, FINE, POLISHED};
 use crate::tree::{self, Kind, UNIFORM};
 
@@ -134,13 +134,15 @@ pub(super) fn encode_brick_attrs(id: usize, attrs: &[u32; 64], out: &mut Vec<u32
             cells[bit] = surface::kind(a);
         }
     }
-    encode_brick_with_attrs(id, &cells, Some(attrs), &[0; 64], &[], out);
+    // Authored attributes never mark a cell FINE, so no block is looked up and this cannot refuse.
+    let _ = encode_brick_with_attrs(id, &cells, Some(attrs), &[0; 64], &[], out);
 }
 
-pub(super) fn encode_brick(id: usize, cells: &[Kind; 64], fine: &[u32; 64], tree: &[u32], out: &mut Vec<u32>) {
-    encode_brick_with_attrs(id, cells, None, fine, tree, out);
+pub(super) fn encode_brick(id: usize, cells: &[Kind; 64], fine: &[u32; 64], tree: &[u32], out: &mut Vec<u32>) -> Result<(), Error> {
+    encode_brick_with_attrs(id, cells, None, fine, tree, out)
 }
 
+/// Refuses a fine pointer that has no whole block in `tree`. `out` then ends in part of a record: drop it.
 pub(super) fn encode_brick_with_attrs(
     id: usize,
     cells: &[Kind; 64],
@@ -148,7 +150,7 @@ pub(super) fn encode_brick_with_attrs(
     fine: &[u32; 64],
     tree: &[u32],
     out: &mut Vec<u32>,
-) {
+) -> Result<(), Error> {
     let mut vals = [0u32; 64];
     let mut eff_cells = [0 as Kind; 64];
     let mut present_kinds = [0 as Kind; 64];
@@ -177,7 +179,8 @@ pub(super) fn encode_brick_with_attrs(
         }
     }
     if occ == 0 {
-        return mono(id as u32, 0, out);
+        mono(id as u32, 0, out);
+        return Ok(());
     }
     let mip_k = tree::most(&present_kinds[..n]) & !FINE;
     let mip_attr = present_attrs[..n]
@@ -206,47 +209,70 @@ pub(super) fn encode_brick_with_attrs(
     ]);
     out.extend_from_slice(&block[..surface::BLOCK_WORDS[mode as usize]]);
     if side == 0 {
-        return;
+        return Ok(());
     }
     out.extend([side as u32, (side >> 32) as u32]);
     for i in bits(side) {
         out.push(special(eff_cells[i]) | ((fine[i] >> 31) * EIGHT));
     }
     if tag & HAS_FINE == 0 {
-        return;
+        return Ok(());
     }
     for i in bits(side) {
         let word = fine[i];
         if word == 0 {
             continue;
         }
-        let data = &tree[(word & !UNIFORM) as usize..];
-        let n = fine_len(data, word & UNIFORM != 0).expect("maker fine block");
+        let data = tree.get((word & !UNIFORM) as usize..).ok_or(Error::Invalid)?;
+        let n = fine_len(data, word & UNIFORM != 0).ok_or(Error::Invalid)?;
         out.extend_from_slice(&data[..n]);
     }
+    Ok(())
 }
 
-fn from_leaf(id: usize, tree: &[u32], node: usize, out: &mut Vec<u32>) {
-    let info = tree[node + 3];
+/// The four words of a tree's node.
+fn node_at(tree: &[u32], at: usize) -> Result<&[u32; 4], Error> {
+    tree.get(at..).and_then(|t| t.first_chunk()).ok_or(Error::Invalid)
+}
+
+fn from_leaf(id: usize, tree: &[u32], node: usize, out: &mut Vec<u32>) -> Result<(), Error> {
+    let leaf = node_at(tree, node)?;
+    let info = leaf[3];
     if info & UNIFORM != 0 {
-        return mono(id as u32, info as Kind, out);
+        mono(id as u32, info as Kind, out);
+        return Ok(());
     }
     let mut cells = [0; 64];
     let mut fine = [0; 64];
-    let occ = mask(&tree[node..]);
+    let occ = mask(leaf);
+    // Where the leaf has a table of kinds, two to a word, one fine pointer a cell follows it.
+    let table = leaf[2] as usize;
+    let pointers = table + (occ.count_ones() as usize).div_ceil(2);
+    if table != 0 && table >> 30 == 0 && pointers > tree.len() {
+        return Err(Error::Invalid);
+    }
     for (rank, i) in bits(occ).enumerate() {
         let k = tree::leaf_kind(tree, node, i, rank);
         cells[i] = k;
         if k & FINE != 0 {
-            fine[i] = tree[tree[node + 2] as usize + (occ.count_ones() as usize).div_ceil(2) + rank];
+            fine[i] = *tree.get(pointers + rank).ok_or(Error::Invalid)?;
         }
     }
-    encode_brick(id, &cells, &fine, tree, out);
+    encode_brick(id, &cells, &fine, tree, out)
 }
 
 // Intersect a half-open local cell box with a sector. Only dirty L0 sectors
 // with an authoritative base use this. A reload always gets a fresh snapshot.
-pub(super) fn encode_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, snapshot: bool, out: &mut Vec<u32>) {
+// A tree whose offsets lead outside it is refused and leaves no packet.
+pub(super) fn encode_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, snapshot: bool, out: &mut Vec<u32>) -> Result<(), Error> {
+    let result = write_sector(key, tree, bounds, snapshot, out);
+    if result.is_err() {
+        out.clear();
+    }
+    result
+}
+
+fn write_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, snapshot: bool, out: &mut Vec<u32>) -> Result<(), Error> {
     out.clear();
     let dirty = if snapshot { None } else { bounds };
     let cover = if bounds.is_some() && snapshot { COVER } else { 0 };
@@ -270,16 +296,16 @@ pub(super) fn encode_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, sn
         }
     }
     if tree.len() < 2 && dirty.is_none() {
-        return;
+        return Ok(());
     }
     let root = if tree.len() < 2 { 0 } else { mask(tree) };
     let mut mid = 4;
     for m in 0..64 {
         let there = root & (1 << m) != 0;
-        let info = if there { tree[mid + 3] } else { UNIFORM | base };
-        let occ = if there { mask(&tree[mid..]) } else { 0 };
-        let mut node = if there { (tree[mid + 2] & tree::CHILD) as usize } else { 0 };
+        let (mut info, mut occ, mut node) = (UNIFORM | base, 0, 0);
         if there {
+            let words = node_at(tree, mid)?;
+            (info, occ, node) = (words[3], mask(words), (words[2] & tree::CHILD) as usize);
             mid += 4;
         }
         if !there && dirty.is_none() {
@@ -308,13 +334,14 @@ pub(super) fn encode_sector(key: Key, tree: &[u32], bounds: Option<[i32; 6]>, sn
             if info & UNIFORM != 0 {
                 mono(id as u32, info as Kind, out);
             } else if has_leaf {
-                from_leaf(id, tree, at, out);
+                from_leaf(id, tree, at, out)?;
             } else {
                 mono(id as u32, 0, out);
             }
             out[10] += 1;
         }
     }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

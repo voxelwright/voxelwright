@@ -89,16 +89,19 @@ impl Image {
 
     fn resident(arena: &Arena, sector: Sector, id: usize) -> Self {
         let mut fine = Vec::new();
-        let cells = sector.cells(arena, id);
+        let mut cells = sector.cells(arena, id);
         let raw_attrs = sector.attrs(arena, id);
         let mut custom = false;
-        for (bit, &k) in cells.iter().enumerate() {
-            if k != 0 && raw_attrs[bit] != surface::surface(k) {
+        for (bit, k) in cells.iter_mut().enumerate() {
+            if *k != 0 && raw_attrs[bit] != surface::surface(*k) {
                 custom = true;
             }
-            if k & FINE != 0 {
-                let (eight, words) = sector.fine(arena, id, bit);
-                fine.push((bit, eight, words.into()));
+            if *k & FINE != 0 {
+                // The mark without a block is not a cell any record can hold: it is the plain cell it mostly is.
+                match sector.fine(arena, id, bit) {
+                    Some((eight, words)) => fine.push((bit, eight, words.into())),
+                    None => *k &= !FINE,
+                }
             }
         }
         Self { retention: Retention::Permanent, cells, attrs: custom.then_some(raw_attrs), fine }
@@ -110,7 +113,9 @@ impl Image {
             let i = index(id, bit);
             let k = s.cells[i];
             if k & FINE != 0 {
-                let block = &s.fine[s.fine_of[&(i as u32)] as usize];
+                let Some(block) = s.fine_of.get(&(i as u32)).and_then(|&b| s.fine.get(b as usize)) else {
+                    return k & !FINE;
+                };
                 let mut buf = [0; 273];
                 let (coarse, n) = tree::pack_block(block, &mut buf, &mut [0; 512]);
                 fine.push((bit, !coarse, buf[..n].into()));
@@ -151,7 +156,7 @@ impl Image {
         }
     }
 
-    fn encode(&self, id: usize, out: &mut Vec<u32>) {
+    fn encode(&self, id: usize, out: &mut Vec<u32>) -> Result<(), Error> {
         let mut refs = [0; 64];
         let mut words = Vec::new();
         if !self.fine.is_empty() {
@@ -161,7 +166,7 @@ impl Image {
                 words.extend_from_slice(data);
             }
         }
-        encode_brick_with_attrs(id, &self.cells, self.attrs.as_ref(), &refs, &words, out);
+        encode_brick_with_attrs(id, &self.cells, self.attrs.as_ref(), &refs, &words, out)
     }
 }
 
@@ -198,7 +203,10 @@ impl Overlay {
             if image.retention == Retention::Restore {
                 continue;
             }
-            image.encode(id, &mut data);
+            if let Err(e) = image.encode(id, &mut data) {
+                seed.release(arena);
+                return Err(e);
+            }
             dirty.add(id);
             count += 1;
         }
@@ -495,7 +503,7 @@ impl Store {
             // one 64-bit damage mask per record, in the same order.
             let changed = damage.get(key);
             for (i, (&id, image)) in images.iter().enumerate() {
-                image.encode(id, records);
+                image.encode(id, records)?;
                 if image.retention == Retention::Restore {
                     release.push((masks.len() / 2) as u32);
                 }

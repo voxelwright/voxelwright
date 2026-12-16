@@ -85,7 +85,7 @@ impl Removable {
         if self.saved.is_empty() {
             return Ok(changed);
         }
-        let mut touched: Vec<_> = dirty.ids().filter_map(|id| self.saved.get(&(key, id)).map(|stack| (id, stack))).collect();
+        let mut touched: Vec<_> = dirty.ids().filter_map(|id| self.saved.get(&(key, id)).filter(|stack| !stack.is_empty()).map(|stack| (id, stack))).collect();
         let mut depth = 0;
         while !touched.is_empty() {
             s.start(key.x, key.y, key.z, 0);
@@ -139,8 +139,12 @@ impl Removable {
     }
 
     pub fn commit(&mut self, writes: Writes) {
+        // `underlay` read these depths from the same stacks in this intent. The write is already
+        // published, so one that is gone has nothing left to keep hidden.
         for (key, depth, after) in writes.hidden {
-            self.saved.get_mut(&key).unwrap()[depth].before = after;
+            if let Some(saved) = self.saved.get_mut(&key).and_then(|stack| stack.get_mut(depth)) {
+                saved.before = after;
+            }
         }
         for (key, saved) in writes.covers {
             self.groups.entry(saved.group).or_default().insert(key, ());

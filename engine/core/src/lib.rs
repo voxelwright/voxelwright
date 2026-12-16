@@ -1605,6 +1605,17 @@ mod tests {
     }
 
     #[test]
+    fn solid_box_is_refused_where_its_far_corner_is_not_a_cell() {
+        // The first call of a fresh instance makes the solver it asks.
+        assert!(!world_solid_box(0, 0, 0, 1, 2, 2, 2).is_null());
+        for (at, step, n) in [(i32::MAX - 1, 1, 4), (0, i32::MAX, 3), (i32::MIN, i32::MAX, 4), (0, 1, u32::MAX), (0, i32::MAX, u32::MAX), (0, 0, 2), (0, -1, 2), (0, 1, 0)] {
+            assert!(world_solid_box(at, 0, 0, step, n, 1, 1).is_null(), "x {at} step {step} n {n}");
+            assert!(world_solid_box(0, at, 0, step, 1, n, 1).is_null(), "y {at} step {step} n {n}");
+            assert!(world_solid_box(0, 0, at, step, 1, 1, n).is_null(), "z {at} step {step} n {n}");
+        }
+    }
+
+    #[test]
     fn rubble_tile_preserves_same_edit_run_order() {
         world_forget();
         let (cx, cz) = (60, 1820);

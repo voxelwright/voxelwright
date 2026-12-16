@@ -165,23 +165,36 @@ impl Sector {
 
     /// Only FINE cells have a nested block. Keep its packed representation
     /// when an adjacent cell changes, including across eviction and re-seed.
-    pub fn fine(self, arena: &Arena, id: usize, bit: usize) -> (bool, &[u32]) {
+    /// Nothing where the cell holds none.
+    pub fn fine(self, arena: &Arena, id: usize, bit: usize) -> Option<(bool, &[u32])> {
         let brick = arena.read(self.address(arena, id));
         let side = arena.read((brick[5] & 0x03ff_ffff) << 2);
         let word = side[2 + (mask(side) & ((1 << bit) - 1)).count_ones() as usize];
+        if mask(side) & (1 << bit) == 0 || word & SUB == 0 {
+            return None;
+        }
         let data = arena.read(word & OFFSET);
         let eight = word & EIGHT != 0;
-        (eight, &data[..fine_len(data, eight).expect("resident fine block")])
+        Some((eight, &data[..fine_len(data, eight)?]))
     }
 
     /// A snapshot hands another receiver ordinary BMD2 records.
     /// Preserve encoded attributes exactly. No allocator address crosses
     /// the Wasm boundary, including in nested fine blocks.
-    pub fn snapshot(self, arena: &Arena, key: super::Key, out: &mut Vec<u32>) {
+    /// A sector that cannot be told whole is refused and leaves no packet.
+    pub fn snapshot(self, arena: &Arena, key: super::Key, out: &mut Vec<u32>) -> Result<(), Error> {
+        let result = self.write_snapshot(arena, key, out);
+        if result.is_err() {
+            out.clear();
+        }
+        result
+    }
+
+    fn write_snapshot(self, arena: &Arena, key: super::Key, out: &mut Vec<u32>) -> Result<(), Error> {
         let base = if self.root & UNIFORM != 0 { self.root & 0xffff } else { 0 };
-        encode_sector(key, &[base], None, true, out);
+        encode_sector(key, &[base], None, true, out)?;
         if self.words == 0 {
-            return;
+            return Ok(());
         }
         for m in bits(mask(arena.read(self.root))) {
             let table = arena.read(self.table(arena, m));
@@ -208,12 +221,13 @@ impl Sector {
                 for &word in &s[2..2 + n] {
                     if word & SUB != 0 {
                         let data = arena.read(word & OFFSET);
-                        let len = fine_len(data, word & EIGHT != 0).expect("resident fine block");
+                        let len = fine_len(data, word & EIGHT != 0).ok_or(Error::Invalid)?;
                         out.extend_from_slice(&data[..len]);
                     }
                 }
             }
         }
+        Ok(())
     }
 
     pub fn release(self, arena: &mut Arena) {

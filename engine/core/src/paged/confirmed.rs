@@ -1,8 +1,9 @@
 //! Read-only projection for synchronous eye, audio and picking queries.
 //! No arena, seeds, history, fine tables, LODs or GPU pointers on the page.
 //! Only the last confirmed Kind of touched L0 bricks overrides the survey.
+//! A cell split by a local edit keeps its fine cells until the next packet.
 use super::{Error, FastMap, Kind, MAGIC, VERSION, codec::*, surface};
-use crate::tree;
+use crate::{kinds::FINE, tree};
 
 // Optional suffix after all damage masks: tag, count, sorted record indices.
 // Only the last temporary owner of an otherwise untouched brick can release it.
@@ -61,6 +62,8 @@ impl Cells {
 struct Projected {
     cells: Cells,
     damage: u64,
+    // By bit, and read only while that cell has the mark.
+    fine: Vec<(usize, Box<[Kind; 512]>)>,
 }
 
 #[derive(Default)]
@@ -138,7 +141,7 @@ impl Confirmed {
             if let Some(prior) = bricks.get(&id) {
                 damage |= prior.damage;
             }
-            bricks.insert(id, Projected { cells, damage });
+            bricks.insert(id, Projected { cells, damage, fine: Vec::new() });
         }
         (self.revision, self.ack) = (h[2], h[3]);
         Ok(keys)
@@ -165,33 +168,38 @@ impl Confirmed {
         }
         let low = lo.map(|n| n >> 6);
         let high = hi.map(|n| n >> 6);
+        let hit = |key: &[i32; 3], blocks: &FastMap<usize, Projected>| {
+            let range = |a: usize| ((lo[a] >> 2) - key[a] * 16).max(0) as usize..=((hi[a] >> 2) - key[a] * 16).min(15) as usize;
+            for by in range(1) {
+                for bz in range(2) {
+                    for bx in range(0) {
+                        let Some(b) = blocks.get(&brick_id([bx, by, bz])) else { continue };
+                        if !damage_only {
+                            return true;
+                        }
+                        let base = [key[0] * 64 + bx as i32 * 4, key[1] * 64 + by as i32 * 4, key[2] * 64 + bz as i32 * 4];
+                        if bits(b.damage).any(|i| {
+                            let p = xyz(i);
+                            (0..3).all(|a| (lo[a]..=hi[a]).contains(&(base[a] + p[a] as i32)))
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        };
+        // A wide box looks through the few sectors held, a narrow one looks its own few up.
         let span = (0..3).fold(1i64, |a, i| a.saturating_mul(i64::from(high[i] - low[i] + 1)));
         if span > 256 {
-            return self.sectors.keys().any(|key| (0..3).all(|i| key[i] >= low[i] && key[i] <= high[i]));
+            return self.sectors.iter().any(|(key, blocks)| (0..3).all(|i| key[i] >= low[i] && key[i] <= high[i]) && hit(key, blocks));
         }
         for y in low[1]..=high[1] {
             for z in low[2]..=high[2] {
                 for x in low[0]..=high[0] {
                     let key = [x, y, z];
-                    if let Some(blocks) = self.sectors.get(&key) {
-                        let range = |a: usize| ((lo[a] >> 2) - key[a] * 16).max(0) as usize..=((hi[a] >> 2) - key[a] * 16).min(15) as usize;
-                        for by in range(1) {
-                            for bz in range(2) {
-                                for bx in range(0) {
-                                    let Some(b) = blocks.get(&brick_id([bx, by, bz])) else { continue };
-                                    if !damage_only {
-                                        return true;
-                                    }
-                                    let base = [x * 64 + bx as i32 * 4, y * 64 + by as i32 * 4, z * 64 + bz as i32 * 4];
-                                    if bits(b.damage).any(|i| {
-                                        let p = xyz(i);
-                                        (0..3).all(|a| (lo[a]..=hi[a]).contains(&(base[a] + p[a] as i32)))
-                                    }) {
-                                        return true;
-                                    }
-                                }
-                            }
-                        }
+                    if self.sectors.get(&key).is_some_and(|blocks| hit(&key, blocks)) {
+                        return true;
                     }
                 }
             }
@@ -365,7 +373,64 @@ impl Confirmed {
                     }
                 }
             }
-            crate::Edit::Fine(_, _) => {}
+            crate::Edit::Fine(runs, shift) => self.apply_fine(runs, *shift, crate::bodies::reach(edit)),
+        }
+    }
+
+    /// Rows of finer cells over the projected cells they reach, by `Scratch::sector_fine_runs`'s rules: a cell left
+    /// empty is air, one left whole is plain, and any other keeps the mark and the kind most of it is. A packet does
+    /// not say what its marked cells are made of here, so one stays as it is until rows have covered all of it, or
+    /// the worker's next packet says what it came to.
+    fn apply_fine(&mut self, runs: &[crate::scratch::Run], shift: u32, (lo, hi): ([i32; 3], [i32; 3])) {
+        // The mark alone is never the kind of a fine cell.
+        const UNKNOWN: Kind = FINE;
+        if !(2..=3).contains(&shift) || (0..3).any(|a| lo[a] >= hi[a]) {
+            return;
+        }
+        let (per, wide) = (1i64 << shift, (8 >> shift) as usize);
+        let mut counts = Vec::new();
+        'sectors: for (key, bricks) in &mut self.sectors {
+            if (0..3).any(|a| key[a] < lo[a] >> 6 || key[a] > (hi[a] - 1) >> 6) {
+                continue;
+            }
+            let low = i64::from(key[0]) * 64 * per;
+            let mut blocks = FastMap::<(usize, usize), Box<[Kind; 512]>>::default();
+            for r in runs {
+                let (y, z, kind) = (r.y >> shift, r.z >> shift, crate::scratch::plain(r.kind));
+                let (x0, x1) = ((i64::from(r.x0) - low).max(0), (i64::from(r.x1) - low).min(64 * per));
+                if y >> 6 != key[1] || z >> 6 != key[2] || x0 >= x1 {
+                    continue;
+                }
+                let part = |v: i32| (i64::from(v) & (per - 1)) as usize * wide;
+                for x in x0 >> shift..=(x1 - 1) >> shift {
+                    let p = [x as usize, (y & 63) as usize, (z & 63) as usize];
+                    let at = (brick_id(p.map(|v| v >> 2)), lane(p));
+                    let Some(brick) = bricks.get(&at.0) else { continue };
+                    let was = brick.cells.get(at.1);
+                    if blocks.len() >= crate::scratch::FINE_BLOCKS && !blocks.contains_key(&at) {
+                        // More than a sector takes of one edit: it is refused there whole.
+                        continue 'sectors;
+                    }
+                    let block = blocks.entry(at).or_insert_with(|| {
+                        if was & FINE == 0 {
+                            return Box::new([was; 512]);
+                        }
+                        brick.fine.iter().find(|f| f.0 == at.1).map_or_else(|| Box::new([UNKNOWN; 512]), |f| f.1.clone())
+                    });
+                    let (from, to) = ((x0.max(x * per) - x * per) as usize * wide, (x1.min((x + 1) * per) - x * per) as usize * wide);
+                    crate::scratch::paint_fine_row(block, from, to, part(r.y), part(r.z), wide, kind);
+                }
+            }
+            for ((id, bit), block) in blocks {
+                let Some(brick) = bricks.get_mut(&id) else { continue };
+                if !block.contains(&UNKNOWN) {
+                    brick.cells.set(bit, crate::scratch::fine_kind(&block, &mut counts));
+                }
+                brick.fine.retain(|f| f.0 != bit);
+                if brick.cells.get(bit) & FINE != 0 {
+                    brick.fine.push((bit, block));
+                }
+            }
         }
     }
 }

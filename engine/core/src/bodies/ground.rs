@@ -1010,7 +1010,8 @@ impl Ground {
         let b = reach(&e);
         let last = at == self.edits.len();
         if !last { self.clip_display_cuts(at, &e, b); }
-        if last {
+        // Finer cells are refused here while the switch is off, over a confirmed cell as over any other.
+        if last && (self.scratch.finer || !matches!(e, Edit::Fine(..))) {
             self.confirmed.apply_edit(&e);
         }
         match (&e, last) {
