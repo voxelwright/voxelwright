@@ -493,6 +493,7 @@
     "engine/bay/recon/world.py": "lines:^(World|Camera): |^ROOT =|^def |^class ",
     "engine/bay/recon/lidar_points.py": "lines:^EPT =",
     "engine/bay/recon/skyline.py": "lines:^def ",
+    "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
     "engine/bay/recon/cells.py": "lines:^def "
   },
   "engine/blocks/README.md": {
