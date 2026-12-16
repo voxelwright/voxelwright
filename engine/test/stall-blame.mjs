@@ -35,7 +35,7 @@ function probe() {
 
 const perf = { frameMs: 16, gpuMs: 4, cpuMs: 1, scale: 0.59, bodies: 0, loose: 0, burning: 0, resting: false, paused: false, mapOpen: false, firstStill: false }
 
-test('an asynchronous compile is reported as overlapping, without attributing a stall to promise latency', async () => {
+test('an async compile names an unexplained gap but never hides a blocking call or frame lap', async () => {
   clearBusy()
   const device = { createRenderPipelineAsync: async (d) => { await sleep(60); return { label: d.label } } }
   markLoaderDismissed(device)
@@ -44,7 +44,7 @@ test('an asynchronous compile is reported as overlapping, without attributing a 
   p.sampleFrame(300, performance.now(), perf)
   const stall = anomalies.find((a) => a.kind === 'frame_stall')
   assert.ok(stall, 'a 300 ms gap is a frame stall')
-  assert.equal(stall.detail.culprit, 'unknown')
+  assert.equal(stall.detail.culprit, 'async-compile hw-ui-down')
   assert.equal(stall.detail.culprits[0].name, 'hw-ui-down')
   assert.equal(stall.detail.culprits[0].kind, 'async-compile')
   assert.ok(stall.detail.culprits[0].ms >= 50, `the compile's own time is kept (${stall.detail.culprits[0].ms} ms)`)
@@ -61,6 +61,42 @@ test('an asynchronous compile is reported as overlapping, without attributing a 
   p.sampleFrame(300, now, perf)
   assert.equal(anomalies[2].detail.culprit, 'compile sync')
   assert.equal(anomalies[2].detail.culprits.length, 4)
+})
+
+test('queue attribution clips completed and pending fences to the gap and ignores stale samples', () => {
+  clearBusy()
+  const { p, anomalies } = probe()
+  const timeline = new FrameTimeline()
+  timeline.begin(500)
+  timeline.end('draw', 510)
+  noteBusy('upload', 'tiny', 550, 552)
+  const queue = { startMs: 450, endMs: 780, depth: 3 }
+  p.sampleFrame(300, 800, perf, { timeline, queue })
+  const stall = anomalies[0].detail
+  assert.equal(stall.culprit, 'gpu-queue fence')
+  assert.equal(stall.queueWaitMs, 330)
+  assert.equal(stall.gpuInFlight, 3)
+  assert.equal(stall.outsideFrameMs, 290)
+  assert.equal(stall.culprits[0].overlapMs, 280)
+  p.sampleFrame(300, 1100, perf, { timeline, queue })
+  assert.equal(anomalies[1].detail.culprit, 'unknown')
+  queue.startMs = 1100
+  queue.endMs = 1110
+  p.sampleFrame(300, 1400, perf, { timeline, queue })
+  assert.equal(anomalies.pop().detail.culprit, 'unknown', 'a routine fence cannot explain the gap')
+  queue.startMs = 1115
+  queue.endMs = null
+  p.sampleFrame(300, 1400, perf, { timeline, queue })
+  assert.equal(anomalies[2].detail.queueWaitMs, 285)
+  assert.equal(anomalies[2].detail.culprit, 'gpu-queue pending')
+  noteBusy('async-compile', 'shade', 1100, 1400)
+  p.sampleFrame(300, 1400, perf, { timeline, queue })
+  assert.equal(anomalies[3].detail.culprit, 'async-compile shade')
+  assert.equal(anomalies[3].detail.culprits[1].kind, 'gpu-queue')
+  timeline.begin(1100)
+  timeline.end('update', 1390)
+  p.sampleFrame(300, 1400, perf, { timeline, queue })
+  assert.equal(anomalies[4].detail.culprit, 'frame update')
 })
 
 test('a stall with nothing busy says its culprit is unknown', () => {

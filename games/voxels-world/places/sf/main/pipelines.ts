@@ -17,7 +17,7 @@ import type { First } from '../../../../../engine/page/first.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
 import type { VoxelGIPass } from '../../../../../engine/page/gi.ts'
-import { Phase6GiController } from '../../../../../engine/page/phase6-gi.ts'
+import type { Phase6GiController } from '../../../../../engine/page/phase6-gi.ts'
 import { glow, type GlowPass } from '../../../../../engine/page/glow.ts'
 import type { GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import type { BrickSurfacePass } from '../../../../../engine/page/brick-surface.ts'
@@ -513,6 +513,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let clusterLightsEnabled = deps.initialClusterLightsEnabled
   // The boot tier at boot; after a lost device, the tier that was in use.
   const openSpec = qualitySpecFor(deps.getActiveTier(), phone)
+  // QUARANTINED POST-V1 (#1875): Phase 6 GI is strictly opt-in behind `?gi_phase6=1` and never loads or allocates on v1 paths.
+  const phase6Query = parsePhase6GiQuery(query)
+  const initPhase6Spec = phase6GiSpecFor(deps.getActiveTier(), phone, phase6Query)
+  const phase6ActiveAtBoot = hasCompute && !phone && phase6Query.optedIn && (initPhase6Spec.sharcGi || initPhase6Spec.wavefrontRaySort)
   const [
     march,
     blit,
@@ -565,7 +569,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           .then(({ createFroxelFog }) => createFroxelFog(device, openSpec.froxelDims))
           .catch((e) => { console.warn('froxelFog init failed:', e); return null })
       : Promise.resolve<FroxelFogPass | null>(null),
-    eagerGi && giAlloc && hasCompute
+    eagerGi && giAlloc && hasCompute && !phase6ActiveAtBoot
       ? import('../../../../../engine/page/gi.ts')
           .then(({ createVoxelGI }) => createVoxelGI(device, giOptions(halfInitMax)))
           .catch((e) => { console.warn('gi init failed:', e); return null })
@@ -798,18 +802,18 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
     : world.levels
 
-  const phase6Query = parsePhase6GiQuery(query)
-  const initPhase6Spec = phase6GiSpecFor(deps.getActiveTier(), phone, phase6Query)
   march.restirLodAware = initPhase6Spec.restirLodAware
   const initPhase6Gi = hasCompute && !phone && phase6Query.optedIn
-    ? new Phase6GiController(gpu.device, {
-        tier: deps.getActiveTier(),
-        phone,
-        overrides: phase6Query,
-        maxSize: halfInitMax,
-        world,
-      })
+    ? await import('../../../../../engine/page/phase6-gi.ts').then(({ Phase6GiController }) =>
+        new Phase6GiController(gpu.device, {
+          tier: deps.getActiveTier(),
+          phone,
+          overrides: phase6Query,
+          maxSize: halfInitMax,
+          world,
+        }))
     : null
+  let phase6Loading: Promise<void> | null = null
 
   let air = initAmbientAir
   const ctrl: PipelinesController = {
@@ -963,18 +967,25 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       if (destroyed) return
       const nextSpec = phase6GiSpecFor(tier, phone, phase6Query)
       march.restirLodAware = nextSpec.restirLodAware
+      if (!hasCompute || phone || !phase6Query.optedIn) return
       if (ctrl.phase6Gi) {
         ctrl.phase6Gi.setTier(tier, phone, phase6Query)
         march.setExternalPasses({ phase6Gi: ctrl.phase6Gi })
-      } else if (hasCompute && !phone && phase6Query.optedIn && (nextSpec.sharcGi || nextSpec.wavefrontRaySort)) {
-        ctrl.phase6Gi = new Phase6GiController(gpu.device, {
-          tier,
-          phone,
-          overrides: phase6Query,
-          maxSize: halfInitMax,
-          world,
-        })
-        march.setExternalPasses({ phase6Gi: ctrl.phase6Gi })
+      } else if (!phase6Loading && (nextSpec.sharcGi || nextSpec.wavefrontRaySort)) {
+        phase6Loading = import('../../../../../engine/page/phase6-gi.ts').then(({ Phase6GiController }) => {
+          if (destroyed || ctrl.phase6Gi) return
+          const liveTier = deps.getActiveTier()
+          const liveSpec = phase6GiSpecFor(liveTier, phone, phase6Query)
+          if (!liveSpec.sharcGi && !liveSpec.wavefrontRaySort) return
+          ctrl.phase6Gi = new Phase6GiController(gpu.device, {
+            tier: liveTier,
+            phone,
+            overrides: phase6Query,
+            maxSize: halfInitMax,
+            world,
+          })
+          march.setExternalPasses({ phase6Gi: ctrl.phase6Gi })
+        }).finally(() => { phase6Loading = null })
       }
     },
     bindSmokeSolidSampler,

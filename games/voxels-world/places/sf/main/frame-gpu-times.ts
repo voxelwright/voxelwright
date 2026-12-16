@@ -11,11 +11,12 @@ export interface GpuTimesContext {
   readonly clock: FrameTimestampClock | null
   /** The sun-tile budget: the readback keeps its measured cost of a tile. */
   readonly sunRoom: SunRoomStats
-  /** A readback is back, so no submitted frame is still on the GPU. */
+  /** Releases the busy flag even for failed maps. Only a successful map supplies words. */
   readonly onReadbackDone: () => void
+  readonly onReadbackSuccess?: () => void
 }
 
-export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone }: GpuTimesContext) {
+export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone, onReadbackSuccess }: GpuTimesContext) {
   const {
     query,
     gpu,
@@ -50,6 +51,7 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone }: GpuTime
   }
   const onClockDone = () => { if (clock) clock.busy = false; onReadbackDone() }
   const onClockWords = (words: BigUint64Array) => {
+    onReadbackSuccess?.()
     if (sample.paceFrame) paceClockWords(sample.paceFrame, sample.phase, words)
     const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
     // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
@@ -105,15 +107,11 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone }: GpuTime
     if (!gpu.canTime) return 0
     if (frameCost?.on && frameCost.hasReading) return r3NonNeg(Math.max(frameCost.smoothSumMs, gpuMs))
     if (!clock) return 0
-    const marchVal = r3NonNeg(gpuMs)
-    const taaVal = r3NonNeg(taaMs)
-    const froxelVal = r3NonNeg(froxelFogMs)
-    const cloudsVal = r3NonNeg(volCloudsMs)
-    const dynShVal = r3NonNeg(dynShadowsMs)
-    const clusterVal = r3NonNeg(clusterLightsMs)
-    const portalVal = r3NonNeg(windowMs)
-    return r3NonNeg(Math.max(marchVal, marchVal + taaVal + froxelVal + cloudsVal + dynShVal + clusterVal + portalVal))
+    // The portal march and nested GTAO/GI intervals are already inside the clock span.
+    return r3NonNeg(gpuMs + taaMs + froxelFogMs + volCloudsMs + dynShadowsMs + clusterLightsMs)
   }
+  // The clock keeps zero until it has a valid timestamp pair, and resets on disabled passes.
+  const measured = (ms: number) => ms > 0 ? r3NonNeg(ms) : null
   const snapshotGpuPassMs = (): GpuPassBreakdown => {
     if (!gpu.canTime) return createGpuPassBreakdown(false, 'none')
     if (frameCost?.on && frameCost.hasReading) {
@@ -124,27 +122,16 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone }: GpuTime
     }
     const out = createGpuPassBreakdown(true, clock ? 'clock' : 'none')
     if (!clock) return out
-    const sceneGi = getSceneRenderer()?.giMs ?? 0
-    const gtaoVal = r3NonNeg(gtaoMs)
-    const giVal = r3NonNeg(sceneGi)
-    const taaVal = r3NonNeg(taaMs)
-    const froxelVal = r3NonNeg(froxelFogMs)
-    const cloudsVal = r3NonNeg(volCloudsMs)
-    const dynShVal = r3NonNeg(dynShadowsMs)
-    const clusterVal = r3NonNeg(clusterLightsMs)
-    const portalVal = r3NonNeg(windowMs)
-    const marchVal = r3NonNeg(gpuMs)
-    out.marchMs = marchVal
-    out.marchShade = r3NonNeg(Math.max(0, gpuMs - gtaoVal - giVal))
-    out.gtao = gtaoVal
-    out.gi = giVal
-    out.taa = taaVal
-    out.froxelFog = froxelVal
-    out.volClouds = cloudsVal
-    out.dynShadows = dynShVal
-    out.clusterLights = clusterVal
-    out.overlays = portalVal
-    out.totalGpuMs = r3NonNeg(Math.max(marchVal, marchVal + taaVal + froxelVal + cloudsVal + dynShVal + clusterVal + portalVal))
+    out.marchMs = r3NonNeg(gpuMs)
+    out.marchSpan = measured(gpuMs)
+    out.gtao = measured(gtaoMs)
+    out.gi = measured(getSceneRenderer().giMs)
+    out.taa = measured(taaMs)
+    out.froxelFog = measured(froxelFogMs)
+    out.volClouds = measured(volCloudsMs)
+    out.dynShadows = measured(dynShadowsMs)
+    out.clusterLights = measured(clusterLightsMs)
+    out.totalGpuMs = computeTotalGpuMs()
     return out
   }
 

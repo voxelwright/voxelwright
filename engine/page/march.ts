@@ -1017,10 +1017,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const radius = Math.max(4, Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) * 0.5)
       if (st.pendingEditRegions.length >= 4) st.pendingEditRegions.shift()
       st.pendingEditRegions.push({ centerWorld: [cx, cy, cz], radiusCells: radius, age: 0 })
-      st.extPhase6Gi?.notifyEdit([cx, cy, cz], radius)
+      if (st.extPhase6Gi?.isActive) st.extPhase6Gi.notifyEdit([cx, cy, cz], radius)
     },
     notifySectorReady(editBox) {
-      st.extPhase6Gi?.markDirty()
+      if (st.extPhase6Gi?.isActive) st.extPhase6Gi.markDirty()
       if (editBox) st.self.notifyWorldEdit?.(editBox)
     },
     tend(encoder, rawView, ready, most, timing) { return tendSunTiles(st, encoder, rawView, ready, most, timing) },

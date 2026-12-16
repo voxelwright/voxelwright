@@ -915,6 +915,41 @@ test('context_json preserves sanitized per-pass gpuPassMs timings within 8 KiB (
   assert.ok(!('negativeBad' in parsed.client.gpuPassMs) && !('nanBad' in parsed.client.gpuPassMs))
 })
 
+test('context_json preserves clock-mode marchSpan, queue wait and explicit null untimed passes (#1872)', () => {
+  const spatial = { build: 'city-4@1234abcd5678', release_sha: '02c622eb00f28811', tile: null, street: null, lat: null, lon: null }
+  const meta = {
+    version: 1,
+    sessionId: 's-gpu-clock-span',
+    meta: {
+      viewport: [440, 764],
+      dpr: 3,
+      gpuPassMs: {
+        supported: true,
+        mode: 'clock',
+        totalGpuMs: 22.4,
+        marchMs: 18.6,
+        marchSpan: 18.6,
+        queueWaitMs: 31.5,
+        gpuInFlight: 2,
+        marchVis: null,
+        marchShade: null,
+        taa: 3.8,
+        water: null,
+      },
+    },
+    summary: { fpsP50: 38 },
+  }
+  const parsed = JSON.parse(buildBoundedContextJson(meta, spatial, []))
+  assert.equal(parsed.client.gpuPassMs.mode, 'clock')
+  assert.equal(parsed.client.gpuPassMs.marchSpan, 18.6)
+  assert.equal(parsed.client.gpuPassMs.queueWaitMs, 31.5)
+  assert.equal(parsed.client.gpuPassMs.gpuInFlight, 2)
+  assert.equal(parsed.client.gpuPassMs.marchVis, null)
+  assert.equal(parsed.client.gpuPassMs.marchShade, null)
+  assert.equal(parsed.client.gpuPassMs.water, null)
+  assert.equal(parsed.client.gpuPassMs.taa, 3.8)
+})
+
 test('context_json keeps critical/high anomalies and previousCrash ahead of medium repeats under the 12-item cap (#1282)', () => {
   const spatial = { build: 'city-4@097b85232b93', release_sha: '4ed220c98c840a22', tile: '0/208_265', street: 'Columbus Ave', lat: 37.799, lon: -122.408 }
   const anomalies = [
