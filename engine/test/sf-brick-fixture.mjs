@@ -9,9 +9,9 @@ const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json')))
 const index = { levels: manifest.levels.map(({ size, gstep }) => ({ size, gstep })),
   tiles: manifest.levels.map(l => Object.keys(l.tiles).map(k => k.split('_').map(Number))), squares: [] }
 
-export async function openStreet(city, failures, live = false, { levels = 3, grid = [8, 8, 8], quality = 'min' } = {}) {
+export async function openStreet(city, failures, modeArg = 'paged', { levels = 3, grid = [8, 8, 8], quality = 'min' } = {}) {
   let tiles = 0
-  const mode = live === true ? 'live' : live || 'legacy'
+  const mode = typeof modeArg === 'string' && modeArg ? modeArg : 'paged'
   const page = await city(`bay=1&at=52008,75,67056&look=170,-20&rest=0&grid=${grid.join(',')}&levels=${levels}&quality=${quality}&brickmap=${mode}`, {
     size: [640, 360],
     beforeGoto: async page => {

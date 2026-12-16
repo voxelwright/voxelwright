@@ -802,7 +802,6 @@ try {
           grid: [16, 8, 16],
           fine: 0,
           bricks: true,
-          brickmap: true,
           pagedCore: wasmMod,
           surveyedWalls,
           fineSun: false,
@@ -844,7 +843,7 @@ try {
       st.world = {
         stride: 1024,
         levels: Array.from({ length: 6 }, () => ({ grid: [16, 8, 16] })),
-        options: { grid: [16, 8, 16], fine: 0, bricks: true, brickmap: true, pagedCore: wasmMod, surveyedWalls: true, fineSun: false },
+        options: { grid: [16, 8, 16], fine: 0, bricks: true, pagedCore: wasmMod, surveyedWalls: true, fineSun: false },
       }
       createLayouts(st)
       const src = shadeCode(st.world, shadeDepsFor(st, useF16), useF16, false, true)
@@ -953,7 +952,6 @@ try {
         grid: GRID,
         fine: 0,
         bricks: true,
-        brickmap: true,
         pagedCore: wasmMod,
         surveyedWalls: false,
         fineSun: false,

@@ -1,4 +1,5 @@
 // The march's address knobs, uniform layouts and pass flags, shared with its callers (#1603: split from march.ts).
+import { PUBLIC_RELEASE } from '../local.ts'
 import type { Moon } from './types.ts'
 
 /**
@@ -13,8 +14,8 @@ export function bounded(said: string | null | undefined, fallback: number, least
   return whole ? Math.round(kept) : kept
 }
 
-/** `?fine=` (#259): 0, 1 or 2 more boxes of finer cells. */
-export const FINE_ASKED = bounded(new URLSearchParams(globalThis.location?.search ?? '').get('fine'), 0, 0, 2, true)
+/** `?fine=` (#259): 0, 1 or 2 more boxes of finer cells. Disabled on public releases (Zero Legacy #1876). */
+export const FINE_ASKED = PUBLIC_RELEASE ? 0 : bounded(new URLSearchParams(globalThis.location?.search ?? '').get('fine'), 0, 0, 2, true)
 
 export const MAX_LEVELS = 10 + Math.max(0, FINE_ASKED - 1)
 

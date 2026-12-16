@@ -166,7 +166,7 @@ async function measure(mode) {
   await page.close()
 }
 try {
-  for (const mode of has('live') ? ['live'] : has('paged') ? ['paged'] : has('default') ? [false] : [false, 'paged']) await measure(mode)
+  await measure('paged')
 } catch (e) {
   failures.push(e.stack)
 } finally {

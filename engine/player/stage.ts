@@ -16,7 +16,8 @@ import { pieces, type Piece } from '../page/pieces.ts'
 import { boxes as boxEdit, rows, stream, type Edit } from '../page/edits.ts'
 import { read } from '../page/told.ts'
 import { World } from '../page/world.ts'
-import { open } from '../page/bay.ts'
+import { compiledCore, open } from '../page/bay.ts'
+import { confirmPatch } from '../page/paged-bricks.ts'
 import type { Answer, Ask } from '../page/mover.ts'
 import { sceneOf, type Scene } from './scene.ts'
 
@@ -25,7 +26,10 @@ export const G = 98
 
 import type { CoreSubset } from '../page/core-abi.d.ts'
 
-export type Core = CoreSubset<'ground_at' | 'world_kind' | 'edits_room' | 'merge_rows' | 'merged_words'>
+export type Core = CoreSubset<
+  'ground_at' | 'world_kind' | 'edits_room' | 'merge_rows' | 'merged_words',
+  'paged_room' | 'paged_confirm'
+>
 
 /** What is under a place on the picture: how far off (cells), where, and of what. */
 export interface Met { t: number; at: [number, number, number]; material: number; colour: number }
@@ -96,11 +100,14 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
   const fail = (e: unknown) => { stopped = true; console.error(e); failed(e) }
   let stopped = false, resting = false, begun = false
 
+  const coreUrl = new URL('../page/core.wasm', import.meta.url).href
   const [gpu, scene, core] = await Promise.all([
     openGpu(),
     fetch(query.get('scene') ?? unsaid).then(async (r) => { if (!r.ok) throw new Error(`the scene could not be read: ${r.status}`); return sceneOf(await r.json()) }),
-    open<Core>(new URL('../page/core.wasm', import.meta.url).href),
+    open<Core>(coreUrl),
   ])
+  const pagedCore = await compiledCore(coreUrl)
+  if (!pagedCore) throw new Error('Paged stage requires a compiled core.wasm module')
   const { device } = gpu
   void device.lost.then((info) => fail(new Error(`the GPU was lost: ${info.message || info.reason}`)))
   const context = canvas.getContext('webgpu')!
@@ -121,11 +128,15 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
   const poolMb = Math.min(Number(query.get('pool') ?? 64), Math.floor(room / (1 << 20)))
   const world = new World(device, {
     merge,
+    pagedCore,
     grid: numbers('grid', [8, 8, 8]) as [number, number, number],
     levels: Number(query.get('levels') ?? 6),
     poolWords: (poolMb << 20) / 4,
     workers: Number(query.get('workers') ?? Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 2))),
   })
+  world.onPagePatch = (patch, damage) => {
+    if (confirmPatch(core, patch, damage) !== 1) throw new Error('Invalid confirmed brick patch')
+  }
   // The scene's own cells are there before the first sector is made: nothing is made twice.
   const sceneEdits: Edit[] = scene.edits.map((e) => ({ words: Int32Array.from(e.edit), box: e.box }))
   for (const edit of sceneEdits) world.edit(edit)

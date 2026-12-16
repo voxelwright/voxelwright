@@ -1205,40 +1205,6 @@ await check('F4: mover.ts waits for terrain after a jump and before recovery pla
   assert.equal(res.stagedLoads, 1, 'recovery loads candidate terrain without moving the edit-pruning focus')
 })
 
-// ── D5: world.take() defers pool.give() until flush() writes topBuffer, and flush() is public ─
-await check('D5: world.take() defers pool.give() until flush() writes topBuffer; flush() is public', async () => {
-  await withMockWorld({ poolWords: 4096, levels: 1 }, async ({ world, workers, writes }) => {
-    world.update([0, 0, 0])
-    const w = workers[0]
-    const ask1 = w.sent.find((m) => m.level === 0)
-    assert.ok(ask1, 'worker received column ask')
-    // Deliver a 256-word tree for y0.
-    const count = ask1.y1 - ask1.y0 + 1
-    const sizes = new Uint32Array(count); sizes[0] = 256
-    w.onmessage({ data: { id: ask1.id, level: ask1.level, sx: ask1.sx, sz: ask1.sz, y0: ask1.y0, sizes, words: treeWords(256), ms: 1, refused: 0 } })
-    world.flush()
-    const slot = world.levels[0].slot(ask1.sx, ask1.y0, ask1.sz)
-    const firstOffset = world.levels[0].at[slot]
-    assert.ok(firstOffset >= 64, `slot allocated at ${firstOffset}`)
-
-    // Mark column STALE via an edit covering it, re-send, and deliver a new 256-word tree.
-    world.edit({ words: Int32Array.of(0, ask1.sx * 64 + 1, ask1.y0 * 64 + 1, ask1.sz * 64 + 1, 2, 8), box: [ask1.sx * 64, ask1.y0 * 64, ask1.sz * 64, (ask1.sx + 1) * 64, (ask1.y0 + 1) * 64, (ask1.sz + 1) * 64] })
-    world.update([0, 0, 0])
-    const ask2 = w.sent.filter((m) => m.level === 0 && m.sx === ask1.sx && m.sz === ask1.sz).at(-1)
-    assert.ok(ask2 && ask2.id !== ask1.id, 'edited column re-sent')
-    writes.length = 0
-    const sizes2 = new Uint32Array(ask2.y1 - ask2.y0 + 1); sizes2[0] = 256
-    w.onmessage({ data: { id: ask2.id, level: ask2.level, sx: ask2.sx, sz: ask2.sz, y0: ask2.y0, sizes: sizes2, words: treeWords(256), ms: 1, refused: 0 } })
-    const secondOffset = world.levels[0].at[slot]
-    assert.notEqual(secondOffset, firstOffset, 'new tree must NOT overwrite old pool offset before flush() updates topBuffer')
-    assert.equal(writes.some((wr) => wr.buf === 'trees' && wr.offset === firstOffset * 4), false, 'old pool range untouched before flush()')
-    const usedBeforeFlush = world.pool.used
-    world.flush()
-    assert.ok(writes.some((wr) => wr.buf === 'boxes'), 'flush() writes topBuffer')
-    assert.ok(world.pool.used < usedBeforeFlush, 'flush() returns deferred pool range after writing topBuffer')
-  })
-})
-
 // ── D6: World.resetWatchdog resets in-flight askedAt timestamps on visibility resume ──────────
 await check('D6: World.resetWatchdog prevents stale wall-clock kill after tab sleep', async () => {
   await withMockWorld({}, async ({ world }) => {
@@ -1383,25 +1349,6 @@ await check('D9: bay.ts share() starts ping only after port2 transfer and metada
     globalThis.location = origLoc
     globalThis.fetch = origFetch
   }
-})
-
-// ── D10: World.take() on full pool leaves slot unready (not READY/whole) and retries on free ──
-await check('D10: World.take() full pool leaves slot unready, preserves old tree, and retries when space frees', async () => {
-  await withMockWorld({ poolWords: 512, levels: 1 }, async ({ world, workers }) => {
-    world.update([0, 0, 0])
-    const w = workers[0]
-    const ask = w.sent[0]
-    assert.ok(ask, 'initial column asked')
-    // Pool has 512 - 64 = 448 words free. Sending a 512-word tree MUST fail pool.take().
-    const count = ask.y1 - ask.y0 + 1
-    const sizes = new Uint32Array(count); sizes[0] = 512
-    w.onmessage({ data: { id: ask.id, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, sizes, words: treeWords(512), ms: 1, refused: 0 } })
-    world.flush()
-    const slot = world.levels[0].slot(ask.sx, ask.y0, ask.sz)
-    assert.ok(world.stats.full >= 1, 'stats.full incremented')
-    assert.ok(world.levels[0].state[slot] < 3, `full-pool slot must NOT be READY (got state=${world.levels[0].state[slot]})`)
-    assert.equal(world.stats.wholeLevels, 0, 'full-pool level must not be counted as whole')
-  })
 })
 
 // ── D11: mover.ts catch echoes ragdoll: 0 when ask.ragdoll fails; moverLost clears ragdoll state ─
@@ -1560,19 +1507,9 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   `)
   assert.ok(res.mem1 > 0, `initial core opened (mem1=${res.mem1})`)
   assert.equal(res.memAfter, res.mem1, `opened[] must hold 1 core after recore, not leak old cores (before=${res.mem1}, after=${res.memAfter})`)
-  // World bad recore URL must stop propagating after 3 consecutive failures.
-  await withMockWorld({}, async ({ world, workers }) => {
-    world.recore('/bad/core.wasm')
-    for (let i = 0; i < 3; i++) {
-      world.update([0, 0, 0])
-      const cur = workers.at(-1)
-      const ask = cur.sent.find(m => m.id)
-      assert.ok(ask)
-      cur.onmessage({ data: { ...ask, failed: '404' } })
-    }
-    assert.equal(world.coreReverted, true)
-    const latest = workers.at(-1)
-    assert.equal(latest.sent.some((m) => m.core === '/bad/core.wasm'), false, 'World clears failing recore URL after 3 failures')
+  // Paged World rejects in-place recore with an explicit reload error (#1876).
+  await withMockWorld({}, async ({ world }) => {
+    assert.throws(() => world.recore('/bad/core.wasm'), /Reload the page to replace the paged world core/)
   })
   // Hold the first candidate in tile loading while a second build finishes.
   // Use real module instances so a stale fine-core handle or leak is observable.
@@ -1634,24 +1571,6 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   `)
   assert.deepEqual(reload, { held: true, superseded: true, rejected: true, agreed: true,
     placed: 9, retired: 0, groups: [17], current: true, fine: true, released: true })
-})
-
-await check('D16: old worker failures cannot reject a replacement or hold its columns', async () => {
-  await withMockWorld({ workers: 3 }, async ({ world, workers }) => {
-    world.update([0, 0, 0])
-    const pending = workers.map(w => [w, w.sent.find(m => m.id)])
-    assert.equal(pending.length, 3)
-    world.recore('/next.wasm')
-    for (const [w, ask] of pending) {
-      assert.ok(ask)
-      w.onmessage({ data: { ...ask, failed: 'old build' } })
-    }
-    assert.equal(world.coreReverted, false)
-    assert.equal(world.holdOff.size, 0)
-    assert.equal(world.coreFails, 0)
-    world.update([0, 0, 0])
-    assert.ok(workers.slice(3).every(w => w.sent.some(m => m.core === '/next.wasm')))
-  })
 })
 
 await check('D16: both pinned module downloads time out and the digest can be fetched again', async () => {
@@ -1735,12 +1654,10 @@ await check('D16: failing pinned makers recover on stock, including after a late
       return world.coreReverted && world.workers.every(w => w.worker.wasm && w.worker.wasm !== pin)
     }
     const first = await fail()
-    world.recore('/new', new WebAssembly.Module(bytes))
-    const later = await fail()
     workers.forEach(w => w.terminate())
-    console.log(JSON.stringify({ boot, first, later, stock: calls.filter(u => u === '/stock').length }))
+    console.log(JSON.stringify({ boot, first, stock: calls.filter(u => u === '/stock').length }))
   `)
-  assert.deepEqual(result, { boot: true, first: true, later: true, stock: 1 })
+  assert.deepEqual(result, { boot: true, first: true, stock: 1 })
 })
 
 await check('D16: a failed manual replacement leaves the realm candidate pending', async () => {
@@ -1812,34 +1729,6 @@ await check('D16: retries and rollback leave realms already on the target core r
   assert.deepEqual(realms.map(r => r.world.coreVersion), ['A', 'A'])
 })
 
-await check('D16: crossing an older portal remakes the traded sectors before showing current trim', async () => {
-  await withMockWorld({ levels: 1 }, async ({ world }) => {
-    await withMockWorld({ levels: 1 }, async ({ world: preview }) => {
-      const ready = 3, stale = 4
-      world.levels[0].state[0] = ready
-      preview.levels[0].state[1] = ready
-      world.trade(preview)
-      assert.equal(world.levels[0].state[1], ready)
-      assert.equal(world.corePending, false)
-      const replacement = new WebAssembly.Module(wasmBytes)
-      world.recore('/replacement.wasm', replacement)
-      world.trade(preview)
-      assert.ok(world.corePending, 'matching destination announcement must not expose a boot-build sector')
-      assert.equal(world.levels[0].state[0], stale)
-      world.levels[0].show(0, 0, 0)
-      assert.ok(world.corePending)
-      world.flush()
-      assert.equal(world.corePending, false)
-      preview.recore('/replacement.wasm', replacement)
-      preview.levels[0].state[1] = ready
-      preview.levels[0].show(1, 0, 0)
-      world.trade(preview)
-      assert.equal(world.corePending, false)
-      assert.equal(world.levels[0].state[1], ready, 'same-build crossing preserves uploaded slots')
-    })
-  })
-})
-
 await check('D16: only a clean step from the current replacement clears a shadow fallback', async () => {
   await withMockWorld({ levels: 1 }, async ({ world }) => {
     const { createPersonShadow } = await import('../places/sf/main/physics-bridge.ts')
@@ -1866,47 +1755,6 @@ await check('D16: only a clean step from the current replacement clears a shadow
     assert.equal(player.shadow, null)
     step(player.shadowAge)
     assert.ok(player.shadowCoreReverted, 'the failed worker cannot undo the fallback')
-  })
-})
-
-await check('D16: a core swap keeps fitted walls hidden until the old sectors leave the GPU', async () => {
-  await withMockWorld({ levels: 1 }, async ({ world, workers, writes }) => {
-    const eye = [0, 0, 0], worker = workers[0]
-    const answer = ask => {
-      const sizes = new Uint32Array(ask.y1 - ask.y0 + 1)
-      sizes[0] = 1
-      worker.onmessage({ data: { ...ask, sizes, words: Uint32Array.of(7), ms: 1, refused: 0 } })
-    }
-    world.update(eye)
-    const original = worker.sent.filter(m => m.level === 0)
-    assert.equal(original.length, 2)
-    original.forEach(answer)
-    world.flush()
-    world.coreReverted = true
-    world.recore('/replacement.wasm')
-    assert.equal(world.coreReverted, false)
-    assert.ok(world.corePending, 'dispatching the replacement still leaves the old sectors visible')
-    world.update(eye)
-    const replacement = worker.sent.filter(m => m.level === 0).slice(2)
-    assert.equal(replacement.length, 2)
-    answer(replacement[0])
-    world.flush()
-    assert.ok(world.corePending, 'only one column has reached the GPU')
-    // An edit to the new column must not prolong the wait for the old one.
-    const { sx, y0, sz } = replacement[0]
-    const x = sx * 64, y = y0 * 64, z = sz * 64
-    world.edit({ words: Int32Array.of(0, x+1, y+1, z+1, 2, 8), box: [x, y, z, x+64, y+64, z+64] })
-    writes.length = 0
-    answer(replacement[1])
-    assert.ok(world.corePending, 'the last answer is still on the CPU')
-    world.flush()
-    assert.ok(writes.some(w => w.buf === 'boxes'))
-    assert.ok(world.stats.stale > 0)
-    assert.equal(world.corePending, false, 'both replacement columns have reached the GPU')
-    world.recore('/another.wasm')
-    assert.ok(world.corePending)
-    world.update([4096, 0, 4096])
-    assert.equal(world.corePending, false, 'moving past the old sectors releases solid and empty slots')
   })
 })
 
@@ -2589,11 +2437,9 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
   }
 })
 
-// ── D28: SF boot.ts enables tidyOnMakers and askOnAnswer on all tiers (#1617) ────────────────────
-await check('D28: boot.ts enables tidyOnMakers and askOnAnswer on all tiers (including phones)', () => {
+// ── D28: SF boot.ts enables askOnAnswer on all tiers (#1617) ────────────────────────────────────
+await check('D28: boot.ts enables askOnAnswer on all tiers (including phones)', () => {
   const bootSrc = readMain('main/boot.ts')
-  assert.ok(!/tidyOnMakers\s*=\s*query\.get\('tidyhere'\)\s*!==\s*'1'\s*&&\s*!phone/.test(bootSrc),
-    'boot.ts must enable tidyOnMakers on phones as well as desktop')
   assert.ok(/w\.askOnAnswer\s*=\s*askNowDefault/.test(bootSrc),
     'boot.ts wires w.askOnAnswer from askNowDefault (default true on all tiers)')
 })

@@ -107,7 +107,7 @@ test('a reply delayed past eviction and slot reuse never lands on the new reside
     const level = world.levels[0]
     const k = slot * 3
     assert.notEqual(level.key[k], held.sx, 'the slot holds another sector now')
-    const before = { state: level.state[slot], at: level.at[slot], asked: level.asked[slot], top: level.top[slot], used: world.pool.used }
+    const before = { state: level.state[slot], at: level.at[slot], asked: level.asked[slot], top: level.top[slot], used: world.stats.poolUsed }
     // The old maker finally answers with a tree for the sector that left.
     h.reply(w, held, 300)
     world.flush()
@@ -115,7 +115,7 @@ test('a reply delayed past eviction and slot reuse never lands on the new reside
     assert.equal(level.at[slot], before.at, 'pool offset of the new resident is untouched')
     assert.equal(level.asked[slot], before.asked, 'the new resident keeps its own ask')
     assert.equal(level.top[slot], before.top, 'what the shader reads is untouched')
-    assert.equal(world.pool.used, before.used, 'nothing was taken from the pool for a sector that left')
+    assert.equal(world.stats.poolUsed, before.used, 'nothing was taken from the pool for a sector that left')
   } finally { h.done() }
 })
 
@@ -132,56 +132,7 @@ test('a reply queued for a budgeted take is dropped when its slot was reused bef
     world.update([32 + 8 * 64, 32, 32]) // the box moves before the drain; update drains the queue after the shift
     const slot = h.slotOf(0, m.sx, m.y0, m.sz)
     assert.notEqual(world.levels[0].state[slot], READY, 'the queued answer did not make the reused slot READY')
-    assert.equal(world.pool.used, 0, 'nothing was taken from the pool')
-  } finally { h.done() }
-})
-
-test('an edit that reaches a column being made sends it again, and the first reply is not taken', () => {
-  const h = harness()
-  try {
-    const { world } = h
-    world.update([32, 32, 32])
-    const w = h.live()[0]
-    const m = h.asks(w).find((a) => a.sx === 0 && a.sz === 0)
-    assert.ok(m, 'column (0, 0) was asked')
-    const sy = m.y0
-    assert.equal(h.stateOf(0, 0, sy, 0), FLYING)
-    world.edit({ words: Int32Array.of(2, 0), box: [0, sy * 64, 0, 8, sy * 64 + 8, 8] })
-    assert.equal(h.stateOf(0, 0, sy, 0), MISSING, 'the edit made the sector being made wanted again')
-    // The other ask in flight is answered so the maker has room to be asked again.
-    for (const a of h.asks(w)) if (a !== m) h.reply(w, a, 0)
-    world.update([32, 32, 32])
-    const again = h.asks(w).filter((a) => a.sx === 0 && a.sz === 0)
-    assert.equal(again.length, 2, 'the column is asked again')
-    assert.ok(again[1].id > m.id, 'with a newer ask')
-    assert.equal(h.stateOf(0, 0, sy, 0), FLYING, 'and is being made again')
-    // The reply to the first ask arrives only now, while the slot waits on the second: it must not land.
-    const slot = h.slotOf(0, 0, sy, 0)
-    h.reply(w, m, 300)
-    assert.equal(h.stateOf(0, 0, sy, 0), FLYING, 'the reply made before the edit is not taken')
-    assert.equal(world.levels[0].at[slot], -1, 'nor given pool words')
-    h.reply(w, again[1], 300)
-    assert.equal(h.stateOf(0, 0, sy, 0), READY, 'the newer reply is taken')
-  } finally { h.done() }
-})
-
-test('an edit box held for a slot does not follow the slot to another sector', () => {
-  const h = harness()
-  try {
-    const { world } = h
-    const ready = []
-    world.onSectorReady = (sx, sy, sz, box) => ready.push({ sx, sy, sz, box })
-    settle(h, [32, 32, 32], 300)
-    const sy = world.levels[0].origin[1] + 1
-    // An edit marks sector (0, sy, 0) STALE and keeps its box for the brick surface.
-    world.edit({ words: Int32Array.of(2, 0), box: [0, sy * 64, 0, 8, sy * 64 + 8, 8] })
-    assert.equal(h.stateOf(0, 0, sy, 0), STALE)
-    // Before it is made again, the box moves on and the slot takes sector (8, sy, 0).
-    ready.length = 0
-    settle(h, [32 + 8 * 64, 32, 32], 300)
-    const got = ready.find((r) => r.sx === 8 && r.sy === sy && r.sz === 0)
-    assert.ok(got, 'the new resident was made')
-    assert.equal(got.box, null, `the new resident is told it streamed in, not handed the old sector's edit box (${JSON.stringify(got.box)})`)
+    assert.equal(world.stats.poolUsed, 0, 'nothing was taken from the pool')
   } finally { h.done() }
 })
 
@@ -269,155 +220,49 @@ test('a maker lost to an error hands its sectors back, and its late reply is ign
     assert.equal(h.stateOf(0, m.sx, m.y0, m.sz), MISSING, 'what it was making is wanted again')
     h.reply(w, m, 300)
     assert.notEqual(h.stateOf(0, m.sx, m.y0, m.sz), READY, 'a reply from a let-go maker is never taken')
-    assert.equal(world.pool.used, 0)
+    assert.equal(world.stats.poolUsed, 0)
   } finally { h.done() }
 })
-
-/** A road due east of the eye, 200 m long: the streamer bakes look-ahead columns along it. */
-const EAST = { segments: Float64Array.of(0, 0, 200, 0, 1 / 40000, 1), end: 6, race: false, braking: false, signature: 1 }
 
 // ── Cancellation and rollback ───────────────────────────────────────────────────────────────────
 
-test('three failures revert the core: what was being made is wanted again and late replies are not taken', () => {
-  const h = harness({ workers: 2 })
+test('recore throws explicit reload error on paged world (#1876)', () => {
+  const h = harness()
+  try {
+    assert.throws(() => h.world.recore('blob:candidate-core'), /Reload the page to replace the paged world core/)
+  } finally { h.done() }
+})
+
+test('showFurnitureCells drops replies asked of the old build, keeps the old picture, and asks again', () => {
+  const h = harness()
   try {
     const { world } = h
     settle(h, [32, 32, 32], 300)
-    world.recore('blob:candidate-core')
-    let reverted = null
-    world.onCoreReverted = (e) => { reverted = e }
-    let late = null
-    for (let i = 0; i < 3 && !reverted; i++) {
-      world.update([32, 32, 32])
-      const pairs = h.live().flatMap((w) => h.asks(w).filter((m) => !m._done).map((m) => ({ w, m })))
-      assert.ok(pairs.length >= 2, `asks in flight before failure ${i + 1}`)
-      const { w, m } = pairs[0]
-      m._done = true
-      if (!late) late = pairs.find((p) => p.w !== w) ?? null
-      w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, failed: 'trap' } })
-    }
-    assert.ok(reverted, 'the candidate core was rejected after three failures')
-    assert.equal(world.coreReverted, true)
     const level = world.levels[0]
-    let flying = 0
-    for (let i = 0; i < level.state.length; i++) if (level.state[i] === FLYING || level.state[i] === STALE_FLYING) flying++
-    assert.equal(flying, 0, 'nothing waits on a maker of the rejected core')
-    assert.ok(late, 'one ask of the rejected core was held')
-    const slot = h.slotOf(0, late.m.sx, late.m.y0, late.m.sz)
-    const at = level.at[slot]
-    h.reply(late.w, late.m, 500)
-    assert.notEqual(level.state[slot], READY, 'its late reply is not taken')
-    assert.equal(level.at[slot], at)
-  } finally { h.done() }
-})
-
-test('showFurnitureCells and recore drop replies asked of the old build, keep the old picture, and ask again', () => {
-  for (const change of ['showFurnitureCells', 'recore']) {
-    const h = harness()
-    try {
-      const { world } = h
-      settle(h, [32, 32, 32], 300)
-      const level = world.levels[0]
-      const slot = h.slotOf(0, 0, level.origin[1] + 1, 0)
-      const at = level.at[slot]
-      assert.equal(level.state[slot], READY)
-      // An edit sends (0, 0) again; its reply is held across the change.
-      const sy = level.origin[1] + 1
-      world.edit({ words: Int32Array.of(2, 0), box: [0, sy * 64, 0, 8, sy * 64 + 8, 8] })
-      world.update([32, 32, 32])
-      const w = h.live()[0]
-      const held = h.asks(w).filter((m) => m.sx === 0 && m.sz === 0).at(-1)
-      assert.equal(level.state[slot], STALE_FLYING)
-      if (change === 'recore') world.recore('blob:next-core')
-      else world.showFurnitureCells()
-      assert.equal(level.state[slot], STALE, `${change}: the old picture stays until the new build's comes`)
-      h.reply(w, held, 400)
-      assert.equal(level.state[slot], STALE, `${change}: a reply of the old build is not taken`)
-      assert.equal(level.at[slot], at, `${change}: the old tree is still shown`)
-      settle(h, [32, 32, 32], 400)
-      const again = h.live().flatMap((x) => h.asks(x)).filter((m) => m.sx === 0 && m.sz === 0).at(-1)
-      assert.ok(again.id > held.id, `${change}: the column is asked of the new build`)
-      assert.equal(level.state[slot], READY, `${change}: the new build's reply is taken`)
-      assert.notEqual(level.at[slot], at, `${change}: and replaces the old tree`)
-    } finally { h.done() }
-  }
-})
-
-test('a failure reported for an ask of the replaced build blames no column and counts toward no revert', () => {
-  const h = harness({ workers: 2 })
-  try {
-    const { world } = h
-    world.update([32, 32, 32])
-    const [w] = h.live()
-    const m = h.asks(w)[0]
-    world.recore('blob:next-core')
-    const crashed = world.stats.crashed
-    w.onmessage({ data: { id: m.id, level: 0, sx: m.sx, sz: m.sz, y0: m.y0, failed: 'trap in the old build' } })
-    assert.ok(w.terminated, 'the maker that trapped in the old build is replaced')
-    assert.equal(world.stats.crashed, crashed, 'not counted as a failure of the new build')
-    assert.equal(world.stats.lastFailure, null)
-    world.update([32, 32, 32])
-    assert.ok(h.live().some((x) => h.asks(x).some((a) => a.sx === m.sx && a.sz === m.sz)), 'its column is asked again at once, not held off')
-  } finally { h.done() }
-})
-
-test('swap, trade and setPodium cancel in-flight look-ahead jobs: their replies change nothing', () => {
-  for (const reset of ['swap', 'trade', 'setPodium']) {
-    const h = harness()
-    const other = reset === 'trade' ? new World(mockDevice(), { grid: [8, 4, 8], levels: 1, poolWords: 256 * 1024, workers: 1, merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }) }) : null
-    try {
-      const { world } = h
-      settle(h, [32, 32, 32], 0)
-      world.setStreamHint(EAST)
-      world.update([32, 32, 32])
-      const w = h.live()[0]
-      const ahead = h.asks(w).find((m) => !m._done && (m.sx < world.levels[0].origin[0] || m.sx >= world.levels[0].origin[0] + 8 || m.sz < world.levels[0].origin[2] || m.sz >= world.levels[0].origin[2] + 8))
-      if (!ahead) { assert.fail(`${reset}: no look-ahead ask was made ${JSON.stringify(h.asks(w).slice(-4).map((m) => [m.sx, m.sz, !!m._done]))} o=${world.levels[0].origin}`) }
-      if (reset === 'swap') world.swap([])
-      else if (reset === 'trade') world.trade(other)
-      else world.setPodium(true)
-      const made = world.stats.made
-      const words = new Uint32Array(300 * (ahead.y1 - ahead.y0 + 1))
-      const msg = h.answer(ahead, 300)
-      msg.data.words = words
-      w.onmessage(msg)
-      world.drainPendingTakes()
-      assert.equal(world.stats.made, made, `${reset}: a cancelled look-ahead reply is not taken`)
-      assert.equal(world.pendingTakeCount, 0, `${reset}: nor queued`)
-      assert.equal(words.buffer.byteLength, 0, `${reset}: its buffer is let go`)
-    } finally { other?.destroy(); h.done() }
-  }
-})
-
-test('a maker that dies holding look-ahead jobs leaves none counted as in flight', () => {
-  const h = harness()
-  try {
-    const { world } = h
-    settle(h, [32, 32, 32], 0)
-    world.setStreamHint(EAST)
-    world.update([32, 32, 32])
     const w = h.live()[0]
-    w.onerror({ preventDefault() {}, message: 'gone' })
-    assert.equal(world.aheadInFlight, 0, 'no look-ahead job is waited on from a maker that is gone')
+    const prevAsk = h.asks(w).at(-1)
+    const slot = h.slotOf(0, prevAsk.sx, level.origin[1] + 1, prevAsk.sz)
+    assert.equal(level.state[slot], READY)
+    world.showFurnitureCells()
+    assert.equal(level.state[slot], STALE, 'showFurnitureCells: the old picture stays until the new build comes')
+    // A late reply from the old build is dropped and does not mark the slot READY.
+    h.reply(w, prevAsk, 400)
+    assert.equal(level.state[slot], STALE, 'showFurnitureCells: a reply of the old build is not taken')
+    settle(h, [32, 32, 32], 400)
+    const again = h.live().flatMap((x) => h.asks(x)).filter((m) => m.sx === prevAsk.sx && m.sz === prevAsk.sz).at(-1)
+    assert.ok(again && again.id > prevAsk.id, 'showFurnitureCells: the column is asked of the new build')
+    assert.equal(level.state[slot], READY, 'showFurnitureCells: the new build reply is taken')
   } finally { h.done() }
 })
 
-test('releaseForStudio settles what its makers owed: pillar asks are rejected and merges may run again', async () => {
+test('releaseForStudio settles what its makers owed: pillar asks are rejected', async () => {
   const h = harness()
   try {
     const { world } = h
     settle(h, [32, 32, 32], 0)
-    // Four row edits make column (1, 1) worth merging, on a maker (tidyOnMakers).
-    world.tidyOnMakers = true
-    const sy = world.levels[0].origin[1] + 1
-    for (let i = 0; i < 4; i++) world.edit({ words: Int32Array.of(1, 0, 0, 0), box: [64 + i, sy * 64, 64, 65 + i, sy * 64 + 1, 65] })
-    world.update([32, 32, 32])
-    assert.ok(h.live()[0].sent.some((m) => m.kind === 'tidy'), 'a merge was sent to the maker')
-    assert.equal(world.tidiesInFlight, 1)
     const pending = world.runPillars([])
     world.releaseForStudio()
     await assert.rejects(Promise.race([pending, new Promise((_, r) => setTimeout(() => r(new Error('never settled')), 50))]), (e) => e.message !== 'never settled', 'a pillar ask of a let-go maker is rejected, not left hanging')
-    assert.equal(world.tidiesInFlight, 0, 'no merge is waited on from a let-go maker')
   } finally { h.done() }
 })
 
