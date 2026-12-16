@@ -49,7 +49,8 @@
     "engine/core/src/lib.rs": "lines:^pub mod |^mod ",
     "engine/core/src/ffi/mod.rs": "lines:static INSTANCE: RefCell<Instance>",
     "engine/core/src/ffi/world.rs": "lines:pub extern \"C\" fn edits_room\\(",
-    "engine/page/mover.ts": "lines:^(interface|type) Core|^self\\.onmessage = |^export interface AskFields \\{|^export type Ask = |^let dead = ",
+    "engine/page/mover.ts": "lines:^(interface|type) Core|^self\\.onmessage = |^let dead = |switch \\(action.kind\\)|action satisfies never",
+    "engine/page/worker-messages.ts": "lines:^export type Ask = |^type Action = |^export function actionOf|ask satisfies Without",
     "games/voxels-world/places/sf/main/physics-bridge.ts": "lines:const wait = rehireDelay\\(\\+\\+moverLosses\\)|loseMover\\(moverWorker, \\{ cause: 'failed'"
   },
   ".agents/skills/debugging/SKILL.md": {
@@ -690,7 +691,7 @@
     ".githooks/pre-push": "file"
   },
   "guide/cells.md": {
-    "engine/page/worker.ts": "lines:paged_encode",
+    "engine/page/worker.ts": "lines:paged_make_sector",
     "engine/page/paged-bricks.ts": "lines:^const tierMiB|const (cap|wanted) =|maxStorageBuffersPerShaderStage <|shadowWasmBytes|private ordered|syncPrediction",
     "engine/page/paged-predict.ts": "lines:PREDICT_RING_CAP|blastBrickMaskI32|class PredictionState|class GpuBrickPredictor",
     "engine/page/paged-predict-wgsl.ts": "lines:fn cs_predict_blast|fn cs_propagate_cascade|fn cs_commit_top|fn blastHitsI32",

@@ -1524,3 +1524,61 @@ test('partial residency, large-coord clamping, O(1) radius guard, retirement rol
   assert.equal(overflowFired, 1, 'overflow from concurrent dispatch #2 must fire onOverflow')
   pred.destroy()
 })
+
+test('direct sector handoff matches tree conversion and is deterministic across scratch reuse', () => {
+  const ref = open(), direct = open()
+  const read = (c, at, n) => new Uint32Array(c.memory.buffer, at, n).slice()
+  function compare(x, y, z, level, fine, edits = []) {
+    for (const c of [ref, direct]) {
+      c.fine_cells(1)
+      const ptr = c.edits_room(edits.length)
+      new Int32Array(c.memory.buffer, ptr, edits.length).set(edits)
+    }
+    const n = fine > level ? ref.make_finer(x, y, z, fine - level) : ref.make_sector(x, y, z, level - fine)
+    const count = n > 1 ? ref.paged_encode(x, y, z, level, n, 1, 0, 0, 0, 0, 0, 0) : n
+    if (n > 1) assert.ok(count > 1)
+    const expected = read(ref, n > 1 ? ref.paged_packet() : ref.tree_words(), count)
+    for (let pass = 0; pass < 2; pass++) {
+      assert.equal(direct.paged_make_sector(x, y, z, level, fine), count)
+      assert.deepEqual(read(direct, direct.paged_packet(), count), expected)
+      assert.equal(direct.fine_refused(), ref.fine_refused())
+    }
+    return expected
+  }
+  for (const c of [ref, direct]) c.world_podium(1)
+  const sector = (edits) => compare(0, 8, 0, 0, 0, edits)
+  assert.equal(sector([]).length, 0)
+  const box = [0, 512, 0, 64, 576, 64]
+  const runs = []
+  for (let y = 512; y < 576; y++) for (let z = 0; z < 64; z++) runs.push(0, 64, y, z, 0x5503)
+  assert.deepEqual(sector(rows(runs, box).words), Uint32Array.of(0x5503))
+  let seed = 1883
+  for (let i = 4; i < runs.length; i += 5) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    runs[i] = (seed & 0xff00) | (1 + seed % 15)
+  }
+  assert.equal(sector(rows(runs, box).words)[0], magic)
+  assert.equal(sector(rows([63, 64, 575, 63, 0xfeab], box).words)[10], 1)
+  for (const grain of [4, 8]) {
+    const edit = fineRows(Int32Array.of(1, 2, 550 * grain, 0, 0x4403), box, grain)
+    assert.ok(sector(edit.words)[14] & (1 << 29), 'fine block on the wire')
+  }
+  assert.equal(direct.paged_make_sector(0, 8, 0, 16, 0), -1)
+  assert.equal(direct.paged_make_sector(0, 8, 0, 0, 32), -1)
+  for (const c of [ref, direct]) c.world_podium(0)
+  for (let level = 0; level <= 3; level++) {
+    const y = Math.floor(ref.ground_at(-32, 4000) / (64 << level))
+    compare(-1, y, 4000 >> (6 + level), level, 0)
+  }
+  for (const fine of [1, 2]) compare(-1, ref.ground_at(-32, 4000) >> (6 - fine), 4000 >> (6 - fine), 0, fine)
+})
+
+test('the mover can switch paged and ordinary SBV limits on every device tier', () => {
+  const core = open()
+  for (const [tier, paged, ordinary] of [[0, 32, 64], [2, 8, 24], [1, 32, 48]]) {
+    core.world_budget(tier, 4, 0, 0)
+    assert.equal(core.bodies_sbv_tier_budget(1), paged)
+    core.world_forget()
+    assert.equal(core.bodies_sbv_tier_budget(0), ordinary)
+  }
+})

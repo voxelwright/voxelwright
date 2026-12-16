@@ -142,6 +142,20 @@ try {
     const answer = self.posted.find((a) => a && a.id === 1)
     check(Boolean(answer) && !answer.failed, `the column is answered (${answer?.failed ?? 'ok'})`)
   }
+  {
+    const { core, calls, memory } = fakeCore({
+      sector_span: () => { new Int32Array(memory.buffer, 0, 2).set([0, 1]); return 0 },
+      paged_make_sector: (_, y) => y === 0 ? 1 : -1,
+      paged_packet: () => { new Uint32Array(memory.buffer, 64, 1)[0] = 7; return 64 },
+    })
+    withCore(core)
+    const self = fakeSelf()
+    const on = await boot('../page/worker.ts', self, 'direct')
+    for (const y of [0, 1]) await on({ data: { id: 2 + y, level: 0, sx: 0, sz: 0, y0: y, y1: y, paged: true, edits: new Int32Array(0), heights: new Int32Array(0) } })
+    check(self.posted.find(a => a.id === 2)?.words[0] === 7, 'paged solids use the direct packet buffer')
+    check(Boolean(self.posted.find(a => a.id === 3)?.failed), 'a refused packet fails the column instead of installing air')
+    check(!calls.some(c => ['make_sector', 'make_finer', 'tree_words', 'paged_encode'].includes(c.name)), 'paged asks skip the tree entirely')
+  }
   check(unhandled.length === 0, `no unhandled rejection (${unhandled.join(' | ') || 'none'})`)
 } catch (e) {
   check(false, `the check itself threw: ${e?.stack ?? e}`)

@@ -2,9 +2,11 @@
 // confirmed-brick snapshot overlay recording, L0 -> L1 -> L2 conservative dirty propagation,
 // and atomic fail-closed topBuffer publication.
 //
-// Zero runtime-interpolated numbers so WebKit/Dawn cache keys remain 100% deterministic (#1610).
+// Only build-time constants enter the shader source so WebKit/Dawn cache keys stay deterministic (#1610).
 // Pure brick-relative i32/u32 blast arithmetic matches `engine/core/src/scratch.rs::blast_hits_i32`
 // bit-for-bit across all 16 material classes and all 5 AttrPool encoding tiers.
+
+import { BLAST_CRUMBLES, BLAST_GIVES, BLAST_I32_MAX_RADIUS, BLAST_MAX_GIVE } from './blast-rules.ts'
 
 export const PAGED_PREDICT_WGSL = /* wgsl */ `
 const UNIFORM: u32 = 0x80000000u;
@@ -14,7 +16,7 @@ const TRANSLUCENT: u32 = 0x10000000u;
 const INDIRECT: u32 = 0x00080000u;
 const TABLES_OFF: u32 = 260u;
 const ROOT_WORDS: u32 = 324u;
-const BLAST_I32_MAX_RADIUS: i32 = 8192;
+const BLAST_I32_MAX_RADIUS: i32 = ${BLAST_I32_MAX_RADIUS};
 
 struct PredictParams {
   centre: vec3i,
@@ -189,31 +191,13 @@ fn blastHash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
   return blastHash(x ^ ymul, z, seed ^ yrot);
 }
 
-// Exact bit-for-bit mirror of engine/core/src/kinds.rs::gives + crumbles.
-fn blastGives(m: u32) -> i32 {
-  switch (m & 15u) {
-    case 11u: { return 44; }
-    case 13u: { return 28; }
-    case 5u: { return 24; }
-    case 9u, 10u, 15u: { return 18; }
-    case 6u: { return 13; }
-    case 7u: { return 11; }
-    case 2u: { return 7; }
-    case 12u: { return 4; }
-    default: { return 16; }
-  }
-}
-
-fn blastCrumbles(m: u32) -> i32 {
-  switch (m & 15u) {
-    case 5u, 11u, 12u: { return 0; }
-    case 10u, 15u: { return 2; }
-    default: { return 4; }
-  }
-}
+const gives = array<i32, 16>(${BLAST_GIVES.join(', ')});
+const crumbles = array<i32, 16>(${BLAST_CRUMBLES.join(', ')});
+fn blastGives(m: u32) -> i32 { return gives[m & 15u]; }
+fn blastCrumbles(m: u32) -> i32 { return crumbles[m & 15u]; }
 
 fn blastMaxReachI32(r: i32) -> i32 {
-  return select(0, (r * 44) / 16 + 1, r > 0);
+  return select(0, (r * ${BLAST_MAX_GIVE}) / 16 + 1, r > 0);
 }
 
 // Exact bit-for-bit mirror of engine/core/src/scratch.rs::blast_hits_i32.
