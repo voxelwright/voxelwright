@@ -46,7 +46,9 @@ export function selectKth(a: Float32Array, n: number, k: number): number {
 }
 
 const governorOf = (g: GovernorFacts | null | undefined): GovernorFacts | null =>
-  g ? { role: String(g.role).slice(0, 24), scale: r2(g.scale), floor: r2(g.floor), shed: g.shed } : null
+  g ? { role: String(g.role).slice(0, 24), scale: r2(g.scale), floor: r2(g.floor), shed: g.shed,
+    ...(typeof g.pinned === 'boolean' ? { pinned: g.pinned } : {}),
+    ...(g.pinnedReason !== undefined ? { pinnedReason: g.pinnedReason === null ? null : String(g.pinnedReason).slice(0, 24) } : {}) } : null
 
 /** One outstanding fence per loop. Depth counts frames submitted before its callback. */
 export interface QueueSample {

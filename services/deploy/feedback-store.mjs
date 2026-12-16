@@ -627,6 +627,10 @@ function compactClient(rawMeta) {
       const n = finiteNum(g[key])
       if (n !== undefined) governor[key] = n
     }
+    // A pinned scale holds `scale` and `floor` equal (res-governor.ts, #1879): without the reason a report reads as a governor that did nothing.
+    if (typeof g.pinned === 'boolean') governor.pinned = g.pinned
+    const pinnedReason = sanitizeUntrustedText(g.pinnedReason ?? '', 24)
+    if (pinnedReason) governor.pinnedReason = pinnedReason
     if (Object.keys(governor).length) out.governor = governor
   }
   const targetFps = finiteNum(rawMeta.targetFps)

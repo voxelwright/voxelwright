@@ -424,6 +424,10 @@ export interface GovernorFacts {
   scale: number
   floor: number
   shed: number
+  /** True while a scale is pinned (`?scale=`, a saved or manual scale, Dynamic Resolution off): the governor then holds `scale` and `floor` equals it (#1879). */
+  pinned?: boolean
+  /** Why it is pinned (`PinReason`, res-governor.ts), null when it is not. */
+  pinnedReason?: string | null
 }
 
 /** `engine.graphics.resolution` trimmed to how the resolution was chosen (graphics-settings.ts). */
@@ -801,7 +805,9 @@ export function reportGpuOf(env: Record<string, unknown>): ReportGpu | undefined
 }
 
 const governorOf = (g: GovernorFacts | null | undefined): GovernorFacts | null =>
-  g ? { role: String(g.role).slice(0, 24), scale: r2(g.scale), floor: r2(g.floor), shed: g.shed } : null
+  g ? { role: String(g.role).slice(0, 24), scale: r2(g.scale), floor: r2(g.floor), shed: g.shed,
+    ...(typeof g.pinned === 'boolean' ? { pinned: g.pinned } : {}),
+    ...(g.pinnedReason !== undefined ? { pinnedReason: g.pinnedReason === null ? null : String(g.pinnedReason).slice(0, 24) } : {}) } : null
 
 const resolutionOf = (r: ResolutionFacts | null | undefined): ResolutionFacts | null =>
   r ? { setup: String(r.setup).slice(0, 24), auto: Boolean(r.auto), autoDetected: Boolean(r.autoDetected), detected: String(r.detected).slice(0, 24), fixed: Boolean(r.fixed) } : null
