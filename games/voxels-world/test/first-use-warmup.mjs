@@ -2,17 +2,17 @@
 // loader are made behind it, once a device, and the dynamic-SBV renderer shares one compile per pipeline and forgets a
 // failed warmup. Real modules on a mock device; no GPU.
 //
-//   node --test test/first-use-warmup.mjs
+//   node --test games/voxels-world/test/first-use-warmup.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { firstUseWarmupProviders } from '../../games/voxels-world/places/sf/main/first-use-warmup.ts'
-import { createDynamicSbvRenderer } from '../page/dynamic-sbv.ts'
-import { warmAvbdRubblePipelines } from '../page/avbd-rubble.ts'
-import { warmCleavePipelines } from '../page/cleave.ts'
-import { warmNormalOctPipelines } from '../page/normal-oct.ts'
-import { getPipelineRegistrySnapshot, initPipelineRegistry, markLoaderDismissed } from '../page/pipeline-registry.ts'
-import { warmStorefrontSignPipelines } from '../page/storefront-signs.ts'
+import { firstUseWarmupProviders } from '../places/sf/main/first-use-warmup.ts'
+import { createDynamicSbvRenderer } from '../../../engine/page/dynamic-sbv.ts'
+import { warmAvbdRubblePipelines } from '../../../engine/page/avbd-rubble.ts'
+import { warmCleavePipelines } from '../../../engine/page/cleave.ts'
+import { warmNormalOctPipelines } from '../../../engine/page/normal-oct.ts'
+import { getPipelineRegistrySnapshot, initPipelineRegistry, markLoaderDismissed } from '../../../engine/page/pipeline-registry.ts'
+import { warmStorefrontSignPipelines } from '../../../engine/page/storefront-signs.ts'
 
 globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
 globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
@@ -103,7 +103,7 @@ test('the rubble pipelines stay out when the page runs without them', () => {
 })
 
 test('tier2 registers the first-use providers for every honest boot, not only on desktop', () => {
-  const src = readFileSync(new URL('../../games/voxels-world/places/sf/main/tier2.ts', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../places/sf/main/tier2.ts', import.meta.url), 'utf8')
   const at = src.indexOf('firstUseWarmupProviders({')
   assert.ok(at > 0, 'tier2 calls firstUseWarmupProviders')
   const guard = src.lastIndexOf('if (', at)
