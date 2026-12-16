@@ -150,6 +150,14 @@ struct V { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) tags:
 /** Floats in the lit shader's uniform (`LitU`). */
 export const LIT_WORDS = 92
 
+/** Shared by the source view, kept mesh view and street instances. */
+export function writeLitSampling(words: Float32Array, input: Pick<SourceDisplayInput, 'ndcJitter' | 'temporal'>): void {
+  words[64] = input.ndcJitter[0]
+  words[65] = input.ndcJitter[1]
+  words[66] = Math.log2(input.temporal?.textureScale ?? 1)
+  words[67] = 0
+}
+
 /**
  * The lit shader's world-light hooks where there is no world (the source view): the sun unshadowed, no local lights.
  * A pass with a world (husk-view.ts `HUSK_WORLD_WGSL`) defines them from the engine's own sun maps and local lights.
@@ -1371,8 +1379,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     litWords.set(worldScratch, 16)
     litWords.set(prevVpScratch, 32)
     litWords.set(prevWorldScratch, 48)
-    litWords[64] = input.ndcJitter[0]; litWords[65] = input.ndcJitter[1]
-    litWords[66] = Math.log2(input.temporal?.textureScale ?? 1); litWords[67] = 0
+    writeLitSampling(litWords, input)
     litWords[68] = localEyeScratch[0]; litWords[69] = localEyeScratch[1]; litWords[70] = localEyeScratch[2]
     litWords[71] = usePrev ? 1 : 0
     litWords[72] = input.sun[0]; litWords[73] = input.sun[1]; litWords[74] = input.sun[2]; litWords[75] = input.sun[3]

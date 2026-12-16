@@ -5,11 +5,12 @@ import type { FroxelFogApplyParams } from '../../../../../engine/page/froxel-fog
 import type { GlowLookInput, HeroChassisMask } from '../../../../../engine/page/looks.ts'
 import type { CombatOpticsInput } from '../../../../../engine/page/glow.ts'
 import type { SpeedOpticsLevel } from '../../../../../engine/page/hud-shell.ts'
-import type { View } from '../../../../../engine/page/march.ts'
+import { FINE } from '../../../../../engine/page/main/types.ts'
+import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { TaaInput } from '../../../../../engine/page/taa.ts'
 import type { OverlayFrameInput } from './frame-overlays.ts'
-import type { ScenePassInput } from './frame-scene.ts'
+import type { ScenePassInput, ScenePassOut } from './frame-scene.ts'
 
 import type { FrameTimestampClock } from './frame-loop-contract.ts'
 import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
@@ -250,11 +251,47 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     renderSize: canvasSizeScratch,
     allocSize: canvasSizeScratch,
     outputSize: canvasSizeScratch,
+    marchScale: FINE,
     jitter: [0, 0],
     reset: false,
     dt: 0,
     sharpness: 0,
     mode: 'tsr',
+  }
+  // Bind the scene and the camera pair that produced its motion vectors together.
+  // With glow enabled, its display composite performs RCAS and saves a full-size pass.
+  function prepareResolve(
+    scene: ScenePassOut, march: Marcher, mode: UpscaleMode, off: ReadonlySet<string>,
+    disableDemod: boolean, canvas: { width: number; height: number }, exposure: GPUBuffer, sharpness: number,
+  ): number {
+    const { to, v, dt } = sceneInputScratch
+    const foldRcas = !off.has('glow')
+    canvasSizeScratch[0] = canvas.width
+    canvasSizeScratch[1] = canvas.height
+    const input = taaInputScratch
+    input.color = to.color
+    input.depth = to.depth
+    input.velocity = march.velocityView
+    input.vis0 = march.vis0View
+    input.vis1 = march.vis1View
+    input.surfaceAux = march.surfaceAuxView
+    input.disableDemod = disableDemod
+    input.renderSize = to.size
+    input.allocSize = to.allocSize
+    input.jitter = scene.jitter
+    input.view = v
+    input.prevView = scene.overlayTemporal.prevView
+    input.prevAspect = scene.overlayTemporal.prevAspect
+    input.exposureBuffer = foldRcas ? exposure : null
+    input.reset = scene.taaReset
+    input.dt = dt
+    input.sharpness = foldRcas ? 0 : sharpness
+    input.mode = mode === 'easu' ? 'easu' : 'tsr'
+    input.prepared = off.has('tsrPrepared') ? true : off.has('tsrLegacy') ? false : undefined
+    if (!foldRcas || sharpness <= 1e-4) return 0
+    const ratio = Math.max(canvasSizeScratch[0] / Math.max(1, to.size[0]), canvasSizeScratch[1] / Math.max(1, to.size[1]))
+    const t = Math.max(0, Math.min(1, (ratio - 1.05) / 0.80))
+    return Math.max(0, Math.min(1, sharpness * (1 + 0.28 * t * t * (3 - 2 * t))))
   }
   const froxelApplyScratch: FroxelFogApplyParams = {
     target: null as unknown as GPUTextureView,
@@ -300,6 +337,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     overlayInputScratch,
     combatOpticsPacedScratch,
     taaInputScratch,
+    prepareResolve,
     froxelApplyScratch,
     portalMaskScratch,
     settlerSample,

@@ -1053,6 +1053,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         heroSunScratch[0] = march.sun.s[0]; heroSunScratch[1] = march.sun.s[1]; heroSunScratch[2] = march.sun.s[2]; heroSunScratch[3] = 1
         const h = huskInputScratch; h.width = to.size[0]; h.height = to.size[1]; h.format = to.format; h.view = v; h.cameraCut = taaReset
         h.prevView = overlayTemporal?.prevView ?? undefined; h.prevAspect = overlayTemporal?.prevAspect
+        h.temporal = overlayTemporal
         h.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO; h.writeVelocity = overlayTemporal?.writeVelocity ?? false
         h.sun = heroSunScratch; h.sunColour = march.overlaySun; h.ambient = march.overlayAmbient
         h.tubeLights = march.tubeLights.buffer; h.knobs = march.knobs.buffer

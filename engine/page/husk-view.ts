@@ -10,7 +10,7 @@
 // glass's pane ranges draw in that glass pass too (`huskMaskGlassSplit`); without a cabin they stay opaque mask glass. The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
-import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
+import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitSampling, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
 import { CRASH_SHADING_WGSL } from './crash-field.ts'
 import { createHuskMaterialDefaults, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
@@ -1679,7 +1679,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       writeLitViewProj(prevVp, prevEye, pv, input.prevAspect ?? aspect, NEAR, FAR)
     } else prevVp.set(vp)
     words.set(vp, 0); words.set(prevVp, 32)
-    words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = Math.log2(input.temporal?.textureScale ?? 1); words[67] = 0
+    writeLitSampling(words, input)
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04

@@ -1102,6 +1102,12 @@ fn evalScene(px: vec2i) -> FragData {
     fd.z = 22.0;
     fd.face = 3u;
     fd.planeCoord = 42;
+    // The right half crosses shallow, alternating voxel faces at the tile
+    // edges. Jitter changes which face is closest without revealing a wall.
+    if (px.x >= i32(pu.size.x * 0.5)) {
+      fd.face = select(1u, 3u, (cx ^ cy) == 0);
+      fd.planeCoord = 42 + cx;
+    }
     fd.vel = vec2f(0.0);
   }
   return fd;
@@ -1562,6 +1568,7 @@ struct DvOut {
       if (f >= 12) checkerSnaps.push(await readRgba16f(taaJitterChecker.texture))
     }
     const jitterCheckerPath = taaJitterChecker.stats().path
+    let faceEdgeDiff = 0, faceEdgeCount = 0
     let checkerMeanDiff = 0, checkerMaxDiff = 0, checkerEdgeMean = 0, checkerEdgeN = 0, checkerN = 0
     for (let k = 0; k < checkerSnaps.length - 1; k++) {
       const a = checkerSnaps[k], b = checkerSnaps[k + 1]
@@ -1575,12 +1582,16 @@ struct DvOut {
           const il = (y * OUT_W + (x - 1)) * 4, ir = (y * OUT_W + (x + 1)) * 4
           const iu = ((y - 1) * OUT_W + x) * 4, id = ((y + 1) * OUT_W + x) * 4
           const grad = Math.max(Math.abs(a[i] - a[il]), Math.abs(a[i] - a[ir]), Math.abs(a[i] - a[iu]), Math.abs(a[i] - a[id]))
-          if (grad > 0.08) { checkerEdgeMean += d; checkerEdgeN++ }
+          if (grad > 0.08) {
+            if (x < OUT_W / 2) { checkerEdgeMean += d; checkerEdgeN++ }
+            else { faceEdgeDiff += d; faceEdgeCount++ }
+          }
         }
       }
     }
     checkerMeanDiff /= Math.max(1, checkerN)
     checkerEdgeMean /= Math.max(1, checkerEdgeN)
+    faceEdgeDiff /= Math.max(1, faceEdgeCount)
     taaJitterChecker.destroy()
 
     pColorTex.destroy()
@@ -1794,7 +1805,7 @@ struct DvOut {
         phoneDepthHistory: phoneStats.depthHistory,
         phoneReallocs: phoneStats.reallocs,
       },
-      test8: { planeYesErr, planeNoErr },
+      test8: { planeYesErr, planeNoErr, faceEdgeDiff, faceEdgeCount },
       test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, vfxYesErr, vfxNoErr, vfxLegYesErr, vfxLegNoErr, vfxBgDiff, vfxNonFinite, vfxReallocs, internalReactStable, intActiveErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
       test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost },
@@ -1822,7 +1833,7 @@ struct DvOut {
 
   const t2 = report.test2
   check(
-    t2.motionRmseTaa < t2.motionRmseBilin && t2.motionBoxRmseTaa < t2.motionBoxRmseBilin,
+    t2.motionRmseTaa < t2.motionRmseBilin && t2.motionBoxRmseTaa < t2.motionBoxRmseBilin * (2 / 3),
     `Test 2 (motion tracking): frame 12 RMSE ${t2.motionRmseTaa.toFixed(4)} vs bilinear ${t2.motionRmseBilin.toFixed(4)}; moving box ${t2.motionBoxRmseTaa.toFixed(4)} vs bilinear ${t2.motionBoxRmseBilin.toFixed(4)}`,
   )
   check(
@@ -1875,6 +1886,10 @@ struct DvOut {
   check(
     t8.planeYesErr < 0.08 && t8.planeYesErr < t8.planeNoErr * 0.65,
     `Test 8 (voxel plane-ID same-depth disocclusion): with vis0/vis1 err=${t8.planeYesErr.toFixed(4)} vs depth-only err=${t8.planeNoErr.toFixed(4)}`,
+  )
+  check(
+    t8.faceEdgeCount > 1000 && t8.faceEdgeDiff < 0.015,
+    `Test 8b (stationary voxel edges): ${t8.faceEdgeCount} edges, mean frame change ${t8.faceEdgeDiff.toFixed(4)}`,
   )
   const t9 = report.test9
   check(
