@@ -82,3 +82,16 @@ export function checkMovement(before, after, indices, mmPerUnit) {
   }
   return { moved, maxMm: peak, rmsMm: Math.sqrt(total * 3 / before.length) }
 }
+
+// A broad, measured defect can reject the generated source immediately.
+// Sparse data is inconclusive. The precise lip solver in wells.py still runs.
+export function rejectPanels(screen) {
+  const defects = []
+  if (screen.pairedCells >= 100 && (screen.asymmetryP95Cells > 1 || screen.unmatchedShare > .02)) defects.push('asymmetric sides')
+  if (screen.panelSamples >= 100 && screen.lumpP99Cells > .5) defects.push('panel lumps above 12.5 mm')
+  for (const end of ['front', 'rear']) {
+    const pair = screen.arches.filter(a => a.name.endsWith('-' + end))
+    if (pair.length === 2 && pair.every(a => a.measured && a.raisedCells < 16)) defects.push('closed ' + end + ' wheel arches')
+  }
+  if (defects.length) throw new Error('Source mesh failed before assembly: ' + defects.join(', '))
+}

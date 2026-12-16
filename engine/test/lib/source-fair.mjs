@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { bodyData, fairSourceGlb, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, thinProtrusions, verifiedFair, writeGlb } from '../../sf/source-fair.mjs'
-import { checkMovement, scanPanels } from '../../sf/fair-shape.mjs'
+import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.mjs'
 import { filterSource } from '../../sf/fair-native.mjs'
 import { writePng } from '../../sf/detail.mjs'
 
@@ -96,6 +96,11 @@ function screen({ skew = 0, lump = 0, closed = false } = {}) {
   return scanPanels(points, [180, 50, 90])
 }
 assert.deepEqual(screen().warnings, [])
+assert.doesNotThrow(() => rejectPanels(screen()))
+assert.throws(() => rejectPanels(screen({ skew: 2 })), /asymmetric/)
+assert.throws(() => rejectPanels(screen({ lump: 1 })), /lumps/)
+assert.throws(() => rejectPanels(screen({ closed: true })), /closed front/)
+assert.doesNotThrow(() => rejectPanels(scanPanels([], [180, 50, 90])))
 assert.match(screen({ skew: 2 }).warnings.join(), /asymmetric/)
 assert.match(screen({ lump: 1 }).warnings.join(), /lumps/)
 assert.equal(screen({ closed: true }).warnings.filter((w) => w.includes('closed')).length, 4)

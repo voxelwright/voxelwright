@@ -70,8 +70,12 @@ def bake_tiles(low, T, B, hs, hnf, W, H, pool):
     lpf = low['pos'][li].astype(np.float32); lnf = low['nrm'][li].astype(np.float32)
     Tf = T[li].astype(np.float32); Bf = B[li].astype(np.float32)
     us = o3d.t.geometry.RaycastingScene(); us.add_triangles(O(np.c_[luv, np.zeros(len(luv))].astype(np.float32)), O(li.astype(np.uint32)))
-    # Embree builds its acceleration structures on the first query, before workers can enter.
-    for sc in (us, hs): sc.cast_rays(O(np.array([[0, 0, 1, 0, 0, -1]], np.float32)))
+    # Build the two acceleration structures independently. Only the UV scene
+    # is needed to find texels. Finish committing the high scene before any
+    # threads can cast against it concurrently.
+    ray = O(np.array([[0, 0, 1, 0, 0, -1]], np.float32))
+    high_ready = pool.submit(hs.cast_rays, ray)
+    us.cast_rays(ray)
     def slices(n):
         return (slice(k, min(k + 131072, n)) for k in range(0, n, 131072))
     def weights(bb):
@@ -90,6 +94,14 @@ def bake_tiles(low, T, B, hs, hnf, W, H, pool):
         return hit + sl.start, tri, w
     at, tri, w = [np.concatenate(items) for items in zip(*pool.map(centre, slices(W * H)))]
     if not len(at): sys.exit(f'normalbake: no texel centre of the {W}x{H} map falls on a triangle of the UV layout')
+    high_ready.result()
+    cv = np.zeros(H * W, bool); cv[at] = True; cv = cv.reshape(H, W)
+    def padding():
+        expanded = ndimage.binary_dilation(cv, np.ones((3, 3), bool))
+        border = np.flatnonzero(expanded & ~cv)
+        nearest = ndimage.distance_transform_edt(~expanded, return_distances=False, return_indices=True)
+        return border, nearest
+    gutter = pool.submit(padding)
     def high_pts(X, N):
         best = np.full(len(X), np.inf, np.float32)
         result = np.empty_like(N)
@@ -129,7 +141,7 @@ def bake_tiles(low, T, B, hs, hnf, W, H, pool):
     # Where the high normal turns fast (gaps, creases, trim edges) a texel's normal is the mean of the high normals over its footprint
     # (SS x SS points on the centre's UV chart), not the one under its centre: a gap narrower than a texel, point-sampled,
     # lands on one wall or the other from texel to texel, and filtered it draws a row of beads. Elsewhere one sample is the mean.
-    G = np.zeros((H * W, 3), np.float32); G[at] = Hn; G = G.reshape(H, W, 3); cv = np.zeros(H * W, bool); cv[at] = True; cv = cv.reshape(H, W)
+    G = np.zeros((H * W, 3), np.float32); G[at] = Hn; G = G.reshape(H, W, 3)
     c = np.float32(np.cos(np.radians(EDGE_DEG))); edge = np.zeros((H, W), bool)
     for A, Bq in (((slice(1, None), slice(None)), (slice(None, -1), slice(None))), ((slice(None), slice(1, None)), (slice(None), slice(None, -1)))):
         e = cv[A] & cv[Bq] & (np.einsum('ijk,ijk->ij', G[A], G[Bq]) < c); edge[A] |= e; edge[Bq] |= e
@@ -161,9 +173,7 @@ def bake_tiles(low, T, B, hs, hnf, W, H, pool):
     # 1-ring UV chart border gutter texels (~cv adjacent to cv): bilinear filtering along UV chart seams (which xatlas places on creases
     # and arch edges) reads one texel outside the chart. Nearest-neighbour gutter copy repeats interior normals and draws bright loops
     # along creases (#976); instead, extrapolate the closest chart-edge point along its triangle's tangent plane onto the high mesh.
-    border = ndimage.binary_dilation(cv, np.ones((3, 3), bool)) & ~cv
-    bat = np.nonzero(border.ravel())[0]
-    cov2 = cv.copy()
+    bat, (iy, ix) = gutter.result()
     if len(bat):
         bpx = ((bat % W).astype(np.float32) + 0.5) / W; bpy = ((bat // W).astype(np.float32) + 0.5) / H
         cp = us.compute_closest_points(O(np.c_[bpx, bpy, np.zeros(len(bat), np.float32)]))
@@ -181,23 +191,23 @@ def bake_tiles(low, T, B, hs, hnf, W, H, pool):
         dlen = np.sqrt(np.einsum('ij,ij->i', dX, dX))
         dX *= np.minimum(1.0, 0.002 / np.maximum(dlen, 1e-9)).astype(np.float32)[:, None]
         Hnb, _ = high_pts(at3(lpf, bf, bw) + dX, unit(at3(lnf, bf, bw)))
-        img[bat] = solve_tn(bf, bw, Hnb); cov2.ravel()[bat] = True
+        img[bat] = solve_tn(bf, bw, Hnb)
     img = img.reshape(H, W, 3)
-    iy, ix = ndimage.distance_transform_edt(~cov2, return_distances=False, return_indices=True)
     return img[iy, ix], cv, float(used_miss.mean()), float(fast.mean())
 
 def main(lowp, highp, outp, only=None):
     t0 = time.time(); ph = {}; last = [t0]
     def mark(k): now = time.time(); ph[k] = round(now - last[0], 2); last[0] = now
     J, Bn = glbw.load(lowp); parts = glbx.read(lowp, images=False)
-    hparts = glbx.read(highp, images=False)
+    hparts = glbx.read(highp, images=False, compact=True)
     hp_l, hix_l, hn_l = [], [], []; voff = 0
     for p in hparts:
-        hp_l.append(p['pos'].astype(np.float32)); hix_l.append(p['idx'].astype(np.int64) + voff)
-        hn_l.append(unit(p['nrm'].astype(np.float32)) if 'nrm' in p else np.zeros((len(p['pos']), 3), np.float32))
+        hp_l.append(p['pos']); hix_l.append(p['idx'] + voff if voff else p['idx'])
+        hn_l.append(unit(p['nrm']) if 'nrm' in p else np.zeros((len(p['pos']), 3), np.float32))
         voff += len(p['pos'])
-    hp = np.concatenate(hp_l); hix = np.concatenate(hix_l); hn = np.concatenate(hn_l)
-    hs = o3d.t.geometry.RaycastingScene(); hs.add_triangles(O(hp), O(hix.astype(np.uint32))); hnf = hn[hix]
+    hp, hix, hn = [ls[0] if len(ls) == 1 else np.concatenate(ls) for ls in (hp_l, hix_l, hn_l)]
+    hs = o3d.t.geometry.RaycastingScene(); hs.add_triangles(O(hp), O(hix)); hnf = hn[hix]
+    del hparts, hp_l, hix_l, hn_l, hp, hix, hn, p
     allp = np.concatenate([p['pos'] for p in parts]); mm = float(os.environ['CAR_MM']) / float(np.ptp(allp[:, 0])); mark('load')   # source units -> mm
     raw = outp.endswith('.npy')
     if raw and only != {'outside'}: sys.exit('normalbake: raw map requires --parts outside')

@@ -11,6 +11,7 @@
     "reduce": "fast (default, panel atlas on uncut), xatlas (uncut), or blender (twomesh)"
   },
   "optionalInputs": {
+    "scene": "boot the whole workbench for diagnosis (--render scene)",
     "game": "capture the two actual game packs instead of Cycles (--render packed, uncut)",
     "baseline": "a one-mesh copy of the car (.glb): the main gate's holes row counts only holes this copy does not have",
     "sheetWithGlass": "the sheet's views with glass (front, rear, left, right .png)",
@@ -113,7 +114,7 @@
       "outputs": ["{work}/car-packed.glb"]
     },
     {
-      "name": "pack", "routes": ["uncut"], "tool": "blender", "program": "pack.py",
+      "name": "pack", "routes": ["uncut"], "tool": "python", "program": "pack.py",
       "args": ["--outside-only", "{work}", "{work}/car-packed.glb"],
       "inputs": ["{work}/outside.glb"],
       "outputs": ["{work}/car-packed.glb"]
@@ -154,9 +155,9 @@
       "outputs": ["{work}/car-masked.glb"]
     },
     {
-      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py", "badge.py", "furnish.mjs", "../interior-kit.mjs"],
+      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py", "badge.py", "furnish.mjs", "../interior-kit.mjs", "archetype.py", "doorline.py", "interiorgate.py"],
       "when": "keyViews",
-      "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json"],
+      "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json", "--archetype", "auto", "--door-outline"],
       "inputs": ["{work}/car-masked.glb", "{work}/wheels.json"],
       "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"],
       "optional": [{ "when": "badge", "args": ["--badge", "{badge}"], "inputs": ["{badge}"] }]
@@ -232,16 +233,16 @@
       "outputs": ["{work}/pics/car-side.png", "{work}/pics/car-front34.png", "{work}/pics/car-rear34.png", "{work}/pics/car-front.png", "{work}/pics/car-rear.png", "{work}/pics/car-rearlow.png", "{work}/pics/car-reartop.png", "{work}/pics/car-screenbase.png", "{work}/pics/car-screen.png", "{work}/pics/car-quarter.png", "{work}/pics/car-wheel.png", "{work}/pics/car-wheelrear.png", "{work}/pics/car-handle.png", "{work}/pics/car-trim.png", "{work}/pics/car-panel.png"]
     },
     {
-      "name": "wheelpack", "routes": ["twomesh"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
+      "name": "wheelpack", "routes": ["twomesh"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py", "wheel_trace.py"],
       "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{work}/views", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
       "inputs": ["{work}/views/left.png", "{work}/views/right.png"],
       "outputs": ["{out}/wheel.json"]
     },
     {
-      "name": "wheelpack", "routes": ["uncut"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
+      "name": "wheelpack", "routes": ["uncut"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py", "wheel_trace.py"],
       "when": "refViews",
-      "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{refViews}", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
-      "inputs": ["{refViews}"],
+      "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{refViews}", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback", "--wheels", "{work}/wheels.json"],
+      "inputs": ["{refViews}", "{work}/wheels.json"],
       "outputs": ["{out}/wheel.json"]
     },
     {
@@ -266,10 +267,10 @@
     },
     {
       "name": "game", "routes": ["uncut"], "when": "game", "tool": "node", "program": "game.mjs",
-      "uses": ["review-browser.mjs", "../husk-pack.mjs", "../husk-read.mjs", "../factory-car.mjs", "../husk-bindings.mjs", "../husk-windows.mjs", "../oracle-diff.mjs", "../chassis.mjs", "../normal-carry.mjs", "../trim-settle.mjs", "../detail.mjs", "../packed-review.mjs", "../../page/husk-car.ts", "../../page/husk-view.ts", "../../page/husk-materials.ts", "../../page/hero-limits.mjs", "../../page/wheel-pack.ts", "../../page/workbench.ts", "../../page/workbench-lights.ts", "../../test/kit.mjs", "../../../games/voxels-world/places/sf/main/stage-boot.ts"],
+      "uses": ["review-browser.mjs", "studio.mjs", "../../page/core.wasm", "../husk-pack.mjs", "../husk-read.mjs", "../factory-car.mjs", "../husk-bindings.mjs", "../husk-windows.mjs", "../oracle-diff.mjs", "../chassis.mjs", "../normal-carry.mjs", "../trim-settle.mjs", "../detail.mjs", "../packed-review.mjs", "../../page/husk-car.ts", "../../page/husk-view.ts", "../../page/husk-materials.ts", "../../page/hero-limits.mjs", "../../page/wheel-pack.ts", "../../page/workbench.ts", "../../page/workbench-lights.ts", "../../probe/gpu.ts", "../../page/workbench-knobs.ts", "../../page/tube-lights.ts", "../../page/march/globals.ts", "../../page/march/config.ts", "../../page/lights.ts", "../../page/wheels.ts", "../../page/normal-oct.ts", "../../test/kit.mjs", "../../../games/voxels-world/places/sf/main/stage-boot.ts"],
       "args": ["{out}"],
       "inputs": ["{out}/car.glb", "{out}/car.json", "{out}/car-core.json"],
-      "optional": [{ "when": "refViews", "args": [], "inputs": ["{out}/wheel.json"] }],
+      "optional": [{ "when": "refViews", "args": [], "inputs": ["{out}/wheel.json"] }, { "when": "scene", "args": ["--scene"] }],
       "outputs": ["{out}/game/car.bin", "{out}/game/car.phone.bin", "{out}/game/capture.json",
         "{out}/game/pics/desktop-front34.png", "{out}/game/pics/desktop-front.png", "{out}/game/pics/desktop-right.png", "{out}/game/pics/desktop-rear34.png", "{out}/game/pics/desktop-rear.png", "{out}/game/pics/desktop-left.png", "{out}/game/pics/desktop-repeat.png", "{out}/game/pics/desktop-headlights.png", "{out}/game/pics/desktop-brakes.png", "{out}/game/pics/desktop-open-left.png", "{out}/game/pics/desktop-open-right.png",
         "{out}/game/pics/phone-front34.png", "{out}/game/pics/phone-front.png", "{out}/game/pics/phone-right.png", "{out}/game/pics/phone-rear34.png", "{out}/game/pics/phone-rear.png", "{out}/game/pics/phone-left.png", "{out}/game/pics/phone-repeat.png", "{out}/game/pics/phone-headlights.png", "{out}/game/pics/phone-brakes.png", "{out}/game/pics/phone-open-left.png", "{out}/game/pics/phone-open-right.png"]

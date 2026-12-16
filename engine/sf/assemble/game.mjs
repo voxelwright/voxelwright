@@ -1,8 +1,11 @@
-// Assemble the two HSK1 variants once. Warm the real workbench in parallel,
-// show exactly those bytes, and capture its WebGPU canvas after submission.
-//   node engine/sf/assemble/game.mjs <assembly output> [--existing]
+// Assemble both HSK1 variants while starting the browser. Draw the isolated
+// workbench vehicle pass by default or the full workbench scene for diagnosis.
+//   node engine/sf/assemble/game.mjs <assembly output> [--existing] [--scene]
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,10 +25,55 @@ function build(out, game, signal) {
   })
 }
 
+// Keep full-resolution PNGs off the debugging protocol (it base64-encodes
+// every intercepted request). Only this run's loopback page may submit, once
+// per known pose. Never expose an upload endpoint in the game server.
+export async function collectFrames(origin, save) {
+  const pending = new Set(pictures), key = '/' + randomUUID() + '/'
+  const server = createServer(async (req, res) => {
+    const name = req.url.slice(key.length)
+    const size = Number(req.headers['content-length'])
+    if (req.method !== 'POST' || req.headers.origin !== origin || !req.url.startsWith(key) ||
+        !(size > 0 && size <= 12 * 1024 * 1024) || !pending.delete(name)) {
+      res.writeHead(403).end()
+      return
+    }
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    try {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const png = Buffer.concat(chunks)
+      if (png.length !== size || png.readUInt32BE(0) !== 0x89504e47) throw new Error('Invalid frame')
+      save(name, png)
+      res.writeHead(204).end()
+    } catch {
+      pending.add(name)
+      res.writeHead(400).end()
+    }
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return {
+    url: 'http://127.0.0.1:' + server.address().port + key,
+    pending,
+    stop() { server.close(); server.closeAllConnections() },
+  }
+}
+
+// [name, camera relative to span, driver angle, passenger angle, lamps, rig yaw]
+const poses = [
+  ['front34', .86, .23, .82], ['repeat', .86, .23, .82],
+  ['front', .99, .08, 0], ['headlights', .99, .08, 0, 0, 0, 1],
+  ['right', 0, .12, 1.22], ['open-right', 0, .12, 1.22, 0, 1.03],
+  ['rear34', -.85, .19, -.7, 0, 0, 0, 180],
+  ['rear', -.99, .08, 0, 0, 0, 0, 180], ['brakes', -.99, .08, 0, 0, 0, 1, 180],
+  ['left', 0, .12, -1.22, 0, 0, 0, 180], ['open-left', 0, .12, -1.22, 1.03, 0, 0, 180],
+]
+
 // Evaluated in the game page. The canvas drawing buffer need only be held to
 // the end of this microtask. Allow PNG compression and transfer to overlap
 // the following pose. The collector accepts only the fixed set of file names.
-async function capture(tier) {
+async function capture({ tier, upload, poses }) {
   const w = globalThis.engine.workbench
   const { asset } = w.status()
   if (asset?.renderer !== 'husk' || asset.huskName !== tier || !asset.origin || !asset.boundsM) throw new Error('Wrong active game asset')
@@ -35,7 +83,7 @@ async function capture(tier) {
     at: centre.map((v, i) => v + Math.max(l, 3*h) * [x,y,z][i]),
     lookAt: centre, fov: 31,
   })
-  const saving = []
+  const saving = [], timings = {}, started = performance.now()
   async function shot(name, camera, left = 0, right = 0, lights = 0) {
     if (!w.setHuskDoors(left, right) || !w.setHuskLamps(lights, lights)) throw new Error('No moving door or lamp controls')
     // setCamera applies the pose before its two-frame settling promise. The
@@ -43,15 +91,19 @@ async function capture(tier) {
     const moved = camera ? w.setCamera(camera) : null
     moved?.catch(() => {})
     if (moved) saving.push(moved)
+    if (name === 'front34') await moved
     await new Promise((resolve, reject) => {
       const timeout = setTimeout(() => { stop(); reject(new Error('No rendered frame for ' + name)) }, 10000)
       const stop = engine.watch(() => {
         stop()
         clearTimeout(timeout)
         queueMicrotask(() => {
+          timings[name] = Math.round(performance.now() - started)
           const sent = new Promise(done => c.toBlob(done, 'image/png')).then(async blob => {
             if (!blob) throw new Error('Empty canvas for ' + name)
-            const reply = await fetch('/factory-frame/' + tier + '-' + name + '.png', { method: 'POST', body: blob })
+            const reply = await fetch(upload + tier + '-' + name + '.png', {
+              method: 'POST', body: blob.slice(), signal: AbortSignal.timeout(15000), credentials: 'omit',
+            })
             if (!reply.ok) throw new Error('Could not save ' + name)
           })
           sent.catch(() => {}) // All transfers are joined below.
@@ -62,32 +114,25 @@ async function capture(tier) {
     })
   }
   await w.setLighting({ preset: 'nfs-white', rain: 0, fog: 0, rigYawDeg: 0 })
-  await shot('front34', 'three-quarter')
-  await shot('repeat', null)
-  await shot('front', pose(.99, .08, 0))
-  await shot('headlights', null, 0, 0, 1)
-  await shot('right', pose(0, .12, 1.22))
-  await shot('open-right', null, 0, 1.03)
-  // Keep the illuminated gantry behind the lens at the opposite end too.
-  await w.setLighting({ rigYawDeg: 180 })
-  await shot('rear34', pose(-.85, .19, -.7))
-  await shot('rear', pose(-.99, .08, 0))
-  await shot('brakes', null, 0, 0, 1)
-  await shot('left', pose(0, .12, -1.22))
-  await shot('open-left', null, 1.03, 0)
+  for (const [name, x, y, z, left, right, lamps, yaw] of poses) {
+    if (name === 'rear34') await w.setLighting({ rigYawDeg: yaw })
+    const camera = name === 'front34' ? 'three-quarter' : left || right || lamps || name === 'repeat' ? null : pose(x, y, z)
+    await shot(name, camera, left, right, lamps)
+  }
   await Promise.all(saving)
-  return { width: c.width, height: c.height, name: w.getHuskName() }
+  return { width: c.width, height: c.height, name: w.getHuskName(), timings }
 }
 
-export async function renderGame(out, { existing = false } = {}) {
+export async function renderGame(out, { existing = false, scene = false } = {}) {
   const started = Date.now(), ms = () => Date.now() - started
   const game = join(out, 'game'), pics = join(game, 'pics')
   mkdirSync(pics, { recursive: true })
   const receipt = join(game, 'capture.json')
   rmSync(receipt, { force: true })
-  const hashes = {}, times = {}, images = new Set(pictures)
+  const hashes = {}, times = {}, sizes = {}
   const read = (dir, name) => {
     const bytes = readFileSync(join(dir, name))
+    sizes[name] = bytes.byteLength
     hashes[name] = digest(bytes)
     return bytes
   }
@@ -101,61 +146,85 @@ export async function renderGame(out, { existing = false } = {}) {
   const abort = new AbortController()
   const packing = (existing ? Promise.resolve() : build(out, game, abort.signal)).then(() => { times.packed = ms() })
   packing.catch(() => {})
-  let browser, server
+  let browser, server, collector
   const errors = []
   const close = () => { abort.abort(); void browser?.close().catch(() => {}); server?.stop() }
   process.once('SIGINT', close)
   process.once('SIGTERM', close)
   try {
-    writeFileSync(join(root, 'candidate.json'), read(out, 'car-core.json'))
+    const core = read(out, 'car-core.json')
+    writeFileSync(join(root, 'candidate.json'), core)
     server = await serve('/dev/null', ['--workbench', '--workbench-dir', root])
     browser = await reviewBrowser()
     abort.signal.throwIfAborted()
     const page = browser.context.pages()[0] ?? await browser.context.newPage()
     page.on('pageerror', e => errors.push(e.message))
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)) })
-    await page.route('**/factory-frame/*', async route => {
-      const request = route.request(), name = new URL(request.url()).pathname.split('/').pop()
-      const data = request.postDataBuffer()
-      if (request.method() !== 'POST' || !data?.length || !images.delete(name)) return route.fulfill({ status: 400 })
+    collector = await collectFrames(server.url, (name, data) => {
       writeFileSync(join(pics, name), data)
       hashes[name] = digest(data)
-      return route.fulfill({ status: 204 })
     })
+    await page.route('**/favicon.ico', r => r.fulfill({ status: 204 }))
     if (wheel) {
       const bytes = read(out, 'wheel.bin')
       await page.route('**/page/wheels/' + wheel + '.bin', r => r.fulfill({ body: bytes }))
     }
+    mkdirSync(join(root, 'husk'))
     for (const t of tiers) {
       await page.route('**/workbench/asset/husk/' + t + '.bin*', async route => {
         try {
           await packing
           times[t + 'Requested'] = ms()
-          return route.fulfill({ body: read(game, packs[t]) })
+          writeFileSync(join(root, 'husk', t + '.bin'), read(game, packs[t]))
+          return route.continue()
         } catch (e) { errors.push(e.message); return route.abort() }
       })
     }
-    const url = '/city?stage=workbench&asset=/workbench/asset/candidate.json&husk=desktop&scale=1&adapt=0&headless=1&fly=0&people=0&fire=0&hour=12.5&quality=high'
-    await page.goto(server.url + url, { waitUntil: 'domcontentloaded' })
-    await packing
-    await page.waitForFunction(() => globalThis.engine?.workbench?.getHuskDisplay?.() === true, null, { timeout: 90000 })
-    times.ready = ms()
-    const frames = {}
-    for (const tier of tiers) {
-      if (tier === 'phone' && !await page.evaluate(t => engine.workbench.setHuskDisplay(true, t, true), tier)) throw new Error('Phone pack did not load')
-      await page.waitForFunction(() => engine.workbench.huskWheelsDrawn(), null, { timeout: 20000, polling: 'raf' })
-      frames[tier] = await page.evaluate(capture, tier)
-      if (!hashes[packs[tier]] || frames[tier].name !== tier) throw new Error('Game did not display ' + tier)
-      times[tier] = ms()
+    let frames = {}
+    if (!scene) {
+      const module = readFileSync(new URL('./studio.mjs', import.meta.url))
+      await page.route('**/factory-review.js', r => r.fulfill({ contentType: 'text/javascript', body: module }))
+      await page.goto(server.url + '/workbench/asset/candidate.json')
+      times.ready = ms()
+      const result = page.evaluate(async args => (await import('/factory-review.js')).render(args),
+        { upload: collector.url, wheel, size: JSON.parse(core).size, poses, tiers })
+      result.catch(() => {})
+      let timeout
+      try {
+        await packing
+        frames = await Promise.race([result, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Timed out drawing the game packs')), 60000)
+        })])
+        times.rendered = ms()
+      } finally { clearTimeout(timeout) }
+    } else {
+      const url = '/city?stage=workbench&asset=/workbench/asset/candidate.json&husk=desktop&scale=1&adapt=0&headless=1&fly=0&people=0&fire=0&hour=12.5&quality=high'
+      await page.goto(server.url + url, { waitUntil: 'domcontentloaded' })
+      await packing
+      await page.waitForFunction(() => globalThis.engine?.workbench?.getHuskDisplay?.() === true, null, { timeout: 90000 })
+      times.ready = ms()
+      for (const tier of tiers) {
+        if (tier === 'phone' && !await page.evaluate(t => engine.workbench.setHuskDisplay(true, t, true), tier)) throw new Error('Phone pack did not load')
+        await page.waitForFunction(() => engine.workbench.huskWheelsDrawn(), null, { timeout: 20000, polling: 'raf' })
+        times[tier + 'Loaded'] = ms()
+        frames[tier] = await page.evaluate(capture, { tier, upload: collector.url, poses })
+        times[tier] = ms()
+      }
     }
-    if (images.size) throw new Error('Missing frames: ' + [...images])
+    for (const tier of tiers) {
+      if (!hashes[packs[tier]] || frames[tier]?.name !== tier || (!scene && frames[tier].bytes !== sizes[packs[tier]])) {
+        throw new Error('Game did not display ' + tier)
+      }
+    }
+    if (collector.pending.size) throw new Error('Missing frames: ' + [...collector.pending])
     if (errors.length) throw new Error(errors.join('\n'))
     console.log('Game review (elapsed ms)', times)
-    writeFileSync(receipt, JSON.stringify({ hashes, times, frames }, null, 2) + '\n')
+    writeFileSync(receipt, JSON.stringify({ renderer: scene ? 'workbench' : 'studio', hashes, times, frames }, null, 2) + '\n')
   } finally {
     process.off('SIGINT', close)
     process.off('SIGTERM', close)
     abort.abort()
+    collector?.stop()
     await packing.catch(() => {})
     await browser?.close().catch(() => {})
     server?.stop()
@@ -164,7 +233,7 @@ export async function renderGame(out, { existing = false } = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [out, option] = process.argv.slice(2)
-  if (!out || (option && option !== '--existing')) throw new Error('usage: game.mjs <assembly output> [--existing]')
-  await renderGame(resolve(out), { existing: !!option })
+  const [out, ...options] = process.argv.slice(2)
+  if (!out || options.some(o => !['--existing', '--scene'].includes(o))) throw new Error('usage: game.mjs <assembly output> [--existing] [--scene]')
+  await renderGame(resolve(out), { existing: options.includes('--existing'), scene: options.includes('--scene') })
 }

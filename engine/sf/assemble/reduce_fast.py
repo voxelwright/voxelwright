@@ -53,11 +53,12 @@ def node(script, *args):
     return r.stdout.strip()
 
 # ---- load, split, weld ---------------------------------------------------------------------------------------------------
-m = glbio.read(src, want_image=True)
+image_pool = ThreadPoolExecutor(1)
+m = glbio.read(src, want_image=True, compact=args.tiles, image_pool=image_pool)
 pos, nrm, uv, idx, col = m['pos'], m['nrm'], m['uv'], m['idx'], m['img']
 lab = np.zeros(len(idx), np.uint8) if OUTSIDE_ONLY else np.load(labp)
 assert len(idx) == len(lab), f'face count {len(idx)} != labels {len(lab)}'
-MM = float(os.environ['CAR_MM']) / float(np.ptp(pos, axis=0).max())   # mm per source unit, as reduce.py: the longest side is the car's length
+MM = float(os.environ['CAR_MM']) / float((pos.max(0).astype(np.float64) - pos.min(0)).max())   # longest side in source units
 mark('load')
 if not args.tiles:
     _, first, wid = np.unique(np.round(pos / 1e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True); wid = wid.ravel()   # remove_doubles at 1e-6
@@ -68,7 +69,7 @@ for name, keep, budget, res, want_nrm in (('outside', (0, 2), OUT_TRIS, 2048, Tr
     if args.tiles:
         # All source faces survive the uncut split. Keep their original UVs
         # and indices. Only Node's private copy goes through the weld.
-        hi = dict(pos=pos.astype(np.float32), nrm=nrm.astype(np.float32), uv=uv.astype(np.float32), idx=idx.astype(np.uint32))
+        hi = dict(pos=pos, nrm=nrm, uv=uv, idx=idx)
         for key, suffix in [('pos', 'pos.f32'), ('idx', 'idx.u32'), ('nrm', 'nrm.f32')]:
             hi[key].tofile(f'{tmp}/{name}_w_{suffix}')
         parts[name] = dict(hi=hi, budget=budget, res=res, want_nrm=True, pre=min(3 * budget, len(idx)), high_faces=len(idx))
@@ -392,6 +393,8 @@ def write_glb(name, lp, ln, luv, li, imgs):
         fh.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(B))); fh.write(struct.pack('<II', len(js), 0x4E4F534A)); fh.write(js); fh.write(struct.pack('<II', len(B), 0x004E4942)); fh.write(B)
 
 rep = {'route': 'fast', 'atlas': args.atlas, 'tiles': args.tiles, 'mm_per_unit': MM, 'parts': {}}
+col = col.result()
+image_pool.shutdown()
 parts['outside']['col'] = col
 if 'cabin' in parts: parts['cabin']['col'] = col
 for k, p in parts.items():

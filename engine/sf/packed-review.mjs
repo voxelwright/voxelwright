@@ -46,13 +46,14 @@ export function compare(a, b, mode = 'pair') {
       // unmatched patch, and allow a 2 px shift when tracking bright strips.
       const highlight = A[i+1] > 165 && A[i] > 110 && A[i+2] > 110
       if (highlight) ++highlights
-      const dark = ma > 100 && mb < 50 && ma - mb > 80
+      const dark = Math.max(ma, mb) > 100 && Math.min(ma, mb) < 50 && Math.abs(ma - mb) > 80
       if (!dark && !highlight) continue
-      if (highlight && B[i+1] >= A[i+1] - 70) continue
-      let max = 0, min = ma
+      if (!dark && B[i+1] >= A[i+1] - 70) continue
+      const lighter = ma > mb ? A : B
+      let max = 0, min = Math.max(ma, mb)
       for (let yy = y-2; yy <= y+2; yy++) for (let j = (yy*w+x-2)*4; j <= (yy*w+x+2)*4; j += 4) {
         max = Math.max(max, B[j+1])
-        min = Math.min(min, Math.max(A[j], A[j+1], A[j+2]))
+        if (dark) min = Math.min(min, Math.max(lighter[j], lighter[j+1], lighter[j+2]))
       }
       if (highlight && max < A[i+1] - 70) ++lost
       if (dark && min > 100) holes[p] = 1

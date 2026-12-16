@@ -117,7 +117,7 @@ export function readPng16(bytes) {
 }
 
 /** RGBA as a PNG, each row filtered the way that leaves it smallest. */
-export function writePng(width, height, data) {
+export function writePng(width, height, data, level = 9) {
   const stride = width * 4, raw = Buffer.alloc((stride + 1) * height), tries = [0, 1, 2, 3, 4].map(() => new Uint8Array(stride))
   for (let y = 0; y < height; y++) {
     const row = data.subarray(y * stride, (y + 1) * stride), up = y ? data.subarray((y - 1) * stride, y * stride) : null, sums = [0, 0, 0, 0, 0]
@@ -139,7 +139,7 @@ export function writePng(width, height, data) {
   }
   const head = Buffer.alloc(13)
   head.writeUInt32BE(width, 0); head.writeUInt32BE(height, 4); head[8] = 8; head[9] = 6
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))])
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level })), chunk('IEND', Buffer.alloc(0))])
 }
 
 // ── The five views of a sheet ──

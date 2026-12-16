@@ -329,7 +329,7 @@ function downsamplePng(pngBytes, maxSize, mode, decode = readPng) {
   const { width, height } = pngDimensions(pngBytes)
   if (width <= maxSize && height <= maxSize) return pngBytes
   const resized = downsampleRgba(decode(pngBytes), maxSize, mode)
-  return new Uint8Array(writePng(resized.width, resized.height, resized.data))
+  return new Uint8Array(writePng(resized.width, resized.height, resized.data, 2))
 }
 
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */

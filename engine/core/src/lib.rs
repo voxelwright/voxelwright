@@ -11,6 +11,8 @@ pub mod acoustics;
 pub mod arch;
 #[cfg(feature = "offline-tools")]
 pub mod bake;
+#[cfg(feature = "offline-tools")]
+mod car_normals;
 pub mod ballistics;
 pub mod bay;
 pub mod beams;

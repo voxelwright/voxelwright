@@ -35,7 +35,7 @@ const hashCache = new Map()
 /** The content hash of a file or of every file under a folder (bytecode caches left out). */
 export function contentHash(path) {
   const st = statSync(path)
-  const tag = `${st.mtimeMs}:${st.size}`
+  const tag = `${st.ino}:${st.ctimeMs}:${st.mtimeMs}:${st.size}`
   const hit = hashCache.get(path)
   if (hit?.tag === tag && !st.isDirectory()) return hit.hash
   const h = createHash('sha256')
@@ -163,6 +163,12 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   }
 
   const outputsExist = (job, node) => Object.values(node.out).every((p) => existsSync(join(nodeDir(job, node.id), p)))
+  function outputHash(job, node) {
+    const dir = nodeDir(job, node.id)
+    const h = createHash('sha256')
+    for (const p of Object.values(node.out)) h.update(p).update(contentHash(join(dir, p)))
+    return h.digest('hex')
+  }
 
   /**
    * A job's status from its steps: running while a step runs or can start; failed when a step failed and nothing
@@ -256,15 +262,22 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
           }
           try { child.kill(sig) } catch {}
         }
-        const onAbort = () => killGroup('SIGTERM')
+        let timedOut = false, force
+        const onAbort = () => {
+          if (force) return
+          killGroup('SIGTERM')
+          // Allow the assembler to drain its own detached worker groups
+          // before ending it. A retry cannot start until the child closes.
+          force = setTimeout(() => killGroup('SIGKILL'), node.assembler ? 5000 : 3000)
+        }
         const cleanup = () => {
           clearTimeout(limit)
+          clearTimeout(force)
           signal.removeEventListener('abort', onAbort)
         }
         const limit = setTimeout(() => {
-          cleanup()
-          killGroup('SIGTERM')
-          rej(new Error(`still running after ${node.timeoutMin ?? 60} min; stopped`))
+          timedOut = true
+          onAbort()
         }, (node.timeoutMin ?? 60) * 60_000)
         if (signal.aborted) {
           onAbort()
@@ -272,7 +285,11 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
           signal.addEventListener('abort', onAbort, { once: true })
         }
         child.on('error', (e) => { cleanup(); rej(e) })
-        child.on('exit', (c, sig) => { cleanup(); res(c ?? sig) })
+        child.once('close', (c, sig) => {
+          cleanup()
+          if (timedOut) rej(new Error(`still running after ${node.timeoutMin ?? 60} min; stopped`))
+          else res(c ?? sig)
+        })
       })
     } finally {
       closeSync(fd)
@@ -398,7 +415,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       if (!mine()) return
       const missing = Object.values(node.out).filter((p) => !existsSync(join(dir, p)))
       if (missing.length) throw new Error(`finished but did not write ${missing.join(', ')}`)
-      Object.assign(st, { status: 'done', lastKey: key, ended: iso(), ms: (st.ms && resume ? st.ms : 0) + Date.now() - t0 })
+      Object.assign(st, { status: 'done', lastKey: key, outputHash: outputHash(job, node), ended: iso(), ms: (st.ms && resume ? st.ms : 0) + Date.now() - t0 })
       log(job, `${node.id}: done in ${Math.round((Date.now() - t0) / 1000)} s${st.cost ? `, $${st.cost.toFixed(2)}` : ''}`)
       if (node.saves === 'brandBadge' && job.inputs.brand && !job.inputs.brand.badge) {
         const b = store.addBrand({ name: job.inputs.brand.name, badgeFile: join(dir, node.out.image) })
@@ -452,10 +469,21 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
             try { key = keyOf(job, node) } catch (e) {
               Object.assign(st, { status: 'failed', error: `could not read its inputs: ${e.message}` }); changed = true; continue
             }
-            if (st.lastKey === key && outputsExist(job, node)) {
-              Object.assign(st, { status: 'done', key, reused: true }); changed = true
-              log(job, `${node.id}: unchanged, reused`)
-              continue
+            if (st.lastKey === key) {
+              // Do not silently reuse a truncated take or pay to replace
+              // one. A known remote request may still be downloaded again.
+              let hash
+              try { hash = outputHash(job, node) } catch { /* incomplete */ }
+              if (hash && (!st.outputHash || st.outputHash === hash)) {
+                Object.assign(st, { status: 'done', key, reused: true, outputHash: hash }); changed = true
+                log(job, `${node.id}: unchanged, reused`)
+                continue
+              }
+              if (node.kind !== 'program' && node.provider !== 'import' && !live(st, key)) {
+                Object.assign(st, { status: 'failed', reused: false, error: 'The saved file changed or is missing. Restore it, drop in a file, or explicitly start a new take from this step.' })
+                changed = true
+                continue
+              }
             }
             st.reused = false
             if (node.provider === 'import') {
@@ -643,7 +671,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     copyFileSync(src, join(dir, node.kind === 'image' ? node.out.image : node.out.glb))
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ imported: uploadId, by }, null, 1))
     const key = keyOf(job, node)
-    Object.assign(st, { status: 'done', key, lastKey: key, ended: iso(), imported: uploadId, cost: null, error: null, remote: null, unsure: null })
+    Object.assign(st, { status: 'done', key, lastKey: key, outputHash: outputHash(job, node), ended: iso(), imported: uploadId, cost: null, error: null, remote: null, unsure: null })
     const inputs = inputsOf(job)
     for (const d of downstreamOf(job, nodeId)) if (d !== nodeId && job.nodes[d].status !== 'skipped') job.nodes[d].status = job.nodes[d].unsure ? 'failed' : whenHolds(nodeOf(job, d), inputs) ? 'pending' : 'skipped'
     if (job.status === 'cancelled' || job.status === 'failed' || job.status === 'review') job.status = 'queued'
@@ -768,6 +796,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const name = `review-${slug(job.title, 24) || 'car'}-${job.id.slice(-4)}`
     mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
     copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(config.workbenchDir, 'husk', `${name}.bin`))
+    if (pack.out.phone) copyFileSync(join(nodeDir(job, pack.id), pack.out.phone), join(config.workbenchDir, 'husk', `${name}.phone.bin`))
     const coreSrc = asm?.out?.core ? join(nodeDir(job, asm.id), asm.out.core) : null
     const hasCore = Boolean(coreSrc && existsSync(coreSrc))
     if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))

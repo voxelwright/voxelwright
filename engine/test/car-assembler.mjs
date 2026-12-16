@@ -182,6 +182,8 @@ console.log('  ok   only the views node reads the source views; a node reading t
   console.log('  ok   bounded parallel execution joins producers, drains failures and rejects stale, partial and missing results')
 }
 
+await (await import('./lib/packed-review.mjs')).checkPackedReview()
+
 if (noPython) {
   console.log('  skip selftest.py (--no-python): Python wheel, closed-body, lamp, and uncut self-tests did not run')
 } else {
@@ -198,10 +200,12 @@ if (noPython) {
     )
     process.exit(1)
   }
-  const r = spawnSync(python, ['-I', '-B', new URL('../sf/assemble/selftest.py', import.meta.url).pathname], { encoding: 'utf8' })
-  if (r.stdout.trim()) process.stdout.write(r.stdout.trimEnd().replace(/^/gm, '  ') + '\n')
-  if (r.error || r.status !== 0) {
-    console.error(`car-assembler: selftest.py failed (${r.error ? r.error.message : `exit ${r.status}`})\n${r.stderr}`)
-    process.exit(1)
+  for (const file of ['selftest.py', 'detailtest.py']) {
+    const r = spawnSync(python, ['-I', '-B', new URL(`../sf/assemble/${file}`, import.meta.url).pathname], { encoding: 'utf8' })
+    if (r.stdout.trim()) process.stdout.write(r.stdout.trimEnd().replace(/^/gm, '  ') + '\n')
+    if (r.error || r.status !== 0) {
+      console.error(`car-assembler: ${file} failed (${r.error ? r.error.message : `exit ${r.status}`})\n${r.stderr}`)
+      process.exit(1)
+    }
   }
 }

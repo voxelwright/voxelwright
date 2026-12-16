@@ -16,7 +16,7 @@ def _quat_mat(q):
                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
-def read(path, images=True, *, normal_maps=True, colours=True):
+def read(path, images=True, *, normal_maps=True, colours=True, compact=False):
     b = open(path, 'rb').read(); off = 12; J = B = None
     while off < len(b):
         ln, ty = struct.unpack_from('<II', b, off)
@@ -52,13 +52,18 @@ def read(path, images=True, *, normal_maps=True, colours=True):
         neg_det = np.linalg.det(M) < 0
         for p in J['meshes'][node['mesh']]['primitives']:
             at = p['attributes']; mat = J['materials'][p['material']] if 'material' in p else {}
-            pos = acc(at['POSITION']).astype(np.float64) @ M.T + t
-            idx = acc(p['indices']).reshape(-1, 3).astype(np.int64)
+            pos = acc(at['POSITION'])
+            if not compact or not (np.array_equal(M, np.eye(3)) and np.all(t == 0)):
+                pos = pos.astype(np.float64) @ M.T + t
+            idx = acc(p['indices']).reshape(-1, 3).astype(np.uint32 if compact else np.int64, copy=not compact)
             if neg_det: idx = idx[:, [0, 2, 1]]
             part = {'name': node.get('name', ''), 'pos': pos, 'idx': idx}
             if 'NORMAL' in at:
                 n = acc(at['NORMAL']).astype(np.float64) @ np.linalg.inv(M); part['nrm'] = n / np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
-            if 'TEXCOORD_0' in at: part['uv'] = acc(at['TEXCOORD_0']).astype(np.float64)
+            if 'TEXCOORD_0' in at: part['uv'] = acc(at['TEXCOORD_0']).astype(np.float32 if compact else np.float64, copy=not compact)
+            if compact:
+                for field in ('pos', 'nrm'):
+                    if field in part: part[field] = part[field].astype(np.float32, copy=False)
             pbr = mat.get('pbrMetallicRoughness', {})
             part['col'] = image(pbr.get('baseColorTexture')) if colours else None; part['colf'] = np.array(pbr.get('baseColorFactor', [1, 1, 1, 1]))
             part['nmap'] = image(mat.get('normalTexture')) if normal_maps else None

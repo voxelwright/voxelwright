@@ -207,7 +207,7 @@ const OPTIONS = {
   to: { type: 'string', description: 'stop after this node' },
   only: { type: 'string', description: 'run only these nodes (comma-separated)' },
   jobs: { type: 'string', description: 'maximum concurrent stages (1 for serial execution)' },
-  render: { type: 'string', description: 'cycles (standalone) or packed (the factory reviews the exported packs)' },
+  render: { type: 'string', description: 'cycles (standalone), packed (vehicle pass) or scene (whole workbench)' },
   force: { type: 'boolean', description: 'run the chosen nodes even when their outputs are fresh' },
   list: { type: 'boolean', description: 'print the nodes and exit' },
   python: { type: 'string', description: 'the venv Python (else VW_ASSEMBLE_PYTHON, else ~/.village/engine/assemble/venv/bin/python)' },
@@ -273,7 +273,7 @@ export async function runStage(r, work, env, signal) {
 async function main() {
   const { values: o } = parseArgs({ options: OPTIONS, strict: true })
   const jobs = Number(o.jobs ?? Math.min(4, Math.max(1, Math.floor(Math.min(availableParallelism() / 4, totalmem() / (4 * 1024 ** 3))))))
-  if (o.render && !['cycles', 'packed'].includes(o.render)) throw new Error('--render requires cycles or packed')
+  if (o.render && !['cycles', 'packed', 'scene'].includes(o.render)) throw new Error('--render requires cycles, packed or scene')
   const list = loadList()
   const faults = listFaults(list)
   if (faults.length) throw new Error(`nodes.json does not hold:\n  ${faults.join('\n  ')}`)
@@ -321,9 +321,10 @@ async function main() {
     if (!existsSync(p)) throw new Error(`--${k} ${p} does not exist`)
     vals[camel(k)] = p
   }
-  if (o.render === 'packed') {
-    if (route !== 'uncut') throw new Error('--render packed requires the uncut route')
+  if (o.render && o.render !== 'cycles') {
+    if (route !== 'uncut') throw new Error('packed and scene renderers require the uncut route')
     vals.game = true
+    vals.scene = o.render === 'scene'
   }
   if (route === 'uncut') vals.keyMeshViews ??= vals.views   // the views the body was made from are the views --views names
   // #1373: the factory hands the job's brand over in VW_BADGE; only the uncut route has the badge node, so another route skips it.
@@ -360,7 +361,7 @@ async function main() {
   const env = { ...process.env, CAR_MM: String(lengthMm), VW_NODE: process.execPath, OPENBLAS_NUM_THREADS: '1', MKL_NUM_THREADS: '1' }
   const t0 = Date.now()
   const tasks = nodes.flatMap((node, i) => {
-    if (i < from || i > to || (only && !only.has(node.name)) || (node.name === 'render' && o.render === 'packed')) return []
+    if (i < from || i > to || (only && !only.has(node.name)) || (node.name === 'render' && vals.game)) return []
     const r = resolveNode(node, vals, tools)
     return r ? [r] : []
   })

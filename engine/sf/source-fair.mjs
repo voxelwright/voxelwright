@@ -22,7 +22,7 @@
 //   node engine/sf/source-fair.mjs --id patrol                       (input, output and options from the registry)
 //   node engine/sf/source-fair.mjs <in.glb> --out <out.glb> [--long 191 --fit-tall .282 --fit-wide .397]
 //        [--erase x0,x1,y0,y1,z0,z1[,mirror]]... [--no-fair]
-import { scanPanels, checkMovement } from './fair-shape.mjs'
+import { scanPanels, checkMovement, rejectPanels } from './fair-shape.mjs'
 import { filterSource } from './fair-native.mjs'
 import { createHash } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -462,7 +462,7 @@ export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront 
   ({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos: 0.72 })
 
 /** Fairs and erases one GLB's body (its largest primitive). Returns the new GLB bytes and a report. */
-export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, lengthMm = null, textures = null, shape = false, log = () => {} }) {
+export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, lengthMm = null, textures = null, shape = false, preflight = false, log = () => {} }) {
   const { json, bin } = parseGlb(glbBytes)
   const { readGlb } = await import('./glb-read.mjs')
   const { describeCoreFailure, wasmBakePose } = await import('../page/fine-core.ts')
@@ -475,7 +475,8 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   const { body, local, normalsLocal, uvs, indices, n, single } = bodyData(json, bin, shape || erase.length || thicken.length)
   const glb = single ? { verts: local, indices } : readGlb(glbBytes)
   const t0 = performance.now()
-  const baked = wasmBakePose(glb.verts, glb.indices, { ...pose, largestComponentOnly: true })
+  const parallel = combined && single && n > 50000
+  const baked = wasmBakePose(glb.verts, glb.indices, { ...pose, largestComponentOnly: !parallel })
   if (!baked) throw new Error(describeCoreFailure('wasmBakePose'))
   let first = 0
   if (!single) {
@@ -488,8 +489,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   }
   const posedAll = baked.posedVerts.subarray(first, first + local.length)
   const { M, residual } = fitAffine(local, posedAll)
-  const slivers = baked.metrics.droppedSlivers, pinches = baked.metrics.badEdges
-  log(`pose: stage one ${((performance.now() - t0) / 1000).toFixed(1)} s, affine residual ${residual.toExponential(2)} cells${slivers || pinches ? `, ${slivers} sliver faces dropped and ${pinches} pinched edges tolerated before the component pick` : ''}`)
+  log(`pose: stage one ${((performance.now() - t0) / 1000).toFixed(1)} s, affine residual ${residual.toExponential(2)} cells`)
   if (!Number.isFinite(residual) || residual > 1e-3) throw new Error(`the posed frame is not an affine map of the GLB (residual ${residual} cells)`)
   const L = [M[0][0], M[0][1], M[0][2], M[1][0], M[1][1], M[1][2], M[2][0], M[2][1], M[2][2]], Li = inv3(L)
   const posed = new Float32Array(n * 3), normals = new Float32Array(n * 3)
@@ -508,6 +508,12 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
     const m = [Li[0] * a + Li[3] * b + Li[6] * c, Li[1] * a + Li[4] * b + Li[7] * c, Li[2] * a + Li[5] * b + Li[8] * c], l = Math.hypot(...m) || 1
     for (let k = 0; k < 3; k++) normals[i * 3 + k] = m[k] / l
   }
+  const panels = combined ? scanPanels(posed, baked.size) : null
+  if (preflight && panels) {
+    log(`source check: ${Math.round(performance.now() - t0)} ms`)
+    rejectPanels(panels)
+  }
+  const topology = parallel ? (await import('./fair-topology.mjs')).checkTopology(glb, pose) : baked.metrics
   // Paint: vertices whose base colour is above the Otsu split of the body's texels.
   const material = json.materials?.[body.material ?? 0]
   if (!material?.pbrMetallicRoughness?.baseColorTexture) throw new Error('source fairing needs a base-colour texture')
@@ -530,8 +536,6 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   const { active, paint, split } = paintClasses(base, uvs)
   log(`paint: ${paint} of ${n} vertices (luminance split ${split})`)
   const report = { vertices: n, paintVertices: paint, lumaSplit: split, poseResidual: residual }
-  // Only when there is something to say, so a clean mesh keeps its report (and file) byte for byte.
-  if (slivers || pinches) Object.assign(report, { droppedSlivers: slivers, pinchedEdges: pinches })
   // Erase boxes before fairing, so the fit's normals are faired into the paint around them.
   let erased = null
   if (erase.length) {
@@ -566,7 +570,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   const blades = thinProtrusions(report.protrusions)
   if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}, x ${p.box[0]}..${p.box[1]} y ${p.box[2]}..${p.box[3]}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
   if (combined) {
-    report.panels = scanPanels(posed, baked.size)
+    report.panels = panels
     const { near, far } = report.protrusions
     if (Math.abs((near?.reach ?? 0) - (far?.reach ?? 0)) >= MIN_PROTRUSION_REACH) report.panels.warnings.push('asymmetric mirror reach')
     log(`source panels: ${JSON.stringify(report.panels)}`)
@@ -626,6 +630,11 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   replace.set(nrmAcc.bufferView, new Uint8Array(outNrm.buffer))
   if (shape) report.movement = checkMovement(local, outPos, indices, Math.hypot(...L.slice(0, 3)) * lengthMm / pose.long)
   if (shape || erased || thickened) { replace.set(posAcc.bufferView, new Uint8Array(outPos.buffer)); posAcc.min = min; posAcc.max = max }
+  const { droppedSlivers, badEdges } = await topology
+  if (droppedSlivers || badEdges) {
+    log(`topology: ${droppedSlivers} sliver faces dropped, ${badEdges} pinched edges tolerated`)
+    Object.assign(report, { droppedSlivers, pinchedEdges: badEdges })
+  }
   const mark = combined ? { version: FAIR_VERSION, lengthMm, fair, shape, vertices: n, darkVertices: n - paint, lumaSplit: split } : null
   return { bytes: writeGlb(json, bin, replace, mark), report }
 }

@@ -38,7 +38,7 @@ if (prims.length === 1 && Number.isInteger(base) && json.images?.[base] && !json
   glbBytes = normalizeGlbImagesToPng(raw).glbBytes
 }
 const pose = sourcePose({ long: Math.round(mm / 25) })
-const { bytes, report } = await fairSourceGlb({ glbBytes, textures, lengthMm: mm, shape: option === '--shape', pose, fair: SOURCE_FAIR_DEFAULTS, log: (s) => console.error(`source-fair: ${s}`) })
+const { bytes, report } = await fairSourceGlb({ glbBytes, textures, lengthMm: mm, preflight: true, shape: option === '--shape', pose, fair: SOURCE_FAIR_DEFAULTS, log: (s) => console.error(`source-fair: ${s}`) })
 publishFair(out, bytes)
 const sha = (b) => createHash('sha256').update(b).digest('hex')
 const summary = { input: resolve(input), inputSha256: sha(raw), output: resolve(out), sha256: sha(bytes), byteLength: bytes.length, lengthMm: mm, cells: pose.long, ms: Date.now() - t0, ...report }
