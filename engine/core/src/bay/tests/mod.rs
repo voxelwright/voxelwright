@@ -106,7 +106,7 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
             STATE.with(|st| {
                 let packs = st.packs.borrow();
                 let p = &packs[0];
-                assert!(p.outline_idx(300, 199, true).is_some(), "sidewalk lost its boundary");
+                assert!(p.outline_idx(300, 199, Some([300.5, 199.5])).is_some(), "sidewalk lost its boundary");
                 assert_eq!(p.building_idx(300, 199).is_none(), offset == Some(0));
                 assert_eq!(p.building_inside(300, 300).is_none(), offset == Some(0));
             });
@@ -278,6 +278,25 @@ fn a_kerb_inside_a_lot_cannot_cut_the_walk() {
     }
     assert_eq!(material(top(30, 96)), ASPHALT);
     clear();
+}
+
+#[test]
+fn parallel_kerb_keeps_the_same_clearance_along_an_oblique_wall() {
+    style(true);
+    let mut p = read(&pack()).unwrap();
+    p.class.fill(PAVEMENT);
+    p.verts[1][1] += 16;
+    p.edge_len[0] = 200f32.hypot(16.);
+    for dx in 20..180 {
+        for gap in [11.8, 12.2] {
+            let hit = KerbHit {
+                cx: 200. + dx as f32, cz: 200. + dx as f32 * 0.08 - gap,
+                signed: -6., d2: 36., open_end: false,
+            };
+            assert_eq!(p.street_edge(hit).is_some(), gap > 12., "at {dx}, gap {gap}");
+        }
+    }
+    style(false);
 }
 
 #[test]
