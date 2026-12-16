@@ -93,11 +93,19 @@ try {
   const cascade = []
   for (let i = 0; i < levels; i++) cascade.push(await sample(page, point, i))
   check(cascade.every(v => v === material), `allocated cell reached L0–L5 (${cascade})`)
+  // What a blast, a grab or a click asks: one ray from 20 cells west of the only cell in that sky, through the live world.
+  const pick = () => page.evaluate(([x, y, z]) => engine.march.pick(
+    { eye: [x - 20, y + 0.5, z + 0.5], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.5 }), point)
+  const picked = await pick()
+  check(picked?.t === 20 && picked.material === (material & 15) && picked.colour === material >> 8,
+    `a pick in the streamed world meets the new cell (${JSON.stringify(picked)})`)
   console.log(`  stamp ${made.paged.lastDelta} bytes, ${made.paged.uploaded - dirty.paged.uploaded} GPU pool bytes including derived levels and far seeds`)
   await stamp(0)
   const cleared = []
   for (let i = 0; i < levels; i++) cleared.push(await sample(page, point, i))
   check(cleared.every(v => v === 0), `clear reached L0–L5 (${cleared})`)
+  const gone = await pick()
+  check(gone?.t !== 20, `and no longer meets it once it is cleared (${JSON.stringify(gone)})`)
 
   // Four exact RGB565 steps in one polished brick. Compare a neighbouring
   // cell to the same material in a real inline, whole-sector entry.
@@ -117,14 +125,12 @@ try {
   }, { paint, ramp })
   await ready()
   const painted = await probeSector(page, atLevel(point, 6), 0, ramp)
-  const aux = await probeSector(page, atLevel(point, 6), 0, ramp, true)
   const expectedRamp = [6376, 6440, 6536, 6600]
   check(painted.samples.join() === paint.join() && painted.modes[0] === 4
     && painted.attrs.slice(0, 4).every((v, i) => (v & 65535) === expectedRamp[i] && (v >> 20 & 15) === 7),
     'GPU interpolates both endpoints and two interior colours, preserving POLISHED')
   check(painted.attrs[4] !== 0 && painted.attrs[4] === uniform.attrs[0] && painted.rough[4] === uniform.rough[0],
     'whole and mixed sectors give the same surface and nonlinear roughness')
-  check(aux.hash === painted.hash && aux.modes[0] === 4, 'auxiliary auto decoder agrees across the sector')
 
   // The final sub-cell of both refinements exercises the sparse pointer,
   // its grain flag and the high bit in the last mask word.

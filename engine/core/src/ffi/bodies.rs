@@ -965,6 +965,13 @@ pub extern "C" fn bodies_domino_crush_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.domino_crush_intents().len()))
 }
 
+/// Apply the tier already selected by world_budget, including on a mode switch.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sbv_tier_budget(paged: u32) -> usize {
+    let tier = INSTANCE.with_borrow(|i| i.budget.map_or(bodies::Tier::Desktop, |b| b.0));
+    bodies_sbv_budget(sbv::tier_limit(tier, paged != 0))
+}
+
 /// Sets the active Dynamic SBV cap (clamped to `1..=256`; defaults: 64 desktop, 48 tablet, 24 phone) (#1777).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sbv_budget(max_active: usize) -> usize {

@@ -9,11 +9,13 @@
 //
 //   node engine/test/pillars-renderer.mjs
 import { start } from './kit.mjs'
+import { servePagedSectors } from './lib/paged-sectors.mjs'
 
 const { url, page: open, check, finish } = await start()
 
 try {
   const page = await open({ size: [640, 360], dpr: 1 })
+  await servePagedSectors(page)
   await page.route('**/probe-pillars-renderer', (route) =>
     route.fulfill({
       status: 200,
@@ -43,154 +45,23 @@ try {
     /** @type {any} */
     const rewindMod = await import('/page/rewind.ts')
 
+    const { pagedSectors } = await import('/paged-sectors.js')
+    const coreModule = await WebAssembly.compileStreaming(fetch('/page/core.wasm'))
+
     const gpu = await gpuMod.openGpu()
     const { device } = gpu
     const fmt = 'rgba16float'
-    const { SHADOWS, MIRRORS, marcher } = marchMod
+    const { SHADOWS, MIRRORS, PICK, PLAIN, CELLS, marcher } = marchMod
 
     device.pushErrorScope('validation')
 
-    // ── Synthetic 64-tree voxel world builder (exact bit layout matching treeCommonWgsl) ──
+    // ── Synthetic voxel world, its sectors encoded by the core and its top grid laid out as treeCommonWgsl reads it ──
     const GRID = [4, 4, 4]
     const SLOTS = GRID[0] * GRID[1] * GRID[2]
     const SUPER = (SLOTS / 64) * 2
     const ROOFS_OFF = SLOTS + SUPER
     const BLOCK_ROOFS_OFF = ROOFS_OFF + GRID[0] * GRID[2]
     const STRIDE = BLOCK_ROOFS_OFF + (GRID[0] * GRID[2]) / 16
-    const UNIFORM = 0x80000000 >>> 0
-
-    function encodeSector64(cells) {
-      let any = false
-      let firstKind = 0
-      let allSame = true
-      let maxY = -1
-      for (let y = 0; y < 64; y++) {
-        for (let z = 0; z < 64; z++) {
-          const row = (y * 64 + z) * 64
-          for (let x = 0; x < 64; x++) {
-            const k = cells[row + x]
-            if (k !== 0) {
-              if (!any) { any = true; firstKind = k }
-              else if (k !== firstKind) allSame = false
-              if (y > maxY) maxY = y
-            } else if (any) {
-              allSame = false
-            }
-          }
-        }
-      }
-      if (!any) return { kind: 'empty', high: 0, words: null }
-      if (allSame && cells[0] === firstKind) return { kind: 'uniform', value: firstKind, high: 64, words: null }
-
-      let rootLo = 0, rootHi = 0
-      let rLoX = 15, rLoY = 15, rLoZ = 15, rHiX = 0, rHiY = 0, rHiZ = 0
-      const mids = []
-      for (let my = 0; my < 4; my++) {
-        for (let mz = 0; mz < 4; mz++) {
-          for (let mx = 0; mx < 4; mx++) {
-            let midLo = 0, midHi = 0
-            let mLoX = 15, mLoY = 15, mLoZ = 15, mHiX = 0, mHiY = 0, mHiZ = 0
-            let mKind = 0
-            const leaves = []
-            for (let ly = 0; ly < 4; ly++) {
-              for (let lz = 0; lz < 4; lz++) {
-                for (let lx = 0; lx < 4; lx++) {
-                  let leafLo = 0, leafHi = 0
-                  let lLoX = 3, lLoY = 3, lLoZ = 3, lHiX = 0, lHiY = 0, lHiZ = 0
-                  let lKind = 0
-                  const kinds = []
-                  for (let cy = 0; cy < 4; cy++) {
-                    const gy = my * 16 + ly * 4 + cy
-                    for (let cz = 0; cz < 4; cz++) {
-                      const gz = mz * 16 + lz * 4 + cz
-                      const base = (gy * 64 + gz) * 64 + mx * 16 + lx * 4
-                      for (let cx = 0; cx < 4; cx++) {
-                        const k = cells[base + cx]
-                        if (k === 0) continue
-                        const bit = cx + 4 * cz + 16 * cy
-                        if (bit < 32) leafLo |= (1 << bit)
-                        else leafHi |= (1 << (bit - 32))
-                        if (lKind === 0) lKind = k
-                        if (cx < lLoX) lLoX = cx; if (cx > lHiX) lHiX = cx
-                        if (cy < lLoY) lLoY = cy; if (cy > lHiY) lHiY = cy
-                        if (cz < lLoZ) lLoZ = cz; if (cz > lHiZ) lHiZ = cz
-                        kinds.push(k)
-                      }
-                    }
-                  }
-                  if (kinds.length === 0) continue
-                  const lBit = lx + 4 * lz + 16 * ly
-                  if (lBit < 32) midLo |= (1 << lBit)
-                  else midHi |= (1 << (lBit - 32))
-                  if (mKind === 0) mKind = lKind
-                  const bx0 = lx * 4 + lLoX, by0 = ly * 4 + lLoY, bz0 = lz * 4 + lLoZ
-                  const bx1 = lx * 4 + lHiX, by1 = ly * 4 + lHiY, bz1 = lz * 4 + lHiZ
-                  if (bx0 < mLoX) mLoX = bx0; if (bx1 > mHiX) mHiX = bx1
-                  if (by0 < mLoY) mLoY = by0; if (by1 > mHiY) mHiY = by1
-                  if (bz0 < mLoZ) mLoZ = bz0; if (bz1 > mHiZ) mHiZ = bz1
-                  const gxL = mx * 4 + lx, gyL = my * 4 + ly, gzL = mz * 4 + lz
-                  if (gxL < rLoX) rLoX = gxL; if (gxL > rHiX) rHiX = gxL
-                  if (gyL < rLoY) rLoY = gyL; if (gyL > rHiY) rHiY = gyL
-                  if (gzL < rLoZ) rLoZ = gzL; if (gzL > rHiZ) rHiZ = gzL
-                  leaves.push({
-                    lo: leafLo >>> 0,
-                    hi: leafHi >>> 0,
-                    word3: ((lKind & 0xffff) | (lLoX << 16) | (lLoY << 18) | (lLoZ << 20) | (lHiX << 22) | (lHiY << 24) | (lHiZ << 26)) >>> 0,
-                    kinds,
-                  })
-                }
-              }
-            }
-            if (leaves.length === 0) continue
-            const mBit = mx + 4 * mz + 16 * my
-            if (mBit < 32) rootLo |= (1 << mBit)
-            else rootHi |= (1 << (mBit - 32))
-            mids.push({
-              lo: midLo >>> 0,
-              hi: midHi >>> 0,
-              loBounds: [mLoX, mLoY, mLoZ],
-              hiBounds: [mHiX, mHiY, mHiZ],
-              kind: mKind,
-              leaves,
-            })
-          }
-        }
-      }
-
-      const words = [0, 0, 0, 0]
-      const midStart = 4
-      words[0] = rootLo >>> 0
-      words[1] = rootHi >>> 0
-      words[2] = (midStart | (rHiX << 20) | (rHiY << 24) | (rHiZ << 28)) >>> 0
-      words[3] = ((firstKind & 0xffff) | (rLoX << 16) | (rLoY << 20) | (rLoZ << 24)) >>> 0
-      for (let i = 0; i < mids.length; i++) words.push(0, 0, 0, 0)
-
-      for (let i = 0; i < mids.length; i++) {
-        const m = mids[i]
-        const leafStart = words.length
-        const mo = midStart + i * 4
-        words[mo] = m.lo
-        words[mo + 1] = m.hi
-        words[mo + 2] = (leafStart | (m.hiBounds[0] << 20) | (m.hiBounds[1] << 24) | (m.hiBounds[2] << 28)) >>> 0
-        words[mo + 3] = ((m.kind & 0xffff) | (m.loBounds[0] << 16) | (m.loBounds[1] << 20) | (m.loBounds[2] << 24)) >>> 0
-        for (let j = 0; j < m.leaves.length; j++) words.push(0, 0, 0, 0)
-        for (let j = 0; j < m.leaves.length; j++) {
-          const lf = m.leaves[j]
-          const kindsStart = words.length
-          const lo = leafStart + j * 4
-          words[lo] = lf.lo
-          words[lo + 1] = lf.hi
-          words[lo + 2] = kindsStart >>> 0
-          words[lo + 3] = lf.word3
-          for (let k = 0; k < lf.kinds.length; k += 2) {
-            const a = lf.kinds[k] & 0xffff
-            const b = (k + 1 < lf.kinds.length ? lf.kinds[k + 1] : 0) & 0xffff
-            words.push((a | (b << 16)) >>> 0)
-          }
-        }
-      }
-      return { kind: 'tree', high: maxY + 1, words: new Uint32Array(words) }
-    }
 
     const POOL_WORDS = 1 << 18
     const poolBuffer = device.createBuffer({ size: POOL_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
@@ -240,25 +111,17 @@ try {
       const topI32 = new Int32Array(top.buffer)
       for (let i = 0; i < GRID[0] * GRID[2]; i++) topI32[ROOFS_OFF + i] = -1000000
       topI32[BLOCK_ROOFS_OFF] = -1000000
-      let cursor = 64
+      const pages = pagedSectors(coreModule, POOL_WORDS)
       let maxRoof = -1000000
       for (let sy = 0; sy < 4; sy++) {
         for (let sz = 0; sz < 4; sz++) {
           for (let sx = 0; sx < 4; sx++) {
             const arr = sectors.get(keyOf(sx, sy, sz))
             if (!arr) continue
-            const enc = encodeSector64(arr)
-            if (enc.kind === 'empty') continue
+            const enc = pages.put(arr, [sx, sy, sz])
+            if (!enc) continue
             const slot = sx + 4 * (sz + 4 * sy)
-            let word = 0
-            if (enc.kind === 'uniform') {
-              word = (UNIFORM | (enc.value & 0xffff)) >>> 0
-            } else {
-              device.queue.writeBuffer(poolBuffer, cursor * 4, enc.words)
-              word = cursor >>> 0
-              cursor = (cursor + enc.words.length + 15) & ~15
-            }
-            top[slot] = word
+            top[slot] = enc.root
             if (slot < 32) top[SLOTS] |= (1 << slot) >>> 0
             else top[SLOTS + 1] |= (1 << (slot - 32)) >>> 0
             const topY = sy * 64 + enc.high
@@ -271,6 +134,7 @@ try {
       topI32[BLOCK_ROOFS_OFF] = maxRoof
       for (let q = 0; q < 4; q++) levelState.roofs[q] = maxRoof
       levelState.roof = maxRoof
+      pages.flush((at, words) => device.queue.writeBuffer(poolBuffer, at * 4, words))
       device.queue.writeBuffer(topBuffer, 0, top)
     }
 
@@ -467,6 +331,38 @@ try {
     // ── 3. 2A Picking (`pickVis0`), Hover Highlight & SDF Clay ──
     await drawMain(SHADOWS | MIRRORS, 1.2, { resetHistory: true })
     const hit = await m.pickVis0(0.5, 0.5)
+
+    // `pick` traces one ray in the visibility pass (#1877). The shading pass still draws one for a page with no compute:
+    // both must answer alike, and asking must not change what the last frame drew.
+    const cornerBefore = await m.pickVis0(0, 0)
+    const pickTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+    const pickDepth = device.createTexture({ size: [1, 1], format: gpuMod.DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+    const pickBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const pickTo = { color: pickTex.createView(), depth: pickDepth.createView(), size: [1, 1], format: 'rgba8unorm' }
+    const drawnPick = async (view, plain) => {
+      const enc = device.createCommandEncoder()
+      m.draw(enc, pickTo, { ...view, tanHalf: 0.0001 }, PICK | CELLS | (plain ? PLAIN : 0), 0)
+      enc.copyTextureToBuffer({ texture: pickTex }, { buffer: pickBuf }, [1, 1])
+      device.queue.submit([enc.finish()])
+      await pickBuf.mapAsync(GPUMapMode.READ)
+      const v = new Uint32Array(pickBuf.getMappedRange())[0]
+      pickBuf.unmap()
+      return (v >>> 20) & 15 ? { t: (v & 0xfffff) / 8, material: (v >>> 20) & 15, colour: v >>> 24 } : null
+    }
+    const picks = []
+    for (const plain of [false, true]) {
+      for (const [dx, dy] of [[0, 0], [0.3, -0.2], [-0.45, 0.1], [0.1, -0.6], [0, 3]]) {
+        const f = mainView.forward.map((v, i) => v + dx * mainView.right[i] + dy * mainView.up[i])
+        const size = Math.hypot(...f)
+        const aim = lookAt(mainView.eye, mainView.eye.map((v, i) => v + 100 * f[i] / size))
+        picks.push({ plain, traced: await m.pick(aim, plain), drawn: null, aim })
+      }
+    }
+    const cornerAfter = await m.pickVis0(0, 0)
+    for (const p of picks) p.drawn = await drawnPick(p.aim, p.plain)
+    const pickCheck = { picks: picks.map(({ traced, drawn }) => ({ traced, drawn })), cornerKept: JSON.stringify(cornerBefore) === JSON.stringify(cornerAfter), corner: cornerBefore }
+    pickTex.destroy(); pickDepth.destroy(); pickBuf.destroy()
+    await drawMain(SHADOWS | MIRRORS, 1.0)
     m.setHoverHighlight(hit)
     await drawMain(SHADOWS | MIRRORS, 1.2, { resetHistory: true })
     const hoverBuf = await m.captureBuffers()
@@ -637,6 +533,7 @@ try {
       },
       picking: {
         hit,
+        ...pickCheck,
         hoverCenterDiff,
         clayCenterDiff,
       },
@@ -689,6 +586,10 @@ try {
     results.picking.hit !== null && (results.picking.hit.kind & 15) === 8 && results.picking.hit.faceIdx >= 1 && results.picking.hit.hitT > 0,
     `pickVis0(0.5, 0.5) reads back brick wall VisHit (kind=${results.picking.hit?.kind}, face=${results.picking.hit?.faceIdx}, t=${results.picking.hit?.hitT?.toFixed(2)}, cell=${JSON.stringify(results.picking.hit?.cell)})`,
   )
+  const { picks, cornerKept, corner } = results.picking
+  check(picks[0].traced?.material === 8 && picks.some((p) => p.traced === null) && picks.every((p) => JSON.stringify(p.traced) === JSON.stringify(p.drawn)),
+    `a traced pick answers as a drawn one on ${picks.length} rays, wall and sky included (${picks.map((p) => p.traced ? `${p.traced.material}@${p.traced.t}` : 'sky').join(' ')}${picks.filter((p) => JSON.stringify(p.traced) !== JSON.stringify(p.drawn)).map((p) => `; drawn ${JSON.stringify(p.drawn)}`).join('')})`)
+  check(cornerKept, `picks leave the drawn frame's corner texel alone (kind=${corner?.kind ?? 'sky'})`)
   check(
     results.picking.hoverCenterDiff > 0.02 && results.picking.clayCenterDiff > 0.01,
     `setHoverHighlight and lazy SdfSculpt clay preview render visibly over the scene (hoverDiff=${results.picking.hoverCenterDiff.toFixed(4)}, clayDiff=${results.picking.clayCenterDiff.toFixed(4)})`,

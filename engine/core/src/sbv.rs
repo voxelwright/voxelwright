@@ -19,6 +19,19 @@ pub const DEFAULT_SBV_LIMIT_DESKTOP: usize = 64;
 pub const DEFAULT_SBV_LIMIT_TABLET: usize = 48;
 pub const DEFAULT_SBV_LIMIT_PHONE: usize = 24;
 
+/// Paged movers keep tighter bounds for live descriptors and rubble transfers.
+/// Other solvers use the ordinary body defaults.
+pub(crate) fn tier_limit(tier: crate::bodies::Tier, paged: bool) -> usize {
+    use crate::bodies::Tier;
+    match (tier, paged) {
+        (Tier::Phone, true) => 8,
+        (Tier::Desktop | Tier::Tablet, true) => 32,
+        (Tier::Phone, false) => DEFAULT_SBV_LIMIT_PHONE,
+        (Tier::Tablet, false) => DEFAULT_SBV_LIMIT_TABLET,
+        (Tier::Desktop, false) => DEFAULT_SBV_LIMIT_DESKTOP,
+    }
+}
+
 /// Low 4 bits of `DynamicSbvDesc::flags_lod` hold the brick LOD (`0..=15`).
 pub const SBV_LOD_MASK: u32 = 0x0f;
 /// Bit 4: Dynamic SBV is active and visible (matches `engine/page/dynamic-sbv-desc.ts`).

@@ -17,7 +17,6 @@ pub mod ballistics;
 pub mod bay;
 pub mod beams;
 mod brick_attr;
-pub mod brickmap;
 pub mod paged;
 pub mod bridges;
 pub mod landmarks;

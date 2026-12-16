@@ -137,7 +137,13 @@ export interface CascadeMipStats {
   stageEpoch: number
 }
 
-let nextStageEpoch = 1
+const stageEpochByDevice = new WeakMap<GPUDevice, number>()
+
+function nextDeviceStageEpoch(device: GPUDevice): number {
+  const epoch = (stageEpochByDevice.get(device) ?? 1) >>> 0
+  stageEpochByDevice.set(device, (epoch + 1) >>> 0)
+  return epoch
+}
 
 /**
  * Budgeted, zero-race GPU compute dispatcher maintaining the Plane 3 Directional Cascade Mip cache
@@ -191,7 +197,7 @@ export class GpuCascadeMips {
     this.mipBase = mipBase
     this.slotCount = slotCount
     this.slotMask = slotCount > 0 ? (slotCount - 1) >>> 0 : 0
-    this.stageEpoch = (nextStageEpoch++) >>> 0
+    this.stageEpoch = nextDeviceStageEpoch(device)
     this.stats = {
       dispatches: 0,
       sectorsBuilt: 0,

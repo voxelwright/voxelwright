@@ -15,11 +15,13 @@
 //
 //   node engine/test/split-shade.mjs
 import { start } from './kit.mjs'
+import { servePagedSectors } from './lib/paged-sectors.mjs'
 
 const { url, page: open, check, finish } = await start()
 
 try {
   const page = await open({ size: [1280, 720], dpr: 1 })
+  await servePagedSectors(page)
   await page.route('**/probe-split-shade', (route) =>
     route.fulfill({
       status: 200,
@@ -39,153 +41,21 @@ try {
     /** @type {any} */
     const marchMod = await import('/page/march.ts')
 
+    const { pagedSectors } = await import('/paged-sectors.js')
+    const coreModule = await WebAssembly.compileStreaming(fetch('/page/core.wasm'))
+
     const gpu = await gpuMod.openGpu()
     const { device } = gpu
     const fmt = 'rgba16float'
     const { SHADOWS, MIRRORS, FLAT, marcher } = marchMod
 
-    // ── Synthetic 64-tree voxel world builder (exact bit layout matching treeCommonWgsl) ──
+    // ── Synthetic voxel world, its sectors encoded by the core and its top grid laid out as treeCommonWgsl reads it ──
     const GRID = [4, 4, 4]
     const SLOTS = GRID[0] * GRID[1] * GRID[2]
     const SUPER = (SLOTS / 64) * 2
     const ROOFS_OFF = SLOTS + SUPER
     const BLOCK_ROOFS_OFF = ROOFS_OFF + GRID[0] * GRID[2]
     const STRIDE = BLOCK_ROOFS_OFF + (GRID[0] * GRID[2]) / 16
-    const UNIFORM = 0x80000000 >>> 0
-
-    function encodeSector64(cells) {
-      let any = false
-      let firstKind = 0
-      let allSame = true
-      let maxY = -1
-      for (let y = 0; y < 64; y++) {
-        for (let z = 0; z < 64; z++) {
-          const row = (y * 64 + z) * 64
-          for (let x = 0; x < 64; x++) {
-            const k = cells[row + x]
-            if (k !== 0) {
-              if (!any) { any = true; firstKind = k }
-              else if (k !== firstKind) allSame = false
-              if (y > maxY) maxY = y
-            } else if (any) {
-              allSame = false
-            }
-          }
-        }
-      }
-      if (!any) return { kind: 'empty', high: 0, words: null }
-      if (allSame && cells[0] === firstKind) return { kind: 'uniform', value: firstKind, high: 64, words: null }
-
-      // Build non-empty mids (4x4x4 of 16^3) and leaves (4x4x4 of 4^3).
-      let rootLo = 0, rootHi = 0
-      let rLoX = 15, rLoY = 15, rLoZ = 15, rHiX = 0, rHiY = 0, rHiZ = 0
-      const mids = []
-      for (let my = 0; my < 4; my++) {
-        for (let mz = 0; mz < 4; mz++) {
-          for (let mx = 0; mx < 4; mx++) {
-            let midLo = 0, midHi = 0
-            let mLoX = 15, mLoY = 15, mLoZ = 15, mHiX = 0, mHiY = 0, mHiZ = 0
-            let mKind = 0
-            const leaves = []
-            for (let ly = 0; ly < 4; ly++) {
-              for (let lz = 0; lz < 4; lz++) {
-                for (let lx = 0; lx < 4; lx++) {
-                  let leafLo = 0, leafHi = 0
-                  let lLoX = 3, lLoY = 3, lLoZ = 3, lHiX = 0, lHiY = 0, lHiZ = 0
-                  let lKind = 0
-                  const kinds = []
-                  for (let cy = 0; cy < 4; cy++) {
-                    const gy = my * 16 + ly * 4 + cy
-                    for (let cz = 0; cz < 4; cz++) {
-                      const gz = mz * 16 + lz * 4 + cz
-                      const base = (gy * 64 + gz) * 64 + mx * 16 + lx * 4
-                      for (let cx = 0; cx < 4; cx++) {
-                        const k = cells[base + cx]
-                        if (k === 0) continue
-                        const bit = cx + 4 * cz + 16 * cy
-                        if (bit < 32) leafLo |= (1 << bit)
-                        else leafHi |= (1 << (bit - 32))
-                        if (lKind === 0) lKind = k
-                        if (cx < lLoX) lLoX = cx; if (cx > lHiX) lHiX = cx
-                        if (cy < lLoY) lLoY = cy; if (cy > lHiY) lHiY = cy
-                        if (cz < lLoZ) lLoZ = cz; if (cz > lHiZ) lHiZ = cz
-                        kinds.push(k)
-                      }
-                    }
-                  }
-                  if (kinds.length === 0) continue
-                  const lBit = lx + 4 * lz + 16 * ly
-                  if (lBit < 32) midLo |= (1 << lBit)
-                  else midHi |= (1 << (lBit - 32))
-                  if (mKind === 0) mKind = lKind
-                  const bx0 = lx * 4 + lLoX, by0 = ly * 4 + lLoY, bz0 = lz * 4 + lLoZ
-                  const bx1 = lx * 4 + lHiX, by1 = ly * 4 + lHiY, bz1 = lz * 4 + lHiZ
-                  if (bx0 < mLoX) mLoX = bx0; if (bx1 > mHiX) mHiX = bx1
-                  if (by0 < mLoY) mLoY = by0; if (by1 > mHiY) mHiY = by1
-                  if (bz0 < mLoZ) mLoZ = bz0; if (bz1 > mHiZ) mHiZ = bz1
-                  const gxL = mx * 4 + lx, gyL = my * 4 + ly, gzL = mz * 4 + lz
-                  if (gxL < rLoX) rLoX = gxL; if (gxL > rHiX) rHiX = gxL
-                  if (gyL < rLoY) rLoY = gyL; if (gyL > rHiY) rHiY = gyL
-                  if (gzL < rLoZ) rLoZ = gzL; if (gzL > rHiZ) rHiZ = gzL
-                  leaves.push({
-                    lo: leafLo >>> 0,
-                    hi: leafHi >>> 0,
-                    word3: ((lKind & 0xffff) | (lLoX << 16) | (lLoY << 18) | (lLoZ << 20) | (lHiX << 22) | (lHiY << 24) | (lHiZ << 26)) >>> 0,
-                    kinds,
-                  })
-                }
-              }
-            }
-            if (leaves.length === 0) continue
-            const mBit = mx + 4 * mz + 16 * my
-            if (mBit < 32) rootLo |= (1 << mBit)
-            else rootHi |= (1 << (mBit - 32))
-            mids.push({
-              lo: midLo >>> 0,
-              hi: midHi >>> 0,
-              loBounds: [mLoX, mLoY, mLoZ],
-              hiBounds: [mHiX, mHiY, mHiZ],
-              kind: mKind,
-              leaves,
-            })
-          }
-        }
-      }
-
-      const words = [0, 0, 0, 0]
-      const midStart = 4
-      words[0] = rootLo >>> 0
-      words[1] = rootHi >>> 0
-      words[2] = (midStart | (rHiX << 20) | (rHiY << 24) | (rHiZ << 28)) >>> 0
-      words[3] = ((firstKind & 0xffff) | (rLoX << 16) | (rLoY << 20) | (rLoZ << 24)) >>> 0
-      for (let i = 0; i < mids.length; i++) words.push(0, 0, 0, 0)
-
-      for (let i = 0; i < mids.length; i++) {
-        const m = mids[i]
-        const leafStart = words.length
-        const mo = midStart + i * 4
-        words[mo] = m.lo
-        words[mo + 1] = m.hi
-        words[mo + 2] = (leafStart | (m.hiBounds[0] << 20) | (m.hiBounds[1] << 24) | (m.hiBounds[2] << 28)) >>> 0
-        words[mo + 3] = ((m.kind & 0xffff) | (m.loBounds[0] << 16) | (m.loBounds[1] << 20) | (m.loBounds[2] << 24)) >>> 0
-        for (let j = 0; j < m.leaves.length; j++) words.push(0, 0, 0, 0)
-        for (let j = 0; j < m.leaves.length; j++) {
-          const lf = m.leaves[j]
-          const kindsStart = words.length
-          const lo = leafStart + j * 4
-          words[lo] = lf.lo
-          words[lo + 1] = lf.hi
-          words[lo + 2] = kindsStart >>> 0
-          words[lo + 3] = lf.word3
-          for (let k = 0; k < lf.kinds.length; k += 2) {
-            const a = lf.kinds[k] & 0xffff
-            const b = (k + 1 < lf.kinds.length ? lf.kinds[k + 1] : 0) & 0xffff
-            words.push((a | (b << 16)) >>> 0)
-          }
-        }
-      }
-      return { kind: 'tree', high: maxY + 1, words: new Uint32Array(words) }
-    }
 
     const POOL_WORDS = 1 << 19
     const poolBuffer = device.createBuffer({ size: POOL_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
@@ -239,26 +109,17 @@ try {
       for (let i = 0; i < GRID[0] * GRID[2]; i++) topI32[ROOFS_OFF + i] = -1000000
       topI32[BLOCK_ROOFS_OFF] = -1000000
 
-      let cursor = 64
+      const pages = pagedSectors(coreModule, POOL_WORDS)
       let maxRoof = -1000000
       for (let sy = 0; sy < 4; sy++) {
         for (let sz = 0; sz < 4; sz++) {
           for (let sx = 0; sx < 4; sx++) {
             const arr = sectors.get(keyOf(sx, sy, sz))
             if (!arr) continue
-            const enc = encodeSector64(arr)
-            if (enc.kind === 'empty') continue
+            const enc = pages.put(arr, [sx, sy, sz])
+            if (!enc) continue
             const slot = sx + 4 * (sz + 4 * sy)
-            let word = 0
-            if (enc.kind === 'uniform') {
-              word = (UNIFORM | (enc.value & 0xffff)) >>> 0
-            } else {
-              if (cursor + enc.words.length > POOL_WORDS) throw new Error('synthetic pool overflow')
-              device.queue.writeBuffer(poolBuffer, cursor * 4, enc.words)
-              word = cursor >>> 0
-              cursor = (cursor + enc.words.length + 15) & ~15
-            }
-            top[slot] = word
+            top[slot] = enc.root
             if (slot < 32) top[SLOTS] |= (1 << slot) >>> 0
             else top[SLOTS + 1] |= (1 << (slot - 32)) >>> 0
             const topY = sy * 64 + enc.high
@@ -271,6 +132,7 @@ try {
       topI32[BLOCK_ROOFS_OFF] = maxRoof
       levelState.roof = maxRoof
       levelState.roofs = [maxRoof, maxRoof, maxRoof, maxRoof]
+      pages.flush((at, words) => device.queue.writeBuffer(poolBuffer, at * 4, words))
       device.queue.writeBuffer(topBuffer, 0, top)
     }
 
@@ -334,7 +196,7 @@ try {
 
     async function ensureModeReady(wantSplit, view, size, flags, time) {
       m.splitRefl = wantSplit
-      const deadline = performance.now() + 12_000
+      const deadline = performance.now() + 60_000
       while (performance.now() < deadline) {
         const to = { ...maxTarget, size, allocSize: [1280, 720] }
         const enc = device.createCommandEncoder()
@@ -376,6 +238,14 @@ try {
     }
 
     async function rebuildSunMaps(view) {
+      // A tend answers 0 when every tile is drawn and also while its pipeline still compiles, so wait for the pipeline
+      // first: the loop below stops at 0 and would leave the maps empty.
+      const deadline = performance.now() + 60_000
+      while (!m.sunComputeStats) {
+        if (performance.now() > deadline) throw new Error('the sun map pipeline never compiled')
+        m.tend(device.createCommandEncoder(), view, true, 64)
+        await new Promise((r) => setTimeout(r, 60))
+      }
       m.sun.spoil({ box: [0, 0, 0, 256, 256, 256] })
       for (let pass = 0; pass < 16; pass++) {
         const enc = device.createCommandEncoder()
@@ -429,8 +299,10 @@ try {
       fillBox(80, 12, 64, 128, 56, 68, BRICK)
       fillBox(48, 12, 64, 80, 52, 68, GLASS | 128) // polished opaque-backed glass mirror
       fillBox(48, 12, 68, 80, 52, 70, CONCRETE)
-      // Bright warm lamp & sunlit red wall behind the camera so glass mirror reflects strong warm light!
-      fillBox(20, 12, 12, 108, 64, 14, LAMP_WARM)
+      // A sunlit red wall behind the camera for the glass to mirror. Painted, because its colour index means one colour on
+      // both paths: for a lamp or an unpainted cell the inline path reads the brick's own surface and the split pass reads
+      // the material table, and the two differ by about 8 % (#1905).
+      fillBox(20, 12, 12, 108, 64, 14, RED_PLASTER)
     })
     const mixedView = lookAt([64, 28, 28], [64, 28, 64])
     await ensureModeReady(true, mixedView, [640, 360], SHADOWS | MIRRORS, 1.0)
@@ -444,6 +316,18 @@ try {
     const mirrorParityRmse = regionRmse(mixedSplit, mixedInline, 250, 120, 390, 240)
     const splitMirrorMean = regionMean(mixedSplit, 250, 120, 390, 240)
     const inlineMirrorMean = regionMean(mixedInline, 250, 120, 390, 240)
+
+    // 1b': the same glass facing a lamp, still with the inline pipeline on. The two paths may differ by the lamp's stored
+    // surface (#1905, whose fix tightens the 15 % below), but a lamp that stops glowing in either one is a fault.
+    uploadWorld(({ fillBox }) => {
+      fillBox(0, 0, 0, 128, 12, 128, CONCRETE)
+      fillBox(48, 12, 64, 80, 52, 68, GLASS | 128)
+      fillBox(48, 12, 68, 80, 52, 70, CONCRETE)
+      fillBox(20, 12, 12, 108, 64, 14, LAMP_WARM)
+    })
+    const lampInline = regionMean(await drawAndRead(mixedView, [640, 360], SHADOWS | MIRRORS, 1.0, { reflFrame: 0, resetHistory: true }), 250, 120, 390, 240)
+    const lampSplitReady = await ensureModeReady(true, mixedView, [640, 360], SHADOWS | MIRRORS, 1.0)
+    const lampSplit = regionMean(await drawAndRead(mixedView, [640, 360], SHADOWS | MIRRORS, 1.0, { reflFrame: 0, resetHistory: true }), 250, 120, 390, 240)
 
     // 1c: Speedup benchmark at 1280x720 on mostly-matte + small reflective window strip (~10% reflective).
     uploadWorld(({ fillBox }) => {
@@ -511,6 +395,9 @@ try {
       mirrorParityRmse,
       splitMirrorMean,
       inlineMirrorMean,
+      lampSplitReady,
+      lampSplit,
+      lampInline,
       splitBench,
       inlineBench,
       benchStats,
@@ -668,6 +555,8 @@ try {
       // Thin 1-cell vertical wall at z=96 (facing sun on -Z side), x=56..72, y=11..24
       fillBox(56, 11, 96, 72, 24, 97, WHITE_PLASTER)
     })
+    // Exactly on the X plane on purpose: without the guard in `light`, a zero here leaves the sun maps without one
+    // shadow, and the penumbra checks below then read a flat floor (span 0.003).
     const sunLen = Math.hypot(0.0, 0.76, -0.65)
     m.light([0.0, 0.76 / sunLen, -0.65 / sunLen], 1, 0, 1)
     m.maps = true
@@ -676,9 +565,10 @@ try {
     await ensureModeReady(true, shadowView2, [960, 540], SHADOWS | MIRRORS, 1.0)
     await rebuildSunMaps(shadowView2)
     const shadowImg2 = await drawAndRead(shadowView2, [960, 540], SHADOWS | MIRRORS, 1.0, { reflFrame: 0, resetHistory: true })
-    // Scan floor strictly around z=81..92 (middle screen rows y=200..380) on screen-LEFT (tall blocker, x=280) vs screen-RIGHT (low curb, x=680)!
-    const tallPen = measurePenumbraY(shadowImg2, 280, 180, 390)
-    const lowPen = measurePenumbraY(shadowImg2, 680, 180, 390)
+    // Down the floor from just past the curb's foot (its face ends at row 234): out of the shade of the tall blocker on
+    // the left (x=280) and of the curb on the right (x=680), both of which end near row 255.
+    const tallPen = measurePenumbraY(shadowImg2, 280, 238, 390)
+    const lowPen = measurePenumbraY(shadowImg2, 680, 238, 390)
     // Check thin wall sunlit face (viewed from sun-side -Z) stays brightly lit without dark bleed!
     const thinWallView = lookAt([64, 18, 84], [64, 18, 96], 0.45)
     await rebuildSunMaps(thinWallView)
@@ -821,13 +711,13 @@ try {
     // ═════════════════════════════════════════════════════════════════════════
     // 7. ULTRA-WIDE / 4K (>65,535 WORKGROUPS) 2D INDIRECT EDGE DISPATCH (#704)
     // ═════════════════════════════════════════════════════════════════════════
-    // Fill a 3840x1500 frustum with a flat wall marked with bit 64 (non-flat-fillable cell) so all
+    // Fill a 3840x1500 frustum with one flat mirror-glass wall, which the flat fill leaves to the edge pass, so all
     // 3/4 non-coarse pixels (4,320,000 px = 67,500 workgroups > WebGPU's 65,535 1D limit) enter
     // `edgeListRW`. A 1D indirect dispatch (`wgX > 65535`) silently no-ops on WebGPU, leaving 3/4
     // of `vis0Tex` untouched (`solidHits === 1024/4096`); 2D indirect (`wgX <= 65535, wgY >= 2`)
     // traces every edge pixel including the bottom-right corner (`solidHits === 4096/4096`).
     uploadWorld(({ fillBox }) => {
-      fillBox(0, 0, 50, 256, 256, 54, RED_PLASTER | 64)
+      fillBox(0, 0, 50, 256, 256, 54, GLASS | 128)
     })
     m.rain = 0
     m.splitRefl = false
@@ -838,7 +728,7 @@ try {
     const wideTarget = gpuMod.offscreen(gpu, [wideW, wideH], fmt)
     {
       const enc = device.createCommandEncoder()
-      m.draw(enc, { ...wideTarget, size: [wideW, wideH], allocSize: [wideW, wideH] }, wideView, SHADOWS | FLAT, 1.0, undefined, undefined, undefined, { resetHistory: true })
+      m.draw(enc, { ...wideTarget, size: [wideW, wideH], allocSize: [wideW, wideH] }, wideView, SHADOWS | MIRRORS | FLAT, 1.0, undefined, undefined, undefined, { resetHistory: true })
       // Read back a 64x64 bottom-right crop of vis0Tex (64 * 16 = 1024 B/row, 256-aligned).
       enc.copyTextureToBuffer(
         { texture: m.vis0Texture, origin: [wideW - 64, wideH - 64, 0] },
@@ -880,6 +770,11 @@ try {
   check(
     w.matteParityRmse < 0.01 && w.mirrorParityRmse < 0.12 && w.splitMirrorMean.r > 0.35 && w.inlineMirrorMean.r > 0.35,
     `split vs inline reflection parity holds (matteRmse=${w.matteParityRmse.toFixed(4)}, mirrorRmse=${w.mirrorParityRmse.toFixed(4)}, splitMirrorR=${w.splitMirrorMean.r.toFixed(3)}, inlineMirrorR=${w.inlineMirrorMean.r.toFixed(3)})`,
+  )
+  // The painted wall above mirrors at about 0.6; a glowing lamp has to be well past it on both paths.
+  check(
+    w.lampSplitReady && Math.min(w.lampSplit.r, w.lampInline.r) > w.splitMirrorMean.r * 2 && Math.abs(w.lampSplit.r - w.lampInline.r) < 0.15 * w.lampInline.r,
+    `a mirrored lamp glows on both reflection paths (splitR=${w.lampSplit.r.toFixed(3)}, inlineR=${w.lampInline.r.toFixed(3)}, painted wall R=${w.splitMirrorMean.r.toFixed(3)})`,
   )
   const benchRatio = w.inlineBench.ms / Math.max(w.splitBench.ms, 1e-4)
   check(

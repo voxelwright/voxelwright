@@ -889,6 +889,7 @@ struct VsOut {
     const phoneTaa = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: false })
     let phoneRmse = 0
     let phoneNonFinite = 0
+    let phoneHdr = null
     for (let f = 0; f < 16; f++) {
       const j = taaMod.upscaleJitter(f, RENDER_W, OUT_W)
       writeSceneUniforms(RENDER_W, RENDER_H, staticCam, staticCam, staticBox, staticBox, j)
@@ -909,8 +910,29 @@ struct VsOut {
         const px = await readRgba16f(phoneTaa.texture)
         phoneRmse = rmseTone(px, staticRef)
         const h = inspectHdr(px, 0.25 * OUT_W, 0.30 * OUT_H)
+        phoneHdr = h
         phoneNonFinite = h.nans + h.infs + h.negatives
       }
+    }
+    // Also exercise upward DRS steps on compact prepared (`depthHistory: false`) to assert zero prep reallocs (#1880).
+    for (const [idx, sc] of [0.50, 0.65, 0.85, 0.55].entries()) {
+      const rw = Math.max(1, Math.round(OUT_W * sc))
+      const rh = Math.max(1, Math.round(OUT_H * sc))
+      const j = taaMod.upscaleJitter(idx, rw, OUT_W)
+      writeSceneUniforms(rw, rh, staticCam, staticCam, staticBox, staticBox, j)
+      const enc = device.createCommandEncoder()
+      encodeScene(enc, rw, rh)
+      phoneTaa.resolve(enc, {
+        color: colorView,
+        depth: depthView,
+        velocity: velView,
+        renderSize: [rw, rh],
+        allocSize: [OUT_W, OUT_H],
+        outputSize: [OUT_W, OUT_H],
+        jitter: j,
+        sharpness: 0,
+      })
+      device.queue.submit([enc.finish()])
     }
     const phoneStats = phoneTaa.stats()
     phoneTaa.destroy()
@@ -1233,6 +1255,33 @@ struct DvOut {
     const prepPaths = [prepLegacy.stats().path, prepNew.stats().path]
     prepLegacy.destroy()
     prepNew.destroy()
+
+    // Test 11c (#1880): compact prepared path (`depthHistory: false`, rg32uint statTex) vs legacy (`depthHistory: false`).
+    const compactLeg = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: false, prepared: false })
+    const compactPrep = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: false, prepared: true })
+    let compactParityRmse = 0, compactNonFinite = 0
+    for (let f = 0; f < 12; f++) {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 0, f, 2.0, 0.0, 320, 180)
+      const inp = {
+        color: pColorView, depth: depthView, velocity: velView, vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [320, 180], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: taaMod.haltonJitter(f, 320, 180), reset: f === 0, sharpness: 0.3,
+      }
+      compactLeg.resolve(enc, inp)
+      compactPrep.resolve(enc, inp)
+      device.queue.submit([enc.finish()])
+    }
+    {
+      const a = await readRgba16f(compactLeg.texture)
+      const b = await readRgba16f(compactPrep.texture)
+      compactParityRmse = rmseTone(b, a)
+      const h = inspectHdr(b, 0.5 * OUT_W, 0.5 * OUT_H)
+      compactNonFinite = h.nans + h.infs + h.negatives
+    }
+    const compactPaths = [compactLeg.stats().path, compactPrep.stats().path]
+    compactLeg.destroy()
+    compactPrep.destroy()
     /** @type {{ legacyMs: number, preparedMs: number } | null} */
     let prepCost = null
     if (gpu.canTime) {
@@ -1802,13 +1851,14 @@ struct DvOut {
         adaptiveUnique: adaptiveSet.size === phases.perf,
         phoneRmse,
         phoneNonFinite,
+        phoneHdr,
         phoneDepthHistory: phoneStats.depthHistory,
         phoneReallocs: phoneStats.reallocs,
       },
       test8: { planeYesErr, planeNoErr, faceEdgeDiff, faceEdgeCount },
       test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, vfxYesErr, vfxNoErr, vfxLegYesErr, vfxLegNoErr, vfxBgDiff, vfxNonFinite, vfxReallocs, internalReactStable, intActiveErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
-      test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost },
+      test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost, compactParityRmse, compactNonFinite, compactPaths },
       test12: { qualMotion, nativeMotion },
       passGpuMs,
       faults: [...gpu.faults],
@@ -1879,8 +1929,9 @@ struct DvOut {
   const t7 = report.test7
   check(
     t7.phases.native === 8 && t7.phases.quality >= 16 && t7.phases.perf === 32 && t7.phases.ultra === 64 &&
-    t7.adaptiveInRange && t7.adaptiveUnique && !t7.phoneDepthHistory && t7.phoneReallocs === 0 && t7.phoneNonFinite === 0 && t7.phoneRmse < t1.rmseBilin * 0.5,
-    `Test 7 (adaptive phases & phone zero-meta): phases=${JSON.stringify(t7.phases)}, phoneRMSE=${t7.phoneRmse.toFixed(4)} (depthHistory=${t7.phoneDepthHistory}, reallocs=${t7.phoneReallocs})`,
+    t7.adaptiveInRange && t7.adaptiveUnique && !t7.phoneDepthHistory && t7.phoneReallocs === 0 && t7.phoneNonFinite === 0 &&
+    t7.phoneRmse < t1.rmseBilin * 0.5 && t7.phoneHdr.maxDot0Lum > 2.5 && t7.phoneHdr.maxDot1Lum > 4.0 && t7.phoneHdr.minRingChan >= 0.205,
+    `Test 7 (adaptive phases & phone compact zero-meta + HDR + DRS): phases=${JSON.stringify(t7.phases)}, phoneRMSE=${t7.phoneRmse.toFixed(4)}, hdr=(${t7.phoneHdr.maxDot0Lum.toFixed(2)}, ${t7.phoneHdr.maxDot1Lum.toFixed(2)}, ring ${t7.phoneHdr.minRingChan.toFixed(3)}), reallocs=${t7.phoneReallocs}`,
   )
   const t8 = report.test8
   check(
@@ -1916,6 +1967,10 @@ struct DvOut {
   check(
     t11.prepPaths[0] === 'legacy' && t11.prepPaths[1] === 'prepared' && t11.prepParityRmse < 0.01 && t11.prepNonFinite === 0,
     `Test 11a (prepared resolve matches legacy, #704): paths ${JSON.stringify(t11.prepPaths)}, RMSE ${t11.prepParityRmse.toFixed(5)}, non-finite ${t11.prepNonFinite}`,
+  )
+  check(
+    t11.compactPaths[0] === 'legacy' && t11.compactPaths[1] === 'prepared' && t11.compactParityRmse < 0.015 && t11.compactNonFinite === 0,
+    `Test 11c (compact depthHistory=false prepared matches legacy, #1880): paths ${JSON.stringify(t11.compactPaths)}, RMSE ${t11.compactParityRmse.toFixed(5)}, non-finite ${t11.compactNonFinite}`,
   )
   check(
     t11.prepCost === null || t11.prepCost.preparedMs <= t11.prepCost.legacyMs * 0.6,

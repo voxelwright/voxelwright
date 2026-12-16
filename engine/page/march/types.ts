@@ -382,14 +382,16 @@ export interface Marcher {
   readonly vis1View: GPUTextureView
   /** Whether the maps are used for shadows (they are, unless a check wants every shadow traced). */
   maps: boolean
-  /** What is straight ahead: how far (10 cm world cells), of what, what colour. `plain` asks without the skips over empty air. */
+  /**
+   * What is straight ahead: how far (10 cm world cells), of what, what colour. `plain` asks without the skips over empty
+   * air. It traces one ray with a visibility pipeline the frames already use, and compiles one only if none is ready (#1877).
+   */
   pick(view: View, plain?: boolean): Promise<{ t: number; material: number; colour: number } | null>
   /**
    * What the last drawn frame saw at viewport `(u, v)` (0..1 from the top left), in `pick`'s shape. It copies one texel
-   * of the frame's own visibility textures (`pickVis0`), so it compiles and draws nothing: `pick` draws a readback
-   * variant of `march-shade` that no frame uses, and WebKit compiles a pipeline's Metal on its first draw, on the GPU
-   * process's one serial queue, which held an iPhone's page for 6.6 s when a feedback report asked (#707). Null before
-   * the first frame and on sky.
+   * of the frame's own visibility textures (`pickVis0`), so it traces nothing either. A feedback report asks this
+   * way since #707, when `pick` still drew a pipeline no frame used and its compile held an iPhone's page for 6.6 s.
+   * Null before the first frame and on sky.
    */
   pickDrawn(u: number, v: number): Promise<{ t: number; material: number; colour: number } | null>
   /** How many pixels wide a thing must be to be drawn as itself: 1 is every cell that can be seen, 2 is half as fine. */
@@ -536,9 +538,9 @@ export interface Marcher {
   initVoxelBvh(options?: VoxelBvhOptions): VoxelBvh
   /** Attaches or clears an external `VoxelBvh`. */
   setVoxelBvh(bvh: VoxelBvh | null): void
-  /** Opt-in raytraced tile-binned Dynamic SBV renderer (Phase 4A `#1776`, active only behind `?brickmap=paged`). */
+  /** Raytraced tile-binned Dynamic SBV renderer (Phase 4A `#1776`), or null until one is attached or made. */
   readonly dynamicSbv: DynamicSbvRenderer | null
-  /** Lazily initializes an owned `DynamicSbvRenderer` when `world.options.pagedCore` is enabled (null on PR1 cutline). */
+  /** Lazily initializes an owned `DynamicSbvRenderer` (null once the march is destroyed). */
   ensureDynamicSbv(options?: DynamicSbvRendererOptions): Promise<DynamicSbvRenderer | null>
   /** Attaches or clears an external `DynamicSbvRenderer`. */
   setDynamicSbv(sbv: DynamicSbvRenderer | null): void

@@ -19,6 +19,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { start } from './kit.mjs'
 import { readSource } from './lib/page-source.mjs'
+import { servePagedSectors } from './lib/paged-sectors.mjs'
 
 const capIdx = process.argv.indexOf('--capture')
 const captureDir = capIdx >= 0 ? process.argv[capIdx + 1] : null
@@ -67,6 +68,7 @@ try {
   check(fragBindings.uniforms <= 11, `march-shade fragment uniform buffers <= 11 (found ${fragBindings.uniforms})`)
 
   const page = await openPage({ size: [1280, 720], dpr: 1 })
+  await servePagedSectors(page)
   await page.route('**/probe-upper-window', (r) => r.fulfill({
     status: 200,
     contentType: 'text/html; charset=utf-8',
@@ -250,6 +252,8 @@ try {
         && wasmCore.paged_kind(x, y, z) === 0 && !next.rooms.length
     }
 
+    const { pagedSectors } = await import('/paged-sectors.js')
+    const coreModule = await WebAssembly.compileStreaming(fetch('/page/core.wasm'))
     const gpu = await openGpu()
     const { device } = gpu
 
@@ -452,105 +456,6 @@ try {
       if (specLit.lampPower <= 0 || specDark.lampPower !== 0) layoutParityErrors++
     }
 
-    // ── D. Minimal 64-tree sector encoder (exact match to core/src/tree.rs) ──
-    const UNIFORM = 0x80000000
-    const encodeSectorTree = (grid) => {
-      const words = [0, 0, 0, 0]
-      let rootLo = 0, rootHi = 0
-      const midEntries = []
-      let maxLeafY = 0
-      for (let my = 0; my < 4; my++) {
-        for (let mz = 0; mz < 4; mz++) {
-          for (let mx = 0; mx < 4; mx++) {
-            const mbit = mx + 4 * mz + 16 * my
-            let midLo = 0, midHi = 0
-            const leafEntries = []
-            for (let ly = 0; ly < 4; ly++) {
-              for (let lz = 0; lz < 4; lz++) {
-                for (let lx = 0; lx < 4; lx++) {
-                  let leafLo = 0, leafHi = 0
-                  const kinds = []
-                  let bMinX = 3, bMinY = 3, bMinZ = 3, bMaxX = 0, bMaxY = 0, bMaxZ = 0
-                  for (let y = 0; y < 4; y++) {
-                    for (let z = 0; z < 4; z++) {
-                      for (let x = 0; x < 4; x++) {
-                        const gx = mx * 16 + lx * 4 + x
-                        const gy = my * 16 + ly * 4 + y
-                        const gz = mz * 16 + lz * 4 + z
-                        const k = grid[gx + 64 * (gz + 64 * gy)]
-                        if (k === 0) continue
-                        const bit = x + 4 * z + 16 * y
-                        if (bit < 32) leafLo = (leafLo | (1 << bit)) >>> 0
-                        else leafHi = (leafHi | (1 << (bit - 32))) >>> 0
-                        kinds.push(k)
-                        if (x < bMinX) bMinX = x; if (x > bMaxX) bMaxX = x
-                        if (y < bMinY) bMinY = y; if (y > bMaxY) bMaxY = y
-                        if (z < bMinZ) bMinZ = z; if (z > bMaxZ) bMaxZ = z
-                      }
-                    }
-                  }
-                  if (kinds.length === 0) continue
-                  const lbit = lx + 4 * lz + 16 * ly
-                  if (lbit < 32) midLo = (midLo | (1 << lbit)) >>> 0
-                  else midHi = (midHi | (1 << (lbit - 32))) >>> 0
-                  const lyTop = my * 16 + (ly + 1) * 4
-                  if (lyTop > maxLeafY) maxLeafY = lyTop
-                  const allSame = kinds.length === 64 && kinds.every((v) => v === kinds[0])
-                  leafEntries.push({ leafLo, leafHi, kinds, allSame, bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ, lx, ly, lz })
-                }
-              }
-            }
-            if (leafEntries.length === 0) continue
-            if (mbit < 32) rootLo = (rootLo | (1 << mbit)) >>> 0
-            else rootHi = (rootHi | (1 << (mbit - 32))) >>> 0
-            midEntries.push({ midLo, midHi, leafEntries, mx, my, mz })
-          }
-        }
-      }
-      if (midEntries.length === 0) return null
-      words[0] = rootLo; words[1] = rootHi
-      let rMinX = 15, rMinY = 15, rMinZ = 15, rMaxX = 0, rMaxY = 0, rMaxZ = 0
-      const midBase = 4
-      for (let i = 0; i < midEntries.length; i++) words.push(0, 0, 0, 0)
-      for (let mi = 0; mi < midEntries.length; mi++) {
-        const me = midEntries[mi]
-        const leafBase = words.length
-        for (let i = 0; i < me.leafEntries.length; i++) words.push(0, 0, 0, 0)
-        let mMinX = 15, mMinY = 15, mMinZ = 15, mMaxX = 0, mMaxY = 0, mMaxZ = 0
-        for (let li = 0; li < me.leafEntries.length; li++) {
-          const le = me.leafEntries[li]
-          const lOff = leafBase + li * 4
-          words[lOff] = le.leafLo; words[lOff + 1] = le.leafHi
-          const bbox = (le.bMinX << 16) | (le.bMinY << 18) | (le.bMinZ << 20) | (le.bMaxX << 22) | (le.bMaxY << 24) | (le.bMaxZ << 26)
-          if (le.allSame) {
-            words[lOff + 2] = 0
-            words[lOff + 3] = (UNIFORM | bbox | (le.kinds[0] & 0xffff)) >>> 0
-          } else {
-            const pAt = words.length
-            words[lOff + 2] = pAt
-            words[lOff + 3] = (bbox | (le.kinds[0] & 0xffff)) >>> 0
-            for (let k = 0; k < le.kinds.length; k += 2) {
-              words.push(((le.kinds[k] & 0xffff) | (((le.kinds[k + 1] ?? 0) & 0xffff) << 16)) >>> 0)
-            }
-          }
-          const x0 = le.lx * 4 + le.bMinX, y0 = le.ly * 4 + le.bMinY, z0 = le.lz * 4 + le.bMinZ
-          const x1 = le.lx * 4 + le.bMaxX, y1 = le.ly * 4 + le.bMaxY, z1 = le.lz * 4 + le.bMaxZ
-          if (x0 < mMinX) mMinX = x0; if (y0 < mMinY) mMinY = y0; if (z0 < mMinZ) mMinZ = z0
-          if (x1 > mMaxX) mMaxX = x1; if (y1 > mMaxY) mMaxY = y1; if (z1 > mMaxZ) mMaxZ = z1
-          const rx = me.mx * 4 + le.lx, ry = me.my * 4 + le.ly, rz = me.mz * 4 + le.lz
-          if (rx < rMinX) rMinX = rx; if (ry < rMinY) rMinY = ry; if (rz < rMinZ) rMinZ = rz
-          if (rx > rMaxX) rMaxX = rx; if (ry > rMaxY) rMaxY = ry; if (rz > rMaxZ) rMaxZ = rz
-        }
-        const mOff = midBase + mi * 4
-        words[mOff] = me.midLo; words[mOff + 1] = me.midHi
-        words[mOff + 2] = ((leafBase & 0xfffff) | (mMaxX << 20) | (mMaxY << 24) | (mMaxZ << 28)) >>> 0
-        words[mOff + 3] = ((me.leafEntries[0].kinds[0] & 0xffff) | (mMinX << 16) | (mMinY << 20) | (mMinZ << 24)) >>> 0
-      }
-      words[2] = ((midBase & 0xfffff) | (rMaxX << 20) | (rMaxY << 24) | (rMaxZ << 28)) >>> 0
-      words[3] = ((midEntries[0].leafEntries[0].kinds[0] & 0xffff) | (rMinX << 16) | (rMinY << 20) | (rMinZ << 24)) >>> 0
-      return { words: Uint32Array.from(words), topY: maxLeafY }
-    }
-
     // ── E. Build a real multi-story downtown tower (2 sectors tall: Y=0..128, 3 bays wide: X=0..64) ──
     // Floor 0 (Y=4..30): REAL breakable street-level shop display (#1443!) with DISPLAY_PANE glass + colorful interior shelves/props.
     // Floors 1..3 (Y=30..120): SEALED upper-story tower windows (ci 242..247) with concrete piers & spandrels.
@@ -666,7 +571,7 @@ try {
       const topI32 = new Int32Array(top.buffer)
       for (let i = 0; i < GRID[0] * GRID[2]; i++) topI32[ROOFS_OFF + i] = -1000000
       topI32[BLOCK_ROOFS_OFF] = -1000000
-      let cursor = 64
+      const pages = pagedSectors(coreModule, POOL_WORDS)
       let maxRoof = 0
       for (let sy = 0; sy < 2; sy++) {
         const slice = new Uint16Array(64 * 64 * 64)
@@ -676,21 +581,20 @@ try {
             slice.set(grid.subarray(srcOff, srcOff + 64), 64 * (z + 64 * y))
           }
         }
-        const enc = encodeSectorTree(slice)
+        const enc = pages.put(slice, [0, sy, 0])
         if (!enc) continue
         const slot = 0 + 4 * (0 + 4 * sy)
-        device.queue.writeBuffer(poolBuffer, cursor * 4, enc.words)
-        top[slot] = cursor >>> 0
-        cursor = (cursor + enc.words.length + 15) & ~15
+        top[slot] = enc.root
         if (slot < 32) top[SLOTS] |= (1 << slot) >>> 0
         else top[SLOTS + 1] |= (1 << (slot - 32)) >>> 0
-        const topY = sy * 64 + enc.topY
+        const topY = sy * 64 + enc.high
         if (topY > topI32[ROOFS_OFF]) topI32[ROOFS_OFF] = topY
         if (topY > maxRoof) maxRoof = topY
       }
       topI32[BLOCK_ROOFS_OFF] = maxRoof
       levelState.roof = maxRoof
       levelState.roofs = [maxRoof, maxRoof, maxRoof, maxRoof]
+      pages.flush((at, words) => device.queue.writeBuffer(poolBuffer, at * 4, words))
       device.queue.writeBuffer(topBuffer, 0, top)
     }
     uploadGrid()

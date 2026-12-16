@@ -135,56 +135,53 @@ pub extern "C" fn fine_refused() -> u32 {
     INSTANCE.with_borrow(|i| i.scratch.refused)
 }
 
+/// Generate once for either writer. A known solid needs no grid in browser builds.
+pub(crate) fn fill_sector(i: &mut super::Instance, sx: i32, sy: i32, sz: i32, lod: u32) -> Option<tree::Kind> {
+    i.finer_of = None;
+    // O(1) short-circuit for unedited underground Bay sectors that are guaranteed 100% uniform `EARTH`,
+    // avoiding ~2 ms per underground sector of dense 64^3 fill + octree encoding (#1654).
+    if i.edits.is_empty()
+        && !crate::podium::on()
+        && crate::bay::on()
+        && crate::bay::is_uniform_earth_sector(sx, sy, sz, lod)
+    {
+        let earth = kinds::kind(kinds::EARTH, kinds::OWN);
+        i.scratch.refused = 0;
+        #[cfg(feature = "offline-tools")]
+        {
+            if i.scratch.cells.len() != tree::CELLS {
+                i.scratch.cells.resize(tree::CELLS, earth);
+            } else {
+                i.scratch.cells.fill(earth);
+            }
+            i.scratch.fine_of.clear();
+        }
+        return Some(earth);
+    }
+    fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
+    if i.run_buf.capacity() > 4096 {
+        i.run_buf.shrink_to(4096);
+    }
+    if i.box_buf.capacity() > 1024 {
+        i.box_buf.shrink_to(1024);
+    }
+    None
+}
+
 /// Makes a sector. Returns how many words its tree is: 0 for all air, 1 for all one kind (that kind is the one word), else the tree. The words are at `tree_words`.
 #[unsafe(no_mangle)]
 pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
-    stream_sector(sx, sy, sz, lod, false)
-}
-
-/// The same authoritative fill and edit replay, with live 10 cm brick attributes.
-#[unsafe(no_mangle)]
-pub extern "C" fn make_brickmap_sector(sx: i32, sy: i32, sz: i32) -> usize {
-    stream_sector(sx, sy, sz, 0, true)
-}
-
-fn stream_sector(sx: i32, sy: i32, sz: i32, lod: u32, brickmap: bool) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let i = &mut *i;
-        i.finer_of = None;
         if i.tree.capacity() > 131_072 {
             i.tree = Vec::new();
         }
-        // O(1) short-circuit for unedited underground Bay sectors that are guaranteed 100% uniform `EARTH`,
-        // avoiding ~2 ms per underground sector of dense 64^3 fill + octree encoding (#1654).
-        if i.edits.is_empty()
-            && !crate::podium::on()
-            && crate::bay::on()
-            && crate::bay::is_uniform_earth_sector(sx, sy, sz, lod)
-        {
-            let earth = kinds::kind(kinds::EARTH, kinds::OWN);
-            i.scratch.refused = 0;
-            #[cfg(feature = "offline-tools")]
-            {
-                if i.scratch.cells.len() != tree::CELLS {
-                    i.scratch.cells.resize(tree::CELLS, earth);
-                } else {
-                    i.scratch.cells.fill(earth);
-                }
-                i.scratch.fine_of.clear();
-            }
+        if let Some(k) = fill_sector(i, sx, sy, sz, lod) {
             i.tree.clear();
-            i.tree.push(earth as u32);
+            i.tree.push(u32::from(k));
             return 1;
         }
-        fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
-        if i.run_buf.capacity() > 4096 {
-            i.run_buf.shrink_to(4096);
-        }
-        if i.box_buf.capacity() > 1024 {
-            i.box_buf.shrink_to(1024);
-        }
-        
-        match tree::encode_stream(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree, brickmap) {
+        match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();
@@ -234,29 +231,34 @@ pub extern "C" fn sector_top8(cx: u32, cz: u32, sub: u32, below: u32) -> u32 {
     })
 }
 
+pub(crate) fn fill_finer(i: &mut super::Instance, sx: i32, sy: i32, sz: i32, fine: u32) {
+    use tree::{at, SIDE};
+    let parent = [sx >> fine, sy >> fine, sz >> fine];
+    if i.finer_of != Some(parent) {
+        fill(&mut i.scratch, parent[0], parent[1], parent[2], 0, &[]);
+        i.finer_of = Some(parent);
+    }
+    // This magnified grid carries no nested blocks, just like tree::encode.
+    let part = SIDE >> fine;
+    let off = [sx, sy, sz].map(|v| (v & ((1 << fine) - 1)) as usize * part);
+    i.finer.resize(tree::CELLS, 0);
+    for y in 0..SIDE {
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                i.finer[at(x, y, z)] = i.scratch.cells[at(off[0] + (x >> fine), off[1] + (y >> fine), off[2] + (z >> fine))] & !kinds::FINE;
+            }
+        }
+    }
+}
+
 /// Makes a sector of cells finer than the world's (#259, an experiment): one 2^`fine`-th each way of the sector of the
 /// world's own cells it lies in, every cell of that written 2^`fine` times each way. `sx`, `sy`, `sz` count sectors of
 /// the finer cells. It holds no more shape than the world's cells do: it is what a finer box round the eye would hold
 /// where nothing fine has been made, and so what such a box costs to make, keep and march. No edits are applied.
 #[unsafe(no_mangle)]
 pub extern "C" fn make_finer(sx: i32, sy: i32, sz: i32, fine: u32) -> usize {
-    use tree::{at, SIDE};
     INSTANCE.with_borrow_mut(|i| {
-        let parent = [sx >> fine, sy >> fine, sz >> fine];
-        if i.finer_of != Some(parent) {
-            fill(&mut i.scratch, parent[0], parent[1], parent[2], 0, &[]);
-            i.finer_of = Some(parent);
-        }
-        let part = SIDE >> fine;
-        let off = [sx, sy, sz].map(|v| (v & ((1 << fine) - 1)) as usize * part);
-        i.finer.resize(tree::CELLS, 0);
-        for y in 0..SIDE {
-            for z in 0..SIDE {
-                for x in 0..SIDE {
-                    i.finer[at(x, y, z)] = i.scratch.cells[at(off[0] + (x >> fine), off[1] + (y >> fine), off[2] + (z >> fine))];
-                }
-            }
-        }
+        fill_finer(i, sx, sy, sz, fine);
         match tree::encode(&i.finer, &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {

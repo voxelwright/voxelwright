@@ -13,7 +13,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   let p = ro + rd * hit.t;
   let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
   let stuff = select(rawStuff, 7u, seawallWater);
-  ${world.options.pagedCore ? `var m = looks.material[stuff];
+  var m = looks.material[stuff];
   // Phase 5 (#1767): Unpack full 32-bit SurfaceAttr once per visible pixel (RGB565 linear albedo,
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
   var pagedHit = vec2u(0u, 0u);
@@ -27,7 +27,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       m.metallic = unpacked.metallic;
       m.glow = unpacked.emissive;
     }
-  }` : 'let m = looks.material[stuff];'}
+  }
   let paintKind = select(hit.kind, 7u, seawallWater);
   var at = p;
   var n = hit.n;
@@ -162,7 +162,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     }
   }` : ''}
   var albedo = vec3f(0.0);
-  ${world.options.pagedCore ? `var dirSggxRough = 0.045;
+  var dirSggxRough = 0.045;
   var dirRecess = 0.0;
   var dirEmissive = pagedSurf.emissive;
   var dirEmissiveTint = pagedSurf.albedo;
@@ -179,12 +179,10 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
         dirEmissiveTint = dm.emissiveTint;
       }
     }
-  }` : ''}
+  }
   ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
-    let plain = ${world.options.pagedCore
-      ? `select(select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u), pagedSurf.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, pagedSurf.valid)`
-      : `select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u)`};
+    let plain = select(select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u), pagedSurf.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, pagedSurf.valid);
     let pixel = hit.t * g.pixel / ROAD_UNIT;
     let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
     albedo = wallFinish(paintKind, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
@@ -192,20 +190,18 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     // The old colour varied by whole block and re-seeded whenever the road
     // climbed a cell. Keep the material tint and get wear from continuous XZ.
     let tint = (paintKind >> 8u) & 255u;
-    albedo = ${world.options.pagedCore
-      ? 'select(select(m.colour, looks.palette[tint].rgb, tint != 0u), select(pagedSurf.albedo, albedo, dirMipUsed), pagedSurf.valid)'
-      : 'select(m.colour, looks.palette[tint].rgb, tint != 0u)'};
-  } else ${world.options.pagedCore ? `if (pagedSurf.valid) {
+    albedo = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), select(pagedSurf.albedo, albedo, dirMipUsed), pagedSurf.valid);
+  } else if (pagedSurf.valid) {
     let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
     albedo = select(richBase${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
-  } else ` : ''}{
+  } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
-  }` : `${world.options.pagedCore ? `if (pagedSurf.valid) {
+  }` : `if (pagedSurf.valid) {
     let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
     albedo = select(richBase${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
-  } else ` : ''}{
+  } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }`}
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
@@ -429,18 +425,16 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
         leanAlbedo = exposedCourse(leanAlbedo, -roadMeta, lCell, lq);
         leanRough = 0.94;
       }
-      ${world.options.pagedCore ? `let deferWet = pagedSurf.valid && shadeExtra.deferredParams0.z > 0.001;
+      let deferWet = pagedSurf.valid && shadeExtra.deferredParams0.z > 0.001;
       asphRough = select(mix(leanRough, 0.32, primaryWater.x), leanRough, deferWet);
-      albedo = select(leanAlbedo * (1.0 - 0.26 * primaryWater.x), leanAlbedo, deferWet);` : `asphRough = mix(leanRough, 0.32, primaryWater.x);
-      albedo = leanAlbedo * (1.0 - 0.26 * primaryWater.x);`}
+      albedo = select(leanAlbedo * (1.0 - 0.26 * primaryWater.x), leanAlbedo, deferWet);
     }
-  }` : `if (stuff == 6u && n.y > 0.5${world.options.pagedCore ? '' : ' && shadeExtra.skyReflect.w < 0.0'}) {
-    ${world.options.pagedCore ? `let deferWet = pagedSurf.valid && shadeExtra.deferredParams0.z > 0.001;
+  }` : `if (stuff == 6u && n.y > 0.5) {
+    let deferWet = pagedSurf.valid && shadeExtra.deferredParams0.z > 0.001;
     if (!deferWet) {
       asphRough = mix(m.rough, 0.32, primaryWater.x);
       albedo *= 1.0 - 0.26 * primaryWater.x;
-    }` : `asphRough = mix(m.rough, 0.32, primaryWater.x);
-    albedo *= 1.0 - 0.26 * primaryWater.x;`}
+    }
   }`}
   var trailAo = 1.0;
   var trailRough = -1.0;
@@ -580,11 +574,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   let baseRoughAsph = select(baseRoughRaw, asphRough, asphRough >= 0.0);
   let baseRough = select(baseRoughAsph, trailRough, trailRough >= 0.0);
   var surfRough = clamp(max(baseRough, mix(baseRough, 0.94, grimeRough)) + archRoughDelta, 0.045, 1.0);
-  var surfMet = ${world.options.pagedCore
-    ? 'select(select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u)), pagedSurf.metallic, pagedSurf.valid)'
-    : 'select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u))'};
+  var surfMet = select(select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u)), pagedSurf.metallic, pagedSurf.valid);
   var surfGlow = max(select(m.glow, 0.0, sign), bwEmit);
-  ${world.options.pagedCore ? `var pagedEmiColor = vec3f(0.0);
+  var pagedEmiColor = vec3f(0.0);
   var authoredEmi = false;
   if (pagedSurf.valid && !bwSmooth) {
     // Evaluate compiled .vxshader Pass 2 deferred surface layers only when at least one layer's
@@ -678,12 +670,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
     albedo = weathered.rgb;
     surfRough = weathered.a;
-  }` : `// Apply one-shot on-stream weathering channels (rain streaks under sills, base damp/moss, subtle SW sun-fade).
-  if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
-    let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
-    albedo = weathered.rgb;
-    surfRough = weathered.a;
-  }`}
+  }
   // Single-site half-res bilateral solve shared by GI and ReSTIR-DI (#1597):
   // kills gtaoCache's 12-VGPR live range before shadePbrAo and avoids a second inlined computeHalfBilateral at night.
   ${useF16 ? 'var restirPreAdd = vec3<f16>(0.0h);' : 'var restirPreAdd = vec3f(0.0);'}
@@ -728,16 +715,14 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { skyShIrr = vec4f(wallLight(skyShIrr.rgb), skyShIrr.a); }' : ''}
   ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};
-  ` : ''}${world.options.pagedCore
-    ? `let pbrGlow = select(surfGlow, bwEmit, authoredEmi && dot(pagedEmiColor, vec3f(1.0)) > 0.001);
+  ` : ''}let pbrGlow = select(surfGlow, bwEmit, authoredEmi && dot(pagedEmiColor, vec3f(1.0)) > 0.001);
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, pbrGlow, surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, pbrGlow, surfMet);'}
   if (authoredEmi && dot(pagedEmiColor, vec3f(1.0)) > 0.001) {
     // Authored HDR emission (at L0 or L1..L5 directional mips) emits undiluted chromaticity once,
     // mutually exclusive with legacy palette sign/lamp emission so it is never suppressed or doubled.
     let emiAdd = pagedEmiColor * 3.2;
     ${useF16 ? 'col += vec3<f16>(min(max(emiAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += max(emiAdd, vec3f(0.0));'}
-  }`
-    : (useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, surfGlow, surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, surfGlow, surfMet);')}
+  }
   giOverride = vec4f(0.0);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
   skyShIrr = vec4f(0.0);
   if (trailSparkle > 0.001 && effDirect > 0.01 && g.day > 0.05) {
@@ -806,7 +791,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     let letters = lettered(p, n, stuff == 15u && ci == 6u);
     let board = letters.board;
     var nightAdd = vec3f(0.0);
-    if (sign && !letters.own${world.options.pagedCore ? ' && !authoredEmi' : ''}) { nightAdd += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
+    if (sign && !letters.own && !authoredEmi) { nightAdd += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
     if (letters.own) {
       let c32 = mix(vec3f(col), letters.light, clamp(dot(letters.light, vec3f(1.0)), 0.0, 1.0));
       ${useF16 ? 'col = vec3<f16>(min(max(c32, vec3f(0.0)), vec3f(60000.0)));' : 'col = c32;'}
@@ -816,7 +801,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       nightAdd += albedo * vec3f(1.0, 0.92, 0.78) * (1.5 + 1.5 * up) * clamp(dark * 3.0, 0.0, 1.0);
     }
     let boardsOff = looks.letters[1].w < 0.0 && looks.keep1.w > 0.0 && all(p >= looks.keep0.xyz) && all(p <= looks.keep1.xyz);
-    if (stuff == 15u && !sign && !boardsOff${world.options.pagedCore ? ' && !authoredEmi' : ''}) { nightAdd += vec3f(1.0, 0.85, 0.60) * 10.5 * dark; }
+    if (stuff == 15u && !sign && !boardsOff && !authoredEmi) { nightAdd += vec3f(1.0, 0.85, 0.60) * 10.5 * dark; }
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};

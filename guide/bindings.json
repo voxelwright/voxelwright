@@ -49,7 +49,8 @@
     "engine/core/src/lib.rs": "lines:^pub mod |^mod ",
     "engine/core/src/ffi/mod.rs": "lines:static INSTANCE: RefCell<Instance>",
     "engine/core/src/ffi/world.rs": "lines:pub extern \"C\" fn edits_room\\(",
-    "engine/page/mover.ts": "lines:^(interface|type) Core|^self\\.onmessage = |^export interface AskFields \\{|^export type Ask = |^let dead = ",
+    "engine/page/mover.ts": "lines:^(interface|type) Core|^self\\.onmessage = |^let dead = |switch \\(action.kind\\)|action satisfies never",
+    "engine/page/worker-messages.ts": "lines:^export type Ask = |^type Action = |^export function actionOf|ask satisfies Without",
     "games/voxels-world/places/sf/main/physics-bridge.ts": "lines:const wait = rehireDelay\\(\\+\\+moverLosses\\)|loseMover\\(moverWorker, \\{ cause: 'failed'"
   },
   ".agents/skills/debugging/SKILL.md": {
@@ -488,7 +489,9 @@
     "engine/bay/panel_gate.py": "lines:^SHADE_BLUE =",
     "engine/bay/render_checks.py": "lines:^JUDGE_MODEL =",
     "engine/bay/run-paint.sh": "lines:usage:",
-    "engine/bay/paint_service.py": "lines:hold-acceptance"
+    "engine/bay/paint_service.py": "lines:hold-acceptance",
+    "engine/bay/preserve.py": "lines:^    '|choices=",
+    "engine/bay/originals.py": "lines:^FIELDS =|add_argument"
   },
   "engine/bay/recon/README.md": {
     "engine/bay/recon/world.py": "lines:^(World|Camera): |^ROOT =|^def |^class ",
@@ -715,8 +718,7 @@
     ".githooks/pre-push": "file"
   },
   "guide/cells.md": {
-    "engine/page/brickmap-live.ts": "lines:fn leafKind|attrRef|mode ==",
-    "engine/page/worker.ts": "lines:make_brickmap_sector|paged_encode",
+    "engine/page/worker.ts": "lines:paged_make_sector",
     "engine/page/paged-bricks.ts": "lines:^const tierMiB|const (cap|wanted) =|maxStorageBuffersPerShaderStage <|shadowWasmBytes|private ordered|syncPrediction",
     "engine/page/paged-predict.ts": "lines:PREDICT_RING_CAP|blastBrickMaskI32|class PredictionState|class GpuBrickPredictor",
     "engine/page/paged-predict-wgsl.ts": "lines:fn cs_predict_blast|fn cs_propagate_cascade|fn cs_commit_top|fn blastHitsI32",
@@ -732,7 +734,7 @@
     "engine/core/src/paged/arena.rs": "lines:^const (PAGE|SIZES)|^pub.*const ROOT",
     "engine/core/src/paged/codec.rs": "lines:^pub.*const |^const (CHARGE|POLISH)|^pub struct (BrickRecord|Bmd2Header)|pub (occ_|attr_ref|meta|mip_attr|side_faces|world_rev|acked_intent_id)",
     "engine/core/src/paged/surface.rs": "lines:const (ENDPOINT|BLOCK_WORDS|INVERSE|PALETTE_WORDS)|fn finish|r[.]sqrt|r [*] r",
-    "engine/page/paged-bricks-wgsl.ts": "lines:fn pagedRoughness|0[.]045|fn pagedAttr|fn pagedExtra",
+    "engine/page/paged-bricks-wgsl.ts": "lines:fn pagedRoughness|0[.]045|fn pagedAttr|fn pagedExtra|fn leaf(Node|Opaque|FineWord|FineBlock)",
     "engine/test/play-census.mjs": "lines:^export function worldStorage|usedBytes: poolUsed|(main|receiver|worldWorker)WasmBytes:",
     "engine/test/play-gate.mjs": "lines:got[.]pageMem[.]world =|const memory = .*page: got[.]pageMem",
     "engine/core/src/scratch.rs": "lines:boxes_with|let below = if EDGES|let height = side|cy as i64 - below|if EDGES|sy0, sz0|sy1, sz1|let (cell_y0|under_y|sh|has) =|all_v >= full_vol|under_v [*] 2|fine_kind|paint_fine_row",
@@ -842,7 +844,6 @@
   },
   "guide/engine-architecture.md": {
     "release/v1-vision.md": "lines:#1759",
-    "engine/core/src/brickmap.rs": "lines:^pub struct (SurfaceAttr|BrickTopo|MidNode|Bmd1Record)",
     "engine/page/perf-mode.ts": "lines:^export type QualityTier"
   },
   "guide/engine-core.md": {
@@ -891,7 +892,6 @@
     "engine/core/src/bay/marks.rs": "lines:MarkError|decode_marks|MAX_MARK_BYTES|^pub fn (marks|marks_room|load_marks)|road::Lines::",
     "engine/core/src/bay/paint.rs": "lines:const STYLE_C_ROOFS:|fn (style_c_roof|roof_tint|foliage_tint|grass_tint|style_c_cap)\\(",
     "engine/core/src/world_source.rs": "lines:^pub (trait VoxelWorldSource|enum WorldSourceKind|struct PlaceOriginFrame)|^pub fn set_origin",
-    "engine/core/src/brickmap.rs": "lines:^pub const (MAGIC_BRK1|MAGIC_BMD1)|^pub struct (SurfaceAttr|BrickTopo|MidNode|BrickmapSector|Bmd1Record)",
     "engine/core/src/landmarks.rs": "lines:^pub const (MAGIC_LND1|MAGIC_LNDB)|^pub struct (LandmarkPack|LandmarkVolume|DeckStrip)",
     "engine/core/src/tunnels.rs": "lines:^pub const MAGIC_TUN1|^pub struct (TunnelSpec|Tunnels)",
     "engine/core/src/place_rules.rs": "lines:^pub const MAGIC_WRL1|^pub struct (PlaceRules|WallOverride)",

@@ -90,6 +90,7 @@ export interface CoreBrowserExports {
   bodies_set_sbv_rubble_batched(on: number): void
   bodies_breakaway_register(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, shear_dip: number, trigger_region: number): number
   bodies_domino_crush_count(): number
+  bodies_sbv_tier_budget(paged: number): number
   bodies_sbv_budget(max_active: number): number
   bodies_region_register(pool_root: number, ox: number, oy: number, oz: number, sx: number, sy: number, sz: number, kind: number): number
   bodies_region_detach(handle: number, vx: number, vy: number, vz: number, wx: number, wy: number, wz: number): number
@@ -272,7 +273,6 @@ export interface CoreBrowserExports {
   fine_cells(on: number): void
   fine_refused(): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
-  make_brickmap_sector(sx: number, sy: number, sz: number): number
   make_finer(sx: number, sy: number, sz: number, fine: number): number
   tree_words(): number
   sector_span(sx: number, sz: number, lod: number): number
@@ -345,6 +345,7 @@ export interface CoreBrowserExports {
   // paged/ffi.rs
   paged_open(words: number): number
   paged_levels(count: number): void
+  paged_make_sector(x: number, y: number, z: number, level: number, fine: number): number
   paged_encode(x: number, y: number, z: number, level: number, n: number, snapshot: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number
   paged_packet(): number
   paged_encode_brick_attrs(x: number, y: number, z: number, level: number, brick_id: number, snapshot: number): number
@@ -473,6 +474,7 @@ export interface CoreTestExports {
   abi_layout_json_len(): number
   abi_stream_probe_ptr(): number
   abi_stream_probe_len(): number
+  abi_blast_rule(material: number): number
   // ffi/ai.rs
   eqs_results_len(): number
   eqs_find_cover(ox: number, oy: number, oz: number, tx: number, ty: number, tz: number, radius: number): number
@@ -507,6 +509,7 @@ export interface CoreTestExports {
   // ffi/systemic.rs
   joints_count(): number
   // paged/ffi.rs
+  paged_maker_scratch_words(): number
   paged_blast_brick_mask(bx: number, by: number, bz: number, cx: number, cy: number, cz: number, radius: number, occ_lo: number, occ_hi: number): number
   // water_ffi.rs
   water_layer_count(): number

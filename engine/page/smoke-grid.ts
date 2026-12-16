@@ -3,7 +3,7 @@
 // camera. Includes both the CPU `SmokeGrid` (for headless Node tests & Mobile/Low fallback) and
 // `createGpuSmokeGrid` (full GPU compute 32^3 buoyant fire/smoke/steam solver + vorticity
 // confinement + L0 voxel solid obstacles + volumetric raymarcher at 60+ fps, 0 ms when idle).
-import { leafKindWgsl } from './brickmap-live.ts'
+import { pagedLeafWgsl } from './paged-bricks-wgsl.ts'
 import { NEAR, shader } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import type { VoxelCollisionWorld } from './gpu-particles.ts'
@@ -1485,7 +1485,7 @@ fn sHasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
 
-${leafKindWgsl('voxPool', true)}
+${pagedLeafWgsl('voxPool')}
 fn sBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
@@ -1523,7 +1523,7 @@ fn sVoxSolid(worldCell: vec3i) -> bool {
       let midHi = voxPool[mid + 1u];
       let mbit = cl.x + 4u * cl.z + 16u * cl.y;
       if (!sHasBit64(midLo, midHi, mbit)) { return false; }
-      let leaf = leafNode(entry, entry + (voxPool[mid + 2u] & 0xfffffu), sBeforeBit64(midLo, midHi, mbit));
+      let leaf = leafNode(entry + (voxPool[mid + 2u] & 0xfffffu), sBeforeBit64(midLo, midHi, mbit));
       let lInfo = voxPool[leaf + 3u];
       if ((lInfo & S_UNIFORM_BIT) != 0u) {
         kind = lInfo & 0xffffu;
@@ -1533,8 +1533,7 @@ fn sVoxSolid(worldCell: vec3i) -> bool {
         let cc = vec3u(c) & vec3u(3u);
         let cell = cc.x + 4u * cc.z + 16u * cc.y;
         if (!sHasBit64(leafLo, leafHi, cell)) { return false; }
-        let nth = sBeforeBit64(leafLo, leafHi, cell);
-        kind = leafKind(leafPayload(entry, leaf), cell, nth);
+        kind = pagedKind(leaf, cell);
       }
     }
   }

@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 import { readSource } from './lib/page-source.mjs'
+import { servePagedSectors } from './lib/paged-sectors.mjs'
 
 const { url, page: openPage, check, failures, finish } = await start()
 
@@ -57,6 +58,7 @@ try {
   check(fragBindings.uniforms <= 11, `march-shade fragment uniform buffers <= 11 leaving headroom for probe=true <= 12 (found ${fragBindings.uniforms})`)
 
   const page = await openPage({ size: [1280, 720], dpr: 1 })
+  await servePagedSectors(page)
   await page.route('**/probe-brick-surface', (r) => r.fulfill({
     status: 200,
     contentType: 'text/html; charset=utf-8',
@@ -83,6 +85,8 @@ try {
     const { marcher, SHADOWS } = await import('/page/march.ts')
     const { World } = await import('/page/world.ts')
 
+    const { pagedSectors } = await import('/paged-sectors.js')
+    const coreModule = await WebAssembly.compileStreaming(fetch('/page/core.wasm'))
     const gpu = await openGpu()
     const { device } = gpu
 
@@ -101,104 +105,6 @@ try {
       const err = Math.hypot(dx - nx, dy - ny, dz - nz)
       if (i < 6) maxCardinalErr = Math.max(maxCardinalErr, err)
       else maxDiagErr = Math.max(maxDiagErr, err)
-    }
-
-    // ── B. Minimal 64-tree sector encoder (exact match to core/src/tree.rs layout) ──
-    const UNIFORM = 0x80000000
-    const encodeSectorTree = (grid) => {
-      // grid is Uint16Array(64*64*64), indexed x + 64*(z + 64*y).
-      const words = [0, 0, 0, 0] // root header (4 words)
-      let rootLo = 0, rootHi = 0
-      const midEntries = []
-      let maxLeafY = 0
-
-      for (let my = 0; my < 4; my++) {
-        for (let mz = 0; mz < 4; mz++) {
-          for (let mx = 0; mx < 4; mx++) {
-            const mbit = mx + 4 * mz + 16 * my
-            let midLo = 0, midHi = 0
-            const leafEntries = []
-            for (let ly = 0; ly < 4; ly++) {
-              for (let lz = 0; lz < 4; lz++) {
-                for (let lx = 0; lx < 4; lx++) {
-                  const lbit = lx + 4 * lz + 16 * ly
-                  let lLo = 0, lHi = 0
-                  const kinds = []
-                  let firstKind = -1, allSame = true
-                  for (let cy = 0; cy < 4; cy++) {
-                    for (let cz = 0; cz < 4; cz++) {
-                      for (let cx = 0; cx < 4; cx++) {
-                        const x = mx * 16 + lx * 4 + cx
-                        const y = my * 16 + ly * 4 + cy
-                        const z = mz * 16 + lz * 4 + cz
-                        const k = grid[x + 64 * (z + 64 * y)]
-                        const cbit = cx + 4 * cz + 16 * cy
-                        if (k !== 0) {
-                          if (cbit < 32) lLo |= (1 << cbit)
-                          else lHi |= (1 << (cbit - 32))
-                          kinds.push(k)
-                        }
-                        if (firstKind < 0) firstKind = k
-                        else if (k !== firstKind) allSame = false
-                      }
-                    }
-                  }
-                  if (kinds.length === 0) continue
-                  const absLeafY = my * 4 + ly
-                  if (absLeafY > maxLeafY) maxLeafY = absLeafY
-                  if (lbit < 32) midLo |= (1 << lbit)
-                  else midHi |= (1 << (lbit - 32))
-                  leafEntries.push({ lLo: lLo >>> 0, lHi: lHi >>> 0, uniform: allSame && firstKind !== 0 ? firstKind : 0, kinds })
-                }
-              }
-            }
-            if (leafEntries.length === 0) continue
-            if (mbit < 32) rootLo |= (1 << mbit)
-            else rootHi |= (1 << (mbit - 32))
-            midEntries.push({ midLo: midLo >>> 0, midHi: midHi >>> 0, leafEntries })
-          }
-        }
-      }
-      if (midEntries.length === 0) return new Uint32Array(0)
-      words[0] = rootLo >>> 0
-      words[1] = rootHi >>> 0
-      words[2] = (4 | (maxLeafY << 24)) >>> 0
-      words[3] = 0
-
-      // Reserve mid nodes right after root (at offset 4).
-      const midBase = words.length
-      for (let i = 0; i < midEntries.length * 4; i++) words.push(0)
-
-      for (let mi = 0; mi < midEntries.length; mi++) {
-        const m = midEntries[mi]
-        const leafBase = words.length
-        words[midBase + mi * 4 + 0] = m.midLo
-        words[midBase + mi * 4 + 1] = m.midHi
-        words[midBase + mi * 4 + 2] = leafBase >>> 0
-        words[midBase + mi * 4 + 3] = 0
-        for (let i = 0; i < m.leafEntries.length * 4; i++) words.push(0)
-        for (let li = 0; li < m.leafEntries.length; li++) {
-          const lf = m.leafEntries[li]
-          if (lf.uniform) {
-            words[leafBase + li * 4 + 0] = 0xffffffff
-            words[leafBase + li * 4 + 1] = 0xffffffff
-            words[leafBase + li * 4 + 2] = 0
-            words[leafBase + li * 4 + 3] = (UNIFORM | lf.uniform) >>> 0
-          } else {
-            const payloadOff = words.length
-            for (let k = 0; k < lf.kinds.length; k += 2) {
-              const lo16 = lf.kinds[k] & 0xffff
-              const hi16 = (k + 1 < lf.kinds.length ? lf.kinds[k + 1] : 0) & 0xffff
-              words.push((lo16 | (hi16 << 16)) >>> 0)
-            }
-            words[leafBase + li * 4 + 0] = lf.lLo
-            words[leafBase + li * 4 + 1] = lf.lHi
-            words[leafBase + li * 4 + 2] = payloadOff >>> 0
-            words[leafBase + li * 4 + 3] = 0
-          }
-        }
-      }
-      return new Uint32Array(words)
     }
 
     // Build a synthetic SF architectural test block at authentic SF sector coords:
@@ -285,10 +191,9 @@ try {
     })
 
     const uploadGrid = (grid) => {
-      const tree = encodeSectorTree(grid)
-      const offset = 64
-      device.queue.writeBuffer(poolBuffer, offset * 4, tree)
-      setSectorTop(sx, sy, sz, offset)
+      const pages = pagedSectors(coreModule, 262144)
+      setSectorTop(sx, sy, sz, pages.put(grid, [sx, sy, sz])?.root ?? 0)
+      pages.flush((at, words) => device.queue.writeBuffer(poolBuffer, at * 4, words))
       device.queue.writeBuffer(topBuffer, 0, topArr)
     }
 
@@ -520,14 +425,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       for (let x = 0; x <= 12; x++) for (let z = 20; z <= 22; z++) negGridA[x + 64 * (z + 64 * y)] = KIND_BRICK_NEG
       for (let x = 62; x <= 63; x++) for (let z = 22; z <= 32; z++) negGridB[x + 64 * (z + 64 * y)] = KIND_BRICK_NEG
     }
-    const treeA = encodeSectorTree(negGridA)
-    const treeB = encodeSectorTree(negGridB)
-    const offA = 64
-    const offB = offA + treeA.length + 16
-    device.queue.writeBuffer(negPool, offA * 4, treeA)
-    device.queue.writeBuffer(negPool, offB * 4, treeB)
-    setNegTop(0, 0, 0, offA)
-    setNegTop(-1, 0, 0, offB)
+    const negPages = pagedSectors(coreModule, 131072)
+    setNegTop(0, 0, 0, negPages.put(negGridA, [0, 0, 0]).root)
+    setNegTop(-1, 0, 0, negPages.put(negGridB, [-1, 0, 0]).root)
+    negPages.flush((at, words) => device.queue.writeBuffer(negPool, at * 4, words))
     const negTopBuf = device.createBuffer({ label: 'test-neg-top', size: topWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(negTopBuf, 0, negTopArr)
     const negWorld = {

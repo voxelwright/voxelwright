@@ -25,24 +25,12 @@
 import { pagedWgsl } from './paged-bricks-wgsl.ts'
 
 /**
- * Shared WGSL lookup helper embedded in Pass 2 (`march-shade.ts`) to sample the Plane 3
- * directional cascade mip cache inside `pool` (`@group(0) @binding(1)` — 0 extra bindings).
+ * Single-owner WGSL constants, slot hashing, logical tags, and RGB565 decoding shared by both
+ * `directionalMipLookupWgsl` (Pass 2 reader) and `PAGED_CASCADE_MIPS_WGSL` (compute writer) (#1883).
  */
-export function directionalMipLookupWgsl(pool: string): string {
-  return /* wgsl */ `
+export const DIRECTIONAL_MIP_COMMON_WGSL = /* wgsl */ `
 const DIR_MIP_STRIDE: u32 = 12u;
 const DIR_MIP_VALID: u32 = 0x80000000u;
-
-struct DirectionalMipSample {
-  valid: bool,
-  albedo: vec3f,
-  opacity: f32,
-  emissive: f32,
-  emissiveTint: vec3f,
-  sggxRough: f32,
-  sggxConc: f32,
-  recessContrast: f32,
-}
 
 fn dirMipLevelBase(slotCount: u32, level: u32) -> u32 {
   switch (level) {
@@ -108,6 +96,26 @@ fn dirMipDecodeRgb565(rgb: u32) -> vec3f {
     f32(rgb & 31u) * (1.0 / 31.0),
   );
   return pow(s, vec3f(2.2));
+}
+`
+
+/**
+ * Shared WGSL lookup helper embedded in Pass 2 (`march-shade.ts`) to sample the Plane 3
+ * directional cascade mip cache inside `pool` (`@group(0) @binding(1)` — 0 extra bindings).
+ */
+export function directionalMipLookupWgsl(pool: string): string {
+  return /* wgsl */ `
+${DIRECTIONAL_MIP_COMMON_WGSL}
+
+struct DirectionalMipSample {
+  valid: bool,
+  albedo: vec3f,
+  opacity: f32,
+  emissive: f32,
+  emissiveTint: vec3f,
+  sggxRough: f32,
+  sggxConc: f32,
+  recessContrast: f32,
 }
 
 fn sampleDirectionalMip(
@@ -214,8 +222,7 @@ export const PAGED_CASCADE_MIPS_WGSL = /* wgsl */ `
 const UNIFORM: u32 = 0x80000000u;
 const UNREADY: u32 = 0x80000000u;
 const TABLES_OFF: u32 = 260u;
-const DIR_MIP_STRIDE: u32 = 12u;
-const DIR_MIP_VALID: u32 = 0x80000000u;
+${DIRECTIONAL_MIP_COMMON_WGSL}
 
 struct CascadeMipParams {
   buildCount: u32,
@@ -278,69 +285,12 @@ fn mipBitOf(x: u32, y: u32, z: u32) -> u32 {
   return (x & 3u) + 4u * (z & 3u) + 16u * (y & 3u);
 }
 
-fn mipLevelBase(slotCount: u32, level: u32) -> u32 {
-  switch (level) {
-    case 1u: { return 0u; }
-    case 2u: { return slotCount >> 1u; }
-    case 3u: { return (slotCount * 3u) >> 2u; }
-    case 4u: { return (slotCount * 7u) >> 3u; }
-    default: { return (slotCount * 15u) >> 4u; }
-  }
-}
-
-fn mipLevelCount(slotCount: u32, level: u32) -> u32 {
-  switch (level) {
-    case 1u: { return slotCount >> 1u; }
-    case 2u: { return slotCount >> 2u; }
-    case 3u: { return slotCount >> 3u; }
-    default: { return slotCount >> 4u; }
-  }
-}
-
-fn mipSlot(sx: i32, sy: i32, sz: i32, brickId: u32, level: u32, slotCount: u32) -> u32 {
-  var h = (bitcast<u32>(sx) * 73856093u)
-    ^ (bitcast<u32>(sy) * 19349663u)
-    ^ (bitcast<u32>(sz) * 83492791u)
-    ^ (brickId * 2654435761u);
-  h = (h ^ (h >> 16u)) * 0x45d9f3bu;
-  h = h ^ (h >> 16u);
-  let base = mipLevelBase(slotCount, level);
-  let mask = mipLevelCount(slotCount, level) - 1u;
-  return base + (h & mask);
-}
-
-fn mipInCoordRange(sx: i32, sy: i32, sz: i32) -> bool {
-  return sx >= -131072 && sx <= 131071 && sy >= -512 && sy <= 511 && sz >= -131072 && sz <= 131071;
-}
-
-fn mipTag0(sx: i32, sy: i32, level: u32) -> u32 {
-  return DIR_MIP_VALID
-    | ((level & 7u) << 28u)
-    | ((bitcast<u32>(sy) & 0x3ffu) << 18u)
-    | (bitcast<u32>(sx) & 0x3ffffu);
-}
-
-fn mipTag1(sz: i32, brickId: u32, stageEpoch: u32) -> u32 {
-  return ((stageEpoch & 3u) << 30u)
-    | ((brickId & 4095u) << 18u)
-    | (bitcast<u32>(sz) & 0x3ffffu);
-}
-
 fn packRgb565Linear(lin: vec3f) -> u32 {
   let s = pow(clamp(lin, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
   let r5 = u32(clamp(round(s.r * 31.0), 0.0, 31.0));
   let g6 = u32(clamp(round(s.g * 63.0), 0.0, 63.0));
   let b5 = u32(clamp(round(s.b * 31.0), 0.0, 31.0));
   return (r5 << 11u) | (g6 << 5u) | b5;
-}
-
-fn decodeRgb565LinearMip(rgb: u32) -> vec3f {
-  let s = vec3f(
-    f32((rgb >> 11u) & 31u) * (1.0 / 31.0),
-    f32((rgb >> 5u) & 63u) * (1.0 / 63.0),
-    f32(rgb & 31u) * (1.0 / 31.0),
-  );
-  return pow(s, vec3f(2.2));
 }
 
 fn mipPackFace(albedoLin: vec3f, opacity: f32, emissive: f32) -> u32 {
@@ -414,7 +364,7 @@ fn uniformKindBrickMip(rawRoot: u32) -> BrickMipData {
     return d;
   }
   let attr = pagedUniform(kind);
-  let cLin = decodeRgb565LinearMip(attr & 65535u);
+  let cLin = dirMipDecodeRgb565(attr & 65535u);
   let r = pagedRoughness(attr);
   let eVal = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
   let a = voxelAlpha(attr);
@@ -438,25 +388,25 @@ fn uniformKindBrickMip(rawRoot: u32) -> BrickMipData {
 
 fn loadCachedBrickMip(sx: i32, sy: i32, sz: i32, brickId: u32, level: u32) -> BrickMipData {
   var d = emptyBrickMip();
-  if (params.slotCount < 16u || level == 0u || level > 5u || !mipInCoordRange(sx, sy, sz)) {
+  if (params.slotCount < 16u || level == 0u || level > 5u || !dirMipInCoordRange(sx, sy, sz)) {
     return d;
   }
-  let slot = mipSlot(sx, sy, sz, brickId, level, params.slotCount);
+  let slot = dirMipSlot(sx, sy, sz, brickId, level, params.slotCount);
   let base = params.mipBase + slot * DIR_MIP_STRIDE;
-  if (pool[base] != mipTag0(sx, sy, level) || pool[base + 1u] != mipTag1(sz, brickId, params.stageEpoch)) {
+  if (pool[base] != dirMipTag0(sx, sy, level) || pool[base + 1u] != dirMipTag1(sz, brickId, params.stageEpoch)) {
     return d;
   }
   d.valid = true;
   var maxE = 0.0;
   for (var f = 0u; f < 6u; f++) {
     let w = pool[base + 2u + f];
-    d.faceCol[f] = decodeRgb565LinearMip(w & 65535u);
+    d.faceCol[f] = dirMipDecodeRgb565(w & 65535u);
     d.faceOp[f] = f32((w >> 16u) & 255u) * (1.0 / 255.0);
     d.faceEmi[f] = f32((w >> 24u) & 255u) * (4.0 / 255.0);
     maxE = max(maxE, d.faceEmi[f]);
   }
   let w8 = pool[base + 8u];
-  d.emissiveTint = decodeRgb565LinearMip(w8 & 65535u);
+  d.emissiveTint = dirMipDecodeRgb565(w8 & 65535u);
   d.emissiveEnergy = maxE;
   d.sggxRough = clamp(0.045 + f32((w8 >> 16u) & 255u) * (0.955 / 255.0), 0.045, 1.0);
   d.sggxConc = f32((w8 >> 24u) & 15u) * (1.0 / 15.0);
@@ -531,7 +481,7 @@ fn integrateBrick4x4x4(brickAddr: u32) -> BrickMipData {
           let a = voxelAlpha(attr);
           let rem = 1.0 - opAcc;
           let w = rem * a;
-          let cLin = decodeRgb565LinearMip(attr & 65535u);
+          let cLin = dirMipDecodeRgb565(attr & 65535u);
           let eVal = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
           colAcc += cLin * w;
           opAcc += w;
@@ -580,7 +530,7 @@ fn integrateBrick4x4x4(brickAddr: u32) -> BrickMipData {
 
       let eVal = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
       if (eVal > 0.01) {
-        let eCol = decodeRgb565LinearMip(attr & 65535u);
+        let eCol = dirMipDecodeRgb565(attr & 65535u);
         emiColorSum += eCol * eVal;
         emiWeightSum += eVal;
       }
@@ -778,19 +728,19 @@ fn writeBrickMip(slot: u32, sx: i32, sy: i32, sz: i32, brickId: u32, level: u32,
   pool[base + 9u] = br8 | (px8 << 8u) | (py8 << 16u) | (pz8 << 24u);
   pool[base + 10u] = bitcast<u32>(totalAxis);
   pool[base + 11u] = bitcast<u32>(max(d.solidWeight, 1.0));
-  pool[base + 1u] = mipTag1(sz, brickId, params.stageEpoch);
-  pool[base + 0u] = mipTag0(sx, sy, level);
+  pool[base + 1u] = dirMipTag1(sz, brickId, params.stageEpoch);
+  pool[base + 0u] = dirMipTag0(sx, sy, level);
 }
 
 // Pass A: invalidate any cached slots in this level's slice belonging to evicted/air/uniform/rebuilt sectors,
 // and clear the level's atomic claim slots before Pass B.
 @compute @workgroup_size(64, 1, 1)
 fn cs_invalidate_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
-  let lvCount = mipLevelCount(params.slotCount, params.level);
+  let lvCount = dirMipLevelCount(params.slotCount, params.level);
   if (gid.x >= lvCount) {
     return;
   }
-  let slot = mipLevelBase(params.slotCount, params.level) + gid.x;
+  let slot = dirMipLevelBase(params.slotCount, params.level) + gid.x;
   atomicStore(&claims[slot], 0u);
 
   if (params.invalCount == 0u) {
@@ -805,7 +755,7 @@ fn cs_invalidate_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
   let slotSz = t1 & 0x3ffffu;
   for (var i = 0u; i < params.invalCount; i++) {
     let inv = invalJobs[params.invalOffset + i];
-    if (t0 == mipTag0(inv.sx, inv.sy, inv.level) && slotSz == (bitcast<u32>(inv.sz) & 0x3ffffu)) {
+    if (t0 == dirMipTag0(inv.sx, inv.sy, inv.level) && slotSz == (bitcast<u32>(inv.sz) & 0x3ffffu)) {
       pool[base] = 0u;
       return;
     }
@@ -822,7 +772,7 @@ fn cs_claim_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let job = jobs[params.buildOffset + jobLocal];
-  if (!mipInCoordRange(job.sx, job.sy, job.sz)) {
+  if (!dirMipInCoordRange(job.sx, job.sy, job.sz)) {
     return;
   }
   let brickAddr = resolveBrickAddr(job.root, mid, loc);
@@ -830,7 +780,7 @@ fn cs_claim_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let brickId = (mid << 6u) | loc;
-  let slot = mipSlot(job.sx, job.sy, job.sz, brickId, job.level, params.slotCount);
+  let slot = dirMipSlot(job.sx, job.sy, job.sz, brickId, job.level, params.slotCount);
   let token = ((jobLocal << 12u) | brickId) + 1u;
   atomicMax(&claims[slot], token);
 }
@@ -845,7 +795,7 @@ fn cs_write_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let job = jobs[params.buildOffset + jobLocal];
-  if (!mipInCoordRange(job.sx, job.sy, job.sz)) {
+  if (!dirMipInCoordRange(job.sx, job.sy, job.sz)) {
     return;
   }
   let brickAddr = resolveBrickAddr(job.root, mid, loc);
@@ -853,7 +803,7 @@ fn cs_write_mip_slots(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let brickId = (mid << 6u) | loc;
-  let slot = mipSlot(job.sx, job.sy, job.sz, brickId, job.level, params.slotCount);
+  let slot = dirMipSlot(job.sx, job.sy, job.sz, brickId, job.level, params.slotCount);
   let token = ((jobLocal << 12u) | brickId) + 1u;
   if (atomicLoad(&claims[slot]) != token) {
     return;

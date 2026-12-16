@@ -77,7 +77,7 @@ fn traceFoliageBrick(
   kLeaf: vec3i,
   leafLo: u32,
   leafHi: u32,
-  payload: vec2u,
+  node: u32,
   isUniform: bool,
   uniformKind: u32,
   enterFace: vec3f,
@@ -122,8 +122,7 @@ fn traceFoliageBrick(
       let cc = vec3u(cell - bMin);
       let bit = cc.x + 4u * cc.z + 16u * cc.y;
       if (has(leafLo, leafHi, bit)) {
-        let nth = before(leafLo, leafHi, bit);
-        let kW = leafKind(payload, bit, nth);
+        let kW = pagedKind(node, bit);
         if ((kW & 15u) == 13u) {
           let qW = q0w + rd * (tCur * lvScale);
           let clusterN = fastClusterNormalRaw(qW, face, rd);
@@ -156,8 +155,7 @@ fn traceFoliageBrick(
         let ccR = vec3u(cell - bMin);
         let bitR = ccR.x + 4u * ccR.z + 16u * ccR.y;
         if (has(leafLo, leafHi, bitR)) {
-          let nthR = before(leafLo, leafHi, bitR);
-          let rawKind = leafKind(payload, bitR, nthR);
+          let rawKind = pagedKind(node, bitR);
           if ((rawKind & 15u) != 13u) {
             res.hit = true;
             res.t = tCur;
@@ -326,7 +324,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     var size = 0;
     var low = vec3i(0);
     var kind = 0u;
-    ${world.options.pagedCore ? 'var opaqueNode = 0u; var opaqueBit = 0u;' : ''}
+    var opaqueNode = 0u; var opaqueBit = 0u;
     var cell = vec3i(0);
     ${withFarModel ? 'if (!FAR_MODEL || !skipping) {' : ''}
     let q = q0 + rdS * t;
@@ -458,7 +456,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         low = kLeaf * 4;
         if (OCTANT_SKIP && !plain && emptyOctant(midLo, midHi, cc)) { size = 8; low = (kLeaf & vec3i(-2)) * 4; }
       } else {
-        let node = leafNode(entry, midChild, before(midLo, midHi, bit));
+        let node = leafNode(midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
@@ -479,13 +477,11 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let enterF = select(n, negSign * vec3f(bmNear >= vec3f(bEnter - 1e-4)), bEnter > t + 1e-4);
             var fLo = 0xffffffffu;
             var fHi = 0xffffffffu;
-            var fPayload = vec2u(0u);
             if (!isUni) {
               fLo = pool[node];
               fHi = pool[node + 1u];
-              fPayload = leafPayload(entry, node);
             }
-            let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lvScale, bEnter, bExit, kLeaf, fLo, fHi, fPayload, isUni, info & 0xffffu, enterF);
+            let fh = traceFoliageBrick(ro, rd, q0, k, ahead, toward, lvScale, bEnter, bExit, kLeaf, fLo, fHi, node, isUni, info & 0xffffu, enterF);
             if (fh.hit) {
               hitFoliageMeta = fh.packed;
               hit.t = fh.t;
@@ -514,7 +510,6 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           }
           let leafLo = pool[node];
           let leafHi = pool[node + 1u];
-          let payload = leafPayload(entry, node);
           var side = ((vec3f(cell) + ahead) - q0) * k;
           let each = abs(k);
           loop {
@@ -522,11 +517,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             let full = has(leafLo, leafHi, lbit);
             if (full && !through) {
-              let nth = before(leafLo, leafHi, lbit);
-              ${world.options.pagedCore ? `if (leafOpaque(info)) {
-                opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break;
-              }` : ''}
-              kind = leafKind(payload, lbit, nth) | 0x10000u;
+              if (leafOpaque(info)) { opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break; }
+              kind = pagedKind(node, lbit) | 0x10000u;
               ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
             }
             if (side.x <= side.y && side.x <= side.z) {
@@ -537,9 +529,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
               t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
             }
             ${withThrough ? `if (full${world.options.bricks && deps.INLOOP ? ' && through' : ''}) {
-              let nth = before(leafLo, leafHi, lbit);
-              ${world.options.pagedCore ? `var kv = 1u;
-              if (!leafOpaque(info)) { kv = leafKind(payload, lbit, nth); }` : 'let kv = leafKind(payload, lbit, nth);'}
+              var kv = 1u;
+              if (!leafOpaque(info)) { kv = pagedKind(node, lbit); }
               if (((kv & 15u) != 11u || L > 1u) && ((kv & 79u) != 76u || L > 2u)) { hit.t = t; hit.kind = 1u; }
             }` : ''}
             if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
@@ -567,7 +558,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (FAR_MODEL && skipping) { skipping = false; continue; }` : ''}
       hit.t = t;
       hit.kind = kind & 0xffffu;
-      ${world.options.pagedCore ? 'if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }' : ''}
+      if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }
       hit.n = n;
       hit.level = L;
       hit.cell = cell + reachOf(L).cells;

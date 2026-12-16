@@ -8,6 +8,7 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { BLAST_I32_MAX_RADIUS, blastCrumbles, blastGives } from '../page/paged-predict.ts'
 import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { UPPER_WINDOW_LANES, UPPER_WINDOW_WORDS } from '../page/upper-window.ts'
 import { ROOM_FLOATS, PATH_FLOATS } from '../page/sound/acoustics.ts'
@@ -36,6 +37,12 @@ const eq = (what, got, want) => {
 const { instance } = await WebAssembly.instantiate(await readFile(here + 'page/core.wasm'), {})
 const core = instance.exports
 if (typeof core.abi_layout_json_ptr !== 'function') { console.error('FAIL page/core.wasm has no abi_layout_json_ptr: npm run core'); process.exit(1) }
+for (let m = 0; m < 16; m++) {
+  const packed = core.abi_blast_rule(m)
+  eq(`material ${m} gives`, blastGives(m), packed & 255)
+  eq(`material ${m} crumbles`, blastCrumbles(m), packed >> 8)
+}
+eq('blast radius bound', BLAST_I32_MAX_RADIUS, core.abi_blast_rule(16))
 // Call first, read the buffer after (it moves when the memory grows).
 const len = core.abi_layout_json_len(), ptr = core.abi_layout_json_ptr()
 const abiJson = JSON.parse(new TextDecoder().decode(new Uint8Array(core.memory.buffer, ptr, len)))
@@ -367,31 +374,6 @@ eq('restir ClusterLight WGSL size vs lights-cluster', restir.size, cluster.size)
 eq('restir ClusterLight WGSL offsets vs lights-cluster', JSON.stringify(restir.offsets), JSON.stringify(cluster.offsets))
 // Constants with no Rust mirror still have to match the text they are uploaded as.
 eq('BvhParams WGSL size vs BVH_PARAMS_BYTES', wgslStruct(VOXEL_BVH_WGSL, 'BvhParams').size, BVH_PARAMS_BYTES)
-
-// ── brickmap-v1 (#1498 GO / #1505 VoxelWorldSource): hot 16B BrickTopo, 32B MidNode, 16B BMD1 delta record ──
-const brickTopo = S('BrickTopo')
-eq('BrickTopo size (16B hot topo)', brickTopo.size, 16)
-eq('BrickTopo.occ_lo offset', brickTopo.offsets.occ_lo, 0)
-eq('BrickTopo.occ_hi offset', brickTopo.offsets.occ_hi, 4)
-eq('BrickTopo.attr_ref offset', brickTopo.offsets.attr_ref, 8)
-eq('BrickTopo.mip_attr offset', brickTopo.offsets.mip_attr, 12)
-
-const midNode = S('MidNode')
-eq('MidNode size (32B mid-grid)', midNode.size, 32)
-eq('MidNode.mask_lo offset', midNode.offsets.mask_lo, 0)
-eq('MidNode.mask_hi offset', midNode.offsets.mask_hi, 4)
-eq('MidNode.brick_table_off offset', midNode.offsets.brick_table_off, 8)
-eq('MidNode.solid_count offset', midNode.offsets.solid_count, 12)
-eq('MidNode.mip_rgba8 offset', midNode.offsets.mip_rgba8, 16)
-eq('MidNode.mip_mat_pbr offset', midNode.offsets.mip_mat_pbr, 20)
-eq('MidNode.flags offset', midNode.offsets.flags, 24)
-
-const bmd1 = S('Bmd1Record')
-eq('Bmd1Record size (16B BMD1 delta)', bmd1.size, 16)
-eq('Bmd1Record.brick_id offset', bmd1.offsets.brick_id, 0)
-eq('Bmd1Record.occ_lo offset', bmd1.offsets.occ_lo, 4)
-eq('Bmd1Record.occ_hi offset', bmd1.offsets.occ_hi, 8)
-eq('Bmd1Record.mip_attr offset', bmd1.offsets.mip_attr, 12)
 
 // Paged worker packets, the actual GPU records, and the two bulk staging lists.
 for (const [type, fields] of [

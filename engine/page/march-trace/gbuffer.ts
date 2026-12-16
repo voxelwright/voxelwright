@@ -141,7 +141,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
   var supLo = 0u; var supHi = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
-  var leafLo = 0u; var leafHi = 0u; var payload = vec2u(0u);
+  var leafLo = 0u; var leafHi = 0u; var leafAt = 0u;
   var lv: Level;
   var q0 = vec3f(0.0);
   var k = vec3f(0.0);
@@ -272,7 +272,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
         size = 4;
         low = kLeaf * 4;
       } else {
-        let node = leafNode(entry, midChild, before(midLo, midHi, bit));
+        let node = leafNode(midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
@@ -284,7 +284,7 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
           size = 4;
           low = kLeaf * 4;
         } else {
-          leafLo = pool[node]; leafHi = pool[node + 1u]; payload = leafPayload(entry, node);
+          leafLo = pool[node]; leafHi = pool[node + 1u]; leafAt = node;
           have = 3u;
           if (enter > t) { skip = enter; }
         }
@@ -304,9 +304,8 @@ fn traceShadowRay(ro: vec3f, rdIn: vec3f, maxDist: f32) -> f32 {
         let cc = vec3u(cell) & vec3u(3u);
         let bit = cc.x + 4u * cc.z + 16u * cc.y;
         if (has(leafLo, leafHi, bit)) {
-          let nth = before(leafLo, leafHi, bit);
-          ${world.options.pagedCore ? 'if (leafOpaque(pool[payload.x + 3u])) { return 0.0; }' : ''}
-          let kCell = leafKind(payload, bit, nth);
+          if (leafOpaque(pool[leafAt + 3u])) { return 0.0; }
+          let kCell = pagedKind(leafAt, bit);
           let st = kCell & 15u;
           if (st != 0u && st != 11u && st != 15u) { return 0.0; }
         }

@@ -39,7 +39,47 @@ pub extern "C" fn paged_levels(count: u32) {
     access((), |s| s.filter_to = count.saturating_sub(1).min(5));
 }
 
-/// Encode the worker's last tree without passing its cells through JS. `hi`
+/// Cook a local snapshot. The packet holds zero words for air, one kind for
+/// a solid, otherwise BMD2. A negative count must never be installed as air.
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_make_sector(x: i32, y: i32, z: i32, level: u32, fine: u32) -> i32 {
+    with_packet(|packet| {
+        packet.clear();
+        let lod = level.saturating_sub(fine);
+        let finer = fine.saturating_sub(level);
+        // Reject impossible grids before shifting or computing world coordinates.
+        if level >= 16 || fine > 6 || [x, y, z].iter().any(|v| v.unsigned_abs() >= 1 << (23 - lod)) {
+            return -1;
+        }
+        instance(-1, |i| {
+            let key = Key { x, y, z, level };
+            let result = if finer != 0 {
+                crate::ffi::fill_finer(i, x, y, z, finer);
+                super::direct::encode(key, &i.finer, None, packet)
+            } else if let Some(k) = crate::ffi::fill_sector(i, x, y, z, lod) {
+                packet.push(k.into());
+                Ok(())
+            } else {
+                super::direct::encode(key, &i.scratch.cells, Some(&i.scratch), packet)
+            };
+            if result.is_err() {
+                packet.clear();
+                return -1;
+            }
+            packet.len() as i32
+        })
+    })
+}
+
+/// Intermediate storage retained by either maker, in words. The benchmark
+/// uses separate instances so the inactive writer always contributes zero.
+#[cfg(feature = "test-ffi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn paged_maker_scratch_words() -> usize {
+    instance(0, |i| i.tree.capacity() + super::direct::scratch_words())
+}
+
+/// Tree adapter for offline callers and bounded edit fixtures. `hi`
 /// is exclusive. All-zero bounds mean an unedited snapshot.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_encode(

@@ -17,7 +17,7 @@
 //! of the kind word, the high corner in bits 20 to 31 of the children word, whose low 20 bits
 //! are where the children are). High corners are the last cell that holds something.
 
-use crate::brick_attr::{attr_ref, pack_attributes, read_attr};
+use crate::brick_attr::read_attr;
 
 pub const SIDE: usize = 64;
 pub const CELLS: usize = SIDE * SIDE * SIDE;
@@ -383,20 +383,6 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
     fine: &[[Kind; 512]],
     out: &mut Vec<u32>,
 ) -> Whole {
-    encode_stream(cells, fine_of, fine, out, false)
-}
-
-/// In live brickmap mode the root and mids retain their tight bounds. Each ordinary
-/// leaf is a 16-byte brick record with a lossless Kind attribute (the mip also carries the box).
-/// Offset zero means inline, a tagged offset selects a palette or direct block (`brick_attr.rs`),
-/// and untagged nonzero offsets still address legacy kinds and fine tables.
-pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
-    cells: &[Kind],
-    fine_of: &std::collections::HashMap<u32, u32, S>,
-    fine: &[[Kind; 512]],
-    out: &mut Vec<u32>,
-    brickmap: bool,
-) -> Whole {
     let fine_mark = crate::kinds::FINE;
     assert_eq!(cells.len(), CELLS);
     out.clear();
@@ -438,26 +424,6 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
         let kind_of = |i: usize| -> Kind {
             let k = cells[i];
             if k & fine_mark != 0 && block_of(i).is_none() { k & !fine_mark } else { k }
-        };
-        // Mix live bricks and sub-cell detail in the same sector, with the same
-        // per-sector deduplication and no second copy of the voxel grid.
-        let brick = |mask: u64, kinds: &[Kind], lo, hi, leaf_table: &mut [DedupSlot], kinds_out: &mut Vec<u32>| {
-            let kind = kinds[0];
-            if kinds.iter().all(|&k| k == kind) {
-                let flag = if mask == u64::MAX { UNIFORM } else { TAG_MONO };
-                return Leaf { mask, kinds_off: 0, word3: pack_leaf_word3(kind, lo, hi, flag) };
-            }
-            let mut vals = [0; 64];
-            let mut bits = mask;
-            for &k in kinds {
-                vals[bits.trailing_zeros() as usize] = u32::from(k);
-                bits &= bits - 1;
-            }
-            let mut block = [0; 64];
-            let (mode, len) = pack_attributes(&vals, &mut block);
-            let off = dedup_slice(leaf_table, cur_leaf_stamp, kinds_out, &block[..len]);
-            Leaf { mask, kinds_off: attr_ref(mode, off),
-                word3: pack_leaf_word3(most(kinds), lo, hi, TAG_MULTI) }
         };
         // Leaves: 16 a side, each 4 cells a side.
         let mut any = false;
@@ -540,10 +506,6 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
                             if k3 != 0 { mask |= 1u64 << (c0 + 3); kinds[n] = k3; n += 1; }
                         }
                         let (lo, hi) = bounds_from_mask(mask);
-                        if brickmap {
-                            leaves[leaf_row + lx] = brick(mask, &kinds[..n], lo, hi, leaf_table, kinds_out);
-                            continue;
-                        }
                         let first_k = kinds[0];
                         if kinds[1..n].iter().all(|&k| k == first_k) {
                             let slot_idx = record_mono(mono_table, cur_mono_stamp, mono_list, first_k, n as u16);
@@ -586,9 +548,7 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
                     let (lo, hi) = bounds_from_mask(mask);
                     let first_k = kinds[0];
                     let all_same = kinds[1..n].iter().all(|&k| k == first_k);
-                    if brickmap && !any_fine {
-                        leaves[idx] = brick(mask, &kinds[..n], lo, hi, leaf_table, kinds_out);
-                    } else if n == 64 && all_same && !any_fine {
+                    if n == 64 && all_same && !any_fine {
                         leaves[idx] = Leaf { mask, kinds_off: 0, word3: pack_leaf_word3(first_k, lo, hi, UNIFORM) };
                     } else if any_fine {
                         leaves[idx] = Leaf { mask, kinds_off: 0, word3: pack_leaf_word3(most(&kinds[..n]) & !fine_mark, lo, hi, TAG_FINE) };
@@ -728,7 +688,6 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
                     0u32
                 } else {
                     match leaf.word3 & TAG_MASK {
-                        TAG_MONO if brickmap => 0,
                         TAG_MONO => mono_table[leaf.kinds_off as usize].offset,
                         TAG_MULTI => leaf.kinds_off,
                         _ => {
@@ -781,7 +740,7 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
                 mid_leaves[len] = leaf.mask as u32;
                 mid_leaves[len + 1] = (leaf.mask >> 32) as u32;
                 mid_leaves[len + 2] = rel_kinds_off;
-                mid_leaves[len + 3] = if brickmap { leaf.word3 } else { leaf.word3 & !TAG_MASK };
+                mid_leaves[len + 3] = leaf.word3 & !TAG_MASK;
                 len += 4;
             }
             let rel_leaf_off = dedup_slice(mid_table, cur_mid_stamp, leaf_nodes_out, &mid_leaves[..len]) as usize;
@@ -790,10 +749,9 @@ pub(crate) fn encode_stream<S: std::hash::BuildHasher>(
         debug_assert_eq!(out.len(), leaves_base);
         let header_words = (leaves_base + leaf_nodes_out.len()) as u32;
         for chunk in leaf_nodes_out.as_chunks_mut::<4>().0 {
-            if chunk[3] & UNIFORM == 0 && chunk[3] & TAG_MASK != TAG_MONO {
+            if chunk[3] & UNIFORM == 0 {
                 chunk[2] += header_words;
             }
-            chunk[3] &= !TAG_MASK;
         }
         let blocks_base = header_words + kinds_out.len() as u32;
         for &at in pointers.iter() {
@@ -995,48 +953,6 @@ pub fn decode(tree: &[u32], cells: &mut [Kind]) {
 pub(crate) mod tests {
     use super::*;
     use crate::hash::hash3;
-
-    #[test]
-    fn live_bricks_keep_exact_kinds_holes_and_fine_tables() {
-        let mut cells = vec![0; CELLS];
-        let mut bank = std::collections::HashMap::new();
-        for (bx, count) in [1, 4, 16, 17].into_iter().enumerate() {
-            for bit in 0..64 {
-                if bit % 5 == 2 { continue; }
-                cells[at(4 * bx + bit % 4, bit / 16, (bit / 4) % 4)] =
-                    (((bit % count + 1) << 8) | 0x13) as Kind;
-            }
-        }
-        let mut words = Vec::new();
-        for has_fine in [false, true] {
-            if has_fine {
-                cells[at(16, 0, 0)] = crate::kinds::FINE | 3;
-                bank.insert(at(16, 0, 0) as u32, 0);
-            }
-            let detail = [[0x550b; 512]];
-            let mut old = Vec::new();
-            encode_fine(&cells, &bank, &detail, &mut old);
-            encode_stream(&cells, &bank, &detail, &mut words, true);
-            let start = (words[6] & CHILD) as usize;
-            for mode in 0..4 {
-                let attr_ref = words[start + 4 * mode + 2];
-                assert_eq!(attr_ref >> 30, mode as u32);
-                assert_eq!(attr_ref == 0, mode == 0);
-            }
-            let mut back = vec![0; CELLS];
-            decode(&words, &mut back);
-            assert!(back == cells);
-            for x in 0..20 {
-                for y in 0..4 {
-                    for z in 0..4 {
-                        assert_eq!(kind_at(&words, x, y, z), kind_at(&old, x, y, z));
-                        assert_eq!(fine_at(&words, x * 8, y * 8, z * 8), fine_at(&old, x * 8, y * 8, z * 8));
-                    }
-                }
-            }
-            if has_fine { assert_eq!(fine_at(&words, 128, 0, 0), 0x550b); }
-        }
-    }
 
     fn round_trip(cells: &[Kind]) -> Whole {
         let mut tree = Vec::new();

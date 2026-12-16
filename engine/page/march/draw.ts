@@ -381,7 +381,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     st.shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 2] = 0
     st.shadeExtraBuf[SHADE_EXTRA_CLOUD_SHADOW1_F32 + 3] = 0
   }
-  if (st.world.options.pagedCore && st.world.paged && !isReadback) {
+  if (st.world.paged && !isReadback) {
     const tier = st.qualityTier
     // Phone caps directional mips at six faces + emissive regardless of material toggles.
     const mipMode = tier === 'min' ? 0 : (tier === 'med' || st.isPhone) ? 1 : tier === 'high' ? 2 : 3
@@ -988,9 +988,9 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     pass.end()
   }
 
-  // Pass 2c-sbv: Opt-in raytraced tile-binned Dynamic SBVs reading from the unified 4^3 paged brick pool (#1776).
-  // Runs strictly behind `?brickmap=paged` (`world.options.pagedCore`) with 0 cost on the Public Release 1 cutline.
-  const activeSbv = st.world.options.pagedCore ? (st.extDynamicSbv ?? st.ownedDynamicSbv) : null
+  // Pass 2c-sbv: raytraced tile-binned Dynamic SBVs reading from the unified 4^3 paged brick pool (#1776). Costs nothing
+  // until a renderer is attached or `ensureDynamicSbv` makes one.
+  const activeSbv = st.extDynamicSbv ?? st.ownedDynamicSbv
   if (!isReadback && !only && runCompute && activeSbv && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0) {
     if (activeSbv.count > 0) {
       const pagedStats = st.world.paged?.stats
