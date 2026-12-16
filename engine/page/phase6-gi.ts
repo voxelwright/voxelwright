@@ -1,4 +1,8 @@
-// Phase 6 (#1768): Opt-in GI & Secondary-Ray Acceleration Orchestrator for the Paged SBV Renderer.
+// QUARANTINED POST-V1 (#1875): Phase 6 (#1768) Opt-in GI & Secondary-Ray Acceleration Orchestrator.
+//
+// Frozen/quarantined for post-v1 per owner mandate: default v1 paths never import, allocate VRAM for,
+// compile shaders/pipelines for, or couple `VoxelGI` to this controller. Retained strictly behind the
+// explicit opt-in query/override gate (`?gi_phase6=1` / `overrides`) for post-v1 R&D and `phase6-gi-rays-gpu.mjs`.
 //
 // Coordinates:
 //   1. `NaadfBrickAccel` (6-axis asymmetric empty-space brick acceleration built from paged L0/L2 bricks;
@@ -272,6 +276,11 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
 `
 }
 
+/**
+ * QUARANTINED POST-V1 (#1875): Experimental Phase 6 GI orchestrator.
+ * Allocates 0 B VRAM and compiles 0 pipelines unless explicitly opted in via `options.overrides` (`?gi_phase6=1`)
+ * on desktop `high` / `ultra`.
+ */
 export class Phase6GiController {
   private readonly device: GPUDevice
   private readonly maxSize: readonly [number, number]
