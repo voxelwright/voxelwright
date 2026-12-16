@@ -91,10 +91,12 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
         volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
         owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
         surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+        walls: vec![[100.25, 8., 0.25, 0., 30., 90.]],
     };
     for bytes in [&raw, &cooked] {
         for offset in [None, Some(1), Some(0)] {
             reset();
+            style(true);
             landmarks(true);
             if let Some(dx) = offset {
                 assert_eq!(l::load(&replacement.encode_lnd1()), 1);
@@ -107,13 +109,21 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
             STATE.with(|st| {
                 let packs = st.packs.borrow();
                 let p = &packs[0];
-                assert!(p.outline_idx(300, 199, true).is_some(), "sidewalk lost its boundary");
+                assert!(p.outline_idx(300, 199, Some([300.5, 199.5])).is_some(), "sidewalk lost its boundary");
                 assert_eq!(p.building_idx(300, 199).is_none(), offset == Some(0));
                 assert_eq!(p.building_inside(300, 300).is_none(), offset == Some(0));
             });
             if offset == Some(0) {
                 street_faces::bay_street_faces_local(300, 160);
                 assert_eq!(street_faces::bay_street_face_count(), 0, "generated facade survived");
+                let ptr = wall_planes::bay_wall_field(300, 160);
+                // SAFETY: the field is borrowed until the next wall query.
+                let field = unsafe { std::slice::from_raw_parts(ptr, wall_planes::bay_wall_field_words()) };
+                let wall = &field[field[3] as usize..];
+                assert_eq!(wall.len(), wall_planes::PLANE);
+                assert_eq!(&wall[..2], &[590.25, 684.]);
+                assert!((wall[3] / wall[4] + 0.08).abs() < 1e-6 && wall[4] < 0.);
+                assert_eq!(&wall[5..8], &[170., 230., 0.]);
             }
         }
     }
@@ -279,6 +289,25 @@ fn a_kerb_inside_a_lot_cannot_cut_the_walk() {
     }
     assert_eq!(material(top(30, 96)), ASPHALT);
     clear();
+}
+
+#[test]
+fn parallel_kerb_keeps_the_same_clearance_along_an_oblique_wall() {
+    style(true);
+    let mut p = read(&pack()).unwrap();
+    p.class.fill(PAVEMENT);
+    p.verts[1][1] += 16;
+    p.edge_len[0] = 200f32.hypot(16.);
+    for dx in 20..180 {
+        for gap in [11.8, 12.2] {
+            let hit = KerbHit {
+                cx: 200. + dx as f32, cz: 200. + dx as f32 * 0.08 - gap,
+                signed: -6., d2: 36., open_end: false,
+            };
+            assert_eq!(p.street_edge(hit).is_some(), gap > 12., "at {dx}, gap {gap}");
+        }
+    }
+    style(false);
 }
 
 #[test]
@@ -651,6 +680,7 @@ fn conservatory_replaces_the_whole_surveyed_crown_of_a_matched_trunk() {
         surface_grid: None,
         tread_grid: None,
         mask_grid: None,
+        walls: vec![],
         decks: Vec::new(),
     };
     assert_eq!(landmarks::load(&lnd.encode_lnd1()), 1);
@@ -3400,6 +3430,7 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
         surface_grid: None,
         tread_grid: None,
         mask_grid: None,
+        walls: vec![],
         decks: vec![landmarks::DeckStrip {
             layer: 1,
             layer0_u_max: -1290.0,
@@ -6127,6 +6158,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         surface_grid: None,
         tread_grid: None,
         mask_grid: None,
+        walls: vec![],
         decks: Vec::new(),
     };
     assert_eq!(landmarks::load(&owned_pack.encode_lnd1()), 1);

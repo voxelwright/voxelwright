@@ -357,6 +357,7 @@ fn main() {
                 r.cells[start..start + (b - a) as usize].fill(k);
             }
         }
+        let walls = (0..next()).map(|_| std::array::from_fn(|_| next() as f32 / 10000.)).collect();
         for _ in 0..next() {
             let path = format!("{}/{}_{}.bay", args[5], next(), next());
             load(&fs::read(&path).expect(&path), bay::load);
@@ -385,6 +386,7 @@ fn main() {
             surface_grid: None,
             tread_grid: None,
             mask_grid: None,
+            walls,
             decks: vec![],
         };
         verify(&LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap(), &r);
@@ -427,6 +429,7 @@ mod tests {
             surface_grid: None,
             tread_grid: None,
             mask_grid: None,
+            walls: vec![],
             decks: vec![],
         };
         (r, pack)

@@ -44,7 +44,7 @@ function position(x, z) {
   assert.fail('anchor lost precision')
 }
 for (const file of files) {
-  const { lot, base, plan, guessed, runs, release } = json(join(folder, file))
+  const { lot, base, plan, guessed, runs, walls, levels, release } = json(join(folder, file))
   lots.push({ lot, plan })
   if (release) assert.equal(release, pointer.release)
   assert.equal(runs.length % 5, 0)
@@ -65,6 +65,17 @@ for (const file of files) {
   const origin = low.map(v => Math.floor(v / 16) * 16)
   const size = high.map((v, i) => Math.ceil(v / 16) * 16 - origin[i])
   const [x, y, z] = origin
+  assert(walls?.length, 'missing wall planes, regenerate solids with solid.py or block.py')
+  // The baker reads integers. Keep subcell precision relative to the pack,
+  // before rounding large world coordinates to single precision.
+  // The baker seats the lowest floor on concrete down to the terrain.
+  // The measured front may rise past the estimated roof. Only extend the
+  // outer intervals, never a shop plane into a projecting upper storey.
+  const planes = walls.map(([a, b, c, d, bottom, top]) => {
+    const lo = bottom === base ? 0 : bottom - y
+    const hi = (top === levels.at(-1) ? high[1] : top) - y
+    return [a - x, b - z, c - x, d - z, lo, hi].map(v => Math.round(v * 10000))
+  })
   const tiles = []
   for (let i = Math.floor(x / level.size); i * level.size < x + size[0]; i++) {
     for (let j = Math.floor(z / level.size); j * level.size < z + size[2]; j++) {
@@ -84,7 +95,7 @@ for (const file of files) {
   realm.bay.heroes.push({ name: 'Reconstruction ' + sort, sort, foot: y / 10, at: position(x, z), toward: position(x + 100, z) })
   entries.push({ file, sort, origin, size })
   data.push([sort, ...lot, base, ...origin, ...size, plan.length, ...plan.flat(), rows.length].join(' '),
-    rows.map(row => row.join(' ')).join('\n'), [tiles.length / 2, ...tiles].join(' '))
+    rows.map(row => row.join(' ')).join('\n'), [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '))
 }
 
 mkdirSync(out, { recursive: true })

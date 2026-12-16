@@ -25,7 +25,8 @@ struct Plane {
     n: [f32; 2],
     base: i32,
     eave: i32,
-    /// Storey height | first floor line that carries a belt << 8 | has a cornice << 16.
+    /// Zero for an exact height interval with its trim in the cells. Otherwise
+    /// storey height | first floor line that carries a belt << 8 | has a cornice << 16.
     trim: i32,
     /// Low 23 bits of building seed for deterministic `(buildingId, floor, bay)` upper-window parallax (#1562).
     seed: u32,
@@ -42,6 +43,25 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
     let corner = [x - REACH, z - REACH];
     let mut planes = Vec::new();
     STATE.with(|s| {
+        // One copy per placement, even where the lot straddles two tiles.
+        // Keep the subcell offset until after subtracting the field origin.
+        if s.landmarks.get() {
+            for h in s.heroes.borrow().iter() {
+                if h.along != [1., 0.] || h.low[0] > x + REACH || h.high[0] < x - REACH
+                    || h.low[1] > z + REACH || h.high[1] < z - REACH { continue; }
+                crate::landmarks::for_each_wall(h.sort, |&[a, b, c, d, base, top]| {
+                    let (dx, dz) = (c - a, d - b);
+                    let length = dx.hypot(dz);
+                    planes.push(Plane {
+                        x: (h.at[0] - corner[0]) as f32 + (a + c) * 0.5,
+                        z: (h.at[2] - corner[1]) as f32 + (b + d) * 0.5,
+                        half: length * 0.5, n: [-dz / length, dx / length],
+                        base: h.at[1] + base as i32, eave: h.at[1] + top as i32,
+                        trim: 0, seed: 0, mod_flip: 0,
+                    });
+                });
+            }
+        }
         let packs = s.packs.borrow();
         FACES.with_borrow_mut(|faces| {
         for p in packs.iter().filter(|p| p.gstep <= 10) {

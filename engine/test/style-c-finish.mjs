@@ -143,6 +143,10 @@ const HAIR = Math.atan(1 / 200) * 180 / Math.PI
 const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map((d) => scene(d)), scene(HAIR, [48.3, 48.5875]), ...[8, 27, 63].flatMap((d) => [0.05, 0.15, 0.3, 0.45].map((b) => nose(d, b))).filter(Boolean), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
   // As they are seen from down the street.
   [0, 45, 70], [17, 45, 70], [90, 45, -70], [0, 90, 35], [0, -45, 35], [33, -45, -35]].map((c) => corner(...c))]
+// A projecting storey must not move cells on either side of its height interval.
+const upper = scene(4.6)
+upper.field.set([12, 42, 0, 0, 0], WALL_AT + upper.field[WALL_AT + 3] + 5)
+scenes.push(upper)
 const RAYS = 160
 const shader = /* wgsl */ `
 const ROAD_UNIT = 1.0;
@@ -238,6 +242,17 @@ try {
 
 for (const [k, s] of scenes.entries()) {
   if (s.nose) continue
+  if (s === upper) {
+    let wrong = 0, projected = 0
+    for (let i = 0; i < results[k].length; i += 12) {
+      const code = results[k][i + 5], y = results[k][i + 9]
+      if (!code) continue
+      projected++
+      if (y < 12 || y >= 42 || ((code - 1) >> 12) !== 2047) wrong++
+    }
+    check(projected > 1000 && !wrong, `reconstruction: ${projected} rays on its own storey, ${wrong} outside or shaded by generated trim`)
+    continue
+  }
   if (s.bend) {
     let seen = 0, stepped = 0, far = 0
     for (let i = 0; i < RAYS * RAYS; i++) {
@@ -309,7 +324,9 @@ check(results.every((r) => { for (let i = 0; i < r.length; i += 12) if (r[i + 5]
 }
 // Rules of the pass around the function, read from its text.
 const trace = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
-check(/hit\.y == 0\.0 && \(g\.flags & 16u\) == 0u\) \{\n\s*let wall = wallHit/.test(trace), 'a pick keeps the cell it met, so damage and edits land on it')
+// The pick guard encloses both the window branch and the opaque wall branch.
+const guard = trace.split('if (hit.y == 0.0 && (g.flags & 16u) == 0u) {')[1] ?? ''
+check(/^\s*if \(isSealedUpperWindow\(kind\)\) \{[^{}]*\} else if [^{}]+\{\s*let wall = wallHit/.test(guard), 'a pick keeps the cell it met, so damage and edits land on it')
 check((0x20000607 & 0x210f000f) !== 6 && (0x20000607 & 0x210fff1f) !== 0x0607 && /0x210f000fu\) == 6u \|\| \(packed & 0x210fff1fu\) == 0x0607u/.test(trace), 'a smooth concrete wall is never a road')
 
 const dir = args.includes('--png') ? args[args.indexOf('--png') + 1] : null

@@ -503,16 +503,17 @@ impl Pack {
     // a lot or within 1.2 m of a wall on pavement separated from the road
     // by a full raster sample. A surveyed edge beside road still wins.
     #[inline]
-    pub(super) fn accepts_kerb(&self, x: i32, z: i32) -> bool {
+    pub(super) fn accepts_kerb(&self, cx: f32, cz: f32) -> bool {
+        let (x, z) = (cx.floor() as i32, cz.floor() as i32);
         let Some(k) = self.cell(x, z) else { return true };
         let class = self.class[k] & 7;
         class != YARD && !(class == PAVEMENT && !self.road_within(k, 1)
-            && self.outline_idx(x, z, true).is_some_and(|(_, p)| p.inside || p.far < 12.0))
+            && self.outline_idx(x, z, Some([cx, cz])).is_some_and(|(_, p)| p.inside || p.far < 12.0))
     }
 
     #[inline]
     pub(super) fn street_edge(&self, hit: KerbHit) -> Option<f32> {
-        (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
+        (hit.signed >= 0.0 || self.accepts_kerb(hit.cx, hit.cz))
             .then_some(hit.signed)
     }
 
@@ -744,20 +745,22 @@ impl Pack {
     }
 
     pub(super) fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
-        self.outline_idx(x, z, false)
+        self.outline_idx(x, z, None)
     }
 
-    pub(super) fn outline_idx(&self, x: i32, z: i32, include_replaced: bool) -> Option<(usize, Probe)> {
+    // A kerb still sees replaced lots. Measure its actual projection: snapping
+    // to the cell centre toggled the 1.2 m test at every step of a slanted wall.
+    pub(super) fn outline_idx(&self, x: i32, z: i32, kerb: Option<[f32; 2]>) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
         for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
-            if !include_replaced && !b.stands() { continue; }
+            if kerb.is_none() && !b.stands() { continue; }
             if x < b.low[0] - OUT || z < b.low[1] - OUT || x > b.high[0] + OUT || z > b.high[1] + OUT {
                 continue;
             }
-            let p = self.probe(b, x, z);
+            let p = self.probe_at(b, kerb.unwrap_or([x as f32 + 0.5, z as f32 + 0.5]));
             if p.inside {
                 return Some((bi, p));
             }
@@ -809,7 +812,10 @@ impl Pack {
     /// Where a column is against a building's outline: in it or not (a ring inside a ring is a yard), how far from
     /// its nearest side, how far along that side, how long the side is, what it looks at, and the nearest point of it.
     pub(super) fn probe(&self, b: &Building, x: i32, z: i32) -> Probe {
-        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        self.probe_at(b, [x as f32 + 0.5, z as f32 + 0.5])
+    }
+
+    fn probe_at(&self, b: &Building, [px, pz]: [f32; 2]) -> Probe {
         let own = &self.verts[b.first..b.first + b.count];
         let lens = &self.edge_len[b.first..b.first + b.count];
         let mut p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: f32::MAX, along: 0.0, round: 0.0, long: 0.0, looks: 0, side: 0, on: [0.0; 2] };
