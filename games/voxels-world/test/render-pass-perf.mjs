@@ -625,15 +625,15 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
     `every literal engine/page pass label classifies outside 'other'${unmappedProdLabels.length ? ` (unmapped: ${[...new Set(unmappedProdLabels)].join(', ')})` : ''}`,
   )
 
-  // Graceful fallback when timestamp-query is unavailable: zeroed, finite, non-negative, totalGpuMs >= marchMs.
+  // Graceful fallback when timestamp-query is unavailable: unmeasured buckets with zero aggregate cost.
   const fallback = createGpuPassBreakdown(false, 'none')
   const fallbackValid = fallback.supported === false
     && fallback.mode === 'none'
     && fallback.totalGpuMs === 0
     && fallback.marchMs === 0
     && fallback.totalGpuMs >= fallback.marchMs
-    && GPU_PASS_KEYS.every((k) => Number.isFinite(fallback[k]) && fallback[k] === 0)
-  check(fallbackValid, 'unsupported timestamp-query fallback reports finite zero timings with totalGpuMs >= marchMs')
+    && fallback.marchSpan === null && GPU_PASS_KEYS.every((k) => fallback[k] === null)
+  check(fallbackValid, 'unsupported timestamp-query fallback reports unmeasured passes with totalGpuMs >= marchMs')
 
   // Full synthetic frame exercising all 14 required buckets through createFrameCost + mock GPUCommandEncoder.
   const prevEnc = globalThis.GPUCommandEncoder
@@ -732,7 +732,7 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
     await new Promise((r) => setTimeout(r, 10))
 
     const bd = cost.passBreakdown()
-    const allFiniteNonNeg = Number.isFinite(bd.totalGpuMs) && bd.totalGpuMs > 0
+    const allFiniteNonNeg = bd.marchSpan === null && Number.isFinite(bd.totalGpuMs) && bd.totalGpuMs > 0
       && Number.isFinite(bd.marchMs) && bd.marchMs > 0
       && GPU_PASS_KEYS.every((k) => Number.isFinite(bd[k]) && bd[k] >= 0)
     check(allFiniteNonNeg, `all per-pass timings are finite and non-negative (totalGpuMs=${bd.totalGpuMs}, marchMs=${bd.marchMs})`)

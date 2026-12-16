@@ -1024,7 +1024,7 @@ ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, an
   localLights.updateLocalLights(view, 0)
   assert.deepEqual(seenQualities, ['medium', 'high'], 'phone high must select medium local-light quality (LOCAL_OCCLUDE=0), desktop high selects high')
 
-  // 3. Switching high -> min clears stale gtaoMs when gtaoRan becomes false so clock-mode marchShade is never distorted.
+  // 3. Switching high -> min clears stale gtaoMs when gtaoRan becomes false without attributing any part of the span to shade.
   const sceneRenderer = { giMs: 0, giCascadeMs: 0, giTraceMs: 0, giSvgfMs: 0 }
   const gpuTimes = createGpuTimes({
     deps: {
@@ -1042,6 +1042,7 @@ ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, an
     sunRoom: { tileMs: 0.5 },
     onReadbackDone: () => {},
   })
+  assert.equal(gpuTimes.snapshotGpuPassMs().marchSpan, null, 'no march sample before the first readback')
   const words = new BigUint64Array(18)
   words[0] = 0n; words[1] = 10_000_000n // 10 ms marchMs
   words[6] = 0n; words[7] = 2_000_000n  // 2 ms gtaoMs
@@ -1049,11 +1050,26 @@ ok('#1797 phone pacing: streaming takeBudget cap, phone high LOCAL_OCCLUDE=0, an
   gpuTimes.sample.gtaoRan = true
   gpuTimes.readbackOptions.onWords(words)
   assert.ok(gpuTimes.gtaoMs > 1.5, `gtaoMs recorded when gtaoRan=true (got ${gpuTimes.gtaoMs})`)
+  const sample = gpuTimes.snapshotGpuPassMs()
+  assert.equal(sample.mode, 'clock')
+  assert.equal(sample.marchSpan, sample.marchMs)
+  assert.equal(sample.marchSpan, gpuTimes.gpuMs, 'GTAO is nested in the smoothed march span')
+  assert.equal(sample.gtao, 2)
+  for (const key of ['marchShade', 'marchVis', 'water', 'heroMesh', 'glow', 'gi', 'taa', 'overlays', 'other']) {
+    assert.equal(sample[key], null, key + ' was never timed')
+  }
+  gpuTimes.sample.windowed = true
+  words[2] = words[1]; words[3] = 15_000_000n
+  gpuTimes.readbackOptions.onWords(words)
+  const windowed = gpuTimes.snapshotGpuPassMs()
+  assert.equal(windowed.overlays, null, 'a second march is not an overlay sample')
+  assert.equal(windowed.totalGpuMs, windowed.marchSpan, 'second march counted once')
+  assert.equal(windowed.totalGpuMs, gpuTimes.computeTotalGpuMs())
   // Now switch to min where gtaoRan=false: stale gtaoMs must reset to 0 immediately.
   gpuTimes.sample.gtaoRan = false
   gpuTimes.readbackOptions.onWords(words)
   assert.equal(gpuTimes.gtaoMs, 0, 'gtaoMs resets to 0 when gtaoRan=false')
-  assert.equal(gpuTimes.snapshotGpuPassMs().gtao, 0, 'snapshotGpuPassMs().gtao reports 0 after switching off GTAO')
+  assert.equal(gpuTimes.snapshotGpuPassMs().gtao, null, 'snapshotGpuPassMs().gtao reports null after switching off GTAO')
 })
 
 await okAsync('#1733 phone orientation refit: boot honors pinned scale, rotation drains GPU queue before exact re-fit, and background trim releases targets', async () => {
