@@ -44,7 +44,7 @@ import {
   DYNAMIC_SBV_TRACE_WGSL,
 } from './dynamic-sbv-wgsl.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
-import { computeHiZDims, createHiZPyramid, type HiZPyramid, type HiZSnapshot } from './hiz-cull.ts'
+import { computeHiZDims, createHiZPyramid, warmHizPipelines, type HiZPyramid, type HiZSnapshot } from './hiz-cull.ts'
 import { VELOCITY_FORMAT } from './march/config.ts'
 import type { View } from './march/types.ts'
 import {
@@ -211,24 +211,32 @@ interface StoredPose {
   frame: number
 }
 
+interface SbvLayouts {
+  readonly cullBgl: GPUBindGroupLayout
+  readonly binBgl: GPUBindGroupLayout
+  readonly traceBgl0: GPUBindGroupLayout
+  readonly traceBgl1: GPUBindGroupLayout
+  readonly sunBgl: GPUBindGroupLayout
+  readonly cullPl: GPUPipelineLayout
+  readonly binPl: GPUPipelineLayout
+  readonly tracePl: GPUPipelineLayout
+  readonly sunPl: GPUPipelineLayout
+  readonly cullMod: GPUShaderModule
+  readonly binMod: GPUShaderModule
+  readonly sunMod: GPUShaderModule
+  readonly traceMod: GPUShaderModule
+}
+
 /**
- * Creates a persistent, fixed-budget Dynamic SBV renderer + 2-pass Reversed-Z Hi-Z culler +
- * 8x8 tile binner + `sun.ts` moving shadow caster.
+ * Everything the renderer's pipelines are made against, once a device (#1878). The loader's pipelines-only warmup
+ * (`warmDynamicSbvPipelines`) and every renderer share it, so a phone compiles the pipelines behind the loader without
+ * allocating the renderer's buffers, sun scratch texture or Hi-Z pyramids.
  */
-export function createDynamicSbvRenderer(
-  device: GPUDevice,
-  options: DynamicSbvRendererOptions = {},
-): DynamicSbvRenderer {
-  const defaultFormat: GPUTextureFormat = options.format ?? 'rgba16float'
-  let constrained = Boolean(options.constrained)
-  const hizMaxW = options.hizMaxWidth ?? (constrained ? 256 : 512)
-  const hizMaxH = options.hizMaxHeight ?? (constrained ? 128 : 256)
+const sbvLayoutMemo = new WeakMap<GPUDevice, SbvLayouts>()
 
-  // Two ping-pong Reversed-Z Hi-Z pyramids so Pass 1 reads prevHiZ while Pass 2 reads curHiZ.
-  let prevHiZ: HiZPyramid = createHiZPyramid(device, { maxWidth: hizMaxW, maxHeight: hizMaxH })
-  let curHiZ: HiZPyramid = createHiZPyramid(device, { maxWidth: hizMaxW, maxHeight: hizMaxH })
-
-  // ── Bind Group Layouts ──
+function sbvLayoutsFor(device: GPUDevice): SbvLayouts {
+  let made = sbvLayoutMemo.get(device)
+  if (!made) {
   const cullBgl = device.createBindGroupLayout({
     label: 'dynamic-sbv-cull-bgl',
     entries: [
@@ -289,6 +297,121 @@ export function createDynamicSbvRenderer(
   const binPl = device.createPipelineLayout({ label: 'dynamic-sbv-bin-pl', bindGroupLayouts: [binBgl] })
   const tracePl = device.createPipelineLayout({ label: 'dynamic-sbv-trace-pl', bindGroupLayouts: [traceBgl0, traceBgl1] })
   const sunPl = device.createPipelineLayout({ label: 'dynamic-sbv-sun-pl', bindGroupLayouts: [sunBgl] })
+    made = {
+      cullBgl, binBgl, traceBgl0, traceBgl1, sunBgl, cullPl, binPl, tracePl, sunPl,
+      cullMod: device.createShaderModule({ label: 'dynamic-sbv-cull-mod', code: DYNAMIC_SBV_CULL_WGSL }),
+      binMod: device.createShaderModule({ label: 'dynamic-sbv-bin-mod', code: DYNAMIC_SBV_BIN_WGSL }),
+      sunMod: device.createShaderModule({ label: 'dynamic-sbv-sun-mod', code: DYNAMIC_SBV_SUN_WGSL }),
+      traceMod: device.createShaderModule({ label: 'dynamic-sbv-trace-mod', code: DYNAMIC_SBV_TRACE_WGSL }),
+    }
+    sbvLayoutMemo.set(device, made)
+  }
+  return made
+}
+
+/** Memoises an async build per device and key, forgetting it if it fails so the next caller builds again. */
+function memoPerDevice<T>(table: WeakMap<GPUDevice, Map<string, Promise<T>>>, device: GPUDevice, key: string, build: () => Promise<T>): Promise<T> {
+  let byKey = table.get(device)
+  if (!byKey) { byKey = new Map(); table.set(device, byKey) }
+  let made = byKey.get(key)
+  if (!made) {
+    const building = build()
+    made = building
+    byKey.set(key, building)
+    building.catch(() => { if (byKey.get(key) === building) byKey.delete(key) })
+  }
+  return made
+}
+
+interface SbvComputePipelines {
+  readonly cull1: GPUComputePipeline
+  readonly cull2: GPUComputePipeline
+  readonly bin: GPUComputePipeline
+  readonly sun: GPUComputePipeline
+}
+const sbvComputeMemo = new WeakMap<GPUDevice, Map<string, Promise<SbvComputePipelines>>>()
+const sbvTraceMemo = new WeakMap<GPUDevice, Map<string, Promise<GPURenderPipeline>>>()
+
+function sbvComputePipelinesFor(device: GPUDevice): Promise<SbvComputePipelines> {
+  return memoPerDevice(sbvComputeMemo, device, 'compute', async () => {
+    const { cullPl, binPl, sunPl, cullMod, binMod, sunMod } = sbvLayoutsFor(device)
+    const [cull1, cull2, bin, sun] = await Promise.all([
+      createComputePipelineAsync(device, {
+        label: 'dynamic-sbv-cull-pass1',
+        layout: cullPl,
+        compute: { module: cullMod, entryPoint: 'cs_sbv_cull_pass1' },
+      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-cull1' }),
+      createComputePipelineAsync(device, {
+        label: 'dynamic-sbv-cull-pass2',
+        layout: cullPl,
+        compute: { module: cullMod, entryPoint: 'cs_sbv_cull_pass2' },
+      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-cull2' }),
+      createComputePipelineAsync(device, {
+        label: 'dynamic-sbv-bin-tiles',
+        layout: binPl,
+        compute: { module: binMod, entryPoint: 'cs_sbv_bin_tiles' },
+      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-bin' }),
+      createComputePipelineAsync(device, {
+        label: 'dynamic-sbv-sun-overlay',
+        layout: sunPl,
+        compute: { module: sunMod, entryPoint: 'cs_sbv_sun_overlay' },
+      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-sun' }),
+    ])
+    return { cull1, cull2, bin, sun }
+  })
+}
+
+function sbvTracePipelineFor(device: GPUDevice, fmt: GPUTextureFormat, vel: boolean): Promise<GPURenderPipeline> {
+  const key = `${fmt}:${vel ? 1 : 0}`
+  return memoPerDevice(sbvTraceMemo, device, key, () => {
+    const { tracePl, traceMod } = sbvLayoutsFor(device)
+    return createRenderPipelineAsync(device, {
+      label: `dynamic-sbv-trace-${key}`,
+      layout: tracePl,
+      vertex: { module: traceMod, entryPoint: 'vs_sbv_tile' },
+      fragment: {
+        module: traceMod,
+        entryPoint: vel ? 'fs_sbv_trace_vel' : 'fs_sbv_trace',
+        targets: vel ? [{ format: fmt }, { format: VELOCITY_FORMAT }] : [{ format: fmt }],
+      },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
+    }, { warmPhase: 'first5m', shaderId: `dynamic-sbv-trace-${vel ? 'vel' : 'col'}` })
+  })
+}
+
+/**
+ * Compiles the Dynamic SBV pipelines (cull, bin, sun, the two trace pipelines for `format`) and the Hi-Z SPD pair, and
+ * allocates no buffer or texture, so a phone's loader holds pipeline objects alone until a body is first drawn (#1878).
+ */
+export async function warmDynamicSbvPipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
+  await Promise.all([
+    warmHizPipelines(device),
+    sbvComputePipelinesFor(device),
+    sbvTracePipelineFor(device, format, false),
+    sbvTracePipelineFor(device, format, true),
+  ])
+}
+
+/**
+ * Creates a persistent, fixed-budget Dynamic SBV renderer + 2-pass Reversed-Z Hi-Z culler +
+ * 8x8 tile binner + `sun.ts` moving shadow caster.
+ */
+export function createDynamicSbvRenderer(
+  device: GPUDevice,
+  options: DynamicSbvRendererOptions = {},
+): DynamicSbvRenderer {
+  const defaultFormat: GPUTextureFormat = options.format ?? 'rgba16float'
+  let constrained = Boolean(options.constrained)
+  const hizMaxW = options.hizMaxWidth ?? (constrained ? 256 : 512)
+  const hizMaxH = options.hizMaxHeight ?? (constrained ? 128 : 256)
+
+  // Two ping-pong Reversed-Z Hi-Z pyramids so Pass 1 reads prevHiZ while Pass 2 reads curHiZ.
+  let prevHiZ: HiZPyramid = createHiZPyramid(device, { maxWidth: hizMaxW, maxHeight: hizMaxH })
+  let curHiZ: HiZPyramid = createHiZPyramid(device, { maxWidth: hizMaxW, maxHeight: hizMaxH })
+
+  // ── Bind Group Layouts (one set per device, shared with the pipelines-only warmup, #1878) ──
+  const { cullBgl, binBgl, traceBgl0, traceBgl1, sunBgl } = sbvLayoutsFor(device)
 
   // ── Fixed-Budget Pre-Allocated GPU Buffers (zero runtime allocation / OOM-safe) ──
   const descBuf = device.createBuffer({
@@ -474,7 +597,6 @@ export function createDynamicSbvRenderer(
   let cullPass2Pipe: GPUComputePipeline | null = null
   let binPipe: GPUComputePipeline | null = null
   let sunPipe: GPUComputePipeline | null = null
-  let traceMod: GPUShaderModule | null = null
   const tracePipes = new Map<string, GPURenderPipeline>()
   let warmPromise: Promise<void> | null = null
   let destroyed = false
@@ -483,37 +605,15 @@ export function createDynamicSbvRenderer(
     return `${fmt}:${vel ? 1 : 0}`
   }
 
-  /** Trace pipelines being built, so two callers asking for one format at once share a single compile (#1878). */
-  const tracePending = new Map<string, Promise<GPURenderPipeline>>()
-
+  /** The trace pipeline for a format; the device-wide memo shares one in-flight compile between every caller (#1878). */
   function ensureTracePipeline(fmt: GPUTextureFormat, vel: boolean): Promise<GPURenderPipeline> {
     const key = tracePipeKey(fmt, vel)
     const hit = tracePipes.get(key)
     if (hit) return Promise.resolve(hit)
-    const pending = tracePending.get(key)
-    if (pending) return pending
-    traceMod ??= device.createShaderModule({ label: 'dynamic-sbv-trace-mod', code: DYNAMIC_SBV_TRACE_WGSL })
-    const mod = traceMod
-    const made: Promise<GPURenderPipeline> = createRenderPipelineAsync(device, {
-      label: `dynamic-sbv-trace-${key}`,
-      layout: tracePl,
-      vertex: { module: mod, entryPoint: 'vs_sbv_tile' },
-      fragment: {
-        module: mod,
-        entryPoint: vel ? 'fs_sbv_trace_vel' : 'fs_sbv_trace',
-        targets: vel ? [{ format: fmt }, { format: VELOCITY_FORMAT }] : [{ format: fmt }],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }, { warmPhase: 'first5m', shaderId: `dynamic-sbv-trace-${vel ? 'vel' : 'col'}` }).then((pipe) => {
+    return sbvTracePipelineFor(device, fmt, vel).then((pipe) => {
       if (!destroyed) tracePipes.set(key, pipe)
       return pipe
-    }).finally(() => {
-      // Settled either way: a failure must not leave a rejected promise for the next caller to inherit.
-      if (tracePending.get(key) === made) tracePending.delete(key)
     })
-    tracePending.set(key, made)
-    return made
   }
 
   const warm = (): Promise<void> => {
@@ -521,41 +621,18 @@ export function createDynamicSbvRenderer(
       return Promise.resolve()
     }
     if (warmPromise) return warmPromise
-    const cullMod = device.createShaderModule({ label: 'dynamic-sbv-cull-mod', code: DYNAMIC_SBV_CULL_WGSL })
-    const binMod = device.createShaderModule({ label: 'dynamic-sbv-bin-mod', code: DYNAMIC_SBV_BIN_WGSL })
-    const sunMod = device.createShaderModule({ label: 'dynamic-sbv-sun-mod', code: DYNAMIC_SBV_SUN_WGSL })
-    traceMod ??= device.createShaderModule({ label: 'dynamic-sbv-trace-mod', code: DYNAMIC_SBV_TRACE_WGSL })
     const warming: Promise<void> = Promise.all([
       prevHiZ.warm(),
       curHiZ.warm(),
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-cull-pass1',
-        layout: cullPl,
-        compute: { module: cullMod, entryPoint: 'cs_sbv_cull_pass1' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-cull1' }),
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-cull-pass2',
-        layout: cullPl,
-        compute: { module: cullMod, entryPoint: 'cs_sbv_cull_pass2' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-cull2' }),
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-bin-tiles',
-        layout: binPl,
-        compute: { module: binMod, entryPoint: 'cs_sbv_bin_tiles' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-bin' }),
-      createComputePipelineAsync(device, {
-        label: 'dynamic-sbv-sun-overlay',
-        layout: sunPl,
-        compute: { module: sunMod, entryPoint: 'cs_sbv_sun_overlay' },
-      }, { warmPhase: 'first5m', shaderId: 'dynamic-sbv-sun' }),
+      sbvComputePipelinesFor(device),
       ensureTracePipeline(defaultFormat, false),
       ensureTracePipeline(defaultFormat, true),
-    ]).then(([, , cp1, cp2, bp, sp]) => {
+    ]).then(([, , compute]) => {
       if (!destroyed) {
-        cullPass1Pipe = cp1
-        cullPass2Pipe = cp2
-        binPipe = bp
-        sunPipe = sp
+        cullPass1Pipe = compute.cull1
+        cullPass2Pipe = compute.cull2
+        binPipe = compute.bin
+        sunPipe = compute.sun
       }
     }).catch((err: unknown) => {
       // A failed warmup is forgotten so the next `warm()` builds what is missing instead of replaying the rejection.

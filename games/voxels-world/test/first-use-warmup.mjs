@@ -7,7 +7,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { firstUseWarmupProviders } from '../places/sf/main/first-use-warmup.ts'
-import { createDynamicSbvRenderer } from '../../../engine/page/dynamic-sbv.ts'
+import { createDynamicSbvRenderer, warmDynamicSbvPipelines } from '../../../engine/page/dynamic-sbv.ts'
+import { createSbvEnsureGate } from '../places/sf/main/sbv-ensure-gate.ts'
+import { warmCharacterPipelines } from '../../../kits/characters/characters.ts'
+import { warmHizPipelines } from '../../../engine/page/hiz-cull.ts'
 import { warmAvbdRubblePipelines } from '../../../engine/page/avbd-rubble.ts'
 import { warmCleavePipelines } from '../../../engine/page/cleave.ts'
 import { warmNormalOctPipelines } from '../../../engine/page/normal-oct.ts'
@@ -34,6 +37,7 @@ function stub(name) {
  */
 function mockDevice() {
   const compiled = []
+  const allocated = { buffers: 0, textures: 0 }
   let gate = null
   let failures = 0
   let failLabel = null
@@ -47,11 +51,13 @@ function mockDevice() {
   const own = {
     features: new Set(),
     limits: { maxTextureDimension2D: 8192 },
-    createBuffer: (d) => ({ label: d.label, size: d.size, getMappedRange: () => new ArrayBuffer(d.size), unmap() {}, destroy() {}, mapAsync: async () => {} }),
+    createTexture: () => { allocated.textures++; return stub('texture') },
+    createBuffer: (d) => { allocated.buffers++; return { label: d.label, size: d.size, getMappedRange: () => new ArrayBuffer(d.size), unmap() {}, destroy() {}, mapAsync: async () => {} } },
     createShaderModule: (d) => ({ label: d.label, getCompilationInfo: async () => ({ messages: [] }) }),
     createRenderPipelineAsync: make('render'),
     createComputePipelineAsync: make('compute'),
     compiled,
+    allocated,
     hold() {
       let release
       gate = { promise: new Promise((r) => { release = r }) }
@@ -80,22 +86,24 @@ test('the first-use providers are the same on a phone, each in the first5m phase
     normalOct: async (d) => { calls.push(['normal', d]) },
     avbdRubble: async (d, f) => { calls.push(['rubble', d, f]) },
     cleave: async (d, f) => { calls.push(['cleave', d, f]) },
+    dynamicSbv: async (d, f) => { calls.push(['sbv', d, f]) },
+    characters: async (d, f, skinCache) => { calls.push(['characters', d, f, skinCache]) },
   }
-  const ensureDynamicSbv = async () => { calls.push(['sbv']); return null }
-  const providers = firstUseWarmupProviders({ device, format: 'rg11b10ufloat', query: new URLSearchParams(), off: new Set(), ensureDynamicSbv, warmers })
+  const providers = firstUseWarmupProviders({ device, format: 'rg11b10ufloat', phone: true, query: new URLSearchParams(), off: new Set(), warmers })
   assert.deepEqual(providers.map((p) => p.id), [
-    'first-use-storefront-signs', 'first-use-normal-oct', 'first-use-dynamic-sbv', 'first-use-rubble', 'first-use-cleave',
+    'first-use-storefront-signs', 'first-use-normal-oct', 'first-use-characters', 'first-use-dynamic-sbv', 'first-use-rubble', 'first-use-cleave',
   ])
   for (const p of providers) assert.deepEqual(p.phases, ['first5m'], `${p.id} must warm in first5m`)
   return Promise.all(providers.map((p) => p.warm())).then(() => {
-    assert.deepEqual(calls.map((c) => c[0]).sort(), ['cleave', 'normal', 'rubble', 'sbv', 'signs'])
+    assert.deepEqual(calls.map((c) => c[0]).sort(), ['characters', 'cleave', 'normal', 'rubble', 'sbv', 'signs'])
+    assert.equal(calls.find((c) => c[0] === 'characters')[3], false, 'a phone never warms the skinning-cache variants')
     assert.equal(calls.find((c) => c[0] === 'signs')[2], 'rg11b10ufloat', 'the sign pipelines are made for the scene format')
   })
 })
 
 test('the rubble pipelines stay out when the page runs without them', () => {
   const device = fresh()
-  const base = { device, format: 'rgba16float', ensureDynamicSbv: async () => null, warmers: {} }
+  const base = { device, format: 'rgba16float', phone: false, warmers: {} }
   const ids = (extra) => firstUseWarmupProviders({ ...base, query: new URLSearchParams(), off: new Set(), ...extra }).map((p) => p.id)
   assert.ok(!ids({ query: new URLSearchParams('avbd=0') }).includes('first-use-rubble'))
   assert.ok(!ids({ off: new Set(['avbd']) }).includes('first-use-rubble'))
@@ -185,8 +193,7 @@ test('dynamic-sbv: frames asking for one trace pipeline while it compiles share 
 test('dynamic-sbv: a failed warmup is forgotten so the next warm builds again', async () => {
   const device = fresh()
   const sbv = createDynamicSbvRenderer(device, { format: 'rgba16float' })
-  // One of its own pipelines fails once. (The Hi-Z pyramids it also warms keep a rejected warmup of their own in
-  // hiz-cull.ts, outside this change: flagged on #1878.)
+  // One of its own pipelines fails once (the Hi-Z pair failing is the test above).
   device.failNext(1, /^dynamic-sbv-/)
   await assert.rejects(sbv.warm())
   assert.equal(sbv.ready, false)
@@ -196,4 +203,101 @@ test('dynamic-sbv: a failed warmup is forgotten so the next warm builds again', 
   assert.equal(sbv.ready, true)
   assert.equal(phasesOf(device).lazy, 0, 'its pipelines are first5m, none lazy')
   sbv.destroy()
+})
+
+// ── Hi-Z: one pair of pipelines a device, and a failed build does not poison the next pyramid ─────────────────────────
+
+const hizCompiles = (device) => device.compiled.filter((c) => c.label.startsWith('hiz-spd')).length
+
+test('hi-z: the previous and current pyramid of a renderer share one pair of pipelines', async () => {
+  const device = fresh()
+  const sbv = createDynamicSbvRenderer(device, { format: 'rgba16float' })
+  await sbv.warm()
+  assert.equal(hizCompiles(device), 2, 'two pyramids, two compiles, not four')
+  sbv.destroy()
+})
+
+test('hi-z: a failed warmup is forgotten, so the renderer that asked can try again and recover', async () => {
+  const device = fresh()
+  device.failNext(1, /^hiz-spd/)
+  const sbv = createDynamicSbvRenderer(device, { format: 'rgba16float' })
+  await assert.rejects(sbv.warm())
+  assert.equal(sbv.ready, false)
+  await sbv.warm()
+  assert.equal(sbv.ready, true, 'the rejection was not replayed')
+  sbv.destroy()
+})
+
+// ── dynamic-sbv: the loader's warmup makes pipelines and allocates nothing ────────────────────────────────────────────
+
+test('dynamic-sbv: the pipelines-only warmup allocates no buffer or texture, and the renderer then compiles nothing', async () => {
+  const device = fresh()
+  await warmDynamicSbvPipelines(device, 'rg11b10ufloat')
+  assert.deepEqual(device.allocated, { buffers: 0, textures: 0 })
+  const labels = device.compiled.map((c) => c.label).sort()
+  assert.deepEqual(labels, [
+    'dynamic-sbv-bin-tiles', 'dynamic-sbv-cull-pass1', 'dynamic-sbv-cull-pass2', 'dynamic-sbv-sun-overlay',
+    'dynamic-sbv-trace-rg11b10ufloat:0', 'dynamic-sbv-trace-rg11b10ufloat:1', 'hiz-spd-base-pipe', 'hiz-spd-tail-pipe',
+  ])
+  assert.equal(phasesOf(device).lazy, 0)
+  const warmed = device.compiled.length
+  markLoaderDismissed(device)
+  const sbv = createDynamicSbvRenderer(device, { format: 'rg11b10ufloat' })
+  await sbv.warm()
+  assert.equal(device.compiled.length, warmed, 'the first blast compiles nothing')
+  assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
+  assert.equal(sbv.ready, true)
+  sbv.destroy()
+})
+
+test('dynamic-sbv: a failed pipelines-only warmup is forgotten and the next one builds', async () => {
+  const device = fresh()
+  device.failNext(1, /^dynamic-sbv-/)
+  await assert.rejects(warmDynamicSbvPipelines(device, 'rgba16float'))
+  await warmDynamicSbvPipelines(device, 'rgba16float')
+  await warmHizPipelines(device)
+})
+
+// ── characters ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test('characters: a phone warms lit, velocity and aux pipelines and allocates nothing; the skin cache adds six', async () => {
+  const device = fresh()
+  await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: false })
+  assert.equal(device.compiled.length, 6)
+  assert.ok(device.compiled.some((c) => c.label === 'char-vel:rg11b10ufloat:0') && device.compiled.some((c) => c.label === 'char-lit:rg11b10ufloat:0'))
+  assert.deepEqual(device.allocated, { buffers: 0, textures: 0 })
+  assert.equal(phasesOf(device).lazy, 0)
+  await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: false })
+  assert.equal(device.compiled.length, 6, 'once a device')
+  await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: true })
+  assert.equal(device.compiled.length, 12)
+})
+
+// ── physics-bridge: a build from a device that has been replaced settles into nothing ─────────────────────────────────
+
+test('sbv ensure gate: one build at a time and a pause after a failure', () => {
+  let t = 0
+  const gate = createSbvEnsureGate(() => t, 2000)
+  const a = gate.begin()
+  assert.equal(a, 0)
+  assert.equal(gate.begin(), null, 'one at a time')
+  assert.equal(gate.settle(a, false), true)
+  assert.equal(gate.begin(), null, 'paused after a failure')
+  t = 2000
+  assert.notEqual(gate.begin(), null)
+})
+
+test('sbv ensure gate: a rejection from the old device cannot touch the new device\'s build or deadline', () => {
+  let t = 1000
+  const gate = createSbvEnsureGate(() => t, 2000)
+  const old = gate.begin()
+  gate.reset() // the device was lost and replaced
+  const fresh = gate.begin()
+  assert.notEqual(fresh, null, 'the new device may start straight away')
+  assert.equal(gate.settle(old, false), false, 'the old build is stale')
+  assert.equal(gate.begin(), null, 'the new build is still in flight: the old rejection did not clear it')
+  assert.equal(gate.settle(fresh, true), true)
+  const next = gate.begin()
+  assert.notEqual(next, null, 'and no retry deadline was set by the old failure')
+  gate.settle(next, true)
 })

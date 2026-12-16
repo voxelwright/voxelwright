@@ -11,6 +11,8 @@ export interface FirstUseWarmers {
   normalOct(device: GPUDevice): Promise<void>
   avbdRubble(device: GPUDevice, format: GPUTextureFormat): Promise<void>
   cleave(device: GPUDevice, format: GPUTextureFormat): Promise<void>
+  dynamicSbv(device: GPUDevice, format: GPUTextureFormat): Promise<void>
+  characters(device: GPUDevice, format: GPUTextureFormat, skinCache: boolean): Promise<void>
 }
 
 export const lazyFirstUseWarmers: FirstUseWarmers = {
@@ -18,6 +20,8 @@ export const lazyFirstUseWarmers: FirstUseWarmers = {
   normalOct: (device) => import('../../../../../engine/page/normal-oct.ts').then((m) => m.warmNormalOctPipelines(device)),
   avbdRubble: (device, format) => import('../../../../../engine/page/avbd-rubble.ts').then((m) => m.warmAvbdRubblePipelines(device, format)),
   cleave: (device, format) => import('../../../../../engine/page/cleave.ts').then((m) => m.warmCleavePipelines(device, format)),
+  dynamicSbv: (device, format) => import('../../../../../engine/page/dynamic-sbv.ts').then((m) => m.warmDynamicSbvPipelines(device, format)),
+  characters: (device, format, skinCache) => import('../../../../../kits/characters/characters.ts').then((m) => m.warmCharacterPipelines(device, format, { skinCache })),
 }
 
 export interface FirstUseWarmupDeps {
@@ -27,8 +31,7 @@ export interface FirstUseWarmupDeps {
   readonly query: { get(name: string): string | null }
   /** Features switched off by name (`?off=avbd`). */
   readonly off: { has(name: string): boolean }
-  /** `march.ensureDynamicSbv`: builds the rigid-body renderer and its pipelines, or answers null off the paged core. */
-  readonly ensureDynamicSbv: () => Promise<unknown>
+  readonly phone: boolean
   readonly warmers?: FirstUseWarmers
 }
 
@@ -43,8 +46,10 @@ export function firstUseWarmupProviders(deps: FirstUseWarmupDeps): ShaderWarmupP
   const providers: ShaderWarmupProvider[] = [
     { id: 'first-use-storefront-signs', phases: ['first5m'], warm: () => warmers.storefrontSigns(device, format) },
     { id: 'first-use-normal-oct', phases: ['first5m'], warm: () => warmers.normalOct(device) },
-    // The rigid bodies a blast frees: the trace, cull, bin and sun pipelines (`dynamic-sbv.ts`, six compiles).
-    { id: 'first-use-dynamic-sbv', phases: ['first5m'], warm: () => deps.ensureDynamicSbv().then(() => undefined) },
+    // People: the lit, velocity and aux pipelines (`char-lit`, `char-vel`, ...). The skinning-cache variants only exist with `?charCompute=1` off a phone.
+    { id: 'first-use-characters', phases: ['first5m'], warm: () => warmers.characters(device, format, !deps.phone && query.get('charCompute') === '1') },
+    // The rigid bodies a blast frees: cull, bin, sun, trace and Hi-Z pipelines (`dynamic-sbv.ts`), without the renderer's buffers.
+    { id: 'first-use-dynamic-sbv', phases: ['first5m'], warm: () => warmers.dynamicSbv(device, format) },
   ]
   // The rubble's solver and draw (`avbd-rubble.ts`, eight compiles), unless the page runs without it (`openRubblePass`).
   if (query.get('avbd') !== '0' && !off.has('avbd') && typeof device.createComputePipelineAsync === 'function') {
