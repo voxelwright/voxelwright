@@ -91,9 +91,11 @@ def main(name, runs):
             a, b = ([fuse.middle(v[side == k]) for v in each] for k in (0, 1))
             gap = np.concatenate([(m - n).ravel() for m, n in zip(a, b)])
             report[run]['half'] = say(gap) | {'of all cells': round(float(np.isfinite(gap).mean()), 2)}
-    if {'lidarA', 'lidarB'} <= set(runs):
-        a, b = ([fuse.middle(f[f's{j}'].astype(float)) for j in range(len(wall.strips))] for f in (np.load(split.OUT / f'stacks/{r}-{name}.npz') for r in ('lidarA', 'lidarB')))
-        report['lidar']['half'] = say(np.concatenate([(m - n).ravel() for m, n in zip(a, b)]))
+    for tail in ('', '+fit'):
+        if not {'lidar' + tail, 'lidarA' + tail, 'lidarB' + tail} <= set(runs):
+            continue
+        a, b = ([fuse.middle(f[f's{j}'].astype(float)) for j in range(len(wall.strips))] for f in (np.load(split.OUT / f'stacks/{r}{tail}-{name}.npz') for r in ('lidarA', 'lidarB')))
+        report['lidar' + tail]['half'] = say(np.concatenate([(m - n).ravel() for m, n in zip(a, b)]))
     (split.OUT / f'measure-{name}.json').write_text(json.dumps(report, indent=1))
     for run, r in report.items():
         print(f"== {name} {run} shown {r['shown']} half {r['half']}")

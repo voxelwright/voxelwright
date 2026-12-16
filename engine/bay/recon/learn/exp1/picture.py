@@ -1,17 +1,21 @@
 """One picture a front: the photograph, the relief as shading and as distance, and the colour, on the same sheet.
 
-    picture.py ID RUN [COLOUR.npz]      # writes ~/.cache/vw-1867/learn/exp1/ID-RUN.png, UP pixels a cell"""
+    picture.py ID RUN [KIND ...]      # writes ~/.cache/vw-1867/learn/exp1/ID-RUN.png, UP pixels a cell
+
+KIND is photo, albedo or otherday: each adds a panel from stacks/colour-KIND-ID.npz (or stacks/otherday-ID.npz, the judge)."""
 import sys
 
 import cv2
 import numpy as np
 
+import colour
 import cut
 import fuse
 import split
 import unroll
 
 UP = 8
+TITLE = {'photo': 'colour in our photographs, as lit', 'albedo': "the paint's own colour, by the model", 'otherday': 'colour on December 17, 2019, overcast (judge only)'}
 
 
 def relief(m, span=(-.4, 1.)):
@@ -42,19 +46,34 @@ def photograph(s, cams, ids):
     return out
 
 
-def main(name, run, colour=None):
+def paint(name, kind):
+    """One colour a cell, as it would be seen on a screen. Unknown is dark."""
+    with np.load(split.OUT / (f'stacks/otherday-{name}.npz' if kind == 'otherday' else f'stacks/colour-{kind}-{name}.npz')) as f:
+        each = [f[k].astype(np.float32) for k in sorted(f.files)]
+    if kind != 'otherday':
+        gain = colour.level(each)
+        each = [np.nanmedian(v * gain[:, None, None, None], 0) for v in each]
+    bright = np.nanmedian(np.concatenate([v.reshape(-1, 3) for v in each]).mean(-1))
+    out = []
+    for v in each:
+        v = np.clip(v * (1 if kind == 'albedo' else .35 / bright), 0, 1)
+        v = np.where(v <= .0031308, v * 12.92, 1.055 * np.maximum(v, 1e-6) ** (1 / 2.4) - .055)
+        out.append(np.where(np.isfinite(v), v * 255, 25).astype(np.uint8)[..., ::-1])
+    return out
+
+
+def main(name, run, *kinds):
     import json
     wall, cams = cut.Wall(name), unroll.cameras()
     ids = json.loads((cut.PACK / name / 'index.json').read_text())['views']
     wide = max(w for _, w in fuse.grid(wall.strips)) * UP
     stacks = np.load(split.OUT / f'stacks/{run}-{name}.npz')
-    paint = np.load(colour) if colour else None
-    panels = [[], [], [], []]
+    paints = [paint(name, k) for k in kinds]
+    panels = [[] for _ in range(3 + len(kinds))]
     for j in reversed(range(len(wall.strips))):
         s, m = wall.strips[j], fuse.middle(stacks[f's{j}'].astype(float))
         pics = [photograph(s, cams, ids), *relief(m)]
-        if paint is not None:
-            pics.append(paint[f's{j}'])
+        pics += [p[j] for p in paints]
         for panel, p in zip(panels, pics):
             h, w = m.shape
             p = cv2.resize(p, (w * UP, h * UP), interpolation=cv2.INTER_AREA if p.shape[0] > h * UP else cv2.INTER_NEAREST)
@@ -63,8 +82,14 @@ def main(name, run, colour=None):
             q[:, left:left + w * UP] = p[:, :q.shape[1] - left]
             panel += [q, np.full((3, q.shape[1], 3), 90, np.uint8)]
     out = split.OUT / f'{name}-{run}.png'
-    rows = [np.vstack(p) for p in panels if p]
-    cv2.imwrite(str(out), np.vstack([np.hstack(rows[:2]), np.hstack(rows[2:] + [np.zeros_like(rows[0])] * (4 - len(rows)))]))
+    rows = []
+    for title, p in zip(['photograph, October 10, 2023', 'relief as shading', 'distance out of the wall line: blue -0.4 m, red +1.0 m', *[TITLE[k] for k in kinds]], panels):
+        p = np.vstack(p)
+        head = np.full((34, p.shape[1], 3), 25, np.uint8)
+        cv2.putText(head, title, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, .75, (235, 235, 235), 1, cv2.LINE_AA)
+        rows.append(np.vstack([head, p]))
+    rows += [np.zeros_like(rows[0])] * (len(rows) % 2)
+    cv2.imwrite(str(out), np.vstack([np.hstack(rows[k:k + 2]) for k in range(0, len(rows), 2)]))
     print(out)
 
 

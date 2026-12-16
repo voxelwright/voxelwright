@@ -108,6 +108,23 @@ def settle(pairs, returns, ids):
     return t
 
 
+def rescale(t, z, returns):
+    """A scale and a slope that bring one depth picture onto the learning half of the lidar, as `settle` does for pairs."""
+    x, y, far = project(t, np.zeros(6), returns)
+    on = (far > 1) & (x > 1) & (x < t['w'] - 2) & (y > 1) & (y < t['h'] - 2)
+    r = np.log(far[on] / z[y[on].astype(int), x[on].astype(int)])
+    A = np.stack([np.ones(on.sum()), x[on] / t['w'] - .5, y[on] / t['h'] - .5], -1)
+    if len(r) < 30:
+        return np.nan
+    at = np.arange(-.6, .6, .01)
+    c = np.r_[at[np.argmax([(abs(r - a) < .02).sum() for a in at])], 0, 0]
+    for width in (.05, .03, .02, .015, .015):
+        g = 1 / (1 + ((r - A @ c) / width) ** 2) ** 2
+        c = np.linalg.solve((A * g[:, None]).T @ A + np.diag([0, .2, .2]), (A * g[:, None]).T @ r)
+    v, u = np.mgrid[:z.shape[0], :z.shape[1]]
+    return np.exp(c[0] + c[1] * (u / t['w'] - .5) + c[2] * (v / t['h'] - .5)).astype(np.float32)
+
+
 def points(name, run):
     """(views, world points) of every depth picture of a run. `RUN+fit` first settles the cameras on the lidar."""
     index = json.loads((cut.PACK / name / 'index.json').read_text())
@@ -141,10 +158,15 @@ def points(name, run):
                 q = good[::2, ::2] & np.isfinite(z) & (z > 1) & (z < 60)
                 yield (p['L']['view'], p['R']['view']), (o + c + ray * z[..., None])[q]
     else:
+        if fit:
+            import measure
+            returns = measure.near(cut.Wall(name), split.halves()[0])[0] - o
         for t in index['tile']:
             f = folder / f"{t['name']}.npz"
             if f.exists():
                 z = np.load(f)['z']
+                if fit:
+                    z = z * rescale(t, z, returns)
                 # an edge drawn as a ramp puts points where nothing is
                 steep = np.maximum(abs(np.gradient(z, axis=0)), abs(np.gradient(z, axis=1))) > .03 * z / 5
                 yield (t['view'],), (o + np.array(t['centre']) + rays(t) * z[..., None])[~steep]
