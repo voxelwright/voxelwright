@@ -109,6 +109,19 @@ export class PagedRuntime {
     return true
   }
 
+  private mutate(cmd: Write | RubbleStamp, words: Int32Array): number {
+    const c = this.core
+    try {
+      const ptr = c.edits_room(words.length)
+      wasmView(Int32Array, c.memory, ptr, words.length).set(words)
+      if (cmd.type === 'rubbleStamp') return c.paged_stamp_rubble(cmd.intent)
+      return cmd.request?.retire ? c.paged_retire(cmd.intent, cmd.request.retire) : c.paged_edit(cmd.intent, cmd.group)
+    } finally {
+      // A trap can leave INSTANCE borrowed. Preserve the original error in that case.
+      try { c.edits_room(0) } catch {}
+    }
+  }
+
   async run(turn: Turn): Promise<Result> {
     const c = this.core
     const roots: number[] = [], reactions: Reaction[] = [], rejected: Result['rejected'] = []
@@ -153,10 +166,7 @@ export class PagedRuntime {
       } else if (cmd.type === 'rubbleStamp') {
         // A cold brick keeps every neighbour of the stamped cells.
         if (!await this.load(cmd.box)) throw new Error('Missing survey for paged rubble stamp ' + cmd.intent)
-        const { words } = cmd
-        const ptr = c.edits_room(words.length)
-        wasmView(Int32Array, c.memory, ptr, words.length).set(words)
-        const n = c.paged_stamp_rubble(cmd.intent)
+        const n = this.mutate(cmd, cmd.words)
         if (n === FULL) { this.blocked = true; break }
         if (n === REFUSED) {
           this.lastDelta = 0
@@ -178,10 +188,7 @@ export class PagedRuntime {
           this.prepareMs = performance.now() - start
         }
         const start = performance.now()
-        const { words } = this.prepared
-        const ptr = c.edits_room(words.length)
-        wasmView(Int32Array, c.memory, ptr, words.length).set(words)
-        const n = cmd.request?.retire ? c.paged_retire(cmd.intent, cmd.request.retire) : c.paged_edit(cmd.intent, cmd.group)
+        const n = this.mutate(cmd, this.prepared.words)
         if (n === FULL) { this.blocked = true; break }
         if (n === REFUSED) {
           this.effects.discard()

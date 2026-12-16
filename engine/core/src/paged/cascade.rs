@@ -92,6 +92,26 @@ fn child_bricks(id: usize) -> impl Iterator<Item = usize> {
     (0..8).map(move |i| brick_id([x + (i & 1), y + (i >> 2), z + ((i >> 1) & 1)]))
 }
 
+// A child spans 2x2x2 macros. Visit all eight together even though their
+// directory indices interleave with the other seven children.
+fn child_macros() -> impl Iterator<Item = usize> {
+    (0..64).map(|i| {
+        let spread = |n: usize| (n & 1) | ((n & 2) << 1) | ((n & 4) << 2);
+        (spread(i >> 3) << 1) | spread(i)
+    })
+}
+
+#[derive(Default)]
+struct Rebuild {
+    cold: Option<crate::Scratch>,
+    records: Vec<u32>,
+    ordered: Vec<u32>,
+}
+
+thread_local! {
+    static REBUILD: std::cell::RefCell<Rebuild> = Default::default();
+}
+
 impl Store {
     // A restored image cannot override a new seed. Retain it only until
     // its queued parent consumes it, in case the source is evicted first.
@@ -137,49 +157,55 @@ impl Store {
         changes.iter().find(|c| c.key == key).map(|c| &c.resident).or_else(|| self.active.get(&key))
     }
 
-    fn filter(p: [usize; 3], read: impl Fn(usize, usize) -> Kind) -> [Kind; 64] {
+    fn filter(id: usize, read: impl Fn(usize) -> [Kind; 64]) -> [Kind; 64] {
         let mut cells = [0; 64];
-        for (i, cell) in cells.iter_mut().enumerate() {
-            let c = xyz(i);
-            let origin: [usize; 3] = std::array::from_fn(|a| (p[a] & 7) * 8 + c[a] * 2);
-            let brick = brick_id(origin.map(|v| v >> 2));
-            let first = lane(origin);
-            let mut occupied = [0; 8];
-            let mut n = 0;
-            for bit in [0, 1, 4, 5, 16, 17, 20, 21] {
-                let k = read(brick, first + bit) & !FINE;
-                if k != 0 {
-                    occupied[n] = k;
-                    n += 1;
+        // Each child brick contributes eight parent cells. Decode its
+        // directory once, preserving lane order for ties in most().
+        const STARTS: [usize; 8] = [0, 2, 8, 10, 32, 34, 40, 42];
+        for (brick, base) in child_bricks(id).zip(STARTS) {
+            let source = read(brick);
+            for first in STARTS {
+                let mut occupied = [0; 8];
+                let mut n = 0;
+                for bit in [0, 1, 4, 5, 16, 17, 20, 21] {
+                    let k = source[first + bit] & !FINE;
+                    if k != 0 {
+                        occupied[n] = k;
+                        n += 1;
+                    }
                 }
-            }
-            if n != 0 {
-                *cell = most(&occupied[..n]);
+                if n != 0 {
+                    cells[base + first / 2] = most(&occupied[..n]);
+                }
             }
         }
         cells
     }
 
     fn rebuild(&mut self, changes: &mut Vec<Change>, staged: &mut Layer, key: Key, dirty: Dirty) -> Result<usize, Error> {
+        REBUILD.with_borrow_mut(|work| self.rebuild_with(changes, staged, key, dirty, work))
+    }
+
+    fn rebuild_with(&mut self, changes: &mut Vec<Change>, staged: &mut Layer, key: Key, dirty: Dirty, work: &mut Rebuild) -> Result<usize, Error> {
         let parent = self.newest(changes, key).cloned();
-        let mut scratch = None;
+        let Rebuild { cold, records, ordered } = work;
+        records.clear();
+        let mut spans = [(0, 0); 64];
         let mut loaded = None;
-        let mut records = Vec::new();
         let mut count = 0;
         let mut updated = Dirty::default();
-        for id in dirty.ids() {
-            let p = brick_xyz(id);
-            let child = key.child(p.map(|v| v / 8));
-            let cells = if let Some(source) = self.newest(changes, child).filter(|r| !r.provisional) {
-                Self::filter(p, |id, bit| source.sector.cell(&self.arena, id, bit))
-            } else {
-                // A child may be provisional, already evicted, or
-                // have been edited before its first seed. Sample a pristine
-                // sector plus absolute changes, never the operation log.
+        for m in child_macros() {
+            if dirty.0[m] == 0 {
+                continue;
+            }
+            let child = key.child(xyz(m).map(|v| v >> 1));
+            let source = self.newest(changes, child).filter(|r| !r.provisional);
+            let scratch = if source.is_none() {
+                // Sample pristine ground plus absolute changes for a cold or provisional child.
                 if !staged.contains_key(&child) && !self.overlay.sectors.contains_key(&child) {
                     continue;
                 }
-                let s = scratch.get_or_insert_with(crate::Scratch::new);
+                let s = cold.get_or_insert_with(crate::Scratch::new);
                 if loaded != Some(child) {
                     crate::fill(s, child.x, child.y, child.z, child.level, &[]);
                     for layer in [&self.overlay.sectors, &*staged] {
@@ -193,21 +219,52 @@ impl Store {
                     }
                     loaded = Some(child);
                 }
-                Self::filter(p, |id, bit| s.cells[index(id, bit)])
-            };
-            if parent.is_some() {
-                encode_brick(id, &cells, &[0; 64], &[], &mut records)?;
+                Some(&*s)
             } else {
-                staged.entry(key).or_default().insert(id, Image::coarse(cells));
+                None
+            };
+            let start = records.len();
+            for bit in bits(dirty.0[m]) {
+                let id = m * 64 + bit;
+                let cells = if let Some(r) = source {
+                    Self::filter(id, |b| r.sector.cells(&self.arena, b))
+                } else if let Some(s) = scratch {
+                    Self::filter(id, |b| std::array::from_fn(|bit| s.cells[index(b, bit)]))
+                } else {
+                    continue;
+                };
+                if parent.is_some() {
+                    encode_brick(id, &cells, &[0; 64], &[], records)?;
+                } else {
+                    staged.entry(key).or_default().insert(id, Image::coarse(cells));
+                }
+                updated.add(id);
+                count += 1;
             }
-            updated.add(id);
-            count += 1;
+            spans[m] = (start, records.len());
         }
         if count == 0 {
             return Ok(0);
         }
         let Some(mut parent) = parent else { return Ok(count as usize) };
-        let (next, _) = sector::build(&mut self.arena, parent.sector, &mut records.as_slice(), count)?;
+        // BMD2 must still be strictly ordered. Sparse edits usually need no reordering.
+        let mut end = 0;
+        let sorted = spans.iter().all(|&(a, b)| {
+            if a == b { return true; }
+            let ok = a == end;
+            end = b;
+            ok
+        });
+        let mut data = if sorted {
+            records.as_slice()
+        } else {
+            ordered.clear();
+            for (a, b) in spans {
+                ordered.extend_from_slice(&records[a..b]);
+            }
+            ordered.as_slice()
+        };
+        let (next, _) = sector::build(&mut self.arena, parent.sector, &mut data, count)?;
         parent.sector = next;
         parent.mark(&updated);
         if let Some(prior) = changes.iter_mut().find(|c| c.key == key) {
@@ -395,4 +452,63 @@ impl Store {
         }
         Ok(count)
     }
+}
+
+#[test]
+fn cold_octants_are_contiguous_and_reuse_one_sector() {
+    let mut seen = [false; 64];
+    let mut runs = 0;
+    let mut last = None;
+    for m in child_macros() {
+        assert!(!seen[m]);
+        seen[m] = true;
+        let child = xyz(m).map(|v| v / 2);
+        runs += usize::from(last != Some(child));
+        last = Some(child);
+    }
+    assert_eq!(runs, 8);
+    let key = Key { level: 1, y: 30, ..Key::default() };
+    let mut store = Store::new(1 << 20);
+    let mut staged = Layer::default();
+    let mut dirty = Dirty::default();
+    for m in 0..64 {
+        let id = 64 * m;
+        dirty.add(id);
+        let child = key.child(xyz(m).map(|v| v / 2));
+        staged.entry(child).or_default().insert(child_bricks(id).next().unwrap(), Image::coarse([8; 64]));
+    }
+    let mut changes = Vec::new();
+    let run = |s: &mut Store, layer: &mut Layer, changes: &mut Vec<Change>| {
+        assert_eq!(s.rebuild(changes, layer, key, dirty), Ok(64));
+        REBUILD.with_borrow(|w| w.cold.as_ref().unwrap().cells.as_ptr())
+    };
+    let first = run(&mut store, &mut staged, &mut changes);
+    assert_eq!(staged[&key].len(), 64);
+    store.active.insert(key, Resident::default());
+    assert_eq!(first, run(&mut store, &mut staged, &mut changes));
+    let parent = changes[0].resident.sector;
+    for id in dirty.ids() {
+        assert_eq!(parent.cell(&store.arena, id, 0), 8);
+    }
+}
+
+#[test]
+fn resident_filter_decodes_eight_bricks_in_lane_order() {
+    let mut arena = super::Arena::new(1 << 20);
+    let mut data = Vec::new();
+    let mut want = [0; 64];
+    for id in child_bricks(0) {
+        let [x, y, z] = brick_xyz(id);
+        let cells = std::array::from_fn(|bit| {
+            let [a, b, c] = xyz(bit);
+            let out = lane([2 * x + a / 2, 2 * y + b / 2, 2 * z + c / 2]);
+            want[out] = ((out as Kind + 1) << 8) | 8;
+            want[out]
+        });
+        encode_brick(id, &cells, &[0; 64], &[], &mut data).unwrap();
+    }
+    let (child, _) = sector::build(&mut arena, super::Sector::default(), &mut data.as_slice(), 8).unwrap();
+    sector::DIRECTORY_LOOKUPS.set(0);
+    assert_eq!(Store::filter(0, |b| child.cells(&arena, b)), want);
+    assert_eq!(sector::DIRECTORY_LOOKUPS.get(), 8);
 }

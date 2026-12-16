@@ -252,3 +252,30 @@ test('Rubble stamp retry, post-drain edit reconciliation, and world_forget isola
   }
   assert.ok(sawEditBoxes, 'immediate bodies_region_detach must preserve EDIT_BOXES for the next bodies_advance')
 })
+
+test('a cropped wall stays attached only through actual exterior face contacts', async () => {
+  const core = await instantiate()
+  const check = () => core.bodies_structural_brick_check(640, 2400, 4000, 6, 10, 6)
+  writeEditBox(core, 636, 668, 2412, 2416, 4004, 4008, BRICK_KIND)
+  writeEditBox(core, 652, 656, 2436, 2444, 4012, 4016, CONCRETE_KIND)
+  assert.equal(check(), 0)
+  // Two disconnected islands in one seam brick, only the first has an outside neighbour.
+  writeEditBox(core, 639, 641, 2420, 2421, 4008, 4009, BRICK_KIND)
+  writeEditBox(core, 640, 641, 2423, 2424, 4011, 4012, BRICK_KIND)
+  assert.equal(check(), 1)
+  assert.equal(core.world_solid(640, 2420, 4008), 1)
+  assert.equal(core.world_solid(640, 2423, 4011), 0)
+  writeEditBox(core, 639, 640, 2420, 2421, 4008, 4009, 0)
+  assert.equal(check(), 1)
+  assert.equal(core.world_solid(640, 2420, 4008), 0)
+})
+
+test('the first queued detach keeps the real idle solver busy through the next step', async () => {
+  const c = await instantiate()
+  const handle = c.bodies_region_register(1, 680, 2420, 4040, 4, 4, 4, BRICK_KIND)
+  assert.equal(c.bodies_count(), 0)
+  assert.equal(c.bodies_region_queue_detach(handle, 0, 0, 0, 0, 0, 0), 1)
+  assert.ok(c.bodies_count() > 0)
+  c.bodies_advance(1 / 60)
+  assert.equal(c.bodies_sbv_sync(), 1)
+})

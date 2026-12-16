@@ -6,14 +6,14 @@
 //   - Per-shard vertex lighting: samples `sunMap` (`texture_2d_array<f32>`) + L2 `skySh[0..8]`
 //     spherical harmonics + GGX-style HDR specular sun glints & HDR emissive glow in the vertex stage.
 //   - Compute physics (`@workgroup_size(64)`): gravity, 3D quaternion spin, collision against reversed-Z
-//     `depthTex` + L0 occupancy (both legacy octree and `?brickmap=paged` 4^3 brick occupancy),
+//     `depthTex` + paged L0 occupancy,
 //     material-specific bounce & friction, 5–10 s resting rubble lock before smooth fade/shrink,
 //     6-plane frustum culling, and `< ~1 px` sub-pixel culling in compute.
 //   - Continuous `taa-reactive` weight output (high for spinning/glinting shards, low for resting rubble).
 //
 // Baseline WebGPU only: <= 8 storage buffers per stage (7 compute, 4 render), deterministic WGSL.
 
-import { leafKindWgsl } from './brickmap-live.ts'
+import { pagedWgsl } from './paged-bricks-wgsl.ts'
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -75,7 +75,7 @@ export interface ShardBurstOptions {
   readonly count: number
   /** Material archetype selector (default `'mixed'`). */
   readonly material?: DebrisMaterial | 'wood' | 'ember'
-  /** Optional raw 32-bit `SurfaceAttr` inherited directly from the struck voxel (`brickmap.rs` layout). */
+  /** Optional raw 32-bit `SurfaceAttr` inherited directly from the struck voxel (`paged/surface.rs` layout). */
   readonly surfaceAttr?: number
   /** Optional legacy 16-bit `Kind` of the struck voxel (used to derive `SurfaceAttr` + mesh archetype). */
   readonly struckKind?: number
@@ -106,7 +106,7 @@ export interface DebrisShardsStepOptions {
   readonly groundBounce?: boolean
   readonly collisionDepth?: GPUTextureView
   readonly screenBounce?: boolean
-  readonly voxelWorld?: (VoxelCollisionWorld & { readonly paged?: boolean }) | null
+  readonly voxelWorld?: VoxelCollisionWorld | null
   readonly anchor?: Vec3
   readonly sun?: Vec3
   readonly day?: number
@@ -128,7 +128,7 @@ export interface DebrisShardsDrawOptions {
   readonly skySh?: GPUBuffer | null
 }
 
-// ── 32-bit SurfaceAttr Packing (Exact Match to engine/core/src/brickmap.rs) ─
+// ── 32-bit SurfaceAttr Packing (engine/core/src/paged/surface.rs) ─
 
 function linearToSrgb(c: number): number {
   const x = Math.max(0, Math.min(1, c))
@@ -136,10 +136,10 @@ function linearToSrgb(c: number): number {
 }
 
 /**
- * Packs a 32-bit `SurfaceAttr` matching `engine/core/src/brickmap.rs::SurfaceAttr::pack`:
+ * Packs a 32-bit `SurfaceAttr` matching `engine/core/src/paged/surface.rs::pack_surface`:
  * - `[15:0]`  sRGB RGB565 albedo
  * - `[19:16]` material class (`0..15`, `kinds.rs`)
- * - `[23:20]` roughness (`0..15` -> `0.045..1.0`)
+ * - `[23:20]` roughness (`round(15 * sqrt(r))`)
  * - `[26:24]` metallic (`0..7` -> `0.0..1.0`)
  * - `[29:27]` emissive HDR (`0..7` -> `0.0..4.0`)
  * - `[30]`    rubble / scorch flag
@@ -161,7 +161,7 @@ export function packShardSurfaceAttr(
   const b5 = Math.max(0, Math.min(31, Math.round(Math.max(0, Math.min(1, bSrgb)) * 31)))
   const rgb565 = (r5 << 11) | (g6 << 5) | b5
   const m4 = mat & 15
-  const r4 = Math.max(0, Math.min(15, Math.round(Math.max(0, Math.min(1, (roughness - 0.045) / 0.955)) * 15)))
+  const r4 = Math.round(Math.sqrt(Math.max(0, Math.min(1, roughness))) * 15)
   const met3 = Math.max(0, Math.min(7, Math.round(Math.max(0, Math.min(1, metallic)) * 7)))
   const emi3 = Math.max(0, Math.min(7, Math.round(Math.max(0, Math.min(1, emissive / 4.0)) * 7)))
   return (
@@ -366,7 +366,7 @@ struct ShardUniforms {
   sunLightCol: vec4f,  // rgb = linear HDR sun color, w = sunLayer + (sunEnabled * 256.0)
   simParams: vec4f,    // x = gravity, y = groundY (anchor-rel), z = restSpeedThresh, w = time
   renderParams: vec4f, // x = viewportW, y = viewportH, z = clipFar, w = minPixelSize
-  counts: vec4u,       // x = capacity, y = capacityMask, z = spawnCount, w = flags (1:ground,2:screen,4:frustum,8:voxel,16:pagedVoxel,32:subpixelCull)
+  counts: vec4u,       // x = capacity, y = capacityMask, z = spawnCount, w = flags (1:ground,2:screen,4:frustum,8:voxel,32:subpixelCull)
   planes: array<vec4f, 6>,
   anchorShift: vec4f,  // xyz = prevAnchor - curAnchor, w = 0
   voxelOrigin: vec4i,  // xyz = l0Origin - curAnchor, w = slots
@@ -480,28 +480,20 @@ fn voxHasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
 
-${leafKindWgsl('voxelPool', true)}
+${pagedWgsl('voxelPool')}
 
 fn voxBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
 }
 
-// Unified L0 occupancy query supporting both legacy octree ((flags & 16) == 0) and
-// Phase 4 paged 4^3 brick occupancy ((flags & 16) != 0).
-fn shardVoxIsSolid(relPos: vec3f, paged: bool) -> bool {
+fn shardVoxIsSolid(relPos: vec3f) -> bool {
   let c = vec3i(floor(relPos)) - u.voxelOrigin.xyz;
   let boxSize = u.voxelBox.xyz;
   if (any(c < vec3i(0)) || any(c >= vec3i(boxSize))) { return false; }
   let grid = u.voxelGrid.xyz;
   let wrap = u.voxelWrap.xyz;
-  let slots = u32(u.voxelOrigin.w);
   let w = (vec3u(c >> vec3u(6u)) + wrap) % max(grid, vec3u(1u));
-  if (!paged) {
-    let sup = w >> vec3u(2u);
-    let at = slots + 2u * (sup.x + (grid.x >> 2u) * (sup.z + (grid.z >> 2u) * sup.y));
-    if (!voxHasBit64(voxelTop[at], voxelTop[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return false; }
-  }
   let entry = voxelTop[w.x + grid.x * (w.z + grid.z * w.y)];
   if (entry == 0u || entry == 0x80000000u) { return false; }
   var kind = 0u;
@@ -525,29 +517,15 @@ fn shardVoxIsSolid(relPos: vec3f, paged: bool) -> bool {
       if (!voxHasBit64(midLo, midHi, mbit)) { return false; }
       let cc = vec3u(c) & vec3u(3u);
       let cell = cc.x + 4u * cc.z + 16u * cc.y;
-      if (paged) {
-        let tableAddr = voxelPool[entry + (voxelPool[mid + 2u] & 0x7ffffu)];
-        let brickAddr = voxelPool[tableAddr + voxBeforeBit64(midLo, midHi, mbit)];
-        let bInfo = voxelPool[brickAddr + 3u];
-        if ((bInfo & VOX_UNIFORM_BIT) != 0u) {
-          kind = bInfo & 0xffffu;
-        } else {
-          if (!voxHasBit64(voxelPool[brickAddr], voxelPool[brickAddr + 1u], cell)) { return false; }
-          // Decode the exact occupied cell's Kind via shared pagedKind() so mixed water+solid bricks collide accurately (#1778).
-          kind = pagedKind(brickAddr, cell);
-        }
+      let tableAddr = voxelPool[entry + (voxelPool[mid + 2u] & 0x7ffffu)];
+      let brickAddr = voxelPool[tableAddr + voxBeforeBit64(midLo, midHi, mbit)];
+      let bInfo = voxelPool[brickAddr + 3u];
+      if ((bInfo & VOX_UNIFORM_BIT) != 0u) {
+        kind = bInfo & 0xffffu;
       } else {
-        let leaf = leafNode(entry, entry + (voxelPool[mid + 2u] & 0xfffffu), voxBeforeBit64(midLo, midHi, mbit));
-        let lInfo = voxelPool[leaf + 3u];
-        if ((lInfo & VOX_UNIFORM_BIT) != 0u) {
-          kind = lInfo & 0xffffu;
-        } else {
-          let leafLo = voxelPool[leaf];
-          let leafHi = voxelPool[leaf + 1u];
-          if (!voxHasBit64(leafLo, leafHi, cell)) { return false; }
-          let nth = voxBeforeBit64(leafLo, leafHi, cell);
-          kind = leafKind(leafPayload(entry, leaf), cell, nth);
-        }
+        if (!voxHasBit64(voxelPool[brickAddr], voxelPool[brickAddr + 1u], cell)) { return false; }
+        // Decode the exact occupied cell's Kind via shared pagedKind() so mixed water+solid bricks collide accurately (#1778).
+        kind = pagedKind(brickAddr, cell);
       }
     }
   }
@@ -646,13 +624,12 @@ fn cs_shard_step(
             }
           }
 
-          // 2. L0 voxel occupancy collision (legacy octree or ?brickmap=paged 4^3 bricks).
+          // 2. Paged L0 voxel collision.
           if ((u.counts.w & 8u) != 0u) {
-            let paged = (u.counts.w & 16u) != 0u;
-            if (shardVoxIsSolid(pos, paged)) {
-              let sx = shardVoxIsSolid(vec3f(pos.x, oldPos.y, oldPos.z), paged);
-              let sy = shardVoxIsSolid(vec3f(oldPos.x, pos.y, oldPos.z), paged);
-              let sz = shardVoxIsSolid(vec3f(oldPos.x, oldPos.y, pos.z), paged);
+            if (shardVoxIsSolid(pos)) {
+              let sx = shardVoxIsSolid(vec3f(pos.x, oldPos.y, oldPos.z));
+              let sy = shardVoxIsSolid(vec3f(oldPos.x, pos.y, oldPos.z));
+              let sz = shardVoxIsSolid(vec3f(oldPos.x, oldPos.y, pos.z));
               var nrm = vec3f(0.0);
               if (sx) { nrm.x = select(1.0, -1.0, vel.x > 0.0); }
               if (sy) { nrm.y = select(1.0, -1.0, vel.y > 0.0); }
@@ -909,7 +886,8 @@ fn vs_shard(
   // Unpack inherited 32-bit SurfaceAttr (RGB565 albedo, roughness, metallic, emissive, translucent).
   let attr = s.packed.x;
   let albedo = unpackRgb565Linear(attr);
-  let roughness = 0.045 + f32((attr >> 20u) & 15u) * (0.955 / 15.0);
+  let r = f32((attr >> 20u) & 15u) / 15.0;
+  let roughness = max(0.045, r * r);
   let metallic = f32((attr >> 24u) & 7u) / 7.0;
   let emissive = f32((attr >> 27u) & 7u) * (4.0 / 7.0);
   let translucent = (attr & 0x80000000u) != 0u;
@@ -1078,6 +1056,7 @@ export async function createDebrisShards(
     size: DRAW_INDEXED_INDIRECT_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
   })
+  // Only instanceCount changes. Reset that word in the command stream, preserving indexCount.
   const indirectReset = new Uint32Array([SHARD_INDEX_COUNT, 0, 0, 0, 0])
   device.queue.writeBuffer(indirectBuffer, 0, indirectReset)
 
@@ -1246,6 +1225,7 @@ export async function createDebrisShards(
     return q & 0xff
   }
 
+  let destroyed = false
   let pendingSpawns = 0
   let simTime = 0
   let liveUntil = 0
@@ -1320,6 +1300,7 @@ export async function createDebrisShards(
   }
 
   function setAnchor(anchor: Vec3): void {
+    if (destroyed) return
     const dx = anchorX - anchor[0]
     const dy = anchorY - anchor[1]
     const dz = anchorZ - anchor[2]
@@ -1345,7 +1326,7 @@ export async function createDebrisShards(
     seed: number,
     fadeSeconds = 1.2,
   ): boolean {
-    if (pendingSpawns >= maxSpawnsPerFrame || life <= 0) return false
+    if (destroyed || pendingSpawns >= maxSpawnsPerFrame || life <= 0) return false
     const o = pendingSpawns * SHARD_STRIDE_WORDS
     // Deterministic initial unit quaternion from seed.
     const a1 = ((seed & 63) / 63) * Math.PI * 2
@@ -1387,6 +1368,7 @@ export async function createDebrisShards(
   }
 
   function emitShardBurst(opts: ShardBurstOptions): number {
+    if (destroyed) return 0
     const count = Math.max(0, Math.min(opts.count | 0, maxSpawnsPerFrame - pendingSpawns))
     if (count <= 0) return 0
     const rad = Math.max(1.5, opts.radius)
@@ -1503,6 +1485,7 @@ export async function createDebrisShards(
   }
 
   function step(encoder: GPUCommandEncoder, opts: DebrisShardsStepOptions): void {
+    if (destroyed) return
     const dt = Math.max(0, opts.dt)
     simTime += dt
 
@@ -1535,7 +1518,6 @@ export async function createDebrisShards(
       | (opts.screenBounce && opts.collisionDepth ? 2 : 0)
       | (opts.frustumCull !== false ? 4 : 0)
       | (vox ? 8 : 0)
-      | (vox?.paged ? 16 : 0)
       | (minPx > 0 ? 32 : 0)
 
     const relEyeX = cam.eye[0] - anchorX
@@ -1586,7 +1568,7 @@ export async function createDebrisShards(
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, uniformU32)
-    device.queue.writeBuffer(indirectBuffer, 0, indirectReset)
+    encoder.clearBuffer(indirectBuffer, 4, 4)
 
     const bg = getComputeBG(opts.collisionDepth ?? dummyDepthView, vox?.poolBuffer ?? dummyVoxelPool, vox?.topBuffer ?? dummyVoxelTop)
     const pass = encoder.beginComputePass({
@@ -1605,6 +1587,7 @@ export async function createDebrisShards(
   }
 
   function draw(renderPass: GPURenderPassEncoder, opts: DebrisShardsDrawOptions): void {
+    if (destroyed) return
     const pipe = opts.withReactive && renderReactivePipe ? renderReactivePipe : renderPipe
     renderPass.setPipeline(pipe)
     renderPass.setBindGroup(0, getRenderBG(opts.depth, opts.sunMap ?? dummySunView, opts.skySh ?? dummySkySh))
@@ -1613,14 +1596,17 @@ export async function createDebrisShards(
   }
 
   function clear(encoder: GPUCommandEncoder): void {
+    if (destroyed) return
     pendingSpawns = 0
     liveUntil = simTime
     encoder.clearBuffer(shardBuffer)
     encoder.clearBuffer(simStateBuffer)
-    device.queue.writeBuffer(indirectBuffer, 0, indirectReset)
+    encoder.clearBuffer(indirectBuffer, 4, 4)
   }
 
   function destroy(): void {
+    if (destroyed) return
+    destroyed = true
     uniformBuffer.destroy()
     shardBuffer.destroy()
     spawnBuffer.destroy()
@@ -1644,7 +1630,7 @@ export async function createDebrisShards(
     indirectBuffer,
     meshBuffer,
     indexBuffer,
-    get active() { return pendingSpawns > 0 || simTime < liveUntil + 0.1 },
+    get active() { return !destroyed && (pendingSpawns > 0 || simTime < liveUntil + 0.1) },
     get dispatches() { return dispatches },
     setAnchor,
     emitShardRaw,

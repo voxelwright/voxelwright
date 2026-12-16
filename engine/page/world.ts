@@ -2758,10 +2758,26 @@ export class World {
         this.unready(level)
         level.dirty = false
         level.statsDirty = true
-        this.roofs(level)
-        this.device.queue.writeBuffer(this.topBuffer, this.levelOffsets[level.index] * 4, level.top)
+        const prev = level.topOrigin, o = level.origin
+        const full = !prev || prev[0] !== o[0] || prev[1] !== o[1] || prev[2] !== o[2] || level.topHigh[0] < 0
+        this.roofs(level, full)
+        const base = this.levelOffsets[level.index]
+        // A flushed prediction level must restore every overlaid pointer
+        // before syncPrediction replays unacknowledged edits.
+        if (full || (level.index < 3 && this.paged?.prediction.gpuApplied)) {
+          this.device.queue.writeBuffer(this.topBuffer, base * 4, level.top)
+          this.uploadBytes += level.top.byteLength
+        } else {
+          for (let i = 3; i >= 0; i--) {
+            const from = level.topLow[i], count = level.topHigh[i] - from + 1
+            this.device.queue.writeBuffer(this.topBuffer, (base + from) * 4, level.top, from, count)
+            this.uploadBytes += count * 4
+          }
+        }
+        level.topLow.fill(0x7fffffff)
+        level.topHigh.fill(-1)
+        level.dirtyColumns.fill(0)
         flushedLevels[level.index] = true
-        this.uploadBytes += level.top.byteLength
         this.grow(level)
         const w = level.whole, g = level.grid
         level.isWhole = w.high[0] - w.low[0] === g[0] && w.high[1] - w.low[1] === g[1] && w.high[2] - w.low[2] === g[2]
@@ -2815,9 +2831,10 @@ export class World {
   }
 
   /** How high the contents of each column of a level's slots reach, and of each 4 x 4 columns, and of the whole box. */
-  private roofs(level: Level) {
+  private roofs(level: Level, full = true) {
     const [gx, gy, gz] = level.grid, slots = gx * gy * gz, columns = slots + (slots / 64) * 2, blocks = columns + gx * gz
-    const NONE = -(1 << 30), roofs = new Int32Array(level.top.buffer, columns * 4, gx * gz + (gx * gz) / 16).fill(NONE)
+    const NONE = -(1 << 30), roofs = new Int32Array(level.top.buffer, columns * 4, gx * gz + (gx * gz) / 16)
+    roofs.fill(NONE, gx * gz)
     let roof = NONE
     const quarters = [NONE, NONE, NONE, NONE], o = level.origin
     const scale = 1 << level.index, size = SIDE * scale
@@ -2837,16 +2854,24 @@ export class World {
       if (offZ < 0) offZ += gz
       const rz = o[2] + offZ - eyeSz
       for (let wx = 0; wx < gx; wx++) {
-        let high = NONE, open = false
-        for (let wy = 0; wy < gy; wy++) {
-          const slot = wx + gx * (wz + gz * wy)
-          if (level.state[slot] < READY) open = true
-          else if (level.high[slot]) high = Math.max(high, level.key[slot * 3 + 1] * SIDE + level.high[slot])
+        const column = wx + gx * wz
+        // Only changed columns need a vertical scan. Reduce the cached
+        // heights again so maxima can fall and the eye can cross a quadrant.
+        if (full || level.dirtyColumns[column]) {
+          let high = NONE, open = false
+          for (let wy = 0; wy < gy; wy++) {
+            const slot = column + gx * gz * wy
+            if (level.state[slot] < READY) open = true
+            else if (level.high[slot]) high = Math.max(high, level.key[slot * 3 + 1] * SIDE + level.high[slot])
+          }
+          level.openColumns[column] = Number(open)
+          level.madeHeights[column] = high
+          roofs[column] = open ? boxTop : high
         }
-        if (open) unmade = true
-        roofs[wx + gx * wz] = open ? boxTop : high
+        const high = level.madeHeights[column]
+        if (level.openColumns[column]) unmade = true
         const block = blocks - columns + (wx >> 2) + (gx >> 2) * (wz >> 2)
-        roofs[block] = Math.max(roofs[block], open ? boxTop : high)
+        roofs[block] = Math.max(roofs[block], roofs[column])
         roof = Math.max(roof, high)
         // Which quarters the column is in relative to the eye's sector; its own row and column belong to both sides.
         let offX = wx - oxMod

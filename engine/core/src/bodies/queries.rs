@@ -1276,6 +1276,26 @@ impl Ground {
         }
     }
 
+    /// Read one kept brick with one sector lookup. Confirmations and predicted
+    /// openings must still take precedence over the cached sector.
+    pub(crate) fn structural_brick(&mut self, [x, y, z]: [i32; 3]) -> [Kind; 64] {
+        let key = [x >> 6, y >> 6, z >> 6];
+        if (x | y | z) & 3 == 0 && !self.confirmed.holds(&key) && self.predicted.is_empty()
+            && let Some((sector, stamp)) = self.kept.get_mut(&key)
+        {
+            self.asked = self.asked.wrapping_add(1);
+            *stamp = self.asked;
+            return match sector {
+                Kept::Same(kind) => [*kind; 64],
+                Kept::Cells(cells) => {
+                    let base = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                    std::array::from_fn(|i| cells[base + at(i & 3, i >> 4, (i >> 2) & 3)])
+                }
+            };
+        }
+        std::array::from_fn(|i| self.kind_no_alloc(x + (i & 3) as i32, y + (i >> 4) as i32, z + ((i >> 2) & 3) as i32))
+    }
+
     /// Exact single-cell kind query that never builds or evicts 262,144-cell `Ground::kept` sectors in Bay mode.
     /// Used by main-thread FFI (`world_kind`) and perception/acoustics rays (`VoxelQuery`) so querying across
     /// many edited sectors (e.g. walk-in storefront shells on phones where `keep_limit == 8`) stays allocation-free
