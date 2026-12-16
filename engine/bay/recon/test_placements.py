@@ -150,6 +150,28 @@ class Measuring(unittest.TestCase):
         np.testing.assert_allclose(placements.corners(got), self.TRUE, atol=1e-6)
 
 
+class SamePicture(unittest.TestCase):
+    """A made-up panorama holds a picture painted on a plane. Views of the plane agree; one painted elsewhere does not."""
+
+    def view(self, centre, shift):
+        photo = placements.Photo('made-up', {'centre': centre, 'R': np.eye(3)}, (512, 1024))
+        d = world.rays(512, 1024)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t = (20 - centre[2]) / d[..., 2]
+        x, y = centre[0] + t * d[..., 0] - shift, centre[1] + t * d[..., 1]
+        on = (t > 0) & (abs(x) < 3) & (abs(y - 6.5) < 1.5)
+        blocks = np.random.default_rng(3).integers(0, 255, (4, 7))
+        img = np.full((512, 1024), 90, np.uint8)
+        img[on] = blocks[(y[on] - 5).astype(int).clip(0, 3), (x[on] + 3).astype(int)]
+        photo._pixels = np.dstack([img] * 3)
+        return photo
+
+    def test_a_view_of_something_else_is_dropped(self):
+        seen = [self.view((x, 2., 8.), 0) for x in (-4., 0., 4.)] + [self.view((2., 2., 8.), 2.6)]
+        there = {'centre': [0, 6.5, 20], 'turn': 0., 'tilt': 0., 'size': [6, 3]}
+        self.assertEqual(placements.same_picture(there, seen), [True, True, True, False])
+
+
 class OneEntryAFace(unittest.TestCase):
     def test_a_part_of_a_face_gives_way_to_the_whole(self):
         whole, part = face(50, 5, 50, 90, 1, 1.8), face(50, 5.4, 50.1, 95, .8, .7)

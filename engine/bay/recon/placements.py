@@ -4,6 +4,7 @@
     placements.py look              # sharp crops of every candidate, and an open model's guess at what it is
     placements.py record            # measures what review.json accepts and merges it into ROOT/placements.json
     placements.py draw DIR [ID...]  # draws each recorded face back on its photographs
+    placements.py crops DIR         # every candidate's crop, filed as recorded, not measured or rejected
     placements.py solve             # poses for a small area from its photographs and survey (Valencia has cameras.py)
     placements.py tighten           # those poses again, with what is printed on each accepted face as extra matches
     placements.py city OUT.json     # every advertising feature the city's sources hold, as metadata
@@ -371,6 +372,20 @@ def agreeing(face, views, quads, limit=.1):
     return [views[k] for k in best[1]], [quads[k] for k in best[1]]
 
 
+def same_picture(face, views, least=.5):
+    """The views that show the same thing on the face as most others do. Corners can agree on a neighbour's edges or
+    on an opening behind the sign. What lies between them cannot."""
+    scale = 90 / min(face['size'])
+    flats = []
+    for p in views:
+        g = cv2.GaussianBlur(cv2.cvtColor(flat(p, face, 0, scale), cv2.COLOR_BGR2GRAY), (0, 0), 2.5).astype(float)
+        flats.append((g - g.mean()) / (g.std() + 1e-6))
+    like = np.array([[(a * b).mean() for b in flats] for a in flats])
+    np.fill_diagonal(like, np.nan)
+    score = np.nanmedian(like, axis=1) if len(views) > 2 else np.nanmax(like, axis=1)
+    return [bool(v > least) for v in score]
+
+
 def refine(face, views, bands=(.5, .3, .15)):
     """Finds the edges again with a narrowing search. Returns the face, the views that hold it and how it was done.
 
@@ -608,6 +623,12 @@ WORDS = {
     'a window with curtains': 'nothing', 'a plain building wall': 'nothing', 'a parked vehicle': 'nothing', 'a flag': 'nothing'}
 
 
+def proposed(c):
+    """Whether a candidate is probably advertising: the detector and the model must both say so. review.json decides."""
+    votes, words = c['votes'], c['guess']
+    return votes[SIGNS[0]] + votes[SIGNS[1]] > votes[SIGNS[2]] and max(words, key=words.get) in ('ad', 'lamp banner')
+
+
 def drawn(photo, face, wide=900, room=2.2, height=700):
     """A pinhole view of a face from one photograph, with `room` times its span around it, and the same with its edge on."""
     p = corners(face)
@@ -659,18 +680,22 @@ def guess():
     import torch
     from PIL import Image
     from transformers import CLIPModel, CLIPProcessor
+    torch.set_num_threads(8)
     name = 'openai/clip-vit-large-patch14'
     model, read = CLIPModel.from_pretrained(name).eval(), CLIPProcessor.from_pretrained(name)
     held = json.loads((WORK / 'candidates.json').read_text())
     words = list(WORDS)
-    for c in held:
-        crop = [Image.open(WORK / f"crops/{c['name']}-{n}.jpg") for n in (0, 1)]
-        tight = [i.crop((i.width * .2, i.height * .2, i.width * .8, i.height * .8)) for i in crop]
-        with torch.no_grad():
-            p = model(**read(text=['a photo of ' + w for w in words], images=crop + tight, return_tensors='pt', padding=True)).logits_per_image.softmax(-1).mean(0)
-        c['guess'] = {}
-        for w, v in zip(words, p.tolist()):
-            c['guess'][WORDS[w]] = round(c['guess'].get(WORDS[w], 0) + v, 3)
+    with torch.no_grad():
+        text = read(text=['a photo of ' + w for w in words], return_tensors='pt', padding=True)
+        text = torch.nn.functional.normalize(model.text_projection(model.text_model(**text).pooler_output), dim=-1)
+        for c in held:
+            crop = [Image.open(WORK / f"crops/{c['name']}-{n}.jpg") for n in (0, 1)]
+            crop += [i.crop((i.width * .2, i.height * .2, i.width * .8, i.height * .8)) for i in crop]
+            seen = model.visual_projection(model.vision_model(**read(images=crop, return_tensors='pt')).pooler_output)
+            p = (model.logit_scale.exp() * torch.nn.functional.normalize(seen, dim=-1) @ text.T).softmax(-1).mean(0)
+            c['guess'] = {}
+            for w, v in zip(words, p.tolist()):
+                c['guess'][WORDS[w]] = round(c['guess'].get(WORDS[w], 0) + v, 3)
     (WORK / 'candidates.json').write_text(json.dumps(held, indent=1))
 
 
@@ -742,12 +767,13 @@ def apart(found):
 def record():
     """Measures each candidate that review.json accepts and merges them into the area's list.
 
-    review.json is what someone saw: {"c012": {"is": "ad", "kind": "poster", "mount": "facade", "light": "none"}, ...}"""
+    review.json is what someone saw: {"c012": {"is": "ad", "kind": "poster", "mount": "facade", "light": "none"}, ...}
+    "hold" gives the reason an advertisement whose drawn face was seen to be wrong stays out of the list."""
     photos, meta = photos_held(), world.images()
     held = {c['name']: c for c in json.loads((WORK / 'candidates.json').read_text())}
     found = []
     for name, seen in json.loads((WORK / 'review.json').read_text()).items():
-        if seen['is'] != 'ad':
+        if seen['is'] != 'ad' or 'hold' in seen:
             continue
         face = held[name]['face']
         far = max(30, 4 * face['size'][0])
@@ -758,6 +784,10 @@ def record():
             list(pool.map(lambda p: p.pixels, views))
         try:
             every, kept, quads, how = refine(face, views)
+            same = same_picture(every, kept)
+            kept, quads = [v for v, ok in zip(kept, same) if ok], [v for v, ok in zip(quads, same) if ok]
+            if len(kept) < 2:
+                raise ValueError('its views do not show the same picture')
             some, corner = agreeing(every, kept, quads)
             got = solve_face(some, corner)
         except (ValueError, np.linalg.LinAlgError) as e:
@@ -791,6 +821,28 @@ def record():
     listed = match(found, known)
     path.write_text(json.dumps({'version': 1, 'placements': listed}, indent=1))
     print(f"{sum(p['state'] == 'standing' for p in listed)} standing, {sum(p['state'] == 'gone' for p in listed)} gone")
+
+
+def crops(out):
+    """Every candidate's crop, filed by what became of it, with index.json beside them, for someone else to judge."""
+    import shutil
+    from pathlib import Path
+    out = Path(out).expanduser()
+    seen = json.loads((WORK / 'review.json').read_text())
+    listed = [p for p in json.loads((ROOT / 'placements.json').read_text())['placements'] if p['state'] == 'standing']
+    index = []
+    for c in json.loads((WORK / 'candidates.json').read_text()):
+        r = seen.get(c['name'], {'is': 'not looked at'})
+        near = [p['id'] for p in listed if r['is'] == 'ad' and _likeness(p, c)]
+        became = 'recorded' if near else 'not-measured' if r['is'] == 'ad' else 'rejected'
+        (out / became).mkdir(parents=True, exist_ok=True)
+        name = f"{became}/{c['name']}-{r['is'].replace(' ', '-')}.jpg"
+        shutil.copy(WORK / f"crops/{c['name']}-0-edge.jpg", out / name)
+        index.append({'candidate': c['name'], 'became': became, 'is': r['is'], 'placement': near[0] if near else None, 'why': r.get('hold'),
+                      'proposed': proposed(c) if 'guess' in c else None, 'crop': name, 'at': [round(v, 1) for v in c['face']['centre']], 'size': [round(v, 2) for v in c['face']['size']]})
+    (out / 'index.json').write_text(json.dumps(index, indent=1))
+    for k in ('recorded', 'not-measured', 'rejected'):
+        print(k, sum(i['became'] == k for i in index))
 
 
 def draw(out, *names):
@@ -1158,6 +1210,6 @@ def tighten():
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2 or sys.argv[1] not in ('find', 'look', 'guess', 'record', 'draw', 'solve', 'tighten', 'city'):
+    if len(sys.argv) < 2 or sys.argv[1] not in ('find', 'look', 'guess', 'record', 'draw', 'solve', 'tighten', 'city', 'crops'):
         sys.exit(__doc__)
     globals()[sys.argv[1]](*sys.argv[2:])

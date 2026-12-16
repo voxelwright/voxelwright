@@ -67,13 +67,16 @@ P=~/.village/engine/bay/recon-1867/venv/bin/python
 "$P" engine/bay/recon/placements.py find      # needs cameras.json, or run solve first in a new area
 "$P" engine/bay/recon/placements.py look      # crops of every candidate, in placements/crops
 "$P" engine/bay/recon/placements.py guess     # optional: needs torch and transformers, in an environment of its own
-"$P" engine/bay/recon/placements.py record    # reads placements/review.json, writes placements.json
+"$P" engine/bay/recon/placements.py record    # reads the review file, writes placements.json
 "$P" engine/bay/recon/placements.py draw ~/.cache/vw-1867/placements/drawn
+"$P" engine/bay/recon/placements.py crops ~/.cache/vw-1867/placements/valencia   # every candidate, filed by what became of it
 ```
 
 Mapillary's detector outlines signs in each photograph, and outlines whose rays meet become one candidate. The published positions of its map features are not used, because they come from the unsolved poses. The views are then lined up on the sharpest one through what is printed on the face. Their median loses the wires and poles in front, and shows which edge is the face's. Each photograph finds that edge again for itself, and those corners are the evidence.
 
-**A person or a vision model decides what is advertising.** `review.json` says what each candidate is. @@RULE@@
+**A person or a vision model decides what is advertising.** The area's review file (the docstring of `record` shows its form) says what each candidate is. A `hold` there keeps out an advertisement whose drawn face was seen to be wrong. `crops` also writes what the program would propose: Mapillary's detector and CLIP must both say advertising. On Valencia's 209 candidates that found 42 of the 47 advertisements one agent saw, and proposed eight things that are not. Those were three of the city's own speed banners, three shop signs, a mural and nothing at all. It missed a bank's board on a construction hoarding and four banners that were only partly outlined. No second area has been tried.
+
+**Look at every drawn face before using it.** Views can agree on a wrong edge: of the faces drawn on Valencia, six were held back this way. `error_cm` compares the views with each other, not with the survey. On the billboard at 5th and Townsend the corners agree within 7 cm, while the survey's returns along the top front edge lie about 0.3 m in front of the measured face.
 
 `solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them as one body onto the survey. It was used where the skyline start failed, at an open corner with few buildings. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
 
