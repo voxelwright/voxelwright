@@ -575,11 +575,6 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
     let rear = in.restPos.x / max(2.0 * carBoxOffset(in.instIdx).x,1.0);
     if (rear < .085) { baseCol0 *= fn_temper(motion.x * (1.0 - 5.0 * rear)); }
   }
-  if (max(mask.g,mask.b) > .01 && localFw < 2.0) {
-    let ray = (vec4f(v,0) * model).zy / max(length(model[0].xyz) * abs(dot(n,v)),.08);
-    let reflector = lampReturn(panel * .28,ray,localFw * .28);
-    baseCol0 += reflector * (mask.g * vec3f(.24,.26,.28) + mask.b * vec3f(.18,.005,.008));
-  }
   if (mask.r > 0.5 && dmg.z > 0.01) {
     let crack = deformGlass(dmg.z, max(scuffAmt, dmg.z), in.restPos * 0.25);
     n = panelTilt(n,panelN,model,fractureSlope(panel,crack));
@@ -637,6 +632,13 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   // Calibrated automotive metallic view-angle flop + true metallic Fresnel F0 = mix(0.04, baseCol, metal).
   var baseCol = huskMetallicFlop(baseCol0, nv, metal, ${preview ? 'select(paintMask, 0.0, surface.recoloured)' : 'paintMask'}, flakeGain);
   if (pearl && !openedBack${preview ? ' && !surface.recoloured' : ''}) { baseCol = fn_pearl(baseCol,min(nv,1.0),coat); }
+  // The headlamp projector changes with view angle. Add it to the finish
+  // only, so lamp transmission reads the lens pigment through wear and soot.
+  if (mask.g > .01 && localFw < 2.0) {
+    let ray = (vec4f(v,0) * model).zy / max(length(model[0].xyz) * abs(dot(n,v)),.08);
+    let reflector = lampReturn(panel * .28,ray,localFw * .28);
+    baseCol += reflector * coat * mask.g * vec3f(.24,.26,.28);
+  }
   let f0 = mix(dielectricCoat, baseCol, metal);
 
   let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;

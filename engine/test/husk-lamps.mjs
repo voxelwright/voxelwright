@@ -37,7 +37,8 @@ const png = (w, h, texel) => {
 // The mask map (4 x 4): texel (0,0) a head lamp (G), (2,0) a tail lamp (B), the rest nothing. A face whose UVs sit on
 // one texel's middle is all that lamp, and no mip level blends it, so a frame reads the lamp and nothing else.
 const mask = png(4, 4, (x, y) => (y === 0 && x === 0 ? [0, 255, 0, 0] : y === 0 && x === 2 ? [0, 0, 255, 0] : [0, 0, 0, 0]))
-const base = png(4, 4, () => [150, 150, 150, 255])
+// Transmission follows the red lens. Neutral glass inside the same mask is a reversing strip.
+const base = png(4, 4, (x, y) => x === 2 && y === 0 ? [150, 30, 30, 255] : [150, 150, 150, 255])
 
 /** Metres, x forward, y up from the body's lowest point, z right (as test/husk-pack.mjs). */
 const L = 2.3, W = 0.92, H = 1.0
