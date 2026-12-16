@@ -489,6 +489,12 @@
     "engine/bay/run-paint.sh": "lines:usage:",
     "engine/bay/paint_service.py": "lines:hold-acceptance"
   },
+  "engine/bay/recon/README.md": {
+    "engine/bay/recon/world.py": "lines:^(World|Camera): |^ROOT =|^def |^class ",
+    "engine/bay/recon/lidar_points.py": "lines:^EPT =",
+    "engine/bay/recon/skyline.py": "lines:^def ",
+    "engine/bay/recon/cells.py": "lines:^def "
+  },
   "engine/blocks/README.md": {
     "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",
     "engine/test/blocks.mjs": "lines:serve\\(0\\)",
