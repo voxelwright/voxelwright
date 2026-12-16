@@ -111,6 +111,12 @@ def lamp_shape(bad):
     seen = seen | want
     rows, ok = LS.judge(want.copy(), ref, seen)
     if not ok: bad.append(f'lampshape.judge failed the lamp equal to the reference: {rows}')
+    # The reference reader groups red paint with red lenses. Even a predicted
+    # mask covering exactly that region must not validate a whole red boot.
+    painted = img.copy(); painted[seen & ~want] = (170, 25, 30)
+    flooded = LS.reference_lamps(painted) & seen
+    if LS.judge(flooded, flooded, seen)[1]:
+        bad.append('lampshape.judge accepted body paint as a matching pair of lamps')
     one = want.copy(); one[:, :340] = False                                                          # the left lamp loses its outer ring
     rows1, ok1 = LS.judge(one, ref, seen)
     shifted = np.roll(want, 70, axis=1)

@@ -251,6 +251,10 @@ def selftest():
         print(f"  {'ok  ' if same else 'BAD '} badge.py writes the same bytes twice"); bad += [] if same else ['badge.py is not deterministic']
         verdict(a, True, "the stage's badges", True)
         verdict(a, False, 'a badge on a car with no brand', False, 'part')
+        # The two strokes of this emblem are disconnected in a head-on view.
+        # Measuring only the larger one also miscentres the close-up of the rim.
+        split, _ = stage('split', '--badge', 'marconi')
+        verdict(split, True, 'separate strokes of one Marconi emblem', True, arg='marconi')
         rep = json.load(open(f'{d}/a.json')); st = rep['sites']
         okp = all(st[e]['placed'] and abs(st[e]['centre_mm'][2]) < 1 for e in ('front', 'rear'))
         print(f"  {'ok  ' if okp else 'BAD '} both badges on the centreline: front {st['front'].get('centre_mm')}, rear {st['rear'].get('centre_mm')}, {rep.get('triangles')} triangles"); bad += [] if okp else ['placement']
