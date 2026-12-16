@@ -179,6 +179,26 @@ For the two measured pitches on 36th Avenue, run `node engine/sf/check-roof-fron
 
 For a fixed-camera comparison of two built releases, run `node engine/sf/landmark-shots.mjs --dist /path/to/dist-sf --out /path/to/shots` from the repository root for each build. Each image has a sibling JSON file with the requested camera, the rendered eye and forward vector, and the release and renderer digests. The [city pipeline](../../guide/city-pipeline.md#place-and-check-a-landmark) shows how to reproduce a surveyed roof surface and use the neighbourhood poses.
 
+## Citywide street audit (#1446)
+
+Run this offline with the 155 retained input archives, the city street graphs and a local copy of the pinned release. Keep reports and pictures in a private folder. The command never requests a photograph or changes the city.
+
+```sh
+npm --prefix engine run core -- --release
+bay="$HOME/.village/engine/bay"
+out=$(mktemp -d "$bay/street-audit.XXXXXX")
+"$bay/venv/bin/python" engine/bay/street_audit.py "$out/city.json" --references 3
+(cd engine/bay && "$bay/venv/bin/python" -m unittest test_street_audit)
+node --test engine/bay/street-audit.test.mjs
+```
+
+Use `--core FILE` to compare a second full core in a fresh report. Use `--release DIR` for a different local release only when the graph and terrain records match the pin. The audit hashes the graphs and each sampled L0 tile, builds the same kerbs as the game and records the core, kerb and manifest digests. The retained fallback graph can differ from the graph in the release. Check the kerb digest too when comparing reports.
+
+- `networkMetres` estimates how much of each mapped network has archived cameras within 25 m. Samples are at most 10 m apart and weighted by length. Opposite directions and overlapping copies of the same way and nodes count once. Pavements here are mapped sidewalks. Camera counts exclude the recognition panel IDs. Nearby cameras may be occluded or part of the same pass.
+- `curbMetres` counts oriented curb runs in the build, which can overlap. For a recorded width of at least 2 m, check the cooked ground every metre or less. Sample asphalt 1.6 m into the street and the strip 0.7, 1.3 and 1.9 m inside the curb. Skip stair cells. Flag at least 4 m of sustained asphalt across all three walk probes or a cross-slope over 20 cm reaching above +30 cm or below −20 cm relative to the road. These are search thresholds. The probes cannot prove a clear route or check a doorway.
+- Each finding gives the first and last sampled centres, a target in 10 cm world cells and its three offsets above the road in cm. Maxima cover the run. Flag a `map-conflict` near steps or an active road axis, or without a nearby mapped sidewalk. Other runs have either `no-view` or a target to `inspect`. The nearest road name describes the target. Use the coordinates for exact placement.
+- `--references N` projects local Mapillary views of the longest N runs marked `inspect` into a sibling `.views` directory. File names use the zero-based finding index and source image ID. Views face the same target from the road side, 5–25 m away, at most 60° off the curb normal and over 5 m apart. The angle is degrees clockwise from north. Check pose, scale, occlusion, date and attribution before using a view. None is automatically a held-out reference.
+
 ## The recognition panel
 
 Every release with new tiles is judged at 16 fixed places (`neighbourhoods.json`), each at street level and from 100 m, against a solved Mapillary panorama and a NAIP crop. `panel-floors.json` holds the lowest score each view may have.
