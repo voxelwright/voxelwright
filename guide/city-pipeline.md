@@ -71,6 +71,14 @@ A shrub follows the interpolated grade. Place it outside taller crowns because t
 
 Existing packs get branching crowns and tiered palms immediately. A fresh street bake also carries species from the DataSF Street Tree Inventory into matching trunks. Only `plant` marks a trunk as deliberately placed. It marks the tree canopy samples it raises so they survive cleanup without lending support to nearby survey stems. A later inventory pass preserves its chosen form. Trees without a match keep their measured dimensions and use the general crown or the existing slender-palm inference. The distant survey mesh is separate.
 
+## Finding streets that differ from the survey
+
+The [offline street audit](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#citywide-street-audit-1446) searches the city without player reports. It measures how much of the mapped network is near an archived camera and checks generated sidewalks for banks, drops, buildings in the path and misplaced road surfaces. The output distinguishes missing sidewalk mapping from evidence of an actual conflict. It also reports which stretches have candidate photographs. A staircase can look like a broken sidewalk. A median can carry the width of the sidewalk across the road.
+
+For each suspected mismatch, compare the same section in the source survey, the baked tile, the cooked surface and the game. Correct the first stage that introduced the discrepancy. For example, a missing bridge deck needs a span in the bridge survey. Painting concrete on the ground below would still leave a gap in the walking route.
+
+Match the view using fixed landmarks on both sides of the street. Compare curb and roof outlines, road widths, entrances and the order of buildings before matching materials and colour. Ignore moving objects and hidden surfaces. Keep a separate camera pass and entire blocks out of the fit. A corrected block must improve from those other directions while keeping the neighbouring streets, grades, doors and paths intact. Leave disputed features unchanged and visible in the report.
+
 ## Street life and street paint
 
 Atlas stamps and UI emblems use the same make lookup in `engine/page/brands.ts`. The baker reads the atlas stamp PNGs. The SF and Podium builds carry the flat icon and metallic badge WebPs for the page.
