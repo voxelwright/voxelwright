@@ -12,7 +12,7 @@ import type { TaaInput } from '../../../../../engine/page/taa.ts'
 import type { OverlayFrameInput } from './frame-overlays.ts'
 import type { ScenePassInput, ScenePassOut } from './frame-scene.ts'
 
-import type { FrameTimestampClock } from './frame-loop-contract.ts'
+import type { FrameLoopDeps, FrameTimestampClock } from './frame-loop-contract.ts'
 import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { QualitySpec } from '../../../../../engine/page/perf-mode.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
@@ -74,7 +74,7 @@ interface MutablePortalMask {
   uvClamp: readonly [number, number]
 }
 
-export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: OverlayFrameInput['physSun'], tier: QualityTier) {
+export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: OverlayFrameInput['physSun'], tier: QualityTier, world: FrameLoopDeps['world']) {
   const heroMaskScratch: {
     center: readonly [number, number, number]
     right: readonly [number, number, number]
@@ -240,6 +240,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     emitters: undefined,
     emitterCount: 0,
   }
+  let lastEdit = -1, lastMade = -1
   const taaInputScratch: TaaInput = {
     color: null as unknown as GPUTextureView,
     depth: null as unknown as GPUTextureView,
@@ -274,6 +275,12 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     input.velocity = march.velocityView
     input.vis0 = march.vis0View
     input.vis1 = march.vis1View
+    // An edit can reach the renderer later, when its sector finishes.
+    // Check both the edit count and the sectors delivered since the last view.
+    input.voxelsUnchanged = world.editCount === lastEdit && world.stats.made === lastMade &&
+      world.stats.stale === 0 && world.moved.length === 0
+    lastEdit = world.editCount
+    lastMade = world.stats.made
     input.surfaceAux = march.surfaceAuxView
     input.disableDemod = disableDemod
     input.renderSize = to.size

@@ -62,20 +62,26 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   magnified detail. A flat surface can keep its confidence.
 - To tell flicker from relighting, compare both ends of the luminance range using the same exposure. Alternating
   residuals can extend the hold on a strand for one frame. A stationary mixed boundary needs evidence before
-  a face switch can be attributed to jitter. Check the old depth, plane ID and local velocity agreement before
-  retaining subpixel detail. Never grant the same hold to the sky behind a moving wire.
+  a face switch can be attributed to jitter. Check the old depth, plane ID and local velocity agreement. If
+  both tagged faces are too fine to find in the other phase, only accept matching depths on a stationary
+  edge when the renderer confirms unchanged voxel geometry. Track delayed sector deliveries as well as edits.
+  Never grant the same hold to the sky behind a moving wire. When testing for a common lighting gain, account
+  for quantisation of both the old scene luminance bounds and the new outward-rounded range.
 - Store linear HDR in `rgba16float` ping-pong textures. Decode alpha using the **previous** sample cap across
   resolution and frame-rate changes. Each optional `rg32uint` record packs log depth, plane tag, flicker state,
   luminance bounds and a 2×2 grid of subpixel luminances. Interpolate that grid with a bounded cubic and use
   tracked current samples to update each quadrant. Guard the inverse highlight curve against overshoot.
   Where luminance predicts chroma in a 3×3 footprint, reconstruct hue from the same recovered detail.
-  A luminance-only gain can leave a yellow cast in the grey gap between two painted lines.
+  A luminance-only gain can leave a yellow cast in the grey gap between two painted lines. At rest preserve
+  the aligned colour. Check individual channels too. On a thin gold line, blue can be nearly constant while
+  red and green follow brightness. Scaling the three together can drive blue to zero as the camera stops.
 - `cs_prepare` fills two `rgba32uint` textures using a 10×10 shared tile. `cs_accumulate` reads four prepared
   texels and one statistics texel. The single pass (`?tsr=legacy`) and prepared path share `finishTsr`.
   Both use a signed Lanczos approximation and a positive fallback. Spatial EASU is a separate mode.
   `node engine/test/tsr-motion.mjs` reads HDR and confidence and compares fine geometry with a 64-sample
   reference. It also checks departing particles, cables during and after a turn, stationary edge edits,
-  equal-luminance stripes, scale changes during a pan and neutral colour between moving road stripes.
+  equal-luminance stripes, newly visible screen edges, sign colour after a stop, scale changes during a pan
+  and neutral colour between moving road stripes. Test both the full path and the phone path without metadata.
   `node engine/test/taa.mjs` covers voxel planes, reactive effects, HDR, parity and cost. Inspect
   the street during a turn as well. Global means hide seams, saturated colours and newly uncovered pixels.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field

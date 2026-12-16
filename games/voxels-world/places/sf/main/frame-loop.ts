@@ -391,7 +391,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     portalMaskUvClampScratch,
     portalMaskScratch,
     settlerSample,
-  } = createFrameScratch(clock, shown.rawSun, getActiveTier())
+  } = createFrameScratch(clock, shown.rawSun, getActiveTier(), world)
   let eyeWasValid = false
   let taaPrevValid = false
   let taaPrevTanHalf = 1

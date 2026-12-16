@@ -84,6 +84,8 @@ export interface TaaInput {
   marchScale?: number
   /** Glow's most recent exposure (first f32, COPY_SRC). Input and history stay scene-linear. */
   exposureBuffer?: GPUBuffer | null
+  /** Set only if the voxel geometry is unchanged since the preceding resolve. */
+  voxelsUnchanged?: boolean
   /** Optional primary visibility buffer 0 (`march.vis0View`) for voxel plane/face-ID disocclusion & 90° corner anti-leak. */
   vis0?: GPUTextureView | null
   /** Optional primary visibility buffer 1 (`march.vis1View`) matching `vis0`. */
@@ -224,7 +226,7 @@ struct TaaParams {
   capInfo: vec4f,
   // xy: pixel jitter in render-res pixels, z: RCAS sharpness (0..1), w: reset flag (1 = reset, 0 = normal)
   jitterFlags: vec4f,
-  // x: subpixel sampling active, y: hasVis (vis0/vis1 bound), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
+  // x: subpixel sampling active, y: visibility (0 absent, 1 present, 2 unchanged voxel geometry), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
   metaFlags: vec4f,
   // x: frame ratio (dt * 60, clamped [0.25, 4]): every per-frame keep-factor below is raised to it;
   // y: hasReactive, z: previous frame's sample cap, w: march units per cell (0 without a camera pair)
@@ -563,7 +565,7 @@ fn fetchHistory(prevUV: vec2f, outSize: vec2f, invCap: vec2f, chroma: bool) -> v
     return vec4f(workFwd(cleanRgb(s.rgb)), conf);
   }
 
-  let k = select(0.5, 0.75, DENSE_HISTORY);
+  let k = select(0.5, 0.75, chroma);
   let w0 = -k * f * (1.0 - f) * (1.0 - f);
   let w1 = 1.0 + f * f * (k - 3.0 + (2.0 - k) * f);
   let w2 = f * (k + f * (3.0 - 2.0 * k + (k - 2.0) * f));
@@ -643,7 +645,9 @@ fn shiftPair(a: vec4f, b: vec4f, c: vec4f, left: vec4f, right: vec4f, delta: f32
   let slope = select(left - right, right - left, delta >= 0.0);
   let mid = select(left, right, delta >= 0.0);
   let outer = select(a, c, delta >= 0.0);
-  let v = mix(b, mid, f * f * (3.0 - 2.0 * f)) + (0.64 * f * g) * (g * slope + f * (b - outer));
+  let t = f * f * (3.0 - 2.0 * f);
+  let tangent = fma(vec4f(g), slope, f * (b - outer));
+  let v = fma(vec4f(0.64 * f * g), tangent, fma(vec4f(t), mid - b, b));
   // Bound the cubic before the inverse shoulder turns ringing into a bright
   // outlier. Leave a few code steps for phase detail, tapering to zero in HDR.
   let hi = max(b, mid);
@@ -838,6 +842,33 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     let sameCorner = gap < 0.004 && (edge || prevState == 3u) && s.tag != 0u && tag != 0u
         && all(abs(delta) < margin + 0.008);
     let boundary = prevSign == 3u && edge && (stationary || gap < 0.004);
+    // A distant voxel can occupy less than half a pixel. Two jitter phases
+    // can see disjoint sets of faces even at rest. Require an unchanged
+    // world, two stationary tagged edges and matching depth for that case.
+    let stable = stationary && !wasReactive && !s.effect;
+    if (stable && params.metaFlags.y > 1.5 && edge && prevState == 3u && tag != 0u && s.tag != 0u && gap < 0.004) {
+      reject = 0.0;
+    }
+    if (stable && reject == 0.0 && shading > 0.0) {
+      // Jitter can move both endpoints unequally. Retain overlapping
+      // distributions unless a common lighting gain explains the shift.
+      // For each endpoint bound the ratio of scene luminances Y/(1-Y).
+      // The prepared pass rounded its bounds outwards by up to 3.2/31
+      // standard deviations. A gain inside both intervals is plausible.
+      let range = clamp(vec2f(cur.lo.x, cur.hi.x), vec2f(0.0), vec2f(1.0));
+      let radius = (3.2 / 31.0) * cur.sigma.x + 5e-4;
+      let lowOld = max(vec2f(0.0), oldRange - margin);
+      let highOld = min(vec2f(1.0), oldRange + margin);
+      let lowNow = max(vec2f(0.0), range - vec2f(0.0, radius));
+      let highNow = min(vec2f(1.0), range + vec2f(radius, 0.0));
+      let low = lowOld * (1.0 - highNow) / max(vec2f(1e-5), highNow * (1.0 - lowOld));
+      let high = highOld * (1.0 - lowNow) / max(vec2f(1e-5), lowNow * (1.0 - highOld));
+      let unequal = smoothstep(0.0, 0.15, max(low.x, low.y) - min(high.x, high.y));
+      let width = max(0.025, min(range.y - range.x, oldRange.y - oldRange.x));
+      let overlap = min(range.y, oldRange.y) - max(range.x, oldRange.x);
+      let close = 1.0 - smoothstep(0.22, 0.32, abs(delta.x + delta.y));
+      shading *= 1.0 - unequal * close * smoothstep(0.0, 0.55 * width, overlap);
+    }
     let reverseTag = select(0u, tag, sameCorner || stationary);
     if (!s.divergent && reject > 0.0 && shading < 0.1 && (boundary || sameCorner)
         && sameBoundary(texel, outMax, s.tag, expected, centerI, reverseTag, storedZ + s.depth - expected)) {
@@ -883,7 +914,8 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
   let cap = params.sampleInfo.x;
   let fr = params.timeInfo.x;
   var hist = vec4f(0.0);
-  if (!bypass && params.jitterFlags.w < 0.5 && all(prevUV >= vec2f(0.0)) && all(prevUV <= vec2f(1.0))) {
+  let inView = all(prevUV >= vec2f(0.0)) && all(prevUV <= vec2f(1.0));
+  if (!bypass && params.jitterFlags.w < 0.5 && inView) {
     let chroma = max(cur.sigma.y, cur.sigma.z) > max(0.02, cur.sigma.x);
     hist = fetchHistory(prevUV, outSize, params.capInfo.zw, chroma);
   }
@@ -898,7 +930,13 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     if (upscale > 0.05) { fresh = untrackedColour(renderPos); }
     weight = 0.0;
   } else if (hist.a <= 0.001) {
-    if (upscale > 0.05) { fresh = cur.spatial; }
+    if (upscale > 0.05) {
+      // At the screen edge a single sparse sample can exaggerate a thin
+      // line. As sample spacing grows, include more of the local average.
+      let missing = clamp(1.0 - params.renderInfo.x * params.outputInfo.z, 0.0, 1.0);
+      let uncovered = !inView && params.jitterFlags.w < 0.5 && !s.divergent;
+      fresh = mix(cur.spatial, yCoCgToRgb(cur.mean), select(0.0, missing * (1.0 - s.reactive), uncovered));
+    }
   } else {
     let histYcc = rgbToYCoCg(hist.rgb);
     let v = validateHistory(s, cur, centerI, prevUV, histYcc.x);
@@ -915,19 +953,27 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     gamma *= 1.0 - 0.18 * motion * s.albedoEdge;
     gamma = mix(gamma, 2.1, v.keepDetail);
     gamma = mix(gamma, 0.30, response);
-    let eps = vec3f(5e-4, 1.5e-3, 1.5e-3);
+    // The low-memory path has no phase history to rescue a missed line.
+    // Leave a small margin on detailed footprints. At speed accumulate
+    // positive samples for longer. Flat colours, HDR and effects stay tight.
+    let lite = select(0.0, (1.0 - response) * (1.0 - hdr), !DENSE_HISTORY && params.metaFlags.x > 0.5);
+    let hold = lite * smoothstep(0.60, 1.0, motion);
+    gamma = mix(gamma, 1.6, lite);
+    let pad = min(0.05, cur.sigma.x) * lite;
+    let eps = vec3f(5e-4, 1.5e-3, 1.5e-3) + pad * vec3f(1.0, 0.33, 0.33);
     let lo = min(max(cur.lo, cur.mean - gamma * cur.sigma), cur.mean) - eps;
     let hi = max(min(cur.hi, cur.mean + gamma * cur.sigma), cur.mean) + eps;
     let clipped = clipTowardMu(lo, hi, cur.mean, histYcc);
     history = yCoCgToRgb(clipped.col);
-    fresh = mix(fresh, cur.spatial, smoothstep(0.40, 0.85, v.reject) * 0.75 * upscale);
+    let spatial = mix(invalid, 0.75 * smoothstep(0.40, 0.85, v.reject), smoothstep(0.0, 0.05, motion));
+    fresh = mix(fresh, cur.spatial, max(spatial * upscale, 0.70 * hold));
 
-    let motionCap = mix(cap, params.sampleInfo.y, motion * (1.0 - v.keepDetail));
+    let motionCap = mix(cap, params.sampleInfo.y, motion * (1.0 - max(v.keepDetail, hold)));
     var prior = min(hist.a * params.timeInfo.z, motionCap);
     // Halve the weight on detailed surfaces when the footprint roughly
     // doubles over a typical 14-sample window. A receding wall stays sharp.
     prior /= 1.0 + 14.0 * v.stretch * smoothstep(0.008, 0.03, cur.sigma.x);
-    prior *= (1.0 - 0.72 * clipped.amount * (1.0 - useDetail)) * (1.0 - invalid) * (1.0 - 0.88 * s.reactive);
+    prior *= (1.0 - 0.72 * clipped.amount * (1.0 - max(useDetail, hold))) * (1.0 - invalid) * (1.0 - 0.88 * s.reactive);
     let floorW = mix(mix(0.32, 0.018, upscale), 0.52, max(invalid, clipped.amount));
     let incoming = max(cur.weight, max(floorW, s.reactive * 0.75));
     let reactiveAlpha = dtAlpha(min(0.95, s.reactive * s.reactive * 1.45), fr);
@@ -939,7 +985,11 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
   var sub = vec4f(luma);
   let fineDetail = cur.sigma.x > 0.008 || abs(ycocgLuma(hist.rgb) - cur.mean.x) > 0.01;
   if (DENSE_HISTORY && useDetail > 0.0 && !demod && fineDetail) {
-    var gathered = accumulateSub(prevUV, renderPos, cur.taps, hist.a * params.timeInfo.z);
+    // Clipping at a stationary edge can drain colour confidence even
+    // while the quadrants still cover both sides. Treat the previous
+    // grid as at least four samples to limit the influence of one phase.
+    let prior = max(hist.a * params.timeInfo.z, select(0.0, 4.0, state == 3u && !s.effect));
+    var gathered = accumulateSub(prevUV, renderPos, cur.taps, prior);
     // Bound the luminance on mixed layers and strong colour edges. On
     // a flat footprint keep the brief hold for a missed subpixel feature.
     let mixed = s.span > 0.004 || s.mixed || s.effect || max(cur.sigma.y, cur.sigma.z) > 0.04;
@@ -955,15 +1005,30 @@ fn finishTsr(px: vec2i, centerI: vec2i, s: Surface, cur: Footprint, bypass: bool
     let strength = useDetail * smoothstep(0.005, 0.025, contrast);
     sub = mix(sub, gathered, useDetail);
     rgb *= mix(1.0, clamp(subY / max(luma, 1e-5), 0.15, 3.5), strength);
-    // A two-colour edge has nearly linear chroma as a function of luma.
-    // Follow the recovered detail only on channels with a good fit. At
-    // unrelated colour changes leave the clipped RGB history in control.
-    let ycc = rgbToYCoCg(rgb);
-    let denom = ycc.x + 1.0 / workExposure();
-    let scaled = (ycc.x / denom - cur.mean.x) / max(cur.sigma.x, 0.008);
-    let fit = clamp(cur.mean.yz + scaled * cur.corr * cur.sigma.yz, cur.lo.yz, cur.hi.yz);
-    let trust = smoothstep(vec2f(0.7), vec2f(1.0), abs(cur.corr)) * strength;
-    rgb = yCoCgToRgb(vec3f(ycc.x, mix(ycc.yz, fit * denom, trust)));
+    if (max(cur.sigma.y, cur.sigma.z) > 0.002) {
+      // A two-colour edge has nearly linear chroma as a function of luma.
+      // Follow the recovered detail only on channels with a good fit. At
+      // unrelated colour changes leave the clipped RGB history in control.
+      let ycc = rgbToYCoCg(rgb);
+      let denom = ycc.x + 1.0 / workExposure();
+      let slope = cur.corr * cur.sigma.yz / max(cur.sigma.x, 0.008);
+      let pred = cur.mean.yz + (ycc.x / denom - cur.mean.x) * slope;
+      let fit = clamp(pred, cur.lo.yz, cur.hi.yz);
+      // At rest the colour sample is already aligned. Fitting it to each
+      // phase of a multi-colour edge can make the hue pulse as we jitter.
+      let moving = smoothstep(0.02, 0.18, length(s.vel * outSize));
+      let trust = smoothstep(vec2f(0.7), vec2f(1.0), abs(cur.corr)) * strength * moving;
+      rgb = yCoCgToRgb(vec3f(ycc.x, mix(ycc.yz, fit * denom, trust)));
+      // A gold line on green can have nearly constant blue. Scaling it by
+      // the recovered luminance makes it flash. Convert the fitted slopes
+      // to RGB, then undo the Karis shoulder to get dRGB/dY in scene space.
+      // Use the local mean where a channel barely responds to luminance.
+      let gradient = vec3f(1.0 + slope.x - slope.y, 1.0 + slope.y, 1.0 - slope.x - slope.y);
+      let mean = yCoCgToRgb(cur.mean);
+      let response = abs(mean + (1.0 - cur.mean.x) * gradient);
+      let constant = 1.0 - smoothstep(vec3f(0.025), vec3f(0.095), response);
+      rgb = mix(rgb, workInv(mean), constant * strength);
+    }
   }
   textureStore(historyOut, px, vec4f(cleanRgb(rgb), clamp(weight / cap, 0.0, 1.0)));
   storeMeta(px, s.depth, s.tag, vec2f(cur.lo.x, cur.hi.x), state, sub, select(0.0, s.reactive, s.effect));
@@ -2518,7 +2583,7 @@ export async function createTaa(
       uniformF32[18] = sharpness
       uniformF32[19] = doReset ? 1 : 0
       uniformF32[20] = upscaleT > 0 || Math.max(Math.abs(input.jitter[0]), Math.abs(input.jitter[1])) > 1e-4 ? 1 : 0
-      uniformF32[21] = hasVis ? 1 : 0
+      uniformF32[21] = hasVis ? (input.voxelsUnchanged ? 2 : 1) : 0
       uniformF32[22] = hasSurfAux ? 1 : 0
       uniformF32[23] = demodMode ? 1 : 0
       uniformF32[24] = frameRatio(input.dt ?? 0)

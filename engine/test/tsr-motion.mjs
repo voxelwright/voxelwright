@@ -104,6 +104,16 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     col = wires(uv * OUTPUT + u.offset);
     vel = u.stepPx / OUTPUT;
   }
+  if (u.mode == 19.0) {
+    // A thin gold inlay on a shop sign. The blue radiance changes very
+    // little even across the stroke. Its coverage can fall between rows.
+    let p = uv * OUTPUT + u.offset;
+    let d = abs(fract((p.y + 0.10 * p.x) / 9.0) - 0.5) * 9.0;
+    let coverage = 1.0 - smoothstep(0.10, 0.70, d);
+    col = mix(vec3f(0.015, 0.085, 0.030), vec3f(0.797, 0.422, 0.037),
+              vec3f(coverage, sqrt(coverage), coverage));
+    vel = u.stepPx / OUTPUT;
+  }
   if (u.mode == 13.0) {
     let p = uv * OUTPUT + u.offset;
     let d = abs(p.x - 160.0 + (p.y - 80.0) * 0.76);
@@ -199,7 +209,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const input = { color: color.createView(), velocity: velocity.createView(), depth: depth.createView(), allocSize: size, outputSize: size, sharpness: 0 }
     const view = z => camera([516000.03, 13.12, 663998.01 + z], [516000.03, 13.12, 663998.01], 70)
     const render = async (taa, frame, { z = 30, prevZ = z, delta = prevZ - z, mode = 0, gain = 1, scale = 1,
-      jitter = [0, 0], step = [0, 0], offset = [step[0] * frame, step[1] * frame], reference = false, pixels = true, exposure, dt } = {}) => {
+      jitter = [0, 0], step = [0, 0], offset = [step[0] * frame, step[1] * frame], reference = false, pixels = true, exposure, dt,
+      voxelsUnchanged = false } = {}) => {
       const renderSize = size.map(s => Math.round(s * scale))
       device.queue.writeBuffer(uniform, 0, new Float32Array([...renderSize, ...jitter, mode, z, prevZ, gain, ...offset, ...step]))
       const enc = device.createCommandEncoder()
@@ -215,14 +226,14 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         pass.end()
       }
       scene(draw, targets)
-      const tagged = mode === 15 || mode === 16 || (mode === 14 && gain !== 1)
+      const tagged = voxelsUnchanged || mode === 15 || mode === 16 || (mode === 14 && gain !== 1)
       if (mode === 10 || tagged) scene(drawPlanes, [vis0])
       if (reference) scene(drawRef, [ref])
       if (exposure !== undefined) device.queue.writeBuffer(eye, 0, new Float32Array([exposure]))
       taa.resolve(enc, {
         ...input, reactive: mode === 11 ? reactive.createView() : null,
         ...(mode === 10 && visibility), ...(tagged && { ...visibility, marchScale: 1 }),
-        renderSize, jitter, reset: frame === 0, view: view(30 - delta), prevView: view(30), prevAspect: W / H,
+        renderSize, jitter, voxelsUnchanged, reset: frame === 0, view: view(30 - delta), prevView: view(30), prevAspect: W / H,
         dt, exposureBuffer: exposure !== undefined ? eye : null,
       })
       if (pixels) {
@@ -282,6 +293,25 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       }
       return { error: Math.sqrt(sq / n), maxChange }
     }
+    // Adjacent half-pixel facets. Every phase sees a different pair of faces,
+    // even though the surface is fixed. The same IDs changing on an actual
+    // edit must instead replace all history (planeError below).
+    const facets = async taa => {
+      let sum = 0, n = 0, previous
+      for (let f = 0; f < 28; f++) {
+        const right = f % 2 === 1
+        const data = await render(taa, f, { mode: 16, gain: right ? 32 : 71,
+          jitter: [right ? 0.25 : -0.25, 0], voxelsUnchanged: true, pixels: f >= 11 })
+        if (!data) continue
+        if (previous) for (let x = 12; x < W - 12; x++) {
+          const i = (72 * W + x) * 4
+          sum += (Math.sqrt(data[i]) - Math.sqrt(previous[i])) ** 2
+          n++
+        }
+        previous = data
+      }
+      return Math.sqrt(sum / n)
+    }
     const controls = []
     for (const [prepared, depthHistory] of [[true, true], [false, true], [true, false], [false, false]]) {
       const taa = await createTaa(device, size, { prepared, depthHistory })
@@ -319,11 +349,14 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       const reusedError = await compareFresh({ ...reused, z: 12 }, reused, 1)
       const pair = { mode: 16, gain: 32, jitter: [-0.125, -0.125] }
       const planeError = await compareFresh({ ...pair, gain: 71 }, pair, 1)
+      const facetChange = depthHistory ? await facets(taa) : null
+      const illumination = { mode: 4, jitter: [0.25, 0.125], voxelsUnchanged: true }
+      const lightError = depthHistory ? await compareFresh({ ...illumination, gain: 0.55 }, illumination, 1) : null
       const vfx = Math.max(await spriteTrail(taa, 0.95, 0.875), await spriteTrail(taa, 0.012, 0.875), await spriteTrail(taa, 1, 0.1))
       const rail = depthHistory ? await railingError(taa, 18, 0.75) : null
       const flush = depthHistory ? await railingError(taa, 10, 1.375) : null
       controls.push({
-        prepared, depthHistory, rail, flush, vfx, reusedError, layeredError, planeError, marched, raster,
+        prepared, depthHistory, rail, flush, vfx, facetChange, lightError, reusedError, layeredError, planeError, marched, raster,
         revealError, editError, zoom, reveal, chase, still, beside, centre, light, dark,
       })
       taa.destroy()
@@ -340,22 +373,25 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const motion = []
     const residual = (p, j) => Math.sqrt(p[j]) - Math.sqrt(p[j + W * H * 4])
     const taa = await createTaa(device, size, { prepared: true, depthHistory: true })
-    for (const [scale, step, ratio = 1, pattern = 3] of [
+    const phone = await createTaa(device, size, { prepared: false, depthHistory: false })
+    const switches = [1, 0.8, 0.67, 0.59, 0.8]
+    for (const [scale, step, ratio = 1, pattern = 3, pass = taa] of [
       [0.67, [7, 1]], [0.8, [3.375, -0.25]], [1, [1.5, 0.5]],
       [0.8, [0, 0], 1.08], [0.8, [0, 0], 0.93],
-      [0.8, [1.375, -0.25], 1, 18], [[1, 0.8, 0.67, 0.59, 0.8], [7, 1]],
+      [0.8, [1.375, -0.25], 1, 18], [switches, [7, 1]],
+      [0.67, [7, 1], 1, 3, phone], [switches, [7, 1], 1, 3, phone], [0.8, [1.375, -0.25], 1, 18, phone],
     ]) {
       const dolly = ratio !== 1
       const changing = Array.isArray(scale)
       const name = dolly ? (ratio > 1 ? 'approach' : 'retreat') : pattern === 18 ? 'equal-luminance' : 'pan'
       const label = changing ? 'scale-switch' : `${name}-${scale}`
-      let err = 0, changes = 0, n = 0, previous = null
+      let err = 0, changes = 0, n = 0, first = 0, border = 0, samples = 0, previous = null
       for (let f = 0; f < (dolly ? 22 : 32); f++) {
         // Change scale mid-cycle and keep the live phase cursor across transitions.
         const active = changing ? scale[Math.floor(f / 4) % scale.length] : scale
         const jitter = nextJitter(Math.round(active * W), W, f === 0)
         const z = 30 * ratio ** (12 - f), measure = f >= (dolly ? 7 : 15)
-        const data = await render(taa, f, { mode: dolly ? 17 : pattern, step, scale: active, jitter, z, prevZ: z * ratio,
+        const data = await render(pass, f, { mode: dolly ? 17 : pattern, step, scale: active, jitter, z, prevZ: z * ratio,
           reference: measure, pixels: measure })
         if (!data) continue
         // Residual vs the 8x8 reference in display space. Reproject the residual by integer motion
@@ -369,27 +405,65 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
             n++
           }
         }
+        // On the 7 px pan, measure the unseen strip and its next four
+        // frames separately from the interior. Each strip has equal area.
+        if (previous && step[0] === 7) for (let y = 10; y < H - 10; y++) for (let x = W - 35; x < W; x++) {
+          const i = (y * W + x) * 4
+          const sq = residual(data, i) ** 2 + residual(data, i + 1) ** 2 + residual(data, i + 2) ** 2
+          if (x >= W - 7) {
+            first += sq
+            samples += 3
+          } else border += sq
+        }
         previous = data
       }
-      await save(previous, label)
+      await save(previous, pass === phone ? 'phone-' + label : label)
       await save(previous, `ref-${changing ? label : name === 'pan' ? scale : name}`, W * H * 4)
-      motion.push({ scale, name, rmse: Math.sqrt(err / n), shimmer: Math.sqrt(changes / n) })
+      motion.push({ scale, name, phone: pass === phone, rmse: Math.sqrt(err / n), shimmer: Math.sqrt(changes / n),
+        first: samples ? Math.sqrt(first / samples) : null, border: samples ? Math.sqrt(border / (4 * samples)) : null })
     }
     // A one-pixel sample exactly in the centre of the asphalt gap cannot
     // contain either yellow line, even after a full pixel box integration.
-    let tint = 0, count = 0
-    for (let f = 0; f < 22; f++) {
-      const step = [3.375, -0.25]
-      const data = await render(taa, f, { mode: 13, scale: 0.8, jitter: upscaleJitter(f, 256, W), step, pixels: f >= 9 })
-      if (!data) continue
-      for (let y = 12; y < H - 12; y++) {
-        const x = Math.floor(160 - step[0] * f - (y + 0.5 - 80 + step[1] * f) * 0.76)
-        const i = (y * W + x) * 4
-        tint += (Math.sqrt(data[i]) - Math.sqrt(data[i + 2])) ** 2
-        count++
+    const stripeTint = async pass => {
+      let tint = 0, count = 0
+      for (let f = 0; f < 22; f++) {
+        const step = [3.375, -0.25]
+        const data = await render(pass, f, { mode: 13, scale: 0.8, jitter: upscaleJitter(f, 256, W), step, pixels: f >= 9 })
+        if (!data) continue
+        for (let y = 12; y < H - 12; y++) {
+          const x = Math.floor(160 - step[0] * f - (y + 0.5 - 80 + step[1] * f) * 0.76)
+          const i = (y * W + x) * 4
+          tint += (Math.sqrt(data[i]) - Math.sqrt(data[i + 2])) ** 2
+          count++
+        }
       }
+      return Math.sqrt(tint / count)
     }
-    const gapTint = Math.sqrt(tint / count)
+    const gapTint = await stripeTint(taa), phoneTint = await stripeTint(phone)
+    phone.destroy()
+    // Track both the colour of the moving sign and its stability after
+    // stopping. No mixture of the two colours can leave their blue range.
+    const sign = []
+    for (const scale of [0.67, 0.8]) {
+      let previous, chromaSq = 0, pairs = 0, worstBlue = 0
+      for (let f = 0; f < 32; f++) {
+        const data = await render(taa, f, { mode: 19, scale, jitter: upscaleJitter(f, Math.round(scale * W), W),
+          offset: [Math.min(10, f) * 3.375, 0], step: [f <= 10 ? 3.375 : 0, 0], pixels: f >= 4 })
+        if (!data) continue
+        for (let y = 10; y < H - 10; y++) for (let x = 12; x < W - 12; x++) {
+          const i = (y * W + x) * 4
+          const blue = Math.sqrt(data[i + 2])
+          worstBlue = Math.max(worstBlue, Math.sqrt(0.030) - blue, blue - Math.sqrt(0.037))
+          if (f >= 16) {
+            const red = Math.sqrt(data[i]) - Math.sqrt(previous[i])
+            chromaSq += (red - (blue - Math.sqrt(previous[i + 2]))) ** 2
+            pairs++
+          }
+        }
+        previous = data
+      }
+      sign.push({ scale, worstBlue, shimmer: Math.sqrt(chromaSq / pairs) })
+    }
     const cable = []
     for (const [mode, speed] of [[5, 7.375], [6, 0], [8, 7.375], [8, 3.125], [12, 7.375], [12, 2.95]]) {
       let prev = null, maxTrail = 0, trail = 0, n = 0, edge = 0, ne = 0
@@ -445,7 +519,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     read.destroy(); uniform.destroy(); eye.destroy()
     for (const t of [color, velocity, depth, ref, vis0, vis1, reactive]) t.destroy()
     const error = await device.popErrorScope()
-    return { gapTint, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
+    return { gapTint, phoneTint, sign, motion, controls, stats, drs, jitterOK, cable, exposureError, lastConfidence, images, faults: [...gpu.faults, ...(error ? [error.message] : [])] }
   }, Boolean(capture))
   if (capture) {
     mkdirSync(capture, { recursive: true })
@@ -456,6 +530,8 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const path = `${r.prepared ? 'prepared' : 'single pass'} ${r.depthHistory ? 'depth' : 'no meta'}`
     check(r.vfx < 0.015, `${path} no residual when a reactive particle leaves the sky, max ${fmt(r.vfx)}`)
     if (r.depthHistory) {
+      check(r.facetChange < 0.025, `${path} stationary half-pixel facets, RMS display change ${fmt(r.facetChange)}`)
+      check(r.lightError < 0.003, `${path} relighting a stationary jittered surface, max radiance error ${fmt(r.lightError)}`)
       check(r.rail.error < 0.075 && r.flush.error < 0.075,
         `${path} moving railing vs 64 samples, display RMSE ${fmt(r.rail.error)} with parallax, ${fmt(r.flush.error)} flush to the wall`)
       const worst = Math.max(r.rail.maxChange, r.flush.maxChange)
@@ -474,10 +550,23 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   }
   for (const m of report.motion) {
     const scales = Array.isArray(m.scale) ? m.scale.join('x → ') : m.scale
-    check(m.rmse < 0.075, `${m.name} at ${scales}x, display RMSE ${fmt(m.rmse)} against 64 samples`)
-    if (m.scale === 0.67 || Array.isArray(m.scale)) {
-      check(m.shimmer < 0.025, `world-aligned shimmer under 2.5% on the 7 px pan at ${scales}x, RMS ${fmt(m.shimmer)}`)
+    const path = m.phone ? 'phone ' : ''
+    // The single-pass path has no subpixel grid. Still require stable motion
+    // below 2.5% and the same fidelity on stripes of constant luminance.
+    const limit = m.phone && m.name === 'pan' ? 0.105 : 0.075
+    check(m.rmse < limit, `${path}${m.name} at ${scales}x, display RMSE ${fmt(m.rmse)} against 64 samples`)
+    if (m.border !== null) {
+      check(m.shimmer < 0.025, `${path}world-aligned shimmer under 2.5% on the 7 px pan at ${scales}x, RMS ${fmt(m.shimmer)}`)
+      if (!m.phone) {
+        check(m.first < 0.135, `newly seen strip at ${scales}x, display RMSE ${fmt(m.first)}`)
+        check(m.border < 0.105, `first four reprojected frames at ${scales}x, display RMSE ${fmt(m.border)}`)
+      }
     }
+  }
+  check(report.phoneTint < 0.05, `phone neutral asphalt between moving yellow lines, RMS red/blue difference ${fmt(report.phoneTint)}`)
+  for (const s of report.sign) {
+    check(s.shimmer < 0.025 && s.worstBlue < 0.025,
+      `gold sign at ${s.scale}x, peak blue outside source range ${fmt(s.worstBlue)}, RMS colour change after stopping ${fmt(s.shimmer)}`)
   }
   check(report.gapTint < 0.05, `neutral asphalt between moving yellow lines, RMS red/blue difference ${fmt(report.gapTint)}`)
   for (const c of report.cable) {
