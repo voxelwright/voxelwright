@@ -67,7 +67,9 @@ export function auditWheelPack(pack) {
   const t0 = stats[0].triangles
   const t1 = stats[1].triangles
   const t2 = stats[2].triangles
-  if (t1 > t0 * 0.35) throw new Error(`${header.id}: L1 triangles (${t1}) exceed 35% of L0 (${t0})`)
+  // The builder's own budget (assemble/wheel_build.py `gate`). A light wheel may spend up to 1,400 triangles here.
+  const most = Math.max(1400, Math.floor(t0 * 0.45))
+  if (t1 > most) throw new Error(`${header.id}: L1 has ${t1} triangles, over its budget of ${most} (L0 has ${t0})`)
   if (t2 > 120 || stats[2].vertices > 80) {
     throw new Error(`${header.id}: L2 exceeds far budget (${t2} tris / ${stats[2].vertices} verts; max 120 / 80)`)
   }

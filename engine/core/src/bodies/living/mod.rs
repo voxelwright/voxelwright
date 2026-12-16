@@ -763,10 +763,11 @@ impl Bodies {
         }
     }
 
-    /// Spawns a living body of cells with its low corner at `low`.
+    /// Spawns a living body of cells with its low corner at `low`. A streetcar is 143 cells long (#1861); its whole
+    /// box still holds no more cells than a cube 96 on a side. `engine/world.mjs` `grid` keeps the same limit.
     pub fn spawn(&mut self, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3], take: bool) -> u32 {
         self.spawned = 0;
-        if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 96) {
+        if cells.len() != size[0] * size[1] * size[2] || cells.iter().all(|&k| k == 0) || size.iter().any(|&s| s > 160) || cells.len() > 96 * 96 * 96 {
             return 0;
         }
         self.aim(low);

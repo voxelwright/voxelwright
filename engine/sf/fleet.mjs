@@ -146,7 +146,7 @@ export const trolleybus = () => bus('trolleybus', 'trolley', true)
  *     the Caliber Interceptor, a rear-drive V8 pursuit coupe: the fastest, a touch heavier (216 km/h)
  *   - van:    weighty, torquey urban delivery van (124 km/h)
  *   - truck:  heavy, torquey, unstoppable freight hauler (106 km/h)
- *   - bus:    heavy transit reference spec (kept ready if >96-cell living bodies are enabled)
+ *   - bus, trolley, streetcar, cable-car: heavy transit, low and slow to turn
  */
 export const HANDLING = {
   coupe:    { power: 142, top: 590, grip: 1.24, steer: 0.62, tough: 420, sport: 0.90, heavy: 0.0,  mass: 1450 },
@@ -157,7 +157,16 @@ export const HANDLING = {
   robotaxi: { ...ROBOTAXI_HANDLING, mass: 2050 },
   van:      { power: 84,  top: 345, grip: 1.32, steer: 0.48, tough: 520, sport: 0.0,  heavy: 0.50, mass: 2650 },
   truck:    { power: 76,  top: 295, grip: 1.28, steer: 0.42, tough: 620, sport: 0.0,  heavy: 0.85, mass: 5400 },
-  bus:      { power: 70,  top: 265, grip: 1.35, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00, mass: 12500 },
+  // Route vehicles a player can take from the Valet (#1861). Their running gear sits low (`low`, the middle of mass in
+  // cells over the road), so a tall narrow body leans in a turn and does not roll over.
+  bus:      { power: 70,  top: 265, grip: 1.10, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00, mass: 12500, low: 7 },
+  trolley:  { power: 78,  top: 245, grip: 1.10, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00, mass: 13500, low: 7 },
+  streetcar: { power: 60, top: 220, grip: 0.80, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00, mass: 15000, low: 6 },
+  'cable-car': { power: 44, top: 150, grip: 0.80, steer: 0.42, tough: 620, sport: 0.0, heavy: 1.00, mass: 6500, low: 6 },
+  // The kart (page/summon.ts) and the two cars with their own body since #1861.
+  kart:     { power: 70,  top: 140, grip: 1.60, steer: 0.70, tough: 300, sport: 0.0,  heavy: 0.0,  mass: 190 },
+  valor_duelist: { power: 145, top: 565, grip: 1.12, steer: 0.57, tough: 460, sport: 0.58, heavy: 0.76, mass: 1780 },
+  toro_furia_60: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05, mass: 1590 },
 }
 
 /** Normalizes an optional numeric kg weight or `{ mass, com, moments }` ballast spec on a handling table entry. */

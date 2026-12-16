@@ -186,7 +186,7 @@ export function heroAppearance(livery: HeroLivery | undefined, paint: HeroPaint,
 
 export function parseHeroWheels(feet: unknown, url: string): WheelProfile | undefined {
   if (feet === undefined) return undefined
-  if (!Array.isArray(feet) || feet.length !== 4 || feet.some(foot => !foot || typeof foot !== 'object'
+  if (!Array.isArray(feet) || (feet.length !== 4 && feet.length !== 2) || feet.some(foot => !foot || typeof foot !== 'object'
       || ![foot.centerLat, foot.restHubY, foot.minY, foot.radius, foot.width, foot.maxBump].every(Number.isFinite)
       || foot.radius <= 0 || foot.width <= 0 || foot.maxBump < 0)) throw new Error(`Invalid hero wheel profile for ${url}`)
   return { feet: feet as FootProfile[] }

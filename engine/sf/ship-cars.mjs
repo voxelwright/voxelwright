@@ -28,9 +28,8 @@ import { carColors } from '../page/summon.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..')
-/** The blocky cars the mesh cars replace (#584), the one list of them: the Marconi 3 (`saloon`) and the PayMo robotaxi
- * stay until their mesh rebuilds ship, then join it. Transit (bus, streetcar, trolley, cable car) stays. */
-export const RETIRED = ['coupe', 'hatch', 'van', 'truck']
+/** The blocky cars no mesh car replaced (#584), the one list of them. */
+export const RETIRED = ['hatch', 'van', 'truck']
 const PAINT = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf')
 const PY = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')
 
@@ -156,7 +155,7 @@ function main(argv) {
 
   if (!skipValet) {
     run(process.execPath, ['engine/sf/valet-fleet.mjs', lib, ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
-    const allModels = [...readFleetIds(), 'coupe', 'kart']
+    const allModels = readFleetIds()
     const mesh = readMeshFleetIds()
     const cell = allModels.filter((id) => !mesh.includes(id))
     const missing = findMissingValetPortraits({

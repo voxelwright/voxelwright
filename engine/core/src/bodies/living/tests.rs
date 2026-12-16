@@ -91,6 +91,32 @@ pub fn fast_car(bodies: &mut Bodies, low: [i32; 3], floor: usize) -> u32 {
     id
 }
 
+/// A streetcar's box (14.3 m by 3.1 m) with its running gear low down, as `engine/sf/fleet.mjs` `ROUTE_HANDLING` says.
+#[test]
+fn a_streetcar_stands_drives_and_turns() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let size = [143usize, 51, 31];
+    let mut cells = shell(size, kind(STEEL, OWN));
+    for y in 0..3 { for z in 0..size[2] { for x in 0..size[0] { cells[x + size[0] * (z + size[2] * y)] = 0; } } }
+    let id = bodies.spawn(cells, size, low, false);
+    assert_ne!(id, 0, "a body this long lives");
+    let mut numbers = vec![0.0, 0.8, 60.0, 220.0, 0.38, 0.0, 0.0, 0.0, 0.0, 0.0, 720.0];
+    for (x, z, front) in [(113.06, 7.52, true), (113.06, 23.48, true), (26.83, 7.52, false), (26.83, 23.48, false)] {
+        numbers.extend([x, 3.3, z, 5.5, front as u32 as f32, !front as u32 as f32]);
+    }
+    assert!(bodies.motor(id, &numbers));
+    assert!(bodies.set_mass_spec(id, crate::bodies::ballast::MassSpec { mass: Some(15000.0), com: Some([71.5, 6.0, 15.5]), moments: None }));
+    let d = flat_out(&mut bodies, id, 8.0, false);
+    assert!(d.rest > 0.5 && d.lowest > 0.2, "stands clear of the road: {} at rest, {} at the lowest", d.rest, d.lowest);
+    assert!(d.fastest > 100.0 && d.fastest < 300.0, "{} cells/s", d.fastest);
+    assert!(d.off < 5.0 && !d.broke, "{} off its line", d.off);
+    run(&mut bodies, 3.0, id, [0.6, 1.0, 0.0]);
+    let up = turn(the(&bodies, id).rot, [0.0, 1.0, 0.0])[1];
+    assert!(up > 0.9, "stays upright in a turn: {up}");
+    assert_eq!(bodies.spawn(vec![kind(STEEL, OWN); 161], [161, 1, 1], low, false), 0);
+}
+
 /// A level strip of road high over the town, 3 km long and 35 m wide, its top at 2400. Returns where a car's
 /// low corner goes on it, at x 760.
 pub fn level(bodies: &mut Bodies) -> [i32; 3] {

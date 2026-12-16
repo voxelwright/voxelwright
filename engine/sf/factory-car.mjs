@@ -10,6 +10,8 @@ import { isValidWheelId } from '../page/wheel-pack.ts'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
+/** Kinds with a closed cabin, whose front doors must open. A bus, tram, kart or scooter is boarded without them. */
+const DOORED = new Set(['car', 'robotaxi'])
 
 export function checkEntry(header) {
   for (const [key, group, name, side] of [['fl', HUSK_ANIM_ID.DOOR_FL, 'driver', -1], ['fr', HUSK_ANIM_ID.DOOR_FR, 'passenger', 1]]) {
@@ -49,7 +51,7 @@ export function addFactoryCar(lib, garage, id) {
     const bytes = readFileSync(join(dir, name))
     const { header, variant } = inspectHuskPackFile(name, bytes, { release: true })
     if (header.variant !== variant || header.wheelId !== wheel) throw new Error(`Mismatched Factory pack ${name}`)
-    checkEntry(header)
+    if (DOORED.has(record.kind)) checkEntry(header)
     return keep(bytes)
   }
   record.name = meta.title || id
@@ -61,9 +63,19 @@ export function addFactoryCar(lib, garage, id) {
     record.husk.wheel = keep(bytes)
   }
   const indexPath = join(lib, 'index.json'), index = json(indexPath)
-  const body = JSON.stringify(record), path = id + '.json'
-  const row = { id, name: record.name, kind: record.kind, size: record.size, front: record.motor.front,
-    variants: record.variants.map(v => v.name), path, bytes: Buffer.byteLength(body), sha256: hash(body) }
+  const path = id + '.json'
+  // A vehicle on a route (bus, tram) has no motor, and the street keeps it on its route by that. Its record takes the
+  // mesh, and the driving core stands beside it in `drive`, for a player who takes one from the Valet.
+  const live = index.cars.some(c => c.id === id) ? json(join(lib, path)) : null
+  let out = record
+  if (live && !live.motor) {
+    if (live.kind !== record.kind) throw new Error(`${id} is a ${live.kind} in the release, not a ${record.kind}`)
+    const { husk, kind, looks, variants, coreFrom, ...drive } = record
+    out = { ...live, husk, drive }
+  }
+  const body = JSON.stringify(out)
+  const row = { id, name: out.name, kind: out.kind, size: out.size, front: out.motor?.front ?? 0,
+    variants: (out.variants ?? []).map(v => v.name), path, bytes: Buffer.byteLength(body), sha256: hash(body) }
   const i = index.cars.findIndex(c => c.id === id)
   if (i < 0) index.cars.push(row)
   else index.cars[i] = row
@@ -80,7 +92,7 @@ export function factoryAssets(lib, id, record) {
     return { file: join(lib, ref.url), name, wheel, sha256: ref.sha256 }
   }
   const result = [file(record.husk.desktop, id + '.bin'), file(record.husk.phone, id + '.phone.bin')]
-  const wheel = record.motor?.wheels?.wheelId
+  const wheel = (record.motor ?? record.drive?.motor)?.wheels?.wheelId
   if (wheel || record.husk.wheel) {
     if (!isValidWheelId(wheel)) throw new Error(`Invalid wheel for ${id}`)
     result.push(file(record.husk.wheel, wheel + '.bin', true))

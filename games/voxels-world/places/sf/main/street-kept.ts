@@ -63,6 +63,8 @@ export type KeptLook = Runs & { size: [number, number, number]; per: number; low
 export type Kept = Omit<Making, 'low' | 'cells' | 'fine' | 'husk' | 'ownWheels'> & {
   wheelProfile?: unknown
   husk?: Making['husk'] | { desktop: unknown; phone?: unknown; wheel?: unknown }
+  /** The body, motor and cabin of a route vehicle (bus, tram) when a player drives one. */
+  drive?: Omit<Kept, 'drive'>
   body: Runs
   detail?: { png: string }
   fine?: KeptLook[]
@@ -272,7 +274,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   }
 
   const decodeKept = async (file: string, record: Kept, paint?: number, matte = false, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
-    const { wheelProfile, husk, ...rest } = record
+    const { wheelProfile, husk, drive: _route, ...rest } = record
     const m: typeof rest & Pick<Making, 'ownWheels' | 'husk'> = rest
     // Paint takes `paint`'s colour, and shines unless a garage sprayed it a matte finish (#711, paint.ts `coatOf`).
     const palette = (r: Runs, keepPolish = !matte) => r.palette.map((kind, i) => {

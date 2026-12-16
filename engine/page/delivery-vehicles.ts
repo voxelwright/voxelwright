@@ -172,8 +172,6 @@ export function getVehicleDef(id: string, displayName?: string): DeliveryVehicle
   const spec = Object.hasOwn(FLEET_DELIVERY_PROFILES, id) ? FLEET_DELIVERY_PROFILES[id] : undefined
   const fleetName = Object.hasOwn(fleetModels, id)
     ? fleetModels[id as keyof typeof fleetModels]
-    : id === 'coupe' ? 'Sports coupe'
-    : id === 'kart' ? 'Racing kart'
     : displayName || id
   if (spec) return { id, name: displayName || fleetName, ...spec }
   return { id, name: displayName || fleetName, ...DEFAULT_CAR_PROFILE }
@@ -190,8 +188,6 @@ export function listUpgradableVehicles(extraIds?: readonly (string | null | unde
   }
   add(DELIVERY_SCOOTER_ID)
   for (const id of Object.keys(fleetModels)) add(id)
-  add('coupe', 'Sports coupe')
-  add('kart', 'Racing kart')
   if (typeof extraIds === 'string') add(extraIds, extraName)
   else if (Array.isArray(extraIds)) for (const id of extraIds) if (id) add(id)
   return list

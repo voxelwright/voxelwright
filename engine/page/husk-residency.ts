@@ -18,6 +18,7 @@ export const HUSK_RETRY_MS = 60_000
 
 /** Distances (cells) that stand for a need rather than a place. */
 export const NEED_RIDDEN = -2
+/** Spawned but not placed yet, or named in the URL. */
 export const NEED_SUMMONED = -1
 /** The street cast before any of its cars are near: wanted, but after everything in sight. */
 export const NEED_CAST = 1e9
@@ -72,8 +73,6 @@ export interface HuskResidencyHost {
 }
 
 export interface HuskResidency {
-  /** Asks for a model at once (a Valet summon, the starter choice) and keeps it wanted for `ms`. */
-  request(id: string, ms?: number): void
   /** Plans once and starts at most one load. Resolves when that load settles, with the model it loaded. */
   tick(now: number): Promise<string | null> | null
   readonly resident: readonly string[]
@@ -94,22 +93,14 @@ export function createHuskResidency(opts: {
 }): HuskResidency {
   const cap = opts.cap ?? HUSK_RESIDENT_CAP[opts.variant]
   const resident: string[] = []
-  const asked = new Map<string, number>(), askedFor = new Map<string, number>(), failedUntil = new Map<string, number>()
+  const failedUntil = new Map<string, number>()
   const wants = new Map<string, number>(), blocked = new Set<string>()
   let loading: string | null = null
   return {
-    request(id, ms = 60_000) {
-      if (!opts.urls.has(id)) return
-      askedFor.set(id, ms)
-      failedUntil.delete(id)
-    },
     tick(now) {
-      for (const [id, ms] of askedFor) asked.set(id, now + ms)
-      askedFor.clear()
       if (loading !== null) return null
       wants.clear(); blocked.clear()
       opts.demand(wants)
-      for (const [id, until] of asked) { if (until <= now) asked.delete(id); else wants.set(id, Math.min(NEED_SUMMONED, wants.get(id) ?? Infinity)) }
       for (const id of wants.keys()) if (!opts.urls.has(id)) wants.delete(id)
       for (const [id, until] of failedUntil) if (until > now) blocked.add(id); else failedUntil.delete(id)
       const plan = planHuskResidency(wants, resident, cap, blocked)

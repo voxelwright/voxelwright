@@ -67,10 +67,11 @@ await check('a drive past twenty models never holds more than the cap', async ()
 })
 
 await check('a summoned car loads past a full cast, one load at a time', async () => {
-  const t = rig('phone', (out) => fleet.slice(0, 8).forEach((id, i) => out.set(id, NEED_CAST + i)))
+  let summoned = false
+  const t = rig('phone', (out) => { fleet.slice(0, 8).forEach((id, i) => out.set(id, NEED_CAST + i)); if (summoned) { out.set('car_19', NEED_SUMMONED); out.set('not_shipped', NEED_RIDDEN) } })
   for (let now = 0; now < 10; now++) await t.r.tick(now)
   assert.equal(t.held.size, HUSK_RESIDENT_CAP.phone)
-  t.r.request('car_19'); t.r.request('not_shipped')
+  summoned = true
   const first = t.r.tick(20)
   assert.equal(t.r.loading, 'car_19')
   assert.equal(t.r.tick(20), null, 'no second load while one runs')

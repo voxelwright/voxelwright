@@ -6,23 +6,20 @@ import { paintName } from '../../../../engine/page/paint.ts'
 import type { PhoneApp } from '../../../../engine/page/phone.ts'
 import { save, type OwnedCarRecord } from '../../../../engine/page/save.ts'
 import { carColors, carModels, type CarChoice } from '../../../../engine/page/summon.ts'
-import { isStarter, STARTERS, starterIds, starterPaint } from '../../../../engine/page/driver.ts'
+import { isStarter, STARTERS, starterPaint } from '../../../../engine/page/driver.ts'
 import { freeValetModels } from '../../../../engine/page/valet-models.ts'
 
-/** Reuse the fleet portraits, including the civilian coupe's red paint as a mask for yellow. */
+/** The Duelist's yellow is its red portrait turned on the colour wheel, since the Valet has no yellow. */
 export function portraitOf(model: string, color: string, paint?: string) {
   const spec = isStarter(model) ? STARTERS[model] : null
   const own = spec && spec.colour === paint
   return {
-    url: valetAsset((spec?.body ?? model) + '-' + (own ? spec.color : color) + '.webp').href,
+    url: valetAsset(model + '-' + (own ? spec.color : color) + '.webp').href,
     filter: own && model === 'valor_duelist' ? 'hue-rotate(59deg) saturate(1.7) brightness(1.55)' : '',
   }
 }
 
 export const SEA_GLASS = { colour: '#29c6af', finish: 1 } as const
-// Special starters stay earned even when they have their own street mesh.
-// The Marconi is also available as a regular test drive.
-const earnedStarters = starterIds.filter(id => id !== 'saloon')
 
 const finishes = {
   Red: { name: 'Garnet', chip: '#922d37' },
@@ -39,7 +36,6 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
     iconSvg: '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="m4 7 8 1 6 13-2 5z" fill="#e1c599"/><path d="m22 8 6-1-10 17z" fill="#b99b69"/></svg>',
     mount(container, ctx) {
       const models: Record<string, string> = { ...carModels }
-      for (const id of earnedStarters) delete models[id]
       container.innerHTML = `
         <div class="garage">
           <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
@@ -238,19 +234,6 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         knownBronze = !!prizes?.bronze
         const before = known ? (JSON.parse(known) as OwnedCarRecord[]) : null
         known = now
-        // BayOS caches the mounted app. Add or retire only the earned models
-        // when another tab changes the collection, leaving test drives alone.
-        for (const id of earnedStarters) {
-          const earned = cars.some(c => c.model === id)
-          if (earned && !options.has(id)) {
-            models[id] = STARTERS[id].name
-            addModel(id, models[id])
-          } else if (!earned && options.has(id)) {
-            options.get(id)!.option.remove()
-            options.delete(id)
-            delete models[id]
-          }
-        }
         count.textContent = String(options.size)
         if (!options.has(choice.model)) { choice.model = 'saloon'; wearOwn() }
         model.value = choice.model

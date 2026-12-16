@@ -3,7 +3,7 @@
 import { valetAsset } from '../../../../../engine/page/valet-assets.ts'
 import { carsPackFetch } from '../../../../../engine/page/pack.ts'
 import { fetchStored } from '../../../../../engine/page/stored.ts'
-import { huskCandidate, requestHusk } from '../../../../../engine/page/husk-car.ts'
+import { huskCandidate } from '../../../../../engine/page/husk-car.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { SummonOptions } from '../../../../../engine/page/summon.ts'
 import type { Kept } from './street-kept.ts'
@@ -13,7 +13,6 @@ export function fleetCarLoader(meshFleet: readonly string[], decodeKept: LocalRe
   const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   const candidate = huskCandidate(location.href)
   return async (id, ...finish) => {
-    requestHusk(id)
     if (candidate?.id === id) {
       const url = new URL(candidate.core, location.href)
       const response = await fetch(url, { cache: 'no-store' })
@@ -33,6 +32,7 @@ export function fleetCarLoader(meshFleet: readonly string[], decodeKept: LocalRe
     const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
     if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
     const record = await response.json() as Kept
-    return decodeKept(url.href, { ...record, modelId: id }, ...finish)
+    // A bus or tram has no motor on its route. Its record keeps the body a player drives beside it.
+    return decodeKept(url.href, { ...record, ...record.drive, modelId: id }, ...finish)
   }
 }

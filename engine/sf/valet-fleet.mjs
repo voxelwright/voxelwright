@@ -57,12 +57,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 
   for (const { id, path } of JSON.parse(readFileSync(join(opts.cars, 'index.json'))).cars) {
     const rec = JSON.parse(readFileSync(join(opts.cars, path)))
-    const { controls, size, motor, seats, eye, body, looks, detail, heroMesh, husk, powertrain } = rec
+    // A bus or tram keeps what a player drives in `drive` (factory-car.mjs).
+    const { controls, size, motor, seats, eye, body, looks, detail, powertrain } = { ...rec, ...rec.drive }
+    const { heroMesh, husk } = rec
     // Older city pins named the car after its operator.
     const service = ROBOTAXI_SERVICES.find(s => s.id === id && s.name === rec.name)
-    const name = service?.vehicleName ?? rec.name
-    // 'rove' is excluded from the game for now while unfinished.
-    if (id === 'coupe' || id === 'rove' || controls !== 'drive') continue
+    const name = service?.vehicleName ?? rec.drive?.name ?? rec.name
+    if (controls !== 'drive') continue
     if (heroMesh || husk || hasHuskPack(id, opts.huskDirs)) {
       mesh.push(id)
       keep(id, { name, controls, ...(powertrain ? { powertrain } : {}), size, motor, seats, eye, body })
@@ -106,7 +107,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     '/** Vehicles always available for free in the player\'s Valet (#1087). */\n' +
     'export const freeValetModels: readonly string[] = ' + JSON.stringify(free) + '\n')
 
-  const allModels = [...Object.keys(models), 'coupe', 'kart']
+  const allModels = Object.keys(models)
   const colors = Object.keys(carColors)
   let missing = findMissingValetPortraits({ models: allModels, mesh, colors, outDir: valetPath, rolesOutDir: rolesPath })
 

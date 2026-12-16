@@ -6,7 +6,7 @@ import type { EngineContext } from '../../../../../engine/runtime/create-engine.
 import { behind, STALL_MS } from './behind-loader.ts'
 import {
   fleetLod2Info, fleetLod2Ready, huskCandidate, huskCarsParam, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
-  setHuskRequest, setHuskStreet, whenFleetLod2Ready,
+  setHuskStreet, whenFleetLod2Ready,
 } from '../../../../../engine/page/husk-car.ts'
 import { createHuskResidency, NEED_SUMMONED } from '../../../../../engine/page/husk-residency.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
@@ -231,7 +231,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 1. Deferred module imports (overlay GPU passes, physics/living/crafting/arrival helpers).
   const [
     { crumbs }, { engineOut, engineVent, engineVentRest, puffs }, { flowing }, { under }, { tracks },
-    { detailImage, pieces }, { fog }, { people, townsfolk }, { wand }, { rollsOnCarWheels, wheels },
+    { detailImage, pieces }, { fog }, { people, townsfolk }, { wand }, { drawsWheels, rollsOnCarWheels, wheels },
     { RagdollLiveController, raycastFolkBones, resolveShotImpact }, { BONE, RAGDOLL_MODE },
     { traceWorldRay }, { strikePedestrians }, { realms },
     { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, setFineCarLoader, wornLooks }, { stunts },
@@ -407,10 +407,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
           console.warn(`huskCar(${id}): ${msg}`)
         },
       })
-      setHuskRequest((id) => residency.request(id))
       compat.attach({ huskResidency: () => ({ resident: [...residency.resident], loading: residency.loading, cap: residency.cap }) })
       for (;;) {
-        if (gpuSvc.gpuGeneration !== bootGen) { setHuskRequest(null); return }
+        if (gpuSvc.gpuGeneration !== bootGen) return
         const loading = residency.tick(performance.now())
         if (loading) await loading
         // The first quiet moment after a load ends the load window the play gate judges.
@@ -570,7 +569,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
     getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
     getIntro: () => worldUi.intro,
-    living, stunts, thing, refitLook, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
+    living, stunts, thing, refitLook, drawsWheels, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
     onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
     suppressEnter: () => Boolean(carEntry?.active),
