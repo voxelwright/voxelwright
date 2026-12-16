@@ -123,13 +123,11 @@ test('finer-level lacking columns stay MISSING (never hiding coarser buildings b
   }
 })
 
-test('frustum priority, velocity lead, and off-thread askOnAnswer stay active after boot for building streaming', () => {
+test('frustum priority, velocity lead, and askOnAnswer stay active after boot for building streaming', () => {
   const bootSrc = read('../../games/voxels-world/places/sf/main/boot.ts')
   const frameLoopSrc = read('../../games/voxels-world/places/sf/main/frame-loop.ts')
   assert.match(bootSrc, /w\.leadAsks\s*=\s*query\.get\('nearlead'\)\s*!==\s*'0'/, 'near velocity lead defaults on')
-  assert.match(bootSrc, /const tidyOnMakers\s*=\s*query\.get\('tidyhere'\)\s*!==\s*'1'/, 'tidyOnMakers defaults on unless ?tidyhere=1')
-  assert.match(bootSrc, /const askNowDefault\s*=\s*query\.has\('asknow'\)\s*\?\s*query\.get\('asknow'\)\s*===\s*'1'\s*:\s*true/, 'askOnAnswer defaults on independently of tidyOnMakers (#1617)')
-  assert.match(bootSrc, /w\.tidyOnMakers\s*=\s*tidyOnMakers/, 'boot wires tidyOnMakers onto World')
+  assert.match(bootSrc, /const askNowDefault\s*=\s*query\.has\('asknow'\)\s*\?\s*query\.get\('asknow'\)\s*===\s*'1'\s*:\s*true/, 'askOnAnswer defaults on (#1617)')
   assert.match(bootSrc, /w\.askOnAnswer\s*=\s*askNowDefault/, 'boot wires askNowDefault onto World')
   assert.match(frameLoopSrc, /world\.askOnAnswer\s*=\s*askNowDefault/, 'frame-loop restores askNowDefault after boot')
   assert.match(bootSrc, /setTileArrived\(\(_lvl, x0, z0, size\) => w\.wakeLacking\(/, 'bay tile arrivals wake lacking columns immediately')
@@ -150,25 +148,20 @@ test('frustum priority, velocity lead, and off-thread askOnAnswer stay active af
   )
 })
 
-test('World refill behavior across all tidyhere/asknow combinations, off-thread tidy, and worker retirement (#1675)', () => {
+test('World refill behavior across asknow combinations and worker retirement (#1675)', () => {
   globalThis.GPUBufferUsage ??= { STORAGE: 128, COPY_DST: 8, COPY_SRC: 4, UNIFORM: 64 }
   const PrevWorker = globalThis.Worker
   const makeDevice = () => ({ createBuffer: () => ({ size: 0, usage: 0, destroy() {} }), queue: { writeBuffer() {}, submit() {} } })
 
   const combos = [
-    { qs: '', wantTidyOnMakers: true, wantAskOnAnswer: true },
-    { qs: 'tidyhere=0&asknow=1', wantTidyOnMakers: true, wantAskOnAnswer: true },
-    { qs: 'tidyhere=1', wantTidyOnMakers: false, wantAskOnAnswer: true },
-    { qs: 'tidyhere=1&asknow=1', wantTidyOnMakers: false, wantAskOnAnswer: true },
-    { qs: 'tidyhere=0&asknow=0', wantTidyOnMakers: true, wantAskOnAnswer: false },
-    { qs: 'tidyhere=1&asknow=0', wantTidyOnMakers: false, wantAskOnAnswer: false },
+    { qs: '', wantAskOnAnswer: true },
+    { qs: 'asknow=1', wantAskOnAnswer: true },
+    { qs: 'asknow=0', wantAskOnAnswer: false },
   ]
 
-  for (const { qs, wantTidyOnMakers, wantAskOnAnswer } of combos) {
+  for (const { qs, wantAskOnAnswer } of combos) {
     const query = new URLSearchParams(qs)
-    const tidyOnMakers = query.get('tidyhere') !== '1'
     const askOnAnswer = query.has('asknow') ? query.get('asknow') === '1' : true
-    assert.equal(tidyOnMakers, wantTidyOnMakers, `${qs || '(default)'}: tidyOnMakers`)
     assert.equal(askOnAnswer, wantAskOnAnswer, `${qs || '(default)'}: askOnAnswer`)
 
     const workers = []
@@ -198,11 +191,8 @@ test('World refill behavior across all tidyhere/asknow combinations, off-thread 
           return { words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }
         },
       })
-      world.tidyOnMakers = tidyOnMakers
       world.askOnAnswer = askOnAnswer
 
-      // Seed 5 overlapping row edits covering multiple columns near the origin so shouldTidy(reach) triggers
-      // both on initial update() and on any subsequent refill column.
       for (let i = 0; i < 5; i++) {
         world.edit(rows([0, 96, 0, 0, 8 + i], [0, 0, 0, 96, 1, 96]))
       }
@@ -210,20 +200,11 @@ test('World refill behavior across all tidyhere/asknow combinations, off-thread 
 
       const w0 = workers[0]
       const colAsks = () => w0.sent.filter((m) => typeof m.level === 'number')
-      const tidyAsks = () => w0.sent.filter((m) => m.kind === 'tidy')
-
       assert.ok(colAsks().length >= 1, `${qs || '(default)'}: initial update dispatches column ask`)
-      if (tidyOnMakers) {
-        assert.equal(syncMerges, 0, `${qs || '(default)'}: tidyOnMakers=true never runs sync merge on main thread`)
-        assert.ok(tidyAsks().length >= 1, `${qs || '(default)'}: tidyOnMakers=true dispatches off-thread tidy work`)
-      } else {
-        assert.ok(syncMerges >= 1, `${qs || '(default)'}: tidyhere=1 runs sync merge during update()`)
-        assert.equal(tidyAsks().length, 0, `${qs || '(default)'}: tidyhere=1 sends no off-thread tidy messages`)
-      }
+      assert.equal(syncMerges, 0, `${qs || '(default)'}: paged World never runs sync merge on main thread`)
 
       const firstAsk = colAsks()[0]
       const asksBeforeAnswer = colAsks().length
-      const syncMergesBeforeAnswer = syncMerges
       w0.onmessage({
         data: {
           id: firstAsk.id,
@@ -242,11 +223,6 @@ test('World refill behavior across all tidyhere/asknow combinations, off-thread 
         assert.ok(
           colAsks().length > asksBeforeAnswer,
           `${qs || '(default)'}: askOnAnswer=true refills worker immediately on answer`,
-        )
-        assert.equal(
-          syncMerges,
-          syncMergesBeforeAnswer,
-          `${qs || '(default)'}: onmessage askOnAnswer refill never runs sync main-thread merge even when tidyhere=1`,
         )
       } else {
         assert.equal(
@@ -291,7 +267,6 @@ test('World refill behavior across all tidyhere/asknow combinations, off-thread 
       maxWorkerWasmBytes: 24 << 20,
       merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
     })
-    retireWorld.tidyOnMakers = true
     retireWorld.askOnAnswer = true
     retireWorld.update([0, 0, 0])
     const w0 = workers[0]

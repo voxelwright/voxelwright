@@ -72,17 +72,9 @@ Roof fitting and levelling are toggled together via `bay_roofs(on)` (default on)
 
 The frame is UTM zone 10N with its origin at 500,000 m east and 4,250,000 m north (`10n4250`). x runs east and z south, in cells. A world on San Francisco is pinned to one **release**: a pointer, a manifest named by its own SHA-256, and the tiles it lists. The binary layout of a tile (`BAY1`), the far model (`FAR1`) and the manifest are in [the San Francisco release](/sf-release). How the tiles are made is in [the city pipeline](/city-pipeline).
 
-## Live SF brickmap (`?brickmap=live`)
-
-Append `?brickmap=live` to the local SF game URL (for example, `/sf/index.html?brickmap=live` on the live overlay) to play SF with brickmap. Remove `brickmap=live` and reload to compare the same street. Public builds keep the default renderer.
-
-For 10 cm sectors, the worker replays the usual edits, then writes 4×4×4 bricks into the existing GPU pool. Each brick has a 64-bit occupancy mask. A single material and colour fit inline. Mixed bricks use the same four-entry, sixteen-entry or direct attribute blocks as `BRK1`, indexed by cell position. These blocks carry exact game kinds so glass, flags and authored colours survive. The fourth word keeps the usual bounds and distant kind. Fine-detail bricks and other resolutions keep their original encoding.
-
-The trial keeps CPU edit authority, the existing save format and the usual sector uploads. The GPU edit timings, filtered colours and delta sizes below belong to the isolated experiment. Run `node engine/test/brickmap-live.mjs` with the pinned SF tiles installed to compare GPU cell values and replay an edit after streaming. For how this trial evolves into the full unified `4³` Sparse Brick Volume, 3-plane paged pool, GPU destruction, and directional cascade design, see [Target engine architecture](/engine-architecture).
-
 ## Paged SF bricks
 
-San Francisco now uses the paged Sparse Brick Volume renderer by default (including public builds, `#1794`). On the local SF overlay, pass `?brickmap=legacy` to compare the same street against the previous 16-bit `Kind` 64-tree renderer, or `?brickmap=live` for the earlier 10 cm leaf trial. Paged storage starts with 10 cm cells and supports 4³ and 8³ sub-cells; asking for a separate finer base grid (`fine=1` or `fine=2`) still selects the grid renderer.
+San Francisco, the generated town, and the standalone player (`engine/player/stage.ts`) run exclusively on the paged Sparse Brick Volume renderer (`#1794`, `#1876`). Both `?brickmap=live` (`make_brickmap_sector` caller and its live check) and `?brickmap=legacy` (together with `world.ts`'s legacy slab pool, breadcrumb GPU cache, look-ahead staging queue, and off-thread column edit merging) are removed; missing `pagedCore` fails loudly at boot instead of falling back, and public builds ignore `?brickmap=` and `?fine=` overrides. Paged storage starts with 10 cm cells and supports 4³ and 8³ sub-cells. For the target unified architecture, see [Target engine architecture](/engine-architecture).
 
 A world reserves one storage binding at startup. The requested sizes for `min`, `med`, `high` and `ultra` are 96, 192, 384 and 768 MiB. The device's buffer and binding limits both apply. An explicit `pool` request can use up to 1 GiB on desktop. A phone or constrained memory tier has a 112 MiB ceiling at every graphics setting. A new device negotiates the budget again.
 

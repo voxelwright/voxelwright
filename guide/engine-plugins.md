@@ -191,7 +191,7 @@ Check `pages[].workers.sectors` and `pages[].workers.shadow` for the builds the 
 
 The workers start on the pinned module. The page and workers reuse cooked terrain only with the build that prepared it. A different build reads the original tile data and infers wall colours for itself. Each replacement takes the same style as the page before it reads the tiles. Both forms share the cache budget. After three consecutive failures on the current build the terrain pool retires together and tries the stock file independently. Late replies from the previous build cannot count toward those failures. The on-foot worker can also fall back after three losses. If the current on-foot worker reports a failure from an earlier step, the page replaces it and ignores the outdated pose. When the page can hash the stock file and it matches the rejected build, it backs off before trying again. A worker reports the module it prepared, using `stock` for an unversioned default and `other` for a custom URL.
 
-For the [paged SF comparison](/cells#paged-sf-bricks), reload the page after replacing the Wasm core. The mutable worker and its page projection must use the same build. Switching to Studio ends the worker. Returning to the street starts a fresh worker and restores the saved edits.
+For [paged brick storage](/cells#paged-sf-bricks) (now universal across SF, generated towns, and the standalone player, `#1876`), reload the page after replacing the Wasm core. The mutable worker and its page projection must use the same build. Switching to Studio ends the worker. Returning to the street starts a fresh worker and restores the saved edits.
 
 ## Check a change
 
@@ -202,7 +202,6 @@ node test/plugged.mjs           # every plugin's check; a world side with no che
 node test/rules.mjs             # rules run, change while running, survive a restart, stay in their box
 node test/rulewrite.mjs         # a rule written from words, with kept replies and no model
 node test/realms.mjs            # realms start, rest, survive a restart and stay apart
-node test/swap.mjs              # check startup, rollback and one install across three report attempts
 node ../games/voxels-world/test/frame-worker-fixes.mjs # retry missing tiles and supersede a pending reload
 node test/whole.mjs             # every event and want is still in the guide
 node test/ai-statetree.mjs      # StateTree, Smart Objects, affordances, stimulus bus and upgraded sight

@@ -77,13 +77,13 @@ declare global {
 const numbers = (query: URLSearchParams, name: string, fallback: number[]): number[] =>
   query.get(name)?.split(',').map(Number) ?? fallback
 
-export function sfBrickmapMode(query: URLSearchParams, bay: boolean, fine: number) {
-  if (!bay) return null
-  if (PUBLIC_RELEASE) return fine ? null : 'paged'
-  const mode = query.get('brickmap')
-  if (mode === 'live') return 'live'
-  if (fine || mode === 'legacy' || mode === 'off' || mode === '0') return null
+export function sfBrickmapMode(_query?: URLSearchParams, _bay?: boolean, _fine?: number): 'paged' {
   return 'paged'
+}
+
+export function requirePagedCore(compiled: WebAssembly.Module | null | undefined): WebAssembly.Module {
+  if (!compiled) throw new Error('Paged world requires a compiled core.wasm module')
+  return compiled
 }
 
 export const legacyPresetOf = (s: string | null): QualityTier | null =>
@@ -817,11 +817,9 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const underfootPromise = STREAM && !podiumActive ? need(getInner(), startX - 250, startZ - 250, startX + 250, startZ + 250, 1) : Promise.resolve(true)
   const releasedPromise = LOCAL?.release ? where().catch(() => null) : Promise.resolve(null)
 
-  // The comparison starts at the normal 10 cm L0. Subcell FINE payloads
-  // remain supported. The separate finer grid experiment has its own L0.
-  const brickmapMode = sfBrickmapMode(query, BAY_ON, FINE_ASKED)
-  const pagedCore = brickmapMode === 'paged'
-    ? bootCoreModule ?? await compiledCore() ?? undefined : undefined
+  // Paged SBV is the only world storage path (#1876 Zero Legacy). Missing `pagedCore` fails loudly
+  // at boot instead of falling back to legacy trees. Subcell FINE payloads remain supported at 10 cm L0.
+  const pagedCore = requirePagedCore(bootCoreModule ?? (await compiledCore()))
   // (Three whole sizes from 2 to 32 sectors, #81, or the device's own: a link cannot ask for a box past the GPU.)
   const gridAsked = numbers(query, 'grid', [])
   const grid = (
@@ -838,24 +836,18 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   if (query.has('far') && farAsked === null) console.warn("?far= names no path of this site: the realm's own far model is drawn")
   const earlyFarReach = bounded(query.get('farreach'), 500, 0, 20_000)
   const expectFar = farAsked !== '' && (farAsked !== null || !!LOCAL?.far || !!LOCAL?.release) && earlyFarReach > 0
-  // Enable off-thread row-edit merging (`tidyOnMakers`) and worker-side `askOnAnswer` safely on all tiers (#1617):
-  // main-thread `onmessage` stays allocation/tidy-free while phones get full maker throughput.
-  const tidyOnMakers = query.get('tidyhere') !== '1'
+  // Enable worker-side `askOnAnswer` safely on all tiers (#1617): main-thread `onmessage` stays lean while phones get full maker throughput.
   const askNowDefault = query.has('asknow') ? query.get('asknow') === '1' : true
   // The existing main core answers immediate eye, audio and picking queries.
   // It consumes only last-value L0 changes. A preview has no page projection.
   let projection: World | undefined
   const createWorld = (dev: GPUDevice, podiumOverride = podiumActive): World => {
-    const devRoom = Math.min(dev.limits.maxStorageBufferBindingSize, dev.limits.maxBufferSize)
     const requested = bounded(query.get('pool'), POOL_MB, 16, 2048, true)
-    const devPoolMb = pagedCore
-      ? pagedBudget(dev.limits, bootTier, phone || bootAuto.memoryTier === 'constrained', query.has('pool') ? requested : undefined)
-      : Math.min(requested, Math.floor(devRoom / (1 << 20)))
+    const devPoolMb = pagedBudget(dev.limits, bootTier, phone || bootAuto.memoryTier === 'constrained', query.has('pool') ? requested : undefined)
     const w = new World(dev, {
       merge,
       surveyedWalls: BAY_ON,
       pagedCore,
-      brickmap: brickmapMode === 'live',
       roadMaterial: query.get('roadMaterial') === '1' ? LOCAL?.roadMaterial : undefined,
       grid,
       levels: bounded(query.get('levels'), (phone ? 8 : 9) + FINE_ASKED, 1, MAX_LEVELS, true),
@@ -872,7 +864,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
       podium: podiumOverride,
     })
-    if (pagedCore) w.onPagePatch = (patch, damage) => {
+    w.onPagePatch = (patch, damage) => {
       if (!patch && projection !== w) return
       const inner = getInner()
       if (patch && projection && projection !== w) confirmPatch(inner, null)
@@ -884,7 +876,6 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     if (expectFar) {
       w.farFrom = w.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < earlyFarReach * M).length
     }
-    w.tidyOnMakers = tidyOnMakers
     w.leadAsks = query.get('nearlead') !== '0'
     w.centerBiasEnabled = query.get('nearlead') !== '0'
     w.askOnAnswer = askNowDefault

@@ -21,7 +21,7 @@ import * as almanac from '../places/sf/almanac.ts'
 import { localHour } from '../places/sf/almanac.ts'
 import { getDefaultSpeedUnit, loadSpeedUnit, setDefaultSpeedUnit } from '../../../engine/page/hud-shell.ts'
 import { WebGpuUnavailable } from '../../../engine/probe/gpu.ts'
-import { bootWorldAndConfig, openGpuAndCore, sfBrickmapMode } from '../places/sf/main/boot.ts'
+import { bootWorldAndConfig, openGpuAndCore, requirePagedCore, sfBrickmapMode } from '../places/sf/main/boot.ts'
 import { createCompatHarness } from '../places/sf/main/compat-global.ts'
 import { dismissFailCard, handleBootFailure } from '../places/sf/main/fail-card.ts'
 import { modes } from '../../../engine/page/modes.ts'
@@ -68,20 +68,21 @@ function stripLineComments(src) {
 }
 
 // ── 1. Static architectural gates ──
-await check('SF defaults to paged storage at the standard grid scale with legacy and live overrides in local dev', () => {
-  const paged = new URLSearchParams({ brickmap: 'paged' })
-  assert.equal(sfBrickmapMode(new URLSearchParams(), true, 0), 'paged')
-  assert.equal(sfBrickmapMode(paged, true, 0), 'paged')
-  assert.equal(sfBrickmapMode(new URLSearchParams(), false, 0), null)
-  assert.equal(sfBrickmapMode(paged, false, 0), null)
-  for (const legacy of ['legacy', 'off', '0']) {
-    assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap: legacy }), true, 0), null)
+await check('SF and generated town unconditionally use paged SBV, legacy/live switches are removed, and missing pagedCore fails loudly', () => {
+  for (const brickmap of [undefined, 'paged', 'live', 'legacy', 'off', '0']) {
+    const q = brickmap ? new URLSearchParams({ brickmap }) : new URLSearchParams()
+    assert.equal(sfBrickmapMode(q, true, 0), 'paged')
+    assert.equal(sfBrickmapMode(q, false, 0), 'paged')
   }
   for (const fine of [1, 2]) {
-    assert.equal(sfBrickmapMode(new URLSearchParams(), true, fine), null)
-    assert.equal(sfBrickmapMode(paged, true, fine), null)
+    assert.equal(sfBrickmapMode(new URLSearchParams(), true, fine), 'paged')
+    assert.equal(sfBrickmapMode(new URLSearchParams(), false, fine), 'paged')
   }
-  assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap: 'live' }), true, 0), 'live')
+  // Missing pagedCore throws an explicit boot error instead of silently falling back to legacy.
+  assert.throws(() => requirePagedCore(null), /Paged world requires a compiled core\.wasm module/)
+  assert.throws(() => requirePagedCore(undefined), /Paged world requires a compiled core\.wasm module/)
+  const fakeMod = {}
+  assert.equal(requirePagedCore(fakeMod), fakeMod)
 })
 
 await check('zero place === "sf" or LOCAL?.id === "sf" branches in engine runtime, main/, far.ts, and street/', () => {

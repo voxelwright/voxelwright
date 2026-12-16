@@ -1,14 +1,12 @@
-// Ropes the page lets go of, and edits under finer cells (#412, #397), driven in Node with no GPU and no browser: the
-// real mover.ts and worker.ts under a fake `self` and a fake core, and the real World under fake workers.
+// Ropes the page lets go of, and paged sector / worker edit boundaries (#412, #1876), driven in Node with no GPU and
+// no browser: the real mover.ts and worker.ts under a fake `self` and a fake core, and the real World under fake workers.
 //
 //   1. mover.ts: `{ removeJoint }` removes the core's joint the page's handle names, once (#412 item 1): a second
 //      removal, or a winch after it, asks the core nothing.
-//   2. world.ts with `fine` 1 and 2 (#397): an edit's box is in the world's cells and a sector's in the finest, so an
-//      edit at world x 516,000 reaches sector 16,125 (fine 1), not 8,062. `tidy` hands `merge` the column in the world's
-//      cells at the world's lod, `farCovered` is asked in the world's cells, and `refreshFar` takes the world's cells.
-//      With `fine` 0 nothing changes.
-//   3. worker.ts with `fine` 1: an edit's heights (world cells) are scaled before they are held against a sector's
-//      (finest cells), so the sector it reaches is made even above the column's span, and only that one.
+//   2. world.ts (paged Zero Legacy #1876): `fine: 1|2` shifted-grid mode is rejected loudly; with `fine: 0`, edits
+//      track column membership (`reaching`), makers receive empty `edits` (mutable edits live in the paged worker),
+//      `farCovered` is asked in world cells, and `refreshFar` re-asks the uncovered column.
+//   3. worker.ts with `fine: 0`: an edit's heights are held against sector bounds so only the reached sector is made.
 //
 //   node test/joints-fine-sectors.mjs
 const failures = []
@@ -88,78 +86,42 @@ try {
   const row = (i) => ({ words: Int32Array.of(1, 1, X, X + 4, Y + i, Z, 7), box: [X, Y + i, Z, X + 4, Y + i + 1, Z + 1] })
   const asks = () => hired.flatMap((w) => w.posted.filter((m) => m && typeof m.id === 'number'))
   try {
-    for (const fine of [0, 1, 2]) {
-      console.log(`2. world.ts with fine ${fine}`)
-      const scale = 1 << fine, merges = []
-      const make = (levels) => new World(device, {
-        grid: [4, 4, 4], levels, poolWords: 1 << 20, workers: 64, fine,
-        merge: (edits, lod, x0, x1, z0, z1) => { merges.push({ lod, x0, x1, z0, z1, n: edits.length }); return { words: Int32Array.of(2, 0), box: [x0, Y, z0, x1, Y + 1, z1] } },
-      })
-      const eye = [X * scale, Y * scale, Z * scale]
-      // The finest sector holding the edit, as the levels count them (in the finest cells).
-      const sx = Math.floor((X * scale) / SIDE), sz = Math.floor((Z * scale) / SIDE)
-      const wrong = Math.floor(X / SIDE)
-      if (fine === 1) check(sx === 16_125 && wrong === 8_062, `the sector of world x ${X} under fine 1 is 16,125, not 8,062 (${sx}, ${wrong})`)
+    console.log('2. world.ts: paged-only fine=0 sector mapping, farCovered, refreshFar, and retired ?fine= rejection')
+    {
+      let rejectedFine = false
+      try { new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 1 << 20, workers: 0, fine: 1 }) } catch (e) { rejectedFine = /retired/i.test(String(e)) }
+      check(rejectedFine, 'World rejects legacy shifted-grid fine: 1 loudly (#1876)')
 
-      // touch: what reaches a column, by its sectors in the finest cells.
+      const make = (levels) => new World(device, { grid: [4, 4, 4], levels, poolWords: 1 << 20, workers: 64, fine: 0 })
+      const eye = [X, Y, Z]
+      const sx = Math.floor(X / SIDE), sz = Math.floor(Z / SIDE)
+
+      // Edit column membership (`reaching`) and paged maker asks (empty `edits`, `paged: true`).
       hired.length = 0
       const world = make(3)
       world.edit(ball)
-      const reached = world.reaching(sx, sz).includes(ball)
-      check(reached, `an edit at world x ${X} reaches finest sector ${sx}, ${sz} (reaching: ${world.reaching(sx, sz).length})`)
-      if (fine) check(!world.reaching(wrong, Math.floor(Z / SIDE)).includes(ball), `and not sector ${wrong}, the world's cells read as the finest`)
-
-      // tidy: eight edits of rows in the column, asked for round the eye, are merged in the world's cells.
       for (let i = 0; i < 8; i++) world.edit(row(i))
+      check(world.reaching(sx, sz).includes(ball), `an edit at world x ${X} reaches sector ${sx}, ${sz} (reaching: ${world.reaching(sx, sz).length})`)
       world.update(eye)
-      for (let level = 0; level < 3; level++) {
-        const size = SIDE << level, col = Math.floor((X * scale) / size), colZ = Math.floor((Z * scale) / size)
-        const want = { lod: Math.max(0, level - fine), x0: Math.floor((col * size) / scale), x1: Math.ceil(((col + 1) * size) / scale), z0: Math.floor((colZ * size) / scale), z1: Math.ceil(((colZ + 1) * size) / scale) }
-        const got = merges.find((m) => m.x0 <= X && X < m.x1 && m.z0 <= Z && Z < m.z1 && m.lod === want.lod && m.x0 === want.x0 && m.x1 === want.x1 && m.z0 === want.z0 && m.z1 === want.z1)
-        check(Boolean(got), `level ${level}: merge gets the column in world cells x ${want.x0}..${want.x1}, z ${want.z0}..${want.z1}, lod ${want.lod} (got ${JSON.stringify(merges.map((m) => [m.lod, m.x0, m.x1, m.z0, m.z1]))})`)
-      }
       const posted = asks().filter((a) => a.level === 0 && a.sx === sx && a.sz === sz)
-      check(posted.length > 0 && posted.every((a) => a.edits.length > 0 && a.heights.length > 0), `the column at finest sector ${sx}, ${sz} is asked with its edits (${posted.length} asks)`)
+      check(posted.length > 0 && posted.every((a) => a.paged === true && a.edits.length === 0 && a.heights.length === 0), `paged makers receive empty edits for column ${sx}, ${sz} (${posted.length} asks)`)
       for (const w of hired) w.terminate()
 
-      if (!fine) {
-        // Cut just below a pending column, so only its thin asphalt cap is affected.
-        // The replacement ask must still carry the out-of-sector cut to the maker.
-        hired.length = 0
-        const road = new World(device, {
-          grid: [4, 4, 4], levels: 2, poolWords: 1 << 20, workers: 64, surveyedWalls: true, bricks: true,
-        })
-        road.update(eye)
-        for (const lod of [0, 1]) {
-          const ask = asks().find(a => a.level === lod && a.sx === (sx >> lod) && a.sz === (sz >> lod))
-          const y = ask.y0 * (SIDE << lod) - (2 << lod)
-          const cut = { words: Int32Array.of(1, 1, X, X + 1, y, Z, 0), box: [X, y, Z, X + 1, y + 1, Z + 1] }
-          road.edit(cut)
-          road.update(eye)
-          const sent = asks().find(a => a.id > ask.id && a.sx === ask.sx && a.sz === ask.sz && a.level === lod && a.y0 === ask.y0 && a.edits.length)
-          check(sent && sent.heights[0] <= y - (1 << lod) && sent.heights[1] >= y + 1 + (2 << lod),
-            `L${lod} rebuild includes surface support outside its Y boundary`)
-        }
-        for (const w of hired) w.terminate()
-      }
-
-      // farCovered and refreshFar: in the world's cells.
+      // farCovered and refreshFar: in world cells.
       hired.length = 0
       const far = make(1), seen = []
       far.farFrom = 0
       let covered = true
       far.farCovered = (x0, z0, x1, z1) => { seen.push([x0, z0, x1, z1]); return covered }
       far.update(eye)
-      const span = Math.floor(SIDE / scale) || 1
-      const mine = seen.find((s) => s[0] === Math.floor((sx * SIDE) / scale) && s[1] === Math.floor((sz * SIDE) / scale))
-      check(Boolean(mine) && mine[2] - mine[0] === span && mine[3] - mine[1] === span, `farCovered is asked of the eye's column in world cells, ${span} a side (${JSON.stringify(mine ?? seen.slice(0, 2))})`)
-      check(seen.every((s) => s[0] < 2 * X && s[1] < 2 * Z) || fine === 0, `no farCovered ask is in the finest cells (${JSON.stringify(seen.slice(0, 1))})`)
+      const mine = seen.find((s) => s[0] === sx * SIDE && s[1] === sz * SIDE)
+      check(Boolean(mine) && mine[2] - mine[0] === SIDE && mine[3] - mine[1] === SIDE, `farCovered is asked of the eye's column in world cells, ${SIDE} a side (${JSON.stringify(mine ?? seen.slice(0, 2))})`)
       check(asks().length === 0, `columns the far model covers are not asked of a maker (${asks().length})`)
       covered = false
       far.refreshFar(X, Z, X + 1, Z + 1)
       far.update(eye)
       const again = asks().filter((a) => a.level === 0 && a.sx === sx && a.sz === sz)
-      check(again.length > 0, `refreshFar at world x ${X}, z ${Z} makes finest sector ${sx}, ${sz} again (${asks().map((a) => `${a.sx},${a.sz}`).join(' ') || 'nothing asked'})`)
+      check(again.length > 0, `refreshFar at world x ${X}, z ${Z} makes sector ${sx}, ${sz} again (${asks().map((a) => `${a.sx},${a.sz}`).join(' ') || 'nothing asked'})`)
       for (const w of hired) w.terminate()
     }
   } finally {
@@ -168,24 +130,17 @@ try {
   }
 
   // ── 3. worker.ts ──
-  console.log('3. worker.ts with fine 1: an edit\'s heights are held against the sector in the finest cells')
+  console.log('3. worker.ts with fine 0: an edit\'s heights select only the reached sector')
   {
-    // The column's span is below every sector asked (lo -4, hi -1 once doubled): only what an edit reaches is made.
     const { core, calls, memory } = fakeCore({ sector_span: () => { new Int32Array(memory.buffer, 0, 2).set([-2, -1]); return 0 } })
     withCore(core)
     const self = fakeSelf()
     const on = await boot('../page/worker.ts', self, 'fine')
-    // An edit from world y 100 to 120: finest 200 to 240, in sector 3 (192..256) at level 0.
-    await on({ data: { id: 1, level: 0, sx: 16_125, sz: 20_750, y0: 0, y1: 3, edits: new Int32Array(0), heights: Int32Array.of(100, 120), fine: 1 } })
-    const made = calls.filter((c) => c.name === 'make_finer' || c.name === 'make_sector').map((c) => c.args[1])
-    check(JSON.stringify(made) === '[3]', `only sector 3 is made (made: ${JSON.stringify(made)})`)
+    await on({ data: { id: 1, level: 0, sx: 8_062, sz: 10_375, y0: 0, y1: 3, edits: new Int32Array(0), heights: Int32Array.of(100, 120) } })
+    const made0 = calls.filter((c) => c.name === 'make_finer' || c.name === 'make_sector').map((c) => c.args[1])
+    check(JSON.stringify(made0) === '[1]', `with fine 0 the edit at y 100..120 reaches sector 1 alone (made: ${JSON.stringify(made0)})`)
     const answer = self.posted.find((a) => a && a.id === 1)
     check(Boolean(answer) && !answer.failed, `the column is answered (${answer?.failed ?? 'ok'})`)
-    // fine 0: heights and sectors are both the world's cells, as before.
-    calls.length = 0
-    await on({ data: { id: 2, level: 0, sx: 8_062, sz: 10_375, y0: 0, y1: 3, edits: new Int32Array(0), heights: Int32Array.of(100, 120) } })
-    const made0 = calls.filter((c) => c.name === 'make_finer' || c.name === 'make_sector').map((c) => c.args[1])
-    check(JSON.stringify(made0) === '[1]', `with fine 0 the edit at y 100..120 reaches sector 1 alone, as before (made: ${JSON.stringify(made0)})`)
   }
   check(unhandled.length === 0, `no unhandled rejection (${unhandled.join(' | ') || 'none'})`)
 } catch (e) {

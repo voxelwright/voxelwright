@@ -137,7 +137,6 @@ let checks = [
   ['piece-refit-upload', 'node', ['../games/voxels-world/test/piece-refit-upload.mjs'], false, here, { noCore: true }],
   ['smoother-watchdog', 'node', ['../games/voxels-world/test/smoother-watchdog.mjs'], false, here, { noCore: true }],
   ['refit-look', 'node', ['test/refit-look.mjs'], false],
-  ['tidy-off-thread', 'node', ['test/tidy-off-thread.mjs'], false],
   ['pillars-ui', 'node', ['--test', 'test/pillars-ui.mjs'], false, here, { noCore: true }],
   ['world-pillars', 'node', ['--test', 'test/world-pillars.mjs'], false, here, { noCore: true }],
   ['realm-looks-ui', 'node', ['--test', 'test/realm-looks-ui.mjs'], false, here, { noCore: true }],
@@ -162,7 +161,6 @@ let checks = [
   ['phase4c-gpu', 'node', ['test/phase4c-gpu.mjs'], true],
   ['phase5-surfaces-gpu', 'node', ['test/phase5-surfaces-gpu.mjs'], true],
   ['phase6-gi-rays-gpu', 'node', ['test/phase6-gi-rays-gpu.mjs'], true, here, { noCore: true }],
-  ['brickmap-live', 'node', ['test/brickmap-live.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],
   ['gpu-driven-culling', 'node', ['test/gpu-driven-culling.mjs'], true],
   ['visual-v1-core', 'node', ['test/visual-v1-core.mjs'], true, here, { noCore: true }],
@@ -392,7 +390,6 @@ let checks = [
   ['arrival', 'node', ['test/arrival.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
-  ['swap', 'node', ['test/swap.mjs'], true],
   ['workshop', 'node', ['test/workshop.mjs'], true],
   ['telemetry', 'node', ['../games/voxels-world/test/telemetry.mjs'], true],
   ['feedback-queue', 'node', ['--test', 'test/feedback-queue.mjs'], false],
@@ -559,7 +556,6 @@ let checks = [
   ['blast-core', 'node', ['test/blast-core.mjs'], true],
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
-  ['fine-view-eye', 'node', ['test/fine-view-eye.mjs'], true],
 ]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))

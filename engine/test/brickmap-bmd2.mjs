@@ -19,6 +19,7 @@ import {
 } from '../page/paged-predict.ts'
 import { MISSING, READY, STALE } from '../page/world-slots.ts'
 import { UNREADY, World } from '../page/world.ts'
+import { stageWorldSettled } from '../player/stage.ts'
 import { materials } from '../page/march/materials.ts'
 import { read as readTold } from '../page/told.ts'
 
@@ -443,6 +444,59 @@ test('closing a worker cancels its in-flight publication and releases the pool a
     await drain(world)
     assert.equal(world.paged.stats.lastAckIntent, 0)
   } finally { world.destroy() }
+})
+
+test('stageWorldSettled waits for pending paged edits even when wanted and stale are 0 (#1876)', async () => {
+  const { world, l, slot } = setup()
+  try {
+    await drain(world)
+    // Make every slot READY so world.stats.wanted === 0 && world.stats.stale === 0.
+    column(world, 0, 8, make(0x2203), 1)
+    await drain(world)
+    for (let i = 0; i < l.state.length; i++) if (l.state[i] < READY) { l.dispatch(i, 999); l.publish(i, 0, 0, 0) }
+    l.statsDirty = true
+    world.flush()
+    assert.equal(world.stats.wanted, 0)
+    assert.equal(world.stats.stale, 0)
+    assert.equal(world.paged.pendingEdits, false)
+    assert.equal(stageWorldSettled(world), true)
+    const beforeRoot = l.top[slot]
+
+    // Submit a paged edit without waiting for the worker reply: slots stay READY (wanted=0, stale=0),
+    // root is still unchanged, and stageWorldSettled MUST stay false until the patch lands.
+    world.edit(paint(0x5503))
+    world.flush()
+    assert.equal(world.stats.wanted, 0)
+    assert.equal(world.stats.stale, 0)
+    assert.equal(l.top[slot], beforeRoot)
+    assert.equal(world.paged.pendingEdits, true)
+    assert.equal(stageWorldSettled(world), false)
+
+    await drain(world)
+    assert.equal(world.paged.pendingEdits, false)
+    assert.notEqual(l.top[slot], beforeRoot)
+    assert.equal(stageWorldSettled(world), true)
+  } finally { world.destroy() }
+})
+
+test('World.trade rejects mixed paged/unpaged worlds and swaps poolCapacity (#1876)', async () => {
+  const a = setup(MiB)
+  const b = setup(2 * MiB)
+  const unpaged = new World(a.device, { grid: [4, 4, 4], levels: 1, poolWords: MiB, workers: 0 })
+  try {
+    assert.throws(() => a.world.trade(unpaged), /same sector storage/)
+    assert.throws(() => unpaged.trade(a.world), /same sector storage/)
+    const capA = a.world.stats.poolWords
+    const capB = b.world.stats.poolWords
+    assert.notEqual(capA, capB)
+    a.world.trade(b.world)
+    assert.equal(a.world.stats.poolWords, capB)
+    assert.equal(b.world.stats.poolWords, capA)
+  } finally {
+    a.world.destroy()
+    b.world.destroy()
+    unpaged.destroy()
+  }
 })
 
 test('the worker samples material before the blast and obstacles, lamps, far exclusions and rubble after it', async () => {

@@ -79,8 +79,6 @@ try {
     const madeStart = w.stats.made
     const makeMsStart = w.stats.makeMs
     const uploadStart = w.uploadBytes ?? 0
-    const stagedStart = w.stagedHits
-    const crumbStart = w.stats.breadcrumbHits
     const ledgerStart = e.gpu.ledger?.snapshot?.() ?? null
     const gaps = [], phases = new Set()
     let minM = Infinity, cone = 0, holes = 0, motion = 0, off = 0, missing = 0, unmounted = 0, branches = 0, lastX = e.pose.x, lastZ = e.pose.z
@@ -198,8 +196,6 @@ try {
       wantedEnd: w.stats.wanted,
       madeDelta: w.stats.made - madeStart,
       makeMsDelta: Math.round((w.stats.makeMs - makeMsStart) * 10) / 10,
-      stagedHits: w.stagedHits - stagedStart,
-      breadcrumbHits: w.stats.breadcrumbHits - crumbStart,
       byLevel: w.stats.boxes.slice(0, 4).map((b, i) => ({
         level: i,
         made: b.made - boxStart[i].made,
@@ -235,7 +231,7 @@ try {
       ledgerEnd,
     }
     return { initial, lost, worldChanged, shortSkirt, firstZero, firstMissingColumn, firstConeMissing, firstSkirtMissing, peakWanted, impacts, full: w.stats.full, wanted: w.stats.wanted, scale: e.scale, gpu: e.gpuMs, frames: gaps.length, phases: [...phases], p99, max,
-      minM, cone, holes, rearHoles, reversalFrames, wheelMask, invisible, motion, off, missing, unmounted, branches, staged: workerDemand.stagedHits, faults: e.gpu.faults,
+      minM, cone, holes, rearHoles, reversalFrames, wheelMask, invisible, motion, off, missing, unmounted, branches, faults: e.gpu.faults,
       workerDemand, upload, rendering, gpuMemory }
   }, { isPhone: phone, hostPlatform: process.platform })
   console.dir({ build, ...result, pipelineErrors }, { depth: null })
@@ -249,7 +245,7 @@ try {
   }
   check(!result.shortSkirt, 'L1 and L2 boxes cover 100 m on every side')
   check(fineTiles >= 4 && result.motion > 600 && result.phases.length === 4 && !result.off && !result.missing && !result.unmounted && result.branches && !result.faults.length, 'live SF traversal, mounted and streaming throughout')
-  check(result.wheelMask === 7 && result.staged > 0, 'steer, brake, handbrake and prebuilt columns exercised')
+  check(result.wheelMask === 7 && result.workerDemand.madeDelta > 0, 'steer, brake, handbrake and streaming columns exercised')
   check(result.reversalFrames && !result.rearHoles, 'rear and both sides at 100 m throughout reversal')
   check(result.p99 <= (phone ? 33.3 : 16.6), 'p99 frame budget')
   check(result.max <= 25, 'no frame over 25 ms')

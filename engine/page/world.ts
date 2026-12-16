@@ -4,8 +4,7 @@
 // wrapped round the box, so moving the camera makes and drops sectors at the edges and moves
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
-import { holdsFiner, ownershipMasks, rowMask, rows, stream, streamForColumn, type DisplayHits, type Edit, type TransientEditGroup } from './edits.ts'
-import { maxMergeWordsOf, planTidy } from './tidy.ts'
+import { holdsFiner, ownershipMasks, rowMask, rows, type DisplayHits, type Edit, type TransientEditGroup } from './edits.ts'
 import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
 import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
 import { createVelocityTracker, lookahead, type LookaheadParams } from './perf-mode.ts'
@@ -14,7 +13,7 @@ import type { SunBoxShift } from './sun.ts'
 import { SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES, SECTOR_UPLOAD_BUDGET_PHONE_BYTES, SectorUploadRing } from './sector-upload.ts'
 import { corridorWeight, type StreamHint } from './road-stream.ts'
 import { BREADCRUMB_TTL_MS, BreadcrumbTrail, ClipmapCenterBias } from './stream-traversal.ts'
-import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, TidyAnswer, TidyAsk, WorkerAnswer } from './worker.ts'
+import type { Answer, Ask, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand, WorkerAnswer } from './worker.ts'
 import { cableKindToCode } from './contraptions-cable.ts'
 import type {
   CableChainPartSpec,
@@ -34,7 +33,7 @@ import { Level, SLOT, mod } from './world-slots.ts'
 // Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
 // slot, and an imported binding is read through its module cell on every use, which measured ~6% slower (#1685).
 const { MISSING, QUEUED, FLYING, READY, STALE, STALE_FLYING } = SLOT
-import { JobLedger, beginJob, settleJob, type JobColumn } from './world-jobs.ts'
+import { JobLedger, beginJob, settleJob } from './world-jobs.ts'
 
 export const SIDE = 64
 const UNIFORM = 0x80000000
@@ -134,9 +133,9 @@ export interface WorldOptions {
   fine?: number
   /** Whether cells may hold cells a quarter their size (#259, an experiment): the marcher then walks them (march.ts BLOCK). */
   bricks?: boolean
-  /** Encode 10 cm sectors with live BrickTopo attribute blocks (#1741). */
-  brickmap?: boolean
-  /** Opt-in BMD2 receiver for the standard SF clipmaps. */
+  /** @deprecated Removed in #1876 (Zero Legacy P1a); kept as `false` only until march-trace/common.ts drops its read. */
+  readonly brickmap?: false
+  /** BMD2 receiver module for the paged Sparse Brick Volume world. */
   pagedCore?: WebAssembly.Module
   /** With `bricks`, unless `finesun=0`: the sun's maps say where a cell of finer cells is, so that its shadow is asked of the world at its own grain (march.ts `sunlitText`). */
   fineSun?: boolean
@@ -144,320 +143,22 @@ export interface WorldOptions {
   bricksLater?: { fineSun: boolean }
   /** Edits, one after another, as one edit of rows that leaves the column from x0, z0 to x1, z1 the same in the copy `lod` times coarser when put after their balls and blasts (the core's `merge_rows`). */
   merge(edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number): Edit
-  /** Maximum total `Edit.words` byte budget kept in `World.edits` before retiring oldest distant `Runs`/`Rows` edits (#544). Defaults to 6 MiB on phone, Infinity otherwise. */
+  /** Maximum total `Edit.words` byte budget kept in `World.edits` before retiring oldest distant `Runs`/`Rows` edits (#544). Defaults to 3 MiB on phone, Infinity otherwise. */
   maxEditsBytes?: number
-  /** Maximum total cached `Edit.words` bytes kept across non-null `World.reach` column caches before LRU eviction to `null` (#544). Defaults to 6 MiB on phone, 64 MiB otherwise. */
-  maxReachBytes?: number
-  /** Maximum WASM linear memory (bytes) a maker worker may reach before lossless idle retirement & replacement (#544). Defaults to 64 MiB on phone, Infinity otherwise. */
+  /** Maximum WASM linear memory (bytes) a maker worker may reach before lossless idle retirement & replacement (#544). Defaults to 24 MiB on phone, Infinity otherwise. */
   maxWorkerWasmBytes?: number
-  /** Minimum ms between lossless maker worker recycles (#544). Defaults to 15_000 ms. */
+  /** Minimum ms between lossless maker worker recycles (#544). Defaults to 10_000 ms on phone, 20_000 ms otherwise. */
   recycleCooldownMs?: number
-  /** Enables compact phone 8×8 L0 symmetric centering and 1-sector outer halo staging (#1659). Defaults to `DEVICE === 'phone'`. */
+  /** Enables compact phone 8×8 L0 symmetric centering (#1659). Defaults to `DEVICE === 'phone'`. */
   compactL0?: boolean
-  /** Overrides `stageAhead` byte ceiling (bytes) for deterministic staging tests (#1659). */
-  maxStagedBytes?: number
-  /** Overrides `stageAhead` entry count ceiling for deterministic staging tests (#1659). */
-  maxStagedCount?: number
   /** Pure Studio Podium world mode (#630): flat floor + turntable with zero buildings/roads. */
   podium?: boolean
   /** The street's lamps, signs and poles are cells in this picture: whoever draws it has no shapes of its own for them (#1450). */
   furnitureAsCells?: boolean
 }
 
-/** A run of the pool that is free. */
-interface Run { at: number; size: number }
-/** A column the plan wants made: sectors `y0..y1` of column `sx, sz` of box `level`; `ahead` for one outside the box. */
-interface ColumnAsk { level: number; sx: number; sz: number; y0: number; y1: number; rank: number; ahead?: boolean }
-
-/** Exact-dividing slab size classes (words, multiples of 64). Every class divides `SLAB_PAGE_WORDS` (12,288) with zero remainder (#1617). */
-export const SLAB_PAGE_WORDS = 12_288
-export const SLAB_MIN_POOL_WORDS = 65_536
-export const SLAB_CLASSES: readonly number[] = [64, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096]
-export const MAX_SLAB_WORDS = SLAB_CLASSES[SLAB_CLASSES.length - 1]
-
-interface SlabPage {
-  readonly base: number
-  readonly cls: number
-  readonly slotWords: number
-  readonly totalSlots: number
-  usedCount: number
-  /** Stack of free slot indices `[0 .. totalSlots - 1]`. */
-  readonly freeStack: Int32Array
-  freeTop: number
-}
-
-export interface PoolSlabStats {
-  readonly slabEnabled: boolean
-  readonly slabPages: number
-  readonly slabUsedWords: number
-  readonly slabFreeWords: number
-  readonly directFreeRuns: number
-  readonly largestFreeWords: number
-  readonly freeWords: number
-  readonly usedWords: number
-  readonly capacityWords: number
-}
-
-/**
- * The pool of words every sector's tree lives in (#140, #1617):
- * fixed-size slab/page buckets (`SLAB_CLASSES` carved from `SLAB_PAGE_WORDS` pages) for small/medium
- * sectors (`<= 4096` words) on city-scale pools (`>= 65,536` words), backed by a coalescing best-fit
- * page free-list for large allocations, empty-page reclamation, and tiny test pools.
- */
-export class Pool {
-  private free: Run[]
-  /** Active slab pages sorted strictly ascending by `base` for O(log P) `give()` / `slabClassAt()` lookup. */
-  private pages: SlabPage[] = []
-  /** Non-full slab pages per size class; pops from the fullest partial page so nearly-empty pages drain and return to `free`. */
-  private partial: SlabPage[][] = SLAB_CLASSES.map(() => [])
-  readonly slabEnabled: boolean
-  capacity: number
-  used = 0
-  constructor(words: number) {
-    this.capacity = Math.max(0, words - 64)
-    this.slabEnabled = this.capacity >= SLAB_MIN_POOL_WORDS
-    this.free = this.capacity > 0 ? [{ at: 64, size: this.capacity }] : []
-  }
-  /** Maps a word count `<= MAX_SLAB_WORDS` to its slab size-class index, or -1 for large direct allocations. */
-  classOf(size: number): number {
-    const aligned = (size + 63) & ~63
-    if (aligned <= 0 || aligned > MAX_SLAB_WORDS) return -1
-    for (let i = 0; i < SLAB_CLASSES.length; i++) {
-      if (aligned <= SLAB_CLASSES[i]) return i
-    }
-    return -1
-  }
-  private findSlabPage(at: number): SlabPage | null {
-    const pages = this.pages
-    let lo = 0, hi = pages.length - 1
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1
-      const p = pages[mid]
-      if (at < p.base) hi = mid - 1
-      else if (at >= p.base + SLAB_PAGE_WORDS) lo = mid + 1
-      else return p
-    }
-    return null
-  }
-  /** Slab size-class index owning pool offset `at`, or -1 if `at` is a direct free-list allocation. */
-  slabClassAt(at: number): number {
-    if (!this.slabEnabled || !this.pages.length) return -1
-    const p = this.findSlabPage(at)
-    return p ? p.cls : -1
-  }
-  /** True if freeing the single allocation at `at` would empty its entire slab page and return `SLAB_PAGE_WORDS` to `free` (#1617). */
-  wouldEmptySlabPage(at: number): boolean {
-    if (!this.slabEnabled || !this.pages.length) return false
-    const p = this.findSlabPage(at)
-    return p !== null && p.usedCount <= 1
-  }
-  /** Actual words charged to `this.used` for an allocation at `at` of logical size `size`. */
-  allocatedWords(at: number, size: number): number {
-    if (this.slabEnabled && this.pages.length) {
-      const p = this.findSlabPage(at)
-      if (p) return p.slotWords
-    }
-    return (size + 63) & ~63
-  }
-  /** Diagnostic snapshot for fragmentation & slab-bucket regression checks (#1617). */
-  slabStats(): PoolSlabStats {
-    let slabUsedWords = 0, slabFreeWords = 0
-    for (let i = 0; i < this.pages.length; i++) {
-      const p = this.pages[i]
-      slabUsedWords += p.usedCount * p.slotWords
-      slabFreeWords += p.freeTop * p.slotWords
-    }
-    return {
-      slabEnabled: this.slabEnabled,
-      slabPages: this.pages.length,
-      slabUsedWords,
-      slabFreeWords,
-      directFreeRuns: this.free.length,
-      largestFreeWords: this.largestFree(),
-      freeWords: this.freeWords(),
-      usedWords: this.used,
-      capacityWords: this.capacity,
-    }
-  }
-  /** One past the last word held: what the pool must keep to keep everything it holds (#708, World `fit`). */
-  end(): number {
-    const last = this.free.at(-1), top = this.capacity + 64
-    return last && last.at + last.size === top ? last.at : top
-  }
-  /** Makes the pool `words` long (a multiple of 64, never below `end()`), by growing or cutting its free end. */
-  resize(words: number) {
-    if (words % 64 || words < this.end()) throw new Error(`a pool of ${words} words cannot keep the ${this.end()} it holds`)
-    const top = this.capacity + 64, last = this.free.at(-1)
-    if (last && last.at + last.size === top) last.size += words - top
-    else if (words > top) this.free.push({ at: top, size: words - top })
-    if (this.free.at(-1)?.size === 0) this.free.pop()
-    this.capacity = words - 64
-  }
-  /** Number of free runs currently tracked in the main free-list (diagnostic for fragmentation). */
-  get runs(): number { return this.free.length }
-  /** Total free words across all runs and unused slab slots. */
-  freeWords(): number { return this.capacity - this.used }
-  /** Size of the largest contiguous free run (or largest available slab slot), in words. */
-  largestFree(): number {
-    let best = 0
-    for (let i = 0; i < this.free.length; i++) if (this.free[i].size > best) best = this.free[i].size
-    if (this.slabEnabled) {
-      for (let c = SLAB_CLASSES.length - 1; c >= 0; c--) {
-        if (SLAB_CLASSES[c] <= best) break
-        if (this.partial[c].length > 0) { best = SLAB_CLASSES[c]; break }
-      }
-    }
-    return best
-  }
-  /** Current sorted main free runs (read-only view for coalescing eviction planning). */
-  freeRuns(): readonly Run[] { return this.free }
-  private takeDirect(aligned: number): number {
-    let bestIdx = -1, bestSize = Infinity
-    for (let i = 0; i < this.free.length; i++) {
-      const run = this.free[i]
-      if (run.size < aligned) continue
-      if (run.size === aligned) { bestIdx = i; break }
-      if (run.size < bestSize) { bestSize = run.size; bestIdx = i }
-    }
-    if (bestIdx < 0) return -1
-    const run = this.free[bestIdx], at = run.at
-    if (run.size === aligned) this.free.splice(bestIdx, 1)
-    else { run.at += aligned; run.size -= aligned }
-    return at
-  }
-  private giveDirect(at: number, aligned: number): void {
-    let lo = 0, hi = this.free.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (this.free[mid].at < at) lo = mid + 1
-      else hi = mid
-    }
-    this.free.splice(lo, 0, { at, size: aligned })
-    const here = this.free[lo], next = this.free[lo + 1], before = this.free[lo - 1]
-    if (next && here.at + here.size === next.at) { here.size += next.size; this.free.splice(lo + 1, 1) }
-    if (before && before.at + before.size === here.at) { before.size += here.size; this.free.splice(lo, 1) }
-  }
-  private insertPage(page: SlabPage): void {
-    const pages = this.pages
-    let lo = 0, hi = pages.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (pages[mid].base < page.base) lo = mid + 1
-      else hi = mid
-    }
-    pages.splice(lo, 0, page)
-  }
-  private removePage(page: SlabPage): void {
-    const pages = this.pages
-    let lo = 0, hi = pages.length - 1
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1
-      if (pages[mid].base < page.base) lo = mid + 1
-      else if (pages[mid].base > page.base) hi = mid - 1
-      else { pages.splice(mid, 1); return }
-    }
-  }
-  /** Room for `size` words (O(1) slab bucket on city pools for `<= 4096` words, coalescing best-fit otherwise), or -1. */
-  take(size: number): number {
-    const aligned = (size + 63) & ~63
-    if (aligned <= 0) return -1
-    if (this.slabEnabled && aligned <= MAX_SLAB_WORDS) {
-      const cls = this.classOf(aligned)
-      const list = this.partial[cls]
-      let page: SlabPage | undefined
-      if (list.length > 0) {
-        // Pick the fullest partial page so nearly-empty pages drain and return cleanly to the main free-list.
-        let bestIdx = 0
-        let bestUsed = list[0].usedCount
-        for (let i = 1; i < list.length; i++) {
-          if (list[i].usedCount > bestUsed) { bestUsed = list[i].usedCount; bestIdx = i }
-        }
-        page = list[bestIdx]
-        if (page.freeTop === 1) {
-          list[bestIdx] = list[list.length - 1]
-          list.pop()
-        }
-      } else {
-        const base = this.takeDirect(SLAB_PAGE_WORDS)
-        if (base >= 0) {
-          const slotWords = SLAB_CLASSES[cls]
-          const totalSlots = SLAB_PAGE_WORDS / slotWords
-          const freeStack = new Int32Array(totalSlots)
-          for (let i = 0; i < totalSlots; i++) freeStack[i] = totalSlots - 1 - i
-          page = { base, cls, slotWords, totalSlots, usedCount: 0, freeStack, freeTop: totalSlots }
-          this.insertPage(page)
-          if (totalSlots > 1) list.push(page)
-        }
-      }
-      if (page) {
-        const slotIdx = page.freeStack[--page.freeTop]
-        page.usedCount++
-        this.used += page.slotWords
-        return page.base + slotIdx * page.slotWords
-      }
-      // Pool near 100% full with no full 12,288-word page left: fall back to direct free-list so tail space is usable.
-    }
-    const at = this.takeDirect(aligned)
-    if (at < 0) return -1
-    this.used += aligned
-    return at
-  }
-  /** Size of the contiguous free run formed if `[at, at + aligned(oldSize))` were freed right now, without mutating. */
-  coalescedSize(at: number, oldSize: number): number {
-    const aligned = (oldSize + 63) & ~63
-    let lo = 0, hi = this.free.length
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1
-      if (this.free[mid].at < at) lo = mid + 1
-      else hi = mid
-    }
-    let span = aligned
-    const before = this.free[lo - 1], next = this.free[lo]
-    if (before && before.at + before.size === at) span += before.size
-    if (next && at + aligned === next.at) span += next.size
-    return span
-  }
-  /** Whether freeing `[at, at + oldSize)` would immediately satisfy a `take(size)` call. */
-  canTakeAfterGiving(size: number, at: number, oldSize: number): boolean {
-    const need = (size + 63) & ~63
-    if (this.slabEnabled && this.pages.length) {
-      const p = this.findSlabPage(at)
-      if (p) {
-        if (need <= MAX_SLAB_WORDS && this.classOf(need) === p.cls) return true
-        if (p.usedCount === 1) return this.coalescedSize(p.base, SLAB_PAGE_WORDS) >= need
-        return false
-      }
-    }
-    return this.coalescedSize(at, oldSize) >= need
-  }
-  give(at: number, size: number) {
-    if (this.slabEnabled && this.pages.length) {
-      const p = this.findSlabPage(at)
-      if (p) {
-        const wasFull = p.freeTop === 0
-        const slotIdx = (at - p.base) / p.slotWords
-        p.freeStack[p.freeTop++] = slotIdx
-        p.usedCount--
-        this.used -= p.slotWords
-        const list = this.partial[p.cls]
-        if (p.usedCount === 0) {
-          if (!wasFull) {
-            const idx = list.indexOf(p)
-            if (idx >= 0) { list[idx] = list[list.length - 1]; list.pop() }
-          }
-          this.removePage(p)
-          this.giveDirect(p.base, SLAB_PAGE_WORDS)
-        } else if (wasFull) {
-          list.push(p)
-        }
-        return
-      }
-    }
-    const aligned = (size + 63) & ~63
-    this.used -= aligned
-    this.giveDirect(at, aligned)
-  }
-}
+/** A column the plan wants made: sectors `y0..y1` of column `sx, sz` of box `level`. */
+interface ColumnAsk { level: number; sx: number; sz: number; y0: number; y1: number; rank: number }
 
 function isRim(l: Level, x: number, y: number, z: number): boolean {
   const o = l.origin, g = l.grid
@@ -511,38 +212,6 @@ export interface WorldStats {
   turnBurstCancelled: number
 }
 
-/**
- * For a worker ask, walk the strokes backwards to include the history
- * required by each owner. On retirement, walk later strokes forwards to
- * find the sections whose answers may have changed. Each record can
- * extend either end by at most one sector, regardless of its row order.
- */
-function seamRange(edits: readonly Edit[], start: number, x0: number, x1: number, low: number, high: number, z0: number, z1: number, history: boolean) {
-  let strokes: { words: Int32Array; begin: number; end: number; shift: number }[] | undefined
-  for (let i = start; i < edits.length; i++) {
-    const { words, box } = edits[i]
-    if (box[0] >= x1 || box[3] <= x0 || box[2] >= z1 || box[5] <= z0) continue
-    holdsFiner(words, (begin, end, shift) => { (strokes ??= []).push({ words, begin, end, shift }) })
-  }
-  if (strokes) for (let j = 0; j < strokes.length; j++) {
-    const { words, begin, end, shift } = strokes[history ? strokes.length - 1 - j : j]
-    const floor = low, ceiling = high
-    for (let k = begin; k < end; k += 5) {
-      const y = words[k + 2] >> shift
-      // A floor reads two support layers below. A ceiling reads one
-      // headroom layer above. Follow the opposite direction on retirement.
-      const below = history ? y === floor - 1 || y === floor - 2 : y === floor
-      const above = history ? y === ceiling : y === ceiling - 1 || y === ceiling - 2
-      if (!below && !above) continue
-      const z = words[k + 3] >> shift
-      if (z < z0 || z >= z1 || words[k] >= words[k + 1] || (words[k] >> shift) >= x1 || ((words[k + 1] - 1) >> shift) < x0) continue
-      if (below) low = floor - SIDE
-      if (above) high = ceiling + SIDE
-    }
-  }
-  return [low, high] as const
-}
-
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
 interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; baseWasmBytes: number; consecutiveHardRecycles: number; retiring: boolean; lastTrimAt: number; softDeferStartAt: number; lastTiles: [string, string, string]; lose: (failure?: MakerFailure, wait?: number) => void }
 
@@ -569,58 +238,20 @@ function releaseOwnedEditWords(edit: Edit): void {
   }
 }
 
-/** Synthesized `Edit`s created by `tidy()`/`merge()` (not shared by reference with `this.edits`): only these own extra `ArrayBuffer` memory in `World.reach` (#544). */
-const mergedEdits = new WeakSet<Edit>()
-
-const ownedReachBytes = (list: readonly Edit[]): number => {
-  let n = 0
-  for (let i = 0; i < list.length; i++) if (mergedEdits.has(list[i])) n += list[i].words.byteLength
-  return n
-}
-
-/** Synchronously detaches exclusively-owned `tidy()` merged edit `ArrayBuffer`s dropped from `World.reach` (#544). */
-const releaseMerged = (list: readonly Edit[] | null | undefined, keep?: Set<Edit>): void => {
-  if (!list) return
-  for (let i = 0; i < list.length; i++) {
-    const e = list[i]
-    if (mergedEdits.has(e) && !keep?.has(e)) {
-      mergedEdits.delete(e)
-      releaseBuffer(e.words.buffer)
-    }
-  }
-}
-
-/** A recently traversed L0/L1 GPU sector parked in `Pool` for up to 14 s so a 180-deg J-turn reuses it with zero re-baking (#1617). */
-interface CachedBreadcrumbSector {
-  readonly level: number
-  readonly sx: number
-  readonly sy: number
-  readonly sz: number
-  readonly at: number
-  readonly size: number
-  readonly word: number
-  readonly high: number
-  readonly touchedAt: number
-  readonly flushEpoch: number
-}
-
-const breadcrumbSectorKey = (level: number, sx: number, sy: number, sz: number): string => `${level}:${sx},${sy},${sz}`
-
 export class World {
   levels: Level[]
-  pool: Pool
   paged?: BrickPages
   onPagePatch: ((patch: Uint32Array | null, damage?: Uint32Array) => void) | null = null
   onPageRetire: ((id: number, transient?: TransientEditGroup) => EditHooks) | null = null
   poolBuffer: GPUBuffer
   topBuffer: GPUBuffer
-  /** Coalesced ring-buffered staging uploader for sector tree words (#1617). */
+  /** Coalesced ring-buffered staging uploader for paged brick pool uploads (#1617). */
   readonly uploadRing: SectorUploadRing
   /** Strict per-frame sector GPU upload byte budget during live play (`takeBudgetMs > 0`, #1617). */
   uploadBudgetBytes: number
+  private poolCapacity: number
   private frameUploadBytes = 0
   private pagedReclaims = 0
-  private flushEpoch = 0
   private flushedLevelsScratch: boolean[] = []
   /** Words a level takes in the top buffer (level 0's length; kept for uniform-grid callers). */
   readonly stride: number
@@ -633,27 +264,10 @@ export class World {
   private fadeUntil = 0
   private workers: Maker[] = []
   private asks: ColumnAsk[] = []
-  // The toroidal slots still belong to the rear edge until the next shift. Park
-  // maker replies outside the box, then publish them only after the slot changes hands.
-  /** Ask ids, the build they were asked of, and look-ahead jobs in flight (world-jobs.ts). Per world: never traded. */
+  /** Ask ids and build epochs (world-jobs.ts). Per world: never traded. */
   private readonly jobs = new JobLedger()
-  /** Look-ahead jobs in flight, cancelled ones included (diagnostic, #1685). */
-  get aheadInFlight(): number { return this.jobs.aheadCount }
-  /** Merges sent to makers and not yet answered (diagnostic, #1685). */
-  get tidiesInFlight(): number { return this.tidyPending.size }
-  private readonly staged = new Map<number, Answer>()
-  private stagedBytes = 0
-  private stagedClaimedThisPlan = 0
-  stagedHits = 0
-  stagedEvictions = 0
   workerRecycles = 0
   private readonly compactL0Enabled: boolean
-  private readonly maxStagedBytesOverride: number | undefined
-  private readonly maxStagedCountOverride: number | undefined
-  /** Current bytes held in the ahead/halo staging cache (`stageAhead`, #1659). */
-  get stagedByteCount(): number { return this.stagedBytes }
-  /** Current number of columns held in the ahead/halo staging cache (`stageAhead`, #1659). */
-  get stagedCount(): number { return this.staged.size }
   /** True only for a compact 8×8 L0 box on the phone tier (or explicit `compactL0` option), keeping desktop/handheld forward bias untouched (#1659). */
   private isCompactPhoneL0(level: Level | undefined): boolean {
     return Boolean(this.compactL0Enabled && level && level.index === 0 && level.grid[0] <= 8 && level.grid[2] <= 8)
@@ -665,12 +279,11 @@ export class World {
   private edits: Edit[] = []
   private editSeqs: number[] = []
   private editSeq = 0
-  private lastFineSeq = 0
   private retiredEdits = 0
   private editsBytes = 0
   /** Live edit words, excluding the spatial index and GPU buffers. */
   get editBytes(): number { return this.editsBytes }
-  /** Cumulative bytes written to the tree pool and top pointers, including ordinary terrain. */
+  /** Cumulative bytes written to the brick pool and top pointers, including ordinary terrain. */
   uploadBytes = 0
   /** One retirement decision covers all drawing records for the group. */
   private transientEdits = new Map<TransientEditGroup, number[]>()
@@ -682,18 +295,11 @@ export class World {
   onRetireTransient: ((groups: readonly TransientEditGroup[], edits: readonly Edit[]) => void) | null = null
   private editFocus: [number, number] | null = null
   private prunedEditFocus: [number, number] | null = null
-  /**
-   * For each box, the edits that reach each column of its sectors, in order: a column made again is told only of those.
-   * Out-of-box or LRU-evicted columns drop their cached/merged `Edit[]` arrays to a `null` sentinel and reconstruct
-   * lazily from `this.edits` if visited again (#544). Map iteration order tracks LRU recency within each level.
-   */
-  private reach: Map<number, Edit[] | null>[] = []
-  private reachSizes: Map<number, number>[] = []
-  private reachBytes = 0
+  /** Edited column membership per level (`protectColumns`): prevents far-mesh skipping and rim eviction of edited columns. */
+  private reach: Set<number>[] = []
   private lastEye: [number, number, number] | null = null
   private lastRecycleAt = -Infinity
   private readonly maxEditsBytes: number
-  private readonly maxReachBytes: number
   private readonly maxWorkerWasmBytes: number
   private readonly workerGrowthHeadroomBytes: number
   private readonly recycleCooldownMs: number
@@ -711,27 +317,11 @@ export class World {
   private readonly fPlanes = new Float64Array(9)
   /**
    * Whether asks lead the eye along its velocity (`askAway`, #704), by the far model's own rule (perf-mode.ts
-   * `lookahead`, #651). Off unless asked for (`?nearlead=1`): the order is then by distance from the eye alone. It
-   * changes nothing until the makers are past their reach, which no race reaches yet.
+   * `lookahead`, #651).
    */
   leadAsks = false
   /**
-   * Whether a column's edits are merged by a maker (`tidyAway`, #704) rather than in `send` on this thread, where one
-   * merge took 28 to 60 ms at the Broadway tunnel (G3-F2). On in the page (main.ts); off, the merge is the page core's
-   * own `merge`, as the tests that check the plan (#544) want it.
-   */
-  tidyOnMakers = false
-  /** Columns sent to a maker to be merged, by box (`tidyAway`), and each merge on its way by its id. */
-  private tidying: Set<number>[] = []
-  private tidyPending = new Map<number, { level: number; key: number; list: Edit[]; snap: Edit[]; maker: Maker }>()
-  /**
-   * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`. Off unless
-   * asked for (`?asknow=1`): asks then leave once a drawn frame. On, the makers took twice the columns a second at
-   * 80 m/s (591 against 296) and the finest box was whole 42 m ahead of the eye where it had been 8 m; and more
-   * frames were late at every speed (21 against 13 at 80 m/s, 39 against 28 at 40, 64 against 45 at 20, one run
-   * each). Until that is understood it stays a switch. On, a column's edits are merged (`tidy`, up to 60 ms) in the
-   * maker's message handler instead of in the frame, and the planned columns go on being handed out while the frame
-   * loop is paused or the tab hidden (the plan is finite: it ends).
+   * Whether a maker is asked for its next column as it answers (#704), not only once a frame in `update`.
    */
   askOnAnswer = false
   /**
@@ -776,7 +366,6 @@ export class World {
   setStreamHint(hint: StreamHint | null) {
     // The predictor reuses one object, so keep the previous signature separately.
     if (this.hintSignature !== hint?.signature) this.plan = true
-    if (!hint && this.streamHint && !this.isCompactPhoneL0(this.levels[0])) this.clearStaged()
     this.hintSignature = hint?.signature
     this.streamHint = hint
   }
@@ -788,22 +377,11 @@ export class World {
   }
   private readonly centerBias = new ClipmapCenterBias()
   private readonly biasOffScratch: [number, number] = [0, 0]
-  /** 14 s breadcrumb trail tagging traversed sector columns as low eviction priority (#1617). */
+  /** 14 s breadcrumb trail tagging traversed sector columns for Bay tile LRU protection (#1617). */
   private readonly breadcrumbs = new BreadcrumbTrail<number>(BREADCRUMB_TTL_MS, DEVICE === 'phone' ? 512 : 2048)
-  private readonly breadcrumbCache = new Map<string, CachedBreadcrumbSector>()
-  /** Zero-pool-byte air/uniform breadcrumb sectors parked alongside `breadcrumbCache` so restored columns need 0 worker re-bakes (#1655). */
-  private readonly uniformBreadcrumbCache = new Map<string, CachedBreadcrumbSector>()
-  /** Per-column count of parked breadcrumb sectors (`columnKey -> count`) for O(1) zero-alloc miss checks (#1654). */
-  private readonly breadcrumbColCounts = new Map<number, number>()
-  /** Per-column oldest timestamp of parked breadcrumb sectors for O(1) zero-alloc hit checks when caches aren't mutated externally (#1654). */
-  private readonly breadcrumbColOldest = new Map<number, number>()
-  private trackedTreeBreadcrumbSize = 0
-  private trackedUniformBreadcrumbSize = 0
-  private readonly maxBreadcrumbCache: number
   private lastBreadcrumbX = NaN
   private lastBreadcrumbZ = NaN
   private lastBreadcrumbAt = -Infinity
-  private lastBreadcrumbPruneAt = -Infinity
   /** True while yaw-rate spike turn-burst pauses rear-hemisphere baking and funnels bandwidth forward (#1617). */
   private turnBurstActive = false
   /** True while moving >= 10 m/s so soft worker recycles defer and trim in-place instead of stalling mid-drive (#1617). */
@@ -813,20 +391,18 @@ export class World {
   readonly options: WorldOptions
 
   constructor(device: GPUDevice, options: WorldOptions) {
+    if (options.fine) throw new Error('Legacy shifted-grid ?fine= mode was retired (#1876); use paged FINE bricks')
     this.device = device
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
-    this.maxReachBytes = options.maxReachBytes ?? (DEVICE === 'phone' ? 4 << 20 : 64 << 20)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
     this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 24 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
     this.compactL0Enabled = options.compactL0 ?? (DEVICE === 'phone')
-    this.maxStagedBytesOverride = options.maxStagedBytes
-    this.maxStagedCountOverride = options.maxStagedCount
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
     this.maxPendingTakes = DEVICE === 'phone' ? World.MAX_PENDING_TAKES_PHONE : World.MAX_PENDING_TAKES_DESKTOP
-    this.maxBreadcrumbCache = options.pagedCore ? 0 : this.compactL0Enabled ? 1024 : 6144
     const { grid, levels, poolWords } = options
+    this.poolCapacity = Math.max(0, poolWords - 64)
     const validGrid = (g: readonly [number, number, number]) => g.every((n) => n >= 4 && (n & 3) === 0)
     if (!validGrid(grid)) throw new Error('a box is a multiple of 4 sectors a side (at least 4)')
     const resolvedGrids: (readonly [number, number, number])[] = options.levelGrids
@@ -861,7 +437,6 @@ export class World {
     const l0Grid = this.levels[0].grid
     this.arrivals = new Float64Array(l0Grid[0] * l0Grid[2])
     this.fade = new Uint32Array(this.arrivals.length)
-    this.pool = new Pool(poolWords)
     this.podium = !!options.podium
     this.furnitureAsCells = !!options.furnitureAsCells
     if (options.pagedCore) this.paged = this.openPages()
@@ -889,16 +464,6 @@ export class World {
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
       if (!this.workers.includes(slot)) return
       const began = streamOn() ? performance.now() : 0
-      if ('kind' in e.data && e.data.kind === 'tidy') {
-        slot.pillarIds.delete(e.data.id)
-        if (typeof e.data.wasmBytes === 'number') slot.wasmBytes = e.data.wasmBytes
-        if (typeof e.data.baseWasmBytes === 'number' && e.data.baseWasmBytes > 0) slot.baseWasmBytes = e.data.baseWasmBytes
-        this.tidied(e.data)
-        // A merge that failed left a core that may have trapped: the maker is let go, as one that failed a column is.
-        if (e.data.failed) { lose({ cause: 'failed', message: `merge: ${String(e.data.failed).slice(0, 380)}` }); return }
-        this.maybeRecycle(slot)
-        return
-      }
       if (isPillarAnswer(e.data)) {
         const reply = e.data
         slot.pillarIds.delete(reply.id)
@@ -932,7 +497,8 @@ export class World {
           this.coreModule = null
           this.coreReverted = true
           this.dropPendingTakes()
-          this.clearBreadcrumbCache()
+          this.arrivals.fill(0)
+          this.fadeUntil = 1
           this.jobs.newBuild()
           this.invalidateCoreSectors()
           // Retire the siblings too so no worker keeps building the rejected version.
@@ -957,34 +523,7 @@ export class World {
         releaseBuffer(msg.sizes?.buffer)
         return
       }
-      const ahead = this.jobs.takeAhead(msg.id)
-      const allowAhead = this.streamHint || (msg.level === 0 && this.isCompactPhoneL0(this.levels[0]))
-      // A cancelled look-ahead job (`CANCELLED`, below 0) was made for edits, a build or a world that is gone: dropped.
-      if (ahead !== undefined && ahead >= 0 && !staleCore && allowAhead && !msg.lacking && !msg.refused) {
-        // If the box already shifted over this look-ahead column while it was baking, adopt it directly
-        // into any unready slots instead of parking it unused in `staged` while a duplicate ask re-bakes (#1654).
-        const lvl = this.levels[msg.level]
-        let adoptedInBox = false
-        if (lvl && this.inBoxXZ(lvl, msg.sx, msg.sz, 0) && !this.getReach(msg.level, msg.sx, msg.sz).length) {
-          const o = lvl.origin, g = lvl.grid
-          const y0 = Math.max(o[1], msg.y0), y1 = Math.min(o[1] + g[1] - 1, msg.y0 + msg.sizes.length - 1)
-          for (let sy = y0; sy <= y1; sy++) {
-            const s = lvl.slot(msg.sx, sy, msg.sz)
-            const st = lvl.state[s]
-            if (st === MISSING || st === QUEUED || st === FLYING) {
-              lvl.state[s] = FLYING
-              lvl.asked[s] = msg.id
-              adoptedInBox = true
-            }
-          }
-          if (adoptedInBox) {
-            lvl.statsDirty = true
-            if (this.takeBudgetMs > 0) this.pendingTakes.push(msg)
-            else this.applyAnswer(msg, began)
-          }
-        }
-        if (!adoptedInBox) this.stageAhead(ahead, msg)
-      } else if (staleCore || ahead !== undefined) {
+      if (staleCore) {
         releaseBuffer(msg.words?.buffer)
         releaseBuffer(msg.sizes?.buffer)
       } else if (this.takeBudgetMs > 0) {
@@ -999,15 +538,13 @@ export class World {
       // With `askOnAnswer`, the maker that answered is asked for its next column now, not at the next frame's `update`
       // (#704): asked once a frame, a maker that makes a column in 13 ms stands idle for the rest of a 33 ms frame, and
       // at 40 m/s the stream falls behind with half its makers idle. During live play (`takeBudgetMs > 0`), cap
-      // intra-frame refills per update (`workers.length * 2`) and refill only the answering maker so a burst of trivial
+      // intra-frame refills per update (`workers.length * 4`) and refill only the answering maker so a burst of trivial
       // empty/sky columns after a box shift cannot spin up a 6-8 ms `postMessage` ping-pong storm inside one frame.
       const allowRefill = this.takeBudgetMs <= 0
         || (this.pendingTakeCount < this.maxPendingTakes && this.answerSendsThisFrame < Math.max(4, this.workers.length * 4))
       if (!slot.retiring && this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
-        const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1, true) : (this.send(true), 1)
+        const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1) : (this.send(), 1)
         this.answerSendsThisFrame += sent
-        // What this send spent on columns' edits is this interval's, said now (said at the next `update` it landed a row late).
-        if (began && (this.sentReachMs > 0 || this.sentTidyMs > 0)) { streamUpdate(0, 0, 0, 0, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0 }
       }
     }
     worker.onerror = (e) => {
@@ -1041,10 +578,7 @@ export class World {
       }
       if (failure) this.stats.crashed++
       if (failure) this.stats.lastFailure = failure
-      // Its merges will not come: their columns may be merged again.
-      for (const [id, p] of this.tidyPending) if (p.maker === slot) { this.tidyPending.delete(id); this.tidying[p.level]?.delete(p.key) }
       const lost = slot.asked
-      for (const id of lost) this.jobs.forgetAhead(id)
       const at = this.workers.indexOf(slot)
       if (wait > 0) { this.workers.splice(at, 1); this.rehires.push(performance.now() + wait) }
       else this.workers[at] = this.hire()
@@ -1167,23 +701,6 @@ export class World {
         }
       }
     }
-    if (this.farFrom <= 2 && (this.breadcrumbCache.size || this.uniformBreadcrumbCache.size)) {
-      const sweepFar = (cache: Map<string, CachedBreadcrumbSector>) => {
-        for (const [key, entry] of cache) {
-          if (entry.level < this.farFrom) continue
-          const size = SIDE << entry.level
-          const ex0 = entry.sx * size, ex1 = ex0 + size
-          const ez0 = entry.sz * size, ez1 = ez0 + size
-          if (x0 < ex1 && x1 > ex0 && z0 < ez1 && z1 > ez0) {
-            cache.delete(key)
-            this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
-            this.freeCachedEntry(entry)
-          }
-        }
-      }
-      if (this.breadcrumbCache.size) sweepFar(this.breadcrumbCache)
-      if (this.uniformBreadcrumbCache.size) sweepFar(this.uniformBreadcrumbCache)
-    }
   }
   /** The core the workers were last told to use (`recore`), for one hired after. */
   private core: string | null = bootCoreURL ?? null
@@ -1232,22 +749,10 @@ export class World {
   private errorLosses = 0
   /** When each worker let go to wait (`lose` with a wait) is to be hired again, ms (`performance.now()`). */
   private rehires: number[] = []
-  /** Columns held off after `pool.take` returned -1; woken immediately when `drainFreed()` frees words (#330). */
+  /** Columns held off after paged arena exhaustion; woken when paged slots are released (#330). */
   private poolFullKeys = new Set<number>()
-  /** Outer-rim columns evicted by `evictFor`; kept on cooldown in `holdOff` and woken only on box shift with headroom or expiry (#543). */
+  /** Outer-rim columns evicted by `reclaimPaged`; kept on cooldown in `holdOff` and woken only on box shift with headroom or expiry (#543). */
   private evictedKeys = new Set<number>()
-  /** Pool ranges waiting for `flush()` to upload updated `topBuffer` before returning to `this.pool` (#330). */
-  private freed: { at: number; size: number }[] = []
-  private deferFree(at: number, size: number) { this.freed.push({ at, size }) }
-  private drainFreed(wakePoolFull = true) {
-    if (!this.freed.length) return
-    for (let i = 0; i < this.freed.length; i++) {
-      const f = this.freed[i]
-      this.pool.give(f.at, f.size)
-    }
-    this.freed.length = 0
-    if (wakePoolFull) this.wakePoolFull()
-  }
   private wakePoolFull() {
     if (this.poolFullKeys.size) {
       for (const k of this.poolFullKeys) this.holdOff.delete(k)
@@ -1284,7 +789,7 @@ export class World {
       return
     }
     // The first edit of finer cells (tags 3 and 4) turns the switch on, before the sectors it reaches are made again with it.
-    if (holdsFiner(e.words)) { this.lastFineSeq = this.editSeq; this.finer() }
+    if (holdsFiner(e.words)) this.finer()
     if (e.transient) {
       let members = this.transientEdits.get(e.transient)
       if (!members) {
@@ -1297,19 +802,15 @@ export class World {
     this.edits.push(e)
     this.editSeqs.push(this.editSeq)
     this.editsBytes += e.words.byteLength
-    if (this.options.pagedCore) {
-      this.protectColumns(e.box)
-    } else this.touch(e, true)
+    this.protectColumns(e.box)
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits(e)
   }
   /** Told when this world first holds finer cells and has turned `bricks` on for itself: whoever draws it makes its shader again. */
   onFine: (() => void) | null = null
-  /** Told whenever an L0 sector settles in `take()` (`editBox` is non-null if rebuilt after edits/blasts, #1560). */
+  /** Told whenever an L0 sector settles (`editBox` is non-null if rebuilt after edits/blasts, #1560). */
   onSectorReady: ((sx: number, sy: number, sz: number, editBox: readonly [number, number, number, number, number, number] | null) => void) | null = null
   /** Optional listener notified when coarser cascade sectors (L1/L2) arrive or restore (#1768). */
   onCoarseSectorReady: ((level: number, sx: number, sy: number, sz: number) => void) | null = null
-  /** Per-L0-slot unioned world-cell edit boxes waiting for their rebuilt sector in `take()` (#1560). */
-  private pendingL0EditBoxes = new Map<number, [number, number, number, number, number, number]>()
   /** This world holds finer cells: the switch goes on, if it was left to (`bricksLater`) and is not yet. */
   private finer() {
     const later = this.options.bricksLater
@@ -1320,36 +821,29 @@ export class World {
 
   /**
    * This becomes another world (#264): everything done to this one is forgotten, and `edits` (what was done to the
-   * other, in order) are what has been done. Both are worlds of one planet by one rule, so a sector that no edit of
-   * either reaches is the same in both and stays as it is: only those that one of them reaches are made again.
+   * other, in order) are what has been done.
    * Returns what was forgotten.
    */
   swap(edits: readonly Edit[]): readonly Edit[] {
     const old = this.edits
-    this.clearBreadcrumbCache()
+    this.arrivals.fill(0)
+    this.fadeUntil = 1
     this.breadcrumbs.clear()
-    for (const columns of this.reach) if (columns) for (const list of columns.values()) releaseMerged(list)
     this.edits = []
     this.editSeqs = []
     this.editSeq = 0
-    this.lastFineSeq = 0
     this.retiredEdits = 0
     this.editsBytes = 0
     this.transientEdits.clear()
     this.transientBytes = 0
     this.prunedEditFocus = null
     this.reach = []
-    this.reachSizes = []
-    this.reachBytes = 0
     this.failTries.clear()
     this.holdOff.clear()
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    this.pendingL0EditBoxes.clear()
-    if (this.options.pagedCore) {
-      if (this.paged && (old.length || this.paged.pendingEdits)) this.resetPages()
-    } else for (const e of old) if (e !== RETIRED_EDIT) this.touch(e, false)
+    if (this.paged && (old.length || this.paged.pendingEdits)) this.resetPages()
     for (const e of edits) {
       // A loaded save is already confirmed. Re-seed it once in log order.
       if (this.paged && e.words.length) this.paged.edit(e)
@@ -1367,8 +861,10 @@ export class World {
     if (!!this.paged !== !!other.paged) throw new Error('Portal worlds must use the same sector storage')
     this.dropPendingTakes()
     other.dropPendingTakes()
-    this.clearBreadcrumbCache()
-    other.clearBreadcrumbCache()
+    this.arrivals.fill(0)
+    other.arrivals.fill(0)
+    this.fadeUntil = 1
+    other.fadeUntil = 1
     this.breadcrumbs.clear()
     other.breadcrumbs.clear()
     this.centerBias.reset()
@@ -1377,7 +873,7 @@ export class World {
     other.flush()
     // The eye projection belongs to the outgoing writer's revision
     // sequence. Portal adoption will seed queries for the incoming realm.
-    if (this.paged) {
+    if (this.paged || other.paged) {
       this.onPagePatch?.(null)
       other.onPagePatch?.(null)
       this.onPredictionRollback?.(0)
@@ -1387,7 +883,8 @@ export class World {
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
-    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'pool', 'paged', 'pendingL0EditBoxes', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'paged', 'poolBuffer', 'poolCapacity', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    const poolWords = this.stats.poolWords; this.stats.poolWords = other.stats.poolWords; other.stats.poolWords = poolWords
     for (const world of [this, other]) {
       if (world.paged) {
         world.paged.wake = () => world.flush()
@@ -1401,36 +898,15 @@ export class World {
         level.dirty = true
         level.statsDirty = true
       }
-      if (!world.paged) world.pendingL0EditBoxes.clear()
       world.plan = true
       world.moved = world.levels.map((l) => l.index)
       world.movedShifts.length = 0
     }
   }
 
-  /**
-   * The core has been built again (#264, the workshop): every worker takes the module at `url`, and every sector is
-   * made again by it. What was made before is shown until its like comes back, so the picture is never empty.
-   */
-  recore(url: string, module?: WebAssembly.Module) {
-    if (this.options.pagedCore) throw new Error('Reload the page to replace the paged world core')
-    this.dropPendingTakes()
-    this.clearBreadcrumbCache()
-    this.jobs.newBuild()
-    this.rejectedCore = undefined
-    this.core = url
-    this.coreModule = module ?? null
-    this.coreFails = 0
-    this.coreReverted = false
-    this.failTries.clear()
-    this.holdOff.clear()
-    this.lackingCols.clear()
-    this.poolFullKeys.clear()
-    this.evictedKeys.clear()
-    this.pendingL0EditBoxes.clear()
-    const msg = module ? { core: url, module } : { core: url }
-    for (const w of this.workers) w.worker.postMessage(msg)
-    this.invalidateCoreSectors()
+  /** Paged worlds own a single live WASM authority; reload the page to swap `core.wasm`. */
+  recore(_url: string, _module?: WebAssembly.Module): never {
+    throw new Error('Reload the page to replace the paged world core')
   }
 
   /** The page cannot draw the street's lamps, signs and poles after all (#1450): their cells are put in the picture, and every sector is made again with them. */
@@ -1438,7 +914,8 @@ export class World {
     if (this.furnitureAsCells) return
     this.furnitureAsCells = true
     this.dropPendingTakes()
-    this.clearBreadcrumbCache()
+    this.arrivals.fill(0)
+    this.fadeUntil = 1
     this.jobs.newBuild()
     for (const w of this.workers) w.worker.postMessage({ furnitureAsCells: true })
     this.invalidateCoreSectors()
@@ -1476,13 +953,11 @@ export class World {
     if (!this.paged) return
     this.paged.close()
     this.onPagePatch?.(null)
-    this.pool.used = 0
   }
 
   private resetPages(replayPodium = false) {
     this.closePages()
     this.dropPendingTakes()
-    this.pendingL0EditBoxes.clear()
     for (const l of this.levels) {
       l.at.fill(-1)
       l.size.fill(0)
@@ -1498,12 +973,12 @@ export class World {
   private protectColumns(box: Edit['box']) {
     for (const l of this.levels) {
       const size = SIDE << l.index
-      const columns = this.reach[l.index] ??= new Map()
+      const columns = this.reach[l.index] ??= new Set()
       for (let z = Math.floor(box[2] / size); z <= Math.floor((box[5] - 1) / size); z++) {
         for (let x = Math.floor(box[0] / size); x <= Math.floor((box[3] - 1) / size); x++) {
           const key = column(x, z)
           if (columns.has(key)) continue
-          columns.set(key, null)
+          columns.add(key)
           if (!this.inBoxXZ(l, x, z, 0)) continue
           for (let y = l.origin[1]; y < l.origin[1] + l.grid[1]; y++) {
             const slot = l.slot(x, y, z)
@@ -1571,7 +1046,8 @@ export class World {
     this.podium = want
     this.closePages()
     this.dropPendingTakes()
-    this.clearBreadcrumbCache()
+    this.arrivals.fill(0)
+    this.fadeUntil = 1
     this.breadcrumbs.clear()
     this.centerBias.reset()
     this.uploadRing.clear()
@@ -1580,7 +1056,6 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    this.pendingL0EditBoxes.clear()
     this.again.length = 0
     this.tries.clear()
     this.asks.length = 0
@@ -1604,56 +1079,6 @@ export class World {
     const o = level.origin, g = level.grid
     if (Number.isNaN(o[0])) return false
     return sx >= o[0] - margin && sx < o[0] + g[0] + margin && sz >= o[2] - margin && sz < o[2] + g[2] + margin
-  }
-
-  /** Sets or clears a column's cached `Edit[]` in `reach[levelIndex]`, maintaining `reachBytes` and Map LRU recency (#544). */
-  private setReach(levelIndex: number, key: number, list: Edit[] | null) {
-    const columns = this.reach[levelIndex] ??= new Map()
-    const sizes = this.reachSizes[levelIndex] ??= new Map()
-    const prevList = columns.get(key)
-    const prev = sizes.get(key)
-    if (prev !== undefined) { this.reachBytes -= prev; sizes.delete(key) }
-    if (prevList && prevList !== list) releaseMerged(prevList, list ? new Set(list) : undefined)
-    if (list === null) {
-      columns.set(key, null)
-    } else {
-      const bytes = ownedReachBytes(list)
-      columns.delete(key)
-      columns.set(key, list)
-      if (bytes > 0) { sizes.set(key, bytes); this.reachBytes += bytes }
-    }
-  }
-
-  /** Deletes a column key from `reach[levelIndex]` and releases its tracked bytes. */
-  private deleteReach(levelIndex: number, key: number) {
-    const columns = this.reach[levelIndex]
-    const sizes = this.reachSizes[levelIndex]
-    releaseMerged(columns?.get(key))
-    const prev = sizes?.get(key)
-    if (prev !== undefined) { this.reachBytes -= prev; sizes!.delete(key) }
-    columns?.delete(key)
-  }
-
-  /** Evicts least-recently-used owned merged `reach` caches (coarsest levels first) back to `null` sentinels until within `maxReachBytes` (#544). */
-  private trimReach(protectLevel = -1, protectKey = -1) {
-    if (this.reachBytes <= this.maxReachBytes) return
-    const target = Math.floor(this.maxReachBytes * 0.75)
-    for (let lvl = this.levels.length - 1; lvl >= 0 && this.reachBytes > target; lvl--) {
-      const columns = this.reach[lvl]
-      const sizes = this.reachSizes[lvl]
-      if (!columns || !sizes || !sizes.size) continue
-      for (const [key, list] of columns) {
-        if (this.reachBytes <= target) break
-        if (list === null) continue
-        if (lvl === protectLevel && key === protectKey) continue
-        const b = sizes.get(key) ?? 0
-        if (b <= 0) continue
-        releaseMerged(list)
-        this.reachBytes -= b
-        sizes.delete(key)
-        columns.set(key, null)
-      }
-    }
   }
 
   /** The active player position governs transient destruction on the phone. */
@@ -1699,8 +1124,6 @@ export class World {
         this.editsBytes -= edit.words.byteLength
         this.edits[at] = RETIRED_EDIT
         this.retiredEdits++
-        // Cached merged rows can contain the retired cells too. Rebuild from the remaining history.
-        this.touch(edit, false, at)
         releaseOwnedEditWords(edit)
         retired.push(edit)
       }
@@ -1811,178 +1234,34 @@ export class World {
       const prev = this.edits[idx]
       this.edits[idx] = { words: PRUNED_WORDS, box: prev.box }
       if (prev.walkInGroup) this.retirePageGroup(prev.walkInGroup, prev.box)
-      if (this.options.surveyedWalls && this.lastFineSeq > this.editSeqs[idx]) this.touch(prev, false, idx)
       // `newest` is the edit this very `edit()` call was given: its caller still hands the words on (the core, the
       // walker), so they are left to the collector instead of detached.
       if (prev !== newest) releaseOwnedEditWords(prev)
     }
-    // Splice retired raw edit references out of overlapping `reach` columns in place (zero re-merge storms):
-    // already-merged `ownedReachBytes` summaries do not reference retired raw `Int32Array`s and stay intact (#544).
     if (this.onRetireWalkIns) {
       const groups = pruned.flatMap(edit => edit.walkInGroup ? [edit.walkInGroup] : [])
       if (groups.length) this.onRetireWalkIns(groups, pruned.filter(e => e.walkInGroup))
     }
-    const prunedSet = new Set(pruned)
-    for (const level of this.levels) {
-      const columns = this.reach[level.index]
-      if (!columns || !columns.size) continue
-      const size = SIDE << level.index
-      const touched = new Set<number>()
-      for (let pi = 0; pi < pruned.length; pi++) {
-        const b = pruned[pi].box
-        const sx0 = Math.floor((b[0] * f) / size), sx1 = Math.floor((b[3] * f - 1) / size)
-        const sz0 = Math.floor((b[2] * f) / size), sz1 = Math.floor((b[5] * f - 1) / size)
-        const span = (sx1 - sx0 + 1) * (sz1 - sz0 + 1)
-        if (span <= columns.size) {
-          for (let sz = sz0; sz <= sz1; sz++) for (let sx = sx0; sx <= sx1; sx++) {
-            const key = column(sx, sz)
-            if (columns.get(key)) touched.add(key)
-          }
-        } else {
-          for (const [key, list] of columns) {
-            if (!list) continue
-            const sx = Math.floor(key / 0x400000) - 0x200000
-            const sz = (key % 0x400000) - 0x200000
-            if (sx >= sx0 && sx <= sx1 && sz >= sz0 && sz <= sz1) touched.add(key)
-          }
-        }
-      }
-      for (const key of touched) {
-        const list = columns.get(key)
-        if (!list) continue
-        let w = 0
-        for (let r = 0; r < list.length; r++) if (!prunedSet.has(list[r])) list[w++] = list[r]
-        if (w === list.length) continue
-        if (w === 0) this.deleteReach(level.index, key)
-        else list.length = w
-      }
-    }
   }
 
-  /** Returns the ordered edits reaching `(levelIndex, sx, sz)`, lazily reconstructing evicted (`null`) entries from `this.edits`. */
-  private getReach(levelIndex: number, sx: number, sz: number, cache = true): Edit[] {
-    if (this.options.pagedCore && cache) return []
-    const columns = this.reach[levelIndex]
-    if (!columns) return []
-    const key = column(sx, sz)
-    const entry = columns.get(key)
-    if (entry === undefined) return []
-    if (entry !== null) {
-      if (cache) { columns.delete(key); columns.set(key, entry) }
-      return entry
-    }
-    const size = SIDE << levelIndex, f = this.fineScale
+  /** Live edits overlapping column `(sx, sz)` of the finest box, in log order (kept for tools-api.ts / tests). */
+  reaching(sx: number, sz: number): readonly Edit[] {
+    const f = this.fineScale
     const list: Edit[] = []
     for (let i = 0; i < this.edits.length; i++) {
       const e = this.edits[i]
       if (e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) continue
       if (
-        Math.floor((e.box[0] * f) / size) <= sx &&
-        Math.floor((e.box[3] * f - 1) / size) >= sx &&
-        Math.floor((e.box[2] * f) / size) <= sz &&
-        Math.floor((e.box[5] * f - 1) / size) >= sz
+        Math.floor((e.box[0] * f) / SIDE) <= sx &&
+        Math.floor((e.box[3] * f - 1) / SIDE) >= sx &&
+        Math.floor((e.box[2] * f) / SIDE) <= sz &&
+        Math.floor((e.box[5] * f - 1) / SIDE) >= sz
       ) {
         list.push(e)
       }
     }
-    if (!list.length) this.deleteReach(levelIndex, key)
-    else if (cache && this.inBoxXZ(this.levels[levelIndex], sx, sz)) {
-      this.setReach(levelIndex, key, list)
-      if (this.reachBytes > this.maxReachBytes) this.trimReach(levelIndex, key)
-    }
     return list
   }
-
-  // A 10 or 20 cm Bay cell can support the next sector's
-  // two-layer kerb, or fill the space above the previous one. Rebuild both sides
-  // of that seam using the same reach in the maker's ask.
-  private surfaceReach(level: number) {
-    const lod = level - (this.options.fine ?? 0)
-    return this.options.surveyedWalls && this.options.bricks && (lod === 0 || lod === 1) ? 1 << lod : 0
-  }
-
-  private columnEdits(reach: readonly Edit[], x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, lod: number, pad: number) {
-    if (pad === 1) {
-      const bounds = seamRange(reach, 0, x0, x1, y0, y1, z0, z1, true)
-      y0 = bounds[0]
-      y1 = bounds[1]
-    }
-    const result = streamForColumn(reach, x0, x1, y0 - 2 * pad, y1 + pad, z0, z1, lod)
-    const { heights } = result
-    // Heights select which sectors the worker visits. Leave the
-    // actual edit words untouched so a 10 cm cut stays 10 cm deep.
-    if (pad) for (let j = 0; j < heights.length; j += 2) {
-      heights[j] = Math.max(-2147483648, heights[j] - pad)
-      heights[j + 1] = Math.min(2147483647, heights[j + 1] + 2 * pad)
-    }
-    return result
-  }
-
-  /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
-  private touch(e: Edit, keep: boolean, retiredAt = -1) {
-    if (this.options.pagedCore) return
-    const retired = retiredAt >= 0
-    // The edit's box is in the world's cells, a sector's in the finest (#397).
-    const f = this.fineScale
-    for (const level of this.levels) {
-      const size = SIDE << level.index
-      const pad = this.surfaceReach(level.index)
-      const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor(((e.box[1] - pad) * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
-      const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor(((e.box[4] + 2 * pad) * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
-      const columns = this.reach[level.index] ??= new Map()
-      if (keep || retired) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
-        const key = column(sx, sz), list = columns.get(key)
-        if (retired) {
-          if (list) this.setReach(level.index, key, null)
-        } else if (list) {
-          list.push(e)
-          columns.delete(key)
-          columns.set(key, list)
-        } else if (list === undefined) {
-          this.setReach(level.index, key, this.inBoxXZ(level, sx, sz) ? [e] : null)
-        }
-      }
-      let changed = false
-      const follow = retired && pad === 1 && this.lastFineSeq > this.editSeqs[retiredAt]
-      for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
-        let first = lo1, last = hi1
-        if (follow && this.inBoxXZ(level, sx, sz)) {
-          const [low, high] = seamRange(this.edits, retiredAt + 1, sx * SIDE, (sx + 1) * SIDE,
-            lo1 * SIDE, (hi1 + 1) * SIDE, sz * SIDE, (sz + 1) * SIDE, false)
-          first = low / SIDE
-          last = high / SIDE - 1
-        }
-        for (let sy = first; sy <= last; sy++) {
-          if (!level.holds(sx, sy, sz)) continue
-          const slot = level.slot(sx, sy, sz)
-          // Made, it is made again; one being made was asked before this edit: what comes back is already old.
-          if (level.invalidate(slot)) changed = true
-          if (level.index === 0 && this.onSectorReady) {
-            const x0 = e.box[0] * f, y0 = e.box[1] * f, z0 = e.box[2] * f
-            const x1 = e.box[3] * f, y1 = e.box[4] * f, z1 = e.box[5] * f
-            const prev = this.pendingL0EditBoxes.get(slot)
-            if (prev) {
-              if (x0 < prev[0]) prev[0] = x0
-              if (y0 < prev[1]) prev[1] = y0
-              if (z0 < prev[2]) prev[2] = z0
-              if (x1 > prev[3]) prev[3] = x1
-              if (y1 > prev[4]) prev[4] = y1
-              if (z1 > prev[5]) prev[5] = z1
-            } else {
-              this.pendingL0EditBoxes.set(slot, [x0, y0, z0, x1, y1, z1])
-            }
-          }
-        }
-      }
-      if (changed) level.statsDirty = true
-    }
-    if (this.breadcrumbCache.size || this.uniformBreadcrumbCache.size) this.invalidateBreadcrumbBox(e.box)
-    if (keep && this.reachBytes > this.maxReachBytes) this.trimReach()
-    this.plan = true
-  }
-
-  /** The edits that reach a column of the finest box's sectors, in order. */
-  reaching(sx: number, sz: number): readonly Edit[] { return this.getReach(0, sx, sz, false) }
 
   /** Live maker worker queue depth, oldest in-flight column ask (ms), and each worker's WASM linear memory bytes, for diagnostics. */
   workerHealth(): { busy: number[]; maxAskMs: number; wasmBytes: number[] } {
@@ -2278,9 +1557,6 @@ export class World {
       this.editsBytes -= edit.words.byteLength
       this.edits[at] = RETIRED_EDIT
       this.retiredEdits++
-      // Drop even merged column summaries. The bounded shell cache may
-      // still own the original words, so don't transfer their buffer.
-      this.touch(edit, false, at)
     }
     if (edits.length) {
       this.onRetireWalkIns(groups, edits)
@@ -2295,13 +1571,9 @@ export class World {
     level.vacate(slot)
   }
 
-  /**
-   * Detaches a slot's tree from the pool (#1685: allocation apart from publication): its words are freed after the next
-   * `flush` writes a box that no longer points at them. The slot's state and what the shader reads are the caller's.
-   */
+  /** Detaches a slot's paged root from the arena. The slot's state and what the shader reads are the caller's. */
   private dropTree(level: Level, slot: number) {
-    if (this.paged) this.paged.drop(level, slot)
-    else if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
+    this.paged?.drop(level, slot)
     level.at[slot] = -1
     level.size[slot] = 0
   }
@@ -2317,9 +1589,8 @@ export class World {
   }
 
   /**
-   * Lets every maker go at once, with nothing it owed left hanging (#1685): its pillar asks are rejected, its merges
-   * forgotten (so their columns may be merged again), its look-ahead jobs dropped and what it was making wanted again.
-   * `end` stops the page's pings to it (bay.ts `share`).
+   * Lets every maker go at once, with nothing it owed left hanging (#1685): its pillar asks are rejected,
+   * and what it was making wanted again. `end` stops the page's pings to it (bay.ts `share`).
    */
   private dismissMakers(reason: string) {
     for (const w of this.workers) {
@@ -2328,8 +1599,6 @@ export class World {
         if (pending) { this.pillarPending.delete(pid); pending.reject(new Error(reason)) }
       }
       w.pillarIds.clear()
-      for (const [id, p] of this.tidyPending) if (p.maker === w) { this.tidyPending.delete(id); this.tidying[p.level]?.delete(p.key) }
-      for (const id of w.asked) this.jobs.forgetAhead(id)
       this.abandonAsks(w.asked)
       w.asked.clear(); w.askedAt.clear(); w.askedInfo.clear(); w.busy = 0
       try { end(w.worker) } catch { /* its port is already closed */ }
@@ -2343,10 +1612,7 @@ export class World {
     return this.breadcrumbs.has(columnKey(levelIndex, sx, sz), now)
   }
 
-  /** Number of hot out-of-box GPU sectors currently parked in the breadcrumb cache (diagnostic, #1617). */
-  get breadcrumbCacheSize(): number { return this.breadcrumbCache.size }
-
-  /** Tags traversed L0..L2 columns and Bay tiles so a sudden 180-deg J-turn reuses hot GPU sectors & tiles (#1617). */
+  /** Tags traversed L0..L2 columns and Bay tiles so a sudden 180-deg J-turn reuses hot Bay tiles (#1617). */
   private recordEyeBreadcrumbs(ex: number, ez: number, now: number): void {
     if (Number.isFinite(this.lastBreadcrumbX) && Math.hypot(ex - this.lastBreadcrumbX, ez - this.lastBreadcrumbZ) < 32 && now - this.lastBreadcrumbAt < 150) {
       return
@@ -2367,309 +1633,6 @@ export class World {
     }
     const f = this.fineScale
     recordBreadcrumb(ex / f, ez / f, now)
-  }
-
-  private freeCachedEntry(entry: CachedBreadcrumbSector): void {
-    if (entry.at < 0) return
-    if (entry.flushEpoch < this.flushEpoch) {
-      this.pool.give(entry.at, entry.size)
-    } else {
-      this.deferFree(entry.at, entry.size)
-    }
-  }
-
-  private clearStaged(): void {
-    for (const msg of this.staged.values()) {
-      releaseBuffer(msg.words.buffer)
-      releaseBuffer(msg.sizes.buffer)
-    }
-    this.staged.clear()
-    this.stagedBytes = 0
-  }
-
-  private bumpBreadcrumbCol(level: number, sx: number, sz: number, delta: number, touchedAt?: number): void {
-    const ck = columnKey(level, sx, sz)
-    const next = (this.breadcrumbColCounts.get(ck) ?? 0) + delta
-    if (next > 0) {
-      this.breadcrumbColCounts.set(ck, next)
-      if (delta > 0 && touchedAt !== undefined) {
-        const prevOld = this.breadcrumbColOldest.get(ck)
-        if (prevOld === undefined || touchedAt < prevOld) this.breadcrumbColOldest.set(ck, touchedAt)
-      }
-    } else {
-      this.breadcrumbColCounts.delete(ck)
-      this.breadcrumbColOldest.delete(ck)
-    }
-    this.trackedTreeBreadcrumbSize = this.breadcrumbCache.size
-    this.trackedUniformBreadcrumbSize = this.uniformBreadcrumbCache.size
-  }
-
-  private clearBreadcrumbCache(): void {
-    this.clearStaged()
-    this.jobs.cancelAhead()
-    this.arrivals.fill(0)
-    this.fadeUntil = 1
-    this.uniformBreadcrumbCache.clear()
-    this.breadcrumbColCounts.clear()
-    this.breadcrumbColOldest.clear()
-    this.trackedUniformBreadcrumbSize = 0
-    if (!this.breadcrumbCache.size) { this.trackedTreeBreadcrumbSize = 0; return }
-    for (const entry of this.breadcrumbCache.values()) this.freeCachedEntry(entry)
-    this.breadcrumbCache.clear()
-    this.trackedTreeBreadcrumbSize = 0
-  }
-
-  private invalidateBreadcrumbBox(box: readonly [number, number, number, number, number, number]): void {
-    const f = this.fineScale
-    const sweep = (cache: Map<string, CachedBreadcrumbSector>) => {
-      for (const [key, entry] of cache) {
-        const size = SIDE << entry.level
-        const pad = this.surfaceReach(entry.level)
-        const x0 = entry.sx * size, x1 = x0 + size
-        const y0 = entry.sy * size, y1 = y0 + size
-        const z0 = entry.sz * size, z1 = z0 + size
-        if (
-          box[0] * f < x1 && box[3] * f > x0 &&
-          (box[1] - pad) * f < y1 && (box[4] + 2 * pad) * f > y0 &&
-          box[2] * f < z1 && box[5] * f > z0
-        ) {
-          cache.delete(key)
-          this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
-          this.freeCachedEntry(entry)
-        }
-      }
-    }
-    if (this.breadcrumbCache.size) sweep(this.breadcrumbCache)
-    if (this.uniformBreadcrumbCache.size) sweep(this.uniformBreadcrumbCache)
-  }
-
-  private breadcrumbTtlMs(): number {
-    if (this.raceLine) return 180_000
-    return this.compactL0Enabled ? BREADCRUMB_TTL_MS : 60_000
-  }
-
-  private nearRaceLine(levelIndex: number, sx: number, sz: number): boolean {
-    const line = this.raceLine
-    if (!line || line.length < 4 || levelIndex > 2) return false
-    const size = SIDE << levelIndex
-    const px = (sx + 0.5) * size, pz = (sz + 0.5) * size
-    const margin = (levelIndex === 0 ? 640 : 1200) + size * 0.71
-    const maxD2 = margin * margin
-    for (let i = 0; i < line.length - 2; i += 2) {
-      const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3]
-      const abx = bx - ax, abz = bz - az
-      const len2 = abx * abx + abz * abz
-      const t = len2 > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / len2)) : 0
-      const dx = px - (ax + abx * t), dz = pz - (az + abz * t)
-      if (dx * dx + dz * dz <= maxD2) return true
-    }
-    return false
-  }
-
-  private pruneBreadcrumbCache(now: number): void {
-    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || now - this.lastBreadcrumbPruneAt < 1000) return
-    this.lastBreadcrumbPruneAt = now
-    const cutoff = now - this.breadcrumbTtlMs()
-    for (const [key, entry] of this.breadcrumbCache) {
-      if (entry.touchedAt < cutoff) {
-        this.breadcrumbCache.delete(key)
-        this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
-        this.freeCachedEntry(entry)
-      } else {
-        break
-      }
-    }
-    for (const [key, entry] of this.uniformBreadcrumbCache) {
-      if (entry.touchedAt < cutoff) {
-        this.uniformBreadcrumbCache.delete(key)
-        this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
-      } else {
-        break
-      }
-    }
-  }
-
-  private trimUniformBreadcrumbCache(): void {
-    const uniformCap = this.compactL0Enabled
-      ? this.maxBreadcrumbCache * (this.raceLine ? 48 : 8)
-      : (this.raceLine ? 24576 : 16384)
-    while (this.uniformBreadcrumbCache.size > uniformCap) {
-      const oldestKey = this.uniformBreadcrumbCache.keys().next().value
-      if (oldestKey === undefined) break
-      const oldest = this.uniformBreadcrumbCache.get(oldestKey)!
-      this.uniformBreadcrumbCache.delete(oldestKey)
-      this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
-    }
-  }
-
-  private trimTreeBreadcrumbCache(): void {
-    const treeCap = this.compactL0Enabled
-      ? this.maxBreadcrumbCache * (this.raceLine ? 4 : 1)
-      : (this.raceLine ? 8192 : 6144)
-    while (this.breadcrumbCache.size > treeCap) {
-      const oldestKey = this.breadcrumbCache.keys().next().value
-      if (oldestKey === undefined) break
-      const oldest = this.breadcrumbCache.get(oldestKey)!
-      this.breadcrumbCache.delete(oldestKey)
-      this.bumpBreadcrumbCol(oldest.level, oldest.sx, oldest.sz, -1)
-      this.freeCachedEntry(oldest)
-    }
-  }
-
-  private parkBreadcrumb(level: Level, slot: number, sx: number, sy: number, sz: number, now: number): boolean {
-    if (level.index > 2 || this.maxBreadcrumbCache <= 0) return false
-    if (level.state[slot] !== READY || level.previousCore?.[slot] || level.provisional[slot]) return false
-    const at = level.at[slot]
-    const poolFrac = this.pool.used / Math.max(1, this.pool.capacity)
-    const keepPhoneWarm = this.compactL0Enabled && (at < 0 || poolFrac < 0.80)
-    const keepDesktopWarm = !this.compactL0Enabled && (at < 0 || poolFrac < 0.88)
-    const raceProtected = this.nearRaceLine(level.index, sx, sz)
-    if (!keepPhoneWarm && !keepDesktopWarm && !this.isBreadcrumbColumn(level.index, sx, sz, now) && !raceProtected) return false
-    const key = breadcrumbSectorKey(level.index, sx, sy, sz)
-    if (at < 0) {
-      // Zero-pool-byte air/uniform sectors: park alongside tree sectors so restored columns are 100% READY with 0 worker re-bakes (#1655).
-      const prevTree = this.breadcrumbCache.get(key)
-      if (prevTree) {
-        this.breadcrumbCache.delete(key)
-        this.bumpBreadcrumbCol(prevTree.level, prevTree.sx, prevTree.sz, -1)
-        this.freeCachedEntry(prevTree)
-      }
-      const hadUniform = this.uniformBreadcrumbCache.delete(key)
-      this.uniformBreadcrumbCache.set(key, {
-        level: level.index,
-        sx,
-        sy,
-        sz,
-        at: -1,
-        size: 0,
-        word: level.top[slot],
-        high: level.high[slot],
-        touchedAt: now,
-        flushEpoch: this.flushEpoch,
-      })
-      if (!hadUniform) this.bumpBreadcrumbCol(level.index, sx, sz, 1, now)
-      level.vacate(slot)
-      this.trimUniformBreadcrumbCache()
-      return true
-    }
-    if (poolFrac > (this.compactL0Enabled ? 0.82 : 0.88)) return false
-    if (this.uniformBreadcrumbCache.delete(key)) this.bumpBreadcrumbCol(level.index, sx, sz, -1)
-    const prev = this.breadcrumbCache.get(key)
-    if (prev) {
-      this.breadcrumbCache.delete(key)
-      this.bumpBreadcrumbCol(prev.level, prev.sx, prev.sz, -1)
-      this.freeCachedEntry(prev)
-    }
-    const entry: CachedBreadcrumbSector = {
-      level: level.index,
-      sx,
-      sy,
-      sz,
-      at,
-      size: level.size[slot],
-      word: level.top[slot],
-      high: level.high[slot],
-      touchedAt: now,
-      flushEpoch: this.flushEpoch,
-    }
-    this.breadcrumbCache.set(key, entry)
-    this.bumpBreadcrumbCol(level.index, sx, sz, 1, now)
-    // The tree's words go with the parked entry, not back to the pool.
-    level.at[slot] = -1
-    level.size[slot] = 0
-    level.vacate(slot)
-    this.trimTreeBreadcrumbCache()
-    return true
-  }
-
-  private takeBreadcrumbCache(levelIndex: number, sx: number, sy: number, sz: number, now: number): CachedBreadcrumbSector | null {
-    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 2) return null
-    if (!this.breadcrumbColCounts.has(columnKey(levelIndex, sx, sz))) return null
-    const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
-    let entry = this.breadcrumbCache.get(key)
-    if (entry) {
-      this.breadcrumbCache.delete(key)
-      this.bumpBreadcrumbCol(levelIndex, sx, sz, -1)
-    } else {
-      entry = this.uniformBreadcrumbCache.get(key)
-      if (!entry) return null
-      this.uniformBreadcrumbCache.delete(key)
-      this.bumpBreadcrumbCol(levelIndex, sx, sz, -1)
-    }
-    if (now - entry.touchedAt > this.breadcrumbTtlMs()) {
-      this.freeCachedEntry(entry)
-      return null
-    }
-    return entry
-  }
-
-  /** Reclaims parked out-of-box breadcrumb GPU sectors before evicting any active in-box sector (#1617). */
-  private evictBreadcrumbCacheFor(n: number): number {
-    if (!this.breadcrumbCache.size) return -1
-    const wantCls = this.pool.slabEnabled ? this.pool.classOf(n) : -1
-    // Fast path: under slab bucketing, release a single oldest cached sector of the exact needed size class.
-    if (wantCls >= 0) {
-      for (const [key, entry] of this.breadcrumbCache) {
-        if (this.pool.slabClassAt(entry.at) !== wantCls) continue
-        this.breadcrumbCache.delete(key)
-        this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
-        if (entry.flushEpoch < this.flushEpoch) {
-          this.pool.give(entry.at, entry.size)
-        } else {
-          this.deferFree(entry.at, entry.size)
-          this.flushInternal(false)
-        }
-        const room = this.pool.take(n)
-        if (room >= 0) return room
-      }
-    }
-    // Fallback for direct allocations (`> MAX_SLAB_WORDS`) or new slab pages: release entries that immediately
-    // return words to `pool.free` first (direct allocations or last-slot slab pages).
-    let needFlush = false
-    for (const [key, entry] of this.breadcrumbCache) {
-      const cls = this.pool.slabClassAt(entry.at)
-      if (cls >= 0 && !this.pool.wouldEmptySlabPage(entry.at)) continue
-      this.breadcrumbCache.delete(key)
-      this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
-      if (entry.flushEpoch < this.flushEpoch) {
-        this.pool.give(entry.at, entry.size)
-        const room = this.pool.take(n)
-        if (room >= 0) return room
-      } else {
-        this.deferFree(entry.at, entry.size)
-        needFlush = true
-      }
-    }
-    if (needFlush) {
-      this.flushInternal(false)
-      const room = this.pool.take(n)
-      if (room >= 0) return room
-    }
-    // Multi-slot slab pages entirely held by parked breadcrumbs need multiple frees before emptying a page (#1655).
-    needFlush = false
-    let freed = 0
-    for (const [key, entry] of this.breadcrumbCache) {
-      this.breadcrumbCache.delete(key)
-      this.bumpBreadcrumbCol(entry.level, entry.sx, entry.sz, -1)
-      if (entry.flushEpoch < this.flushEpoch) {
-        this.pool.give(entry.at, entry.size)
-        if ((++freed & 7) === 0) {
-          const room = this.pool.take(n)
-          if (room >= 0) return room
-        }
-      } else {
-        this.deferFree(entry.at, entry.size)
-        needFlush = true
-        if (++freed >= 32) {
-          this.flushInternal(false)
-          needFlush = false
-          const room = this.pool.take(n)
-          if (room >= 0) return room
-        }
-      }
-    }
-    if (needFlush) this.flushInternal(false)
-    return this.pool.take(n)
   }
 
   /**
@@ -2767,9 +1730,6 @@ export class World {
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
-  /** `send`'s ms gathering columns' edits (`getReach`, `streamForColumn`) and merging them (`tidy`), for stream-probe.ts. */
-  private sentReachMs = 0
-  private sentTidyMs = 0
   update(eye: readonly [number, number, number]) {
     const now = performance.now()
     const timed = streamOn(), t0 = timed ? now : 0
@@ -2788,7 +1748,6 @@ export class World {
     const bias = this.centerBias.update(v[0], v[1], now, this.centerBiasEnabled, this.turnBurstActive || !!this.streamHint?.braking)
     this.isDrivingFast = bias.speedMps >= 10
     this.recordEyeBreadcrumbs(ex, ez, now)
-    this.pruneBreadcrumbCache(now)
     for (const level of this.levels) {
       const size = SIDE << level.index, g = level.grid, o = level.origin
       this.centerBias.sectorOffset(level.index, g[0], g[2], this.biasOffScratch)
@@ -2837,43 +1796,16 @@ export class World {
       mark(BOX_SHIFT)
       streamMoved(level.index)
       this.plan = true
-      // Each slot now belongs to one sector of the new box: park breadcrumb sectors into the hot GPU cache
-      // instead of freeing them, and instantly restore cached breadcrumb sectors on a 180-deg J-turn (#1617).
+      // Each slot now belongs to one sector of the new box: release slots whose key changed.
       for (let wy = 0; wy < g[1]; wy++) for (let wz = 0; wz < g[2]; wz++) for (let wx = 0; wx < g[0]; wx++) {
         const slot = wx + g[0] * (wz + g[2] * wy)
         const sx = ox + mod(wx - ox, g[0]), sy = oy + mod(wy - oy, g[1]), sz = oz + mod(wz - oz, g[2])
         const k = slot * 3
         const oldSx = level.key[k], oldSy = level.key[k + 1], oldSz = level.key[k + 2]
         if (oldSx === sx && oldSy === sy && oldSz === sz && level.state[slot] !== MISSING) continue
-        if (!this.parkBreadcrumb(level, slot, oldSx, oldSy, oldSz, now)) {
-          // Paged slots return directly to the arena. Their frees never go
-          // through drainFreed, which wakes blocked columns in the slab path.
-          if (this.paged && level.at[slot] >= 0 && this.poolFullKeys.size) this.wakePoolFull()
-          this.release(level, slot)
-        }
-        // An edit box kept for the brick surface belongs to the sector, not the slot (#1685): the next resident is new.
-        if (level.index === 0 && this.pendingL0EditBoxes.size && (oldSx !== sx || oldSy !== sy || oldSz !== sz)) this.pendingL0EditBoxes.delete(slot)
+        if (this.paged && level.at[slot] >= 0 && this.poolFullKeys.size) this.wakePoolFull()
+        this.release(level, slot)
         level.key[k] = sx; level.key[k + 1] = sy; level.key[k + 2] = sz
-        const cached = this.takeBreadcrumbCache(level.index, sx, sy, sz, now)
-        if (cached) {
-          level.restore(slot, cached.at, cached.size, cached.word, cached.high)
-          this.stats.breadcrumbHits++
-          if (level.index === 0 && this.onSectorReady) {
-            this.onSectorReady(sx, sy, sz, null)
-          } else if (level.index > 0 && level.index <= 2 && this.onCoarseSectorReady) {
-            this.onCoarseSectorReady(level.index, sx, sy, sz)
-          }
-        }
-      }
-      // Evict cached/merged `reach` arrays for columns left behind by this box shift; `null` keeps them lazily restorable (#544).
-      const columns = this.reach[level.index]
-      if (columns && columns.size) {
-        for (const [key, list] of columns) {
-          if (list === null) continue
-          const sx = Math.floor(key / 0x400000) - 0x200000
-          const sz = (key % 0x400000) - 0x200000
-          if (!this.inBoxXZ(level, sx, sz)) this.setReach(level.index, key, null)
-        }
       }
     }
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits()
@@ -2887,9 +1819,7 @@ export class World {
         if (due <= now) { this.holdOff.delete(k); this.lackingCols.delete(k); this.poolFullKeys.delete(k); this.evictedKeys.delete(k); woke = true }
       }
       if (this.moved.length > 0 && this.evictedKeys.size) {
-        let pendingFree = 0
-        for (let i = 0; i < this.freed.length; i++) pendingFree += this.pool.allocatedWords(this.freed[i].at, this.freed[i].size)
-        if ((this.paged?.words ?? this.pool.used) - pendingFree < this.pool.capacity * 0.85) {
+        if ((this.paged?.words ?? 0) < this.poolCapacity * 0.85) {
           for (const k of this.evictedKeys) this.holdOff.delete(k)
           this.evictedKeys.clear()
           woke = true
@@ -2925,18 +1855,14 @@ export class World {
     const hadPending = this.pendingTakeHead < this.pendingTakes.length
     if (hadPending) this.drainPendingTakes()
     const t1 = timed ? performance.now() : 0
-    this.stagedClaimedThisPlan = 0
     if (this.plan) this.replan(eye)
-    // A wrap can claim prebuilt staged rows; drain them immediately even if an earlier coarse answer
-    // drained above so freshly shifted L0 columns become READY on the exact shift frame (#1659).
-    if ((!hadPending || this.stagedClaimedThisPlan > 0) && this.pendingTakeCount) this.drainPendingTakes()
     if (this.asks.length) this.wake()
     const t2 = timed ? performance.now() : 0
     this.send()
     const t3 = timed ? performance.now() : 0
     this.flush()
     if (timed) {
-      streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0
+      streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, 0, 0)
       // Moving (over 1 m/s): how far ahead of the eye the two finest boxes are whole, metres.
       const speed = Math.hypot(v[0], v[1])
       if (speed > 10) streamAhead(this.wholeAhead(0, v[0] / speed, v[1] / speed) / 10, this.levels.length > 1 ? this.wholeAhead(1, v[0] / speed, v[1] / speed) / 10 : NaN)
@@ -2966,10 +1892,8 @@ export class World {
     this.dismissMakers('makers rest')
     this.resting = true
     this.wholeSince = 0
-    // Nothing more is made while it rests: release parked breadcrumbs and shrink the pool buffer to what is live.
-    this.clearBreadcrumbCache()
-    this.drainFreed(false)
-    if (!this.paged) this.fit(this.pool.end())
+    this.arrivals.fill(0)
+    this.fadeUntil = 1
   }
   /** Hires the makers again after they rested: what they held is fetched again from the page's held tiles. */
   private wake() {
@@ -2978,19 +1902,20 @@ export class World {
       this.paged = this.openPages()
     }
     this.resting = false
-    this.fit(this.options.poolWords)
+    this.resizePoolBuffer(this.options.poolWords)
     for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
   }
 
   /**
-   * Releases SF city sector GPU buffers, resident octree pool memory, cached reach edits, and maker
-   * Web Workers when leaving the game for Studio (#1367), keeping peak memory inside mobile WebKit
-   * jetsam budgets. Returning to SF calls `resumeFromStudio()` to re-allocate and stream cleanly.
+   * Releases SF city sector GPU buffers, resident paged brick pool memory, and maker Web Workers
+   * when leaving the game for Studio (#1367), keeping peak memory inside mobile WebKit jetsam budgets.
+   * Returning to SF calls `resumeFromStudio()` to re-allocate and stream cleanly.
    */
   releaseForStudio(): void {
     this.closePages()
     this.dropPendingTakes()
-    this.clearBreadcrumbCache()
+    this.arrivals.fill(0)
+    this.fadeUntil = 1
     this.breadcrumbs.clear()
     this.centerBias.reset()
     this.uploadRing.clear()
@@ -2999,17 +1924,10 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    this.pendingL0EditBoxes.clear()
     this.again.length = 0
     this.tries.clear()
     this.asks.length = 0
     this.rehires.length = 0
-    for (const columns of this.reach) {
-      if (!columns) continue
-      for (const [key, list] of columns) {
-        if (list !== null) this.setReach(this.reach.indexOf(columns), key, null)
-      }
-    }
     for (const level of this.levels) {
       for (let slot = 0; slot < level.state.length; slot++) this.release(level, slot)
       level.forgetAsks()
@@ -3023,11 +1941,11 @@ export class World {
     this.dismissMakers('world released for Studio')
     this.resting = true
     this.wholeSince = 0
-    if (this.paged) { this.paged = undefined; this.pool.used = 0 }
-    this.fit(0)
+    this.paged = undefined
+    this.resizePoolBuffer(0)
   }
 
-  /** Restores the octree pool buffer and maker workers after returning from Studio (#1367). */
+  /** Restores the paged brick pool buffer and maker workers after returning from Studio (#1367). */
   resumeFromStudio(): void {
     this.wake()
     this.plan = true
@@ -3044,10 +1962,9 @@ export class World {
     return out
   }
 
-  /** Terminates all maker workers and destroys GPU octree/box buffers on teardown or `device.lost` (#1495). */
+  /** Terminates all maker workers and destroys GPU brick/box buffers on teardown or `device.lost` (#1495). */
   destroy(): void {
     this.dropPendingTakes()
-    this.clearBreadcrumbCache()
     this.breadcrumbs.clear()
     this.centerBias.reset()
     this.uploadRing.destroy()
@@ -3058,7 +1975,6 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    this.pendingL0EditBoxes.clear()
     this.again.length = 0
     this.tries.clear()
     this.asks.length = 0
@@ -3075,25 +1991,17 @@ export class World {
     try { this.topBuffer.destroy() } catch { /* ignore */ }
   }
 
-  /** Called when `poolBuffer` is another buffer than it was (`fit`): whoever binds it binds it again (march.ts `rebind`). */
+  /** Called when `poolBuffer` is replaced (`releaseForStudio`/`wake`): whoever binds it binds it again (march.ts `rebind`). */
   onPoolBuffer: (() => void) | null = null
-  /**
-   * Makes the pool's buffer `words` long, rounded up to 1 MiB and never below what it holds, copying what it holds into
-   * the new one (#708): the landing's still view filled 108 MB of its 160 once whole. Only while the makers rest or as
-   * they wake, so nothing is written to the old buffer after the copy. The old buffer goes once the copy is done.
-   */
-  private fit(words: number) {
+  private resizePoolBuffer(words: number) {
     const MIB = 1 << 18
-    words = Math.ceil(Math.max(words, this.pool.end()) / MIB) * MIB
+    words = Math.ceil(Math.max(words, 64) / MIB) * MIB
     const old = this.poolBuffer
     if (words * 4 === old.size) return
     const next = this.device.createBuffer({ label: 'trees', size: words * 4, usage: old.usage })
-    const encoder = this.device.createCommandEncoder({ label: 'trees fit' })
-    encoder.copyBufferToBuffer(old, 0, next, 0, Math.min(old.size, words * 4, this.pool.end() * 4))
-    this.device.queue.submit([encoder.finish()])
     old.destroy()
     this.poolBuffer = next
-    this.pool.resize(words)
+    this.poolCapacity = Math.max(0, words - 64)
     this.stats.poolWords = words
     this.onPoolBuffer?.()
   }
@@ -3400,160 +2308,10 @@ export class World {
     return newlyLate
   }
 
-  private stagedLimits(): readonly [number, number] {
-    return [
-      this.maxStagedBytesOverride ?? (DEVICE === 'phone' ? 8 : 32) * 1024 * 1024,
-      this.maxStagedCountOverride ?? (DEVICE === 'phone' ? 96 : 384),
-    ]
-  }
-
-  /** Drops staged entries left behind the moving boxes before planning new ahead asks (#1659, #1654). */
-  private pruneStaleStaged() {
-    if (!this.staged.size) return
-    for (const [key, msg] of this.staged) {
-      const lvl = this.levels[msg.level]
-      if (!lvl) continue
-      const pad = this.compactL0Enabled
-        ? (msg.level === 0 ? 3 : 2)
-        : (msg.level === 0 ? 6 : 4)
-      const o = lvl.origin, g = lvl.grid
-      if (msg.sx < o[0] - pad || msg.sx >= o[0] + g[0] + pad || msg.sz < o[2] - pad || msg.sz >= o[2] + g[2] + pad) {
-        const old = this.unstage(key)
-        if (old) {
-          releaseBuffer(old.words.buffer)
-          releaseBuffer(old.sizes.buffer)
-        }
-      }
-    }
-  }
-
-  private stageAhead(key: number, msg: Answer) {
-    if (this.staged.has(key)) {
-      releaseBuffer(msg.words.buffer)
-      releaseBuffer(msg.sizes.buffer)
-      return
-    }
-    msg.furniture = undefined
-    this.staged.set(key, msg)
-    this.stagedBytes += msg.words.buffer.byteLength + msg.sizes.buffer.byteLength
-    const [limit, maxCount] = this.stagedLimits()
-    while (this.stagedBytes > limit || this.staged.size > maxCount) {
-      const first = this.staged.keys().next().value!
-      const old = this.unstage(first)!
-      this.stagedEvictions++
-      releaseBuffer(old.words.buffer)
-      releaseBuffer(old.sizes.buffer)
-    }
-  }
-
-  private unstage(key: number) {
-    const msg = this.staged.get(key)
-    if (msg) {
-      this.staged.delete(key)
-      this.stagedBytes -= msg.words.buffer.byteLength + msg.sizes.buffer.byteLength
-    }
-    return msg
-  }
-
-  private hasCachedBreadcrumbColumn(levelIndex: number, sx: number, sz: number, y0: number, y1: number, now: number): boolean {
-    if ((!this.breadcrumbCache.size && !this.uniformBreadcrumbCache.size) || levelIndex > 2) return false
-    const ck = columnKey(levelIndex, sx, sz)
-    const count = this.breadcrumbColCounts.get(ck) ?? 0
-    if (count < y1 - y0 + 1) return false
-    const cutoff = now - this.breadcrumbTtlMs()
-    // Verify exact Y-range coverage so a shifted cached vertical span (e.g. [-5, 2]) never masks missing sectors in [-4, 3].
-    for (let sy = y0; sy <= y1; sy++) {
-      const key = breadcrumbSectorKey(levelIndex, sx, sy, sz)
-      const entry = this.breadcrumbCache.get(key) ?? this.uniformBreadcrumbCache.get(key)
-      if (!entry || entry.touchedAt < cutoff) return false
-    }
-    return true
-  }
-
-  private planAhead(level: Level, hint: StreamHint, queuedAhead: Set<number>, maxNewAhead: number) {
-    const o = level.origin, g = level.grid, li = level.index
-    const width = li === 0 ? (this.compactL0Enabled ? 2 : 3) : li === 1 ? (this.compactL0Enabled ? 1 : 2) : 1
-    const size = (SIDE << li) / 10
-    const busy = this.jobs.aheadColumns(new Set<number>())
-    const now = performance.now()
-    const radiusM = li === 0 ? 32 : li === 1 ? 120 : 132
-    const eye = this.lastEye
-    const lead = Math.hypot(this.leadX, this.leadZ)
-    const hx = lead > 0 ? this.leadX / lead : (this.hasFrustum ? this.fFwdX : 0)
-    const hz = lead > 0 ? this.leadZ / lead : (this.hasFrustum ? this.fFwdZ : 0)
-    const hasHeading = lead > 0 || this.hasFrustum
-    for (let sz = o[2] - width; sz < o[2] + g[2] + width; sz++) {
-      for (let sx = o[0] - width; sx < o[0] + g[0] + width; sx++) {
-        if (queuedAhead.size >= maxNewAhead) return
-        if (this.inBoxXZ(level, sx, sz, 0)) continue
-        const key = columnKey(li, sx, sz)
-        if (busy.has(key) || queuedAhead.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
-        if (this.hasCachedBreadcrumbColumn(li, sx, sz, o[1], o[1] + g[1] - 1, now)) continue
-        const mx = (sx + 0.5) * size, mz = (sz + 0.5) * size
-        let weight = corridorWeight(hint, mx, mz, radiusM)
-        if (!weight && eye && hasHeading) {
-          const dx = mx - eye[0] / 10, dz = mz - eye[2] / 10
-          const along = dx * hx + dz * hz
-          const cross = Math.abs(dx * hz - dz * hx)
-          if (li === 0) {
-            if (along > 0 && cross <= Math.max(size * 1.4, along * 0.38)) weight = 0.85
-          } else {
-            const aheadDist = li === 1 ? 95 : 135
-            const pdx = mx - (eye[0] / 10 + hx * aheadDist), pdz = mz - (eye[2] / 10 + hz * aheadDist)
-            if (pdx * pdx + pdz * pdz <= (114 + size * 0.71) ** 2) weight = 0.85
-          }
-        }
-        if (!weight) continue
-        const edge = Math.max(o[0] - sx, sx - o[0] - g[0] + 1, o[2] - sz, sz - o[2] - g[2] + 1)
-        queuedAhead.add(key)
-        // Pad Y range by ±1 sector (O(1) air/earth skip in worker.ts) so hilly SF slopes do not invalidate staged columns (#1654).
-        const yPad = this.isCompactPhoneL0(level) ? 0 : 1
-        // Imminent L0 edge 1 (45 ms away) runs immediately after L1/L2 100 m skirt so neither L1 skirt nor L0 edge
-        // starves; L0 edge 2 + L1/L2 edge 1 outrank off-cone L0 side fill; deeper rows yield to side fill (#1654).
-        const rank = li === 0
-          ? (edge === 1 ? 2.55 + (1 - weight) * 0.3 : edge === 2 ? 3.15 + (1 - weight) * 0.3 : 6.2 + (edge - 3) * 0.25 + (1 - weight) * 0.5)
-          : li === 1
-            ? (edge === 1 ? 3.6 + (1 - weight) * 0.3 : 6.5 + (1 - weight) * 0.5)
-            : 4.0 + (1 - weight) * 0.3
-        this.asks.push({ level: li, sx, sz, y0: o[1] - yPad, y1: o[1] + g[1] - 1 + yPad, rank, ahead: true })
-      }
-    }
-  }
-
-  /** Pre-bakes the 1-sector outer perimeter around a compact 8×8 L0 box into `staged` so box shifts hit 0 ms cache (#1659). */
-  private planCompactL0Halo(level: Level, eye: readonly [number, number, number], lx: number, lz: number, queuedAhead: Set<number>, maxNewAhead: number) {
-    const o = level.origin, g = level.grid, size = SIDE
-    const busy = this.jobs.aheadColumns(new Set<number>())
-    const now = performance.now()
-    for (let sz = o[2] - 1; sz <= o[2] + g[2]; sz++) {
-      for (let sx = o[0] - 1; sx <= o[0] + g[0]; sx++) {
-        if (queuedAhead.size >= maxNewAhead) return
-        if (sx >= o[0] && sx < o[0] + g[0] && sz >= o[2] && sz < o[2] + g[2]) continue
-        const key = columnKey(0, sx, sz)
-        if (busy.has(key) || queuedAhead.has(key) || this.staged.has(key) || this.holdOff.has(key)) continue
-        if (this.hasCachedBreadcrumbColumn(0, sx, sz, o[1], o[1] + g[1] - 1, now)) continue
-        const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
-        const dist = Math.hypot(cx - eye[0], cz - eye[2])
-        if (dist > 360) continue
-        const inF = !this.hasFrustum || this.columnInFrustum(level, sx, sz)
-        if (!inF && dist > 300) continue
-        const far = askAway(cx, cz, eye[0], eye[2], lx, lz, size)
-        queuedAhead.add(key)
-        this.asks.push({ level: 0, sx, sz, y0: o[1], y1: o[1] + g[1] - 1, rank: 5.5 + far + (inF ? 0 : 2), ahead: true })
-      }
-    }
-  }
-
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
     this.plan = false
     this.asks.length = 0
-    this.pruneStaleStaged()
-    const [stagedLimit, stagedMaxCount] = this.stagedLimits()
-    const queuedAhead = new Set<number>()
-    const maxNewAhead = this.compactL0Enabled
-      ? (this.stagedBytes >= stagedLimit * 0.9 ? 0 : Math.max(0, stagedMaxCount - this.staged.size - this.jobs.aheadCount))
-      : Infinity
     const now = performance.now()
     for (const level of this.levels) {
       const g = level.grid, o = level.origin, size = SIDE << level.index
@@ -3591,22 +2349,6 @@ export class World {
           stale ||= state === STALE
         }
         if (y0 > y1) continue
-        if (!stale && this.staged.size) {
-          const msg = this.unstage(columnKey(level.index, sx, sz))
-          // Only unedited columns are staged. An intervening edit, a climb out of
-          // the staged Y range or a change of core always goes through the normal maker.
-          if (msg && !this.jobs.ofOldBuild(msg.id) && msg.sx === sx && msg.sz === sz &&
-              msg.y0 <= y0 && msg.y0 + msg.sizes.length > y1 && !this.getReach(level.index, sx, sz).length) {
-            for (let sy = y0; sy <= y1; sy++) level.claim(level.slot(sx, sy, sz), msg.id)
-            this.stagedHits++
-            this.stagedClaimedThisPlan++
-            // Apply pre-baked staged columns immediately on the shift frame (~0.08 ms memcpy) so newly shifted
-            // cone and skirt columns transition straight to READY without a 1-2 frame FLYING hole (#1654).
-            this.applyAnswer(msg, 0)
-            changed = true
-            continue
-          }
-        }
         // How far the column is from the eye, in this level's sectors: in-frustum/forward-cone columns first (finer levels first when moving fast), then every box fills from its middle outwards.
         const cx = (sx + 0.5) * size, cz = (sz + 0.5) * size
         const far = askAway(cx, cz, eye[0], eye[2], lx, lz, size)
@@ -3619,16 +2361,9 @@ export class World {
         const inCone30 = !!hint && level.index === 0 && (movingFast || this.hasFrustum) && alongMove >= -size * 0.5 && crossMove <= Math.max(size * 1.15, alongMove * 0.36)
         const corridor = hint && !level.index ? corridorWeight(hint, cx / 10, cz / 10, 14) : 0
         const skirt = !!hint && level.index >= 1 && level.index <= 2 && dist <= 1120 + size * 0.71
-        // While driving the ring is 14 m (#1654); the L0 band from there to 28 m that is in view from the eye now is what
-        // the late audit counts (20 m) and what a corner or a wide landscape view brings in. It ranks after the nearer
-        // 100 m skirts and ahead of side fill and the deeper pre-bakes (#1737): as side fill it came late, and ahead of every
-        // skirt it starved them (stream-late-phone.mjs).
         const viewBand = !!hint && level.index === 0 && !nearL0Ring && !inCone30 && !corridor && dist <= 280 && this.hasFrustum && inF
         const l0SideFill = !!hint && level.index === 0 && !corridor && !inCone30 && !nearL0Ring && !viewBand
         const interior = !!hint && level.index >= 1 && level.index <= 2 && !skirt
-        // A stale column keeps the stale override (columnAskRank: -1) in the band too. The band's farther columns
-        // (2.55+) interleave with the imminent L0 pre-bake (planAhead); holding all of them ahead of it took time from
-        // the skirts again at 35 ms a column (stream-late-phone.mjs).
         const rank = viewBand
           ? (stale ? -1 : 2.2 + 0.1 * Math.max(0, far))
           : l0SideFill
@@ -3638,17 +2373,15 @@ export class World {
         for (let sy = y0; sy <= y1; sy++) if (level.queue(level.slot(sx, sy, sz))) changed = true
       }
       if (changed) level.statsDirty = true
-      if (!this.paged && !this.podium && !this.frustumOnly && !this.restsWhenWhole && !this.unseen && this.isCompactPhoneL0(level)) this.planCompactL0Halo(level, eye, lx, lz, queuedAhead, maxNewAhead)
-      if (!this.paged && this.streamHint && level.index <= 2 && !this.frustumOnly) this.planAhead(level, this.streamHint, queuedAhead, maxNewAhead)
     }
     this.asks.sort((a, b) => b.rank - a.rank)
   }
 
-  private send(fromAnswer = false) {
-    for (const w of this.workers) this.sendTo(w, 2, fromAnswer)
+  private send() {
+    for (const w of this.workers) this.sendTo(w, 2)
   }
 
-  private sendTo(w: Maker, maxPerCall: number, fromAnswer = false): number {
+  private sendTo(w: Maker, maxPerCall: number): number {
     if (w.retiring) return 0
     if (this.takeBudgetMs > 0 && this.pendingTakeCount >= this.maxPendingTakes) return 0
     let dispatched = 0
@@ -3682,12 +2415,12 @@ export class World {
         const level = this.levels[ask.level]
         // Slots are marked with the id the ask will take (world-slots.ts `dispatch`); it is issued only as the ask leaves.
         const id = this.jobs.nextId
-        let any = !!ask.ahead
-        if (!ask.ahead) for (let sy = ask.y0; sy <= ask.y1; sy++) if (level.dispatch(level.slot(ask.sx, sy, ask.sz), id)) any = true
+        let any = false
+        for (let sy = ask.y0; sy <= ask.y1; sy++) if (level.dispatch(level.slot(ask.sx, sy, ask.sz), id)) any = true
         if (!any) continue
         level.statsDirty = true
         try {
-          if (this.postColumn(w, ask, level, id, fromAnswer)) dispatched++
+          if (this.postColumn(w, ask, level, id)) dispatched++
         } catch (err) {
           // Nothing this dispatch did may stay half done (#1685): its slots and its job are rolled back, the column is
           // held off as a failed one is, and this maker is asked nothing more this call.
@@ -3700,26 +2433,16 @@ export class World {
 
   /**
    * Builds and posts ask `id` for `ask`'s column to maker `w`, its slots already marked. False when nothing was posted:
-   * a look-ahead column no longer worth making, or one the far model or `unseen` already answers (published here).
+   * a column the far model or `unseen` already answers (published here).
    */
-  private postColumn(w: Maker, ask: ColumnAsk, level: Level, id: number, fromAnswer: boolean): boolean {
-    const timed = streamOn(), r0 = timed ? performance.now() : 0
-    const reach = this.getReach(ask.level, ask.sx, ask.sz)
-    const allowHalo = this.isCompactPhoneL0(level)
-    const insideBox = this.inBoxXZ(level, ask.sx, ask.sz, 0)
-    if (ask.ahead && (reach.length || (!this.streamHint && !allowHalo) || insideBox)) return false
-    if (timed) this.sentReachMs += performance.now() - r0
+  private postColumn(w: Maker, ask: ColumnAsk, level: Level, id: number): boolean {
     const size = SIDE << ask.level, f = this.fineScale
     // (the far model knows the world's cells; the sector's are the finest, #397)
     const colX0 = Math.floor((ask.sx * size) / f), colX1 = Math.ceil(((ask.sx + 1) * size) / f)
-    const colY0 = Math.floor((ask.y0 * size) / f), colY1 = Math.ceil(((ask.y1 + 1) * size) / f)
     const colZ0 = Math.floor((ask.sz * size) / f), colZ1 = Math.ceil(((ask.sz + 1) * size) / f)
-    const lod = Math.max(0, ask.level - (this.options.fine ?? 0))
-    const protectedColumn = this.paged && this.reach[ask.level]?.has(column(ask.sx, ask.sz))
-    if (!ask.ahead && !protectedColumn && reach.length === 0 && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
+    const protectedColumn = this.reach[ask.level]?.has(column(ask.sx, ask.sz)) ?? false
+    if (!protectedColumn && ((ask.level >= this.farFrom && this.farCovered?.(colX0, colZ0, colX1, colZ1)) || this.unseen?.(colX0, colZ0, colX1, colZ1))) {
       // Past the far model's handover where verified far-model ground is already resident: skip fetching redundant coarse tiles.
-      // Gate on `reach.length === 0` (not filtered `edits.length === 0`) because `farModel.edited(edit.box)` discards the
-      // entire padded union box in the far shader, so intervening or vertically adjacent columns in `reach` must still draw.
       for (let sy = ask.y0; sy <= ask.y1; sy++) {
         const slot = level.slot(ask.sx, sy, ask.sz)
         if (!level.awaits(slot, id)) continue
@@ -3731,34 +2454,22 @@ export class World {
       level.dirty = true
       return false
     }
-    if (reach.length > 0 && this.shouldTidy(reach)) {
-      const m0 = timed ? performance.now() : 0
-      if (this.tidyOnMakers) this.tidyAway(reach, ask.level, ask.sx, ask.sz, w)
-      else if (!fromAnswer) this.tidy(reach, ask.level, ask.sx, ask.sz)
-      if (timed) this.sentTidyMs += performance.now() - m0
-    }
-    // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
-    const c0 = timed ? performance.now() : 0
-    const pad = this.surfaceReach(ask.level)
-    const { words: edits, heights } = this.columnEdits(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod, pad)
-    if (timed) this.sentReachMs += performance.now() - c0
-    const padYDown = !this.paged && this.streamHint && ask.level === 0 && !ask.ahead && reach.length === 0 && ask.y0 === level.origin[1] ? 1 : 0
-    const sendY0 = ask.y0 - padYDown
+    const edits = new Int32Array(0)
+    const heights = new Int32Array(0)
     const askId = this.jobs.issue()
-    if (ask.ahead) this.jobs.addAhead(askId, columnKey(ask.level, ask.sx, ask.sz))
     beginJob(w, askId, { level: ask.level, sx: ask.sx, sz: ask.sz }, performance.now())
     streamAsk()
-    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: sendY0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks, brickmap: this.options.brickmap, paged: !!this.paged } satisfies Ask, [edits.buffer, heights.buffer])
+    w.worker.postMessage({ id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1, edits, heights, fine: this.options.fine, bricks: this.options.bricks, paged: true } satisfies Ask, [edits.buffer, heights.buffer])
     return true
   }
 
-  /** Rolls back dispatch `id` of `ask` to maker `w` after it threw (a merge that trapped, a message that cannot be posted). */
+  /** Rolls back dispatch `id` of `ask` to maker `w` after it threw. */
   private failDispatch(w: Maker, ask: ColumnAsk, level: Level, id: number, err: unknown) {
     for (let sy = ask.y0; sy <= ask.y1; sy++) level.undispatch(level.slot(ask.sx, sy, ask.sz), id)
     level.statsDirty = true
     // Recorded before `postMessage` threw: the maker never got it, so it owes nothing.
-    if (settleJob(w, id)) this.jobs.forgetAhead(id)
-    if (!ask.ahead) this.holdColumn(ask)
+    settleJob(w, id)
+    this.holdColumn(ask)
     const message = err instanceof Error ? err.message : String(err)
     this.stats.lastFailure = { cause: 'failed', message: `dispatch: ${message.slice(0, 380)}`, level: ask.level, sx: ask.sx, sz: ask.sz }
     this.plan = true
@@ -3785,97 +2496,6 @@ export class World {
       if (d < least) least = d
     }
     return least
-  }
-
-  /** Whether `reach` has enough row edits or row words to merit a `tidy()` pass. */
-  private shouldTidy(reach: readonly Edit[]): boolean {
-    if (reach.length < 2) return false
-    let rowCount = 0, rowWords = 0
-    for (let i = 0; i < reach.length; i++) {
-      const tag = reach[i].words[0]
-      if (tag === 1 || tag === 2) { rowCount++; rowWords += reach[i].words.length }
-    }
-    return rowCount >= 4 || (rowCount >= 2 && rowWords >= 32_000)
-  }
-
-  /** The column `sx, sz` of box `level` in the world's cells, and the coarseness `merge` takes it at (#397). */
-  private tidyColumn(level: number, sx: number, sz: number) {
-    const size = SIDE << level, f = this.fineScale
-    return { lod: Math.max(0, level - (this.options.fine ?? 0)), x0: Math.floor((sx * size) / f), x1: Math.ceil(((sx + 1) * size) / f), z0: Math.floor((sz * size) / f), z1: Math.ceil(((sz + 1) * size) / f) }
-  }
-
-  /** A column's edits made fewer on this thread (tidy.ts `planTidy`, the page's own core's `merge`): tests, and with `tidyOnMakers` off. */
-  private tidy(reach: Edit[], level: number, sx: number, sz: number) {
-    const { lod, x0, x1, z0, z1 } = this.tidyColumn(level, sx, sz)
-    const plan = planTidy(reach, (edits) => this.options.merge(edits, lod, x0, x1, z0, z1), maxMergeWordsOf(DEVICE))
-    if (plan) this.adoptTidy(reach, level, column(sx, sz), plan.out, plan.created)
-  }
-
-  /**
-   * A column's edits made fewer by a maker (#704), off the page's thread: the column is asked for unmerged meanwhile
-   * (merging changes no cell), and the merged list replaces `reach`'s when it comes back (`tidied`), if the edits it
-   * was made from are still the list's first. One column is merged at a time. The maker least busy, other than `not`
-   * (the one the column itself is about to be asked of) where there is another, takes it.
-   */
-  private tidyAway(reach: Edit[], level: number, sx: number, sz: number, not: Maker) {
-    const key = column(sx, sz), going = (this.tidying[level] ??= new Set())
-    if (going.has(key) || this.reach[level]?.get(key) !== reach) return
-    let target: Maker | null = null
-    for (const w of this.workers) {
-      if (w.retiring) continue
-      const load = w.busy + w.pillarIds.size + (w === not ? 0.5 : 0)
-      if (!target || load < target.busy + target.pillarIds.size + (target === not ? 0.5 : 0)) target = w
-    }
-    if (!target) return
-    const { lod, x0, x1, z0, z1 } = this.tidyColumn(level, sx, sz)
-    const words = stream(reach) as Int32Array<ArrayBuffer>, ends = new Int32Array(reach.length), boxes = new Int32Array(reach.length * 6)
-    let at = 0
-    for (let i = 0; i < reach.length; i++) { at += reach[i].words.length; ends[i] = at; boxes.set(reach[i].box, i * 6) }
-    const id = this.nextPillarId++
-    going.add(key)
-    target.pillarIds.add(id)
-    this.tidyPending.set(id, { level, key, list: reach, snap: reach.slice(), maker: target })
-    this.stats.tidiesAway++
-    target.worker.postMessage({ kind: 'tidy', id, lod, x0, x1, z0, z1, maxWords: maxMergeWordsOf(DEVICE), words, ends, boxes } satisfies TidyAsk, [words.buffer, ends.buffer, boxes.buffer])
-  }
-
-  /** A maker's merged column (`tidyAway`): kept where the column's list still starts with the edits it was made from. */
-  private tidied(answer: TidyAnswer) {
-    const p = this.tidyPending.get(answer.id)
-    if (!p) return
-    this.tidyPending.delete(answer.id)
-    this.tidying[p.level]?.delete(p.key)
-    const merged = answer.merged ?? []
-    const list = this.reach[p.level]?.get(p.key)
-    let same = !answer.failed && !!answer.order && list === p.list && list.length >= p.snap.length
-    for (let i = 0; same && i < p.snap.length; i++) if (list![i] !== p.snap[i]) same = false
-    if (!same || !answer.order || !list) { for (const m of merged) releaseBuffer(m.buffer); this.stats.tidiesDropped++; return }
-    const created: Edit[] = merged.map((m, k) => ({ words: m, box: [answer.boxes![k * 6], answer.boxes![k * 6 + 1], answer.boxes![k * 6 + 2], answer.boxes![k * 6 + 3], answer.boxes![k * 6 + 4], answer.boxes![k * 6 + 5]] }))
-    const out = Array.from(answer.order, (o) => (o >= 0 ? p.snap[o] : created[-1 - o]))
-    for (let i = p.snap.length; i < list.length; i++) out.push(list[i])
-    this.adoptTidy(list, p.level, p.key, out, created)
-    this.stats.tidiesKept++
-  }
-
-  /** A column's list `reach` becomes `out` (in place: it is the one `reach` holds), `created` being every edit the merge made. */
-  private adoptTidy(reach: Edit[], level: number, key: number, out: Edit[], created: Edit[]) {
-    for (const m of created) mergedEdits.add(m)
-    const keepOut = new Set(out)
-    releaseMerged(reach, keepOut)
-    releaseMerged(created, keepOut)
-    reach.length = 0
-    reach.push(...out)
-    // Sync tracked owned-merged byte size for this cached reach column and enforce `maxReachBytes` (#544).
-    const columns = this.reach[level]
-    if (columns && columns.get(key) === reach) {
-      const sizes = this.reachSizes[level] ??= new Map()
-      const prev = sizes.get(key) ?? 0
-      const next = ownedReachBytes(reach)
-      if (next > 0) sizes.set(key, next)
-      else sizes.delete(key)
-      this.reachBytes += next - prev
-      if (this.reachBytes > this.maxReachBytes) this.trimReach(level, key)
-    }
   }
 
   // A rejected transaction has retained its old root. Only a cold rim
@@ -3909,175 +2529,6 @@ export class World {
       }
     }
     return false
-  }
-
-  /**
-   * Coalescing outer-rim eviction when `pool.take(n)` fails (#543).
-   * Plans a minimal contiguous window of `(free runs U strictly lower-priority resident victims)` >= `need` before
-   * mutating anything, flushes `topBuffer` before returning freed ranges to `this.pool`, and holds off evicted columns
-   * afterwards (in `holdOff`/`evictedKeys`, never `poolFullKeys`) so same-frame frees never re-queue them and thrash.
-   * Returns the allocated pool offset, or -1 if unfeasible.
-   */
-  private evictFor(n: number, incomingLevel: Level, incomingSlot: number, sx: number, sy: number, sz: number, incomingStale: boolean): number {
-    const need = (n + 63) & ~63
-    if (need > this.pool.capacity) return -1
-    const distOf = (lvl: Level, x: number, y: number, z: number) => {
-      const o = lvl.origin, g = lvl.grid
-      const hx = (g[0] - 1) * 0.5 || 1, hy = (g[1] - 1) * 0.5 || 1, hz = (g[2] - 1) * 0.5 || 1
-      return Math.max(Math.abs(x - o[0] - hx) / hx, Math.abs(y - o[1] - hy) / hy, Math.abs(z - o[2] - hz) / hz)
-    }
-    const now = performance.now()
-    const incomingDist = distOf(incomingLevel, sx, sy, sz)
-    const incomingRim = isRim(incomingLevel, sx, sy, sz)
-    interface Cand { level: Level; slot: number; sx: number; sz: number; at: number; size: number; dist: number; rim: boolean; stale: boolean; own: boolean; breadcrumb: boolean }
-    const cands: Cand[] = []
-    if (incomingLevel.at[incomingSlot] >= 0) {
-      cands.push({
-        level: incomingLevel, slot: incomingSlot, sx, sz,
-        at: incomingLevel.at[incomingSlot], size: this.pool.allocatedWords(incomingLevel.at[incomingSlot], incomingLevel.size[incomingSlot]),
-        dist: Infinity, rim: true, stale: false, own: true, breadcrumb: false,
-      })
-    }
-    const targetSlabClass = this.pool.slabEnabled && need <= MAX_SLAB_WORDS ? this.pool.classOf(need) : -1
-    let bestSlabVictim: Cand | null = null
-    let bestSlabScore = Infinity
-    const maxLevelForSlab = Math.max(0, this.levels.length - 1)
-    for (const lvl of this.levels) {
-      // Never evict a finer level on behalf of a coarser level, and keep the coarsest fallback box whole when multiple levels exist.
-      if (lvl.index < incomingLevel.index) continue
-      if (this.levels.length > 1 && lvl.index === this.levels.length - 1) continue
-      const state = lvl.state, atArr = lvl.at, sizeArr = lvl.size, keyArr = lvl.key
-      for (let s = 0; s < state.length; s++) {
-        const st = state[s]
-        if ((st !== READY && st !== STALE) || atArr[s] < 0) continue
-        const k = s * 3, vx = keyArr[k], vy = keyArr[k + 1], vz = keyArr[k + 2]
-        if (lvl === incomingLevel && vx === sx && vz === sz) continue
-        if (this.protectedColumn(lvl.index, vx, vz)) {
-          // In a nearly exhausted pool only speculative, unboosted side
-          // streets may yield to the current route. Preserve the entire skirt.
-          if (lvl.index || this.pool.used < 0.9 * this.pool.capacity || incomingLevel.index ||
-              !this.protectedColumn(0, sx, sz) ||
-              corridorWeight(this.streamHint!, (vx + 0.5) * SIDE / 10, (vz + 0.5) * SIDE / 10, 16) >= 0.75) continue
-        }
-        const vDist = distOf(lvl, vx, vy, vz), vRim = isRim(lvl, vx, vy, vz)
-        const coarser = lvl.index > incomingLevel.index
-        const eligible =
-          (coarser && vRim) ||
-          vDist > incomingDist + 0.01 ||
-          (vRim && !incomingRim) ||
-          (incomingStale && vRim && st === READY)
-        if (!eligible) continue
-        const isCrumb = this.isBreadcrumbColumn(lvl.index, vx, vz, now)
-        const allocWords = this.pool.allocatedWords(atArr[s], sizeArr[s])
-        const cand: Cand = { level: lvl, slot: s, sx: vx, sz: vz, at: atArr[s], size: allocWords, dist: vDist, rim: vRim, stale: st === STALE, own: false, breadcrumb: isCrumb }
-        if (targetSlabClass >= 0 && this.pool.slabClassAt(atArr[s]) === targetSlabClass) {
-          const score = (isCrumb ? 5000 : 0) + (vRim ? 0 : 1000) + (st === STALE ? 500 : 0) + (maxLevelForSlab - lvl.index) * 200 - vDist * 100
-          if (score < bestSlabScore) { bestSlabScore = score; bestSlabVictim = cand }
-        }
-        cands.push(cand)
-      }
-    }
-    // O(1) single-slot slab eviction fast path: evict 1 lowest-priority same-class victim instead of searching contiguous chains (#1617).
-    if (bestSlabVictim) {
-      const c = bestSlabVictim
-      this.dropTree(c.level, c.slot)
-      c.level.show(c.slot, 0, 0)
-      c.level.vacate(c.slot)
-      this.flushInternal(false)
-      const room = this.pool.take(n)
-      if (room >= 0) {
-        const key = columnKey(c.level.index, c.sx, c.sz)
-        this.poolFullKeys.delete(key)
-        this.evictedKeys.add(key)
-        this.holdOff.set(key, now + 2000)
-        return room
-      }
-    }
-    if (!cands.length || (cands.length === 1 && cands[0].own)) return -1
-    interface Span { at: number; size: number; cand: Cand | null }
-    const free = this.pool.freeRuns()
-    // Chain eviction only includes direct allocations (`slabClassAt < 0`) alongside `freeRuns()`:
-    // freeing individual slots inside a multi-slot slab page returns them to that page's `freeStack`,
-    // never to `pool.free`, so chaining partial slab slots would evict sectors without freeing contiguous room (#1617).
-    const spans: Span[] = []
-    for (let i = 0; i < free.length; i++) spans.push({ at: free[i].at, size: free[i].size, cand: null })
-    for (let i = 0; i < cands.length; i++) {
-      const c = cands[i]
-      if (this.pool.slabClassAt(c.at) < 0) spans.push({ at: c.at, size: c.size, cand: c })
-    }
-    if (spans.length === free.length) return -1
-    spans.sort((a, b) => a.at - b.at)
-
-    const MAX_VICTIMS = 16
-    const maxLevel = Math.max(0, this.levels.length - 1)
-    let bestScore = Infinity
-    let bestL = -1, bestR = -1
-    for (let start = 0; start < spans.length;) {
-      let end = start + 1
-      let chainEnd = spans[start].at + spans[start].size
-      while (end < spans.length && spans[end].at === chainEnd) {
-        chainEnd += spans[end].size
-        end++
-      }
-      if (chainEnd - spans[start].at >= need) {
-        // Minimal sliding window inside this contiguous chain.
-        let l = start, sum = 0, victims = 0, nonRim = 0, stale = 0, crumbs = 0
-        for (let r = start; r < end; r++) {
-          sum += spans[r].size
-          const rc = spans[r].cand
-          if (rc && !rc.own) { victims++; if (!rc.rim) nonRim++; if (rc.stale) stale++; if (rc.breadcrumb) crumbs++ }
-          while (l <= r && sum - spans[l].size >= need) {
-            sum -= spans[l].size
-            const lc = spans[l].cand
-            if (lc && !lc.own) { victims--; if (!lc.rim) nonRim--; if (lc.stale) stale--; if (lc.breadcrumb) crumbs-- }
-            l++
-          }
-          if (sum >= need && victims > 0 && victims <= MAX_VICTIMS) {
-            let minDist = Infinity, minLevel = maxLevel
-            for (let k = l; k <= r; k++) {
-              const c = spans[k].cand
-              if (c && !c.own) {
-                if (c.dist < minDist) minDist = c.dist
-                if (c.level.index < minLevel) minLevel = c.level.index
-              }
-            }
-            const score = crumbs * 5000 + nonRim * 1000 + stale * 500 + (maxLevel - minLevel) * 200 + victims * 10 - (Number.isFinite(minDist) ? minDist * 100 : 0)
-            if (score < bestScore) { bestScore = score; bestL = l; bestR = r }
-          }
-        }
-      }
-      start = end
-    }
-    if (bestL < 0) return -1
-
-    const evicted: number[] = []
-    for (let k = bestL; k <= bestR; k++) {
-      const c = spans[k].cand
-      if (!c) continue
-      if (c.level.at[c.slot] < 0) continue
-      this.dropTree(c.level, c.slot)
-      c.level.show(c.slot, 0, 0)
-      // The incoming slot's own old tree makes room for its new one; it stays waiting on its answer.
-      if (!c.own) {
-        c.level.vacate(c.slot)
-        evicted.push(columnKey(c.level.index, c.sx, c.sz))
-      }
-    }
-    // Flush `topBuffer` and return evicted ranges to `pool` without waking `poolFullKeys` (space is consumed right below).
-    this.flushInternal(false)
-    const room = this.pool.take(n)
-    // Hold off evicted victim columns ONLY in `holdOff`/`evictedKeys` (not `poolFullKeys`) so same-frame deferred frees
-    // (such as a `STALE_FLYING` slot's own old tree) never immediately re-queue evicted rim columns and thrash (#543).
-    if (evicted.length) {
-      const until = performance.now() + 2000
-      for (let i = 0; i < evicted.length; i++) {
-        const key = evicted[i]
-        this.poolFullKeys.delete(key)
-        this.evictedKeys.add(key)
-        this.holdOff.set(key, until)
-      }
-    }
-    return room
   }
 
   /** A worker's answer: keep each sector that is still wanted. */
@@ -4191,50 +2642,6 @@ export class World {
     return drained
   }
 
-  /**
-   * Finds `n` words in the pool for the tree of `slot` (sector `sx, sy, sz` of `level`), freeing what it must in order:
-   * parked breadcrumbs, frees waiting on a flush, the slot's own old tree, then outer-rim sectors (`evictFor`). The
-   * offset, or -1 when the pool cannot hold it. Publishes nothing: the caller attaches the tree and publishes.
-   */
-  private allocate(n: number, level: Level, slot: number, sx: number, sy: number, sz: number, incomingStale: boolean): number {
-    let room = this.pool.take(n)
-    if (room < 0 && this.breadcrumbCache.size > 0) {
-      room = this.evictBreadcrumbCacheFor(n)
-    }
-    if (room < 0 && this.freed.length > 0) {
-      level.dirty = true
-      this.flush()
-      this.tookFlushes++
-      room = this.pool.take(n)
-    }
-    if (room < 0 && level.at[slot] >= 0 && this.pool.canTakeAfterGiving(n, level.at[slot], level.size[slot])) {
-      // Safely detach this slot's own old tree from `topBuffer` before returning its pool range (#543).
-      this.dropTree(level, slot)
-      level.show(slot, 0, 0)
-      this.flushInternal(false)
-      this.tookFlushes++
-      room = this.pool.take(n)
-    }
-    if (room < 0) {
-      mark(POOL_EVICT)
-      this.tookEvicts++
-      room = this.evictFor(n, level, slot, sx, sy, sz, incomingStale)
-    }
-    return room
-  }
-
-  /** Tells the brick surface a finest-box sector was made, with the box of edits it was remade for, if any. */
-  private sectorMade(level: Level, slot: number, sx: number, sy: number, sz: number, always: boolean) {
-    if (level.index > 0) {
-      if (level.index <= 2 && always) this.onCoarseSectorReady?.(level.index, sx, sy, sz)
-      return
-    }
-    if (!this.onSectorReady && !this.paged) return
-    const eb = this.pendingL0EditBoxes.get(slot) ?? null
-    if (eb) this.pendingL0EditBoxes.delete(slot)
-    if (eb || always) this.onSectorReady?.(sx, sy, sz, eb)
-  }
-
   private take(answer: Answer) {
     mark(TILE_SWAP)
     this.tookWords = 0; this.tookEvicts = 0; this.tookFlushes = 0
@@ -4244,7 +2651,7 @@ export class World {
     this.errorLosses = 0
     if (!this.paged && this.failTries.size) this.failTries.delete(colKey)
     if (this.holdOff.size) { this.holdOff.delete(colKey); this.lackingCols.delete(colKey); this.poolFullKeys.delete(colKey); this.evictedKeys.delete(colKey) }
-    let at = 0, hadFull = false
+    let at = 0
     this.stats.makeMs += answer.ms
     this.stats.refused += answer.refused
     this.stats.boxes[answer.level].ms += answer.ms
@@ -4269,76 +2676,11 @@ export class World {
       this.holdOff.set(colKey, due)
       return
     }
-    // Only allow vertical-halo parking when this reply is still valid and actively awaited by at least one
-    // in-box slot (prevents stale/post-swap replies from leaking back into breadcrumb caches, #1654).
-    let allowVerticalHalo = false
-    if (
-      this.streamHint
-      && answer.level === 0
-      && !answer.lacking
-      && this.maxBreadcrumbCache > 0
-      && !this.jobs.ofOldBuild(answer.id)
-      && this.inBoxXZ(level, answer.sx, answer.sz, 0)
-      && !this.getReach(0, answer.sx, answer.sz).length
-    ) {
-      for (let i = 0; i < answer.sizes.length; i++) {
-        const sy = answer.y0 + i
-        if (!level.holds(answer.sx, sy, answer.sz)) continue
-        if (level.awaits(level.slot(answer.sx, sy, answer.sz), answer.id)) {
-          allowVerticalHalo = true
-          break
-        }
-      }
-    }
-    const haloLo = level.origin[1] - 1
-    const haloHi = level.origin[1] + level.grid[1]
     for (let i = 0; i < answer.sizes.length; i++) {
       const n = answer.sizes[i], sy = answer.y0 + i, from = at
       at += n
       this.stats.made++
-      if (!level.holds(answer.sx, sy, answer.sz)) {
-        // Park deliberately padded adjacent vertical halo sectors (y0-1 / y1+1) from valid unedited replies
-        // into the breadcrumb cache so downhill/uphill `oy` shifts restore at 0 ms (#1654).
-        if (allowVerticalHalo && (sy === haloLo || sy === haloHi)) {
-          const nowPark = performance.now()
-          const key = breadcrumbSectorKey(0, answer.sx, sy, answer.sz)
-          if (n <= 1) {
-            const kind = n === 1 ? answer.words[from] & 0xffff : 0
-            const word = kind ? (UNIFORM | answer.words[from]) >>> 0 : 0
-            const high = kind ? SIDE : 0
-            const prevTree = this.breadcrumbCache.get(key)
-            if (prevTree) {
-              this.breadcrumbCache.delete(key)
-              this.bumpBreadcrumbCol(prevTree.level, prevTree.sx, prevTree.sz, -1)
-              this.freeCachedEntry(prevTree)
-            }
-            const hadUniform = this.uniformBreadcrumbCache.delete(key)
-            this.uniformBreadcrumbCache.set(key, { level: 0, sx: answer.sx, sy, sz: answer.sz, at: -1, size: 0, word, high, touchedAt: nowPark, flushEpoch: this.flushEpoch })
-            if (!hadUniform) this.bumpBreadcrumbCol(0, answer.sx, answer.sz, 1, nowPark)
-            this.trimUniformBreadcrumbCache()
-          } else if (this.pool.used / Math.max(1, this.pool.capacity) < (this.compactL0Enabled ? 0.85 : 0.94)) {
-            let room = this.pool.take(n)
-            if (room < 0) room = this.evictBreadcrumbCacheFor(n)
-            if (room >= 0) {
-              const uploaded = this.uploadRing.stage(this.poolBuffer, room, answer.words, from, n)
-              this.uploadBytes += uploaded
-              this.frameUploadBytes += uploaded
-              const high = (((answer.words[from + 2] >>> 24) & 15) + 1) * 4
-              if (this.uniformBreadcrumbCache.delete(key)) this.bumpBreadcrumbCol(0, answer.sx, answer.sz, -1)
-              const prevTree = this.breadcrumbCache.get(key)
-              if (prevTree) {
-                this.breadcrumbCache.delete(key)
-                this.bumpBreadcrumbCol(prevTree.level, prevTree.sx, prevTree.sz, -1)
-                this.freeCachedEntry(prevTree)
-              }
-              this.breadcrumbCache.set(key, { level: 0, sx: answer.sx, sy, sz: answer.sz, at: room, size: n, word: room, high, touchedAt: nowPark, flushEpoch: this.flushEpoch })
-              this.bumpBreadcrumbCol(0, answer.sx, answer.sz, 1, nowPark)
-              this.trimTreeBreadcrumbCache()
-            }
-          }
-        }
-        continue
-      }
+      if (!level.holds(answer.sx, sy, answer.sz)) continue
       const slot = level.slot(answer.sx, sy, answer.sz)
       // Asked for again since (an edit reached it while it was being made, or the world became another): this answer is of what it was.
       if (!level.awaits(slot, answer.id)) continue
@@ -4352,41 +2694,26 @@ export class World {
         this.paged.seed(level, answer.sx, sy, answer.sz, answer.id, answer.words.slice(from, from + n), provisional)
         continue
       }
+      // Headless mock-device tests omit `pagedCore`: stage mock words through `uploadRing`
+      // so upload accounting and stream simulations see real uploaded bytes.
       if (n <= 1) {
-        // Air (no words) or all one kind (one word): nothing in the pool.
         this.dropTree(level, slot)
-        // A uniform sector of kind 0 is air, and its word would be UNREADY's (#1616).
         const kind = n === 1 ? answer.words[from] & 0xffff : 0
         level.publish(slot, kind ? (UNIFORM | answer.words[from]) >>> 0 : 0, kind ? SIDE : 0, provisional)
-        // An air sector says so only where an edit changed it; a uniform one always does (as before #1685).
-        this.sectorMade(level, slot, answer.sx, sy, answer.sz, n === 1)
-        continue
+      } else {
+        const uploaded = this.uploadRing.stage(this.poolBuffer, 0, answer.words, from, n)
+        this.uploadBytes += uploaded
+        this.frameUploadBytes += uploaded
+        this.tookWords += n
+        level.at[slot] = 0
+        level.size[slot] = n
+        level.publish(slot, 0, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4, provisional)
       }
-      const room = this.allocate(n, level, slot, answer.sx, sy, answer.sz, state === STALE_FLYING)
-      if (room < 0) {
-        this.stats.full++
-        level.abandon(slot)
-        hadFull = true
-        continue
-      }
-      // Attach the tree, upload its words, then publish the slot (allocation apart from publication, #1685).
-      if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
-      level.at[slot] = room
-      level.size[slot] = n
-      const uploaded = this.uploadRing.stage(this.poolBuffer, room, answer.words, from, n)
-      this.uploadBytes += uploaded
-      this.frameUploadBytes += uploaded
-      this.tookWords += n
-      // The root says which is the highest leaf that holds anything (tree.rs).
-      level.publish(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4, provisional)
-      this.sectorMade(level, slot, answer.sx, sy, answer.sz, true)
+      if (level.index === 0 && n > 0) this.onSectorReady?.(answer.sx, sy, answer.sz, null)
+      else if (level.index > 0 && level.index <= 2 && n > 0) this.onCoarseSectorReady?.(level.index, answer.sx, sy, answer.sz)
     }
     level.dirty = true
     level.statsDirty = true
-    if (hadFull) {
-      this.poolFullKeys.add(colKey)
-      this.holdOff.set(colKey, performance.now() + 2000)
-    }
     if (answer.lacking) {
       this.stats.lacking++
       const n = (this.tries.get(colKey) ?? 0) + 1
@@ -4395,7 +2722,7 @@ export class World {
     } else if (this.tries.size) this.tries.delete(colKey)
     // A sector changed while it was being made is wanted again. Only re-plan when `asks` is empty or a STALE slot exists;
     // scanning for skipped/held-off MISSING slots on every answer otherwise triggers a full 9-level `replan()` every frame (#1654).
-    if (!hadFull && !this.plan) {
+    if (!this.plan) {
       const st = level.state
       const needMissing = this.asks.length === 0
       for (let i = 0; i < st.length; i++) {
@@ -4405,16 +2732,13 @@ export class World {
     }
   }
 
-  /** Writes each changed box to the GPU, works out how much of it is whole, and returns deferred pool frees (#330). */
-  flush() { this.flushInternal(true) }
-
-  private flushInternal(wakePoolFull: boolean) {
+  /** Writes each changed box to the GPU and works out how much of it is whole. */
+  flush() {
     const replyStart = this.paged?.hasReactions ? performance.now() : undefined
     if (this.paged) {
       const bytes = this.paged.flush(this.uploadRing, this.poolBuffer, Math.floor(this.uploadBudgetBytes / 4), this.pageHooks)
       this.uploadBytes += bytes
       this.frameUploadBytes += bytes
-      this.pool.used = this.paged.words
     }
     // Submit coalesced staging ring copies into `poolBuffer` BEFORE `topBuffer` publishes new offsets (#1617).
     this.uploadRing.flush(this.poolBuffer)
@@ -4463,13 +2787,11 @@ export class World {
       if (level.isWhole) wholeLevels++
     }
     this.paged?.syncPrediction(this.device, this.levels, this.levelOffsets, this.poolBuffer, this.topBuffer, flushedLevels)
-    this.flushEpoch++
-    this.drainFreed(wakePoolFull)
     this.stats.ready = ready
     this.stats.wanted = wanted
     this.stats.stale = stale
     this.stats.flying = flying
-    this.stats.poolUsed = this.pool.used
+    this.stats.poolUsed = this.paged?.words ?? 0
     this.stats.wholeLevels = wholeLevels
     if (replyStart !== undefined) noteBusy('edit', 'worker reply', replyStart, performance.now())
   }

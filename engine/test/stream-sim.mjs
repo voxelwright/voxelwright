@@ -190,7 +190,7 @@ export async function simulateStream({ line = null, track = null, speed = 40, fp
     return {
       lateSectors: world.stats.lateSectorInFrustum - lateBefore, late, auditArmed: audit ? Math.round((armed / Math.max(1, frames)) * 100) / 100 : 0,
       skirts: audit ? { missingSectorFrames: skirtMissing, framesWithHoles: skirtFrames, longestColumnFrames: skirtRunMax } : null, grid0: [...world.levels[0].grid],
-      stagedHits: world.stagedHits, speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
+      speed, fps, seconds, workers, makeMs, lead, askOnAnswer,
       asks: asked - settledAsked, asksPerS: r1((asked - settledAsked) / seconds), boxMoves,
       /** The makers' ms asked for a second of the run, as makers kept busy; over `workers` the stream cannot keep up. */
       makersBusy: Math.round(((makeTotal - settledMake) / (seconds * 1000)) * 100) / 100,

@@ -16,16 +16,25 @@ import { pieces, type Piece } from '../page/pieces.ts'
 import { boxes as boxEdit, rows, stream, type Edit } from '../page/edits.ts'
 import { read } from '../page/told.ts'
 import { World } from '../page/world.ts'
-import { open } from '../page/bay.ts'
+import { compiledCore, open } from '../page/bay.ts'
+import { confirmPatch } from '../page/paged-bricks.ts'
 import type { Answer, Ask } from '../page/mover.ts'
 import { sceneOf, type Scene } from './scene.ts'
 
 /** How the core pulls things down, cells a second each second (bodies.rs `G`). */
 export const G = 98
 
+/** True once every sector slot and every pending paged brick edit has landed on the GPU (`#1876`). */
+export function stageWorldSettled(world: Pick<World, 'stats' | 'paged'>): boolean {
+  return world.stats.wanted === 0 && world.stats.stale === 0 && !world.paged?.pendingEdits
+}
+
 import type { CoreSubset } from '../page/core-abi.d.ts'
 
-export type Core = CoreSubset<'ground_at' | 'world_kind' | 'edits_room' | 'merge_rows' | 'merged_words'>
+export type Core = CoreSubset<
+  'ground_at' | 'world_kind' | 'edits_room' | 'merge_rows' | 'merged_words',
+  'paged_room' | 'paged_confirm'
+>
 
 /** What is under a place on the picture: how far off (cells), where, and of what. */
 export interface Met { t: number; at: [number, number, number]; material: number; colour: number }
@@ -96,11 +105,14 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
   const fail = (e: unknown) => { stopped = true; console.error(e); failed(e) }
   let stopped = false, resting = false, begun = false
 
+  const coreUrl = new URL('../page/core.wasm', import.meta.url).href
   const [gpu, scene, core] = await Promise.all([
     openGpu(),
     fetch(query.get('scene') ?? unsaid).then(async (r) => { if (!r.ok) throw new Error(`the scene could not be read: ${r.status}`); return sceneOf(await r.json()) }),
-    open<Core>(new URL('../page/core.wasm', import.meta.url).href),
+    open<Core>(coreUrl),
   ])
+  const pagedCore = await compiledCore(coreUrl)
+  if (!pagedCore) throw new Error('Paged stage requires a compiled core.wasm module')
   const { device } = gpu
   void device.lost.then((info) => fail(new Error(`the GPU was lost: ${info.message || info.reason}`)))
   const context = canvas.getContext('webgpu')!
@@ -121,11 +133,15 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
   const poolMb = Math.min(Number(query.get('pool') ?? 64), Math.floor(room / (1 << 20)))
   const world = new World(device, {
     merge,
+    pagedCore,
     grid: numbers('grid', [8, 8, 8]) as [number, number, number],
     levels: Number(query.get('levels') ?? 6),
     poolWords: (poolMb << 20) / 4,
     workers: Number(query.get('workers') ?? Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 2))),
   })
+  world.onPagePatch = (patch, damage) => {
+    if (confirmPatch(core, patch, damage) !== 1) throw new Error('Invalid confirmed brick patch')
+  }
   // The scene's own cells are there before the first sector is made: nothing is made twice.
   const sceneEdits: Edit[] = scene.edits.map((e) => ({ words: Int32Array.from(e.edit), box: e.box }))
   for (const edit of sceneEdits) world.edit(edit)
@@ -224,7 +240,7 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
     // The boxes of the world lie round the scene's middle, not round the eye: what the scene is about is always in
     // the finest cells, and nothing is made again as the eye moves.
     world.update(scene.centre)
-    const whole = world.stats.wanted === 0 && world.stats.stale === 0
+    const whole = stageWorldSettled(world)
     if (spoiled.length && whole) { for (const edit of spoiled) march.sun.spoil(edit); spoiled.length = 0 }
     const encoder = device.createCommandEncoder(), timed = clock && !clock.busy, time = (now - started) / 1000
     debris.step(moved, (x, z) => core.ground_at(Math.floor(x), Math.floor(z)))
@@ -252,7 +268,7 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
     // then, and fill in behind it.
     const after = (what: 'first' | 'near' | 'whole', then?: () => void) => { seen[what] = -1; void device.queue.onSubmittedWorkDone().then(() => { seen[what] = performance.now(); then?.() }) }
     if (!seen.first) after('first')
-    if (!seen.near && frames > 0 && world.stats.stale === 0 && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2))) after('near', () => self.seenNear?.(Math.round(seen.near), Math.round(seen.first)))
+    if (!seen.near && frames > 0 && world.stats.stale === 0 && !world.paged?.pendingEdits && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2))) after('near', () => self.seenNear?.(Math.round(seen.near), Math.round(seen.first)))
     if (!seen.whole && frames > 0 && whole) after('whole')
     frames++
     cpuMs += (performance.now() - began - cpuMs) * 0.05
@@ -282,8 +298,11 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
   /** Asks the mover something it answers: the answer is known for this world's or an older one's by when it was asked. */
   const ask = (what: Ask) => { answering.push(age); mover.postMessage(what) }
   mover.onerror = (e) => fail(new Error(`the mover failed: ${e.message}`))
-  mover.onmessage = (e: MessageEvent<Answer>) => {
-    const answer = e.data, of = answering.shift()
+  mover.onmessage = (e: MessageEvent<Answer | { wasmOnly?: number; furnitureTile?: string; bayReady?: number }>) => {
+    const data = e.data
+    if (!data || !('words' in data || 'failed' in data)) return
+    const answer = data as Answer
+    const of = answering.shift()
     if (of !== age) return
     ticking = false
     if (answer.failed) return fail(new Error(`moving failed: ${answer.failed}`))
@@ -324,7 +343,7 @@ export async function stage(failed: (e: unknown) => void, unsaid = 'scenes/sampl
     if (putting.length && (performance.now() - putSince > 180 || bodies === 0)) put()
     if ((bodies > 0 || running) && !ticking && owed > 0) { ticking = true; ask({ tick: owed }); owed = 0 }
     if (bodies === 0 && !running) owed = 0
-    const made = world.stats.stale === 0 && world.stats.wanted === 0
+    const made = stageWorldSettled(world)
     lying = lying.filter((l) => { if (++l.shown > 2 && made) { l.piece.destroy(); return false } return true })
   }
   // The mover's own core is told the scene, as the makers of sectors were.

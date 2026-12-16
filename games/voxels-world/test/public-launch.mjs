@@ -39,6 +39,7 @@ globalThis.document = Object.assign(new EventTarget(), {
 
 const { boardsHere, planesHere } = await import('../../../engine/page/boards-gate.ts')
 const { MASTER, RULES, realmQuery } = await import('../../../engine/page/local.ts')
+const { FINE_ASKED } = await import('../../../engine/page/march/config.ts')
 const { resolveLobbyJoin, sfBrickmapMode } = await import('../places/sf/main/boot.ts')
 const { attachDeviceLoss } = await import('../places/sf/main/fail-card.ts')
 const { initRacingBoot } = await import('../places/sf/main/racing-boot.ts')
@@ -64,12 +65,18 @@ test('public launch ignores lobby links and race keys while keeping driving audi
   assert.deepEqual(racing, { racing: null, raceTuner: null, ensureRacing: null })
 })
 
-test('public links keep SF on paged storage and cannot switch the storage format', () => {
+test('public links keep SF and generated town on paged storage and ignore brickmap/fine overrides', () => {
+  assert.equal(FINE_ASKED, 0)
   assert.equal(sfBrickmapMode(new URLSearchParams(), true, 0), 'paged')
+  assert.equal(sfBrickmapMode(new URLSearchParams(), false, 0), 'paged')
   for (const brickmap of ['legacy', 'off', '0', 'live', 'paged']) {
     assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap }), true, 0), 'paged')
+    assert.equal(sfBrickmapMode(new URLSearchParams({ brickmap }), false, 0), 'paged')
   }
-  assert.equal(sfBrickmapMode(new URLSearchParams(), false, 0), null)
+  for (const fine of [1, 2]) {
+    assert.equal(sfBrickmapMode(new URLSearchParams(), true, fine), 'paged')
+    assert.equal(sfBrickmapMode(new URLSearchParams(), false, fine), 'paged')
+  }
 })
 
 test('public rooftop board overrides leave the Easter egg planes active', () => {

@@ -109,7 +109,6 @@ test('WebKit boot-peak caps, compact phone L0 halo & ring priority, and lockstep
   assert.match(baySrc, /createPackReleaseGuard/, 'bay.ts guards page static-pack release against active prepares and handoffs')
 
   const worldSrc = read('../page/world.ts')
-  assert.match(worldSrc, /planCompactL0Halo/, 'world.ts pre-bakes 1-sector outer halo around compact 8x8 L0 phone box')
   assert.match(worldSrc, /isCompactPhoneL0/, 'world.ts gates compact-L0 behaviors explicitly on phone tier')
   assert.match(worldSrc, /askBayTile/, 'world.ts routes non-urgent maker asks with Bay tile affinity')
   assert.match(worldSrc, /urgentL0/, 'world.ts partitions urgent near-eye/frustum L0 answers ahead of coarse pendingTakes')
@@ -129,84 +128,6 @@ test('WebKit boot-peak caps, compact phone L0 halo & ring priority, and lockstep
   assert.match(webkitFootprintSrc, /check\(\(finalPace\?\.lateSectorInFrustum \?\? 0\) === 0/, 'webkit-footprint.mjs enforces 0 late frustum sectors')
   assert.match(webkitFootprintSrc, /check\(\(finalPace\?\.invisibleHit \?\? 0\) === 0/, 'webkit-footprint.mjs enforces 0 invisible hits')
   assert.match(webkitFootprintSrc, /check\(\(bootMaxRow\?\.max \?\? Infinity\) <= bootBudgetMiB \* MB/, 'webkit-footprint.mjs enforces boot peak ceiling')
-})
-
-test('planCompactL0Halo stages 1-sector perimeter without churn and serves shift hits; non-phone tiers stay unaffected (#1659)', () => {
-  const prevUsage = globalThis.GPUBufferUsage
-  const prevWorker = globalThis.Worker
-  const mockWorkers = []
-  globalThis.GPUBufferUsage = { STORAGE: 0x80, COPY_DST: 0x08, COPY_SRC: 0x04 }
-  globalThis.Worker = class MockWorker {
-    onmessage = null
-    onerror = null
-    inbox = []
-    constructor() { mockWorkers.push(this) }
-    postMessage(msg) { if (!msg?.tiles) this.inbox.push(msg) }
-    terminate() {}
-  }
-  const makeDevice = () => ({
-    createBuffer: (d) => ({ label: d.label, size: d.size, destroy() {} }),
-    queue: { writeBuffer() {} },
-  })
-  const pump = (world, eye, payloadWords = 16384) => {
-    for (let step = 0; step < 250; step++) {
-      world.update(eye)
-      world.flush()
-      let answered = 0
-      for (const w of mockWorkers) {
-        for (const m of w.inbox.splice(0)) {
-          if (typeof m.level !== 'number' || m.kind === 'tidy') continue
-          const count = m.y1 - m.y0 + 1
-          const sizes = new Uint32Array(count)
-          sizes[0] = payloadWords
-          const words = new Uint32Array(payloadWords)
-          w.onmessage({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0 } })
-          answered++
-        }
-      }
-      if (!answered) break
-    }
-    world.update(eye)
-    world.flush()
-  }
-  try {
-    // 1. Phone compact 8x8 L0: symmetric centering + 1-sector halo staging under 4 MiB / 64 cap -> 0 evictions & stagedHits on shift.
-    const phoneWorld = new World(makeDevice(), {
-      grid: [8, 4, 8],
-      levels: 1,
-      poolWords: 2 << 20,
-      workers: 1,
-      compactL0: true,
-      maxStagedBytes: 4 << 20,
-      maxStagedCount: 64,
-    })
-    pump(phoneWorld, [256, 128, 256])
-    assert.ok(phoneWorld.stagedCount >= 16, `compact L0 halo should stage outer perimeter (got ${phoneWorld.stagedCount})`)
-    assert.ok(phoneWorld.stagedByteCount > 0 && phoneWorld.stagedByteCount <= (4 << 20), `staged bytes (${phoneWorld.stagedByteCount}) stay within 4 MiB cap`)
-    assert.equal(phoneWorld.stagedEvictions, 0, '4 MiB / 64 cap holds compact L0 halo without eviction churn')
-    const hitsBeforeShift = phoneWorld.stagedHits
-    // Shift 1 sector along +X: newly entering L0 columns must claim directly from staged halo.
-    phoneWorld.update([320, 128, 256])
-    phoneWorld.flush()
-    assert.ok(phoneWorld.stagedHits > hitsBeforeShift, `1-sector shift must claim halo columns from staged cache (before=${hitsBeforeShift}, after=${phoneWorld.stagedHits})`)
-    phoneWorld.destroy()
-
-    // 2. Non-phone 8x8 L0 (`compactL0: false`): must NOT activate phone compact halo when idle with no streamHint.
-    mockWorkers.length = 0
-    const desktopWorld = new World(makeDevice(), {
-      grid: [8, 4, 8],
-      levels: 1,
-      poolWords: 2 << 20,
-      workers: 1,
-      compactL0: false,
-    })
-    pump(desktopWorld, [256, 128, 256])
-    assert.equal(desktopWorld.stagedCount, 0, 'non-phone tier with grid 8 must not activate compact-phone L0 halo')
-    desktopWorld.destroy()
-  } finally {
-    globalThis.GPUBufferUsage = prevUsage
-    globalThis.Worker = prevWorker
-  }
 })
 
 test('createPackReleaseGuard blocks release during active prepares/handoffs and supports clean worker recycle reload (#1659)', async () => {

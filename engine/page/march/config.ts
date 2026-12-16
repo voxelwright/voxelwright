@@ -13,10 +13,10 @@ export function bounded(said: string | null | undefined, fallback: number, least
   return whole ? Math.round(kept) : kept
 }
 
-/** `?fine=` (#259): 0, 1 or 2 more boxes of finer cells. */
-export const FINE_ASKED = bounded(new URLSearchParams(globalThis.location?.search ?? '').get('fine'), 0, 0, 2, true)
+/** `?fine=` (#259): retired in Zero Legacy (#1876); sub-10cm detail lives in paged `FINE` brick blocks. */
+export const FINE_ASKED = 0
 
-export const MAX_LEVELS = 10 + Math.max(0, FINE_ASKED - 1)
+export const MAX_LEVELS = 10
 
 /** Diagnostic override: `?beam=0` disables the 1/4-res conservative beam pre-pass. */
 export const BEAM_ON = new URLSearchParams(globalThis.location?.search ?? '').get('beam') !== '0'

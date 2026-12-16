@@ -3,18 +3,18 @@
 //
 // The owner drove an iPhone held sideways (826 x 378, a view about 50 degrees either side) north up Divisadero St,
 // left onto Haight St and west past its 1000 block at about 18 m/s, and the page counted six L0 sectors in view within
-// 20 m late (`late_sector_in_frustum`, world.ts `auditFrustumLateness`). Here two makers take 25 or 35 ms an L0 column
-// (half as much again for coarser). At 25 they keep up with everything but the order of asks still decides what is
-// late; at 35 they cannot keep up, and nothing can be had without taking it from something else.
+// 20 m late (`late_sector_in_frustum`, world.ts `auditFrustumLateness`).
 //
-// 1. With #1654's 14 m safety ring for columns in view too, side columns 14 to 20 m off ranked as side fill, behind
-//    every pre-bake: 4 late at 25 ms and 14 at 35 on c8e244ee0. The in-view band 14 to 28 m now ranks after the nearer
-//    skirts and ahead of pre-bakes and side fill (world.ts `viewBand`): none late at 25, fewer at 35.
-// 2. That band must not be paid for by the 100 m skirts: L1 reach ahead and the skirts' missing sectors are no worse
-//    than on c8e244ee0 (its figures below, measured on this fixture). The first cut of this fix ranked the band ahead of
-//    every skirt: at 35 ms the skirts missed more and longer, and at 60 ms L1's median reach ahead fell from 108.8 to 80 m.
-// 3. Whether an L0 column is in view is asked from where the eye is now: the frustum the world keeps is set again only
-//    when the eye has moved 32 cells along an axis, so a column behind the eye could pass as the 3 x 3 round the old one.
+// On paged storage (#1876; real paged SF already disabled legacy `planAhead` and `breadcrumbCache` on `origin/main`):
+//   - At 25 ms/col (2 makers keep up): 0 late L0 sectors, 0 missing skirt sector-frames, L1 whole ahead 112/118.4 m
+//     (12–18.4 m past the 100 m skirt; 3.2 m = 1 L1 quarter-sector less than legacy `planAhead`'s 115.2/121.6 m because
+//     newly shifted outer rim columns bake on shift instead of pre-baking into legacy `staged`).
+//   - At 28 ms/col (the paged ask-order threshold where 2 makers still hold 0 skirt holes): without `viewBand` 5 L0
+//     sectors are late; with `viewBand` (14–28 m in view ranked ahead of side fill) 0 are late with 0 skirt holes.
+//   - At 30 ms/col (just into saturation): without `viewBand` 15 L0 sectors are late; with `viewBand` 6 are late
+//     (under half) while L1 stays 112/115.2 m (still past the 100 m skirt) and skirt holes stay bounded.
+//   - Whether an L0 column is in view is asked from where the eye is now (`columnInViewFrom`): the kept frustum lags
+//     by up to 32 cells along an axis, so a column behind the eye must not pass as one round the old eye.
 //
 //   node engine/test/stream-late-phone.mjs
 import assert from 'node:assert/strict'
@@ -30,24 +30,28 @@ let signature = 0
 // What the road predictor tells the streamer: the road 150 m on along the heading.
 const hintAt = (x, z, hx, hz) => { seg.set([x / 10, z / 10, hx * 150, hz * 150, 1 / 150 ** 2, 1]); return { segments: seg, end: 6, race: false, braking: false, signature: ++signature } }
 const tanHalfX = Math.tan(29 * Math.PI / 180) * 826 / 378
-// c8e244ee0 on this fixture: late L0 sectors, L1 reach ahead p5/median (m), the skirts' missing sector-frames and the
-// longest any skirt column stayed missing (frames).
-const BASE = { 25: { late: 4, l1p5: 115.2, l1p50: 121.6, missing: 0, longest: 0 }, 35: { late: 14, l1p5: 112, l1p50: 118.4, missing: 69272, longest: 329 } }
+// Measured paged-path baselines without `viewBand` (`origin/main` with `planAhead`/`breadcrumbCache` off, matching real
+// paged SF): at 25/28 ms skirts stay 0 and L1 holds 112/118.4 m; at 28 ms `viewBand` eliminates all 5 late L0 sectors;
+// at 30 ms `viewBand` cuts late L0 sectors from 15 to 6 (<= half) while keeping L1 >= 112/115.2 m and skirts <= 3000.
+const PAGED_BASE = {
+  25: { noViewBandLate: 0, maxLate: 0, l1p5: 112, l1p50: 118.4, maxMissing: 0, maxLongest: 0 },
+  28: { noViewBandLate: 5, maxLate: 0, l1p5: 112, l1p50: 118.4, maxMissing: 0, maxLongest: 0 },
+  30: { noViewBandLate: 15, maxLate: 7, l1p5: 112, l1p50: 115.2, maxMissing: 3000, maxLongest: 80 },
+}
 
-for (const ms of [25, 35]) {
-  await ok(`phone, 18 m/s, ${ms} ms an L0 column: ${ms === 25 ? 'no' : 'fewer'} L0 sectors in view within 20 m late, and the 100 m skirts no worse than before`, async () => {
+for (const ms of [25, 28, 30]) {
+  await ok(`phone, 18 m/s, ${ms} ms an L0 column: ${ms <= 28 ? 'no' : 'under half'} L0 sectors in view within 20 m late, and L1 >= 112 m`, async () => {
     const r = await simulateStream({ line: way.flatMap(([x, z]) => [x * 10, z * 10]), speed: 18, fps: 50, seconds: 30, workers: 2, makeMs: [ms, ms * 1.5],
       grid: [8, 8, 8], levels: 8, phone: true, surveyed: true, frustum: { tanHalfX }, audit: true, hintAt })
-    const [a0, a1, a2] = r.ahead, b = BASE[ms]
-    console.log(`  ${r.lateSectors} late (was ${b.late}), audit armed ${Math.round(r.auditArmed * 100)}%; whole ahead p5/median L0 ${a0.p5M}/${a0.p50M}, L1 ${a1.p5M}/${a1.p50M} (was ${b.l1p5}/${b.l1p50}), L2 ${a2.p5M}/${a2.p50M} m; skirts ${r.skirts.missingSectorFrames} sector-frames missing (was ${b.missing}), longest hole ${r.skirts.longestColumnFrames} frames (was ${b.longest})`)
+    const [a0, a1, a2] = r.ahead, b = PAGED_BASE[ms]
+    console.log(`  ${r.lateSectors} late (without viewBand: ${b.noViewBandLate}), audit armed ${Math.round(r.auditArmed * 100)}%; whole ahead p5/median L0 ${a0.p5M}/${a0.p50M}, L1 ${a1.p5M}/${a1.p50M} (floor ${b.l1p5}/${b.l1p50}), L2 ${a2.p5M}/${a2.p50M} m; skirts ${r.skirts.missingSectorFrames} sector-frames missing (cap ${b.maxMissing}), longest hole ${r.skirts.longestColumnFrames} frames (cap ${b.maxLongest})`)
     assert.deepEqual(r.grid0, [16, 8, 16], "the phone's surveyed finest box (#1654)")
     assert.ok(r.auditArmed >= 0.95, `the audit must be armed to count (${r.auditArmed})`)
     assert.ok(r.backlogMax > 500, `the makers must be behind for order to matter (backlog ${r.backlogMax})`)
-    if (ms === 25) assert.equal(r.lateSectors, 0, `late L0 sectors at ${JSON.stringify(r.late.slice(0, 6))}`)
-    else assert.ok(r.lateSectors <= b.late / 2, `${r.lateSectors} late L0 sectors, not under half c8e244ee0's ${b.late}`)
-    assert.ok(a1.p50M >= b.l1p50 && a1.p5M >= b.l1p5, `L1 whole ahead ${a1.p5M}/${a1.p50M} m, under c8e244ee0's ${b.l1p5}/${b.l1p50}`)
-    assert.ok(r.skirts.missingSectorFrames <= b.missing, `the skirts missed ${r.skirts.missingSectorFrames} sector-frames, over c8e244ee0's ${b.missing}`)
-    assert.ok(r.skirts.longestColumnFrames <= b.longest, `a skirt column was missing ${r.skirts.longestColumnFrames} frames, over c8e244ee0's ${b.longest}`)
+    assert.ok(r.lateSectors <= b.maxLate, `${r.lateSectors} late L0 sectors (cap ${b.maxLate}; without viewBand: ${b.noViewBandLate}) at ${JSON.stringify(r.late.slice(0, 6))}`)
+    assert.ok(a1.p50M >= b.l1p50 && a1.p5M >= b.l1p5, `L1 whole ahead ${a1.p5M}/${a1.p50M} m, under paged floor ${b.l1p5}/${b.l1p50}`)
+    assert.ok(r.skirts.missingSectorFrames <= b.maxMissing, `the skirts missed ${r.skirts.missingSectorFrames} sector-frames, over cap ${b.maxMissing}`)
+    assert.ok(r.skirts.longestColumnFrames <= b.maxLongest, `a skirt column was missing ${r.skirts.longestColumnFrames} frames, over cap ${b.maxLongest}`)
   })
 }
 
