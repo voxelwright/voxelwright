@@ -144,6 +144,13 @@ for name, shadow in (('clean', False), ('shadow', True)):
         if shadow: d.rectangle((cx + 70, cy + 196, cx + 330, cy + 205), fill=(30, 30, 30))
         for wx in (110, 290): d.ellipse((cx + wx - 30, cy + 145, cx + wx + 30, cy + 205), fill=(15, 15, 15))
     im.save(sys.argv[1] + '/' + name + '.png')
+# A long transit vehicle puts the column gap left of the central 40% of the sheet.
+for name, start in (('bus', 220), ('overlap', 160)):
+    im = Image.new('RGB', (800, 450), (128, 128, 128)); d = ImageDraw.Draw(im)
+    for y in (50, 275):
+        d.rectangle((30, y, 170, y + 125), fill='white')
+        d.rectangle((start, y, 770, y + 125), fill='white')
+    im.save(sys.argv[1] + '/' + name + '.png')
 `
   const made = spawnSync(python, ['-I', '-c', draw, scratch], { encoding: 'utf8' })
   assert.equal(made.status, 0, made.stderr)
@@ -153,7 +160,14 @@ for name, shadow in (('clean', False), ('shadow', True)):
   assert.deepEqual(['front', 'left', 'rear', 'right'].map((v) => existsSync(join(scratch, 'clean', `${v}.png`))), [true, true, true, true])
   assert.equal(shadowed.status, 1)
   assert.match(shadowed.stderr, /in the left view a dark ground shadow joins the wheels/)
+  const bus = cut('bus')
+  assert.equal(bus.status, 0, bus.stderr)
+  const report = JSON.parse(readFileSync(join(scratch, 'cut.json'), 'utf8'))
+  assert.ok(report.split[0][0] > 170 && report.split[0][1] < 220)
+  assert.deepEqual(report.crossing, [0, 0])
+  assert.match(cut('overlap').stderr, /no clear split line/)
   rmSync(scratch, { recursive: true, force: true })
+  ok('the cutter separates long transit profiles and refuses overlapping views')
   ok('the cutter cuts a clean 2x2 sheet and refuses one whose ground shadow joins the wheels')
 } else console.log(`  skip the sheet cutter: no assembler Python at ${python} (set VW_ASSEMBLE_PYTHON)`)
 

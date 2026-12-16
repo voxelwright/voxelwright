@@ -14,7 +14,7 @@
 //   `fs_glass`, `fs_aux_carved`) with analytic Cleave planes and optional coarse 10 cm `r8uint` occupancy.
 import {
   CAR_REC_BOX_OFFSET, CAR_REC_CRASH_OFFSET, CAR_REC_DAMAGE_OFFSET, CAR_REC_OCC_OFFSET, CAR_REC_PLANES_OFFSET,
-  CAR_REC_SURFACE_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput,
+  CAR_REC_SURFACE_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitSampling, writeLitViewProj, type SourceDisplayInput,
 } from './oracle-glb.ts'
 import {
   buildCrashField, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
@@ -45,7 +45,7 @@ import {
 import { FAR, NEAR } from '../probe/gpu.ts'
 
 type V3 = readonly [number, number, number]
-export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld; wheels?: Wheels['state']; rain?: number }
+export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld; wheels?: Wheels['state']; rain?: number }
 
 export interface HuskLoadResult {
   name: string
@@ -1267,7 +1267,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       trianglesNow += m.trianglesNow
     }
     words.set(vp, 0); words.set(prevVp, 32)
-    words[64] = input.ndcJitter[0]; words[65] = input.ndcJitter[1]; words[66] = input.width; words[67] = input.height
+    writeLitSampling(words, input)
     words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = usePrev ? 1 : 0
     words.set(input.sun, 72); words.set(input.sunColour, 76); words.set(input.ambient, 80)
     words[84] = -1e9; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04

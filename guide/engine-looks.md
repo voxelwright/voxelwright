@@ -58,7 +58,7 @@ For Cinema Photo Mode (and optional live DoF via `GlowLookInput.dof`), `DOF_BOKE
 
 ## Silhouette-guided EASU AA and frame interpolation
 
-`engine/page/taa.ts` adds two upgrades while keeping `createTaa` and `resolve` backward-compatible:
+The default `tsr` mode reconstructs fine detail across frames, before the display curve and bloom. It compares both frames at the same exposure and returns scene-linear HDR. The [renderer guide](/engine-page) covers motion, history confidence and the lower-memory path. Two other operations live in `engine/page/taa.ts`.
 
 - **Silhouette-guided EASU (`cs_easu`)**: when `vis0` and `vis1` are bound, `sampleEasuKaris` augments the 12-tap FSR 1 gradient tensor with a `3×3` `visSurfTag` silhouette Sobel normal and damps cross-plane outer taps, smoothing jagged or isoluminant building silhouettes cleanly.
 - **Optical-flow-free frame interpolation (`interpolateFrame`)**: a standalone 2-pass compute pipeline (`cs_interp_dilate` + `cs_interp_frame`) performing `3×3` foreground-depth velocity dilation, iterative midpoint velocity search, bidirectional Karis-HDR warping, and depth/velocity occlusion rejection. Working textures are allocated lazily only on first use.
@@ -85,4 +85,5 @@ Run the standalone headless Chrome WebGPU verification suites and existing TAA c
 node engine/test/postfx-themes.mjs
 node engine/test/visual-v1-core.mjs
 node engine/test/taa.mjs
+node engine/test/tsr-motion.mjs
 ```

@@ -1,6 +1,7 @@
 // Real draws, real velocity textures (#1682). The wheels pass (engine/page/wheels.ts) and the people pass
 // (engine/page/people.ts) are drawn on the GPU into a colour target and the march's rg16float velocity target, and
 // what they wrote is read back:
+//   - A shop sign seen during a camera slide must move with the wall despite its depth bias.
 //   - A wheel spinning on a parked car, seen down its axle: every pixel's motion must be the rotation about the hub by
 //     the roll the wheel turned through (no injected velocity), the fixed brake caliper must stay still, a sideways
 //     camera move must add the hub's own shift, a teleport must reset to the (2, 2) no-history sentinel, and the
@@ -108,6 +109,59 @@ try {
     }
     const temporal = (prevView) => ({ ndcJitter: [0, 0], prevView, prevAspect: W / H, writeVelocity: true })
     const target = { size, format: 'rgba8unorm' }
+
+    // The sign sits on a wall at z=24. Its depth is pulled forward to avoid
+    // z-fighting, but a three-cell slide must produce exactly 16 pixels of motion.
+    const { createStorefrontSigns } = await import('/page/storefront-signs.ts')
+    const signs = await createStorefrontSigns(device, target.format, {
+      slotW: 32, slotH: 16, rows: 1,
+      painter: { async paint({ w, h }) {
+        const canvas = new OffscreenCanvas(w, h)
+        canvas.getContext('2d').fillRect(0, 0, w, h)
+        return canvas.transferToImageBitmap()
+      } },
+    })
+    const at = [0, 0, 24]
+    signs.sync([{ id: 'test', title: 'Test', kind: 'fascia', at, hu: [8, 0, 0], hv: [0, 3, 0],
+      normal: [0, 0, -1], both: true, style: { glow: false } }])
+    await Promise.resolve() // atlas upload
+    const signView = { ...basis([0, 0, 1]), eye: [0, 0, 0], tanHalf: 0.5 }
+    const lastView = { ...signView, eye: [-3, 0, 0] }
+    signs.prepare(target, signView, [0, 0, -1], 1, 0, null, temporal(lastView))
+    const sign = await draw(pass => signs.record(pass))
+    const slide = project(lastView, at)[0] - project(signView, at)[0]
+    const signOut = { pixels: 0, minDepth: 1, maxError: 0 }
+    for (let i = 0; i < W * H; i++) {
+      if (!sign.covered[i]) continue
+      signOut.pixels++
+      signOut.minDepth = Math.min(signOut.minDepth, sign.depth[i])
+      signOut.maxError = Math.max(signOut.maxError, Math.hypot(sign.vel[i * 2] - slide, sign.vel[i * 2 + 1]))
+    }
+    // A glazed sash and its virtual room move together for pure camera rotation.
+    // With real translation their different depths require independent motion.
+    signs.sync([], { data: new Float32Array([
+      ...at, -10,  8, 0, 0, 1,  0, 8, 0, 0,  0, 0, -1, 0,  16, 12, 16, 250,
+    ]) })
+    const turn = { ...signView, ...basis([0.04, 0, 1]) }
+    const sash = prev => {
+      signs.prepare(target, signView, [0, 0, -1], 1, 0, null, temporal(prev))
+      return draw(pass => signs.record(pass))
+    }
+    const translating = await sash(lastView), turning = await sash(turn), stopped = await sash(signView)
+    const pane = { pixels: 0, turnError: 0, stopError: 0 }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x
+      // Only the glass, identified by the parallax rejection during the slide.
+      if (!translating.covered[i] || !sentinel(translating, i)) continue
+      pane.pixels++
+      const p = [((x + 0.5) / W - 0.5) * at[2], (0.5 - (y + 0.5) / H) * at[2], at[2]]
+      const [tx, ty] = project(turn, p)
+      pane.turnError = Math.max(pane.turnError,
+        Math.hypot(turning.vel[2 * i] - (tx - x - 0.5), turning.vel[2 * i + 1] - (ty - y - 0.5)))
+      pane.stopError = Math.max(pane.stopError, Math.hypot(stopped.vel[2 * i], stopped.vel[2 * i + 1]))
+    }
+    signOut.pane = pane
+    signs.destroy()
 
     // ── An isolated spinning wheel ──
     const lights = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -287,15 +341,21 @@ try {
     }
     const error = (await device.popErrorScope())?.message
     device.destroy()
-    return { adapter: `${info.vendor ?? '?'} ${info.architecture ?? ''} ${info.description ?? ''}`.trim(), wheel: wheelOut, person: personOut, error }
+    return { adapter: `${info.vendor ?? '?'} ${info.architecture ?? ''} ${info.description ?? ''}`.trim(), wheel: wheelOut, person: personOut, sign: signOut, error }
   })
 
   const { wheel: w, person: p } = result
   console.log(`  adapter: ${result.adapter}`)
   console.log(`  wheel: ${JSON.stringify(w)}`)
   console.log(`  person: ${JSON.stringify(p)}`)
-  check(!result.error, result.error ?? 'wheels and people velocity passes validate')
+  check(!result.error, result.error ?? 'sign, wheel and people velocity passes validate')
+  const { pixels, minDepth, maxError } = result.sign
+  check(pixels > 2400 && minDepth > 1 / 24 && maxError < 0.02,
+    `a wall sign keeps its depth bias without sliding across the wall (${pixels} px, depth ${minDepth.toFixed(5)}, max motion error ${maxError.toFixed(4)} px)`)
   check(w.covered > 2000, `the wheel fills ${w.covered} pixels seen down its axle`)
+  const { pane } = result.sign
+  check(pane.pixels > 1000 && pane.turnError < 0.02 && pane.stopError < 0.002,
+    `glass rejects parallax, tracks a turn and settles (${pane.pixels} px, turn error ${pane.turnError.toFixed(4)} px, stop ${pane.stopError.toFixed(4)} px)`)
   check(w.freshCovered > 2000 && w.freshSentinel === w.freshCovered, `a wheel's first frame after a reset writes the no-history sentinel (${w.freshSentinel} of ${w.freshCovered})`)
   check(w.fit.n > 1500 && w.fit.mag > 2 && w.fit.err < 0.1 * w.fit.mag,
     `a spinning wheel's motion is its rotation about the hub: ${w.fit.n} px, mean ${w.fit.mag.toFixed(2)} px expected, mean error ${w.fit.err.toFixed(3)} px (spin ${w.spinPerFrame.toFixed(3)} rad)`)

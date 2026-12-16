@@ -17,27 +17,34 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   (2,3) worked well enough", shown with 8 samples. Ours: scale-adaptive 8–64 Halton(2, 3) (`jitterPhaseCount`).
 - The march AND opaque/tracked overlays (`pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `grass.ts`,
   `under.ts`, `tracks.ts`, `crumbs.ts`, `screens.ts`, `billows.ts`) apply the same `ndcJitter` when `upscaleMode === 'tsr'`.
-  `far.ts` hides jitter depth disagreement with a depth margin (`march.patchVelocity` checks `farDepth < marchDepth` and
-  reprojects static far towers with `(2, 2)` EASU reconstruction when needed).
+  The live `createUpscaleJitter` cursor in `taa-config.ts` wraps at the active phase count and resets on a cut.
+  It swaps the middle phases of each quartet to break repeated coverage on a pan. Keep the ordered photo sequence
+  separate. Tracked mipmapped albedo uses `textureScale = min(1, renderWidth / outputWidth)` on texture gradients
+  or the equivalent log2 mip bias. Keep reflection probes, material masks and normal maps at their own LOD.
 
 ## Motion vectors
 
 - Karis: "Need velocity (motion vectors) for everything – Motion without correct velocity will smear"; he stores
   "16:16 RG velocity" and dilates it: "Take front most velocity". Pedersen (INSIDE, 2016) uses the "velocity of
-  closest (depth) fragment within 3x3 region". Ours does 3 × 3 closest-depth dilation in `cs_resolve`, paired with
-  `vis0` `visSurfTag` plane/face-ID mismatch rejection and `0.15` bilateral weighting across 90° voxel corners.
+  closest (depth) fragment within 3x3 region". Check all eight neighbours. Smooth camera motion cancels
+  in the sum of velocity differences. When both depth and motion separate, track the foreground with its
+  own sample location, depth, units, plane tag and velocity. A blended wire can retain the sky's depth.
+  When only motion separates, reject old detail. Dilation across a depthless wire leaves a trail.
 - Playdead TAA notes tagging moving meshes avoids smearing. `pieces.ts` (rigid transform + `prevViewProj`),
   `wheels.ts` (the hub's previous frame turned by the wheel's previous roll; calipers do not spin), `people.ts`
   (each limb box's previous centre and axes, root motion where a box has no history), `storefront-signs.ts`, and
-  `grass.ts` (previous wind clock + `prevViewProj`) emit true `rg16float` per-object motion vectors; procedural overlays
-  (`crumbs`, `screens`, flame tongues, foreground `farModel`, `water.ts`) emit sentinel `(2, 2)` and reconstruct via
-  12-tap Karis-space FSR 1 EASU, while transparent overlays (glass glints/tints, ground shadows, `under`, `tracks`,
-  soft `billows`) use `writeMask: 0` so underlying surface vectors survive. Mirror-dominant glass emits virtual
-  reflection vectors (`hit.t + reflT`).
-- Reactive mask (`surfaceAux.a`, `march-shade.ts`). FSR 2's documentation names a reactive mask for particles,
-  water, emissive/transmissive elements ("clamping the maximum reactive value to around 0.9"). Ours writes property-driven
-  `reactive` (water `0.70`, lamps `0.45`, rain-wet asphalt `<= 0.50`, glass `0.12–0.55`, foliage `0.18`) alongside
-  matte demodulation albedo into `surfaceAux` (and `reactFloor = min(0.88, surfReactive * surfReactive * 1.45)` in `cs_resolve`).
+  `grass.ts` (previous wind clock), `far.ts` and 3D flame tongues supply `rg16float` motion. Screens, crumbs,
+  moving rubble, drones and flowing water can mark the centre untracked with `(2, 2)`. Resolve these at their
+  fixed display coordinates with zero confidence. Never spread this sentinel into a tracked neighbour.
+- Glass glints, shadows and transparent effects preserve the underlying velocity. Mirror-dominant glass and smooth
+  puddles use virtual reflection distance. Combine `surfaceAux.a` with the max-blended `r8unorm` VFX mask and
+  its attenuated 3×3 maximum. Tighten clipping and raise the incoming weight as the surface becomes more reactive.
+  Hot particles need a luminance response too. Opacity alone misses the light added by a thin ember.
+  Store the previous reaction too. A particle's last position has no mask once it leaves.
+- Apply a sign's wall bias to clip Z only. Pulling the point toward the current camera also changes the previous
+  projection, which slides the letters across the wall. For a view-dependent pane, translation requires
+  separate motion for the virtual scene behind it. A turn around a fixed eye preserves the entire ray.
+  Measure both cases and the sign's depth in `temporal-velocity.mjs`.
 
 ## History rectification
 
@@ -45,25 +52,39 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   clamp"; clipped colours "don't collect in box corners like clamping does". Pedersen clips "towards aabb center",
   stricter at speed ("higher velocity ⇒ closer to center texel").
 - Variance clip (Salvi 2016): a box of mean ± γσ. "We typically use gamma = 1"; "Larger gammas produced more
-  temporally stable results at the cost of increased ghosting". Ours uses a rounded (3×3 + 5-tap cross) mean, stddev,
-  and AABB in both `cs_prepare` and `cs_resolve`, scales γ dynamically from `1.28` (`1.48` when luma-locked) down to
-  `0.78` in motion, tightens under high `surfaceAux` albedo variance or `surfReactive`, drops to `0.30` on depth/plane
-  disocclusion, and pads bounds by `clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3)` so `rgba16float` quantization on collinear
-  neutral hues cannot collapse `clipTowardMu` `t -> 0`. Only unjittered 1:1 frames (`usesNativeDemod` in `taa-config.ts`, #1129)
-  run irradiance demodulation (`color / max(albedo, 0.25)`) and defer `froxelFog.apply` onto TSR's post-remodulate output;
-  live jittered TSR Native resolves through the `prepared` path so Halton jitter anti-aliases checkered floors and brick edges instead of strobing single-sample jittered `surfaceAux`.
-- Tone-mapped weights. Karis weights samples by `1 / (1 + luma)`; it "Maintains chroma" and, applied before post,
-  gives "No more flickering bloom". Ours resolves in that space.
-- Work per render texel once, not per output pixel (#704). The resolve's inputs are render-size, so every output
-  pixel that lands on a texel re-reads it: 4 times at scale 0.5, 8 at 0.35. `taa.ts` `cs_prepare` runs a `10×10`
-  workgroup-shared tile once per render texel and writes two `rgba32uint` render-size textures (`taa-prepared`:
-  Karis colour f16, 16-bit log depth, face, plane tag, reactive weight and albedo; `taa-prep-stat`: rounded 3×3 + cross
-  YCoCg moments, 5-bit Chebyshev AABB ratios, closest-depth dilated velocity, depth/albedo span and bypass flag).
-  `cs_accumulate` then does an unrolled 2×2 scale-adaptive sub-pixel gather (`exp(-5.5 d²)` at 1:1 native, `exp(-4.2 d²)`
-  upscaled), separates valid smooth camera motion from disocclusion/clip invalidation so Quality/Balanced/Performance
-  preserve sub-pixel detail in motion, and falls back to 12-tap Silhouette-Guided EASU on bypass overlays, resets, and
-  strong disocclusions while upscaling. `cs_sharpen` applies scale-aware perceptual FSR RCAS. Anything new the resolve
-  reads per tap belongs in `cs_prepare`, not in `cs_accumulate`. `?tsr=legacy` keeps the single pass to compare.
+  temporally stable results at the cost of increased ghosting". Both paths use the 3×3 YCoCg range and moments.
+  Start at 1.28, reduce toward 0.92 in motion, loosen for stable detail and tighten to 0.30 on rejection. Pad the
+  bounds for f16 quantization. Only unjittered 1:1 frames can use `usesNativeDemod` to accumulate irradiance.
+- Reproject the current point into the old camera for the depth comparison. Subtract the eyes before converting to
+  f32. Scale the translation for fine march units only on a marched hit. If the camera prediction disagrees with
+  the real vector by more than a render pixel, keep the object's correspondence and fall back to its current depth.
+  On approach, the log-depth change estimates how fast the old footprint grows. Shorten the history on
+  magnified detail. A flat surface can keep its confidence.
+- To tell flicker from relighting, compare both ends of the luminance range using the same exposure. Alternating
+  residuals can extend the hold on a strand for one frame. A stationary mixed boundary needs evidence before
+  a face switch can be attributed to jitter. Check the old depth, plane ID and local velocity agreement. If
+  jitter skips a whole face at a grazing angle, allow a change within the local depth span on successive
+  stationary edges. During streaming, check that each depth lies in the other frame’s range. Disable this
+  exception on edits, grid shifts and stale sectors, including the frame the last replacement arrives.
+  Never grant the same hold to the sky behind a moving wire. When testing for a common lighting gain, account
+  for quantisation of both the old scene luminance bounds and the new outward-rounded range.
+- Store linear HDR in `rgba16float` ping-pong textures. Decode alpha using the **previous** sample cap across
+  resolution and frame-rate changes. Each optional `rg32uint` record packs log depth, plane tag, flicker state,
+  luminance bounds and a 2×2 grid of subpixel luminances. Interpolate that grid with a bounded cubic and use
+  tracked current samples to update each quadrant. Guard the inverse highlight curve against overshoot.
+  Where luminance predicts chroma in a 3×3 footprint, reconstruct hue from the same recovered detail.
+  A luminance-only gain can leave a yellow cast in the grey gap between two painted lines. At rest preserve
+  the aligned colour. Check individual channels too. On a thin gold line, blue can be nearly constant while
+  red and green follow brightness. Scaling the three together can drive blue to zero as the camera stops.
+- `cs_prepare` fills two `rgba32uint` textures using a 10×10 shared tile. `cs_accumulate` reads four prepared
+  texels and one statistics texel. The single pass (`?tsr=legacy`) and prepared path share `finishTsr`.
+  Both use a signed Lanczos approximation and a positive fallback. Spatial EASU is a separate mode.
+  `node engine/test/tsr-motion.mjs` reads HDR and confidence and compares fine geometry with a 64-sample
+  reference. It also checks departing particles, cables during and after a turn, stationary edge edits,
+  equal-luminance stripes, newly visible screen edges, sign colour after a stop, scale changes during a pan
+  and neutral colour between moving road stripes. Test both the full path and the phone path without metadata.
+  `node engine/test/taa.mjs` covers voxel planes, reactive effects, HDR, parity and cost. Inspect
+  the street during a turn as well. Global means hide seams, saturated colours and newly uncovered pixels.
 - "Temporal AA is a firewall" (Karis): G-buffer, lighting and translucency come before it; bloom, depth of field
   and post come after, on an already stable image. Bloom scratch (`glow.ts` `bloomSize`/`bloomAllocSize`) still
   sizes to the render resolution rather than the upscaled output canvas so bloom cost and VRAM shrink with dynamic

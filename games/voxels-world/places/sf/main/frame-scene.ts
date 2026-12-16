@@ -29,7 +29,7 @@ import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { DEFAULT_ATMOSPHERE } from '../../../../../engine/page/sky-lut.ts'
 import { BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, STYLE_C_SKY_CONTROLS, type ResolvedSkyExposures } from '../../../../../engine/page/style.ts'
 import { playClock } from '../../../../../engine/page/play-clock.ts'
-import { upscaleJitter } from '../../../../../engine/page/taa-config.ts'
+import { createUpscaleJitter } from '../../../../../engine/page/taa-config.ts'
 import type { VolumetricCloudsParams } from '../../../../../engine/page/volumetric-clouds.ts'
 import { shouldEmitWaterWake, WIND_SLOT_BASE_Y_OFFSET } from '../../../../../engine/page/water.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
@@ -143,13 +143,15 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     tanHalf: 1,
   }
 
+  const nextJitter = createUpscaleJitter()
   const ndcJitterScratch: [number, number] = [0, 0]
   const overlayTemporalScratch: {
     ndcJitter: readonly [number, number]
+    textureScale: number
     prevView: View | null
     prevAspect: number
     writeVelocity: boolean
-  } = { ndcJitter: ndcJitterScratch, prevView: null, prevAspect: 1, writeVelocity: false }
+  } = { ndcJitter: ndcJitterScratch, textureScale: 1, prevView: null, prevAspect: 1, writeVelocity: false }
 
   const heroPiecesScratch: Piece[] = []
   const planetOverScratch: [number, number] = [0, 0]
@@ -752,7 +754,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       let jitter: readonly [number, number] = ZERO_JITTER
       if (taaActive) {
         taaReset = state.taaNeedsReset || !state.taaWasActive || cameraCut
-        jitter = upscaleJitter(state.taaFrame, to.size[0], canvas.width)
+        jitter = nextJitter(to.size[0], canvas.width, taaReset)
       } else if (state.taaWasActive) {
         resetTaa()
       }
@@ -761,6 +763,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       overlayTemporalScratch.prevView = taaActive && !taaReset && state.prevOverlayValid ? prevOverlayView : null
       overlayTemporalScratch.prevAspect = state.prevOverlayAspect
       overlayTemporalScratch.writeVelocity = taaActive
+      // Only tracked colour detail contributes samples at display resolution.
+      // A gradient scale of render/display gives a log2(render/display) mip bias.
+      overlayTemporalScratch.textureScale = taaActive ? Math.min(1, to.size[0] / Math.max(1, canvas.width)) : 1
       const overlayTemporal: OverlayTemporal = overlayTemporalScratch
 
       out.upscaleActive = upscaleActive

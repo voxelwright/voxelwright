@@ -49,6 +49,10 @@ Every car uses the same workflow, regardless of who will drive it. Review both f
 
 An agent asked to add a car uses these tools rather than running the stages by hand. A fix every car needs belongs in the repository's workflow or stage program, not in an edit saved in one data folder.
 
+## Fleet inventory
+
+Run `node scripts/fleet-factory.mjs` from the repository root with the pinned SF city staged. An optional positional argument selects a different copy of the pinned `cars` folder. The command compares the release, Valet, starters and shared catalog, verifies primary asset hashes and file signatures, and reports which bodies still need work. It runs locally without starting a job or contacting a provider. A paired pack still needs inspection in play.
+
 ## Workflows
 
 A workflow is a list of steps. Each step reads files and writes files, and is one of three kinds:
@@ -65,7 +69,7 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 2. Draw a 2×2 sheet of the car (front, left, rear and right on mid-grey) from the photos.
 3. Start two edits of that original sheet together. One removes the wheels and keeps the glass.
 4. The other keeps the wheels and marks glass in magenta, head lamps in green, tail lamps in blue and reflectors in yellow.
-5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)): the photo views (`ref`), the wheel-less views (`views`) and the key-colour views (`key`). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them.
+5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)): the photo views (`ref`), the wheel-less views (`views`) and the key-colour views (`key`). For long bus and rail profiles the cutter also checks for a gap further left if a central cut would cross the body. Overlapping views and deep ground shadows that join the tyres still fail. The standard passenger-car workflow accepts lengths from 2.5 to 7 m and expects two front doors. Cutting a reference sheet alone does not establish that the assembler supports its layout.
 6. Make one Tripo H3.5 mesh of the sealed wheel-less body from the wheel-less views.
 7. [Fair the normals](programs/fair.mjs) on light and dark paint together. The factory uses `--continuous` to smooth the transition. Position changes require an explicit `--shape` run and a separate shape review.
 8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, a fitted cabin with moving trim and occupant anchors (#1409), arch-fitted wheels, a bespoke reusable `WHL1` wheel pack (`<out>/wheel.bin` + `<out>/wheel.json`, #1094) keyed by a collision-free in-game wheel ID (`VW_WHEEL_ID`, falling back cleanly to procedural wheels if detection fails), the fine-skin-free 10 cm coarse core (`<out>/car-core.json`, carrying `motor.wheels.wheelId`), renders and the uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `glass_reflection`, `crease`, `cabin`, `coarse_core`, `tail_lamp_shape`).

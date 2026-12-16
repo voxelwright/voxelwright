@@ -129,8 +129,11 @@ try {
     // The GPU lobe test below only helps if a headlight can reach it in an ordinary street scene.
     const start = code.indexOf('fn litPrimary('), call = code.indexOf('let retroAdd = retroLocalLights(', start)
     const before = code.slice(start, call).replace(/\/\/[^\n]*/g, '')
-    return start >= 0 && call > start && before.split('{').length - before.split('}').length === 2
-      && /if \(USE_CLUSTER_LIGHTS && retro [^{]+\{\s*$/.test(before)
+    // The painted surface is drawn unless the studio backdrop itself was hit.
+    // Neither its setup nor the studio tube lights may enclose this call.
+    const street = before.replace(/if \(!neonVWallHit\) \{\s*(?=if \(USE_CLUSTER_LIGHTS && retro )/, '')
+    return start >= 0 && call > start && street.split('{').length - street.split('}').length === 2
+      && /if \(USE_CLUSTER_LIGHTS && retro [^{]+\{\s*$/.test(street)
   }), 'retroreflection is reachable with the studio floor, backdrop and tubes all off')
 
   const page = await open({ size: [320, 200], dpr: 1 })
@@ -326,7 +329,7 @@ async function marchShadeSources() {
         createPipelineLayout: () => ({}),
         createBindGroup: () => ({}),
         createComputePipeline: () => ({}),
-        createComputePipelineAsync: async () => ({}),
+        createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
         createRenderPipeline: () => ({}),
         createRenderPipelineAsync: async () => ({}),
         createCommandEncoder: () => ({

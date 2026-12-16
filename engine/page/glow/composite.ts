@@ -442,6 +442,10 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
     encoder.copyBufferToBuffer(gs.eye, 0, gs.bloomSpdUbo, gs.BLOOM_SPD_EXPOSURE_OFFSET, 4)
     encoder.copyBufferToBuffer(gs.eye, 0, gs.blocks[0], EXPOSURE_OFFSET, 4)
     encoder.copyBufferToBuffer(gs.eye, 0, gs.blocks[3], EXPOSURE_OFFSET, 4)
+  } else if (time > 0) {
+    // TSR reads the same gain as the display even when the player switches
+    // off adaptation. Static tool draws leave the live eye untouched.
+    gs.device.queue.writeBuffer(gs.eye, 0, gs.bloomSpdF32, 7, 1)
   }
 
   // ── Shared-memory Single-Pass Downsampler (SPD) Bloom Pyramid + Tent Upsample (#1557) ──

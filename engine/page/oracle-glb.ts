@@ -150,6 +150,14 @@ struct V { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) tags:
 /** Floats in the lit shader's uniform (`LitU`). */
 export const LIT_WORDS = 92
 
+/** Shared by the source view, kept mesh view and street instances. */
+export function writeLitSampling(words: Float32Array, input: Pick<SourceDisplayInput, 'ndcJitter' | 'temporal'>): void {
+  words[64] = input.ndcJitter[0]
+  words[65] = input.ndcJitter[1]
+  words[66] = Math.log2(input.temporal?.textureScale ?? 1)
+  words[67] = 0
+}
+
 /**
  * The lit shader's world-light hooks where there is no world (the source view): the sun unshadowed, no local lights.
  * A pass with a world (husk-view.ts `HUSK_WORLD_WGSL`) defines them from the engine's own sun maps and local lights.
@@ -293,7 +301,7 @@ struct LitU {
   world: mat4x4f,
   prevVP: mat4x4f,
   prevWorld: mat4x4f,
-  jitterSize: vec4f,
+  jitter: vec2f, albedoBias: f32, viewPad: f32,
   eye: vec4f,
   sun: vec4f,
   sunColour: vec4f,
@@ -378,7 +386,7 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
   if (u.eye.w > 0.5) {
     prev = u.prevVP * (carPrevWorld(inst) * vec4f(pOut, 1.0));
   }
-  let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
+  let clip = vec4f(cur.xy - u.jitter * cur.w, cur.zw);
   // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
   // Cloth and leather reuse the unused paint varying on cabin vertices.
   var tint = carPaint(inst);
@@ -466,7 +474,7 @@ fn litBaseAlbedo(in: LitV, mask: vec4f, mat: vec4f) -> vec3f {
   let isWheel = wheel > 0.5 && wheel < 1.5;
   let isCabin = wheel > 1.5;
   let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
-  let rawAlbedo = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  let rawAlbedo = textureSampleBias(albedoTex, albedoSampler, in.uv, u.albedoBias).rgb;
   if (wheel > 3.5 && in.paintTint.w > 0.0) { return in.paintTint.rgb; }
   let tinted = huskApplyPaintTint(rawAlbedo, paintMask, in.paintTint, carRefLum(in.instIdx));
   return mix(tinted, MASK_GLASS_TINT, mask.r);
@@ -1379,8 +1387,7 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     litWords.set(worldScratch, 16)
     litWords.set(prevVpScratch, 32)
     litWords.set(prevWorldScratch, 48)
-    litWords[64] = input.ndcJitter[0]; litWords[65] = input.ndcJitter[1]
-    litWords[66] = input.width; litWords[67] = input.height
+    writeLitSampling(litWords, input)
     litWords[68] = localEyeScratch[0]; litWords[69] = localEyeScratch[1]; litWords[70] = localEyeScratch[2]
     litWords[71] = usePrev ? 1 : 0
     litWords[72] = input.sun[0]; litWords[73] = input.sun[1]; litWords[74] = input.sun[2]; litWords[75] = input.sun[3]

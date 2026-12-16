@@ -36,7 +36,7 @@ try {
       { openGpu, DEPTH, NEAR, FAR },
       { createEnvProbe },
       { createHuskGpu },
-      { CAR_REC_CRASH_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitViewProj },
+      { CAR_REC_CRASH_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitSampling, writeLitViewProj },
       { HUSK_PAINT_FINISHES, writeCarPaintRec },
       { GLOBALS_BYTES },
       { createLocalLights, LIGHT_CAR, LIGHT_LAMP },
@@ -191,7 +191,7 @@ try {
       const buildQuads = (defs) => {
         const verts = [], frames = [], idx = []
         for (let q = 0; q < defs.length; q++) {
-          const { cx, cy, half = 1.6, u, v, wheel = 0, frame = [1, 0, 0, 0, 1, 0, 0, 0, 1] } = defs[q]
+          const { cx, cy, half = 1.6, u, v, uvSpan = 0, wheel = 0, frame = [1, 0, 0, 0, 1, 0, 0, 0, 1] } = defs[q]
           const base = q * 4
           const pts = [
             [cx - half, cy - half, 0],
@@ -200,7 +200,7 @@ try {
             [cx - half, cy + half, 0],
           ]
           for (const [x, y, z] of pts) {
-            verts.push(x, y, z, 0, 0, 1, u, v, wheel)
+            verts.push(x, y, z, 0, 0, 1, u + (x - cx) * uvSpan / (2 * half), v + (y - cy) * uvSpan / (2 * half), wheel)
             frames.push(...frame)
           }
           idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
@@ -290,6 +290,7 @@ try {
         sampleCoords = null,
         normalMap = 0,
         greenSign = 1,
+        textureScale,
       }) => {
         const dx = lookAt[0] - eye[0], dy = lookAt[1] - eye[1], dz = lookAt[2] - eye[2]
         const dl = Math.hypot(dx, dy, dz)
@@ -307,7 +308,7 @@ try {
         const words = new Float32Array(LIT_WORDS)
         words.set(vp, 0)
         words.set(vp, 32)
-        words[66] = W; words[67] = H
+        writeLitSampling(words, { ndcJitter: [0, 0], temporal: textureScale ? { textureScale } : undefined })
         words[68] = eye[0]; words[69] = eye[1]; words[70] = eye[2]; words[71] = 0
         words.set(sun, 72)
         words.set(sunColour, 76)
@@ -385,6 +386,22 @@ try {
       // ── 1. envProbeTex reflections vs flat hemisphere fallback ──
       localLights.clear()
       const inst50 = [{ world: identityWorld(0, -50, 0) }]
+      // A 64-texel swatch projects onto 32 render pixels. Colour each mip
+      // differently so the real lit shader tells us which one it sampled.
+      const mipSwatch = device.createTexture({ size: [64, 64], mipLevelCount: 2, format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      for (let mipLevel = 0; mipLevel < 2; mipLevel++) {
+        const n = 64 >> mipLevel
+        const data = new Uint8Array(n * n * 4)
+        for (let j = 0; j < n * n; j++) data[j * 4 + mipLevel] = data[j * 4 + 3] = 255
+        device.queue.writeTexture({ texture: mipSwatch, mipLevel }, data, { bytesPerRow: n * 4 }, [n, n])
+      }
+      const mipQuad = buildQuads([{ cx: 0, cy: 50, half: 32 * 18 * 0.45 / H, u: 0.5, v: 0.5, uvSpan: 1 }])
+      const swatch = { strip: mipQuad, bg: makeBg0(mipSwatch.createView(), gpu.defaultMatView),
+        instances: inst50, mode: 'aux', sampleCoords: [[0, 0, 0]] }
+      const [nativeMip] = await renderAndSample(swatch)
+      const [halfMip] = await renderAndSample({ ...swatch, textureScale: 0.5 })
+      mipSwatch.destroy()
       const noProbe = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: false, sun: [0, 1, 0, 0] })
       const withProbe = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: true, sun: [0, 1, 0, 0] })
       const specProbe = await renderAndSample({
@@ -557,13 +574,13 @@ try {
       globalsBuf.destroy(); sunMapTex.destroy(); tubeBuf.destroy(); uniformBuf.destroy(); carsBuf.destroy(); skyShBuf.destroy()
       albedoTex.destroy(); goldAlbedoTex.destroy(); shadeAlbedoTex.destroy(); flatNormalTex.destroy()
       glassTintTex.destroy(); matTex.destroy(); altMatTex.destroy(); lobeMatTex.destroy(); maskTex.destroy()
-      for (const s of [pbrStrip, lowStrip, maskStrip, auxStrip, trimStrip, pad, centerDiel, centerMetal, centerCoat, partAQuad, partBQuad]) {
+      for (const s of [mipQuad, pbrStrip, lowStrip, maskStrip, auxStrip, trimStrip, pad, centerDiel, centerMetal, centerCoat, partAQuad, partBQuad]) {
         s.vb.destroy(); s.fb.destroy(); s.ib.destroy()
       }
       colorTex.destroy(); depthTex.destroy(); readBuf.destroy()
 
       return {
-        faults: faults.slice(), noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
+        faults: faults.slice(), nativeMip, halfMip, noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
         perPart, fallbackMat,
         goldDiel, goldMetal, clearcoatPeak,
         trims, trimAux, cloth, leather, recolour, shadeLit, shadeDarkBase, matteOverride, auxTinted,
@@ -577,6 +594,9 @@ try {
 
   check(!results.faults.length, results.faults[0] ?? 'stock mesh draws without GPU validation faults')
   const cyanExcess = (rgb) => (rgb[1] + rgb[2]) * 0.5 - rgb[0]
+  const { nativeMip, halfMip } = results
+  check(nativeMip[1] > 0.75 && nativeMip[0] < 0.35 && halfMip[0] > 0.75 && halfMip[1] < 0.35,
+    `TSR albedo samples the display mip, native RG ${nativeMip.slice(0, 2)}, 0.5x RG ${halfMip.slice(0, 2)}`)
   const lum = (rgb) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
   const diff3 = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]))
 

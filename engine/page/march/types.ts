@@ -235,6 +235,8 @@ export interface MarcherExternalPasses {
 }
 
 export interface OverlayTemporal {
+  /** Render pixels per display pixel for mipmapped albedo. One on non-temporal views. */
+  readonly textureScale?: number
   readonly ndcJitter: readonly [number, number]
   readonly prevView: View | null
   readonly prevAspect: number

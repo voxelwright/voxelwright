@@ -78,6 +78,7 @@ let checks = [
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['res-governor', 'node', ['../games/voxels-world/test/res-governor.mjs'], false, here, { noCore: true }],
   ['governor-upscaler-gpu', 'node', ['test/governor-upscaler-gpu.mjs'], true],
+  ['tsr-motion', 'node', ['test/tsr-motion.mjs'], true, here, { noCore: true }],
   ['auto-detect', 'node', ['test/auto-detect.mjs'], false, here, { noCore: true }],
   ['target-fit', 'node', ['test/target-fit.mjs'], false, here, { noCore: true }],
   ['gpu-probe', 'node', ['test/gpu-probe.mjs'], true, here, { noCore: true }],
