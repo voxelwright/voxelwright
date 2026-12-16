@@ -15,6 +15,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
 | `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
 | `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
+| `placements.py` | Finds where advertising hangs, measures each face from solved photographs and keeps its ID between rebuilds. Its docstring lists the steps. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -24,6 +25,7 @@ uv venv -p 3.13 ~/.village/engine/bay/recon-1867/venv
 uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "laspy[lazrs]" pyproj shapely opencv-python-headless
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_cells.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_build.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ```
 
 ## The route
@@ -55,6 +57,25 @@ A billboard, poster frame, shelter panel, hoarding or screen is kept as a place 
 ```
 
 Metres and axes are those of `world.py`. `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements.
+
+`corners` are pixels of the full-size photograph, from the top left clockwise as seen from in front. `error_cm` is the greatest distance between the places any two of the listed views put the same corner. `frame` may also carry `unmeasured`, a list of its own fields that hold a usual value because nothing showed the real one.
+
+### Finding them
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python
+"$P" engine/bay/recon/placements.py find      # needs cameras.json, or run solve first in a new area
+"$P" engine/bay/recon/placements.py look      # crops of every candidate, in placements/crops
+"$P" engine/bay/recon/placements.py guess     # optional: needs torch and transformers, in an environment of its own
+"$P" engine/bay/recon/placements.py record    # reads placements/review.json, writes placements.json
+"$P" engine/bay/recon/placements.py draw ~/.cache/vw-1867/placements/drawn
+```
+
+Mapillary's detector outlines signs in each photograph, and outlines whose rays meet become one candidate. The published positions of its map features are not used, because they come from the unsolved poses. The views are then lined up on the sharpest one through what is printed on the face. Their median loses the wires and poles in front, and shows which edge is the face's. Each photograph finds that edge again for itself, and those corners are the evidence.
+
+**A person or a vision model decides what is advertising.** `review.json` says what each candidate is. @@RULE@@
+
+`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them as one body onto the survey. It was used where the skyline start failed, at an open corner with few buildings. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
 
 ## What is measured so far
 

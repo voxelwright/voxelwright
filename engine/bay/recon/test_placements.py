@@ -150,6 +150,16 @@ class Measuring(unittest.TestCase):
         np.testing.assert_allclose(placements.corners(got), self.TRUE, atol=1e-6)
 
 
+class OneEntryAFace(unittest.TestCase):
+    def test_a_part_of_a_face_gives_way_to_the_whole(self):
+        whole, part = face(50, 5, 50, 90, 1, 1.8), face(50, 5.4, 50.1, 95, .8, .7)
+        whole['evidence'] = [{}] * 5
+        self.assertEqual(placements.apart([part, whole]), [whole])
+
+    def test_neighbours_and_backs_stay(self):
+        self.assertEqual(len(placements.apart(copy.deepcopy(STREET))), len(STREET))
+
+
 class Detections(unittest.TestCase):
     def test_a_polygon_is_read_from_its_tile(self):
         # layer "mpy-or", extent 4096: one ring (10,20) (30,20) (30,50) (10,50) in tile units, y up

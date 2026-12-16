@@ -4,7 +4,8 @@
     placements.py look              # sharp crops of every candidate, and an open model's guess at what it is
     placements.py record            # measures what review.json accepts and merges it into ROOT/placements.json
     placements.py draw DIR [ID...]  # draws each recorded face back on its photographs
-    placements.py solve             # poses for an area that has skyline poses only (Valencia has cameras.py)
+    placements.py solve             # poses for a small area from its photographs and survey (Valencia has cameras.py)
+    placements.py tighten           # those poses again, with what is printed on each accepted face as extra matches
     placements.py city OUT.json     # every advertising feature the city's sources hold, as metadata
 
 Everything written is under world.ROOT and private. Only the place matters here: what an advertisement says is never
@@ -677,7 +678,9 @@ def guess():
 
 def support(face, mount):
     """What the survey shows behind and below a face. Returns the distance back to the wall, the posts, and how far
-    the survey's own returns lie from the face. Any of them is None where the survey holds too little."""
+    the survey's own returns lie from the face. Any of them is None where the survey holds too little. For a free
+    standing one the distance is how deep the whole frame is, its other face included. Seen from the air, a post
+    under a catwalk is often missed: review.json may give posts marked in the photographs instead."""
     p, cls = world.lidar()
     p, cls = p[cls != 7], cls[cls != 7]
     right, up, out = axes(face)
@@ -696,6 +699,10 @@ def support(face, mount):
                 wall = float(-np.median(z[ring][abs(z[ring] - at[count.argmax()] - .05) < .15]))
     posts = []
     if mount in ('freestanding', 'roof'):
+        body = (abs(x) < w - .2) & (abs(y) < h) & (z < .05) & (z > -3)
+        count, at = np.histogram(z[body], np.arange(-3, .1, .25))
+        if count.sum() > 60:
+            wall = float(-at[np.flatnonzero(count > .25 * count.max())[0]])
         bottom = face['centre'][1] - h
         close = np.hypot(d[:, 0], d[:, 2]) < w + 4
         ground = np.median(p[close & (cls == 2), 1]) if (close & (cls == 2)).any() else None
@@ -715,6 +722,21 @@ def support(face, mount):
                 a = np.vstack([v for _, v in group])
                 posts.append([round(float(np.median(a[:, 0])), 2), round(float(ground), 2), round(float(bottom), 2), round(float(np.median(a[:, 2])), 2)])
     return wall, sorted(posts), own
+
+
+def apart(found):
+    """One entry a face. A detector that saw part of a face, or both of a pair as one, leaves others on top of it."""
+    kept = []
+    for p in sorted(found, key=lambda p: (-len(p['evidence']), p['error_cm'], _order(p))):
+        right, up, out = axes(p['face'])
+        for q in kept:
+            d = np.subtract(q['face']['centre'], p['face']['centre'])
+            wide, tall = np.maximum(p['face']['size'], q['face']['size']) / 2
+            if axes(q['face'])[2] @ out > .8 and abs(d @ out) < .5 and abs(d @ right) < wide and abs(d @ up) < tall:
+                break
+        else:
+            kept.append(p)
+    return kept
 
 
 def record():
@@ -745,7 +767,14 @@ def record():
             for p in views:
                 p._pixels = None
         wall, posts, own = support(got, seen['mount'])
-        frame = {'border': seen.get('border', .05), 'deep': round(wall, 2) if wall is not None and wall > 0 else seen.get('deep', .1), 'posts': posts}
+        unmeasured = [] if 'border' in seen else ['border']
+        if 'deep' in seen or not wall or wall <= 0:
+            wall = seen.get('deep')
+            unmeasured += [] if wall else ['deep']
+        posts = seen.get('posts', posts)
+        if not posts and seen['mount'] in ('freestanding', 'roof'):
+            unmeasured.append('posts')
+        frame = {'border': seen.get('border', .05), 'deep': round(wall or .1, 2), 'posts': posts, **({'unmeasured': unmeasured} if unmeasured else {})}
         found.append({
             'kind': seen['kind'], 'mount': seen['mount'], 'host': seen.get('host'),
             'face': {'centre': [round(v, 3) for v in got['centre']], 'turn': round(got['turn'], 2) % 360, 'tilt': round(got['tilt'], 2), 'size': [round(v, 3) for v in got['size']]},
@@ -755,7 +784,8 @@ def record():
         shift = np.linalg.norm(np.subtract(every['centre'], got['centre'])) * 100
         print(f"{name}: {got['size'][0]:.2f} x {got['size'][1]:.2f} m, turn {got['turn']:.1f}, tilt {got['tilt']:.1f}, {len(some)} of {len(kept)} views agree, {got['spread']:.0f} degrees apart, "
               f"corners within {got['error_cm']:.1f} cm ({every['error_cm']:.0f} over all {len(kept)}, centre {shift:.1f} cm away), edges {how}, "
-              f"survey {'sees no face' if own is None else f'{own * 100:+.0f} cm off the face'}, wall {'not measured' if wall is None else f'{wall:.2f} m behind'}, {len(posts)} posts")
+              f"survey {'sees no face' if own is None else f'{own * 100:+.0f} cm off the face'}, wall {'not measured' if not wall else f'{wall:.2f} m behind'}, {len(posts)} posts")
+    found = apart(found)
     path = ROOT / 'placements.json'
     known = json.loads(path.read_text())['placements'] if path.exists() else []
     listed = match(found, known)
@@ -789,6 +819,62 @@ def draw(out, *names):
             cv2.polylines(big, [np.round(np.c_[x, y] * 32).astype(int)], True, (0, 255, 255), 1, cv2.LINE_AA, 4)
             cv2.imwrite(str(out / f"{p['id']}-{n}.png"), big)
             photo._pixels = None
+
+
+# ---- the whole city, as metadata ----
+
+CITY = (-122.515, 37.708, -122.355, 37.812)
+OVERPASS = 'https://overpass-api.de/api/interpreter'
+MUNI = 'https://data.sf.gov/resource/i28k-bkz6.json?$select=stopid,latitude,longitude&$where=shelter=%271%27&$limit=5000'
+
+
+def city(out):
+    """Every sign-like feature Mapillary has placed in the city, OpenStreetMap's advertising and Muni's shelters.
+
+    These are leads, not placements. Mapillary's points come from the published poses and are metres off."""
+    import collections
+    import urllib.parse
+    import urllib.request
+    import photos
+    token = photos.TOKEN.read_text().strip()
+    found, short = {}, []
+
+    def ask(box, depth=0):
+        w, s, e, n = box
+        try:
+            page = photos.ask('map_features', token, bbox=','.join(f'{v:.6f}' for v in box), limit=photos.LIMIT,
+                              object_values=','.join(SIGNS[:3]), fields='id,object_value,geometry,first_seen_at,last_seen_at')['data']
+        except RuntimeError:
+            page = None
+        if page is not None and len(page) < photos.LIMIT * .95:
+            return page
+        if depth == 4:
+            short.append(box)
+            return page or []
+        x, y = (w + e) / 2, (s + n) / 2
+        return [f for q in ((w, s, x, y), (x, s, e, y), (w, y, x, n), (x, y, e, n)) for f in ask(q, depth + 1)]
+
+    w, s, e, n = CITY
+    step = .005
+    cells = [(w + i * step, s + j * step, w + (i + 1) * step, s + (j + 1) * step) for i in range(math.ceil((e - w) / step)) for j in range(math.ceil((n - s) / step))]
+    with ThreadPoolExecutor(4) as pool:
+        for page in pool.map(ask, cells):
+            found.update({f['id']: f for f in page})
+    leads = [{'source': 'mapillary', 'kind': f['object_value'], 'at': f['geometry']['coordinates'], 'last': f['last_seen_at'][:10]} for f in found.values()]
+    query = f'[out:json][timeout:60];nwr["advertising"]({s},{w},{n},{e});out center tags;'
+    ask_osm = urllib.request.Request(OVERPASS, urllib.parse.urlencode({'data': query}).encode(), {'User-Agent': 'village-engine'})
+    for f in json.loads(urllib.request.urlopen(ask_osm, timeout=90).read())['elements']:
+        c = f.get('center', f)
+        leads.append({'source': 'openstreetmap', 'kind': f['tags']['advertising'], 'at': [c['lon'], c['lat']], 'ref': f"{f['type']}/{f['id']}"})
+    for f in json.loads(photos.get(MUNI)):
+        leads.append({'source': 'muni', 'kind': 'shelter', 'at': [float(f['longitude']), float(f['latitude'])]})
+    from pathlib import Path
+    Path(out).expanduser().write_text(json.dumps(leads))
+    for (source, kind), many in sorted(collections.Counter((f['source'], f['kind']) for f in leads).items()):
+        recent = sum(f['source'] == source and f['kind'] == kind and f.get('last', '') >= '2022' for f in leads)
+        print(f'{source:14} {kind:30} {many:6}' + (f', {recent} seen since 2022' if source == 'mapillary' else ''))
+    if short:
+        print(f'{len(short)} boxes did not answer in full, so these counts are low')
 
 
 # ---- poses where there is no joint solve yet ----
@@ -1072,6 +1158,6 @@ def tighten():
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2 or sys.argv[1] not in ('find', 'look', 'guess', 'record', 'draw', 'solve', 'tighten'):
+    if len(sys.argv) < 2 or sys.argv[1] not in ('find', 'look', 'guess', 'record', 'draw', 'solve', 'tighten', 'city'):
         sys.exit(__doc__)
     globals()[sys.argv[1]](*sys.argv[2:])
