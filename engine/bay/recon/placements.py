@@ -914,7 +914,7 @@ def city(out):
             found.update({f['id']: f for f in page})
     leads = [{'source': 'mapillary', 'kind': f['object_value'], 'at': f['geometry']['coordinates'], 'last': f['last_seen_at'][:10]} for f in found.values()]
     query = f'[out:json][timeout:60];nwr["advertising"]({s},{w},{n},{e});out center tags;'
-    ask_osm = urllib.request.Request(OVERPASS, urllib.parse.urlencode({'data': query}).encode(), {'User-Agent': 'village-engine'})
+    ask_osm = urllib.request.Request(OVERPASS, urllib.parse.urlencode({'data': query}).encode(), {'User-Agent': 'python-client'})
     for f in json.loads(urllib.request.urlopen(ask_osm, timeout=90).read())['elements']:
         c = f.get('center', f)
         leads.append({'source': 'openstreetmap', 'kind': f['tags']['advertising'], 'at': [c['lon'], c['lat']], 'ref': f"{f['type']}/{f['id']}"})
