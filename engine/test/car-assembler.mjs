@@ -12,10 +12,11 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { LIST, ROUTES, budgetFaults, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
+import { schedule } from '../sf/assemble/schedule.mjs'
+import { LIST, ROUTES, runStage, budgetFaults, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
 
 let noPython = false
 let path = LIST
@@ -132,6 +133,54 @@ if (vf.length) {
 const direct = copy(); direct.nodes.find((n) => n.name === 'wheelgate').args[1] = '{views}'
 assert.ok(viewsFaults(direct).some((f) => f.includes('wheelgate reads {views}')), 'a node reading the source views must fault')
 console.log('  ok   only the views node reads the source views; a node reading them directly faults')
+
+// No clocks: two producers have to meet before either may finish. The fan-in includes redirected stdout.
+{
+  const a = { name: 'a', inputs: [], outputs: ['a'] }
+  const b = { name: 'b', inputs: ['disk'], outputs: [], stdout: 'b' }
+  const c = { name: 'c', inputs: ['a', 'b'], outputs: ['c'] }
+  const d = { name: 'd', inputs: [], outputs: ['d'] }
+  const seen = [], finished = new Set()
+  const latch = Promise.withResolvers()
+  let active = 0, peak = 0
+  await schedule([a, b, c, d], 2, async (r) => {
+    seen.push(r.name)
+    peak = Math.max(peak, ++active)
+    if (r === a) await latch.promise
+    if (r === b) latch.resolve()
+    if (r === c) assert.ok(finished.has('a') && finished.has('b'))
+    finished.add(r.name)
+    active--
+  })
+  assert.equal(peak, 2)
+  assert.deepEqual(seen.slice(0, 2), ['a', 'b'])
+  assert.equal(finished.size, 4)
+  await assert.rejects(schedule([a], 0, () => {}), /positive integer/)
+  await assert.rejects(schedule([{ ...a, inputs: ['a'] }], 1, () => {}), /cycle/)
+  let drained = false, consumed = false
+  await assert.rejects(schedule([a, b, c], 2, async (r, signal) => {
+    if (r === a) throw new Error('stage failure')
+    if (r === c) { consumed = true; return }
+    await new Promise((done) => signal.addEventListener('abort', done, { once: true }))
+    drained = true
+  }), /stage failure/)
+  assert.ok(drained && !consumed)
+  await schedule([c], 1, (r) => assert.equal(r, c)) // --only uses existing producer files
+  const dir = mkdtempSync(join(tmpdir(), 'car-assembly-'))
+  try {
+    mkdirSync(join(dir, 'logs'))
+    const out = join(dir, 'file')
+    const stage = (code) => runStage({ ...a, outputs: [out], cmd: [process.execPath, '-e', code] }, dir, process.env, new AbortController().signal)
+    writeFileSync(out, 'previous run')
+    await assert.rejects(stage(''), /missing or empty/)
+    assert.ok(!existsSync(out))
+    await assert.rejects(stage("require('node:fs').writeFileSync('file', 'partial'); process.exit(4)"), /exit 4/)
+    assert.ok(!existsSync(out))
+    await stage("require('node:fs').writeFileSync('file', 'complete')")
+    assert.ok(existsSync(out))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+  console.log('  ok   bounded parallel execution joins producers, drains failures and rejects stale, partial and missing results')
+}
 
 if (noPython) {
   console.log('  skip selftest.py (--no-python): Python wheel, closed-body, lamp, and uncut self-tests did not run')

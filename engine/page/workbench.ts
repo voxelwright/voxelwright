@@ -333,6 +333,7 @@ export interface AssetWorkbench {
   /** A generated car that is not in the registry, drawn where the staged car stands (#961, dev only). */
   getHuskDisplay?(): boolean
   getHuskName?(): string
+  huskWheelsDrawn?(): boolean
   /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
   setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
   previewMaterial?(edit: import('../shader/preview.ts').PreviewEdit): Promise<import('../shader/preview.ts').PreviewResult>

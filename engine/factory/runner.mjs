@@ -13,9 +13,11 @@ import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readd
 import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
+import { generateImage } from './agy.mjs'
 import { CAR_ID, EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
 import { isValidWheelId } from '../page/wheel-pack.ts'
+import { checkReview } from './programs/review.mjs'
 
 export const ACTIVE = ['queued', 'running', 'waiting']
 export const PAID = (node) => node.kind !== 'program' && node.provider === 'fal'
@@ -77,7 +79,7 @@ export function gateRows(outDir) {
   return rows
 }
 
-export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR, ownsLock = () => true, engineFetch = fetch }) {
+export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR, ownsLock = () => true, engineFetch = fetch, imageProvider = generateImage }) {
   const busy = { remote: 0, heavy: 0, light: 0 }
   const running = new Map() // `${job}/${node}` -> { abort, child }
   const tools = { repo: REPO, python: config.python, blender: config.blender }
@@ -152,7 +154,9 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       if (def.env.VW_BADGE) { const f = existsSync(def.env.VW_BADGE) ? def.env.VW_BADGE : join(REPO, 'engine/page/brands', `${def.env.VW_BADGE}-icon.webp`); def.badge = contentHash(f) }
       def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
     }
-    def.upstream = waitsOn(job, node).map((u) => job.nodes[u]?.key ?? null)
+    // The cut also writes the mask and wheel references. Changing one of those alone must not buy a
+    // second mesh. Old job snapshots retain their original keys, including any pending fal request.
+    def.upstream = node.kind === 'mesh' && node.viewsByContent ? [contentHash(def.views)] : waitsOn(job, node).map((u) => job.nodes[u]?.key ?? null)
     def.inputs = Object.keys(job.inputs).filter((k) => JSON.stringify(node).includes(`{input.${k}`)).map((k) => [k, job.inputs[k]])
     def.roll = job.nodes[node.id].roll ?? 0
     return h.update(JSON.stringify(def)).digest('hex').slice(0, 24)
@@ -192,6 +196,17 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const dir = nodeDir(job, asm.id)
     const out = join(dir, 'out')
     const rows = gateRows(out)
+    const packs = job.snapshot.nodes.find(n => n.out?.pack)
+    if (asm.out.capture) {
+      try {
+        const report = checkReview(out, nodeDir(job, packs.id))
+        for (const [row, v] of Object.entries(report.rows)) {
+          rows.push({ gate: 'workbench', row, pass: v.pass, why: v.why })
+        }
+      } catch (error) {
+        rows.push({ gate: 'workbench', row: 'review_files', pass: false, why: error.message })
+      }
+    }
     const picsDir = join(dir, asm.out.pics ?? 'out/work/pics')
     const pics = existsSync(picsDir) ? readdirSync(picsDir).filter((f) => f.endsWith('.png')).sort().map((f) => relative(store.jobDir(job.id), join(picsDir, f))) : []
     return { rows, fails: rows.filter((r) => !r.pass).length, pics }
@@ -278,6 +293,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
    * step's file is saved, a retry waits on the same request and fetches its answer again rather than paying twice.
    */
   async function remote(job, node, st, endpoint, body, signal, cost) {
+    if (config.offline) throw new Error('The factory is offline. Drop in a file to continue.')
     const key = keyFn()
     if (!key) throw new Error('no fal key: set FAL_KEY or the village-fal keyring entry, then retry')
     if (!live(st, st.key)) {
@@ -305,14 +321,35 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return result
   }
 
-  async function runImage(job, node, dir, signal) {
+  async function runImage(job, node, dir, signal, track) {
     const ctx = ctxOf(job, node)
     const prompt = fill(node.prompt, ctx)
     const images = fill(node.images ?? [], ctx)
     const st = job.nodes[node.id]
+    writeFileSync(join(dir, 'request.json'), JSON.stringify({ endpoint: node.model, prompt, images: images.map((p) => relative(store.jobDir(job.id), p)), params: node.params ?? {} }, null, 1))
+    if (node.provider === 'agy') {
+      if (config.offline) throw new Error('The factory is offline. Drop in a file to continue.')
+      try {
+        const bytes = await imageProvider({ prompt, params: node.params, images, signal, track, env: cleanEnv(), onSubmit() {
+          if (!ownsLock()) throw new Error('Another process owns the factory. No image requested.')
+          // This provider has no idempotent fetch. Persist the intent before the process can send.
+          st.unsure = true
+          save(job)
+        } })
+        signal.throwIfAborted()
+        if (sniff(bytes) !== 'png') throw new Error('Image tool returned no PNG')
+        const out = join(dir, node.out.image)
+        writeFileSync(out + '.part', bytes)
+        renameSync(out + '.part', out)
+        st.unsure = null
+        return
+      } catch (e) {
+        if (e.unsent) st.unsure = null
+        throw e
+      }
+    }
     const body = { ...(node.params ?? {}), prompt, num_images: 1, output_format: 'png' }
     if (images.length) body.image_urls = images.map((p) => { const b = readFileSync(p); return `data:${MIME[sniff(b)] ?? 'image/png'};base64,${b.toString('base64')}` })
-    writeFileSync(join(dir, 'request.json'), JSON.stringify({ endpoint: node.model, prompt, images: images.map((p) => relative(store.jobDir(job.id), p)), params: node.params ?? {} }, null, 1))
     const result = await remote(job, node, st, node.model, body, signal, MODELS.image[node.model]?.cost(node.params))
     // A wrong answer is `over`: a retry sends a new request. A download that fails for now is not: a retry fetches it again.
     const url = result?.images?.[0]?.url
@@ -353,7 +390,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     settle(job); save(job)
     const t0 = Date.now()
     const work = node.kind === 'program' ? runProgram(job, node, dir, abort.signal, track)
-      : node.kind === 'image' ? runImage(job, node, dir, abort.signal)
+      : node.kind === 'image' ? runImage(job, node, dir, abort.signal, track)
         : runMesh(job, node, dir, abort.signal)
     // A worker that was stopped and outlived its stop must not touch the step a later take owns.
     const mine = () => running.get(`${job.id}/${node.id}`) === track
@@ -608,7 +645,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const key = keyOf(job, node)
     Object.assign(st, { status: 'done', key, lastKey: key, ended: iso(), imported: uploadId, cost: null, error: null, remote: null, unsure: null })
     const inputs = inputsOf(job)
-    for (const d of downstreamOf(job, nodeId)) if (d !== nodeId && job.nodes[d].status !== 'skipped') job.nodes[d].status = whenHolds(nodeOf(job, d), inputs) ? 'pending' : 'skipped'
+    for (const d of downstreamOf(job, nodeId)) if (d !== nodeId && job.nodes[d].status !== 'skipped') job.nodes[d].status = job.nodes[d].unsure ? 'failed' : whenHolds(nodeOf(job, d), inputs) ? 'pending' : 'skipped'
     if (job.status === 'cancelled' || job.status === 'failed' || job.status === 'review') job.status = 'queued'
     job.review = null
     log(job, `${nodeId}: file dropped in by ${by}`)
@@ -620,13 +657,21 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   function add(id, { by = 'page', carId = null } = {}) {
     const job = held(id)
     if (job.status !== 'review') throw Object.assign(new Error(`job ${id} is ${job.status}, not ready for review`), { status: 409 })
+    const asm = job.snapshot.nodes.find((n) => n.assembler)
+    if (asm?.out.capture) {
+      job.review = reviewOf(job, asm)
+      const failed = job.review.rows.filter(r => !r.pass)
+      if (failed.length) {
+        save(job)
+        throw Object.assign(new Error('Cannot add this car. ' + failed.map(r => r.row + ' (' + r.why + ')').join(', ')), { status: 409 })
+      }
+    }
     for (const row of ['cabin', 'entry']) {
       const gate = job.review?.rows?.find(r => r.row === row)
       if (!gate?.pass) throw Object.assign(new Error(`job ${id} failed the ${row} gate (${gate?.why ?? 'missing result'}). Rerun assembly before adding the car.`), { status: 409 })
     }
     const badCore = (job.review?.rows ?? []).find((r) => (r.row === 'coarse_core' || r.gate === 'coregate') && !r.pass)
     if (badCore) throw Object.assign(new Error(`job ${id} failed the coarse-core gate (${badCore.why ?? badCore.row}); fix and retry before adding to the game`), { status: 409 })
-    const asm = job.snapshot.nodes.find((n) => n.assembler)
     const pack = job.snapshot.nodes.find((n) => n.out?.pack)
     if (!asm || !pack) throw Object.assign(new Error('this workflow makes no game car'), { status: 400 })
     // Explicit fleet IDs use underscores. Preserve a valid one across the garage and release library.
@@ -798,7 +843,10 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         const st = job.nodes[n.id]
         if (st.status !== 'running') continue
         changed = true
-        if (!PAID(n) || !st.remote || (!st.remote.requestId && !st.remote.sending)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; running it again`) }
+        if (n.provider === 'agy' && st.unsure) {
+          Object.assign(st, { status: 'failed', error: 'The image request was interrupted. Check the result and drop it in, or take this step again.' })
+          log(job, `${n.id}: interrupted subscription image, no automatic retry`)
+        } else if (!PAID(n) || !st.remote || (!st.remote.requestId && !st.remote.sending)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; running it again`) }
         else if (live(st, st.key)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; waiting on request ${st.remote.requestId} again`) }
         else if (st.remote.requestId) {
           Object.assign(st, { status: 'failed', error: `fal ended request ${st.remote.requestId} without a file saved here. Retry sends a new request; or drop in a file you have.` })

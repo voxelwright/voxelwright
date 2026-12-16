@@ -45,7 +45,7 @@
 //   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone]
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
 import { readPng, readPng16, writePng } from './detail.mjs'
@@ -56,6 +56,7 @@ import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
 import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
+import { windowFields } from './husk-windows.mjs'
 import { assertValidWheelId } from '../page/wheel-pack.ts'
 
 export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
@@ -67,7 +68,7 @@ export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuByt
  */
 export const HUSK_VARIANTS = Object.freeze({
   desktop: Object.freeze({ topLevel: 0, maxTextureSize: 0 }),
-  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024, near: Object.freeze({ body: 23500, trim: 11000, badge: 4000 }) }),
+  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024, near: Object.freeze({ body: 42000, trim: 11000, cabin: 4000, badge: 4000 }) }),
 })
 await Simplifier.ready
 /**
@@ -278,7 +279,7 @@ export function normalsFromPng(pngBytes) {
   const normals = new Float32Array(width * height * 3)
   for (let t = 0; t < width * height; t++) {
     const x = data[t * 4] / 32767.5 - 1, y = data[t * 4 + 1] / 32767.5 - 1, z = data[t * 4 + 2] / 32767.5 - 1
-    const l = Math.hypot(x, y, z)
+    const l = Math.sqrt(x * x + y * y + z * z)
     if (l > 1e-6) { normals[t * 3] = x / l; normals[t * 3 + 1] = y / l; normals[t * 3 + 2] = z / l } else normals[t * 3 + 2] = 1
   }
   return { width, height, normals }
@@ -323,16 +324,35 @@ export function packNormals(map, maxSize = 0) {
 }
 
 /** Downsamples a PNG buffer if larger than `maxSize`; returns the input unchanged when already within bounds. */
-function downsamplePng(pngBytes, maxSize, mode) {
+function downsamplePng(pngBytes, maxSize, mode, decode = readPng) {
   if (!(maxSize > 0)) return pngBytes
   const { width, height } = pngDimensions(pngBytes)
   if (width <= maxSize && height <= maxSize) return pngBytes
-  const resized = downsampleRgba(readPng(pngBytes), maxSize, mode)
+  const resized = downsampleRgba(decode(pngBytes), maxSize, mode)
   return new Uint8Array(writePng(resized.width, resized.height, resized.data))
 }
 
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */
 export function packHusk(parts, manifest, options = {}) {
+  return packVariant(parts, manifest, options, {})
+}
+
+/** Immutable geometry, image decodes and bindings live exactly as long as the pair.
+ * A phone retry may change its near budget but must never inherit a desktop door cut. */
+export function packHuskPair(parts, manifest, options = {}) {
+  const shared = {}
+  const desktop = packVariant(parts, manifest, { ...options, variant: 'desktop', maxBytes: HUSK_RELEASE_MAX_FILE_BYTES }, shared)
+  const phone = packVariant(parts, manifest, { ...options, variant: 'phone' }, shared)
+  return { desktop, phone }
+}
+
+function packVariant(parts, manifest, options, shared) {
+  const decoded = shared.images ??= new Map()
+  function decode(bytes, fn = readPng) {
+    if (!decoded.has(bytes)) decoded.set(bytes, fn(bytes))
+    return decoded.get(bytes)
+  }
+  const normalMap = (png) => decode(png, normalsFromPng)
   const { source = '', variant = 'desktop', maxTextureSize, maxBytes, bodySize = null, wheelId = null, nearScale = 1 } = options
   const rawWheelId = wheelId ?? (typeof manifest?.wheel_id === 'string' && manifest.wheel_id ? manifest.wheel_id : null)
   const resolvedWheelId = rawWheelId ? assertValidWheelId(rawWheelId) : null
@@ -342,68 +362,75 @@ export function packHusk(parts, manifest, options = {}) {
   const levelSpecs = HUSK_LEVELS.filter((b) => b.level >= spec.topLevel).map((b) => b.level === spec.topLevel ? { ...b, ...Object.fromEntries(Object.entries(spec.near ?? {}).map(([k, v]) => [k, Math.max(b[k] ?? 0, Math.round(v * nearScale))])) } : b)
   const outside = parts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('the GLB has no node named outside')
-  const frame = huskFrame(outside, manifest)
-  const sections = {}, metas = [], base = []
+  const frame = shared.frame ??= huskFrame(outside, manifest)
+  const sections = {}, metas = [], base = shared.base ?? []
   const lampSums = { head: [[0, 0, 0, 0], [0, 0, 0, 0]], tail: [[0, 0, 0, 0], [0, 0, 0, 0]] }
   for (const p of parts) {
     const kind = partKind(p.name)
     if (!kind) throw new Error(`node "${p.name}" is not outside, lamp_*, badge, cabin or pane_*`)
     if (kind !== 'glass' && (!p.uvs || !p.basePng)) throw new Error(`${p.name} needs UVs and a PNG base colour`)
-    const upholstery = kind === 'cabin' ? p.extras?.upholstery : null
-    const wheelBadgeFaces = kind === 'cabin' ? p.extras?.wheelBadgeFaces ?? 0 : 0
-    if (!Number.isInteger(wheelBadgeFaces) || wheelBadgeFaces < 0) throw new Error('Invalid steering badge face count')
     const n = p.positions.length / 3
-    const nearPins = p.extras?.nearPins
-    if (nearPins !== undefined && (!Array.isArray(nearPins) || nearPins.length > n ||
-      nearPins.some(i => !Number.isInteger(i) || i < 0 || i >= n))) throw new Error(`${p.name}: invalid nearPins`)
-    const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
-    for (let i = 0; i < n; i++) {
-      const P = frame.point(p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2])
-      const nx = p.normals[i * 3] * frame.sx, ny = p.normals[i * 3 + 1], nz = p.normals[i * 3 + 2] * frame.sx
-      const nl = Math.hypot(nx, ny, nz) || 1
-      vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
-    }
-    // Only tagged swatches are repaintable. Old cabins and arbitrary atlas UVs
-    // keep their original material. The three tags cover pads, bolsters and inserts.
-    if (upholstery != null) {
-      if (!Array.isArray(upholstery) || upholstery.length !== 3 || upholstery.some(pair =>
-        !Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite))) throw new Error('Invalid cabin upholstery swatches')
-      for (let j = 0; j < 3; j++) {
-        const [u, v] = upholstery[j]
-        let found = false
-        for (let i = 0; i < vertex.length; i += F) {
-          if (vertex[i + 6] !== u || vertex[i + 7] !== v) continue
-          if (vertex[i + 8] !== PART_KINDS.cabin) throw new Error('Duplicate cabin upholstery swatch')
-          vertex[i + 8] = 4 + j
-          found = true
+    if (!shared.base) {
+      const upholstery = kind === 'cabin' ? p.extras?.upholstery : null
+      const wheelBadgeFaces = kind === 'cabin' ? p.extras?.wheelBadgeFaces ?? 0 : 0
+      if (!Number.isInteger(wheelBadgeFaces) || wheelBadgeFaces < 0) throw new Error('Invalid steering badge face count')
+      const nearPins = p.extras?.nearPins
+      if (nearPins !== undefined && (!Array.isArray(nearPins) || nearPins.length > n ||
+        nearPins.some(i => !Number.isInteger(i) || i < 0 || i >= n))) throw new Error(`${p.name}: invalid nearPins`)
+      const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
+      for (let i = 0; i < n; i++) {
+        const P = frame.point(p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2])
+        const nx = p.normals[i * 3] * frame.sx, ny = p.normals[i * 3 + 1], nz = p.normals[i * 3 + 2] * frame.sx
+        const nl = Math.hypot(nx, ny, nz) || 1
+        vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
+      }
+      // Only tagged swatches are repaintable. Old cabins and arbitrary atlas UVs
+      // keep their original material. The three tags cover pads, bolsters and inserts.
+      if (upholstery != null) {
+        if (!Array.isArray(upholstery) || upholstery.length !== 3 || upholstery.some(pair =>
+          !Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite))) throw new Error('Invalid cabin upholstery swatches')
+        for (let j = 0; j < 3; j++) {
+          const [u, v] = upholstery[j]
+          let found = false
+          for (let i = 0; i < vertex.length; i += F) {
+            if (vertex[i + 6] !== u || vertex[i + 7] !== v) continue
+            if (vertex[i + 8] !== PART_KINDS.cabin) throw new Error('Duplicate cabin upholstery swatch')
+            vertex[i + 8] = 4 + j
+            found = true
+          }
+          if (!found) throw new Error(`Missing cabin upholstery swatch ${j}`)
         }
-        if (!found) throw new Error(`Missing cabin upholstery swatch ${j}`)
+      }
+      base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces, nearPins, texels: null })
+      if (p.normalPng && p.uvs) {
+        // Turning about y keeps handedness, so the frames turn like the normals.
+        const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
+        if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
+        base[base.length - 1].frame = f
       }
     }
-    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces, nearPins, texels: spec.near && kind === 'paint' ? readPng(p.basePng) : null })
+    const part = base[metas.length]
+    if (spec.near && kind === 'paint') part.texels = decode(p.basePng)
+    const { vertex } = part
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, normalMap: null, mask: null, material: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
-    if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb'); meta.colour = `${p.name}.colour` }
+    if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb', decode); meta.colour = `${p.name}.colour` }
     if (p.maskPng && p.uvs && kind !== 'glass') {
-      const mask = readPng(p.maskPng)
+      const mask = decode(p.maskPng)
       lampSamples(mask, vertex, p.indices, lampSums)
       sections[`${p.name}.mask`] = packMask(downsampleRgba(mask, capTex, 'linear'))
       meta.mask = `${p.name}.mask`
     }
     if (p.materialPng && p.uvs) {
-      sections[`${p.name}.material`] = downsamplePng(p.materialPng, capTex, 'linear')
+      sections[`${p.name}.material`] = downsamplePng(p.materialPng, capTex, 'linear', decode)
       meta.material = `${p.name}.material`
     }
     if (p.normalPng && p.uvs) {
-      // Turning about y keeps handedness, so the frames turn like the normals.
-      const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
-      if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
-      base[base.length - 1].frame = f
       meta.normal = `${p.name}.normalOct`
       // A near level's map waits for the mesh it will be read on.
       if (spec.near) sections[meta.normal] = null
       else if (!(maxBytes && p === outside)) {
-        const nm = packNormalMap(p.normalPng, capTex)
+        const nm = packNormals(normalMap(p.normalPng), capTex)
         sections[meta.normal] = nm.bytes
         meta.normalMap = nm.meta
       }
@@ -415,17 +442,28 @@ export function packHusk(parts, manifest, options = {}) {
   // buffer reordered into contiguous (part, pane) ranges. When the cabin node carries `extras.entry` (#1409), near and shadow levels
   // also order independent front-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
   const cabinPart = parts.find((p) => p.name === 'cabin')
-  const { labels, bindings, doors } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
+  shared.base = base
+  const { labels, bindings, doors } = shared.bound ??= bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
+    windowFields: outside.extras?.glassSurfaces ? windowFields(outside.extras.glassSurfaces, frame) : null,
     lengthMm: frame.lengthMm, bodySize, entry: cabinPart?.extras?.entry ?? null, groundMm: frame.groundMm,
   })
   for (const p of base) if (p.kind === 'cabin') p.cabinAnim = labels.get(p.name).anim
   const baseIndex = new Map(base.map((p) => [p.name, p.index]))
   // A phone's lamps and trim are cut from the desktop's full level: straight from the Hoshi's GLB, 3.7 % of them showed the wrong
   // colour from outside, against 2.9 % in two steps. `settleTrim` then takes it under 2 %.
-  const full = spec.near ? new Map(buildLevels(base, HUSK_LEVELS.slice(0, 1))[0].parts.map((p) => [p.name, p])) : null
+  const legacyTrim = spec.near && base.some((p) => p.kind === 'paint' && p.name !== 'outside')
+  const full = legacyTrim ? new Map((shared.level0 ??= buildLevels(base, HUSK_LEVELS.slice(0, 1))[0].parts)
+    .map((p) => [p.name, { ...p, texels: base.find(q => q.name === p.name).texels }])) : null
   const from = full ? base.map((p) => p.kind === 'paint' && p.name !== 'outside' ? full.get(p.name) : p) : base
   const built = buildLevels(from, levelSpecs)
-  const bind = (part, level) => bindLevelPart(labels, part, part.index === baseIndex.get(part.name), { includeAnim: level <= 3, cut: level <= 1 })
+  if (built[0].level === 0) shared.level0 = built[0].parts.slice()
+  const cuts = new WeakMap()
+  function bind(part, level) {
+    if (level <= 1 && cuts.has(part)) return cuts.get(part)
+    const result = bindLevelPart(labels, part, part.index === baseIndex.get(part.name), { includeAnim: level <= 3, cut: level <= 1 })
+    if (level <= 1) cuts.set(part, result)
+    return result
+  }
   if (doors) built.forEach((L, li) => {
     if (L.level > 1) return
     // Both door cuts add faces after reduction. Charge the measured cost
@@ -487,7 +525,7 @@ export function packHusk(parts, manifest, options = {}) {
     if (!m.normal) continue
     const top = `${m.name}.L${levels[0].level}`
     const near = { vertex: sections[`${top}.vertex`], index: sections[`${top}.index`], frame: sections[`${top}.frame`] }
-    const nm = packNormals(carryNormals(base.find((p) => p.name === m.name), near, normalsFromPng(parts.find((p) => p.name === m.name).normalPng)), capTex)
+    const nm = packNormals(carryNormals(base.find((p) => p.name === m.name), near, normalMap(parts.find((p) => p.name === m.name).normalPng)), capTex)
     sections[m.normal] = nm.bytes
     m.normalMap = nm.meta
   }
@@ -512,18 +550,20 @@ export function packHusk(parts, manifest, options = {}) {
     const scale = Math.sqrt(Math.max(0, room) / (4 * width * height))
     const limit = Math.min(capTex || side, side, Math.floor(side * scale))
     if (limit < Math.min(side, HUSK_VARIANTS.phone.maxTextureSize)) throw new Error('No room for a phone-quality exterior normal map')
-    const nm = packNormalMap(outside.normalPng, limit)
+    const nm = packNormals(normalMap(outside.normalPng), limit)
     sections[skin.normal] = nm.bytes
     skin.normalMap = nm.meta
   }
   const container = writeContainer(HUSK_MAGIC, header, sections)
   if (maxBytes && container.byteLength > maxBytes) throw new Error(`Husk pack exceeds ${maxBytes} bytes`)
   if (variant === 'phone') {
-    const gpu = huskGpuBytes(container, { separatePaintCorners: true })
+    // Phones share the paint vertices. Desktop Intel's extra copy is reported
+    // separately by inspectHuskPackFile. Runtime still checks actual allocation.
+    const gpu = huskGpuBytes(container)
     // A car with heavy textures gives up near triangles, down to the budget of a desktop's same level.
-    if (gpu.total > HUSK_PHONE_MAX_BYTES && nearScale > 0.6) {
-      console.warn(`phone pack: ${(gpu.total / 1e6).toFixed(2)} MB on the GPU; packing again with ${Math.round((nearScale - 0.15) * 100)}% of the near budget`)
-      return packHusk(parts, manifest, { ...options, nearScale: nearScale - 0.15 })
+    if (gpu.total > HUSK_PHONE_MAX_BYTES && nearScale > 0.4) {
+      console.warn(`phone pack: ${(gpu.total / 1e6).toFixed(2)} MB on the GPU; packing again with ${Math.round((nearScale - 0.2) * 100)}% of the near budget`)
+      return packVariant(parts, manifest, { ...options, nearScale: nearScale - 0.2 }, shared)
     }
     if (gpu.total > HUSK_PHONE_MAX_BYTES) {
       throw new Error(`phone husk pack GPU footprint ${(gpu.total / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)
@@ -590,7 +630,7 @@ function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxT
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, maxBytes, bodySize, wheelId })
-  const gpu = huskGpuBytes(bytes, { separatePaintCorners: variant === 'phone' })
+  const gpu = huskGpuBytes(bytes)
   return { outPath, bytes, gpu, variant }
 }
 
@@ -637,14 +677,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(2)
   }
   const t0 = performance.now()
-  const prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId, maxBytes: phoneOut ? HUSK_RELEASE_MAX_FILE_BYTES : undefined })
+  let prepared
   if (phoneOut) {
     const { checkEntry } = await import('./factory-car.mjs')
-    if (variant !== 'desktop' || phoneOut === outPath) throw new Error('--phone-out needs separate desktop and phone paths')
-    const phone = preparePack({ glbPath, manifestPath, outPath: phoneOut, variant: 'phone', bodySize, wheelId })
-    for (const pack of [prepared, phone]) checkEntry(decodeHuskPack(pack.bytes).header)
-    publishPack(phone)
-  }
+    if (variant !== 'desktop' || resolve(phoneOut) === resolve(outPath)) throw new Error('--phone-out needs separate desktop and phone paths')
+    const parts = readGlbParts(readFileSync(glbPath))
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    const pair = packHuskPair(parts, manifest, { source: glbPath.split('/').pop(), bodySize, wheelId })
+    for (const bytes of Object.values(pair)) checkEntry(decodeHuskPack(bytes).header)
+    prepared = { outPath, bytes: pair.desktop, gpu: huskGpuBytes(pair.desktop), variant }
+    publishPack({ outPath: phoneOut, bytes: pair.phone, gpu: huskGpuBytes(pair.phone), variant: 'phone' })
+  } else prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
   const out = publishPack(prepared)
   const buf = prepared.bytes
   const { header, levels } = decodeHuskPack(buf)

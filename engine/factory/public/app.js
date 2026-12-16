@@ -38,6 +38,7 @@ function renderHealth() {
   if (!s.tools.found.core) bits.push('<span class="chip bad" title="npm --prefix engine run core">core.wasm not built</span>')
   if (s.tools.found.packages?.length) bits.push(`<span class="chip bad" title="npm --prefix engine ci: ${esc(s.tools.found.packages.join(', '))}">engine packages missing</span>`)
   bits.push(s.tools.falKey ? '<span class="chip ok">fal key</span>' : '<span class="chip warn" title="Image and 3D steps on fal fail until a key is set">no fal key</span>')
+  bits.push(s.tools.found.agy ? '<span class="chip ok">agy installed</span>' : '<span class="chip warn" title="Import images or install and sign in to agy">agy unavailable</span>')
   const q = s.queue
   bits.push(`<span class="chip">${q.running} running · ${q.queued} queued</span>`)
   $('#health').innerHTML = bits.join('')
@@ -90,7 +91,7 @@ async function costNote() {
     const wf = await api('GET', `/api/workflows/${encodeURIComponent(id)}`)
     const e = wf.estimate
     const extra = e.sometimes.map((x) => `+$${x.cost.toFixed(2)} for ${x.label.toLowerCase()} when needed`).join(', ')
-    $('#cost-note').textContent = `${e.paid} paid model call${e.paid === 1 ? '' : 's'}, about $${e.total.toFixed(2)}${extra ? ` (${extra})` : ''}${e.dropIn ? `; ${e.dropIn} step${e.dropIn > 1 ? 's take' : ' takes'} a dropped-in file` : ''}.`
+    $('#cost-note').textContent = `${e.paid} paid model call${e.paid === 1 ? '' : 's'}, about $${e.total.toFixed(2)}${extra ? ` (${extra})` : ''}.${e.subscription ? ` ${e.subscription} image step${e.subscription > 1 ? 's use' : ' uses'} your agy subscription.` : ''}${e.dropIn ? ` ${e.dropIn} step${e.dropIn > 1 ? 's take' : ' takes'} a dropped-in file.` : ''}`
   } catch (e) { $('#cost-note').textContent = e.message }
 }
 
@@ -248,7 +249,7 @@ function renderReview(j, review) {
 function stepWhat(n) {
   if (n.kind === 'program') return `${esc(n.tool)} · ${esc(n.program.split('/').slice(-2).join('/'))}`
   if (n.provider === 'import') return 'dropped-in file'
-  return `fal · ${esc(state.models?.models[n.kind]?.find((m) => m.id === n.model)?.label ?? n.model)}`
+  return `${esc(n.provider)} · ${esc(state.models?.models[n.kind]?.find((m) => m.id === n.model)?.label ?? n.model)}`
 }
 
 function renderStep(j, n) {
@@ -376,11 +377,11 @@ function renderWfNode(n, readOnly) {
   const ro = readOnly ? 'disabled' : ''
   const head = `<header><b>${esc(n.label)}</b> <small>${esc(n.id)} · ${esc(n.kind)}${n.when ? ` · only when ${esc(n.when)}` : ''}</small></header><p class="about">${esc(n.about ?? '')}</p>`
   if (n.kind === 'program') return `<li class="wfn" id="wfn-${esc(n.id)}">${head}<p class="small"><code>${esc(n.tool)} ${esc(n.program)}</code> · runs from the checkout, so a fix to it reaches every workflow.</p></li>`
-  const models = state.models?.models[n.kind] ?? []
+  const providers = { fal: 'fal (paid)', agy: 'agy (subscription)', import: 'Drop in a file' }
   return `<li class="wfn" id="wfn-${esc(n.id)}"><form data-node="${esc(n.id)}">${head}
     <div class="row">
-      <label class="field">Provider <select class="input" name="provider" ${ro}>${['fal', 'import'].map((p) => `<option value="${p}" ${p === n.provider ? 'selected' : ''}>${p === 'fal' ? 'fal (paid, runs by itself)' : 'drop in a file (an agent or you make it)'}</option>`).join('')}</select></label>
-      <label class="field grow">Model <select class="input" name="model" ${ro}>${models.map((m) => `<option value="${esc(m.id)}" ${m.id === n.model ? 'selected' : ''}>${esc(m.label)} · ${esc(m.id)} · $${m.cost.toFixed(2)}</option>`).join('')}</select></label>
+      <label class="field">Provider <select class="input" name="provider" ${ro}>${state.models.kinds[n.kind].map((p) => `<option value="${p}" ${p === n.provider ? 'selected' : ''}>${providers[p]}</option>`).join('')}</select></label>
+      <label class="field grow">Model <select class="input" data-kind="${n.kind}" name="model" ${ro}>${modelOptions(n.kind, n.provider, n.model)}</select></label>
       ${n.when ? `<label class="field check"><input type="checkbox" name="enabled" ${n.enabled === false ? '' : 'checked'} ${ro}> On</label>` : ''}
     </div>
     ${n.kind === 'image' ? `<label class="field">Prompt <textarea class="input" name="prompt" rows="4" ${ro}>${esc(n.prompt)}</textarea></label>` : ''}
@@ -389,7 +390,18 @@ function renderWfNode(n, readOnly) {
     <p class="form-error" role="alert"></p></form></li>`
 }
 
+function modelOptions(kind, provider, model) {
+  if (provider === 'import') return '<option value="">Supplied file</option>'
+  return state.models.models[kind].filter((m) => m.provider === provider).map((m) =>
+    `<option value="${esc(m.id)}" ${m.id === model ? 'selected' : ''}>${esc(m.label)}${m.cost ? ` · $${m.cost.toFixed(2)}` : ''}</option>`).join('')
+}
+
 function wireWorkflows() {
+  $('#wf-detail').addEventListener('change', (e) => {
+    if (e.target.name !== 'provider') return
+    const model = e.target.form.model
+    model.innerHTML = modelOptions(model.dataset.kind, e.target.value)
+  })
   $('#wf-list').addEventListener('click', (e) => { const b = e.target.closest('.wf'); if (b) loadWorkflow(b.dataset.wf) })
   $('#wf-detail').addEventListener('submit', async (e) => {
     e.preventDefault()
@@ -397,7 +409,8 @@ function wireWorkflows() {
     const err = f.querySelector('.form-error')
     err.textContent = ''
     try {
-      const change = { provider: f.provider.value, model: f.model.value }
+      const change = { provider: f.provider.value }
+      if (f.model.value) change.model = f.model.value
       if (f.prompt) change.prompt = f.prompt.value
       if (f.enabled) change.enabled = f.enabled.checked
       try { change.params = JSON.parse(f.params.value || '{}') } catch { throw new Error('Settings must be JSON, like {"resolution": "2K"}') }

@@ -31,7 +31,7 @@ def paint_parts(path, length_mm):
     for name in paint:
         _, _, m = matmap.read_part(path, name)
         nt = m['mat'].get('normalTexture'); nmap = None
-        if nt is not None:
+        if nt is not None and m.get('material') is not None:
             raw = BD.view_bytes(J, B, J['images'][J['textures'][nt['index']]['source']]['bufferView'])
             nmap = png16.read(raw).astype(np.float64) / 65535.0 if png16.is16(raw) else np.asarray(Image.open(io.BytesIO(raw)).convert('RGB')).astype(np.float64) / 255.0
         out.append(dict(name=name, pos=m['pos'].astype(np.float64), nrm=BD.unit(m['nrm'].astype(np.float64)), uv=m['uv'].astype(np.float64), idx=m['idx'],
@@ -64,7 +64,7 @@ class Scene:
             mat[s] = matmap.sample(p['material'], uvs) if p['material'] is not None else FALLBACK
             blocked = BD.blocked(BD.mask_at(p['mask'], uvs)) if p['mask'] is not None else np.zeros(s.sum(), bool)
             badge[s] = (mat[s][:, 0] <= 2.5) & ~blocked
-            if not normals: continue
+            if not normals or not badge[s].any(): continue
             N = BD.unit((p['nrm'][tri] * ww[:, :, None]).sum(1))
             if p['nmap'] is not None:
                 if p['frames'] is None: p['frames'] = frames.vertex_frames(p['pos'], p['nrm'], p['uv'], p['idx'])
@@ -97,7 +97,7 @@ def frontal(S, end, L, H, pitch=1.0, half=400.0):
         if abs(zc) > 80: continue
         if best is None or a > best[0]: best = (a, k)
     if best is None: return None, img
-    s = (lab == best[1]); q = pt[s.ravel()]; c = q.mean(0); _, _, vt = np.linalg.svd(q - c); nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
+    s = (lab == best[1]); q = pt[s.ravel()]; c = q.mean(0); _, _, vt = np.linalg.svd(q - c, full_matrices=False); nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
     rows, cols = np.nonzero(s)
     return dict(area_mm2=float(best[0]), width_mm=float((cols.max() - cols.min() + 1) * pitch), height_mm=float((rows.max() - rows.min() + 1) * pitch),
                 centre_mm=c, normal=nrm, facing_deg=float(np.degrees(np.arccos(np.clip(nrm[0] * end, -1, 1))))), img
@@ -155,13 +155,13 @@ def rim(pic, alpha):
     bad = (edge_err > EDGE_MM) | (lean < TILT_DEG) | ~inside_ok
     # runs along the outline: order the points by walking nearest neighbours
     from scipy.spatial import cKDTree
-    pts = np.c_[X, Y] * px; tree = cKDTree(pts); order = []; left = np.ones(len(pts), bool); i = 0
+    pts = np.c_[X, Y] * px; distances, neighbors = cKDTree(pts).query(pts, k=8); left = np.ones(len(pts), bool); i = 0
     runs = []; cur = 0.0
     while left.any():
         if not left[i]: i = int(np.nonzero(left)[0][0]); cur = 0.0
-        left[i] = False; order.append(i)
+        left[i] = False
         cur = cur + 2 * px if bad[i] else 0.0; runs.append(cur)
-        dd, jj = tree.query(pts[i], k=8)
+        dd, jj = distances[i], neighbors[i]
         nxt = [j for dist, j in zip(dd, jj) if j < len(pts) and left[j] and dist < 4 * px * 2]
         if nxt: i = nxt[0]
         elif left.any(): i = int(np.nonzero(left)[0][0]); cur = 0.0

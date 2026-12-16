@@ -1,0 +1,114 @@
+// The transparent pass draws complete triangles with *vertex* normals. A
+// triangle-centre test alone gives panes a sawtooth border, and a normal map
+// on the paint doesn't smooth their reflections. Clip against the actual mask
+// after LOD and door cutting, keeping every fragment on its parent's hinge.
+import { PACK_VERTEX_FLOATS as F } from './oracle-diff.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { MM_PER_FINE } from './husk-read.mjs'
+
+export function windowFields(surfaces, frame) {
+  if (!Array.isArray(surfaces) || surfaces.length > 5) throw new Error('Invalid outside glass surfaces')
+  const axis = [frame.sx, 1, frame.sx]
+  return surfaces.map(field => {
+    for (const [key, n] of [['origin', 3], ['normal', 3], ['direction', 3], ['slope', 9]]) {
+      const v = field?.[key]
+      if (!Array.isArray(v) || v.length !== n || !v.every(Number.isFinite)) throw new Error('Invalid glass ' + key)
+    }
+    return {
+      origin: frame.point(...field.origin),
+      direction: field.direction.map((v, i) => v * axis[i]),
+      normal: field.normal.map((v, i) => v * axis[i]),
+      slope: field.slope.map((v, i) => v * axis[i % 3] * axis[Math.floor(i/3)] * MM_PER_FINE / frame.mmPerUnit),
+    }
+  })
+}
+
+// Only the glass copies of shared trim vertices receive the fitted normal.
+export function setWindowNormals(vertex, index, pane, fields, duplicate) {
+  const copies = new Map()
+  const paint = new Uint8Array(vertex.length/F)
+  for (let i = 0; i < index.length; i += 3) if (pane[i/3] < 0) {
+    paint[index[i]] = paint[index[i+1]] = paint[index[i+2]] = 1
+  }
+  for (let i = 0; i < index.length; ++i) {
+    if (pane[Math.floor(i/3)] < 0) continue
+    const v = index[i]
+    if (copies.has(v)) { index[i] = copies.get(v); continue }
+    const k = v*F
+    const dot = n => vertex[k+3]*n[0] + vertex[k+4]*n[1] + vertex[k+5]*n[2]
+    let best = .72, field = null
+    for (const f of fields) {
+      const facing = dot(f.direction)
+      if (facing > best) { field = f; best = facing }
+    }
+    if (!field) continue
+    const { slope: m, normal, origin } = field
+    const x = vertex[k]-origin[0], y = vertex[k+1]-origin[1], z = vertex[k+2]-origin[2]
+    const n = normal.map((a, j) => a + x*m[3*j] + y*m[3*j+1] + z*m[3*j+2])
+    const length = Math.hypot(...n)
+    if (!(length > 0 && Number.isFinite(length) && dot(n) > length * Math.cos(22 * Math.PI / 180))) continue
+    const unit = n.map(c => c/length)
+    if (!paint[v]) vertex.set(unit, k+3)
+    index[i] = paint[v] ? duplicate(v, unit) : v
+    copies.set(v, index[i])
+  }
+}
+
+function sample(mask, u, v) {
+  const { data, width, height } = mask
+  const x = Math.min(width-1, Math.max(0, u*width-.5)), y = Math.min(height-1, Math.max(0, v*height-.5))
+  const i = Math.floor(x), j = Math.floor(y), a = x-i, b = y-j
+  const lo = 4*(j*width+i), hi = j+1 < height ? lo+4*width : lo, d = i+1 < width ? 4 : 0
+  return (1-b)*((1-a)*data[lo]+a*data[lo+d]) + b*((1-a)*data[hi]+a*data[hi+d])
+}
+
+export function cutWindows(mask, vertex, index, part, pane, anim, insert) {
+  const n = vertex.length / F, member = new Int32Array(n).fill(-1), inside = new Uint8Array(n)
+  // Only expand established panes. A stray classified pixel on a lamp cannot
+  // create a new window or affect the damage map.
+  for (let i = 0; i < index.length; i += 3) if (pane[i/3] >= 0) {
+    member[index[i]] = member[index[i+1]] = member[index[i+2]] = pane[i/3]
+  }
+  for (let i = 0; i < n; ++i) {
+    if (member[i] >= 0) inside[i] = +(sample(mask, vertex[i*F+6], vertex[i*F+7]) > 127.5)
+  }
+  const cuts = new Map()
+  const crossing = (a, b) => {
+    const key = a < b ? a*n+b : b*n+a
+    if (cuts.has(key)) return cuts.get(key)
+    const u = vertex[a*F+6], v = vertex[a*F+7]
+    const du = vertex[b*F+6] - u, dv = vertex[b*F+7] - v
+    let lo = 0, hi = 1
+    for (let step = 0; step < 8; step++) {
+      const t = (lo + hi)/2
+      if (+(sample(mask, u + t*du, v + t*dv) > 127.5) === inside[a]) lo = t
+      else hi = t
+    }
+    const point = insert(a, b, (lo + hi)/2)
+    cuts.set(key, point)
+    return point
+  }
+  const triangles = [], parts = [], panes = [], groups = []
+  function write(a, b, c, id, body, group) {
+    triangles.push(a, b, c)
+    parts.push(id >= 0 ? HERO_PART_ID.GLASS_FIXED : body)
+    panes.push(id)
+    groups.push(group)
+  }
+  for (let i = 0; i < index.length; i += 3) {
+    const f = i/3, a = index[i], b = index[i+1], c = index[i+2]
+    const count = inside[a] + inside[b] + inside[c]
+    const body = pane[f] < 0 ? part[f] : HERO_PART_ID.BODY
+    if (!count) { write(a, b, c, -1, body, anim[f]); continue }
+    const id = pane[f] >= 0 ? pane[f] : member[inside[a] ? a : inside[b] ? b : c]
+    if (count === 3) { write(a, b, c, id, body, anim[f]); continue }
+    // Rotate so x is the lone corner on one side of the boundary. Both
+    // fragments reuse the very same crossing indices and original winding.
+    const [x, y, z] = inside[b] === inside[c] ? [a,b,c] : inside[c] === inside[a] ? [b,c,a] : [c,a,b]
+    const xy = crossing(x,y), xz = crossing(x,z)
+    write(x, xy, xz, inside[x] ? id : -1, body, anim[f])
+    write(xy, y, z, inside[y] ? id : -1, body, anim[f])
+    write(xy, z, xz, inside[y] ? id : -1, body, anim[f])
+  }
+  return { index: Uint32Array.from(triangles), parts, panes, anim: groups }
+}

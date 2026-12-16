@@ -23,6 +23,7 @@
 // reordered so equal (part, pane) labels are contiguous, and the part's `ranges` list them as
 // `[part, pane, firstIndex, indexCount]` (pane -1 for none): hiding a panel or a pane is skipping its range.
 
+import { cutWindows, setWindowNormals } from './husk-windows.mjs'
 import { readPng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS } from './oracle-diff.mjs'
 import { PANEL_NAMES, PANEL_ZONES } from './chassis.mjs'
@@ -350,7 +351,7 @@ function doorPlanes({ rear, front, bottom, belt, top, halfWidth, profile }, glas
   return { all, either }
 }
 
-function cutDoor(mesh, labels, planesFor) {
+function cutDoor(mesh, labels, planesFor, windows) {
   const { vertex, index, frame } = mesh
   const added = [], tangents = [], out = [], parts = [], panes = [], anim = []
   const value = (array, extra, i) => i < array.length ? array[i] : extra[i - array.length]
@@ -364,6 +365,16 @@ function cutDoor(mesh, labels, planesFor) {
     const i = extra.length - offset
     const len = Math.hypot(extra[i], extra[i + 1], extra[i + 2])
     if (len > 1e-8) for (let j = i; j < i + 3; j++) extra[j] /= len
+  }
+  function insert(a, b, t) {
+    const v = (vertex.length + added.length) / F
+    interpolate(vertex, added, F, a, b, t)
+    unit(added, F - 3)
+    if (frame) {
+      interpolate(frame, tangents, 9, a, b, t)
+      for (const offset of [9, 6, 3]) unit(tangents, offset)
+    }
+    return v
   }
   const distance = (plane, i) => plane(value(vertex, added, i * F), value(vertex, added, i * F + 1), value(vertex, added, i * F + 2))
   for (let i = 0; i < index.length; i += 3) {
@@ -384,13 +395,7 @@ function cutDoor(mesh, labels, planesFor) {
       for (const b of poly) {
         const db = distance(plane, b)
         if (da * db < 0) {
-          const t = da / (da - db), v = (vertex.length + added.length) / F
-          interpolate(vertex, added, F, a, b, t)
-          unit(added, F - 3)
-          if (frame) {
-            interpolate(frame, tangents, 9, a, b, t)
-            for (const offset of [9, 6, 3]) unit(tangents, offset)
-          }
+          const v = insert(a, b, da / (da - db))
           inside.push(v); outside.push(v)
         }
         if (db >= 0) inside.push(b)
@@ -441,12 +446,26 @@ function cutDoor(mesh, labels, planesFor) {
     joined.set(array); joined.set(extra, array.length)
     return joined
   }
-  const skin = append(vertex, added), triangles = Uint32Array.from(out)
-  // Clipping adds edges along the jamb. Settle any newly isolated damage
-  // labels on the exported triangles while retaining their exact hinge group.
-  if (added.length) oneSheetEach(triangleNeighbours(skin, triangles), triangleGeometry(skin, triangles), parts, panes)
+  let skin = append(vertex, added)
+  const cut = windows
+    ? cutWindows(windows.mask, skin, out, parts, panes, anim, insert)
+    : { index: Uint32Array.from(out), parts, panes, anim }
+  if (windows) skin = append(vertex, added)
+  // Clipping adds edges along the jamb and windows. Keep each damage
+  // label connected while retaining the exact hinge group of each fragment.
+  if (added.length) oneSheetEach(triangleNeighbours(skin, cut.index), triangleGeometry(skin, cut.index), cut.parts, cut.panes)
+  if (windows?.fields.length) {
+    const copies = []
+    setWindowNormals(skin, cut.index, cut.panes, windows.fields, (v, n) => {
+      const id = (skin.length + copies.length) / F
+      for (let k = 0; k < F; k++) copies.push(k >= 3 && k < 6 ? n[k-3] : skin[v*F+k])
+      if (frame) interpolate(frame, tangents, 9, v, v, 0)
+      return id
+    })
+    if (copies.length) skin = append(skin, copies)
+  }
   return { vertex: skin, frame: frame && append(frame, tangents),
-    ...rangeIndices(triangles, parts, panes, anim) }
+    ...rangeIndices(cut.index, cut.parts, cut.panes, cut.anim) }
 }
 
 /** Classifies moving triangles on a cut glass pane (`pane_*`) node (#1409). */
@@ -500,9 +519,13 @@ function doorHinge(outside, L, entry, group) {
 }
 
 /** Uniform-grid lookup of the nearest labelled triangle middle that faces within 90 degrees of `n`. */
+const spatial = new WeakMap()
 function nearestIndex(geo) {
+  if (spatial.has(geo)) return spatial.get(geo)
   const S = FINE_PER_CELL, cells = new Map()
-  const key = (x, y, z) => `${x},${y},${z}`
+  // Three signed 10-bit cell coordinates fit in a small integer. Keep unusual scales collision-free.
+  const key = (x, y, z) => (x >= -512 && x < 512 && y >= -512 && y < 512 && z >= -512 && z < 512)
+    ? ((x + 512) << 20) | ((y + 512) << 10) | (z + 512) : `${x},${y},${z}`
   for (let i = 0; i < geo.count; i++) {
     const k = key(Math.floor(geo.mid[i * 3] / S), Math.floor(geo.mid[i * 3 + 1] / S), Math.floor(geo.mid[i * 3 + 2] / S))
     const list = cells.get(k)
@@ -511,8 +534,9 @@ function nearestIndex(geo) {
   }
   // Rings of cells outward; stop once no unvisited cell can hold anything nearer than the best found (a point in
   // ring r + 1 is at least r * S away).
-  return (p, n) => {
+  const lookup = (p, n) => {
     const cx = Math.floor(p[0] / S), cy = Math.floor(p[1] / S), cz = Math.floor(p[2] / S)
+    const offset = Math.min(p[0] - cx * S, (cx + 1) * S - p[0], p[1] - cy * S, (cy + 1) * S - p[1], p[2] - cz * S, (cz + 1) * S - p[2])
     let best = -1, bestD = Infinity
     for (let r = 0; r <= 16; r++) {
       for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) for (let z = cz - r; z <= cz + r; z++) {
@@ -525,7 +549,7 @@ function nearestIndex(geo) {
           if (d < bestD) { bestD = d; best = i }
         }
       }
-      if (best >= 0 && bestD <= (r * S) ** 2) return best
+      if (best >= 0 && bestD <= (r * S + offset) ** 2) return best
     }
     if (best >= 0) return best
     let any = 0, anyD = Infinity
@@ -535,6 +559,8 @@ function nearestIndex(geo) {
     }
     return any
   }
+  spatial.set(geo, lookup)
+  return lookup
 }
 
 /**
@@ -642,7 +668,7 @@ export function rangeIndices(index, part, pane, anim = null) {
  * classifies both front doors’ animation labels and computes `doors` metadata (#1409).
  * Returns `{ labels: Map(name -> level-0 labels), bindings, doors }`.
  */
-export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null, groundMm = 0 } = {}) {
+export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null, groundMm = 0, windowFields = null } = {}) {
   const outside = base.find((p) => p.name === 'outside')
   const cabin = base.find((p) => p.kind === 'cabin')
   const parsedEntry = cabin && entry ? parseCabinEntry(entry, groundMm, cabin.index.length / 3) : null
@@ -655,7 +681,9 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
     const t = p.index.length / 3
     if (p.kind === 'paint' || p.kind === 'badge') {   // a badge (#1373) goes with the panel it sits on
       const png = masks.get(p.name)
-      const L = classifyPaint(p.vertex, p.index, grid, png ? readPng(png) : null)
+      const mask = png ? readPng(png) : null
+      const L = classifyPaint(p.vertex, p.index, grid, mask)
+      if (windowFields && mask && p.name === 'outside' && L.panes.length) L.windows = { mask, fields: windowFields }
       const first = panes.length
       L.firstPane = first
       for (const q of L.panes) {
@@ -733,7 +761,7 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
 export function bindLevelPart(labels, part, isLevel0, { includeAnim = false, cut = false } = {}) {
   const L = labels.get(part.name)
   const wantAnim = Boolean(includeAnim && L.anim)
-  if (cut && L.planes) return cutDoor(part, isLevel0 ? L : transferLabels(L, part.vertex, part.index), L.planes)
+  if (cut && L.planes) return cutDoor(part, isLevel0 ? L : transferLabels(L, part.vertex, part.index), L.planes, L.windows)
   if (isLevel0) return rangeIndices(part.index, L.part, L.pane, wantAnim ? L.anim : null)
   if (part.kind === 'paint' || part.kind === 'badge') {
     const { part: pl, pane, anim } = transferLabels(L, part.vertex, part.index)

@@ -698,13 +698,14 @@ const faceSet = (index) => {
 
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phonePack = decodeHuskPack(phoneBytes)
-  const phoneGpu = huskGpuBytes(phoneBytes, { separatePaintCorners: true })
+  const phoneGpu = huskGpuBytes(phoneBytes)
+  const intelGpu = huskGpuBytes(phoneBytes, { separatePaintCorners: true })
   const extra = huskDrawPlan(phonePack.header, 1, true).vertices - huskDrawPlan(phonePack.header, 1).vertices
   assert.ok(extra > 0, 'the nearest paint mesh has shared vertices')
-  assert.equal(phoneGpu.total - huskGpuBytes(phoneBytes).total, extra * (9 + 9) * 4, 'phone cap includes the nearest Intel paint vertices and frames')
+  assert.equal(intelGpu.total - phoneGpu.total, extra * (9 + 9) * 4, 'only Intel allocates extra paint vertices and frames')
   assert.equal(phonePack.header.variant, 'phone')
   assert.deepEqual(phonePack.levels.map((L) => L.level), [1, 2, 3, 4], 'phone variant omits L0 and keeps L1..L4')
-  assert.ok(phonePack.levels[0].triangles <= (23500 + 2000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)
+  assert.ok(phonePack.levels[0].triangles <= (42000 + 4000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)
   for (const t of phoneGpu.textureList) {
     assert.ok(t.width <= 1024 && t.height <= 1024, `phone texture ${t.name} capped at 1K (${t.width}x${t.height})`)
   }
@@ -729,6 +730,7 @@ const faceSet = (index) => {
   assert.equal(phoneInfo.id, 'rove')
   assert.equal(phoneInfo.variant, 'phone')
   assert.equal(phoneInfo.gpuBytes, phoneGpu.total)
+  assert.equal(phoneInfo.intelGpuBytes, intelGpu.total)
   assert.throws(() => inspectHuskPackFile('rove.bad.bin', deskBytes), /not named <id>\.bin or <id>\.phone\.bin/)
   assert.throws(() => inspectHuskPackFile('rove.bin', new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), /not an HSK1 pack/)
   assert.throws(() => inspectHuskPackFile('rove.phone.bin', deskBytes, { release: true }), /phone pack must declare levels and omit L0/)

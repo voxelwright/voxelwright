@@ -15,7 +15,8 @@ import numpy as np
 from scipy import ndimage as ndi
 from PIL import Image, ImageDraw
 import cutlamps as CL
-import glbw
+from glbw import attach_mask
+import projection
 import lampgate
 
 SIZE, VIS_MM, DILATE, KEY_TOL, MIN_GRAZE = 1024, 6.0, 2, 60, 0.15
@@ -56,7 +57,12 @@ def texel_points(P, N, uv, idx, ids, size):
     return yy, xx, tri, pt, nr / np.maximum(np.linalg.norm(nr, axis=1, keepdims=True), 1e-12)
 
 
-def vote_texels(scn, cams, masks, pt, nr, second_pass=True):
+def visible(scn, cam, u, w, pt, cand):
+    O, D = cam.rays(u[cand], w[cand]); th = CL.cast(scn, O, D)['t_hit'] - CL.FAR
+    return cand[np.abs(th + pt[cand] @ cam.t) < VIS_MM]
+
+
+def vote_texels(scn, cams, masks, pt, nr, second_pass=True, visibility=None):
     """The votes: (num per class, den, texels seen per view, unmarked votes added). Each view that sees a texel square votes its key colour's weight
     clip((cos - MIN_GRAZE) / 0.3, 0, 1); a texel is visible to a view when a ray from it hits the body within VIS_MM of the texel.
     second_pass=False is the first pass alone (selftest.py holds that it spills). cams {view: Cam}; masks {view: {class: (H, W) float}} in the mesh views' frames; pt, nr the texels' points and unit normals."""
@@ -72,8 +78,16 @@ def vote_texels(scn, cams, masks, pt, nr, second_pass=True):
         for c in CLASSES: reach |= masks[v][c] > 0.01
         reach = ndi.binary_dilation(reach, iterations=12)
         cand = np.where(inside & (wt > 0) & reach[np.clip(w.astype(int), 0, H - 1), np.clip(u.astype(int), 0, W - 1)])[0]
-        O, D = cam.rays(u[cand], w[cand]); th = CL.cast(scn, O, D)['t_hit'] - CL.FAR
-        cand = cand[np.abs(th + pt[cand] @ cam.t) < VIS_MM]
+        if visibility is None:
+            cand = visible(scn, cam, u, w, pt, cand)
+        else:
+            # The gates reproject all square-on texels, including paint, independently
+            # of this vote. Query their visibility against this same source BVH once.
+            ray = np.where(inside & (wt > 0))[0]
+            seen_ray = np.zeros(n, bool)
+            seen_ray[visible(scn, cam, u, w, pt, ray)] = True
+            visibility[v] = seen_ray
+            cand = cand[seen_ray[cand]]
         for c in CLASSES:
             num[c][cand] += wt[cand] * vals[c][cand]; best[c][cand] = np.maximum(best[c][cand], wt[cand] * (vals[c][cand] > 0.5))
         den[cand] += wt[cand]
@@ -92,8 +106,8 @@ def vote_texels(scn, cams, masks, pt, nr, second_pass=True):
         was = np.zeros(n, bool); was[cand] = True
         todo = np.where(won & sees & ~was & (wt > wbest))[0]
         if not len(todo): continue
-        O, D = cam.rays(u[todo], w[todo]); th = CL.cast(scn, O, D)['t_hit'] - CL.FAR
-        todo = todo[np.abs(th + pt[todo] @ cam.t) < VIS_MM]; den[todo] += wt[todo]; added += len(todo)
+        todo = visible(scn, cam, u, w, pt, todo) if visibility is None else todo[visibility[v][todo]]
+        den[todo] += wt[todo]; added += len(todo)
     return num, den, seen, added
 
 
@@ -179,28 +193,32 @@ def build_mask_rgba(num, den, yy, xx, size, has_panes=False):
     return rgba
 
 
-def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
+def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE, cache=None):
     """Returns (rgba uint8 (size, size, 4), report dict, per-texel covered-triangle ids, outside part in mesh mm)."""
     t0 = time.time(); mm = float(os.environ['CAR_MM'])
-    body = CL.Body(CL.read_glb(body_path)[0], mm)
+    body = CL.Body(CL.read_glb(body_path)[0], mm, geometry_only=True)
     parts = CL.read_glb(car_path)
     out = [p for p in parts if p['name'] == 'outside'][0]
     has_panes = any(p['name'].startswith('pane_') for p in parts)
     P = (out['pos'] - body.c0) * body.MM; N = out['nrm'] / np.maximum(np.linalg.norm(out['nrm'], axis=1, keepdims=True), 1e-12)
     ids = raster_ids(out['uv'], out['idx'], size)
     yy, xx, tri, pt, nr = texel_points(P, N, out['uv'], out['idx'], ids, size)
-    cams, rep, masks, tiles = {}, {}, {}, []
+    cams, rep, masks, fits = {}, {}, {}, {}
     for v in CL.VIEWS:
         k8 = np.asarray(Image.open(f'{key_dir}/{v}.png').convert('RGB')); mv = CL.load_rgb(f'{mesh_dir}/{v}.png'); H, W = mv.shape[:2]
         cam, reg = CL.register_view(body, v, mv); cams[v] = cam
         kr = np.asarray(Image.fromarray(k8).resize((W, H), Image.Resampling.LANCZOS)).astype(np.float32) / 255.0
         q, fit = CL.fit_frame(mv, kr)                       # the key view's own scale and shift onto the mesh view
+        fits[v] = np.r_[reg, q]
         masks[v] = {}
         for c in CLASSES:
             m = np.asarray(Image.fromarray(key_mask(k8, KEYS[c]).astype(np.float32), 'F').resize((W, H), Image.Resampling.BILINEAR))
             masks[v][c] = ndi.gaussian_filter(CL.warp_frame(q, m, (H, W)), 0.7)
         rep[v] = dict(mesh_reg_mm=reg, key_fit=fit, key_px={c: int((masks[v][c] > 0.5).sum()) for c in CLASSES})
-    num, den, seen, extra = vote_texels(body.scn, cams, masks, pt, nr)
+    visibility = {} if cache else None
+    num, den, seen, extra = vote_texels(body.scn, cams, masks, pt, nr, visibility=visibility)
+    if cache:
+        projection.save(cache, body_path, body, out, size, mesh_dir, key_dir, ids, cams, fits, visibility)
     for v in cams: rep[v]['texels_seen'] = seen[v]
     rep['unmarked_votes_added'] = extra
     rep['has_panes'] = has_panes
@@ -209,25 +227,16 @@ def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE):
     return rgba, rep, ids, out, body
 
 
-def attach_mask(src, dst, png_bytes, node='outside'):
-    """src GLB plus the mask PNG as image `<node>_mask`, a texture, and `extras.maskTexture` on the node's material (what husk-pack.mjs reads)."""
-    J, B = glbw.load(src); B = bytearray(B)
-    while len(B) % 4: B.append(0)
-    J['bufferViews'].append({'buffer': 0, 'byteOffset': len(B), 'byteLength': len(png_bytes)}); B += png_bytes
-    J.setdefault('images', []).append({'bufferView': len(J['bufferViews']) - 1, 'mimeType': 'image/png', 'name': f'{node}_mask'})
-    J.setdefault('textures', []).append({'source': len(J['images']) - 1, 'sampler': 0})
-    ni = next(i for i, n in enumerate(J['nodes']) if n.get('name') == node)
-    mat = J['materials'][J['meshes'][J['nodes'][ni]['mesh']]['primitives'][0]['material']]
-    mat.setdefault('extras', {})['maskTexture'] = {'index': len(J['textures']) - 1}
-    glbw.save(dst, J, bytes(B), {})
-
-
 def main():
     body_p, car_p, key_dir, mesh_dir, glb_out, png_out, json_out = sys.argv[1:8]; dbg = sys.argv[8] if len(sys.argv) > 8 else None
-    rgba, rep, ids, out, body = paint_texels(body_p, car_p, key_dir, mesh_dir)
+    # --project writes a projection cache in place of the GLB. The graph attaches
+    # this PNG to the normal bake once both parallel branches have completed.
+    cache = glb_out if sys.argv[9:] == ['--project'] else None
+    rgba, rep, ids, out, body = paint_texels(body_p, car_p, key_dir, mesh_dir, cache=cache)
     buf = io.BytesIO(); Image.fromarray(rgba, 'RGBA').save(buf, 'PNG'); png = buf.getvalue()
-    open(png_out, 'wb').write(png); attach_mask(car_p, glb_out, png)
-    rep['areas_cm2'] = lampgate.lamp_areas(glb_out); rep['texels'] = {c: int(((rgba[..., k] > 127) & ((k != 0) | (ids > 0))).sum()) for k, c in enumerate(CLASSES)}
+    open(png_out, 'wb').write(png)
+    if not cache: attach_mask(car_p, glb_out, png)
+    rep['areas_cm2'] = lampgate.measure_areas(out['pos'], out['uv'], out['idx'], rgba); rep['texels'] = {c: int(((rgba[..., k] > 127) & ((k != 0) | (ids > 0))).sum()) for k, c in enumerate(CLASSES)}
     json.dump(rep, open(json_out, 'w'), indent=1); print(json.dumps(rep))
     if dbg:
         t = np.zeros((SIZE, SIZE, 3), np.uint8); t[ids > 0] = 60

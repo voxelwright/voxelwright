@@ -181,11 +181,12 @@ def cast(s, O, D):
     return {k: v.numpy() for k, v in r.items()}
 
 class Body:
-    def __init__(self, m, length_mm):
+    def __init__(self, m, length_mm, geometry_only=False):
         self.c0 = (m['pos'].min(0) + m['pos'].max(0)) / 2; self.MM = length_mm / np.ptp(m['pos'][:, 0])
         self.P = (m['pos'] - self.c0) * self.MM; self.I = m['idx']; self.UV = m['uv']
         self.N = m['nrm'] / np.maximum(np.linalg.norm(m['nrm'], axis=1, keepdims=True), 1e-12)
-        self.img = np.asarray(Image.open(io.BytesIO(m['img_bytes'])).convert('RGB')); self.img_bytes = m['img_bytes']
+        if not geometry_only:
+            self.img = np.asarray(Image.open(io.BytesIO(m['img_bytes'])).convert('RGB')); self.img_bytes = m['img_bytes']
         self.scn = scene_of(self.P, self.I)
     def colour(self, pid, bc):
         tri = self.I[pid]; w0 = 1 - bc[:, 0] - bc[:, 1]
@@ -230,6 +231,45 @@ def ncc(x, y):
 def edges(x):
     g = np.hypot(*np.gradient(ndi.gaussian_filter(luma(x), 1.5))); return g / (g.max() + 1e-9)
 
+def coarse_fit(ei, target, scales, dxs, dys):
+    """All scale/shift correlations on the same 2 px grid as fit_frame.
+
+    Bilinear sampling is separable. For each scale, interpolate columns for every dx once.
+    Scatter the centred target back onto rows for every dy, then one matrix product gives
+    all dot products. Row sums, square sums and adjacent-row products give the variances.
+    Memory scales with (nx + ny), not nx * ny. Out-of-frame samples are zero.
+    """
+    H, W = ei.shape
+    x, y = np.arange(0, W, 2), np.arange(0, H, 2)
+    t = target.astype(float) - target.mean(dtype=float)
+    energy = (t * t).sum()
+    def taps(n, grid, scale, shifts):
+        p = scale * (grid - n / 2) + n / 2 + np.asarray(shifts)[:, None]
+        inside = (p >= 0) & (p <= n - 1)
+        i = np.floor(p).astype(int).clip(0, n - 2)
+        b = (p - i) * inside
+        return i, inside - b, b
+    for scale in scales:
+        i, a, b = taps(W, x, scale, dxs)
+        cols = (ei[:, i] * a + ei[:, i + 1] * b).transpose(1, 0, 2).copy()
+        j, u, v = taps(H, y, scale, dys)
+        rows = np.zeros((len(dys), H, len(x)))
+        # Each in-frame row is separated by 2 * scale (>1). Clipping the last sample
+        # onto the preceding pair of taps can duplicate an index, so accumulate both.
+        for k in range(len(dys)):
+            np.add.at(rows[k], j[k], t * u[k, :, None])
+            np.add.at(rows[k], j[k] + 1, t * v[k, :, None])
+        cross = cols.reshape(len(dxs), -1) @ rows.reshape(len(dys), -1).T
+        s = cols.sum(-1)
+        ss = np.einsum('ijk,ijk->ij', cols, cols)
+        adj = np.einsum('ijk,ijk->ij', cols[:, 1:], cols[:, :-1])
+        total = (s[:, j] * u + s[:, j + 1] * v).sum(-1)
+        square = (ss[:, j] * u**2 + ss[:, j + 1] * v**2 + 2 * adj[:, j] * u * v).sum(-1)
+        corr = cross / np.sqrt(np.maximum(0, square - total**2 / t.size) * energy + 1e-12)
+        for ix, dx in enumerate(dxs):
+            for iy, dy in enumerate(dys):
+                yield corr[ix, iy], [scale, dx, dy]
+
 def fit_frame(ref, img):
     """Scale + shift (x_img = s*(x - cx) + cx + dx, one s for both axes) that puts img onto ref by edge correlation: coarse grid, then
     Nelder-Mead. Shared by glassmask.py (the sheet's views) and lampmask.py (the key views), both against the mesh's own views (#960, #961)."""
@@ -237,7 +277,10 @@ def fit_frame(ref, img):
     def warp(q, im, yy=yy, xx=xx): return ndi.map_coordinates(im, [q[0] * (yy - cy) + cy + q[2], q[0] * (xx - cx) + cx + q[1]], order=1, mode='constant')
     tgt = er[::2, ::2]
     def score(q): return ncc(warp(q, ei), tgt)
-    best = max(((score([sc, dx, dy]), [sc, dx, dy]) for sc in np.linspace(0.85, 1.15, 13) for dx in range(-60, 61, 10) for dy in range(-40, 41, 10)), key=lambda z: z[0])
+    choices = list(coarse_fit(ei, tgt, np.linspace(0.85, 1.15, 13), range(-60, 61, 10), range(-40, 41, 10)))
+    peak = max(c for c, _ in choices)
+    # Re-score near ties with the original float32 sampler in original traversal order.
+    best = max(((score(q), q) for c, q in choices if c >= peak - 1e-5), key=lambda z: z[0])
     q = optimize.minimize(lambda q: -score(q), best[1], method='Nelder-Mead', options=dict(xatol=1e-3, fatol=1e-5, maxiter=300)).x
     return q, dict(scale=round(float(q[0]), 4), dx=round(float(q[1]), 1), dy=round(float(q[2]), 1), ncc=round(score(q), 3))
 

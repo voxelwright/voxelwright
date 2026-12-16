@@ -36,7 +36,10 @@ def read_outside_and_mask(path):
 
 def lamp_areas(path):
     """{class: {side_a_cm2, side_b_cm2}} for glass, head, tail, reflector, or None when the car has no mask map. side_a is z < the box centre."""
-    pos, uv, idx, rgba = read_outside_and_mask(path)
+    return measure_areas(*read_outside_and_mask(path))
+
+
+def measure_areas(pos, uv, idx, rgba):
     if rgba is None: return None
     mm = float(os.environ['CAR_MM']) / np.ptp(pos[:, 0]); a, b, c = (pos[idx[:, i]] for i in range(3))
     area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1) * mm * mm / 100.0

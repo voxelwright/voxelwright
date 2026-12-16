@@ -16,12 +16,12 @@ def _quat_mat(q):
                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
-def read(path, images=True):
+def read(path, images=True, *, normal_maps=True, colours=True):
     b = open(path, 'rb').read(); off = 12; J = B = None
     while off < len(b):
         ln, ty = struct.unpack_from('<II', b, off)
         if ty == 0x4E4F534A: J = json.loads(b[off + 8:off + 8 + ln])
-        elif ty == 0x004E4942: B = b[off + 8:off + 8 + ln]
+        elif ty == 0x004E4942: B = memoryview(b)[off + 8:off + 8 + ln]
         off += 8 + ln
     def acc(i):
         a = J['accessors'][i]; v = J['bufferViews'][a['bufferView']]
@@ -60,8 +60,8 @@ def read(path, images=True):
                 n = acc(at['NORMAL']).astype(np.float64) @ np.linalg.inv(M); part['nrm'] = n / np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
             if 'TEXCOORD_0' in at: part['uv'] = acc(at['TEXCOORD_0']).astype(np.float64)
             pbr = mat.get('pbrMetallicRoughness', {})
-            part['col'] = image(pbr.get('baseColorTexture')); part['colf'] = np.array(pbr.get('baseColorFactor', [1, 1, 1, 1]))
-            part['nmap'] = image(mat.get('normalTexture'))
+            part['col'] = image(pbr.get('baseColorTexture')) if colours else None; part['colf'] = np.array(pbr.get('baseColorFactor', [1, 1, 1, 1]))
+            part['nmap'] = image(mat.get('normalTexture')) if normal_maps else None
             part['mask'] = image((mat.get('extras') or {}).get('maskTexture'))
             part['alpha_blend'] = mat.get('alphaMode') == 'BLEND'
             parts.append(part)

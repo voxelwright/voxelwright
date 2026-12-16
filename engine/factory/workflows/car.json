@@ -12,7 +12,7 @@
     {
       "id": "badge", "label": "Badge", "kind": "image", "when": "brand.needsBadge", "saves": "brandBadge",
       "about": "draws a badge for a new brand that came without one, and keeps it as the brand's badge; the assembler waits for it and builds it on the nose and tail as a small chrome emblem, keying out its flat grey backdrop",
-      "provider": "fal", "model": "fal-ai/nano-banana-pro",
+      "provider": "agy", "model": "nano-banana-3",
       "prompt": "A chrome car badge for a fictional car maker called \"{input.brand.name}\", seen straight on, centred on a flat mid-grey background. A simple emblem shape. No other text.",
       "params": { "resolution": "1K", "aspect_ratio": "1:1" },
       "images": [],
@@ -21,7 +21,7 @@
     {
       "id": "sheet", "label": "Reference sheet", "kind": "image",
       "about": "the four views the meshes are made from, drawn from the photos in one image",
-      "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
+      "provider": "agy", "model": "nano-banana-3",
       "prompt": "Make one 2×2 studio sheet of this car: the front view at top left, the left side with the front pointing left at top right, the rear view at bottom left, the right side with the front pointing right at bottom right. Straight-on views of the whole car at the same scale on a flat mid-grey (#808080) backdrop, with no shadow on the ground. Remove badges, logos, lettering and number plates.",
       "params": { "resolution": "2K", "aspect_ratio": "16:9" },
       "images": ["{input.photos}"],
@@ -30,7 +30,7 @@
     {
       "id": "nowheels", "label": "Remove wheels", "kind": "image",
       "about": "the same sheet with the wheels out and the glass kept, so the single mesh has empty wheel wells",
-      "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
+      "provider": "agy", "model": "nano-banana-3",
       "prompt": "Remove all four wheels in all four views. In the front and rear views the tyres under the body are gone too. The wheel wells are empty and dark. Keep all window glass and everything else unchanged.",
       "params": { "resolution": "2K", "aspect_ratio": "16:9" },
       "images": ["{sheet.image}"],
@@ -38,11 +38,11 @@
     },
     {
       "id": "key", "label": "Key-colour sheet", "kind": "image",
-      "about": "the wheel-less sheet painted with flat key colours for glass and lamps, which the assembler turns into the car's mask map",
-      "provider": "fal", "model": "fal-ai/nano-banana-pro/edit",
-      "prompt": "Edit all four views into a flat key-colour mask for glass and lamps while keeping everything else unchanged: paint all window glass solid flat magenta (#FF00FF), all head lamps solid flat green (#00FF00), all tail lamps solid flat blue (#0000FF), and all side markers, indicators and reflectors solid flat yellow (#FFFF00). Flat unshaded colours with crisp edges. Change nothing else.",
+      "about": "the original reference sheet painted with flat key colours for glass and lamps, which the assembler turns into the car's mask map",
+      "provider": "agy", "model": "nano-banana-3",
+      "prompt": "Keep the wheels and all proportions in place. Edit all four views into a flat key-colour mask for glass and lamps: paint all window glass solid flat magenta (#FF00FF), all head lamps solid flat green (#00FF00), all tail lamps solid flat blue (#0000FF), and all side markers, indicators and reflectors solid flat yellow (#FFFF00). Flat unshaded colours with crisp edges. Change nothing else.",
       "params": { "resolution": "2K", "aspect_ratio": "16:9" },
-      "images": ["{nowheels.image}"],
+      "images": ["{sheet.image}"],
       "out": { "image": "sheet.png" }
     },
     {
@@ -57,14 +57,14 @@
       "about": "the sealed body with glass and empty wheel wells from its four wheel-less views",
       "provider": "fal", "model": "tripo-h35",
       "params": { "textureQuality": "extreme" },
-      "views": "{cut.views}",
+      "views": "{cut.views}", "viewsByContent": true,
       "out": { "glb": "raw.glb" }
     },
     {
       "id": "fair", "label": "Fair mesh", "kind": "program", "tool": "node", "slot": "heavy",
       "about": "textures to PNG, then the source fairing at the car's length",
       "program": "engine/factory/programs/fair.mjs",
-      "deps": ["engine/sf/source-fair.mjs", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
+      "deps": ["engine/sf/source-fair.mjs", "engine/sf/fair-native.mjs", "engine/sf/fair-shape.mjs", "engine/sf/fair-texture.mjs", "engine/core/car-fair/Cargo.toml", "engine/core/car-fair/Cargo.lock", "engine/core/car-fair/src", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
       "args": ["{mesh.glb}", "{dir}/fair.glb", "{input.lengthMm}"],
       "out": { "glb": "fair.glb" }
     },
@@ -72,18 +72,18 @@
       "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "slot": "heavy", "assembler": true, "incremental": true,
       "about": "the car assembler (engine/sf/assemble, uncut route): paint, mask map for glass and lamps, arch wheels, 10 cm coarse core, the gates and the renders",
       "program": "engine/sf/assemble/run.mjs",
-      "deps": ["engine/sf/assemble", "engine/sf/interior-kit.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/coarse-core.mjs", "engine/sf/core-gate.mjs", "engine/sf/husk-read.mjs", "engine/page/wheel-pack.ts", "engine/page/fine-core.ts", "engine/page/core.wasm"],
+      "deps": ["engine/sf/assemble", "engine/sf/interior-kit.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/coarse-core.mjs", "engine/sf/core-gate.mjs", "engine/sf/husk-read.mjs", "engine/page/wheel-pack.ts", "engine/page/fine-core.ts", "engine/page/core.wasm", "engine/sf/husk-pack.mjs", "engine/sf/factory-car.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/husk-windows.mjs", "engine/sf/chassis.mjs", "engine/sf/normal-carry.mjs", "engine/sf/trim-settle.mjs", "engine/sf/detail.mjs", "engine/sf/packed-review.mjs", "engine/page/husk-car.ts", "engine/page/husk-view.ts", "engine/page/husk-materials.ts", "engine/page/hero-limits.mjs", "engine/page/workbench.ts", "engine/page/workbench-lights.ts", "engine/test/kit.mjs", "games/voxels-world/places/sf/main/stage-boot.ts"],
       "args": ["--route", "uncut", "--body", "{fair.glb}", "--views", "{cut.views}", "--key-views", "{cut.key}", "--ref-views", "{cut.ref}", "--length-mm", "{input.lengthMm}",
-        "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}"],
-      "out": { "car": "out/car.glb", "manifest": "out/car.json", "core": "out/car-core.json", "gate": "out/gate.json", "wheelgate": "out/wheelgate.json", "coregate": "out/gates/coregate.json", "gates": "out/gates", "pics": "out/work/pics" }
+        "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}", "--render", "packed"],
+      "out": { "car": "out/car.glb", "manifest": "out/car.json", "core": "out/car-core.json", "gate": "out/gate.json", "wheelgate": "out/wheelgate.json", "coregate": "out/gates/coregate.json", "gates": "out/gates", "pics": "out/game/pics", "capture": "out/game/capture.json", "desktop": "out/game/car.bin", "phone": "out/game/car.phone.bin" }
     },
     {
       "id": "pack", "label": "Game pack", "kind": "program", "tool": "node", "slot": "light",
-      "about": "the HSK1 pack the game draws over the car's 10 cm coarse core (?husk=, #961, #1213)",
-      "program": "engine/sf/husk-pack.mjs",
-      "deps": ["engine/sf/factory-car.mjs", "engine/page/husk-car.ts", "engine/sf/husk-read.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/chassis.mjs", "engine/page/hero-limits.mjs", "engine/page/wheel-pack.ts", "engine/sf/detail.mjs"],
-      "args": ["{assemble.car}", "{assemble.manifest}", "{dir}/car.bin", "--core", "{assemble.core}", "--phone-out", "{dir}/car.phone.bin"],
-      "out": { "pack": "car.bin", "phone": "car.phone.bin" }
+      "about": "checks the two rendered game packs and exports the exact reviewed bytes for desktop and phone",
+      "program": "engine/factory/programs/review.mjs",
+      "deps": ["engine/sf/packed-review.mjs", "engine/sf/husk-read.mjs", "engine/sf/factory-car.mjs", "engine/sf/detail.mjs"],
+      "args": ["{assemble.capture}", "{assemble.gate}", "{dir}"],
+      "out": { "pack": "car.bin", "phone": "car.phone.bin", "review": "review.json" }
     }
   ]
 }

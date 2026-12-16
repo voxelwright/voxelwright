@@ -210,7 +210,12 @@ class Icon:
     def __init__(self, alpha, size, up=4):
         a = ndi.zoom(alpha, up, order=1); inside = a > 0.5; self.N = a.shape[0]; self.size = size; self.px = size / self.N
         d = np.where(inside, ndi.distance_transform_edt(inside) - 0.5, -(ndi.distance_transform_edt(~inside) - 0.5))
-        self.d = ndi.gaussian_filter(d, 1.0) * self.px
+        self.d = ndi.gaussian_filter(d, 2.0) * self.px
+        # A thin stroke can be narrower than two bevels. Where its opposing
+        # slopes meet, press a small lip into the outline so the face still
+        # rolls out at the tip. Broad faces and straight edges stay in place.
+        ridge = self.d - ndi.gaussian_filter(self.d, 1.25 / self.px)
+        self.d += np.clip((ridge - 0.1) * 1.6, 0, 1) * 0.62
         gy, gx = np.gradient(self.d, self.px); self.ga, self.gb = gx, -gy
     def xy(self, a, b): return (a / self.size + 0.5) * self.N, (0.5 - b / self.size) * self.N
     def sdf(self, a, b): x, y = self.xy(a, b); return bilinear(self.d, x, y)

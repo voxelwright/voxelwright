@@ -6,7 +6,7 @@
 //   node engine/factory/server.mjs [--port 5770] [--host 127.0.0.1] [--data ~/.village/engine/factory]
 //        [--python <venv python>] [--blender <blender>] [--workbench-dir <dir>] [--engine http://127.0.0.1:5740] [--offline]
 //
-// --offline never reads the fal key, so no paid step can run (for checks and trials on files already made).
+// --offline never reads the fal key or launches agy (for checks and trials on files already made).
 // It listens on this machine only (or a host on the owner's private network with --host). The page's own requests
 // are let through by their Origin; every other client sends the per-start token from <data>/daemon.json (mode 0600).
 // Python and Blender: --python/--blender, else VW_ASSEMBLE_PYTHON/VW_BLENDER, else <data>/config.json, else the
@@ -47,13 +47,14 @@ export function loadConfig(store, flags = {}) {
   for (const k of ['python', 'blender', 'workbenchDir', 'engine']) if (flags[k]) keep[k] = k === 'engine' ? flags[k] : resolve(flags[k])
   if (Object.keys(keep).length) writeJsonAtomic(path, { ...saved, ...keep })
   const cfg = {
+    offline: Boolean(flags.offline),
     python: keep.python ?? process.env.VW_ASSEMBLE_PYTHON ?? saved.python ?? join(homedir(), '.village/engine/assemble/venv/bin/python'),
     blender: keep.blender ?? process.env.VW_BLENDER ?? saved.blender ?? which('blender'),
     workbenchDir: keep.workbenchDir ?? saved.workbenchDir ?? join(tmpdir(), 'vw-workbench'),
     engine: keep.engine ?? saved.engine ?? 'http://127.0.0.1:5740',
   }
   // core.wasm is built, not checked in: the fairing step needs it (a fresh worktree has none). So are engine/'s packages.
-  cfg.found = { python: Boolean(cfg.python && existsSync(cfg.python)), blender: Boolean(cfg.blender && existsSync(cfg.blender)), core: existsSync(CORE_WASM), packages: missingPackages() }
+  cfg.found = { python: Boolean(cfg.python && existsSync(cfg.python)), blender: Boolean(cfg.blender && existsSync(cfg.blender)), core: existsSync(CORE_WASM), packages: missingPackages(), agy: !cfg.offline && Boolean(which('agy')) }
   return cfg
 }
 
@@ -129,6 +130,7 @@ const inside = (root, p) => { const r = relative(root, p); return r && !r.starts
 export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fetch, keyFn = falKey, slots, mesh, bases = BASE_DIR, ownsLock, engineFetch } = {}) {
   const store = openStore(data)
   const config = loadConfig(store, flags)
+  if (config.offline) keyFn = () => null
   const clients = new Set()
   const emit = (ev) => {
     const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`
@@ -164,6 +166,7 @@ export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fet
     }
     const prev = doc.versions.at(-1)?.overrides ?? {}
     const overrides = { ...prev, [node]: { ...(prev[node] ?? {}), ...change } }
+    if (change.provider && !change.model && change.provider !== current.nodes.find((n) => n.id === node)?.provider) delete overrides[node].model
     // A change back to the base's own value is no change: keep overlays naming only what differs.
     for (const k of Object.keys(overrides[node])) if (JSON.stringify(overrides[node][k]) === JSON.stringify(baseNode[k])) delete overrides[node][k]
     if (!Object.keys(overrides[node]).length) delete overrides[node]
@@ -290,7 +293,7 @@ export function createHttp(factory, { token, hosts }) {
         req.on('close', () => { clearInterval(beat); factory.clients.delete(res) })
         return
       }
-      if (a === 'models') return send(res, 200, { kinds: Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [k, v.providers])), models: Object.fromEntries(Object.entries(MODELS).map(([k, m]) => [k, Object.entries(m).map(([id, x]) => ({ id, label: x.label, cost: x.cost({}) }))])), editable: EDITABLE })
+      if (a === 'models') return send(res, 200, { kinds: Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [k, v.providers])), models: Object.fromEntries(Object.entries(MODELS).map(([k, m]) => [k, Object.entries(m).map(([id, x]) => ({ id, label: x.label, provider: x.provider ?? 'fal', cost: x.cost({}) }))])), editable: EDITABLE })
       if (a === 'uploads' && !b && req.method === 'POST') return send(res, 200, store.saveUpload(await readBody(req, MAX_UPLOAD)))
       if (a === 'uploads' && b && !c) return sendFile(res, store.uploadPath(b))
       if (a === 'brands' && !b) {
@@ -375,7 +378,7 @@ async function main() {
   const port = Number(o.port ?? 5770)
   const host = o.host ?? '127.0.0.1'
   let release = null
-  const factory = createFactory({ data: o.data ?? DEFAULT_DATA, flags: { python: o.python, blender: o.blender, workbenchDir: o['workbench-dir'], engine: o.engine }, ownsLock: () => Boolean(release?.owns()), ...(o.offline ? { keyFn: () => null } : {}) })
+  const factory = createFactory({ data: o.data ?? DEFAULT_DATA, flags: { offline: o.offline, python: o.python, blender: o.blender, workbenchDir: o['workbench-dir'], engine: o.engine }, ownsLock: () => Boolean(release?.owns()) })
   release = takeLock(factory.store)
   const token = randomBytes(24).toString('hex')
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, `${host}:${port}`.toLowerCase()])

@@ -77,6 +77,11 @@ function unfilterPng(bytes) {
   const zero = new Uint8Array(stride)
   for (let y = 0; y < height; y++) {
     const from = y * (stride + 1), f = raw[from], o = y * stride, prev = y ? out.subarray(o - stride, o) : zero
+    if (f === 0) { out.set(raw.subarray(from + 1, from + 1 + stride), o); continue }
+    if (f === 2) { // the normal bake writes every row using the Up filter
+      for (let i = 0; i < stride; i++) out[o + i] = raw[from + 1 + i] + prev[i]
+      continue
+    }
     for (let i = 0; i < stride; i++) {
       const a = i >= bpp ? out[o + i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0
       out[o + i] = raw[from + 1 + i] + (f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? paeth(a, b, c) : 0)

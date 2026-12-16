@@ -181,7 +181,8 @@ export function inspectHuskPackFile(fileName, buf, { release = false } = {}) {
   const { header } = readContainer(bytes, HUSK_MAGIC)
   const id = m[1]
   const variant = m[2] ? 'phone' : 'desktop'
-  const gpu = huskGpuBytes(bytes, { separatePaintCorners: variant === 'phone' })
+  const gpu = huskGpuBytes(bytes)
+  const intelGpuBytes = huskGpuBytes(bytes, { separatePaintCorners: true }).total
   if (variant === 'phone') {
     if (!Array.isArray(header.levels) || header.levels.length === 0 || header.levels.some((l) => l.level === 0)) {
       throw new Error(`${fileName}: phone pack must declare levels and omit L0 (repack with sf/husk-pack.mjs --phone)`)
@@ -193,7 +194,7 @@ export function inspectHuskPackFile(fileName, buf, { release = false } = {}) {
   if (release && bytes.byteLength > HUSK_RELEASE_MAX_FILE_BYTES) {
     throw new Error(`${fileName}: ${(bytes.byteLength / 1048576).toFixed(1)} MiB exceeds 25 MiB static asset limit`)
   }
-  return { id, variant, fileName: m[0], bytes: bytes.byteLength, gpuBytes: gpu.total, header }
+  return { id, variant, fileName: m[0], bytes: bytes.byteLength, gpuBytes: gpu.total, intelGpuBytes, header }
 }
 
 export function decodeHuskPack(buf) {
