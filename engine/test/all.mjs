@@ -100,6 +100,7 @@ let checks = [
   ['first-use-warmup', 'node', ['--test', '../games/voxels-world/test/first-use-warmup.mjs'], false, here, { noCore: true }],
   ['stall-blame', 'node', ['--test', 'test/stall-blame.mjs'], false, here, { noCore: true }],
   ['play-verdict', 'node', ['test/play-verdict.mjs'], false, here, { noCore: true }],
+  ['scenario-setup-stall', 'node', ['--test', 'test/scenario-setup-stall.mjs'], false, here, { noCore: true }],
   ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],

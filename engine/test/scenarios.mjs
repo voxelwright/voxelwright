@@ -98,7 +98,35 @@ export async function setupScenario(page, name, options = {}) {
     const state = await page.evaluate(() => globalThis.engine.scenarios.capture())
     return { ok: Boolean(res?.ok), name: state?.scenario ?? name, location: state?.location ?? SCENARIOS[name]?.location ?? '', seed: state?.seed ?? seed, setupMs: res?.restoreMs ?? 0, state, meta: res }
   }
-  return page.evaluate(([n, s]) => globalThis.engine.scenarios.setup(n, { seed: s }), [name, seed])
+  return withSetupDeadline(page, name, page.evaluate(([n, s]) => globalThis.engine.scenarios.setup(n, { seed: s }), [name, seed]), options.timeoutMs)
+}
+
+/** How long a scenario's setup may run before the run says where it is stuck (the chase's longest honest setup is well under a minute). */
+export const SETUP_DEADLINE_MS = 120_000
+
+/**
+ * A setup that never comes back would hold a whole check for ever with nothing said (the night police chase on the
+ * ROG Ally, 2026-12-16: > 180 s inside `setupScenario`). Past the deadline this rejects, naming the step the page's
+ * scenarios last entered (`engine.scenarios.stage`) and, when the page no longer answers, saying so.
+ */
+export async function withSetupDeadline(page, name, setup, timeoutMs = SETUP_DEADLINE_MS) {
+  let timer
+  const expired = Symbol('expired')
+  const result = await Promise.race([setup, new Promise((resolve) => { timer = setTimeout(() => resolve(expired), timeoutMs) })])
+  clearTimeout(timer)
+  if (result !== expired) return result
+  setup.catch(() => {})
+  let stage = null
+  let askTimer
+  try {
+    stage = await Promise.race([
+      page.evaluate(() => globalThis.engine?.scenarios?.stage ?? null),
+      new Promise((resolve) => { askTimer = setTimeout(() => resolve(undefined), 5000) }),
+    ])
+  } catch { /* said below */ }
+  clearTimeout(askTimer)
+  const where = stage === undefined ? 'the page did not answer when asked where it was (its thread is held)' : stage ? `the last step it entered was "${stage}"` : 'it had not entered a step'
+  throw new Error(`the ${name} scenario did not finish setting up in ${Math.round(timeoutMs / 1000)} s: ${where}`)
 }
 
 /** Captures the live page's current scenario state (edits, vehicles, damage, fires, pose, time). */
