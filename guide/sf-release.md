@@ -383,8 +383,9 @@ For each phone pack the same test compares the nearest mesh with the desktop one
 - **Paint bleeding into trim.** Less than 50 cm² of the body may use triangles that span two pieces of the texture layout.
 - **Lost trim colours.** Every trim colour covering at least 1 cm² keeps half its area.
 - **Bent reflections.** Less than 1% of the body may shade more than 20 degrees away from the desktop pack.
+- **Wrong colours in view.** From the front, rear, top and both sides, less than 2.5% of the lamps and trim and 1.5% of the body may show another colour than the desktop pack does. Above that, black wedges appear in the clear lamps or specks on the hood.
 
-The phone's nearest mesh has its own triangle budget (`HUSK_VARIANTS.phone.near` in `engine/sf/husk-pack.mjs`), because a phone shows it in the garage while a desktop only shows its version down the street. Reducing a mesh leaves fewer corners for the normal map to be read from, so `engine/sf/normal-carry.mjs` rewrites the map for the corners that are left. If you change a pack's normal map or near mesh after packing, carry the map again.
+The phone's nearest mesh has its own triangle budget (`HUSK_VARIANTS.phone.near` in `engine/sf/husk-pack.mjs`), because a phone shows it in the garage while a desktop only shows its version down the street. Reducing a mesh leaves fewer corners for the normal map to be read from, so `engine/sf/normal-carry.mjs` rewrites the map for the corners that are left. Lamps are stacks of sheets about a millimetre apart, so `engine/sf/trim-settle.mjs` moves their corners, by 2 mm at most along each axis, until the sheets are back in order. A car whose phone pack would pass 30 MB on the GPU is packed again with fewer near triangles. If you change a pack's normal map or near mesh after packing, carry the map again.
 
 ## How a release stays fixed
 
