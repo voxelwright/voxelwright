@@ -92,7 +92,8 @@
     "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) ="
   },
   ".agents/skills/facade-evidence/SKILL.md": {
-    "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument"
+    "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument",
+    "engine/bay/recon/detect.py": "lines:^(BOXES|PIXELS) ="
   },
   ".agents/skills/fal-model-api/SKILL.md": {
     "engine/make/drawn.mjs": "lines:^export const ENDPOINT|^export async function falDrawer"
@@ -494,6 +495,9 @@
     "engine/bay/recon/photos.py": "lines:^TOKEN =|photos\\.py EAST0",
     "engine/bay/recon/lidar_points.py": "lines:^EPT =",
     "engine/bay/recon/skyline.py": "lines:^def ",
+    "engine/bay/recon/unroll.py": "lines:^(SCALE|VIEWS) =|^def ",
+    "engine/bay/recon/detect.py": "lines:^[A-Z_]+ =|^def ",
+    "engine/bay/recon/parse.py": "lines:^def (believed|even|repeat|ask_mates|stand_off|paint|beside|main)|'source': ",
     "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
     "engine/bay/recon/cells.py": "lines:^def ",
     "engine/bay/recon/check_parsed.py": "lines:^def |out\\.append",
