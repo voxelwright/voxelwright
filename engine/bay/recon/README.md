@@ -37,7 +37,7 @@ Each part says whether it was seen, repeated from a seen one, or guessed.
 
 ## Advertising placements
 
-A billboard, poster frame, shelter panel, hoarding or screen is kept as a place whose picture can change (owner, December 16, 2026). `placements.json` in an area lists them. The frame and its supports become cells. The face carries no cells and no artwork.
+A billboard, poster frame, shelter panel, hoarding or screen is kept as a place whose picture can change (owner, December 16, 2026). Each area has one list of them, in this form: The frame and its supports become cells. The face carries no cells and no artwork.
 
 ```
 {"version": 1, "placements": [{
