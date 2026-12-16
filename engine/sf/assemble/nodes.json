@@ -21,6 +21,7 @@
     "keyMeshViews": "the views the glassless mesh was made from, which the key views register to (uncut: defaults to --views)",
     "refViews": "uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node, the bespoke wheelpack generator, and the gate's tail-lamp shape row",
     "badge": "uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (VW_BADGE when not given): the badge node builds it as a small bevelled chrome part on the nose and the tail, and the badge gate expects it",
+    "rearBadge": "uncut: a distinct tailgate emblem when the make has one",
     "badgePlace": "uncut: a JSON file of per-car badge placement ({front|rear: {y_mm, z_mm, size_mm} or false}), over the badge node's own search"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
@@ -170,6 +171,7 @@
       "inputs": ["{work}/car-cabin.glb", "{work}/wells/car.json"],
       "outputs": ["{work}/car-badged.glb", "{work}/badge.json"],
       "optional": [{ "when": "badge", "args": ["--badge", "{badge}"], "inputs": ["{badge}"] },
+        { "when": "rearBadge", "args": ["--rear-badge", "{rearBadge}"], "inputs": ["{rearBadge}"] },
         { "when": "badgePlace", "args": ["--place", "{badgePlace}"], "inputs": ["{badgePlace}"] }]
     },
     {
@@ -352,7 +354,8 @@
       "args": ["{work}/car-badged.glb", "{work}/car-cabin.glb", "{work}/wells/car.json", "{gates}/badgegate.json", "--report", "{work}/badge.json"],
       "inputs": ["{work}/car-badged.glb", "{work}/car-cabin.glb", "{work}/wells/car.json", "{work}/badge.json"],
       "outputs": ["{gates}/badgegate.json"],
-      "optional": [{ "when": "badge", "args": ["--expect", "--badge", "{badge}"], "inputs": ["{badge}"] }]
+      "optional": [{ "when": "badge", "args": ["--expect", "--badge", "{badge}"], "inputs": ["{badge}"] },
+        { "when": "rearBadge", "args": ["--rear-badge", "{rearBadge}"], "inputs": ["{rearBadge}"] }]
     },
     {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",

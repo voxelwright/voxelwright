@@ -32,7 +32,8 @@ The Brand field previews the metallic badge for a shipped brand or the saved bad
 For the T-Pose, select **Jäger** (`jager` in Factory tools). PayMo is the operator.
 To import one registered make without rebuilding the others, run
 `node engine/sf/import-brand-assets.mjs --brand jager --src <private-folder>`
-with `jager-badge.png` and `jager-icon.png` in that folder.
+with `jager-badge.png`, `jager-icon.png` and `jager-rear.png` in that folder.
+The first two use the green roundel. The last is the separate leaping stag for the tailgate.
 
 ## The MCP tools
 

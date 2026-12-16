@@ -1,6 +1,6 @@
 # The badge gate (#1373): reads the car the badge node wrote beside the car it was given, and judges the badge from the car itself; the
 # node's report is read only for its words when a badge that was expected is missing.
-#   python -I -B badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect --badge <brand id | picture>] [--report <badge.json>]
+#   python -I -B badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect --badge <brand id | picture>] [--rear-badge <picture>] [--report <badge.json>]
 #   python -I -B badgegate.py --selftest
 # --expect: the car has a brand, so a badge must be there (--badge names it, for the view row's outline). Without it nothing may change.
 # Rows:
@@ -42,7 +42,7 @@ def nodes(path):
     return out, J, B
 
 
-def judge(car, before, wells, expect, badge_arg=None, why_missing=None):
+def judge(car, before, wells, expect, badge_arg=None, why_missing=None, rear_arg=None):
     import badge as BD, matmap, badgeview
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -129,7 +129,7 @@ def judge(car, before, wells, expect, badge_arg=None, why_missing=None):
     bl = BD.blocked(BD.mask_at(S.mask, uvs[hit_in]))
     rows['no_bleed'] = dict(pass_=not bl.any(), why='nothing under the badge is glass, a lamp or a reflector' if not bl.any() else f'{int(bl.sum())} face points over glass, a lamp or a reflector')
     if badge_arg:
-        v = badgeview.judge(car, wells, badge_arg, expect=True)
+        v = badgeview.judge(car, wells, badge_arg, expect=True, rear_arg=rear_arg)
         rows['view'] = dict(pass_=v['PASS'], ends={k: {'frontal': x.get('frontal'), 'rim': x.get('rim')} for k, x in v['rows'].items()}, why=v['why'])
     return finish(rows)
 
@@ -236,8 +236,8 @@ def selftest():
             r = subprocess.run([sys.executable, '-I', '-B', f'{here}/badge.py', on, wells, f'{d}/{out}.glb', f'{d}/{out}.json', *extra], capture_output=True, text=True, env=env)
             if (r.returncode != 0) != bool(want): bad.append(f'badge.py {out} exited {r.returncode}: {r.stderr.strip()[-300:]}')
             return f'{d}/{out}.glb', r
-        def verdict(glb, expect, label, want, row=None, arg=icon):
-            g = judge(glb, car, wells, expect, arg if expect else None); ok = g['PASS'] == want and (row is None or not g['rows'][row]['pass'])
+        def verdict(glb, expect, label, want, row=None, arg=icon, rear=None):
+            g = judge(glb, car, wells, expect, arg if expect else None, rear_arg=rear); ok = g['PASS'] == want and (row is None or not g['rows'][row]['pass'])
             print(f"  {'ok  ' if ok else 'BAD '} badge gate: {label}: {'PASS' if g['PASS'] else 'FAIL'}{f' at {row}' if row else ''} ({g['why'][:140]})")
             if not ok: bad.append(f'badge gate {label}'); print(json.dumps({k: {kk: vv for kk, vv in v.items() if kk != 'ends'} for k, v in g['rows'].items()}, default=str)[:2500])
             return g
@@ -255,6 +255,18 @@ def selftest():
         # Measuring only the larger one also miscentres the close-up of the rim.
         split, _ = stage('split', '--badge', 'marconi')
         verdict(split, True, 'separate strokes of one Marconi emblem', True, arg='marconi')
+        stag = os.path.join(BD.ICONS, 'jager-rear.webp')
+        with open(f'{d}/defaults.json', 'w') as f: json.dump({'rear': None}, f)
+        pair, _ = stage('pair', '--badge', 'jager', '--rear-badge', stag, '--place', f'{d}/defaults.json')
+        verdict(pair, True, 'Jäger roundel and leaping stag', True, arg='jager', rear=stag)
+        from matmap import read_part
+        _, _, paired = read_part(pair, 'badge')
+        front = paired['pos'][:, 0] > 0
+        if not (np.all(paired['uv'][front, 0] < .5) and np.all(paired['uv'][~front, 0] > .5)):
+            bad.append('front and rear badges must sample their own atlas tiles')
+        verdict(pair, True, 'stag fails a roundel comparison', False, 'view', arg='jager')
+        same, _ = stage('same', '--badge', 'jager')
+        verdict(same, True, 'roundel on the tail fails a stag comparison', False, 'view', arg='jager', rear=stag)
         rep = json.load(open(f'{d}/a.json')); st = rep['sites']
         okp = all(st[e]['placed'] and abs(st[e]['centre_mm'][2]) < 1 for e in ('front', 'rear'))
         print(f"  {'ok  ' if okp else 'BAD '} both badges on the centreline: front {st['front'].get('centre_mm')}, rear {st['rear'].get('centre_mm')}, {rep.get('triangles')} triangles"); bad += [] if okp else ['placement']
@@ -322,7 +334,6 @@ def selftest():
                 check(ok, f"a rim with no outline is a failed row{' with pictures asked for' if pics else ''}, not a crash", 'rim without outline')
         finally: badgeview.rim = real
         # faults from the stage's output
-        from matmap import read_part
         _, _, bp = read_part(a, 'badge'); length = BOX[0] / 1000
         import badge as BD
         J0, B0, o, views = BD.read_outside(a); fr = BD.frame_of(o['pos'], BOX[0]); mm = fr[1]
@@ -356,10 +367,10 @@ def main(a):
         nonlocal a
         if k not in a: return None
         i = a.index(k); v = a[i + 1]; a = a[:i] + a[i + 2:]; return v
-    expect = '--expect' in a; a = [x for x in a if x != '--expect']; rp = opt('--report'); badge_arg = opt('--badge')
-    if len(a) != 4: sys.exit('usage: badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect --badge <brand id | picture>] [--report <badge.json>]')
+    expect = '--expect' in a; a = [x for x in a if x != '--expect']; rp = opt('--report'); badge_arg = opt('--badge'); rear_arg = opt('--rear-badge')
+    if len(a) != 4: sys.exit('usage: badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect --badge <brand id | picture>] [--rear-badge <picture>] [--report <badge.json>]')
     why = json.load(open(rp)).get('why') if rp and os.path.exists(rp) else None
-    res = judge(a[0], a[1], a[2], expect, badge_arg, why); res['expect'] = expect; json.dump(res, open(a[3], 'w'), indent=1)
+    res = judge(a[0], a[1], a[2], expect, badge_arg, why, rear_arg); res['expect'] = expect; json.dump(res, open(a[3], 'w'), indent=1)
     print(json.dumps({k: v['pass'] for k, v in res['rows'].items()} | {'PASS': res['PASS']}))
 
 
