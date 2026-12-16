@@ -77,7 +77,6 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'bodies_region_register', 'bodies_region_detach', 'bodies_region_queue_detach',
     'bodies_rubble_stamp_drain', 'bodies_rubble_stamp_ptr', 'bodies_rubble_stamp_batch_id',
     'bodies_rubble_stamp_ack', 'bodies_rubble_stamp_serials', 'bodies_structural_brick_check',
-    'world_brickmap_load', 'world_brickmap_drop', 'world_brickmap_apply_bmd1', 'world_brickmap_count',
     'world_landmark_load', 'world_landmark_drop', 'world_landmark_count',
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
     'fine_faces', 'fine_faces_smooth', 'fine_coarser', 'fine_sculpt_coupe', 'fine_sculpt_kart', 'fine_sculpt_ojai',

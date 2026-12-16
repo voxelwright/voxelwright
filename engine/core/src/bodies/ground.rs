@@ -2,6 +2,24 @@ use super::*;
 
 const PAGE_GROUP_BIT: usize = 1 << (usize::BITS - 1);
 
+/// Takes edit `idx` out of one key's list, and the key out with its last.
+fn remove_idx<K: Eq + std::hash::Hash>(map: &mut Map<K, Vec<u32>>, key: &K, idx: u32) {
+    let empty = if let Some(list) = map.get_mut(key) {
+        if let Ok(pos) = list.binary_search(&idx) {
+            list.remove(pos);
+        }
+        if !list.is_empty() && list.capacity() > list.len().saturating_mul(4).max(16) {
+            list.shrink_to(list.len().max(4));
+        }
+        list.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        map.remove(key);
+    }
+}
+
 impl Ground {
     /// Conservative overlay invalidation. A fitted front must yield to the
     /// actual edited cells, even for a hole between its mounting points.
@@ -203,22 +221,6 @@ impl Ground {
                 .saturating_mul(sy1 as i64 - sy0 as i64 + 1)
                 .saturating_mul(sz1 as i64 - sz0 as i64 + 1);
             let idx = at as u32;
-            fn remove_idx<K: Eq + std::hash::Hash>(map: &mut Map<K, Vec<u32>>, key: &K, idx: u32) {
-                let empty = if let Some(list) = map.get_mut(key) {
-                    if let Ok(pos) = list.binary_search(&idx) {
-                        list.remove(pos);
-                    }
-                    if !list.is_empty() && list.capacity() > list.len().saturating_mul(4).max(16) {
-                        list.shrink_to(list.len().max(4));
-                    }
-                    list.is_empty()
-                } else {
-                    false
-                };
-                if empty {
-                    map.remove(key);
-                }
-            }
             match &self.edits[at] {
                 Edit::Runs(runs) | Edit::Rows(runs) if vol > 512 => {
                     for r in runs {
@@ -1010,8 +1012,13 @@ impl Ground {
         let b = reach(&e);
         let last = at == self.edits.len();
         if !last { self.clip_display_cuts(at, &e, b); }
+        let mut refused = Vec::new();
         if last {
-            self.confirmed.apply_edit(&e);
+            let (edits, index) = (&self.edits, &self.sector_edits);
+            refused = self.confirmed.apply_edit(&e, &mut self.scratch, |s, key| {
+                let reaching = index.get(&key).into_iter().flatten();
+                fill_of(s, key[0], key[1], key[2], 0, reaching.map(|&i| &edits[i as usize]));
+            });
         }
         match (&e, last) {
             // Rows and boxes put last change the sectors already made in place.
@@ -1120,6 +1127,11 @@ impl Ground {
         }
         let is_fill = !last || edit_is_fill(&e);
         self.insert_edit_record(at, e, ours, b);
+        // Sectors are made again from this index, without what is confirmed in them. One that refused the edit for
+        // what it holds would take it then, so it is not told of it.
+        for key in refused {
+            remove_idx(&mut self.sector_edits, &key, at as u32);
+        }
         self.push_latest(b);
         self.record_mutation(is_fill, b);
     }

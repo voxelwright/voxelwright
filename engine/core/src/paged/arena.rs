@@ -87,9 +87,14 @@ pub(super) struct Arena {
     pub by_role: [usize; 6],
 }
 
-fn split(at: u32) -> (usize, usize) {
-    let w = at as usize - PALETTE_WORDS;
-    (w / PAGE, w % PAGE)
+/// What an address no page holds reads as: an empty directory, table, brick or block.
+static AIR: [u32; ROOT] = [0; ROOT];
+
+/// The page and the word in it. Nothing for an address in the palette, null included.
+#[inline]
+fn split(at: u32) -> Option<(usize, usize)> {
+    let w = (at as usize).checked_sub(PALETTE_WORDS)?;
+    Some((w / PAGE, w % PAGE))
 }
 
 impl Arena {
@@ -117,36 +122,41 @@ impl Arena {
         PALETTE_WORDS + (self.pages.len() - self.unused.len()) * PAGE
     }
 
+    /// The slot's words. Total, because a trap here would end the worker: an address no page holds is air.
     #[inline]
     pub fn read(&self, at: u32) -> &[u32] {
-        let (p, i) = split(at);
-        let page = &self.pages[p];
-        &page.words[i..i + page.width()]
+        split(at)
+            .and_then(|(p, i)| {
+                let page = self.pages.get(p)?;
+                page.words.get(i..i + page.width())
+            })
+            .unwrap_or(&AIR)
+    }
+
+    /// The page and the slot in it that start at an address, if one does and is owned.
+    fn owned(&self, at: u32) -> Option<(usize, usize)> {
+        let (p, i) = split(at)?;
+        let page = self.pages.get(p)?;
+        let slot = i / page.width();
+        (i % page.width() == 0 && page.slots.get(slot)?.refs != 0).then_some((p, slot))
     }
 
     /// Exact number of pointers in a compact mid, excluding slot padding.
     pub fn table_len(&self, at: u32) -> usize {
-        let (p, off) = split(at);
-        let page = &self.pages[p];
-        let key = page.slots[off / page.width()].cache_key;
+        let Some((p, slot)) = self.owned(at) else { return 0 };
+        let key = self.pages[p].slots[slot].cache_key;
         debug_assert_eq!(key >> (CACHE_BITS + 9), Share::Table as u32);
         (key >> CACHE_BITS & 511) as usize
     }
 
     pub fn retain(&mut self, at: u32) {
-        if at == 0 {
-            return;
+        if let Some((p, slot)) = self.owned(at) {
+            self.pages[p].slots[slot].refs += 1;
         }
-        let (p, i) = split(at);
-        let page = &mut self.pages[p];
-        let j = i / page.width();
-        page.slots[j].refs += 1;
     }
 
     pub fn last(&self, at: u32) -> bool {
-        let (p, i) = split(at);
-        let page = &self.pages[p];
-        page.slots[i / page.width()].refs == 1
+        self.owned(at).is_some_and(|(p, slot)| self.pages[p].slots[slot].refs == 1)
     }
 
     fn open(&mut self, class: usize) -> Result<usize, Error> {
@@ -181,14 +191,13 @@ impl Arena {
             let i = h as usize & (self.cache.len() - 1);
             let key = (((share as u32) << 9 | data.len() as u32) << CACHE_BITS) | i as u32;
             let at = self.cache[i];
-            if at != 0 {
-                let (p, off) = split(at);
-                let page = &self.pages[p];
-                if page.slots[off / page.width()].cache_key == key && page.words[off..off + data.len()] == *data {
-                    self.retain(at);
-                    self.hits += 1;
-                    return Ok((at, false));
-                }
+            if let Some((p, slot)) = self.owned(at)
+                && self.pages[p].slots[slot].cache_key == key
+                && self.read(at).starts_with(data)
+            {
+                self.retain(at);
+                self.hits += 1;
+                return Ok((at, false));
             }
             key
         };
@@ -260,13 +269,11 @@ impl Arena {
     }
 
     pub fn release(&mut self, at: u32) {
-        if at == 0 {
-            return;
-        }
-        let (p, i) = split(at);
+        let Some((p, slot)) = self.owned(at) else { return };
         let page = &mut self.pages[p];
         let width = page.width();
-        let slot = &mut page.slots[i / width];
+        let i = slot * width;
+        let slot = &mut page.slots[slot];
         slot.refs -= 1;
         if slot.refs != 0 {
             return;

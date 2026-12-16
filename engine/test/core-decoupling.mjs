@@ -1,9 +1,9 @@
 // Static & runtime verification gate for #1505 (Wave 3C-1):
 //   1. `engine/core/src/**` contains zero hardcoded SF landmarks, coordinates, or `sf_*.rs` files.
-//   2. `engine/page/core.wasm` exposes the place-agnostic `VoxelWorldSource`, `brickmap-v1` (`BRK1`/`BMD1`),
-//      local `(0,0,0)` Place origin, and streamed `LND1`/`TUN1`/`WRL1` FFI surface (and no `hero_gg`).
+//   2. `engine/page/core.wasm` exposes the place-agnostic `VoxelWorldSource`, local `(0,0,0)` Place origin,
+//      and streamed `LND1`/`TUN1`/`WRL1` FFI surface (and no `hero_gg` or `world_brickmap_*`).
 //   3. `places/sf/place.json` validates against `PlaceManifest` schema v1 anchored at local `[0, 0, 0]`.
-//   4. Live Wasm round-trip tests for `LND1`, `TUN1`, `WRL1`, `BRK1`+`BMD1`, and `world_set_origin`.
+//   4. Live Wasm round-trip tests for `LND1`, `TUN1`, `WRL1`, and `world_set_origin`.
 //
 //   node engine/test/core-decoupling.mjs
 import assert from 'node:assert/strict'
@@ -97,17 +97,15 @@ const compiledCore = await WebAssembly.compile(fullBytes)
 const newCore = () => new WebAssembly.Instance(compiledCore, {}).exports
 const core = newCore()
 
-check('core.wasm exports VoxelWorldSource / brickmap-v1 / streamed packs and removes hero_gg', () => {
+check('core.wasm exports VoxelWorldSource / streamed packs and removes hero_gg and the brickmap-v1 store', () => {
   assert.equal(typeof core.hero_gg, 'undefined', 'SF-specific hero_gg export must be removed from core.wasm')
+  const store = Object.keys(core).filter((fn) => fn.startsWith('world_brickmap_'))
+  assert.deepEqual(store, [], 'the retired brickmap-v1 (BRK1/BMD1) store must not be exported')
   for (const fn of [
     'world_set_origin',
     'world_origin_axis',
     'world_source_kind',
     'world_source_caps',
-    'world_brickmap_load',
-    'world_brickmap_drop',
-    'world_brickmap_apply_bmd1',
-    'world_brickmap_count',
     'world_landmark_load',
     'world_landmark_drop',
     'world_landmark_count',
@@ -125,7 +123,7 @@ check('core.wasm exports VoxelWorldSource / brickmap-v1 / streamed packs and rem
   console.log(`       core.wasm=${(fullBytes.length / 1024).toFixed(1)} KiB${browserNote}`)
 })
 
-// ── 4. Live Wasm round-trip: streamed LND1, TUN1, WRL1, BRK1+BMD1, and local (0,0,0) origin ──
+// ── 4. Live Wasm round-trip: streamed LND1, TUN1, WRL1, and local (0,0,0) origin ──
 check('streamed SF landmarks (LNDB) load and serve reach, night, and owns', () => {
   assert.equal(core.world_landmark_count(), 0)
   assert.ok(Number.isNaN(core.hero_reach(1, 0)), 'before loading LNDB, hero_reach must return NaN')
@@ -143,7 +141,7 @@ check('streamed SF landmarks (LNDB) load and serve reach, night, and owns', () =
 
 check('streamed SF tunnels (TUN1) enable bay_tunnel_y only when loaded', () => {
   core.bay_begin()
-  assert.equal(core.world_source_caps(), 0x7f, 'StreamedPacks advertises all 7 VoxelWorldSource capability bits')
+  assert.equal(core.world_source_caps(), 0x79, 'StreamedPacks advertises every capability but the retired brickmap-v1 bits 1 and 2')
   // Midpoint of SF Broadway Tunnel north bore in SF Bay frame
   const d = 2700.0, off = 47.5
   const mx = 518304 + Math.floor(0.0 + d * -0.9859887 - off * 0.1668122)
@@ -162,80 +160,6 @@ check('streamed SF rules (WRL1) load cleanly and reject malformed bytes', () => 
   const ptr = core.bay_room(bad.length)
   new Uint8Array(core.memory.buffer, ptr, bad.length).set(bad)
   assert.equal(core.world_rules_load(), -1, 'malformed WRL1 bytes must return -1 without trapping')
-})
-
-check('native brickmap-v1 (BRK1) sector load + BMD1 dirty-brick delta apply', () => {
-  const c = newCore()
-  assert.equal(c.world_source_kind(), 0, 'fresh core starts in ProceduralTown mode')
-  // Build a minimal valid BRK1 sector at (0, 0, 0, lod=0) with 1 uniform solid brick at (0..4, 0..4, 0..4):
-  // Header: 14 u32 (56 B) + 64 MidNodes (2048 B) + 0 table_words + 1 BrickTopo (16 B) + 0 attrPool = 2120 B.
-  const totalBytes = 56 + 64 * 32 + 16
-  const brk1 = new ArrayBuffer(totalBytes)
-  const dv = new DataView(brk1)
-  const u32 = (off, v) => dv.setUint32(off, v >>> 0, true)
-  const i32 = (off, v) => dv.setInt32(off, v | 0, true)
-  u32(0, 0x314b5242) // 'BRK1'
-  u32(4, 1) // version
-  i32(8, 0); i32(12, 0); i32(16, 0) // sx, sy, sz
-  u32(20, 0) // lod
-  u32(24, 0) // flags (cold/compact)
-  u32(28, 64) // solid_count
-  u32(32, 0xffffffff) // mip_rgba8
-  u32(36, 0) // mip_mat_pbr
-  u32(40, 1) // brick_count
-  u32(44, 0) // attr_words
-  u32(48, 0) // table_words
-  u32(52, 0) // reserved
-  // Initialize all 64 MidNodes as empty (brick_table_off = 0xFFFFFFFF), except mid 0 with brick 0 set.
-  for (let m = 0; m < 64; m++) {
-    const base = 56 + m * 32
-    u32(base + 0, m === 0 ? 1 : 0) // mask_lo (bit 0 = brick 0)
-    u32(base + 4, 0) // mask_hi
-    u32(base + 8, m === 0 ? 0 : 0xffffffff) // compact brick base 0
-    u32(base + 12, m === 0 ? 64 : 0) // solid_count
-    u32(base + 16, m === 0 ? 0xffffffff : 0) // mip_rgba8
-    u32(base + 20, 0) // mip_mat_pbr
-    u32(base + 24, m === 0 ? 1 : 0) // MID_FLAG_COMPACT (1) for non-empty compact mid, 0 for empty
-    u32(base + 28, 0) // _pad
-  }
-  // BrickTopo 0 (uniform solid concrete, all 64 voxels solid)
-  const bBase = 56 + 64 * 32
-  const attr = 0x00070001 // non-empty SurfaceAttr (concrete material bits)
-  u32(bBase + 0, 0xffffffff) // occ_lo
-  u32(bBase + 4, 0xffffffff) // occ_hi
-  u32(bBase + 8, 0) // mode = UNIFORM (0), off = 0
-  u32(bBase + 12, attr) // mip_attr
-
-  const ptr = c.bay_room(totalBytes)
-  new Uint8Array(c.memory.buffer, ptr, totalBytes).set(new Uint8Array(brk1))
-  assert.equal(c.world_brickmap_load(), 1)
-  assert.equal(c.world_brickmap_count(), 1)
-  assert.equal(c.world_source_kind(), 2, 'StreamedPacks active when brickmap sector loaded')
-  assert.equal(c.world_source_caps(), 0x7f, 'StreamedPacks caps active when brickmap sector loaded')
-  assert.equal(c.world_solid(0, 0, 0), 1, 'brick voxel (0,0,0) solid after BRK1 load')
-  assert.equal(c.world_solid(1, 0, 0), 1, 'brick voxel (1,0,0) solid after BRK1 load')
-  assert.equal(c.world_solid(5, 0, 0), 0, 'empty neighbor brick air')
-
-  // Apply BMD1 delta carving voxel bit 0 -> (0, 0, 0) to air while leaving bit 1 -> (1, 0, 0) solid.
-  const bmd1 = new ArrayBuffer(32) // 16B header + 16B record
-  const bdv = new DataView(bmd1)
-  bdv.setUint32(0, 0x31444d42, true) // 'BMD1'
-  bdv.setUint32(4, 1, true) // dirty_count
-  bdv.setUint32(8, 1, true) // version
-  bdv.setUint32(12, 0, true) // reserved
-  bdv.setUint32(16, 0, true) // brick_id = 0
-  bdv.setUint32(20, 0xfffffffe, true) // occ_lo (bit 0 carved)
-  bdv.setUint32(24, 0xffffffff, true) // occ_hi
-  bdv.setUint32(28, attr, true) // mip_attr
-
-  const dptr = c.bay_room(32)
-  new Uint8Array(c.memory.buffer, dptr, 32).set(new Uint8Array(bmd1))
-  assert.equal(c.world_brickmap_apply_bmd1(0, 0, 0, 0), 1)
-  assert.equal(c.world_solid(0, 0, 0), 0, 'carved voxel (0,0,0) must be air after BMD1 delta')
-  assert.equal(c.world_solid(1, 0, 0), 1, 'untouched voxel (1,0,0) must remain solid after BMD1 delta')
-
-  assert.equal(c.world_brickmap_drop(0, 0, 0, 0), 1)
-  assert.equal(c.world_brickmap_count(), 0)
 })
 
 check('Place-local (0, 0, 0) origin frame translates sector generation identically', () => {

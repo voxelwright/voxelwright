@@ -311,10 +311,6 @@ export interface CoreBrowserExports {
   world_origin_axis(axis: number): number
   world_source_kind(): number
   world_source_caps(): number
-  world_brickmap_load(): number
-  world_brickmap_drop(sx: number, sy: number, sz: number, lod: number): number
-  world_brickmap_apply_bmd1(sx: number, sy: number, sz: number, lod: number): number
-  world_brickmap_count(): number
   world_landmark_load(): number
   world_landmark_drop(id: number): number
   world_landmark_count(): number

@@ -1,8 +1,14 @@
 //! Read-only projection for synchronous eye, audio and picking queries.
-//! No arena, seeds, history, fine tables, LODs or GPU pointers on the page.
+//! No arena, seeds, history, LODs or GPU pointers on the page.
 //! Only the last confirmed Kind of touched L0 bricks overrides the survey.
-use super::{Error, FastMap, Kind, MAGIC, VERSION, codec::*, surface};
-use crate::tree;
+//! A marked cell keeps its packed fine cells, for the local edits that cut them.
+use super::{
+    Error, FastMap, Kind, MAGIC, VERSION,
+    codec::*,
+    mutation::{self, Fine, Image},
+    surface,
+};
+use crate::{Scratch, scratch::Run, tree};
 
 // Optional suffix after all damage masks: tag, count, sorted record indices.
 // Only the last temporary owner of an otherwise untouched brick can release it.
@@ -14,26 +20,46 @@ enum Cells {
 }
 
 impl Cells {
-    fn read(r: Record<'_>) -> Self {
+    /// A record's cells, and the fine cells of those it marks.
+    fn read(r: Record<'_>) -> Option<(Self, Fine)> {
+        let mut fine = Fine::new();
         if r.occ == 0 {
-            return Self::Same(0);
+            return Some((Self::Same(0), fine));
         }
         if r.side.is_empty() && r.mode == 0 && r.occ == u64::MAX {
-            return Self::Same(r.meta as Kind);
+            return Some((Self::Same(r.meta as Kind), fine));
         }
+        let mut blocks = r.fine;
         let mut cells = Box::new([0; 64]);
         let side = if r.side.is_empty() { 0 } else { mask(r.side) };
         let mut nth = 2;
         for i in bits(r.occ) {
             let k = surface::kind(surface::read(r.mode, r.mip, r.attrs, i));
             cells[i] = if side & (1 << i) != 0 {
+                let word = r.side[nth];
                 nth += 1;
-                add_side(k, r.side[nth - 1])
+                if word & SUB != 0 {
+                    let eight = word & EIGHT != 0;
+                    let n = fine_len(blocks, eight)?;
+                    fine.push((i, eight, take(&mut blocks, n)?.into()));
+                }
+                add_side(k, word)
             } else {
                 k
             };
         }
-        Self::Mixed(cells)
+        Some((Self::Mixed(cells), fine))
+    }
+
+    fn of(cells: [Kind; 64]) -> Self {
+        if cells.iter().all(|&k| k == cells[0]) { Self::Same(cells[0]) } else { Self::Mixed(Box::new(cells)) }
+    }
+
+    fn all(&self) -> [Kind; 64] {
+        match self {
+            Self::Same(k) => [*k; 64],
+            Self::Mixed(k) => **k,
+        }
     }
 
     fn get(&self, i: usize) -> Kind {
@@ -61,6 +87,8 @@ impl Cells {
 struct Projected {
     cells: Cells,
     damage: u64,
+    // A coarse edit leaves the block of a cell it unmarks: only a marked cell's is read.
+    fine: Fine,
 }
 
 #[derive(Default)]
@@ -105,7 +133,8 @@ impl Confirmed {
                 }
                 seen[r.id / 64] |= bit;
                 let affected = mask(take(&mut damage, 2).ok_or(Error::Invalid)?);
-                incoming.push((key, r.id, Some(Cells::read(r)), affected));
+                let id = r.id;
+                incoming.push((key, id, Some(Cells::read(r).ok_or(Error::Invalid)?), affected));
             }
         }
         if !data.is_empty() {
@@ -125,7 +154,7 @@ impl Confirmed {
             }
         }
         for (key, id, cells, mut damage) in incoming {
-            let Some(cells) = cells else {
+            let Some((cells, fine)) = cells else {
                 if let Some(bricks) = self.sectors.get_mut(&key) {
                     bricks.remove(&id);
                     if bricks.is_empty() {
@@ -138,7 +167,7 @@ impl Confirmed {
             if let Some(prior) = bricks.get(&id) {
                 damage |= prior.damage;
             }
-            bricks.insert(id, Projected { cells, damage });
+            bricks.insert(id, Projected { cells, damage, fine });
         }
         (self.revision, self.ack) = (h[2], h[3]);
         Ok(keys)
@@ -165,33 +194,38 @@ impl Confirmed {
         }
         let low = lo.map(|n| n >> 6);
         let high = hi.map(|n| n >> 6);
+        let hit = |key: &[i32; 3], blocks: &FastMap<usize, Projected>| {
+            let range = |a: usize| ((lo[a] >> 2) - key[a] * 16).max(0) as usize..=((hi[a] >> 2) - key[a] * 16).min(15) as usize;
+            for by in range(1) {
+                for bz in range(2) {
+                    for bx in range(0) {
+                        let Some(b) = blocks.get(&brick_id([bx, by, bz])) else { continue };
+                        if !damage_only {
+                            return true;
+                        }
+                        let base = [key[0] * 64 + bx as i32 * 4, key[1] * 64 + by as i32 * 4, key[2] * 64 + bz as i32 * 4];
+                        if bits(b.damage).any(|i| {
+                            let p = xyz(i);
+                            (0..3).all(|a| (lo[a]..=hi[a]).contains(&(base[a] + p[a] as i32)))
+                        }) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        };
+        // A wide box looks through the few sectors held, a narrow one looks its own few up.
         let span = (0..3).fold(1i64, |a, i| a.saturating_mul(i64::from(high[i] - low[i] + 1)));
         if span > 256 {
-            return self.sectors.keys().any(|key| (0..3).all(|i| key[i] >= low[i] && key[i] <= high[i]));
+            return self.sectors.iter().any(|(key, blocks)| (0..3).all(|i| key[i] >= low[i] && key[i] <= high[i]) && hit(key, blocks));
         }
         for y in low[1]..=high[1] {
             for z in low[2]..=high[2] {
                 for x in low[0]..=high[0] {
                     let key = [x, y, z];
-                    if let Some(blocks) = self.sectors.get(&key) {
-                        let range = |a: usize| ((lo[a] >> 2) - key[a] * 16).max(0) as usize..=((hi[a] >> 2) - key[a] * 16).min(15) as usize;
-                        for by in range(1) {
-                            for bz in range(2) {
-                                for bx in range(0) {
-                                    let Some(b) = blocks.get(&brick_id([bx, by, bz])) else { continue };
-                                    if !damage_only {
-                                        return true;
-                                    }
-                                    let base = [x * 64 + bx as i32 * 4, y * 64 + by as i32 * 4, z * 64 + bz as i32 * 4];
-                                    if bits(b.damage).any(|i| {
-                                        let p = xyz(i);
-                                        (0..3).all(|a| (lo[a]..=hi[a]).contains(&(base[a] + p[a] as i32)))
-                                    }) {
-                                        return true;
-                                    }
-                                }
-                            }
-                        }
+                    if self.sectors.get(&key).is_some_and(|blocks| hit(&key, blocks)) {
+                        return true;
                     }
                 }
             }
@@ -214,9 +248,12 @@ impl Confirmed {
     /// Applies a newer authoritative local `Edit` to any already-projected L0 bricks in `self.sectors`
     /// so subsequent local edits (such as `detach_region`, `release_brick_structure`, or `world_edit`)
     /// are never shadowed by stale earlier `paged_confirm` projections (#1777).
-    pub fn apply_edit(&mut self, edit: &crate::Edit) {
+    /// Finer cells are tried in `s`, where `fill` puts a sector as it stands without what is confirmed here.
+    /// Returns the sectors that refused the edit: it must not be replayed in them.
+    #[must_use]
+    pub fn apply_edit(&mut self, edit: &crate::Edit, s: &mut Scratch, fill: impl FnMut(&mut Scratch, [i32; 3])) -> Vec<[i32; 3]> {
         if self.sectors.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut set_box = |lo: [i32; 3], hi: [i32; 3], kind: Kind| {
             if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
@@ -294,7 +331,7 @@ impl Confirmed {
             }
             crate::Edit::Ball { centre, radius, kind } => {
                 if *radius <= 0 {
-                    return;
+                    return Vec::new();
                 }
                 let fill_k = crate::scratch::plain(*kind);
                 let reach = if fill_k == 0 {
@@ -365,7 +402,65 @@ impl Confirmed {
                     }
                 }
             }
-            crate::Edit::Fine(_, _) => {}
+            crate::Edit::Fine(runs, shift) => return self.apply_fine(runs, *shift, crate::bodies::reach(edit), s, fill),
         }
+        Vec::new()
+    }
+
+    /// Rows of finer cells, in each sector held that they reach, projected brick or not. The sector's own scratch
+    /// takes or refuses them (`Scratch::sector_fine_runs`), holding all it holds, so its limits are the ones here.
+    fn apply_fine(
+        &mut self,
+        runs: &[Run],
+        shift: u32,
+        (lo, hi): ([i32; 3], [i32; 3]),
+        s: &mut Scratch,
+        mut fill: impl FnMut(&mut Scratch, [i32; 3]),
+    ) -> Vec<[i32; 3]> {
+        let mut refused = Vec::new();
+        if !s.finer || !(2..=3).contains(&shift) || (0..3).any(|a| lo[a] >= hi[a]) {
+            return refused;
+        }
+        for (&key, bricks) in &mut self.sectors {
+            if (0..3).any(|a| key[a] < lo[a] >> 6 || key[a] > (hi[a] - 1) >> 6) {
+                continue;
+            }
+            let (mut any, mut reached) = (false, [0u64; 64]);
+            for r in runs.iter().filter(|r| r.x0 < r.x1) {
+                let (y, z) = (r.y >> shift, r.z >> shift);
+                let (x0, x1) = ((r.x0 >> shift).max(key[0] * 64), ((r.x1 - 1) >> shift).min(key[0] * 64 + 63));
+                if y >> 6 != key[1] || z >> 6 != key[2] || x0 > x1 {
+                    continue;
+                }
+                any = true;
+                for bx in (x0 & 63) >> 2..=(x1 & 63) >> 2 {
+                    let id = brick_id([bx as usize, (y & 63) as usize >> 2, (z & 63) as usize >> 2]);
+                    if bricks.contains_key(&id) {
+                        reached[id / 64] |= 1 << (id & 63);
+                    }
+                }
+            }
+            if !any {
+                continue;
+            }
+            fill(s, key);
+            for (&id, brick) in bricks.iter() {
+                mutation::load(&brick.cells.all(), &brick.fine, s, id);
+            }
+            if !s.sector_fine_runs(runs, shift) {
+                refused.push(key);
+                continue;
+            }
+            for (m, &mids) in reached.iter().enumerate() {
+                for b in bits(mids) {
+                    let id = m * 64 + b;
+                    let now = Image::read(s, id);
+                    if let Some(brick) = bricks.get_mut(&id) {
+                        (brick.cells, brick.fine) = (Cells::of(now.cells), now.fine);
+                    }
+                }
+            }
+        }
+        refused
     }
 }

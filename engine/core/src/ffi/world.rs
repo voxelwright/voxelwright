@@ -159,7 +159,6 @@ fn stream_sector(sx: i32, sy: i32, sz: i32, lod: u32, brickmap: bool) -> usize {
         if i.edits.is_empty()
             && !crate::podium::on()
             && crate::bay::on()
-            && !crate::world_source::has_brickmaps()
             && crate::bay::is_uniform_earth_sector(sx, sy, sz, lod)
         {
             let earth = kinds::kind(kinds::EARTH, kinds::OWN);
@@ -675,45 +674,6 @@ pub extern "C" fn world_source_caps() -> u32 {
     world_source::active_caps().0
 }
 
-/// Loads a `BRK1` (`brickmap-v1`) binary sector pack staged in `bay_room`. Returns total loaded brickmap sectors, or `-1`.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_brickmap_load() -> i32 {
-    let bytes = bay::take_staged_room();
-    let n = world_source::load_brickmap(&bytes);
-    if n >= 0 {
-        invalidate_world_caches();
-    }
-    n
-}
-
-/// Drops one loaded `BRK1` (`brickmap-v1`) sector. Returns 1 if removed, 0 if absent.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_brickmap_drop(sx: i32, sy: i32, sz: i32, lod: u32) -> i32 {
-    let n = world_source::drop_brickmap(sx, sy, sz, lod);
-    if n > 0 {
-        invalidate_world_caches();
-    }
-    n
-}
-
-/// Applies a `BMD1` dirty-brick delta packet staged in `bay_room` onto a loaded `brickmap-v1` sector.
-/// Returns dirty bricks updated, or `-1` on missing sector or invalid packet.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_brickmap_apply_bmd1(sx: i32, sy: i32, sz: i32, lod: u32) -> i32 {
-    let bytes = bay::take_staged_room();
-    let n = world_source::apply_brickmap_bmd1(sx, sy, sz, lod, &bytes);
-    if n >= 0 {
-        invalidate_world_caches();
-    }
-    n
-}
-
-/// Returns how many `BRK1` (`brickmap-v1`) sectors are currently loaded.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_brickmap_count() -> usize {
-    world_source::brickmap_count()
-}
-
 /// Loads an `LND1` streamed landmark pack or `LNDB` bundle staged in `bay_room`. Returns loaded count, or `-1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_landmark_load() -> i32 {
@@ -817,7 +777,7 @@ pub extern "C" fn surface4_at(x: i32, z: i32) -> i32 {
     use crate::world_source::{StreamedPackSource, VoxelWorldSource};
     if podium::on() {
         (podium::FLOOR_Y + 1) * 4
-    } else if bay::on() || world_source::has_brickmaps() {
+    } else if bay::on() {
         StreamedPackSource.surface4(x, z)
     } else {
         city::footing(x, z).0 * 4

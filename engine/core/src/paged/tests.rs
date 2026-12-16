@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
+    Edit,
     kinds::{CHARGED, FINE, POLISHED, RUBBLE},
+    scratch::Run,
     tree::{self, CELLS, at},
 };
 use codec::{brick_id, encode_sector, lane};
@@ -11,7 +13,7 @@ fn snapshot(k: Key, cells: &[Kind]) -> Vec<u32> {
         tree.push(v.into());
     }
     let mut p = Vec::new();
-    encode_sector(k, &tree, None, true, &mut p);
+    encode_sector(k, &tree, None, true, &mut p).unwrap();
     p
 }
 
@@ -23,7 +25,7 @@ fn apply(s: &mut Store, mut p: Vec<u32>) {
 
 fn seed(s: &mut Store, k: Key, v: Kind) {
     let mut p = vec![];
-    encode_sector(k, &[v.into()], None, true, &mut p);
+    encode_sector(k, &[v.into()], None, true, &mut p).unwrap();
     apply(s, p);
 }
 
@@ -31,7 +33,7 @@ fn delta(k: Key, id: usize, i: usize, v: Kind) -> Vec<u32> {
     let mut p = vec![MAGIC, VERSION, 0, 0, 1, k.x as u32, k.y as u32, k.z as u32, k.level, 0, 1];
     let mut cells = [0; 64];
     cells[i] = v;
-    codec::encode_brick(id, &cells, &[0; 64], &[], &mut p);
+    codec::encode_brick(id, &cells, &[0; 64], &[], &mut p).unwrap();
     p
 }
 
@@ -75,7 +77,7 @@ fn streamed_cells_match_and_sparse_fine_refs_are_relocated() {
     let mut tree = Vec::new();
     tree::encode_fine(&cells, &bank, &detail, &mut tree);
     let mut packet = vec![];
-    encode_sector(key, &tree, None, true, &mut packet);
+    encode_sector(key, &tree, None, true, &mut packet).unwrap();
     let mut s = Store::new(2 << 20);
     apply(&mut s, packet);
     for (i, &k) in cells.iter().enumerate() {
@@ -91,11 +93,11 @@ fn streamed_cells_match_and_sparse_fine_refs_are_relocated() {
     assert_eq!(record(&s, key, 0)[5] >> 26, 63);
     assert_eq!(record(&s, key, 0)[5] & 0x03ff_ffff, 0);
     let mut reload = Vec::new();
-    s.active[&key].sector.snapshot(&s.arena, key, &mut reload);
+    s.active[&key].sector.snapshot(&s.arena, key, &mut reload).unwrap();
     let mut next = Store::new(2 << 20);
     apply(&mut next, reload.clone());
     let mut roundtrip = Vec::new();
-    next.active[&key].sector.snapshot(&next.arena, key, &mut roundtrip);
+    next.active[&key].sector.snapshot(&next.arena, key, &mut roundtrip).unwrap();
     assert_eq!(reload, roundtrip);
     for (i, &k) in cells.iter().enumerate() {
         assert_eq!(get(&next, key, [i % 64, i >> 12, (i >> 6) & 63]), k);
@@ -124,7 +126,7 @@ fn shared_attr_copy_on_write_paint_rubble_clear_and_reuse() {
         let mut tree = Vec::new();
         tree::encode(&cells, &mut tree);
         let mut patch = vec![];
-        encode_sector(a, &tree, Some([1, 0, 0, 2, 1, 1]), false, &mut patch);
+        encode_sector(a, &tree, Some([1, 0, 0, 2, 1, 1]), false, &mut patch).unwrap();
         assert_eq!(patch[10], 1);
         apply(&mut s, patch);
         assert_ne!(shared, record(&s, a, 0)[2]);
@@ -199,7 +201,7 @@ fn pool_exhaustion_rolls_back_without_retiring_confirmed_sector() {
     let mut cells = [0; 64];
     cells[63] = 0x9907 | CHARGED;
     cells[62] = 0x3408;
-    codec::encode_brick(0, &cells, &[0; 64], &[], &mut p);
+    codec::encode_brick(0, &cells, &[0; 64], &[], &mut p).unwrap();
     p[2] = s.revision + 1;
     for _ in 0..50 {
         assert_eq!(s.apply(&p), Err(Error::Full));
@@ -294,7 +296,7 @@ fn malformed_traversal_flags_sidebands_and_fine_blocks_leave_no_writes() {
     let mut fine = pane[..11].to_vec();
     let mut cells = [0; 64];
     cells[63] = 0x5507 | FINE;
-    codec::encode_brick(0, &cells, &[1; 64], &[0, 0, 1, UNIFORM | 0x2403], &mut fine);
+    codec::encode_brick(0, &cells, &[1; 64], &[0, 0, 1, UNIFORM | 0x2403], &mut fine).unwrap();
     let mut reject = |wire: &[u32], at: usize, bits: u32| {
         let mut p = wire.to_vec();
         p[at] ^= bits;
@@ -459,7 +461,7 @@ fn mutable_fine_strokes_survive_replacement_of_an_adjacent_cell_and_reseed() {
     let sector = s.active[&key].sector;
     for bit in 0..2 {
         assert_eq!(sector.cell(&s.arena, 0, bit), k | FINE);
-        let (eight, words) = sector.fine(&s.arena, 0, bit);
+        let (eight, words) = sector.fine(&s.arena, 0, bit).unwrap();
         assert_eq!(eight, bit == 1);
         assert_eq!(words[0], 1);
         assert_eq!(*words.last().unwrap(), UNIFORM | k as u32);
@@ -789,7 +791,7 @@ fn reductions_ignore_provisional_neighbours_even_after_eviction() {
     let key = |level| Key { x: 0, y: y >> (6 + level), z: 0, level };
     let preview = |s: &mut Store| {
         let mut p = vec![];
-        codec::encode_sector(key(0), &[0x2203], None, true, &mut p);
+        codec::encode_sector(key(0), &[0x2203], None, true, &mut p).unwrap();
         p[2] = s.revision + 1;
         p[3] = s.ack;
         s.apply_changes(&p, Default::default(), true).unwrap();
@@ -1123,7 +1125,7 @@ fn phase5_arbitrary_rgb565_pbr_roundtrips_without_collapsing_to_palette() {
 
     // 3. Snapshot roundtrip preserves arbitrary RGB565/PBR identically.
     let mut snap = Vec::new();
-    s.active[&key].sector.snapshot(&s.arena, key, &mut snap);
+    s.active[&key].sector.snapshot(&s.arena, key, &mut snap).unwrap();
     let mut s2 = Store::new(1 << 20);
     apply(&mut s2, snap);
     for (bit, &expected) in attrs.iter().enumerate() {
@@ -1223,5 +1225,347 @@ fn phase5_encode_brick_attrs_supports_all_upper_window_glass_swatches() {
     apply(&mut s, pkt);
     for (bit, &expected) in mixed.iter().enumerate() {
         assert_eq!(s.active[&key].sector.attr(&s.arena, 1, bit), expected, "mixed bit {bit}");
+    }
+}
+
+/// Puts a word list where the maker leaves its last tree, then encodes it as the worker does.
+fn encode_tree(tree: &[u32], bounds: [i32; 6], snapshot: u32) -> usize {
+    crate::ffi::INSTANCE.with_borrow_mut(|i| i.tree = tree.to_vec());
+    let [x0, y0, z0, x1, y1, z1] = bounds;
+    ffi::paged_encode(0, 0, 0, 0, tree.len(), snapshot, x0, y0, z0, x1, y1, z1)
+}
+
+#[test]
+fn a_damaged_maker_tree_is_refused_and_the_next_encode_still_works() {
+    let mut cells = vec![0; CELLS];
+    for (i, k) in cells.iter_mut().enumerate().take(64) {
+        *k = 0x5501 + (i as Kind % 3);
+    }
+    cells[at(9, 0, 0)] = FINE | 0x110b;
+    let mut detail = [[0; 512]; 1];
+    detail[0][..65].fill(0x110b);
+    detail[0][300] = 0x1103;
+    let bank = std::collections::HashMap::from([(at(9, 0, 0) as u32, 0u32)]);
+    let mut tree = vec![];
+    tree::encode_fine(&cells, &bank, &detail, &mut tree);
+    let whole = encode_tree(&tree, [0; 6], 1);
+    assert!(whole > 11);
+    // Every truncation loses a node, a kind table, a fine pointer or a fine block.
+    for n in 2..tree.len() {
+        assert_eq!(encode_tree(&tree[..n], [0; 6], 1), 0, "a tree cut to {n} words");
+        assert_eq!(ffi::with_packet(|p| p.len()), 0, "a refused tree leaves no half-written packet");
+    }
+    // And any word may be wrong: the answer may be refused or differ, but never traps.
+    for at in 0..tree.len() {
+        for bad in [0, 1, 0x3fff_ffff, 0x7fff_ffff, 0xbfff_ffff, u32::MAX] {
+            let mut t = tree.clone();
+            t[at] = bad;
+            encode_tree(&t, [0; 6], 1);
+            encode_tree(&t, [0, 0, 0, 64, 64, 64], 0);
+        }
+    }
+    assert_eq!(encode_tree(&tree, [0; 6], 1), whole);
+}
+
+#[test]
+fn a_fine_mark_without_a_pointer_table_is_refused() {
+    // The root, one mid, and one leaf of one cell at 12.
+    let leaf = |attr_ref: u32, kind: Kind| {
+        let mut tree = vec![1, 0, 4, 0, 1, 0, 8, 0, 1, 0, attr_ref, u32::from(kind)];
+        tree.extend([0; 8]);
+        tree
+    };
+    for attr_ref in [0, 1 << 30, (1 << 30) | 12, 2 << 30, 3 << 30, u32::MAX - 1, u32::MAX] {
+        assert_ne!(encode_tree(&leaf(attr_ref, 0x110b), [0; 6], 1), 0, "{attr_ref:#x} has no mark to point from");
+        // Those two read their kind from the tree itself, the rest from the leaf.
+        if attr_ref >> 30 != 1 {
+            assert_eq!(encode_tree(&leaf(attr_ref, 0x110b | FINE), [0; 6], 1), 0, "{attr_ref:#x}");
+        }
+    }
+    assert_eq!(encode_tree(&leaf((1 << 30) - 1, 0x110b), [0; 6], 1), 0, "a table past the end");
+}
+
+#[test]
+fn a_busy_instance_is_an_error_code_not_a_second_borrow() {
+    assert_eq!(ffi::paged_open(1 << 20), 1);
+    crate::ffi::INSTANCE.with_borrow_mut(|_| {
+        assert_eq!(ffi::paged_encode(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0), 0);
+        assert_eq!(ffi::paged_edit(1, 0), Error::Invalid as i32);
+        assert_eq!(ffi::paged_stamp_rubble(1), Error::Invalid as i32);
+        assert_eq!(ffi::paged_confirm(0), Error::Invalid as i32);
+        assert!(ffi::paged_solid_box(0, 0, 0, 1, 4).is_null());
+        assert!(ffi::paged_rubble_tile(0, 0, 8192).is_null());
+        assert!(crate::rubble_tile(0, 0, 4, 4, 8192, 96, 64).is_null());
+        assert_eq!(ffi::paged_predict_blast(1, 0, 0, 0, 4), 0);
+        ffi::paged_predict_ack(1);
+        assert_eq!(ffi::paged_predict_rollback(0), 0);
+    });
+    // The store was not lost to the refusal, and the next call is served.
+    assert_eq!(ffi::paged_stat(0), surface::PALETTE_WORDS);
+    assert!(!ffi::paged_solid_box(0, 8192, 0, 1, 4).is_null());
+    assert!(!ffi::paged_rubble_tile(0, 0, 8192).is_null());
+}
+
+#[test]
+fn addresses_no_slot_holds_read_as_air_and_release_nothing() {
+    let mut s = Store::new(1 << 20);
+    seed(&mut s, Key::default(), 0x2203);
+    apply(&mut s, delta(Key::default(), 5, 3, 0x1207));
+    let (used, record) = (s.arena.used, record(&s, Key::default(), 5).to_vec());
+    let floor = surface::PALETTE_WORDS as u32;
+    let root = s.active[&Key::default()].sector.root;
+    // Null, inside the palette, off a slot's start, past the last page, and the top of the range.
+    for at in [0, 1, floor - 1, root + 1, floor + (1 << 24), u32::MAX] {
+        if at != root + 1 {
+            assert!(s.arena.read(at).iter().all(|&w| w == 0), "{at}");
+            assert!(s.arena.read(at).len() >= arena::ROOT);
+        }
+        assert!(!s.arena.last(at));
+        assert_eq!(s.arena.table_len(at), 0);
+        s.arena.retain(at);
+        s.arena.release(at);
+    }
+    assert_eq!(s.arena.used, used);
+    assert_eq!(self::record(&s, Key::default(), 5), record);
+    s.remove(Key::default());
+    assert_eq!(s.arena.used, 0);
+    // A second release of a slot already given back is not a count below nothing.
+    s.arena.release(root);
+    assert_eq!(s.arena.used, 0);
+}
+
+/// What a scratch holds, as a packet of its bricks that hold anything.
+fn told(key: Key, s: &crate::Scratch) -> Vec<u32> {
+    let (mut tree, mut patch) = (vec![], vec![]);
+    tree::encode_fine(&s.cells, &s.fine_of, &s.fine, &mut tree);
+    encode_sector(key, &tree, None, true, &mut patch).unwrap();
+    (patch[2], patch[3], patch[9]) = (1, 1, 0);
+    patch
+}
+
+/// A local edit over confirmed cells, in a world of air. Whether every sector took it.
+fn local(eye: &mut Confirmed, e: &Edit) -> bool {
+    let mut s = crate::Scratch::new();
+    s.finer = true;
+    eye.apply_edit(e, &mut s, |s, [x, y, z]| s.start(x, y, z, 0)).is_empty()
+}
+
+/// A column of temporary support: projected cells that are not damage.
+fn supported(eye: &mut Confirmed, y: i32) -> (Store, crate::Scratch) {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    scratch.finer = true;
+    let mut packet = vec![];
+    seed(&mut s, Key { y: y >> 6, ..Key::default() }, 0);
+    s.mutate(1, 12, &mut scratch, &[1, 1, 0, 4, y, 0, 0x2208], &mut packet).unwrap();
+    eye.accept(&packet, &s.damage).unwrap();
+    (s, scratch)
+}
+
+#[test]
+fn a_wide_box_asks_for_damage_as_a_narrow_one_does() {
+    let y = 8192;
+    let mut eye = Confirmed::default();
+    let (mut s, mut scratch) = supported(&mut eye, y);
+    let (narrow, wide) = (([0, y, 0], [3, y, 0]), ([-4096, y - 64, -4096], [4096, y + 64, 4096]));
+    for (lo, hi) in [narrow, wide] {
+        assert!(eye.touches(lo, hi, false));
+        assert!(!eye.touches(lo, hi, true), "support is not damage in {lo:?}..{hi:?}");
+    }
+    // Wide, and through the sector, but past the one projected brick.
+    assert!(!eye.touches([-4096, y + 8, -4096], [4096, y + 63, 4096], false));
+    let mut packet = vec![];
+    s.mutate(2, 0, &mut scratch, &[1, 1, 2, 3, y, 0, 0], &mut packet).unwrap();
+    eye.accept(&packet, &s.damage).unwrap();
+    for (lo, hi) in [narrow, wide] {
+        assert!(eye.touches(lo, hi, true));
+    }
+    assert!(!eye.touches([-4096, y + 1, -4096], [4096, y + 63, 4096], true));
+}
+
+#[test]
+fn a_local_fine_edit_changes_projected_cells_as_the_worker_does() {
+    let y = 8192;
+    let k = 0x330bi32;
+    // Each is rows in cells a quarter (tag 3) or an eighth (tag 4) the size, over cells 0..4 of kind 0x2208.
+    let rows = |tag: i32, per: i32, cells: std::ops::Range<i32>, ys: std::ops::Range<i32>, kind: i32| {
+        let mut w = vec![tag, 0];
+        for j in ys {
+            for z in 0..per {
+                w.extend([cells.start * per, cells.end * per, y * per + j, z, kind]);
+            }
+        }
+        w[1] = (w.len() as i32 - 2) / 5;
+        w
+    };
+    for (what, words) in [
+        ("a whole cell cut away", rows(3, 4, 1..2, 0..4, 0)),
+        ("a whole cell cut in eighths", rows(4, 8, 1..3, 0..8, 0)),
+        ("a notch", rows(3, 4, 0..1, 0..1, 0)),
+        ("most of a cell painted", rows(4, 8, 2..3, 0..6, k)),
+        ("a cell painted over", rows(3, 4, 0..2, 0..4, k)),
+        ("a slab in the air of the brick above", rows(3, 4, 0..4, 4..6, k)),
+        ("a slab put there and taken away", [rows(3, 4, 0..4, 4..6, k), rows(3, 4, 0..4, 4..6, 0)].concat()),
+        ("rows that run far past the brick", vec![3, 1, i32::MIN, i32::MAX, y * 4, 0, 0]),
+        ("an empty row", vec![3, 1, 8, 4, y * 4, 0, 0]),
+    ] {
+        let mut eye = Confirmed::default();
+        let (mut s, mut scratch) = supported(&mut eye, y);
+        for e in &crate::read_edits(&words) {
+            local(&mut eye, e);
+        }
+        if what.starts_with("rows that run") {
+            // Too long for one intent of the worker. The projected part still changes.
+            assert_eq!(eye.get(0, y, 0), Some(0x2208 | FINE), "{what}");
+            continue;
+        }
+        s.mutate(2, 0, &mut scratch, &words, &mut vec![]).unwrap();
+        for x in 0..4 {
+            for (dy, z) in [(0, 0), (1, 0), (0, 1)] {
+                assert_eq!(eye.get(x, y + dy, z), Some(s.kind(x, y + dy, z)), "{what}: cell {x}, {dy}, {z}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_confirmed_cell_loses_its_last_fine_cell_to_a_local_edit() {
+    let y = 8192;
+    // In quarters and in eighths: the worker leaves one fine cell of the first cell, and a local edit takes it.
+    for (tag, shift) in [(3, 2), (4, 3)] {
+        let per = 1 << shift;
+        let mut eye = Confirmed::default();
+        let (mut s, mut scratch) = supported(&mut eye, y);
+        let mut words = vec![tag, per * per];
+        for (j, z) in (0..per).flat_map(|j| (0..per).map(move |z| (j, z))) {
+            words.extend([i32::from((j, z) == (0, 0)), per, y * per + j, z, 0]);
+        }
+        let mut packet = vec![];
+        s.mutate(2, 0, &mut scratch, &words, &mut packet).unwrap();
+        eye.accept(&packet, &s.damage).unwrap();
+        assert_eq!(eye.get(0, y, 0), Some(0x2208 | FINE));
+        let cut = |x0: i32, x1: i32| Edit::Fine(vec![Run { x0, x1, y: y * per, z: 0, kind: 0 }], shift);
+        local(&mut eye, &cut(1, per));
+        assert_eq!(eye.get(0, y, 0), Some(0x2208 | FINE), "the one left is not in that row");
+        local(&mut eye, &cut(0, 1));
+        assert_eq!(eye.get(0, y, 0), Some(0), "no phantom of the last fine cell");
+        assert_eq!(eye.get(1, y, 0), Some(0x2208));
+    }
+    // No such size of cell: refused, as a sector refuses it.
+    let mut eye = Confirmed::default();
+    supported(&mut eye, y);
+    for shift in [0, 1, 4, 32, u32::MAX] {
+        local(&mut eye, &Edit::Fine(vec![Run { x0: i32::MIN, x1: i32::MAX, y, z: 0, kind: 0 }], shift));
+    }
+    assert_eq!(eye.get(1, y, 0), Some(0x2208));
+}
+
+#[test]
+fn confirmed_cells_refuse_the_fine_edits_their_sector_refuses() {
+    use crate::scratch::FINE_BLOCKS;
+    // One fine cell in each of the cells of whole layers, and a cell of many kinds, the biggest block there is.
+    let dots = |layers: &[i32]| layers.iter().flat_map(|&y| (0..4096).map(move |i| Run { x0: i % 64 * 8, x1: i % 64 * 8 + 1, y: y * 8, z: i / 64 * 8, kind: 0x0509 })).collect::<Vec<_>>();
+    let noise = |cells: std::ops::Range<i32>| {
+        cells
+            .flat_map(|c| (0..512).map(move |i| (c, i)))
+            .map(|(c, i)| Run { x0: c % 64 * 8 + i % 8, x1: c % 64 * 8 + i % 8 + 1, y: c / 4096 * 8 + i / 64, z: c / 64 % 64 * 8 + i / 8 % 8, kind: 0x0109 + ((i % 7) << 8) as Kind })
+            .collect::<Vec<_>>()
+    };
+    let row = |x1: i32, y: i32, kind: Kind| Run { x0: 0, x1, y, z: 0, kind };
+    let full = dots(&[0, 1, 2, 4]);
+    assert_eq!(full.len(), FINE_BLOCKS);
+    for (what, base, edit, taken) in [
+        ("one block more than a sector holds", full.clone(), vec![row(1, 24, 0x0509)], false),
+        ("one more and one less, refused whole", full.clone(), vec![row(1, 0, 0), row(2, 24, 0x0509), row(10, 24, 0x0509)], false),
+        ("a block given back and one taken", full.clone(), vec![row(1, 0, 0), row(1, 24, 0x0509)], true),
+        ("more air cut than a sector may reach, and one cell", dots(&[0]), [dots(&[1, 2, 3, 4, 5]).into_iter().map(|r| Run { kind: 0, ..r }).collect(), vec![row(1, 0, 0)]].concat(), true),
+        ("more cells than one edit may reach", dots(&[0]), dots(&[1, 2, 3, 4, 5]), false),
+        ("more words than a tree holds", noise(0..1300), noise(1300..1500), false),
+        ("as many as it holds", noise(0..1300), noise(1300..1301), true),
+    ] {
+        let mut truth = crate::Scratch::new();
+        truth.finer = true;
+        truth.start(0, 0, 0, 0);
+        assert!(truth.sector_fine_runs(&base, 3), "{what}");
+        // A mark on every brick of the two lowest rows, so that their air is confirmed too.
+        for id in (0..4096).filter(|&id| codec::brick_xyz(id)[1] < 2) {
+            let i = mutation::index(id, 63);
+            if truth.cells[i] == 0 {
+                truth.cells[i] = 0x2208;
+            }
+        }
+        let patch = told(Key::default(), &truth);
+        let mut eye = Confirmed::default();
+        eye.accept(&patch, &vec![0; patch[10] as usize * 2]).unwrap();
+        assert_eq!(truth.sector_fine_runs(&edit, 3), taken, "{what}");
+        assert_eq!(local(&mut eye, &Edit::Fine(edit, 3)), taken, "{what}");
+        for (y, z, x) in (0..8).flat_map(|y| (0..64).flat_map(move |z| (0..64).map(move |x| (y, z, x)))) {
+            assert_eq!(eye.get(x, y, z), Some(truth.cells[at(x as usize, y as usize, z as usize)]), "{what}: {x}, {y}, {z}");
+        }
+    }
+}
+
+#[test]
+fn the_solver_takes_a_fine_edit_over_a_confirmed_cell_only_where_it_takes_one_elsewhere() {
+    let y = 8192;
+    let mut eye = Confirmed::default();
+    let (s, _) = supported(&mut eye, y);
+    let mut patch = vec![];
+    s.active[&Key { y: y >> 6, ..Key::default() }].sector.snapshot(&s.arena, Key { y: y >> 6, ..Key::default() }, &mut patch).unwrap();
+    patch[9] = 0;
+    (patch[2], patch[3]) = (1, 1);
+    let gone = Edit::Fine((0..16).map(|i| Run { x0: 0, x1: 4, y: y * 4 + i / 4, z: i % 4, kind: 0 }).collect(), 2);
+    for finer in [false, true] {
+        // The same cells, once as the worker confirmed them and once as an edit of this solver's own list.
+        let (mut told, mut own) = (crate::bodies::Bodies::new(), crate::bodies::Bodies::new());
+        (told.ground.scratch.finer, own.ground.scratch.finer) = (finer, finer);
+        told.ground.confirm(&patch, &[0, 0]).unwrap();
+        own.ground.push(Edit::Runs(vec![Run { x0: 0, x1: 4, y, z: 0, kind: 0x2208 }]), false, None);
+        for g in [&mut told.ground, &mut own.ground] {
+            g.push(gone.clone(), false, None);
+        }
+        for x in 0..4 {
+            assert_eq!(told.ground.kind(x, y, 0), own.ground.kind(x, y, 0), "finer {finer}, cell {x}");
+        }
+        assert_eq!(told.ground.kind(0, y, 0), if finer { 0 } else { 0x2208 });
+    }
+}
+
+#[test]
+fn a_fine_edit_a_full_sector_refused_takes_none_of_its_room_from_the_next() {
+    use crate::scratch::FINE_BLOCKS;
+    // High in the air, so the confirmed cells and the edits are all there is.
+    let key = Key { y: 128, ..Key::default() };
+    let dot = |i: i32, y: i32, kind: Kind| Run { x0: i % 64 * 8, x1: i % 64 * 8 + 1, y: (8192 + y) * 8, z: i / 64 * 8, kind };
+    let mut truth = crate::Scratch::new();
+    truth.finer = true;
+    truth.start(0, key.y, 0, 0);
+    let full: Vec<_> = [0, 1, 2, 4].into_iter().flat_map(|y| (0..4096).map(move |i| dot(i, y, 0x0509))).collect();
+    assert_eq!(full.len(), FINE_BLOCKS);
+    assert!(truth.sector_fine_runs(&full, 3));
+    let patch = told(key, &truth);
+    let mut b = crate::bodies::Bodies::new();
+    b.ground.scratch.finer = true;
+    b.ground.confirm(&patch, &vec![0; patch[10] as usize * 2]).unwrap();
+    for (what, rows, taken) in [
+        ("over a confirmed brick and one that is not", vec![dot(0, 3, 0x0509), dot(0, 8, 0x0509)], false),
+        ("over no confirmed brick", vec![dot(9, 8, 0x0509)], false),
+        ("one for one, with the sector still full", vec![dot(0, 0, 0), dot(0, 3, 0x0509)], true),
+        ("into the brick that is not confirmed", vec![dot(1, 0, 0), dot(0, 8, 0x0509)], true),
+        ("and full again", vec![dot(5, 8, 0x0509)], false),
+        ("one for one between the two", vec![dot(0, 8, 0), dot(1, 0, 0x0509)], true),
+    ] {
+        assert_eq!(truth.sector_fine_runs(&rows, 3), taken, "{what}");
+        b.ground.push(Edit::Fine(rows, 3), false, None);
+        // As it stands, and made again from nothing but the edits and the confirmed cells.
+        for again in [false, true] {
+            if again {
+                b.ground.forget_all();
+            }
+            for (y, z, x) in (0..12).flat_map(|y| (0..2).flat_map(move |z| (0..12).map(move |x| (y, z, x)))) {
+                let want = truth.cells[at(x as usize, y as usize, z as usize)];
+                assert_eq!(b.ground.kind(x, 8192 + y, z), want, "{what}, again {again}: {x}, {y}, {z}");
+            }
+        }
     }
 }

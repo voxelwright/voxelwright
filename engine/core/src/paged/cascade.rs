@@ -196,7 +196,7 @@ impl Store {
                 Self::filter(p, |id, bit| s.cells[index(id, bit)])
             };
             if parent.is_some() {
-                encode_brick(id, &cells, &[0; 64], &[], &mut records);
+                encode_brick(id, &cells, &[0; 64], &[], &mut records)?;
             } else {
                 staged.entry(key).or_default().insert(id, Image::coarse(cells));
             }

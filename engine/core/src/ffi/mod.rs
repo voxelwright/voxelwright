@@ -370,6 +370,14 @@ pub(super) fn make_bodies(cfg: BodiesConfig) -> Box<crate::bodies::Bodies> {
     b
 }
 
+/// The shared instance, or `fallback` while another call has it: a second borrow would trap.
+pub(crate) fn instance<T>(fallback: T, f: impl FnOnce(&mut Instance) -> T) -> T {
+    INSTANCE.with(|i| match i.try_borrow_mut() {
+        Ok(mut i) => f(&mut i),
+        Err(_) => fallback,
+    })
+}
+
 pub(super) fn moving(i: &mut Instance) -> &mut crate::bodies::Bodies {
     // A solver made anew (after `world_forget` / `world_podium`) inherits finer mode, device tier /
     // sector cache / play cap, and paged SBV rubble batching + budget settings (#1778).

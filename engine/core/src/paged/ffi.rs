@@ -1,10 +1,27 @@
 //! The maker and the per-World receiver run in separate Wasm instances. Neither
 //! shares storage or passes a pointer to another instance.
 use super::{Error, Key, Publication, Store, Upload, codec};
-use std::cell::RefCell;
+use crate::ffi::instance;
+use std::cell::Cell;
 thread_local! {
-    static PACKET: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
-    static PAGES: RefCell<Option<Store>> = const { RefCell::new(None) };
+    // Taken out while in use and put back after, so neither holds a borrow. A call that
+    // finds one taken (another is using it, or trapped there) sees no packet or no store.
+    static PACKET: Cell<Vec<u32>> = const { Cell::new(Vec::new()) };
+    static PAGES: Cell<Option<Box<Store>>> = const { Cell::new(None) };
+}
+
+pub(super) fn with_packet<T>(f: impl FnOnce(&mut Vec<u32>) -> T) -> T {
+    let mut packet = PACKET.take();
+    let out = f(&mut packet);
+    PACKET.set(packet);
+    out
+}
+
+fn access<T>(fallback: T, f: impl FnOnce(&mut Store) -> T) -> T {
+    let Some(mut store) = PAGES.take() else { return fallback };
+    let out = f(&mut store);
+    PAGES.set(Some(store));
+    out
 }
 
 #[unsafe(no_mangle)]
@@ -12,7 +29,7 @@ pub extern "C" fn paged_open(words: usize) -> u32 {
     if !(super::surface::PALETTE_WORDS..=1 << 28).contains(&words) {
         return 0;
     }
-    PAGES.with_borrow_mut(|s| *s = Some(Store::new(words)));
+    PAGES.set(Some(Box::new(Store::new(words))));
     1
 }
 
@@ -39,8 +56,8 @@ pub extern "C" fn paged_encode(
     y1: i32,
     z1: i32,
 ) -> usize {
-    PACKET.with_borrow_mut(|packet| {
-        crate::ffi::INSTANCE.with_borrow(|i| {
+    with_packet(|packet| {
+        instance(0, |i| {
             if n != i.tree.len() || level >= 16 || snapshot > 1 {
                 return 0;
             }
@@ -53,15 +70,14 @@ pub extern "C" fn paged_encode(
                 }
                 Some(b)
             };
-            codec::encode_sector(Key { x, y, z, level }, &i.tree, bounds, snapshot != 0, packet);
-            packet.len()
+            codec::encode_sector(Key { x, y, z, level }, &i.tree, bounds, snapshot != 0, packet).map_or(0, |_| packet.len())
         })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_packet() -> *const u32 {
-    PACKET.with_borrow(|p| p.as_ptr())
+    with_packet(|p| p.as_ptr())
 }
 
 /// Encodes one 4³ brick of arbitrary authored 32-bit `SurfaceAttr` words staged in `paged_room(64)`
@@ -79,7 +95,7 @@ pub extern "C" fn paged_encode_brick_attrs(
     if level >= 16 || brick_id >= 4096 || snapshot > 1 {
         return 0;
     }
-    PACKET.with_borrow_mut(|packet| {
+    with_packet(|packet| {
         if packet.len() != 64 {
             return 0;
         }
@@ -115,16 +131,13 @@ pub extern "C" fn paged_snapshot(x: i32, y: i32, z: i32, level: u32) -> usize {
     access(0, |s| {
         let key = Key { x, y, z, level };
         let Some(resident) = s.active.get(&key) else { return 0 };
-        PACKET.with_borrow_mut(|p| {
-            resident.sector.snapshot(&s.arena, key, p);
-            p.len()
-        })
+        with_packet(|p| resident.sector.snapshot(&s.arena, key, p).map_or(0, |_| p.len()))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_room(words: usize) -> *mut u32 {
-    PACKET.with_borrow_mut(|p| {
+    with_packet(|p| {
         p.clear();
         if words > 4 * 1024 * 1024 {
             // An empty local packet means air. Leave an invalid header so a
@@ -137,25 +150,23 @@ pub extern "C" fn paged_room(words: usize) -> *mut u32 {
     })
 }
 
-fn access<T>(fallback: T, f: impl FnOnce(&mut Store) -> T) -> T {
-    PAGES.with_borrow_mut(|s| s.as_mut().map_or(fallback, f))
-}
-
 /// External BMD2 is always sequenced. Only the local worker path below can
 /// seal a single, still-awaited answer that has no revision yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_apply_bmd2() -> i32 {
-    access(Error::Invalid as i32, |s| PACKET.with_borrow(|p| s.apply(p).map_or_else(|e| e as i32, |_| s.publications.len() as i32)))
+    access(Error::Invalid as i32, |s| with_packet(|p| s.apply(p).map_or_else(|e| e as i32, |_| s.publications.len() as i32)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32, limit_words: usize, provisional: u32) -> i32 {
     access(Error::Invalid as i32, |s| {
-        PACKET.with_borrow_mut(|p| {
+        with_packet(|p| {
             if p.len() <= 1 {
                 // The unedited air/earth fast paths of worker.ts.
                 let k = p.first().copied().unwrap_or(0);
-                codec::encode_sector(Key { x, y, z, level }, &[k], None, true, p);
+                if let Err(e) = codec::encode_sector(Key { x, y, z, level }, &[k], None, true, p) {
+                    return e as i32;
+                }
             }
             if p.get(2..9) != Some(&[0, 0, 1, x as u32, y as u32, z as u32, level]) {
                 return Error::Invalid as i32;
@@ -175,8 +186,8 @@ pub extern "C" fn paged_install(x: i32, y: i32, z: i32, level: u32, limit_words:
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_edit(intent: u32, group: u32) -> i32 {
     access(Error::Invalid as i32, |s| {
-        crate::ffi::INSTANCE.with_borrow_mut(|i| {
-            PACKET.with_borrow_mut(|packet| {
+        instance(Error::Invalid as i32, |i| {
+            with_packet(|packet| {
                 s.mutate(intent, group, &mut i.scratch, &i.edits, packet).map_or_else(|e| e as i32, |_| s.publications.len() as i32)
             })
         })
@@ -191,8 +202,8 @@ pub extern "C" fn paged_edit(intent: u32, group: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_stamp_rubble(intent: u32) -> i32 {
     access(Error::Invalid as i32, |s| {
-        crate::ffi::INSTANCE.with_borrow_mut(|i| {
-            PACKET.with_borrow_mut(|packet| {
+        instance(Error::Invalid as i32, |i| {
+            with_packet(|packet| {
                 if i.rubble_stamp_epoch != i.world_epoch {
                     i.rubble_stamp_runs.clear();
                     i.rubble_stamp_words.clear();
@@ -239,7 +250,7 @@ pub extern "C" fn paged_stamp_rubble(intent: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_retire(intent: u32, group: u32) -> i32 {
     access(Error::Invalid as i32, |s| {
-        PACKET.with_borrow_mut(|packet| s.retire(intent, group, packet).map_or_else(|e| e as i32, |_| s.publications.len() as i32))
+        with_packet(|packet| s.retire(intent, group, packet).map_or_else(|e| e as i32, |_| s.publications.len() as i32))
     })
 }
 
@@ -254,7 +265,7 @@ pub extern "C" fn paged_solid_box(ox: i32, oy: i32, oz: i32, step: i32, side: u3
         return std::ptr::null();
     }
     access(std::ptr::null(), |s| {
-        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+        instance(std::ptr::null(), |i| {
             let n = side as usize;
             i.solid_box.resize(n * n * n, 0);
             let at = |o: i32, t: usize| o.wrapping_add(step.wrapping_mul(t as i32));
@@ -338,8 +349,11 @@ pub extern "C" fn paged_rubble_tile(x: i32, z: i32, from: i32) -> *const f32 {
         return std::ptr::null();
     }
     let ptr = crate::rubble_tile(x, z, 4, 64, from, 96, 64);
+    if ptr.is_null() {
+        return ptr;
+    }
     access(std::ptr::null(), |s| {
-        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+        instance(std::ptr::null(), |i| {
             s.patch_floor(x, z, from, &mut i.rubble_heights);
             ptr
         })
@@ -355,8 +369,8 @@ pub extern "C" fn paged_damage() -> *const u32 {
 /// second arena is required. An empty packet ends this read epoch.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_confirm(damage_words: usize) -> i32 {
-    PACKET.with_borrow(|data| {
-        crate::ffi::INSTANCE.with_borrow_mut(|i| {
+    with_packet(|data| {
+        instance(Error::Invalid as i32, |i| {
             if damage_words > 0 && damage_words >= data.len() {
                 return Error::Invalid as i32;
             }
@@ -371,7 +385,7 @@ pub extern "C" fn paged_confirm(damage_words: usize) -> i32 {
 /// Returns `1` on acceptance, `0` on invalid radius, non-monotonic intent, or ring overflow.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_predict_blast(intent: u32, cx: i32, cy: i32, cz: i32, radius: i32) -> u32 {
-    crate::ffi::INSTANCE.with_borrow_mut(|i| {
+    instance(0, |i| {
         u32::from(crate::ffi::moving(i).predict_blast(intent, [cx, cy, cz], radius))
     })
 }
@@ -379,7 +393,7 @@ pub extern "C" fn paged_predict_blast(intent: u32, cx: i32, cy: i32, cz: i32, ra
 /// Acknowledge predicted blasts through `acked_intent` once authoritative edits are applied.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_predict_ack(acked_intent: u32) {
-    crate::ffi::INSTANCE.with_borrow_mut(|i| {
+    instance((), |i| {
         if let Some(b) = i.bodies.as_mut() {
             b.ack_predicted_blasts(acked_intent);
         }
@@ -390,7 +404,7 @@ pub extern "C" fn paged_predict_ack(acked_intent: u32) {
 /// living body overlapping restored solid voxels. Returns the count of rescued bodies.
 #[unsafe(no_mangle)]
 pub extern "C" fn paged_predict_rollback(intent: u32) -> u32 {
-    crate::ffi::INSTANCE.with_borrow_mut(|i| {
+    instance(0, |i| {
         i.bodies.as_mut().map_or(0, |b| b.rollback_predicted_blast(intent))
     })
 }
@@ -411,7 +425,7 @@ pub extern "C" fn paged_blast_brick_mask(
     occ_lo: u32,
     occ_hi: u32,
 ) -> u32 {
-    PACKET.with_borrow_mut(|p| {
+    with_packet(|p| {
         if p.len() < 16 {
             return 0;
         }

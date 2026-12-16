@@ -4,7 +4,7 @@
 //! 3-bit HDR emissive (`0..4.0`), 4-bit material class, and rubble/translucent flags.
 //! Arbitrary 65,536-color authored RGB565/PBR values pass through losslessly without
 //! collapsing back to the legacy 8-bit palette swatch.
-use crate::brickmap::{ATTR_MODE_PALETTE4, pack_attributes};
+use crate::brick_attr::{ATTR_MODE_PALETTE4, pack_attributes};
 use crate::kinds::{self, POLISHED, RUBBLE};
 use crate::tree::Kind;
 use std::sync::LazyLock;
@@ -290,11 +290,13 @@ pub(super) fn pack(vals: &[u32; 64], block: &mut [u32; 64]) -> u32 {
     }
     let n = block[..4].iter().position(|&v| v == 0).unwrap_or(4);
     let common = block[0] & 0xffff_0000;
-    if block[1..n].iter().any(|&v| v & 0xffff_0000 != common) {
-        return mode;
+    let (mut a, mut b) = (65535, 0);
+    for &v in &block[..n] {
+        if v & 0xffff_0000 != common {
+            return mode;
+        }
+        (a, b) = (a.min(v & 65535), b.max(v & 65535));
     }
-    let a = block[..n].iter().min().unwrap() & 65535;
-    let b = block[..n].iter().max().unwrap() & 65535;
     let ramp = [a, mix565(a, b, 1), mix565(a, b, 2), b];
     let mut weights = [0; 4];
     for i in 0..n {
