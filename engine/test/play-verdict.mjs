@@ -13,6 +13,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildPlayGateUrl } from './play-gate.mjs'
 
 /**
  * What smooth means, each as a share of the target or in milliseconds a person sees:
@@ -522,6 +523,21 @@ if (isMain) {
     check(viaLoadDamaged.ok && viaLoadDamaged.facts.damaged === 3, 'damaged count forwarded on `load.damaged` reaches `judgeHuskLoad` while all cars stay on mesh')
     const uploadErr = judgeHuskLoad({ gaps: frames(300, 16.7), gapAt: at(frames(300, 16.7), 0), load: { startedAt: 3000, readyAt: null, error: 'rove: GPU validation failed' }, cars: 60, drawn: 0 })
     check(!uploadErr.ok && /rove: GPU validation failed/.test(uploadErr.failures[0]?.message ?? ''), 'upload error on `load.error` is surfaced directly instead of generic timeout')
+  }
+
+  // play-gate URL construction (#1873): always bypass Act 0 intro with intro=0 unless caller passes intro= in --query.
+  {
+    const chaseDefault = buildPlayGateUrl('http://127.0.0.1:4321/sf/index.html')
+    check(chaseDefault.searchParams.get('intro') === '0' && chaseDefault.searchParams.size === 1, 'default chase URL sets intro=0 so startOpening does not hang on !query.size')
+
+    const standDefault = buildPlayGateUrl('http://127.0.0.1:4321/sf/index.html', { stand: true })
+    check(standDefault.searchParams.get('hour') === '21.5' && standDefault.searchParams.get('intro') === '0', 'standing URL sets both hour=21.5 and intro=0')
+
+    const withExtraQuery = buildPlayGateUrl('http://127.0.0.1:4321/sf/index.html', { stand: false, query: 'fardetail=1.5&farthest=3000' })
+    check(withExtraQuery.searchParams.get('intro') === '0' && withExtraQuery.searchParams.get('fardetail') === '1.5' && withExtraQuery.searchParams.get('farthest') === '3000', 'extra --query switches keep intro=0')
+
+    const explicitIntro = buildPlayGateUrl('http://127.0.0.1:4321/sf/index.html', { stand: true, query: 'hour=14&intro=1' })
+    check(explicitIntro.searchParams.get('intro') === '1' && explicitIntro.searchParams.get('hour') === '14', 'explicit intro=1 and hour=14 in --query are not clobbered')
   }
 
   if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
