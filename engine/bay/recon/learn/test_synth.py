@@ -166,6 +166,15 @@ class Streets(unittest.TestCase):
         np.testing.assert_array_equal(a['mesh'].arrays()['v'], b['mesh'].arrays()['v'])
         self.assertEqual(synth.choose(a), synth.choose(b))
 
+    def test_many_seeds_build_and_are_seen(self):
+        for seed in (140, 471, *range(500, 520)):      # the first two have a tree whose stem is most of its height
+            with self.subTest(seed=seed):
+                views = synth.choose(synth.build(seed))
+                self.assertTrue(6 <= len(views) <= 12)
+                for v in views:
+                    x0, y0, x1, y1 = v['box']
+                    self.assertTrue(0 <= x0 < x1 <= synth.PANO and 0 <= y0 < y1 <= synth.PANO // 2)
+
     def test_the_wall_line_moves_as_far_as_it_says(self):
         spec = synth.build(3)['spec']
         for seed in range(20):

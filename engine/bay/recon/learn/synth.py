@@ -87,7 +87,7 @@ class Street:
         high, span, stem = r.uniform(4.5, 10), r.uniform(1.3, 2.8), r.uniform(2.2, 3.2)
         self.lathe(x, d, [(.16, 0), (.11, stem), (.07, high * .75)], 'bark', tint(r, (95, 80, 68)), 7)
         for _ in range(6):
-            a, h = r.uniform(0, 6.3), r.uniform(stem, high * .7)
+            a, h = r.uniform(0, 6.3), r.uniform(stem, max(high * .7, stem + .3))
             self.rod((x, h, d), (x + span * .7 * np.cos(a), h + r.uniform(.5, 1.6), d + span * .7 * np.sin(a)), .035, 'bark', tint(r, (95, 80, 68)))
         k = int(r.integers(35, 70))
         q = r.normal(size=(k, 3))
@@ -601,8 +601,10 @@ def run(a):
                 made[s] = pool.submit(write, s, work)
             for s in list(made):
                 if made[s].done():
-                    made[s].result()
-                    if (work / f'{s:06d}' / 'drawn').exists():
+                    if made[s].exception():
+                        print(s, 'not built:', repr(made[s].exception()), flush=True)
+                        del made[s]
+                    elif (work / f'{s:06d}' / 'drawn').exists():
                         done[s] = pool.submit(finish, s, work, out, a.exact, a.keep)
                         del made[s]
                     elif (work / f'{s:06d}' / 'failed').exists():
@@ -610,8 +612,9 @@ def run(a):
                         del made[s]
             for s in list(done):
                 if done[s].done():
-                    n += 1
-                    print(done.pop(s).result(), flush=True)
+                    got = done.pop(s)
+                    n += not got.exception()
+                    print(f'{s} not finished: {got.exception()!r}' if got.exception() else got.result(), flush=True)
             if blender.poll() is not None and made:
                 raise SystemExit(f'Blender stopped, see {work}/blender.log')
             time.sleep(.2)
