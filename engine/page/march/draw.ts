@@ -18,9 +18,10 @@ import { addGiPasses, addRestirPasses } from './draw-lighting.ts'
 export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target, rawView: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, only?: readonly [number, number, number, number], starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra) {
   const view = marchView(st, rawView)
   // Ensure topBuffer matches any poolBuffer writes that arrived between frames or while paused (#330).
-  st.world.flush()
   const isReadback = (flags & (PICK | COUNT)) !== 0
   const runCompute = st.hasCompute && typeof encoder.beginComputePass === 'function'
+  if (runCompute && st.world.paged?.flushFrame) st.world.paged.flushFrame(st.world, encoder)
+  else st.world.flush()
   const wantUnder = !isReadback && (st.under || (flags & UNDER) !== 0)
   if (extra?.podiumActive && !st.visPodiumPipeline && runCompute && !isReadback) ensureVisPodium(st)
   const podiumFast = Boolean(

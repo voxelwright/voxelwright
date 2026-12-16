@@ -90,6 +90,7 @@ export class BrickPages {
   readonly prediction = new PredictionState()
   private readonly predictor?: GpuBrickPredictor
   private readonly cascadeMips?: GpuCascadeMips
+  private frameEncoder?: GPUCommandEncoder
   private cascadeMipsEnabled = false
   private cascadeMipsBudget = 0
   private lastSync?: { device: GPUDevice; levels: readonly Level[]; levelOffsets: readonly number[]; topBuffer: GPUBuffer }
@@ -584,6 +585,18 @@ export class BrickPages {
     return this.cascadeMips.dispatch(levels, poolBuffer, this.cascadeMipsBudget, encoder)
   }
 
+  /** World.flush publishes the confirmed top table before calling syncPrediction.
+   * Only the synchronous draw owns an encoder. Worker wakeups still flush independently. */
+  flushFrame(world: { flush(): void }, encoder: GPUCommandEncoder): void {
+    const previous = this.frameEncoder
+    this.frameEncoder = encoder
+    try {
+      world.flush()
+    } finally {
+      this.frameEncoder = previous
+    }
+  }
+
   /**
    * Synchronizes GPU subtractive prediction onto `topBuffer` / `poolBuffer[scratchBase..]` right
    * after `World.flush` has committed confirmed staging uploads and dirty `level.top` tables.
@@ -623,7 +636,8 @@ export class BrickPages {
     if (!this.predictor.ready) {
       this.prediction.gpuApplied = false
       this.prediction.dirty = true
-      if (this.cascadeMipsEnabled && this.cascadeMipsBudget > 0) {
+      // A draw already schedules syncCascadeMips with the current tier and budget.
+      if (!this.frameEncoder && this.cascadeMipsEnabled && this.cascadeMipsBudget > 0) {
         this.cascadeMips?.dispatch(levels, poolBuffer, this.cascadeMipsBudget)
       }
       return false
@@ -637,6 +651,7 @@ export class BrickPages {
       this.scratchWords,
       this.prediction.ring,
       this.prediction.confirmedRev,
+      this.frameEncoder,
     )
     if (status === 'dispatched') {
       this.prediction.gpuApplied = true

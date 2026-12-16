@@ -312,7 +312,11 @@ export interface DynamicSbvLodDecision {
  * Computes effective brick LOD (`0` = 1x1x1 voxel HDDA, `1` = 2x2x2 sub-brick, `2` = 4x4x4 brick,
  * `3` = 16x16x16 mid proxy) under GPU paged brick-pool pressure without allocating or OOMing.
  */
-export function evaluateDynamicSbvLod(policy: DynamicSbvPressurePolicy): DynamicSbvLodDecision {
+export function evaluateDynamicSbvLod(
+  policy: DynamicSbvPressurePolicy,
+  out: { -readonly [K in keyof DynamicSbvLodDecision]: DynamicSbvLodDecision[K] } =
+    { effectiveLod: 0, pressureLevel: 'normal', demotedByPressure: false },
+): DynamicSbvLodDecision {
   const usage = Math.max(0, Math.min(1, Number.isFinite(policy.poolUsageRatio) ? policy.poolUsageRatio : 0))
   const warnAt = policy.constrained ? 0.72 : 0.85
   const critAt = policy.constrained ? 0.88 : 0.94
@@ -339,11 +343,10 @@ export function evaluateDynamicSbvLod(policy: DynamicSbvPressurePolicy): Dynamic
   const requested = Math.max(0, Math.min(DYNAMIC_SBV_MAX_LOD, policy.baseLod | 0))
   const unpressured = Math.max(requested, distLod)
   const effectiveLod = Math.max(unpressured, pressureMinLod)
-  return {
-    effectiveLod: Math.min(DYNAMIC_SBV_MAX_LOD, effectiveLod),
-    pressureLevel,
-    demotedByPressure: effectiveLod > unpressured,
-  }
+  out.effectiveLod = Math.min(DYNAMIC_SBV_MAX_LOD, effectiveLod)
+  out.pressureLevel = pressureLevel
+  out.demotedByPressure = effectiveLod > unpressured
+  return out
 }
 
 /** Verifies the 64-byte `DynamicSbvDesc` binary ABI contract in-process (for tests and startup guards). */

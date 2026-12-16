@@ -145,13 +145,21 @@ fn projectObb(desc: DynamicSbvDesc, sbvInfo: DynamicSbvMeta, vp: mat4x4f) -> Obb
     let lz = select(locMin.z, locMax.z, (i & 4u) != 0u);
     let wp = posRel + sbvQuatRotate(q, vec3f(lx, ly, lz));
     let clip = vp * vec4f(wp, 1.0);
-    if (clip.w <= SBV_NEAR * 1.05) {
+    if (clip.w < SBV_NEAR) {
+      // Clip each crossing edge once, from its hidden endpoint. A single corner
+      // behind the eye must not turn a peripheral box into a full-screen bin.
       out.nearClip = true;
-      out.maxZ = 1.0;
-      out.minZ = 0.0;
-      out.uvMin = vec2f(0.0, 0.0);
-      out.uvMax = vec2f(1.0, 1.0);
-      anyFront = true;
+      for (var axis = 0u; axis < 3u; axis++) {
+        var edge = vec3f(0.0);
+        edge[axis] = select(1.0, -1.0, (i & (1u << axis)) != 0u) * (locMax[axis] - locMin[axis]);
+        let delta = vp * vec4f(sbvQuatRotate(q, edge), 0.0);
+        if (delta.w <= 0.0 || clip.w + delta.w < SBV_NEAR) { continue; }
+        let xy = (clip.xy + delta.xy * ((SBV_NEAR - clip.w) / delta.w)) / SBV_NEAR;
+        let uv = xy * vec2f(0.5, -0.5) + vec2f(0.5);
+        out.uvMin = min(out.uvMin, uv);
+        out.uvMax = max(out.uvMax, uv);
+        out.maxZ = 1.0;
+      }
     } else {
       anyFront = true;
       let invW = 1.0 / clip.w;
@@ -163,7 +171,7 @@ fn projectObb(desc: DynamicSbvDesc, sbvInfo: DynamicSbvMeta, vp: mat4x4f) -> Obb
       out.minZ = min(out.minZ, ndc.z);
     }
   }
-  if (!anyFront) {
+  if (!anyFront || any(out.uvMax < vec2f(0.0)) || any(out.uvMin > vec2f(1.0))) {
     return out;
   }
 
@@ -317,8 +325,8 @@ fn cs_sbv_cull_pass2(@builtin(global_invocation_id) gid: vec3u) {
 `
 
 /**
- * Tile-parallel 8x8 screen-tile binner. One thread per 8x8 screen tile scans only the compact visible SBV list
- * from the active cull pass, writes zero-contention deterministic per-tile lists (`tileBins`), and appends
+ * Tile-parallel binner. A workgroup shares a compact list of SBVs overlapping its 64x64 pixel block
+ * from the active cull pass, writes per-tile lists (`tileBins`), and appends
  * non-empty tiles to `activeTiles` + increments `drawIndirect.instanceCount` so empty tiles execute 0 fragments.
  */
 export const DYNAMIC_SBV_BIN_WGSL = /* wgsl */ `
@@ -331,32 +339,48 @@ ${SBV_CULL_STATE_RO_WGSL}
 @group(0) @binding(3) var<storage, read_write> activeTiles: array<u32>;
 @group(0) @binding(4) var<storage, read_write> drawIndirect: array<atomic<u32>>;
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_sbv_bin_tiles(@builtin(global_invocation_id) gid: vec3u) {
-  let tilesX = frameU.resTiles.z;
-  let tilesY = frameU.resTiles.w;
-  if (gid.x >= tilesX || gid.y >= tilesY) {
-    return;
-  }
-  let tileIdx = gid.y * tilesX + gid.x;
-  let base = tileIdx * SBV_TILE_STRIDE;
-  let visCount = min(cullState.activeVisibleCount, SBV_MAX_ACTIVE);
+var<workgroup> blockCount: atomic<u32>;
+var<workgroup> blockIds: array<u32, SBV_MAX_ACTIVE>;
 
-  var n = 0u;
-  var overflow = false;
-  for (var i = 0u; i < visCount; i++) {
-    let sbvIdx = cullState.visibleIdx[i];
-    let r = cullState.tileRects[sbvIdx];
-    if (gid.x >= r.x && gid.x <= r.z && gid.y >= r.y && gid.y <= r.w) {
-      if (n < SBV_TILE_MAX_ITEMS) {
-        tileBins[base + 1u + n] = sbvIdx;
-        n += 1u;
-      } else {
-        overflow = true;
-      }
+@compute @workgroup_size(8, 8, 1)
+fn cs_sbv_bin_tiles(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let block = gid.xy & vec2u(~7u);
+  let visCount = min(cullState.activeVisibleCount, SBV_MAX_ACTIVE);
+  for (var i = lane; i < visCount; i += 64u) {
+    let id = cullState.visibleIdx[i];
+    let r = cullState.tileRects[id];
+    if (all(block <= r.zw) && all(block + vec2u(7u) >= r.xy)) {
+      blockIds[atomicAdd(&blockCount, 1u)] = id;
     }
   }
-  tileBins[base] = select(n, SBV_TILE_STRIDE, overflow);
+  workgroupBarrier();
+  if (any(gid.xy >= frameU.resTiles.zw)) { return; }
+
+  let base = (gid.y * frameU.resTiles.z + gid.x) * SBV_TILE_STRIDE;
+  let count = atomicLoad(&blockCount);
+  var n = 0u;
+  for (var i = 0u; i < count; i++) {
+    let id = blockIds[i];
+    let r = cullState.tileRects[id];
+    if (any(gid.xy < r.xy) || any(gid.xy > r.zw)) { continue; }
+    if (n == SBV_TILE_MAX_ITEMS) {
+      // The same slot holds an exact 256-bit set for dense tiles. Revisit
+      // this block once here instead of scanning the scene in every fragment.
+      for (var k = 0u; k < 8u; k++) { tileBins[base + 1u + k] = 0u; }
+      for (var j = 0u; j < count; j++) {
+        let idx = blockIds[j];
+        let rect = cullState.tileRects[idx];
+        if (all(gid.xy >= rect.xy) && all(gid.xy <= rect.zw)) {
+          tileBins[base + 1u + (idx >> 5u)] |= 1u << (idx & 31u);
+        }
+      }
+      n = SBV_TILE_STRIDE;
+      break;
+    }
+    tileBins[base + 1u + n] = id;
+    n++;
+  }
+  tileBins[base] = n;
   if (n > 0u) {
     let activeSlot = atomicAdd(&drawIndirect[1], 1u);
     activeTiles[activeSlot] = (gid.x & 0xffffu) | ((gid.y & 0xffffu) << 16u);
@@ -833,11 +857,19 @@ fn evalSbvTilePixel(fragPos: vec2f, tileIdx: u32) -> SbvPixelResult {
   bestHit.hit = false;
 
   let isOverflow = binCount >= SBV_TILE_STRIDE;
-  let loopLimit = select(binCount, min(cullState.activeVisibleCount, SBV_MAX_ACTIVE), isOverflow);
+  var word = 0u;
+  var bits = 0u;
+  let loopLimit = select(binCount, SBV_MAX_ACTIVE, isOverflow);
   for (var i = 0u; i < loopLimit; i++) {
     var sbvIdx = 0u;
     if (isOverflow) {
-      sbvIdx = cullState.visibleIdx[i];
+      while (bits == 0u && word < 8u) {
+        word++;
+        bits = tileBins[binBase + word];
+      }
+      if (bits == 0u) { break; }
+      sbvIdx = (word - 1u) * 32u + firstTrailingBit(bits);
+      bits &= bits - 1u;
     } else {
       sbvIdx = tileBins[binBase + 1u + i];
     }

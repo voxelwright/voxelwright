@@ -1101,6 +1101,10 @@ try {
         extents: [16, 16, 16],
       })
     }
+    // An unrelated visible body and an overlapping body at the high end of the bitset.
+    overflowVols.push({ ...overflowVols[0], bodyId: 918, posMetres: [0, 1.2, 0] })
+    while (overflowVols.length < 255) overflowVols.push({ ...overflowVols[0], bodyId: 900 + overflowVols.length, flags: 0 })
+    overflowVols.push({ ...overflowVols[0], bodyId: 1155 })
     sbv.setVolumes(overflowVols)
     {
       const enc = device.createCommandEncoder()
@@ -1116,6 +1120,23 @@ try {
     const binsOverflow = await sbv.readTileBins()
     const lastTileIdx = binsOverflow.tilesX * binsOverflow.tilesY - 1
     const lastTileBinCount = binsOverflow.words[lastTileIdx * SBV_TILE_STRIDE]
+
+    const maskStart = lastTileIdx * SBV_TILE_STRIDE + 1
+    const overflowMask = Array.from(binsOverflow.words.slice(maskStart, maskStart + 8))
+
+    // The near plane intersects the box, but the entire box is to one side of the eye.
+    sbv.setVolumes([{ ...overflowVols[0], posMetres: [1.1, 1.2, -7.8] }])
+    {
+      const enc = device.createCommandEncoder()
+      clearTargets(enc)
+      sbv.render(enc, to, cam, {
+        poolBuffer: poolBuf, globalsBuffer: globalsBuf, looksBuffer: looksBuf,
+        sunMapView: sunMaps.all, localLightsBuffer: localLightsBuf,
+        anchor: [0, 0, 0], velocityView: velTex.createView(), resetHistory: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const clipped = await sbv.readCullTelemetry()
 
     // ── Test 6: Honest Paced GPU Frame-Time Benchmark (`pace()`) — 16 Falling Chunks vs `pieces.ts` ──
     const benchW = 640, benchH = 360
@@ -1282,7 +1303,7 @@ try {
         auxMeanVelPx,
         reappearCovered: fReappear.covered,
         reappearSentinels,
-        lastTileBinCount,
+        lastTileBinCount, overflowMask, clippedTiles: clipped.activeTilesPass1, totalTiles,
         overflowCovered: fOverflow.covered,
       },
     }
@@ -1396,8 +1417,13 @@ try {
   )
   check(
     result.t8.lastTileBinCount === 16 && result.t8.overflowCovered > 20,
-    `bottom-right tile overflow (18 overlapping SBVs) rendered cleanly with zero OOB read (binCount=${result.t8.lastTileBinCount}, px=${result.t8.overflowCovered})`,
+    `bottom-right tile overflow (19 overlapping SBVs) rendered cleanly with zero OOB read (binCount=${result.t8.lastTileBinCount}, px=${result.t8.overflowCovered})`,
   )
+
+  check(result.t8.overflowMask.join() === [0x3ffff, 0, 0, 0, 0, 0, 0, 0x80000000].join(),
+    `overflow tile includes only overlapping bodies, including index 255 (${result.t8.overflowMask})`)
+  check(result.t8.clippedTiles > 0 && result.t8.clippedTiles <= result.t8.totalTiles / 2,
+    `near-plane crossing stays on one side of the screen (${result.t8.clippedTiles}/${result.t8.totalTiles} tiles)`)
 
   await page.close()
 } catch (e) {

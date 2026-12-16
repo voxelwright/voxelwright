@@ -363,5 +363,155 @@ check(
   )
 }
 
+// Record real renderer and paging commands without a GPU. Keep the fence unresolved
+// until the assertions have inspected both generations of viewport buffers.
+{
+  const passes = [], groups = [], copies = [], buffers = [], textures = []
+  const writes = new Map()
+  const fence = Promise.withResolvers()
+  let standalone = 0, submissions = 0, maps = 0
+  const begin = ({ label }) => {
+    passes.push(label)
+    return {
+      setBindGroup() {}, setPipeline() {}, setViewport() {}, setScissorRect() {},
+      dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, drawIndirect() {}, end() {},
+    }
+  }
+  const encoder = {
+    beginComputePass: begin, beginRenderPass: begin, clearBuffer() {}, copyBufferToBuffer() {},
+    copyTextureToTexture(src, dst) { copies.push([src, dst]) },
+    finish() {},
+  }
+  const device = {
+    createCommandEncoder() { standalone++; return encoder },
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createRenderPipelineAsync: async () => ({}), createComputePipelineAsync: async () => ({}),
+    createComputePipeline: () => ({}), createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}),
+    createBindGroup(d) { groups.push(d.label); return d },
+    createTexture(d) { textures.push(d.label); return { ...d, createView: () => ({}), destroy() {} } },
+    createBuffer(d) {
+      const b = { ...d, getMappedRange: () => new ArrayBuffer(d.size), unmap() {},
+        destroy() { this.dead = true }, async mapAsync() { maps++ } }
+      buffers.push(b)
+      return b
+    },
+    queue: {
+      submit() { submissions++ }, writeTexture() {}, onSubmittedWorkDone: () => fence.promise,
+      writeBuffer(b, offset, data) { writes.set(b.label, new Float32Array(data).slice()) },
+    },
+  }
+  const renderer = createDynamicSbvRenderer(device)
+  await renderer.warm()
+  const to = { size: [160, 120], color: {}, depth: {} }
+  const camera = { eye: [0, 0, 0], forward: [0, 0, 1], right: [-1, 0, 0], up: [0, 1, 0], tanHalf: 1 }
+  const opts = { poolBuffer: {}, globalsBuffer: {}, looksBuffer: {}, sunMapView: {}, localLightsBuffer: {}, anchor: camera.eye }
+  const volumes = [{ bodyId: 1, regionHandle: 1, poolRoot: 128, posMetres: [0, 0, 4],
+    quat: [0, 0, 0, 1], localOrigin: [0, 0, 0], extents: [8, 8, 8] }]
+  renderer.setVolumes(volumes)
+  const draw = (options = opts) => {
+    passes.length = 0
+    assert.equal(renderer.render(encoder, to, camera, options), true)
+    return passes.includes('dynamic-sbv-trace-pass2')
+  }
+  check(!draw() && passes.includes('hiz-pyramid-spd') && !passes.some(p => p.endsWith('pass2')),
+    'cold draw builds history without recovery passes')
+  assert.ok(draw())
+  const depths = [to.depth, {}]
+  to.depth = depths[1]
+  assert.ok(draw())
+  const warmGroups = groups.length
+  for (let i = 0; i < 32; i++) {
+    to.depth = depths[i % 2]
+    assert.ok(draw())
+  }
+  check(groups.length === warmGroups && textures.filter(t => t.startsWith('hiz-pyramid-')).length === 1,
+    '32 steady frames reuse every bind group and one depth pyramid')
+  assert.equal(draw({ ...opts, preserveHistory: true }), false)
+  assert.ok(draw())
+  for (const reset of [
+    () => renderer.setVolumes([]), () => renderer.setRawDescriptors(new Uint32Array()),
+    () => renderer.noteEmptyFrame(), () => renderer.clear(),
+  ]) {
+    reset()
+    assert.equal(renderer.stats().hasPrevHiZ, false)
+    renderer.setVolumes(volumes)
+    assert.equal(draw(), false)
+    assert.equal(writes.get('dynamic-sbv-frame-u1')[11], 0)
+    assert.equal(writes.get('dynamic-sbv-meta')[7], 0)
+    assert.ok(draw())
+    assert.equal(writes.get('dynamic-sbv-meta')[7], 1)
+  }
+  check(!draw({ ...opts, hizEnabled: false }) && !draw(), 'all empty paths reset poses and camera, disabled Hi-Z cannot leave stale depth')
+  const old = buffers.filter(b => /dynamic-sbv-(tile-bins|active-tiles)/.test(b.label))
+  to.size = [640, 480]
+  assert.equal(draw(), false)
+  await Promise.resolve()
+  assert.ok(old.length === 2 && old.every(b => !b.dead))
+  fence.resolve()
+  await Promise.resolve()
+  check(old.every(b => b.dead), 'viewport growth retires both buffers after the queue fence')
+
+  const sun = () => new SunMaps(device, 1, [0.4, 0.8, 0.44], 512)
+  const a = sun(), b = sun(), c = sun()
+  const cast = (m, tiles) => renderer.castSunShadows(encoder, m, { ...opts, tiles, eye: camera.eye, sunFar: 0 })
+  const tiles = a.plan(camera.eye, 64, true).slice(0, 16)
+  assert.equal(cast(a, tiles), 16)
+  renderer.setVolumes(volumes)
+  passes.length = copies.length = 0
+  check(cast(a, tiles) === 0 && !passes.length && !copies.length, 'republished sleeping casters skip the entire shadow overlay')
+  volumes[0].posMetres[0] += 0.001
+  renderer.setVolumes(volumes)
+  assert.equal(cast(a, tiles), 16)
+  a.spoilAll()
+  a.plan(camera.eye, 64, true)
+  check(cast(a, tiles) === 16 && cast(a, tiles) === 0, 'movement and static redraw both wake sleeping shadows')
+  assert.equal(cast(b, b.plan(camera.eye, 64, true)), 16)
+  copies.length = 0
+  assert.equal(cast(c, c.plan(camera.eye, 64, true)), 16)
+  for (let i = 0; i < 16; i++) {
+    const [src, dst] = copies[i * 2]
+    assert.equal(dst.texture, a.texture)
+    assert.equal(src.texture.label, 'dynamic-sbv-sun-scratch')
+    assert.deepEqual(src.origin, copies[i * 2 + 1][1].origin)
+  }
+  check(copies.length === 32, 'eviction restores each old map tile before overwriting the backup')
+  renderer.destroy()
+
+  globalThis.GPUMapMode ??= { READ: 1 }
+  const { BrickPages } = await import('../page/paged-bricks.ts')
+  const { GpuBrickPredictor } = await import('../page/paged-predict.ts')
+  const { GpuCascadeMips } = await import('../page/paged-cascade-mips.ts')
+  const { READY } = await import('../page/world-slots.ts')
+  const levels = [0, 1].map(() => ({ grid: [4, 4, 4], holds: () => true, slot: () => 0,
+    state: [READY], provisional: [0], top: [128], key: [0, 0, 0] }))
+  const predictor = new GpuBrickPredictor(device)
+  predictor.onOverflow = () => assert.fail('unexpected overflow')
+  const cascadeMips = new GpuCascadeMips(device, 0, 1024)
+  const ring = [{ seq: 1, centre: [16, 16, 16], radius: 3, seed: 1, lo: [12, 12, 12], hi: [20, 20, 20] }]
+  const pages = Object.assign(Object.create(BrickPages.prototype), {
+    predictor, cascadeMips, scratchBase: 1024, scratchWords: 8192,
+    prediction: { hasActivePrediction: () => true, dirty: true, ring, confirmedRev: 0, stats: { gpuDispatches: 0 } },
+  })
+  const world = { flush() { pages.syncPrediction(device, levels, [0, 32], opts.poolBuffer, {}, []) } }
+  passes.length = 0
+  pages.flushFrame(world, encoder)
+  cascadeMips.markSector(1, 0, 0, 0, 128)
+  pages.syncCascadeMips(levels, opts.poolBuffer, true, 4, encoder)
+  check(standalone === 0 && submissions === 0 && passes.includes('paged-predict-commit') &&
+    passes.includes('paged-cascade-mips-write-L1'), 'prediction and mip passes share the frame with zero standalone submissions')
+  assert.equal(maps, 0)
+  device.queue.submit([encoder.finish()])
+  await Promise.resolve()
+  assert.equal(maps, 1)
+  await Promise.resolve()
+  assert.throws(() => pages.flushFrame({ flush() { throw Error('interrupted') } }, encoder), /interrupted/)
+  pages.prediction.gpuApplied = false
+  pages.prediction.dirty = true
+  world.flush()
+  check(standalone === 1 && submissions === 2, 'overflow maps after frame submit and interrupted flush restores standalone mode')
+  predictor.destroy()
+  cascadeMips.destroy()
+}
+
 assert.equal(failed, 0, `${failed} check(s) failed`)
 console.log(`dynamic-sbv-abi: ${passed}/${passed} checks passed`)
