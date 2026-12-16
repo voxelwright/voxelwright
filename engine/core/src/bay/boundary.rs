@@ -591,26 +591,25 @@ pub fn make_base(s: &mut Scratch) {
                     } else {
                         has_fixtures
                     };
-                    if matches!(oc.what, OwnedWhat::Open) && oc.hero_n == 0 && !has_solid_fixture && oc.bridges.is_empty() && !sector_tunnel {
-                        let top = if size == 1 { oc.g + oc.kerb } else { oc.g };
+                    // Outside tunnels and landmark surfaces, every column has
+                    // the same ground rule, including under buildings and trees.
+                    let mut cy_start = 0;
+                    if oc.hero_n == 0 && !sector_tunnel {
+                        let open = matches!(oc.what, OwnedWhat::Open) && !has_solid_fixture && oc.bridges.is_empty();
+                        let top = if open && size == 1 { oc.g + oc.kerb } else { oc.g };
                         let min_mid = low_y + half;
-                        if min_mid > top {
-                            continue;
-                        }
-                        let cy_end = (((top - min_mid) >> k) + 1).min(side);
-                        let earth_cut = oc.g - ground_band;
-                        for cy in 0..cy_end {
-                            let mid = low_y + (cy << k) + half;
-                            let v = if mid <= oc.g {
-                                if mid >= earth_cut { oc.ground } else { kind(EARTH, OWN) }
-                            } else {
-                                oc.ground
-                            };
-                            if v != 0 {
-                                s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
+                        if min_mid <= top {
+                            cy_start = (((top - min_mid) >> k) + 1).min(side);
+                            let earth_cut = oc.g - ground_band;
+                            for cy in 0..cy_start {
+                                let mid = min_mid + (cy << k);
+                                let v = if mid < earth_cut { kind(EARTH, OWN) } else { oc.ground };
+                                if v != 0 {
+                                    s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
+                                }
                             }
                         }
-                        continue;
+                        if open || cy_start == side { continue; }
                     }
                     let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_tunnel {
                         let mut max_mid = match oc.what {
@@ -637,8 +636,9 @@ pub fn make_base(s: &mut Scratch) {
                             c.fixtures.extend_from_slice(&oc.fixtures);
                         }
                     }
-                    for cy in 0..cy_end {
-                        let v = kind_at(&c, x, low_y + (cy << k), z, size);
+                    for cy in cy_start..cy_end {
+                        let y = low_y + (cy << k);
+                        let v = if sector_tunnel { kind_at(&c, x, y, z, size) } else { kind_outside_tunnels(&c, x, y, z, size) };
                         if v != 0 {
                             s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                         }
