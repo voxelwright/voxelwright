@@ -1333,6 +1333,36 @@ fn the_far_bay_is_sea_not_its_bed() {
 }
 
 #[test]
+fn streamed_ground_and_walls_match_individual_queries_across_levels() {
+    with_pack(|| {
+        let mut s = Scratch::new();
+        for lod in 0..=3 {
+            let size = 1 << lod;
+            let sx = 4 >> lod;
+            for sy in 0..=2 >> lod {
+                s.start(sx, sy, sx, lod);
+                make_base(&mut s);
+                STATE.with(|st| state_with_ref(&st.packs, |packs| {
+                    for dz in (0..64).step_by(5) {
+                        for dx in (0..64).step_by(5) {
+                            let x = (s.low[0] + dx) * size + size / 2;
+                            let z = (s.low[2] + dz) * size + size / 2;
+                            let mut c = column(packs, x, z, size);
+                            c.g = under_the_sea(c.g, size);
+                            for dy in 0..64 {
+                                let y = (s.low[1] + dy) * size;
+                                let v = s.cells[at(dx as usize, dy as usize, dz as usize)];
+                                assert_eq!(v, kind_at(&c, x, y, z, size), "L{lod} at {x},{y},{z}");
+                            }
+                        }
+                    }
+                }));
+            }
+        }
+    });
+}
+
+#[test]
 fn fast_column_queries_and_cached_make_match_reference() {
     with_pack(|| {
         let mut s = Scratch::new();
