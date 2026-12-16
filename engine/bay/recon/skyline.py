@@ -20,19 +20,28 @@ BINS = 1440
 H, W = 960, 1920
 CLIP = .12      # radians: an unscanned pole or a grown tree costs no more than this
 REACH = 115.    # metres
+WORST = .07     # radians: solved panoramas end at .027 to .054, one whose sky was not found at CLIP
 AZIMUTH = (np.arange(BINS) / BINS - .5) * 2 * np.pi     # from north, towards east
 
 
 def sky(img):
+    """Sky of a panorama: what is smooth, and either bright or clearly blue, and joined to the zenith. Whatever is
+    not joined to the ground (wires, lamps, a bird, specks of noise) counts as sky."""
     g = cv2.GaussianBlur(img, (0, 0), 1.2)
-    hsv = cv2.cvtColor(g, cv2.COLOR_BGR2HSV).astype(int)
     b, r = g[..., 0].astype(int), g[..., 2].astype(int)
-    ok = (hsv[..., 2] > 150) & (b >= r - 12) & ((hsv[..., 1] < 60) | (b > r + 8))
+    value, low = g.max(2).astype(int), g.min(2).astype(int)
+    grey = cv2.cvtColor(g, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    rough = cv2.blur(abs(cv2.Laplacian(grey, cv2.CV_32F)), (5, 5))
+    cloud = (value > 150) & (b >= r - 12) & (value - low < .24 * value)
+    blue = (b > r + 25) & (value > 70)
+    ok = (cloud | blue) & (rough < 6)
     ok[int(len(ok) * .56):] = False
     ok = cv2.morphologyEx(ok.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))     # wires do not split it
     _, part = cv2.connectedComponents(ok, connectivity=4)
-    top = np.unique(part[:int(len(ok) * .12)])
-    return np.isin(part, top[top > 0])
+    top = np.unique(part[:int(len(ok) * .2)])
+    ok = np.isin(part, top[top > 0])
+    _, part = cv2.connectedComponents((~ok).astype(np.uint8), connectivity=8)
+    return part != part[-1, 0]
 
 
 def bins(x, z):
@@ -95,9 +104,16 @@ if __name__ == '__main__':
     points = points[cls != 7]
     out = world.ROOT / 'skyline'
     out.mkdir(exist_ok=True)
+    failed = 0
     for i in sys.argv[1:]:
         c, R = world.mapillary_camera(meta[i], 0)
         centre, turned, error, spread, v = register(cv2.imread(str(world.ROOT / f'orig/{i}.jpg')), c, R, points)
         moved = centre - c
+        if error > WORST or spread > 1:
+            print(f'{i} NOT SOLVED: error {error:.4f} rad, starts {spread:.2f} m apart', flush=True)
+            (out / f'{i}.json').unlink(missing_ok=True)
+            failed += 1
+            continue
         (out / f'{i}.json').write_text(json.dumps({'id': i, 'centre': centre.tolist(), 'R': turned.tolist(), 'error': error, 'spread': spread}))
         print(f'{i} moved east {moved[0]:+.2f} south {moved[2]:+.2f} turned {np.degrees(v[3]):+.2f} tilted {np.degrees(v[4]):+.2f} {np.degrees(v[5]):+.2f} deg, error {error:.4f} rad, starts agree to {spread:.2f} m', flush=True)
+    sys.exit(failed > 0)
