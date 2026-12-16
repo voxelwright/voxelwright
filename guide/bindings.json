@@ -501,6 +501,7 @@
     "engine/bay/recon/unroll.py": "lines:^(SCALE|VIEWS) =|^def ",
     "engine/bay/recon/detect.py": "lines:^[A-Z_]+ =|^def ",
     "engine/bay/recon/parse.py": "lines:^def (believed|even|repeat|ask_mates|stand_off|paint|beside|main)|'source': ",
+    "engine/bay/recon/groundfloor.py": "lines:^(BACK|FORE|REACHES|SURE|DEEP) |^def |^    def |what == ",
     "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
     "engine/bay/recon/cells.py": "lines:^def ",
     "engine/bay/recon/check_parsed.py": "lines:^def |out\\.append",

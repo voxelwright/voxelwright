@@ -14,6 +14,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `unroll.py` | Lays one front flat, 2 cm a pixel, once for each of its twelve best panoramas, and settles those cameras against each other. |
 | `detect.py` | Runs on a GPU, alone: boxes for openings and signs (OWLv2), and what each pixel is (UperNet), so that trees and people are not read as wall. |
 | `parse.py` | Turns the boxes of many views into openings, casings, bars, ledges, ornament, signs and colours, and writes the frontage `build.py` reads. |
+| `groundfloor.py` | Reads the ground floor apart from the floors above: doors and how far back they stand, display windows and the wall under them, gates, and what stands in front. |
 | `build.py` | Turns a parsed frontage (wall lines, windows, trim, colours, in metres) into cells. Its docstring is the contract between the steps that find things and the one that builds them. |
 | `cameras.py` | Solves 136 panoramas together, fits them to surveyed surfaces and registers perspective images with the panoramas fixed. |
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
@@ -24,6 +25,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `block.py` | Turns every front of an area into a whole building with nothing typed in: finds its lot, reads its roof and storeys, and merges what the photographs said. |
 | `solid.py` | Closes one front into a building: floors, roof, side walls, a frame that holds it up. |
 | `pack.mjs` | Installs those buildings in a private city build. |
+| `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air or read twice, glass down to the pavement, a window laid over an entry, an edge moved away from where the photographs put it. Warns when there are more addresses than doors. Add a rule here for each fault someone finds by eye. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -39,6 +41,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_parse.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_solid.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_block.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_groundfloor.py
 ```
 
 ## The route
@@ -70,6 +73,7 @@ A billboard, poster frame, shelter panel, hoarding or screen is kept as a place 
 ```
 
 Metres and axes are those of `world.py`. `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements.
+
 ## Reading a front
 
 ```sh
@@ -77,6 +81,7 @@ python engine/bay/recon/unroll.py ID FRONTAGE.json   # unrolled/ID: the views, a
 python detect.py ID                                  # on a GPU, inside unrolled/: adds detections.json and look-*.seg.png
 python engine/bay/recon/parse.py ID                  # parsed/ID.json, ID-overlay.png, ID-beside.png, ID-signs/, about 20 s
 python engine/bay/recon/build.py ID.json runs.json   # the file parse.py wrote
+python engine/bay/recon/build.py PARSED.json runs.json
 ```
 
 `detect.py` needs nothing else from here, so a Colab machine gets that file and one folder. No language model takes part, and no length in the code was chosen for one building.
@@ -155,6 +160,27 @@ node engine/bay/recon/check_photograph.mjs
 `check_photograph.mjs` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
 
 `photograph.mjs` reports cleared cells that the city fills again (a shop's interior, for example) as `intruders`. A wrong solid cell still fails.
+
+### The ground floor
+
+Upstairs, windows repeat and share a sill. At street level nothing does: a door stands back in its entry, reaches the pavement, and has no name a detector reliably gives it. So the ground floor is read by itself.
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python
+"$P" engine/bay/recon/groundfloor.py look ID                 # ground/ID: the front on 24 planes, about 2 min
+python groundfloor.py find ID                                # on a GPU, inside ground/: adds detections.json, 1 to 3 min
+"$P" engine/bay/recon/groundfloor.py read ID                 # ground/ID.json, about 10 s
+"$P" engine/bay/recon/groundfloor.py onto PARSED.json GROUND.json OUT.json   # the parsed front with this ground floor
+"$P" engine/bay/recon/check_parsed.py OUT.json FRONT.json
+```
+
+- **Depth.** The photographs are laid on planes from the wall to 2.55 m behind it and 5 m before it. A thing is sharp, and the views agree on it, only on its own plane. That gives an entry its depth.
+- **Doors.** There are two kinds of evidence, and they add up: a box called a door that reaches the pavement on its own plane, and a part of the front as wide as a door where the views agree behind the wall and not on it. Glass with the wall's colour running on under it is a window.
+- **Height.** A door stands on the pavement from the survey, at that door, or up to 30 cm over it where the photographs show a step. It never takes a window's sill.
+- **What stands in front** is listed in `fixed` (awnings, projecting signs) and `standing` (poles, trees, shelters), each with its place, size and distance from the wall. `unseen` is the wall nobody photographed. None of these become cells here.
+- `measured` is each opening as the photographs put it, before anything is rounded.
+
+What it misses: a door behind a shelter or a folding gate, and a door whose glass shows only what it reflects. `check_parsed.py` warns when a front has more addresses than doors.
 
 ### The game beside the photograph
 
