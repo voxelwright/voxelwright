@@ -38,6 +38,7 @@
 //
 // Phone variant (`--phone` / `{ variant: 'phone' }`, #961): top level L1 (omits L0) and caps every texture at 1024 px
 // so each model's GPU allocation (geometry buffers + full 4-byte-a-texel mip chains) stays within `HUSK_PHONE_MAX_BYTES` (30 MB).
+// A phone has no closer mesh than its L1, so that level gets its own budget and keeps trim colours (#1818, `HUSK_VARIANTS.phone.near`).
 //
 //   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone]
 
@@ -54,10 +55,15 @@ import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, hus
 import { assertValidWheelId } from '../page/wheel-pack.ts'
 
 export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
-/** Pack variants: desktop carries L0..L4 with full textures; phone starts at L1 with 1K textures (<= 30 MB GPU). */
+/**
+ * Pack variants: desktop carries L0..L4 with full textures; phone starts at L1 with 1K textures (<= 30 MB GPU). `near` replaces
+ * budgets of the variant's first level. On a desktop L1 is a car down the street; on a phone it is the one in the garage (#1818).
+ * `trim` is the part of `body` the lamps and brightwork get there: they lie a millimetre over the shell, which shows through
+ * wherever they sag. It also turns on `trimGuard`.
+ */
 export const HUSK_VARIANTS = Object.freeze({
   desktop: Object.freeze({ topLevel: 0, maxTextureSize: 0 }),
-  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024 }),
+  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024, near: Object.freeze({ body: 22500, trim: 9500, badge: 4000 }) }),
 })
 await Simplifier.ready
 /**
@@ -86,20 +92,51 @@ export function huskArchFit(vertex, wheels, { band = 4, index } = {}) {
 
 const F = PACK_VERTEX_FLOATS
 
+/**
+ * The colours a near reduction must keep (#1818): the texture's RGB at each vertex, so a collapse that moves a paint edge costs
+ * more, and the smallest swatches pinned whole, up to a quarter of the part's budget. A trim part takes each material from one
+ * texel, so a face whose corners share a UV belongs to that swatch. Reduction ranks collapses by how far the surface moves,
+ * and a 2 cm red badge moves almost nothing when it goes.
+ */
+function trimGuard({ vertex, index, texels: { width, height, data } }, target) {
+  const n = vertex.length / F, lock = new Uint8Array(n), colour = new Float32Array(n * 3), swatches = new Map()
+  for (let i = 0; i < n; i++) {
+    const x = Math.min(width - 1, Math.max(0, Math.floor(vertex[i * F + 6] * width)))
+    const y = Math.min(height - 1, Math.max(0, Math.floor(vertex[i * F + 7] * height)))
+    for (let c = 0; c < 3; c++) colour[i * 3 + c] = data[(y * width + x) * 4 + c] / 255
+  }
+  for (let i = 0; i < index.length; i += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => `${vertex[index[i + k] * F + 6]},${vertex[index[i + k] * F + 7]}`)
+    if (a !== b || b !== c) continue
+    if (!swatches.has(a)) swatches.set(a, [])
+    swatches.get(a).push(index[i], index[i + 1], index[i + 2])
+  }
+  let room = target / 4
+  for (const corners of [...swatches.values()].sort((a, b) => a.length - b.length)) {
+    room -= corners.length / 3
+    if (room < 0) break
+    for (const v of corners) lock[v] = 3
+  }
+  return { lock, colour }
+}
+
 /** One part's vertices and indices cut down to `target` triangles (simplify, then sloppy where that stalls), vertices compacted. */
-function simplifyPart(part, target, near) {
+function simplifyPart(part, target, near, trim = false) {
   const tris = part.index.length / 3
   if (tris <= Math.max(target, 1) * BUDGET_SLACK) return part
   const n = part.vertex.length / F
-  const pos = new Float32Array(n * 3), attr = new Float32Array(n * 5)
+  const guard = trim && part.texels ? trimGuard(part, target) : null
+  const stride = guard ? 8 : 5, weights = guard ? [0.1, 0.1, 0.1, 1, 1, 0.1, 0.1, 0.1] : [0.05, 0.05, 0.05, 1, 1]
+  const pos = new Float32Array(n * 3), attr = new Float32Array(n * stride)
   for (let i = 0; i < n; i++) {
     const o = i * F
     pos[i * 3] = part.vertex[o]; pos[i * 3 + 1] = part.vertex[o + 1]; pos[i * 3 + 2] = part.vertex[o + 2]
-    attr.set(part.vertex.subarray(o + 3, o + 8), i * 5)
+    attr.set(part.vertex.subarray(o + 3, o + 8), i * stride)
+    if (guard) attr.set(guard.colour.subarray(i * 3, i * 3 + 3), i * stride + 5)
   }
   // The logo is on the horn pad's existing face. Keep its UV seam and all
   // eight corners through phone reduction, including the coincident bevel ring.
-  let lock = part.wheelBadgeFaces ? Uint8Array.from({ length: n }, (_, i) => part.vertex[i * F + 6] > 0.5 ? 3 : 0) : null
+  let lock = part.wheelBadgeFaces ? Uint8Array.from({ length: n }, (_, i) => part.vertex[i * F + 6] > 0.5 ? 3 : 0) : guard?.lock ?? null
   // A projector's pupil sits just behind the reflector. Collapsing even a
   // single edge of the lip can obscure it. Distant levels need no such detail.
   const pins = near && part.nearPins
@@ -108,10 +145,13 @@ function simplifyPart(part, target, near) {
     for (const i of pins) lock[i] = 3
   }
   // Normals and UVs ride along so a collapse that would smear a chart or flip a shading edge costs more. Permissive lets the
-  // simplifier cross the atlas's chart seams (without it the body stalls near 4,100 triangles with 1,700 charts).
+  // simplifier cross the atlas's chart seams (without it the body stalls near 4,100 triangles with 1,700 charts). A face that
+  // crosses one draws whatever lies between the two charts, so the phone's near level, well above that stall, does not (#1818).
   function reduce(index, budget) {
     if (index.length <= budget * 3) return index
-    let [ids] = Simplifier.simplifyWithAttributes(index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], lock, budget * 3, 1.0, ['Permissive'])
+    const cut = (flags) => Simplifier.simplifyWithAttributes(index.slice(), pos, 3, attr, stride, weights, lock, budget * 3, 1.0, flags)[0]
+    let ids = cut(guard ? [] : ['Permissive'])
+    if (guard && ids.length / 3 > budget * 1.15) ids = cut(['Permissive'])
     if (ids.length / 3 > budget * 1.15) [ids] = Simplifier.simplifySloppy(index.slice(), pos, 3, lock, budget * 3, 1.0)
     return ids
   }
@@ -159,10 +199,16 @@ export function buildLevels(parts, levels = HUSK_LEVELS) {
     const out = []
     const share = (group, budget) => {
       const total = group.reduce((a, p) => a + p.index.length / 3, 0)
-      for (const p of group) out.push(simplifyPart(p, Math.max(8, Math.round(budget * (p.index.length / 3) / total)), b.level <= 1))
+      for (const p of group) out.push(simplifyPart(p, Math.max(8, Math.round(budget * (p.index.length / 3) / total)), b.level <= 1, b.trim > 0))
     }
     const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin'), glass = parts.filter((p) => p.kind === 'glass')
-    if (paint.length && b.body > 0) share(paint, b.body)
+    const trim = b.trim ? paint.filter((p) => p.name !== 'outside') : []
+    if (trim.length) {
+      // What little trim leaves over goes back to the shell.
+      const budget = Math.min(b.trim, trim.reduce((sum, p) => sum + p.index.length / 3, 0))
+      share(paint.filter((p) => !trim.includes(p)), b.body - budget)
+      share(trim, budget)
+    } else if (paint.length && b.body > 0) share(paint, b.body)
     if (cabin.length && b.cabin > 0) share(cabin, b.cabin)
     const badge = parts.filter((p) => p.kind === 'badge')
     if (badge.length && b.badge > 0) share(badge, b.badge)
@@ -279,7 +325,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
   const spec = HUSK_VARIANTS[variant]
   if (!spec) throw new Error(`unknown husk variant "${variant}" (expected desktop or phone)`)
   const capTex = maxTextureSize ?? spec.maxTextureSize
-  const levelSpecs = HUSK_LEVELS.filter((b) => b.level >= spec.topLevel)
+  const levelSpecs = HUSK_LEVELS.filter((b) => b.level >= spec.topLevel).map((b) => b.level === spec.topLevel ? { ...b, ...spec.near } : b)
   const outside = parts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('the GLB has no node named outside')
   const frame = huskFrame(outside, manifest)
@@ -320,7 +366,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
         if (!found) throw new Error(`Missing cabin upholstery swatch ${j}`)
       }
     }
-    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces, nearPins })
+    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces, nearPins, texels: spec.near && kind === 'paint' ? readPng(p.basePng) : null })
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, normalMap: null, mask: null, material: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb'); meta.colour = `${p.name}.colour` }
@@ -374,7 +420,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
           const extra = (bound.index.length - p.index.length) / 3
           const target = budget - other - extra
           if (retry >= 3 || target < 8) throw new Error(`${stem}: door cuts exceed the body triangle budget`)
-          p = simplifyPart(source, target, true)
+          p = simplifyPart(source, target, true, levelSpecs[li].trim > 0)
           bound = bind(p)
         }
       }
