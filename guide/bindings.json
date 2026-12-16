@@ -493,7 +493,9 @@
     "engine/bay/recon/world.py": "lines:^(World|Camera): |^ROOT =|^def |^class ",
     "engine/bay/recon/lidar_points.py": "lines:^EPT =",
     "engine/bay/recon/skyline.py": "lines:^def ",
-    "engine/bay/recon/cells.py": "lines:^def "
+    "engine/bay/recon/cells.py": "lines:^def ",
+    "engine/bay/recon/photograph.mjs": "lines:^export (async )?function |^const (MAX_NATIVE_|MAX_SECTORS_)",
+    "engine/bay/recon/check_photograph.mjs": "lines:^const (MARKER_KIND|MAX_ERR_PX)"
   },
   "engine/blocks/README.md": {
     "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",
