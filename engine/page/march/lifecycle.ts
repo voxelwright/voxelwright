@@ -91,6 +91,7 @@ function secondary(st: MarchState, paced: boolean) {
   const steps: (() => Promise<void>)[] = []
   if (st.secondaryWarmStarted || st.marchDestroyed) return steps
   st.secondaryWarmStarted = true
+  st.deferMirrors = false
   const schedule = (needed: () => boolean, start: () => void) => {
     if (!needed()) return
     if (!paced) { start(); return }

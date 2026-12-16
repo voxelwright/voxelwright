@@ -1605,6 +1605,28 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
       `countAsDrawn COUNT|MIRRORS readback uses mirrors+far vis pipeline on first call (saw: ${countVis.join(', ')})`)
     mDiag.destroy()
   }
+  // A caller can defer glass independently of the other secondary passes.
+  {
+    const m = await marcher(dev1796, target.format, pagedWorld, false, true, target.size, {
+      gi: false, gtao: false, sparseVis: false, splitRefl: false,
+    })
+    const first = asyncRenderDescs.length
+    m.localLights.beginFrame(view, 0, 0, 0, 'medium', 1.0, 0.0)
+    m.localLights.addPoint(100, 52, 120, 1, 0.9, 0.7, 60, 20, 1, 100)
+    m.localLights.finishFrame()
+    m.light([0, -0.3, 0.95], 0, 1)
+    await m.whenWarm()
+    const night = asyncRenderDescs.slice(first).filter(d => d.constants.NIGHT === 1)
+    check(night.some(d => d.constants.MIRRORS === 0) && !night.some(d => d.constants.MIRRORS),
+      '#1850 a night light warms plain shading while glass alone is deferred')
+    m.draw(dev1796.createCommandEncoder(), target, view, MIRRORS, 0)
+    await m.whenWarm()
+    m.draw(dev1796.createCommandEncoder(), target, view, MIRRORS, 0)
+    check(m.shadeDrawn.mirrors && m.shadeDrawn.wanted && m.shadeDrawn.localLights,
+      '#1850 the first glass request brings up the mirrored night variant')
+    m.destroy()
+  }
+
   // Queue slices on High, then switch before the first slice runs.
   {
     const m = await marcher(dev1796, target.format, pagedWorld, false, true, target.size, {

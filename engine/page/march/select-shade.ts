@@ -53,6 +53,8 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
   // Exact attachment layouts. Neither draw changes the last interactive frame.
   if (request.readback || request.isUnder) return requireShade(st, request)
 
+  // Glass can be deferred independently of the other secondary passes.
+  if (request.mirrors && !defer) st.deferMirrors = false
   const key = shadeKeyOf(request)
   const glass = !compute || st.visPipelines.has(visKeyOf(st, true, far, false))
   let selected = !request.mirrors || glass ? st.shadePipelines.get(key) : undefined

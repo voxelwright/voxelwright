@@ -205,7 +205,9 @@ export class MarchState {
   probeShadeLayout3!: GPUBindGroupLayout | null
   probeShadeLayout!: GPUPipelineLayout | null
   probeShadePipelines!: Map<string, GPURenderPipeline>
-  get warmMirrors() { return this.mirrorsEnabled && (this.bootMirrors || this.secondaryWarmStarted) }
+  get warmMirrors() {
+    return this.mirrorsEnabled && (!!this.initMirrors || (this.secondaryWarmStarted && !this.deferMirrors))
+  }
   traceParams!: GPUBuffer
   shadeExtra!: GPUBuffer
   traceParamsRaw!: ArrayBuffer

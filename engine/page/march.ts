@@ -611,6 +611,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         const next = Boolean(flags.mirrors) && !st.behind
         if (next !== st.mirrorsEnabled) {
           st.mirrorsEnabled = next
+          if (next) st.deferMirrors = false
           shadeChanged = true
         }
       }
