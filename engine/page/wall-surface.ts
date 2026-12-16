@@ -106,7 +106,11 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     let tie = 0.0003 + 0.004 * abs(n.x);
     if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < select(-tie, tie, n.x < 0.0)) { continue; }
     if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
-    if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
+    // A reconstruction changes outline at the bay floor. Its planes have
+    // exact [base, top) bounds and no procedural trim (word 7 is zero).
+    if (roadField[k + 7u] == 0.0) {
+      if (f32(cell.y) < roadField[k + 5u] || f32(cell.y) >= roadField[k + 6u]) { continue; }
+    } else if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
     let proud = select(0.0, 1.0, out > 0.02);
     let slide = (dot(p.xz - vec2f(roadField[k], roadField[k + 1u]), n) - proud) / toward;
     // Inside its own wall a cell may stand proud of the next one round a corner: its own always wins.
@@ -129,11 +133,11 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   let trim = u32(roadField[won + 7u]);
   let base = roadField[won + 5u];
   let eave = roadField[won + 6u];
-  let storey = f32(trim & 255u);
+  let storey = max(1.0, f32(trim & 255u));
   let line = max(f32((trim >> 8u) & 255u), ceil((q.y - base + 0.15) / storey));
   let belt = base + line * storey - 0.35;
   var shade = vec2f(1.0);
-  if (belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
+  if (trim != 0u && belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
   if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
   let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
   return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u)));

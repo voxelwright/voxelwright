@@ -32,6 +32,16 @@ class Solid(unittest.TestCase):
         self.assertEqual(grid[40, 70, 65] & 15, 14)
         self.assertTrue(np.any((grid & 15) == 11))
 
+    def test_wall_planes_keep_bay_bearings_and_heights(self):
+        spec = dict(SPEC, marks=[], masses=[
+            {'y': [0, 3], 'front': [[0, 0], [10, 0]]},
+            {'y': [3, 7], 'front': [[0, 0], [3, 0], [4, 1], [6, 1], [7, 0], [10, 0]]},
+        ])
+        planes = solid(spec, OUTLINE, 7., [3.5])['walls']
+        for edge in [[0, 0, 100, 0, 0, 30], [30, 0, 40, 10, 30, 70],
+                     [40, 10, 60, 10, 30, 70], [60, 10, 70, 0, 30, 70]]:
+            self.assertIn(edge, planes)
+
     def test_storeys_must_fit_under_the_roof(self):
         with self.assertRaisesRegex(ValueError, 'storeys'):
             solid(SPEC, OUTLINE, 7., [3.5, 8.])

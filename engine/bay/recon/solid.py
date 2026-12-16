@@ -73,7 +73,7 @@ def solid(spec, outline, roof, floors):
         iz, ix = np.nonzero(np.diff(mask, prepend=False, append=False, axis=1))
         return np.c_[ix[::2] + lo[0], ix[1::2] + lo[0], iz[::2] + lo[1]].tolist()
 
-    guessed = []
+    guessed, walls = [], []
 
     def add(mask, y0, y1, kind):
         if y1 > y0:
@@ -87,6 +87,15 @@ def solid(spec, outline, roof, floors):
     boundary = sh.contains_xy(plan, s, d) & ~sh.contains_xy(plan.buffer(-.3), s, d)
     for m, y0, y1 in zip(masses, starts, starts[1:]):
         shell = close(plan, m['front'])
+        # Keep the planes used to cut these cells. Walk clockwise so the
+        # left normal of each edge faces out, including bay and turret facets.
+        edge = np.asarray(shell.exterior.coords)
+        if shell.exterior.is_ccw:
+            edge = edge[::-1]
+        world = (edge @ frame.T + origin) * 10
+        for a, b in zip(world, world[1:]):
+            if np.linalg.norm(b - a) >= 1:
+                walls.append([*a, *b, int(y0), int(y1)])
         inside = sh.contains_xy(shell, s, d)
         inner = sh.contains_xy(shell.buffer(-.3), s, d)
         # Close party walls inside the legal outline. A measured return
@@ -111,7 +120,7 @@ def solid(spec, outline, roof, floors):
 
     # The measured front wins, including its cuts through the guessed shell.
     return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
-                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed,
+                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls,
                 runs=cells.runs(front, kinds).ravel().tolist(),
                 frontSources=np.bincount(sources).tolist(), levels=levels)
 

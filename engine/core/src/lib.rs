@@ -1496,6 +1496,7 @@ mod tests {
             surface_grid: None,
             tread_grid: None,
             mask_grid: None,
+            walls: vec![],
             decks: Vec::new(),
         };
         assert_eq!(landmarks::load(&pack.encode_lnd1()), 1);
