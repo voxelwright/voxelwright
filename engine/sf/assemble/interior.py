@@ -156,7 +156,7 @@ def seat_hip(m):
     return back, max(back + 305, min(foot - 1040, m['side_front_x'] - 450))
 
 
-def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None, outline=None):
+def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None, outline=None, pillars=None):
     """Measure placement in mm. The kit owns the geometry shared with existing cars."""
     belt, hw = m['belt_y'], m['half_w_belt']
     floor = max(floor_lo + 25, belt - 680)
@@ -183,6 +183,7 @@ def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None
                           inset=max(0, hw - m['upper_width']) / 1000)
     if kind:
         spec.update(kind=kind, shelf=m['rear_foot_y'] / 1000, roof=(np.asarray(lining) / 1000).tolist() if lining else None)
+        if pillars: spec['pillars'] = [(np.asarray(g) / 1000).tolist() for g in pillars]
         if second is not None: spec['second'] = second / 1000
     # Keep the hinge at the foot of the side window, clear of the windscreen and front wing.
     spec['opening'] = dict(rear=max(back, hip - (346 if bench else 426)) / 1000,
@@ -369,6 +370,42 @@ def roof_lining(scene, panes, m, back):
     return rows
 
 
+def pillar_lining(scene, glass, m, lining):
+    """The windscreen pillars' inner faces: for each side a grid of points 25 mm inside the skin between the windscreen's
+    edge and the side glass's, from the belt to the roof's lining, in mm. A side it cannot follow is left out."""
+    import open3d as o3d
+    if not lining: return []
+    top = lining[-1][0][1] + 6; out = []
+    turn = np.radians(np.arange(12, 88, .75))
+    for side in (-1, 1):
+        rows = []
+        for y in np.linspace(m['belt_y'] + 25, top, 12):
+            # Look from the same distance behind the windscreen at every height: it leans back over the cabin.
+            ahead = float(scene.cast_rays(o3d.core.Tensor(np.array([[m['ws_top_x'] - 500, y, 0, 1, 0, 0]], np.float32)))['t_hit'].numpy()[0])
+            if not np.isfinite(ahead): continue
+            x0 = m['ws_top_x'] - 500 + ahead - 900
+            d = np.stack([np.cos(turn), turn * 0, side * np.sin(turn)], 1)
+            hit = scene.cast_rays(o3d.core.Tensor(np.c_[np.tile([x0, y, 0], (len(turn), 1)), d].astype(np.float32)))
+            t, ids = hit['t_hit'].numpy(), hit['primitive_ids'].numpy(); clear = glass[np.minimum(ids, len(glass) - 1)] & np.isfinite(t)
+            # The pillar is the first solid run past the windscreen, with side glass after it.
+            solid = np.flatnonzero(~clear); runs = [r for r in np.split(solid, np.flatnonzero(np.diff(solid) > 1) + 1) if len(r) >= 3 and r[0] > 0 and r[-1] < len(turn) - 1]
+            if not runs or not np.isfinite(t).all(): continue
+            a, b = runs[0][0], runs[0][-1]; ends = [np.array([x0, y, 0]) + d[k] * (t[k] - 27) for k in (a, (a + b) // 2, b)]
+            if 30 < np.linalg.norm(ends[2] - ends[0]) < 420: rows.append([p.tolist() for p in (ends if side > 0 else ends[::-1])])
+        if len(rows) < 5: continue
+        # The glass's edge is ragged at the size of the mesh's triangles, and a pillar is not.
+        g = np.array(rows); h = g[:, 1, 1]
+        for j in range(3):
+            for k in (0, 2):
+                keep = np.ones(len(h), bool)
+                for _ in range(2):
+                    fit = np.polyval(np.polyfit(h[keep], g[keep, j, k], 2), h); keep = np.abs(g[:, j, k] - fit) < 30
+                    if keep.sum() < 5: break
+                g[:, j, k] = fit
+        out.append(g.tolist())
+    return out
+
+
 def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None, wheels=None, ground=0.0, force=None, outline=False):
     """The cabin mesh in the GLB's units: (positions, normals, uvs, u32 indices, report). With `wheels` (wheels.json) the
     body is also read for its kind (archetype.py), and the cabin is the one that kind has."""
@@ -417,7 +454,8 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None, wheels=
             from interiorgate import glass_panes
             rows, seen = doorline.read(scene, P, tri, uv, colour, glass_panes(P, tri, glass), m, *seams, max(floor + 25, m['belt_y'] - 680))
             door = seen, rows
-    parts, lay = layout(m, floor, roof_at, paint, kind, second, lining, door[1] if door else None)
+    parts, lay = layout(m, floor, roof_at, paint, kind, second, lining, door[1] if door else None,
+                        pillar_lining(scene, glass, m, lining) if lining else None)
     if door:
         lay['door_outline'] = door[0]
         if door[1]: lay['entry']['profile'] = door[1]

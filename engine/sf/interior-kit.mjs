@@ -291,7 +291,8 @@ function behind(parts, spec, style, half, latch, across) {
   if (style === 'bulkhead') {
     // The engine is behind the seats: a padded wall up to the rear window, its shoulder shelf, and the slot's frame.
     const x = Math.max(xBack + 0.05, ex - 0.46), tall = belt - 0.02 - floorY
-    pad([x, floorY + tall / 2, middle], [0.07, tall, 2 * half], 'card', 0.03, { lean: 0.12 })
+    // In small faces: the clamp drops a face that crosses the shell, and the wall has to survive a wheel arch.
+    parts.push(box([x, floorY + tall / 2, middle], [0.07, tall, width], 'card', { tilt: 0.12, steps: [1, 5, 8] }))
     for (const s of [-1, 1]) pad([x + 0.043, floorY + tall * 0.6, middle + s * half * 0.48], [0.025, tall * 0.5, half * 0.8], 'insert', 0.03, { lean: 0.12 })
     if (x - 0.06 > xBack) parts.push(box([(x + xBack) / 2 - 0.04, belt - 0.05, middle], [x - xBack + 0.06, 0.04, width], 'dashTop', { steps: [3, 1, 6] }))
     return x
@@ -338,7 +339,7 @@ function behind(parts, spec, style, half, latch, across) {
 /**
  * The lining under the roof, on points measured off the car's own skin (`grid[i][j]` `[x, y, z]` in metres, i forward,
  * j to the right). Its edges turn down to the top of the side glass, so an open door or a high camera does not show the
- * shell's painted inside.
+ * shell's painted inside. The windscreen pillars are lined the same way, i up and j round the car.
  */
 function headliner(parts, grid) {
   const P = grid.flat().map(p => [...p]), T = [], n = grid[0].length
@@ -397,6 +398,7 @@ export function furnish(spec) {
     [deck - xBack + 0.16, belt - 0.03 - floorY, deck + 0.03 > rear ? Math.min(width, across) : width], 'card', { steps: [4, 3, 6] }))
 
   if (cabin && spec.roof) headliner(parts, spec.roof)
+  if (cabin) for (const pillar of spec.pillars ?? []) headliner(parts, pillar)
 
   const hinge = opening?.front ?? Math.min(front, ex + 0.75)
   const bottom = opening?.bottom ?? floorY + 0.073
