@@ -17,6 +17,7 @@ import unroll
 import world
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
+import build  # noqa: E402
 import bake  # noqa: E402  (the palette's Python twin lives there)
 
 HOLES = ('window', 'shopfront', 'transom', 'door')
@@ -24,6 +25,7 @@ HIDERS = (4, 9, 12, 13, 17, 20, 66, 69, 76, 80, 83, 87, 90, 93, 102, 116, 127, 1
 ALIKE = .16     # two boxes whose seen sides all lie this close are one thing
 SNAP = .12      # how far a side may move to an edge
 EVEN = .13      # windows whose sides differ by less are meant to be equal
+FLAT = 10       # of 255: less change of tone than this over a whole box is a painted panel. Panels measured 3 to 5, windows 18 and up
 PANE = .06      # a box nearer than this to two sides of the one round it is a pane of it, not its glass
 SMALL, LARGE = (.25, .4), (6.5, 4.2)    # width and height of the least and the greatest opening
 
@@ -400,6 +402,21 @@ def ask_mates(windows, views):
     return windows
 
 
+def blank(box, views):
+    """Whether the views show a plain panel there: one flat tone, no darker than what is round it. Glass always holds something."""
+    flat, pale = [], []
+    for v in views.values():
+        x0, y0, x1, y1 = (int(q * v.scale) for q in box + [.1, .1, -.1, -.1])
+        m = ~v.hide[max(y0, 0):y1, max(x0, 0):x1]
+        if not m.size or m.mean() < .6 or v.gain[min((x0 + x1) // 2, len(v.gain) - 1)] <= 0:
+            continue
+        inner = v.light[max(y0, 0):y1, max(x0, 0):x1][m]
+        ring = v.light[box_mask(v, box + [-.2, -.2, .2, .2], box)]
+        flat.append(np.percentile(inner, 90) - np.percentile(inner, 10))
+        pale.append(np.median(inner) - np.median(ring) if ring.size else 0)
+    return len(flat) >= 2 and np.median(flat) < FLAT and np.median(pale) > -10
+
+
 def openings(found, views, height):
     """Every opening on a strip. Boxes are metres from the strip's left and top."""
     out = []
@@ -412,6 +429,8 @@ def openings(found, views, height):
         if n['casing']:
             casing = settle(n['casing']['box'], views)[0]
             casing = np.r_[np.minimum(casing[:2], box[:2]), np.maximum(casing[2:], box[2:])]
+        if blank(box, views):
+            continue
         names = dict(t['names'])
         sure = 1 - np.prod([1 - min(.9, 2 * t['votes'] / max(len(t['views']), 1)) for _ in t['views']])
         # two panes side by side that meet at one post
@@ -698,7 +717,7 @@ def pattern(strip, views, wall, trim, top, floor):
     Measured in cells, with lone cells dropped: a shape, not a copy of the photograph."""
     step, names = .1, sorted(views, key=lambda v: -views[v].gain.mean())
     na, ny = int(strip.start[-1] / step), int((strip.y1 - floor) / step)
-    if np.abs(trim - wall)[0] < 6:
+    if ny < 2 or np.abs(trim - wall)[0] < 6:
         return [], []
     vote, able, through = np.zeros((ny, na)), np.zeros((ny, na)), np.zeros((ny, na))
     for v in names:
@@ -767,10 +786,16 @@ def main(name):
         notes['measured'][key] = {'linear': [round(float(v), 3) for v in rgb], 'palette': index, 'distance': round(off, 1), 'material': material}
 
     drawn = []
+    walls = [k for k, m in enumerate(spec['masses']) if not m.get('slab')]      # a slab closes the gap under an overhang: nothing is on it
     for k, (strip, views, found) in enumerate(parts):
+        if k not in walls:
+            under = max((j for j in walls if spec['masses'][j]['y'][0] <= spec['masses'][k]['y'][0]), key=lambda j: spec['masses'][j]['y'][0], default=walls[0])
+            masses.append({**spec['masses'][k], 'wall': f'wall{under}'})
+            continue
         height = strip.h / strip.scale if hasattr(strip, 'scale') else strip.h / unroll.SCALE
         mass = {**{q: v for q, v in spec['masses'][k].items() if q not in ('top', 'wall')}, 'wall': f'wall{k}'}
-        upper = k == len(parts) - 1
+        upper = k == max(walls, key=lambda j: spec['masses'][j]['y'][1])
+        street = k == min(walls, key=lambda j: spec['masses'][j]['y'][0])
         # the ends of a front that turn away from its street belong to another front
         ends = [strip.start[1] if strip.n[0] @ out_way < .3 else 0, strip.start[-2] if strip.n[-1] @ out_way < .3 else strip.start[-1]]
         own = lambda b: ends[0] - .05 <= b[0] and b[2] <= ends[1] + .05
@@ -795,7 +820,7 @@ def main(name):
                 m[max(y0, 0):max(y1, 0), max(x0, 0):max(x1, 0)] = False
             return m
 
-        wall = paint(views, gains, bare, lit=not upper)
+        wall = paint(views, gains, bare, lit=street)
         wall = np.array([.3, .3, .3]) if wall is None else wall
         cased = [w for w in holes if w['casing'] is not None and w['source'] == 'seen' and w['confidence'] > .4]
         rings = [c for c in (paint(views, gains, lambda v, w=w: box_mask(v, w['casing'], w['box'], .04)) for w in cased) if c is not None]
@@ -890,7 +915,7 @@ def main(name):
             else:
                 notes['awnings'].append(row)
         masses.append(mass)
-        drawn.append((strip, views, holes, sky))
+        drawn.append((k, strip, views, holes))
         picture, seen = composite(views)
         dark = (seen == 0) & (np.arange(strip.w)[None] > ends[0] * unroll.SCALE) & (np.arange(strip.w)[None] < ends[1] * unroll.SCALE)
         _, _, stats, _ = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
@@ -900,13 +925,14 @@ def main(name):
     parsed = {'origin': spec['origin'], 'along': spec['along'], 'colours': colours, 'masses': masses, 'marks': marks, **{q: v for q, v in notes.items() if q != 'windows'}}
     (out_dir / f'{name}.json').write_text(json.dumps(parsed, indent=1, default=float))
     overlay(out_dir / f'{name}-overlay.png', drawn, parsed, gains)
+    beside(out_dir / f'{name}-beside.png', drawn, parsed)
     print(f"{name}: {sum(m['kind'] == 'window' for m in marks)} openings, {len(marks)} marks, {len(notes['signs'])} signs, {len(notes['awnings'])} awnings;", json.dumps(notes['measured']))
 
 
 def overlay(path, drawn, parsed, gains):
     """What was found, drawn on the unrolled photographs. Green seen, cyan repeated, orange casing, magenta ledge, red sign, blue awning."""
     sheets, z = [], 2
-    for k, (strip, views, holes, sky) in reversed(list(enumerate(drawn))):
+    for k, strip, views, holes in reversed(drawn):
         img = cv2.resize(composite(views)[0], None, fx=z, fy=z, interpolation=cv2.INTER_CUBIC)
         img = np.clip(255 * (img / 255.) ** .75, 0, 255).astype(np.uint8)
         s = unroll.SCALE * z
@@ -938,6 +964,35 @@ def overlay(path, drawn, parsed, gains):
         sheets.append(img)
     w = max(i.shape[1] for i in sheets)
     cv2.imwrite(str(path), np.vstack([np.pad(i, ((0, 8), (0, w - i.shape[1]), (0, 0))) for i in sheets]))
+
+
+def beside(path, drawn, parsed):
+    """The photographs, the cells build.py makes of them seen straight on, and every measured colour next to the palette's nearest."""
+    c, kind, _ = build.build(parsed)
+    lo, table, sheets = c.min(0), np.clip(bake.palette(), 0, 1)[:, ::-1] * 255, []
+    grid = np.zeros(c.max(0) - lo + 1, np.int32)
+    grid[tuple((c - lo).T)] = kind
+    for _, strip, views, _ in reversed(drawn):
+        p = strip.points()[::2, ::2]
+        n = strip.n[strip.face][::2]
+        found = np.zeros(p.shape[:2], np.int32)
+        for out in np.arange(1.3, -.6, -.05):
+            q = np.floor((p + np.c_[n[:, 0], np.zeros(len(n)), n[:, 1]][None] * out) * 10).astype(int) - lo
+            ok = ((q >= 0) & (q < grid.shape)).all(2)
+            q = np.where(ok[..., None], q, 0)
+            found = np.where((found == 0) & ok, grid[q[..., 0], q[..., 1], q[..., 2]], found)
+        photo = composite(views)[0][::2, ::2]
+        sheets.append(np.hstack([photo, np.full((len(photo), 12, 3), 255, np.uint8), np.where(found[..., None] > 0, table[found >> 8], 235).astype(np.uint8)]))
+    rows = []
+    for key, m in parsed['measured'].items():
+        row = np.full((60, 900, 3), 255, np.uint8)
+        row[6:54, 10:170] = np.clip(np.array(m['linear'])[::-1], 0, 1) ** (1 / 2.2) * 255
+        row[6:54, 180:340] = table[m['palette']]
+        cv2.putText(row, f"{key}: measured, then palette {m['palette']}, {m['distance']} apart", (355, 38), 0, .6, (0, 0, 0), 1)
+        rows.append(row)
+    sheets.append(np.vstack(rows))
+    w = max(i.shape[1] for i in sheets)
+    cv2.imwrite(str(path), np.vstack([np.pad(i, ((0, 10), (0, w - i.shape[1]), (0, 0)), constant_values=255) for i in sheets]))
 
 
 if __name__ == '__main__':

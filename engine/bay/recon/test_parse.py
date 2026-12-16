@@ -21,7 +21,7 @@ def fill(a, box, value):
     a[y0:y1, x0:x1] = value
 
 
-def views(windows, hidden=(), count=4, shift=()):
+def views(windows, hidden=(), panels=(), count=4):
     """Photographs of one wall: trim 20 cm wide round each window, a little noise, and what stands in front."""
     rng, out = np.random.default_rng(7), {}
     for v in range(count):
@@ -31,6 +31,9 @@ def views(windows, hidden=(), count=4, shift=()):
             fill(img, np.array(b) + [-.2, -.2, .2, .2], TRIM)
         for b in windows:
             fill(img, b, GLASS)
+            fill(img, [b[0], b[1], b[2], (b[1] + b[3]) / 2 - .2], (95, 80, 70))      # a blind half down
+        for b in panels:
+            fill(img, b, TRIM)
         for b in hidden:
             fill(hide, b, True)
         img = np.clip(img + rng.normal(0, 3, img.shape), 0, 255).astype(np.uint8)
@@ -100,6 +103,10 @@ class Openings(unittest.TestCase):
         found = boxes(grid())
         found['0'].append([7.2, 2., 8.2, 3.5, .6, 'window'])
         self.near(parse.openings(found, views(grid()), H), grid())
+
+    def test_a_painted_panel_is_not_a_window(self):
+        real, panel = [b for b in grid() if b[1] != 4.4], [5., 4., 6.3, 4.6]
+        self.near(parse.openings(boxes(real + [panel]), views(real, panels=[panel]), H), real)
 
     def test_a_shopfront_is_its_panes(self):
         panes = [[1 + 1.6 * i, 5., 2.5 + 1.6 * i, 8.] for i in range(4)]
