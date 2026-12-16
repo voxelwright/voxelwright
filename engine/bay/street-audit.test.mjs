@@ -62,3 +62,14 @@ test('curb inputs must agree with the released axes even when names differ', () 
   cache.roads[0].line[0][0]++
   assert.ok(!sameGeometry(graph, cache))
 })
+
+test('wide sidewalks can climb the bank beyond the inner strip', () => {
+  const wide = { ...curb, widths: [46, 46] }
+  const edge = (x, z) => ({ ...uphill(x, z), height: z > 25 ? 9 : 0 })
+  const { findings } = inspectCurbs([wide], edge)
+  assert.equal(findings[0].kind, 'bank')
+  assert.deepEqual(findings[0].samples[0].outer, { fromCurbCm: 390, offsetCm: 90 })
+  assert.deepEqual(inspectCurbs([wide], uphill).findings, [])
+  assert.deepEqual(inspectCurbs([wide], (x, z) => ({ ...edge(x, z), tag: z > 25 ? 1 : 0 })).findings, [])
+  assert.deepEqual(inspectCurbs([wide], (x, z) => ({ ...edge(x, z), steps: z > 25 })).findings, [])
+})

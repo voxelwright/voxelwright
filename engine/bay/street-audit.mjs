@@ -53,7 +53,14 @@ export function inspectCurbs(runs, point) {
         }
         summary.checked += step
         const delta = walk.map(p => p.height - road.height)
-        const high = Math.max(...delta), low = Math.min(...delta)
+        // A broad walk may only climb the bank near its back edge. Leave
+        // 70 cm for the boundary and never use a building or stair as ground.
+        const back = Math.min(39, widths[i] - 7)
+        const edge = back > 19 ? at(back) : null
+        const outer = edge && !insideBuilding(edge) && !edge.steps && !onRoad(edge)
+          ? { fromCurbCm: back * 10, offsetCm: (edge.height - road.height) * 10 } : null
+        const heights = outer ? [...delta, edge.height - road.height] : delta
+        const high = Math.max(...heights), low = Math.min(...heights)
         let kind = null
         if (walk.some(insideBuilding)) kind = 'building'
         else if (high - low > 2 && (high > 3 || low < -2)) kind = -low > high ? 'drop' : 'bank'
@@ -66,7 +73,7 @@ export function inspectCurbs(runs, point) {
         run.maxOffsetCm = Math.max(run.maxOffsetCm, high * 10, -low * 10)
         run.samples.push({
           target: [Math.round(x + nx * 13), Math.round(z + nz * 13)], normal: [nx, nz],
-          widthCm: widths[i] * 10, targetOffsetsCm: delta.map(d => d * 10),
+          widthCm: widths[i] * 10, targetOffsetsCm: delta.map(d => d * 10), outer,
         })
       }
     }
