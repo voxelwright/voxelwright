@@ -32,12 +32,12 @@ def backdrop(rgb):
     return np.median(frame, axis=0)
 
 
-def split(profile, length, across):
+def split(profile, length, across, band_limits=MIDDLE):
     """Where the cells meet along one axis: (end of the first cell, start of the second, car pixels crossing).
 
     A drawn gutter (a line of non-backdrop pixels across the whole sheet) is the split when there is one near the
     middle; otherwise the line the fewest car pixels cross."""
-    lo, hi = round(length * MIDDLE[0]), round(length * MIDDLE[1])
+    lo, hi = round(length * band_limits[0]), round(length * band_limits[1])
     band = profile[lo:hi]
     lines = np.flatnonzero(band > LINE * across)
     if len(lines):
@@ -98,7 +98,12 @@ def main(argv):
     h, w, _ = first.shape
     colour = backdrop(first)
     car = np.linalg.norm(first - colour, axis=-1) > TOLERANCE
-    xa, xb, xcross = split(car.sum(axis=0), w, h)
+    columns = car.sum(axis=0)
+    xa, xb, xcross = split(columns, w, h)
+    # A bus or tram in profile takes most of the width. Keep the normal crop when it works.
+    # Only consider a wider search when the middle would cut through the body.
+    if xcross > 0.02 * h:
+        xa, xb, xcross = split(columns, w, h, (0.15, 0.7))
     ya, yb, ycross = split(car.sum(axis=1), h, w)
     x, y = xa, ya
     report = {"sheet": pairs[0][0], "size": [w, h], "backdrop": [round(float(c)) for c in colour], "split": [[xa, xb], [ya, yb]],
