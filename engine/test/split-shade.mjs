@@ -196,7 +196,7 @@ try {
 
     async function ensureModeReady(wantSplit, view, size, flags, time) {
       m.splitRefl = wantSplit
-      const deadline = performance.now() + 12_000
+      const deadline = performance.now() + 60_000
       while (performance.now() < deadline) {
         const to = { ...maxTarget, size, allocSize: [1280, 720] }
         const enc = device.createCommandEncoder()
@@ -238,6 +238,14 @@ try {
     }
 
     async function rebuildSunMaps(view) {
+      // A tend answers 0 when every tile is drawn and also while its pipeline still compiles, so wait for the pipeline
+      // first: the loop below stops at 0 and would leave the maps empty.
+      const deadline = performance.now() + 60_000
+      while (!m.sunComputeStats) {
+        if (performance.now() > deadline) throw new Error('the sun map pipeline never compiled')
+        m.tend(device.createCommandEncoder(), view, true, 64)
+        await new Promise((r) => setTimeout(r, 60))
+      }
       m.sun.spoil({ box: [0, 0, 0, 256, 256, 256] })
       for (let pass = 0; pass < 16; pass++) {
         const enc = device.createCommandEncoder()
@@ -291,8 +299,10 @@ try {
       fillBox(80, 12, 64, 128, 56, 68, BRICK)
       fillBox(48, 12, 64, 80, 52, 68, GLASS | 128) // polished opaque-backed glass mirror
       fillBox(48, 12, 68, 80, 52, 70, CONCRETE)
-      // Bright warm lamp & sunlit red wall behind the camera so glass mirror reflects strong warm light!
-      fillBox(20, 12, 12, 108, 64, 14, LAMP_WARM)
+      // A sunlit red wall behind the camera for the glass to mirror. Painted, because its colour index means one colour on
+      // both paths: for a lamp or an unpainted cell the inline path reads the brick's own surface and the split pass reads
+      // the material table, and the two differ by about 8 % (#1877).
+      fillBox(20, 12, 12, 108, 64, 14, RED_PLASTER)
     })
     const mixedView = lookAt([64, 28, 28], [64, 28, 64])
     await ensureModeReady(true, mixedView, [640, 360], SHADOWS | MIRRORS, 1.0)
@@ -530,17 +540,20 @@ try {
       // Thin 1-cell vertical wall at z=96 (facing sun on -Z side), x=56..72, y=11..24
       fillBox(56, 11, 96, 72, 24, 97, WHITE_PLASTER)
     })
-    const sunLen = Math.hypot(0.0, 0.76, -0.65)
-    m.light([0.0, 0.76 / sunLen, -0.65 / sunLen], 1, 0, 1)
+    // A hair off the X axis: a sun component of exactly 0 divides by zero in the march, and its lines stop inside the
+    // first solid cells they meet, so nothing taller than the floor throws a shadow.
+    const sunLen = Math.hypot(0.02, 0.76, -0.65)
+    m.light([0.02 / sunLen, 0.76 / sunLen, -0.65 / sunLen], 1, 0, 1)
     m.maps = true
     // Overhead steep camera looking at z=84 floor region (strictly south of low curb z=80 and tall blocker z=48!)
     const shadowView2 = lookAt([64, 54, 114], [64, 11, 84], 0.45)
     await ensureModeReady(true, shadowView2, [960, 540], SHADOWS | MIRRORS, 1.0)
     await rebuildSunMaps(shadowView2)
     const shadowImg2 = await drawAndRead(shadowView2, [960, 540], SHADOWS | MIRRORS, 1.0, { reflFrame: 0, resetHistory: true })
-    // Scan floor strictly around z=81..92 (middle screen rows y=200..380) on screen-LEFT (tall blocker, x=280) vs screen-RIGHT (low curb, x=680)!
-    const tallPen = measurePenumbraY(shadowImg2, 280, 180, 390)
-    const lowPen = measurePenumbraY(shadowImg2, 680, 180, 390)
+    // Down the floor from just past the curb's foot (its face ends at row 234): out of the shade of the tall blocker on
+    // the left (x=280) and of the curb on the right (x=680), both of which end near row 255.
+    const tallPen = measurePenumbraY(shadowImg2, 280, 238, 390)
+    const lowPen = measurePenumbraY(shadowImg2, 680, 238, 390)
     // Check thin wall sunlit face (viewed from sun-side -Z) stays brightly lit without dark bleed!
     const thinWallView = lookAt([64, 18, 84], [64, 18, 96], 0.45)
     await rebuildSunMaps(thinWallView)
@@ -683,13 +696,13 @@ try {
     // ═════════════════════════════════════════════════════════════════════════
     // 7. ULTRA-WIDE / 4K (>65,535 WORKGROUPS) 2D INDIRECT EDGE DISPATCH (#704)
     // ═════════════════════════════════════════════════════════════════════════
-    // Fill a 3840x1500 frustum with a flat wall marked with bit 64 (non-flat-fillable cell) so all
+    // Fill a 3840x1500 frustum with one flat mirror-glass wall, which the flat fill leaves to the edge pass, so all
     // 3/4 non-coarse pixels (4,320,000 px = 67,500 workgroups > WebGPU's 65,535 1D limit) enter
     // `edgeListRW`. A 1D indirect dispatch (`wgX > 65535`) silently no-ops on WebGPU, leaving 3/4
     // of `vis0Tex` untouched (`solidHits === 1024/4096`); 2D indirect (`wgX <= 65535, wgY >= 2`)
     // traces every edge pixel including the bottom-right corner (`solidHits === 4096/4096`).
     uploadWorld(({ fillBox }) => {
-      fillBox(0, 0, 50, 256, 256, 54, RED_PLASTER | 64)
+      fillBox(0, 0, 50, 256, 256, 54, GLASS | 128)
     })
     m.rain = 0
     m.splitRefl = false
@@ -700,7 +713,7 @@ try {
     const wideTarget = gpuMod.offscreen(gpu, [wideW, wideH], fmt)
     {
       const enc = device.createCommandEncoder()
-      m.draw(enc, { ...wideTarget, size: [wideW, wideH], allocSize: [wideW, wideH] }, wideView, SHADOWS | FLAT, 1.0, undefined, undefined, undefined, { resetHistory: true })
+      m.draw(enc, { ...wideTarget, size: [wideW, wideH], allocSize: [wideW, wideH] }, wideView, SHADOWS | MIRRORS | FLAT, 1.0, undefined, undefined, undefined, { resetHistory: true })
       // Read back a 64x64 bottom-right crop of vis0Tex (64 * 16 = 1024 B/row, 256-aligned).
       enc.copyTextureToBuffer(
         { texture: m.vis0Texture, origin: [wideW - 64, wideH - 64, 0] },

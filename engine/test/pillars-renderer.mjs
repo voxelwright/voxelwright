@@ -51,7 +51,7 @@ try {
     const gpu = await gpuMod.openGpu()
     const { device } = gpu
     const fmt = 'rgba16float'
-    const { SHADOWS, MIRRORS, marcher } = marchMod
+    const { SHADOWS, MIRRORS, PICK, PLAIN, CELLS, marcher } = marchMod
 
     device.pushErrorScope('validation')
 
@@ -331,6 +331,38 @@ try {
     // ── 3. 2A Picking (`pickVis0`), Hover Highlight & SDF Clay ──
     await drawMain(SHADOWS | MIRRORS, 1.2, { resetHistory: true })
     const hit = await m.pickVis0(0.5, 0.5)
+
+    // `pick` traces one ray in the visibility pass (#1877). The shading pass still draws one for a page with no compute:
+    // both must answer alike, and asking must not change what the last frame drew.
+    const cornerBefore = await m.pickVis0(0, 0)
+    const pickTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+    const pickDepth = device.createTexture({ size: [1, 1], format: gpuMod.DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+    const pickBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const pickTo = { color: pickTex.createView(), depth: pickDepth.createView(), size: [1, 1], format: 'rgba8unorm' }
+    const drawnPick = async (view, plain) => {
+      const enc = device.createCommandEncoder()
+      m.draw(enc, pickTo, { ...view, tanHalf: 0.0001 }, PICK | CELLS | (plain ? PLAIN : 0), 0)
+      enc.copyTextureToBuffer({ texture: pickTex }, { buffer: pickBuf }, [1, 1])
+      device.queue.submit([enc.finish()])
+      await pickBuf.mapAsync(GPUMapMode.READ)
+      const v = new Uint32Array(pickBuf.getMappedRange())[0]
+      pickBuf.unmap()
+      return (v >>> 20) & 15 ? { t: (v & 0xfffff) / 8, material: (v >>> 20) & 15, colour: v >>> 24 } : null
+    }
+    const picks = []
+    for (const plain of [false, true]) {
+      for (const [dx, dy] of [[0, 0], [0.3, -0.2], [-0.45, 0.1], [0.1, -0.6], [0, 3]]) {
+        const f = mainView.forward.map((v, i) => v + dx * mainView.right[i] + dy * mainView.up[i])
+        const size = Math.hypot(...f)
+        const aim = lookAt(mainView.eye, mainView.eye.map((v, i) => v + 100 * f[i] / size))
+        picks.push({ plain, traced: await m.pick(aim, plain), drawn: null, aim })
+      }
+    }
+    const cornerAfter = await m.pickVis0(0, 0)
+    for (const p of picks) p.drawn = await drawnPick(p.aim, p.plain)
+    const pickCheck = { picks: picks.map(({ traced, drawn }) => ({ traced, drawn })), cornerKept: JSON.stringify(cornerBefore) === JSON.stringify(cornerAfter), corner: cornerBefore }
+    pickTex.destroy(); pickDepth.destroy(); pickBuf.destroy()
+    await drawMain(SHADOWS | MIRRORS, 1.0)
     m.setHoverHighlight(hit)
     await drawMain(SHADOWS | MIRRORS, 1.2, { resetHistory: true })
     const hoverBuf = await m.captureBuffers()
@@ -501,6 +533,7 @@ try {
       },
       picking: {
         hit,
+        ...pickCheck,
         hoverCenterDiff,
         clayCenterDiff,
       },
@@ -553,6 +586,10 @@ try {
     results.picking.hit !== null && (results.picking.hit.kind & 15) === 8 && results.picking.hit.faceIdx >= 1 && results.picking.hit.hitT > 0,
     `pickVis0(0.5, 0.5) reads back brick wall VisHit (kind=${results.picking.hit?.kind}, face=${results.picking.hit?.faceIdx}, t=${results.picking.hit?.hitT?.toFixed(2)}, cell=${JSON.stringify(results.picking.hit?.cell)})`,
   )
+  const { picks, cornerKept, corner } = results.picking
+  check(picks[0].traced?.material === 8 && picks.some((p) => p.traced === null) && picks.every((p) => JSON.stringify(p.traced) === JSON.stringify(p.drawn)),
+    `a traced pick answers as a drawn one on ${picks.length} rays, wall and sky included (${picks.map((p) => p.traced ? `${p.traced.material}@${p.traced.t}` : 'sky').join(' ')}${picks.filter((p) => JSON.stringify(p.traced) !== JSON.stringify(p.drawn)).map((p) => `; drawn ${JSON.stringify(p.drawn)}`).join('')})`)
+  check(cornerKept, `picks leave the drawn frame's corner texel alone (kind=${corner?.kind ?? 'sky'})`)
   check(
     results.picking.hoverCenterDiff > 0.02 && results.picking.clayCenterDiff > 0.01,
     `setHoverHighlight and lazy SdfSculpt clay preview render visibly over the scene (hoverDiff=${results.picking.hoverCenterDiff.toFixed(4)}, clayDiff=${results.picking.clayCenterDiff.toFixed(4)})`,
