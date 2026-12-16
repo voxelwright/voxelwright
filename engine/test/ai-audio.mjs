@@ -127,6 +127,7 @@ try {
     )
     check(
       powertrainOf({ name: 'sports coupe' }) === 'combustion' &&
+        powertrainOf({ name: 'Jäger T-Pose' }) === 'electric' &&
         powertrainOf({ name: 'PayMo Ojai' }) === 'electric' &&
         powertrainOf({ name: 'Pious Hybrid' }) === 'electric' &&
         powertrainOf({ name: 'VoltZip E-Scooter' }) === 'scooter' &&

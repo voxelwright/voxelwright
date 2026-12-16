@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Imports cleaned, square-padded brand badges and UI icons from full-resolution originals.
-// Usage: node engine/sf/import-brand-assets.mjs [--src <folder>]
+// Usage: node engine/sf/import-brand-assets.mjs [--src <folder>] [--brand <id>]
 //
 // Expects `<brand>-badge.png` (3D metallic emblem) and `<brand>-icon.png` (flat UI icon)
 // in the source folder. Strips faint background alpha haze with a soft level floor
@@ -22,6 +22,8 @@ const badgeOutDir = join(here, 'badges')
 const uiOutDir = join(repoRoot, 'engine', 'page', 'brands')
 
 const args = process.argv.slice(2)
+const only = args.indexOf('--brand')
+if (only >= 0 && !BRANDS.includes(args[only + 1])) throw new Error('Expected a shipped brand id after --brand')
 const srcIdx = args.indexOf('--src')
 const srcDir = srcIdx >= 0 && args[srcIdx + 1]
   ? resolve(args[srcIdx + 1])
@@ -62,6 +64,7 @@ let totalIconWebp = 0
 let totalBadgeWebp = 0
 
 for (const brand of BRANDS) {
+  if (only >= 0 && brand !== args[only + 1]) continue
   const badgeSrc = join(srcDir, `${brand}-badge.png`)
   const iconSrc = join(srcDir, `${brand}-icon.png`)
   if (!existsSync(badgeSrc)) throw new Error(`Missing ${badgeSrc}`)

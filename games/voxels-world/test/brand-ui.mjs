@@ -21,7 +21,7 @@ const types = [['icon', 256, 18], ['badge', 512, 48]]
 test('Valet, library and Podium car identifiers resolve to the expected brands', () => {
   const expected = {
     saloon: 'marconi', polygon: 'marconi', patrol: 'caliber', suv: 'richter', pious: 'kensho', hoshi_wrt: 'hoshi',
-    steiner: 'steiner', furia: 'toro', adler: 'adler', scooter: null, paymo: null, coupe: null, kart: null,
+    steiner: 'steiner', furia: 'toro', adler: 'adler', scooter: null, paymo: 'jager', coupe: null, kart: null,
   }
   for (const [id, displayName] of Object.entries(carModels)) {
     const brand = brandForCar(id)
@@ -34,6 +34,10 @@ test('Valet, library and Podium car identifiers resolve to the expected brands',
       assert.ok(readFileSync(new URL(brand[`${type}Url`])).length > 0)
     }
   }
+  assert.equal(carModels.paymo, 'Jäger T-Pose')
+  assert.equal(brandForCar('paymo')?.name, 'Jäger')
+  assert.equal(brandForCarName('JA\u0308GER T-Pose'), brandForCar('jager_t_pose'))
+  assert.equal(brandForVehicle({ modelId: 'paymo', name: 'PayMo' })?.id, 'jager')
   for (const id of BRAND_IDS) assert.equal(brandForCar(`${id}_test`)?.id, id)
   assert.equal(brandForBake('car/2/hoshi_wrt.json', 'Workshop bake')?.id, 'hoshi')
   assert.equal(brandForBake('car/car.json', 'Richter K3')?.id, 'richter')
@@ -51,7 +55,7 @@ const luminance = (rgb) => rgb.reduce((sum, value, i) => {
 const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 const gray = (value) => luminance([value, value, value])
 
-test('all 18 WebPs keep a visible silhouette at UI size on light and dark enclosures', () => {
+test('all brand WebPs keep a visible silhouette at UI size on light and dark enclosures', () => {
   const css = [
     ['page/index.html', '.car-brand-mark'],
     ['factory/public/app.css', '#brand-preview'],

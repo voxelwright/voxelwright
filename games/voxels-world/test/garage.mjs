@@ -88,7 +88,7 @@ try {
     assert.deepEqual(locks, Array(9).fill(true), 'lock Valet controls, respect paid and serviced paint and refresh the mounted fleet')
     await page.locator('[data-app-id="garage"]').click()
     const fleet = {
-      saloon: 'Marconi 3', paymo: 'PayMo', patrol: 'Caliber Interceptor', suv: 'Richter K3',
+      saloon: 'Marconi 3', paymo: 'Jäger T-Pose', patrol: 'Caliber Interceptor', suv: 'Richter K3',
       steiner: 'Steiner 990 Turbo', pious: 'Kensho Pious', polygon: 'Marconi Polygon',
       furia: 'Toro Furia', adler: 'Adler V8 GT', scooter: 'Delivery Scooter',
       kart: 'kart', coupe: 'sports coupe',

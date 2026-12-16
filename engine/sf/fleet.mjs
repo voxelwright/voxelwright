@@ -395,7 +395,7 @@ export function robotaxi(service) {
   const [x0, x1] = OJAI_SPEC.wheels
   const body = [Math.ceil(size[0] / OJAI_SPEC.per), Math.ceil(size[1] / OJAI_SPEC.per), Math.ceil(size[2] / OJAI_SPEC.per)]
   return {
-    name: service.name,
+    name: service.vehicleName ?? service.name,
     kind: 'robotaxi',
     per: OJAI_SPEC.per,
     cells,

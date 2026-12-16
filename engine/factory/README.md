@@ -29,6 +29,10 @@ Jobs keep running when the page is closed. A restart picks up where the last pro
 - **Garage.** The cars added to the game, with the job each came from.
 
 The Brand field previews the metallic badge for a shipped brand or the saved badge picture for a custom brand.
+For the T-Pose, select **Jäger** (`jager` in Factory tools). PayMo is the operator.
+To import one registered make without rebuilding the others, run
+`node engine/sf/import-brand-assets.mjs --brand jager --src <private-folder>`
+with `jager-badge.png` and `jager-icon.png` in that folder.
 
 ## The MCP tools
 

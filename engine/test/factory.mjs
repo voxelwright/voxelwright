@@ -226,6 +226,15 @@ const until = async (id, want, ms = 20_000) => {
 const submits = (endpoint) => fal.submits.filter((s) => s.endpoint === endpoint).length
 
 try {
+  for (const name of ['Jäger', 'JAGER', 'Ja\u0308ger']) {
+    const make = factory.store.addBrand({ name })
+    assert.equal(make.id, 'jager')
+    assert.equal(make.name, 'Jäger')
+    assert.ok(make.shipped && existsSync(make.badge))
+  }
+  assert.equal(factory.store.listBrands().filter(b => b.id === 'jager').length, 1)
+  ok('the official Jäger badge is reused across keyboard spellings')
+
   // A new brand with no badge draws one; the job waits on the step that takes a dropped-in file.
   const photo = factory.store.saveUpload(PNG).id
   let job = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo], brand: { name: 'Acme Motors' } }, by: 'test' })

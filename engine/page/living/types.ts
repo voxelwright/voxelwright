@@ -283,6 +283,7 @@ export type Powertrain = 'combustion' | 'electric' | 'scooter'
 export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } | null | undefined): Powertrain {
   if (thing?.powertrain) return thing.powertrain
   const n = (thing?.name ?? '').toLowerCase()
+  if (/\bj[äa]ger t-pose\b/.test(n.normalize('NFC'))) return 'electric'
   if (/\b(e-?scooter|scooter|voltzip|kick ?scooter|lime|spin|bird)\b/.test(n)) return 'scooter'
   if (/\b(paymo|waymo|robotaxi|ojai|electric|ev|pious|prius|hybrid|marconi|rivian|lucid|taycan|bolt|leaf|zoox|cruise)\b/.test(n)) return 'electric'
   return 'combustion'

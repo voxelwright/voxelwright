@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { REPO } from './workflow.mjs'
+import { brandForCar, brandForCarName } from '../page/brands.ts'
 
 export const DEFAULT_DATA = process.env.VW_FACTORY_DIR ? resolve(process.env.VW_FACTORY_DIR) : join(homedir(), '.village/engine/factory')
 export const MAX_UPLOAD = 512 * 1024 * 1024 // a generated mesh with 8K textures is 150–200 MB
@@ -111,7 +112,7 @@ export function openStore(dir = DEFAULT_DATA) {
     listBrands() {
       const shipped = readdirSync(join(REPO, 'engine/sf/badges')).filter((f) => f.endsWith('.png')).map((f) => {
         const id = f.slice(0, -4)
-        return { id, name: id[0].toUpperCase() + id.slice(1), badge: join(REPO, 'engine/sf/badges', f), shipped: true }
+        return { id, name: brandForCar(id)?.name ?? id, badge: join(REPO, 'engine/sf/badges', f), shipped: true }
       })
       const added = readJson(join(d.brands, 'brands.json'), { brands: [] }).brands
       return [...shipped, ...added.filter((b) => !shipped.some((s) => s.id === b.id))]
@@ -119,7 +120,8 @@ export function openStore(dir = DEFAULT_DATA) {
     brand(id) { return this.listBrands().find((b) => b.id === id) ?? null },
     /** Adds a brand (or returns the one with that name); `badgeFile` is a picture to keep as its badge. */
     addBrand({ name, badgeFile = null }) {
-      const id = slug(name, 32)
+      const make = String(name ?? '').trim()
+      const id = (!/\s/.test(make) && brandForCarName(make)?.id) || slug(name, 32)
       if (!id) throw Object.assign(new Error('a brand needs a name with letters or digits'), { status: 400 })
       const doc = readJson(join(d.brands, 'brands.json'), { brands: [] })
       let b = this.listBrands().find((x) => x.id === id)
