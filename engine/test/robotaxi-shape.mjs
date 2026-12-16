@@ -2,7 +2,10 @@
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { robotaxi } from '../sf/fleet.mjs'
 
-const { cells, per, size: [width, height, depth] } = robotaxi(ROBOTAXI_SERVICES[0])
+const service = ROBOTAXI_SERVICES[0]
+const { name, cells, per, size: [width, height, depth] } = robotaxi(service)
+check(name === 'Jäger T-Pose' && service.id === 'paymo' && service.name === 'PayMo' &&
+  service.station.name === 'PayMo Station', 'the car has a model name and keeps its operator and station')
 const cellsPerMetre = per * 10
 const centre = Math.floor(depth / 2)
 const row = (metres) => Math.floor(metres * cellsPerMetre)

@@ -205,13 +205,13 @@ The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`
 | `polygon` | Marconi Polygon | 500 (180 km/h) | 150 | 1.25 | 0.48 | 620 | 0.30 | 0.70 |
 | `furia` | Toro Furia | 625 (225 km/h) | 165 | 1.45 | 0.56 | 380 | 1.00 | 0.05 |
 | `adler` | Adler V8 GT | 590 (212 km/h) | 150 | 1.40 | 0.55 | 440 | 0.80 | 0.15 |
-| `robotaxi` | PayMo (Waymo Ojai) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
+| `robotaxi` | Jäger T-Pose (PayMo) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
 | `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 | 0.00 | 0.50 |
 | `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 | 0.00 | 0.85 |
 
 Run `node scripts/fleet-factory.mjs` with the pinned city staged to compare the release, Valet, starter choices and shared catalog. The audit checks the hashes of the index, vehicle records and primary meshes against the pin and lists the current format for each target. The starter body column exposes borrowed cars. The fixed-lamp Furia 6.0 has its own row because it needs a different body from the older Furia. The format column describes asset coverage only. Inspect both packs in play before accepting a rebuild.
 
-The pinned release's drivable street cars are the Hoshi WRT, Marconi 3, Richter K3, Caliber Interceptor, Steiner 990 Turbo, Kensho Pious, Marconi Polygon, Toro Furia, Adler V8 GT and the PayMo robotaxi. The Kensho Rove is in the release too, but it is kept off the street and out of Valet for now (`EXCLUDED_STREET_CARS` in `kits/open-world/street/index.ts`, #935), so its `rove` row is unused. The `coupe`, `hatch`, `van` and `truck` rows are still in `HANDLING`, but their cars are retired from the release (`RETIRED` in `engine/sf/ship-cars.mjs`, #798), so no parked or traffic car uses them. The sports coupe that G summons is sculpted by the page (`engine/page/summon.ts`, `engine/page/car-sculpt.ts`), not taken from the release.
+The pinned release's drivable street cars are the Hoshi WRT, Marconi 3, Richter K3, Caliber Interceptor, Steiner 990 Turbo, Kensho Pious, Marconi Polygon, Toro Furia, Adler V8 GT and the Jäger T-Pose operated by PayMo. The Kensho Rove is in the release too, but it is kept off the street and out of Valet for now (`EXCLUDED_STREET_CARS` in `kits/open-world/street/index.ts`, #935), so its `rove` row is unused. The `coupe`, `hatch`, `van` and `truck` rows are still in `HANDLING`, but their cars are retired from the release (`RETIRED` in `engine/sf/ship-cars.mjs`, #798), so no parked or traffic car uses them. The sports coupe that G summons is sculpted by the page (`engine/page/summon.ts`, `engine/page/car-sculpt.ts`), not taken from the release.
 
 `HANDLING` also has a `bus` row, which nothing uses: buses and trolleybuses are driven by the street, not by a motor.
 

@@ -14,6 +14,7 @@ import { buildDeliveryScooter, defaultUpgrades, DELIVERY_SCOOTER_ID, DELIVERY_SC
 import { wasmEncodeRuns } from '../page/fine-core.ts'
 import { wornLooks } from '../page/hero-limits.mjs'
 import { carColors } from '../page/summon.ts'
+import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 
 export function parseValetFleetArgs(argv = process.argv.slice(2)) {
@@ -56,7 +57,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 
   for (const { id, path } of JSON.parse(readFileSync(join(opts.cars, 'index.json'))).cars) {
     const rec = JSON.parse(readFileSync(join(opts.cars, path)))
-    const { name, controls, size, motor, seats, eye, body, looks, detail, heroMesh, husk, powertrain } = rec
+    const { controls, size, motor, seats, eye, body, looks, detail, heroMesh, husk, powertrain } = rec
+    // Older city pins named the car after its operator.
+    const service = ROBOTAXI_SERVICES.find(s => s.id === id && s.name === rec.name)
+    const name = service?.vehicleName ?? rec.name
     // 'rove' is excluded from the game for now while unfinished.
     if (id === 'coupe' || id === 'rove' || controls !== 'drive') continue
     if (heroMesh || husk || hasHuskPack(id, opts.huskDirs)) {

@@ -73,6 +73,8 @@ export interface RobotaxiService {
   readonly id: string
   /** Display name shown in driving cues, UI, map descriptions, and dynamic bystander lines. */
   readonly name: string
+  /** Make and model of the car supplied to this operator. */
+  readonly vehicleName?: string
   /** Short uppercase badge painted onto both sliding doors of the Ojai. */
   readonly badge: string
   /** Base citywide share of traffic cars (0..1). */
@@ -162,6 +164,7 @@ function defaultFilmLines(brand: string): readonly string[] {
 }
 
 type ServiceSpec = Pick<RobotaxiService, 'id' | 'name' | 'livery' | 'share' | 'stationBoost' | 'stationGlow'> & {
+  vehicleName?: string
   badge?: string
   station: Omit<RobotaxiStationSpec, 'name' | 'gantryTitle' | 'depotTitle'>
 }
@@ -180,6 +183,7 @@ export function robotaxiService(spec: ServiceSpec): RobotaxiService {
 export const ROBOTAXI_SERVICES: readonly RobotaxiService[] = [robotaxiService({
   id: 'paymo',
   name: 'PayMo',
+  vehicleName: 'Jäger T-Pose',
   share: 0.18,
   stationBoost: 0.54,
   livery: {

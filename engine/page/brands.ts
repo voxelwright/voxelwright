@@ -1,5 +1,5 @@
 /** Fictional vehicle emblems shared by the page, the asset baker and Car Factory. */
-export const BRAND_IDS = ['adler', 'caliber', 'hoshi', 'kensho', 'marconi', 'richter', 'steiner', 'toro', 'valor'] as const
+export const BRAND_IDS = ['adler', 'caliber', 'hoshi', 'jager', 'kensho', 'marconi', 'richter', 'steiner', 'toro', 'valor'] as const
 export type BrandId = (typeof BRAND_IDS)[number]
 
 export interface CarBrand {
@@ -13,14 +13,14 @@ export interface CarBrand {
 const brandDir = new URL('../page/brands/', import.meta.url)
 const brands = new Map<string, CarBrand>(BRAND_IDS.map((id) => [id, {
   id,
-  name: id[0].toUpperCase() + id.slice(1),
+  name: id === 'jager' ? 'Jäger' : id[0].toUpperCase() + id.slice(1),
   iconUrl: new URL(`${id}-icon.webp`, brandDir).href,
   badgeUrl: new URL(`${id}-badge.webp`, brandDir).href,
 }]))
 
 const fleetAliases: ReadonlyMap<string, BrandId> = new Map([
   ['saloon', 'marconi'], ['polygon', 'marconi'], ['suv', 'richter'], ['patrol', 'caliber'],
-  ['pious', 'kensho'], ['furia', 'toro'],
+  ['pious', 'kensho'], ['furia', 'toro'], ['paymo', 'jager'],
 ])
 
 /** Maps fleet, Valet and vehicle library ids to their shipped emblems. */
@@ -32,7 +32,8 @@ export function brandForCar(id: string | null | undefined): CarBrand | null {
 
 /** Some live and saved vehicles carry only a display name. Match a whole brand word there. */
 export function brandForCarName(name: string): CarBrand | null {
-  return brands.get(name.trimStart().split(/\s+/, 1)[0].toLowerCase()) ?? null
+  const make = name.trimStart().split(/\s+/, 1)[0].toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+  return brands.get(make) ?? null
 }
 
 /** Street paint and service variants can change the display name without changing the make. */
