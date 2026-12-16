@@ -649,6 +649,66 @@ fn failed_retirement_keeps_the_cover_and_can_retry_without_losing_later_writes()
 }
 
 #[test]
+fn fallback_during_retirement_cannot_reapply_old_ground_to_new_distant_seeds() {
+    for resident in [false, true] {
+        for advance in 0..3 {
+            let mut s = Store::new(1 << 20);
+            let mut scratch = crate::Scratch::new();
+            let mut packet = vec![];
+            let y = 8192;
+            let key = |level| Key { y: y >> (6 + level), level, ..Key::default() };
+            if resident {
+                for level in 0..=5 {
+                    seed(&mut s, key(level), 0);
+                }
+            }
+            s.mutate(1, 7, &mut scratch, &[1, 1, 0, 1, y, 0, 0x2208], &mut packet).unwrap();
+            while !s.pending.is_empty() {
+                s.advance(1).unwrap();
+            }
+            s.retire(2, 7, &mut packet).unwrap();
+            for _ in 0..advance {
+                s.advance(1).unwrap();
+            }
+            s.invalidate_sources();
+            for levels in [3..=5, 0..=2] {
+                for level in levels.rev() {
+                    seed(&mut s, key(level), 0x3308);
+                }
+                while !s.pending.is_empty() {
+                    s.advance(1).unwrap();
+                }
+            }
+            for level in 0..=5 {
+                assert_eq!(get(&s, key(level), [0; 3]), 0x3308, "resident={resident} after {advance} slices at L{level}");
+            }
+            assert!(s.overlay.sectors.is_empty());
+        }
+    }
+}
+
+#[test]
+fn fallback_filters_each_brick_in_a_shared_job() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let l3 = Key { y: y >> 9, level: 3, ..Key::default() };
+    let row = |x| [1, 1, x, x + 1, y, 0, 0x2208];
+    s.mutate(1, 7, &mut scratch, &row(0), &mut packet).unwrap();
+    s.retire(2, 7, &mut packet).unwrap();
+    s.mutate(3, 0, &mut scratch, &row(32), &mut packet).unwrap();
+    assert_eq!(s.pending.len(), 1);
+    s.invalidate_sources();
+    seed(&mut s, l3, 0x3308);
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    assert_eq!(get(&s, l3, [0; 3]), 0x3308);
+    assert_eq!(get(&s, l3, [4, 0, 0]), 0x2208);
+}
+
+#[test]
 fn invalidating_makers_keeps_cold_edits_waiting_for_distant_levels() {
     let mut s = Store::new(1 << 20);
     let mut scratch = crate::Scratch::new();

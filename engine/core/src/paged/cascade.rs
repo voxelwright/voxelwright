@@ -228,6 +228,47 @@ impl Store {
         }
     }
 
+    // When the survey changes, a queued restoration belongs to the old
+    // ground. Only ancestors of extant L0 edits can override fresh seeds.
+    // Reconstruct ownership once at fallback, including jobs shared with
+    // permanent edits and cold bricks with no resident maker to retry them.
+    pub(super) fn retain_edit_filters(&mut self) {
+        if !self.overlay.live {
+            self.pending.clear();
+            return;
+        }
+        let mut owned = FastMap::<Key, Dirty>::default();
+        for (&key, blocks) in &self.overlay.sectors {
+            if key.level != 0 {
+                continue;
+            }
+            for &id in blocks.keys() {
+                let (mut child, mut brick) = (key, id);
+                while child.level < self.filter_to {
+                    brick = child.parent_brick(brick);
+                    child = child.parent();
+                    owned.entry(child).or_default().add(brick);
+                }
+            }
+        }
+        self.overlay.sectors.retain(|key, blocks| {
+            if key.level == 0 {
+                return true;
+            }
+            let Some(keep) = owned.get(key) else { return false };
+            blocks.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
+            !blocks.is_empty()
+        });
+        self.overlay.live = !self.overlay.sectors.is_empty();
+        self.pending.retain_mut(|job| {
+            let Some(keep) = owned.get(&job.key) else { return false };
+            for (word, mask) in job.dirty.0.iter_mut().zip(&keep.0) {
+                *word &= mask;
+            }
+            !job.dirty.empty()
+        });
+    }
+
     // A lost or invalidated source contributes one octant of its parent.
     // Other children must still get their pending reductions.
     pub(super) fn cancel_filters(&mut self, key: Key) -> bool {
