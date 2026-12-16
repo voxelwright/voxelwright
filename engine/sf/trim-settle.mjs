@@ -20,6 +20,18 @@ function texel({ width, height, data }, u, v) {
 }
 const alike = (a, b) => Math.abs((a >> 16) - (b >> 16)) <= 64 && Math.abs((a >> 8 & 255) - (b >> 8 & 255)) <= 64 && Math.abs((a & 255) - (b & 255)) <= 64
 
+/** The normal of a face, as long as twice its area. */
+function faceNormal(v, index, f) {
+  const [a, b, c] = [index[f] * F, index[f + 1] * F, index[f + 2] * F]
+  const e = [0, 1, 2].map((k) => v[b + k] - v[a + k]), g = [0, 1, 2].map((k) => v[c + k] - v[a + k])
+  return [e[1] * g[2] - e[2] * g[1], e[2] * g[0] - e[0] * g[2], e[0] * g[1] - e[1] * g[0]]
+}
+/** Whether a face has turned over 60 degrees between two sets of corners. Slivers count: a lamp's edge is made of them. */
+export function turnedOver(from, to, index, f) {
+  const m = faceNormal(from, index, f), n = faceNormal(to, index, f)
+  return m[0] * n[0] + m[1] * n[1] + m[2] * n[2] < 0.5 * Math.hypot(...m) * Math.hypot(...n)
+}
+
 /** Every face over every sample: `visit(sample, depth, part, face, b, c)`, depth in mm towards the viewer, b and c barycentric. */
 function scan(parts, [ax, ay, az, sign], { x0, y0, w, h }, visit) {
   parts.forEach((part, pi) => {
@@ -86,9 +98,19 @@ export function settleTrim(full, near) {
     }
     out.forEach((p, pi) => {
       if (p.name === 'outside') return
-      for (let i = 0; i < corners[pi].of.length; i++) for (let k = 0; k < 3; k++) {
-        const at = corners[pi].of[i] * 3 + k, v = i * F + k, from = near[pi].vertex[v], far = FAR / MM_PER_FINE
-        if (votes[pi][at]) p.vertex[v] = Math.max(from - far, Math.min(from + far, p.vertex[v] + move[pi][at] / votes[pi][at] / MM_PER_FINE))
+      const { of } = corners[pi], from = near[pi].vertex, last = p.vertex.slice(), far = FAR / MM_PER_FINE
+      for (let i = 0; i < of.length; i++) for (let k = 0; k < 3; k++) {
+        const at = of[i] * 3 + k, v = i * F + k
+        if (votes[pi][at]) p.vertex[v] = Math.max(from[v] - far, Math.min(from[v] + far, p.vertex[v] + move[pi][at] / votes[pi][at] / MM_PER_FINE))
+      }
+      // A step that would turn a face over is not taken. Holding its corners can turn a neighbour, so look again until none does.
+      for (let held = new Uint8Array(corners[pi].n), turned = true; turned;) {
+        turned = false
+        for (let f = 0; f < p.index.length; f += 3) {
+          if (!turnedOver(from, p.vertex, p.index, f)) continue
+          for (let k = 0; k < 3; k++) if (!held[of[p.index[f + k]]]) turned = held[of[p.index[f + k]]] = true
+        }
+        if (turned) for (let i = 0; i < of.length; i++) if (held[of[i]]) for (let k = 0; k < 3; k++) p.vertex[i * F + k] = last[i * F + k]
       }
     })
   }

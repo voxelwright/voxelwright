@@ -18,10 +18,19 @@ function area(v, a, b, c) {
 export function chartJumps(full, near) {
   const body = ({ parts }) => parts.find((p) => p.name === 'outside')
   const { vertex: v, index } = body(near), charts = vertexCharts(body(full), body(near)).near
+  // A corner that a door cut added is none of the full mesh's, so its faces are judged by scale: one that reaches into another
+  // chart takes far more of the atlas than its size on the car.
+  const scale = (corners) => Math.max(...[[0, 1], [1, 2], [2, 0]].map(([p, q]) => {
+    const a = corners[p] * F, b = corners[q] * F
+    return Math.hypot(v[a + 6] - v[b + 6], v[a + 7] - v[b + 7]) / Math.max(0.4, Math.hypot(v[a] - v[b], v[a + 1] - v[b + 1], v[a + 2] - v[b + 2]))
+  }))
+  const faceAt = (i) => [index[i], index[i + 1], index[i + 2]], scales = []
+  for (let i = 0; i < index.length; i += 3) scales.push(scale(faceAt(i)))
+  const usual = scales.slice().sort((a, b) => a - b)[scales.length >> 1]
   let faces = 0, cm2 = 0
   for (let i = 0; i < index.length; i += 3) {
-    const own = [0, 1, 2].map((k) => charts[index[i + k]]).filter((c) => c >= 0)
-    if (own.every((c) => c === own[0])) continue
+    const own = faceAt(i).map((c) => charts[c]), known = own.filter((c) => c >= 0)
+    if (known.every((c) => c === known[0]) && (known.length === 3 || scales[i / 3] < 4 * usual)) continue
     faces++
     cm2 += area(v, index[i], index[i + 1], index[i + 2])
   }
@@ -66,6 +75,7 @@ export function shadingDrift(full, near) {
     return { vertex, index, frame, part: parts.find((p) => p.name === 'outside') }
   }
   const a = body(full), b = body(near)
+  if (!a.part.normalMap !== !b.part.normalMap) return 1
   if (!b.part.normalMap) return 0
   const map = partNormals(b.part, 0), fine = partNormals(a.part, Math.max(map.width, map.height))
   if (fine.width !== map.width || fine.height !== map.height) throw new Error('the two packs need maps of one shape')
@@ -135,5 +145,6 @@ export function wrongColour(full, near, step = 2) {
     for (const g of ['trim', 'shell']) for (const k of [0, 1]) sum[g][k] += seen[g][k]
     views[name] = seen.trim.map((n) => n * step * step / 100)
   }
-  return { trim: sum.trim[0] / sum.trim[1], shell: sum.shell[0] / sum.shell[1], views }
+  const share = ([wrong, all]) => all ? wrong / all : 0
+  return { trim: share(sum.trim), shell: share(sum.shell), views }
 }

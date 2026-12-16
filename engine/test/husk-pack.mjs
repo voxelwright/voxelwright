@@ -19,7 +19,7 @@ import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../sf/husk-bindings.mjs'
 import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, normalsFromPng, packHusk, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { carryNormals } from '../sf/normal-carry.mjs'
-import { settleTrim } from '../sf/trim-settle.mjs'
+import { settleTrim, turnedOver } from '../sf/trim-settle.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16, writePng } from '../sf/detail.mjs'
 import { assertHoodJoints } from './lib/hood-joint.mjs'
@@ -793,6 +793,13 @@ const faceSet = (index) => {
   assert.ok(spanning(loose) > 10, `the old reduction spans charts (${spanning(loose)} faces)`)
   assert.equal(chartJumps(desk.levels[0], loose).faces, spanning(loose), 'the check that reads real packs finds the same faces')
   assert.equal(spanning(kept), 0, 'the guarded one does not')
+  // A corner the full mesh does not have, as a door cut makes, pulled across the atlas.
+  const torn = { parts: kept.parts.map((p) => p.name === 'outside' ? { ...p, vertex: p.vertex.slice() } : p) }
+  const skin = torn.parts.find((p) => p.name === 'outside'), corner = skin.index[0] * 9
+  skin.vertex[corner + 6] = skin.vertex[corner + 6] > 0.5 ? 0.001 : 0.999
+  assert.ok(chartJumps(desk.levels[0], torn).faces > 0, 'a torn corner of no chart is found')
+  const plain = { parts: desk.parts.filter((p) => p.name === 'outside'), levels: [{ parts: desk.levels[0].parts.filter((p) => p.name === 'outside') }] }
+  assert.deepEqual([wrongColour(plain, plain).trim, wrongColour(plain, plain).shell], [0, 0], 'a car with no trim of its own has none wrong')
   assert.equal(lostSwatches(desk.levels[0], loose).length, 1, 'the old reduction drops the badge')
   assert.deepEqual(lostSwatches(desk.levels[0], kept), [], 'the guarded one keeps it')
   ok(`the phone's nearest mesh: no face across charts and the 2 cm² badge kept; unguarded, ${spanning(loose)} faces span charts and the badge goes`)
@@ -816,7 +823,14 @@ const faceSet = (index) => {
   for (const [i, p] of [surround, lens].entries()) for (let k = 0; k < p.vertex.length; k++) assert.ok(Math.abs(p.vertex[k] - before[i + 1][k]) * 25 < 2.001, 'no corner moves over 2 mm')
   const still = settleTrim(car(0.1), car(0.1))
   assert.deepEqual(still.map((p) => p.vertex), car(0.1).map((p) => p.vertex), 'sheets in order stay where they are')
-  ok('a lamp surround that cut through its lens goes back behind it, the shell untouched')
+  // The risen surround with a lip 0.25 mm deep across its middle. Pushing the surround back past the lip's foot would turn the lip over.
+  const lipped = car(0.18), v = [...lipped[1].vertex], foot = v.length / 9, index = [...lipped[1].index]
+  for (let i = 0; i < 7; i++) v.push(0.17, ...v.slice((21 + i) * 9 + 1, (21 + i) * 9 + 9))
+  for (let i = 0; i < 6; i++) index.push(21 + i, 22 + i, foot + i, 22 + i, foot + i + 1, foot + i)
+  lipped[1] = { ...lipped[1], vertex: new Float32Array(v), index: new Uint32Array(index) }
+  const set = settleTrim(car(0.1), lipped)[1]
+  for (let f = 0; f < index.length; f += 3) assert.ok(!turnedOver(lipped[1].vertex, set.vertex, set.index, f), `settling turned face ${f / 3} over`)
+  ok('a lamp surround that cut through its lens goes back behind it, the shell untouched and no face turned over')
 }
 
 // ── The phone's nearest mesh reflects like the full one (#1818): the normal map is carried to the corners that are left ──
@@ -835,6 +849,27 @@ const faceSet = (index) => {
   const before = shadingDrift(desk, pack(packNormals(map))), carried = shadingDrift(desk, pack(packNormals(carryNormals(full, near, map))))
   assert.ok(before > 0.05, `the uncarried map turns panels (${(before * 100).toFixed(1)}%)`)
   assert.ok(carried < 0.01, `the carried map does not (${(carried * 100).toFixed(1)}%)`)
+  const bare = { ...pack(packNormals(map)), parts: [{ name: 'outside' }] }
+  assert.deepEqual([shadingDrift(desk, bare), shadingDrift(bare, desk), shadingDrift(bare, bare)], [1, 1, 0], 'a map only one pack has is a fault')
+  // Texels that no one face owns, on a map two texels wide.
+  const mesh = (faces) => {
+    const vertex = [], frame = []
+    for (const { uvs, turn = 0 } of faces) uvs.forEach(([u, w], i) => {
+      vertex.push(i === 1 ? 1 : 0, i === 2 ? 1 : 0, 0, 0, 0, 1, u, w, 0)
+      frame.push(Math.cos(turn), 0, -Math.sin(turn), 0, 1, 0, Math.sin(turn), 0, Math.cos(turn))
+    })
+    return { vertex: new Float32Array(vertex), index: Uint32Array.from({ length: faces.length * 3 }, (_, i) => i), frame: new Float32Array(frame) }
+  }
+  const two = { width: 2, height: 1, normals: new Float32Array([0, 0, 1, 0.6, 0, 0.8]) }
+  const left = [[0, 0], [0.5, 0], [0, 2]], dot = [[0.75, 0.5], [0.75, 0.5], [0.75, 0.5]]
+  const point = mesh([{ uvs: left }, { uvs: dot }])
+  assert.deepEqual(carryNormals(point, point, two).normals, two.normals, 'a face that reads one texel keeps it')
+  const shared = [0, 1].map((flip) => {
+    const turns = flip ? [0, 0.7] : [0.7, 0]
+    const at = (t) => mesh(t.map((turn, i) => ({ uvs: left.map(([u, w]) => [u, w + (i === flip ? 0 : 0.01)]), turn })))
+    return carryNormals(at([0, 0]), at(turns), two).normals
+  })
+  assert.deepEqual(shared[0], shared[1], 'where two faces need different values, their order does not decide')
   ok(`the phone's nearest mesh shades like the full one: ${(carried * 100).toFixed(2)}% of the body over 20° off, ${(before * 100).toFixed(1)}% with the map not carried`)
 }
 

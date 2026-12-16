@@ -51,7 +51,8 @@ export function vertexCharts(full, near) {
 
 /**
  * The unit surface normal each texel of `map` draws on `mesh` (`{ vertex, index, frame }`): 0 in no chart, NaN where faces of
- * the mesh overlap over 8 degrees apart, since no one value suits both. `owner` takes the chart of each texel, from `charts`.
+ * the mesh overlap over 8 degrees apart, since no one value suits both. `owner` takes the chart of each texel, from `charts`, or
+ * -2 where two charts share it.
  */
 export function surfaceNormals(mesh, { width, height, normals }, charts = null, owner = null) {
   const out = new Float32Array(width * height * 3), { frame } = mesh
@@ -70,7 +71,7 @@ export function surfaceNormals(mesh, { width, height, normals }, charts = null, 
     const drawn = out[o] !== 0 || out[o + 1] !== 0 || out[o + 2] !== 0
     if (drawn && !(out[o] * x + out[o + 1] * y + out[o + 2] * z > 0.99)) x = y = z = NaN
     out[o] = x; out[o + 1] = y; out[o + 2] = z
-    if (owner) owner[t] = charts[a]
+    if (owner) owner[t] = owner[t] === -1 || owner[t] === charts[a] ? charts[a] : -2
   })
   return out
 }
@@ -103,6 +104,7 @@ export function carryNormals(full, near, map) {
   for (let t = 0; t < size; t++) if (drawn[t] && surface[t * 3] === surface[t * 3] && known(t * 3)) rim.push(t)
   spread(rim, Infinity, (n, t) => drawn[n] && !known(n * 3) && (wants[n] < 0 || wants[n] === owner[t]), (n, t) => { owner[n] = owner[t]; surface.copyWithin(n * 3, t * 3, t * 3 + 3) })
   let face = -1, chart = -1, nx = 0, ny = 0, nz = 0
+  const written = new Uint8Array(size)
   eachTexel(near, width, height, (t, a, b, c, wa, wb, wc, i) => {
     const o = t * 3
     if (i !== face) {
@@ -127,9 +129,22 @@ export function carryNormals(full, near, map) {
     const w = (x * (f[7] * f[2] - f[8] * f[1]) + y * (f[8] * f[0] - f[6] * f[2]) + z * (f[6] * f[1] - f[7] * f[0])) / det
     const n = (x * (f[1] * f[5] - f[2] * f[4]) + y * (f[2] * f[3] - f[0] * f[5]) + z * (f[0] * f[4] - f[1] * f[3])) / det
     const l = Math.hypot(u, w, n)
-    if (!(l > 1e-9)) return
+    if (!(l > 1e-9) || written[t] === 2) return
+    // Two faces that need different values here: neither gets its own, so the order of the faces never shows.
+    if (written[t] && !((normals[o] * u + normals[o + 1] * w + normals[o + 2] * n) / l > 0.99)) {
+      written[t] = 2
+      for (let k = 0; k < 3; k++) normals[o + k] = map.normals[o + k]
+      return
+    }
+    written[t] = 1
     normals[o] = u / l; normals[o + 1] = w / l; normals[o + 2] = n / l
   })
+  // A face that takes everything from one texel covers no texel's centre, but that texel is drawn all the same.
+  const texel = (i) => Math.min(height - 1, Math.max(0, Math.floor(v[i * F + 7] * height))) * width + Math.min(width - 1, Math.max(0, Math.floor(v[i * F + 6] * width)))
+  for (let i = 0; i < near.index.length; i += 3) {
+    const t = texel(near.index[i])
+    if (t === texel(near.index[i + 1]) && t === texel(near.index[i + 2])) drawn[t] = 1
+  }
   const edge = []
   for (let t = 0; t < size; t++) if (drawn[t]) edge.push(t)
   spread(edge, GUTTER, (t) => !drawn[t], (n, t) => { drawn[n] = 1; normals.copyWithin(n * 3, t * 3, t * 3 + 3) })
