@@ -1,10 +1,12 @@
 // The full intro on the real streets. Run on a fast SF build with --dist <directory>.
 // The test supplies steering. The retry case also cancels a pending garage route.
 import { strict as assert } from 'node:assert'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
 import { assertStablePaint, assertStarterPaint } from '../../../engine/test/lib/car-inspection.mjs'
+import { assertHoodJoints } from '../../../engine/test/lib/hood-joint.mjs'
+import { decodeHuskPack } from '../../../engine/sf/husk-read.mjs'
 import { parseQualityTier } from '../../../engine/page/perf-mode.ts'
 import { plain } from '../../../engine/player/serve.mjs'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
@@ -37,11 +39,17 @@ page.on('console', m => {
 })
 page.on('pageerror', e => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
 const shot = async name => {
-  const inspect = (name === 'hoshi_wrt' || (name === 'valor_duelist' && !has('phone'))) && !has('landscape') && !has('quality') && !has('service') && !has('replay')
+  const ultraHoshi = name === 'hoshi_wrt' && !has('phone') && arg('quality', '') === 'ultra'
+  const inspect = (name === 'hoshi_wrt' || (name === 'valor_duelist' && !has('phone'))) &&
+    !has('landscape') && (!has('quality') || ultraHoshi) && !has('service') && !has('replay')
   if (!inspect && !has('shots')) return
   const png = await page.screenshot(has('shots') ? { path: join(out, name + '.png') } : {})
   if (inspect) {
     assertStarterPaint(png, name)
+    if (name === 'hoshi_wrt') {
+      const file = has('phone') ? 'hoshi_wrt.phone.bin' : 'hoshi_wrt.bin'
+      assertHoodJoints(decodeHuskPack(readFileSync(join(dist, 'sf/husk', file))))
+    }
     if (has('phone') || name !== 'hoshi_wrt') return
     let previous = png
     for (let i = 0; i < 3; i++) {
@@ -116,6 +124,7 @@ async function begin() {
   await wait(() => globalThis.engine?.bootGate?.failed || (globalThis.engine?.intro && !document.querySelector('#loading')),
     ['ultra', 'high'].includes(arg('quality', '')) ? 400_000 : 120_000)
   assert.equal(await page.evaluate(() => engine.bootGate?.failed), false, 'the opening must pass the startup checks')
+  console.log('Opening ready after', await page.evaluate(() => Math.round(performance.now())), 'ms')
   if (resume) {
     const gate = await page.evaluate(() => engine.bootGate)
     assert.ok(gate.ready && gate.dismissed && !gate.failed, 'resuming must wait for the boot gate before revealing the scene')

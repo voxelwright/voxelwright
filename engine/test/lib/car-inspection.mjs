@@ -80,3 +80,57 @@ export function assertStarterPaint(png, model = 'hoshi_wrt') {
   assert.ok(spread(seats) > 30 && median(sample(410, 273, 35, 50, 1)) > median(seats) + 20,
     'the windshield must show both the seats and a strip reflection')
 }
+
+// High quality, white strips, three-quarter workbench camera at 1600x900, yaw 0–3 degrees.
+// Follow the bright strip across the blue paint by its centre of light. A straight diagonal
+// has zero midpoint error even when the rig turns. A kink moves the centre off that line.
+export function assertStudioFinish(png, phone, checkTrim = false) {
+  const { width, height, data } = readPng(png)
+  assert.deepEqual([width, height], [1600, 900])
+  const green = (x, y) => data[(y * width + x) * 4 + 1]
+  const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)]
+  function strip(x0, y0, x1, y1, radius) {
+    const centres = []
+    for (let x = x0; x < x1; x++) {
+      const row = Math.round(y0 + (y1 - y0) * (x - x0) / (x1 - x0))
+      let weight = 0, sum = 0
+      for (let y = row - radius; y <= row + radius; y++) {
+        const highlight = Math.max(0, green(x, y) - 65)
+        weight += highlight
+        sum += highlight * y
+      }
+      assert.ok(weight > 0, `missing studio reflection at x=${x}`)
+      centres.push(sum / weight)
+    }
+    const error = centres.slice(10, -10).map((y, i) => Math.abs(y - (centres[i] + centres[i + 20]) / 2))
+    return median(error)
+  }
+  // A bad bake leaves a black island in exactly the same place on every frame.
+  // The temporal comparison cannot see it. Stay inside the uninterrupted blue door skin.
+  let dark = 0
+  for (let y = 438; y < 520; y++) for (let x = 590; x < 744; x++) {
+    if (data[(y * width + x) * 4 + 2] < 70) dark++
+  }
+  assert.ok(dark < 16, `dark holes in studio door paint (${dark} pixels)`)
+  const door = strip(596, 480, 750, 520, 12)
+  const fender = strip(870, 466, 960, 503, 19)
+  assert.ok(door < .5 && fender < 1, `rippled reflection, median deviation in pixels: door ${door}, fender ${fender}`)
+  const patch = (x, y, w, h) => median(Array.from({ length: w * h }, (_, i) => green(x + i % w, y + Math.floor(i / w))))
+  const contrast = patch(1337, 519, 25, 44) - patch(1294, 520, 34, 33)
+  assert.ok(contrast >= (phone ? 20 : 30), 'studio emblem lost against the grille')
+  if (checkTrim) {
+    // Inside the black inserts even on the smaller mesh. Allow isolated edge pixels,
+    // but no patch of body blue. The red side mark should fill at least a 4x4 area.
+    function count(x, y, w, h, channel) {
+      let pixels = 0
+      for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) {
+        if (data[(j * width + i) * 4 + channel] > green(i, j) + 24) pixels++
+      }
+      return pixels
+    }
+    const grille = count(1268, 521, 64, 31, 2), slats = count(1121, 632, 65, 20, 2)
+    const lamp = count(1010, 476, 20, 14, 2), mark = count(762, 505, 18, 9, 0)
+    assert.ok(Math.max(grille, slats, lamp) < 8 && mark >= 16,
+      `blue pixels in grille ${grille}, fog slats ${slats}, lamp ${lamp}, red pixels on side badge ${mark}`)
+  }
+}

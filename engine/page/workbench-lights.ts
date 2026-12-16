@@ -111,6 +111,8 @@ export function buildPresetState(id: StudioLightPresetId): StudioLightingState {
           t('ov-right', 'Overhead Right', 'overhead', [-32, 29, 22], [32, 29, 22], white, 3.8, 0.42),
           t('ov-front', 'Overhead Front', 'overhead', [32, 29, -22], [32, 29, 22], white, 3.6, 0.42),
           t('ov-rear', 'Overhead Rear', 'overhead', [-32, 29, -22], [-32, 29, 22], white, 3.6, 0.42),
+          // Light vertical brightwork below the hood. The ceiling strips graze the grille.
+          t('front-fill', 'Front Fill', 'arches', [52, 10, -29], [52, 10, 14], white, 4.2, 0.68),
           // Angled mid-height side reflection ribs placed behind the 3/4 camera (+z = 52..56) so crisp diagonal white LED
           // ribbons slice across the glossy side doors & fenders (Ref A) without ever crossing in front of the vehicle!
           t('side-refl-r1', 'Side Rib Right Lower', 'arches', [-22, 19, 54], [24, 9, 52], crispWhite, 4.4, 0.34),
