@@ -249,9 +249,11 @@ impl Confirmed {
     /// so subsequent local edits (such as `detach_region`, `release_brick_structure`, or `world_edit`)
     /// are never shadowed by stale earlier `paged_confirm` projections (#1777).
     /// Finer cells are tried in `s`, where `fill` puts a sector as it stands without what is confirmed here.
-    pub fn apply_edit(&mut self, edit: &crate::Edit, s: &mut Scratch, fill: impl FnMut(&mut Scratch, [i32; 3])) {
+    /// Returns the sectors that refused the edit: it must not be replayed in them.
+    #[must_use]
+    pub fn apply_edit(&mut self, edit: &crate::Edit, s: &mut Scratch, fill: impl FnMut(&mut Scratch, [i32; 3])) -> Vec<[i32; 3]> {
         if self.sectors.is_empty() {
-            return;
+            return Vec::new();
         }
         let mut set_box = |lo: [i32; 3], hi: [i32; 3], kind: Kind| {
             if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
@@ -329,7 +331,7 @@ impl Confirmed {
             }
             crate::Edit::Ball { centre, radius, kind } => {
                 if *radius <= 0 {
-                    return;
+                    return Vec::new();
                 }
                 let fill_k = crate::scratch::plain(*kind);
                 let reach = if fill_k == 0 {
@@ -400,12 +402,13 @@ impl Confirmed {
                     }
                 }
             }
-            crate::Edit::Fine(runs, shift) => self.apply_fine(runs, *shift, crate::bodies::reach(edit), s, fill),
+            crate::Edit::Fine(runs, shift) => return self.apply_fine(runs, *shift, crate::bodies::reach(edit), s, fill),
         }
+        Vec::new()
     }
 
-    /// Rows of finer cells, in each sector where they reach a projected brick. The sector's own scratch takes or
-    /// refuses them (`Scratch::sector_fine_runs`), holding all it holds, so its limits and rules are the ones here.
+    /// Rows of finer cells, in each sector held that they reach, projected brick or not. The sector's own scratch
+    /// takes or refuses them (`Scratch::sector_fine_runs`), holding all it holds, so its limits are the ones here.
     fn apply_fine(
         &mut self,
         runs: &[Run],
@@ -413,21 +416,23 @@ impl Confirmed {
         (lo, hi): ([i32; 3], [i32; 3]),
         s: &mut Scratch,
         mut fill: impl FnMut(&mut Scratch, [i32; 3]),
-    ) {
+    ) -> Vec<[i32; 3]> {
+        let mut refused = Vec::new();
         if !s.finer || !(2..=3).contains(&shift) || (0..3).any(|a| lo[a] >= hi[a]) {
-            return;
+            return refused;
         }
         for (&key, bricks) in &mut self.sectors {
             if (0..3).any(|a| key[a] < lo[a] >> 6 || key[a] > (hi[a] - 1) >> 6) {
                 continue;
             }
-            let mut reached = [0u64; 64];
+            let (mut any, mut reached) = (false, [0u64; 64]);
             for r in runs.iter().filter(|r| r.x0 < r.x1) {
                 let (y, z) = (r.y >> shift, r.z >> shift);
                 let (x0, x1) = ((r.x0 >> shift).max(key[0] * 64), ((r.x1 - 1) >> shift).min(key[0] * 64 + 63));
                 if y >> 6 != key[1] || z >> 6 != key[2] || x0 > x1 {
                     continue;
                 }
+                any = true;
                 for bx in (x0 & 63) >> 2..=(x1 & 63) >> 2 {
                     let id = brick_id([bx as usize, (y & 63) as usize >> 2, (z & 63) as usize >> 2]);
                     if bricks.contains_key(&id) {
@@ -435,7 +440,7 @@ impl Confirmed {
                     }
                 }
             }
-            if reached == [0; 64] {
+            if !any {
                 continue;
             }
             fill(s, key);
@@ -443,6 +448,7 @@ impl Confirmed {
                 mutation::load(&brick.cells.all(), &brick.fine, s, id);
             }
             if !s.sector_fine_runs(runs, shift) {
+                refused.push(key);
                 continue;
             }
             for (m, &mids) in reached.iter().enumerate() {
@@ -455,5 +461,6 @@ impl Confirmed {
                 }
             }
         }
+        refused
     }
 }

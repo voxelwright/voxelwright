@@ -1334,11 +1334,20 @@ fn addresses_no_slot_holds_read_as_air_and_release_nothing() {
     assert_eq!(s.arena.used, 0);
 }
 
-/// A local edit over confirmed cells, in a world of air.
-fn local(eye: &mut Confirmed, e: &Edit) {
+/// What a scratch holds, as a packet of its bricks that hold anything.
+fn told(key: Key, s: &crate::Scratch) -> Vec<u32> {
+    let (mut tree, mut patch) = (vec![], vec![]);
+    tree::encode_fine(&s.cells, &s.fine_of, &s.fine, &mut tree);
+    encode_sector(key, &tree, None, true, &mut patch).unwrap();
+    (patch[2], patch[3], patch[9]) = (1, 1, 0);
+    patch
+}
+
+/// A local edit over confirmed cells, in a world of air. Whether every sector took it.
+fn local(eye: &mut Confirmed, e: &Edit) -> bool {
     let mut s = crate::Scratch::new();
     s.finer = true;
-    eye.apply_edit(e, &mut s, |s, [x, y, z]| s.start(x, y, z, 0));
+    eye.apply_edit(e, &mut s, |s, [x, y, z]| s.start(x, y, z, 0)).is_empty()
 }
 
 /// A column of temporary support: projected cells that are not damage.
@@ -1485,15 +1494,11 @@ fn confirmed_cells_refuse_the_fine_edits_their_sector_refuses() {
                 truth.cells[i] = 0x2208;
             }
         }
-        let mut tree = vec![];
-        tree::encode_fine(&truth.cells, &truth.fine_of, &truth.fine, &mut tree);
-        let mut patch = vec![];
-        encode_sector(Key::default(), &tree, None, true, &mut patch).unwrap();
-        (patch[2], patch[3], patch[9]) = (1, 1, 0);
+        let patch = told(Key::default(), &truth);
         let mut eye = Confirmed::default();
         eye.accept(&patch, &vec![0; patch[10] as usize * 2]).unwrap();
         assert_eq!(truth.sector_fine_runs(&edit, 3), taken, "{what}");
-        local(&mut eye, &Edit::Fine(edit, 3));
+        assert_eq!(local(&mut eye, &Edit::Fine(edit, 3)), taken, "{what}");
         for (y, z, x) in (0..8).flat_map(|y| (0..64).flat_map(move |z| (0..64).map(move |x| (y, z, x)))) {
             assert_eq!(eye.get(x, y, z), Some(truth.cells[at(x as usize, y as usize, z as usize)]), "{what}: {x}, {y}, {z}");
         }
@@ -1523,5 +1528,44 @@ fn the_solver_takes_a_fine_edit_over_a_confirmed_cell_only_where_it_takes_one_el
             assert_eq!(told.ground.kind(x, y, 0), own.ground.kind(x, y, 0), "finer {finer}, cell {x}");
         }
         assert_eq!(told.ground.kind(0, y, 0), if finer { 0 } else { 0x2208 });
+    }
+}
+
+#[test]
+fn a_fine_edit_a_full_sector_refused_takes_none_of_its_room_from_the_next() {
+    use crate::scratch::FINE_BLOCKS;
+    // High in the air, so the confirmed cells and the edits are all there is.
+    let key = Key { y: 128, ..Key::default() };
+    let dot = |i: i32, y: i32, kind: Kind| Run { x0: i % 64 * 8, x1: i % 64 * 8 + 1, y: (8192 + y) * 8, z: i / 64 * 8, kind };
+    let mut truth = crate::Scratch::new();
+    truth.finer = true;
+    truth.start(0, key.y, 0, 0);
+    let full: Vec<_> = [0, 1, 2, 4].into_iter().flat_map(|y| (0..4096).map(move |i| dot(i, y, 0x0509))).collect();
+    assert_eq!(full.len(), FINE_BLOCKS);
+    assert!(truth.sector_fine_runs(&full, 3));
+    let patch = told(key, &truth);
+    let mut b = crate::bodies::Bodies::new();
+    b.ground.scratch.finer = true;
+    b.ground.confirm(&patch, &vec![0; patch[10] as usize * 2]).unwrap();
+    for (what, rows, taken) in [
+        ("over a confirmed brick and one that is not", vec![dot(0, 3, 0x0509), dot(0, 8, 0x0509)], false),
+        ("over no confirmed brick", vec![dot(9, 8, 0x0509)], false),
+        ("one for one, with the sector still full", vec![dot(0, 0, 0), dot(0, 3, 0x0509)], true),
+        ("into the brick that is not confirmed", vec![dot(1, 0, 0), dot(0, 8, 0x0509)], true),
+        ("and full again", vec![dot(5, 8, 0x0509)], false),
+        ("one for one between the two", vec![dot(0, 8, 0), dot(1, 0, 0x0509)], true),
+    ] {
+        assert_eq!(truth.sector_fine_runs(&rows, 3), taken, "{what}");
+        b.ground.push(Edit::Fine(rows, 3), false, None);
+        // As it stands, and made again from nothing but the edits and the confirmed cells.
+        for again in [false, true] {
+            if again {
+                b.ground.forget_all();
+            }
+            for (y, z, x) in (0..12).flat_map(|y| (0..2).flat_map(move |z| (0..12).map(move |x| (y, z, x)))) {
+                let want = truth.cells[at(x as usize, y as usize, z as usize)];
+                assert_eq!(b.ground.kind(x, 8192 + y, z), want, "{what}, again {again}: {x}, {y}, {z}");
+            }
+        }
     }
 }
