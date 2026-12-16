@@ -7,12 +7,12 @@ of the workshop's Studio. The build loads the podium settings before the Voxels.
 ```sh
 cd engine
 npm run core -- --release
-node podium/build.mjs --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json" --out dist-podium
+node podium/build.mjs --car "$cars/suv.json" --car "$cars/patrol.json" --car "$cars/bus.json" --out dist-podium
 ```
 
 `npm run core` builds both `page/core.wasm` and the page's Brotli decoder `page/brotli.wasm` (#1113); the build fails without either.
 
-Set `bakes` to the directory holding the workbench outputs, or pass their individual paths. The first car is the default. The opening screen prepares every model. The gear opens the v1 machined Vermilion configurator with the Model selector, shared curated Paint & Finish selector (family keys, 18 named shades a family, RESET to stock, and six finishes: Gloss, Metallic, Pearl, Satin, Matte, Brushed), metal toggle bats, and the seven Hardware Builds (`vw.hwBuild`); changing cars keeps the current scene, camera and radio.
+Set `cars` to the folder of car records in an SF release, or pass individual records with their sidecars beside them. The first car is the default. A full mesh car brings its desktop and phone packs and its wheel. The page downloads a car when it is picked, and the one on the stage stays until the next can be drawn (#1861). A bus or tram stands as the body a player drives. The gear opens the v1 machined Vermilion configurator with the Model selector, shared curated Paint & Finish selector (family keys, 18 named shades a family, RESET to stock, and six finishes: Gloss, Metallic, Pearl, Satin, Matte, Brushed), metal toggle bats, and the seven Hardware Builds (`vw.hwBuild`); changing cars keeps the current scene, camera and radio.
 
 The loading screen and configurator header show the selected car's metallic badge. The corner nameplate uses its flat icon. The build copies both sets of emblems beside its car files.
 
@@ -20,6 +20,6 @@ The loading screen and configurator header show the selected car's metallic badg
 current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium) says how the
 pieces fit, and `node test/podium.mjs` checks the build.
 
-On a WebGPU host, serve the built folder and run `node test/podium-visit.mjs <build-url>` from the engine directory. It holds the car mesh request during startup, cycles through the prepared lineup with car downloads blocked, checks the radio, then interrupts a car load to exercise recovery.
+On a WebGPU host, serve the built folder and run `node test/podium-visit.mjs <build-url>` from the engine directory. It holds the first car's mesh during startup, picks every model and checks that only that model is downloaded, makes several picks at once, fails one download, checks the radio, then interrupts the opening load to exercise recovery. Pass a folder after the URL to keep a picture of each car.
 
 Run `node test/podium-lamps.mjs '<build-url>?model=car%2F2%2Fpatrol.json'` with the Interceptor’s model URL to check the red and blue pulses on its paint and in the floor mirror on High.
