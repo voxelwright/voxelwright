@@ -841,7 +841,7 @@ test('context_json keeps the hardware and pacing facts of a report, and never th
       env: { ua: 'Mozilla/5.0 (Macintosh) SecretAgent/1.0', cores: 10 },
       settings: { graphics: 'high', scale: 0.62 },
       gpu: { vendor: 'apple', architecture: 'metal-3', device: '', description: 'Apple M2\n' },
-      governor: { role: 'performance', scale: 0.62, floor: 0.5, shed: 2 },
+      governor: { role: 'performance', scale: 0.62, floor: 0.5, shed: 2, pinned: true, pinnedReason: 'query-scale', ua: 'leak2' },
       targetFps: 60,
       resolution: { setup: 'auto', auto: true, autoDetected: true, detected: 'high', fixed: false, ua: 'leak' },
     },
@@ -850,12 +850,24 @@ test('context_json keeps the hardware and pacing facts of a report, and never th
   const raw = buildBoundedContextJson(meta, spatial, [])
   const parsed = JSON.parse(raw)
   assert.deepEqual(parsed.client.gpu, { vendor: 'apple', architecture: 'metal-3', description: 'Apple M2' })
-  assert.deepEqual(parsed.client.governor, { role: 'performance', scale: 0.62, floor: 0.5, shed: 2 })
+  assert.deepEqual(parsed.client.governor, { role: 'performance', scale: 0.62, floor: 0.5, shed: 2, pinned: true, pinnedReason: 'query-scale' })
   assert.equal(parsed.client.targetFps, 60)
   assert.deepEqual(parsed.client.resolution, { setup: 'auto', auto: true, autoDetected: true, detected: 'high', fixed: false })
   assert.equal(parsed.summary.anomaliesByKind.low_frame_rate, 1)
   assert.ok(!raw.includes('SecretAgent'), 'the user agent never reaches context_json')
   assert.ok(!raw.includes('leak'), 'only the named resolution keys are kept')
+})
+
+test('context_json keeps why the governor is pinned, bounded, and never a non-boolean pinned (#1664, #1879)', () => {
+  const spatial = { build: 'city-4@84578993fd23', release_sha: '02c622eb00f28811', tile: null, street: null, lat: null, lon: null }
+  const client = (governor) => JSON.parse(buildBoundedContextJson({ version: 1, sessionId: 's-pin', meta: { governor }, summary: {} }, spatial, [])).client.governor
+  assert.deepEqual(client({ role: 'off', scale: 0.67, floor: 0.67, shed: 0, pinned: true, pinnedReason: 'saved-scale' }),
+    { role: 'off', scale: 0.67, floor: 0.67, shed: 0, pinned: true, pinnedReason: 'saved-scale' })
+  assert.deepEqual(client({ role: 'performance', scale: 0.9, floor: 0.5, shed: 1, pinned: false, pinnedReason: null }),
+    { role: 'performance', scale: 0.9, floor: 0.5, shed: 1, pinned: false })
+  const hostile = client({ role: 'off', scale: 1, floor: 1, shed: 0, pinned: 'yes', pinnedReason: `dynamic-off\n${'x'.repeat(200)}<script>` })
+  assert.equal(hostile.pinned, undefined)
+  assert.ok(hostile.pinnedReason.length <= 24 && !hostile.pinnedReason.includes('\n') && !hostile.pinnedReason.includes('<'), `pinnedReason stays short plain text: ${hostile.pinnedReason}`)
 })
 
 test('context_json preserves sanitized per-pass gpuPassMs timings within 8 KiB (#1596)', () => {

@@ -24,7 +24,7 @@ import {
   type OverlayTemporal,
   type View,
 } from '../../../../../engine/page/march.ts'
-import { parsePhase6GiQuery, qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
+import { parsePhase6GiQuery } from '../../../../../engine/page/perf-mode.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { DEFAULT_ATMOSPHERE } from '../../../../../engine/page/sky-lut.ts'
 import { BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, STYLE_C_SKY_CONTROLS, type ResolvedSkyExposures } from '../../../../../engine/page/style.ts'
@@ -78,7 +78,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getLost,
     getActiveFeatures,
     getActiveSpec,
-    getBudgetTier,
     getUpscaleMode,
     getTaaEnabled,
     getTaaPass,
@@ -858,8 +857,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
 
       const activeFeatures = getActiveFeatures()
-      const activeSpec = getActiveSpec?.() ?? qualitySpecFor(activeFeatures.fastShade ? 'min' : activeFeatures.gi ? 'high' : 'med', phone)
-      const budgetTier = getBudgetTier()
+      const activeSpec = getActiveSpec()
       const marineRef = getMarine()
       const dynShadows = getDynShadows()
       const skyLut = getSkyLut()
@@ -907,7 +905,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (!indoors && !podiumDarkroom && froxelFogEnabled && !getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
       const giOverride = getGiOverride()
-      const giWanted = giOverride !== null ? giOverride : (phone ? (activeFeatures.gi && !activeFeatures.fastShade && activeSpec.gi) : (activeFeatures.gi && !activeFeatures.fastShade))
+      // The profile owns the tier defaults (`qualityProfileFor`, #1664); only the runtime override is applied here.
+      const giWanted = giOverride ?? activeSpec.gi
       // Quality steps `giFarLean`, `lightsBudget`, `restirOff`, `giOff` (res-governor.ts): the lighting budget this frame draws with.
       lightStepsScratch.giFarLean = shedding('giFarLean')
       lightStepsScratch.lightsBudget = shedding('lightsBudget')
@@ -929,9 +928,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const lampPhases = getLampPhaseOverride() ?? patrolPulseMask(seconds)
       updateLocalLights(v, lampPhases)
       const restirOverride = getRestirOverride()
-      const restirWanted = restirOverride !== null
-        ? restirOverride
-        : (giWanted && (phone ? activeSpec.restir : (activeFeatures.gi === activeSpec.gi ? activeSpec.restir : true)) && budgetTier !== 'xr')
+      const restirWanted = restirOverride ?? (giWanted && activeSpec.restir)
       const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && lit.restir && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) state.restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || state.clusterHadLights)) {

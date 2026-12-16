@@ -554,7 +554,7 @@ console.log('6. recorder.ts: report picks from the drawn frame; crash box writes
 // and every report carries the adapter, the governor, the target and the resolution setup.
 console.log('7. recorder.ts: low_frame_rate for a session held under its target; hardware and pacing facts in every report')
 {
-  const governor = { role: 'performance', scale: 0.62, floor: 0.5, shed: 2 }
+  const governor = { role: 'performance', scale: 0.62, floor: 0.5, shed: 2, pinned: true, pinnedReason: 'saved-scale' }
   const resolution = { setup: 'auto', auto: true, autoDetected: true, detected: 'high', fixed: false }
   const make = ({ targetFps, paused = false } = {}) => {
     const flags = { paused }
@@ -685,8 +685,8 @@ console.log('7. recorder.ts: low_frame_rate for a session held under its target;
     const m = snap.meta
     check(m.gpu?.vendor === 'apple' && m.gpu?.description === 'Apple M2' && m.gpu?.limits === undefined,
       `a report's meta carries the adapter's vendor, architecture, device and description only (${JSON.stringify(m.gpu)})`)
-    check(m.governor?.role === 'performance' && m.governor?.scale === 0.62 && m.governor?.floor === 0.5 && m.governor?.shed === 2,
-      `a report's meta carries the governor (${JSON.stringify(m.governor)})`)
+    check(m.governor?.role === 'performance' && m.governor?.scale === 0.62 && m.governor?.floor === 0.5 && m.governor?.shed === 2 && m.governor?.pinned === true && m.governor?.pinnedReason === 'saved-scale',
+      `a report's meta carries the governor and why its scale is pinned (#1879) (${JSON.stringify(m.governor)})`)
     check(m.targetFps === 60, `a report's meta carries the target frame rate (${m.targetFps})`)
     check(m.resolution?.setup === 'auto' && m.resolution?.detected === 'high' && m.resolution?.fixed === false && Object.keys(m.resolution ?? {}).length === 5,
       `a report's meta carries the resolution setup, trimmed to five keys (${JSON.stringify(m.resolution)})`)

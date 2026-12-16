@@ -98,7 +98,6 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     phone,
     stageWorkbench,
     hasCompute,
-    budgetTier,
     giParam,
     restirParam,
     getPodiumActive,
@@ -235,25 +234,15 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
         ? ensureFroxelFog()
         : undefined))
     }
-    const activeFeatures = deps.getActiveFeatures()
-    const activeSpecNow = qualitySpecFor(deps.getActiveTier(), phone)
-    const wantGiNow = activeFeatures.gi && !activeFeatures.fastShade && (!phone || activeSpecNow.gi)
-    if ((ctrl.giOverride ?? wantGiNow) && !ctrl.giPass && hasCompute && giParam !== '0') {
-      slices.push(() => {
-        const feats = deps.getActiveFeatures()
-        const sp = qualitySpecFor(deps.getActiveTier(), phone)
-        const giNow = feats.gi && !feats.fastShade && (!phone || sp.gi)
-        return (ctrl.giOverride ?? giNow) && !ctrl.giPass && hasCompute && giParam !== '0' ? ensureGiPass() : undefined
-      })
+    // The live profile owns GI and ReSTIR defaults (`qualityProfileFor`, #1664); only the runtime override and the
+    // `?gi=0` / `?restir=0` switches are applied here, as they are where the passes are dispatched.
+    const wantGiNow = () => hasCompute && giParam !== '0' && (ctrl.giOverride ?? deps.getActiveSpec().gi)
+    const wantRestirNow = () => hasCompute && restirParam !== '0' && (ctrl.restirOverride ?? (wantGiNow() && deps.getActiveSpec().restir))
+    if (wantGiNow() && !ctrl.giPass) {
+      slices.push(() => (wantGiNow() && !ctrl.giPass ? ensureGiPass() : undefined))
     }
-    if ((ctrl.restirOverride ?? (wantGiNow && (!phone || activeSpecNow.restir) && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
-      slices.push(() => {
-        const feats = deps.getActiveFeatures()
-        const sp = qualitySpecFor(deps.getActiveTier(), phone)
-        const giNow = feats.gi && !feats.fastShade && (!phone || sp.gi)
-        const restirNow = giNow && (phone ? sp.restir : (feats.gi === sp.gi ? sp.restir : true))
-        return (ctrl.restirOverride ?? (restirNow && budgetTier !== 'xr')) && !ctrl.restirPass && hasCompute && restirParam !== '0' ? ensureRestirPass() : undefined
-      })
+    if (wantRestirNow() && !ctrl.restirPass) {
+      slices.push(() => (wantRestirNow() && !ctrl.restirPass ? ensureRestirPass() : undefined))
     }
     const pushInitialOverlay = (key: string, present: boolean, fn: () => unknown) => {
       if (!includeFirst5m && !present) return

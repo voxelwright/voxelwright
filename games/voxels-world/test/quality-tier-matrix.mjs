@@ -42,6 +42,7 @@ const {
   TRACK_C_KNOB_NAMES,
   environmentEffects, environmentLimits,
   qualityFeaturesOf,
+  qualityProfileFor,
   qualitySpecFor,
 } = await import('../../../engine/page/perf-mode.ts')
 const { BUDGETS, setBudgetTier } = await import('../../../engine/page/bay.ts')
@@ -763,8 +764,27 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
   }
 
   const bootSrc = readPage('main/boot.ts')
-  assert.match(bootSrc, /const gtaoFromFeatures\s*=[^\n]*bootSpec\.gtao/, 'boot.ts derives gtaoFromFeatures from bootSpec.gtao')
-  assert.match(bootSrc, /const sparseVisAlloc\s*=\s*bootSpec\.sparseVis/, 'boot.ts derives sparseVisAlloc from bootSpec.sparseVis (honoring phone sparseVis=true)')
+  // One owner (#1664): boot allocates what `qualityProfileFor` says and re-derives none of it.
+  assert.match(bootSrc, /const bootProfile\s*=\s*qualityProfileFor\(bootTier, bootFeatures,/, 'boot.ts resolves the boot profile once')
+  for (const [alloc, field] of [['giAlloc', 'gi'], ['restirAlloc', 'restir'], ['gtaoAlloc', 'gtao'], ['sparseVisAlloc', 'sparseVis'], ['splitReflAlloc', 'splitRefl'],
+    ['bootFastShade', 'fastShade'], ['bootAutotile', 'autotile'], ['dynShadowsAsked', 'dynShadows'], ['volCloudsAsked', 'volClouds'], ['froxelFogAsked', 'froxelFog']]) {
+    assert.match(bootSrc, new RegExp(`const ${alloc}\\s*=\\s*bootProfile\\.${field}\\b`), `boot.ts takes ${alloc} from bootProfile.${field}`)
+  }
+  assert.doesNotMatch(bootSrc, /const (bootGi|bootRestir|gtaoFromFeatures|bootVolForced)\b/, 'boot.ts keeps no second copy of the GI, ReSTIR, GTAO or volumetric defaults')
+  for (const f of ['main/pipeline-warmup.ts', 'main/pipeline-prewarm.ts', 'main/lazy-passes.ts', 'main/frame-scene.ts']) {
+    const src = readPage(f)
+    assert.doesNotMatch(src, /\(phone\s*\?\s*[\w.]*spec[\w.]*\.restir\b|\(!phone \|\| [\w.]*[sS]pec\w*\.(restir|gi)\)|features\.gi === spec\.gi|activeFeatures\.gi === activeSpec\.gi/i,
+      `${f} does not re-derive the phone or tier GI/ReSTIR default; it reads the live QualityProfile`)
+  }
+
+  // GI's runtime override is applied by its consumers (`giOverride ?? profile.gi`), never baked into the live profile: a
+  // profile built while GI was forced off would keep ReSTIR off after GI is turned back on (#1664).
+  const settingsSrc = readPage('main/graphics-settings.ts')
+  const profileForSrc = settingsSrc.slice(settingsSrc.indexOf('const profileFor ='), settingsSrc.indexOf('const probeSizeAsked'))
+  assert.match(profileForSrc, /restirOverride: getRestirOverride\(\)/, 'the live profile carries the ReSTIR override')
+  assert.doesNotMatch(profileForSrc, /giOverride/, 'the live profile does not bake in the GI override')
+  assert.equal(qualityProfileFor('ultra', undefined, { giOverride: false }).restir, false, 'a profile built with GI forced off has no ReSTIR')
+  assert.equal(qualityProfileFor('ultra').restir, true, 'the same tier without the override keeps ReSTIR')
 
   const sceneSrc = readPage('main/frame-scene.ts')
   assert.match(sceneSrc, /const contactShadowsActive\s*=[^\n]*activeSpec\.contactShadows/,

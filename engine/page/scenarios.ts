@@ -239,6 +239,8 @@ export interface ScenariosApi {
   setup(name: string, opts?: { seed?: number }): Promise<ScenarioSetupResult>
   capture(): ScenarioState | null
   restore(state: ScenarioState): Promise<{ ok: boolean; vehicles: number; edits: number; fires: number; restoreMs: number }>
+  /** The step a running `setup` is on (or was on when it stopped): what a run that never finished was waiting for. */
+  readonly stage: string
 }
 
 export function mulberry32(seed: number): () => number {
@@ -360,8 +362,32 @@ function samplePolyline(
   return { x: last[0], y: last[1], z: last[2], dx: 1, dz: 0, heading: 0 }
 }
 
-export function createScenarios(e: ScenarioEngine): ScenariosApi {
+/** How long one load a scenario waits on (a car delivered, a body spawned) may take before the scenario calls it stuck. */
+export const SCENARIO_STALL_MS = 25_000
+
+export function createScenarios(e: ScenarioEngine, options: { stallMs?: number } = {}): ScenariosApi {
+  const stallMs = options.stallMs ?? SCENARIO_STALL_MS
   let lastState: ScenarioState | null = null
+  /** The step `setup` is on: read from outside when a run never comes back (test/scenarios.mjs `setupScenario`). */
+  let stage = 'idle'
+  /** Steps that ran out of time this setup and fell back, in order (#1664). */
+  let stalls: string[] = []
+  /**
+   * Waits for `work`, but no longer than `stallMs`: past that the step is recorded in `stalls` and `fallback` is
+   * returned, so a load that never settles (a car mesh, a spawn answer) is named and routed around instead of
+   * holding the whole run for ever. A rejection is the caller's, as ever.
+   */
+  const within = async <T>(at: string, work: Promise<T>, fallback: T, onLate?: (value: T) => void): Promise<T> => {
+    stage = at
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let gaveUp = false
+    const late = new Promise<T>((resolve) => {
+      timer = setTimeout(() => { gaveUp = true; stalls.push(at); resolve(fallback) }, stallMs)
+    })
+    // What arrives after the step was given up on is the caller's to dispose of (a car nobody tracks).
+    if (onLate) work.then((value) => { if (gaveUp) onLate(value) }, () => {})
+    try { return await Promise.race([work, late]) } finally { clearTimeout(timer) }
+  }
   const trackedVehicles: Array<{
     thing: { id: number; alive: boolean; motor: { front: number } }
     role: ScenarioVehicleState['role']
@@ -435,9 +461,12 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
     impacts?: ScenarioImpact[]
     burning?: boolean
     waitFine?: boolean
+    /** Give up on the spawn after `stallMs` (the night police chase); other scenarios wait as long as it takes. */
+    bounded?: boolean
   }) => {
     const rx = Math.round(opts.x), ry = Math.round(opts.y), rz = Math.round(opts.z)
-    const car = await e.alive.spawn(e.fineCar([rx, ry, rz]))
+    const spawning = e.alive.spawn(e.fineCar([rx, ry, rz]))
+    const car = opts.bounded ? await within('spawn-car', spawning, null, (late) => { if (late?.alive) e.alive.vanish(late) }) : await spawning
     if (!car?.alive) return null
     const rot = opts.rot ?? headingQuat(car.motor.front, opts.heading ?? 0, opts.pitch ?? 0, opts.roll ?? 0)
     e.alive.place(car, [rx, ry + 3, rz], rot)
@@ -1167,6 +1196,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
     if (e.street) e.street.rng = (seed * 2654435761) >>> 0 || 1
 
     const ox = 525394, oz = 675499
+    stage = 'warm-location'
     await warmLocation(ox / 10, oz / 10, { wantRoads: true })
 
     const marketDir: [number, number] = [0.71, -0.70]
@@ -1179,6 +1209,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
     const heading = Math.atan2(dz, dx)
 
     // Stage 4 traffic cars ahead along Market St at 80–250 m.
+    stage = 'traffic'
     let trafficSpawned = 0
     for (let i = 0; i < 4; i++) {
       const ahead = 800 + i * 520 + Math.round((rng() - 0.5) * 90)
@@ -1194,6 +1225,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
         heading: heading + (rng() - 0.5) * 0.05,
         role: 'traffic',
         waitFine: i === 0,
+        bounded: true,
       })
       if (car?.alive) trafficSpawned++
     }
@@ -1210,11 +1242,13 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
 
     // Summon the heavy Polygon hero car to exercise mesh decode/VRAM, falling back to coupe if unavailable.
     let summonedModel = 'coupe'
+    stage = 'summon-polygon'
     let playerCar = typeof e.carSummon?.summon === 'function'
-      ? await e.carSummon.summon({ model: 'polygon', color: 'Red' }).catch(() => null)
+      ? await within('summon-polygon', e.carSummon.summon({ model: 'polygon', color: 'Red' }).catch(() => null), null, (late) => { if (late?.alive) e.alive.vanish(late) })
       : null
     if (playerCar?.alive) {
       summonedModel = 'polygon'
+      stage = 'wait-fine-look'
       await waitForFineLook(playerCar, 5000)
       e.alive.place(playerCar, [px, py + 5, pz], headingQuat(playerCar.motor.front, heading))
       trackedVehicles.push({ thing: playerCar, role: 'player', impacts: [], burning: false })
@@ -1226,10 +1260,15 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
         heading,
         role: 'player',
         waitFine: true,
+        bounded: true,
       })
     }
 
+    if (!playerCar?.alive) {
+      throw new Error(`night-police-chase: no player car was made (stuck at ${stage}${stalls.length ? `; ran out of time: ${stalls.join(', ')}` : ''})`)
+    }
     const launchVel: [number, number, number] = [dx * 390, 0, dz * 390]
+    stage = 'mount-and-launch'
     if (playerCar?.alive) {
       await pause(220)
       e.alive.mount(playerCar)
@@ -1239,6 +1278,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
       if (rec) rec.vel = launchVel
     }
 
+    stage = 'police'
     // Start 4-star police pursuit immediately once mounted on Market St.
     e.police?.setWanted?.(4)
 
@@ -1250,6 +1290,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
         location: spec.location,
         vehicle: summonedModel,
         trafficSpawned,
+        stalls: [...stalls],
         wantedStars: e.police?.stars ?? 0,
         launchKmh: 140,
         hour: e.hour,
@@ -1331,6 +1372,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
   return {
     names: SCENARIO_NAMES,
     specs: SCENARIO_SPECS,
+    get stage() { return stage },
 
     async setup(rawName: string, opts: { seed?: number } = {}): Promise<ScenarioSetupResult> {
       const name = rawName.trim() as ScenarioName
@@ -1340,6 +1382,8 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
       }
       const seed = Number.isFinite(opts.seed) ? Math.floor(opts.seed!) : 1
       const began = performance.now()
+      stalls = []
+      stage = 'clear-scene'
       await clearScene()
 
       let out: { state: ScenarioState; meta: Record<string, unknown> }
@@ -1369,6 +1413,7 @@ export function createScenarios(e: ScenarioEngine): ScenariosApi {
           out = await setupNightPoliceChase(seed)
           break
       }
+      stage = 'done'
 
       const setupMs = Math.round(performance.now() - began)
       return { ok: true, name, location: spec.location, seed, setupMs, state: out.state, meta: out.meta }

@@ -26,11 +26,9 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
     phone,
     stageWorkbench,
     hasCompute,
-    budgetTier,
     giParam,
     restirParam,
     getPodiumActive,
-    bootSpec,
     earlyEye,
     earlyYaw,
     earlyPitch,
@@ -266,7 +264,6 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
     if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
       const bootTierNow = deps.getActiveTier()
       const bootFeatsNow = deps.getActiveFeatures()
-      const wantGiBoot = bootFeatsNow.gi && !bootFeatsNow.fastShade
       const initUpscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
       // Schedule lightweight boot/first5m passes BEFORE `march-secondary` so clustered lights, furniture,
       // paged compute pipelines, sky-lut, and TAA complete immediately in the open compile slot instead of
@@ -336,10 +333,12 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
           )
         }
       }
-      if ((ctrl.giOverride ?? (wantGiBoot && (!phone || bootSpec.gi))) && !ctrl.giPass && hasCompute && giParam !== '0') {
+      // `qualityProfileFor` owns the GI and ReSTIR defaults (#1664); the runtime override and `?gi=0` / `?restir=0` still win.
+      const profileNow = deps.getActiveSpec()
+      if ((ctrl.giOverride ?? profileNow.gi) && !ctrl.giPass && hasCompute && giParam !== '0') {
         first5mTasks.push({ id: 'gi', warmPhase: 'first5m', minTier: 'high', run: () => ensureGiPass() })
       }
-      if ((ctrl.restirOverride ?? (wantGiBoot && budgetTier !== 'xr' && (!phone || bootSpec.restir))) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
+      if ((ctrl.restirOverride ?? ((ctrl.giOverride ?? profileNow.gi) && profileNow.restir)) && !ctrl.restirPass && hasCompute && restirParam !== '0') {
         first5mTasks.push({ id: 'restir', warmPhase: 'first5m', minTier: 'high', run: () => ensureRestirPass() })
       }
       first5mTasks.push({

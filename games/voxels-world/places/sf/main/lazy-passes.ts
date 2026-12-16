@@ -420,21 +420,15 @@ export function createLazyPasses(context: LazyPassesContext) {
     void volClouds.ensure()
   }
 
-  const wantGiFeature = () => {
-    const features = deps.getActiveFeatures()
-    const spec = tierSpec()
-    return phone ? (features.gi && !features.fastShade && spec.gi) : (features.gi && !features.fastShade)
-  }
+  // `qualityProfileFor` owns the GI and ReSTIR defaults (#1664): the live profile already folds in tier, features,
+  // phone and XR limits. The runtime override and the `?gi=0` / `?restir=0` switches are applied where the pass is made.
   const wantGi = () => {
     if (!hasCompute || deps.giParam === '0') return false
-    return ctrl().giOverride ?? wantGiFeature()
+    return ctrl().giOverride ?? deps.getActiveSpec().gi
   }
   const wantRestir = () => {
     if (!hasCompute || deps.restirParam === '0' || deps.getActiveFeatures().fastShade) return false
-    const features = deps.getActiveFeatures()
-    const spec = tierSpec()
-    const restirFeature = wantGi() && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
-    return ctrl().restirOverride ?? (restirFeature && deps.budgetTier !== 'xr')
+    return ctrl().restirOverride ?? (wantGi() && deps.getActiveSpec().restir)
   }
 
   const gi = own('gi', {
