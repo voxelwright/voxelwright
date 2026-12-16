@@ -22,7 +22,7 @@ import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme } from './looks
 import { makeSunBind0, tendSunTiles } from './march/sun-tiles.ts'
 import { colours, lightsNow, wrap2048 } from './march/globals.ts'
 import { DEPTH } from '../probe/gpu.ts'
-import { once, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
+import { createPickTarget, once, pickedHit, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
 import { restirOcclusionWgsl } from './march-trace.ts'
 import { warmSdfClay, createMarchDecalSystem } from './march/overlays.ts'
 import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
@@ -398,12 +398,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.moon = WHOLE_MOON
   colours(st)
 
-  // One pixel to ask what is under a point (always 4-byte rgba8unorm for exact integer bit-packing readback).
+  // One pixel to ask what is under a point: rgba8unorm where a pick must be drawn (no compute), and room to read one
+  // texel of both visibility textures where it is traced.
   st.pickFormat = 'rgba8unorm'
   st.pointTexture = st.device.createTexture({ size: [1, 1], format: st.pickFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
   st.pointDepthTex = st.device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
   st.point = { color: st.pointTexture.createView(), depth: st.pointDepthTex.createView(), size: [1, 1], format: st.pickFormat }
-  st.pointRead = st.device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  st.pointRead = st.device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  const pickTarget = st.hasCompute ? createPickTarget(st) : null
   let picking: Promise<unknown> = Promise.resolve()
 
 
@@ -458,7 +460,11 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const i = (144 + MAX_LEVELS * 128 + 128) / 4 + 12
       return [st.f[i], st.f[i + 1], st.f[i + 2]]
     },
-    light(sun, isDay, isLow, isDirect = 1) {
+    light(light, isDay, isLow, isDirect = 1) {
+      // A ray exactly along an axis divides by zero in the march (reflRayAt guards its own the same way): the sun maps
+      // stop inside the first cells they meet and nothing throws a shadow. So the light is kept 0.006 degrees off it.
+      const away = 1e-4 * Math.hypot(light[0], light[1], light[2])
+      const sun = light.map((c) => Math.abs(c) < away ? (c < 0 ? -away : away) : c) as [number, number, number]
       if (Math.abs(isDay - st.day) > 0.08 || Math.abs(isLow - st.low) > 0.08 || Math.hypot(sun[0] - st.sunMaps.s[0], sun[1] - st.sunMaps.s[1], sun[2] - st.sunMaps.s[2]) > 0.05) {
         st.reflNeedsReset = true
       }
@@ -487,7 +493,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set neonGain(v: number) { st.neonGain = Number.isFinite(v) ? Math.max(0, Math.min(3, v)) : 1 },
     screen: st.screen,
     pick(view, plain = false) {
-      const next = picking.then(() => once(st, view, plain))
+      const next = picking.then(() => once(st, pickTarget, view, plain))
       picking = next.catch(() => {})
       return next
     },
@@ -876,9 +882,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     async pickDrawn(u, v) {
       const hit = await st.self.pickVis0(u, v)
-      // The same words the readback shade packs (march-shade.ts `g.flags & 16u`): material is kind's low four bits, colour its high byte.
-      const material = hit && hit.hitT >= 0 ? hit.kind & 15 : 0
-      return hit && material ? { t: hit.hitT / st.fineScale, material, colour: (hit.kind >> 8) & 255 } : null
+      return hit && pickedHit(st, hit.kind, hit.hitT)
     },
     setHoverHighlight(hit) {
       if (hit) {
@@ -939,7 +943,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     get dynamicSbv() { return st.extDynamicSbv ?? st.ownedDynamicSbv },
     async ensureDynamicSbv(opts) {
-      if (!st.world.options.pagedCore || st.marchDestroyed) return null
+      if (st.marchDestroyed) return null
       const existing = st.extDynamicSbv ?? st.ownedDynamicSbv
       if (existing) {
         await existing.warm()
@@ -1087,7 +1091,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     draw(encoder, to, rawView, flags, time, timing, only, starts, extra) { return drawMarch(st, encoder, to, rawView, flags, time, timing, only, starts, extra) },
     renderGraphStats() { return st.marchGraph.stats() },
     releaseScreenTargets() { return releaseScreenTargets(st) },
-    destroy() { return destroyMarcher(st) },
+    destroy() { destroyMarcher(st); pickTarget?.destroy() },
     get envProbeStats() { return (st.pendingEnvProbe ?? st.envProbe)?.stats ?? null },
     // Under ?style=c also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
     // Without the switch this call is main's: the probe only.

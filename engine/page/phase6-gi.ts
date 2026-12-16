@@ -83,7 +83,6 @@ export interface Phase6GiStats {
 }
 
 function buildExtractPagedBricksWgsl(world: World): string {
-  const isPaged = Boolean(world.options.pagedCore)
   return /* wgsl */ `
 ${GLOBALS}
 ${NAADF_COMMON_WGSL}
@@ -117,13 +116,11 @@ fn packUniformKind(kind: u32) -> vec3u {
   if (st == 0u || st == 11u) {
     return vec3u(0u, 0u, 0u);
   }
-  ${isPaged
-    ? `let attr = pagedUniform(kind);
+  let attr = pagedUniform(kind);
   if ((attr & 0x80000000u) != 0u) {
     return vec3u(0u, 0u, 0u);
   }
-  return vec3u(0xffffffffu, 0xffffffffu, packPagedBrickColor(attr));`
-    : `return vec3u(0xffffffffu, 0xffffffffu, 0x7befu);`}
+  return vec3u(0xffffffffu, 0xffffffffu, packPagedBrickColor(attr));
 }
 
 // Extracts 64-bit brick occupancy (occ_lo, occ_hi) and representative RGB565+emissive color directly
@@ -197,15 +194,13 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
       outColor[outIdx] = 0u;
       return;
     }
-    let firstNode = leafNode(entry, midChild, 0u);
+    let firstNode = leafNode(midChild, 0u);
     let fInfo = pool[firstNode + 3u];
     if ((fInfo & UNIFORM) != 0u) {
       let packed = packUniformKind(fInfo & 0xffffu);
       outColor[outIdx] = select(0x7befu, packed.z, packed.z != 0u);
     } else {
-      ${isPaged
-        ? `outColor[outIdx] = packPagedBrickColor(pool[firstNode + 4u]);`
-        : `outColor[outIdx] = 0x7befu;`}
+      outColor[outIdx] = packPagedBrickColor(pool[firstNode + 4u]);
     }
     return;
   }
@@ -217,11 +212,10 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
     outColor[outIdx] = 0u;
     return;
   }
-  let lNode = leafNode(entry, midChild, before(midLo, midHi, lBit));
+  let lNode = leafNode(midChild, before(midLo, midHi, lBit));
   let lInfo = pool[lNode + 3u];
   if ((lInfo & UNIFORM) != 0u) {
-    ${isPaged
-      ? `let directAttr = pool[lNode + 4u];
+    let directAttr = pool[lNode + 4u];
     let attr = select(pagedUniform(lInfo & 0xffffu), directAttr, directAttr != 0u);
     if (attr == 0u || ((attr >> 16u) & 15u) == 0u || (attr & 0x80000000u) != 0u) {
       outOcc[outIdx] = vec2u(0u, 0u);
@@ -229,16 +223,12 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
     } else {
       outOcc[outIdx] = vec2u(0xffffffffu, 0xffffffffu);
       outColor[outIdx] = packPagedBrickColor(attr);
-    }`
-      : `let packed = packUniformKind(lInfo & 0xffffu);
-    outOcc[outIdx] = packed.xy;
-    outColor[outIdx] = packed.z;`}
+    }
     return;
   }
   let lo = pool[lNode];
   let hi = pool[lNode + 1u];
-  ${isPaged
-    ? `let mipAttr = pool[lNode + 4u];
+  let mipAttr = pool[lNode + 4u];
   if (leafOpaque(lInfo)) {
     outOcc[outIdx] = vec2u(lo, hi);
     outColor[outIdx] = packPagedBrickColor(mipAttr);
@@ -269,9 +259,7 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   outOcc[outIdx] = vec2u(opLo, opHi);
-  outColor[outIdx] = select(0u, packPagedBrickColor(repAttr), (opLo | opHi) != 0u);`
-    : `outOcc[outIdx] = vec2u(lo, hi);
-  outColor[outIdx] = 0x7befu;`}
+  outColor[outIdx] = select(0u, packPagedBrickColor(repAttr), (opLo | opHi) != 0u);
 }
 `
 }

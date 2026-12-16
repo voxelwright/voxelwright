@@ -4,7 +4,7 @@
 // and `createGpuSdfSculpt` (#1568): a 120 fps GPU compute 64^3 direct brickmap sculpting pass
 // (4x4x4 `BrickTopo` bitmasks + 16-bit `BrickKind` + hardware-trilinear `rgba16float` SDF preview,
 // 0 ms when idle, exact parity with voxel storage).
-import { leafKindWgsl } from './brickmap-live.ts'
+import { pagedLeafWgsl } from './paged-bricks-wgsl.ts'
 import { NEAR, shader } from '../probe/gpu.ts'
 import { boxOf, type Box, type Vec3 } from './build-tools.ts'
 import { rows } from './edits.ts'
@@ -307,7 +307,7 @@ fn sdfHasBit64(lo: u32, hi: u32, i: u32) -> bool {
   return ((select(lo, hi, i >= 32u) >> (i & 31u)) & 1u) != 0u;
 }
 
-${leafKindWgsl('voxPool', true)}
+${pagedLeafWgsl('voxPool')}
 fn sdfBeforeBit64(lo: u32, hi: u32, i: u32) -> u32 {
   if (i >= 32u) { return countOneBits(lo) + countOneBits(hi & ((1u << (i - 32u)) - 1u)); }
   return countOneBits(lo & ((1u << i) - 1u));
@@ -340,7 +340,7 @@ fn sdfWorldKind(worldCell: vec3i) -> u32 {
   let midHi = voxPool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!sdfHasBit64(midLo, midHi, mbit)) { return 0u; }
-  let leaf = leafNode(entry, entry + (voxPool[mid + 2u] & 0xfffffu), sdfBeforeBit64(midLo, midHi, mbit));
+  let leaf = leafNode(entry + (voxPool[mid + 2u] & 0xfffffu), sdfBeforeBit64(midLo, midHi, mbit));
   let lInfo = voxPool[leaf + 3u];
   if ((lInfo & SDF_UNIFORM_BIT) != 0u) { return lInfo & 0xffffu; }
   let leafLo = voxPool[leaf];
@@ -348,8 +348,7 @@ fn sdfWorldKind(worldCell: vec3i) -> u32 {
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!sdfHasBit64(leafLo, leafHi, cell)) { return 0u; }
-  let nth = sdfBeforeBit64(leafLo, leafHi, cell);
-  return leafKind(leafPayload(entry, leaf), cell, nth);
+  return pagedKind(leaf, cell);
 }
 
 fn cellLinear(x: u32, y: u32, z: u32) -> u32 {

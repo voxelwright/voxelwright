@@ -106,3 +106,29 @@ fn pagedKind(node: u32, bit: u32) -> u32 {
 }
 `
 }
+
+/**
+ * `pagedWgsl` and what a ray or a probe asks below a mid of the tree. `leafNode` takes the mid's own table address
+ * (`entry + (child & 0xfffff)`, whose bit 19 says the child word leads to a table of records) and the leaf's rank.
+ */
+export function pagedLeafWgsl(pool: 'pool' | 'voxPool' | 'voxelPool') {
+  return /* wgsl */ `
+${pagedWgsl(pool)}
+fn leafNode(table: u32, rank: u32) -> u32 {
+  return ${pool}[${pool}[table - 0x80000u] + rank];
+}
+// Every occupied cell of the brick stops light, so a ray may stop before it reads which kind it met.
+fn leafOpaque(info: u32) -> bool {
+  return (info & 0x70000000u) == 0x40000000u;
+}
+// Bit 30 says the cell has finer cells, bit 31 that they are 8 a side rather than 4; the rest is where they are.
+fn leafFineWord(node: u32, bit: u32) -> u32 {
+  let s = pagedExtra(pagedSide(node), bit);
+  if ((s & 0x80000000u) == 0u) { return 0u; }
+  return 0x40000000u | (s & 0xfffffffu) | ((s & 0x40000000u) << 1u);
+}
+fn leafFineBlock(word: u32) -> u32 {
+  return word & 0xfffffffu;
+}
+`
+}

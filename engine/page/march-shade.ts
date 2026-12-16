@@ -188,7 +188,7 @@ fn screenOf(at: vec3f) -> vec4f {
 }
 
 ${treeCommonWgsl(world)}
-${world.options.pagedCore ? `${directionalMipLookupWgsl('pool')}\n${DEFERRED_SURFACE_MATERIAL}` : ''}
+${directionalMipLookupWgsl('pool')}\n${DEFERRED_SURFACE_MATERIAL}
 // (#704) Shading asked up to 16 cells round a wall's and up to 38 round a step's, each from the top of the tree: 13
 // reads in six hops a cell, when all of them lie in one or two blocks of sixteen. \`solidNear\` keeps the walk as far
 // as the block (its sector's entry and its mid node) and asks again only when a cell is in another: \`solidAt\`'s
@@ -231,7 +231,7 @@ fn solidNear(c: vec3i, L: u32) -> bool {
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(nearMidLo, nearMidHi, bit)) { return false; }
-  let leaf = leafNode(nearEntry, nearMidChild, before(nearMidLo, nearMidHi, bit));
+  let leaf = leafNode(nearMidChild, before(nearMidLo, nearMidHi, bit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM) != 0u) { return (lInfo & 0xffffu) != 0u; }
   let cc = vec3u(c) & vec3u(3u);
@@ -248,15 +248,14 @@ fn kindNear(c: vec3i, L: u32) -> u32 {
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
   let bit = cl.x + 4u * cl.z + 16u * cl.y;
   if (!has(nearMidLo, nearMidHi, bit)) { return 0u; }
-  let leaf = leafNode(nearEntry, nearMidChild, before(nearMidLo, nearMidHi, bit));
+  let leaf = leafNode(nearMidChild, before(nearMidLo, nearMidHi, bit));
   let lInfo = pool[leaf + 3u];
   if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
   if (!has(leafLo, leafHi, cell)) { return 0u; }
-  let nth = before(leafLo, leafHi, cell);
-  return leafKind(leafPayload(entry, leaf), cell, nth);
+  return pagedKind(leaf, cell);
 }
 ${SUN_VOGEL_8_WGSL}
 ${KRING_WGSL}

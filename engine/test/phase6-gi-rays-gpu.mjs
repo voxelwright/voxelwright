@@ -1421,7 +1421,7 @@ fn cs_tombstone_verify_and_reinsert() {
     const stubPagedWorld = {
       levels: [{ grid: [8, 8, 8] }],
       stride: 512 + 16 + 64 + 4,
-      options: { grid: [8, 8, 8], pagedCore: true, brickmap: false, fine: 0 },
+      options: { grid: [8, 8, 8], pagedCore: true, fine: 0 },
     }
     const ctrl = new Phase6GiController(device, {
       tier: 'ultra',

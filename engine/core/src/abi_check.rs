@@ -19,7 +19,6 @@
 
 use crate::bay::street_faces::StreetFace;
 use crate::bay::upper_rooms::UpperWindowInfo;
-use crate::brickmap::{Bmd1Record, BrickTopo, MidNode};
 use crate::paged::{Bmd2Header, BrickRecord, Key, Publication, Upload};
 use crate::sbv::DynamicSbvDesc;
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
@@ -65,9 +64,6 @@ const _: () = assert!(size_of::<PathSignature>() == PATH_FLOATS * 4);
 const _: () = assert!(size_of::<BvhTlasNode>() == 32);
 const _: () = assert!(size_of::<BvhInstance>() == 96);
 const _: () = assert!(size_of::<ClusterLight>() == 64);
-const _: () = assert!(size_of::<BrickTopo>() == 16);
-const _: () = assert!(size_of::<MidNode>() == 32);
-const _: () = assert!(size_of::<Bmd1Record>() == 16);
 const _: () = assert!(size_of::<DynamicSbvDesc>() == 64);
 const _: () = assert!(align_of::<DynamicSbvDesc>() == 16);
 
@@ -326,9 +322,6 @@ pub fn layout_json() -> String {
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
     layout!(s, ClusterLight, pos_range, color_type, dir_inner, extra);
-    layout!(s, BrickTopo, occ_lo, occ_hi, attr_ref, mip_attr);
-    layout!(s, MidNode, mask_lo, mask_hi, brick_table_off, solid_count, mip_rgba8, mip_mat_pbr, flags, _pad);
-    layout!(s, Bmd1Record, brick_id, occ_lo, occ_hi, mip_attr);
     layout!(s, Bmd2Header, magic, version, world_rev, acked_intent_id, sectors);
     layout!(s, BrickRecord, occ_lo, occ_hi, attr_ref, meta, mip_attr, side_faces);
     layout!(s, Key, x, y, z, level);
