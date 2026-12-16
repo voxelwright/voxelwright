@@ -58,6 +58,7 @@ fn limits(points: &[V], normals: &[V], rings: &Rings, indices: &[u32], class: &[
 // distance cutoff excludes unrelated trim and unsupported overhangs.
 // Reject a distant plane even when the projected sample is nearby.
 struct Mirror {
+    origin: D,
     nx: usize,
     ny: usize,
     start: Vec<u32>,
@@ -65,26 +66,33 @@ struct Mirror {
 }
 impl Mirror {
     fn index(&self, p: D) -> usize {
-        let [x, y, z] = p.map(|x| (2. * x).floor() as usize + 1);
+        let [x, y, z] = sub(p, self.origin).map(|x| (2. * x).floor() as usize + 1);
         (z * self.ny + y) * self.nx + x
     }
     fn new(points: &[V], cap: &[f64], mid: f64) -> Self {
+        // Local repairs can extend past the original box. Include the
+        // reflected queries as well as all input vertices in the padded grid.
+        let mut origin = [0.; 3];
         let mut max = [0.; 3];
         for &p in points {
-            for (v, x) in max.iter_mut().zip(wide(p)) {
-                *v = f64::max(*v, x);
+            for (k, x) in wide(p).into_iter().enumerate() {
+                origin[k] = f64::min(origin[k], x);
+                max[k] = f64::max(max[k], x);
             }
         }
-        max[2] = 2. * mid;
-        let [nx, ny, nz] = max.map(|x| (2. * x).ceil() as usize + 3);
-        assert!(
-            nx * ny * nz <= 80_000_000,
-            "position fairing grid too large"
-        );
+        max[2] = max[2].max(2. * mid - origin[2]);
+        origin[2] = origin[2].min(2. * mid - max[2]);
+        let [nx, ny, nz] = sub(max, origin).map(|x| (2. * x).ceil() as usize + 3);
+        let size = nx
+            .checked_mul(ny)
+            .and_then(|n| n.checked_mul(nz))
+            .filter(|&n| n <= 80_000_000)
+            .expect("position fairing grid too large");
         let mut m = Self {
+            origin,
             nx,
             ny,
-            start: vec![0; nx * ny * nz + 1],
+            start: vec![0; size + 1],
             ids: Vec::new(),
         };
         for (i, &p) in points.iter().enumerate() {
@@ -184,4 +192,18 @@ pub(super) fn fair(
         p.map(|x| x as f32)
     });
     points.copy_from_slice(&next);
+}
+
+#[test]
+fn mirror_covers_patches_beyond_both_sides() {
+    let points = [[-1., -2., -0.25], [-1., -2., 5.25]];
+    let m = Mirror::new(&points, &[1., 1.], 2.);
+    let normals = [[0., 0., 1.]; 2];
+    for p in points {
+        let q = [p[0] as f64, p[1] as f64, 4. - p[2] as f64];
+        assert_eq!(
+            m.correction(q, [0., 0., 1.], &points, &normals, &[1, 1], 1),
+            0.
+        );
+    }
 }

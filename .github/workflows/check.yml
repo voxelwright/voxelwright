@@ -139,7 +139,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .engine-core-passed
-          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
           lookup-only: true
       - id: key
         shell: bash
@@ -183,6 +183,9 @@ jobs:
           find target/debug/deps -maxdepth 1 -name 'village_core-*' ! -name "$(basename "$BIN")*" -delete || true
       - if: steps.passed.outputs.cache-hit != 'true'
         run: node --test scripts/core-tests.test.mjs
+      - if: steps.passed.outputs.cache-hit != 'true'
+        working-directory: engine/core/car-fair
+        run: cargo test --locked --offline
       # The page's Brotli decoder (#1113): its own small crate beside the core.
       - if: steps.passed.outputs.cache-hit != 'true'
         working-directory: engine/core/brotli

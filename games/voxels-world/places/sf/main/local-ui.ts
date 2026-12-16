@@ -1,4 +1,4 @@
-import { valetAsset } from '../../../../../engine/page/valet-assets.ts'
+import { fleetCarLoader } from './fleet-car.ts'
 // World reset & mover-loss recovery (`reset`, `askReset`, `moverLost`), local realm UI/HUD/entry/eggs
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
@@ -29,8 +29,6 @@ import {
 import { DROP_SOUND, homecoming } from '../../../../../engine/page/homecoming.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, MASTER, RULES } from '../../../../../engine/page/local.ts'
-import { carsPackFetch } from '../../../../../engine/page/pack.ts'
-import { fetchStored } from '../../../../../engine/page/stored.ts'
 import { OfflinePlace, trickle } from '../../../../../engine/page/offline.ts'
 import { save, type CarKind } from '../../../../../engine/page/save.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
@@ -63,7 +61,6 @@ import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { highwayTest } from '../intro/opening.ts'
 import { isStarter, starterCar, STARTERS } from '../../../../../engine/page/driver.ts'
-import { huskCandidate } from '../../../../../engine/page/husk-car.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Making, Thing } from '../../../../../engine/page/living.ts'
 import type { LookThemeId } from '../../../../../engine/page/looks.ts'
@@ -1271,8 +1268,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     look: () => ({ hour: getHour(), rain: march.rain, ...realmLook }),
   })
 
-  const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
-  const candidate = huskCandidate(location.href)
   const carSummon = createCarSummon({
     land: core,
     alive,
@@ -1283,28 +1278,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    loadFleetCar: async (id, paint, matte, respray) => {
-      if (candidate?.id === id) {
-        const url = new URL(candidate.core, location.href)
-        const response = await fetch(url, { cache: 'no-store' })
-        if (!response.ok) throw new Error(`Missing Factory core for ${candidate.name} (${response.status})`)
-        const record = await response.json() as Kept
-        const wheel = record.motor?.wheels?.wheelId
-        if (wheel) {
-          const { loadWheelPack, assertValidWheelId } = await import('../../../../../engine/page/wheel-pack.ts')
-          assertValidWheelId(wheel)
-          if (!await loadWheelPack(wheel, { urls: [`/workbench/asset/wheels/${wheel}.bin`] })) throw new Error(`Missing Factory wheel ${wheel}`)
-        }
-        return decodeKept(url.href, { ...record, modelId: id, husk: { desktop: candidate.pack('desktop'), phone: candidate.pack('phone') } }, paint, matte, respray)
-      }
-      // A mesh car (#584) comes from the release's cars folder (via cars.pack when packed, #1112), beside its mesh files; the page's copy is its voxel look.
-      const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
-      const url = releaseCars ? new URL(`${id}.json`, releaseCars) : valetAsset(`${id}.json`)
-      const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
-      if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
-      const record = await response.json() as Kept
-      return decodeKept(url.href, { ...record, modelId: id }, paint, matte, respray)
-    },
+    loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }
       const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })

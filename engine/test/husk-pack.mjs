@@ -737,6 +737,22 @@ const faceSet = (index) => {
   assert.throws(() => inspectHuskPackFile('rove.phone.bin', deskBytes, { release: true }), /phone pack must declare levels and omit L0/)
   // Legacy v1 pack (no `levels` array, implicit L0) must also be rejected as a `.phone.bin` pack.
   const parsedPhone = readContainer(phoneBytes, HUSK_MAGIC)
+  // Repeated indices cost four shared bytes each but also allocate a
+  // vertex and tangent frame per independent Intel paint corner.
+  const crowded = structuredClone(parsedPhone.header)
+  const paint = crowded.parts.find(p => p.kind === 'paint')
+  const near = crowded.levels[0].parts.find(p => p.name === paint.name)
+  const extraIndices = 3 * Math.ceil((HUSK_PHONE_MAX_BYTES - intelGpu.total + 1) / (3 * (4 + 72)))
+  near.indexCount += extraIndices
+  const sections = Object.fromEntries(Object.keys(crowded.sections).map(name => [name, parsedPhone.section(name)]))
+  paint.indexCount = near.indexCount
+  crowded.levels[0].triangles += extraIndices / 3
+  const indexKey = `${paint.name}.L1.index`
+  sections[indexKey] = Buffer.concat([sections[indexKey], Buffer.alloc(extraIndices * 4, sections[indexKey].subarray(0, 12))])
+  const packed = writeContainer(HUSK_MAGIC, crowded, sections)
+  assert.ok(huskGpuBytes(packed).total <= HUSK_PHONE_MAX_BYTES)
+  assert.ok(huskGpuBytes(packed, { separatePaintCorners: true }).total > HUSK_PHONE_MAX_BYTES)
+  assert.throws(() => inspectHuskPackFile('rove.phone.bin', packed, { release: true }), /exceeds 30 MB budget/)
   const v1Header = { ...parsedPhone.header, version: 1 }
   delete v1Header.levels
   const v1Sections = Object.fromEntries(Object.keys(parsedPhone.header.sections).map((name) => [name, parsedPhone.section(name)]))

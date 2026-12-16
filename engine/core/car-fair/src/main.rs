@@ -302,6 +302,7 @@ fn main() -> io::Result<()> {
             && sigma > 0.
             && angle > 0.
             && tangent >= 0.
+            && mid <= 65536.
     );
     let (n, m) = (n as usize, m as usize);
     let opts = Settings {

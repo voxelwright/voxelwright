@@ -6,7 +6,7 @@ The Car Factory turns photos of a car into a game car (#1028). It is one process
 
 ```sh
 node engine/factory/server.mjs                 # http://127.0.0.1:5770/
-node engine/factory/server.mjs --offline       # never reads the fal key: no paid step can run
+node engine/factory/server.mjs --offline       # local programs and imports only
 ```
 
 | Flag | What it is |
@@ -15,10 +15,10 @@ node engine/factory/server.mjs --offline       # never reads the fal key: no pai
 | `--data` | The data folder (jobs, uploads, workflow versions, brands, garage, reusable wheels). The default is `~/.village/engine/factory`. |
 | `--python`, `--blender` | The assembler's Python venv and Blender. Otherwise `VW_ASSEMBLE_PYTHON` and `VW_BLENDER`, then `<data>/config.json`, then the [car assembler](../sf/assemble/README.md)'s defaults. A flag given once is kept in `<data>/config.json`. |
 | `--workbench-dir` | Where Add copies the game pack, as `<dir>/husk/<name>.bin`, for the workbench's `?husk=<name>`. |
-| `--engine` | The engine server that **Podium** opens. The default is `http://127.0.0.1:5740`, which is `npm run dev`. |
-| `--offline` | The fal key is never read, so image and 3D steps on fal fail. Use it for trials on files you already have. |
+| `--engine` | The server that **Podium** opens. The default is `http://127.0.0.1:5740` (`npm run dev`). |
+| `--offline` | Use saved inputs and local programs. Neither the subscription image tool nor fal runs. |
 
-At start it prints the tools it found. The fairing step needs `engine/page/core.wasm`. A fresh worktree has none: build it with `npm --prefix engine run core`. The assembler's reduce step calls engine's npm packages (meshoptimizer, mikktspace): install them with `npm --prefix engine ci`. Page and status both say when either is missing. One process holds `<data>/daemon.lock`, and `<data>/daemon.json` (mode 0600) holds its address and a token for agents and scripts.
+Install the assembler's [tools](../sf/assemble/README.md), run `npm --prefix engine ci` and build `engine/page/core.wasm` with `npm --prefix engine run core`. Native fairing needs Cargo and builds offline on first use. The default image steps use the signed-in Antigravity CLI (`agy`). One process holds `<data>/daemon.lock`. The address and token for agents live in `<data>/daemon.json` (mode 0600).
 
 Jobs keep running when the page is closed. A restart picks up where the last process stopped (see [Money and restarts](#money-and-restarts)).
 
@@ -53,25 +53,25 @@ An agent asked to add a car uses these tools rather than running the stages by h
 
 A workflow is a list of steps. Each step reads files and writes files, and is one of three kinds:
 
-- **image**: an image model on fal (`fal-ai/nano-banana-pro/edit` and others). It has a prompt, settings and input pictures.
+- **Image** steps accept a prompt, settings and optional input pictures. Use `agy` with `nano-banana-3` for the subscription or select a fal model.
 - **mesh**: a multi-view 3D model on fal (`tripo-h35` and others, through `engine/sf/generate-car-glb.mjs`).
 - **program**: a program in this repository, run with `node`, the assembler's Python, or Blender.
 
-An image or mesh step can use the `import` provider instead of fal. The job then waits until a person or an agent drops in that step's file.
+The `import` provider pauses any image or mesh step for a file.
 
 The base workflows are in [workflows/](workflows/) and change by pull request. [car.json](workflows/car.json) does this:
 
 1. Draw the badge, only for a new brand with none.
 2. Draw a 2×2 sheet of the car (front, left, rear and right on mid-grey) from the photos.
-3. Remove the four wheels from that sheet while keeping the glass.
-4. Paint a key-colour copy of that wheel-less sheet (magenta glass, green head lamps, blue tail lamps, yellow markers and reflectors).
+3. Start two edits of that original sheet together. One removes the wheels and keeps the glass.
+4. The other keeps the wheels and marks glass in magenta, head lamps in green, tail lamps in blue and reflectors in yellow.
 5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)): the photo views (`ref`), the wheel-less views (`views`) and the key-colour views (`key`). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them.
 6. Make one Tripo H3.5 mesh of the sealed wheel-less body from the wheel-less views.
-7. Fair it ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
+7. [Fair the normals](programs/fair.mjs) on light and dark paint together. The factory uses `--continuous` to smooth the transition. Position changes require an explicit `--shape` run and a separate shape review.
 8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, a fitted cabin with moving trim and occupant anchors (#1409), arch-fitted wheels, a bespoke reusable `WHL1` wheel pack (`<out>/wheel.bin` + `<out>/wheel.json`, #1094) keyed by a collision-free in-game wheel ID (`VW_WHEEL_ID`, falling back cleanly to procedural wheels if detection fails), the fine-skin-free 10 cm coarse core (`<out>/car-core.json`, carrying `motor.wheels.wheelId`), renders and the uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `glass_reflection`, `crease`, `cabin`, `coarse_core`, `tail_lamp_shape`).
-9. Pack desktop and phone HSK1 meshes from the same car (`engine/sf/husk-pack.mjs --core <out>/car-core.json`), recording `wheelId` in the pack header and binding damage panels and panes directly to the emitted 10 cm coarse core. The paired export fits the exterior normal map to the space left in the 25 MiB desktop file after all other textures, meshes and bindings. The source GLB and standalone desktop pack keep the full map. **Add to game** and **Podium** copy `<name>.json` (`<out>/car-core.json`) beside `<name>.bin` and publish `<wheelId>.bin` into `<data>/wheels/` and `<workbench dir>/wheels/` so every factory car loads and drives on its own coarse core and bespoke wheels with zero 2.5 cm fine voxel skin (#1094, #1213). Once added, `factory_job_portraits` (`POST /api/jobs/:id/portraits`, or `node engine/sf/valet-podium.mjs --husk <garage>/<name>.bin <name>`) photographs its five Valet portraits and role fixture on the workbench podium.
+9. Review the desktop and phone HSK1 files produced by assembly. The packer shares source decoding and binds both variants to the same core and `wheelId`. The final step reads back the packs, assembly rows and 22 game frames. It checks doors, lamps, repeated frames, reflections, UVs and device memory. Add verifies the captured files again and refuses altered or incomplete results. The paired export fits the exterior normal map to the space left in the 25 MiB desktop file after all other textures, meshes and bindings. The source GLB and standalone desktop pack keep the full map. **Add to game** and **Podium** copy `<name>.json` (`<out>/car-core.json`) beside `<name>.bin` and publish `<wheelId>.bin` into `<data>/wheels/` and `<workbench dir>/wheels/` so every factory car loads and drives on its own coarse core and bespoke wheels with zero 2.5 cm fine voxel skin (#1094, #1213). Once added, `factory_job_portraits` (`POST /api/jobs/:id/portraits`, or `node engine/sf/valet-podium.mjs --husk <garage>/<name>.bin <name>`) photographs its five Valet portraits and role fixture on the workbench podium.
 
-On fal that is four paid calls, about $1.20 a car, plus $0.15 when a badge is drawn.
+The base workflow uses three subscription images, plus one for a new badge when needed. Its one paid fal mesh request is estimated at $0.75. Import the saved sheets and mesh for an offline replay.
 
 A step's fields can hold references: `{input.<name>}`, `{<step>.<output>}`, `{dir}` (the step's own folder), `{repo}`, `{python}` and `{blender}`. The factory refuses a workflow that does not hold: an unknown model, a missing program, a step that reads one that runs later or only sometimes.
 
@@ -81,6 +81,8 @@ A job keeps the workflow it was started with. **Retry on latest workflow** moves
 
 ## Money and restarts
 
+- An interrupted subscription request with an uncertain result stays stopped. Import its result or explicitly start a new take. A plain retry cannot spend the quota again.
+- The mesh key uses the contents of the wheel-less views. Correcting only a mask or wheel reference leaves a matching mesh reusable. A missing or modified saved provider result requires recovery or an explicit new take.
 - A step is reused, not run, when its key matches the one it last finished with. The key covers its settings, the code of its program and that program's dependencies (for fairing, `engine/page/core.wasm` too), its inputs, the keys of the steps it reads, and its take. So after an edit to one prompt, only that step and the ones after it run again.
 - A paid call is split into submit and wait. The request id is saved between them. Until the step's file is saved, a retry or a restart waits on that same request and fetches its answer again, so a file that did not come down (fal busy, a 429, the network) is not paid for twice.
 - A request whose id never came back (the factory stopped, or the connection dropped while sending) may still be billed. Its step fails and says so. A plain retry leaves it failed. **Run again from here** sends a new request, or drop in a file.
@@ -114,7 +116,7 @@ The factory listens on this machine only. Requests must name one of its own host
 
 ## Refining a car in Blender
 
-Generate the studio, wheel-free and colour key sheets from the private photos. To use Nano Banana 3 through Antigravity CLI, configure those three image steps as imports on a fork before starting the job. Import the sheets into the waiting steps. The usual cutter, image-to-3D step, fairing, assembly and export still run.
+Use the base workflow to generate the studio, wheel-free and colour key sheets. For pre-existing images, select imports on a fork. Import the sheets into the waiting steps. The usual cutter, image-to-3D step, fairing, assembly and export still run.
 
 Call `factory_job_refinement` with `id` for a job in review or already added. Optional `markings` lists approved in-game text with its location. Use `studies` for local paths to extra generated reference images. The tool prepares a snapshot under `<data>/refinements/<job>/<digest>/` with the photos, generated sheets, cut views, badge artwork, meshes, available game assets, review renders, [brief](refine.md) and a file inventory with SHA-256 digests. It checks the copies on reuse and leaves the job alone. Work in a sibling folder so repeated calls can verify the original files.
 
@@ -124,5 +126,4 @@ Give the returned brief and manifest to a fresh GPT-6.3 Astra task with persiste
 
 - No hosted door at voxels.world/studio. The factory runs where Blender and the venv are.
 - The assembler builds the brand's badge on the nose and the tail as a small bevelled chrome part (#1373; `VW_BADGE`, [engine/sf/assemble](../sf/assemble/README.md#badge)): a shipped brand's flat icon, a new brand's uploaded picture, or the badge the workflow drew for it. The drawn badge is kept with the brand, not in the job's inputs, and the assembler waits for the step that draws it. A job that ran that step uses the step's own picture, so a file dropped in on it replaces the badge for that job (the brand keeps the first picture it was given). A picture without a transparent background has its flat backdrop keyed out; one on a busy background, or a brand whose picture is gone, fails the assembler step with the reason instead of making the car unbranded.
-- A car added here reaches the workbench's `?husk=` and the street's `build.mjs --husk`. The release route for generated cars is not built.
-- Subscription image models (Codex, Nano Banana through Antigravity) come in by **Drop in a file**. No provider runs them yet.
+- A car added here reaches the workbench's `?husk=` and the street's `build.mjs --husk`. Publishing to a release is a separate reviewed [ship-cars](../sf/release.md) step.

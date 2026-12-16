@@ -567,9 +567,9 @@ function packVariant(parts, manifest, options, shared) {
   const container = writeContainer(HUSK_MAGIC, header, sections)
   if (maxBytes && container.byteLength > maxBytes) throw new Error(`Husk pack exceeds ${maxBytes} bytes`)
   if (variant === 'phone') {
-    // Phones share the paint vertices. Desktop Intel's extra copy is reported
-    // separately by inspectHuskPackFile. Runtime still checks actual allocation.
-    const gpu = huskGpuBytes(container)
+    // The phone tier also runs on Intel, which expands the paint mesh.
+    // Fit both layouts before returning this pack to any caller.
+    const gpu = huskGpuBytes(container, { separatePaintCorners: true })
     // A car with heavy textures gives up near triangles, down to the budget of a desktop's same level.
     if (gpu.total > HUSK_PHONE_MAX_BYTES && nearScale > 0.4) {
       console.warn(`phone pack: ${(gpu.total / 1e6).toFixed(2)} MB on the GPU; packing again with ${Math.round((nearScale - 0.2) * 100)}% of the near budget`)

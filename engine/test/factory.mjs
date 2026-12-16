@@ -43,7 +43,14 @@ assert.equal(estimate(car).dropIn, 0)
 for (const step of ['nowheels', 'key']) assert.deepEqual(car.nodes.find((n) => n.id === step).images, ['{sheet.image}'])
 assert.deepEqual(car.nodes.map((n) => n.id), ['badge', 'sheet', 'nowheels', 'key', 'cut', 'mesh', 'fair', 'assemble', 'pack'])
 assert.equal(car.nodes.find((n) => n.id === 'mesh').views, '{cut.views}')
-const asmArgs = car.nodes.find((n) => n.id === 'assemble').args
+const { args: asmArgs, deps: asmDeps } = car.nodes.find(n => n.id === 'assemble')
+// The queue may skip the entire assembler. Each renderer input must also
+// invalidate the outer step, or a shader edit can leave old pictures valid.
+const graph = JSON.parse(readFileSync(join(here, '../sf/assemble/nodes.json')))
+for (const file of graph.nodes.find(n => n.name === 'game').uses) {
+  const input = join('engine/sf/assemble', file)
+  assert.ok(asmDeps.some(dep => input === dep || input.startsWith(dep + '/')), 'untracked game input ' + input)
+}
 assert.deepEqual(asmArgs.slice(0, 2), ['--route', 'uncut'])
 assert.ok(!asmArgs.includes('--glass') && asmArgs.includes('--key-views') && asmArgs.includes('--ref-views'), 'assemble runs the default uncut route with key and ref views')
 ok(`${listBases().length} shipped workflow(s) hold; the car workflow is $${estimate(car).total} a car (${estimate(car).paid} paid calls)`)

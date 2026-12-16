@@ -187,8 +187,8 @@ export function inspectHuskPackFile(fileName, buf, { release = false } = {}) {
     if (!Array.isArray(header.levels) || header.levels.length === 0 || header.levels.some((l) => l.level === 0)) {
       throw new Error(`${fileName}: phone pack must declare levels and omit L0 (repack with sf/husk-pack.mjs --phone)`)
     }
-    if (gpu.total > HUSK_PHONE_MAX_BYTES) {
-      throw new Error(`${fileName}: phone pack GPU footprint ${(gpu.total / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)
+    if (intelGpuBytes > HUSK_PHONE_MAX_BYTES) {
+      throw new Error(`${fileName}: phone pack GPU footprint with separate paint corners ${(intelGpuBytes / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)
     }
   }
   if (release && bytes.byteLength > HUSK_RELEASE_MAX_FILE_BYTES) {

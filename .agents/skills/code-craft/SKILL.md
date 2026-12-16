@@ -71,6 +71,8 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   shadow (`worker-recovery.ts` `rehireDelay`, #398).
   `world.mjs` is fail-stop: `fail` sets `stopped` and rethrows, and `serve.mjs` logs "the world stopped".
 
+The offline normal-map transfer in `engine/core/src/car_normals.rs` is an example of a checked buffer interface. The host requests capacity, obtains fresh typed views and checks the solve result before reading the map. Its three exports belong only to `offline-tools`. Regenerate `engine/page/core-abi.d.ts` after a signature change. The separate `engine/core/car-fair` command uses native threads and has its own `cargo test --locked` run.
+
 ## Rules
 
 Each rule: why, the chain it prevents, how to spot the root mistake, when it does not apply.

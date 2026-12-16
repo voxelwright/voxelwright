@@ -1,5 +1,6 @@
 // Browser module served by game.mjs on loopback. Draw the actual workbench
 // vehicle pass without booting a city, creating a player or compiling terrain.
+import { createRenderPipeline } from '/page/pipeline-registry.ts'
 import { createHuskView } from '/page/husk-view.ts'
 import { loadWheelPack } from '/page/wheel-pack.ts'
 import { createTubeLights } from '/page/tube-lights.ts'
@@ -28,8 +29,8 @@ function resolvePass(device, source) {
     @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
       return textureSampleLevel(src, linearSampler, p.xy * 2 / vec2f(textureDimensions(src)), 0);
     }` })
-  const pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module },
-    fragment: { module, targets: [{ format }] } })
+  const pipeline = createRenderPipeline(device, { label: 'factory-resolve', layout: 'auto', vertex: { module },
+    fragment: { module, targets: [{ format }] } }, { warmPhase: 'studio', allowSync: true })
   const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
     { binding: 0, resource: source }, { binding: 1, resource: device.createSampler({ minFilter: 'linear', magFilter: 'linear' }) },
   ] })

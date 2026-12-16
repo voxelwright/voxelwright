@@ -329,3 +329,25 @@ pub extern "C" fn car_normals_solve() -> usize {
         1
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_carry_inputs_before_rasterizing() {
+        assert_eq!(car_normals_room(0, 4, 3, 1, 0, 0), 0);
+        assert_eq!(car_normals_room(4096, 4097, 0, 0, 0, 0), 0);
+        assert_eq!(car_normals_room(4, 4, 3, 1, 3, 1), 1);
+        assert_eq!(car_normals_buffer(usize::MAX), 0);
+        MAP.with_borrow_mut(|m| m.full.index[0] = [0, 1, 3]);
+        assert_eq!(car_normals_solve(), 0);
+        MAP.with_borrow_mut(|m| {
+            m.full.index[0] = [0, 1, 2];
+            m.near.frame[0][1] = f32::NAN;
+        });
+        assert_eq!(car_normals_solve(), 0);
+        MAP.with_borrow_mut(|m| m.near.frame[0][1] = 0.);
+        assert_eq!(car_normals_solve(), 1);
+    }
+}

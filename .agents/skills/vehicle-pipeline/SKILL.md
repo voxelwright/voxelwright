@@ -9,10 +9,10 @@ Use **Car Factory** (`factory_car_create`, `engine/factory/workflows/car.json`, 
 
 ## Pipeline stages
 
-1. **Reference sheet & source mesh (`engine/factory/workflows/car.json`, `engine/sf/generate-car-glb.mjs`, `engine/sf/glb-read.mjs`)**: 2x2 studio sheet, wheel-less sheet, key-colour sheet for glass and lamps, view cutting (`engine/factory/programs/cut_sheet.py`), and 3D mesh generation.
-2. **Source fairing & gates (`engine/sf/source-fair.mjs`, `engine/sf/source-gate.mjs`)**: removes per-vertex normal noise and panel lumps while verifying smoothness, symmetry, wheels, door handles, and arches.
-3. **Car assembler (`engine/sf/assemble/run.mjs`, `engine/sf/assemble/nodes.json`, `engine/sf/interior-kit.mjs`, `engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`)**: paint, mask map for glass and lamps, arch wheels (`wheel_build.py`, `wheelview.py`), 12-bit octahedral normal maps (`engine/sf/oracle-diff.mjs` `vertexTangentFrames`), 10 cm coarse core, and output gates.
-4. **Game pack & Valet portraits (`engine/sf/husk-pack.mjs`, `engine/sf/husk-read.mjs`, `engine/sf/valet-podium.mjs`, `engine/sf/workbench.mjs`)**: packs desktop (`car.bin`) and phone (`car.phone.bin`) HSK1 bundles, stages them on the warm Asset Workbench podium (`workbench.mjs serve|load|shot`), and photographs Valet portraits (`valet-podium.mjs`).
+1. **Reference and source**. The default `engine/factory/workflows/car.json` uses the subscription image generator. Its wheel removal and colour key edits run in parallel from the same studio sheet. The single mesh request uses only the wheel-less views. Recover interrupted provider outputs before paying for another take.
+2. **Source fairing**. `engine/factory/programs/fair.mjs --continuous` filters light and dark paint normals together. Review panel warnings and the source gate. Position fairing (`--shape`) is opt-in.
+3. **Assembly**. The uncut graph in `engine/sf/assemble/nodes.json` fits an archetype cabin, moving doors, wheels and glass, projects the lamp masks, bakes geometry normals, builds the coarse core and runs the gates. Uncertain detections use simpler geometry.
+4. **Game packs**. The paired export shares immutable source data. The phone pack must fit the 30 MB limit on shared vertices and on Intel with separate paint corners. The factory draws both exports and verifies the frames again before Add. Generate Valet portraits after addition.
 
 ## Blender refinement before approval
 
@@ -26,6 +26,8 @@ Use **Car Factory** (`factory_car_create`, `engine/factory/workflows/car.json`, 
 The legacy Gen 2 curve-sliced HMS1 baking scripts and per-car cut specs were retired in #1601. Reusable helpers (`readGlb` in `engine/sf/glb-read.mjs`, `standingOut` in `engine/sf/standing-out.mjs`, `bakeHeroRimCenter` in `engine/sf/wheel-rim.mjs`, and `WHEEL_PRESETS` in `engine/sf/hero-vehicles.mjs`) remain active for Car Factory, wheels, and voxel fleet tooling.
 
 ## Checks
+
+Use [the local starter check](../../../engine/sf/assemble/README.md#the-command) before admission. Run `play.mjs` on the same assembly output for desktop, phone and cold Ultra. Match each `<out>/game/play/<run>/play.json` digest to its pack. This exercises the garage and street with an isolated candidate on loopback, without editing the installed fleet.
 
 Review the paired export from `husk-pack.mjs --phone-out`. A desktop file over 25 MiB needs a smaller exterior normal map, which can change reflections. The phone file starts at its own near mesh (`HUSK_VARIANTS.phone.near`). Compare it with the desktop file from the `close-side`, `close-rear`, `close-front-left`, `front` and `rear` presets, since the three-quarter view hides most of the car. Inspect both badges, including rear plate clearance, and photograph each door alone and together with `workbench.mjs shot --doors leftRad,rightRad` on the actual export.
 
