@@ -17,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import check_parsed
 import world
 
 SCALE = 80          # pixels a metre
@@ -387,7 +388,11 @@ class Reading:
             l, m, r = told[k - 1:k + 2]
             back += .15 * float(np.clip(.5 * (l - r) / min(l - 2 * m + r, -1e-6), -.5, .5))
         plane = BACK[k]
-        sides = [self.upright(plane, v, .15, 1.9) for v in d['span']]
+        # a box on the door's own plane has its sides in place; on another plane they are off to one side
+        own = [q for q in self.boxes if abs(q['plane'] - plane) < .01 and q['what'] in STRICT and REACHES[0] < q['box'][1] < REACHES[1] and q['box'][3] > TALL[0] and q['score'] >= .1 and over(q['box'][::2], d['span']) > .75 and .7 < (q['box'][2] - q['box'][0]) / (d['span'][1] - d['span'][0]) < 1.4]
+        if own:
+            d = {**d, 'span': tuple(weighted([q['box'][j] for q in own], [q['score'] ** 2 for q in own]) for j in (0, 2))}
+        sides = [self.upright(plane, v, .15, 1.9, .08 if own else .15) for v in d['span']]
         span = (sides[0][0], sides[1][0]) if sides[1][0] - sides[0][0] > .6 else d['span']
         inner = (span[0] + .15 * (span[1] - span[0]), span[1] - .15 * (span[1] - span[0]))
         low = float(np.median(self.foot(plane, inner)))
@@ -531,6 +536,11 @@ def read(name, path):
             a['span'], b['span'] = (a['span'][0], post), (post, b['span'][1])
         if a['entry'] and b['entry'] and a['entry'][1] > b['entry'][0]:
             a['entry'], b['entry'] = [a['entry'][0], a['span'][1]], [b['span'][0], b['entry'][1]]
+    for d in [d for d in doors if d['span'][1] - d['span'][0] < check_parsed.DOOR[0] + .05]:
+        near = [o for o in doors if o is not d and o['plane'] == d['plane'] and max(o['span'][0] - d['span'][1], d['span'][0] - o['span'][1]) < .1]
+        if near:            # too narrow to walk through and beside a door: its side light, in the same entry
+            doors.remove(d)
+            near[0]['entry'] = [min(near[0]['entry'][0], d['entry'][0]), max(near[0]['entry'][1], d['entry'][1])] if d['entry'] and near[0]['entry'] else near[0]['entry']
     panes = r.panes(doors)
     top = min(w.top - w.ground.mean(), HIGH - .1)
     # the wall itself, in the pieces the openings cut it into: each is one colour from the pavement to the ground floor's top
