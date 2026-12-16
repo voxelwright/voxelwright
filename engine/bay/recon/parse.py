@@ -178,16 +178,25 @@ def nest(things):
 
     def take(t, casing=None):
         kids = [k for k in things if k is not t and inside(k, t)]
-        heads = [k for k in kids if not any(inside(k, o) for o in kids if o is not k)]
         wide, high = size(t)
         if casing is None:
             edge = lambda k: np.array([k['box'][0] - t['box'][0], k['box'][1] - t['box'][1], t['box'][2] - k['box'][2], t['box'][3] - k['box'][3]])
-            glass = [k for k in heads if (edge(k) > .02).all() and (edge(k) > PANE).sum() >= 3 and (edge(k)[[0, 2]] < min(.6, .45 * wide)).all()
-                     and (size(k)[1] > .55 * high or area(k['box']) > .12 * area(t['box'])) and edge(k)[1] < .6 and wide < 3.]
+            glass = [k for k in kids if (edge(k) > .02).all() and (edge(k) > PANE).sum() >= 3 and (edge(k)[[0, 2]] < min(.6, .45 * wide)).all()
+                     and (size(k)[1] > .55 * high or area(k['box']) > .12 * area(t['box'])) and edge(k)[1] < .3 * high and wide < 3.]
+            tall = [k for k in glass if edge(k)[3] < .3 * high]
+            for k in [k for k in glass if not has(tall, k)]:
+                # short glass over a panel is a real thing; the upper half of a sash window is not a window
+                under = [o for o in kids if o['box'][1] > k['box'][3] - .15 and size(o)[1] > .5 * size(k)[1] and abs(size(o)[0] - size(k)[0]) < .25 * size(k)[0] and o['votes'] > .25 * k['votes']]
+                if under or any(o['votes'] > .35 * k['votes'] for o in tall):
+                    glass = [o for o in glass if o is not k]
+                    if under and not tall:
+                        low = max(under, key=lambda o: o['votes'])
+                        glass.append({**k, 'box': np.r_[np.minimum(k['box'][:2], low['box'][:2]), np.maximum(k['box'][2:], low['box'][2:])], 'own': {}})
             if glass:
-                return take(max(glass, key=lambda k: k['votes'] * area(k['box']) ** .5), t)
+                return take(max(glass, key=lambda k: k['votes']), t)
+        kids = [k for k in kids if area(k['box']) < .7 * area(t['box'])]       # its parts, not itself again
         apart = []
-        for k in sorted(heads, key=lambda k: -k['votes']):
+        for k in sorted(kids, key=lambda k: -k['votes']):
             if all(overlap(k['box'], o['box']) < .15 * min(area(k['box']), area(o['box'])) for o in apart):
                 apart.append(k)
         # parts of one sash window: halves stacked in a frame of ordinary height, or a pair of casements in a narrow one
@@ -282,7 +291,7 @@ def repeat(windows, views, height, faint=()):
                 break
         else:
             rows.append([w])
-    rows = [r for r in rows if len(r) >= 3]
+    rows = [r for r in rows if len(r) >= 2]
     cols = []
     for w in windows:
         for c in cols:
@@ -339,6 +348,10 @@ def lines(windows):
     return rows, cols
 
 
+def row_of(windows, rows, w):
+    return [windows[j] for j in next(r for r in rows if w in r) if j != w]
+
+
 def ask_mates(windows, views):
     """A side out of line with the windows above, below and beside it moves to their line if the photographs show an edge there too."""
     rows, cols = lines(windows)
@@ -355,6 +368,13 @@ def ask_mates(windows, views):
             if np.abs(me['box'] - cased[j]['casing'] - shift).max() < 1.5 * EVEN and np.abs(me['box'] - cased[j]['box'] - shift).max() > 2 * EVEN:
                 me['casing'] = me['box']
                 me['box'], me['off'], me['strong'], me['deep'] = settle(cased[j]['box'] + shift, views)
+        beside = me['casing'] is None and col and all(tall(me) < .65 * tall(c) for c in col)
+        for k, o in ((1, 3), (3, 1)):           # half a sash window: one end in line with its row, the other a pane short
+            line = [r['box'][k] for r in row_of(windows, rows, w)]
+            far = [r['box'][o] for r in row_of(windows, rows, w)]
+            if beside and len(line) >= 2 and abs(np.median(line) - me['box'][k]) < 2 * EVEN and .35 < tall(me) / abs(np.median(far) - np.median(line)) < .65:
+                me['box'][o] = float(np.median(far))
+                break
         for k in range(4):
             if not me['sure'][k]:       # no view shows this side: it is where the nearest of its line has it
                 known = [q for q in (col if k in (0, 2) else row) if q['sure'][k]]
@@ -368,6 +388,10 @@ def ask_mates(windows, views):
             agree = sum(abs(p - line) < EVEN for p in peers)
             if agree < 2 or agree < .5 * len(peers) or not .7 * EVEN < abs(line - me['box'][k]) < .5:
                 continue
+            o = k ^ 2       # the other side
+            other = float(np.median([q['box'][o] for q in (col if k in (0, 2) else row)])) - me['box'][o]
+            if abs(other - (line - me['box'][k])) < EVEN and abs(other) > .7 * EVEN:
+                continue        # the whole window sits elsewhere: that is the building, not a mistake
             at = me['box'].copy()
             at[k] = line
             new, off, strong, _ = settle(at, views)
@@ -380,6 +404,7 @@ def openings(found, views, height):
     """Every opening on a strip. Boxes are metres from the strip's left and top."""
     out = []
     things = gather({v: [r for r in rows if r[5] in HOLES] for v, rows in found.items()}, views)
+    panes = [t for t in things if len(t['views']) >= 2]
     for n in nest(things):
         t = n['opening']
         box, off, strong, deep = settle(t['box'], views, t['own'])
@@ -389,7 +414,11 @@ def openings(found, views, height):
             casing = np.r_[np.minimum(casing[:2], box[:2]), np.maximum(casing[2:], box[2:])]
         names = dict(t['names'])
         sure = 1 - np.prod([1 - min(.9, 2 * t['votes'] / max(len(t['views']), 1)) for _ in t['views']])
-        out.append({'box': box, 'raw': box.copy(), 'casing': casing, 'names': names, 'off': off, 'strong': strong, 'deep': deep, 'sure': t['sure'], 'views': t['views'], 'source': 'seen',
+        # two panes side by side that meet at one post
+        pairs = [(a['votes'] + b['votes'], (a['box'][2] + b['box'][0]) / 2) for a in panes for b in panes if abs(b['box'][0] - a['box'][2]) < .2 and abs(a['box'][0] - box[0]) < .2 and abs(b['box'][2] - box[2]) < .2
+                 and min(a['box'][3], b['box'][3]) - max(a['box'][1], b['box'][1]) > .4]
+        post = max(pairs, default=(0, 0))
+        out.append({'post': (post[1] - box[0]) / (box[2] - box[0]) if post[0] > .5 * t['votes'] else None, 'box': box, 'raw': box.copy(), 'casing': casing, 'names': names, 'off': off, 'strong': strong, 'deep': deep, 'sure': t['sure'], 'views': t['views'], 'source': 'seen' if t['sure'].sum() >= 2 else 'guessed',
                     'weight': t['votes'], 'confidence': round(float(sure * (.5 + .5 * min(1, t['share']))), 2)})
     out = even(ask_mates(out, views))
     return even(repeat(out, views, height, things))
@@ -471,14 +500,16 @@ def balance(folder, views_of):
     return out
 
 
-def paint(views, gains, mask_of, most=4):
+def paint(views, gains, mask_of, most=4, lit=False):
     """One colour for a region, linear RGB: the middle pixel of each of the sharpest views that see it, then their middle."""
     rows = []
     for v, w in views.items():
         m = mask_of(w) & ~w.hide
         if m.sum() >= 30:
             x = np.flatnonzero(m.any(0))
-            rows.append((w.gain[x].mean() * min(1, m.sum() / 400), np.median(linear(w.img[m]), 0) * gains[v]))
+            c = linear(w.img[m])
+            c = c[c.sum(1) >= np.percentile(c.sum(1), 60)] if lit else c        # shade and unfound openings are the darker part
+            rows.append((w.gain[x].mean() * min(1, m.sum() / 400), np.median(c, 0) * gains[v]))
     if not rows:
         return None
     rows.sort(key=lambda r: -r[0])
@@ -499,7 +530,7 @@ def box_mask(w, box, inner=None, pad=.03):
 def bars(box, views, across):
     """Sash bars across an opening (`across`) or up it, as parts of its length from the top or left: thin straight lines that most views show at one place."""
     found, able = [], 0
-    for w in views.values():
+    for i, w in enumerate(views.values()):
         x0, y0, x1, y1 = (int(round(v * w.scale)) for v in box)
         if x0 < 0 or y0 < 0 or x1 > w.hide.shape[1] or y1 > w.hide.shape[0] or w.gain[min((x0 + x1) // 2, len(w.gain) - 1)] <= 0:
             continue
@@ -521,15 +552,20 @@ def bars(box, views, across):
         size[:int(.14 * len(size))] = size[int(.86 * len(size)):] = 0
         while size.max(initial=0) > 5:
             j = int(size.argmax())
-            found.append((j / len(size), sign[j], size[j]))
+            found.append((j / len(size), sign[j], size[j], i))
             size[max(j - 2 * n, 0):j + 2 * n] = 0
-    out = []
     length = box[3] - box[1] if across else box[2] - box[0]
+    agreed = []
     for f in sorted(found, key=lambda f: -f[2]):
-        mates = [g for g in found if abs(g[0] - f[0]) * length < .09]
-        if len(mates) >= max(.5 * able, min(2, able)) and all(abs(f[0] - o) * length > .16 for o in out):
-            out.append(float(np.median([g[0] for g in mates])))
-    return sorted(out), able
+        mates = {g[3] for g in found if abs(g[0] - f[0]) * length < .09}
+        if len(mates) >= max(.4 * able, min(2, able)) and all(abs(f[0] - o) * length > .16 for o in agreed):
+            agreed.append(float(np.median([g[0] for g in found if abs(g[0] - f[0]) * length < .09])))
+    # bars divide a window evenly; a curtain's edge or a blind's foot falls anywhere
+    for n in range(7, 0, -1):
+        at = [min(agreed, key=lambda g: abs(g - (i + 1) / (n + 1)), default=9) for i in range(n)]
+        if len(set(at)) == n and (n == 1 or able >= 4) and all(abs(g - (i + 1) / (n + 1)) < (.12 if n == 1 and across else .25 / (n + 1)) for i, g in enumerate(at)) and length / (n + 1) > .22:
+            return sorted(at), able
+    return [], able
 
 
 def runs(strip):
@@ -567,7 +603,10 @@ def ledges(strip, run, points):
         near = abs(y - ys[j]) < .2
         # leaves by the wall spread out over a metre of depth; a ledge does not
         if near.sum() >= 4 and np.subtract(*np.percentile(d[near], [75, 25])) < .25:
-            out.append([float(np.percentile(y[near], 75)), float(np.percentile(d[near], 80)), float(share[j])])
+            ends = np.percentile(a[near], [2, 98]) + [-.15, .15]
+            if ends[1] - ends[0] > .8 * (a1 - a0):
+                ends = [a0, a1]
+            out.append([float(np.percentile(y[near], 75)), float(np.percentile(d[near], 80)), float(share[j]), max(float(ends[0]), a0), min(float(ends[1]), a1)])
         score[max(j - 9, 0):j + 10] = 0
     return out
 
@@ -636,16 +675,6 @@ def skyline(strip, views, step=.1):
     return np.interp(np.arange(len(out)), np.flatnonzero(ok), out[ok]) if ok.any() else None
 
 
-def open_to_sky(box, views):
-    """Whether one looks through this opening at the sky: a balustrade or a pierced parapet, not a window."""
-    say = []
-    for w in views.values():
-        if w.sees(box) > .8:
-            m = box_mask(w, box, pad=.05)
-            say.append((w.img[m].min(1) > 225).mean() > .12)
-    return len(say) > 0 and np.mean(say) >= .5
-
-
 def nearest(rgb, allowed=None):
     table = to_lab(bake.palette() ** 2.2)
     d = np.abs(table - to_lab(rgb)) * [.8, 1, 1]
@@ -664,14 +693,14 @@ def place(strip, a0, a1):
     return {'face': 'all', 'a': [round(float(a0), 3), round(float(a1), 3)]}
 
 
-def pattern(strip, views, wall, trim, top, floor, skip):
+def pattern(strip, views, wall, trim, top, floor):
     """Raised ornament over the last row of windows, as rectangles of cells: where most of the sharpest views show trim and not wall.
     Measured in cells, with lone cells dropped: a shape, not a copy of the photograph."""
     step, names = .1, sorted(views, key=lambda v: -views[v].gain.mean())
     na, ny = int(strip.start[-1] / step), int((strip.y1 - floor) / step)
     if np.abs(trim - wall)[0] < 6:
-        return []
-    vote, able = np.zeros((ny, na)), np.zeros((ny, na))
+        return [], []
+    vote, able, through = np.zeros((ny, na)), np.zeros((ny, na)), np.zeros((ny, na))
     for v in names:
         w = views[v]
         lab = w.lab[:int(ny * step * w.scale)]
@@ -686,30 +715,37 @@ def pattern(strip, views, wall, trim, top, floor, skip):
         weight = (w.gain[x] / (1 + w.lean[x] ** 2))[None] * ~hide
         vote += weight * (light > (own[0] + own[1]) / 2) * (cell.min(2) >= 0)
         able += weight
+        bright = cv2.resize((w.img[:ny * n, :na * n].min(2) > 215).astype(np.float32), (na, ny), interpolation=cv2.INTER_AREA)
+        through += weight * (bright > .5)
     on = (able > 0) & (vote > .5 * able)
     y = strip.y1 - (np.arange(ny) + .5) * step
     on &= y[:, None] < np.interp((np.arange(na) + .5) * step, (np.arange(len(top)) + .5) * .1, top)[None]
-    for b in skip:
-        on[max(int(b[1] / step), 0):int(np.ceil(b[3] / step)), max(int(b[0] / step), 0):int(np.ceil(b[2] / step))] = False
-    _, part, stats, _ = cv2.connectedComponentsWithStats(on.astype(np.uint8), connectivity=4)
-    on &= stats[part, cv2.CC_STAT_AREA] >= 4
-    out, left = [], on.copy()
-    for j in range(ny):
-        i = 0
-        while i < na:
-            if not left[j, i]:
-                i += 1
-                continue
-            e = i
-            while e < na and left[j, e]:
-                e += 1
-            h = j + 1
-            while h < ny and left[h, i:e].all() and not (i and left[h, i - 1]) and not (e < na and left[h, e]):
-                h += 1
-            left[j:h, i:e] = False
-            out.append([i * step, j * step, e * step, h * step])
-            i = e
-    return out
+    under = y[:, None] < np.interp((np.arange(na) + .5) * step, (np.arange(len(top)) + .5) * .1, top)[None] - .15
+    hole = (able > 0) & (through > .5 * able) & under
+    on &= ~hole
+
+    def rectangles(on, least):
+        _, part, stats, _ = cv2.connectedComponentsWithStats(on.astype(np.uint8), connectivity=4)
+        left = on & (stats[part, cv2.CC_STAT_AREA] >= least)
+        out = []
+        for j in range(ny):
+            i = 0
+            while i < na:
+                if not left[j, i]:
+                    i += 1
+                    continue
+                e = i
+                while e < na and left[j, e]:
+                    e += 1
+                h = j + 1
+                while h < ny and left[h, i:e].all() and not (i and left[h, i - 1]) and not (e < na and left[h, e]):
+                    h += 1
+                left[j:h, i:e] = False
+                out.append([i * step, j * step, e * step, h * step])
+                i = e
+        return out
+
+    return rectangles(on, 4), rectangles(hole, 2)
 
 
 def main(name):
@@ -739,7 +775,12 @@ def main(name):
         ends = [strip.start[1] if strip.n[0] @ out_way < .3 else 0, strip.start[-2] if strip.n[-1] @ out_way < .3 else strip.start[-1]]
         own = lambda b: ends[0] - .05 <= b[0] and b[2] <= ends[1] + .05
         holes = [w for w in openings(found, views, height) if ends[0] <= (w['box'][0] + w['box'][2]) / 2 <= ends[1]]
-        sky = [w for w in holes if upper and w['box'][1] < 3.2 and open_to_sky(w['box'], views)]
+        # a window does not run into the party wall; the gap between two buildings does
+        party = ends[0] == 0 or strip.n[0] @ strip.n[1] < .5, ends[1] == strip.start[-1] or strip.n[-1] @ strip.n[-2] < .5
+        holes = [w for w in holes if not (party[0] and w['box'][0] < ends[0] + .12 or party[1] and w['box'][2] > ends[1] - .12)]
+        storeys = [[holes[i] for i in r] for r in lines(holes)[0] if len(r) >= 3] if upper else []
+        row_top = float(np.median([(w['casing'] if w['casing'] is not None else w['box'])[1] for w in min(storeys, key=lambda r: np.mean([w['box'][1] for w in r]))])) if storeys else 0.
+        sky = [w for w in holes if w['box'][3] < row_top - .2]      # over the last storey: a parapet's openings, which `pattern` reads
         holes = [w for w in holes if not has(sky, w)]
         cover = [w['casing'] if w['casing'] is not None else w['box'] for w in holes + sky]
 
@@ -754,7 +795,7 @@ def main(name):
                 m[max(y0, 0):max(y1, 0), max(x0, 0):max(x1, 0)] = False
             return m
 
-        wall = paint(views, gains, bare)
+        wall = paint(views, gains, bare, lit=not upper)
         wall = np.array([.3, .3, .3]) if wall is None else wall
         cased = [w for w in holes if w['casing'] is not None and w['source'] == 'seen' and w['confidence'] > .4]
         rings = [c for c in (paint(views, gains, lambda v, w=w: box_mask(v, w['casing'], w['box'], .04)) for w in cased) if c is not None]
@@ -777,13 +818,13 @@ def main(name):
             a0, a1 = max(strip.start[run[0]], ends[0]), min(strip.start[run[-1] + 1], ends[1])
             if a1 - a0 < .8:
                 continue
-            for top, deep, share in ledges(strip, run, points):
+            for top, deep, share, b0, b1 in ledges(strip, run, points):
                 thick = .3
                 y = strip.y1 - top
-                if any(b[1] + .1 < y < b[3] - .25 and b[0] < a1 and b[2] > a0 for b in [w['box'] for w in holes]):
+                if any(b[1] + .1 < y < b[3] - .25 and b[0] < b1 and b[2] > b0 for b in [w['box'] for w in holes]):
                     continue        # something in front of a window is not a ledge of the wall
-                mark([a0, y, a1, y + .1], 'band', 'seen', round(share, 2), out=round(max(deep, .1), 2), colour=f'trim{k}', what='ledge')
-                mark([a0, y + .1, a1, y + thick], 'band', 'guessed', .4, out=round(max(deep * .5, .1), 2), colour=f'trim{k}', what='under the ledge')
+                mark([max(a0, b0), y, min(a1, b1), y + .1], 'band', 'seen', round(share, 2), out=round(max(deep, .1), 2), colour=f'trim{k}', what='ledge')
+                mark([max(a0, b0), y + .1, min(a1, b1), y + thick], 'band', 'guessed', .4, out=round(max(deep * .5, .1), 2), colour=f'trim{k}', what='under the ledge')
         for w in holes:
             c, b = w['casing'], w['box']
             if c is not None:
@@ -791,6 +832,10 @@ def main(name):
             kind = max(w['names'], key=w['names'].get)
             rails, able = bars(b, views, True) if w['source'] == 'seen' else ([], 0)
             posts, _ = bars(b, views, False) if w['source'] == 'seen' else ([], 0)
+            if kind == 'shopfront':     # its panes were found one by one; what is left is the street in the glass
+                rails, posts = [], []
+            if len(posts) == 1 and (w['post'] is None or abs(w['post'] - posts[0]) > .1):
+                posts = []      # a curtain's edge in the middle: no detector saw two panes
             if not able:        # nobody saw it squarely: it is like the windows of its size
                 like = [q for q in notes['windows'] if q['seen'] and q['mass'] == k and np.abs(np.array(q['size']) - (b[2:] - b[:2])).max() < 2 * EVEN]
                 rails, posts = (like[0]['rails'], like[0]['mullions']) if like else ([], [])
@@ -816,24 +861,26 @@ def main(name):
                 top = np.where((inside_ < ends[0]), top[min(int(ends[0] * 10) + 1, len(top) - 1)], np.where(inside_ > ends[1], top[max(int(ends[1] * 10) - 2, 0)], top))
                 mass['top'] = [[round(float(a), 2), round(float(t), 2)] for a, t in zip(inside_, top)]
                 mass['y'] = [mass['y'][0], round(float(top.max()), 2)]
-                row_top = strip.y1 - min([c[1] for c in cover[:len(holes)]], default=0) + .1
-                for b in pattern(strip, views, to_lab(wall), to_lab(trim), top, row_top, [w['box'] for w in sky]):
+                raised, pierced = pattern(strip, views, to_lab(wall), to_lab(trim), top, strip.y1 - row_top + .1)
+                for b in raised:
                     if own(b):
                         mark(b, 'band', 'seen', .5, out=.1, colour=f'trim{k}', what='ornament')
-            for w in sky:
-                mark(w['box'], 'cut', 'seen', w['confidence'], deep=.4, what='open parapet')
-                n = max(int(round((w['box'][2] - w['box'][0]) / .2)), 1)
-                for i in range(1, n, 2):
-                    b = w['box'].copy()
-                    b[0], b[2] = w['box'][0] + i * .2, w['box'][0] + i * .2 + .1
-                    mark(b, 'fill', 'guessed', .4, deep=.2, colour=f'trim{k}', what='baluster')
-        for t in stand_off(found, views, ('sign', 'blade', 'banner')) + stand_off(found, views, ('awning', 'shelter')):
+                for b in pierced:
+                    if own(b):
+                        mark(b, 'cut', 'seen', .5, deep=.4, what='open parapet')
+        for t in stand_off(found, views, ('sign', 'blade')) + stand_off(found, views, ('awning', 'shelter')):
             b = t['box']
-            if t['score'] < .9 or not ends[0] <= (b[0] + b[2]) / 2 <= ends[1]:
+            if t['score'] < .9 or len(t['views']) < 3 or t['name'] in ('awning', 'shelter') and len(t['views']) < 4 or not ends[0] <= (b[0] + b[2]) / 2 <= ends[1]:
                 continue
+            if t['name'] == 'awning' and b[3] - b[1] < .7 and any(m.get('what') == 'ledge' and abs(m['y'][1] - (strip.y1 - b[1])) < .5 for m in marks):
+                continue        # the underside of a cornice
+            if t['name'] == 'awning' and not upper and b[1] < .3 and b[3] - b[1] < .7:
+                continue        # the underside of the storey that overhangs it
+            if t['name'] in ('sign', 'blade') and t['out'] < .1 and any(overlap(b, w['box']) > .9 * area(b) for w in holes):
+                t['name'] = 'notice in a window'
             row = {'what': t['name'], 'mass': k, **place(strip, b[0], b[2]), 'y': [round(float(strip.y1 - b[3]), 2), round(float(strip.y1 - b[1]), 2)], 'out': round(t['out'], 2),
                    'views': t['views'], 'score': round(t['score'], 2), 'source': 'seen', 'strip': [round(float(v), 3) for v in b]}
-            if t['name'] in ('sign', 'blade', 'banner'):
+            if t['name'] not in ('awning', 'shelter'):
                 (out_dir / f'{name}-signs').mkdir(exist_ok=True)
                 v, bb = t['best'][0], t['best'][1]
                 x0, y0, x1, y1 = (int(q * unroll.SCALE) for q in (bb[0] - .1, bb[1] - .1, bb[2] + .1, bb[3] + .1))
