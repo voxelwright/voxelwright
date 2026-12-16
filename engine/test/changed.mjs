@@ -57,6 +57,7 @@ export const RULES = [
   [/^engine\/(sf|page)\/intro\//, 'the opening chase and garage handoff', ['types', 'act-zero', 'mack', 'intro-route', 'intro-hud-rules']],
   [/^engine\/sf\/(places|brands|plazas)/, "neighborhood storefronts, parody brands and plazas", ['types', 'neighborhood', 'map-search', 'auto-stores', ...REALM]],
   // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.
+  [/^engine\/sf\/(normal-carry|husk-charts|packed-review)\.mjs$/, "car normals and packed review", ['husk-pack', 'factory']],
   [/^engine\/sf\/(coarse-core|core-gate|husk-read)\.mjs$/, "direct 10 cm coarse-core builder and output gate (#1213)", ['coarse-core', 'car-assembler-nodes', 'factory']],
   [/^engine\/sf\/hero-vehicles\.mjs$/, "the mesh cars' registry, which the gates and wheel checks read (#584)", ['types', 'coarse-core', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
   [/^engine\/sf\/ship-cars\.mjs$/, "restocking and pinning mesh cars into an SF release (#584, #1214, #1260)", ['ship-cars', 'valet-pipeline', 'valet-portraits', 'garage']],

@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
 import { createRunner, gateRows } from '../factory/runner.mjs'
 import { generatedPicture } from '../factory/agy.mjs'
@@ -47,8 +47,20 @@ const { args: asmArgs, deps: asmDeps } = car.nodes.find(n => n.id === 'assemble'
 // The queue may skip the entire assembler. Each renderer input must also
 // invalidate the outer step, or a shader edit can leave old pictures valid.
 const graph = JSON.parse(readFileSync(join(here, '../sf/assemble/nodes.json')))
-for (const file of graph.nodes.find(n => n.name === 'game').uses) {
-  const input = join('engine/sf/assemble', file)
+const gameUses = graph.nodes.find(n => n.name === 'game').uses
+// Check direct imports in the vehicle pass too. Comparing only the two
+// dependency lists would miss a new shader omitted from both.
+const pass = ['husk-view', 'husk-materials', 'husk-mips', 'oracle-glb', 'wheels', 'wheel-pack',
+  'vehicle-finishes', 'vehicle-surface', 'lights', 'tube-lights', 'workbench-lights', 'normal-oct']
+for (const file of ['studio.mjs', ...pass.map(name => '../../page/' + name + '.ts')]) {
+  const source = readFileSync(join(here, '../sf/assemble', file), 'utf8')
+  for (const [, path] of source.matchAll(/^import\s+(?!type\b)(?:[^'";]*?\s+from\s+)?['"]([./][^'"]+)['"]/gm)) {
+    const dep = path.startsWith('/') ? '../..' + path : posix.join(posix.dirname(file), path)
+    assert.ok(gameUses.includes(dep), 'untracked ' + file + ' import ' + dep)
+  }
+}
+for (const file of gameUses) {
+  const input = posix.join('engine/sf/assemble', file)
   assert.ok(asmDeps.some(dep => input === dep || input.startsWith(dep + '/')), 'untracked game input ' + input)
 }
 assert.deepEqual(asmArgs.slice(0, 2), ['--route', 'uncut'])
