@@ -63,8 +63,9 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 - To tell flicker from relighting, compare both ends of the luminance range using the same exposure. Alternating
   residuals can extend the hold on a strand for one frame. A stationary mixed boundary needs evidence before
   a face switch can be attributed to jitter. Check the old depth, plane ID and local velocity agreement. If
-  both tagged faces are too fine to find in the other phase, only accept matching depths on a stationary
-  edge when the renderer confirms unchanged voxel geometry. Track delayed sector deliveries as well as edits.
+  jitter skips a whole face at a grazing angle, allow a change within the local depth span on successive
+  stationary edges. During streaming, check that each depth lies in the other frame’s range. Disable this
+  exception on edits, grid shifts and stale sectors, including the frame the last replacement arrives.
   Never grant the same hold to the sky behind a moving wire. When testing for a common lighting gain, account
   for quantisation of both the old scene luminance bounds and the new outward-rounded range.
 - Store linear HDR in `rgba16float` ping-pong textures. Decode alpha using the **previous** sample cap across

@@ -73,6 +73,12 @@ fn railing(p: vec2f) -> bool {
 }
 fn railingColour(front: bool) -> vec3f { return vec3f(select(0.68, 0.075, front)); }
 @fragment fn planes(@builtin(position) pixel: vec4f) -> @location(0) vec4u {
+  if (u.mode == 20.0) {
+    // Even columns alternate between thin facets at different depths.
+    // The farther wall in between stays in place when one facet is edited.
+    let front = i32(pixel.x) % 2 == 0;
+    return vec4u(vec3u(select(12u, u32(u.gain), front)), (1u << 23u) | (select(1u, 3u, front) << 20u));
+  }
   if (u.mode == 16.0 || u.mode == 14.0) {
     // At a mixed edge, vary the two plane IDs independently of the depth.
     let face = select(1u, 3u, i32(pixel.x) % 2 == 0);
@@ -144,9 +150,18 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     col = vec3f(select(0.72, 0.18, i32(pixel.x + pixel.y) % 2 == 0));
     z = select(u.z, u.z * 0.25, u.z == 30.0 && i32(pixel.x) % 2 == 0);
   }
+  if (u.mode == 20.0) {
+    let front = i32(pixel.x) % 2 == 0;
+    z = select(5400.0, u.z, front);
+    // A third layer brackets both facets, even when a sector arrives elsewhere.
+    if (u.offset.x > 0.0 && !front && i32(pixel.y) % 2 == 0) { z = 2200.0; }
+    col = select(vec3f(0.55), vec3f(0.56, 0.095, 0.045), front && u.gain == 32.0);
+    if (i32(pixel.y) % 3 == 0) { col = vec3f(0.055); }
+  }
   if (u.mode == 16.0) {
     let bright = (i32(pixel.x + pixel.y) % 2 == 0) == (u.gain == 32.0);
-    col = vec3f(select(0.18, 0.72, bright));
+    let light = select(1.0, u.offset.y, u.offset.y > 0.0);
+    col = vec3f(select(0.18, 0.72, bright) * light);
   }
   if (u.mode == 14.0) {
     // Both frames already have a sharp depth edge. A stationary edit
@@ -180,7 +195,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
   // on the right. Only a matching vis1.w means that the march supplied depth.
   let fine = u.mode == 10.0 && pixel.x < 160.0;
   let depth = 1.0 / select(z, z * 4.0, fine);
-  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0)), mask, depth);
+  return Pixel(vec4f(col, 1.0), vel, vec4f(0.0, 0.0, 0.0, select(0.0, depth, fine || u.mode == 14.0 || u.mode == 15.0 || u.mode == 16.0 || u.mode == 20.0)), mask, depth);
 }
 @fragment fn reference(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
   var sum = vec3f(0.0);
@@ -210,7 +225,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     const view = z => camera([516000.03, 13.12, 663998.01 + z], [516000.03, 13.12, 663998.01], 70)
     const render = async (taa, frame, { z = 30, prevZ = z, delta = prevZ - z, mode = 0, gain = 1, scale = 1,
       jitter = [0, 0], step = [0, 0], offset = [step[0] * frame, step[1] * frame], reference = false, pixels = true, exposure, dt,
-      voxelsUnchanged = false } = {}) => {
+      voxelHistory } = {}) => {
       const renderSize = size.map(s => Math.round(s * scale))
       device.queue.writeBuffer(uniform, 0, new Float32Array([...renderSize, ...jitter, mode, z, prevZ, gain, ...offset, ...step]))
       const enc = device.createCommandEncoder()
@@ -226,14 +241,14 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         pass.end()
       }
       scene(draw, targets)
-      const tagged = voxelsUnchanged || mode === 15 || mode === 16 || (mode === 14 && gain !== 1)
+      const tagged = voxelHistory || mode === 15 || mode === 16 || mode === 20 || (mode === 14 && gain !== 1)
       if (mode === 10 || tagged) scene(drawPlanes, [vis0])
       if (reference) scene(drawRef, [ref])
       if (exposure !== undefined) device.queue.writeBuffer(eye, 0, new Float32Array([exposure]))
       taa.resolve(enc, {
         ...input, reactive: mode === 11 ? reactive.createView() : null,
         ...(mode === 10 && visibility), ...(tagged && { ...visibility, marchScale: 1 }),
-        renderSize, jitter, voxelsUnchanged, reset: frame === 0, view: view(30 - delta), prevView: view(30), prevAspect: W / H,
+        renderSize, jitter, voxelHistory, reset: frame === 0, view: view(30 - delta), prevView: view(30), prevAspect: W / H,
         dt, exposureBuffer: exposure !== undefined ? eye : null,
       })
       if (pixels) {
@@ -296,15 +311,17 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     // Adjacent half-pixel facets. Every phase sees a different pair of faces,
     // even though the surface is fixed. The same IDs changing on an actual
     // edit must instead replace all history (planeError below).
-    const facets = async taa => {
+    const facets = async (taa, grazing = false, streaming = false) => {
       let sum = 0, n = 0, previous
       for (let f = 0; f < 28; f++) {
         const right = f % 2 === 1
-        const data = await render(taa, f, { mode: 16, gain: right ? 32 : 71,
-          jitter: [right ? 0.25 : -0.25, 0], voxelsUnchanged: true, pixels: f >= 11 })
+        const data = await render(taa, f, { mode: grazing ? 20 : 16, scale: grazing ? 0.8 : 1,
+          z: grazing ? (right ? 3170 : 2750) : 30, gain: right ? 32 : 71,
+          jitter: [right ? 0.25 : -0.25, 0], offset: [streaming ? 1 : 0, 0],
+          voxelHistory: streaming ? 'streaming' : 'steady', pixels: f >= 11 })
         if (!data) continue
         if (previous) for (let x = 12; x < W - 12; x++) {
-          const i = (72 * W + x) * 4
+          const i = (72 * W + x) * 4 + 1
           sum += (Math.sqrt(data[i]) - Math.sqrt(previous[i])) ** 2
           n++
         }
@@ -336,7 +353,7 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
         let max = 0
         for (let y = 24; y < 136; y++) for (let x = 64; x < 128; x += stride) {
           const i = (y * W + x) * 4
-          max = Math.max(max, Math.abs(result[i] - fresh[i]))
+          for (let c = 0; c < 3; c++) max = Math.max(max, Math.abs(result[i + c] - fresh[i + c]))
         }
         return max
       }
@@ -350,13 +367,26 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
       const pair = { mode: 16, gain: 32, jitter: [-0.125, -0.125] }
       const planeError = await compareFresh({ ...pair, gain: 71 }, pair, 1)
       const facetChange = depthHistory ? await facets(taa) : null
-      const illumination = { mode: 4, jitter: [0.25, 0.125], voxelsUnchanged: true }
+      const grazingChange = depthHistory ? await facets(taa, true) : null
+      const streamChange = depthHistory ? await facets(taa, true, true) : null
+      // At the same static pixel an edit replaces just the nearer facet.
+      // The far wall and the luminance bounds of the neighbourhood persist.
+      const wall = { mode: 20, z: 2750, gain: 71, jitter: [-0.125, -0.125] }
+      const singleError = depthHistory ? await compareFresh({ ...wall, z: 3170, gain: 32 }, wall, 2) : null
+      // A new sector can also reveal a wall nearer than anything in the old
+      // picture. Depth agreement must hold both ways, even during streaming.
+      const incoming = { ...wall, z: 2210, gain: 32, voxelHistory: 'streaming' }
+      const streamError = depthHistory ? await compareFresh(incoming, wall, 2) : null
+      const illumination = { mode: 4, jitter: [0.25, 0.125], voxelHistory: 'steady' }
       const lightError = depthHistory ? await compareFresh({ ...illumination, gain: 0.55 }, illumination, 1) : null
+      const facetLight = { ...pair, voxelHistory: 'steady' }
+      const edgeLightError = depthHistory ? await compareFresh({ ...facetLight, gain: 71, offset: [0, 0.55] }, facetLight, 1) : null
       const vfx = Math.max(await spriteTrail(taa, 0.95, 0.875), await spriteTrail(taa, 0.012, 0.875), await spriteTrail(taa, 1, 0.1))
       const rail = depthHistory ? await railingError(taa, 18, 0.75) : null
       const flush = depthHistory ? await railingError(taa, 10, 1.375) : null
       controls.push({
-        prepared, depthHistory, rail, flush, vfx, facetChange, lightError, reusedError, layeredError, planeError, marched, raster,
+        prepared, depthHistory, rail, flush, vfx, facetChange, grazingChange, streamChange, singleError, streamError,
+        lightError, edgeLightError, reusedError, layeredError, planeError, marched, raster,
         revealError, editError, zoom, reveal, chase, still, beside, centre, light, dark,
       })
       taa.destroy()
@@ -531,7 +561,12 @@ struct Pixel { @location(0) color: vec4f, @location(1) velocity: vec2f, @locatio
     check(r.vfx < 0.015, `${path} no residual when a reactive particle leaves the sky, max ${fmt(r.vfx)}`)
     if (r.depthHistory) {
       check(r.facetChange < 0.025, `${path} stationary half-pixel facets, RMS display change ${fmt(r.facetChange)}`)
+      check(r.grazingChange < 0.025, `${path} grazing facets at different depths, RMS green change ${fmt(r.grazingChange)}`)
+      check(r.streamChange < 0.025, `${path} distant facets while streaming, RMS green change ${fmt(r.streamChange)}`)
+      check(r.streamError < 0.003, `${path} newly loaded wall, max radiance error ${fmt(r.streamError)}`)
+      check(r.singleError < 0.003, `${path} replacing only the nearer facet, max radiance error ${fmt(r.singleError)}`)
       check(r.lightError < 0.003, `${path} relighting a stationary jittered surface, max radiance error ${fmt(r.lightError)}`)
+      check(r.edgeLightError < 0.003, `${path} relighting a stationary mixed edge, max radiance error ${fmt(r.edgeLightError)}`)
       check(r.rail.error < 0.075 && r.flush.error < 0.075,
         `${path} moving railing vs 64 samples, display RMSE ${fmt(r.rail.error)} with parallax, ${fmt(r.flush.error)} flush to the wall`)
       const worst = Math.max(r.rail.maxChange, r.flush.maxChange)

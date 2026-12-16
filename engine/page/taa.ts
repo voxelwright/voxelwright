@@ -84,8 +84,8 @@ export interface TaaInput {
   marchScale?: number
   /** Glow's most recent exposure (first f32, COPY_SRC). Input and history stay scene-linear. */
   exposureBuffer?: GPUBuffer | null
-  /** Set only if the voxel geometry is unchanged since the preceding resolve. */
-  voxelsUnchanged?: boolean
+  /** Omit on edits or when geometry changes are unknown. Streaming may replace nearby sectors. */
+  voxelHistory?: 'steady' | 'streaming'
   /** Optional primary visibility buffer 0 (`march.vis0View`) for voxel plane/face-ID disocclusion & 90° corner anti-leak. */
   vis0?: GPUTextureView | null
   /** Optional primary visibility buffer 1 (`march.vis1View`) matching `vis0`. */
@@ -214,6 +214,15 @@ function putCameraRow(dst: Float32Array, i: number, view: Camera, prev: Camera, 
   dst[i + 3] = (eye[0] - prev.eye[0]) * x + (eye[1] - prev.eye[1]) * y + (eye[2] - prev.eye[2]) * z
 }
 
+// Roll, jitter and FOV alone cannot change view-space depth. Avoid
+// projecting every output sample again if the depth axis did not move.
+function changesViewDepth(view: Camera, prev: Camera): boolean {
+  for (let i = 0; i < 3; i++) {
+    if (view.eye[i] !== prev.eye[i] || view.forward[i] !== prev.forward[i]) return true
+  }
+  return false
+}
+
 const COMMON_WGSL = /* wgsl */ `
 struct TaaParams {
   // xy: active renderSize, zw: 1 / renderSize
@@ -226,7 +235,7 @@ struct TaaParams {
   capInfo: vec4f,
   // xy: pixel jitter in render-res pixels, z: RCAS sharpness (0..1), w: reset flag (1 = reset, 0 = normal)
   jitterFlags: vec4f,
-  // x: subpixel sampling active, y: visibility (0 absent, 1 present, 2 unchanged voxel geometry), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
+  // x: subpixel sampling active, y: visibility (0 absent, 1 present, 2 streaming, 3 steady), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
   metaFlags: vec4f,
   // x: frame ratio (dt * 60, clamped [0.25, 4]): every per-frame keep-factor below is raised to it;
   // y: hasReactive, z: previous frame's sample cap, w: march units per cell (0 without a camera pair)
@@ -682,6 +691,9 @@ fn subWeights(d: vec2f) -> vec4f {
 }
 
 fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32) -> vec4f {
+  // Reproject before computing the four tap weights. Keeping those
+  // vectors live across the cubic raises register pressure on integrated GPUs.
+  let code = subHistory(prevUV);
   let scale = params.outputInfo.xy * params.renderInfo.zw;
   let d = -fract(renderPos - params.jitterFlags.xy - 0.5) * scale;
   let a = subWeights(d);
@@ -690,7 +702,6 @@ fn accumulateSub(prevUV: vec2f, renderPos: vec2f, taps: vec4f, prior: f32) -> ve
   let e = subWeights(d + scale);
   let lum = taps / (max(1.0 - taps, vec4f(1e-4)) * workExposure());
   let sum = a * lum.x + b * lum.y + c * lum.z + e * lum.w;
-  let code = subHistory(prevUV);
   let old = code / max(1.0 - code, vec4f(1.0 / 255.0));
   return old + (sum - old * (a + b + c + e)) * min(0.95, 1.3 / max(prior, 1.0));
 }
@@ -751,24 +762,32 @@ struct Validation {
   state: u32,
 }
 
-// Reprojection can land on the opposite side of a one-pixel edge. Only
-// override a mismatch if that surface actually exists in the other frame.
-// At rest or on a shallow corner with matching ranges, look back from
-// the previous owner too. Match depth in both directions because the
-// compact plane hash can repeat at a different depth.
-fn sameBoundary(p: vec2i, outMax: vec2i, tag: u32, depth: f32, centerI: vec2i, oldTag: u32, oldDepth: f32) -> bool {
+// Jitter can swap the visible side of a corner. Find the same plane at its
+// expected depth in the opposite frame. At a still grazing edge, streaming
+// can change which facets were sampled. In that case each depth must fit
+// the range of the other frame. An edit always needs the exact match.
+fn sameBoundary(
+  p: vec2i, outMax: vec2i, tag: u32, depth: f32, centerI: vec2i, oldTag: u32, oldDepth: f32, grazing: bool,
+) -> bool {
+  var nearest = vec2f(1.0);
+  var farthest = vec2f(0.0);
   let renderMax = vec2i(params.renderInfo.xy) - 1;
   for (var y = -1; y <= 1; y++) {
     for (var x = -1; x <= 1; x++) {
       let offset = vec2i(x, y);
       let bits = textureLoad(metaIn, clamp(p + offset, vec2i(0), outMax), 0).x;
-      if (((bits >> 11u) & 255u) == tag && abs(f32(bits & 2047u) / 2047.0 - depth) < 0.004) { return true; }
-      if (oldTag != 0u && matchesSurface(clamp(centerI + offset, vec2i(0), renderMax), oldTag, oldDepth)) {
-        return true;
+      let z = f32(bits & 2047u) / 2047.0;
+      if (((bits >> 11u) & 255u) == tag && abs(z - depth) < 0.004) { return true; }
+      if (oldTag != 0u || grazing) {
+        let near = nearbySurface(clamp(centerI + offset, vec2i(0), renderMax));
+        if (oldTag != 0u && u32(near.y) == oldTag && abs(near.x - oldDepth) < 0.004) { return true; }
+        nearest = min(nearest, vec2f(z, near.x));
+        farthest = max(farthest, vec2f(z, near.x));
       }
     }
   }
-  return false;
+  let targets = vec2f(depth, oldDepth);
+  return grazing && all(targets >= nearest - 0.004) && all(targets <= farthest + 0.004);
 }
 
 // A cubic tap can include a moving wire even when the central sample
@@ -829,8 +848,6 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     let wasReactive = y.x > y.y;
     if (wasReactive) { shading = smoothstep(0.04, 0.15, y.x - select(0.0, s.reactive, s.effect)); }
 
-    let change = ycocgLuma(cur.colour) - histY;
-    let signNow = select(0u, select(1u, 2u, change > 0.0), abs(change) > 0.012);
     let prevState = (bits >> 19u) & 7u;
     let prevSign = prevState & 3u;
     // Jitter can alternate between two layers of one edge. While moving,
@@ -842,38 +859,43 @@ fn validateHistory(s: Surface, cur: Footprint, centerI: vec2i, prevUV: vec2f, hi
     let sameCorner = gap < 0.004 && (edge || prevState == 3u) && s.tag != 0u && tag != 0u
         && all(abs(delta) < margin + 0.008);
     let boundary = prevSign == 3u && edge && (stationary || gap < 0.004);
-    // A distant voxel can occupy less than half a pixel. Two jitter phases
-    // can see disjoint sets of faces even at rest. Require an unchanged
-    // world, two stationary tagged edges and matching depth for that case.
+    // A distant strip can be narrower than a sample. Different phases
+    // can see disjoint sets of faces at different depths along one street.
     let stable = stationary && !wasReactive && !s.effect;
-    if (stable && params.metaFlags.y > 1.5 && edge && prevState == 3u && tag != 0u && s.tag != 0u && gap < 0.004) {
-      reject = 0.0;
-    }
-    if (stable && reject == 0.0 && shading > 0.0) {
+    let steadyEdge = stable && edge && prevState == 3u;
+    let grazing = steadyEdge && params.metaFlags.y > 1.5 && gap < s.span + 0.004 && (s.tag != 0u || tag != 0u);
+    if (grazing && params.metaFlags.y > 2.5) { reject = 0.0; }
+    if (stable && (reject == 0.0 || grazing) && shading > 0.0) {
       // Jitter can move both endpoints unequally. Retain overlapping
       // distributions unless a common lighting gain explains the shift.
       // For each endpoint bound the ratio of scene luminances Y/(1-Y).
       // The prepared pass rounded its bounds outwards by up to 3.2/31
       // standard deviations. A gain inside both intervals is plausible.
       let range = clamp(vec2f(cur.lo.x, cur.hi.x), vec2f(0.0), vec2f(1.0));
-      let radius = (3.2 / 31.0) * cur.sigma.x + 5e-4;
-      let lowOld = max(vec2f(0.0), oldRange - margin);
-      let highOld = min(vec2f(1.0), oldRange + margin);
+      // On a persistent mixed edge use half the quantisation interval.
+      // A single endpoint moving through jitter is common on these edges.
+      let sensitivity = select(1.0, 0.5, steadyEdge);
+      let radius = sensitivity * (3.2 / 31.0) * cur.sigma.x + 5e-4;
+      let lowOld = max(vec2f(0.0), oldRange - margin * sensitivity);
+      let highOld = min(vec2f(1.0), oldRange + margin * sensitivity);
       let lowNow = max(vec2f(0.0), range - vec2f(0.0, radius));
       let highNow = min(vec2f(1.0), range + vec2f(radius, 0.0));
       let low = lowOld * (1.0 - highNow) / max(vec2f(1e-5), highNow * (1.0 - lowOld));
       let high = highOld * (1.0 - lowNow) / max(vec2f(1e-5), lowNow * (1.0 - highOld));
-      let unequal = smoothstep(0.0, 0.15, max(low.x, low.y) - min(high.x, high.y));
+      let unequal = smoothstep(0.0, select(0.15, 0.02, steadyEdge), max(low.x, low.y) - min(high.x, high.y));
       let width = max(0.025, min(range.y - range.x, oldRange.y - oldRange.x));
       let overlap = min(range.y, oldRange.y) - max(range.x, oldRange.x);
       let close = 1.0 - smoothstep(0.22, 0.32, abs(delta.x + delta.y));
-      shading *= 1.0 - unequal * close * smoothstep(0.0, 0.55 * width, overlap);
+      let extent = select(0.55 * width, 0.001, steadyEdge);
+      shading *= 1.0 - unequal * select(close, 1.0, steadyEdge) * smoothstep(0.0, extent, overlap);
     }
     let reverseTag = select(0u, tag, sameCorner || stationary);
-    if (!s.divergent && reject > 0.0 && shading < 0.1 && (boundary || sameCorner)
-        && sameBoundary(texel, outMax, s.tag, expected, centerI, reverseTag, storedZ + s.depth - expected)) {
+    if (!s.divergent && reject > 0.0 && (shading < 0.1 || stable) && (boundary || sameCorner)
+        && sameBoundary(texel, outMax, s.tag, expected, centerI, reverseTag, storedZ + s.depth - expected, grazing)) {
       reject = 0.0;
     }
+    let change = ycocgLuma(cur.colour) - histY;
+    let signNow = select(0u, select(1u, 2u, change > 0.0), abs(change) > 0.012);
     let flip = signNow != 0u && prevSign + signNow == 3u;
     let trust = (1.0 - reject) * (1.0 - shading) * (1.0 - s.reactive);
     let flicker = flip || (prevState >= 4u && prevState != 7u);
@@ -1064,11 +1086,10 @@ fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
   return visSurfTag(textureLoad(vis0Tex, q, 0), marched);
 }
 
-fn matchesSurface(q: vec2i, tag: u32, depth: f32) -> bool {
+fn nearbySurface(q: vec2i) -> vec2f {
   let d = textureLoad(depthTex, q, 0);
-  return abs(depthToLogNorm(linearizeDepth(d)) - depth) < 0.004
-    && isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w)
-    && visSurfTag(textureLoad(vis0Tex, q, 0), true) == tag;
+  let march = isMarchedDepth(d, textureLoad(vis1Tex, q, 0).w);
+  return vec2f(depthToLogNorm(linearizeDepth(d)), f32(visSurfTag(textureLoad(vis0Tex, q, 0), march)));
 }
 
 
@@ -1515,10 +1536,9 @@ fn loadSurfTagClamped(coord: vec2i, maxI: vec2i) -> u32 {
   return (textureLoad(prepTex, clamp(coord, vec2i(0), maxI), 0).w >> 3u) & 255u;
 }
 
-fn matchesSurface(coord: vec2i, tag: u32, depth: f32) -> bool {
+fn nearbySurface(coord: vec2i) -> vec2f {
   let q = textureLoad(prepTex, coord, 0);
-  let z = f32((q.y >> 16u) & 4095u) / 4095.0;
-  return ((q.w >> 3u) & 255u) == tag && abs(z - depth) < 0.004;
+  return vec2f(f32((q.y >> 16u) & 4095u) / 4095.0, f32((q.w >> 3u) & 255u));
 }
 
 ${RESOLVE_SHARED_WGSL}
@@ -2583,7 +2603,7 @@ export async function createTaa(
       uniformF32[18] = sharpness
       uniformF32[19] = doReset ? 1 : 0
       uniformF32[20] = upscaleT > 0 || Math.max(Math.abs(input.jitter[0]), Math.abs(input.jitter[1])) > 1e-4 ? 1 : 0
-      uniformF32[21] = hasVis ? (input.voxelsUnchanged ? 2 : 1) : 0
+      uniformF32[21] = !hasVis ? 0 : input.voxelHistory === 'steady' ? 3 : input.voxelHistory === 'streaming' ? 2 : 1
       uniformF32[22] = hasSurfAux ? 1 : 0
       uniformF32[23] = demodMode ? 1 : 0
       uniformF32[24] = frameRatio(input.dt ?? 0)
@@ -2591,7 +2611,7 @@ export async function createTaa(
       uniformF32[26] = lastSampleCap
       uniformF32[27] = 0
       const { view, prevView } = input
-      if (!doReset && useDepthHistory && view && prevView) {
+      if (!doReset && useDepthHistory && view && prevView && changesViewDepth(view, prevView)) {
         const aspect = renderW / renderH
         const prevAspect = input.prevAspect ?? lastRenderW / lastRenderH
         uniformF32[27] = input.marchScale ?? 1

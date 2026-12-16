@@ -275,11 +275,13 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     input.velocity = march.velocityView
     input.vis0 = march.vis0View
     input.vis1 = march.vis1View
-    // An edit can reach the renderer later, when its sector finishes.
-    // Check both the edit count and the sectors delivered since the last view.
-    input.voxelsUnchanged = world.editCount === lastEdit && world.stats.made === lastMade &&
-      world.stats.stale === 0 && world.moved.length === 0
-    lastEdit = world.editCount
+    // An edit can reach the GPU later, on the frame the last stale sector
+    // lands. Require a clean frame on both sides before trusting a corner.
+    const clean = world.stats.stale === 0 && world.moved.length === 0
+    input.voxelHistory = clean && world.editCount === lastEdit
+      ? world.stats.made === lastMade ? 'steady' : 'streaming'
+      : undefined
+    lastEdit = clean ? world.editCount : -1
     lastMade = world.stats.made
     input.surfaceAux = march.surfaceAuxView
     input.disableDemod = disableDemod
