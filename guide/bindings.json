@@ -505,6 +505,7 @@
     "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
     "engine/bay/recon/cells.py": "lines:^def ",
     "engine/bay/recon/check_parsed.py": "lines:^def |out\\.append",
+    "engine/bay/recon/placements.py": "lines:^def [a-z]|^(LEAST_ANGLE|OBLIQUE) =|^    placements[.]py ",
     "engine/bay/recon/cameras.py": "file",
     "engine/bay/recon/check_cameras.py": "file",
     "engine/bay/recon/beside.py": "lines:^def |^TILE|beside\\.py (views|sheet|score)",

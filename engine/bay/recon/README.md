@@ -26,6 +26,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `solid.py` | Closes one front into a building: floors, roof, side walls, a frame that holds it up. |
 | `pack.mjs` | Installs those buildings in a private city build. |
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air or read twice, glass down to the pavement, a window laid over an entry, an edge moved away from where the photographs put it. Warns when there are more addresses than doors. Add a rule here for each fault someone finds by eye. |
+| `placements.py` | Finds where advertising hangs, measures each face from solved photographs and keeps its ID between rebuilds. Its docstring lists the steps. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -42,6 +43,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_solid.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_block.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_groundfloor.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ```
 
 ## The route
@@ -90,6 +92,29 @@ python engine/bay/recon/build.py PARSED.json runs.json
 - **Irregular windows stay irregular.** Sides that nearly line up are made equal. A whole window out of line is left alone, and so is short glass above a panel, which 900 Valencia has.
 - **Every mark says where it came from.** `seen`, `repeated` (hidden, copied from its column), or `guessed`. `unseen` lists the parts no view shows. Materials are all plaster for now: nothing here tells brick or wood.
 - **Colour** is the middle value of bare wall, or of casings, with each photograph balanced on the grey of its road, then the nearest palette entry. `ID-beside.png` shows the photographs, the built cells and both colours together.
+`corners` are pixels of the full-size photograph, from the top left clockwise as seen from in front. `error_cm` is the greatest distance between the places any two of the listed views put the same corner. `frame` may also carry `unmeasured`, a list of its own fields that hold a usual value because nothing showed the real one.
+
+### Finding them
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python
+"$P" engine/bay/recon/placements.py find      # needs cameras.json, or run solve first in a new area
+"$P" engine/bay/recon/placements.py look      # crops of every candidate, in placements/crops
+"$P" engine/bay/recon/placements.py guess     # optional: needs torch and transformers, in an environment of its own
+"$P" engine/bay/recon/placements.py record    # reads the review file, writes placements.json
+"$P" engine/bay/recon/placements.py draw ~/.cache/vw-1867/placements/drawn
+"$P" engine/bay/recon/placements.py crops ~/.cache/vw-1867/placements/valencia   # every candidate, filed by what became of it
+```
+
+Mapillary's detector outlines signs in each photograph, and outlines whose rays meet become one candidate. The published positions of its map features are not used, because they come from the unsolved poses. The views are then lined up on the sharpest one through what is printed on the face. Their median loses the wires and poles in front, and shows which edge is the face's. Each photograph finds that edge again for itself, and those corners are the evidence.
+
+**A person or a vision model decides what is advertising.** The area's review file (the docstring of `record` shows its form) says what each candidate is. A `hold` there keeps out an advertisement whose drawn face was seen to be wrong. `crops` also writes what the program would propose: Mapillary's detector and CLIP must both say advertising. On Valencia's 209 candidates that found 42 of the 47 advertisements one agent saw, and proposed eight things that are not. Those were three of the city's own speed banners, three shop signs, a mural and nothing at all. It missed a bank's board on a construction hoarding and four banners that were only partly outlined. No second area has been tried.
+
+**Look at every drawn face before using it.** Views can agree on a wrong edge: of the faces drawn on Valencia, six were held back this way. `error_cm` compares the views with each other, not with the survey. On the billboard at 5th and Townsend the corners agree within 7 cm, while the survey's returns along the top front edge lie about 0.3 m in front of the measured face. Nothing has settled which is right.
+
+**A pair of lamp banners often yields one.** Ten faces are recorded on Valencia, of 47 seen. Eight of its nine lamp banners hang beside a twin that is not in the list, and two of those twins never became candidates.
+
+`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them as one body onto the survey. It was used where the skyline start failed, at an open corner with few buildings. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
 
 ## What is measured so far
 
