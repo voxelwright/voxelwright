@@ -21,6 +21,7 @@ import { MISSING, READY, STALE } from '../page/world-slots.ts'
 import { UNREADY, World } from '../page/world.ts'
 import { stageWorldSettled } from '../player/stage.ts'
 import { materials } from '../page/march/materials.ts'
+import { pagedSectors } from './lib/paged-sectors.mjs'
 import { read as readTold } from '../page/told.ts'
 
 const MiB = 1 << 20, paletteWords = (65536 / 4) + 8192
@@ -51,6 +52,22 @@ function apply(core, packet) {
   new Uint32Array(core.memory.buffer, at, packet.length).set(packet)
   return core.paged_apply_bmd2()
 }
+
+test('a test grid reaches the store through the real encoder with every cell intact', () => {
+  const pages = pagedSectors(module, MiB), grid = new Uint16Array(64 ** 3), at = [8062, 4, 10375]
+  const kindAt = (x, y, z) => y < 40 && (7 * x + 3 * y + 5 * z) % 11 < 6 ? 1 + (x + y) % 15 | (4 * z + x & 255) << 8 : 0
+  const each = (f) => { for (let y = 0, i = 0; y < 64; y++) for (let z = 0; z < 64; z++) for (let x = 0; x < 64; x++) f(x, y, z, i++) }
+  each((x, y, z, i) => { grid[i] = kindAt(x, y, z) })
+  assert.equal(pages.put(grid, at).high, 40)
+  let wrong = 0
+  each((x, y, z, i) => { wrong += pages.core.paged_kind(at[0] * 64 + x, at[1] * 64 + y, at[2] * 64 + z) !== grid[i] })
+  assert.equal(wrong, 0)
+  assert.equal(pages.put(new Uint16Array(64 ** 3).fill(0x507), [0, 0, 0]).root, 0x80000507)
+  assert.equal(pages.put(new Uint16Array(64 ** 3), [1, 0, 0]), null)
+  let sent = 0
+  pages.flush((to, words) => { assert.ok(to + words.length <= MiB); sent += words.length })
+  assert.ok(sent > paletteWords)
+})
 
 test('BMD2 starts with the renderer’s material finishes and quantizes only once', () => {
   const table = materials()

@@ -22,7 +22,7 @@ import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme } from './looks
 import { makeSunBind0, tendSunTiles } from './march/sun-tiles.ts'
 import { colours, lightsNow, wrap2048 } from './march/globals.ts'
 import { DEPTH } from '../probe/gpu.ts'
-import { once, pickedHit, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
+import { createPickTarget, once, pickedHit, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
 import { restirOcclusionWgsl } from './march-trace.ts'
 import { warmSdfClay, createMarchDecalSystem } from './march/overlays.ts'
 import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
@@ -405,6 +405,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.pointDepthTex = st.device.createTexture({ size: [1, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
   st.point = { color: st.pointTexture.createView(), depth: st.pointDepthTex.createView(), size: [1, 1], format: st.pickFormat }
   st.pointRead = st.device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+  const pickTarget = st.hasCompute ? createPickTarget(st) : null
   let picking: Promise<unknown> = Promise.resolve()
 
 
@@ -488,7 +489,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set neonGain(v: number) { st.neonGain = Number.isFinite(v) ? Math.max(0, Math.min(3, v)) : 1 },
     screen: st.screen,
     pick(view, plain = false) {
-      const next = picking.then(() => once(st, view, plain))
+      const next = picking.then(() => once(st, pickTarget, view, plain))
       picking = next.catch(() => {})
       return next
     },
@@ -1086,7 +1087,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     draw(encoder, to, rawView, flags, time, timing, only, starts, extra) { return drawMarch(st, encoder, to, rawView, flags, time, timing, only, starts, extra) },
     renderGraphStats() { return st.marchGraph.stats() },
     releaseScreenTargets() { return releaseScreenTargets(st) },
-    destroy() { return destroyMarcher(st) },
+    destroy() { destroyMarcher(st); pickTarget?.destroy() },
     get envProbeStats() { return (st.pendingEnvProbe ?? st.envProbe)?.stats ?? null },
     // Under ?style=c also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
     // Without the switch this call is main's: the probe only.

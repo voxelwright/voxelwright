@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 import { readSource } from './lib/page-source.mjs'
+import { servePagedSectors } from './lib/paged-sectors.mjs'
 
 const { url, page: openPage, check, failures, finish } = await start()
 
@@ -39,6 +40,7 @@ try {
   check(uniforms <= 11, `march-shade fragment uniform buffers <= 11 leaving headroom for probe=true <= 12 (found ${uniforms})`)
 
   const page = await openPage({ size: [1280, 720], dpr: 1 })
+  await servePagedSectors(page)
   await page.route('**/probe-wind-living-world', (r) => r.fulfill({
     status: 200,
     contentType: 'text/html; charset=utf-8',
@@ -67,6 +69,8 @@ try {
     const { createGrass } = await import('/page/grass.ts')
     const { crumbs } = await import('/page/crumbs.ts')
 
+    const { pagedSectors } = await import('/paged-sectors.js')
+    const coreModule = await WebAssembly.compileStreaming(fetch('/page/core.wasm'))
     const gpu = await openGpu()
     const { device } = gpu
     const faults = []
@@ -258,123 +262,7 @@ try {
     const shiftedSample = await sampleWindPts([shiftedEye], shiftedAnchor)
     const shiftedFinite = Array.from(shiftedSample).every(Number.isFinite) && Math.hypot(shiftedSample[0], shiftedSample[2]) > 0.5
 
-    // ── C. Minimal 64-tree L0 tree sector + Marcher ray-warp, PICK parity, shading ──
-    const UNIFORM = 0x80000000
-    const encodeSectorTree = (grid) => {
-      const words = [0, 0, 0, 0]
-      let rootLo = 0, rootHi = 0
-      const midEntries = []
-      let maxLeafY = 0
-      for (let my = 0; my < 4; my++) {
-        for (let mz = 0; mz < 4; mz++) {
-          for (let mx = 0; mx < 4; mx++) {
-            const mbit = mx + 4 * mz + 16 * my
-            let midLo = 0, midHi = 0
-            const leafEntries = []
-            for (let ly = 0; ly < 4; ly++) {
-              for (let lz = 0; lz < 4; lz++) {
-                for (let lx = 0; lx < 4; lx++) {
-                  const lbit = lx + 4 * lz + 16 * ly
-                  let lLo = 0, lHi = 0
-                  const kinds = []
-                  let firstKind = -1, allSame = true
-                  let minX = 3, minY = 3, minZ = 3, maxX = 0, maxY = 0, maxZ = 0
-                  for (let cy = 0; cy < 4; cy++) {
-                    for (let cz = 0; cz < 4; cz++) {
-                      for (let cx = 0; cx < 4; cx++) {
-                        const x = mx * 16 + lx * 4 + cx
-                        const y = my * 16 + ly * 4 + cy
-                        const z = mz * 16 + lz * 4 + cz
-                        const k = grid[x + 64 * (z + 64 * y)]
-                        const cbit = cx + 4 * cz + 16 * cy
-                        if (k !== 0) {
-                          if (cbit < 32) lLo |= (1 << cbit)
-                          else lHi |= (1 << (cbit - 32))
-                          kinds.push(k)
-                          if (cx < minX) minX = cx; if (cx > maxX) maxX = cx
-                          if (cy < minY) minY = cy; if (cy > maxY) maxY = cy
-                          if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz
-                        }
-                        if (firstKind < 0) firstKind = k
-                        else if (k !== firstKind) allSame = false
-                      }
-                    }
-                  }
-                  if (kinds.length === 0) continue
-                  const absLeafY = my * 4 + ly
-                  if (absLeafY > maxLeafY) maxLeafY = absLeafY
-                  if (lbit < 32) midLo |= (1 << lbit)
-                  else midHi |= (1 << (lbit - 32))
-                  leafEntries.push({
-                    lLo: lLo >>> 0, lHi: lHi >>> 0,
-                    uniform: allSame && firstKind !== 0 ? firstKind : 0,
-                    kinds, minX, minY, minZ, maxX, maxY, maxZ,
-                    repKind: kinds[0],
-                    lx, ly, lz,
-                  })
-                }
-              }
-            }
-            if (leafEntries.length === 0) continue
-            if (mbit < 32) rootLo |= (1 << mbit)
-            else rootHi |= (1 << (mbit - 32))
-            midEntries.push({ midLo: midLo >>> 0, midHi: midHi >>> 0, leafEntries, mx, my, mz })
-          }
-        }
-      }
-      // Compute root bounds in 4-cell units.
-      let rMinX = 15, rMinY = 15, rMinZ = 15, rMaxX = 0, rMaxY = 0, rMaxZ = 0
-      const midStart = 4
-      for (let i = 0; i < midEntries.length; i++) words.push(0, 0, 0, 0)
-      for (let i = 0; i < midEntries.length; i++) {
-        const m = midEntries[i]
-        const leafStart = words.length
-        let mMinX = 15, mMinY = 15, mMinZ = 15, mMaxX = 0, mMaxY = 0, mMaxZ = 0
-        for (let j = 0; j < m.leafEntries.length; j++) words.push(0, 0, 0, 0)
-        for (let j = 0; j < m.leafEntries.length; j++) {
-          const lf = m.leafEntries[j]
-          const base = leafStart + j * 4
-          const bx0 = lf.lx * 4 + lf.minX, by0 = lf.ly * 4 + lf.minY, bz0 = lf.lz * 4 + lf.minZ
-          const bx1 = lf.lx * 4 + lf.maxX, by1 = lf.ly * 4 + lf.maxY, bz1 = lf.lz * 4 + lf.maxZ
-          if (bx0 < mMinX) mMinX = bx0; if (bx1 > mMaxX) mMaxX = bx1
-          if (by0 < mMinY) mMinY = by0; if (by1 > mMaxY) mMaxY = by1
-          if (bz0 < mMinZ) mMinZ = bz0; if (bz1 > mMaxZ) mMaxZ = bz1
-          const ax = m.mx * 4 + lf.lx, ay = m.my * 4 + lf.ly, az = m.mz * 4 + lf.lz
-          if (ax < rMinX) rMinX = ax; if (ax > rMaxX) rMaxX = ax
-          if (ay < rMinY) rMinY = ay; if (ay > rMaxY) rMaxY = ay
-          if (az < rMinZ) rMinZ = az; if (az > rMaxZ) rMaxZ = az
-          const boxBits = (lf.minX << 16) | (lf.minY << 18) | (lf.minZ << 20) | (lf.maxX << 22) | (lf.maxY << 24) | (lf.maxZ << 26)
-          if (lf.uniform) {
-            words[base] = 0xffffffff >>> 0
-            words[base + 1] = 0xffffffff >>> 0
-            words[base + 2] = 0
-            words[base + 3] = (UNIFORM | boxBits | (lf.uniform & 0xffff)) >>> 0
-          } else {
-            const kStart = words.length
-            for (let k = 0; k < lf.kinds.length; k += 2) {
-              const lo = lf.kinds[k] & 0xffff
-              const hi = (k + 1 < lf.kinds.length ? lf.kinds[k + 1] : 0) & 0xffff
-              words.push((lo | (hi << 16)) >>> 0)
-            }
-            words[base] = lf.lLo
-            words[base + 1] = lf.lHi
-            words[base + 2] = kStart >>> 0
-            words[base + 3] = (boxBits | (lf.repKind & 0xffff)) >>> 0
-          }
-        }
-        const mBase = midStart + i * 4
-        words[mBase] = m.midLo
-        words[mBase + 1] = m.midHi
-        words[mBase + 2] = (leafStart | (mMaxX << 20) | (mMaxY << 24) | (mMaxZ << 28)) >>> 0
-        words[mBase + 3] = ((m.leafEntries[0].repKind & 0xffff) | (mMinX << 16) | (mMinY << 20) | (mMinZ << 24)) >>> 0
-      }
-      words[0] = rootLo >>> 0
-      words[1] = rootHi >>> 0
-      words[2] = (midStart | (rMaxX << 20) | (rMaxY << 24) | (rMaxZ << 28)) >>> 0
-      words[3] = ((midEntries[0]?.leafEntries[0]?.repKind ?? 13) | (rMinX << 16) | (rMinY << 20) | (rMinZ << 24)) >>> 0
-      return { data: new Uint32Array(words), roof: (maxLeafY + 1) * 4 }
-    }
-
+    // ── C. One paged L0 sector with a park tree + Marcher ray-warp, PICK parity, shading ──
     // Build a realistic SF park tree inside a 64x64x64 L0 sector:
     // ground slab (y=0..3), wood trunk (x=31..33, z=31..33, y=4..23), leafy canopy (y=20..44, radius ~14 cells).
     const grid = new Uint16Array(64 * 64 * 64)
@@ -406,7 +294,6 @@ try {
         }
       }
     }
-    const treeSec = encodeSectorTree(grid)
     const SEC_X = Math.floor(516000 / 64) // 8062
     const SEC_Y = Math.floor(300 / 64) // 4
     const SEC_Z = Math.floor(664000 / 64) // 10375
@@ -414,7 +301,7 @@ try {
     const world = new World(device, {
       grid: [4, 4, 4],
       levels: 1,
-      poolWords: 65536,
+      poolWords: 262144,
       workers: 0,
       merge: (edits) => edits[0],
     })
@@ -430,10 +317,11 @@ try {
         }
       }
     }
-    const poolOffset = 64
-    device.queue.writeBuffer(world.poolBuffer, poolOffset * 4, treeSec.data)
+    const pages = pagedSectors(coreModule, 262144)
+    const treeSec = pages.put(grid, [SEC_X, SEC_Y, SEC_Z])
+    pages.flush((at, words) => device.queue.writeBuffer(world.poolBuffer, at * 4, words))
     const treeSlot = lv.slot(SEC_X, SEC_Y, SEC_Z)
-    lv.show(treeSlot, poolOffset, treeSec.roof)
+    lv.show(treeSlot, treeSec.root, treeSec.high)
     world.flush()
     // Populate all 4 quadrant roofs around the test tree eye (world.roofs() uses default eye=[0,0,0]).
     lv.roof = OY + 64

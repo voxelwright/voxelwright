@@ -947,7 +947,8 @@ if (process.argv.includes('--gpu')) {
         `${key} matches HDR scene + SF overlay + reactive mask SHA-256 across initial, history and reset frames, pick hit material 8`)
       const before = key === 'before'
       const frame = [[['march-gtao', 'march-shade'], 65536], [before ? ['hiz-build'] : [], 0], [['post-puffs'], 0]]
-      const expected = [...frame, ...frame, ...frame, [['march-shade'], 0]]
+      // A pick traces outside the graph and draws no shading pass (#1877).
+      const expected = [...frame, ...frame, ...frame]
       kit.check(JSON.stringify(plans) === JSON.stringify(expected) && (before ? results[key].dispatches > 0 : results[key].dispatches === 0),
         `${key} expected pass lists and transient peaks, unused Hi-Z dispatches=${results[key].dispatches}`)
     }

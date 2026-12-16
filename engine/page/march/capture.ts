@@ -7,7 +7,7 @@ import { marchView, tell, wrap2048, lightsNow } from './globals.ts'
 import { shadeCode } from '../march-shade.ts'
 import { shadeDepsFor, shadeKeyOf, shadeConstants, visKeyOf, requireVisPipeline } from './pipelines.ts'
 import { createRenderPipeline } from '../pipeline-registry.ts'
-import { ensureVisTextures, resolveShadeBind2, resolveShadeBind3, resolveVisBind0 } from './resources.ts'
+import { resolveShadeBind2, resolveShadeBind3, resolveVisBind0 } from './resources.ts'
 
 /** A visibility hit as a pick answers it: material is the kind's low four bits, colour its high byte. Null for no hit. */
 export function pickedHit(st: MarchState, kind: number, hitT: number) {
@@ -17,7 +17,7 @@ export function pickedHit(st: MarchState, kind: number, hitT: number) {
 
 /**
  * The pipeline a pick traces with. Under `PICK` the shader looks past no pane and sways no tree (`vis.ts`, `core.ts`,
- * `g.flags & 16u`), so every dry variant with the same far model answers alike, and the one the frames already use
+ * `g.flags & 16u`), so every dry variant with the same far model answers alike, and one the frames already compiled
  * serves. A pick never warms its own: the first blast did, and held the page 3.3 s on a ROG Ally (#1877). While the
  * far variant is still warming it traces the cells alone, as the frames do.
  */
@@ -34,10 +34,36 @@ function pickPipeline(st: MarchState) {
   return requireVisPipeline(st, st.warmMirrors, far, false)
 }
 
-export async function once(st: MarchState, view: View, plain: boolean) {
+/** Where a pick traces: one texel of its own, so the last drawn frame's visibility stays what `pickDrawn` reads. */
+export function createPickTarget(st: MarchState) {
+  const { STORAGE_BINDING, TEXTURE_BINDING, COPY_SRC } = GPUTextureUsage
+  const texel = (label: string, format: GPUTextureFormat, usage: number) => st.device.createTexture({ label, size: [1, 1], format, usage })
+  const beam = texel('march-pick-beam', 'r32float', TEXTURE_BINDING)
+  const vis0 = texel('march-pick-vis0', 'rgba32uint', STORAGE_BINDING | COPY_SRC)
+  const vis1 = texel('march-pick-vis1', 'rgba32float', STORAGE_BINDING | COPY_SRC)
+  const params = st.device.createBuffer({ label: 'march-pick-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const words = new Uint32Array(16) // no beam, no jitter, no podium
+  words[2] = 1; words[3] = 1 // onlyRect: the one pixel
+  st.device.queue.writeBuffer(params, 0, words)
+  const bind = st.device.createBindGroup({
+    label: 'march-pick', layout: st.visLayout1,
+    entries: [
+      { binding: 0, resource: { buffer: params } },
+      { binding: 1, resource: beam.createView() },
+      { binding: 2, resource: vis0.createView() },
+      { binding: 3, resource: vis1.createView() },
+    ],
+  })
+  return { vis0, vis1, bind, destroy() { for (const gone of [beam, vis0, vis1, params]) gone.destroy() } }
+}
+export type PickTarget = ReturnType<typeof createPickTarget>
+
+/** `traced` is null where there is no compute, and the pick draws its pixel. Picks queue, so one may start after destroy. */
+export async function once(st: MarchState, traced: PickTarget | null, view: View, plain: boolean) {
+  if (st.marchDestroyed) return null
   const encoder = st.device.createCommandEncoder()
   const flags = PICK | CELLS | (plain ? PLAIN : 0)
-  if (st.hasCompute) return onceTraced(st, encoder, { ...view, tanHalf: 0.0001 }, flags)
+  if (traced) return onceTraced(st, traced, encoder, { ...view, tanHalf: 0.0001 }, flags)
   st.self.draw(encoder, st.point, { ...view, tanHalf: 0.0001 }, flags, 0)
   encoder.copyTextureToBuffer({ texture: st.pointTexture }, { buffer: st.pointRead }, [1, 1])
   st.device.queue.submit([encoder.finish()])
@@ -49,24 +75,20 @@ export async function once(st: MarchState, view: View, plain: boolean) {
   return material ? { t: (v & 0xfffff) / (8 * st.fineScale), material, colour: v >>> 24 } : null
 }
 
-/** One ray through the visibility pass, its texel copied out before anything else can draw over it. */
-async function onceTraced(st: MarchState, encoder: GPUCommandEncoder, rawView: View, flags: number) {
+/** One ray through the visibility pass. */
+async function onceTraced(st: MarchState, target: PickTarget, encoder: GPUCommandEncoder, rawView: View, flags: number) {
   // The cells as they are now: a pick right after an edit must not answer from before it (#330).
   if (st.world.paged?.flushFrame) st.world.paged.flushFrame(st.world, encoder)
   else st.world.flush()
   tell(st, marchView(st, rawView), [1, 1], flags, 0)
-  ensureVisTextures(st, 1, 1)
-  st.traceParamsU32.fill(0) // no beam, no jitter, no podium
-  st.traceParamsU32[2] = 1; st.traceParamsU32[3] = 1 // onlyRect: the one pixel
-  st.device.queue.writeBuffer(st.traceParams, 0, st.traceParamsRaw)
   const pass = encoder.beginComputePass({ label: 'march-pick' })
   pass.setPipeline(pickPipeline(st))
   pass.setBindGroup(0, resolveVisBind0(st))
-  pass.setBindGroup(1, st.visBind1!)
+  pass.setBindGroup(1, target.bind)
   pass.dispatchWorkgroups(1, 1, 1)
   pass.end()
-  encoder.copyTextureToBuffer({ texture: st.vis0Tex! }, { buffer: st.pointRead }, [1, 1])
-  encoder.copyTextureToBuffer({ texture: st.vis1Tex! }, { buffer: st.pointRead, offset: 16 }, [1, 1])
+  encoder.copyTextureToBuffer({ texture: target.vis0 }, { buffer: st.pointRead }, [1, 1])
+  encoder.copyTextureToBuffer({ texture: target.vis1 }, { buffer: st.pointRead, offset: 16 }, [1, 1])
   st.device.queue.submit([encoder.finish()])
   await st.pointRead.mapAsync(GPUMapMode.READ)
   const read = st.pointRead.getMappedRange()

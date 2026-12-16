@@ -1141,7 +1141,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
   // the first one in play compiled `march-vis plain far` (a 3.3 s hold on a ROG Ally) and, synchronously, `march without
   // mirrors readback (rgba8unorm)` (#1877). The device here compiles nothing: it proves which pipelines are asked for.
   {
-    const asked = []
+    const asked = [], copied = []
     let words = [0, 0, 0, 0], hitT = -1
     const pickDev = {
       ...dev1796,
@@ -1151,9 +1151,10 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
         new Float32Array(raw)[4] = hitT
         return raw
       } }),
+      createTexture: (d) => ({ ...dev1796.createTexture(d), label: d.label }),
       createCommandEncoder() {
         const enc = dev1796.createCommandEncoder()
-        return { ...enc, beginComputePass: (d) => ({ ...enc.beginComputePass(), setPipeline(pipe) { if (d?.label === 'march-pick') asked.push(pipe?.label) } }) }
+        return { ...enc, copyTextureToBuffer: (from) => copied.push(from.texture.label), beginComputePass: (d) => ({ ...enc.beginComputePass(), setPipeline(pipe) { if (d?.label === 'march-pick') asked.push(pipe?.label) } }) }
       },
     }
     initPipelineRegistry(pickDev, { activeTier: 'high', mode: 'play' })
@@ -1188,6 +1189,8 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     check(asked.at(-1) === 'march-vis far', `a pick traces with the pipeline the frames use (got ${asked.at(-1)})`)
     check(hit?.t === 10.25 && hit.material === 4 && hit.colour === 0x12,
       `a pick answers distance to an eighth of a cell, material and colour (got ${JSON.stringify(hit)})`)
+    check(copied.join() === 'march-pick-vis0,march-pick-vis1',
+      `a pick traces into its own texel, not the drawn frame's visibility (copied ${copied.join()})`)
     await quiet('a plain pick', () => picker.pick(view, true))
     words = [0, 0, 0, 0]; hitT = -1
     check(await picker.pick(view) === null, 'a pick into the sky answers null')
@@ -1199,7 +1202,10 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     picker.farCover([0, 0], 64, 0, held)
     await quiet('a pick with no far model', () => picker.pick(view))
     check(asked.at(-1) === 'march-vis', `a pick without a far model never traces a stale one (got ${asked.at(-1)})`)
+    const traced = asked.length
+    const queued = picker.pick(view)
     picker.destroy()
+    check(await queued === null && asked.length === traced, 'a pick queued behind destroy answers null and asks the device for nothing')
 
     // A far model that arrives while its variant still compiles: the pick takes the cells alone, as a frame does.
     const early = await marcher(pickDev, 'rg11b10ufloat', pagedWorld, false, true, [640, 360], {
