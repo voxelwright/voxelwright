@@ -28,7 +28,7 @@ JUNK = ['__pycache__/**', '*.part', '*.lock', 'node_modules/**']
 SETS = {
     'recon': dict(local=BAY / 'recon-1867', remote='recon-1867', skip=['/venv/**'], licence=MAPILLARY,
                   what='Street reconstruction by area: full-size photographs, every lidar return, solved cameras, fronts, parses, labels'),
-    'recon-work': dict(local=HOME / '.cache/vw-1867', remote='recon-1867-work', skip=['/dist-*/**'], licence=MAPILLARY,
+    'recon-work': dict(local=HOME / '.cache/vw-1867', remote='recon-1867-work', skip=['/dist-*/**', 'dist/**', 'plain/**', '*-build/**', 'hero-far/**', 'hero-src/**', '*.cells', 'landmarks.bin'], licence=MAPILLARY,
                        what='Scripts, notes and measurements behind the reconstruction, with the game photographed from real cameras'),
     'colab': dict(local=BAY / 'colab-1867', remote='colab-1867', licence=MAPILLARY,
                   what='Colab benchmark bundles, inputs and outputs'),
