@@ -1233,6 +1233,33 @@ struct DvOut {
     const prepPaths = [prepLegacy.stats().path, prepNew.stats().path]
     prepLegacy.destroy()
     prepNew.destroy()
+
+    // Test 11c (#1880): compact prepared path (`depthHistory: false`, rg32uint statTex) vs legacy (`depthHistory: false`).
+    const compactLeg = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: false, prepared: false })
+    const compactPrep = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: false, prepared: true })
+    let compactParityRmse = 0, compactNonFinite = 0
+    for (let f = 0; f < 12; f++) {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 0, f, 2.0, 0.0, 320, 180)
+      const inp = {
+        color: pColorView, depth: depthView, velocity: velView, vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [320, 180], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: taaMod.haltonJitter(f, 320, 180), reset: f === 0, sharpness: 0.3,
+      }
+      compactLeg.resolve(enc, inp)
+      compactPrep.resolve(enc, inp)
+      device.queue.submit([enc.finish()])
+    }
+    {
+      const a = await readRgba16f(compactLeg.texture)
+      const b = await readRgba16f(compactPrep.texture)
+      compactParityRmse = rmseTone(b, a)
+      const h = inspectHdr(b, 0.5 * OUT_W, 0.5 * OUT_H)
+      compactNonFinite = h.nans + h.infs + h.negatives
+    }
+    const compactPaths = [compactLeg.stats().path, compactPrep.stats().path]
+    compactLeg.destroy()
+    compactPrep.destroy()
     /** @type {{ legacyMs: number, preparedMs: number } | null} */
     let prepCost = null
     if (gpu.canTime) {
@@ -1808,7 +1835,7 @@ struct DvOut {
       test8: { planeYesErr, planeNoErr, faceEdgeDiff, faceEdgeCount },
       test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, vfxYesErr, vfxNoErr, vfxLegYesErr, vfxLegNoErr, vfxBgDiff, vfxNonFinite, vfxReallocs, internalReactStable, intActiveErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
-      test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost },
+      test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost, compactParityRmse, compactNonFinite, compactPaths },
       test12: { qualMotion, nativeMotion },
       passGpuMs,
       faults: [...gpu.faults],
@@ -1916,6 +1943,10 @@ struct DvOut {
   check(
     t11.prepPaths[0] === 'legacy' && t11.prepPaths[1] === 'prepared' && t11.prepParityRmse < 0.01 && t11.prepNonFinite === 0,
     `Test 11a (prepared resolve matches legacy, #704): paths ${JSON.stringify(t11.prepPaths)}, RMSE ${t11.prepParityRmse.toFixed(5)}, non-finite ${t11.prepNonFinite}`,
+  )
+  check(
+    t11.compactPaths[0] === 'legacy' && t11.compactPaths[1] === 'prepared' && t11.compactParityRmse < 0.015 && t11.compactNonFinite === 0,
+    `Test 11c (compact depthHistory=false prepared matches legacy, #1880): paths ${JSON.stringify(t11.compactPaths)}, RMSE ${t11.compactParityRmse.toFixed(5)}, non-finite ${t11.compactNonFinite}`,
   )
   check(
     t11.prepCost === null || t11.prepCost.preparedMs <= t11.prepCost.legacyMs * 0.6,

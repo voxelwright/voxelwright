@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-16T00:00:00.000Z",
+  "updatedAt": "2026-12-16T19:38:21.426Z",
   "thresholds": {
     "totalGpuRegressionPct": 15,
     "passRegressionPct": 25,
@@ -8,96 +8,180 @@
   },
   "hosts": {
     "knz-omarchy": {
-      "updatedAt": "2026-12-13T19:29:24.541Z",
-      "commit": "da58a19cf",
+      "device": "knz-omarchy (Intel UHD Graphics 770, Gen12LP iGPU, Linux Vulkan/Dawn)",
+      "updatedAt": "2026-12-16T19:38:21.426Z",
+      "commit": "e351a8292",
       "gpu": "intel",
       "cameras": {
         "street": {
           "supported": true,
           "mode": "full",
-          "totalGpuMs": 83.55,
-          "marchMs": 62.59,
+          "totalGpuMs": 93.25,
+          "marchMs": 77.9,
           "passes": {
-            "marchVis": 9.78,
-            "marchShade": 51.33,
-            "gtao": 1.49,
+            "queueWaitMs": 471.44,
+            "gpuInFlight": 5,
+            "marchVis": 12.45,
+            "marchShade": 63.88,
+            "gtao": 1.58,
             "froxelFog": 0,
             "volClouds": 0,
             "water": 0,
             "heroMesh": 0,
-            "glow": 1.39,
-            "taa": 14.44,
+            "glow": 1.38,
+            "taa": 4.02,
             "groundTrails": 0,
             "windField": 0,
             "brickSurface": 0,
             "optics": 0,
-            "overlays": 1.01,
+            "overlays": 1.06,
             "gi": 0,
             "restir": 0,
             "dynShadows": 0.01,
             "clusterLights": 0,
-            "skyLut": 0.08,
-            "sun": 4.03,
-            "other": 0
+            "skyLut": 0.06,
+            "sun": 7.51,
+            "other": 1.31
           }
         },
         "skyline": {
           "supported": true,
           "mode": "full",
-          "totalGpuMs": 81.32,
-          "marchMs": 59.64,
+          "totalGpuMs": 93.22,
+          "marchMs": 77.36,
           "passes": {
-            "marchVis": 13.39,
-            "marchShade": 44.74,
-            "gtao": 1.51,
+            "queueWaitMs": 444.15,
+            "gpuInFlight": 4,
+            "marchVis": 19.15,
+            "marchShade": 56.69,
+            "gtao": 1.53,
             "froxelFog": 0,
             "volClouds": 0,
             "water": 0,
             "heroMesh": 0,
-            "glow": 1.39,
-            "taa": 14.46,
+            "glow": 1.38,
+            "taa": 4.01,
             "groundTrails": 0,
             "windField": 0,
             "brickSurface": 0,
             "optics": 0,
-            "overlays": 0.93,
+            "overlays": 0.92,
             "gi": 0,
             "restir": 0,
             "dynShadows": 0.01,
             "clusterLights": 0,
-            "skyLut": 0.09,
-            "sun": 4.8,
-            "other": 0
+            "skyLut": 0.01,
+            "sun": 5.21,
+            "other": 4.31
           }
         },
         "night-rain": {
           "supported": true,
           "mode": "full",
-          "totalGpuMs": 98.78,
-          "marchMs": 78.91,
+          "totalGpuMs": 105.65,
+          "marchMs": 90.31,
           "passes": {
-            "marchVis": 10.38,
-            "marchShade": 66.98,
-            "gtao": 1.55,
+            "queueWaitMs": 534.42,
+            "gpuInFlight": 5,
+            "marchVis": 14.73,
+            "marchShade": 73.99,
+            "gtao": 1.59,
             "froxelFog": 0,
             "volClouds": 0,
             "water": 0,
             "heroMesh": 0,
-            "glow": 1.53,
-            "taa": 13.7,
-            "groundTrails": 0,
+            "glow": 1.52,
+            "taa": 4,
+            "groundTrails": 0.02,
             "windField": 0,
             "brickSurface": 0,
             "optics": 0,
-            "overlays": 0.87,
+            "overlays": 0.86,
             "gi": 0,
             "restir": 0,
             "dynShadows": 0.02,
             "clusterLights": 0,
-            "skyLut": 0.1,
-            "sun": 3.66,
-            "other": 0
+            "skyLut": 0.11,
+            "sun": 4.08,
+            "other": 4.73
           }
+        }
+      },
+      "playGate": {
+        "standingMin": {
+          "mode": "paged",
+          "dist": "dist-sf",
+          "tier": "min",
+          "canvas": [924, 520],
+          "fpsP50": 30,
+          "fpsP95": 10,
+          "gapP50Ms": 33.4,
+          "gapP95Ms": 100,
+          "gapP99Ms": 133.3,
+          "worstGapMs": 133.4,
+          "evenPct": 50.8,
+          "stalls": 0,
+          "lateCompiles": 0,
+          "gpuCostP50Ms": 53.18,
+          "gpuCostP95Ms": 75.26,
+          "gpuPoolUsedMiB": 59.9,
+          "gpuPoolCapMiB": 96,
+          "gpuLedgerMB": 344,
+          "treeRssMB": 3718
+        }
+      },
+      "sfPassBreakdown": {
+        "minDay14h": {
+          "canvas": [924, 520],
+          "scale": 0.8,
+          "totalGpuMs": 60.18,
+          "marchVis": 34.9,
+          "marchShade": 20.29,
+          "gtao": 0,
+          "taa": 0,
+          "sun": 0.29,
+          "glow": 0.86,
+          "overlays": 3.81,
+          "dynShadows": 0
+        },
+        "minNight21_5h": {
+          "canvas": [924, 520],
+          "scale": 0.8,
+          "totalGpuMs": 62.02,
+          "marchVis": 36.8,
+          "marchShade": 20.59,
+          "gtao": 0,
+          "taa": 0,
+          "sun": 0.56,
+          "glow": 0.49,
+          "overlays": 3.53,
+          "dynShadows": 0
+        }
+      },
+      "pairedAblationEmbarcaderoMedDay14h": {
+        "baselineSplitRefl1": {
+          "burstMs": 250.7,
+          "totalGpuMs": 249.08,
+          "marchShade": 114.66,
+          "marchVis": 108.09,
+          "overlays": 12.49,
+          "taa": 6.09,
+          "gtao": 1.47,
+          "glow": 1.4,
+          "dynShadows": 0.02,
+          "sun": 1.84
+        },
+        "baselineSplitRefl0": {
+          "burstMs": 270.01,
+          "totalGpuMs": 267.1,
+          "marchShade": 121.89,
+          "marchVis": 120.15,
+          "overlays": 14.94,
+          "taa": 8.04,
+          "gtao": 0.67,
+          "glow": 1.41,
+          "dynShadows": 0,
+          "sun": 0
         }
       }
     },
@@ -201,7 +285,10 @@
           "mode": "paged",
           "dist": "dist-sf",
           "tier": "min",
-          "canvas": [924, 520],
+          "canvas": [
+            924,
+            520
+          ],
           "fpsP50": 60,
           "fpsP95": 60,
           "gapP50Ms": 16.7,
@@ -223,7 +310,10 @@
           "mode": "paged",
           "dist": "dist-sf",
           "tier": "min",
-          "canvas": [924, 520],
+          "canvas": [
+            924,
+            520
+          ],
           "fpsP50": 60,
           "fpsP95": 60,
           "gapP50Ms": 16.7,
@@ -246,7 +336,10 @@
           "dist": "dist-sf-wave7",
           "intro": 0,
           "tier": "min",
-          "canvas": [924, 520],
+          "canvas": [
+            924,
+            520
+          ],
           "fpsP50": 60,
           "fpsP95": 30,
           "gapP50Ms": 16.7,
@@ -254,10 +347,12 @@
           "gapP99Ms": 50.1,
           "worstGapMs": 66.7,
           "evenPct": 88.6,
-          "evenAfter3sPct": 95.0,
+          "evenAfter3sPct": 95,
           "stalls": 0,
           "lateCompiles": 1,
-          "lateCompileLabels": ["char-lit"],
+          "lateCompileLabels": [
+            "char-lit"
+          ],
           "gpuCostP50Ms": 10.79,
           "gpuCostP95Ms": 13.11,
           "gpuPoolUsedMiB": 63.4,
@@ -269,7 +364,10 @@
       },
       "sfPassBreakdown": {
         "minDay14h": {
-          "canvas": [924, 520],
+          "canvas": [
+            924,
+            520
+          ],
           "scale": 0.95,
           "totalGpuMs": 13.8,
           "marchVis": 3.33,
@@ -280,12 +378,15 @@
           "glow": 0.24,
           "overlays": 3.98,
           "dynShadows": 0,
-          "gpuPoolUsedMiB": 60.0,
+          "gpuPoolUsedMiB": 60,
           "gpuPoolCapMiB": 96
         },
         "minNight21_5h": {
-          "canvas": [924, 520],
-          "scale": 1.0,
+          "canvas": [
+            924,
+            520
+          ],
+          "scale": 1,
           "totalGpuMs": 10.87,
           "marchVis": 2.53,
           "marchShade": 4.95,
@@ -295,12 +396,18 @@
           "glow": 0.17,
           "overlays": 3.05,
           "dynShadows": 0,
-          "gpuPoolUsedMiB": 60.0,
+          "gpuPoolUsedMiB": 60,
           "gpuPoolCapMiB": 96
         },
         "medDay14h": {
-          "canvas": [1280, 720],
-          "render": [1024, 576],
+          "canvas": [
+            1280,
+            720
+          ],
+          "render": [
+            1024,
+            576
+          ],
           "totalGpuMs": 17.17,
           "marchVis": 2.78,
           "marchShade": 8.05,
@@ -314,9 +421,15 @@
           "gpuPoolCapMiB": 192
         },
         "medNight21_5h": {
-          "canvas": [1280, 720],
-          "render": [1024, 576],
-          "totalGpuMs": 14.0,
+          "canvas": [
+            1280,
+            720
+          ],
+          "render": [
+            1024,
+            576
+          ],
+          "totalGpuMs": 14,
           "marchVis": 2.31,
           "marchShade": 6.77,
           "gtao": 0.72,
