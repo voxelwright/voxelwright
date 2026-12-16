@@ -4,7 +4,110 @@ import { readFile } from 'node:fs/promises'
 const here = new URL('..', import.meta.url).pathname
 const { instance } = await WebAssembly.instantiate(await readFile(here + 'page/core.wasm'), {})
 const core = instance.exports
-const words = () => new Uint32Array(core.memory.buffer)
+
+// --paged: the resident maker loop in worker.ts, over the same surveyed SF
+// columns on every pass. --wasm <file> interleaves a second release build.
+// Compare actual handoff bytes outside the timed window, including uniform
+// sectors and packet boundaries. No fetch, worker scheduling or receiver time.
+async function pagedMaker() {
+  const { createHash } = await import('node:crypto')
+  const { pilotDirectory } = await import('../serve/studio.mjs')
+  const dir = pilotDirectory(here, 'tiles')
+  const manifest = JSON.parse(await readFile(dir + '/manifest.json'))
+  const { size, tiles } = manifest.levels[0]
+  const x = 520080, z = 670560, eyeY = 750
+  const tx = Math.floor(x / size), tz = Math.floor(z / size)
+  const tile = tiles[tx + '_' + tz]
+  const bytes = await readFile(dir + '/' + tile.path)
+  if (createHash('sha256').update(bytes).digest('hex') !== tile.sha256) throw new Error('Wrong SF tile')
+  const builds = [core]
+  const other = process.argv.indexOf('--wasm')
+  if (other > 0) builds.push((await WebAssembly.instantiate(await readFile(process.argv[other + 1]), {})).instance.exports)
+  console.log('SF', tile.path, tile.sha256, 'resident maker, milliseconds per batch, median of 9')
+  for (const c of builds) {
+    c.bay_begin()
+    const room = c.bay_room(bytes.length)
+    new Uint8Array(c.memory.buffer, room, bytes.length).set(bytes)
+    if (c.bay_load() !== 1) throw new Error('Could not load survey')
+    c.fine_cells(1)
+    c.edits_room(0)
+  }
+  for (const lod of [0, 1, 2, 3]) {
+    const side = 64 << lod
+    const sx = Math.ceil(tx * size / side), sz = Math.ceil(tz * size / side)
+    const width = Math.min(8, Math.floor((tx + 1) * size / side) - sx, Math.floor((tz + 1) * size / side) - sz)
+    // The min tier asks for an eight-sector vertical slice around the eye.
+    const bottom = Math.floor(eyeY / side) - 4
+    const batch = c => {
+      let scratch = new Uint32Array(8)
+      return () => {
+        let make = 0, encode = 0, copy = 0, sectors = 0, packets = 0
+        const hash = createHash('sha256')
+        for (let dz = 0; dz < width; dz++) for (let dx = 0; dx < width; dx++) {
+          const a = sx + dx, b = sz + dz
+          const span = c.sector_span(a, b, lod)
+          const [lo, hi] = new Int32Array(c.memory.buffer, span, 2)
+          const sizes = new Uint32Array(8)
+          let total = 0
+          for (let y = bottom; y <= Math.min(hi, bottom + 7); y++) {
+            if (y < lo) {
+              sizes[y - bottom] = 1
+              scratch[total++] = 1 // EARTH, as in worker.ts
+              continue
+            }
+            const start = performance.now()
+            let n = c.make_sector(a, y, b, lod)
+            const made = performance.now()
+            const packet = n > 1
+            if (packet) {
+              n = c.paged_encode(a, y, b, lod, n, 1, 0, 0, 0, 0, 0, 0)
+              if (!n) throw new Error('Could not encode sector')
+              packets++
+            }
+            const encoded = packet ? performance.now() : made
+            sizes[y - bottom] = n
+            if (n) {
+              const at = packet ? c.paged_packet() : c.tree_words()
+              if (scratch.length < total + n) {
+                const grown = new Uint32Array(2 * (total + n))
+                grown.set(scratch.subarray(0, total))
+                scratch = grown
+              }
+              scratch.set(new Uint32Array(c.memory.buffer, at, n), total)
+              total += n
+            }
+            copy += performance.now() - encoded
+            make += made - start
+            encode += encoded - made
+            sectors++
+          }
+          const start = performance.now()
+          const words = scratch.slice(0, total)
+          copy += performance.now() - start
+          hash.update(sizes).update(words)
+        }
+        if (!packets) throw new Error('No paged sectors')
+        return { sectors, packets, hash: hash.digest('hex'), make, encode, copy, combined: make + encode + copy }
+      }
+    }
+    const runs = builds.map(batch), samples = builds.map(() => [])
+    const ref = runs[0]()
+    for (let i = -3; i < 9; i++) for (let j = 0; j < runs.length; j++) {
+      const index = (j + (i & 1)) % runs.length
+      const row = runs[index]()
+      if (row.hash !== ref.hash) throw new Error('Maker output mismatch at level ' + lod)
+      if (i >= 0) samples[index].push(row)
+    }
+    console.log(`lod ${lod}: ${width ** 2} columns, ${ref.sectors} made, ${ref.packets} encoded, sha256 ${ref.hash}`)
+    for (const [i, rows] of samples.entries()) console.log(i ? '--wasm' : 'current',
+      ...['make', 'encode', 'copy', 'combined'].map(key => key + ' ' + rows.map(r => r[key]).sort((a, b) => a - b)[4].toFixed(2)))
+  }
+}
+if (process.argv.includes('--paged')) {
+  await pagedMaker()
+  process.exit(0)
+}
+
 const ints = () => new Int32Array(core.memory.buffer)
 // Somewhere on land: walk x until the ground is well above the sea.
 let x = 0

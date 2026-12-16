@@ -1253,6 +1253,18 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
   check(getPipelineRegistrySnapshot(envDev).latePipelineCompiles === 0,
     `createEnvProbe resize after loader dismiss triggers 0 latePipelineCompiles (got ${getPipelineRegistrySnapshot(envDev).latePipelineCompiles})`)
   ep1.destroy(); ep2.destroy(); ep3.destroy()
+  // Attached clustered lights can be explicitly disabled after loader handoff.
+  mPaged.light([0, -0.3, 0.95], 0, 1)
+  drawOnce()
+  const beforeOff = asyncRenderDescs.length
+  const drawUnclustered = () => mPaged.draw(dev1796.createCommandEncoder(), target, view, SHADOWS | MIRRORS, 0,
+    undefined, undefined, undefined, { clusterActive: false })
+  drawUnclustered()
+  await mPaged.whenWarm()
+  drawUnclustered()
+  check(asyncRenderDescs.slice(beforeOff).some(d => d.constants.NIGHT === 1 && d.constants.USE_CLUSTER_LIGHTS === 0)
+    && mPaged.shadeDrawn.wanted && mPaged.shadeDrawn.localLights && mPaged.shadeDrawn.mirrors,
+    '#1850 disabling clustered lights after handoff selects the non-clustered night variant')
   mPaged.destroy()
 
   // 7e. Review Finding #1: failed initClustered() clears clusterExpected so non-clustered night fallback still compiles & draws.
@@ -1593,6 +1605,195 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
       `countAsDrawn COUNT|MIRRORS readback uses mirrors+far vis pipeline on first call (saw: ${countVis.join(', ')})`)
     mDiag.destroy()
   }
+  // Production pipeline checks also construct just the state needed by shading().
+  {
+    const { MarchState } = await import('../page/march/state.ts')
+    const { shadeConstants, shadeVariant } = await import('../page/march/pipelines.ts')
+    const st = new MarchState()
+    st.isPhone = false
+    const constants = shadeConstants(st, shadeVariant(st, { mirrors: true, useGtao: true }))
+    check(Object.values(constants).every(Number.isFinite),
+      '#1850 standalone shader construction has finite WebGPU override constants')
+  }
+
+  // Changing just the trace mode must not put a speculative night compile
+  // between the daytime glass request and its first draw.
+  {
+    const m = await marcher(dev1796, target.format, pagedWorld, false, false, target.size, {
+      gi: false, gtao: true, splitRefl: true, fastShade: false,
+    })
+    m.cloud = 0
+    m.rain = 0
+    m.fog = 0
+    m.light([0.35, 0.80, 0.48], 1, 0, 1)
+    await m.whenWarm()
+    const first = asyncRenderDescs.length
+    m.splitRefl = false
+    await m.whenWarm()
+    const inline = asyncRenderDescs.slice(first).filter(d => d.constants.MIRRORS && !d.constants.SPLIT_REFL)
+    check(inline.length === 1 && !inline[0].constants.NIGHT,
+      `#1850 a daytime reflection change only requests daytime glass (got ${inline.length})`)
+    m.light([0, -0.3, 0.95], 0, 1)
+    await m.whenWarm()
+    m.draw(dev1796.createCommandEncoder(), target, view, MIRRORS, 0)
+    check(m.shadeDrawn.localLights && m.shadeDrawn.mirrors && m.shadeDrawn.wanted && !m.reflRan,
+      '#1850 a later night transition still draws inline reflections')
+    m.destroy()
+  }
+
+  // A caller can defer glass independently of the other secondary passes.
+  {
+    const m = await marcher(dev1796, target.format, pagedWorld, false, true, target.size, {
+      gi: false, gtao: false, sparseVis: false, splitRefl: false,
+    })
+    const first = asyncRenderDescs.length
+    m.localLights.beginFrame(view, 0, 0, 0, 'medium', 1.0, 0.0)
+    m.localLights.addPoint(100, 52, 120, 1, 0.9, 0.7, 60, 20, 1, 100)
+    m.localLights.finishFrame()
+    m.light([0, -0.3, 0.95], 0, 1)
+    await m.whenWarm()
+    const night = asyncRenderDescs.slice(first).filter(d => d.constants.NIGHT === 1)
+    check(night.some(d => d.constants.MIRRORS === 0) && !night.some(d => d.constants.MIRRORS),
+      '#1850 a night light warms plain shading while glass alone is deferred')
+    m.draw(dev1796.createCommandEncoder(), target, view, MIRRORS, 0)
+    await m.whenWarm()
+    m.draw(dev1796.createCommandEncoder(), target, view, MIRRORS, 0)
+    check(m.shadeDrawn.mirrors && m.shadeDrawn.wanted && m.shadeDrawn.localLights,
+      '#1850 the first glass request brings up the mirrored night variant')
+    m.destroy()
+  }
+
+  // Queue slices on High, then switch before the first slice runs.
+  {
+    const m = await marcher(dev1796, target.format, pagedWorld, false, true, target.size, {
+      deferNonCritical: true, bootMirrors: true, qualityTier: 'high', gi: true, gtao: true,
+      sparseVis: false, splitRefl: false, fastShade: false,
+    })
+    const slices = m.warmSecondarySteps()
+    m.applyQualityFlags({ qualityTier: 'min', fastShade: true, mirrors: false, gi: false, gtao: false })
+    await m.whenWarm()
+    const first = asyncRenderDescs.length
+    for (const slice of slices) await slice()
+    const obsolete = asyncRenderDescs.slice(first).filter(d => d.constants.MIRRORS || d.constants.USE_GI || d.constants.USE_GTAO)
+    check(!obsolete.length, `#1850 paced warmup skips superseded High variants (got ${obsolete.length})`)
+    m.destroy()
+  }
+
+  // #1850. Inspect the uniforms and actual bound pipeline, independent of diagnostics.
+  {
+    const { SHADE_EXTRA_BYTES, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32 } = await import('../page/march/config.ts')
+    const { packDeferredSurfaceWords } = await import('../page/deferred-surface-material.ts')
+    const world = { ...pagedWorld, options: { ...pagedWorld.options, pagedCore: true } }
+    let words, drawn, hold, epoch = 0, fogAttempts = 0
+    const rejected = new Error('simulated fog compile rejection')
+    const dev = {
+      ...dev1796,
+      queue: { ...dev1796.queue, writeBuffer(_buffer, _offset, data) {
+        if (data instanceof ArrayBuffer && data.byteLength === SHADE_EXTRA_BYTES) words = data.slice(0)
+      } },
+      createRenderPipelineAsync: async (desc) => {
+        const pipe = { label: desc.label, constants: desc.fragment.constants, epoch }
+        if (pipe.constants?.FOGGY && ++fogAttempts === 1) throw rejected
+        if (hold && desc.fragment.constants?.MIRRORS === 1) {
+          hold.started.resolve()
+          await hold.done.promise
+        }
+        return pipe
+      },
+    }
+    const draw = (m) => {
+      const enc = dev.createCommandEncoder()
+      const render = enc.beginRenderPass
+      enc.beginRenderPass = (desc) => ({
+        ...render(), setPipeline(p) { if (desc.label === 'march-shade') drawn = p },
+      })
+      m.draw(enc, target, view, MIRRORS | SHADOWS, 0)
+    }
+    const opts = { deferNonCritical: true, bootMirrors: true, qualityTier: 'ultra', gi: false, gtao: false,
+      sparseVis: false, splitRefl: false, fastShade: false, brickSurface: false, detailedRain: false }
+    const bay = await import('../page/bay.ts')
+    const { TIER_NAMES } = await import('../page/perf-mode.ts')
+    const before = TIER_NAMES.find(tier => bay.BUDGETS[tier] === bay.BUDGET)
+    try {
+      bay.setBudgetTier('ultra')
+      const standalone = await marcher(dev, target.format, world, false, true, target.size, { ...opts, qualityTier: undefined, fastShade: true })
+      draw(standalone)
+      check(new Uint32Array(words)[SHADE_EXTRA_PAGED_MIP_F32 + 2] === 3,
+        '#1850 standalone marcher follows the Ultra hardware budget even with fast shading')
+      standalone.destroy()
+    } finally { bay.setBudgetTier(before) }
+    for (const phone of [false, true]) {
+      const m = await marcher(dev, target.format, world, false, true, target.size, { ...opts, phone })
+      const verify = (tier, mode, step) => {
+        draw(m)
+        const params = new Float32Array(words, SHADE_EXTRA_DEFERRED_PARAMS_F32 * 4, 12)
+        const mip = new Uint32Array(words)[SHADE_EXTRA_PAGED_MIP_F32 + 2]
+        const expected = packDeferredSurfaceWords(tier, phone)
+        check(mip === mode && params.every((v, i) => v === expected[i]),
+          `#1850 ${step} ${tier} phone=${phone} uploads selected surface parameters and mip mode ${mode} (got ${mip})`)
+      }
+      verify('ultra', phone ? 1 : 3, 'boot without brick or clouds')
+      for (const [tier, mode] of [['min', 0], ['high', 2], ['med', 1], ['ultra', 3]]) {
+        m.applyQualityFlags({ qualityTier: tier })
+        verify(tier, phone ? Math.min(1, mode) : mode, 'tier change')
+      }
+      m.applyQualityFlags({ qualityTier: 'high', brickSurface: true })
+      m.setExternalPasses({ volClouds: { view: dummyTexView, compositeParams: new Float32Array(12) } })
+      verify('high', phone ? 1 : 2, 'cloud and brick toggles')
+      await m.whenWarm()
+      m.destroy()
+    }
+
+    const m = await marcher(dev, target.format, world, false, true, target.size, opts)
+    draw(m)
+    const boot = drawn
+    hold = { started: Promise.withResolvers(), done: Promise.withResolvers() }
+    epoch++
+    const replace = m.reshade((s) => s)
+    await hold.started.promise
+    m.applyQualityFlags({ brickSurface: true })
+    hold.done.resolve()
+    hold = null
+    await replace
+    draw(m)
+    check(drawn !== boot && drawn.epoch === epoch && drawn.constants.USE_BRICK_SURFACE === 0 && !m.shadeDrawn.wanted,
+      '#1850 a tier change during reshade keeps the new module and reports the compiled fallback')
+    m.warmSecondary()
+    await m.whenWarm()
+    draw(m)
+    check(drawn.epoch === epoch && drawn.constants.USE_BRICK_SURFACE === 1 && m.shadeDrawn.wanted,
+      '#1850 the replacement warms the current brick setting under its own key')
+    await m.whenWarm()
+    const { mock } = await import('node:test')
+    let now = performance.now()
+    const clock = mock.method(performance, 'now', () => now)
+    const errors = mock.method(console, 'error', () => {})
+    try {
+      m.fog = 0.5
+      draw(m)
+      check(!m.shadeDrawn.wanted && !drawn.constants.FOGGY && m.shadeDrawn.requestedState === 'warming',
+        '#1850 cached clear weather is a fallback during fog warmup')
+      await m.whenWarm()
+      for (let i = 0; i < 10; i++) { draw(m); await m.whenWarm() }
+      check(m.shadeDrawn.requestedState === 'failed' && !m.shadeDrawn.wanted && !drawn.constants.FOGGY
+        && fogAttempts === 1 && errors.mock.callCount() === 1 && errors.mock.calls[0].arguments[1] === rejected,
+        '#1850 a rejected shade keeps the fallback and reports one failure without retrying every frame')
+      now += 1000
+      draw(m)
+      draw(m)
+      await m.whenWarm()
+      check(fogAttempts === 2 && m.shadeDrawn.requestedState === 'ready' && !m.shadeDrawn.wanted,
+        '#1850 a single retry becomes ready without changing the last draw')
+      draw(m)
+      check(m.shadeDrawn.wanted && drawn.constants.FOGGY && m.shadeDrawn.key === m.shadeDrawn.requestedKey,
+        '#1850 requested fog replaces fallback after recovery')
+    } finally {
+      errors.mock.restore()
+      clock.mock.restore()
+    }
+    m.destroy()
+  }
+
 }
 
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')

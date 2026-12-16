@@ -126,6 +126,8 @@ node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a de
 node heavy.mjs submit capture <capture arguments>  # also cut, fair, split, cpu, gpu
 node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
 node heavy.mjs status                           # running, waiting, lanes still on flock, GPU turn holders, last jobs
+node test/core-time.mjs --paged    # release Wasm on a resident SF tile, separating generation, packet encoding and copies
+node test/core-time.mjs --paged --wasm /path/to/previous.wasm  # alternate builds and require identical sector sizes and output bytes
 node test/bench.mjs               # how fast the march is against test/baseline.json
 node test/drive-smooth.mjs --curve    # what going at 0, 60, 120 and 180 km/h costs a frame (--sf <folder> for San Francisco)
 node test/drive-soak.mjs --dist dist-sf --seed 1 --capture-anomalies   # seeded simulated-time downtown drive soak; files full anomalies to inbox (--guard for budget)

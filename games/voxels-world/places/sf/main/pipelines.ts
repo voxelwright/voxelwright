@@ -451,6 +451,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const bootMirrors = deps.getActiveFeatures().mirrors && query.get('mirrors') !== '0'
   loading.stageProgress?.('engine', 0, 'Building the city renderer')
   const marchPromise = marcher(device, gpu.sceneFormat, world, false, !!LOCAL?.release && !bootMirrors, renderMax, {
+    qualityTier: deps.getActiveTier(),
     envProbeSize,
     fastShade: bootFastShade,
     autotile: bootAutotile,

@@ -515,6 +515,217 @@ fn cold_edits_and_evictions_during_filtering_reach_the_held_coarse_box() {
 }
 
 #[test]
+fn retiring_the_last_temporary_cover_releases_the_whole_chain_for_new_seeds() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = |level| Key { x: -1, y: y >> (6 + level), z: 0, level };
+    let row = |kind| [1, 1, -1, 0, y, 0, kind];
+    for l in 0..=5 {
+        seed(&mut s, key(l), 0);
+    }
+    s.mutate(1, 17, &mut scratch, &row(0x7708), &mut packet).unwrap();
+    s.mutate(2, 18, &mut scratch, &row(0x5509), &mut packet).unwrap();
+    s.retire(3, 17, &mut packet).unwrap();
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    assert_eq!(get(&s, key(5), [63, 0, 0]), 0x5509);
+    s.remove(key(2));
+    s.retire(4, 18, &mut packet).unwrap();
+    assert!(!packet.is_empty()); // The page still needs the absolute restoration.
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    assert_eq!(get(&s, key(5), [63, 0, 0]), 0);
+    // New survey data (e.g. furniture fallback) must replace the old base.
+    for l in (0..=5).rev() {
+        seed(&mut s, key(l), 0x3308);
+        assert_eq!(get(&s, key(l), [63, 0, 0]), 0x3308, "retired cover shadowed L{l}");
+    }
+    assert_eq!(s.overlay.bricks, 0);
+    assert!(!s.overlay.live && s.overlay.sectors.is_empty() && s.pending.is_empty());
+}
+
+#[test]
+fn retiring_one_brick_keeps_a_permanent_sibling_and_its_parents() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = |level| Key { y: y >> (6 + level), level, ..Key::default() };
+    let row = |x, kind| [1, 1, x, x + 1, y, 0, kind];
+    s.mutate(1, 7, &mut scratch, &row(0, 0x2208), &mut packet).unwrap();
+    s.mutate(2, 0, &mut scratch, &row(4, 0x5518), &mut packet).unwrap();
+    s.retire(3, 7, &mut packet).unwrap();
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    assert_eq!(s.overlay.bricks, 1);
+    for l in (0..=5).rev() {
+        seed(&mut s, key(l), 0);
+        assert_eq!(get(&s, key(l), [4 >> l, 0, 0]), 0x5518, "lost permanent L{l}");
+    }
+}
+
+#[test]
+fn retired_ancestors_release_during_a_busy_cascade_and_never_hide_fresh_near_seeds() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = |level| Key { y: y >> (6 + level), level, ..Key::default() };
+    let row = |x| [1, 1, x, x + 1, y, 0, 0x2208];
+    s.mutate(1, 7, &mut scratch, &row(0), &mut packet).unwrap();
+    s.retire(2, 7, &mut packet).unwrap();
+    s.mutate(3, 0, &mut scratch, &row(4096), &mut packet).unwrap();
+    assert!(!s.pending.is_empty());
+    for l in 1..=2 {
+        seed(&mut s, key(l), 0x3308);
+        assert_eq!(get(&s, key(l), [0; 3]), 0x3308);
+    }
+    assert_eq!(s.advance(1), Ok(1));
+    assert!(!s.pending.is_empty() && !s.overlay.sectors.contains_key(&key(2)));
+}
+
+#[test]
+fn confirmed_retirement_releases_only_temporary_records_even_across_cold_seams() {
+    let mut s = Store::new(1 << 20);
+    let mut eye = Confirmed::default();
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = [0, y >> 6, 0];
+    seed(&mut s, Key { y: y >> 6, ..Key::default() }, 0);
+    let row = |lo, hi, kind| [1, 1, lo, hi, y, 0, kind];
+    s.mutate(1, 12, &mut scratch, &row(-1, 5, 0x2208), &mut packet).unwrap();
+    eye.accept(&packet, &s.damage).unwrap();
+    assert!(eye.holds(&key));
+    // Permanent paint matching the temporary layer still changes the underlay.
+    s.mutate(2, 0, &mut scratch, &row(4, 5, 0x2208), &mut packet).unwrap();
+    eye.accept(&packet, &s.damage).unwrap();
+    s.retire(3, 12, &mut packet).unwrap();
+    // Both the resident and cold temporary brick have a release index.
+    assert_eq!(&s.damage[4..], &[confirmed::RELEASE, 2, 0, 1]);
+    for invalid in [vec![], vec![0], vec![2]] {
+        let mut bad = s.damage[..7].to_vec();
+        bad.extend(invalid);
+        assert_eq!(eye.accept(&packet, &bad), Err(Error::Invalid));
+        assert_eq!(eye.get(0, y, 0), Some(0x2208));
+    }
+    eye.accept(&packet, &s.damage).unwrap();
+    assert!(!eye.holds(&[-1, y >> 6, 0]));
+    assert_eq!(eye.get(0, y, 0), None);
+    assert_eq!(eye.get(4, y, 0), Some(0x2208));
+    assert!(eye.touches([4, y, 0], [4, y, 0], true));
+}
+
+#[test]
+fn failed_retirement_keeps_the_cover_and_can_retry_without_losing_later_writes() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = |level| Key { y: y >> (6 + level), level, ..Key::default() };
+    let row = |x, kind| [1, 1, x, x + 1, y, 0, kind];
+    seed(&mut s, key(0), 0);
+    s.mutate(1, 0, &mut scratch, &row(32, 0x3308), &mut packet).unwrap();
+    s.mutate(2, 7, &mut scratch, &row(0, 0x2208), &mut packet).unwrap();
+    s.flush();
+    s.arena.staging_limit = 1;
+    assert_eq!(s.retire(3, 7, &mut packet), Err(Error::Budget));
+    assert_eq!((s.ack, s.overlay.bricks, s.kind(0, y, 0)), (2, 2, 0x2208));
+    s.arena.staging_limit = 0;
+    s.retire(3, 7, &mut packet).unwrap();
+    assert_eq!(s.overlay.bricks, 1);
+    s.mutate(4, 0, &mut scratch, &row(0, 0x5518), &mut packet).unwrap();
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    seed(&mut s, key(5), 0);
+    assert_eq!(get(&s, key(5), [0; 3]), 0x5518);
+    assert_eq!(get(&s, key(5), [1, 0, 0]), 0x3308);
+}
+
+#[test]
+fn fallback_during_retirement_cannot_reapply_old_ground_to_new_distant_seeds() {
+    for resident in [false, true] {
+        for advance in 0..3 {
+            let mut s = Store::new(1 << 20);
+            let mut scratch = crate::Scratch::new();
+            let mut packet = vec![];
+            let y = 8192;
+            let key = |level| Key { y: y >> (6 + level), level, ..Key::default() };
+            if resident {
+                for level in 0..=5 {
+                    seed(&mut s, key(level), 0);
+                }
+            }
+            s.mutate(1, 7, &mut scratch, &[1, 1, 0, 1, y, 0, 0x2208], &mut packet).unwrap();
+            while !s.pending.is_empty() {
+                s.advance(1).unwrap();
+            }
+            s.retire(2, 7, &mut packet).unwrap();
+            for _ in 0..advance {
+                s.advance(1).unwrap();
+            }
+            s.invalidate_sources();
+            for levels in [3..=5, 0..=2] {
+                for level in levels.rev() {
+                    seed(&mut s, key(level), 0x3308);
+                }
+                while !s.pending.is_empty() {
+                    s.advance(1).unwrap();
+                }
+            }
+            for level in 0..=5 {
+                assert_eq!(get(&s, key(level), [0; 3]), 0x3308, "resident={resident} after {advance} slices at L{level}");
+            }
+            assert!(s.overlay.sectors.is_empty());
+        }
+    }
+}
+
+#[test]
+fn fallback_filters_each_brick_in_a_shared_job() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let l3 = Key { y: y >> 9, level: 3, ..Key::default() };
+    let row = |x| [1, 1, x, x + 1, y, 0, 0x2208];
+    s.mutate(1, 7, &mut scratch, &row(0), &mut packet).unwrap();
+    s.retire(2, 7, &mut packet).unwrap();
+    s.mutate(3, 0, &mut scratch, &row(32), &mut packet).unwrap();
+    assert_eq!(s.pending.len(), 1);
+    s.invalidate_sources();
+    seed(&mut s, l3, 0x3308);
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    assert_eq!(get(&s, l3, [0; 3]), 0x3308);
+    assert_eq!(get(&s, l3, [4, 0, 0]), 0x2208);
+}
+
+#[test]
+fn invalidating_makers_keeps_cold_edits_waiting_for_distant_levels() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y = 8192;
+    let key = Key { y: y >> 11, level: 5, ..Key::default() };
+    s.mutate(1, 0, &mut scratch, &[1, 1, 0, 1, y, 0, 0x5518], &mut packet).unwrap();
+    s.advance(1).unwrap(); // L3 ready, L4 still queued, no resident source
+    s.invalidate_sources();
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    seed(&mut s, key, 0);
+    assert_eq!(get(&s, key, [0; 3]), 0x5518);
+}
+
+#[test]
 fn retiring_overlapping_groups_restores_only_cells_they_still_own() {
     let key = Key::default();
     for order in [[17, 18], [18, 17]] {

@@ -1003,11 +1003,13 @@ try {
         m.draw(warmEnc, renderTarget, view, drawFlags, 0)
         device.queue.submit([warmEnc.finish()])
         await m.whenWarm()
-        if (m.shadeDrawn.key === m.shadeDrawn.wanted && m.shadeDrawn.mirrors === wantMirrors) break
+        if (m.shadeDrawn.wanted && m.shadeDrawn.mirrors === wantMirrors) break
+        await device.queue.onSubmittedWorkDone()
       }
       const enc = device.createCommandEncoder()
       m.draw(enc, renderTarget, view, drawFlags, 0)
       const perm = { ...m.shadeDrawn }
+      if (!perm.wanted || perm.mirrors !== wantMirrors) throw new Error('Readback still using fallback ' + JSON.stringify(perm))
       const pxBuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       enc.copyTextureToBuffer({ texture: colorTex, origin: [32, 32, 0] }, { buffer: pxBuf, bytesPerRow: 256 }, [1, 1, 1])
       device.queue.submit([enc.finish()])
@@ -1039,7 +1041,15 @@ try {
     const pxAsphDry = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.0, false, false, 0)).rgba
     const pxAsphWet = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, false, false, 0)).rgba
     const pxAsphWetLayeredFlag = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, false, true, 0)).rgba
+    m.applyQualityFlags({ qualityTier: 'min', fastShade: true, mirrors: false })
     const pxAsphWetMin = (await readCenterPixel([baseX + 22, 8, 8], [baseX + 22, 4, 10], 1.0, 0.9, true, false, 0)).rgba
+
+    // Switch back from fast, plain asphalt to glass under cold fog and night lighting.
+    m.applyQualityFlags({ qualityTier: 'high', fastShade: false, mirrors: true })
+    m.fog = 0.6
+    const fogGlass = await readCenterPixel([baseX + 18, 6.5, 1], [baseX + 18, 6.5, 8], 0)
+    m.fog = 0
+    const clearGlass = await readCenterPixel([baseX + 18, 6.5, 1], [baseX + 18, 6.5, 8], 0)
 
     m.destroy()
     colorTex.destroy()
@@ -1167,7 +1177,7 @@ try {
         pxNeonL0Night: neonL0NightRes.rgba,
         pxNeonL1Day: neonL1DayRes.rgba,
         pxNeonL1Night: neonL1NightRes.rgba,
-        pxEmeraldGlass: glassRes.rgba,
+        pxEmeraldGlass: glassRes.rgba, fogGlass, clearGlass,
         pxAsphDry,
         pxAsphWet,
         pxAsphWetLayeredFlag,
@@ -1285,6 +1295,9 @@ try {
   check(px.pxNeonL1Day[2] > 3.0 && px.pxNeonL1Night[2] > 3.0
     && Math.abs(px.pxNeonL1Night[2] - px.pxNeonL1Day[2]) < px.pxNeonL1Day[2] * 0.35,
     `Pass 2 L1 directional-mip neon emits consistently day (${fmt(px.pxNeonL1Day)}) & night (${fmt(px.pxNeonL1Night)}) without night doubling`)
+  check([px.fogGlass, px.clearGlass].every(v => v.perm.localLights && v.perm.mirrors && v.rgba.every(Number.isFinite))
+    && px.fogGlass.perm.key !== px.clearGlass.perm.key,
+    'Min to High draws the requested night glass both in fog and after clearing it')
   check(px.pxEmeraldGlass[1] > px.pxEmeraldGlass[0] * 1.8 && px.pxEmeraldGlass[1] > px.pxEmeraldGlass[2] * 1.3,
     `Pass 2 MIRRORS transmissive glass pane transmits authored emerald RGB565 tint=(${fmt(px.pxEmeraldGlass)})`)
   // Compare med+ (.vxshader wet_asphalt) with layeredAsphalt=false AND layeredAsphalt=true (surveyedWalls=false)

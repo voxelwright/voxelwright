@@ -860,6 +860,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       // compile throwaway intermediate permutations and warm both day + clustered-night up front (#1272, #1600, #1796).
       if (typeof march.applyQualityFlags === 'function') {
         march.applyQualityFlags({
+          qualityTier: tier,
           ...(gtaoParam === null ? { gtao: wantGtao } : {}),
           ...(autotileParam === null ? { autotile: !features.fastShade } : {}),
           taaMeta: spec.taaMeta && !features.fastShade,
@@ -899,6 +900,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     }
 
     if (needsGpuWork) {
+      const selection = activeSpec
       // Show the notice and yield one paint before mutating shader/pass state so the browser renders it
       // immediately even if driver shader compilation stalls the thread.
       const gen = ++settingsApplyGen
@@ -908,6 +910,12 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       lastApply = waitForPaint().then(async (): Promise<ApplyTierOutcome> => {
         if (gen !== settingsApplyGen) return 'superseded'
         pendingSettingsApply = false
+        // A return to the already-applied tier needs no GPU work and skips
+        // this queue. It still owns the settings when this paint arrives.
+        if (activeSpec !== selection) {
+          setSettingsApplying(false)
+          return 'superseded'
+        }
         try {
           const envResize = applyGpu()
           return await finishSettingsApply(gen, startedAt, [envResize], needsOpeningPasses)

@@ -4,7 +4,7 @@
 use super::{
     Dirty, Error, FastMap, Key, Store,
     codec::*,
-    mutation::{Image, Layer},
+    mutation::{Image, Layer, Retention},
     surface,
 };
 use crate::{Edit, Scratch};
@@ -161,7 +161,7 @@ impl Store {
             for &address @ (key, id) in keys.keys() {
                 let Some(stack) = self.removable.saved.get(&address) else { continue };
                 let mut next = stack.clone();
-                let current = &self.overlay.sectors[&key][&id];
+                let current = self.overlay.sectors.get(&key).and_then(|b| b.get(&id)).ok_or(Error::Invalid)?;
                 let mut image = current.clone();
                 for i in (0..next.len()).rev() {
                     if next[i].group != group {
@@ -181,19 +181,26 @@ impl Store {
                     }
                     image.replace(mask, &saved.before);
                 }
+                let release = next.is_empty() && image.retention == Retention::Temporary;
+                if release {
+                    image.retention = Retention::Restore;
+                }
                 if &image != current {
                     patches.entry(key).or_default().insert(id, image);
                 }
-                changes.push((address, next));
+                changes.push((address, next, release));
             }
         }
         self.publish(intent, patches, FastMap::default(), packet)?;
         self.removable.groups.remove(&group);
-        for (key, next) in changes {
+        for (address @ (key, id), next, release) in changes {
             if next.is_empty() {
-                self.removable.saved.remove(&key);
+                self.removable.saved.remove(&address);
+                if release {
+                    self.release_overlay(key, id);
+                }
             } else {
-                self.removable.saved.insert(key, next);
+                self.removable.saved.insert(address, next);
             }
         }
         Ok(())

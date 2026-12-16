@@ -672,3 +672,31 @@ test('cold night warmups skip transitional lighting paths only while those passe
   assert.equal(transientNightWarmup(st, false, false, false), false)
   assert.equal(transientNightWarmup(st, true, true, false), false)
 })
+
+test('march variants ignore completions superseded by replacement, synchronous draw or teardown (#1850)', async () => {
+  const { PipelineVariants } = await import('../page/march/variants.ts')
+  const variants = new PipelineVariants()
+  const first = Promise.withResolvers(), replacement = Promise.withResolvers()
+  variants.warm('glass', 'shade', () => first.promise)
+  const stale = [...variants.pending()]
+  variants.clear()
+  variants.warm('glass', 'shade', () => replacement.promise)
+  first.resolve('stale')
+  await Promise.all(stale)
+  assert.equal(variants.status('glass'), 'warming')
+  const current = [...variants.pending()]
+  assert.equal(current.length, 1)
+  variants.set('glass', 'sync')
+  replacement.reject(new Error('late async rejection'))
+  await Promise.all(current)
+  assert.equal(variants.get('glass'), 'sync')
+
+  const late = Promise.withResolvers()
+  variants.warm('far', 'visibility', () => late.promise)
+  const pending = [...variants.pending()]
+  variants.clear()
+  late.resolve('destroyed')
+  await Promise.all(pending)
+  assert.equal(variants.status('far'), 'cold')
+  assert.equal(variants.get('far'), undefined)
+})

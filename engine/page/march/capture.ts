@@ -1,11 +1,11 @@
 // Readbacks and off-screen views: picking, photo mode, buffer QA captures and the probe shade (#1603).
 import type { MarchState } from './state.ts'
 import type { View, PhotoCaptureOptions, BufferCaptureOptions } from './types.ts'
-import { PICK, CELLS, PLAIN, SHADOWS, MIRRORS, TERRACE_SUN_ON } from './config.ts'
+import { PICK, CELLS, PLAIN, SHADOWS, MIRRORS } from './config.ts'
 import { DEPTH, type Target } from '../../probe/gpu.ts'
 import { marchView, wrap2048, lightsNow } from './globals.ts'
 import { shadeCode } from '../march-shade.ts'
-import { shadeDepsFor, shadeKeyOf } from './pipelines.ts'
+import { shadeDepsFor, shadeKeyOf, shadeConstants } from './pipelines.ts'
 import { createRenderPipeline } from '../pipeline-registry.ts'
 import { resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 
@@ -263,8 +263,8 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
     })
   }
   if (!st.probeShadeMod || !st.probeShadeLayout1 || !st.probeShadeLayout) return
-  const s = st.lastDrawnShade
-  const key = shadeKeyOf(st, s.mirrors, s.foggy, s.night, s.isUnder, s.occ, s.format, false, s.useGtao, s.useCluster, s.useGi, s.useRestir, s.useSplitRefl, s.useClusterGobo, trimCaustics ? false : s.useCaustics, s.useStudioPodium)
+  const s = trimCaustics ? { ...st.lastDrawnShade, useCaustics: false } : st.lastDrawnShade
+  const key = shadeKeyOf(s)
   let pipe = st.probeShadePipelines.get(key)
   if (!pipe) {
     pipe = createRenderPipeline(st.device, {
@@ -274,32 +274,7 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
       fragment: {
         module: st.probeShadeMod,
         entryPoint: 'fs',
-        constants: {
-          MIRRORS: s.mirrors && !s.isUnder ? 1 : 0,
-          SPLIT_REFL: s.mirrors && s.useSplitRefl && !s.isUnder ? 1 : 0,
-          INLINE_REFL: st.isPhone ? 0 : 1,
-          SUN_SHADOW_TRACE: (st.isPhone && st.maps) ? 0 : 1,
-          FOGGY: s.foggy ? 1 : 0,
-          NIGHT: s.night ? 1 : 0,
-          UNDERWATER: s.isUnder ? 1 : 0,
-          LOCAL_OCCLUDE: s.occ ? 1 : 0,
-          USE_GTAO: s.useGtao && !s.isUnder ? 1 : 0,
-          USE_CLUSTER_LIGHTS: s.useCluster && s.night && !s.isUnder ? 1 : 0,
-          USE_CLUSTER_GOBO: s.useCluster && s.useClusterGobo && s.night && !s.isUnder && !st.fastShadeOn ? 1 : 0,
-          USE_GI: s.useGi && !s.isUnder ? 1 : 0,
-          USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
-          USE_WATER_CAUSTICS: !trimCaustics && s.useCaustics && !s.isUnder ? 1 : 0,
-          USE_BRICK_SURFACE: st.brickSurfaceEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
-          USE_GROUND_TRAILS: st.canGroundTrails && st.groundTrailsEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
-          USE_FOLIAGE_SHADE: st.foliageShadeEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
-          USE_LAYERED_ASPHALT: st.layeredAsphaltEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
-          USE_UPPER_WINDOW: st.upperWindowEnabled && !s.isUnder && !st.fastShadeOn ? 1 : 0,
-          USE_STUDIO_PODIUM: s.useStudioPodium && !s.isUnder ? 1 : 0,
-          AUTOTILE: st.autotileOn ? 1 : 0,
-          TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
-          FAST_SHADE: st.fastShadeOn ? 1 : 0,
-          ...st.shadeExtraConstants,
-        },
+        constants: { ...shadeConstants(st, s), USE_VOL_CLOUDS: 0 },
         targets: [{ format: s.format, writeMask: 0 }],
       },
     }, { warmPhase: 'studio', allowSync: true })

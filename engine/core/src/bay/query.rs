@@ -2471,6 +2471,12 @@ pub(super) fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
     if let Some(tunnel) = STATE.with(|st| st.tunnels.borrow().kind_at(x, mid, z, size, Some(gf))) {
         return tunnel;
     }
+    kind_outside_tunnels(c, x, y, z, size)
+}
+
+/// The sector maker can exclude tunnels for its entire horizontal extent.
+pub(super) fn kind_outside_tunnels(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
+    let mid = y + size / 2;
     let s_m = size as f32 * 0.1;
     if mid <= c.g {
         if mid >= c.g - 3 * size.max(2) {
