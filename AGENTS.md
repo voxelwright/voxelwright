@@ -296,7 +296,13 @@ machines that need access are already connected, or ask the owner.
   (restores to `~/.village/engine/bay/sf-450-city/inputs/`), `graphs/`
   (`~/.village/engine/bay/sf-450-city/packs/graph/`), `facade-paint/` (accepted
   facade-paint metadata), and `releases/` (pinned SF releases,
-  `~/.village/engine/bay/450-city-paint/sf/releases/`).
+  `~/.village/engine/bay/450-city-paint/sf/releases/`). The catalogue there
+  lists the reconstruction and training data (#1867): photographs, full-size
+  originals, lidar, solved cameras, labels, results and model weights.
+  **Anything downloaded or computed for that work is saved the day it is made**
+  (owner, December 16, 2026): run `python3 engine/bay/preserve.py save` when a
+  step finishes, and add new folders to its `SETS`. Look in the catalogue and
+  `preserve.py restore` before downloading or processing anything again.
 - `assets/` — non-git engine source assets: `audio-packs/`, `audio-research/`,
   `characters/` (`style-c.chr`), `landing/`, `neural-clips/`, `studio/`, and
   `vehicles/` (`asset-bench/`, `kept-cars/`).
