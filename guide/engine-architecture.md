@@ -6,7 +6,7 @@ description: "Voxelwright's 2026 WebGPU SOTA target engine architecture: unified
 This page defines Voxelwright's **post-v1 target engine architecture** (`#1759`, adopted December 14, 2026). It sets the engineering north star for evolving today's [engine](/engine) and [cell storage](/cells) into a **2026 state-of-the-art WebGPU** open-world destructible voxel engine—delivering smooth frame pacing, responsive building-collapse destruction, rich PBR surfaces, and modern global illumination across meaningful `min` to `ultra` settings—while preserving clean seams for a future **out-of-scope native desktop application** that pushes past browser ceilings to frontier graphics and performance.
 
 <Note>
-San Francisco now defaults to the Phases 1–5 paged Sparse Brick Volume architecture (`#1794`, see [paged pools, mutable worker and measurements](/cells#paged-sf-bricks)). On local dev overlays, `?brickmap=legacy` selects the previous 16-bit `Kind` 64-tree renderer for side-by-side comparison and `?brickmap=live` selects the earlier 10 cm leaf trial. Phase 6 (`#1768`) remains opt-in behind comparison gates.
+San Francisco runs on the Phases 1–5 paged Sparse Brick Volume architecture (`#1794`, see [paged pools, mutable worker and measurements](/cells#paged-sf-bricks)). Under the December 16 Zero Legacy policy (`#1874`–`#1877`), remaining legacy 64-tree paths (`?brickmap=legacy`, `?brickmap=live`, dead `BRK1`/`BMD1` storage) are being removed across SF, generated town, standalone player, and tests; missing `pagedCore` becomes an explicit boot error. Phase 6 GI (`#1768`) is quarantined for post-v1 (`#1875`) with zero default-path VRAM or compile coupling.
 </Note>
 
 ## Core thesis: one primitive, three decoupled planes
