@@ -713,6 +713,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // bodies (`pool_root === 0`) keep their accurate `pieces.ts` voxel mesh rendered (Finding #7).
   const sbvDrawnIds = new Set<number>()
   let sbvEnsureInFlight = false
+  // After a failed build, no retry for this long: a rejected warmup is now forgotten (#1878), so each retry compiles again.
+  const SBV_RETRY_AFTER_FAIL_MS = 2000
+  let sbvEnsureRetryAt = 0
   let sbvSnapshotGen = 0
   let latestSbvSnapshot: { gen: number; descs: Uint32Array; count: number; posF64?: Float64Array } | null = null
   const clearDynamicSbvState = () => {
@@ -801,7 +804,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         // Keep only the single newest snapshot while pipelines warm; never replay a stale snapshot over a newer one!
         latestSbvSnapshot = { gen, descs: descs.slice(), count: sbvCount, posF64: answer.sbvPosF64?.slice() }
         syncSbvPieceFlags(false)
-        if (!sbvEnsureInFlight) {
+        if (!sbvEnsureInFlight && performance.now() >= sbvEnsureRetryAt) {
           sbvEnsureInFlight = true
           const ageAtLaunch = moverAge
           void march.ensureDynamicSbv().then((created) => {
@@ -812,7 +815,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
               latestSbvSnapshot = null
               syncSbvPieceFlags(true)
             }
-          }, () => { sbvEnsureInFlight = false })
+          }, () => { sbvEnsureInFlight = false; sbvEnsureRetryAt = performance.now() + SBV_RETRY_AFTER_FAIL_MS })
         }
       }
     } else if (sbvDrawnIds.size > 0 || latestSbvSnapshot || (march.dynamicSbv?.count ?? 0) > 0) {
@@ -1710,6 +1713,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       farModel = next.farModel
       march = next.march
       sbvEnsureInFlight = false
+      sbvEnsureRetryAt = 0
       clearDynamicSbvState()
       if (next.staff) staff = next.staff
       if (next.falling) {

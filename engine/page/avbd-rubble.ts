@@ -1252,12 +1252,48 @@ function mulberry32(seed: number): () => number {
   }
 }
 
-export async function createAvbdRubble(
-  device: GPUDevice,
-  format: GPUTextureFormat,
-  march?: Marcher,
-  ground?: RubbleFloorSource,
-): Promise<AvbdRubble> {
+interface AvbdPipelines {
+  readonly compLayout0: GPUBindGroupLayout
+  readonly compLayout1: GPUBindGroupLayout
+  readonly rendLayout0: GPUBindGroupLayout
+  readonly sunLayout: GPUBindGroupLayout
+  readonly predictPipe: GPUComputePipeline
+  readonly clearPipe: GPUComputePipeline
+  readonly insertPipe: GPUComputePipeline
+  readonly neighPipe: GPUComputePipeline
+  readonly solvePipe: GPUComputePipeline
+  readonly finalizePipe: GPUComputePipeline
+  readonly renderPipe: GPURenderPipeline
+  readonly renderVelPipe: GPURenderPipeline
+}
+
+/**
+ * The rubble's layouts and eight pipelines, once a device and scene format (#1878). `createAvbdRubble` ran after the
+ * loader and made them then, as `lazy` compiles, so a first destruction compiled eight pipelines. The warmup now makes
+ * them behind the loader (`warmAvbdRubblePipelines`, no body or grid buffers) and the pass reuses them.
+ */
+const avbdPipelineMemo = new WeakMap<GPUDevice, Map<string, Promise<AvbdPipelines>>>()
+
+function avbdPipelinesFor(device: GPUDevice, format: GPUTextureFormat): Promise<AvbdPipelines> {
+  let byFormat = avbdPipelineMemo.get(device)
+  if (!byFormat) { byFormat = new Map(); avbdPipelineMemo.set(device, byFormat) }
+  let made = byFormat.get(format)
+  if (!made) {
+    const building = buildAvbdPipelines(device, format)
+    made = building
+    byFormat.set(format, building)
+    // A failed build is forgotten so the next caller can try again.
+    building.catch(() => { if (byFormat.get(format) === building) byFormat.delete(format) })
+  }
+  return made
+}
+
+/** Compiles the rubble's pipelines and nothing else, so a phone pays for no body, grid or floor memory (#1878). */
+export async function warmAvbdRubblePipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
+  await avbdPipelinesFor(device, format)
+}
+
+async function buildAvbdPipelines(device: GPUDevice, format: GPUTextureFormat): Promise<AvbdPipelines> {
   const [compMod, rendMod] = await Promise.all([
     shader(device, 'avbd-rubble-compute', COMPUTE_WGSL),
     shader(device, 'avbd-rubble-render', RENDER_WGSL),
@@ -1310,12 +1346,12 @@ export async function createAvbdRubble(
     }],
   }
   const [predictPipe, clearPipe, insertPipe, neighPipe, solvePipe, finalizePipe, renderPipe, renderVelPipe] = await Promise.all([
-    createComputePipelineAsync(device, { label: 'avbd-predict', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'predictPass' } }, { warmPhase: 'lazy' }),
-    createComputePipelineAsync(device, { label: 'avbd-bp-clear', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseClear' } }, { warmPhase: 'lazy' }),
-    createComputePipelineAsync(device, { label: 'avbd-bp-insert', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseInsert' } }, { warmPhase: 'lazy' }),
-    createComputePipelineAsync(device, { label: 'avbd-neighbors', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'buildNeighbors' } }, { warmPhase: 'lazy' }),
-    createComputePipelineAsync(device, { label: 'avbd-solve', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'avbdSolvePass' } }, { warmPhase: 'lazy' }),
-    createComputePipelineAsync(device, { label: 'avbd-finalize', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'finalizePass' } }, { warmPhase: 'lazy' }),
+    createComputePipelineAsync(device, { label: 'avbd-predict', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'predictPass' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'avbd-bp-clear', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseClear' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'avbd-bp-insert', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseInsert' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'avbd-neighbors', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'buildNeighbors' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'avbd-solve', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'avbdSolvePass' } }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'avbd-finalize', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'finalizePass' } }, { warmPhase: 'first5m' }),
     createRenderPipelineAsync(device, {
       label: 'avbd-rubble-draw',
       layout: rendPipeLayout,
@@ -1323,7 +1359,7 @@ export async function createAvbdRubble(
       fragment: { module: rendMod, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }, { warmPhase: 'lazy' }),
+    }, { warmPhase: 'first5m' }),
     createRenderPipelineAsync(device, {
       label: 'avbd-rubble-draw-vel',
       layout: rendPipeLayout,
@@ -1331,8 +1367,18 @@ export async function createAvbdRubble(
       fragment: { module: rendMod, entryPoint: 'fsVel', targets: [{ format }, { format: 'rg16float' }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
-    }, { warmPhase: 'lazy' }),
+    }, { warmPhase: 'first5m' }),
   ])
+  return { compLayout0, compLayout1, rendLayout0, sunLayout, predictPipe, clearPipe, insertPipe, neighPipe, solvePipe, finalizePipe, renderPipe, renderVelPipe }
+}
+
+export async function createAvbdRubble(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  march?: Marcher,
+  ground?: RubbleFloorSource,
+): Promise<AvbdRubble> {
+  const { compLayout0, compLayout1, rendLayout0, sunLayout, predictPipe, clearPipe, insertPipe, neighPipe, solvePipe, finalizePipe, renderPipe, renderVelPipe } = await avbdPipelinesFor(device, format)
 
   const bodyBytes = MAX_RUBBLE_BODIES * AVBD_BODY_BYTES
   const bodiesA = device.createBuffer({

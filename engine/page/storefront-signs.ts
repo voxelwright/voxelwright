@@ -290,25 +290,42 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 }
 `
 
-export async function createStorefrontSigns(
-  device: GPUDevice,
-  format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'direct' | 'fineScale' | 'sun' | 'dynShadowSource'> },
-): Promise<StorefrontSigns> {
-  const slotW = options?.slotW ?? BUDGET.signSlot[0]
-  const slotH = options?.slotH ?? BUDGET.signSlot[1]
-  const rows = Math.max(1, Math.min(ROWS, Math.round(options?.rows ?? ROWS)))
-  const maxSigns = COLS * rows
-  const atlasW = COLS * slotW
-  const atlasH = rows * slotH
-  const march = STYLE_C ? options?.march : undefined
-  const module = await shader(device, 'storefront-signs', code(!!march))
+interface SignPipelines {
+  readonly bgl: GPUBindGroupLayout
+  readonly pipeline: GPURenderPipeline
+  readonly pipelineVel: GPURenderPipeline
+}
+
+/**
+ * One set of sign pipelines per device, scene format and lit variant (#1878). A phone destroys the signs pass when no
+ * shop is hydrated and makes it again at the next one; without this memo each remake asked the registry for two new
+ * pipelines after the loader (948 ms each on an iPhone, 1.9 s of freeze mid-drive). The bind group layout lives with
+ * the pipelines so every pass built on them binds against the layout they were made with.
+ */
+const signPipelineMemo = new WeakMap<GPUDevice, Map<string, Promise<SignPipelines>>>()
+
+function signPipelinesFor(device: GPUDevice, format: GPUTextureFormat, hasMarch: boolean): Promise<SignPipelines> {
+  let byKey = signPipelineMemo.get(device)
+  if (!byKey) { byKey = new Map(); signPipelineMemo.set(device, byKey) }
+  const key = `${format}:${hasMarch ? 1 : 0}`
+  let made = byKey.get(key)
+  if (!made) {
+    made = buildSignPipelines(device, format, hasMarch)
+    byKey.set(key, made)
+    // A failed build is forgotten so the next caller (a later warmup or the first sign) can try again.
+    made.catch(() => { if (byKey.get(key) === made) byKey.delete(key) })
+  }
+  return made
+}
+
+async function buildSignPipelines(device: GPUDevice, format: GPUTextureFormat, hasMarch: boolean): Promise<SignPipelines> {
+  const module = await shader(device, 'storefront-signs', code(hasMarch))
   const bgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-      ...(march ? [
+      ...(hasMarch ? [
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' as const } },
@@ -357,6 +374,35 @@ export async function createStorefrontSigns(
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }, { warmPhase: 'first5m' }),
   ])
+  return { bgl, pipeline, pipelineVel }
+}
+
+/**
+ * Compiles every storefront sign pipeline the street can ask for and nothing else: no atlas, no instance buffer, so a
+ * phone pays for the pipeline objects alone and no texture memory (#1878). The street's neighbourhood signs are lit by
+ * the march (one variant, Style C only) and the walk-in shops' signs are not (the other); the passes made later reuse
+ * these through the memo above.
+ */
+export async function warmStorefrontSignPipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
+  await Promise.all([
+    signPipelinesFor(device, format, false),
+    STYLE_C ? signPipelinesFor(device, format, true) : undefined,
+  ])
+}
+
+export async function createStorefrontSigns(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'direct' | 'fineScale' | 'sun' | 'dynShadowSource'> },
+): Promise<StorefrontSigns> {
+  const slotW = options?.slotW ?? BUDGET.signSlot[0]
+  const slotH = options?.slotH ?? BUDGET.signSlot[1]
+  const rows = Math.max(1, Math.min(ROWS, Math.round(options?.rows ?? ROWS)))
+  const maxSigns = COLS * rows
+  const atlasW = COLS * slotW
+  const atlasH = rows * slotH
+  const march = STYLE_C ? options?.march : undefined
+  const { bgl, pipeline, pipelineVel } = await signPipelinesFor(device, format, !!march)
 
   const atlas = device.createTexture({
     label: 'storefront-sign-atlas',
