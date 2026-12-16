@@ -494,7 +494,14 @@
     "engine/bay/recon/lidar_points.py": "lines:^EPT =",
     "engine/bay/recon/skyline.py": "lines:^def ",
     "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
-    "engine/bay/recon/cells.py": "lines:^def "
+    "engine/bay/recon/cells.py": "lines:^def ",
+    "engine/bay/recon/solid.py": "lines:^def |parser.add_argument",
+    "engine/bay/recon/pack.mjs": "lines:^const \\[folder|^install|^skyline",
+    "engine/bay/recon/far.mjs": "lines:^export function",
+    "engine/bay/recon/check_pack.mjs": "lines:^export async|^async function",
+    "engine/sf/landmark-baker/src/bin/recon.rs": "lines:^fn ",
+    "engine/core/src/landmarks.rs": "lines:^pub const FLAG_REPLACES_LOT|^const MAX_LOD_VOLUMES|fn replacement",
+    "engine/core/src/bay/pack.rs": "lines:landmarks::replacement"
   },
   "engine/blocks/README.md": {
     "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",

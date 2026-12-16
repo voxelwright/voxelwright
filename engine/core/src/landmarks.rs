@@ -29,6 +29,9 @@ pub const FLAG_OWNS_ALL: u32 = 1 << 0;
 pub const FLAG_OVER_GROUND_Y: u32 = 1 << 1;
 pub const FLAG_OWNS_OVER_GROUND: u32 = 1 << 2;
 pub const FLAG_HAS_NIGHT: u32 = 1 << 3;
+/// For an axis-aligned reconstruction the 10 cm ownership grid spans exactly
+/// the original survey bounds. Only a loaded replacement hides that row.
+pub const FLAG_REPLACES_LOT: u32 = 1 << 4;
 
 /// `mask_grid` per-cell bitflags.
 pub const MASK_ERASE_TREE_STEM: u8 = 1 << 0;
@@ -45,7 +48,9 @@ pub const OWNS_ABOVE: u8 = 2;
 pub const OWNS_OUTSIDE_GAP: u8 = 3;
 
 const MAX_PACKS_IN_BUNDLE: usize = 256;
-const MAX_LOD_VOLUMES: usize = 4;
+// A 10 cm reconstruction needs every doubling through REALM_MOST. Otherwise
+// encoding silently drops the 1.6 m volume and the marcher can skip thin walls.
+const MAX_LOD_VOLUMES: usize = 5;
 const MAX_BRICKS_PER_VOLUME: usize = 2_000_000;
 const MAX_POOL_WORDS: usize = 16_000_000;
 const MAX_GRID_CELLS: usize = 4_000_000;
@@ -1061,6 +1066,20 @@ pub fn reach(id: u32) -> Option<[f32; 6]> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).map(|p| p.reach))
 }
 
+pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        let p = reg.packs.get(&id)?;
+        let g = p.owns_grid.as_ref()?;
+        if p.flags & FLAG_REPLACES_LOT == 0 || g.step_dm != 1
+            || !p.volumes.iter().any(|v| v.step_dm == 1 && !v.bricks.is_empty()) {
+            return None;
+        }
+        let (a, b) = (x.checked_add(g.u0_dm)?, z.checked_add(g.w0_dm)?);
+        Some([a, b, a.checked_add(g.nu as i32)?, b.checked_add(g.nw as i32)?])
+    })
+}
+
 pub fn night(id: u32) -> Option<[f32; 12]> {
     REGISTRY.with(|r| {
         r.borrow()
@@ -1345,6 +1364,27 @@ mod tests {
         assert_eq!(kind_at_world(42, 0.6, 0.2, 0.2, 0.2, 0.4), kind(GLASS, grey(2)));
         let _ = kind(CONCRETE, 0);
         clear();
+    }
+
+    #[test]
+    fn keeps_every_reconstruction_level() {
+        let pack = LandmarkPack {
+            id: 10000,
+            flags: 0,
+            reach: [0., 0., 0., 1.6, 1.6, 1.6],
+            night: [0.; 12],
+            volumes: [1, 2, 4, 8, 16].map(|step| {
+                let mut cells = [0; 64];
+                cells[0] = kind(BRICK, step as u8);
+                LandmarkVolume::from_bricks(step, [([0; 3], cells)])
+            }).into(),
+            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+        };
+        let decoded = LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap();
+        for step in [1, 2, 4, 8, REALM_MOST] {
+            let s = step as f32 / 10.;
+            assert_eq!(decoded.kind_at_world(s/2., s/2., 1., s/2., s), kind(BRICK, step as u8));
+        }
     }
 
     #[test]

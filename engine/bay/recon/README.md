@@ -37,3 +37,17 @@ Each part says whether it was seen, repeated from a seen one, or guessed.
 - **Lidar sees walls.** The street faces of 900 Valencia carry 11 to 13 returns a square metre, mostly on the upper storeys. The returns lie a median 1.3 cm from five straight, parallel lines, which puts both bays 0.90 m deep. The surveyed footprint is 0.4 to 1.0 m outside the real wall.
 - **Panoramas come at 7680 × 3840.** Mapillary's 2048 px copies lose trim, signs and parapet shape.
 - **10 cm cells and the shared palette are enough for the architecture.** The same front parsed by hand and built by `build.py` keeps its storeys, bays, turret, sashes, transoms and scrolled parapet in the game. Lettering is too fine for cells and belongs to the engine's boards.
+
+## Put a frontage in a private city build
+
+Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and pictures under `~/.village` or `~/.cache`. Put one solid JSON per building in an otherwise empty folder. The survey supplies `verts` in world cells. The roof and each upper floor take absolute elevations in metres, in ascending order.
+
+```sh
+python engine/bay/recon/solid.py "$front" "$survey" "$solids/one.json" --roof "$roof" --floors "$second" "$third"
+node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder"
+node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
+```
+
+The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls, adds inferred framing until the support check passes, and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command takes a GPU turn and checks every packed cell and the air above grade inside the plan through the game.
+
+This route handles a block. Every core holds the bundle, capped at 256 landmarks. Overlapping claims, three overlapping landmark boxes, an ambiguous far survey or a tile in the landing cut stop the bake. Large areas need tile-local bricks with shared ownership across seams. Guessed rooms have no furnishings or working shop entrances. Glass colours 242–247 use the upper-window shader, with 242 dark. Use 248–253 for ordinary panes and 254–255 for lit shop glass. Signs need their own board placements.

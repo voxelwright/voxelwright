@@ -1,0 +1,130 @@
+"""Close one street frontage against its survey ring. All horizontal masks use cell centres.
+
+The front is in metres, the plan in world cells. Each mass describes one height
+interval, with returns on either end. The roof and storey levels are absolute
+metres. The baker seats the lowest slab on the actual terrain in each column.
+"""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import shapely as sh
+
+import build
+import cells
+
+
+def close(plan, front):
+    """Join both returns to a cross-section of the footprint behind the measured face."""
+    back = min(p[1] for p in front) - .4
+    left, bottom, right, _ = plan.bounds
+    rear = plan.intersection(sh.box(left - 1, bottom - 1, right + 1, back))
+    if rear.geom_type != 'Polygon' or rear.is_empty:
+        raise ValueError('need a single rear footprint behind the returns')
+    cut = rear.intersection(sh.LineString([(left - 1, back), (right + 1, back)]))
+    if cut.geom_type != 'LineString' or cut.is_empty:
+        raise ValueError('ambiguous return join')
+    a, _, b, _ = cut.bounds
+    collar = sh.Polygon([*front, (b, back), (a, back)])
+    if not collar.is_valid:
+        raise ValueError('front must run from left to right in plan coordinates')
+    return rear.union(collar)
+
+
+def solid(spec, outline, roof, floors):
+    u = np.array(spec['along'], float)
+    u /= np.linalg.norm(u)
+    frame = np.array([u, [-u[1], u[0]]]).T
+    origin = np.array(spec['origin'])
+    ring = np.asarray(outline)[:, :2]
+    plan = sh.Polygon((ring / 10 - origin) @ frame)
+    if plan.is_empty or not plan.is_valid:
+        raise ValueError('expected one simple survey ring')
+    # Leave backing for deep recesses, sashes and blinds. The mark indices
+    # refer to the original order, even if a parser emits upper masses first.
+    backed = [dict(m, thick=max(.5, m.get('thick', .3))) for m in spec['masses']]
+    front, kinds, sources = build.build({**spec, 'masses': backed})
+    masses = sorted(spec['masses'], key=lambda m: m['y'][0])
+    # Reinforced sill and lintel courses carry projecting bays across openings.
+    courses = set()
+    for m in masses[1:]:
+        start = int(cells.index(m['y'][0]))
+        courses.update(range(start, start + 3))
+    for mark in spec['marks']:
+        if mark['kind'] == 'window':
+            a, b = [round(v * 10) for v in mark['y']]
+            courses.update((a - 1, b, b + 1))
+    band = np.isin(front[:, 1], list(courses)) & np.isin(kinds & 15, [9, 10])
+    kinds[band] = (kinds[band] & ~15) | 12
+    sources[band] = build.SOURCES['guessed']
+    base = cells.index(masses[0]['y'][0]).item()
+    top = cells.index(roof).item()
+    levels = [base, *cells.index(floors).tolist(), top]
+    if min(np.diff(levels)) < 24:
+        raise ValueError('need ordered storeys at least 2.4 m high')
+    lo = np.minimum(front[:, [0, 2]].min(0), ring.min(0)) - 1
+    hi = np.maximum(front[:, [0, 2]].max(0), ring.max(0)) + 2
+    x, z = np.meshgrid(*map(np.arange, lo, hi))
+    s, d = (((np.stack([x, z], -1) + .5) / 10 - origin) @ frame).transpose(2, 0, 1)
+
+    # One mask becomes x spans, extruded over [y0, y1) by the native baker.
+    def spans(mask):
+        iz, ix = np.nonzero(np.diff(mask, prepend=False, append=False, axis=1))
+        return np.c_[ix[::2] + lo[0], ix[1::2] + lo[0], iz[::2] + lo[1]].tolist()
+
+    guessed = []
+
+    def add(mask, y0, y1, kind):
+        if y1 > y0:
+            guessed.extend([a, b, int(y0), int(y1), w, kind] for a, b, w in spans(mask))
+
+    wall, tint = spec['colours']['wall']
+    slab = 7 | 6 << 8
+    starts = [int(cells.index(m['y'][0])) for m in masses] + [top]
+    if min(np.diff(starts)) <= 0:
+        raise ValueError('need one frontage per height interval below the roof')
+    boundary = sh.contains_xy(plan, s, d) & ~sh.contains_xy(plan.buffer(-.3), s, d)
+    for m, y0, y1 in zip(masses, starts, starts[1:]):
+        shell = close(plan, m['front'])
+        inside = sh.contains_xy(shell, s, d)
+        inner = sh.contains_xy(shell.buffer(-.3), s, d)
+        # Close party walls inside the legal outline. A measured return
+        # can cross that line and be trimmed by the terrain baker.
+        add(inside & (~inner | (boundary & (d < 0))), y0, y1, wall | tint << 8)
+        # Guessed rooms share a spine and have an opening in each cross-wall.
+        mid = (shell.bounds[0] + shell.bounds[2]) / 2
+        cross = (np.abs((d + 3) % 6 - 3) < .1) & (d < -3) & (np.abs(s - mid) > 1.4)
+        spine = (np.abs(s - mid) < .1) & (d < -3) & (np.abs((d + 3) % 6 - 3) > 1)
+        add(inner & (cross | spine), y0, y1, 7 | 3 << 8)
+        for level in levels[:-1]:
+            if y0 <= level < y1:
+                add(inside, level, level + 2, slab)
+        if y1 == top:
+            add(inside, top - 3, top - 1, slab)
+            add(inside, top - 1, top, 14 | 8 << 8)
+
+        if y0 == base:
+            add(inner & (abs(d + 2.4) < .16) & (abs((s + 1.5) % 3 - 1.5) < .16), base, y1, 12 | 7 << 8)
+        else:
+            add(inside & (d > -3.5), y0, y0 + 3, 12 | 7 << 8)
+
+    # The measured front wins, including its cuts through the guessed shell.
+    return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
+                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed,
+                runs=cells.runs(front, kinds).ravel().tolist(),
+                frontSources=np.bincount(sources).tolist(), levels=levels)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('front', type=Path)
+    parser.add_argument('building', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--roof', type=float, required=True)
+    parser.add_argument('--floors', type=float, nargs='*', default=[])
+    args = parser.parse_args()
+    survey = json.loads(args.building.read_text())
+    result = solid(json.loads(args.front.read_text()), survey['verts'], args.roof, args.floors)
+    result['release'] = survey.get('release')
+    args.out.write_text(json.dumps(result))

@@ -1,11 +1,11 @@
 // Landmarks in the far model (#450): each landmark of the realm (sf/heroes.json) baked as faces from its rule in the
-// core (core/src/heroes.rs `faces`), the rule the world's own cells are made by near the eye. Written as a source
+// core (core/src/landmarks.rs `faces`), the rule the world's own cells are made by near the eye. Written as a source
 // for pack.mjs, in the far model's faces (20 bytes each, page/far.ts), as landing/ina/heroes.mjs does for the Ina wedge.
 //
 //   node sf/far/heroes.mjs [--out ~/.village/engine/sf/far/heroes]
 //
 // A landmark whose far model the Ina wedge already has (`far: "place"`) is not baked again. pack.mjs leaves out the
-// lidar's faces wherever a rule owns its place (heroes.rs `owns`), so that the two are never drawn together.
+// lidar's faces wherever a rule owns its place (landmarks.rs `owns`), so that the two are never drawn together.
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -13,13 +13,16 @@ import { join } from 'node:path'
 import { place } from '../../page/bay.ts'
 import { materials, palette } from '../../page/march.ts'
 import { arg, here } from '../../test/kit.mjs'
-import { loadLandmarksInto } from '../landmarks.mjs'
+import { landmarkPaint, landmarksBin, loadLandmarksInto } from '../landmarks.mjs'
 
 const out = arg('out', join(homedir(), '.village', 'engine', 'sf', 'far', 'heroes'))
 const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports
-loadLandmarksInto(core)
+const bundle = arg('bundle', null)
+const bytes = bundle ? readFileSync(bundle) : landmarksBin()
+const list = readFileSync(arg('list', join(here, 'sf', 'heroes.json')), 'utf8')
+loadLandmarksInto(core, bytes)
 // (One whose light by night alone is by rule, `only`, is the map's building: no faces of its own.)
-const listed = JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8')).filter((h) => h.only !== 'night')
+const listed = JSON.parse(list).filter((h) => h.only !== 'night')
 const colours = palette(), stuff = materials()
 const byte = (linear) => Math.max(0, Math.min(255, Math.round(255 * linear ** (1 / 2.2))))
 /** A block of a landmark is at most this many metres a side (a face's place in a block is 11 bits of cells). */
@@ -38,7 +41,8 @@ for (const [n, hero] of listed.entries()) {
   // Every face of a landmark carries one number, past every building's: for measuring and for its windows.
   const id = 900100 + hero.sort
   const rgb = (kind) => {
-    const c = kind >> 8, from = c ? colours.subarray(c * 4, c * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3)
+    const c = landmarkPaint(kind)
+    const from = c ? colours.subarray(c * 4, c * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3)
     return [byte(from[0]), byte(from[1]), byte(from[2])]
   }
   let faces = 0
@@ -99,5 +103,5 @@ for (const [n, hero] of listed.entries()) {
 }
 // Where each rule stands, for pack.mjs to leave the lidar's faces out where the rule owns its place.
 const stands = listed.map((h) => { const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); return { name: h.name, sort: h.sort, at: [at.x, at.z], turn: Math.atan2(toward.z - at.z, toward.x - at.x), reach: [0, 1, 2, 3, 4, 5].map((i) => core.hero_reach(h.sort, i)) } })
-const rules = createHash('sha256').update(readFileSync(join(here, 'core', 'src', 'heroes.rs'))).update(readFileSync(join(here, 'sf', 'heroes.json'))).digest('hex').slice(0, 16)
+const rules = createHash('sha256').update(bytes).update(list).digest('hex').slice(0, 16)
 writeFileSync(join(out, 'index.json'), JSON.stringify({ village: 'far', version: 1, turn: 0, rules, faces: blocks.reduce((n, b) => n + b.faces, 0), blocks, stands, sun: null, credit: "© OpenStreetMap contributors, Overture Maps Foundation (landmarks' outlines); U.S. Geological Survey 3DEP (their feet)" }))

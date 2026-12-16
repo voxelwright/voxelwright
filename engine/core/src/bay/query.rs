@@ -507,7 +507,7 @@ impl Pack {
         let Some(k) = self.cell(x, z) else { return true };
         let class = self.class[k] & 7;
         class != YARD && !(class == PAVEMENT && !self.road_within(k, 1)
-            && self.building_idx(x, z).is_some_and(|(_, p)| p.inside || p.far < 12.0))
+            && self.outline_idx(x, z, true).is_some_and(|(_, p)| p.inside || p.far < 12.0))
     }
 
     #[inline]
@@ -744,11 +744,16 @@ impl Pack {
     }
 
     pub(super) fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
+        self.outline_idx(x, z, false)
+    }
+
+    pub(super) fn outline_idx(&self, x: i32, z: i32, include_replaced: bool) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
         for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
+            if !include_replaced && !b.stands() { continue; }
             if x < b.low[0] - OUT || z < b.low[1] - OUT || x > b.high[0] + OUT || z > b.high[1] + OUT {
                 continue;
             }
@@ -794,7 +799,7 @@ impl Pack {
         for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
-            if self.point_inside(b, x, z) {
+            if b.stands() && self.point_inside(b, x, z) {
                 return Some((bi, self.probe(b, x, z)));
             }
         }
@@ -3070,6 +3075,13 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
 /// `None` outside every building: so that a Cleave cuts through the one building it was drawn across and stops at
 /// the party wall of the next (bodies.rs `cleave_targets`).
 pub fn building_at(x: i32, z: i32) -> Option<u64> {
+    let [a, b, c, d] = building_bounds(x, z)?;
+    let h = |v: i32| v as u32 as u64;
+    Some(h(a) ^ h(b).rotate_left(16) ^ h(c).rotate_left(32) ^ h(d).rotate_left(48))
+}
+
+/// Survey identity for offline reconstruction. Coordinates are in pack cells.
+pub fn building_bounds(x: i32, z: i32) -> Option<[i32; 4]> {
     let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
@@ -3078,8 +3090,7 @@ pub fn building_at(x: i32, z: i32) -> Option<u64> {
             return None;
         }
         let b = &p.buildings[bi];
-        let h = |v: i32| v as u32 as u64;
-        Some(h(b.low[0]) ^ h(b.low[1]).rotate_left(16) ^ h(b.high[0]).rotate_left(32) ^ h(b.high[1]).rotate_left(48))
+        Some([b.low[0], b.low[1], b.high[0], b.high[1]])
     }))
 }
 
