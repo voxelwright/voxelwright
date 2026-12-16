@@ -186,6 +186,12 @@ class House:
             for _ in range(int((a1 - a0) * r.uniform(1, 3))):      # shelves, tables, goods
                 x, w, h, z = r.uniform(a0, a1), r.uniform(.2, .9), r.uniform(.3, 1.7), r.uniform(.3, deep - .4)
                 m.box(max(x - w / 2, a0), min(x + w / 2, a1), lo, lo + h, d - z - .3, d - z, None, 'paint', tint(r, pick(r, LOUD + BODY + TRIM)))
+            for y in np.arange(lo + .4, hi - .7, r.uniform(.38, .6)) if r.random() < .6 else ():      # shelves of goods along the back
+                x = a0
+                while x < a1 - .1:
+                    w = r.uniform(.08, .35)
+                    m.box(x, min(x + w, a1), y, y + r.uniform(.12, .34), back + .02, back + .25, None, 'paint', tint(r, pick(r, LOUD + BODY + TRIM)))
+                    x += w + r.uniform(.01, .08)
             if r.random() < .6:
                 for _ in range(int(r.integers(1, 5))):
                     x, y, z = r.uniform(a0, a1), hi - r.uniform(.3, .9), r.uniform(.5, deep - .3)
@@ -647,6 +653,50 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
                     h.panel(m, a0 + .12, a1 - .12, y + sill - .85, y + sill - .2, pan)
 
 
+def clutter(h, m, low):
+    """What a wall gathers in a hundred years: downpipes, vents, meters, lamps, cables, quoins, tags. Pipes, boxes and quoins
+    are trim, as they stand off the wall. Sprayed paint is wall in another colour."""
+    r = h.r
+
+    def clear(a0, a1, y0, y1):
+        f = m.face(a0)
+        return 0 < f < len(m.length) - 1 and f == m.face(a1) and y0 > m.y0 and y1 < m.y1 and not any(a0 < q[1] and a1 > q[0] and y0 < q[3] and y1 > q[2] for q in m.holes)
+
+    lo, hi = m.start[1], m.start[-2]
+    body = h.body if r.random() < .6 else tint(r, (150, 150, 148))
+    for _ in range(int(r.poisson(.8))):
+        a = pick(r, [lo + .12, hi - .12, r.uniform(lo, hi)])
+        if clear(a - .06, a + .06, m.y0 + .1, m.y1 - 1):
+            m.bar((a, m.y0, .06), (a, m.y1 - .6, .06), .045, 'trim', 'paint', body)
+    for _ in range(int(r.poisson(3 if low else 1.5))):
+        a, y, w, t = r.uniform(lo, hi - .5), r.uniform(m.y0 + .3, m.y1 - 1), r.uniform(.12, .4), r.uniform(.12, .45)
+        if clear(a - .05, a + w + .05, y - .05, y + t + .05):
+            c = body if r.random() < .5 else tint(r, pick(r, [(185, 185, 180), (110, 112, 115), (60, 62, 60)]))
+            m.box(a, a + w, y, y + t, 0, r.uniform(.03, .16), 'trim', 'metal', c)
+            if r.random() < .5 and clear(a + w / 2 - .02, a + w / 2 + .02, y, min(y + 2.5, m.y1 - .1)):
+                m.bar((a + w / 2, y, .02), (a + w / 2, min(y + 2.5, m.y1 - .1), .02), .012, 'trim', 'metal', c)
+    if r.random() < .5:      # a cable that sags along the front
+        y = r.uniform(m.y0 + 1, m.y1 - .3)
+        f = int(np.argmax(m.length[1:-1])) + 1
+        x = np.linspace(m.start[f] + .02, m.start[f + 1] - .02, 8)
+        z = y + .08 * np.cos(np.linspace(0, 9, 8)) + r.normal(0, .02, 8)
+        for i in range(7):
+            m.bar((x[i], z[i], .02), (x[i + 1], z[i + 1], .02), .009, None, 'paint', (.02, .02, .02))
+    if low and r.random() < .3:
+        c = tint(r, pick(r, LOUD + [(20, 20, 22), (240, 240, 240)]), 4)
+        a, y, k = r.uniform(lo + .3, hi - 1.6), m.y0 + r.uniform(.5, 1.6), r.uniform(.25, .6)
+        q = np.c_[a + np.cumsum(r.uniform(-.08, .28, 14)) * k * 1.4, y + r.uniform(0, 1, 14) * k]
+        for i in range(13):
+            if clear(min(q[i, 0], q[i + 1, 0]) - .03, max(q[i, 0], q[i + 1, 0]) + .03, min(q[i, 1], q[i + 1, 1]), max(q[i, 1], q[i + 1, 1])):
+                m.bar((*q[i], -.02), (*q[i + 1], -.02), .024, 'wall', 'paint', c)
+    if not low and r.random() < .2:      # quoins
+        for i, y in enumerate(np.arange(m.y0, m.y1 - 1.1, .3)):
+            w = .42 if i % 2 else .26
+            for a0, a1 in ((lo, lo + w), (hi - w, hi)):
+                if clear(a0 + 1e-3, a1 - 1e-3, y + 1e-3, y + .27):
+                    m.box(a0, a1, y + .015, y + .285, 0, .035, 'trim', 'stucco', h.trim)
+
+
 # styles ---------------------------------------------------------------------------------------------------------------
 def victorian(h, g):
     """Italianate, Stick and Queen Anne: a garage or a basement, steps up to a recessed entry, a bay through the floors above."""
@@ -962,7 +1012,11 @@ STYLES = {victorian: .25, edwardian: .27, stucco: .16, commercial: .18, infill: 
 def front(r, atlas, g=0., style=None):
     h = House(r, atlas)
     f = style or list(STYLES)[int(r.choice(len(STYLES), p=list(STYLES.values())))]
-    masses = [m.close() for m in f(h, g)]
+    masses = f(h, g)
+    for i, m in enumerate(masses):
+        if i < 2:
+            clutter(h, m, i == 0)
+        m.close()
     for m in masses:
         m.style = f.__name__
         m.house = h
