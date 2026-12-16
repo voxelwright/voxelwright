@@ -106,10 +106,16 @@ export const QUALITY_STEPS = [
   'lightsBudget',
   /** ReSTIR-DI off: the shading loops each cluster's (capped) lights itself. */
   'restirOff',
-  /** The voxel GI off: the frame is lit as Graphics quality Medium lights it. The last step, and the dearest to lose. */
+  /** The voxel GI off: the frame is lit as Graphics quality Medium lights it. */
   'giOff',
+  /** Skip the output-size RCAS filter. Native demodulation still remodulates when necessary. */
+  'rcasOff',
+  /** Widen the march ray cone to the lean preset's LOD without a shader change. */
+  'coarseDetail',
 ] as const
 export type QualityStep = (typeof QUALITY_STEPS)[number]
+
+export type PinReason = 'manual-scale' | 'saved-scale' | 'query-scale' | 'dynamic-off' | 'podium' | 'external'
 
 export interface GovernorRange {
   /** The lowest scale the governor drives to (per axis; crisp floor: >= 0.80 desktop, >= 0.90 phone, #1598). */
@@ -356,7 +362,7 @@ export interface Governor {
   /** The smoothed GPU cost per unit of scale squared, ms, and of the output-size passes, ms (0 before a sample). */
   readonly costPerScale2: number
   readonly fixedMs: number
-  /** Normal crisp minimum render scale floor (`driveMin` in `drive` role when set, else `range.min`). Kept as `floor` so the auto-settler stays active during emergency escape (#1704). */
+  /** Pinned scale while off, otherwise the crisp minimum. Kept as `floor` so the auto-settler stays active during emergency escape (#1704). */
   readonly floor: number
   /** Effective minimum render scale floor currently enforced by the governor (`emergencyMin` while emergency escape is active, else `crispFloor`). */
   readonly activeFloor: number
@@ -377,7 +383,8 @@ export interface Governor {
   /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Pass `startAtFloor = true` on an exhausted fallback lock so `drive` starts cleanly at its floor (#941). Ignored while pinned. */
   setRole(role: 'drive' | 'guard', startAtFloor?: boolean): void
   /** Pins the scale (manual resolution, `?scale=`): the role is `off` until `unpin`. */
-  pin(scale: number): void
+  pin(scale: number, reason?: PinReason): void
+  readonly pinnedReason: PinReason | null
   unpin(): void
   readonly pinned: boolean
   /** A GPU clock reading of a frame drawn at `scale`; with `frameMs`, the frame's whole cost (see the header). Used on the next `frame`. */
@@ -436,7 +443,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const ALL = QUALITY_STEPS.length
   const ALL_STEPS_MASK = (1 << ALL) - 1
   let r = range
-  let role: GovernorRole = 'drive', wantRole: 'drive' | 'guard' = 'drive', pinned = false
+  let role: GovernorRole = 'drive', wantRole: 'drive' | 'guard' = 'drive'
+  let pinnedReason: PinReason | null = null
   let emergencyActive = false, emergencyRunMs = 0, emergencyCalmMs = 0, emergencyRetryMs = c.emergencyProbeMs, sinceEmergencyExitMs = 1e9
   const ceiling = () => (wantRole === 'guard' ? Math.min(r.max, r.quality) : r.max)
   const crispFloor = () => (wantRole === 'drive' ? Math.min(r.min, r.driveMin ?? r.min) : r.min)
@@ -1345,14 +1353,15 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     get changes() { return changes },
     get costPerScale2() { return k },
     get fixedMs() { return fixed },
-    get floor() { return crispFloor() },
-    get activeFloor() { return floor() },
+    get floor() { return pinnedReason ? scale : crispFloor() },
+    get activeFloor() { return pinnedReason ? scale : floor() },
     get crispFloor() { return crispFloor() },
     get emergency() { return emergencyActive },
     get lateShare() { return late },
     get slowLateShare() { return miss },
     get range() { return r },
-    get pinned() { return pinned },
+    get pinned() { return pinnedReason !== null },
+    get pinnedReason() { return pinnedReason },
     setRange(next: GovernorRange, fresh = false) {
       const lo = crispFloor(), hi = ceiling(), em = emergencyFloor()
       r = next
@@ -1365,13 +1374,14 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       }
       // (Another tier: a reading still waiting was the old picture's, and so were the late frames averaged.)
       if (fresh) { pending = false; late = 0; miss = 0; measureIn = 0; measuredStep = -1; shedRun = 0 }
-      if (stepMask() === 0) shed = 0
-      if (!pinned) scale = clamp(scale, floor(), ceiling())
+      if (fresh) shed = 0
+      else shed = activeShedIndex(shed) + 1
+      if (!pinnedReason) scale = clamp(scale, floor(), ceiling())
     },
     setRole(next: 'drive' | 'guard', startAtFloor = false) {
       if (next === wantRole && role !== 'off' && !startAtFloor) return
       wantRole = next
-      if (pinned) return
+      if (pinnedReason) return
       role = next
       shed = 0; late = 0; miss = 0; missRun = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; shedRun = 0; restoreRun = 0; measureIn = 0; measuredStep = -1
       emergencyActive = false; emergencyRunMs = 0; emergencyCalmMs = 0; emergencyRetryMs = c.emergencyProbeMs; sinceEmergencyExitMs = 1e9
@@ -1380,8 +1390,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       scale = next === 'guard' ? ceiling() : startAtFloor ? floor() : clamp(scale, floor(), ceiling())
       sinceChange = 1e6
     },
-    pin(at: number) {
-      pinned = true
+    pin(at: number, reason: PinReason = 'external') {
+      if (!(Number.isFinite(at) && at > 0)) throw new RangeError('A pinned scale must be positive and finite')
+      pinnedReason = reason
       role = 'off'
       shed = 0
       scale = at
@@ -1389,8 +1400,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       settle()
     },
     unpin() {
-      if (!pinned) return
-      pinned = false
+      if (!pinnedReason) return
+      pinnedReason = null
       role = wantRole
       scale = clamp(snap(scale), floor(), ceiling())
       sinceChange = 1e6
