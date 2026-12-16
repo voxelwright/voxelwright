@@ -12,7 +12,8 @@ import {
   parseQualityTier,
   parseSetup,
   qualityFeaturesOf,
-  qualitySpecFor,
+  qualityProfileFor,
+  type QualityProfile,
   type FpsLimit,
   type GraphicsSetup,
   type PerfMode,
@@ -21,48 +22,25 @@ import {
   type ResolutionPrefs,
 } from './perf-mode.ts'
 
-/**
- * How many governor quality steps (`QUALITY_STEPS`, cheapest to lose first) a tier holds shed by default:
- *   - `min` sheds all 7 (`lightsBudget`, `sunTilesHalfShare`, and unused GI/fog steps)
- *   - `med` sheds `fogHalfRate` (and disables GI/ReSTIR via `QualityFeatures.gi`)
- *   - `high` / `ultra` shed none (`0`)
- */
-export const LEVEL_SHED: Readonly<Record<QualityTier, number>> = {
-  min: QUALITY_STEPS.length,
-  med: 1,
-  high: 0,
-  ultra: 0,
-}
-export type GraphicsLevel = QualityTier
-/** Whether a quality tier (or custom feature set) holds a governor quality step shed. */
-export const levelSheds = (level: GraphicsLevel, step: QualityStep): boolean =>
-  LEVEL_SHED[level] > QUALITY_STEPS.indexOf(step)
-
-export const featuresShed = (features: QualityFeatures, _base: QualityTier, step: QualityStep): boolean => {
-  if (features.fastShade) return true
-  if (!features.gi) return step === 'fogHalfRate' || step === 'giHalfRate' || step === 'giFarLean' || step === 'restirOff' || step === 'giOff'
-  return false
-}
-
-/**
- * Bitmask of `QUALITY_STEPS` that are actually enabled on the active tier/features (and therefore save GPU time when
- * shed by the governor). Skips already-disabled steps (e.g. GI/froxel steps on `med` or phones) so Crisp Resolution
- * First (#1598) sheds real optional passes immediately instead of dwelling on no-ops.
- */
-export const activeStepMask = (features: QualityFeatures, base: QualityTier, phone = false): number => {
-  const spec = qualitySpecFor(base, phone)
-  let mask = 0
-  for (let i = 0; i < QUALITY_STEPS.length; i++) {
-    const step = QUALITY_STEPS[i]
-    if (featuresShed(features, base, step)) continue
-    if ((!spec.froxelFog || !features.volumetrics) && step === 'fogHalfRate') continue
-    if (phone && !spec.gi && (step === 'giHalfRate' || step === 'giFarLean' || step === 'giOff')) continue
-    if (phone && !spec.restir && step === 'restirOff') continue
-    if (!features.shadows && step === 'sunTilesHalfShare') continue
-    mask |= 1 << i
+/** Only count work the profile actually enables. The governor stores a position in
+ * QUALITY_STEPS, so a disabled step inside a shed prefix must also be skipped at dispatch. */
+export function profileStepMask(profile: QualityProfile, sharpen = profile.taaSharp, detail = true): number {
+  const enabled: Record<QualityStep, boolean> = {
+    fogHalfRate: profile.froxelFog,
+    giHalfRate: profile.gi,
+    giFarLean: profile.gi,
+    sunTilesHalfShare: profile.shadows && !profile.fastShade,
+    lightsBudget: !profile.fastShade,
+    restirOff: profile.restir,
+    giOff: profile.gi,
+    rcasOff: sharpen,
+    coarseDetail: detail,
   }
-  return mask
+  return QUALITY_STEPS.reduce((mask, step, i) => enabled[step] ? mask | (1 << i) : mask, 0)
 }
+
+export const activeStepMask = (features: QualityFeatures, base: QualityTier, phone = false): number =>
+  profileStepMask(qualityProfileFor(base, features, { phone }))
 
 /** What the preset sets in the page: the pacing feature's lock and the picture's own values. */
 export interface GraphicsSetupWiring {

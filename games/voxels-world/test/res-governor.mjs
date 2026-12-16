@@ -159,7 +159,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   const all = QUALITY_STEPS.length
   const up = Array.from({ length: all }, (_, i) => i + 1)
   assert.deepEqual(order, [...up, ...up.slice(0, -1).reverse(), 0], `steps: shed then restored as ${order.join(',')}`)
-  assert.equal(all, 7)
+  assert.equal(all, 9)
   const firstShed = a.sheds.findIndex((s) => s > 0)
   assert.ok(a.scales[firstShed] <= RANGE.min + 1e-9, 'steps (legacy scale-first): shed only at the minimum scale')
   const quick = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }), config: { shedFirst: false, restoreDwell: 0, shedDwell: 1 } })
@@ -241,7 +241,19 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
 // ── 8. Pinned and resting. ─────────────────────────────────────────────────────────────────────────────────────
 {
   const g = createGovernor(RANGE)
+  g.pin(0.67, 'saved-scale')
+  g.setRange({ min: 0.95, max: 1, quality: 1 }, true)
+  assert.equal(g.floor, 0.67)
+  assert.equal(g.activeFloor, g.scale)
+  assert.equal(g.crispFloor, 0.95)
+  assert.equal(g.pinnedReason, 'saved-scale')
+  assert.throws(() => g.pin(NaN), RangeError)
+  g.unpin()
+  assert.equal(g.pinnedReason, null)
+  assert.equal(g.scale, 0.95)
+  g.setRange(RANGE)
   g.pin(0.8)
+  assert.equal(g.pinnedReason, 'external')
   for (let i = 0; i < 300; i++) { if (i % 3 === 0) g.sample(0.8, 40, 6); assert.equal(g.frame({ budgetMs: B60, intervalMs: 50, workCpuMs: 2 }), false) }
   assert.equal(g.scale, 0.8)
   assert.equal(g.role, 'off')
@@ -310,13 +322,13 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     // Under 80 ms GPU frames, using governorBudgetMs drops scale to 0.50 (whereas an inflated 85 ms budget holds 0.67).
     // (`returnPicture` off: this case is the way down. A fixed 80 ms interval is a floor that buys nothing, and case 12 holds what follows that.)
     const healthy = createGovernor({ min: 0.5, max: 1, quality: 0.67 }, { returnPicture: false })
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 75; i++) {
       if (i % 3 === 0) healthy.sample(healthy.scale, 74 * healthy.scale * healthy.scale, 6)
       healthy.frame({ budgetMs: bootPerfBudget, intervalMs: 80, workCpuMs: 4 })
     }
     assert.equal(healthy.scale, 0.5, `80 ms GPU frames with un-inflated budget drop scale to 0.50 (got ${healthy.scale})`)
     const inflated = createGovernor({ min: 0.5, max: 1, quality: 0.67 })
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 75; i++) {
       if (i % 3 === 0) inflated.sample(inflated.scale, 74 * inflated.scale * inflated.scale, 6)
       inflated.frame({ budgetMs: 85, intervalMs: 80, workCpuMs: 4 })
     }
@@ -623,7 +635,7 @@ const lockedAt = (a, from = 0) => { for (let i = from; i < a.locks.length; i++) 
   const held = firstAt(1200, 6000, (i) => a.paces[i] > B60 + 1), freed = firstAt(1560, 6000, (i) => a.paces[i] === 0 && a.gaps[i] <= B60 + 1), whole = firstAt(1560, 6000, (i) => a.paces[i] === 0 && a.gaps[i] <= B60 + 1 && a.sheds[i] === 0)
   assert.ok(Number.isFinite(held), 'burst: the floor cannot hold 60 through the burst, so the picture is given back')
   assert.ok(freed <= 700, `burst: 60 is back ${freed} frames after the burst (want <= 700: the visits come 10 s and then 20 s after the picture was given back)`)
-  assert.ok(whole - freed <= 7 * 150 + 240, `burst: every step is back ${whole - freed} frames after that (want <= 1290: seven steps, one every 150 frames)`)
+  assert.ok(whole - freed <= QUALITY_STEPS.length * 150 + 240, `burst: every step is back ${whole - freed} frames after that (one step every 150 frames plus the probe hold)`)
   assert.ok(shareOf(a.gaps, 3600, 6000, (g) => g <= B60 + 1) >= 0.97, `burst: ${shareOf(a.gaps, 3600, 6000, (g) => g <= B60 + 1).toFixed(3)} of the last 40 s at 60 (60 at scale 0.65 was there to be had)`)
   assert.ok(a.sheds[5999] === 0 && a.scales[5999] >= 0.6, `burst: and the picture is back where it was (scale ${a.scales[5999]}, ${a.sheds[5999]} shed)`)
   // A visit the world's arrival cuts short (shedding every step can be a shading pipeline's first draw, and the page
@@ -719,7 +731,7 @@ const lockedAt = (a, from = 0) => { for (let i = from; i < a.locks.length; i++) 
   assert.ok(starved.scales[1199] === 0.5 && starved.scales[2699] >= 0.8, `stale: with no reading of a cheap frame the picture still comes back (scale ${starved.scales[2699]} 25 s after the load went)`)
   const frozen = play({ frames: 2700, gpu: load, start: 1, reads: (_i, cost) => cost.ms > B60 * 0.7, config: { staleFrames: Infinity } })
   assert.ok(frozen.scales[2699] === 0.5, 'stale control: a model with no readings should hold the floor for good')
-  console.log(`res-governor floor's reading: let go ${firstAt(2400, 5400, (i) => a.paces[i] === 0 && a.sheds[i] < 7)} frames after the floor fits (the model alone, split fitted at ${(model.g.grow ?? 1).toFixed(2)}: fitted to ${model.g.paceMs.toFixed(1)} ms at the end); a new floor asks afresh; readings stopped: back at ${starved.scales[2699]} (held: ${frozen.scales[2699]})`)
+  console.log(`res-governor floor's reading: let go ${firstAt(2400, 5400, (i) => a.paces[i] === 0 && a.sheds[i] < QUALITY_STEPS.length)} frames after the floor fits (the model alone, split fitted at ${(model.g.grow ?? 1).toFixed(2)}: fitted to ${model.g.paceMs.toFixed(1)} ms at the end); a new floor asks afresh; readings stopped: back at ${starved.scales[2699]} (held: ${frozen.scales[2699]})`)
 }
 
 // ── 19. The scale does not hunt when the march is a small share of what shrinks with the pixels. ───────────────────
@@ -1239,7 +1251,7 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   console.log(`res-governor #1598 moderate: held 1.00x native via ${Math.max(...a.sheds.slice(180, 900))} shed passes, recovered to 0 (legacy dropped to ${Math.min(...legacy.scales)})`)
 }
 
-// 32. Whole cost, heavy GPU overload: sheds all 7 passes FIRST while holding 1.0, then clamps scale at crisp 0.80 floor
+// 32. Whole cost, heavy GPU overload: sheds all passes FIRST while holding 1.0, then clamps scale at crisp 0.80 floor
 //     (never 0.50), and recovers scale to 1.0 FIRST before restoring shed passes cleanly.
 {
   const CRISP_DESK = { min: 0.8, driveMin: 0.8, max: 1.0, quality: 0.85 }
@@ -1260,7 +1272,7 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
     `crisp-first heavy: resolution recovers to 1.0 FIRST before restoring passes (scale=${a.scales[780 + firstRestore]})`)
   assert.equal(a.scales[2399], 1.0)
   assert.equal(a.sheds[2399], 0, `crisp-first heavy: cleanly recovers to shed=0 (got ${a.sheds[2399]})`)
-  console.log(`res-governor #1598 heavy: shed all 7 passes at 1.00x then clamped to ${Math.min(...a.scales)}, recovered 1.00x first then shed=0`)
+  console.log(`res-governor #1598 heavy: shed all passes at 1.00x then clamped to ${Math.min(...a.scales)}, recovered 1.00x first then shed=0`)
 }
 
 // 33. `stepMask` skips no-op steps (`med` tier `0b0011000` and `min` tier `0`).

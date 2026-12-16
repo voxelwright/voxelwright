@@ -192,10 +192,10 @@ export interface QualitySpec extends QualityFeatures, TrackCSpec {
 
 /** Backing canvas pixel cap for desktop `'med'` (1080p) to remove the `min (480k) -> med (Infinity)` cliff on 4K/ultrawide displays (#1600). */
 export const DESKTOP_MED_MAX_CANVAS_PIXELS = 2_073_600
-/** Emergency minimum render scale on desktop/tablet/iGPU/XR when all quality steps are shed and GPU stays severely overloaded (#1704). */
-export const EMERGENCY_DESKTOP_MIN_SCALE = 0.5
-/** Emergency minimum render scale on constrained mobile/iPad when all quality steps are shed and GPU stays severely overloaded (#1704). */
-export const EMERGENCY_PHONE_MIN_SCALE = 0.55
+/** Automatic overload recovery must respect the crisp floor even after all steps are shed (#1879). */
+export const EMERGENCY_DESKTOP_MIN_SCALE = 0.8
+/** The phone ceiling cannot be set below the phone floor while governed. */
+export const EMERGENCY_PHONE_MIN_SCALE = 0.9
 
 export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
   min: {
@@ -344,7 +344,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     envProbeSize: 256,
     motionBlur: true,
     minRenderScale: 0.85,
-    emergencyMinRenderScale: EMERGENCY_DESKTOP_MIN_SCALE,
+    emergencyMinRenderScale: 0.85,
     sunSide: 1024,
     contactShadows: true,
     ambientAir: true,
@@ -404,9 +404,7 @@ export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
     // Keep 3x DPR phones in the sharp ~1.3–1.6M px (~2x Retina) band: med caps canvas to 1.44M px (0.95x -> 1.30M px),
     // high/ultra cap to 1.60M px (0.90x -> 1.30M px) — never 0.5x mush (#1598, #1600).
     minRenderScale: phoneMed ? 0.95 : 0.9,
-    // Allow emergency over-budget escape down to 0.55x (~436–484k rendered px) on non-min tiers only if all quality
-    // steps are shed and GPU time stays below 24 fps; `min` is already capped at 480k px (#1704).
-    emergencyMinRenderScale: phoneMin ? 0.9 : EMERGENCY_PHONE_MIN_SCALE,
+    emergencyMinRenderScale: phoneMed ? 0.95 : EMERGENCY_PHONE_MIN_SCALE,
     sunSide: Math.min(s.sunSide, 512),
     contactShadows: false,
     ambientAir: false,
@@ -553,6 +551,63 @@ export function environmentEffects(spec: QualitySpec, fastShade: boolean, query:
     clothBanners: !fastShade && limits.clothBannersWanted && (windField || query.get('banners') === '1'),
     ambientAir: !fastShade && limits.ambientAirWanted && (spec.ambientAir || query.get('ambient_air') === '1'),
     grass: !fastShade && !phone && query.get('grass') !== '0',
+  }
+}
+
+/** Effective settings for one selection. Hardware memory limits never select the shading tier. */
+export interface QualityProfile extends QualitySpec {
+  readonly tier: QualityTier
+  readonly effects: ReturnType<typeof environmentEffects>
+  readonly coarseDetail: Pick<QualitySpec, 'marchDetail' | 'farDetail'>
+}
+
+export interface QualityContext {
+  phone?: boolean
+  xr?: boolean
+  hasCompute?: boolean
+  stageWorkbench?: boolean
+  query?: URLSearchParams
+  giOverride?: boolean | null
+  restirOverride?: boolean | null
+}
+
+/** Shared by pass allocation, settings and the governor. Scene visibility can still skip a pass. */
+export function qualityProfileFor(tier: QualityTier, features: QualityFeatures = qualityFeaturesOf(tier),
+  { phone = false, xr = false, hasCompute = true, stageWorkbench = false, query = new URLSearchParams(),
+    giOverride, restirOverride }: QualityContext = {}): QualityProfile {
+  const spec = qualitySpecFor(tier, phone)
+  const override = (name: string, fallback: boolean) => parseBoolFlag(query.get(name)) ?? fallback
+  const fastShade = override('fast_shade', features.fastShade)
+  const effects = environmentEffects(spec, fastShade, query, phone, environmentLimits(query, phone, hasCompute, stageWorkbench))
+  const mirrors = features.mirrors && query.get('mirrors') !== '0'
+  const volumetrics = features.volumetrics && !fastShade && !phone
+  const forcedVol = volumetrics && !spec.volumetrics
+  const gtao = phone || features.volumetrics === spec.volumetrics ? spec.gtao : volumetrics
+  const gi = hasCompute && !fastShade && query.get('gi') !== '0'
+    && (giOverride ?? override('gi', features.gi && (!phone || spec.gi)))
+  // A direct opt-in can run independently of GI, including on a phone.
+  const restirDefault = gi && !xr && (spec.restir || (!phone && features.gi && !spec.gi))
+  const restir = hasCompute && !fastShade && query.get('restir') !== '0'
+    && (restirOverride ?? override('restir', restirDefault))
+  const detail = fastShade ? QUALITY_SPECS.min : spec.fastShade ? QUALITY_SPECS.high : spec
+  return {
+    ...spec, ...effects, effects, tier, fastShade, mirrors, volumetrics, gi, restir,
+    shadows: features.shadows && query.get('shadows') !== '0',
+    maxCanvasPixels: fastShade ? QUALITY_SPECS.min.maxCanvasPixels : spec.maxCanvasPixels,
+    marchDetail: detail.marchDetail, farDetail: detail.farDetail,
+    // Minimal already uses the lean preset. Under load let it discard sub-three-pixel detail.
+    coarseDetail: fastShade ? { marchDetail: 3, farDetail: 3 } : QUALITY_SPECS.min,
+    charPbrLod: fastShade ? 'low' : spec.charPbrLod,
+    dynShadows: override('dyn_shadows', features.shadows && !fastShade && spec.dynShadows),
+    volClouds: hasCompute && override('vol_clouds', volumetrics && (spec.volClouds || forcedVol)),
+    froxelFog: hasCompute && override('froxel_fog', volumetrics && (spec.froxelFog || forcedVol)),
+    gtao: hasCompute && override('gtao', !fastShade && gtao),
+    autotile: override('autotile', !fastShade),
+    upperWindow: !fastShade && override('upperparallax', spec.upperWindow),
+    sparseVis: spec.sparseVis && (!fastShade || phone),
+    splitRefl: query.get('split_refl') !== '0' && spec.splitRefl && mirrors && !fastShade,
+    taaMeta: spec.taaMeta && !fastShade,
+    taaSharp: spec.taaSharp && !fastShade,
   }
 }
 
