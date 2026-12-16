@@ -1,5 +1,5 @@
 //! How the 64 attribute words of one `4x4x4` brick are packed, and how a packed word is found again. Shared by the
-//! live sector tree (`tree.rs`), the paged BMD2 bricks (`paged/surface.rs`) and streamed landmarks (`landmarks.rs`).
+//! paged BMD2 bricks (`paged/surface.rs`), streamed landmarks (`landmarks.rs`) and the tree's leaf reader (`tree.rs`).
 
 /// Where a brick's attributes are: in the brick's own mip word.
 pub const ATTR_MODE_UNIFORM: u32 = 0;
@@ -11,8 +11,8 @@ pub const ATTR_MODE_PALETTE16: u32 = 2;
 pub const ATTR_MODE_DIRECT: u32 = 3;
 
 /// A mode in the top two bits over a word offset into the pool.
-#[inline]
-pub const fn attr_ref(mode: u32, offset: u32) -> u32 {
+#[cfg(test)]
+const fn attr_ref(mode: u32, offset: u32) -> u32 {
     ((mode & 3) << 30) | (offset & 0x3fff_ffff)
 }
 

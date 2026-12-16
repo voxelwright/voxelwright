@@ -689,7 +689,7 @@
   },
   "guide/cells.md": {
     "engine/page/brickmap-live.ts": "lines:fn leafKind|attrRef|mode ==",
-    "engine/page/worker.ts": "lines:make_brickmap_sector|paged_encode",
+    "engine/page/worker.ts": "lines:paged_encode",
     "engine/page/paged-bricks.ts": "lines:^const tierMiB|const (cap|wanted) =|maxStorageBuffersPerShaderStage <|shadowWasmBytes|private ordered|syncPrediction",
     "engine/page/paged-predict.ts": "lines:PREDICT_RING_CAP|blastBrickMaskI32|class PredictionState|class GpuBrickPredictor",
     "engine/page/paged-predict-wgsl.ts": "lines:fn cs_predict_blast|fn cs_propagate_cascade|fn cs_commit_top|fn blastHitsI32",
@@ -815,7 +815,6 @@
   },
   "guide/engine-architecture.md": {
     "release/v1-vision.md": "lines:#1759",
-    "engine/core/src/brickmap.rs": "lines:^pub struct (SurfaceAttr|BrickTopo|MidNode|Bmd1Record)",
     "engine/page/perf-mode.ts": "lines:^export type QualityTier"
   },
   "guide/engine-core.md": {
@@ -864,7 +863,6 @@
     "engine/core/src/bay/marks.rs": "lines:MarkError|decode_marks|MAX_MARK_BYTES|^pub fn (marks|marks_room|load_marks)|road::Lines::",
     "engine/core/src/bay/paint.rs": "lines:const STYLE_C_ROOFS:|fn (style_c_roof|roof_tint|foliage_tint|grass_tint|style_c_cap)\\(",
     "engine/core/src/world_source.rs": "lines:^pub (trait VoxelWorldSource|enum WorldSourceKind|struct PlaceOriginFrame)|^pub fn set_origin",
-    "engine/core/src/brickmap.rs": "lines:^pub const (MAGIC_BRK1|MAGIC_BMD1)|^pub struct (SurfaceAttr|BrickTopo|MidNode|BrickmapSector|Bmd1Record)",
     "engine/core/src/landmarks.rs": "lines:^pub const (MAGIC_LND1|MAGIC_LNDB)|^pub struct (LandmarkPack|LandmarkVolume|DeckStrip)",
     "engine/core/src/tunnels.rs": "lines:^pub const MAGIC_TUN1|^pub struct (TunnelSpec|Tunnels)",
     "engine/core/src/place_rules.rs": "lines:^pub const MAGIC_WRL1|^pub struct (PlaceRules|WallOverride)",
