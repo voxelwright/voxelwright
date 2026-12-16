@@ -74,7 +74,7 @@ Metres and axes are those of `world.py`. `turn` is where the face looks. A rebui
 python engine/bay/recon/unroll.py ID FRONTAGE.json   # unrolled/ID: the views, about 30 s
 python detect.py ID                                  # on a GPU, inside unrolled/: adds detections.json and look-*.seg.png
 python engine/bay/recon/parse.py ID                  # parsed/ID.json, ID-overlay.png, ID-beside.png, ID-signs/, about 20 s
-python engine/bay/recon/build.py parsed/ID.json runs.json
+python engine/bay/recon/build.py PARSED.json runs.json
 ```
 
 `detect.py` needs nothing else from here, so a Colab machine gets that file and one folder. No language model takes part, and no length in the code was chosen for one building.
@@ -163,8 +163,8 @@ P=~/.village/engine/bay/recon-1867/venv/bin/python
 "$P" engine/bay/recon/groundfloor.py look ID                 # ground/ID: the front on 24 planes, about 2 min
 python groundfloor.py find ID                                # on a GPU, inside ground/: adds detections.json, 1 to 3 min
 "$P" engine/bay/recon/groundfloor.py read ID                 # ground/ID.json, about 10 s
-"$P" engine/bay/recon/groundfloor.py onto parsed/ID.json ground/ID.json OUT.json   # the parsed front with this ground floor
-"$P" engine/bay/recon/check_parsed.py OUT.json fronts/ID.json
+"$P" engine/bay/recon/groundfloor.py onto PARSED.json GROUND.json OUT.json   # the parsed front with this ground floor
+"$P" engine/bay/recon/check_parsed.py OUT.json FRONT.json
 ```
 
 - **Depth.** The photographs are laid on planes from the wall to 2.55 m behind it and 5 m before it. A thing is sharp, and the views agree on it, only on its own plane. That gives an entry its depth.
