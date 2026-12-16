@@ -9,6 +9,8 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `world.py` | The shared frames: world metres, cells, the camera convention, panorama sampling. Read this first. |
 | `lidar_points.py` | Fetches every USGS 3DEP return over a box at full density. |
 | `skyline.py` | Gives a panorama a first pose by matching its skyline to the lidar's. |
+| `cameras.py` | Solves 136 panoramas together, fits them to surveyed surfaces and registers perspective images with the panoramas fixed. |
+| `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the packing tests:
@@ -25,3 +27,46 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 - **The skyline pose is a start, not an answer.** Four starts for one panorama end within 0.25 m of each other. Lidar then falls on the street-level cornice and bays, but sits about 0.3 m low at the roofline, where the survey misses thin parapet tops.
 - **Lidar sees walls.** The street faces of 900 Valencia carry 11 to 13 returns a square metre, mostly on the upper storeys. The surveyed footprint is 0.4 to 1.0 m outside the real wall.
 - **Panoramas come at 7680 × 3840.** Mapillary's 2048 px copies lose trim, signs and parapet shape.
+
+## Valencia cameras
+
+Run from the repository root with the Valencia inputs in `world.ROOT` (called `$D` below). This solve uses the October 2023 panorama drive in `$D/images.json`, its `$D/orig/<id>.jpg` files and `$D/lidar/wide.npz`. The additional northern strip covers the first 20 cameras. Keep the same inputs while reusing `$D/camera-cache/`. Use a fresh area directory for changed inputs.
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python
+D=~/.village/engine/bay/recon-1867/valencia
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+# Fetch once. The original wide crop starts 64 m into the drive.
+"$P" engine/bay/recon/lidar_points.py 550885 551030 4179340 4179460 "$D/lidar/camera-north.npz"
+"$P" engine/bay/recon/cameras.py prepare
+"$P" engine/bay/recon/cameras.py solve
+"$P" engine/bay/recon/cameras.py targets
+# On the acquisition host, skip the next line if heldout/ is already populated.
+"$P" ~/.cache/vw-1867/fetch_orig.py "$D/heldout" "$D/camera-cache/targets.txt"
+"$P" engine/bay/recon/cameras.py register
+"$P" engine/bay/recon/check_cameras.py --perspective --overlays
+```
+
+The skyline start interpolates corrections from 25 photographs, splitting at jumps in the published trajectory. Away from the sampled stretch it extends the nearest correction. The solver matches panorama features and follows corners across side views. It first adjusts all the camera poses and points together, then fits local lidar planes on the ground, walls and roofs. A final adjustment reduces wall errors in points triangulated again from the photos. It lets corrections change gradually along the street.
+
+`$D/cameras.json` holds world centres in metres and world-to-camera rotations. For panoramas, `sigma_cm` estimates local scatter from the 68th percentile of nearby training wall distances. A value of 100 flags little or no survey support, where fewer than ten nearby wall points were available. The perspective step matches each image to the fixed panoramas and fits its pose, focal length and two radial coefficients. In `$D/cameras_heldout.json`, `K` uses original pixels and `distortion` follows OpenCV order `[k1,k2,0,0,0]`. Here `sigma_cm` converts median inlier reprojection scatter to scene units using feature depths. Neither estimate bounds absolute position error.
+
+### What the camera check covers
+
+The fit reserves whole tracks and excludes training features within eight pixels of their observations. The check uses the published geometry with trajectory jumps repaired to discard gross mismatches and low parallax. It triangulates the first and last rays of each retained track and measures both projections at 7680 × 3840. For wall distances it uses all rays and the same local plane in each comparison. Before the last adjustment, a track must land above street level and within 75 cm of a return on a nearly vertical patch. The 12 nearest returns must span the patch with less than 4 cm thickness by standard deviation. This tests distance perpendicular to walls. A shift along a flat wall can still move a window or corner.
+
+The default check applies the overall limits. `--candidate published` and `--candidate skyline` test the two starts. `--strict` also requires every 20 m section to meet both wall limits. See `$D/camera-check.json` for counts and all three results by section, and `$D/overlays/` for six native-pixel crops with red survey returns. A crop includes returns from behind the visible surface.
+
+The Valencia run measured 5,594 reserved tracks, including 693 points with wall support. The pixel limits are 1.5 and 4. The wall limits are 5 and 15 cm.
+
+| Poses | Median px | 90th percentile px | Median wall cm | 90th percentile wall cm |
+| --- | ---: | ---: | ---: | ---: |
+| Published | 1.43 | 3.70 | 122.61 | 161.27 |
+| Interpolated skyline | 2.22 | 7.89 | 20.03 | 91.61 |
+| Joint fit | 1.09 | 2.78 | 3.45 | 11.36 |
+
+The joint fit passes overall. **It misses the section target.** Of 26 sections, 16 meet both wall limits, nine miss and one at z 70620 has no qualifying wall points. The worst median is 6.75 cm at z 71020. The worst 90th percentile is 19.92 cm at z 70800. The final section has only one point. In the six crops the survey follows the bays and street cornices. Some east-side returns sit above the roof edge and west-side returns stop below thin eaves.
+
+The fixed solution registered all 141 October 2023 SONY images and 57 of 94 December 2019 iPhone candidates. The median of the per-image inlier errors was 1.63 and 4.62 pixels respectively. These describe the fit on each perspective image. Only the panorama results above use reserved tracks.
+
+Use `--crosswalks` to compare road paint in 13 frames against survey intensity at two intersections. Intensity stays out of the fit. On a 6 cm grid the best match for frames 67 and 68 was 30 cm north of the solved pose. Changing shadows, road markings and panorama stitching can affect the match. Treat this as a warning about along-street accuracy. The wall check alone cannot establish that every corner lands within one cell.
