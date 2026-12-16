@@ -12,7 +12,15 @@ const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1
 // (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks
 // every import and says which is missing.)
 const GAME_ROOT = /^(kits\/(vehicles|characters|combat|open-world)|games\/voxels-world\/(?:src|places\/sf|biomes|catalog))\/[\w/-]+\.(js|ts)$/
-const OVERLAY_ROOT = /^(page|runtime|render|make|kit\/src|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
+const OVERLAY_ROOT = /^(page|runtime|render|make|kit|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
+const STATIC_ASSET_TYPES = {
+  '.css': () => 'text/css; charset=utf-8',
+  '.wav': () => 'audio/wav',
+  '.bin': (rel) => (rel.startsWith('page/wheels/') ? 'application/octet-stream' : null),
+  '.json': (rel) => (rel.startsWith('page/valet/') || rel === 'page/sound/ai/manifest.json' ? 'application/json' : null),
+  '.mp3': (rel) => (rel.startsWith('page/sound/ai/') ? 'audio/mpeg' : null),
+  '.woff2': (rel) => (rel.startsWith('kit/fonts/') ? 'font/woff2' : null),
+}
 
 function detectCommit(codeDir) {
   try {
@@ -67,7 +75,7 @@ export async function overlay(dist, code, opts = {}) {
   const made = new Map()
   const source = (rel) => {
     if (rel === 'page/core.wasm') {
-      return existsSync(wasmPath) ? { file: wasmPath, type: 'application/wasm', strip: false } : null
+      return existsSync(wasmPath) ? { file: wasmPath, type: 'application/wasm', strip: false, rewrite: false } : null
     }
     const base = GAME_ROOT.test(rel) ? repo : codeDir
     const ext = extname(rel)
@@ -75,7 +83,7 @@ export async function overlay(dist, code, opts = {}) {
       for (const candidate of ['.ts', '.mjs', '.js']) {
         const file = join(base, rel.replace(/\.js$/, candidate))
         if (existsSync(file) && statSync(file).isFile()) {
-          return { file, type: 'text/javascript; charset=utf-8', strip: candidate === '.ts' }
+          return { file, type: 'text/javascript; charset=utf-8', strip: candidate === '.ts', rewrite: true }
         }
       }
       return null
@@ -83,13 +91,15 @@ export async function overlay(dist, code, opts = {}) {
     if (ext === '.ts' || ext === '.mjs') {
       const file = join(base, rel)
       if (existsSync(file) && statSync(file).isFile()) {
-        return { file, type: 'text/javascript; charset=utf-8', strip: ext === '.ts' }
+        return { file, type: 'text/javascript; charset=utf-8', strip: ext === '.ts', rewrite: true }
       }
+      return null
     }
-    if (ext === '.json' && rel.startsWith('page/valet/')) {
+    const staticType = STATIC_ASSET_TYPES[ext]?.(rel) ?? null
+    if (staticType) {
       const file = join(base, rel)
       if (existsSync(file) && statSync(file).isFile()) {
-        return { file, type: 'application/json', strip: false }
+        return { file, type: staticType, strip: false, rewrite: false }
       }
     }
     return null
@@ -127,18 +137,22 @@ export async function overlay(dist, code, opts = {}) {
       if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel))) return false
       const s = source(rel)
       if (!s) return false
-      const at = statSync(s.file).mtimeMs
-      let body = made.get(s.file)
-      if (!body || body.at !== at) {
-        const raw = readFileSync(s.file)
-        const bytes = s.type.startsWith('text')
-          ? Buffer.from(pageImports(s.strip ? stripTypeScriptTypes(String(raw)) : String(raw)).replace(NAMED, '$1$2$3.js'))
-          : raw
-        body = { at, bytes }
-        made.set(s.file, body)
+      if (s.rewrite) {
+        const at = statSync(s.file).mtimeMs
+        let body = made.get(s.file)
+        if (!body || body.at !== at) {
+          const raw = readFileSync(s.file, 'utf8')
+          const bytes = Buffer.from(pageImports(s.strip ? stripTypeScriptTypes(raw) : raw).replace(NAMED, '$1$2$3.js'))
+          body = { at, bytes }
+          made.set(s.file, body)
+        }
+        res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': body.bytes.length })
+        res.end(body.bytes)
+        return true
       }
-      res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': body.bytes.length })
-      res.end(body.bytes)
+      const bytes = readFileSync(s.file)
+      res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': bytes.length })
+      res.end(bytes)
       return true
     },
   })
