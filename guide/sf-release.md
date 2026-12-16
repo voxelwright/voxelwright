@@ -374,6 +374,10 @@ During page startup (`games/voxels-world/places/sf/main.ts`, `engine/page/march.
 | `<out>/sf/husk/<id>.bin`, `<id>.phone.bin` | `HSK1` multi-LOD vehicle packs (`engine/sf/husk-pack.mjs`, `engine/sf/husk-read.mjs`) | Copied by `engine/sf/build.mjs --husk <file>` / `--husk-dir <dir>` on both `--fast` and release builds and listed in `#realm` (`LOCAL.husk`) so `huskStreetModels()` enables shipped models automatically per variant without 404s. `inspectHuskPackFile` checks HSK1 framing, phone L0 omission, the 30 MB phone GPU budget including Intel paint vertices and tangent frames (including optional `material` maps), and Cloudflare's 25 MiB static asset cap on release builds. |
 | `<out>/sf/wheels/<id>.bin` | `WHL1` 3-LOD reusable wheel packs (`engine/sf/wheel-pack.mjs`, `engine/page/wheel-pack.ts`, #1094) | Copied by `engine/sf/build.mjs` from `engine/page/wheels/` plus optional `--wheel <file>` / `--wheels-dir <dir>` flags and listed in `#realm` (`realm.wheels`). `inspectWheelPackFile` enforces strictly in-game wheel IDs, outward CCW winding, zero degenerates, zero mixed-finish-kind triangles, and LOD1/LOD2 budgets. |
 
+### Checking a replacement car
+
+Run `node scripts/fleet-factory.mjs` to find the target name, then `node scripts/fleet-factory.mjs --compare <target> <car-core.json>` before restocking. A freshly fitted car can pass both pack checks while losing seats, all-wheel drive or its robotaxi role. The comparison reports those changes against the pinned driving record. Check the new seat and wheel positions on the actual mesh and exercise entry and driving in play.
+
 ### Checking the Hoshi body
 
 Run `VW_WORKBENCH_DIR=engine/dist-sf/sf node engine/test/husk-pack.mjs` against a built release. The test reads both Hoshi packs from the build's vehicle folder and measures each hood joint against the body every millimetre. The joint follows the lip on each reduced mesh. At least 3 mm of the strip must remain visible and no sample may rise more than 2 mm above the body. A strip copied from the full mesh can sink into the phone mesh near the windscreen.
