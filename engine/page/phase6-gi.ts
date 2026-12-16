@@ -151,7 +151,7 @@ fn cs_extract_paged_bricks(@builtin(global_invocation_id) gid: vec3u) {
   let w = wrapSec(vec3u(kSec), lv.wrap, lg);
   let base = levelBase(targetL);
   let entry = top[base + w.x + lg.x * (w.z + lg.z * w.y)];
-  if (entry == UNREADY) {
+  if (entry == 0u || entry == UNREADY) {
     outOcc[outIdx] = vec2u(0u, 0u);
     outColor[outIdx] = 0u;
     return;

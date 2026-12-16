@@ -1657,6 +1657,35 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
     await device.queue.onSubmittedWorkDone()
     const pagedExtractFloor = measureMask(await readViewHalf(ctrl.giView, SW, SH), floorMask)
     const pagedExtractsCount = ctrl.stats().brickExtracts
+    // A made empty sector has a zero directory entry. The palette at
+    // pool[0] is data, so make it look exactly like a red solid tree and
+    // put the same tree at a real address for a positive control.
+    const tree = new Uint32Array([1, 0, 4, 0, 0, 0, 0, 0x80000001])
+    device.queue.writeBuffer(stubPool, 0, tree)
+    device.queue.writeBuffer(stubPool, 32, tree)
+    const params = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(params, 0, new Uint32Array([0, 0, 0, 4, 0, 0, 0, 0]))
+    const output = bytes => device.createBuffer({ size: bytes * NAADF_BRICKS_PER_CASCADE, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const occ = output(8), color = output(4)
+    const extractBg = device.createBindGroup({
+      layout: ctrl.extractPipe.getBindGroupLayout(1),
+      entries: [params, occ, color].map((buffer, binding) => ({ binding, resource: { buffer } })),
+    })
+    const firstBrick = async entry => {
+      device.queue.writeBuffer(stubTop, 0, new Uint32Array([entry]))
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginComputePass()
+      pass.setPipeline(ctrl.extractPipe)
+      pass.setBindGroup(0, worldExtractBg)
+      pass.setBindGroup(1, extractBg)
+      pass.dispatchWorkgroups(1)
+      pass.end()
+      device.queue.submit([enc.finish()])
+      return [...new Uint32Array(await readBuf(occ, 8)), ...new Uint32Array(await readBuf(color, 4))]
+    }
+    const solidBrick = await firstBrick(8)
+    const emptyBrick = await firstBrick(0)
+    params.destroy(); occ.destroy(); color.destroy()
     stubGlobals.destroy(); stubPool.destroy(); stubTop.destroy()
     dualOccBuf.destroy(); dualColBuf.destroy()
 
@@ -1757,6 +1786,7 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
         c1OpenFloorLuma: c1OpenFloor.meanLuma,
         c1OccludedFloorLuma: c1OccludedFloor.meanLuma,
         viewportGrewOk,
+        solidBrick, emptyBrick,
         pagedExtractsCount,
         pagedExtractFloor,
         hadPendingEdit,
@@ -1882,6 +1912,9 @@ fn cs_copy(@builtin(global_invocation_id) gid: vec3u) {
     result.controller.c1OpenFloorLuma > 0.05 && result.controller.c1OccludedFloorLuma < result.controller.c1OpenFloorLuma * 0.45,
     `Ultra Cascade 1 blocks distant sky outside Cascade 0 (open=${result.controller.c1OpenFloorLuma.toFixed(4)} -> c1Occluded=${result.controller.c1OccludedFloorLuma.toFixed(4)})`,
   )
+  const { solidBrick, emptyBrick } = result.controller
+  check(solidBrick[0] === 0xffffffff && solidBrick[1] === 0xffffffff && solidBrick[2] !== 0
+    && emptyBrick.every(word => word === 0), `paged GI respects empty sectors over nonzero palette data (solid ${solidBrick}, empty ${emptyBrick})`)
   check(
     result.controller.viewportGrewOk
     && result.controller.pagedExtractsCount >= 2
