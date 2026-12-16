@@ -649,12 +649,17 @@ function compactClient(rawMeta) {
     if (typeof gp.supported === 'boolean') gpuPassMs.supported = gp.supported
     if (gp.mode === 'full' || gp.mode === 'clock' || gp.mode === 'none') gpuPassMs.mode = gp.mode
     for (const key of [
-      'totalGpuMs', 'marchMs', 'spanMs', 'stampedPasses',
+      'totalGpuMs', 'marchMs', 'marchSpan', 'spanMs', 'stampedPasses',
+      'queueWaitMs', 'gpuInFlight',
       'marchVis', 'marchShade', 'gtao', 'froxelFog', 'volClouds',
       'water', 'heroMesh', 'glow', 'taa', 'groundTrails', 'windField',
       'brickSurface', 'optics', 'overlays',
       'gi', 'restir', 'dynShadows', 'clusterLights', 'skyLut', 'sun', 'other',
     ]) {
+      if (gp[key] === null) {
+        gpuPassMs[key] = null
+        continue
+      }
       const n = finiteNum(gp[key])
       if (n !== undefined && n >= 0) gpuPassMs[key] = n
     }
