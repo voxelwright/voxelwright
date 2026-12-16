@@ -10,9 +10,8 @@
 // the base-colour and metallic-roughness texels under them) in place. Vertex and index order never change, so a
 // reviewed mask's `components` and `componentSha256` still hold; only `sourceSha256` is re-bound to the new bytes.
 //
-// Normals are faired on paint only (base-colour luminance above the Otsu split of the body's texels; the studio
-// sources are pale), so trim, lamps, grilles and vents keep their own facets. Two passes, both in the hero's posed
-// fine-cell frame:
+// Registry sources fair only vertices above the Otsu split. The factory runs
+// both classes together, each reading its own neighbours. Two filters:
 //   1. graph diffusion over each vertex's one-ring with a bilateral weight on the normal angle (`graph`): removes the
 //      per-vertex noise while a crease's few-degree-per-edge turn stops it;
 //   2. a joint-bilateral ball filter (`ball`): every paint vertex averages paint-cluster normals within R cells that
@@ -23,8 +22,10 @@
 //   node engine/sf/source-fair.mjs --id patrol                       (input, output and options from the registry)
 //   node engine/sf/source-fair.mjs <in.glb> --out <out.glb> [--long 191 --fit-tall .282 --fit-wide .397]
 //        [--erase x0,x1,y0,y1,z0,z1[,mirror]]... [--no-fair]
+import { scanPanels, checkMovement } from './fair-shape.mjs'
+import { filterSource } from './fair-native.mjs'
 import { createHash } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -38,20 +39,33 @@ export const SOURCE_FAIR_DEFAULTS = Object.freeze({
 
 export function parseGlb(bytes) {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  if (b.readUInt32LE(0) !== 0x46546c67) throw new Error('not a GLB')
+  if (b.length < 20 || b.readUInt32LE(0) !== 0x46546c67 || b.readUInt32LE(4) !== 2 || b.readUInt32LE(8) !== b.length) throw new Error('not a GLB')
   let off = 12, json = null, bin = null
   while (off + 8 <= b.length) {
     const len = b.readUInt32LE(off), type = b.readUInt32LE(off + 4)
+    if (len % 4 || off + 8 + len > b.length) throw new Error('invalid GLB chunk length')
+    if ((type === 0x4e4f534a && json) || (type === 0x004e4942 && bin)) throw new Error('duplicate GLB chunk')
     if (type === 0x4e4f534a) json = JSON.parse(b.toString('utf8', off + 8, off + 8 + len))
     else if (type === 0x004e4942) bin = b.subarray(off + 8, off + 8 + len)
     off += 8 + len
   }
   if (!json || !bin) throw new Error('GLB has no JSON or BIN chunk')
+  const size = json.buffers?.[0]?.byteLength
+  if (off !== b.length || json.buffers?.length !== 1 || !Number.isSafeInteger(size) || size <= 0 || size > bin.length || bin.length - size > 3) throw new Error('invalid GLB buffer')
+  for (const v of json.bufferViews) {
+    const at = v.byteOffset ?? 0
+    if ((v.buffer ?? 0) !== 0 || !Number.isSafeInteger(at) || at < 0 || !Number.isSafeInteger(v.byteLength) ||
+        v.byteLength <= 0 || at + v.byteLength > json.buffers[0].byteLength) throw new Error('invalid GLB buffer view')
+  }
+  for (const image of json.images ?? []) {
+    if (image.bufferView !== undefined && (!json.bufferViews[image.bufferView] ||
+        json.accessors.some((acc) => acc.bufferView === image.bufferView))) throw new Error('invalid or shared image buffer view')
+  }
   return { json, bin }
 }
 
 /** Rebuilds a GLB with some bufferViews' bytes replaced (any length); every other view is copied as it was. */
-export function writeGlb(json, bin, replace = new Map()) {
+export function writeGlb(json, bin, replace = new Map(), mark = null) {
   const out = structuredClone(json)
   const parts = []
   let at = 0
@@ -66,6 +80,12 @@ export function writeGlb(json, bin, replace = new Map()) {
   }
   const binChunk = Buffer.concat([...parts, Buffer.alloc((4 - (at % 4)) % 4)])
   out.buffers = [{ byteLength: binChunk.length }]
+  if (mark) {
+    out.asset.extras ??= {}
+    if (typeof out.asset.extras !== 'object' || Array.isArray(out.asset.extras)) throw new Error('expected object for GLB asset extras')
+    out.asset.extras.voxelwrightFair = mark
+    mark.digest = signature(out, binChunk)
+  }
   let text = Buffer.from(JSON.stringify(out), 'utf8')
   text = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, 0x20)])
   const head = Buffer.alloc(12)
@@ -84,118 +104,86 @@ export function readAccessor(json, bin, index) {
   if (!Type || !width) throw new Error(`accessor ${index}: unsupported ${acc.componentType}/${acc.type}`)
   if (view.byteStride && view.byteStride !== Type.BYTES_PER_ELEMENT * width) throw new Error(`accessor ${index} is interleaved`)
   const start = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0), count = acc.count * width
+  if (!Number.isSafeInteger(acc.count) || acc.count <= 0 || !Number.isSafeInteger(acc.byteOffset ?? 0) || (acc.byteOffset ?? 0) < 0 ||
+      (acc.byteOffset ?? 0) + count * Type.BYTES_PER_ELEMENT > view.byteLength) throw new Error(`accessor ${index} out of bounds`)
   return new Type(bin.buffer.slice(bin.byteOffset + start, bin.byteOffset + start + count * Type.BYTES_PER_ELEMENT))
 }
 
 // ── Geometry helpers ──
 
-/** One-ring adjacency (CSR) of a triangle list. */
-export function vertexRings(indices, count) {
-  const degree = new Int32Array(count + 1)
-  for (let i = 0; i < indices.length; i++) degree[indices[i]] += 2
-  const start = new Int32Array(count + 1)
-  for (let i = 0; i < count; i++) start[i + 1] = start[i] + degree[i]
-  const fill = start.slice(0, count), raw = new Int32Array(start[count])
-  for (let t = 0; t < indices.length; t += 3) for (let k = 0; k < 3; k++) {
-    const a = indices[t + k]
-    raw[fill[a]++] = indices[t + (k + 1) % 3]
-    raw[fill[a]++] = indices[t + (k + 2) % 3]
-  }
-  const off = new Int32Array(count + 1), ring = new Int32Array(raw.length)
-  let w = 0
-  for (let i = 0; i < count; i++) {
-    off[i] = w
-    const s = raw.subarray(start[i], start[i + 1]).sort()
-    for (let j = 0; j < s.length; j++) if (j === 0 || s[j] !== s[j - 1]) ring[w++] = s[j]
-  }
-  off[count] = w
-  return { off, ring: ring.subarray(0, w) }
+/** The factory and the assembler agree only on an intact, fully faired
+ * GLB with the requested physical length and filter parameters. Cover both
+ * attribute routing and binary payload, without putting timings into the file. */
+const FAIR_VERSION = 1
+function signature(json, bin) {
+  return createHash('sha256').update(JSON.stringify(json)).update(bin).digest('hex')
+}
+export function verifiedFair(json, bin, lengthMm) {
+  const mark = json.asset?.extras?.voxelwrightFair
+  if (mark === undefined) return null
+  if (!mark || typeof mark !== 'object') throw new Error('invalid fairing metadata')
+  const { digest, ...params } = mark
+  const unsigned = structuredClone(json)
+  unsigned.asset.extras.voxelwrightFair = params
+  const expected = signature(unsigned, bin)
+  if (expected !== digest || mark.version !== FAIR_VERSION || mark.lengthMm !== lengthMm ||
+      JSON.stringify(mark.fair) !== JSON.stringify(SOURCE_FAIR_DEFAULTS)) throw new Error('stale or damaged combined fairing, rerun fair from the raw mesh')
+  return mark
 }
 
-/** Bilateral diffusion of unit normals over the one-ring; only `active` vertices move or are read. */
-export function diffuseNormals(normals, rings, active, { iterations, sigmaDeg }) {
-  const n = normals.length / 3, { off, ring } = rings
-  let a = Float32Array.from(normals), b = Float32Array.from(normals)
-  const k = 1 / (sigmaDeg * Math.PI / 180) ** 2 // exp(-θ²/2σ²) with θ² ≈ 2(1 - cos θ)
-  for (let it = 0; it < iterations; it++) {
-    for (let i = 0; i < n; i++) {
-      if (!active[i]) continue
-      const x = a[i * 3], y = a[i * 3 + 1], z = a[i * 3 + 2]
-      let sx = x, sy = y, sz = z
-      for (let e = off[i]; e < off[i + 1]; e++) {
-        const j = ring[e]
-        if (!active[j]) continue
-        const u = a[j * 3], v = a[j * 3 + 1], q = a[j * 3 + 2]
-        const w = Math.exp(-(1 - (x * u + y * v + z * q)) * k)
-        sx += u * w; sy += v * w; sz += q * w
-      }
-      const l = Math.hypot(sx, sy, sz) || 1
-      b[i * 3] = sx / l; b[i * 3 + 1] = sy / l; b[i * 3 + 2] = sz / l
-    }
-    const t = a; a = b; b = t
+export function bodyData(json, bin, changePositions = false) {
+  const prims = json.meshes.flatMap((m) => m.primitives)
+  const body = prims.reduce((best, p) => json.accessors[p.attributes.POSITION].count > json.accessors[best.attributes.POSITION].count ? p : best)
+  const n = json.accessors[body.attributes.POSITION].count
+  if ((body.mode ?? 4) !== 4 || n < 3 || n > 3_000_000) throw new Error('expected indexed triangles within the source size limit')
+  const get = (name, type, whole) => {
+    const id = name === 'indices' ? body.indices : body.attributes[name]
+    const a = json.accessors[id], view = json.bufferViews[a?.bufferView]
+    if (!view || a.type !== type || a.normalized || a.sparse || (name === 'indices'
+      ? ![5121, 5123, 5125].includes(a.componentType) || a.count % 3 || a.count > 18_000_000
+      : a.componentType !== 5126 || a.count !== n)) throw new Error(`invalid body ${name} accessor`)
+    if (whole && ((a.byteOffset ?? 0) || view.byteLength !== n * 12 ||
+        json.accessors.some((b) => b !== a && b.bufferView === a.bufferView) ||
+        json.images?.some((im) => im.bufferView === a.bufferView) ||
+        prims.some((p) => Object.entries(p.attributes).some(([key, ref]) => ref === id && (p !== body || key !== name))))) throw new Error(`expected ${name} to fill its own float VEC3 buffer view`)
+    return readAccessor(json, bin, id)
   }
-  return a
+  const local = get('POSITION', 'VEC3', changePositions), normalsLocal = get('NORMAL', 'VEC3', true)
+  const uvs = get('TEXCOORD_0', 'VEC2'), indices = get('indices', 'SCALAR')
+  for (let i = 0; i < indices.length; i++) if (indices[i] >= n) throw new Error('body vertex index out of bounds')
+  for (let i = 0; i < n; i++) {
+    const j = 3 * i
+    const l = normalsLocal[j] ** 2 + normalsLocal[j + 1] ** 2 + normalsLocal[j + 2] ** 2
+    if (!(l > 0.8 && l < 1.2) || !Number.isFinite(local[j] + local[j + 1] + local[j + 2]) || !Number.isFinite(uvs[2 * i] + uvs[2 * i + 1])) throw new Error(`invalid position, normal or UV at vertex ${i}`)
+  }
+  return { body, n, local, normalsLocal, indices, uvs, single: prims.length === 1 }
 }
 
-/**
- * Joint-bilateral ball filter: `active` vertices are pooled into grid clusters (cell `cell`, split by normal octant so
- * the two sides of a thin panel never merge); each active vertex takes the weighted mean of cluster normals within
- * `radius` whose centre lies within `tangentShare * radius` of its tangent plane and whose normal is within the angle
- * sigma of its own (Gaussian in distance, sigma radius / 2).
- */
-export function ballFilterNormals(positions, normals, active, { cell, radius, sigmaDeg, passes, tangentShare }) {
-  const n = positions.length / 3
-  let cur = normals
-  const range = 1 / (sigmaDeg * Math.PI / 180) ** 2, spread = 1 / (2 * (radius / 2) ** 2)
-  for (let pass = 0; pass < passes; pass++) {
-    const index = new Map(), acc = []
-    for (let i = 0; i < n; i++) {
-      if (!active[i]) continue
-      const nx = cur[i * 3], ny = cur[i * 3 + 1], nz = cur[i * 3 + 2]
-      const key = `${Math.floor(positions[i * 3] / cell)},${Math.floor(positions[i * 3 + 1] / cell)},${Math.floor(positions[i * 3 + 2] / cell)},${nx > 0 ? 1 : 0}${ny > 0 ? 1 : 0}${nz > 0 ? 1 : 0}`
-      let c = index.get(key)
-      if (c === undefined) { c = acc.length / 7; index.set(key, c); acc.push(0, 0, 0, 0, 0, 0, 0) }
-      const o = c * 7
-      acc[o] += positions[i * 3]; acc[o + 1] += positions[i * 3 + 1]; acc[o + 2] += positions[i * 3 + 2]
-      acc[o + 3] += nx; acc[o + 4] += ny; acc[o + 5] += nz; acc[o + 6]++
-    }
-    const count = acc.length / 7, C = new Float32Array(acc.length)
-    for (let c = 0; c < count; c++) {
-      const o = c * 7, m = acc[o + 6], l = Math.hypot(acc[o + 3], acc[o + 4], acc[o + 5]) || 1
-      C.set([acc[o] / m, acc[o + 1] / m, acc[o + 2] / m, acc[o + 3] / l, acc[o + 4] / l, acc[o + 5] / l, m], o)
-    }
-    const buckets = new Map(), bk = (x, y, z) => `${x},${y},${z}`
-    for (let c = 0; c < count; c++) {
-      const key = bk(Math.floor(C[c * 7] / radius), Math.floor(C[c * 7 + 1] / radius), Math.floor(C[c * 7 + 2] / radius))
-      let list = buckets.get(key)
-      if (!list) buckets.set(key, list = [])
-      list.push(c)
-    }
-    const out = Float32Array.from(cur), r2 = radius * radius, plane = tangentShare * radius
-    for (let i = 0; i < n; i++) {
-      if (!active[i]) continue
-      const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2]
-      const gx = cur[i * 3], gy = cur[i * 3 + 1], gz = cur[i * 3 + 2]
-      const bx = Math.floor(px / radius), by = Math.floor(py / radius), bz = Math.floor(pz / radius)
-      let sx = 0, sy = 0, sz = 0
-      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-        const list = buckets.get(bk(bx + dx, by + dy, bz + dz))
-        if (!list) continue
-        for (const c of list) {
-          const o = c * 7, ex = C[o] - px, ey = C[o + 1] - py, ez = C[o + 2] - pz, d2 = ex * ex + ey * ey + ez * ez
-          if (d2 > r2) continue
-          const cosine = gx * C[o + 3] + gy * C[o + 4] + gz * C[o + 5]
-          if (cosine < 0.5 || Math.abs(ex * gx + ey * gy + ez * gz) > plane) continue
-          const w = C[o + 6] * Math.exp(-d2 * spread) * Math.exp(-(1 - cosine) * range)
-          sx += C[o + 3] * w; sy += C[o + 4] * w; sz += C[o + 5] * w
-        }
-      }
-      const l = Math.hypot(sx, sy, sz)
-      if (l > 0) { out[i * 3] = sx / l; out[i * 3 + 1] = sy / l; out[i * 3 + 2] = sz / l }
-    }
-    cur = out
+export function paintClasses(base, uvs) {
+  const n = uvs.length / 2
+  const active = new Uint8Array(n), hist = new Float64Array(256)
+  for (let i = 0; i < n; i++) {
+    const o = texel(base, uvs[i * 2], uvs[i * 2 + 1])
+    active[i] = Math.round(0.2126 * base.data[o] + 0.7152 * base.data[o + 1] + 0.0722 * base.data[o + 2])
+    hist[active[i]]++
   }
-  return cur
+  const split = otsu(hist)
+  let paint = 0
+  for (let i = 0; i < n; i++) { active[i] = +(active[i] >= split); paint += active[i] }
+  return { active, paint, split }
+}
+
+/** The legacy dark pass measured unposed positions in exact 25 mm cells. */
+export function darkFrame(local, lengthMm) {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < local.length; i += 3) for (let k = 0; k < 3; k++) {
+    lo[k] = Math.min(lo[k], local[i + k]); hi[k] = Math.max(hi[k], local[i + k])
+  }
+  const scale = lengthMm / 25 / Math.max(...hi.map((x, k) => x - lo[k]))
+  if (!Number.isFinite(scale)) throw new Error('empty body bounds')
+  const cells = new Float32Array(local.length)
+  for (let i = 0; i < local.length; i++) cells[i] = local[i] * scale
+  return cells
 }
 
 /** Otsu split of byte luminances. */
@@ -474,64 +462,77 @@ export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront 
   ({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos: 0.72 })
 
 /** Fairs and erases one GLB's body (its largest primitive). Returns the new GLB bytes and a report. */
-export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, log = () => {} }) {
+export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, lengthMm = null, textures = null, shape = false, log = () => {} }) {
   const { json, bin } = parseGlb(glbBytes)
   const { readGlb } = await import('./glb-read.mjs')
-  const { describeCoreFailure, wasmBakeMesh } = await import('../page/fine-core.ts')
+  const { describeCoreFailure, wasmBakePose } = await import('../page/fine-core.ts')
   const { readPng, writePng } = await import('./detail.mjs')
   for (const node of json.nodes ?? []) if (node.matrix || node.translation || node.rotation || node.scale) throw new Error('source fairing expects identity node transforms')
-  // The body: the primitive with the most vertices.
-  const prims = json.meshes.flatMap((mesh) => mesh.primitives)
-  const body = prims.reduce((best, p) => (json.accessors[p.attributes.POSITION].count > json.accessors[best.attributes.POSITION].count ? p : best))
-  const local = readAccessor(json, bin, body.attributes.POSITION)
-  const normalsLocal = readAccessor(json, bin, body.attributes.NORMAL)
-  const uvs = readAccessor(json, bin, body.attributes.TEXCOORD_0)
-  const indices = readAccessor(json, bin, body.indices)
-  const n = local.length / 3
-  // The posed frame: the bake's own stage one over the whole GLB (body vertices first when the body is node 0).
-  const glb = readGlb(glbBytes)
+  if (json.asset?.extras?.voxelwrightFair !== undefined) throw new Error('already faired, use the raw mesh')
+  const combined = lengthMm !== null
+  if (combined && (!(lengthMm >= 1000 && lengthMm <= 20000) || pose.long !== Math.round(lengthMm / 25) || !fair || erase.length || thicken.length)) throw new Error('invalid combined fairing options')
+  if (shape && !combined) throw new Error('position fairing requires both classes')
+  const { body, local, normalsLocal, uvs, indices, n, single } = bodyData(json, bin, shape || erase.length || thicken.length)
+  const glb = single ? { verts: local, indices } : readGlb(glbBytes)
   const t0 = performance.now()
-  const baked = wasmBakeMesh(glb.verts, glb.indices, { ...pose, largestComponentOnly: true })
-  if (!baked) throw new Error(describeCoreFailure('wasmBakeMesh'))
+  const baked = wasmBakePose(glb.verts, glb.indices, { ...pose, largestComponentOnly: true })
+  if (!baked) throw new Error(describeCoreFailure('wasmBakePose'))
   let first = 0
-  for (let i = 0; i + n * 3 <= glb.verts.length; i += 3) if (glb.verts[i] === local[0] && glb.verts[i + 1] === local[1] && glb.verts[i + 2] === local[2]) { first = i / 3; break }
-  const posedAll = baked.posedVerts.subarray(first * 3, first * 3 + n * 3)
+  if (!single) {
+    search: for (; first + local.length <= glb.verts.length; first += 3) {
+      if (glb.verts[first] !== local[0]) continue
+      for (let k = 1; k < local.length; k++) if (glb.verts[first + k] !== local[k]) continue search
+      break
+    }
+    if (first + local.length > glb.verts.length) throw new Error('body is missing from scene')
+  }
+  const posedAll = baked.posedVerts.subarray(first, first + local.length)
   const { M, residual } = fitAffine(local, posedAll)
   const slivers = baked.metrics.droppedSlivers, pinches = baked.metrics.badEdges
   log(`pose: stage one ${((performance.now() - t0) / 1000).toFixed(1)} s, affine residual ${residual.toExponential(2)} cells${slivers || pinches ? `, ${slivers} sliver faces dropped and ${pinches} pinched edges tolerated before the component pick` : ''}`)
-  if (residual > 1e-3) throw new Error(`the posed frame is not an affine map of the GLB (residual ${residual} cells)`)
+  if (!Number.isFinite(residual) || residual > 1e-3) throw new Error(`the posed frame is not an affine map of the GLB (residual ${residual} cells)`)
   const L = [M[0][0], M[0][1], M[0][2], M[1][0], M[1][1], M[1][2], M[2][0], M[2][1], M[2][2]], Li = inv3(L)
   const posed = new Float32Array(n * 3), normals = new Float32Array(n * 3)
-  // Normals map by the inverse transpose of L.
+  // Posed normal = inverse transpose of L applied to the local normal.
+  // Round-trip dark normals through the same float frame as the old CLI.
+  const toLocal = (src, j, dest) => {
+    const a = src[j], b = src[j + 1], c = src[j + 2]
+    const x = L[0] * a + L[3] * b + L[6] * c, y = L[1] * a + L[4] * b + L[7] * c, z = L[2] * a + L[5] * b + L[8] * c
+    const l = Math.hypot(x, y, z) || 1
+    dest[j] = x / l; dest[j + 1] = y / l; dest[j + 2] = z / l
+  }
   for (let i = 0; i < n; i++) {
-    const [x, y, z] = local.subarray(i * 3, i * 3 + 3), [a, b, c] = normalsLocal.subarray(i * 3, i * 3 + 3)
+    const j = i * 3, x = local[j], y = local[j + 1], z = local[j + 2]
+    const a = normalsLocal[j], b = normalsLocal[j + 1], c = normalsLocal[j + 2]
     for (let k = 0; k < 3; k++) posed[i * 3 + k] = M[k][0] * x + M[k][1] * y + M[k][2] * z + M[k][3]
     const m = [Li[0] * a + Li[3] * b + Li[6] * c, Li[1] * a + Li[4] * b + Li[7] * c, Li[2] * a + Li[5] * b + Li[8] * c], l = Math.hypot(...m) || 1
     for (let k = 0; k < 3; k++) normals[i * 3 + k] = m[k] / l
   }
   // Paint: vertices whose base colour is above the Otsu split of the body's texels.
-  const material = json.materials[body.material ?? 0]
+  const material = json.materials?.[body.material ?? 0]
+  if (!material?.pbrMetallicRoughness?.baseColorTexture) throw new Error('source fairing needs a base-colour texture')
   const imageOf = (info) => (info ? json.textures[info.index].source : null)
   const baseImage = imageOf(material.pbrMetallicRoughness?.baseColorTexture), mrImage = imageOf(material.pbrMetallicRoughness?.metallicRoughnessTexture)
   const imageBytes = (i) => { const v = json.bufferViews[json.images[i].bufferView]; return bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength) }
-  if (baseImage === null || json.images[baseImage].mimeType !== 'image/png') throw new Error('source fairing needs a PNG base colour (run generate-car-glb first)')
-  const base = readPng(imageBytes(baseImage))
-  const luma = new Uint8Array(n), hist = new Float64Array(256)
-  for (let i = 0; i < n; i++) {
-    const o = texel(base, uvs[i * 2], uvs[i * 2 + 1])
-    luma[i] = Math.round(0.2126 * base.data[o] + 0.7152 * base.data[o + 1] + 0.0722 * base.data[o + 2])
-    hist[luma[i]]++
+  const replace = new Map()
+  let base
+  if (textures) {
+    for (const { index, png, decoded } of await textures) {
+      if (png) {
+        json.images[index].mimeType = 'image/png'
+        replace.set(json.images[index].bufferView, png)
+      }
+      if (index === baseImage) base = decoded
+    }
   }
-  const split = otsu(hist), active = new Uint8Array(n)
-  let paint = 0
-  for (let i = 0; i < n; i++) if (luma[i] >= split) { active[i] = 1; paint++ }
+  if (baseImage === null || json.images[baseImage].mimeType !== 'image/png') throw new Error('source fairing needs a PNG base colour (run generate-car-glb first)')
+  base ??= readPng(imageBytes(baseImage))
+  const { active, paint, split } = paintClasses(base, uvs)
   log(`paint: ${paint} of ${n} vertices (luminance split ${split})`)
   const report = { vertices: n, paintVertices: paint, lumaSplit: split, poseResidual: residual }
   // Only when there is something to say, so a clean mesh keeps its report (and file) byte for byte.
   if (slivers || pinches) Object.assign(report, { droppedSlivers: slivers, pinchedEdges: pinches })
   // Erase boxes before fairing, so the fit's normals are faired into the paint around them.
-  const replace = new Map()
-  const rings = vertexRings(indices, n)
   let erased = null
   if (erase.length) {
     erased = eraseBoxes({ posed, normals, indices, active, boxes: erase, midZ: baked.size[2] / 2 })
@@ -564,38 +565,82 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   report.protrusions = sideProtrusions(posed, baked.size)
   const blades = thinProtrusions(report.protrusions)
   if (blades.length) throw new Error(`side protrusion too thin for a mirror housing (${blades.map(([side, p]) => `${side}: ${p.thickness} cells thick over ${p.reach} out, ratio ${p.ratio}, x ${p.box[0]}..${p.box[1]} y ${p.box[2]}..${p.box[3]}`).join('; ')}; under ${MIN_PROTRUSION_RATIO}): thicken it (sourceFix.thicken)`)
+  if (combined) {
+    report.panels = scanPanels(posed, baked.size)
+    const { near, far } = report.protrusions
+    if (Math.abs((near?.reach ?? 0) - (far?.reach ?? 0)) >= MIN_PROTRUSION_REACH) report.panels.warnings.push('asymmetric mirror reach')
+    log(`source panels: ${JSON.stringify(report.panels)}`)
+  }
+  let moved = null
   let faired = normals
   if (fair) {
     const t1 = performance.now()
-    faired = diffuseNormals(faired, rings, active, fair.graph)
-    faired = ballFilterNormals(posed, faired, active, fair.ball)
+    const classes = active.slice()
+    // Match both original cluster grids, including their origins and physical
+    // scales. Nothing in either filter crosses a class boundary.
+    const dark = combined && !shape ? darkFrame(local, lengthMm) : null
+    for (let i = 0; i < n; i++) if (!active[i]) {
+      if (!combined) classes[i] = 2 // inactive
+      if (dark) {
+        toLocal(normals, 3 * i, normals)
+        for (let j = 3 * i; j < 3 * i + 3; j++) posed[j] = dark[j]
+      }
+    }
+    const result = await filterSource({ positions: posed, normals, indices, classes, fair, midZ: shape ? baked.size[2] / 2 : 0 })
+    log(result.log)
+    faired = result.normals
+    if (shape) {
+      moved = new Uint8Array(n)
+      for (let k = 0; k < posed.length; k++) if (posed[k] !== result.positions[k]) moved[Math.floor(k / 3)] = 1
+      posed.set(result.positions)
+      report.afterPanels = scanPanels(posed, baked.size)
+    }
     report.fair = { ...fair, seconds: +((performance.now() - t1) / 1000).toFixed(1) }
     log(`fair: ${report.fair.seconds} s`)
   }
   if (erased || thickened) {
     const { inspectHeroTopology } = await import('./hero-mesh.mjs')
     const before = inspectHeroTopology(posedAll, indices), after = inspectHeroTopology(posed, indices)
-    const shape = (t) => JSON.stringify(t.components.map((c) => [c.triangles, c.invalidEdges]))
-    if (shape(before) !== shape(after)) throw new Error(`erasing or thickening changed the body's topology: ${shape(before)} -> ${shape(after)}`)
+    const topology = (t) => JSON.stringify(t.components.map((c) => [c.triangles, c.invalidEdges]))
+    if (topology(before) !== topology(after)) throw new Error(`erasing or thickening changed the body's topology: ${topology(before)} -> ${topology(after)}`)
   }
   // Back to the GLB's own frame.
   const outPos = Float32Array.from(local), outNrm = new Float32Array(n * 3)
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < n; i++) {
-    if (erased?.moved[i] || thickened?.moved[i]) {
+    if (combined && !shape && !active[i]) {
+      for (let k = 3 * i; k < 3 * i + 3; k++) outNrm[k] = faired[k]
+      continue
+    }
+    if (moved?.[i] || erased?.moved[i] || thickened?.moved[i]) {
       const d = [0, 1, 2].map((k) => posed[i * 3 + k] - M[k][3])
       for (let k = 0; k < 3; k++) outPos[i * 3 + k] = Li[k * 3] * d[0] + Li[k * 3 + 1] * d[1] + Li[k * 3 + 2] * d[2]
     }
-    const [a, b, c] = faired.subarray(i * 3, i * 3 + 3)
-    // posed normal = Lit · local normal, so local normal ∝ Lᵀ · posed normal.
-    const m = [L[0] * a + L[3] * b + L[6] * c, L[1] * a + L[4] * b + L[7] * c, L[2] * a + L[5] * b + L[8] * c], l = Math.hypot(...m) || 1
-    for (let k = 0; k < 3; k++) { outNrm[i * 3 + k] = m[k] / l; min[k] = Math.min(min[k], outPos[i * 3 + k]); max[k] = Math.max(max[k], outPos[i * 3 + k]) }
+    toLocal(faired, i * 3, outNrm)
+    if (shape || erased || thickened) for (let k = 0; k < 3; k++) {
+      min[k] = Math.min(min[k], outPos[i * 3 + k]); max[k] = Math.max(max[k], outPos[i * 3 + k])
+    }
   }
   const posAcc = json.accessors[body.attributes.POSITION], nrmAcc = json.accessors[body.attributes.NORMAL]
   if ((posAcc.byteOffset ?? 0) || (nrmAcc.byteOffset ?? 0)) throw new Error('source fairing expects whole-view POSITION and NORMAL accessors')
   replace.set(nrmAcc.bufferView, new Uint8Array(outNrm.buffer))
-  if (erased || thickened) { replace.set(posAcc.bufferView, new Uint8Array(outPos.buffer)); posAcc.min = min; posAcc.max = max }
-  return { bytes: writeGlb(json, bin, replace), report }
+  if (shape) report.movement = checkMovement(local, outPos, indices, Math.hypot(...L.slice(0, 3)) * lengthMm / pose.long)
+  if (shape || erased || thickened) { replace.set(posAcc.bufferView, new Uint8Array(outPos.buffer)); posAcc.min = min; posAcc.max = max }
+  const mark = combined ? { version: FAIR_VERSION, lengthMm, fair, shape, vertices: n, darkVertices: n - paint, lumaSplit: split } : null
+  return { bytes: writeGlb(json, bin, replace, mark), report }
+}
+
+// Avoid leaving a partial, potentially very large file on disk after a
+// quota failure. Always finish the write before replacing the old result.
+export function publishFair(out, bytes) {
+  const tmp = `${out}.${process.pid}.part`
+  try {
+    writeFileSync(tmp, bytes)
+    renameSync(tmp, out)
+  } catch (error) {
+    rmSync(tmp, { force: true })
+    throw error
+  }
 }
 
 // ── CLI ──
@@ -622,9 +667,7 @@ async function main(argv) {
   if (!input || !out) throw new Error('usage: source-fair.mjs (--id <hero> | <in.glb> --out <out.glb>) [--erase x0,x1,y0,y1,z0,z1[,mirror]] [--no-fair]')
   const glbBytes = readFileSync(input)
   const { bytes, report } = await fairSourceGlb({ glbBytes, pose, erase, thicken, fair, log: (s) => console.error(`source-fair: ${s}`) })
-  const tmp = `${out}.${process.pid}.part`
-  writeFileSync(tmp, bytes)
-  renameSync(tmp, out)
+  publishFair(out, bytes)
   const sha = (b) => createHash('sha256').update(b).digest('hex')
   const summary = { input: resolve(input), inputSha256: sha(glbBytes), output: resolve(out), sha256: sha(bytes), byteLength: bytes.length, ...report }
   writeFileSync(join(dirname(resolve(out)), `${basename(out, '.glb')}-fair-report.json`), `${JSON.stringify(summary, null, 2)}\n`)
