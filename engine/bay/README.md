@@ -28,7 +28,7 @@ python3 engine/bay/preserve.py save                # copy it, then compare every
 python3 engine/bay/preserve.py restore recon haight   # bring one area back
 ```
 
-`SETS` in `preserve.py` lists the folders. Add one when a step writes somewhere new. A catalogue in the backup's San Francisco folder says what each set is, its licence, size and last check. A changed file's earlier version moves to a dated folder there, and deleting a file here never deletes it there. Keys and tokens are never copied.
+`SETS` in `preserve.py` lists the folders. Add one when a step writes somewhere new. Built cities are left out, because they can be made again. A folder agents write to has a size limit, and past it the save refuses that set and names the largest folders. A catalogue in the backup's San Francisco folder says what each set is, its licence, size and last check. A changed file's earlier version moves to a dated folder there, and deleting a file here never deletes it there. Keys and tokens are never copied.
 
 `originals.py` fetches the city's panoramas at their original size, with each photographer's name and the full camera metadata. The first sweep kept 2048 px copies, which lose trim and signs. Each square becomes one tar in the backup with its metadata beside it, and nothing stays on this disk. Run it again to carry on after a stop.
 
