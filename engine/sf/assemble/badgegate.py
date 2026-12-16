@@ -283,6 +283,20 @@ def selftest():
               'the same car with the rear turned off (--place) gets its front badge', 'rear turned off')
         # a long thin picture: its padded square would be 4655 px a side (1.4 GB in float64, twice)
         import badge as BD, tracemalloc, badgeview
+        # The zero-red region of a modern finish protects dark trim too.
+        # It still blocks rays, but neither an unbranded grille nor the
+        # body under a dedicated emblem can become a giant decal.
+        for source, branded in [(none, False), (a, True)]:
+            J, B = glbw.load(source)
+            extras = J['materials'][0]['extras']
+            extras['materialTexture'] = dict(index=extras['maskTexture']['index'], extras=dict(usage='body-finish'))
+            with_trim = f'{d}/trim-{branded}.glb'
+            glbw.save(with_trim, J, B, {})
+            parts = badgeview.paint_parts(with_trim, BOX[0])
+            outside = next(p for p in parts if p['name'] == 'outside')
+            has_badge = any(p['name'].startswith('badge') and p['material'] is not None for p in parts)
+            check(outside['material'] is None and len(outside['idx']) and has_badge == branded,
+                  f'body trim stays an occluder (badge present: {branded})', 'trim counted as emblem')
         def strip_of(rows):
             p = f'{d}/strip{rows}.png'; im = Image.new('RGBA', (4096, 32)); im.paste((200, 200, 200, 255), (0, 0, 4096, rows)); im.save(p); return p
         wide = strip_of(16); tracemalloc.start(); al, _, _ = BD.load_icon(wide); peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()

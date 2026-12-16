@@ -46,10 +46,14 @@ uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own
   keeps `__pycache__` out of the checkout: `-I` ignores `PYTHONDONTWRITEBYTECODE`.
 - Blender stages: `nice <blender> -b -P <program> -- <args>`.
 - Node stages (`fairdark` #976, `core` & `coregate` #1213): `nice <the runner's own node> <program> <args>`, so they import the engine's own modules (`engine/sf/source-fair.mjs`, `engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`) and the built Wasm core (`engine/core/src/bake.rs`) instead of porting them to Python. `core` emits `<out>/car-core.json` (10 cm `Body.cells`, zero 2.5 cm fine voxel skin) directly from `car.glb` + `car.json`, and `coregate` writes `<out>/gates/coregate.json` (`no_fine_skin`, `single_component`, `wheels_in_arches`, `mesh_agreement`), which `gate_uncut.py --coregate` folds into `<out>/gate.json` as the `coarse_core` row.
-- A node with `choices` (`reduce`) runs the choice the run picked (`--reduce fast|blender`, default fast); the choice is in `<out>/work/args.json`, so
-  switching reruns it and everything after. The runner exports its own Node as `VW_NODE` for the Python stages that call Node.
-- A node is fresh when all its outputs are newer than its inputs, its program, its `uses` modules and `<out>/work/args.json`.
-  The runner rewrites `<out>/work/args.json` only when the arguments change.
+- Uncut reduction defaults to `fast` (panel UVs and tiles) with a global `xatlas` option. Two-mesh reduction has the older `blender` option.
+  The runner exports its own Node as `VW_NODE` for Python stages.
+- A stage needs current outputs, a matching command key and current inputs, program and `uses` modules. `<out>/work/args.json` records the command for inspection.
+  Every game renderer dependency outside this folder also belongs in the factory's outer `assemble.deps`. The factory test checks this.
+
+## Current factory route
+
+Use the [assembler commands](../../../engine/sf/assemble/README.md#the-command) for clean timing and starter drives. The factory runs uncut with `--render packed`. This route needs a built core, Cargo for native fairing, and a WebGPU browser. It skips Cycles. Use `--jobs 1` for stage diagnosis or `--render scene` for the full workbench. Read both reports and inspect the actual packs. Stages overlap, so measure elapsed time through readback separately from the sum of stage times.
 
 ## Measured node times
 

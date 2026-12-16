@@ -2,7 +2,8 @@
 # maps or a mesh of its own). It reads no stage report.
 #   python -I -B badgeview.py <car.glb> <wells/car.json> <out json> --badge <brand id | picture> [--pics <dir>]
 # badgegate.py runs it as its view row; its selftest makes a badge that faces the sky and one with a bite out of its rim, and each fails.
-# A badge texel is one a respray cannot reach (material map R <= 2) on a paint part, outside glass, lamps and reflectors. Per end:
+# Read dedicated badge meshes when present. On old decals a badge texel is one a respray cannot reach (material map R <= 2),
+# outside glass, lamps and reflectors. The factory's body finish also protects the grille, trim and exhausts. Per end:
 #   frontal   the head-on picture (orthographic, along the car's length, 1 mm a pixel) holds the badge near the centreline, its face
 #             within FACING_DEG of the end, at least SPAN_MM across, and not squashed: its height over width at least SQUASH of the
 #             icon's own. A badge that faces the sky or the road (the Rove's decal on the hood's leading edge, 56 deg up) fails here.
@@ -27,11 +28,17 @@ def paint_parts(path, length_mm):
     from PIL import Image
     J, B = glbw.load(path); names = [n.get('name', '') for n in J['nodes'] if 'mesh' in n]
     paint = [n for n in names if n == 'outside' or n.startswith('lamp_') or n.startswith('badge')]
+    dedicated = any(n.startswith('badge') for n in paint)
     out = []
     for name in paint:
         _, _, m = matmap.read_part(path, name)
+        # All geometry still occludes the badge. Only the badge itself (or
+        # the decal in a legacy pack) can contribute painted emblem pixels.
+        info = m['mat'].get('extras', {}).get('materialTexture', {})
+        if (dedicated and not name.startswith('badge')) or info.get('extras', {}).get('usage') == 'body-finish':
+            m['material'] = None
         nt = m['mat'].get('normalTexture'); nmap = None
-        if nt is not None:
+        if nt is not None and m.get('material') is not None:
             raw = BD.view_bytes(J, B, J['images'][J['textures'][nt['index']]['source']]['bufferView'])
             nmap = png16.read(raw).astype(np.float64) / 65535.0 if png16.is16(raw) else np.asarray(Image.open(io.BytesIO(raw)).convert('RGB')).astype(np.float64) / 255.0
         out.append(dict(name=name, pos=m['pos'].astype(np.float64), nrm=BD.unit(m['nrm'].astype(np.float64)), uv=m['uv'].astype(np.float64), idx=m['idx'],
@@ -64,7 +71,7 @@ class Scene:
             mat[s] = matmap.sample(p['material'], uvs) if p['material'] is not None else FALLBACK
             blocked = BD.blocked(BD.mask_at(p['mask'], uvs)) if p['mask'] is not None else np.zeros(s.sum(), bool)
             badge[s] = (mat[s][:, 0] <= 2.5) & ~blocked
-            if not normals: continue
+            if not normals or not badge[s].any(): continue
             N = BD.unit((p['nrm'][tri] * ww[:, :, None]).sum(1))
             if p['nmap'] is not None:
                 if p['frames'] is None: p['frames'] = frames.vertex_frames(p['pos'], p['nrm'], p['uv'], p['idx'])
@@ -90,14 +97,15 @@ def frontal(S, end, L, H, pitch=1.0, half=400.0):
     img = badge.reshape(Z.shape); lab, n = ndi.label(img)
     if not n: return None, img
     best = None
-    for k in range(1, n + 1):
-        s = lab == k; a = s.sum() * pitch * pitch
-        if a < 150: continue
-        zc = Z[s].mean()
+    area = np.bincount(lab.ravel()) * pitch * pitch
+    total_z = np.bincount(lab.ravel(), weights=Z.ravel())
+    for k in np.flatnonzero(area[1:] >= 150) + 1:
+        a = area[k]
+        zc = total_z[k] * pitch * pitch / a
         if abs(zc) > 80: continue
         if best is None or a > best[0]: best = (a, k)
     if best is None: return None, img
-    s = (lab == best[1]); q = pt[s.ravel()]; c = q.mean(0); _, _, vt = np.linalg.svd(q - c); nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
+    s = (lab == best[1]); q = pt[s.ravel()]; c = q.mean(0); _, _, vt = np.linalg.svd(q - c, full_matrices=False); nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
     rows, cols = np.nonzero(s)
     return dict(area_mm2=float(best[0]), width_mm=float((cols.max() - cols.min() + 1) * pitch), height_mm=float((rows.max() - rows.min() + 1) * pitch),
                 centre_mm=c, normal=nrm, facing_deg=float(np.degrees(np.arccos(np.clip(nrm[0] * end, -1, 1))))), img
@@ -155,13 +163,13 @@ def rim(pic, alpha):
     bad = (edge_err > EDGE_MM) | (lean < TILT_DEG) | ~inside_ok
     # runs along the outline: order the points by walking nearest neighbours
     from scipy.spatial import cKDTree
-    pts = np.c_[X, Y] * px; tree = cKDTree(pts); order = []; left = np.ones(len(pts), bool); i = 0
+    pts = np.c_[X, Y] * px; distances, neighbors = cKDTree(pts).query(pts, k=8); left = np.ones(len(pts), bool); i = 0
     runs = []; cur = 0.0
     while left.any():
         if not left[i]: i = int(np.nonzero(left)[0][0]); cur = 0.0
-        left[i] = False; order.append(i)
+        left[i] = False
         cur = cur + 2 * px if bad[i] else 0.0; runs.append(cur)
-        dd, jj = tree.query(pts[i], k=8)
+        dd, jj = distances[i], neighbors[i]
         nxt = [j for dist, j in zip(dd, jj) if j < len(pts) and left[j] and dist < 4 * px * 2]
         if nxt: i = nxt[0]
         elif left.any(): i = int(np.nonzero(left)[0][0]); cur = 0.0
@@ -193,6 +201,11 @@ def judge(car, wells, badge_arg, expect=True, pics=None):
                          centre_mm=np.round(fr['centre_mm'], 1).tolist(),
                          why=f'seen head-on: faces {fr["facing_deg"]:.0f} deg off the end, {span:.0f} mm across, height over width {squash:.2f} of the icon\'s'
                          + ('' if okf else f' (want at most {FACING_DEG:.0f} deg, at least {SPAN_MM:.0f} mm and {SQUASH})'))
+        # The frontal search is only 800 mm wide. A blob spanning half of
+        # that area is body trim, or too large to isolate with this camera.
+        if span > 400:
+            rows[name] = dict(pass_=False, why='badge spans more than half the inspection window')
+            continue
         pic = plane_picture(S, fr['centre_mm'], fr['normal'], 1.5 * span)
         rr = rim(pic, alpha); walked = rr.pop('_pics', None)   # none when there was no outline to walk: the row still fails with its reason
         if pics and walked: save_rim(f'{pics}/{name}-rim.png', *walked)

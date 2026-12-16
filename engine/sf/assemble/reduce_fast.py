@@ -1,28 +1,38 @@
-# The fast `reduce` node (#1002): split the faired source by labels.npy and reduce each part to the game's budgets, in one process
-# plus two short Node calls (meshoptimizer, MikkTSpace). Writes what reduce.py (Blender) writes, so every later node is unchanged.
-#   python -I -B reduce_fast.py <faired.glb> <labels.npy> <out dir>      (CAR_MM set; OUT_TRIS 60000, CAB_TRIS 8000; VW_NODE = node)
-#   python -I -B reduce_fast.py --outside-only <faired.glb> <out dir>    the uncut route (#1002): the whole sealed body is the outside, no labels, no cabin
-# outside = labels 0|2 -> 60K tris, 2K colour + 2K normal; cabin = labels 1|2 -> 8K tris, 1K colour. Route, as measured in the spike:
-#   weld by position -> meshoptimizer simplifyWithUpdate (outside to 5x the budget, cabin to its budget) -> outside: open3d quadric to 60K,
-#   then a least-squares fit to the high surface with borders locked -> xatlas -> ray-cast colour and normal transfer, normals in MikkTSpace.
-# The normal map here is the high geometry's own, 8-bit: a stand-in that keeps the part drawable; the `normals` node (normalbake.py, #976)
-# bakes the one the game draws, after pack, at 16 bits in the game's frame. The generator's own normal texture is not read (#976).
-# See .agents/skills/meshoptimizer-xatlas-mikktspace for the settings and why.
+# Fast car reduction (#1002). The two-mesh route takes a face label file.
+#   python -I -B reduce_fast.py <faired.glb> <labels.npy> <out dir>
+#   python -I -B reduce_fast.py --outside-only [--atlas panels|xatlas] [--tiles] <faired.glb> <out dir>
+# CAR_MM sets the length. OUT_TRIS and CAB_TRIS default to 60K and 8K.
+# Both routes weld, simplify with meshoptimizer, finish the outside with
+# Open3D quadrics, fit with locked borders, unwrap, then ray-cast colour.
+# --tiles enables spatially parallel pre-reduction and stratified fitting.
+# Only the split route needs an intermediate MikkTSpace bake. The uncut
+# route lets normalbake.py bake directly at 16 bits in the game's frame.
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import sys, os, json, struct, time, shutil, subprocess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import open3d as o3d
-import xatlas
 from PIL import Image
 from scipy import ndimage, sparse
-from scipy.sparse.linalg import spsolve, splu
+from scipy.sparse.linalg import splu
 import glbio
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUTSIDE_ONLY = '--outside-only' in sys.argv
-_args = [a for a in sys.argv[1:] if a != '--outside-only']
-src, out = (_args[0], _args[1]) if OUTSIDE_ONLY else (_args[0], _args[2])
-labp = None if OUTSIDE_ONLY else _args[1]
+parser = argparse.ArgumentParser()
+parser.add_argument('--outside-only', action='store_true')
+parser.add_argument('--join-normals', help=argparse.SUPPRESS)
+parser.add_argument('--atlas', choices=['panels', 'xatlas'], default='xatlas',
+                    help='UV layout for uncut bodies (default xatlas)')
+parser.add_argument('--tiles', action='store_true',
+                    help='parallel simplification and stratified fitting for uncut bodies')
+parser.add_argument('src')
+parser.add_argument('labp', nargs='?')
+parser.add_argument('out')
+args = parser.parse_args()
+src, labp, out, OUTSIDE_ONLY = args.src, args.labp, os.path.abspath(args.out), args.outside_only
+if OUTSIDE_ONLY != (labp is None) or (not OUTSIDE_ONLY and (args.atlas == 'panels' or args.tiles)):
+    parser.error('provide labels for the two-mesh route. --tiles and --atlas panels need --outside-only')
 T = {}; t0 = time.time(); last = [t0]
 def mark(k):
     now = time.time(); T[k] = round(now - last[0], 2); last[0] = now; print('PHASE', k, T[k], 'total', round(now - t0, 1), flush=True)
@@ -40,21 +50,32 @@ NODE = os.environ.get('VW_NODE') or shutil.which('node') or 'node'
 def unit(v): return v / np.linalg.norm(v, axis=-1, keepdims=True).clip(1e-12)
 def node(script, *args):
     r = subprocess.run([NODE, os.path.join(HERE, script), *args], capture_output=True, text=True, cwd=HERE)
-    if r.returncode != 0: raise RuntimeError(f'{script} failed ({r.returncode}): {r.stderr.strip()[-600:]}')
+    if r.returncode != 0: raise RuntimeError(f'{script} failed ({r.returncode}): {r.stderr.strip()[:600]}')
     return r.stdout.strip()
 
 # ---- load, split, weld ---------------------------------------------------------------------------------------------------
-m = glbio.read(src, want_image=True)
+image_pool = ThreadPoolExecutor(1)
+m = glbio.read(src, want_image=True, compact=args.tiles, image_pool=image_pool)
+single_local = m['single_local']
 pos, nrm, uv, idx, col = m['pos'], m['nrm'], m['uv'], m['idx'], m['img']
 lab = np.zeros(len(idx), np.uint8) if OUTSIDE_ONLY else np.load(labp)
 assert len(idx) == len(lab), f'face count {len(idx)} != labels {len(lab)}'
-MM = float(os.environ['CAR_MM']) / float(np.ptp(pos, axis=0).max())   # mm per source unit, as reduce.py: the longest side is the car's length
+MM = float(os.environ['CAR_MM']) / float((pos.max(0).astype(np.float64) - pos.min(0)).max())   # longest side in source units
 mark('load')
-_, first, wid = np.unique(np.round(pos / 1e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True); wid = wid.ravel()   # remove_doubles at 1e-6
-mark('weld')
+if not args.tiles:
+    _, first, wid = np.unique(np.round(pos / 1e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True); wid = wid.ravel()   # remove_doubles at 1e-6
+    mark('weld')
 parts = {}
 for name, keep, budget, res, want_nrm in (('outside', (0, 2), OUT_TRIS, 2048, True), ('cabin', (1, 2), CAB_TRIS, 1024, False)):
     if OUTSIDE_ONLY and name == 'cabin': continue            # the uncut route has no cabin part
+    if args.tiles:
+        # All source faces survive the uncut split. Keep their original UVs
+        # and indices. Only Node's private copy goes through the weld.
+        hi = dict(pos=pos, nrm=nrm, uv=uv, idx=idx)
+        for key, suffix in [('pos', 'pos.f32'), ('idx', 'idx.u32'), ('nrm', 'nrm.f32')]:
+            hi[key].tofile(f'{tmp}/{name}_w_{suffix}')
+        parts[name] = dict(hi=hi, budget=budget, res=res, want_nrm=True, pre=min(3 * budget, len(idx)), high_faces=len(idx))
+        continue
     I = idx[np.isin(lab, keep)]
     used, inv = np.unique(I.ravel(), return_inverse=True)            # the high part, source vertices (uv and normals kept for the transfer)
     hi = dict(pos=pos[used].astype(np.float32), nrm=nrm[used].astype(np.float32), uv=uv[used].astype(np.float32), idx=inv.reshape(-1, 3).astype(np.int64))
@@ -64,11 +85,43 @@ for name, keep, budget, res, want_nrm in (('outside', (0, 2), OUT_TRIS, 2048, Tr
     pos[first[wu]].astype(np.float32).tofile(f'{tmp}/{name}_w_pos.f32'); winv.reshape(-1, 3).astype(np.uint32).tofile(f'{tmp}/{name}_w_idx.u32')
     wn.astype(np.float32).tofile(f'{tmp}/{name}_w_nrm.f32')
     parts[name] = dict(hi=hi, budget=budget, res=res, want_nrm=want_nrm, pre=int(pre), high_faces=len(I))
-del m, pos, nrm, uv, idx, wid, first
+del m, pos, nrm, uv, idx
+if not args.tiles: del wid, first
 mark('split')
 
+def surface_samples(hi):
+    hp, hix, hn = hi['pos'], hi['idx'], hi['nrm']
+    if not args.tiles: hp, hn = hp.astype(np.float64), hn.astype(np.float64)
+    Tr = hp[hix]; area = 0.5 * np.linalg.norm(np.cross(Tr[:, 1] - Tr[:, 0], Tr[:, 2] - Tr[:, 0]), axis=1)
+    rng = np.random.default_rng(11)
+    if args.tiles:
+        # Stratify by area so a smaller sample still covers the whole surface.
+        count = 900_000
+        cdf = np.cumsum(area, dtype=np.float64)
+        pick = np.searchsorted(cdf, (np.arange(count) + rng.random(count)) * (cdf[-1] / count))
+    else:
+        count = FIT_SAMPLES
+        pick = rng.choice(len(hix), count, p=area / area.sum())
+    r = rng.random((count, 2)); s = r.sum(1) > 1; r[s] = 1 - r[s]
+    S = Tr[pick, 0] + r[:, :1] * (Tr[pick, 1] - Tr[pick, 0]) + r[:, 1:] * (Tr[pick, 2] - Tr[pick, 0])
+    SN = unit(hn[hix[pick, 0]] * (1 - r.sum(1))[:, None] + hn[hix[pick, 1]] * r[:, :1] + hn[hix[pick, 2]] * r[:, 1:])
+    return S, SN
+
+def prepare_source(hi):
+    hs = o3d.t.geometry.RaycastingScene()
+    hs.add_triangles(O(hi['pos']), O(hi['idx'].astype(np.uint32, copy=False)))
+    # Open3D commits the acceleration structure lazily on the first query.
+    hs.compute_closest_points(O(hi['pos'][:1]))
+    return hs
+
 # ---- decimate (meshoptimizer, Node) ---------------------------------------------------------------------------------------
-node('reduce_dec.mjs', tmp, *[f'{k}:{p["pre"]}' for k, p in parts.items()]); mark('decimate-meshopt')
+with ThreadPoolExecutor(2) as pool:
+    # Build the high-surface acceleration structure and draw fit samples
+    # while Node simplifies. In tiled mode Node also owns the weld.
+    samples = pool.submit(surface_samples, parts['outside']['hi'])
+    source = pool.submit(prepare_source, parts['outside']['hi'])
+    node('reduce_dec.mjs', tmp, *[f'{k}:{p["pre"]}' + (":tiles" if args.tiles else "") for k, p in parts.items()])
+mark('weld-meshopt-and-prepare' if args.tiles else 'meshopt-and-prepare')
 for k, p in parts.items():
     P = np.fromfile(f'{tmp}/{k}_dec_pos.f32', np.float32).reshape(-1, 3); I = np.fromfile(f'{tmp}/{k}_dec_idx.u32', np.uint32).reshape(-1, 3)
     u, inv = np.unique(I.ravel(), return_inverse=True); p['P'], p['I'] = P[u].astype(np.float32), inv.reshape(-1, 3).astype(np.int64)
@@ -82,32 +135,43 @@ if len(p['I']) > p['budget']:
     u, inv = np.unique(I.ravel(), return_inverse=True); p['P'], p['I'] = P[u], inv.reshape(-1, 3)
 mark('decimate-quadric')
 
-def fit(P, I, hi):
+def fit(P, I, S, SN):
     """Least squares on high-surface area samples: each vertex's offset, Laplacian-regularised, open-border vertices locked."""
     P = P.astype(np.float64); nv = len(P)
-    hp, hix, hn = hi['pos'].astype(np.float64), hi['idx'], hi['nrm'].astype(np.float64)
-    Tr = hp[hix]; area = 0.5 * np.linalg.norm(np.cross(Tr[:, 1] - Tr[:, 0], Tr[:, 2] - Tr[:, 0]), axis=1)
-    rng = np.random.default_rng(11); pick = rng.choice(len(hix), FIT_SAMPLES, p=area / area.sum()); r = rng.random((FIT_SAMPLES, 2)); s = r.sum(1) > 1; r[s] = 1 - r[s]
-    S = Tr[pick, 0] + r[:, :1] * (Tr[pick, 1] - Tr[pick, 0]) + r[:, 1:] * (Tr[pick, 2] - Tr[pick, 0])
-    SN = unit(hn[hix[pick, 0]] * (1 - r.sum(1))[:, None] + hn[hix[pick, 1]] * r[:, :1] + hn[hix[pick, 2]] * r[:, 1:])
     E = np.sort(np.concatenate([I[:, [0, 1]], I[:, [1, 2]], I[:, [2, 0]]]), 1); u, c = np.unique(E, axis=0, return_counts=True)
     border = np.zeros(nv, bool); border[u[c == 1].ravel()] = True; free = ~border
+    if not free.any(): return P.astype(np.float32)
     L = sparse.coo_matrix((np.ones(len(u)), (u[:, 0], u[:, 1])), shape=(nv, nv)); L = L + L.T; L = sparse.diags(np.asarray(L.sum(1)).ravel()) - L
-    for it in range(FIT_ITERS):
+    for it in range(2 if args.tiles else FIT_ITERS):
         sc = o3d.t.geometry.RaycastingScene(); sc.add_triangles(O(P.astype(np.float32)), O(I.astype(np.uint32)))
         cp = sc.compute_closest_points(O(S.astype(np.float32))); f = cp['primitive_ids'].numpy().astype(np.int64); b = cp['primitive_uvs'].numpy().astype(np.float64)
         w = np.stack([1 - b[:, 0] - b[:, 1], b[:, 0], b[:, 1]], 1); q = (P[I[f]] * w[:, :, None]).sum(1)
-        fn = unit(np.cross(P[I[f, 1]] - P[I[f, 0]], P[I[f, 2]] - P[I[f, 0]]))
+        fn = unit(np.cross(P[I[:, 1]] - P[I[:, 0]], P[I[:, 2]] - P[I[:, 0]]))[f]
         d = np.linalg.norm(S - q, axis=1) * MM; ok = (d < FIT_CUT_MM) & (np.abs((fn * SN).sum(1)) > 0.5)
         A = sparse.csr_matrix((w[ok].ravel(), (np.repeat(np.arange(ok.sum()), 3), I[f[ok]].ravel())), shape=(ok.sum(), nv))
         M = (A.T @ A + FIT_LAM * sparse.identity(nv) + FIT_MU * L).tocsr(); rhs = (A.T @ (S[ok] - q[ok]))[free]
-        Mf = M[free][:, free].tocsc(); D = np.zeros_like(P); D[free] = np.stack([spsolve(Mf, rhs[:, k]) for k in range(3)], 1); P = P + D
+        Mf = M[free][:, free].tocsc(); D = np.zeros_like(P); D[free] = splu(Mf).solve(rhs); P = P + D
         print(f'fit {it}: used {ok.mean():.3f} mean {d[ok].mean():.3f} mm p99 {np.percentile(d[ok], 99):.2f} mm', flush=True)
     return P.astype(np.float32)
-p['P'] = fit(p['P'], p['I'], p['hi']); mark('fit')
+p['P'] = fit(p['P'], p['I'], *samples.result())
+del samples
+mark('fit')
 
-# ---- unwrap (xatlas) -----------------------------------------------------------------------------------------------------------
+# ---- unwrap (panels or xatlas) -----------------------------------------------------------------------------------------------------------
 for k, p in parts.items():
+    if args.atlas == 'panels':
+        p['P'].tofile(f'{tmp}/pos')
+        p['I'].astype(np.uint32).tofile(f'{tmp}/idx')
+        report = json.loads(node('reduce_panels.mjs', tmp, str(p['res']), str(MM)))
+        vm = np.fromfile(f'{tmp}/map', np.uint32)
+        p['li'] = np.fromfile(f'{tmp}/indices', np.uint32).reshape(-1, 3).astype(np.int64)
+        p['lp'] = p['P'][vm]
+        p['luv'] = np.fromfile(f'{tmp}/uv', np.float32).reshape(-1, 2)
+        p['charts'] = report['charts']
+        p['pitch_mm'] = round(report['pitch'], 3)
+        mark(f'{k}-unwrap')
+        continue
+    import xatlas
     atlas = xatlas.Atlas(); co = xatlas.ChartOptions(); po = xatlas.PackOptions(); po.resolution = p['res']; po.padding = 4 if p['res'] >= 2048 else 2
     atlas.add_mesh(np.ascontiguousarray(p['P']), p['I'].astype(np.uint32)); atlas.generate(co, po)
     vm, ind, luv = atlas[0]
@@ -123,24 +187,29 @@ def mikk(lp, ln, fl, li, tag):
     node('reduce_mikk.mjs', pre); t = np.fromfile(f'{pre}_tan.f32', np.float32).reshape(-1, 4).astype(np.float64)
     vt = np.stack([np.bincount(c, t[:, j], len(lp)) for j in range(3)], 1); vs = np.bincount(c, t[:, 3], len(lp))
     return unit(vt), np.where(vs < 0, -1.0, 1.0)
-def sample(img, uvs):   # bilinear, wrapping, as a texture lookup
-    H, W = img.shape[:2]; x = (uvs[:, 0] % 1) * W - 0.5; y = (uvs[:, 1] % 1) * H - 0.5
-    x0 = np.floor(x).astype(int); y0 = np.floor(y).astype(int); fx = (x - x0)[:, None]; fy = (y - y0)[:, None]
-    g = lambda yy, xx: img[np.clip(yy, 0, H - 1), np.clip(xx, 0, W - 1)].astype(np.float32)
-    return (g(y0, x0) * (1 - fx) + g(y0, x0 + 1) * fx) * (1 - fy) + (g(y0 + 1, x0) * (1 - fx) + g(y0 + 1, x0 + 1) * fx) * fy
+def sample(img, uvs):
+    """Bilinear lookup. Wrap UVs, then clamp taps at the texture edge."""
+    coords = ((uvs[:, ::-1] % 1) * img.shape[:2] - 0.5).T
+    def channel(c):
+        return ndimage.map_coordinates(img[..., c], coords, order=1, mode='nearest', output=np.float32)
+    with ThreadPoolExecutor(3) as pool:
+        return np.stack(list(pool.map(channel, range(3))), axis=1)
+
 def weld_ids(p64): _, w = np.unique(np.round(p64 * 2e6).astype(np.int64), axis=0, return_inverse=True); return w.ravel()
 
 def vertex_normals(hs, hi, lp, li, sampled):
     """The low vertex normals. cabin: the high normal at each vertex's closest point. outside: the barycentric mean of the high normals at the closest
-    points of a 28-point lattice on each adjacent face (same layer only), welded by position, then NSMOOTH rounds of 1-ring averaging over neighbours
+    points of a triangular lattice on each adjacent face (same layer only), welded by position, then NSMOOTH rounds of 1-ring averaging over neighbours
     within acos(FEAT) of the vertex's own normal. Smoothing is what keeps a clear coat from drawing thin lines inside a triangle."""
     hn, hix = hi['nrm'], hi['idx']
     cp = hs.compute_closest_points(O(lp)); f = cp['primitive_ids'].numpy(); b = cp['primitive_uvs'].numpy()
     ln = unit((hn[hix[f]] * np.stack([1 - b[:, 0] - b[:, 1], b[:, 0], b[:, 1]], 1)[:, :, None]).sum(1)).astype(np.float64)
     if not sampled: return ln
-    K = 6; p64 = lp.astype(np.float64); lat = np.array([(i, j) for i in range(K + 1) for j in range(K + 1 - i)], float) / K; L = len(lat)
+    # 15 samples per face in tiled mode, 28 on the established path.
+    K = 4 if args.tiles else 6
+    p64 = lp.astype(np.float64); lat = np.array([(i, j) for i in range(K + 1) for j in range(K + 1 - i)], float) / K; L = len(lat)
     bw = np.c_[1 - lat.sum(1), lat]; fnn = unit(np.cross(p64[li[:, 1]] - p64[li[:, 0]], p64[li[:, 2]] - p64[li[:, 0]]))
-    smp = (p64[li][:, None, :, :] * bw[None, :, :, None]).sum(2).reshape(-1, 3)
+    smp = (bw @ p64[li]).reshape(-1, 3)
     cq = hs.compute_closest_points(O(smp.astype(np.float32))); ff = cq['primitive_ids'].numpy(); bq = cq['primitive_uvs'].numpy()
     wq = np.stack([1 - bq[:, 0] - bq[:, 1], bq[:, 0], bq[:, 1]], 1); hnq = unit((hn[hix[ff]] * wq[:, :, None]).sum(1).astype(np.float64))
     ok = ((hnq.reshape(len(li), -1, 3) * fnn[:, None, :]).sum(2) > AGREE).reshape(-1)
@@ -163,72 +232,145 @@ def vertex_normals(hs, hi, lp, li, sampled):
         s_ = np.stack([np.bincount(ed[:, 0], a[ed[:, 1], j] * wf, nw) for j in range(3)], 1); cw = np.bincount(ed[:, 0], wf, nw)[:, None]; a = unit(a + s_ / cw.clip(1))
     return a[wid]
 
-def transfer(name, p):
-    t_ = time.time(); res, want_nrm = p['res'], p['want_nrm']; hi, lp, li, luv = p['hi'], p['lp'], p['li'], p['luv']
-    hp, hix, hn, huv = hi['pos'], hi['idx'], hi['nrm'], hi['uv']
-    hs = o3d.t.geometry.RaycastingScene(); hs.add_triangles(O(hp), O(hix.astype(np.uint32)))
-    ln = vertex_normals(hs, hi, lp, li, sampled=want_nrm); mark(f'{name}-normals')
-    if want_nrm:
-        fl = luv.astype(np.float64).copy(); fl[:, 1] = 1 - fl[:, 1]; lt, ls = mikk(lp, ln, fl, li, name); mark(f'{name}-mikktspace')
-    # texel -> low triangle and barycentrics: the low UV triangles at z = 0, one ray per texel centre
-    us = o3d.t.geometry.RaycastingScene(); us.add_triangles(O(np.c_[luv, np.zeros(len(luv), np.float32)]), O(li.astype(np.uint32)))
-    ys, xs = np.mgrid[0:res, 0:res]; tc = np.c_[(xs.ravel() + .5) / res, (ys.ravel() + .5) / res]
-    r = us.cast_rays(O(np.c_[tc, np.ones(len(tc)), np.zeros((len(tc), 2)), -np.ones(len(tc))].astype(np.float32)))
-    fid = r['primitive_ids'].numpy(); inside = fid != us.INVALID_ID; fid = fid[inside].astype(np.int64); bb = r['primitive_uvs'].numpy()[inside]
-    w = np.stack([1 - bb[:, 0] - bb[:, 1], bb[:, 0], bb[:, 1]], 1)[:, :, None]; tri = li[fid]
-    X = (lp[tri] * w).sum(1); N = unit((ln[tri] * w).sum(1))
-    if want_nrm: TT = (lt[tri] * w).sum(1); S = ls[tri[:, 0]]
-    mark(f'{name}-raster')
-    # the high surface under each texel: rays both ways from the low surface (out to CAGE, in to RAY), the nearest hit whose high normal agrees; closest point otherwise
-    hnu = unit(hn.astype(np.float64))
-    def cast(org, dirs, tmax, passes=4):
-        n = len(org); T_ = np.full(n, np.inf); F_ = np.zeros(n, np.int64); B_ = np.zeros((n, 2), np.float32); act = np.arange(n); base = np.zeros(n); o = org.copy()
-        for _ in range(passes):
-            if not len(act): break
-            r = hs.cast_rays(O(np.c_[o[act], dirs[act]].astype(np.float32))); th = r['t_hit'].numpy().astype(np.float64); pf = r['primitive_ids'].numpy().astype(np.int64); pb = r['primitive_uvs'].numpy()
-            tt = base[act] + th; hit = np.isfinite(th) & (tt <= tmax)
-            ww = np.c_[1 - pb[hit].sum(1), pb[hit]][:, :, None]; nn = (hnu[hix[pf[hit]]] * ww).sum(1)
-            good = np.zeros(len(act), bool); good[np.nonzero(hit)[0]] = (nn * N[act[hit]]).sum(1) / np.linalg.norm(nn, axis=1).clip(1e-12) > AGREE
-            g = act[good]; T_[g] = tt[good]; F_[g] = pf[good]; B_[g] = pb[good]
-            again = hit & ~good; a2 = act[again]; step = th[again] + 1e-6; o[a2] = o[a2] + dirs[a2] * step[:, None]; base[a2] += step; act = a2
-        return T_, F_, B_
-    X64 = X.astype(np.float64); tO, fO, bO = cast(X64, N, CAGE); tI, fI, bI = cast(X64, -N, RAY)
-    useI = tI <= tO; hf = np.where(useI, fI, fO); hb = np.where(useI[:, None], bI, bO); miss = ~np.isfinite(np.minimum(tI, tO))
-    if miss.any():
-        c2 = hs.compute_closest_points(O(X[miss].astype(np.float32))); hf[miss] = c2['primitive_ids'].numpy(); hb[miss] = c2['primitive_uvs'].numpy()
-    hw = np.stack([1 - hb[:, 0] - hb[:, 1], hb[:, 0], hb[:, 1]], 1)[:, :, None]; ht = hix[hf]; Huv = (huv[ht] * hw).sum(1)
-    mark(f'{name}-high-lookup')
-    def fill(vals):   # the covered texels, then every empty texel from its nearest covered one (an 8 px extend margin, and the rest of the atlas too)
-        img = np.zeros((res * res, vals.shape[1]), np.float32); m_ = np.zeros(res * res, bool); at = np.nonzero(inside)[0]; img[at] = vals; m_[at] = True
-        img = img.reshape(res, res, -1); m_ = m_.reshape(res, res); _, (iy, ix) = ndimage.distance_transform_edt(~m_, return_indices=True); return img[iy, ix]
-    def save(arr, fn): Image.fromarray(np.clip(arr + .5, 0, 255).astype(np.uint8)).save(f'{out}/{fn}', compress_level=1)
+def prefilter(hi, col, texels):
     # colour, box-prefiltered to the footprint of one output texel on the source texture (a power of two, as a mip level): a point read of an 8192 px
     # texture into a 2048 px one aliases, and a gap's dark line then wanders sideways by a source texel (#976: gap colour stray 0.74 mm on the source, 1.10 on the car)
-    col = p['col']; e1 = huv[hix[:, 1]] - huv[hix[:, 0]]; e2 = huv[hix[:, 2]] - huv[hix[:, 0]]
+    hix, huv = hi['idx'], hi['uv']
+    e1 = huv[hix[:, 1]] - huv[hix[:, 0]]; e2 = huv[hix[:, 2]] - huv[hix[:, 0]]
     uv_area = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]).astype(np.float64).sum()
-    foot = np.sqrt(col.shape[0] * col.shape[1] * uv_area / max(int(inside.sum()), 1))
+    foot = np.sqrt(col.shape[0] * col.shape[1] * uv_area / texels)
     k = min(2 ** int(np.floor(np.log2(max(foot, 1.0)))), max(1, min(col.shape[0], col.shape[1])))
     if k > 1:
         # Box-filter in linear light (matching husk-pack.mjs) so high-contrast markings and gap edges are not darkened by sRGB averaging.
         Hc, Wc = col.shape[:2]
         u = np.arange(256, dtype=np.float32) / 255.0
         s2l = np.where(u <= 0.04045, u / 12.92, ((u + 0.055) / 1.055) ** 2.4).astype(np.float32)
-        lin = s2l[np.clip(col, 0, 255).astype(np.uint8)]
+
         if Hc % k == 0 and Wc % k == 0:
-            lin = lin.reshape(Hc // k, k, Wc // k, k, -1).mean((1, 3))
+            # A whole float RGB copy of an 8K texture costs 768 MiB. Filter
+            # bands independently, with a contiguous reduction along each row.
+            def band(rows):
+                block = s2l[rows].reshape(-1, k, Wc // k, k, 3)
+                return block.sum(1).sum(2) / (k * k)
+            with ThreadPoolExecutor(6) as pool:
+                bands = [col[i:i+32*k] for i in range(0, Hc, 32*k)]
+                lin = np.concatenate(list(pool.map(band, bands)))
         else:
+            lin = s2l[col]
             nw, nh = max(1, round(Wc / k)), max(1, round(Hc / k))
             lin = np.stack([np.asarray(Image.fromarray(lin[..., c], mode='F').resize((nw, nh), Image.Resampling.BOX), dtype=np.float32) for c in range(lin.shape[2])], axis=-1)
         lin = np.clip(lin, 0.0, 1.0)
         col = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * (lin ** (1.0 / 2.4)) - 0.055) * 255.0
-    save(fill(sample(col, Huv)), f'{name}-base.png'); imgs = {'base': f'{out}/{name}-base.png'}; mark(f'{name}-colour')
+    return col, k
+
+def trace(hs, hnu, X, N):
+    """Choose the nearest agreeing hit from either direction. Step through
+    back-facing sheets at thin gaps and use nearest point only on a miss."""
+    best = np.full(len(X), np.inf)
+    face = np.empty(len(X), np.uint32)
+    bary = np.empty((len(X), 2), np.float32)
+    for sign, limit in ((1, CAGE), (-1, RAY)):
+        active = np.arange(len(X))
+        origin = X
+        base = 0
+        for _ in range(4):
+            rays = np.empty((len(active), 6), np.float32)
+            rays[:, :3] = origin
+            rays[:, 3:] = N[active] * sign
+            ray = hs.cast_rays(O.from_numpy(rays))
+            t = base + ray['t_hit'].numpy()
+            hit = np.flatnonzero(t <= limit)
+            if not len(hit): break
+            at = active[hit]
+            pf = ray['primitive_ids'].numpy()[hit]
+            uv = ray['primitive_uvs'].numpy()[hit]
+            w = np.column_stack((1 - uv.sum(1), uv))
+            normal = np.einsum('ij,ijk->ik', w, hnu[pf])
+            agrees = np.einsum('ij,ij->i', normal, N[at]) > AGREE * np.sqrt(np.einsum('ij,ij->i', normal, normal))
+            take = agrees & (t[hit] <= best[at])
+            accepted = at[take]
+            best[accepted] = t[hit[take]]
+            face[accepted] = pf[take]
+            bary[accepted] = uv[take]
+            active = at[~agrees]
+            if not len(active): break
+            base = t[hit[~agrees]].astype(np.float64) + 1e-6
+            origin = X[active] + sign * N[active] * base[:, None]
+    miss = ~np.isfinite(best)
+    if miss.any():
+        cp = hs.compute_closest_points(O(X[miss]))
+        face[miss] = cp['primitive_ids'].numpy()
+        bary[miss] = cp['primitive_uvs'].numpy()
+    return face, np.column_stack((1 - bary.sum(1), bary)), miss
+
+def transfer(name, p):
+    res, want_nrm = p['res'], p['want_nrm']; hi, lp, li, luv = p['hi'], p['lp'], p['li'], p['luv']
+    hix, hn, huv = hi['idx'], hi['nrm'], hi['uv']
+    hs = source.result() if name == 'outside' else prepare_source(hi)
+    ln = vertex_normals(hs, hi, lp, li, sampled=want_nrm); mark(f'{name}-normals')
+    if args.join_normals and single_local:
+        import normalbake
+        # Geometry is now final. Colour and normals trace this same read-only
+        # scene. The graph can attach the mask as soon as colour finishes.
+        low = dict(pos=lp, nrm=ln, uv=luv, idx=li)
+        p['baking'] = normal_pool.submit(normalbake.bake_outside, src, f'{out}/outside.glb',
+                                          args.join_normals, hi, hs, low, res)
+    bake_normal = want_nrm and not OUTSIDE_ONLY
+    if bake_normal:
+        fl = luv.astype(np.float64).copy(); fl[:, 1] = 1 - fl[:, 1]; lt, ls = mikk(lp, ln, fl, li, name); mark(f'{name}-mikktspace')
+    # texel -> low triangle and barycentrics: the low UV triangles at z = 0, one ray per texel centre
+    us = o3d.t.geometry.RaycastingScene(); us.add_triangles(O(np.c_[luv, np.zeros(len(luv), np.float32)]), O(li.astype(np.uint32)))
+    grid = (np.arange(res, dtype=np.float32) + .5) / res
+    rays = np.zeros((res, res, 6), np.float32)
+    rays[:, :, 0] = grid; rays[:, :, 1] = grid[:, None]; rays[:, :, 2] = 1; rays[:, :, 5] = -1
+    r = us.cast_rays(O.from_numpy(rays.reshape(-1, 6)))
+    fid = r['primitive_ids'].numpy(); inside = fid != us.INVALID_ID; fid = fid[inside].astype(np.int64); bb = r['primitive_uvs'].numpy()[inside]
+    w = np.column_stack((1 - bb.sum(1), bb))
+    X = np.einsum('ij,ijk->ik', w, lp[li][fid])
+    N = unit(np.einsum('ij,ijk->ik', w, ln[li][fid]))
+    if bake_normal:
+        TT = np.einsum('ij,ijk->ik', w, lt[li][fid])
+        S = ls[li[fid, 0]]
+    mark(f'{name}-raster')
+    if not len(fid): raise ValueError('no covered texel in UV atlas')
+    # The gutter lookup and source mip level need only the layout's coverage.
+    # Compute both while tracing the covered texels, in bounded batches.
+    with ThreadPoolExecutor(6) as pool:
+        filtered = pool.submit(prefilter, hi, p['col'], len(fid))
+        gutter = pool.submit(ndimage.distance_transform_edt, ~inside.reshape(res, res),
+                             return_distances=False, return_indices=True)
+        hnu = unit(hn)[hix]
+        def lookup(start):
+            sl = slice(start, start + 200_000)
+            return trace(hs, hnu, X[sl], N[sl])
+        hits = list(pool.map(lookup, range(0, len(X), 200_000)))
+        hf, hw, miss = (np.concatenate(v) for v in zip(*hits))
+        ht = hix[hf]
+        Huv = np.einsum('ij,ijk->ik', hw, huv[ht])
+    mark(f'{name}-high-lookup')
+    col, k = filtered.result()
+    iy, ix = gutter.result()
+    def save(vals, filename):
+        img = np.zeros((res*res, 3), np.uint8)
+        img[inside] = np.clip(vals + .5, 0, 255).astype(np.uint8)
+        Image.fromarray(img.reshape(res, res, 3)[iy, ix]).save(filename, compress_level=1)
+    imgs = {'base': f'{out}/{name}-base.png'}
+    save(sample(col, Huv), imgs['base'])
+    mark(f'{name}-colour')
     p['colour_prefilter'] = k
-    if want_nrm:
-        Hn = unit((hn[ht] * hw).sum(1).astype(np.float64))
+    if OUTSIDE_ONLY:
+        # pack.py carries the normal texture slot through Blender. normalbake.py
+        # uses only its dimensions before replacing it with the final 16-bit PNG.
+        imgs['normal'] = f'{out}/{name}-normal.png'
+        Image.new('RGB', (res, res), (128, 128, 255)).save(imgs['normal'], compress_level=1)
+    if bake_normal:
+        Hn = unit((hn[ht] * hw[:,:,None]).sum(1).astype(np.float64))
         def to_low(v):   # a world normal in the low part's tangent frame (+Y up, GL), 0..255
             Tn = unit(TT - N * (TT * N).sum(1, keepdims=True)); Bn = np.cross(N, Tn) * S[:, None]
             return (np.c_[(v * Tn).sum(1), (v * Bn).sum(1), (v * N).sum(1)] * 0.5 + 0.5) * 255
-        save(fill(to_low(Hn)), f'{name}-normal.png'); imgs['normal'] = f'{out}/{name}-normal.png'; mark(f'{name}-normal')
+        imgs['normal'] = f'{out}/{name}-normal.png'
+        save(to_low(Hn), imgs['normal'])
+        mark(f'{name}-normal')
     write_glb(name, lp, ln, luv, li, imgs)
     mark(f'{name}-export'); return dict(miss=float(miss.mean()), texels=int(inside.sum()))
 
@@ -259,12 +401,31 @@ def write_glb(name, lp, ln, luv, li, imgs):
     with open(f'{out}/{name}.glb', 'wb') as fh:
         fh.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(B))); fh.write(struct.pack('<II', len(js), 0x4E4F534A)); fh.write(js); fh.write(struct.pack('<II', len(B), 0x004E4942)); fh.write(B)
 
-rep = {'route': 'fast', 'mm_per_unit': MM, 'parts': {}}
+rep = {'route': 'fast', 'atlas': args.atlas, 'tiles': args.tiles, 'mm_per_unit': MM, 'parts': {}}
+if args.join_normals:
+    if not args.tiles or not OUTSIDE_ONLY or not args.join_normals.endswith('.npy'):
+        parser.error('joint bake requires an uncut tiled reduction and a raw normal map')
+    normal_pool = ThreadPoolExecutor(1)
+col = col.result()
+image_pool.shutdown()
 parts['outside']['col'] = col
 if 'cabin' in parts: parts['cabin']['col'] = col
 for k, p in parts.items():
     r = transfer(k, p)
+    if 'pitch_mm' in p: r['pitch_mm'] = p['pitch_mm']
+    if OUTSIDE_ONLY: r['normal_placeholder'] = True
     rep['parts'][k] = {'high_faces': p['high_faces'], 'tris': len(p['li']), 'texture_px': p['res'], 'normal_map': p['want_nrm'], 'charts': p['charts'], 'colour_prefilter': p.get('colour_prefilter'), **r}
 shutil.rmtree(tmp, ignore_errors=True)
 rep['phases_s'] = T; rep['total_s'] = round(time.time() - t0, 1)
 json.dump(rep, open(f'{out}/reduce.json', 'w'), indent=1); print('TOTAL', rep['total_s'])
+
+if args.join_normals:
+    # A one-byte checkpoint on an inherited pipe, never a flag left on disk.
+    # The parent waits for process exit as well before accepting the bake.
+    os.write(3, b'R')
+    with normal_pool:
+        if 'baking' in parts['outside']:
+            parts['outside']['baking'].result()
+        else:
+            import normalbake
+            normalbake.main(f'{out}/outside.glb', src, args.join_normals, {'outside'})

@@ -22,6 +22,7 @@ import type { Piece } from './pieces.ts'
 import type { DriverDoor } from './car-entry.ts'
 import { HERO_PART_ID } from './hero-limits.mjs'
 import { HUSK_ANIM_DOOR_FL, HUSK_ANIM_DOOR_FR, huskDoorCount, huskExtraPaintVertices, huskDoorModelMatrix, huskOpenDoors, huskVisibleRanges, type HuskDoorPose, type HuskPartRange } from './husk-car.ts'
+import { getCachedWheelPack } from './wheel-pack.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
@@ -719,7 +720,7 @@ export interface HuskView extends SourceDisplayPass {
   setPaint(paint: HuskPaintOverride | null): void
   /** Where the car's middle stands (world cells, x and z): the staged asset's origin. Left unset, the piece's own. */
   setAnchor(xz: readonly [number, number] | null): void
-  stats(): { draws: number; pipelines: number }
+  stats(): { draws: number; pipelines: number; wheelsDrawn: boolean }
   unload(): void
 }
 
@@ -1596,7 +1597,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   let displayOn = false
   let wheels: Wheels | null = null
   let wheelsPending: Promise<Wheels> | null = null
-  let wheelsReady = false
+  let wheelsReady = false, wheelsDrawn = false
   let lastStep = 0
   let lampHead = 0, lampBrake = 0
   let paintOverride: HuskPaintOverride | null = null
@@ -1619,6 +1620,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     if (!current()) { gpu.destroy(next); return rest }
     unload()
     loaded = next
+    wheelsDrawn = false
     pose.doorFL = pose.doorFR = lastLeft = lastRight = 0
     return rest
   }
@@ -1784,12 +1786,17 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     setAnchor(xz) { anchor = xz },
     stats() {
       const draws = loaded?.draws.length ?? 0
-      return { draws, pipelines: pipelines.size }
+      return { draws, pipelines: pipelines.size, wheelsDrawn }
     },
     prepare,
     record(pass) {
       if (!active) return
-      if (active.wheels && wheels) wheels.record(pass)
+      if (active.wheels && wheels) {
+        wheels.record(pass)
+        // A requested WHL1 can still be showing the temporary procedural wheel.
+        const id = loaded?.header.wheelId
+        wheelsDrawn = !id || !!getCachedWheelPack(id)
+      }
       pass.setPipeline(active.lit)
       active.bind?.(pass)
       drawRange(pass, false, active.slot)

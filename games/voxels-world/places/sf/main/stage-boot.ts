@@ -436,6 +436,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
           if (clear) { materialRequest++; accepted = undefined; deps.resetTaa() }
         },
         getHuskDisplay: () => huskOn,
+        huskWheelsDrawn: () => huskOn && !!huskView?.stats().wheelsDrawn,
         getHuskName: () => huskName,
         setHuskDisplay,
         setHuskPaint: (paint: import('../../../../../engine/page/husk-materials.ts').HuskPaintOverride | null) => {

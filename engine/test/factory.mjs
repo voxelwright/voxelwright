@@ -13,14 +13,15 @@
 //   node test/factory.mjs
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
-import { gateRows } from '../factory/runner.mjs'
+import { createRunner, gateRows } from '../factory/runner.mjs'
+import { generatedPicture } from '../factory/agy.mjs'
 import { createFactory, createHttp, missingPackages } from '../factory/server.mjs'
 import { callTool, handle } from '../factory/mcp.mjs'
 import { QUEUE } from '../factory/fal.mjs'
@@ -35,11 +36,33 @@ for (const base of listBases()) {
   assert.deepEqual(faults, [], `workflow ${base.id} does not hold:\n  ${faults.join('\n  ')}`)
 }
 const car = resolveWorkflow('car', undefined, () => null)
-assert.equal(estimate(car).total, 1.2, 'the car workflow costs $1.20 a car on fal (three edits at $0.15, one Tripo H3.5 mesh at $0.75)')
-assert.equal(estimate(car).paid, 4, 'the car workflow runs four paid fal calls (sheet, nowheels, key, mesh)')
+assert.equal(estimate(car).total, 0.75)
+assert.equal(estimate(car).paid, 1, 'only the mesh uses fal')
+assert.equal(estimate(car).subscription, 3, 'sheet plus two edits, with the badge optional')
+assert.equal(estimate(car).dropIn, 0)
+for (const step of ['nowheels', 'key']) assert.deepEqual(car.nodes.find((n) => n.id === step).images, ['{sheet.image}'])
 assert.deepEqual(car.nodes.map((n) => n.id), ['badge', 'sheet', 'nowheels', 'key', 'cut', 'mesh', 'fair', 'assemble', 'pack'])
 assert.equal(car.nodes.find((n) => n.id === 'mesh').views, '{cut.views}')
-const asmArgs = car.nodes.find((n) => n.id === 'assemble').args
+const { args: asmArgs, deps: asmDeps } = car.nodes.find(n => n.id === 'assemble')
+// The queue may skip the entire assembler. Each renderer input must also
+// invalidate the outer step, or a shader edit can leave old pictures valid.
+const graph = JSON.parse(readFileSync(join(here, '../sf/assemble/nodes.json')))
+const gameUses = graph.nodes.find(n => n.name === 'game').uses
+// Check direct imports in the vehicle pass too. Comparing only the two
+// dependency lists would miss a new shader omitted from both.
+const pass = ['husk-view', 'husk-materials', 'husk-mips', 'oracle-glb', 'wheels', 'wheel-pack',
+  'vehicle-finishes', 'vehicle-surface', 'lights', 'tube-lights', 'workbench-lights', 'normal-oct']
+for (const file of ['studio.mjs', ...pass.map(name => '../../page/' + name + '.ts')]) {
+  const source = readFileSync(join(here, '../sf/assemble', file), 'utf8')
+  for (const [, path] of source.matchAll(/^import\s+(?!type\b)(?:[^'";]*?\s+from\s+)?['"]([./][^'"]+)['"]/gm)) {
+    const dep = path.startsWith('/') ? '../..' + path : posix.join(posix.dirname(file), path)
+    assert.ok(gameUses.includes(dep), 'untracked ' + file + ' import ' + dep)
+  }
+}
+for (const file of gameUses) {
+  const input = posix.join('engine/sf/assemble', file)
+  assert.ok(asmDeps.some(dep => input === dep || input.startsWith(dep + '/')), 'untracked game input ' + input)
+}
 assert.deepEqual(asmArgs.slice(0, 2), ['--route', 'uncut'])
 assert.ok(!asmArgs.includes('--glass') && asmArgs.includes('--key-views') && asmArgs.includes('--ref-views'), 'assemble runs the default uncut route with key and ref views')
 ok(`${listBases().length} shipped workflow(s) hold; the car workflow is $${estimate(car).total} a car (${estimate(car).paid} paid calls)`)
@@ -575,6 +598,82 @@ try {
   assert.equal(bad.result.isError, true)
   ok('the MCP tools read the same jobs and workflows through the API, and report refusals as tool errors')
   server.close()
+
+  // A stream can name a convincing path in its reply, or have no successful image tool call.
+  const conversation = '11111111-2222-4333-8444-555555555555'
+  const streams = [
+    { event: 'init', conversation_id: conversation },
+    { event: 'step_update', step_update: { state: 'DONE', tool_name: 'invoke_subagent', subagent_info: { subagents: [{ type_name: 'image-generator' }] } } },
+    { event: 'result', result: { status: 'SUCCESS', conversation_id: conversation, response: '/unrelated/photo.png' } },
+  ]
+  const stream = (entries) => entries.map((e) => JSON.stringify(e)).join('\n')
+  const image = join(data, conversation, 'output.png')
+  mkdirSync(join(data, conversation))
+  symlinkSync(factory.store.uploadPath(photo), image)
+  assert.throws(() => generatedPicture(stream(streams), 0, data))
+  rmSync(image)
+  writeFileSync(image, PNG)
+  assert.deepEqual(generatedPicture(stream(streams), 0, data), PNG)
+  assert.throws(() => generatedPicture(stream(streams), Date.now() + 10_000, data))
+  assert.throws(() => generatedPicture(stream([streams[0], streams[2]]), 0, data))
+  ok('subscription reads only a fresh picture from its own successful image conversation')
+
+  // Real workflow image definitions. Make cut a copy so the mesh can prove a key-only edit is free.
+  const bases = join(data, 'bases')
+  mkdirSync(bases)
+  const branch = structuredClone(car)
+  branch.nodes = branch.nodes.slice(0, 6)
+  Object.assign(branch.nodes[4], { tool: 'node', program: 'engine/test/fixtures/factory/step.mjs',
+    args: ['copy', '{nowheels.image}', '{dir}/views', '{key.image}'], out: { views: 'views' } })
+  branch.nodes[5].provider = 'import'
+  writeFileSync(join(bases, 'car.json'), JSON.stringify(branch))
+  const fresh = createFactory({ data: join(data, 'subscription'), bases, flags: { offline: true } })
+  factory = fresh
+  const subRequest = { workflow: 'car', inputs: { photos: [fresh.store.saveUpload(PNG).id] } }
+  const offline = fresh.runner.createJob(subRequest)
+  assert.match((await until(offline.id, 'failed')).nodes.sheet.error, /offline/)
+  const calls = [], releases = []
+  const imageProvider = async ({ onSubmit, prompt }) => {
+    onSubmit()
+    calls.push(prompt)
+    if (calls.length === 2 || calls.length === 3) await new Promise((r) => releases.push(r))
+    return PNG
+  }
+  const restart = () => {
+    factory = { store: fresh.store, runner: createRunner({ store: fresh.store, bases, imageProvider }) }
+    factory.runner.recover()
+  }
+  restart()
+  const id2 = offline.id
+  factory.runner.retry(id2)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(releases.length, 2, 'both edits started before either finished')
+  releases.forEach((r) => r())
+  await until(id2, 'waiting')
+  factory.runner.importStep(id2, 'mesh', fresh.store.saveUpload(GLB).id)
+  await until(id2, 'review')
+  factory.runner.retry(id2, { from: 'key' })
+  assert.equal((await until(id2, 'review')).nodes.mesh.reused, true)
+  assert.equal(calls.length, 4)
+  const accepted = fresh.store.readJob(id2)
+  const saved = join(factory.runner.nodeDir(accepted, 'sheet'), accepted.snapshot.nodes.find(n => n.id === 'sheet').out.image)
+  writeFileSync(saved, Buffer.alloc(PNG.length))
+  factory.runner.retry(id2)
+  assert.match((await until(id2, 'failed')).nodes.sheet.error, /saved file changed/)
+  assert.equal(calls.length, 4, 'a changed file must not start a new subscription request')
+  writeFileSync(saved, PNG)
+  factory.runner.retry(id2)
+  assert.equal((await until(id2, 'review')).nodes.sheet.reused, true)
+  const crash = fresh.store.readJob(id2)
+  crash.status = 'running'
+  Object.assign(crash.nodes.key, { status: 'running', unsure: true, lastKey: null })
+  fresh.store.writeJob(crash)
+  restart()
+  await until(id2, 'failed')
+  factory.runner.retry(id2)
+  await until(id2, 'failed')
+  assert.equal(calls.length, 4, 'plain retry must not replay the interrupted edit')
+  ok('subscription is disabled offline, edits overlap, mask-only changes reuse the mesh and restart cannot send twice')
 } finally {
   delete process.env.FACTORY_TEST_FAIL
   rmSync(data, { recursive: true, force: true })

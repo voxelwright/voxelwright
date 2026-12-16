@@ -1,6 +1,7 @@
 # The cabin behind an uncut car's glass (#1214): a parametric interior fitted to the body's own glass, written into the
 # car as a `cabin` node, so the game can draw the mask glass see-through without showing a hollow shell.
-#   python -I interior.py <car-masked.glb> <wheels.json> <length mm> <out car-cabin.glb> <out interior.json> [--badge <brand id | picture>]
+#   python -I interior.py <car-masked.glb> <wheels.json> <length mm> <out car-cabin.glb> <out interior.json>
+#                         [--badge <brand id | picture>] [--archetype generic|auto|sedan|coupe|hatch|suv|supercar] [--door-outline]
 #
 # The glass is the mask map's R channel (lampmask.py) on the outside's UVs: a triangle is glass when R is over half at
 # its middle (as sf/husk-bindings.mjs `maskGlass`). From the glass alone it reads the cabin: the windshield (glass facing
@@ -144,18 +145,23 @@ def side_paint(scene, tri, uv, colour, belt, half_width):
     return x, light
 
 
-def layout(m, floor_lo, roof_at, paint=None):
-    """Measure placement in mm. The kit owns the geometry shared with existing cars."""
-    belt, hw = m['belt_y'], m['half_w_belt']
-    floor = max(floor_lo + 25, belt - 680)
+def seat_hip(m):
+    """(the back of the cabin, the front seats' hip), x in mm."""
     foot = m['ws_foot_x']
     back = m['side_back_x']
-    side_back = back
     if m['rear_glass'] and back - 1500 < m['rear_foot_x'] < back:
         back = m['rear_foot_x']
     back = max(back, foot - 3000)
     # Bound travel by the back of the cab too. A short truck cab can be well ahead of the body centre.
-    hip = max(back + 305, min(foot - 1040, m['side_front_x'] - 450))
+    return back, max(back + 305, min(foot - 1040, m['side_front_x'] - 450))
+
+
+def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None, outline=None, pillars=None):
+    """Measure placement in mm. The kit owns the geometry shared with existing cars."""
+    belt, hw = m['belt_y'], m['half_w_belt']
+    floor = max(floor_lo + 25, belt - 680)
+    foot, side_back = m['ws_foot_x'], m['side_back_x']
+    back, hip = seat_hip(m)
     roof = roof_at(hip - 175)
     cushion = floor + min(300, 0.42 * (belt - floor), max(150, roof - floor - 765))
     eye = min(cushion + 705, roof - 140)
@@ -166,7 +172,7 @@ def layout(m, floor_lo, roof_at, paint=None):
     top = min(eye - 155, m['ws_foot_y'] - 25)
     rear = hip - min(850, 0.69 * (hip - back))
     room = roof_at(rear) - cushion
-    bench = hip - back >= 890 and hip - side_back >= 730 and room >= 690
+    bench = hip - back >= 890 and hip - side_back >= 730 and room >= 690 and kind != 'supercar'
     def row(x):
         return [[x / 1000, cushion / 1000, side * offset / 1000] for side in (-1, 1)]
     spec = dict(eye=[hip / 1000, eye / 1000, -offset / 1000], sy=cushion / 1000, before=0,
@@ -175,6 +181,10 @@ def layout(m, floor_lo, roof_at, paint=None):
                 xf=face / 1000, top0=top / 1000)
     spec['window'] = dict(top=m['side_top_y'] / 1000, front=m['upper_front'] / 1000,
                           inset=max(0, hw - m['upper_width']) / 1000)
+    if kind:
+        spec.update(kind=kind, shelf=m['rear_foot_y'] / 1000, roof=(np.asarray(lining) / 1000).tolist() if lining else None)
+        if pillars: spec['pillars'] = [(np.asarray(g) / 1000).tolist() for g in pillars]
+        if second is not None: spec['second'] = second / 1000
     # Keep the hinge at the foot of the side window, clear of the windscreen and front wing.
     spec['opening'] = dict(rear=max(back, hip - (346 if bench else 426)) / 1000,
                            front=min(hip + 750, m['side_front_x'] + 20) / 1000,
@@ -184,6 +194,10 @@ def layout(m, floor_lo, roof_at, paint=None):
         if seams and seams[0] > back and seams[1] < foot + 130:
             m['seam_rear_x'], m['seam_front_x'] = seams
             spec['opening'].update(rear=seams[0] / 1000, front=seams[1] / 1000)
+    # A door that reaches under the floor needs a sill face to open off and a lining down to its own foot.
+    if outline and outline[0][0] < spec['opening']['bottom'] * 1000 - 20:
+        spec['doorFoot'] = [v / 1000 for v in outline[0]]
+        spec['sill'] = spec['doorFoot'][0]
     kit = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'furnish.mjs')
     result = json.loads(subprocess.check_output([os.environ.get('VW_NODE', 'node'), kit], input=json.dumps(spec).encode()))
     parts = []
@@ -245,13 +259,21 @@ def shell_crossings(P, tri, C, CT, sc_out=None):
 def clamp_inside(V, T, scene, centre, P, tri):
     """Pull vertices inside the body along rays from `centre`, then pull/drop any triangle touching or crossing the shell."""
     import open3d as o3d
+    V = V.copy(); before = V.copy(); half_x = np.abs(V[:, 2]) > 1
+    # Outboard first: a wall, post or door card that reaches past the skin comes straight in, so it keeps its place along
+    # the car. Pulled only toward the middle of the cabin, a post by the hinge slides 10 cm back into the doorway.
+    o = np.c_[V[:, 0], V[:, 1], np.zeros(len(V))]; inside = scene.compute_signed_distance(o3d.core.Tensor(o.astype(np.float32)), nsamples=5).numpy() < -CLEAR
+    side = np.sign(V[:, 2]); use = inside & half_x
+    reach = scene.cast_rays(o3d.core.Tensor(np.c_[o, o[:, :2] * 0, side].astype(np.float32)))['t_hit'].numpy().astype(np.float64)
+    use &= np.isfinite(reach) & (np.abs(V[:, 2]) > reach - CLEAR) & (reach > 250)
+    V[use, 2] = side[use] * (reach[use] - CLEAR)
     d = V - centre; dist = np.linalg.norm(d, axis=1); dirs = d / np.maximum(dist[:, None], 1e-9)
     rays = np.concatenate([np.repeat(centre[None], len(V), 0), dirs], 1).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rays))['t_hit'].numpy().astype(np.float64)
     lim = np.where(np.isfinite(hit), hit - CLEAR, dist)
     s = np.minimum(dist, np.maximum(lim, 0.0))
     V = centre + dirs * s[:, None]
-    pulled = int((s < dist - 0.5).sum())
+    pulled = int((np.linalg.norm(V - before, axis=1) > 0.5).sum())
     # Pull any vertex whose triangle centroid or edge midpoint still gets within 6 mm of (or pokes outside) a concave exterior pocket.
     for _ in range(5):
         tri_v = V[T]
@@ -311,8 +333,89 @@ def floor_of(scene, m):
     return float(m['belt_y'] - np.median(t) + CLEAR) if len(t) else 0.0
 
 
-def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None):
-    """The cabin mesh in the GLB's units: (positions, normals, uvs, u32 indices, report)."""
+def roof_lining(scene, panes, m, back):
+    """Points 30 mm under the roof's own skin, from the back glass's top to the windscreen's, in mm. Each row across the
+    car ends at the top of the side glass there. None when fewer than four rows can be measured."""
+    import open3d as o3d
+    cast = lambda rays: scene.cast_rays(o3d.core.Tensor(np.asarray(rays, np.float32)))
+    xs = np.linspace(back, m['ws_top_x'] - 15, 11)
+    ys = np.arange(m['belt_y'] + 60, m['side_top_y'] + 40, 12.0); edges = []
+    for side in (-1, 1):
+        hit = cast([[x, y, 0, 0, 0, side] for x in xs for y in ys]); t = hit['t_hit'].numpy().reshape(len(xs), -1)
+        ids = hit['primitive_ids'].numpy().reshape(t.shape)
+        glass = panes[np.minimum(ids, len(panes) - 1)] & (ids < len(panes)) & np.isfinite(t)
+        top = np.where(glass.any(1), ys[glass.shape[1] - 1 - glass[:, ::-1].argmax(1)], np.nan)
+        ok = np.isfinite(top)
+        if ok.sum() < 3: return None
+        # Over a pillar there is no glass, so the line runs on between its neighbours; a lone low reading is a pillar too.
+        line = np.interp(xs, xs[ok], top[ok]); line = np.maximum(line, np.interp(xs, [xs[0], xs[-1]], line[[0, -1]]))
+        row = cast([[x, y, 0, 0, 0, side] for x, y in zip(xs, line)])['t_hit'].numpy()
+        edges.append((line, row - 32))
+    rows = []; full = float(np.nanmax(np.where(np.isfinite(edges[0][1]), edges[0][1], np.nan)))
+    for i, x in enumerate(xs):
+        (yl, zl), (yr, zr) = [(e[0][i], e[1][i]) for e in edges]
+        # The windscreen and back glass wrap round the ends, where a ray across meets no side of the car.
+        if not (np.isfinite([zl, zr]).all() and min(zl, zr) > .48 * full):
+            if rows: break
+            continue
+        z = np.r_[np.array([-1, -.97, -.74, -.38]) * zl, 0, np.array([.38, .74, .97, 1]) * zr]
+        up = cast([[x, m['belt_y'], a, 0, 1, 0] for a in z])['t_hit'].numpy()
+        if not np.isfinite(up[2:-2]).all(): break
+        y = m['belt_y'] + up - 30
+        y[1], y[-2] = [v if np.isfinite(v) and v > e else e + 12 for v, e in ((y[1], yl), (y[-2], yr))]
+        y[0], y[-1] = yl + 4, yr + 4
+        rows.append([[float(x), float(b), float(a)] for a, b in zip(z, y)])
+    if len(rows) < 4: return None
+    # The lining tucks up to the roof at both ends, or its turned-down edge would end in a hanging corner.
+    for row in (rows[0], rows[-1]):
+        row[0][1], row[-1][1] = row[1][1], row[-2][1]
+    return rows
+
+
+def pillar_lining(scene, glass, m, lining):
+    """The windscreen pillars' inner faces: for each side a grid of points 25 mm inside the skin between the windscreen's
+    edge and the side glass's, from the belt to the roof's lining, in mm. A side it cannot follow is left out."""
+    import open3d as o3d
+    if not lining: return []
+    top = lining[-1][0][1] + 6; out = []
+    turn = np.radians(np.arange(12, 88, .75))
+    for side in (-1, 1):
+        rows = []
+        for y in np.linspace(m['belt_y'] + 25, top, 12):
+            # Look from the same distance behind the windscreen at every height: it leans back over the cabin.
+            ahead = float(scene.cast_rays(o3d.core.Tensor(np.array([[m['ws_top_x'] - 500, y, 0, 1, 0, 0]], np.float32)))['t_hit'].numpy()[0])
+            if not np.isfinite(ahead): continue
+            x0 = m['ws_top_x'] - 500 + ahead - 900
+            d = np.stack([np.cos(turn), turn * 0, side * np.sin(turn)], 1)
+            hit = scene.cast_rays(o3d.core.Tensor(np.c_[np.tile([x0, y, 0], (len(turn), 1)), d].astype(np.float32)))
+            t, ids = hit['t_hit'].numpy(), hit['primitive_ids'].numpy(); clear = glass[np.minimum(ids, len(glass) - 1)] & np.isfinite(t)
+            # The pillar is the first solid run past the windscreen, with side glass after it.
+            solid = np.flatnonzero(~clear); runs = [r for r in np.split(solid, np.flatnonzero(np.diff(solid) > 1) + 1) if len(r) >= 3 and r[0] > 0 and r[-1] < len(turn) - 1]
+            if not runs or not np.isfinite(t).all(): continue
+            a, b = runs[0][0], runs[0][-1]; ends = [np.array([x0, y, 0]) + d[k] * (t[k] - 27) for k in (a, (a + b) // 2, b)]
+            if 30 < np.linalg.norm(ends[2] - ends[0]) < 420: rows.append([p.tolist() for p in (ends if side > 0 else ends[::-1])])
+        if len(rows) < 5: continue
+        # The glass's edge is ragged at the size of the mesh's triangles, and a pillar is not.
+        g = np.array(rows); h = g[:, 1, 1]
+        for j in range(3):
+            for k in (0, 2):
+                keep = np.ones(len(h), bool)
+                for _ in range(2):
+                    fit = np.polyval(np.polyfit(h[keep], g[keep, j, k], 2), h); keep = np.abs(g[:, j, k] - fit) < 30
+                    if keep.sum() < 5: break
+                g[:, j, k] = fit
+        # Lap the edge of the lining under the rubber, including the gaps
+        # left by the glass classification at each end of the pillar.
+        for j in (0, 2):
+            edge = g[:, j] - g[:, 1]
+            g[:, j] += 14 * edge / np.maximum(1, np.linalg.norm(edge, axis=1, keepdims=True))
+        out.append(g.tolist())
+    return out
+
+
+def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None, wheels=None, ground=0.0, force=None, outline=False):
+    """The cabin mesh in the GLB's units: (positions, normals, uvs, u32 indices, report). With `wheels` (wheels.json) the
+    body is also read for its kind (archetype.py), and the cabin is the one that kind has."""
     F = Frame(pos, length_mm, sx)
     P = F.to(pos)
     glass = glass_triangles(tri, uv, mask)
@@ -333,12 +436,49 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None):
     if len(widths):
         m['half_w_belt'] = float(np.percentile(widths, 60))
     paint = None if colour is None else side_paint(scene, tri, uv, colour, m['belt_y'], m['half_w_belt'])
-    parts, lay = layout(m, floor_of(scene, m), roof_at, paint)
+    found, second, lining = None, None, None
+    if wheels is not None and force != 'generic':
+        import archetype
+        from interiorgate import glass_panes
+        panes = glass_panes(P, tri, glass)
+        found = archetype.read(P, tri, panes, m, wheels, sx, scene, ground)
+        if force: found.update(kind=force, why='asked for by name')
+        if found['kind'] and found['measures']:
+            top, foot, low = found['measures']['back_glass_mm'] or (m['side_back_x'], m['side_back_x'], m['belt_y'])
+            m.update(rear_glass=True, rear_foot_x=foot, rear_foot_y=low)
+            rows = [side[1][0] for side in found['measures']['windows_mm'] if len(side) > 1]
+            if rows and found['kind'] in ('sedan', 'hatch', 'suv'): second = max(rows) - 30
+            lining = roof_lining(scene, panes, m, max(top, m['side_back_x']))
+        else: found['kind'] = None
+    kind = found['kind'] if found else None
+    floor = floor_of(scene, m); door = None
+    if outline:
+        door = dict(why='the front door has no two shut lines to start from'), None
+        hip = None if paint is None else seat_hip(m)[1]
+        seams = None if paint is None else panel_seams(*paint, hip)
+        if seams:
+            import doorline
+            from interiorgate import glass_panes
+            rows, seen = doorline.read(scene, P, tri, uv, colour, glass_panes(P, tri, glass), m, *seams, max(floor + 25, m['belt_y'] - 680))
+            door = seen, rows
+    parts, lay = layout(m, floor, roof_at, paint, kind, second, lining, door[1] if door else None,
+                        pillar_lining(scene, glass, m, lining) if lining else None)
+    if door:
+        lay['door_outline'] = door[0]
+        if door[1]: lay['entry']['profile'] = door[1]
+    lay['headliner_rows'] = len(lining or [])
+    lay['archetype'] = found or dict(kind=None, why='not asked for', margins={}, measures=None)
     V = np.concatenate([p[0] for p in parts]); S = np.concatenate([p[2] for p in parts])
     off = np.cumsum([0] + [len(p[0]) for p in parts[:-1]])
     T = np.concatenate([p[1] + o for p, o in zip(parts, off)])
     centre = np.array([(m['ws_foot_x'] + m['side_back_x']) / 2, (m['belt_y'] + lay['floor_y']) / 2 + 60, 0.0])
+    fixed = np.concatenate([p[3] for p in parts]) == 0; was = V[:, 0].copy()
     V, T, pulled, dropped = clamp_inside(V, T, scene, centre, P, tri)
+    # A post or wall ahead of the hinge or behind the latch may not end up in the doorway: the door swings through there.
+    rear, front = lay['entry']['rear'], lay['entry']['front']
+    slid = fixed & (np.abs(V[:, 2]) > m['half_w_belt'] - 260) & (((was > front - 12) & (V[:, 0] < front - 25)) | ((was < rear + 12) & (V[:, 0] > rear + 8)))
+    cut = slid[T].any(1)
+    if cut.any(): T = T[~cut]; lay['doorway_cleared'] = int(cut.sum())
     if not len(T):
         raise SystemExit('interior: no cabin triangles remained inside the body shell (check exterior orientation/watertightness)')
     # A dropped triangle must not shift trim onto the dashboard. Recompute the runs on the retained indices.
@@ -423,25 +563,50 @@ def add_cabin(J, B, P, N, U, T, rep, emblem=None):
 
 
 def main():
-    if len(sys.argv) != 6 and not (len(sys.argv) == 8 and sys.argv[6] == '--badge'):
-        raise SystemExit('usage: interior.py car.glb wheels.json length_mm out.glb report.json [--badge id_or_path]')
-    glbp, wheelsp, length_mm, outp, repp = sys.argv[1:6]
+    import argparse
+    ap = argparse.ArgumentParser(prog='interior.py')
+    ap.add_argument('car'); ap.add_argument('wheels'); ap.add_argument('length_mm', type=float)
+    ap.add_argument('out'); ap.add_argument('report')
+    ap.add_argument('--badge', help='brand id or picture for the steering wheel')
+    ap.add_argument('--archetype', default='generic', choices=['generic', 'auto', 'sedan', 'coupe', 'hatch', 'suv', 'supercar'],
+                    help='the cabin that fits any car, the one this body measures as, or one by name')
+    ap.add_argument('--surfaces', help='socket registration for the baked paint and joints')
+    ap.add_argument('--front', help='registered front mesh view for repeated intake detail')
+    ap.add_argument('--door-outline', action='store_true', help="cut the front doors along the car's painted shut lines")
+    o = ap.parse_args()
     t0 = time.time()
-    J, B = glbw.load(glbp)
+    J, B = glbw.load(o.car)
     pos, tri, uv, mask = outside_of(J, B)
-    sx = front_sign(json.load(open(wheelsp)))
-    emblem = sys.argv[7] if len(sys.argv) == 8 else None
+    wheels = json.load(open(o.wheels)); sx = front_sign(wheels)
+    from interiorgate import ground_of
     node = next(n for n in J['nodes'] if n.get('name') == 'outside')
     material = J['materials'][J['meshes'][node['mesh']]['primitives'][0].get('material', 0)]
     tex = material.get('pbrMetallicRoughness', {}).get('baseColorTexture')
     colour = image(J, B, tex['index']) if tex else None
-    P, N, U, T, rep = build(pos, tri, uv, mask, float(length_mm), sx, bool(emblem), colour)
-    J2, blobs = add_cabin(J, B, P, N, U, T, rep, emblem)
+    P, N, U, T, rep = build(pos, tri, uv, mask, o.length_mm, sx, bool(o.badge), colour,
+                            None if o.archetype == 'generic' else wheels, ground_of(wheels), None if o.archetype == 'auto' else o.archetype, o.door_outline)
+    J2, blobs = add_cabin(J, B, P, N, U, T, rep, o.badge)
+    if o.surfaces:
+        import skin
+        view = J['images'][J['textures'][tex['index']]['source']]['bufferView']
+        blobs[view], pbr, rep['surfaces'] = skin.finish(colour, mask, pos, tri, uv, Frame(pos, o.length_mm, sx),
+                                                       rep['entry'], o.surfaces, o.front)
+        # Preserve an explicitly authored material map on reworked cars.
+        mat = J2['materials'][J2['meshes'][node['mesh']]['primitives'][0].get('material', 0)]
+        extras = mat.setdefault('extras', {})
+        if 'materialTexture' not in extras:
+            idx = len(J2['bufferViews'])
+            J2['bufferViews'].append(dict(buffer=0, byteLength=len(pbr)))
+            blobs[idx] = pbr
+            J2['images'].append(dict(bufferView=idx, mimeType='image/png', name='outside_material'))
+            J2['textures'].append(dict(source=len(J2['images'])-1))
+            extras['materialTexture'] = dict(index=len(J2['textures'])-1, extras=dict(usage='body-finish'))
     # glbw.save re-lays every view: the old ones from B, the new ones from `blobs`.
-    glbw.save(outp, J2, B, blobs)
+    glbw.save(o.out, J2, B, blobs)
     rep['ms'] = round((time.time() - t0) * 1000)
-    json.dump(rep, open(repp, 'w'), indent=1)
-    print('interior', rep['layout'], rep['triangles'], 'triangles,', rep['vertices_pulled_inside'], 'vertices pulled inside,', rep['ms'], 'ms')
+    json.dump(rep, open(o.report, 'w'), indent=1)
+    kind = rep['archetype']
+    print('interior', rep['layout'], kind['kind'] or 'generic', f"({kind['why']})", rep['triangles'], 'triangles,', rep['vertices_pulled_inside'], 'vertices pulled inside,', rep['ms'], 'ms')
 
 
 if __name__ == '__main__':

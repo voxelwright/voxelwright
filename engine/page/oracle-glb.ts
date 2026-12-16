@@ -451,11 +451,19 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
 // reflector; zero where there is no map): smooth and clear-coated, glass dark as the panes' tint.
 const MASK_GLASS_TINT = vec3f(0.02, 0.025, 0.03);
 // A mesh tail lamp's share of the voxel rule's red, as pieces.ts scales a pictured lamp's (#262): lit, not blown out.
-const MASK_TAIL_GAIN = 0.3;
-fn litLampGlow(mask: vec4f, lamps: vec2f) -> vec3f {
+const MASK_TAIL_GAIN = 0.6;
+fn litLampGlow(mask: vec4f, lamps: vec2f, lens: vec3f) -> vec3f {
+  if (max(mask.g, mask.b) < .01 || max(lamps.x, lamps.y) <= .01) { return vec3f(0); }
   let head = max(lamps.x, 0.0);
   let brake = max(lamps.y, 0.0);
-  return headLampGlow(head) * mask.g + tailLampGlow(head, brake) * (mask.b * MASK_TAIL_GAIN);
+  // The key covers a housing, including the dark projector and the
+  // clear reversing strip. Use the photographed lens for transmission.
+  // A bilinear sample spilling onto the body cannot light the bumper.
+  let clear = min(lens.r, min(lens.g, lens.b));
+  let red = max(lens.r - max(lens.g, lens.b), 0.0);
+  let beam = smoothstep(.22, .85, mask.g) * (.035 + .965 * smoothstep(.06, .72, clear));
+  let stop = smoothstep(.22, .85, mask.b) * (.005 + .995 * smoothstep(.013, .32, red));
+  return headLampGlow(head) * beam + tailLampGlow(head, brake) * (stop * MASK_TAIL_GAIN);
 }
 
 // Shared base albedo resolution for both litShade and fs_aux so TAA demodulation matches lit shading on
@@ -697,7 +705,7 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   // The world's local lights (street lamps, shop fronts, other cars' lamps): scale diffuse albedo by (1 - metal)
   // so metallic paint and bare chrome do not receive bogus Lambertian diffuse while keeping clearcoat/specular glints.
   let localLit = litLocal(anchorP, n, -v, baseCol * (1.0 - metal), rough, coat) * exposure;
-  return diffuse + coatTerm + env + localLit + retroLit + litLampGlow(mask, in.lamps) * exposure;
+  return diffuse + coatTerm + env + localLit + retroLit + litLampGlow(mask, in.lamps, baseCol0) * exposure;
 }
 
 fn litMotion(in: LitV) -> vec2f {

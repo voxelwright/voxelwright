@@ -3,7 +3,11 @@ name: mesh-reduction
 description: "The three libraries under the car assembler's fast `reduce` node (engine/sf/assemble/reduce_fast.py, #1002): meshoptimizer 1.3.0 (simplifier, npm, wasm), xatlas 0.0.11 (UV atlas, Python wheel) and mikktspace 1.1.1 (tangents, npm, wasm). Versions, licences, the calls used and their settings, measured times and quality on two cars, and the traps found (V-flipped UVs for the MikkTSpace basis, the vertex-normal smoothing angle, border locking, lazy .npz loads). Load before changing the reduce route, its settings or budgets, upgrading any of the three, or reusing them for another mesh job."
 ---
 
-# Mesh reduction: meshoptimizer, xatlas, MikkTSpace
+# Mesh reduction
+
+On the uncut route, `--reduce fast` uses `reduce_tiles.mjs` and `reduce_panels.mjs`. Tiled reduction preserves border vertices before the global pass. Projection groups large smooth panels and keeps small disconnected features separate. Inspect winding, overlap, atlas coverage and the actual reduced phone UVs. Run `npm --prefix engine run check -- --only car-panels` after changing charts or tiles.
+
+Use `--reduce xatlas` on that route for comparison. Both uncut choices defer the normal map to the 16-bit geometry bake. The placeholder in the intermediate GLB is unsuitable for judging highlights. The MikkTSpace bake and the older timings below refer to the split route or earlier measurements.
 
 Adopted December 8, 2026 for #1002. They replace the Blender `reduce` stage (118 s, one Blender process) with
 `reduce_fast.py`: one Python process and two short Node calls, about 27 s on the same car. Blender stays behind

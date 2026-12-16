@@ -1,4 +1,4 @@
-import { valetAsset } from '../../../../../engine/page/valet-assets.ts'
+import { fleetCarLoader } from './fleet-car.ts'
 // World reset & mover-loss recovery (`reset`, `askReset`, `moverLost`), local realm UI/HUD/entry/eggs
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
@@ -29,8 +29,6 @@ import {
 import { DROP_SOUND, homecoming } from '../../../../../engine/page/homecoming.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import { LOCAL, MASTER, RULES } from '../../../../../engine/page/local.ts'
-import { carsPackFetch } from '../../../../../engine/page/pack.ts'
-import { fetchStored } from '../../../../../engine/page/stored.ts'
 import { OfflinePlace, trickle } from '../../../../../engine/page/offline.ts'
 import { save, type CarKind } from '../../../../../engine/page/save.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
@@ -1270,7 +1268,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     look: () => ({ hour: getHour(), rain: march.rain, ...realmLook }),
   })
 
-  const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   const carSummon = createCarSummon({
     land: core,
     alive,
@@ -1281,15 +1278,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    loadFleetCar: async (id, paint, matte, respray) => {
-      // A mesh car (#584) comes from the release's cars folder (via cars.pack when packed, #1112), beside its mesh files; the page's copy is its voxel look.
-      const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
-      const url = releaseCars ? new URL(`${id}.json`, releaseCars) : valetAsset(`${id}.json`)
-      const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
-      if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
-      const record = await response.json() as Kept
-      return decodeKept(url.href, { ...record, modelId: id }, paint, matte, respray)
-    },
+    loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }
       const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })

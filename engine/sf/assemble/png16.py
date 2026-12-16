@@ -2,6 +2,7 @@
 # only 8 bits of a 16-bit colour PNG, so the assembler writes and reads these itself. Rows are written with the Up filter
 # (a smooth map's rows differ little, so they deflate well); the reader takes filters None and Up, the two this writer uses.
 import struct, zlib
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 SIG = b'\x89PNG\r\n\x1a\n'
@@ -9,15 +10,32 @@ SIG = b'\x89PNG\r\n\x1a\n'
 def is16(data):
     return len(data) >= 25 and data[:8] == SIG and data[12:16] == b'IHDR' and data[24] == 16
 
+def compress(raw, block=8 << 20):
+    """One zlib stream. Independent deflate blocks keep a 4K bake off one core."""
+    if len(raw) <= block:
+        return zlib.compress(raw, 1)
+    def encode(start):
+        stream = zlib.compressobj(1, wbits=-zlib.MAX_WBITS)
+        end = start + block
+        # Byte-align interior blocks. Only the last one sets BFINAL.
+        mode = zlib.Z_FINISH if end >= len(raw) else zlib.Z_SYNC_FLUSH
+        return stream.compress(raw[start:end]) + stream.flush(mode)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        chunks = pool.map(encode, range(0, len(raw), block))
+        return b''.join([zlib.compress(b'', 1)[:2], *chunks, struct.pack('>I', zlib.adler32(raw))])
+
 def write(a):
     """uint16 [H, W, 3] -> PNG bytes."""
     a = np.ascontiguousarray(a, '>u2'); H, W, C = a.shape
     if C != 3: raise ValueError('png16: RGB only')
     rows = a.reshape(H, W * 3).view(np.uint8).reshape(H, W * 6)
-    up = rows.copy(); up[1:] = rows[1:] - rows[:-1]   # uint8 wraps, as the Up filter does
-    raw = np.concatenate([np.full((H, 1), 2, np.uint8), up], 1).tobytes()
+    up = np.empty((H, W * 6 + 1), np.uint8)
+    up[:, 0] = 2
+    up[0, 1:] = rows[0]
+    np.subtract(rows[1:], rows[:-1], out=up[1:, 1:])  # uint8 wraps, as the Up filter does
+    raw = memoryview(up).cast('B')
     def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
-    return SIG + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 16, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b'')
+    return SIG + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 16, 2, 0, 0, 0)) + chunk(b'IDAT', compress(raw)) + chunk(b'IEND', b'')
 
 def _paeth(a, b, c):
     p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)

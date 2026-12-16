@@ -5,7 +5,7 @@ import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damag
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import { behind, STALL_MS } from './behind-loader.ts'
 import {
-  fleetLod2Info, fleetLod2Ready, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
+  fleetLod2Info, fleetLod2Ready, huskCandidate, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
   setHuskStreet, whenFleetLod2Ready,
 } from '../../../../../engine/page/husk-car.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
@@ -311,6 +311,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // on top and upgrade seamlessly to LOD0/LOD1 up close.
   const huskVariant = huskVariantFor(query, phone, budgetTier)
   const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant)
+  const candidate = huskCandidate(location.href)
+  if (candidate) {
+    const i = huskModels.findIndex(m => m.id === candidate.id)
+    if (i >= 0) huskModels.splice(i, 1)
+    huskModels.unshift({ id: candidate.id, pack: candidate.name, enabled: true })
+  }
   const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
   compat.attach({
     fleetLod2Ready,
@@ -377,7 +383,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         if (i > 0) await nextTurn()
         if (gpuSvc.gpuGeneration !== bootGen) return
         const packName = cfg.pack ?? cfg.id
-        const urls = huskPackUrls(packName, huskVariant, location.href)
+        const urls = candidate?.id === cfg.id ? [candidate.pack(huskVariant)] : huskPackUrls(packName, huskVariant, location.href)
         const mStarted = performance.now()
         try {
           const load = await hs.loadModel(cfg.id, urls)

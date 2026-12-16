@@ -10,6 +10,8 @@
 // (metallic, roughness, finish kind). Cars bind a `wheelId` in their manifest/pack (`WheelLook.wheelId`), decoupling
 // wheel art from car bodies and enabling wheel swapping across vehicles.
 
+import { huskCandidate } from './husk-candidate.ts'
+
 export const WHEEL_PACK_MAGIC = 'WHL1'
 export const WHEEL_PACK_VERSION = 1
 export const WHEEL_VERT_FLOATS = 15
@@ -250,6 +252,9 @@ export function decodeWheelPack(raw: ArrayBuffer | Uint8Array): DecodedWheelPack
 export function wheelPackUrls(wheelId: string, baseHref?: string): string[] {
   assertValidWheelId(wheelId)
   const file = `${wheelId}.bin`
+  // A starter can be preloaded before the garage asks for its core. Even
+  // the first request must read the candidate when its ID is already in use.
+  if (baseHref && huskCandidate(baseHref)?.wheel === wheelId) return [`/workbench/asset/wheels/${file}`]
   const urls: string[] = []
   const push = (u: string) => { if (!urls.includes(u)) urls.push(u) }
   // Prefer module-relative URL first: resolves to `/page/wheels/<id>.bin` in dev and `sf/wheels/<id>.bin` in built realms with zero 404s.

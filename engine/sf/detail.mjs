@@ -77,6 +77,11 @@ function unfilterPng(bytes) {
   const zero = new Uint8Array(stride)
   for (let y = 0; y < height; y++) {
     const from = y * (stride + 1), f = raw[from], o = y * stride, prev = y ? out.subarray(o - stride, o) : zero
+    if (f === 0) { out.set(raw.subarray(from + 1, from + 1 + stride), o); continue }
+    if (f === 2) { // the normal bake writes every row using the Up filter
+      for (let i = 0; i < stride; i++) out[o + i] = raw[from + 1 + i] + prev[i]
+      continue
+    }
     for (let i = 0; i < stride; i++) {
       const a = i >= bpp ? out[o + i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0
       out[o + i] = raw[from + 1 + i] + (f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? paeth(a, b, c) : 0)
@@ -87,7 +92,9 @@ function unfilterPng(bytes) {
 
 /** An RGB or RGBA PNG as { width, height, data } (RGBA, 8 bits: a 16-bit PNG's samples are rounded to 8). */
 export function readPng(bytes) {
-  const { width, height, depth, channels, raw } = unfilterPng(bytes), data = new Uint8Array(width * height * 4)
+  const { width, height, depth, channels, raw } = unfilterPng(bytes)
+  if (depth === 8 && channels === 4) return { width, height, data: raw }
+  const data = new Uint8Array(width * height * 4)
   for (let t = 0, o = 0; t < width * height; t++, o += 4) {
     for (let c = 0; c < 4; c++) {
       if (c >= channels) { data[o + c] = 255; continue }
@@ -112,7 +119,7 @@ export function readPng16(bytes) {
 }
 
 /** RGBA as a PNG, each row filtered the way that leaves it smallest. */
-export function writePng(width, height, data) {
+export function writePng(width, height, data, level = 9) {
   const stride = width * 4, raw = Buffer.alloc((stride + 1) * height), tries = [0, 1, 2, 3, 4].map(() => new Uint8Array(stride))
   for (let y = 0; y < height; y++) {
     const row = data.subarray(y * stride, (y + 1) * stride), up = y ? data.subarray((y - 1) * stride, y * stride) : null, sums = [0, 0, 0, 0, 0]
@@ -134,7 +141,7 @@ export function writePng(width, height, data) {
   }
   const head = Buffer.alloc(13)
   head.writeUInt32BE(width, 0); head.writeUInt32BE(height, 4); head[8] = 8; head[9] = 6
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))])
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(raw, { level })), chunk('IEND', Buffer.alloc(0))])
 }
 
 // ── The five views of a sheet ──

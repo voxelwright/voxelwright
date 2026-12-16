@@ -52,7 +52,7 @@ def judge(pred, ref, seen):
 def main():
     import cutlamps as CL, lampmask as LM, maskgate as MG
     body_p, car_p, mesh_dir, ref_dir, outp = sys.argv[1:6]
-    body, pt, nr, cls = MG.load_car(body_p, car_p)
+    body, pt, nr, cls = MG.load_car(body_p, car_p, sys.argv[6] if len(sys.argv) > 6 else None, mesh_dir)
     mv = CL.load_rgb(f'{mesh_dir}/rear.png'); H, W = mv.shape[:2]
     cam, reg, cand, iy, ix, H, W = MG.project_view(body, pt, nr, 'rear', mv)
     seen = np.zeros((H, W), bool); seen[iy, ix] = True; seen = ndi.binary_closing(seen, iterations=3)

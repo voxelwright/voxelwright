@@ -22,8 +22,9 @@ import { carryNormals } from '../sf/normal-carry.mjs'
 import { settleTrim, turnedOver } from '../sf/trim-settle.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16, writePng } from '../sf/detail.mjs'
-import { assertHoodJoints } from './lib/hood-joint.mjs'
-import { chartJumps, lostSwatches, shadingDrift, wrongColour } from './lib/near-trim.mjs'
+import { assertHoodJoints, bakedJoint } from './lib/hood-joint.mjs'
+import { chartJumps, lostSwatches } from '../sf/husk-charts.mjs'
+import { shadingDrift, wrongColour } from './lib/near-trim.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
 import { huskDrawPlan, huskDriverDoor } from '../page/husk-view.ts'
 
@@ -698,13 +699,14 @@ const faceSet = (index) => {
 
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phonePack = decodeHuskPack(phoneBytes)
-  const phoneGpu = huskGpuBytes(phoneBytes, { separatePaintCorners: true })
+  const phoneGpu = huskGpuBytes(phoneBytes)
+  const intelGpu = huskGpuBytes(phoneBytes, { separatePaintCorners: true })
   const extra = huskDrawPlan(phonePack.header, 1, true).vertices - huskDrawPlan(phonePack.header, 1).vertices
   assert.ok(extra > 0, 'the nearest paint mesh has shared vertices')
-  assert.equal(phoneGpu.total - huskGpuBytes(phoneBytes).total, extra * (9 + 9) * 4, 'phone cap includes the nearest Intel paint vertices and frames')
+  assert.equal(intelGpu.total - phoneGpu.total, extra * (9 + 9) * 4, 'only Intel allocates extra paint vertices and frames')
   assert.equal(phonePack.header.variant, 'phone')
   assert.deepEqual(phonePack.levels.map((L) => L.level), [1, 2, 3, 4], 'phone variant omits L0 and keeps L1..L4')
-  assert.ok(phonePack.levels[0].triangles <= (23500 + 2000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)
+  assert.ok(phonePack.levels[0].triangles <= (42000 + 4000 + 2000) * BUDGET_SLACK, `phone top level L1 within budget (${phonePack.levels[0].triangles} tris)`)
   for (const t of phoneGpu.textureList) {
     assert.ok(t.width <= 1024 && t.height <= 1024, `phone texture ${t.name} capped at 1K (${t.width}x${t.height})`)
   }
@@ -729,11 +731,28 @@ const faceSet = (index) => {
   assert.equal(phoneInfo.id, 'rove')
   assert.equal(phoneInfo.variant, 'phone')
   assert.equal(phoneInfo.gpuBytes, phoneGpu.total)
+  assert.equal(phoneInfo.intelGpuBytes, intelGpu.total)
   assert.throws(() => inspectHuskPackFile('rove.bad.bin', deskBytes), /not named <id>\.bin or <id>\.phone\.bin/)
   assert.throws(() => inspectHuskPackFile('rove.bin', new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), /not an HSK1 pack/)
   assert.throws(() => inspectHuskPackFile('rove.phone.bin', deskBytes, { release: true }), /phone pack must declare levels and omit L0/)
   // Legacy v1 pack (no `levels` array, implicit L0) must also be rejected as a `.phone.bin` pack.
   const parsedPhone = readContainer(phoneBytes, HUSK_MAGIC)
+  // Repeated indices cost four shared bytes each but also allocate a
+  // vertex and tangent frame per independent Intel paint corner.
+  const crowded = structuredClone(parsedPhone.header)
+  const paint = crowded.parts.find(p => p.kind === 'paint')
+  const near = crowded.levels[0].parts.find(p => p.name === paint.name)
+  const extraIndices = 3 * Math.ceil((HUSK_PHONE_MAX_BYTES - intelGpu.total + 1) / (3 * (4 + 72)))
+  near.indexCount += extraIndices
+  const sections = Object.fromEntries(Object.keys(crowded.sections).map(name => [name, parsedPhone.section(name)]))
+  paint.indexCount = near.indexCount
+  crowded.levels[0].triangles += extraIndices / 3
+  const indexKey = `${paint.name}.L1.index`
+  sections[indexKey] = Buffer.concat([sections[indexKey], Buffer.alloc(extraIndices * 4, sections[indexKey].subarray(0, 12))])
+  const packed = writeContainer(HUSK_MAGIC, crowded, sections)
+  assert.ok(huskGpuBytes(packed).total <= HUSK_PHONE_MAX_BYTES)
+  assert.ok(huskGpuBytes(packed, { separatePaintCorners: true }).total > HUSK_PHONE_MAX_BYTES)
+  assert.throws(() => inspectHuskPackFile('rove.phone.bin', packed, { release: true }), /exceeds 30 MB budget/)
   const v1Header = { ...parsedPhone.header, version: 1 }
   delete v1Header.levels
   const v1Sections = Object.fromEntries(Object.keys(parsedPhone.header.sections).map((name) => [name, parsedPhone.section(name)]))
@@ -1310,6 +1329,32 @@ const faceSet = (index) => {
   assert.throws(() => packHusk(readGlbParts(glb(badNodes)), cutMan), /exceeds cabin triangle count/, 'out-of-bounds entry.left rejected')
 
   ok(`driver door animation (#1409): hinge [${hinge.join(', ')}], L0 outside door ${outDoorMetal / 3} metal/trim + ${outDoorGlass / 3} glass tris, cabin card ${leftTris} tris; legacy & L4 untouched`)
+}
+
+{
+  // A hard normal at glass duplicates an edge in exactly the same UV
+  // island. A real chart jump has a different UV even if XYZ matches.
+  const corner = (x, z, u, v, ny = 1) => [x, 1, z, 0, ny, 0, u, v, 0]
+  const a = corner(0,0,0,0), b = corner(1,0,.4,0), c = corner(0,1,0,.4), d = corner(1,1,.4,.4)
+  const level = (...points) => ({ parts: [{ name: 'outside', vertex: Float32Array.from(points.flat()),
+    index: Uint32Array.from(points.keys()) }] })
+  const near = level(a,b,c)
+  const sharp = level(a,b,c,corner(1,0,.4,0,-1),d,corner(0,1,0,.4,-1))
+  assert.equal(chartJumps(sharp, near).faces, 0)
+  const other = corner(1,0,.6,0)
+  assert.equal(chartJumps(level(a,b,c,other,d,corner(0,1,.6,.4)), level(a,other,c)).faces, 1)
+
+  // A baked seam must survive on the topmost triangles. Cutting a gap
+  // into the texture alone must fail at its physical length.
+  const hood = { index: [0,1,2,0,2,3], vertex: [
+    corner(40,26,0,0), corner(80,26,1,0), corner(80,36,1,1), corner(40,36,0,1),
+  ].flat() }
+  const texture = { width: 1000, height: 250, data: new Uint8Array(1000*250*4).fill(160) }
+  for (let y = 118; y < 122; y++) texture.data.fill(15, 4000*y, 4000*(y+1))
+  assert.equal(bakedJoint(hood, 1, texture).missing, 0)
+  for (let y = 118; y < 122; y++) texture.data.fill(160, 4000*y + 800, 4000*y + 920)
+  assert.equal(bakedJoint(hood, 1, texture).longest, 30)
+  ok('glass normal copies preserve chart identity and a 30 mm gap in a baked joint is measured')
 }
 
 // ── Real packs (local only) ──

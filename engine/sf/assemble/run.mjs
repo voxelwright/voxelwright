@@ -1,8 +1,8 @@
 // The car assembler (#1001): runs the node list in nodes.json, from two faired meshes of one generated car to the game
 // car (car.glb with nodes outside, cabin and pane_*, car.json, and the gates). Each node is one program with its
-// arguments, inputs and outputs; the runner runs them in order, times each, and skips a node whose outputs are all newer
-// than its inputs, its program, the modules it uses and the run's arguments ({work}/args.json, rewritten only when they
-// change). A node that fails loses its outputs, so a rerun cannot take them for fresh; a gate that reports FAIL still
+// arguments, inputs and outputs; the runner runs ready nodes up to --jobs at once and skips a completed step with unchanged arguments and outputs newer
+// than its inputs and program dependencies. Invalidate the completion record before writing (a crash must not look like a cache hit).
+// A node that fails loses its outputs, so a rerun cannot take them for fresh; a gate that reports FAIL still
 // exits 0 and the run goes on.
 //
 //   uncut route (default without --glass, #1002): one sealed mesh with glass and no wheels, a key-colour mask map, wheels from the arches
@@ -11,19 +11,20 @@
 //   node engine/sf/assemble/run.mjs --body <glassless.glb> --glass <with-glass.glb> --views <dir> --length-mm <n> --out <dir>
 //        [--baseline <one-mesh.glb>] [--sheet-with-glass <dir> --sheet-no-glass <dir> --sheet-mesh-views <dir>] [--key-views <dir> --key-mesh-views <dir>] [--ref-views <dir>]
 //        [--from <node>] [--to <node>] [--only <node>[,<node>...]] [--force] [--list]
-//        [--route uncut|twomesh] [--reduce fast|blender] [--python <path>] [--blender <path>] [--badge <brand id | picture>] [--badge-place <json>]
+//        [--route uncut|twomesh] [--reduce fast|xatlas|blender] [--python <path>] [--blender <path>] [--badge <brand id | picture>] [--badge-place <json>]
 //
 // Python: --python, else VW_ASSEMBLE_PYTHON, else ~/.village/engine/assemble/venv/bin/python (open3d, scipy, numpy, Pillow;
 // see .agents/skills/car-assembler). Blender 4.2 LTS: --blender, else VW_BLENDER, else `blender` on PATH (the `reduce` node needs
 // it only with --reduce blender; the rest of Blender's nodes are pack and render). The fast reduce route calls this Node
 // for meshoptimizer and MikkTSpace (npm packages of engine/, installed by `npm --prefix engine ci`).
 // Times: {out}/times.json keeps each node's last milliseconds across runs, so a run split into groups still sums.
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { closeSync, renameSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { availableParallelism, homedir, totalmem } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { products, schedule } from './schedule.mjs'
 import { parseArgs } from 'node:util'
 import { assertValidWheelId, isValidWheelId } from '../../page/wheel-pack.ts'
 
@@ -169,8 +170,21 @@ const mtime = (p) => {
 /** Why a node must run, or null when every output is newer than everything it reads. */
 export function staleBecause(r, extra = []) {
   const outs = [...r.outputs, ...(r.stdout ? [r.stdout] : [])]
-  const missing = outs.find((p) => mtime(p) === null)
+  const missing = outs.find((p) => !statSync(p, { throwIfNoEntry: false })?.size)
   if (missing) return `no ${missing}`
+  if (r.name === 'wheelpack' || r.name === 'game') {
+    const file = r.name === 'wheelpack' ? outs[0] : r.inputs.find(p => basename(p) === 'wheel.json')
+    if (file) {
+      let meta
+      try { meta = JSON.parse(readFileSync(file, 'utf8')) } catch { return 'missing or unreadable wheel.json' }
+      if (meta?.ok) {
+        const path = join(dirname(file), 'wheel.bin')
+        if (!statSync(path, { throwIfNoEntry: false })?.size) return 'missing wheel.bin'
+        if (createHash('sha256').update(readFileSync(path)).digest('hex') !== meta.sha256) return 'changed wheel.bin'
+        if (r.name === 'wheelpack') outs.push(path)
+      }
+    }
+  }
   const oldest = Math.min(...outs.map(mtime))
   for (const p of [...r.inputs, ...r.deps, ...extra]) {
     const t = mtime(p)
@@ -197,18 +211,106 @@ const OPTIONS = {
   badge: { type: 'string', description: "optional, uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (else VW_BADGE; empty: no brand, the car passes through the badge node)" },
   'badge-place': { type: 'string', description: 'optional, uncut: a JSON file of badge placement overrides ({front|rear: {y_mm, z_mm, size_mm} or false})' },
   'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
-  reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
+  reduce: { type: 'string', description: 'fast (default), xatlas (uncut) or blender (twomesh)' },
   from: { type: 'string', description: 'start at this node' },
   to: { type: 'string', description: 'stop after this node' },
   only: { type: 'string', description: 'run only these nodes (comma-separated)' },
+  jobs: { type: 'string', description: 'maximum concurrent stages (1 for serial execution)' },
+  render: { type: 'string', description: 'cycles (standalone), packed (vehicle pass) or scene (whole workbench)' },
   force: { type: 'boolean', description: 'run the chosen nodes even when their outputs are fresh' },
   list: { type: 'boolean', description: 'print the nodes and exit' },
   python: { type: 'string', description: 'the venv Python (else VW_ASSEMBLE_PYTHON, else ~/.village/engine/assemble/venv/bin/python)' },
   blender: { type: 'string', description: 'Blender 4.2 LTS (else VW_BLENDER, else blender on PATH)' },
 }
 
-function main() {
+function writeJson(path, value) {
+  const tmp = `${path}.${process.pid}.part`
+  writeFileSync(tmp, JSON.stringify(value, null, 1) + '\n')
+  renameSync(tmp, path)
+}
+
+// Share the expensive committed ray scenes. An inherited pipe releases
+// consumers of the first product while the child is still working. When
+// the second step needs another input (the final UVs), the scheduler grants
+// it via stdin. Both halves are invalidated if either fails.
+export function jointStage(first, second, args, work, env, signal, waitForInput = false) {
+  const { promise: ready, resolve, reject } = Promise.withResolvers()
+  const input = waitForInput ? Promise.withResolvers() : null
+  const combined = { ...first, cmd: [...first.cmd, ...args], outputs: [...first.outputs, ...second.outputs] }
+  const done = runStage(combined, work, env, signal, () => {
+    const missing = first.outputs.find(p => !statSync(p, { throwIfNoEntry: false })?.size)
+    if (missing) reject(new Error(first.name + ' signalled before writing ' + missing))
+    else resolve()
+  }, input?.promise)
+  done.then(resolve, reject)
+  return { ready, done, resume: input?.resolve }
+}
+
+export async function runStage(r, work, env, signal, checkpoint = null, input = null) {
+  signal.throwIfAborted()
+  const outputs = products(r)
+  const log = join(work, 'logs', `${r.name}.log`)
+  for (const p of outputs) {
+    mkdirSync(dirname(p), { recursive: true })
+    rmSync(p, { force: true })
+  }
+  const logFd = openSync(log, 'w')
+  let outFd = logFd
+  try {
+    if (r.stdout) outFd = openSync(r.stdout, 'w')
+    const cmd = process.platform === 'win32' ? r.cmd : ['nice', ...r.cmd]
+    await new Promise((resolve, reject) => {
+      // A Python stage may itself run Node. Stop the whole group on a failed sibling or cancellation.
+      const detached = process.platform !== 'win32'
+      const stdio = [input ? 'pipe' : 'ignore', outFd, logFd]
+      if (checkpoint) stdio.push('pipe')
+      const child = spawn(cmd[0], cmd.slice(1), { cwd: work, detached, env: { ...env, ...r.env }, stdio })
+      if (input) {
+        // Cancellation may already have closed the child's read end. Its
+        // exit code and the output checks below determine success.
+        child.stdin.on('error', () => {})
+        input.then(() => child.stdin.end('R'))
+      }
+      if (checkpoint) child.stdio[3]?.once('data', data => {
+        if (data.toString() === 'R') checkpoint()
+      })
+      let killTimer
+      const kill = (sig) => {
+        if (detached && child.pid) {
+          try { process.kill(-child.pid, sig); return } catch {}
+        }
+        child.kill(sig)
+      }
+      const stop = () => {
+        kill('SIGTERM')
+        killTimer = setTimeout(() => kill('SIGKILL'), 3000)
+      }
+      signal.addEventListener('abort', stop, { once: true })
+      child.once('error', reject)
+      child.once('close', (code, sig) => {
+        clearTimeout(killTimer)
+        signal.removeEventListener('abort', stop)
+        if (code === 0) resolve()
+        else reject(new Error(`exit ${code ?? sig}`))
+      })
+    })
+    signal.throwIfAborted()
+    const missing = outputs.filter((p) => !statSync(p, { throwIfNoEntry: false })?.size)
+    if (missing.length) throw new Error('missing or empty ' + missing.join(', '))
+  } catch (error) {
+    for (const p of outputs) rmSync(p, { force: true })
+    const last = readFileSync(log, 'utf8').trim().split('\n').pop()
+    throw new Error(`node ${r.name} failed (${error.message}); its outputs are removed. Log: ${log}${last ? '\n  last line: ' + last : ''}`)
+  } finally {
+    if (outFd !== logFd) closeSync(outFd)
+    closeSync(logFd)
+  }
+}
+
+async function main() {
   const { values: o } = parseArgs({ options: OPTIONS, strict: true })
+  const jobs = Number(o.jobs ?? Math.min(4, Math.max(1, Math.floor(Math.min(availableParallelism() / 4, totalmem() / (4 * 1024 ** 3))))))
+  if (o.render && !['cycles', 'packed', 'scene'].includes(o.render)) throw new Error('--render requires cycles, packed or scene')
   const list = loadList()
   const faults = listFaults(list)
   if (faults.length) throw new Error(`nodes.json does not hold:\n  ${faults.join('\n  ')}`)
@@ -226,10 +328,10 @@ function main() {
   if (sheet.length && sheet.length < 3) throw new Error('--sheet-with-glass, --sheet-no-glass and --sheet-mesh-views go together')
   if (route === 'twomesh' && !o['key-views'] !== !o['key-mesh-views']) throw new Error('--key-views and --key-mesh-views go together')
   const lengthMm = Number(o['length-mm'])
-  if (!(lengthMm > 0)) throw new Error(`--length-mm ${o['length-mm']} is not a length`)
+  if (!(lengthMm > 0 && Number.isFinite(lengthMm))) throw new Error(`--length-mm ${o['length-mm']} is not a length`)
   const out = resolve(o.out), work = join(out, 'work'), gates = join(out, 'gates')
   const reduce = o.reduce ?? 'fast'
-  const choices = list.nodes.find((n) => n.name === 'reduce')?.choices ?? {}
+  const choices = routeNodes(list, route).find((n) => n.name === 'reduce')?.choices ?? {}
   if (!(reduce in choices)) throw new Error(`--reduce ${reduce} is none of ${Object.keys(choices).join(', ')}`)
   const GENERIC_OUT = new Set(['out', 'output', 'dist', 'build', 'car', 'work'])
   const toSlug = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 64)
@@ -256,6 +358,11 @@ function main() {
     if (!existsSync(p)) throw new Error(`--${k} ${p} does not exist`)
     vals[camel(k)] = p
   }
+  if (o.render && o.render !== 'cycles') {
+    if (route !== 'uncut') throw new Error('packed and scene renderers require the uncut route')
+    vals.game = true
+    vals.scene = o.render === 'scene'
+  }
   if (route === 'uncut') vals.keyMeshViews ??= vals.views   // the views the body was made from are the views --views names
   // #1373: the factory hands the job's brand over in VW_BADGE; only the uncut route has the badge node, so another route skips it.
   const badge = resolveBadge(o.badge ?? (route === 'uncut' ? process.env.VW_BADGE : '') ?? '')
@@ -274,7 +381,7 @@ function main() {
   }
   for (const d of [work, gates, join(work, 'logs')]) mkdirSync(d, { recursive: true })
 
-  // The run's arguments, rewritten only when they change, so a changed length or mesh reruns every node.
+  // Keep the command's inputs for inspection. Per-node keys below avoid rerunning unrelated branches.
   const argsPath = join(work, 'args.json')
   const argsText = JSON.stringify({ ...vals, here: undefined, tools }, null, 1) + '\n'
   if (!existsSync(argsPath) || readFileSync(argsPath, 'utf8') !== argsText) writeFileSync(argsPath, argsText)
@@ -287,49 +394,80 @@ function main() {
 
   const timesPath = join(out, 'times.json')
   const times = existsSync(timesPath) ? JSON.parse(readFileSync(timesPath, 'utf8')) : {}
-  const env = { ...process.env, CAR_MM: String(lengthMm), VW_NODE: process.execPath }   // VW_NODE: the Node the Python stages call (meshoptimizer, MikkTSpace)
-  const nice = process.platform === 'win32' ? [] : ['nice']
+  // BLAS otherwise launches one thread per logical CPU for each tiny dot product.
+  const env = { ...process.env, CAR_MM: String(lengthMm), VW_NODE: process.execPath, OPENBLAS_NUM_THREADS: '1', MKL_NUM_THREADS: '1' }
   const t0 = Date.now()
-  let ran = 0, skipped = 0
-  for (const [i, node] of nodes.entries()) {
-    if (i < from || i > to || (only && !only.has(node.name))) continue
+  const tasks = nodes.flatMap((node, i) => {
+    if (i < from || i > to || (only && !only.has(node.name)) || (node.name === 'render' && vals.game)) return []
     const r = resolveNode(node, vals, tools)
-    if (!r) { console.log(`  ${node.name.padEnd(12)} off       (needs --${node.when.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`); continue }
-    const prevMs = times[node.name]?.ms
-    const overBudget = node.budgetS != null && prevMs != null && prevMs > node.budgetS * 1000
-    const why = o.force ? 'forced' : overBudget ? `previous run ${(prevMs / 1000).toFixed(1)} s exceeded ${node.budgetS} s budget` : staleBecause(r, [argsPath])
-    if (!why) { skipped++; console.log(`  ${node.name.padEnd(12)} fresh`); continue }
-    if (node.name === 'manifest') {   // what manifest reads as seconds per stage: the nodes' last times, taken now
-      writeFileSync(join(work, 'stages.json'), JSON.stringify(Object.fromEntries(Object.entries(times).map(([k, v]) => [`${k}_ms`, v.ms]))) + '\n')
-    }
-    for (const p of [...r.outputs, ...(r.stdout ? [r.stdout] : [])]) mkdirSync(dirname(p), { recursive: true })
-    const log = join(work, 'logs', `${node.name}.log`), logFd = openSync(log, 'w')
-    const outFd = r.stdout ? openSync(r.stdout, 'w') : logFd
-    const s = Date.now()
-    const res = spawnSync(nice[0] ?? r.cmd[0], [...nice.slice(1), ...(nice.length ? r.cmd : r.cmd.slice(1))], { cwd: work, env: { ...env, ...r.env }, stdio: ['ignore', outFd, logFd] })
-    if (outFd !== logFd) closeSync(outFd)
-    closeSync(logFd)
-    const ms = Date.now() - s
-    if (res.status !== 0) {
-      for (const p of [...r.outputs, ...(r.stdout ? [r.stdout] : [])]) rmSync(p, { force: true })
-      const last = readFileSync(log, 'utf8').trim().split('\n').pop()   // a stage that stops on purpose (#1002) ends its log with the reason
-      throw new Error(`node ${node.name} failed (${res.error?.message ?? `exit ${res.status ?? res.signal}`}) after ${ms} ms; its outputs are removed. Log: ${log}${last ? `\n  last line: ${last}` : ''}`)
-    }
-    const missing = r.outputs.filter((p) => !existsSync(p))
-    if (missing.length) throw new Error(`node ${node.name} exited 0 but did not write ${missing.join(', ')}. Log: ${log}`)
-    times[node.name] = { ms, at: new Date().toISOString() }
-    writeFileSync(timesPath, JSON.stringify(times, null, 1) + '\n')
-    ran++
-    console.log(`  ${node.name.padEnd(12)} ${String(ms).padStart(7)} ms   (${why})`)
+    return r ? [r] : []
+  })
+  const selected = new Set(tasks.map((r) => r.name))
+  const budgets = new Map(nodes.map((node) => [node.name, node.budgetS]))
+  const abort = new AbortController()
+  const stop = () => abort.abort(new Error('assembly interrupted'))
+  process.once('SIGTERM', stop)
+  process.once('SIGINT', stop)
+  const canShare = jobs > 1 && route === 'uncut' && process.platform !== 'win32' && selected.has('pack')
+  const normals = canShare && reduce === 'fast' && tasks.find(r => r.name === 'normals')
+  const mask = canShare && jobs >= 3 && tasks.find(r => r.name === 'lampmask')
+  // The consumer must never be scheduled before its shared producer, even
+  // for a partial run where the colour layout happens to be fresh.
+  const after = new Map()
+  if (mask && selected.has('wells')) after.set(mask, tasks.find(r => r.name === 'wells'))
+  const shared = new Map()
+  let ran = 0, skipped = 0
+  try {
+    await schedule(tasks, jobs, async (r, signal) => {
+      const key = createHash('sha256').update(JSON.stringify({ r, lengthMm, node: process.execPath })).digest('hex')
+      const prev = times[r.name], budget = budgets.get(r.name)
+      const why = shared.has(r) ? 'shared source' : o.force ? 'forced' : prev?.key !== key ? 'new or changed step'
+        : budget && prev.ms > budget * 1000 ? 'previous run over budget' : staleBecause(r)
+      if (!why) { skipped++; console.log('  ' + r.name.padEnd(12) + ' fresh'); return }
+      delete times[r.name]
+      if (normals && r.name === 'reduce') delete times.normals
+      if (mask && r.name === 'wells') delete times.lampmask
+      writeJson(timesPath, times)
+      if (r.name === 'manifest') writeJson(join(work, 'stages.json'), Object.fromEntries(Object.entries(times).map(([k, v]) => [k + '_ms', v.ms])))
+      const start = Date.now()
+      let ms
+      if (normals && r.name === 'reduce') {
+        const task = jointStage(r, normals, ['--join-normals', normals.outputs[0]], work, env, signal)
+        shared.set(normals, task)
+        await task.ready
+      } else if (mask && r.name === 'wells') {
+        const args = ['--register', ...mask.cmd.slice(mask.cmd.indexOf(mask.program) + 1)]
+        const task = jointStage(r, mask, args, work, env, signal, true)
+        shared.set(mask, task)
+        await task.ready
+      } else if (shared.has(r)) {
+        const task = shared.get(r)
+        task.resume?.()
+        await task.done
+        if (r === normals) {
+          // Baking began as soon as the vertex frames were available.
+          ms = Math.round(1000 * JSON.parse(readFileSync(r.outputs[1], 'utf8')).seconds)
+          if (!Number.isFinite(ms) || ms < 0) throw new Error('Missing normal bake timing')
+        }
+      } else await runStage(r, work, env, signal)
+      ms ??= Date.now() - start
+      times[r.name] = { ms, at: new Date().toISOString(), key }
+      writeJson(timesPath, times)
+      ran++
+      console.log('  ' + r.name.padEnd(12) + ' ' + String(ms).padStart(7) + ' ms   (' + why + ')')
+    }, abort.signal, after)
+  } finally {
+    await Promise.allSettled([...shared.values()].map(t => t.done))
+    process.off('SIGTERM', stop)
+    process.off('SIGINT', stop)
   }
-  const selected = new Set(nodes.filter((node, i) => !(i < from || i > to || (only && !only.has(node.name)))).map((n) => n.name))
-  const total = Object.values(times).reduce((a, t) => a + t.ms, 0)
+  const total = tasks.reduce((a, r) => a + times[r.name].ms, 0)
   const over = budgetFaults(list, route, times, selected)
   if (over.length) throw new Error(`over budget (the car is built; the stage is too slow):\n  ${over.join('\n  ')}`)
-  console.log(`ran ${ran}, skipped ${skipped} in ${Date.now() - t0} ms; last full times sum to ${total} ms (${timesPath})`)
+  console.log(`ran ${ran}, skipped ${skipped} in ${Date.now() - t0} ms; selected stage times sum to ${total} ms (${timesPath})`)
   console.log(`car: ${join(out, 'car.glb')}  manifest: ${join(out, 'car.json')}  gates: ${join(out, 'gate.json')}, ${join(out, 'wheelgate.json')}, ${gates}/`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { main() } catch (e) { console.error(e.message); process.exit(1) }
+  try { await main() } catch (e) { console.error(e.message); process.exit(1) }
 }

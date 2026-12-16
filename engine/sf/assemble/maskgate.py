@@ -23,6 +23,7 @@ import cutlamps as CL
 import glbw
 import lampmask as LM
 import lampgate
+import projection
 
 IOU_FLOOR, MIN_KEY_PX = 0.85, 400
 # Glass-edge quality bounds (#961), derived from a 4.6 m car on a 1024 px outside atlas (~7 mm/texel) viewed at a
@@ -61,22 +62,28 @@ def read_outside_base(car_p):
     return np.asarray(Image.open(io.BytesIO(B[o:o + bv['byteLength']])).convert('RGB'), dtype=np.float32) / 255.0
 
 
-def load_car_atlas(body_p, car_p):
+def load_car_atlas(body_p, car_p, cache=None, mesh_dir=None, key_dir=None):
     """The body, outside texels, class bools, mask RGBA8 array, covered-triangle id map, outside part, and has_panes flag."""
-    mm = float(os.environ['CAR_MM']); body = CL.Body(CL.read_glb(body_p)[0], mm)
     parts = CL.read_glb(car_p)
     out = [p for p in parts if p['name'] == 'outside'][0]
     has_panes = any(p['name'].startswith('pane_') for p in parts)
     rgba = lampgate.read_outside_and_mask(car_p)[3]
     if rgba is None: raise SystemExit('car.glb carries no mask map')
+    size = rgba.shape[0]
+    body = projection.load(cache, body_p, out, size, mesh_dir, key_dir) if cache else None
+    if body is None:
+        body = CL.Body(CL.read_glb(body_p)[0], float(os.environ['CAR_MM']), geometry_only=True)
+        ids = LM.raster_ids(out['uv'], out['idx'], size)
+    else:
+        ids = body.ids
     P = (out['pos'] - body.c0) * body.MM; N = out['nrm'] / np.maximum(np.linalg.norm(out['nrm'], axis=1, keepdims=True), 1e-12)
-    size = rgba.shape[0]; ids = LM.raster_ids(out['uv'], out['idx'], size); yy, xx, tri, pt, nr = LM.texel_points(P, N, out['uv'], out['idx'], ids, size)
+    yy, xx, tri, pt, nr = LM.texel_points(P, N, out['uv'], out['idx'], ids, size)
     return body, pt, nr, {c: rgba[yy, xx, k] > 127 for k, c in enumerate(LM.CLASSES)}, rgba, ids, out, has_panes
 
 
-def load_car(body_p, car_p):
+def load_car(body_p, car_p, cache=None, mesh_dir=None):
     """The body and the car's outside texels with the mask map's classes: (body, texel points pt, normals nr, {class: texel bool})."""
-    return load_car_atlas(body_p, car_p)[:4]
+    return load_car_atlas(body_p, car_p, cache, mesh_dir)[:4]
 
 
 def glass_edge_quality(glass_u8, covered, speck_interior_max_px=SPECK_INTERIOR_MAX_PX, speck_border_max_px=SPECK_BORDER_MAX_PX):
@@ -239,16 +246,17 @@ def judge_edge_quality(q, render_q=None):
 def project_view(body, pt, nr, v, mv):
     """One mesh view's frame: (cam, registration report, candidate texel ids, their pixels iy, ix, H, W). Texels the view sees square, as maskgate.measure reads them."""
     H, W = mv.shape[:2]
-    cam, reg = CL.register_view(body, v, mv)
+    cached = getattr(body, 'views', {}).get(v)
+    cam, reg = cached[:2] if cached else CL.register_view(body, v, mv)
     u, w = cam.proj(pt); wt = np.clip((nr @ cam.t - LM.MIN_GRAZE) / 0.3, 0, 1)
     inside = (u > 1) & (u < W - 2) & (w > 1) & (w < H - 2); cand = np.where(inside & (wt > 0.3))[0]
-    O, D = cam.rays(u[cand], w[cand]); th = CL.cast(body.scn, O, D)['t_hit'] - CL.FAR; cand = cand[np.abs(th + pt[cand] @ cam.t) < LM.VIS_MM]
+    cand = cand[cached[3][cand]] if cached else LM.visible(body.scn, cam, u, w, pt, cand)
     iy, ix = np.clip(w[cand].astype(int), 0, H - 1), np.clip(u[cand].astype(int), 0, W - 1)
     return cam, reg, cand, iy, ix, H, W
 
 
-def measure(body_p, car_p, key_dir, mesh_dir):
-    body, pt, nr, cls, rgba, ids, out, has_panes = load_car_atlas(body_p, car_p)
+def measure(body_p, car_p, key_dir, mesh_dir, cache=None):
+    body, pt, nr, cls, rgba, ids, out, has_panes = load_car_atlas(body_p, car_p, cache, mesh_dir, key_dir)
     if has_panes:
         glass_px = int(((rgba[..., 0] > 0) & (ids > 0)).sum())
         ok = glass_px == 0
@@ -261,7 +269,7 @@ def measure(body_p, car_p, key_dir, mesh_dir):
         cam, reg, cand, iy, ix, H, W = project_view(body, pt, nr, v, mv)
         cams[v] = (cam, H, W)
         kr = np.asarray(Image.fromarray(k8).resize((W, H), Image.Resampling.LANCZOS)).astype(np.float32) / 255.0
-        q, fit = CL.fit_frame(mv, kr)
+        q = body.views[v][2] if hasattr(body, 'views') else CL.fit_frame(mv, kr)[0]
         key = {c: CL.warp_frame(q, np.asarray(Image.fromarray(LM.key_mask(k8, LM.KEYS[c]).astype(np.float32), 'F').resize((W, H), Image.Resampling.BILINEAR)), (H, W)) > 0.5 for c in LM.CLASSES}
         pxmm = px_per_mm_inverse(cam)
         seen = np.zeros((H, W), bool); seen[iy, ix] = True; seen = ndi.binary_closing(seen, iterations=3)
@@ -288,7 +296,7 @@ def measure(body_p, car_p, key_dir, mesh_dir):
 
 def main():
     body_p, car_p, key_dir, mesh_dir, outp = sys.argv[1:6]
-    views, edge_q = measure(body_p, car_p, key_dir, mesh_dir)
+    views, edge_q = measure(body_p, car_p, key_dir, mesh_dir, sys.argv[6] if len(sys.argv) > 6 else None)
     if edge_q.get('has_panes'):
         res = {'has_panes': True, 'edge_quality': edge_q, 'PASS': bool(edge_q['PASS']), 'why': edge_q['why']}
         json.dump(res, open(outp, 'w'), indent=1); print(json.dumps(res)); return

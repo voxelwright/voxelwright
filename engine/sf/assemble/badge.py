@@ -27,8 +27,8 @@
 # drops as a chrome wall to the badge's back, then as a dark plinth to RAY_PAST behind the body under each outline point.
 #
 # Maps (ATLAS px; the icon in the top-left ICON_PX square, a chrome patch and a plinth patch in the bottom row):
-# - colour: the icon's colour; metal where the icon is light and not saturated (silver, grey, gold strokes: metallic 1, roughness
-#   METAL's G, the colour as F0), enamel where it is dark or saturated (a black face, red and blue arcs: metallic 0, glossy, coated).
+# - colour: satin metallic ink for light, unsaturated strokes and solid chrome around the raised edge.
+#   Otherwise the flat face reflects the black background and disappears against the grille. Dark or saturated strokes stay enamel.
 # - material: R (paint mask) 0 everywhere, so a respray never paints the badge; G roughness, B metallic, A coat 255.
 #
 # Placement, per end: on the centreline at the height of that end's lamps in the mask map (0.55 of its height without them), searched
@@ -55,6 +55,7 @@ EDGE_STEP_MM, FILL_STEP_MM = 0.75, 7.0
 SEARCH_MM, STEP_MM, MAX_GAP_MM, PITCH_MAX_DEG, RAY_PAST = 220.0, 5.0, 35.0, 20.0, 1.5
 SIZE_SHARE, SIZE_MM, MIN_MM = 0.064, (100.0, 140.0), 70.0
 METAL = (0, 64, 255, 255); ENAMEL = (0, 31, 0, 255); PLINTH = (0, 115, 0, 255)   # material texels: roughness 0.25, 0.12, 0.45
+SATIN = (0, 108, 77, 255)
 CHROME_F0, PLINTH_RGB = (0.80, 0.80, 0.82), (0.025, 0.025, 0.028)                  # linear
 
 
@@ -210,7 +211,12 @@ class Icon:
     def __init__(self, alpha, size, up=4):
         a = ndi.zoom(alpha, up, order=1); inside = a > 0.5; self.N = a.shape[0]; self.size = size; self.px = size / self.N
         d = np.where(inside, ndi.distance_transform_edt(inside) - 0.5, -(ndi.distance_transform_edt(~inside) - 0.5))
-        self.d = ndi.gaussian_filter(d, 1.0) * self.px
+        self.d = ndi.gaussian_filter(d, 2.0) * self.px
+        # A thin stroke can be narrower than two bevels. Where its opposing
+        # slopes meet, press a small lip into the outline so the face still
+        # rolls out at the tip. Broad faces and straight edges stay in place.
+        ridge = self.d - ndi.gaussian_filter(self.d, 1.25 / self.px)
+        self.d += np.clip((ridge - 0.1) * 1.6, 0, 1) * 0.62
         gy, gx = np.gradient(self.d, self.px); self.ga, self.gb = gx, -gy
     def xy(self, a, b): return (a / self.size + 0.5) * self.N, (0.5 - b / self.size) * self.N
     def sdf(self, a, b): x, y = self.xy(a, b); return bilinear(self.d, x, y)
@@ -340,7 +346,10 @@ def maps(alpha, colour):
     li = lin(rgb); lum = li @ np.array([0.2126, 0.7152, 0.0722]); sat = rgb.max(-1) - rgb.min(-1)
     metal = (lum > 0.18) & (sat < 0.55)
     col = np.zeros((ATLAS, ATLAS, 3)); mat = np.zeros((ATLAS, ATLAS, 4), np.uint8); mat[:] = PLINTH
-    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.maximum(li, 0.04), li); mat[:ICON_PX, :ICON_PX] = np.where(metal[..., None], METAL, ENAMEL)
+    # Bright metal ink must remain visible when the flat emblem reflects a
+    # dark garage, without lifting the black enamel of the icon itself.
+    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.clip(li * 1.5, .04, 1), li)
+    mat[:ICON_PX, :ICON_PX] = np.where(metal[..., None], SATIN, ENAMEL)
     x0, y0, x1, y1 = CHROME_PATCH; col[y0:y1, x0:x1] = CHROME_F0; mat[y0:y1, x0:x1] = METAL
     x0, y0, x1, y1 = PLINTH_PATCH; col[y0:y1, x0:x1] = PLINTH_RGB; mat[y0:y1, x0:x1] = PLINTH
     return np.round(srgb(col) * 255).astype(np.uint8), mat, np.repeat(mat[..., 3:4], 3, 2), float(metal[inside].mean())
@@ -453,7 +462,9 @@ def main(argv):
     J2, B2 = add_part(J, B, 'badge', np.vstack(Vs), np.vstack(Ns), np.vstack(UVs), np.vstack(Fs), png(colour8, 'RGB'), png(mat8, 'RGBA'), png(coat8, 'RGB'))
     glbw.save(dst, J2, B2, {})
     rep.update(present=True, part='badge', why='badge on ' + ' and '.join(sites), triangles=int(sum(len(f) for f in Fs)), atlas_px=ATLAS, metal_share=round(metal_share, 2),
-               values=dict(paint=0, metal=dict(roughness=round(METAL[1] / 255, 3), metallic=1), enamel=dict(roughness=round(ENAMEL[1] / 255, 3), metallic=0),
+               values=dict(paint=0, metal=dict(roughness=round(METAL[1] / 255, 3), metallic=1),
+                           satin=dict(roughness=round(SATIN[1] / 255, 3), metallic=round(SATIN[2] / 255, 3)),
+                           enamel=dict(roughness=round(ENAMEL[1] / 255, 3), metallic=0),
                            wall_mm=WALL_MM, round_mm=ROUND_MM, bevel_mm=BEVEL_MM), seconds=round(time.time() - t0, 2))
     write(); print(json.dumps({k: rep[k] for k in ('present', 'why', 'triangles', 'seconds')}))
 

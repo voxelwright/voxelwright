@@ -383,6 +383,10 @@ export interface CoreBrowserExports {
  * `--browser` builds).
  */
 export interface CoreOfflineExports {
+  // car_normals.rs
+  car_normals_room(w: number, h: number, nv: number, nt: number, mv: number, mt: number): number
+  car_normals_buffer(slot: number): number
+  car_normals_solve(): number
   // ffi/bake.rs
   bake_verts_room(floats: number): number
   bake_indices_room(count: number): number

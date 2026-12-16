@@ -11,6 +11,7 @@ import type { Foot, Motor, WheelLook } from './living.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
+import { GI_ENV_BRDF_WGSL } from './gi/sample.ts'
 import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile } from './wheel-carve.ts'
 import { getCachedWheelPack, isValidWheelId, loadWheelPack, onWheelPackLoaded, type DecodedWheelPack, type WheelPackLodData } from './wheel-pack.ts'
@@ -71,6 +72,7 @@ ${LIGHT}
 ${SKY_IRRADIANCE_WGSL}
 ${NIGHT_SURFACE_WGSL}
 ${HUSK_PBR_WGSL}
+${GI_ENV_BRDF_WGSL}
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -480,7 +482,10 @@ fn evalFs(in: Out) -> vec4f {
   }
 
   let iblDiff = coatTransDiff * (1.0 - baseF) * (1.0 - metal) * albedo * fill;
-  let iblBaseSpec = coatTransSpec * baseF * envBase;
+  // A rough tyre loses much of the lobe to masking. Fresnel alone
+  // would give its sidewall the full reflection of a polished wheel.
+  let reflected = giSpecEnvBrdf(f0, rough, nv) * select(1.0, 0.28, charred);
+  let iblBaseSpec = coatTransSpec * reflected * envBase;
   let iblCoatSpec = coatV * envCoat;
   var col = (directDiff + directBaseSpec + directCoat + iblDiff + iblBaseSpec + iblCoatSpec) * exposure;
 

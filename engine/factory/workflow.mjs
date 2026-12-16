@@ -15,7 +15,7 @@ export const REPO = resolve(HERE, '../..')
 export const BASE_DIR = join(HERE, 'workflows')
 
 export const KINDS = Object.freeze({
-  image: { providers: ['fal', 'import'], slot: 'remote' },
+  image: { providers: ['agy', 'fal', 'import'], slot: 'remote' },
   mesh: { providers: ['fal', 'import'], slot: 'remote' },
   program: { providers: ['local'], slot: 'light' },
 })
@@ -23,9 +23,10 @@ export const TOOLS = ['node', 'python', 'blender']
 export const SLOTS = ['remote', 'heavy', 'light']
 /** What an overlay may change on a node; everything else is the base's. */
 export const EDITABLE = Object.freeze(['prompt', 'provider', 'model', 'params', 'enabled'])
-/** fal models a node can name, with what one call costs in US dollars (fal's model pages, December 2026). */
+/** Model catalogue. A subscription uses quota and incurs no fal charge. */
 export const MODELS = Object.freeze({
   image: {
+    'nano-banana-3': { provider: 'agy', label: 'Nano Banana 3', cost: () => 0 },
     'fal-ai/nano-banana-pro/edit': { label: 'Nano Banana Pro edit', needsImages: true, cost: (p) => (p?.resolution === '4K' ? 0.30 : 0.15) },
     'fal-ai/nano-banana-pro': { label: 'Nano Banana Pro', needsImages: false, cost: (p) => (p?.resolution === '4K' ? 0.30 : 0.15) },
     'fal-ai/nano-banana-2/edit': { label: 'Nano Banana 2 edit', needsImages: true, cost: (p) => ({ '0.5K': 0.06, '2K': 0.12, '4K': 0.16 })[p?.resolution] ?? 0.08 },
@@ -95,7 +96,7 @@ export function workflowFaults(wf, exists = (p) => existsSync(join(REPO, p))) {
     if (node.slot && !SLOTS.includes(node.slot)) faults.push(`${at}: slot ${node.slot} is none of ${SLOTS.join(', ')}`)
     if (node.kind === 'image') {
       if (typeof node.prompt !== 'string' || !node.prompt.trim()) faults.push(`${at}: no prompt`)
-      if (node.provider === 'fal' && !MODELS.image[node.model]) faults.push(`${at}: model ${node.model} is none of ${Object.keys(MODELS.image).join(', ')}`)
+      if (node.provider !== 'import' && (!Object.hasOwn(MODELS.image, node.model) || (MODELS.image[node.model].provider ?? 'fal') !== node.provider)) faults.push(`${at}: model ${node.model} cannot run on ${provider}`)
       if (node.provider === 'fal' && MODELS.image[node.model]?.needsImages && !(node.images ?? []).length) faults.push(`${at}: ${node.model} edits images but the node gives none`)
       if (!node.out?.image) faults.push(`${at}: an image node writes out.image`)
     } else if (node.kind === 'mesh') {
@@ -148,6 +149,14 @@ function applyChange(node, change) {
   if (!change) return node
   const out = { ...node }
   for (const [k, v] of Object.entries(change)) out[k] = k === 'params' ? { ...(node.params ?? {}), ...v } : v
+  if (node.kind === 'image') {
+    // Old forks could name a fal model alone when fal was the base. Keep their original selection.
+    if (change.model && !change.provider && node.provider !== 'import') out.provider = MODELS.image[change.model]?.provider ?? 'fal'
+    if (change.provider && !change.model && change.provider !== node.provider) {
+      if (change.provider === 'agy') out.model = 'nano-banana-3'
+      if (change.provider === 'fal' && out.model === 'nano-banana-3') out.model = node.images?.length ? 'fal-ai/nano-banana-pro/edit' : 'fal-ai/nano-banana-pro'
+    }
+  }
   return out
 }
 
@@ -198,10 +207,11 @@ export function resolveWorkflow(id, version, readOverlay, baseDir = BASE_DIR) {
 /** What one run of a resolved workflow costs on fal, from each step's model and settings. Steps that run only
  *  sometimes (a badge for a new brand) are listed apart; steps that take a dropped-in file cost nothing here. */
 export function estimate(wf) {
-  const out = { paid: 0, total: 0, sometimes: [], dropIn: 0 }
+  const out = { paid: 0, total: 0, sometimes: [], dropIn: 0, subscription: 0 }
   for (const n of wf.nodes) {
     if (n.kind === 'program' || n.enabled === false) continue
-    if (n.provider !== 'fal') { out.dropIn++; continue }
+    if (n.provider === 'agy') { if (!n.when) out.subscription++; continue }
+    if (n.provider === 'import') { out.dropIn++; continue }
     const cost = MODELS[n.kind]?.[n.model]?.cost(n.params ?? {}) ?? 0
     if (n.when) out.sometimes.push({ id: n.id, label: n.label, when: n.when, cost })
     else { out.paid++; out.total += cost }

@@ -356,6 +356,8 @@ let checks = [
   ['heavy-queue', 'node', ['test/heavy-queue.mjs'], false],
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
   ['oracle-level-wheels', 'node', ['test/oracle-level-wheels.mjs'], false],
+  ['source-fair', 'node', ['test/lib/source-fair.mjs'], false],
+  ['car-panels', 'node', ['--test', 'sf/assemble/reduce_panels_test.mjs'], false, here, { noCore: true }],
   ['husk-pack', 'node', ['test/husk-pack.mjs'], false],
   ['car-assembler-nodes', 'node', ['test/car-assembler.mjs', '--no-python'], false, here, { noCore: true }],
   ['car-assembler', 'node', ['test/car-assembler.mjs'], false, here, { noCore: true, ciSkip: 'needs assembler Python venv (~/.village/engine/assemble/venv)' }],

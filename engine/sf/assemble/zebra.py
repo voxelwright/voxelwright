@@ -27,6 +27,7 @@ import numpy as np, open3d as o3d
 from scipy import ndimage, sparse
 from PIL import Image
 import glbx, frames
+from concurrent.futures import ThreadPoolExecutor
 
 LIMIT_EDGE_MM_P95 = float(os.environ.get('ZEBRA_LIMIT_EDGE_MM_P95', '15'))
 CAR_MM = float(os.environ['CAR_MM']); FRONT = os.environ.get('FRONT', 'x>0')   # the default front end when no --wells is given
@@ -64,8 +65,8 @@ def sample(img, uv, bilinear=True):
 def _body_parts(parts):
     return [p for p in parts if not any(s in p['name'].lower() for s in ('wheel', 'cabin', 'cylinder'))]
 
-def load(path, control, use_nmap):
-    parts = _body_parts(glbx.read(path))
+def load(path, control, use_nmap, *, colours=True):
+    parts = _body_parts(glbx.read(path, normal_maps=use_nmap and not control, colours=colours))
     for p in parts:
         if 'nrm' not in p or control: smooth_normals(p, 1000 if control else 0)
         if not use_nmap: p['nmap'] = None
@@ -115,9 +116,9 @@ def moments_fit(mask, vals, h):
     ok = mask & (sup >= 0.25 * (2 * h + 1) ** 2)
     if not ok.any(): return out, ok
     Ao = A[ok] + np.eye(6) * 1e-6
-    for c in range(vals.shape[-1]):
-        rhs = np.stack([corr(m * vals[..., c], a, b) for a, b in ex], -1)[ok]
-        out[ok, c] = np.linalg.solve(Ao, rhs[..., None])[:, 0, 0]
+    rhs = np.stack([np.stack([corr(m * vals[..., c], a, b)[ok] for a, b in ex], -1)
+                    for c in range(vals.shape[-1])], -1)
+    out[ok] = np.linalg.solve(Ao, rhs)[:, 0, :]
     return out, ok
 
 def scene_of(parts, wheels, lo, hi, MM, front):
@@ -128,7 +129,7 @@ def scene_of(parts, wheels, lo, hi, MM, front):
     for tp, ti in tyre: scene.add_triangles(o3d.core.Tensor(tp.astype(np.float32)), o3d.core.Tensor(ti.astype(np.uint32)))
     return scene, tyre
 
-def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
+def shade(parts, scene, tyre, eye, D, bilinear_colour=False, *, glass_only=False):
     """Cast one view's rays and shade every hit as the game does: the interpolated vertex normal, turned by the normal map in the
     vertex tangent frame, flipped only on geometric back-faces (matching @builtin(front_facing)). Returns per-pixel N (shading normal),
     C (base colour), G (glass part), P (hit point), valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture
@@ -137,12 +138,19 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
     rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
     bu = hit['primitive_uvs'].numpy(); valid = np.isfinite(th)
-    N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); G = np.zeros(H * W, bool); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
-    Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
+    G = np.zeros(H * W, bool)
+    if not glass_only:
+        N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
+        Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
     for k, p in enumerate(parts):
         sel = valid & (gidh == k)
         if not sel.any(): continue
         tri = p['idx'][prim[sel]]; b1 = bu[sel, 0:1]; b2 = bu[sel, 1:2]; b0 = 1 - b1 - b2
+        if 'uv' in p:
+            uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
+        if p['glass']: G[sel] = True
+        elif 'uv' in p and p.get('mask') is not None: G[sel] = sample(p['mask'], uv, False)[:, 0] >= 0.5
+        if glass_only: continue
         n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
         n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         # Double-sided back-face flip follows the triangle's geometric winding (matching @builtin(front_facing) in
@@ -151,7 +159,6 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
         fn = np.cross(p['pos'][tri[:, 1]] - p['pos'][tri[:, 0]], p['pos'][tri[:, 2]] - p['pos'][tri[:, 0]])
         flip = (fn * Dv[sel]).sum(1) > 0
         if 'uv' in p:
-            uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
             C[sel] = sample(p['col'], uv, bilinear_colour) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
             if p.get('nmap') is not None:   # oracle-glb.ts: T, B and N interpolated as they are (not re-orthonormalised), then normalised
                 I = lambda a: a[tri[:, 0]] * b0 + a[tri[:, 1]] * b1 + a[tri[:, 2]] * b2
@@ -159,8 +166,7 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
                 n = I(p['tan']) * tn[:, 0:1] + I(p['bit']) * tn[:, 1:2] + I(p['nrm']) * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         else: C[sel] = p['colf'][:3]
         n[flip] *= -1; N[sel] = n
-        if p['glass']: G[sel] = True
-        elif 'uv' in p and p.get('mask') is not None: G[sel] = sample(p['mask'], uv, False)[:, 0] >= 0.5
+    if glass_only: return G.reshape(H, W)
     for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
         sel = valid & (gidh == len(parts) + k)
         if not sel.any(): continue
@@ -169,7 +175,7 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
     return dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), P=P.reshape(H, W, 3),
                 valid=valid.reshape(H, W), D=D, T=T.reshape(H, W))
 
-def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None, frame_of=None, glass_from=None):
+def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None, frame_of=None, glass_from=None, glass_model=None):
     t0 = time.time(); os.makedirs(out, exist_ok=True); front = json.load(open(wells))['front_is'] if wells else FRONT
     if front not in ('x>0', 'x<0'): raise ValueError(f'zebra: front {front!r} is neither x>0 nor x<0')
     parts = load(path, control, use_nmap)
@@ -177,25 +183,41 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     # car) are seen along the same rays and crease.py can compare them pixel by pixel.
     allp = np.concatenate([p['pos'] for p in (_body_parts(glbx.read(frame_of, images=False)) if frame_of else parts)]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
     scene, tyre = scene_of(parts, wheels, lo, hi, MM, front)
-    VW = views_of(lo, hi, front); per = {}
-    for vname in views: per[vname] = shade(parts, scene, tyre, *rays(*VW[vname]))
-    # Borrowed glass mask (--glass-from): apply BEFORE dominant paint colour and paint mask so glass never votes as paint on dark cars.
-    if glass_from:
-        for vname, v in per.items(): v['G'] = v['valid'] & np.load(f'{glass_from}-{vname}.npz')['glass'].astype(bool)
+    VW = views_of(lo, hi, front)
+    # The final car's glass never votes as paint on the source. Trace only its classification
+    # with the same cameras, tyres and visibility as reflection, so neither gate waits for the other.
+    if glass_model:
+        car = load(glass_model, False, False, colours=False)
+        cp = np.concatenate([p['pos'] for p in car])
+        c0, c1 = cp.min(0), cp.max(0)
+        cv = views_of(c0, c1, front)
+        cs, ct = scene_of(car, wheels, c0, c1, CAR_MM / (c1 - c0)[0], front)
+    def trace(name):
+        v = shade(parts, scene, tyre, *rays(*VW[name]))
+        if glass_model: v['G'] = v['valid'] & shade(car, cs, ct, *rays(*cv[name]), glass_only=True)
+        elif glass_from: v['G'] = v['valid'] & np.load(f'{glass_from}-{name}.npz')['glass'].astype(bool)
+        return name, v
+    # The first query commits each scene. Subsequent reads may run concurrently.
+    for sc in ([scene, cs] if glass_model else [scene]):
+        sc.cast_rays(o3d.core.Tensor(np.array([[0, 0, 1, 0, 0, -1]], np.float32)))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        per = dict(pool.map(trace, views))
+    borrowed = bool(glass_model or glass_from)
     # dominant body colour over all views (non-glass, non-tyre hits)
     cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
-    paint_col = cols[key == mode].mean(0); has_glass = bool(glass_from) or any(p['glass'] or p.get('mask') is not None for p in parts)
+    paint_col = cols[key == mode].mean(0); has_glass = borrowed or any(p['glass'] or p.get('mask') is not None for p in parts)
     res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'front_is': front, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
-           'glass_source': 'from' if glass_from else ('pane' if any(p['glass'] for p in parts) else ('mask' if has_glass else 'heuristic')),
+           'glass_source': 'from' if borrowed else ('pane' if any(p['glass'] for p in parts) else ('mask' if has_glass else 'heuristic')),
            'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
     up = np.array([0, 1.0, 0])
-    for vname, v in per.items():
+    def measure(item):
+        vname, v = item
         H, W, N, C, P, valid = v['H'], v['W'], v['N'], v['C'], v['P'], v['valid']
         step = np.linalg.norm(np.diff(P, axis=1), axis=-1) * MM; mmpx = float(np.nanmedian(step))
         # depth jumps: neighbour more than 4 px footprints away in 3D
         jump = np.zeros((H, W), bool)
-        dx = np.linalg.norm(P[:, 1:] - P[:, :-1], axis=-1) * MM; dy = np.linalg.norm(P[1:] - P[:-1], axis=-1) * MM
+        dx = step; dy = np.linalg.norm(P[1:] - P[:-1], axis=-1) * MM
         bx = ~(dx < 4 * mmpx); by = ~(dy < 4 * mmpx)
         jump[:, 1:] |= bx; jump[:, :-1] |= bx; jump[1:] |= by; jump[:-1] |= by; jump &= valid
         k = max(1, int(round(CREASE_MM / mmpx)))
@@ -203,10 +225,10 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
         for sh in ((0, k), (k, 0)):
             a = N[:H - sh[0], :W - sh[1]]; b = N[sh[0]:, sh[1]:]; c = (a * b).sum(-1) < cc
             crease[:H - sh[0], :W - sh[1]] |= c; crease[sh[0]:, sh[1]:] |= c
-        lum = C.mean(-1); chroma = C.max(-1) - C.min(-1); hgt = (P[..., 1] - lo[1]) / (hi - lo)[1]
         paint = valid & ~v['G'] & ~v['T'] & (np.linalg.norm(C - paint_col, axis=-1) < 0.15)
         if has_glass: glass = valid & v['G']
         else:
+            lum = C.mean(-1); chroma = C.max(-1) - C.min(-1); hgt = (P[..., 1] - lo[1]) / (hi - lo)[1]
             g0 = valid & ~v['T'] & (lum < 0.55) & ~paint & (chroma < 0.12) & (hgt > 0.5) & (np.abs((N * up).sum(-1)) < 0.9)
             lab, nl = ndimage.label(g0); area = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1)) * (mmpx ** 2) / 1e6
             glass = np.isin(lab, 1 + np.nonzero(area >= 0.04)[0])
@@ -249,12 +271,14 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
             vis = region & valid
             zeb[vis] = np.where(stripe[vis, None], 0.95, 0.04) * np.where(meas[vis, None], 1.0, 0.55) + np.where(meas[vis, None], 0, 0.2)
             heat[meas] = ang[meas]; measured_all |= meas
-        res['views'][vname] = vout
-        np.savez_compressed(f'{out}/n-{tag}-{vname}.npz', N=N.astype(np.float16), paint=paint, glass=glass, valid=valid, mmpx=mmpx)  # for crease.py / sourceref
+        np.savez(f'{out}/n-{tag}-{vname}.npz', N=N.astype(np.float16), paint=paint, glass=glass, valid=valid, mmpx=mmpx)  # for crease.py / sourceref
         Image.fromarray((np.clip(zeb, 0, 1) * 255).astype(np.uint8)).save(f'{out}/zebra-{tag}-{vname}.png')
         hm = np.clip(heat / 2.0, 0, 1); hv = np.stack([hm, 1 - np.abs(hm - 0.5) * 2, 1 - hm], -1) * measured_all[..., None]
         hv[~measured_all & valid] = 0.2
         Image.fromarray((hv * 255).astype(np.uint8)).save(f'{out}/wobble-{tag}-{vname}.png')
+        return vname, vout
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        res['views'] = dict(pool.map(measure, per.items()))
     fails = [(vn, rn) for vn, vv in res['views'].items() for rn in ('paint', 'glass')
              if vv[rn]['measured_m2'] >= 0.05 and vv[rn]['edge_mm_p95'] is not None and vv[rn]['edge_mm_p95'] > LIMIT_EDGE_MM_P95]
     res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
@@ -267,4 +291,5 @@ if __name__ == '__main__':
     wp = a[a.index('--wheels') + 1] if '--wheels' in a else None; wl = a[a.index('--wells') + 1] if '--wells' in a else None
     fo = a[a.index('--frame-of') + 1] if '--frame-of' in a else None
     gf = a[a.index('--glass-from') + 1] if '--glass-from' in a else None
-    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp, wells=wl, frame_of=fo, glass_from=gf)
+    gm = a[a.index('--glass-model') + 1] if '--glass-model' in a else None
+    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp, wells=wl, frame_of=fo, glass_from=gf, glass_model=gm)

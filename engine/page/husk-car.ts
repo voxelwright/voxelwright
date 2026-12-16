@@ -19,6 +19,8 @@ import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { HiZSnapshot } from './hiz-cull.ts'
 import type { FleetArchetypeId, FleetLod2ReadyInfo } from './fleet-lod2.ts'
+import { isValidName } from './husk-candidate.ts'
+export { huskCandidate } from './husk-candidate.ts'
 import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
 
 export type { FleetArchetypeId, FleetLod2ReadyInfo }
@@ -550,9 +552,6 @@ export function resetFleetLod2Ready(): void {
   fleetReadyInfo = null
   if (!fleetReadyResolve) fleetReadyPromise = null
 }
-
-const VALID_MODEL_NAME = /^[a-z0-9_-]{1,80}$/i
-const isValidName = (name: string) => VALID_MODEL_NAME.test(name) && name !== '0' && name !== 'false'
 
 /** The single-model switch: `?huskCar=<name>` names one pack and street model; absent, empty, `0` or `false` is off. */
 export function huskCarParam(query: Pick<URLSearchParams, 'get'>): string | null {

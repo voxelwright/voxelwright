@@ -15,6 +15,7 @@ Strictly zero real-world vehicle or wheel brand names in wheel IDs, filenames, o
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -32,6 +33,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from wheelview import outline as wheelview_outline  # noqa: E402
+import wheel_trace  # noqa: E402
 
 
 def backdrop_mask(img_rgb: np.ndarray, tol: float = 26.0) -> np.ndarray:
@@ -71,6 +73,8 @@ CLEARCOAT_ALLOY = 7
 # Caliper angular span matching `engine/page/wheels.ts` (`CALIPER_A_RAD`, `CALIPER_B_RAD`).
 CALIPER_A_RAD = 2.34
 CALIPER_B_RAD = 3.16
+# A caliper runs about 3 mm off the spokes and the barrel on a tight production wheel.
+MIN_CALIPER_GAP_MM = 3.0
 
 WHEEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -626,8 +630,34 @@ def analyze_wheel_reference(
         coat = 0.30 if satin else 0.88
         side_met, side_rgh = met * 0.8, rgh + 0.06
 
+    # Measure diffuse colours in the folded crop. Use the middle of the
+    # sidewall, avoiding the lip, lettering and outside background. At the
+    # spoke roots reject deep holes and the specular peak. A style override
+    # keeps the authored finish, independent of the original photograph.
+    wall = fold_lum[(r_frac > rim_share + (1-rim_share)*.35) & (r_frac < .94)]
+    tyre_luma = float(np.median(wall))
+    rubber = float(np.clip(srgb_to_linear(tyre_luma)*.23, .0025, .014))
+    metal_luma = float(np.percentile(in_lum, 70))
+    if not style_override:
+        limits = (.14, .70) if style in ("two-tone-machined", "silver-alloy") else (.015, .14)
+        # The bright spoke sample already includes the studio reflection.
+        # Graphite gets a satin finish. The machined shader adds a second
+        # polished highlight which is only present on bright alloy.
+        target = float(np.clip(srgb_to_linear(metal_luma) * (.43 if style == 'graphite-alloy' else 1.), *limits))
+        gain = target / float(rgb_luma(np.array(base_col)))
+        def corrected(col):
+            return [round(float(v), 5) for v in np.clip(np.array(col) * gain, .004, .94)]
+        base_col, side_col = corrected(base_col), corrected(side_col)
+        if style != "gloss-black-polished-lip":
+            lip_col = corrected(lip_col)
+        if style == 'graphite-alloy':
+            top_kind = side_kind = lip_kind = PLAIN
+            rgh, side_rgh = .34, .40
+
     return {
         "rim_share": round(rim_share, 4),
+        "rubber": rubber,
+        "reference": dict(sidewall=round(tyre_luma, 4), spoke=round(metal_luma, 4)),
         "rim_share_clamped": rim_share_clamped,
         "spoke_count": int(spoke_count),
         "style": style,
@@ -638,6 +668,7 @@ def analyze_wheel_reference(
         "lettering": True,
         "caliper": [round(c, 4) for c in caliper_rgb_lin],
         "caliper_vivid": caliper_vivid,
+        "caliper_angles": cal_angle_mask,
         "cap": [round(c, 4) for c in cap_lin],
         "finish": {
             "color": base_col,
@@ -842,6 +873,51 @@ class MeshBuilder:
         }
 
 
+def _skin_arm(
+    mb: MeshBuilder,
+    pts: list[tuple[tuple[float, float, float], ...]],
+    sides: list[tuple[float, float]],
+    top_col: tuple[float, float, float],
+    side_col: tuple[float, float, float],
+    top_kind: int,
+    side_kind: int,
+    top_met: float,
+    top_rgh: float,
+    side_met: float,
+    side_rgh: float,
+) -> None:
+    """Skin an arm's six-point sections. `sides[k]` is the left unit vector of the piece from section k to k + 1."""
+    for k, (lx, ly) in enumerate(sides):
+        rx, ry = -lx, -ly
+        a = pts[k]
+        b = pts[k + 1]
+        # 1. Crisp top machined/painted face (top_kind)
+        mb.add_quad_flat(
+            a[2], a[3], b[3], b[2], top_col,
+            out_hint=(0.0, 0.0, 1.0), met=top_met, rgh=top_rgh, kind=top_kind, along=0.85,
+        )
+        # 2. Left 45-deg machined chamfer bevel
+        mb.add_quad_flat(
+            a[1], a[2], b[2], b[1], top_col,
+            out_hint=(lx * 0.72, ly * 0.72, 0.70), met=top_met, rgh=max(0.14, top_rgh * 0.90), kind=top_kind, along=0.72,
+        )
+        # 3. Right 45-deg machined chamfer bevel
+        mb.add_quad_flat(
+            a[3], a[4], b[4], b[3], top_col,
+            out_hint=(rx * 0.72, ry * 0.72, 0.70), met=top_met, rgh=max(0.14, top_rgh * 0.90), kind=top_kind, along=0.72,
+        )
+        # 4. Left deep structural flank wall (side_kind)
+        mb.add_quad_flat(
+            a[0], a[1], b[1], b[0], side_col,
+            out_hint=(lx, ly, 0.08), met=side_met, rgh=side_rgh, kind=side_kind, along=0.45,
+        )
+        # 5. Right deep structural flank wall (side_kind)
+        mb.add_quad_flat(
+            a[4], a[5], b[5], b[4], side_col,
+            out_hint=(rx, ry, 0.08), met=side_met, rgh=side_rgh, kind=side_kind, along=0.45,
+        )
+
+
 def _add_cad_spoke_arm(
     mb: MeshBuilder,
     *,
@@ -895,7 +971,7 @@ def _add_cad_spoke_arm(
         dish_t = 1.0 - (1.0 - u) ** 1.35
         zf = z_hub + (z_rim - z_hub) * dish_t
         zb = zf - bevel_depth
-        z_rear = min(z_back, zf - 0.14)
+        z_rear = min(z_back, zf - 0.10)
 
         pts.append((
             (cx + lx * hw_back, cy + ly * hw_back, z_rear),
@@ -906,34 +982,52 @@ def _add_cad_spoke_arm(
             (cx + rx * hw_back, cy + ry * hw_back, z_rear),
         ))
 
-    for k in range(rad_steps):
-        a = pts[k]
-        b = pts[k + 1]
-        # 1. Crisp top machined/painted face (top_kind)
-        mb.add_quad_flat(
-            a[2], a[3], b[3], b[2], top_col,
-            out_hint=(0.0, 0.0, 1.0), met=top_met, rgh=top_rgh, kind=top_kind, along=0.85,
-        )
-        # 2. Left 45-deg machined chamfer bevel
-        mb.add_quad_flat(
-            a[1], a[2], b[2], b[1], top_col,
-            out_hint=(lx * 0.72, ly * 0.72, 0.70), met=top_met, rgh=max(0.14, top_rgh * 0.90), kind=top_kind, along=0.72,
-        )
-        # 3. Right 45-deg machined chamfer bevel
-        mb.add_quad_flat(
-            a[3], a[4], b[4], b[3], top_col,
-            out_hint=(rx * 0.72, ry * 0.72, 0.70), met=top_met, rgh=max(0.14, top_rgh * 0.90), kind=top_kind, along=0.72,
-        )
-        # 4. Left deep structural flank wall (side_kind)
-        mb.add_quad_flat(
-            a[0], a[1], b[1], b[0], side_col,
-            out_hint=(lx, ly, 0.08), met=side_met, rgh=side_rgh, kind=side_kind, along=0.45,
-        )
-        # 5. Right deep structural flank wall (side_kind)
-        mb.add_quad_flat(
-            a[4], a[5], b[5], b[4], side_col,
-            out_hint=(rx, ry, 0.08), met=side_met, rgh=side_rgh, kind=side_kind, along=0.45,
-        )
+    _skin_arm(mb, pts, [(lx, ly)] * rad_steps, top_col, side_col, top_kind, side_kind, top_met, top_rgh, side_met, side_rgh)
+
+
+def _add_traced_arm(
+    mb: MeshBuilder,
+    path: list[tuple[float, float, float]],
+    turn: float,
+    *,
+    face,
+    z_back: float,
+    lift: float,
+    step: float,
+    skin: tuple,
+    bevel_frac: float = 0.30,
+    bevel_depth: float = 0.022,
+) -> None:
+    """One spoke along a traced `(radius, angle, half width)` line, closed at both ends. `face(r)` is the wheel face's height."""
+    xy = [(r * math.cos(a + turn), r * math.sin(a + turn), w) for r, a, w in path]
+    fine = [xy[0]]
+    for p, q in zip(xy, xy[1:]):
+        n = max(1, round(math.hypot(q[0] - p[0], q[1] - p[1]) / step)) if step else 1
+        fine += [tuple(p[i] + (q[i] - p[i]) * k / n for i in range(3)) for k in range(1, n + 1)]
+    lefts = []
+    for p, q in zip(fine, fine[1:]):
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        d = max(1e-9, math.hypot(dx, dy))
+        lefts.append((-dy / d, dx / d))
+    pts = []
+    for k, (x, y, hw) in enumerate(fine):
+        a, b = lefts[max(0, k - 1)], lefts[min(k, len(lefts) - 1)]
+        mx, my = a[0] + b[0], a[1] + b[1]
+        d = max(1e-9, math.hypot(mx, my))
+        mx, my = mx / d, my / d
+        # A mitred corner keeps the arm's width on both pieces.
+        hw = hw / max(0.6, mx * a[0] + my * a[1])
+        top, back = hw * (1.0 - bevel_frac), hw * 1.12
+        zf = face(math.hypot(x, y)) + lift
+        zb, zr = zf - bevel_depth, min(z_back, zf - 0.05)
+        pts.append(tuple((x + mx * s, y + my * s, z) for s, z in ((back, zr), (hw, zb), (top, zf), (-top, zf), (-hw, zb), (-back, zr))))
+    _skin_arm(mb, pts, lefts, *skin)
+    top_col, side_col, _, side_kind, _, _, side_met, side_rgh = skin
+    for sec, (lx, ly), s in ((pts[0], lefts[0], 1.0), (pts[-1], lefts[-1], -1.0)):
+        # The direction out of the end: back along the arm at its start, on along it at its finish.
+        hint = (-ly * s, lx * s, 0.0)
+        for quad in ((sec[0], sec[1], sec[4], sec[5]), (sec[1], sec[2], sec[3], sec[4])):
+            mb.add_quad_flat(*quad, side_col, out_hint=hint, met=side_met, rgh=side_rgh, kind=side_kind, along=0.45)
 
 
 def _add_hex_lug(
@@ -1032,6 +1126,76 @@ def _add_sculpted_caliper(
         mb.add_quad_flat(r[1], r[4], r[3], r[2], col, out_hint=hint, spins=0.0, met=0.14, rgh=0.18, kind=PLAIN, along=0.6)
 
 
+def traced_paths(arms: list[dict], r_hub: float, r_rim: float) -> list[tuple[list[tuple[float, float, float]], bool]]:
+    """The traced arms run on to the rim seat and, where nothing joins them, to the hub: straight, along their own last piece."""
+    def on(p: tuple, q: tuple, r: float) -> tuple:
+        (x0, y0), (x1, y1) = [(a[0] * math.cos(a[1]), a[0] * math.sin(a[1])) for a in (p, q)]
+        dx, dy = x1 - x0, y1 - y0
+        a, b, c = dx * dx + dy * dy, x1 * dx + y1 * dy, x1 * x1 + y1 * y1 - r * r
+        root = b * b - a * c
+        # A line that misses the hub circle ends at its nearest point to the centre.
+        t = (-b + (math.sqrt(root) if r > q[0] else -math.sqrt(root))) / a if root > 0 else -b / a
+        x, y = x1 + dx * max(0.0, t), y1 + dy * max(0.0, t)
+        return (math.hypot(x, y), q[1] + math.remainder(math.atan2(y, x) - q[1], 2 * math.pi), q[2])
+
+    out = []
+    for arm in arms:
+        path = [(r, a, float(np.clip(w, 0.017, 0.075))) for r, a, w in arm["path"]]
+        if len(path) > 1 and not arm["stem"]:
+            path = [on(path[1], path[0], r_rim), *path]
+        if arm["open"]:
+            path = [*path, on(path[-2], path[-1], r_hub)]
+        # The last pixel or two before a join turns sharply; a piece shorter than the spoke is wide bends the arm for nothing.
+        kept = [path[0]]
+        for k, p in enumerate(path[1:], 1):
+            gap = math.hypot(p[0] * math.cos(p[1]) - kept[-1][0] * math.cos(kept[-1][1]), p[0] * math.sin(p[1]) - kept[-1][0] * math.sin(kept[-1][1]))
+            if gap >= 0.035:
+                kept.append(p)
+            elif k == len(path) - 1 and len(kept) > 1:
+                kept[-1] = p
+        if len(kept) > 1:
+            out.append((kept, arm["stem"]))
+    return out
+
+
+def parametric_arms(analysis: dict) -> list[dict]:
+    """The parametric face as `wheel_trace` draws one, to score both against the photograph."""
+    arch, r = analysis["arch"], analysis["rim_share"]
+    return [{"path": [(r * 0.94, s * arch["theta_rim"], arch["w_rim"] * r * 0.65), (r * 0.26, s * arch["theta_hub"], arch["w_hub"] * r * 0.55)]}
+            for s in ((1.0,) if arch["arms"] == 1 else (-1.0, 1.0))]
+
+
+def wheel_clearance(lod: dict, wheels: dict | None) -> dict:
+    """Gaps between the still caliper and everything that turns, off the built mesh: the share of the tyre radius (and width) and, with the
+    car's `wheels.json`, millimetres on its smallest wheel."""
+    v = lod["vertices"].reshape(-1, VERT_FLOATS)
+    tri = lod["indices"].reshape(-1, 3).astype(np.int64)
+    r, z, spins = np.hypot(v[:, 0], v[:, 1]), v[:, 2], v[:, 9] > 0.5
+    # The caliper is the still part that is not the flat dust shield.
+    still = ~spins & (r > 0.05) & (np.abs(v[:, 5]) < 0.999)
+    still |= ~spins & (z > v[~spins, 2].min() + 0.15)
+    rubber = np.isin(np.round(v[:, 13]), (TREAD, SIDEWALL, PLAIN_RUBBER))
+    lo, hi, top, bottom = r[still].min(), r[still].max(), z[still].max(), z[still].min()
+    turn = spins[tri].all(1)
+    # Sample the turning faces, not only their corners: a long spoke face crosses the caliper between its ends.
+    w = np.array([(i, j, 6 - i - j) for i in range(7) for j in range(7 - i)]) / 6.0
+    p = np.einsum("sk,tkc->tsc", w, v[tri[turn]][:, :, :3]).reshape(-1, 3)
+    pr, pz = np.hypot(p[:, 0], p[:, 1]), p[:, 2]
+    over = (pr > lo) & (pr < hi) & (pz > 0.5 * (top + bottom) + 0.02)
+    outside = (pr >= hi) & (pz > bottom) & (pz < top)
+    # A negative gap is how far the spokes cut into the caliper.
+    out = {"spoke_gap_width": float(pz[over].min() - top) if over.any() else 1.0, "barrel_gap_radius": float(pr[outside].min() - hi) if outside.any() else 1.0,
+           "rim_proud_width": float(z[~rubber].max() - z[rubber].max())}
+    if not wheels:
+        return {k: round(x, 4) for k, x in out.items()}
+    sizes = [(w_["default"]["radius_mm"], w_["default"]["width_mm"]) for w_ in wheels["wheels"].values()]
+    radius, width = min(s[0] for s in sizes), min(s[1] for s in sizes)
+    mm = {"spoke_gap_mm": round(out["spoke_gap_width"] * width, 1), "barrel_gap_mm": round(out["barrel_gap_radius"] * radius, 1),
+          "rim_proud_mm": round(out["rim_proud_width"] * width, 1), "disc_mm": round(2 * float(r[np.round(v[:, 13]) == ROTOR].max()) * radius)}
+    mm["ok"] = mm["spoke_gap_mm"] >= MIN_CALIPER_GAP_MM and mm["barrel_gap_mm"] >= MIN_CALIPER_GAP_MM and mm["rim_proud_mm"] <= 0
+    return mm
+
+
 def build_wheel_lod(analysis: dict, lod: int) -> dict:
     """Build one outward-CCW indexed LOD (`0`, `1`, or `2`) from parametric wheel analysis."""
     mb = MeshBuilder()
@@ -1055,12 +1219,14 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
     tread_kind = TREAD if analysis["tread"] == "block" else TREAD
     shoulder = float(analysis["shoulder"])
 
-    rubber = (0.044, 0.045, 0.049)
-    rubber_tread = (0.038, 0.039, 0.042)
-    barrel_dark = (0.032, 0.034, 0.038)
-    rotor_col = (0.64, 0.66, 0.70)
-    rotor_hat_col = (0.14, 0.15, 0.17)
-    lug_nut_col = (0.84, 0.86, 0.90)
+    shade = analysis.get('rubber', .013)
+    rubber = (shade, shade*1.025, shade*1.08)
+    rubber_tread = tuple(v*.77 for v in rubber)
+    barrel_dark = (0.012, 0.013, 0.015)
+    # The disc sits in the shade of the arch and spokes.
+    rotor_col = (0.068, 0.071, 0.075)
+    rotor_hat_col = (0.047, 0.05, 0.055)
+    lug_nut_col = (0.30, 0.31, 0.33)
 
     if lod == 2:
         # Ultra-light distant LOD (<= 120 tris, <= 80 verts) preserving wheel color & silhouette.
@@ -1096,7 +1262,7 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
         (r_sh, z_sw * 0.96, 0.42, 0.91, 0.85),
         (0.985, z_cr * 1.08, 0.78, 0.62, 1.00),
     ]
-    mb.add_lathe_strip(sw_out, segs, rubber, met=0.0, rgh=0.76, kind=SIDEWALL)
+    mb.add_lathe_strip(sw_out, segs, rubber, met=0.0, rgh=0.86, kind=SIDEWALL)
 
     # Contact patch tread crown
     tread_prof = [
@@ -1106,7 +1272,7 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
         (1.000, -z_cr * 0.70, 0.99, -0.10, 0.80),
         (0.985, -z_cr * 1.08, 0.78, -0.62, 1.00),
     ]
-    mb.add_lathe_strip(tread_prof, segs, rubber_tread, met=0.0, rgh=0.84, kind=tread_kind)
+    mb.add_lathe_strip(tread_prof, segs, rubber_tread, met=0.0, rgh=0.93, kind=tread_kind)
 
     # Inner sidewall
     sw_in = [
@@ -1147,7 +1313,10 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
     # 3. Ventilated Brake Rotor + Raised Hub Hat + Sculpted 3D Brake Caliper.
     z_rotor = half_w * (-0.08 if is_polished_lip else 0.06)
     r_rotor_out = r_lip_in * 0.88
-    r_hat = r_lip_in * 0.44
+    if analysis.get("rotor"):
+        # The disc as the photograph's windows show it (wheel_trace.rotor_edge).
+        r_rotor_out = float(np.clip(analysis["rotor"], r_lip_in * 0.60, r_lip_in * 0.90))
+    r_hat = min(r_lip_in * 0.44, r_rotor_out * 0.50)
     # Rotor friction ring (ROTOR kind gives concentric machined steel sheen + thermal braking glow)
     mb.add_disc(r_hat, r_rotor_out, z_rotor, 1.0, segs, rotor_col, spins=1.0, glow=1.0, met=0.90, rgh=0.26, kind=ROTOR, along_in=0.15, along_out=1.0)
     # Rotor outer vented edge ring
@@ -1243,7 +1412,21 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
         hw_hub_lin = float(np.clip(arch["w_hub"] * r_lip_in * 0.64 * scale_n, 0.025 * scale_n, 0.046 * scale_n))
         hw_rim_lin = float(np.clip(arch["w_rim"] * r_lip_in * 0.72 * scale_n, 0.022 * scale_n, 0.042 * scale_n))
 
-    for k in range(n_spokes):
+    traced = analysis.get("traced") or []
+    if traced:
+        skin = (top_col, side_col, top_kind, side_kind, top_met, top_rgh, side_met, side_rgh)
+
+        def face(r: float) -> float:
+            u = min(1.0, max(0.0, (r - r_sp_start) / (r_sp_end - r_sp_start)))
+            return z_hub + 0.010 + (z_rim_face - z_hub - 0.010) * (1.0 - (1.0 - u) ** 1.35)
+
+        for path, stem in traced_paths(traced, r_sp_start, r_sp_end):
+            for k in range(n_spokes):
+                # A stem stands a hair proud of the arms that run into it, so no two faces share a plane.
+                _add_traced_arm(mb, path, 2.0 * math.pi * k / n_spokes, face=face, z_back=z_sp_back,
+                                lift=0.004 if stem else 0.0, step=0.085 if lod == 0 else 0.0, skin=skin)
+
+    for k in range(0 if traced else n_spokes):
         base_a = (2.0 * math.pi * k) / float(n_spokes)
         if arch["arms"] == 1:
             _add_cad_spoke_arm(
@@ -1397,12 +1580,30 @@ def encode_whl1(wheel_id: str, analysis: dict, lods: list[dict]) -> bytes:
     return WHEEL_PACK_MAGIC + struct.pack("<I", len(hb_padded)) + hb_padded + b"".join(chunks)
 
 
+def face_picture(lod: dict, sz: int) -> np.ndarray:
+    """The built wheel from straight ahead, nearest face first, lit from above: what the mesh is, not what was meant."""
+    v = lod["vertices"].reshape(-1, VERT_FLOATS)
+    tri = v[lod["indices"].reshape(-1, 3).astype(np.int64)]
+    n = np.cross(tri[:, 1, :3] - tri[:, 0, :3], tri[:, 2, :3] - tri[:, 0, :3])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    front = np.flatnonzero(n[:, 2] > 1e-4)
+    front = front[np.argsort(tri[front, :, 2].mean(1), kind="stable")]
+    shade = np.clip(0.35 + 0.65 * (0.35 * n[:, 1] + 0.94 * n[:, 2]), 0, 1)
+    big = Image.new("RGB", (sz * 2, sz * 2), (24, 25, 28))
+    dr = ImageDraw.Draw(big)
+    for t in front:
+        col = np.power(np.clip(tri[t, :, 6:9].mean(0) * shade[t], 0, 1), 1 / 2.2) * 255
+        dr.polygon([(sz * (1 + x), sz * (1 - y)) for x, y in tri[t, :, :2]], fill=tuple(int(c) for c in col))
+    return np.asarray(big.resize((sz, sz), Image.Resampling.LANCZOS))
+
+
 def save_diagnostic_sheet(
     crop_rgb: np.ndarray,
     analysis: dict,
     out_path: Path,
+    lod: dict,
 ) -> None:
-    """Save a 3-panel diagnostic strip: Reference Crop | Folded Polar | Extracted CAD Spoke Blueprint."""
+    """Save a 3-panel diagnostic strip: Reference Crop | Folded Polar | the built wheel, seen from the side."""
     sz = 256
     crop_img = Image.fromarray(crop_rgb).resize((sz, sz), Image.Resampling.LANCZOS)
 
@@ -1419,50 +1620,7 @@ def save_diagnostic_sheet(
     fold_cart[rr > 1.0] = 0.08
     fold_img = Image.fromarray(np.clip(fold_cart * 255.0, 0, 255).astype(np.uint8))
 
-    # Draw clean 2D schematic blueprint of extracted parametric spokes + caliper + lugs
-    bp = Image.new("RGB", (sz, sz), (24, 25, 28))
-    dr = ImageDraw.Draw(bp)
-    c = sz / 2.0
-    rim_px = c * analysis["rim_share"]
-    dr.ellipse((c - c * 0.98, c - c * 0.98, c + c * 0.98, c + c * 0.98), fill=(22, 23, 25))
-    lip_c = tuple(int(min(255, (v ** (1 / 2.2)) * 255)) for v in analysis["finish"]["lipColor"])
-    dr.ellipse((c - rim_px, c - rim_px, c + rim_px, c + rim_px), fill=(40, 42, 46), outline=lip_c, width=max(3, int(sz * 0.025)))
-    # Caliper arc
-    cal_c = tuple(int(min(255, (v ** (1 / 2.2)) * 255)) for v in analysis["caliper"])
-    r_co = rim_px * 0.84
-    r_ci = rim_px * 0.56
-    poly = []
-    for k in range(11):
-        a = CALIPER_A_RAD + (CALIPER_B_RAD - CALIPER_A_RAD) * k / 10.0
-        poly.append((c + r_co * math.cos(a), c - r_co * math.sin(a)))
-    for k in range(10, -1, -1):
-        a = CALIPER_A_RAD + (CALIPER_B_RAD - CALIPER_A_RAD) * k / 10.0
-        poly.append((c + r_ci * math.cos(a), c - r_ci * math.sin(a)))
-    dr.polygon(poly, fill=cal_c)
-    # Spokes
-    sp_c = tuple(int(min(255, (v ** (1 / 2.2)) * 255)) for v in analysis["finish"]["color"])
-    arch = analysis["arch"]
-    r0 = rim_px * 0.25
-    r1 = rim_px * 0.92
-    for k in range(n_sp):
-        ba = 2.0 * math.pi * k / n_sp
-        signs = [1.0] if arch["arms"] == 1 else [-1.0, 1.0]
-        for sgn in signs:
-            t0 = ba + sgn * arch["theta_hub"]
-            t1 = ba + sgn * arch["theta_rim"]
-            w0, w1 = arch["w_hub"], arch["w_rim"]
-            quad = [
-                (c + r0 * math.cos(t0 - w0), c - r0 * math.sin(t0 - w0)),
-                (c + r0 * math.cos(t0 + w0), c - r0 * math.sin(t0 + w0)),
-                (c + r1 * math.cos(t1 + w1), c - r1 * math.sin(t1 + w1)),
-                (c + r1 * math.cos(t1 - w1), c - r1 * math.sin(t1 - w1)),
-            ]
-            dr.polygon(quad, fill=sp_c)
-    hub_px = rim_px * 0.27
-    dr.ellipse((c - hub_px, c - hub_px, c + hub_px, c + hub_px), fill=sp_c)
-    cap_px = hub_px * 0.44
-    cap_c = tuple(int(min(255, (v ** (1 / 2.2)) * 255)) for v in analysis["cap"])
-    dr.ellipse((c - cap_px, c - cap_px, c + cap_px, c + cap_px), fill=cap_c)
+    bp = Image.fromarray(face_picture(lod, sz))
 
     sheet = Image.new("RGB", (sz * 3, sz + 22), (18, 19, 22))
     sheet.paste(crop_img, (0, 22))
@@ -1471,7 +1629,7 @@ def save_diagnostic_sheet(
     s_dr = ImageDraw.Draw(sheet)
     s_dr.text((6, 4), "Ref crop", fill=(210, 210, 210))
     s_dr.text((sz + 6, 4), f"Folded N={n_sp} R={analysis['rim_share']:.2f}", fill=(210, 210, 210))
-    s_dr.text((sz * 2 + 6, 4), f"{analysis['style']} ({arch['topology']})", fill=(210, 210, 210))
+    s_dr.text((sz * 2 + 6, 4), f"{analysis['style']} ({'traced' if analysis.get('traced') else analysis['arch']['topology']})", fill=(210, 210, 210))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out_path)
 
@@ -1488,18 +1646,20 @@ def build_wheel_from_refs(
     style_override: str | None = None,
     crop_out: Path | None = None,
     preview_out: Path | None = None,
+    wheels: dict | None = None,
+    face: str = "auto",
 ) -> dict:
     assert_valid_wheel_id(wheel_id)
     view_paths = _pick_side_views(ref_views, ref_image)
 
-    best_pick = None
+    picks = []
     for vp in view_paths:
         img = np.asarray(Image.open(vp).convert("RGB"))
-        for w_cand in detect_wheel_circles(img):
-            if best_pick is None or w_cand["score"] > best_pick["score"]:
-                best_pick = {**w_cand, "img": img, "path": vp}
-    if best_pick is None:
+        picks += [{**w_cand, "img": img, "path": vp} for w_cand in detect_wheel_circles(img)]
+    if not picks:
         raise RuntimeError("no wheel detected in reference side views")
+    picks.sort(key=lambda p: -p["score"])
+    best_pick = picks[0]
 
     img = best_pick["img"]
     cx, cy, r = best_pick["cx"], best_pick["cy"], best_pick["r"]
@@ -1519,11 +1679,20 @@ def build_wheel_from_refs(
         rim_share_override=rim_share_override,
         style_override=style_override,
     )
-    if preview_out is not None:
-        save_diagnostic_sheet(crop, analysis, preview_out)
+    read = {"used": False, "why": "--face parametric"}
+    if face == "auto":
+        polars = [rgb_luma(polar)] + [rgb_luma(sample_polar(p["img"], p["cx"], p["cy"], p["r"])) for p in picks[1:]]
+        seen = wheel_trace.read_face(polars, analysis["rim_share"], analysis["spoke_count"], parametric_arms(analysis), analysis["caliper_angles"])
+        analysis["traced"], analysis["rotor"], read = seen["arms"], seen["rotor"], seen["report"]
 
     lods = [build_wheel_lod(analysis, lod) for lod in (0, 1, 2)]
+    if preview_out is not None:
+        save_diagnostic_sheet(crop, analysis, preview_out, lods[0])
     audit = audit_lods(lods)
+    clearance = wheel_clearance(lods[0], wheels)
+    if wheels and not clearance["ok"]:
+        audit["errors"].append(f"the caliper does not clear the wheel: {clearance}")
+        audit["ok"] = False
     if not audit["ok"]:
         raise RuntimeError(f"wheelpack geometry gate failed for {wheel_id}: {'; '.join(audit['errors'])}")
 
@@ -1535,17 +1704,22 @@ def build_wheel_from_refs(
         "ok": True,
         "id": wheel_id,
         "source": "reference-image",
+        "reference": analysis["reference"],
         "rim_share": analysis["rim_share"],
         "rim_share_clamped": analysis["rim_share_clamped"],
         "spoke_count": analysis["spoke_count"],
         "style": analysis["style"],
-        "topology": analysis["arch"]["topology"],
+        "topology": "traced" if analysis.get("traced") else analysis["arch"]["topology"],
+        "face": read,
+        "rotor_radius": None if not analysis.get("rotor") else round(analysis["rotor"], 4),
+        "clearance": clearance,
         "tread": analysis["tread"],
         "shoulder": analysis["shoulder"],
         "caliper": analysis["caliper"],
         "cap": analysis["cap"],
         "center_lock": analysis["center_lock"],
         "bytes": len(packed),
+        "sha256": hashlib.sha256(packed).hexdigest(),
         "gate": audit,
     }
     out_meta.parent.mkdir(parents=True, exist_ok=True)
@@ -1564,6 +1738,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--spokes", type=int, default=None, help="Optional spoke count override")
     ap.add_argument("--rim-share", type=float, default=None, help="Optional rim-to-tyre radius ratio override")
     ap.add_argument("--style", type=str, default=None, help="Optional finish style override")
+    ap.add_argument("--wheels", type=Path, default=None, help="The car's wheels.json: checks the caliper's clearance in mm on its smallest wheel")
+    ap.add_argument("--face", choices=("auto", "parametric"), default="auto", help="auto: spokes traced off the photograph where they match it better; parametric: never")
     ap.add_argument("--crop-out", type=Path, default=None, help="Optional wheel reference crop PNG path")
     ap.add_argument("--preview-out", type=Path, default=None, help="Optional diagnostic sheet PNG path")
     ap.add_argument("--allow-fallback", action="store_true", help="Emit fallback wheel.json instead of failing assembly")
@@ -1581,6 +1757,8 @@ def main(argv: list[str] | None = None) -> int:
             style_override=args.style,
             crop_out=args.crop_out,
             preview_out=args.preview_out,
+            wheels=json.loads(args.wheels.read_text()) if args.wheels else None,
+            face=args.face,
         )
         print(
             f"wheelpack {meta['id']}: N={meta['spoke_count']} topo={meta['topology']} style={meta['style']} "
