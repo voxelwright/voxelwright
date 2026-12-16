@@ -10,7 +10,7 @@ Later shapes cover earlier ones. `out` is metres out of the wall line, negative 
 on the wall line. `unknown` is what no photograph shows: it needs no colour, and is neither sure nor shown.
 
 A cell takes the kind that covers most of it, and the depth and colour of that kind's largest shape there. A frame or a
-piece of metalwork thinner than a cell would never win, so it takes the one line of cells it runs through.
+piece of metalwork no wider than a cell may never win, so it takes the one line of cells it runs through.
 
     labels.py LABEL.json [OUT.npz]       # says what is wrong with it and what it holds, and can write the answer"""
 import json
@@ -50,13 +50,13 @@ def share(mask, h, w):
 
 
 def line(s, p, mine, h, w, top):
-    """The cells a shape thinner than a cell runs through, where it is still on top. None for a shape that is not thin."""
+    """The cells a shape no wider than a cell runs through, where it is still on top. None for a shape that is not thin."""
     x, y = p[:, 0], p[:, 1]
     area = abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1))) / 2
     wide = 2 * area / np.linalg.norm(p - np.roll(p, 1, 0), axis=1).sum()      # of a long strip: its width
     if 'box' in s:
         wide = min(np.ptp(x), np.ptp(y))
-    if wide >= CELL - 1e-9:
+    if wide > CELL + 1e-9:          # one just a cell wide can lie half in each of two, and win neither
         return None
     on = share(mine, h, w)
     if 'poly' in s:

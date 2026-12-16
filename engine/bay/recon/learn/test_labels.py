@@ -47,6 +47,9 @@ class Labels(unittest.TestCase):
             self.assertEqual((rows, columns), (list(range(3, 10)), [column]))
         rail = {'kind': 'frame', 'box': [.5, 10.83, 1.5, 10.87], 'colour': '#ffffff'}
         self.assertEqual(on(answer(label(GLASS, rail)), 'frame'), ([6], list(range(5, 15))))
+        # just a cell wide, and half in each of two
+        astride = rail | {'box': [.5, 10.75, 1.5, 10.85]}
+        self.assertEqual(on(answer(label(GLASS, astride)), 'frame'), ([7], list(range(5, 15))))
         # what is covered again is gone, and thin trim is not a bar
         self.assertEqual(on(answer(label(rail, GLASS)), 'frame'), ([], []))
         self.assertEqual(on(answer(label(GLASS, rail | {'kind': 'trim'})), 'trim'), ([], []))
