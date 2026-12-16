@@ -250,6 +250,43 @@ def entry_fault(J, C, CT, uv=None):
     return None
 
 
+OPEN_DEG = (12, 24, 36, 48, 62)      # the game opens a front door to 62 degrees (page/car-entry.ts DOOR_OPEN_MAX_RAD)
+
+
+def door_hinge(P, tri, entry, side):
+    """The pivot (x, z) the packer gives this door: `entry.hinge`, else its front edge on the door's own outer skin."""
+    if entry.get('hinge'): return float(entry['hinge'][0]), side * float(entry['hinge'][2])
+    mid = P[tri].mean(1); span = entry['front'] - entry['rear']
+    near = ((mid[:, 2] * side > 0) & (mid[:, 0] > entry['front'] - .25 * span) & (mid[:, 0] < entry['front'])
+            & (mid[:, 1] > entry['bottom']) & (mid[:, 1] < entry['belt']))
+    # A mirror stands proud of the skin below the belt, so take the skin most of the panel lies on.
+    z = np.percentile(np.abs(mid[near, 2]), 75) if near.any() else entry['halfWidth']
+    return float(entry['front']), side * float(z)
+
+
+def measure_swing(P, tri, C, CT, entry):
+    """Swing each front door's trim on its hinge: {side: {angle: trim triangles that cut a fixed cabin part}}.
+
+    Shut, trim and seals touch on purpose. Once the door is 12 degrees open nothing of it may pass through the sill, the
+    posts, a seat or the dashboard."""
+    out = {}
+    for name, side in (('left', -1), ('right', 1)):
+        start, count = entry[name]; card = CT[start:start + count]
+        fixed = np.concatenate([CT[:start], CT[start + count:]])
+        # The other door is fixed only while it is shut, and it is on the far side of the car.
+        x, z = door_hinge(P, tri, entry, side); scene = I.body_scene(C, fixed); out[name] = {}
+        for deg in OPEN_DEG:
+            a = np.radians(deg) * side; q = C.copy(); dx, dz = C[:, 0] - x, C[:, 2] - z
+            # The latch edge is behind the hinge and goes outward.
+            q[:, 0] = x + dx * np.cos(a) + dz * np.sin(a); q[:, 2] = z - dx * np.sin(a) + dz * np.cos(a)
+            v = q[card]; a0 = np.concatenate([v[:, 0], v[:, 1], v[:, 2]]); b0 = np.concatenate([v[:, 1], v[:, 2], v[:, 0]])
+            d = b0 - a0; l = np.maximum(np.linalg.norm(d, axis=1), 1e-6)
+            import open3d as o3d
+            t = scene.cast_rays(o3d.core.Tensor(np.concatenate([a0, d / l[:, None]], 1).astype(np.float32)))['t_hit'].numpy()
+            out[name][str(deg)] = int(np.count_nonzero((t < l - .5).reshape(3, -1).any(0)))
+    return out
+
+
 def main():
     glbp, wheelsp, length_mm, outp = sys.argv[1:5]
     J, B = glbw.load(glbp)
@@ -270,6 +307,9 @@ def main():
         attrs = J['meshes'][cabin['mesh']]['primitives'][0]['attributes']
         trim_uv = I.accessor(J, B, attrs['TEXCOORD_0'])
     fault = entry_fault(J, CP, CT, trim_uv)
+    swing = measure_swing(P, tri, CP, CT, cabin['extras']['entry']) if fault is None else None
+    stuck = [] if swing is None else [f'{side} at {deg} degrees ({n} triangles)' for side, row in swing.items() for deg, n in row.items() if n]
+    if stuck: fault = 'door trim passes through a fixed part as it opens: ' + ', '.join(stuck)
     ok = fault is None and qualifying > 0 and share >= FLOOR and worst >= WORST and upper_share >= UPPER_FLOOR and poke_tris == 0
     why = ('no cabin node: the glass shows an empty shell' if C is None else
            f'cabin pokes outside or crosses the body: {poke_tris} triangles (max {max_poke_mm} mm outside)' if poke_tris > 0 else
@@ -278,7 +318,7 @@ def main():
            f'{share:.0%} of visible pane glass area shows cabin (floor {FLOOR:.0%}), worst view {worst:.0%} (floor {WORST:.0%}), upper {upper_share:.0%}')
     res = {'PASS': ok, 'entry': fault is None, 'why': why, 'share': round(share, 3), 'worst_view': round(worst, 3), 'upper_share': round(upper_share, 3),
            'floor': FLOOR, 'worst_floor': WORST, 'upper_floor': UPPER_FLOOR,
-           'poke_tris': poke_tris, 'max_poke_mm': max_poke_mm,
+           'swing': swing, 'poke_tris': poke_tris, 'max_poke_mm': max_poke_mm,
            'belt_y_mm': round(belt, 1), 'cabin_triangles': 0 if CT is None else int(len(CT)), 'glass_triangles': int(panes.sum()), 'views': views}
     json.dump(res, open(outp, 'w'), indent=1)
     print('interiorgate', 'PASS' if ok else 'FAIL', why)

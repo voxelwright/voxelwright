@@ -6,6 +6,9 @@ export const leather = {
   floor: [28, 30, 35], rim: [31, 32, 35], hub: [52, 53, 58], metal: [116, 120, 126],
   recess: [16, 18, 23], display: [35, 83, 97], insert: [81, 77, 74], light: [107, 187, 194],
 }
+const DOOR_DEPTH = 0.178 // how far a front door's trim reaches in from the wall with its pull and armrest
+const rakeOf = (window) => Math.min(0.06, (window?.inset ?? 0) * 0.25)
+const doorDepth = (window) => DOOR_DEPTH + rakeOf(window)
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x))
 /**
  * A box (centre, size, metres) turned about z by `tilt` radians (positive leans its top back, toward -x), its faces
@@ -94,7 +97,20 @@ function steering(parts, x, y, z, face, radius) {
   parts.push(hub)
 }
 
-function chair(parts, x, y, z, w, height, floor) {
+/**
+ * What each measured kind of car (assemble/archetype.py, #1849) gets. A spec with no `kind` keeps the cabin that fits
+ * any car. `seat`: the front seats' backs; `tunnel`: how high the centre console stands; `rear`: what is behind the
+ * last seats (a shelf at the foot of the back glass, a load bay, or a bulkhead against the engine).
+ */
+export const CABINS = {
+  sedan: { seat: 'plain', tunnel: 0, rear: 'shelf' },
+  hatch: { seat: 'plain', tunnel: 0, rear: 'shelf' },
+  coupe: { seat: 'bucket', tunnel: 0.03, rear: 'shelf' },
+  suv: { seat: 'captain', tunnel: 0.05, rear: 'bay' },
+  supercar: { seat: 'bucket', tunnel: 0.07, rear: 'bulkhead' },
+}
+
+function chair(parts, x, y, z, w, height, floor, kind = 'plain', inboard = 0) {
   const lean = 0.22, h = height - 0.17
   const back = (dy) => x - 0.245 + lean * (height - dy)
   const pad = (c, size, slot, r, opts) => parts.push(loft(c, size, slot, r, opts))
@@ -112,6 +128,26 @@ function chair(parts, x, y, z, w, height, floor) {
   hardware([x + 0.54, floor + 0.004, z], [0.472, 0.014, w * 0.92], 'base')
   pad([x + 0.10, y - 0.052, z], [0.505, 0.135, w], 'base', 0.062)
   pad([x + 0.11, y + 0.012, z], [0.46, 0.065, w * 0.67], 'seat', 0.032)
+  if (kind === 'bucket') {
+    // One shell from hip to crown: deep wings at the thigh and the ribs, shoulders that narrow into a fixed head
+    // restraint, and the two harness slots under it.
+    const shell = { lean, taper: 0.2 }
+    pad([back(h / 2) - 0.012, y + h / 2, z], [0.12, h + 0.045, w], 'bolster', 0.05, shell)
+    pad([back(h * 0.47) + 0.052, y + h * 0.47, z], [0.056, h * 0.9, w * 0.56], 'seat', 0.027, shell)
+    pad([back(h + 0.118), y + h + 0.118, z], [0.105, 0.235, w * 0.62], 'bolster', 0.046, { lean, taper: 0.3 })
+    pad([back(h + 0.125) + 0.052, y + h + 0.125, z], [0.034, 0.135, w * 0.4], 'insert', 0.016, { lean, taper: 0.2 })
+    for (const s of [-1, 1]) {
+      pad([x + 0.09, y + 0.034, z + s * w * 0.41], [0.475, 0.172, w * 0.2], 'bolster', 0.055, { axis: 2, taper: 0.2 })
+      pad([back(h * 0.42) + 0.07, y + h * 0.42, z + s * w * 0.39], [0.25, h * 0.78, w * 0.2], 'bolster', 0.058, { ...shell, axis: 2 })
+      parts.push(box([back(h - 0.012) + 0.058, y + h - 0.012, z + s * w * 0.13], [0.014, 0.034, w * 0.15], 'recess', { steps: 1, tilt: 0.216 }))
+    }
+    return
+  }
+  if (kind === 'captain') {
+    // An upright chair with a broad flat back and a folding armrest on the console side.
+    parts.push(loft([x + 0.03, y + 0.235, z + inboard * w * 0.56], [0.34, 0.062, 0.062], 'bolster', 0.026, { axis: 0 }))
+    parts.push(box([back(0.235) + 0.02, y + 0.225, z + inboard * w * 0.52], [0.06, 0.055, 0.05], 'hub', { steps: 1 }))
+  }
   const spine = { lean, taper: 0.13 }
   pad([back(h / 2), y + h / 2, z], [0.135, h + 0.045, w], 'bolster', 0.052, spine)
   pad([back(h / 2) + 0.06, y + h / 2, z], [0.06, h, w * 0.68], 'seat', 0.027, spine)
@@ -125,7 +161,7 @@ function chair(parts, x, y, z, w, height, floor) {
 
 // Card coordinates run from latch to hinge and from sill to window. The pull, armrest,
 // release and lower pocket all belong to the moving panel, including their brightwork.
-function door(parts, side, rear, front, bottom, belt, wall, window) {
+function door(parts, side, rear, front, bottom, belt, wall, window, fixed = false) {
   const length = front - rear, height = belt - bottom
   const card = (u, v, depth, w, h, thick, slot, tilt = 0, bevel = false) => {
     const c = [rear + length * u, bottom + v * height, wall - side * depth * 0.68]
@@ -134,12 +170,12 @@ function door(parts, side, rear, front, bottom, belt, wall, window) {
     if (tilt) for (const q of p.P) q[0] += (q[1] - c[1]) * tilt
     // Follow the inward rake of the glass at the belt. Otherwise the shell
     // clamp can push the top of the backing through the insert and latch.
-    const rake = Math.min(0.06, (window?.inset ?? 0) * 0.25)
+    const rake = rakeOf(window)
     for (const q of p.P) {
       if (slot === 'card' && (q[2] - wall) * side > -0.03) q[2] += side * 0.035
       else q[2] -= side * rake * (q[1] - bottom) / height
     }
-    p.door = side
+    if (!fixed) p.door = side
     parts.push(p)
   }
   // A rubber channel follows the side window rake. Its foot overlaps the cap, and
@@ -165,6 +201,8 @@ function door(parts, side, rear, front, bottom, belt, wall, window) {
   card(0.72, 0.748, 0.12, 0.18, 0.123, 0.017, 'recess', -0.35)
   card(0.727, 0.75, 0.133, 0.116, 0.035, 0.014, 'metal')
   card(0.413, 0.45, 0.121, 0.67, 0.114, 0.105, 'cap', 0, true)
+  // A rear door does not open, and all anyone sees of it is through its window.
+  if (fixed) return
   card(0.631, 0.59, 0.143, 0.059, 0.302, 0.058, 'cap', 0.62, true)
   card(0.631, 0.59, 0.173, 0.024, 0.287, 0.009, 'insert', 0.62)
   card(0.41, 0.217, 0.103, 0.61, 0.204, 0.021, 'recess', -0.4)
@@ -172,12 +210,12 @@ function door(parts, side, rear, front, bottom, belt, wall, window) {
   card(0.848, 0.26, 0.106, 0.177, 0.287, 0.021, 'cap', -0.13)
 }
 
-function instruments(parts, { xf, top0, middle, floorY, half, eye, sy }) {
+function instruments(parts, { xf, top0, middle, floorY, half, eye, sy, window }, tunnel = 0) {
   const [ex, ey, ez] = eye
   const block = (c, size, slot) => parts.push(box(c, size, slot, { steps: 1 }))
   const panel = (x, y, z, w, h, d, slot) => parts.push(loft([x, y, z], [d, h, w], slot, 0.022, { axis: 0, bevel: false }))
   const consoleW = Math.min(0.215, Math.abs(ez - middle) * 0.64)
-  const end = ex - 0.245, level = sy + 0.087
+  const end = ex - 0.245, level = sy + 0.087 + tunnel
   parts.push(loft([(xf + end) / 2, (floorY + level) / 2, middle], [xf - end + 0.07, level - floorY, consoleW], 'lower', 0.035))
   parts.push(loft([ex - 0.047, level + 0.045, middle], [0.37, 0.117, consoleW + 0.007], 'insert', 0.035))
   const shift = ex + 0.42 * (xf - ex)
@@ -186,14 +224,14 @@ function instruments(parts, { xf, top0, middle, floorY, half, eye, sy }) {
   parts.push(loft([shift, level + 0.059, middle], [0.033, 0.109, 0.033], 'metal', 0.012, { lean: 0.2, bevel: false }))
   parts.push(loft([shift - 0.014, level + 0.124, middle], [0.074, 0.075, 0.065], 'hub', 0.028))
   // Continuous fascia, hooded binnacle, inlaid display and slatted vents.
-  block([xf - 0.006, top0 - 0.118, middle], [0.022, 0.025, 1.78 * half], 'metal')
+  block([xf - 0.006, top0 - 0.118, middle], [0.022, 0.025, Math.min(1.78 * half, 2 * (half - doorDepth(window)) - 0.02)], 'metal')
   const stack = Math.max(0.23, top0 - level + 0.02)
   panel(xf - 0.034, top0 - stack / 2, middle, 0.287, stack, 0.096, 'cap')
   panel(xf - 0.087, top0 - 0.119, middle, 0.227, 0.119, 0.018, 'recess')
   panel(xf - 0.098, top0 - 0.119, middle, 0.187, 0.091, 0.007, 'display')
   block([xf - 0.103, top0 - 0.144, middle], [0.004, 0.006, 0.144], 'light')
   for (const s of [-1, 1]) {
-    for (const dz of [0.064, half * 0.76]) {
+    for (const dz of [0.064, Math.min(half * 0.76, half - doorDepth(window) - 0.068)]) {
       const z = middle + s * dz, x = xf - (dz < 0.1 ? 0.086 : 0.016)
       panel(x, top0 - 0.041, z, 0.111, 0.062, 0.021, 'metal')
       panel(x - 0.008, top0 - 0.041, z, 0.101, 0.054, 0.015, 'recess')
@@ -209,31 +247,139 @@ function instruments(parts, { xf, top0, middle, floorY, half, eye, sy }) {
   return [wheelX, wheelY, ez]
 }
 
+/**
+ * The fixed frame an open door shows (#1849): the sill with its seal and tread, the post the latch meets with its
+ * striker, the post the hinges hang on with both hinges and the check strap, and the seal that runs up the pillar.
+ * Dark trim and steel only. Cabin parts keep their own colour when the player repaints the car, so a jamb in the
+ * factory paint would be wrong on every repainted one.
+ */
+function doorway(parts, side, rear, hinge, bottom, belt, wall, window, seal) {
+  const jamb = belt - bottom
+  const bar = (c, size, slot, steps = 1) => parts.push({ ...box(c, size, slot, { steps }), clear: 0.008 })
+  // The latch post stands clear of the trim's inner corner, which swings back by about a centimetre as it leaves.
+  parts.push(loft([rear - 0.066, bottom + jamb / 2, wall - side * 0.01], [0.096, jamb, 0.17], 'dash', 0.024))
+  bar([rear - 0.0165, bottom + jamb / 2, wall - side * 0.034], [0.009, jamb * 0.96, 0.02], 'recess')
+  bar([rear - 0.0145, bottom + jamb * 0.56, wall - side * 0.004], [0.014, 0.07, 0.034], 'metal')
+  bar([rear - 0.006, bottom + jamb * 0.56, wall + side * 0.002], [0.008, 0.03, 0.009], 'metal')
+  // The hinge post, its two hinges and the strap that stops the door.
+  parts.push(loft([hinge + 0.062, bottom + jamb / 2, wall - side * 0.02], [0.094, jamb, 0.19], 'dash', 0.024))
+  bar([hinge + 0.0125, bottom + jamb / 2, wall - side * 0.045], [0.009, jamb * 0.96, 0.02], 'recess')
+  for (const v of [0.2, 0.74]) {
+    bar([hinge + 0.01, bottom + jamb * v, wall - side * 0.012], [0.016, 0.075, 0.046], 'hub')
+    bar([hinge + 0.004, bottom + jamb * v, wall + side * 0.006], [0.02, 0.092, 0.018], 'metal')
+  }
+  bar([hinge + 0.004, bottom + jamb * 0.47, wall - side * 0.036], [0.022, 0.026, 0.013], 'metal')
+  // Sill: a step, the seal along its outer edge and the tread plate.
+  const mid = (rear + hinge) / 2, span = hinge - rear
+  bar([mid, bottom + 0.004, wall - side * seal], [span * 0.985, 0.012, 0.016], 'recess', [4, 1, 1])
+  if (!window || window.top < belt + 0.12) return
+  // The seal and trim up the latch pillar, leaning in with the glass.
+  const p = box([rear - 0.052, (belt + window.top) / 2, wall], [0.075, window.top - belt, 0.05], 'cap', { steps: [1, 4, 1] })
+  for (const q of p.P) q[2] -= side * (0.034 + window.inset * (q[1] - belt) / (window.top - belt))
+  parts.push(p)
+}
+
+/**
+ * Everything behind the front seats for a measured car (#1849), from the floor to the foot of the back glass. Returns
+ * the x its furniture starts at.
+ */
+function behind(parts, spec, style, half, latch, across) {
+  const { eye: [ex, ey], sy, rears, fronts, floorY, belt, middle, xBack, sides } = spec
+  const shelf = Math.max(belt - 0.1, Math.min(belt + 0.03, (spec.shelf ?? belt) - 0.035))
+  let width = 2 * half + 0.24
+  const pad = (c, size, slot, r, opts) => parts.push(loft(c, size, slot, r, opts))
+  if (style === 'bulkhead') {
+    // The engine is behind the seats: a padded wall up to the rear window, its shoulder shelf, and the slot's frame.
+    const x = Math.max(xBack + 0.05, ex - 0.46), tall = belt - 0.02 - floorY
+    pad([x, floorY + tall / 2, middle], [0.07, tall, 2 * half], 'card', 0.03, { lean: 0.12 })
+    for (const s of [-1, 1]) pad([x + 0.043, floorY + tall * 0.6, middle + s * half * 0.48], [0.025, tall * 0.5, half * 0.8], 'insert', 0.03, { lean: 0.12 })
+    if (x - 0.06 > xBack) parts.push(box([(x + xBack) / 2 - 0.04, belt - 0.05, middle], [x - xBack + 0.06, 0.04, width], 'dashTop', { steps: [3, 1, 6] }))
+    return x
+  }
+  let deck = ex - 0.30
+  if (rears.length) {
+    const rx = Math.max(...rears.map(s => s[0])), y = rears[0][1], z = Math.abs(rears[0][2] - middle)
+    const h = Math.min(ey - sy - 0.13, belt + 0.16 - y), wide = Math.min(half - 0.06, z + 0.27)
+    const spine = { lean: 0.24, taper: 0.06 }
+    const lean = (dy) => rx - 0.135 - 0.24 * dy
+    pad([rx + 0.07, (floorY + y - 0.08) / 2, middle], [0.41, Math.max(0.04, y - 0.08 - floorY), 2 * wide], 'base', 0.03)
+    for (const s of [-1, 1]) {
+      const c = middle + s * (wide + 0.1) / 2, w = wide - 0.1
+      pad([rx + 0.09, y - 0.035, c], [0.49, 0.15, w], 'bolster', 0.055)
+      pad([rx + 0.1, y + 0.026, c], [0.42, 0.05, w * 0.66], 'seat', 0.024)
+      pad([lean(h / 2), y + h / 2, c], [0.14, h, w], 'bolster', 0.052, spine)
+      pad([lean(h / 2) + 0.058, y + h / 2, c], [0.05, h * 0.9, w * 0.66], 'seat', 0.024, spine)
+      pad([lean(h + 0.07), y + h + 0.07, middle + s * z], [0.105, 0.135, 0.25], 'bolster', 0.04, { lean: 0.2 })
+    }
+    pad([rx + 0.085, y - 0.02, middle], [0.47, 0.14, 0.21], 'bolster', 0.04)
+    pad([lean(h / 2) + 0.016, y + h / 2, middle], [0.14, h * 0.97, 0.21], 'insert', 0.04, spine)
+    deck = lean(h * 0.6) - 0.06
+  }
+  if (deck <= xBack + 0.05) return deck
+  const run = deck - xBack + 0.12, at = (deck + xBack) / 2 - 0.04
+  // A latch behind this box's front needs its corner.
+  if (at + run / 2 > latch) width = Math.min(width, across)
+  if (style === 'bay') {
+    // A load bay: a raised floor between lined wheel boxes, the seats' hard backs and a sill, with the cover drawn in.
+    const level = floorY + Math.min(0.24, (belt - floorY) * 0.36)
+    parts.push(box([at, level - 0.03, middle], [run, 0.06, width], 'floor', { steps: [3, 1, 5] }))
+    parts.push(box([deck - 0.01, (level + shelf) / 2, middle], [0.05, shelf - level, 2 * half - 0.04], 'card', { tilt: 0.2, steps: [1, 3, 5] }))
+    for (const s of [-1, 1]) pad([at, (level + belt) / 2 - 0.1, middle + s * (half - 0.05)], [run, belt - level - 0.2, 0.22], 'lower', 0.06)
+    pad([deck - 0.12, shelf - 0.02, middle], [0.085, 0.07, 2 * half - 0.16], 'cap', 0.026, { axis: 2 })
+    pad([xBack + 0.06, (level + shelf) / 2 - 0.05, middle], [0.1, shelf - level - 0.06, 2 * half - 0.1], 'card', 0.035)
+  } else {
+    // The shelf under the back glass, with the speaker grilles at its corners. The space below it is the boot's.
+    parts.push(box([at, (floorY + shelf) / 2, middle], [run, shelf - floorY, width], 'card', { steps: [4, 3, 6] }))
+    if (run > 0.3) for (const s of [-1, 1]) pad([at + 0.03, shelf + 0.004, middle + s * half * 0.62], [Math.min(0.2, run * 0.5), 0.012, half * 0.36], 'recess', 0.05)
+  }
+  return deck
+}
+
+/**
+ * The lining under the roof, on points measured off the car's own skin (`grid[i][j]` `[x, y, z]` in metres, i forward,
+ * j to the right). Its edges turn down to the top of the side glass, so an open door or a high camera does not show the
+ * shell's painted inside.
+ */
+function headliner(parts, grid) {
+  const P = grid.flat().map(p => [...p]), T = [], n = grid[0].length
+  for (let i = 1; i < grid.length; i++) for (let j = 1; j < n; j++) {
+    const a = (i - 1) * n + j - 1, b = a + 1, c = a + n, d = c + 1
+    T.push([a, c, b], [b, c, d])
+  }
+  parts.push({ P, T, slot: 'metal', clear: 0.025 })
+}
+
 export function furnish(spec) {
   const { eye: [ex, ey], sy, before, fronts, rears, floorY, belt, middle, sides, xBack, foot,
     xf, top0, liner = false, opening } = spec
+  const cabin = CABINS[spec.kind]
   const half = Math.max(...sides), width = 2 * half + 0.24, front = foot[0] + 0.14
   const parts = []
+  const across = 2 * (half - doorDepth(spec.window))
+  const rear = opening?.rear ?? Math.max(xBack, ex - (rears.length ? 0.346 : 0.426))
   const dashTop = (x) => x > foot[0] + 0.02 ? foot[1] + 0.12
     : top0 + (foot[1] - 0.01 - top0) * clamp((x - xf) / Math.max(0.05, foot[0] - xf), 0, 1)
   const length = Math.max(0.3, front - xf)
-  parts.push(box([(xBack + front) / 2, floorY - 0.034, middle], [front - xBack + 0.2, 0.068, width], 'floor', { steps: [8, 1, 4] }))
-  parts.push(box([xf + length / 2, top0 - 0.017, middle], [length + 0.01, 0.034, width], 'dashTop', { steps: [4, 1, 7], top: x => dashTop(x) + 0.006, clear: 0.006 }))
+  // The dashboard ends where the shut door's trim begins. Full width, its ends stand in the door's way: the trim
+  // passes through them as it opens (interiorgate.py `swing`).
+  parts.push(box([(xBack + front) / 2, floorY - 0.034, middle], [front - xBack + 0.2, 0.068, spec.sill ? 2 * half - 0.156 : width], 'floor', { steps: [8, 1, 4] }))
+  parts.push(box([xf + length / 2, top0 - 0.017, middle], [length + 0.01, 0.034, across], 'dashTop', { steps: [4, 1, 7], top: x => dashTop(x) + 0.006, clear: 0.006 }))
   let wheel = null
   if (!liner) {
     const toe = floorY + Math.min(0.22, (top0 - floorY) * 0.34)
-    parts.push(box([xf + length / 2, (top0 + toe) / 2, middle], [length, top0 - toe, width], 'dash', { steps: [4, 3, 7], top: dashTop, clear: 0.012 }))
-    parts.push(box([front - 0.15, toe, middle], [0.34, (toe - floorY) * 2.2, width], 'lower', { steps: [2, 2, 6] }))
+    parts.push(box([xf + length / 2, (top0 + toe) / 2, middle], [length, top0 - toe, across], 'dash', { steps: [4, 3, 7], top: dashTop, clear: 0.012 }))
+    parts.push(box([front - 0.15, toe, middle], [0.34, (toe - floorY) * 2.2, across], 'lower', { steps: [2, 2, 6] }))
     for (const [x, y, z] of fronts) {
       const offset = Math.abs(z - middle)
       const w = Math.min(0.53, offset * 1.44, 2 * (sides[Number(z > middle)] - offset - 0.18))
-      chair(parts, x - before, y, z, Math.max(0.24, w), Math.max(0.4, ey - sy), floorY)
+      chair(parts, x - before, y, z, Math.max(0.24, w), Math.max(0.4, ey - sy), floorY, cabin?.seat, Math.sign(middle - z))
     }
-    wheel = instruments(parts, { ...spec, half })
+    wheel = instruments(parts, { ...spec, half }, cabin?.tunnel)
   }
 
   let deck = ex - 0.30
-  if (rears.length) {
+  if (cabin) deck = behind(parts, spec, cabin.rear, half, rear, across)
+  else if (rears.length) {
     const rx = Math.max(...rears.map(s => s[0])) - before, y = rears[0][1]
     const h = Math.min(ey - sy - 0.13, belt + 0.23 - y)
     parts.push(box([rx + 0.085, y - 0.03, middle], [0.45, 0.145, 2 * half], 'seat', { steps: [3, 2, 6] }))
@@ -246,24 +392,47 @@ export function furnish(spec) {
     }
     deck = rx - 0.22
   }
-  if (deck > xBack) parts.push(box([(deck + xBack) / 2 - 0.05, (floorY + belt - 0.03) / 2, middle],
-    [deck - xBack + 0.16, belt - 0.03 - floorY, width], 'card', { steps: [4, 3, 6] }))
+  if (!cabin && deck > xBack) parts.push(box([(deck + xBack) / 2 - 0.05, (floorY + belt - 0.03) / 2, middle],
+    // A two-seater's latch can be behind this box's front, and the door needs that corner.
+    [deck - xBack + 0.16, belt - 0.03 - floorY, deck + 0.03 > rear ? Math.min(width, across) : width], 'card', { steps: [4, 3, 6] }))
 
-  const rear = opening?.rear ?? Math.max(xBack, ex - (rears.length ? 0.346 : 0.426))
+  if (cabin && spec.roof) headliner(parts, spec.roof)
+
   const hinge = opening?.front ?? Math.min(front, ex + 0.75)
   const bottom = opening?.bottom ?? floorY + 0.073
   for (const side of [-1, 1]) {
     const wall = middle + side * sides[Number(side > 0)]
+    let apron = null
     for (const [a, b] of [[xBack - 0.06, rear], [hinge, front + 0.1]]) {
       if (b <= a) continue
       parts.push(box([(a + b) / 2, (belt + floorY) / 2, wall + side * 0.025], [b - a, belt - floorY, 0.21], 'card', { steps: [4, 2, 1] }))
     }
-    parts.push(box([(rear + hinge) / 2, (floorY + bottom) / 2, wall - side * 0.036],
-      [hinge - rear, bottom - floorY, 0.18], 'cap', { steps: [4, 1, 2] }))
+    // With a measured foot the door's lining reaches down outside the sill, so the sill stands 8 cm in.
+    const [inset, deep] = spec.sill < bottom ? [0.146, 0.1] : [0.036, 0.18]
+    parts.push(box([(rear + hinge) / 2, (floorY + bottom) / 2, wall - side * inset],
+      [hinge - rear, bottom - floorY, deep], 'cap', { steps: [4, 1, 2] }))
     parts.push(box([(rear + hinge) / 2, bottom, wall - side * 0.082], [(hinge - rear) * 0.67, 0.006, 0.033], 'hub', { steps: 1 }))
-    const jamb = belt - bottom
-    parts.push(loft([rear - 0.026, bottom + jamb / 2, wall], [0.076, jamb, 0.146], 'cap', 0.028))
-    door(parts, side, rear, hinge, bottom, belt, wall, spec.window)
+    if (spec.sill < bottom) {
+      // The outline's foot is under the floor: the sill's own face, and the door's lining down to it.
+      const tall = bottom - spec.sill, low = (bottom + spec.sill) / 2, mid = (rear + hinge) / 2
+      // It stops where the sill's box starts: the clamp brings both to the same distance from the skin.
+      const face = Math.min(floorY, bottom) - spec.sill + 0.015
+      if (face > 0.02) parts.push(box([mid, spec.sill - 0.015 + face / 2, wall - side * 0.085], [hinge - rear + 0.1, face, 0.014], 'cap', { steps: [4, 1, 1] }))
+      const foot = box([mid, low + 0.012, wall - side * 0.046], [(hinge - rear) * 0.95, tall - 0.012, 0.03], 'card', { steps: [4, 1, 1] })
+      foot.door = side
+      apron = foot
+    }
+    if (cabin) doorway(parts, side, rear, hinge, bottom, belt, wall, spec.window, spec.sill < bottom ? 0.1 : 0.01)
+    else {
+      const jamb = belt - bottom
+      parts.push(loft([rear - 0.026, bottom + jamb / 2, wall], [0.076, jamb, 0.146], 'cap', 0.028))
+    }
+    // The second door of a four-door car, from the latch pillar back to its own window's end.
+    const second = rear - 0.135
+    if (cabin && rears.length && spec.second < second - 0.4) door(parts, side, spec.second, second, bottom, belt, wall - side * 0.05, null, true)
+    // The card hangs 14 mm over the sill it swings across, and its leading edge 12 mm clear of the hinge post.
+    if (apron) parts.push(apron)
+    door(parts, side, rear, hinge - 0.012, bottom + 0.014, belt, wall, spec.window)
   }
   return { parts, wheel, layout: rears.length ? 'bench' : 'two-seat', entry: { rear, front: hinge, bottom, belt, halfWidth: half } }
 }
