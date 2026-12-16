@@ -1605,6 +1605,17 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
       `countAsDrawn COUNT|MIRRORS readback uses mirrors+far vis pipeline on first call (saw: ${countVis.join(', ')})`)
     mDiag.destroy()
   }
+  // Production pipeline checks also construct just the state needed by shading().
+  {
+    const { MarchState } = await import('../page/march/state.ts')
+    const { shadeConstants, shadeVariant } = await import('../page/march/pipelines.ts')
+    const st = new MarchState()
+    st.isPhone = false
+    const constants = shadeConstants(st, shadeVariant(st, { mirrors: true, useGtao: true }))
+    check(Object.values(constants).every(Number.isFinite),
+      '#1850 standalone shader construction has finite WebGPU override constants')
+  }
+
   // A caller can defer glass independently of the other secondary passes.
   {
     const m = await marcher(dev1796, target.format, pagedWorld, false, true, target.size, {

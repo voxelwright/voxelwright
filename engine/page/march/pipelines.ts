@@ -224,9 +224,9 @@ export function shadeVariant(st: MarchState, r: ShadeRequest) {
     useRestir: surface && night && !!r.useRestir,
     useSplitRefl: mirrors && !!r.useSplitRefl,
     useCaustics: surface && !!r.useCaustics,
-    useStudioPodium: surface && (r.useStudioPodium ?? st.podiumBoot),
-    useFastShade: isUnder || st.fastShadeOn,
-    useAutotile: !isUnder && st.autotileOn,
+    useStudioPodium: surface && !!(r.useStudioPodium ?? st.podiumBoot),
+    useFastShade: isUnder || !!st.fastShadeOn,
+    useAutotile: !isUnder && !!st.autotileOn,
     trackCMask: surface && !st.fastShadeOn ? trackCShadeMask(st) : 0,
     tracePhoneSun: st.isPhone && !st.maps,
   }
