@@ -32,6 +32,7 @@ export function fleetCarLoader(meshFleet: readonly string[], decodeKept: LocalRe
     const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
     if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
     const record = await response.json() as Kept
-    return decodeKept(url.href, { ...record, modelId: id }, ...finish)
+    // A bus or tram has no motor on its route. Its record keeps the body a player drives beside it.
+    return decodeKept(url.href, { ...record, ...record.drive, modelId: id }, ...finish)
   }
 }

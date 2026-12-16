@@ -570,7 +570,7 @@
   /* Radio trigger is hidden on desktop gameplay HUD (keyboard R or Phone OS opens Radio — zero desktop dock clutter, #812). */
   [data-panel="radio-trigger"] { position: fixed; top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); right: calc(max(14px, env(safe-area-inset-right, 0px) + 12px) + 46px); z-index: 8; pointer-events: auto; display: flex; align-items: center; }
   @media (hover: hover) and (pointer: fine) {
-    html:not(.first) [data-panel="radio-trigger"] { display: none !important; }
+    html:not(.first) [data-panel="radio-trigger"]:not(.podium-radio) { display: none !important; }
   }
   html:has([data-panel="phone-trigger"]) [data-panel="radio-trigger"] { right: calc(max(14px, env(safe-area-inset-right, 0px) + 12px) + 108px); }
   html.first [data-panel="radio-trigger"],

@@ -331,6 +331,7 @@ for (const variant of ['phone', 'desktop']) {
         detail() { return 0 },
       },
       alive: {
+        things: [],
         pieces: (t) => {
           if (t?.__mockBody) return { body: t.__mockBody, worn: t.worn ?? [] }
           return { body: null, worn: [] }
@@ -532,7 +533,7 @@ for (const variant of ['phone', 'desktop']) {
   }
   const street = createModelsRender({
     cars: new URL('cars/', location), hour: () => 12, heroRenderer: async () => renderer,
-    robotaxis: Promise.resolve([]),
+    robotaxis: Promise.resolve([]), alive: { things: [] },
   }, vehicles, {}, { getLivingCars: () => [] })
   const view = { eye: [0, 0, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.6 }
   const parked = (id, name, x, kind = 'parked') => {

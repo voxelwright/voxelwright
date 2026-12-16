@@ -173,10 +173,23 @@ export interface HuskMegaSlabs {
     levelRanges: readonly { level: number; baseVertex: number; vertexCount: number; firstIndex: number; indexCount: number }[],
     readyLevelMask: number,
   ): HuskMegaAlloc | null
-  /** Invalidates a model's slab allocation when the model is reloaded. */
+  /** Lets go of a model's ranges, for the next model to use. */
   releaseModel(key: string): void
   /** Destroys all mega-slab GPU buffers. */
   destroy(): void
+}
+
+/**
+ * The first gap of `need` units between ranges sorted by where they start, or the end of the last one. Models come and go
+ * in play (husk-residency.ts), so a range let go must be used again or the slabs grow with every load.
+ */
+export function firstGap(ranges: readonly { at: number; count: number }[], need: number): number {
+  let at = 0
+  for (const r of ranges) {
+    if (r.at - at >= need) return at
+    at = Math.max(at, r.at + r.count)
+  }
+  return at
 }
 
 function nextPow2(v: number, minVal: number): number {
@@ -197,10 +210,12 @@ export function createHuskMegaSlabs(device: GPUDevice): HuskMegaSlabs {
   let indexBuf: GPUBuffer | null = null
   let vertexCap = 0
   let indexCap = 0
-  let vertexCursor = 0
-  let indexCursor = 0
   const allocs = new Map<string, HuskMegaAlloc>()
   let destroyed = false
+
+  // Where the last range in use ends: what a grown buffer has to take over.
+  const vertexEnd = () => { let n = 0; for (const a of allocs.values()) n = Math.max(n, a.baseVertex + a.vertexCount); return n }
+  const indexEnd = () => { let n = 0; for (const a of allocs.values()) n = Math.max(n, a.firstIndex + a.indexCount); return n }
 
   function deferDestroy(buf: GPUBuffer | null) {
     if (!buf) return
@@ -209,6 +224,7 @@ export function createHuskMegaSlabs(device: GPUDevice): HuskMegaSlabs {
 
   function ensureCapacity(encoder: GPUCommandEncoder, needVerts: number, needIndices: number) {
     if (needVerts > vertexCap || !vertexBuf || !frameBuf) {
+      const used = vertexEnd()
       const nextVerts = nextPow2(Math.max(1, needVerts), 16_384)
       const nextV = device.createBuffer({
         label: 'husk-mega-vertex',
@@ -220,11 +236,11 @@ export function createHuskMegaSlabs(device: GPUDevice): HuskMegaSlabs {
         size: nextVerts * HUSK_FRAME_STRIDE,
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | copySrc,
       })
-      if (vertexBuf && vertexCursor > 0) {
-        encoder.copyBufferToBuffer(vertexBuf, 0, nextV, 0, vertexCursor * HUSK_VERTEX_STRIDE)
+      if (vertexBuf && used > 0) {
+        encoder.copyBufferToBuffer(vertexBuf, 0, nextV, 0, used * HUSK_VERTEX_STRIDE)
       }
-      if (frameBuf && vertexCursor > 0) {
-        encoder.copyBufferToBuffer(frameBuf, 0, nextF, 0, vertexCursor * HUSK_FRAME_STRIDE)
+      if (frameBuf && used > 0) {
+        encoder.copyBufferToBuffer(frameBuf, 0, nextF, 0, used * HUSK_FRAME_STRIDE)
       }
       deferDestroy(vertexBuf)
       deferDestroy(frameBuf)
@@ -233,14 +249,15 @@ export function createHuskMegaSlabs(device: GPUDevice): HuskMegaSlabs {
       vertexCap = nextVerts
     }
     if (needIndices > indexCap || !indexBuf) {
+      const used = indexEnd()
       const nextIdxCount = nextPow2(Math.max(1, needIndices), 32_768)
       const nextI = device.createBuffer({
         label: 'husk-mega-index',
         size: nextIdxCount * HUSK_INDEX_STRIDE,
         usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | copySrc,
       })
-      if (indexBuf && indexCursor > 0) {
-        encoder.copyBufferToBuffer(indexBuf, 0, nextI, 0, indexCursor * HUSK_INDEX_STRIDE)
+      if (indexBuf && used > 0) {
+        encoder.copyBufferToBuffer(indexBuf, 0, nextI, 0, used * HUSK_INDEX_STRIDE)
       }
       deferDestroy(indexBuf)
       indexBuf = nextI
@@ -265,16 +282,17 @@ export function createHuskMegaSlabs(device: GPUDevice): HuskMegaSlabs {
           totalI = Math.max(totalI, lr.firstIndex + lr.indexCount)
         }
         if (totalV <= 0 || totalI <= 0) return null
-        ensureCapacity(encoder, vertexCursor + totalV, indexCursor + totalI)
+        const held = [...allocs.values()]
+        const baseVertex = firstGap(held.map((a) => ({ at: a.baseVertex, count: a.vertexCount })).sort((a, b) => a.at - b.at), totalV)
+        const firstIndex = firstGap(held.map((a) => ({ at: a.firstIndex, count: a.indexCount })).sort((a, b) => a.at - b.at), totalI)
+        ensureCapacity(encoder, baseVertex + totalV, firstIndex + totalI)
         alloc = {
-          baseVertex: vertexCursor,
+          baseVertex,
           vertexCount: totalV,
-          firstIndex: indexCursor,
+          firstIndex,
           indexCount: totalI,
           syncedLevelMask: 0,
         }
-        vertexCursor += totalV
-        indexCursor += totalI
         allocs.set(key, alloc)
       }
       const missing = readyLevelMask & ~alloc.syncedLevelMask
@@ -310,20 +328,14 @@ export function createHuskMegaSlabs(device: GPUDevice): HuskMegaSlabs {
       }
       return alloc
     },
-    releaseModel(key) {
-      allocs.delete(key)
-      if (allocs.size === 0) {
-        vertexCursor = 0
-        indexCursor = 0
-      }
-    },
+    releaseModel(key) { allocs.delete(key) },
     destroy() {
       if (destroyed) return
       destroyed = true
       vertexBuf?.destroy(); vertexBuf = null
       frameBuf?.destroy(); frameBuf = null
       indexBuf?.destroy(); indexBuf = null
-      vertexCap = 0; indexCap = 0; vertexCursor = 0; indexCursor = 0
+      vertexCap = 0; indexCap = 0
       allocs.clear()
     },
   }

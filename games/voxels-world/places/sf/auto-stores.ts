@@ -60,7 +60,7 @@ export const storeCar = (model: string) => STORE_CARS.find((c) => c.model === mo
 
 export const dollars = (n: number): string => `$${n.toLocaleString('en-US', { maximumFractionDigits: n % 1 ? 2 : 0, minimumFractionDigits: n % 1 ? 2 : 0 })}`
 
-/** How to make a store's car in a paint (summon.ts `Remade`): the kart and coupe are sculpted, the rest are the fleet's. */
+/** How to make a store's car in a paint (summon.ts `Remade`). The kart and coupe are asked for by colour, as older saves name them. */
 export function storeRemade(model: StoreModel, paint: Respray | null): Remade {
   const respray = paint ? { respray: coatOf(paint) } : {}
   return model === 'coupe' || model === 'kart' ? { model, color: 'Red', ...respray } : { model, ...respray }

@@ -40,7 +40,7 @@ import type { Things } from '../../../../../engine/page/things.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
-import type { rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
+import type { drawsWheels as drawsWheelsFn, rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
 import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
 
@@ -110,6 +110,7 @@ export interface LivingWiringDeps {
   readonly stunts: typeof stuntsFn
   readonly thing: typeof thingFn
   readonly refitLook: typeof refitLookFn
+  readonly drawsWheels: typeof drawsWheelsFn
   readonly rollsOnCarWheels: typeof rollsOnCarWheelsFn
   readonly engineVent: typeof engineVentFn
   readonly engineVentRest: typeof engineVentRestFn
@@ -191,7 +192,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     stunts,
     thing,
     refitLook,
-    rollsOnCarWheels,
+    drawsWheels, rollsOnCarWheels,
     introPlant,
     onEnterThing,
     suppressEnter,
@@ -478,7 +479,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     const out: WheelVehicle[] = []
     const drive = alive.wheelDrive
     for (const t of alive.things) {
-      if (!t.alive || t.lookHeld || !rollsOnCarWheels(t.motor, t.controls)) continue
+      if (!t.alive || t.lookHeld || !drawsWheels(t)) continue
       const piece = moving.get(t.id)
       if (!piece) continue
       const active = drive && drive.id === t.id ? drive : null

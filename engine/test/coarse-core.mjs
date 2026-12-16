@@ -24,6 +24,7 @@ import test from 'node:test'
 import {
   buildCoarseCoreFromMesh,
   buildCoarseCoreRecordFromAssembled,
+  clearRoad,
   coarseRolesOf,
   decodeCoarseRuns,
   DEFAULT_GLASS_KIND,
@@ -363,6 +364,18 @@ test('buildCoarseCoreFromMesh emits a single 6-connected 10 cm core and prunes d
   assert.equal(comp.components, 1)
   assert.ok(core.kinds.includes(DEFAULT_GLASS_KIND), 'coarse core keeps glass material on glazed faces')
   assert.ok(core.kinds.includes(DEFAULT_INTERIOR_KIND), 'coarse core fills enclosed interior')
+})
+
+test('a body on the road keeps its lowest row empty, and one with clearance keeps every cell', () => {
+  const size = [10, 4, 6], cells = new Uint16Array(240).fill(DEFAULT_PAINT_KIND)
+  const car = (y) => ({ size, motor: { feet: [{ at: [2, y, 1], reach: 5.5 }] }, body: encodeCoarseRuns(cells) })
+  const low = car(3.3), high = car(2)
+  assert.equal(clearRoad(low), 60)
+  const left = decodeCoarseRuns(low.body, 240)
+  assert.ok(left.subarray(0, 60).every((k) => k === 0) && left.subarray(60).every((k) => k === DEFAULT_PAINT_KIND))
+  assert.equal(clearRoad(low), 0, 'a second pass finds nothing')
+  assert.equal(clearRoad(high), 0)
+  assert.deepEqual(decodeCoarseRuns(high.body, 240), cells)
 })
 
 test('factory seats and eye follow the fitted cabin in body cells, including the tyre offset', () => {

@@ -727,6 +727,8 @@ for (const k of realm.kept ?? []) {
       motor: c.motor,
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
+      // A full mesh car: its pack is in the game already, under its model id.
+      ...(c.husk ? { husk: c.husk, modelId: basename(k.file, '.json'), ...(c.powertrain ? { powertrain: c.powertrain } : {}), ...(c.wheelProfile ? { wheelProfile: c.wheelProfile } : {}) } : {}),
       ...(!isHero && c.detail ? { detail: c.detail } : {}),
       ...(isHero ? {
         heroMesh: c.heroMesh,

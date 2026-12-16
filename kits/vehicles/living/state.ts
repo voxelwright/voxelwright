@@ -382,6 +382,7 @@ export interface LivingShared {
   mount: (thing: Thing | null, opts?: { instant?: boolean; byPlayer?: boolean }) => void
   setSeat: (enabled: boolean) => void
   huskCars: Living["huskCars"]
+  huskNeeds: Living["huskNeeds"]
   forget: Living["forget"]
   heard: Living["heard"]
   hit: Living["hit"]

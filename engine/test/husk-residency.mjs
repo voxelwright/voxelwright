@@ -1,0 +1,158 @@
+// Which full mesh cars stay on the GPU (#1861, page/husk-residency.ts), with no browser: the planner, the street cast
+// and the controller over a fake street pass. The fault it guards: every shipped pack loaded at boot and none was ever
+// dropped, so a fleet of twenty wanted 1.2 GB on a desktop and 442 MB on a phone.
+import assert from 'node:assert/strict'
+import { HUSK_VERTEX_STRIDE, HUSK_INDEX_STRIDE, createHuskMegaSlabs, firstGap } from '../page/husk-cull.ts'
+import {
+  CAST_TURN_MS, HUSK_RESIDENT_CAP, HUSK_RETRY_MS, NEED_CAST, NEED_RIDDEN, NEED_SUMMONED, STREET_CAST,
+  createHuskResidency, planHuskResidency, streetCast,
+} from '../page/husk-residency.ts'
+
+let count = 0
+const check = async (name, run) => { await run(); count++; console.log(`ok ${name}`) }
+const wants = (o) => new Map(Object.entries(o))
+const fleet = Array.from({ length: 20 }, (_, i) => `car_${i}`)
+
+await check('the nearest missing model loads first, and nothing is dropped below the cap', () => {
+  assert.deepEqual(planHuskResidency(wants({ a: 50, b: 10, c: 90 }), ['c'], 3), { load: 'b', evict: [] })
+  assert.deepEqual(planHuskResidency(wants({ a: 50 }), ['a'], 3), { load: null, evict: [] })
+})
+
+await check('at the cap an unwanted model goes first, then the farthest', () => {
+  assert.deepEqual(planHuskResidency(wants({ a: 10, b: 900, d: 20 }), ['a', 'b', 'c'], 3), { load: 'd', evict: ['c'] })
+  assert.deepEqual(planHuskResidency(wants({ a: 10, b: 900, c: 100, d: 20 }), ['a', 'b', 'c'], 3), { load: 'd', evict: ['b'] })
+})
+
+await check('two cars at similar distances do not swap, and the ridden or summoned car is never dropped', () => {
+  assert.deepEqual(planHuskResidency(wants({ a: 100, b: 90 }), ['a'], 1), { load: null, evict: [] })
+  assert.deepEqual(planHuskResidency(wants({ a: 100, b: 60 }), ['a'], 1), { load: 'b', evict: ['a'] })
+  assert.deepEqual(planHuskResidency(wants({ a: NEED_RIDDEN, b: 0 }), ['a'], 1), { load: null, evict: [] })
+  assert.deepEqual(planHuskResidency(wants({ a: NEED_SUMMONED, b: NEED_RIDDEN }), ['a'], 1), { load: null, evict: [] })
+})
+
+await check('the street cast fits under the cap, is stable, and the whole fleet gets a turn', () => {
+  for (const v of ['desktop', 'phone']) assert.ok(STREET_CAST[v] < HUSK_RESIDENT_CAP[v], v)
+  const size = STREET_CAST.desktop
+  assert.deepEqual(streetCast(fleet, size, 0), streetCast([...fleet].reverse(), size, CAST_TURN_MS - 1))
+  const before = streetCast(fleet, size, 0), after = streetCast(fleet, size, CAST_TURN_MS)
+  assert.equal(after.filter((id) => before.includes(id)).length, size - 1, 'one model changes each turn')
+  const met = new Set(fleet.flatMap((_, i) => streetCast(fleet, size, i * CAST_TURN_MS)))
+  assert.equal(met.size, fleet.length)
+  assert.equal(streetCast(fleet.slice(0, 3), size, 0).length, 3)
+})
+
+const rig = (variant, demand, fail = new Set(), uploaded = async () => {}) => {
+  const held = new Set(); let most = 0
+  const events = []
+  const r = createHuskResidency({
+    variant, demand, urls: new Map(fleet.map((id) => [id, [`${id}.bin`]])),
+    host: {
+      async loadModel(id) { if (fail.has(id)) throw new Error('404'); held.add(id); most = Math.max(most, held.size); return { id } },
+      demoteToLod2(id) { assert.ok(held.delete(id), `${id} was not loaded`); return true },
+      whenModelReady: uploaded,
+    },
+    onLoaded: (id) => events.push(id), onFailed: (id) => events.push(`!${id}`),
+  })
+  return { r, held, events, most: () => most }
+}
+
+await check('a drive past twenty models never holds more than the cap', async () => {
+  for (const variant of ['desktop', 'phone']) {
+    let at = 0
+    const t = rig(variant, (out) => fleet.forEach((id, i) => out.set(id, Math.abs(i * 100 - at) + 1)))
+    for (let now = 0; now < 2000; now++) { at = now; await t.r.tick(now) }
+    assert.ok(t.most() <= HUSK_RESIDENT_CAP[variant], `${variant} held ${t.most()}`)
+    assert.ok(new Set(t.events).size === fleet.length, `${variant} loaded ${new Set(t.events).size} models`)
+    assert.ok(t.events.length < fleet.length * 2, `${variant} loaded ${t.events.length} packs for ${fleet.length} models`)
+    assert.deepEqual([...t.held].sort(), [...t.r.resident].sort())
+  }
+})
+
+await check('a summoned car loads past a full cast, one load at a time', async () => {
+  let summoned = false
+  const t = rig('phone', (out) => { fleet.slice(0, 8).forEach((id, i) => out.set(id, NEED_CAST + i)); if (summoned) { out.set('car_19', NEED_SUMMONED); out.set('not_shipped', NEED_RIDDEN) } })
+  for (let now = 0; now < 10; now++) await t.r.tick(now)
+  assert.equal(t.held.size, HUSK_RESIDENT_CAP.phone)
+  summoned = true
+  const first = t.r.tick(20)
+  assert.equal(t.r.loading, 'car_19')
+  assert.equal(t.r.tick(20), null, 'no second load while one runs')
+  assert.equal(await first, 'car_19')
+  assert.equal(t.held.size, HUSK_RESIDENT_CAP.phone)
+})
+
+await check('a failed pack waits before it is tried again and does not block the next one', async () => {
+  const t = rig('desktop', (out) => { out.set('car_0', 5); out.set('car_1', 9) }, new Set(['car_0']))
+  await t.r.tick(0); await t.r.tick(1); await t.r.tick(2)
+  assert.deepEqual(t.events, ['!car_0', 'car_1'])
+  await t.r.tick(HUSK_RETRY_MS + 1)
+  assert.deepEqual(t.events, ['!car_0', 'car_1', '!car_0'])
+})
+
+await check('a pack whose upload fails gives its place back and waits its turn', async () => {
+  const bad = new Set(['car_0'])
+  const t = rig('desktop', (out) => { out.set('car_0', 5); out.set('car_1', 9) }, new Set(), async (id) => { if (bad.has(id)) throw new Error('out of memory') })
+  assert.equal(await t.r.tick(0), null)
+  assert.deepEqual([[...t.held], [...t.r.resident], t.r.loading], [[], [], null])
+  await t.r.tick(1)
+  assert.deepEqual([...t.r.resident], ['car_1'])
+  bad.clear()
+  assert.equal(await t.r.tick(HUSK_RETRY_MS + 1), 'car_0')
+  assert.deepEqual(t.events, ['car_0', '!car_0', 'car_1', 'car_0'])
+})
+
+await check('the shared slabs use the room of models that were let go', async () => {
+  assert.equal(firstGap([], 5), 0)
+  assert.equal(firstGap([{ at: 5, count: 5 }, { at: 12, count: 3 }], 5), 0)
+  assert.equal(firstGap([{ at: 0, count: 5 }, { at: 12, count: 3 }], 7), 5)
+  assert.equal(firstGap([{ at: 0, count: 5 }, { at: 12, count: 3 }], 8), 15)
+  globalThis.GPUBufferUsage ??= { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32 }
+  // A device that keeps bytes, so the geometry itself is followed through reuse and growth.
+  const buffer = ({ size }) => ({ size, data: new Uint8Array(size), destroy() {} })
+  const device = { createBuffer: buffer, queue: { onSubmittedWorkDone: () => Promise.resolve() } }
+  const encoder = { copyBufferToBuffer(from, a, to, b, n) { assert.ok(a + n <= from.size && b + n <= to.size); to.data.set(from.data.subarray(a, a + n), b) } }
+  const slabs = createHuskMegaSlabs(device), vertices = [30_000, 21_000, 52_000, 12_000, 40_000]
+  const model = (i) => {
+    const v = vertices[i], n = v * 3
+    const src = [v * HUSK_VERTEX_STRIDE, v * 36, n * HUSK_INDEX_STRIDE].map((size) => { const b = buffer({ size }); b.data.fill(i + 1); return b })
+    return { key: `m${i}`, i, v, n, src, ranges: [{ level: 0, baseVertex: 0, vertexCount: v, firstIndex: 0, indexCount: n }] }
+  }
+  const models = vertices.map((_, i) => model(i)), on = []
+  const sync = (m) => slabs.syncModel(encoder, m.key, ...m.src, m.ranges, 1)
+  let settled = 0
+  for (let turn = 0; turn < 200; turn++) {
+    if (on.length === 4) slabs.releaseModel(on.splice(turn % 4, 1)[0].key)
+    on.push(models.find((m) => !on.includes(m)))
+    const spans = on.map((m) => ({ m, a: sync(m) })).sort((p, q) => p.a.baseVertex - q.a.baseVertex)
+    spans.forEach(({ m, a }, k) => {
+      const next = spans[k + 1]?.a
+      assert.ok(!next || a.baseVertex + a.vertexCount <= next.baseVertex, 'two models share vertices')
+      for (const at of [a.baseVertex, a.baseVertex + a.vertexCount - 1]) assert.equal(slabs.vertex.data[at * HUSK_VERTEX_STRIDE], m.i + 1, `${m.key} lost its vertices`)
+      for (const at of [a.firstIndex, a.firstIndex + a.indexCount - 1]) assert.equal(slabs.index.data[at * HUSK_INDEX_STRIDE], m.i + 1, `${m.key} lost its indices`)
+    })
+    if (turn === 20) settled = slabs.bytes
+  }
+  // 143,000 vertices at most are on at once: the slabs may double once for gaps, and never grow with the number of loads.
+  assert.equal(slabs.bytes, settled)
+  assert.ok(slabs.vertex.size <= 2 ** 18 * HUSK_VERTEX_STRIDE, `${slabs.vertex.size / HUSK_VERTEX_STRIDE} vertices`)
+})
+
+await check('the next pack waits until the last one is on the GPU, uploaded or failed', async () => {
+  const done = []
+  const t = rig('desktop', (out) => { out.set('car_0', 5); out.set('car_1', 9); out.set('car_2', 12) }, new Set(), () => new Promise((ok, no) => done.push({ ok, no })))
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  const first = t.r.tick(0)
+  await settle()
+  assert.deepEqual(t.events, ['car_0'])
+  assert.equal(t.r.tick(1), null, 'car_0 is still uploading')
+  done[0].ok(); await first
+  const second = t.r.tick(2)
+  await settle()
+  assert.equal(t.r.tick(3), null, 'car_1 is still uploading')
+  done[1].no(new Error('out of memory')); await second
+  void t.r.tick(4)
+  await settle()
+  assert.deepEqual(t.events, ['car_0', 'car_1', '!car_1', 'car_2'])
+})
+
+console.log(`${count} husk residency checks passed`)

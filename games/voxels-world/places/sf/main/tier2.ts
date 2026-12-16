@@ -5,9 +5,10 @@ import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damag
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import { behind, STALL_MS } from './behind-loader.ts'
 import {
-  fleetLod2Info, fleetLod2Ready, huskCandidate, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
+  fleetLod2Info, fleetLod2Ready, huskCandidate, huskCarsParam, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
   setHuskStreet, whenFleetLod2Ready,
 } from '../../../../../engine/page/husk-car.ts'
+import { createHuskResidency, NEED_SUMMONED } from '../../../../../engine/page/husk-residency.ts'
 import type { AvatarController, AvatarControllerDeps } from '../../../../../engine/page/avatar-api.ts'
 import { SF_PLAYER_SKIN } from '../../../../../engine/page/sf-resident-roster.ts'
 import { createWalkBack } from '../../../../../engine/page/ragdoll-bridge.ts'
@@ -231,7 +232,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 1. Deferred module imports (overlay GPU passes, physics/living/crafting/arrival helpers).
   const [
     { crumbs }, { engineOut, engineVent, engineVentRest, puffs }, { flowing }, { under }, { tracks },
-    { detailImage, pieces }, { fog }, { people, townsfolk }, { wand }, { rollsOnCarWheels, wheels },
+    { detailImage, pieces }, { fog }, { people, townsfolk }, { wand }, { drawsWheels, rollsOnCarWheels, wheels },
     { RagdollLiveController, raycastFolkBones, resolveShotImpact }, { BONE, RAGDOLL_MODE },
     { traceWorldRay }, { strikePedestrians }, { realms },
     { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, setFineCarLoader, wornLooks }, { stunts },
@@ -326,20 +327,23 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   })
   let resolveHuskWarm!: (ok: boolean) => void
   const huskWarmPromise = new Promise<boolean>((resolve) => { resolveHuskWarm = resolve })
-  {
+  // Once at boot, and again on the device that replaces a lost one: the street pass and what it holds go with the old one.
+  const bootHuskStreet = (device: GPUDevice, sceneFormat: GPUTextureFormat) => {
+    const gen = gpuSvc.gpuGeneration
+    const stale = () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../../../../../engine/page/husk-street.ts').then(async (m) => {
-      if (gpuSvc.gpuGeneration !== bootGen) { resolveHuskWarm(false); return }
+      if (stale()) { resolveHuskWarm(false); return }
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
       // Pre-warm husk render + shadow pipelines asynchronously BEFORE uploading fleet buffers or publishing `hs`
       // so a failed warm or generation change unloads cleanly without leaving stale fleet readiness (#961, #1796).
       try {
-        await hs.warm(gpu.sceneFormat)
+        await hs.warm(sceneFormat)
       } catch (warmErr) {
         hs.unload()
         throw warmErr
       }
-      if (gpuSvc.gpuGeneration !== bootGen) {
+      if (stale()) {
         hs.unload()
         resolveHuskWarm(false)
         return
@@ -370,55 +374,51 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       compat.attach({ huskLoad: stamps })
       if (query.get('huskHold') === '1') await new Promise<void>((go) => { compat.attach({ huskGo: () => go() }) })
       stamps.startedAt = performance.now()
-      const readyWaiters: Promise<void>[] = []
-      let loadedCount = 0
-      // Yield one animation frame between model container loads (with a 50 ms timeout fallback for backgrounded tabs).
-      const nextTurn = () => new Promise<void>((r) => {
-        let done = false
-        const go = () => { if (!done) { done = true; r() } }
-        requestAnimationFrame(go)
-        setTimeout(go, 50)
-      })
-      for (let i = 0; i < huskModels.length; i++) {
-        const cfg = huskModels[i]
-        if (i > 0) await nextTurn()
-        if (gpuSvc.gpuGeneration !== bootGen) return
-        const packName = cfg.pack ?? cfg.id
-        const urls = candidate?.id === cfg.id ? [candidate.pack(huskVariant)] : huskPackUrls(packName, huskVariant, location.href)
-        const mStarted = performance.now()
-        try {
-          const load = await hs.loadModel(cfg.id, urls)
-          loads[cfg.id] = load
-          const rec = { startedAt: mStarted, readyAt: null as number | null, error: null as string | null, bytes: load.bytes, gpuBytes: load.gpuBytes, variant: load.variant, url: load.url }
-          stamps.models[cfg.id] = rec
-          loadedCount++
-          readyWaiters.push(hs.whenModelReady(cfg.id).then(
-            () => { rec.readyAt = performance.now() },
-            (e) => {
-              const msg = e instanceof Error ? e.message : String(e)
-              rec.error = msg
-              if (!stamps.error) stamps.error = `${cfg.id}: ${msg}`
-              console.warn(`huskCar(${cfg.id}) upload: ${msg}`)
-            },
-          ))
-        } catch (e) {
+      // Packs load by need, nearest first, and the far ones make room (husk-residency.ts). The whole fleet would take
+      // over a gigabyte. Models named in the URL are always wanted, so a check sees the car it asked for.
+      const named = huskCarsParam(query).concat(candidate ? [candidate.id] : [])
+      const urls = new Map(huskModels.map((m) => [m.id, candidate?.id === m.id ? [candidate.pack(huskVariant)] : huskPackUrls(m.pack ?? m.id, huskVariant, location.href)] as const))
+      const loadStarted = new Map<string, number>()
+      const residency = createHuskResidency({
+        host: {
+          loadModel: (id, from) => { loadStarted.set(id, performance.now()); return hs.loadModel(id, from) },
+          demoteToLod2: (id) => { delete loads[id]; delete stamps.models[id]; return hs.demoteToLod2(id) },
+          whenModelReady: (id) => hs.whenModelReady(id),
+        },
+        urls, variant: huskVariant,
+        demand(out) {
+          const eye = camera.view().eye
+          streetKept?.streetLife?.huskNeeds(eye, out)
+          livingWiring?.alive.huskNeeds(eye, out)
+          for (const id of named) out.set(id, Math.min(out.get(id) ?? Infinity, NEED_SUMMONED))
+        },
+        onLoaded(id, result) {
+          const load = result as Awaited<ReturnType<typeof hs.loadModel>>
+          loads[id] = load
+          const rec = { startedAt: loadStarted.get(id) ?? performance.now(), readyAt: null as number | null, error: null as string | null, bytes: load.bytes, gpuBytes: load.gpuBytes, variant: load.variant, url: load.url }
+          stamps.models[id] = rec
+          // A failed upload drops the model and comes to `onFailed`.
+          hs.whenModelReady(id).then(() => { rec.readyAt = performance.now() }, () => {})
+        },
+        onFailed(id, e) {
+          if (stale()) return
           const msg = e instanceof Error ? e.message : String(e)
-          if (!stamps.error) stamps.error = `${cfg.id}: ${msg}`
-          console.warn(`huskCar(${cfg.id}): ${msg}`)
-        }
-      }
-      if (!loadedCount) return
-      await Promise.all(readyWaiters)
-      try {
-        await hs.whenReady()
-        if (!stamps.error) stamps.readyAt = performance.now()
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        if (!stamps.error) stamps.error = msg
-        console.warn(`huskCar upload failed: ${msg}`)
+          if (!stamps.error) stamps.error = `${id}: ${msg}`
+          console.warn(`huskCar(${id}): ${msg}`)
+        },
+      })
+      compat.attach({ huskResidency: () => ({ resident: [...residency.resident], loading: residency.loading, cap: residency.cap }) })
+      for (;;) {
+        if (stale()) return
+        const loading = residency.tick(performance.now())
+        if (loading) await loading
+        // The first quiet moment after a load ends the load window the play gate judges.
+        else if (stamps.readyAt === null && !stamps.error && residency.resident.length && Object.values(stamps.models).every((m) => m.readyAt !== null)) stamps.readyAt = performance.now()
+        await new Promise<void>((r) => setTimeout(r, loading ? 50 : 250))
       }
     }).catch((e) => { resolveHuskWarm(false); console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
   }
+  bootHuskStreet(device, gpu.sceneFormat)
 
   const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => simClock.nowMs() })
   pipelines.ragdolls = ragdolls
@@ -570,7 +570,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
     getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
     getIntro: () => worldUi.intro,
-    living, stunts, thing, refitLook, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
+    living, stunts, thing, refitLook, drawsWheels, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
     onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
     suppressEnter: () => Boolean(carEntry?.active),
@@ -814,6 +814,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         water: nextPipelines.water,
         ragdolls: nextPipelines.ragdolls,
       })
+      bootHuskStreet(nextDevice, nextGpu.sceneFormat)
       // Rebind tools/wand handlers (`powers`/`oncast`) onto the replacement staff & GPU passes.
       toolsApi?.rebindGpu({
         gpu: nextGpu,

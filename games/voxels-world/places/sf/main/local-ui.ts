@@ -1279,6 +1279,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: fleetCarLoader(meshFleet, decodeKept),
+    hasMesh: (model) => Boolean(LOCAL?.street?.cars) && meshFleet.includes(model),
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }
       const ans = await askSmoother({ ...sculpt, coarserBy: 4, reach: 5 })

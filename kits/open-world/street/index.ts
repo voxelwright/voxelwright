@@ -260,6 +260,7 @@ export function street(o: StreetOptions): Street {
     meshCars: models.meshCars,
     meshWheels: models.meshWheels,
     huskCars: models.huskCars,
+    huskNeeds: models.huskNeeds,
     nearCars: models.nearCars,
     frame(dt, view, solverPending = false) {
       if (!on) {

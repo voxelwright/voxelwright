@@ -475,7 +475,8 @@ function grid(rows, there) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i + 4 < rows.length; i += 5) { lo[0] = Math.min(lo[0], rows[i]); hi[0] = Math.max(hi[0], rows[i + 1]); lo[1] = Math.min(lo[1], rows[i + 2]); hi[1] = Math.max(hi[1], rows[i + 2] + 1); lo[2] = Math.min(lo[2], rows[i + 3]); hi[2] = Math.max(hi[2], rows[i + 3] + 1) }
   const size = hi.map((h, a) => h - lo[a])
-  if (!size.every((s) => s >= 1 && s <= 96)) return null
+  // The core's own limit (bodies/living/mod.rs `spawn`).
+  if (!size.every((s) => s >= 1 && s <= 160) || size[0] * size[1] * size[2] > 96 ** 3) return null
   const cells = new Int32Array(size[0] * size[1] * size[2])
   let any = false
   for (let i = 0; i + 4 < rows.length; i += 5) for (let x = rows[i]; x < rows[i + 1]; x++) {

@@ -13,13 +13,13 @@ import { NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { GI_ENV_BRDF_WGSL } from './gi/sample.ts'
 import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
-import { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile } from './wheel-carve.ts'
+import { carveWheelWells, drawsWheels, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile } from './wheel-carve.ts'
 import { getCachedWheelPack, isValidWheelId, loadWheelPack, onWheelPackLoaded, type DecodedWheelPack, type WheelPackLodData } from './wheel-pack.ts'
 import { releaseBuffer } from './wasm.ts'
 import { LIP_OVER_SEAT, TYRE_CROWN } from './wheel-spec.ts'
 import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
-export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile }
+export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, drawsWheels, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile }
 
 /** Wheels drawn at once: 64 cars, so sleeping street cars drawn as their mesh (street-mesh.ts, within 80 m) keep theirs. */
 const MAX_WHEELS = 256

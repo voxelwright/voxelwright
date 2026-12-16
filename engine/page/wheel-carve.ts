@@ -77,6 +77,10 @@ export function filterCarvedSurface(
 export const rollsOnCarWheels = (motor: Pick<Motor, 'feet' | 'upright'>, controls: string = 'drive') =>
   controls === 'drive' && motor.feet.length >= 2 && motor.upright === 0
 
+/** Whether the wheel pass draws a live thing's wheels. A full mesh pack never holds them, so a two-wheeler that wears one and says where its wheels are is drawn too. */
+export const drawsWheels = (t: { motor: Pick<Motor, 'feet' | 'upright'>; controls?: string; husk?: unknown; ownWheels?: unknown }) =>
+  rollsOnCarWheels(t.motor, t.controls) || Boolean(t.husk && t.ownWheels && (t.controls ?? 'drive') === 'drive')
+
 /**
  * Visits each cell of a look that lies in one of a mesh car's tyre cylinders (#584), the cylinders this pass draws its
  * wheels in (`profile`, the record's `heroWheels`, about `motor.feet`' hubs along the car). `share` is the cell's

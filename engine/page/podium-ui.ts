@@ -10,10 +10,10 @@ import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
 import type { UpscaleMode, UpscalePreset } from './taa.ts'
 import { podiumInsets } from './podium-frame.ts'
 import type { PodiumCamera } from './podium-camera.ts'
-import type { PodiumGraphics, PodiumRecord } from './podium.ts'
+import type { PodiumCar, PodiumGraphics, PodiumRecord } from './podium.ts'
 import { brandForBake, setBrandMark } from './brands.ts'
 // The Paint & Finish selector and its 6 real finishes are shared with the Garage Respray panel (#711, #1334, #1335, #1359): one owner, paint.ts.
-import { hexToPaint, paintPicker, paintPickerCss, paintPickerHtml } from './paint.ts'
+import { hexToPaint, PAINT_FAMILIES, paintPicker, paintPickerCss, paintPickerHtml } from './paint.ts'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS, applyHardwareBuild, loadHardwareBuild, saveHardwareBuild } from '../kit/src/core/hardware-theme.js'
 import { hwPreviewBuild } from './hw-ui/dom.ts'
 
@@ -1196,7 +1196,7 @@ function bindSlideSwitch(btn: HTMLButtonElement, onChange: (checked: boolean) =>
 }
 
 /** Puts the podium's controls on the page and keeps them in step with the workbench. */
-export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: PodiumGraphics, camera: PodiumCamera, choose: (car: string) => void): { root: HTMLElement } {
+export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: PodiumGraphics, camera: PodiumCamera, choose: (car: string) => Promise<string | null>): { root: HTMLElement } {
   const style = document.createElement('style')
   style.textContent = PODIUM_STYLE
   const sheet = document.createElement('link')
@@ -1749,42 +1749,59 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   const reverse = bindSlideSwitch($<HTMLButtonElement>('.reverse'), applyCarLamps)
 
   const finishes = new Map<string, { colour: string; finish: number | null; lamps: boolean; brakes: boolean; reverse: boolean }>()
+  /** Makes every control describe `next`, the car now on the stage, and gives it back the paint and lamps it had. */
+  const wear = (next: PodiumCar) => {
+    finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked, brakes: brakes.checked, reverse: reverse.checked })
+    Object.assign(record, { pack: undefined, phonePack: undefined }, next)
+    if (model) model.value = next.car
+    syncBrand()
+    badgeName.textContent = next.carName
+    badgeTag.textContent = badgeTagText()
+    badgeTag.setAttribute('aria-label', `Model ${badgeTagText()}`)
+    $('header h1').textContent = next.carName
+    document.title = `Car Podium · ${next.carName}`
+    const restored = finishes.get(next.car)
+    picked.set(restored ?? null)
+    if (restored?.colour) sendPaint({ colour: hexToPaint(restored.colour) })
+    if (restored && restored.finish !== null) sendPaint({ material: restored.finish })
+    lamps.checked = restored?.lamps ?? false
+    brakes.checked = restored?.brakes ?? false
+    reverse.checked = restored?.reverse ?? false
+    applyCarLamps()
+    renderVariants()
+    renderCameras()
+    // A kart and a tram need different distances.
+    if (!freeCamera.checked) camera.go(activeCamId)
+    const url = new URL(location.href)
+    url.searchParams.set('model', next.car)
+    url.searchParams.delete('asset')
+    url.searchParams.delete('variant')
+    history.replaceState(history.state, '', url)
+  }
   if (model) model.onchange = () => {
     const next = record.cars?.find((item) => item.car === model.value)
     if (!next || next.unavailable) return
-    const swap = () => {
-      if (model.value !== next.car || record.car === next.car) return
-      finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked, brakes: brakes.checked, reverse: reverse.checked })
-      choose(next.car)
-      Object.assign(record, next)
-      syncBrand()
-      badgeName.textContent = next.carName
-      badgeTag.textContent = badgeTagText()
-      badgeTag.setAttribute('aria-label', `Model ${badgeTagText()}`)
-      $('header h1').textContent = next.carName
-      document.title = `Car Podium · ${next.carName}`
-      const restored = finishes.get(next.car)
-      picked.set(restored ?? null)
-      lamps.checked = restored?.lamps ?? false
-      brakes.checked = restored?.brakes ?? false
-      reverse.checked = restored?.reverse ?? false
-      renderVariants()
-      renderCameras()
-      const url = new URL(location.href)
-      url.searchParams.set('model', model.value)
-      url.searchParams.delete('asset')
-      url.searchParams.delete('variant')
-      history.replaceState(history.state, '', url)
-    }
-    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      document.startViewTransition(swap)
-    } else swap()
+    badgeName.textContent = `Loading ${next.carName}…`
+    void choose(next.car).then((car) => {
+      for (const option of model.options) option.disabled = !!record.cars?.find((item) => item.car === option.value)?.unavailable
+      const shown = record.cars?.find((item) => item.car === car)
+      if (shown) wear(shown)
+    }).catch((err: unknown) => {
+      console.warn(`podium: ${String(err)}`)
+      badgeName.textContent = 'This car could not be drawn. Reload the podium.'
+    })
   }
 
   const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
   const picked = paintPicker(root, 'podium', (c) => {
     // RESET puts back the variant's own paint and finish (workbench-vehicle.ts setPaint `reset`).
     if (c.reset) { sendPaint({ reset: true }); return }
+    // A full mesh car's own paint is in its textures, so a finish needs a colour to go on.
+    if (!c.colour && c.finish != null && !picked.colour && wb.getHuskDisplay?.()) {
+      const colour = PAINT_FAMILIES[0].shades[0][1]
+      picked.set({ colour, finish: c.finish })
+      sendPaint({ colour: hexToPaint(colour) })
+    }
     if (c.colour) sendPaint({ colour: hexToPaint(c.colour) })
     if (c.finish !== undefined) sendPaint({ material: c.finish })
   })
@@ -1793,8 +1810,11 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   const variants = $<HTMLDivElement>('.variants')
   const renderVariants = () => {
     const asset = wb.status().asset as { variant?: number; variants?: string[] } | null
-    const names = asset?.variants ?? []
+    // A full mesh car has one set of textures; Paint & Finish colours it.
+    const names = wb.getHuskDisplay?.() ? [] : asset?.variants ?? []
     variantsSec.hidden = names.length === 0
+    // Its lamps are the head and brake ones: it has no reverse lamp to switch.
+    $<HTMLButtonElement>('.reverse').hidden = !!wb.getHuskDisplay?.()
     if (variants.dataset.names !== names.join('|')) {
       variants.dataset.names = names.join('|')
       variants.classList.toggle('cols-2', names.length === 2)
@@ -1812,7 +1832,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── Free camera & floating bottom camera rail (#podium-cams) ──
   const freeNote = $<HTMLElement>('.free-note')
-  bindSlideSwitch($<HTMLButtonElement>('.free-camera'), (on) => {
+  const freeCamera = bindSlideSwitch($<HTMLButtonElement>('.free-camera'), (on) => {
     camera.setFree(on)
     freeNote.hidden = !on
   })

@@ -481,7 +481,8 @@ function grid(rows: Row[]): { cells: Int32Array; size: V3; low: V3 } | null {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   for (const [x0, x1, y, z] of rows) { lo[0] = Math.min(lo[0], x0); hi[0] = Math.max(hi[0], x1); lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y + 1); lo[2] = Math.min(lo[2], z); hi[2] = Math.max(hi[2], z + 1) }
   const size = hi.map((h, a) => h - lo[a]) as V3
-  if (!size.every((s) => s >= 1 && s <= 96)) return null
+  // The core's own limit (bodies/living/mod.rs `spawn`): a bus is longer than 96 cells.
+  if (!size.every((s) => s >= 1 && s <= 160) || size[0] * size[1] * size[2] > 96 ** 3) return null
   const cells = new Int32Array(size[0] * size[1] * size[2])
   for (const [x0, x1, y, z, k] of rows) for (let x = x0; x < x1; x++) cells[x - lo[0] + size[0] * (z - lo[2] + size[2] * (y - lo[1]))] = k
   return { cells, size, low: lo as V3 }

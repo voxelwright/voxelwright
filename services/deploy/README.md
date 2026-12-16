@@ -130,10 +130,10 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 Assembly packages the current hardware controls and switch synthesizer for the Hub and Finish & Fittings. Both pages use the kit’s nine-field `vw.hwBuild` record on the game origin. The Hub dial saves brightness immediately. Edits on the Signal Desk stay in preview until applied.
 
-Publish the podium from the machine that has the car bakes. The commit must already be on GitHub. Use `--dry-run` to build without uploading.
+Publish the podium from a machine that has the pinned SF release (`cars` is its folder of car records). The commit must already be on GitHub. Use `--dry-run` to build without uploading.
 
 ```sh
-node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
+node deploy/studio.mjs publish --car "$cars/suv.json" --car "$cars/patrol.json" --car "$cars/steiner.json"
 ```
 
 Publishing requests the `dev` target of the `studio` workflow. It serves the same paths on `dev.voxels.world` with its own Worker. Both targets are manual dispatches gated by `STUDIO_SITE=on`. For production, supply the staged release tag and SHA-256. Merges leave existing Studio and Audio Worker bindings in place.

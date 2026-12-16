@@ -4,6 +4,7 @@ import { clipHeroPlane, detachedPanelsPartMask, panelPartMask, releaseWornHero, 
 import { coarsePlaneToHeroPlane, damageOf } from "../../../engine/page/vehicle-damage.ts"
 import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
+import { NEED_RIDDEN, NEED_SUMMONED } from "../../../engine/page/husk-residency.ts"
 import { BUDGET } from "../../../engine/page/bay.ts"
 import { ENGINE_FIRE, engineLevel, type DeformState } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
@@ -16,8 +17,8 @@ import { CRASH_FROM, DENTS_FROM, ENGINE_SEEN, FINE_PARTS, FINE_PART_CELLS, FRONT
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
-export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> {
-  const __methods: Pick<Living, "huskCars" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> = {
+export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> {
+  const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> = {
     huskCars(id, out) {
       for (const t of ls.things) {
         if (!t.alive || t.husk?.id !== id) continue
@@ -53,6 +54,14 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         })
       }
       return out
+    },
+    huskNeeds(eye, out) {
+      for (const t of ls.things) {
+        if (!t.alive || !t.husk) continue
+        const at = ls.o.piece(t.id)?.pos
+        const d = t === ls.riding ? NEED_RIDDEN : at ? Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]) : NEED_SUMMONED
+        if (d < (out.get(t.husk.id) ?? Infinity)) out.set(t.husk.id, d)
+      }
     },
     chunks: () => [...ls.chunkSkins.entries()].map(([id, c]) => {
       const orig = c.cutKind === 4 ? ls.origSkins.get(c.parentId) : undefined

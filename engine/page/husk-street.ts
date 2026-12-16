@@ -1637,6 +1637,13 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       if (!slot.loaded) slot.loadError = error.message
       throw error
     }
+    // The pass was let go (a lost device) while the pack was on its way: nothing here would ever free it.
+    if (unloaded) {
+      gpu.destroy(next.loaded)
+      const error = new Error(`husk pack ${modelName} arrived after its street was unloaded`)
+      error.name = 'AbortError'
+      throw error
+    }
     const gpuBytes = loadedGpuBytes(next.loaded)
     // Defensive runtime safety net (packHusk enforces <= 30 MB at build time and huskPackUrls requests `.phone.bin`
     // only on phone; because `husk-view.ts` `loadSliced` allocates before returning, reject and immediately destroy

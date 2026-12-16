@@ -588,6 +588,8 @@ export interface Living {
   lights(sink: LocalLightSink): void
   /** Appends live shared/local vehicles carrying an HSK1 `husk` reference for `id` into `out` (deduplicated by body key, #1151). */
   huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
+  /** Writes the nearest need (cells) of each mesh model a living car wears into `out`, for husk-residency.ts. */
+  huskNeeds(eye: readonly number[], out: Map<string, number>): void
   /** Active fine-skinned vehicle debris chunks, breakaway panels, and charred wreck hulks tracked for destruction (#584). */
   chunks(): {
     id: number

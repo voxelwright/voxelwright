@@ -12,14 +12,13 @@ export const FACES = [
   'resident-13-pier39-tourist', 'resident-14-college-student', 'resident-15-muni-commuter',
 ] as const
 
-// Only the Duelist still borrows a fleet body. Marconi is also the store
-// model so a bought one and a gift share one entry in the collection.
+// Marconi is also the store model so a bought one and a gift share one entry in the collection.
 export const STARTERS = {
-  hoshi_wrt: { name: 'Hoshi WRT', body: 'hoshi_wrt', color: 'Blue', colour: '#1851db', spec: 'Rally blue · AWD',
+  hoshi_wrt: { name: 'Hoshi WRT', color: 'Blue', colour: '#1851db', spec: 'Rally blue · AWD',
     bark: 'Hoshi WRT. All-wheel grip, eats San Francisco hills for breakfast. Built for tight corners and bad decisions.' },
-  valor_duelist: { name: 'Valor Duelist', body: 'patrol', color: 'Red', colour: '#ffc51b', spec: 'Yellow · V8',
+  valor_duelist: { name: 'Valor Duelist', color: 'Red', colour: '#ffc51b', spec: 'Yellow · V8',
     bark: "Valor Duelist. Loud, heavy, sideways at thirty. If you want to shove a Hawk through a barrier, that's your hammer." },
-  saloon: { name: 'Marconi 3', body: 'saloon', color: 'Red', colour: '#bc1537', spec: 'Crimson · EV',
+  saloon: { name: 'Marconi 3', color: 'Red', colour: '#bc1537', spec: 'Crimson · EV',
     bark: 'Marconi 3. Instant torque, whisper quiet. Slip past a patrol car before they even hear you roll.' },
 } as const
 export type Starter = keyof typeof STARTERS
