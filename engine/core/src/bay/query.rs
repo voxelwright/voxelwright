@@ -748,19 +748,19 @@ impl Pack {
         self.outline_idx(x, z, None)
     }
 
-    // A kerb still sees replaced lots. Measure its actual projection: snapping
-    // to the cell centre toggled the 1.2 m test at every step of a slanted wall.
-    pub(super) fn outline_idx(&self, x: i32, z: i32, kerb: Option<[f32; 2]>) -> Option<(usize, Probe)> {
+    // `at` sees replaced lots too, measured from that exact point: a kerb's projection
+    // snapped to the cell centre toggled the 1.2 m test at every step of a slanted wall.
+    pub(super) fn outline_idx(&self, x: i32, z: i32, at: Option<[f32; 2]>) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
         for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
-            if kerb.is_none() && !b.stands() { continue; }
+            if at.is_none() && !b.stands() { continue; }
             if x < b.low[0] - OUT || z < b.low[1] - OUT || x > b.high[0] + OUT || z > b.high[1] + OUT {
                 continue;
             }
-            let p = self.probe_at(b, kerb.unwrap_or([x as f32 + 0.5, z as f32 + 0.5]));
+            let p = self.probe_at(b, at.unwrap_or([x as f32 + 0.5, z as f32 + 0.5]));
             if p.inside {
                 return Some((bi, p));
             }
@@ -3092,7 +3092,7 @@ pub fn building_bounds(x: i32, z: i32) -> Option<[i32; 4]> {
     let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
-        let (bi, probe) = p.outline_idx(x, z, true)?;
+        let (bi, probe) = p.outline_idx(x, z, Some([x as f32 + 0.5, z as f32 + 0.5]))?;
         if !probe.inside {
             return None;
         }
