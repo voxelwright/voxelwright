@@ -6,12 +6,13 @@ things pasted in front. A small net over them is then trained. Needs a GPU, torc
 
     train.py features STORE --made FOLDER --real FOLDER [--blank FOLDER] [--occluders FOLDER]
     train.py run STORE OUT IDEA[+IDEA...][:SEED] ...      # each labelled front read by a net that never saw it; answers, weights, scores
+    train.py vote STORE OUT NAME RUN ...                  # runs already in OUT (base-0 base-1 ...) read each wall together, and its mirror image
     train.py final STORE OUT IDEA[:SEED]                  # trained on every labelled front, for walls nobody has read
     train.py read WEIGHTS.pt STORE FOLDER OUT.npz         # answers for the sheets in FOLDER
     train.py table OUT                                    # the scores of every run in OUT, as a table
 
 `made` are synthetic sheets, `real` labelled ones, `blank` walls without an answer (real.py blank). IDEAS lists what can be
-added to `base`. Made-up fronts from seed HELD on are never trained on by `run`, so depth can be judged where it is known.
+added to `base`. Made-up fronts of the seeds in HELD are never trained on by `run`, so depth can be judged where it is known.
 Steps are set beforehand and the last weights are scored: nothing is chosen on a wall a run is scored on."""
 import argparse
 import json
@@ -42,8 +43,9 @@ IDEAS = {
     'fine': 'as `six`, and the backbone also reads the pictures at twice the size, four patches a cell (needs `features --fine`)',
     'tune': 'the last four blocks of the backbone are trained too, at a fiftieth of the rate (slow: features are made on the spot)',
     'shift': 'the views are compared where a cell would show if it stood at each of DEPTHS',
+    'align': 'with `shift`: every view is moved to the depth found there before the views are joined, so a bar set back from the wall is in one place in all',
 }
-HELD = '002016'
+HELD = range(2016, 2021)       # seeds of made-up fronts kept for scoring, whatever the batch they came in
 STEPS, BATCH, VIEWS = 800, 4, 6
 CROP = 40, 56
 DEPTHS = -20, -16, -12, -9, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14     # cells out of the wall line
@@ -60,14 +62,20 @@ def front(name):
     return name.rsplit('-', 1)[0]
 
 
-def folds(real, made, held=HELD, together=()):
+def seed(name):
+    """Of a made-up wall, 002003-1 or with the name of its batch before it, v2-002003-1. None for a real one."""
+    q = front(name).rsplit('-', 1)[-1]
+    return int(q) if len(q) == 6 and q.isdigit() else None
+
+
+def folds(real, made, together=()):
     """For each labelled front, or set of neighbours in `together`: the fronts tested, their walls, the labelled walls and the
     made-up ones that may be trained on."""
     fronts = {front(n) for n in real}
     sets = [tuple(f for f in g if f in fronts) for g in together]
     sets = [g for g in sets if g] + [(f,) for f in sorted(fronts - {f for g in sets for f in g})]
     for g in sets:
-        yield g, [n for n in real if front(n) in g], [n for n in real if front(n) not in g], [n for n in made if n[:6] < held]
+        yield g, [n for n in real if front(n) in g], [n for n in real if front(n) not in g], [n for n in made if seed(n) not in HELD]
 
 
 def usable(name, width, test, touching=NEIGHBOUR):
@@ -145,10 +153,10 @@ def marks(mine, s):
             'colour': g['colour off'], 'kinds': g['found']}
 
 
-def summary(scores, held=HELD, fronts=None):
+def summary(scores, fronts=None):
     """One line of a table: means over real walls (holes: the sum), of `fronts` if given, and over held made-up ones."""
     mean = lambda q: round(float(np.mean([x for x in q if x is not None])), 3) if any(x is not None for x in q) else None
-    real, made = ([g for n, g in scores.items() if (n[:6] >= held and n[:2] == '00') == q and (q or not fronts or front(n) in fronts)] for q in (False, True))
+    real, made = ([g for n, g in scores.items() if (seed(n) is not None) == q and (q or not fronts or front(n) in fronts)] for q in (False, True))
     row = {'found': mean([g['found'] for g in real]), 'corners': mean([g['corners'] for g in real]), 'holes': round(sum(g['holes'] for g in real), 1),
            'holes known': round(sum(g['holes known'] for g in real), 1), 'relief': mean([g['relief'] for g in real])}
     return row | {f'made {k}': mean([g[k] for g in made]) for k in ('found', 'corners', 'holes', 'relief')}
@@ -396,6 +404,15 @@ if torch:
             each = self.volume(score)[:, 0]
             return self.tail(torch.cat([each.softmax(1) * 8, score[:, :-1].mean(1)], 1)), each
 
+    def moved(x, ray, depth):
+        """Pictures (b v, c, h z, w z) as they would be if what stands `depth` (b, h, w) cells out of the line stood on it."""
+        (n, _, hz, wz), (h, w) = x.shape, depth.shape[-2:]
+        r, d = ray.flatten(0, 1).float(), depth.repeat_interleave(n // len(depth), 0)
+        go = torch.stack([-d * r[..., 0], d * r[..., 1]], 1) / r[..., 2].clamp(min=.2)[:, None]        # cells along, cells down
+        go = F.interpolate(go, (hz, wz), mode='nearest')
+        yy, xx = torch.meshgrid((torch.arange(hz, device=x.device) + .5) / hz * 2 - 1, (torch.arange(wz, device=x.device) + .5) / wz * 2 - 1, indexing='ij')
+        return F.grid_sample(x.float(), torch.stack([xx + go[:, 0] * 2 / w, yy + go[:, 1] * 2 / h], -1), align_corners=False)
+
     class Reader(nn.Module):
         def __init__(self, ideas, d=128):
             super().__init__()
@@ -420,6 +437,14 @@ if torch:
         def look(self, f, rgb, seen, ray, relief):
             """Everything the views say, one vector a cell; and the agreement at each depth."""
             b, v, h, w = seen.shape
+            each = None
+            if 'shift' in self.ideas:
+                more, each = self.shift(rgb, seen, ray)
+            if 'align' in self.ideas:
+                depth = (each.detach().float().softmax(1) * torch.tensor(DEPTHS, device=f.device, dtype=torch.float)[:, None, None]).sum(1)
+                rgb = moved(rgb.flatten(0, 1).permute(0, 3, 1, 2).float(), ray, depth).permute(0, 2, 3, 1).unflatten(0, (b, v))
+                f = moved(f.flatten(0, 1).permute(0, 3, 1, 2), ray, depth).permute(0, 2, 3, 1).unflatten(0, (b, v))
+                seen = (moved(seen.flatten(0, 1)[:, None].float(), ray, depth)[:, 0] > .5).unflatten(0, (b, v))
             on = seen.float()
             x = self.r(torch.cat([ray.float(), on[..., None]], -1)) + self.f(f.float())
             x = x.flatten(0, 1).permute(0, 3, 1, 2) + self.p(rgb.flatten(0, 1).permute(0, 3, 1, 2).float() / 127.5 - 1)
@@ -431,11 +456,7 @@ if torch:
             y = (ask + self.join((weight[..., None] * u).sum(1).flatten(-2))).permute(0, 3, 1, 2)
             got = torch.isfinite(relief) & ('dry' not in self.ideas)
             y = y + self.lidar(torch.stack([torch.where(got, relief, 0).float().clamp(-2, 2), got.float(), (on.sum(1) > 0).float()], 1))
-            each = None
-            if 'shift' in self.ideas:
-                more, each = self.shift(rgb, seen, ray)
-                y = y + more
-            return y, each
+            return y if each is None else y + more, each
 
         def say(self, y, told=None):
             h, w = y.shape[-2:]
@@ -589,6 +610,46 @@ if torch:
         return {'kind': kind[0].cpu().numpy().astype(np.uint8), 'out': o[0].round().clamp(-100, 100).cpu().numpy().astype(np.int8),
                 'colour': (c[0].permute(1, 2, 0) ** 2.2).cpu().numpy().astype(np.float16)}
 
+    @torch.no_grad()
+    def voted(nets, s):
+        """The mean of what several nets say of a wall and of its mirror image."""
+        total = None
+        for k in (0, 1):
+            if k not in s:
+                continue
+            q = {'f': s[k][0], 'rgb': s[k][1]} | {n: s[n] for n in READ}
+            if flipped(k):
+                q |= {'seen': s['seen'][:, :, ::-1], 'ray': s['ray'][:, :, ::-1] * np.float16([-1, 1, 1]), 'relief': s['relief'][:, ::-1]}
+            b = {n: torch.from_numpy(np.array(a)).to(GPU)[None] for n, a in q.items()}
+            for net in nets:
+                with torch.autocast(GPU, P.HALF):
+                    kind, out, colour, _ = net(b)
+                got = [kind[0].softmax(0), out[0], colour[0]]
+                got = [a.flip(-1) if flipped(k) else a for a in got]
+                total = got if total is None else [a + c for a, c in zip(total, got)]
+        n = len(nets) * sum(k in s for k in (0, 1))
+        total[0][0] = 0
+        return {'kind': total[0].argmax(0).cpu().numpy().astype(np.uint8), 'out': (total[1] / n).round().clamp(-100, 100).cpu().numpy().astype(np.int8),
+                'colour': ((total[2] / n).permute(1, 2, 0) ** 2.2).cpu().numpy().astype(np.float16)}
+
+    def vote(store, out, title, runs):
+        # the file of a run's fold says which fronts it left out
+        made, scores, found = [n for n in names(store, 'made') if seed(n) in HELD and n[0].isdigit()], {}, {}
+        for p in sorted(out.glob(f'{runs[0]}-*.pt')):
+            nets = []
+            for q in runs:
+                kept = torch.load(out / p.name.replace(runs[0], q, 1), map_location=GPU)
+                nets.append(Reader(kept['ideas']).to(GPU).eval())
+                nets[-1].load_state_dict(kept['net'])
+                test = kept.get('test') or [n for n in names(store, 'real') if front(n) == p.stem.rsplit('-', 1)[-1]]
+            for n in [n for n in test + made if n not in found]:
+                s = Walls(store, 'made' if n in made else 'real', [n]).s[0]
+                found[n] = voted(nets, s)
+                scores[n] = marks(found[n], s)
+        np.savez_compressed(out / f'{title}.npz', **{f'{n}/{k}': a for n, m in found.items() for k, a in m.items()})
+        (out / f'{title}.json').write_text(json.dumps(scores))
+        print('ROW', title, summary(scores), flush=True)
+
     def names(store, part):
         return sorted(p.stem for p in (store / part).glob('*.npz'))
 
@@ -597,20 +658,22 @@ if torch:
         ideas = arm.split('+')
         if set(ideas) - set(IDEAS):
             sys.exit(f'no idea called {", ".join(set(ideas) - set(IDEAS))}. There are {", ".join(IDEAS)}')
+        if 'align' in ideas and 'shift' not in ideas:
+            sys.exit('align uses the depth that shift finds: ask for shift+align')
         return ideas, int(seed or 0), STEPS * (3 if 'long' in ideas else 1)
 
     def run(store, out, jobs, together=()):
         real, made, blank = (names(store, q) for q in ('real', 'made', 'blank'))
         out.mkdir(parents=True, exist_ok=True)
         for job in jobs:
-            ideas, seed, steps = setting(job)
-            held = [n for n in made if n[:6] >= HELD]
+            ideas, dice, steps = setting(job)
+            held = [n for n in made if seed(n) in HELD and n[0].isdigit()]         # those of the first batch, so rows stay comparable
             walls = {s['name']: s for s in Walls(store, 'real', real, ideas=ideas).s + Walls(store, 'made', held, ideas=ideas).s}
             title, t, scores, found = job.replace(':', '-'), time.time(), ({}, {}), ({}, {})
-            for n, (f, test, others, synth) in enumerate([(('all',), real, [], [n for n in made if n not in held])] if 'made' in ideas else folds(real, made, together=together)):
+            for n, (f, test, others, synth) in enumerate([(('all',), real, [], [n for n in made if seed(n) not in HELD])] if 'made' in ideas else folds(real, made, together=together)):
                 parts = [Walls(store, 'made', synth, ideas=ideas)] + ([Walls(store, 'real', others, f, ideas=ideas)] if others else [])
                 eye = Eye(torch.load(store / 'basis.pt', map_location=GPU)) if 'tune' in ideas else None
-                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, seed, steps, eye)
+                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, dice, steps, eye)
                 took = time.time() - t
                 todo = test + (held if n == 0 else [])         # one net is enough for the made-up ones
                 if eye:
@@ -620,7 +683,7 @@ if torch:
                     for n in todo:
                         found[q][n] = answer(m, walls[n])
                         scores[q][n] = marks(found[q][n], walls[n])
-                torch.save({'ideas': ideas, 'net': {k: q.half() for k, q in net.state_dict().items()}, 'mean': {k: q.half() for k, q in mean.state_dict().items()}}, out / f'{title}-{f[0]}.pt')
+                torch.save({'ideas': ideas, 'test': test, 'net': {k: q.half() for k, q in net.state_dict().items()}, 'mean': {k: q.half() for k, q in mean.state_dict().items()}}, out / f'{title}-{f[0]}.pt')
                 print(job, *f, f'{took:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB, loss', [round(float(np.mean(curve[i:i + max(len(curve) // 6, 1)])), 2) for i in range(0, len(curve), max(len(curve) // 6, 1))], flush=True)
             for q, end in enumerate(('', '-mean')):
                 np.savez_compressed(out / f'{title}{end}.npz', **{f'{n}/{k}': a for n, m in found[q].items() for k, a in m.items()})
@@ -628,9 +691,11 @@ if torch:
                 print(f'ROW {title}{end} {time.time() - t:.0f} s', summary(scores[q]), flush=True)
 
     def final(store, out, job):
-        ideas, seed, steps = setting(job)
+        ideas, dice, steps = setting(job)
+        if {'fine', 'tune'} & set(ideas):
+            sys.exit('fine and tune were only ever compared: `read` does not make their features')
         parts = [Walls(store, q, names(store, q)) for q in ('made', 'real')]
-        net, mean, _ = train(parts, Walls(store, 'blank', names(store, 'blank')) if 'teach' in ideas else None, ideas, seed, steps)
+        net, mean, _ = train(parts, Walls(store, 'blank', names(store, 'blank')) if 'teach' in ideas else None, ideas, dice, steps)
         out.mkdir(parents=True, exist_ok=True)
         torch.save({'ideas': ideas, 'net': net.state_dict(), 'mean': mean.state_dict()}, out / f'final-{job.replace(":", "-")}.pt')
 
@@ -659,6 +724,11 @@ def main():
     q.add_argument('out', type=pathlib.Path)
     q.add_argument('--together', nargs='+', default=[], help='neighbours that show in one another\'s party walls, as E01,E02: left out of training together')
     q.add_argument('jobs', nargs='+', help='; '.join(f'{k}: {v}' for k, v in IDEAS.items()))
+    q = sub.add_parser('vote')
+    q.add_argument('store', type=pathlib.Path)
+    q.add_argument('out', type=pathlib.Path)
+    q.add_argument('title')
+    q.add_argument('runs', nargs='+')
     q = sub.add_parser('final')
     q.add_argument('store', type=pathlib.Path)
     q.add_argument('out', type=pathlib.Path)
@@ -681,6 +751,8 @@ def main():
         features_fine(a.store, parts) if a.fine else features(a.store, parts, a.occluders, a.copies)
     elif a.what == 'run':
         run(a.store, a.out, a.jobs, [g.split(',') for g in a.together])
+    elif a.what == 'vote':
+        vote(a.store, a.out, a.title, a.runs)
     elif a.what == 'final':
         final(a.store, a.out, a.job)
     else:

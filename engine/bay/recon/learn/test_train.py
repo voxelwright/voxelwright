@@ -10,7 +10,7 @@ import train  # noqa: E402
 from sheets import KINDS, PX, wrong  # noqa: E402
 
 # a front is never tested by a net that saw any of its walls, and held made-up fronts are never trained on
-walls, made = ['E01-0', 'E01-1', 'W02-0', 'W03-0', 'W08-2'], ['002003-0', '002015-1', '002016-0', '002020-1']
+walls, made = ['E01-0', 'E01-1', 'W02-0', 'W03-0', 'W08-2'], ['002003-0', 'v2-010001-1', '002016-0', 'v2-002020-1']
 seen = []
 for f, test, others, synth in train.folds(walls, made):
     assert {train.front(n) for n in test} == set(f) and not set(f) & {train.front(n) for n in others}

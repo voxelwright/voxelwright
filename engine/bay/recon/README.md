@@ -45,6 +45,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_groundfloor.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
 ```
 
 ## The route
@@ -88,6 +89,53 @@ Not learned from anything so far: depth (`relief within a cell` .14 to .17, agai
 `agree` forgives a line one cell off, so it does not see what a person sees first. `tidy` in `sheets.py` measures that without knowing the truth: the outline of the glass turns 1.4 times as often as plain panes need in the labels and in the hand-written reader's answers, 4.3 to 5.3 times in every trained answer; and the trained answers say `not the building` of 20 to 60 m² in the middle of these walls, the labels of 1.6.
 
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round.
+
+**What changes to the training are worth: little beside more labelled streets** (`learn/train.py`, December 16, 2026). Scored on the 11 walls under the round-2 labels; made-up fronts of seeds 2016 to 2020 were kept out of every run, so depth is judged where it is known. Two numbers are two seeds; an idea that showed nothing got one. A difference under .03 is noise. `holes` counts only cells whose truth the label knows.
+
+| Run | `mean found` | corners | holes, m² | depth, unseen made-up |
+| --- | --- | --- | --- | --- |
+| what the round asks | .68 | 2.0 | 5 | .60 |
+| the hand-written reader | .37 | | | |
+| control: 31 made-up sheets and three real fronts, 800 steps | .60, .59 | 4.2, 4.6 | 5.5, 4.7 | .54, .52 |
+| changed light, blur, shade, real trees and cars pasted in, views dropped | .60 | 4.4 | 4.0 | .58 |
+| three times the steps | .56 | 4.5 | 6.8 | .53 |
+| teaching itself on 69 unlabelled walls of three streets | .57 | 5.1 | 4.1 | .55 |
+| a loss on outlines | .61 | 4.2 | 6.6 | .54 |
+| kinds told at twice the cell, then averaged | .58 | 4.4 | 4.5 | .54 |
+| each cell looks along its row and column | .61 | 5.1 | 4.8 | .53 |
+| answered in rounds, surest cells first | .58 | 6.0 | 3.9 | .53 |
+| two nets and the mirror image, averaged | .60 | 4.4 | 3.5 | .55 |
+| **22 to 28 labelled walls of three streets** instead of 5 to 9 of one | **.66, .64** | 4.1, 4.1 | 3.7, 6.2 | .55, .50 |
+
+Costly ideas were tried on made-up sheets alone, where one net serves all fronts:
+
+| Run, made-up sheets only | `mean found` | corners, real | corners, unseen made-up | depth, unseen made-up |
+| --- | --- | --- | --- | --- |
+| control | .55, .54 | 4.0, 4.3 | 5.7, 4.8 | .58, .60 |
+| views compared at 24 depths | .55, .54 | 3.7, 4.4 | 6.1, 5.5 | .64, .65 |
+| the same, and each view moved to the depth found before they are joined | .55, .53 | 4.6, 5.2 | 6.2, 5.2 | .65, .59 |
+| control with six views, no mirror images | .51, .53 | 4.5, 4.7 | 4.9, 5.1 | .57, .49 |
+| the same, and the backbone at twice the size | .53, .53 | 3.8, 4.3 | 5.4, 6.4 | .54, .49 |
+
+Not run: training the last blocks of the backbone, counting rare kinds less, and withholding the survey's relief.
+
+**Does it carry to another street?** Over all 21 labelled Valencia walls the last run scores .63 (both seeds). With all ten walls of Jones Street and 8th Avenue left out it reads those at .56 and .59. Neighbouring fronts were left out together, because their party walls show one another.
+
+**Straight edges were not learned.** Nothing tried brought corners under 3.7. It is not the gap between made-up and real: corners are as bad on unseen made-up walls. It is not chance either, since averaging nets changes nothing. The net misses one-cell bars, so panes run together: the truth of the ten unseen made-up walls has 415 panes, the answers 150 to 230. Even on walls it trained on, only half of the sash cells are in the right cell (.49, and .63 after three times the steps), while `found`, which forgives one cell, says .90 to .96. An answer given cell by cell has nothing that makes a line whole. The next thing to try is an answer made of shapes (a pane, a bar, a door as a box the net places), drawn into cells afterwards.
+
+**Most of the `holes` are not holes.** Of the control's 51 m², 5.5 lie where the label knows the cell. The rest is the neighbour's house seen through the strip of a party wall, where `not the building` is a fair answer, or lies behind trees.
+
+More steps make unseen made-up walls better (.78 to .85) and real ones worse: the few labelled fronts are learned by heart. Expect the right number of steps to grow with the labels.
+
+```sh
+train.py features STORE --made FOLDER --real FOLDER --occluders FOLDER      # on a GPU; about 80,000 patches a second on an L4
+train.py run STORE OUT base:0 base:1 --together E01,E02,E03 W01,W02,W03      # every front read by a net that never saw it
+train.py table OUT
+train.py final STORE OUT base                                                # trained on every front, for walls nobody has read
+train.py read OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # rows.py draws them beside the photographs
+```
+
+`train.py` without a command lists them all, and `IDEAS` in it says what each change does. `real.py blank FOLDER` cuts sheets of walls without a label, for `teach`.
 
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
