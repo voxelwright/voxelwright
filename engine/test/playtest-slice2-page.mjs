@@ -15,9 +15,11 @@ export function inPage({ route, shop }) {
   // its door, the player is set down near it.
   const DRIVE_NEAR_M = 30, SET_DOWN_OVER_M = 45
   // The fastest the runner turns the camera (rad/s) and picks a turn up or lets it off (rad/s²). The eye orbits 4.6 m
-  // behind the feet on a desk (person.ts `BEHIND`), so these keep a turn under the analyzer's 8 cm jerk on frames of up
-  // to 50 ms, and far under the 45 degrees a frame that drops the picture's history (frame-loop.ts `MOTION_CUT.turn`).
-  const TURN_MAX = 2, TURN_ACCEL = 5
+  // behind the feet on a desk (person.ts `BEHIND`), so an eased turn's bounds keep it under the analyzer's 8 cm jerk on
+  // frames of up to 83 ms (a live run's 99th percentile). A walk turns faster, to step round things and get through a
+  // door: its bounds hold to 50 ms. Both stay far under the 45 degrees a frame that drops the picture's history
+  // (frame-loop.ts `MOTION_CUT.turn`).
+  const EASE_MAX = 1.5, EASE_ACCEL = 2.4, TURN_MAX = 2, TURN_ACCEL = 5
   const e = () => globalThis.engine
   const mark = (name, ms, cut = false) => slice.marks.push({ name, from: performance.now() - 20, to: performance.now() + ms, cut })
   const hold = (key, on) => e().input.hold(key, on)
@@ -47,7 +49,8 @@ export function inPage({ route, shop }) {
   // sized by the frame before.
 
   /** Calls `turn(ms)` before every frame the engine draws, with the time since the last, until the returned `off()`.
-   *  A paused or covered page calls its watchers too and draws nothing: a turn made then would show as one jump. */
+   *  A paused or covered page calls its watchers too and draws nothing: a turn made then would show as one jump. (A
+   *  phone re-fitting its targets takes a counted frame back after its watchers, so the next goes unturned there.) */
   const beforeDrawn = (turn) => {
     let drawn = e().drawnFrames()
     return e().watch((gap) => {
@@ -60,7 +63,7 @@ export function inPage({ route, shop }) {
 
   /** How long (ms) a turn of `by` radians takes: at least `ms`, and longer for one that would pass the turn's bounds
    *  (a smoothstep peaks at 1.5 times its mean speed, and at 6 by/T² of acceleration). */
-  const turnLasts = (by, ms) => Math.max(ms, (1500 * Math.abs(by)) / TURN_MAX, 1000 * Math.sqrt((6 * Math.abs(by)) / TURN_ACCEL))
+  const turnLasts = (by, ms) => Math.max(ms, (1500 * Math.abs(by)) / EASE_MAX, 1000 * Math.sqrt((6 * Math.abs(by)) / EASE_ACCEL))
   /** Turns the camera as a hand would: eased, never in one frame. */
   const easeTo = async (yaw, pitch, ms) => {
     const from = e().pose.yaw, was = e().pose.pitch, turnBy = wrap(yaw - from), over = turnLasts(turnBy, ms)

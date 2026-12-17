@@ -394,11 +394,11 @@ test('a door that cannot be got through is tried again, and says what it saw', a
 
 test('a player moved away from the door mid-walk is told as moved, and not walked for long', async () => {
   let thrown = false
-  const { said, notes, ms } = await visitThe({ moved: (t, feet) => { if (t > 3000 && !thrown) { thrown = true; feet[0] = 1800; feet[2] = 500 } } })
+  const { said, notes, ms } = await visitThe({ moved: (t, feet) => { if (t > 3600 && !thrown) { thrown = true; feet[0] = 1800; feet[2] = 500 } } })
   assert.equal(said.entered, false)
   assert.equal(said.moved, true)
   assert.ok(said.offDoorM > 100, JSON.stringify(said))
-  assert.ok(ms < 7000, `${ms} ms`)
+  assert.ok(ms < 7500, `${ms} ms`)
   assert.deepEqual(notes, [])
 })
 
@@ -666,11 +666,11 @@ function unevenFrames(lengths, tick) {
   return () => { live = false; performance.now = had.now; globalThis.setTimeout = had.timeout; globalThis.requestAnimationFrame = had.raf }
 }
 
-/** `go` on uneven frames of 33 and 50 ms, the feet walking where the drawn view looks. Says what each frame drew. */
-async function onUnevenFrames(go, { yaw = 0, feet = [0, 0, 0], engine = {}, moved, paused } = {}) {
+/** `go` on uneven frames, of 33, 50 and 83 ms (the live runs' 99th percentile) unless `lengths` says else, the feet walking where the drawn view looks. Says what each frame drew. */
+async function onUnevenFrames(go, { yaw = 0, feet = [0, 0, 0], engine = {}, moved, paused, lengths = [33, 50, 83, 33, 33, 50, 83, 83] } = {}) {
   const pose = { x: 0, y: 0, z: 0, yaw, pitch: -0.1 }
   let run
-  const restore = unevenFrames([33, 50, 33, 33, 50, 50], (ms) => {
+  const restore = unevenFrames(lengths, (ms) => {
     moved?.(performance.now())
     if (!run?.held.has('KeyW')) return
     const step = (run.held.has('ShiftLeft') ? 0.045 : 0.014) * ms
@@ -680,7 +680,7 @@ async function onUnevenFrames(go, { yaw = 0, feet = [0, 0, 0], engine = {}, move
   try {
     const said = await go(run)
     // The frames really were uneven.
-    if (!paused) assert.deepEqual([...new Set(run.frames.drawn.slice(1).map((f) => Math.round(f.dt)))].sort(), [33, 50])
+    if (!paused) assert.deepEqual([...new Set(run.frames.drawn.slice(1).map((f) => Math.round(f.dt)))].sort(), [...new Set(lengths)].sort())
     return { said, drawn: run.frames.drawn, watchers: run.frames.watchers.size, notes: run.slice.notes, marks: run.slice.marks }
   } finally { run.done(); restore() }
 }
@@ -713,7 +713,7 @@ test('an eased turn is drawn with each frame\'s own time, on uneven frames: no f
   const turned = drawn.findIndex((f) => Math.abs(f.yaw - Math.PI / 2) < 1e-6)
   assert.ok(turned > 0, 'the turn did not end')
   // Every frame up to there is where a smoothstep over the frames' own times has it: none shows the frame before's.
-  const over = 1000 * Math.sqrt((6 * (Math.PI / 2)) / 5)
+  const over = 1000 * Math.sqrt((6 * (Math.PI / 2)) / 2.4)
   // Counted from the first frame the runner could turn, so that one drawn late is told.
   let t = 0
   for (let i = drawn.findIndex((f) => f.watched); i <= turned; i++) {
@@ -731,7 +731,8 @@ test('a walk\'s turn goes with each drawn frame\'s own time, within its bounds',
   const car = [600, 0, 0], feet = [0, 0, 0]
   let movedAt = null
   const { drawn, watchers } = await onUnevenFrames((run) => run.slice.walkToCar(9000), {
-    yaw: Math.PI / 2, feet, engine: { alive: { where: () => ({ at: car }) } },
+    // (A walk turns faster than an eased turn, to get through a door: its bounds hold on frames of up to 50 ms.)
+    lengths: [33, 50, 33, 33, 50, 50], yaw: Math.PI / 2, feet, engine: { alive: { where: () => ({ at: car }) } },
     moved: (now) => { if (movedAt === null && now > 3000) { movedAt = now; car[0] = feet[0] - 600; car[2] = feet[2] + 100 } },
   })
   // From the first frame at its fastest to the last, it turns at one rate on the long frames and the short ones alike:
@@ -755,7 +756,7 @@ test('the walk to a door that is behind the player turns round as a hand would',
   assert.equal(said.how, 'walked', notes.join())
   assert.ok(Math.abs(wrapped(drawn.at(-1).yaw - Math.PI)) < 0.2, `ends facing ${drawn.at(-1).yaw}`)
   assert.ok(most(drawn) < Math.acos(0.7) / 4, `${most(drawn)} rad in a frame`)
-  assert.ok(Math.max(...rates(drawn).map(Math.abs)) <= 2 + 1e-9, `${Math.max(...rates(drawn).map(Math.abs))} rad/s`)
+  assert.ok(Math.max(...rates(drawn).map(Math.abs)) <= 1.5 + 1e-9, `${Math.max(...rates(drawn).map(Math.abs))} rad/s`)
   assert.ok(eyeJerk(drawn) <= BOUNDS.jerkM, `${eyeJerk(drawn)} m`)
   assert.equal(watchers, 0)
 })
@@ -767,7 +768,7 @@ test('nothing is turned while the page draws nothing', async () => {
     await new Promise((r) => requestAnimationFrame(r))
   }, { engine: { alive: { where: () => ({ at: [20, 0, 0] }) } }, paused: (now) => now > 1500 && now < 2000 })
   assert.ok(Math.abs(drawn.at(-1).yaw - Math.PI / 2) < 1e-6, `${drawn.at(-1).yaw}`)
-  assert.ok(most(drawn) <= 2 * 0.05 + 1e-9, `${most(drawn)} rad in a frame`)
+  assert.ok(most(drawn) <= 1.5 * 0.083 + 1e-9, `${most(drawn)} rad in a frame`)
 })
 
 test('a page with no hook before its frames is not steered at all', async () => {
