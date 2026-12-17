@@ -5,8 +5,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, paceProbe } from '../page/pace-probe.ts'
+import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, paceProbe } from '../page/pace-probe.ts'
+import { FRONTS } from '../page/living/types.ts'
 import { analyze, exitCodeOf, markdown } from './playtest-action-slice-lib.mjs'
+import { inPage } from './playtest-action-slice-page.mjs'
+import { virtualClock } from './playtest-virtual-clock.mjs'
 
 const SPEED = 15 // m/s
 
@@ -564,6 +567,181 @@ test('what an excuse is given for is all it excuses', () => {
   assert.equal(lost(301, 0.1, 0.025), 'fail')
   // One that ends with nothing left had no more to step.
   assert.equal(lost(300, 0.05, 1 / 120), 'pass')
+})
+
+/**
+ * A respawn as it was measured (#1924): the screen goes black, the camera is cut across the city, and the mover waits
+ * half a second for the new place's tiles. `lifts` is the frame the cover lifts at, `waits` the first and last of the
+ * wait, after which one tick of all that time is answered with the most the mover takes (0.1 s).
+ */
+function respawn({ lifts = 420, waits = [320, 350], covered = true, teleport = true } = {}) {
+  return trace({ seconds: 12, edit: (r, i) => {
+    r.carId = 0
+    r.covered = covered && i >= 280 && i < lifts ? 1 : 0
+    if (teleport && i === 300) { r.cutBits = MOTION_CUT.teleport; r.taaReset = 1 }
+    if (i >= waits[0] && i < waits[1]) { r.answers = 0; r.askedS = 0; r.steppedS = 0; r.waitingS = (i - waits[0] + 1) / 60 }
+    if (i === waits[1]) { r.askedS = (waits[1] - waits[0] + 1) / 60; r.steppedS = 0.1 }
+  } })
+}
+
+test('a wait behind the cover of a respawn is not slow motion, and is told', () => {
+  const rate = of(run(respawn()), 'sim-rate')
+  assert.equal(rate.status, 'pass', JSON.stringify(rate))
+  assert.equal(rate.worstRate, 1)
+  assert.equal(rate.longestWaitS, 0)
+  assert.deepEqual({ rows: rate.coveredMove.rows, longestWaitS: rate.coveredMove.longestWaitS }, { rows: 140, longestWaitS: 0.5 })
+  // The same wait in the open, and behind a cover that moved nobody, is a world that stood still.
+  for (const open of [{ covered: false }, { teleport: false }]) {
+    const seen = of(run(respawn(open)), 'sim-rate')
+    assert.equal(seen.status, 'fail', JSON.stringify(open))
+    assert.ok(seen.longestWaitS >= 0.5)
+    assert.equal(seen.coveredMove, undefined)
+  }
+})
+
+test('a wait or a slow stretch that goes on after the cover lifts still fails', () => {
+  // The cover lifts 0.3 s into the wait.
+  const late = of(run(respawn({ lifts: 338 })), 'sim-rate')
+  assert.equal(late.status, 'fail', JSON.stringify(late))
+  assert.ok(late.silentAt !== undefined && late.longestWaitS >= 0.5)
+  // It lifts while the mover is still short of the wall, under the silent bound: the rate tells it.
+  const short = of(run(respawn({ lifts: 345, waits: [340, 352] })), 'sim-rate')
+  assert.equal(short.status, 'fail', JSON.stringify(short))
+  assert.equal(short.silentAt, undefined)
+  assert.ok(short.worstRate < 0.98)
+  // And slow motion after the respawn is as slow as ever.
+  const after = respawn()
+  const at = MOTION_COLUMNS.indexOf('steppedS')
+  for (const [i, row] of after.rows.entries()) if (i >= 500) row[at] *= 0.75
+  assert.equal(of(run(after), 'sim-rate').status, 'fail')
+})
+
+test('what the runner\'s own reading stalls after play is no stall of play', () => {
+  const dump = trace()
+  const endMs = dump.rows.at(-1)[MOTION_COLUMNS.indexOf('now')]
+  // Two frames drawn after the end, a third of a second apart, and the recorder's word for it.
+  for (const after of [333, 660]) dump.rows.push(dump.rows.at(-1).with(MOTION_COLUMNS.indexOf('now'), endMs + after))
+  const stall = (atMs, gapMs = 267) => ({ kind: 'frame_stall', behindLoader: false, summary: `Frame stall ${gapMs} ms`, atMs, detail: { gapMs } })
+  const stalls = (extra) => of(run(dump, extra), 'stalls')
+  assert.equal(stalls({ endMs, anomalies: [stall(endMs + 400)] }).status, 'pass')
+  assert.equal(stalls({ endMs, anomalies: [stall(endMs + 400)] }).frames, dump.rows.length - 2)
+  assert.equal(stalls({ anomalies: [stall(endMs + 400)] }).status, 'fail')
+  // One that began while play went on, or with no time to place it, counts.
+  assert.equal(stalls({ endMs, anomalies: [stall(endMs + 100)] }).recorderStalls, 1)
+  assert.equal(stalls({ endMs, anomalies: [stall(endMs - 1000)] }).recorderStalls, 1)
+  assert.equal(stalls({ endMs, anomalies: [stall(undefined)] }).recorderStalls, 1)
+  // An anomaly list that was never read stays not read.
+  assert.equal(analyze({ dump, endMs }).checks.find((c) => c.id === 'stalls').recorderStalls, 0)
+})
+
+test('both runners read the recorder\'s report before the dump, and say when play ended', () => {
+  for (const name of ['playtest-action-slice.mjs', 'playtest-slice2.mjs']) {
+    const source = readFileSync(new URL(name, import.meta.url), 'utf8')
+    const report = source.indexOf('recorder?.report('), dump = source.indexOf('__motion.dump()')
+    assert.ok(report > 0 && dump > report, name)
+    assert.match(source, /analyze(Slice2)?\(\{[^}]*\bendMs\b[^}]*\}\)/, name)
+    assert.match(source, /atMs: Date\.parse\(a\.at\) - clockOffset/, name)
+  }
+})
+
+test('the runner\'s hop lands: excused in the slice, told where no hop is the runner\'s', () => {
+  // A jump on foot at 30 fps, 3.8 m/s up: the eye rises and falls, and stops at the ground.
+  const hop = trace({ fps: 30, edit: (r, i) => {
+    const t = (i - 100) / 30
+    r.carId = 0; r.eyeX = 0; r.keys = i >= 100 && i < 104 ? 1 << MOTION_KEYS.indexOf('Space') : 0
+    r.eyeY = 4 + Math.max(0, 3.8 * t - 4.9 * t * t)
+  } })
+  const did = { mount: 'F', dismount: 'F' }
+  assert.equal(of(run(hop, { did }), 'eye-jerk').status, 'pass', JSON.stringify(of(run(hop, { did }), 'eye-jerk')))
+  assert.equal(of(run(hop), 'eye-jerk').status, 'fail')
+})
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the runner does in the page, over a made-up engine whose timers run on a clock of its own.
+
+/** `__slice` over `engine`, run by `go`. `tick(ms)` moves the made-up world on as its time passes. */
+async function playing(engine, go, tick) {
+  const had = globalThis.engine
+  const held = new Set(), taps = []
+  globalThis.engine = {
+    input: { hold: (code, on) => (on ? held.add(code) : held.delete(code)), tap: (code) => taps.push({ code, held: [...held] }), use: () => {} },
+    me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, ...engine,
+  }
+  globalThis.engine.input.held = held
+  const restore = virtualClock(tick)
+  try {
+    inPage({ from: [0, 0], to: [800, -600] })
+    return { result: await go(globalThis.__slice), slice: globalThis.__slice, held, taps }
+  } finally {
+    restore()
+    globalThis.engine = had
+    delete globalThis.__slice
+  }
+}
+
+test('the hop on the way to the car is only for a walk that is stuck, and reaches the key handler', async () => {
+  const car = { where: () => ({ at: [200, 0, 0] }) }
+  const stuck = await playing({ alive: car }, (slice) => slice.walkToCar(6000))
+  assert.deepEqual(stuck.taps.map((t) => t.code), ['Space'])
+  assert.ok(stuck.taps[0].held.includes('Space') && stuck.taps[0].held.includes('KeyW'))
+  assert.deepEqual(stuck.slice.notes, ['stuck on a walk: hopped'])
+  assert.equal(stuck.held.size, 0)
+  const feet = [0, 0, 0]
+  const walking = await playing({ alive: car, me: { feet: { at: feet } } }, (slice) => slice.walkToCar(6000), (ms) => { if (globalThis.engine.input.held?.has('KeyW')) feet[0] += 0.045 * ms })
+  assert.ok(walking.result.metres <= 3, `${walking.result.metres} m`)
+  assert.deepEqual(walking.taps, [])
+})
+
+test('a car set down faces along the street, whichever way its motor calls its front', async () => {
+  for (const front of FRONTS.keys()) {
+    let turned
+    const car = { motor: { front } }
+    await playing({ summonCar: async () => car, ground: () => 0, alive: { where: () => null, place: (thing, at, q) => { turned = q } } }, (slice) => slice.setDown(0, 0))
+    const [, y, , w] = turned, q = 2 * Math.atan2(y, w), [x, , z] = FRONTS[front]
+    // A turn of q about +y takes (x, z) to (x cos q + z sin q, z cos q - x sin q).
+    assert.ok(Math.abs(x * Math.cos(q) + z * Math.sin(q) - 0.8) < 1e-9 && Math.abs(z * Math.cos(q) - x * Math.sin(q) + 0.6) < 1e-9, `front ${front}`)
+  }
+})
+
+/** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind, walls `walls[k]` cells from
+ *  the feet in the k-th quarter turn and a car `car` cells off. Says what each shot landed on, from the feet. */
+async function shoot({ walls, car = 170 }) {
+  const shots = [], edits = []
+  let blasts = 0, tool = 0
+  const pose = { yaw: 0, pitch: 0, y: 0, get x() { return -Math.sin(this.yaw) * 10 }, get z() { return Math.cos(this.yaw) * 10 } }
+  const wall = () => walls[((Math.round(pose.yaw / (Math.PI / 2)) % 4) + 4) % 4]
+  const names = ['Rocket', 'Big charge']
+  const { result, slice } = await playing({
+    pose, getTools: () => names, pickTool: (i) => { tool = i },
+    pick: async () => (wall() ? { t: (wall() + 100) / Math.cos(pose.pitch), material: 1 } : null),
+    street: { cars: () => (car ? [{ x: 0, z: -car }] : []) }, alive: { where: () => null }, summonCar: async () => null, ground: () => 0,
+    combat: { state: () => ({ rocket: { blasts, inFlight: 0 } }) }, recorder: { edits },
+  }, (s) => {
+    globalThis.engine.input.use = () => {
+      shots.push({ tool: names[tool], far: wall() ?? null })
+      if (tool === 0) blasts++
+      else edits.push({ op: 'strike', radius: 32 })
+    }
+    return s.rockets(0)
+  })
+  return { ...result, shots, notes: slice.notes }
+}
+
+test('a Big charge is only fired 26 m or more from the feet: what is nearer is the Rocket\'s', async () => {
+  // 18 m and 24 m walls (34 m from the eye, which must not count), then 40 m and 50 m ones; a car 17 m off.
+  const got = await shoot({ walls: [180, 240, 400, 500] })
+  assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
+  assert.deepEqual(got.fired, ['car', 'wall', 'wall', 'wall'])
+  assert.deepEqual(got.landed, [true, true, true, true])
+  const charged = got.shots.filter((s) => s.tool === 'Big charge').map((s) => s.far)
+  assert.ok(charged.length === 2 && charged.every((far) => far >= 260), charged.join())
+})
+
+test('with nothing 26 m off, no Big charge is fired, and it is said', async () => {
+  const got = await shoot({ walls: [180, 200, 220, 240] })
+  assert.deepEqual(got.tools, ['Rocket', 'Rocket'])
+  assert.ok(got.shots.every((s) => s.tool === 'Rocket'))
+  assert.ok(got.notes.some((n) => /Big charge held back/.test(n)), got.notes.join())
 })
 
 test('missing data is never a pass', () => {

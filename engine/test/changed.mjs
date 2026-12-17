@@ -158,6 +158,8 @@ export const OUTSIDE_RUNNERS = {
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
   'playtest-action-slice-lib.mjs': { kind: 'helper', reason: 'the Action Slice 1 telemetry analyzer (#1924), imported by playtest-action-slice.mjs and playtest-action-slice-unit.mjs' },
+  'playtest-action-slice-page.mjs': { kind: 'helper', reason: 'what the Action Slice 1 runner (#1924) does in the page, imported by playtest-action-slice.mjs and playtest-action-slice-unit.mjs' },
+  'playtest-virtual-clock.mjs': { kind: 'helper', reason: 'the made-up clock the in-page drivers of the playtests (#1924) run on in their unit tests' },
   'playtest-slice2-lib.mjs': { kind: 'helper', reason: 'the Gameplay Slice 2 telemetry analyzer (#1924), imported by playtest-slice2.mjs and playtest-slice2-unit.mjs' },
   'playtest-slice2-page.mjs': { kind: 'helper', reason: 'what the Gameplay Slice 2 runner (#1924) does in the page, imported by playtest-slice2.mjs and playtest-slice2-unit.mjs' },
     'shader-isa-lib.mjs': { kind: 'helper', reason: 'Mesa shader-statistics parser and gate imported by shader-isa.mjs and shader-isa-parse.mjs (#1880)' },

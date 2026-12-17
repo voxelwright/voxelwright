@@ -128,9 +128,10 @@ export function inPage({ route, shop }) {
     if (name) slice.phases.push({ name, from: performance.now(), to: null })
   }
 
-  /** Walks toward `target()` (cells), turned every frame by its time, until `done()` or `limit`. Stuck, it hops once. */
-  async function walk(target, done, limit, turnRate = 4) {
-    let at = performance.now(), from = null, since = at, hopped = false
+  /** Walks toward `target()` (cells), turned every frame by its time, until `done()` or `limit`. Stuck, it hops, up to
+   *  `hops` times. */
+  async function walk(target, done, limit, turnRate = 4, hops = 1) {
+    let at = performance.now(), from = null, since = at, hopped = 0
     hold('KeyW', true)
     for (const until = at + limit; performance.now() < until && !done();) {
       const now = await frame(), feet = e().me.feet?.at, to = target()
@@ -138,8 +139,8 @@ export function inPage({ route, shop }) {
       at = now
       if (feet && (!from || Math.hypot(feet[0] - from[0], feet[2] - from[2]) > 5)) { from = [...feet]; since = now }
       else if (now - since > 1500) {
-        if (hopped) break
-        hopped = true; since = now
+        if (hopped >= hops) break
+        hopped++; since = now
         // (Said in the summary: a hop near the door is the runner's own landing in the eye check.)
         slice.notes.push('stuck on a walk: hopped')
         jump()
@@ -214,19 +215,40 @@ export function inPage({ route, shop }) {
     return { ended, topKmh: Math.round(top), backedOut: backed, shopLeftM: left === null ? null : Math.round(left) }
   }
 
-  /** A sprint back down the street from the car, with a jump in the middle of it. */
+  /** A sprint back down the street from the car, with a jump in the middle of it. Says how fast it went (m/s, over a
+   *  tenth of a second), how far, and how high the feet left the ground (m). */
   slice.sprintJump = async () => {
     for (let i = 0; i < 80 && !e().me.feet; i++) await sleep(100)
     const feet = e().me.feet?.at
     if (!feet) return { why: 'not on foot' }
     await aim(bearing(feet[0], feet[2], feet[0] - ux * 100, feet[2] - uz * 100), -0.1)
+    const seen = []
+    let reading = true
+    const read = (now) => {
+      const at = e().me.feet?.at
+      if (at) seen.push({ now, x: at[0] / 10, y: at[1] / 10, z: at[2] / 10 })
+      if (reading) requestAnimationFrame(read)
+    }
+    requestAnimationFrame(read)
     hold('ShiftLeft', true); hold('KeyW', true)
     await sleep(1000)
+    const pressed = seen.length
     await jump()
     await sleep(1400)
     release()
     await sleep(600)
-    return {}
+    reading = false
+    let top = 0, metres = 0
+    for (let i = 1, j = 0; i < seen.length; i++) {
+      metres += Math.hypot(seen[i].x - seen[i - 1].x, seen[i].z - seen[i - 1].z)
+      while (j + 1 < i && seen[i].now - seen[j + 1].now >= 100) j++
+      const s = (seen[i].now - seen[j].now) / 1000
+      if (s >= 0.1) top = Math.max(top, Math.hypot(seen[i].x - seen[j].x, seen[i].z - seen[j].z) / s)
+    }
+    const ground = seen[pressed - 1]?.y
+    const jumpM = ground === undefined ? null : Math.max(0, ...seen.slice(pressed).map((q) => q.y - ground))
+    const to2 = (v) => (v === null ? null : Math.round(v * 100) / 100)
+    return { topMs: to2(top), metres: to2(metres), jumpM: to2(jumpM) }
   }
 
   /** To 3 m out from the door, on foot; set down there, and said so, when the way is barred. */
@@ -253,14 +275,41 @@ export function inPage({ route, shop }) {
     return { how, ready: Boolean(fit() && e().walkIn.isWalkInReady(shop.id)) }
   }
 
+  /** Further (m) from the door it was just walked to, and the player was moved: a respawn or a recovery. */
+  const AWAY_M = 12
+
   /** In through the door, a look to each side, and back out. W is held from 3 m out until well in: no key changes at
    *  the door, so the eye is judged there. */
   slice.visit = async (ms) => {
     const feet = () => e().me.feet?.at
     const facing = (out) => { const to = atDoor(out), at = feet(); return at ? bearing(at[0], at[2], ...to) : e().pose.yaw }
-    await easeTo(facing(-3), -0.08, 900)
-    const entered = await walk(() => atDoor(-3), () => Boolean(e().walkIn.inside) && depth() > 1.8, 20_000)
-    if (!entered) return { entered, depth: depth() }
+    const offDoor = () => feetOff(...atDoor(0))
+    const away = () => Number.isFinite(offDoor()) && offDoor() > AWAY_M
+    // Along the door's own line: the point steered at is a little ahead of the feet's place on it, so that a start off
+    // to one side is on the line before the jamb.
+    const out = () => -(depth() ?? 0)
+    const inward = () => atDoor(Math.max(-3, out() - 1.2))
+    const outward = () => atDoor(Math.min(4, out() + 1.2))
+    const through = () => Boolean(e().walkIn.inside) && depth() > 1.8
+    // What a failed walk saw, for result.json.
+    const told = () => ({
+      depth: depth(), offDoorM: Number.isFinite(offDoor()) ? Math.round(offDoor() * 10) / 10 : null, moved: away(),
+      feet: feet()?.map((v) => Math.round(v) / 10) ?? null, door: fit() ? [fit().doorX, fit().floorYCells / 10, fit().doorZ] : null,
+      inside: Boolean(e().walkIn.inside), place: e().walkIn.currentPlace?.id ?? null, ready: Boolean(e().walkIn.isWalkInReady(shop.id)),
+    })
+    const enter = async () => {
+      await easeTo(facing(-3), -0.08, 900)
+      await walk(inward, () => through() || away(), 20_000, 4, 3)
+      return through()
+    }
+    let entered = !away() && await enter()
+    if (!entered && !away() && !e().walkIn.inside) {
+      // (Only from outside: out of the shop and in again would be two visits.)
+      slice.notes.push(`did not get through the door (${Math.round(out() * 10) / 10} m out): backed off to try again`)
+      await walk(() => atDoor(3), () => feetOff(...atDoor(3)) < 0.5 || away(), 8000)
+      entered = !away() && await enter()
+    }
+    if (!entered) return { entered, ...told() }
     const began = performance.now(), yaw = e().pose.yaw
     await sleep(800)
     await easeTo(yaw + 0.9, -0.12, 1600)
@@ -268,9 +317,9 @@ export function inPage({ route, shop }) {
     await easeTo(yaw, -0.08, 1600)
     await sleep(Math.max(0, ms - (performance.now() - began)))
     await easeTo(facing(4), -0.08, 2000)
-    const exited = await walk(() => atDoor(4), () => !e().walkIn.inside && depth() < -1.8, 20_000)
+    const exited = await walk(outward, () => !e().walkIn.inside && depth() < -1.8, 20_000, 4, 3)
     await sleep(1500)
-    return { entered, exited }
+    return exited ? { entered, exited } : { entered, exited, ...told() }
   }
 
   slice.release = release
