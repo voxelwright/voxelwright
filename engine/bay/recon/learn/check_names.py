@@ -113,8 +113,8 @@ def likeness(record, picture, wall, sheet, hide, view):
 
 
 def likeness_square(record, picture, wall, sheet, hide, view):
-    """likeness() of a face square to the wall: the view laid on that plane."""
-    face, at, side = record['face'], record['blade']['at'], record['blade']['side']
+    """likeness() of a face square to the wall: the view laid on the plane the face was read on, its own side of a thick box."""
+    face, at, side = record['face'], record['blade'].get('read', record['blade']['at']), record['blade']['side']
     f = int(sheet['turn'][min(int(at), len(sheet['turn']) - 1)])
     x, y, z = face['centre']
     out, (wide, tall) = float((np.array([x, z]) - wall.p[f]) @ wall.n[f]) / CELL, (q / CELL for q in face['size'])

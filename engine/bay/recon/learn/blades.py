@@ -238,7 +238,7 @@ def face(sheet, hide, at, side, rows, out):
     img = signs.compose(cut)[0]
     deep = (rect[1], rect[3]) if side < 0 else (DEEP - rect[3], DEEP - rect[1])
     return {'img': img, 'rows': (rect[0], rect[2]), 'out': (max(float(deep[0]), 0.), float(deep[1])), 'same': same, 'sure': sure,
-            'views': [v for v, *_ in cut], 'sharpest': max(cut, key=lambda g: g[3] * g[2].mean())[0]}
+            'views': [v for v, *_ in cut], 'column': column, 'sharpest': max(cut, key=lambda g: g[3] * g[2].mean())[0]}
 
 
 def other_side(faces):
@@ -307,7 +307,7 @@ def hang(sheet, hide, answer, wall, name, entry, views, cameras, meta, folder, h
         records.append({'id': ident, 'kind': 'name', 'mount': 'facade', 'host': host, 'face': place, 'frame': {'border': 0., 'deep': 0., 'posts': []},
                         'light': 'none', 'source': 'guessed' if got.get('guessed') else 'seen', 'evidence': [] if got.get('guessed') else evidence, 'error_cm': 10., 'state': 'standing', 'picture': f'{ident}.jpg',
                         'wall': name, 'cells': where, 'area': where, 'out': int(math.ceil(out1)), 'out_by': 'views',
-                        'agree': round(got['same'], 2), 'edges': got['sure'], 'blade': {'at': at, 'side': side}})
+                        'agree': round(got['same'], 2), 'edges': got['sure'], 'blade': {'at': at, 'side': side, 'read': got['column']}})
     return records, board, None
 
 
