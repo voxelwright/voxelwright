@@ -145,7 +145,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
   // Multi-ray anti-clipping state.
-  let room = 1, wasHead: [number, number, number] | null = null
+  let room = 1
   // Smooth mode-switch blended parameters (metres & radians).
   let blendReady = false
   let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0
@@ -180,9 +180,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
   const probeOff: [number, number, number] = [0, 0, 0]
   const probeHead: [number, number, number] = [0, 0, 0]
-  const wasHeadBuf: [number, number, number] = [0, 0, 0]
   /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. */
-  const clearMulti = (head: readonly [number, number, number], off: readonly [number, number, number], dt: number): number => {
+  const clearMulti = (head: readonly [number, number, number], off: readonly [number, number, number], dt: number, vel: readonly [number, number, number]): number => {
     const ox = off[0], oy = off[1], oz = off[2]
     const horiz = Math.hypot(ox, oz)
     const freeC = clearWay(deps.stands, head, off)
@@ -209,11 +208,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     // The center, overhead and inner frustum rays bring the eye in at once (zero clip frames); the outer shoulders,
     // like what will be in the way a third of a second on, bring it in over that time (#333: they were eased and then
     // clamped to in the same frame, a 0.86 m snap). The look ahead holds to 300 cells (100 km/h), past which it was off.
-    const gx = wasHead && dt > 0 ? (head[0] - wasHead[0]) / dt * AHEAD : 0
-    const gz = wasHead && dt > 0 ? (head[2] - wasHead[2]) / dt * AHEAD : 0
+    // Use the same filtered velocity as chase yaw. Differencing two predicted
+    // head positions here can send the look-ahead ray backwards on a correction.
+    const gx = vel[0] * AHEAD, gz = vel[2] * AHEAD
     const far = Math.hypot(gx, gz)
-    wasHeadBuf[0] = head[0]; wasHeadBuf[1] = head[1]; wasHeadBuf[2] = head[2]
-    wasHead = wasHeadBuf
     let ahead = 1
     if (far > 0.5 && far < 300) {
       probeHead[0] = head[0] + gx; probeHead[1] = head[1]; probeHead[2] = head[2] + gz
@@ -380,7 +378,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0
-      room = 1; wasHead = null
+      room = 1
       lookBackBlend = 0
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
@@ -394,7 +392,6 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
       room = 1
-      wasHead = null
       camSideOff = 0
       camDriftBlur = 0
       prevFinalYaw = null
@@ -780,7 +777,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         chaseFloor,
       )
       const chaseOff: [number, number, number] = [eyeWantX - headPos[0], chaseWantY - headPos[1], eyeWantZ - headPos[2]]
-      const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, chaseOff, dt) : 1
+      const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, chaseOff, dt, vel) : 1
       const chasePos: [number, number, number] = [
         headPos[0] + chaseOff[0] * chaseRoom,
         headPos[1] + chaseOff[1] * chaseRoom,

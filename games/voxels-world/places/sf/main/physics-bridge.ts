@@ -14,6 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
+import type { Placed } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
@@ -387,9 +388,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       if (moverWorker) {
         const placement = ask.place ?? ask.pose
-        if (placement) repositioned.add(placement.id)
-        if (ask.place && getAlive().riding?.id === ask.place.id) {
-          const piece = moving.get(ask.place.id)
+        if (placement) {
+          repositioned.add(placement.id)
+          const piece = moving.get(placement.id)
           if (piece) went.delete(piece)
         }
         moverWorker.postMessage({ ...ask, age: moverAge, ...(shopWindows ? { displayThrough: world.editCount } : {}) })
@@ -483,7 +484,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // was said to. `?ahead=0`, or `engine.ahead = false`, draws things as they are said: for measuring.
   /** A moving thing's last two places as the mover said them, with double-buffered draw tuples for zero-alloc extrapolation (#330). */
   const went = new WeakMap<Piece, Went>()
-  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
+  // Two scratch pools keep both borrowed samples alive until the next reply.
+  // The whole-step Went history remains available to traffic, rewind and hits.
+  const drawPools = [createToldScratch(), createToldScratch()]
+  const samples = new WeakMap<Went, { from: Placed; to: Placed; step: number }>()
+  let poseHorizon = Infinity
+  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickWorldDt = 0, stepped = 0
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
   const landing: Piece[] = []
@@ -501,13 +507,23 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const drawAhead = (now: number): void => {
     frameAt = now
     if (!aheadOn) return
+    const pace = getWorldPace()
+    if (pace <= 0) return
+    // Express both intervals at wall pace in slow motion so the 4 ms guard
+    // still tests the frame gap when the weapon wheel slows the simulation.
+    const rate = Math.min(1, pace)
     for (const piece of moving.values()) {
       const w = went.get(piece)
       if (!w || w.step !== stepped || !w.hasFrom) continue
       const nextFlip = !w.flip
       const dp = nextFlip ? w.drawPosA : w.drawPosB
       const dr = nextFlip ? w.drawRotA : w.drawRotB
-      if (!extrapolatePose(w.fromPos, w.fromRot, w.toPos, w.toRot, (now - w.at) / 1000, w.took, dp, dr)) continue
+      const pair = samples.get(w)
+      const sample = pair?.step === stepped ? pair : undefined
+      const from = sample?.from, to = sample?.to
+      // A hitch cannot advance the next sample beyond the solver's budget.
+      if (!extrapolatePose(from?.pos ?? w.fromPos, from?.rot ?? w.fromRot, to?.pos ?? w.toPos, to?.rot ?? w.toRot,
+        Math.min((now - w.at) * pace / 1000, poseHorizon) / rate, w.took / rate, dp, dr)) continue
       w.flip = nextFlip
       piece.pos = dp
       piece.rot = dr
@@ -889,15 +905,21 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           if (w && w.step === stepped - 1) writePiecePose(piece, w, w.toPos[0], w.toPos[1], w.toPos[2], w.toRot[0], w.toRot[1], w.toRot[2], w.toRot[3])
         }
       }
-      // Where each thing a step moved was before it and is now, for drawing it on (`drawAhead`). Moved by anything else
-      // (set down, a blast), it has no way it went, and is drawn as said until two steps have moved it again.
+      const stepDt = answer.steps === undefined ? answer.steppedSeconds ?? tickWorldDt : answer.steps / 120
+      // A blast or placement can flush the entire world at the same sample time.
+      // Preserve both the history and the drawn pose of every unchanged body.
       for (let i = 0; i < told.moves.length; i++) {
         const at = told.moves[i], piece = moving.get(at.id)
         if (!piece) continue
+        if (step && repositioned.has(at.id)) continue
         let w = went.get(piece)
+        if (!step && w && w.step === stepped &&
+            w.toPos[0] === at.pos[0] && w.toPos[1] === at.pos[1] && w.toPos[2] === at.pos[2] &&
+            w.toRot[0] === at.rot[0] && w.toRot[1] === at.rot[1] && w.toRot[2] === at.rot[2] && w.toRot[3] === at.rot[3]) continue
         if (!w) { w = makeWent(at.pos, at.rot); went.set(piece, w) }
         writePiecePose(piece, w, at.pos[0], at.pos[1], at.pos[2], at.rot[0], at.rot[1], at.rot[2], at.rot[3])
         if (!step) {
+          samples.delete(w)
           w.hasFrom = false; w.step = -1
           w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
           w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
@@ -914,17 +936,30 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           }
           w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
           w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
-          w.at = tickAt; w.took = tickTook; w.step = stepped
+          w.at = tickAt; w.took = answer.simDt ?? stepDt; w.step = stepped
+        }
+      }
+      if (step) {
+        poseHorizon = answer.poseHorizon ?? Infinity
+        if (answer.drawMoves) for (const at of readInto(answer.drawMoves, drawPools[stepped & 1]).moves) {
+          const piece = moving.get(at.id), w = piece && went.get(piece)
+          if (!piece || !w || w.step !== stepped) continue
+          const pair = samples.get(w)
+          if (pair) {
+            pair.from = pair.step === stepped - 1 ? pair.to : at
+            pair.to = at
+            pair.step = stepped
+          } else samples.set(w, { from: at, to: at, step: stepped })
+          writePiecePose(piece, w, ...at.pos, ...at.rot)
         }
       }
       const rider = alive.riding
       if (step && rider && rider.id === drivingStep && folkSeen.size && getLocalRagdolls()) {
         const piece = moving.get(rider.id), motion = piece && went.get(piece)
         if (piece && motion?.hasFrom && motion.step === stepped) {
-          strikePedestrians(piece.born, motion, answer.steppedSeconds ?? tickWorldDt, folkSeen.values(), getKnockByVehicle())
+          strikePedestrians(piece.born, motion, stepDt, folkSeen.values(), getKnockByVehicle())
         }
       }
-      const stepDt = answer.steppedSeconds ?? tickWorldDt
       const streetLife = getStreetLife()
       if (step && streetLife && stepDt > 0) {
         applyBallCarCollisions(moving, went, stepped, stepDt, simClock.nowMs(), alive.things, streetLife, getPoliceFeat(), debris, smoke, far, mover)
@@ -980,6 +1015,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (elapsed >= 1) noteBusy('worker', 'mover', t0, end)
       if (countHeard) spent.heard += elapsed
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+      if (answer.drawMoves?.buffer) releaseBuffer(answer.drawMoves.buffer)
       if (answer.sbvDescs?.buffer) releaseBuffer(answer.sbvDescs.buffer)
       if (answer.sbvPosF64?.buffer) releaseBuffer(answer.sbvPosF64.buffer)
       if (answer.rubbleStampWords?.buffer) releaseBuffer(answer.rubbleStampWords.buffer)
@@ -1009,7 +1045,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
       repositioned.clear()
-      setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * getWorldPace()
+      setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt; tickWorldDt = owed * getWorldPace()
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
       owed = 0; hangOwed = 0
     }

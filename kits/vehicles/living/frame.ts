@@ -256,7 +256,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         if (ls.prevAt) {
           const ivx = (at.at[0] - ls.prevAt[0]) / dt, ivy = (at.at[1] - ls.prevAt[1]) / dt, ivz = (at.at[2] - ls.prevAt[2]) / dt
           if (Math.hypot(ivx, ivy, ivz) < 2500) {
-            const k = Math.min(1, dt * 16)
+            const k = 1 - Math.exp(-dt * 16)
             ls.velSm[0] += (ivx - ls.velSm[0]) * k; ls.velSm[1] += (ivy - ls.velSm[1]) * k; ls.velSm[2] += (ivz - ls.velSm[2]) * k
           }
         }
@@ -264,9 +264,11 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         ls.prevAt = ls.awaitingDrivePose ? null : ls.prevAtScratch
         const rightX = -at.front[2], rightZ = at.front[0]
         const rawFwd = ls.velSm[0] * at.front[0] + ls.velSm[2] * at.front[2]
-        fwdSpeed = reported ? reported.speed * 0.65 + rawFwd * 0.35 : rawFwd
+        // A late sample or a correction to a prediction isn't braking. Use the
+        // motor's speed for the gauge, wheel drive and camera acceleration.
+        fwdSpeed = reported?.speed ?? rawFwd
         latSpeed = ls.velSm[0] * rightX + ls.velSm[2] * rightZ
-        horizSpeed = Math.hypot(ls.velSm[0], ls.velSm[2])
+        horizSpeed = reported?.horizontalSpeed ?? Math.hypot(ls.velSm[0], ls.velSm[2])
         longAcc = Math.max(-220, Math.min(220, (fwdSpeed - ls.prevFwd) / Math.max(dt, 0.008)))
         ls.prevFwd = fwdSpeed
         onWheels = ls.riding.state ? ls.riding.state.feet : ls.riding.motor.feet.length

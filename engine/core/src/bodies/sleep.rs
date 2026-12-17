@@ -227,6 +227,9 @@ impl Body {
     /// Awake, with nothing counted towards sleeping again and nothing known to hold it. The rest of its island is
     /// woken as the next step begins (`propagate_wakes`).
     pub(crate) fn rouse(&mut self) {
+        if self.asleep {
+            self.prev_pose = None;
+        }
         self.asleep = false;
         self.still = 0.0;
         self.hold.let_go();
@@ -2540,7 +2543,7 @@ fn aabb_at(b: &Body, pos: V, rot: Q) -> Aabb {
 
 /// Shortest-arc normalized linear interpolation between two unit quaternions.
 #[inline]
-fn nlerp_short(qa: Q, qb: Q, t: f32) -> Q {
+pub(super) fn nlerp_short(qa: Q, qb: Q, t: f32) -> Q {
     let sign = if qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3] < 0.0 { -1.0 } else { 1.0 };
     let q = [
         qa[0] + (qb[0] * sign - qa[0]) * t,
@@ -2549,7 +2552,7 @@ fn nlerp_short(qa: Q, qb: Q, t: f32) -> Q {
         qa[3] + (qb[3] * sign - qa[3]) * t,
     ];
     let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if len > 1e-9 {
+    if len > 1e-9 && len.is_finite() {
         [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
     } else {
         [0.0, 0.0, 0.0, 1.0]

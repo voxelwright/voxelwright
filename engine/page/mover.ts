@@ -25,6 +25,10 @@ export interface CleaveAsks {
 }
 /** What comes back: the core's words, how long it took, how many bodies still move and how many points it tried against the world. */
 export interface Answer extends DisplayOutcome {
+  /** Interpolated MOVES for drawing. Gameplay reads the solver poses in words. */
+  drawMoves?: Uint32Array<ArrayBuffer>
+  /** Maximum seconds the next sample can advance with the current awake set. */
+  poseHorizon?: number
   /** Edit position used for these cuts, independent of FIFO completion. */
   displayThrough?: number
   /** Phase 4B/4C (#1778): Authoritative 64-byte-strided `DynamicSbvDesc` words (`count * 16`) when `?brickmap=paged` is active. */
@@ -43,7 +47,7 @@ export interface Answer extends DisplayOutcome {
   regionHandle?: number
   /** Phase 4C: Returned breakaway support id from `breakawayRegister` (0 if rejected). */
   breakawayId?: number
-  /** The id of a vehicle whose repair the core accepted. */ repaired?: number; /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** Simulation seconds the core actually advanced after its busy-world cap. */ steppedSeconds?: number; /** 120 Hz fixed physics substeps run during this step. */ steps?: number; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */ stack?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number]; unjudged?: number } }
+  /** The id of a vehicle whose repair the core accepted. */ repaired?: number; /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** Simulation seconds the core actually advanced after its busy-world cap. */ steppedSeconds?: number; /** Seconds between interpolated rigid poses, including the step cap and remainder. */ simDt?: number; /** 120 Hz fixed physics substeps run during this step. */ steps?: number; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */ stack?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number]; unjudged?: number } }
 
 import type { CoreSubset } from './core-abi.d.ts'
 
@@ -61,7 +65,8 @@ type Core = DisplayCore & CoreSubset<
   | 'ballistics_fire' | 'shockwave_blast' | 'beams_fire' | 'bodies_said'
   | 'joints_add_hinge' | 'joints_add_rope' | 'joints_set_winch'
   | 'joints_add_fixed' | 'ragdoll_spawn' | 'ragdoll_hit',
-  | 'bodies_last_dt' | 'bodies_last_steps' | 'bodies_flush'
+  | 'bodies_draw_moves' | 'bodies_pose_horizon'
+  | 'bodies_last_dt' | 'bodies_last_pose_dt' | 'bodies_last_steps' | 'bodies_flush'
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
   | 'world_budget' | 'living_traits' | 'living_mass' | 'living_drive_aux'
@@ -320,6 +325,7 @@ function sendDisplayReceipt(words: Uint32Array<ArrayBuffer>, displayThrough: num
 
 const post = (answer: Answer, age?: number) => {
   const transfer: Transferable[] = [answer.words.buffer]
+  if (answer.drawMoves) transfer.push(answer.drawMoves.buffer)
   if (answer.sbvDescs) transfer.push(answer.sbvDescs.buffer)
   if (answer.sbvPosF64) transfer.push(answer.sbvPosF64.buffer)
   if (answer.rubbleStampWords) transfer.push(answer.rubbleStampWords.buffer)
@@ -689,8 +695,12 @@ async function handle(data: MoverMessage): Promise<void> {
     // even when there is no pending player hit to acknowledge.
     if (displayThrough !== undefined) sendDisplayReceipt(words, displayThrough, outcome, ask.age)
     const steppedSeconds = isStep ? core.bodies_last_dt?.() : undefined
+    const drawAt = isStep && core.bodies_draw_moves?.()
+    const drawMoves = drawAt ? wasmView(Uint32Array, core.memory, drawAt, 2 + wasmView(Uint32Array, core.memory, drawAt, 2)[1]).slice() : undefined
+    const poseHorizon = isStep ? core.bodies_pose_horizon?.() : undefined
+    const simDt = isStep ? core.bodies_last_pose_dt?.() : undefined
     const steps = isStep ? core.bodies_last_steps?.() : undefined
-    post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, steps } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) }, ask.age)
+    post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined

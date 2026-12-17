@@ -1064,3 +1064,99 @@ fn overlapping_blast_before_first_release_finishes_makes_no_phantom_bodies() {
         );
     }
 }
+
+/// #1924: the distance in the draw record must track the frame interval, even on a frame
+/// shorter than one solver step. Drive the same level road at each cadence.
+#[test]
+fn driven_car_poses_follow_frame_time() {
+    use living::tests::{car, level, records, run, the};
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    run(&mut bodies, 4.0, id, [1.0, 0.0, 0.0]);
+    let mut prev = None;
+    for fps in [30, 48, 60, 120, 144, 0, 15, 20, -1] {
+        for i in 0..36 {
+            // Alternate either side of the step boundary, without changing the mean.
+            let dt = if fps < 0 {
+                [0.033, 0.067, 0.1, 0.033, 0.133, 0.05, 0.083, 0.033, 0.267][i % 9]
+            } else if fps == 0 {
+                1.0 / [25.0, 45.0, 31.0, 39.0, 28.0][i % 5]
+            } else {
+                1.0 / fps as f32 + if i % 2 == 0 { -0.0007 } else { 0.0007 }
+            };
+            bodies.out.clear();
+            bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+            let elapsed = dt.min(FEW_STEPS * STEP - bodies.owed);
+            bodies.advance(dt);
+            assert!((bodies.last_pose_dt - elapsed).abs() < 1e-7);
+            let moves = records(&bodies.draw_moves, MOVES);
+            let car = moves.last().unwrap().as_chunks::<8>().0.iter().find(|m| m[0] == id).unwrap();
+            let x = f32::from_bits(car[1]);
+            let speed = the(&bodies, id).vel[0];
+            assert!(speed > 100.0);
+            if let Some(last) = prev {
+                let ratio: f32 = (x - last) / (speed * elapsed);
+                assert!((ratio - 1.0).abs() < 0.03, "{fps} fps frame {i}: published/actual speed {ratio}");
+            }
+            prev = Some(x);
+        }
+    }
+}
+
+#[test]
+fn rigid_pose_clock_counts_fractional_steps_and_dropped_time() {
+    for (crowded, cap) in [(false, FEW_STEPS), (true, STEPS)] {
+        let mut bodies = Bodies::new();
+        living::tests::car(&mut bodies, [X, 2400, Z]);
+        if crowded {
+            for i in 0..MANY {
+                bodies.throw_ball([X as f32 + i as f32 * 6.0, 2500.0, Z as f32], [0.0; 3], 1, kind(BRICK, OWN));
+            }
+        }
+        bodies.advance(1.5 * STEP);
+        bodies.advance(0.25 * STEP);
+        assert_eq!(bodies.steps, 0);
+        assert!((bodies.last_pose_dt - 0.25 * STEP).abs() < 1e-7);
+        bodies.flush();
+        assert_eq!(bodies.last_pose_dt, 0.0);
+        let horizon = bodies.pose_horizon();
+        bodies.advance(0.25);
+        assert!((horizon - bodies.last_pose_dt).abs() < 1e-7);
+        assert!((bodies.last_pose_dt - (cap - 0.75) * STEP).abs() < 1e-7);
+        assert!(bodies.last_dt > bodies.last_pose_dt);
+        bodies.advance(STEP);
+        assert!((bodies.last_pose_dt - STEP).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn rigid_pose_history_tracks_placement_sleep_and_origin_without_changing_solver_state() {
+    let mut bodies = Bodies::new();
+    let id = living::tests::car(&mut bodies, [X, 2400, Z]);
+    let published = |bodies: &mut Bodies| {
+        bodies.out.clear();
+        bodies.flush();
+        living::tests::records(&bodies.draw_moves, MOVES).pop().unwrap()
+    };
+    assert_eq!(published(&mut bodies), bodies.origin.placed(&bodies.list[0]));
+    bodies.advance(STEP * 1.5);
+    let q = [0.0, 1.0, 0.0, 0.0];
+    assert!(bodies.place(id, [810.0, 2400.0, 4100.0], q));
+    assert_eq!(published(&mut bodies), bodies.origin.placed(&bodies.list[0]));
+    bodies.advance(STEP);
+    assert!(bodies.set_pose(id, [870.0, 2410.0, 4100.0], q, [0.0; 3], [0.0; 3]));
+    assert_eq!(published(&mut bodies), bodies.origin.placed(&bodies.list[0]));
+    let b = &mut bodies.list[0];
+    b.prev_pose = Some((sub(b.pos, [2.0, 0.0, 0.0]), q.map(|v| -v)));
+    let solver = bodies.origin.placed(b);
+    bodies.recentre_on(Origin { x: 512, z: 4096 });
+    let pose = published(&mut bodies);
+    assert_eq!(f32::from_bits(pose[1]), 869.0);
+    assert_eq!(f32::from_bits(pose[5]).abs(), 1.0);
+    assert_eq!(bodies.origin.placed(&bodies.list[0]), solver);
+    bodies.list[0].asleep = true;
+    assert_eq!(published(&mut bodies), solver);
+    bodies.list[0].rouse();
+    assert_eq!(published(&mut bodies), solver);
+}

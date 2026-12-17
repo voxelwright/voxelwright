@@ -1065,6 +1065,7 @@ impl Bodies {
                 }
             }
         }
+        self.list[at].prev_pose = None;
         self.list[at].rouse();
         if restored_cells {
             self.broadphase_stale = true;
@@ -1499,6 +1500,7 @@ impl Bodies {
         self.lets_go(at);
         let b = &mut self.list[at];
         b.rouse();
+        b.prev_pose = None;
         (b.pos, b.rot, b.vel, b.spin) = (pos, rot.map(|v| v / long), [0.0; 3], [0.0; 3]);
         let front = turn(b.rot, FRONTS[b.live.as_ref().unwrap().front as usize]);
         let live = b.live.as_mut().unwrap();
