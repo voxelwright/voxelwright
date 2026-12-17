@@ -31,6 +31,8 @@ pub use living::{
 };
 mod pilot;
 mod sleep;
+pub(crate) mod stats;
+pub use stats::StepStats;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]

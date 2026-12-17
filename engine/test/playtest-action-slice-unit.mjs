@@ -355,6 +355,12 @@ test('cells the ridden car cut through are a contact; a trace without the readin
   assert.equal(of(run(old), 'sim-rate').slowAnswers, 0)
 })
 
+test('a slow step is told with its stages: laps rounded, the counts that are 0 left out', () => {
+  const stages = { ordersMs: 0.04, stepWasmMs: 164.96, grownBytes: 65536, sectorBuilds: 12, work: { substeps: 4, coldSectors: 0, syncCells: 716800 } }
+  const [told] = of(run({ ...trace(), slowAnswers: [{ at: 1500, kind: 'tick', ms: 165.4, queueWaitMs: 0, waitHereMs: 0, supportMs: 0, stages }] }), 'sim-rate').slowest
+  assert.deepEqual(told.stages, { ordersMs: 0, stepWasmMs: 165, grownBytes: 65536, sectorBuilds: 12, work: { substeps: 4, syncCells: 716800 } })
+})
+
 test('the slowest mover answers are told with where their time went', () => {
   const answer = (at, extra) => ({ at, kind: 'tick', ms: 5, queueWaitMs: 1, waitHereMs: 0, supportMs: 0, ...extra })
   const slowAnswers = [

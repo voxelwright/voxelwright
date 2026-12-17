@@ -7,6 +7,9 @@ enum ReleaseSource {
 
 impl Bodies {
     pub(crate) fn record(&mut self, tag: u32, words: &[u32]) {
+        if tag == BROKE {
+            super::stats::tally(|s| s.fractures = s.fractures.saturating_add(1));
+        }
         self.out.push(tag);
         self.out.push(words.len() as u32);
         self.out.extend_from_slice(words);
@@ -558,6 +561,8 @@ impl Bodies {
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        super::stats::tally(|t| t.sync_releases += 1);
+        super::stats::tally(|t| t.sync_cells = t.sync_cells.saturating_add(super::stats::count(size[0] * size[1] * size[2])));
         self.wake_in_cells(low, hi, 2);
         #[cfg(test)]
         let t0 = std::time::Instant::now();
@@ -844,8 +849,12 @@ impl Bodies {
         let tf = std::time::Instant::now();
         self.refresh_display_gather();
         let mut job = self.support_jobs.remove(0);
+        let [nx, ny, nz] = job.size();
+        super::stats::tally(|t| t.forced_jobs += 1);
+        super::stats::tally(|t| t.forced_cells = t.forced_cells.saturating_add(super::stats::count(nx * ny * nz)));
         while job.needs_gather() {
-            Self::gather_support_job_slice(&mut job, &mut self.ground, usize::MAX, usize::MAX, false, true);
+            let (_, _, cold) = Self::gather_support_job_slice(&mut job, &mut self.ground, usize::MAX, usize::MAX, false, true);
+            super::stats::tally(|t| t.cold_sectors += super::stats::count(cold));
         }
         while !job.step(usize::MAX / 2) {}
         self.take_finished_support_job(job);

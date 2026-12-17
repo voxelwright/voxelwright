@@ -60,6 +60,8 @@ export interface CoreBrowserExports {
   world_set_focus(x: number, z: number): void
   bodies_advance(dt: number): number
   bodies_flush(): number
+  bodies_step_stats(): number
+  bodies_sector_builds(): number
   bodies_words(): number
   bodies_count(): number
   bodies_asleep_unsupported(): number
