@@ -95,7 +95,15 @@ for (const file of files) {
   const sort = 10000 + entries.length
   realm.bay.heroes.push({ name: 'Reconstruction ' + sort, sort, foot: y / 10, at: position(x, z), toward: position(x + 100, z) })
   entries.push({ file, sort, origin, size })
-  data.push([sort, ...lot, base, ...origin, ...size, plan.length, ...plan.flat(), rows.length].join(' '),
+  // Use the dominant grid axis from the read cells into the lot. The
+  // baker uses this only to set interior posts behind a stepped shop.
+  let dx = 0, dz = 0
+  for (let i = 0; i < runs.length; i += 5) {
+    dx += lot[0] + lot[2] - runs[i] - runs[i + 1]
+    dz += lot[1] + lot[3] - 2 * runs[i + 3] - 1
+  }
+  const inward = Math.abs(dx) >= Math.abs(dz) ? Math.sign(dx) || 1 : Math.sign(dz) * 2
+  data.push([sort, ...lot, base, inward, levels[1], ...origin, ...size, plan.length, ...plan.flat(), rows.length].join(' '),
     rows.map(row => row.join(' ')).join('\n'), [doorways.length, ...doorways.flat()].join(' '),
     [supports.length, ...supports.flat()].join(' '), [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '))
 }
