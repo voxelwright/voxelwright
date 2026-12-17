@@ -5,7 +5,8 @@
 A label's list of views says what it was read from. Its notes and the script that wrote it say more: E01's lower shop was
 read from a withheld photograph named only there, by its first six digits (December 16, 2026). So this reads all of it
 and takes a number of six digits or more as a photograph when it is the start of one id only. Exits 1 when a camera that
-decides (`deciding` in reserved.json) was consulted: move it to `diagnostic`, for every route."""
+decides (`deciding` in reserved.json) was consulted: move it to `diagnostic`, for every route. A panorama also sees the
+other side of the street: where somebody opened the cut and it never showed the front it decides, `cleared` says so."""
 import json
 import pathlib
 import re
@@ -34,6 +35,10 @@ def consulted(folders, reserved, ids):
     return out
 
 
+def leaking(found, decides, cleared):
+    return found.keys() & decides.keys() - cleared.keys()
+
+
 if __name__ == '__main__':
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
     import world
@@ -41,7 +46,8 @@ if __name__ == '__main__':
     ids = [i['id'] for i in json.loads((world.ROOT / 'images.json').read_text())]
     found = consulted(sys.argv[1:], set(held['reserved']), ids)
     decides = {i: front for front, l in held['deciding'].items() for i in l}
+    bad = leaking(found, decides, held.get('cleared', {}))
     for i, files in sorted(found.items()):
-        print('DECIDES ' + decides[i] if i in decides else 'diagnostic', i, *files)
-    print(f'{len(found)} of {len(held["reserved"])} consulted, {len(decides.keys() & found.keys())} of them decide')
-    sys.exit(bool(decides.keys() & found.keys()))
+        print('DECIDES ' + decides[i] if i in bad else 'cleared' if i in decides else 'diagnostic', i, *files)
+    print(f'{len(found)} of {len(held["reserved"])} consulted, {len(bad)} of them decide')
+    sys.exit(bool(bad))
