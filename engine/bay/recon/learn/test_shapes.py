@@ -150,6 +150,11 @@ class Measured(unittest.TestCase):
 
 
 class Counts(unittest.TestCase):
+    def test_shade_is_one_paint_and_another_hue_is_two(self):
+        wall, kinds, size = [.7, 0, 0], np.array([1, 1]), np.array([9, 4])
+        self.assertEqual(list(shapes.alike(np.array([wall, [.63, 0, 0]]), kinds, size, .05)), [0, 0])
+        self.assertEqual(list(shapes.alike(np.array([wall, [.7, .07, 0]]), kinds, size, .05)), [0, 1])
+
     def test_speckle_is_colour_change_inside_a_part_only(self):
         s = wall()
         self.assertEqual(tidy(s['kind'], s['colour'])['speckle'], 0)

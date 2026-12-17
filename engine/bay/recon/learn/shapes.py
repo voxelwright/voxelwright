@@ -3,8 +3,8 @@
 The wall is painted the way a label script paints it: one ground, then rectangles over or under what is there. Every cell that
 differs from the answer costs (its kind 1, its colour and depth less), and so does every shape; a rectangle goes on
 the wall when it saves more than it costs. Nothing here knows what a window is: a ring of trim is a rectangle of trim under one of
-glass because that is the cheap way to say it. COST holds the prices, set on made-up walls
-and on other fronts' labels (`worth`), not on the wall that is read.
+glass because that is the cheap way to say it. COST holds the prices. `worth` is the
+score they were chosen by.
 
     shapes.py ANSWER.npz OUT.npz        # kind, out and colour of one wall in, the same out"""
 import sys
