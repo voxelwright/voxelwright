@@ -503,7 +503,12 @@ impl Bodies {
         let (low, size) = (found.part.low, found.part.size);
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
-        let pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
+        let mut pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
+        // They are held over a call: only what they are.
+        for p in &mut pieces { p.runs.shrink_to_fit(); }
+        pieces.shrink_to_fit();
+        let mut dust = dust;
+        dust.shrink_to_fit();
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms; {} bodies of {} cells", t0.elapsed().as_secs_f32() * 1e3, pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>()) }
         self.far[k].solved = Some(Solved { pieces, dust, waves, low, size, edits_gen_at: self.ground.edit_gen });

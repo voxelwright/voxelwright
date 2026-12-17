@@ -239,15 +239,15 @@ fn a_falling_walls_box_queues_and_leaves_room_for_blasts() {
     let mut b = Bodies::new();
     let gy = city::ground(X, Z);
     // A 48 x 96 x 48 box (`crush` of a heavy fragmenting fall) queues while the queue is near empty.
-    b.release_box_below([X, gy + 10, Z], 6, [48, 96, 48], 48, 4);
-    assert_eq!(b.support_jobs.len(), 1, "a falling wall's box must queue");
-    b.release_box_below([X + 400, gy + 10, Z], 6, [48, 96, 48], 48, 4);
-    assert_eq!(b.support_jobs.len(), 2);
-    // With two ahead of it, it comes down at once: the rest of the queue is for blasts, and nothing is forced.
-    b.release_box_below([X + 800, gy + 10, Z], 6, [48, 96, 48], 48, 4);
-    assert_eq!(b.support_jobs.len(), 2, "with two queued it must not queue");
-    for k in 0..b.support_job_limit() - 2 {
-        let x = X + 1200 + 400 * k as i32;
+    for k in 0..3 {
+        b.release_box_below([X + 400 * k, gy + 10, Z], 6, [48, 96, 48], 48, 4);
+        assert_eq!(b.support_jobs.len(), k as usize + 1, "a falling wall's box must queue");
+    }
+    // With three ahead of it, it comes down at once: the rest of the queue is for blasts, and nothing is forced.
+    b.release_box_below([X + 1200, gy + 10, Z], 6, [48, 96, 48], 48, 4);
+    assert_eq!(b.support_jobs.len(), 3, "with three queued it must not queue");
+    for k in 0..b.support_job_limit() - 3 {
+        let x = X + 1600 + 400 * k as i32;
         b.release_box_below([x, city::ground(x, Z) + 14, Z], 16, SETTLE, 48, usize::MAX);
     }
     assert_eq!(b.support_jobs.len(), b.support_job_limit(), "the blasts must still find room");
