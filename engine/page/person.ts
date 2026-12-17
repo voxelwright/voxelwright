@@ -25,12 +25,24 @@ import { runningAt, strideAt, type Doing, type People, type Person, type PersonW
 import type { CarEntryPose } from './car-entry.ts'
 import { NAMED, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
-import type { Told } from './told.ts'
+import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 
 function groundSpeed(previous: number, measured: number, dt: number): number {
   const next = previous + (measured - previous) * (1 - Math.exp(-dt * 45))
   return measured < 0.5 && next < 1.5 ? 0 : next
 }
+
+/**
+ * The most a body's speed along an axis changes between two steps and is believed (cells a second). Past it, it was put somewhere or
+ * struck, or it landed, and it is drawn where it is that way until the new speed has held for two steps more: what is put somewhere
+ * in one step of the solver's is seen in two drawn ones, which fall between its own. Feet take 0.3 s to their full 45, which is
+ * 15 in the longest step, so a smaller move than this is not to be told from setting off.
+ */
+const LURCH = 18
+/** The least time a speed is told by (seconds): a step of the solver's, so that no more than two of them see one move. */
+const SPEED_OVER = 1 / 120 - 1e-6
+/** How far a kerb's rise is drawn on (cells): the leg is a spring, and is soon done with it. */
+const RISE_ON = 0.5
 
 /** How big someone's body is in cells (wide, tall, deep): a box 1.4 m tall on a leg that reaches 0.6 m down, 1.76 m in all. */
 export const BODY: [number, number, number] = [4, 14, 3]
@@ -71,6 +83,8 @@ const HUNG: Move = { hold: true, keys: [{ t: 0.3, liftL: 2.7, liftR: 2.7, outL: 
 const FALLING: Move = { hold: true, keys: [{ t: 0.35, liftL: 1.45, liftR: 1.45, outL: 1.05, outR: 1.05, lean: 0.4 }] }
 /** How far under the body's low corner the feet are when it stands: the leg's reach less how far it is pressed in, less where the leg starts. */
 const LEG = 6 * 0.6 - 0.5
+/** From the body's middle to its side, whichever way it faces (cells). */
+const SIDE = 2
 /** Where the eye behind stands from the head, cells: back, up and to the right. By touch it stands further back and higher,
  *  over the body's middle: from close behind the shoulder, held upright, the body was where the left thumb rests (x 64 to
  *  171, y 450 to 748 of 390 x 844); from here it is between the thumbs and above them (test/sf-hud.mjs measures it).
@@ -121,6 +135,10 @@ export interface Me {
   frame(dt: number): boolean
   /** What the core that moves the body said. */
   heard(answer: Answer, told: Told): void
+  /** A step was asked of the core that moves the body and is not its own, for all the time up to the last frame but `owed` seconds. */
+  asked(owed: number): void
+  /** Where that step left the body for the picture (`Answer.drawMoves`), the seconds it covered, and the most it may be drawn on by (`Answer.poseHorizon`). Told after `heard`. */
+  drawn(pos: readonly [number, number, number], took: number, most: number): void
   /** An edit of the world, for a core of the body's own (a shared world): it walks on what is there now. */
   edit(words: Int32Array): void
   /** Where the feet are (cells) and which way the body faces (0 north, a quarter turn east), or null in the air as an eye. */
@@ -220,6 +238,17 @@ export function person(o: {
   const tilted = () => Math.abs(frame[3]) < 0.9999
   // Where the body is as the core last said (its middle of mass), and where the eye's height has got to.
   let at: [number, number, number] | null = null, com = [2, 7, 1.5], eyeY = 0
+  // The body moves in steps of the solver's and is drawn in frames of their own lengths. Drawn where the last answer left it, it went
+  // a short frame's way in a long one and a long one's in a short: the eye jerked 0.07 m at every change of pace (#1924). So, as
+  // the things around it are (`drawAhead`), it is drawn on from there the way it went, to the time of the frame.
+  // All by the time the body's frames have had, so that a pause is no time at all.
+  let drew: [number, number, number] | null = null, most = 0, ownTime = 0, askedTime = 0, drewTime = 0
+  // Its speed (`going`) is that from `since1` to `drew`, `took1` seconds; `raw` what the last steps said of it, believed or not.
+  let took1 = 0, shownFeet: [number, number, number] | null = null
+  const since1: [number, number, number] = [0, 0, 0], raw: [number, number, number] = [0, 0, 0], rawWas: [number, number, number] = [0, 0, 0]
+  const going: [number, number, number] = [0, 0, 0], onBy: [number, number, number] = [0, 0, 0]
+  const pushed: [number, number, number] = [0, 0, 0]
+  let drawTold: ReturnType<typeof createToldScratch> | undefined
   // The eye behind: how far back it is of what it would be (0 to 1). Something in the way brings it in at once; it
   // goes out again slowly, so that passing a lamp post is not a lurch there and back.
   let room = 1, backNow = 0
@@ -337,7 +366,8 @@ export function person(o: {
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
     const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
-    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
+    // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
     shown.footMotion = off || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
     shown.sheltered = shelteredAt(shown.at)
     return [shown]
@@ -349,6 +379,63 @@ export function person(o: {
     if (worn && worn.of === limbs.look && worn.carry === heldCarry) return worn.look
     worn = { of: limbs.look, carry: heldCarry, look: heldCarry ? { ...(limbs.look ?? {}), carry: heldCarry } : limbs.look }
     return worn.look
+  }
+  const drawn = (pos: readonly [number, number, number], took: number, horizon: number) => {
+    most = Math.min(AHEAD_MOST, horizon)
+    if (!drew) {
+      took1 = 0; going.fill(0); raw.fill(0); rawWas.fill(0)
+      for (let a = 0; a < 3; a++) since1[a] = pos[a]
+    } else if ((took1 += took) >= SPEED_OVER) {
+      // (In slow motion a step is too short to tell a speed by: some of them together are not.)
+      for (let a = 0; a < 3; a++) {
+        const speed = (pos[a] - since1[a]) / took1
+        const held = Math.max(Math.abs(speed - raw[a]), Math.abs(speed - rawWas[a])) <= LURCH
+        going[a] = held || Math.abs(speed - going[a]) <= LURCH ? speed : 0
+        rawWas[a] = raw[a]; raw[a] = speed; since1[a] = pos[a]
+      }
+      took1 = 0
+    }
+    drew = [pos[0], pos[1], pos[2]]
+  }
+  /** How much of `by` along axis `a` the body can go from `from` before its side meets what stands. */
+  const until = (from: readonly number[], a: 0 | 1 | 2, by: number): number => {
+    if (!by) return 0
+    const way = Math.sign(by), up = a === 1
+    // Its feet going down, its head going up; its side from over a kerb's height, which it steps up.
+    const edge = from[a] + (up ? (way < 0 ? -(com[1] + LEG) : BODY[1] - com[1]) : way * SIDE)
+    const low = from[1] - com[1]
+    for (let c = Math.floor(edge); ; c += way) {
+      const face = way > 0 ? c : c + 1
+      if ((face - edge) * way >= Math.abs(by)) return by
+      // (Every cell of the side, up to the eye's: what is one cell thick is as hard as a wall.)
+      for (let i = 0; i < 4; i++) for (let j = 0; j <= (up ? 3 : BODY[1]); j++) {
+        const side = i - 1.5, deep = j - 1.5, high = Math.min(j, BODY[1] - 0.5)
+        const hit = up ? stands(from[0] + side, c, from[2] + deep) : a === 0 ? stands(c, low + high, from[2] + side) : stands(from[0] + side, low + high, c)
+        if (hit) return way * Math.max(0, (face - edge) * way)
+      }
+    }
+  }
+  /** How far on from where the core last said the body is to be drawn this frame: never into what stands, nor into a car or a person. */
+  const drawOn = (): readonly [number, number, number] => {
+    onBy.fill(0)
+    if (!at) return onBy
+    // (On a wall its sides are not the world's: it is drawn where it is said to be, as it is when nothing is said of the picture.)
+    if (!drew || tilted()) return onBy
+    const seconds = Math.min(most, Math.max(0, ownTime - drewTime))
+    for (const a of [0, 2, 1] as const) {
+      let by = going[a] * seconds
+      if (a === 1 && !off) by = Math.max(-RISE_ON, Math.min(RISE_ON, by))
+      onBy[a] = until([drew[0] + onBy[0], drew[1] + onBy[1], drew[2] + onBy[2]], a, by)
+    }
+    if (footPushOut && !flying() && (onBy[0] || onBy[2])) {
+      const out = footPushOut(drew[0] + onBy[0], drew[1] + onBy[1] - com[1] - LEG, drew[2] + onBy[2], 3.5, pushed), long = out ? Math.hypot(out[0], out[2]) : 0
+      if (out && long > 1e-4) {
+        const x = out[0] / long, z = out[2] / long, back = Math.min(long, Math.max(0, -(onBy[0] * x + onBy[2] * z)))
+        onBy[0] += x * back; onBy[2] += z * back
+      }
+    }
+    for (let a = 0; a < 3; a++) onBy[a] += drew[a] - at[a]
+    return onBy
   }
   const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: heading + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }
   /** Checks whether a waist-high solid obstacle sits immediately ahead with clear headroom above and clear air past it. */
@@ -427,7 +514,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -534,14 +621,18 @@ export function person(o: {
       awake = answer.bodies > 0
       const figId = answer.figure ?? (told.figures.length ? answer.spawned : undefined)
       // A body that could not be made (0) leaves the ask standing (#330), so it is asked again and then given up on.
-      if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null } tellCan() }
+      if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null; drew = null; shownFeet = null } tellCan() }
       if (!id) return
       const previousX = at?.[0] ?? 0, previousY = at?.[1] ?? 0, previousZ = at?.[2] ?? 0
       const hadPosition = at !== null
+      if (answer.step) drewTime = askedTime
       for (const m of told.moves) if (m.id === id) {
         if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
         else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
       }
+      // A blast tells of everything again where it was. Told it is elsewhere and by no step, it was put there.
+      if (drew && at && (answer.step ? !answer.drawMoves : at[0] !== previousX || at[1] !== previousY || at[2] !== previousZ)) drew = null
+      if (o.own && answer.step && answer.drawMoves) for (const m of readInto(answer.drawMoves, drawTold ??= createToldScratch()).moves) if (m.id === id) drawn(m.pos, answer.simDt ?? 0, answer.poseHorizon ?? Infinity)
       // A render frame without a new position says nothing about the
       // player's speed. Use the time covered by the reply, including when
       // it contains several frames or no complete physics step at all.
@@ -592,6 +683,8 @@ export function person(o: {
       }
       if (motorNow() !== flyingMotor) { flyingMotor = motorNow(); o.send({ motor: { id, numbers: numbers(motorOf(can, flying(), canopy)) } }) }
     },
+    drawn,
+    asked(left) { askedTime = ownTime - left * motorScale },
     frame(dt) {
       if (!on) return false
       if (view === 'head' || scoped || tilted()) { comingFrom = null; cameBy.fill(0) }
@@ -624,6 +717,7 @@ export function person(o: {
         motorScale = footMotion.timeScale = scale
         pendingFootTime = 0
       }
+      ownTime += dt * scale
       pendingFootTime += dt
       // Behind it, the body turns to face the way it goes; in its head it faces where the eye looks and steps aside.
       const looks = o.pose.yaw - Math.PI / 2
@@ -708,11 +802,13 @@ export function person(o: {
         // The step is all the time since the last one asked (up to a tenth of a second), not this frame's alone (#367):
         // a frame that came while a step was out gave its time to nobody, and the body walked slower than its pace.
         owed = Math.min(owed + dt, 0.1)
-        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); o.send({ walk: ask, tick: owed * clock }); jump = false } owed = 0 }
+        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = ownTime; o.send({ walk: ask, tick: owed * clock }); jump = false } owed = 0 }
         if (moving) since = 0
       } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; o.send({ walk: ask }); if (moving) o.wake(); since = 0; jump = false }
       if (at) {
-        const f = feet()!, was = shown.at
+        const f = feet()!, was = shown.at, by = drawOn()
+        for (let a = 0; a < 3; a++) f.at[a] += by[a]
+        shownFeet = f.at
         // How far along its own floor: a fall is not a walk, whichever way down is for it.
         const mine = turned(frame, [0, 1, 0]), d = [f.at[0] - was[0], f.at[1] - was[1], f.at[2] - was[2]], rise = d[0] * mine[0] + d[1] * mine[1] + d[2] * mine[2]
         const step = Math.hypot(d[0] - mine[0] * rise, d[1] - mine[1] * rise, d[2] - mine[2] * rise)
@@ -766,8 +862,8 @@ export function person(o: {
         const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall (`clearWay`): it comes in at once and goes out again slowly.
         // And what will be in the way where the body is going brings it in before it gets there (`roomAfter`).
-        const going = [Math.cos(heading) * speed * AHEAD, 0, Math.sin(heading) * speed * AHEAD]
-        room = roomAfter(room, clearWay(stands, head, eyeOffset), level && speed > 1 ? clearWay(stands, [head[0] + going[0], head[1], head[2] + going[2]], eyeOffset) : 1, dt)
+        const soon = [Math.cos(heading) * speed * AHEAD, 0, Math.sin(heading) * speed * AHEAD]
+        room = roomAfter(room, clearWay(stands, head, eyeOffset), level && speed > 1 ? clearWay(stands, [head[0] + soon[0], head[1], head[2] + soon[2]], eyeOffset) : 1, dt)
         backNow = inHead ? 0 : far * room
         o.pose.x = (head[0] + eyeOffset[0] * room) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M

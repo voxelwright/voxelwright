@@ -14,7 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
-import { AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
+import { AHEAD_K_MOST, AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
@@ -55,7 +55,19 @@ export { createPersonShadow } from './person-shadow.ts'
 export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './person-shadow.ts'
 
 const MAX_TICK_DEBT = 2 * AHEAD_MOST
+/** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`), about: 150 degrees a second for 75 ms. */
+const TURN_ON = 0.2
 const EMPTY_FLAMES = new Float32Array(0)
+
+/** Writes the turn from `from` to `to`, gone on past `to` by `k` times as much, with the way past the common guard held to `TURN_ON`. */
+const turnOn = (from: Placed['rot'], to: Placed['rot'], guarded: number, k: number, out: [number, number, number, number]): void => {
+  if (k <= guarded) return
+  const dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3], near = dot < 0 ? -1 : 1
+  const half = Math.acos(Math.min(1, Math.abs(dot)))
+  if (half < 1e-4) return
+  const by = Math.min(k, guarded + TURN_ON / (2 * half)), a = Math.sin((1 + by) * half) / Math.sin(half), b = -near * Math.sin(by * half) / Math.sin(half)
+  for (let i = 0; i < 4; i++) out[i] = to[i] * a + from[i] * b
+}
 
 /**
  * Connects the page to the `mover` physics worker (or shared-world `far` link), owns loose-body
@@ -496,6 +508,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Only the rider needs continuity across a late reply. Keep the previous
   // draw independent of both the pooled solver records and the piece buffers.
   let drawnRide: Went | undefined
+  /** Whether the car that is driven touched anything in the last step, and which car that was: another just got into has not been heard of. */
+  let rideTouched = false, touchedOf = 0
   const lastDraw: V3 = [0, 0, 0]
   const landing: Piece[] = []
   /** What lives and moves (the cars), where the last step left each and where it is drawn. */
@@ -538,7 +552,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         // Include the request already in flight and the time the bridge
         // can still deliver. Otherwise the two catch-up ticks after a blast
         // replay the distance missing from a clamped draw in one frame.
-        // Rotation and slow motion keep their usual wall-time guards.
+        // Slow motion keeps its usual wall-time guard.
         const sent = Math.min(AHEAD_MOST, Math.max(0, tickAt - w.at) / 1000)
         const horizon = pace === 1 ? sent + MAX_TICK_DEBT : AHEAD_MOST * rate
         const k = Math.min(Math.max(0, (now - w.at) * pace / 1000), horizon) / w.took
@@ -558,6 +572,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
         for (let a = 0; a < 3; a++) lastDraw[a] = dp[a]
         drawnRide = w
+        // It turns on with it. Held to twice what the step covered, a car in a hard turn lost 3 degrees in a frame of
+        // 100 ms and had them back in the next (#1924). No further past that than `TURN_ON`, and not at all touching
+        // something: what a knock spins stops as suddenly.
+        if (!rideTouched && touchedOf === drivingStep) turnOn(from.rot, to.rot, Math.min(AHEAD_K_MOST, Math.min(AHEAD_MOST, ahead / rate) * rate / w.took), k, dr)
       }
       w.flip = nextFlip
       piece.pos = dp
@@ -978,6 +996,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (step) {
         poseHorizon = answer.poseHorizon ?? Infinity
         if (answer.drawMoves) for (const at of readInto(answer.drawMoves, drawPools[stepped & 1]).moves) {
+          if (at.id === me.id) me.drawn(at.pos, answer.simDt ?? stepDt, aheadOn ? poseHorizon : 0)
           const piece = moving.get(at.id), w = piece && went.get(piece)
           if (!piece || !w || w.step !== stepped) continue
           const pair = samples.get(w)
@@ -990,6 +1009,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
       }
       const rider = alive.riding
+      if (step) { rideTouched = told.live.some((l) => l.id === drivingStep && l.touches > 0); touchedOf = drivingStep }
       if (step && rider && rider.id === drivingStep && folkSeen.size && getLocalRagdolls()) {
         const piece = moving.get(rider.id), motion = piece && went.get(piece)
         if (piece && motion?.hasFrom && motion.step === stepped) {
@@ -1086,6 +1106,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const take = Math.min(owed, 0.1)
       owed -= take
       setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
+      getMe().asked(owed)
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
       hangOwed = 0
     }

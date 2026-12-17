@@ -272,6 +272,7 @@ let checks = [
   ['build-skew', 'node', ['test/build-skew.mjs'], false],
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
+  ['person-pace', 'node', ['test/person-pace.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
   ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],
