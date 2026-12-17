@@ -34,7 +34,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from sheets import KINDS, PX, agree, load, parts  # noqa: E402
+from sheets import KINDS, PX, beside, load, parts  # noqa: E402
 
 K = {k: i for i, k in enumerate(KINDS)}
 WHATS = ['group', 'opening', 'shutter', 'door', 'window', 'awning', 'grille', 'sign']
@@ -504,7 +504,12 @@ def lost(s):
         at = on & (s['kind'] == K[k])
         held[k] = (int(at.sum()), int((at & (whole['of'] != NONE)).sum()), int((at & (bare['of'] != NONE) & (whole['kind'] == s['kind'])).sum()))
     wrong = on & (whole['kind'] != s['kind'])
-    return things, layer, whole, {'things': parts(bare, s), 'both': parts(whole, s), 'held': held, 'wrong': int(wrong.sum()), 'known': int(on.sum()),
+    ways = {}
+    for k in ('door', 'opening'):           # `parts` counts the two as one
+        near = beside(on & (bare['kind'] == K[k]))
+        each = [near[q].mean() < .5 for q in pieces(on & (s['kind'] == K[k]))]
+        ways[k] = int(sum(each)), len(each)
+    return things, layer, whole, {'things': parts(bare, s), 'both': parts(whole, s), 'held': held, 'ways': ways, 'wrong': int(wrong.sum()), 'known': int(on.sum()),
                                   'depth': int((on & (whole['out'] != s['out']) & (whole['of'] != NONE)).sum()), 'of things': int((on & (whole['of'] != NONE)).sum())}
 
 
@@ -549,12 +554,15 @@ def main():
     ap.add_argument('--look', type=pathlib.Path)
     a = ap.parse_args()
     total, held = {}, {}
-    print(f'{"wall":14} {"things":>6} {"panes":>5} {"missed":>6} {"joined":>6} {"signs":>7} {"ways":>7} {"false":>5} {"cells wrong":>14}  (lost/all)')
+    print('lost/all for panes, signs, doors and openings; bars: cells of them said wrongly; layer: share of the known cells no thing holds')
+    print(f'{"wall":14} {"things":>6} {"missed":>6} {"joined":>6} {"panes":>5} {"signs":>7} {"doors":>7} {"openings":>8} {"false":>5} {"bars":>8} {"layer":>5} {"wrong":>10}')
     for p in a.sheets:
         s = load(p) if a.look else dict(np.load(p))
         things, _, whole, l = lost(s)
-        q = l['things']
-        print(f'{pathlib.Path(p).stem:14} {len(things):6} {q["panes"]:5} {q["missed"]:6} {q["joined"]:6} {q["signs lost"]:3}/{q["signs"]:3} {q["ways lost"]:3}/{q["ways"]:3} {q["false"]:5} {l["wrong"]:6}/{l["known"]}')
+        q, (bars, _, right), (d0, d1), (o0, o1) = l['things'], l['held']['frame'], l['ways']['door'], l['ways']['opening']
+        print(f'{pathlib.Path(p).stem:14} {len(things):6} {q["missed"]:6} {q["joined"]:6} {q["panes"]:5} {q["signs lost"]:3}/{q["signs"]:3} {d0:3}/{d1:3} {o0:4}/{o1:3} {q["false"]:5} '
+              f'{bars - right:3}/{bars:4} {1 - l["of things"] / max(l["known"], 1):5.2f} {l["wrong"]:4}/{l["known"]:5}')
+        q |= {'things': len(things), 'doors': d1, 'doors lost': d0, 'openings': o1, 'openings lost': o0, 'cells wrong': l['wrong'], 'known': l['known'], 'of things': l['of things'], 'depth wrong': l['depth']}
         for k, v in q.items():
             total[k] = total.get(k, 0) + v
         for k, v in l['held'].items():
