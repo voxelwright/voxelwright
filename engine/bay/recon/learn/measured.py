@@ -6,8 +6,8 @@ shapes that several views share; a shape's colour is then the middle of what its
 front of it in fewer than half of them does not count, and print on a sign loses to the board. All walls of one front are
 solved together: the same views see them.
 
-That leaves one gain a channel for the whole front, which no photograph can tell from its paint: `anchor` finds what it was on
-OTHER fronts, whose labels are known, and `repaint` takes it as given.
+That leaves one gain a channel for the whole front. `balance` estimates the colour of the light from the bright end of
+each view's range of paints. The net sets the overall exposure, and supplies the full gain when no view has enough paints.
 
 A photograph knows a paint's hue and not how light it is: a cornice in its own shadow or behind a tree reads black. A net that
 is unsure answers the middle of all colours, grey, but about as light as it should be. With `net`, `repaint` takes hue and
@@ -113,6 +113,11 @@ def solve(tables, rounds=30):
     return np.split(np.c_[colour, apart], np.cumsum(sizes)[:-1])
 
 
+def paints(kinds, size):
+    """Pieces big enough to read, excluding reflections, openings and unknown surfaces."""
+    return (size >= 4) & ~np.isin(kinds, [KINDS.index(k) for k in ('unknown', 'glass', 'opening', 'not the building')])
+
+
 def anchor(solved, labels):
     """The gain of one labelled front: log colour the label gives less log colour measured, the middle over its shapes. Glass shows what it
     mirrors and an opening its shade, so neither counts. `labels`: (answer, owner) of each wall."""
@@ -120,7 +125,7 @@ def anchor(solved, labels):
     for c, (s, owner) in zip(solved, labels):
         size = np.bincount(owner.ravel(), minlength=len(c))
         first = np.unique(owner, return_index=True)[1]
-        use = (s['sure'].ravel()[first] > 0) & (size >= 4) & ~np.isin(s['kind'].ravel()[first], [KINDS.index(k) for k in ('unknown', 'glass', 'opening', 'not the building')])
+        use = (s['sure'].ravel()[first] > 0) & paints(s['kind'].ravel()[first], size)
         off.append((np.log(np.maximum(s['colour'].reshape(-1, 3)[first].astype(float), .003)) - c[:, :3])[use])
         weight.append(np.sqrt(size[use]))
     off = np.concatenate(off)
@@ -141,7 +146,60 @@ def halfway(solved, answers, nets, gain):
     return (gain + net_gain(solved, answers, nets)) / 2
 
 
-def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=CHROMA, close=CLOSE):
+def balance(tables, solved, answers, nets):
+    """A front's log gain and, for each wall, the near-neutral shapes' own a,b per unit of OKLab lightness.
+
+    One vote per shape, so a large dark paint cannot set the white point. Take each channel's bright end separately
+    (95th percentile, so at least 20 shapes). Express each white point in the shared solve before combining views.
+    Remove exposure from both estimates in log space: only the net sets the exposure of the front.
+    """
+    gain = np.nan_to_num(net_gain(solved, answers, nets))
+    samples, readable = {}, []
+    for (table, size), c, (s, owner) in zip(tables, solved, answers):
+        first = np.unique(owner, return_index=True)[1]
+        use = paints(s['kind'].ravel()[first], size)
+        readable.append(use)
+        for name, (x, weight) in table.items():
+            on = use & (weight > 0)
+            samples.setdefault(name, []).append(np.c_[x[on], c[on, :3]])
+
+    white, casts = {}, []
+    for name, rows in samples.items():
+        x, c = np.split(np.concatenate(rows), 2, axis=1)
+        if len(x) < 20:
+            continue
+        high = np.quantile(x, .95, axis=0)
+        white[name] = high - high.mean()
+        offset = np.median(x - c, axis=0)
+        casts.append(offset - offset.mean() - white[name])
+    if casts:
+        cast = np.median(casts, axis=0)
+        gain = gain.mean() + cast - cast.mean()
+
+    # Where most views independently see a neutral, keep their slight hue even if joining paints or lifting chroma
+    # would tint it. Dividing by lightness keeps a dark but saturated colour from counting as grey.
+    neutrals = []
+    for (table, size), use in zip(tables, readable):
+        seen, votes = np.zeros_like(size), np.zeros_like(size)
+        total = np.zeros((len(size), 2))
+        for name, (x, weight) in table.items():
+            if name not in white:
+                continue
+            lab = oklab(np.exp(x - white[name]))
+            ab = lab[:, 1:] / lab[:, :1]
+            clear = use & (weight > 0)
+            grey = clear & (np.linalg.norm(ab, axis=1) <= .02)
+            seen += clear
+            votes += grey
+            total[grey] += ab[grey]
+        sure = (seen >= 3) & (2 * votes > seen)
+        total[~sure] = np.nan
+        total[sure] /= votes[sure, None]
+        neutrals.append(total)
+    return gain, neutrals
+
+
+def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=CHROMA, close=CLOSE, neutral=None):
     """An answer made of shapes with the colours that were measured. `net`: the net's own answer for the wall, if it may be asked how
     light things are. A shape no view shows takes the commonest measured colour of its kind, else keeps the one it had."""
     n = len(solved)
@@ -163,4 +221,7 @@ def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=C
         mine = group == g
         lab[mine] = middle(lab[mine], np.repeat(size[mine][:, None], 3, 1).astype(float))
     lab[~blind, 1:] *= chroma          # a shape no view shows took the commonest colour of its kind: that is already as measured
+    if neutral is not None:
+        keep = np.isfinite(neutral[:, 0])
+        lab[keep, 1:] = neutral[keep] * lab[keep, :1]
     return {'kind': s['kind'], 'out': s['out'], 'colour': shapes.linear(lab)[owner].astype(np.float16)}

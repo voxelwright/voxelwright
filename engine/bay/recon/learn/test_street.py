@@ -62,6 +62,73 @@ class Street(unittest.TestCase):
         np.testing.assert_array_equal(answer['colour'][0, -1], answer['colour'][0, 1])
         self.assertEqual(answer['out'][0, -1], 0)
 
+    def test_dominant_green_does_not_turn_neutral_paint_pink(self):
+        # Two masses share the same three photographs. Neither alone shows 20 shapes.
+        # Both grey and green pieces have the same kind. The net underestimates the green.
+        owner = np.arange(48).reshape(1, 48) // 4
+        rgb = np.array([[.07, .19, .12]] * 10 + [[.6, .6, .6]] * 2)
+        net = dict(kind=np.ones_like(owner), out=np.zeros_like(owner), colour=np.full((1, 48, 3), .25))
+        answers = [(net, owner)] * 2
+        tables = []
+        for _ in answers:
+            views = {}
+            for name, light in enumerate(([.6, .7, .9], [.9, .8, .7], [.9, .9, .9])):
+                pixels = np.round(255 * (1.055 * (rgb * light) ** (1 / 2.4) - .055)).astype(np.uint8)
+                views[name] = np.repeat(np.repeat(pixels[owner], PX, 0), PX, 1)
+            sheet = dict(rgb=np.stack(list(views.values())), seen=np.ones((3, PX, 48 * PX), bool),
+                         ray=np.broadcast_to([0., 0., 1.], (3, 1, 48, 3)))
+            tables.append(street.measured.look(sheet, list(views), owner, net['out']))
+        solved = street.measured.solve(tables)
+        previous = street.measured.net_gain(solved, answers, [net, net])
+        gain, neutral = street.measured.balance(tables, solved, answers, [net, net])
+        self.assertAlmostEqual(gain.mean(), previous.mean())
+        self.assertEqual(np.isfinite(neutral[0][:, 0]).tolist(), [False] * 10 + [True, True])
+
+        def paint(g, votes=None):
+            result = street.measured.repaint(net, owner, solved[0], g, net=net, neutral=votes)
+            return dict(result, guessed=np.zeros_like(owner, bool))
+
+        with self.assertRaisesRegex(ValueError, 'tinted'):
+            street.check_neutrals('test', paint(previous), owner, net['kind'], neutral[0])
+        fixed = paint(gain, neutral[0])
+        street.check_neutrals('test', fixed, owner, net['kind'], neutral[0])
+        green = fixed['colour'][0, 0]
+        self.assertGreater(green[1], 2 * green[0])
+        fixed['colour'][0, -1] = (1, 0, 0)
+        with self.assertRaisesRegex(ValueError, 'tinted'):
+            street.check_neutrals('test', fixed, owner, net['kind'], neutral[0])
+        # A different surface left after removing iron is outside the measured shape.
+        fixed['kind'] = fixed['kind'].copy()
+        fixed['kind'][0, -1] = ac.K['glass']
+        street.check_neutrals('test', fixed, owner, net['kind'], neutral[0])
+        fixed['kind'] = net['kind']
+        fixed['guessed'][0, -1] = True
+        street.check_neutrals('test', fixed, owner, net['kind'], neutral[0])
+
+        # Too few independent samples for a white point. Keep the net gain.
+        fallback, votes = street.measured.balance(tables[:1], solved[:1], answers[:1], [net])
+        np.testing.assert_allclose(fallback, previous)
+        self.assertTrue(np.isnan(votes[0]).all())
+
+    def test_neutral_needs_a_majority_of_visible_views(self):
+        owner = np.arange(100).reshape(1, 100) // 4
+        net = dict(kind=np.ones_like(owner), colour=np.full((1, 100, 3), .4))
+        table = {}
+        for v in range(4):
+            x = np.full((25, 3), .5)
+            x[:3] = .2
+            if v < 2:
+                x[0, 0] = .4  # tie
+            if v == 0:
+                x[1, 0] = .4  # one outlier
+            weight = np.ones(25)
+            if v >= 2:
+                weight[2] = 0  # two visible views
+            table[v] = np.log(x), weight
+        tables = [(table, np.bincount(owner.ravel()))]
+        _, votes = street.measured.balance(tables, street.measured.solve(tables), [(net, owner)], [net])
+        self.assertEqual(np.isfinite(votes[0][:3, 0]).tolist(), [False, True, False])
+
     def test_no_reference_paint(self):
         glass = dict(kind=np.full((2, 2), ac.K['glass']), colour=np.ones((2, 2, 3)), sure=np.ones((2, 2)))
         gain = street.measured.anchor([np.zeros((1, 4))], [(glass, np.zeros((2, 2), int))])

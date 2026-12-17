@@ -159,14 +159,14 @@ def paint(paths, jobs, cache, out, reserved):
     start = time.monotonic()
     if any(t for t, _ in tables):
         solved = measured.solve(tables)
-        gain = np.nan_to_num(measured.net_gain(solved, answers, nets))
     else:
         solved = [np.full((len(sizes), 4), np.nan) for _, sizes in tables]
-        gain = np.zeros(3)
+    gain, neutrals = measured.balance(tables, solved, answers, nets)
     shared = (time.monotonic() - start) / len(paths)
-    for path, (a, owner), c, net, (blind, inferred), (elapsed, views, status), back in zip(paths, answers, solved, nets, covered, times, deep):
+    for path, (a, owner), c, net, (blind, inferred), (elapsed, views, status), back, neutral in zip(
+            paths, answers, solved, nets, covered, times, deep, neutrals):
         start = time.monotonic()
-        result = measured.repaint(a, owner, c, gain, net=net)
+        result = measured.repaint(a, owner, c, gain, net=net, neutral=neutral)
         result.update({k: a[k] for k in ('display', 'approaches') if k in a})
         if back is not None:        # what the photographs show in each entry: glazed or painted, for leaves.py
             result['behind'] = back
@@ -179,8 +179,18 @@ def paint(paths, jobs, cache, out, reserved):
         metal.front(survey(paths[0]), [int(p.stem.rsplit('-', 1)[1]) for p in paths], seen, nets, results)
     if paths[0].stem.endswith('-0') and np.any(nets[0]['kind'][-gates.ROWS:] == shop.METAL):
         gates.fit(survey(paths[0])['masses'][0], nets[0], results[0], *ground)
-    for path, result in zip(paths, results):
+    for path, result, (a, owner), neutral in zip(paths, results, answers, neutrals):
+        check_neutrals(path.stem, result, owner, a['kind'], neutral)
         np.savez_compressed(out / path.name, **result)
+
+
+def check_neutrals(name, result, owner, measured_kind, neutral):
+    """Check the actual paint after merging, infill and ironwork. Only the original shape has this evidence."""
+    seen = np.isfinite(neutral[owner, 0]) & ~result['guessed'] & (result['kind'] == measured_kind)
+    ab = sheets.oklab(result['colour'][seen])[:, 1:]
+    tinted = np.linalg.norm(ab, axis=1) > .02
+    if tinted.any():
+        raise ValueError(f'{name}: tinted cells despite neutral paint in most views ({tinted.sum()})')
 
 
 def survey(path):
