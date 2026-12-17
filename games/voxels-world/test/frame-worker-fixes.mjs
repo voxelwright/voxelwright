@@ -2911,6 +2911,35 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
     assert.equal(stallB.detail.rawCpuMs, 199.4)
     assert.equal(stallB.detail.laps.street, 165.6)
     assert.equal(stallB.detail.laps.update, 12)
+
+    // A long `steer` names its parts (#1658); a short one does not, and the parts split no lap.
+    const { createSteerParts } = await import('../places/sf/main/frame-loop.ts')
+    const { FrameTimeline } = await import('../../../engine/page/stall-blame.ts')
+    const clock = performance.now
+    try {
+      for (const [room, told] of [[129, true], [4, false]]) {
+        const rec = makeRec(false)
+        const timeline = new FrameTimeline(), parts = createSteerParts()
+        const from = baseNow + 5000 - 225
+        rec.frame(0.016, 16, baseNow + 1000)
+        let at = from
+        performance.now = () => at
+        timeline.begin(from)
+        parts.begin()
+        at = from + 2; parts.end('record')
+        at = from + 2 + room; parts.end('room')
+        at += 3; parts.end('ears')
+        timeline.end('steer', at)
+        parts.keep(from, at - from)
+        performance.now = clock
+        rec.frame(0.1, 225, baseNow + 5000, { rawCpuMs: at - from, laps: {}, timeline, steerParts: parts.timeline })
+        const stall = rec.anomalies.find((a) => a.kind === 'frame_stall')
+        assert.equal(stall.detail.laps.steer, room + 5)
+        assert.equal(stall.detail.laps['steer.room'], told ? room : undefined, `steer ${room + 5} ms`)
+        assert.equal(stall.detail.laps['steer.ears'], told ? 3 : undefined)
+        assert.equal(stall.detail.longestLap, 'steer')
+      }
+    } finally { performance.now = clock }
   } finally {
     globalThis.document = prevDoc
     globalThis.window = prevWin

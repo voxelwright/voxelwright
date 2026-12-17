@@ -2,7 +2,7 @@
 // Keeps steady-state per-frame sampling allocation-free via pre-allocated Float32Array rings and hoisted stall handler.
 import type { GovernorFacts, RecorderDeps } from '../recorder.ts'
 import { r1, r2, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
-import { blameWindow, type FrameSample, type StallCulprit } from '../stall-blame.ts'
+import { blameWindow, STEER_DETAIL_MS, type FrameSample, type StallCulprit } from '../stall-blame.ts'
 
 export const GAPS_MAX = 600
 export const STALL_MS = 150
@@ -161,6 +161,12 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
         if (!(k in picked) && typeof v === 'number' && Number.isFinite(v) && v >= 0.5) picked[k] = r1(v)
       }
       if (Object.keys(picked).length) lapsDetail = picked
+    }
+    // A long `steer` says which of its parts was long (#1658: 129 ms on an iPhone, with nothing to say where).
+    if ((lapsSrc?.steer ?? 0) > STEER_DETAIL_MS) {
+      for (const [k, v] of Object.entries(rawPerf?.steerParts?.read(endMs - stallMs, endMs) ?? {})) {
+        if (v >= 0.5) (lapsDetail ??= {})[`steer.${k}`] = r1(v)
+      }
     }
     // What else was busy in the gap (#1736): compiles, shader modules, uploads, long tasks, wasm growth.
     // The gap is between frame timestamps (`now`), so it is blamed over exactly that span, not up to the call.

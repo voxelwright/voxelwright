@@ -46,10 +46,15 @@ export class FrameTimeline {
   }
 }
 
+/** A `steer` lap over this carries its parts in the stall's laps, ms. */
+export const STEER_DETAIL_MS = 15
+
 export interface FrameSample {
   readonly rawCpuMs?: number
   readonly laps?: Readonly<Record<string, number>>
   readonly timeline?: FrameTimeline
+  /** The parts of a long `steer` lap (#1658), kept apart so that they split no lap. */
+  readonly steerParts?: FrameTimeline
 }
 
 const kinds = new Uint8Array(RING)
