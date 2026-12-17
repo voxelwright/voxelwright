@@ -132,7 +132,7 @@ class MadeUp(unittest.TestCase):
             self.assertEqual(wrong(s), [])
             self.assertEqual(s['hides'].shape, s['ray'].shape[:3])
             self.assertLess(s['hides'].max(), len(HIDES))
-            self.assertTrue((s['shown'] == (s['hides'] == 0).any(0)).all())
+            self.assertTrue((s['shown'] | (s['hides'] > 0).all(0)).all())       # what a view shows bare, is shown
 
 
 if __name__ == '__main__':

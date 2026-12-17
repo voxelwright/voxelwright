@@ -645,9 +645,18 @@ def finish(seed, work, out, exact=False, keep=False):
             t2, n2 = g.t[g.face[mid]], g.n[g.face[mid]]
             q = np.stack([to[..., 0] * t2[:, 0] + to[..., 2] * t2[:, 1], to[..., 1], to[..., 0] * n2[:, 0] + to[..., 2] * n2[:, 1]], -1)
             ray[k].append((q / np.linalg.norm(q, axis=-1, keepdims=True)).astype(np.float16))
-            # is the true surface of a cell what the true camera met there?
+            # what the picture shows at a cell: looked up where `cut` took its pixels from
             got, met_by = np.zeros((h, w), int), np.zeros((len(HIDES), h, w), int)
             deep, (sine, dist) = solved[k][3], s.seen(c)
+            at = np.stack([np.repeat(g.xz[None, :w * PX, 0], h * PX, 0), np.repeat(g.y[:h * PX, None], w * PX, 1), np.repeat(g.xz[None, :w * PX, 1], h * PX, 0)], -1)
+            u, z = (np.round(q).astype(int) for q in world.pano_pixel((at - c1) @ R1.T, PANO // 2, PANO))
+            u, z = u - x0, z - y0
+            inside = (u >= 0) & (z >= 0) & (u < who.shape[1]) & (z < who.shape[0]) & on[:w * PX]
+            front = np.where(inside, who[np.clip(z, 0, who.shape[0] - 1), np.clip(u, 0, who.shape[1] - 1)], HIDES.index('out of view'))
+            for dy in (1, 4, 6):
+                for dx in (1, 4, 6):
+                    met_by += front[dy::PX, dx::PX] == np.arange(len(HIDES))[:, None, None]
+            # is the true surface of a cell what the true camera met there?
             for dy in (1, 4, 6):
                 for dx in (1, 4, 6):
                     col, row = np.arange(w) * PX + dx, np.arange(h) * PX + dy
@@ -659,13 +668,10 @@ def finish(seed, work, out, exact=False, keep=False):
                     inside = (u >= 0) & (z >= 0) & (u < far.shape[1]) & (z < far.shape[0])
                     met = far[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
                     faced = inside & (sine[col] >= unroll.SLANT) & (dist[col] < unroll.FAR)
-                    clear = faced & (met > np.linalg.norm(p, axis=-1) - .15)
-                    got += clear
-                    what = who[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
-                    what = np.where(clear, 0, np.where(faced, np.where(what > 0, what, HIDES.index('building')), HIDES.index('out of view')))
-                    met_by += what == np.arange(len(HIDES))[:, None, None]
+                    got += faced & (met > np.linalg.norm(p, axis=-1) - .15)
             hits[k].append(got >= 5)
-            hides[k].append(np.where(got >= 5, 0, met_by[1:].argmax(0) + 1).astype(np.uint8))
+            met_by = np.where(met_by[0] >= 5, 0, met_by[1:].argmax(0) + 1)
+            hides[k].append(np.where((met_by == 0) & (got < 5), HIDES.index('building'), met_by).astype(np.uint8))
     notes = []
     for k, g in enumerate(given):
         h, w = size[k]

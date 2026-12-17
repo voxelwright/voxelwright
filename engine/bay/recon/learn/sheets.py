@@ -23,7 +23,7 @@ What is answered, and what training data knows exactly:
 Made-up sheets also hold what things.py asks for; a labelled sheet gets the first two from `things.read`:
     things  things.ROW  N              the windows, doors, signs ... of the wall, and which group each belongs to
     of      int16   H, W               the thing each cell is of, -1 for the cell layer
-    hides   uint8   V, H, W            what stands between a view and a cell: front.HIDES, 0 nothing
+    hides   uint8   V, H, W            what a view shows where a cell should be: front.HIDES, 0 the cell itself
 `out` and `colour` of `not the building` mean nothing. An `opening` has the depth of the first thing behind it, glass the
 colour of what is close behind it (a blind, a curtain), else dark.
 

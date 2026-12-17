@@ -24,7 +24,8 @@ lights over the door they are in, a grille over the window behind it, letters ov
 
     paint(things, layer)        kind, out and `of`, the row each cell is of (NONE: the cell layer)
     read(kind, out, sure, of, drawn)      the things of a known answer, and the layer. `of` and `drawn` where the maker of the wall knows
-                                which cell is of which thing (synth.py); without them they are found by what touches
+                                which cell is of which thing (synth.py), and what is of none (the sky between balusters) stays in the
+                                layer; without them things are found by what touches
     things.py SHEET.npz ... [--look DIR]  # what the form loses of known walls, and pictures of it"""
 import argparse
 import pathlib
@@ -406,7 +407,7 @@ def read(kind, out, sure=None, of=None, drawn=None):
     got = []
     for what in WHATS[1:]:
         mine = rank == W[what]
-        regions = pieces(mine, what == 'grille') if of is None else [mine & (of == i) for i in np.unique(of[mine])]
+        regions = pieces(mine, what == 'grille') if of is None else [mine & (of == i) for i in np.unique(of[mine]) if i != NONE]
         for at in regions:
             box = tight(at, (0, 0, *kind.shape))
             if what == 'window' and not (at & (k == K['glass'])).any():
@@ -491,8 +492,8 @@ NAMED = [K[k] for k in HELD[:-1]]
 
 def lost(s):
     """What the form loses of a known wall: `parts` with the things alone (the layer may say wall and trim, and nothing a thing
-    should hold) and with the layer as it is, and for each kind its cells, how many a thing holds, and how many it holds rightly."""
-    things, layer = read(s['kind'], s['out'], s['sure'])
+    should hold) and with the layer as it is (a made-up wall brings its own things), and for each kind its cells, how many a thing holds, and how many it holds rightly."""
+    things, layer = (s['things'], {k: s[k] for k in ('kind', 'out')}) if 'things' in s else read(s['kind'], s['out'], s['sure'])
     whole = paint(things, layer)
     bare = paint(things, layer | {'kind': np.where(np.isin(layer['kind'], NAMED), K['wall'], layer['kind']).astype(np.uint8)})
     on = s['sure'] > 0
@@ -528,6 +529,18 @@ def look(s, things, whole, scale=8):
     return np.vstack([q for r in rows + [own] for q in (r, gap)])
 
 
+def hidden(s, many=4):
+    """The views of a made-up wall that show most of it, each over the same view with what hides the wall laid on: a tree green, a car red, a
+    person yellow, a pole blue, the street grey, cloth pink, brown a building: a house in front, or this one's own bay or jamb. Black is out of the view."""
+    ink = np.uint8([(0, 0, 0), (40, 190, 60), (225, 40, 40), (250, 225, 40), (50, 110, 250), (130, 130, 130), (250, 120, 200), (150, 95, 50), (0, 0, 0)])
+    rows = []
+    for v in np.argsort(-(s['hides'] < 8).mean((1, 2)), kind='stable')[:many]:
+        img, what = s['rgb'][v], np.repeat(np.repeat(s['hides'][v], PX, 0), PX, 1)
+        over = np.where((what > 0)[..., None], img // 3 + ink[what] // 3 * 2, img)
+        rows += [img, np.where((what == 8)[..., None], 0, over).astype(np.uint8), np.full((6, img.shape[1], 3), 255, np.uint8)]
+    return np.vstack(rows)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('sheets', nargs='+')
@@ -547,6 +560,8 @@ def main():
         if a.look:
             a.look.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(a.look / f'{pathlib.Path(p).stem}.png'), look(s, things, whole)[..., ::-1])
+            if 'hides' in s:
+                cv2.imwrite(str(a.look / f'{pathlib.Path(p).stem}-views.png'), hidden(s)[..., ::-1])
     print(total)
     print('cells, held by a thing, held and right:', {k: (int(v[0]), round(float(v[1] / max(v[0], 1)), 3), round(float(v[2] / max(v[0], 1)), 3)) for k, v in held.items()})
 
