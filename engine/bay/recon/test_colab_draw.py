@@ -1,0 +1,140 @@
+"""    python engine/bay/recon/test_colab_draw.py
+
+The parts of colab_draw.py that run without Colab. The builds and sessions here are made up."""
+import contextlib
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import colab_draw as draw
+
+HASH = 'ab12'
+TILE = f'sf/releases/{HASH}/packs/y1_2.pack'
+MINE = '[mine] gpu-t4-s-x1 | Hardware: T4 | Shape: Standard | Variant: GPU\n'
+OTHER = '[?] gpu-t4-s-y2 | Hardware: T4 | Shape: Standard | Variant: GPU\n'
+
+
+class Files(unittest.TestCase):
+    def test_links_are_followed(self):
+        with tempfile.TemporaryDirectory() as t:
+            real, dist = Path(t, 'real'), Path(t, 'dist')
+            (real / 'tiles').mkdir(parents=True), (real / 'tiles/a.bay').write_text('a'), (dist / 'sf').mkdir(parents=True)
+            (dist / 'sf/tiles').symlink_to(real / 'tiles'), (dist / 'sf/index.html').symlink_to(real / 'tiles/a.bay')
+            self.assertEqual(draw.listing(dist), ['sf/index.html', 'sf/tiles/a.bay'])
+
+    def test_first(self):
+        files = ['assets/main-1.js', 'bay/kerbs.bin', 'landing/film.mp4', 'sf/index.html', 'sf/husk/saloon.bin',
+                 f'sf/releases/{HASH}/manifest.json', TILE, f'sf/releases/{HASH}/packs/y9_9.pack']
+        shell = ['assets/main-1.js', 'bay/kerbs.bin', 'sf/index.html', f'sf/releases/{HASH}/manifest.json']
+        self.assertEqual(draw.first(files, HASH, ['5_6'], {}), shell)
+        # What was learned on another release is found in this one, for cameras in the same square only.
+        needs = draw.learn({}, 'old', ['5_6'], [TILE.replace(HASH, 'old'), 'assets/main-0.js', 'sf/husk/gone.bin'])
+        self.assertEqual(needs, {'5_6': ['sf/husk/gone.bin', TILE.replace(HASH, '*')]})
+        self.assertEqual(draw.first(files, HASH, ['5_6'], needs), shell + [TILE])
+        self.assertEqual(draw.first(files, HASH, ['5_7'], needs), shell)
+
+    def test_near(self):
+        # Square 254_354 starts 50,800 m east and 70,800 m south: 250 m tile 203_283, 1 km tile 50_70.
+        tile = lambda level, at: draw.near(f'sf/releases/{HASH}/tiles/{level}/{at}.bay', ['0_0', '254_354'])
+        self.assertTrue(tile(0, '203_283') and tile(0, '205_281') and tile(1, '50_70') and tile(0, '-1_2'))
+        self.assertFalse(tile(0, '206_283') or tile(0, '203_280') or tile(1, '50_73') or draw.near('sf/index.html', ['0_0']))
+
+    def test_square(self):
+        self.assertEqual(draw.square({'centre': [50980.6, 22.2, 70924.7]}), '254_354')
+
+
+class Rounds(unittest.TestCase):
+    def test_settle(self):
+        good = {'ok': True, 'missing': [], 'error': None}
+        short = {'ok': False, 'missing': ['b', 'a'], 'error': 'files are missing'}
+        self.assertEqual(draw.settle({'x': good, 'y': short}, ['x', 'y', 'z']), (['y', 'z'], ['a', 'b']))
+        self.assertEqual(draw.settle({'x': good}, ['x']), ([], []))
+        with self.assertRaisesRegex(RuntimeError, 'y: a software adapter'):
+            draw.settle({'x': good, 'y': {'ok': False, 'missing': [], 'error': 'a software adapter (google swiftshader)'}}, ['x', 'y'])
+
+
+class Sessions(unittest.TestCase):
+    """A stand-in for the command line: `says` answers each `colab sessions` in turn, the last one for good."""
+    def machine(self, *says, hang=False):
+        m, self.calls = draw.Machine('mine', 'c.json', '.'), []
+        says = list(says)
+
+        def colab(*args, **_):
+            self.calls.append(args[0])
+            if args[0] == 'new' and hang:
+                raise subprocess.TimeoutExpired('colab', 170)
+            return (says.pop(0) if len(says) > 1 else says[0]) if args[0] == 'sessions' else 'Allocation refused'
+        m.colab = colab
+        return m
+
+    def start(self, m, gpus=('T4', 'L4')):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return m.start(gpus)
+
+    def test_start(self):
+        m = self.machine(OTHER, OTHER, OTHER + MINE)
+        self.assertEqual(self.start(m), 'L4')
+        self.assertTrue(m.mine)
+
+    def test_refused(self):
+        m = self.machine(OTHER, hang=True)
+        with self.assertRaisesRegex(RuntimeError, 'no GPU'):
+            self.start(m)
+        self.assertFalse(m.mine)
+
+    def test_account_is_full(self):
+        with self.assertRaisesRegex(RuntimeError, '2 is the most'):
+            self.start(self.machine(OTHER + OTHER.replace('y2', 'z3')))
+        self.assertNotIn('new', self.calls)
+
+    def test_late_session_under_no_name(self):
+        with self.assertRaisesRegex(RuntimeError, 'z3'):
+            self.start(self.machine(OTHER, OTHER + OTHER.replace('y2', 'z3'), hang=True))
+
+    def test_stop_is_checked(self):
+        self.machine(MINE + OTHER, OTHER).stop()
+        with self.assertRaisesRegex(RuntimeError, 'STILL RUNNING'):
+            self.machine(MINE).stop()
+
+
+class Pictures(unittest.TestCase):
+    def test_apart(self):
+        a = np.zeros((10, 10, 3), np.uint8)
+        b = a.copy()
+        self.assertEqual(draw.apart(a, b), (0, 0, 0))
+        b[0, 0] = [0, 0, 60]
+        b[0, 1] = [9, 0, 0]
+        self.assertEqual(draw.apart(a, b), (69 / 300, .02, .01))
+
+
+class Machine(unittest.TestCase):
+    """colab_draw.mjs, in Node, with no browser."""
+    def node(self, body):
+        url = (draw.HERE / 'colab_draw.mjs').as_uri()
+        done = subprocess.run(['node', '--input-type=module', '-e', f'import {{ refuse, watch }} from {json.dumps(url)}\n{body}'], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_adapters(self):
+        card = {'vendor': 'nvidia', 'architecture': 'lovelace', 'device': '', 'description': '', 'fallback': False}
+        got = self.node(f"""const card = {json.dumps(card)}
+            console.log(JSON.stringify([card, null, {{ ...card, vendor: 'google', architecture: 'swiftshader' }}, {{ ...card, vendor: 'mesa', description: 'llvmpipe (LLVM 20)' }}, {{ ...card, fallback: true }}, {{ ...card, vendor: 'intel' }}].map(refuse)))""")
+        self.assertIsNone(got[0])
+        self.assertTrue(all(got[1:]), got)
+
+    def test_missing_is_not_absent(self):
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, 'here.bin').write_text('1')
+            got = self.node(f"""const w = watch({json.dumps(t)}, ['here.bin', 'sf/away.bin'])
+                const said = ['/here.bin', '/sf/away.bin', '/weather'].map(w.fail)
+                console.log(JSON.stringify([said, [...w.asked], [...w.missing]]))""")
+        self.assertEqual(got, [[None, 404, None], ['here.bin', 'sf/away.bin'], ['sf/away.bin']])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -790,7 +790,9 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     }
 
     const release = (await e.tiles?.where?.())?.release ?? null
+    const gpu = e.gpu?.device?.adapterInfo
     return {
+      adapter: gpu ? { vendor: gpu.vendor, architecture: gpu.architecture, device: gpu.device, description: gpu.description, fallback: Boolean(gpu.isFallbackAdapter) } : null,
       needWider: false,
       mode: isNative ? 'native' : 'resampled',
       resampled: !isNative,
@@ -880,7 +882,8 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
 
 /**
  * Photograph one or more shots in the running game and write `<name>.png` and `<name>.json`
- * (plus `<name>.depth` and `<name>.cells.bin` when `depth: true`) into `outDir`.
+ * (plus `<name>.depth` and `<name>.cells.bin` when `depth: true`) into `outDir`. `host` goes to the file host
+ * (`plain`'s options) and `launch` starts the browser in place of `launchChrome`, both for colab_draw.mjs.
  */
 export async function photographShots(shots, options = {}) {
   if (!Array.isArray(shots) || !shots.length) {
@@ -908,7 +911,7 @@ export async function photographShots(shots, options = {}) {
 
   const site = useOverlay
     ? await overlay(distDir, ENGINE_DIR)
-    : await plain(distDir, '127.0.0.1', 0)
+    : await plain(distDir, '127.0.0.1', 0, options.host)
 
   const giveTurn = await turn()
   let browser = null
@@ -918,7 +921,7 @@ export async function photographShots(shots, options = {}) {
   const results = []
 
   try {
-    browser = await launchChrome()
+    browser = await (options.launch ?? launchChrome)()
     for (const shot of shots) {
       if (!shot?.name || !Array.isArray(shot.centre) || shot.centre.length !== 3) {
         throw new Error(`Invalid shot entry: ${JSON.stringify(shot)}`)
@@ -986,6 +989,7 @@ export async function photographShots(shots, options = {}) {
         elapsedMs,
         release: raw.release ?? releaseFromDist,
         engineCommit,
+        adapter: raw.adapter,
         dist: distDir,
         overlay: useOverlay,
         scene: raw.scene,
