@@ -83,7 +83,11 @@ The same head reaches 1.0 on a wall it is trained on alone. Trained on three fro
 
 The hand-written reader never answers `sign` or `not the building`, which costs it. On wall, trim, glass, frame and door alone it averages .62 and the synthetic arm .69; the reader is better at doors.
 
-Not learned from anything so far: depth (`relief within a cell` .14 to .17, against .33 between two people), flat clean colour, straight edges. The lidar cannot settle depth as it is cut here: even the labels agree with it no better than a flat wall does, because returns from trees and wires within 2.2 m are kept. It reaches 7 to 15% of the cells of most walls.
+Not learned from anything so far: depth (`relief within a cell` .14 to .17, against .33 between two careful readers), flat clean colour, straight edges. The lidar cannot settle depth as it is cut here: even the labels agree with it no better than a flat wall does, because returns from trees and wires within 2.2 m are kept. It reaches 7 to 15% of the cells of most walls.
+
+`agree` forgives a line one cell off, so it does not see what a person sees first. `tidy` in `sheets.py` measures that without knowing the truth: the outline of the glass turns 1.4 times as often as plain panes need in the labels and in the hand-written reader's answers, 4.3 to 5.3 times in every trained answer; and the trained answers say `not the building` of 20 to 60 m² in the middle of these walls, the labels of 1.6.
+
+**What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round.
 
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 

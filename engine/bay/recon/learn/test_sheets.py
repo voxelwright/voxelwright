@@ -1,9 +1,11 @@
 """A sheet that breaks the contract must be refused, and a wrong answer must score worse than a right one."""
+import pathlib
+import tempfile
 import unittest
 
 import numpy as np
 
-from sheets import KINDS, PX, agree, wrong
+from sheets import KINDS, PX, agree, load, save, tidy, wrong
 
 
 def sheet(h=6, w=9, v=2):
@@ -25,6 +27,25 @@ class Sheets(unittest.TestCase):
         for key, value, word in (('rgb', np.zeros((2, 6, 9, 3), np.uint8), 'rgb is'), ('ray', np.ones((2, 6, 9, 3), np.float16), 'unit'),
                                  ('kind', np.full((6, 9), 99, np.uint8), 'named'), ('kind', np.zeros((6, 9), np.uint8), 'unknown')):
             self.assertIn(word, ' '.join(wrong(sheet() | {key: value})))
+
+    def test_a_saved_sheet_comes_back(self):
+        s = sheet()
+        s['rgb'][1] = 200
+        with tempfile.TemporaryDirectory() as d:
+            save(pathlib.Path(d) / 'a.npz', s)
+            got = load(pathlib.Path(d) / 'a.npz')
+        self.assertEqual(wrong(got), [])
+        self.assertLess(np.abs(got['rgb'].astype(int) - s['rgb']).max(), 4)
+        self.assertTrue((got['kind'] == s['kind']).all())
+
+    def test_holes_and_ragged_panes_show(self):
+        clean = sheet(20, 30)['kind']
+        self.assertEqual(tidy(clean), {'holes': 0, 'corners': 1})
+        bad = clean.copy()
+        bad[3, 4], bad[0], bad[10:12, 10:15] = 1, 11, 11        # a bite out of the pane; sky on top is no hole, a patch in the wall is
+        got = tidy(bad)
+        self.assertEqual(got['holes'], .1)
+        self.assertGreater(got['corners'], 1)
 
     def test_a_missed_window_and_a_flat_wall_cost(self):
         truth = sheet()

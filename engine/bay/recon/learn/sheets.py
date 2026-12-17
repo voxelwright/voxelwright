@@ -12,12 +12,16 @@ What is read:
     ray     float16 V, H, W, 3         unit direction from the cell to the camera: along the wall, up, out of the wall
     relief  float16 H, W               lidar, metres out of the wall line (in is negative), NaN where nothing returned
     turn    int16   W                  which face of the strip a column is on
+On disk `rgb` may be one JPEG a view instead, `jpg0`, `jpg1`, ... (quality 95, 4:4:4: a seventh of the size, 1.3 of 255 off).
+`load` gives the same sheet either way; write with `save`.
 What is answered, and what training data knows exactly:
     kind    uint8   H, W               KINDS below
     out     int8    H, W               how many cells the surface stands out of (+) or is set into (-) the wall line
     colour  float16 H, W, 3            its own colour, linear RGB 0..1, with no light or shade in it
     sure    float16 H, W               0..1. Training data holds 1, or 0 where the answer is unknown and must not count
     shown   bool    H, W               at least one view really shows this cell. False means the answer is inferred
+`out` and `colour` of `not the building` mean nothing. An `opening` has the depth of the first thing behind it, glass the
+colour of what is close behind it (a blind, a curtain), else dark.
 
     sheets.py FILE.npz ...             # checks files against this page
 """
@@ -33,6 +37,23 @@ KINDS = ['unknown', 'wall', 'trim', 'glass', 'frame', 'door', 'opening', 'awning
 # awning: cloth or a fixed canopy. sign: a board or letters. metalwork: fire escapes, railings, grilles, gates.
 # shutter: garage doors and roll-down shutters. not the building: sky over the parapet, the house next door.
 READ, ANSWER = ('rgb', 'seen', 'ray', 'relief', 'turn'), ('kind', 'out', 'colour', 'sure', 'shown')
+
+
+def load(path):
+    """A sheet from disk, its pictures opened."""
+    with np.load(path) as f:
+        s = dict(f)
+    if 'jpg0' in s:
+        import cv2
+        s['rgb'] = np.stack([cv2.imdecode(s.pop(f'jpg{v}'), 1)[..., ::-1] for v in range(sum(k.startswith('jpg') for k in s))])
+    return s
+
+
+def save(path, s):
+    import cv2
+    how = [cv2.IMWRITE_JPEG_QUALITY, 95, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
+    jpg = {f'jpg{v}': cv2.imencode('.jpg', np.ascontiguousarray(p[..., ::-1]), how)[1] for v, p in enumerate(s.get('rgb', ()))}
+    np.savez_compressed(path, **{k: q for k, q in s.items() if k != 'rgb'}, **jpg)
 
 
 def wrong(s, read=True, answer=True):
@@ -72,6 +93,20 @@ def beside(on):
     return np.any([p[1 + i:p.shape[0] - 1 + i, 1 + j:p.shape[1] - 1 + j] for i in (-1, 0, 1) for j in (-1, 0, 1)], axis=0)
 
 
+def tidy(kind):
+    """What a person sees at once and `agree` forgives, measured without knowing the truth. `holes`: square metres said to be
+    `not the building` with building above and below in the same column. `corners`: how many times the outline of the
+    glass turns, for each four that a plain pane needs."""
+    off = kind == KINDS.index('not the building')
+    on = ~off & (kind > 0)
+    holes = off & np.logical_or.accumulate(on, 0) & np.logical_or.accumulate(on[::-1], 0)[::-1]
+    g = np.pad(kind == KINDS.index('glass'), 1).astype(np.uint8)
+    import cv2
+    panes = cv2.connectedComponents(g, connectivity=4)[0] - 1
+    four = g[1:, 1:] + g[1:, :-1] + g[:-1, 1:] + g[:-1, :-1]
+    return {'holes': round(float(holes.sum()) / 100, 2), 'corners': round(float((four % 2).sum()) / 4 / panes, 2) if panes else None}
+
+
 def agree(mine, truth, shown=True):
     """How an answer compares with a known one, over the cells that are known (and, with `shown`, really seen).
 
@@ -107,8 +142,7 @@ def agree(mine, truth, shown=True):
 if __name__ == '__main__':
     bad = 0
     for p in sys.argv[1:]:
-        with np.load(p) as f:
-            s = dict(f)
+        s = load(p)
         faults = wrong(s, read='rgb' in s, answer='kind' in s)
         bad += bool(faults)
         print(pathlib.Path(p).stem, '; '.join(faults) or 'good')
