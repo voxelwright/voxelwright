@@ -140,7 +140,8 @@ function restingRows(rows) {
     else if (r.bodies === 0) ends = true
     // (The last body comes to rest part way through a tick: that answer holds only the steps until then. A tick of two
     // frames at the most: a long one mostly lost is time lost.)
-    if (r.steppedS !== 0 && r.askedS - r.steppedS > 1 / 30 + 1e-3) ends = false
+    // (With nothing left at its end, there was nothing more to simulate: 8 ms of a 50 ms tick, in a live run.)
+    if (r.bodies !== 0 && r.steppedS !== 0 && r.askedS - r.steppedS > 1 / 30 + 1e-3) ends = false
     resting[i] = ends
     if (r.bodies !== 0 && r.steppedS !== 0) ends = false
   }

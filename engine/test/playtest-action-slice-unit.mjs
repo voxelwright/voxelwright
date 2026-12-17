@@ -345,11 +345,10 @@ test('what an excuse is given for is all it excuses', () => {
   const seen = (...values) => of(run(trace({ events: values.map((v, i) => [3000 + i * 20, -9, MOTION_BODY_LOD, v]) })), 'body-flicker').status
   assert.deepEqual([seen(0, -2, 1), seen(0, -2, 0), seen(0, -1, 1), seen(0, 1)], ['fail', 'fail', 'pass', 'pass'])
   // A long tick mostly lost is slow motion, though all comes to rest with the next.
-  // (And though that tick itself says nothing is left.)
-  for (const gone of [301, 300]) {
-    const lost = trace({ edit: (r, i) => { r.carId = 0; if (i === 300) { r.askedS = 0.1; r.steppedS = 0.025 } if (i >= gone) r.bodies = 0; if (i > 300) r.steppedS = 0 } })
-    assert.equal(of(run(lost), 'sim-rate').status, 'fail', `gone at ${gone}`)
-  }
+  const lost = (gone, asked, stepped) => of(run(trace({ edit: (r, i) => { r.carId = 0; if (i === 300) { r.askedS = asked; r.steppedS = stepped } if (i >= gone) r.bodies = 0; if (i > 300) r.steppedS = 0 } })), 'sim-rate').status
+  assert.equal(lost(301, 0.1, 0.025), 'fail')
+  // One that ends with nothing left had no more to step.
+  assert.equal(lost(300, 0.05, 1 / 120), 'pass')
 })
 
 test('missing data is never a pass', () => {
