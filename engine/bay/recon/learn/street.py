@@ -24,6 +24,7 @@ import mix
 import shapes
 import sheets
 import shop
+import signs
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -259,6 +260,7 @@ def main():
         jobs = {p: pool.submit(shape, args.cells / p.name) for p in paths}
         for group in fronts.values():
             paint(group, jobs, args.masks, args.out, reserved)
+    signs.hang(args.out, args.sheets, args.masks, read, masks, reserved, root)
     segment.cache_clear()
     if args.dist:
         build(args, list(fronts))

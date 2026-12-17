@@ -9,6 +9,10 @@
 // enough on screen hold a GPU texture and draw call, capped at `MAX_RESIDENT_DESKTOP` (32) / `MAX_RESIDENT_PHONE`
 // (16). Past the cap, distant or smaller faces stay as their 10 cm cell frames with zero GPU texture cost while
 // preserving any artwork set via `realm.signs.set(id, ...)`.
+//
+// A shop's own name is architecture, not advertising (release/v1-vision.md). It has a list of its own, `names.json`
+// (README "Shop names"), and shares only what measures and draws a face. Its board is cells of the building, so none
+// are laid for it; its picture is fixed, so it is never in `realm.signs` nor in `records`, which are for advertising.
 import { DEVICE } from './bay.ts'
 import { rows, type Edit } from './edits.ts'
 import type { View } from './march.ts'
@@ -69,7 +73,21 @@ export interface PlacementsFile {
   placements: PlacementRecord[]
 }
 
-const KINDS: readonly PlacementKind[] = ['billboard', 'wall', 'poster', 'shelter', 'hoarding', 'digital', 'kiosk']
+/** A shop's name on its building: a face as a placement has it, and the one picture it always shows. */
+export interface NameRecord extends Omit<PlacementRecord, 'kind'> {
+  kind: 'name'
+  /** The picture's file, beside the list. */
+  picture: string
+  /** Letters straight on glass: nothing is drawn where the picture is clear. */
+  cut?: boolean
+}
+
+export interface NamesFile {
+  version: 1
+  names: NameRecord[]
+}
+
+const KINDS: readonly string[] = ['billboard', 'wall', 'poster', 'shelter', 'hoarding', 'digital', 'kiosk']
 const MOUNTS: readonly PlacementMount[] = ['facade', 'roof', 'freestanding', 'shelter']
 const LIGHTS: readonly PlacementLight[] = ['none', 'front', 'back', 'led']
 const SOURCES: readonly PlacementSource[] = ['seen', 'guessed']
@@ -93,6 +111,9 @@ const MAX_SECTORS_PER_EDIT = 128
 /** Hard cap on simultaneously resident GPU face textures (desktop / phone). */
 export const MAX_RESIDENT_DESKTOP = 32
 export const MAX_RESIDENT_PHONE = 16
+/** The same for shop names, counted apart so that a street of shops never takes an advertisement's place. */
+export const MAX_NAMES_DESKTOP = 48
+export const MAX_NAMES_PHONE = 20
 /** Minimum apparent pixel span on screen to mount/keep a face texture (with hysteresis). */
 export const MIN_SCREEN_PX_ENTER = 6
 export const MIN_SCREEN_PX_LEAVE = 4
@@ -103,10 +124,10 @@ const isFiniteNums = (v: unknown, len: number): v is number[] =>
   Array.isArray(v) && v.length === len && v.every((n) => typeof n === 'number' && Number.isFinite(n))
 
 /** Validates one placement entry and returns its error messages (empty if valid). */
-function checkOnePlacement(p: unknown, index: number, ids: Set<string>): string[] {
+function checkOnePlacement(p: unknown, index: number, ids: Set<string>, what: 'placement' | 'name' = 'placement'): string[] {
   const out: string[] = []
   const rec = p && typeof p === 'object' ? (p as Record<string, unknown>) : null
-  const label = `placement ${index} (${typeof rec?.id === 'string' && rec.id ? rec.id : 'no id'})`
+  const label = `${what} ${index} (${typeof rec?.id === 'string' && rec.id ? rec.id : 'no id'})`
   const say = (why: string) => out.push(`${label}: ${why}`)
   if (!rec) { say('must be an object'); return out }
   if (typeof rec.id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(rec.id)) {
@@ -116,7 +137,13 @@ function checkOnePlacement(p: unknown, index: number, ids: Set<string>): string[
   } else {
     ids.add(rec.id)
   }
-  if (!KINDS.includes(rec.kind as PlacementKind)) say(`kind must be one of ${KINDS.join(', ')}`)
+  const kinds = what === 'name' ? ['name'] : KINDS
+  if (!kinds.includes(rec.kind as string)) say(`kind must be one of ${kinds.join(', ')}`)
+  if (what === 'name') {
+    if (rec.mount !== 'facade') say('a name is on a facade')
+    if (typeof rec.picture !== 'string' || !/^[a-z0-9][a-z0-9_-]*\.(jpg|png|webp)$/.test(rec.picture)) say('picture must be the name of a jpg, png or webp beside the list')
+    if (rec.cut !== undefined && typeof rec.cut !== 'boolean') say('cut, when present, must be true or false')
+  }
   if (!MOUNTS.includes(rec.mount as PlacementMount)) say(`mount must be one of ${MOUNTS.join(', ')}`)
   if (rec.host !== null && (typeof rec.host !== 'string' || !rec.host.trim())) say('host must be a non-empty string or null')
   const face = rec.face && typeof rec.face === 'object' ? (rec.face as Record<string, unknown>) : null
@@ -206,6 +233,23 @@ export function parsePlacements(raw: unknown): { valid: PlacementRecord[]; refus
     const errs = checkOnePlacement(file.placements[i], i, ids)
     if (errs.length) refused.push(...errs)
     else valid.push(file.placements[i] as PlacementRecord)
+  }
+  return { valid, refused }
+}
+
+/** Splits a `names.json` payload into valid shop names and refused error lines. An advertisement in it is refused, as a name in `placements.json` is. */
+export function parseNames(raw: unknown): { valid: NameRecord[]; refused: string[] } {
+  const file = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
+  if (!file || file.version !== 1 || !Array.isArray(file.names)) {
+    return { valid: [], refused: ['not a names file: { "version": 1, "names": [] }'] }
+  }
+  const valid: NameRecord[] = []
+  const refused: string[] = []
+  const ids = new Set<string>()
+  for (let i = 0; i < file.names.length; i++) {
+    const errs = checkOnePlacement(file.names[i], i, ids, 'name')
+    if (errs.length) refused.push(...errs)
+    else valid.push(file.names[i] as NameRecord)
   }
   return { valid, refused }
 }
@@ -332,6 +376,21 @@ function asRowsFlat(
     else out.push(x, x + 1, y, z, k)
   }
   return Int32Array.from(out)
+}
+
+/** A shop name's place: no cells, as the board behind it is the building's own, one cell layer right behind the face. */
+export function shapeName(p: NameRecord): PlacementShape {
+  const basis = placementBasis(p.face)
+  const rN = 0.5 * (Math.abs(basis.normal[0]) + Math.abs(basis.normal[1]) + Math.abs(basis.normal[2]))
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
+  for (const su of [-1, 1]) for (const sv of [-1, 1]) for (const w of [0, -2 * rN - 1]) {
+    for (let a = 0; a < 3; a++) {
+      const at = basis.centre[a] + basis.hu[a] * su + basis.hv[a] * sv + basis.normal[a] * w
+      box[a] = Math.min(box[a], Math.floor(at))
+      box[a + 3] = Math.max(box[a + 3], Math.ceil(at))
+    }
+  }
+  return { runs: new Int32Array(0), box: box as unknown as Edit['box'], cellCount: 0, basis, wSample: -(rN + 0.6), lamps: 0 }
 }
 
 /**
@@ -670,7 +729,9 @@ export interface PlacementStats {
   total: number
   /** Standing placements laid in the world and registered in `realm.signs`. */
   standing: number
-  /** Currently resident GPU face textures. */
+  /** Shop names hung on their buildings. Not in `total`, `standing` or `realm.signs`. */
+  names: number
+  /** Currently resident GPU face textures of placements. */
   active: number
   /** Faces actually drawn in the most recent frame. */
   drawn: number
@@ -687,7 +748,10 @@ export interface PlacementStats {
 }
 
 export interface Placements {
+  /** Advertising only. What lists or swaps advertising reads this or `realm.signs`. */
   readonly records: readonly PlacementRecord[]
+  /** Shop names: architecture, with the picture they always show. */
+  readonly names: readonly NameRecord[]
   readonly refused: readonly string[]
   readonly edits: number
   /** Lays all placement frame cells again after a world reset. */
@@ -710,6 +774,8 @@ export interface Placements {
 
 export interface PlacementNeeds {
   file: unknown
+  /** A `names.json`, and the address its pictures are beside. */
+  names?: { file: unknown; at: string }
   device: GPUDevice
   format: GPUTextureFormat
   passes: { add(name: string, draw: (encoder: GPUCommandEncoder, to: Target, view: View, time: number) => void): void }
@@ -746,7 +812,15 @@ function pixelsFor(p: PlacementRecord): [number, number] {
   return [Math.max(32, Math.round((maxSide * aspect) / 4) * 4), maxSide]
 }
 
-function styleFor(p: PlacementRecord, lamps: number): Style {
+/** A name's own pixels: its picture holds 160 a metre. */
+function namePixels(p: NameRecord): [number, number] {
+  const most = DEVICE === 'phone' ? 512 : 1024
+  const scale = Math.min(160, most / Math.max(p.face.size[0], p.face.size[1]))
+  return [Math.max(16, Math.round((p.face.size[0] * scale) / 4) * 4), Math.max(16, Math.round((p.face.size[1] * scale) / 4) * 4)]
+}
+
+function styleFor(p: PlacementRecord | NameRecord, lamps: number): Style {
+  if (p.kind === 'name' && p.cut) return { ground: 'rgba(0, 0, 0, 0)', ink: '#1a1d22', glows: false, surface: 'printed' }
   if (p.light === 'led') {
     return { ground: '#1a1e26', ink: '#f2f5fa', glows: true, glow: 0.55, dim: 0.85, day: 1.0 }
   }
@@ -773,7 +847,7 @@ const boxesOverlap = (a: readonly number[], b: readonly number[], pad = 2) =>
 const CITY_SEA = 1
 
 /** A surveyed placement at the city's own heights. The file keeps the survey's, as everything beside the photographs does. */
-export function onCityDatum(p: PlacementRecord): PlacementRecord {
+export function onCityDatum<P extends PlacementRecord | NameRecord>(p: P): P {
   const [x, y, z] = p.face.centre
   return {
     ...p,
@@ -792,11 +866,16 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
   for (const err of refused) console.warn(`placements: refused ${err}`)
 
   const standingRecords = valid.filter((p) => p.state === 'standing').map(onCityDatum)
+  const named = o.names ? parseNames(o.names.file) : { valid: [], refused: [] }
+  for (const err of named.refused) console.warn(`names: refused ${err}`)
+  refused.push(...named.refused)
+  const standingNames = named.valid.filter((p) => p.state === 'standing').map(onCityDatum)
   const cap = Math.max(1, o.cap ?? (DEVICE === 'phone' ? MAX_RESIDENT_PHONE : MAX_RESIDENT_DESKTOP))
+  const namesCap = DEVICE === 'phone' ? MAX_NAMES_PHONE : MAX_NAMES_DESKTOP
   const drawn: Screens = await screensOf(o.device, o.format)
 
   interface Entry {
-    record: PlacementRecord
+    record: PlacementRecord | NameRecord
     shape: PlacementShape
     tiles: [number, number]
     aspect: number
@@ -815,11 +894,14 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
   }
 
   const entries: Entry[] = []
+  const adverts: Entry[] = []
+  const nameEntries: Entry[] = []
   const byId = new Map<string, Entry>()
   let totalCells = 0
 
-  for (const record of standingRecords) {
-    const sh = shapePlacement(record, o.feet)
+  for (const record of [...standingRecords, ...standingNames]) {
+    if (byId.has(record.id)) { refused.push(`${record.kind} ${record.id}: id is taken`); continue }
+    const sh = record.kind === 'name' ? shapeName(record) : shapePlacement(record, o.feet)
     totalCells += sh.cellCount
     const cols = Math.max(1, Math.min(8, Math.round(record.face.size[0] / 1.0)))
     const rws = Math.max(1, Math.min(4, Math.round(record.face.size[1] / 1.0)))
@@ -829,11 +911,11 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
       shape: sh,
       tiles: [cols, rws],
       aspect: record.face.size[0] / Math.max(1e-3, record.face.size[1]),
-      pixels: pixelsFor(record),
+      pixels: record.kind === 'name' ? namePixels(record) : pixelsFor(record),
       style: styleFor(record, sh.lamps),
       maxDist: Math.max(2500, maxDimCells * 45),
       radius: Math.hypot(sh.basis.wide * 0.5, sh.basis.tall * 0.5) + 2,
-      content: null,
+      content: record.kind === 'name' && o.names ? { image: new URL(record.picture, o.names.at).href } : null,
       screen: null,
       mask: fullMask(cols, rws),
       maskDirty: false,
@@ -841,6 +923,7 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
       gone: () => {},
     }
     entries.push(entry)
+    ;(record.kind === 'name' ? nameEntries : adverts).push(entry)
     byId.set(record.id, entry)
   }
 
@@ -909,9 +992,9 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
     e.screen = null
   }
 
-  // Register every standing placement immediately with `realm.signs` (zero GPU memory until visible).
-  for (const entry of entries) {
-    const r = entry.record
+  // Register every standing placement immediately with `realm.signs` (zero GPU memory until visible). Never a shop's name.
+  for (const entry of adverts) {
+    const r = entry.record as PlacementRecord
     entry.gone = signs.add({
       id: r.id,
       kind: r.kind as SignKind,
@@ -972,91 +1055,93 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
     const focalPx = to.size[1] / (2 * Math.max(1e-4, view.tanHalf))
     const reach = o.reach()
 
-    candEntry.length = 0
-    candScore.length = 0
+    for (const [list, most] of [[adverts, cap], [nameEntries, namesCap]] as const) {
+      candEntry.length = 0
+      candScore.length = 0
 
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i]
-      const b = e.shape.basis
-      const dx = b.centre[0] - ex, dy = b.centre[1] - ey, dz = b.centre[2] - ez
-      const distSq = dx * dx + dy * dy + dz * dz
-      const maxD = reach > 0 ? Math.min(e.maxDist, reach) : e.maxDist
-      if (distSq > maxD * maxD) continue
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i]
+        const b = e.shape.basis
+        const dx = b.centre[0] - ex, dy = b.centre[1] - ey, dz = b.centre[2] - ez
+        const distSq = dx * dx + dy * dy + dz * dz
+        const maxD = reach > 0 ? Math.min(e.maxDist, reach) : e.maxDist
+        if (distSq > maxD * maxD) continue
 
-      // Single-sided backface cull (viewer must be on the front side of the face).
-      if (dx * b.normal[0] + dy * b.normal[1] + dz * b.normal[2] >= 0) continue
+        // Single-sided backface cull (viewer must be on the front side of the face).
+        if (dx * b.normal[0] + dy * b.normal[1] + dz * b.normal[2] >= 0) continue
 
-      // Frustum cull.
-      const depth = dx * fx + dy * fy + dz * fz
-      const rad = e.radius
-      if (depth + rad < 1) continue
-      const posD = depth > 0 ? depth : 0
-      if (Math.abs(dx * vx + dy * vy + dz * vz) > posD * tanX + rad * secX) continue
-      if (Math.abs(dx * ux + dy * uy + dz * uz) > posD * tanY + rad * secY) continue
+        // Frustum cull.
+        const depth = dx * fx + dy * fy + dz * fz
+        const rad = e.radius
+        if (depth + rad < 1) continue
+        const posD = depth > 0 ? depth : 0
+        if (Math.abs(dx * vx + dy * vy + dz * vz) > posD * tanX + rad * secX) continue
+        if (Math.abs(dx * ux + dy * uy + dz * uz) > posD * tanY + rad * secY) continue
 
-      // Apparent screen-space size cull (with hysteresis for already-resident faces).
-      const effDepth = Math.max(1, depth)
-      const screenSpan = (Math.max(b.wide, b.tall) * focalPx) / effDepth
-      const minPx = e.screen ? MIN_SCREEN_PX_LEAVE : MIN_SCREEN_PX_ENTER
-      if (screenSpan < minPx) continue
+        // Apparent screen-space size cull (with hysteresis for already-resident faces).
+        const effDepth = Math.max(1, depth)
+        const screenSpan = (Math.max(b.wide, b.tall) * focalPx) / effDepth
+        const minPx = e.screen ? MIN_SCREEN_PX_LEAVE : MIN_SCREEN_PX_ENTER
+        if (screenSpan < minPx) continue
 
-      // Importance score: projected screen area with slight residency hysteresis to prevent thrash.
-      const score = ((b.wide * b.tall * focalPx * focalPx) / (effDepth * effDepth)) * (e.screen ? 1.15 : 1.0)
-      candEntry.push(e)
-      candScore.push(score)
-    }
+        // Importance score: projected screen area with slight residency hysteresis to prevent thrash.
+        const score = ((b.wide * b.tall * focalPx * focalPx) / (effDepth * effDepth)) * (e.screen ? 1.15 : 1.0)
+        candEntry.push(e)
+        candScore.push(score)
+      }
 
-    // Select top `cap` qualifying placements.
-    activeSet.clear()
-    if (candEntry.length <= cap) {
-      for (let i = 0; i < candEntry.length; i++) activeSet.add(candEntry[i])
-    } else {
-      // Partial selection for top `cap` scores.
-      const order = Array.from({ length: candEntry.length }, (_, i) => i)
-      order.sort((a, b) => candScore[b] - candScore[a])
-      for (let i = 0; i < cap; i++) activeSet.add(candEntry[order[i]])
-    }
-
-    // Evict stale or over-cap residents before mounting newcomers so live textures never exceed `cap`.
-    let residentCount = 0
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i]
-      if (!e.screen) continue
-      if (activeSet.has(e)) {
-        e.lastSeenMs = nowMs
-        e.screen.hidden = false
-        residentCount++
-      } else if (nowMs - e.lastSeenMs > EVICT_GRACE_MS) {
-        unmountScreen(e)
+      // Select the top `most` qualifying placements.
+      activeSet.clear()
+      if (candEntry.length <= most) {
+        for (let i = 0; i < candEntry.length; i++) activeSet.add(candEntry[i])
       } else {
-        e.screen.hidden = true
-        residentCount++
+        // Partial selection for the top `most` scores.
+        const order = Array.from({ length: candEntry.length }, (_, i) => i)
+        order.sort((a, b) => candScore[b] - candScore[a])
+        for (let i = 0; i < most; i++) activeSet.add(candEntry[order[i]])
       }
-    }
 
-    let needSlots = 0
-    for (const e of activeSet) if (!e.screen) needSlots++
-    if (residentCount + needSlots > cap) {
-      // Immediately evict off-screen grace-period textures (oldest first) to stay strictly <= `cap`.
-      const evictable: Entry[] = []
-      for (let i = 0; i < entries.length; i++) {
-        const e = entries[i]
-        if (e.screen && !activeSet.has(e)) evictable.push(e)
+      // Evict stale or over-cap residents before mounting newcomers so live textures never exceed `most`.
+      let residentCount = 0
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i]
+        if (!e.screen) continue
+        if (activeSet.has(e)) {
+          e.lastSeenMs = nowMs
+          e.screen.hidden = false
+          residentCount++
+        } else if (nowMs - e.lastSeenMs > EVICT_GRACE_MS) {
+          unmountScreen(e)
+        } else {
+          e.screen.hidden = true
+          residentCount++
+        }
       }
-      evictable.sort((a, b) => a.lastSeenMs - b.lastSeenMs)
-      for (let i = 0; i < evictable.length && residentCount + needSlots > cap; i++) {
-        unmountScreen(evictable[i])
-        residentCount--
-      }
-    }
 
-    for (const e of activeSet) {
-      if (!e.screen) mountScreen(e)
-      e.lastSeenMs = nowMs
-      if (e.screen) {
-        e.screen.hidden = false
-        const cell = o.cell(e.shape.basis.centre[0], e.shape.basis.centre[1], e.shape.basis.centre[2])
-        e.screen.push = Math.max(0.25, Number.isFinite(cell) ? cell * 0.55 : 0.25)
+      let needSlots = 0
+      for (const e of activeSet) if (!e.screen) needSlots++
+      if (residentCount + needSlots > most) {
+        // Immediately evict off-screen grace-period textures (oldest first) to stay strictly <= `most`.
+        const evictable: Entry[] = []
+        for (let i = 0; i < list.length; i++) {
+          const e = list[i]
+          if (e.screen && !activeSet.has(e)) evictable.push(e)
+        }
+        evictable.sort((a, b) => a.lastSeenMs - b.lastSeenMs)
+        for (let i = 0; i < evictable.length && residentCount + needSlots > most; i++) {
+          unmountScreen(evictable[i])
+          residentCount--
+        }
+      }
+
+      for (const e of activeSet) {
+        if (!e.screen) mountScreen(e)
+        e.lastSeenMs = nowMs
+        if (e.screen) {
+          e.screen.hidden = false
+          const cell = o.cell(e.shape.basis.centre[0], e.shape.basis.centre[1], e.shape.basis.centre[2])
+          e.screen.push = Math.max(0.25, Number.isFinite(cell) ? cell * 0.55 : 0.25)
+        }
       }
     }
 
@@ -1083,6 +1168,7 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
 
   return {
     records: valid,
+    names: named.valid,
     refused,
     get edits() { return laid },
     relay() {
@@ -1133,8 +1219,9 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
       const s = drawn.stats()
       return {
         total: valid.length,
-        standing: entries.length,
-        active: s.count,
+        standing: adverts.length,
+        names: nameEntries.length,
+        active: adverts.reduce((n, e) => n + (e.screen ? 1 : 0), 0),
         drawn: s.drawn,
         cap,
         textureBytes: s.textureBytes,

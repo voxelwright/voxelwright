@@ -28,6 +28,8 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `pack.mjs` | Installs those buildings in a private city build. |
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air or read twice, glass down to the pavement, a window laid over an entry, an edge moved away from where the photographs put it. Warns when there are more addresses than doors. Add a rule here for each fault someone finds by eye. |
 | `placements.py` | Finds where advertising hangs, measures each face from solved photographs and keeps its ID between rebuilds. Its docstring lists the steps. |
+| `learn/signs.py` | Hangs the shops' own names: the printed face of every sign, measured on its wall ([Shop names](#shop-names)). |
+| `learn/check_names.py` | Refuses a packed street where a sign has neither a face nor a reason, or a face that is off its board or unlike its photograph. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -52,6 +54,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_displays.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_metal.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_signs.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
 ```
@@ -728,7 +731,55 @@ A billboard, poster frame, shelter panel, hoarding or screen is kept as a place 
   "state": "standing" | "gone"}]}
 ```
 
-Metres and axes are those of `world.py`, heights in NAVD88. The page takes the city's 1 m off when it hangs them (`onCityDatum` in `engine/page/placements.ts`). `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements.
+Metres and axes are those of `world.py`, heights in NAVD88. The page takes the city's 1 m off when it hangs them (`onCityDatum` in `engine/page/placements.ts`). `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements. They are part of the building, and live in a list of their own (next section).
+
+## Shop names
+
+Lettering is too fine for 10 cm cells, but the wall sheets hold it at 1.25 cm a pixel in up to twelve views. `learn/signs.py` takes every area
+of 12 or more touching `sign` cells, makes the cells one flat board in the sign's own colour, and hangs the face the views agree on 1.2 cm in
+front of it. `learn/street.py` does this in one call after painting, so a street built with the command above has its names and needs no switch.
+
+A name is architecture (`release/v1-vision.md`, "Advertising placements"), so nothing may replace it. The list is a `names.json` in the folder `names` of the
+new street, with one picture a name beside it. It is never in the list of placements:
+
+```
+{"version": 1, "names": [{...a placement's fields, with
+  "kind": "name", "mount": "facade", "frame": empty, "light": "none",
+  "picture": "w00-0-7-51.jpg",            the file beside the list. The name comes from the place, never from what it says
+  "cut": true,                            only for letters straight on glass: a png, drawn only where it is solid
+  "evidence": [...],                      the sharpest view first
+  "wall", "cells", "area", "out", "out_by", "agree", "edges", "crisp", "hidden"      how it was measured
+ }], "refused": [{"wall": "W00-0", "cells": [top, left, bottom, right], "why": "..."}]}
+```
+
+`pack.mjs` copies names and pictures to `dist/sf/names/` without the refusals, and puts `names` into the realm. `mountPlacements` hangs both lists
+by the same code, and keeps them apart: each list refuses the other's kind, and a name is in `Placements.names`, never in `records` or
+`realm.signs`, which is what lists and swaps advertising. A name lays no cells. Up to 48 are drawn at once (20 on a phone), counted apart from
+advertising. `?names=0` leaves them out. `node engine/test/names.mjs` checks all this without a GPU.
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python; export VW_RECON=~/.village/engine/bay/recon-1867/valencia
+$P learn/signs.py ANSWERS SHEETS MASKS NEW_FOLDER          # the names alone, over a copy of painted answers, about 75 s
+$P learn/check_names.py NEW_FOLDER NEW_FOLDER/game SHEETS MASKS    # in the pack the game loads, about 30 s
+```
+
+- **Where a sign stands** comes from the lidar where it has returns there. Elsewhere the views say it: at a wrong depth every view is off by its own angle.
+- **What is refused stays a plain board, with its reason in the list.** Reasons are: half of the views print something else than the other half, every
+  view is a smear, only one view shows it, next to nothing is printed on it, it stands on the party wall (the neighbour's sign seen past the corner), or
+  what the views agree on stands more than 25 cm off the wall.
+- **No letters are read or made up.** A face is only what its views show, with the light evened. A pole, a wire or a person is in another place in every view and drops out.
+- **The check** asks that every sign area has a face or a reason, that all four corners have their board within 12 cm and nothing in front, that the
+  board is one depth and one colour, and that the picture agrees with its sharpest view. Any street built before there were names fails it.
+  12 cm is what the grid allows: a wall that stands askew steps by a whole cell, and the flat face clears every step by 1.2 cm.
+- **Pictures are private.** They are photographs (Mapillary, CC BY-SA). They stay in `~/.village`, `~/.cache` and private builds, and `evidence` keeps the credit.
+  Reserved photographs cannot get in: `street.read` refuses a sheet that holds one, and the list is looked through again before it is written.
+
+On Valencia 20th to 21st (December 17, 2026) 35 faces hang, two of them letters on glass, and 58 signs are refused, 24 of those on a party wall. The check
+**still fails on five** of the 35: two reach under the pavement, and three have an end column where the finished front has no board or a neighbouring part in front.
+`learn/street.py` does not run this check yet. One of the 30 that pass shows things in a window, not a sign: the views agree on it, so nothing here can tell.
+
+Not done: a sign that hangs square to the wall has no plane of its own here. The wall sheet smears it, and it is refused. Nor has an awning's edge. A face
+ends where the wall turns, so a board that goes round a corner loses its end.
 
 ## Reading a front
 

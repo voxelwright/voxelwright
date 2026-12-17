@@ -634,27 +634,33 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   let adPlacements: Placements | null = null
   const placementsQuery = !PUBLIC_RELEASE ? query.get('placements') : null
   const placementsSpec = placementsQuery === '0' ? null : (placementsQuery || LOCAL?.placements || null)
-  const placementsWanted = Boolean(placementsSpec && !far)
+  // Shop names (README "Shop names") are part of their buildings: a build that has them shows them, `names=0` aside.
+  const namesQuery = !PUBLIC_RELEASE ? query.get('names') : null
+  const namesSpec = namesQuery === '0' ? null : (namesQuery || LOCAL?.names || null)
+  const placementsWanted = Boolean((placementsSpec || namesSpec) && !far)
+  const listFrom = async (spec: unknown, what: string): Promise<{ file: unknown; at: string } | null> => {
+    if (typeof spec !== 'string') return spec ? { file: spec, at: location.href } : null
+    const url = new URL(spec, location.href)
+    if (url.origin !== location.origin) {
+      console.warn(`${what}: refused cross-origin file ${spec}`)
+      return null
+    }
+    const res = await fetch(url)
+    if (!res.ok) {
+      console.warn(`${what}: failed to fetch ${spec} (HTTP ${res.status})`)
+      return null
+    }
+    return { file: await res.json(), at: url.href }
+  }
   const loadPlacements = async (): Promise<Placements | null> => {
-    if (!placementsWanted || !placementsSpec) return null
+    if (!placementsWanted) return null
     try {
-      let file: unknown = placementsSpec
-      if (typeof placementsSpec === 'string') {
-        const url = new URL(placementsSpec, location.href)
-        if (url.origin !== location.origin) {
-          console.warn(`placements: refused cross-origin file ${placementsSpec}`)
-          return null
-        }
-        const res = await fetch(url)
-        if (!res.ok) {
-          console.warn(`placements: failed to fetch ${placementsSpec} (HTTP ${res.status})`)
-          return null
-        }
-        file = await res.json()
-      }
+      const [adverts, names] = await Promise.all([listFrom(placementsSpec, 'placements'), listFrom(namesSpec, 'names')])
+      if (!adverts && !names) return null
       const { mountPlacements } = await import('../../../../../engine/page/placements.ts')
       const mounted = await mountPlacements({
-        file,
+        file: adverts?.file ?? { version: 1, placements: [] },
+        ...(names ? { names } : {}),
         device,
         format: gpu.sceneFormat,
         passes: pluginDraws,

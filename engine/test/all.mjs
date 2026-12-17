@@ -118,6 +118,7 @@ let checks = [
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false],
   ['stored', 'node', ['test/stored.mjs'], false, here],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
+  ['names', 'node', ['test/names.mjs'], false, here, { noCore: true }],
   ['placements', 'node', ['test/placements.mjs'], true, here, { ciSkip: 'requires built SF dist and WebGPU' }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],
