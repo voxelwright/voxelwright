@@ -235,7 +235,7 @@ Mapillary's detector outlines signs in each photograph, and outlines whose rays 
 
 **A pair of lamp banners often yields one.** Ten faces are recorded on Valencia, of 47 seen. Eight of its nine lamp banners hang beside a twin that is not in the list, and two of those twins never became candidates.
 
-`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them together onto the survey. The first use was at an open corner with few buildings where the skyline start failed. The solver drops cameras with fewer than three surviving tracks and fits a common scale as well as rotation and translation. A rigid fit alone misplaced the ends of a block by metres. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
+`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them together onto the survey. The first use was at an open corner with few buildings where the skyline start failed. When a block spans several published `merge_cc` components, `_merge_parts` chains each component onto the already-aligned set by most shared tracks and skips pre-alignment when fewer than three points agree. The solver drops cameras with fewer than three surviving tracks and fits a common scale as well as rotation and translation. A rigid fit alone misplaced the ends of a block by metres. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
 
 ## What is measured so far
 

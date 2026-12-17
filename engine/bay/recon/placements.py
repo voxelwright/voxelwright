@@ -1005,6 +1005,8 @@ def _adjust(c, r, p, cam, point, ray, loose, ref, tie=None):
 
 def _onto(a, b, slack, tries=3000):
     """The level turn and shift that puts points `a` on points `b`, whichever most agree on."""
+    if len(a) < 2:
+        return np.eye(3), np.zeros(3), 0
     rng = np.random.default_rng(1867)
     best = (0, None)
     for _ in range(tries):
@@ -1018,10 +1020,46 @@ def _onto(a, b, slack, tries=3000):
         if good.sum() > best[0]:
             best = (int(good.sum()), good)
     good = best[1]
+    if good is None or best[0] < 2:
+        return np.eye(3), np.zeros(3), 0
     u, v = a[good] - a[good].mean(0), b[good] - b[good].mean(0)
     s, _, t = np.linalg.svd(u.T @ v)
     turn = t.T @ np.diag([1, 1, np.linalg.det(t.T @ s.T)]) @ s.T
     return turn, b[good].mean(0) - turn @ a[good].mean(0), best[0]
+
+
+def _merge_parts(c, r, part, cam, point, ray, count):
+    """Bring every other reconstruction onto the largest, chaining through already-aligned ones."""
+    parts, inv = np.unique(part, return_inverse=True)
+    main = int(np.bincount(inv).argmax())
+    aligned = {parts[main]}
+    rest = [p for p in parts if p != parts[main]]
+    while rest:
+        B = np.isin(part[cam], list(aligned))
+        b_counts = np.bincount(point[B], minlength=count) > 1
+        pick = max(rest, key=lambda p: int(((np.bincount(point[part[cam] == p], minlength=count) > 1) & b_counts).sum()))
+        rest.remove(pick)
+        A = part[cam] == pick
+        both = (np.bincount(point[A], minlength=count) > 1) & b_counts
+        if both.sum() < 2:
+            print(f'skipping pre-alignment of reconstruction {pick}: {int(both.sum())} shared points')
+            continue
+        pa = _triangulate(c, r, cam[A], point[A], ray[A], count)
+        pb = _triangulate(c, r, cam[B], point[B], ray[B], count)
+        ok = np.ones(count, bool)
+        for P, M in ((pa, A), (pb, B)):
+            worst = np.zeros(count)
+            np.maximum.at(worst, point[M], _error(c, r, P, cam[M], point[M], ray[M]))
+            ok &= worst < 6
+        ok &= both & (np.linalg.norm(pa - c[part == pick].mean(0), axis=1) < 80)
+        turn, shift, n = _onto(pa[ok], pb[ok], .4)
+        if n < 3:
+            print(f'skipping pre-alignment of reconstruction {pick}: {n} of {int(ok.sum())} shared points agreed')
+            continue
+        print(f'one reconstruction moved {np.linalg.norm(c[part == pick].mean(0) @ turn.T + shift - c[part == pick].mean(0)):.2f} m onto the other by {n} of {ok.sum()} shared points')
+        c[part == pick] = c[part == pick] @ turn.T + shift
+        r[part == pick] = r[part == pick] @ turn.T
+        aligned.add(pick)
 
 
 def _planes(tree, points, p):
@@ -1107,26 +1145,8 @@ def solve():
     ray = np.array([held[q][0][k] for q, k in zip(cam, key[ix])])
     print(f'{len(ids)} photographs, {len(pairs)} pairs, {point.max() + 1} tracks')
 
-    main = np.bincount(np.unique(part, return_inverse=True)[1]).argmax()
-    parts = np.unique(part)
     count = point.max() + 1
-    for q in range(len(parts)):     # bring every other reconstruction onto the largest through the tracks they share
-        if q == main:
-            continue
-        A, B = part[cam] == parts[q], part[cam] == parts[main]
-        both = (np.bincount(point[A], minlength=count) > 1) & (np.bincount(point[B], minlength=count) > 1)
-        pa = _triangulate(c, r, cam[A], point[A], ray[A], count)
-        pb = _triangulate(c, r, cam[B], point[B], ray[B], count)
-        ok = np.ones(count, bool)
-        for P, M in ((pa, A), (pb, B)):
-            worst = np.zeros(count)
-            np.maximum.at(worst, point[M], _error(c, r, P, cam[M], point[M], ray[M]))
-            ok &= worst < 6
-        ok &= both & (np.linalg.norm(pa - c[part == parts[q]].mean(0), axis=1) < 80)
-        turn, shift, n = _onto(pa[ok], pb[ok], .4)
-        print(f'one reconstruction moved {np.linalg.norm(c[part == parts[q]].mean(0) @ turn.T + shift - c[part == parts[q]].mean(0)):.2f} m onto the other by {n} of {ok.sum()} shared points')
-        c[part == parts[q]] = c[part == parts[q]] @ turn.T + shift
-        r[part == parts[q]] = r[part == parts[q]] @ turn.T
+    _merge_parts(c, r, part, cam, point, ray, count)
 
     def cut(limit, p):
         nonlocal cam, point, ray, c, r, ids, ref
