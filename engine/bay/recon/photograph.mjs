@@ -405,6 +405,14 @@ async function average(page, timeout, label, limit = { mean: 0.5, over: 0.0005 }
       }
       const each = half.map((sum) => Float32Array.from(sum, (v) => v / (looks / 2)))
       const diff = { ...apart(...each), draws: e.march.sun.clock - began, looks }
+      // Where it moves: the busiest squares of 1/16 of the picture, as [left, top, pixels over 16 apart].
+      const side = Math.ceil(w / 16), squares = new Map()
+      for (let k = 0; k < each[0].length; k += 4) {
+        if (Math.max(...[0, 1, 2].map((c) => Math.abs(each[0][k + c] - each[1][k + c]))) <= 16) continue
+        const x = Math.floor(((k / 4) % w) / side) * side, y = Math.floor(Math.floor(k / 4 / w) / side) * side
+        squares.set(`${x},${y}`, (squares.get(`${x},${y}`) ?? 0) + 1)
+      }
+      diff.where = [...squares].sort((p, q) => q[1] - p[1]).slice(0, 8).map(([at, n]) => [...at.split(',').map(Number), n])
       const out = flat.createImageData(w, h)
       for (let k = 0; k < out.data.length; k++) out.data[k] = Math.round((each[0][k] + each[1][k]) / 2)
       const still = document.createElement('canvas')
@@ -415,7 +423,7 @@ async function average(page, timeout, label, limit = { mean: 0.5, over: 0.0005 }
       return diff
     }, { source: apart.toString(), looks: LOOKS, draws: LOOK_DRAWS })
     if (diff.mean <= limit.mean && diff.over <= limit.over) return { ...diff, tries }
-    console.warn(`photograph: ${label} still moves: halves ${diff.mean.toFixed(3)} of 255 and ${(diff.over * 100).toFixed(3)}% over 16 apart, ${diff.draws} draws`)
+    console.warn(`photograph: ${label} still moves: halves ${diff.mean.toFixed(3)} of 255 and ${(diff.over * 100).toFixed(3)}% over 16 apart, ${diff.draws} draws, most in [left, top, pixels] ${JSON.stringify(diff.where)}`)
     if (KEEP_MOVING && tries > 1) return { ...diff, tries, moving: true }
     if (Date.now() > until) {
       const now = await page.evaluate(unfinished, CALM_DRAWS)
