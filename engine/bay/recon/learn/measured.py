@@ -19,6 +19,9 @@ from sheets import KINDS, PX, oklab
 
 LIGHT = .75
 CHROMA = 1.3            # haze and flare in a photograph pull every paint towards grey; on 30 walls this one factor brought 63 of 135 hues to 73 at .002 of error
+# Two pieces of wall the photographs show this near each other, in views that agree this well (log colour), are one paint: the
+# lightness that sets them apart came from the net. On 30 labelled walls the joins this makes were right at every seam (131 cells)
+CLOSE, AGREE = .025, .15
 Y = np.array([.2126, .7152, .0722])
 
 STEP = 2                # pixels between samples
@@ -138,7 +141,7 @@ def halfway(solved, answers, nets, gain):
     return (gain + net_gain(solved, answers, nets)) / 2
 
 
-def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=CHROMA):
+def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=CHROMA, close=CLOSE):
     """An answer made of shapes with the colours that were measured. `net`: the net's own answer for the wall, if it may be asked how
     light things are. A shape no view shows takes the commonest measured colour of its kind, else keeps the one it had."""
     n = len(solved)
@@ -149,11 +152,13 @@ def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=C
         lab = oklab(net['colour']).reshape(-1, 3)
         light = shapes.linear(np.array([np.median(lab[q], 0) for q in np.split(order, np.cumsum(size)[:-1])])) @ Y
         c = c * ((np.maximum(light, .003) / np.maximum(c @ Y, .003)) ** LIGHT)[:, None]
+    seen = oklab(np.nan_to_num(np.exp(solved[:, :3] + gain)))
+    seen[(kinds != KINDS.index('wall')) | ~(solved[:, 3] < AGREE)] = np.nan
     lab, blind = oklab(shapes.linear(oklab(np.nan_to_num(c)))), ~np.isfinite(c).all(1)
     for k in np.unique(kinds[blind]):
         know = (kinds == k) & ~blind
         lab[blind & (kinds == k)] = middle(lab[know], np.repeat(size[know][:, None], 3, 1).astype(float)) if know.any() else oklab(s['colour'].reshape(-1, 3)[first[blind & (kinds == k)]])
-    group = shapes.alike(lab, kinds, size, same)
+    group = shapes.alike(lab, kinds, size, same, seen, close)
     for g in np.unique(group):
         mine = group == g
         lab[mine] = middle(lab[mine], np.repeat(size[mine][:, None], 3, 1).astype(float))

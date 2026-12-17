@@ -180,6 +180,16 @@ class Counts(unittest.TestCase):
         self.assertEqual(list(shapes.alike(np.array([wall, [.63, 0, 0]]), kinds, size, .05)), [0, 0])
         self.assertEqual(list(shapes.alike(np.array([wall, [.7, .07, 0]]), kinds, size, .05)), [0, 1])
 
+    def test_two_the_photographs_cannot_tell_apart_are_one_paint(self):
+        # Lightness .12 apart by the net; the same wall and a dark shop base by the photographs.
+        lab = np.array([[.60, .02, .05], [.72, .02, .05], [.40, .02, .05]])
+        seen = np.array([[.74, .02, .05], [.78, .02, .05], [.50, .02, .05]])
+        kinds, size = np.array([1, 1, 1]), np.array([9, 5, 3])
+        self.assertEqual(shapes.alike(lab, kinds, size, .05).tolist(), [0, 1, 2])
+        self.assertEqual(shapes.alike(lab, kinds, size, .05, seen, .025).tolist(), [0, 0, 2])
+        seen[1] = np.nan
+        self.assertEqual(shapes.alike(lab, kinds, size, .05, seen, .025).tolist(), [0, 1, 2])
+
     def test_speckle_is_colour_change_inside_a_part_only(self):
         s = wall()
         self.assertEqual(tidy(s['kind'], s['colour'])['speckle'], 0)
