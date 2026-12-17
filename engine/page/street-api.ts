@@ -135,7 +135,7 @@ export interface Waking {
 }
 
 export type VehicleHoldableLifecycle =
-  | { readonly kind: 'parked'; readonly slot: number; readonly slotKey?: string; fineGround: boolean; /** Set before its ground was known, on what is a pavement: it goes when nobody looks. */ onPavement?: boolean }
+  | { readonly kind: 'parked'; readonly slot: number; readonly slotKey?: string; fineGround: boolean }
   | { readonly kind: 'depot'; readonly depot: DepotRouteState }
   | { readonly kind: 'driving'; queued: boolean; blockedByObstruction: boolean; resolvingBlock: boolean }
   | { readonly kind: 'uturn'; readonly uturn: UTurnState }

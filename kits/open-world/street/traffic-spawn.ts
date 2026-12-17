@@ -604,16 +604,13 @@ export function createTrafficSpawn(tc: TrafficShared) {
                   if (eg > -25) tc.gone.add(i)
                   continue
                 }
-                if (inner.kind === 'parked') inner.onPavement = onPavement(s)
-              }
-              // (Set there before the ground was known to be a pavement, it goes once the picture is without it.)
-              const is = unwrapLifecycle(existing.lifecycle)
-              if (is.kind === 'parked' && is.onPavement && !exThing && !isWaking(existing.lifecycle) && !existing.shown) {
-                tc.parked.delete(i)
-                tc.freeVehicle(existing)
-                tc.gone.add(i)
               }
               continue
+            }
+            // (A kerb's waits for its ground to be known: from afar a pavement is not told from a road, and a car once seen there would have to go in sight.)
+            if (!s.mapped) {
+              if (!isFine) continue
+              if (onPavement(s)) { tc.gone.add(i); continue }
             }
             if (spawnBudget <= 0) { spawnCapped = true; continue }
             if (chance(s.seed, 3) >= parkedFill(s, hour)) continue
@@ -625,7 +622,6 @@ export function createTrafficSpawn(tc: TrafficShared) {
             }
             const g = tc.o.land.ground_at(Math.round(s.x), Math.round(s.z))
             if (g <= -25) continue
-            if (isFine && onPavement(s)) { tc.gone.add(i); continue }
             const van = tc.o.onlyModel ? undefined : ready.get('van')
             const m = van && chance(s.seed, 8) < 0.08 ? van : pickStable(s.seed, cars)
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))

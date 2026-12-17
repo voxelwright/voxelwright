@@ -24,7 +24,7 @@ import {
   rainDrivingFactors,
 } from '../../../engine/page/traffic-ai.ts'
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
-import { CAR_DRAWN, PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
+import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -717,29 +717,22 @@ console.log('7. Multi-level viaduct vertical separation, parked-car isolation & 
     const grey = +rule.match(/\n\s+PAVEMENT => \(kind\(CONCRETE, grey\((\d+)\)\), 1\)/)?.[1], concrete = +kinds.match(/pub const CONCRETE: u8 = (\d+);/)?.[1]
     check((concrete | (1 + grey) << 8) === PAVEMENT_TOP, `the core lays a pavement in ${concrete | (1 + grey) << 8}, as the street takes it to (${PAVEMENT_TOP})`)
   }
-  // (From as far as a car is drawn, and before there is any road: a car was taken away in sight 155 m off, and all of a square's with no road.)
-  for (const [what, top, late, from = 100, roads = true] of [
-    ['on a road of concrete', 519, false],
-    ['on what turns out to be a pavement', 1543, true],
-    ['on a pavement 155 m off', 1543, true, -1430],
-    ['on a pavement where there is no road', 1543, true, 100, false],
-  ]) {
+  // From afar a pavement is not told from a road, and a car set down there went in sight, or stayed across the door of who came straight up
+  // to it: a kerb's car waits for its ground to be known, and none is ever taken away. A mapped lot's does not wait.
+  for (const [what, top, some] of [['a road of concrete', 519, true], ['a pavement', 1543, false]]) {
     const row = buildTestSquare()
-    if (!roads) row.roads = []
-    let fine = !late
-    row.park = xs.flatMap((x) => [x, 340, 0, 0])
+    let fine = false
+    row.park = [...xs.flatMap((x) => [x, 340, 0, 0]), ...xs.flatMap((x) => [x, 420, 0, 1])]
     await runHeadlessStreet({ square: row, fine: () => fine, land: { ground_at: () => 40, feet_at: () => 41, world_kind: () => 0, top_at: () => top } }, async ({ st, view, step }) => {
-      const parked = () => st.snapshot(450, 340, 600).filter((c) => c.kind === 'parked' && Math.hypot(c.x - from, c.z - 340) < CAR_DRAWN - 10).length
-      view.eye = [from, 60, 340]
-      for (let t = 0; t < 30; t++) step(0.05)
-      const first = parked()
+      const parked = (z) => st.snapshot(450, 340, 600).filter((c) => c.kind === 'parked' && Math.abs(c.z - z) < 20).map((c) => c.id)
+      let kerb = [], lot = [], gone = 0
+      const on = (n) => { for (let t = 0; t < n; t++) { step(0.05); const k = parked(340), l = parked(420); gone += [...kerb, ...lot].filter((id) => !k.includes(id) && !l.includes(id)).length; kerb = k; lot = l } }
+      view.eye = [100, 60, 340]
+      on(30)
+      const before = kerb.length, lots = lot.length
       fine = true
-      for (let t = 0; t < 30; t++) step(0.05)
-      const seen = parked()
-      view.forward = [-1, 0, 0]
-      for (let t = 0; t < 30; t++) step(0.05)
-      const after = parked()
-      check(first >= (from < 0 ? 1 : 3) && seen === first && after < (late ? first : Infinity) && (late || after === first), `a car parked at the kerb ${what} is never taken away in sight (${first} cars, ${seen} once the ground is known, ${after} looked away from)`)
+      on(30)
+      check(before === 0 && lots >= 3 && kerb.length >= (some ? 3 : 0) && (some || !kerb.length) && gone === 0, `at a kerb whose ground turns out to be ${what} ${before} cars stand before it is known and ${kerb.length} after, ${gone} are taken away, and a mapped lot has its ${lots} from the start`)
     })
   }
 }
