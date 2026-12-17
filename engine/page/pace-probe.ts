@@ -685,7 +685,8 @@ export const paceProbe = {
 // Rows hold one drawn frame each (`MOTION_COLUMNS`): positions in metres, times in ms (`now`, `answerAgeMs`) or
 // seconds (the rest), NaN where there is nothing to say. `askedS` is the wall time covered by the mover ticks
 // answered since the last row and `steppedS` what the mover simulated for them: a tick and its answer are paired here
-// (one is in flight at a time), so the ratio of their sums is exact at any frame rate.
+// (one is in flight at a time), so the ratio of their sums is exact at any frame rate. `waitingS` is how long the tick
+// now out has been out, so that a mover which never answers is not read as one with nothing to do.
 // `frame` counts drawn frames, `submitted` those handed to the GPU, `gpuDone` the latest the GPU has finished and
 // `gpuDoneAt` when the page was told (a page cannot see the display; this is as near as it gets). `shownSpeed` is the
 // number on the driving dial itself, `shownMph` its unit.
@@ -697,7 +698,7 @@ export const MOTION_COLUMNS = [
   'now', 'simDt', 'drawDt', 'skipped', 'worldRate', 'paused', 'tickTook', 'askedS', 'steppedS', 'answers', 'answerAgeMs', 'bodies',
   'carId', 'drawnX', 'drawnY', 'drawnZ', 'solverX', 'solverY', 'solverZ', 'kmh', 'frontX', 'frontZ', 'touches', 'carHits',
   'eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'fov', 'keys', 'taaReset', 'cutBits', 'indoors',
-  'frame', 'solverFrontX', 'solverFrontZ', 'shownSpeed', 'shownMph', 'submitted', 'gpuDone', 'gpuDoneAt',
+  'frame', 'solverFrontX', 'solverFrontZ', 'shownSpeed', 'shownMph', 'submitted', 'gpuDone', 'gpuDoneAt', 'waitingS',
 ] as const
 export type MotionColumn = (typeof MOTION_COLUMNS)[number]
 export const MOTION_NOT_RECORDED = ['shake', 'room'] as const
@@ -721,7 +722,7 @@ let motionEventCount = 0
 // Between two drawn rows.
 let motionSkipped = 0, motionTick = NaN, motionAsked = 0, motionStepped = 0, motionAnswers = 0, motionAnswerAt = NaN
 // The mover tick in flight: the wall time it covers, and when the last one was sent.
-let motionTickWall = NaN, motionTickNow = NaN, motionTickSentAt = 0, motionOwed = 0
+let motionTickWall = NaN, motionTickNow = NaN, motionTickSentAt = 0, motionOwed = 0, motionOut = false
 let motionStruckSeen: unknown = null
 let motionSubmits = 0, motionGpuDone = NaN, motionGpuDoneAt = NaN, motionRun = 0
 /** Each body's last state by `key * 2 + channel`, and the plan it was last seen in. */
@@ -733,6 +734,7 @@ let motionPlan = 0
 const moverAnswer = (steps: number) => (Number.isFinite(steps) && steps > 0 ? steps / 120 : 0)
 function motionAnswered(steps: number): void {
   motionAnswers++
+  motionOut = false
   motionAnswerAt = perfNow()
   // An answer whose tick's wall time is unknown (the first after a rest) is left out of both sums.
   if (Number.isFinite(motionTickWall)) {
@@ -751,8 +753,12 @@ export function motionSim(now: number, simDt: number, blocked: boolean, paused: 
   if (!motionRows) return
   if (blocked) motionSkipped++
   motionOwed += simDt
+  if (!ticking) motionOut = false
   if (tickSentAt > 0 && tickSentAt !== motionTickSentAt) {
     motionTickSentAt = tickSentAt
+    // (The bridge restarts its watchdog's clock when a queued blast answers: the same tick, still out.)
+    if (motionOut) return
+    motionOut = true
     motionTick = Math.min(0.1, motionOwed)
     motionTickWall = Number.isFinite(motionTickNow) ? (now - motionTickNow) / 1000 : NaN
     motionTickNow = now
@@ -839,6 +845,7 @@ export function motionFrame(f: MotionFrame): void {
     if (car.solverFront) { set('solverFrontX', car.solverFront[0]); set('solverFrontZ', car.solverFront[2]) }
     set('shownSpeed', car.shownSpeed); set('shownMph', car.shownMph ? 1 : 0)
   }
+  set('waitingS', motionOut && Number.isFinite(motionTickNow) ? (f.now - motionTickNow) / 1000 : 0)
   set('frame', motionCount); set('submitted', motionSubmits); set('gpuDone', motionGpuDone); set('gpuDoneAt', motionGpuDoneAt)
   set('carHits', hits)
   set('eyeX', f.eye[0] / CELLS_PER_M); set('eyeY', f.eye[1] / CELLS_PER_M); set('eyeZ', f.eye[2] / CELLS_PER_M)
@@ -918,7 +925,7 @@ export function motionDump(): MotionDump {
 export function motionReset(): void {
   motionCount = 0; motionEventCount = 0
   motionSkipped = 0; motionTick = NaN; motionAsked = 0; motionStepped = 0; motionAnswers = 0; motionAnswerAt = NaN
-  motionTickWall = NaN; motionTickNow = NaN; motionOwed = 0
+  motionTickWall = NaN; motionTickNow = NaN; motionOwed = 0; motionOut = false
   motionStruckSeen = null
   motionSubmits = 0; motionGpuDone = NaN; motionGpuDoneAt = NaN; motionRun++
   motionBodies.clear()

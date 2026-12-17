@@ -16,7 +16,11 @@ export const BOUNDS = {
   standMs: 0.2, backMs: 0.05,
   /** Simulated seconds per wall second, over any window of `simWindowS`. */
   simRate: 0.98, simWindowS: 1,
-  /** A pose this far (m) from where its speed put it, with nothing touching it, is a snap. */
+  /** A mover tick out this long (s): the world stood still for it. */
+  moverSilentS: 0.25,
+  /** The share of the ridden car's frames that may lack a reading (its drive pose is awaited just after getting in). */
+  missingShare: 0.02,
+  /** A pose this far (m) from where its speed put it, with nothing touching it, is a snap. (Every frame is judged.) */
   snapM: 0.08,
   /** The eye this far (m) from where its last velocity put it, with no reason, is a jerk. */
   jerkM: 0.08,
@@ -53,8 +57,9 @@ export const cutReasons = (bits) => Object.entries(MOTION_CUT).filter(([, bit]) 
 const finite = (...v) => v.every((x) => typeof x === 'number' && Number.isFinite(x))
 const round = (x, n = 3) => (Number.isFinite(x) ? Number(x.toFixed(n)) : null)
 const quantile = (sorted, q) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))] : NaN
+const sorted = (values) => [...values].sort((a, b) => a - b)
 const spread = (values) => {
-  const s = [...values].sort((a, b) => a - b)
+  const s = sorted(values)
   return { n: s.length, min: round(s[0]), p01: round(quantile(s, 0.01)), p50: round(quantile(s, 0.5)), p99: round(quantile(s, 0.99)), max: round(s.at(-1)) }
 }
 
@@ -140,34 +145,43 @@ function drivingCheck(rows, marks, contacts) {
   const ratios = judged.map((s) => s.drawn / s.speed)
   const backward = judged.filter((s) => s.drawn < -BOUNDS.backMs).length
   const standing = judged.filter((s) => Math.abs(s.drawn) < BOUNDS.standMs).length
-  const ratio = spread(ratios)
+  const ratio = spread(ratios), exact = sorted(ratios)
   const byPhase = {}
   for (const name of new Set(judged.map((s) => s.b.phase))) byPhase[name ?? 'unphased'] = spread(judged.filter((s) => s.b.phase === name).map((s) => s.drawn / s.speed))
   const detail = { samples: judged.length, leftForSimRate: driven.length - judged.length, backward, standing, ratio, byPhase }
   const title = 'Driving with nothing touching: drawn speed follows the solver'
   if (judged.length < BOUNDS.driveSamples) return check('drive-smooth', title, 'not-measured', { why: `${judged.length} driving frames, need ${BOUNDS.driveSamples}`, ...detail })
-  return check('drive-smooth', title, verdictOf(backward > 0 || standing > 0 || !(ratio.p01 >= BOUNDS.ratioLo) || !(ratio.p99 <= BOUNDS.ratioHi)), detail)
+  // (Judged unrounded: 0.7996 is under 0.8.)
+  return check('drive-smooth', title, verdictOf(backward > 0 || standing > 0 || !(quantile(exact, 0.01) >= BOUNDS.ratioLo) || !(quantile(exact, 0.99) <= BOUNDS.ratioHi)), detail)
 }
 
 function simRateCheck(rows) {
   const title = 'No slow motion: simulated time keeps up with the wall'
   let worst = null, windows = 0
+  const waiting = rows.filter((r) => !r.paused && r.waitingS > 0)
+  const longest = waiting.reduce((w, r) => (!w || r.waitingS > w.waitingS ? r : w), null)
+  const silent = longest !== null && longest.waitingS > BOUNDS.moverSilentS
   for (const [i, rate] of simRates(rows).entries()) {
     if (rate === null) continue
     windows++
     if (!worst || rate < worst.rate) worst = { rate, at: rows[i].now, phase: rows[i].phase }
   }
-  if (!windows) return check('sim-rate', title, 'not-measured', { why: 'no second of answered mover ticks' })
-  return check('sim-rate', title, verdictOf(worst.rate < BOUNDS.simRate), { windows, worstRate: round(worst.rate, 4), worstAt: worst.at, worstPhase: worst.phase })
+  const detail = { windows, worstRate: worst && round(worst.rate, 4), worstAt: worst?.at, worstPhase: worst?.phase, longestWaitS: longest ? round(longest.waitingS) : 0, silentAt: silent ? longest.now : undefined }
+  if (silent) return check('sim-rate', title, 'fail', detail)
+  if (!windows) return check('sim-rate', title, 'not-measured', { why: 'no second of answered mover ticks', ...detail })
+  return check('sim-rate', title, verdictOf(worst.rate < BOUNDS.simRate), detail)
 }
 
 function snapCheck(rows, marks, contacts) {
-  const title = 'No pose snap on a new mover answer'
+  const title = 'No pose snap'
   const free = [], touched = []
-  let worst = null
+  const rates = simRates(rows)
+  let worst = null, leftForSimRate = 0
   for (const s of carSteps(rows)) {
     const { a, b, dt, way } = s
-    if (!(b.answers > 0) || b.paused || s.speed < 1 || dt * 1000 >= BOUNDS.stallMs || marked(marks, b.now, true)) continue
+    if (b.paused || s.speed < 1 || dt * 1000 >= BOUNDS.stallMs || marked(marks, b.now, true)) continue
+    // (In slow motion every step falls short of speed times wall time: `sim-rate`'s fault.)
+    if (rates[s.i] < BOUNDS.simRate) { leftForSimRate++; continue }
     const speed = s.speed
     const off = Math.hypot(b.drawnX - (a.drawnX + way[0] * speed * dt), b.drawnY - (a.drawnY + way[1] * speed * dt), b.drawnZ - (a.drawnZ + way[2] * speed * dt))
     if (near(contacts, b.now, CONTACT_MS, CONTACT_MS)) touched.push(off)
@@ -176,8 +190,8 @@ function snapCheck(rows, marks, contacts) {
       if (!worst || off > worst.m) worst = { m: off, at: b.now, phase: b.phase, kmh: b.kmh }
     }
   }
-  const detail = { noContactM: spread(free), contactM: spread(touched), worstNoContact: worst && { ...worst, m: round(worst.m), kmh: round(worst.kmh, 1) } }
-  if (free.length < BOUNDS.snapSamples) return check('pose-snap', title, 'not-measured', { why: `${free.length} answers while driving free, need ${BOUNDS.snapSamples}`, ...detail })
+  const detail = { leftForSimRate, noContactM: spread(free), contactM: spread(touched), worstNoContact: worst && { ...worst, m: round(worst.m), kmh: round(worst.kmh, 1) } }
+  if (free.length < BOUNDS.snapSamples) return check('pose-snap', title, 'not-measured', { why: `${free.length} frames driving free, need ${BOUNDS.snapSamples}`, ...detail })
   return check('pose-snap', title, verdictOf(worst.m > BOUNDS.snapM), detail)
 }
 
@@ -215,6 +229,7 @@ function historyCheck(rows, marks) {
     if (r.now - start < WARMUP_MS || !finite(r.taaReset, r.cutBits)) continue
     samples++
     if (!r.taaReset && !r.cutBits) continue
+    // (A cut bit drops history with TAA off too: frame-scene.ts resets the march's and the reflections' on `cameraCut`.)
     // A scene change the runner made excuses a camera cut, never a change of what the marcher draws with.
     if (r.cutBits && !(r.cutBits & ~CAMERA_CUTS) && marked(marks, r.now, true)) continue
     const why = r.cutBits ? cutReasons(r.cutBits) : ['unknown']
@@ -252,6 +267,48 @@ function bodyCheck(events, marks) {
   const detail = { bodies: bodies.size, flickers: flickers.length, first: flickers.slice(0, 10), goneAndBackAtEdge: atEdge.length, firstAtEdge: atEdge.slice(0, 5) }
   if (!bodies.size) return check('body-flicker', title, 'not-measured', { why: 'no body was watched', ...detail })
   return check('body-flicker', title, verdictOf(flickers.length > 0), detail)
+}
+
+const EVERY_FRAME = ['now', 'simDt', 'drawDt', 'worldRate', 'paused', 'askedS', 'steppedS', 'answers', 'waitingS', 'bodies', 'carId', 'carHits', 'eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'keys', 'taaReset', 'cutBits']
+const EVERY_RIDING_FRAME = ['drawnX', 'drawnY', 'drawnZ', 'solverX', 'solverY', 'solverZ', 'frontX', 'frontZ', 'solverFrontX', 'solverFrontZ', 'kmh', 'shownSpeed']
+
+/** A check that skips the frames it cannot read would pass a trace with holes: the holes are judged here. */
+function coverageCheck(rows) {
+  const title = 'Every reading was taken'
+  const riding = rows.filter((r) => r.carId > 0)
+  const missing = {}
+  for (const [columns, among, share] of [[EVERY_FRAME, rows, 0], [EVERY_RIDING_FRAME, riding, BOUNDS.missingShare]]) {
+    for (const name of columns) {
+      const n = among.filter((r) => !finite(r[name])).length
+      if (n > share * among.length) missing[name] = n
+    }
+  }
+  const names = Object.keys(missing)
+  const detail = { frames: rows.length, ridingFrames: riding.length, missing }
+  if (!rows.length || names.length) return check('coverage', title, 'not-measured', { why: names.length ? `frames lack ${names.join(', ')}` : 'no frames', ...detail })
+  return check('coverage', title, 'pass', detail)
+}
+
+/** Whether the session did what Action Slice 1 asks: a clean stretch of one part of it is not the slice. */
+function sliceCheck(rows, did) {
+  const title = 'Action Slice 1 was played through'
+  const phase = (name) => rows.filter((r) => r.phase === name)
+  const problems = []
+  if (did.mount !== 'F') problems.push('F did not get into the car')
+  for (const name of ['cruise', 'crash']) {
+    const p = phase(name)
+    if (!p.length || p.filter((r) => r.carId > 0).length < 0.9 * p.length) problems.push(`not at the wheel through ${name}`)
+  }
+  if (!phase('cruise').some((r) => Math.abs(r.kmh ?? 0) >= 30)) problems.push('the cruise never reached 30 km/h')
+  if (!phase('crash').some((r) => r.carHits > 0)) problems.push('nothing was hit in the crash phase')
+  if (did.dismount !== 'F') problems.push('F did not get out')
+  const fired = did.rockets?.fired ?? []
+  if (fired.filter((kind) => kind !== 'street').length < 3) problems.push('fewer than three rockets had something to aim at')
+  if (!fired.includes('car')) problems.push('no rocket was aimed at a car')
+  if (!fired.includes('wall')) problems.push('no rocket was aimed at a building')
+  if (!(did.blasts >= 2)) problems.push(`${did.blasts ?? 'no count of'} blasts`)
+  if (problems.length) return check('slice-played', title, 'not-measured', { why: problems.join('; '), problems })
+  return check('slice-played', title, 'pass', { blasts: did.blasts })
 }
 
 function stallCheck(rows, anomalies) {
@@ -374,12 +431,15 @@ function numbers(rows) {
 }
 
 /** `dump`: the page's `__motion.dump()`. `marks`: what the runner did itself. `pageErrors`, `lateCompiles`,
- *  `anomalies` (the flight recorder's, from the recording on): left out means not measured. */
-export function analyze({ dump, marks = [], phases = [], pageErrors, lateCompiles, anomalies }) {
+ *  `anomalies` (the flight recorder's, from the recording on): left out means not measured. `did`: what the runner got
+ *  done, given when the whole slice was meant to be played. */
+export function analyze({ dump, marks = [], phases = [], pageErrors, lateCompiles, anomalies, did }) {
   if (dump?.schema !== MOTION_SCHEMA) throw new Error(`not a ${MOTION_SCHEMA} dump`)
   const rows = readRows(dump, phases)
   const contacts = contactTimes(rows)
   const checks = [
+    ...(did ? [sliceCheck(rows, did)] : []),
+    coverageCheck(rows),
     drivingCheck(rows, marks, contacts),
     simRateCheck(rows),
     snapCheck(rows, marks, contacts),

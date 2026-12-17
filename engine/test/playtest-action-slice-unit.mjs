@@ -22,7 +22,7 @@ function trace({ fps = 60, seconds = 8, events = [[0, 1, MOTION_BODY_LOD, 0]], e
       answers: 1, answerAgeMs: 4, bodies: 3, carId: 7, drawnX: SPEED * t, drawnY: 2, drawnZ: 0, solverX: SPEED * Math.floor((i + 1) * 120 / fps) / 120, solverY: 2, solverZ: 0,
       kmh: SPEED * 3.6, frontX: 1, frontZ: 0, touches: 0, carHits: 0, eyeX: SPEED * t - 6, eyeY: 4, eyeZ: 0, yaw: 0, pitch: 0, fov: 70,
       keys: 1, taaReset: 0, cutBits: 0, indoors: 0,
-      frame: i + 1, solverFrontX: 1, solverFrontZ: 0, shownSpeed: Math.round(SPEED * 3.6 / 1.609344), shownMph: 1, submitted: i + 1, gpuDone: i, gpuDoneAt: 1000 + t * 1000,
+      frame: i + 1, waitingS: 0, solverFrontX: 1, solverFrontZ: 0, shownSpeed: Math.round(SPEED * 3.6 / 1.609344), shownMph: 1, submitted: i + 1, gpuDone: i, gpuDoneAt: 1000 + t * 1000,
     }
     edit(row, i)
     rows.push(MOTION_COLUMNS.map((c) => row[c]))
@@ -185,6 +185,71 @@ test('frames the GPU finishes in bunches fail', () => {
   const bunched = of(run(trace({ edit: (r, i) => { r.gpuDone = i - (i % 3); r.gpuDoneAt = 1000 + (i - (i % 3)) * 1000 / 60 } })), 'frames-reached')
   assert.equal(bunched.status, 'fail')
   assert.ok(bunched.share < 0.4)
+})
+
+test('a mover that stops answering fails, though no answered tick says so', () => {
+  // The last two seconds: no answer, the tick still out, bodies awake.
+  const result = run(trace({ edit: (r, i) => { if (i >= 360) { r.answers = 0; r.askedS = 0; r.steppedS = 0; r.waitingS = (i - 359) / 60 } } }))
+  assert.equal(of(result, 'sim-rate').status, 'fail')
+  assert.ok(of(result, 'sim-rate').longestWaitS > 1.9)
+})
+
+test('a snap on a frame with no mover answer fails too', () => {
+  const result = run(trace({ edit: (r, i) => { if (i % 2) r.answers = 0; if (i >= 301) r.drawnZ += 0.4 } }))
+  assert.equal(of(result, 'pose-snap').status, 'fail')
+})
+
+test('a trace with holes is not a pass', () => {
+  const deaf = run(trace({ edit: (r) => { r.solverFrontX = null; r.carHits = null } }))
+  assert.equal(deaf.verdict, 'INCOMPLETE')
+  assert.deepEqual(Object.keys(of(deaf, 'coverage').missing), ['carHits', 'solverFrontX'])
+  assert.equal(run(trace({ edit: (r, i) => { if (i === 100) r.eyeX = null } })).verdict, 'INCOMPLETE')
+  // The drive pose is awaited for a few frames after getting in.
+  assert.equal(run(trace({ edit: (r, i) => { if (i < 3) r.solverX = null } })).verdict, 'PASS')
+})
+
+test('the bounds are judged before rounding', () => {
+  const slow = run(trace({ edit: (r) => { r.drawnX *= 0.7996 } }))
+  assert.equal(of(slow, 'drive-smooth').ratio.p01, 0.8)
+  assert.equal(of(slow, 'drive-smooth').status, 'fail')
+})
+
+test('a clean drive alone is not the slice: each part asked for has to have happened', () => {
+  const phases = [{ name: 'cruise', from: 1000, to: 4000 }, { name: 'crash', from: 4000, to: 7000 }]
+  const did = { mount: 'F', dismount: 'F', rockets: { fired: ['car', 'car', 'wall'] }, blasts: 3 }
+  const hit = { edit: (r, i) => { if (i === 300) r.carHits = 1 } }
+  assert.equal(of(run(trace(hit), { phases, did }), 'slice-played').status, 'pass')
+  for (const [change, why] of [[{ mount: 'engine' }, /F did not get in/], [{ rockets: { fired: ['street', 'street', 'street'] } }, /nothing|aim/], [{ blasts: 0 }, /blasts/]]) {
+    const c = of(run(trace(hit), { phases, did: { ...did, ...change } }), 'slice-played')
+    assert.equal(c.status, 'not-measured')
+    assert.match(c.why, why)
+  }
+  assert.match(of(run(trace(), { phases, did }), 'slice-played').why, /nothing was hit/)
+  const out = trace({ edit: (r, i) => { hit.edit(r, i); if (i >= 100 && i < 150) r.carId = 0 } })
+  assert.match(of(run(out, { phases, did }), 'slice-played').why, /not at the wheel through cruise/)
+})
+
+test('a tick the watchdog\'s clock is restarted on is still the same tick', () => {
+  motionStart({ on: true, frames: 1000 })
+  motionReset()
+  const frame = (now) => motionFrame({ now, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, bodies: 1, eye: [0, 0, 0], yaw: 0, pitch: 0, tanHalf: 0.7, keys: 0, taaReset: false, cutBits: 0, indoors: false, car: null, struck: null })
+  motionSim(100, 1 / 60, false, false, true, 1)
+  frame(100)
+  paceProbe.noteMoverStep(2, 1)
+  motionSim(200, 1 / 60, false, false, true, 2)
+  frame(200)
+  // A queued blast answers while the tick is out: the bridge refreshes `tickSentAt`, not the tick.
+  motionSim(260, 1 / 60, false, false, true, 3)
+  frame(260)
+  motionSim(300, 1 / 60, false, false, true, 3)
+  frame(300)
+  paceProbe.noteMoverStep(12, 1)
+  motionSim(350, 1 / 60, false, false, true, 4)
+  frame(350)
+  const rows = motionDump().rows, col = (i, name) => rows[i][MOTION_COLUMNS.indexOf(name)]
+  assert.equal(col(3, 'waitingS'), 0.1)
+  // The tick sent at 200 covered the 100 ms before it.
+  assert.equal(col(4, 'askedS'), 0.1)
 })
 
 test('missing data is never a pass', () => {

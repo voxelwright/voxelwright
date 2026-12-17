@@ -83,6 +83,19 @@ function inPage(route) {
   }
   const where = (thing) => e().alive.where(thing)
 
+  /** A car of the player's own set down at a point of the street (cells), facing along it. */
+  const setDown = async (x, z) => {
+    const eng = e()
+    let thing = null
+    for (let tries = 0; tries < 5 && !thing; tries++) { thing = await eng.summonCar(); if (!thing) await sleep(700) }
+    if (!thing) return null
+    const ground = Math.round(eng.ground(x / 10, z / 10) * 10)
+    const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front], q = own - Math.atan2(uz, ux)
+    const w = where(thing), low = w ? w.at[1] - Math.round(eng.ground(w.at[0] / 10, w.at[2] / 10) * 10) : 8
+    eng.alive.place(thing, [x, ground + low + 1, z], [0, Math.sin(q / 2), 0, Math.cos(q / 2)])
+    return thing
+  }
+
   /** A car on the street, and the player on foot a few metres behind it. */
   slice.setUp = async () => {
     const eng = e()
@@ -93,14 +106,8 @@ function inPage(route) {
     stand(...at(20), 2)
     await sleep(1500)
     if (!(await settled())) slice.notes.push('the world had not settled before the car was set down')
-    let thing = null
-    for (let tries = 0; tries < 5 && !thing; tries++) { thing = await eng.summonCar(); if (!thing) await sleep(700) }
-    if (!thing) return { why: 'no car could be set down' }
-    const [x, z] = at(60), ground = Math.round(eng.ground(x / 10, z / 10) * 10)
-    const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][thing.motor.front], q = own - Math.atan2(uz, ux)
-    const w = where(thing), low = w ? w.at[1] - Math.round(eng.ground(w.at[0] / 10, w.at[2] / 10) * 10) : 8
-    eng.alive.place(thing, [x, ground + low + 1, z], [0, Math.sin(q / 2), 0, Math.cos(q / 2)])
-    slice.car = thing
+    slice.car = await setDown(...at(60))
+    if (!slice.car) return { why: 'no car could be set down' }
     stand(...at(15, 25), 1.7)
     eng.me.walk(true)
     for (let i = 0; i < 100 && !eng.me.feet; i++) await sleep(100)
@@ -234,6 +241,14 @@ function inPage(route) {
       const hit = await eng.pick(0, 0).catch(() => null)
       if (hit && hit.t > 60 && hit.t < 600 && walls.has(hit.material)) targets.push({ kind: 'wall', yaw: eng.pose.yaw, pitch: 0.12 })
     }
+    if (!targets.some((t) => t.kind === 'car')) {
+      // (No traffic in reach: a car is set down ahead to aim at.)
+      mark('setup', 1500, true)
+      const spare = await setDown(at[0] + ux * 160, at[2] + uz * 160)
+      await sleep(1000)
+      const w = spare && where(spare)
+      if (w) targets.unshift({ kind: 'car', yaw: yawTo(w.at[0], w.at[2]), pitch: -0.08 })
+    }
     while (targets.length < 3) targets.push({ kind: 'street', yaw: eng.pose.yaw + targets.length, pitch: -0.05 })
     const fired = []
     for (const target of targets) {
@@ -291,6 +306,8 @@ try {
   // Recorded from here.
   const lateBefore = await page.evaluate(() => globalThis.engine.pipelineRegistry?.().latePipelineCompiles ?? null)
   const startedAt = Date.now()
+  const blasts = () => page.evaluate(() => globalThis.engine.recorder?.summary?.().blasts ?? null)
+  const blastsBefore = await blasts()
   await page.evaluate(() => globalThis.__motion.reset())
   const did = {}
   const phase = async (name) => { await call('phase', name); console.log(`  ${name}`) }
@@ -326,12 +343,14 @@ try {
   await phase('rockets')
   did.rockets = await call('rockets', rocketS * 1000)
   await phase(null)
+  const blastsAfter = await blasts()
+  did.blasts = blastsBefore === null || blastsAfter === null ? null : blastsAfter - blastsBefore
 
   const got = await page.evaluate(() => ({ dump: globalThis.__motion.dump(), marks: globalThis.__slice.marks, phases: globalThis.__slice.phases, notes: globalThis.__slice.notes, lateAfter: globalThis.engine.pipelineRegistry?.().latePipelineCompiles ?? null }))
   const report = await page.evaluate(async () => (await globalThis.engine.recorder?.report('Action Slice 1 playtest', { screenshot: false, submit: false }))?.payload ?? null)
   const anomalies = report?.anomalies?.filter((a) => Date.parse(a.at) >= startedAt)
   const lateCompiles = lateBefore === null || got.lateAfter === null ? null : got.lateAfter - lateBefore
-  const result = analyze({ dump: got.dump, marks: got.marks, phases: got.phases, pageErrors, lateCompiles, anomalies })
+  const result = analyze({ dump: got.dump, marks: got.marks, phases: got.phases, pageErrors, lateCompiles, anomalies, did })
   for (const p of peers()) peersSeen.add(p)
   if (peersSeen.size) result.verdict = 'INCOMPLETE'
   const meta = { page: site.what, profile, prefs, device, seconds: { cruise: cruiseS, crash: crashS, rockets: rocketS }, did, notes: got.notes, ...(peersSeen.size ? { void: `the GPU was shared with ${[...peersSeen].join(', ')}` } : {}) }
