@@ -596,8 +596,8 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
         if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
-        // A sheet measured straight through already counts what the ray meets of it past the step.
-        if (!measured) { totalThick += max(lv2 - hit2.t, 0.0); }
+        // Past the air at a step it is still the one sheet, crossed whole or measured straight through already.
+        if (!measured && hit2.t <= lastLeave + 0.01 / sc2) { totalThick += max(lv2 - hit2.t, 0.0); }
         lastLeave = lv2; tCur = lv2; lvlCur = hit2.level; wideCur = tCur * spreadCur;
         continue;
       }

@@ -108,8 +108,9 @@ try {
     const { tally, shut, seen, marks, worst } = await look(name, step, aside)
     check(seen > 20_000, `${name}: the pane is in the picture (${seen} pixels, ${marks} of them shut)`)
     for (const part of ['thick', 'thin']) {
+      // (A ray along a cell's very edge may name either face: a pixel or two in 20,000.)
       const all = Object.values(tally[part]).reduce((a, b) => a + b, 0), own = tally[part][2] ?? 0
-      check(own === all && shut[part] === 0, `${name}: the ${part === 'thick' ? 'two-cell' : 'one-cell, two-tint'} pane is one sheet (faces ${say(tally[part])}; ${shut[part]} pixels met glass again behind it)`)
+      check(all > 5000 && all - own <= all * 0.0005 && shut[part] === 0, `${name}: the ${part === 'thick' ? 'two-cell' : 'one-cell, two-tint'} pane is one sheet (faces ${say(tally[part])}; ${shut[part]} pixels met glass again behind it)`)
       const cells = part === 'thick' ? 2 : 1, [least, most] = worst[part]
       check(least > cells - 0.3 && most < cells + 0.3, `${name}: its tint is even, ${least.toFixed(2)} to ${most.toFixed(2)} cells of glass passed for ${cells}`)
     }
