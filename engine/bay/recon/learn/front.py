@@ -15,6 +15,9 @@ The sampling rule
     Glass takes the colour of a blind or curtain close behind it, else a dark grey: it has no colour of its own.
     An `opening` has nothing at the wall line; its `out` is how far in the first thing behind it stands. The back wall
     beside a door in a recess is `wall`, as deep as it is.
+    Bars closer than two cells (a railing, a gate, a grille) are one sheet of `metalwork` and hide what is behind. A carved or framed
+    panel is `trim` all over. Letters on a wall or a pane are one `sign` in their own colour. Between balusters is an `opening`.
+    Cloth hung on a front (strings of flags, bunting, a flag on a staff) and wires are no kind: the answer is what is behind them.
     A picture painted on a wall is `wall`, in the colours of the paint, whatever it shows. A poster or a board is `sign`.
     Cells over the roofline, under the pavement or behind the house next door are `not the building`, with out and
     colour 0."""
@@ -29,7 +32,7 @@ CELL = .1
 FINE = CELL / PX
 THROUGH = .75
 MATS = ['paint', 'clapboard', 'shingle', 'stucco', 'brick', 'concrete', 'tile', 'glass', 'metal', 'wood', 'cloth', 'image',
-        'leaf', 'room', 'curtain', 'blind', 'asphalt', 'pavement', 'gloss', 'bark', 'mirror', 'corrugated', 'lit']
+        'leaf', 'room', 'curtain', 'blind', 'asphalt', 'pavement', 'gloss', 'bark', 'mirror', 'corrugated', 'lit', 'shine', 'decal']
 MAT = {m: i for i, m in enumerate(MATS)}
 DARK = (.035, .04, .045)
 
@@ -45,15 +48,17 @@ class Atlas:
 
     def __init__(self, size=4096):
         self.img = np.full((size, size, 3), 128, np.uint8)
+        self.clear = np.full((size, size), 255, np.uint8)      # how solid each place is: letters have nothing between them
         self.x = self.y = self.row = 0
 
-    def add(self, img):
+    def add(self, img, solid=255):
         h, w = img.shape[:2]
         if self.x + w > self.img.shape[1]:
             self.x, self.y, self.row = 0, self.y + self.row + 2, 0
         if self.y + h > self.img.shape[0]:
             return None
         self.img[self.y:self.y + h, self.x:self.x + w] = img
+        self.clear[self.y:self.y + h, self.x:self.x + w] = solid
         at = (self.x, self.y, w, h)
         self.x, self.row = self.x + w + 2, max(self.row, h)
         return at
