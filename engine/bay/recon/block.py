@@ -207,7 +207,7 @@ if __name__ == '__main__':
                     with np.load(args.answers / f"{front['id']}-{first}.npz") as answer:
                         supplied, clear = pavement.seat(
                             spec, supplied, front, answer, dist, out / 'tiles',
-                            int(cells.index(bake.SEA)), (floors or [roof])[0])
+                            int(cells.index(bake.SEA)), (floors or [roof])[0], paints)
             if args.volumes:
                 supplied, own = volume(args.volumes / f"{front['id']}.npz"), 'volume'
             made = solid.solid(spec, lot(front, tiles), roof, floors, front=supplied)

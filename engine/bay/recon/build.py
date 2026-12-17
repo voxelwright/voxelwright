@@ -94,7 +94,9 @@ def door(mark, f, ys, put, colour, why, brace=None, wall_top=None, doorways=None
     `a` and `y` bound the leaf with its frame, `deep` is how far its face stands behind the wall's. `entry` [a0, a1] is the
     mouth of the recess on the wall's plane when it is wider than the leaf: its sides then run slanted from the mouth to the
     leaf, as shop entries do. `transom` [y0, y1] is the glass over the leaf, `leaves` 1 or 2, `fill` `glass` (with `panel`, the
-    height of its solid foot, and `kick`, that of the metal plate on it), `solid` or `bars`. `handle` is `bar`, `left` or `right`."""
+    height of its solid foot, and `kick`, that of the metal plate on it), `solid` or `bars`. `handle` is `bar`, `left` or `right`.
+    `inset`, for a leaf closing a recess that must stay clear: the handle sits in the leaf's face, and a solid leaf keeps
+    its stiles and head in the frame's colour."""
     paint = {k: colour[mark.get(k, v)] for k, v in DOOR.items()}
     (a0, a1), deep = mark['a'], max(mark.get('deep', .1), 0)
     # measured from the door's own face throughout: deep in an entry another face of the front may be nearer
@@ -152,7 +154,8 @@ def door(mark, f, ys, put, colour, why, brace=None, wall_top=None, doorways=None
     foot = y0 + max(int(round(mark.get('panel', .2) * 10)), 1)
     body = np.array(cells_of(leaf)).reshape(-1, 2)
     if kind == 'solid':
-        put(body.tolist(), range(y0, y1), colour[mark.get('leaf', mark.get('frame', 'sash'))], why)
+        panel, rows = (body[~stile], range(y0, y1 - 1)) if mark.get('inset') else (body, range(y0, y1))
+        put(panel.tolist(), rows, colour[mark.get('leaf', mark.get('frame', 'sash'))], why)
     elif kind == 'bars':
         put(body.tolist(), range(y0, y1), colour[mark.get('behind', mark.get('glass', 'glass'))], why)
         step = np.floor((at - a0) * 10 + 1e-6).astype(int)
@@ -169,7 +172,7 @@ def door(mark, f, ys, put, colour, why, brace=None, wall_top=None, doorways=None
     if mark.get('handle'):
         # a cell that stands on the leaf: in front of it where the entry leaves room, in its face where it does not
         why = SOURCES.get(mark.get('handle_source'), why)
-        reach = leaf if deep < .1 else q & (d >= -deep) & (d < -deep + .1)
+        reach = leaf if deep < .1 or mark.get('inset') else q & (d >= -deep) & (d < -deep + .1)
         h, where = along[reach], np.array(cells_of(reach)).reshape(-1, 2)
         hand, lift = mark['handle'], y0 + 10
         if hand == 'bar':

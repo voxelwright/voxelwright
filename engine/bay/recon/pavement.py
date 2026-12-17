@@ -147,7 +147,7 @@ def passage(point, normal, reach):
     return xz[..., ::-1] if axis else xz
 
 
-def seat(spec, supplied, front, answer, dist, overlay, sea_cells, ceiling):
+def seat(spec, supplied, front, answer, dist, overlay, sea_cells, ceiling, paints=()):
     """Stay in survey coordinates until the entire solid is converted to BAY1."""
     xyz, _, _ = supplied
     base = int(cells.index(spec['masses'][0]['y'][0]))
@@ -173,14 +173,28 @@ def seat(spec, supplied, front, answer, dist, overlay, sea_cells, ceiling):
              for strip in passages.columns(front, answer.get('approaches', [])) for x, z in strip]
     if 'display' in answer:
         clear.extend(passages.cavities(front, answer))
+
+    def closed(supplied, taken=(), slabs=()):
+        """A leaf for every surveyed entrance that still has none."""
+        from learn import leaves
+        if not len(answer.get('approaches', [])):
+            return supplied, clear
+        f, floor = leaves.floor(front, answer['approaches'], dist, overlay, sea_cells)
+        supplied, cut, done = leaves.close(front, answer, supplied, clear, f, floor, int(cells.index(ceiling)), paints, taken, slabs)
+        for name, what in done.items():
+            print('leaf', name, what)
+        return supplied, cut
+
     if not doors:
-        return supplied, clear
+        return closed(supplied)
     start = count
+    heights_of = []
     # Reserve two extra rows above the standing height for a 20 cm
     # change of grade under the walker. The cuts override even guessed slabs.
     for path, (_, _, tint, _) in zip(paths, doors):
         size = path.shape[0] * path.shape[1]
         ys = free[start:start+size].reshape(path.shape[:2])
+        heights_of.append(ys)
         start += size
         for row, heights in zip(path.tolist(), ys.tolist()):
             for (x, z), y in zip(row[2:], heights[2:]):
@@ -204,7 +218,12 @@ def seat(spec, supplied, front, answer, dist, overlay, sea_cells, ceiling):
         xyz = np.vstack([xyz, np.array(list(edits), np.int32)])
         kinds = np.r_[kinds, np.array(list(edits.values()), np.int32)]
         sources = np.r_[sources, np.full(len(edits), build.SOURCES['guessed'], np.uint8)]
-    return (xyz, kinds, sources), clear
+    # A measured leaf stays, and the walk to it up to a walker's height. Above that the entry may still be closed.
+    low = set()
+    for path, ys in zip(paths, heights_of):
+        for row, rise in zip(path.tolist(), ys.tolist()):
+            low.update((x, up, z) for (x, z), y in zip(row, rise) for up in range(y, y + 18))
+    return closed((xyz, kinds, sources), low, {(x, z) for x, _, z in leaves})
 
 
 def extend(supplied, bottom, free):
