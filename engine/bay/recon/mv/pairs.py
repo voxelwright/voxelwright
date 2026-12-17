@@ -1,7 +1,7 @@
 """Cuts picture pairs for the stereo model from any two photographs that see a front, whatever their place and angle.
 
     pairs.py pano ID ...      # panoramas of the 2023 drive: pairs 2 and 4 steps apart, and 2 and 3 for the ground floor
-    pairs.py more ID ...      # the photographs of other days (cameras_more.json), among photographs of the same day
+    pairs.py more ID ...      # the photographs of other days (cameras_more.json), with each other and with the drive
 
 Writes BIG/pack-SET/ID/{index.json,pair/*.jpg} in the form exp1's gpu_stereo.py reads. Rows of a pair are level with each other, and no
 shift means the farthest corner of the box (fusion.BEHIND into the building). Each picture gets its own exposure, because what stands under
@@ -111,7 +111,7 @@ def rectify(wall, a, b, low=False):
     x = b.c - a.c
     base = np.linalg.norm(x)
     x = x / base
-    if base < .4 or abs(x @ sight) > .75 or abs(x[1]) > .5:
+    if base < .4 or abs(x @ sight) > .87 or abs(x[1]) > .5:
         return 'one behind the other'
     z = sight - (sight @ x) * x
     z /= np.linalg.norm(z)
@@ -130,7 +130,7 @@ def rectify(wall, a, b, low=False):
     f = min(f, math.sqrt(MOST / ((u1 - u0) * (v1 - v0))), 3200 / (u1 - u0))
     w, h = math.ceil((u1 - u0) * f / 32) * 32, math.ceil((v1 - v0) * f / 32) * 32
     shift = base * f * (1 / deep.min() - 1 / zero)
-    if shift > .45 * w or w < 320 or h < 320:
+    if shift > .7 * w or w < 320 or h < 320:
         return f'too much shift for its size: {shift:.0f} of {w} x {h}'
     half = lambda c, cx: {'view': c.i, 'centre': (c.c - wall.o).tolist(), 'axes': axes.tolist(), 'f': f, 'w': w, 'h': h, 'cx': cx, 'cy': -v0 * f}
     return {'base': base, 'zero': zero, 'angle': math.degrees(math.atan(base * math.sqrt(1 - (x @ sight) ** 2) / np.linalg.norm(mid - at))), 'mid': (mid - wall.o).tolist(),
@@ -138,22 +138,24 @@ def rectify(wall, a, b, low=False):
 
 
 def choose(wall, cams, many):
-    """Pairs of one day that cover every part of the front from as many sides as there are."""
+    """Pairs with a photograph of another day in them that cover every part of the front from as many sides as there are."""
     P = surface(wall)
-    cams = {i: c for i, c in cams.items() if (c.pixel(P - c.c)[2] & (np.linalg.norm(c.c - P, axis=1) < 32)).mean() > .1 and (c.c - wall.o) @ wall.out > 2}
+    cams = {i: c for i, c in cams.items() if (c.pixel(P - c.c)[2] & (np.linalg.norm(c.c - P, axis=1) < 34)).mean() > .1 and (c.c - wall.o) @ wall.out > 2}
     got = []
     ids = sorted(cams)
     for k, i in enumerate(ids):
         for j in ids[k + 1:]:
-            if cams[i].day != cams[j].day:
+            if cams[i].day == cams[j].day == NOW:
                 continue
             p = rectify(wall, cams[i], cams[j])
-            if isinstance(p, dict) and 3 < p['angle'] < 32:
+            if isinstance(p, dict) and 3 < p['angle'] < 35:
                 a, b = cams[p['L']['view']], cams[p['R']['view']]
                 sees = a.pixel(P - a.c)[2] & b.pixel(P - b.c)[2]
                 at = (a.c + b.c) / 2 - P
-                side = np.digitize((at @ wall.along) / np.linalg.norm(at, axis=1), [-.6, -.2, .2, .6])
-                worth = np.exp(-((p['angle'] - 12) / 9) ** 2) / np.maximum(np.linalg.norm(at, axis=1), 6)
+                far = np.linalg.norm(at, axis=1)
+                sees &= far < 34
+                side = np.digitize((at @ wall.along) / far, [-.6, -.2, .2, .6])
+                worth = np.exp(-((p['angle'] - 12) / 9) ** 2) / np.maximum(far, 6) * (1 if a.day == b.day else .7)
                 got.append((p, (sees * worth)[:, None] * (side[:, None] == np.arange(5))))
     have, out = np.zeros((len(P), 5)), []
     while got and len(out) < many:
@@ -188,8 +190,11 @@ def write(wall, name, cams, pairs, folder):
     print(name, len(views), 'views', len(pairs), 'pairs', round(sum(p['L']['w'] * p['L']['h'] for _, p in pairs) / 1e6), 'Mpx', [round(p['angle']) for _, p in pairs], flush=True)
 
 
-def pano(name, steps=((2, 0), (4, 0), (2, 1), (3, 1)), folder='pack-pano', skip=True):
+def pano(name, steps=((2, 0), (4, 0), (2, 1), (3, 1)), folder='pack-pano', skip=False):
+    import mvs
     wall, cams = cut.Wall(name), panoramas()
+    if folder != 'pack-settle':
+        cams = {i: c for i, c in mvs.settled(name, cams).items() if getattr(c, 'moved', False)}
     reach = {i: (c.c - wall.o) @ wall.along for i, c in cams.items()}
     ids = sorted((i for i, s in reach.items() if -15 < s < wall.width + 15), key=reach.get)
     done = cut.PACK / name / 'index.json'
@@ -203,9 +208,11 @@ def pano(name, steps=((2, 0), (4, 0), (2, 1), (3, 1)), folder='pack-pano', skip=
     write(wall, name, cams, pairs, volume.BIG / folder)
 
 
-def others(name, many=26, file=None):
+def others(name, many=18):
+    import mvs
     wall = cut.Wall(name)
-    cams, pairs = choose(wall, more(file), many)
+    cams = {i: c for i, c in mvs.settled(name, panoramas() | more()).items() if getattr(c, 'moved', False)}
+    cams, pairs = choose(wall, cams, many)
     write(wall, name, cams, [('2day', p) for p in pairs], volume.BIG / 'pack-more')
 
 

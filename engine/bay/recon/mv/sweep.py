@@ -22,7 +22,6 @@ import world
 STEP = .04          # metres between planes that face the street; others grow with how steeply they are seen
 SIDE = 4            # half a window, pixels
 PIXELS = 7e5
-POOR = set()        # views whose sweeps disagree with the settled drive
 cv2.setNumThreads(int(os.environ.get('OMP_NUM_THREADS', 4)))
 
 
@@ -115,7 +114,7 @@ def main(which, name, only=()):
     if which == 'all':
         cams |= mvs.settled(name, pairs.more())
     mid = wall.o + wall.along * wall.width / 2
-    cams = {i: c for i, c in cams.items() if np.hypot(*(c.c - mid)[[0, 2]]) < 36 + wall.width / 2 and (c.K is not None or getattr(c, 'moved', False))}
+    cams = {i: c for i, c in cams.items() if np.hypot(*(c.c - mid)[[0, 2]]) < 36 + wall.width / 2 and getattr(c, 'moved', False)}
     tiles = []
     for c in cams.values():
         t = mvs.crop(wall, c) if (c.c - wall.o) @ wall.out > 2 else None
@@ -158,9 +157,10 @@ def load(which, name, least=.72, patch=60):
     """The answers as fusion.Picture. Each has a second, shared witness: a pixel needed two other views to look alike."""
     wall, out = cut.Wall(name), volume.BIG / f'sweep-{which}' / name
     tiles = json.loads((out / 'index.json').read_text())
+    fits = json.loads((volume.OUT / f'moves/bundle-{name}.json').read_text())
     got = []
     for t in tiles:
-        if not (out / f"{t['view']}.npz").exists() or t['view'] in POOR:
+        if not (out / f"{t['view']}.npz").exists() or t['view'] not in fits:
             continue
         volume.allowed([t['view']])
         with np.load(out / f"{t['view']}.npz") as f:

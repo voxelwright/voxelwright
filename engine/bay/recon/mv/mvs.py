@@ -93,13 +93,13 @@ def sources(tiles, k):
     return [j for s, j in sorted(score, reverse=True)[:SOURCES] if s > .03]
 
 
-def main(which, name, files=()):
+def main(which, name):
     wall = cut.Wall(name)
     cams = settled(name, pairs.panoramas())
     if which == 'all':
         cams |= settled(name, pairs.more())
     mid = wall.o + wall.along * wall.width / 2
-    cams = {i: c for i, c in cams.items() if np.hypot(*(c.c - mid)[[0, 2]]) < 36 + wall.width / 2}
+    cams = {i: c for i, c in cams.items() if np.hypot(*(c.c - mid)[[0, 2]]) < 36 + wall.width / 2 and getattr(c, 'moved', False)}
     tiles = [t for c in cams.values() if (c.c - wall.o) @ wall.out > 2 and (t := crop(wall, c))]
     for t in tiles:
         t['o'] = wall.o
@@ -141,6 +141,7 @@ def load(which, name, folder=None):
         volume.allowed([t['view']])
         z = np.load(f)['z'].astype(np.float32)
         clear = cv2.imread(str(out / f"images/{t['view']}.png"), 0) > 0
+        clear &= ~fusion.masked(f"mvs/{name}/images/{t['view']}.png", clear.shape)
         rgb = volume.photograph(out / f"images/{t['view']}.jpg")[..., ::-1]
         z = np.where((z > .5) & clear, z, np.nan)
         got.append(fusion.Picture((t['view'],), wall.o + np.array(t['centre']), t['axes'], t['f'], t['w'] / 2, t['h'] / 2, z, rgb, t['f'] * 6.))

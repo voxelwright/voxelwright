@@ -11,15 +11,20 @@ import cv2
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.sparse import coo_matrix
+from scipy.spatial import cKDTree
 
 import volume
 import cut
+import fuse
 import fusion
+import measure
 import mvs
 import pairs
 import settle
+import split
 import world
 
+TIE = .04       # metres a place may stand off the survey's surface
 HOLD = {True: np.r_[.05, .03, .05, .004, .004, .004], False: np.r_[.4, .3, .4, .02, .02, .02]}      # metres, radians: the drive, other days
 
 
@@ -29,13 +34,13 @@ def project(t, c, axes, X, m):
 
 
 def turn(r):
-    """Matrices of small turns, the transpose of world.rotation, many at once."""
+    """world.rotation, many at once."""
     a = np.linalg.norm(r, axis=1)[:, None, None] + 1e-12
     k = np.zeros((len(r), 3, 3))
     k[:, 0, 1], k[:, 0, 2], k[:, 1, 2] = -r[:, 2], r[:, 1], -r[:, 0]
     k -= k.transpose(0, 2, 1)
     k = k / a
-    return (np.eye(3) + np.sin(a) * k + (1 - np.cos(a)) * k @ k).transpose(0, 2, 1)
+    return np.eye(3) + np.sin(a) * k + (1 - np.cos(a)) * k @ k
 
 
 def meet(c1, d1, c2, d2):
@@ -45,6 +50,26 @@ def meet(c1, d1, c2, d2):
     den = np.maximum(a * c - b * b, 1e-9)
     s, t = (b * e - c * d) / den, (a * e - b * d) / den
     return (c1 + s[:, None] * d1 + c2 + t[:, None] * d2) / 2, s, t
+
+
+def survey(wall, X):
+    """Where the learning half of the lidar puts each place: the way its wall faces and how far along that the surface lies.
+
+    Only where three returns close by agree on one surface; NaN elsewhere. Every storey and bay is asked at its own depth."""
+    _, strip, along, y, out = measure.near(wall, split.halves()[0])
+    j, a, h, d = fuse.locate(wall.strips, X + wall.o)
+    tree = cKDTree(np.c_[strip * 100, along, y])
+    far, who = tree.query(np.c_[j * 100, a, h], k=3, distance_upper_bound=.5)
+    ok = (j >= 0) & np.isfinite(far).all(1)
+    near = np.where(ok[:, None], out[np.where(ok[:, None], who, 0)], np.nan)
+    ok &= np.ptp(near, axis=1) < .08
+    at = np.where(ok, np.median(near, 1), np.nan)
+    at[abs(d - at) > .2] = np.nan
+    face = np.zeros((len(X), 3))
+    for k in (0, 2):
+        step = np.eye(3)[k] * .005
+        face[:, k] = (fuse.locate(wall.strips, X + wall.o + step)[3] - fuse.locate(wall.strips, X + wall.o - step)[3]) / .01
+    return face, at - d + (face * X).sum(1)
 
 
 def main(name, which='pano'):
@@ -90,7 +115,10 @@ def main(name, which='pano'):
             # what most of the remaining marks say with a fundamental matrix of their own clears chance matches
             if ok.sum() < 12:
                 continue
-            F, good = cv2.findFundamentalMat(a['k'][q[ok, 0]], b['k'][q[ok, 1]], cv2.USAC_MAGSAC, 2.5, .999, 5000)
+            try:
+                F, good = cv2.findFundamentalMat(a['k'][q[ok, 0]], b['k'][q[ok, 1]], cv2.USAC_MAGSAC, 2.5, .999, 5000)
+            except cv2.error:       # no model at all: the marks are chance
+                continue
             if F is None or good.sum() < 12:
                 continue
             for (x, y), P in zip(q[ok][good[:, 0] > 0], X[ok][good[:, 0] > 0]):
@@ -118,6 +146,9 @@ def main(name, which='pano'):
 
     def solve(use, m0, X0):
         ids = np.unique(pt[use])
+        face, at_ = survey(wall, X0[ids])
+        tie = np.flatnonzero(np.isfinite(at_) & (abs(np.linalg.norm(face, axis=1) - 1) < .05))
+        face, stands = face[tie], at_[tie]
         at = np.searchsorted(ids, pt[use])
         ci, pi = cam[use], px[use]
 
@@ -126,15 +157,21 @@ def main(name, which='pano'):
             e = (project(info[ci], C[ci], A[ci], X[at], m[ci]) - pi) / sharp[ci][:, None]
             g = np.hypot(*e.T) / 1.5
             e = e / 1.5 * np.sqrt(np.log1p(g ** 2) / np.maximum(g ** 2, 1e-12))[:, None]
-            return np.r_[e.ravel(), v[:6 * n] * 3]
+            off = ((face * X[tie]).sum(1) - stands) / TIE
+            off = np.sign(off) * np.sqrt(np.log1p(off ** 2)) * 2
+            return np.r_[e.ravel(), v[:6 * n] * 3, off]
         k = len(ci)
         row = np.repeat(np.arange(2 * k), 9)
         col = np.concatenate([np.repeat(6 * ci, 2)[:, None] + np.arange(6), 6 * n + np.repeat(3 * at, 2)[:, None] + np.arange(3)], 1).ravel()
         row, col = np.r_[row, 2 * k + np.arange(6 * n)], np.r_[col, np.arange(6 * n)]
-        S = coo_matrix((np.ones(len(row)), (row, col)), (2 * k + 6 * n, 6 * n + 3 * len(ids)))
+        r = len(tie)
+        row, col = np.r_[row, 2 * k + 6 * n + np.repeat(np.arange(r), 3)], np.r_[col, (6 * n + 3 * tie[:, None] + np.arange(3)).ravel()]
+        S = coo_matrix((np.ones(len(row)), (row, col)), (2 * k + 6 * n + r, 6 * n + 3 * len(ids)))
         got = least_squares(cost, np.r_[(m0 / hold).ravel(), X0[ids].ravel()], jac_sparsity=S, method='trf', x_scale='jac', max_nfev=25)
         X = X0.copy()
         X[ids] = got.x[6 * n:].reshape(-1, 3)
+        e = ((face * X[ids][tie]).sum(1) - stands) * 100
+        print(f'  {r} places tied to the survey, lean {np.median(e):.1f} cm, half within {np.median(abs(e)):.1f} cm')
         return got.x[:6 * n].reshape(n, 6) * hold, X
 
     def miss(m, X):
@@ -180,6 +217,17 @@ def main(name, which='pano'):
             turned = raw[t['view']].R.T @ c.R @ world.rotation(m[k, 3:])
             out[t['view']] = np.r_[c.c + m[k, :3] - raw[t['view']].c, cv2.Rodrigues(turned)[0][:, 0]].tolist()
     (volume.OUT / f'moves/bundle-{name}.json').write_text(json.dumps(out, indent=1))
+    # what was saved must show the same marks in the same places as what was solved
+    saved, fitted, again = mvs.settled(name, raw), miss(m, X), np.full(len(cam), np.nan)
+    for k, t in enumerate(tiles):
+        if t['view'] in out:
+            c, q = saved[t['view']], cam == k
+            # the crop's own turn away from the photograph it was cut from stays the same
+            d = (X[pt[q]] + wall.o - c.c) @ (A[k] @ cams[t['view']].R.T @ c.R).T
+            again[q] = np.hypot(*(t['f'] * d[:, :2] / d[:, 2:] + [t['w'] / 2, t['h'] / 2] - px[q]).T) / sharp[k]
+    q = np.isfinite(again) & use
+    if abs(again[q] - fitted[q]).max() > .05:
+        raise AssertionError(f'the saved cameras are not the solved ones: {abs(again[q] - fitted[q]).max():.1f} px apart')
 
 
 if __name__ == '__main__':

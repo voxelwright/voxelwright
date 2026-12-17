@@ -5,7 +5,12 @@
 A return is compared with the outermost cell of the volume in the same 10 cm of wall (`cells`), and with the middle of that
 cell's points (`points`). `of` is the share of returns with any answer. `exp1` is the flattened stereo on the same returns
 where both answer. `any` is the nearest cell to the return in space: it says whether a surface stands there at all, and it
-flatters, because it may pick among several."""
+flatters, because it may pick among several.
+
+Two more lines a run, because the paired score leaves out places with no answer and the outermost cell hides the others:
+`covers` is the share of returns with a cell within 10 and within 20 cm in space, an unanswered place counting as a miss;
+`in front` is the share of the volume's cells, where a return stands in the same 30 cm of wall, that stand more than 30 cm nearer the
+street than every such return: false surface, or a thing the survey never met."""
 import sys
 
 import numpy as np
@@ -17,6 +22,8 @@ import fuse
 import measure
 import split
 import fronts
+
+STOREY = 4.     # metres: the shops
 
 
 def outermost(v, wall, least):
@@ -42,7 +49,10 @@ def main(name, runs, least=0.):
     wall = cut.Wall(name)
     p, strip, along, y, truth = measure.near(wall, split.halves()[1])
     kind, stands = measure.kinds(name, p), fronts.sheet(p)
-    groups = {'wall': (kind == 0) & stands, 'openings': kind == 2, 'cornices and ledges': kind == 1, 'all': kind >= 0}
+    low = p[:, 1] - wall.o[1] < STOREY
+    groups = {'wall': (kind == 0) & stands, 'openings': kind == 2, 'cornices and ledges': kind == 1, 'all': kind >= 0,
+              'shopfront storey': (kind >= 0) & low, 'above it': (kind >= 0) & ~low}
+    tree = cKDTree(np.c_[strip * 100, along, y])
     with np.load(split.OUT / f'stacks/stereo+fit-{name}.npz') as f:
         old = measure.read(wall, [np.rint(fuse.middle(f[f's{j}'].astype(float)) * 10) / 10 for j in range(len(wall.strips))], strip, along, y)
     show = lambda e: '{n:4d} {median:>5}/{p90:<5} {within10:<4}'.format(**{'median': '-', 'p90': '-', 'within10': '-', **measure.say(e)})
@@ -54,7 +64,14 @@ def main(name, runs, least=0.):
         both = np.isfinite(a) & np.isfinite(old)
         print(f'== {name} {run} least {least}: median/p90 cm, share within 10')
         for g, q in groups.items():
-            print(f'  {g:20s} of {np.isfinite(a[q]).mean():.2f} (exp1 {np.isfinite(old[q]).mean():.2f})  cells {show((a - truth)[q])}  points {show((b - truth)[q])} | both: cells {show((a - truth)[q & both])}  exp1 {show((old - truth)[q & both])} | any {show(near[q])}')
+            print(f'  {g:20s} of {np.isfinite(a[q]).mean():.2f} (exp1 {np.isfinite(old[q]).mean():.2f})  cells {show((a - truth)[q])}  points {show((b - truth)[q])} | both: cells {show((a - truth)[q & both])}  exp1 {show((old - truth)[q & both])} | any {show(near[q])} covers {(near[q] < .1).mean():.2f} {(near[q] < .2).mean():.2f}')
+        at = v['at'][(v['sure'] >= least) & (v['state'] == volume.STATE['seen'])]
+        c = fuse.locate(wall.strips, at)
+        met = tree.query_ball_point(np.c_[c[0] * 100, c[1], c[2]], .15)
+        met = [(i, max(truth[m])) for i, m in enumerate(met) if c[0][i] >= 0 and m]
+        i, far = np.array([m[0] for m in met]), np.array([m[1] for m in met])
+        front, foot = c[3][i] - far > .3, at[i, 1] - wall.o[1] < STOREY
+        print(f'  in front: {front.mean():.3f} of {len(i)} cells beside a return; shopfront storey {front[foot].mean():.3f}, above it {front[~foot].mean():.3f}')
 
 
 if __name__ == '__main__':

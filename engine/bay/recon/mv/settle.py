@@ -1,6 +1,7 @@
 """Brings cameras onto the depth that stands, so that photographs of other days can be matched cell for cell.
 
     settle.py pano ID                # the 2023 cameras on the learning half of the lidar: OUT/moves/pano-ID.json
+    settle.py rest ID pano|all       # after bundle.py and the GPU's stereo: what is still left over
     settle.py ID [cameras.json]      # photographs of other days: OUT/moves/ID.json, metres and radians each camera moves by
 
 The 2023 cameras were settled on the learning half of the lidar. Marks found both in a new photograph and in one of those have a place
@@ -132,5 +133,33 @@ def drive(name):
     (volume.OUT / f'moves/pano-{name}.json').write_text(json.dumps(dict(zip(index['views'], move.tolist())), indent=1))
 
 
+def rest(name, run):
+    """What bundle.py's cameras still miss by, found the same way from the GPU's shifts: OUT/moves/pack-RUN-ID.json."""
+    import fuse
+    import measure
+    import split
+    got, views = [], []
+    for which in ('pano', 'more')[:1 if run == 'pano' else 2]:
+        folder = volume.BIG / f'pack-{which}' / name
+        index = json.loads((folder / 'index.json').read_text())
+        views += volume.allowed(index['views'])
+        for p in index['pair']:
+            files = [volume.BIG / f'out-{which}' / name / f"{p['name']}-{s}.npz" for s in 'LR']
+            if not files[1].exists():
+                continue
+            L, R = (np.load(f)['shift'] for f in files)
+            x = np.arange(L.shape[1])
+            back = np.take_along_axis(R, np.clip(np.rint(x - L), 0, L.shape[1] - 1).astype(int), 1)
+            fb = p['L']['f'] * p['base']
+            good = (abs(back - L) < np.maximum(1, fusion.TWICE * (np.maximum(L, 0) + fb / p['zero']) ** 2 / fb)) & (L > fusion.EDGE)
+            got.append((p, np.where(good, (L + back) / 2, -999)))
+    wall, views = cut.Wall(name), sorted(set(views))
+    move = fuse.settle(got, measure.near(wall, split.halves()[0])[0] - wall.o, views)
+    (volume.OUT / f'moves/pack-{run}-{name}.json').write_text(json.dumps(dict(zip(views, move.tolist())), indent=1))
+
+
 if __name__ == '__main__':
-    drive(sys.argv[2]) if sys.argv[1] == 'pano' else main(*sys.argv[1:3])
+    if sys.argv[1] == 'rest':
+        rest(*sys.argv[2:4])
+    else:
+        drive(sys.argv[2]) if sys.argv[1] == 'pano' else main(*sys.argv[1:3])

@@ -7,6 +7,7 @@ plaster in its own colour. Colours are as lit in October 2023, brought up by one
 import sys
 
 import numpy as np
+from scipy import ndimage
 
 import volume
 import build
@@ -14,10 +15,21 @@ from answer_cells import packed
 from sheets import KINDS
 
 SURE = .4
+SPECK = 12      # cells: a loose group smaller than this is noise
+
+
+def together(cell):
+    """How many cells hang together with each (corners count)."""
+    lo = cell.min(0)
+    grid = np.zeros(cell.max(0) - lo + 1, bool)
+    grid[tuple((cell - lo).T)] = True
+    group = ndimage.label(grid, np.ones((3, 3, 3)))[0][tuple((cell - lo).T)]
+    return np.bincount(group)[group]
 
 
 def given(v, least=SURE):
     q = (v['sure'] >= least) & (v['kind'] != KINDS.index('not the building'))
+    q[np.flatnonzero(q)[together(v['cell'][q]) < SPECK]] = False
     cell, colour, kind, state = v['cell'][q], v['colour'][q].astype(float), v['kind'][q].copy(), v['state'][q]
     known = np.isfinite(colour).all(1)
     colour = colour * .75 / np.percentile(colour[known] @ [.2126, .7152, .0722], 95)

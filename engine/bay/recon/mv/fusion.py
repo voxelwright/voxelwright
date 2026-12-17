@@ -2,7 +2,11 @@
 
     fusion.py ID [RUN]      # writes OUT/RUN/ID.npz
 
-RUN is `stereo` (the stereo model alone), `pano` (with swept planes, the 2023 drive only) or `all` (with photographs of other days).
+RUN says which depth goes in:
+    stereo    exp1's pairs and cameras, so the same depth as the flattened route
+    pano      new pairs of the 2023 drive alone (pairs.py pano), longer baselines and the ground floor apart
+    all       the same with pairs of other days' photographs (pairs.py more)
+    mvs       patch matching over all photographs alone (mvs.py); all+mvs puts everything in
 
 Every depth sample is looked up in every other depth picture. Those that put something at the same place move the point
 to their common middle; those that see further through the place count against it. A thing is kept for how many cameras
@@ -20,6 +24,7 @@ import split
 import world
 
 NEAR, PAST = .08, .25       # metres: the same thing, and surely seen through
+TWICE = .1     # metres the left and the right answer of a pair may differ by
 EDGE = 4.       # pixels of shift nearer to the matcher's far limit than this are no answer
 BEFORE, BEHIND = 3., 3.     # metres out of and into the main line
 
@@ -52,51 +57,107 @@ class Picture:
         return z, np.where(on, np.where(on, v, 0) * self.z.shape[1] + np.where(on, u, 0), -1).astype(np.int64)
 
 
+def turned(p, side, d, other, A, B, good, rgb, o, level=False):
+    """One way round of a matched pair as a depth picture at every second pixel. A and B are the small moves of its two cameras."""
+    mine, yours = p[side], p['R' if side == 'L' else 'L']
+    turn, axes = np.array(mine['axes']) @ world.rotation(A[3:]), np.array(yours['axes']) @ world.rotation(B[3:])
+    x = np.arange(d.shape[1])
+    to = x + (-d if side == 'L' else d)
+    at = np.rint(np.clip(to, 0, d.shape[1] - 1)).astype(int)
+    back = np.take_along_axis(other, at, 1)
+    allow = fuse.SAME
+    if level:       # with a long baseline a pixel is little depth: the two answers may differ by what TWICE metres come to
+        fb = mine['f'] * p['base']
+        allow = np.maximum(fuse.SAME, TWICE * (np.maximum(d, 0) + fb / p['zero']) ** 2 / fb)
+    good = good & (abs(back - d) < allow) & (to >= 0) & (to < d.shape[1])
+    if level:
+        d = (d + back) / 2
+        to = x + (-d if side == 'L' else d)
+    ray = fuse.rays({**mine, 'axes': turn}, 2)
+    u = (to[::2, ::2] + .5 - yours['cx']) / yours['f']
+    across = np.cross(u[..., None] * axes[0] + axes[2], axes[1])
+    c, e = np.array(mine['centre']) + A[:3], np.array(yours['centre']) + B[:3]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        z = (across @ (e - c)) / (across * ray).sum(-1)
+    # the matcher cannot answer less than no shift, which lies behind the wall: sky piles up there
+    z = np.where(good[::2, ::2] & (d[::2, ::2] > EDGE) & (z > 1) & (z < 60), z, np.nan)
+    return Picture((mine['view'], yours['view']), o + c, turn, mine['f'] / 2, mine['cx'] / 2 + .25, mine['cy'] / 2 + .25, z, rgb, mine['f'] * p['base'])
+
+
 def stereo(name, run='stereo'):
-    """exp1's WAFT-Stereo pairs as depth pictures, at every second pixel, with its settled cameras."""
+    """exp1's WAFT-Stereo pairs as depth pictures, with exp1's settled cameras: the same depth the flattened route had."""
     folder = cut.PACK / name
     index = json.loads((folder / 'index.json').read_text())
     ids = volume.allowed(index['views'])
     move, o = np.load(split.OUT / f'stacks/move-{run}-{name}.npy'), np.array(index['origin'])
-    better = volume.OUT / f'moves/bundle-{name}.json'
-    if better.exists():
-        better = json.loads(better.read_text())
-        move = np.array([better.get(i, np.full(6, np.nan)) for i in ids])       # a camera the bundle refused is left out below
     got = []
     for p in index['pair']:
         files = [split.OUT / 'out' / run / name / f"{p['name']}-{s}.npz" for s in 'LR']
-        if not files[1].exists() or np.isnan([move[ids.index(p[s]['view'])] for s in 'LR']).any():
+        if not files[1].exists():
             continue
         L, R = (np.load(f)['shift'] for f in files)
-        x = np.arange(L.shape[1])
-        for side, d, other, sign in (('L', L, R, -1), ('R', R, L, 1)):
-            to = x + sign * d
-            at = np.rint(np.clip(to, 0, L.shape[1] - 1)).astype(int)
-            good = (abs(np.take_along_axis(other, at, 1) - d) < fuse.SAME) & (to >= 0) & (to < L.shape[1])
-            mine, yours = p[side], p['R' if side == 'L' else 'L']
-            A, B = (move[ids.index(v['view'])] for v in (mine, yours))
-            turn = np.array(mine['axes']) @ world.rotation(A[3:])
-            axes = np.array(yours['axes']) @ world.rotation(B[3:])
-            ray = fuse.rays({**mine, 'axes': turn}, 2)
-            u = (to[::2, ::2] + .5 - yours['cx']) / yours['f']
-            across = np.cross(u[..., None] * axes[0] + axes[2], axes[1])
-            c, e = np.array(mine['centre']) + A[:3], np.array(yours['centre']) + B[:3]
-            with np.errstate(divide='ignore', invalid='ignore'):
-                z = (across @ (e - c)) / (across * ray).sum(-1)
-            # the matcher cannot answer less than no shift, which lies `cut.BEHIND` behind the wall: sky piles up there
-            z = np.where(good[::2, ::2] & (d[::2, ::2] > EDGE) & (z > 1) & (z < 60), z, np.nan)
+        A, B = (move[ids.index(p[s]['view'])] for s in 'LR')
+        for side, d, other, a, b in (('L', L, R, A, B), ('R', R, L, B, A)):
             rgb = volume.photograph(folder / 'pair' / f"{p['name']}-{side}.jpg")[::2, ::2, ::-1]
-            got.append(Picture((mine['view'], yours['view']), o + c, turn, mine['f'] / 2, mine['cx'] / 2 + .25, mine['cy'] / 2 + .25, z, rgb, mine['f'] * p['base']))
+            got.append(turned(p, side, d, other, a, b, np.ones(d.shape, bool), rgb, o))
+    return got
+
+
+def masked(path, shape):
+    """Where gpu_masks.py saw a tree, a person, a car or the sky in a picture, grown a little: depth there is not the building's."""
+    f = volume.BIG / 'masks' / path
+    if not f.exists():
+        return np.zeros(shape, bool)
+    return cv2.dilate(cv2.imread(str(f), 0), np.ones((9, 9), np.uint8)) > 0
+
+
+def pack(name, which, run):
+    """WAFT-Stereo over the pairs of pairs.py (`pano` or `more`), whose cameras are already the settled ones."""
+    import pairs
+    folder = volume.BIG / f'pack-{which}' / name
+    if not (folder / 'index.json').exists():
+        return []
+    index = json.loads((folder / 'index.json').read_text())
+    ids, o = volume.allowed(index['views']), np.array(index['origin'])
+    f = volume.OUT / f'moves/pack-{run}-{name}.json'      # what settle.py found to be left over for this set of pictures
+    move = json.loads(f.read_text()) if f.exists() else {}
+    cams, photos, got = pairs.panoramas() | pairs.more(), {}, []
+    for p in index['pair']:
+        files = [volume.BIG / f'out-{which}' / name / f"{p['name']}-{s}.npz" for s in 'LR']
+        if not files[1].exists():
+            continue
+        L, R = (np.load(f)['shift'] for f in files)
+        A, B = (np.array(move.get(p[s]['view'], [0] * 6)) for s in 'LR')
+        for side, d, other, a, b in (('L', L, R, A, B), ('R', R, L, B, A)):
+            m = p[side]
+            assert m['view'] in ids
+            clear = cv2.imread(str(folder / 'pair' / f"{p['name']}-{side}.png"), 0) > 0
+            clear &= ~masked(f"pack-{which}/{name}/pair/{p['name']}-{side}.png", clear.shape)
+            c = cams[m['view']]
+            if c.i not in photos:
+                photos[c.i] = volume.photograph(c.path)
+            rays = cut.pinhole(c.c, np.array(m['axes']), m['f'] / 2, m['w'] // 2, m['h'] // 2, m['cx'] / 2, m['cy'] / 2)
+            rgb = c.cut(rays, m['f'] / 2, photos[c.i])[0][..., ::-1]       # the pair itself was cut at an exposure of its own
+            q = turned(p, side, d, other, a, b, clear, rgb, o, True)
+            q.now = c.day == pairs.NOW
+            got.append(q)
     return got
 
 
 def known(name, run):
-    """Every depth picture a run may use."""
-    import sweep
-    got = stereo(name) if (split.OUT / 'out/stereo' / name).exists() else []
-    for which in {'stereo': (), 'pano': ('pano',), 'all': ('pano', 'all')}[run]:
-        if (volume.BIG / f'sweep-{which}' / name / 'index.json').exists():
-            got += sweep.load(which, name)
+    """Every depth picture a run may use. The E01 and W03 pairs of exp1 are in `stereo` only: the new pairs of the same drive replace them."""
+    import mvs
+    if run == 'stereo':
+        return stereo(name)
+    if run == 'more':
+        return pack(name, 'more', 'all')
+    if run == 'mvs':
+        return mvs.load('all', name)
+    got = pack(name, 'pano', 'pano' if run == 'pano' else 'all')
+    if run != 'pano':
+        got += pack(name, 'more', 'all')
+    if run == 'all+mvs':
+        got += mvs.load('all', name)
     return got
 
 

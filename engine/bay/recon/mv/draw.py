@@ -137,6 +137,14 @@ def write(path, img):
     cv2.imwrite(str(path), img[..., ::-1])
 
 
+def close(name, run, tag, along, up, reach, side, above, way='colour', least=.4, span=5.):
+    """One part close by: `along` and `up` metres on the front, seen from `reach` metres out, `side` along and `above` up from it."""
+    v, wall = volume.load(volume.OUT / run / f'{name}.npz'), cut.Wall(name)
+    at = wall.o + along * wall.along + np.array([0, up, 0]) + .5 * wall.out
+    c = at + reach * wall.out + side * wall.along + np.array([0, above, 0])
+    write(volume.OUT / f'pics/{run}-{name}-close-{tag}-{way}.png', label(picture(v, aim(c, at, 1000, 800, 800 * np.linalg.norm(c - at) / span), way, least), f'{name} {run} {tag}'))
+
+
 if __name__ == '__main__':
     name, run = sys.argv[1:3]
     least = float((sys.argv[3:] or [0])[0])
