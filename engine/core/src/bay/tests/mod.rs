@@ -76,6 +76,63 @@ fn pack() -> Vec<u8> {
     b
 }
 
+/// A landmark's coarse cells lie over its fine ones (#1867): a coarse column is named by its middle, and adding half a
+/// cell to that again read the next cell, so every landmark stood a coarse cell too far west and north at every level.
+#[test]
+fn a_landmark_stands_in_one_place_at_every_level() {
+    use crate::landmarks::{self as l, LandmarkBrick, LandmarkPack, LandmarkVolume};
+    const AT: [i32; 3] = [64, 320, 64];
+    let steel = kind(STEEL, 5);
+    // A wall askew to the grid, one cell thick, with a ledge.
+    let wall = |x: i32, y: i32, z: i32| (0..40).contains(&y) && (3..45).contains(&z) && (x == 11 + z / 5 || y == 21 && x == 9 + z / 5);
+    let volume = |step: i32| {
+        let mut bricks = std::collections::BTreeMap::new();
+        for (x, y, z) in (0..48).flat_map(|x| (0..48).flat_map(move |y| (0..48).map(move |z| (x, y, z)))).filter(|&(x, y, z)| wall(x, y, z)) {
+            let [a, b, c] = [x / step, y / step, z / step];
+            bricks.entry([a / 4, b / 4, c / 4]).or_insert([0; 64])[LandmarkBrick::bit_index(a as usize, b as usize, c as usize)] = steel;
+        }
+        LandmarkVolume::from_bricks(step as u16, bricks)
+    };
+    reset();
+    landmarks(true);
+    let made = LandmarkPack {
+        id: 10001, flags: 0, reach: [0., 0., 0., 4.8, 4.8, 4.8], night: [0.; 12], volumes: [1, 2, 4, 8].map(volume).into(),
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], walls: vec![],
+    };
+    assert_eq!(l::load(&made.encode_lnd1()), 1);
+    assert_eq!(hero(10001, AT[0], AT[2], AT[1], 0), 1);
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+    assert_eq!(load(), 1);
+    let mut s = Scratch::new();
+    for lod in 0..4 {
+        let size = 1 << lod;
+        // Both ways the world reads a column: a sector made whole, and one column at a time.
+        let low = AT.map(|v| (v >> lod).div_euclid(64) * 64);
+        s.start(low[0] / 64, low[1] / 64, low[2] / 64, lod);
+        make_base(&mut s);
+        STATE.with(|st| state_with_ref(&st.packs, |packs| {
+            let mut solid = 0;
+            // One coarse cell round the landmark too, as far as this sector goes: where a shifted one would stand.
+            for cell in (-1..48 / size + 1).flat_map(|a| (-1..48 / size + 1).flat_map(move |b| (0..48 / size).map(move |c| [a, c, b]))) {
+                let from = cell.map(|v| v * size);
+                let want = (0..size).any(|i| (0..size).any(|j| (0..size).any(|k| wall(from[0] + i, from[1] + j, from[2] + k))));
+                let [x, y, z] = [0, 1, 2].map(|i| AT[i] + from[i]);
+                let c = column(packs, x + size / 2, z + size / 2, size);
+                assert_eq!(kind_at(&c, x, y, z, size) == steel, want, "level {lod}, column at {cell:?}");
+                let [i, j, k] = [x, y, z].map(|v| v >> lod);
+                let (i, j, k) = (i - s.low[0], j - s.low[1], k - s.low[2]);
+                if [i, j, k].iter().all(|v| (0..64).contains(v)) {
+                    assert_eq!(s.cells[at(i as usize, j as usize, k as usize)] == steel, want, "level {lod}, sector at {cell:?}");
+                    solid += i32::from(want);
+                }
+            }
+            assert!(solid > 20, "level {lod}: {solid} cells seen in the sector");
+        }));
+    }
+    l::drop_pack(10001);
+    reset();
+}
+
 #[test]
 fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
     use crate::landmarks::{self as l, Grid2D, LandmarkPack, LandmarkVolume};
