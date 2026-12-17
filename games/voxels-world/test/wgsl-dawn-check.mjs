@@ -225,6 +225,11 @@ try {
       probe('U-turn', x - 1, 0); probe('divider', x + 40, 1); probe('gap at joint', x + 40, 0)
       seg(x, 0, x + 20, 0, style(S.repair, 8))
       probe('renewed', x + 10, 1)
+      // At a grazing angle this pixel reaches a crossing 26 cells away. The
+      // next 3.2 m bin excludes it, but the surrounding coarse square has it.
+      const edge = Math.ceil((X + heap + 2048 + 500) / 256) * 256 + 64 - X
+      seg(edge - 26, -40, edge - 26, 40, S.crossLines)
+      probe('glancing crossing', edge + 0.2, 0, { across: 1.2, tall: 4, run: 160 })
       // Equal rainfall on bare tarmac, a white stop, and the two coatings.
       for (const name of ['red', 'green', 'stop', 'bare', 'boundary', 'inside cycle lane']) {
         const p = [...probes[names.get(name)]]
@@ -293,6 +298,7 @@ try {
       const bare = read('bare'), must = (ok, what) => { if (!ok) errors.push(what) }
       const isBare = (name) => { const r = read(name); return r.rgb.every((c) => Math.abs(c - 0.13) < 1e-5) && r.lens === 0 && r.beads === 0 }
       must(out.every(Number.isFinite), 'a probe is not a number')
+      must(read('glancing crossing').beads > 0.01, 'wide footprint loses the crossing across a fine bin edge')
       must(isBare('bare') && bare.lift === 1 && bare.gloss === 0, 'unmarked road is changed')
       if (fast) {
         must(isBare('repair'), 'Min should skip procedural tar and repair shading')

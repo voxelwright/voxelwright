@@ -1061,7 +1061,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (st.world.options.surveyedWalls && planes.length <= WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes)
     },
     marks(bytes, onFinish) {
-      const words = marksGrid(bytes, onFinish)
+      const words = marksGrid(bytes, onFinish, !st.isPhone)
       if (!words) return -1
       const count = words.length > 8 ? words[7] : 0
       st.marksBuffer.destroy()

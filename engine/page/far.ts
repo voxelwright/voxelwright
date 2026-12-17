@@ -1217,7 +1217,7 @@ export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld:
 /** Inner CPU culling reach in cells matching the shader's full `ditherReach` cross-fade band (#1657). */
 export const farCutReach = (rawCutReach: number): number => Math.max(0, rawCutReach - farHandoverHalfBand(rawCutReach))
 
-export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
+export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; minFaceMetres?: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
 /** The calls the loop makes on a render pass. */
 export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
 
@@ -1271,7 +1271,7 @@ export class FarDraws {
   private nCount = new Int32Array(16)
   /** What the list was made from. */
   private made = false
-  private key = new Float64Array(20)
+  private key = new Float64Array(21)
   private keyNeon = new Float64Array(0)
   private keyEdits = new Float64Array(0)
   private bands: (FarDrawHeld | null)[] = []
@@ -1360,6 +1360,8 @@ export class FarDraws {
     this.bandN = bandN
     this.drawn = drawn
     const key = this.key
+    const minFace = v.minFaceMetres ?? 0
+    if (key[20] !== minFace) { same = false; key[20] = minFace }
     if (key[0] !== ex || key[1] !== ey || key[2] !== ez || key[3] !== cutReach || key[4] !== v.inv10Focal || key[5] !== (exact ? 1 : 0) || key[6] !== furthCells || key[19] !== opaqueReach) {
       same = false
       key[0] = ex; key[1] = ey; key[2] = ez; key[3] = cutReach; key[4] = v.inv10Focal; key[5] = exact ? 1 : 0; key[6] = furthCells; key[19] = opaqueReach
@@ -1457,7 +1459,7 @@ export class FarDraws {
         const dy = ey < lo1 ? lo1 - ey : ey > hi1 ? ey - hi1 : 0
         const dz = ez < lo2 ? lo2 - ez : ez > hi2 ? ez - hi2 : 0
         const dMin = Math.hypot(dx, dy, dz)
-        const least = dMin * inv10Focal
+        const least = Math.max(dMin * inv10Focal, v.minFaceMetres ?? 0)
         let k = -1
         if (!f.hero[si]) for (let li = 0; li < L; li++) if (lods[li] <= least) { k = li; break }
         const secNeon = tileNeon && hits(box, o, neonBoxes, neonCount)
@@ -2552,6 +2554,12 @@ export async function far(
     }
     const dv = drawView
     dv.ex = ex; dv.ey = ey; dv.ez = ez; dv.cutReach = cutReach; dv.inv10Focal = self.detail / (10 * focal); dv.exact = exact; dv.furthCells = furthCells; dv.neonCount = neonCount
+    // A 500 m section can contain the eye. Its near corner would opt the entire section into
+    // full detail even though ours() rejects faces closer than 90% of the inner handover.
+    // On Min apply that bound up to the base band's threshold. Keep every landmark, the
+    // landing cut and exact views at their original detail.
+    dv.minFaceMetres = activeMarch.fastShade && !onCut && !exact
+      ? Math.min(bands[0] ?? 0, 0.9 * cutReach * dv.inv10Focal) : 0
     dv.opaqueReach = canOpaque ? reach * 1.15 : Infinity
     dv.nowSec = uBuf[31]
     dv.editCount = edits.length

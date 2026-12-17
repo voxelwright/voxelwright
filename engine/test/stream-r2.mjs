@@ -27,9 +27,11 @@ import { World } from '../page/world.ts'
 import { rows } from '../page/edits.ts'
 
 const failures = []
+let checks = 0
 const check = async (name, fn) => {
   try {
     await fn()
+    checks++
     console.log(`  ok   ${name}`)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -101,6 +103,27 @@ function createRingMockDevice() {
   }
   return { device, writes, copies, submits, buffers, restore }
 }
+
+await check('Min moon shadows fall back after an edit while finer updates are deferred (#1880)', () => {
+  const { device, restore } = createRingMockDevice()
+  try {
+    const sun = new SunMaps(device, 3, [0, 1, 0], 512)
+    const eye = [0, 0, 0]
+    for (let i = 0; i < 12; i++) sun.plan(eye, 16, true)
+    const centre = level => sun.tileStaticGen(level, 0, 0, 0, 0)
+    const adjacent = sun.tileStaticGen(0, 1, 0, 1, 0)
+    assert.ok(centre(0) && centre(1) && centre(2) && adjacent)
+    sun.spoil({ box: [-1, -1, -1, 1, 1, 1] })
+    sun.discardSpoiledBelow(2)
+    sun.plan(eye, 0, 2)
+    assert.equal(centre(0), 0)
+    assert.equal(centre(1), 0)
+    assert.ok(centre(2))
+    assert.equal(sun.tileStaticGen(0, 1, 0, 1, 0), adjacent)
+    sun.plan(eye, 16, true)
+    assert.ok(centre(0) && centre(1))
+  } finally { restore() }
+})
 
 // ── 1. Toroidal strip invalidation for SunMaps.age(level, shift) ─────────────────────────────────
 await check('1. SunMaps.age(level, shift) invalidates only newly wrapped strip tiles (not full cascade)', () => {
@@ -590,4 +613,4 @@ if (failures.length) {
   console.error(`\nstream-r2: ${failures.length} failure(s):\n  - ${failures.join('\n  - ')}`)
   process.exit(1)
 }
-console.log(`\nstream-r2: all 9 checks passed (budget=${SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES} B/frame)`)
+console.log(`\nstream-r2: all ${checks} checks passed (budget=${SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES} B/frame)`)

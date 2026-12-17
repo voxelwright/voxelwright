@@ -38,7 +38,7 @@ import { REST_MS } from './camera.ts'
 import type { ActiveShaderProbe, SceneRenderer } from './frame-scene.ts'
 import { M, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { populateOverlayInput, prepareBlitOptics, readbackActiveShaderProbe, resolveGlowLook, resolveTaaAndFroxel, type ResolvedBlitOptics, type TaaResolveOut } from './frame-optics.ts'
-import { createGpuQueueFence, createHiddenWarmupController, installFrameVisibilityListeners, runFrameBurst, tickFrameSettler } from './frame-settler.ts'
+import { createGpuQueueFence, createHiddenWarmupController, installFrameVisibilityListeners, moonShadowFloor, runFrameBurst, tickFrameSettler } from './frame-settler.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -919,8 +919,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // (Moving: more than a metre a second.)
       const moving = eyeSpeed > 1
       sunRoom.moving = moving
-      sunRoom.most = sunMost(budget, moving, march.fastShade)
-      const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, world.wholeFrom(), sunRoom.most, timed ? sunTendTimingScratch : undefined)
+      const shadowFloor = moonShadowFloor(moving, march.fastShade, march.day, sunRoom.fixed)
+      if (shadowFloor) march.sun.discardSpoiledBelow(shadowFloor)
+      sunRoom.most = sunMost(budget, moving, march.fastShade, shadowFloor)
+      const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, Math.max(shadowFloor, world.wholeFrom()), sunRoom.most, timed ? sunTendTimingScratch : undefined)
       if (!indoors && giSunPending && sunDrew === 0) {
         giSunPending = false
         sceneRenderer.bumpGiForceFull()

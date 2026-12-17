@@ -2946,7 +2946,15 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
   }
 })
 
-const { createGpuQueueFence } = await import('../places/sf/main/frame-settler.ts')
+const { createGpuQueueFence, moonShadowFloor } = await import('../places/sf/main/frame-settler.ts')
+
+await check('Min moon shadows follow the moving eye on coarser maps and refine at rest (#1880)', () => {
+  assert.equal(moonShadowFloor(true, true, 0, null), 2)
+  assert.equal(moonShadowFloor(false, true, 0, null), 0)
+  assert.equal(moonShadowFloor(true, false, 0, null), 0)
+  assert.equal(moonShadowFloor(true, true, 1, null), 0)
+  assert.equal(moonShadowFloor(true, true, 0, 5), 0)
+})
 
 await check('GPU backpressure counts frame completions, releases a slot immediately and ignores idle intervals (#1878)', async () => {
   const { createFrameTicks } = await import('../places/sf/main/frame-loop.ts')
@@ -2958,6 +2966,9 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
     return job.promise
   } } }
   const make = (phone, search = '') => createGpuQueueFence(new URLSearchParams(search), new Set(), () => false, device, phone)
+  const moon = make(false)
+  assert.equal(moon.sunMost(33, true, true, 2), 0)
+  assert.equal(moon.sunMost(33, true, true, 2), 1)
   const tiles = make(false)
   assert.equal(tiles.sunMost(33, false, true), 1)
   assert.equal(tiles.sunMost(33, true, true), 1)
