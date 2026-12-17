@@ -45,6 +45,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_groundfloor.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ```
 
@@ -105,7 +106,7 @@ The new cut keeps building returns (class 6). This survey groups walls, trees an
 
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round. These scores only choose between readers. What counts as progress is the street in the game.
 
-**Is flattening the limit?** Not settled. The gap between made-up and real walls shows a problem, not that this design is enough: a sheet holds one depth a cell, so a canopy, a hanging sign or the side of an entry cannot be in it. A multi-view route runs beside it (owner, December 16, 2026) on E01, W03, W05, W08 and E12. `ROOT/reserved.json` lists the photographs neither may read, and the cameras both are judged from. The careful labels of E01, W03 and W08 put into the game through the same cells are the control: what they cannot show, no better reader of sheets can.
+**Is flattening the limit?** Not settled. The gap between made-up and real walls shows a problem, not that this design is enough: a sheet holds one depth a cell, so a canopy, a hanging sign or the side of an entry cannot be in it. A multi-view route runs beside it (owner, December 16, 2026) on E01, W03, W05, W08 and E12. `ROOT/reserved.json` lists the photographs neither may read and the cameras both are judged from. Only those under `deciding` are scored: `learn/leaks.py` reads the labels, their notes and their scripts, and three of the first fourteen cameras had been looked at while a label was made. The lower shop of E01 is `unknown` in its label, so what is missing there says nothing about the form. The careful labels of E01, W03 and W08 put into the game through the same cells are the control: what they cannot show, no better reader of sheets can.
 
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
