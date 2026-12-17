@@ -212,7 +212,7 @@ function hasLevelNo(levels: readonly { level: number }[], targetLevel: number): 
   return false
 }
 
-export function createHuskStreet(device: GPUDevice, nameOrNames: string | readonly string[], opts: { variant?: HuskVariant; indirect?: boolean; warmShadows?: boolean } = {}): HuskStreet {
+export function createHuskStreet(device: GPUDevice, nameOrNames: string | readonly string[], opts: { variant?: HuskVariant; indirect?: boolean; warmShadows?: boolean; warmVelocity?: boolean } = {}): HuskStreet {
   const gpu = createHuskGpu(device)
   const variant: HuskVariant = opts.variant ?? 'desktop'
   const maxL0 = variant === 'phone' ? 0 : HUSK_MAX_L0
@@ -1827,6 +1827,26 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     paintOverrides.clear()
   }
 
+  // The overlay aux pass also requires TSR (frame-overlays.ts).
+  let deferredFormat: GPUTextureFormat | undefined
+  let velocityWarm: Promise<void> | undefined
+  const warmVelocity = async (format: GPUTextureFormat) => {
+    const tasks = [
+      gpu.warmPipelineFor('lit-solid', format, true),
+      gpu.warmPipelineFor('aux', VIS_NORMAL_FORMAT, false),
+      gpu.warmPipelineFor('glass-solid', format, true),
+      gpu.warmPipelineFor('lit', format, true),
+      gpu.warmPipelineFor('glass', format, true),
+      gpu.warmPipelineFor('aux-carved', VIS_NORMAL_FORMAT, false),
+    ]
+    if (gpuIndirectEnabled) tasks.push(
+      gpu.warmPipelineFor('lit-solid', format, true, false, true),
+      gpu.warmPipelineFor('glass-solid', format, true, false, true),
+      gpu.warmPipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true),
+    )
+    await Promise.all(tasks)
+  }
+
   return {
     get name() { return models.find((m) => m.loaded !== null && !isFleetLod2SlotName(m.name))?.name ?? '' },
     get names() { return cachedNames },
@@ -1867,33 +1887,32 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     loadModel,
     whenReady: () => Promise.all(models.map((m) => m.slice?.whenReady() ?? Promise.resolve())).then(() => undefined),
     whenModelReady: (modelName) => byName.get(modelName)?.slice?.whenReady() ?? Promise.resolve(),
+    ensureVelocity() {
+      if (!deferredFormat) return true
+      if (!unloaded) velocityWarm ??= warmVelocity(deferredFormat).then(() => {
+        deferredFormat = undefined
+      }, (e) => { console.error('husk velocity pipeline failed, keeping colour', e) })
+      return false
+    },
     async warm(format) {
+      const withVelocity = opts.warmVelocity !== false
       if (unloaded) return
-      // Compile all street husk render, shadow, and indirect-cull pipelines asynchronously
-      // through pipeline-registry's bounded queue (zero sync main-thread boot stalls, #1796).
       const tasks: Promise<unknown>[] = [
-        gpu.warmPipelineFor('lit-solid', format, true),
-        gpu.warmPipelineFor('aux', VIS_NORMAL_FORMAT, false),
         gpu.warmPipelineFor('lit-solid', format, false),
-        gpu.warmPipelineFor('glass-solid', format, true),
         gpu.warmPipelineFor('glass-solid', format, false),
-        gpu.warmPipelineFor('lit', format, true),
         gpu.warmPipelineFor('lit', format, false),
-        gpu.warmPipelineFor('glass', format, true),
         gpu.warmPipelineFor('glass', format, false),
-        gpu.warmPipelineFor('aux-carved', VIS_NORMAL_FORMAT, false),
       ]
+      if (withVelocity) tasks.push(warmVelocity(format))
       // shadowPipelineIfReady starts an asynchronous warm if shadows are enabled later.
       if (opts.warmShadows !== false) tasks.push(gpu.warmShadowPipelineFor('solid'), gpu.warmShadowPipelineFor('carved'))
       if (gpuIndirectEnabled) tasks.push(
         culler.warm(),
-        gpu.warmPipelineFor('lit-solid', format, true, false, true),
         gpu.warmPipelineFor('lit-solid', format, false, false, true),
-        gpu.warmPipelineFor('glass-solid', format, true, false, true),
         gpu.warmPipelineFor('glass-solid', format, false, false, true),
-        gpu.warmPipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true),
       )
       await Promise.all(tasks)
+      deferredFormat = withVelocity ? undefined : format
     },
     collect,
     collectAll,

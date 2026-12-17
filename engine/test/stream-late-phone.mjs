@@ -5,17 +5,8 @@
 // left onto Haight St and west past its 1000 block at about 18 m/s, and the page counted six L0 sectors in view within
 // 20 m late (`late_sector_in_frustum`, world.ts `auditFrustumLateness`).
 //
-// On paged storage (#1876; real paged SF already disabled legacy `planAhead` and `breadcrumbCache` on `origin/main`):
-//   - At 25 ms/col (2 makers keep up): 0 late L0 sectors, 0 missing skirt sector-frames, L1 whole ahead 112/118.4 m
-//     (12–18.4 m past the 100 m skirt; 3.2 m = 1 L1 quarter-sector less than legacy `planAhead`'s 115.2/121.6 m because
-//     newly shifted outer rim columns bake on shift instead of pre-baking into legacy `staged`).
-//   - At 28 ms/col (the paged ask-order threshold where 2 makers still hold 0 skirt holes): without `viewBand` 5 L0
-//     sectors are late; with `viewBand` (14–28 m in view ranked ahead of side fill) 0 are late with 0 skirt holes.
-//   - At 30 ms/col (just into saturation): without `viewBand` 15 L0 sectors are late; with `viewBand` 6 are late
-//     (under half) while L1 stays 112/115.2 m (still past the 100 m skirt) and skirt holes stay bounded.
-//   - Whether an L0 column is in view is asked from where the eye is now (`columnInViewFrom`): the kept frustum lags
-//     by up to 32 cells along an axis, so a column behind the eye must not pass as one round the old eye.
-//
+// At 30 ms/column the earlier view band left 6 L0 columns late and 2,976 missing
+// skirt sector-frames. Hold both at zero, including when the queue saturates.
 //   node engine/test/stream-late-phone.mjs
 import assert from 'node:assert/strict'
 import { simulateStream } from './stream-sim.mjs'
@@ -30,17 +21,14 @@ let signature = 0
 // What the road predictor tells the streamer: the road 150 m on along the heading.
 const hintAt = (x, z, hx, hz) => { seg.set([x / 10, z / 10, hx * 150, hz * 150, 1 / 150 ** 2, 1]); return { segments: seg, end: 6, race: false, braking: false, signature: ++signature } }
 const tanHalfX = Math.tan(29 * Math.PI / 180) * 826 / 378
-// Measured paged-path baselines without `viewBand` (`origin/main` with `planAhead`/`breadcrumbCache` off, matching real
-// paged SF): at 25/28 ms skirts stay 0 and L1 holds 112/118.4 m; at 28 ms `viewBand` eliminates all 5 late L0 sectors;
-// at 30 ms `viewBand` cuts late L0 sectors from 15 to 6 (<= half) while keeping L1 >= 112/115.2 m and skirts <= 3000.
 const PAGED_BASE = {
   25: { noViewBandLate: 0, maxLate: 0, l1p5: 112, l1p50: 118.4, maxMissing: 0, maxLongest: 0 },
   28: { noViewBandLate: 5, maxLate: 0, l1p5: 112, l1p50: 118.4, maxMissing: 0, maxLongest: 0 },
-  30: { noViewBandLate: 15, maxLate: 7, l1p5: 112, l1p50: 115.2, maxMissing: 3000, maxLongest: 80 },
+  30: { noViewBandLate: 15, maxLate: 0, l1p5: 112, l1p50: 115.2, maxMissing: 0, maxLongest: 0 },
 }
 
 for (const ms of [25, 28, 30]) {
-  await ok(`phone, 18 m/s, ${ms} ms an L0 column: ${ms <= 28 ? 'no' : 'under half'} L0 sectors in view within 20 m late, and L1 >= 112 m`, async () => {
+  await ok(`phone, 18 m/s, ${ms} ms an L0 column: no L0 sectors in view within 20 m late, and L1 >= 112 m`, async () => {
     const r = await simulateStream({ line: way.flatMap(([x, z]) => [x * 10, z * 10]), speed: 18, fps: 50, seconds: 30, workers: 2, makeMs: [ms, ms * 1.5],
       grid: [8, 8, 8], levels: 8, phone: true, surveyed: true, frustum: { tanHalfX }, audit: true, hintAt })
     const [a0, a1, a2] = r.ahead, b = PAGED_BASE[ms]
@@ -84,6 +72,25 @@ await ok('a column behind the eye is not promoted as in view when the kept frust
     assert.ok(ask, 'L0 column (-1, -1), 17.8 m behind the eye, is asked for')
     console.log(`  L0 column (-1, -1), behind the eye: rank ${ask.rank.toFixed(3)}`)
     assert.ok(ask.rank > 4, `a column behind the eye ranks ${ask.rank.toFixed(3)}, as if in view`)
+
+    // Both workers stay busy. With a full city outstanding, a turn must replace
+    // the queued forward strip even before the velocity estimate catches up.
+    world.leadX = 900
+    const face = sign => {
+      world.setFrustum({ eye: [94, y, 94], forward: [sign, 0, 0], right: [0, 0, sign], tanHalfX })
+      world.replan([94, y, 94])
+      assert.equal(world.asks.length, 64)
+      const rank = (sx, sz) => world.asks.find(a => !a.level && a.sx === sx && a.sz === sz)?.rank ?? Infinity
+      const near = rank(1 + 2 * sign, 3)
+      assert.ok(near < 1.5 && near < rank(1 - 2 * sign, 3), 'visible L0 wins over rear work and tile affinity')
+      assert.ok(near < Math.min(...world.asks.filter(a => a.level > 0).map(a => a.rank)), 'visible L0 wins over the skirts')
+      if (sign > 0) assert.ok(rank(7, 4) < 1.5, '38 m ahead, 19 m to the side, inside the swept audit circle')
+    }
+    face(1)
+    face(-1)
+    world.leadX = 0
+    world.replan([94, y, 94])
+    assert.ok(world.asks.length > 500, 'deferred columns return on stopping')
     for (const w of world.workers) w.worker.terminate?.()
   } finally {
     if (before) bay.setBudgetTier(before)

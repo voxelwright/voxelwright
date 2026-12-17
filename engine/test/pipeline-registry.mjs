@@ -700,3 +700,64 @@ test('march variants ignore completions superseded by replacement, synchronous d
   assert.equal(variants.status('far'), 'cold')
   assert.equal(variants.get('far'), undefined)
 })
+
+function phoneDevice(opts) {
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256 }
+  const device = makeMockDevice(opts)
+  Object.assign(device.queue, { writeBuffer() {}, writeTexture() {}, copyExternalImageToTexture() {} })
+  return Object.assign(device, {
+    features: new Set(), limits: { minUniformBufferOffsetAlignment: 256, maxBufferSize: 256 << 20 },
+    createBuffer: () => ({ destroy() {} }), createBindGroup: () => ({}), createSampler: () => ({}),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}),
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+  })
+}
+
+test('phone Min warms colour without TSR, podium or car shadows and can then switch to TSR', async () => {
+  const { pieces } = await import('../page/pieces.ts')
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  const device = phoneDevice(), format = 'rg11b10ufloat'
+  const march = { globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+  const falling = await pieces(device, format, march, { warmVelocity: false, warmReflection: false })
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity: false })
+  await cars.warm(format)
+  const labels = () => device.createdPipelines.filter(p => p.kind === 'render').map(p => p.label)
+  assert.equal(labels().filter(l => l.startsWith('pieces ')).length, 4)
+  assert.equal(labels().filter(l => l.startsWith('husk-')).length, 4)
+  assert.ok(!labels().some(l => /_vel|husk-shadow|husk-aux|:1:/.test(l)))
+  const count = labels().length
+  await falling.warm()
+  assert.equal(labels().length, count)
+  for (const pass of [falling, cars]) {
+    assert.equal(pass.ensureVelocity(), false)
+    assert.equal(pass.ensureVelocity(), false)
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(falling.ensureVelocity() && cars.ensureVelocity())
+  assert.equal(labels().filter(l => l.startsWith('pieces ') && l.endsWith('_vel')).length, 4)
+  assert.equal(labels().filter(l => l.startsWith('husk-')).length, 10)
+  assert.ok(!labels().some(l => l.startsWith('husk-shadow')))
+  await Promise.all([falling.warmReflection(), falling.warmReflection()])
+  assert.equal(labels().filter(l => l.startsWith('pieces ')).length, 12)
+  assert.ok(device.createdPipelines.every(p => !p.sync))
+  cars.unload()
+  falling.destroy()
+})
+
+test('phone rewind warmup shares both pipelines with the tool and retries a rejected build', async () => {
+  const { createRewind, warmRewindPipelines } = await import('../page/rewind.ts')
+  let fail = true
+  const device = phoneDevice({ asyncGate() { if (fail) throw new Error('compile rejected') } })
+  const format = 'rg11b10ufloat'
+  await assert.rejects(warmRewindPipelines(device, format), /compile rejected/)
+  fail = false
+  await Promise.all([warmRewindPipelines(device, format), warmRewindPipelines(device, format)])
+  assert.deepEqual(device.createdPipelines.map(p => p.label), ['rewind motes', 'rewind time bubbles'])
+  assert.equal(device.createdTextures, 0)
+  markLoaderDismissed(device)
+  const rewind = await createRewind({ device }, format)
+  assert.equal(device.createdPipelines.length, 2)
+  assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
+  rewind.destroy()
+})
