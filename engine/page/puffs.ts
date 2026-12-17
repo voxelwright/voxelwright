@@ -626,6 +626,8 @@ export interface Puffs {
   /** Live workbench gain multipliers (default 1.0 = neutral). */
   smokeGain: number
   flameGain: number
+  /** Free the half-resolution smoke composite and references to the old scene depth. */
+  releaseScreenTargets?(): void
   /** Sets absolute simulation clock in seconds for Time Rewind (`age = clock - born`), rewinding both billows and puffs. */
   destroy?(): void
   setClock(t: number): void
@@ -790,12 +792,16 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   }
   /** The smoke's small picture and the scene's depth at its size: made the first time smoke fills the view, and again when the scene's own size changes. */
   let small: { tex: GPUTexture; view: GPUTextureView; notes: GPUTexture[]; notesViews: GPUTextureView[]; deep: GPUTexture; deepView: GPUTextureView; own: GPUBindGroup; group: GPUBindGroup; width: number; height: number } | null = null
+  const releaseSmall = () => {
+    small?.tex.destroy()
+    for (const t of small?.notes ?? []) t.destroy()
+    small?.deep.destroy()
+    small = null
+  }
   const smallFor = (to: Target) => {
     const size = to.allocSize ?? to.size, width = Math.ceil(size[0] / 2), height = Math.ceil(size[1] / 2)
     if (!small || small.width !== width || small.height !== height) {
-      small?.tex.destroy()
-      for (const t of small?.notes ?? []) t.destroy()
-      small?.deep.destroy()
+      releaseSmall()
       const tex = device.createTexture({ label: 'puffs small', size: [width, height], format: SMALL_SMOKE_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
       const notes = SMALL_SMOKE_NOTES.map(({ format }) => device.createTexture({ label: 'puffs small notes', size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }))
       const deep = device.createTexture({ label: 'puffs small depth', size: [width, height], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
@@ -1798,13 +1804,20 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       self.record(pass, useReact)
       pass.end()
     },
+    releaseScreenTargets() {
+      smallDrawn = false
+      preparedOwnBind = null
+      ownBind = null
+      releaseSmall()
+    },
     destroy() {
       try { billowsInst.dispose() } catch { /* ignore */ }
       grid?.clear()
       for (const b of [uniforms, instances, dummyGlobals, dummyLights]) {
         try { b.destroy() } catch { /* ignore */ }
       }
-      for (const t of [dummySun, lumps, small?.tex, ...(small?.notes ?? []), small?.deep]) {
+      releaseSmall()
+      for (const t of [dummySun, lumps]) {
         try { t?.destroy() } catch { /* ignore */ }
       }
     },
