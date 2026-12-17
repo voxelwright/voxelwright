@@ -354,6 +354,116 @@ export const GLASS_BLEND: Readonly<Record<1 | 2, GPUBlendState>> = {
   2: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } },
 }
 
+// ── Depth-only mesh shadow caster pipelines (#1141) ──────────────────────────────────────────────────────────────────
+// Made once a device and shared by the loader's warmup and every renderer (#1878): a `med` day compiled all three in
+// play, the first time `dynShadows` drew a hero car. The warmup allocates no buffer or texture.
+
+interface HeroShadowSetup {
+  readonly cascadeLayout: GPUBindGroupLayout
+  readonly objLayout: GPUBindGroupLayout
+  readonly solid: GPURenderPipelineDescriptor
+  readonly carved: GPURenderPipelineDescriptor
+  readonly cap: GPURenderPipelineDescriptor
+}
+interface HeroShadowPipelines {
+  readonly cascadeLayout: GPUBindGroupLayout
+  readonly objLayout: GPUBindGroupLayout
+  readonly solidPipe: GPURenderPipeline
+  readonly carvedPipe: GPURenderPipeline
+  readonly capPipe: GPURenderPipeline
+}
+const heroShadowSetups = new WeakMap<GPUDevice, HeroShadowSetup>()
+const heroShadowWarms = new WeakMap<GPUDevice, Promise<void>>()
+const heroShadowMade = new WeakMap<GPUDevice, HeroShadowPipelines>()
+
+function heroShadowSetupFor(device: GPUDevice): HeroShadowSetup {
+  let setup = heroShadowSetups.get(device)
+  if (setup) return setup
+  const cascadeLayout = device.createBindGroupLayout({
+    label: 'hero-shadow-cascade-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: 16 } },
+    ],
+  })
+  const objLayout = device.createBindGroupLayout({
+    label: 'hero-shadow-obj-bgl',
+    entries: [
+      uniform(0, HERO_SHADOW_BYTES, vStage(), true),
+      tex(1, 'float', '3d', GPUShaderStage.VERTEX),
+      { binding: 2, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
+      tex(3, 'uint', '3d', fStage()),
+    ],
+  })
+  const layout = device.createPipelineLayout({ label: 'hero-shadow-layout', bindGroupLayouts: [cascadeLayout, objLayout] })
+  const module = device.createShaderModule({ label: 'hero-shadow', code: HERO_SHADOW_WGSL })
+  const depthStencil: GPUDepthStencilState = {
+    format: 'depth32float',
+    depthWriteEnabled: true,
+    depthCompare: 'less',
+    depthBias: 1,
+    depthBiasSlopeScale: 1.5,
+  }
+  const meshBuffers: GPUVertexBufferLayout[] = [meshLayout[0]]
+  const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
+  setup = {
+    cascadeLayout,
+    objLayout,
+    solid: {
+      label: 'hero-shadow-solid', layout, primitive, depthStencil,
+      vertex: { module, entryPoint: 'vs_shadow_solid', buffers: meshBuffers },
+    },
+    carved: {
+      label: 'hero-shadow-carved', layout, primitive, depthStencil,
+      vertex: { module, entryPoint: 'vs_shadow_carved', buffers: meshBuffers },
+      fragment: { module, entryPoint: 'fs_shadow_carved', targets: [] },
+    },
+    cap: {
+      label: 'hero-shadow-cap', layout, primitive, depthStencil,
+      vertex: { module, entryPoint: 'vs_shadow_cap', buffers: capLayout },
+    },
+  }
+  heroShadowSetups.set(device, setup)
+  return setup
+}
+
+/** Compiles the three hero shadow pipelines behind the loader. A failure is forgotten, so the next call builds again. */
+export function warmHeroShadowPipelines(device: GPUDevice): Promise<void> {
+  if (heroShadowMade.has(device)) return Promise.resolve()
+  const inFlight = heroShadowWarms.get(device)
+  if (inFlight) return inFlight
+  const { cascadeLayout, objLayout, solid, carved, cap } = heroShadowSetupFor(device)
+  const warming = Promise.all([
+    createRenderPipelineAsync(device, solid, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, carved, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, cap, { warmPhase: 'first5m' }),
+  ]).then(([solidPipe, carvedPipe, capPipe]) => {
+    heroShadowMade.set(device, { cascadeLayout, objLayout, solidPipe, carvedPipe, capPipe })
+  })
+  heroShadowWarms.set(device, warming)
+  void warming.catch(() => { if (heroShadowWarms.get(device) === warming) heroShadowWarms.delete(device) })
+  return warming
+}
+
+/**
+ * The pipelines a shadow draw uses now, or `null` while the warmup is compiling them. A device that was never warmed
+ * (`dynShadows` turned on in play, a tool page) or whose warmup failed compiles them here, synchronously.
+ */
+function heroShadowPipelinesForDraw(device: GPUDevice): HeroShadowPipelines | null {
+  const made = heroShadowMade.get(device)
+  if (made) return made
+  if (heroShadowWarms.has(device)) return null
+  const { cascadeLayout, objLayout, solid, carved, cap } = heroShadowSetupFor(device)
+  const compiled: HeroShadowPipelines = {
+    cascadeLayout,
+    objLayout,
+    solidPipe: createRenderPipeline(device, solid, { warmPhase: 'first5m', allowSync: true }),
+    carvedPipe: createRenderPipeline(device, carved, { warmPhase: 'first5m', allowSync: true }),
+    capPipe: createRenderPipeline(device, cap, { warmPhase: 'first5m', allowSync: true }),
+  }
+  heroShadowMade.set(device, compiled)
+  return compiled
+}
 
 export async function createHeroRenderer(
   device: GPUDevice,
@@ -501,13 +611,8 @@ export async function createHeroRenderer(
   let dead = false
 
   // Lazily created depth-only mesh shadow caster pipelines & buffers (#1141).
-  interface HeroShadowGpu {
-    readonly cascadeLayout: GPUBindGroupLayout
-    readonly objLayout: GPUBindGroupLayout
+  interface HeroShadowGpu extends HeroShadowPipelines {
     readonly selBufs: readonly [GPUBuffer, GPUBuffer]
-    readonly solidPipe: GPURenderPipeline
-    readonly carvedPipe: GPURenderPipeline
-    readonly capPipe: GPURenderPipeline
   }
   interface HeroShadowDraw {
     readonly asset: Asset
@@ -537,61 +642,16 @@ export async function createHeroRenderer(
   let shadowSolidDrawCount = 0
   let shadowCarvedDrawCount = 0
 
-  function ensureShadowGpu(): HeroShadowGpu {
+  /** `null` while the loader's warmup is still compiling: that frame draws no hero shadow rather than compile them twice. */
+  function ensureShadowGpu(): HeroShadowGpu | null {
     if (shadowGpu) return shadowGpu
-    const cascadeLayout = device.createBindGroupLayout({
-      label: 'hero-shadow-cascade-bgl',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: 16 } },
-      ],
-    })
-    const objLayout = device.createBindGroupLayout({
-      label: 'hero-shadow-obj-bgl',
-      entries: [
-        uniform(0, HERO_SHADOW_BYTES, vStage(), true),
-        tex(1, 'float', '3d', GPUShaderStage.VERTEX),
-        { binding: 2, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
-        tex(3, 'uint', '3d', fStage()),
-      ],
-    })
-    const pipeLayout = device.createPipelineLayout({ label: 'hero-shadow-layout', bindGroupLayouts: [cascadeLayout, objLayout] })
-    const shadowMod = device.createShaderModule({ label: 'hero-shadow', code: HERO_SHADOW_WGSL })
-    const depthStencil: GPUDepthStencilState = {
-      format: 'depth32float',
-      depthWriteEnabled: true,
-      depthCompare: 'less',
-      depthBias: 1,
-      depthBiasSlopeScale: 1.5,
-    }
-    const shadowVertexBufs: GPUVertexBufferLayout[] = [meshLayout[0]]
-    const solidPipe = createRenderPipeline(device, {
-      label: 'hero-shadow-solid',
-      layout: pipeLayout,
-      vertex: { module: shadowMod, entryPoint: 'vs_shadow_solid', buffers: shadowVertexBufs },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
-    const carvedPipe = createRenderPipeline(device, {
-      label: 'hero-shadow-carved',
-      layout: pipeLayout,
-      vertex: { module: shadowMod, entryPoint: 'vs_shadow_carved', buffers: shadowVertexBufs },
-      fragment: { module: shadowMod, entryPoint: 'fs_shadow_carved', targets: [] },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
-    const capPipe = createRenderPipeline(device, {
-      label: 'hero-shadow-cap',
-      layout: pipeLayout,
-      vertex: { module: shadowMod, entryPoint: 'vs_shadow_cap', buffers: capLayout },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
+    const pipelines = heroShadowPipelinesForDraw(device)
+    if (!pipelines) return null
     const selBufs: readonly [GPUBuffer, GPUBuffer] = [
       device.createBuffer({ label: 'hero-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       device.createBuffer({ label: 'hero-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
     ]
-    shadowGpu = { cascadeLayout, objLayout, selBufs, solidPipe, carvedPipe, capPipe }
+    shadowGpu = { ...pipelines, selBufs }
     return shadowGpu
   }
 
@@ -1721,6 +1781,7 @@ export async function createHeroRenderer(
       if (!keep.length) return false
 
       const sg = ensureShadowGpu()
+      if (!sg) return false
       shadowCascadeGroups(sg, shadows)
       for (let c = 0; c < 2; c++) {
         const o = st.snappedOrigins[c]

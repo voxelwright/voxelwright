@@ -161,7 +161,7 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
   }
   if (honestBoot) {
     // The pipelines a first storefront, car normal map or destruction would compile in play, made behind the loader on every device (#1878).
-    for (const provider of firstUseWarmupProviders({ device, format: gpu.sceneFormat, query, off, phone })) {
+    for (const provider of firstUseWarmupProviders({ device, format: gpu.sceneFormat, query, off, phone, dynShadows: pipelines.dynShadowsEnabled })) {
       bootGate.registerShaderProvider(provider)
     }
   }
