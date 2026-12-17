@@ -702,7 +702,7 @@ fn main() {
     let mut covers = HashSet::new();
     let mut owners = std::collections::HashMap::new();
     let mut reaches = Vec::new();
-    // Match the renderer's two available landmark slots per column. Padded
+    // Match the renderer's landmark slots per column. Padded
     // boxes can intersect even when the actual occupied columns are disjoint.
     let mut coverage = std::collections::HashMap::new();
     for _ in 0..words.next().unwrap() {
@@ -765,7 +765,7 @@ fn main() {
                 );
                 let count = coverage.entry((x, z)).or_insert(0u8);
                 *count += 1;
-                assert!(*count <= 2, "three overlapping landmark boxes");
+                assert!(usize::from(*count) <= landmarks::MOST_A_COLUMN, "too many overlapping landmark boxes");
             }
         }
         let mut r = Region::new(low, size);

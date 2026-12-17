@@ -947,7 +947,7 @@ impl Pack {
     /// Unified tree/bush/palm column classifier shared between `owned_column` and `column_for_min_y`.
     pub(super) fn tree_what(
         &self,
-        heroes: &[Option<(Hero, f32, f32)>; 2],
+        heroes: &[Option<(Hero, f32, f32)>; landmarks::MOST_A_COLUMN],
         x: i32,
         z: i32,
         g: i32,
@@ -1475,7 +1475,7 @@ pub(super) struct OwnedColumn {
     pub(super) graded: Option<[i32; 4]>,
     pub(super) what: OwnedWhat,
     pub(super) fixtures: Vec<FixtureSpan>,
-    pub(super) heroes: [Option<(Hero, f32, f32)>; 2],
+    pub(super) heroes: [Option<(Hero, f32, f32)>; landmarks::MOST_A_COLUMN],
     pub(super) hero_n: u8,
     pub(super) bridges: ColumnBridges,
 }
@@ -1611,11 +1611,11 @@ impl OwnedColumn {
 }
 
 #[inline]
-pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
+pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; landmarks::MOST_A_COLUMN], u8) {
     if heroes.is_empty() {
-        return ([None, None], 0);
+        return ([None; landmarks::MOST_A_COLUMN], 0);
     }
-    let mut out = [None, None];
+    let mut out = [None; landmarks::MOST_A_COLUMN];
     let mut n = 0u8;
     let half = to_middle(size);
     for h in heroes {
@@ -1627,7 +1627,7 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
         if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
             out[n as usize] = Some((*h, u, w));
             n += 1;
-            if n == 2 {
+            if n as usize == landmarks::MOST_A_COLUMN {
                 break;
             }
         }
@@ -2199,9 +2199,9 @@ pub(super) struct Column<'a> {
     pub(super) kerb: i32,
     pub(super) what: What<'a>,
     pub(super) fixtures: Vec<FixtureSpan>,
-    /// Up to two overlapping landmarks this column is in (e.g. Fort Point under the Golden Gate arch), and each
+    /// The overlapping landmarks this column is in, up to `MOST_A_COLUMN` (e.g. Fort Point under the Golden Gate arch), and each
     /// column's middle in its frame (u, w, in metres).
-    pub(super) heroes: [Option<(Hero, f32, f32)>; 2],
+    pub(super) heroes: [Option<(Hero, f32, f32)>; landmarks::MOST_A_COLUMN],
     pub(super) hero_n: u8,
     pub(super) bridges: ColumnBridges,
 }
@@ -2231,13 +2231,13 @@ pub(super) fn to_middle(size: i32) -> f32 {
     if size == 1 { 0.5 } else { 0.0 }
 }
 
-/// The landmarks a column is in (up to two overlapping), where the world's cells are fine enough to show them.
-pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
+/// The landmarks a column is in (up to `MOST_A_COLUMN` overlapping), where the world's cells are fine enough to show them.
+pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; landmarks::MOST_A_COLUMN], u8) {
     if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
-        return ([None, None], 0);
+        return ([None; landmarks::MOST_A_COLUMN], 0);
     }
     STATE.with(|st| state_with_ref(&st.heroes, |all| {
-        let mut out = [None, None];
+        let mut out = [None; landmarks::MOST_A_COLUMN];
         let mut n = 0u8;
         let half = to_middle(size);
         for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
@@ -2246,7 +2246,7 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
                 if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
                     out[n as usize] = Some((*h, u, w));
                     n += 1;
-                    if n == 2 {
+                    if n as usize == landmarks::MOST_A_COLUMN {
                         break;
                     }
                 }

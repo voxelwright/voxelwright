@@ -23,6 +23,9 @@ pub const LND1_VERSION: u32 = 1;
 /// Coarsest world cell size (in 10 cm cells) rendered from landmark packs (matching legacy `REALM_MOST`).
 pub const REALM_MOST: i32 = 16;
 pub const WORLD_MOST: i32 = 8;
+/// Most landmarks whose boxes may cover one column. The boxes follow the grid, so on a street that runs at an angle
+/// to it those of neighbouring lots overlap. A lot of 7.6 by 30 m at 45 degrees is under five or six (#1867).
+pub const MOST_A_COLUMN: usize = 8;
 
 /// `LandmarkPack::flags` bits.
 pub const FLAG_OWNS_ALL: u32 = 1 << 0;

@@ -17,7 +17,7 @@ fn grade_samples_keep_cross_slope_flat_at_a_cliff() {
 fn raised_pavement_needs_support_under_both_layers() {
     let c = Column {
         g: 21, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 1, what: What::Open,
-        fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     let mut cells = vec![0; SIDE * SIDE * SIDE];
     let boundary = EditBoundary::new();
@@ -74,6 +74,39 @@ fn pack() -> Vec<u8> {
         b.extend(n.to_le_bytes());
     }
     b
+}
+
+/// The boxes of lots on a street at an angle to the grid lie three deep and more over a column. The engine kept the
+/// first two, so it read nothing of the third building where its own wall stood (#1867).
+#[test]
+fn every_landmark_over_a_column_is_read() {
+    use crate::landmarks::{self as l, LandmarkPack, LandmarkVolume};
+    reset();
+    landmarks(true);
+    let ids = 0..l::MOST_A_COLUMN as i32;
+    for i in ids.clone() {
+        // One box for all, and a brick of its own for each.
+        let made = LandmarkPack {
+            id: 10000 + i as u32, flags: 0, reach: [0., 0., 0., 4.8, 4.8, 4.8], night: [0.; 12],
+            volumes: vec![LandmarkVolume::from_bricks(1, [([0, i, 0], [kind(STEEL, 5); 64])])],
+            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+            walls: vec![], finish: Default::default(),
+        };
+        assert_eq!(l::load(&made.encode_lnd1()), 1);
+        assert_eq!(hero(10000 + i as u32, 64, 64, 320, 0), 1);
+    }
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+    assert_eq!(load(), 1);
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let c = column(packs, 65, 65, 1);
+        for i in ids.clone() {
+            assert_eq!(kind_at(&c, 65, 321 + 4 * i, 65, 1), kind(STEEL, 5), "landmark {i} is not read");
+        }
+    }));
+    for i in ids {
+        l::drop_pack(10000 + i as u32);
+    }
+    reset();
 }
 
 /// A landmark's coarse cells lie over its fine ones (#1867): a coarse column is named by its middle, and adding half a
@@ -790,7 +823,7 @@ fn measured_crowns_have_openings_and_keep_the_trunk() {
     style(false);
     let tint = colour(6, 5);
     let mut c = Column { g: 0, road_top4: None, ground: kind(EARTH, OWN), kerb: 0,
-        what: What::Crown { foot: 25, top: 70, lower: None, trunk: None, tint, edge: 0.9 }, fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY };
+        what: What::Crown { foot: 25, top: 70, lower: None, trunk: None, tint, edge: 0.9 }, fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY };
     let mut gaps = 0;
     let mut leaves = 0;
     for x in 0..90 {
@@ -811,7 +844,7 @@ fn measured_crowns_have_openings_and_keep_the_trunk() {
 fn a_surveyed_grade_has_quarter_cell_risers_on_both_sides_of_zero() {
     let ground = kind(ASPHALT, grey(5));
     let mut c = Column { g: 3, road_top4: Some(17), ground, kerb: 0,
-        what: What::Open, fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY };
+        what: What::Open, fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY };
     let mut rows = Vec::new();
     grade_rows(&c, 4, 2, 0, &mut rows);
     assert_eq!(rows.len(), 4);
@@ -1207,13 +1240,13 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let p_by = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 3.0, along: 10.0, round: 10.0, long: 20.0, looks: 3 | (2 << 24), side: 1, on: [10.0, 0.0] };
     let c_stepped = Column {
         g: 100, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
-        what: What::By(&b, p_by, 140, true, None), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::By(&b, p_by, 140, true, None), fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     assert_eq!(kind_at(&c_stepped, 10, 141, -3, 1), 0, "stepped roof must not float cornice mid-wall");
     // Living green roofs and glass roofs render as GRASS / GLASS rather than grey ROOFING shingles.
     let c_green = Column {
         g: 100, road_top4: None, ground: kind(GRASS, OWN), kerb: 0,
-        what: What::In(&b, p, 180, colour(8, 5), false, 180, i32::MAX, 1e9, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&b, p, 180, colour(8, 5), false, 180, i32::MAX, 1e9, false), fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     assert_eq!(material(kind_at(&c_green, 10, 180, 10, 1)), GRASS);
     // 2-story Outer Sunset house (5.9 m tall, storey 34): floor 1 must get real GLASS windows below its cornice,
@@ -1230,7 +1263,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let p_setback = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 18.0, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
     let c_setback = Column {
         g: 585, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
-        what: What::In(&sunset, p_setback, 643, 0, false, 643, 611, 1.6, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&sunset, p_setback, 643, 0, false, 643, 611, 1.6, false), fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     let setback_glass = (619..643).filter(|&y| material(kind_at(&c_setback, 22, y, 18, 1)) == GLASS).count();
     assert!(setback_glass >= 8, "stepped-back 2nd floor behind wing should have windows, got {setback_glass}");
@@ -4466,7 +4499,7 @@ fn a_planted_yard_tree_survives_without_seeding_other_yard_returns() {
     let p = read(&bytes).unwrap();
     assert_eq!(p.trunks, vec![tr]);
     assert!(matches!(
-        p.tree_what(&[None, None], 162, 162, 100, 1, YARD | CANOPY, 0),
+        p.tree_what(&[None; landmarks::MOST_A_COLUMN], 162, 162, 100, 1, YARD | CANOPY, 0),
         Some(TreeWhat::Crown { trunk: Some(_), .. })
     ));
 }
@@ -4747,7 +4780,7 @@ fn bridge_clips_grounded_wood_even_when_all_leaves_are_above_the_deck() {
     let packs = [read(&palm_test_pack(&[short, tall], 0)).unwrap()];
     let p = &packs[0];
     let (class, tint) = p.surface(164, 162);
-    let clipped = p.tree_what(&[None, None], 164, 162, 100, 1, class, tint)
+    let clipped = p.tree_what(&[None; landmarks::MOST_A_COLUMN], 164, 162, 100, 1, class, tint)
         .and_then(|tree| tree.clipped(&bridges, 100)).unwrap();
     let col = column(&packs, 164, 162, 1);
     let at = |y| material(tree_cell(&clipped, &col, 164, 162, y, 1));
@@ -5670,7 +5703,7 @@ fn recessed_entry_stoop_carves_alcove_and_steps_without_sidewalk_or_road_intrusi
     let p_road = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 1.0, along: 19.2, round: 19.2, long: 80.0, looks: front_looks, side: 0, on: [80.0, 120.8] };
     let c_road = Column {
         g: 100, road_top4: None, ground: kind(ASPHALT, OWN), kerb: 0,
-        what: What::By(&b, p_road, 196, false, None), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::By(&b, p_road, 196, false, None), fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     for y in 101..132 {
         assert_eq!(kind_at(&c_road, 79, y, 121, 1), 0, "stoop must never emit over ROAD at y={y}");
@@ -6260,7 +6293,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
     // At both size=1 (10 cm) and size=2 (20 cm), the trunk at (100, 100) MUST emit a grounded WOOD stem!
     for size in [1, 2] {
-        let tw = p.tree_what(&[None, None], 100, 100, 100, size, PAVEMENT, colour(7, 5));
+        let tw = p.tree_what(&[None; landmarks::MOST_A_COLUMN], 100, 100, 100, size, PAVEMENT, colour(7, 5));
         match tw {
             Some(TreeWhat::Crown { trunk: Some([_, top_y]), .. }) => {
                 assert!(top_y >= 120, "size={size}: trunk stem must rise into crown (got {top_y})");
@@ -6303,7 +6336,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         }
     }
     // Sample at (100, 175) -> w = +12.5 (outside landmark), linked to erased trunk at w = +10.0:
-    let orphan = p.tree_what(&[None, None], 100, 175, 100, 1, PAVEMENT | CANOPY, colour(7, 5));
+    let orphan = p.tree_what(&[None; landmarks::MOST_A_COLUMN], 100, 175, 100, 1, PAVEMENT | CANOPY, colour(7, 5));
     assert!(orphan.is_none(), "crown from landmark-erased trunk must not float outside landmark edge");
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
     landmarks::drop_pack(9003);
@@ -6646,7 +6679,7 @@ fn palm_fronds_and_trunks_stay_connected_with_no_floating_leaves() {
                 if let Some(pc) = palm_column(trunk, 100, x, z, 100, 1, on_road, colour(6, 5)) {
                     let c = Column {
                         g: 100, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
-                        what: What::Palm(pc), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+                        what: What::Palm(pc), fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY,
                     };
                     for y in ry0..=ry1 {
                         let k = kind_at(&c, x, y, z, 1);
@@ -6706,7 +6739,7 @@ fn sloped_street_awnings_align_to_floor_belts_and_clear_windows() {
     for g in [294i32, 304, 314, 322] {
         let c = Column {
             g, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
-            what: What::By(&b, p_by, 373, false, None), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+            what: What::By(&b, p_by, 373, false, None), fixtures: Vec::new(), heroes: [None; landmarks::MOST_A_COLUMN], hero_n: 0, bridges: ColumnBridges::EMPTY,
         };
         for y in (g + 1)..373 {
             let aw = kind_at(&c, 25, y, 104, 1);
