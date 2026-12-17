@@ -14,7 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
-import { AHEAD_K_MOST, AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
+import { AHEAD_K_MOST, AHEAD_MOST, STRUCK_ROAD_LOAD, type Placed, type Told } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
@@ -67,6 +67,35 @@ const turnOn = (from: Placed['rot'], to: Placed['rot'], guarded: number, k: numb
   if (half < 1e-4) return
   const by = Math.min(k, guarded + TURN_ON / (2 * half)), a = Math.sin((1 + by) * half) / Math.sin(half), b = -near * Math.sin(by * half) / Math.sin(half)
   for (let i = 0; i < 4; i++) out[i] = to[i] * a + from[i] * b
+}
+
+/** How fast (seconds) a driven car's drawn turn closes on where the latest step says it heads, when the two disagree. */
+const TURN_EASE = 0.12
+/** The part of that (radians, 0.3 degrees) taken up in any one frame, so that small corrections leave no lag. */
+const TURN_STEP = 0.0052
+/** Further apart than this (radians, about 30 degrees) the car was knocked round or set down: drawn there at once. */
+const TURN_FAR = 0.5
+/** A touch that changes how fast the car turns by more than this (radians a second) is a knock, not a rub or a kerb. */
+const KNOCK_SPIN = 3
+
+/** The rate (radians a second, about the world's axes) that turns `from` into `to` in `took` seconds. */
+const spinOf = (from: Placed['rot'], to: Placed['rot'], took: number, out: V3): void => {
+  const [ax, ay, az, aw] = from, [bx, by, bz, bw] = to
+  // `to` times the inverse of `from`, the short way round.
+  const x = bx * aw - bw * ax - by * az + bz * ay, y = by * aw - bw * ay - bz * ax + bx * az, z = bz * aw - bw * az - bx * ay + by * ax
+  const w = bw * aw + bx * ax + by * ay + bz * az, sin = Math.hypot(x, y, z)
+  const per = sin < 1e-9 ? 0 : (2 * Math.atan2(sin, Math.abs(w)) * (w < 0 ? -1 : 1)) / (sin * took)
+  out[0] = x * per; out[1] = y * per; out[2] = z * per
+}
+
+/** Turns `rot` on by `spin` for `dt` seconds, in place. */
+const spinOn = (rot: [number, number, number, number], spin: V3, dt: number): void => {
+  const rate = Math.hypot(spin[0], spin[1], spin[2]), half = (rate * dt) / 2
+  if (Math.abs(half) < 1e-9) return
+  const s = Math.sin(half) / rate, w = Math.cos(half), x = spin[0] * s, y = spin[1] * s, z = spin[2] * s
+  const [bx, by, bz, bw] = rot
+  rot[0] = w * bx + x * bw + y * bz - z * by; rot[1] = w * by - x * bz + y * bw + z * bx
+  rot[2] = w * bz + x * by - y * bx + z * bw; rot[3] = w * bw - x * bx - y * by - z * bz
 }
 
 /**
@@ -508,10 +537,31 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Only the rider needs continuity across a late reply. Keep the previous
   // draw independent of both the pooled solver records and the piece buffers.
   let drawnRide: Went | undefined
-  /** Whether the car that is driven touched anything in the last step, and which car that was: another just got into has not been heard of. */
-  let rideTouched = false, touchedOf = 0
+  /** Whether the car that is driven was knocked in the last step, and which car that was: another just got into has not been heard of. */
+  let rideKnocked = false, knockedOf = 0
   const lastDraw: V3 = [0, 0, 0]
+  /** How that car was drawn turned, for which step, and how fast its last step turned it (radians a second). */
+  const lastTurn: [number, number, number, number] = [0, 0, 0, 1], spin: V3 = [0, 0, 0]
+  let turnedRide: Went | undefined, turnedStep = 0
+  /** How far (radians, about the world's axes) it is still drawn turned from where its last step says, dying away. */
+  const slip: V3 = [0, 0, 0], past: V3 = [0, 0, 0]
+  /** How far (radians) `rot` is turned past `to` the way the last step turned it. */
+  const pastBy = (to: Placed['rot'], rot: Placed['rot']): number => {
+    spinOf(to, rot, 1, past)
+    return (past[0] * spin[0] + past[1] * spin[1] + past[2] * spin[2]) / Math.hypot(spin[0], spin[1], spin[2])
+  }
   const landing: Piece[] = []
+  /** What the step just heard did to how the driven car turns. */
+  const noteRideTurn = (told: Told): void => {
+    const piece = drivingStep ? moving.get(drivingStep) : undefined, w = piece && went.get(piece), pair = w && samples.get(w)
+    const known = knockedOf === drivingStep, [x, y, z] = spin
+    if (w && pair && pair.step === stepped && w.took > 0) spinOf(pair.from.rot, pair.to.rot, w.took, spin)
+    else spin[0] = spin[1] = spin[2] = 0
+    // (Touching alone says little: a kerb, a rub along a wall or the road under the sills does for seconds at a time.)
+    rideKnocked = told.struck.some((s) => (s.a === drivingStep || s.b === drivingStep) && !(s.flags & STRUCK_ROAD_LOAD)) ||
+      (known && Math.hypot(spin[0] - x, spin[1] - y, spin[2] - z) > KNOCK_SPIN && told.live.some((l) => l.id === drivingStep && l.touches > 0))
+    knockedOf = drivingStep
+  }
   /** What lives and moves (the cars), where the last step left each and where it is drawn. */
   const cars = (): Near[] => {
     const near: Near[] = []
@@ -525,8 +575,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
     const elapsed = (now - frameAt) / 1000
-    const previous = drawnRide
-    drawnRide = undefined
+    const previous = drawnRide, turned = turnedRide
+    drawnRide = turnedRide = undefined
     frameAt = now
     if (!aheadOn) return
     const pace = getWorldPace()
@@ -573,9 +623,33 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (let a = 0; a < 3; a++) lastDraw[a] = dp[a]
         drawnRide = w
         // It turns on with it. Held to twice what the step covered, a car in a hard turn lost 3 degrees in a frame of
-        // 100 ms and had them back in the next (#1924). No further past that than `TURN_ON`, and not at all touching
-        // something: what a knock spins stops as suddenly.
-        if (!rideTouched && touchedOf === drivingStep) turnOn(from.rot, to.rot, Math.min(AHEAD_K_MOST, Math.min(AHEAD_MOST, ahead / rate) * rate / w.took), k, dr)
+        // 100 ms and had them back in the next (#1924). No further past that than `TURN_ON`, and not at all when it was
+        // knocked: what a knock spins stops as suddenly.
+        const free = !rideKnocked && knockedOf === drivingStep
+        const guarded = Math.min(AHEAD_K_MOST, AHEAD_MOST * rate / w.took)
+        if (free) turnOn(from.rot, to.rot, Math.min(guarded, Math.max(0, ahead) / w.took), k, dr)
+        // A late step that turned it otherwise than was drawn (the wheel swung over meanwhile) is eased into: what was
+        // drawn goes on at the new step's rate, and how far that is off dies away. It is never drawn on past the limits
+        // above, as far as they ever reach from this step, nor past where it was drawn if that was further.
+        if (!free || turned !== w || elapsed <= 0 || getAlive().riding?.id !== drivingStep) slip[0] = slip[1] = slip[2] = 0
+        else {
+          const step = Math.hypot(spin[0], spin[1], spin[2]) * w.took
+          const most = step > 1e-6 ? Math.max(pastBy(to.rot, lastTurn), Math.max(guarded * step, Math.min(horizon / w.took * step, guarded * step + TURN_ON))) : Infinity
+          if (turnedStep !== stepped) {
+            spinOn(lastTurn, spin, elapsed * pace)
+            spinOf(dr, lastTurn, 1, slip)
+          }
+          const off = Math.hypot(slip[0], slip[1], slip[2])
+          const kept = off <= TURN_STEP || off >= TURN_FAR ? 0 : Math.min(Math.exp(-elapsed / TURN_EASE), 1 - TURN_STEP / off)
+          for (let a = 0; a < 3; a++) slip[a] *= kept
+          if (most < Infinity) {
+            const turn = step / w.took, over = pastBy(to.rot, dr) + (slip[0] * spin[0] + slip[1] * spin[1] + slip[2] * spin[2]) / turn - most
+            if (over > 0) for (let a = 0; a < 3; a++) slip[a] -= spin[a] / turn * over
+          }
+          spinOn(dr, slip, 1)
+        }
+        for (let i = 0; i < 4; i++) lastTurn[i] = dr[i]
+        turnedRide = w; turnedStep = stepped
       }
       w.flip = nextFlip
       piece.pos = dp
@@ -845,6 +919,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id) : 0
       if (speed > 0 || placed !== null) drawnRide = undefined
+      // (Its turn goes on through a road load: `noteRideTurn` says what knocks it.)
+      if (placed !== null) turnedRide = undefined
       const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)
@@ -1009,7 +1085,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
       }
       const rider = alive.riding
-      if (step) { rideTouched = told.live.some((l) => l.id === drivingStep && l.touches > 0); touchedOf = drivingStep }
+      if (step) noteRideTurn(told)
       if (step && rider && rider.id === drivingStep && folkSeen.size && getLocalRagdolls()) {
         const piece = moving.get(rider.id), motion = piece && went.get(piece)
         if (piece && motion?.hasFrom && motion.step === stepped) {

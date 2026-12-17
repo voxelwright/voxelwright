@@ -191,11 +191,21 @@ function drivingCheck(rows, marks, contacts) {
 function slowest(slow, phases) {
   return slow.map((a) => {
     const rest = a.waitedMs === undefined ? 0 : a.waitedMs - a.ms - a.queueWaitMs
-    const parts = { 'await here': a.waitHereMs, queued: a.queueWaitMs, support: a.supportMs, [a.kind]: a.ms - a.waitHereMs - a.supportMs, elsewhere: rest }
-    if (a.silent) parts[`${a.silent.kind} (no answer)`] = a.silent.ms
+    const parts = { 'await ready': a.readyMs ?? 0, 'await here': a.waitHereMs, queued: a.queueWaitMs, support: a.supportMs, [a.kind]: a.ms - (a.readyMs ?? 0) - a.waitHereMs - a.supportMs, elsewhere: rest }
+    const quiet = a.silent
+    if (quiet) {
+      // (A trace from before its parts were told has its whole time alone.)
+      const { readyMs = 0, waitHereMs = 0, supportMs = 0 } = quiet, says = `${quiet.kind} (no answer)`
+      parts[`${says}: await ready`] = readyMs
+      parts[`${says}: await here`] = waitHereMs
+      parts[`${says}: support`] = supportMs
+      parts[says] = quiet.ms - readyMs - waitHereMs - supportMs
+    }
     const [most] = Object.entries(parts).reduce((w, part) => (part[1] > w[1] ? part : w))
-    const cost = Math.max(a.waitedMs ?? 0, a.ms + a.queueWaitMs, a.silent?.ms ?? 0)
-    return { cost, told: { at: round(a.at, 1), phase: phases.find((p) => a.at >= p.from && a.at < p.to)?.name ?? null, most, kind: a.kind, waitedMs: round(a.waitedMs, 1) ?? undefined, ms: round(a.ms, 1), waitHereMs: round(a.waitHereMs, 1), queueWaitMs: round(a.queueWaitMs, 1), supportMs: round(a.supportMs, 1), silent: a.silent && { ...a.silent, ms: round(a.silent.ms, 1) } } }
+    const cost = Math.max(a.waitedMs ?? 0, a.ms + a.queueWaitMs, quiet?.ms ?? 0)
+    const ms = (v) => (v === undefined ? undefined : round(v, 1))
+    const spent = (t) => ({ kind: t.kind, ms: ms(t.ms), readyMs: ms(t.readyMs), waitHereMs: ms(t.waitHereMs), bayJumpCells: t.bayJumpCells, supportMs: ms(t.supportMs) })
+    return { cost, told: { at: round(a.at, 1), phase: phases.find((p) => a.at >= p.from && a.at < p.to)?.name ?? null, most, waitedMs: ms(a.waitedMs), queueWaitMs: ms(a.queueWaitMs), ...spent(a), silent: quiet && { ...spent(quiet), keys: quiet.keys } } }
   }).sort((x, y) => y.cost - x.cost).slice(0, 8).map((s) => s.told)
 }
 

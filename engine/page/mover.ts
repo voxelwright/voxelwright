@@ -27,17 +27,24 @@ export interface CleaveAsks {
 export interface MoverTiming {
   /** What was asked (worker-messages.ts `actionOf`): `tick`, `blast`, `release`, `orders` and so on. */
   kind: string
-  /** The handler's own time, `waitHereMs` and `supportMs` included. */
+  /** The handler's own time, `readyMs`, `waitHereMs` and `supportMs` included. */
   ms: number
   /** From the ask being taken in to its turn. A synchronous call ahead of it keeps it from being taken in: not seen here. */
   queueWaitMs: number
+  /** Waiting for the core itself (being made, or made again). */
+  readyMs: number
   /** Waiting for the tiles of a jump (`here`). */
   waitHereMs: number
+  /** How far (cells) the jump went whose tiles were waited for. Left out when none was, or it was the first place told. */
+  bayJumpCells?: number
   /** In the brick-level structural check. Support work the solver does inside a step is not told apart from it. */
   supportMs: number
-  /** The slowest ask since the last answer that was slow and answered nothing itself (edits and orders alone). */
-  silent?: { kind: string; ms: number }
+  /** The slowest ask since the last answer that was slow and answered nothing itself (edits and orders alone). `keys`:
+   *  what it asked for (worker-messages.ts `Ask`), without what only says how. */
+  silent?: Omit<MoverTiming, 'queueWaitMs' | 'silent'> & { keys: string[] }
 }
+/** Fields of an ask that ask for nothing themselves. */
+const ASK_HOW = new Set(['age', 'after', 'editGroup', 'walkInShell', 'retireGroupCount', 'radius', 'displayThrough', 'displayCursor'])
 /** An ask this slow (ms) that posts no answer is told with the next. */
 const SILENT_SLOW_MS = 30
 let silent: MoverTiming['silent']
@@ -265,6 +272,8 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
 })
 /** In the Bay that comes in tiles (#373): initial/teleport tile gate (bounded so a stalled tile never deadlocks physics). */
 let here: Promise<void> = Promise.resolve()
+/** How far (cells) the jump behind each open gate went (`MoverTiming.bayJumpCells`). */
+const jumpOf = new WeakMap<Promise<void>, number>()
 /** Last tile center told to this mover; nearby streaming updates run serialized and coalesced without overlapping `need()` pins (#544). */
 let bayAt: [number, number] | null = null
 /** The eye's last told ground velocity (cells a second, #651): off a phone, the tiles ahead of a fast eye are held too (bay.ts `near`). */
@@ -521,19 +530,23 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const { bay, vel } = data
     branchTargets = data.branches ?? []
     bayVel = vel && Number.isFinite(vel[0]) && Number.isFinite(vel[1]) ? [vel[0], vel[1]] : null
-    const jumped = !bayAt || Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) > 1500
+    const went = bayAt ? Math.hypot(bay[0] - bayAt[0], bay[1] - bayAt[1]) : null, jumped = went === null || went > 1500
     bayAt = [bay[0], bay[1]]
     const focus = ready.then((core) => core.world_set_focus?.(Math.round(bay[0]), Math.round(bay[1])))
     const p = pumpBay([bay[0], bay[1]], jumped ? 3000 : undefined)
-    if (jumped) here = p
+    if (jumped) {
+      here = p
+      if (went !== null) { jumpOf.set(p, Math.round(went)); void p.then(() => jumpOf.delete(p)) }
+    }
     await focus.catch(() => {})
     return
   }
   const ask = data, t0 = performance.now(), released = !!ask.blast || !!ask.release || !!ask.cleave || !!ask.combat
   const isStep = !released && !ask.ball && !ask.ignite && (ask.tick !== undefined || ask.hang !== undefined)
-  let kind = 'unknown', waitHereMs = 0, supportMs = 0
+  let kind = 'unknown', readyMs = 0, waitHereMs = 0, supportMs = 0, bayJumpCells: number | undefined
+  const spent = () => ({ kind, ms: performance.now() - t0, readyMs, waitHereMs, supportMs, ...(bayJumpCells === undefined ? {} : { bayJumpCells }) })
   const timing = (): MoverTiming => {
-    const told: MoverTiming = { kind, ms: performance.now() - t0, queueWaitMs: t0 - received, waitHereMs, supportMs, ...(silent ? { silent } : {}) }
+    const told: MoverTiming = { ...spent(), queueWaitMs: t0 - received, ...(silent ? { silent } : {}) }
     silent = undefined
     return told
   }
@@ -546,6 +559,8 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
     // Do not wipe `pendingBay` here: Bay terrain packs are stateless geographic data, not world edits (#544).
     const waitFrom = performance.now()
+    readyMs = waitFrom - t0
+    bayJumpCells = jumpOf.get(here)
     await here
     waitHereMs = performance.now() - waitFrom
     if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); applyPagedConfig(core); return }
@@ -650,8 +665,8 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       if (busy > 0 || pagedSbv?.rubbleStampWords) {
         reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: busy || core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv })
       } else {
-        const ms = performance.now() - t0
-        if (ms >= SILENT_SLOW_MS && !(silent && silent.ms >= ms)) silent = { kind, ms }
+        const took = spent()
+        if (took.ms >= SILENT_SLOW_MS && !(silent && silent.ms >= took.ms)) silent = { ...took, keys: Object.keys(ask).filter((k) => ask[k as keyof Ask] !== undefined && !ASK_HOW.has(k)) }
       }
       return
     }
