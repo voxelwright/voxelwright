@@ -40,6 +40,17 @@ assert Q.thin(np.array([.1, .7, .6, .1])).tolist() == [False, True, False, False
 assert Q.thin(np.array([.1, .9, .95, .1])).tolist() == [False, True, True, False]
 assert Q.thin(np.array([0, .25, .4, .3, 0, 0, .3, 0])).tolist() == [False, False, True] + [False] * 5          # in one of three places, and hardly there
 
+# chance left over beside a bar is that bar's, not a second one two cells on (a sash of W02-1 came out with two)
+assert np.flatnonzero(Q.thin(np.array([0, .59, .25, .27, .02, 0]))).tolist() == [1]
+assert np.flatnonzero(Q.thin(np.array([.09, .19, .26, .14, .63, .13]))).tolist() == [4]
+assert np.flatnonzero(Q.thin(np.array([0, .7, .1, .7, 0]))).tolist() == [1, 3]          # two bars that are each sure stay
+
+# a door is not laid over another door or a window by much more than a jamb (three doors in one at W08-0)
+two = lambda k, b: np.array([T.blank('door', (26, 144, 45, 154), K['door']), T.blank(k, b, 1)], T.ROW)
+for kind in ('door', 'window'):
+    assert len(Q.choose(two(kind, (26, 150, 45, 163)), np.array([-.6, -1.]), -2)) == 1
+    assert len(Q.choose(two(kind, (26, 153, 45, 166)), np.array([-.6, -1.]), -2)) == 2          # one shared column is a jamb
+
 # the surest of one sort takes the place; letters over a window and the group round it stay
 door, window, sign, group = (T.blank(k, b, 1) for k, b in (('door', (0, 0, 20, 10)), ('window', (1, 0, 20, 10)), ('sign', (2, 2, 6, 8)), ('group', (0, 0, 20, 30))))
 rows = np.array([door, window, sign, group], T.ROW)

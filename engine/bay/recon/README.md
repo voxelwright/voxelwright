@@ -334,7 +334,22 @@ python learn/misses.py SHEETS,MORE_SHEETS ans-E01.npz ans-W01.npz ans-E11.npz   
 
 *What a person sees.* Upstairs, whole windows with straight bars. Wrong, worst first: awnings and dark doorways gone where the cells had them; holes in the wall in a row of transoms, where one window was found as several and some not; three door boxes piled on one pair of doors; boxes of railing and window piled on a fire escape; sign scraps inside shop windows; windows that are alike read with different bars; arched heads drawn square.
 
-*Next.* Upper storeys: things for windows, cells for the rest, on fronts nobody has read, looked at beside the photographs. Shopfronts: let the Reader learn from all labelled walls first and then fit these heads again, one run. Attention among windows that are alike would mend their bars, not the shopfronts.
+*Next.* Upper storeys: see the check on unseen fronts below. Shopfronts: let the Reader learn from all labelled walls first and then fit these heads again, one run. Attention among windows that are alike would mend their bars, not the shopfronts.
+
+**Two faults of the reading, fixed** (December 17, 2026). A sash came out with two level bars a cell apart: `thin` counted the chance beside a drawn bar a second time, as a crest two cells on. A pair of doors got three door boxes: `choose` let two of one sort overlap by up to half, and now a door goes no more than a quarter over another door, window or shutter, one shared column or row aside. On the 21 Valencia walls, with the second run's heads, level bars doubled go from 5 to 3, piled boxes from 14 to 12, and no count gets worse (false parts upstairs 57 to 55). Windows that overlap windows are left: dropping them too lost panes.
+
+**The split by storey, checked on unseen fronts** (December 17, 2026). It does not pass. The rule was fixed before any number existed: things upstairs (a mass whose name does not end in `-0`), cells read with `bars` then `shapes.py` on the ground, heads and Readers that never saw these streets, `place.py` as it then was. It passes if upstairs misses and joins at least 20% fewer panes with no more false parts and no more doors or signs lost. 23 labelled walls of other streets (7 upper, 16 ground), each answered by all three folds and the three added up:
+
+| | panes | missed | joined | split | signs lost / false | doors lost / false | openings lost / false | false parts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| upper: cells | 492 | 31 | 104 | 9 | 5 of 9 / 3 | none there | none there | 85 |
+| upper: things | 492 | 31 | 1 | 12 | 9 of 9 / 5 | none there | none there | 99 |
+| ground: cells | 1089 | 234 | 278 | 68 | 102 of 195 / 73 | 21 of 99 / 52 | 7 of 18 / 25 | 504 |
+| ground: things | 1089 | 306 | 93 | 75 | 116 of 195 / 68 | 40 of 99 / 16 | 13 of 18 / 6 | 535 |
+
+An opening here is at least 60 cm wide and 100 cm high. Counted as before, ground floors lose 49 of 63 by cells and 58 by things, with 88 and 11 false; upstairs there is none either way.
+
+Upstairs the panes pass by far (missed and joined 135 to 32, 76% fewer, in every fold) and the other two conditions fail: 14 more false parts, more in each fold, mostly glass and trim, and 4 more signs lost. With the two faults above fixed it is 31 and 99, still a fail. Beside the photographs, sashes come out whole, regular and with their bars, far better than the cells. Wrong, worst first: on one house of deep bay windows the side windows are lost or doubled and a wide one is one blank pane or nothing; sashes get an upright bar they do not have, or two level bars; casing and sills are ragged and differ between windows that are alike; signboard tops and a house number at the foot of a wall are gone. Some of the false signs are real paper notices in the windows, which the label leaves out. Nothing was tuned on these walls and no street answers were written.
 
 ```sh
 place.py cache STORE WEIGHTS.pt,... FOLDER ...  # frozen Readers' numbers for every wall (GPU)
