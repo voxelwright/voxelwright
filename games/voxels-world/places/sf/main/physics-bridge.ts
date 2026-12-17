@@ -508,6 +508,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Only the rider needs continuity across a late reply. Keep the previous
   // draw independent of both the pooled solver records and the piece buffers.
   let drawnRide: Went | undefined
+  /** The time the player's own body was last told for, as a piece's `Went.at`. */
+  let meAt = 0
   /** Whether the car that is driven touched anything in the last step. */
   let rideTouched = false
   const lastDraw: V3 = [0, 0, 0]
@@ -528,9 +530,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     const previous = drawnRide
     drawnRide = undefined
     frameAt = now
-    if (!aheadOn) return
     const pace = getWorldPace()
-    if (pace <= 0) return
+    if (aheadOn && pace <= 0) return
+    // The player on their feet, whose body is drawn by what moves it (person.ts). In a shared world it has a core and a clock of its own.
+    if (!far) getMe().ahead(aheadOn ? Math.min((now - meAt) * pace / 1000, poseHorizon) : 0)
+    if (!aheadOn) return
     // Express both intervals at wall pace in slow motion so the 4 ms guard
     // still tests the frame gap when the weapon wheel slows the simulation.
     const rate = Math.min(1, pace)
@@ -996,6 +1000,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (step) {
         poseHorizon = answer.poseHorizon ?? Infinity
         if (answer.drawMoves) for (const at of readInto(answer.drawMoves, drawPools[stepped & 1]).moves) {
+          if (at.id === me.id) { me.drawn(at.pos, answer.simDt ?? stepDt); meAt = tickAt }
           const piece = moving.get(at.id), w = piece && went.get(piece)
           if (!piece || !w || w.step !== stepped) continue
           const pair = samples.get(w)

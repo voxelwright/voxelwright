@@ -264,7 +264,7 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
       query: location.searchParams, stageWorkbench: false, world: { stats: {}, edit: noop }, off: new Set(), moverBudget: { tier: 0 },
       getInner: () => core, core, boxEdit: boxes, splitWideRemovals, staff: { changed: noop }, farModel: { edited: noop },
       markGiEditPending: noop, trackLampEdit: noop, spoiled: [], getFlames: () => [],
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, edit: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, ahead: noop, drawn: noop, edit: noop }),
       shots: () => ({ heard: noop }), getBodies: () => 0, setBodies: noop, getTicking: noop,
       getRewind: noop, getShadow: noop, getEars: noop, getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop,
       folkSeen: new Map(), createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
@@ -294,7 +294,7 @@ const ridingBridge = `
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 2 },
       getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: car, things: [car], heard: noop }),
-      getMe: () => ({ heard: noop, edit: w => shown.push(w[2]) }),
+      getMe: () => ({ heard: noop, ahead: noop, drawn: noop, edit: w => shown.push(w[2]) }),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop, onRoadContact: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
@@ -558,7 +558,7 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     let ticking = false, sent = 0
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world: { stats: {} }, off: new Set(), moverBudget: { tier: 0 },
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop, ahead: noop, drawn: noop }),
       onRoadContact: (driver, told, left) => contacts.push([driver.id, told.ploughed[0][1], left]),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
