@@ -767,7 +767,7 @@ test('phone rewind warmup shares both pipelines with the tool and retries a reje
 })
 
 test('the Min intro can enter its automatic TSR preview after dismiss without compiling street pipelines', async () => {
-  const { warmStreetVelocity } = await import('../../games/voxels-world/places/sf/main/first-use-warmup.ts')
+  const { warmStreetVelocity } = await import('../page/perf-mode.ts')
   const { pieces } = await import('../page/pieces.ts')
   const { createHuskStreet } = await import('../page/husk-street.ts')
   const device = phoneDevice(), format = 'rg11b10ufloat'

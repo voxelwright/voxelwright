@@ -5,11 +5,6 @@
 // pipeline objects and nothing else that it would not hold once those features are in use.
 import type { ShaderWarmupProvider } from './boot-gate.ts'
 
-// Even with the upscaler off, the intro's vehicle preview can enable TSR automatically.
-export function warmStreetVelocity(phoneMin: boolean, introAsked: boolean, upscaleMode: string): boolean {
-  return !phoneMin || introAsked || upscaleMode === 'tsr'
-}
-
 /** The pipeline warmers this module calls, loaded on demand so none of them is on the Frame 1 bundle. */
 export interface FirstUseWarmers {
   storefrontSigns(device: GPUDevice, format: GPUTextureFormat): Promise<void>
