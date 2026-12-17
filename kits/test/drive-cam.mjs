@@ -228,7 +228,7 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
  * A drive in a straight line down -z at `fps`, and the furthest the eye went, against the car, from where its last velocity
  * put it (metres): what a player sees as a jerk. (The car goes `speed` cells a second, backwards under 0, its height `rise(z)`, and stops dead at `end`.)
  */
-const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, start = 1000 }) => {
+const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, start = 1000, each = () => {} }) => {
   const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
   const cam = createDriveCam({ pose, ground: (x, z) => (rise(z * 10) - 7.5) / 10, stands, lens: () => {} })
   cam.sync(0, 0, true)
@@ -238,6 +238,7 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
     const was = z
     z = speed > 0 ? Math.max(end, z - speed / fps) : Math.min(end, z - speed / fps)
     const v = (was - z) * fps, y = rise(z)
+    each()
     cam.frame(baseCtx({ dt: 1 / fps, at: [1000, y, z], place: (l) => [1000 + l[0] - 9.5, y + l[1] - 6.5, z + l[2] - 22.5], vel: [0, (y - rise(was)) * fps, -v], fwdSpeed: v, horizSpeed: Math.abs(v), topSpeed: 900 }))
     eyes.push([pose.x - 100, pose.y - y / 10, pose.z - z / 10])
     if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
@@ -285,6 +286,36 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
     // Deeper in, the car itself goes out of sight under the edge, and the eye has to come in under it: quickly, not in one cut.
     const deep = driveAt({ stands: awning, speed: 25, end: 900, fps, seconds: 6 })
     check(deep.inside === 0 && deep.worst < 0.5, `5 m under, the eye comes in below the edge with no step over 0.5 m (${deep.worst.toFixed(3)} m)`)
+  }
+}
+
+// 7c2b. #1924: driving through what the page still says stands (the car broke it, and the page has not heard), the eye stays
+// where it is. With no way back from anywhere on the car it fell 6.9 m into it, and sat there for half a second.
+{
+  for (const fps of [30, 60]) {
+    let frame = 0
+    // (Half a second of it: 4 m of wall round a car at 36 km/h, then gone.)
+    const unheard = (x, y, z) => frame < fps * 1.5 && y < 60 && z >= 820 && z <= 870
+    const r = driveAt({ stands: unheard, speed: 100, end: 700, fps, seconds: 3, each: () => frame++ })
+    const inIt = driveAt({ stands: () => false, speed: 100, end: 700, fps, seconds: 3 })
+    check(r.least > inIt.least - 0.1 && r.worst < 0.08, `through what is broken and not heard of at ${fps} fps the eye stays behind the car (${r.least.toFixed(2)} m at the nearest) with no jerk (${r.worst.toFixed(3)} m)`)
+  }
+}
+
+// 7c2c. #1924: with a wall close behind, a beam that takes the view from over the roof moves the eye down to another, not in a
+// step: what it looks back from dropped 0.6 m in a frame, and the eye with it.
+{
+  for (const fps of [30, 60]) {
+    const { pose, cam } = (() => { const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }; let beam = false
+      const cam = createDriveCam({ pose, ground: () => 0, stands: (x, y, z) => z >= 1028 || (beam && y >= 17 && y <= 23 && z >= 1006 && z <= 1007), lens: () => {} })
+      cam.sync(0, 0, true)
+      return { pose, cam: { frame: (i) => { beam = i >= fps * 2 && i < fps * 3; cam.frame(baseCtx({ dt: 1 / fps })) } } } })()
+    const eyes = []
+    for (let i = 0; i < fps * 4; i++) { cam.frame(i); eyes.push(pose.y) }
+    const high = eyes[fps * 2 - 1], low = eyes[fps * 3 - 1]
+    let worst = 0
+    for (let i = fps; i < eyes.length; i++) worst = Math.max(worst, Math.abs(eyes[i] - 2 * eyes[i - 1] + eyes[i - 2]))
+    check(high - low > 0.2 && worst < 0.1, `a beam over the roof at ${fps} fps brings the eye down ${(high - low).toFixed(2)} m and lets it up again with no jerk (${worst.toFixed(3)} m a frame at the most)`)
   }
 }
 

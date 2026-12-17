@@ -121,6 +121,8 @@ const SMOKE_IN = 12, SMOKE_IN_CALM = 7, SMOKE_OUT = 3
 /** How fast the eye comes in for what will be in its way, and goes out again, as a critically damped spring's rate
  * (1/s): in, 95 % within `AHEAD`; out, over about a second and a half. From rest, so neither starts with a jolt (#1924). */
 const ROOM_IN = 14.4, ROOM_OUT = 3
+/** How fast the eye glides over a change of the height it looks back to the car from (1/s, critically damped). */
+const HEAD_GLIDE = 12
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
@@ -157,6 +159,11 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
   // Multi-ray anti-clipping state.
   let room = 1, roomVel = 0, shakeM = 0
+  // What the eye looks back to the car from: 1 a little over the roof, 0 the car's middle. After a change of it, how far
+  // above the new one the old one was (cells), easing to nothing, and how fast it goes.
+  let headAt = 1, headLeft = 0, headVel = 0
+  /** Whether that point stands in something, so that nothing can be told from there. */
+  let hemmed = false
   // Smooth mode-switch blended parameters (metres & radians).
   let blendReady = false
   let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0
@@ -191,11 +198,25 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
   const probeOff: [number, number, number] = [0, 0, 0]
   const probeHead: [number, number, number] = [0, 0, 0]
+  /** Whether the eye could be here: in nothing, and with nothing two cells from it (`clearWay`'s own rule). */
+  const spotClear = (x: number, y: number, z: number): boolean => {
+    const s = deps.stands
+    return !(s(x, y, z) || s(x + 2, y, z) || s(x - 2, y, z) || s(x, y + 2, z) || s(x, y - 2, z) || s(x, y, z + 2) || s(x, y, z - 2))
+  }
   /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. `body`: the car's middle, which goes before it. */
   const clearMulti = (head: readonly [number, number, number], body: readonly [number, number, number], off: readonly [number, number, number], dt: number, vel: readonly [number, number, number]): number => {
     const ox = off[0], oy = off[1], oz = off[2]
     const horiz = Math.hypot(ox, oz)
     const freeC = clearWay(deps.stands, head, off)
+    // The car has gone where the page says something stands (what it broke through is not heard of yet): there is no way
+    // back to judge, so the eye keeps the room it has wherever it is itself in the clear. Taken as no room at all, it fell 6.9 m into a car driving along at 36 km/h (#1924).
+    hemmed = freeC === 0 && horiz > 2
+    if (hemmed) {
+      const cell = 1 / Math.hypot(ox, oy, oz)
+      while (room > 0 && !spotClear(head[0] + ox * room, head[1] + oy * room, head[2] + oz * room)) room = Math.max(0, room - cell)
+      roomVel = 0
+      return room
+    }
     probeOff[0] = ox; probeOff[1] = oy + 2.5; probeOff[2] = oz
     const freeTop = clearWay(deps.stands, head, probeOff)
     let hardFree = Math.min(freeC, freeTop)
@@ -401,7 +422,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0
-      room = 1; roomVel = 0
+      room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false
       lookBackBlend = 0
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
@@ -414,7 +435,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitYaw = orbitOffset
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
-      room = 1; roomVel = 0
+      room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false
       camSideOff = 0; drift = 0; slideYaw = 0
       camDriftBlur = 0
       prevFinalYaw = null
@@ -436,7 +457,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
-      shakeM = 0; room = 1; roomVel = 0
+      shakeM = 0; room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -814,16 +835,25 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       )
       // From a little over its roof; where that has no clear way back, from whichever of there, the roof and the car's middle
       // has the most. Nosed in under an awning, or up against an overhanging wall, the point over the roof was inside it
-      // with no way back at all, and the eye fell 6.8 m into the car in a frame (#1924).
+      // with no way back at all, and the eye fell 6.8 m into the car in a frame. It stays with the one it has until another
+      // is plainly better, and the eye glides over a change (below): with little room, a step of it was a step of the eye (#1924).
       const over = headPos[1] - at[1]
-      for (let k = 0, most = -1, best = over; k < 3 && most < 1; k++) {
-        const y = over * (1 - k / 2)
-        probeHead[0] = at[0]; probeHead[1] = at[1] + y; probeHead[2] = at[2]
+      const freeFrom = (high: number): number => {
+        probeHead[0] = at[0]; probeHead[1] = at[1] + over * high; probeHead[2] = at[2]
         probeOff[0] = eyeWantX - at[0]; probeOff[1] = chaseWantY + 2.5 - probeHead[1]; probeOff[2] = eyeWantZ - at[2]
-        const free = clearWay(deps.stands, probeHead, probeOff)
-        if (free > most + 0.02) { most = free; best = y }
-        headPos[1] = at[1] + best
+        return clearWay(deps.stands, probeHead, probeOff)
       }
+      let most = freeFrom(1), best = 1
+      if (most < 0.98) {
+        for (const high of [0.5, 0]) { const free = freeFrom(high); if (free > most + 0.02) { most = free; best = high } }
+        if (best !== headAt && freeFrom(headAt) > most - 0.1) best = headAt
+      }
+      headLeft += over * (headAt - best)
+      headAt = best
+      const headPush = headVel + HEAD_GLIDE * headLeft, headDecay = Math.exp(-HEAD_GLIDE * dt)
+      headLeft = Math.abs(headLeft) < 0.01 ? 0 : (headLeft + headPush * dt) * headDecay
+      headVel = headLeft ? (headVel - HEAD_GLIDE * headPush * dt) * headDecay : 0
+      headPos[1] = at[1] + over * headAt
       const chaseOff: [number, number, number] = [eyeWantX - headPos[0], chaseWantY - headPos[1], eyeWantZ - headPos[2]]
       const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, at, chaseOff, dt, vel) : 1
       const chasePos: [number, number, number] = [
@@ -884,7 +914,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         exitTransition = 0
       }
 
-      if (curMountMix < 0.99) {
+      if (curMountMix < 0.99 && !hemmed) {
         const segX = finalPos[0] - headPos[0], segY = finalPos[1] - headPos[1], segZ = finalPos[2] - headPos[2]
         const blendClear = clearWay(deps.stands, headPos, [segX, segY, segZ])
         if (blendClear < 1) {
@@ -896,8 +926,11 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         }
       }
 
+      // (The glide over a change of what it looks back from, as far as it stays in the clear.)
+      let glide = headLeft * (1 - chaseRoom) * (1 - curMountMix)
+      for (let k = 0; k < 4 && glide && !spotClear(finalPos[0], finalPos[1] + glide, finalPos[2]); k++) glide = k < 3 ? glide / 2 : 0
       deps.pose.x = finalPos[0] / M
-      deps.pose.y = finalPos[1] / M
+      deps.pose.y = (finalPos[1] + glide) / M
       deps.pose.z = finalPos[2] / M
     },
   }
