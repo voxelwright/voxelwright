@@ -285,11 +285,13 @@ check('the header sits inside one housing with the map: one shadow, no seam, no 
   assert.match(mapCss, /@media \(prefers-reduced-transparency: reduce\) \{\s*html\[data-hud\]\[data-vx-enclosure="glazed-ceramic"\] #minimap \.mm-head \{ color: var\(--vx-hw-ink/, 'light again where the OS asks for less transparency')
   assert.match(mapCss, /html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap::before/, 'the chassis shadow goes with the header through a scope')
 })
+// The :has() list can contain several :not([hidden]) arguments. Stop at the rule boundary.
+const toastHide = /html:is\(([^)]*)\) #hood-toast,\s*html:has\(([^{}]+)\) #hood-toast \{ visibility: hidden; \}/.exec(mapCss)
 check('the district toast is brief, slim, and steps aside for the intro, the map, the scope and the time-stop key', () => {
   assert.ok(TOAST_MS >= 2000 && TOAST_MS <= 3000, `${TOAST_MS} ms`)
   assert.match(mapCss, /#hood-toast \{[^}]*block-size: var\(--hud-strip-h, \d+px\);[^}]*opacity: 0;/)
   assert.match(mapCss, /#hood-toast\.on \{ opacity: 1;/)
-  const hide = /html:is\(([^)]*)\) #hood-toast,\s*html:has\(([^)]*\)[^)]*)\) #hood-toast \{ visibility: hidden; \}/.exec(mapCss)
+  const hide = toastHide
   assert.ok(hide, 'a hide rule')
   for (const c of ['.first', '.map-open', '.scoped', '.in-interior']) assert.ok(hide[1].includes(c), c)
   assert.ok(hide[2].includes('.time-stop-pill'))
@@ -376,7 +378,7 @@ check('the hub\'s foot stays inside the octagon of the OLED well at 1280×720 an
 })
 
 check('the district toast yields to a notice and to the arrival\'s title, which share the top centre', () => {
-  const hide = /html:is\(([^)]*)\) #hood-toast,\s*html:has\(([^)]*\)[^)]*)\) #hood-toast \{ visibility: hidden; \}/.exec(mapCss)
+  const hide = toastHide
   assert.ok(hide, 'a hide rule')
   const has = hide[2].split(',').map((s) => s.trim())
   assert.ok(has.includes('#notices p'), 'while a notice is up')
