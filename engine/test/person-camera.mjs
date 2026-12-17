@@ -11,8 +11,10 @@ globalThis.innerWidth = 1280
 globalThis.innerHeight = 720
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 const { footEye } = await import('../page/eye.ts')
-const { person } = await import('../page/person.ts')
-const { createToldScratch } = await import('../page/told.ts')
+const { BODY, ON_FOOT, person } = await import('../page/person.ts')
+const { createToldScratch, read } = await import('../page/told.ts')
+const { numbers } = await import('../page/living.ts')
+const { readFileSync } = await import('node:fs')
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -182,6 +184,64 @@ for (const [name, dts] of FRAMES) {
       added = Math.max(added, eye - own)
     }
     check(added <= JERK && settled <= 0.03 && (!all || worst <= JERK), `${what}, ${Math.round(before * 1000)} ms before: the eye jerks ${worst.toFixed(3)} m a frame at the most, ${added.toFixed(3)} m more than the body, and ${settled.toFixed(3)} m once the body goes evenly`)
+  }
+}
+// The same with the core itself, not a stand-in: `person.ts` takes the speed it tells (`Told.live`) to be along the body's front as it
+// tells that (`Told.moves`), whichever way the body faces and whichever way it goes against that. Were it not, a run would be drawn off its
+// line. (In the streamed city the core goes on 0.1 s in one call, elsewhere 67 ms: a longer frame is given to it here in two halves, which is the same.)
+{
+  const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+  const OFF = 40, STOP = 72, LENS = new Map([[OFF + 2, 0.1], [OFF + 3, 0.05], [OFF + 8, 0.05], [STOP, 1 / 15], [STOP + 3, 0.05]])
+  for (const [what, yaw, keys] of [['ahead', 0, ['KeyW']], ['ahead on a slant', 2.1, ['KeyW']], ['back', 0.7, ['KeyS']], ['sideways', 0, ['KeyD']], ['ahead and to the left', -1.2, ['KeyW', 'KeyA']]]) {
+    const core = new WebAssembly.Instance(wasm, {}).exports, low = [691, core.ground_at(691, 4079) + 2, 4079]
+    core.living_figure(...low, ...BODY)
+    const id = core.living_last(), motor = numbers(ON_FOOT), room = core.edits_room(motor.length)
+    new Float32Array(core.memory.buffer, room, motor.length).set(motor)
+    core.living_motor(id, motor.length)
+    const asks = [], down = new Set()
+    const pose = { x: 69.3, y: low[1] / 10 + 1.65, z: 408, yaw, pitch: -0.1 }
+    const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind: () => 0, input: { held: (k) => down.has(k), turn: () => [0, 0], stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+    me.walk(true)
+    const made = createToldScratch().told
+    made.figures.push({ id, com: BODY.map((v) => v / 2) })
+    me.heard({ figure: id, bodies: 1 }, made)
+    const words = (at, n) => new Uint32Array(core.memory.buffer, at, n).slice()
+    let was = null, untrue = 0, top = 0, start = null, aside = 0
+    const eyes = [], owns = []
+    for (let i = 0; i < 100; i++) {
+      if (i === OFF) for (const k of [...keys, 'ShiftLeft']) down.add(k)
+      if (i === STOP) down.clear()
+      const dt = LENS.get(i) ?? 1 / 30
+      asks.length = 0
+      me.frame(dt)
+      eyes.push([pose.x * 10, pose.z * 10, dt])
+      if (start && i > OFF + 4 && i < STOP) {
+        // How far the figure is drawn from the line the core's body goes along.
+        const d = [was[0] - start[0], was[2] - start[2]], f = me.figure.at
+        aside = Math.max(aside, Math.abs((f[0] - start[0]) * d[1] - (f[2] - start[2]) * d[0]) / Math.hypot(...d))
+      }
+      for (const a of asks) if (a.walk) core.living_walk(id, a.walk.heading, a.walk.go, a.walk.side, a.walk.rise, a.walk.jump ? 1 : 0)
+      let steps = 0, simDt = 0, n = 0
+      for (let k = 0; k < (dt > 1 / 15 ? 2 : 1); k++) { n = core.bodies_advance(dt > 1 / 15 ? dt / 2 : dt); steps += core.bodies_last_steps(); simDt += core.bodies_last_pose_dt() }
+      const said = read(words(core.bodies_words(), n)), at = core.bodies_draw_moves()
+      const drawMoves = words(at, 2 + words(at, 2)[1]), move = said.moves.find((m) => m.id === id), live = said.live.find((l) => l.id === id)
+      me.heard({ step: true, steps, simDt, poseHorizon: 0.1, bodies: 1, drawMoves }, said)
+      if (i === OFF - 1) start = [...move.pos]
+      if (i > OFF + 12 && i < STOP) {
+        // Going evenly, the way it went over the step is its speed, all of it along its front.
+        const [x, y, z, w] = move.rot, front = [1 - 2 * (y * y + z * z), 2 * (x * z - w * y)], v = [0, 2].map((a) => (move.pos[a] - was[a]) * 120 / steps)
+        top = Math.max(top, Math.hypot(...v))
+        untrue = Math.max(untrue, Math.hypot(v[0] - live.speed * front[0], v[1] - live.speed * front[1]))
+      }
+      was = [...move.pos]
+      owns.push([was[0], was[2], dt])
+    }
+    const jerk = (r, i) => Math.hypot(...[0, 1].map((a) => r[i][a] - r[i - 1][a] - (r[i - 1][a] - r[i - 2][a]) * r[i][2] / r[i - 1][2])) / 10
+    // (The frames are a live run's, at 84.5 s of it: there the eye went 0.15 m in the sixth, where the body went evenly.)
+    let added = 0
+    for (let i = OFF - 2; i < 98; i++) added = Math.max(added, jerk(eyes, i) - Math.max(jerk(owns, i), jerk(owns, i - 1), jerk(owns, i - 2)))
+check(untrue < 0.1 && top > 44, `the core's word of the speed of someone who runs ${what} is their speed (${untrue.toFixed(3)} cells/s out, of ${top.toFixed(0)})`)
+    check(added <= 0.03 && aside <= 0.3, `and through the frames of that live run the eye jerks ${added.toFixed(3)} m a frame more than the core's body at the most, and the figure keeps to its line (${(aside / 10).toFixed(3)} m)`)
   }
 }
 // What it looks along in a frame is bounded, however fast one runs, turns and comes in from standing off. (The first frame looks along all of them.)

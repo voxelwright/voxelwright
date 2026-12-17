@@ -572,14 +572,14 @@ for (const fps of [20, 30, 60]) {
     const r = under(scene)
     check(r.worst <= 0.08 && r.clipped === 0, `${what}: no jerk (${r.worst.toFixed(3)} m a frame at the most) and ${r.clipped} frames cut into`)
   }
-  // Every height, depth, slope and speed, at both frame rates. Some hang so low that the eye has to duck: quickly, but never by a metre.
+  // Every height, depth, slope and speed, at both frame rates. Some hang so low that the eye has to duck: quickly, 0.2 m in a frame at the middle drive's worst, where it was 1.1.
   let drives = 0, clipped = 0, worst = 0, where = ''
   for (const y of [21, 22, 23, 24, 25]) for (const thick of [1, 2]) for (const long of [12, 60]) for (const down of [0, 0.1, 0.2]) for (const speed of [60, 95, 140]) for (const [x0, z0, turn] of [[900, 850, 0], [1000, 940, -0.5]]) for (const fps of [30, 60]) {
     const r = under({ y, thick, z0, long, x0, speed, down, turn, fps })
     drives++; clipped += r.clipped
     if (r.worst > worst) { worst = r.worst; where = `${y} cells up, ${thick} thick, ${long} deep, slope ${down}, ${Math.round(speed * 0.36)} km/h, ${fps} fps` }
   }
-  check(clipped === 0 && worst < 1, `${drives} drives under awnings: ${clipped} frames cut into, ${worst.toFixed(2)} m a frame at the most (${where})`)
+  check(clipped === 0 && worst < 0.7, `${drives} drives under awnings: ${clipped} frames cut into, ${worst.toFixed(2)} m a frame at the most (${where})`)
 }
 
 // 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
