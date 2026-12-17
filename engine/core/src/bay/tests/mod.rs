@@ -194,6 +194,36 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
     reset();
 }
 
+/// The neutral look is the one paints are judged in beside a photograph. It had none of them: the gate that keeps the wall
+/// planes to Style C took the paints along, and near-equal greys were drawn in the far-apart tints that only name them.
+#[test]
+fn a_reconstructed_front_keeps_its_own_paints_in_every_style() {
+    use crate::landmarks::{self as l, LandmarkPack, LandmarkVolume};
+    let front = LandmarkPack {
+        id: 10000, flags: l::FLAG_REPLACES_LOT, reach: [0., 0., 0., 20., 12., 20.],
+        night: [0.; 12],
+        volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], walls: vec![],
+        finish: l::WallFinish { paints: vec![[28, 7]], columns: vec![[3 | 2 << 10, 5 | 20 << 10]], ..Default::default() },
+    };
+    for on in [true, false] {
+        reset();
+        style(on);
+        landmarks(true);
+        assert_eq!(l::load(&front.encode_lnd1()), 1);
+        assert_eq!(hero(10000, 200, 200, 140, 0), 1);
+        let ptr = wall_planes::bay_wall_field(300, 160);
+        // SAFETY: the field is borrowed until the next wall query.
+        let field = unsafe { std::slice::from_raw_parts(ptr, wall_planes::bay_wall_field_words()) };
+        let words = field.last().unwrap().to_bits() as usize;
+        assert_eq!(words, wall_paints::room([&front].into_iter()), "Style C {on}: the paints are not in the field");
+        let table = &field[field.len() - 1 - words + wall_paints::HEAD + (wall_paints::SIDE * wall_paints::SIDE) as usize..];
+        assert_eq!(table[28].to_bits(), 7 | 1 << 30);
+    }
+    l::drop_pack(10000);
+    reset();
+}
+
 #[test]
 fn surveyed_open_lot_does_not_grow_walls_in_raw_or_cooked_tiles() {
     // Same sloping parcel as pack(), but lidar saw bare ground all the way across it.
