@@ -52,21 +52,6 @@ def solid(spec, outline, roof, floors):
     doorways = []
     front, kinds, sources = build.build({**spec, 'masses': backed, 'colours': colours}, framed=True, doorways=doorways)
     masses = sorted(spec['masses'], key=lambda m: m['y'][0])
-    # Reinforced sill and lintel courses carry projecting bays across openings.
-    courses = set()
-    for m in masses[1:]:
-        start = int(cells.index(m['y'][0]))
-        courses.update(range(start, start + 3))
-    for mark in spec['marks']:
-        if mark['kind'] in ('window', 'door'):
-            a, b = [round(v * 10) for v in mark['y']]
-            if mark['kind'] == 'door':
-                transom = mark.get('transom') or mark['y']
-                b = max(b, round(mark.get('head', 0) * 10), round(transom[1] * 10))
-            courses.update((a - 1, b, b + 1))
-    band = np.isin(front[:, 1], list(courses)) & np.isin(kinds & 15, [9, 10])
-    kinds[band] = (kinds[band] & ~15) | 12
-    sources[band] = build.SOURCES['guessed']
     base = cells.index(masses[0]['y'][0]).item()
     top = cells.index(roof).item()
     levels = [base, *cells.index(floors).tolist(), top]
@@ -109,13 +94,10 @@ def solid(spec, outline, roof, floors):
                 walls.append([*a, *b, int(y0), int(y1)])
         inside = sh.contains_xy(shell, s, d)
         inner = sh.contains_xy(shell.buffer(-.3), s, d)
-        # Close party walls inside the legal outline. A measured return
-        # can cross that line and be trimmed by the terrain baker.
-        add(inside & (~inner | (boundary & (d < 0))), y0, y1, wall | tint << 8)
         # Guessed rooms share a spine and have an opening in each cross-wall.
         mid = (shell.bounds[0] + shell.bounds[2]) / 2
-        cross = (np.abs((d + 3) % 6 - 3) < .1) & (d < -3) & (np.abs(s - mid) > 1.4)
-        spine = (np.abs(s - mid) < .1) & (d < -3) & (np.abs((d + 3) % 6 - 3) > 1)
+        cross = (np.abs((d - face + 3) % 6 - 3) < .1) & (d < face - 3) & (np.abs(s - mid) > 1.4)
+        spine = (np.abs(s - mid) < .1) & (d < face - 3) & (np.abs((d - face + 3) % 6 - 3) > 1)
         add(inner & (cross | spine), y0, y1, 7 | 3 << 8)
         for level in levels[:-1]:
             if y0 <= level < y1:
@@ -124,10 +106,12 @@ def solid(spec, outline, roof, floors):
             add(inside, top - 3, top - 1, slab)
             add(inside, top - 1, top, 14 | 8 << 8)
 
-        if y0 == base:
-            add(inner & (abs(d - face + 2.4) < .16) & (abs((s + 1.5) % 3 - 1.5) < .16), base, y1, 12 | 7 << 8)
-        else:
-            add(inside & (d > face - 3.5), y0, y0 + 3, 12 | 7 << 8)
+        # Slabs end inside the shell. Its plain finish wraps the rim of
+        # every floor, including any overlap at the survey boundary.
+        add(inside & (~inner | (boundary & (d < 0))), y0, y1, wall | tint << 8)
+        add(inner & (abs(d - face + 2.4) < .16) & (abs((s + 1.5) % 3 - 1.5) < .16), y0, y1, 7 | 3 << 8)
+        if y0 != base:
+            add(inner & (d > face - 3.5), y0, y0 + 3, slab)
 
     # The measured front wins, including its cuts through the guessed shell.
     return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
