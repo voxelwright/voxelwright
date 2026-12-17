@@ -436,6 +436,14 @@ console.log('\n4b. what a blast\'s smoke fills (#1878)')
   const first = cut.cover
   cut.prepare(dev.makeEncoder(), to, inside)
   check(before === 1 && first.step > 1 && first.step === cut.cover.step && first.layers === cut.cover.layers, `a cut into a blast is drawn small from its first frame (1/${before}, then 1/${first.step} at ${first.layers.toFixed(1)} layers)`)
+  // A blast just gone off behind the eye is small yet: the eye is in none of it. And clearing forgets the size it was drawn at.
+  const young = await puffs(dev, 'rg11b10ufloat')
+  young.billows.spawnBlast([0, 0, 14], 24)
+  young.step(1 / 30)
+  young.prepare(dev.makeEncoder(), to, ahead)
+  check(young.cover.layers < 1 && young.cover.step === 1, `nor does one that has just gone off right behind it (${young.cover.layers.toFixed(1)} layers, 1/${young.cover.step})`)
+  cut.clear()
+  check(cut.cover.step === 1 && cut.cover.layers === 0, `clearing the smoke forgets how small it was drawn (1/${cut.cover.step})`)
   Math.random = realRandom
 }
 

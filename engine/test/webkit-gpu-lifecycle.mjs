@@ -717,6 +717,16 @@ console.log('\n5. WebKit fragment output / color-target compatibility (#1267)')
   } catch (e) {
     farInitErr = e instanceof Error ? e.message : String(e)
   }
+  // The smoke's own (#1878): its shrink pass gives a depth and no colour, and its small picture has three targets.
+  const farCount = farPipelines.length
+  let smokeErr = null
+  try {
+    const { puffs } = await import('../page/puffs.ts')
+    await puffs(farDev, 'rg11b10ufloat')
+  } catch (e) { smokeErr = e instanceof Error ? e.message : String(e) }
+  const smokePipes = farPipelines.splice(farCount), smokeErrors = farErrors.splice(0).filter((m) => /puffs|billows|tongues/.test(m) || !farErrors.push(m))
+  check(!smokeErr && !smokeErrors.length && ['puffs-shrink', 'puffs-half', 'puffs-spread-react', 'billows-small'].every((l) => smokePipes.some((p) => p.label === l)),
+    `every smoke pipeline's shader gives each colour target it has (${smokePipes.length} pipelines${smokeErr || smokeErrors.length ? `: ${smokeErr ?? smokeErrors[0]}` : ''})`)
   check(!farInitErr && farErrors.length === 0,
     `far() + warmSecondary() pass WebKit fragment-target validation (${farPipelines.length} pipelines checked${farInitErr ? `; err=${farInitErr}` : farErrors.length ? `; ${farErrors.join('; ')}` : ''})`)
   check(farPipelines.some((p) => p.label === 'far fsSeed' && p.targetCount === 1),

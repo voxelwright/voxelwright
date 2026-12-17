@@ -20,6 +20,24 @@ import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** The picture smoke is drawn into when it is drawn smaller than the scene's (#1878): it needs an alpha, which the scene's format may not have. */
 export const SMALL_SMOKE_FORMAT: GPUTextureFormat = 'rgba16float'
+/**
+ * What the small picture keeps of its smoke beside the colour. How near it is (`q`, 64 over the cells to it) and the
+ * square of that, so that how deep it goes is known too, blended as the colour is: by these, spread (puffs.ts) leaves
+ * out what stands behind a thing too thin for the small picture's depth. And its reactive weight for TAA, the most of
+ * any, as at full size.
+ */
+export const SMALL_SMOKE_NOTES: readonly GPUColorTargetState[] = [
+  { format: 'rg16float', blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } },
+  { format: REACTIVE_FORMAT, blend: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'max' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'max' } } },
+]
+export const NOTED = /* wgsl */ `
+struct SmallOut { @location(0) colour: vec4f, @location(1) nearness: vec4f, @location(2) reactive: vec4f }
+fn noted(z: f32, thick: f32, colour: vec4f, reactive: f32) -> SmallOut {
+  let q = 64.0 / max(z, 1.0);
+  let deep = q * min(thick / max(z, 1.0), 0.5);
+  return SmallOut(colour, vec4f(vec3f(q, q * q + deep * deep, 0.0) * colour.a, colour.a), vec4f(reactive, 0.0, 0.0, 1.0));
+}
+`
 
 const CAP = 46
 const STEM = 14
@@ -371,6 +389,11 @@ fn evalFs(in: BillowOut) -> BillowShade {
   let reactive = clamp(alpha * 1.15 + smoothstep(0.18, 0.55, temp) * 0.30, 0.0, 0.96);
   return BillowShade(vec4f(col, alpha), reactive);
 }
+${NOTED}
+@fragment fn fs_small(in: BillowOut) -> SmallOut {
+  let s = evalFs(in);
+  return noted(dot(in.worldPos - u.eye, u.forward), 0.0, s.colour, s.reactive);
+}
 struct BillowVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 struct BillowVelReactOut { @location(0) colour: vec4f, @location(1) velocity: vec2f, @location(2) reactive: vec4f }
 @fragment fn fs(in: BillowOut) -> @location(0) vec4f { return evalFs(in).colour; }
@@ -673,6 +696,8 @@ export interface BillowsStats {
 /** Where the see-through billows go when smoke is drawn smaller than the picture (#1878): a colour with an alpha, its own depth, and the corner of both in use. */
 export interface SmallPicture {
   color: GPUTextureView
+  /** In the order of SMALL_SMOKE_NOTES. */
+  notes: readonly GPUTextureView[]
   depth: GPUTextureView
   width: number
   height: number
@@ -711,6 +736,20 @@ export function viewShare(view: View, aspect: number, x: number, y: number, z: n
   const size = r / d, cx = (x * right[0] + y * right[1] + z * right[2]) / d, cy = (x * up[0] + y * up[1] + z * up[2]) / d
   const w = Math.min(wide, cx + size) - Math.max(-wide, cx - size), h = Math.min(tanHalf, cy + size) - Math.max(-tanHalf, cy - size)
   return w > 0 && h > 0 ? w * h / (4 * wide * tanHalf) : 0
+}
+
+/** As `viewShare`, for a round thing the eye may be close to or inside: the angles it is seen between each way, so what stands behind counts only as far as it reaches into the view. */
+function ballShare(view: View, aspect: number, x: number, y: number, z: number, r: number): number {
+  const { right, up, forward, tanHalf } = view
+  const d = x * forward[0] + y * forward[1] + z * forward[2]
+  return spanShare(x * right[0] + y * right[1] + z * right[2], d, r, tanHalf * aspect) * spanShare(x * up[0] + y * up[1] + z * up[2], d, r, tanHalf)
+}
+function spanShare(across: number, ahead: number, r: number, half: number): number {
+  const far = Math.hypot(across, ahead)
+  if (far <= r) return 1
+  const mid = Math.atan2(across, ahead), wide = Math.asin(r / far), edge = Math.atan(half)
+  const from = Math.max(-edge, mid - wide), to = Math.min(edge, mid + wide)
+  return to > from ? (Math.tan(to) - Math.tan(from)) / (2 * half) : 0
 }
 
 function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Float32Array<ArrayBuffer> } {
@@ -831,11 +870,11 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }, { warmPhase: 'first5m' }),
-          format === SMALL_SMOKE_FORMAT ? null : createRenderPipelineAsync(device, {
+          createRenderPipelineAsync(device, {
             label: 'billows-small',
             layout: pipeLayout,
             vertex: billowVertex,
-            fragment: { module: billowMod, entryPoint: 'fs', targets: [{ ...billowTarget, format: SMALL_SMOKE_FORMAT }] },
+            fragment: { module: billowMod, entryPoint: 'fs_small', targets: [{ ...billowTarget, format: SMALL_SMOKE_FORMAT }, ...SMALL_SMOKE_NOTES] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }, { warmPhase: 'first5m' }),
@@ -872,7 +911,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       }),
     ]).then(
       ([[bp, bpv, bpvr, bps], [tp, tpv, tpvr]]) => {
-        billowPipe = bp; billowPipeVel = bpv; billowPipeVelReact = bpvr; billowPipeSmall = bps ?? bp
+        billowPipe = bp; billowPipeVel = bpv; billowPipeVelReact = bpvr; billowPipeSmall = bps
         tonguePipe = tp; tonguePipeVel = tpv; tonguePipeVelReact = tpvr
       },
       (e) => { warming = null; console.error('billows pipeline failed', e) },
@@ -988,7 +1027,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
         }
         const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
         sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
-        layers += sortDistSq[bCount] < (R * ev.iB[i4]) ** 2 ? 1 : viewShare(view, aspect, dx, dy, dz, R * ev.iB[i4])
+        layers += ballShare(view, aspect, dx, dy, dz, R * ev.iB[i4] * (0.3 + 0.7 * sForth))
         sortOrder[bCount] = bCount
         billowScratch[o] = iax
         billowScratch[o + 1] = iay
@@ -1050,7 +1089,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
           const wz = s.z + iaz * R * 0.66 * forth
           const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
           sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
-          layers += sortDistSq[bCount] < (R * radFrac) ** 2 ? 1 : viewShare(view, aspect, dx, dy, dz, R * radFrac)
+          layers += ballShare(view, aspect, dx, dy, dz, R * radFrac)
           sortOrder[bCount] = bCount
           const o = bCount * BILLOW_INST_FLOATS
           billowScratch[o] = iax
@@ -1235,7 +1274,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
         const into = small!()
         const pass = encoder.beginRenderPass({
           label: 'billows-small',
-          colorAttachments: [{ view: into.color, loadOp: 'load', storeOp: 'store' }],
+          colorAttachments: [into.color, ...into.notes].map((view) => ({ view, loadOp: 'load', storeOp: 'store' })),
           depthStencilAttachment: { view: into.depth, depthReadOnly: true },
         })
         pass.setViewport(0, 0, into.width, into.height, 0, 1)

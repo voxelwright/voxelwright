@@ -12,7 +12,7 @@ import type { Piece } from './pieces.ts'
 import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, ENGINE_FIRE, crashGridShown, crashPointCpu, impactSeverity, type CrashGridShown, type DeformState } from './crash-field.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
-import { createBillows, SMALL_SMOKE_FORMAT, viewShare, type Billows } from './billows.ts'
+import { createBillows, NOTED, SMALL_SMOKE_FORMAT, SMALL_SMOKE_NOTES, viewShare, type Billows } from './billows.ts'
 import { ventFace } from './vent-face.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -473,6 +473,11 @@ fn evalPuffFs(in: Out) -> PuffShade {
   return PuffShade(vec4f(smoke * cover + glow, outAlpha), reactive);
 }
 
+${NOTED}
+@fragment fn fs_small(in: Out) -> SmallOut {
+  let s = evalPuffFs(in);
+  return noted(dot(in.seen, u.forward), in.radius * 0.5 * smoothstep(2.5, 8.0, in.radius), s.colour, s.reactive);
+}
 struct PuffReactOut {
   @location(0) colour: vec4f,
   @location(1) reactive: vec4f,
@@ -486,8 +491,9 @@ struct PuffReactOut {
 
 /**
  * Puts smoke drawn at a half or a quarter of the picture's size back over it (#1878). Each pixel takes the four small
- * pixels round it, the ones at its own depth before the others, so smoke behind a post does not bleed over it nor the
- * post's hole in the smoke spread past its edge.
+ * pixels round it, the ones at its own depth before the others. The small picture goes by the furthest thing in each
+ * block, so its smoke is whole behind anything thinner than a block (a post, a rail, whichever way it runs), and the
+ * pixels of that thin thing leave out what the small picture's notes say is behind them.
  */
 const SPREAD = /* wgsl */ `
 // (The smoke's own uniforms, U above: the picture's size is the w of the third and fourth, the step the last word.)
@@ -495,13 +501,16 @@ const SPREAD = /* wgsl */ `
 @group(0) @binding(1) var depthTex: texture_depth_2d;
 @group(1) @binding(0) var small: texture_2d<f32>;
 @group(1) @binding(1) var smallDepth: texture_depth_2d;
+@group(1) @binding(2) var nearness: texture_2d<f32>;
+@group(1) @binding(3) var reactive: texture_2d<f32>;
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
   return vec4f(f32(v & 1u) * 4.0 - 1.0, f32(v >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }
 fn farOf(d: f32) -> f32 {
   return select(${FAR.toFixed(1)}, min(${NEAR.toFixed(1)} / max(d, 1e-7), ${FAR.toFixed(1)}), d > 0.0);
 }
-fn spread(pos: vec2f) -> vec4f {
+struct Smoke { colour: vec4f, reactive: f32 }
+fn spread(pos: vec2f) -> Smoke {
   let z = farOf(textureLoad(depthTex, vec2i(pos), 0));
   let step = i32(bitcast<u32>(u[5].w));
   let at = pos / f32(step) - 0.5;
@@ -510,7 +519,9 @@ fn spread(pos: vec2f) -> vec4f {
   // The last small pixel whose middle is in the picture, so was drawn. (The textures may be larger than the picture in
   // them, when the resolution is dynamic, and a step need not divide it.)
   let most = max((2 * vec2i(i32(u[2].w), i32(u[3].w)) + step - 1) / (2 * step) - 1, vec2i(0));
+  let mine = 64.0 / max(z, 1.0);
   var sum = vec4f(0.0);
+  var react = 0.0;
   var total = 0.0;
   for (var k = 0; k < 4; k++) {
     let o = vec2i(k & 1, k >> 1u);
@@ -519,39 +530,36 @@ fn spread(pos: vec2f) -> vec4f {
     let there = farOf(textureLoad(smallDepth, h, 0));
     let w2 = select(1.0 - f, f, o == vec2i(1));
     let w = w2.x * w2.y / (0.02 + abs(there - z) / min(there, z)) + 1e-5;
-    sum += smoke * w;
+    // Nearer than the small pixel went by: only the smoke in front of this one is over it.
+    let q = textureLoad(nearness, h, 0).xy / max(smoke.a, 1e-4);
+    let deep = 1.7 * sqrt(max(q.y - q.x * q.x, 0.0)) + 0.1 * q.x + 1e-5;
+    let over = mix(1.0, smoothstep(mine - deep, mine + deep, q.x), select(0.0, smoothstep(0.05, 0.3, there / z - 1.0), smoke.a > 1e-3));
+    sum += smoke * w * over;
+    react += textureLoad(reactive, h, 0).r * w * over;
     total += w;
   }
-  return sum / total;
+  return Smoke(sum / total, react / total);
 }
-@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { return spread(pos.xy); }
-// The scene's depth at the small picture's size, which the billows, the puffs and spread all go by: the nearest of each
-// block and the furthest by turns, so that a post thinner than a block, and what is behind it, both have a pixel near by.
-// (A colour too, though none is written: WebKit refuses a pipeline whose shader leaves out a target it was given.)
-struct Shrunk { @builtin(frag_depth) depth: f32, @location(0) colour: vec4f }
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { return spread(pos.xy).colour; }
+// The scene's depth at the small picture's size, which the billows, the puffs and spread all go by: the furthest of each block.
+// (The colours too, though none is written: WebKit refuses a pipeline whose shader leaves out a target it was given.)
+struct Shrunk { @builtin(frag_depth) depth: f32, @location(0) colour: vec4f, @location(1) nearness: vec4f, @location(2) reactive: vec4f }
 @fragment fn shrink(@builtin(position) pos: vec4f) -> Shrunk {
   let step = i32(bitcast<u32>(u[5].w));
   let px = vec2i(pos.xy);
   let deepest = vec2i(i32(u[2].w), i32(u[3].w)) - 1;
-  var near = 0.0;
   var furthest = 1.0;
   for (var y = 0; y < step; y++) {
     for (var x = 0; x < step; x++) {
-      let d = textureLoad(depthTex, min(px * step + vec2i(x, y), deepest), 0);
-      near = max(near, d);
-      furthest = min(furthest, d);
+      furthest = min(furthest, textureLoad(depthTex, min(px * step + vec2i(x, y), deepest), 0));
     }
   }
-  return Shrunk(select(furthest, near, ((px.x + px.y) & 1) == 0), vec4f(0.0));
+  return Shrunk(furthest, vec4f(0.0), vec4f(0.0), vec4f(0.0));
 }
 struct Both { @location(0) colour: vec4f, @location(1) reactive: vec4f }
 @fragment fn fs_react(@builtin(position) pos: vec4f) -> Both {
-  let c = spread(pos.xy);
-  // (As evalPuffFs tells it, from the stack and not each puff: how much it covers, or how bright it burns through.)
-  let burns = max(dot(c.rgb, vec3f(0.2126, 0.7152, 0.0722)) - 1.75 * c.a, 0.0);
-  // (And a billow's embers, which show through it redder than any smoke is lit.)
-  let ember = 0.3 * smoothstep(0.25, 1.0, (c.r - c.b) / max(c.a, 0.02));
-  return Both(c, vec4f(max(clamp(c.a * 1.15 + ember, 0.0, 0.96), clamp(burns / (0.35 + burns), 0.0, 0.95)), 0.0, 0.0, 1.0));
+  let s = spread(pos.xy);
+  return Both(s.colour, vec4f(s.reactive, 0.0, 0.0, 1.0));
 }
 `
 /**
@@ -670,7 +678,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     ],
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
-  const halfLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }] })
+  const halfLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   const spreadLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, halfLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
   const reactiveBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
@@ -711,10 +719,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
             },
             primitive: { topology: 'triangle-strip', cullMode: 'none' },
           }, { warmPhase: 'first5m' }),
-          format === SMALL_SMOKE_FORMAT ? null : createRenderPipelineAsync(device, {
+          createRenderPipelineAsync(device, {
             label: 'puffs-half', layout,
             vertex,
-            fragment: { module, entryPoint: 'fs', targets: [{ format: SMALL_SMOKE_FORMAT, blend: { color: blend, alpha: blend } }] },
+            fragment: { module, entryPoint: 'fs_small', targets: [{ format: SMALL_SMOKE_FORMAT, blend: { color: blend, alpha: blend } }, ...SMALL_SMOKE_NOTES] },
             primitive: { topology: 'triangle-strip', cullMode: 'none' },
           }, { warmPhase: 'first5m' }),
         ])
@@ -742,14 +750,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         createRenderPipelineAsync(device, {
           label: 'puffs-shrink', layout: device.createPipelineLayout({ bindGroupLayouts: [ownLayout] }),
           vertex: { module, entryPoint: 'vs' },
-          fragment: { module, entryPoint: 'shrink', targets: [{ format: SMALL_SMOKE_FORMAT, writeMask: 0 }] },
+          fragment: { module, entryPoint: 'shrink', targets: [SMALL_SMOKE_FORMAT, ...SMALL_SMOKE_NOTES.map((x) => x.format)].map((format) => ({ format, writeMask: 0 })) },
           primitive: { topology: 'triangle-list' },
           depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
         }, { warmPhase: 'first5m' }),
       ])),
       billowsInst.warm?.() ?? Promise.resolve(),
     ]).then(
-      ([[p, pr, ph], [sp, spr, sh]]) => { pipeline = p; pipelineReact = pr; halfPipeline = ph ?? p; spreadPipeline = sp; spreadReact = spr; shrinkPipeline = sh },
+      ([[p, pr, ph], [sp, spr, sh]]) => { pipeline = p; pipelineReact = pr; halfPipeline = ph; spreadPipeline = sp; spreadReact = spr; shrinkPipeline = sh },
       (e) => { warming = null; console.error('puffs pipeline failed', e) },
     ))
   }
@@ -781,16 +789,18 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     return ownBind.group
   }
   /** The smoke's small picture and the scene's depth at its size: made the first time smoke fills the view, and again when the scene's own size changes. */
-  let small: { tex: GPUTexture; view: GPUTextureView; deep: GPUTexture; deepView: GPUTextureView; own: GPUBindGroup; group: GPUBindGroup; width: number; height: number } | null = null
+  let small: { tex: GPUTexture; view: GPUTextureView; notes: GPUTexture[]; notesViews: GPUTextureView[]; deep: GPUTexture; deepView: GPUTextureView; own: GPUBindGroup; group: GPUBindGroup; width: number; height: number } | null = null
   const smallFor = (to: Target) => {
     const size = to.allocSize ?? to.size, width = Math.ceil(size[0] / 2), height = Math.ceil(size[1] / 2)
     if (!small || small.width !== width || small.height !== height) {
       small?.tex.destroy()
+      for (const t of small?.notes ?? []) t.destroy()
       small?.deep.destroy()
       const tex = device.createTexture({ label: 'puffs small', size: [width, height], format: SMALL_SMOKE_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+      const notes = SMALL_SMOKE_NOTES.map(({ format }) => device.createTexture({ label: 'puffs small notes', size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }))
       const deep = device.createTexture({ label: 'puffs small depth', size: [width, height], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
-      const view = tex.createView(), deepView = deep.createView()
-      small = { tex, view, deep, deepView, width, height, own: ownGroup(deepView), group: device.createBindGroup({ layout: halfLayout, entries: [{ binding: 0, resource: view }, { binding: 1, resource: deepView }] }) }
+      const view = tex.createView(), notesViews = notes.map((t) => t.createView()), deepView = deep.createView()
+      small = { tex, view, notes, notesViews, deep, deepView, width, height, own: ownGroup(deepView), group: device.createBindGroup({ layout: halfLayout, entries: [{ binding: 0, resource: view }, { binding: 1, resource: deepView }, ...notesViews.map((resource, i) => ({ binding: 2 + i, resource }))] }) }
     }
     return small
   }
@@ -1074,6 +1084,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       lasting = 0
       smokeAcc = 0
       dirty = false
+      layers = 0
+      step = 1
       evaluatedClock = billowsInst.clock
       billowsInst.clear()
       if (grid) {
@@ -1726,7 +1738,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         smallDrawn = true
         const pass = encoder.beginRenderPass({
           label: 'puffs',
-          colorAttachments: [{ view: into.view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+          colorAttachments: [into.view, ...into.notesViews].map((view) => ({ view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } })),
           depthStencilAttachment: { view: into.deepView, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
         })
         pass.setViewport(0, 0, width, height, 0, 1)
@@ -1734,7 +1746,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         pass.setBindGroup(0, preparedOwnBind)
         pass.draw(3)
         pass.end()
-        return { color: into.view, depth: into.deepView, width, height }
+        return { color: into.view, notes: into.notesViews, depth: into.deepView, width, height }
       }
       // Depth-tested explosion billows & close-range 3D flame tongues render before the puffs.
       if (billowing) lastBillowsWroteReactive = billowsInst.draw(encoder, to, view, sun, day, velocityView, temporal, reactiveView, reactiveClear, step > 1 ? openSmall : null)
@@ -1742,8 +1754,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       preparedCount = n
       if (step > 1 && n) {
         if (!smallDrawn) openSmall()
-        const { view: into, own } = smallFor(to)
-        const pass = encoder.beginRenderPass({ label: 'puffs', colorAttachments: [{ view: into, loadOp: 'load', storeOp: 'store' }] })
+        const { view: into, notesViews, own } = smallFor(to)
+        const pass = encoder.beginRenderPass({ label: 'puffs', colorAttachments: [into, ...notesViews].map((view) => ({ view, loadOp: 'load', storeOp: 'store' })) })
         pass.setViewport(0, 0, width, height, 0, 1)
         pass.setPipeline(halfPipeline!)
         pass.setBindGroup(0, own)
@@ -1792,7 +1804,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       for (const b of [uniforms, instances, dummyGlobals, dummyLights]) {
         try { b.destroy() } catch { /* ignore */ }
       }
-      for (const t of [dummySun, lumps, small?.tex, small?.deep]) {
+      for (const t of [dummySun, lumps, small?.tex, ...(small?.notes ?? []), small?.deep]) {
         try { t?.destroy() } catch { /* ignore */ }
       }
     },

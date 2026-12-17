@@ -51,7 +51,7 @@ import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
-import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, provesNothing, sayHuskLoad, sayVerdict } from './play-verdict.mjs'
+import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, provesNothing, sayHuskLoad, sayVerdict, voided } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { bootFailure, censusScript, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
 
@@ -625,7 +625,15 @@ async function main() {
     stalls50: got.gaps.filter((g) => g > 50).length,
   }
   const pace = paceOf(got, judgedTargetFps)
-  const verdict = judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines })
+  const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
+  // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
+  // part of the stutter it reports.
+  // Half a frame: the verdict's smallest fault is a slow frame of two frame times, so a frame that was on time needs a
+  // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
+  // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
+  const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
+  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended, driverMs: chase?.driverWorstMs, driverMostMs: DRIVER_TICK_MS })
+  const verdict = voided(judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines }), proves)
   // The mesh car's load (#961, `?huskCar=<name>&huskHold=1`): every car of the model a mesh once loaded, and no frame of
   // the load longer than the run's own slow frames by more than a few ms.
   const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, calls: got.slowCalls, budgetMs: 1000 / judgedTargetFps, ...got.husk }) : null
@@ -707,7 +715,6 @@ async function main() {
   // Skinned people as the window ended (#1066): how many were drawn, how many cast their bodies into the sun's map.
   if (got.characters) console.log(`  skinned people at the end of the window: ${got.characters.drawn} drawn (${got.characters.triangles} triangles), ${got.characters.shadowCasters ?? '?'} casting their bodies into the dynamic sun shadows (${got.characters.dynamicShadows ? 'on' : 'off'}${got.characters.dynamicShadowsMs ? `, that pass ${got.characters.dynamicShadowsMs.toFixed(2)} ms on the GPU's clock` : ''})`)
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
-  const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
   const census = has('census') ? summarizeCensus(await page.evaluate(() => globalThis.__census ?? null), got.gaps.length) : null
   if (census) console.log(sayCensus(census))
   let attribution = null
@@ -782,18 +789,8 @@ async function main() {
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
   // through the governor in Node (`--replay <file>`), so a machine's play is tried against a change without its GPU.
   if (json && feed) writeFileSync(resolve(json).replace(/\.json$/, '') + '.feed.json', JSON.stringify({ site: out.site, profile: profileName, prefs, device, range: got.governor?.range ?? null, fields: feed.fields, rows: feed.rows, gaps: got.gaps.map((g) => Math.round(g * 100) / 100) }))
-  // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
-  // part of the stutter it reports.
-  // Half a frame: the verdict's smallest fault is a slow frame of two frame times, so a frame that was on time needs a
-  // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
-  // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
-  const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
-  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended })
-  if (proves) {
-    console.error(`\nVOID: ${proves}`)
-    code = 2
-  } else if (chase && chase.driverWorstMs > DRIVER_TICK_MS) {
-    console.error(`\nVOID: the check's own driver held the page's thread for ${chase.driverWorstMs} ms in one tick (over ${DRIVER_TICK_MS} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`)
+  if (verdict.void) {
+    console.error(`\nVOID: ${verdict.void}`)
     code = 2
   } else if (got.gpuErrors?.length) {
     console.error(`\nFAILED: nothing was judged\n  the GPU refused the page's commands ${got.gpuErrors.length} time(s), so its frames are not the game's: ${got.gpuErrors[0]}`)
