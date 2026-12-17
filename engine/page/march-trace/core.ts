@@ -622,7 +622,10 @@ fn sashGap(first: u32, second: u32, delta: vec3i) -> f32 {
   // Diagonal steps share an edge or corner. Separate parallel sheets
   // with a cell of air between them are at least two cells apart.
   let step = abs(delta);
-  let sameSash = ((first >> 8u) & 255u) >= ${UPPER_WINDOW_CI_MIN}u && second == first
+  // One sash of a furnished window, or plain panes: a front read from photographs gives one sheet several tints (#1867),
+  // and the second was drawn as a mirror, a bright line at every step. Furnished rooms beside each other stay apart.
+  let top = max((first >> 8u) & 255u, (second >> 8u) & 255u);
+  let sameSash = (second == first || top < ${UPPER_WINDOW_CI_MIN}u)
     && step.x == 1 && step.z == 1 && step.y <= 1;
   return select(0.01, 1.5, sameSash);
 }

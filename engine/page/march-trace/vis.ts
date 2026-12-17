@@ -367,6 +367,39 @@ ${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole:
   let out = ((c + max(sign(rd), vec3f(0.0))) - q0) * ((size / rd) / lv.scale);
   return max(min(out.x, min(out.y, out.z)), hit.t) + 0.002 * size / lv.scale;
 }
+// A pane off the grid's bearing is a flight of cells, one deep every few along. The side of such a step is part of the
+// same sheet (#1867): it takes the sheet's own normal, or the grazing side mirrors the sky as a bright line up the pane.
+// A step's side is one cell wide, with air before it and the sheet going on behind the air. A free edge, the jamb side
+// of a return and a pane at 45 degrees (both its faces one wide) keep their own.
+fn sheetNormal(rd: vec3f, hit: Hit) -> vec3f {
+  var n = hit.n;
+  if (n.y == 0.0 && (n.x != 0.0 || n.z != 0.0)) {
+    let c = hit.cell - g.level[hit.level].cells;
+    let out = vec3i(n);
+    let along = select(vec3i(0, 0, select(-1, 1, rd.z > 0.0)), vec3i(select(-1, 1, rd.x > 0.0), 0, 0), n.x == 0.0);
+    if (!windowGlass(kindAt(c - along, hit.level)) && windowGlass(kindAt(c + out + along, hit.level))
+        && windowGlass(kindAt(c - out, hit.level)) && !windowGlass(kindAt(c - out - along, hit.level))) {
+      n = -vec3f(along);
+    }
+  }
+  return n;
+}
+// How much glass the ray has in the sheet, or -1 where its path says it. Across a step the path holds a cell more or a
+// cell less than beside it, a darker or paler line: there the sheet is measured straight through, along its normal.
+// Only those rays pay for it.
+fn sheetThick(rd: vec3f, hit: Hit, leave: f32, stepped: bool) -> f32 {
+  var thick = -1.0;
+  let lv = g.level[hit.level];
+  let c = hit.cell - lv.cells;
+  // The exit is already a hair past the last face: this is the cell the ray goes into.
+  let next = vec3i(floor((g.eye - lv.boxMin) * lv.scale + rd * (leave * lv.scale)));
+  if (hit.n.y == 0.0 && (stepped || select(next.x != c.x, next.z != c.z, hit.n.x != 0.0))) {
+    var cells = 1;
+    while (cells < 4 && windowGlass(kindAt(c - vec3i(hit.n) * cells, hit.level))) { cells++; }
+    if (cells < 4) { thick = f32(cells) / (max(abs(dot(rd, hit.n)), 0.1) * lv.scale); }
+  }
+  return thick;
+}
 fn paneEnd(rd: vec3f, hit: Hit, leave: f32) -> f32 {
   let lv = g.level[hit.level];
   let q0 = (g.eye - lv.boxMin) * lv.scale;
@@ -484,12 +517,19 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   var pane1Face = 0u;
   var pane1Level = 0u;
   var totalThick = 0.0;
+  var measured = false;
   var lastLeave = 0.0;
   var hit2: Hit;
   hit2.t = -1.0;
 
   for (var seg = 0u; seg < 5u; seg++) {
     var hit = trace(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true);
+    var stepped = false;
+    if (hit.t >= 0.0 && windowGlass(hit.kind) && (hit.kind & 64u) == 0u && hit.level <= 1u) {
+      let sheet = sheetNormal(rd, hit);
+      stepped = any(sheet != hit.n);
+      hit.n = sheet;
+    }
     if (!inPane) {
       if (UNDERWATER && (g.flags & 128u) != 0u && rd.y > 0.0 && hit.t > (g.sea - g.eye.y) / rd.y) {
         hit.t = -1.0;
@@ -519,6 +559,11 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           pane1Face = packFace(hit.n);
           pane1Level = hit.level;
           totalThick = max(leave - pane1T, 0.0);
+          if ((hit.kind & 64u) == 0u) {
+            let sheet = sheetThick(rd, hit, leave, stepped);
+            measured = sheet > 0.0;
+            totalThick = select(totalThick, sheet, measured);
+          }
           lastLeave = leave;
           tCur = leave;
           lvlCur = hit.level;
@@ -536,7 +581,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (hit2.t < 0.0) { break; }
       let sc2 = g.level[hit2.level].scale;
       ${STYLE_C ? `var gap = 0.01;
-      if (hit2.level == pane1Level && hit2.kind == pane1Kind) {
+      if (hit2.level == pane1Level && windowGlass(hit2.kind)) {
         // Sample just inside the exit, undoing paneEnd's epsilon. The
         // first hit may be several cells back along a thick pane.
         let lv = g.level[pane1Level];
@@ -545,13 +590,14 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         // display beside its hinge. Trace through both within the depth
         // of the leaf instead of shading the second pane as a mirror.
         gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
-                     10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
+                     10.0, displayPane(pane1Kind) && hit2.kind == pane1Kind && hit2.t - pane1T <= 10.0 / sc2);
       }
       ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < 4u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
         if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
-        totalThick += max(lv2 - hit2.t, 0.0);
+        // A sheet measured straight through already counts what the ray meets of it past the step.
+        if (!measured) { totalThick += max(lv2 - hit2.t, 0.0); }
         lastLeave = lv2; tCur = lv2; lvlCur = hit2.level; wideCur = tCur * spreadCur;
         continue;
       }
