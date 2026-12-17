@@ -207,5 +207,53 @@ await ok('fastShade: caps clustered lights to LEAN.fastShadeClusterLights (20) o
   assert.equal(fast.count, LEAN.fastShadeClusterLights)
 })
 
+// ── What turns the night shader on by day (#1880) ────────────────────────────────────────────────────────────────
+// march/draw.ts draws the whole screen with the night shader while any local light is counted, or the lamps are lit at
+// all. One car braking 170 m off, or a thin haze, did it at noon.
+const { lampsLit } = await import('../../../engine/page/march/globals.ts')
+const daylight = createLocalLights(device)
+await daylight.initClustered()
+const noonView = { eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.577 }
+/** The lights a frame counts, uniform and clustered: cars 17 m to 170 m ahead with `lamps` (head, brake, reverse, hazard, boost), and what `more` adds. */
+const counted = (dark, quality, lamps, more) => {
+  daylight.beginFrame(noonView, 0, 64, 0, quality, dark, 0)
+  for (const z of [-170, -600, -1700]) daylight.addVehicle(0, 100, z, 0, 0, -1, 1, 0, 0, 0, 1, 0, 22, 9, 15, ...lamps, z === -170)
+  more?.(daylight)
+  daylight.finishFrame()
+  return daylight.count + daylight.clusterCount
+}
+await ok('#1880: by day, brake, reversing and hazard lamps alone count for no light, on every quality', () => {
+  for (const quality of ['low', 'medium', 'high']) {
+    assert.equal(counted(0, quality, [0, 1, 0, 0, 0]), 0, `braking, ${quality}`)
+    assert.equal(counted(0, quality, [0, 1.35, 1, 1, 0]), 0, `braking, reversing and hazards, ${quality}`)
+  }
+})
+await ok('#1880: a light that shows by day still counts, and the lamps of the cars come with it', () => {
+  const fire = (l) => l.addPoint(0, 104, -300, 3.6, 1.2, 0.2, 28, 6.5, 0.85, 130)
+  const signal = (l) => l.addSpot(0, 140, -300, 0, -0.2, 1, 2, 2, 2, 120, 40, 0.4, 0.8, 0, 0, 1, 60)
+  for (const quality of ['low', 'medium', 'high']) {
+    const alone = counted(0, quality, [0, 0, 0, 0, 0], fire)
+    assert.ok(alone >= 2, `a fire by day: ${alone}`)
+    assert.ok(counted(0, quality, [0, 1, 0, 0, 0], fire) > alone, 'a fire, and cars braking by it')
+    assert.ok(counted(0, quality, [0, 0, 0, 0, 0], signal) >= 2, 'a spot by day')
+    assert.ok(counted(0, quality, [1, 0, 0, 0, 0]) > 0, 'head lamps by day')
+    assert.ok(counted(0, quality, [0, 0, 0, 0, 1]) > 0, 'a boost by day')
+  }
+})
+await ok('#1880: from the first of dusk every lamp of a car counts', () => {
+  for (const dark of [0.01, 0.3, 1]) assert.ok(counted(dark, 'low', [0, 1, 0, 0, 0]) > 0, `dark ${dark}`)
+})
+await ok('#1880: thin haze and a few clouds light no street lamp, and the lamps come up from there without a step', () => {
+  assert.equal(lampsLit(1, 0, 0, 0), 0)
+  assert.equal(lampsLit(1, 0, 0.1, 0), 0, 'a fog of 0.1 at noon')
+  assert.equal(lampsLit(1, 0, 0, 0.4), 0, 'a sky two fifths covered')
+  assert.ok(Math.abs(lampsLit(1, 0, 0, 1) - 0.25) < 1e-9, 'a covered sky as before')
+  assert.ok(Math.abs(lampsLit(1, 1, 0, 1) - 0.7) < 1e-9, 'rain as before')
+  assert.ok(Math.abs(lampsLit(1, 0, 1, 0) - 0.45) < 1e-9, 'thick fog as before')
+  assert.equal(lampsLit(0, 0, 0, 0), 1)
+  let was = 0
+  for (let i = 1; i <= 1000; i++) { const v = lampsLit(1, 0, i / 1000, 0); assert.ok(v >= was && v - was < 0.004, `a step of ${v - was} at fog ${i / 1000}`); was = v }
+})
+
 if (failed.length) { console.log(`light-budget: ${failed.length} of ${n} checks failed`); process.exit(1) }
 console.log(`light-budget: ${n} checks passed`)

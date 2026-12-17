@@ -451,10 +451,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   let frameDark = 0
   let frameWet = 0
   let frameDayScale = 0.48
-  // By full day a car's brake, reversing and hazard lamps light nothing anyone sees: the lens glows, the street under
-  // it is the sun's. They used to be counted all the same, and one car braking 170 m off put the whole screen on the
-  // night shader (#1880: 7.8 ms on an integrated GPU). So a frame whose lights are all of these has none. Anything else
-  // (a tunnel, a fire, a blast's flash, a strobe, head lamps) is light by day too, and then these come with it.
+  // By full day a car's brake, reversing and hazard lamps add a faint blush to the street at most (two cars 9 m ahead
+  // with all three lit move 0.7% of the picture by over 16 of 255): the lens glows, the street is the sun's. They used
+  // to be counted all the same, and one car braking 170 m off put the whole screen on the night shader (#1880: 7.8 ms on
+  // an integrated GPU). So a frame whose lights are all of these has none. Anything else (a tunnel, a fire, a blast's
+  // flash, a strobe, head lamps) is light by day too, and then these come with it.
   let frameShows = false
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
