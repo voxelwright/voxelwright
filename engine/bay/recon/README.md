@@ -516,17 +516,25 @@ If seating a shut leaf would put either of its two courses in that measured spac
 the leaf back just far enough to clear it. `python learn/passages.py NEW_FOLDER NEW_FOLDER/game`
 checks those recesses in the installed cells from the survey foot, in addition to the walk from street grade.
 **A leaf in every entry** (`learn/leaves.py`, December 17, 2026). The answer says `opening` for the back of many
-entries, which has no cell, and the street showed a black hole. After the measured doors are seated, every approach
-that has no leaf over the pavement gets one on its own plane, made by `build.door` (`inset`: the handle in the leaf's
-face, a solid leaf inside its stiles): as wide as the recess is open there, to 3 m, with fixed lights beside a pair of
-leaves and a transom over a head above 2.3 m. It is solid where the photographs show a light or plainly coloured
-surface at that depth (`behind` in the answer), else glazed. The frame takes the paint of the frames, trim or wall
-round the opening, never darker than OKLab .5. Joinery already there stays; wall or a black board met on the plane is
-only repainted. All these cells are guesses. `leaves.OPEN` lists by front and approach the ways through the
-photographs plainly show, E03-0 and E04-0 (open garages); they get no leaf. `python learn/check_leaves.py NEW_FOLDER
-NEW_FOLDER/game DIST` reads the built cells and fails by name: in every column of an approach, at least 1.9 m of
-joinery or glass in the 2.1 m over the pavement, on the approach's plane, and not all of it black. A column the baker
-gave to the building next door is not counted. Nobody has judged these leaves in the game yet.
+entries, which has no cell, and the street showed a black hole. After the measured doors are seated, every surveyed
+approach gets a whole leaf on its own plane, made by `build.door` (`inset`: the handle in the leaf's face, a solid leaf
+inside its stiles): as wide as the recess is open there, to 3 m, with fixed lights beside a pair of leaves and a transom
+over a head above 2.3 m. Where only part of the way is joinery, the old pieces are drawn over, never patched round.
+Where the way is already filled, it keeps its cells, and any slot or hole left in the opening is filled with the nearest
+of them. The lining that hangs in front of the plane goes. Painted or glazed comes from what stands at that entry: the
+net's own door or glass cells first, then the colour the photographs show at that depth (`behind` in the answer), and,
+where neither says, the commoner sort of that kind of entry: glazed between shop panes, painted otherwise. The build
+log says which. A front that ends on a street (no neighbouring front within 1.5 m) has a corner there, and a leaf
+deeper than 40 cm stops as far short of it as it is deep; an approach left with less than 40 cm gets none. All these
+cells are guesses. `leaves.OPEN` lists by front and approach the ways through the photographs plainly show, E03-0 and
+E04-0 (open garages); they get no leaf.
+
+`python learn/check_leaves.py NEW_FOLDER NEW_FOLDER/game DIST` reads the built cells and fails by name. In every column
+of an approach there is at least 1.9 m of joinery or glass in the 2.1 m over the pavement, on the approach's plane, and
+not all of it black. Across the whole opening, up to the leaf's head, at most 5% meets nothing or the dark lining. No
+more than 3 cells of lining hang in front of the leaf. No leaf stands at a street corner past where one can. A cell the
+front's solid has and the pack does not (given to the building next door, or cut for the walk to a measured leaf) is not
+counted. Nobody has judged these leaves in the game yet.
 
 `python learn/check_support.py NEW_FOLDER NEW_FOLDER/game` counts visible frame supports, backing restored
 behind opaque members and concrete repairs separately. It traces rays to eye height 1.6 m above the survey foot, 4 m outward

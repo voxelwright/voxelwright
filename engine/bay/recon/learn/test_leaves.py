@@ -41,7 +41,7 @@ def standing(f, supplied):
     inside = (xyz[:, 1] >= 0) & (xyz[:, 1] < 60)
     x, y, z = xyz[inside].T
     grid[y, z - low[1], x - low[0]] = kinds[inside]
-    return check_leaves.standing(dict(cells=grid, origin=low, shape=(nx, 60, nz)), np.zeros(len(f.xz), int), f,
+    return check_leaves.standing(dict(cells=grid, origin=low, shape=(nx, 60, nz), solid=set()), np.zeros(len(f.xz), int), f,
                                  (LEFT, RIGHT, DEPTH), (), set(map(tuple, xyz[:, [0, 2]].tolist())))
 
 
@@ -74,6 +74,38 @@ class Leaves(unittest.TestCase):
         self.assertEqual(done, {})
         for a, b in zip(first, second):
             np.testing.assert_array_equal(a, b)
+
+    def test_a_part_of_a_leaf_is_drawn_over_by_one_whole_painted_leaf(self):
+        # The net drew a red board 4 cells wide and 12 high where the entry is 10 wide: the old maker patched it with strips.
+        f = build.Front(FRONT['masses'][0]['front'], FRONT['origin'], FRONT['along'], 2.5)
+        col = cells.index(f.along)
+        plane = f.xz[(col >= 18) & (col < 22) & (f.d < -.6) & (f.d >= -.7)]
+        xyz = np.array([[x, y, z] for x, z in plane.tolist() for y in range(12)], np.int32)
+        board = xyz, np.full(len(xyz), ac.MATERIAL['door'], np.int32), np.ones(len(xyz), np.uint8)
+        given = answer()
+        given['kind'][-19:, LEFT:RIGHT] = KINDS.index('door')
+        given['colour'][-19:, LEFT:RIGHT] = .3, .05, .05
+        supplied, _, done = leaves.close(FRONT, given, board, [], f, np.zeros(len(f.xz), int), CEILING, ())
+        self.assertEqual((done['T-0']['solid'], done['T-0']['by']), (True, "the net's door"))
+        cells_on = dict(zip(map(tuple, supplied[0].tolist()), supplied[1].tolist()))
+        for x, z in f.xz[(col >= 15) & (col < 25) & (f.d < -.6) & (f.d >= -.7)].tolist():
+            for y in range(19):
+                self.assertIn(cells_on.get((x, y, z), 0) & 15, (10, 11), (x, y, z))
+
+    def test_no_leaf_runs_past_a_street_corner(self):
+        # A side wall 4 m long turning into the front: an entry 90 cm deep stops 90 cm short of the front line.
+        f = build.Front([[0., -4.], [0., 0.], [6., 0.], [6., -4.]], [0., 0.], [1., 0.], 2.5)
+        self.assertEqual(leaves.fit(f, 0, -9, [(0, 1)])[1], 32)
+        self.assertEqual(leaves.fit(f, 0, -9, [])[1], 40)        # against a neighbour
+        self.assertEqual(leaves.fit(f, 0, -3, [(0, 1)])[1], 40)  # within the wall itself
+
+    def test_a_leaf_is_painted_or_glazed_by_what_stands_at_its_entry(self):
+        given = answer()
+        self.assertEqual(leaves.sort_of(given, 0, LEFT, RIGHT, DEPTH)[::2], (True, 'guessed: a house entry'))
+        given['kind'][-30:, 25:40] = KINDS.index('glass')
+        self.assertEqual(leaves.sort_of(given, 0, LEFT, RIGHT, DEPTH)[::2], (False, 'guessed: a shop entry'))
+        given['kind'][-19:, LEFT:RIGHT] = KINDS.index('door')
+        self.assertEqual(leaves.sort_of(given, 0, LEFT, RIGHT, DEPTH)[::2], (True, "the net's door"))
 
     def test_the_air_behind_a_pane_does_not_take_the_leaf(self):
         self.assertEqual(leaves.spare([[1, 2, 10, 15]], {(1, 12, 2)}), [[1, 2, 10, 12], [1, 2, 13, 15]])

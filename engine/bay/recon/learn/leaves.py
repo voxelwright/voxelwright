@@ -4,6 +4,8 @@ The net answers many entries with `opening`, which has no cell at the leaf, so t
 surveyed approach that has no leaf from the pavement up gets one on the approach's own plane, as wide as the recess is
 open there. Cells that already are joinery on that plane stay. Glazed or solid comes from what the photographs show at
 that depth (`behind`), the frame's paint from the cells round the opening. Nothing here reads a photograph but `behind`."""
+import json
+
 import numpy as np
 
 import answer_cells as ac
@@ -11,6 +13,7 @@ import build
 import cells
 import pavement
 from sheets import KINDS, PX
+import world
 
 OPEN = {    # ways through that the photographs plainly show: no leaf
     'E03-0': 'an open garage, motorcycles and a ceiling lamp inside',
@@ -19,6 +22,8 @@ OPEN = {    # ways through that the photographs plainly show: no leaf
 ROWS, REACH = 48, 12            # `behind`: rows from the foot, columns either side of the approach's middle three metres
 WIDE, DOOR_WIDE = 30, 16        # cells: how much of a recess is closed, and the widest pair of leaves in it
 HIGH, TALL = 21, 28             # cells over the pavement: the least head, the highest
+SHALLOW = 4                     # cells: a leaf this deep or less is in the wall, and no corner bounds it
+LEAST = 4                       # cells: the narrowest way a leaf is asked for
 DOOR, SILL = 19, 2              # cells: the leaf the check asks for, and the step that may stand before its foot
 LIGHTER = .06                   # OKLab lightness by which joinery stands out from the lining (a charcoal door is .09 over it)
 JOINERY = ac.MATERIAL['door'], ac.MATERIAL['glass'], ac.MATERIAL['shutter']
@@ -53,6 +58,73 @@ def window(left, right):
     """The columns `behind` holds for one approach."""
     start = (left + right) // 2 - REACH - 3
     return start, start + 2 * REACH + 6
+
+
+def corners(front):
+    """The faces of a front that meet at a street corner: [(return, the face it turns from)]. A front's line starts and ends
+    with a return; where no neighbouring front begins at that end, the return is on a street and not a party wall."""
+    folder = world.ROOT / 'fronts'
+
+    def ends(f):
+        _, along, out = pavement.frame(f)
+        line = next(m for m in f['masses'] if not m.get('slab'))['front']
+        return [np.asarray(f['origin']) + along * line[i][0] + out * line[i][1] for i in (1, -2)], len(line) - 1
+
+    mine, faces = ends(front)
+    if faces < 3:       # a flat wall has no returns
+        return []
+    others = [p for row in json.loads((folder / 'index.json').read_text())['fronts'] if row['id'] != front['id']
+              for p in ends(json.loads((folder / row['file']).read_text()))[0]]
+    free = [all(np.linalg.norm(p - q) > 1.5 for q in others) for p in mine]
+    return [pair for pair, ok in zip([(0, 1), (faces - 1, faces - 2)], free) if ok]
+
+
+def fit(f, face, depth, turns):
+    """The columns of a face's sheet on which a leaf `depth` cells back stays behind the other street face of a corner.
+    There the other face's recess and its post start: a leaf run on to the front line stands free on the pavement. A leaf
+    no deeper than SHALLOW is within the wall itself and nothing bounds it. `turns`: corners() of the front."""
+    u, v = f.p[face], f.p[face + 1]
+    t = (v - u) / np.linalg.norm(v - u)
+    columns = np.arange(int(np.ceil(f.start[face] * 10 - .5)), int(np.floor(f.start[face + 1] * 10 + .5)))
+    at = u + np.outer((columns + .5) / 10 - f.start[face], t) + np.array([-t[1], t[0]]) * depth / 10
+    keep = np.ones(len(columns), bool)
+    for k in {k for pair in turns if face in pair for k in pair} - {face} if -depth > SHALLOW else ():
+        a, b = f.p[k], f.p[k + 1]
+        length = np.linalg.norm(b - a)
+        e = (b - a) / length
+        along, out = (at - a) @ e, (at - a) @ np.array([-e[1], e[0]])
+        keep &= ~((out > depth / 10 + .05) & (along > -1.5) & (along < length + 1.5))
+    columns = columns[keep]
+    return (int(columns.min()), int(columns.max()) + 1) if len(columns) else (0, 0)
+
+
+def sort_of(answer, ground, left, right, depth):
+    """Painted or glazed, from what stands at this entry: (painted, the leaf's colour or None, what said so).
+    The net's own cells first, then the photographs, then the commoner sort of that kind of entry: a shop's door, between
+    panes, is glazed; a house's is painted."""
+    h, w = answer['kind'].shape
+    rows = np.s_[max(h - ground - DOOR, 0):max(h - ground, 0)]
+    near = abs(answer['out'][rows, left:right].astype(int) - depth) <= 4
+    door = (answer['kind'][rows, left:right] == KINDS.index('door')) & near
+    glass = (answer['kind'][rows, left:right] == KINDS.index('glass')) & near
+    if door.size and door.mean() >= .25 and door.sum() > glass.sum():
+        return True, np.median(answer['colour'][rows, left:right][door].astype(float), axis=0), "the net's door"
+    start, _ = window(left, right)
+    seen = answer['behind'][max(ground + 3, 0):ground + 19, max(left - start, 0):max(right - start, 0)] if 'behind' in answer else np.zeros((0, 3))
+    seen = seen.reshape(-1, 3)
+    seen = seen[np.isfinite(seen).all(1)]
+    colour = np.median(seen, axis=0) if len(seen) >= 20 else None
+    if glass.size and glass.mean() >= .25:
+        return False, colour, "the net's glass"
+    if colour is not None:
+        lab = ac.oklab(colour)
+        if lab[0] > .45 or np.hypot(*lab[1:]) > .07:
+            return True, colour, 'the photographs'
+    window_rows = np.s_[max(h - ground - 24, 0):max(h - ground - 8, 0)]      # over a shop window's bulkhead
+    beside = (answer['kind'][window_rows, max(left - 25, 0):left], answer['kind'][window_rows, right:min(right + 25, w)])
+    if any(q.size and (q == KINDS.index('glass')).mean() >= .25 for q in beside):
+        return False, colour, 'guessed: a shop entry'
+    return True, colour, 'guessed: a house entry'
 
 
 def behind(sheet, hide, approaches):
@@ -116,7 +188,7 @@ def span(answer, ground, left, right, depth):
     h, w = answer['kind'].shape
     band = np.s_[max(h - ground - HIGH, 0):max(h - ground, 0)]
     kind, out = answer['kind'][band], answer['out'][band]
-    same = ((kind == KINDS.index('opening')) & (abs(out.astype(int) - depth) <= 3)).mean(0) >= .7 if len(kind) else np.zeros(w, bool)
+    same = (np.isin(kind, (KINDS.index('opening'), KINDS.index('door'))) & (abs(out.astype(int) - depth) <= 3)).mean(0) >= .7 if len(kind) else np.zeros(w, bool)
     a, b = left, right
     while b - a < WIDE:
         more = [(a > 0 and same[a - 1], -1), (b < w and same[b], 1)]
@@ -234,6 +306,31 @@ def framing(world, f, d, back, depth, free, paints, sash):
     return {key: sash for key, (c, kind) in met.items() if kind & 15 in (ac.MATERIAL['wall'], 7) or (black and c in edge)}
 
 
+def mend(world, f, d, face, columns, own, depth, free):
+    """Fill what still shows nothing or the lining between the step and the head of a leaf, across its opening, with the
+    leaf's own nearest cell of that row. `columns`: {column of the sheet: its cells from the street in}; `own`: the
+    approach's. Returns the cells on the leaf's plane to set, and the head."""
+    met = {c: {y: standing(world, f, d, order, depth, y)[:2] for y in range(int(free[order].max()) + SILL, int(free[order].max()) + TALL)}
+           for c, order in columns.items() if order}
+    leaf = {(c, y): kind for c, rows in met.items() for y, (kind, on) in rows.items() if on and kind & 15 in JOINERY}
+    head = max((y + 1 for c, y in leaf if c in own), default=None)
+    if head is None:
+        return {}, None
+    u, v = f.p[face], f.p[face + 1]
+    t = (v - u) / np.linalg.norm(v - u)
+    sheet = .1 * abs(t).sum()
+    out = {}
+    for c, rows in met.items():
+        for y, (kind, _) in rows.items():
+            if y >= head or kind not in (0, 7 | ac.LINING << 8):
+                continue
+            near = min((q for q in leaf if q[1] < head), key=lambda q: (abs(q[1] - y), abs(q[0] - c)))
+            for i in columns[c]:
+                if depth / 10 - sheet - 1e-9 <= d[i] < depth / 10 + 1e-9:
+                    out[int(f.xz[i, 0]), y, int(f.xz[i, 1])] = leaf[near]
+    return out, head
+
+
 def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), slabs=()):
     """Add a leaf to every approach that has none. `free`: the first free row over the pavement, by column of `f`;
     `ceiling`: the row the upper floors start on; `taken`: cells of measured leaves and of the walk to them; `slabs`: columns (x, z) of those leaves. Returns the cells, the cuts and what was done, by approach."""
@@ -243,12 +340,17 @@ def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), sl
     col = cells.index(f.along)
     edits, done, drawn = {}, {}, set()
     near = {tuple(p) for p in f.xz.tolist()}
+    walked = {}
+    for x, y, z in taken:
+        walked[x, z] = max(y, walked.get((x, z), y))
     size = 1 << 21
     keys = np.array([x * size + z for x, z in near])
     mine = np.isin(xyz[:, 0].astype(np.int64) * size + xyz[:, 2], keys)
     world = dict(zip(map(tuple, xyz[mine].tolist()), kinds[mine].tolist()))
 
-    for n, (left, right, depth) in enumerate(np.asarray(answer['approaches']).tolist()):
+    surveyed = np.asarray(answer['approaches']).tolist()
+    turns = corners(front)
+    for n, (left, right, depth) in enumerate(surveyed):
         name = f"{front['id']}-{n}"
         if name in OPEN:
             continue
@@ -257,8 +359,13 @@ def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), sl
         if not inside.any():
             continue
         ground = int(np.median(free[inside])) - base
+        low, high = fit(f, face, depth, turns)
+        first, last = max(left, low), min(right, high)
+        if last - first < LEAST:        # round a corner, behind its post: no leaf can stand here
+            done[name] = dict(corner=True)
+            continue
         walk = lambda c, lo: sorted(np.flatnonzero((col == c) & (d < 0) & (d >= lo)), key=lambda i: -d[i])
-        back = {c: walk(c, depth / 10 - .45) for c in range(left, right)}
+        back = {c: walk(c, depth / 10 - .45) for c in range(first, last)}
 
         def joined(c):
             if not back[c]:
@@ -267,42 +374,59 @@ def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), sl
             met = [standing(world, f, d, back[c], depth, y) for y in range(foot, foot + DOOR)]
             return all(on and kind & 15 in JOINERY for kind, on, _ in met)
 
-        had = [joined(c) for c in back]
-        if all(had):
-            ground_frame = tint(lit(frame_paint(answer, (ground, ground + HIGH), (left, right), depth), .5), paints)
-            edits |= framing(world, f, d, back, depth, free, paints, ground_frame)
+        sash = tint(lit(frame_paint(answer, (ground, ground + HIGH), (left, right), depth), .5), paints)
+
+        def open_front(columns, ys, kinds):
+            """Take away what stands between the street and the leaf's plane in front of it: the dark lining, and for a
+            new leaf the pieces of joinery it replaces."""
+            for c in columns:
+                for i in np.flatnonzero((col == c) & (d < 0) & (d >= depth / 10)):
+                    x, z = int(f.xz[i, 0]), int(f.xz[i, 1])
+                    for y in ys(i):
+                        kind = world.get((x, y, z), 0)
+                        # the lining right out to the face; a frame at the mouth is the recess's own
+                        if kind and kinds(kind) and (d[i] < -.15 or kind & 15 == 7) and (x, y, z) not in taken:
+                            edits[x, y, z] = world[x, y, z] = 0
+
+        lining = lambda kind: kind == 7 | ac.LINING << 8
+        a, b = span(answer, ground, first, last, depth)
+        a, b = max(a, low), min(b, high)
+
+        def whole(sheet_world):
+            """Close what the opening still shows round or inside its leaf, and open the way to it."""
+            columns = {c: walk(c, depth / 10 - .45) for c in range(a, b)}
+            fix, head = mend(sheet_world, f, d, face, columns, back, depth, free)
+            # nor in the walk to a measured leaf, which is cleared higher than `taken` reaches
+            fix = {(x, y, z): kind for (x, y, z), kind in fix.items() if y > walked.get((x, z), y - 3) + 2}
+            world.update(fix)
+            edits.update(fix)
+            drawn.update(fix)
+            if head is not None:
+                open_front(range(a, b), lambda i: range(int(free[i]), head), lining)
+
+        if all(joined(c) for c in back):     # what stands there fills the way: it keeps its own cells
+            edits |= framing(world, f, d, back, depth, free, paints, sash)
+            world.update({key: kind for key, kind in edits.items() if key in world})
+            whole(world)
             continue
-        a, b = (left, right) if any(had) else span(answer, ground, left, right, depth)
-        a = max(a, int(np.ceil(f.start[face] * 10 - .5)))
-        b = min(b, int(np.floor(f.start[face + 1] * 10 + .5)))
         # The head stands over the highest pavement under the entry, so that no column of a slope is left short.
-        top = head(answer, int(free[inside].max()) - base, left, right, depth, ceiling - base)
+        top = head(answer, int(free[inside].max()) - base, first, last, depth, ceiling - base)
         span_at = (col >= a) & (col < b) & (d < 0) & (d >= depth / 10 - .45)
         y0, lowest = base + ground, int(free[span_at].min()) if span_at.any() else base + ground
         y0, top = min(y0, lowest) - 1, base + top
 
-        start, _ = window(left, right)
-        seen = answer['behind'][n][max(ground + 3, 0):ground + 19, max(a - start, 0):max(b - start, 0)] if 'behind' in answer else np.zeros((0, 3))
-        seen = seen.reshape(-1, 3)
-        seen = seen[np.isfinite(seen).all(1)]
-        leaf = np.median(seen, axis=0) if len(seen) >= 20 else np.zeros(3)
-        lab = ac.oklab(leaf)
-        solid = bool(lab[0] > .45 or np.hypot(*lab[1:]) > .07)
+        solid, shown, why = sort_of(answer, ground, first, last, depth)
         frame = lit(frame_paint(answer, (ground, top - base), (a, b), depth), .5)
-        leaf = lit(leaf, .38)
-        if abs(float(ac.oklab(leaf)[0] - ac.oklab(frame)[0])) < .15:
+        leaf = lit(shown if shown is not None else frame * .35, .38)
+        if not solid and abs(float(ac.oklab(leaf)[0] - ac.oklab(frame)[0])) < .15:
             leaf = lit(frame, .5) * .35 if ac.oklab(frame)[0] > .65 else lit(leaf, float(ac.oklab(frame)[0]) + .18)
         sash = tint(frame, paints)
         colours = dict(sash=sash, wall=sash, leaf=tint(leaf, paints), glass=ac.MATERIAL['glass'] | 242 << 8,
                        handle=tint([.6, .45, .15], paints))
-        if any(had):
-            pieces = [(left + i, left + i + 1, False) for i, ok in enumerate(had) if not ok]
-            colours['glass'] = sash
-        else:
-            pieces = leaves(a, b, left, right)
         new = {}
-        for piece in pieces:
+        for piece in leaves(a, b, first, last):     # one whole leaf: parts of an old one are drawn over, never patched
             new |= draw(f, face, piece, depth, y0, top, base + ground, colours, solid)
+        open_front(range(a, b), lambda i: range(max(int(free[i]), y0), top), lambda kind: lining(kind) or kind & 15 in (*JOINERY, ac.MATERIAL['frame']))
 
         # The way in is clear up to the head of a person's door, as pavement.seat clears it before a measured one.
         for i in np.flatnonzero((col >= a) & (col < b) & (d < 0) & (d >= depth / 10)):
@@ -314,19 +438,15 @@ def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), sl
             for up in range(y, upto):
                 if world.get((x, up, z)):
                     edits[x, up, z] = world[x, up, z] = 0
-        # Never replace joinery a walker still meets on the plane.
-        for c in {int(c) for c in col[span_at]}:
-            order = walk(c, depth / 10 - .45)
-            for y in range(y0, top):
-                kind, on, _ = standing(world, f, d, order, depth, y)
-                if on and kind & 15 in JOINERY and y >= int(free[order].min()):
-                    for i in order:
-                        new.pop((int(f.xz[i, 0]), y, int(f.xz[i, 1])), None)
         new = {key: kind for key, kind in new.items() if key not in taken}
+        world.update(new)
         edits |= new
         drawn |= new.keys()
-        edits |= framing(world | new, f, d, back, depth, free, paints, sash)
-        done[name] = dict(columns=[a, b], rows=[y0 - base, top - base], solid=solid, filled=len(new))
+        painted = framing(world, f, d, back, depth, free, paints, sash)
+        world.update(painted)
+        edits |= painted
+        whole(world)
+        done[name] = dict(columns=[a, b], rows=[y0 - base, top - base], solid=solid, by=why, filled=len(new))
 
     if not edits:
         return supplied, clear, done
