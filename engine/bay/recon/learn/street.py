@@ -16,6 +16,7 @@ for key in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
 import cv2
 import numpy as np
 
+import gates
 import leaves
 import measured
 import metal
@@ -143,6 +144,7 @@ def paint(paths, jobs, cache, out, reserved):
         blind = unseen(sheet['seen'], hide)
         inferred = np.zeros_like(blind)
         if path.stem.endswith('-0'):
+            ground = sheet, hide
             inferred, unknown = shop.refine(a, net, sheet, hide, blind, views)
             (out / f'{path.stem}.unknown.json').write_text(json.dumps(unknown, indent=2) + '\n')
         owner, _ = shapes.pieces(a)
@@ -174,6 +176,8 @@ def paint(paths, jobs, cache, out, reserved):
               round(elapsed + shared + time.monotonic() - start, 2), 's', flush=True)
     if any(seen):
         metal.front(survey(paths[0]), [int(p.stem.rsplit('-', 1)[1]) for p in paths], seen, nets, results)
+    if paths[0].stem.endswith('-0') and np.any(nets[0]['kind'][-gates.ROWS:] == shop.METAL):
+        gates.fit(survey(paths[0])['masses'][0], nets[0], results[0], *ground)
     for path, result in zip(paths, results):
         np.savez_compressed(out / path.name, **result)
 
@@ -199,7 +203,8 @@ def check_fronts(root, fronts):
         print('No answers, omitted:', *sorted(omitted), flush=True)
 
 
-def build(dist, out, ids, page=True):
+def build(inputs, ids):
+    dist, out, page = inputs.dist, inputs.out, not inputs.no_page
     # The far skyline reads the local core even with a prebuilt city.
     engine = HERE.parents[1]
     if not (engine / 'page/core.wasm').is_file():
@@ -213,6 +218,7 @@ def build(dist, out, ids, page=True):
                 [sys.executable, HERE / 'check_ground.py', out, game, dist],
                 [sys.executable, HERE / 'learn/passages.py', out, game],
                 [sys.executable, HERE / 'learn/check_leaves.py', out, game, dist],
+                [sys.executable, HERE / 'learn/check_gates.py', inputs.cells, game, inputs.sheets, inputs.masks],
                 [sys.executable, HERE / 'learn/check_support.py', out, game],
                 [sys.executable, HERE / 'learn/check_paints.py', out, game],
                 page and ['node', HERE / 'check_pack.mjs', solids, game])):
@@ -255,7 +261,7 @@ def main():
             paint(group, jobs, args.masks, args.out, reserved)
     segment.cache_clear()
     if args.dist:
-        build(args.dist, args.out, list(fronts), not args.no_page)
+        build(args, list(fronts))
     print('total', round(time.monotonic() - start, 2), 's')
 
 

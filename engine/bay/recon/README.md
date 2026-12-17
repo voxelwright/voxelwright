@@ -450,6 +450,36 @@ balusters; the drop ladder under the lowest platform is not drawn. Every escape 
 Clement W04's photographs do not show one. On Divisadero W05 the wall put back took the brown of a patch beside it, and the lower
 platform is about half a metre short. Nobody has looked at any of it in the game.
 
+**Closed gates** (`learn/gates.py`). A shop gate has two planes. The answer holds the guessed glass, recessed
+joinery or dark lining behind it. The extra `gates` array carries the bars, their signed depth and paint, and a
+flag for the lining. The bars close the entrance. Only the openings between them reveal the back. Both layers
+carry guessed provenance. A measured walk stays clear.
+
+The fitter uses the original metalwork votes in the bottom 3.5 m of mass zero, including a screen that the
+shop pass marked unknown. It skips returns along party walls. A trough in those votes over a pier separates
+adjoining gates. In clear photographs it looks for repeating lines 7.5 to 35 cm apart. Thin bars can give
+a stronger signal at half their spacing, so it checks the longer repeat too. Two opposite slopes at the same
+pitch give a folding lattice. Uprights and square mesh get straight bars. A plain metal leaf or a shutter with
+strong horizontal slats stays solid. The fitter samples the colour of the repeating light or dark ridges and
+uses the brightness of wall and trim in each view to correct exposure. It cannot recover the exact contents
+of a dark shop. The original unknown list still describes what was hidden.
+
+At a real spacing of 10 to 20 cm, one-cell bars merge when the baker doubles the cell size. The grille keeps
+an upright about every 40 to 50 cm or a diamond about 80 cm wide, with overlapping steps so the diagonals
+hold together. On a 3.2 by 2.4 m sample at 20 cm resolution, uprights leave 42 to 52 percent open and a
+lattice 27 to 29 percent, depending on grid alignment. At 40 cm the lattice can close up. Where grade buries
+the bottom rail, the fitter repeats it above the walk if at least 60 cm remains.
+
+`python learn/check_gates.py CELLS NEW_FOLDER/game SHEETS CACHE` reads the original predictions, the
+photographs for solid exceptions, the folded solids and the installed cells. For street-facing panels of at least
+60 metalwork cells spanning at least 60 cm each way, it requires visible bars and at least 30 percent of occupied
+samples reaching more than 12 cm past them. A solid patch 60 by 100 cm in either orientation fails,
+as does a gap 60 cm wide and 1.8 m high above the pavement. On 24 Valencia fronts, the old cells fail on all 18 panels
+and the new cells pass on all 18. The check reports how many samples survive in the game. At E09 only
+163 of 1,365 remain above ground. The folded gate is visible in full only before packing. The lattice
+is coarser than the photographs and the paint can pick up a cast from the surroundings. These checks
+use the CPU. The appearance in the game is still untested.
+
 **Ground-floor evidence.** Before measuring the paint, `learn/shop.py` checks the lowest 3.2 m of mass zero.
 It projects patches at the fitted depth into the unmasked photographs. Agreement needs two views from different
 directions with texture at the projected position. A projection that cannot beat the wall plane goes flush.
@@ -486,7 +516,7 @@ paint. Their cells and the other inferred corrections carry the same guessed fla
 
 Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`.
 With it the command reports omitted fronts, refuses partial fronts and builds `NEW_FOLDER/solids`. It then packs the
-street, checks the exposed skin, runs `check_ground.py`, `learn/passages.py`, `learn/check_leaves.py` and `learn/check_support.py`,
+street, checks the exposed skin, runs `check_ground.py`, `learn/passages.py`, `learn/check_leaves.py`, `learn/check_gates.py` and `learn/check_support.py`,
 checks the installed paints with `learn/check_paints.py` and compares the installed cells in the game
 with `check_pack.mjs`. That last step needs a GPU:
 `--no-page` leaves it out and says so.
