@@ -169,9 +169,7 @@ interface DeviceRegistryState {
   playPending: number
   playLabels: string[]
   readonly lateListeners: Set<(ev: LatePipelineCompileEvent) => void>
-  readonly firstUseListeners: Set<(labels: readonly string[]) => void>
-  /** First uses in play not yet told to the listeners. */
-  firstUsePending: string[]
+  readonly firstUseListeners: Set<(label: string) => void>
   idleQueue: IdleQueueEntry[]
   readonly idleEnqueuedIds: Set<string>
   idleInFlight: boolean
@@ -251,7 +249,6 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       playLabels: [],
       lateListeners: new Set(),
       firstUseListeners: new Set(),
-      firstUsePending: [],
       idleQueue: [],
       idleEnqueuedIds: new Set(),
       idleInFlight: false,
@@ -443,15 +440,10 @@ function firstUse(pipeline: object, label: string, st: DeviceRegistryState): voi
   unused.delete(pipeline)
   if (!st.loaderDismissed) return
   noteFirstUse(label, perfNow())
-  if (st.firstUsePending.push(label) > 1) return
-  // One report for all that a frame sets first, after its encoding.
-  queueMicrotask(() => {
-    const labels = st.firstUsePending
-    st.firstUsePending = []
-    for (const fn of st.firstUseListeners) {
-      try { fn(labels) } catch { /* a listener must not break the next frame */ }
-    }
-  })
+  // Told before the pass sets it: a tab that dies in the build or the submit must already have the name written down.
+  for (const fn of st.firstUseListeners) {
+    try { fn(label) } catch { /* a listener must not break the frame */ }
+  }
 }
 
 /** Has every pass encoder tell when it first sets a pipeline made here: one map lookup a call after that. */
@@ -470,8 +462,8 @@ function watchFirstUse(pipeline: object, label: string, st: DeviceRegistryState)
   }
 }
 
-/** Subscribes to the labels of pipelines that a pass sets for the first time after `loaderDismissed`. */
-export function onPipelineFirstUse(device: GPUDevice, listener: (labels: readonly string[]) => void): () => void {
+/** Subscribes to the label of each pipeline a pass sets for the first time after `loaderDismissed`. */
+export function onPipelineFirstUse(device: GPUDevice, listener: (label: string) => void): () => void {
   const st = stateFor(device)
   st.firstUseListeners.add(listener)
   return () => { st.firstUseListeners.delete(listener) }

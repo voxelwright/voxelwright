@@ -286,7 +286,7 @@ test('impact timing covers deferred work, keeping the full duration even after t
 
 // #1658: an iPhone froze 4 s nine seconds into play with no late compile, and only `march-shade` had a first-use
 // report. Metal builds a pipeline's real variant when a pass first sets it, so every pipeline says when that is.
-test('the first pass to set a pipeline in play names it, once, in one report per frame', async () => {
+test('the first pass to set a pipeline in play names it, once, before the pass does', () => {
   clearBusy()
   const set = []
   class Encoder { setPipeline(p) { set.push(p.label) } }
@@ -297,7 +297,7 @@ test('the first pass to set a pipeline in play names it, once, in one report per
     const make = (label) => createRenderPipeline(device, { label }, { warmPhase: 'boot' })
     const behindLoader = make('sky'), pieces = make('pieces'), husk = make('husk'), unused = make('rain')
     const told = []
-    const off = onPipelineFirstUse(device, (labels) => told.push([...labels]))
+    const off = onPipelineFirstUse(device, (label) => told.push([label, set.length]))
     const pass = new Encoder()
     pass.setPipeline(behindLoader)
     markLoaderDismissed(device)
@@ -306,8 +306,7 @@ test('the first pass to set a pipeline in play names it, once, in one report per
     pass.setPipeline(husk)
     pass.setPipeline(pieces)
     pass.setPipeline({ label: 'not from the registry' })
-    await Promise.resolve()
-    assert.deepEqual(told, [['pieces', 'husk']])
+    assert.deepEqual(told, [['pieces', 2], ['husk', 3]])
     assert.deepEqual(set, ['sky', 'sky', 'pieces', 'husk', 'pieces', 'not from the registry'])
     const { p, anomalies } = probe()
     const now = performance.now()
@@ -317,8 +316,7 @@ test('the first pass to set a pipeline in play names it, once, in one report per
     assert.equal(anomalies[1].detail.firstUse, undefined, 'an old first use explains no later stall')
     off()
     pass.setPipeline(unused)
-    await Promise.resolve()
-    assert.equal(told.length, 1)
+    assert.equal(told.length, 2)
   } finally {
     globalThis.GPURenderPassEncoder = saved
   }

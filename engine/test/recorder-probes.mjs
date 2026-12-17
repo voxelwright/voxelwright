@@ -484,10 +484,10 @@ test('a pipeline first use is in the crash box at once, by name (#1658)', () => 
   const storage = createMemStorage()
   const env = makeDeps({ storage, locks: createFakeLocks(), deferPeriodic: false, heartbeatMs: 100 })
   const rec = createRecorder(env.deps)
-  rec.event('cold_draw', { pipelines: 'pieces, husk' })
+  rec.event('cold_draw', { pipeline: 'pieces' })
   const last = JSON.parse(storage.getItem(CRASH_STORAGE_KEY)).events.at(-1)
   assert.equal(last.kind, 'cold_draw')
-  assert.equal(last.data.pipelines, 'pieces, husk')
+  assert.equal(last.data.pipeline, 'pieces')
   rec.dispose()
 })
 

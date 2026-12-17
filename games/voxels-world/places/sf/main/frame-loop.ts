@@ -80,7 +80,7 @@ export function duePacedRefresh(pacing: Pick<PacingFeature, 'due' | 'retry'>, no
  * The parts of the `steer` lap (`prepareFrame`, from the frame's beginning to the eye's ears and hands), in the order
  * they run (#1658). `record` is the flight recorder and the pacer's fixed step, `living` the riding and living bodies.
  */
-const STEER_PARTS = ['record', 'input', 'interior', 'living', 'carEntry', 'me', 'walk', 'hud', 'governor', 'spells', 'features', 'view', 'fit', 'room', 'staff', 'ears', 'hands'] as const
+const STEER_PARTS = ['record', 'input', 'ahead', 'interior', 'living', 'carEntry', 'me', 'walk', 'hud', 'governor', 'spells', 'features', 'view', 'fit', 'room', 'staff', 'ears', 'hands'] as const
 type SteerPart = (typeof STEER_PARTS)[number]
 
 /** Times the parts of `steer` with no allocation, and keeps them only for a long one (`STEER_DETAIL_MS`). */
@@ -624,6 +624,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!menuPaused) {
         shot?.before?.()
         ph?.drawAhead(now)
+        steerParts.end('ahead')
         // The first that takes the frame keeps it from the rest.
         let taken = resetInProgress
         if (!taken) { taken = Boolean(interiorSys?.frame(dt)); steerParts.end('interior') }
