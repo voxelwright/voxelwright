@@ -169,11 +169,11 @@ def check(answers, game, sheets, masks):
             t, l, b, r = n['cells']
             if not n.get('cut') and 'blade' not in n and any(len(np.unique(answer[k][t:b, l:r].reshape(-1, *answer[k].shape[2:]), axis=0)) != 1 for k in answer):
                 why.append('its board is not one flat board of one colour')
-            same = (likeness_square if 'blade' in n else likeness)(n, shown(folder / n['picture']), wall, sheet, hide, views.index(n['evidence'][0]['image']))
+            same = 1. if n['source'] == 'guessed' else (likeness_square if 'blade' in n else likeness)(n, shown(folder / n['picture']), wall, sheet, hide, views.index(n['evidence'][0]['image']))
             if same < AGREE:
                 why.append(f'its picture is not what its sharpest view shows ({same:.2f})')
             print(f"{n['id']:14s} board {np.median(back[np.isfinite(back)]) * 100 if np.isfinite(back).any() else -1:4.1f} cm behind, corners {back[:4].max() * 100:4.1f}, "
-                  f"hidden {hidden.mean():4.0%}, like its sharpest view {same:.2f}", '' if not why else 'BAD')
+                  f"hidden {hidden.mean():4.0%}, {'guessed from its other side' if n['source'] == 'guessed' else f'like its sharpest view {same:.2f}'}", '' if not why else 'BAD')
             bad += [f"{n['id']}: {q}" for q in why]
     for q in bad:
         print('BAD', q)

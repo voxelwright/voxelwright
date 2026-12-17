@@ -7,7 +7,8 @@ view. So the views of one side are laid on the plane square to the wall at a col
 
 The program only proposes. A ladder, a fire escape's cheek or a bay's side also stands square to the wall, so which proposals are
 signs is a person's or a vision model's to say, as for advertising (placements.py): the area's private review file, signs.json.
-signs.py hangs what it names. Each face is from its own side's views alone, so no text is ever mirrored."""
+signs.py hangs what it names. Each face is from its own side's views alone, so no text is ever mirrored.
+A side no photograph shows is hung with what the other says, marked `guessed`."""
 import argparse
 import json
 import math
@@ -189,6 +190,12 @@ def face(sheet, hide, at, side, rows, out):
             'views': [v for v, *_ in cut], 'sharpest': max(cut, key=lambda g: g[3] * g[2].mean())[0]}
 
 
+def other_side(faces):
+    """What the side no photograph shows is given: what the seen side says, the way that side's reader reads it, and marked as guessed.
+    A shop hangs a sign out to be read from both ends of the street; a bare board there reads as a black slab."""
+    return {-side: dict(got, guessed=True) for side, got in faces.items() if -side not in faces}
+
+
 def hang(sheet, hide, answer, wall, name, entry, views, cameras, meta, folder, host, mass_spec, spec):
     """One sign of the review file: `at` (the column), `rows`, `out`, and `faces` where a side has its own `out`.
     Returns (records, the row of answer['blades'] or None, why not)."""
@@ -206,6 +213,8 @@ def hang(sheet, hide, answer, wall, name, entry, views, cameras, meta, folder, h
             faces[side] = got
     if not faces:
         return [], None, '; '.join(dict.fromkeys(why))
+    for side, got in other_side(faces).items():
+        faces[side] = got
     row0 = max(math.floor(min(q['rows'][0] for q in faces.values())) - 1, 0)        # the world's rows hang from a floored top
     row1 = math.ceil(max(q['rows'][1] for q in faces.values()))
     out0 = min(q['out'][0] for q in faces.values())
@@ -243,7 +252,7 @@ def hang(sheet, hide, answer, wall, name, entry, views, cameras, meta, folder, h
             evidence.append({'image': i, 'taken': meta[i]['captured_at'], 'corners': np.round(cam.pixel(placements.corners(place)), 1).tolist()})
         where = [row0, max(column - 1, 0), row1, column + 1]
         records.append({'id': ident, 'kind': 'name', 'mount': 'facade', 'host': host, 'face': place, 'frame': {'border': 0., 'deep': 0., 'posts': []},
-                        'light': 'none', 'source': 'seen', 'evidence': evidence, 'error_cm': 10., 'state': 'standing', 'picture': f'{ident}.jpg',
+                        'light': 'none', 'source': 'guessed' if got.get('guessed') else 'seen', 'evidence': [] if got.get('guessed') else evidence, 'error_cm': 10., 'state': 'standing', 'picture': f'{ident}.jpg',
                         'wall': name, 'cells': where, 'area': where, 'out': int(math.ceil(out1)), 'out_by': 'views',
                         'agree': round(got['same'], 2), 'edges': got['sure'], 'blade': {'at': at, 'side': side}})
     return records, board, None

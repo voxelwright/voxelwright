@@ -29,7 +29,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air or read twice, glass down to the pavement, a window laid over an entry, an edge moved away from where the photographs put it. Warns when there are more addresses than doors. Add a rule here for each fault someone finds by eye. |
 | `placements.py` | Finds where advertising hangs, measures each face from solved photographs and keeps its ID between rebuilds. Its docstring lists the steps. |
 | `learn/signs.py` | Hangs the shops' own names: the printed face of every sign, measured on its wall ([Shop names](#shop-names)). |
-| `learn/blades.py` | Signs that stand square to the wall: proposes them from the sheets, and builds those the private review names as boards of cells with a face a side. |
+| `learn/blades.py` | Signs that stand square to the wall: proposes them from the sheets, and builds those the private review names as boards of cells with a face a side. A side no photograph shows says what the other does and is listed as `guessed`. |
 | `learn/check_names.py` | Refuses a packed street where a sign has neither a face nor a reason, or a face that is off its board or unlike its photograph. |
 | `learn/check_panes.py` | Counts shop panes kept, merged, split, lost or cut down, and bars broken, against the hand-made labels, step by step (`check_panes.py LABELS NAME=CELLS ...`; `--out` draws them). Reports; fails only with `--most`. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |

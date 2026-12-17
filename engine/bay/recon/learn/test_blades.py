@@ -70,6 +70,14 @@ def test_one_side_is_nothing_for_the_other():
     assert 'why' in blades.face(sheet, hide, AT, 1, ROWS, OUT)
 
 
+def test_a_side_nobody_saw_says_what_the_other_does_and_is_marked():
+    sheet, hide = drawn()
+    seen = blades.face(sheet, hide, AT, -1, ROWS, OUT)
+    got = blades.other_side({-1: seen})
+    assert set(got) == {1} and got[1]['guessed'] and got[1]['img'] is seen['img'] and 'guessed' not in seen
+    assert blades.other_side({-1: seen, 1: seen}) == {}
+
+
 def test_the_board_holds_on_to_the_wall():
     spec = dict(origin=[0., 0.], along=[1., 0.], masses=[dict(front=[[0, 0], [8, 0]], y=[0, 4.0])])
     xyz, which = blades.cells_of([[AT, 8, 22, 4, 10, .1, .1, .1]], spec, 0)
