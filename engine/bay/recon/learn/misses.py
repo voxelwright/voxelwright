@@ -1,7 +1,7 @@
 """What the answers of place.py lose of the real windows, signs, openings and doors, apart from the scraps a label leaves (#1867).
 
-things.read covers an uneven region with boxes, so the frame round a door comes out as "windows" one cell wide. They are no things:
-counted with the rest they hid half of what a change is worth. This counts real things alone, at as many false parts for every run,
+things.read covers an uneven region with boxes, so the frame round a door comes out as "windows" one cell wide. They are no things,
+and counted with the rest they hide what a change is worth. Small lettering, under 30 cm, goes out with them. This counts real things alone, at as many false parts for every run,
 and beside them the walls the heads were taught on, which says whether more labels can help.
 
     misses.py SHEETS ANSWERS.npz ... [--false 112] [--rows 42]      # SHEETS: folders of labelled sheets, comma between, the later one wins
@@ -24,7 +24,7 @@ ACROSS = {'sign': 3, 'opening': 6}      # cells a real thing measures at its nar
 
 
 def real(things):
-    """Which are things a person would name, and not a strip of frame or a piece of a letter."""
+    """Which are wide enough not to be a strip of frame or a piece of a letter."""
     least = np.array([ACROSS.get(k, 4) for k in T.WHATS])
     return np.minimum(things['y1'].astype(int) - things['y0'], things['x1'].astype(int) - things['x0']) >= least[things['what']]
 
