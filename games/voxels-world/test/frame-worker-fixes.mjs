@@ -394,7 +394,7 @@ await check('#1924: a hard turn through 50 to 100 ms frames turns evenly on scre
 
 // The same car coming out of the turn, with nothing touching it: drawn on at its last rate through a long frame it went too far
 // round and turned back. (The playtest's heading check allows 3 degrees, and its own rows had 2 of them from this.)
-await check('#1924: a turn that dies away is never drawn turning back', () => {
+await check('#1924: a turn that dies away over a third of a second is not drawn turning back', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
     bridge.moving.set(car.id, piece)
     const gaps = [33.3, 33.3, 100, 33.3, 50, 16.7, 83.3, 33.3, 16.7, 66.7]

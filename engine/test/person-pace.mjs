@@ -98,8 +98,8 @@ for (const dts of [[1 / 60, 1 / 30], [1 / 10], [1 / 60, 1 / 10]]) {
   check(most < 1e-3, `nor is it drawn in a parked car (${(most / 10).toFixed(3)} m)`)
 }
 // Something one cell thick at the height of the eye is as hard as a wall.
-for (const up of [4, 8, 11, 13]) {
-  const BAR = 1080, y = 200 - COM[1] + up, { eyes } = walk({ dts: [1 / 10], at: (t) => [Math.min(BAR - 2, 1000 + 45 * t), 200, 1000], kind: (x, cy) => (x >= BAR && cy === y ? 1 : 0), head: true })
+for (const [up, y0] of [[4, 200], [8, 200], [11, 200], [13, 200], [14, 200.8]]) {
+  const BAR = 1080, y = 200 - COM[1] + up, { eyes } = walk({ dts: [1 / 10], at: (t) => [Math.min(BAR - 2, 1000 + 45 * t), y0, 1000], kind: (x, cy) => (x >= BAR && cy === y ? 1 : 0), head: true })
   const most = Math.max(...eyes.map((e) => e[0] * 10))
   check(most <= BAR - 2 + 1e-3, `a bar a cell thick, ${up} cells up the body, stops the eye too (${((most - BAR) / 10).toFixed(2)} m short of it)`)
 }
@@ -111,10 +111,16 @@ for (const [speed, dts] of [[60, [1 / 60, 1 / 30]], [200, [1 / 10]], [600, [1 / 
   check(low > -0.01, `at the end of a fall at ${speed / 10} m/s its feet stop on the ground (${(low / 10).toFixed(3)} m over it)`)
 }
 // The solver frees a body from what it is buried in by moving it a little way, in one step: that is no speed to go on at.
-for (const by of [3, 10, 18]) for (const dts of [[1 / 120, 1 / 10], [1 / 10]]) {
+for (const by of [2, 3, 10, 18]) for (const dts of [[1 / 120, 1 / 10], [1 / 10]]) {
   const { figures } = walk({ dts, at: (t) => [1000 + (t > 1.5 ? by : 0), 200, 1000] })
   const x = figures.map((f) => f[0]), over = Math.max(...x) - 1000 - by
   check(over < 0.01, `moved ${by / 10} m in one step through frames of ${dts.map((v) => Math.round(v * 1000)).join(' and ')} ms, it is not drawn on past there (${(over / 10).toFixed(2)} m)`)
+}
+// The drawn steps fall between the solver's: one move is seen in two of them, half in each, and is no speed for that.
+for (const hz of [120, 60]) for (const by of [4, 40]) {
+  const mid = hz === 120 ? 1.5 : 1.5 - STEP, { figures } = walk({ dts: [1 / hz], at: (t) => [1000 + by * Math.min(1, Math.max(0, (t - mid) / STEP + 0.5)), 200, 1000] })
+  const x = figures.map((f) => f[0]), over = Math.max(...x) - 1000 - by, halves = x.filter((v) => Math.abs(v - 1000 - by / 2) < by / 10).length
+  check(halves > 0 && over < 0.01, `moved ${by / 10} m between two drawn steps at ${hz} fps, it is not drawn on past there (${(over / 10).toFixed(2)} m)`)
 }
 // A solver that can take only so much of a long frame: the body is drawn on no further than it can go, and does not come back.
 for (const own of [false, true]) {

@@ -25,7 +25,7 @@ import { runningAt, strideAt, type Doing, type People, type Person, type PersonW
 import type { CarEntryPose } from './car-entry.ts'
 import { NAMED, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
-import { AHEAD_MIN_TOOK, AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
+import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 
 function groundSpeed(previous: number, measured: number, dt: number): number {
   const next = previous + (measured - previous) * (1 - Math.exp(-dt * 45))
@@ -34,10 +34,13 @@ function groundSpeed(previous: number, measured: number, dt: number): number {
 
 /**
  * The most a body's speed along an axis changes between two steps and is believed (cells a second). Past it, it was put somewhere or
- * struck, or it landed, and it is drawn where it is that way until the next step bears the new speed out. Feet take 0.3 s to their
- * full 45, which is 15 in the longest step.
+ * struck, or it landed, and it is drawn where it is that way until the new speed has held for two steps more: what is put somewhere
+ * in one step of the solver's is seen in two drawn ones, which fall between its own. Feet take 0.3 s to their full 45, which is
+ * 15 in the longest step, so a smaller move than this is not to be told from setting off.
  */
-const LURCH = 20
+const LURCH = 18
+/** The least time a speed is told by (seconds): a step of the solver's, so that no more than two of them see one move. */
+const SPEED_OVER = 1 / 120 - 1e-6
 /** How far a kerb's rise is drawn on (cells): the leg is a spring, and is soon done with it. */
 const RISE_ON = 0.5
 
@@ -242,7 +245,7 @@ export function person(o: {
   let drew: [number, number, number] | null = null, most = 0, ownTime = 0, askedTime = 0, drewTime = 0
   // Its speed (`going`) is that from `since1` to `drew`, `took1` seconds; `raw` what the last steps said of it, believed or not.
   let took1 = 0, shownFeet: [number, number, number] | null = null
-  const since1: [number, number, number] = [0, 0, 0], raw: [number, number, number] = [0, 0, 0]
+  const since1: [number, number, number] = [0, 0, 0], raw: [number, number, number] = [0, 0, 0], rawWas: [number, number, number] = [0, 0, 0]
   const going: [number, number, number] = [0, 0, 0], onBy: [number, number, number] = [0, 0, 0]
   const pushed: [number, number, number] = [0, 0, 0]
   let drawTold: ReturnType<typeof createToldScratch> | undefined
@@ -380,14 +383,15 @@ export function person(o: {
   const drawn = (pos: readonly [number, number, number], took: number, horizon: number) => {
     most = Math.min(AHEAD_MOST, horizon)
     if (!drew) {
-      took1 = 0; going.fill(0); raw.fill(0)
+      took1 = 0; going.fill(0); raw.fill(0); rawWas.fill(0)
       for (let a = 0; a < 3; a++) since1[a] = pos[a]
-    } else if ((took1 += took) >= AHEAD_MIN_TOOK) {
+    } else if ((took1 += took) >= SPEED_OVER) {
       // (In slow motion a step is too short to tell a speed by: some of them together are not.)
       for (let a = 0; a < 3; a++) {
         const speed = (pos[a] - since1[a]) / took1
-        going[a] = Math.min(Math.abs(speed - raw[a]), Math.abs(speed - going[a])) <= LURCH ? speed : 0
-        raw[a] = speed; since1[a] = pos[a]
+        const held = Math.max(Math.abs(speed - raw[a]), Math.abs(speed - rawWas[a])) <= LURCH
+        going[a] = held || Math.abs(speed - going[a]) <= LURCH ? speed : 0
+        rawWas[a] = raw[a]; raw[a] = speed; since1[a] = pos[a]
       }
       took1 = 0
     }
@@ -404,9 +408,9 @@ export function person(o: {
       const face = way > 0 ? c : c + 1
       if ((face - edge) * way >= Math.abs(by)) return by
       // (Every cell of the side, up to the eye's: what is one cell thick is as hard as a wall.)
-      for (let i = 0; i < 4; i++) for (let j = 0; j < (up ? 4 : BODY[1]); j++) {
-        const side = i - 1.5, deep = j - 1.5
-        const hit = up ? stands(from[0] + side, c, from[2] + deep) : a === 0 ? stands(c, low + j, from[2] + side) : stands(from[0] + side, low + j, c)
+      for (let i = 0; i < 4; i++) for (let j = 0; j <= (up ? 3 : BODY[1]); j++) {
+        const side = i - 1.5, deep = j - 1.5, high = Math.min(j, BODY[1] - 0.5)
+        const hit = up ? stands(from[0] + side, c, from[2] + deep) : a === 0 ? stands(c, low + high, from[2] + side) : stands(from[0] + side, low + high, c)
         if (hit) return way * Math.max(0, (face - edge) * way)
       }
     }

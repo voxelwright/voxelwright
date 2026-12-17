@@ -71,7 +71,8 @@ const spinOf = (from: Placed['rot'], to: Placed['rot'], took: number, out: V3): 
 /**
  * How far (radians) a driven car goes on turning in `ahead` seconds. It turned at `now` in the last step and at `was` along the same
  * way in the one before, `apart` seconds earlier. A turn that is dying away goes on dying away, and stops: drawn on at its last
- * rate through a long frame, the car came out of a hard turn 3 degrees too far round and turned back (#1924). One that grows is
+ * rate through a long frame, the car came out of a hard turn 3 degrees too far round and turned back (#1924). (Seen only once a step has slowed: a long frame
+ * just as the turn lets go still goes a little too far.) One that grows is
  * not taken to grow on.
  */
 export const turnAhead = (now: number, was: number, took: number, apart: number, ahead: number): number => {
