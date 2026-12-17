@@ -46,11 +46,11 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   var kerbFace = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
-  // Even on Min a road riser needs the top normal or the paint ends partway
-  // up every hill. Keep the two support checks there and omit the wall fits.
-  if ((SHADE_CUT & 2u) == 0u && (!FAST_SHADE || stuff == 6u) && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
+  // All ground risers need the top normal, even on Min. Otherwise the road
+  // paint ends partway up hills and grass and pavement break into stripes.
+  if ((SHADE_CUT & 2u) == 0u && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvCells;
-    let kerb = ${world.options.surveyedWalls ? '!FAST_SHADE && stuff == 7u && ((kindNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
+    let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
     // (In far cells the ground before a step is three cells deep at least: a hill of one in three. A tower that
     // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
     // across a wall in shade, #255.)
@@ -65,8 +65,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       slope = true;
       tread = hit.level <= 2u;
     }
-    ${world.options.surveyedWalls ? `if (!FAST_SHADE && !slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
-      kerbFace = kerb;
+    ${world.options.surveyedWalls ? `kerbFace = !slope && kerb && hit.level <= 1u;
+    if (!FAST_SHADE && !slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
       // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
       var kOut = vec2f(0.0);
       var kRoad = false;

@@ -554,6 +554,7 @@ try {
           errors.push('soaked paving loses its film with distance or wets another material')
       }
       const minWalk = hits.subarray(328 * 4)
+      if (!(minWalk[0] > 0.55 && minWalk[1] > 0.22 && minWalk[2] < 0.06)) errors.push('Min loses the amber landing')
       if (!(minWalk[4] > minWalk[5] * 4 && minWalk[8] < minWalk[9] * 1.4)) errors.push('Min loses red curb paint or spreads it onto the walking lane')
       const w = hits.subarray(296 * 4)
       if (!(w[0] > 0.55 && w[1] > 0.22 && w[2] < 0.06)) errors.push('missing amber landing')

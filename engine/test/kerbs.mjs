@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { cityGraphs, kerbsOf, kerbsBytes, kerbsIn } from '../sf/kerbs.mjs'
 import { blockWidth, widthsOf, widthAt } from '../sf/sidewalk-widths.mjs'
 import { MARKS } from '../page/marks.ts'
+import { litPrimaryWgsl } from '../page/march-shade/lit-primary.ts'
 
 const signedArea2 = (pts) => {
   let a = 0
@@ -65,6 +66,14 @@ test('closed kerb loop enclosing a road splits into consistently oriented curb r
 test('MARKS WGSL supports railsOnly mode for concrete transitway rails', () => {
   assert.match(MARKS, /fn marked\((?:\s*\w+:\s*vec3f,){3}\s*\w+:\s*f32,\s*railsOnly:\s*bool\s*\)/)
   assert.match(MARKS, /railsOnly && kind != 6u && kind != 7u/)
+})
+
+test('Min shades supported grass, pavement and road steps as ground on hills', () => {
+  const shader = litPrimaryWgsl({ options: { surveyedWalls: true } }, false, false, false)
+  // A road-only fast path hides the divider on a slope or leaves bright stripes on both verges.
+  const riser = shader.match(/if \(([^{}]*ground && faced && shadows[^{}]*)\) \{\s*let c = hit.cell/)
+  assert.ok(riser, 'missing ground riser correction')
+  assert.doesNotMatch(riser[1], /FAST_SHADE|stuff\s*==/, 'the ground correction must cover all ground materials on Min')
 })
 
 test('actual sidewalk width is sided and ignores planning targets, gaps and corrupt feet', () => {

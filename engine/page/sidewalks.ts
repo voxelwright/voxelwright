@@ -61,9 +61,15 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let cap = select(clamp(0.5 + (1.95 - d) / (2.0 * footprint.y), 0.0, 1.0), 1.0, vertical);
   var paint = 0.0;
   if (pad < 3300.0) { paint = markBand(sqrt(pad), 19.0, 51.0, max(0.12, footprint.x)); }
+  let landingWidth = max(0.06, 0.5 * pixel);
+  let rim = min(7.5 - abs(panel.x), 3.9 - abs(panel.y - 6.6));
+  let field = clamp(0.5 + rim / (2.0 * landingWidth), 0.0, 1.0);
+  let amber = vec3f(0.77, 0.345, 0.012);
   if (fast) {
     let curb = mix(vec3f(0.40, 0.384, 0.35), vec3f(0.37, 0.027, 0.018), paint * 0.965);
-    return WalkSurface(mix(col, curb, cap * weight), normal);
+    let paving = mix(col, curb, cap);
+    let landing = select(0.0, field, !vertical && pad < 225.0);
+    return WalkSurface(mix(col, mix(paving, amber, landing), weight), normal);
   }
   let grit = (markField(at, fr, 0u) - 0.5) * (1.0 - smoothstep(0.4, 1.4, pixel));
   let wash = markField(at, fr, 4u) - 0.5;
@@ -107,9 +113,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     concrete = mix(concrete, vec3f(0.98, 0.97, 0.90) * value, mask * (1.0 - smoothstep(120.0, 205.0, t)));
   }
   if (!vertical && pad < 225.0) {
-    let width = max(0.06, 0.5 * pixel);
-    let rim = min(7.5 - abs(panel.x), 3.9 - abs(panel.y - 6.6));
-    let field = clamp(0.5 + rim / (2.0 * width), 0.0, 1.0);
+    let width = landingWidth;
     // Two inset warning tiles. The domes disappear into the average
     // colour sooner than their frame and centre joint.
     let stud = (fract(panel / 0.60) - 0.5) * 0.60;
@@ -117,7 +121,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     let crown = markBand(length(stud), -1.0, 0.145, width);
     let shade = markBand(length(stud - vec2f(0.04, 0.07)), -1.0, 0.18, width);
     let seam = min(abs(panel.x), rim);
-    let yellow = vec3f(0.77, 0.345, 0.012) * (1.0 + grit * 0.14 + (0.47 * crown - 0.64 * shade) * fade - 0.52 * markBand(seam, -0.25, 0.14, width));
+    let yellow = amber * (1.0 + grit * 0.14 + (0.47 * crown - 0.64 * shade) * fade - 0.52 * markBand(seam, -0.25, 0.14, width));
     concrete = mix(concrete, yellow, field);
   }
   // The ray can strike either side of a stair-stepped voxel lip. Use
