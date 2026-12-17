@@ -540,6 +540,22 @@ the pavement and the first cell of air. For each door from the answer it checks 
 (limit 20 cm) and sweeps a 60 cm square, 1.8 m high, through the installed game cells. The step list uses
 `?` for an incomplete leaf, `!` for an obstruction, `~` for a broken walk and `-` for no eligible door.
 
+It also lists the stretches where the drawn ground buries a front: more than 60 cm over the survey's `ground`, the
+height the front is built from, along at least 60 cm of wall. Past a glass door's 40 cm solid foot and one 20 cm step
+the glass is under the ground. The list is a report; `--feet` makes a stretch fail the check. It fails Valencia today
+with 12 stretches. The causes, from the lidar:
+
+- A front has one `ground`, taken from the sidewalk before it. Where the building stands on a raised yard, the
+  ground at its wall is higher: at E09 by 1.4 m, and the city's ground agrees with the lidar within 30 cm. Most of
+  its 2.3 m ground floor is under the yard, and what the photographs show low on that wall may stand in front of it.
+  The long W06 and W08 have the milder form, one height for a street that climbs.
+- Where the lidar saw no ground at the wall, under a porch or stairs (E05, E07), the city's ground there is its own
+  estimate.
+- The city's ground stands about 22 cm over the lidar's on the whole street, road included. That is the city bake's.
+
+The sheets the model reads are anchored at the survey's `ground`, so curing it means taking each front's foot from
+the lidar at its wall and making the sheets again. That is not built.
+
 Valencia has 48 answer sheets from 576 views. The second set of predictions kept the kind and depth of all
 623,103 visible cells through shape fitting and marked 39,449 blind cells as guessed. The initial mask cache
 took 778 s. The previous pack failed the ground check on all 24 fronts. The new pack meets the walk within 5 cm at 2,983 stations

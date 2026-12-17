@@ -1,5 +1,8 @@
 """Check each packed shop foot and walk up to the doors predicted in the answers.
-Usage: python check_ground.py ANSWERS PRIVATE_GAME [ORIGINAL_DIST]
+Usage: python check_ground.py ANSWERS PRIVATE_GAME [ORIGINAL_DIST] [--feet]
+
+It also lists where the drawn ground buries a front: more than a glass door's 40 cm solid foot and one 20 cm step over
+the foot the front was built from, along a door's width. `--feet` makes that a failure.
 """
 import json
 from pathlib import Path
@@ -7,11 +10,16 @@ import subprocess
 import sys
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 import cells
 import pavement
 import world
-from learn.answer_cells import K
+from learn.answer_cells import K, bake
+
+BURIED = .6             # m: past a glass door's 40 cm solid foot and a 20 cm step, its glass is under the ground
+DOOR = 6                # columns of 10 cm: a narrower stretch hides no door
+NEAR = .8               # m: lidar ground this close before the wall says what stands at its foot
 
 
 def contacts(front, entry, game, answer):
@@ -94,6 +102,64 @@ def clearance(area):
     return float(step), int(blocked), int(not present.all()), int(unpaved)
 
 
+def faces(front, answer):
+    """One point every 10 cm, 15 cm before each street face of the ground floor, and the way out of that face.
+    Columns the answer gives to another building are left out."""
+    o, a, n = pavement.frame(front)
+    line = np.array(next(m for m in front['masses'] if not m.get('slab'))['front'])
+    start, at, out = 0., [], []
+    for p, q in zip(line[:-1], line[1:]):
+        length = np.linalg.norm(q - p)
+        t = (q - p) / length
+        if t[0] >= .5:
+            u = np.arange(.05, length, .1)
+            col = cells.index(start + u).clip(0, answer.shape[1] - 1)
+            u = u[(answer[-6:, col] != K['not the building']).any(0)]
+            normal = -t[1] * a + t[0] * n
+            at.append(o + (p + t * u[:, None]) @ np.stack([a, n]) + .15 * normal)
+            out.append(np.tile(normal, (len(u), 1)))
+        start += length
+    return np.concatenate(at), np.concatenate(out)
+
+
+def stretches(buried):
+    """(first, past the last) of every run of buried columns at least a door wide."""
+    edge = np.flatnonzero(np.diff(np.r_[False, buried, False])).reshape(-1, 2)
+    return [(int(i), int(j)) for i, j in edge if j - i >= DOOR]
+
+
+def seen(points, normals, ground):
+    """The lidar's ground height just before each point's wall, NaN where it saw none there."""
+    tree = cKDTree(ground[:, [0, 2]])
+    heights = np.full(len(points), np.nan)
+    for k, (point, normal, near) in enumerate(zip(points, normals, tree.query_ball_point(points + .25 * normals, .7))):
+        rel = ground[near][:, [0, 2]] - (point - .15 * normal)
+        out, aside = rel @ normal, rel @ np.array([-normal[1], normal[0]])
+        use = (out >= 0) & (out < NEAR) & (np.abs(aside) < .5)
+        if use.sum() >= 2:
+            heights[k] = np.median(ground[near][use, 1])
+    return heights
+
+
+def feet(key, foot, points, normals, drawn, ground):
+    """Print every buried stretch and, by the lidar, which side is wrong. Heights are NAVD88 metres."""
+    over = drawn - foot
+    found = stretches(over > BURIED)
+    if not found:
+        return 0
+    lidar = seen(points, normals, ground)
+    for i, j in found:
+        known = np.isfinite(lidar[i:j])
+        if known.mean() < .5:
+            why = 'no lidar ground at the wall'
+        elif np.median((drawn[i:j] - lidar[i:j])[known]) > .4:
+            why = 'the drawn ground is over the lidar ground'
+        else:
+            why = 'the lidar ground stands there too: the front\'s foot is low'
+        print(f'buried {key} columns {i}-{j} {np.median(over[i:j]):.2f} m (most {over[i:j].max():.2f}): {why}', flush=True)
+    return len(found)
+
+
 def check_tiles(original, private):
     """A street rebuild may patch walk material only. Check the installed
     tile bytes against the input, including every ground sample and road."""
@@ -122,10 +188,10 @@ def check_tiles(original, private):
             raise ValueError(f'{key}: changed road, kerb or flags')
 
 
-def measure(answers, game, original=None):
+def measure(answers, game, original=None, strict=False):
     if original:
         check_tiles(original, game / 'dist')
-    plans, requests = [], []
+    plans, requests, walls = [], [], []
     for entry in json.loads((game / 'audit.json').read_text()):
         front = json.loads((world.ROOT / 'fronts' / entry['file']).read_text())
         key = front['id']
@@ -133,6 +199,9 @@ def measure(answers, game, original=None):
         with np.load(answers / f'{key}-{first}.npz') as answer:
             paths = [pavement.passage(p, n, reach)[:, 1:] for p, n, _, reach in pavement.entrances(front, answer)]
             xz, foot, threshold, trimmed = contacts(front, entry, game, answer['kind'])
+            at, normals = faces(front, answer['kind'])
+        walls.append((key, front['masses'][first]['y'][0], at, normals, len(requests)))
+        requests.extend([int(x), int(z), 1] for x, z in cells.index(at))
         start = len(requests)
         requests.extend([int(x), int(z), 1] for x, z in xz)
         for path in paths:
@@ -166,8 +235,17 @@ def measure(answers, game, original=None):
         print(key, len(foot), trimmed, threshold.sum(), gap, missing, len(paths), step, blocked, absent, unpaved,
               ','.join(steps) or '-', flush=True)
         failed += int(gap > 5 or missing or step > 20 or blocked or absent or unpaved)
-    return failed
+    points, code = world.lidar()
+    ground = points[code == 2]
+    buried = 0
+    for key, foot, at, normals, start in walls:
+        # The quarter-cell height the engine draws, put back over the sea the city's heights leave out.
+        drawn = np.array([columns[start + i][1] for i in range(len(at))]) / 40 + bake.SEA
+        buried += feet(key, foot, at, normals, drawn, ground)
+    print(f'buried stretches: {buried}', flush=True)
+    return failed + (buried if strict else 0)
 
 
 if __name__ == '__main__':
-    sys.exit(bool(measure(*map(Path, sys.argv[1:]))))
+    args = [Path(a) for a in sys.argv[1:] if a != '--feet']
+    sys.exit(bool(measure(*args, strict='--feet' in sys.argv)))
