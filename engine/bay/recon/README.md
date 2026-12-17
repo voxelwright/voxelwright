@@ -756,7 +756,7 @@ Metres and axes are those of `world.py`, heights in NAVD88. The page takes the c
 
 Lettering is too fine for 10 cm cells, but the wall sheets hold it at 1.25 cm a pixel in up to twelve views. `learn/signs.py` takes every area
 of 12 or more touching `sign` cells, makes the cells one flat board in the sign's own colour, and hangs the face the views agree on 1.2 cm in
-front of it. `learn/street.py` does this in one call after painting, so a street built with the command above has its names and needs no switch.
+front of it. `learn/street.py` does this after painting, so a street built with the command above has its names and needs no switch.
 
 A name is architecture (`release/v1-vision.md`, "Advertising placements"), so nothing may replace it. The list is a `names.json` in the folder `names` of the
 new street, with one picture a name beside it. It is never in the list of placements:
@@ -787,15 +787,18 @@ $P learn/check_names.py NEW_FOLDER NEW_FOLDER/game SHEETS MASKS    # in the pack
   view is a smear, only one view shows it, next to nothing is printed on it, it stands on the party wall (the neighbour's sign seen past the corner), or
   what the views agree on stands more than 25 cm off the wall.
 - **No letters are read or made up.** A face is only what its views show, with the light evened. A pole, a wire or a person is in another place in every view and drops out.
+- **A face ends where its board does.** After the cells are built, `signs.seat` tries each face against them every 2.5 cm. The line along its worst
+  side goes, until no edge and hardly anything inside is off its board or has cells before it: the pavement takes a board's foot, a neighbour or a
+  sloping roof an end column. A face that would keep less than 70% is refused.
 - **The check** asks that every sign area has a face or a reason, that all four corners have their board within 12 cm and nothing in front, that the
   board is one depth and one colour, and that the picture agrees with its sharpest view. Any street built before there were names fails it.
-  12 cm is what the grid allows: a wall that stands askew steps by a whole cell, and the flat face clears every step by 1.2 cm.
+  `learn/street.py` runs it after the paint check. 12 cm is what the grid allows: a wall that stands askew steps by a whole cell, and the flat face
+  clears every step by 1.2 cm.
 - **Pictures are private.** They are photographs (Mapillary, CC BY-SA). They stay in `~/.village`, `~/.cache` and private builds, and `evidence` keeps the credit.
   Reserved photographs cannot get in: `street.read` refuses a sheet that holds one, and the list is looked through again before it is written.
 
-On Valencia 20th to 21st (December 17, 2026) 35 faces hang, two of them letters on glass, and 58 signs are refused, 24 of those on a party wall. The check
-**still fails on five** of the 35: two reach under the pavement, and three have an end column where the finished front has no board or a neighbouring part in front.
-`learn/street.py` does not run this check yet. One of the 30 that pass shows things in a window, not a sign: the views agree on it, so nothing here can tell.
+On Valencia 20th to 21st (December 17, 2026) 34 faces hang, two of them letters on glass, five of them cut back to their boards, and the check
+passes. One of them shows things in a window, not a sign: the views agree on it, so nothing here can tell.
 
 Not done: a sign that hangs square to the wall has no plane of its own here. The wall sheet smears it, and it is refused. Nor has an awning's edge. A face
 ends where the wall turns, so a board that goes round a corner loses its end.

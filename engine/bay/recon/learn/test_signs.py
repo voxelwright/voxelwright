@@ -150,6 +150,22 @@ def test_the_face_stands_on_its_board():
     assert hidden.all()
 
 
+def test_a_face_ends_where_its_board_ends():
+    """The pavement takes the foot, a neighbour stands before the first column, and more than that is no sign."""
+    bad = np.zeros((20, 40), bool)
+    assert signs.clean(bad) == (0, 0, 20, 40)
+    bad[17:] = True
+    bad[:, 0] = True
+    bad[8, 20] = True                                           # an awning's corner inside may stay
+    assert signs.clean(bad) == (0, 1, 17, 40)
+    assert signs.clean(np.ones((20, 40), bool)) is None
+    face = signs.face_at(Wall, (28., 29., 2., 6.), 0, .262)
+    cut = signs.cut_to(face, (.25, 0., 1., .5))
+    c, was = placements.corners(cut), placements.corners(face)
+    assert np.allclose(cut['size'], [3., .5]) and np.isclose(c[:, 1].max(), 29) and np.isclose(c[:, 1].min(), 28.5)
+    assert np.isclose(np.linalg.norm(c[1] - was[1]), 0) and np.isclose(np.linalg.norm(c[0] - was[0]), 1.)
+
+
 def test_every_area_is_spoken_for():
     rows = [(2, 3, 6, 20, 68, 0), (12, 5, 16, 9, 16, 0)]
     assert check_names.uncovered(rows, [], []) == rows

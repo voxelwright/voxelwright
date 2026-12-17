@@ -20,6 +20,7 @@ Nothing is read, drawn or guessed here: a face holds only what its views show. T
 import argparse
 import json
 import math
+import shutil
 import sys
 from pathlib import Path
 
@@ -51,6 +52,10 @@ RIM = .5                # cells of its board that show beside a face at the leas
 HIDDEN = .15            # the share of a face that may be clear in no view
 PRINTED = .2            # the share of a face, its rim left out, that has to have print on it. Plain wall with a seam has an eighth
 CRISP = .2              # what there is to see at 1 cm for what there is at 4 cm: below this a picture is a smear
+KEPT = .95              # the share of a seated face that has its board and nothing in front; the rim all of it
+WHOLE = .7              # the share of a face that has to be left of it: less is not the sign
+SAMPLE = .025           # metres between the places a face is tried against the built cells
+INSET = .03             # and the first and last of them this far in from its edges, as check_names.py has its corners
 
 
 def areas(kind, turn):
@@ -502,7 +507,7 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
             got['img'] = crop(got['img'], wall.y1 - got['rect'][0] * CELL, y0, high, got['rect'][1] * CELL, got['rect'][3] * CELL, a0, a1)
             y1, whole = high, y1 - y0
             box = max(math.floor(top - y1 * 10 + 1e-6), 0), c0, min(math.ceil(top - y0 * 10 - 1e-6), h), c1
-            if y1 - y0 < .7 * whole:
+            if y1 - y0 < WHOLE * whole:
                 got = {'why': 'most of it stands over the roof line'}
             elif taken[box[0]:box[2], box[1]:box[3]].any():
                 got = {'why': 'it runs into another sign'}
@@ -552,6 +557,89 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
     return hung, refused
 
 
+def clean(bad):
+    """The part (top, left, bottom, right) of a grid of samples whose rim is clean and whose inside is all but:
+    the line along the worst side goes, until none is bad. None when nothing is left."""
+    t, l, b, r = 0, 0, *bad.shape
+    while b - t > 1 and r - l > 1:
+        part = bad[t:b, l:r]
+        rim = [part[0].mean(), part[:, 0].mean(), part[-1].mean(), part[:, -1].mean()]
+        if not any(rim) and part.mean() <= 1 - KEPT:
+            return t, l, b, r
+        side = int(np.argmax(rim)) if any(rim) else int(np.argmax([part[:len(part) // 2].mean(), part[:, :part.shape[1] // 2].mean(),
+                                                                   part[len(part) // 2:].mean(), part[:, part.shape[1] // 2:].mean()]))
+        t, l, b, r = t + (side == 0), l + (side == 1), b - (side == 2), r - (side == 3)
+
+
+def cut_to(face, share):
+    """The part `share` (left, top, right, bottom: shares of the width and height) of a face."""
+    c = placements.corners(face)
+    across, down = c[1] - c[0], c[3] - c[0]
+    x0, y0, x1, y1 = share
+    centre = c[0] + (x0 + x1) / 2 * across + (y0 + y1) / 2 * down
+    return face | {'centre': [round(float(q), 3) for q in centre],
+                   'size': [round(face['size'][0] * (x1 - x0), 3), round(face['size'][1] * (y1 - y0), 3)]}
+
+
+def seat(out, game, root):
+    """Every face ends where its board ends or where something stands in front of it, as the finished cells have it: the
+    pavement takes a board's foot, and a neighbour or a sloping roof an end column. Read from the pack, after the cells are
+    built. A face that would keep less than WHOLE of itself is refused and leaves its plain board. Rewrites OUT's list and GAME's."""
+    import check_names
+    folder, packed_folder = out / 'names', game / 'dist/sf/names'
+    told = json.loads((folder / 'names.json').read_text())
+    entries = {Path(e['file']).stem: e for e in json.loads((game / 'audit.json').read_text())}
+    names = []
+    for n in told['names']:
+        solid = check_names.packed(game, entries[n['wall'].rsplit('-', 1)[0]])
+        picture = cv2.imread(str(folder / n['picture']), cv2.IMREAD_UNCHANGED)
+        wide, tall = n['face']['size']
+        # samples every SAMPLE metres, the first and last INSET in from the edges, where check_names.py looks too
+        u, v = (np.linspace(INSET / q, 1 - INSET / q, max(int(q / SAMPLE) + 1, 2)) for q in (wide, tall))
+        c = placements.corners(n['face'])
+        at = c[0] + u[None, :, None] * (c[1] - c[0]) + v[:, None, None] * (c[3] - c[0])
+        turn = math.radians(n['face']['turn'])
+        ahead = np.float64([math.sin(turn), 0, -math.cos(turn)])
+        step = lambda far: np.arange(.01, far, .01)[None, None, :, None] * ahead
+        bad = ~solid(at[:, :, None] - step(check_names.NEAR + .005)).any(2) | solid(at[:, :, None] + step(check_names.BEFORE)).any(2)
+        if n.get('cut'):        # letters straight on glass need their board only where they are
+            alpha = picture[..., 3]
+            bad &= alpha[np.ix_((v * alpha.shape[0]).astype(int), (u * alpha.shape[1]).astype(int))] > 127
+        got = clean(bad)
+        if got is None:
+            share = (0, 0, 0, 0)
+        else:
+            t, l, b, r = got
+            share = (u[l] - INSET / wide if l else 0, v[t] - INSET / tall if t else 0,
+                     u[r - 1] + INSET / wide if r < len(u) else 1, v[b - 1] + INSET / tall if b < len(v) else 1)
+        if share == (0, 0, 1, 1):
+            names.append(n)
+            continue
+        if (share[2] - share[0]) * (share[3] - share[1]) < WHOLE:
+            told['refused'].append({'wall': n['wall'], 'cells': n['area'],
+                                    'why': 'too much of it is under the pavement, behind a neighbour or off its board'})
+            (folder / n['picture']).unlink()
+            continue
+        face = cut_to(n['face'], share)
+        h, w = picture.shape[:2]
+        cv2.imwrite(str(folder / n['picture']), picture[round(share[1] * h):round(share[3] * h), round(share[0] * w):round(share[2] * w)],
+                    [cv2.IMWRITE_JPEG_QUALITY, 93])
+        cameras = json.loads((root / f"unrolled/{n['wall'].rsplit('-', 1)[0]}/unrolled.json").read_text())['cameras']
+        meta = {m['id']: m for m in json.loads((root / 'images.json').read_text())}
+        for e in n['evidence']:
+            i = e['image']
+            cam = placements.Photo(i, cameras[i], (meta[i]['height'], meta[i]['width']))
+            e['corners'] = np.round(cam.pixel(placements.corners(face)), 1).tolist()
+        names.append(n | {'face': face, 'seated': [round(float(q), 3) for q in share]})
+    for stale in packed_folder.glob('*.[jp][pn]g'):
+        stale.unlink()
+    for n in names:
+        shutil.copy(folder / n['picture'], packed_folder / n['picture'])
+    (packed_folder / 'names.json').write_text(json.dumps({'version': 1, 'names': names}))
+    (folder / 'names.json').write_text(json.dumps(told | {'names': names}, indent=1) + '\n')
+    print(sum('seated' in n for n in names), 'faces cut back to their boards,', len(told['names']) - len(names), 'refused for it')
+
+
 def hang(out, sheets, masks, read, mask, reserved, root):
     """Every painted answer of `out` in turn. Returns the list. `read`, `mask`: street.py's, which refuse a reserved photograph."""
     folder = out / 'names'
@@ -590,7 +678,6 @@ def main():
         parser.add_argument(a, type=Path)
     args = parser.parse_args()
     import os
-    import shutil
     import more_masks
     import street
     root = Path(os.environ['VW_RECON'])

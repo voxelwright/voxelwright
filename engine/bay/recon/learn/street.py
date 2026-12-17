@@ -213,15 +213,18 @@ def build(inputs, ids):
     solids, game = out / 'solids', out / 'game'
     import shop_support
     shop_support.build_shops(HERE, dist, out, ids)
+    for cmd in (['node', HERE / 'pack.mjs', solids, dist, game],
+                ['node', HERE / 'pack.mjs', solids, dist, game, '--check-skin']):
+        subprocess.run(cmd, check=True)
+    signs.seat(out, game, Path(os.environ['VW_RECON']))         # a face ends where the built cells end its board
     for cmd in filter(None, (
-                ['node', HERE / 'pack.mjs', solids, dist, game],
-                ['node', HERE / 'pack.mjs', solids, dist, game, '--check-skin'],
                 [sys.executable, HERE / 'check_ground.py', out, game, dist],
                 [sys.executable, HERE / 'learn/passages.py', out, game],
                 [sys.executable, HERE / 'learn/check_leaves.py', out, game, dist],
                 [sys.executable, HERE / 'learn/check_gates.py', inputs.cells, game, inputs.sheets, inputs.masks],
                 [sys.executable, HERE / 'learn/check_support.py', out, game],
                 [sys.executable, HERE / 'learn/check_paints.py', out, game],
+                [sys.executable, HERE / 'learn/check_names.py', out, game, inputs.sheets, inputs.masks],
                 page and ['node', HERE / 'check_pack.mjs', solids, game])):
         subprocess.run(cmd, check=True)
     size = (game / 'landmarks.bin').stat().st_size
