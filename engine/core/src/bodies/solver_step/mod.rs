@@ -43,8 +43,8 @@ impl Bodies {
     fn step_budget(&self) -> StepBudget {
         // In the streamed city even an ordinary 30 Hz frame needs four steps.
         // Match the bridge's 100 ms catch-up limit for both the solver and its
-        // draw horizon. Leave the smaller phone and procedural-world budgets intact.
-        if self.tier != Tier::Phone && crate::bay::on() {
+        // draw horizon. Leave the smaller mobile and procedural-world budgets intact.
+        if self.tier == Tier::Desktop && crate::bay::on() {
             return StepBudget { steps: 12, world: 0.1, pose: 0.1 };
         }
         // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`

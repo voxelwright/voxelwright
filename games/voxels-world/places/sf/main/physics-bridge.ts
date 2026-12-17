@@ -14,7 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
-import { AHEAD_K_MOST, AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
+import { AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
@@ -54,6 +54,7 @@ export type { FellStats, MoverBridge, MoverBridgeDeps, MoverFailure, MoverProxy 
 export { createPersonShadow } from './person-shadow.ts'
 export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './person-shadow.ts'
 
+const MAX_TICK_DEBT = 2 * AHEAD_MOST
 const EMPTY_FLAMES = new Float32Array(0)
 
 /**
@@ -534,15 +535,18 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!extrapolatePose(from?.pos ?? w.fromPos, from?.rot ?? w.fromRot, to?.pos ?? w.toPos, to?.rot ?? w.toRot,
         ahead / rate, w.took / rate, dp, dr)) continue
       if (piece === rider && from && to && Math.abs(poseHorizon - AHEAD_MOST) < 1e-6) {
-        // A 33 ms sample followed by an 83 ms frame exceeds the general
-        // two-sample rotation guard. Continue translation to the known
-        // solver horizon without extending the angular prediction.
-        const k = Math.max(0, ahead / w.took - AHEAD_K_MOST)
+        // Include the request already in flight and the time the bridge
+        // can still deliver. Otherwise the two catch-up ticks after a blast
+        // replay the distance missing from a clamped draw in one frame.
+        // Rotation and slow motion keep their usual wall-time guards.
+        const sent = Math.min(AHEAD_MOST, Math.max(0, tickAt - w.at) / 1000)
+        const horizon = pace === 1 ? sent + MAX_TICK_DEBT : AHEAD_MOST * rate
+        const k = Math.min(Math.max(0, (now - w.at) * pace / 1000), horizon) / w.took
         const dt = elapsed * pace / w.took
         let error2 = 0
         for (let a = 0; a < 3; a++) {
           const travel = to.pos[a] - from.pos[a]
-          dp[a] += travel * k
+          dp[a] = to.pos[a] + travel * k
           lastDraw[a] += travel * dt
           error2 += (dp[a] - lastDraw[a]) ** 2
         }
@@ -1064,7 +1068,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const fallOn = (dt: number): void => {
     // A blast can occupy the worker across several frames. Carry at most
     // one extra request, without ever sending more than 100 ms at once.
-    owed = Math.min(owed + dt, 0.2)
+    owed = Math.min(owed + dt, MAX_TICK_DEBT)
     if (putting.length && (performance.now() - putSince > 180 || getBodies() === 0)) put()
     // (Time stopped or wound back, the mover is not stepped: where things are is time's, rewind.ts. What the Cleave
     // holds up is moved on by the wall's clock with the step, `hang`.)

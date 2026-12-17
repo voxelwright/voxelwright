@@ -956,6 +956,20 @@ impl Bodies {
         self.fire.settled.append(&mut laying);
     }
 
+    // Repeated burns can invalidate a shop's gather faster than it can
+    // finish. Keep one pending check in the existing burnt/last counters
+    // instead of forcing an entire queued solve into this tick.
+    fn release_burnt_support(&mut self) {
+        if self.fire.burnt > 40 && self.fire.since > 1.0
+            && self.support_jobs.len() < self.support_job_limit()
+            && !self.support_jobs.iter().any(|job| matches!(job.shove(), Some((_, 0))))
+        {
+            self.fire.burnt = 0;
+            self.fire.since = 0.0;
+            self.release_in(self.fire.last, 0, crate::SETTLE[0]);
+        }
+    }
+
     /// Moves the fire on by `dt` seconds, in whole turns. Tells the page where it burns.
     pub(crate) fn burn(&mut self, dt: f32) {
         if !self.fire.settled.is_empty() {
@@ -972,6 +986,7 @@ impl Bodies {
             return;
         }
         if self.fire.alight.is_empty() && self.fire.dynamic_flames.is_empty() {
+            self.release_burnt_support();
             self.fire.owed = 0.0;
             // Out (burnt out, put out, carved off, gone): told once, so whoever keeps the last flames told (`world.mjs`
             // `fireSeen`, lit again on a swap of the core) lets them go.
@@ -1135,14 +1150,8 @@ impl Bodies {
                 self.fire.cross_spread = cross;
                 self.fire.compact_order();
             }
-            // What the fire ate may have held something up: asked once a second, where it last ate.
-            if self.fire.burnt > 40 && self.fire.since > 1.0 {
-                self.fire.burnt = 0;
-                self.fire.since = 0.0;
-                let at = self.fire.last;
-                self.release_in(at, 0, crate::SETTLE[0]);
-            }
         }
+        self.release_burnt_support();
         self.tell_fire();
     }
 

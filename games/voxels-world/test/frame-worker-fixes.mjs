@@ -351,6 +351,38 @@ await check('#1924: 140 km/h through late frames, blast flush and impact recover
   assert.ok(result.worst <= 0.08 && result.minRatio >= 0.98 && result.worstLead <= 0.08, JSON.stringify(result))
 })
 
+await check('#1924: a 200 ms worker delay preserves each draw through both catch-up ticks', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    let x = 500000, last, pending = 0, worst = 0
+    const speed = 140 / 0.36, dt = 1 / 30
+    for (let i = 0; i < 20; i++) {
+      if (pending && (i < 5 || i >= 10)) {
+        x += speed * pending
+        const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
+        const f = new Float32Array(moves.buffer)
+        f[3] = x; f[9] = 1
+        bridge.mover.onmessage({data: {
+          age: bridge.moverAge, bodies: 165, ms: 1, burning: 0, flowing: false,
+          step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: pending,
+        }})
+        pending = 0
+      }
+      bridge.drawAhead((i + 1) * dt * 1000)
+      if (i >= 4) worst = Math.max(worst, Math.abs(piece.pos[0] - last - speed * dt) / 10)
+      last = piece.pos[0]
+      bridge.fallOn(dt)
+      if (!pending) pending = messages.filter(m => m.tick).at(-1).tick
+    }
+    // A slowed frame still has the 100 ms wall limit (25 ms simulated).
+    pace = 0.25
+    bridge.drawAhead(20 * dt * 1000 + 300)
+    console.log(JSON.stringify({worst, lead: (piece.pos[0] - x) / speed}))
+    process.exit(0)
+  `)
+  assert.ok(result.worst <= 0.08 && result.lead <= 0.026, JSON.stringify(result))
+})
+
 await check('#1764: pending room work leaves drive, tick and drawAhead live and survives mover replacement', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
     const cut = x => rows([x, x + 1, 800, 4, 0], [x, 800, 4, x + 1, 801, 5])

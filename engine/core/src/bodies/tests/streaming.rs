@@ -2338,11 +2338,11 @@ fn city_rocket_burst_keeps_time_with_165_awake_bodies() {
             peak = peak.max(b.list.iter().filter(|body| !body.asleep).count());
             b.out.clear();
             let start = std::time::Instant::now();
-            b.advance(if i == 4 { 1.0 / 15.0 } else { 1.0 / 30.0 });
+            b.advance(if i == 4 { 0.1 } else { 1.0 / 30.0 });
             worst_tick = worst_tick.max(start.elapsed().as_secs_f64());
             steps += b.steps;
         }
-        assert!(steps >= 123, "only {steps} of 124 steps at peak {peak}");
+        assert!(steps >= 127, "only {steps} of 128 steps at peak {peak}");
     }
     eprintln!("peak {peak}, worst blast {:.2} ms, tick {:.2} ms", worst_blast * 1000.0, worst_tick * 1000.0);
     assert_eq!(peak, 165);
@@ -2359,19 +2359,31 @@ fn burnt_supports_schedule_a_sliced_check() {
     let y = city::ground(X, Z) + 150;
     let mut runs = Vec::new();
     for z in Z..Z + 12 {
-        runs.push(Run { x0: X, x1: X + 12, y, z, kind: kind(crate::kinds::WOOD, OWN) });
+        runs.push(Run { x0: X, x1: X + 12, y, z, kind: kind(crate::kinds::ROOFING, OWN) });
+        runs.push(Run { x0: X, x1: X + 12, y: y + 1, z, kind: kind(BRICK, OWN) });
         for x in X..X + 12 {
             b.fire.alight.insert([x, y, z], 11);
         }
     }
     b.ground.push(Edit::Runs(runs), false, None);
+    // A saturated queue must not turn the check back into a synchronous
+    // solve, even if the final flames disappear before a slot opens.
+    for i in 0..b.support_job_limit() {
+        b.enqueue_support_job([X + 500 + 200 * i as i32, y, Z], SETTLE, None);
+    }
     for _ in 0..11 {
         b.burn(0.1);
     }
+    assert_eq!(b.support_jobs[0].low(), [X + 500, y, Z]);
+    assert_eq!(b.support_jobs.len(), b.support_job_limit());
+    b.support_jobs.clear();
+    b.burn(0.1);
     assert_eq!(b.support_jobs.len(), 1);
+    assert!(b.ground.solid(X, y + 1, Z));
     for _ in 0..90 {
         b.advance(1.0 / 30.0);
         if b.support_jobs.is_empty() {
+            assert!(!b.ground.solid(X, y + 1, Z), "unsupported bricks stayed in the air");
             return;
         }
     }
