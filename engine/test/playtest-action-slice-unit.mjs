@@ -720,18 +720,25 @@ test('a car set down faces along the street, whichever way its motor calls its f
   }
 })
 
-/** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind, walls `walls[k]` cells from
+/** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind (and higher, looking down, as
+ *  the page's camera is), walls `walls[k]` cells from
  *  the feet in the k-th quarter turn and a car `car` cells off. Says what each shot landed on, from the feet. */
-async function shoot({ walls, car = 170, struck, drift, closes, road = false, feet = true, t }) {
+async function shoot({ walls, car = 170, rise = 0, set, struck, drift, closes, road = false, feet = true, t }) {
   const shots = [], edits = []
   let blasts = 0, tool = 0, carFar = car, looked = 0
-  const pose = { yaw: 0, pitch: 0, y: 0, get x() { return -Math.sin(this.yaw) * 10 }, get z() { return Math.cos(this.yaw) * 10 } }
+  const EYE = 18.5, BACK = 100
+  const pose = {
+    yaw: 0, pitch: 0,
+    get x() { return (-Math.sin(this.yaw) * Math.cos(this.pitch) * BACK) / 10 },
+    get y() { return (EYE - Math.sin(this.pitch) * BACK) / 10 },
+    get z() { return (Math.cos(this.yaw) * Math.cos(this.pitch) * BACK) / 10 },
+  }
   // (`walls` may instead say how far the wall is for a look: the way it turns, and how many shots have gone.)
   const wall = () => typeof walls === 'function' ? walls(Math.atan2(Math.sin(pose.yaw), Math.cos(pose.yaw)), shots.length) : walls[((Math.round(pose.yaw / (Math.PI / 2)) % 4) + 4) % 4]
   const names = ['Rocket', 'Big charge']
-  // (`road`: the look also meets the road, from an eye 22 cells up and 100 behind the feet.)
+  // (`road`: the look also meets the flat road.)
   const met = () => {
-    const at = wall() ? (wall() + 100) / Math.cos(pose.pitch) : Infinity, down = road && pose.pitch < 0 ? 22 / -Math.sin(pose.pitch) : Infinity
+    const at = wall() ? BACK + wall() / Math.cos(pose.pitch) : Infinity, down = road && pose.pitch < 0 ? (pose.y * 10) / -Math.sin(pose.pitch) : Infinity
     if (t !== undefined) return { t, material: 1 }
     return Math.min(at, down) === Infinity ? null : { t: Math.min(at, down), material: down < at ? 6 : 1 }
   }
@@ -740,11 +747,14 @@ async function shoot({ walls, car = 170, struck, drift, closes, road = false, fe
     pose, getTools: () => names, pickTool: (i) => { tool = i },
     pick: async () => met(),
     // (`closes`: where the car is from the second time the street is asked for it, which is as a shot is aimed.)
-    street: { cars: () => (carFar ? [{ x: 0, z: -(looked++ && closes ? closes : carFar) }] : []) }, alive: { where: () => null }, summonCar: async () => null, ground: () => 0,
+    street: { cars: () => (carFar ? [{ x: 0, y: rise, z: -(looked++ && closes ? closes : carFar) }] : []) }, ground: () => 0,
+    // (`set`: where the middle of a car the runner sets down is.)
+    alive: { where: () => (set ? { at: set } : null), place: () => {} }, summonCar: async () => (set ? { motor: { front: 0 } } : null),
     combat: { state: () => ({ rocket: { blasts, inFlight: 0 } }) }, recorder: { edits },
   }, (s) => {
     globalThis.engine.input.use = () => {
-      shots.push({ tool: names[tool], far: wall() ?? null })
+      // (`height`: how high over the feet the look passes `car` cells off.)
+      shots.push({ tool: names[tool], far: wall() ?? null, height: EYE + Math.tan(pose.pitch) * (car || -(set?.[2] ?? 0)) })
       if (tool === 0) blasts++
       else edits.push({ op: 'strike', radius: 32, at: [0, 0, -(struck ?? wall() + 10)] })
       carFar = drift?.(shots.length, carFar) ?? carFar
@@ -802,11 +812,21 @@ test('a Rocket is not fired at a car that has come too near: the next target has
   assert.deepEqual(got.fired, ['wall', 'wall', 'wall', 'wall'])
 })
 
-test('a car further off than the road a level look meets is still shot, by its own height', async () => {
-  // 30 m off: the look at the old fixed pitch meets the road 23 m out, short of it.
-  const got = await shoot({ car: 300, road: true, walls: [0, 400, 500, 600] })
+test('a car 80 m off gets its Big charge on the road under it', async () => {
+  // Nothing else 26 m off. A look a few cells too high or low there lands metres short of the car, or past it.
+  const got = await shoot({ car: 800, road: true, walls: [0, 200, 200, 200] })
+  // (The second charge has no far target left, and goes down the open road.)
+  assert.deepEqual(got.fired, ['car', 'wall', 'car', 'street'])
   assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
-  assert.equal(got.fired[0], 'car', got.fired.join())
+})
+
+test('a Rocket is aimed at the side of a car up a rise, and of one the runner set down', async () => {
+  // A street car is told by the road under it, 4 m up here.
+  const up = await shoot({ car: 300, rise: 40, walls: [600, 600, 600, 600] })
+  assert.ok(Math.abs(up.shots[0].height - 48) < 0.5, JSON.stringify(up.shots[0]))
+  // A car set down is told by its middle, 7 cells over its road: the aim is by the road all the same.
+  const own = await shoot({ car: 0, set: [0, 7, -300], walls: [600, 600, 600, 600] })
+  assert.ok(Math.abs(own.shots[0].height - 8) < 0.5, JSON.stringify(own.shots[0]))
 })
 
 test('a shot at a car with a wall in the way of it is not counted as at the car', async () => {

@@ -16,7 +16,7 @@ export function inPage(route) {
   // near it.
   const PICK_FAR = 900, CAR_MOVED = 150, CAR_SPAN = 60
   // How far over the feet and behind them the eye looks from on foot (person.ts), and how high up a car's side is.
-  const EYE_UP = 22, EYE_BACK = 46, CAR_SIDE = 8
+  const CAR_SIDE = 8
   const e = () => globalThis.engine
   const mark = (name, ms, cut = false) => slice.marks.push({ name, from: performance.now() - 20, to: performance.now() + ms, cut })
   const hold = (key, on) => e().input.hold(key, on)
@@ -291,11 +291,21 @@ export function inPage(route) {
     while (shots.length < 2) shots.push(street(shots.length))
     /** Where the car a target means is now (cells), or null when it is gone. */
     const carNow = (target) => {
-      if (target.thing) return where(target.thing)?.at ?? null
+      if (target.thing) {
+        // (A thing is where its middle is; a street car is told by the road under it, and so is this.)
+        const mid = where(target.thing)?.at
+        return mid ? [mid[0], eng.ground(mid[0] / 10, mid[2] / 10) * 10, mid[2]] : null
+      }
       const off = (c) => Math.hypot(c.x - target.at[0], c.z - target.at[1])
       const seen = otherCars(feet(), PICK_FAR)
       const c = target.id === undefined ? seen.filter((c) => off(c) < CAR_MOVED).sort((a, b) => off(a) - off(b))[0] : seen.find((c) => c.id === target.id)
       return c ? [c.x, c.y, c.z] : null
+    }
+    /** How high over the feet the look passes them (cells). The eye stands behind and, looking down, higher
+     *  (person.ts `behindAt`): measured, since how far differs by screen and by what is at the player's back. */
+    const lookOver = () => {
+      const p = eng.pose, from = feet()
+      return p.y * 10 - from[1] + Math.tan(p.pitch) * Math.hypot(p.x * 10 - from[0], p.z * 10 - from[2])
     }
     /** Where to look to shoot `target` now, or null when it is gone or has come nearer than `least`. */
     const aimAt = (tool, target, least) => {
@@ -309,8 +319,8 @@ export function inPage(route) {
       target.at = [now[0], now[2]]
       // A car drives on, and is aimed at by its own height: a Rocket through its side, a charge at the road under it.
       // (At one fixed pitch the look met the road 23 m out, short of any car further off.)
-      const rise = (Number.isFinite(now[1]) ? now[1] - from[1] : 0) + (tool === 'Rocket' ? CAR_SIDE : 0) - EYE_UP
-      return { yaw: yawTo(now[0], now[2]), pitch: Math.atan2(rise, far + EYE_BACK), at: target.at, far }
+      const rise = (Number.isFinite(now[1]) ? now[1] - from[1] : 0) + (tool === 'Rocket' ? CAR_SIDE : 0) - lookOver()
+      return { yaw: yawTo(now[0], now[2]), pitch: Math.atan2(rise, far), at: target.at, far }
     }
     const fired = [], tools = [], landed = []
     // Each tool is confirmed by its own record, so one's late blast cannot count for the other: the rocket's blast
