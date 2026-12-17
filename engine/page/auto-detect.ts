@@ -601,6 +601,13 @@ export function lowerQualityTier(tier: AutoQualityTier): AutoQualityTier | null 
 }
 
 /**
+ * What a frame of `'min'` costs in the city against what the cost model says of it: a UHD 770 stands at 26 ms of GPU
+ * work, and reads 13.5 to 32 ms from one boot to the next, mostly 15 to 18 (#1880). The model is for choosing between
+ * tiers; whether the lowest one holds 60 is asked of the cost itself, or one fast reading aims such a chip at 60.
+ */
+export const MIN_COST_SHARE = 1.8
+
+/**
  * True when even `'min'` cannot fit inside 60 fps Performance headroom on this display (e.g. integrated UHD 770 on an
  * ultrawide window, #941), so auto-detect boots directly into a locked 30 fps floor instead of juddering at 60.
  * Faster GPUs whose auto-detected tier happens to be `'min'` (e.g. AMD Z1 Extreme on ultrawide) stay at 60 fps.
@@ -616,7 +623,7 @@ export function shouldDefaultTo30Fps(
   if (hints.isFallbackAdapter || hints.hasCompute === false) return true
   const minCost = predictTierFrameMs(rates, display, 'min', memoryTier)
   const perfTargetMs = targetFrameMs('med', display)
-  return minCost.predictedMs > perfTargetMs * TARGET_HEADROOM_SHARE * (1 - TIER_DECISION_BAND)
+  return minCost.predictedMs * MIN_COST_SHARE > perfTargetMs
 }
 
 // ---------------------------------------------------------------------------------------------------------------

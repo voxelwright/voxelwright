@@ -111,10 +111,10 @@ async function build({ spec, traceSun }) {
     levels: Array.from({ length: 6 }, () => ({ grid: [16, 8, 16] })),
     options: { grid: [16, 8, 16], fine: 0, bricks: true, surveyedWalls: true, fineSun: false },
   }
-  const [{ GLOBALS, HANDOVER, EDITED, GLASS }, { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }] = await Promise.all([
+  const [{ GLOBALS, HANDOVER, EDITED, GLASS }, { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }] = await Promise.all([
     import('/page/march/wgsl-lib.ts'), import('/page/march/config.ts'),
   ])
-  st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
+  st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
   pipelines.createLayouts(st)
   const mods = await pipelines.buildModules(st, undefined, undefined, { all: false })
   if (spec.kind === 'vis') {

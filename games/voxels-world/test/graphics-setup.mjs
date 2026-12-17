@@ -380,6 +380,20 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(slowBoot.choice.loweredRate, null)
   assert.equal(pacing.rate, 60)
 
+  // Min picked by hand on the same machine aims at the same 30, kept or chosen in play; a limit the player set is theirs (#1880).
+  const picked = page('high', 'min', () => 30)
+  picked.choice.load({ v: 4, setup: 'min', autoDetect: false })
+  assert.equal(pacing.rate, 30, 'a kept min')
+  picked.choice.choose('high')
+  assert.equal(pacing.rate, 60)
+  picked.choice.choose('min')
+  assert.equal(pacing.rate, 30, 'min chosen in play')
+  picked.choice.load({ v: 4, setup: 'min', autoDetect: false, limit: { fps: 60 } })
+  assert.equal(pacing.rate, 60, 'the player asked for 60')
+  const able = page('high', 'med', () => 60)
+  able.choice.load({ v: 4, setup: 'min', autoDetect: false })
+  assert.equal(pacing.rate, 60, 'a machine that makes 60 at min')
+
   const savedUltra = page('high', 'min', () => 30)
   savedUltra.choice.load({ v: 4, setup: 'ultra', autoDetect: false })
   assert.equal(savedUltra.choice.setup, 'ultra')
