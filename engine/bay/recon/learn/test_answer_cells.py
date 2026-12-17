@@ -134,13 +134,29 @@ class Answers(unittest.TestCase):
 
         np.testing.assert_array_equal(measured(raw), measured(fitted))
         got = {tuple(p): (v, src) for p, v, src in zip(*fitted)}
-        self.assertEqual(got[6, 6, -3], (7 | 14 << 8, ac.GUESSED))
+        self.assertEqual(got[6, 6, -3][0], 0)
+        self.assertEqual(got[6, 6, -6], (7 | 14 << 8, ac.GUESSED))
         self.assertEqual(got[4, 6, -4][0] & 15, 11)
         self.assertEqual(got[4, 6, -4][1], ac.GUESSED)
         self.assertGreater(report[0]['returns'], 0)
         self.assertGreater(report[0]['glass_edges'], 0)
         with self.assertRaisesRegex(ValueError, 'framed'):
             ac.front(spec, {0: a}, bearing=True)
+
+    def test_display_has_one_unbroken_back_wall(self):
+        spec, a = example()
+        a['kind'][1:10, 1:19] = ac.K['glass']
+        a['out'][1:10, 1:19] = -1
+        (xyz, k, src), _ = ac.front(spec, {0: a}, framed=True, bearing=True)
+        # Look through each pane, across three repetitions of the ties.
+        # The first opaque cell must always be the same dark wall, set back.
+        for x in range(1, 19):
+            for y in range(2, 11):
+                ray = (xyz[:, 0] == x) & (xyz[:, 1] == y)
+                opaque = np.flatnonzero(ray & (k != 0) & ((k & 15) != 11))
+                self.assertTrue(len(opaque))
+                i = opaque[np.argmax(xyz[opaque, 2])]
+                self.assertEqual((xyz[i, 2], k[i], src[i]), (-5, 7 | 14 << 8, ac.GUESSED))
 
     def test_bearing_does_not_close_a_walk_through_opening(self):
         spec, a = example()

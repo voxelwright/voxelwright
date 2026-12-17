@@ -271,6 +271,14 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
             # Where a pane wraps round the very end of a return, cap
             # the hollow behind it so the pane never carries the corner.
             cap = behind & between & ends & ~span & (y < top)
+            # The spaced ties show as a row of bright and dark stripes
+            # behind a display. Run a single dark wall across the glass,
+            # one cell inside the back of the shell so it meets the jambs.
+            # A deeper pane or glazed return takes priority over the lining.
+            display = span & pane
+            rear = np.minimum(.1 - wall, lower[row, col] - f.sheet)
+            inside &= ~display
+            inside |= display & (f.d < rear) & (f.d >= rear - wall) & (y < top)
             inside |= post | sill | cap
             kinds[inside | edge] = 7 | 14 << 8
             keep |= inside

@@ -285,10 +285,11 @@ the lowest course, including cuts, continues down to it as guessed cells. No mea
 buried parts on a slope. Before this step, 22 of the 24 shops sat on 50 to 120 cm of exposed footing at the median.
 
 On Valencia, the second set of held-out predictions gave 24 standing fronts from 48 sheets. The cache took
-778 s to fill across 576 views. With it the whole command took 220 s including both checks. It kept the kind and
-depth of every visible cell in the fitted shapes and marked 39,449 cells as guessed. The landmark pack grew from
-25.27 to 43.89 MB. No cells were loose, the skin check found no changes, additions or losses across 9,423,152
-solids, and the game matched 15,296,033 solid and 76,408,604 air cells to the installed pack.
+778 s to fill across 576 views. With it the whole command took 370 s including both checks and about 160 s
+waiting for the GPU. It kept the kind and depth of all 623,103 visible cells in the fitted shapes and marked
+39,449 cells as guessed. The landmark pack grew from 25.27 to 43.94 MB. No cells were loose. The skin check
+found no changes, additions or losses across 6,431,487 exposed solids. The game matched 15,421,934 solid
+and 76,280,553 air cells to the installed pack.
 
 For a folder of already painted answers, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
 Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
@@ -300,7 +301,10 @@ get brackets. The backing, returns, brackets and filled samples count as guessed
 
 The plain shell behind freestanding railings and round the sides takes the most frequent measured wall tint.
 For predicted depths, add `--bearing` to keep the slab under the first row of panes, return stepped glazing up to
-50 cm towards a jamb and fit an inner wall to the deepest cut on each storey. Side returns have continuous backing, with a cap behind glass at the end.
+50 cm towards a jamb and fit an inner wall to the deepest cut on each storey. Side returns have continuous backing,
+with a cap behind glass at the end. Behind panes the spaced ties would show as bright and dark stripes.
+A plain dark wall spans each display, set back 40 cm on these fronts. Where the glass steps deeper the lining
+stays behind it. A trial with a 1.2 m setback across the whole shop left loose cells on nine fronts.
 Lintels above openings and ties at the tops of walls carry the floors above. Metalwork gets an extra cell behind
 it and a continuous bottom bracket. At recesses at least 2.2 m wide the fitter adds 20 cm piers at the ends and
 middle. These can occupy guessed air in a recess. Where the bottom two metres are open the piers stay behind
