@@ -19,19 +19,19 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
   const core = await make()
   assert.equal(core.bodies_step_stats(), 0, 'no solver yet: no counts')
   assert.equal(readStepWork(core.memory, 0), undefined)
-  assert.equal(core.bodies_sector_fills(), 0)
+  assert.equal(core.bodies_sector_builds(), 0)
   assert.ok(core.bodies_blast(...CHARGE, 24, -1, 1) > 0)
   const total = Object.fromEntries(STEP_STATS_FIELDS.map((name) => [name, 0]))
   for (let tick = 0; tick < 90; tick++) {
-    const fills = core.bodies_sector_fills()
+    const builds = core.bodies_sector_builds()
     core.bodies_advance(1 / 30)
     const now = work(core)
     assert.equal(now.substeps, core.bodies_last_steps())
     assert.ok(now.awake <= now.bodies)
-    assert.equal(now.sectorFills, core.bodies_sector_fills() - fills)
+    assert.equal(now.sectorBuilds, core.bodies_sector_builds() - builds)
     for (const name of STEP_STATS_FIELDS) total[name] = Math.max(total[name], now[name])
   }
-  for (const name of ['bodies', 'awake', 'contacts', 'voxelQueries', 'supportJobs', 'supportDone', 'solveSlices', 'gatherSlices', 'coldSectors', 'solveCells', 'edits', 'rested'])
+  for (const name of ['bodies', 'awake', 'contacts', 'voxelQueries', 'supportJobs', 'supportDone', 'solveSlices', 'gatherSlices', 'coldSectors', 'sectorBuilds', 'solveCells', 'tallColumns', 'tallSolves', 'edits', 'rested'])
     assert.ok(total[name] > 0, `${name} was counted over the collapse`)
   // Counts are of one call alone: an ask that moves no time on leaves none behind it.
   core.bodies_advance(0)
@@ -50,12 +50,13 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
 // ── The mover tells them with a slow step, and with no other ──
 {
   const real = await make()
-  let slow = 0
-  // (a step held up for longer than the mover's bar: what is timed is the lap round this call)
+  // The mover's clock, held by the test: no time passes but a microsecond a reading and what a step is held for, so a
+  // loaded machine cannot make a quick step slow.
+  let clock = 0, slow = 0
+  performance.now = () => (clock += 0.001)
   const held = (step) => (...args) => {
     const n = step(...args)
-    const until = performance.now() + slow
-    while (performance.now() < until);
+    clock += slow
     return n
   }
   const core = { ...real, bodies_advance: held(real.bodies_advance), bodies_flush: held(real.bodies_flush) }
@@ -89,7 +90,7 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
   const lapped = laps.reduce((sum, name) => sum + stages[name], 0)
   assert.ok(laps.every((name) => stages[name] >= 0) && lapped <= answer.timing.ms, `the laps lie within the ask: ${lapped} of ${answer.timing.ms}`)
   assert.ok(stages.work.bodies > 0 && stages.work.substeps > 0, JSON.stringify(stages.work))
-  assert.ok(stages.sectorFills >= stages.work.sectorFills)
+  assert.ok(stages.sectorBuilds >= stages.work.sectorBuilds)
   assert.ok(stages.grownBytes >= 0 && stages.spinMs > 0 && stages.spinBestMs > 0 && stages.spinBestMs <= stages.spinMs)
 
   // An ask that only flushes has laps but no counts of its own: the last step's are not told again.

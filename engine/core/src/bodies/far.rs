@@ -217,7 +217,7 @@ impl Bodies {
                 next_sector += 1;
                 if scanned {
                     made += 1;
-                    self.stats.far_sectors += 1;
+                    self.tally.far_sectors += 1;
                     if made >= most && next_sector < total_sec {
                         self.far[k].blocks = Some(blocks);
                         self.far[k].next_sector = next_sector;
@@ -253,7 +253,7 @@ impl Bodies {
                     repair_next += 1;
                     if scanned {
                         made += 1;
-                        self.stats.far_sectors += 1;
+                        self.tally.far_sectors += 1;
                     }
                 }
                 repair_sectors.clear();
@@ -296,6 +296,7 @@ impl Bodies {
             self.far[k].repair_sectors = Vec::new();
             self.far[k].repair_next = 0;
             self.far[k].repair_rounds = repair_rounds;
+            self.tally.far_solves += 1;
             let job = &self.far[k];
             let loose = if job.display_only {
                 support::far_loose(&blocks, &job.impacts)
@@ -365,6 +366,7 @@ impl Bodies {
                 let key = found.keys[found.next];
                 let cold = self.ground.region_sector(key[0], key[1], key[2], &mut last_col, sbox, true, false, &mut found.part);
                 found.next += 1;
+                self.tally.far_gathered += 1;
                 if cold {
                     most -= 1;
                 }
@@ -424,6 +426,7 @@ impl Bodies {
                     [(phi[0] - 1).div_euclid(s), (phi[1] - 1).div_euclid(s), (phi[2] - 1).div_euclid(s)],
                 );
                 let mut last_col = None;
+                self.tally.far_gathered = self.tally.far_gathered.saturating_add(super::stats::count(sectors.len()));
                 for [sx, sy, sz] in sectors {
                     self.ground.region_sector(sx, sy, sz, &mut last_col, sbox, true, true, &mut found.part);
                 }
@@ -431,6 +434,9 @@ impl Bodies {
         }
         // `found.part` is now fully reconciled against `self.ground` at the current `edit_gen`, so
         // `release_far_waves_with_kind` needs zero per-cell `ground.solid`/`ground.kind` probes (#544).
+        self.tally.far_releases += 1;
+        let [rx, ry, rz] = found.part.size;
+        self.tally.far_cells = self.tally.far_cells.max(super::stats::count(rx * ry * rz));
         let (pieces, dust, waves) = support::release_far_waves_with_kind(
             &mut found.part,
             &found.blocks,
@@ -804,7 +810,7 @@ impl Bodies {
             self.tall_far[k].next_sy = 0;
             if did_work {
                 work_cols += 1;
-                self.stats.tall_columns += 1;
+                self.tally.tall_columns += 1;
                 if work_cols >= max_cols_per_frame {
                     return 0;
                 }
@@ -817,6 +823,7 @@ impl Bodies {
         }
 
         let TallFar { low, blocks: Some(mut blocks), recheck, recheck_low, cascade, cleave, .. } = self.tall_far.remove(k) else { unreachable!() };
+        self.tally.tall_solves += 1;
         let [bnx, bny, bnz] = blocks.region.size;
         let blayer = bnx * bnz;
         let top_y = low[1] + TALL_WIDE[1] as i32;

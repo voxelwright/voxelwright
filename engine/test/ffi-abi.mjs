@@ -89,7 +89,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'world_tunnel_load', 'world_tunnel_count', 'world_rules_load',
     'fine_faces', 'fine_faces_smooth', 'fine_coarser', 'fine_sculpt_coupe', 'fine_sculpt_kart', 'fine_sculpt_ojai',
     'living_spawn', 'living_drive', 'nav_find_path', 'acoustics_probe_room',
-    'bodies_step_stats', 'bodies_sector_fills',
+    'bodies_step_stats', 'bodies_sector_builds',
   ]) {
     eq(`required browser export ${required} is unconditional (CoreBrowserExports)`, browserSet.has(required), true)
   }
@@ -404,7 +404,6 @@ const upperWin = S('UpperWindowInfo')
 eq('UpperWindowInfo size', upperWin.size, UPPER_WINDOW_WORDS * 4)
 eq('UpperWindowInfo stride', upperWin.floats, UPPER_WINDOW_WORDS)
 for (const [field, lane] of Object.entries(UPPER_WINDOW_LANES)) eq('UpperWindowInfo.' + field, upperWin.offsets[field], lane * 4)
-if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }
 // ── The step's stage counts: `StepStats` against the names the mover reads them by (#1924) ──
 {
   const camel = (name) => name.replace(/_(\w)/g, (_, c) => c.toUpperCase())
@@ -414,4 +413,5 @@ if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`
   Object.entries(layout.offsets).forEach(([name, at]) => eq('StepStats.' + name, at, STEP_STATS_FIELDS.indexOf(camel(name)) * 4))
 }
 
+if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }
 console.log(`ffi-abi: ${checked} of ${checked} layout/ABI checks match (${Object.keys(table).length} structs, ${Object.keys(streams).length} streams in the wasm table)`)

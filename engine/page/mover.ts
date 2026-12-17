@@ -117,7 +117,7 @@ type Core = DisplayCore & CoreSubset<
   | 'joints_add_fixed' | 'ragdoll_spawn' | 'ragdoll_hit',
   | 'bodies_draw_moves' | 'bodies_pose_horizon'
   | 'bodies_last_dt' | 'bodies_last_pose_dt' | 'bodies_last_steps' | 'bodies_flush'
-  | 'bodies_step_stats' | 'bodies_sector_fills'
+  | 'bodies_step_stats' | 'bodies_sector_builds'
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
   | 'world_budget' | 'living_traits' | 'living_mass' | 'living_drive_aux'
@@ -574,7 +574,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     waitHereMs = performance.now() - waitFrom
     // Where a step's time goes (#1924): a lap a stretch of the handler, kept only if the step proves slow.
     const laps: StepLaps = { ordersMs: 0, stepWasmMs: 0, wordsMs: 0, displayMs: 0, poseCopyMs: 0, countMs: 0, lookMs: 0, sbvMs: 0 }
-    const memoryFrom = core.memory.buffer.byteLength, fillsFrom = core.bodies_sector_fills?.() ?? 0
+    const memoryFrom = core.memory.buffer.byteLength, buildsFrom = core.bodies_sector_builds?.() ?? 0
     let lappedAt = performance.now(), lappedSupport = supportMs
     const lap = (name: keyof StepLaps) => {
       const now = performance.now()
@@ -804,7 +804,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       // Only an ask that moved time on has counts of its own: the core keeps the last step's.
       const moved = action.kind === 'tick' && action.value !== undefined && action.value > 0
       const work = moved && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
-      stages = { ...laps, ...(work ? { work } : {}), sectorFills: ((core.bodies_sector_fills?.() ?? 0) - fillsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
+      stages = { ...laps, ...(work ? { work } : {}), sectorBuilds: ((core.bodies_sector_builds?.() ?? 0) - buildsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
     }
     reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...paged })
   } catch (failed) {

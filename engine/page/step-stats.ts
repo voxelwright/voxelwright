@@ -6,10 +6,12 @@
 
 /** The `u32`s at `bodies_step_stats`, in the order of `StepStats` (bodies/stats.rs, held to it by test/ffi-abi.mjs). */
 export const STEP_STATS_FIELDS = [
-  'substeps', 'slices', 'bodies', 'awake', 'ragdolls', 'projectiles', 'born', 'rested', 'contacts', 'voxelQueries',
-  'pairPoints', 'sectorFills', 'edits', 'supportJobs', 'supportLeft', 'supportDone', 'gatherSlices', 'solveSlices',
-  'coldSectors', 'solveCells', 'syncReleases', 'syncCells', 'farSectors', 'tallColumns', 'fusesFired', 'farLeft',
-  'rubbleCells', 'rubbleLeft', 'fireCells', 'bodyFlames', 'waterCells',
+  'substeps', 'slices', 'bodies', 'awake', 'ragdolls', 'projectiles', 'shockWaves', 'shrapnel', 'detonations',
+  'ballisticEvents', 'born', 'rested', 'contacts', 'voxelQueries', 'pairPoints', 'sectorBuilds', 'edits',
+  'supportJobs', 'supportLeft', 'supportDone', 'gatherSlices', 'solveSlices', 'coldSectors', 'solveCells',
+  'syncReleases', 'syncCells', 'forcedJobs', 'forcedCells', 'farSectors', 'farSolves', 'farGathered', 'farReleases',
+  'farCells', 'tallColumns', 'tallSolves', 'fusesFired', 'farLeft', 'rubbleCells', 'rubbleLeft', 'fireCells',
+  'bodyFlames', 'waterCells',
 ] as const
 
 export type StepWork = Record<(typeof STEP_STATS_FIELDS)[number], number>
@@ -39,11 +41,12 @@ export interface StepStages extends StepLaps {
   /** The core's counts for the `advance` of `stepWasmMs`. Missing where the ask did not move time on. */
   work?: StepWork
   /** Sectors the solver's world built over the whole ask, in the step or round it (edits, the look for sleepers). */
-  sectorFills: number
+  sectorBuilds: number
   /** How much the core's memory grew over the ask (bytes). */
   grownBytes: number
   /** A fixed piece of arithmetic run just after the step, and the fastest this worker has run it (ms). Far over the
-   *  fastest, the thread was being run slowly just then: the clock throttled, or the worker waited for the processor. */
+   *  fastest, the thread was being run slowly just after the step. It cannot say how it was run during the step, and a
+   *  worker's first is its own fastest: compare it across the answers of one dump. */
   spinMs: number
   spinBestMs: number
 }

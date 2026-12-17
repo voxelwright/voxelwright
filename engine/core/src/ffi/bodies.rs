@@ -332,11 +332,11 @@ pub extern "C" fn bodies_step_stats() -> *const u32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |b| (&raw const b.stats).cast::<u32>()))
 }
 
-/// Sectors the solver's world has built and kept since it opened, wrapping: for whatever asked, in a step or between
-/// them (an edit, a look for what sleeps unsupported).
+/// Sectors the solver's world has built since it opened, wrapping, kept or not: for whatever asked, in a step or
+/// between them (an edit, a look for what sleeps unsupported).
 #[unsafe(no_mangle)]
-pub extern "C" fn bodies_sector_fills() -> u32 {
-    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.fills as u32))
+pub extern "C" fn bodies_sector_builds() -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.scratch.builds))
 }
 
 #[unsafe(no_mangle)]
