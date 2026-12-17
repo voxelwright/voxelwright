@@ -302,6 +302,8 @@ Here a storey is a whole sheet, so a shop's transoms count as ground floor. The 
 
 *Next.* Upper storeys: things for windows, cells for the rest, on fronts nobody has read, looked at beside the photographs. Shopfronts: let the Reader learn from all labelled walls first and then fit these heads again, one run. Attention among windows that are alike would mend their bars, not the shopfronts.
 
+**Two faults of the reading, fixed** (December 17, 2026). A sash came out with two level bars a cell apart: `thin` counted the chance beside a drawn bar a second time, as a crest two cells on. A pair of doors got three door boxes: `choose` let two of one sort overlap by up to half, and now a door goes no more than a quarter over another door, window or shutter, one shared column or row aside. On the 21 Valencia walls, with the second run's heads, level bars doubled go from 5 to 3, piled boxes from 14 to 12, and no count gets worse (false parts upstairs 57 to 55). Windows that overlap windows are left: dropping them too lost panes.
+
 ```sh
 place.py cache STORE WEIGHTS.pt,... FOLDER ...  # frozen Readers' numbers for every wall (GPU)
 place.py offer STORE                            # the things the cells show

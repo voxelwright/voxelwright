@@ -37,6 +37,7 @@ SUM = .5                # of the chances of three neighbouring lines, from which
 SURE = -2.              # how sure a thing must be to go on a wall: where its false parts equal those of the cells after shapes.py
 # how much the cells' word adds to that, from made-up walls
 AGREE = .5
+DOOR = .25              # of the smaller box: a door laid further than this over another of its sort, past a shared jamb, is the same place
 MAKES = 'plain', 'lights', 'post'       # its own fill; what is seen between bars of its own; bars of trim
 
 
@@ -115,7 +116,9 @@ def thin(p, least=.4, three=SUM):
     a, b = q[:-2], q[2:]
     on = (p > least) & ((p >= a) & (p >= b) | (p > .8))
     by = np.pad(on, 1)
-    return on | (p >= a) & (p > b) & (a + p + b > three) & ~(by[:-2] | by[2:])
+    near = by[:-2] | by[2:]
+    spare = np.pad(np.where(on | near, 0, p), 1)        # what a drawn bar and the cells beside it hold is that bar's
+    return on | (p >= a) & (p > b) & (spare[:-2] + p + spare[2:] > three) & ~near
 
 
 def decoded(raw, least=.4, three=SUM):
@@ -161,13 +164,23 @@ class Usual:
 
 
 def choose(things, sure, least=SURE, share=.5, inside=.5):
-    """Which things go on a wall: the surest first, none on the place of another of its sort."""
+    """Which things go on a wall: the surest first, none on the place of another of its sort, and no door half over one."""
     sort, kept = np.array([SORT[k] for k in T.WHATS])[things['what']], []
-    iou, within = overlap(boxes(things), boxes(things))
+    box = boxes(things)
+    iou, within = overlap(box, box)
+
+    def taken(i, j):
+        if sort[i] != sort[j]:
+            return False
+        if iou[i, j] > share or within[i, j] > inside:
+            return True
+        deep = (np.minimum(box[i, 2:], box[j, 2:]) - np.maximum(box[i, :2], box[j, :2])).min()      # one cell is a shared jamb
+        return W['door'] in (things['what'][i], things['what'][j]) and sort[i] == SORT['door'] and deep > 1 and within[i, j] > DOOR
+
     for i in np.argsort(-sure, kind='stable'):
         if sure[i] < least:
             break
-        if not any(sort[i] == sort[j] and (iou[i, j] > share or within[i, j] > inside) for j in kept):
+        if not any(taken(i, j) for j in kept):
             kept.append(i)
     return np.array(sorted(kept, key=lambda i: things['what'][i]), int)
 
