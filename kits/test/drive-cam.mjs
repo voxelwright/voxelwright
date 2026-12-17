@@ -422,6 +422,13 @@ for (const fps of [30, 60]) for (const drifting of [false, true]) {
   }
   const uneven = hangs([1 / 30, 1 / 30, 1 / 12, 1 / 30, 1 / 10, 1 / 60]), even = hangs([1 / 60])
   const off = Math.max(...uneven.map((v) => Math.abs(v - even.at(-1)))) * 6.5
+  const still = makeHarness()
+  still.cam.sync(0, 0, true)
+  still.cam.frame(baseCtx({ dt: 0, rot: [0, Math.sin(-0.25), 0, Math.cos(-0.25)], front: [Math.sin(0.5), 0, -Math.cos(0.5)] }))
+  still.cam.frame(baseCtx({ dt: 0, rot: [0, Math.sin(-0.5), 0, Math.cos(-0.5)], front: [Math.sin(1), 0, -Math.cos(1)] }))
+  const was = still.pose.yaw
+  still.cam.frame(baseCtx({ dt: 0, rot: [0, Math.sin(-0.75), 0, Math.cos(-0.75)], front: [Math.sin(1.5), 0, -Math.cos(1.5)] }))
+  check(Math.abs(still.pose.yaw - was) < 1e-9, `a frame of no time turns the view by nothing (${(still.pose.yaw - was).toFixed(3)} rad)`)
   check(off < 0.01, `in a turn of 135 degrees a second, frames of 17 to 100 ms leave the eye where even ones do (${off.toFixed(3)} m off at the most)`)
 }
 
@@ -450,9 +457,28 @@ for (const fps of [30, 60]) {
   check(worst < 0.05 && hops === 0 && inside === 0 && cam.room > 0.95, `parked, the eye eases out over a low wall at ${fps} fps with no hop (${worst.toFixed(3)} m a frame at the most, ${hops} back)`)
 }
 
+// And past a post a cell wide that its way back only brushes, at any angle and place: never into it.
+for (const fps of [30, 60]) {
+  let inside = 0, runs = 0
+  for (let n = 0; n < 16 * 26; n++) {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, yaw = 0.15, px = 985 + (n % 16), pz = 1036 + Math.floor(n / 16)
+    let shut = true
+    const stands = (x, y, z) => (shut && z >= 1028) || (Math.floor(x) === px && Math.floor(z) === pz)
+    const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    const ctx = baseCtx({ dt: 1 / fps, at: [1000, 7.5, 1000], rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [Math.sin(yaw), 0, -Math.cos(yaw)] })
+    cam.sync(0, yaw, true)
+    cam.frame(ctx)
+    shut = false
+    for (let i = 0; i < fps * 2; i++) { cam.frame(ctx); if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++ }
+    runs++
+  }
+  check(inside === 0, `easing out past a thin post at ${fps} fps the eye is never in it (${inside} frames in ${runs} drives)`)
+}
+
 // 7c4c. #1924: a hard turn at 44 km/h past the end of a wall. The eye swings behind it, and has a third of a second to come in:
 // it left its place by 0.53 m in one frame of 50 ms, all the push of its spring being there at once. Two walls: one it comes in
-// for in good time, and one whose corner it only grazes at the widest of its swing.
+// for in good time, and one whose corner it only grazes at the widest of its swing. (The playtest allows 0.5 m a frame along the way
+// to the car, which is nearly all of this; a quarter of that for a wall seen in good time.)
 for (const [wallX, wallZ, most] of [[1016, 948, 0.12], [1014, 930, 0.4]]) for (const dts of [[1 / 20], [1 / 30], [1 / 20, 1 / 30]]) {
   const drive = (stands) => {
     const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
@@ -497,6 +523,7 @@ for (const fps of [20, 30, 60]) {
 }
 
 // 7c4e. #1924: the eye leans in as the car brakes, from rest: it had its whole speed at once, 0.14 m off its way in a frame of 83 ms.
+// (The playtest allows an eye 0.08 m.)
 {
   const { cam, pose } = makeHarness()
   const eyes = []
@@ -507,7 +534,7 @@ for (const fps of [20, 30, 60]) {
   }
   let worst = 0
   for (let i = 32; i < eyes.length; i++) { const k = eyes[i][3] / eyes[i - 1][3]; worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((a) => eyes[i][a] - eyes[i - 1][a] - (eyes[i - 1][a] - eyes[i - 2][a]) * k))) }
-  check(worst < 0.12, `the eye leans in as the car brakes with no jerk, through a frame of 83 ms too (${worst.toFixed(3)} m)`)
+  check(worst < 0.08, `the eye leans in as the car brakes with no jerk, through a frame of 83 ms too (${worst.toFixed(3)} m)`)
 }
 
 // 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.

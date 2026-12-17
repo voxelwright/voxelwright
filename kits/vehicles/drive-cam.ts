@@ -617,7 +617,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // (And its exact step after a car that turned all through the frame, not at its start: taken so, the view lagged a car
       // in a hard turn by less in a long frame than in a short one, and the eye jerked 0.4 m in the open at each, #1924.)
       const yawWas = chaseYaw, yawLeft = Math.exp(-dt * yawStiff), aimed = aimWas === null ? 0 : wrap(targetYaw - aimWas)
-      const behindBy = wrap(targetYaw - aimed - chaseYaw) * yawLeft + (dt > 0 ? aimed * (1 - yawLeft) / (dt * yawStiff) : 0)
+      const behindBy = wrap(targetYaw - aimed - chaseYaw) * yawLeft + (dt > 0 ? aimed * (1 - yawLeft) / (dt * yawStiff) : aimed)
       chaseYaw = wrap(targetYaw - behindBy)
       aimWas = targetYaw
       if (dt > 0) swing += (clamp(wrap(chaseYaw - yawWas) / dt, -6, 6) - swing) * (1 - Math.exp(-dt * 12))
@@ -978,6 +978,17 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         beside = clamp(want + (gap + push * dt) * decay, 0, chaseRoom * chaseFar)
         besideVel = beside ? (besideVel - BESIDE_RATE * push * dt) * decay : 0
         if (!want && beside < 0.01) { beside = 0; besideVel = 0 }
+      }
+      // It never stands in anything, nor with its picture's near edge in it, whatever its springs say: the way back is looked
+      // along at points 0.85 of a cell apart, and passes by the corner of a post a cell wide.
+      const eyeClear = (way: number): boolean => {
+        const [x, y, z] = along(way), s = deps.stands
+        return !(s(x, y, z) || s(x + 1, y, z) || s(x - 1, y, z) || s(x, y + 1, z) || s(x, y - 1, z) || s(x, y, z + 1) || s(x, y, z - 1))
+      }
+      if (curMountMix < 0.99 && !hemmed && !comingIn) {
+        const way = () => Math.max(0, chaseRoom - beside / chaseFar), from = beside
+        while (way() > 0 && !eyeClear(way())) beside += 0.25
+        if (beside !== from) besideVel = 0
       }
       const chasePos = along(Math.max(0, chaseRoom - beside / chaseFar))
 

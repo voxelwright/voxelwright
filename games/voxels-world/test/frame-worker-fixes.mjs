@@ -264,7 +264,7 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
       query: location.searchParams, stageWorkbench: false, world: { stats: {}, edit: noop }, off: new Set(), moverBudget: { tier: 0 },
       getInner: () => core, core, boxEdit: boxes, splitWideRemovals, staff: { changed: noop }, farModel: { edited: noop },
       markGiEditPending: noop, trackLampEdit: noop, spoiled: [], getFlames: () => [],
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, ahead: noop, drawn: noop, edit: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: noop }),
       shots: () => ({ heard: noop }), getBodies: () => 0, setBodies: noop, getTicking: noop,
       getRewind: noop, getShadow: noop, getEars: noop, getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop,
       folkSeen: new Map(), createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
@@ -294,7 +294,7 @@ const ridingBridge = `
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 2 },
       getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: car, things: [car], heard: noop }),
-      getMe: () => ({ heard: noop, ahead: noop, drawn: noop, edit: w => shown.push(w[2]) }),
+      getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: w => shown.push(w[2]) }),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop, onRoadContact: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
@@ -390,6 +390,67 @@ await check('#1924: a hard turn through 50 to 100 ms frames turns evenly on scre
   `)
   assert.ok(result.snap < 0.3 && result.lead < 0.3, JSON.stringify(result))
   assert.ok(result.turns <= 2.01, 'a knocked car is drawn past the common guard ' + JSON.stringify(result))
+})
+
+// The same car coming out of the turn, with nothing touching it: drawn on at its last rate through a long frame it went too far
+// round and turned back. (The playtest's heading check allows 3 degrees, and its own rows had 2 of them from this.)
+await check('#1924: a turn that dies away is never drawn turning back', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    const gaps = [33.3, 33.3, 100, 33.3, 50, 16.7, 83.3, 33.3, 16.7, 66.7]
+    const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+    const back = {}, off = {}
+    let now = 0
+    for (const ramp of [0.15, 0.3, 0.5]) for (const way of [1, -1]) for (let from = 0; from < gaps.length; from++) {
+      let t = 0, yaw = 0, last
+      const turns = (a, b) => { let by = 0; for (let n = 0; n < 100; n++) by += way * 135 * Math.PI / 180 * Math.min(1, Math.max(0, 1 - (a + (b - a) * (n + 0.5) / 100 - 1) / ramp)) * (b - a) / 100; return by }
+      for (let i = 0; t < 2; i++) {
+        const gap = gaps[(i + from) % gaps.length], dt = gap / 1000
+        now += gap
+        bridge.drawAhead(now)
+        const drawn = heading(piece.rot)
+        if (i > 4) {
+          back[ramp] = Math.max(back[ramp] ?? 0, -way * wrap(drawn - last) * 180 / Math.PI)
+          off[ramp] = Math.max(off[ramp] ?? 0, Math.abs(wrap(drawn - yaw - turns(t, t + dt))) * 180 / Math.PI)
+        }
+        last = drawn
+        bridge.fallOn(dt)
+        yaw += turns(t, t + dt); t += dt
+        const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+        f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+        bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: dt}})
+      }
+    }
+    console.log(JSON.stringify({ back, off }))
+    process.exit(0)
+  `)
+  // (A turn that is over within two long frames says nothing of it beforehand: only how far out it is drawn is held there.)
+  assert.ok(result.back[0.3] < 0.05 && result.back[0.5] < 0.05 && result.off[0.15] < 5 && result.off[0.3] < 3, JSON.stringify(result))
+})
+
+// Another car got into: until a step of its own has been heard, nothing is known of what it touches or how it was turning.
+await check('#1924: a car just got into is drawn no further round than any other until its own step is heard', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    const other = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }, heading = (q) => 2 * Math.atan2(q[1], q[3]), dt = 1 / 60, rate = 4
+    bridge.moving.set(car.id, piece)
+    bridge.moving.set(8, other)
+    let now = 0, yaw = 0
+    for (let i = 0; i < 12; i++) {
+      bridge.drawAhead(now += 1000 * dt)
+      bridge.fallOn(dt)
+      yaw += rate * dt
+      const row = (id) => { const w = Uint32Array.of(5, 8, id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(w.buffer); f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2); return w }
+      const moves = Uint32Array.of(...row(7), ...row(8))
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 2, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: dt}})
+    }
+    car.id = 8
+    bridge.drawAhead(now += 1000 * dt)
+    bridge.fallOn(dt)
+    bridge.drawAhead(now += 60)
+    console.log(JSON.stringify({ turns: (heading(other.rot) - yaw) / (rate * dt) }))
+    process.exit(0)
+  `)
+  assert.ok(result.turns > 0.9 && result.turns <= 2.01, JSON.stringify(result))
 })
 
 await check('#1924: a 200 ms worker delay preserves each draw through both catch-up ticks', () => {
@@ -558,7 +619,7 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     let ticking = false, sent = 0
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world: { stats: {} }, off: new Set(), moverBudget: { tier: 0 },
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop, ahead: noop, drawn: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop, asked: noop, drawn: noop }),
       onRoadContact: (driver, told, left) => contacts.push([driver.id, told.ploughed[0][1], left]),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },

@@ -21,30 +21,29 @@ const hud = { panel: stub, cue: () => ({ remove() {} }), card() {}, notice() {} 
  * Walks someone along x through frames of `dts`, each drawn from what the frame before it asked for. `at(t)`: where the solver
  * has the body at its own time `t`; it goes in whole steps, and says where between two of them the time asked for falls.
  */
-const walk = ({ dts, at, seconds = 3, own = false, kind = () => 0, head = false, push = null, late = () => false, before = () => {} }) => {
+const walk = ({ dts, at, seconds = 3, own = false, kind = () => 0, head = false, push = null, late = () => false, before = () => {}, air = () => false, horizon = 0.1, cap = Infinity, rate = 1 }) => {
   const asks = [], from = []
   const pose = { x: 100, y: 20, z: 100, yaw: Math.PI / 2, pitch: -0.1 }
   const me = person({ send: (a) => asks.push(a), wake() {}, own, kind, input: { held: (k) => k === 'KeyW' || k === 'ShiftLeft', turn: () => [0, 0], stick: [0, -1], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1 })
   if (head) me.view = 'head'
   if (push) me.footPushOut = push
+  if (own) me.clock = rate
   me.walk(true)
   const made = createToldScratch().told
   made.figures.push({ id: ID, com: COM })
   me.heard({ figure: ID, bodies: 1 }, made)
   const word = (p) => { const w = Uint32Array.of(5, 8, ID, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(w.buffer); f.set(p, 3); f[9] = 1; return w }
-  let solver = 0, owed = 0, took = 0, sent = null, frameAt = 0, sampleAt = 0
+  let solver = 0, owed = 0, took = 0, sent = null, frameAt = 0, off = 0
   const answer = () => {
-    owed += sent.tick
+    took = Math.min(cap, sent.tick); owed += took
     let steps = 0
     while (owed >= STEP - 1e-9) { owed -= STEP; solver += STEP; steps++ }
     const { told } = createToldScratch(), drawAt = at(solver - STEP + owed), whole = at(solver)
     told.moves.push({ id: ID, pos: whole, rot: [0, 0, 0, 1] })
-    told.live.push({ id: ID, speed: 0, feet: 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
-    took = sent.tick
-    me.heard({ step: true, steps, simDt: took, bodies: 1, drawMoves: word(drawAt) }, told)
+    told.live.push({ id: ID, speed: 0, feet: air(solver) ? 0 : 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+    me.heard({ step: true, steps, simDt: took, poseHorizon: horizon, bodies: 1, drawMoves: word(drawAt) }, told)
     // (What the page's bridge does for a core that is not the body's own.)
-    if (!own) me.drawn?.(drawAt, took)
-    sampleAt = sent.at
+    if (!own) me.drawn?.(drawAt, took, horizon)
     sent = null
   }
   const eyes = [], figures = []
@@ -54,14 +53,13 @@ const walk = ({ dts, at, seconds = 3, own = false, kind = () => 0, head = false,
     if (sent && !late(i)) answer()
     frameAt += dt; unsent += dt
     before(me, i, frameAt)
-    if (!own) me.ahead?.(Math.min(0.1, frameAt - sampleAt))
     const n = asks.length
     me.frame(dt)
-    if (own) { const a = asks.slice(n).find((v) => v.tick); if (a) sent = { tick: a.tick, at: frameAt } }
-    else if (!sent) { sent = { tick: unsent, at: frameAt }; unsent = 0 }
-    if (frameAt > 0.7 && me.feet) { from[0](null, 0); eyes.push([pose.x, pose.y, pose.z, dt]); figures.push([...me.figure.at, dt]) }
+    if (own) { const a = asks.slice(n).find((v) => v.tick); if (a) sent = { tick: a.tick } }
+    else if (!sent) { sent = { tick: unsent }; unsent = 0; me.asked?.(0) }
+    if (frameAt > 0.7 && me.feet) { from[0](null, 0); eyes.push([pose.x, pose.y, pose.z, dt]); figures.push([...me.figure.at, dt]); off = Math.max(off, Math.abs(me.feet.at[0] - at(solver)[0])) }
   }
-  return { eyes, figures, me }
+  return { eyes, figures, me, off, from, answer: () => sent && answer() }
 }
 /** The most a point leaves its way by in one frame (m), each frame's way held against the last one's by their lengths. */
 const jerk = (rows, scale = 1) => {
@@ -99,12 +97,45 @@ for (const dts of [[1 / 60, 1 / 30], [1 / 10], [1 / 60, 1 / 10]]) {
   const most = Math.max(...figures.map((f) => f[0])) - (SIDE_AT - 3.5)
   check(most < 1e-3, `nor is it drawn in a parked car (${(most / 10).toFixed(3)} m)`)
 }
-// Down to the ground at the end of a jump or a fall: the feet are not drawn under it.
-{
-  const FLOOR = 180, rest = FLOOR + FEET
-  const { figures } = walk({ dts: [1 / 60, 1 / 30], at: (t) => [1000 + 45 * t, Math.max(rest, 330 - 60 * t), 1000], kind: (_x, y) => (y < FLOOR ? 1 : 0) })
+// Something one cell thick at the height of the eye is as hard as a wall.
+for (const up of [4, 8, 11, 13]) {
+  const BAR = 1080, y = 200 - COM[1] + up, { eyes } = walk({ dts: [1 / 10], at: (t) => [Math.min(BAR - 2, 1000 + 45 * t), 200, 1000], kind: (x, cy) => (x >= BAR && cy === y ? 1 : 0), head: true })
+  const most = Math.max(...eyes.map((e) => e[0] * 10))
+  check(most <= BAR - 2 + 1e-3, `a bar a cell thick, ${up} cells up the body, stops the eye too (${((most - BAR) / 10).toFixed(2)} m short of it)`)
+}
+// Down to the ground at the end of a jump or a long fall: the feet are not drawn under it.
+for (const [speed, dts] of [[60, [1 / 60, 1 / 30]], [200, [1 / 10]], [600, [1 / 30, 1 / 10]]]) {
+  const FLOOR = 180, rest = FLOOR + FEET, high = rest + speed * 1.45, falls = (t) => high - speed * t > rest
+  const { figures } = walk({ dts, at: (t) => [1000, Math.max(rest, high - speed * t), 1000], air: falls, kind: (_x, y) => (y < FLOOR ? 1 : 0) })
   const low = Math.min(...figures.map((f) => f[1])) - FLOOR
-  check(low > -0.01, `at the end of a fall its feet stop on the ground (${(low / 10).toFixed(3)} m over it)`)
+  check(low > -0.01, `at the end of a fall at ${speed / 10} m/s its feet stop on the ground (${(low / 10).toFixed(3)} m over it)`)
+}
+// The solver frees a body from what it is buried in by moving it a little way, in one step: that is no speed to go on at.
+for (const by of [3, 10, 18]) for (const dts of [[1 / 120, 1 / 10], [1 / 10]]) {
+  const { figures } = walk({ dts, at: (t) => [1000 + (t > 1.5 ? by : 0), 200, 1000] })
+  const x = figures.map((f) => f[0]), over = Math.max(...x) - 1000 - by
+  check(over < 0.01, `moved ${by / 10} m in one step through frames of ${dts.map((v) => Math.round(v * 1000)).join(' and ')} ms, it is not drawn on past there (${(over / 10).toFixed(2)} m)`)
+}
+// A solver that can take only so much of a long frame: the body is drawn on no further than it can go, and does not come back.
+for (const own of [false, true]) {
+  const { figures } = walk({ dts: [1 / 60, 1 / 60, 1 / 10], at: run(45), own, cap: 1 / 15, horizon: 1 / 15 })
+  const back = Math.max(...figures.slice(1).map((f, i) => figures[i][0] - f[0]))
+  check(back < 1e-3, `where a step is cut short${own ? ', in a shared world' : ''}, the body does not go back (${(back / 10).toFixed(3)} m)`)
+}
+// In slow motion a step is too short to tell a speed by, and the body stops in it: it is not drawn on at the speed it ran at before.
+{
+  let slowed = 0
+  const { figures } = walk({ dts: [1 / 60], at: (t) => [1000 + 45 * Math.min(t, 1.1), 200, 1000], own: true, seconds: 4, before: (me, _i, t) => { me.clock = t < 1 ? 1 : 0.15; slowed = t } })
+  const over = figures.at(-1)[0] - 1049.5
+  check(slowed > 3.9 && Math.abs(over) < 1e-3, `stopped in slow motion, it stands where the solver has it (${(over / 10).toFixed(3)} m past)`)
+}
+// A picture drawn with no frame of its own (a pause) shows the body where the eye was placed for it, whatever has been heard since.
+{
+  const { me, from, answer } = walk({ dts: [1 / 60, 1 / 30], at: run(45), seconds: 2 })
+  const was = me.figure.at[0]
+  answer()
+  from[0](null, 0)
+  check(me.figure.at[0] === was, `an answer heard in a pause does not move the figure (${((me.figure.at[0] - was) / 10).toFixed(3)} m)`)
 }
 // Set down elsewhere, it is drawn there at once and not on past it.
 {
@@ -116,7 +147,8 @@ for (const dts of [[1 / 60, 1 / 30], [1 / 10], [1 / 60, 1 / 10]]) {
 // Stood still it is drawn where it stands; and what asks where its feet are is told the solver's word, not the picture's.
 {
   const { figures, me } = walk({ dts: [1 / 60, 1 / 30], at: (t) => [1000 + 45 * Math.min(t, 1), 200, 1000], seconds: 2 })
-  check(Math.abs(figures.at(-1)[0] - 1045) < 1e-3 && Math.abs(me.feet.at[0] - 1045) < 1e-3, 'stopped, it stands where the solver has it')
+  const { off } = walk({ dts: [1 / 60, 1 / 10], at: run(45) })
+  check(off < 1e-3 && Math.abs(figures.at(-1)[0] - 1045) < 1e-3 && Math.abs(me.feet.at[0] - 1045) < 1e-3, 'stopped, it stands where the solver has it')
 }
 
 console.log(failures.length ? `person-pace: ${failures.length} failed` : 'person-pace: ok')

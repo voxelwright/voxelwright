@@ -14,7 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
-import { AHEAD_K_MOST, AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
+import { AHEAD_K_MOST, AHEAD_MIN_TOOK, AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
@@ -55,18 +55,39 @@ export { createPersonShadow } from './person-shadow.ts'
 export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './person-shadow.ts'
 
 const MAX_TICK_DEBT = 2 * AHEAD_MOST
-/** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`): 150 degrees a second for 75 ms. */
+/** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`), about: 150 degrees a second for 75 ms. */
 const TURN_ON = 0.2
 const EMPTY_FLAMES = new Float32Array(0)
 
-/** Writes the turn from `from` to `to`, gone on past `to` by `k` times as much, with the way past the common guard held to `TURN_ON`. */
-const turnOn = (from: Placed['rot'], to: Placed['rot'], guarded: number, k: number, out: [number, number, number, number]): void => {
-  if (k <= guarded) return
-  const dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3], near = dot < 0 ? -1 : 1
-  const half = Math.acos(Math.min(1, Math.abs(dot)))
-  if (half < 1e-4) return
-  const by = Math.min(k, guarded + TURN_ON / (2 * half)), a = Math.sin((1 + by) * half) / Math.sin(half), b = -near * Math.sin(by * half) / Math.sin(half)
-  for (let i = 0; i < 4; i++) out[i] = to[i] * a + from[i] * b
+/** How a body turned in a step: the way from `from` to `to` as a turn vector (radians a second). */
+const spinOf = (from: Placed['rot'], to: Placed['rot'], took: number, out: V3): void => {
+  const [x, y, z, w] = from, near = x * to[0] + y * to[1] + z * to[2] + w * to[3] < 0 ? -1 : 1
+  // to * conjugate(from), the short way round.
+  const tw = to[3] * near, tx = to[0] * near, ty = to[1] * near, tz = to[2] * near
+  const sx = tx * w - tw * x - ty * z + tz * y, sy = ty * w - tw * y - tz * x + tx * z, sz = tz * w - tw * z - tx * y + ty * x
+  const sine = Math.hypot(sx, sy, sz), by = sine > 1e-6 ? 2 * Math.asin(Math.min(1, sine)) / sine / took : 0
+  out[0] = sx * by; out[1] = sy * by; out[2] = sz * by
+}
+/**
+ * How far (radians) a driven car goes on turning in `ahead` seconds. It turned at `now` in the last step and at `was` along the same
+ * way in the one before, `apart` seconds earlier. A turn that is dying away goes on dying away, and stops: drawn on at its last
+ * rate through a long frame, the car came out of a hard turn 3 degrees too far round and turned back (#1924). One that grows is
+ * not taken to grow on.
+ */
+export const turnAhead = (now: number, was: number, took: number, apart: number, ahead: number): number => {
+  const slows = apart > 0 ? Math.min(0, (now - was) / apart) : 0, rate = now + slows * took / 2
+  if (!slows || rate <= 0) return slows ? 0 : now * ahead
+  const t = Math.min(ahead, -rate / slows)
+  return (rate + slows * t / 2) * t
+}
+/** Writes `to` turned on by `by` radians about `spin`. */
+const turnOn = (to: Placed['rot'], spin: V3, speed: number, by: number, out: [number, number, number, number]): void => {
+  const s = Math.sin(by / 2) / speed, x = spin[0] * s, y = spin[1] * s, z = spin[2] * s, w = Math.cos(by / 2)
+  const [tx, ty, tz, tw] = to
+  out[0] = w * tx + x * tw + y * tz - z * ty
+  out[1] = w * ty + y * tw + z * tx - x * tz
+  out[2] = w * tz + z * tw + x * ty - y * tx
+  out[3] = w * tw - x * tx - y * ty - z * tz
 }
 
 /**
@@ -508,10 +529,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Only the rider needs continuity across a late reply. Keep the previous
   // draw independent of both the pooled solver records and the piece buffers.
   let drawnRide: Went | undefined
-  /** The time the player's own body was last told for, as a piece's `Went.at`. */
-  let meAt = 0
   /** Whether the car that is driven touched anything in the last step. */
   let rideTouched = false
+  // How it turned in the last step and in the one before (radians a second), how far apart those were (seconds, 0 with none before), and when.
+  const spin: V3 = [0, 0, 0], spinWas: V3 = [0, 0, 0]
+  let spinApart = 0, spinStep = -1, spinTook = 0, spinId = 0
   const lastDraw: V3 = [0, 0, 0]
   const landing: Piece[] = []
   /** What lives and moves (the cars), where the last step left each and where it is drawn. */
@@ -530,11 +552,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     const previous = drawnRide
     drawnRide = undefined
     frameAt = now
-    const pace = getWorldPace()
-    if (aheadOn && pace <= 0) return
-    // The player on their feet, whose body is drawn by what moves it (person.ts). In a shared world it has a core and a clock of its own.
-    if (!far) getMe().ahead(aheadOn ? Math.min((now - meAt) * pace / 1000, poseHorizon) : 0)
     if (!aheadOn) return
+    const pace = getWorldPace()
+    if (pace <= 0) return
     // Express both intervals at wall pace in slow motion so the 4 ms guard
     // still tests the frame gap when the weapon wheel slows the simulation.
     const rate = Math.min(1, pace)
@@ -579,7 +599,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         // It turns on with it. Held to twice what the step covered, a car in a hard turn lost 3 degrees in a frame of
         // 100 ms and had them back in the next (#1924). No further past that than `TURN_ON`, and not at all touching
         // something: what a knock spins stops as suddenly.
-        if (!rideTouched) turnOn(from.rot, to.rot, Math.min(AHEAD_K_MOST, Math.min(AHEAD_MOST, ahead / rate) * rate / w.took), k, dr)
+        const speed = Math.hypot(spin[0], spin[1], spin[2])
+        if (!rideTouched && spinId === drivingStep && spinStep === stepped && speed > 1e-3) {
+          const was = spinApart > 0 ? (spinWas[0] * spin[0] + spinWas[1] * spin[1] + spinWas[2] * spin[2]) / speed : speed
+          const guarded = Math.min(AHEAD_K_MOST, Math.min(AHEAD_MOST, ahead / rate) * rate / w.took) * w.took
+          turnOn(to.rot, spin, speed, turnAhead(speed, was, w.took, spinApart, Math.min(Math.max(guarded, k * w.took), guarded + TURN_ON / speed)), dr)
+        }
       }
       w.flip = nextFlip
       piece.pos = dp
@@ -1000,7 +1025,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (step) {
         poseHorizon = answer.poseHorizon ?? Infinity
         if (answer.drawMoves) for (const at of readInto(answer.drawMoves, drawPools[stepped & 1]).moves) {
-          if (at.id === me.id) { me.drawn(at.pos, answer.simDt ?? stepDt); meAt = tickAt }
+          if (at.id === me.id) me.drawn(at.pos, answer.simDt ?? stepDt, aheadOn ? poseHorizon : 0)
           const piece = moving.get(at.id), w = piece && went.get(piece)
           if (!piece || !w || w.step !== stepped) continue
           const pair = samples.get(w)
@@ -1009,6 +1034,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             pair.to = at
             pair.step = stepped
           } else samples.set(w, { from: at, to: at, step: stepped })
+          if (pair && at.id === drivingStep && pair.from !== at && w.took >= AHEAD_MIN_TOOK) {
+            const on = spinId === at.id && spinStep === stepped - 1
+            spinWas[0] = spin[0]; spinWas[1] = spin[1]; spinWas[2] = spin[2]
+            spinOf(pair.from.rot, at.rot, w.took, spin)
+            spinApart = on ? (spinTook + w.took) / 2 : 0
+            spinStep = stepped; spinTook = w.took; spinId = at.id
+          }
           writePiecePose(piece, w, ...at.pos, ...at.rot)
         }
       }
@@ -1110,6 +1142,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const take = Math.min(owed, 0.1)
       owed -= take
       setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
+      getMe().asked(owed)
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
       hangOwed = 0
     }
