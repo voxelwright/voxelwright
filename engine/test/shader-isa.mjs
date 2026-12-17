@@ -17,6 +17,8 @@ import { KEEP_LINE, TOLERANCE, compareIsa, improvements, isIntelMesa, parseIsa, 
 
 const BASELINE = new URL('../shader-isa-baseline.json', import.meta.url)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** A cold night shade takes a minute on integrated graphics; ten is a hang. */
+const COMPILE_LIMIT_S = 600
 
 /**
  * The groups: each is compiled in a browser of its own, one pipeline at a time, and the variants are the pipelines
@@ -42,15 +44,17 @@ const GROUPS = {
  * driver has written what the pipeline just compiled, and attributes it to the name.
  */
 async function build({ spec, traceSun }) {
+  if (!navigator.gpu) return { none: 'no navigator.gpu in this browser' }
   const adapter = await navigator.gpu.requestAdapter()
+  if (!adapter) return { none: 'no WebGPU adapter' }
+  const info = { vendor: adapter.info.vendor, architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description }
+  if (spec.kind === 'probe') return { info }
   const features = [...adapter.features].filter((f) => /shader-f16|float32|rg11b10|timestamp|subgroups/.test(f))
   const limits = {}
   for (const k in adapter.limits) limits[k] = adapter.limits[k]
   const device = await adapter.requestDevice({ requiredFeatures: features, requiredLimits: limits })
   const errors = []
   device.onuncapturederror = (e) => errors.push(String(e.error.message).slice(0, 400))
-  const info = { vendor: adapter.info.vendor, architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description }
-  if (spec.kind === 'probe') return { info }
   // One at a time, in order, each settled before the next starts.
   let chain = Promise.resolve()
   const serial = (proto, name, stage) => {
@@ -190,7 +194,10 @@ async function capture(name, spec, base, { traceSun }) {
     const harness = `${base}/shader-isa-harness.html`
     await page.route(harness, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>shader-isa</title>' }))
     await page.goto(harness)
-    const result = await page.evaluate(build, { spec: { ...spec, name }, traceSun })
+    const result = await Promise.race([
+      page.evaluate(build, { spec: { ...spec, name }, traceSun }),
+      new Promise((_, no) => setTimeout(() => no(new Error(`${name} did not finish compiling in ${COMPILE_LIMIT_S} s`)), COMPILE_LIMIT_S * 1e3).unref()),
+    ])
     if (keep) copyFileSync(log, join(keep, `${name.replace(/\W+/g, '-')}.log`))
     return { ...result, found, chrome: browser.version() }
   } finally {
@@ -226,10 +233,10 @@ try {
       const harness = `${server.url}/shader-isa-harness.html`
       await page.route(harness, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>shader-isa</title>' }))
       await page.goto(harness)
-      probe = await page.evaluate(build, { spec: { kind: 'probe' }, traceSun: false }).catch((e) => ({ error: String(e.message).slice(0, 200) }))
+      probe = await page.evaluate(build, { spec: { kind: 'probe' }, traceSun: false })
     } finally { await browser.close().catch(() => {}) }
   } finally { rmSync(probeDir, { recursive: true, force: true }) }
-  if (!probe?.info) { console.log(`skip shader-isa: no WebGPU adapter in headless Chromium (${probe?.error ?? 'none'})`); throw new Exit(0) }
+  if (!probe?.info) { console.log(`skip shader-isa: ${probe?.none ?? 'no WebGPU adapter'} in headless Chromium`); throw new Exit(0) }
   if (!isIntelMesa(probe.info)) { console.log(`skip shader-isa: the adapter is ${probe.info.vendor || 'unknown'}, not Intel on Mesa, so there is no driver statistic to read`); throw new Exit(0) }
 
   const jobs = Math.max(1, Number(arg('jobs', '3')))
@@ -284,16 +291,17 @@ try {
     if (!existsSync(BASELINE)) { console.log('FAIL shader-isa: engine/shader-isa-baseline.json is missing: run node test/shader-isa.mjs --record on the Intel host'); throw new Exit(1) }
     const base = JSON.parse(readFileSync(BASELINE, 'utf8'))
     if (base.fingerprint.gpu !== fingerprint.gpu) { console.log(`skip shader-isa: the baseline is for ${base.fingerprint.gpu}, this GPU is ${fingerprint.gpu}`); throw new Exit(0) }
+    const tol = { ...TOLERANCE, ...base.tolerance }
     const moved = base.fingerprint.driver !== fingerprint.driver ? ` (the baseline was recorded with ${base.fingerprint.driver}; this is ${fingerprint.driver}: if the compiler moved the numbers, run with --record and say so)` : ''
     for (const m of missing) { say(`FAIL ${m}`); failed = true }
     for (const name of names) for (const pipeline of Object.keys(GROUPS[name].expect)) {
       const was = base.variants[pipeline], rec = now[pipeline]
       if (!rec) continue
       if (!was) { say(`FAIL ${pipeline}: no baseline (run --record)`); failed = true; continue }
-      const problems = compareIsa(was, rec, base.tolerance ?? TOLERANCE)
+      const problems = compareIsa(was, rec, tol)
       const short = Object.entries(rec.simd).map(([w, v]) => `SIMD${w} ${v.instructions} instr, ${v.spills}:${v.fills} spills:fills`).join('; ')
       if (problems.length) { failed = true; say(`FAIL ${pipeline}: ${problems.join('; ')}${moved}\n       now: ${short}`) }
-      else { say(`  ok  ${pipeline}: ${short}`); for (const w of improvements(was, rec, base.tolerance ?? TOLERANCE)) say(`      smaller than the baseline, record it: ${w}`) }
+      else { say(`  ok  ${pipeline}: ${short}`); for (const w of improvements(was, rec, tol)) say(`      smaller than the baseline, record it: ${w}`) }
     }
   }
 } catch (e) {

@@ -59,7 +59,8 @@ export function parseIsa(text) {
  * @param {string} stage
  */
 export function summarise(blocks, stage) {
-  const mine = blocks.filter((b) => b.stage === stage)
+  // A header with no statistics under it is a compile the driver did not finish telling: it counts as nothing.
+  const mine = blocks.filter((b) => b.stage === stage && Object.keys(b.simd).length)
   const simd = {}
   for (const b of mine) {
     for (const [w, v] of Object.entries(b.simd)) {
@@ -72,7 +73,7 @@ export function summarise(blocks, stage) {
 }
 
 /** Instruction growth tolerated before the check fails: a compiler rounding, not a feature. */
-export const TOLERANCE = { instructions: 0.05, slack: 16 }
+export const TOLERANCE = { instructions: 0.05, slack: 16, floor: 0.25 }
 
 /**
  * Compares a fresh record with its baseline. Spills and fills may not rise at all (the first spill is the cliff, and
@@ -81,11 +82,12 @@ export const TOLERANCE = { instructions: 0.05, slack: 16 }
  * Shrinking is never an error; it is reported by `improvements` so a deliberate win gets recorded.
  * @param {ReturnType<typeof summarise>} base
  * @param {ReturnType<typeof summarise>} now
- * @param {{ instructions: number, slack: number }} [tol]
+ * @param {{ instructions: number, slack: number, floor: number }} [tol]
  */
 export function compareIsa(base, now, tol = TOLERANCE) {
   const problems = []
   if (!now.shaders) return ['no shader of the stage was compiled: the driver printed nothing, or the variant did not build']
+  if (now.stage !== base.stage) problems.push(`the stage is ${now.stage}, the baseline's is ${base.stage}`)
   if (now.shaders !== base.shaders) problems.push(`${now.shaders} ${now.stage} shaders compiled, the baseline has ${base.shaders}`)
   for (const [w, b] of Object.entries(base.simd)) {
     const n = now.simd[w]
@@ -93,7 +95,16 @@ export function compareIsa(base, now, tol = TOLERANCE) {
     if (n.spills > b.spills) problems.push(`SIMD${w} spills ${b.spills} -> ${n.spills}`)
     if (n.fills > b.fills) problems.push(`SIMD${w} fills ${b.fills} -> ${n.fills}`)
     const limit = Math.max(b.instructions * (1 + tol.instructions), b.instructions + tol.slack)
+    // Far fewer instructions than the baseline is not a win to wave through: it is what reading another shader looks like
+    // (Chromium's own small compositor shaders sit in the same log). A real win of this size is recorded on purpose.
+    if (n.instructions < b.instructions * tol.floor) problems.push(`SIMD${w} instructions ${b.instructions} -> ${n.instructions}: under ${(tol.floor * 100).toFixed(0)}% of the baseline, so likely another shader was read (if it is a real win, run --record)`)
     if (n.instructions > limit) problems.push(`SIMD${w} instructions ${b.instructions} -> ${n.instructions} (+${((n.instructions / b.instructions - 1) * 100).toFixed(1)}%, limit +${(tol.instructions * 100).toFixed(0)}%)`)
+  }
+  // A width the baseline never had: the compiler now keeps one it used to give up. It may not spill more than the shader did.
+  const most = (k) => Math.max(...Object.values(base.simd).map((v) => v[k]), 0)
+  for (const [w, n] of Object.entries(now.simd)) {
+    if (base.simd[w]) continue
+    if (n.spills > most('spills') || n.fills > most('fills')) problems.push(`SIMD${w} is new and spills ${n.spills}:${n.fills}, more than the baseline's widths (${most('spills')}:${most('fills')})`)
   }
   return problems
 }

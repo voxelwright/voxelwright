@@ -97,6 +97,23 @@ test('gate: a shader that printed nothing, a lost width and a changed shader cou
   assert.match(compareIsa(record(1000), { ...record(1000), shaders: 2 }).join(), /2 fragment shaders compiled, the baseline has 1/)
 })
 
+test('gate: a read of another, much smaller shader fails, and so does a header with no statistics', () => {
+  // Chromium's own compositor shaders (24, 28 and 74 instructions) sit in the same log as the one that is meant.
+  const compositor = summarise(parseIsa(FRAGMENT).slice(1), 'fragment')
+  assert.match(compareIsa(record(170406, 4311, 14440), compositor).join(), /another shader was read/)
+  const headerOnly = summarise(parseIsa('Native code for unnamed fragment shader (null) (src_hash 0x9)\n'), 'fragment')
+  assert.equal(headerOnly.shaders, 0)
+  assert.match(compareIsa(record(1000), headerOnly).join(), /printed nothing/)
+  assert.match(compareIsa(record(1000), { ...record(1000), stage: 'compute' }).join(), /stage is compute/)
+})
+
+test('gate: a width the baseline never had may not spill more than the baseline did', () => {
+  const base = record(1000, 5, 9)
+  const wider = (spills) => ({ ...base, simd: { ...base.simd, 16: { ...base.simd[8], spills, fills: 9 } } })
+  assert.deepEqual(compareIsa(base, wider(5)), [])
+  assert.match(compareIsa(base, wider(99999)).join(), /SIMD16 is new and spills 99999/)
+})
+
 test('only an Intel GPU on Linux is read; anything else is skipped', () => {
   assert.equal(isIntelMesa({ vendor: 'intel', architecture: 'gen-12lp' }, 'linux'), true)
   assert.equal(isIntelMesa({ vendor: 'amd' }, 'linux'), false)
@@ -110,7 +127,7 @@ test('the committed baseline is complete and readable by the gate', () => {
   const base = JSON.parse(readFileSync(new URL('../shader-isa-baseline.json', import.meta.url), 'utf8'))
   assert.equal(base.issue, 1880)
   assert.ok(base.fingerprint.gpu && base.fingerprint.driver && base.fingerprint.chrome, 'the baseline says which GPU, driver and browser made it')
-  for (const name of ['march-shade day min', 'march-shade night min', 'march-shade day med', 'march-shade night med', 'march-shade day med live-sun', 'march-vis warp', 'march-vis far warp', 'taa-resolve', 'taa-accumulate']) {
+  for (const name of ['march-shade day min', 'march-shade night min', 'march-shade day med', 'march-shade night med', 'march-shade day med live-sun', 'march-vis warp', 'march-vis far warp', 'taa-resolve', 'fsr-easu', 'fsr-rcas', 'taa-interp-dilate', 'taa-interp-frame', 'taa-prepare', 'taa-accumulate']) {
     const v = base.variants[name]
     assert.ok(v, `${name} has a baseline`)
     assert.ok(v.shaders >= 1 && Object.keys(v.simd).length >= 1, `${name} has a compiled width`)

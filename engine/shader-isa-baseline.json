@@ -7,7 +7,8 @@
   },
   "tolerance": {
     "instructions": 0.05,
-    "slack": 16
+    "slack": 16,
+    "floor": 0.25
   },
   "variants": {
     "march-shade day min": {
