@@ -2437,6 +2437,108 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
   }
 })
 
+const { createGpuQueueFence } = await import('../places/sf/main/frame-settler.ts')
+
+await check('GPU backpressure counts frame completions, releases a slot immediately and ignores idle intervals (#1878)', async () => {
+  const { createFrameTicks } = await import('../places/sf/main/frame-loop.ts')
+  const jobs = []
+  const lost = Promise.withResolvers()
+  const device = { lost: lost.promise, queue: { onSubmittedWorkDone() {
+    const job = Promise.withResolvers()
+    jobs.push(job)
+    return job.promise
+  } } }
+  const make = (phone, search = '') => createGpuQueueFence(new URLSearchParams(search), new Set(), () => false, device, phone)
+  const saved = performance.now
+  let now = 10
+  performance.now = () => now
+  try {
+    for (const [phone, query, capped] of [[false, '', false], [true, 'gpuCap=0', false], [false, 'gpuCap=2', true], [true, '', true]]) {
+      const f = make(phone, query)
+      f.noteSubmitted()
+      assert.equal(f.blocked(), false)
+      f.noteSubmitted()
+      assert.equal(f.blocked(), capped)
+      assert.equal(f.inFlight, 2)
+      jobs.shift().resolve()
+      await Promise.resolve()
+      assert.equal(f.inFlight, 1)
+      assert.equal(f.blocked(), false)
+      f.noteSubmitted()
+      now += 32.5
+      jobs.shift().resolve()
+      await Promise.resolve()
+      assert.equal(f.queue.gpuIntervalMs, 32.5)
+      f.resetFence()
+      f.noteSubmitted()
+      jobs.shift().resolve()
+      await Promise.resolve()
+      assert.equal(f.inFlight, 1, 'late callback from before resume')
+      now += 48
+      jobs.shift().resolve()
+      await Promise.resolve()
+      assert.equal(f.queue.gpuIntervalMs, null)
+      now += 4000
+      f.noteSubmitted()
+      jobs.shift().resolve()
+      await Promise.resolve()
+      assert.equal(f.queue.gpuIntervalMs, null)
+    }
+    const desktop = make(false)
+    for (let i = 0; i < 5; i++) { now += 10; desktop.noteSubmitted() }
+    jobs.shift().resolve()
+    await Promise.resolve()
+    assert.equal(desktop.inFlight, 4)
+    assert.equal(desktop.queue.startMs, now - 30)
+    jobs.pop().resolve()
+    await Promise.resolve()
+    assert.equal(desktop.inFlight, 0)
+    assert.equal(desktop.queue.gpuIntervalMs, null, 'missing intermediate completions')
+    for (const job of jobs.splice(0)) job.resolve()
+    const f = make(true)
+    const clock = steerMod.createFrameClock(now)
+    const ticks = createFrameTicks(clock)
+    const gaps = []
+    let sim = 0
+    const tick = () => {
+      now += 16
+      if (ticks.advance(now, false, false, f.blocked())) {
+        gaps.push(ticks.gap)
+        f.noteSubmitted()
+      }
+      sim += ticks.simDt
+    }
+    tick(); tick(); tick(); tick()
+    assert.deepEqual(gaps, [16, 16])
+    assert.equal(sim, 0.064)
+    jobs.shift().resolve()
+    await Promise.resolve()
+    tick()
+    assert.deepEqual(gaps, [16, 16, 48])
+    assert.equal(sim, 0.080, 'the simulation does not replay skipped refreshes')
+    jobs.shift().resolve()
+    jobs.shift().resolve()
+    await Promise.resolve()
+    f.noteSubmitted()
+    f.noteSubmitted()
+    now += 3000
+    assert.equal(f.blocked(), false, 'missing callbacks cannot stop play')
+    f.noteSubmitted()
+    f.noteSubmitted()
+    jobs.shift().resolve()
+    jobs.shift().reject(Error('stale'))
+    await Promise.resolve()
+    assert.equal(f.blocked(), true)
+    jobs.shift().reject(Error('unavailable'))
+    await Promise.resolve()
+    assert.equal(f.blocked(), false)
+    f.noteSubmitted()
+    lost.resolve()
+    await Promise.resolve()
+    assert.equal(f.inFlight, 0)
+  } finally { performance.now = saved }
+})
+
 // ── D28: SF boot.ts enables askOnAnswer on all tiers (#1617) ────────────────────────────────────
 await check('D28: boot.ts enables askOnAnswer on all tiers (including phones)', () => {
   const bootSrc = readMain('main/boot.ts')

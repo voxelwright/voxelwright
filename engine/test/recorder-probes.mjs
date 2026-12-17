@@ -764,3 +764,44 @@ for (const resumed of [false, true]) test(`a long stall crossing the tab grace p
   assert.equal(rec.summary().worstGapMs, resumed ? 8500 : 3500)
   assert.equal(rec.anomalies.find(a => a.kind === 'frame_stall').detail.frameGapMs, gap)
 })
+
+test('a stall crossing loader dismissal stays in boot without suppressing the first live stall (#1878)', async t => {
+  const { createRenderPipelineAsync, markLoaderDismissed, getPipelineRegistrySnapshot } = await import('../page/pipeline-registry.ts')
+  let now = 250
+  t.mock.method(performance, 'now', () => now)
+  const jobs = []
+  const device = { createRenderPipelineAsync() {
+    const job = Promise.withResolvers()
+    jobs.push(job)
+    return job.promise
+  } }
+  const { deps } = makeDeps()
+  const rec = createRecorder({ ...deps, pipelineRegistry: () => getPipelineRegistrySnapshot(device) })
+  t.after(() => rec.dispose())
+  const compile = label => createRenderPipelineAsync(device, { label }, { warmPhase: 'boot' })
+  const pending = Promise.allSettled([compile('sky'), compile('sun'), compile('queued')])
+  now = 5000
+  markLoaderDismissed(device)
+  now += 100
+  markLoaderDismissed(device)
+  const queue = { startMs: 4900, endMs: 5100, depth: 2, gpuIntervalMs: 35.5 }
+  rec.frame(0.1, 300, now, { queue })
+  now += 240
+  rec.frame(0.1, 240, now, { queue })
+  jobs[0].resolve({})
+  jobs[1].reject(Error('compile failed'))
+  await new Promise(resolve => setImmediate(resolve))
+  jobs[2].resolve({})
+  await pending
+  const { meta, summary, anomalies } = rec.snapshotSync()
+  const stalls = anomalies.filter(a => a.kind === 'frame_stall')
+  assert.deepEqual(stalls.map(a => a.behindLoader), [true, false])
+  assert.equal(stalls[0].detail.gpuIntervalMs, 35.5)
+  assert.equal(summary.gpuIntervalMs, 35.5)
+  assert.equal(meta.loaderDismissedAtMs, 4750)
+  assert.equal(meta.inFlightAtDismiss, 2)
+  assert.equal(summary.inFlightAtDismiss, 2)
+  assert.equal(meta.completedAfterDismiss, 1)
+  assert.deepEqual(meta.completedAfterDismissLabels, ['sky'])
+  assert.deepEqual(getPipelineRegistrySnapshot(device).playCompileLabels, ['queued'])
+})

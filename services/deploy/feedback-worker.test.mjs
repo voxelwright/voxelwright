@@ -1076,3 +1076,19 @@ test('classifyFeedbackWithJev clears its Workers AI timeout timer on settlement 
   assert.equal(out.classifier, 'jev')
   assert.equal(countTimeouts(), before, 'Workers AI race timeout must be cleared once env.AI.run resolves')
 })
+
+test('loader and interval telemetry is typed and bounded even without late compiles (#1878)', () => {
+  const meta = { loaderDismissedAtMs: null, completedAfterDismissLabels: Array(100).fill('x'.repeat(200)),
+    inFlightAtDismiss: -1, completedAfterDismiss: '3' }
+  const { client, summary, anomalies } = JSON.parse(buildBoundedContextJson({ meta, summary: { gpuIntervalMs: Infinity } }, {}, [
+    { kind: 'frame_stall', behindLoader: 'false', detail: { gpuIntervalMs: 'bad' } },
+  ]))
+  assert.equal(client.loaderDismissedAtMs, null)
+  assert.equal(client.inFlightAtDismiss, undefined)
+  assert.equal(client.completedAfterDismiss, undefined)
+  assert.equal(client.completedAfterDismissLabels.length, 16)
+  assert.equal(client.completedAfterDismissLabels[0].length, 64)
+  assert.equal(summary?.gpuIntervalMs, undefined)
+  assert.equal(anomalies[0].behindLoader, undefined)
+  assert.equal(anomalies[0].detail?.gpuIntervalMs, undefined)
+})

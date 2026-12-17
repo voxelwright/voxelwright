@@ -64,6 +64,29 @@ import type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClo
 
 export type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
 
+/** Input and physics advance on every due tick. A skipped draw leaves the presentation clock
+ * alone so the next draw, governor sample and stall report include the skipped refreshes. */
+export function createFrameTicks(frameClock: ReturnType<typeof createFrameClock>) {
+  let lastSim = frameClock.last
+  return {
+    simDt: 0,
+    drawDt: 0,
+    gap: 0,
+    reset: false,
+    advance(now: number, nowResting: boolean, wasResting: boolean, blocked: boolean) {
+      this.simDt = Math.min(0.1, Math.max(0, now - Math.max(lastSim, frameClock.last)) / 1000)
+      lastSim = now
+      this.reset = false
+      if (blocked) return false
+      const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
+      this.drawDt = dt
+      this.gap = gap
+      this.reset = discontinuity
+      return true
+    },
+  }
+}
+
 /**
  * Owns the GPU timestamp frame clock, sun-map tile budget, per-frame pacing/simulation/world update,
  * `SceneRenderer` + `OverlayRenderer` orchestration, TAA/TSR resolve, glow blit, timestamp readback,
@@ -221,18 +244,19 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     : null
 
   // ── The sun's maps and the frame (#73) ──
-  const gpuFence = createGpuQueueFence(query, off, shedding)
+  const gpuFence = createGpuQueueFence(query, off, shedding, device, phone)
   const { queue, sunRoom } = gpuFence
   const sunMost = gpuFence.sunMost
 
   let frames = 0
-  const gpuTimes = createGpuTimes({ deps, clock, sunRoom, onReadbackDone: gpuFence.resetFence, onReadbackSuccess: gpuFence.finishFence })
+  const gpuTimes = createGpuTimes({ deps, clock, sunRoom, onReadbackDone: () => {} })
   const { frameCost } = gpuTimes
   /** Frames drawn since the page began, and the display's time of the last one, ms. */
   let drawnFrames = 0, drawnAt = 0
   /** Whether the frame clock times the frame being drawn, and the frames drawn since it last timed one. */
   let clockFrame = false, sinceClockFrame = 2
   const frameClock = createFrameClock(started)
+  const ticks = createFrameTicks(frameClock)
   let frameMs = frameClock.frameMs, screenMs = frameClock.screenMs, fastestMs = frameClock.fastestMs
 
   /** What a frame costs this thread, smoothed, in ms; split into real JS/encode work vs swapchain/submit wait (#155). `heard` is the mover's answers, summed. */
@@ -388,6 +412,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     canReleaseTargets: () => !bursting && hiddenWarmup.pending === 0,
     releaseScreenTargets: () => { releaseScreenTargets?.(); taaPrevValid = false },
     onResume: (now) => {
+      gpuFence.resetFence()
       frameClock.resumed = true
       frameClock.last = now
       frameRan = now
@@ -463,8 +488,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (nowResting && now - frameClock.last < REST_MS - 2) return false
       // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
       if (!pacing.due(now)) return false
-      paceProbe.frameStart(now)
-      streamProbe.frameStart(now, world.stats)
+      const blocked = !bursting && gpuFence.blocked()
+      if (!blocked) {
+        paceProbe.frameStart(now)
+        streamProbe.frameStart(now, world.stats)
+      }
       const began = mark = performance.now()
       timeline.begin(began)
       const rawGap = Math.max(0, now - frameClock.last)
@@ -515,22 +543,22 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         timeline.end('paused', performance.now())
         return false
       }
-      // A frame the page draws (a refresh the pacer let go by returned above): what a check counts and times (`engine.frames`, `engine.frameAt`).
-      drawnFrames++
-      drawnAt = now
-      // Whether the frame clock times this frame: when its last reading is back, and, where every pass is stamped, on one
-      // frame in three at most. (A GPU quick enough to answer before the next frame had the clock time every frame and
-      // the stamps none, so the governor's whole cost stopped: #941.) Every pass begun from here to the frame's submit
-      // is stamped (gpu-frame-cost.ts) unless the clock times this frame.
-      clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
-      sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
-      const samplingCost = Boolean(frameCost?.begin(clockFrame || off.has('frameCost')))
-      const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
-      if (discontinuity) pacing.resetClock()
-      pacing.advance(gap, engineFrame)
-      frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
-      for (const each of watchers) each(gap)
-      telemetry?.frame(dt, gap, now, rawPerfScratch)
+      const draw = ticks.advance(now, nowResting, wasResting, blocked)
+      const dt = ticks.simDt
+      if (draw) {
+        drawnFrames++
+        drawnAt = now
+        // Sample the clock at most every third frame when the cost probe also needs stamps.
+        clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
+        sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
+        prepared.samplingCost = Boolean(frameCost?.begin(clockFrame || off.has('frameCost')))
+        const gap = ticks.gap
+        if (ticks.reset) pacing.resetClock()
+        pacing.advance(gap, engineFrame)
+        frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
+        for (const each of watchers) each(gap)
+        telemetry?.frame(ticks.drawDt, gap, now, rawPerfScratch)
+      }
       // Riding a thing, the eye goes where it goes; otherwise where the keys take it.
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
@@ -561,7 +589,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < coldShadeGuardMs
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
-        if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+        if (draw && !ticks.reset) steer(budget, ticks.gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
       } else {
@@ -575,7 +603,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const f = engineFrame, tel = ph?.alive.telemetry ?? null
         f.now = now; f.seconds = (now - started) / 1000; f.dt = dt; f.worldRate = worldRate
         f.eye[0] = pose.x * M; f.eye[1] = pose.y * M; f.eye[2] = pose.z * M
-        const ev = discontinuity ? (eyeTrack.reset(), eyeTrack.update(f.eye[0], f.eye[2], now)) : eyeTrack.update(f.eye[0], f.eye[2], now)
+        const ev = ticks.reset ? (eyeTrack.reset(), eyeTrack.update(f.eye[0], f.eye[2], now)) : eyeTrack.update(f.eye[0], f.eye[2], now)
         f.eyeVelocity[0] = ev[0]; f.eyeVelocity[1] = ev[1]
         if (tel) { drivingNow.kmh = tel.kmh; drivingNow.slip = tel.slip; drivingNow.drifting = tel.drifting; f.driving = drivingNow } else f.driving = null
         f.rain = march.rain; f.dark = march.lights; f.indoors = indoors
@@ -607,7 +635,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const v = view(), to = fitOrDrain ? fitOrDrain(inBurst !== true) : fit()
       if (!to) {
         // Orientation re-fit on phone destroyed old targets and is draining the GPU queue for ~1 frame before allocating (#1733).
-        drawnFrames = Math.max(0, drawnFrames - 1)
+        if (draw) drawnFrames = Math.max(0, drawnFrames - 1)
         taaPrevValid = false
         timeline.end('paused', performance.now())
         return false
@@ -662,6 +690,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       } else {
         lap('street')
         lap('fallOn')
+      }
+      if (!draw) {
+        timeline.end('simulation', performance.now())
+        return false
       }
       const worldEye = eyeFine(interiorSys?.streetAnchor ?? getAhead() ?? v.eye)
       if (bayOn && !podiumActive && !indoors && !resetInProgress && (ph?.alive.wheelDrive || world.raceLine || eyeSpeed >= 10)) {
@@ -744,14 +776,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       lap('spoil')
       prepared.now = now
       prepared.began = began
-      prepared.gap = gap
-      prepared.dt = dt
+      prepared.gap = ticks.gap
+      prepared.dt = ticks.drawDt
       prepared.podiumActive = podiumActive
       prepared.nowResting = nowResting
       prepared.worldRate = worldRate
       prepared.indoors = indoors
       prepared.budget = budget
-      prepared.samplingCost = samplingCost
       prepared.resetInProgress = resetInProgress
       prepared.telemetry = telemetry
       prepared.ph = ph
@@ -983,7 +1014,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         device.queue.submit([readback.finish()])
       }
       frameCost?.submitted()
-      gpuFence.noteSubmitted(clock, timed, uiBegan, device, frameMs, budget)
+      gpuFence.noteSubmitted()
       heroFrame?.submitted()
       reflectedHeroFrame?.submitted()
       if ((podiumPicturePending === 'hero' && heroFrame) || (podiumPicturePending === 'pieces' && drewPieces)) {
@@ -1150,6 +1181,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     hsm.setPauseReason('shell', want)
     simClock.setPaused(hsm.simPaused)
     if (want) {
+      gpuFence.resetFence()
       cancelScheduledFrame()
       getEars()?.setPaused(true)
     } else if (startedLoop) {
@@ -1184,7 +1216,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get gpuPassMs() {
       const out = gpuTimes.snapshotGpuPassMs()
       out.queueWaitMs = gpuFence.waitMs
-      out.gpuInFlight = queue.endMs === null ? queue.depth : gpuFence.inFlight
+      out.gpuInFlight = gpuFence.inFlight
       return out
     },
     get marchMs() { return gpuTimes.marchMs },
@@ -1229,6 +1261,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       loopDestroyed = true
       stopPauseTiming()
       hiddenWarmup.cancel()
+      gpuFence.resetFence()
       cancelScheduledFrame()
       surveyScheduler.dispose()
       removeVisibilityListeners?.()
