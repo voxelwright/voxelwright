@@ -46,6 +46,7 @@ import {
   DRAWN,
   TRAFFIC_DRAWN,
   TRANSIT_DRAWN,
+  nearEnough,
   type Car,
   type Look,
   type Model,
@@ -952,7 +953,8 @@ export function createModelsRender(
     const classMax = isTransit ? TRANSIT_DRAWN : CAR_DRAWN
     const maxDraw = Math.min(isMoving ? TRAFFIC_DRAWN : DRAWN, classMax)
     let visible = false
-    if (d < maxDraw && (!isMoving || (dFlat <= TRAFFIC_DRAWN && hasGroundOk(c))) && (!thing || landing)) {
+    const was = drawn.has(c)
+    if (nearEnough(d, maxDraw, was) && (!isMoving || (nearEnough(dFlat, TRAFFIC_DRAWN, was) && hasGroundOk(c))) && (!thing || landing)) {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2]
       const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)

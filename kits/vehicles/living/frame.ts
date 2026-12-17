@@ -16,6 +16,18 @@ import {
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
+/** The box round everything drawn of a thing, in its own cells: `[x0, y0, z0, x1, y1, z1]`. */
+const visualBoxOf = (thing: Thing): [number, number, number, number, number, number] => {
+  const box: [number, number, number, number, number, number] = [0, 0, 0, thing.size[0], thing.size[1], thing.size[2]]
+  for (const p of thing.fine ?? thing.kept ?? []) {
+    for (let a = 0; a < 3; a++) {
+      box[a] = Math.min(box[a], p.low[a])
+      box[a + 3] = Math.max(box[a + 3], p.low[a] + p.size[a] / p.per)
+    }
+  }
+  return box
+}
+
 export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "frame"> {
   const __methods: Pick<Living, "lights" | "frame"> = {
     lights(sink) {
@@ -147,6 +159,10 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         }
       }
       if (!ls.riding) {
+        if (ls.fovLeft) {
+          ls.fovLeft = Math.abs(ls.fovLeft) < 0.05 ? 0 : ls.fovLeft * Math.exp(-dt / 0.12)
+          ls.o.lens?.(ls.fovLeft, 0, 0, 0)
+        }
         if (ls.o.suppressEnter?.()) {
           ls.near = null
           ls.reach(null)
@@ -604,19 +620,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       }
       if (at && isDrive) {
         ls.facing = Math.atan2(at.front[0], -at.front[2])
-        const parts = ls.riding.fine ?? ls.riding.kept
-        let x0 = 0, y0 = 0, z0 = 0, x1 = ls.riding.size[0], y1 = ls.riding.size[1], z1 = ls.riding.size[2]
-        if (parts?.length) {
-          for (const p of parts) {
-            x0 = Math.min(x0, p.low[0]); y0 = Math.min(y0, p.low[1]); z0 = Math.min(z0, p.low[2])
-            x1 = Math.max(x1, p.low[0] + p.size[0] / p.per)
-            y1 = Math.max(y1, p.low[1] + p.size[1] / p.per)
-            z1 = Math.max(z1, p.low[2] + p.size[2] / p.per)
-          }
-        }
         ls.cam.frame({
           dt, at: at.at, rot: at.rot, front: at.front,
-          size: ls.riding.size, visualBox: [x0, y0, z0, x1, y1, z1],
+          size: ls.riding.size, visualBox: visualBoxOf(ls.riding),
           frontAxis: ls.riding.motor.front, topSpeed: Math.max(120, ls.riding.motor.top),
           place: (local) => ls.placeOf(ls.riding!, local),
           vel: ls.velSm, fwdSpeed, latSpeed, horizSpeed, longAcc: longAcc + (boosting ? 75 : launching ? 45 : 0), steer: axes.turn, drifting,

@@ -166,6 +166,11 @@ export const DRIVEN = 2600
 export const PARKED = DEVICE === 'phone' ? 2200 : 2800
 export const CURVE = 60
 export const CAR_DRAWN = DEVICE === 'phone' ? 1400 : STREET_MESH_DIST
+/**
+ * Whether a vehicle `d` cells off is near enough to draw (`most`), with a tenth more for one already drawn: one that keeps
+ * pace with the player at the line blinked in and out of a clear view, up to five times a minute (#1924).
+ */
+export const nearEnough = (d: number, most: number, drawn: boolean): boolean => d < (drawn ? most * 1.1 : most)
 export const TRANSIT_DRAWN = DEVICE === 'phone' ? 2000 : 2400
 export const BROADWAY_BORE_WAY = 8921175
 export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1450 : DRIVEN

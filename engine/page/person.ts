@@ -111,7 +111,8 @@ export interface Me {
   /** The body's id in the core while on foot, or 0 otherwise. */
   readonly id: number
   /** Gets down onto the feet where the eye is, or back up to fly. */
-  walk(on: boolean, streamingGround?: boolean): void
+  /** `from`: the eye that was drawn last (metres), out of a car. Within 8 m it glides in from there; with none it is cut to. */
+  walk(on: boolean, streamingGround?: boolean, from?: { readonly x: number; readonly y: number; readonly z: number }): void
   /** Where the eye rides: behind the body, or in its head. */
   view: 'behind' | 'head'
   /** Temporary first-person camera/mesh hide lock while ADS/scoped (#1270). */
@@ -394,9 +395,31 @@ export function person(o: {
     awake = true
     return true
   }
-  const walk = (to: boolean, streamingGround = false) => {
+  /** Where a body asked for, and not heard of yet, will have its head (cells). */
+  const headAsked: [number, number, number] = [0, 0, 0]
+  const lowAsked = (): [number, number, number] => [Math.round(headAsked[0]) - 2, Math.round(headAsked[1] - EYES + LEG), Math.round(headAsked[2]) - 1]
+  // How far the eye still is from its own place behind the body, coming in from the car (cells); `comingFrom` until the first frame.
+  const cameBy: [number, number, number] = [0, 0, 0]
+  let comingFrom: readonly [number, number, number] | null = null
+  /** Brings the placed eye in from where the car's was, in a third of a second and never through a wall: the step was 3.4 m, and 5.4 m at speed (#1924). */
+  const comeIn = (head: readonly number[], dt: number) => {
+    const eye = [o.pose.x * M, o.pose.y * M, o.pose.z * M]
+    if (comingFrom) { for (let a = 0; a < 3; a++) cameBy[a] = comingFrom[a] - eye[a]; comingFrom = null; if (Math.hypot(...cameBy) > 80) cameBy.fill(0) }
+    if (!cameBy[0] && !cameBy[1] && !cameBy[2]) return
+    const left = Math.exp(-dt * 10)
+    for (let a = 0; a < 3; a++) cameBy[a] *= left
+    if (Math.hypot(...cameBy) < 0.05) { cameBy.fill(0); return }
+    const off = eye.map((v, a) => v + cameBy[a] - head[a]), free = clearWay(stands, head, off)
+    // (What a wall takes off it stays off: kept, it sprang back out as the wall went by.)
+    if (free < 1) for (let a = 0; a < 3; a++) cameBy[a] = head[a] + off[a] * free - eye[a]
+    o.pose.x = (eye[0] + cameBy[0]) / M; o.pose.y = (eye[1] + cameBy[1]) / M; o.pose.z = (eye[2] + cameBy[2]) / M
+    backNow = Math.hypot(...off) * free
+  }
+  const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }) => {
     if (to === on) return
     on = to
+    cameBy.fill(0)
+    comingFrom = to && from ? [from.x * M, from.y * M, from.z * M] : null
     footMotion.measured = footMotion.requested = pendingFootTime = 0
     leave?.()
     leave = null
@@ -408,7 +431,8 @@ export function person(o: {
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
-    const low: [number, number, number] = [Math.round(o.pose.x * M) - 2, Math.round(o.pose.y * M - EYES + LEG), Math.round(o.pose.z * M) - 1]
+    headAsked[0] = o.pose.x * M; headAsked[1] = o.pose.y * M; headAsked[2] = o.pose.z * M
+    const low = lowAsked()
     heading = o.pose.yaw - Math.PI / 2
     sinking = 0; fallSpeed = 0; airSeconds = 0; feetKnown = false
     eyeY = o.pose.y * M
@@ -570,6 +594,7 @@ export function person(o: {
     },
     frame(dt) {
       if (!on) return false
+      if (view === 'head' || scoped || tilted()) { comingFrom = null; cameBy.fill(0) }
       // The head turns as it always did.
       const [right, up] = o.input.turn()
       o.pose.yaw += right
@@ -607,8 +632,7 @@ export function person(o: {
         if (askRetries < 2) {
           askRetries++
           askedAt = performance.now()
-          const low: [number, number, number] = [Math.round(o.pose.x * M) - 2, Math.round(o.pose.y * M - EYES + LEG), Math.round(o.pose.z * M) - 1]
-          o.send({ figure: { low, size: BODY, motor: numbers(motorOf(can, false)) } })
+          o.send({ figure: { low: lowAsked(), size: BODY, motor: numbers(motorOf(can, false)) } })
           o.wake()
         } else {
           // Mover failed to spawn the body after retries: drop back to flying instead of freezing in mid-air.
@@ -748,6 +772,18 @@ export function person(o: {
         o.pose.x = (head[0] + eyeOffset[0] * room) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
         o.pose.z = (head[2] + eyeOffset[2] * room) / M
+        if (!inHead) comeIn(head, dt)
+      } else if (view === 'behind' && !scoped) {
+        // The mover takes a frame or three to make the body, and another to say where it is. The eye waits behind where it
+        // will stand: from its head, every car got out of and every respawn flashed a picture from inside the body (#1924).
+        const feetAsked = [headAsked[0], headAsked[1] - EYES, headAsked[2]]
+        const eye = behindAt(feetAsked, o.pose.yaw, o.pose.pitch, stoodOff = standOff)
+        for (let a = 0; a < 3; a++) eye[a] -= headAsked[a]
+        room = clearWay(stands, headAsked, eye)
+        o.pose.x = (headAsked[0] + eye[0] * room) / M
+        o.pose.y = (headAsked[1] + eye[1] * room) / M
+        o.pose.z = (headAsked[2] + eye[2] * room) / M
+        comeIn(headAsked, dt)
       }
       return true
     },

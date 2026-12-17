@@ -18,7 +18,7 @@ export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
   [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-skin', 'character-motion', 'character-street', 'motion-lab', 'character-graph', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
-  [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
+  [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'getting-out', 'seat-view', 'riding', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
   [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil', 'weapon-names']],
   [/^(games\/voxels-world\/places\/sf\/main\/tools-api\.ts|games\/voxels-world\/test\/weapon-names\.mjs)$/, 'the SF tool table naming each firearm (#1302)', ['types', 'weapon-names']],
   [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-impact', 'traffic-drivers', 'crowd-wiring', 'sf-life']],

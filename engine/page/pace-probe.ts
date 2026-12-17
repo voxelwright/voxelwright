@@ -690,8 +690,11 @@ export const paceProbe = {
 // `frame` counts drawn frames, `submitted` those handed to the GPU, `gpuDone` the latest the GPU has finished and
 // `gpuDoneAt` when the page was told (a page cannot see the display; this is as near as it gets). `shownSpeed` is the
 // number on the driving dial itself, `shownMph` its unit.
-// Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (no longer drawn: -2 when it
-// went from the middle of the view, -1 otherwise, as at the screen's edge), 1 a living thing's look (-1: gone). Not recorded, being private to the camera: shake and its clearance (`room`).
+// `shake` is how far the drive camera's shake can have moved the eye (metres) and `room` how much of its way back it has
+// (0..1, for what stands behind the car); `covered` is 1 while the
+// screen is black to move the player (recovery.ts), not while it fades.
+// Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (no longer drawn: -2 when where it
+// last was is in the picture that lacks it, -1 when that is off the screen or at its edge), 1 a living thing's look (-1: gone).
 
 export const MOTION_SCHEMA = 'voxelwright.motion/1'
 export const MOTION_COLUMNS = [
@@ -699,9 +702,10 @@ export const MOTION_COLUMNS = [
   'carId', 'drawnX', 'drawnY', 'drawnZ', 'solverX', 'solverY', 'solverZ', 'kmh', 'frontX', 'frontZ', 'touches', 'carHits',
   'eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'fov', 'keys', 'taaReset', 'cutBits', 'indoors',
   'frame', 'solverFrontX', 'solverFrontZ', 'shownSpeed', 'shownMph', 'submitted', 'gpuDone', 'gpuDoneAt', 'waitingS',
+  'shake', 'room', 'covered',
 ] as const
 export type MotionColumn = (typeof MOTION_COLUMNS)[number]
-export const MOTION_NOT_RECORDED = ['shake', 'room'] as const
+export const MOTION_NOT_RECORDED: readonly string[] = []
 /** Why the frame loop called a frame a camera cut (bits), and the two other ways TAA's history is dropped. */
 export const MOTION_CUT = { invalid: 1, teleport: 2, turn: 4, fov: 8, flags: 16, 'march.maps': 32, 'march.under': 64, requested: 128, 'was-inactive': 256 } as const
 export const MOTION_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'Space', 'KeyF'] as const
@@ -726,9 +730,9 @@ let motionTickWall = NaN, motionTickNow = NaN, motionTickSentAt = 0, motionOwed 
 let motionStruckSeen: unknown = null
 let motionSubmits = 0, motionGpuDone = NaN, motionGpuDoneAt = NaN, motionRun = 0
 /** Each body's last state by `key * 2 + channel`, and the plan it was last seen in. */
-const motionBodies = new Map<number, { value: number; seen: number; central: boolean }>()
-/** A car within this angle of the view's middle (cos 25°) is in the picture: it cannot leave it in a frame. */
-const MOTION_CENTRAL = 0.906
+const motionBodies = new Map<number, { value: number; seen: number; x: number; y: number; z: number }>()
+/** A place this far out from the picture's middle (1: its edge) or nearer is in the picture; past it, a car may be leaving. */
+const MOTION_IN_PICTURE = 0.95
 let motionPlan = 0
 
 const moverAnswer = (steps: number) => (Number.isFinite(steps) && steps > 0 ? steps / 120 : 0)
@@ -792,6 +796,9 @@ export interface MotionCar {
   /** The number on the driving dial and whether it reads in mph; NaN with no dial. */
   readonly shownSpeed: number
   readonly shownMph: boolean
+  /** The drive camera's (living.ts `driveCam`); NaN with none. */
+  readonly shake?: number
+  readonly room?: number
 }
 
 export interface MotionFrame {
@@ -810,6 +817,7 @@ export interface MotionFrame {
   readonly taaReset: boolean
   readonly cutBits: number
   readonly indoors: boolean
+  readonly covered?: boolean
   /** World cells. */
   readonly car: MotionCar | null
   readonly struck: readonly { a: number; b: number; flags?: number }[] | null
@@ -844,13 +852,14 @@ export function motionFrame(f: MotionFrame): void {
     set('kmh', car.kmh); set('frontX', car.front[0]); set('frontZ', car.front[2]); set('touches', car.touches)
     if (car.solverFront) { set('solverFrontX', car.solverFront[0]); set('solverFrontZ', car.solverFront[2]) }
     set('shownSpeed', car.shownSpeed); set('shownMph', car.shownMph ? 1 : 0)
+    set('shake', car.shake ?? NaN); set('room', car.room ?? NaN)
   }
   set('waitingS', motionOut && Number.isFinite(motionTickNow) ? (f.now - motionTickNow) / 1000 : 0)
   set('frame', motionCount); set('submitted', motionSubmits); set('gpuDone', motionGpuDone); set('gpuDoneAt', motionGpuDoneAt)
   set('carHits', hits)
   set('eyeX', f.eye[0] / CELLS_PER_M); set('eyeY', f.eye[1] / CELLS_PER_M); set('eyeZ', f.eye[2] / CELLS_PER_M)
   set('yaw', f.yaw); set('pitch', f.pitch); set('fov', (2 * Math.atan(f.tanHalf) * 180) / Math.PI)
-  set('keys', f.keys); set('taaReset', f.taaReset ? 1 : 0); set('indoors', f.indoors ? 1 : 0)
+  set('keys', f.keys); set('taaReset', f.taaReset ? 1 : 0); set('indoors', f.indoors ? 1 : 0); set('covered', f.covered ? 1 : 0)
   // (With TAA off "asked for" and "was not running" stand on every frame and drop nothing.)
   set('cutBits', f.taaReset ? f.cutBits : f.cutBits & ~(MOTION_CUT.requested | MOTION_CUT['was-inactive']))
 }
@@ -865,29 +874,29 @@ function motionEvent(now: number, key: number, channel: number, value: number): 
 /** Starts a look at the bodies of one frame; `motionBody` names each, `motionBodiesEnd` marks those gone. */
 export function motionBodiesBegin(): void { motionPlan++ }
 
-/** One body's drawn state on one channel: recorded when it differs from the last. `central`: in the view's middle. */
-export function motionBody(now: number, key: number, channel: number, value: number, central = false): void {
+/** One body's drawn state on one channel: recorded when it differs from the last. `at`: where it is (cells). */
+export function motionBody(now: number, key: number, channel: number, value: number, x = NaN, y = NaN, z = NaN): void {
   if (!motionRows) return
   const id = key * 2 + channel
   const had = motionBodies.get(id)
   if (!had) {
-    motionBodies.set(id, { value, seen: motionPlan, central })
+    motionBodies.set(id, { value, seen: motionPlan, x, y, z })
     motionEvent(now, key, channel, value)
     return
   }
   had.seen = motionPlan
-  had.central = central
+  had.x = x; had.y = y; had.z = z
   if (had.value === value) return
   had.value = value
   motionEvent(now, key, channel, value)
 }
 
-/** Whatever was drawn on `channel` and was not named since `motionBodiesBegin` is no longer drawn. */
-export function motionBodiesEnd(now: number, channel: number): void {
+/** Whatever was drawn on `channel` and was not named since `motionBodiesBegin` is no longer drawn: -2 where `inPicture` says its last place is in this frame's picture. */
+export function motionBodiesEnd(now: number, channel: number, inPicture?: (x: number, y: number, z: number) => boolean): void {
   if (!motionRows) return
   for (const [id, b] of motionBodies) {
     if (((id % 2) + 2) % 2 !== channel || b.seen === motionPlan || b.value < 0) continue
-    b.value = b.central ? -2 : -1
+    b.value = inPicture?.(b.x, b.y, b.z) ? -2 : -1
     motionEvent(now, (id - channel) / 2, channel, b.value)
   }
 }
@@ -936,6 +945,7 @@ export interface MotionLiving<T extends { id: number; lookHeld?: boolean; state?
   readonly riding: T | null
   where(thing: T, source?: 'solver'): { at: readonly number[]; front: readonly number[] } | null
   readonly telemetry: { kmh: number } | null
+  readonly driveCam?: { readonly shakeM: number; readonly room: number } | null
   readonly struck: readonly { a: number; b: number; flags?: number }[]
   readonly things: readonly T[]
   pieces(thing: T): { body?: { meshDrawn?: boolean } | undefined; worn: readonly unknown[] }
@@ -952,7 +962,10 @@ export interface MotionSample<T extends { id: number; lookHeld?: boolean; state?
   readonly eye: readonly number[]
   /** The camera's own forward (unit): what the picture is drawn along, shake and all. */
   readonly forward: readonly number[]
+  readonly right: readonly number[]
+  readonly up: readonly number[]
   readonly tanHalf: number
+  readonly aspect: number
   readonly indoors: boolean
   readonly taaReset: boolean
   readonly cutBits: number
@@ -964,6 +977,11 @@ export interface MotionSample<T extends { id: number; lookHeld?: boolean; state?
 
 const motionEngineBodies = (): number => (globalThis as unknown as { engine?: { bodies?: number } }).engine?.bodies ?? NaN
 
+/** Whether the cover over a move of the player hides the picture yet: it fades in over 140 ms, and all of that is seen. */
+function fullyCovered(cover: unknown): boolean {
+  return !!cover && Number(getComputedStyle(cover as Element).opacity) > 0.99
+}
+
 /** Reads the car, the keys and every body's drawn state, and writes the frame's row. Allocates: call only while on. */
 export function motionSample<T extends { id: number; lookHeld?: boolean; state?: { touches: number } }>(f: MotionSample<T>): void {
   if (!motionRows) return
@@ -971,17 +989,18 @@ export function motionSample<T extends { id: number; lookHeld?: boolean; state?:
   let keys = 0
   for (let i = 0; i < MOTION_KEYS.length; i++) if (f.held(MOTION_KEYS[i])) keys |= 1 << i
   let car: MotionCar | null = null
+  const page = (globalThis as unknown as { document?: { querySelector(s: string): { textContent: string | null } | null } }).document
   const riding = alive?.riding
   if (riding) {
     const drawn = alive!.where(riding)
     if (drawn) {
       const solver = alive!.where(riding, 'solver')
       // (living/readout.ts's dial: what the player reads, not what it was told.)
-      const page = (globalThis as unknown as { document?: { querySelector(s: string): { textContent: string | null } | null } }).document
       const dial = page?.querySelector('.dh-spd')?.textContent
       car = {
         id: riding.id, drawn: drawn.at, front: drawn.front, solver: solver?.at ?? null, solverFront: solver?.front ?? null,
         kmh: alive!.telemetry?.kmh ?? NaN, touches: riding.state?.touches ?? 0,
+        shake: alive!.driveCam?.shakeM, room: alive!.driveCam?.room,
         shownSpeed: dial ? Number(dial) : NaN, shownMph: page?.querySelector('.dh-unit')?.textContent === 'MPH',
       }
     }
@@ -989,15 +1008,17 @@ export function motionSample<T extends { id: number; lookHeld?: boolean; state?:
   motionFrame({
     now: f.now, simDt: f.simDt, drawDt: f.drawDt, worldRate: f.worldRate, paused: f.paused, bodies: motionEngineBodies(),
     eye: f.eye, yaw: Math.atan2(f.forward[0], -f.forward[2]), pitch: Math.asin(Math.max(-1, Math.min(1, f.forward[1]))), tanHalf: f.tanHalf, keys, taaReset: f.taaReset, cutBits: f.cutBits, indoors: f.indoors,
+    covered: fullyCovered(page?.querySelector('#recovery-fade.covered')),
     car, struck: alive?.struck ?? null,
   })
   if (f.husk) {
     motionBodiesBegin()
-    for (const [key, level, , x, y, z] of f.husk.stats().levels) {
-      const dx = x - f.eye[0], dy = y - f.eye[1], dz = z - f.eye[2], far = Math.hypot(dx, dy, dz)
-      motionBody(f.now, key, MOTION_BODY_LOD, level, far > 0 && (dx * f.forward[0] + dy * f.forward[1] + dz * f.forward[2]) / far > MOTION_CENTRAL)
-    }
-    motionBodiesEnd(f.now, MOTION_BODY_LOD)
+    for (const [key, level, , x, y, z] of f.husk.stats().levels) motionBody(f.now, key, MOTION_BODY_LOD, level, x, y, z)
+    motionBodiesEnd(f.now, MOTION_BODY_LOD, (atX, atY, atZ) => {
+      const x = atX - f.eye[0], y = atY - f.eye[1], z = atZ - f.eye[2]
+      const ahead = (x * f.forward[0] + y * f.forward[1] + z * f.forward[2]) * f.tanHalf * MOTION_IN_PICTURE
+      return ahead > 0 && Math.abs(x * f.right[0] + y * f.right[1] + z * f.right[2]) < ahead * f.aspect && Math.abs(x * f.up[0] + y * f.up[1] + z * f.up[2]) < ahead
+    })
   }
   if (alive) {
     motionBodiesBegin()

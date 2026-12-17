@@ -283,7 +283,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
     world: far, made: getMade,
-    ridden: (on) => {
+    ridden: (on, eye) => {
       if (on) {
         const me = getMe()
         walkAfterRide = me.on
@@ -297,7 +297,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         }
       } else if (walkAfterRide) {
         walkAfterRide = false
-        getMe().walk(true)
+        getMe().walk(true, false, eye)
       }
     },
     dropped: (id) => moving.delete(id),
