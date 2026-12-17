@@ -206,7 +206,7 @@ def hang(sheet, hide, answer, wall, name, entry, views, cameras, meta, folder, h
             faces[side] = got
     if not faces:
         return [], None, '; '.join(dict.fromkeys(why))
-    row0 = math.floor(min(q['rows'][0] for q in faces.values()))
+    row0 = max(math.floor(min(q['rows'][0] for q in faces.values())) - 1, 0)        # the world's rows hang from a floored top
     row1 = math.ceil(max(q['rows'][1] for q in faces.values()))
     out0 = min(q['out'][0] for q in faces.values())
     out1 = max(q['out'][1] for q in faces.values())
@@ -224,13 +224,12 @@ def hang(sheet, hide, answer, wall, name, entry, views, cameras, meta, folder, h
     t = (f.p[k + 1] - f.p[k]) / f.length[k]
     n = np.array([-t[1], t[0]])
     point = f.p[k] + (a - f.start[k]) * t
-    top = math.floor(wall.y1 * 10 + 1e-6) / 10
     records = []
     for side, got in faces.items():
         # as far from the board's middle as its foremost corner, and signs.PROUD further
         clear = float(((( xyz[:, [0, 2]] + .5) * CELL - point) @ (side * t)).max()) + CELL / 2 * np.abs(t).sum() + signs.PROUD
         xz = point + side * clear * t + n * sum(got['out']) / 2 * CELL
-        high, low = top - got['rows'][0] * CELL, top - got['rows'][1] * CELL
+        high, low = wall.y1 - got['rows'][0] * CELL, wall.y1 - got['rows'][1] * CELL
         turn = side * t
         place = {'centre': [round(float(q), 3) for q in (xz[0], (high + low) / 2, xz[1])],
                  'turn': round(math.degrees(math.atan2(turn[0], -turn[1])) % 360, 2), 'tilt': 0.,

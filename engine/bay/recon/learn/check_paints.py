@@ -15,6 +15,7 @@ import numpy as np
 import answer_cells as ac
 import block
 import bake
+import blades
 import cells
 import world
 
@@ -38,6 +39,9 @@ def witnesses(front, spec, made, sheets):
         at = ac.unfold(spec, j, survey, kinds)[1]
         want = material[sheet['kind']]
         use = (at >= 0) & (want != 0) & (want != ac.MATERIAL['glass'])
+        if 'blades' in sheet:       # a board square to the wall is painted as itself, not as the wall behind it
+            boards = set(map(tuple, blades.cells_of(sheet['blades'], spec, j)[0].tolist()))
+            use &= ~np.array([tuple(p) in boards for p in survey[at.ravel()].tolist()]).reshape(at.shape)
         use[use] &= ~guess[at[use]] & ((kinds[at[use]] & 15) == want[use])
         yield xyz[at[use]], sheet['colour'][use].astype(float), sheet['kind'][use]
 
@@ -59,7 +63,7 @@ def check(folder, game):
         sheets = {}
         for path in folder.glob(name + '-*.npz'):
             with np.load(path) as z:
-                sheets[int(path.stem.rsplit('-', 1)[1])] = {k: z[k] for k in ('kind', 'colour')}
+                sheets[int(path.stem.rsplit('-', 1)[1])] = {k: z[k] for k in ('kind', 'colour', 'blades') if k in z}
         for xyz, colour, kind in witnesses(front, spec, json.loads((folder / 'solids' / entry['file']).read_text()), sheets):
             rows.append((name, colour, kind))
             ask.append(np.c_[np.full(len(xyz), entry['sort']), xyz - entry['origin']])

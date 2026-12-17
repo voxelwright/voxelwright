@@ -56,7 +56,7 @@ DARK = 75               # a pane, sRGB: print on anything lighter is on a board
 UNLIKE = 38             # and how far from the pane's colour print is
 LOST = .08              # the share of a face's print a matte may miss, more and the face stays a rectangle
 EDGE = 18               # grey levels across three pixels: print, faint print too
-PANES = .6              # the share of the cells round a sign that are glass, from which it is print on a window
+PANES = .6              # past this share of glass in the cells round a sign, it is print on a window
 CRISP = .2              # what there is to see at 1 cm for what there is at 4 cm: below this a picture is a smear
 KEPT = .95              # the share of a seated face that has its board and nothing in front; the rim all of it
 WHOLE = .7              # the share of a face that has to be left of it: less is not the sign
@@ -380,6 +380,16 @@ def beside(kind, box):
     return kind[ring & (kind != SIGN)]
 
 
+def panes(answer, box):
+    """The colour of the panes round a box of cells, linear, or None where there is hardly any."""
+    t, l, b, r = box
+    ring = np.zeros(answer['kind'].shape, bool)
+    ring[max(t - 3, 0):b + 3, max(l - 3, 0):r + 3] = True
+    ring[t:b, l:r] = False
+    ring &= answer['kind'] == GLASS
+    return np.median(answer['colour'][ring].astype(float), 0) if ring.sum() >= 4 else None
+
+
 def joined(rows):
     """Areas of one face that stand in one row with a crack between them are one sign: a post in front of it, or a bad seam."""
     rows = list(rows)
@@ -509,7 +519,7 @@ def face_of(sheet, hide, box, area, out):
     ring = beside(sheet['kinds'], area)
     glass = (ring == GLASS).mean() if len(ring) else 0
     # on a window only the print is the sign's, where it can be had whole
-    pane = only_print(wide, (y0, x0, y1, x1)) if glass >= PANES and letters(img) is None else None
+    pane = only_print(wide, (y0, x0, y1, x1)) if glass > PANES and letters(img) is None else None
     alpha = None
     if isinstance(pane, tuple):
         alpha, (y0, x0, y1, x1) = pane
@@ -576,15 +586,19 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
         if printed(img) < PRINTED:
             refused.append({'wall': f'{name}-{mass}', 'cells': [t, l, b, r], 'why': 'next to nothing is printed on it'})
             continue
-        window = got['glass'] >= PANES          # no board on a window: it would frame the print in a colour of its own
-        pane = got['alpha'] if got['alpha'] is not None else letters(got['img']) if window else None
+        window = got['glass'] > PANES           # a board there takes the pane's colour: its own would frame the print
+        pane = got['alpha']
+        if pane is None and window:
+            pane = letters(got['img'])
         on_glass = pane is not None
+        bare = on_glass and got['alpha'] is None            # light letters straight on glass need no board at all
         ident = f'{name}-{mass}-{t}-{l}'.lower()
         n_ = np.abs(wall.n[face]).sum()
-        if on_glass:
+        if bare:
             fill(answer, mine)
             part = answer['out'][box[0]:box[2], box[1]:box[3]][answer['kind'][box[0]:box[2], box[1]:box[3]] == GLASS]
             out = int(part.max()) if len(part) else int(round(got['out'] * 10))
+        if on_glass:
             solid = np.round(pane * 255).astype(np.uint8)
             core = (pane > .8).astype(np.uint8)
             from scipy.ndimage import distance_transform_edt
@@ -594,14 +608,13 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
             file = f'{ident}.png'
             cv2.imwrite(str(folder / file), np.dstack([img[..., ::-1], solid]))
         else:
-            fill(answer, mine)
-            if window:
-                out = int(answer['out'][box[0]:box[2], box[1]:box[3]].max())
-            else:
-                out = int(round(got['out'] * 10))
-                board(answer, box, out, paint)
             file = f'{ident}.jpg'
             cv2.imwrite(str(folder / file), img[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 93])
+        if not bare:
+            out = int(round(got['out'] * 10))
+            colour = panes(answer, box) if window else None
+            fill(answer, mine)
+            board(answer, box, out, paint if colour is None else colour)
         taken[box[0]:box[2], box[1]:box[3]] = True
         face_ = face_at(wall, (y0, y1, a0, a1), face, out * CELL + CELL / 2 * n_ + PROUD)
         seen = [views[v] for v in got['views']]
@@ -612,7 +625,7 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
             evidence.append({'image': i, 'taken': meta[i]['captured_at'], 'corners': np.round(cam.pixel(placements.corners(face_)), 1).tolist()})
         hung.append({'id': ident, 'kind': 'name', 'mount': 'facade', 'host': host, 'face': face_, 'frame': {'border': 0., 'deep': 0., 'posts': []},
                      'light': 'none', 'source': 'seen', 'evidence': evidence, 'error_cm': round(float(got['error']), 1), 'state': 'standing',
-                     'picture': file, **({'cut': True} if on_glass else {}), **({'pane': True} if window else {}),
+                     'picture': file, **({'cut': True} if on_glass else {}),
                      'wall': f'{name}-{mass}', 'cells': list(box), 'area': [t, l, b, r], 'out': out, 'out_by': got['by'],
                      'agree': round(got['same'], 2), 'edges': got['sure'], 'crisp': round(got['crisp'], 2), 'hidden': round(float(got['hidden']), 2)})
     boards = []

@@ -789,9 +789,9 @@ $P learn/check_names.py NEW_FOLDER NEW_FOLDER/game SHEETS MASKS    # in the pack
   view is a smear, only one view shows it, next to nothing is printed on it, it stands on the party wall (the neighbour's sign seen past the corner), or
   what the views agree on stands more than 25 cm off the wall.
 - **No letters are read or made up.** A face is only what its views show, with the light evened. A pole, a wire or a person is in another place in every view and drops out.
-- **On a window there is no board.** Where 60% of the cells round a sign are glass, a board would frame the print in a colour of its own, so the pane
-  stays and the face hangs before it. Light letters are cut out (`letters`), and other print on a dark pane too (`only_print`) where none of it
-  would be left behind. Otherwise the face stays the rectangle its edges gave.
+- **On a window.** Light letters straight on glass are cut out (`letters`) and need no board: the pane stays and they hang before it. Any other
+  face where 60% of the cells round it are glass gets its board in the pane's colour, so no second colour frames the print, and a dark pane's print
+  is cut out (`only_print`) where none of it would be left behind. Otherwise the face stays the rectangle its edges gave.
 - **A face ends where its board does.** After the cells are built, `signs.seat` tries each face against them every 2.5 cm. The line along its worst
   side goes, until no edge and hardly anything inside is off its board or has cells before it: the pavement takes a board's foot, a neighbour or a
   sloping roof an end column. A face that would keep less than 70% is refused.
@@ -802,8 +802,9 @@ $P learn/check_names.py NEW_FOLDER NEW_FOLDER/game SHEETS MASKS    # in the pack
 - **Pictures are private.** They are photographs (Mapillary, CC BY-SA). They stay in `~/.village`, `~/.cache` and private builds, and `evidence` keeps the credit.
   Reserved photographs cannot get in: `street.read` refuses a sheet that holds one, and the list is looked through again before it is written.
 
-On Valencia 20th to 21st (December 17, 2026) 34 faces hang, two of them letters on glass, five of them cut back to their boards, and the check
-passes. One of them shows things in a window, not a sign: the views agree on it, so nothing here can tell.
+On Valencia 20th to 21st (December 17, 2026) 30 faces hang: 23 on the walls, three of them letters on glass, and seven on five signs square to the
+wall. Six are cut back to their boards, two are refused for it (one is a house number whose board an entrance leaf takes), and the check passes.
+A flat face on a window still shows a ring of its board round it.
 
 **Signs square to the wall** (`learn/blades.py`) are what one reads walking along the pavement, and most lie in no sign area of the net. A wall sheet
 smears them. A point d out of the wall lies d × ray_along / ray_out further along the sheet, so the views of one side of the street are laid on the
@@ -820,7 +821,7 @@ $P learn/blades.py SHEETS MASKS NEW_FOLDER                 # the proposals, NEW_
 
 **What nobody can read is held by name.** No measure tried told a smear from a name: the views of two smears agree at .68 and .95 and their
 crispness is .57 and .56, above that of good names (.31 to .5). The same review file holds them (`hold`: wall, cells, why), with a view into a window,
-a notice with contact details, and two names whose print runs past what one flat face can show.
+a notice with contact details, two too small to read and three names whose print runs past what one flat face can show.
 
 Not done: an awning's edge has no plane of its own here. A face ends where the wall turns, so a board that goes round a corner loses its end.
 

@@ -105,7 +105,7 @@ def likeness_square(record, picture, wall, sheet, hide, view):
     x, y, z = face['centre']
     out, (wide, tall) = float((np.array([x, z]) - wall.p[f]) @ wall.n[f]) / CELL, (q / CELL for q in face['size'])
     mid = out if side < 0 else blades.DEEP - out
-    top = (np.floor(wall.y1 * 10 + 1e-6) / 10 - y) / CELL - tall / 2
+    top = (wall.y1 - y) / CELL - tall / 2
     room, box = 2, (top, mid - wide / 2, top + tall, mid + wide / 2)
     img, clear = blades.plane(sheet, hide, view, (box[0] - room, box[1] - room, box[2] + room, box[3] + room), at, side, signs.FINE)
     k = signs.PX * signs.FINE
@@ -167,7 +167,7 @@ def check(answers, game, sheets, masks):
             if hidden.mean() > 1 - OPEN:
                 why.append(f'cells stand in front of {hidden.mean():.0%} of it')
             t, l, b, r = n['cells']
-            if not n.get('cut') and not n.get('pane') and 'blade' not in n and any(len(np.unique(answer[k][t:b, l:r].reshape(-1, *answer[k].shape[2:]), axis=0)) != 1 for k in answer):
+            if not n.get('cut') and 'blade' not in n and any(len(np.unique(answer[k][t:b, l:r].reshape(-1, *answer[k].shape[2:]), axis=0)) != 1 for k in answer):
                 why.append('its board is not one flat board of one colour')
             same = (likeness_square if 'blade' in n else likeness)(n, shown(folder / n['picture']), wall, sheet, hide, views.index(n['evidence'][0]['image']))
             if same < AGREE:
