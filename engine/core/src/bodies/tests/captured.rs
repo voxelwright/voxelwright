@@ -59,16 +59,26 @@ fn replay(run: &Run, tiles: &std::path::Path) -> Vec<Tick> {
     }
     ffi::bodies_set_env(1, 0.0, 0.0);
     let mut ticks = Vec::new();
-    for [x, y, z, radius] in run.hits {
-        ffi::world_set_focus(x, z);
-        assert!(ffi::bodies_blast(x, y, z, radius, -1, 1) > 0);
-        for _ in 0..90 {
+    let mut advance = |steps: usize| {
+        for _ in 0..steps {
             stages::take();
             let from = std::time::Instant::now();
             ffi::bodies_advance(1.0 / 30.0);
             ticks.push(Tick { ms: from.elapsed().as_secs_f64() * 1e3, told: stats::told(), stages: stages::take() });
         }
+    };
+    for [x, y, z, radius] in run.hits {
+        ffi::world_set_focus(x, z);
+        assert!(ffi::bodies_blast(x, y, z, radius, -1, 1) > 0);
+        if radius == 12 {
+            // As the mover asks after a rocket in paged mode.
+            let [x, y, z] = [x, y, z].map(|v| (v.div_euclid(4) - 5) * 4);
+            if ffi::bodies_structural_brick_check(x, y, z, 10, 10, 10) > 0 { ffi::bodies_flush(); }
+        }
+        advance(90);
     }
+    // What fell goes on breaking what it lands on.
+    advance(600);
     ticks
 }
 

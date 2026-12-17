@@ -910,9 +910,10 @@ impl Bodies {
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
-        // Small impact boxes (`crush()` `[20,32,20]`, `[28,48,28]`, `[48,96,48]`, `<= 250_000` cells) run
-        // synchronously ONLY when they do not overlap any queued `SupportJob`: purely deterministic geometry
-        // (never gated on LRU `Ground::kept` cache state), and never jumping ahead of a queued blast job (#259).
+        // Small impact boxes (`crush()` `[20,32,20]`, `[28,48,28]`) run synchronously ONLY when they do not overlap any
+        // queued `SupportJob`: purely deterministic geometry (never gated on LRU `Ground::kept` cache state), and never
+        // jumping ahead of a queued blast job (#259). A `[48,96,48]` one reaches a dozen sectors, which were built in
+        // the step that struck (#1924): it waits its turn like a blast's, while the queue has room for a blast besides.
         let vol = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
         let overlaps_queued = self.support_jobs.iter().any(|j| {
             let jl = j.low();
@@ -922,7 +923,8 @@ impl Bodies {
                 && low[1] < jh[1] && jl[1] < hi[1]
                 && low[2] < jh[2] && jl[2] < hi[2]
         });
-        if vol <= 250_000 && !overlaps_queued {
+        let at_once = vol <= AT_ONCE_CELLS || (vol <= CRUSH_CELLS && self.support_jobs.len() + 2 > self.support_job_limit());
+        if at_once && !overlaps_queued {
             return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }
         self.wake_in_cells(low, hi, 2);

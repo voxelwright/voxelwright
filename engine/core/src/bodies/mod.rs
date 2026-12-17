@@ -73,6 +73,10 @@ const QUEUE_TICK: f32 = 1.0 / 60.0;
 const QUEUE_SLICES: u32 = 2;
 /// The most queued time carried from call to call, seconds: past this, what is owed is let go.
 const QUEUE_BACKLOG: f32 = 0.5;
+/// A support box of up to this many cells is judged at once (a car's dent); one of up to `CRUSH_CELLS` (a wall's fall)
+/// only when the queue is nearly full. The difference is the sectors they reach: one to eight, or a dozen.
+const AT_ONCE_CELLS: usize = 40_000;
+const CRUSH_CELLS: usize = 250_000;
 /// How a blow to a rolling vehicle's chassis is judged (`judge`, #704). Its measure is the speed the vehicle closed
 /// on what it met, along that thing's face (cells a second), never more than the speed it lost: a wall grazed at 10
 /// degrees and 60 km/h (167 cells a second) is met at 29, the part of the speed that goes into it, not 167. Each

@@ -156,7 +156,9 @@ impl Bodies {
         let _stage = crate::bodies::stats::stages::stage("far: gather and ask");
         // On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
         // dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
-        if self.tier == Tier::Phone && !self.support_jobs.is_empty() {
+        // A crush's small box is no bigger than one judged at once inside the step, and they come three a second while
+        // a building falls: waiting for those too, `far` would never run (#1924).
+        if self.tier == Tier::Phone && self.support_jobs.iter().any(|j| j.size().iter().product::<usize>() > CRUSH_CELLS) {
             return 0;
         }
         let Some(k) = self.far.iter().position(|f| f.wait <= 0.0) else {
