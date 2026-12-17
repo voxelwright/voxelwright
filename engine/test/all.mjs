@@ -585,7 +585,7 @@ if (has('changed')) {
 // (A played session: a full or `--changed` run does not take the GPU for it.)
 if (!only) {
   const held = checks.filter((c) => c[5]?.byName)
-  if (held.length) console.log(`run by name (--only): ${held.map((c) => `${c[0]} (${c[5].byName})`).join('; ')}`)
+  if (held.length) console.error(`run by name (--only): ${held.map((c) => `${c[0]} (${c[5].byName})`).join('; ')}`)
   checks = checks.filter((c) => !c[5]?.byName)
 }
 if (has('no-draw')) {
