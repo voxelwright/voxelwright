@@ -2022,3 +2022,6 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
     }
 }
 
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use sync::{Overload, overloads};

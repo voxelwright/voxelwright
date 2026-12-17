@@ -17,7 +17,7 @@ pub fn loose(r: &Region) -> Vec<bool> {
         let mut out = vec![false; r.cells.len()];
         let mut full = false;
         SUPPORT_SCRATCH.with_borrow_mut(|s| {
-            let (active_ny, any_loose) = loose_bits_pruned(r, s);
+            let (active_ny, any_loose) = loose_bits_pruned(r, s, #[cfg(not(target_arch = "wasm32"))] None);
             full = active_ny == FULL;
             if any_loose {
                 let loose_bits = &s.loose_bits[..active_ny * layer_words];
@@ -57,7 +57,7 @@ pub fn loose(r: &Region) -> Vec<bool> {
 /// What `loose_bits_pruned` answers when the region is to be asked of the full solver (`loose_inner`) instead.
 const FULL: usize = usize::MAX;
 
-pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, bool) {
+pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch, #[cfg(not(target_arch = "wasm32"))] mut report: Option<&mut Vec<Overload>>) -> (usize, bool) {
     let [nx, ny, nz] = r.size;
     let layer = nx * nz;
     let active_ny = active_layers(r);
@@ -442,10 +442,10 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, b
                     let below = cells[fi - layer];
                     if running_load > bears(material(below)) {
                         tear_y = Some(y);
+                        #[cfg(not(target_arch = "wasm32"))] record(&mut report, fi, fi - layer, running_load);
                     }
                 } else if in_v {
                     if let Some(ty) = tear_y {
-                        any_loose = true;
                         for cy in ty..=run_top {
                             loose_bits[cy * layer_words + z * words_x + wx] |= bit;
                             if x >= sx0 && x < sx1 && cy >= sy0 && cy < sy1 && z >= sz0 && z < sz1 {
@@ -455,13 +455,13 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, b
                                 }
                             }
                         }
+                        any_loose = true;
                     }
                     in_v = false;
                 }
             }
         }
     }
-
     // Forward-order tear check across reached N cells.
     for &raw in order.iter() {
         let (x, y, z) = unpack_xyz(raw);
@@ -479,9 +479,9 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch) -> (usize, b
             sub_out[si] = 1;
             loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
             any_loose = true;
+            #[cfg(not(target_arch = "wasm32"))] if over { record(&mut report, fi, fh, load[si]); }
         }
     }
-
     // Unreached N cells are loose too.
     let nwx_lo = nx0 >> 6;
     let nwx_hi = (nx1 - 1) >> 6;
@@ -1606,7 +1606,7 @@ fn release_bits_fast(r: &mut Region, shove: Option<([i32; 3], i32)>) -> (Vec<Loo
 
     let mut full = false;
     let pieces: Vec<Vec<u32>> = SUPPORT_SCRATCH.with_borrow_mut(|s| {
-        let (active_ny, mut any_loose) = loose_bits_pruned(r, s);
+        let (active_ny, mut any_loose) = loose_bits_pruned(r, s, #[cfg(not(target_arch = "wasm32"))] None);
         full = active_ny == FULL;
         if active_ny == 0 || full {
             return Vec::new();
@@ -2043,3 +2043,58 @@ pub fn adrift(r: &Region, at: [i32; 3], radius: i32, is_loose: &mut [bool]) {
     });
 }
 
+
+/// One failed join in the native baker's fine grid. Indices are relative to the region.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+pub struct Overload {
+    pub cell: usize,
+    pub holder: usize,
+    pub load: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn record(report: &mut Option<&mut Vec<Overload>>, cell: usize, holder: usize, load: u32) {
+    if let Some(out) = report {
+        out.push(Overload { cell, holder, load });
+    }
+}
+
+/// Load diagnostics for the pruned solver only. A missing path has no join
+/// to report. Always check the finished region with `loose`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn overloads(r: &Region) -> Option<Vec<Overload>> {
+    if AGAIN != 0 || r.size[0] > 1024 || r.size[1] > 4096 || r.size[2] > 1024 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let (height, _) = SUPPORT_SCRATCH.with_borrow_mut(|s| loose_bits_pruned(r, s, Some(&mut out)));
+    (height != FULL).then_some(out)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn reports_only_the_overloaded_join_and_leaves_support_unchanged() {
+    let mut r = Region::new([0; 3], [5, 210, 4]);
+    for y in 0..205 {
+        let i = r.at(2, y, 1);
+        r.cells[i] = GLASS.into();
+    }
+    let post = r.at(1, 0, 1);
+    r.cells[post] = EARTH.into();
+    let first = r.at(2, 0, 1);
+    r.cells[first] = 0;
+    let anchor = r.at(1, 1, 1);
+    r.cells[anchor] = GLASS.into();
+    let next = r.at(2, 1, 1);
+    let before = loose(&r);
+    assert!(before[next]);
+    let breaks = overloads(&r).unwrap();
+    assert_eq!(breaks.len(), 1);
+    let b = breaks[0];
+    assert_eq!((b.cell, b.holder, b.load), (next, anchor, 204));
+    assert_eq!(before, loose(&r));
+    r.cells[anchor] = STEEL.into();
+    assert!(overloads(&r).unwrap().is_empty());
+    assert!(!loose(&r).contains(&true));
+}
