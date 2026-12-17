@@ -1,9 +1,11 @@
 """Check each packed shop foot and walk up to the doors predicted in the answers.
-Usage: python check_ground.py ANSWERS PRIVATE_GAME [ORIGINAL_DIST] [--feet]
+Usage: python check_ground.py ANSWERS PRIVATE_GAME [ORIGINAL_DIST] [--feet] [--survey] [--raised ID-MASS]
 
-It also lists where the drawn ground buries a front: more than a glass door's 40 cm solid foot and one 20 cm step over
-the lowest cell the front has there, along a door's width. `--feet` makes that a failure.
+It also lists where the drawn ground buries a front: at least a glass door's 40 cm solid foot and one 20 cm step over
+the lowest cell the front has there, along a door's width. `--feet` rejects this and gaps over 20 cm.
+--survey requires a walk to a complete installed leaf for every ground survey door, even when the net missed it.
 """
+import argparse
 import json
 from pathlib import Path
 import subprocess
@@ -102,6 +104,45 @@ def clearance(area):
     return float(step), int(blocked), int(not present.all()), int(unpaved)
 
 
+def through(area):
+    """Walk up to the closed door, then check both courses of its sill.
+    Use the installed paving and collision height on BOTH sides of the face."""
+    step, blocked, missing, unpaved = clearance(area[:, 1:])
+    for i in (0, 1):
+        leaf, outside = area[:, i], area[:, i+1]
+        joinery = np.isin(leaf[:, 5:] & 15, [10, 11])
+        missing |= int(np.any(joinery.sum(1) < 18))
+        unpaved |= int(np.any((leaf[:, 2] != 1) | (leaf[:, 3] != leaf[:, 4])))
+        sill = leaf[:, 0] + joinery.argmax(1)
+        present = joinery.any(1)
+        if present.any():
+            step = max(step, float(np.abs(sill - outside[:, 0])[present].max() * 10),
+                       float(np.abs(4 * sill - outside[:, 1])[present].max() * 2.5))
+    return step, blocked, missing, unpaved
+
+
+def surveyed(survey, points):
+    """Match distinct predicted thresholds inside surveyed door spans.
+    Only horizontal position comes from the survey. Never take its height."""
+    origin, along, normal = pavement.frame(survey)
+    line = np.asarray(survey['front']) @ np.stack([along, normal]) + origin
+    remaining = np.ones(len(points), bool)
+    for m in survey['marks']:
+        if m['kind'] != 'door':
+            continue
+        p, q = line[m['face']:m['face']+2]
+        direction = (q - p) / np.linalg.norm(q - p)
+        left, right = m['a']
+        at = (np.asarray(points).reshape(-1, 2) / 10 - p) @ direction
+        valid = np.flatnonzero(remaining & (at >= left) & (at <= right))
+        if not len(valid):
+            yield None
+        else:
+            i = valid[np.argmin(abs(at[valid] - (left + right) / 2))]
+            remaining[i] = False
+            yield i
+
+
 def faces(front, answer):
     """One point every 10 cm, 15 cm before each street face of the ground floor: the point, the way out of the face,
     the sheet's column and the height of the column's lowest cell of this building. Columns with none are left out."""
@@ -152,12 +193,21 @@ def seen(points, normals, returns):
     return heights
 
 
+def floating(key, wall, drawn):
+    """A single unsupported step matters, even if it is narrower than a door."""
+    gap = wall[3] - drawn
+    high = gap > .2 + 1e-9
+    if high.any():
+        print(f'floating {key} {high.sum()} columns (most {gap.max():.2f} m)')
+    return int(high.sum())
+
+
 def feet(key, wall, drawn, lidar):
     """Print every buried stretch and what the lidar saw there. `lidar`: (ground returns, all returns).
     Heights are NAVD88 metres."""
     points, normals, columns, foot = wall
     over = drawn - foot
-    found = stretches(over > BURIED, columns)
+    found = stretches(over >= BURIED - 1e-9, columns)
     if not found:
         return 0
     ground = seen(points, normals, lidar[0])
@@ -208,25 +258,61 @@ def check_tiles(original, private):
             raise ValueError(f'{key}: changed road, kerb or flags')
 
 
-def measure(answers, game, original=None, strict=False):
+def raised_paths(front, mass, answer, dist):
+    """A photographed entrance may stand on a higher mass behind a yard.
+    Start on the sidewalk where the full width fits before the kerb."""
+    o, a, n, along, edge, _ = pavement.profile(front, dist)
+    upper = dict(front, masses=[front['masses'][mass]])
+    for point, normal, _, reach in pavement.entrances(upper, answer):
+        delta = point / 10 - o
+        sidewalk = np.interp(delta @ a, along, edge)
+        distance = (sidewalk - delta @ n) / (normal @ n)
+        path = pavement.passage(point, normal, max(reach, distance * 10))
+        surface = pavement.probe(dist, path.reshape(-1, 2))[:, 0].reshape(path.shape[:2])
+        # At a diagonal the six tracks can meet the road at different cells.
+        # Trim only the kerb end. Keep every hole on the way to the leaf.
+        usable = np.flatnonzero((surface == 1).all(0))
+        if not len(usable) or usable[-1] < 7:
+            raise ValueError('no sidewalk for the raised entrance')
+        yield path[:, :usable[-1]+1]
+
+
+def measure(answers, game, original=None, strict=False, survey=False, raised=()):
     if original:
         check_tiles(original, game / 'dist')
     plans, requests, walls = [], [], []
+    pending = set(raised)
     for entry in json.loads((game / 'audit.json').read_text()):
         front = json.loads((world.ROOT / 'fronts' / entry['file']).read_text())
         key = front['id']
         first = next(i for i, m in enumerate(front['masses']) if not m.get('slab'))
         with np.load(answers / f'{key}-{first}.npz') as answer:
-            paths = [pavement.passage(p, n, reach)[:, 1:] for p, n, _, reach in pavement.entrances(front, answer)]
+            doors = list(pavement.entrances(front, answer))
+            paths = [pavement.passage(p, n, reach) for p, n, _, reach in doors]
+            targets = []
+            if survey:
+                record = json.loads((world.ROOT / 'ground' / f'{key}.json').read_text())
+                targets = list(surveyed(record, [p for p, *_ in doors]))
             xz, foot, threshold, trimmed = contacts(front, entry, game, answer['kind'])
             wall = faces(front, answer['kind'])
+        for name in sorted(pending):
+            fid, mass = name.rsplit('-', 1)
+            if fid == key:
+                with np.load(answers / f'{name}.npz') as higher:
+                    extra = list(raised_paths(front, int(mass), higher, game / 'dist'))
+                if not extra:
+                    raise ValueError(f'{name}: no raised entrance found')
+                paths.extend(extra)
+                pending.remove(name)
         walls.append((key, wall, len(requests)))
         requests.extend([int(x), int(z), 1] for x, z in cells.index(wall[0]))
         start = len(requests)
         requests.extend([int(x), int(z), 1] for x, z in xz)
         for path in paths:
             requests.extend([int(x), int(z), 20] for x, z in path.reshape(-1, 2))
-        plans.append((key, start, foot, threshold, trimmed, paths))
+        plans.append((key, start, foot, threshold, trimmed, paths, targets))
+    if pending:
+        raise ValueError(f'no such front in the build: {sorted(pending)}')
     if not plans:
         raise ValueError('no audited fronts')
     script = Path(__file__).with_name('learn') / 'pavement.mjs'
@@ -234,19 +320,20 @@ def measure(answers, game, original=None, strict=False):
     columns = json.loads(raw)
     failed = 0
     print('front samples trim open gap_cm missing doors step_cm blocked missing_leaf unpaved per_door_cm')
-    for key, start, foot, threshold, trimmed, paths in plans:
+    for key, start, foot, threshold, trimmed, paths, targets in plans:
         stop = start + len(foot)
         free, ramp, surface, kind, ground, base = np.array(columns[start:stop]).T
         foot[threshold] = free[threshold]
         missing = ((ground != kind) | (surface != 1) | ((base == 0) != threshold) | (foot == 100000)).sum()
         gap = np.max(np.abs(foot * 4 - ramp), initial=0) * 2.5
-        steps = []
+        steps, passed = [], []
         step = blocked = absent = unpaved = 0
         for path in paths:
             end = stop + path.size // 2
             area = np.array(columns[stop:end]).reshape(*path.shape[:2], -1)
             stop = end
-            rise, obstructed, lost, bad_walk = clearance(area)
+            rise, obstructed, lost, bad_walk = through(area) if survey else clearance(area[:, 1:])
+            passed.append(rise <= 20 and not (obstructed or lost or bad_walk))
             steps.append(('?' if lost else f'{rise:g}') + ('!' if obstructed else '') + ('~' if bad_walk else ''))
             step = max(step, rise)
             blocked += obstructed
@@ -255,6 +342,10 @@ def measure(answers, game, original=None, strict=False):
         print(key, len(foot), trimmed, threshold.sum(), gap, missing, len(paths), step, blocked, absent, unpaved,
               ','.join(steps) or '-', flush=True)
         failed += int(gap > 5 or missing or step > 20 or blocked or absent or unpaved)
+        if survey:
+            hits = sum(i is not None and passed[i] for i in targets)
+            print(key, 'survey doors', hits, 'of', len(targets), [steps[i] if i is not None else 'missing' for i in targets])
+            failed += int(hits != len(targets))
     points, code = world.lidar()
     lidar = points[code == 2], points[code != 7]
     buried = 0
@@ -262,10 +353,18 @@ def measure(answers, game, original=None, strict=False):
         # The quarter-cell height the engine draws, put back over the sea the city's heights leave out.
         drawn = np.array([columns[start + i][1] for i in range(len(wall[0]))]) / 40 + bake.SEA
         buried += feet(key, wall, drawn, lidar)
+        if strict:
+            failed += int(floating(key, wall, drawn) > 0)
     print(f'buried stretches: {buried}', flush=True)
     return failed + (buried if strict else 0)
 
 
 if __name__ == '__main__':
-    args = [Path(a) for a in sys.argv[1:] if a != '--feet']
-    sys.exit(bool(measure(*args, strict='--feet' in sys.argv)))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('answers', type=Path)
+    parser.add_argument('game', type=Path)
+    parser.add_argument('original', nargs='?', type=Path)
+    parser.add_argument('--feet', action='store_true', dest='strict')
+    parser.add_argument('--survey', action='store_true')
+    parser.add_argument('--raised', action='append', default=[], metavar='ID-MASS')
+    sys.exit(bool(measure(**vars(parser.parse_args()))))

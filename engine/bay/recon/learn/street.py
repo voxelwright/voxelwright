@@ -118,6 +118,8 @@ def shape(path):
         own = (z['things'], z['sure']) if 'things' in z else None
         if 'chance' in z:
             net['chance'] = z['chance']
+        if 'foot_rows' in z:
+            net.update({k: z[k] for k in ('foot_rows', 'foot', 'foot_source')})
 
     def drawn(cells):
         cells = {k: cells[k] for k in ('kind', 'out', 'colour')}
@@ -179,8 +181,16 @@ def paint(paths, jobs, cache, out, reserved):
         metal.front(survey(paths[0]), [int(p.stem.rsplit('-', 1)[1]) for p in paths], seen, nets, results)
     if paths[0].stem.endswith('-0') and np.any(nets[0]['kind'][-gates.ROWS:] == shop.METAL):
         gates.fit(survey(paths[0])['masses'][0], nets[0], results[0], *ground)
-    for path, result, (a, owner), neutral in zip(paths, results, answers, neutrals):
+    for path, result, (a, owner), neutral, net in zip(paths, results, answers, neutrals, nets):
         check_neutrals(path.stem, result, owner, a['kind'], neutral)
+        if 'foot_rows' in net:
+            # Shape fitting and blind infill can both paint back over the cut.
+            result.update({k: net[k] for k in ('foot_rows', 'foot', 'foot_source')})
+            below = np.arange(len(result['kind']))[::-1, None] < net['foot_rows']
+            result['kind'][below] = sheets.KINDS.index('not the building')
+            result['guessed'][below] = True
+            if 'display' in result:
+                result['display'][below] = 0
         np.savez_compressed(out / path.name, **result)
 
 

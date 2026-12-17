@@ -182,6 +182,30 @@ class Street(unittest.TestCase):
         self.assertEqual(clear.sum(), 1)
         self.assertTrue(clear[0, 0])
 
+    def test_foot_survives_infill_on_its_own_mass(self):
+        paths = [self.path, self.root / 'T-1.npz']
+        jobs = {}
+        cache, out = self.root / 'cache', self.root / 'out'
+        cache.mkdir()
+        out.mkdir()
+        for i, path in enumerate(paths):
+            info = {} if i else dict(foot_rows=np.full(20, 2), foot=np.full(20, .2),
+                                     foot_source=np.full(20, 'lidar'))
+            np.savez(path, kind=np.full((12, 20), ac.K['wall'], np.uint8),
+                     out=np.zeros((12, 20), np.int8), colour=np.full((12, 20, 3), .3, np.float16), **info)
+            jobs[path] = Future()
+            jobs[path].set_result(street.shape(path))
+            path.with_suffix('.views').write_text('12 13')
+            np.savez(path, rgb=self.rgb, seen=self.seen, ray=self.ray)
+        with patch.object(street, 'segment', return_value=lambda p: p[..., 0] == 0):
+            street.paint(paths, jobs, cache, out, set())
+        with np.load(out / paths[0].name) as a, np.load(out / paths[1].name) as b:
+            self.assertTrue((a['kind'][-2:] == ac.K['not the building']).all())
+            self.assertTrue((a['foot_source'] == 'lidar').all())
+            self.assertTrue(a['guessed'][-2:].all())
+            self.assertNotIn('foot_rows', b)
+            self.assertTrue((b['kind'] == ac.K['wall']).all())
+
     def test_paint_and_guesses_reach_the_solid(self):
         cells, out, cache = self.root / 'cells', self.root / 'out', self.root / 'masks'
         cache.mkdir()

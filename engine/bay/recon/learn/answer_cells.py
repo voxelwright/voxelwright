@@ -155,6 +155,10 @@ def surface(m, answer, plain, own=None):
     if 'top' in m:
         top = np.interp((np.arange(w) + .5) / 10, *np.transpose(m['top']))
         inside = m['y'][1] - (np.arange(h)[:, None] + .5) / 10 < top
+    if 'foot_rows' in answer:
+        # Leave the backing plain under a measured foot. A nearby pane,
+        # recess or painted wall cannot supply its buried foundation.
+        inside &= np.arange(h)[::-1, None] >= answer['foot_rows']
     missing = (kind == K['unknown']) | (kind == K['not the building'])
     fill = missing & inside
     stats = {name: int((fill & (kind == K[name])).sum()) for name in ('unknown', 'not the building')}

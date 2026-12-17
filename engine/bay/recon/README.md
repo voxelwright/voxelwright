@@ -50,6 +50,8 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_groundfloor.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_check_ground.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_wallfoot.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
@@ -629,10 +631,11 @@ the pavement and the first cell of air. For each door from the answer it checks 
 (limit 20 cm) and sweeps a 60 cm square, 1.8 m high, through the installed game cells. The step list uses
 `?` for an incomplete leaf, `!` for an obstruction, `~` for a broken walk and `-` for no eligible door.
 
-It also lists the stretches where the drawn ground buries a front: more than 60 cm over the lowest cell the front has
+It also lists the stretches where the drawn ground buries a front: at least 60 cm over the lowest cell the front has
 in a column, along at least 60 cm of wall. Past a glass door's 40 cm solid foot and one 20 cm step the glass is under
 the ground. A front that climbs with its street is not listed. The list is a report, so `street.py` still passes;
-`check_ground.py ... --feet` makes a stretch fail. Valencia has 12: seven of 75 cm and more, and five within 6 cm
+`check_ground.py ... --feet` rejects such a stretch and any column floating over 20 cm above the pavement.
+The original Valencia report found 12: seven of 75 cm and more, and five within 6 cm
 of the bound. By the lidar:
 
 - The rule at fault is the survey's `ground` (`fronts.py`): one height per front, the 10th percentile of the returns
@@ -640,13 +643,49 @@ of the bound. By the lidar:
   building stands on a raised yard it is far under: at E09 by 1.4 m, and the city's ground agrees with the lidar
   within 30 cm. Most of that 2.3 m ground floor is under the yard, and what the photographs show low on it may stand
   in front of the wall.
-- Under a porch or deck (E07, the end of E05) the lidar saw no ground, so nothing checks the city's ground there.
-- At the end of E04 the drawn ground stands over the lidar ground.
+- At E07 and the end of E05 the lidar saw no ground along most of the buried stretch. The E07 photographs
+  show stairs on the left up to the landing and a garage in front of the bay.
+- At E04 columns 92 through 103 the city before paving is already a median 56 cm above the lidar.
+  Changing the surface to pavement adds a median 11 cm. The installed excess is a median 68 cm.
 - Some short stretches at a front's end may be the neighbour's yard or stairs, and are marked so.
 - The city's ground stands about 22 cm over the lidar's on most fronts. That is the city bake's.
 
-The sheets the model reads are anchored at the survey's `ground`, so curing it means taking each front's foot from
-the lidar at its wall and making the sheets again. That is not built.
+**A foot per wall column** (experiment, December 17, 2026). Keep the original build. In a separate folder, recut
+the bottom sheets from their original pixels. Each street column takes the median of at least two ground returns
+within 80 cm in front and 50 cm either side. Where there are too few, take the drawn height only on installed
+pavement with a matching ground cell. The arrays `foot` (NAVD88 metres), `foot_source` (lidar, pavement or unknown)
+and `foot_rows` (whole cells removed) travel with the sheet and answer. Unknown columns keep their old input with
+a NaN height. A foot outside the old sheet needs fresh pixels and stops the cut.
+
+```sh
+python learn/wallfoot.py cut SHEETS BEFORE/game CUT ID ...
+# On the reader machine, one folder per original fold, with that fold's saved basis and weights.
+python learn/train.py read WEIGHTS STORE CUT READ.npz
+python learn/wallfoot.py restore CUT READ.npz CELLS
+# Put unchanged upper answers in CELLS. Use the original wall coordinates for paint and lettering.
+python learn/street.py CELLS SHEETS AFTER --masks CACHE --dist FAST_DIST --no-page
+python check_ground.py AFTER AFTER/game FAST_DIST --survey --feet --raised E09-1
+```
+
+The reader sees the foot on its last row. Pixels, visibility, rays and relief move together, with unseen padding
+at the top. The inverse shift returns each surviving answer to its absolute row before fitting shapes. Below the
+cut only plain backing remains. The regular street build still uses the original sheets.
+
+`--survey` counts the doors listed in the ground survey even if a prediction disappears. It matches the horizontal
+span, sweeps to the leaf and checks both courses of the threshold against the installed pavement. `--raised ID-MASS`
+adds the walk across a yard to the doors of a specified higher mass. On E09 the ground survey lists no door.
+The door in the photograph belongs to the next mass. In the baseline its sill is within 20 cm, but the approach
+is blocked. The photograph shows stairs at the left and a fenced, raised yard. Recutting the wall supplies
+neither the stairs nor the street edge.
+
+**Do not roll this out.** On private CPU builds of E09, W08 and E14, with the same trained readers, four buried
+stretches became zero. A single E09 column still reached 60 cm. Nothing floated by more than 10 cm.
+All five surveyed W08 doors passed both times, at most 10 cm to the sill. The E09 walk stayed blocked
+and its gate failed the installed check. The flat control E14 changed 21,260 of 409,788 occupied positions
+(packed words, union of both builds), 5.19% against a limit of 2%. Even ignoring tint, 2.06% changed material
+or occupancy. The roofs, upper floor heights and upper sheet geometry stayed in place, though paint changed
+and the pack changed a few upper cells. All six sign faces in the second build passed the board check.
+The next experiment should measure the structures between the walk and the entrance separately.
 
 Valencia has 48 answer sheets from 576 views. The second set of predictions kept the kind and depth of all
 623,103 visible cells through shape fitting and marked 39,449 blind cells as guessed. The initial mask cache
