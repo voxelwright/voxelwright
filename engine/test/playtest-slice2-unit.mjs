@@ -626,12 +626,18 @@ test('a drive that brakes to rest well short drives on and stops near the shop',
   // A car 300 m short that brakes at 12 m/s², harder than the braking point allows for.
   const car = { x: -3000, v: 0 }
   const alive = { riding: {}, get telemetry() { return { kmh: car.v * 3.6 } }, where: () => ({ at: [car.x, 0, 0], front: [1, 0, 0] }) }
-  const drive = await played({ alive }, (run) => run.slice.nightDrive(75_000), (ms, held) => {
+  let samples = 0
+  const drive = await played({ alive }, (run) => {
+    Object.defineProperty(globalThis.engine, 'totalGpuMs', { get: () => samples++ % 4 === 0 ? 32 : 28 })
+    return run.slice.nightDrive(75_000)
+  }, (ms, held) => {
     const s = ms / 1000
     car.v = held.has('Space') || held.has('KeyS') ? Math.max(0, car.v - 12 * s) : held.has('KeyW') ? car.v + 6 * s : car.v
     car.x += car.v * s * 10
   }, { from: [-10_000, 0], to: [0, 0] })
   assert.equal(drive.ended, 'stopped', JSON.stringify(drive))
+  assert.ok(samples > 20)
+  assert.deepEqual(drive.totalGpuMs, { samples, p50: 28, p95: 32 })
   assert.ok(drive.shopLeftM <= 30 && drive.shopLeftM >= -5, JSON.stringify(drive))
 })
 

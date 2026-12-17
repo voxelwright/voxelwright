@@ -286,6 +286,10 @@ export function inPage({ route, shop }) {
   /** Fast along the street, then braking to stop abreast of the shop's door. */
   slice.nightDrive = async (ms) => {
     const stopAt = alongOf(shop.x * 10, shop.z * 10), began = performance.now()
+    // The recorder's rolling 30 s of keyframes can expire before the visit ends.
+    // Sample its smoothed GPU metric here at the same 5 Hz throughout the drive.
+    const gpu = []
+    let nextSample = began
     let steer = 0, stuckSince = null, top = 0, backed = 0, braking = false, creeping = false, round = 0, roundUntil = 0, left = null, ended = 'timeout'
     const turnTo = (way) => {
       if (way === steer) return
@@ -295,6 +299,12 @@ export function inPage({ route, shop }) {
     }
     hold('KeyW', true)
     while (performance.now() - began < ms) {
+      const now = performance.now()
+      if (now >= nextSample) {
+        const total = e().totalGpuMs
+        if (Number.isFinite(total) && total > 0) gpu.push(total)
+        nextSample = now + 200
+      }
       const c = e().alive.riding
       const w = c ? where(c) : null
       if (!w) { ended = 'lost'; break }
@@ -339,7 +349,9 @@ export function inPage({ route, shop }) {
     }
     turnTo(0)
     release()
-    return { ended, topKmh: Math.round(top), backedOut: backed, shopLeftM: left === null ? null : Math.round(left) }
+    gpu.sort((a, b) => a - b)
+    const totalGpuMs = gpu.length ? { samples: gpu.length, p50: gpu[Math.floor(gpu.length * 0.5)], p95: gpu[Math.floor(gpu.length * 0.95)] } : null
+    return { ended, totalGpuMs, topKmh: Math.round(top), backedOut: backed, shopLeftM: left === null ? null : Math.round(left) }
   }
 
   /** A sprint along the street from the car, with a jump in the middle of it: toward the shop while it is far enough

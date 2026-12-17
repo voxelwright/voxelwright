@@ -6,7 +6,7 @@ export const SIDEWALKS = /* wgsl */ `
 fn walkWord(i: u32) -> f32 { return bitcast<f32>(marks[i]); }
 fn walkPair(i: u32) -> vec2f { return vec2f(walkWord(i), walkWord(i + 1u)); }
 struct WalkSurface { colour: vec3f, face: vec3f }
-fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: vec3f, grade: f32) -> WalkSurface {
+fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: vec3f, grade: f32, fast: bool) -> WalkSurface {
   let bare = WalkSurface(col, normal);
   let t = distanceToHit / ROAD_UNIT;
   let base = marks[6] + 5u * marks[7];
@@ -57,7 +57,42 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let projected = vec2f(dot(rd.xz, axis), dot(rd.xz, vec2f(-axis.y, axis.x))) / max(abs(rd.y), 0.045);
   let footprint = 0.5 * pixel * sqrt(vec2f(1.0) + projected * projected);
   let weight = (1.0 - smoothstep(295.0, 400.0, t)) * (1.0 - smoothstep(39.0, 50.0, d));
-  let grit = (markField(at, fr, 0u) - 0.5) * (1.0 - smoothstep(0.4, 1.4, pixel));
+  // Keep the coloured crossing returns on Min without the slab and grit layers.
+  let cap = select(clamp(0.5 + (1.95 - d) / (2.0 * footprint.y), 0.0, 1.0), 1.0, vertical);
+  var paint = 0.0;
+  if (pad < 3300.0) { paint = markBand(sqrt(pad), 19.0, 51.0, max(0.12, footprint.x)); }
+  let landingWidth = max(0.06, 0.5 * pixel);
+  let rim = min(7.5 - abs(panel.x), 3.9 - abs(panel.y - 6.6));
+  let field = clamp(0.5 + rim / (2.0 * landingWidth), 0.0, 1.0);
+  let amber = vec3f(0.77, 0.345, 0.012);
+  var grit = 0.0;
+  if (!fast) { grit = (markField(at, fr, 0u) - 0.5) * (1.0 - smoothstep(0.4, 1.4, pixel)); }
+  // The ray can strike either side of a stair-stepped voxel lip. Use
+  // the projected grade at the surveyed edge to light the continuous
+  // reveal, keeping the original voxel for depth and destruction.
+  var face = normal;
+  var contact = 1.0;
+  if (best < 2.25) {
+    let outward = vec3f(axis.y, 0.0, -axis.x);
+    let band = round(-grade * 0.125);
+    let shift = select(0.0, grade + 8.0 * band, grade <= -5.0);
+    let top = signed - dot(rd, outward) * shift;
+    let fraction = select(1.0, 1.0 - smoothstep(-0.13, 0.15, top), grade > 0.0 || grade <= -5.0);
+    let amount = select(fraction, 0.0, dot(outward, rd) >= 0.0 || (!vertical && grade <= 0.0));
+    if (amount > 0.0) { face = normalize(mix(normal, outward, amount * weight)); }
+    // The bottom centimetres are in contact shadow and collect road
+    // grime. Measure down from the continuous grade across cell steps.
+    if (grade <= -5.0) {
+      let depth = (band - 1.0) / 64.0;
+      contact = 1.0 - 0.69 * amount * smoothstep(0.47, 1.0, depth + 0.09 * grit);
+    }
+  }
+  if (fast) {
+    let curb = mix(vec3f(0.40, 0.384, 0.35), vec3f(0.37, 0.027, 0.018), paint * 0.965);
+    let paving = mix(col, curb, cap);
+    let landing = select(0.0, field, !vertical && pad < 225.0);
+    return WalkSurface(mix(col, mix(paving, amber, landing) * contact, weight), face);
+  }
   let wash = markField(at, fr, 4u) - 0.5;
   // A continuous cast curb, then 1.5 m flags. The two sides of the
   // tooled joint catch different amounts of light. Integrate each across
@@ -79,15 +114,13 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let dirt = (1.0 - smoothstep(0.0, 1.4, abs(edge.y))) * (0.10 + 0.16 * grit);
   let tone = 1.0 + 0.21 * slab + 0.19 * wash + 0.13 * grit + 0.15 * sand - 0.13 * damp - dirt;
   var concrete = mix(col, vec3f(0.318, 0.306, 0.285), 0.89) * tone;
-  let cap = clamp(0.5 + (1.95 - d) / (2.0 * footprint.y), 0.0, 1.0);
   var curb = vec3f(0.40, 0.384, 0.35) * (0.98 + 0.1 * slab + 0.16 * sand + 0.09 * wash);
   // Short painted returns either side of the crossing. No red band
   // through the landing itself, nor along an entire residential block.
-  if (pad < 3300.0) {
-    let paint = markBand(sqrt(pad), 19.0, 51.0, max(0.12, footprint.x));
+  if (paint > 0.0) {
     curb = mix(curb, vec3f(0.37, 0.027, 0.018) * (1.0 + 0.1 * grit + 0.15 * wash + 0.18 * sand), paint * (0.965 - 0.06 * sand));
   }
-  concrete = mix(concrete, curb, select(cap, 1.0, vertical)) * (1.0 - 0.56 * cut + 0.12 * lip);
+  concrete = mix(concrete, curb, cap) * (1.0 - 0.56 * cut + 0.12 * lip);
   // Flush inspection lids in the service strip, with a recessed
   // rectangular rim, two lifting slots and a ribbed iron casting.
   if (!vertical && pad > 400.0 && d > 2.4 && d < 10.0 && t < 205.0 && markHash(vec2i(i32(floor(s / 15.0)), 471)) < 0.15) {
@@ -101,9 +134,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     concrete = mix(concrete, vec3f(0.98, 0.97, 0.90) * value, mask * (1.0 - smoothstep(120.0, 205.0, t)));
   }
   if (!vertical && pad < 225.0) {
-    let width = max(0.06, 0.5 * pixel);
-    let rim = min(7.5 - abs(panel.x), 3.9 - abs(panel.y - 6.6));
-    let field = clamp(0.5 + rim / (2.0 * width), 0.0, 1.0);
+    let width = landingWidth;
     // Two inset warning tiles. The domes disappear into the average
     // colour sooner than their frame and centre joint.
     let stud = (fract(panel / 0.60) - 0.5) * 0.60;
@@ -111,28 +142,9 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     let crown = markBand(length(stud), -1.0, 0.145, width);
     let shade = markBand(length(stud - vec2f(0.04, 0.07)), -1.0, 0.18, width);
     let seam = min(abs(panel.x), rim);
-    let yellow = vec3f(0.77, 0.345, 0.012) * (1.0 + grit * 0.14 + (0.47 * crown - 0.64 * shade) * fade - 0.52 * markBand(seam, -0.25, 0.14, width));
+    let yellow = amber * (1.0 + grit * 0.14 + (0.47 * crown - 0.64 * shade) * fade - 0.52 * markBand(seam, -0.25, 0.14, width));
     concrete = mix(concrete, yellow, field);
   }
-  // The ray can strike either side of a stair-stepped voxel lip. Use
-  // the projected grade at the surveyed edge to light the continuous
-  // reveal, keeping the original voxel for depth and destruction.
-  var face = normal;
-  if (best < 2.25) {
-    let outward = vec3f(axis.y, 0.0, -axis.x);
-    let band = round(-grade * 0.125);
-    let shift = select(0.0, grade + 8.0 * band, grade <= -5.0);
-    let top = signed - dot(rd, outward) * shift;
-    let fraction = select(1.0, 1.0 - smoothstep(-0.13, 0.15, top), grade > 0.0 || grade <= -5.0);
-    let amount = select(fraction, 0.0, dot(outward, rd) >= 0.0 || (!vertical && grade <= 0.0));
-    if (amount > 0.0) { face = normalize(mix(normal, outward, amount * weight)); }
-    // The bottom centimetres are in contact shadow and collect road
-    // grime. Measure down from the continuous grade across cell steps.
-    if (grade <= -5.0) {
-      let depth = (band - 1.0) / 64.0;
-      concrete *= 1.0 - 0.69 * amount * smoothstep(0.47, 1.0, depth + 0.09 * grit);
-    }
-  }
-  return WalkSurface(mix(col, concrete, weight), face);
+  return WalkSurface(mix(col, concrete * contact, weight), face);
 }
 `

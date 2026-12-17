@@ -919,7 +919,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // (Moving: more than a metre a second.)
       const moving = eyeSpeed > 1
       sunRoom.moving = moving
-      sunRoom.most = sunMost(budget, moving)
+      sunRoom.most = sunMost(budget, moving, march.fastShade)
       const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, world.wholeFrom(), sunRoom.most, timed ? sunTendTimingScratch : undefined)
       if (!indoors && giSunPending && sunDrew === 0) {
         giSunPending = false

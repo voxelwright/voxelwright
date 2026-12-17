@@ -46,6 +46,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   var kerbFace = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
+  // All ground risers need the top normal, even on Min. Otherwise the road
+  // paint ends partway up hills and grass and pavement break into stripes.
   if ((SHADE_CUT & 2u) == 0u && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvCells;
     let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
@@ -63,8 +65,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       slope = true;
       tread = hit.level <= 2u;
     }
-    ${world.options.surveyedWalls ? `if (!slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
-      kerbFace = kerb;
+    ${world.options.surveyedWalls ? `kerbFace = !slope && kerb && hit.level <= 1u;
+    if (!FAST_SHADE && !slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
       // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
       var kOut = vec2f(0.0);
       var kRoad = false;
@@ -141,7 +143,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   // Whatever a building is made of: a tower that draws in as it rises has a row of roofing at every ledge.
   // By day only: it is the sun that tells the faces apart. Not at a level's very edge, past which a cell reads as air.
   var stepped = false;
-  ${world.options.surveyedWalls && STEP_WALLS ? `if ((SHADE_CUT & 2u) == 0u && !slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
+  ${world.options.surveyedWalls && STEP_WALLS ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
     let c = hit.cell - lvCells;
     if (all(c >= vec3i(1)) && all(c < vec3i(g.level[hit.level].boxSize) - vec3i(1))) {
       var met = vec3i(hit.n);
@@ -167,7 +169,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   var dirEmissive = pagedSurf.emissive;
   var dirEmissiveTint = pagedSurf.albedo;
   var dirMipUsed = false;
-  if (pagedSurf.valid && hit.level >= 1u && shadeExtra.pagedMipInfo.y >= 16u && shadeExtra.pagedMipInfo.z > 0u) {
+  if (!FAST_SHADE && pagedSurf.valid && hit.level >= 1u && shadeExtra.pagedMipInfo.y >= 16u && shadeExtra.pagedMipInfo.z > 0u) {
     let dm = sampleDirectionalMip(hit.cell, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y, shadeExtra.pagedMipInfo.w);
     if (dm.valid) {
       dirMipUsed = true;
@@ -195,6 +197,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
     albedo = select(richBase${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
+  } else if (FAST_SHADE) {
+    // Palette fallback for cells without an authored surface. Leave out procedural grain.
+    albedo = paintBase(paintKind);
   } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }` : `if (pagedSurf.valid) {
@@ -209,10 +214,11 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
   // ${STYLE_C_HILL.midTo / 10} m (the Marin ridge behind the north approach in fog-dawn read as alternating dark-teal
   // and olive rectangles). Nothing nearer than ${STYLE_C_HILL.midFrom / 10} m is touched: street and park trees keep their own shading.
+  let hillDetail = !FAST_SHADE && shadeExtra.skyReflect.z > 0.001;
   var farHillW = 0.0;
   var hillFold = 0.5;
   var hillFoldN = vec3f(0.0, 1.0, 0.0);
-  if (shadeExtra.skyReflect.z > 0.001 && hit.t > ${wgslF32(STYLE_C_HILL.midFrom)} && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
+  if (hillDetail && hit.t > ${wgslF32(STYLE_C_HILL.midFrom)} && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
     let dayHillW = smoothstep(32000.0, 48000.0, hit.t) * smoothstep(0.25, 0.65, g.day);
     let midHillW = smoothstep(${wgslF32(STYLE_C_HILL.midFrom)}, ${wgslF32(STYLE_C_HILL.midTo)}, hit.t);
     farHillW = max(dayHillW, midHillW) * shadeExtra.skyReflect.z;
@@ -223,7 +229,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     hillFold = smoothstep(0.30, 0.70, fold0);
     hillFoldN = normalize(vec3f(-(foldX - fold0) * 2.2, 1.0, -(foldZ - fold0) * 2.2));
   }
-  if (stuff == 3u && shadeExtra.skyReflect.z > 0.001) {
+  if (stuff == 3u && hillDetail) {
     // Style C (#1159): smooth hillside lawn with stationary irregular sunlit olive patches (no per-cell stippling, matching C-03).
     let warmA = noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw);
     let warmB = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
@@ -245,7 +251,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       let riserTilt = mix(0.84, 0.98, farHillG);
       n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), riserTilt * shadeExtra.skyReflect.z));
     }
-  } else if (stuff == 13u && shadeExtra.skyReflect.z > 0.001) {
+  } else if (stuff == 13u && hillDetail) {
     // Style C (#1159): warm natural olive-leaf greens without vivid lime peaks or crushed near-black undersides (W-01/C-03).
     let olive = vec3f(albedo.r * 1.24 + albedo.g * 0.10, albedo.g * 0.93, albedo.b * 0.78);
     let leafLum = dot(olive, vec3f(0.2126, 0.7152, 0.0722));
@@ -259,7 +265,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     if (farHillL > 0.01 && n.y < 0.88) {
       n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), 0.98 * farHillL * shadeExtra.skyReflect.z));
     }
-  } else if ((stuff == 1u || stuff == 2u || stuff == 4u) && shadeExtra.skyReflect.z > 0.001 && hit.t > 14000.0) {
+  } else if ((stuff == 1u || stuff == 2u || stuff == 4u) && hillDetail && hit.t > 14000.0) {
     // Distant bare/rock/soil hillside coarse faces (>1.4 km, e.g. Angel Island): blend stray flecks into broad olive hillside folds.
     let farHillE = smoothstep(14000.0, 24000.0, hit.t) * shadeExtra.skyReflect.z;
     let hillFoldE = mix(smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw)), hillFold, farHillW);
@@ -299,7 +305,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
   if ((paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
       (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || hit.level == 1u)) {
-    let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta);
+    let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta, FAST_SHADE);
     albedo = walk.colour;
     n = walk.face;
     face = n;
