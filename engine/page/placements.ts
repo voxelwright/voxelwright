@@ -23,7 +23,7 @@ export type PlacementSource = 'seen' | 'guessed'
 export type PlacementState = 'standing' | 'gone'
 
 export interface PlacementFace {
-  /** World centre in metres (`world.py`: x east, y up, z south). */
+  /** World centre in metres (`world.py`: x east, y up in NAVD88, z south). `onCityDatum` brings it to the city's heights. */
   centre: [number, number, number]
   /** Where the face looks, degrees clockwise from north (-z). */
   turn: number
@@ -769,6 +769,19 @@ const boxesOverlap = (a: readonly number[], b: readonly number[], pad = 2) =>
   a[1] <= b[4] + pad && a[4] >= b[1] - pad &&
   a[2] <= b[5] + pad && a[5] >= b[2] - pad
 
+/** The survey's heights are NAVD88 metres; the city's are one less (`SEA` in `engine/bay/bake.py`). */
+const CITY_SEA = 1
+
+/** A surveyed placement at the city's own heights. The file keeps the survey's, as everything beside the photographs does. */
+export function onCityDatum(p: PlacementRecord): PlacementRecord {
+  const [x, y, z] = p.face.centre
+  return {
+    ...p,
+    face: { ...p.face, centre: [x, y - CITY_SEA, z] },
+    frame: { ...p.frame, posts: p.frame.posts.map(([px, y0, y1, pz]) => [px, y0 - CITY_SEA, y1 - CITY_SEA, pz]) },
+  }
+}
+
 /**
  * Mounts advertising placements into the SF realm: lays their sealed 10 cm cell frames/supports,
  * registers every standing placement with `realm.signs`, and renders visible nearby faces through
@@ -778,7 +791,7 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
   const { valid, refused } = parsePlacements(o.file)
   for (const err of refused) console.warn(`placements: refused ${err}`)
 
-  const standingRecords = valid.filter((p) => p.state === 'standing')
+  const standingRecords = valid.filter((p) => p.state === 'standing').map(onCityDatum)
   const cap = Math.max(1, o.cap ?? (DEVICE === 'phone' ? MAX_RESIDENT_PHONE : MAX_RESIDENT_DESKTOP))
   const drawn: Screens = await screensOf(o.device, o.format)
 

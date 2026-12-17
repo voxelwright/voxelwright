@@ -457,7 +457,7 @@ A billboard, poster frame, shelter panel, hoarding or screen is kept as a place 
   "state": "standing" | "gone"}]}
 ```
 
-Metres and axes are those of `world.py`. `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements.
+Metres and axes are those of `world.py`, heights in NAVD88. The page takes the city's 1 m off when it hangs them (`onCityDatum` in `engine/page/placements.ts`). `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements.
 
 ## Reading a front
 

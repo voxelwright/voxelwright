@@ -20,6 +20,8 @@ import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { overlay } from './sf-overlay.mjs'
 
 const MAX_CORNER_ERR_PX = 1.5
+/** Files and photographs keep NAVD88; the city stands 1 m lower in numbers, so the page's camera does too. A face hung without that lands far outside the bar. */
+const city = ([x, y, z]) => [x, y - 1, z]
 const RECON_DIR = resolve(here, 'bay/recon')
 const RECON_PY = join(homedir(), '.village', 'engine', 'bay', 'recon-1867', 'venv', 'bin', 'python')
 const failures = []
@@ -300,7 +302,7 @@ try {
     first: '0', arrival: '0', boards: '0', street: '0', people: '0', garages: '0',
     sound: '0', music: '0', rest: '0', scale: '1', taa: '0', taa_sharp: '0', roll: '0',
     tier: 'desktop', quality: 'high', hour: '14',
-    at: firstCam.centre.join(','),
+    at: city(firstCam.centre).join(','),
     look: `${(firstCam.heading * 180) / Math.PI},${(firstCam.pitch * 180) / Math.PI}`,
     fov: String(fovDeg),
     placements: 'placements-test.json',
@@ -597,7 +599,7 @@ try {
       await globalThis.__adTest.waitFrames(2)
       const img = await globalThis.__adTest.captureRgba()
       return globalThis.__adTest.detectMagentaCorners(img)
-    }, { id, centre: shot.centre, heading: shot.heading, pitch: shot.pitch, fovDeg })
+    }, { id, centre: city(shot.centre), heading: shot.heading, pitch: shot.pitch, fovDeg })
     const predicted = expectedCornersM.map((pt) => projectPoint(shot, pt).slice(0, 2))
     if (!res) return { err: Infinity, pixels: 0, detected: null, predicted }
     return { err: matchCornerError(res.corners, predicted), pixels: res.pixels, detected: res.corners, predicted }
@@ -759,7 +761,7 @@ try {
       blankMean,
       blankStd,
     }
-  }, { id: swapTarget.id, shot: swapShot, fovDeg, pred: swapPredicted })
+  }, { id: swapTarget.id, shot: { ...swapShot, centre: city(swapShot.centre) }, fovDeg, pred: swapPredicted })
 
   check(swapResult.editsBefore === swapResult.editsAfter, `swapping content rebuilt zero city edits (${swapResult.editsBefore} -> ${swapResult.editsAfter})`)
   const cornerDrift = (swapResult.cornersBefore && swapResult.cornersAfter)
@@ -820,7 +822,7 @@ try {
       }
     }
     return { before, after, centerDiff: centerDiff / Math.max(1, n) }
-  }, { id: breakTarget.id, centreM: breakTarget.face.centre, shot: breakShot, fovDeg })
+  }, { id: breakTarget.id, centreM: city(breakTarget.face.centre), shot: { ...breakShot, centre: city(breakShot.centre) }, fovDeg })
   check(
     breakRes.before.whole && !breakRes.after.whole && breakRes.centerDiff > 20,
     `carved backing punched hole in picture (${breakRes.before.tiles} -> ${breakRes.after.tiles}, center RGB diff ${breakRes.centerDiff.toFixed(1)})`,
