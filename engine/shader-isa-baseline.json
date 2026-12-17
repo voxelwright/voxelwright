@@ -91,12 +91,12 @@
       "shaders": 1,
       "simd": {
         "16": {
-          "instructions": 29119,
-          "loops": 17,
-          "cycles": 517109760,
-          "spills": 1247,
-          "fills": 2403,
-          "sends": 488
+          "instructions": 15769,
+          "loops": 12,
+          "cycles": 32456708,
+          "spills": 533,
+          "fills": 1019,
+          "sends": 373
         }
       },
       "config": "march-vis mirrors=true, near and far, foliage warp"
@@ -106,12 +106,12 @@
       "shaders": 1,
       "simd": {
         "16": {
-          "instructions": 35220,
-          "loops": 17,
-          "cycles": 557732288,
-          "spills": 1515,
-          "fills": 3068,
-          "sends": 510
+          "instructions": 17020,
+          "loops": 13,
+          "cycles": 36747612,
+          "spills": 586,
+          "fills": 1069,
+          "sends": 385
         }
       },
       "config": "march-vis mirrors=true, near and far, foliage warp"
