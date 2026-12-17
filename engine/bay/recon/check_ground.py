@@ -1,0 +1,173 @@
+"""Check each packed shop foot and walk up to the doors predicted in the answers.
+Usage: python check_ground.py ANSWERS PRIVATE_GAME [ORIGINAL_DIST]
+"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+
+import cells
+import pavement
+import world
+from learn.answer_cells import K
+
+
+def contacts(front, entry, game, answer):
+    """One transect per 10 cm of street face. Find the foot in the decoded
+    10 cm volume, not the input wall height or a generated footing."""
+    o, a, n = pavement.frame(front)
+    m = next(m for m in front['masses'] if not m.get('slab'))
+    lo, hi = np.min(m['front'], axis=0)[0], np.max(m['front'], axis=0)[0]
+    along = np.arange(lo + .05, hi, .1)
+    depths = np.arange(1.2, -3.6, -.05)
+    rays = cells.index(o + along[:, None, None] * a + (front['main'] + depths[None, :, None]) * n)
+    ox, oy, oz = entry['origin']
+    nx, ny, nz = entry['size']
+    path = game / f"{entry['sort']}.cells"
+    grid = np.memmap(path, '<i4', 'r', shape=(nz, nx))
+    packed = np.memmap(path, '<u2', 'r', offset=4 * nx * nz, shape=(ny, nz, nx))
+    x, z = (rays - [ox, oz]).transpose(2, 0, 1)
+    inside = (x >= 0) & (x < nx) & (z >= 0) & (z < nz)
+    x, z = x.clip(0, nx-1), z.clip(0, nz-1)
+    grade = grid[z, x]
+    inside &= grade != np.iinfo('i4').max
+    y = (grade[..., None] - oy + np.arange(1, 21)).clip(0, ny-1)
+    material = packed[y, z[..., None], x[..., None]]
+    # An awning or isolated trim is not a wall. Look for a bearing behind
+    # it. Allow a deep recess, but never accept the plain foundation (7).
+    wall = inside[..., None] & (material != 0) & (material != 7)
+    low = np.where(wall, y + oy, 100000).min(axis=2)
+    hit = low < 100000
+    depth = np.where(hit, low - grade, 100000).argmin(axis=1)
+    at = np.arange(len(depth)), depth
+    # The party-wall trim takes a few columns from either end of an
+    # overlapping survey. Measure the full surviving run, including any
+    # holes in its middle. A true opening has a threshold, no wall foot.
+    ends = np.flatnonzero(hit.any(axis=1))
+    if not ends.size or ends[-1] - ends[0] + 1 < .9 * len(along):
+        raise ValueError(f"{front['id']}: missing street wall")
+    strip = slice(ends[0], ends[-1] + 1)
+    line = np.asarray(m['front'])
+    lengths = np.linalg.norm(np.diff(line, axis=0), axis=1)
+    # Street-facing segments go from left to right. Sheet columns include
+    # the returns and the sides of every bay.
+    u = np.interp(along, line[:, 0], np.r_[0, np.cumsum(lengths)])
+    col = cells.index(u).clip(0, answer.shape[1]-1)
+    opening = (answer[-6:, col] == K['opening']).any(axis=0)
+    # Only substitute the open threshold where there is no low bearing.
+    threshold = opening & (low[at] > grade[at] + 1)
+    points = rays[at]
+    points[threshold] = cells.index(o + along[threshold, None] * a + front['main'] * n)
+    return points[strip], low[at][strip], threshold[strip], len(along) - (ends[-1] - ends[0] + 1)
+
+
+def clearance(area):
+    """Sill and clearance in the installed game. Stand on the highest
+    point under the moving 60 by 60 cm footprint, including on a slope."""
+    # Probe fields are first free y, fine height in quarter cells, surface,
+    # expected ground kind, actual ground kind and the cells above it.
+    if area.shape[0] != 6 or area.shape[1] < 7 or area.shape[2] < 25:
+        raise ValueError('incomplete door sweep')
+    leaf = np.isin(area[:, 0, 5:] & 15, [10, 11])
+    present = leaf.any(axis=1)
+    sill = area[:, 0, 0] + leaf.argmax(axis=1)
+    walk = area[:, 1:]
+    # A 20 cm cell step can be >20 cm above the drawn ramp. Require
+    # both the collision step and the visible sill to fit one stride.
+    rise = np.abs(sill * 4 - walk[:, 0, 1])
+    collision = np.abs(sill - walk[:, 0, 0]) * 4
+    step = np.maximum(rise, collision)[present].max(initial=0) * 2.5
+    blocked = False
+    unpaved = np.any(walk[:, :, 4] != walk[:, :, 3]) or np.any(walk[:, :, 2] != 1)
+    for i in range(walk.shape[1] - 5):
+        box = walk[:, i:i + 6]
+        floor = box[:, :, 0]
+        if np.ptp(floor) > 2:
+            blocked = True
+            break
+        head = 5 + (floor.max() - floor)[..., None] + np.arange(18)
+        if np.take_along_axis(box, head, axis=2).any():
+            blocked = True
+            break
+    return float(step), int(blocked), int(not present.all()), int(unpaved)
+
+
+def check_tiles(original, private):
+    """A street rebuild may patch walk material only. Check the installed
+    tile bytes against the input, including every ground sample and road."""
+    def level(dist):
+        manifest = dist / 'sf' / json.loads((dist / 'sf/current.json').read_text())['manifest']
+        return manifest.parent, json.loads(manifest.read_text())['levels'][0]['tiles']
+
+    old_root, old = level(original)
+    root, new = level(private)
+    if new.keys() != old.keys():
+        raise ValueError('changed L0 coverage')
+    for key, rec in new.items():
+        if rec == old[key]:
+            continue
+        before = (old_root / old[key]['path']).read_bytes()
+        after = (root / rec['path']).read_bytes()
+        if len(before) != len(after):
+            raise ValueError(f'{key}: changed L0 tile size')
+        h = np.frombuffer(before, '<i4', 16)
+        start = 64 + 2 * (h[5]**2 + h[9]**2)
+        end = start + h[9]**2
+        if before[:start] != after[:start] or before[end:] != after[end:]:
+            raise ValueError(f'{key}: changed terrain or street objects')
+        a, b = (np.frombuffer(buf, 'u1', end - start, start) for buf in (before, after))
+        if not ((a == b) | (np.isin(a & 7, [2, 6]) & (b == ((a & 248) | 1)))).all():
+            raise ValueError(f'{key}: changed road, kerb or flags')
+
+
+def measure(answers, game, original=None):
+    if original:
+        check_tiles(original, game / 'dist')
+    plans, requests = [], []
+    for entry in json.loads((game / 'audit.json').read_text()):
+        front = json.loads((world.ROOT / 'fronts' / entry['file']).read_text())
+        key = front['id']
+        first = next(i for i, m in enumerate(front['masses']) if not m.get('slab'))
+        with np.load(answers / f'{key}-{first}.npz') as answer:
+            paths = [pavement.passage(p, n, reach)[:, 1:] for p, n, _, reach in pavement.entrances(front, answer)]
+            xz, foot, threshold, trimmed = contacts(front, entry, game, answer['kind'])
+        start = len(requests)
+        requests.extend([int(x), int(z), 1] for x, z in xz)
+        for path in paths:
+            requests.extend([int(x), int(z), 20] for x, z in path.reshape(-1, 2))
+        plans.append((key, start, foot, threshold, trimmed, paths))
+    if not plans:
+        raise ValueError('no audited fronts')
+    script = Path(__file__).with_name('learn') / 'pavement.mjs'
+    raw = subprocess.check_output(['node', script, game / 'dist', '--walk'], text=True, input=json.dumps(requests))
+    columns = json.loads(raw)
+    failed = 0
+    print('front samples trim open gap_cm missing doors step_cm blocked missing_leaf unpaved per_door_cm')
+    for key, start, foot, threshold, trimmed, paths in plans:
+        stop = start + len(foot)
+        free, ramp, surface, kind, ground, base = np.array(columns[start:stop]).T
+        foot[threshold] = free[threshold]
+        missing = ((ground != kind) | (surface != 1) | ((base == 0) != threshold) | (foot == 100000)).sum()
+        gap = np.max(np.abs(foot * 4 - ramp), initial=0) * 2.5
+        steps = []
+        step = blocked = absent = unpaved = 0
+        for path in paths:
+            end = stop + path.size // 2
+            area = np.array(columns[stop:end]).reshape(*path.shape[:2], -1)
+            stop = end
+            rise, obstructed, lost, bad_walk = clearance(area)
+            steps.append(('?' if lost else f'{rise:g}') + ('!' if obstructed else '') + ('~' if bad_walk else ''))
+            step = max(step, rise)
+            blocked += obstructed
+            absent += lost
+            unpaved += bad_walk
+        print(key, len(foot), trimmed, threshold.sum(), gap, missing, len(paths), step, blocked, absent, unpaved,
+              ','.join(steps) or '-', flush=True)
+        failed += int(gap > 5 or missing or step > 20 or blocked or absent or unpaved)
+    return failed
+
+
+if __name__ == '__main__':
+    sys.exit(bool(measure(*map(Path, sys.argv[1:]))))

@@ -4,6 +4,10 @@ The street graph is where cars may drive, people may walk and rails run, one fil
 
 Positions are integer `[x, z]` pairs in 10 cm cells in the release frame: x east and z south of 500,000 m east, 4,250,000 m north in UTM zone 10N.
 
+For [reconstructed shops](../bay/recon/README.md#putting-answers-in-the-game) the landmark baker seats each column
+on the game grade plus any raised pavement. On the walk the landmark owns the column from the first free cell up,
+so the city keeps its kerb and pavement even inside a recessed entrance. The street graph stays unchanged.
+
 ## A file
 
 `{version: 1, square, ...arrays}`. A segment is included whole when it touches the square or a 5 m collar around it, so neighbouring files overlap. Load the adjacent squares for a seam and join by id.

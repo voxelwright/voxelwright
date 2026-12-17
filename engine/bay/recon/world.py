@@ -2,6 +2,7 @@
 
 World: metres, x east (UTM 10N easting - 500000), y up (NAVD88), z south (4250000 - northing). A cell is
 `floor(metres * 10)` on each axis, so a cell's centre is at `(n + 0.5) / 10`.
+Keep NAVD88 through folding. At the packed game boundary subtract bake.SEA from heights, including camera centres.
 Camera: x right, y down, z forward. `R` takes a world direction (x, y, z) to the camera. A panorama is
 equirectangular with the camera's forward axis at its centre column."""
 import json

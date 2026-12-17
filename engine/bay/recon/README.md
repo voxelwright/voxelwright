@@ -334,21 +334,44 @@ single clear pixel, a flat guessed wall takes the commonest visible wall paint. 
 commonest visible solid colour, or neutral grey when there is none. The `guessed` flags follow the cells into the solid.
 No hand readings or labels supply paint or geometry.
 
-Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`. With it the command
-reports omitted fronts and refuses partial fronts, builds `NEW_FOLDER/solids`, packs, checks the skin and runs
-`check_pack.mjs` on `NEW_FOLDER/game`. Play the resulting `game/dist`. A failed check exits with an error.
+Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`.
+With it the command reports omitted fronts, refuses partial fronts and builds `NEW_FOLDER/solids`. It then packs the
+street, checks the exposed skin, runs `check_ground.py` and compares the installed cells with `check_pack.mjs`.
+A failed check exits with an error. Play the resulting `NEW_FOLDER/game/dist`.
 
-The full command passes `--pavement`. This asks the engine for the street height every 10 cm along a line
-1.3 m in front of the shop, leaving half a metre at either end. If the survey starts above the median ground level,
-the lowest course, including cuts, continues down to it as guessed cells. No measured cells move. The baker clips
-buried parts on a slope. Before this step, 22 of the 24 shops sat on 50 to 120 cm of exposed footing at the median.
+The survey, sheets and solved cameras use metres above NAVD88. The city subtracts `bake.SEA` (1 m) before
+writing BAY1 heights. Both `block.py` and the standalone `solid.py` apply this translation to the whole folded
+solid once, including its roof, openings and supports. Regenerate old solids. For pictures of a packed street,
+run `python beside.py packed SURVEY_SHOTS GAME_SHOTS` before `photograph.mjs`. Use only solved photograph
+centres as input. Keep walk cameras already measured in the game unchanged.
 
-On Valencia, the second set of held-out predictions gave 24 standing fronts from 48 sheets. The cache took
-778 s to fill across 576 views. With it the whole command took 370 s including both checks and about 160 s
-waiting for the GPU. It kept the kind and depth of all 623,103 visible cells in the fitted shapes and marked
-39,449 cells as guessed. The landmark pack grew from 25.27 to 43.94 MB. No cells were loose. The skin check
-found no changes, additions or losses across 6,431,487 exposed solids. The game matched 15,421,934 solid
-and 76,280,553 air cells to the installed pack.
+The street command passes `--pavement`. The engine locates the kerb and the first free cell beside each shop.
+On private copies of the fine tiles, `pavement.py` continues the walk across half-metre yard and grass samples
+at the wall and in its recesses. It leaves a metre beside the road alone. Only the low three cover bits change.
+The baker leaves the raised cap to the city even where the replacement owns the air above it. The packer
+installs the same tiles and updates their hashes and streaming packs. Regenerate the solids if the input city changes.
+
+On slopes only the missing bottom cells at each column are continued, including air in a cut. The guessed room
+slab follows the median walk where the storey height allows. For each street-facing door component reaching the
+bottom metre of the answer, the fitter takes the median position and depth. It requires at least 36 door cells
+spanning 60 cm vertically to reject isolated fragments. It leaves 30 cm for a party wall, preserves existing wood
+and glass and marks any added leaf cells and clearance cuts as guesses. This gives a clear approach from 1.3 m
+in front of the shop to a closed door. The doors do not open.
+
+To repeat just the ground check, run `python check_ground.py NEW_FOLDER NEW_FOLDER/game FAST_DIST`.
+It compares the private tile changes to the original city and samples the decoded street wall every 10 cm
+along its surviving length. The report lists end trim, open thresholds, maximum distance to the quarter-cell ramp
+(limit 5 cm) and missing pavement or contact. The plain footing cannot count as the wall. At an opening it checks
+the pavement and the first cell of air. For each door from the answer it checks the rise from the adjacent walk
+(limit 20 cm) and sweeps a 60 cm square, 1.8 m high, through the installed game cells. The step list uses
+`?` for an incomplete leaf, `!` for an obstruction, `~` for a broken walk and `-` for no eligible door.
+
+Valencia has 48 answer sheets from 576 views. The second set of predictions kept the kind and depth of all
+623,103 visible cells through shape fitting and marked 39,449 blind cells as guessed. The initial mask cache
+took 778 s. The previous pack failed the ground check on all 24 fronts. The new pack meets the walk within 5 cm at 2,983 stations
+after 27 end samples lost at party walls. All 49 candidate doors on 19 fronts have a clear approach, with at
+most 10 cm to the sill. Five fronts have no eligible door prediction. The skin check found no changes, additions
+or losses across 5,924,279 exposed solids. The private landmark pack is 42.70 MB.
 
 For a folder of already painted answers, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
 Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
@@ -375,7 +398,7 @@ for that build. It compares position and packed kind for the outermost solid at 
 for every occupied input cell. The second comparison also counts unseen layers that the sheet cannot store.
 
 For a volume, use `--volumes FOLDER` instead. Each `ID.npz` has three arrays in the order `solid.solid(front=(xyz, kinds, sources))`
-takes them. Supply unique world cell indices `xyz` (int32 N × 3, x, y, z), packed `kinds` (int32 N, material plus tint shifted
+takes them. Supply unique survey cell indices `xyz` (before subtracting sea level, int32 N × 3, x, y, z), packed `kinds` (int32 N, material plus tint shifted
 left eight bits, or zero to clear a cell) and `sources` (uint8 N, seen 1, repeated 2, guessed 3). Several layers may lie on
 one ray. Unspecified cells keep the survey shell and interior. `learn/answer_cells.py` supplies `packed(kind, colour)` for
 both routes. Neither route reads photographs or the hand reader's marks.
@@ -629,7 +652,7 @@ On the Valencia block it finds 24 fronts. Bays on 900 Valencia come out 0.90 and
 
 ## Put a frontage in a private city build
 
-Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and pictures under `~/.village` or `~/.cache`. Put one solid JSON per building in an otherwise empty folder. The survey supplies `verts` in world cells. The roof and each upper floor take absolute elevations in metres, in ascending order.
+Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and pictures under `~/.village` or `~/.cache`. Put one solid JSON per building in an otherwise empty folder. The survey supplies `verts` in world cells. The roof and each upper floor take absolute NAVD88 elevations in metres, in ascending order. The solid file uses the sea-relative game frame.
 
 ```sh
 python engine/bay/recon/solid.py "$front" "$survey" "$solids/one.json" --roof "$roof" --floors "$second" "$third"

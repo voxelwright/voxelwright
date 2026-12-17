@@ -11,7 +11,7 @@ use std::{
 use village_core::{
     bay,
     kinds::{CONCRETE, EARTH, GLASS, PLASTER, STEEL, WOOD, kind, material},
-    landmarks::{self, Grid2D, LandmarkBrick, LandmarkPack, LandmarkVolume, OWNS_ALL, OwnsCell},
+    landmarks::{self, Grid2D, LandmarkBrick, LandmarkPack, LandmarkVolume, OWNS_ABOVE, OWNS_ALL, OwnsCell},
     support::{self, Region},
 };
 
@@ -544,12 +544,24 @@ fn seat(
             let i = x + z * nx;
             let (wx, wz) = (ox + x as i32, oz + z as i32);
             let [class, surface, grade, _, _, _, _, ground_kind] = bay::street_probe(wx, wz);
-            // The pavement's raised cap is above the sampled terrain. Outside
-            // the replacement plan the original pavement owns that layer too.
-            let raised = owns[i] == 0
-                && surface == 1
-                && i32::from(bay::kind_single(wx, grade + 1, wz)) == ground_kind;
+            // Replacement air must not eat the pavement under a recess. The
+            // generated wall hides this cap until the lot is replaced. Leave
+            // the cap to the city so its quarter-cell ramp remains continuous.
+            let paved = surface & 7 == 1;
+            let raised = if owns[i] != 0 {
+                paved && class & 16 == 0 // no unmodelled lidar mass
+            } else {
+                paved && i32::from(bay::kind_single(wx, grade + 1, wz)) == ground_kind
+            };
             let g = grade + i32::from(raised);
+            if raised && owns[i] != 0 {
+                owns[i] = OwnsCell {
+                    mode: OWNS_ABOVE,
+                    a_dm: (g + 1 - oy).try_into().unwrap(),
+                    b_dm: 0,
+                }
+                .pack();
+            }
             // A deep lot on a hillside climbs well over its own pavement: up to two floors here.
             assert!(
                 class >= 0 && g >= oy && g < base + 60,

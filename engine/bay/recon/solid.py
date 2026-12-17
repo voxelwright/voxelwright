@@ -131,7 +131,25 @@ def solid(spec, outline, roof, floors, *, front=None):
                 frontSources=np.bincount(sources).tolist(), levels=levels)
 
 
+def in_game(data, sea_metres):
+    """Convert every absolute survey height once, after folding and before packing."""
+    sea = int(cells.index(sea_metres))
+    data['base'] -= sea
+    data['levels'] = [y - sea for y in data['levels']]
+    for key, columns in [('walls', (4, 5)), ('doorways', (2, 3)), ('supports', (1,)), ('guessed', (2, 3))]:
+        for row in data[key]:
+            for i in columns:
+                row[i] -= sea
+    for i in range(2, len(data['runs']), 5):
+        data['runs'][i] -= sea
+    return data
+
+
 if __name__ == '__main__':
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import bake
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('front', type=Path)
     parser.add_argument('building', type=Path)
@@ -142,4 +160,4 @@ if __name__ == '__main__':
     survey = json.loads(args.building.read_text())
     result = solid(json.loads(args.front.read_text()), survey['verts'], args.roof, args.floors)
     result['release'] = survey.get('release')
-    args.out.write_text(json.dumps(result))
+    args.out.write_text(json.dumps(in_game(result, bake.SEA)))

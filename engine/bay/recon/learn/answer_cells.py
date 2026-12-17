@@ -380,4 +380,7 @@ if __name__ == '__main__':
         survey = json.loads((world.ROOT / 'fronts' / path.name).read_text())
         roof, _ = block.heights(survey)
         spec, _ = block.described(survey, roof=roof)
-        print(path.stem, round_trip(spec, json.loads(path.read_text())['runs']))
+        # The packed solid is sea-relative. Unfold back into the survey sheet.
+        runs = np.asarray(json.loads(path.read_text())['runs']).reshape(-1, 5)
+        runs[:, 2] += cells.index(bake.SEA)
+        print(path.stem, round_trip(spec, runs))
