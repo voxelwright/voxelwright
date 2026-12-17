@@ -74,6 +74,7 @@ test('Min shades supported grass, pavement and road steps as ground on hills', (
   const riser = shader.match(/if \(([^{}]*ground && faced && shadows[^{}]*)\) \{\s*let c = hit.cell/)
   assert.ok(riser, 'missing ground riser correction')
   assert.doesNotMatch(riser[1], /FAST_SHADE|stuff\s*==/, 'the ground correction must cover all ground materials on Min')
+  assert.match(shader, /let ledge = hit\.level > 2u && !\(solidNear/, 'Min must still reject shallow ledges on distant walls')
 })
 
 test('actual sidewalk width is sided and ignores planning targets, gaps and corrupt feet', () => {

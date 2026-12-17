@@ -54,7 +54,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     // (In far cells the ground before a step is three cells deep at least: a hill of one in three. A tower that
     // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
     // across a wall in shade, #255.)
-    let ledge = ${world.options.surveyedWalls && STEP_WALLS ? '!FAST_SHADE && hit.level > 2u && !(solidNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) * 3 - vec3i(0, 1, 0), hit.level))' : 'false'};
+    let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !(solidNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) * 3 - vec3i(0, 1, 0), hit.level))' : 'false'};
     let aboveK = kindNear(c + vec3i(0, 1, 0), hit.level);
     // On a fine-carved curb or graded road column, the cell above holds the fine curb/road top, not a wall over the road (#1114).
     let clearAbove = aboveK == 0u || ((hit.kind & 64u) != 0u && stuff == 6u && (aboveK & 64u) != 0u && ((aboveK & 15u) == 6u || (aboveK & 15u) == 7u));

@@ -65,13 +65,34 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let rim = min(7.5 - abs(panel.x), 3.9 - abs(panel.y - 6.6));
   let field = clamp(0.5 + rim / (2.0 * landingWidth), 0.0, 1.0);
   let amber = vec3f(0.77, 0.345, 0.012);
+  var grit = 0.0;
+  if (!fast) { grit = (markField(at, fr, 0u) - 0.5) * (1.0 - smoothstep(0.4, 1.4, pixel)); }
+  // The ray can strike either side of a stair-stepped voxel lip. Use
+  // the projected grade at the surveyed edge to light the continuous
+  // reveal, keeping the original voxel for depth and destruction.
+  var face = normal;
+  var contact = 1.0;
+  if (best < 2.25) {
+    let outward = vec3f(axis.y, 0.0, -axis.x);
+    let band = round(-grade * 0.125);
+    let shift = select(0.0, grade + 8.0 * band, grade <= -5.0);
+    let top = signed - dot(rd, outward) * shift;
+    let fraction = select(1.0, 1.0 - smoothstep(-0.13, 0.15, top), grade > 0.0 || grade <= -5.0);
+    let amount = select(fraction, 0.0, dot(outward, rd) >= 0.0 || (!vertical && grade <= 0.0));
+    if (amount > 0.0) { face = normalize(mix(normal, outward, amount * weight)); }
+    // The bottom centimetres are in contact shadow and collect road
+    // grime. Measure down from the continuous grade across cell steps.
+    if (grade <= -5.0) {
+      let depth = (band - 1.0) / 64.0;
+      contact = 1.0 - 0.69 * amount * smoothstep(0.47, 1.0, depth + 0.09 * grit);
+    }
+  }
   if (fast) {
     let curb = mix(vec3f(0.40, 0.384, 0.35), vec3f(0.37, 0.027, 0.018), paint * 0.965);
     let paving = mix(col, curb, cap);
     let landing = select(0.0, field, !vertical && pad < 225.0);
-    return WalkSurface(mix(col, mix(paving, amber, landing), weight), normal);
+    return WalkSurface(mix(col, mix(paving, amber, landing) * contact, weight), face);
   }
-  let grit = (markField(at, fr, 0u) - 0.5) * (1.0 - smoothstep(0.4, 1.4, pixel));
   let wash = markField(at, fr, 4u) - 0.5;
   // A continuous cast curb, then 1.5 m flags. The two sides of the
   // tooled joint catch different amounts of light. Integrate each across
@@ -124,25 +145,6 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     let yellow = amber * (1.0 + grit * 0.14 + (0.47 * crown - 0.64 * shade) * fade - 0.52 * markBand(seam, -0.25, 0.14, width));
     concrete = mix(concrete, yellow, field);
   }
-  // The ray can strike either side of a stair-stepped voxel lip. Use
-  // the projected grade at the surveyed edge to light the continuous
-  // reveal, keeping the original voxel for depth and destruction.
-  var face = normal;
-  if (best < 2.25) {
-    let outward = vec3f(axis.y, 0.0, -axis.x);
-    let band = round(-grade * 0.125);
-    let shift = select(0.0, grade + 8.0 * band, grade <= -5.0);
-    let top = signed - dot(rd, outward) * shift;
-    let fraction = select(1.0, 1.0 - smoothstep(-0.13, 0.15, top), grade > 0.0 || grade <= -5.0);
-    let amount = select(fraction, 0.0, dot(outward, rd) >= 0.0 || (!vertical && grade <= 0.0));
-    if (amount > 0.0) { face = normalize(mix(normal, outward, amount * weight)); }
-    // The bottom centimetres are in contact shadow and collect road
-    // grime. Measure down from the continuous grade across cell steps.
-    if (grade <= -5.0) {
-      let depth = (band - 1.0) / 64.0;
-      concrete *= 1.0 - 0.69 * amount * smoothstep(0.47, 1.0, depth + 0.09 * grit);
-    }
-  }
-  return WalkSurface(mix(col, concrete, weight), face);
+  return WalkSurface(mix(col, concrete * contact, weight), face);
 }
 `

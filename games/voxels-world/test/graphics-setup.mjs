@@ -440,8 +440,8 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
 
   // Crisp Resolution First floors (#1598): desktop/igpu/tablet/xr clamp >= 0.80x (never 0.35-0.50x mush),
   // phone med clamps >= 0.95x (~1.30-1.44M px), and phone high/ultra/min clamps >= 0.90x (~1.36-1.68M px).
-  assert.equal(QUALITY_SPECS.min.farDetail, 8)
-  assert.equal(QUALITY_SPECS.min.marchDetail, 2.25)
+  assert.equal(QUALITY_SPECS.min.farDetail, 12)
+  assert.equal(QUALITY_SPECS.min.marchDetail, 4.5)
   assert.equal(QUALITY_SPECS.min.maxCanvasPixels, 480_000)
   assert.equal(QUALITY_SPECS.med.farDetail, 1.5)
   assert.equal(BUDGETS.igpu.driveMinRenderScale, CRISP_DESKTOP_MIN_SCALE)
@@ -947,7 +947,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
         }
         assert.deepEqual(seen, [0, 1, 2, 3, 4])
         assert.equal(ctrl.taaSharpness, 0)
-        assert.equal(march.detail, QUALITY_SPECS.min.marchDetail)
+        assert.equal(march.detail, 2.25)
         assert.ok(ctrl.graphics.upscaler.get().sharpness > 0, 'shedding preserves the saved preference')
         for (let i = 0; i < 10; i++) tick(7)
         assert.deepEqual(sample().steps, leanSteps, 'brief headroom does not undo cuts')

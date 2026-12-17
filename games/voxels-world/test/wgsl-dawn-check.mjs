@@ -452,6 +452,9 @@ try {
           let curb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
             4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6), false);
           result[320u + lane] = vec4f(curb.colour, curb.face.z);
+          let minCurb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
+            4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6), true);
+          result[336u + lane] = vec4f(minCurb.colour, minCurb.face.z);
           result[304u + lane] = vec4f(walk.xy, surfaceNormal(packVis0W(0x0607u, 0u, 3u, true, false, 0u), walk.y).x, 0.0);
           // The film must still be there on a fine cap and across the
           // change of LOD, independent of the grade correction channel.
@@ -529,7 +532,7 @@ try {
       const lines = device.createBuffer({ size: marks.byteLength + walk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(lines, 0, marks)
       device.queue.writeBuffer(lines, marks.byteLength, walk)
-      const size = 336 * 16
+      const size = 344 * 16
       const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const command = device.createCommandEncoder()
@@ -548,6 +551,7 @@ try {
       const errors = []
       if (!hits.every(Number.isFinite)) errors.push('non-finite road depth, slope or finish sample')
       if (!(hits[4 * 324] < 0.6 * hits[4 * 320] && hits[4 * 320 + 3] < -0.9)) errors.push('curb loses contact shadow or exposes voxel normals')
+      if (!(hits[4 * 340] < 0.6 * hits[4 * 336] && hits[4 * 336 + 3] < -0.9)) errors.push('Min loses curb contact shadow or exposes voxel normals')
       for (let i = 312; i < 320; i++) {
         const [film, diffuse, dry, other] = hits.subarray(4 * i, 4 * i + 4)
         if (!(film > 0.5 && film < 1 && film === hits[4 * 312] && diffuse < 0.6 && dry === 0 && other === 0))
