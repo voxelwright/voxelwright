@@ -164,20 +164,22 @@ def check_fronts(root, fronts):
         print('No answers, omitted:', *sorted(omitted), flush=True)
 
 
-def build(dist, out, ids):
+def build(dist, out, ids, page=True):
     # The far skyline reads the local core even with a prebuilt city.
     engine = HERE.parents[1]
     if not (engine / 'page/core.wasm').is_file():
         subprocess.run(['node', engine / 'core/build.mjs', '--fast'], check=True)
     solids, game = out / 'solids', out / 'game'
-    for cmd in ([sys.executable, HERE / 'block.py', dist, solids, '--answers', out, '--bearing', '--pavement', *ids],
+    for cmd in filter(None, ([sys.executable, HERE / 'block.py', dist, solids, '--answers', out, '--bearing', '--pavement', *ids],
                 ['node', HERE / 'pack.mjs', solids, dist, game],
                 ['node', HERE / 'pack.mjs', solids, dist, game, '--check-skin'],
                 [sys.executable, HERE / 'check_ground.py', out, game, dist],
-                ['node', HERE / 'check_pack.mjs', solids, game]):
+                [sys.executable, HERE / 'learn/check_paints.py', out, game],
+                page and ['node', HERE / 'check_pack.mjs', solids, game])):
         subprocess.run(cmd, check=True)
     size = (game / 'landmarks.bin').stat().st_size
-    print(len(ids), 'fronts, landmarks.bin', round(size / 1e6, 2), 'MB')
+    print(len(ids), 'fronts, landmarks.bin', round(size / 1e6, 2), 'MB',
+          '' if page else '- NOT checked in the game: run check_pack.mjs on it')
 
 
 def main():
@@ -189,6 +191,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--masks', type=Path, required=True)
     parser.add_argument('--dist', type=Path, help='also pack and check the street over this city')
+    parser.add_argument('--no-page', action='store_true', help='leave out check_pack.mjs, the one step that needs a GPU')
     args = parser.parse_args()
     root = Path(os.environ['VW_RECON'])
     reserved = more_masks.excluded(root)
@@ -212,7 +215,7 @@ def main():
             paint(group, jobs, args.masks, args.out, reserved)
     segment.cache_clear()
     if args.dist:
-        build(args.dist, args.out, list(fronts))
+        build(args.dist, args.out, list(fronts), not args.no_page)
     print('total', round(time.monotonic() - start, 2), 's')
 
 

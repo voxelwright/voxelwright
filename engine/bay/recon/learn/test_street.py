@@ -124,7 +124,7 @@ class Street(unittest.TestCase):
             self.assertFalse(a['out'].any())
         mass = dict(y=[0., 1.2], front=[[0, 0], [2, 0]])
         spec = dict(origin=[0, 0], along=[1, 0], colours=block.PLAIN, marks=[], masses=[mass])
-        (xyz, kinds, sources), _ = block.answered(dict(id='T', masses=[mass]), spec, out)
+        (xyz, kinds, sources), _, _ = block.answered(dict(id='T', masses=[mass]), spec, out)
         skin = (xyz[:, 2] == -1) & (xyz[:, 0] >= 0) & (xyz[:, 0] < 20)
         self.assertEqual((sources[skin] == ac.GUESSED).sum(), 48)
         self.assertEqual(len(np.unique(kinds[skin])), 1)

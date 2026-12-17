@@ -8,8 +8,8 @@ import pathlib
 import sys
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 from scipy.ndimage import distance_transform_edt, minimum_filter
-from scipy.spatial import cKDTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent.parent)]
@@ -35,12 +35,76 @@ def oklab(rgb):
                                   [.0259040371, .7827717662, -.8086757660]]).T
 
 
-# Tint zero selects the material default. It is not black.
-TINTS = cKDTree(oklab(TABLE[1:]))
+# The game lifts two pale tones on plaster by day (style.ts STYLE_C_WALL_LIFT), so a wall is not drawn in its palette colour.
+LIFT = np.where((np.arange(256) >= 16) & np.isin((np.arange(256) - 16) % 10, [2, 3]), (.93 / .8) ** 2.2, 1.)
+DRAWN = {material: oklab(TABLE * (LIFT[:, None] if material == MATERIAL['wall'] else 1)) for material in set(MATERIAL.values())}
+LIGHT, HUE = .5, 2.  # what a step of lightness or of hue counts beside one of chroma
 
 
-def packed(kind, colour):
-    """Game material and nearest OKLab tint from linear RGB, for a name or an array of sheet indices."""
+def apart(a, b):
+    """Distance in OKLab in which a turn of hue counts for more and lightness for less. A grey has no hue to keep."""
+    d, ca, cb = a - b, np.hypot(a[..., 1], a[..., 2]), np.hypot(b[..., 1], b[..., 2])
+    turn = np.maximum(d[..., 1] ** 2 + d[..., 2] ** 2 - (ca - cb) ** 2, 0)
+    return np.sqrt((LIGHT * d[..., 0]) ** 2 + (ca - cb) ** 2 + HUE ** 2 * turn)
+
+
+def nearest(material, rgb):
+    """The tint whose drawn colour is nearest for each linear RGB. Tint zero selects the material's own colour: it is not black."""
+    if not len(rgb):
+        return np.zeros(0, np.int32)
+    paints, back = np.unique(rgb, axis=0, return_inverse=True)
+    lab = oklab(paints)
+    # an exact palette colour keeps its own tint, lifted or not
+    own = np.linalg.norm(lab[:, None] - oklab(TABLE[1:]), axis=-1)
+    tint = np.where(own.min(1) < 1e-6, own.argmin(1), apart(lab[:, None], DRAWN[material][None, 1:]).argmin(1))
+    return 1 + tint[back.ravel()].astype(np.int32)
+
+
+NEAR = .0025        # OKLab: paints closer than this share an entry
+LINING = 14         # what the fold and the baker paint dark rooms with: never a front's own
+
+
+def code(rgb):
+    """A paint as the pack holds it: the square root of each linear channel in ten bits, red lowest."""
+    return (np.rint(np.sqrt(np.clip(rgb, 0, 1)) * 1023).astype(np.int64) << np.array([0, 10, 20])).sum(-1)
+
+
+class Own:
+    """A front's own paints. Each gets a tint to itself, near it and of its hue, so that the tint can name the exact paint.
+
+    Glass stays out: the game reads what a pane is from its tint. `table`: rows of tint and `code`."""
+
+    def __init__(self, sheets):
+        rows = [np.zeros((0, 4))]
+        for sheet in sheets:
+            material = np.array([MATERIAL.get(name, 0) for name in KINDS])[sheet['kind']]
+            use = (material != 0) & (material != MATERIAL['glass'])
+            rows.append(np.c_[material[use] == MATERIAL['wall'], sheet['colour'][use].astype(float)])
+        rows, count = np.unique(np.concatenate(rows), axis=0, return_counts=True)
+        lab, lead, self.of = oklab(rows[:, 1:]), [], {}
+        owner = np.zeros(len(rows), int)
+        for n in np.argsort(-count, kind='stable'):
+            same = [m for m in lead if rows[m, 0] == rows[n, 0] and np.linalg.norm(lab[m] - lab[n]) < NEAR]
+            if not same:
+                lead.append(n)
+            owner[n] = same[0] if same else n
+        area = np.bincount(owner, count, minlength=len(rows))[lead]
+        if len(lead) > 250:
+            raise ValueError(f'{len(lead)} paints on one front, room for 250')
+        drawn = np.stack([DRAWN[MATERIAL['door']], DRAWN[MATERIAL['wall']]])
+        cost = apart(lab[lead][:, None], drawn[rows[lead, 0].astype(int)]) * np.sqrt(area)[:, None]
+        cost[:, [0, LINING]] = 1e6
+        tint = dict(zip(lead, linear_sum_assignment(cost)[1].tolist()))
+        self.of = {row.tobytes(): tint[o] for row, o in zip(rows, owner)}
+        self.table = sorted([tint[n], int(code(rows[n, 1:]))] for n in lead)
+
+    def tint(self, material, rgb):
+        rows, back = np.unique(np.c_[np.full(len(rgb), material == MATERIAL['wall'], float), rgb], axis=0, return_inverse=True)
+        return np.array([self.of[row.tobytes()] for row in rows], np.int32)[back.ravel()]
+
+
+def packed(kind, colour, own=None):
+    """Game material and nearest tint from linear RGB, for a name or an array of sheet indices. `own`: the front's table."""
     k = np.asarray(K[kind] if isinstance(kind, str) else kind)
     rgb = np.asarray(colour, float)
     if rgb.shape != k.shape + (3,) or not np.issubdtype(k.dtype, np.integer) or np.any((k < 0) | (k >= len(KINDS))):
@@ -50,7 +114,9 @@ def packed(kind, colour):
     if not np.isfinite(rgb[use]).all() or np.any((rgb[use] < 0) | (rgb[use] > 1)):
         raise ValueError('expected linear RGB between 0 and 1')
     tint = np.zeros(k.shape, np.int32)
-    tint[use] = 1 + TINTS.query(oklab(rgb[use]))[1]
+    for m in np.unique(material[use]):
+        mine = rgb[material == m].reshape(-1, 3)
+        tint[material == m] = nearest(m, mine) if own is None or m == MATERIAL['glass'] else own.tint(m, mine)
     return (material | (tint << 8)).astype(np.int32)[()]
 
 
@@ -60,7 +126,7 @@ def grid(m):
     return round((hi - lo) / .1), round(length / .1)
 
 
-def surface(m, answer, plain):
+def surface(m, answer, plain, own=None):
     """Fill gaps only inside the measured outline. Never extend air into a gap."""
     h, w = grid(m)
     if h <= 0 or w <= 0:
@@ -80,7 +146,7 @@ def surface(m, answer, plain):
     fill = missing & inside
     stats = {name: int((fill & (kind == K[name])).sum()) for name in ('unknown', 'not the building')}
     donors = inside & ~missing & (kind != K['opening'])
-    paint = packed(kind, rgb)
+    paint = packed(kind, rgb, own)
     paint[missing] = plain
     depth = np.where(missing | ~inside, 0, depth).astype(float) / 10
     if donors.any() and fill.any():
@@ -157,8 +223,8 @@ def join_steps(f, near, step, side, vacant, keep, kinds):
         push = dest
 
 
-def fold(spec, m, answer, plain, framed, *, bearing=False):
-    paint, depth, fill, stats = surface(m, answer, plain)
+def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
+    paint, depth, fill, stats = surface(m, answer, plain, own)
     # Behind the nearer sample close the step down to the farther one,
     # including across a turn or a column missed by a diagonal.
     back = minimum_filter(depth, size=3, mode='nearest')
@@ -301,18 +367,19 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
     return np.concatenate(rows), stats
 
 
-def front(spec, answers, *, framed=False, bearing=False):
+def front(spec, answers, *, framed=False, bearing=False, own=None):
     """Return build.build's (xyz, packed kinds, sources) and a report per non-slab mass.
 
     By default supply just the facing, wall and returns. Like build.build,
     framed=True thickens opaque walls and cuts the shell behind each pane.
+    With `own` (an Own of these answers) cells carry the tints of its table.
     """
     if bearing and not framed:
         raise ValueError('bearing returns need a framed front')
     all_rows, report = [], {}
     for j, m in enumerate(spec['masses']):
         material, tint = spec['colours'][m.get('wall', 'wall')]
-        rows, stats = fold(spec, m, answers.get(j), material | tint << 8, framed, bearing=bearing)
+        rows, stats = fold(spec, m, answers.get(j), material | tint << 8, framed, bearing=bearing, own=own)
         all_rows.append(rows)
         report[j] = stats
     rows = np.concatenate(all_rows).astype(np.int32)

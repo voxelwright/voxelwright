@@ -46,10 +46,12 @@ function position(x, z) {
 }
 for (const file of files) {
   const { lot, base, plan, guessed, runs, walls, doorways = [], supports = [], frontGuesses = [], levels, release,
-    wallFinishes = walls?.map(() => 1), frontSources, answers, ...unknown } = json(join(folder, file))
+    wallFinishes = walls?.map(() => 1), frontSources, answers, paints = [], ...unknown } = json(join(folder, file))
   assert.deepEqual(Object.keys(unknown), [], file + ': unknown solid fields')
   assert(Array.isArray(wallFinishes) && wallFinishes.length === walls?.length &&
     wallFinishes.every(f => Number.isInteger(f) && f >= 0 && f <= 3), file + ': expected a finish (0..3) per wall')
+  assert(Array.isArray(paints) && paints.every(([tint, code], i) => Number.isInteger(tint) && tint < 256 && tint > (paints[i - 1]?.[0] ?? 0) &&
+    Number.isInteger(code) && code >= 0 && code < 2 ** 30), file + ': expected ascending tints, each with a paint of 30 bits')
   lots.push({ lot, plan })
   if (release) assert.equal(release, pointer.release)
   assert.equal(runs.length % 5, 0)
@@ -119,7 +121,7 @@ for (const file of files) {
   data.push([sort, ...lot, base, inward, levels[1], ...origin, ...size, plan.length, ...plan.flat(), rows.length].join(' '),
     rows.map(row => row.join(' ')).join('\n'), [doorways.length, ...doorways.flat()].join(' '),
     [supports.length, ...supports.flat()].join(' '), [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '),
-    [wallFinishes.length, ...wallFinishes].join(' '))
+    [wallFinishes.length, ...wallFinishes].join(' '), [paints.length, ...paints.flat()].join(' '))
 }
 
 if (mode === '--check-skin') assert.deepEqual(json(join(out, 'audit.json')), entries, 'different placements')
@@ -136,6 +138,7 @@ assert.equal(result.status, 0, 'reconstruction rejected')
 if (mode) process.exit(0)
 // Reserve exactly the appended wall survey words this bundle can supply.
 realm.bay.wallFinishWords = Number(readFileSync(join(out, 'finish-words'), 'utf8'))
+realm.bay.wallPaintWords = Number(readFileSync(join(out, 'paint-words'), 'utf8'))
 writeFileSync(join(out, 'audit.json'), JSON.stringify(entries))
 const dist = join(out, 'dist')
 cpSync(source, dist, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })

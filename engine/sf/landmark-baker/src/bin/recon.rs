@@ -119,7 +119,23 @@ fn plaster_finish(r: &Region, coarse: &LandmarkVolume, walls: &[[f32; 6]], tags:
             }
         }
     }
-    landmarks::WallFinish { tags, runs }
+    landmarks::WallFinish { tags, runs, ..Default::default() }
+}
+
+/// The columns that hold a cell in one of the building's own paints.
+fn painted(r: &Region, paints: &[[u32; 2]]) -> Vec<[u32; 2]> {
+    let [nx, ny, nz] = r.size;
+    let own = |k: u16| bay::wall_paints::MATERIALS >> material(k) & 1 != 0 && paints.iter().any(|p| p[0] == u32::from(k >> 8));
+    let mut columns = Vec::new();
+    for z in 0..nz {
+        for x in 0..nx {
+            let mut at = (0..ny).filter(|&y| own(r.cells[r.at(x, y, z)]));
+            if let Some(low) = at.next() {
+                columns.push([(x | z << 10) as u32, (low | at.last().unwrap_or(low) << 10) as u32]);
+            }
+        }
+    }
+    columns
 }
 
 fn verify(pack: &LandmarkPack, r: &Region) {
@@ -812,6 +828,7 @@ fn main() {
             assert!((0..=3).contains(&tag), "unknown wall finish");
             tag as u8
         }).collect();
+        let paints: Vec<[u32; 2]> = (0..next()).map(|_| [next() as u32, next() as u32]).collect();
         let (ground, allowed) = seat(&mut r, &mut owns, lot, base, &mut claimed, &doorways);
         let layer = nx * nz;
         assert!(matches!(inward, -2 | -1 | 1 | 2) && slab > base && slab <= oy + ny as i32);
@@ -936,7 +953,9 @@ fn main() {
             data.extend_from_slice(&owns[start..start + (c - a) as usize]);
         }
         let volumes = [1, 2, 4, 8, 16].map(|s| volume(&r, s));
-        let finish = plaster_finish(&r, &volumes[1], &walls, tags);
+        let mut finish = plaster_finish(&r, &volumes[1], &walls, tags);
+        finish.columns = painted(&r, &paints);
+        finish.paints = paints;
         let pack = LandmarkPack {
             id: id as u32,
             flags: landmarks::FLAG_REPLACES_LOT,
@@ -998,6 +1017,7 @@ fn main() {
     if !mode.is_empty() {
         return;
     }
+    fs::write(dir.join("paint-words"), bay::wall_paints::room(packs.iter()).to_string()).unwrap();
     let words = 1 + packs.iter().map(LandmarkPack::finish_field_words).sum::<usize>();
     fs::write(dir.join("finish-words"), words.to_string()).unwrap();
     let wire = landmarks::encode_bundle(&packs);

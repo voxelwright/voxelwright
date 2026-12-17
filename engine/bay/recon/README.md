@@ -120,6 +120,13 @@ On 30 labelled walls, each read by a net that never saw its front: corners 4.3 t
 
 **Colour is measured, not guessed** (`learn/measured.py`). The net answers grey: on the same 30 walls it keeps the hue of 24 of 135 strongly coloured shapes, and of none of 27 on W08. `measured.py` reads a shape's colour from the middle of its pixels in every view, with each view's light solved out. On the labels' own shapes that keeps 82 of 135. On the net's shapes, with lightness mostly from the net, it keeps 62, which are 78% of the strongly coloured cells, but only 3 of W08's 27. Photographs do not know how light a paint is (a cornice in its own shadow reads black), so lightness still comes mostly from the net. It brings hue back, not a closer colour: the middle error against the labels is .110 in OKLab and was .107. What it gets wrong: a wall behind a tree turns green, what is left of the light's own colour tints a whole front, and a wall near grey can be split into two tints. The game's palette can push such a paint further (one of E01's landed .028 away, on lavender). Letting lightness count half when paints are merged came after the 30-wall figures. On 11 walls it changed them little: middle error .109 to .105, hue kept 19 to 18 of 74.
 
+**Two shades the photographs cannot tell apart are one paint** (`measured.CLOSE`, `shapes.alike`, December 16, 2026). Most of a
+shade's lightness comes from the net, so one wall can end in two: E12's brown came back at lightness .59 and .72 where its
+photographs say .71 to .78 for every piece. Two wall paints are joined when the photographs' own colours are within .025 and their
+views agree to .15. On the 30 labelled walls this changes two, joins 131 cells that are one paint in the label and none that
+are two. It has a cost: on E16, where the net was also too light, the joined paint is .084 from the label and was .050, which
+lifts the middle error of the 30 from .058 to .067. Trim is left alone, where the rule was wrong.
+
 **Hide what stands in front** (`learn/measured.py`, `sheets.patchiness`, December 16, 2026, on the same 30 walls, `look(..., hide)`). `hide` takes, for each view of a sheet, the pixels the repository's UperNet masks (`more_masks.exclude`, the same weights, on CPU) call tree, person, car, pole or wire, run on the sheet's own unrolled picture. A shape nobody sees clear of them takes the commonest colour of its kind. `repaint` now lifts the chroma of what was measured by `CHROMA` = 1.3: a photograph's haze pulls every paint towards grey (60% of the strongly coloured shapes it lost had chroma under .04). `patchiness` (beside `tidy`) counts the paints that cover 95% of a wall's wall and trim per 100 m², colours within .03 in OKLab (lightness half) being one. Middle error against the labels by area (OKLab, wall and trim together), hue kept of 135, paints a wall against the label's, walls over twice the label's:
 
 | set | wall+trim | wall | trim | hue | patchiness | walls over 2x |
@@ -353,7 +360,9 @@ paint. Their cells and the other inferred corrections carry the same guessed fla
 
 Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`.
 With it the command reports omitted fronts, refuses partial fronts and builds `NEW_FOLDER/solids`. It then packs the
-street, checks the exposed skin, runs `check_ground.py` and compares the installed cells with `check_pack.mjs`.
+street, checks the exposed skin, runs `check_ground.py` and checks the installed paints with
+`learn/check_paints.py` and compares the installed cells in the game with `check_pack.mjs`. That last step needs a GPU:
+`--no-page` leaves it out and says so.
 A failed check exits with an error. Play the resulting `NEW_FOLDER/game/dist`.
 
 The survey, sheets and solved cameras use metres above NAVD88. The city subtracts `bake.SEA` (1 m) before
@@ -420,6 +429,24 @@ Glass and metalwork follow the sheet, with thin returns at changes of depth. By 
 get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
 
 The plain shell behind freestanding railings and round the sides takes the most frequent measured wall tint.
+
+A paint becomes the game tint that looks nearest *as drawn*: by day the game lifts two pale tones on plaster by 39%, which
+`answer_cells.DRAWN` counts. A turn of hue counts double and a step of lightness half, so the shades of one wall stay one
+hue. Plain nearest in OKLab made E12's two browns salmon and yellow. Over the 24 fronts of December 16, 2026 the middle
+turn of hue of paints with any colour (chroma over .03) fell from 15 to 6 degrees, its 90th percentile from 41 to 14, and
+pairs of one hue that ended over 30 degrees apart from 86 to 31 of 258. The middle distance rose from .022 to .024, mostly
+in lightness.
+
+Near the eye a front is drawn in its exact paints, not in tints. `block.py` gives a solid `paints`, pairs of a tint and a paint (the
+square root of each linear channel in ten bits), with a tint of its own for every paint of the front. `pack.mjs` hands them
+to the baker, which adds which columns and heights are the front's. The game swaps tint for paint on brick, plaster, wood
+and metal up to 1.6 m cells. World light, rubble and farther cells use the tint, which is why it is still chosen with care. `?paints=0`
+draws the tints. The 24 fronts take .67 MB in `landmarks.bin` and 2.3 MB on the GPU.
+
+`python learn/check_paints.py SHEETS GAME` looks up every seen cell of the sheets in the bundle the game loads and fails when a
+paint is farther than .005 in OKLab from its sheet. With tints alone 352,213 of 355,380 cells were, E12's wall by .091. With own paints none is
+and the farthest is .002. It reads the stored paint. Light, weathering and joints still change it in the picture.
+
 For predicted depths, add `--bearing` to keep the slab under the first row of panes, return stepped glazing up to
 50 cm towards a jamb and fit an inner wall to the deepest cut on each storey. Side returns have continuous backing,
 with a cap behind glass at the end. Behind panes the spaced ties would show as bright and dark stripes.

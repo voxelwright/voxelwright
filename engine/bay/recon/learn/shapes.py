@@ -207,17 +207,22 @@ def settle(layers, wrong, price, shape, rounds=2):
     return layers
 
 
-def alike(colour, kinds, size, same):
+def alike(colour, kinds, size, same, seen=None, close=0.):
     """Which shapes are one paint: each joins the larger one of its kind whose colour is nearest, if closer than `same`. Shade makes one
-    paint lighter here and darker there, so lightness counts half."""
+    paint lighter here and darker there, so lightness counts half. `seen`: a second colour of each shape, nan where there is none;
+    two closer than `close` in it are one paint whatever `colour` says."""
     colour = colour * [.5, 1, 1]
+    seen = np.full(colour.shape, np.nan) if seen is None else seen * [.5, 1, 1]
     group = np.arange(len(kinds))
     for k in np.unique(kinds):
         lead = []
         for n in sorted(np.nonzero(kinds == k)[0], key=lambda n: -size[n]):
             far = [np.linalg.norm(colour[n] - colour[m]) for m in lead]
+            photo = [np.nan_to_num(np.linalg.norm(seen[n] - seen[m]), nan=np.inf) for m in lead]
             if lead and min(far) < same:
                 group[n] = lead[int(np.argmin(far))]
+            elif lead and min(photo) < close:
+                group[n] = lead[int(np.argmin(photo))]
             else:
                 lead.append(n)
     return group

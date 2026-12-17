@@ -9,6 +9,7 @@ import answer_cells as ac
 import block
 import cells
 import labels
+import shapes
 import solid
 
 
@@ -21,10 +22,40 @@ class Answers(unittest.TestCase):
         # An unused background colour may be undefined.
         self.assertEqual(ac.packed('not the building', [np.nan] * 3), 0)
 
-    def test_slate_stays_neutral(self):
+    def test_one_hue_stays_one_hue(self):
+        # Two browns of one brick wall (69 degrees) used to turn salmon (40) and yellow (92), two grey-greens grey and green.
+        for pair in ((".621 .019 .051", ".702 .022 .057"), (".688 -.018 .007", ".670 -.020 -.001")):
+            want = np.array([p.split() for p in pair], float)
+            lab = ac.DRAWN[9][ac.packed(np.full(2, ac.K["wall"]), shapes.linear(want)) >> 8]
+            turn = np.degrees([np.arctan2(*a[:0:-1]) - np.arctan2(*b[:0:-1]) for a, b in zip(lab, want)])
+            self.assertLess(np.abs((turn + 180) % 360 - 180).max(), 12)
+            self.assertGreater(np.hypot(lab[:, 1], lab[:, 2]).min(), .012)
+
+    def test_a_front_names_each_paint_by_a_tint_of_its_own(self):
+        rng = np.random.default_rng(1)
+        lab = np.c_[rng.uniform(.3, .9, 90), rng.uniform(-.06, .06, (90, 2))]
+        # Two that nobody can tell apart, and a pane.
+        lab[1] = lab[0] + [.001, 0, 0]
+        colour = shapes.linear(lab).astype(np.float16).reshape(9, 10, 3)
+        kind = np.full((9, 10), ac.K['wall'], np.uint8)
+        kind[3:] = ac.K['trim']
+        kind[8] = ac.K['door']
+        kind[0, 9] = ac.K['glass']
+        own = ac.Own([dict(kind=kind, colour=colour)])
+        made = ac.packed(kind, colour, own)
+        table = dict(own.table)
+        self.assertEqual(len(own.table), 88)
+        self.assertNotIn(ac.LINING, table)
+        self.assertEqual(made[0, 9], ac.packed('glass', colour[0, 9]))
+        opaque = kind != ac.K['glass']
+        code = np.array([table[t] for t in made[opaque] >> 8])
+        paint = (np.stack([code >> s & 1023 for s in (0, 10, 20)], -1) / 1023) ** 2
+        self.assertLess(np.linalg.norm(ac.oklab(paint) - ac.oklab(colour[opaque].astype(float)), axis=1).max(), .003)
+
+    def test_slate_is_not_a_strong_blue(self):
         colour = labels.linear('#4d5772').astype(np.float16)
-        tint = ac.packed('wall', colour) >> 8
-        np.testing.assert_array_equal(np.rint(ac.SRGB[tint] * 255), [88, 88, 87])
+        want, got = ac.oklab(colour.astype(float)), ac.DRAWN[9][ac.packed('wall', colour) >> 8]
+        self.assertLess(np.hypot(*got[1:]), np.hypot(*want[1:]) + .005)
 
     def test_sparse_volume_keeps_air_and_multiple_layers(self):
         spec = dict(origin=[0, 0], along=[1, 0], colours=block.PLAIN, marks=[],
@@ -263,7 +294,7 @@ class Answers(unittest.TestCase):
         survey = dict(spec, id='T', masses=[dict(m, slab=True), *spec['masses']])
         with tempfile.TemporaryDirectory() as folder:
             np.savez(pathlib.Path(folder) / 'T-1.npz', **a)
-            (xyz, kinds, src), report = block.answered(survey, spec, pathlib.Path(folder))
+            (xyz, kinds, src), report, _ = block.answered(survey, spec, pathlib.Path(folder))
         self.assertEqual(spec['colours']['wall'], [9, 47])
         self.assertEqual(block.PLAIN['wall'], [9, 4])
         self.assertEqual(report, {1: {'unknown': 1, 'not the building': 3}, 2: {'plain': True}})
