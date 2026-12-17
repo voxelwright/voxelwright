@@ -44,7 +44,7 @@ def middles(x, of, n):
 
 def look(sheet, views, owner, out, hide=None):
     """{view: (log colour of each shape, weight)}. `owner`: the shape of each cell, `out`: its depth in cells. `hide`: per view, the pixels
-    a tree, person, car, pole or wire covers (`masks.py` makes it with the repository's own UperNet masks): they say nothing about the wall."""
+    a tree, person, car, pole or wire covers (`street.py` makes it with the repository's UperNet masks): they say nothing about the wall."""
     h, w = owner.shape
     n = int(owner.max()) + 1
     rows, cols = np.arange(STEP // 2, h * PX, STEP), np.arange(STEP // 2, w * PX, STEP)
@@ -121,13 +121,21 @@ def anchor(solved, labels):
         off.append((np.log(np.maximum(s['colour'].reshape(-1, 3)[first].astype(float), .003)) - c[:, :3])[use])
         weight.append(np.sqrt(size[use]))
     off = np.concatenate(off)
+    if not len(off):  # A front of only glass or openings has no reference paint.
+        return np.full(3, np.nan)
     return middle(off, np.repeat(np.concatenate(weight)[:, None], 3, 1))
+
+
+def net_gain(solved, answers, nets):
+    """Align a front to the net's own paint, with no calibration on labelled walls."""
+    return anchor(solved, [(dict(s, colour=net['colour'], sure=np.ones(owner.shape)), owner)
+                           for (s, owner), net in zip(answers, nets)])
 
 
 def halfway(solved, answers, nets, gain):
     """The gain halfway between what it was on other fronts and what would give this front the net's colours in the middle. Streets differ
     in light and nets in taste: on 24 labelled walls the half missed the right cast by a third less than either alone."""
-    return (gain + anchor(solved, [({**s, 'colour': net['colour'], 'sure': np.ones(owner.shape)}, owner) for (s, owner), net in zip(answers, nets)])) / 2
+    return (gain + net_gain(solved, answers, nets)) / 2
 
 
 def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=CHROMA):

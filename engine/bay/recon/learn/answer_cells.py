@@ -87,10 +87,15 @@ def surface(m, answer, plain):
         wall = donors & (kind == K['wall'])
         near = tuple(distance_transform_edt(~(wall if wall.any() else donors), return_distances=False, return_indices=True)[:, fill])
         paint[fill], depth[fill] = paint[near], depth[near]
+    if 'guessed' in answer:
+        guessed = answer['guessed']
+        if guessed.shape != fill.shape or guessed.dtype != bool:
+            raise ValueError('expected a guessed flag per cell')
+        fill |= guessed & inside
     return paint, depth, fill, stats
 
 
-def thin_edges(paint, depth, answer):
+def thin_edges(paint, depth, answer, *, bearing=False):
     # A pane or rail may turn away in depth. Add the thin riser only
     # where two adjacent samples of the same material meet.
     cross = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], bool)
@@ -102,6 +107,10 @@ def thin_edges(paint, depth, answer):
     # Fasten only the ends of a projecting lower edge. An uninterrupted
     # bar keeps a gap to the wall along the rest of its length.
     bottom = rail & ~np.pad(rail[1:], ((0, 1), (0, 0)))
+    # A long, heavy sheet can tear its two end brackets off plaster.
+    # Carry its bottom edge all the way back when fitting the structure.
+    if bearing:
+        return rail, lower, bottom
     inner = np.pad(bottom[:, :-1], ((0, 0), (1, 0))) & np.pad(bottom[:, 1:], ((0, 0), (0, 1)))
     return rail, lower, bottom & ~inner
 
@@ -153,14 +162,15 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
     # Behind the nearer sample close the step down to the farther one,
     # including across a turn or a column missed by a diagonal.
     back = minimum_filter(depth, size=3, mode='nearest')
-    rail, lower, foot = thin_edges(paint, depth, answer)
+    rail, lower, foot = thin_edges(paint, depth, answer, bearing=bearing)
     if bearing:
         # Where a pane stands proud of its jamb, run the glazing back
         # to it across at most the thickness of the shop wall.
         glass = (paint & 15) == MATERIAL['glass']
+        deep_step = glass & (lower <= depth - .3)
         jamb = minimum_filter(np.where((paint != 0) & ~glass, depth, np.inf), size=3, mode='nearest')
         lower[glass] = np.minimum(lower[glass], np.maximum(depth[glass] - .5, jamb[glass]))
-        stats.update(returns=0, concrete=0, glass_edges=0)
+        stats.update(returns=0, concrete=0, glass_edges=0, posts=0)
     foot &= framed
     wall = max(m.get('thick', .3), .5 if framed else 0.)
     reach = max(2.5 if bearing else wall, abs(depth).max() + .5)
@@ -182,8 +192,24 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
         door = np.any((paint & 15) == MATERIAL['door'], axis=0) & (deepest <= -.5)
         ties = (cells.index(s) % 6 < 2) | opening[col] | door[col]
         walk = (len(paint) >= 20) & (paint[-20:] == 0).all(axis=0)
-        ties &= ~walk[col]
-        lining = (m is spec['masses'][0]) & between & ties & (f.d < end) & (f.d >= end - .6)
+        # Stop at the strip ends rather than wrapping around onto the next lot.
+        span = between & (f.along > 0) & (f.along < f.start[-1])
+        # Wide openings under a bay put its panes out of reach of the
+        # nearest jamb. Frame the two ends and the middle in 20 cm pairs.
+        # In a walk-through the post stays behind the full measured cut.
+        gaps = np.flatnonzero(np.diff(np.r_[False, opening, False])).reshape(-1, 2)
+        posts = np.zeros(len(opening), bool)
+        for a, b in gaps:
+            if b - a >= 22:
+                j = (a + b) // 2
+                posts[j - 1:j + 1] = True
+                posts[a:a + 2] = posts[b - 2:b] = True
+        # Side returns run perpendicular to the tie spacing. Give them
+        # continuous backing instead of leaving a single glass edge loaded.
+        ends = (len(f.length) > 1) & ((f.face == 0) | (f.face == len(f.length) - 1))
+        ties = ((ties | ends) & ~walk[col]) | posts[col]
+        lining = span & ties & (f.d < end) & (f.d >= end - .6)
+        piers = span & posts[col] & ~walk[col] & (f.d < -.05) & (f.d >= -.6)
     y0, y1 = cells.index(m['y'])
     top = cells.index(np.interp(f.along, *np.transpose(m['top']))) if 'top' in m else np.full(len(col), y1)
 
@@ -203,7 +229,11 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
         pane = (face & 15) == MATERIAL['glass']
         thin = pane | rail[row, col]
         turn = solid & thin & (f.d >= lower[row, col] - f.sheet)
-        bracket = solid & foot[row, col] & (f.d >= np.minimum(0., back[row, col]) - f.sheet)
+        if bearing:
+            # At projecting corners a single thin rail can miss its next
+            # sample diagonally. Thicken towards the wall by one cell.
+            turn |= solid & rail[row, col] & (f.d >= lower[row, col] - f.sheet - .1)
+        bracket = solid & foot[row, col] & (f.d >= np.minimum(-.4 if bearing else 0., back[row, col]) - f.sheet)
         side = (solid & ~thin & (f.d >= back[row, col] - f.sheet)) | bracket
         if framed:
             side |= solid & ~thin & (f.d >= np.minimum(-wall, at - .4))
@@ -217,6 +247,10 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
             body[core] = (face[core] & ~15) | 7
         air = (f.d >= at) & (f.d < 0)
         behind = pane & (f.d < lower[row, col] - f.sheet) & (f.d >= -wall) & framed
+        if bearing:
+            # Tie each mass and the lintel over a recess into the lining.
+            head = row < 4 or (paint[row + 1:row + 6] == 0).any(axis=0)[col]
+            side |= solid & ~thin & span & (f.d >= end - .2) & head
         if bearing and y == y0:
             # Keep the slab under the first row of a pane. The clear
             # part of the opening still wins, even at a change of plane.
@@ -227,11 +261,23 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
         join_steps(f, near, step, side, vacant, keep, kinds)
         if bearing:
             inside = lining & ~air & ~(skin | turn | bracket) & (y < top)
-            kinds[inside] = 7 | 14 << 8  # dark interior, including behind glass
+            post = piers & (face == 0) & (y < top)
+            air &= ~post  # the inferred pier, like the lining, is a guess
+            # The back of a deep glass step and the sill over an opening
+            # carry the wall above. Never replace the pane itself.
+            edge = turn & pane & ~skin & deep_step[row, col]
+            above_gap = paint[min(len(paint) - 1, row + 1), col] == 0
+            sill = pane & above_gap & (f.d < at - f.sheet) & (f.d >= end - .1) & between & (y < top)
+            # Where a pane wraps round the very end of a return, cap
+            # the hollow behind it so the pane never carries the corner.
+            cap = behind & between & ends & ~span & (y < top)
+            inside |= post | sill | cap
+            kinds[inside | edge] = 7 | 14 << 8
             keep |= inside
+            stats['posts'] += int(post.sum())
             stats['returns'] += int(inside.sum())
             stats['concrete'] += int((keep & ~inside & ~skin & ((kinds & 15) == 7)).sum())
-            stats['glass_edges'] += int((keep & turn & ~skin & pane).sum())
+            stats['glass_edges'] += int((keep & turn & ~skin & ((kinds & 15) == MATERIAL['glass'])).sum())
         x, z = f.xz[keep].T
         src = np.where(fill[row, col] | (~skin & ~air), GUESSED, build.SOURCES['seen'])
         rows.append(np.column_stack([x, np.full_like(x, y), z, kinds[keep], src[keep]]))

@@ -1,0 +1,210 @@
+"""Read a street of net answers, shape and paint them, optionally build and check a private game."""
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import functools
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+for key in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
+    os.environ[key] = '1'
+
+import cv2
+import numpy as np
+
+import measured
+import shapes
+import sheets
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import more_masks  # noqa: E402
+
+
+def read(path, reserved):
+    views = path.with_suffix('.views').read_text().split()
+    if not views or not all(v.isdecimal() for v in views) or reserved.intersection(views):
+        raise ValueError(f'{path}: missing, invalid or reserved view')
+    # A training archive may also contain answers. Never load those members.
+    with np.load(path) as z:
+        if 'rgb' in z:
+            rgb = z['rgb']
+        else:
+            if {k for k in z if k.startswith('jpg')} != {f'jpg{i}' for i in range(len(views))}:
+                raise ValueError(f'{path}: inconsistent view count')
+            rgb = np.stack([cv2.imdecode(z[f'jpg{i}'], 1)[..., ::-1] for i in range(len(views))])
+        seen, ray = z['seen'], z['ray']
+        if (ray.ndim != 4 or ray.shape[0] != len(views) or ray.shape[-1] != 3
+                or seen.shape != (len(views), ray.shape[1] * sheets.PX, ray.shape[2] * sheets.PX)
+                or rgb.shape != (*seen.shape, 3) or seen.dtype != bool or rgb.dtype != np.uint8):
+            raise ValueError(f'{path}: inconsistent views')
+        return views, dict(rgb=rgb, seen=seen, ray=ray)
+
+
+@functools.cache
+def segment():
+    import torch
+    from detect import PIXELS
+    from transformers import AutoModelForSemanticSegmentation
+    torch.set_num_threads(3)
+    torch.set_num_interop_threads(1)
+    model = AutoModelForSemanticSegmentation.from_pretrained(PIXELS[0], revision=PIXELS[1], local_files_only=True).eval()
+    return lambda p: more_masks.exclude(np.ascontiguousarray(p[..., ::-1]), model, 'cpu') > 0
+
+
+def masks(dest, rgb):
+    """Cache the mask by the pixels, including their order and dimensions."""
+    key = hashlib.sha256(rgb).hexdigest()
+    if dest.exists():
+        with np.load(dest) as old:
+            if old['key'] == key:
+                hide = old['mask']
+                if hide.shape == rgb.shape[:-1] and hide.dtype == bool:
+                    return hide, 'cached'
+    exclude = segment()
+    hide = np.stack([exclude(p) for p in rgb])
+    tmp = dest.with_suffix('.tmp.npz')
+    np.savez_compressed(tmp, key=key, mask=hide)
+    tmp.replace(dest)
+    return hide, 'made'
+
+
+def unseen(seen, hide):
+    """A single clear pixel in any view is enough to rule out complete cover."""
+    clear = (seen & ~hide).any(axis=0)
+    h, w = clear.shape
+    px = sheets.PX
+    return ~clear.reshape(h // px, px, w // px, px).any((1, 3))
+
+
+def infill(answer, blind):
+    """Use a flat continuation of this wall, never the net's guesses behind an obstruction."""
+    wall = sheets.KINDS.index('wall')
+    use = ~blind & (answer['kind'] == wall)
+    if not use.any():
+        use = ~blind & ~np.isin(answer['kind'], [0, sheets.KINDS.index('not the building'), sheets.KINDS.index('opening')])
+    if use.any():
+        paint, count = np.unique(answer['colour'][use], axis=0, return_counts=True)
+        colour = paint[count.argmax()]
+    else:
+        colour = [.18] * 3  # no paint on the entire sheet
+    answer['kind'][blind] = wall
+    answer['out'][blind] = 0
+    answer['colour'][blind] = colour
+    answer['guessed'] = blind
+
+
+def shape(path):
+    start = time.monotonic()
+    # The delivered reader uses the winning kind, even when it includes
+    # probabilities. Passing chance to shapes would join more panes.
+    with np.load(path) as z:
+        net = {k: z[k] for k in ('kind', 'out', 'colour')}
+    a = shapes.shapes(net)
+    return a, net, time.monotonic() - start
+
+
+def paint(paths, jobs, cache, out, reserved):
+    tables, answers, nets, covered, times = [], [], [], [], []
+    for path in paths:
+        a, net, seconds = jobs[path].result()
+        start = time.monotonic()
+        views, sheet = read(path, reserved)
+        if net['kind'].shape != sheet['ray'].shape[1:3]:
+            raise ValueError(f'{path}: answer and sheet disagree')
+        owner, _ = shapes.pieces(a)
+        hide, status = masks(cache / path.name, sheet['rgb'])
+        covered.append(unseen(sheet['seen'], hide))
+        tables.append(measured.look(sheet, views, owner, a['out'], hide))
+        answers.append((a, owner))
+        nets.append(net)
+        times.append((seconds + time.monotonic() - start, len(views), status))
+    start = time.monotonic()
+    if any(t for t, _ in tables):
+        solved = measured.solve(tables)
+        gain = np.nan_to_num(measured.net_gain(solved, answers, nets))
+    else:
+        solved = [np.full((len(sizes), 4), np.nan) for _, sizes in tables]
+        gain = np.zeros(3)
+    shared = (time.monotonic() - start) / len(paths)
+    for path, (a, owner), c, net, blind, (elapsed, views, status) in zip(paths, answers, solved, nets, covered, times):
+        start = time.monotonic()
+        result = measured.repaint(a, owner, c, gain, net=net)
+        infill(result, blind)
+        np.savez_compressed(out / path.name, **result)
+        print(path.stem, views, 'masks', status, len(c), 'shapes painted,', blind.sum(), 'cells guessed,',
+              round(elapsed + shared + time.monotonic() - start, 2), 's', flush=True)
+
+
+def check_fronts(root, fronts):
+    """Never let a missing answer silently turn into a plain wall."""
+    folder = root / 'fronts'
+    files = {row['id']: row['file'] for row in json.loads((folder / 'index.json').read_text())['fronts']}
+    for name, group in fronts.items():
+        if name not in files:
+            raise ValueError(f'no surveyed front {name}')
+        survey = json.loads((folder / files[name]).read_text())
+        required = {f'{name}-{i}' for i, m in enumerate(survey['masses']) if not m.get('slab')}
+        if required != {p.stem for p in group}:
+            raise ValueError(f'{name}: expected answers for {sorted(required)}')
+    if omitted := files.keys() - fronts.keys():
+        print('No answers, omitted:', *sorted(omitted), flush=True)
+
+
+def build(dist, out, ids):
+    # The far skyline reads the local core even with a prebuilt city.
+    engine = HERE.parents[1]
+    if not (engine / 'page/core.wasm').is_file():
+        subprocess.run(['node', engine / 'core/build.mjs', '--fast'], check=True)
+    solids, game = out / 'solids', out / 'game'
+    for cmd in ([sys.executable, HERE / 'block.py', dist, solids, '--answers', out, '--bearing', '--pavement', *ids],
+                ['node', HERE / 'pack.mjs', solids, dist, game],
+                ['node', HERE / 'pack.mjs', solids, dist, game, '--check-skin'],
+                ['node', HERE / 'check_pack.mjs', solids, game]):
+        subprocess.run(cmd, check=True)
+    size = (game / 'landmarks.bin').stat().st_size
+    print(len(ids), 'fronts, landmarks.bin', round(size / 1e6, 2), 'MB')
+
+
+def main():
+    start = time.monotonic()
+    cv2.setNumThreads(1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cells', type=Path)
+    parser.add_argument('sheets', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--masks', type=Path, required=True)
+    parser.add_argument('--dist', type=Path, help='also pack and check the street over this city')
+    args = parser.parse_args()
+    root = Path(os.environ['VW_RECON'])
+    reserved = more_masks.excluded(root)
+    paths = [args.sheets / p.name for p in sorted(args.cells.glob('*.npz'))]
+    if not paths:
+        parser.error('no answers')
+    fronts = {}
+    for path in paths:
+        fronts.setdefault(path.stem.rsplit('-', 1)[0], []).append(path)
+    if args.dist:
+        check_fronts(root, fronts)
+    if args.masks.resolve() in {p.resolve() for p in (args.cells, args.sheets, args.out)}:
+        parser.error('give masks a separate folder')
+    args.out.mkdir(parents=True)
+    args.masks.mkdir(parents=True, exist_ok=True)
+    # Three shape workers and one paint process (up to three CPU
+    # threads during segmentation). Only the latter holds the mask net.
+    with ProcessPoolExecutor(3, initializer=cv2.setNumThreads, initargs=(1,)) as pool:
+        jobs = {p: pool.submit(shape, args.cells / p.name) for p in paths}
+        for group in fronts.values():
+            paint(group, jobs, args.masks, args.out, reserved)
+    segment.cache_clear()
+    if args.dist:
+        build(args.dist, args.out, list(fronts))
+    print('total', round(time.monotonic() - start, 2), 's')
+
+
+if __name__ == '__main__':
+    main()
