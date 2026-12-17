@@ -192,7 +192,7 @@ for (const [name, dts] of FRAMES) {
 {
   const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
   /** Someone who stands, runs with `keys` down from frame `off`, and from frame `turn` with `then`, through the frames `lens(i)` of the core's own motor. */
-  const run = ({ yaw, keys, then = [], off, turn, frames, lens, horizon = 0.1 }) => {
+  const run = ({ yaw, keys, then = [], off, turn, frames, lens, horizon = 0.1, act }) => {
     const core = new WebAssembly.Instance(wasm, {}).exports, low = [691, core.ground_at(691, 4079) + 2, 4079]
     core.living_figure(...low, ...BODY)
     const id = core.living_last(), motor = numbers(ON_FOOT), room = core.edits_room(motor.length)
@@ -207,7 +207,7 @@ for (const [name, dts] of FRAMES) {
     made.figures.push({ id, com: BODY.map((v) => v / 2) })
     me.heard({ figure: id, bodies: 1 }, made)
     const words = (at, n) => new Uint32Array(core.memory.buffer, at, n).slice()
-    let was = null, untrue = 0, top = 0, start = null, aside = 0
+    let was = null, untrue = 0, top = 0, start = null, aside = 0, astray = 0
     const eyes = [], owns = []
     for (let i = 0; i < frames; i++) {
       if (i === off) down = new Set([...keys, 'ShiftLeft'])
@@ -221,6 +221,8 @@ for (const [name, dts] of FRAMES) {
         const d = [was[0] - start[0], was[2] - start[2]], f = me.figure.at
         aside = Math.max(aside, Math.abs((f[0] - start[0]) * d[1] - (f[2] - start[2]) * d[0]) / Math.hypot(...d))
       }
+      const f = [...me.figure.at]
+      if (act?.at === i) act.do(core, id, was)
       for (const a of asks) if (a.walk) core.living_walk(id, a.walk.heading, a.walk.go, a.walk.side, a.walk.rise, a.walk.jump ? 1 : 0)
       let steps = 0, simDt = 0, n = 0
       for (let k = 0; k < (dt > 1 / 15 ? 2 : 1); k++) { n = core.bodies_advance(dt > 1 / 15 ? dt / 2 : dt); steps += core.bodies_last_steps(); simDt += core.bodies_last_pose_dt() }
@@ -235,12 +237,14 @@ for (const [name, dts] of FRAMES) {
         untrue = Math.max(untrue, Math.hypot(v[0] - live.speed * front[0], v[1] - live.speed * front[1]))
       }
       was = [...move.pos]
+      // And how far it was drawn from where the body then was, once something has thrown or moved the body.
+      if (act && i > act.at + 1) astray = Math.max(astray, Math.hypot(f[0] - was[0], f[2] - was[2]))
       owns.push([was[0], was[2], dt])
     }
     const jerk = (r, i) => Math.hypot(...[0, 1].map((a) => r[i][a] - r[i - 1][a] - (r[i - 1][a] - r[i - 2][a]) * r[i][2] / r[i - 1][2])) / 10
     let added = 0
     for (let i = off - 2; i < frames - 2; i++) added = Math.max(added, jerk(eyes, i) - Math.max(jerk(owns, i), jerk(owns, i - 1), jerk(owns, i - 2)))
-    return { added, untrue, top, aside }
+    return { added, untrue, top, aside, astray }
   }
   // (The frames are a live run's, at 84.5 s of it: there the eye went 0.15 m in the sixth, where the body went evenly.)
   const live = new Map([[42, 0.1], [43, 0.05], [48, 0.05], [72, 1 / 15], [75, 0.05]])
@@ -251,16 +255,28 @@ for (const [name, dts] of FRAMES) {
   }
   // Turned round, aside or stopped at a full run, through any mix of frames: the speed changes by more in a step than the core's word at its
   // end alone bears out, and what the picture was out by was let go whole: 0.9 m in a frame, and 1.5 with no word of the core's at all.
+  // (Not for longer: one way there is a wall, of which this page is told nothing.)
   {
     let seed = 7
     const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647, all = []
     for (const yaw of [0, PI / 2, 2.1]) for (const then of [['KeyS'], ['KeyD'], ['KeyA', 'KeyS'], []]) for (let k = 0; k < 25; k++) {
       const some = Array.from({ length: 12 }, () => [1 / 60, 1 / 30, 0.05, 1 / 15, 0.1][Math.floor(next() * 5)])
-      all.push(run({ yaw, keys: ['KeyW'], then, off: 20, turn: 50, frames: 90, lens: (i) => (i < 48 ? 1 / 30 : some[(i - 48) % 12]) }).added)
+      all.push(run({ yaw, keys: ['KeyW'], then, off: 20, turn: 50, frames: 78, lens: (i) => (i < 48 + k % 3 ? 1 / 30 : some[(i - 48 - k % 3) % 12]) }).added)
     }
     all.sort((a, b) => a - b)
     check(all.at(-1) <= 0.25 && all[270] <= 0.1, `${all.length} turns and stops at a run through frames of 17 to 100 ms: the eye jerks ${all.at(-1).toFixed(3)} m a frame more than the body at the most, ${all[270].toFixed(3)} in nine of ten`)
   }
+  // Turned right round, in the very frame the uneven ones begin: half round, none of the speed is along the front the core tells it by.
+  for (const yaw of [0, PI / 2, 2.1]) {
+    const { added } = run({ yaw, keys: ['KeyW'], then: ['KeyS'], off: 20, turn: 50, frames: 90, lens: (i) => (i < 50 ? 1 / 30 : [1 / 30, 1 / 30, 0.1, 1 / 30, 1 / 60, 0.1][(i - 50) % 6]) })
+    check(added <= 0.25, `turned right round at a run as frames of 100 ms come, looking ${yaw.toFixed(1)}: the eye jerks ${added.toFixed(3)} m a frame more than the body`)
+  }
+  // Thrown where they stand, or put elsewhere at a run, nobody has asked to go so, and what the picture is out by is not to be carried over.
+  const uneven = (at) => (i) => (i < at ? 1 / 30 : i === at ? 0.1 : 1 / 60)
+  const thrown = run({ yaw: Math.atan2(70, -100), keys: [], off: 20, turn: 90, frames: 90, lens: uneven(40), act: { at: 40, do: (core, id) => core.living_kick(id, 70, 0, 100) } })
+  const put = run({ yaw: 0, keys: ['KeyW'], off: 20, turn: 90, frames: 90, lens: uneven(60), act: { at: 60, do: (core, id, [x, y, z]) => core.living_place(id, x + 20, y, z, 0, Math.SQRT1_2, 0, Math.SQRT1_2) } })
+  check(thrown.astray <= 1.5, `thrown where they stand, they are drawn on their way and not beside it (${(thrown.astray / 10).toFixed(3)} m from the body at the most)`)
+  check(put.astray <= 1, `and put 2 m aside at a run, they are drawn there, and as far along (${(put.astray / 10).toFixed(3)} m)`)
   // Not to be drawn on at all (`ahead=0`), it is drawn where it is: what it is out by then is no fault to fade.
   const still = run({ yaw: 0, keys: ['KeyW'], off: 20, turn: 80, frames: 80, lens: () => 1 / 30, horizon: 0 })
   check(still.added <= 0.01, `not drawn on at all, a run is as even as the body's (${still.added.toFixed(3)} m more)`)

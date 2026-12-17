@@ -606,9 +606,9 @@ export function createTrafficSpawn(tc: TrafficShared) {
                 }
                 if (inner.kind === 'parked') inner.onPavement = onPavement(s)
               }
-              // (Set there before the ground was known to be a pavement, it goes when nobody looks.)
+              // (Set there before the ground was known to be a pavement, it goes once the picture is without it.)
               const is = unwrapLifecycle(existing.lifecycle)
-              if (is.kind === 'parked' && is.onPavement && !exThing && !isWaking(existing.lifecycle) && (!tc.filled || (tc.lastView && unseen(s.x, s.z, tc.lastView)))) {
+              if (is.kind === 'parked' && is.onPavement && !exThing && !isWaking(existing.lifecycle) && !existing.shown) {
                 tc.parked.delete(i)
                 tc.freeVehicle(existing)
                 tc.gone.add(i)

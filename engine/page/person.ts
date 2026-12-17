@@ -254,8 +254,10 @@ export function person(o: {
   let saidSpeed: number | null = null, saidFront: [number, number, number] = [1, 0, 0]
   // The same as a speed along each axis (NaN when not told), and at the step before.
   const saidGoing: [number, number, number] = [NaN, 0, NaN], saidWas: [number, number, number] = [NaN, 0, NaN]
+  // How fast it was last asked to go along each axis (NaN when not known): turned right round, its speed goes over to that, and for a while is across its front.
+  const asksFor: [number, number, number] = [NaN, 0, NaN]
   // Where the last frame drew it, and how far that was from where the answer since would have had it, which fades: an answer turns the
-  // way it goes on and never moves it in a frame. Only on the axes whose speed is believed (`sure`), and never up or down.
+  // way it goes on and never moves it in a frame. Only while its speed along the ground is believed (`sure`), and never up or down.
   let drawnAt: [number, number, number] | null = null
   const settling: [number, number, number] = [0, 0, 0], sure = [false, false, false]
   let drawTold: ReturnType<typeof createToldScratch> | undefined
@@ -398,16 +400,19 @@ export function person(o: {
     } else if ((took1 += took) >= SPEED_OVER) {
       // (In slow motion a step is too short to tell a speed by: some of them together are not.)
       // Its speed now is not its mean over the step while it sets off or stops: along its front the core's word is the nearer.
-      // (Between the two, as its mean is: thrown round in a long step it changes by 45 and more. Put elsewhere it is told of as still.)
+      // Its mean is borne out when it lies between what the core said before and says now and what it was asked to do: turned round in a
+      // long step it changes by 45 and more. (What it was asked counts for one who was going: held fast, they ask to go and are only freed by
+      // a push.) On both axes or on neither, as thrown or put elsewhere it may well be right on one.
       for (const a of [0, 2] as const) { saidWas[a] = saidGoing[a]; saidGoing[a] = saidSpeed === null ? NaN : saidSpeed * saidFront[a] }
-      const bears = (a: 0 | 2, speed: number) => speed >= Math.min(saidWas[a], saidGoing[a]) - LURCH && speed <= Math.max(saidWas[a], saidGoing[a]) + LURCH
+      const between = (speed: number, a: 0 | 2, to: number) => speed >= Math.min(saidWas[a], saidGoing[a], to) - LURCH && speed <= Math.max(saidWas[a], saidGoing[a], to) + LURCH
       const meanX = (pos[0] - since1[0]) / took1, meanZ = (pos[2] - since1[2]) / took1
-      const more = saidSpeed !== null && bears(0, meanX) && bears(2, meanZ) ? saidSpeed - meanX * saidFront[0] - meanZ * saidFront[2] : 0
+      const told = between(meanX, 0, saidGoing[0]) && between(meanZ, 2, saidGoing[2]), said = told || (Math.max(Math.hypot(raw[0], raw[2]), Math.hypot(rawWas[0], rawWas[2])) > LURCH && between(meanX, 0, asksFor[0]) && between(meanZ, 2, asksFor[2]))
+      // (The core's word is gone by only where it bears the way out by itself.)
+      const more = told && saidSpeed !== null ? saidSpeed - meanX * saidFront[0] - meanZ * saidFront[2] : 0
       for (let a = 0; a < 3; a++) {
         const speed = (pos[a] - since1[a]) / took1
         const held = Math.max(Math.abs(speed - raw[a]), Math.abs(speed - rawWas[a])) <= LURCH
-        const said = a !== 1 && bears(a as 0 | 2, speed)
-        sure[a] = held || said || Math.abs(speed - going[a]) <= LURCH
+        sure[a] = held || (said && a !== 1) || Math.abs(speed - going[a]) <= LURCH
         going[a] = sure[a] ? speed + (a === 1 ? 0 : more * saidFront[a]) : 0
         rawWas[a] = raw[a]; raw[a] = speed; since1[a] = pos[a]
       }
@@ -415,10 +420,15 @@ export function person(o: {
     }
     drew = [pos[0], pos[1], pos[2]]
     const since = Math.min(most, Math.max(0, ownTime - drewTime))
-    for (const a of [0, 2] as const) {
-      const off = drawnAt && sure[a] && most > 0 ? drawnAt[a] - pos[a] - going[a] * since : 0
-      settling[a] = Math.abs(off) <= SETTLE_MOST ? off : 0
-    }
+    // (All of it or none: let go on one axis alone it would be drawn to the side of its way.)
+    const fades = drawnAt && sure[0] && sure[2] && most > 0
+    for (const a of [0, 2] as const) settling[a] = fades ? drawnAt![a] - pos[a] - going[a] * since : 0
+    if (Math.hypot(settling[0], settling[2]) > SETTLE_MOST) settling[0] = settling[2] = 0
+  }
+  /** Keeps how fast `way` asks it to go along the ground; in the air it is not its feet that take it there, and nothing is known (NaN). */
+  const askedFor = (way: NonNullable<Ask['walk']>) => {
+    const c = Math.cos(way.heading), s = Math.sin(way.heading), top = flying() || canopy ? NaN : can.pace
+    asksFor[0] = (c * way.go - s * way.side) * top; asksFor[2] = (s * way.go + c * way.side) * top
   }
   /** How much of `by` along axis `a` the body can go from `from` before its side meets what stands. */
   const until = (from: readonly number[], a: 0 | 1 | 2, by: number): number => {
@@ -832,9 +842,9 @@ export function person(o: {
         // The step is all the time since the last one asked (up to a tenth of a second), not this frame's alone (#367):
         // a frame that came while a step was out gave its time to nobody, and the body walked slower than its pace.
         owed = Math.min(owed + dt, 0.1)
-        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = ownTime; o.send({ walk: ask, tick: owed * clock }); jump = false } owed = 0 }
+        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock }); jump = false } owed = 0 }
         if (moving) since = 0
-      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; o.send({ walk: ask }); if (moving) o.wake(); since = 0; jump = false }
+      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; askedFor(ask); o.send({ walk: ask }); if (moving) o.wake(); since = 0; jump = false }
       if (at) {
         const f = feet()!, was = shown.at, by = drawOn(dt)
         for (let a = 0; a < 3; a++) f.at[a] += by[a]
