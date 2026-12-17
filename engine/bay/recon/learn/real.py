@@ -7,10 +7,11 @@ A label is written along the outline its strips had. When the front was measured
 today's outline, corner by corner. `--as-written` leaves it: look at both over a photograph before believing either.
 
     real.py settle ID FOLDER                 # cameras settled on today's outline, when unrolled.json has an older one
-    real.py cut OUT ID-MASS ... [--settled FOLDER] [--as-written] [--labels FOLDER]
+    real.py cut OUT ID-MASS ... [--settled FOLDER] [--as-written] [--labels FOLDER] [--keep-slipped]
     real.py cut OUT ID-MASS ... --unlabelled  # inputs only, with the drive and time of each view
     real.py blank OUT [ID ...]               # walls nobody has read, for a model to teach itself on: no answers in them
     real.py relief SHEET ...                 # how much of each sheet the survey reached
+    real.py slip SHEET ...                   # views that lie off where the others put the wall, in cells
 """
 import argparse
 import json
@@ -122,8 +123,21 @@ def trim(s, n):
     return {k: part.get(k, lambda q: q[:, n:-n])(q) for k, q in s.items()}
 
 
-def sheet(name, mass, label, meta, panos, lidar):
+def reserved():
+    """The photographs nothing that reconstructs, trains or tunes may read (ROOT/reserved.json: the held-out ones and the shots), as ids."""
+    f = world.ROOT / 'reserved.json'
+    if not f.exists():
+        return frozenset()
+    r = json.loads(f.read_text())
+    return frozenset(r.get('reserved', ())).union(*r.get('shots', {}).values(), *(x for k in ('deciding', 'diagnostic') for x in
+                                                                                  (r.get(k, {}).values() if isinstance(r.get(k), dict) else [r.get(k, [])])))
+
+
+def sheet(name, mass, label, meta, panos, lidar, slipped=True):
     """One wall as sheets.py wants it."""
+    held = reserved() & set(meta['views'])
+    if held:
+        raise ValueError(f'{name}-{mass}: views {sorted(held)} are reserved photographs')
     spec = json.loads((world.ROOT / f'fronts/{name}.json').read_text())
     if spec['masses'][mass].get('slab'):
         raise ValueError(f'{name}-{mass}: a slab is not a wall')
@@ -159,8 +173,213 @@ def sheet(name, mass, label, meta, panos, lidar):
     if not ids:
         raise ValueError(f'{name}-{mass}: no view reaches the wall')
     points = wall_returns(g, *lidar)
-    return {'rgb': np.stack(rgb), 'seen': np.stack(seen), 'ray': np.stack(ray), 'relief': survey(g, h, w, points),
-            'turn': g.face[mid].astype(np.int16), **s}, ids
+    s = {'rgb': np.stack(rgb), 'seen': np.stack(seen), 'ray': np.stack(ray), 'relief': survey(g, h, w, points),
+         'turn': g.face[mid].astype(np.int16), **s}
+    if slipped:
+        s, ids, notes = mend(s, ids)
+        for line in notes:
+            print(f'  {name}-{mass} {line}', flush=True)
+    return s, ids
+
+
+# Views that disagree about where the wall is. A view whose camera or settling is off puts a window elsewhere along the wall
+# (clement-E01-1: three of six views 2 m off), and a model taught from pictures that disagree learns nothing from them.
+Q = 4           # the pictures are compared at PX / Q pixels a cell
+REACH = 40      # cells along the wall that a view may lie off: 4 m, past the period of a repeated facade (window to window 2 to 3 m)
+RISE = 12       # cells up
+NEAR = 2        # cells: a view this close to where the others put the wall is not slipped
+GAIN = 8.       # evidence in z (the summed height of the peaks over each pair's correlation noise) a move must add over staying
+RIVAL = 5.     # and over the best place more than NEAR cells away from it, else the place is a guess: a repeated facade
+CONFIRM = 3     # views that, standing where the others put them, must back a shift for it to be applied; fewer: the view is left out
+FEWEST = 3      # views a sheet keeps
+
+
+def _features(s):
+    """For each view: its edges as a flat picture (local contrast evened, PX/Q pixels a cell) and where it is read."""
+    out, mask = [], []
+    for rgb, seen in zip(s['rgb'], s['seen']):
+        g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        g = cv2.resize(g, (g.shape[1] // Q, g.shape[0] // Q), interpolation=cv2.INTER_AREA)
+        m = cv2.resize(seen.astype(np.uint8) * 255, (g.shape[1], g.shape[0]), interpolation=cv2.INTER_AREA) >= 250
+        m = cv2.erode((m & (g > 0)).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(np.float32)
+        g = cv2.GaussianBlur(g, (0, 0), 1.)
+        e = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
+        near = cv2.blur(e * m, (15, 15)) / np.maximum(cv2.blur(m, (15, 15)), 1e-3)
+        out.append((e / (near + 4.) * m).astype(np.float32))
+        mask.append(m)
+    return out, mask
+
+
+def _fit(fa, ma, fb, mb, dx, dy):
+    """Normalised correlation of two masked pictures, for every shift of the second by up to dx, dy pixels: [dy + sy, dx + sx] holds
+    how well `fa[x]` matches `fb[x + s]` over what both read. -1 where they share too little."""
+    from scipy.signal import fftconvolve
+    h, w = fa.shape
+    cross = lambda x, y: fftconvolve(x, y[::-1, ::-1], mode='full')[h - 1 - dy:h + dy, w - 1 - dx:w + dx][::-1, ::-1]
+    n, sa, sb = cross(ma, mb), cross(fa, mb), cross(ma, fb)
+    aa, bb, ab = cross(fa * fa, mb), cross(ma, fb * fb), cross(fa, fb)
+    k = np.maximum(n, 1)
+    c = (ab - sa * sb / k) / np.sqrt(np.maximum((aa - sa * sa / k) * (bb - sb * sb / k), 1e-9))
+    c[n < max(.4 * min(ma.sum(), mb.sum()), 200)] = -1
+    return c
+
+
+def _reach(s):
+    """How far, in pixels, views are searched along and up: `REACH` cells, but no more than half the wall, else two views that read
+    different parts of a narrow wall are matched on nothing."""
+    return min(REACH, s['rgb'].shape[2] // PX // 2) * PX // Q, min(RISE, s['rgb'].shape[1] // PX // 2) * PX // Q
+
+
+def _surfaces(s):
+    """For each pair of views, how likely each shift is, in z: the correlation less its mean, over its spread. {(i, j): table}, the
+    table for (j, i) being the other way round."""
+    f, m = _features(s)
+    dx, dy = _reach(s)
+    got = {}
+    for i in range(len(f)):
+        for j in range(i + 1, len(f)):
+            c = _fit(f[i], m[i], f[j], m[j], dx, dy)
+            ok = c > -1
+            if ok.sum() < 50:
+                continue
+            z = np.where(ok, (c - c[ok].mean()) / max(c[ok].std(), 1e-6), 0)
+            got[i, j], got[j, i] = z, z[::-1, ::-1]
+    return got
+
+
+def _place(z, off, dy, dx):
+    """`z` read as a function of where view i stands: z[s] seen from a view standing `off` from the frame, shifted by it."""
+    out = np.zeros_like(z)
+    sy, sx = int(off[0]), int(off[1])
+    a = z[max(-sy, 0):z.shape[0] - max(sy, 0), max(-sx, 0):z.shape[1] - max(sx, 0)]
+    out[max(sy, 0):max(sy, 0) + a.shape[0], max(sx, 0):max(sx, 0) + a.shape[1]] = a
+    return out
+
+
+def _lidar(s, f, m):
+    """How well each view's edges, as cut, match the steps of the survey's relief, where it reached (about one cell in thirty): a
+    correlation, None where too few cells overlap. The survey is in the frame of the cut, so a view that lies off matches it less."""
+    r = s['relief'].astype(np.float32)
+    ok = np.isfinite(r) & np.isfinite(np.roll(r, 1, 0)) & np.isfinite(np.roll(r, 1, 1))
+    step = np.hypot(*np.gradient(np.nan_to_num(r)))
+    k = PX // Q
+    step, ok = (cv2.resize(a.astype(np.float32), (a.shape[1] * k, a.shape[0] * k), interpolation=cv2.INTER_NEAREST) for a in (step, ok))
+    got = []
+    for fi, mi in zip(f, m):
+        use = (mi > 0) & (ok > 0)
+        a, b = fi[use], step[use]
+        got.append(float(np.corrcoef(a, b)[0, 1]) if use.sum() >= 100 and a.std() > 0 and b.std() > 0 else None)
+    return got
+
+
+def slip(s):
+    """How far each view of a sheet lies from where the others put the wall, as {views: [dict]} in cells, along the wall (`along`, to the
+    right is +) and `up`. A view lies where the sum, over the other views, of how well their edges match it is highest; it starts
+    where it was cut. A view moves only when that adds `GAIN` over staying, and `sure` says it also beats the best place
+    farther than `NEAR` cells from it by `RIVAL`: facades repeat, and the next window over is a good match too. `friends`:
+    the other views whose own match backs the place. `margin` is the win over that rival, `gain` the win over staying.
+    Views that stay together, within `NEAR`, are a group; the largest group is where the wall is, if it holds a third of the views
+    (`scattered` otherwise: nothing is said). With two groups of one size the survey decides, if it can; else nobody knows
+    which is right: `undecided`."""
+    v = len(s['rgb'])
+    dx, dy = _reach(s)
+    z = _surfaces(s)
+    off = np.zeros((v, 2), int)
+    for _ in range(8):
+        moved = False
+        for i in range(v):
+            tot = sum((_place(z[i, j], off[j], dy, dx) for j in range(v) if (i, j) in z), np.zeros((2 * dy + 1, 2 * dx + 1)))
+            k = np.unravel_index(tot.argmax(), tot.shape)
+            new = np.array([k[0] - dy, k[1] - dx])
+            here = tot[tuple(np.clip(off[i] + [dy, dx], 0, [2 * dy, 2 * dx]))]
+            if tot[k] > here + 1 and (new != off[i]).any():
+                off[i], moved = new, True
+        if not moved:
+            break
+    cell = PX // Q
+    near = lambda a, b: (abs(a - b) <= NEAR * cell).all()
+    group = [[j for j in range(v) if near(off[i], off[j])] for i in range(v)]
+    size = np.array([len(g) for g in group])
+    first = int(size.argmax())
+    if size.max() < max(2, -(-v // 3)):         # nobody agrees with enough others to be where the wall is: nothing is said
+        return {'lidar': None, 'scattered': True, 'undecided': False, 'groups': len({tuple(g) for g in group}), 'views': [
+            {'along': 0., 'up': 0., 'gain': 0., 'margin': 0., 'friends': [], 'sure': False} for _ in range(v)]}
+    undecided = bool(sum(len(g) == size.max() and not set(g) & set(group[first]) for g in group))
+    here = np.array([sum(not off[j].any() for j in g) for g in group])
+    ref = off[int(np.lexsort((-here, -size))[0])]
+    lidar = None
+    if undecided and 'relief' in s:
+        # Two groups of one size: the survey, which no photograph made, says which lies right.
+        f, m = _features(s)
+        a = [i for i in range(v) if near(off[i], ref)]
+        c = _lidar(s, f, m)
+        mean = lambda g: float(np.mean([c[i] for i in g if c[i] is not None] or [np.nan]))
+        sa, sb = mean(a), mean([i for i in range(v) if i not in a])
+        lidar = (round(sa, 3), round(sb, 3))
+        if np.isfinite(sa) and np.isfinite(sb) and abs(sa - sb) > .03:
+            undecided = False
+            if sb > sa:
+                ref = off[[i for i in range(v) if i not in a][0]]
+    out = []
+    for i in range(v):
+        tot = sum((_place(z[i, j], off[j] - ref, dy, dx) for j in range(v) if j != i and (i, j) in z), np.zeros((2 * dy + 1, 2 * dx + 1)))
+        o = off[i] - ref
+        k = np.array(np.unravel_index(tot.argmax(), tot.shape)) - [dy, dx]
+        ok = (np.abs(o) <= [dy, dx]).all()
+        at = lambda a: tot[tuple(np.clip(a + [dy, dx], 0, [2 * dy, 2 * dx]))]
+        far = tot.copy()
+        far[max(k[0] + dy - NEAR * cell, 0):k[0] + dy + NEAR * cell + 1, max(k[1] + dx - NEAR * cell, 0):k[1] + dx + NEAR * cell + 1] = -1e9
+        friends = [j for j in range(v) if j != i and (i, j) in z and
+                   z[i, j][tuple(np.clip(o - (off[j] - ref) + [dy, dx], 0, [2 * dy, 2 * dx]))] >= 3 and near(off[j], ref)]
+        out.append({'along': round(float(o[1]) / cell, 1), 'up': round(float(-o[0]) / cell, 1),
+                    'gain': round(float(at(o) - at(np.zeros(2, int))), 1), 'margin': round(float(tot[tuple(np.clip(o + [dy, dx], 0, [2 * dy, 2 * dx]))] - far.max()), 1) if ok else 0.,
+                    'friends': friends, 'sure': bool(ok and at(o) - at(np.zeros(2, int)) >= GAIN and at(o) - far.max() >= RIVAL)})
+    return {'lidar': lidar, 'scattered': False, 'views': out, 'undecided': undecided, 'groups': int(len({tuple(g) for g in group}))}
+
+
+def move(s, v, down, right):
+    """View `v` of a sheet with its picture, reach and rays moved `down`, `right` pixels of the sheet (negative: up, left). Where
+    the picture no longer reaches, the view does not read the wall."""
+    for k, scale in (('rgb', 1), ('seen', 1), ('ray', PX)):
+        a, d, r = s[k][v], round(down / scale), round(right / scale)
+        got = np.zeros_like(a) if k != 'ray' else np.empty_like(a)
+        if k == 'ray':
+            got[:] = a[np.clip(np.arange(a.shape[0]) - d, 0, a.shape[0] - 1)][:, np.clip(np.arange(a.shape[1]) - r, 0, a.shape[1] - 1)]
+        else:
+            h, w = a.shape[:2]
+            got[max(d, 0):h + min(d, 0), max(r, 0):w + min(r, 0)] = a[max(-d, 0):h - max(d, 0), max(-r, 0):w - max(r, 0)]
+        s[k][v] = got
+    return s
+
+
+def mend(s, ids=None):
+    """A sheet whose slipped views are put right, or left out. A view `slip` is sure of (and is not one of two equal groups) moves by the
+    plain shift if `CONFIRM` views that stand where the others put them back it, else it is left out; one it is not sure of stays, and
+    is only reported. A sheet keeps `FEWEST` views: below that, nothing is left out. The sheet and `ids` are returned moved, with a
+    line for every view that is not where the others put the wall."""
+    got = slip(s)
+    v = len(s['rgb'])
+    ids = list(range(v)) if ids is None else list(ids)
+    left, notes = [], []
+    for i, g in enumerate(got['views']):
+        if max(abs(g['along']), abs(g['up'])) <= NEAR:
+            continue
+        what = f'{g["along"]:+.1f} along {g["up"]:+.1f} up, gain {g["gain"]}, margin {g["margin"]}, {len(g["friends"])} views back it'
+        if got['undecided']:
+            notes.append(f'{ids[i]}: {what}: two groups of one size, left')
+        elif not g['sure']:
+            notes.append(f'{ids[i]}: {what}: not sure, left')
+        elif len(g['friends']) >= CONFIRM:
+            s = move(s, i, -g['up'] * PX, g['along'] * PX)
+            notes.append(f'{ids[i]}: {what}: moved')
+        elif v - len(left) > FEWEST:
+            left.append(i)
+            notes.append(f'{ids[i]}: {what}: nothing confirms the shift, left out')
+        else:
+            notes.append(f'{ids[i]}: {what}: nothing confirms it, but the sheet has only {FEWEST} views, left')
+    keep = [i for i in range(v) if i not in left]
+    s = {k: (q[keep] if k in ('rgb', 'seen', 'ray') else q) for k, q in s.items()}
+    return s, [ids[i] for i in keep], notes
 
 
 def reached(s):
@@ -184,10 +403,13 @@ def main():
     q.add_argument('--settled', type=pathlib.Path)
     q.add_argument('--as-written', action='store_true')
     q.add_argument('--labels', type=pathlib.Path, default=world.ROOT / 'labels')
+    q.add_argument('--keep-slipped', action='store_true', help='leave views that lie off where the others put the wall as they were cut')
     q = sub.add_parser('blank')
     q.add_argument('out', type=pathlib.Path)
     q.add_argument('ids', nargs='*')
     q = sub.add_parser('relief')
+    q.add_argument('sheets', nargs='+')
+    q = sub.add_parser('slip')
     q.add_argument('sheets', nargs='+')
     a = ap.parse_args()
     if a.what == 'settle':
@@ -212,7 +434,7 @@ def main():
                 if not a.as_written:
                     front = unroll.Strip(json.loads((world.ROOT / f'fronts/{name}.json').read_text()), int(mass), 0)
                     label = carry(label, old['strips'][int(mass)]['start'], front.start)
-            s, ids = sheet(name, int(mass), label, meta, panos, lidar)
+            s, ids = sheet(name, int(mass), label, meta, panos, lidar, not a.keep_slipped)
             faults = wrong(s, answer=not a.unlabelled)
             if faults:
                 sys.exit(f'{q}: {"; ".join(faults)}')
@@ -250,6 +472,15 @@ def main():
                 save(a.out / f'{name}-{mass}.npz', s)
                 (a.out / f'{name}-{mass}.views').write_text(' '.join(ids))
                 print(f'{name}-{mass}', s['relief'].shape, len(ids), 'views', flush=True)
+    elif a.what == 'slip':
+        from sheets import load
+        for p in a.sheets:
+            got, ids = slip(load(p)), pathlib.Path(p).with_suffix('.views')
+            ids = ids.read_text().split() if ids.exists() else range(len(got['views']))
+            print(pathlib.Path(p).stem, f'{len(got["views"])} views, {got["groups"]} groups' + (', no group of views agrees' if got['scattered'] else '') + (f', undecided (survey {got["lidar"]})' if got['undecided'] else ''))
+            for i, g in zip(ids, got['views']):
+                if max(abs(g['along']), abs(g['up'])) > NEAR:
+                    print(f'    {i}: {g["along"]:+.1f} along, {g["up"]:+.1f} up (cells), gain {g["gain"]}, margin {g["margin"]}, friends {len(g["friends"])}, {"SURE" if g["sure"] else "unsure"}')
     else:
         for p in a.sheets:
             with np.load(p) as f:
