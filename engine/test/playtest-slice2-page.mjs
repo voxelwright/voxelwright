@@ -11,6 +11,9 @@ export function inPage({ route, shop }) {
   const dx = route.to[0] - route.from[0], dz = route.to[1] - route.from[1], length = Math.hypot(dx, dz), ux = dx / length, uz = dz / length
   const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
   const slice = { marks: [], phases: [], notes: [], track: [], car: null }
+  // The drive is over when it stops this near the shop along the street (m); left further than `SET_DOWN_OVER_M` from
+  // its door, the player is set down near it.
+  const DRIVE_NEAR_M = 30, SET_DOWN_OVER_M = 45
   const e = () => globalThis.engine
   const mark = (name, ms, cut = false) => slice.marks.push({ name, from: performance.now() - 20, to: performance.now() + ms, cut })
   const hold = (key, on) => e().input.hold(key, on)
@@ -38,8 +41,9 @@ export function inPage({ route, shop }) {
   const easeTo = async (yaw, pitch, ms) => {
     const from = e().pose.yaw, was = e().pose.pitch, turnBy = wrap(yaw - from), began = performance.now()
     await new Promise((done) => {
-      const step = () => {
-        const k = Math.min(1, (performance.now() - began) / ms), s = k * k * (3 - 2 * k)
+      // (By the frame's own time, not the time the callback got to run: each frame turns by what it lasted.)
+      const step = (now) => {
+        const k = Math.max(0, Math.min(1, (now - began) / ms)), s = k * k * (3 - 2 * k)
         e().pose.yaw = from + turnBy * s
         e().pose.pitch = was + (pitch - was) * s
         if (k < 1) requestAnimationFrame(step)
@@ -57,10 +61,10 @@ export function inPage({ route, shop }) {
 
   /** The shop's fitted room as the page has it (metres), or null while it is unmeasured. */
   const fit = () => e().walkIn?.placementFor(shop.id) ?? null
-  /** A point `out` metres out of the shop's door (negative: into the shop), in cells. */
-  const atDoor = (out) => {
+  /** A point `out` metres out of the shop's door (negative: into the shop) and `aside` metres along its front, in cells. */
+  const atDoor = (out, aside = 0) => {
     const p = fit(), x = p?.doorX ?? shop.x, z = p?.doorZ ?? shop.z, nx = p?.nx ?? shop.nx, nz = p?.nz ?? shop.nz
-    return [(x + out * nx) * 10, (z + out * nz) * 10]
+    return [(x + out * nx - aside * nz) * 10, (z + out * nz + aside * nx) * 10]
   }
   /** How far (m) the feet are past the door's plane, into the shop. */
   const depth = () => {
@@ -101,6 +105,56 @@ export function inPage({ route, shop }) {
 
   slice.setDown = setDown
 
+  /** Whether a body fits at a point (cells): no street prop or car pushes it out, and the cells over the pavement (at
+   *  most 5 cells over the ground, walkin-interiors.ts) are open. */
+  const pushed = [0, 0, 0]
+  const clear = ([x, z]) => {
+    const eng = e(), ground = Math.round(eng.ground(x / 10, z / 10) * 10)
+    if (eng.me.footPushOut?.(x, ground + 4, z, 3.5, pushed)) return false
+    if (!eng.kind) return true
+    for (const [ox, oz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+      for (let up = 7; up <= 16; up += 3) {
+        const kind = eng.kind(x + ox, ground + up, z + oz) & 15
+        if (kind !== 0 && kind !== 5) return false
+      }
+    }
+    return true
+  }
+  /** Whether it fits all the way from one point to another. */
+  const clearWay = (a, b) => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 5))
+    for (let i = 0; i <= steps; i++) if (!clear([a[0] + ((b[0] - a[0]) * i) / steps, a[1] + ((b[1] - a[1]) * i) / steps])) return false
+    return true
+  }
+  const covered = () => {
+    const cover = globalThis.document?.querySelector('#recovery-fade.covered')
+    return Boolean(cover) && Number(getComputedStyle(cover).opacity) > 0.01
+  }
+  const arrived = async () => {
+    await settled()
+    for (let i = 0; i < 100 && covered(); i++) await sleep(100)
+  }
+  /** Sets the player down on foot at the first of `ways` (`{ from, to }`, cells: the spot, and where the player goes
+   *  from it) that is clear, facing along it. The eye goes there first, so that what stands there has streamed in. Its
+   *  cut is marked until the world is there again. */
+  const placeOnFoot = async (ways) => {
+    const cut = { name: 'setup', from: performance.now() - 20, to: performance.now() + 120_000, cut: true }
+    slice.marks.push(cut)
+    const look = ({ from: [x, z], to: [tx, tz] }) => Object.assign(e().pose, { x: x / 10, z: z / 10, y: e().ground(x / 10, z / 10) + 2, yaw: bearing(x, z, tx, tz), pitch: 0 })
+    e().me.walk(false)
+    look(ways[0])
+    await sleep(500)
+    await arrived()
+    let way = ways.find((w) => clearWay(w.from, w.to)) ?? ways.find((w) => clear(w.from))
+    if (!way) { way = ways[0]; slice.notes.push('no clear spot was found to set the player down') }
+    look(way)
+    e().me.walk(true)
+    for (let i = 0; i < 100 && !e().me.feet; i++) await sleep(100)
+    await arrived()
+    await sleep(500)
+    cut.to = performance.now() + 100
+  }
+
   /** A car on the street, and the player on foot a few metres behind it. */
   slice.setUp = async () => {
     const eng = e()
@@ -129,21 +183,29 @@ export function inPage({ route, shop }) {
   }
 
   /** Walks toward `target()` (cells), turned every frame by its time, until `done()` or `limit`. Stuck, it hops, up to
-   *  `hops` times. */
-  async function walk(target, done, limit, turnRate = 4, hops = 1) {
-    let at = performance.now(), from = null, since = at, hopped = 0
+   *  `hops` times, then steps round what is in the way up to `rounds` times: a side each, and further each pair. A prop
+   *  or a car takes away the whole of a walk straight into it (person.ts), so a hop alone does not pass one. */
+  async function walk(target, done, limit, turnRate = 4, hops = 1, rounds = 0) {
+    let at = performance.now(), from = null, since = at, hopped = 0, round = 0, aside = 0, asideUntil = 0
     hold('KeyW', true)
     for (const until = at + limit; performance.now() < until && !done();) {
-      const now = await frame(), feet = e().me.feet?.at, to = target()
-      if (feet) e().pose.yaw += wrap(bearing(feet[0], feet[2], to[0], to[1]) - e().pose.yaw) * (1 - Math.exp(-Math.min(0.1, Math.max(0, now - at) / 1000) * turnRate))
+      const now = await frame(), feet = e().me.feet?.at, to = target(), stepping = now < asideUntil
+      if (feet) e().pose.yaw += wrap(bearing(feet[0], feet[2], to[0], to[1]) + (stepping ? aside : 0) - e().pose.yaw) * (1 - Math.exp(-Math.min(0.1, Math.max(0, now - at) / 1000) * (stepping ? Math.max(4, turnRate) : turnRate)))
       at = now
       if (feet && (!from || Math.hypot(feet[0] - from[0], feet[2] - from[2]) > 5)) { from = [...feet]; since = now }
       else if (now - since > 1500) {
-        if (hopped >= hops) break
-        hopped++; since = now
-        // (Said in the summary: a hop near the door is the runner's own landing in the eye check.)
-        slice.notes.push('stuck on a walk: hopped')
-        jump()
+        since = now
+        if (hopped < hops) {
+          hopped++
+          // (Said in the summary: a hop near the door is the runner's own landing in the eye check.)
+          slice.notes.push('stuck on a walk: hopped')
+          jump()
+        } else if (round < rounds) {
+          round++
+          aside = (round % 2 ? 1 : -1) * (Math.PI / 2)
+          asideUntil = now + 900 * Math.ceil(round / 2)
+          slice.notes.push('stuck on a walk: stepped round')
+        } else break
       }
     }
     hold('KeyW', false)
@@ -173,7 +235,7 @@ export function inPage({ route, shop }) {
   /** Fast along the street, then braking to stop abreast of the shop's door. */
   slice.nightDrive = async (ms) => {
     const stopAt = alongOf(shop.x * 10, shop.z * 10), began = performance.now()
-    let steer = 0, stuckSince = null, top = 0, backed = 0, braking = false, left = null, ended = 'timeout'
+    let steer = 0, stuckSince = null, top = 0, backed = 0, braking = false, creeping = false, round = 0, roundUntil = 0, left = null, ended = 'timeout'
     const turnTo = (way) => {
       if (way === steer) return
       if (steer) hold(steer > 0 ? 'KeyD' : 'KeyA', false)
@@ -191,22 +253,36 @@ export function inPage({ route, shop }) {
       left = (stopAt - s) / 10
       // (Room to stop from this speed at 5 m/s².)
       braking ||= left <= (v * v) / 10 + 8
-      if (braking && kmh <= 5) { ended = 'stopped'; break }
-      // A point of the street over a second ahead: nearer than that, a fast car weaves.
-      const to = pointAt(s + Math.max(250, v * 12))
+      if (braking && kmh <= 5) {
+        if (left <= DRIVE_NEAR_M) { ended = 'stopped'; break }
+        // Stopped well short (it brakes harder than that, or met something): on at a town pace, to stop by the door.
+        braking = false
+        creeping = true
+      }
+      // A point of the street over a second ahead: nearer than that, a fast car weaves. Just backed out, a near one to
+      // a side of the street, to go round what it was stuck on.
+      const stepping = performance.now() < roundUntil
+      const line = pointAt(s + (stepping ? 80 : Math.max(250, v * 12)))
+      const to = stepping ? [line[0] - uz * round, line[1] + ux * round] : line
       const err = wrap(Math.atan2(to[1] - w.at[2], to[0] - w.at[0]) - Math.atan2(w.front[2], w.front[0]))
       turnTo(err > 0.06 ? 1 : err < -0.06 ? -1 : 0)
       if (braking) {
         // (Held at rest, S backs away: the handbrake takes the last of it.)
         hold('KeyW', false); hold('KeyS', kmh > 15); hold('Space', kmh <= 15)
-      } else if (kmh > 134) hold('KeyW', false)
-      else if (kmh < 126) hold('KeyW', true)
+      } else {
+        const pace = creeping ? 30 : 130
+        hold('KeyS', false); hold('Space', false)
+        if (kmh > pace + 4) hold('KeyW', false)
+        else if (kmh < pace - 4) hold('KeyW', true)
+      }
       if (kmh > 4 || braking) stuckSince = null
       else stuckSince ??= performance.now()
       if (stuckSince !== null && performance.now() - stuckSince > 1800) {
         turnTo(0); hold('KeyW', false)
         hold('KeyS', true); await sleep(1300); hold('KeyS', false)
         stuckSince = null; backed++
+        round = backed % 2 ? 40 : -40
+        roundUntil = performance.now() + 4000
       }
       await sleep(50)
     }
@@ -215,13 +291,30 @@ export function inPage({ route, shop }) {
     return { ended, topKmh: Math.round(top), backedOut: backed, shopLeftM: left === null ? null : Math.round(left) }
   }
 
-  /** A sprint back down the street from the car, with a jump in the middle of it. Says how fast it went (m/s, over a
-   *  tenth of a second), how far, and how high the feet left the ground (m). */
+  /** A sprint along the street from the car, with a jump in the middle of it: toward the shop while it is far enough
+   *  that the sprint does not run past it. Left far from it by the drive, the player is first set down near it, which
+   *  is said (`setDownM`). Says how fast it went (m/s, over a tenth of a second), how far, and how high the feet left
+   *  the ground (m). */
   slice.sprintJump = async () => {
     for (let i = 0; i < 80 && !e().me.feet; i++) await sleep(100)
-    const feet = e().me.feet?.at
-    if (!feet) return { why: 'not on foot' }
-    await aim(bearing(feet[0], feet[2], feet[0] - ux * 100, feet[2] - uz * 100), -0.1)
+    if (!e().me.feet) return { why: 'not on foot' }
+    let setDownM
+    const off = feetOff(...atDoor(0))
+    if (off > SET_DOWN_OVER_M) {
+      setDownM = Math.round(off)
+      slice.notes.push(`the drive left the player ${setDownM} m from the shop: set down near it`)
+      // On the pavement before the shop, as near as the sprint and a short walk cover; past it where that is barred.
+      const ways = []
+      for (const back of [28, 26, 30, 24, -28]) {
+        for (const out of [2, 1.2, 3, 4]) {
+          const [x, z] = atDoor(out), from = [x - ux * back * 10, z - uz * back * 10]
+          ways.push({ from, to: [from[0] + ux * Math.sign(back) * 150, from[1] + uz * Math.sign(back) * 150] })
+        }
+      }
+      await placeOnFoot(ways)
+      if (!e().me.feet) return { why: 'not on foot', setDownM }
+    }
+    const feet = e().me.feet.at
     const seen = []
     let reading = true
     const read = (now) => {
@@ -230,8 +323,19 @@ export function inPage({ route, shop }) {
       if (reading) requestAnimationFrame(read)
     }
     requestAnimationFrame(read)
-    hold('ShiftLeft', true); hold('KeyW', true)
-    await sleep(1000)
+    const [doorX, doorZ] = atDoor(0), toShop = alongOf(doorX, doorZ) - alongOf(feet[0], feet[2]) > 140 ? 1 : -1
+    // (Barred that way, as by the car just left, it goes another.)
+    const ways = [[ux * toShop, uz * toShop], [-ux * toShop, -uz * toShop], [-uz, ux], [uz, -ux]]
+    for (let i = 0; i < ways.length; i++) {
+      const at = [...e().me.feet.at]
+      await aim(bearing(at[0], at[2], at[0] + ways[i][0] * 100, at[2] + ways[i][1] * 100), -0.1, i ? 300 : 700)
+      hold('ShiftLeft', true); hold('KeyW', true)
+      await sleep(600)
+      if (i === ways.length - 1 || feetOff(at[0], at[2]) >= 1) break
+      release()
+      slice.notes.push('the sprint was barred: another way')
+    }
+    await sleep(400)
     const pressed = seen.length
     await jump()
     await sleep(1400)
@@ -248,7 +352,7 @@ export function inPage({ route, shop }) {
     const ground = seen[pressed - 1]?.y
     const jumpM = ground === undefined ? null : Math.max(0, ...seen.slice(pressed).map((q) => q.y - ground))
     const to2 = (v) => (v === null ? null : Math.round(v * 100) / 100)
-    return { topMs: to2(top), metres: to2(metres), jumpM: to2(jumpM) }
+    return { topMs: to2(top), metres: to2(metres), jumpM: to2(jumpM), ...(setDownM === undefined ? {} : { setDownM }) }
   }
 
   /** To 3 m out from the door, on foot; set down there, and said so, when the way is barred. */
@@ -258,16 +362,13 @@ export function inPage({ route, shop }) {
     // Sprinting until near: a walk is 1.4 m/s (person.ts), and the drive may have stopped a long way off. The time
     // allowed is twice a 4.5 m/s sprint's, and some.
     const limit = 15_000 + (Number.isFinite(off()) ? off() : 0) * 450
-    let how = (await walk(() => { hold('ShiftLeft', off() > 6); return atDoor(3) }, there, limit)) ? 'walked' : 'placed'
+    await walk(() => { hold('ShiftLeft', off() > 6); return atDoor(3) }, there, limit, 4, 1, 6)
     release()
+    // (Something may stand on the very spot: the walk in starts as well from beside it.)
+    const how = off() < 1.6 ? 'walked' : 'placed'
     if (how === 'placed') {
       slice.notes.push(`the walk to the shop's door stopped ${Math.round(feetOff(...atDoor(3)))} m short: set down there`)
-      mark('setup', 2500, true)
-      const [x, z] = atDoor(3).map((v) => v / 10), [ix, iz] = atDoor(-1)
-      e().me.walk(false)
-      Object.assign(e().pose, { x, z, y: e().ground(x, z) + 2, yaw: bearing(x * 10, z * 10, ix, iz), pitch: 0 })
-      e().me.walk(true)
-      for (let i = 0; i < 100 && !e().me.feet; i++) await sleep(100)
+      await placeOnFoot([[3, 0], [2.2, 0], [3, 1.2], [3, -1.2], [1.5, 0]].map(([out, aside]) => ({ from: atDoor(out, aside), to: atDoor(0.6) })))
     }
     for (let i = 0; i < 300 && !(fit() && e().walkIn.isWalkInReady(shop.id)); i++) await sleep(200)
     await settled()
@@ -303,10 +404,14 @@ export function inPage({ route, shop }) {
       return through()
     }
     let entered = !away() && await enter()
-    if (!entered && !away() && !e().walkIn.inside) {
+    for (const side of [1.4, -1.4]) {
       // (Only from outside: out of the shop and in again would be two visits.)
-      slice.notes.push(`did not get through the door (${Math.round(out() * 10) / 10} m out): backed off to try again`)
-      await walk(() => atDoor(3), () => feetOff(...atDoor(3)) < 0.5 || away(), 8000)
+      if (entered || away() || e().walkIn.inside) break
+      // Something may stand on the door's line: down beside it to the front of the shop, and along that to the door.
+      slice.notes.push(`did not get through the door (${Math.round(out() * 10) / 10} m out): backed off to try again from a side`)
+      for (const [far, aside] of [[3, side], [0.9, side], [0.9, 0]]) {
+        await walk(() => atDoor(far, aside), () => feetOff(...atDoor(far, aside)) < 0.4 || away() || Boolean(e().walkIn.inside), 5000)
+      }
       entered = !away() && await enter()
     }
     if (!entered) return { entered, ...told() }
@@ -317,7 +422,7 @@ export function inPage({ route, shop }) {
     await easeTo(yaw, -0.08, 1600)
     await sleep(Math.max(0, ms - (performance.now() - began)))
     await easeTo(facing(4), -0.08, 2000)
-    const exited = await walk(outward, () => !e().walkIn.inside && depth() < -1.8, 20_000, 4, 3)
+    const exited = await walk(outward, () => !e().walkIn.inside && depth() < -1.8, 20_000, 4, 3, 4)
     await sleep(1500)
     return exited ? { entered, exited } : { entered, exited, ...told() }
   }

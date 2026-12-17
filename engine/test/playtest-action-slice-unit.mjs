@@ -673,6 +673,9 @@ test('the runner\'s hop lands: excused in the slice, told where no hop is the ru
 // ---------------------------------------------------------------------------------------------------------------
 // What the runner does in the page, over a made-up engine whose timers run on a clock of its own.
 
+// Run as the browser runs it: from its source alone, so that a name from outside it fails here.
+const page = (0, eval)(`(${inPage})`)
+
 /** `__slice` over `engine`, run by `go`. `tick(ms)` moves the made-up world on as its time passes. */
 async function playing(engine, go, tick) {
   const had = globalThis.engine
@@ -684,7 +687,7 @@ async function playing(engine, go, tick) {
   globalThis.engine.input.held = held
   const restore = virtualClock(tick)
   try {
-    inPage({ from: [0, 0], to: [800, -600] })
+    page({ from: [0, 0], to: [800, -600] })
     return { result: await go(globalThis.__slice), slice: globalThis.__slice, held, taps }
   } finally {
     restore()
@@ -719,22 +722,25 @@ test('a car set down faces along the street, whichever way its motor calls its f
 
 /** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind, walls `walls[k]` cells from
  *  the feet in the k-th quarter turn and a car `car` cells off. Says what each shot landed on, from the feet. */
-async function shoot({ walls, car = 170, struck }) {
+async function shoot({ walls, car = 170, struck, drift, closes }) {
   const shots = [], edits = []
-  let blasts = 0, tool = 0
+  let blasts = 0, tool = 0, carFar = car, looked = 0
   const pose = { yaw: 0, pitch: 0, y: 0, get x() { return -Math.sin(this.yaw) * 10 }, get z() { return Math.cos(this.yaw) * 10 } }
-  const wall = () => walls[((Math.round(pose.yaw / (Math.PI / 2)) % 4) + 4) % 4]
+  // (`walls` may instead say how far the wall is for a look: the way it turns, and how many shots have gone.)
+  const wall = () => typeof walls === 'function' ? walls(Math.atan2(Math.sin(pose.yaw), Math.cos(pose.yaw)), shots.length) : walls[((Math.round(pose.yaw / (Math.PI / 2)) % 4) + 4) % 4]
   const names = ['Rocket', 'Big charge']
   const { result, slice } = await playing({
     pose, getTools: () => names, pickTool: (i) => { tool = i },
     pick: async () => (wall() ? { t: (wall() + 100) / Math.cos(pose.pitch), material: 1 } : null),
-    street: { cars: () => (car ? [{ x: 0, z: -car }] : []) }, alive: { where: () => null }, summonCar: async () => null, ground: () => 0,
+    // (`closes`: where the car is from the second time the street is asked for it, which is as a shot is aimed.)
+    street: { cars: () => (carFar ? [{ x: 0, z: -(looked++ && closes ? closes : carFar) }] : []) }, alive: { where: () => null }, summonCar: async () => null, ground: () => 0,
     combat: { state: () => ({ rocket: { blasts, inFlight: 0 } }) }, recorder: { edits },
   }, (s) => {
     globalThis.engine.input.use = () => {
       shots.push({ tool: names[tool], far: wall() ?? null })
       if (tool === 0) blasts++
       else edits.push({ op: 'strike', radius: 32, at: [0, 0, -(struck ?? wall() + 10)] })
+      carFar = drift?.(shots.length, carFar) ?? carFar
     }
     return s.rockets(0)
   })
@@ -763,6 +769,58 @@ test('a Big charge that something took on its way is said', async () => {
   assert.ok((await shoot({ walls })).notes.every((n) => !/went off/.test(n)))
   const got = await shoot({ walls, struck: 100 })
   assert.deepEqual(got.notes.filter((n) => /went off/.test(n)), Array(2).fill('a Big charge went off 10 m from the player'))
+})
+
+test('a far wall seen only well to the side of the street is found for the Big charge', async () => {
+  // Near walls all round but for a few degrees to each side, 70 m off: between looks turned 22 degrees at a time, and
+  // past the 60 m once looked to.
+  const got = await shoot({ walls: (yaw) => (Math.abs(Math.abs(yaw) - 1.44) < 0.08 ? 700 : 200) })
+  assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
+  assert.deepEqual(got.fired, ['car', 'wall', 'wall', 'wall'])
+  assert.deepEqual(got.shots.slice(2).map((s) => s.far), [700, 700])
+})
+
+test('a car that drives near before its Big charge is left, and a fresh far wall takes it', async () => {
+  // Nothing 26 m off but the car until the Rockets have gone; the car then comes to 10 m.
+  const got = await shoot({ car: 300, drift: (shots, far) => (shots >= 2 ? 100 : far), walls: (yaw, shots) => (shots >= 2 && Math.abs(yaw) > 1 ? 400 : 200) })
+  assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
+  assert.deepEqual(got.fired, ['car', 'wall', 'wall', 'wall'])
+  assert.ok(got.shots.filter((s) => s.tool === 'Big charge').every((s) => s.far >= 260), JSON.stringify(got.shots))
+})
+
+test('a Rocket is not fired at a car that has come too near: the next target has it', async () => {
+  // The car is 17 m off when it is found, and 8 m off by the time the Rocket is out.
+  const got = await shoot({ car: 170, closes: 80, walls: [180, 300, 400, 500] })
+  assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
+  assert.deepEqual(got.fired, ['wall', 'wall', 'wall', 'wall'])
+})
+
+test('the aim turns by each frame\'s own time, however late in the frame it is run', async () => {
+  // Frames of 16.7, 33.3 and 83.3 ms, the callback run some way into each.
+  const had = { engine: globalThis.engine, raf: globalThis.requestAnimationFrame, timeout: globalThis.setTimeout, now: performance.now }
+  let clock = 1000, late = 0, n = 0
+  const seen = [], pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  globalThis.engine = { pose, input: { hold: () => {}, tap: () => {} }, me: { feet: { at: [0, 0, 0] } }, alive: { where: () => ({ at: [200, 0, 0] }) } }
+  performance.now = () => clock + late
+  globalThis.setTimeout = (fn) => had.timeout(fn, 0)
+  globalThis.requestAnimationFrame = (step) => had.timeout(() => {
+    clock += [16.7, 33.3, 83.3][n % 3]
+    late = [2, 11, 30][n++ % 3]
+    step(clock)
+    seen.push({ clock, yaw: pose.yaw })
+  }, 0)
+  try {
+    page({ from: [0, 0], to: [800, -600] })
+    await globalThis.__slice.walkToCar(100)
+  } finally {
+    performance.now = had.now; globalThis.setTimeout = had.timeout; globalThis.requestAnimationFrame = had.raf; globalThis.engine = had.engine; delete globalThis.__slice
+  }
+  const turning = seen.filter((f) => f.clock - 1000 < 700)
+  assert.ok(turning.length >= 12, `${turning.length} frames`)
+  for (const f of turning) {
+    const k = (f.clock - 1000) / 700
+    assert.ok(Math.abs(f.yaw - (Math.PI / 2) * k * k * (3 - 2 * k)) < 1e-9, `frame at ${f.clock}: ${f.yaw}`)
+  }
 })
 
 test('missing data is never a pass', () => {
