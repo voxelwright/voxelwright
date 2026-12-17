@@ -72,6 +72,16 @@ class Street(unittest.TestCase):
         self.assertTrue((glass['colour'] == .18).all())
         self.assertTrue((glass['kind'] == ac.K['wall']).all())
 
+    def test_a_whole_answer_is_not_shaped_again(self):
+        kind = np.full((12, 20), ac.K['wall'], np.uint8)
+        kind[2:8, 4:6] = ac.K['frame']          # a short bar: shaping would drop or move it
+        answer = dict(kind=kind, out=np.zeros_like(kind, np.int8), colour=np.full((12, 20, 3), .3, np.float16))
+        np.savez(self.path, **answer, whole=True)
+        with patch.object(street.shapes, 'shapes', side_effect=AssertionError('shaped')):
+            a, net, _ = street.shape(self.path)
+        np.testing.assert_array_equal(a['kind'], kind)
+        self.assertIsNot(a['kind'], net['kind'])
+
     def test_view_count_checked_before_jpeg_decode(self):
         np.savez(self.path, jpg0=np.array([0], np.uint8))
         with self.assertRaisesRegex(ValueError, 'view count'):

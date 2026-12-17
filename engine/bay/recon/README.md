@@ -351,6 +351,21 @@ An opening here is at least 60 cm wide and 100 cm high. Counted as before, groun
 
 Upstairs the panes pass by far (missed and joined 135 to 32, 76% fewer, in every fold) and the other two conditions fail: 14 more false parts, more in each fold, mostly glass and trim, and 4 more signs lost. With the two faults above fixed it is 31 and 99, still a fail. Beside the photographs, sashes come out whole, regular and with their bars, far better than the cells. Wrong, worst first: on one house of deep bay windows the side windows are lost or doubled and a wide one is one blank pane or nothing; sashes get an upright bar they do not have, or two level bars; casing and sills are ragged and differ between windows that are alike; signboard tops and a house number at the foot of a wall are gone. Some of the false signs are real paper notices in the windows, which the label leaves out. Nothing was tuned on these walls and no street answers were written.
 
+**A mixed answer upstairs** (`learn/mix.py`, December 17, 2026). The rule above stays failed; this is what goes to judges in the game instead. An upper mass keeps today's answer (`bars`, then `shapes.py`) and takes only the **windows** of the things net. Signs, doors, metalwork, shutters and awnings of the cells are never painted over, and a window more than half on a door is dropped. What is left of the cells' ragged window goes (the ring one cell round, and up to 40 cm round it when most of that patch is under placed windows) and takes wall or trim, the commoner round it. A patch mostly outside stays, so a wide window nothing was placed on is never a hole. The nets bring no casing of their own, so the cells' surrounds stay: clearing them took the white surrounds off a front that plainly has them. Ground masses are today's files byte for byte. Such an answer is marked `whole` and `street.py` does not shape it a second time, which would change 2,676 cells of the 24 upper Valencia masses.
+
+| labelled upper walls | panes missed + joined: cells / things / mixed | false parts | signs lost |
+| --- | --- | --- | --- |
+| 8 of Valencia, 368 panes, each by the fold that never saw its front | 221 / 170 / 171 | 68 / 53 / 73 | 1 / 3 / 1 of 3 |
+| the same without panes 1 or 2 cells across in the label, 180 panes | 46 / 12 / 13 | | |
+| 7 of other streets (looked at before, not unseen), 492 panes, three folds added up | 135 / 31 / 27 | 85 / 99 / 88 | 5 / 9 / 5 of 9 |
+| the same without the scraps, 414 panes | 99 / 17 / 17 | | |
+
+False parts of the mixed answer by kind, Valencia and then the other streets: trim 14 and 20, glass 21 and 37, frame 29 and 28, the rest 9 and 3. A second rule, dropping an upright bar of a narrow sash that the cells' chance of `frame` does not bear, is **not** in: on the Valencia walls that chance does not tell true bars from false ones (true from .18, false up to .53). What a person still sees: a ragged wide bay window stays as ragged as today where no window was placed on it; windows that are alike still get different bars; fire escapes hide and cut the windows behind them; one front with 12 cm transoms stays joined; and in the painted street the new sashes' frames and bars are greyer and fainter than the white ones of today, and fewer panes come out dark.
+
+```sh
+python learn/test_mix.py                       # seconds, no GPU
+```
+
 ```sh
 place.py cache STORE WEIGHTS.pt,... FOLDER ...  # frozen Readers' numbers for every wall (GPU)
 place.py offer STORE                            # the things the cells show

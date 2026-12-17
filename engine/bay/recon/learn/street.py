@@ -105,7 +105,8 @@ def shape(path):
     # probabilities. Passing chance to shapes would join more panes.
     with np.load(path) as z:
         net = {k: z[k] for k in ('kind', 'out', 'colour')}
-        a = shapes.shapes(net)
+        # `whole`: shaped already, with whole windows laid on it (mix.py); shaping it again would eat their bars
+        a = {k: v.copy() for k, v in net.items()} if 'whole' in z else shapes.shapes(net)
         if 'chance' in z:
             net['chance'] = z['chance']
     return a, net, time.monotonic() - start
