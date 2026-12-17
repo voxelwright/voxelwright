@@ -404,16 +404,80 @@ for (const fps of [30, 60]) for (const drifting of [false, true]) {
   check(worst < 0.06, `braking to a stop in a ${drifting ? 'drift' : 'slide'} at ${fps} fps turns the view back with no jerk (${worst.toFixed(3)} m)`)
 }
 
-// 7c4. #1924: the view gets as far round in one long frame as in the short ones it stands for, the car having turned already.
+// 7c4. #1924: behind a car in a steady turn the view hangs back by the same angle whatever the frames: taken as if the car had
+// turned at each frame's start, it hung back less in a long one, and the eye jerked 0.2 m in the open at every dropped frame.
 {
-  const turnedBy = (dts) => {
+  const rate = 135 * Math.PI / 180
+  const hangs = (dts) => {
     const { cam, pose } = makeHarness()
-    for (let i = 0; i < 30; i++) cam.frame(baseCtx())
-    for (const dt of dts) cam.frame(baseCtx({ dt, front: [Math.sin(0.6), 0, -Math.cos(0.6)] }))
-    return pose.yaw
+    let yaw = 0
+    const by = []
+    for (let i = 0; i < 80; i++) {
+      const dt = dts[i % dts.length]
+      yaw += rate * dt
+      cam.frame(baseCtx({ dt, rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [Math.sin(yaw), 0, -Math.cos(yaw)] }))
+      if (i >= 50) by.push(driveCam.wrap(yaw - pose.yaw))
+    }
+    return by
   }
-  const one = turnedBy([1 / 15]), many = turnedBy(Array(8).fill(1 / 120))
-  check(Math.abs(one - many) < 0.002, `a dropped frame turns the view as far as the frames it took the place of (${one.toFixed(4)} and ${many.toFixed(4)} rad)`)
+  const uneven = hangs([1 / 30, 1 / 30, 1 / 12, 1 / 30, 1 / 10, 1 / 60]), even = hangs([1 / 60])
+  const off = Math.max(...uneven.map((v) => Math.abs(v - even.at(-1)))) * 6.5
+  check(off < 0.01, `in a turn of 135 degrees a second, frames of 17 to 100 ms leave the eye where even ones do (${off.toFixed(3)} m off at the most)`)
+}
+
+// 7c4b. #1924: at the wheel of a parked car the eye eases out past something low that stands just under its way. Kept off it in
+// whole cells each frame, it hopped 0.1 and 0.2 m to and fro (14 times in a second, on the Ally) while its room grew by a hair.
+for (const fps of [30, 60]) {
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  let shut = true
+  const low = (x, y, z) => y <= 19 && z >= 1036 && z <= 1046
+  const stands = (x, y, z) => (shut && z >= 1030) || low(Math.floor(x), Math.floor(y), Math.floor(z))
+  const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+  cam.sync(0, 0, true)
+  for (let i = 0; i < fps * 2; i++) cam.frame(baseCtx({ dt: 1 / fps }))
+  shut = false
+  const eyes = []
+  let inside = 0, hops = 0
+  for (let i = 0; i < fps * 3; i++) {
+    // (It settles on its springs against what it stands by, and its contacts come and go.)
+    const stir = 0.02 * Math.sin(i * 2.1)
+    cam.frame(baseCtx({ dt: 1 / fps, at: [1000 + stir, 7.5, 1000 + stir], feet: i % 7 ? 4 : 0, touches: [2, 1, 0][i % 3] }))
+    if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+    eyes.push([pose.x, pose.y, pose.z])
+  }
+  const worst = Math.max(...eyes.slice(2).map((e, i) => Math.hypot(...e.map((v, a) => v - 2 * eyes[i + 1][a] + eyes[i][a]))))
+  for (let i = 1; i < eyes.length; i++) if (eyes[i][2] < eyes[i - 1][2] - 0.03) hops++
+  check(worst < 0.05 && hops === 0 && inside === 0 && cam.room > 0.95, `parked, the eye eases out over a low wall at ${fps} fps with no hop (${worst.toFixed(3)} m a frame at the most, ${hops} back)`)
+}
+
+// 7c4c. #1924: a hard turn at 44 km/h past the end of a wall. The eye swings behind it, and has a third of a second to come in:
+// it left its place by 0.53 m in one frame of 50 ms, all the push of its spring being there at once. Two walls: one it comes in
+// for in good time, and one whose corner it only grazes at the widest of its swing.
+for (const [wallX, wallZ, most] of [[1016, 948, 0.12], [1014, 930, 0.4]]) for (const dts of [[1 / 20], [1 / 30], [1 / 20, 1 / 30]]) {
+  const drive = (stands) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    cam.sync(0, 0, true)
+    const eyes = []
+    let x = 1000, z = 1000, yaw = 0, t = 0, room = 1, inside = 0
+    for (let i = 0; t < 2.4; i++) {
+      const dt = dts[i % dts.length], was = [x, z]
+      for (let k = 0; k < 20; k++) { t += dt / 20; yaw -= 2.2 * Math.min(1, Math.max(0, (t - 0.6) / 0.3)) * Math.max(0, Math.min(1, (2 - t) / 0.3)) * dt / 20; x += Math.sin(yaw) * 122 * dt / 20; z -= Math.cos(yaw) * 122 * dt / 20 }
+      cam.frame(baseCtx({ dt, at: [x, 7.5, z], rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [Math.sin(yaw), 0, -Math.cos(yaw)], vel: [(x - was[0]) / dt, 0, (z - was[1]) / dt], fwdSpeed: 122, horizSpeed: 122 }))
+      if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+      room = Math.min(room, cam.room)
+      eyes.push([pose.x, pose.y, pose.z])
+    }
+    return { eyes, room, inside }
+  }
+  const open = drive(() => false), past = drive((x, y, z) => x >= wallX && z < wallZ)
+  // (Against the same drive in the open: what the wall alone does to the eye.)
+  const by = past.eyes.map((e, i) => e.map((v, a) => v - open.eyes[i][a]))
+  let worst = 0
+  for (let i = 2; i < by.length; i++) { const k = dts[i % dts.length] / dts[(i - 1) % dts.length]; worst = Math.max(worst, Math.hypot(...by[i].map((v, a) => v - by[i - 1][a] - (by[i - 1][a] - by[i - 2][a]) * k))) }
+  const ms = dts.map((v) => Math.round(v * 1000)).join(' and ')
+  check(past.room < 0.95 && past.inside === 0, `a hard turn past ${most < 0.2 ? 'a wall' : 'the corner of a wall'} in frames of ${ms} ms brings the eye in (room ${past.room.toFixed(2)}), never into it (${past.inside})`)
+  check(worst < most, `with no lurch (${worst.toFixed(3)} m a frame at the most)`)
 }
 
 // 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
@@ -643,7 +707,8 @@ for (const fps of [30, 60]) for (const drifting of [false, true]) {
     const cam = createDriveCam({ pose, ground: () => 0, stands: speed ? stands : () => false })
     cam.sync(0, 0, true)
     let z = z0
-    for (let i = 0; i < 4; i++) {
+    // (Eight frames, as it starts in gently: the car itself is under the deck after 14.)
+    for (let i = 0; i < 8; i++) {
       z -= v / 60
       cam.frame(baseCtx({ at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -v], fwdSpeed: v, horizSpeed: v }))
     }
