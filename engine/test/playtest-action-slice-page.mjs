@@ -12,6 +12,11 @@ export function inPage(route) {
   const slice = { marks: [], phases: [], notes: [], car: null }
   // Nearest (cells, from the feet) a Rocket is aimed, and a Big charge: its blast at about 15 m killed the player.
   const ROCKET_MIN = 150, CHARGE_MIN = 260
+  // Furthest (cells) a wall is taken from; a car this near where it was is the same car; a charge at a car lands this
+  // near it.
+  const PICK_FAR = 900, CAR_MOVED = 150, CAR_SPAN = 60
+  // How far over the feet and behind them the eye looks from on foot (person.ts), and how high up a car's side is.
+  const CAR_SIDE = 8
   const e = () => globalThis.engine
   const mark = (name, ms, cut = false) => slice.marks.push({ name, from: performance.now() - 20, to: performance.now() + ms, cut })
   const hold = (key, on) => e().input.hold(key, on)
@@ -39,8 +44,9 @@ export function inPage(route) {
     const from = e().pose.yaw, was = e().pose.pitch, turnBy = wrap(yaw - from), began = performance.now()
     mark('aim', ms + 200)
     await new Promise((done) => {
-      const step = () => {
-        const k = Math.min(1, (performance.now() - began) / ms), s = k * k * (3 - 2 * k)
+      // (By the frame's own time, not the time the callback got to run: each frame turns by what it lasted.)
+      const step = (now) => {
+        const k = Math.max(0, Math.min(1, (now - began) / ms)), s = k * k * (3 - 2 * k)
         e().pose.yaw = from + turnBy * s
         e().pose.pitch = was + (pitch - was) * s
         if (k < 1) requestAnimationFrame(step)
@@ -207,7 +213,7 @@ export function inPage(route) {
 
   /** Out of the car (the runner presses F), then explosives at cars and at walls in sight: two shots of the Rocket at
    *  the nearest of each, two of the Big charge (the widest blast there is) at targets far enough to live through, each
-   *  tool found by its name. */
+   *  tool found by its name. A target that is too near as it is fired is left for the next one. */
   slice.rockets = async (ms) => {
     const eng = e(), began = performance.now()
     release()
@@ -237,25 +243,45 @@ export function inPage(route) {
       return eng.pick(0, 0).catch(() => null)
     }
     const at = feet()
-    const cars = otherCars(at, 600).map((c) => ({ kind: 'car', yaw: yawTo(c.x, c.z), pitch: -0.08, far: Math.hypot(c.x - at[0], c.z - at[2]) }))
-      .filter((c) => c.far > ROCKET_MIN)
+    const carAt = (c) => ({ kind: 'car', id: c.id, at: [c.x, c.z], y: c.y, far: Math.hypot(c.x - at[0], c.z - at[2]) })
+    const cars = otherCars(at, 900).map(carAt).filter((c) => c.far > ROCKET_MIN)
+    // A wall is kept as the point the look met, so that it is found again from wherever the player is then.
     const found = []
-    const enough = () => found.length > 0 && cars.length + found.length >= 4 && [...cars, ...found].filter((t) => t.far >= CHARGE_MIN).length >= 2
-    for (let k = 0; k < 16 && !enough(); k++) {
-      await aim(eng.pose.yaw + Math.PI / 8, 0.12, 250)
+    const probe = async (yaw, pitch) => {
+      await aim(yaw, pitch, 250)
       const hit = await look()
-      if (!hit || hit.t >= 600 || !walls.has(hit.material)) continue
+      if (!hit || hit.t >= PICK_FAR || !walls.has(hit.material)) return
       // (15 m off at the least: a rocket into a wall at 6 m killed the player, who woke up at the hospital.)
       const far = reach(hit.t)
-      if (far > ROCKET_MIN) found.push({ kind: 'wall', yaw: eng.pose.yaw, pitch: 0.12, far })
+      if (!(far > ROCKET_MIN)) return
+      const from = feet(), way = eng.pose.yaw
+      const spot = [from[0] + Math.sin(way) * far, from[2] - Math.cos(way) * far]
+      if (found.every((w) => Math.hypot(w.at[0] - spot[0], w.at[1] - spot[1]) > 30)) found.push({ kind: 'wall', at: spot, pitch, far })
     }
-    if (!cars.length) {
-      // (No traffic in reach: a car is set down ahead to aim at.)
+    /** Looks all round, level first and finely, then higher and lower, until `enough()`. A facade across the street is
+     *  26 m off only well to the side of straight across, which turns of 22 degrees stepped over. */
+    const sweep = async (enough, passes, offset = 0) => {
+      const from = eng.pose.yaw + offset
+      for (const [pitch, turns] of passes) {
+        for (let k = 1; k <= turns; k++) {
+          if (enough()) return
+          await probe(from + (k * 2 * Math.PI) / turns, pitch)
+        }
+      }
+    }
+    const farWalls = () => found.filter((w) => w.far >= CHARGE_MIN && !w.tried)
+    await sweep(() => farWalls().length >= 2 && cars.length + found.length >= 4, [[0.12, 32], [0.2, 16], [0.05, 16]])
+    /** A car set down ahead to aim at, where the traffic offers none. */
+    const spareCar = async () => {
       mark('setup', 1500, true)
       const spare = await setDown(at[0] + ux * 160, at[2] + uz * 160)
       await sleep(1000)
       const w = spare && where(spare)
-      if (w) cars.push({ kind: 'car', yaw: yawTo(w.at[0], w.at[2]), pitch: -0.08, far: Math.hypot(w.at[0] - at[0], w.at[2] - at[2]) })
+      return w ? { kind: 'car', thing: spare, at: [w.at[0], w.at[2]], far: Math.hypot(w.at[0] - at[0], w.at[2] - at[2]) } : null
+    }
+    if (!cars.length) {
+      const spare = await spareCar()
+      if (spare) cars.push(spare)
     }
     const nearest = [...cars, ...found].sort((a, b) => a.far - b.far)
     const street = (k) => ({ kind: 'street', yaw: eng.pose.yaw + k, pitch: -0.05 })
@@ -263,23 +289,69 @@ export function inPage(route) {
     const shots = [nearest.find((t) => t.kind === 'car'), nearest.find((t) => t.kind === 'wall')].filter(Boolean)
     for (const t of nearest) if (shots.length < 2 && !shots.includes(t)) shots.push(t)
     while (shots.length < 2) shots.push(street(shots.length))
-    const distant = nearest.filter((t) => t.far >= CHARGE_MIN)
-    // (A wall stays where it was seen and a car drives on; what no Rocket has had comes first.)
-    const charges = distant.sort((a, b) => shots.includes(a) - shots.includes(b) || (a.kind === 'car') - (b.kind === 'car') || a.far - b.far)
-    for (let k = 1; k <= 8; k++) charges.push(street((k * Math.PI) / 4))
+    /** Where the car a target means is now (cells), or null when it is gone. */
+    const carNow = (target) => {
+      if (target.thing) {
+        // (A thing is where its middle is; a street car is told by the road under it, and so is this.)
+        const mid = where(target.thing)?.at
+        return mid ? [mid[0], eng.ground(mid[0] / 10, mid[2] / 10) * 10, mid[2]] : null
+      }
+      const off = (c) => Math.hypot(c.x - target.at[0], c.z - target.at[1])
+      const seen = otherCars(feet(), PICK_FAR)
+      const c = target.id === undefined ? seen.filter((c) => off(c) < CAR_MOVED).sort((a, b) => off(a) - off(b))[0] : seen.find((c) => c.id === target.id)
+      return c ? [c.x, c.y, c.z] : null
+    }
+    /** How high over the feet the look passes them (cells). The eye stands behind and, looking down, higher
+     *  (person.ts `behindAt`): measured, since how far differs by screen and by what is at the player's back. */
+    const lookOver = () => {
+      const p = eng.pose, from = feet()
+      return p.y * 10 - from[1] + Math.tan(p.pitch) * Math.hypot(p.x * 10 - from[0], p.z * 10 - from[2])
+    }
+    /** Where to look to shoot `target` now, or null when it is gone or has come nearer than `least`. */
+    const aimAt = (tool, target, least) => {
+      if (target.kind === 'street') return target
+      const from = feet()
+      if (target.kind === 'wall') return { yaw: Math.atan2(target.at[0] - from[0], -(target.at[1] - from[2])), pitch: target.pitch }
+      const now = carNow(target)
+      if (!now) return null
+      const far = Math.hypot(now[0] - from[0], now[2] - from[2])
+      if (!(far >= least)) return null
+      target.at = [now[0], now[2]]
+      // A car drives on, and is aimed at by its own height: a Rocket through its side, a charge at the road under it.
+      // (At one fixed pitch the look met the road 23 m out, short of any car further off.)
+      const rise = (Number.isFinite(now[1]) ? now[1] - from[1] : 0) + (tool === 'Rocket' ? CAR_SIDE : 0) - lookOver()
+      return { yaw: yawTo(now[0], now[2]), pitch: Math.atan2(rise, far), at: target.at, far }
+    }
     const fired = [], tools = [], landed = []
     // Each tool is confirmed by its own record, so one's late blast cannot count for the other: the rocket's blast
     // count, read once none is in the air, and for the Big charge a new strike of its own radius (32).
     const rocket = () => eng.combat?.state().rocket ?? null
     const strikes = () => eng.recorder?.edits.filter((edit) => edit.op === 'strike' && edit.radius === 32) ?? null
     const shoot = async (tool, target) => {
+      target.tried = true
+      const least = tool === 'Rocket' ? ROCKET_MIN : CHARGE_MIN
       if (tool !== holding) await take(tool)
-      await aim(target.yaw, target.pitch)
-      if (tool === 'Big charge') {
-        // Judged as it is fired: the charge goes off where this look lands, which may be ground well short of a car.
-        const hit = await look(), far = hit ? reach(hit.t) : null
-        if (!(far >= CHARGE_MIN)) return false
+      let way = aimAt(tool, target, least)
+      if (!way) return false
+      await aim(way.yaw, way.pitch)
+      let hit = await look()
+      // (A car has driven on while the view turned: once more after it.)
+      if (target.kind === 'car') {
+        way = aimAt(tool, target, least)
+        if (!way) return false
+        await aim(way.yaw, way.pitch, 250)
+        hit = await look()
       }
+      // Judged as it is fired: the shot goes off where this look lands. With no feet or no distance there is no saying
+      // how far that is, and a charge is not fired on a guess.
+      if (!eng.me.feet) return false
+      const far = hit ? reach(hit.t) : null
+      if (tool === 'Big charge' && !(far >= CHARGE_MIN)) return false
+      if (far !== null && !(far >= least)) return false
+      // Aimed at is what the look can have met: a wall's own stuff; for a car, nothing in the way short of it, and for
+      // a charge the ground or the car there.
+      if (target.kind === 'wall' && !(hit && walls.has(hit.material))) return false
+      if (target.kind === 'car' && !(far >= way.far - CAR_SPAN && (tool === 'Rocket' || far <= way.far + CAR_SPAN))) return false
       mark('rocket', 1500)
       const before = tool === 'Rocket' ? rocket()?.blasts ?? null : strikes()
       const stood = feet()
@@ -300,13 +372,34 @@ export function inPage(route) {
       }
       return true
     }
-    for (const target of shots) await shoot('Rocket', target)
-    let charged = 0, held = 0
-    for (const target of charges) {
-      if (charged === 2) break
-      if (await shoot('Big charge', target)) charged++
-      else held++
+    // (A Rocket whose target has gone takes the next of its kind, then whatever there is, and the street last.)
+    for (const first of shots) {
+      const next = () => [first, ...nearest.filter((t) => !shots.includes(t)).sort((a, b) => (a.kind !== first.kind) - (b.kind !== first.kind))].filter((t) => !t.tried)
+      let shot = false
+      for (const target of next()) if ((shot = await shoot('Rocket', target))) break
+      if (!shot && first.kind === 'car' && !fired.includes('car')) {
+        const spare = await spareCar()
+        if (spare) shot = await shoot('Rocket', spare)
+      }
+      if (!shot) await shoot('Rocket', street(fired.length))
     }
+    let charged = 0, held = 0
+    const charge = async (targets) => {
+      for (const target of targets) {
+        if (charged === 2) return
+        if (await shoot('Big charge', target)) charged++
+        else held++
+      }
+    }
+    // (A wall stays where it was seen and a car drives on; what no Rocket has had comes first.)
+    await charge(nearest.filter((t) => t.far >= CHARGE_MIN).sort((a, b) => shots.includes(a) - shots.includes(b) || (a.kind === 'car') - (b.kind === 'car') || a.far - b.far))
+    if (charged < 2) {
+      // A fresh far wall, rather than a shot at nothing.
+      // (Between the first looks' own directions, and at another height: the same again would find the same.)
+      await sweep(() => farWalls().length >= 2 - charged, [[0.16, 32]], Math.PI / 32)
+      await charge(farWalls())
+    }
+    await charge(Array.from({ length: 8 }, (_, k) => street(((k + 1) * Math.PI) / 4)))
     if (held) slice.notes.push(`${held} aim(s) of the Big charge held back: nothing there ${CHARGE_MIN / 10} m or more away`)
     await sleep(Math.max(0, ms - (performance.now() - began)))
     return { fired, tools, landed }

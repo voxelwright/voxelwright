@@ -254,7 +254,7 @@ test('without a real walk in and out, a sprint and a jump, the slice was not pla
   why({ edit: (r, s, t) => { if (t > 0) s.y = FLOOR } }, /no jump/)
   const made = session()
   const failed = [{ mount: 'engine' }, { dismount: 'engine' }, { drive: { ended: 'stopped', shopLeftM: 900 } }, { drive: { ended: 'stopped', shopLeftM: null } }, { drive: { ended: 'timeout', shopLeftM: 4 } }, { drive: { ended: 'lost', shopLeftM: 4 } }, { drive: undefined }, { approach: { how: 'placed' } },
-    { visit: { entered: false } }, { visit: { entered: true, exited: false } }, { shopId: 'another' }, { shopId: undefined }]
+    { visit: { entered: false } }, { visit: { entered: true, exited: false } }, { shopId: 'another' }, { shopId: undefined }, { sprintJump: { setDownM: 80 } }]
   for (const did of [...failed.map((spoilt) => ({ ...DID, ...spoilt })), undefined]) {
     const result = analyzeSlice2({ ...made, did, pageErrors: [], lateCompiles: 0, anomalies: [] })
     assert.equal(of(result, 'slice-played').status, 'not-measured', JSON.stringify(did))
@@ -326,11 +326,14 @@ test('the summary is named for this slice, and keeps the skipped frames and slow
   assert.ok(of(result, 'drive-smooth').leftForSimRate <= 60)
 })
 
+// Run as the browser runs it: from its source alone, so that a name from outside it fails here.
+const page = (0, eval)(`(${inPage})`)
+
 /** `__slice` over a made-up engine on a clock of its own, run by `go`. `tick(ms, held)` moves the world on. */
-async function played(engine, go, tick) {
+async function played(engine, go, tick, route) {
   let run
   const restore = virtualClock((ms) => tick?.(ms, run.held))
-  run = playing(engine)
+  run = playing(engine, route)
   try { return await go(run) } finally { run.done(); restore() }
 }
 
@@ -408,6 +411,8 @@ test('a player moved mid-slice has not played it; the runner\'s own placement is
   const moved = at(away)
   assert.equal(moved.status, 'not-measured')
   assert.match(moved.why, /the player was moved 180 m mid-slice/)
+  // A placement of the runner's own, though a later walk says nothing of it.
+  assert.match(at(() => {}, [{ name: 'setup', from: 1000 + (DRIVE_S + 1) * 1000, to: 1000 + (DRIVE_S + 2) * 1000, cut: true }]).why, /set the player down on the way/)
   assert.doesNotMatch(at(() => {}).why ?? '', /was moved/)
   const t = 1000 + (DRIVE_S + 15) * 1000
   assert.doesNotMatch(at(away, [{ name: 'setup', from: t - 100, to: t + 100, cut: true }]).why ?? '', /was moved/)
@@ -427,7 +432,7 @@ test('an anomaly from after play ended is not the slice\'s', () => {
 })
 
 /** `__slice` over a made-up engine, which keeps what was held and what reached the key handlers. */
-function playing(engine) {
+function playing(engine, route = { from: [0, 0], to: [800, -600] }) {
   const held = new Set(), taps = []
   const had = { engine: globalThis.engine, raf: globalThis.requestAnimationFrame }
   globalThis.requestAnimationFrame = (step) => setTimeout(() => step(performance.now()), 8)
@@ -435,26 +440,24 @@ function playing(engine) {
     input: { hold: (code, on) => (on ? held.add(code) : held.delete(code)), tap: (code) => taps.push({ code, held: [...held] }) },
     me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, ...engine,
   }
-  inPage({ route: { from: [0, 0], to: [800, -600] }, shop: { id: 'shop', x: 0, z: 0, nx: 0, nz: -1 } })
+  page({ route, shop: { id: 'shop', x: 0, z: 0, nx: 0, nz: -1 } })
   const done = () => { globalThis.engine = had.engine; globalThis.requestAnimationFrame = had.raf; delete globalThis.__slice }
   return { slice: globalThis.__slice, held, taps, done }
 }
 
 test('the scripted jump and the hop to get unstuck reach the key handler, which alone jumps', async () => {
-  const sprint = playing({})
-  try {
+  await played({}, async (sprint) => {
     await sprint.slice.sprintJump()
     assert.deepEqual(sprint.taps.map((t) => t.code), ['Space'])
     for (const code of ['KeyW', 'ShiftLeft', 'Space']) assert.ok(sprint.taps[0].held.includes(code), code)
     assert.equal(sprint.held.size, 0)
-  } finally { sprint.done() }
-  const stuck = playing({ alive: { where: () => ({ at: [500, 0, 0] }) } })
-  try {
+  })
+  await played({ alive: { where: () => ({ at: [500, 0, 0] }) } }, async (stuck) => {
     await stuck.slice.walkToCar(2500)
     assert.deepEqual(stuck.taps.map((t) => t.code), ['Space'])
     assert.deepEqual(stuck.slice.notes, ['stuck on a walk: hopped'])
     assert.equal(stuck.held.size, 0)
-  } finally { stuck.done() }
+  })
 })
 
 test('a car set down faces along the street, whichever way its motor calls its front', async () => {
@@ -501,4 +504,135 @@ test('the walk to the door sprints while it is far, so that a drive that stopped
     assert.ok(shift.some((s) => !s.held && s.far < 6), 'no walk at the end')
     assert.equal(walk.held.size, 0)
   } finally { clearInterval(moving); walk.done() }
+})
+
+/**
+ * A made-up pavement along +x: the shop's door at the origin facing -z, its room toward +z behind a doorway `half`
+ * metres to each side. A post of `posts` ([x, z] m) stops a walker as a street prop does (person.ts): the part of a
+ * step into it is taken away, so a walk straight at it stands still and one past its side slides by. A car of `cars`
+ * ([x0, z0, x1, z1] m) is flat-sided: walked into, it holds. Cells stream for 3 s after the player is moved. `early`
+ * counts the frames sprinted while they did.
+ */
+function pavement({ at, posts = [], cars = [], half = 0.9 }) {
+  const pose = { x: at[0], y: 0, z: at[1], yaw: 0, pitch: 0 }
+  const feet = [at[0] * 10, 0, at[1] * 10]
+  const world = { pose, feet, on: true, t: 0, movedAt: -Infinity, early: 0, jumped: 0 }
+  const inCar = (x, z) => cars.some(([x0, z0, x1, z1]) => x > x0 * 10 - 2 && x < x1 * 10 + 2 && z > z0 * 10 - 2 && z < z1 * 10 + 2)
+  const near = (x, z) => inCar(x, z) || posts.some(([px, pz]) => Math.hypot(x - px * 10, z - pz * 10) < 4)
+  world.engine = {
+    pose,
+    me: {
+      get feet() { return world.on ? { at: feet } : null },
+      walk(on) { world.on = on; world.movedAt = world.t; if (on) { feet[0] = pose.x * 10; feet[2] = pose.z * 10 } },
+      footPushOut: (x, y, z, radius, out) => (near(x, z) ? Object.assign(out, [1, 0, 0]) : null),
+    },
+    ground: () => 0,
+    kind: () => 0,
+    world: { stats: { get wanted() { return world.t - world.movedAt < 3000 ? 5 : 0 }, stale: 0 } },
+    walkIn: { placementFor: () => ({ doorX: 0, doorZ: 0, nx: 0, nz: -1, floorYCells: 0 }), isWalkInReady: () => true, get inside() { return feet[2] > 2.5 && feet[2] < 60 && Math.abs(feet[0]) < 30 }, currentPlace: null },
+  }
+  world.tick = (ms, held) => {
+    world.t += ms
+    if (!world.on || !held.has('KeyW')) return
+    if (held.has('ShiftLeft') && world.t - world.movedAt < 3000 && Number.isFinite(world.movedAt)) world.early++
+    const speed = (held.has('ShiftLeft') ? 0.045 : 0.0144) * ms
+    let dx = Math.sin(pose.yaw) * speed, dz = -Math.cos(pose.yaw) * speed
+    for (const [px, pz] of posts) {
+      const x = feet[0] - px * 10, z = feet[2] - pz * 10, far = Math.hypot(x, z)
+      if (Math.hypot(x + dx, z + dz) >= 4 || !far) continue
+      const into = (dx * x + dz * z) / far
+      if (into < 0) { dx -= (into * x) / far; dz -= (into * z) / far }
+    }
+    if (inCar(feet[0] + dx, feet[2])) dx = 0
+    if (inCar(feet[0] + dx, feet[2] + dz)) dz = 0
+    const to = feet[2] + dz
+    if ((feet[2] < 0) !== (to < 0) && Math.abs(feet[0] + dx) > half * 10) return
+    feet[0] += dx; feet[2] = to
+  }
+  return world
+}
+const ALONG = { from: [-10_000, 0], to: [0, 0] }
+const onPavement = (world, go) => played(world.engine, go, (ms, held) => world.tick(ms, held), ALONG)
+const fromDoor = (world) => Math.hypot(world.feet[0], world.feet[2]) / 10
+
+test('left far from the shop, the player is set down on a clear spot and the world waited for before the sprint', async () => {
+  // 80 m short, in the road; a post stands where the player would first be set down.
+  const world = pavement({ at: [-80, -8], posts: [[-28, -2]] })
+  const { said, marks, sprinted, left, approach } = await onPavement(world, async (run) => {
+    const said = await run.slice.sprintJump()
+    const left = fromDoor(world), sprinted = world.early
+    return { said, left, sprinted, marks: [...run.slice.marks], approach: await run.slice.approach() }
+  })
+  assert.equal(said.setDownM, 80)
+  assert.equal(sprinted, 0, 'sprinted while the cells were still streaming')
+  assert.ok(Math.abs(said.topMs - 4.5) < 0.6 && said.metres > 9, JSON.stringify(said))
+  assert.ok(left > 8 && left < 20, `${left} m left to walk`)
+  const cut = marks.find((m) => m.name === 'setup')
+  assert.ok(cut.cut && cut.to - cut.from > 3000 && cut.to - cut.from < 20_000, JSON.stringify(cut))
+  assert.equal(approach.how, 'walked')
+})
+
+test('a car in the way of the walk to the door is stepped round', async () => {
+  const world = pavement({ at: [-20, -3], cars: [[-10.5, -4, -9.5, -2]] })
+  const { how, notes } = await onPavement(world, async (run) => ({ ...(await run.slice.approach()), notes: run.slice.notes }))
+  assert.equal(how, 'walked')
+  assert.ok(notes.includes('stuck on a walk: stepped round'), notes.join())
+  assert.ok(fromDoor(world) < 4.7, `${fromDoor(world)} m`)
+})
+
+test('a walk that cannot be made sets the player down where nothing stands', async () => {
+  // Shut in where the walk starts; a post stands 3 m out, where it was to end.
+  const posts = [[0, -3], [-19.7, -3], [-20.3, -3], [-20, -3.3], [-20, -2.7]]
+  const world = pavement({ at: [-20, -3], posts })
+  const got = await onPavement(world, async (run) => ({ approach: await run.slice.approach(), at: [...world.feet], visit: await run.slice.visit(100) }))
+  assert.equal(got.approach.how, 'placed')
+  assert.ok(posts.every(([x, z]) => Math.hypot(got.at[0] - x * 10, got.at[2] - z * 10) >= 4), got.at.join())
+  assert.deepEqual(got.visit, { entered: true, exited: true })
+})
+
+test('a post on the door\'s line is passed by going round to the front of the shop', async () => {
+  const world = pavement({ at: [0, -3], posts: [[0, -1.8]] })
+  const { said, notes } = await onPavement(world, async (run) => ({ said: await run.slice.visit(100), notes: run.slice.notes }))
+  assert.deepEqual(said, { entered: true, exited: true })
+  assert.ok(notes.some((n) => /backed off to try again from a side/.test(n)), notes.join())
+})
+
+test('a drive that brakes to rest well short drives on and stops near the shop', async () => {
+  // A car 300 m short that brakes at 12 m/s², harder than the braking point allows for.
+  const car = { x: -3000, v: 0 }
+  const alive = { riding: {}, get telemetry() { return { kmh: car.v * 3.6 } }, where: () => ({ at: [car.x, 0, 0], front: [1, 0, 0] }) }
+  const drive = await played({ alive }, (run) => run.slice.nightDrive(75_000), (ms, held) => {
+    const s = ms / 1000
+    car.v = held.has('Space') || held.has('KeyS') ? Math.max(0, car.v - 12 * s) : held.has('KeyW') ? car.v + 6 * s : car.v
+    car.x += car.v * s * 10
+  }, { from: [-10_000, 0], to: [0, 0] })
+  assert.equal(drive.ended, 'stopped', JSON.stringify(drive))
+  assert.ok(drive.shopLeftM <= 30 && drive.shopLeftM >= -5, JSON.stringify(drive))
+})
+
+test('the indoor pans turn by each frame\'s own time, however late in the frame they are run', async () => {
+  let clock = 1000, late = 0, n = 0
+  const had = { timeout: globalThis.setTimeout, now: performance.now }
+  const seen = [], pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const run = playing({ pose, alive: { where: () => ({ at: [200, 0, 0] }) } })
+  performance.now = () => clock + late
+  globalThis.setTimeout = (fn) => had.timeout(fn, 0)
+  // Frames of 16.7, 33.3 and 83.3 ms, the callback run some way into each.
+  globalThis.requestAnimationFrame = (step) => had.timeout(() => {
+    clock += [16.7, 33.3, 83.3][n % 3]
+    late = [2, 11, 30][n++ % 3]
+    step(clock)
+    seen.push({ clock, yaw: pose.yaw })
+  }, 0)
+  try {
+    await run.slice.walkToCar(100)
+  } finally {
+    performance.now = had.now; globalThis.setTimeout = had.timeout; run.done()
+  }
+  const turning = seen.filter((f) => f.clock - 1000 < 700)
+  assert.ok(turning.length >= 12, `${turning.length} frames`)
+  for (const f of turning) {
+    const k = (f.clock - 1000) / 700
+    assert.ok(Math.abs(f.yaw - (Math.PI / 2) * k * k * (3 - 2 * k)) < 1e-9, `frame at ${f.clock}: ${f.yaw}`)
+  }
 })
