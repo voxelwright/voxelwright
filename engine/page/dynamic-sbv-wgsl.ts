@@ -10,7 +10,7 @@
 import { DYNAMIC_SBV_DESC_WGSL } from './dynamic-sbv-desc.ts'
 import { HIZ_OCCLUSION_WGSL } from './hiz-cull.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
-import { GLOBALS, LIGHT } from './march/wgsl-lib.ts'
+import { GLOBALS, LIGHT, SUN_PROUD } from './march/wgsl-lib.ts'
 import { pagedWgsl } from './paged-bricks-wgsl.ts'
 
 /** Shared uniform and metadata structs bound by Dynamic SBV cull, bin, and trace shaders. */
@@ -741,6 +741,7 @@ ${SBV_CORE_TRACE_WGSL}
 
 // Runtime-dimensioned sun shadow sampler matching wgsl-lib.ts sunlitText(false) without baking
 // module-load SUN_SIDE, so setSunSide(512) / setSunSide(1024) always use the bound sunMap dimensions.
+${SUN_PROUD}
 fn sunlitSbv(p: vec3f, n: vec3f, level: u32) -> f32 {
   let sunSide = i32(textureDimensions(sunMap).x);
   let wrap = vec2i(sunSide - 1);
@@ -756,7 +757,9 @@ fn sunlitSbv(p: vec3f, n: vec3f, level: u32) -> f32 {
   let eV = dot(g.eye, g.sunV);
   for (var L = level; L < g.levels; L++) {
     let scale = g.level[L].scale;
-    let uv = vec2f(pU * scale + 0.6 * nU, pV * scale + 0.6 * nV);
+    let proud = sunProud(n, scale / g.level[level].scale);
+    let off = select(0.6, 0.0, proud > 0.0);
+    let uv = vec2f(pU * scale + off * nU, pV * scale + off * nV);
     let eye = vec2f(eU * scale, eV * scale);
     if (any(abs(uv - eye) > vec2f(aroundLimit))) { continue; }
     let sl = g.sunLevel[L];
@@ -764,14 +767,19 @@ fn sunlitSbv(p: vec3f, n: vec3f, level: u32) -> f32 {
     let tile = u32(at.x >> 6) + tilesSide * u32(at.y >> 6);
     let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
-    let d = pS + (0.6 * nS + 0.35) / scale;
+    let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) / scale;
+    let slope = select(vec2f(0.0), vec2f(nU, nV) / (-max(nS, 0.05) * scale), proud > 0.0);
     let between = uv + sl.base - 0.5;
     let low = vec2i(floor(between)) + sunSide;
     let f = fract(between);
-    let s00 = step(textureLoad(sunMap, low & wrap, L, 0).r, d);
-    let s10 = step(textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r, d);
-    let s01 = step(textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r, d);
-    let s11 = step(textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r, d);
+    let d00 = d - dot(slope, f);
+    let d10 = d00 + slope.x;
+    let d01 = d00 + slope.y;
+    let d11 = d10 + slope.y;
+    let s00 = step(textureLoad(sunMap, low & wrap, L, 0).r, d00);
+    let s10 = step(textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r, d10);
+    let s01 = step(textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r, d01);
+    let s11 = step(textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r, d11);
     return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
   }
   return -1.0;

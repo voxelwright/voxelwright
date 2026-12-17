@@ -1398,7 +1398,7 @@ pub(super) fn rod_span(r: [i32; 8], x: i32, z: i32, size: i32) -> Option<Fixture
     // Thin aerial cables stop at L2 (size <= 4); lamp masts/poles (r[6] > 3) stay visible through L3 (size = 8).
     if size > 4 && cable { return None; }
     let (dx,dz) = ((r[3]-r[0]) as f32,(r[5]-r[2]) as f32);
-    let middle = if size == 1 { 0.5 } else { 0.0 };
+    let middle = to_middle(size);
     let (ux,uz) = ((x-r[0]) as f32 + middle,(z-r[2]) as f32 + middle);
     let length = dx*dx+dz*dz;
     let t = if length > 0.0 { ((ux*dx+uz*dz)/length).clamp(0.0,1.0) } else { 0.0 };
@@ -1666,7 +1666,7 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
     }
     let mut out = [None, None];
     let mut n = 0u8;
-    let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
+    let half = to_middle(size);
     for h in heroes {
         if x < h.low[0] || z < h.low[1] || x > h.high[0] || z > h.high[1] {
             continue;
@@ -1759,7 +1759,7 @@ pub(super) fn grade_samples([nw, n, w, c]: [f32; 4]) -> [f32; 4] {
 
 pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], marks: &[[i32; 4]], kerbs: &[KerbEval], bridges_slice: &[BridgeSegEval], piers_slice: &[BridgePier], near_motorway: bool, x: i32, z: i32, size: i32, least: i32) -> OwnedColumn {
     let (heroes, hero_n) = heroes_from_slice(heroes_slice, x, z, size);
-    let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
+    let half = to_middle(size);
     let bridges = bridges::eval_slice(bridges_slice, piers_slice, x as f32 + half, z as f32 + half, size);
     let picked = pack_indices.iter().copied().find(|&pi| packs[pi].gstep >= least && packs[pi].holds(x, z))
         .or_else(|| pack_indices.iter().copied().find(|&pi| packs[pi].holds(x, z)));
@@ -2273,6 +2273,13 @@ pub(super) enum What<'a> {
     Mass(i32, u8, Kind),
 }
 
+/// From a column's (x, z) to the middle of its cell. A fine column is named by its cell's low corner. A coarse one is
+/// named by its middle already (boundary.rs), so half a cell more would be the next one's corner: every landmark
+/// stood a whole coarse cell too far west and north at every coarse level, and its walls shaded themselves (#1867).
+pub(super) fn to_middle(size: i32) -> f32 {
+    if size == 1 { 0.5 } else { 0.0 }
+}
+
 /// The landmarks a column is in (up to two overlapping), where the world's cells are fine enough to show them.
 pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
@@ -2281,7 +2288,7 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
     STATE.with(|st| state_with_ref(&st.heroes, |all| {
         let mut out = [None, None];
         let mut n = 0u8;
-        let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
+        let half = to_middle(size);
         for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
             let (u, w) = h.local(x, z, half);
             if let Some(r) = landmarks::reach(h.sort) {
@@ -2311,7 +2318,7 @@ pub(super) fn column<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32) -> Column
 
 pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Option<i32>) -> (Column<'a>, bool) {
     let (heroes, hero_n) = heroes_at(x, z, size);
-    let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
+    let half = to_middle(size);
     let (bridges, near_motorway) = STATE.with(|st| state_with_ref(&st.bridges, |b| (b.eval_point(x as f32 + half, z as f32 + half, size), b.near_motorway(x, z))));
     let Some(p) = pick(packs, x, z, size) else {
         return (Column { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, fixtures: Vec::new(), what: What::Open, heroes, hero_n, bridges }, false);

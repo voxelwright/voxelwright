@@ -356,6 +356,23 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
 
     // 10c. Crisp Resolution First (#1598) floors & phone VRAM caps: phone ultra >= 0.90, desktop ultra >= 0.80.
     setBudgetTier('phone')
+    // #1880: a preset change updates the range while a pin keeps full authority until explicitly released.
+    const { profileStepMask } = await import('../../../engine/page/graphics-setup.ts')
+    const { qualityProfileFor } = await import('../../../engine/page/perf-mode.ts')
+    const mask = profileStepMask(qualityProfileFor('med', undefined, { phone: true }))
+    const med = scaleRangeFor('tsr', 'med', false, true, null, mask)
+    for (const reason of ['dynamic-off', 'manual-scale', 'saved-scale']) {
+      const g = createGovernor(med)
+      g.pin(0.59, reason)
+      for (const range of [scaleRangeFor('off', 'min', true, true), med]) {
+        g.setRange(range, true)
+        for (let i = 0; i < 120; i++) g.frame({ budgetMs: B60, intervalMs: 50, workCpuMs: 4 })
+        assert.deepEqual([g.role, g.pinnedReason, g.scale, g.shed], ['off', reason, 0.59, 0])
+      }
+      g.unpin()
+      for (let i = 0; i < 180; i++) g.frame({ budgetMs: B60, intervalMs: 50, workCpuMs: 4 })
+      assert.deepEqual([g.role, g.scale, g.shed], ['drive', 0.95, QUALITY_STEPS.length])
+    }
     const phoneUltraRange = scaleRangeFor('tsr', 'ultra', false, true)
     assert.equal(phoneUltraRange.min, 0.9, `phone ultra min scale enforces crisp 0.90 floor (got ${phoneUltraRange.min})`)
     assert.equal(phoneUltraRange.driveMin, 0.9, `phone ultra driveMin enforces crisp 0.90 floor (got ${phoneUltraRange.driveMin})`)
