@@ -197,8 +197,8 @@ export const GRID_END = 60
 export const GRID_HALF_L = 26
 export const GRID_HALF_W = 12.5
 export const ASPHALT_TOP = 6
-/** The material a pavement is laid in. */
-export const PAVEMENT_TOP = 7
+/** What the core lays a pavement in (`top_at`): concrete in its own grey. A road's concrete and a yard's are other greys, so all of it is asked. */
+export const PAVEMENT_TOP = 1543
 export const RACE_ROAD_REACH = 50
 export const RACE_MARSHAL_REACH = 1500
 export const RACE_WRECK_LINE = 45

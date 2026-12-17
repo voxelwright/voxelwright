@@ -972,8 +972,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         const from = at[1] + over * headAt + (chaseWantY - at[1] - over * headAt) * room, to = from + over * (best - headAt) * (1 - room)
         const back = Math.hypot(eyeWantX - at[0], chaseWantY - at[1], eyeWantZ - at[2])
         if ((room - freeFrom(headAt)) * back < Math.abs(to - from)) {
-          const way = Math.sign(to - from)
-          for (let y = from; (to - y) * way > -1; y += way) if (!spotClear(x, y, z)) { best = headAt; break }
+          // (A cell at a time, and counted: with the eye all but at its full distance the two are one number, and a step towards it is none.)
+          const far = Math.abs(to - from), way = to < from ? -1 : 1
+          for (let d = 0; d < far + 1; d++) if (!spotClear(x, from + way * d, z)) { best = headAt; break }
         }
       }
       headLeft += over * (headAt - best)
@@ -1089,6 +1090,13 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
             headPos[1] + segY * blendClear,
             headPos[2] + segZ * blendClear,
           ]
+        }
+        // (That way is looked along as a line. The picture's near edge is kept out as well: nearer to the chase eye's own place, which is.)
+        if (!eyeClear(deps.stands, ...finalPos)) {
+          const cut = finalPos
+          let k = 15
+          do finalPos = [chasePos[0] + (cut[0] - chasePos[0]) * k / 16, chasePos[1] + (cut[1] - chasePos[1]) * k / 16, chasePos[2] + (cut[2] - chasePos[2]) * k / 16]
+          while (--k >= 0 && !eyeClear(deps.stands, ...finalPos))
         }
       }
 

@@ -551,7 +551,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
   }
   /** Whether a kerb's slot is on the pavement: a car stood in one across a shop's door, and nobody on foot got in past it (#1924). A mapped lot is laid in what it is laid in. */
-  const onPavement = (s: Slot) => !s.mapped && !!tc.o.land.top_at && (tc.o.land.top_at(Math.round(s.x), Math.round(s.z)) & 15) === PAVEMENT_TOP
+  const onPavement = (s: Slot) => !s.mapped && !!tc.o.land.top_at && tc.o.land.top_at(Math.round(s.x), Math.round(s.z)) === PAVEMENT_TOP
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
@@ -598,12 +598,20 @@ export function createTrafficSpawn(tc: TrafficShared) {
                 const inner = unwrapLifecycle(existing.lifecycle)
                 if (inner.kind === 'parked') inner.fineGround = true
                 const eg = tc.o.land.ground_at(Math.round(s.x), Math.round(s.z))
-                if (eg <= -25 || Math.abs(existing.y + (existing.model.looks[0]?.low[1] ?? 0) - eg) > 8 || onPavement(s)) {
+                if (eg <= -25 || Math.abs(existing.y + (existing.model.looks[0]?.low[1] ?? 0) - eg) > 8) {
                   tc.parked.delete(i)
                   tc.freeVehicle(existing)
                   if (eg > -25) tc.gone.add(i)
                   continue
                 }
+                if (inner.kind === 'parked') inner.onPavement = onPavement(s)
+              }
+              // (Set there before the ground was known to be a pavement, it goes when nobody looks.)
+              const is = unwrapLifecycle(existing.lifecycle)
+              if (is.kind === 'parked' && is.onPavement && !exThing && !isWaking(existing.lifecycle) && (!tc.filled || (tc.lastView && unseen(s.x, s.z, tc.lastView)))) {
+                tc.parked.delete(i)
+                tc.freeVehicle(existing)
+                tc.gone.add(i)
               }
               continue
             }

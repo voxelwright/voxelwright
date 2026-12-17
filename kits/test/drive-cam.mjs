@@ -582,6 +582,58 @@ for (const fps of [20, 30, 60]) {
   check(clipped === 0 && worst < 0.7, `${drives} drives under awnings: ${clipped} frames cut into, ${worst.toFixed(2)} m a frame at the most (${where})`)
 }
 
+// 7c4g. #1924: among awnings, walls and posts put anywhere, with the view changed on the way, the eye is never in anything and every
+// frame ends. A review found both by hand: with the eye all but at its full distance one scan of heights went on for ever, and
+// gliding from the bumper to behind the car the picture's near edge went through an awning.
+{
+  const endless = new Error('endless')
+  const drive = ({ boxes, path, fps, frames, views = {}, lookBack = () => false, down = 0, y0 = 7.5 }) => {
+    let asks = 0, clipped = 0, worst = 0
+    const stood = (fx, fy, fz) => { const x = Math.floor(fx), y = Math.floor(fy), z = Math.floor(fz); return boxes.some((b) => x >= b[0] && x < b[3] && y >= b[1] && y < b[4] && z >= b[2] && z < b[5]) }
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, eyes = [], dt = 1 / fps
+    const cam = createDriveCam({ pose, ground: () => 0, stands: (x, y, z) => { if (++asks > 400000) throw endless; return stood(x, y, z) }, lens: () => {} })
+    cam.sync(0, 0, true)
+    for (let i = 0, was = null, changed = -9; i < frames; i++) {
+      if (views[i]) { cam.setMode(views[i]); changed = i }
+      const { x, z, yaw, v } = path(i * dt), a = -yaw / 2, b = -down / 2
+      asks = 0
+      try {
+        cam.frame(baseCtx({ dt, at: [x, y0, z], rot: [Math.cos(a) * Math.sin(b), Math.sin(a) * Math.cos(b), -Math.sin(a) * Math.sin(b), Math.cos(a) * Math.cos(b)], front: [Math.sin(yaw), 0, -Math.cos(yaw)], vel: was ? [(x - was[0]) / dt, 0, (z - was[1]) / dt] : [0, 0, 0], fwdSpeed: v, horizSpeed: v, lookBack: lookBack(i * dt),
+          place: (l) => { const r = l[0] - 9.5, f = 22.5 - l[2]; return [x + Math.cos(yaw) * r + Math.sin(yaw) * f, y0 + l[1] - 6.5, z + Math.sin(yaw) * r - Math.cos(yaw) * f] } }))
+      } catch (e) { if (e !== endless) throw e; return { clipped, worst, ends: false } }
+      was = [x, z]
+      const eye = [pose.x * 10, pose.y * 10, pose.z * 10], n = eyes.push([pose.x - x / 10, pose.y, pose.z - z / 10])
+      if (i > 3 && [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => stood(...eye.map((q, k) => q + d[k])))) clipped++
+      if (n > 15 && i - changed > 2) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((k) => eyes[n - 1][k] - 2 * eyes[n - 2][k] + eyes[n - 3][k])))
+    }
+    return { clipped, worst, ends: true }
+  }
+  const stopped = drive({ boxes: [[0, 0, 1040, 2000, 300, 1100], [0, 197, 960, 2000, 199, 968]], path: (t) => ({ x: 1000, z: Math.max(960, 1000 - 40 * t), yaw: 0, v: t < 1 ? 40 : 0 }), fps: 60, frames: 960, lookBack: (t) => t > 15, y0: 185.5 })
+  check(stopped.ends && stopped.clipped === 0, 'stopped under an awning for 15 seconds and looking back, every frame ends')
+  const glided = drive({ boxes: [[0, 22, 1030, 2000, 23, 1050]], path: () => ({ x: 1000, z: 1000, yaw: 0, v: 0 }), fps: 30, frames: 90, views: { 20: 'bumper', 40: 'close' } })
+  check(glided.ends && glided.clipped === 0, `from the bumper to behind the car under an awning: ${glided.clipped} frames cut into`)
+
+  let seed = 11
+  const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647, of = (a, b) => a + next() * (b - a), whole = (a, b) => Math.floor(of(a, b + 1))
+  const all = []
+  for (let k = 0; k < 800; k++) {
+    const boxes = Array.from({ length: whole(1, 4) }, () => { const x = whole(900, 1060), z = whole(820, 1060), y = whole(19, 30); return next() < 0.5 ? [x, y, z, x + whole(8, 90), y + whole(1, 3), z + whole(6, 60)] : [x, 0, z, x + whole(1, 60), whole(10, 80), z + whole(1, 50)] })
+    const speed = of(0, 160), turn = next() < 0.4 ? 0 : of(-1.3, 1.3), stop = next() < 0.4 ? of(0.5, 2) : 99, way = [[1000, 1000, 0, speed]]
+    for (let i = 0; i < 4.1 * 240; i++) { const [x, z, yaw, v] = way[i], goes = i / 240 > stop ? Math.max(0, v - 90 / 240) : v, to = yaw + (i / 240 > 0.8 && goes > 5 ? turn / 240 : 0); way.push([x + Math.sin(to) * goes / 240, z - Math.cos(to) * goes / 240, to, goes]) }
+    const path = (t) => { const [x, z, yaw, v] = way[Math.round(t * 240)]; return { x, z, yaw, v } }
+    const fps = [20, 30, 60][whole(0, 2)], first = whole(20, 50), views = next() < 0.5 ? { [first]: ['far', 'hood', 'bumper'][whole(0, 2)], [first + whole(8, 40)]: 'close' } : {}, down = next() < 0.5 ? 0 : of(0, 0.2)
+    // (Not one that drives through something: the page still shows what the car has broken, and the eye has its own rule for that.)
+    let through = false
+    for (let t = 0; t < 4 && !through; t += 0.02) { const { x, z, yaw } = path(t); for (let u = -22; u <= 22; u += 4) for (const w of [-9, 0, 9]) { const px = x + Math.sin(yaw) * u + Math.cos(yaw) * w, pz = z - Math.cos(yaw) * u + Math.sin(yaw) * w; if (boxes.some((b) => b[1] <= 17 && px >= b[0] - 1 && px < b[3] + 1 && pz >= b[2] - 1 && pz < b[5] + 1)) through = true } }
+    if (!through) all.push({ ...drive({ boxes, path, fps, frames: fps * 4, views, down }), glides: !!views[first] })
+  }
+  const cut = all.reduce((n, r) => n + r.clipped, 0), jerks = all.filter((r) => !r.glides).map((r) => r.worst).sort((a, b) => a - b), at = (f) => jerks[Math.floor((jerks.length - 1) * f)]
+  check(all.length > 500 && all.every((r) => r.ends) && cut === 0, `${all.length} drives among awnings, walls and posts: every frame ends, ${cut} cut into`)
+  // (A ceiling, not smoothness: that is 0.08. Something thin turned in on fast, across the way to the car, still cuts the eye in by up to a metre.
+  // Before #1924 these were 0.26, 3.3 and 6.5.)
+  check(at(0.9) <= 0.15 && at(0.99) <= 0.5 && at(1) <= 0.8, `and the eye jumps ${at(0.9).toFixed(2)} m in a frame at the most in nine of ten with the view left alone, ${at(0.99).toFixed(2)} in 99 of 100 and ${at(1).toFixed(2)} in any`)
+}
+
 // 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
 {
   for (const fps of [30, 60]) {

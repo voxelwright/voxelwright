@@ -40,7 +40,7 @@ function groundSpeed(previous: number, measured: number, dt: number): number {
  */
 const LURCH = 18
 /** How fast what the picture was out by, when an answer came, fades (of it a second), and the most that is faded and not put right at once (cells). */
-const SETTLE = 10, SETTLE_MOST = 4
+const SETTLE = 10, SETTLE_MOST = 8
 /** The least time a speed is told by (seconds): a step of the solver's, so that no more than two of them see one move. */
 const SPEED_OVER = 1 / 120 - 1e-6
 /** How far a kerb's rise is drawn on (cells): the leg is a spring, and is soon done with it. */
@@ -252,6 +252,8 @@ export function person(o: {
   const pushed: [number, number, number] = [0, 0, 0]
   // The core's own word of how fast it goes along its front at the end of that step (`Told.live`; null when not told), and that front.
   let saidSpeed: number | null = null, saidFront: [number, number, number] = [1, 0, 0]
+  // The same as a speed along each axis (NaN when not told), and at the step before.
+  const saidGoing: [number, number, number] = [NaN, 0, NaN], saidWas: [number, number, number] = [NaN, 0, NaN]
   // Where the last frame drew it, and how far that was from where the answer since would have had it, which fades: an answer turns the
   // way it goes on and never moves it in a frame. Only on the axes whose speed is believed (`sure`), and never up or down.
   let drawnAt: [number, number, number] | null = null
@@ -391,17 +393,20 @@ export function person(o: {
     most = Math.min(AHEAD_MOST, horizon)
     if (!drew) {
       drawnAt = null; settling.fill(0); sure.fill(false)
-      took1 = 0; going.fill(0); raw.fill(0); rawWas.fill(0)
+      took1 = 0; going.fill(0); raw.fill(0); rawWas.fill(0); saidGoing.fill(NaN)
       for (let a = 0; a < 3; a++) since1[a] = pos[a]
     } else if ((took1 += took) >= SPEED_OVER) {
       // (In slow motion a step is too short to tell a speed by: some of them together are not.)
       // Its speed now is not its mean over the step while it sets off or stops: along its front the core's word is the nearer.
-      const along = ((pos[0] - since1[0]) * saidFront[0] + (pos[2] - since1[2]) * saidFront[2]) / took1
-      const more = saidSpeed !== null && Math.abs(saidSpeed - along) <= LURCH ? saidSpeed - along : 0
+      // (Between the two, as its mean is: thrown round in a long step it changes by 45 and more. Put elsewhere it is told of as still.)
+      for (const a of [0, 2] as const) { saidWas[a] = saidGoing[a]; saidGoing[a] = saidSpeed === null ? NaN : saidSpeed * saidFront[a] }
+      const bears = (a: 0 | 2, speed: number) => speed >= Math.min(saidWas[a], saidGoing[a]) - LURCH && speed <= Math.max(saidWas[a], saidGoing[a]) + LURCH
+      const meanX = (pos[0] - since1[0]) / took1, meanZ = (pos[2] - since1[2]) / took1
+      const more = saidSpeed !== null && bears(0, meanX) && bears(2, meanZ) ? saidSpeed - meanX * saidFront[0] - meanZ * saidFront[2] : 0
       for (let a = 0; a < 3; a++) {
         const speed = (pos[a] - since1[a]) / took1
         const held = Math.max(Math.abs(speed - raw[a]), Math.abs(speed - rawWas[a])) <= LURCH
-        const said = a !== 1 && saidSpeed !== null && Math.abs(speed - saidSpeed * saidFront[a]) <= LURCH
+        const said = a !== 1 && bears(a as 0 | 2, speed)
         sure[a] = held || said || Math.abs(speed - going[a]) <= LURCH
         going[a] = sure[a] ? speed + (a === 1 ? 0 : more * saidFront[a]) : 0
         rawWas[a] = raw[a]; raw[a] = speed; since1[a] = pos[a]
@@ -411,7 +416,7 @@ export function person(o: {
     drew = [pos[0], pos[1], pos[2]]
     const since = Math.min(most, Math.max(0, ownTime - drewTime))
     for (const a of [0, 2] as const) {
-      const off = drawnAt && sure[a] ? drawnAt[a] - pos[a] - going[a] * since : 0
+      const off = drawnAt && sure[a] && most > 0 ? drawnAt[a] - pos[a] - going[a] * since : 0
       settling[a] = Math.abs(off) <= SETTLE_MOST ? off : 0
     }
   }
