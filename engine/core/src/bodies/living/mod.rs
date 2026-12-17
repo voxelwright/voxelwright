@@ -1713,12 +1713,34 @@ impl Bodies {
             }
             let start = t;
             t = end;
-            let touch = &self.touches[hardest];
-            let closing_speed = -touch.closing;
-            if closing_speed < STRUCK_FROM {
-                continue;
-            }
             let body = &self.list[a];
+            let closing_speed = -self.touches[hardest].closing;
+            // In a pileup two bumpers can already be travelling together when a
+            // third car stops the front one (#1924). Hull contacts share a normal,
+            // but a middle car can pass most of the impulse on. Bound each
+            // side's share by the change it actually took along the push.
+            // Keep the original approach speed for crush and restitution.
+            let mut reported = closing_speed;
+            if closing_speed < STRUCK_FROM {
+                if b == NONE || push <= 0.0 {
+                    continue;
+                }
+                let n = self.touches[hardest].n;
+                let transmitted = |body: &Body, sign: f32| {
+                    let live = body.live.as_ref().filter(|l| l.hull.is_some() && !l.ghost)?;
+                    let change = sign * dot(sub(body.vel, live.was), n);
+                    Some(change.min(push * body.inv_mass))
+                };
+                let (Some(one), Some(two)) = (transmitted(body, 1.0), transmitted(&self.list[b], -1.0)) else {
+                    continue;
+                };
+                reported = one.max(two);
+                if reported < STRUCK_FROM {
+                    continue;
+                }
+                hardest = (start..end).max_by(|&i, &j| self.touches[i].pushed.total_cmp(&self.touches[j].pushed)).unwrap();
+            }
+            let touch = &self.touches[hardest];
             let fig_a = body.live.as_ref().is_some_and(|l| l.figure);
             let fig_b = b != NONE && self.list[b].live.as_ref().is_some_and(|l| l.figure);
             let road = b == NONE
@@ -1739,7 +1761,7 @@ impl Bodies {
                 let (one, two) = (body.inv_mass, self.list[b].inv_mass);
                 closing_speed * (one.min(two) / (one + two)).sqrt()
             } else {
-                closing_speed
+                reported
             };
             if told >= STRUCK_FROM {
                 found.push((
@@ -1836,8 +1858,7 @@ impl Bodies {
                 }
             }
         }
-        found.sort_unstable_by(|x, y| y.0.push.total_cmp(&x.0.push));
-        found.truncate(STRUCK_MOST);
+        self.limit_strikes(&mut found, |(hit, _)| hit);
         for (mut s, k) in found {
             let (a, b, ra, n) = {
                 let t = &self.touches[k];
@@ -1934,11 +1955,41 @@ impl Bodies {
         }
     }
 
+    /// Apply the same budget per step and across the steps in one answer.
+    /// Reserve one place for the hardest non-road hit on a car receiving
+    /// drive commands (including coasting). Falling debris can fill all eight.
+    fn limit_strikes<T>(&self, strikes: &mut Vec<T>, hit: impl Fn(&T) -> &Struck) {
+        strikes.sort_unstable_by(|x, y| hit(y).push.total_cmp(&hit(x).push));
+        if strikes.len() <= STRUCK_MOST {
+            return;
+        }
+        let mut best = strikes.len();
+        for body in &self.list {
+            let Some(live) = &body.live else { continue };
+            if live.heard >= HOLD || !live.vehicle().is_some_and(|v| v.pilot.is_none()) {
+                continue;
+            }
+            if let Some(i) = strikes[..best].iter().position(|item| {
+                let s = hit(item);
+                s.push > 0.0 && s.flags & STRUCK_ROAD_LOAD == 0 && (s.a == body.id || s.b == body.id)
+            }) {
+                best = i;
+                if best < STRUCK_MOST {
+                    break;
+                }
+            }
+        }
+        if best >= STRUCK_MOST && best < strikes.len() {
+            strikes.swap(STRUCK_MOST - 1, best);
+        }
+        strikes.truncate(STRUCK_MOST);
+    }
+
     /// Tells the hardest meetings since the last call.
     pub(in crate::bodies) fn tell_struck(&mut self) {
         let mut struck = std::mem::take(&mut self.struck);
-        struck.sort_unstable_by(|x, y| y.push.total_cmp(&x.push));
-        for s in struck.iter().take(STRUCK_MOST) {
+        self.limit_strikes(&mut struck, |hit| hit);
+        for s in &struck {
             let at = self.origin.words(s.at);
             self.record(
                 STRUCK,
