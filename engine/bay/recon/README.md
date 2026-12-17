@@ -150,13 +150,32 @@ Costly ideas were tried on made-up sheets alone, where one net serves all fronts
 | the same, and the backbone at twice the size | .53, .53 | 3.8, 4.3 | 5.4, 6.4 | .54, .49 |
 | the last four blocks of the backbone trained too, at a fiftieth of the rate (one seed) | **.59** | 4.2 | 6.6 | **.66** |
 
-Training the last blocks also took unseen made-up walls from .82 and .83 to .88, and known `holes` from 19.5 and 16.1 m² to 9.6. It reads real walls as well as the control that had real fronts to learn from. It takes ten minutes a net on an L4 instead of three, and needs a second seed and a run with the labelled walls. `run` does not yet save the trained blocks.
+Training the last blocks also took unseen made-up walls from .82 and .83 to .88, and known `holes` from 19.5 and 16.1 m² to 9.6. It reads real walls as well as the control that had real fronts to learn from. It takes ten minutes a net on an L4 instead of three, and needs a second seed and a run with the labelled walls.
 
 Not run: counting rare kinds less, withholding the survey's relief, and comparing views at depths with labelled walls.
 
 **Does it carry to another street?** Over all 21 labelled Valencia walls the last run scores .63 (both seeds). With all ten walls of Jones Street and 8th Avenue left out it reads those at .56 and .59. Neighbouring fronts were left out together, because their party walls show one another.
 
 **Straight edges were not learned.** Nothing tried brought corners under 3.7. It is not the gap between made-up and real: corners are as bad on unseen made-up walls. It is not chance either, since averaging nets changes nothing. The net misses one-cell bars, so panes run together: the truth of the ten unseen made-up walls has 415 panes, the answers 150 to 230. Even on walls it trained on, only half of the sash cells are in the right cell (.49, and .63 after three times the steps), while `found`, which forgives one cell, says .90 to .96. An answer given cell by cell has nothing that makes a line whole. The next thing to try is an answer made of shapes (a pane, a bar, a door as a box the net places), drawn into cells afterwards.
+
+**Round 2: window bars come back when their chance is added up, not when training changes** (December 16, 2026). Scored after `shapes.py`, over the 21 labelled Valencia walls with the newest labels. Nobody trained on the front read or on one beside it. Two numbers are two seeds; the new rows are one seed, so only large differences count. `panes joined` and `missed` are of 727, `doors lost` (doors and openings) of 82. The ground floor is the lowest four metres of a front.
+
+| Run | `mean found` | upper floors | ground floor | `drawn` | corners | panes joined | panes missed | doors lost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| round 1 | .63, .63 | .63, .63 | .56, .56 | .72, .72 | 1.8, 1.8 | 248, 263 | 189, 184 | 48, 46 |
+| `tune`: last four blocks trained, second made-up sheets | .62 | .67 | .52 | .72 | 1.8 | 252 | 187 | 42 |
+| the same, the shapes step given the chance of every kind | .61 | .68 | .51 | .70 | 1.6 | 313 | 191 | 46 |
+| `tune+near`: the loss forgives a shift of one cell | .61 | .67 | .50 | .72 | 1.7 | 240 | 187 | 44 |
+| **`tune`, then `bars`** | .63 | .68 | .52 | .73 | 1.6 | **152** | 227 | 43 |
+| `tune` and `tune+near` averaged, then `bars` | .63 | .68 | .52 | .73 | 1.6 | 162 | 216 | 44 |
+
+Before the shapes step `tune` gives .64, corners 5.1, `speckle` .33 (round 1: .62 and .63, 4.4 and 4.5, .42), and .83 on ten unseen made-up walls.
+
+`bars` needs no training. A crossbar that may lie in any of three rows has a third of the chance in each, so glass wins all three and the bar is gone. Added up across the line it is the likeliest thing there, and is drawn once. Its threshold was read on made-up walls (panes joined 190 to 87 of 428) and then used on real ones once. `near` was meant to teach the net the same, and does on a toy; on walls it is noise.
+
+What a person points at in the pictures: bars run on over the casing, or through the posts between three windows; a few stand where there is none; some windows still have no crossbar; fire escapes are slabs; shop doors are heaps; goods behind glass read as signs. Nothing here helped the ground floor, which is slightly worse than in round 1.
+
+Not a clean test of `tune`: a T4 ran at a third of its clock, so all folds shared one start (600 steps on made-up sheets and the ten walls of two other streets, `--always`) and had 240 steps more with 12 to 15 labelled Valencia walls. Round 1 had 800 steps and more labelled walls. Not run: a second seed, the newest labelled walls, views compared at depths with labelled walls, bars at twice the cell.
 
 **Most of the `holes` are not holes.** Of the control's 51 m², 5.5 lie where the label knows the cell. The rest is the neighbour's house seen through the strip of a party wall, where `not the building` is a fair answer, or lies behind trees.
 
@@ -166,6 +185,9 @@ More steps make unseen made-up walls better (.78 to .85) and real ones worse: th
 train.py features STORE --made FOLDER --real FOLDER --occluders FOLDER      # on a GPU; about 80,000 patches a second on an L4
 train.py run STORE OUT base:0 base:1 --together E01,E02,E03 W01,W02,W03      # every front read by a net that never saw it
 train.py table OUT
+train.py features STORE --made FOLDER --real FOLDER --pictures               # enough for `tune`
+train.py run STORE OUT tune:0 --always eighth-E09,jones-E01 --steps 600 240 --together ...     # folds share one start
+train.py bars OUT/tune-0.npz BARS.npz                                        # then shapes.py
 train.py final STORE OUT base                                                # trained on every front, for walls nobody has read
 train.py read OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # rows.py draws them beside the photographs
 ```

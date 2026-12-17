@@ -9,6 +9,7 @@ things pasted in front. A small net over them is then trained. Needs a GPU, torc
     train.py vote STORE OUT NAME RUN ...                  # runs already in OUT (base-0 base-1 ...) read each wall together, and its mirror image
     train.py final STORE OUT IDEA[:SEED]                  # trained on every labelled front, for walls nobody has read
     train.py read WEIGHTS.pt STORE FOLDER OUT.npz         # answers for the sheets in FOLDER
+    train.py bars ANSWERS.npz OUT.npz                     # the answers with the window bars the net could not place; no GPU
     train.py table OUT                                    # the scores of every run in OUT, as a table
 
 `made` are synthetic sheets, `real` labelled ones, `blank` walls without an answer (real.py blank). IDEAS lists what can be
@@ -866,12 +867,21 @@ def main():
     q.add_argument('store', type=pathlib.Path)
     q.add_argument('folder')
     q.add_argument('out')
+    q = sub.add_parser('bars')
+    q.add_argument('answers', type=pathlib.Path)
+    q.add_argument('out', type=pathlib.Path)
     q = sub.add_parser('table')
     q.add_argument('out')
     q.add_argument('--fronts', nargs='+', help='only these real fronts')
     a = ap.parse_args()
     if a.what == 'table':
         table(a.out, a.fronts)
+    elif a.what == 'bars':
+        with np.load(a.answers) as f:
+            found = dict(f)
+        for n in {k.rsplit('/', 1)[0] for k in found if k.endswith('/chance')}:
+            found[f'{n}/kind'] = bars({k: found[f'{n}/{k}'] for k in ('kind', 'chance')})['kind']
+        np.savez_compressed(a.out, **found)
     elif not torch:
         sys.exit('this needs torch: run it on a machine with a GPU')
     elif a.what == 'features':
