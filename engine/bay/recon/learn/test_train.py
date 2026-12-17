@@ -34,6 +34,15 @@ assert two['kind'][0, 0] == 3 and two['out'][0, 0] == -3 and abs(float(two['chan
 assert not train.usable('W02-1', 200, ('W03',))[[0, 43, 156, 199]].any() and train.usable('W02-1', 200, ('W03',))[44:156].all()
 assert train.usable('W02-1', 200, ('E01',)).all() and train.usable('W02-1', 200, ()).all()
 
+# a crossbar that may lie in three rows wins none of them, and is drawn once; glass with no bar in it stays glass
+G, B = KINDS.index('glass'), KINDS.index('frame')
+c = np.zeros((20, 30, len(KINDS)), np.float16)
+c[..., G], c[9:12, :, G], c[9:12, :, B], c[10, :, B] = 1, .68, .3, .32
+got = train.bars({'kind': np.full((20, 30), G, np.uint8), 'chance': c})['kind']
+assert (got[10] == B).all() and (np.delete(got, 10, 0) == G).all()
+c[9:12, :, B] = .1
+assert (train.bars({'kind': np.full((20, 30), G, np.uint8), 'chance': c})['kind'] == G).all()
+
 # changed pictures keep their shape, differ, stay black where the view does not reach, and come out the same for one seed
 r, h, w = np.random.default_rng(0), 20, 30
 rgb, on = r.integers(60, 200, (3, h * PX, w * PX, 3)).astype(np.uint8), np.ones((3, h, w), bool)

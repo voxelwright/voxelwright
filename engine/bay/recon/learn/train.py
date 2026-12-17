@@ -149,6 +149,24 @@ def blend(answers):
     return got
 
 
+def bars(answer, least=.45, run=7):
+    """The same answer with the bars the net is sure of but cannot place. A crossbar that may lie in any of three rows has a third of
+    the chance in each, and glass wins all three. Here the chance of `frame` is meant over `run` cells along a line and added up over
+    the cell and its two neighbours across it: where that passes `least`, a line one cell wide is drawn on the crest, through glass
+    and where no frame is next to it. Both numbers were read on made-up walls, and hardly matter from .3 to .6 and from 5 to 11."""
+    kind, glass, frame = answer['kind'].copy(), KINDS.index('glass'), KINDS.index('frame')
+    through, have = answer['kind'] == glass, answer['kind'] == frame
+    for axis in (0, 1):             # lines that run along, then lines that run up
+        beside = lambda q: (np.roll(q, 1, axis), np.roll(q, -1, axis))
+        p = np.apply_along_axis(lambda q: np.convolve(np.pad(q, run // 2, 'edge'), np.full(run, 1 / run), 'valid'), 1 - axis, answer['chance'][..., frame].astype(np.float32))
+        before, after = beside(p)
+        a, b = beside(have)
+        c, d = beside(answer['kind'])
+        crest = (p >= before) & (p > after) & (p + before + after > least)
+        kind[crest & through & ~(have | a | b) & ((c == glass) | (d == glass))] = frame
+    return {**answer, 'kind': kind}
+
+
 def small(s):
     """A sheet's arrays at one a cell."""
     s = dict(s)
