@@ -2,10 +2,11 @@
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
 import { openGpu, WebGpuUnavailable, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { describe, environment, type Report } from '../../../../../engine/probe/tell.ts'
-import { isAppleMobileWebKit, type AdapterHints } from '../../../../../engine/page/auto-detect.ts'
+import { isAppleMobileWebKit, shouldDefaultTo30Fps, type AdapterHints, type DisplayHints } from '../../../../../engine/page/auto-detect.ts'
 import { resolveBootAutoDetect, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import {
   BUDGET,
+  BUDGETS,
   bootCoreModule,
   compiledCore,
   budgetTierFor,
@@ -99,6 +100,17 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
       : s === 'high'
         ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
         : undefined
+
+// On integrated GPUs that need 30 fps even at Minimal, give automatic Medium 480k rendered
+// pixels at its crisp floor (#1880). Applying 480k before scaling lost fine sign lettering.
+// Fixed scales retain the full hardware canvas. Boot and live switches use the same probe.
+export function canvasBudgetFor(profile: QualityProfile, tier: BudgetTier, dynamic: boolean,
+  boot: Pick<BootAutoDetectResult, 'rates' | 'memoryTier'>, display: DisplayHints, hints: AdapterHints): number {
+  const slowMed = dynamic && tier === 'igpu' && profile.tier === 'med'
+    && shouldDefaultTo30Fps(boot.rates, display, boot.memoryTier, 'min', hints)
+  const cap = Math.min(BUDGETS[tier].maxCanvasPixels, profile.maxCanvasPixels)
+  return slowMed ? Math.min(cap, Math.round(QUALITY_SPECS.min.maxCanvasPixels / profile.minRenderScale ** 2)) : cap
+}
 
 /** Minimum dynamic resolution floor on desktop/tablet/iGPU/XR (#1598: Crisp Resolution First — never 0.5x blurry mush). */
 export const CRISP_DESKTOP_MIN_SCALE = 0.8
@@ -946,12 +958,6 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   }
   // Build ONLY the critical Frame-1 GPU pipelines in one concurrent Promise.all (#83, #840 Phase 2B);
   // non-Frame-1 passes warm asynchronously after `firstPicture` unless explicitly forced by query flags.
-  const activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : bootSpec.maxCanvasPixels)
-  const initMax: [number, number] = capCanvasSize(
-    (laid.w || innerWidth || 1280) * initDpr,
-    (laid.h || innerHeight || 720) * initDpr,
-    activeMaxCanvasPixels,
-  )
   const savedPinnedScale =
     savedResPrefs?.auto === false && typeof savedResPrefs.scale === 'number' && Number.isFinite(savedResPrefs.scale)
       ? Math.max(0.25, Math.min(1.5, savedResPrefs.scale))
@@ -959,7 +965,6 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const initRenderScale = query.has('scale')
     ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5)
     : (savedPinnedScale ?? BUDGET.maxRenderScale)
-  const renderMax: [number, number] = [Math.max(1, Math.round(initMax[0] * initRenderScale)), Math.max(1, Math.round(initMax[1] * initRenderScale))]
   const savedUpMode =
     typeof savedUpPrefs?.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)
       ? (savedUpPrefs.mode as UpscaleMode)
@@ -999,6 +1004,14 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const bootProfile = qualityProfileFor(bootTier, bootFeatures, {
     phone, xr: budgetTier === 'xr', hasCompute, stageWorkbench, query, giOverride, restirOverride,
   })
+  const dynamic = !query.has('scale') && (savedResPrefs?.auto ?? !podiumHost)
+  const activeMaxCanvasPixels = canvasBudgetFor(bootProfile, budgetTier, dynamic, bootAuto, bootDisplay, adapterHints)
+  const initMax: [number, number] = capCanvasSize(
+    (laid.w || innerWidth || 1280) * initDpr,
+    (laid.h || innerHeight || 720) * initDpr,
+    activeMaxCanvasPixels,
+  )
+  const renderMax: [number, number] = [Math.max(1, Math.round(initMax[0] * initRenderScale)), Math.max(1, Math.round(initMax[1] * initRenderScale))]
   const dynShadowsParam = query.get('dyn_shadows')
   const dynShadowsAsked = bootProfile.dynShadows
   const skyLutAsked = query.get('sky_lut') !== '0'
