@@ -409,7 +409,7 @@ function sliceCheck(rows, did) {
     if (!tools) break
     if (!tools.includes(tool)) problems.push(`no shot of the ${tool}`)
     // (A charge aimed at nothing the pick finds sets nothing off.)
-    else if (!tools.some((t, i) => t === tool && landed?.[i] !== false)) problems.push(`no shot of the ${tool} went off`)
+    else if (!tools.some((t, i) => t === tool && (!landed || landed[i] === true))) problems.push(`no shot of the ${tool} went off`)
   }
   if (!(did.blasts >= 2)) problems.push(`${did.blasts ?? 'no count of'} blasts`)
   if (problems.length) return check('slice-played', title, 'not-measured', { why: problems.join('; '), problems })

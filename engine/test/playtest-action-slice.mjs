@@ -267,19 +267,25 @@ function inPage(route) {
     targets.splice(4)
     while (targets.length < 4) targets.push({ kind: 'street', yaw: eng.pose.yaw + targets.length, pitch: -0.05 })
     const fired = [], tools = [], landed = []
-    // The recorder counts every blast, a rocket's too: a shot that added none went off into nothing.
-    const blasts = () => eng.recorder?.summary?.().blasts ?? null
+    // Each tool is confirmed by its own record, so one's late blast cannot count for the other: the rocket's blast
+    // count, read once none is in the air, and for the Big charge a new strike of its own radius (32).
+    const rocket = () => eng.combat?.state().rocket ?? null
+    const charges = () => eng.recorder?.edits.filter((edit) => edit.op === 'strike' && edit.radius === 32) ?? null
     for (const target of targets) {
       const tool = fired.length < 2 ? 'Rocket' : 'Big charge'
       if (tool !== (tools.at(-1) ?? 'Rocket')) await take(tool)
       await aim(target.yaw, target.pitch)
       mark('rocket', 1500)
-      const before = blasts()
+      const before = tool === 'Rocket' ? rocket()?.blasts ?? null : charges()
       eng.input.use()
       fired.push(target.kind)
       tools.push(tool)
       await sleep(1700)
-      landed.push(before === null ? null : blasts() > before)
+      if (tool === 'Rocket') {
+        for (let k = 0; k < 40 && rocket()?.inFlight > 0; k++) await sleep(200)
+        const now = rocket()
+        landed.push(before === null || !now ? null : now.blasts > before)
+      } else landed.push(before === null ? null : charges().some((edit) => !before.includes(edit)))
     }
     await sleep(Math.max(0, ms - (performance.now() - began)))
     return { fired, tools, landed }

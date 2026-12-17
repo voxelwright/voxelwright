@@ -379,6 +379,8 @@ test('a clean drive alone is not the slice: each part asked for has to have happ
   assert.equal(landed(true, false, false, true).status, 'pass')
   assert.match(landed(true, true, false, false).why, /no shot of the Big charge went off/)
   assert.match(landed(false, false, true, true).why, /no shot of the Rocket went off/)
+  // A count that could not be read is no proof of a blast.
+  assert.match(landed(true, true, null, null).why, /no shot of the Big charge went off/)
   const out = trace({ edit: (r, i) => { hit.edit(r, i); if (i >= 100 && i < 150) r.carId = 0 } })
   assert.match(of(run(out, { phases, did }), 'slice-played').why, /not at the wheel through cruise/)
 })
