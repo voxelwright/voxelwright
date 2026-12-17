@@ -134,6 +134,7 @@ export const RULES = [
   [/^engine\/page\/taa(-[a-z-]+)?\.ts$/, 'temporal reconstruction, camera motion, reactive surfaces and scale changes (#1844)', ['types', 'wgsl-dawn-check', 'shader-isa', 'tsr-motion', 'temporal-velocity', 'governor-upscaler-gpu', 'postfx-themes', 'sf-look']],
   [/^engine\/page\/offline(-ui)?\.ts$/, 'keeping a Place, a race corridor and release updates on the device (#1623)', ['types', 'stream-r5', 'stream-r3', 'settings-craft']],
   [/^engine\/(page\/build-skew\.ts|test\/build-skew\.mjs)$/, 'telling a player their build is no longer live when a lazy chunk will not load (#1732)', ['types', 'build-skew']],
+  [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'person-pace', 'person-camera', 'person', 'drive-cam', 'getting-out', 'car-entry', 'cpu-steer-budget', 'riding', ...REALM]],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
   [/^engine\/core\//, 'the core, under everything', EVERY],
