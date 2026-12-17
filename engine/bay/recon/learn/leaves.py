@@ -1,9 +1,10 @@
 """Close the back of an entry that the answer left open: a door made by build.door, marked guessed.
 
 The net answers many entries with `opening`, which has no cell at the leaf, so the street showed a black hole. Every
-surveyed approach that has no leaf from the pavement up gets one on the approach's own plane, as wide as the recess is
-open there. Cells that already are joinery on that plane stay. Glazed or solid comes from what the photographs show at
-that depth (`behind`), the frame's paint from the cells round the opening. Nothing here reads a photograph but `behind`."""
+surveyed approach gets one whole leaf on its own plane, as wide as the recess is open there; where joinery already fills
+the way it keeps its cells and only the slots round it are filled. Painted or glazed comes from the net's cells at that
+entry, then the photographs at that depth (`behind`), then the sort of entry. A leaf does not run on past a street
+corner. Nothing here reads a photograph but `behind`."""
 import json
 
 import numpy as np

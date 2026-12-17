@@ -1,12 +1,14 @@
-"""Does a door leaf stand at the back of every surveyed entrance? Read from the built cells, not from the answer.
+"""Does a whole door leaf stand at the back of every surveyed entrance? Read from the built cells, not from the answer.
 
     check_leaves.py ANSWERS GAME DIST     # as passages.py, and the city release under the street for the pavement
 
 Every column of an approach is walked in from the street until something solid, at each of the HIGH heights over the
 pavement and SILL above. A leaf is joinery or glass standing there on the approach's own plane: in every column at least
-HIGH of those cells show it, so a step or a support block may hide SILL of them. Part of it
-must be solid joinery that is plainly lighter than the dark lining: a hole, the lining itself and a black board all fail.
-`leaves.OPEN` names the entrances left open because the photographs show a way through."""
+HIGH of those cells show it, so a step or a support block may hide SILL of them. Part of it must be solid joinery that is
+plainly lighter than the dark lining. Across the whole opening, up to the leaf's head, little may show nothing or the
+lining, no dark lining may hang in front of the leaf, and no leaf may stand at a street corner past where one can.
+The answer says only how wide the opening is. `leaves.OPEN` names the entrances left open because the photographs show a
+way through."""
 import json
 from pathlib import Path
 import sys
@@ -17,10 +19,12 @@ import answer_cells as ac
 import build
 import cells
 import leaves as leaves_of
+import pavement
 
 HIGH, SILL, LIGHTER = leaves_of.DOOR, leaves_of.SILL, leaves_of.LIGHTER
 DOOR, HOLES = leaves_of.DOOR, .05      # the share of an opening that may still show nothing: the odd cell at a jamb
 DARK = 3                               # cells of the dark lining that may hang in front of a leaf
+WALK = 20                              # cells: how high the walk to a measured leaf is cut
 JOINERY, OPEN = leaves_of.JOINERY, leaves_of.OPEN
 LINING = 7 | ac.LINING << 8
 
@@ -31,15 +35,15 @@ def lightness(kinds, paints):
 
 
 def taken_away(grid, f, at, depth, d, heights):
-    """Heights where the front's own solid has a cell on the leaf's plane and the pack has air: it went to the building next
-    door, or to the walk to a measured leaf. Neither is a hole this front left."""
+    """The heights of a column where air on the leaf's plane is not a hole this front left: the pack took a cell its solid
+    has there (to the building next door), or it is in the walk to a measured leaf, cut to a walker's head."""
     out = np.zeros(len(heights), bool)
     for i in at[(d[at] > depth / 10 - .101) & (d[at] <= depth / 10 + .001)]:
         x, z = int(f.xz[i, 0]), int(f.xz[i, 1])
+        gx, gz = x - grid['origin'][0], z - grid['origin'][1]
         for n, y in enumerate(heights.tolist()):
-            gx, gz = x - grid['origin'][0], z - grid['origin'][1]
             air = not (0 <= gx < grid['shape'][0] and 0 <= gz < grid['shape'][2]) or not grid['cells'][y, gz, gx]
-            out[n] |= air and (x, y, z) in grid['solid']
+            out[n] |= air and ((x, y, z) in grid['solid'] or n < WALK and (x, z) in grid.get('walk', ()))
     return out
 
 
@@ -62,7 +66,10 @@ def holes(grid, ground, f, face_col_d, columns, depth):
         first = (stack != 0).argmax(1)
         kind = stack[np.arange(len(heights)), first]
         out = d[at][first] - depth / 10
-        met[c] = kind, (np.abs(out) <= .35) & np.isin(kind & 15, JOINERY) & (kind != 0), (kind == LINING) & (out > .35), taken_away(grid, f, at, depth, d, heights)
+        gone = taken_away(grid, f, at, depth, d, heights)
+        if gone[:DOOR - 2].all():       # the whole foot of the column went: it is the neighbour's, or the walk's
+            continue
+        met[c] = kind, (np.abs(out) <= .35) & np.isin(kind & 15, JOINERY) & (kind != 0), (kind == LINING) & (out > .35), gone
     return met
 
 
@@ -101,6 +108,12 @@ def standing(grid, ground, f, approach, paints, built):
     return good, right - left - given, lit / max(solid, 1)
 
 
+def walks(front, answer):
+    """The columns (x, z) of the walk to every measured leaf."""
+    return {tuple(q) for point, normal, _, reach in pavement.entrances(front, answer)
+            for row in pavement.passage(point, normal, reach).tolist() for q in row}
+
+
 def leaves(game, entry, front, answer, paints, dist, overlay, solid):
     """One row for every approach of a front: (name, passes, columns with a leaf, columns, lit share)."""
     approaches = answer['approaches']
@@ -110,7 +123,7 @@ def leaves(game, entry, front, answer, paints, dist, overlay, solid):
     nx, ny, nz = entry['size']
     packed = np.memmap(game / f"{entry['sort']}.cells", '<u2', 'r', offset=4 * nx * nz, shape=(ny, nz, nx))
     built = set(map(tuple, solid[:, [0, 2]].tolist()))
-    grid = dict(cells=packed, origin=(ox, oz), shape=(nx, ny, nz),
+    grid = dict(cells=packed, origin=(ox, oz), shape=(nx, ny, nz), walk=walks(front, answer),
                 solid=set(map(tuple, (solid - [0, int(cells.index(ac.bake.SEA)) + oy, 0]).tolist())))
     f, free = leaves_of.floor(front, approaches, dist, overlay, int(cells.index(ac.bake.SEA)))
     ground = free - int(cells.index(ac.bake.SEA)) - oy
@@ -146,6 +159,12 @@ def leaves(game, entry, front, answer, paints, dist, overlay, solid):
                good, width, lit, dict(holes=share, dark=dark, past=free_standing))
 
 
+def filled(runs):
+    """The solid's cells that hold something: it lists its air too, and air taken is nothing taken."""
+    xyz, kinds = cells.unpack(runs)[:2]
+    return xyz[np.asarray(kinds) != 0]
+
+
 def main(answers, game, dist):
     import world
     total, missing, opened, corners = 0, [], [], []
@@ -156,7 +175,7 @@ def main(answers, game, dist):
         with np.load(answers / f"{front['id']}-{first}.npz") as answer:
             for name, ok, good, width, lit, more in leaves(game, entry, front, answer, solid.get('paints', []),
                                                      dist, answers / 'solids/tiles',
-                                                           cells.unpack(solid['runs'])[0]):
+                                                           filled(solid['runs'])):
                 total += 1
                 if name in OPEN:
                     opened.append(name)

@@ -532,9 +532,9 @@ E04-0 (open garages); they get no leaf.
 `python learn/check_leaves.py NEW_FOLDER NEW_FOLDER/game DIST` reads the built cells and fails by name. In every column
 of an approach there is at least 1.9 m of joinery or glass in the 2.1 m over the pavement, on the approach's plane, and
 not all of it black. Across the whole opening, up to the leaf's head, at most 5% meets nothing or the dark lining. No
-more than 3 cells of lining hang in front of the leaf. No leaf stands at a street corner past where one can. A cell the
-front's solid has and the pack does not (given to the building next door, or cut for the walk to a measured leaf) is not
-counted. Nobody has judged these leaves in the game yet.
+more than 3 cells of lining hang in front of the leaf. No leaf stands at a street corner past where one can. Air is not
+counted as a hole where the front's solid has a cell that the pack gave to the building next door, or in the walk to a
+measured leaf; a column whose whole foot went that way is left out. Nobody has judged these leaves in the game yet.
 
 `python learn/check_support.py NEW_FOLDER NEW_FOLDER/game` counts visible frame supports, backing restored
 behind opaque members and concrete repairs separately. It traces rays to eye height 1.6 m above the survey foot, 4 m outward
