@@ -338,9 +338,10 @@ python learn/misses.py SHEETS,MORE_SHEETS ans-E01.npz ans-W01.npz ans-E11.npz   
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | half, 0 | 20 | 79 | 27 of 52 | 2 of 14 | 1 of 8 | 9 of 11 | 39 | 60 |
 | all, 0 | 40 | 52 | 23 of 52 | 3 of 14 | 1 of 8 | 7 of 11 | 34 | 60 |
+| half, 1 | 20 | 79 | 29 of 52 | 2 of 14 | 1 of 8 | 6 of 11 | 38 | 66 |
 | all, 1 | 40 | 52 | 27 of 52 | 2 of 14 | 1 of 8 | 7 of 11 | 37 | 54 |
 
-On these five walls twice the ground floors kept 5 fewer at the same false parts (seed 0), and the two seeds of `all` differ by 3. Do not read a verdict from it: `half` also shows each of its floors one and a half times as often, the same confusion of number and exposure the curve is meant to take apart. The fourth arm needs a new rule before it is run: the labelled walls get half of 1500 steps' lessons, so listing each ground floor three times gives each only 1.25 times the lessons of `all`. A real "three times as often" needs more steps (about 2,475). What is left of the four arms is some 20 trainings, about four hours on a T4.
+On these five walls twice the ground floors did not help: `all` kept 5 fewer than `half` at the same false parts (seed 0) and 1 fewer with 12 fewer false parts (seed 1). For the rule to be met, the other eight walls (83 things) would have to give `all` 13 and 9 more. Do not read a verdict from it: `half` also shows each of its floors one and a half times as often, the same confusion of number and exposure the curve is meant to take apart. The fourth arm needs a new rule before it is run: the labelled walls get half of 1500 steps' lessons, so listing each ground floor three times gives each only 1.25 times the lessons of `all`. A real "three times as often" needs about 3,600 steps with the tripled list. What is left of the four arms is some 20 trainings, about four hours on a T4.
 
 *What a person sees.* Upstairs, whole windows with straight bars. Wrong, worst first: awnings and dark doorways gone where the cells had them; holes in the wall in a row of transoms, where one window was found as several and some not; three door boxes piled on one pair of doors; boxes of railing and window piled on a fire escape; sign scraps inside shop windows; windows that are alike read with different bars; arched heads drawn square.
 
