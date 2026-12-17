@@ -69,6 +69,8 @@ export interface CoreBrowserExports {
   bodies_tried(): number
   bodies_last_dt(): number
   bodies_last_pose_dt(): number
+  bodies_draw_moves(): number
+  bodies_pose_horizon(): number
   bodies_last_steps(): number
   bodies_ignite(x: number, y: number, z: number, radius: number): number
   bodies_burning(): number

@@ -1721,6 +1721,8 @@ pub struct Bodies {
     pub list: Vec<Body>,
     next: u32,
     pub out: Vec<u32>,
+    /// Render-only MOVES record. Gameplay reads the whole-step poses in out.
+    pub draw_moves: Vec<u32>,
     touches: Vec<Touch>,
     /// The pairs of vehicles that touch this step, each eased apart as one (hull.rs): the two, the way the first is
     /// pushed, and how far they are into each other.
@@ -2126,6 +2128,7 @@ impl Bodies {
             list: Vec::new(),
             next: 1,
             out: Vec::new(),
+            draw_moves: Vec::new(),
             touches: Vec::new(),
             parted: Vec::new(),
             owed: 0.0,

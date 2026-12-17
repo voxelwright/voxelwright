@@ -434,7 +434,12 @@ impl Bodies {
 
     /// Emits current body poses, live states, and ragdoll poses into `self.out`.
     pub(super) fn emit_poses(&mut self) {
-        let mut words: Vec<u32> = Vec::with_capacity(self.list.len() * 8);
+        // Traffic and the host pair MOVES with whole-step LIVE velocities. Keep
+        // that stream authoritative and publish a second sample for drawing.
+        let start = self.out.len();
+        self.out.extend([MOVES, 0]);
+        self.draw_moves.clear();
+        self.draw_moves.extend([MOVES, 0]);
         let alpha = (self.owed / STEP).clamp(0.0, 1.0);
         for b in &self.list {
             // A ghost is where whoever it stands for is: nobody need be told.
@@ -442,9 +447,12 @@ impl Bodies {
                 continue;
             }
             let (pos, rot) = b.draw_pose(alpha);
-            words.extend(self.origin.pose_words(b.id, pos, rot));
+            self.out.extend(self.origin.placed(b));
+            self.draw_moves.extend(self.origin.pose_words(b.id, pos, rot));
         }
-        self.record(MOVES, &words);
+        let n = (self.draw_moves.len() - 2) as u32;
+        self.out[start + 1] = n;
+        self.draw_moves[1] = n;
         self.tell_live();
         if !self.ragdolls.is_empty() {
             let alpha = (1.0 + self.ragdoll_owed / crate::ragdoll::RAGDOLL_STEP).clamp(0.0, 1.0);

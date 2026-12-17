@@ -1065,7 +1065,7 @@ fn overlapping_blast_before_first_release_finishes_makes_no_phantom_bodies() {
     }
 }
 
-/// #1924: the distance in MOVES must track the frame interval, even on a frame
+/// #1924: the distance in the draw record must track the frame interval, even on a frame
 /// shorter than one solver step. Drive the same level road at each cadence.
 #[test]
 fn driven_car_poses_follow_frame_time() {
@@ -1075,10 +1075,12 @@ fn driven_car_poses_follow_frame_time() {
     let id = car(&mut bodies, low);
     run(&mut bodies, 4.0, id, [1.0, 0.0, 0.0]);
     let mut prev = None;
-    for fps in [30, 48, 60, 120, 144, 0] {
+    for fps in [30, 48, 60, 120, 144, 0, 15, 20, -1] {
         for i in 0..36 {
             // Alternate either side of the step boundary, without changing the mean.
-            let dt = if fps == 0 {
+            let dt = if fps < 0 {
+                [0.033, 0.067, 0.1, 0.033, 0.133, 0.05, 0.083, 0.033, 0.267][i % 9]
+            } else if fps == 0 {
                 1.0 / [25.0, 45.0, 31.0, 39.0, 28.0][i % 5]
             } else {
                 1.0 / fps as f32 + if i % 2 == 0 { -0.0007 } else { 0.0007 }
@@ -1088,8 +1090,8 @@ fn driven_car_poses_follow_frame_time() {
             let elapsed = dt.min(FEW_STEPS * STEP - bodies.owed);
             bodies.advance(dt);
             assert!((bodies.last_pose_dt - elapsed).abs() < 1e-7);
-            let moves = records(&bodies.out, MOVES);
-            let car = moves.last().unwrap().chunks_exact(8).find(|m| m[0] == id).unwrap();
+            let moves = records(&bodies.draw_moves, MOVES);
+            let car = moves.last().unwrap().as_chunks::<8>().0.iter().find(|m| m[0] == id).unwrap();
             let x = f32::from_bits(car[1]);
             let speed = the(&bodies, id).vel[0];
             assert!(speed > 100.0);
@@ -1118,7 +1120,9 @@ fn rigid_pose_clock_counts_fractional_steps_and_dropped_time() {
         assert!((bodies.last_pose_dt - 0.25 * STEP).abs() < 1e-7);
         bodies.flush();
         assert_eq!(bodies.last_pose_dt, 0.0);
+        let horizon = bodies.pose_horizon();
         bodies.advance(0.25);
+        assert!((horizon - bodies.last_pose_dt).abs() < 1e-7);
         assert!((bodies.last_pose_dt - (cap - 0.75) * STEP).abs() < 1e-7);
         assert!(bodies.last_dt > bodies.last_pose_dt);
         bodies.advance(STEP);
@@ -1133,7 +1137,7 @@ fn rigid_pose_history_tracks_placement_sleep_and_origin_without_changing_solver_
     let published = |bodies: &mut Bodies| {
         bodies.out.clear();
         bodies.flush();
-        living::tests::records(&bodies.out, MOVES).pop().unwrap()
+        living::tests::records(&bodies.draw_moves, MOVES).pop().unwrap()
     };
     assert_eq!(published(&mut bodies), bodies.origin.placed(&bodies.list[0]));
     bodies.advance(STEP * 1.5);

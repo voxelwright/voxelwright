@@ -25,6 +25,10 @@ export interface CleaveAsks {
 }
 /** What comes back: the core's words, how long it took, how many bodies still move and how many points it tried against the world. */
 export interface Answer extends DisplayOutcome {
+  /** Interpolated MOVES for drawing. Gameplay reads the solver poses in words. */
+  drawMoves?: Uint32Array<ArrayBuffer>
+  /** Maximum seconds the next sample can advance with the current awake set. */
+  poseHorizon?: number
   /** Edit position used for these cuts, independent of FIFO completion. */
   displayThrough?: number
   /** Phase 4B/4C (#1778): Authoritative 64-byte-strided `DynamicSbvDesc` words (`count * 16`) when `?brickmap=paged` is active. */
@@ -61,6 +65,7 @@ type Core = DisplayCore & CoreSubset<
   | 'ballistics_fire' | 'shockwave_blast' | 'beams_fire' | 'bodies_said'
   | 'joints_add_hinge' | 'joints_add_rope' | 'joints_set_winch'
   | 'joints_add_fixed' | 'ragdoll_spawn' | 'ragdoll_hit',
+  | 'bodies_draw_moves' | 'bodies_pose_horizon'
   | 'bodies_last_dt' | 'bodies_last_pose_dt' | 'bodies_last_steps' | 'bodies_flush'
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
@@ -320,6 +325,7 @@ function sendDisplayReceipt(words: Uint32Array<ArrayBuffer>, displayThrough: num
 
 const post = (answer: Answer, age?: number) => {
   const transfer: Transferable[] = [answer.words.buffer]
+  if (answer.drawMoves) transfer.push(answer.drawMoves.buffer)
   if (answer.sbvDescs) transfer.push(answer.sbvDescs.buffer)
   if (answer.sbvPosF64) transfer.push(answer.sbvPosF64.buffer)
   if (answer.rubbleStampWords) transfer.push(answer.rubbleStampWords.buffer)
@@ -689,9 +695,12 @@ async function handle(data: MoverMessage): Promise<void> {
     // even when there is no pending player hit to acknowledge.
     if (displayThrough !== undefined) sendDisplayReceipt(words, displayThrough, outcome, ask.age)
     const steppedSeconds = isStep ? core.bodies_last_dt?.() : undefined
+    const drawAt = isStep && core.bodies_draw_moves?.()
+    const drawMoves = drawAt ? wasmView(Uint32Array, core.memory, drawAt, 2 + wasmView(Uint32Array, core.memory, drawAt, 2)[1]).slice() : undefined
+    const poseHorizon = isStep ? core.bodies_pose_horizon?.() : undefined
     const simDt = isStep ? core.bodies_last_pose_dt?.() : undefined
     const steps = isStep ? core.bodies_last_steps?.() : undefined
-    post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) }, ask.age)
+    post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined

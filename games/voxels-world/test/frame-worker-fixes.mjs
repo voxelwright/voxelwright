@@ -12,7 +12,7 @@ import { createGovernor } from '../../../engine/page/res-governor.ts'
 import * as editsMod from '../../../engine/page/edits.ts'
 import * as toldMod from '../../../engine/page/told.ts'
 import { living } from '../../../kits/vehicles/living/controller.ts'
-import { car, setFineCarLoader } from '../../../engine/page/living.ts'
+import { car, numbers, setFineCarLoader } from '../../../engine/page/living.ts'
 import { person } from '../../../engine/page/person.ts'
 import { things } from '../../../engine/page/things.ts'
 
@@ -60,6 +60,7 @@ function makeFakeElement(tag = 'div') {
   const classes = new Set()
   return {
     tagName: tag.toUpperCase(),
+    checkVisibility: () => false,
     className: '',
     hidden: false,
     textContent: '',
@@ -91,6 +92,7 @@ function makeFakeDoc() {
     body: makeFakeElement('body'),
     createElement: (tag) => makeFakeElement(tag),
     getElementById: () => null,
+    querySelector: () => null,
     addEventListener() {},
     removeEventListener() {},
     hidden: false,
@@ -318,7 +320,9 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
       const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
       const f = new Float32Array(words.buffer)
       f[3] = 10 + i; f[9] = 1
-      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, step: true, simDt: 0.025, steppedSeconds: 0.05, bodies: 1, ms: 1 } })
+      const drawMoves = words.slice()
+      new Float32Array(drawMoves.buffer)[3] -= 0.25
+      bridge.mover.onmessage({ data: { words, drawMoves, poseHorizon: 0.01875, age: bridge.moverAge, step: true, simDt: 0.025, steppedSeconds: 0.05, bodies: 1, ms: 1 } })
     }
     pace = 0.5
     bridge.drawAhead(175)
@@ -329,9 +333,13 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
       bridge.mover.onmessage({ data: { words, age: bridge.moverAge, bodies: 1, ms: 1 } })
     }
     flush(11)
-    const history = [bridge.went.get(piece).took, bridge.went.get(piece).hasFrom, piece.pos[0]]
+    const history = [bridge.went.get(piece).toPos[0], bridge.went.get(piece).took, bridge.went.get(piece).hasFrom, piece.pos[0]]
     bridge.drawAhead(200)
     history.push(piece.pos[0])
+    pace = 0.15
+    bridge.went.get(piece).took = 0.0025
+    bridge.drawAhead(150 + 1000 / 60)
+    history.push(Math.round(piece.pos[0] * 100))
     flush(18)
     history.push(bridge.went.get(piece).hasFrom, piece.pos[0])
     const before = [messages.some(m => m.drive), messages.filter(m => m.tick).length,
@@ -378,7 +386,7 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     process.exit(0)
   `)
   assert.deepEqual(result.before, [true, 2, false, 0, true])
-  assert.deepEqual(result.history, [0.025, true, 11.5, 12, false, 18], 'only changed poses lose history on a flush')
+  assert.deepEqual(result.history, [11, 0.025, true, 11.25, 11.5, 1175, false, 18], 'only changed poses lose history on a flush')
   assert.deepEqual(result.shown, [1, 2, 4])
   assert.deepEqual(result.outcomes, [true, false, true, true, true])
   assert.equal(result.early, false)
@@ -1463,7 +1471,14 @@ await check('#1924: real mover poses extrapolate without stopped or backward fra
     assert.ok(await waitFor(() => w.posted.some(m => m.failed) || w.posted.filter(m => m.step).length === ticks.length))
     assert.equal(w.posted.find(m => m.failed)?.failed, undefined)
     const replies = w.posted.filter(m => m.step)
-    const moves = replies.map(m => read(m.words).moves[0])
+    // Landing and collision speeds still use whole-step MOVES. A zero-step
+    // reply can move the picture without advancing that gameplay stream.
+    const solver = replies.map(m => read(m.words).moves[0])
+    const moves = replies.map(m => read(m.drawMoves).moves[0])
+    const fractional = replies.findIndex((m, i) => i > 0 && m.steps === 0 && m.simDt > 0)
+    assert.ok(fractional > 0)
+    assert.deepEqual(solver[fractional], solver[fractional - 1])
+    assert.ok(moves[fractional].pos[0] > moves[fractional - 1].pos[0])
     const pos = [], rot = []
     let last, stopped = 0, worst = 0
     for (let i = 2; i + 1 < ticks.length; i++) {
@@ -1482,6 +1497,75 @@ await check('#1924: real mover poses extrapolate without stopped or backward fra
     assert.equal(replies[0].steps, 1)
     assert.ok(Math.abs(replies[1].simDt - 7.5 / 120) < 1e-7, '8-step cap drops the previous half-step')
     assert.ok(Math.abs(replies[1].steppedSeconds - 0.1) < 1e-7, 'world clock remains separate')
+  } finally {
+    w.restoreFetch()
+  }
+})
+
+await check('#1924: capped car prediction keeps position and yaw moving through uneven phone frames', async () => {
+  const w = await loadWorkerModule('../../../engine/page/mover.ts')
+  try {
+    // No road contact or steering changes. Give the car a sideways slide and
+    // a yaw rate, so a stop or reversal in either axis is a sampling artifact.
+    const pos = [700, 5000, 4060]
+    const { cells, size, low, motor } = car(pos)
+    w.dispatch({ spawn: { cells, size, low, motor: numbers(motor) }, age: 1 })
+    assert.ok(await waitFor(() => w.posted.some(m => m.spawned)))
+    const id = w.posted.find(m => m.spawned).spawned
+    const pose = { id, pos, rot: [0, 0, 0, 1], vel: [200, 0, 50], spin: [0, 2, 0] }
+    const phone = [33, 67, 100, 33, 133, 50, 83, 33, 267, 33, 67, 33]
+    const yaw = q => 2 * Math.atan2(q[1], q[3])
+    const angle = a => Math.atan2(Math.sin(a), Math.cos(a))
+    for (const fps of [15, 20, 30, 48, 60, 120, 144, 0]) {
+      w.posted.length = 0
+      const gaps = Array.from({ length: 36 }, (_, i) =>
+        fps ? 1 / fps : phone[i % phone.length] / 1000)
+      for (const [i, gap] of gaps.entries()) w.dispatch({ tick: Math.min(0.1, gap), pose: i ? undefined : pose, age: 1 })
+      assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === gaps.length))
+      const ticks = w.posted.filter(m => m.step)
+      const raw = ticks.map(m => read(m.words).moves[0])
+      const draw = ticks.map(m => read(m.drawMoves).moves[0])
+      const replay = (moves, mode) => {
+        const p = [], q = []
+        let x, heading, stops = 0, reversals = 0, error = 0
+        for (let i = 2; i + 1 < moves.length; i++) {
+          const a = moves[i - 1], b = moves[i], next = gaps[i + 1]
+          const took = mode === 'old' ? Math.min(0.1, gaps[i]) : ticks[i].simDt
+          const ahead = mode === 'bounded' ? Math.min(next, ticks[i].poseHorizon) : next
+          let turn
+          if (mode === 'midpoint') {
+            p[0] = (a.pos[0] + b.pos[0]) / 2
+            turn = yaw(a.rot) + angle(yaw(b.rot) - yaw(a.rot)) / 2
+          } else {
+            assert.ok(toldMod.extrapolatePose(a.pos, a.rot, b.pos, b.rot, ahead, took, p, q))
+            turn = yaw(q)
+          }
+          if (i > 2) {
+            if (p[0] <= x) stops++
+            if (angle(turn - heading) <= 0) reversals++
+            // Compare with the next actual sample, accounting for angular damping.
+            error = Math.max(error, Math.abs(p[0] - draw[i + 1].pos[0]) / 200,
+              Math.abs(angle(turn - yaw(draw[i + 1].rot))) / 2)
+          }
+          x = p[0]
+          heading = turn
+        }
+        return { stops, reversals, error }
+      }
+      const old = replay(raw, 'old'), unbounded = replay(draw, 'unbounded'), bounded = replay(draw, 'bounded')
+      // A midpoint is safe too, but trails the next sample by one interval
+      // plus half the preceding one (25 ms at 60 Hz, 62.5 ms at the car cap).
+      const midpoint = replay(draw, 'midpoint')
+      assert.equal(midpoint.stops + midpoint.reversals, 0)
+      assert.ok(bounded.error < midpoint.error)
+      if (!fps) console.log('    phone gap replay', { old, unbounded, bounded, midpoint })
+      assert.equal(bounded.stops + bounded.reversals, 0, (fps || 'phone') + ' position/yaw stops')
+      assert.ok(bounded.error < 0.003, (fps || 'phone') + ' prediction error ' + bounded.error)
+      if (!fps) {
+        assert.ok(old.stops && old.reversals, 'phone gaps reproduce the original snaps')
+        assert.ok(unbounded.stops && unbounded.reversals, 'simDt alone overshoots in a hitch')
+      }
+    }
   } finally {
     w.restoreFetch()
   }
@@ -2142,6 +2226,15 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     const cut = await made(7), charred = await made(8)
     alive.mount(cut)
     assert.equal(alive.riding, cut, 'someone rides the one to be cut')
+    // #1924: the same motor speed across a late frame and a correction
+    // must not produce a braking pulse, even when the drawn position jumps.
+    alive.heard({ step: true }, told({ live: [{ id: 7, speed: 120, horizontalSpeed: 120, feet: 4, boost: 1, frame: [0, 0, 0, 1] }] }))
+    for (const dx of [0, 8, 0, 16, -2]) {
+      pieces.get(7).pos[0] += dx
+      alive.frame(1 / 15)
+    }
+    assert.ok(Math.abs(alive.telemetry.kmh - 43.2) < 1e-6)
+    assert.equal(alive.wheelDrive.decel, 0)
     // Cut before its look has come: the core tells it as carved; the other is born again, charred, not carved.
     alive.heard({ words: new Uint32Array(0) }, told({ born: [born(7, 640, true), born(8, 900, false)] }))
     assert.ok(alive.carved(cut) && !alive.carved(charred), 'the cut one is carved, the charred one not')

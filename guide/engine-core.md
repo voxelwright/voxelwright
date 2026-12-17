@@ -113,9 +113,9 @@ The mover accepts orders and edits with at most one primary action. The required
 
 Rust owns the material response to blasts. After changing `gives`, `crumbles` or the radius bound, run `node engine/core/gen-abi.mjs`. This updates the constants used by both the page and the prediction shader. The ABI test compares all 16 materials to the compiled core.
 
-Rigid bodies publish `MOVES` and paged debris transforms one 120 Hz step behind the solver. The remaining fraction of a step blends the last two positions in local cells and blends rotations along the shortest arc. A new or repositioned body starts at its actual pose. Sleeping bodies stay at rest. The solver continues to use the current pose.
+Rigid bodies publish a second `MOVES` record for drawing through `bodies_draw_moves`. It and the paged debris transforms sample motion one 120 Hz step behind the solver. The remaining fraction of a step blends the last two positions in local cells and blends rotations along the shortest arc. A new or repositioned body starts at its actual pose. Sleeping bodies stay at rest. The original `MOVES` record still carries whole-step poses for collisions, landings and the host.
 
-`bodies_last_pose_dt` gives the interval between published poses in seconds. It counts whole steps plus the change in the accumulator, so a frame with no whole step can still move the picture. A capped frame excludes discarded time. A flush reports zero and keeps the remainder.
+`bodies_last_pose_dt` gives the interval between published poses in seconds. It counts whole steps plus the change in the accumulator, so a frame with no whole step can still move the picture. A capped frame excludes discarded time. A flush reports zero and keeps the remainder. `bodies_pose_horizon` gives the maximum time the next sample can advance with the current awake bodies, after subtracting the remainder from the step budget.
 
 The mover uses `bodies_last_steps` to report how many 120 Hz rigid-body substeps ran. Landing audio measures descent over those executed steps. `bodies_last_dt` still reports the capped world time used by the other simulation clocks.
 

@@ -764,10 +764,7 @@ fn a_scene_goes_the_same_wherever_places_are_counted_from() {
             let said = |k: usize| [0, 1, 2].map(|a| f32::from_bits(out[k + a]) as f64);
             if tag == MOVES {
                 for k in (i + 2..i + 2 + n).step_by(8) {
-                    // At exactly 60 Hz the published sample is the start of the last 120 Hz step.
-                    assert_eq!(bodies.owed, 0.0);
-                    let b = bodies.list.iter().find(|b| b.id == out[k]).expect("a body told of is there");
-                    let at = bodies.origin.world(if b.asleep { b.pos } else { b.prev_pose.map_or(b.pos, |(p, _)| p) });
+                    let at = places.iter().find(|p| p.0 == out[k]).expect("a body told of is there").1;
                     assert!((0..3).all(|a| (said(k + 1)[a] - at[a]).abs() < 1e-3), "body {} is told at {:?} and is at {at:?}", out[k], said(k + 1));
                     told += 1;
                 }
