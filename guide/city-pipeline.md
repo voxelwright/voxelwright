@@ -113,6 +113,8 @@ Two small files tie a checkout to its data:
 
 `./world` (the [quickstart](/quickstart)) runs `engine/core/build.mjs`, `deploy/data.mjs fetch` and `engine/sf/build.mjs` in that order, with `HOME` set to `.voxelwright` in the checkout so the realm uses only its pinned inputs. Then it serves `engine/dist-sf` on port 5760.
 
+A `--fast` build uses the `engine/page/core.wasm` that is there, and stops if `engine/core` has changed since it was placed: run `npm --prefix engine run core` first.
+
 To build a staged candidate before it is pinned, run `node engine/sf/build.mjs --staged STAGE`, where `STAGE` is the folder holding its `current.json`. To bundle it without uploading, run `node services/deploy/data.mjs pack-local PIN DIRECTORY`.
 
 Use `npm --prefix engine run sf -- --dist DIRECTORY` to build a test copy in a new directory. Add `--no-build` to run the checks against an existing SF build. Relative `--dist` paths start from `engine/`. An absolute path works from any checkout.

@@ -56,7 +56,7 @@ import { loaderPage } from './loading-page.mjs'
 import { pageImports } from '../build/page-paths.mjs'
 import { bundlePage } from './bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
-import { createFreshSfOutput } from './build-output.mjs'
+import { createFreshSfOutput, newerSource } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
@@ -273,6 +273,12 @@ let bundleCount = 0
 try {
 if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
+// A page with yesterday's engine looks like one whose fix does not work: on December 17, 2026 two did. CI's engine comes
+// from a cache keyed by its source, and a checkout there dates every file today, so the dates are read on a desk alone.
+if (!coreWasmBytes && !process.env.CI) {
+  const newer = newerSource(join(root, 'core'), pageCorePath)
+  if (newer) fail(`page/core.wasm is older than core/${newer}: npm run core`)
+}
 if (!coreWasmBytes) coreWasmBytes = readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit

@@ -1,5 +1,5 @@
-import { lstatSync, mkdirSync, rmSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 /** Reserve an unused output directory. Remove only this build's directory on failure. */
 export function createFreshSfOutput(out) {
@@ -19,4 +19,10 @@ export function createFreshSfOutput(out) {
   process.once('SIGINT', () => process.exit(130))
   process.once('SIGTERM', () => process.exit(143))
   return true
+}
+
+/** The first file of the engine's source changed after `wasm` was put in place, or null: the page would carry an older engine. */
+export function newerSource(core, wasm) {
+  const made = statSync(wasm).mtimeMs, src = readdirSync(join(core, 'src'), { recursive: true }).map(file => join('src', file))
+  return ['Cargo.toml', 'Cargo.lock', ...src].find(file => /\.(rs|toml|lock)$/.test(file) && existsSync(join(core, file)) && statSync(join(core, file)).mtimeMs > made) ?? null
 }
