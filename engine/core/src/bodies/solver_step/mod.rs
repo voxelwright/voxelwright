@@ -124,10 +124,12 @@ impl Bodies {
         for waiting in &mut self.far {
             waiting.wait -= world_dt;
         }
-        // One call does one heavy thing (#1924). A wide box that was all gathered as the call began comes down in it,
-        // and the support jobs wait that call out: one each time a box comes down, so neither can starve the other.
+        // One call does one heavy thing (#1924). A wide box all gathered as the call began is decided in it, and one
+        // decided is let go in the next; the support jobs wait each of those calls out, so they wait at most two
+        // calls in a row (the next box has to be gathered before it is due).
         let far_due = slices > 0 && self.far_is_gathered();
-        // And a support job that let a building's worth go has the rest of the queued work wait for the next call.
+        // And a support job that let a building's worth go has the rest of the queued work wait for the next call:
+        // a wide box at most `FAR_HELD` calls in a row (`far_held`).
         let mut let_go = false;
         let mut cold_bay_used = 0usize;
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
@@ -278,11 +280,12 @@ impl Bodies {
         for fuse in &mut self.fuses {
             fuse.2 -= world_dt;
         }
+        let far_held = let_go && self.far_held();
         for slice in 0..slices {
             // A crowded frame already has a full contact pass. Spread the
             // wider structural checks over replies even during catch-up. So does one whose support jobs built
             // sectors of the Bay already: a sector is what a slow step is slow at.
-            if !let_go && (slice == 0 || (self.list.len() <= 100 && cold_bay_used == 0)) {
+            if !far_held && (slice == 0 || (self.list.len() <= 100 && cold_bay_used == 0)) {
                 self.far_slice(if self.list.len() > 100 { 1 } else { 2 }, far_due && slice == 0);
             }
             // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.

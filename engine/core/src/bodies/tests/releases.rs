@@ -9,13 +9,19 @@ use std::collections::HashSet;
 /// A brick slab on a pillar over the street, the pillar cut through: the slab and what is left of the pillar over
 /// the cut hang on nothing. Returns the street's height.
 fn hanging_slab(b: &mut Bodies) -> i32 {
-    let gy = city::ground(X, Z);
+    let gy = slab_on_a_pillar(b, X);
+    b.ground.push(Edit::Boxes(vec![BoxRun { x0: X - 6, x1: X + 6, y0: gy + 10, y1: gy + 20, z0: Z - 6, z1: Z + 6, kind: 0 }]), false, None);
+    gy
+}
+
+/// A brick slab 48 x 12 x 48 on a pillar over the street at `x`. Returns the street's height there.
+fn slab_on_a_pillar(b: &mut Bodies, x: i32) -> i32 {
+    let gy = city::ground(x, Z);
     let brick = kind(BRICK, OWN);
     b.ground.push(Edit::Boxes(vec![
-        BoxRun { x0: X - 4, x1: X + 4, y0: gy + 1, y1: gy + 40, z0: Z - 4, z1: Z + 4, kind: brick },
-        BoxRun { x0: X - 24, x1: X + 24, y0: gy + 40, y1: gy + 52, z0: Z - 24, z1: Z + 24, kind: brick },
+        BoxRun { x0: x - 4, x1: x + 4, y0: gy + 1, y1: gy + 40, z0: Z - 4, z1: Z + 4, kind: brick },
+        BoxRun { x0: x - 24, x1: x + 24, y0: gy + 40, y1: gy + 52, z0: Z - 24, z1: Z + 24, kind: brick },
     ]), false, None);
-    b.ground.push(Edit::Boxes(vec![BoxRun { x0: X - 6, x1: X + 6, y0: gy + 10, y1: gy + 20, z0: Z - 6, z1: Z + 6, kind: 0 }]), false, None);
     gy
 }
 
@@ -261,11 +267,15 @@ fn the_same_blasts_come_down_the_same_twice() {
         b.ask_far([X, gy + 15, Z], 12);
         b.crush([X + 20, gy + 46, Z], 120_000.0, true);
         let mut words: Vec<u32> = Vec::new();
+        let mut far_went = false;
         for _ in 0..240 {
+            for f in &mut b.far { f.wait = f.wait.min(0.1); }
             b.out.clear();
             b.advance(1.0 / 60.0);
+            far_went |= b.far.is_empty();
             words.extend(b.list.iter().flat_map(|x| [x.id, x.pos[0].to_bits(), x.pos[1].to_bits(), x.pos[2].to_bits()]));
         }
+        assert!(far_went && b.list.len() > 1, "the slab must come down as bodies ({} bodies)", b.list.len());
         words
     };
     assert_eq!(run(), run(), "the same world and blasts must make the same bodies in the same places");
@@ -289,4 +299,158 @@ fn a_wave_into_a_decided_box_starts_it_over() {
     }
     assert!(b.far.is_empty());
     nothing_floats(&mut b, gy);
+}
+
+/// What a wide box is doing, to tell whether a call moved it on.
+fn far_state(b: &Bodies) -> Option<(usize, usize, bool)> {
+    b.far.first().map(|f| (f.next_sector, f.found.as_ref().map_or(0, |fd| fd.next), f.solved.is_some()))
+}
+
+#[test]
+fn through_the_solver_a_box_is_decided_in_one_call_and_let_go_in_the_next() {
+    let mut b = Bodies::new();
+    let gy = hanging_slab(&mut b);
+    b.ask_far([X, gy + 15, Z], 12);
+    let mut calls = 0;
+    while !b.far.iter().any(|f| f.solved.is_some()) {
+        for f in &mut b.far { f.wait = 0.0; }
+        b.advance(1.0 / 60.0);
+        calls += 1;
+        assert!(calls < 200, "the box must be decided");
+        assert!(b.ground.solid(X, gy + 45, Z), "nothing leaves the world before the box lets go");
+    }
+    let (lo, hi) = ([X - 24, gy + 40, Z - 2], [X + 24, gy + 52, Z + 2]);
+    b.ground.push(Edit::Boxes(vec![BoxRun { x0: lo[0], x1: hi[0], y0: lo[1], y1: hi[1], z0: lo[2], z1: hi[2], kind: 0 }]), false, None);
+    let first = b.next;
+    b.advance(1.0 / 60.0);
+    assert!(b.far.iter().all(|f| f.solved.is_none()), "the call after it was decided lets it go");
+    let born = born_cells(&b, first);
+    assert!(born.len() > 20_000, "the slab came down as bodies ({} cells)", born.len());
+    for c in born {
+        assert!(!(0..3).all(|a| c[a] >= lo[a] && c[a] < hi[a]), "a body holds a cell that was dug out: {c:?}");
+    }
+}
+
+#[test]
+fn a_new_charge_into_a_decided_box_starts_it_over() {
+    let mut b = Bodies::new();
+    let gy = hanging_slab(&mut b);
+    decide(&mut b, gy);
+    b.ask_far([X, gy + 15, Z], 12);
+    assert_eq!(b.far.len(), 1);
+    assert!(b.far[0].solved.is_none(), "a new charge into the same box asks it again");
+    for _ in 0..400 {
+        for f in &mut b.far { f.wait = 0.0; }
+        b.far_slice(usize::MAX, true);
+        if b.far.is_empty() { break; }
+    }
+    assert!(b.far.is_empty());
+    nothing_floats(&mut b, gy);
+}
+
+#[test]
+fn a_phone_keeps_a_decided_box_when_new_ones_crowd_in() {
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Phone, 16, 48, 1200);
+    let gy = hanging_slab(&mut b);
+    decide(&mut b, gy);
+    // A phone holds two wide boxes: a third pushes one out, never the decided one.
+    for x in [X + 1600, X + 3200, X + 4800] { b.ask_far([x, gy + 15, Z], 12); }
+    assert!(b.far.iter().any(|f| f.solved.is_some()), "the decided box must stay");
+    let_go_and_count(&mut b);
+    nothing_floats(&mut b, gy);
+}
+
+#[test]
+fn support_jobs_wait_at_most_two_calls_for_wide_boxes() {
+    let mut b = Bodies::new();
+    let gy = hanging_slab(&mut b);
+    // Wide boxes coming due one after another, and once the first is at work, a big blast's box away from the slab
+    // round a block of brick that takes many slices to solve.
+    for x in [X, X + 400, X + 1200] { b.ask_far([x, gy + 15, Z], 12); }
+    while !b.far.iter().any(|f| f.found.is_some()) {
+        for f in &mut b.far { f.wait = 0.0; }
+        b.advance(1.0 / 60.0);
+    }
+    let at = [X + 800, city::ground(X + 800, Z) + 14, Z];
+    b.ground.push(Edit::Boxes(vec![BoxRun { x0: at[0] - 40, x1: at[0] + 40, y0: at[1] - 13, y1: at[1] + 100, z0: Z - 40, z1: Z + 40, kind: kind(BRICK, OWN) }]), false, None);
+    b.release_box_below(at, 16, SETTLE, 48, usize::MAX);
+    assert_eq!(b.support_jobs.len(), 1);
+    let (mut idle, mut worst, mut far_calls) = (0, 0, 0);
+    for _ in 0..600 {
+        if b.support_jobs.is_empty() { break; }
+        for f in &mut b.far { f.wait = 0.0; }
+        let before = SF_PROF.with(|p| { let p = p.borrow(); p.gather_slices + p.solve_slices });
+        let far = b.far.iter().any(|f| f.solved.is_some() || f.found.is_some());
+        b.advance(1.0 / 60.0);
+        let after = SF_PROF.with(|p| { let p = p.borrow(); p.gather_slices + p.solve_slices });
+        far_calls += far as usize;
+        idle = if after > before { 0 } else { idle + 1 };
+        worst = worst.max(idle);
+    }
+    assert!(b.support_jobs.is_empty(), "the support job must finish");
+    assert!(far_calls > 0, "the wide boxes must have been at work meanwhile");
+    assert!(worst <= 2, "a support job waited {worst} calls in a row");
+}
+
+#[test]
+fn a_wide_box_waits_at_most_two_calls_for_heavy_releases() {
+    let mut b = Bodies::new();
+    // Slabs on pillars, each blasted out from under it: each blast's support job lets a slab go, 27,648 cells.
+    let xs: Vec<i32> = (0..5).map(|k| X + 160 * k).collect();
+    let mut gy = 0;
+    for &x in &xs { gy = slab_on_a_pillar(&mut b, x); }
+    let hanging = hanging_slab(&mut b);
+    b.ask_far([X, hanging + 15, Z], 12);
+    for &x in &xs[1..] { b.blast([x, gy + 15, Z], 6, None, false); }
+    let (mut stuck, mut worst, mut heavy) = (0, 0, 0);
+    let mut was = far_state(&b);
+    for _ in 0..600 {
+        if b.far.is_empty() { break; }
+        for f in &mut b.far { f.wait = 0.0; }
+        let cells: usize = b.list.iter().map(|x| x.count).sum();
+        b.advance(1.0 / 60.0);
+        heavy += (b.list.iter().map(|x| x.count).sum::<usize>() >= cells + 8_000) as usize;
+        let now = far_state(&b);
+        stuck = if now == was && !b.far.is_empty() { stuck + 1 } else { 0 };
+        worst = worst.max(stuck);
+        was = now;
+    }
+    assert!(b.far.is_empty(), "the wide box must finish");
+    assert!(heavy > 0, "some support job must have let a slab go");
+    assert!(worst <= 2, "a wide box waited {worst} calls in a row");
+}
+
+#[test]
+fn a_falling_walls_queued_box_is_answered_within_half_a_second() {
+    let mut b = Bodies::new();
+    // Two blasts' boxes ahead of it, as many as it queues behind.
+    for k in 1..=2 {
+        let x = X + 400 * k;
+        b.release_box_below([x, city::ground(x, Z) + 14, Z], 16, SETTLE, 48, usize::MAX);
+    }
+    let gy = slab_on_a_pillar(&mut b, X);
+    b.release_box_below([X, gy + 44, Z], 6, [48, 96, 48], 48, 4);
+    assert_eq!(b.support_jobs.len(), 3, "the falling wall's box must queue behind the blasts'");
+    let low = b.support_jobs[2].low();
+    let mut calls = 0;
+    while b.support_jobs.iter().any(|j| j.low() == low) {
+        b.advance(1.0 / 60.0);
+        calls += 1;
+        assert!(calls <= 30, "a falling wall's box must be answered within 30 calls (half a second)");
+    }
+    eprintln!("falling wall's box answered after {calls} calls");
+}
+
+#[test]
+fn heavy_releases_hold_a_wide_box_back_two_calls_at_most() {
+    let mut b = Bodies::new();
+    let gy = hanging_slab(&mut b);
+    assert!(!b.far_held(), "nothing waiting, nothing held");
+    b.ask_far([X, gy + 15, Z], 12);
+    b.far[0].wait = 0.0;
+    // However many support jobs let a building go, call after call, the third call works the wide box.
+    assert!(b.far_held() && b.far_held() && !b.far_held());
+    b.far_slice(1, true);
+    assert!(b.far_held(), "working it starts the count again");
 }

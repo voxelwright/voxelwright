@@ -2074,6 +2074,8 @@ struct Far {
     repair_rounds: u8,
     found: Option<Found>,
     solved: Option<Solved>,
+    /// How many calls in a row it was held back for a support job letting a building's worth go (#1924).
+    held: u8,
 }
 
 impl Far {
@@ -2093,6 +2095,7 @@ impl Far {
             repair_rounds: 0,
             found: None,
             solved: None,
+            held: 0,
         }
     }
 }
@@ -3096,7 +3099,13 @@ impl Bodies {
                             + fd.part.cells.capacity() * std::mem::size_of::<Kind>()
                             + fd.keys.capacity() * 12
                     });
-                    gathering + found + (f.impacts.capacity() + f.inherited.capacity()) * std::mem::size_of::<([i32; 3], i32)>()
+                    let solved = f.solved.as_ref().map_or(0, |sv| {
+                        sv.pieces.capacity() * std::mem::size_of::<support::Loose>()
+                            + sv.pieces.iter().map(|p| p.runs.capacity() * std::mem::size_of::<Run>()).sum::<usize>()
+                            + sv.dust.capacity() * std::mem::size_of::<Run>()
+                            + sv.waves.capacity() * 12
+                    });
+                    gathering + found + solved + (f.impacts.capacity() + f.inherited.capacity()) * std::mem::size_of::<([i32; 3], i32)>()
                 })
                 .sum::<usize>();
         let tall_far: usize = self.tall_far.capacity() * std::mem::size_of::<TallFar>()

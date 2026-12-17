@@ -103,7 +103,8 @@ impl Bodies {
                     self.defer_display(next);
                     return;
                 }
-                let k = self.far.iter().position(|f| f.display_only).unwrap_or(0);
+                // Nor one decided: it lets go on the next call, and has nothing to recover from.
+                let k = self.far.iter().position(|f| f.display_only).or_else(|| self.far.iter().position(|f| f.solved.is_none())).unwrap_or(0);
                 let removed = self.far.remove(k);
                 self.ground.unpin_box_if(removed.low, WIDE);
                 self.defer_display(removed);
@@ -163,6 +164,17 @@ impl Bodies {
         self.far.iter().position(|f| f.solved.is_some()).or_else(|| self.far.iter().position(|f| f.wait <= 0.0))
     }
 
+    /// Whether the box `far_slice` would work on is to wait this call out behind a support job that let a building's
+    /// worth go in it: not more than `FAR_HELD` calls in a row, whatever the blasts.
+    pub(super) fn far_held(&mut self) -> bool {
+        const FAR_HELD: u8 = 2;
+        let Some(k) = self.next_far() else { return false };
+        let f = &mut self.far[k];
+        if f.held >= FAR_HELD { return false; }
+        f.held += 1;
+        true
+    }
+
     /// Whether that box is to be decided, or let go: either is a call's work.
     pub(super) fn far_is_gathered(&self) -> bool {
         self.next_far().map(|k| &self.far[k]).is_some_and(|f| {
@@ -183,6 +195,7 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("far: gather and ask");
         let next = self.next_far();
+        if let Some(k) = next { self.far[k].held = 0; }
         // One decided has dropped its region already and waits for nothing: it goes on the next call.
         if let Some(k) = next.filter(|&k| self.far[k].solved.is_some()) {
             return if release { self.let_go_far(k) } else { 0 };
