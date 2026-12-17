@@ -110,4 +110,9 @@ a = wall()
 put(a, (5, 5, 25, 12), 'door')
 got = answer(a, window((8, 8, 22, 15)))
 assert (got['kind'] == a['kind']).all()
+# metalwork, a shutter and an awning are the cells' own too
+for k in ('metalwork', 'shutter', 'awning'):
+    a = wall()
+    put(a, (8, 3, 10, 14), k)
+    assert (answer(a, window((5, 5, 15, 12)))['kind'][8:10, 3:14] == K[k]).all(), k
 print('ok')
