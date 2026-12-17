@@ -104,7 +104,12 @@ def described(front, bare=False):
     path = world.ROOT / f"ground/{front['id']}.json"
     if path.exists() and not bare:
         read = json.loads(path.read_text())
-        spec['marks'] = [m for m in spec['marks'] if m['mass'] != 0] + read['marks']
+        # A straight wall can run all the way to the roof. The shop reading
+        # supersedes the low windows, even when there is no separate mass upstairs.
+        shop = read['marks']
+        head = max((m['y'][1] for m in shop if m['kind'] != 'paint'), default=-np.inf)
+        spec['marks'] = [m for m in spec['marks'] if m['mass'] != 0
+                         or (m['kind'] == 'window' and m['y'][0] >= head)] + shop
         spec['colours'] |= read.get('colours', {})
         own += '+ground'
     # solid.py closes the undersides itself

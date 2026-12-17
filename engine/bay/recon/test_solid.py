@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 from scipy.ndimage import label
 
+import build
 import cells
 from solid import solid
 
@@ -17,6 +18,56 @@ OUTLINE = [[0, 0], [100, 0], [100, -100], [0, -100]]
 
 
 class Solid(unittest.TestCase):
+    def test_glazed_shop_and_recessed_door_under_a_tall_wall(self):
+        spec = dict(SPEC, origin=[0, 12], colours=dict(SPEC['colours'], sash=[10, 3], handle=[13, 5]),
+                    masses=[{'y': [0, 16], 'front': [[0, -14], [0, -12], [10, -12], [10, -14]]}],
+                    marks=[
+                        dict(mass=0, face=1, kind='window', a=[.5, 6], y=[.5, 3], sash='sash', mullions=[.5]),
+                        dict(mass=0, face=1, kind='door', a=[7, 8], entry=[6.5, 8.5], y=[.2, 2.4],
+                             deep=.6, handle='bar', handle_source='guessed'),
+                    ])
+        data = solid(spec, OUTLINE, 16., [4., 7., 10., 13.])
+        coord, kinds = cells.unpack(data['runs'])
+        made = dict(zip(map(tuple, coord.tolist()), kinds.tolist()))
+        seen, paint, _ = build.build(spec)
+        for at, k in zip(map(tuple, seen.tolist()), paint.tolist()):
+            if k:
+                self.assertEqual(made[at] >> 8, k >> 8)
+                if k & 15 == 11:
+                    self.assertEqual(made[at], k)
+        self.assertEqual(made[32, 16, -3] & 15, 12)  # behind the mullion
+        self.assertEqual(made[20, 29, -3] & 15, 12)  # lintel
+        self.assertEqual(made[75, 24, -3] & 15, 12)
+        self.assertEqual(made[75, 12, -6] & 15, 12)  # metal handle
+        self.assertEqual(made[67, 15, -2] & 15, 12)  # behind the flared mouth
+        self.assertEqual(made[67, 15, -3], 0)       # the jamb stays one sheet deep
+        self.assertIn([75, -1, 2, 24], data['doorways'])
+        self.assertIn([75, -10, 2, 24], data['doorways'])
+        self.assertNotIn([67, -2, 2, 24], data['doorways'])
+        framed, _, sources = build.build(spec, framed=True)
+        provenance = dict(zip(map(tuple, framed.tolist()), sources.tolist()))
+        for at in [(32, 16, -3), (20, 29, -3), (67, 15, -2), (75, 12, -6)]:
+            self.assertEqual(provenance[at], build.SOURCES['guessed'])
+        for (x, y, z), k in made.items():
+            if 70 <= x < 80 and 2 <= y < 24 and z != -7 and not (z == -6 and y in (12, 13)):
+                self.assertEqual(k, 0, (x, y, z))
+        self.assertTrue(any(a <= 30 < b and z == -24 and k & 15 == 12
+                            for a, b, _, _, z, k in data['guessed']))
+
+    def test_a_cut_through_a_window_also_clears_its_posts(self):
+        cut = dict(mass=0, face=1, a=[1.8, 2.5], y=[4., 5.], kind='cut', deep=.5)
+        spec = dict(SPEC, marks=SPEC['marks'] + [cut])
+        coord, kinds, _ = build.build(spec, framed=True)
+        made = dict(zip(map(tuple, coord.tolist()), kinds.tolist()))
+        self.assertEqual(made[20, 45, -3], 0)
+        self.assertEqual(made[39, 45, -3] & 15, 12)
+
+    def test_return_trim_stops_at_the_next_front(self):
+        mark = dict(mass=0, face=2, a=[0, 2], y=[5., 5.2], kind='band', out=.5, colour='wall')
+        data = solid(dict(SPEC, marks=[mark]), OUTLINE, 7., [3.5])
+        coord, kinds = cells.unpack(data['runs'])
+        self.assertTrue(np.all(coord[kinds != 0, 0] < 104))
+
     def test_storeys_stay_enclosed_after_trimming_a_return(self):
         data = solid(SPEC, OUTLINE, 7., [3.5])
         self.assertEqual(data['levels'], [0, 35, 70])

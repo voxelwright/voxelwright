@@ -57,9 +57,12 @@ class Front:
         # the thickness at which a slanted sheet has no gap between face neighbours
         self.sheet = (.1 * abs(t).sum(1))[self.face]
         self.along = self.start[self.face] + self.a
+        s = (c[keep] - origin) @ along
+        ends = [p[0] for p in points]
+        self.between_ends = (s >= min(ends)) & (s < max(ends))
 
 
-def door(mark, f, ys, put, colour, why):
+def door(mark, f, ys, put, colour, why, brace=None, wall_top=None, doorways=None):
     """An entry cut back to the leaf and closed on every side but the street's, so no cell of it opens on the void.
 
     `a` and `y` bound the leaf with its frame, `deep` is how far its face stands behind the wall's. `entry` [a0, a1] is the
@@ -96,6 +99,17 @@ def door(mark, f, ys, put, colour, why):
     put(cells_of((along >= m0) & (along < m1) & (d >= 0) & (d < REACH)), range(y0, top), 0, why)      # nothing proud of the wall stands in the way
     leaf = q & (d >= -deep - sheet) & (d < -deep)
     put(cells_of(q & (d < -deep - sheet)), range(y0, head), 0, why)
+    if doorways is not None:
+        # Reserve the path on both sides of the leaf, including the threshold.
+        path = (along >= a0) & (along < a1) & (d < REACH)
+        doorways.extend([x, z, y0, y1] for x, z in cells_of(path))
+    if brace:
+        # A post one sheet back from the mouth, within a jamb's thickness
+        # of each splayed side. Keep the whole width of the leaf clear.
+        posts = ((along >= m0) & (along < lo + .15)) | ((along < m1) & (along >= hi - .15))
+        brace(cells_of(posts & ~q & (d < -sheet) & (d >= -min(deep, 2 * sheet))), range(y0, top))
+        # Carry the back of the entry up to the next floor.
+        brace(cells_of(leaf), range(top, wall_top))
     put(cells_of(leaf), [y0 - 1], paint['floor'], why)
     put(cells_of(leaf), range(y0, top), paint['frame'], why)
     kind, glass = mark.get('fill', 'glass'), colour[mark.get('glass', 'glass')] if mark.get('fill', 'glass') != 'solid' else None
@@ -121,6 +135,7 @@ def door(mark, f, ys, put, colour, why):
         put(body[~((at < a0 + .1) | (at >= a1 - .1))].tolist(), range(max(int(round(over[0] * 10)), y1), head - 1), colour[mark.get('glass', 'glass')], why)
     if mark.get('handle'):
         # a cell that stands on the leaf: in front of it where the entry leaves room, in its face where it does not
+        why = SOURCES.get(mark.get('handle_source'), why)
         reach = leaf if deep < .1 else q & (d >= -deep) & (d < -deep + .1)
         h, where = along[reach], np.array(cells_of(reach)).reshape(-1, 2)
         hand, lift = mark['handle'], y0 + 10
@@ -133,7 +148,7 @@ def door(mark, f, ys, put, colour, why):
                     put(where[abs(h - s) <= max(.05, abs(h - s).min() + 1e-6)].tolist(), [lift, lift + 1], colour[mark.get('metal', 'handle')], why)
 
 
-def build(spec):
+def build(spec, *, framed=False, doorways=None):
     """Cells, their kinds, and the source of each."""
     colour = {k: v[0] | v[1] << 8 for k, v in spec['colours'].items()}
     world, source = {}, {}
@@ -143,6 +158,20 @@ def build(spec):
             for y in ys:
                 world[x, y, z] = kind
                 source[x, y, z] = why
+
+    # A window clears two metres back and can cross another face's frame
+    # at a bay. Fit its backing last. A later door or cut still wins.
+    backing = set()
+
+    def brace(columns, ys):
+        for x, z in columns:
+            for y in ys:
+                backing.add((x, y, z))
+
+    def opening(columns, ys, kind, why):
+        put(columns, ys, kind, why)
+        if framed and not kind and backing:
+            backing.difference_update((x, y, z) for x, z in columns for y in ys)
 
     fronts = []
     for n, m in enumerate(spec['masses']):
@@ -166,11 +195,15 @@ def build(spec):
         why, kind = SOURCES[mark.get('source', 'seen')], mark['kind']
         pick = lambda lo, hi: f.xz[on & (f.d >= lo) & (f.d < hi)].tolist()
         if kind == 'band':
+            if framed:
+                # Extruding a band on a return can put it across the next
+                # frontage. Mitre it at the ends of this mass.
+                on &= f.between_ends
             put(pick(0, mark['out']), ys, colour[mark['colour']], why)
         elif kind == 'paint':
             put(pick(-f.sheet, 0), ys, colour[mark['colour']], why)
         elif kind == 'cut':
-            put(pick(-mark.get('deep', .4), REACH), ys, 0, why)
+            opening(pick(-mark.get('deep', .4), REACH), ys, 0, why)
         elif kind == 'fill':
             put(pick(-mark['deep'], 0), ys, colour[mark['colour']], why)
         elif kind == 'window':
@@ -179,19 +212,34 @@ def build(spec):
             put(pick(-deep - sheet, -deep), ys, colour[mark.get('glass', 'glass')], why)
             if mark.get('behind'):
                 put(pick(-deep - .2 - sheet, -deep - .2), ys, colour[mark['behind']], why)
+            bars = [a0 + (a1 - a0) * v for v in mark.get('mullions', [])]
+            if framed and ys:
+                # Posts behind the jambs and mullions meet a beam behind the top rail.
+                back = on & (f.d < -deep - sheet) & (f.d >= -deep - sheet - .16)
+                posts = (along < a0 + .15) | (along >= a1 - .15)
+                for bar in bars:
+                    posts |= abs(along - bar) < .08
+                brace(f.xz[back & posts].tolist(), ys)
+                brace(f.xz[back & ~posts].tolist(), [ys[-1]])
             if mark.get('sash'):
                 frame = pick(-deep - sheet, -deep)
                 a_of = dict(zip(map(tuple, f.xz.tolist()), along.tolist()))
-                bars = [a0 + (a1 - a0) * v for v in mark.get('mullions', [])]
                 rails = {ys[0], ys[-1]} | {ys[0] + int(round((len(ys) - 1) * v)) for v in mark.get('rails', [])}
                 for x, z in frame:
                     a = a_of[x, z]
                     upright = a < a0 + .1 or a >= a1 - .1 or any(abs(a - b) <= .05 for b in bars)
                     put([(x, z)], ys if upright else rails, colour[mark['sash']], why)
         elif kind == 'door':
-            door(mark, f, ys, put, colour, why)
+            wall_top = int(cells.index(spec['masses'][mark['mass']]['y'][1]))
+            door(mark, f, ys, opening, colour, why, brace if framed else None, wall_top, doorways)
         else:
             raise ValueError(f'unknown mark {kind}')
+    for x, z, bottom, top in doorways or ():
+        backing.difference_update((x, y, z) for y in range(bottom, top))
+    for cell in backing:
+        if not world.get(cell):
+            world[cell] = 12 | 7 << 8
+            source[cell] = SOURCES['guessed']
     c = np.array(list(world), np.int32)
     return c, np.array(list(world.values()), np.int32), np.array(list(source.values()), np.uint8)
 

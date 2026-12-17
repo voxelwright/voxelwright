@@ -44,7 +44,13 @@ def solid(spec, outline, roof, floors):
     # Leave backing for deep recesses, sashes and blinds. The mark indices
     # refer to the original order, even if a parser emits upper masses first.
     backed = [dict(m, thick=max(.5, m.get('thick', .3))) for m in spec['masses']]
-    front, kinds, sources = build.build({**spec, 'masses': backed})
+    # The ground-floor reader uses material 13 (foliage) for door hardware.
+    # It cannot join a leaf of wood or glass. Keep the measured tint.
+    colours = dict(spec['colours'])
+    if 'handle' in colours and colours['handle'][0] == 13:
+        colours['handle'] = [12, colours['handle'][1]]
+    doorways = []
+    front, kinds, sources = build.build({**spec, 'masses': backed, 'colours': colours}, framed=True, doorways=doorways)
     masses = sorted(spec['masses'], key=lambda m: m['y'][0])
     # Reinforced sill and lintel courses carry projecting bays across openings.
     courses = set()
@@ -52,8 +58,11 @@ def solid(spec, outline, roof, floors):
         start = int(cells.index(m['y'][0]))
         courses.update(range(start, start + 3))
     for mark in spec['marks']:
-        if mark['kind'] == 'window':
+        if mark['kind'] in ('window', 'door'):
             a, b = [round(v * 10) for v in mark['y']]
+            if mark['kind'] == 'door':
+                transom = mark.get('transom') or mark['y']
+                b = max(b, round(mark.get('head', 0) * 10), round(transom[1] * 10))
             courses.update((a - 1, b, b + 1))
     band = np.isin(front[:, 1], list(courses)) & np.isin(kinds & 15, [9, 10])
     kinds[band] = (kinds[band] & ~15) | 12
@@ -84,6 +93,8 @@ def solid(spec, outline, roof, floors):
     starts = [int(cells.index(m['y'][0])) for m in masses] + [top]
     if min(np.diff(starts)) <= 0:
         raise ValueError('need one frontage per height interval below the roof')
+    # Survey coordinates can start well out in the street.
+    face = max(p[1] for p in masses[0]['front'])
     boundary = sh.contains_xy(plan, s, d) & ~sh.contains_xy(plan.buffer(-.3), s, d)
     for m, y0, y1 in zip(masses, starts, starts[1:]):
         shell = close(plan, m['front'])
@@ -114,13 +125,13 @@ def solid(spec, outline, roof, floors):
             add(inside, top - 1, top, 14 | 8 << 8)
 
         if y0 == base:
-            add(inner & (abs(d + 2.4) < .16) & (abs((s + 1.5) % 3 - 1.5) < .16), base, y1, 12 | 7 << 8)
+            add(inner & (abs(d - face + 2.4) < .16) & (abs((s + 1.5) % 3 - 1.5) < .16), base, y1, 12 | 7 << 8)
         else:
-            add(inside & (d > -3.5), y0, y0 + 3, 12 | 7 << 8)
+            add(inside & (d > face - 3.5), y0, y0 + 3, 12 | 7 << 8)
 
     # The measured front wins, including its cuts through the guessed shell.
     return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
-                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls,
+                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls, doorways=doorways,
                 runs=cells.runs(front, kinds).ravel().tolist(),
                 frontSources=np.bincount(sources).tolist(), levels=levels)
 
