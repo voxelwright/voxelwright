@@ -73,6 +73,8 @@ impl Bodies {
 
     /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
     pub fn advance(&mut self, dt: f32) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("advance, the rest");
         stats::begin();
         if !dt.is_finite() || dt < 0.0 {
             self.last_dt = 0.0;
@@ -601,6 +603,8 @@ impl Bodies {
     /// put down square, cell for cell, provided snapping does not push it into solid ground or cost a stiff body its
     /// support; one lying askew is cut along the world's cells, which changes how many it is.
     pub(super) fn rest(&mut self, mut body: Body) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("rest");
         stats::tally(|t| t.rested += 1);
         let is_sbv = body.is_sbv_tracked();
         // What passes leaves nothing where it stops but a little dust.

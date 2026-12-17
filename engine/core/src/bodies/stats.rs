@@ -126,3 +126,68 @@ pub(crate) fn sector_builds() -> u32 {
 pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
+
+/// A clock for the native checks: how long each stage of the solver's work took, each stage without the stages inside it
+/// (a sector built for a support box is the sector's time, not the box's). Wasm has no clock, so it is not in the build.
+#[cfg(test)]
+pub(crate) mod stages {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    /// A stage, the one it was inside, and milliseconds.
+    pub(crate) type Spent = (&'static str, &'static str, f64);
+
+    #[derive(Default)]
+    struct Clock {
+        open: Vec<(&'static str, Instant)>,
+        spent: Vec<Spent>,
+    }
+
+    impl Clock {
+        fn charge(&mut self, now: Instant) {
+            let outer = self.open.iter().rev().nth(1).map_or("", |o| o.0);
+            if let Some((name, from)) = self.open.last_mut() {
+                let ms = now.duration_since(*from).as_secs_f64() * 1e3;
+                *from = now;
+                match self.spent.iter_mut().find(|s| s.0 == *name && s.1 == outer) {
+                    Some(s) => s.2 += ms,
+                    None => self.spent.push((name, outer, ms)),
+                }
+            }
+        }
+    }
+
+    thread_local! { static CLOCK: RefCell<Clock> = RefCell::default(); }
+
+    /// Open until it is dropped.
+    pub(crate) struct Stage;
+
+    pub(crate) fn stage(name: &'static str) -> Stage {
+        CLOCK.with_borrow_mut(|c| {
+            let now = Instant::now();
+            c.charge(now);
+            c.open.push((name, now));
+        });
+        Stage
+    }
+
+    impl Drop for Stage {
+        fn drop(&mut self) {
+            CLOCK.with_borrow_mut(|c| {
+                let now = Instant::now();
+                c.charge(now);
+                c.open.pop();
+                if let Some(outer) = c.open.last_mut() {
+                    outer.1 = now;
+                }
+            });
+        }
+    }
+
+    /// What each stage has taken (ms) since this was last asked, the longest first.
+    pub(crate) fn take() -> Vec<Spent> {
+        let mut spent = CLOCK.with_borrow_mut(|c| std::mem::take(&mut c.spent));
+        spent.sort_by(|a, b| b.2.total_cmp(&a.2));
+        spent
+    }
+}

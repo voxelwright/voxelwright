@@ -972,6 +972,8 @@ impl Bodies {
 
     /// Moves the fire on by `dt` seconds, in whole turns. Tells the page where it burns.
     pub(crate) fn burn(&mut self, dt: f32) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("fire");
         if !self.fire.settled.is_empty() {
             let mut settled = std::mem::take(&mut self.fire.settled);
             if settled.len() > 1 {

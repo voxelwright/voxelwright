@@ -12,6 +12,8 @@ impl Bodies {
         joint_bodies: &mut Vec<crate::joints::SolverBody>,
         timer: &mut StepTimer,
     ) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("contacts");
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
         let thermal_plumes = if self.fire.burning() > 0 {
             self.fire.thermal_plumes()

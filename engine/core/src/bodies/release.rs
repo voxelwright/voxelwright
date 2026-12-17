@@ -543,6 +543,8 @@ impl Bodies {
     }
 
     pub(super) fn release_box_below_sync_tagged(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize, crush_tag: u32) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("support at once");
         // Phone tier: cap every support-analysis box by volume (<= 80*112*80 = 716_800 cells) so tall, narrow
         // tree boxes keep full height up to 36 m while mover SupportScratch never blows Wasm memory (#255, #930).
         let size = if self.tier == Tier::Phone {
@@ -676,6 +678,8 @@ impl Bodies {
         finish_column: bool,
         avoid_evict: bool,
     ) -> (bool, bool, usize) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("support job: gather");
         let sbox = job.sector_box();
         let mut last_col: Option<(i32, i32, (i32, i32))> = None;
         let mut total_cold = 0usize;
@@ -735,6 +739,8 @@ impl Bodies {
     /// dropping cleared cells while preserving solid cells with their current live kind, #259, #332)
     /// and hands the pieces to `take()`.
     pub(super) fn take_finished_support_job(&mut self, job: support::SupportJob) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("support job: recheck");
         let display_only = job.display_only;
         let shove = job.shove();
         let max_bodies = job.max_bodies();
@@ -1164,6 +1170,8 @@ impl Bodies {
     }
 
     fn take_release(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize, source: ReleaseSource) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("bodies from pieces");
         if let Some(p) = pieces.first() {
             self.aim(p.low);
         }

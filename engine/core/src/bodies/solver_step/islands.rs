@@ -11,6 +11,8 @@ impl Bodies {
         sc: &mut StepScratch,
         joint_bodies: &mut Vec<crate::joints::SolverBody>,
     ) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("solver");
         let joint_cfg = crate::joints::SolverConfig::default();
         let has_joints = self.joints.active_count() > 0;
         // Pre-solve contact metadata (approach speed, restitution, friction, effective mass).

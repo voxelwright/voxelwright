@@ -152,6 +152,8 @@ impl Bodies {
     /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
     /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
     pub(super) fn far(&mut self, mut most: usize) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("far: gather and ask");
         // On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
         // dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
         if self.tier == Tier::Phone && !self.support_jobs.is_empty() {
@@ -757,6 +759,8 @@ impl Bodies {
     /// in bounded vertical waves, spawns tumbling facade chunks + billowing dust, and schedules the next upward
     /// wave until the whole tower reaches the ground.
     pub(super) fn tall_far_step(&mut self, mut budget_fills: usize) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("tall far");
         if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
             return 0;
         }
