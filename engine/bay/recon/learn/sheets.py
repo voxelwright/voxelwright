@@ -93,10 +93,17 @@ def beside(on):
     return np.any([p[1 + i:p.shape[0] - 1 + i, 1 + j:p.shape[1] - 1 + j] for i in (-1, 0, 1) for j in (-1, 0, 1)], axis=0)
 
 
-def tidy(kind):
+def oklab(rgb):
+    """Linear RGB as OKLab, where a distance means about the same to the eye everywhere: .02 is just seen side by side."""
+    lms = np.asarray(rgb, float) @ np.array([[.4122214708, .5363325363, .0514459929], [.2119034982, .6806995451, .1073969566], [.0883024619, .2817188376, .6299787005]]).T
+    return np.cbrt(lms) @ np.array([[.2104542553, .7936177850, -.0040720468], [1.9779984951, -2.4285922050, .4505937099], [.0259040371, .7827717662, -.8086757660]]).T
+
+
+def tidy(kind, colour=None):
     """What a person sees at once and `agree` forgives, measured without knowing the truth. `holes`: square metres said to be
     `not the building` with building above and below in the same column. `corners`: how many times the outline of the
-    glass turns, for each four that a plain pane needs."""
+    glass turns, for each four that a plain pane needs. With `colour`, `speckle`: of all pairs of neighbouring cells of one
+    kind, the share whose colours can be told apart. A part painted in one colour has none inside it."""
     off = kind == KINDS.index('not the building')
     on = ~off & (kind > 0)
     holes = off & np.logical_or.accumulate(on, 0) & np.logical_or.accumulate(on[::-1], 0)[::-1]
@@ -104,7 +111,67 @@ def tidy(kind):
     import cv2
     panes = cv2.connectedComponents(g, connectivity=4)[0] - 1
     four = g[1:, 1:] + g[1:, :-1] + g[:-1, 1:] + g[:-1, :-1]
-    return {'holes': round(float(holes.sum()) / 100, 2), 'corners': round(float((four % 2).sum()) / 4 / panes, 2) if panes else None}
+    got = {'holes': round(float(holes.sum()) / 100, 2), 'corners': round(float((four % 2).sum()) / 4 / panes, 2) if panes else None}
+    if colour is not None:
+        lab, differ, pairs = oklab(colour), 0, 0
+        for a, b in ((np.s_[1:], np.s_[:-1]), (np.s_[:, 1:], np.s_[:, :-1])):
+            same = (kind[a] == kind[b]) & on[a]
+            differ += (np.linalg.norm(lab[a] - lab[b], axis=-1) > .02)[same].sum()
+            pairs += same.sum()
+        got['speckle'] = round(float(differ / max(pairs, 1)), 3)
+    return got
+
+
+def lines(s):
+    """Where a person sees a line between two cells, one above the other and side by side: another kind, another depth, or
+    plainly another colour."""
+    lab, off, got = oklab(s['colour']), np.isin(s['kind'], (0, KINDS.index('not the building'))), []
+    for a, b in ((np.s_[:-1], np.s_[1:]), (np.s_[:, :-1], np.s_[:, 1:])):
+        differ = (s['out'][a] != s['out'][b]) | (np.linalg.norm(lab[a] - lab[b], axis=-1) > .05)
+        got.append((s['kind'][a] != s['kind'][b]) | differ & ~(off[a] & off[b]))
+    return got
+
+
+def drawn(mine, truth):
+    """How well the lines of an answer are the lines of the truth, where it is known: F1. A line may lie one cell off, but not
+    run the other way: the steps of a ragged edge, blotches and speckle are lines that are not there, a lost divider is one
+    that is missing."""
+    known, hit, all_ = truth['sure'] > 0, np.zeros(2), np.zeros(2)
+    for axis, m, t in zip((0, 1), lines(mine), lines(truth)):
+        on = known[:-1] & known[1:] if axis == 0 else known[:, :-1] & known[:, 1:]
+        for i, (x, y) in enumerate(((m, t), (t, m))):
+            y = np.pad(y, 1)
+            near = y[1:-1, 1:-1] | (y[:-2, 1:-1] | y[2:, 1:-1] if axis == 0 else y[1:-1, :-2] | y[1:-1, 2:])
+            hit[i] += (x & on & near).sum()
+            all_[i] += (x & on).sum()
+    right, whole = hit / np.maximum(all_, 1)
+    return round(float(2 * right * whole / max(right + whole, 1e-9)), 3)
+
+
+def parts(mine, truth):
+    """What is lost of a wall's parts, counted: `agree` weighs cells, and a divider or a sign is a few of them. A part is the
+    touching cells of one kind that are known. `panes`: the panes of the truth, how many of them are `missed` (less than half glass in the
+    answer) and how many dividers are `joined` over, so that two panes became one. `signs` and `ways` (doors and openings):
+    how many, and how many are lost (less than half of it has that kind in it or next to it). `false`: parts of the answer,
+    walls aside, of which less than half lies in or next to the same kind."""
+    import cv2
+    on = truth['sure'] > 0
+    a, b = (np.where(on, s['kind'], 0).astype(np.uint8) for s in (mine, truth))
+
+    def pieces(k, name):
+        n, of = cv2.connectedComponents((k == KINDS.index(name)).astype(np.uint8), connectivity=4)
+        return [np.nonzero(of == i) for i in range(1, n)], of
+
+    panes, of = pieces(b, 'glass')[0], pieces(a, 'glass')[1]
+    home = [np.bincount(of[p]) for p in panes]
+    found = [int(h[1:].argmax()) + 1 for h in home if 2 * h[1:].sum() >= h.sum()]
+    got = {'panes': len(panes), 'missed': len(panes) - len(found), 'joined': len(found) - len(set(found))}
+    near = {n: beside(a == KINDS.index(n)) for n in ('sign', 'door', 'opening')}
+    for name, held in (('signs', ('sign',)), ('ways', ('door', 'opening'))):
+        lost = [near[n][p].mean() < .5 for n in held for p in pieces(b, n)[0]]
+        got |= {name: len(lost), f'{name} lost': int(sum(lost))}
+    got['false'] = sum(int(beside(b == KINDS.index(n))[p].mean() < .5) for n in KINDS[2:-1] for p in pieces(a, n)[0] if len(p[0]) > 1)
+    return got
 
 
 def agree(mine, truth, shown=True):
