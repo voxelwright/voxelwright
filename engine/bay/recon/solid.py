@@ -32,6 +32,20 @@ def close(plan, front):
     return rear.union(collar)
 
 
+def clear_columns(xyz, kinds, base):
+    """Keep continuous ground-level air cuts clear of the baker's supports."""
+    y = xyz[:, 1]
+    air = xyz[(kinds == 0) & (y >= base) & (y < base + 32)]
+    if not len(air):
+        return []
+    x, y, z = air.T
+    x, y, z = air[np.lexsort((y, z, x))].T
+    start = np.r_[0, 1 + np.flatnonzero((np.diff(x) != 0) | (np.diff(z) != 0) | (np.diff(y) != 1))]
+    end = np.r_[start[1:], len(x)]
+    keep = (y[start] == base) & (end - start >= 18)
+    return np.column_stack((x[start], z[start], y[start], y[end - 1] + 1))[keep].tolist()
+
+
 def solid(spec, outline, roof, floors, *, front=None):
     u = np.array(spec['along'], float)
     u /= np.linalg.norm(u)
@@ -50,12 +64,15 @@ def solid(spec, outline, roof, floors, *, front=None):
     if 'handle' in colours and colours['handle'][0] == 13:
         colours['handle'] = [12, colours['handle'][1]]
     doorways, supports = [], []
-    if front is None:
+    supplied = front is not None
+    if not supplied:
         front = build.build({**spec, 'masses': backed, 'colours': colours}, framed=True,
                             doorways=doorways, supports=supports)
     front, kinds, sources = front
     masses = sorted(spec['masses'], key=lambda m: m['y'][0])
     base = cells.index(masses[0]['y'][0]).item()
+    if supplied:
+        doorways = clear_columns(front, kinds, base)
     top = cells.index(roof).item()
     levels = [base, *cells.index(floors).tolist(), top]
     if min(np.diff(levels)) < 24:

@@ -192,6 +192,9 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
         door = np.any((paint & 15) == MATERIAL['door'], axis=0) & (deepest <= -.5)
         ties = (cells.index(s) % 6 < 2) | opening[col] | door[col]
         walk = (len(paint) >= 20) & (paint[-20:] == 0).all(axis=0)
+        # A recessed leaf or transom can interrupt the opening. Keep the
+        # measured approach clear of inferred posts even then.
+        approach = (len(paint) >= 18) & (depth[-18:] <= -.3).all(0) & (opening | door)
         # Stop at the strip ends rather than wrapping around onto the next lot.
         span = between & (f.along > 0) & (f.along < f.start[-1])
         # Wide openings under a bay put its panes out of reach of the
@@ -222,6 +225,10 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
         # as solid, extending the final sample over a partial cell.
         row = min(y1 - y - 1, len(depth) - 1)
         at, face = depth[row, col], paint[row, col]
+        # The sheet rounds its height, the world floors both ends.
+        # Where the foot loses a row, keep the full headroom.
+        if bearing and y - y0 < 18 and row < len(depth) - 18:
+            at = np.where(approach[col], np.minimum(at, depth[-18, col]), at)
         solid = (f.d < at) & (face != 0)
         skin = solid & (f.d >= at - f.sheet)
         # Seal the riser on the proud side of each depth change. The
@@ -262,6 +269,8 @@ def fold(spec, m, answer, plain, framed, *, bearing=False):
         if bearing:
             inside = lining & ~air & ~(skin | turn | bracket) & (y < top)
             post = piers & (face == 0) & (y < top)
+            if y - y0 < 18:
+                post &= ~approach[col]
             air &= ~post  # the inferred pier, like the lining, is a guess
             # The back of a deep glass step and the sill over an opening
             # carry the wall above. Never replace the pane itself.
