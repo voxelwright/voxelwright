@@ -13,7 +13,6 @@ export interface TraceCodeDeps {
   TRIES: number
   THROUGH: string
   PANES: number
-  INLOOP: boolean
 }
 /** Shared WGSL helpers for packing/unpacking cardinal face normals and visibility-buffer metadata. */
 export const VIS_PACK_WGSL = /* wgsl */ `
@@ -478,42 +477,4 @@ fn fineWord(entry: u32, c: vec3i) -> u32 {
   return hit;
 }
 `,
-  BLOCK: /* wgsl */ `
-          if ((kind & 64u) == 0u || width >= 1.0) { break; }
-          let word = leafFineWord(node, lbit);
-          let block = leafFineBlock(word);
-          let fside = select(4, 8, (word >> 31u) != 0u);
-          let ff = f32(fside);
-          let fwords = u32(fside * fside * fside) >> 5u;
-          var sub = clamp(vec3i(floor((q0 + rdS * t - vec3f(cell)) * ff)), vec3i(0), vec3i(fside - 1));
-          var fnext = ((vec3f(cell) + (vec3f(sub) + ahead) / ff) - q0) * k;
-          var ft = t;
-          var fnorm = n;
-          var found = false;
-          var fbit = 0u;
-          for (var j = 0; j < 24; j++) {
-            fbit = u32(sub.x + fside * (sub.z + fside * sub.y));
-            if (((pool[block + (fbit >> 5u)] >> (fbit & 31u)) & 1u) != 0u) { found = true; break; }
-            if (fnext.x <= fnext.y && fnext.x <= fnext.z) {
-              ft = fnext.x; fnext.x += each.x / ff; sub.x += toward.x; fnorm = vec3f(-f32(toward.x), 0.0, 0.0);
-            } else if (fnext.y <= fnext.z) {
-              ft = fnext.y; fnext.y += each.y / ff; sub.y += toward.y; fnorm = vec3f(0.0, -f32(toward.y), 0.0);
-            } else {
-              ft = fnext.z; fnext.z += each.z / ff; sub.z += toward.z; fnorm = vec3f(0.0, 0.0, -f32(toward.z));
-            }
-            if (any(sub < vec3i(0)) || any(sub >= vec3i(fside))) { break; }
-            work++;
-          }
-          if (found) {
-            let one = pool[block + fwords];
-            if ((one & UNIFORM) != 0u) { kind = (one & 0xffffu) | 0x10040u; } else {
-              var fi = countOneBits(pool[block + (fbit >> 5u)] & ((1u << (fbit & 31u)) - 1u));
-              for (var w = 0u; w < (fbit >> 5u); w++) { fi += countOneBits(pool[block + w]); }
-              kind = ((pool[block + fwords + 1u + (fi >> 1u)] >> (16u * (fi & 1u))) & 0xffffu) | 0x10040u;
-            }
-            t = ft;
-            n = fnorm;
-            break;
-          }
-          kind = 0u;`,
 })

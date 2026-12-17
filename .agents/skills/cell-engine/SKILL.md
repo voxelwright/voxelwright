@@ -1889,7 +1889,7 @@ the plain page first every round (as `--bricks` once was) this form read 2% high
 - **In view it is dear, and the price is marches begun again, not steps.** A piano 5 m off with `finesun=0`: rays
   1.11 to 1.12, all 1.08 to 1.09, for 0.3 steps a pixel more. Allowed 2 marches begun again and not 16 it is 1.03; 4,
   1.06 (`&tries=`; past the limit a cell is drawn whole). A hundred phone boxes filling the street, plain page first:
-  rays 1.26, all 1.32. The walk in the leaf's loop (`&walk=loop`, kept) is the other way about: 5% always, the piano
+  rays 1.26, all 1.32. The walk in the leaf's loop (`&walk=loop`, taken out in #1880) is the other way about: 5% always, the piano
   1.07 and 1.05, the hundred phone boxes 0.96 and 1.03. A page that chose between the two shaders by what its world
   holds would have both; not built.
 - **A block is 4 or 8 a side** (`Edit::Fine(rows, 2 | 3)`, edit tags 3 and 4, `fineRows(…, grain)`): the top bit of a

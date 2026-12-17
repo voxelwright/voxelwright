@@ -454,6 +454,10 @@ fn beamMinAt(px: vec2u) -> f32 {
   return min(min(d00, d10), min(d01, d11));
 }
 
+// What the primary ray and the four panes after it may each ask for (the cells of finer cells it is turned away from, and
+// the walk that meets something), and 43 skips of the far model's ground between them.
+const PANES_MOST = 5u;
+override LEGS: u32 = PANES_MOST * (${world.options.bricks ? 'FINE_TRIES' : '0u'} + 1u) + 43u;
 // One loop with one march() in it (#1597, #1880): the primary hit, each cell of finer cells it is turned away from, the
 // far model's ground and up to 4 panes of glass all come back to the same leg. Every call is another whole copy of the
 // walk in the program, and its registers with it: keep it at one.
@@ -496,7 +500,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   var hit2: Hit;
   hit2.t = -1.0;
 
-  for (var leg = 0u; leg < 128u; leg++) {
+  for (var leg = 0u; leg < LEGS; leg++) {
     var hit = march(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true, cameBy);
     if (FAR_MODEL && hit.t >= 0.0 && looks.far.w > 0.0) {
       let past = pastFar(rd, hit.t, 0.002 / g.level[hit.level].scale, (g.flags & 64u) != 0u);
@@ -577,13 +581,14 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
                      10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
       }
-      ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < 4u) {
+      ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < PANES_MOST - 1u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
         if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
         totalThick += max(lv2 - hit2.t, 0.0);
         lastLeave = lv2; tCur = lv2; lvlCur = hit2.level; wideCur = tCur * spreadCur;
         segLvl = lvlCur; cameBy = 0u; tries = 0u; seg++;
+        hit2.t = -1.0;
         continue;
       }
       break;

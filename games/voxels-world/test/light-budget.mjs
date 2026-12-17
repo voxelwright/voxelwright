@@ -214,14 +214,20 @@ const { lampsLit } = await import('../../../engine/page/march/globals.ts')
 const daylight = createLocalLights(device)
 await daylight.initClustered()
 const noonView = { eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.577 }
+// The lamps fade by the clock, so here it is the test's.
+let clock = 1000
+performance.now = () => clock
 /** The lights a frame counts, uniform and clustered: cars 17 m to 170 m ahead with `lamps` (head, brake, reverse, hazard, boost), and what `more` adds. */
 const counted = (dark, quality, lamps, more) => {
   daylight.beginFrame(noonView, 0, 64, 0, quality, dark, 0)
   for (const z of [-170, -600, -1700]) daylight.addVehicle(0, 100, z, 0, 0, -1, 1, 0, 0, 0, 1, 0, 22, 9, 15, ...lamps, z === -170)
   more?.(daylight)
   daylight.finishFrame()
+  clock += 1000 / 60
   return daylight.count + daylight.clusterCount
 }
+/** The same, half a second on. */
+const settled = (...a) => { let v = 0; for (let i = 0; i < 30; i++) v = counted(...a); return v }
 await ok('#1880: by day, brake, reversing and hazard lamps alone count for no light, on every quality', () => {
   for (const quality of ['low', 'medium', 'high']) {
     assert.equal(counted(0, quality, [0, 1, 0, 0, 0]), 0, `braking, ${quality}`)
@@ -232,16 +238,46 @@ await ok('#1880: a light that shows by day still counts, and the lamps of the ca
   const fire = (l) => l.addPoint(0, 104, -300, 3.6, 1.2, 0.2, 28, 6.5, 0.85, 130)
   const signal = (l) => l.addSpot(0, 140, -300, 0, -0.2, 1, 2, 2, 2, 120, 40, 0.4, 0.8, 0, 0, 1, 60)
   for (const quality of ['low', 'medium', 'high']) {
-    const alone = counted(0, quality, [0, 0, 0, 0, 0], fire)
+    settled(0, quality, [0, 0, 0, 0, 0])
+    const alone = settled(0, quality, [0, 0, 0, 0, 0], fire)
     assert.ok(alone >= 2, `a fire by day: ${alone}`)
-    assert.ok(counted(0, quality, [0, 1, 0, 0, 0], fire) > alone, 'a fire, and cars braking by it')
+    assert.ok(settled(0, quality, [0, 1, 0, 0, 0], fire) > alone, 'a fire, and cars braking by it')
+    assert.equal(settled(0, quality, [0, 1, 0, 0, 0]), 0, 'the fire out, the cars still braking')
     assert.ok(counted(0, quality, [0, 0, 0, 0, 0], signal) >= 2, 'a spot by day')
     assert.ok(counted(0, quality, [1, 0, 0, 0, 0]) > 0, 'head lamps by day')
     assert.ok(counted(0, quality, [0, 0, 0, 0, 1]) > 0, 'a boost by day')
   }
 })
 await ok('#1880: from the first of dusk every lamp of a car counts', () => {
-  for (const dark of [0.01, 0.3, 1]) assert.ok(counted(dark, 'low', [0, 1, 0, 0, 0]) > 0, `dark ${dark}`)
+  for (const dark of [0.01, 0.3, 1]) { settled(0, 'low', [0, 1, 0, 0, 0]); assert.ok(settled(dark, 'low', [0, 1, 0, 0, 0]) > 0, `dark ${dark}`) }
+})
+// The red each lamp of the player's car is uploaded with, frame by frame: a lamp may come and go, but not in one frame.
+await ok('#1880: no lamp of a car jumps at dusk, in rain, or when a flash by day begins and ends', () => {
+  const flash = (l) => l.addPoint(0, 100, -300, 0, 0, 9, 60, 6.5, 0.85, 130)
+  const lit = (dark, more) => {
+    daylight.beginFrame(noonView, 0, 64, 0, 'high', dark, 0)
+    daylight.addVehicle(0, 100, -170, 0, 0, -1, 1, 0, 0, 0, 1, 0, 22, 9, 15, 0, 1.35, 1, 1, 0, true)
+    more?.(daylight); daylight.finishFrame(); clock += 1000 / 60
+    if (daylight.count === 0) return 0
+    const f = new Float32Array(last(/^local lights$/).bytes), at = 8 + 128
+    let red = 0
+    for (let i = 0; i < daylight.count; i++) red += f[at + 16 * i + 8]
+    return red
+  }
+  const full = (() => { let r = 0; for (let i = 0; i < 60; i++) r = lit(0.0001); return r })()
+  assert.ok(full > 1, `brake, reversing and hazard lamps at dusk: ${full} of red`)
+  for (const [what, dark, more] of [['the first of dusk or rain', 0.0001], ['a flash', 0, flash]]) {
+    let was = 0
+    for (let i = 0; i < 60; i++) was = lit(0)
+    assert.equal(was, 0, 'none by day')
+    for (let i = 0; i < 120; i++) {
+      const now = i < 60 ? lit(dark, more) : lit(0)
+      assert.ok(Math.abs(now - was) < full * 0.1, `${what}: from ${was.toFixed(3)} to ${now.toFixed(3)} of red in one frame`)
+      if (i === 59) assert.ok(now > full * 0.95, `${what}: they come up`)
+      was = now
+    }
+    assert.equal(was, 0, `${what}: and go again`)
+  }
 })
 await ok('#1880: thin haze and a few clouds light no street lamp, and the lamps come up from there without a step', () => {
   assert.equal(lampsLit(1, 0, 0, 0), 0)

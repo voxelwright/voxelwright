@@ -67,6 +67,8 @@ const HEADER_FLOATS = 8 // grid(4) + info(4)
 const CELLS_U32 = (GRID_DIM * GRID_DIM) * 2 // 64 cells * 2 u32 (64-bit mask each) = 128 u32 = 512 bytes
 const LIGHT_FLOATS = 16 // 4 vec4f = 64 bytes per light
 const LAMP_DROP = 1.5 // cells between the lamp glass and the light below its housing
+/** How long a car's brake, reversing and hazard lamps take to come up or go once the street shows them (#1880). */
+const WASHED_FADE_MS = 300
 // Append a grid of the standing lenses, independent of the budget for
 // direct light pools. The whole uniform still fits within 16 KiB.
 const LAMP_GRID = HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS
@@ -454,9 +456,12 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   // By full day a car's brake, reversing and hazard lamps add a faint blush to the street at most (two cars 9 m ahead
   // with all three lit move 0.7% of the picture by over 16 of 255): the lens glows, the street is the sun's. They used
   // to be counted all the same, and one car braking 170 m off put the whole screen on the night shader (#1880: 7.8 ms on
-  // an integrated GPU). So a frame whose lights are all of these has none. Anything else (a tunnel, a fire, a blast's
-  // flash, a strobe, head lamps) is light by day too, and then these come with it.
-  let frameShows = false
+  // an integrated GPU). So by day they light nothing on their own. Once there is dusk, or anything that lights the
+  // street by day too (a tunnel, a fire, a blast's flash, a strobe, head lamps), they fade in over WASHED_FADE_MS, and
+  // fade out again after it: a switch would be seen on the road behind the player's own car.
+  let washedUp = 0
+  let washedAt = NaN
+  let othersLit = false
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
@@ -614,7 +619,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     focus: number, shadow: number, spec: number,
     score: number, kind: LightKind, washed = false,
   ) => {
-    if (!washed) frameShows = true
+    if (!washed) othersLit = true
+    else if (washedUp === 0) return
+    else { cr *= washedUp; cg *= washedUp; cb *= washedUp }
     if (inUniform) {
       pushUniform(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
     }
@@ -748,7 +755,10 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameTier = TIER[quality]
       frameDark = dark
       frameWet = wet
-      frameShows = dark > 0
+      const now = performance.now(), washedTo = dark > 0 || othersLit ? 1 : 0, step = (now - washedAt) / WASHED_FADE_MS
+      washedUp = step >= 0 ? Math.max(washedUp - step, Math.min(washedUp + step, washedTo)) : washedTo
+      washedAt = now
+      othersLit = false
       headCount = 0
       // Brake, hazard, flame & high-energy lights remain visible in daylight (0.48x), full strength at dusk/night.
       frameDayScale = 0.48 + 0.52 * Math.min(1, dark * 1.4)
@@ -770,7 +780,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       if (ahead < -(range + 40)) return
       const inView = ahead > -30 ? 1.0 : 0.45
       const score = (priority / (1 + dist * 0.008)) * inView
-      frameShows = true
+      othersLit = true
       if (inUniform) {
         pushUniform(px, py, pz, 0, -1, 0, cr, cg, cb, range, dHalf, -2.0, -1.0, 0.0, 0.0, spec, score, kind)
       }
@@ -811,7 +821,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const ndx = dx * inv, ndy = dy * inv, ndz = dz * inv
       const inView = ahead > -40 ? 1.0 : 0.45
       const score = (priority / (1 + dist * 0.008)) * inView
-      frameShows = true
+      othersLit = true
       if (inUniform) {
         pushUniform(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
       }
@@ -1057,7 +1067,6 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       }
     },
     finishFrame() {
-      if (!frameShows) candCount = carCandCount = streetCandCount = extraCandCount = clCandCount = 0
       flushClusterCandidates()
       if (candCount === 0) { clearUniform(); return }
 

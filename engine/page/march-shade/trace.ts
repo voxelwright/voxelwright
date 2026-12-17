@@ -10,7 +10,7 @@ import type { World } from '../world.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
 /** The shade pass's own short marches: the cells near a hit, sun and sky lines, and refinement in finer cells. */
-export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER: string; REFINE: string; BLOCK: string; }, marchedShade: string): string {
+export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER: string; REFINE: string; }, marchedShade: string): string {
   return /* wgsl */ `fn shadeMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
@@ -226,7 +226,7 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
             if (has(leafLo, leafHi, lbit)) {
               if (leafOpaque(info)) { opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break; }
               kind = pagedKind(node, lbit) | 0x10000u;
-              ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
+              break;
             }
             if (side.x <= side.y && side.x <= side.z) {
               t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
@@ -262,7 +262,7 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
   }
   return hit;
 }
-${world.options.bricks ? fine.FINER + (deps.INLOOP ? '' : fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'shadeMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)')) : ''}
+${world.options.bricks ? fine.FINER + fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'shadeMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)') : ''}
 fn shadeTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   ${marchedShade}
   if (rd.y >= 0.0 || ro.y <= g.sea) { return hit; }

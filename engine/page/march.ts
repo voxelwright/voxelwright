@@ -9,7 +9,7 @@ import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air,
 import { MarchState } from './march/state.ts'
 import { DEVICE, BUDGET, BUDGETS } from './bay.ts'
 import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.ts'
-import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
+import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
@@ -83,10 +83,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.upperWindowEnabled = options?.upperWindow ?? true
   st.layeredAsphaltEnabled = options?.layeredAsphalt ?? !isPhone
 
-  st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, INLOOP }
+  st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
   st.reflDeps = {
     GLOBALS, LIGHT: lightWgsl(st.canF16), GLASS, AIR, NOISE, LANDMARK_LIGHT, sunlitText,
-    PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, INLOOP,
+    PANE_LIGHT, LIT_LETTERS, EDITS, TRIES,
   }
 
   st.deferNonCritical = Boolean(options?.deferNonCritical)
@@ -106,16 +106,16 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   createLayouts(st)
 
   st.visExtraConstants = {
-    ...(TRIES !== 16 && st.world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
+    ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
     ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
     ...(PANES !== 2 ? { GLASS_PANES: PANES } : {}),
   }
   st.shadeExtraConstants = {
-    ...(TRIES !== 16 && st.world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
+    ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
     ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
   }
   st.reflExtraConstants = {
-    ...(TRIES !== 16 && st.world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
+    ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
   }
 
   st.gtaoMax = [

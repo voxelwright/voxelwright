@@ -205,6 +205,7 @@ fn pastFar(rd: vec3f, met: f32, eps: f32, plain: bool) -> f32 {
   var t = met;
   let inv = 1.0 / rd;
   for (var i = 0u; i < 256u; i++) {
+    work++;
     let p = g.eye + rd * (t + 0.25 * eps);
     let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
     let reach = select(baseReach, ditherReach(baseReach, visPx, handoverJit), !plain && (g.flags & 256u) == 0u && ditherOn);
