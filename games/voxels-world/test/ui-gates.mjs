@@ -92,17 +92,20 @@ function topLevelRules(html) {
 
 check('a held touch key cannot select HUD text or open the callout; typing fields stay selectable (#1924)', () => {
   const rules = topLevelRules(indexHtml)
-  const locks = (body) => /(?<![-\w])user-select\s*:\s*none/.test(body) && /-webkit-user-select\s*:\s*none/.test(body) && /-webkit-touch-callout\s*:\s*none/.test(body)
-  const locked = new Set(rules.filter((r) => locks(r.body)).flatMap((r) => r.selectors))
+  const selectorsWith = (test) => new Set(rules.filter((r) => test(r.body)).flatMap((r) => r.selectors))
+  const locked = selectorsWith((body) => /(?<![-\w])user-select\s*:\s*none/.test(body) && /-webkit-user-select\s*:\s*none/.test(body))
   // Every HUD panel, the speedometer among them, is in #over; the rest of these stand outside it.
-  for (const root of ['canvas', '#over', '[data-panel="drive-hud"]', '#hud', '#aim', '#where', '#realm', '#minimap', '#lobby-tag', '#recovery-prompt', '#drive-controls', '.vw-enter-key', '.vw-enter-hint']) {
-    assert.ok(locked.has(root), `${root} needs user-select: none, -webkit-user-select: none and -webkit-touch-callout: none`)
+  for (const root of ['canvas', '#over', '[data-panel="drive-hud"]', '#hud', '#aim', '#where', '#realm', '#minimap', '#hood-toast', '#lobby-tag', '#recovery-prompt', '#recovery-wasted', '#explore-hint', '#mack', '#drive-controls', '.vw-enter-key', '.vw-enter-hint']) {
+    assert.ok(locked.has(root), `${root} needs user-select: none and -webkit-user-select: none`)
   }
+  const noCallout = selectorsWith((body) => /-webkit-touch-callout\s*:\s*none/.test(body))
+  for (const readout of ['canvas', '[data-panel="drive-hud"]', '[data-panel="living"]']) assert.ok(noCallout.has(readout), `${readout} needs -webkit-touch-callout: none`)
+  // The callout is inherited: off on a root that holds selectable text, its Copy menu would go too (delivery chat is in #over).
+  for (const holder of ['html', 'body', '#over', '#realm', '#minimap', '#mack']) assert.ok(!noCallout.has(holder), `${holder} holds selectable text, so it must not set -webkit-touch-callout: none`)
   for (const field of ['input', 'textarea', '[contenteditable]:not([contenteditable="false"])', '#said', '#notices p', '#card p']) {
     const restore = rules.find((r) => r.selectors.includes(field) && /(?<![-\w])user-select\s*:\s*text/.test(r.body))
     assert.ok(restore, `${field} must stay selectable`)
     assert.match(restore.body, /-webkit-user-select\s*:\s*text/)
-    assert.match(restore.body, /-webkit-touch-callout\s*:\s*default/, `${field} must not inherit the HUD's callout: none`)
   }
 })
 
