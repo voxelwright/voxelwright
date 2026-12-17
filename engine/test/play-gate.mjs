@@ -251,7 +251,10 @@ function startMemorySampler(rootPid = process.pid) {
 
 // A dead renderer can leave even a Playwright wait with a timeout pending forever.
 // Race the whole operation, including setup, and cancel Node-side beat timers too.
-export async function guardRenderer(page, run) {
+export const rendererLost = error => error?.code === 'renderer-crash' ||
+  /(?:target|page|browser|context) (?:.* )?(?:crashed|closed)\b/i.test(error?.message)
+
+export async function guardRenderer(page, run, timeoutMs) {
   const started = performance.now(), tail = [], controller = new AbortController()
   const remember = (text) => {
     if (tail.length === 12) tail.shift()
@@ -260,8 +263,9 @@ export async function guardRenderer(page, run) {
   const { promise, reject } = Promise.withResolvers()
   const failure = (event, cause) => {
     const elapsedMs = Math.round(performance.now() - started)
-    return Object.assign(new Error(`renderer-crash (${event}) after ${elapsedMs} ms`, { cause }),
-      { code: 'renderer-crash', event, elapsedMs, tail: tail.slice() })
+    const code = event === 'timeout' ? 'renderer-timeout' : 'renderer-crash'
+    return Object.assign(new Error(`${code} (${event}) after ${elapsedMs} ms`, { cause }),
+      { code, event, elapsedMs, tail: tail.slice() })
   }
   const fail = event => {
     const error = failure(event)
@@ -274,16 +278,18 @@ export async function guardRenderer(page, run) {
     crash: () => fail('crash'),
     close: () => fail('close'),
   }
+  const deadline = timeoutMs === undefined ? null : setTimeout(() => fail('timeout'), timeoutMs)
   for (const [event, listener] of Object.entries(listeners)) page.on(event, listener)
   try {
     if (page.isClosed?.()) throw failure('close')
     return await Promise.race([promise, run(controller.signal)])
   } catch (error) {
-    if (error?.code !== 'renderer-crash' && /target crashed|page crashed|target .*closed|target closed/i.test(error?.message)) {
+    if (error?.code !== 'renderer-crash' && rendererLost(error)) {
       throw failure('protocol', error)
     }
     throw error
   } finally {
+    clearTimeout(deadline)
     for (const [event, listener] of Object.entries(listeners)) page.off(event, listener)
   }
 }
@@ -812,12 +818,14 @@ async function main() {
   }
   }
   try {
-    await guardRenderer(page, measure)
+    // Allow five minutes for boot, then exploration, setup, trace export and optional ablation.
+    const overheadMs = 600_000 + (ablating ? (ablateNames.length + SCALES.length) * 15_000 : 0)
+    await guardRenderer(page, measure, seconds * 1000 + overheadMs)
   } catch (e) {
     // Not a verdict: the page crashed, failed to start or could not be driven (exit 3), told apart from "not smooth".
     const lastMemory = memSampler.last ? { ...memSampler.last } : null
     const pm = memSampler.stop()
-    if (e?.code === 'renderer-crash') {
+    if (e?.code === 'renderer-crash' || e?.code === 'renderer-timeout') {
       const { code, event, elapsedMs, tail } = e
       console.error(JSON.stringify({ code, event, elapsedMs, tail, lastMemory, memoryPeak: pm }))
     }
@@ -843,5 +851,6 @@ async function main() {
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
 if (invokedPath === fileURLToPath(import.meta.url)) {
-  process.exit(await main())
+  // Let this module finish loading before the chase imports scenarios, which uses guardRenderer.
+  main().then(code => process.exit(code), error => { console.error(error); process.exit(3) })
 }

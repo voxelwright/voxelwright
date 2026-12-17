@@ -25,7 +25,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has, here, realmShot, turn } from './kit.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
-import { guardRenderer } from './play-gate.mjs'
+import { guardRenderer, rendererLost } from './play-gate.mjs'
 import { judgePlay } from './play-verdict.mjs'
 import {
   asciiSeries,
@@ -278,7 +278,7 @@ async function rocketNearbyHighrises(page, { targets = 2, rocketsPerTarget = 2 }
  * (weave & ram downtown for 60 s) and `streaming-dash` (flat-out cross-downtown tile streaming).
  */
 export function runHighSpeedDriveBeat(page, options) {
-  return guardRenderer(page, signal => driveBeat(page, signal, options))
+  return guardRenderer(page, signal => driveBeat(page, signal, options), options.durationSec * 1000 + 60_000)
 }
 
 async function driveBeat(page, signal, {
@@ -615,7 +615,10 @@ async function driveBeat(page, signal, {
           e.alive.mount(car)
           e.alive.kick(car, [spot.dx * 360, 0, spot.dz * 360])
         }
-      }, waypoints)
+      }, waypoints).catch(error => {
+        // A failed respawn can retry next tick while the page is alive.
+        if (rendererLost(error)) throw error
+      })
     }
     const st = await page.evaluate(() => globalThis.__scenarioDrive?.status?.() ?? null)
     onProgress?.(tick, st)
