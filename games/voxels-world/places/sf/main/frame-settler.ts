@@ -189,7 +189,7 @@ export interface GpuQueueFence {
   readonly inFlight: number
   readonly waitMs: number | null
   readonly sunRoom: SunRoomStats
-  sunMost(budget: number, moving: boolean): number
+  sunMost(budget: number, moving: boolean, fastShade?: boolean): number
   blocked(): boolean
   resetFence(): void
   noteSubmitted(): void
@@ -269,14 +269,17 @@ export function createGpuQueueFence(
     moving: false,
     fixed: query.has('suntiles') ? bounded(query.get('suntiles'), 8, 0, 64, true) : null,
   }
-  const sunMost = (budget: number, moving: boolean): number => {
+  const sunMost = (budget: number, moving: boolean, fastShade = false): number => {
     if (sunRoom.fixed !== null) return sunRoom.fixed
     if (off.has('sun')) return 0
-    if (!moving) { sunRoom.owed = 0; return submitted - completed >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
+    // After a light change the first few expensive shadow tiles can consume the whole
+    // frame margin on Min, even at rest. Keep filling the same maps across frames.
+    const limit = fastShade ? 1 : SUN_TILES_A_FRAME
+    if (!moving) { sunRoom.owed = 0; return submitted - completed >= 3 ? Math.min(2, limit) : limit }
     if (submitted - completed >= 2) return 0
     const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
     sunRoom.owed = Math.min(sunRoom.owed + share, Math.max(share, sunRoom.tileMs))
-    return Math.min(SUN_TILES_A_FRAME, Math.floor(sunRoom.owed / sunRoom.tileMs))
+    return Math.min(limit, Math.floor(sunRoom.owed / sunRoom.tileMs))
   }
 
   return {

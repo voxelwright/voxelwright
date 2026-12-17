@@ -206,7 +206,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     fastShade: true,
     maxCanvasPixels: 480_000,
     marchDetail: 2.25,
-    farDetail: 2.0,
+    farDetail: 8,
     autotile: false,
     dynShadows: false,
     dynShadowSize: 512,
@@ -600,8 +600,8 @@ export function qualityProfileFor(tier: QualityTier, features: QualityFeatures =
     shadows: features.shadows && query.get('shadows') !== '0',
     maxCanvasPixels: fastShade ? QUALITY_SPECS.min.maxCanvasPixels : spec.maxCanvasPixels,
     marchDetail: detail.marchDetail, farDetail: detail.farDetail,
-    // Minimal already uses the lean preset. Under load let it discard sub-three-pixel detail.
-    coarseDetail: fastShade ? { marchDetail: 3, farDetail: 3 } : QUALITY_SPECS.min,
+    // Shedding near detail must never bring back distant faces on Min.
+    coarseDetail: fastShade ? { marchDetail: 3, farDetail: detail.farDetail } : { marchDetail: QUALITY_SPECS.min.marchDetail, farDetail: 2 },
     charPbrLod: fastShade ? 'low' : spec.charPbrLod,
     dynShadows: override('dyn_shadows', features.shadows && !fastShade && spec.dynShadows),
     volClouds: hasCompute && override('vol_clouds', volumetrics && (spec.volClouds || forcedVol)),

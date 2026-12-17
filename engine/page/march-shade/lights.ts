@@ -167,9 +167,9 @@ fn lettered(p: vec3f, n: vec3f, lamp: bool) -> Lettered {
   for (var i = 0u; i < min(count, ${deps.LIT_LETTERS}u); i++) {
     let a = looks.letters[2u + 2u * i];
     let b = looks.letters[3u + 2u * i];
-    let facing = u32(floor(b.w));
+    let facing = min(u32(floor(b.w)), 3u);
     let hue = (fract(b.w) - 0.5) * 2.0;
-    let out_ = array<vec3f, 4>(vec3f(-1.0, 0.0, 0.0), vec3f(0.0, 0.0, -1.0), vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0))[min(facing, 3u)];
+    let out_ = select(vec3f(1, 0, 0), vec3f(0, 0, 1), (facing & 1u) != 0u) * select(-1.0, 1.0, facing >= 2u);
     let colour = vec3f(1.0, 0.74 + 0.06 * hue, 0.46 + 0.12 * hue);
     let inside = all(p >= a.xyz - vec3f(0.5)) && all(p <= b.xyz + vec3f(0.5));
     if (inside) {
@@ -242,6 +242,8 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
   // add room-coherent ceiling falloff, partial blinds, and soft interior depth without misaligned world mullions (#352).
   // Use exact integer cell height (fine.y, 30 cells = 3 m floor) so blinds and gradients stay world-locked across anchor steps.
   ${STYLE_C && world.options.surveyedWalls ? '// The shops have their own fittings instead of residential blinds.\n  if (ci >= 254u) { return 1.0; }' : ''}
+  // Min keeps each room's light and tint, using the distant pane average without blind slats.
+  if (FAST_SHADE) { return 0.78; }
   if (ci >= ${UPPER_WINDOW_CI_MIN}u) {
     let roomH = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 53u);
     let floorCell = f32(((fine.y % 30) + 30) % 30);

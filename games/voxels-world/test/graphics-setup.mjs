@@ -306,6 +306,7 @@ ok('one profile drives pass settings and the exact shed mask for all tiers and c
     const p = qualityProfileFor(tier, undefined, { phone })
     const spec = qualitySpecFor(tier, phone)
     assert.equal(p.tier, tier)
+    assert.ok(p.coarseDetail.farDetail >= p.farDetail, 'shedding must not add distant geometry')
     for (const key of ['gi', 'restir', 'sparseVis', 'gtao', 'taaSharp', 'marchDetail', 'maxCanvasPixels', 'dynShadows', 'froxelFog']) {
       assert.equal(p[key], spec[key], tier + ' ' + key)
     }
@@ -439,7 +440,7 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
 
   // Crisp Resolution First floors (#1598): desktop/igpu/tablet/xr clamp >= 0.80x (never 0.35-0.50x mush),
   // phone med clamps >= 0.95x (~1.30-1.44M px), and phone high/ultra/min clamps >= 0.90x (~1.36-1.68M px).
-  assert.equal(QUALITY_SPECS.min.farDetail, 2.0)
+  assert.equal(QUALITY_SPECS.min.farDetail, 8)
   assert.equal(QUALITY_SPECS.min.marchDetail, 2.25)
   assert.equal(QUALITY_SPECS.min.maxCanvasPixels, 480_000)
   assert.equal(QUALITY_SPECS.med.farDetail, 1.5)

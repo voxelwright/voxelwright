@@ -2958,6 +2958,11 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
     return job.promise
   } } }
   const make = (phone, search = '') => createGpuQueueFence(new URLSearchParams(search), new Set(), () => false, device, phone)
+  const tiles = make(false)
+  assert.equal(tiles.sunMost(33, false, true), 1)
+  assert.equal(tiles.sunMost(33, true, true), 1)
+  assert.equal(tiles.sunMost(33, false, false), 8)
+  assert.equal(make(false, 'suntiles=5').sunMost(33, false, true), 5)
   const saved = performance.now
   let now = 10
   performance.now = () => now

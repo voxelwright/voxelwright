@@ -293,7 +293,10 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let white = looks.palette[2].rgb;
   let yellow = looks.palette[59].rgb;
   // Paint is worn the same at this spot whichever line it belongs to (rails are steel and are not).
-  let wear = markWear(at, p - floor(p), across);
+  // Min keeps line coverage, beads, rail crossings and reflectors. Use mean wear
+  // without sampling chips, ruts, cracks and tar in the lighting pass.
+  var wear = 0.93;
+  if (!FAST_SHADE) { wear = markWear(at, p - floor(p), across); }
   let reach = ${REACH}.0 + 0.5 * along;
   // What each layer covers: red and green coating (and how much of it wheels run over), white, yellow and rainbow paint.
   var red = 0.0;
@@ -317,15 +320,18 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   var track = 0.0;
   // Lines whose bands are drawn round the nearest of their segments (so that a track's rails bend with it): white,
   // a cable car's, a streetcar's; how far, and the footprint's half-width across that segment.
-  var near = array<f32, 3>(1e9, 1e9, 1e9);
-  var wide = array<f32, 3>(1.0, 1.0, 1.0);
-  var heading = array<vec2f, 3>(vec2f(0.0), vec2f(0.0), vec2f(0.0));
+  // Keep each three-way lookup in vector lanes, including both axes of the heading.
+  var near = vec3f(1e9);
+  var wide = vec3f(1.0);
+  var headingX = vec3f(0.0);
+  var headingY = vec3f(0.0);
   // And the nearest that crosses that one (more than 30 degrees off it): where two tracks cross, each keeps its rails
   // in the square their gauges share. A gentle bend's next segment is not one, or its round end would be a spur.
-  var cross = array<f32, 3>(1e9, 1e9, 1e9);
-  var crossWide = array<f32, 3>(1.0, 1.0, 1.0);
+  var cross = vec3f(1e9);
+  var crossWide = vec3f(1.0);
   // The first line of each kind met in this square, and which kinds hold one that runs another way.
-  var firstWay = array<vec2f, 3>(vec2f(0.0), vec2f(0.0), vec2f(0.0));
+  var firstWayX = vec3f(0.0);
+  var firstWayY = vec3f(0.0);
   var met = 0u;
   var askew = 0u;
   let segs = marks[6];
@@ -432,10 +438,10 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
         if (kind == 1u) { slot = 0; } else if (kind == 6u) { slot = 1; } else if (kind == 7u) { slot = 2; }
         if (slot >= 0) {
           let dist = length(r - u * clamp(tt, 0.0, l));
-          if (dist < near[slot]) { near[slot] = dist; wide[slot] = wq; heading[slot] = u; }
+          if (dist < near[slot]) { near[slot] = dist; wide[slot] = wq; headingX[slot] = u.x; headingY[slot] = u.y; }
           let bit = 1u << u32(slot);
-          if ((met & bit) == 0u) { met |= bit; firstWay[slot] = u; }
-          else if (abs(dot(u, firstWay[slot])) < 0.97) { askew |= bit; }
+          if ((met & bit) == 0u) { met |= bit; firstWayX[slot] = u.x; firstWayY[slot] = u.y; }
+          else if (abs(dot(u, vec2f(firstWayX[slot], firstWayY[slot]))) < 0.97) { askew |= bit; }
         }
       }
     }
@@ -459,7 +465,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       let l = length(d);
       if (l < 0.5) { continue; }
       let u = d / l;
-      if (abs(dot(u, heading[slot])) > 0.866) { continue; }
+      if (abs(dot(u, vec2f(headingX[slot], headingY[slot]))) > 0.866) { continue; }
       // Only beside it, not round its ends: a branch's or a tight curve's clamped end drew a ring of rail.
       let ta = dot(p - a, u);
       if (ta < 0.0 || ta > l) { continue; }
@@ -473,12 +479,12 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let coated = min(red, 1.0) + min(green, 1.0) > 0.0;
   let lane = laneOff < 1e8 && cutIn < 1.0;
   var blot = 0.5;
-  if (coated || lane) { blot = mix(0.5, markField(at, fr, 4u), clamp((12.0 - across) / 8.0, 0.0, 1.0)); }
+  if (!FAST_SHADE && (coated || lane)) { blot = mix(0.5, markField(at, fr, 4u), clamp((12.0 - across) / 8.0, 0.0, 1.0)); }
   var tone = 1.0 - 0.19 * track * (1.0 - smoothstep(1.0, 5.0, across));
   var rut = 0.0;
   var age = 0.0;
   var tar = 0.0;
-  if (lane) {
+  if (!FAST_SHADE && lane) {
     let held = 1.0 - smoothstep(0.0, 12.0, laneOff - abs(laneSide));
     age = 1.0 - lanePci * 0.01;
     rut = markRolled(laneSide, laneWide) * held * (0.8 + 0.4 * blot);
@@ -518,7 +524,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let polish = clamp(rut, 0.0, 1.0) * (0.22 + 0.38 * age);
   var skin = vec3f(0.62 * polish, polish, 0.0);
   var repaired = 0.0;
-  if (cutIn > -1.0 - cutWide) {
+  if (!FAST_SHADE && cutIn > -1.0 - cutWide) {
     // A trench filled with new black top, hand-poured tar along its saw cuts.
     let hand = cutIn + 0.5 * (markField(at, fr, 2u) - 0.5) * (1.0 - smoothstep(0.2, 0.8, across));
     let inside = markBand(cutIn, 0.0, 1e6, cutWide);
@@ -538,7 +544,8 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     // Abrasion exposes small groups of stones. Lower-frequency traffic
     // density controls their occurrence, not a translucent grey stripe.
     let fine = 1.0 - smoothstep(0.18, 1.3, across);
-    let grit = markField(at + vec2i(485, 132), fr, 0u);
+    var grit = 0.5;
+    if (!FAST_SHADE) { grit = markField(at + vec2i(485, 132), fr, 0u); }
     let traffic = clamp(rolled * (0.8 + 0.4 * blot), 0.0, 1.0);
     let scuff = fine * (1.0 - wear) * (0.35 + 0.65 * grit);
     abrasion = (0.05 + 0.32 * scuff + 0.10 * age) * traffic;
