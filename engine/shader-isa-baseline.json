@@ -1,0 +1,224 @@
+{
+  "issue": 1880,
+  "fingerprint": {
+    "gpu": "gen-12lp",
+    "driver": "Intel(R) Graphics (RPL-S) / Intel open-source Mesa driver / Mesa 26.2.5-arch1.1",
+    "chrome": "158.0.8127.18"
+  },
+  "tolerance": {
+    "instructions": 0.05,
+    "slack": 16
+  },
+  "variants": {
+    "march-shade day min": {
+      "stage": "fragment",
+      "shaders": 1,
+      "simd": {
+        "8": {
+          "instructions": 56925,
+          "loops": 20,
+          "cycles": 5588305,
+          "spills": 1232,
+          "fills": 2840,
+          "sends": 1131
+        }
+      },
+      "config": "march-shade rgba16float:4097:tc0, sun ray left to the sun maps"
+    },
+    "march-shade night min": {
+      "stage": "fragment",
+      "shaders": 1,
+      "simd": {
+        "8": {
+          "instructions": 78497,
+          "loops": 25,
+          "cycles": 6834179,
+          "spills": 1791,
+          "fills": 5631,
+          "sends": 1227
+        }
+      },
+      "config": "march-shade rgba16float:4181:tc0, sun ray left to the sun maps"
+    },
+    "march-shade day med": {
+      "stage": "fragment",
+      "shaders": 1,
+      "simd": {
+        "8": {
+          "instructions": 170406,
+          "loops": 47,
+          "cycles": 25480312,
+          "spills": 4311,
+          "fills": 14440,
+          "sends": 2780
+        }
+      },
+      "config": "march-shade rgba16float:8225:tc31, sun ray left to the sun maps"
+    },
+    "march-shade night med": {
+      "stage": "fragment",
+      "shaders": 1,
+      "simd": {
+        "8": {
+          "instructions": 186403,
+          "loops": 56,
+          "cycles": 25281452,
+          "spills": 4675,
+          "fills": 15931,
+          "sends": 2904
+        }
+      },
+      "config": "march-shade rgba16float:8309:tc31, sun ray left to the sun maps"
+    },
+    "march-shade day med live-sun": {
+      "stage": "fragment",
+      "shaders": 1,
+      "simd": {
+        "8": {
+          "instructions": 209842,
+          "loops": 56,
+          "cycles": 168328032,
+          "spills": 6405,
+          "fills": 19572,
+          "sends": 2919
+        }
+      },
+      "config": "march-shade rgba16float:73761:tc31, sun ray compiled in"
+    },
+    "march-vis warp": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 29119,
+          "loops": 17,
+          "cycles": 517109760,
+          "spills": 1247,
+          "fills": 2403,
+          "sends": 488
+        }
+      },
+      "config": "march-vis mirrors=true, near and far, foliage warp"
+    },
+    "march-vis far warp": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 35220,
+          "loops": 17,
+          "cycles": 557732288,
+          "spills": 1515,
+          "fills": 3068,
+          "sends": 510
+        }
+      },
+      "config": "march-vis mirrors=true, near and far, foliage warp"
+    },
+    "taa-resolve": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 6966,
+          "loops": 3,
+          "cycles": 844851,
+          "spills": 205,
+          "fills": 472,
+          "sends": 74
+        }
+      },
+      "config": "createTaa(1920x1080)"
+    },
+    "fsr-easu": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 3024,
+          "loops": 0,
+          "cycles": 68677,
+          "spills": 48,
+          "fills": 142,
+          "sends": 70
+        }
+      },
+      "config": "createTaa(1920x1080)"
+    },
+    "fsr-rcas": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 406,
+          "loops": 1,
+          "cycles": 35235,
+          "spills": 0,
+          "fills": 0,
+          "sends": 32
+        }
+      },
+      "config": "createTaa(1920x1080)"
+    },
+    "taa-interp-dilate": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 148,
+          "loops": 0,
+          "cycles": 2614,
+          "spills": 0,
+          "fills": 0,
+          "sends": 14
+        }
+      },
+      "config": "createTaa(1920x1080)"
+    },
+    "taa-interp-frame": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 784,
+          "loops": 0,
+          "cycles": 17984,
+          "spills": 0,
+          "fills": 0,
+          "sends": 25
+        }
+      },
+      "config": "createTaa(1920x1080)"
+    },
+    "taa-prepare": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 1340,
+          "loops": 1,
+          "cycles": 76036,
+          "spills": 0,
+          "fills": 0,
+          "sends": 81
+        }
+      },
+      "config": "createTaa(1920x1080)"
+    },
+    "taa-accumulate": {
+      "stage": "compute",
+      "shaders": 1,
+      "simd": {
+        "16": {
+          "instructions": 4035,
+          "loops": 2,
+          "cycles": 259431,
+          "spills": 65,
+          "fills": 194,
+          "sends": 49
+        }
+      },
+      "config": "createTaa(1920x1080)"
+    }
+  }
+}
