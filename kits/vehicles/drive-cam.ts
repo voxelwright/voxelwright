@@ -533,9 +533,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Taken at once, the swing went from 60 to 140 degrees a second in a frame, a third of a metre at the eye (#1924).
       drift += ((drifting ? 1 : 0) - drift) * (1 - Math.exp(-dt * 5))
       let wantSlide = 0
-      if (fwdSpeed > 18 && horizSpeed > 20 && mode !== 'hood' && mode !== 'bumper') {
+      if (fwdSpeed > 10 && mode !== 'hood' && mode !== 'bumper') {
         const velYaw = Math.atan2(vel[0], -vel[2])
-        wantSlide = wrap(velYaw - carYaw) * (0.38 + 0.34 * drift)
+        // Less of it as the car slows, and none at walking pace: dropped whole there, a slide braked to a stop jerked the eye.
+        wantSlide = wrap(velYaw - carYaw) * (0.38 + 0.34 * drift) * smoothstep01(fwdSpeed, 10, 50)
       }
       slideYaw += (wantSlide - slideYaw) * (1 - Math.exp(-dt * 12))
       const targetYaw = wrap(carYaw + slideYaw)

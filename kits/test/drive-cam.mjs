@@ -369,6 +369,20 @@ for (const mode of ['cinema', 'hood', 'bumper']) {
   }
 }
 
+// 7c3b. #1924: a car that brakes to a stop while it slides. The look into the slide was dropped whole at 7 km/h: 0.17 m at the eye.
+for (const fps of [30, 60]) for (const drifting of [false, true]) {
+  const { cam, pose } = makeHarness()
+  const eyes = []
+  for (let i = 0; i < fps * 2; i++) {
+    const speed = Math.max(0, 120 - 100 * i / fps)
+    cam.frame(baseCtx({ dt: 1 / fps, vel: [speed * Math.SQRT1_2, 0, -speed * Math.SQRT1_2], fwdSpeed: speed * Math.SQRT1_2, latSpeed: speed * Math.SQRT1_2, horizSpeed: speed, drifting }))
+    eyes.push([pose.x, pose.y, pose.z])
+  }
+  let worst = 0
+  for (let i = fps >> 1; i < eyes.length; i++) worst = Math.max(worst, Math.hypot(...eyes[i].map((v, k) => v - 2 * eyes[i - 1][k] + eyes[i - 2][k])))
+  check(worst < 0.06, `braking to a stop in a ${drifting ? 'drift' : 'slide'} at ${fps} fps turns the view back with no jerk (${worst.toFixed(3)} m)`)
+}
+
 // 7c4. #1924: the view gets as far round in one long frame as in the short ones it stands for, the car having turned already.
 {
   const turnedBy = (dts) => {
