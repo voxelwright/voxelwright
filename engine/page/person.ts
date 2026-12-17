@@ -15,7 +15,7 @@ import type { Extra } from './wear.ts'
 import type { WeaponMesh } from './weapon-mesh.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
-import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
+import { clearWay, footEye, standsBy } from './eye.ts'
 import { rainCover } from './rain-cover.ts'
 import { numbers, type Motor } from './living.ts'
 import { getActiveSimClock } from '../runtime/sim-clock.ts'
@@ -249,10 +249,9 @@ export function person(o: {
   const going: [number, number, number] = [0, 0, 0], onBy: [number, number, number] = [0, 0, 0]
   const pushed: [number, number, number] = [0, 0, 0]
   let drawTold: ReturnType<typeof createToldScratch> | undefined
-  // The eye behind: how far back it is of what it would be (0 to 1). Something in the way brings it in at once; it
-  // goes out again slowly, so that passing a lamp post is not a lurch there and back.
-  let room = 1, backNow = 0
-  const stands = standsBy(o.kind, o.clearWay)
+  // The eye behind is kept out of what stands by `footEye`; how far back it is now (cells).
+  let backNow = 0
+  const stands = standsBy(o.kind, o.clearWay), behindHead = footEye(stands)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
   let heading = 0, sentHeading: number | null = null, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
@@ -506,6 +505,7 @@ export function person(o: {
     if (to === on) return
     on = to
     cameBy.fill(0)
+    behindHead.cut()
     comingFrom = to && from ? [from.x * M, from.y * M, from.z * M] : null
     footMotion.measured = footMotion.requested = pendingFootTime = 0
     leave?.()
@@ -570,7 +570,7 @@ export function person(o: {
     get back() { return backNow },
     get standOff() { return standOff },
     // (Set, it is there at once: it is asked for where the eye is placed, not as a move of it.)
-    set standOff(v) { standOff = stoodOff = Math.max(0, Math.min(1, v)) },
+    set standOff(v) { standOff = stoodOff = Math.max(0, Math.min(1, v)); behindHead.cut() },
     get can() { return can },
     set can(c) { const next = { ...AS_IT_IS, ...c }; if (JSON.stringify(next) === JSON.stringify(can)) return; can = next; tellCan() },
     push(speed) {
@@ -860,10 +860,8 @@ export function person(o: {
         const over = inHead ? 0 : near.over + 12 * hung + STAND_OFF.over * stoodOff
         const aside = inHead ? 0 : near.aside + shoulder + STAND_OFF.aside * stoodOff
         const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
-        // Not through a wall (`clearWay`): it comes in at once and goes out again slowly.
-        // And what will be in the way where the body is going brings it in before it gets there (`roomAfter`).
-        const soon = [Math.cos(heading) * speed * AHEAD, 0, Math.sin(heading) * speed * AHEAD]
-        room = roomAfter(room, clearWay(stands, head, eyeOffset), level && speed > 1 ? clearWay(stands, [head[0] + soon[0], head[1], head[2] + soon[2]], eyeOffset) : 1, dt)
+        // Not through a wall, and in for one without a jump (`footEye`).
+        const room = behindHead.room(head, eyeOffset, dt)
         backNow = inHead ? 0 : far * room
         o.pose.x = (head[0] + eyeOffset[0] * room) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
@@ -875,7 +873,7 @@ export function person(o: {
         const feetAsked = [headAsked[0], headAsked[1] - EYES, headAsked[2]]
         const eye = behindAt(feetAsked, o.pose.yaw, o.pose.pitch, stoodOff = standOff)
         for (let a = 0; a < 3; a++) eye[a] -= headAsked[a]
-        room = clearWay(stands, headAsked, eye)
+        const room = behindHead.room(headAsked, eye, dt)
         o.pose.x = (headAsked[0] + eye[0] * room) / M
         o.pose.y = (headAsked[1] + eye[1] * room) / M
         o.pose.z = (headAsked[2] + eye[2] * room) / M
