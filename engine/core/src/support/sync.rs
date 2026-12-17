@@ -57,7 +57,7 @@ pub fn loose(r: &Region) -> Vec<bool> {
 /// What `loose_bits_pruned` answers when the region is to be asked of the full solver (`loose_inner`) instead.
 const FULL: usize = usize::MAX;
 
-pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch, #[cfg(not(target_arch = "wasm32"))] mut report: Option<&mut Vec<Overload>>) -> (usize, bool) {
+pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch, #[cfg(not(target_arch = "wasm32"))] mut report: Option<&mut Vec<Bearing>>) -> (usize, bool) {
     let [nx, ny, nz] = r.size;
     let layer = nx * nz;
     let active_ny = active_layers(r);
@@ -442,8 +442,8 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch, #[cfg(not(ta
                     let below = cells[fi - layer];
                     if running_load > bears(material(below)) {
                         tear_y = Some(y);
-                        #[cfg(not(target_arch = "wasm32"))] record(&mut report, fi, fi - layer, running_load);
                     }
+                    #[cfg(not(target_arch = "wasm32"))] record(&mut report, fi, fi - layer, running_load);
                 } else if in_v {
                     if let Some(ty) = tear_y {
                         for cy in ty..=run_top {
@@ -479,8 +479,8 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch, #[cfg(not(ta
             sub_out[si] = 1;
             loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
             any_loose = true;
-            #[cfg(not(target_arch = "wasm32"))] if over { record(&mut report, fi, fh, load[si]); }
         }
+        #[cfg(not(target_arch = "wasm32"))] record(&mut report, fi, fh, load[si]);
     }
     // Unreached N cells are loose too.
     let nwx_lo = nx0 >> 6;
@@ -2044,26 +2044,46 @@ pub fn adrift(r: &Region, at: [i32; 3], radius: i32, is_loose: &mut [bool]) {
 }
 
 
-/// One failed join in the native baker's fine grid. Indices are relative to the region.
+/// One loaded join in the native baker's fine grid. Indices are relative to the region.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy)]
-pub struct Overload {
+pub struct Bearing {
     pub cell: usize,
     pub holder: usize,
     pub load: u32,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn record(report: &mut Option<&mut Vec<Overload>>, cell: usize, holder: usize, load: u32) {
-    if let Some(out) = report {
-        out.push(Overload { cell, holder, load });
+fn record(report: &mut Option<&mut Vec<Bearing>>, cell: usize, holder: usize, load: u32) {
+    // Skip small branches. Even the lightest joint carries 60 cells.
+    if let Some(out) = report && load >= 50 {
+        out.push(Bearing { cell, holder, load });
     }
 }
 
-/// Load diagnostics for the pruned solver only. A missing path has no join
-/// to report. Always check the finished region with `loose`.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn overloads(r: &Region) -> Option<Vec<Overload>> {
+impl Bearing {
+    pub fn limit(self, r: &Region) -> u32 {
+        let held_by = material(r.cells[self.holder]);
+        if self.cell == self.holder + r.size[0] * r.size[2] {
+            bears(held_by)
+        } else {
+            join_carries(held_by, material(r.cells[self.cell]))
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn overloads(r: &Region) -> Option<Vec<Bearing>> {
+    let mut joins = bearings(r)?;
+    joins.retain(|b| b.load > b.limit(r));
+    Some(joins)
+}
+
+/// Load diagnostics for the pruned solver only. A missing path has no join
+/// to report. Returns branches bearing 50 cells or more. Always check the finished region with `loose`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn bearings(r: &Region) -> Option<Vec<Bearing>> {
     if AGAIN != 0 || r.size[0] > 1024 || r.size[1] > 4096 || r.size[2] > 1024 {
         return None;
     }
@@ -2096,5 +2116,6 @@ fn reports_only_the_overloaded_join_and_leaves_support_unchanged() {
     assert_eq!(before, loose(&r));
     r.cells[anchor] = STEEL.into();
     assert!(overloads(&r).unwrap().is_empty());
+    assert!(bearings(&r).unwrap().iter().any(|b| b.holder == anchor && b.load == 204));
     assert!(!loose(&r).contains(&true));
 }
