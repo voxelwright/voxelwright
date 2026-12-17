@@ -47,7 +47,7 @@ export function watch(dist, build, now = Date.now) {
  * asks before it. (kit.mjs warns that the flag breaks reading the canvas on Mesa. Here `toDataURL` reads it right,
  * which `adapter` checks on every run.)
  */
-async function launch() {
+export async function launch() {
   const { CHROME, launchChrome } = await import('../../test/kit.mjs')
   const browser = await launchChrome({ ...CHROME, args: [...CHROME.args, '--disable-vulkan-surface'] })
   const server = createServer((_, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<canvas></canvas>') })

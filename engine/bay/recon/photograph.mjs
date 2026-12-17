@@ -356,7 +356,7 @@ function unfinished(calm) {
 }
 
 /** Wait until the page says it is finished, or fail with what is left and its state. */
-async function finished(page, calm, timeout, label, only = null) {
+export async function finished(page, calm, timeout, label, only = null) {
   const until = Date.now() + timeout
   let told = Date.now()
   for (;;) {
@@ -443,7 +443,7 @@ function apart(a, b) {
   return { mean: sum / (a.length / 4 * 3), over: over / (a.length / 4) }
 }
 
-async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
+export async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
   const plan = planProjection(shot, { forceResample: Boolean(shot.forceResample) })
   const context = await browser.newContext({
     viewport: { width: plan.renderW, height: plan.renderH },

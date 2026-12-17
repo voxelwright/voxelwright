@@ -650,6 +650,52 @@ of the bound. By the lidar:
 - Some short stretches at a front's end may be the neighbour's yard or stairs, and are marked so.
 - The city's ground stands about 22 cm over the lidar's on most fronts. That is the city bake's.
 
+**Walking the block with the player's body** (CPU, separate from the build). Set `VW_RECON` to the survey.
+Build the local core with `npm --prefix engine run core` at the repository root. From this directory run
+
+```sh
+python learn/test_check_walk.py
+python learn/check_walk.py STREET PRIVATE_BASELINE
+python learn/check_walk.py NEW_STREET PRIVATE_REPORT --against BASELINE_JSON
+```
+
+Each street holds the fitted answers, the game audit, the packed fronts and `game/dist`. Keep the reports private.
+Both walks write walk.md and walk.json. Use the first JSON as BASELINE_JSON. The second walk fails on losing
+any previously reached door, even if removed. A saved JSON object with just the `reached` array works too. Other misses
+are reported. The check reads no photographs. It loads the release through `bay.hold`, feeds forward input to
+`person.ts` at 60 Hz, and delivers messages locally to `mover.ts`. No jumping, edits, browser or GPU.
+
+For each ground survey door, the mouth is the middle of its marked span and the target is its measured depth
+behind that face. Start 3 m each way and 2 m out from the mouth. Where a cross street interrupts the pavement,
+use the nearest paved sample on the same cross section and report the shift. Line up 2 m outside the wall,
+then walk straight in. A stall gets a second try lining up 1 m out. The report keeps both the walk to the
+survey position and a separate walk to the installed leaf. Walking to empty space earns nothing.
+
+Match each leaf only once on its own front and mass. First maximise the number within both 1 m and a third of
+the marked width in plan, then minimise total distance. Include added closures behind approaches. Verify at least
+18 cells of wood, glass or shutter in each of six columns against the packed front and again in the game.
+`NOT BUILT` means no distinct complete leaf. `MISPLACED` means the match exceeds the distance limit. Of the
+rest, `REACHED` requires both walks to finish grounded within 30 cm of the installed centre (room for the body)
+and within a 20 cm step plus half a cell of its sill. Otherwise the entry is `BLOCKED`. A failed route does not
+rule out a detour. The solver gives a contact count. To locate the stops the check probes the stalled body's
+leading faces with `world_stops` and a half-cell margin, matching the packed word at that position to a front
+or the city tile. Positions and heights in JSON are game cells unless the field describes a survey width or
+a placement error, which are metres. Upper candidates have no ground mark and are listed separately.
+
+On the December 17 private block, 11 of 37 ground marks were reached, 20 misplaced and six missing. Ignoring
+placement, both walks reached 30 of 31 matched leaves. Straight walks 2 m out stopped at trees. Closer lines
+ran corner to corner, crossing a strip without pavement material on the west. Starts beside a setback can be
+inside a neighbouring building even on ground marked paved. From the continuous sidewalk the walker climbed
+to E07 and the upper E09 leaf from both directions. Upper E04 still stopped at a wall. None of these tests
+judge the appearance of steps, fences or doors, or open a leaf.
+
+**Optional film**. `python learn/film_walk.py STREET REPORT_JSON PRIVATE_FILM` prepares a route
+locally from the latest walk.json. It walks both completed lines and the crossing in one take, gives the last tree another 30 cm, and
+samples the player's eye trace at 1.4 m/s. Append `--draw` only for an available Colab session. It uses
+`colab_draw.py` to stage the game and warm seven views, then replays the trace in one served page and pipes
+24 frames per second to FFmpeg for walk.mp4. The camera replay uses `openWorldPage` and `finished` from
+`photograph.mjs` for startup and settling. The CPU run tests collision.
+
 **A foot per wall column** (experiment, December 17, 2026). Keep the original build. In a separate folder, recut
 the bottom sheets from their original pixels. Each street column takes the median of at least two ground returns
 within 80 cm in front and 50 cm either side. Where there are too few, take the drawn height only on installed
