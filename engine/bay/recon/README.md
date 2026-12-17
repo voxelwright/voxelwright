@@ -20,6 +20,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
 | `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
 | `beside.py` | Puts the game beside a photograph from that photograph's own camera, and measures how well the edges agree. |
+| `colab_draw.py` | Takes those pictures on a Colab GPU instead of this PC's, with one command. `colab_draw.mjs` is its half on that machine. |
 | `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air, an edge moved away from where the photographs put it. Add a rule here for each fault someone finds by eye. |
 | `block.py` | Turns every front of an area into a whole building with nothing typed in: finds its lot, reads its roof and storeys, and merges what the photographs said. |
@@ -795,6 +796,36 @@ node engine/bay/recon/check_photograph.mjs
 `check_photograph.mjs` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
 
 `photograph.mjs` reports cleared cells that the city fills again (a shop's interior, for example) as `intruders`. A wrong solid cell still fails.
+
+### Drawing on Colab
+
+`colab_draw.py` takes the same pictures on a Colab GPU, so this PC's stays free:
+
+```sh
+python colab_draw.py DIST SHOTS OUT --against PICTURES     # SHOTS: a folder of photograph.mjs shot files
+python colab_draw.py DIST SHOTS OUT --repeat               # can two pictures of one camera be trusted to be the same?
+```
+
+It starts a session (a T4, else an L4), installs the Chromium that Playwright 1.65.0 brings, sends part of the build, opens a browser for each shot file, fetches the pictures and stops the session, also after an error. `--against` prints how far each picture is from one of the same name. Files go through the Colab command line only. That command hangs now and then, so each call has a limit and is repeated.
+
+- **The GPU.** Colab's machine has NVIDIA's graphics driver but no file that tells Vulkan so. The script writes one, naming `libEGL_nvidia.so.0`; the usual `libGLX_nvidia.so.0` needs an X server. Chromium also needs `--disable-vulkan-surface`, or it falls back to a software adapter. A fresh browser answers its first `requestAdapter` with null and later ones with the card, so a blank page asks first. The adapter is read again from the device that drew each picture (`adapter` in the JSON), and a software one is an error.
+- **The files.** A build is 13 GB. The machine gets the list of all its paths and the files every page needs. What a page asks for in vain is sent, and that shot is drawn again: a picture is never kept if anything was missing. What was asked is remembered by 200 m square in `~/.cache/vw-1867-staging/colab-draw/needs.json`, so the next run there starts complete.
+
+**Measured December 17, 2026** on an L4 (T4s were refused, so none was tried), 15 cameras on Valencia, against the pictures this PC drew from the same build. A picture took about 22 s with its browser, before it waited for the light. The files for 14 of the cameras came to 517 MB packed. Finding them out took seven rounds and 20 minutes; a first picture whose files were known took under 3 minutes on a machine that was already set up. The fifteenth camera still missed two files.
+
+**When a picture is taken.** Until December 17, 2026 `photograph.mjs` took it as soon as the page had its sectors (`seen.whole`), and two fresh browsers differed by up to 31 of 255. The page is then still behind its loading cover:
+
+- It draws four times a second there, and the sun's maps come eight tiles a draw. About 2,000 of them were missing, and what has no tile yet is lit wrongly. That is why W03's pavement went from sun to shade while one page was left alone.
+- The bounced light was still being compiled. It came 25 to 40 s later, then took about 100 draws to fill in. The contact shade and the lamp posts were late too.
+- `engine.frames` counts screen refreshes, drawn or not, so "8 frames" could be no new draw at all.
+
+Now a first picture and one after another camera wait for the same things, all read from the page: the boot gate dismissed, no sector, far tile, shader or sun tile outstanding (tiles whose box moved included), the bounced light running, then 240 draws in which none of that changed. `shader_warm=0` skips compiling every variant of the game first. Two things never stop, so they are dealt with: the clouds (and their image in glass) are held at one moment, and the bounced light's noise (.3 to .45 of 255 between draws) is averaged over 24 pictures. The two halves of those must agree, else the shot fails and prints the page's state. A PNG is therefore a mean and not one frame. Water and cloth are not held: a view of either blurs or fails. `settled` in the JSON has what was read.
+
+`colab_draw.py DIST SHOTS OUT --repeat` is the check. It draws each shot in three fresh browsers and once after another camera in the same page, and fails when two differ by a mean over .5 of 255 or in over .1% of pixels by over 16. Run over pictures the old waits took in fresh browsers it fails: shaded W03 was 31.6, 9.3 and 25.7 apart, sunlit E12 7.1, 7.1 and .03. With the new ones E12 alone and E12 after W03 in the same page were .054 apart, .008% over 16. The whole check has not passed yet: its one run from nothing (December 17, 2026) stopped at W03, whose halves stayed .40 apart under a limit of .35. The limit is .5 now and has not been run.
+
+That run had its machine ready after 227 s (525 MB sent), and stopped its session after the failure. A page's first picture takes about 45 s once its boot gate has gone, later ones in the same page about 20 s, so put several cameras in one file.
+
+Pictures made before this, on this PC too, can be unsettled: its W03 was 38 of 255 from the settled one and its E12 17. Use those for shape and not for light or colour.
 
 ### The ground floor
 

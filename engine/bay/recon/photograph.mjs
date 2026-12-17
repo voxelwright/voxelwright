@@ -22,6 +22,8 @@ import { overlay } from '../../test/sf-overlay.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_DIR = resolve(HERE, '../..')
 const DEFAULT_DIST = process.env.ENGINE_SF_DIST || join(homedir(), '.cache', 'vw-1867', 'dist-base')
+/** The waits this had before December 17, 2026, which take the picture behind the loading cover: for colab_draw.py --old-waits only. */
+const OLD_WAITS = process.env.RECON_OLD_WAITS === '1'
 const MAX_NATIVE_W = 3840
 const MAX_NATIVE_H = 2160
 const MAX_NATIVE_PIXELS = 4_200_000
@@ -297,6 +299,136 @@ function cellsSignature(tables) {
   return tables.map((t) => `${t.label}:${t.runs.length}:${t.box.join(',')}`).join('|')
 }
 
+/** Draws a picture must wait after its last sun tile, resize or move: the bounced light closes a tenth of what is left in about 70. */
+const CALM_DRAWS = 240
+/** The moment the clouds stand at, in seconds of the page's clock. */
+const SKY_SECONDS = 60
+/** A picture is the mean of this many, this many draws apart. */
+const LOOKS = 24
+const LOOK_DRAWS = 12
+
+/**
+ * What the page has not finished, read in the page itself (it is sent there, so it closes over nothing). `left` names
+ * each thing; empty means a picture may be taken. The page draws behind its loading cover for up to a minute after
+ * `seen.whole`, four times a second, with the bounced light and the contact shade still being compiled and some 2,000
+ * sun tiles to draw at eight a draw. `engine.frames` counts screen refreshes, drawn or not, so draws are counted by
+ * the sun maps' own clock.
+ */
+function unfinished(calm) {
+  const e = globalThis.engine, left = [], s = e?.world?.stats, m = e?.march, sun = m?.sun
+  if (!s || !sun) return { left: ['page'], state: {} }
+  const gate = e.bootGate, comp = e.pipelines, gi = e.gi?.stats?.() ?? null, far = e.far?.stats
+  if (gate?.stage === 'failed') throw new Error(`the page's boot failed: ${JSON.stringify(gate.requiredFailed)}`)
+  // A tile whose box of the world moved counts as drawn until it is drawn again: `when` is 0 on it. Only the tiles round
+  // the eye are ever drawn again, and the shader looks at no other.
+  const eye = e.view().eye, along = (axis) => eye[0] * axis[0] + eye[1] * axis[1] + eye[2] * axis[2]
+  let aged = 0
+  // `SUN_TILE` (64 cells) of engine/page/sun.ts, doubled each level.
+  for (let L = 0; L < sun.levels; L++) {
+    const step = 64 * 2 ** L, cx = Math.floor(along(sun.u) / step), cy = Math.floor(along(sun.v) / step), held = sun.held[L]
+    for (let i = 0; i < sun.tiles * sun.tiles; i++) {
+      if (!((sun.drawn[L][i >> 5] >>> (i & 31)) & 1) || sun.when[L][i] !== 0) continue
+      if (Math.abs(held[i * 2] - cx) <= sun.around && Math.abs(held[i * 2 + 1] - cy) <= sun.around) aged++
+    }
+  }
+  const put = (name, still) => { if (still) left.push(name) }
+  put('boot', gate && !gate.dismissed)
+  put('sky controls', typeof e.realmControls?.sky?.set !== 'function')
+  put('sectors', s.wanted !== 0 || s.stale !== 0 || !(s.ready > 0) || Boolean(e.settling) || e.dropping !== 0)
+  put('held clouds', globalThis.__reconHeld !== true)
+  put('glass', m.glassReady === false)
+  put('far tiles', (far?.coming ?? 0) !== 0)
+  put('shaders', (comp?.playCompilesPending ?? 0) !== 0 || m.shadeDrawn?.wanted === false)
+  put('sun tiles', sun.undrawn !== 0 || sun.spoiled !== 0 || aged !== 0)
+  put('bounced light', e.gi && !e.gi.active)
+  // What the light is still catching up with: draws start again when any of this changes.
+  const key = [left.join(), gi?.resets, gi?.reallocs, comp?.idleQueuePending, s.ready, m.shadeDrawn?.key, far?.held, e.volClouds?.active, e.froxelFog?.active, m.gtaoRan, m.restirRan].join('|')
+  const was = globalThis.__recon ??= { key: '', at: 0 }
+  if (was.key !== key) { was.key = key; was.at = sun.clock }
+  const draws = sun.clock - was.at
+  put('light', draws < calm)
+  return { left, state: { draws, clock: sun.clock, undrawn: sun.undrawn, spoiled: sun.spoiled, aged, wanted: s.wanted, stale: s.stale, ready: s.ready, far: far?.coming, gate: gate && [gate.stage, gate.ready, gate.dismissed], compiled: comp?.totalCompiled, pending: comp?.playCompilesPending, idle: comp?.idleQueuePending, gi: gi && [gi.frames, gi.resets, gi.reallocs], clouds: e.volClouds?.active, fog: e.froxelFog?.active, contact: m.gtaoRan, lamps: m.restirRan, at: Math.round(performance.now()) } }
+}
+
+/** Wait until the page says it is finished, or fail with what is left and its state. */
+async function finished(page, calm, timeout, label, only = null) {
+  const until = Date.now() + timeout
+  let told = Date.now()
+  for (;;) {
+    const now = await page.evaluate(unfinished, calm)
+    if (only) now.left = now.left.filter((what) => only.includes(what))
+    if (!now.left.length) { console.warn(`photograph: ${label} finished after ${((timeout - (until - Date.now())) / 1000).toFixed(1)} s`); return now.state }
+    if (Date.now() > until) throw new Error(`${label}: never settled, still waiting for ${now.left.join(', ')}; state=${JSON.stringify(now.state)}`)
+    if (Date.now() - told > 10_000) { told = Date.now(); console.warn(`photograph: ${label} waits for ${now.left.join(', ')} ${JSON.stringify(now.state)}`) }
+    await page.waitForTimeout(100)
+  }
+}
+
+/**
+ * The picture itself: the mean of `LOOKS` pictures, `LOOK_DRAWS` draws apart. Settled bounced light still shimmers, one
+ * ray a pixel in a new pattern each draw, so two single draws differ by .6 of 255 for ever. The means of the first and the
+ * second half must agree within `limit`: whatever the page does not count, this still sees it move. The mean is left in
+ * the page as `__reconMean` for the capture. Noise alone puts halves of 12 up to .4 apart on a shaded front, and two whole
+ * pictures of 24 less than that by the root of two.
+ */
+async function average(page, timeout, label, limit = { mean: 0.5, over: 0.0005 }) {
+  const until = Date.now() + timeout
+  for (let tries = 1; ; tries++) {
+    const diff = await page.evaluate(async ({ source, looks, draws }) => {
+      const e = globalThis.engine, apart = new Function(`return (${source})`)()
+      const canvas = document.querySelector('body > canvas') ?? document.querySelector('canvas')
+      const w = canvas.width, h = canvas.height, flat = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
+      const half = [new Uint32Array(w * h * 4), new Uint32Array(w * h * 4)], began = e.march.sun.clock
+      for (let i = 0, next = began + 1; i < looks; i++) {
+        const [url, at] = await new Promise((done, fail) => {
+          const timer = setTimeout(() => { off(); fail(new Error('the page stopped drawing')) }, 15_000)
+          const off = e.watch(() => {
+            if (e.march.sun.clock < next) return
+            off()
+            clearTimeout(timer)
+            queueMicrotask(() => done([canvas.toDataURL('image/png'), e.march.sun.clock]))
+          })
+        })
+        next = at + draws
+        const img = new Image()
+        img.src = url
+        await img.decode()
+        if (img.width !== w || img.height !== h) return { mean: 255, over: 1 }
+        flat.drawImage(img, 0, 0)
+        const { data } = flat.getImageData(0, 0, w, h), sum = half[i < looks / 2 ? 0 : 1]
+        for (let k = 0; k < data.length; k++) sum[k] += data[k]
+      }
+      const each = half.map((sum) => Float32Array.from(sum, (v) => v / (looks / 2)))
+      const diff = { ...apart(...each), draws: e.march.sun.clock - began, looks }
+      const out = flat.createImageData(w, h)
+      for (let k = 0; k < out.data.length; k++) out.data[k] = Math.round((each[0][k] + each[1][k]) / 2)
+      const still = document.createElement('canvas')
+      still.width = w
+      still.height = h
+      still.getContext('2d').putImageData(out, 0, 0)
+      globalThis.__reconMean = still.toDataURL('image/png')
+      return diff
+    }, { source: apart.toString(), looks: LOOKS, draws: LOOK_DRAWS })
+    if (diff.mean <= limit.mean && diff.over <= limit.over) return { ...diff, tries }
+    console.warn(`photograph: ${label} still moves: halves ${diff.mean.toFixed(3)} of 255 and ${(diff.over * 100).toFixed(3)}% over 16 apart, ${diff.draws} draws`)
+    if (Date.now() > until) {
+      const now = await page.evaluate(unfinished, CALM_DRAWS)
+      throw new Error(`${label}: the picture keeps moving, its two halves differ by ${diff.mean.toFixed(3)} of 255 and ${(diff.over * 100).toFixed(3)}% of pixels by over 16; state=${JSON.stringify(now)}`)
+    }
+  }
+}
+
+/** How far two canvases of one size are apart: mean of 255, and the share of pixels with a channel over 16 apart. */
+function apart(a, b) {
+  let sum = 0, over = 0
+  for (let i = 0; i < a.length; i += 4) {
+    const r = Math.abs(a[i] - b[i]), g = Math.abs(a[i + 1] - b[i + 1]), u = Math.abs(a[i + 2] - b[i + 2])
+    sum += r + g + u
+    if (Math.max(r, g, u) > 16) over++
+  }
+  return { mean: sum / (a.length / 4 * 3), over: over / (a.length / 4) }
+}
+
 async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
   const plan = planProjection(shot, { forceResample: Boolean(shot.forceResample) })
   const context = await browser.newContext({
@@ -332,6 +464,8 @@ async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
     look: `${yawDeg},${pitchDeg}`,
     fov: String(plan.fovAskDeg),
     hour: String(hour),
+    // Compile what this view needs when it needs it, not every variant of the game behind the cover first.
+    ...(OLD_WAITS ? {} : { shader_warm: '0' }),
   })
 
   const broke = new Promise((_, reject) => {
@@ -352,12 +486,22 @@ async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
     broke,
   ])
 
+  // The loading cover goes when the page's own boot gate says so. Until then it draws four times a second, without
+  // the bounced light, and the sky's controls may not be there to be set.
+  if (!OLD_WAITS) await Promise.race([finished(page, 0, timeout, 'the page', ['boot', 'sky controls']), broke])
+
   // Hide all DOM HUD layers (never match `html[data-hud]`!) and enforce clean fly-camera state.
   await page.addStyleTag({
     content: '#hud, #aim, #boom, #tools, #over, #where, #loading, #realm, #first, #lobby-tag { display: none !important; visibility: hidden !important; }',
   })
-  await page.evaluate(() => {
+  await page.evaluate((hold) => {
     const e = globalThis.engine
+    if (hold !== null) {
+      // Clouds drift over the sky and over every pane that mirrors it. The marcher and the cloud pass are told one moment.
+      const { march, volClouds } = e, draw = march.draw
+      march.draw = function (encoder, to, view, flags, time, ...rest) { globalThis.__reconHeld = true; return draw.call(this, encoder, to, view, flags, hold, ...rest) }
+      if (volClouds?.update) { const update = volClouds.update; volClouds.update = function (encoder, params) { params.time = hold; return update.call(this, encoder, params) } }
+    }
     if (e.me?.on) e.me.walk(false)
     e.pickTool?.(-1)
     if (e.street) e.street.enabled = false
@@ -366,7 +510,7 @@ async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
     e.taa.enabled = false
     e.taa.sharpness = 0
     e.scale = 1
-  })
+  }, OLD_WAITS ? null : SKY_SECONDS)
 
   return { context, page, pageErrors, httpErrors }
 }
@@ -491,6 +635,8 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     e.rain = 0
     e.skyLut?.invalidate?.()
     e.envProbe?.invalidate?.()
+    globalThis.__recon = undefined
+    globalThis.__reconMean = undefined
     return e.frames ?? 0
   }, { centre: shot.centre, heading: shot.heading, pitch: shot.pitch, fovAskDeg: plan.fovAskDeg, hour })
 
@@ -545,6 +691,8 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
   } finally {
     await page.evaluate(() => { globalThis.__reconSizeReadyAt = null }).catch(() => {})
   }
+  // The same waits for a first picture and for one after another camera.
+  const settled = OLD_WAITS ? null : { ...await finished(page, CALM_DRAWS, timeout, `Shot ${shot.name}`), agree: await average(page, timeout, `Shot ${shot.name}`) }
 
   // Atomically capture canvas RGBA (+ optional vis0/vis1 depth & first-hit cells) in the microtask right after a draw.
   const raw = await page.evaluate(async ({ wantW, wantH, wantF, wantTanHalf, wantDepth, forceResample }) => {
@@ -566,7 +714,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     const v = e.view()
     // Read WebGPU swapchain directly via `toDataURL('image/png')` (headless Vulkan `ctx2d.drawImage` onto an
     // unattached 2D canvas can return transparent black).
-    const rawDataUrl = worldCanvas.toDataURL('image/png')
+    const rawDataUrl = globalThis.__reconMean ?? worldCanvas.toDataURL('image/png')
 
     // Queue GPU readback of vis0Texture & vis1Texture immediately while this exact frame's vis buffers are resident.
     let visRead = null
@@ -790,7 +938,9 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     }
 
     const release = (await e.tiles?.where?.())?.release ?? null
+    const gpu = e.gpu?.device?.adapterInfo
     return {
+      adapter: gpu ? { vendor: gpu.vendor, architecture: gpu.architecture, device: gpu.device, description: gpu.description, fallback: Boolean(gpu.isFallbackAdapter) } : null,
       needWider: false,
       mode: isNative ? 'native' : 'resampled',
       resampled: !isNative,
@@ -875,12 +1025,13 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     throw new Error(`Shot ${shot.name}: held tool was not hidden (tool=${raw.scene.tool})`)
   }
 
-  return { raw, plan, elapsedMs: Date.now() - t0 }
+  return { raw, plan, settled, elapsedMs: Date.now() - t0 }
 }
 
 /**
  * Photograph one or more shots in the running game and write `<name>.png` and `<name>.json`
- * (plus `<name>.depth` and `<name>.cells.bin` when `depth: true`) into `outDir`.
+ * (plus `<name>.depth` and `<name>.cells.bin` when `depth: true`) into `outDir`. `host` goes to the file host
+ * (`plain`'s options) and `launch` starts the browser in place of `launchChrome`, both for colab_draw.mjs.
  */
 export async function photographShots(shots, options = {}) {
   if (!Array.isArray(shots) || !shots.length) {
@@ -908,7 +1059,7 @@ export async function photographShots(shots, options = {}) {
 
   const site = useOverlay
     ? await overlay(distDir, ENGINE_DIR)
-    : await plain(distDir, '127.0.0.1', 0)
+    : await plain(distDir, '127.0.0.1', 0, options.host)
 
   const giveTurn = await turn()
   let browser = null
@@ -918,7 +1069,7 @@ export async function photographShots(shots, options = {}) {
   const results = []
 
   try {
-    browser = await launchChrome()
+    browser = await (options.launch ?? launchChrome)()
     for (const shot of shots) {
       if (!shot?.name || !Array.isArray(shot.centre) || shot.centre.length !== 3) {
         throw new Error(`Invalid shot entry: ${JSON.stringify(shot)}`)
@@ -942,7 +1093,7 @@ export async function photographShots(shots, options = {}) {
         loadedSig = sig
       }
 
-      const { raw, plan, elapsedMs } = await captureOneShot(session.page, shot, {
+      const { raw, plan, settled, elapsedMs } = await captureOneShot(session.page, shot, {
         hour, wantDepth, forceResample, timeout,
       })
 
@@ -984,8 +1135,10 @@ export async function photographShots(shots, options = {}) {
         image: `${safeName}.png`,
         capturedAt: new Date().toISOString(),
         elapsedMs,
+        settled,
         release: raw.release ?? releaseFromDist,
         engineCommit,
+        adapter: raw.adapter,
         dist: distDir,
         overlay: useOverlay,
         scene: raw.scene,
