@@ -343,7 +343,7 @@ No hand readings or labels supply paint or geometry.
 
 Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`. With it the command
 reports omitted fronts and refuses partial fronts, builds `NEW_FOLDER/solids`, packs, checks the skin and runs
-`check_pack.mjs` on `NEW_FOLDER/game`. Play the resulting `game/dist`. A failed check exits with an error.
+`check_pack.mjs` and `learn/check_paints.py` on `NEW_FOLDER/game`. Play the resulting `game/dist`. A failed check exits with an error.
 
 The full command passes `--pavement`. This asks the engine for the street height every 10 cm along a line
 1.3 m in front of the shop, leaving half a metre at either end. If the survey starts above the median ground level,
@@ -373,6 +373,17 @@ hue. Plain nearest in OKLab made E12's two browns salmon and yellow. Over the 24
 turn of hue of paints with any colour (chroma over .03) fell from 15 to 6 degrees, its 90th percentile from 41 to 14, and
 pairs of one hue that ended over 30 degrees apart from 86 to 31 of 258. The middle distance rose from .022 to .024, mostly
 in lightness.
+
+Near the eye a front is drawn in its exact paints, not in tints. `block.py` gives a solid `paints`, pairs of a tint and a paint (the
+square root of each linear channel in ten bits), with a tint of its own for every paint of the front. `pack.mjs` hands them
+to the baker, which adds which columns and heights are the front's. The game swaps tint for paint on brick, plaster, wood
+and metal up to 1.6 m cells. World light, rubble and farther cells use the tint, which is why it is still chosen with care. `?paints=0`
+draws the tints. The 24 fronts take .67 MB in `landmarks.bin` and 2.3 MB on the GPU.
+
+`python learn/check_paints.py SHEETS GAME` looks up every seen cell of the sheets in the bundle the game loads and fails when a
+paint is farther than .005 in OKLab from its sheet. With tints alone 352,213 of 355,380 cells were, E12's wall by .091. With own paints none is
+and the farthest is .002. It reads the stored paint. Light, weathering and joints still change it in the picture.
+
 For predicted depths, add `--bearing` to keep the slab under the first row of panes, return stepped glazing up to
 50 cm towards a jamb and fit an inner wall to the deepest cut on each storey. Side returns have continuous backing,
 with a cap behind glass at the end. Behind panes the spaced ties would show as bright and dark stripes.

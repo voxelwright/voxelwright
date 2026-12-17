@@ -420,6 +420,11 @@ pub struct WallFinish {
     /// Sorted by (level, z, x, low). Two exact f32 integers per interval:
     /// x | z<<10 | level<<20, low | (top-1)<<10 | tag<<20.
     pub runs: Vec<[u32; 2]>,
+    /// The building's own paints by tint (1..=255, ascending): tint, then the square roots of its linear red, green and
+    /// blue in ten bits each, red lowest. A section of its own on the wire, absent on packs without measured paint.
+    pub paints: Vec<[u32; 2]>,
+    /// Sorted by (z, x), one per column that holds a painted cell: x | z<<10, lowest | highest<<10.
+    pub columns: Vec<[u32; 2]>,
 }
 
 /// Complete streamed definition of one place-agnostic landmark loaded from an `LND1` pack.
@@ -454,7 +459,6 @@ impl LandmarkPack {
         7 + x * z + (x / 2) * (z / 2) + self.finish.runs.len()
     }
 
-
     pub fn heap_bytes(&self) -> usize {
         self.volumes.iter().map(LandmarkVolume::heap_bytes).sum::<usize>()
             + self.owns_grid.as_ref().map_or(0, Grid2D::heap_bytes)
@@ -462,6 +466,7 @@ impl LandmarkPack {
             + self.tread_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.mask_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.finish.tags.capacity() + self.finish.runs.capacity() * 8
+            + (self.finish.paints.capacity() + self.finish.columns.capacity()) * 8
             + self.walls.capacity() * std::mem::size_of::<[f32; 6]>()
             + self.decks.iter().map(DeckStrip::heap_bytes).sum::<usize>()
     }
@@ -582,7 +587,8 @@ impl LandmarkPack {
             | (u32::from(self.tread_grid.is_some()) << 2)
             | (u32::from(self.mask_grid.is_some()) << 3)
             | (u32::from(!self.walls.is_empty()) << 4)
-            | (u32::from(!self.finish.tags.is_empty()) << 5);
+            | (u32::from(!self.finish.tags.is_empty()) << 5)
+            | (u32::from(!self.finish.paints.is_empty()) << 6);
 
         for w in [
             MAGIC_LND1,
@@ -661,6 +667,13 @@ impl LandmarkPack {
             out.extend_from_slice(&(self.finish.runs.len() as u32).to_le_bytes());
             for run in &self.finish.runs {
                 for v in run { out.extend_from_slice(&v.to_le_bytes()); }
+            }
+        }
+        if !self.finish.paints.is_empty() {
+            out.extend_from_slice(&1u32.to_le_bytes());
+            for rows in [&self.finish.paints, &self.finish.columns] {
+                out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+                for v in rows.iter().flatten() { out.extend_from_slice(&v.to_le_bytes()); }
             }
         }
         out
@@ -1027,6 +1040,30 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
             if key & 1023 >= nx >> level || (key >> 10) & 1023 >= nz >> level || last >= ny >> level { return None; }
             prev = Some((key, last));
             finish.runs.push([key, span]);
+        }
+    }
+    if sections & 64 != 0 {
+        if flags & FLAG_REPLACES_LOT == 0 || rd_u32(bytes, cursor)? != 1 { return None; }
+        let [nx, ny, nz] = [3, 4, 5].map(|i| (reach[i] * 10.).round() as u32);
+        if [nx, ny, nz].iter().any(|&v| v == 0 || v > 1024) { return None; }
+        let n = rd_u32(bytes, cursor)? as usize;
+        if n == 0 || n > 255 { return None; }
+        let mut prev = 0;
+        for _ in 0..n {
+            let row = [rd_u32(bytes, cursor)?, rd_u32(bytes, cursor)?];
+            if row[0] <= prev || row[0] > 255 || row[1] >= 1 << 30 { return None; }
+            prev = row[0];
+            finish.paints.push(row);
+        }
+        let n = rd_u32(bytes, cursor)? as usize;
+        if n > (nx * nz) as usize || cursor.checked_add(n.checked_mul(8)?)? > bytes.len() { return None; }
+        let mut prev = None;
+        for _ in 0..n {
+            let [key, span] = [rd_u32(bytes, cursor)?, rd_u32(bytes, cursor)?];
+            let (low, high) = (span & 1023, span >> 10);
+            if key >= 1 << 20 || key & 1023 >= nx || key >> 10 >= nz || low > high || high >= ny || prev >= Some(key) { return None; }
+            prev = Some(key);
+            finish.columns.push([key, span]);
         }
     }
     Some(LandmarkPack {
@@ -1487,7 +1524,7 @@ mod tests {
         assert!(LandmarkPack::decode_lnd1(&wire[..wire.len() - 1]).is_none());
         assert!(decoded.finish.tags.is_empty());
         assert_eq!(decoded.encode_lnd1(), wire);
-        pack.finish = WallFinish { tags: vec![2], runs: vec![[3, 2 | 9 << 10 | 2 << 20]] };
+        pack.finish = WallFinish { tags: vec![2], runs: vec![[3, 2 | 9 << 10 | 2 << 20]], ..Default::default() };
         let tagged = pack.encode_lnd1();
         assert_eq!(LandmarkPack::decode_lnd1(&tagged).unwrap().finish, pack.finish);
         for i in [wire.len(), wire.len() + 4, wire.len() + 8, wire.len() + 9, tagged.len() - 1] {

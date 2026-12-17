@@ -41,6 +41,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
   let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
   let finish = ${world.options.surveyedWalls ? 'plasterFinish(hit.cell, hit.level, hit.kind, surfaceY)' : '0u'};
+  ${world.options.surveyedWalls ? 'let own = ownPaint(hit.cell, hit.level, paintKind);' : ''}
   let ground = !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
   var slope = onWall;
   if (onWall) { at = p + n * (0.95 * lvInvScale); }
@@ -183,7 +184,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   }
   ${world.options.surveyedWalls ? `if ((onWall || (finish != 0u && abs(n.y) < 0.5)) && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
-    let plain = select(select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u), pagedSurf.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, pagedSurf.valid);
+    let plain = select(select(select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u), pagedSurf.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, pagedSurf.valid), own.rgb, own.w > 0.0);
     let pixel = hit.t * g.pixel / ROAD_UNIT;
     let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
     albedo = wallFinish(paintKind, finish, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
@@ -198,6 +199,13 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     albedo = select(richBase${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
   } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  }
+  if (own.w > 0.0 && !((onWall || (finish != 0u && abs(n.y) < 0.5)) && !FAST_SHADE)) {
+    // The same step from tint to paint on every other road: a cell comes out exact, and grain and the blend of a coarse
+    // cell's children stay.
+    let tint = (paintKind >> 8u) & 255u;
+    let drawn = select(looks.palette[tint].rgb, pagedSurf.albedo, pagedSurf.valid)${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''};
+    albedo = max(albedo + own.rgb - drawn, vec3f(0.0));
   }` : `if (pagedSurf.valid) {
     let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);

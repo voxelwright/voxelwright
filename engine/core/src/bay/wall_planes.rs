@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use super::{STATE, is_style_c, street_faces};
+use super::{STATE, is_style_c, street_faces, wall_paints};
 use std::cell::RefCell;
 
 /// Cells a bin, bins a side, and words a plane. The page's shader shares them
@@ -39,6 +39,17 @@ thread_local! {
     static FINISHES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static FIELD: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static FACES: RefCell<Vec<street_faces::StreetFace>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Reconstructed fronts as far out as the paint field reaches: a street away they still show their walls.
+fn paints(x: i32, z: i32, out: &mut Vec<f32>) {
+    let mut field = wall_paints::Field::new(x, z);
+    STATE.with(|s| if s.landmarks.get() {
+        for h in s.heroes.borrow().iter().filter(|h| h.along == [1., 0.]) {
+            crate::landmarks::visit_walls(h.sort, |pack| field.add(h.at, pack));
+        }
+    });
+    field.finish(out);
 }
 
 fn gather(x: i32, z: i32, finishes: &mut Vec<f32>) -> Vec<Plane> {
@@ -205,7 +216,8 @@ fn pack(x: i32, z: i32, planes: &[Plane], out: &mut Vec<f32>) {
     }
 }
 
-/// The walls within 64 m of a column, binned for the primary pass. Borrowed
+/// The walls within 64 m of a column, binned for the primary pass, then the
+/// finishes and paints of reconstructed ones for the shade pass. Borrowed
 /// through the next call.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
@@ -215,9 +227,13 @@ pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
             finishes.push(0.);
             let planes = if is_style_c() { gather(x, z, finishes) } else { Vec::new() };
             pack(x, z, &planes, out);
-            if finishes.len() > 1 {
+            let survey = out.len();
+            if is_style_c() { paints(x, z, out); }
+            let painted = out.split_off(survey);
+            if finishes.len() > 1 || !painted.is_empty() {
                 out.resize(CAPACITY, 0.);
                 out.extend_from_slice(finishes);
+                out.extend(painted);
             }
         });
         out.as_ptr()

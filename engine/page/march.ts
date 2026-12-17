@@ -15,7 +15,7 @@ import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { LOCAL } from './local.ts'
-import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
+import { OWN_PAINTS_ON, WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
 import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
@@ -106,11 +106,13 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   createLayouts(st)
 
-  const finishWords = world.options.surveyedWalls ? LOCAL?.bay?.wallFinishWords ?? 0 : 0
-  if (!Number.isSafeInteger(finishWords) || finishWords < 0 || (SIDEWALK_WORDS + finishWords + 8) * 4 > device.limits.maxStorageBufferBindingSize) {
+  // The end of the marks buffer holds the finishes of reconstructed walls and, last, their own paints.
+  const paintWords = world.options.surveyedWalls ? LOCAL?.bay?.wallPaintWords ?? 0 : 0
+  const finishWords = world.options.surveyedWalls ? (LOCAL?.bay?.wallFinishWords ?? 0) + paintWords : 0
+  if (!Number.isSafeInteger(finishWords) || !Number.isSafeInteger(paintWords) || paintWords < 0 || finishWords < paintWords || (SIDEWALK_WORDS + finishWords + 8) * 4 > device.limits.maxStorageBufferBindingSize) {
     throw new Error('Invalid wall finish field size')
   }
-  const finishConstants: Record<string, number> = finishWords ? { WALL_FINISH_WORDS: finishWords } : {}
+  const finishConstants: Record<string, number> = finishWords ? { WALL_FINISH_WORDS: finishWords, ...(paintWords && OWN_PAINTS_ON ? { WALL_PAINT_WORDS: paintWords } : {}) } : {}
   st.visExtraConstants = {
     ...finishConstants,
     ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
@@ -1065,13 +1067,22 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     wallField(planes) {
       if (!st.world.options.surveyedWalls) return
-      if (planes.length > WALL_WORDS + finishWords) throw new Error('Wall survey exceeds its baked capacity')
+      // The core adds the paints and their length after the finishes, where the bundle has any.
+      const painted = paintWords && planes.length > WALL_WORDS ? new Uint32Array(planes.buffer, planes.byteOffset, planes.length) : null
+      const paints = painted?.[painted.length - 1] ?? 0
+      const end = painted && paints > 0 && paints <= paintWords ? planes.length - 1 - paints : planes.length
+      if (end > WALL_WORDS + finishWords - paintWords) throw new Error('Wall survey exceeds its baked capacity')
       st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes, 0, Math.min(planes.length, WALL_WORDS))
       if (finishWords) {
         // The shade pass already reads marks. A single zero retires the old list when leaving the block.
         const tail = st.marksBuffer.size - 4 * finishWords
-        if (planes.length > WALL_WORDS) st.device.queue.writeBuffer(st.marksBuffer, tail, planes, WALL_WORDS)
+        if (end > WALL_WORDS) st.device.queue.writeBuffer(st.marksBuffer, tail, planes, WALL_WORDS, end - WALL_WORDS)
         else st.device.queue.writeBuffer(st.marksBuffer, tail, noWalk, 0, 1)
+        if (paintWords) {
+          const at = st.marksBuffer.size - 4 * paintWords
+          if (end < planes.length) st.device.queue.writeBuffer(st.marksBuffer, at, planes, end, paints)
+          else st.device.queue.writeBuffer(st.marksBuffer, at, noWalk, 0, Math.min(4, noWalk.length))
+        }
       }
     },
     marks(bytes, onFinish) {

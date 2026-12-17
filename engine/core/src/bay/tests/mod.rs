@@ -92,7 +92,7 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
         owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
         surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
         walls: vec![[100.25, 8., 0.25, 0., 30., 90.]],
-        finish: l::WallFinish { tags: vec![3], runs: vec![[0, 3 << 10 | 3 << 20]] },
+        finish: l::WallFinish { tags: vec![3], runs: vec![[0, 3 << 10 | 3 << 20]], ..Default::default() },
     };
     for bytes in [&raw, &cooked] {
         for offset in [None, Some(1), Some(0)] {

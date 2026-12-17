@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
-import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_FINISH_WGSL, WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_FINISH_WGSL, WALL_WORDS, PAINT_HEAD, PAINT_MATERIALS, PAINT_SIDE, PAINT_TABLE, wallFieldUpdater } from '../page/wall-surface.ts'
 import { VIS_PACK_WGSL } from '../page/march-trace/common.ts'
 import { BRICK_SURFACE_SHADE_WGSL, brickSurfaceBindings } from '../page/brick-surface-wgsl.ts'
 import { PAINT } from '../page/march/materials.ts'
@@ -80,6 +80,12 @@ const constant = (name) => Number(new RegExp(`const ${name}: \\w+ = (\\d+);`).ex
 for (const [name, ours] of [['BIN', WALL_BIN], ['SIDE', WALL_SIDE], ['PLANE', WALL_PLANE], ['SLOTS', WALL_SLOTS], ['CAPACITY', WALL_WORDS]]) {
   check(constant(name) === ours, `${name} is ${ours} in the page and in Rust`)
 }
+
+const paints = readFileSync(new URL('../core/src/bay/wall_paints.rs', import.meta.url), 'utf8')
+for (const [name, ours] of [['HEAD', PAINT_HEAD], ['SIDE', PAINT_SIDE], ['TABLE', PAINT_TABLE], ['TILE_WORDS', 341]]) {
+  check(Number(new RegExp(`const ${name}: \\w+ = (\\d+);`).exec(paints)?.[1]) === ours, `a front's own paints: ${name} is ${ours} in the page and in Rust`)
+}
+check(/MATERIALS: u32 = ([^;]+);/.exec(paints)?.[1].split('|').reduce((a, t) => a | 1 << Number(t.split('<<')[1]), 0) === PAINT_MATERIALS, "a front's own paints are on the same materials in the page and in Rust")
 
 // --- The shipped function, over small walls of cells. -------------------------------------------------------------
 const N = 96, TALL = 64, DEEP = 3, BASE = 0, EAVE = 60, STOREY = 30
@@ -283,6 +289,73 @@ ${BRICK_SURFACE_SHADE_WGSL}
   }
 }
 
+/** The exact paints of a reconstructed front (#1867): the shipped `ownPaint` over a small field, cell by cell. */
+async function checkPaints(page) {
+  const FLOOR = 200, TINT = 28, OTHER = 133, CODE = 700 | 512 << 10 | 341 << 20, NEXT = 1023 | 5 << 20
+  const g = (x, y, z, level, kind) => [x, y, z, level, kind]
+  const brick = 8 | TINT << 8, paintOf = (c) => [0, 10, 20].map((s) => ((c >> s & 1023) / 1023) ** 2)
+  // A front on cells (3, 2) and (4, 2) of the tile west of the origin, its neighbour on (15, 2).
+  const cases = [
+    ['a cell of the front', g(-13, 210, 18, 0, brick), CODE], ['its lowest cell', g(-13, 205, 18, 0, brick), CODE], ['its highest', g(-13, 220, 18, 0, brick), CODE],
+    ['the cell under it', g(-13, 204, 18, 0, brick), 0], ['the cell over it', g(-13, 221, 18, 0, brick), 0], ['the column beside it', g(-14, 210, 18, 0, brick), 0],
+    ["the neighbour's own table", g(-1, 210, 18, 0, brick), NEXT], ['a tint nobody named', g(-13, 210, 18, 0, 8 | OTHER << 8), 0],
+    ...[9, 10, 12].map((m) => [`material ${m}`, g(-13, 210, 18, 0, m | TINT << 8), CODE]), ...[4, 11].map((m) => [`material ${m}`, g(-13, 210, 18, 0, m | TINT << 8), 0]),
+    ['rubble', g(-13, 210, 18, 0, brick | 16), 0], ['no tint', g(-13, 210, 18, 0, 8), 0], ['a tile with no front', g(40, 210, 18, 0, brick), 0], ['a place outside the field', g(90000, 210, 18, 0, brick), 0],
+    ['20 cm cells', g(-7, 105, 9, 1, brick), CODE], ['40 cm', g(-4, 52, 4, 2, brick), CODE], ['80 cm', g(-2, 26, 2, 3, brick), CODE], ['1.6 m', g(-1, 13, 1, 4, brick), CODE], ['3.2 m', g(-1, 6, 0, 5, brick), 0],
+  ]
+  const tail = [(-PAINT_SIDE / 2) >>> 0, (-PAINT_SIDE / 2) >>> 0, PAINT_SIDE, 0, ...Array(PAINT_SIDE ** 2 + 2 * PAINT_TABLE + 341).fill(0)]
+  const tables = PAINT_HEAD + PAINT_SIDE ** 2, tile = tables + 2 * PAINT_TABLE
+  tail[PAINT_HEAD + (PAINT_SIDE / 2 + 1) * PAINT_SIDE + PAINT_SIDE / 2 - 1] = tile
+  tail[tables] = tail[tables + PAINT_TABLE] = FLOOR
+  tail[tables + TINT] = CODE | 1 << 30; tail[tables + PAINT_TABLE + TINT] = NEXT | 1 << 30
+  for (const [u, v, table] of [[3, 2, 1], [4, 2, 1], [15, 2, 2]]) for (const [level, start] of [0, 256, 320, 336, 340].entries()) {
+    tail[tile + start + (v >> level) * (16 >> level) + (u >> level)] ||= 5 | 20 << 10 | table << 20
+  }
+  const code = /* wgsl */ `
+const ROAD_UNIT = 1.0;
+struct G { eye: vec3f, sea: f32, sun: vec4f, fog: vec4f, fogTint: vec4f, day: f32 }
+var<private> g: G;
+@group(0) @binding(0) var<storage, read> marks: array<u32>;
+@group(0) @binding(1) var<storage, read> asked: array<i32>;
+@group(0) @binding(2) var<storage, read_write> result: array<vec4f>;
+fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
+${VIS_PACK_WGSL}
+${PAINT.split('fn paint(')[0]}
+${WALL_FINISH_WGSL}
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x * 5u;
+  result[id.x] = ownPaint(vec3i(asked[i], asked[i + 1u], asked[i + 2u]), u32(asked[i + 3u]), u32(asked[i + 4u]));
+}`
+  const ask = (words) => page.evaluate(async ({ code, tail, asked, words }) => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const module = device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+    if (errors.length) throw new Error(errors.map((m) => m.lineNum + ' ' + m.message).join('\n'))
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { WALL_PAINT_WORDS: words } } })
+    const make = (data) => { const b = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
+    const n = asked.length / 5, size = n * 16
+    const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }), read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    // Marks stand before the field, as in the game.
+    const buffers = [make(new Uint32Array([7, 7, 7, 7, ...tail])), make(new Int32Array(asked)), out]
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) }))
+    pass.dispatchWorkgroups(n); pass.end()
+    enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const got = Array.from(new Float32Array(read.getMappedRange()))
+    device.destroy()
+    return got
+  }, { code, tail, asked: cases.flatMap(([, a]) => a), words })
+  const got = await ask(tail.length)
+  const wrong = cases.filter(([, , want], i) => {
+    const [r, gr, b, w] = got.slice(i * 4, i * 4 + 4)
+    return want ? w !== 1 || paintOf(want).some((v, k) => Math.abs(v - [r, gr, b][k]) > 1e-5) : w !== 0
+  }).map(([name]) => name)
+  check(!wrong.length, `a front's own paints: ${cases.length} cells take the paint of their front, or keep their tint${wrong.length ? `, but not ${wrong.join(', ')}` : ''}`)
+  check((await ask(0)).every((v) => v === 0), 'a pack without paints of its own draws its tints')
+}
+
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>walls</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
 const browser = await launchChrome({ ...CHROME, args: [...(CHROME.args ?? []), '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader'], headless: true })
@@ -291,6 +364,7 @@ try {
   const page = await browser.newPage()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
   await checkCladding(page)
+  await checkPaints(page)
   // One scene a call: all of them at once are more than a message can carry.
   for (const one of scenes) results.push(...await page.evaluate(async ({ shader, scenes, size, rays }) => {
     const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()

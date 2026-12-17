@@ -137,17 +137,18 @@ def answered(front, spec, folder, *, bearing=False):
         if path.exists():
             with np.load(path) as data:
                 answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed') if k in data}
-    result, report = answer_cells.front(spec, answers, framed=True, bearing=bearing)
+    own = answer_cells.Own(answers.values())
+    result, report = answer_cells.front(spec, answers, framed=True, bearing=bearing, own=own)
     # Metalwork can stand clear of the shell. Continue the dominant wall
     # behind it and around the corner. Never take a tint from the trim.
     counts = np.zeros(256, np.int64)
     for sheet in answers.values():
         mask = sheet['kind'] == answer_cells.K['wall']
-        tints = answer_cells.packed(sheet['kind'][mask], sheet['colour'][mask]) >> 8
+        tints = answer_cells.packed(sheet['kind'][mask], sheet['colour'][mask], own) >> 8
         counts += np.bincount(tints, minlength=256)
     if counts.any():
         spec['colours'] = dict(spec['colours'], wall=[9, int(counts.argmax())])
-    return result, {ids[j]: stats for j, stats in report.items()}
+    return result, {ids[j]: stats for j, stats in report.items()}, own.table
 
 
 def street_level(dist, front):
@@ -232,7 +233,7 @@ if __name__ == '__main__':
             spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None, roof)
             supplied = None
             if args.answers:
-                supplied, own = answered(front, spec, args.answers, bearing=args.bearing)
+                supplied, own, paints = answered(front, spec, args.answers, bearing=args.bearing)
                 if args.pavement:
                     level = street_level(dist, front)
                     print(row['id'], 'shop base', int(cells.index(spec['masses'][0]['y'][0])), 'street', level)
@@ -241,7 +242,7 @@ if __name__ == '__main__':
                 supplied, own = volume(args.volumes / f"{row['id']}.npz"), 'volume'
             made = solid.solid(spec, lot(front, tiles), roof, floors, front=supplied)
             if args.answers:
-                made['answers'] = own
+                made |= {'answers': own, 'paints': paints}
             (out / f"{row['id']}.json").write_text(json.dumps(made | {'release': pointer['release']}))
             print(row['id'], f'roof {roof}, floors {floors}, {len(spec["marks"])} marks ({own})')
         except (ValueError, AssertionError, KeyError, OSError) as e:
