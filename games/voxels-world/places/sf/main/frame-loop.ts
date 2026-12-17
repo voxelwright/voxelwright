@@ -18,7 +18,7 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import type { View } from '../../../../../engine/page/march.ts'
-import { PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
+import { MOTION_CUT, motionOn, motionSample, motionSim, motionStart, motionSubmitted, PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
@@ -232,6 +232,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     refreshMs: () => pacing.refreshMs,
     clocked: gpu.canTime,
   })
+  // The motion probe (#1924, `?motion=1`): every drawn frame's car, eye, camera cuts and bodies, for the playtest.
+  motionStart({ on: query.get('motion') === '1', frames: Number(query.get('motion-frames')) || undefined })
   streamProbe.start({
     on: query.get('stream') === '1',
     frames: Number(query.get('pace-frames')) || undefined,
@@ -696,6 +698,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         lap('street')
         lap('fallOn')
       }
+      if (motionOn()) motionSim(now, dt, !to, menuPaused, getTicking(), getTickSentAt())
       if (!to) {
         timeline.end('simulation', performance.now())
         return false
@@ -891,7 +894,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       sceneInputScratch.timedPace = timedPace
       sceneInputScratch.streetMeshCars = streetMeshCars
       sceneInputScratch.resetInProgress = isResetInProgress()
+      // (Read before the scene pass takes them: why TAA's history is dropped this frame, when the probe records.)
+      const cutBits = !motionOn() ? 0 : (!taaPrevValid ? MOTION_CUT.invalid : 0) | (eyeJumpM > smoothJumpLimitM ? MOTION_CUT.teleport : 0) | (fwdDot < 0.7 ? MOTION_CUT.turn : 0) | (fovJump > 0.15 ? MOTION_CUT.fov : 0) |
+        (flags !== taaPrevFlags ? MOTION_CUT.flags : 0) | (march.maps !== taaPrevMaps ? MOTION_CUT['march.maps'] : 0) | (march.under !== taaPrevUnder ? MOTION_CUT['march.under'] : 0) |
+        (sceneRenderer.taaNeedsReset ? MOTION_CUT.requested : 0) | (sceneRenderer.taaWasActive ? 0 : MOTION_CUT['was-inactive'])
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
+      if (motionOn()) motionSample({
+        now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, tanHalf: v.tanHalf,
+        indoors, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,
+      })
 
       const upscaleMode = getUpscaleMode()
       const pillars = getPillars()
@@ -1020,6 +1031,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       frameCost?.submitted()
       gpuFence.noteSubmitted()
+      if (motionOn()) motionSubmitted(device.queue)
       heroFrame?.submitted()
       reflectedHeroFrame?.submitted()
       if ((podiumPicturePending === 'hero' && heroFrame) || (podiumPicturePending === 'pieces' && drewPieces)) {
