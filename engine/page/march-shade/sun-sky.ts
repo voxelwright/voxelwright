@@ -90,7 +90,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let r10 = textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r;
     let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
     let r11 = textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r;
-    sunBlock = max(max(r00, r10), max(r01, r11)) - d;
+    sunBlock = max(max(r00 - d00, r10 - d10), max(r01 - d01, r11 - d11));
 ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bitcast<u32>(r10) & u32(d10 < r10)) | (bitcast<u32>(r01) & u32(d01 < r01)) | (bitcast<u32>(r11) & u32(d11 < r11)))) & 1u) != 0u) { return -2.0; }\n` : ''}    let s00 = step(r00, d00);
     let s10 = step(r10, d10);
     let s01 = step(r01, d01);
@@ -116,10 +116,10 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
     // Blocker-distance estimation from occluded base + coarse taps.
     var bSum = c0.y + c1.y + c2.y + c3.y;
     var bCnt = (1.0 - c0.x) + (1.0 - c1.x) + (1.0 - c2.x) + (1.0 - c3.x);
-    if (r00 > d) { bSum += r00 - d; bCnt += 1.0; }
-    if (r10 > d) { bSum += r10 - d; bCnt += 1.0; }
-    if (r01 > d) { bSum += r01 - d; bCnt += 1.0; }
-    if (r11 > d) { bSum += r11 - d; bCnt += 1.0; }
+    if (r00 > d00) { bSum += r00 - d00; bCnt += 1.0; }
+    if (r10 > d10) { bSum += r10 - d10; bCnt += 1.0; }
+    if (r01 > d01) { bSum += r01 - d01; bCnt += 1.0; }
+    if (r11 > d11) { bSum += r11 - d11; bCnt += 1.0; }
     let avgBlocker = bSum / max(bCnt, 1.0);
     var penR = clamp(avgBlocker * 0.024 * scale, 0.65, 5.2);
 
