@@ -15,7 +15,7 @@ from shapely.geometry import Polygon, Point, shape
 from shapely.strtree import STRtree
 
 from street_furniture import bake as furniture, decode, encode
-from street_detail_sources import palm_kind
+from street_detail_sources import palm_kind, standing_tree
 from earth import BUILT, CANOPY, metre_ground, style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
@@ -1685,7 +1685,6 @@ def street_mounds(sq, src, network, stats):
 
     flattened = road_flat | sw_flat
     sq.flattened_mounds = flattened
-    sq.flattened_delta = np.maximum(0.0, g - g_final)
     if flattened.any():
         sq.ground[:] = np.rint(g_final).astype(np.int16)
         sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
@@ -1844,6 +1843,31 @@ def tree_form(species):
     return {"platanus": "plane", "ficus": "ficus", "eucalyptus": "gum"}.get(genus, "broadleaf")
 
 
+# (height, crown radius) in metres by the record's trunk diameter: up to 4 inches, to 10, to 18, and over. For a
+# recorded tree the lidar gave no trunk of its own; a measured crown keeps what was measured. Read off the city's
+# own recorded trees where lidar did see them (#1867).
+RECORDED_SIZES = {
+    "broadleaf": ((6, 2.2), (7, 2.5), (9, 3.0), (11, 3.5)),
+    "plane": ((7, 2.2), (9, 2.6), (11, 3.2), (13, 4.0)),
+    "ficus": ((6, 2.2), (7, 2.5), (9, 3.0), (11, 4.0)),
+    "gum": ((8, 2.2), (10, 2.6), (14, 3.0), (17, 4.0)),
+    "cypress": ((7, 2.5), (9, 3.0), (12, 3.5), (14, 4.5)),
+    "fan": ((8, 1.8), (9, 2.0), (10, 2.2), (12, 2.4)),
+    "feather": ((7, 2.5), (9, 3.0), (10, 3.5), (11, 3.8)),
+}
+
+
+def recorded_size(form, dbh):
+    """Height and crown radius in metres of a recorded tree; `dbh` is DataSF's `mapdbh`, inches, often absent."""
+    try:
+        inches = float(dbh)
+    except (TypeError, ValueError):
+        inches = 0
+    # Unknown is taken for a young street tree, the commonest.
+    size = 1 if inches <= 0 else sum(inches > limit for limit in (4, 10, 18))
+    return RECORDED_SIZES[form][size]
+
+
 def planting_obstacles(sq):
     ground = sq.g2 if hasattr(sq, "g2") else np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
     buildings = (sq.top > ground + 18) & ((sq.cls & 8) == 0)
@@ -1977,10 +2001,12 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
             p = feature.get("properties") or {}
             if str(p.get("planttype", "")).lower() != "tree" or not p.get("longitude") or not p.get("latitude"):
                 continue
+            if not standing_tree(p.get("species")):
+                continue
             x, z = cells(float(p["longitude"]), float(p["latitude"]))
             pk = tree_form(p.get("species"))
             bins[x // 40, z // 40].append((x, z, pk, 0))
-            datasf_trees.append((x, z, pk))
+            datasf_trees.append((x, z, pk, p.get("mapdbh")))
     for entry in detail.get("osmTrees", ()):
         if len(entry) < 4:
             continue
@@ -2033,9 +2059,8 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
             trunk_bins[tr[0] // 40, tr[1] // 40].append((tr[0], tr[1]))
         bldg_px = planting_obstacles(sq)
         flat_g = getattr(sq, "flattened_mounds", None)
-        flat_delta = getattr(sq, "flattened_delta", None)
         inserted = 0
-        for x, z, pk in datasf_trees:
+        for x, z, pk, dbh in datasf_trees:
             # Stay within the square's own interior so neighbouring squares never duplicate a border tree.
             if not (h[1] <= x < h[1] + h[3] and h[2] <= z < h[2] + h[3]):
                 continue
@@ -2085,17 +2110,14 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
             s_here = sq.cls[pj, pi] & 7
             has_canopy = (sq.cls[pj, pi] & 8) != 0
             near_flat = False
-            mound_boost = 0.0
             if flat_g is not None:
                 sub = flat_g[max(0, gj - 4) : min(gh, gj + 5), max(0, gi - 4) : min(gw, gi + 5)]
                 near_flat = bool(sub.any())
-                if near_flat and flat_delta is not None:
-                    mound_boost = float(flat_delta[max(0, gj - 4) : min(gh, gj + 5), max(0, gi - 4) : min(gw, gi + 5)].max())
             if not near_flat and not (has_canopy and s_here in (1, 2)):
                 continue
             palm = pk in ("fan", "feather")
-            height = min(8.5, 5.6 + mound_boost * 0.05) if pk == "broadleaf" else None
-            if not plant(sq, tx, tz, pk, height_m=height, buildings=bldg_px):
+            height, radius = recorded_size(pk, dbh)
+            if not plant(sq, tx, tz, pk, height_m=height, radius_m=radius, buildings=bldg_px):
                 continue
             if palm:
                 palm_count += 1

@@ -676,6 +676,44 @@ pub(super) const TRUNK_SPECIES_KNOWN: i32 = 1 << 17;
 pub(super) const TRUNK_PALM_FAN: i32 = 1 << 18;
 pub(super) const TRUNK_PLANTED: i32 = 1 << 22;
 
+impl Pack {
+    /// A street tree's record lies at the kerb, and half a metre of survey can put that on the carriageway, where no
+    /// trunk is drawn (#1867). Stand it on the nearest pavement or verge within 2.5 m. Only the raster is asked: the
+    /// surveyed kerb may arrive after the tile, and `vegetation::crown` lets such a trunk stand on its line.
+    fn stand_recorded_trees_off_the_road(&mut self) {
+        if self.tstep <= 0 {
+            return;
+        }
+        for i in 0..self.trunks.len() {
+            let [x, z, _, flags] = self.trunks[i];
+            // A hand-planted tree (bay/street_detail.py `plant`) was put where it is meant to be.
+            if flags & (TRUNK_SPECIES_KNOWN | TRUNK_PLANTED) != TRUNK_SPECIES_KNOWN || self.surface(x, z).0 & 7 != ROAD {
+                continue;
+            }
+            let (ci, cj) = ((x - self.tx0).div_euclid(self.tstep), (z - self.tz0).div_euclid(self.tstep));
+            let reach = 25 / self.tstep;
+            let mut best: Option<(i32, i32, i32)> = None;
+            for dj in -reach..=reach {
+                for di in -reach..=reach {
+                    let (ni, nj) = (ci + di, cj + dj);
+                    let d2 = di * di + dj * dj;
+                    if d2 > reach * reach || ni < 0 || nj < 0 || ni >= self.tw || nj >= self.tw || best.is_some_and(|b| b.0 <= d2) {
+                        continue;
+                    }
+                    let class = self.class[(nj * self.tw + ni) as usize];
+                    if class & 7 == GRASS_HERE || (class & 7 == PAVEMENT && class & STEPS == 0) {
+                        best = Some((d2, self.tx0 + ni * self.tstep + self.tstep / 2, self.tz0 + nj * self.tstep + self.tstep / 2));
+                    }
+                }
+            }
+            if let Some((_, nx, nz)) = best {
+                self.trunks[i][0] = nx;
+                self.trunks[i][1] = nz;
+            }
+        }
+    }
+}
+
 // Several returns can match one inventory tree. A species label alone
 // cannot distinguish a narrow crown from a pole alongside that tree.
 pub(super) fn lidar_pole(flags: i32, height: i32) -> bool {
@@ -1855,41 +1893,9 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     p.top = top;
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p, raw_class);
-    if p.tstep > 0 {
-        for i in 0..p.trunks.len() {
-            let tr = p.trunks[i];
-            if tr[3] & (TRUNK_PALM | TRUNK_SPECIES_KNOWN) != 0 {
-                continue;
-            }
-            if p.surface(tr[0], tr[1]).0 & 7 == ROAD {
-                continue;
-            }
-            let g = p.ground(tr[0], tr[1]);
-            let tall = tr[2] - g;
-            if tall < 88 {
-                continue;
-            }
-            let measured = (tr[3] >> 8) & 255;
-            let eff_r = if measured > 0 {
-                measured
-            } else if p.tstep == 5 && p.tw >= 5 {
-                p.measured_canopy_radius(tr[0], tr[1])
-            } else {
-                0
-            };
-            let is_slender_palm = if eff_r > 0 {
-                eff_r <= 26 && tall <= 240 && (eff_r > 12 || tall <= 230) && tall * 10 >= eff_r * 45
-            } else {
-                tall >= 105 && tall <= 240 && p.tstep == 5 && p.has_canopy_near(tr[0], tr[1], 3)
-            };
-            if is_slender_palm {
-                p.trunks[i][3] |= TRUNK_PALM;
-                if tall >= 140 && eff_r <= 18 {
-                    p.trunks[i][3] |= TRUNK_PALM_FAN;
-                }
-            }
-        }
-    }
+    // Only a record makes a palm (bit 16 from the bake). The shape of an untagged crown says nothing: a tall
+    // narrow one was a palm one time in eleven (#1867).
+    p.stand_recorded_trees_off_the_road();
     park_walks::fit(&mut p);
     repair_building_roofs(&mut p);
     // Which buildings and trunks reach into each patch (flat CSR to prevent small-Vec heap fragmentation on wasm32, #544).

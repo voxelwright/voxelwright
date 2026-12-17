@@ -242,6 +242,21 @@ class PlantTests(unittest.TestCase):
         self.assertTrue(planted[3] & street_detail.TRUNK_PLANTED)
         self.assertEqual(sq.trunks[-1], planted)
 
+    def test_a_recorded_tree_grows_to_its_trunk_diameter_and_an_empty_pit_grows_nothing(self):
+        def record(x, species, dbh):
+            lon, lat = lonlat(500000 + x / 10, 4250000 - 670502 / 10)
+            return {"type": "Feature", "properties": {"planttype": "Tree", "species": species, "mapdbh": dbh,
+                                                     "longitude": lon, "latitude": lat}}
+        sq = SyntheticSquare()
+        sq.cls.fill(2 | 8)  # leafy verge all over
+        records = [record(520152, "Platanus x hispanica :: Sycamore", "3"),
+                   record(520502, "Platanus x hispanica :: Sycamore", "25"),
+                   record(520852, "Planting site :: Planting Site", "3")]
+        with make_archive(trees=records) as src:
+            street_detail.trees(sq, src, {}, Counter(), replace_missing=True)
+        grown = sorted((x, top - 200, (flags >> 8) & 255) for x, _, top, flags in sq.trunks)
+        self.assertEqual(grown, [(520152, 70, 22), (520502, 130, 40)])
+
     def test_species_names_use_the_same_presets(self):
         for name, form in [("Ficus microcarpa", "ficus"), ("Eucalyptus globulus", "gum"),
                            ("Hesperocyparis macrocarpa", "cypress"), ("Acer palmatum", "broadleaf")]:

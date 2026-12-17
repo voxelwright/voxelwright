@@ -923,67 +923,7 @@ impl Pack {
         self.stems.get(patch).iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
     }
 
-    /// Median canopy radius (in 10 cm cells) around `(x, z)` along 8 compass rays on the 0.5 m grid.
-    pub(super) fn measured_canopy_radius(&self, x: i32, z: i32) -> i32 {
-        if self.tstep <= 0 || self.tw <= 0 {
-            return 0;
-        }
-        let ci = (x - self.tx0).div_euclid(self.tstep);
-        let cj = (z - self.tz0).div_euclid(self.tstep);
-        if ci < 0 || cj < 0 || ci >= self.tw || cj >= self.tw {
-            return 0;
-        }
-        const DIRS8: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
-        let tw = self.tw as usize;
-        let mut radii = [0i32; 8];
-        for (d, &(dx, dz)) in DIRS8.iter().enumerate() {
-            let mut r = 0;
-            for step in 1..=8 {
-                let ni = ci + dx * step;
-                let nj = cj + dz * step;
-                if ni < 0 || nj < 0 || ni >= self.tw || nj >= self.tw {
-                    break;
-                }
-                let k = nj as usize * tw + ni as usize;
-                if self.class[k] & CANOPY == 0 || self.top[k] == NONE {
-                    break;
-                }
-                r = step;
-            }
-            let dist = if dx != 0 && dz != 0 { (r as f32 * core::f32::consts::SQRT_2 * self.tstep as f32).round() as i32 } else { r * self.tstep };
-            radii[d] = dist;
-        }
-        radii.sort_unstable();
-        (radii[3] + radii[4]) / 2
-    }
 
-    /// True if `(x, z)` has at least 4 `CANOPY` samples in a `(2*rad+1)` square on the top grid.
-    pub(super) fn has_canopy_near(&self, x: i32, z: i32, rad: i32) -> bool {
-        if self.tstep <= 0 || self.tw <= 0 {
-            return false;
-        }
-        let ci = (x - self.tx0).div_euclid(self.tstep);
-        let cj = (z - self.tz0).div_euclid(self.tstep);
-        if ci < 0 || cj < 0 || ci >= self.tw || cj >= self.tw {
-            return false;
-        }
-        let tw = self.tw as usize;
-        let mut cnt = 0;
-        for dj in -rad..=rad {
-            let nj = cj + dj;
-            if nj < 0 || nj >= self.tw { continue; }
-            for di in -rad..=rad {
-                let ni = ci + di;
-                if ni < 0 || ni >= self.tw { continue; }
-                let k = nj as usize * tw + ni as usize;
-                if self.class[k] & CANOPY != 0 && self.top[k] != NONE {
-                    cnt += 1;
-                    if cnt >= 4 { return true; }
-                }
-            }
-        }
-        false
-    }
 
     /// Palms and grounded stems can occupy columns without a canopy return.
     #[inline]
@@ -1098,13 +1038,14 @@ impl Pack {
         // the stem. Use the same wood profile as a complete survey.
         let survey = (class & CANOPY != 0).then(|| self.top(x, z)).flatten();
         let t = survey.unwrap_or(g);
-        if t < g + 28 && !on_road {
-            if let Some((d2, tr)) = best_broad {
+        if t < g + 28 {
+            // On the road side of the kerb only a recorded tree's stem stands (`vegetation::crown`).
+            if let Some((d2, tr)) = best_broad.filter(|&(_, tr)| !on_road || vegetation::recorded(tr[3])) {
                 let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
                 if d2 as f32 <= stem_r * stem_r {
                     let base = self.ground(tr[0], tr[1]);
                     if tr[2] >= base + 28 {
-                        return vegetation::crown(tr, base, x, z, g, g, false, size, tint);
+                        return vegetation::crown(tr, base, x, z, g, g, on_road, size, tint);
                     }
                 }
             }

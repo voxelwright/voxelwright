@@ -1,6 +1,6 @@
 //! SF tree forms. One horizontal sample intersects the limbs and leaf clusters once,
 //! then all vertical cells and physics queries share the same wood and leaf spans.
-use super::{REACH, TreeWhat, cos_sin_turns, hash};
+use super::{REACH, TRUNK_PLANTED, TRUNK_SPECIES_KNOWN, TreeWhat, cos_sin_turns, hash};
 use crate::hash::noise;
 use crate::kinds::colour;
 
@@ -23,6 +23,11 @@ pub(super) fn combine_wood(
         (Some([a, _]), Some([c, _])) if c <= ground && a > ground => upper,
         _ => near.or(upper),
     }
+}
+
+/// A tree the city's record names, on a trunk the survey saw (not one `plant` put there).
+pub(super) fn recorded(flags: i32) -> bool {
+    flags & (TRUNK_SPECIES_KNOWN | TRUNK_PLANTED) == TRUNK_SPECIES_KNOWN
 }
 
 pub(super) fn crown(
@@ -67,7 +72,9 @@ pub(super) fn crown(
     let clear = ground + if road { 32 } else { 18 };
     let fork = (peak - deep - 0.24 * radius).max((base + 19) as f32);
     let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
-    let stem = !road && far2 <= stem_r * stem_r;
+    // A trunk on the carriageway was rejected at load. A recorded tree that stands on the pavement's raster but on
+    // the road side of the surveyed kerb line is still a tree at the kerb (#1867).
+    let stem = (!road || recorded(tr[3])) && far2 <= stem_r * stem_r;
     let mut wood = stem.then_some([ground, (peak - deep * 0.29) as i32]);
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
