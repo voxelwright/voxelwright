@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { skyline } from './far.mjs'
 import { latLon, place } from '../../runtime/utm.ts'
+import { parseNames } from '../../page/placements.ts'
 
 const [folder, source, out, mode] = process.argv.slice(2)
 assert(out && (mode === '--check-skin' || mode === '--diagnose' || (!mode && !existsSync(out))),
@@ -151,6 +152,17 @@ function install(name, bytes) {
 install('landmarks.bin', readFileSync(join(out, 'landmarks.bin')))
 install('places.json', Buffer.from(JSON.stringify(places)))
 install('heroes.json', Buffer.from(JSON.stringify(realm.bay.heroes)))
+// The shops' own names (learn/signs.py), if the street has them: the list, its pictures and the word in the realm that shows them.
+const hung = resolve(folder, '../names')
+if (existsSync(join(hung, 'names.json'))) {
+  const { version, names } = json(join(hung, 'names.json'))
+  const { refused } = parseNames({ version, names })
+  assert.deepEqual(refused, [], 'shop names')
+  mkdirSync(join(dist, 'sf/names'), { recursive: true })
+  for (const { picture } of names) copyFileSync(join(hung, picture), join(dist, 'sf/names', picture))
+  writeFileSync(join(dist, 'sf/names/names.json'), JSON.stringify({ version, names }))
+  realm.names = 'names/names.json'
+}
 skyline(out, realm, pointer, lots, existsSync(pavement) ? pavement : null)
 writeFileSync(join(dist, 'sf/current.json'), JSON.stringify(pointer))
 writeFileSync(join(dist, 'sf/index.html'), html.replace(tag, (_, start, body, end) => start + JSON.stringify(realm).replaceAll('<', '\\u003c') + end).replaceAll(realm.pinned.release, pointer.release))

@@ -7,7 +7,7 @@
 // The rules are the realm's, not the address's: nothing in the query string turns them back on.
 import type { Realm } from './link.ts'
 import type { SignsFile } from './boards.ts'
-import type { PlacementsFile } from './placements.ts'
+import type { NamesFile, PlacementsFile } from './placements.ts'
 import type { PackConfig } from './pack.ts'
 
 export interface Rules {
@@ -68,6 +68,8 @@ export interface Local extends Realm {
   signs?: SignsFile
   /** Optional street-level advertising placements (placements.ts): inline JSON or a relative file beside `sf/index.html`. Absent by default. */
   placements?: string | PlacementsFile
+  /** Optional shop names on their buildings (placements.ts `NameRecord`): a file beside `sf/index.html`, its pictures beside it. */
+  names?: string | NamesFile
   /** Street life (street.ts): where its graphs of each square (`life/index.json`) and its kept vehicles (`cars/index.json`) are, beside the page. Its people take the place of the town's residents.
    * `junctions` names the city's junction graph among the bay's files (bay.ts `bayFile`; sf/build.mjs writes it), which a race asks for. */
   street?: { life: string; cars: string; junctions?: string }
@@ -107,7 +109,7 @@ export const PUBLIC_RELEASE = typeof document !== 'undefined' && document.docume
 /** The public realm ignores server entry points and developer controls in shared links. */
 export function realmQuery(search = location.search): URLSearchParams {
   const query = new URLSearchParams(search)
-  if (PUBLIC_RELEASE) for (const key of ['shared', 'realm', 'boards', 'placements', 'debug', 'status', 'headless', 'scenario']) query.delete(key)
+  if (PUBLIC_RELEASE) for (const key of ['shared', 'realm', 'boards', 'placements', 'names', 'debug', 'status', 'headless', 'scenario']) query.delete(key)
   return query
 }
 
