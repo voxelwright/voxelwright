@@ -125,9 +125,10 @@ impl Bodies {
             waiting.wait -= world_dt;
         }
         // One call does one heavy thing (#1924). A wide box all gathered as the call began is decided in it, and one
-        // decided is let go in the next; the support jobs wait each of those calls out, so they wait at most two
-        // calls in a row (the next box has to be gathered before it is due).
-        let far_due = slices > 0 && self.far_is_gathered();
+        // decided is let go in the next; the support jobs wait each of those calls out, two calls in a row at most,
+        // and then the wide boxes wait a call for them.
+        let far_due = slices > 0 && self.far_is_gathered() && (self.support_jobs.is_empty() || self.support_waited < 2);
+        self.support_waited = if far_due && !self.support_jobs.is_empty() { self.support_waited + 1 } else { 0 };
         // And a support job that let a building's worth go has the rest of the queued work wait for the next call:
         // a wide box at most `FAR_HELD` calls in a row (`far_held`).
         let mut let_go = false;

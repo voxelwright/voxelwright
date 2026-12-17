@@ -73,7 +73,7 @@ impl Bodies {
         });
         let mut next = Far::new(low, if wave { 0.22 } else { FAR_AFTER }, display_only);
         if let Some(k) = existing {
-            if wave && self.far[k].impacts.contains(&impact) { return; }
+            if wave && self.far[k].impacts.contains(&impact) && self.far[k].found.is_none() && self.far[k].solved.is_none() { return; }
             next.impacts = std::mem::take(&mut self.far[k].impacts);
         }
         if (!next.impacts.is_empty() || self.ground.overlaps_display(low, WIDE)) && !next.impacts.contains(&impact) {
@@ -386,7 +386,7 @@ impl Bodies {
                 }
             }
             let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
-            let mut found = Found { blocks, loose, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen };
+            let mut found = Found { blocks, loose, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen, asked_at: self.ground.edit_gen };
             found.start_slab(self.ground.edit_gen);
             #[cfg(test)]
             if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, hi[1] < top, found.keys.len()) }
@@ -509,7 +509,7 @@ impl Bodies {
             return 0;
         }
         // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
-        let (low, size) = (found.part.low, found.part.size);
+        let (low, size, asked_at) = (found.part.low, found.part.size, found.asked_at);
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
         let mut pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
@@ -525,11 +525,40 @@ impl Bodies {
             reach.0 = [reach.0[0].min(r.x0), reach.0[1].min(r.y), reach.0[2].min(r.z)];
             reach.1 = [reach.1[0].max(r.x1), reach.1[1].max(r.y + 1), reach.1[2].max(r.z + 1)];
         }
+        // Which blocks stand was asked when the box was first gathered: a fill next to what it found loose since then
+        // may hold it up, which the fine cells cannot tell. Ask again, twice at most, so it cannot be put off for ever.
+        if !display_only && self.far[k].restarts < 2 && self.refilled_near(asked_at, reach) {
+            self.ask_far_again(k);
+            return 0;
+        }
         self.far[k].solved = Some(Solved { pieces, dust, waves, low, size, reach, edits_gen_at: self.ground.edit_gen });
         self.prune_ground_mutations();
         // Deciding what a tower comes down as and making it come down are each a slow step's work (#1924). Nothing
         // is pending for a display pass: it makes no bodies. Nor for one decided again after its first went stale.
         if display_only || self.far[k].at_once { self.let_go_far(k) } else { 0 }
+    }
+
+    /// Whether anything filled in or grew back within a cell of `reach` since `since`, or the edits since are no longer
+    /// all known.
+    fn refilled_near(&self, since: u64, reach: ([i32; 3], [i32; 3])) -> bool {
+        let (lo, hi) = (reach.0.map(|c| c - 1), reach.1.map(|c| c + 1));
+        since < self.ground.dropped_mutation_gen
+            || self.ground.recent_mutations.iter().any(|&(g, fill, a, b)| fill && g > since && (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]))
+    }
+
+    /// Asks the box at `k` again from the start, keeping its impacts. That time it decides and lets go in one call.
+    fn ask_far_again(&mut self, k: usize) {
+        let f = &mut self.far[k];
+        let mut again = Far::new(f.low, 0.0, f.display_only);
+        again.impacts = std::mem::take(&mut f.impacts);
+        again.inherited = std::mem::take(&mut f.inherited);
+        again.from_y = f.from_y;
+        again.at_once = true;
+        again.restarts = f.restarts.saturating_add(1);
+        *f = again;
+        let low = self.far[k].low;
+        self.ground.unpin_box_if(low, WIDE);
+        self.prune_ground_mutations();
     }
 
     /// What a wide box was found to let go leaves the world and is bodies, all in this call, as the world now stands.
@@ -539,20 +568,8 @@ impl Bodies {
         // Something filled or grew back next to what it found loose since, or the edits since are no longer all
         // known: what stands may have changed, which no recheck of the loose cells can tell. Ask the box again, and
         // that time decide and let go in one call, so it cannot be put off for ever.
-        let (lo, hi) = (solved.reach.0.map(|c| c - 1), solved.reach.1.map(|c| c + 1));
-        let refilled = solved.edits_gen_at < self.ground.dropped_mutation_gen
-            || self.ground.recent_mutations.iter().any(|&(g, fill, a, b)| {
-                fill && g > solved.edits_gen_at && (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i])
-            });
-        if refilled {
-            let f = &mut self.far[k];
-            let mut again = Far::new(f.low, 0.0, display_only);
-            again.impacts = std::mem::take(&mut f.impacts);
-            again.inherited = std::mem::take(&mut f.inherited);
-            again.from_y = f.from_y;
-            again.at_once = true;
-            *f = again;
-            self.prune_ground_mutations();
+        if self.refilled_near(solved.edits_gen_at, solved.reach) {
+            self.ask_far_again(k);
             return 0;
         }
         super::stats::tally(|t| t.far_releases += 1);

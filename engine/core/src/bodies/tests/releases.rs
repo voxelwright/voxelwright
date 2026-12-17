@@ -555,3 +555,86 @@ fn support_jobs_wait_at_most_two_calls_behind_ready_boxes_at_30_hz() {
     assert!(b.support_jobs.is_empty(), "the support job must finish");
     assert!(worst <= 2, "a support job waited {worst} calls in a row");
 }
+
+#[test]
+fn a_pillar_mended_while_the_box_gathers_holds_the_slab_up() {
+    // Which blocks stand is asked when the box is first gathered; the pillar is mended while its cells still come in.
+    for roof_first in [false, true] {
+        let mut b = Bodies::new();
+        let gy = hanging_slab(&mut b);
+        if roof_first {
+            // A roof laid after deciding asks the box again first.
+            decide(&mut b, gy);
+            b.ground.push(Edit::Boxes(vec![BoxRun { x0: X - 20, x1: X + 20, y0: gy + 52, y1: gy + 56, z0: Z - 20, z1: Z + 20, kind: kind(BRICK, OWN) }]), false, None);
+            assert_eq!(b.far_slice(usize::MAX, true), 0);
+        } else {
+            b.ask_far([X, gy + 15, Z], 12);
+        }
+        b.far[0].wait = 0.0;
+        while b.far[0].found.is_none() { b.far_slice(1, false); }
+        b.ground.push(Edit::Boxes(vec![BoxRun { x0: X - 4, x1: X + 4, y0: gy + 10, y1: gy + 20, z0: Z - 4, z1: Z + 4, kind: kind(BRICK, OWN) }]), false, None);
+        drain_far(&mut b);
+        assert!(b.list.is_empty(), "a slab on a mended pillar must stand (roof first: {roof_first}, {} bodies)", b.list.len());
+    }
+}
+
+#[test]
+fn the_same_wave_into_a_box_that_has_found_what_stands_starts_it_over() {
+    let mut b = Bodies::new();
+    let gy = hanging_slab(&mut b);
+    b.ask_far([X, gy + 15, Z], 12);
+    b.far[0].wait = 0.0;
+    while b.far[0].found.is_none() { b.far_slice(1, false); }
+    // The same impact, already the box's (as in a stocked display area), comes again with a wave.
+    let impact = ([X, gy + 60, Z], 32);
+    b.far[0].impacts.push(impact);
+    let low = b.far[0].low;
+    b.schedule_far(low, impact.0, impact.1, false, true);
+    assert!(b.far[0].found.is_none(), "what it found is from before the wave, whatever its impact");
+}
+
+#[test]
+fn support_jobs_wait_at_most_two_calls_behind_boxes_coming_due_by_turns() {
+    // Boxes whose waits run out one after another, each with something loose, at 30 Hz.
+    let mut b = Bodies::new();
+    let gy = city::ground(X, Z);
+    for k in 0..6 {
+        let (sx, sy, sz) = ((X + 1600 * k).div_euclid(64) * 64, (gy + 600).div_euclid(64) * 64, Z.div_euclid(64) * 64);
+        b.ground.push(Edit::Boxes(vec![BoxRun { x0: sx + 8, x1: sx + 40, y0: sy + 8, y1: sy + 16, z0: sz + 8, z1: sz + 40, kind: kind(BRICK, OWN) }]), false, None);
+        b.ask_far([sx + 24, sy + 8, sz + 24], 12);
+        b.far.last_mut().unwrap().wait = 0.03 * (5 - k) as f32;
+    }
+    let at = [X + 800, gy + 14, Z];
+    b.ground.push(Edit::Boxes(vec![BoxRun { x0: at[0] - 40, x1: at[0] + 40, y0: at[1] - 13, y1: at[1] + 100, z0: Z - 40, z1: Z + 40, kind: kind(BRICK, OWN) }]), false, None);
+    b.release_box_below(at, 16, SETTLE, 48, usize::MAX);
+    let (mut idle, mut worst) = (0, 0);
+    for _ in 0..600 {
+        if b.support_jobs.is_empty() { break; }
+        let before = SF_PROF.with(|p| { let p = p.borrow(); p.gather_slices + p.solve_slices });
+        b.advance(1.0 / 30.0);
+        let after = SF_PROF.with(|p| { let p = p.borrow(); p.gather_slices + p.solve_slices });
+        idle = if after > before { 0 } else { idle + 1 };
+        worst = worst.max(idle);
+    }
+    assert!(b.support_jobs.is_empty(), "the support job must finish");
+    assert!(worst <= 2, "a support job waited {worst} calls in a row");
+}
+
+#[test]
+fn falling_walls_boxes_that_overlap_force_through_no_more_than_one_of_them() {
+    // Overlapping boxes must keep their order, so they queue even past the rule; a blast then finds the queue full.
+    // What is forced through is a falling wall's box, as small as one that came down at once on arriving.
+    let mut p = Bodies::new();
+    p.set_budget(Tier::Phone, 16, 48, 1200);
+    let gy = city::ground(X, Z);
+    for k in 0..3 { p.release_box_below([X + 32 * k, gy + 10, Z], 6, [48, 96, 48], 48, 4); }
+    let queued = p.support_jobs.len();
+    let fronts: Vec<usize> = p.support_jobs.iter().map(|j| j.size().iter().product()).collect();
+    for k in 0..2 {
+        let x = X + 1600 + 400 * k;
+        p.release_box_below([x, city::ground(x, Z) + 14, Z], 16, SETTLE, 48, usize::MAX);
+    }
+    let forced = queued + 2 - p.support_jobs.len();
+    assert!(forced <= 1, "{forced} jobs forced through");
+    if forced == 1 { assert!(fronts[0] <= CRUSH_CELLS, "what was forced through is a falling wall's box"); }
+}

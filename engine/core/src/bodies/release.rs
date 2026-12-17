@@ -637,7 +637,7 @@ impl Bodies {
             .filter(|f| f.blocks.is_some() || f.found.is_some() || f.solved.is_some())
             .map(|f| match (&f.solved, &f.found) {
                 (Some(solved), _) => solved.edits_gen_at,
-                (_, Some(found)) if !f.display_only => found.edits_gen_at,
+                (_, Some(found)) if !f.display_only => found.asked_at.min(found.edits_gen_at),
                 _ => f.edit_gen,
             })
             .min();

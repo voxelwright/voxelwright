@@ -1749,6 +1749,8 @@ pub struct Bodies {
     /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
     /// reset to `0.0` when `support_jobs` is empty, #259).
     support_owed: f32,
+    /// How many calls in a row the support jobs waited out for a wide box (#1924): two at most.
+    support_waited: u8,
     /// Wall-clock 60 Hz accumulator for Cleave gather work (`lift_step`, `cleave_box`, #334).
     hang_queue_owed: f32,
     /// Persistent per-queue-tick body rest budget carried across frames so slow-motion high-Hz steps never lose it (#334).
@@ -2078,6 +2080,8 @@ struct Far {
     held: u8,
     /// Decided and let go in the same call: one whose decision went stale before it could let go (#1924).
     at_once: bool,
+    /// How many times it was asked again at deciding because what stands had changed since (#1924).
+    restarts: u8,
 }
 
 impl Far {
@@ -2099,6 +2103,7 @@ impl Far {
             solved: None,
             held: 0,
             at_once: false,
+            restarts: 0,
         }
     }
 }
@@ -2126,6 +2131,8 @@ struct Found {
     next: usize,
     top: i32,
     edits_gen_at: u64,
+    /// When which blocks stand was asked: a fill after it is not in `loose` (#1924).
+    asked_at: u64,
 }
 
 /// A 76.8 m x 25.6 m x 76.8 m coarse skyscraper collapse job (`by = 8` blocks, `96x32x96`).
@@ -2170,6 +2177,7 @@ impl Bodies {
             ragdoll_owed: 0.0,
             queue_owed: 0.0,
             support_owed: 0.0,
+            support_waited: 0,
             hang_queue_owed: 0.0,
             rest_budget: 0,
             last_dt: 0.0,
