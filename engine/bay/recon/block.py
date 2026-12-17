@@ -124,7 +124,8 @@ def described(front, bare=False, roof=None):
     return spec, own
 
 
-def answered(front, spec, folder):
+def answered(front, spec, folder, *, bearing=False):
+    """Supply the sheet cells and set the plain shell colour on this spec."""
     from learn import answer_cells
     answers = {}
     # Files keep the original mass number, even when a slab comes first.
@@ -134,7 +135,16 @@ def answered(front, spec, folder):
         if path.exists():
             with np.load(path) as data:
                 answers[j] = {k: data[k] for k in ('kind', 'out', 'colour')}
-    result, report = answer_cells.front(spec, answers, framed=True)
+    result, report = answer_cells.front(spec, answers, framed=True, bearing=bearing)
+    # Metalwork can stand clear of the shell. Continue the dominant wall
+    # behind it and around the corner. Never take a tint from the trim.
+    counts = np.zeros(256, np.int64)
+    for sheet in answers.values():
+        mask = sheet['kind'] == answer_cells.K['wall']
+        tints = answer_cells.packed(sheet['kind'][mask], sheet['colour'][mask]) >> 8
+        counts += np.bincount(tints, minlength=256)
+    if counts.any():
+        spec['colours'] = dict(spec['colours'], wall=[9, int(counts.argmax())])
     return result, {ids[j]: stats for j, stats in report.items()}
 
 
@@ -161,12 +171,15 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--bare', action='store_true')
     mode.add_argument('--answers', type=pathlib.Path)
+    parser.add_argument('--bearing', action='store_true', help='fit inner returns to the depths of a predicted shop')
     mode.add_argument('--volumes', type=pathlib.Path)
     parser.add_argument('ids', nargs='*')
     args = parser.parse_intermixed_args()
     dist, out = args.dist.expanduser(), args.out.expanduser()
     if args.volumes and not args.volumes.is_dir():
         parser.error('expected a volumes folder')
+    if args.bearing and not args.answers:
+        parser.error('--bearing needs --answers')
     if args.answers and not args.answers.is_dir():
         parser.error('expected an answers folder')
     pointer = json.loads((dist / 'sf/current.json').read_text())
@@ -183,7 +196,7 @@ if __name__ == '__main__':
             spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None, roof)
             supplied = None
             if args.answers:
-                supplied, own = answered(front, spec, args.answers)
+                supplied, own = answered(front, spec, args.answers, bearing=args.bearing)
             if args.volumes:
                 supplied, own = volume(args.volumes / f"{row['id']}.npz"), 'volume'
             made = solid.solid(spec, lot(front, tiles), roof, floors, front=supplied)

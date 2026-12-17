@@ -121,6 +121,36 @@ class Answers(unittest.TestCase):
         self.assertEqual(row[19, 3, 0], (9, ac.GUESSED))
         self.assertEqual(((k & 15 == 12) & (src == 1)).sum(), 12)
 
+    def test_bearing_keeps_every_read_cell_and_paints_the_room_dark(self):
+        spec, a = example()
+        a['kind'][:, 4:13] = ac.K['glass']
+        a['out'][:, 3] = -4
+        raw, _ = ac.front(spec, {0: a}, framed=True)
+        fitted, report = ac.front(spec, {0: a}, framed=True, bearing=True)
+
+        def measured(front):
+            xyz, k, source = front
+            return np.c_[xyz, k][source == 1]
+
+        np.testing.assert_array_equal(measured(raw), measured(fitted))
+        got = {tuple(p): (v, src) for p, v, src in zip(*fitted)}
+        self.assertEqual(got[6, 6, -3], (7 | 14 << 8, ac.GUESSED))
+        self.assertEqual(got[4, 6, -4][0] & 15, 11)
+        self.assertEqual(got[4, 6, -4][1], ac.GUESSED)
+        self.assertGreater(report[0]['returns'], 0)
+        self.assertGreater(report[0]['glass_edges'], 0)
+        with self.assertRaisesRegex(ValueError, 'framed'):
+            ac.front(spec, {0: a}, bearing=True)
+
+    def test_bearing_does_not_close_a_walk_through_opening(self):
+        spec, a = example()
+        spec['masses'][0]['y'][1] = 2.4
+        a = {k: np.tile(v, (2, 1) if v.ndim == 2 else (2, 1, 1)) for k, v in a.items()}
+        a['kind'][:, 5:15] = ac.K['opening']
+        a['out'][:, 5:15] = -5
+        (xyz, k, _), _ = ac.front(spec, {0: a}, framed=True, bearing=True)
+        self.assertFalse(k[(xyz[:, 0] >= 5) & (xyz[:, 0] < 15)].any())
+
     def test_brackets_only_at_rail_ends_and_one_glass_riser(self):
         spec, a = example()
         a['kind'][2, 2:10] = ac.K['metalwork']
@@ -165,6 +195,8 @@ class Answers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             np.savez(pathlib.Path(folder) / 'T-1.npz', **a)
             (xyz, kinds, src), report = block.answered(survey, spec, pathlib.Path(folder))
+        self.assertEqual(spec['colours']['wall'], [9, 47])
+        self.assertEqual(block.PLAIN['wall'], [9, 4])
         self.assertEqual(report, {1: {'unknown': 1, 'not the building': 3}, 2: {'plain': True}})
         at = (xyz == [11, 4, -1]).all(1)
         self.assertEqual(kinds[at].item(), 9 | 47 << 8)

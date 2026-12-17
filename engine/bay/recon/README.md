@@ -120,6 +120,12 @@ includes the returns, and row zero hangs from the top of the same whole-cell hei
 Glass and metalwork follow the sheet, with thin returns at changes of depth. Only the ends of the bottom edge of a rail
 get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
 
+The plain shell behind freestanding railings and round the sides takes the most frequent measured wall tint.
+For predicted depths, add `--bearing` to `--answers` to keep the slab under the first row of panes, return stepped glazing
+up to 50 cm towards a jamb and fit the inner wall behind the deepest shop recess. The report counts guessed lining
+(`returns`), concrete backing (`concrete`) and glazing edges (`glass_edges`) for each mass. The input samples and their
+depths stay fixed. Omit the flag for the raw control.
+
 To check the inverse, run `python learn/answer_cells.py HAND_SOLIDS/*.json` with the survey and hand readings used
 for that build. It compares position and packed kind for the outermost solid at each occupied strip sample, then again
 for every occupied input cell. The second comparison also counts unseen layers that the sheet cannot store.
@@ -350,7 +356,7 @@ Neighbours' surveyed outlines overlap by slivers. The release has already given 
 
 The baker floods from outside the seated building through air and glass. Even oblique views through several windows keep the original material and tint. A neighbouring building may cover part of a party wall. If that neighbour also changes, the baker verifies the cover in its final 10 cm bricks. No building borrows support from next door.
 
-Shop interiors can have wall-tinted concrete posts, 20 cm square on 60 cm centres, from the ground slab to the first floor behind the deepest part of the opening. Short wooden feet can support recessed trim. Matching plaster or wood can continue one cell round a diagonal corner. The check derives these permitted finishes from the input, including their tint and height. A gap in a foot, stray tie or change to an exposed finish rejects the pack.
+Shop interiors can have dark concrete posts (interior tint 14), 20 cm square on 60 cm centres, from the ground slab to the first floor behind the deepest part of the opening. Short wooden feet can support recessed trim. Matching plaster or wood can continue one cell round a diagonal corner. The check derives these permitted finishes from the input, including their tint and height. A gap in a foot, stray tie or change to an exposed finish rejects the pack.
 
 `--check-skin` repeats the comparison against 10 cm bricks decoded from the installed bundle. To check an older build, use its original fast build and freshly regenerated solids with matching placements. `--diagnose` reports every building without writing a pack. It lists the load and capacity in cells at each overloaded join.
 

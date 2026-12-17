@@ -65,7 +65,6 @@ impl Front {
     ) {
         for z in (0..self.width).filter(|z| z % 6 < 2) {
             let mut back = 0;
-            let mut tint = 7;
             for y in grade + 4..slab {
                 let row = y * self.width + z;
                 let x = self.first[row];
@@ -75,9 +74,6 @@ impl Front {
                 let cell = r.cells[self.cell(x, row)];
                 if material(cell) == EARTH {
                     continue;
-                }
-                if material(cell) == PLASTER {
-                    tint = (cell >> 8) as u8;
                 }
                 back = back.max(x);
             }
@@ -94,7 +90,8 @@ impl Front {
                 for y in grade..(slab + 2).min(r.size[1]) {
                     let i = at(y);
                     if r.cells[i] == 0 && allowed(i) {
-                        r.cells[i] = kind(CONCRETE, tint);
+                        // A bright wall tint makes curtains of light behind the glass.
+                        r.cells[i] = kind(CONCRETE, 14);
                     }
                 }
             }
@@ -148,6 +145,18 @@ impl Front {
                 return Some(k);
             }
         }
+        // At a mitred end an isolated finish cell can touch the return
+        // at just one corner. Continue its own tint one step straight back.
+        let step = if self.along_x { 1 } else { self.width as isize };
+        let nose = i.wrapping_add_signed(if self.reverse { step } else { -step });
+        if neighbours(i, r.size).any(|p| p == nose)
+            && matches!(material(r.cells[nose]), WOOD | PLASTER)
+            && neighbours(nose, r.size).all(|p| r.cells[p] == 0)
+            && neighbours(i, r.size)
+                .any(|p| p != nose && matches!(material(r.cells[p]), WOOD | PLASTER | CONCRETE))
+        {
+            return Some(r.cells[nose]);
+        }
         None
     }
 
@@ -183,7 +192,9 @@ impl Front {
             for &p in &cells {
                 for j in neighbours(p, r.size) {
                     if let Some(k) = self.elbow(r, j, allowed)
-                        && neighbours(j, r.size).any(|n| !loose[n] && r.cells[n] == k)
+                        && neighbours(j, r.size).any(|n| {
+                            !loose[n] && matches!(material(r.cells[n]), WOOD | PLASTER | CONCRETE)
+                        })
                     {
                         r.cells[j] = k;
                         continue 'piece;
@@ -240,10 +251,9 @@ pub(super) fn distribute(r: &mut Region, seen: &[bool]) {
             if b.load <= limit {
                 continue;
             }
-            if let Some(t) = [p, q]
-                .into_iter()
-                .find(|&i| (i == p || !vertical) && hidden(i, r.cells[i]))
-            {
+            if let Some(t) = [p, q].into_iter().find(|&i| {
+                (i == p || !vertical) && material(r.cells[i]) != STEEL && hidden(i, r.cells[i])
+            }) {
                 r.cells[t] = kind(STEEL, (r.cells[t] >> 8) as u8);
             } else if !vertical || columns.insert(p % layer) {
                 pending.push((b, limit));
@@ -328,5 +338,26 @@ pub(super) fn distribute(r: &mut Region, seen: &[bool]) {
         } else {
             r.cells[i] = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posts_behind_glass_have_a_dark_interior_finish() {
+        let mut r = Region::new([0; 3], [32, 16, 16]);
+        for y in 0..12 {
+            let i = r.at(3, y, 6);
+            r.cells[i] = if y == 11 {
+                kind(PLASTER, 1)
+            } else {
+                kind(GLASS, 4)
+            };
+        }
+        Front::new(&r, 1).posts(&mut r, 0, 12, &|_| true);
+        assert_eq!(r.cells[r.at(3, 6, 6)], kind(GLASS, 4));
+        assert_eq!(r.cells[r.at(4, 6, 6)], kind(CONCRETE, 14));
     }
 }

@@ -148,15 +148,22 @@ def join_steps(f, near, step, side, vacant, keep, kinds):
         push = dest
 
 
-def fold(spec, m, answer, plain, framed):
+def fold(spec, m, answer, plain, framed, *, bearing=False):
     paint, depth, fill, stats = surface(m, answer, plain)
     # Behind the nearer sample close the step down to the farther one,
     # including across a turn or a column missed by a diagonal.
     back = minimum_filter(depth, size=3, mode='nearest')
     rail, lower, foot = thin_edges(paint, depth, answer)
+    if bearing:
+        # Where a pane stands proud of its jamb, run the glazing back
+        # to it across at most the thickness of the shop wall.
+        glass = (paint & 15) == MATERIAL['glass']
+        jamb = minimum_filter(np.where((paint != 0) & ~glass, depth, np.inf), size=3, mode='nearest')
+        lower[glass] = np.minimum(lower[glass], np.maximum(depth[glass] - .5, jamb[glass]))
+        stats.update(returns=0, concrete=0, glass_edges=0)
     foot &= framed
     wall = max(m.get('thick', .3), .5 if framed else 0.)
-    reach = max(wall, abs(depth).max() + .5)
+    reach = max(2.5 if bearing else wall, abs(depth).max() + .5)
     f = build.Front(m['front'], spec['origin'], spec['along'], reach)
     along = np.asarray(spec['along']) / np.linalg.norm(spec['along'])
     s = ((f.xz + .5) / 10 - spec['origin']) @ along
@@ -165,6 +172,18 @@ def fold(spec, m, answer, plain, framed):
     # its half-cell at either end. Wall cells themselves meet at the seam.
     between = (s >= left + .05 - 1e-9) & (s <= right - .05 + 1e-9)
     col = np.clip(cells.index(f.along), 0, depth.shape[1] - 1)
+    if bearing:
+        # Keep the recess down to the deepest cut at each position.
+        # Behind openings and recessed doors the inside lining is
+        # continuous. Elsewhere tie it back on 60 cm centres.
+        deepest = depth.min(axis=0)
+        end = np.minimum(-.22, deepest[col])
+        opening = (paint == 0).any(axis=0)
+        door = np.any((paint & 15) == MATERIAL['door'], axis=0) & (deepest <= -.5)
+        ties = (cells.index(s) % 6 < 2) | opening[col] | door[col]
+        walk = (len(paint) >= 20) & (paint[-20:] == 0).all(axis=0)
+        ties &= ~walk[col]
+        lining = (m is spec['masses'][0]) & between & ties & (f.d < end) & (f.d >= end - .6)
     y0, y1 = cells.index(m['y'])
     top = cells.index(np.interp(f.along, *np.transpose(m['top']))) if 'top' in m else np.full(len(col), y1)
 
@@ -191,28 +210,46 @@ def fold(spec, m, answer, plain, framed):
         else:
             side |= solid & ((face & 15) == MATERIAL['wall']) & (f.d >= -wall)
         body = (face & ~15) | MATERIAL['wall']
+        if bearing:
+            # Keep the original finish on exposed steps. Only the core
+            # behind the neighbouring samples can use concrete.
+            core = (f.d <= at - .2) & (f.d < -.2) & (f.d < back[row, col] - .06)
+            body[core] = (face[core] & ~15) | 7
         air = (f.d >= at) & (f.d < 0)
         behind = pane & (f.d < lower[row, col] - f.sheet) & (f.d >= -wall) & framed
+        if bearing and y == y0:
+            # Keep the slab under the first row of a pane. The clear
+            # part of the opening still wins, even at a change of plane.
+            behind[:] = False
         keep = (y < top) & (skin | side | air | behind | turn) & ((f.d < 0) | between)
         kinds = np.where(air | behind, 0, np.where(skin | turn | bracket, face, body))
         vacant = ~keep & (face != 0) & (~thin | foot[row, col]) & (y < top) & ((f.d < 0) | between)
         join_steps(f, near, step, side, vacant, keep, kinds)
+        if bearing:
+            inside = lining & ~air & ~(skin | turn | bracket) & (y < top)
+            kinds[inside] = 7 | 14 << 8  # dark interior, including behind glass
+            keep |= inside
+            stats['returns'] += int(inside.sum())
+            stats['concrete'] += int((keep & ~inside & ~skin & ((kinds & 15) == 7)).sum())
+            stats['glass_edges'] += int((keep & turn & ~skin & pane).sum())
         x, z = f.xz[keep].T
         src = np.where(fill[row, col] | (~skin & ~air), GUESSED, build.SOURCES['seen'])
         rows.append(np.column_stack([x, np.full_like(x, y), z, kinds[keep], src[keep]]))
     return np.concatenate(rows), stats
 
 
-def front(spec, answers, *, framed=False):
+def front(spec, answers, *, framed=False, bearing=False):
     """Return build.build's (xyz, packed kinds, sources) and a report per non-slab mass.
 
     By default supply just the facing, wall and returns. Like build.build,
     framed=True thickens opaque walls and cuts the shell behind each pane.
     """
+    if bearing and not framed:
+        raise ValueError('bearing returns need a framed front')
     all_rows, report = [], {}
     for j, m in enumerate(spec['masses']):
         material, tint = spec['colours'][m.get('wall', 'wall')]
-        rows, stats = fold(spec, m, answers.get(j), material | tint << 8, framed)
+        rows, stats = fold(spec, m, answers.get(j), material | tint << 8, framed, bearing=bearing)
         all_rows.append(rows)
         report[j] = stats
     rows = np.concatenate(all_rows).astype(np.int32)
