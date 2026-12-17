@@ -110,6 +110,11 @@ export interface PipelineRegistrySnapshot {
   readonly mode: string
   readonly loaderDismissed: boolean
   readonly loaderDismissedAtMs: number | null
+  /** Async jobs occupying a device slot at dismissal, excluding queued requests. */
+  readonly inFlightAtDismiss: number
+  /** Successful completions from those slots, separate from compiles started in play. */
+  readonly completedAfterDismiss: number
+  readonly completedAfterDismissLabels: readonly string[]
   readonly totalCompiled: number
   readonly byPhase: Readonly<Record<WarmPhase, number>>
   readonly latePipelineCompiles: number
@@ -153,6 +158,9 @@ interface DeviceRegistryState {
   mode: string
   loaderDismissed: boolean
   loaderDismissedAtMs: number | null
+  inFlightAtDismiss: number
+  completedAfterDismiss: number
+  completedAfterDismissLabels: string[]
   totalCompiled: number
   byPhase: Record<WarmPhase, number>
   lateCompileCount: number
@@ -228,6 +236,9 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       mode: 'play',
       loaderDismissed: false,
       loaderDismissedAtMs: null,
+      inFlightAtDismiss: 0,
+      completedAfterDismiss: 0,
+      completedAfterDismissLabels: [],
       totalCompiled: 0,
       byPhase: { boot: 0, first5m: 0, idle: 0, lazy: 0, studio: 0 },
       lateCompileCount: 0,
@@ -284,9 +295,11 @@ function canStartHeavy(st: DeviceRegistryState): boolean {
 function startBoundedAsyncCompile<T>(
   st: DeviceRegistryState,
   heavy: boolean,
+  label: string,
   run: () => Promise<T>,
   draining: boolean,
 ): Promise<T> {
+  const beforeDismiss = !st.loaderDismissed
   st.asyncCompileInFlight++
   if (heavy) st.heavyCompileInFlight++
   let promise: Promise<T>
@@ -298,7 +311,18 @@ function startBoundedAsyncCompile<T>(
     if (!draining) drainAsyncCompileWaiters(st)
     return Promise.reject(err)
   }
-  return Promise.resolve(promise).finally(() => releaseAsyncCompileSlot(st, heavy))
+  // Record at slot release, before draining queued work or notifying downstream listeners.
+  return Promise.resolve(promise).then(result => {
+    if (beforeDismiss && st.loaderDismissed) {
+      st.completedAfterDismiss++
+      if (st.completedAfterDismissLabels.length < MAX_PLAY_LABELS) st.completedAfterDismissLabels.push(label)
+    }
+    releaseAsyncCompileSlot(st, heavy)
+    return result
+  }, error => {
+    releaseAsyncCompileSlot(st, heavy)
+    throw error
+  })
 }
 
 function pickNextWaiterIndex(st: DeviceRegistryState): number {
@@ -331,17 +355,18 @@ function runBoundedAsyncCompile<T>(
   st: DeviceRegistryState,
   priority: number,
   heavy: boolean,
+  label: string,
   run: () => Promise<T>,
 ): Promise<T> {
   if (st.asyncCompileWaiters.length === 0 && hasCompileSlot(st) && (!heavy || canStartHeavy(st))) {
-    return startBoundedAsyncCompile(st, heavy, run, false)
+    return startBoundedAsyncCompile(st, heavy, label, run, false)
   }
   return new Promise<T>((resolve, reject) => {
     st.asyncCompileWaiters.push({
       priority,
       heavy,
       start: () => {
-        startBoundedAsyncCompile(st, heavy, run, true).then(resolve, reject)
+        startBoundedAsyncCompile(st, heavy, label, run, true).then(resolve, reject)
       },
     })
     drainAsyncCompileWaiters(st)
@@ -386,6 +411,7 @@ export function markLoaderDismissed(device: GPUDevice): void {
   delete st.onBootCompile
   st.loaderDismissed = true
   st.loaderDismissedAtMs = perfNow()
+  st.inFlightAtDismiss = st.asyncCompileInFlight
 }
 
 /** Returns true once `markLoaderDismissed(device)` has been called. */
@@ -416,6 +442,9 @@ export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistry
     mode: st.mode,
     loaderDismissed: st.loaderDismissed,
     loaderDismissedAtMs: st.loaderDismissedAtMs,
+    inFlightAtDismiss: st.inFlightAtDismiss,
+    completedAfterDismiss: st.completedAfterDismiss,
+    completedAfterDismissLabels: st.completedAfterDismissLabels.slice(),
     totalCompiled: st.totalCompiled,
     byPhase: { ...st.byPhase },
     latePipelineCompiles: st.lateCompileCount,
@@ -533,7 +562,7 @@ function trackedAsyncCompile<T>(
     release?.()
     try { endBootCompile?.(success) } catch { /* preserve the compile result */ }
   }
-  return runBoundedAsyncCompile(st, priority, heavy, () => {
+  return runBoundedAsyncCompile(st, priority, heavy, label, () => {
     if (!release && countsInPlay(st, meta)) release = countPlayCompile(st, label)
     // Queued requests have no device slot yet. Only name jobs that have actually started.
     try { endBootCompile = st.onBootCompile?.(label) } catch { /* telemetry must never prevent a compile */ }

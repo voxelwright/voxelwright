@@ -162,6 +162,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   } = deps
 
   const activeDevice = (): GPUDevice => deps.getDevice?.() ?? gpu.device
+  // Device recovery has its own pipeline registry, but does not restart the session loader.
+  const bootDevice = activeDevice()
   const enginePacing = (): EnginePacingFacts => deps.compat.target as EnginePacingFacts
   let telemetry: Recorder | null = null
   let feedback: FeedbackUi | null = null
@@ -253,6 +255,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       governor: () => enginePacing()?.governor ?? null,
       resolution: () => enginePacing()?.graphics?.resolution ?? null,
       gpuPassMs: () => deps.getGpuPassMs?.() ?? null,
+      pipelineRegistry: () => getPipelineRegistrySnapshot(bootDevice),
       latePipelineCompiles: () => getLatePipelineCompiles(activeDevice()),
       latePipelineCompileCount: () => getPipelineRegistrySnapshot(activeDevice()).latePipelineCompiles,
       pageWasmBytes: () => core.memory.buffer.byteLength,
