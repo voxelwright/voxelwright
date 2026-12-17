@@ -678,6 +678,7 @@ fn main() {
             }
         }
         let mut r = Region::new(low, size);
+        let mut inferred = vec![false; r.cells.len()];
         let mut owns = vec![0; nx * nz];
         for _ in 0..next() {
             let (a, b, z) = (next(), next(), next());
@@ -692,14 +693,9 @@ fn main() {
             }
         }
         for _ in 0..next() {
-            let (a, b, c, d, z, k) = (
-                next(),
-                next(),
-                next(),
-                next(),
-                next(),
-                u16::try_from(next()).unwrap(),
-            );
+            let (a, b, c, d, z, code) = (next(), next(), next(), next(), next(), next());
+            assert!((0..1 << 17).contains(&code));
+            let k = code as u16;
             assert!(
                 ox <= a
                     && a < b
@@ -713,6 +709,7 @@ fn main() {
             for y in c..d {
                 let start = r.at((a - ox) as usize, (y - oy) as usize, (z - oz) as usize);
                 r.cells[start..start + (b - a) as usize].fill(k);
+                inferred[start..start + (b - a) as usize].fill(code >> 16 != 0);
             }
         }
         let mut doorways = HashSet::new();
@@ -752,14 +749,15 @@ fn main() {
         let can_fill = |i: usize| allowed[i % layer] && !doorways.contains(&i);
         let original = r.cells.clone();
         let front = frame::Front::new(&r, inward);
-        front.posts(
-            &mut r,
+        let posts = front.posts(
+            &r,
             (base - oy) as usize,
             (slab - oy) as usize,
             &can_fill,
         );
+        posts.place(&mut r);
         let mut seen = outside(&r);
-        let party_cells = party(&r, &allowed, &mut seen);
+        party(&r, &allowed, &mut seen);
         let mut reference = Region::new(low, size);
         reference.cells.copy_from_slice(&r.cells);
         let mut loose = 0;
@@ -802,6 +800,9 @@ fn main() {
         } else {
             reinforce(&mut r, &seen, &can_fill, &walls, Some(&front));
             loose = support::loose(&r).iter().filter(|&&l| l).count();
+            if loose == 0 {
+                posts.align(&mut r, &reference);
+            }
             if loose > 0 {
                 for b in support::overloads(&r).unwrap_or_default() {
                     let i = b.holder;
@@ -816,6 +817,11 @@ fn main() {
                 }
             }
         }
+        let open = posts.audit(&mut reference, &r.cells);
+        seen = outside(&reference);
+        let party_cells = party(&reference, &allowed, &mut seen);
+        let (visible, posts) = front.pavement(&r, (base - oy) as usize, &inferred, &original);
+        println!("pavement {id} visible guessed through glass {visible} including post cells {posts} open posts {open}");
         for (i, p) in party_cells {
             if reference.cells[i] != r.cells[i] {
                 covers.insert(p);

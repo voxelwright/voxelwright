@@ -45,14 +45,23 @@ function position(x, z) {
   assert.fail('anchor lost precision')
 }
 for (const file of files) {
-  const { lot, base, plan, guessed, runs, walls, doorways = [], supports = [], levels, release } = json(join(folder, file))
+  const { lot, base, plan, guessed, runs, walls, doorways = [], supports = [], frontGuesses = [], levels, release } = json(join(folder, file))
   lots.push({ lot, plan })
   if (release) assert.equal(release, pointer.release)
   assert.equal(runs.length % 5, 0)
-  const rows = guessed
+  assert(Array.isArray(frontGuesses) && frontGuesses.every((n, i) =>
+    Number.isInteger(n) && n >= 0 && n < runs.length / 5 && (!i || n > frontGuesses[i - 1])), file + ': invalid guessed run')
+  const validKind = k => Number.isInteger(k) && k >= 0 && k < 65536
+  assert(guessed.every(row => row.length === 6 && validKind(row[5])) &&
+    runs.every((k, i) => i % 5 !== 4 || validKind(k)), file + ': invalid packed cell')
+  // Bit 16 is confined to this pipe. It never reaches the packed cell.
+  const rows = guessed.map(([a, b, c, d, z, k]) => [a, b, c, d, z, k + 65536])
+  let guess = 0
   for (let i = 0; i < runs.length; i += 5) {
     const [a, b, y, z, k] = runs.slice(i, i + 5)
-    rows.push([a, b, y, y + 1, z, k])
+    const inferred = frontGuesses[guess] === i / 5
+    if (inferred) guess++
+    rows.push([a, b, y, y + 1, z, inferred ? k + 65536 : k])
   }
   const low = [lot[0], base - 24, lot[1]], high = [lot[2], base, lot[3]]
   for (const [a, b, c, d, z] of rows) {
