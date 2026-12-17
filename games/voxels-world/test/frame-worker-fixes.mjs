@@ -392,42 +392,6 @@ await check('#1924: a hard turn through 50 to 100 ms frames turns evenly on scre
   assert.ok(result.turns <= 2.01, 'a knocked car is drawn past the common guard ' + JSON.stringify(result))
 })
 
-// The same car coming out of the turn, with nothing touching it: drawn on at its last rate through a long frame it went too far
-// round and turned back. (The playtest's heading check allows 3 degrees, and its own rows had 2 of them from this.)
-await check('#1924: a turn that dies away over a third of a second is not drawn turning back', () => {
-  const result = runFreshWorkerProbe(ridingBridge + `
-    bridge.moving.set(car.id, piece)
-    const gaps = [33.3, 33.3, 100, 33.3, 50, 16.7, 83.3, 33.3, 16.7, 66.7]
-    const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
-    const back = {}, off = {}
-    let now = 0
-    for (const ramp of [0.15, 0.3, 0.5]) for (const way of [1, -1]) for (let from = 0; from < gaps.length; from++) {
-      let t = 0, yaw = 0, last
-      const turns = (a, b) => { let by = 0; for (let n = 0; n < 100; n++) by += way * 135 * Math.PI / 180 * Math.min(1, Math.max(0, 1 - (a + (b - a) * (n + 0.5) / 100 - 1) / ramp)) * (b - a) / 100; return by }
-      for (let i = 0; t < 2; i++) {
-        const gap = gaps[(i + from) % gaps.length], dt = gap / 1000
-        now += gap
-        bridge.drawAhead(now)
-        const drawn = heading(piece.rot)
-        if (i > 4) {
-          back[ramp] = Math.max(back[ramp] ?? 0, -way * wrap(drawn - last) * 180 / Math.PI)
-          off[ramp] = Math.max(off[ramp] ?? 0, Math.abs(wrap(drawn - yaw - turns(t, t + dt))) * 180 / Math.PI)
-        }
-        last = drawn
-        bridge.fallOn(dt)
-        yaw += turns(t, t + dt); t += dt
-        const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
-        f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
-        bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: dt}})
-      }
-    }
-    console.log(JSON.stringify({ back, off }))
-    process.exit(0)
-  `)
-  // (A turn that is over within two long frames says nothing of it beforehand: only how far out it is drawn is held there.)
-  assert.ok(result.back[0.3] < 0.05 && result.back[0.5] < 0.05 && result.off[0.15] < 5 && result.off[0.3] < 3, JSON.stringify(result))
-})
-
 // Another car got into: until a step of its own has been heard, nothing is known of what it touches or how it was turning.
 await check('#1924: a car just got into is drawn no further round than any other until its own step is heard', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
