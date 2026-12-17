@@ -1,0 +1,403 @@
+// The Gameplay Slice 2 analyzer (#1924) on made-up traces: a clean night drive and walk-in shop visit passes, each
+// check catches the fault it is for, and missing data is never a pass. Node only, no GPU.
+//
+//   node engine/test/playtest-slice2-unit.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA } from '../page/pace-probe.ts'
+import { FRONTS } from '../page/living/types.ts'
+import { exitCodeOf } from './playtest-action-slice-lib.mjs'
+import { analyzeSlice2, landingMarks, markdownSlice2 } from './playtest-slice2-lib.mjs'
+import { inPage } from './playtest-slice2-page.mjs'
+
+const key = (...codes) => codes.reduce((bits, c) => bits | (1 << MOTION_KEYS.indexOf(c)), 0)
+const W = key('KeyW'), SPRINT = key('KeyW', 'ShiftLeft'), HOP = key('KeyW', 'ShiftLeft', 'Space')
+
+const SPEED = 30 // m/s: 108 km/h
+const DRIVE_S = 8, FLOOR = 10, DOOR_Z = 20
+/** On foot, from the dismount (s): [until, m/s along z, keys]. In at about 6.2 s, out at about 12.6 s. */
+const WALK = [[1, 0, 0], [3, 4.5, SPRINT], [4, 0, 0], [8, 1.5, W], [10.5, 0, 0], [14.5, -1.5, W], [16, 0, 0]]
+const START_Z = DOOR_Z - 3 - 9
+/** The jump: 3.8 m/s up, from 1.9 s into the walk. */
+const JUMP_AT = 1.9, JUMP_V = 3.8, G = 9.8
+
+const DID = { mount: 'F', dismount: 'F', drive: { ended: 'stopped', shopLeftM: 4 }, approach: { how: 'walked' }, visit: { entered: true, exited: true }, shopId: 'shop' }
+
+/** A clean session. `edit(row, sample, t)` spoils it; `t` is the time on foot (s), negative while driving. */
+function session({ fps = 60, speed = SPEED, hour = 22, walk = WALK, edit = () => {} } = {}) {
+  const rows = [], track = []
+  const end = DRIVE_S + walk.at(-1)[0]
+  let z = START_Z
+  for (let i = 0; i < Math.round(fps * end); i++) {
+    const t = i / fps, dt = 1 / fps, foot = t - DRIVE_S, riding = foot < 0
+    const [, v, keys] = riding ? [0, 0, W] : walk.find(([until]) => foot < until)
+    if (!riding && i > 0) z += v * dt
+    const air = foot - JUMP_AT
+    const up = !riding && air > 0 ? Math.max(0, JUMP_V * air - (G * air * air) / 2) : 0
+    const x = riding ? speed * t : speed * DRIVE_S
+    const steps = Math.floor((i + 1) * 120 / fps) - Math.floor(i * 120 / fps)
+    const now = 1000 + t * 1000
+    const row = {
+      now, simDt: dt, drawDt: dt, skipped: 0, worldRate: 1, paused: 0, tickTook: dt, askedS: dt, steppedS: steps / 120, answers: 1, answerAgeMs: 4, bodies: 3,
+      carId: riding ? 7 : 0, drawnX: riding ? x : null, drawnY: riding ? 2 : null, drawnZ: riding ? 0 : null,
+      solverX: riding ? speed * Math.floor((i + 1) * 120 / fps) / 120 : null, solverY: riding ? 2 : null, solverZ: riding ? 0 : null,
+      kmh: riding ? speed * 3.6 : null, frontX: riding ? 1 : null, frontZ: riding ? 0 : null, solverFrontX: riding ? 1 : null, solverFrontZ: riding ? 0 : null,
+      shownSpeed: riding ? Math.round(speed * 3.6 / 1.609344) : null, shownMph: riding ? 1 : null, shake: riding ? 0 : null, room: riding ? 1 : null,
+      touches: 0, carHits: 0, eyeX: riding ? x - 6 : x, eyeY: riding ? 4 : FLOOR + 1.7 + up, eyeZ: riding ? 0 : z - 3, yaw: 0, pitch: 0, fov: 70,
+      keys: up > 0 && air < 0.12 ? HOP : keys, taaReset: 0, cutBits: 0, indoors: 0, covered: 0, frame: i + 1, waitingS: 0, submitted: i + 1, gpuDone: i, gpuDoneAt: now,
+    }
+    const depth = z - DOOR_Z
+    const sample = {
+      now, inside: !riding && depth >= 0.25 ? 1 : 0, place: !riding && depth >= 0.25 ? 'shop' : null, ready: 1, separate: 0, depth: riding ? null : depth, x, y: riding ? FLOOR : FLOOR + up, z: riding ? 0 : z, floorY: FLOOR,
+      riding: riding ? 1 : 0, hour, late: 4, wanted: 12, stale: 1,
+    }
+    edit(row, sample, foot)
+    rows.push(MOTION_COLUMNS.map((c) => row[c] ?? null))
+    track.push(sample)
+  }
+  const dismount = 1000 + DRIVE_S * 1000
+  return {
+    dump: { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events: [[0, 1, MOTION_BODY_LOD, 0]], droppedRows: 0, droppedEvents: 0, notRecorded: [], slowAnswers: [] },
+    track,
+    marks: [{ name: 'dismount', from: dismount - 20, to: dismount + 500, cut: true }],
+    phases: [{ name: 'night-drive', from: 1000, to: dismount }, { name: 'sprint-jump', from: dismount, to: dismount + 4500 }, { name: 'storefront', from: dismount + 4500, to: 1000 + end * 1000 }],
+    did: { ...DID },
+  }
+}
+
+const run = (options, extra = {}) => analyzeSlice2({ ...session(options), pageErrors: [], lateCompiles: 0, anomalies: [], ...extra })
+const of = (result, id) => result.checks.find((c) => c.id === id)
+const ok = (result, id) => assert.equal(of(result, id).status, 'pass', `${id}: ${JSON.stringify(of(result, id))}`)
+const NEW = ['slice-played', 'night-speed', 'night-streaming', 'door-transitions', 'interior-camera', 'floor-contact', 'interior-ready']
+
+test('everything the runner imports from the other checks is still there', async () => {
+  // The runner needs a GPU, so CI never loads it: a moved helper must fail here.
+  const imports = [...readFileSync(new URL('playtest-slice2.mjs', import.meta.url), 'utf8').matchAll(/^import \{ ([^}]+) \} from '(\.[^']+)'$/gm)]
+  assert.ok(imports.length >= 6)
+  for (const [, names, from] of imports) {
+    const module = await import(from)
+    for (const name of names.split(', ')) assert.ok(name in module, `${from} exports no ${name}`)
+  }
+})
+
+test('a clean night drive and shop visit passes every check, at 30 and 60 fps', () => {
+  for (const fps of [30, 60]) {
+    const result = run({ fps })
+    assert.equal(result.verdict, 'PASS', `${fps} fps: ${JSON.stringify(result.checks.filter((c) => c.status !== 'pass'))}`)
+    assert.equal(exitCodeOf(result.verdict), 0)
+    for (const id of [...NEW, 'drive-smooth', 'sim-rate', 'pose-snap', 'yaw-snap', 'speedometer', 'frames-reached', 'eye-jerk', 'taa-reset', 'body-flicker', 'stalls', 'late-compiles', 'page-errors']) ok(result, id)
+    assert.equal(of(result, 'night-speed').topKmh, 108)
+    assert.equal(of(result, 'door-transitions').changes.length, 2)
+  }
+})
+
+test('the walk-in samples set the indoors column, and leave the dump given as it was', () => {
+  const made = session()
+  const before = JSON.stringify(made.dump)
+  const jerk = session({ edit: (r, s, t) => { if (t >= 9) r.eyeZ += 0.4 } })
+  const result = analyzeSlice2({ ...jerk, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.equal(of(result, 'eye-jerk').worst.indoors, true)
+  analyzeSlice2({ ...made, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.equal(JSON.stringify(made.dump), before)
+})
+
+test('a doorway that flips in, out and in again fails, though it ends well', () => {
+  const flip = run({ edit: (r, s, t) => { if (t > 6.3 && t < 6.5) s.inside = 0 } })
+  const c = of(flip, 'door-transitions')
+  assert.equal(c.status, 'fail')
+  assert.equal(c.flips.length, 2)
+  assert.ok(c.flips.every((f) => f.ms < 500))
+  assert.equal(flip.verdict, 'FAIL')
+  // And the other way round on the way out: out, in, out.
+  assert.equal(of(run({ edit: (r, s, t) => { if (t > 13 && t < 13.2) s.inside = 1 } }), 'door-transitions').status, 'fail')
+})
+
+test('a history reset at the door fails the door; one far from it fails only the shared check', () => {
+  const reset = (at) => run({ edit: (r, s, t) => { if (Math.abs(t - at) < 0.001) { r.taaReset = 1; r.cutBits = MOTION_CUT['march.maps'] } } })
+  const door = of(run(), 'door-transitions').changes[0].at
+  const atDoor = reset((door - 1000) / 1000 - DRIVE_S)
+  assert.equal(of(atDoor, 'door-transitions').status, 'fail')
+  assert.equal(of(atDoor, 'door-transitions').firstResets[0].why[0], 'march.maps')
+  assert.equal(of(atDoor, 'taa-reset').status, 'fail')
+  const away = reset(9)
+  ok(away, 'door-transitions')
+  assert.equal(of(away, 'taa-reset').status, 'fail')
+})
+
+test('out and in again, however slowly, is not one visit', () => {
+  const again = run({ edit: (r, s, t) => { if (t > 8 && t < 9) { s.inside = 0; s.place = null } } })
+  assert.equal(of(again, 'door-transitions').status, 'fail')
+  assert.match(of(again, 'door-transitions').why, /4 changes/)
+  assert.match(of(again, 'slice-played').why, /4 times/)
+})
+
+test('the separate room opening instead of the walk-in fails', () => {
+  const c = of(run({ edit: (r, s, t) => { if (t > 6) s.separate = 1 } }), 'door-transitions')
+  assert.equal(c.status, 'fail')
+  assert.match(c.why, /separate room/)
+})
+
+test('a missing interior floor fails: a drop, sunk feet, a feet teleport or the eye falling', () => {
+  const floor = (edit) => of(run({ edit }), 'floor-contact')
+  // The feet and the eye fall through the floor inside the shop.
+  const fell = floor((r, s, t) => { if (t > 9) { const down = Math.min(1.5, (t - 9) * 5); s.y -= down; r.eyeY -= down } })
+  assert.equal(fell.status, 'fail')
+  assert.ok(fell.worstBelowFloorM > 1.4)
+  assert.ok(fell.first.some((f) => f.fault === 'under the floor' || f.fault === 'feet fell'))
+  // Sinking too slowly to be a fall is still under the floor.
+  assert.equal(floor((r, s, t) => { if (t > 6.5) s.y -= Math.min(1.2, (t - 6.5) * 0.4) }).status, 'fail')
+  assert.ok(floor((r, s, t) => { if (t > 9) s.z += 1.2 }).first.some((f) => f.fault === 'feet teleported'))
+  assert.ok(floor((r, s, t) => { if (t > 9 && t < 10) r.eyeY -= 1 }).first.some((f) => f.fault === 'eye fell'))
+  // The jump out on the street is no fault.
+  ok(run(), 'floor-contact')
+})
+
+test('an eye jerk indoors or in the doorway fails, and an aim mark does not excuse it there', () => {
+  const jerk = (at) => ({ edit: (r, s, t) => { if (t >= at) r.eyeZ += 0.4 } })
+  for (const at of [9, 6.2]) {
+    const result = run(jerk(at))
+    assert.equal(of(result, 'interior-camera').status, 'fail', `at ${at}`)
+    assert.equal(of(result, 'eye-jerk').status, 'fail')
+  }
+  const made = session(jerk(9))
+  const marks = [...made.marks, { name: 'aim', from: 1000 + 16_000, to: 1000 + 18_000, cut: false }]
+  const marked = analyzeSlice2({ ...made, marks, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.equal(of(marked, 'eye-jerk').status, 'pass')
+  assert.equal(of(marked, 'interior-camera').status, 'fail')
+})
+
+test('a jump\'s landing is physics; the same stop without a jump is a jerk', () => {
+  const jumped = session({ fps: 30 })
+  const rows = jumped.dump.rows.map((row) => Object.fromEntries(MOTION_COLUMNS.map((c, i) => [c, row[i]])))
+  // One jump, one landing: its frame and at most the next, each marked alone.
+  const marks = landingMarks(rows)
+  assert.ok(marks.length >= 1 && marks.length <= 2 && marks.every((m) => m.to - m.from === 1) && marks.at(-1).to - marks[0].from <= 61, JSON.stringify(marks))
+  ok(run({ fps: 30 }), 'eye-jerk')
+  const quiet = run({ fps: 30, edit: (r) => { r.keys &= ~key('Space') } })
+  assert.equal(of(quiet, 'eye-jerk').status, 'fail')
+  assert.equal(of(quiet, 'slice-played').status, 'not-measured')
+  // A sideways snap on the landing's own frame is not excused.
+  const landing = landingMarks(rows)[0].from + 1
+  assert.equal(of(run({ fps: 30, edit: (r) => { if (r.now >= landing - 0.5) r.eyeX += 0.3 } }), 'eye-jerk').status, 'fail')
+})
+
+test('after the landing, a snap aside or down is still a jerk', () => {
+  for (const fps of [30, 60]) {
+    const made = session({ fps })
+    const rows = made.dump.rows.map((row) => Object.fromEntries(MOTION_COLUMNS.map((c, i) => [c, row[i]])))
+    const landed = landingMarks(rows)[0].from + 0.5
+    // (A drop on the landing's frame smaller than a frame of the fall, 13 cm at 30 fps, looks to the eye like landing
+    // a frame later, and passes: hence 0.2 here.)
+    // Aside and down from the frame after the landing's (inside the 60 ms once excused whole); back up, or further
+    // down, on the landing's own.
+    const later = landed + 1, at = landed - 0.5
+    for (const [from, spoil] of [[later, (r) => { r.eyeX += 0.3 }], [later, (r) => { r.eyeY -= 0.3 }], [later, (r) => { r.eyeY += 0.12 }], [at, (r) => { r.eyeY += 0.12 }], [at, (r) => { r.eyeY -= 0.2 }]]) {
+      const result = run({ fps, edit: (r) => { if (r.now >= from) spoil(r) } })
+      assert.equal(of(result, 'eye-jerk').status, 'fail', `${fps} fps: ${spoil}`)
+    }
+  }
+})
+
+test('too few samples, a covered visit and missing feet are not measured', () => {
+  const made = session()
+  const thin = analyzeSlice2({ ...made, track: made.track.filter((s, i) => i % 10 === 0), pageErrors: [], lateCompiles: 0, anomalies: [] })
+  for (const id of ['night-streaming', 'door-transitions', 'interior-camera', 'floor-contact', 'interior-ready', 'slice-played']) assert.equal(of(thin, id).status, 'not-measured', id)
+  assert.equal(thin.verdict, 'INCOMPLETE')
+  // A screen over the whole visit hides a camera snap: nothing there was looked at.
+  const covered = run({ edit: (r, s, t) => { if (t > 4.5) r.covered = 1; if (t > 9) r.eyeZ += 2 } })
+  for (const id of ['door-transitions', 'interior-camera']) assert.equal(of(covered, id).status, 'not-measured', id)
+  // Thin only through the sprint and the jump: what was seen of them is not the whole.
+  const sprint = analyzeSlice2({ ...made, track: made.track.filter((s) => s.now < 9000 || s.now > 13_000 || (s.now > 10_000 && s.now < 11_300)), pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.match(of(sprint, 'slice-played').why, /in the sprint and jump, the walk-in samples cover/)
+  assert.equal(sprint.verdict, 'INCOMPLETE')
+  // Covered indoors only: the doorway was seen, the room was not.
+  const room = run({ edit: (r, s, t) => { if (t > 7 && t < 11.5) r.covered = 1 } })
+  ok(room, 'door-transitions')
+  assert.equal(of(room, 'interior-camera').status, 'not-measured')
+  for (const axis of ['x', 'z']) {
+    assert.equal(of(run({ edit: (r, s) => { if (s.inside) s[axis] = null } }), 'floor-contact').status, 'not-measured', axis)
+  }
+})
+
+test('a night drive that never got to speed is not measured', () => {
+  const slow = run({ speed: 20 })
+  assert.equal(of(slow, 'night-speed').status, 'not-measured')
+  assert.equal(of(slow, 'slice-played').status, 'not-measured')
+  assert.match(of(slow, 'slice-played').why, /never reached 90 km\/h/)
+  assert.equal(slow.verdict, 'INCOMPLETE')
+  assert.equal(exitCodeOf(slow.verdict), 3)
+  // By day it is no night drive.
+  assert.equal(of(run({ hour: 12 }), 'night-speed').status, 'not-measured')
+  ok(run({ hour: 3 }), 'night-speed')
+  // Thrown past 90 for a moment is not speed held.
+  const spike = run({ speed: 20, edit: (r, s, t) => { if (r.carId && t > -4 && t < -3.5) r.kmh = 130 } })
+  assert.equal(of(spike, 'night-speed').status, 'not-measured')
+})
+
+test('without a real walk in and out, a sprint and a jump, the slice was not played', () => {
+  const why = (options, pattern) => {
+    const c = of(run(options), 'slice-played')
+    assert.equal(c.status, 'not-measured')
+    assert.match(c.why, pattern)
+  }
+  const outside = run({ edit: (r, s) => { s.inside = 0 } })
+  assert.equal(outside.verdict, 'INCOMPLETE')
+  for (const id of ['door-transitions', 'interior-camera', 'floor-contact', 'interior-ready']) assert.equal(of(outside, id).status, 'not-measured', id)
+  why({ edit: (r, s) => { s.inside = 0 } }, /never walked into/)
+  why({ edit: (r, s, t) => { if (t > 7) s.inside = 0 } }, /never stayed inside/)
+  why({ edit: (r, s, t) => { if (t > 6.3) s.inside = 1 } }, /never stayed inside/)
+  why({ edit: (r) => { r.keys &= ~key('ShiftLeft') } }, /no sprint/)
+  why({ edit: (r) => { r.keys &= ~key('Space') } }, /no jump/)
+  // Space pressed with the feet staying down is no jump.
+  why({ edit: (r, s, t) => { if (t > 0) s.y = FLOOR } }, /no jump/)
+  const made = session()
+  const failed = [{ mount: 'engine' }, { dismount: 'engine' }, { drive: { ended: 'stopped', shopLeftM: 900 } }, { drive: { ended: 'stopped', shopLeftM: null } }, { drive: { ended: 'timeout', shopLeftM: 4 } }, { drive: { ended: 'lost', shopLeftM: 4 } }, { drive: undefined }, { approach: { how: 'placed' } },
+    { visit: { entered: false } }, { visit: { entered: true, exited: false } }, { shopId: 'another' }, { shopId: undefined }]
+  for (const did of [...failed.map((spoilt) => ({ ...DID, ...spoilt })), undefined]) {
+    const result = analyzeSlice2({ ...made, did, pageErrors: [], lateCompiles: 0, anomalies: [] })
+    assert.equal(of(result, 'slice-played').status, 'not-measured', JSON.stringify(did))
+    assert.equal(result.verdict, 'INCOMPLETE')
+  }
+  // Height gained after the scripted stretch ended is not the scripted jump's.
+  const cut = made.phases.map((p) => ({ ...p, ...(p.name === 'sprint-jump' ? { to: 10_950 } : p.name === 'storefront' ? { from: 10_951 } : {}) }))
+  assert.match(of(analyzeSlice2({ ...made, phases: cut, pageErrors: [], lateCompiles: 0, anomalies: [] }), 'slice-played').why, /no jump/)
+  // A sprint and a hop on the way to the door are not the scripted ones.
+  const elsewhere = analyzeSlice2({ ...made, phases: made.phases.map((p) => ({ ...p, name: p.name === 'sprint-jump' ? 'approach' : p.name })), pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.match(of(elsewhere, 'slice-played').why, /no sprint on foot; no jump on foot/)
+})
+
+test('a shader compiled in the night drive, and a page error, fail', () => {
+  const late = run({}, { lateCompiles: 1 })
+  assert.equal(of(late, 'late-compiles').status, 'fail')
+  assert.equal(late.verdict, 'FAIL')
+  const thrown = run({}, { pageErrors: ['boom'] })
+  assert.equal(of(thrown, 'page-errors').status, 'fail')
+  assert.equal(of(thrown, 'interior-ready').status, 'fail')
+})
+
+test('sectors late ahead of the car, or a shop not ready, fail', () => {
+  const counted = run({ edit: (r, s, t) => { if (t > -3) s.late = 6 } })
+  assert.equal(of(counted, 'night-streaming').status, 'fail')
+  assert.equal(of(counted, 'night-streaming').lateSectors, 2)
+  // The world zeroed its counter part way: what it counts afterwards is still late.
+  const zeroed = (after) => of(run({ edit: (r, s, t) => { if (t > -5) s.late = t > -3 ? after : 6 } }), 'night-streaming')
+  assert.equal(zeroed(0).lateSectors, 2)
+  assert.equal(zeroed(3).lateSectors, 5)
+  assert.equal(of(run({ edit: (r, s, t) => { if (t > -3) s.late = 0 } }), 'night-streaming').status, 'pass')
+  for (const kind of ['late_sector_in_frustum', 'tile_load_failure', 'pool_exhausted', 'invisible_hit']) {
+    assert.equal(of(run({}, { anomalies: [{ kind, summary: 'x', atMs: 4000 }] }), 'night-streaming').status, 'fail', kind)
+  }
+  // Streaming still under way is told, not failed: a fast car always wants more.
+  assert.equal(of(run(), 'night-streaming').worstWanted, 12)
+  ok(run(), 'night-streaming')
+  const unready = run({ edit: (r, s, t) => { if (t > 5 && t < 5.5) s.ready = 0 } })
+  assert.equal(of(unready, 'interior-ready').status, 'fail')
+  const glitch = (atMs) => of(run({}, { anomalies: [{ kind: 'pedestrian_glitch', summary: 'x', atMs }] }), 'interior-ready').status
+  assert.equal(glitch(1000 + 15_000), 'fail')
+  assert.equal(glitch(2000), 'pass')
+  assert.equal(glitch(undefined), 'fail')
+})
+
+test('missing data is never a pass', () => {
+  const made = session()
+  const blind = analyzeSlice2({ ...made, track: [], lateCompiles: undefined, pageErrors: undefined, anomalies: undefined })
+  assert.equal(blind.verdict, 'INCOMPLETE')
+  for (const id of [...NEW, 'late-compiles', 'page-errors']) assert.equal(of(blind, id).status, 'not-measured', id)
+  const noReport = run({}, { anomalies: undefined })
+  assert.equal(of(noReport, 'night-streaming').status, 'not-measured')
+  assert.equal(of(noReport, 'interior-ready').status, 'not-measured')
+  assert.equal(of(run({ edit: (r, s) => { s.late = undefined } }), 'night-streaming').status, 'not-measured')
+  assert.equal(of(run({ edit: (r, s, t) => { if (t > 0) s.y = null } }), 'floor-contact').status, 'not-measured')
+  assert.throws(() => analyzeSlice2({ dump: { schema: 'other' } }))
+})
+
+test('the summary is named for this slice, and keeps the skipped frames and slow answers', () => {
+  const made = session()
+  made.dump.slowAnswers = [{ at: 1500, kind: 'blast', ms: 180, queueWaitMs: 1, waitHereMs: 0, supportMs: 20 }]
+  const result = analyzeSlice2({ ...made, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  const text = markdownSlice2(result, { head: 'abc' })
+  assert.match(text, /^# Gameplay Slice 2: PASS/)
+  assert.match(text, /frames skipped below the sim-rate bar/)
+  assert.match(text, /## Slowest mover answers \(1 slow\)/)
+  assert.equal(of(result, 'sim-rate').slowAnswers, 1)
+  // The shared check counts the first second of driving, which has no rate yet, as left for `sim-rate`: no more.
+  assert.ok(of(result, 'drive-smooth').leftForSimRate <= 60)
+})
+
+/** `__slice` over a made-up engine, which keeps what was held and what reached the key handlers. */
+function playing(engine) {
+  const held = new Set(), taps = []
+  const had = { engine: globalThis.engine, raf: globalThis.requestAnimationFrame }
+  globalThis.requestAnimationFrame = (step) => setTimeout(() => step(performance.now()), 8)
+  globalThis.engine = {
+    input: { hold: (code, on) => (on ? held.add(code) : held.delete(code)), tap: (code) => taps.push({ code, held: [...held] }) },
+    me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, ...engine,
+  }
+  inPage({ route: { from: [0, 0], to: [800, -600] }, shop: { id: 'shop', x: 0, z: 0, nx: 0, nz: -1 } })
+  const done = () => { globalThis.engine = had.engine; globalThis.requestAnimationFrame = had.raf; delete globalThis.__slice }
+  return { slice: globalThis.__slice, held, taps, done }
+}
+
+test('the scripted jump and the hop to get unstuck reach the key handler, which alone jumps', async () => {
+  const sprint = playing({})
+  try {
+    await sprint.slice.sprintJump()
+    assert.deepEqual(sprint.taps.map((t) => t.code), ['Space'])
+    for (const code of ['KeyW', 'ShiftLeft', 'Space']) assert.ok(sprint.taps[0].held.includes(code), code)
+    assert.equal(sprint.held.size, 0)
+  } finally { sprint.done() }
+  const stuck = playing({ alive: { where: () => ({ at: [500, 0, 0] }) } })
+  try {
+    await stuck.slice.walkToCar(2500)
+    assert.deepEqual(stuck.taps.map((t) => t.code), ['Space'])
+    assert.deepEqual(stuck.slice.notes, ['stuck on a walk: hopped'])
+    assert.equal(stuck.held.size, 0)
+  } finally { stuck.done() }
+})
+
+test('a car set down faces along the street, whichever way its motor calls its front', async () => {
+  for (const front of FRONTS.keys()) {
+    let turned
+    const car = { motor: { front } }
+    const set = playing({ summonCar: async () => car, ground: () => 0, alive: { where: () => null, place: (thing, at, q) => { turned = q } } })
+    try {
+      await set.slice.setDown(0, 0)
+      const [, y, , w] = turned, q = 2 * Math.atan2(y, w), [x, , z] = FRONTS[front]
+      // A turn of q about +y takes (x, z) to (x cos q + z sin q, z cos q - x sin q).
+      assert.ok(Math.abs(x * Math.cos(q) + z * Math.sin(q) - 0.8) < 1e-9 && Math.abs(z * Math.cos(q) - x * Math.sin(q) + 0.6) < 1e-9, `front ${front}`)
+    } finally { set.done() }
+  }
+})
+
+test('the drive says how it ended: stopped at the shop, out of time or out of the car', async () => {
+  const car = (at) => ({ riding: {}, telemetry: { kmh: 0 }, where: () => ({ at, front: [1, 0, 0] }) })
+  for (const [alive, ms, ended] of [[car([0, 0, 0]), 1000, 'stopped'], [car([-8000, 0, 6000]), 120, 'timeout'], [{ riding: null }, 1000, 'lost']]) {
+    const drive = playing({ alive })
+    try { assert.equal((await drive.slice.nightDrive(ms)).ended, ended) } finally { drive.done() }
+  }
+})
+
+test('the walk to the door sprints while it is far, so that a drive that stopped short is still walked', async () => {
+  // Feet that move toward the door, 60 m off, by the keys held: at ten times the game's speeds, to keep this short.
+  const feet = [0, 0, 600], shift = []
+  const walk = playing({
+    me: { feet: { at: feet }, walk: () => {} }, world: { stats: { wanted: 0, stale: 0 } },
+    walkIn: { placementFor: () => ({ doorX: 0, doorZ: 3, nx: 0, nz: -1, floorYCells: 0 }), isWalkInReady: () => true },
+  })
+  let was = performance.now()
+  const moving = setInterval(() => {
+    const now = performance.now(), dt = (now - was) / 1000
+    was = now
+    if (!walk.held.has('KeyW')) return
+    const far = feet[2] / 10
+    shift.push({ far, held: walk.held.has('ShiftLeft') })
+    feet[2] -= Math.min(feet[2], (walk.held.has('ShiftLeft') ? 45 : 14.4) * 10 * dt)
+  }, 8)
+  try {
+    assert.equal((await walk.slice.approach()).how, 'walked')
+    assert.ok(shift.some((s) => s.held && s.far > 30), 'no sprint while far')
+    assert.ok(shift.some((s) => !s.held && s.far < 6), 'no walk at the end')
+    assert.equal(walk.held.size, 0)
+  } finally { clearInterval(moving); walk.done() }
+})
