@@ -139,6 +139,8 @@ const PULL_RATE = 8
 const HEAD_GLIDE = 12
 /** How far (cells) from where its glide would have it the eye is kept by something between the two, before it goes past that. */
 const GLIDE_HOLD = 4
+/** Past something by no more than this (cells) is no hop, and the eye goes: kept under a thing in its way for one frame, it dipped and came back. */
+const GLIDE_HOP = 0.8
 /** How much more of the way back another height has to have clear before it looks back from there. */
 const HEAD_KEEP = 0.1
 /** Cinema shot kinds cycled dynamically. */
@@ -1135,12 +1137,12 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
           glide = g * way > 0 ? towards(g, want) : 0
         }
         if (eyeUp !== null) {
-          // That can be past something the eye was on this side of: over a thin lintel it was under, 0.3 m in a frame. Then
+          // That can be past something the eye was on this side of: over a thin lintel it was under, 0.3 m in a frame. Where that is a hop,
           // whichever is nearer to where the eye was going, there or on its own side of it.
           const had = eyeUp + at[1] - finalPos[1], goes = had + eyeUpVel * dt, side = want < had ? -1 : 1
           let held: number | null = null
           for (let d = 0; d <= 2 && held === null; d += 0.25) for (const way of d ? [side, -side] : [side]) if (held === null && clear(had + way * d)) held = d ? towards(had + way * d, had) : had
-          if (held !== null && Math.abs(held - want) <= 2 * GLIDE_HOLD) {
+          if (held !== null && Math.abs(glide - goes) > GLIDE_HOP && Math.abs(held - want) <= 2 * GLIDE_HOLD) {
             held = towards(held, want)
             if (Math.abs(held - want) <= GLIDE_HOLD && Math.abs(held - goes) < Math.abs(glide - goes)) glide = held
           }

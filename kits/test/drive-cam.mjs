@@ -675,6 +675,8 @@ for (const fps of [20, 30, 60]) {
   const scenes = [
     ['a ledge over the eye', [[575, 640, 297, 590, 654, 346], [602, 650, 318, 605, 656, 322]]],
     ['a ledge over the eye and a post close by', [[575, 640, 297, 590, 654, 346], [602, 650, 318, 605, 656, 322], [603, 653, 325, 604, 654, 326]]],
+    // One cell in the glide's way for a frame: past it is 0.07 m, and kept under it the eye dipped 0.04 m and came back.
+    ['a wall and one cell in the way', [[584, 626, 310, 603, 696, 345], [609, 652, 324, 610, 653, 330]]],
     // In these what stands does cut the glide, and what it takes off stays off: let spring back, the eye jerked 0.19 and 0.13 m.
     ['a ledge that cuts the glide', [[550, 640, 309, 577, 667, 367], [620, 643, 319, 628, 651, 331], [587, 661, 317, 588, 664, 324]]],
     ['a lintel that cuts the glide', [[584, 626, 310, 603, 696, 345], [608, 654, 327, 622, 657, 331], [602, 665, 312, 612, 674, 316], [597, 657, 318, 601, 660, 319]]],
