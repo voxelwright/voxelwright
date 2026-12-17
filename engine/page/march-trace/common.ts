@@ -391,27 +391,8 @@ fn kindExactAt(c: vec3i, L: u32) -> u32 {
 }
 `
 
-/** Fine-cell (4x4x4 / 8x8x8 sub-cell) traversal WGSL shared between primary trace, sun maps, and shadow/reflection trace. */
-export const fineCellWgsl = (tries: number) => ({
-  FINER: /* wgsl */ `
-fn fineWord(entry: u32, c: vec3i) -> u32 {
-  if (entry == 0u || (entry & UNIFORM) != 0u) { return 0u; }
-  let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
-  if (mid < 2u) { return 0u; }
-  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
-  let midLo = pool[mid]; let midHi = pool[mid + 1u];
-  let bit = cl.x + 4u * cl.z + 16u * cl.y;
-  if (!has(midLo, midHi, bit)) { return 0u; }
-  let leaf = leafNode(entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, bit));
-  if ((pool[leaf + 3u] & UNIFORM) != 0u) { return 0u; }
-  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
-  let cc = vec3u(c) & vec3u(3u);
-  let cell = cc.x + 4u * cc.z + 16u * cc.y;
-  if (!has(leafLo, leafHi, cell)) { return 0u; }
-  return leafFineWord(leaf, cell);
-}
-`,
-  REFINE: /* wgsl */ `
+/** What a ray that met a cell of finer cells finds inside it: one of them, or where it leaves. */
+const FINE_CELL_WGSL = /* wgsl */ `
 override FINE_TRIES: u32 = 16u;
 struct Fine { t: f32, kind: u32, n: vec3f, leave: f32, out: f32, side: vec3f }
 fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
@@ -461,7 +442,29 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   }
   return r;
 }
-fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
+`
+/** Fine-cell (4x4x4 / 8x8x8 sub-cell) traversal WGSL shared between primary trace, sun maps, and shadow/reflection trace. */
+export const fineCellWgsl = (tries: number) => ({
+  FINER: /* wgsl */ `
+fn fineWord(entry: u32, c: vec3i) -> u32 {
+  if (entry == 0u || (entry & UNIFORM) != 0u) { return 0u; }
+  let mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], c);
+  if (mid < 2u) { return 0u; }
+  let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
+  let midLo = pool[mid]; let midHi = pool[mid + 1u];
+  let bit = cl.x + 4u * cl.z + 16u * cl.y;
+  if (!has(midLo, midHi, bit)) { return 0u; }
+  let leaf = leafNode(entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, bit));
+  if ((pool[leaf + 3u] & UNIFORM) != 0u) { return 0u; }
+  let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
+  let cc = vec3u(c) & vec3u(3u);
+  let cell = cc.x + 4u * cc.z + 16u * cc.y;
+  if (!has(leafLo, leafHi, cell)) { return 0u; }
+  return leafFineWord(leaf, cell);
+}
+`,
+  FINE: FINE_CELL_WGSL,
+  REFINE: /* wgsl */ `${FINE_CELL_WGSL}fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit = met;
   for (var tries = 0u; tries < FINE_TRIES; tries++) {
     if ((wide + spread * hit.t) * g.level[hit.level].scale >= 1.0) { break; }
