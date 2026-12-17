@@ -355,6 +355,24 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
   check(Math.abs(one - many) < 0.002, `a dropped frame turns the view as far as the frames it took the place of (${one.toFixed(4)} and ${many.toFixed(4)} rad)`)
 }
 
+// 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
+{
+  for (const fps of [30, 60]) {
+    const { cam, pose } = makeHarness()
+    const off = []
+    let y = 37.5
+    for (let i = 0; i < fps * 2.5; i++) {
+      const sinks = i >= fps && i < fps * 1.5
+      if (sinks) y -= 20 / fps
+      cam.frame(baseCtx({ dt: 1 / fps, at: [1000, y, 1000], place: (l) => [1000 + l[0] - 9.5, y + l[1] - 6.5, 1000 + l[2] - 22.5], vel: [0, sinks ? -20 : 0, sinks ? -14 : 0], fwdSpeed: sinks ? 14 : 0, horizSpeed: sinks ? 14 : 0, feet: 2, touches: 1 }))
+      off.push([pose.x, pose.y - y / 10, pose.z])
+    }
+    let worst = 0
+    for (let i = fps >> 1; i < off.length; i++) worst = Math.max(worst, Math.hypot(...off[i].map((v, k) => v - 2 * off[i - 1][k] + off[i - 2][k])))
+    check(worst < 0.08, `a wedged car that sinks 1 m at ${fps} fps takes the eye down with no jerk (${worst.toFixed(3)} m a frame at the most)`)
+  }
+}
+
 // 7d. #1924: the camera says how far its shake moves the eye and how much room it has; an eye near the car hands over with no cut.
 {
   const { cam, pose } = makeHarness()

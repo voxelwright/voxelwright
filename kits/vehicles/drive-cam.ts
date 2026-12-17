@@ -568,7 +568,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const movingWithView = inAir || (lookBackBlend > 0.5 ? fwdSpeed < 5 : fwdSpeed > -5)
       if (movingWithView && vel[1] < -4) {
         const downGate = smoothstep01(-vel[1], 4, 18)
-        velPitch = Math.atan2(vel[1], Math.max(horizSpeed, 35)) * downGate
+        // (Only of a car that goes somewhere: one wedged, sinking as it crushed, was taken to be going down a 30 degree hill,
+        // and the eye swung up its arc 0.3 m a frame, #1924.)
+        velPitch = Math.atan2(vel[1], Math.max(horizSpeed, 35)) * downGate * smoothstep01(horizSpeed, 10, 35)
       }
       let roadDown = 0
       const carX = at[0] / M, carZ = at[2] / M
