@@ -480,6 +480,25 @@ test('multiple concurrent installations share wrappers without double-calls and 
   assert.equal(env.doc.count(), 0)
 })
 
+test('a pipeline first use is in the crash box at once, by name (#1658)', () => {
+  const storage = createMemStorage()
+  const env = makeDeps({ storage, locks: createFakeLocks(), deferPeriodic: false, heartbeatMs: 100 })
+  const rec = createRecorder(env.deps)
+  rec.event('cold_draw', { pipeline: 'pieces' })
+  const last = JSON.parse(storage.getItem(CRASH_STORAGE_KEY)).events.at(-1)
+  assert.equal(last.kind, 'cold_draw')
+  assert.equal(last.data.pipeline, 'pieces')
+  // Thirty at once keep what came before them in the box, and are all named.
+  rec.event('gpu_fault', { reason: 'before the burst' })
+  for (let i = 0; i < 30; i++) rec.event('cold_draw', { pipeline: `pipeline-${i}` })
+  const events = JSON.parse(storage.getItem(CRASH_STORAGE_KEY)).events
+  assert.ok(events.some((e) => e.kind === 'gpu_fault'), `the burst took ${events.length} entries`)
+  const named = events.filter((e) => e.kind === 'cold_draw').map((e) => e.data.pipeline).join(', ').split(', ')
+  assert.equal(named.length, 31)
+  assert.equal(named.at(-1), 'pipeline-29')
+  rec.dispose()
+})
+
 test('device loss keeps breadcrumb unclean on pagehide; deviceRecovered restores clean-exit and tab lock lifecycle', async () => {
   const storage = createMemStorage()
   const locks = createFakeLocks()

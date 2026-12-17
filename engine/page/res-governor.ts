@@ -225,6 +225,19 @@ export interface GovernorConfig {
   readonly stepHold: number
   /** Steering on intervals: a probing raise is undone when the share of late frames passes this in the ten seconds after it (a raise is kept only where the frames stay on time; `lateShare` is for a load that grew). */
   readonly probeShare: number
+  /**
+   * Steering on intervals: milliseconds with no drop, no step shed and no late frame the GPU made before the scale goes
+   * up (#1658). A raise on trial is undone by one late frame, so it is not started while they still come: an iPhone went
+   * 0.9, 0.95, 0.9 in under half a second. A step shed is judged by `lateShare` and comes back as before. Not under a
+   * lock, whose climb has its own stricter rule (`lockLate`), nor with `shedFirst` off. 0: the calm dwell alone.
+   */
+  readonly raiseCalmMs: number
+  /**
+   * The wait above ends all the same after this long with no drop and no step shed: a probe is tried among the late
+   * frames. Without it a stray late frame every few seconds, one a step given back can bring, held the scale down for good.
+   * The probe's own backoff (`probeDwell`, doubled by each failure) still keeps a second one out while they come.
+   */
+  readonly raiseAnywayMs: number
   /** Whole cost: the smoothed cost must be over the aim by this share before the scale drops (a raise has `deadband`). */
   readonly dropBand: number
   /** Whole cost: frames without a reading after which the model is let go and intervals steer, until one comes. */
@@ -288,6 +301,8 @@ export const GOVERNOR_DEFAULTS: GovernorConfig = {
   lockLate: 0.02,
   stepHold: 150,
   probeShare: 0.1,
+  raiseCalmMs: 5000,
+  raiseAnywayMs: 30_000,
   dropBand: 0.05,
   staleFrames: 90,
   fitReadings: 3,
@@ -502,6 +517,10 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   // This frame, in frames of the mode's rate (an interval of two of them counts two) and in milliseconds (the holds
   // are times: a lock is kept 10 s on any display), and what `lateness` found of it.
   let tk = 1, dt = 0, lateNow = false, cpuBound = false, taught = false
+  /** Milliseconds since steering on intervals last saw a drop, a step shed or a late frame the GPU made (`raiseCalmMs`). */
+  let troubleMs = 1e9
+  /** The same since the last drop or step shed alone (`raiseAnywayMs`). */
+  let downMs = 1e9
   // The picture given back where the floor does not hold the mode's frame (`given`): the frame it is fitted to and
   // the pacer is asked for (`paceMs`), the cost seen when the floor was last asked, and the share of frames late
   // against the mode's since.
@@ -676,6 +695,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     lateNow = !f.calm && f.intervalMs > lateOver(f, budget)
     taught = !f.calm && !(lateNow && threadMade(f, budget))
     cpuBound = f.workCpuMs > budget * c.cpuBoundShare
+    troubleMs = lateNow && taught ? 0 : Math.min(1e9, troubleMs + dt)
+    downMs = Math.min(1e9, downMs + dt)
     if (taught) {
       late += ((lateNow ? 1 : 0) - late) * c.lateWeight
       miss += ((lateNow ? 1 : 0) - miss) * c.missWeight
@@ -1209,7 +1230,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       // (Under a lock, quick only while the clock leaves room: `lockLate`.)
       const up = bound(scale + 2 * c.quantum)
       const room = !(headroom || paceMs > 0) || !(clocked && k > 0 && lockFloorCost > 0 && Number.isFinite(c.lockLate)) || costAt(up) * lockFloorMs / lockFloorCost <= aim(paceMs)
-      const wantScaleFirst = c.shedFirst && scale < ceiling() - 1e-6 && (up < scaleFailedAt - 1e-6 || !hasShedSteps(shed))
+      // Whether the scale may go up at all yet (`raiseCalmMs`). Until then a step still comes back.
+      const scaleCalm = paceMs > 0 || troubleMs >= c.raiseCalmMs || downMs >= c.raiseAnywayMs
+      const wantScaleFirst = c.shedFirst && scaleCalm && scale < ceiling() - 1e-6 && (up < scaleFailedAt - 1e-6 || !hasShedSteps(shed))
       const wantStepNow = c.shedFirst && !wantScaleFirst && hasShedSteps(shed)
       const dwell = wantStepNow
         ? (stepBackoffs === 0 ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell * (1 << Math.min(3, stepBackoffs - 1)))
@@ -1232,6 +1255,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
           if (shed <= keptShed) kept = false
           return true
         }
+        if (!scaleCalm) return false
         calmRun = 0
         if (scale >= ceiling() - 1e-6) return false
         if (!given) visits = 0
@@ -1335,7 +1359,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     sinceRelease += dt
     sinceVisit += dt
     if (role === 'guard') return guard(f)
-    return whole ? driveWhole(f) : drivePaced(f)
+    if (whole) return driveWhole(f)
+    const was = scale, wasShed = shed, changed = drivePaced(f)
+    // (A visit to the floor is a question, not trouble: its drop holds no raise back.)
+    if (visiting === 0 && (scale < was - 1e-6 || shed > wasShed)) troubleMs = downMs = 0
+    return changed
   }
 
   return {

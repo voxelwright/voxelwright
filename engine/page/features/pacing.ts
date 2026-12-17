@@ -86,6 +86,8 @@ export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf
   readonly lockedFps: number
   /** Feeds a drawn frame's milliseconds into the fixed step and writes `steps`, `stepDt` and `alpha` into `frame`. */
   advance(frameMs: number, frame: EngineFrame): void
+  /** A due refresh was not drawn (the GPU queue refused it): the next is due again. Only the pacer's schedule is forgotten (#1658). */
+  retry(): void
   /** Forgets the pacer's schedule and the step's remainder (a hidden tab, a jump). */
   resetClock(): void
   /** The window may be on another display, or the display's refresh changed: measure the refresh again (the lock stays until it is agreed on). */
@@ -289,6 +291,9 @@ export const pacingFeature: PacingFeature = {
     frame.steps = r.steps
     frame.stepDt = r.dt
     frame.alpha = r.alpha
+  },
+  retry() {
+    pacer.reset()
   },
   resetClock() {
     pacer.reset()

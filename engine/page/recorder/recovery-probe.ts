@@ -446,7 +446,13 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
   const pushCrashEvent = (kind: string, data?: Record<string, unknown>) => {
     if (!opts.isEnabled()) return
     const compact = compactCrashData(data)
-    crashEvents.push(compact ? { t: opts.nowT(), kind, data: compact } : { t: opts.nowT(), kind })
+    const t = opts.nowT()
+    // Pipelines first set together share an entry, so that a burst does not push the rest out of the box (#1658).
+    const last = kind === 'cold_draw' ? crashEvents[crashEvents.length - 1] : undefined
+    const joined = last?.kind === 'cold_draw' && t - last.t < 100 && typeof last.data?.pipeline === 'string' && typeof compact?.pipeline === 'string'
+      ? `${last.data.pipeline}, ${compact.pipeline}` : ''
+    if (joined && joined.length <= 180) crashEvents[crashEvents.length - 1] = { t, kind, data: { pipeline: joined } }
+    else crashEvents.push(compact ? { t, kind, data: compact } : { t, kind })
     if (crashEvents.length > CRASH_EVENTS_MAX) crashEvents.shift()
     if (!crashStorage || pageClosed || pageHidden) return
     if (IMMEDIATE_CRASH_EVENTS.has(kind)) {

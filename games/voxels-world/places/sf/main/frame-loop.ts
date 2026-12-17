@@ -22,7 +22,7 @@ import { MOTION_CUT, motionOn, motionSample, motionSim, motionStart, motionSubmi
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
-import { FrameTimeline } from '../../../../../engine/page/stall-blame.ts'
+import { FrameTimeline, STEER_DETAIL_MS } from '../../../../../engine/page/stall-blame.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
@@ -60,9 +60,44 @@ import { createFrameScratch, EMPTY_STREET_MESH_CARS } from './frame-scratch.ts'
 import { createGpuTimes } from './frame-gpu-times.ts'
 import { createStreamHint } from './frame-stream-hint.ts'
 import { governorBudgetMs, worldTakeBudgetMs } from './frame-budget.ts'
+import type { PacingFeature } from '../../../../../engine/page/features/pacing.ts'
 import type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
 
 export type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
+
+/**
+ * Whether this refresh is due, with the GPU queue's answer taken into account (#1658). A refresh that is due but
+ * refused (`blocked`) takes no slot: the pacer forgets its schedule, so the very next refresh is due again and the
+ * frame drawn then starts a whole interval. It is still due here, since input and physics advance on it.
+ */
+export function duePacedRefresh(pacing: Pick<PacingFeature, 'due' | 'retry'>, now: number, blocked: boolean): boolean {
+  if (!pacing.due(now)) return false
+  if (blocked) pacing.retry()
+  return true
+}
+
+/**
+ * The parts of the `steer` lap (`prepareFrame`, from the frame's beginning to the eye's ears and hands), in the order
+ * they run (#1658). `record` is the flight recorder and the pacer's fixed step, `living` the riding and living bodies.
+ */
+const STEER_PARTS = ['record', 'input', 'ahead', 'interior', 'living', 'carEntry', 'me', 'walk', 'hud', 'governor', 'spells', 'features', 'view', 'fit', 'room', 'staff', 'ears', 'hands'] as const
+type SteerPart = (typeof STEER_PARTS)[number]
+
+/** Times the parts of `steer` with no allocation, and keeps them only for a long one (`STEER_DETAIL_MS`). */
+export function createSteerParts() {
+  const at = new Float64Array(STEER_PARTS.length)
+  const timeline = new FrameTimeline()
+  return {
+    timeline,
+    begin() { at.fill(0) },
+    end(part: SteerPart) { at[STEER_PARTS.indexOf(part)] = performance.now() },
+    keep(began: number, steerMs: number) {
+      if (!(steerMs > STEER_DETAIL_MS)) return
+      timeline.begin(began)
+      for (let i = 0; i < at.length; i++) if (at[i] > 0) timeline.end(STEER_PARTS[i], at[i])
+    },
+  }
+}
 
 /** Input and physics advance on every due tick. A skipped draw leaves the presentation clock
  * alone so the next draw, governor sample and stall report include the skipped refreshes. */
@@ -278,7 +313,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   // The pace probe keeps inclusive draw timings. The flight recorder needs disjoint
   // intervals on the browser clock so it can clip each lap to the actual stalled gap.
   const timeline = new FrameTimeline()
-  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps, timeline, queue }
+  const steerParts = createSteerParts()
+  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps, timeline, queue, steerParts: steerParts.timeline }
   const recordLastFramePerf = (rawMs: number, fullFrame: boolean) => {
     lastRawCpuMs = rawMs
     lastLaps.steer = laps.steer ?? 0
@@ -493,14 +529,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       setResting(nowResting)
       if (nowResting && now - frameClock.last < REST_MS - 2) return false
       // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
-      if (!pacing.due(now)) return false
       const blocked = !bursting && gpuFence.blocked()
+      if (!duePacedRefresh(pacing, now, blocked)) return false
       if (!blocked) {
         paceProbe.frameStart(now)
         streamProbe.frameStart(now, world.stats)
       }
       const began = mark = performance.now()
       timeline.begin(began)
+      steerParts.begin()
       const rawGap = Math.max(0, now - frameClock.last)
       // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
       // measured from when the last frame ran, or the watchdogs take a 3 s stall for a stalled worker.
@@ -565,6 +602,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         for (const each of watchers) each(gap)
         telemetry?.frame(ticks.drawDt, gap, now, rawPerfScratch)
       }
+      steerParts.end('record')
       // Riding a thing, the eye goes where it goes; otherwise where the keys take it.
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
@@ -582,22 +620,33 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const interiorSys = getInteriorSys()
       const resetInProgress = isResetInProgress()
       const shot = getShot()
+      steerParts.end('input')
       if (!menuPaused) {
         shot?.before?.()
         ph?.drawAhead(now)
-        if (!resetInProgress && !interiorSys?.frame(dt) && !(ph?.alive.frame(dt) ?? false) && !(ph?.carEntry?.frame(dt) ?? false) && !(ph?.me.frame(dt) ?? false)) walk(dt)
+        steerParts.end('ahead')
+        // The first that takes the frame keeps it from the rest.
+        let taken = resetInProgress
+        if (!taken) { taken = Boolean(interiorSys?.frame(dt)); steerParts.end('interior') }
+        if (!taken) { taken = ph?.alive.frame(dt) ?? false; steerParts.end('living') }
+        if (!taken) { taken = ph?.carEntry?.frame(dt) ?? false; steerParts.end('carEntry') }
+        if (!taken) { taken = ph?.me.frame(dt) ?? false; steerParts.end('me') }
+        if (!taken) { walk(dt); steerParts.end('walk') }
         ph?.beforeStunts?.(dt, resetInProgress)
         ph?.stuntHud.frame(dt)
         getPhoneOs()?.frame(dt)
         shot?.after(dt)
+        steerParts.end('hud')
         // What the thread held of this interval (the last frame's own work, and how long after its refresh this one
         // began: a long task), and whether the world is still arriving: the governor learns nothing from either (#941).
         const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < coldShadeGuardMs
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
         if (draw && !ticks.reset) steer(budget, ticks.gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+        steerParts.end('governor')
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
+        steerParts.end('spells')
       } else {
         controls.turn()
       }
@@ -613,8 +662,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         f.eyeVelocity[0] = ev[0]; f.eyeVelocity[1] = ev[1]
         if (tel) { drivingNow.kmh = tel.kmh; drivingNow.slip = tel.slip; drivingNow.drifting = tel.drifting; f.driving = drivingNow } else f.driving = null
         f.rain = march.rain; f.dark = march.lights; f.indoors = indoors
+        // A frame the GPU refused ran no `pacing.advance`: the last drawn frame's fixed steps must not run again (#1658).
+        // The next drawn frame's gap carries the skipped time.
+        if (!draw) f.steps = 0
         // The darkroom podium stage holds the page's features (the delivery shift, racing) still, as it did before the registry (#584).
         if (!podiumActive && !menuPaused) features.tick()
+        steerParts.end('features')
       }
       const rewind = getRewind()
       const clockAlreadyStepped = externalDriver && inBurst !== true
@@ -639,6 +692,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const smokeRef = getSmoke()
       smokeRef?.setRate(worldRate)
       const v = view()
+      steerParts.end('view')
       const to = !draw ? null : fitOrDrain ? fitOrDrain(inBurst !== true) : fit()
       if (draw && !to) {
         // Orientation re-fit on phone destroyed old targets and is draining the GPU queue for ~1 frame before allocating (#1733).
@@ -647,18 +701,24 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         timeline.end('paused', performance.now())
         return false
       }
+      steerParts.end('fit')
       // How fast the eye goes, metres a second.
       const eyeSpeed = eyeWasValid ? Math.hypot(v.eye[0] - eyeWasScratch[0], v.eye[1] - eyeWasScratch[1], v.eye[2] - eyeWasScratch[2]) / M / Math.max(dt, 1e-3) : 0
       eyeWasScratch[0] = v.eye[0]; eyeWasScratch[1] = v.eye[1]; eyeWasScratch[2] = v.eye[2]; eyeWasValid = true
       march.roofed = roomedBy(dt, eyeSpeed)
+      steerParts.end('room')
       getStaff()?.frame(v)
+      steerParts.end('staff')
       getEars()?.frame(v.eye, pose.yaw, menuPaused ? 0 : dt)
+      steerParts.end('ears')
       if (!menuPaused) {
         ph?.getMagic()?.step(dt)
         ph?.grip.frame()
         ph?.ownHold(v)
       }
+      steerParts.end('hands')
       lap('steer')
+      steerParts.keep(began, laps.steer)
       const streetLife = getStreetLife()
       const neighborhood = getNeighborhood()
       // (Never last frame's: their skins may have been released since.)
