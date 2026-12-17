@@ -701,6 +701,10 @@ test('march variants ignore completions superseded by replacement, synchronous d
   assert.equal(variants.get('far'), undefined)
 })
 
+function phoneMarch() {
+  return { globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+}
+
 function phoneDevice(opts) {
   globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
   globalThis.GPUBufferUsage ??= { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256 }
@@ -718,7 +722,7 @@ test('phone Min warms colour without TSR, podium or car shadows and can then swi
   const { pieces } = await import('../page/pieces.ts')
   const { createHuskStreet } = await import('../page/husk-street.ts')
   const device = phoneDevice(), format = 'rg11b10ufloat'
-  const march = { globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+  const march = phoneMarch()
   const falling = await pieces(device, format, march, { warmVelocity: false, warmReflection: false })
   const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity: false })
   await cars.warm(format)
@@ -760,4 +764,64 @@ test('phone rewind warmup shares both pipelines with the tool and retries a reje
   assert.equal(device.createdPipelines.length, 2)
   assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
   rewind.destroy()
+})
+
+test('the Min intro can enter its automatic TSR preview after dismiss without compiling street pipelines', async () => {
+  const { warmStreetVelocity } = await import('../../games/voxels-world/places/sf/main/first-use-warmup.ts')
+  const { pieces } = await import('../page/pieces.ts')
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  const device = phoneDevice(), format = 'rg11b10ufloat'
+  const warmVelocity = warmStreetVelocity(true, true, 'off')
+  assert.equal(warmStreetVelocity(true, false, 'off'), false)
+  assert.equal(warmStreetVelocity(true, false, 'tsr'), true)
+  assert.equal(warmStreetVelocity(false, false, 'off'), true)
+  const falling = await pieces(device, format, phoneMarch(), { warmVelocity, warmReflection: false })
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity })
+  await cars.warm(format)
+  markLoaderDismissed(device)
+  assert.equal(falling.ensureVelocity, undefined, 'ordinary boots never hold back scene TSR for pieces')
+  assert.equal(cars.ensureVelocity(), true)
+  falling.add({ faces: new Uint32Array([0, 1]), size: [4, 4, 4], com: [2, 2, 2], low: [0, 0, 0] }, true).pos = [0, 5, -50]
+  const view = { eye: [0, 5, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+  assert.ok(falling.prepare({ format, size: [826, 378] }, view, [0, 1, 0], false, undefined, undefined, { writeVelocity: true, ndcJitter: [0, 0] }))
+  const draws = []
+  falling.record({ setPipeline(p) { draws.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, draw() {} })
+  assert.deepEqual(draws, ['pieces fs_vel'])
+  assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
+  cars.unload()
+  falling.destroy()
+})
+
+test('failed TSR switches keep colour, back off and retry both renderers', async t => {
+  const { pieces } = await import('../page/pieces.ts')
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  let now = 0, failures = 0
+  t.mock.method(performance, 'now', () => now)
+  const device = phoneDevice({ asyncGate({ label }) {
+    if (now === 0 && (label === 'pieces fs_vel' || label === 'husk-lit-solid:rg11b10ufloat:1:0:0')) {
+      failures++
+      throw new Error('transient failure')
+    }
+  } })
+  const errors = t.mock.method(console, 'error', () => {})
+  const format = 'rg11b10ufloat'
+  const falling = await pieces(device, format, phoneMarch(), { warmVelocity: false, warmReflection: false })
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity: false })
+  await cars.warm(format)
+  const ready = () => [falling.ensureVelocity(), cars.ensureVelocity()]
+  assert.deepEqual(ready(), [false, false])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(failures, 2)
+  assert.equal(errors.mock.callCount(), 2)
+  now = 100
+  const before = device.createdPipelines.length
+  assert.deepEqual(ready(), [false, false])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(device.createdPipelines.length, before)
+  now = 5001
+  assert.deepEqual(ready(), [false, false])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ready(), [true, true])
+  cars.unload()
+  falling.destroy()
 })

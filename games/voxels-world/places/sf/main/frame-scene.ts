@@ -753,7 +753,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const fallingRef = getFalling()
       let upscaleActive = Boolean(!indoors && taaPass && taaEnabled && upscaleMode !== 'off' && !off.has('taa') && pose.y <= spaceY && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
       if (upscaleActive && upscaleMode === 'tsr') {
-        const piecesReady = fallingRef?.ensureVelocity() ?? true
+        const piecesReady = fallingRef?.ensureVelocity?.() ?? true
         const carsReady = huskStreet()?.ensureVelocity?.() ?? true
         upscaleActive = piecesReady && carsReady
       }

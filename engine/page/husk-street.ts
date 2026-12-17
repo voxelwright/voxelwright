@@ -1829,6 +1829,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
   // The overlay aux pass also requires TSR (frame-overlays.ts).
   let deferredFormat: GPUTextureFormat | undefined
+  let retryVelocityAt = 0
   let velocityWarm: Promise<void> | undefined
   const warmVelocity = async (format: GPUTextureFormat) => {
     const tasks = [
@@ -1889,9 +1890,15 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     whenModelReady: (modelName) => byName.get(modelName)?.slice?.whenReady() ?? Promise.resolve(),
     ensureVelocity() {
       if (!deferredFormat) return true
-      if (!unloaded) velocityWarm ??= warmVelocity(deferredFormat).then(() => {
+      if (unloaded || velocityWarm || performance.now() < retryVelocityAt) return false
+      velocityWarm = warmVelocity(deferredFormat).then(() => {
         deferredFormat = undefined
-      }, (e) => { console.error('husk velocity pipeline failed, keeping colour', e) })
+        velocityWarm = undefined
+      }, (e) => {
+        velocityWarm = undefined
+        retryVelocityAt = performance.now() + 5000
+        console.error('husk velocity pipeline failed, keeping colour', e)
+      })
       return false
     },
     async warm(format) {

@@ -493,7 +493,7 @@ export interface Pieces {
   destroy(): void
   warm?(): Promise<void>
   /** Keep colour rendering until the velocity attachments for a requested TSR switch are ready. */
-  ensureVelocity(): boolean
+  ensureVelocity?(): boolean
   warmReflection(): Promise<void>
 }
 
@@ -784,10 +784,12 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     serial = next.catch(() => {})
     return next
   }
+  let retryReflectionAt = 0
   const warmReflection = (): Promise<void> => {
-    if (format === 'rgba16float' || alphaPipes) return Promise.resolve()
+    if (format === 'rgba16float' || alphaPipes || performance.now() < retryReflectionAt) return Promise.resolve()
     return reflectionWarm ??= compileSet(false, false, 'rgba16float').then((ap) => { alphaPipes = ap }, (e) => {
       reflectionWarm = undefined
+      retryReflectionAt = performance.now() + 5000
       console.error('pieces reflection pipeline failed', e)
     })
   }
@@ -804,12 +806,15 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     }, (e) => { console.warn('pieces indirect pipeline failed, keeping direct fallback', e) })
     return Promise.all([directP, indirectP]).then(() => undefined)
   }
+  let retryVelocityAt = 0
   const warmVelocity = () => velocityWarm ??= warmMode(true).catch((e) => {
+    velocityWarm = undefined
+    retryVelocityAt = performance.now() + 5000
     console.error('pieces velocity pipeline failed, keeping colour', e)
   })
   const ensureVelocity = () => {
     if (velocity) return true
-    if (!velocityWarm) void warmVelocity()
+    if (!velocityWarm && performance.now() >= retryVelocityAt) void warmVelocity()
     return false
   }
   const warm = (): Promise<void> => colourWarm ??= (async () => {
@@ -1692,7 +1697,8 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       cancelRefit(piece)
       refitting.push({ piece, from: piece.held, look, buffer: null, at: 0 })
     },
-    warm, ensureVelocity, warmReflection,
+    warm, warmReflection,
+    ensureVelocity: options?.warmVelocity === false ? ensureVelocity : undefined,
     prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true, ring) {
       const t0 = performance.now()
       preparedTubes = ring?.tubeLights ?? march.tubeLights.buffer

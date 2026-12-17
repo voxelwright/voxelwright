@@ -1339,7 +1339,7 @@ export class World {
     levels?: readonly Level[],
     corridor?: { readonly to: readonly [number, number]; readonly halfWidthCells: number } | null,
   ): { readonly ready: number; readonly total: number; readonly share: number; readonly done: boolean } {
-    return spawnRadiusProgressOp(this.host, center, radiusCells, levels, corridor)
+    return spawnRadiusProgressOp(this, center, radiusCells, levels, corridor)
   }
 
   /** Whether the voxel sector containing world cell `(cx, cy, cz)` at `levelIndex` is uploaded (`READY` or `STALE`, #1613). */

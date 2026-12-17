@@ -128,7 +128,7 @@ export function frustumProgressOp(
 
 /** Readiness of all L0/L1/L2 (and optional L3 `< farFrom`) sectors within `radiusCells` of `center`, plus optional corridor (#1611). */
 export function spawnRadiusProgressOp(
-  host: WorldFrustumHost,
+  host: Pick<WorldFrustumHost, 'levels' | 'farFrom'>,
   center: readonly [number, number, number],
   radiusCells: number,
   levels?: readonly Level[],

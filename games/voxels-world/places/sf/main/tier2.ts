@@ -42,6 +42,7 @@ import { createSmoother } from './smoother.ts'
 import { createStreetAndKept, type StreetKeptController } from './street-kept.ts'
 import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
+import { warmStreetVelocity } from './first-use-warmup.ts'
 import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
@@ -246,7 +247,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
 
   // 2. Instantiate deferred overlay GPU passes & push them back onto `pipelines` refs.
   const phoneMin = () => phone && graphics.activeTier === 'min'
-  const warmVelocity = () => !phoneMin() || graphics.upscaleMode === 'tsr'
+  const warmVelocity = () => warmStreetVelocity(phoneMin(), introAsked, graphics.upscaleMode)
   const [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels] = await Promise.all([
     pipelines.debris ? Promise.resolve(pipelines.debris) : crumbs(device, gpu.sceneFormat, deferPass),
     pipelines.smoke ? Promise.resolve(pipelines.smoke) : puffs(device, gpu.sceneFormat, undefined, deferPass),
