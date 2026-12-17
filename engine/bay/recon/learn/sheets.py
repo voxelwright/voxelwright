@@ -122,6 +122,26 @@ def tidy(kind, colour=None):
     return got
 
 
+def patchiness(kind, out, colour, same=.03, cover=.95):
+    """Paints a wall needs, per 100 m2 of its wall and trim. A paint is a colour (OKLab, lightness counting half) that the touching
+    shapes of one kind share within `same`; the paints counted are the fewest that cover `cover` of the area. A front that is one wall
+    painted in patches of near colours (shade, a tree's green, a lamp's glow) has many, a plainly painted one has two or three."""
+    import shapes
+    s = {'kind': kind, 'out': out, 'colour': colour}
+    o, m = shapes.pieces(s)
+    size, first = np.bincount(o.ravel(), minlength=m), np.unique(o, return_index=True)[1]
+    k, lab = kind.ravel()[first], oklab(np.asarray(colour).reshape(-1, 3)[first])
+    paints = area = 0
+    for name in ('wall', 'trim'):
+        use = k == KINDS.index(name)
+        if use.any():
+            a = np.bincount(shapes.alike(lab[use], k[use], size[use], same), size[use].astype(float))
+            a = np.sort(a[a > 0])[::-1]
+            area += a.sum()
+            paints += int(np.searchsorted(np.cumsum(a), cover * a.sum()) + 1)
+    return round(paints / max(area / 100, 1e-9) * 100, 2) if area else 0.
+
+
 def lines(s):
     """Where a person sees a line between two cells, one above the other and side by side: another kind, another depth, or
     plainly another colour."""

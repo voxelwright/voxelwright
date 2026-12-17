@@ -7,7 +7,7 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import measured  # noqa: E402
 import shapes  # noqa: E402
-from sheets import KINDS, PX, agree, drawn, parts, tidy  # noqa: E402
+from sheets import KINDS, PX, agree, drawn, parts, patchiness, tidy  # noqa: E402
 
 WALL, TRIM, GLASS, FRAME, SIGN = (KINDS.index(k) for k in ('wall', 'trim', 'glass', 'frame', 'sign'))
 
@@ -120,6 +120,43 @@ class Measured(unittest.TestCase):
         self.assertLess(np.median(np.abs(got['colour'].astype(float) - s['colour'])), .03)
         red = got['colour'][34, 30]
         self.assertGreater(red[0], 4 * red[1])
+
+    def test_a_tree_in_front_says_nothing_about_the_wall(self):
+        """One view whose left half is a tree: with the tree hidden the wall is its own grey, without it the green leaks in."""
+        h, w = 6, 8
+        s = {'kind': np.full((h, w), KINDS.index('wall'), np.uint8), 'out': np.zeros((h, w), np.int8), 'colour': np.full((h, w, 3), .3, np.float16)}
+        owner, _ = shapes.pieces(s)
+        rgb = np.full((1, h * PX, w * PX, 3), 128, np.uint8)
+        rgb[0, :, :w * PX // 2 + 8] = (20, 120, 20)         # most of the wall behind leaves
+        sheet = {'rgb': rgb, 'seen': np.ones(rgb.shape[:3], bool), 'ray': np.broadcast_to(np.array([0, 0, 1.]), (1, h, w, 3))}
+        hide = np.zeros(rgb.shape[:3], bool)
+        hide[0, :, :w * PX // 2 + 8] = True
+        out = s['out'].astype(float)
+        green = measured.look(sheet, ['a'], owner, out)[0]['a'][0][0]
+        clear = measured.look(sheet, ['a'], owner, out, hide)[0]['a'][0][0]
+        self.assertGreater(green[1] - green[0], 1)
+        self.assertLess(abs(clear[1] - clear[0]), .05)
+
+    def test_one_paint_for_one_surface_unless_the_colours_say_two(self):
+        def front(colours):
+            s = {'kind': np.full((2, len(colours)), KINDS.index('wall'), np.uint8), 'out': np.zeros((2, len(colours)), np.int8)}
+            s['colour'] = np.repeat(np.array(colours, np.float16)[None], 2, 0)
+            return s
+        patches = front([[.5, .5, .5], [.52, .5, .5], [.5, .5, .52], [.5, .52, .5]])           # shade and noise on one grey
+        # each patch of the same size: no cell of the front is further than .02 from the middle
+        one = measured.onepaint([patches], .01)[0]['colour'].astype(float)
+        self.assertEqual(len(np.unique(one.reshape(-1, 3), axis=0)), 1)
+        two = measured.onepaint([front([[.5, .5, .5]] * 3 + [[.1, .5, .1]] * 3)], .01)[0]['colour'].astype(float)
+        self.assertEqual(len(np.unique(two.reshape(-1, 3), axis=0)), 2)
+
+    def test_patchiness_flags_a_wall_painted_in_near_colours(self):
+        def wall_of(colours):
+            s = {'kind': np.full((12, 12 * len(colours)), KINDS.index('wall'), np.uint8), 'out': np.zeros((12, 12 * len(colours)), np.int8)}
+            s['colour'] = np.concatenate([np.full((12, 12, 3), c, np.float16) for c in colours], 1)
+            return s
+        plain, patchy = wall_of([.5] * 6), wall_of([.30, .36, .42, .48, .54, .60])
+        self.assertLessEqual(patchiness(plain['kind'], plain['out'], plain['colour']), 1.5 * 100 / (12 * 72 / 100))
+        self.assertGreater(patchiness(patchy['kind'], patchy['out'], patchy['colour']), 3 * patchiness(plain['kind'], plain['out'], plain['colour']))
 
     def test_lightness_from_the_net_hue_from_the_photographs(self):
         s = wall()

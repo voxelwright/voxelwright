@@ -18,6 +18,7 @@ import shapes
 from sheets import KINDS, PX, oklab
 
 LIGHT = .75
+CHROMA = 1.3            # haze and flare in a photograph pull every paint towards grey; on 30 walls this one factor brought 63 of 135 hues to 73 at .002 of error
 Y = np.array([.2126, .7152, .0722])
 
 STEP = 2                # pixels between samples
@@ -41,8 +42,9 @@ def middles(x, of, n):
     return got, size
 
 
-def look(sheet, views, owner, out):
-    """{view: (log colour of each shape, weight)}. `owner`: the shape of each cell, `out`: its depth in cells."""
+def look(sheet, views, owner, out, hide=None):
+    """{view: (log colour of each shape, weight)}. `owner`: the shape of each cell, `out`: its depth in cells. `hide`: per view, the pixels
+    a tree, person, car, pole or wire covers (`masks.py` makes it with the repository's own UperNet masks): they say nothing about the wall."""
     h, w = owner.shape
     n = int(owner.max()) + 1
     rows, cols = np.arange(STEP // 2, h * PX, STEP), np.arange(STEP // 2, w * PX, STEP)
@@ -63,7 +65,7 @@ def look(sheet, views, owner, out):
         u, t = x - deep * ray[:, 0] / front, y + deep * ray[:, 1] / front
         ok = np.isfinite(u) & (u >= 0) & (u < w * PX) & (t >= 0) & (t < h * PX)
         u, t, o = u[ok].astype(int), t[ok].astype(int), of[ok]
-        good = sheet['seen'][v][t, u]
+        good = sheet['seen'][v][t, u] & (True if hide is None else ~hide[v][t, u])
         u, t, o, f = u[good], t[good], o[good], front[ok][good]
         if not len(o):
             continue
@@ -128,7 +130,7 @@ def halfway(solved, answers, nets, gain):
     return (gain + anchor(solved, [({**s, 'colour': net['colour'], 'sure': np.ones(owner.shape)}, owner) for (s, owner), net in zip(answers, nets)])) / 2
 
 
-def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same']):
+def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=CHROMA):
     """An answer made of shapes with the colours that were measured. `net`: the net's own answer for the wall, if it may be asked how
     light things are. A shape no view shows takes the commonest measured colour of its kind, else keeps the one it had."""
     n = len(solved)
@@ -147,4 +149,49 @@ def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same']):
     for g in np.unique(group):
         mine = group == g
         lab[mine] = middle(lab[mine], np.repeat(size[mine][:, None], 3, 1).astype(float))
+    lab[~blind, 1:] *= chroma          # a shape no view shows took the commonest colour of its kind: that is already as measured
     return {'kind': s['kind'], 'out': s['out'], 'colour': shapes.linear(lab)[owner].astype(np.float16)}
+
+
+PAINTS = 3              # most paints one kind of one front may have
+CAP = .12               # a shape further than this from every paint is said to be wrong by this much only
+
+
+def paint_cost(lab, w, k, price):
+    """Weighted k-means in OKLab (lightness counting half, as `shapes.alike`): (cost, centres, which). Cost is the mean distance of the
+    cells to their paint, held at CAP, plus `price` for each paint after the first."""
+    x = lab * [.5, 1, 1]
+    c = [middle(x, np.repeat(w[:, None], 3, 1))]
+    while len(c) < k:
+        c.append(x[np.argmax(w * np.min([np.linalg.norm(x - q, axis=1) for q in c], 0))])
+    c = np.array(c)
+    for _ in range(12):
+        at = np.linalg.norm(x[:, None] - c[None], axis=-1).argmin(1)
+        c = np.array([middle(x[at == i], np.repeat(w[at == i][:, None], 3, 1)) if (at == i).any() else c[i] for i in range(k)])
+    d = np.minimum(np.linalg.norm(x - c[at], axis=1), CAP)
+    return float(np.average(d, weights=w)) + price * (k - 1), c / [.5, 1, 1], at
+
+
+def onepaint(answers, price, kinds=('wall', 'trim')):
+    """One front, one paint (two or three where the colours say so). Shapes of one kind of all the walls of a front, whose colours differ by
+    light and by what a photograph got wrong, take the paints a mixture of up to PAINTS fits best, each extra paint costing `price`
+    (OKLab, the mean distance saved a cell). Nothing here asks what a wall is, only whether the colours need two."""
+    pieces = [shapes.pieces(a) for a in answers]
+    got = [a['colour'].astype(float).copy() for a in answers]
+    for name in kinds:
+        k = KINDS.index(name)
+        rows = []
+        for i, (a, (o, n)) in enumerate(zip(answers, pieces)):
+            first = np.unique(o, return_index=True)[1]
+            size = np.bincount(o.ravel(), minlength=n)
+            for j in np.nonzero(a['kind'].ravel()[first] == k)[0]:
+                rows.append((i, j, size[j], oklab(a['colour'].reshape(-1, 3)[first[j]])))
+        if len(rows) < 2:
+            continue
+        w, lab = np.array([r[2] for r in rows], float), np.array([r[3] for r in rows])
+        best = min((paint_cost(lab, w, q, price) for q in range(1, min(PAINTS, len(rows)) + 1)), key=lambda r: r[0])
+        for (i, j, _, _), at in zip(rows, best[2]):
+            members = [m for m, a_ in enumerate(best[2]) if a_ == at]
+            centre = middle(lab[members], np.repeat(w[members][:, None], 3, 1))
+            got[i][pieces[i][0] == j] = shapes.linear(centre)
+    return [{**a, 'colour': g.astype(np.float16)} for a, g in zip(answers, got)]
