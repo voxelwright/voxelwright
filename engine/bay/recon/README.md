@@ -48,6 +48,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_displays.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_metal.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
@@ -390,7 +391,7 @@ python learn/street.py CELLS SHEETS NEW_FOLDER --masks CACHE --dist FAST_DIST
 Use a fast city build, local core and landmark baker from the same checkout. Each `ID-MASS.npz` in `CELLS` needs
 `kind`, `out` and `colour`. Shapes use the winning kind. Keep the optional per-kind probabilities in `chance` for the shop check. In `SHEETS` give it
 the matching sheet and `ID-MASS.views` with the photograph IDs in order. The command checks these IDs against the
-reservation ledger before opening a sheet. It reads only the pictures, visibility and rays. On a cold cache use the
+reservation ledger before opening a sheet. It reads only the pictures, visibility, rays and face indices. On a cold cache use the
 evidence environment with CPU torch, transformers and the cached UperNet weights pinned in `detect.py`.
 Three workers fit shapes while the main process measures paint, with up to three CPU threads for segmentation.
 Masks are reused only for the same sheet pixels in the same order.
@@ -447,6 +448,23 @@ back plane, even if the last 40 cm at the foot are masked. Clearing the whole wi
 support away from four fronts. The fold preserves headroom when the survey height rounds down. The solid
 lists continuous air cuts at least 1.8 m high from its base in `doorways`, so the baker keeps supports out.
 
+`learn/displays.py` fits neighbouring lights together up to a turn, an entrance or a change to inset glazing.
+It takes the sill from the lower light, so a wider transom can overhang it. A run of frame across at least
+half a light continues across the gap. Existing doors, signs and frames keep their own surfaces. A letter
+or an object confirmed by two views can sit on a pane, with guessed glass touching its back. The backing
+follows connected panes, frames and leaves through the bottom 3.5 m. This keeps a wide door or the head
+of a tall window from changing thickness where the patch search ends. The fitted courses stay level as
+the paving rises or falls. A completely screened area keeps the guessed wall.
+
+The optional `display` sheet is a byte per sample. Zero or an absent sheet uses the original fold.
+One leaves air to a dark lining 80 cm behind the pane. With `--dist`, `learn/shop_support.py` tries
+the structural solver before packing. For a loose piece it can retain backing inside a frame (2),
+bring the lining to 40 cm (4), then restore the old lining (3). It starts at the failing columns,
+widens to the affected opening and finally tries the whole front if needed. The street command
+prints the front and half-open column ranges on every change. To locate detached pieces even when
+no post is overloaded, `pack.mjs --diagnose` prints the lowest loose world cell per column in x,z order.
+The ordinary pack and skin checks still have to pass together.
+
 The unknown list beside each ground-floor sheet holds stretches left for completion. Each `box` is [left, top, right, bottom] in
 10 cm sheet cells, right and bottom excluded. `why` explains the gap, `blocked` lists views blocked from
 the shop and `masked` those with less than half the region clear. A broad screen at conflicting depths can
@@ -456,8 +474,9 @@ paint. Their cells and the other inferred corrections carry the same guessed fla
 
 Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`.
 With it the command reports omitted fronts, refuses partial fronts and builds `NEW_FOLDER/solids`. It then packs the
-street, checks the exposed skin, runs `check_ground.py` and checks the installed paints with
-`learn/check_paints.py` and compares the installed cells in the game with `check_pack.mjs`. That last step needs a GPU:
+street, checks the exposed skin, runs `check_ground.py`, `learn/passages.py` and `learn/check_support.py`,
+checks the installed paints with `learn/check_paints.py` and compares the installed cells in the game
+with `check_pack.mjs`. That last step needs a GPU:
 `--no-page` leaves it out and says so.
 A failed check exits with an error. Play the resulting `NEW_FOLDER/game/dist`.
 
@@ -479,6 +498,14 @@ bottom metre of the answer, the fitter takes the median position and depth. It r
 spanning 60 cm vertically to reject isolated fragments. It leaves 30 cm for a party wall, preserves existing wood
 and glass and marks any added leaf cells and clearance cuts as guesses. This gives a clear approach from 1.3 m
 in front of the shop to a closed door. The doors do not open.
+
+Each row of `approaches` gives the first and past-last sheet column and the signed depth in cells.
+If seating a shut leaf would put either of its two courses in that measured space, the fitter moves
+the leaf back just far enough to clear it. `python learn/passages.py NEW_FOLDER NEW_FOLDER/game`
+checks those recesses in the installed cells from the survey foot, in addition to the walk from street grade.
+`python learn/check_support.py NEW_FOLDER NEW_FOLDER/game` counts visible frame supports, backing restored
+behind opaque members and concrete repairs separately. It traces rays to eye height 1.6 m above the survey foot, 4 m outward
+and 0 or 4 m to either side. These are three samples of visibility within one front's volume.
 
 To repeat just the ground check, run `python check_ground.py NEW_FOLDER NEW_FOLDER/game FAST_DIST`.
 It compares the private tile changes to the original city and samples the decoded street wall every 10 cm
@@ -515,6 +542,26 @@ training walls, a neighbour of a kept front and a sheet with a slipped view. Acr
 fell from 12,713 to 7,308 ahead of the wall and from 36,732 to 35,605 in glass. Gross losses were
 31/6,215 door cells, 57/3,032 sign cells, 30/26,189 recessed cells and no frames or openings. In round
 six alone, 54/1,980 sign cells were lost, all in one display with weak agreement at the fitted depth.
+
+Run `python learn/check_display.py RAW SHOP DISPLAYS LABELS/sheets ...` on the same ground-floor answers
+before the shop check, after it and with the display fit. Give it the final answers after any structural
+fallback. It uses the folded comparison in `check_shop.py`, including on shorter crops from the foot.
+It also counts connected pieces at each depth on the finished sheets within each labelled pane at least
+four cells wide and high. A split is a piece beyond the first. A step is a change of bottom course
+between adjacent glazed columns where the labelled bottom stays level. It requires less than half the
+former opaque excess, fewer splits and steps, no increase in panes missed by more than half their area
+and no increase in gross losses of any protected kind.
+
+On those 35 walls the display fit reduced extra opaque cells from 35,605 to 16,615. Splits fell from
+144 to 117 and sill steps from 63 to 58. The 71 missed panes and seven opaque islands stayed.
+Gross losses were unchanged except for recesses, down from 30 to 13. These are folds of the answers.
+Only the Valencia walls went through the structural solver.
+
+We kept five Valencia fronts out of the choice of limits. Four have labels. On those four the first
+fit reduced opaque cells from 10,028 to 7,527. After revising the backing on the other 31 walls, the
+repeat count was 6,671 on the four and 9,944 on the 31 (previously 25,577). The four by themselves
+miss the halving target. They also gained 22 wrongly glazed samples. The fifth front went through
+the street and door checks only.
 
 For a folder of already painted answers, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
 Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.

@@ -228,6 +228,10 @@ def join_steps(f, near, step, side, vacant, keep, kinds):
 
 def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
     paint, depth, fill, stats = surface(m, answer, plain, own)
+    backing = None
+    if bearing and answer is not None and 'display' in answer:
+        import displays
+        backing = displays.backing(answer['display'], paint, answer['kind'])
     # Behind the nearer sample close the step down to the farther one,
     # including across a turn or a column missed by a diagonal.
     back = minimum_filter(depth, size=3, mode='nearest')
@@ -357,6 +361,9 @@ def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
             rear = np.minimum(.1 - wall, lower[row, col] - f.sheet)
             inside &= ~display
             inside |= display & (f.d < rear) & (f.d >= rear - wall) & (y < top)
+            if backing is not None and y - y0 < displays.ROWS:
+                displays.line(f, answer['display'][row, col], backing[row, col], at, wall, kinds, inside, keep,
+                              span & (y < top) & (y > y0) & (face != 0))
             inside |= post | sill | cap
             kinds[inside | edge] = 7 | 14 << 8
             keep |= inside

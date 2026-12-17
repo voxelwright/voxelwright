@@ -3,6 +3,7 @@ import cv2
 import numpy as np
 from scipy.ndimage import distance_transform_edt, find_objects, label, maximum_filter, minimum_filter
 
+import displays
 from sheets import KINDS, PX
 
 WALL, TRIM, GLASS, FRAME, DOOR, OPENING, SIGN, METAL, OFF = map(
@@ -88,10 +89,12 @@ def approaches(kind, depth, blind, unknown):
         k[foot][np.isin(k[foot], [0, OFF]) | blind[foot]] = WALL
         blind[foot] = False
         d[foot] = np.minimum(d[foot], round(plane))
+        yield x0, x1, round(plane)
 
 
 def glaze(k, d, colour, net, pane, near, covered, support):
     """Replace unsupported fragments inside the glazing with their nearest pane."""
+    goods = np.zeros_like(pane)
     nearest = tuple(distance_transform_edt(~pane, return_distances=False, return_indices=True))
     for kind in (SIGN, DOOR, TRIM, WALL):
         for box, part in pieces((k == kind) & ~covered):
@@ -111,6 +114,8 @@ def glaze(k, d, colour, net, pane, near, covered, support):
             if part.sum() >= 10 and confidence >= .5 and (support[part] >= .45).mean() >= .15:
                 # Multiple patches can touch a real sign. Keep the rows
                 # that carry the vote instead of the entire joined pile.
+                if kind in (WALL, TRIM):
+                    goods |= part
                 if kind != SIGN or y.stop - y.start < HEIGHT // 2 or 'chance' not in net:
                     continue
                 votes = net['chance'][-len(k):, :, kind] * part
@@ -119,6 +124,7 @@ def glaze(k, d, colour, net, pane, near, covered, support):
             k[part] = GLASS
             d[part] = d[nearest][part]
             colour[part] = colour[nearest][part]
+    return goods
 
 
 def refine(answer, net, sheet, hide, blind, views):
@@ -167,10 +173,17 @@ def refine(answer, net, sheet, hide, blind, views):
             if (support[part] >= np.maximum(.6, wall[part] + .05)).mean() < .2:
                 d[part] = 0
 
+    goods = np.zeros_like(pane)
     if pane.any():
-        glaze(k, d, answer['colour'][start:], net, pane, near, covered, support)
+        goods = glaze(k, d, answer['colour'][start:], net, pane, near, covered, support)
     was_blind = covered.copy()
-    approaches(k, d, covered, unknown)
+    answer['approaches'] = np.array(list(approaches(k, d, covered, unknown)), np.int32).reshape(-1, 3)
+    display = np.zeros((h, w), bool)
+    display[start:] = displays.fit(k, d, answer['colour'][start:], covered,
+                                   sheet.get('turn', np.zeros(w)), support, goods)
+    if display.any():
+        displays.continue_members(answer['kind'], display, blind)
+        answer['display'] = display.astype(np.uint8)
     guessed = np.zeros((h, w), bool)
     guessed[start:] = (k != old) | (d != before) | (was_blind != covered)
     return guessed, records

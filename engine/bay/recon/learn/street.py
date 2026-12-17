@@ -44,7 +44,10 @@ def read(path, reserved):
                 or seen.shape != (len(views), ray.shape[1] * sheets.PX, ray.shape[2] * sheets.PX)
                 or rgb.shape != (*seen.shape, 3) or seen.dtype != bool or rgb.dtype != np.uint8):
             raise ValueError(f'{path}: inconsistent views')
-        return views, dict(rgb=rgb, seen=seen, ray=ray)
+        turn = z['turn'] if 'turn' in z else np.zeros(ray.shape[2])
+        if turn.shape != (ray.shape[2],):
+            raise ValueError(f'{path}: inconsistent face indices')
+        return views, dict(rgb=rgb, seen=seen, ray=ray, turn=turn)
 
 
 @functools.cache
@@ -148,6 +151,7 @@ def paint(paths, jobs, cache, out, reserved):
     for path, (a, owner), c, net, (blind, inferred), (elapsed, views, status) in zip(paths, answers, solved, nets, covered, times):
         start = time.monotonic()
         result = measured.repaint(a, owner, c, gain, net=net)
+        result.update({k: a[k] for k in ('display', 'approaches') if k in a})
         infill(result, blind)
         result['guessed'] |= inferred
         results.append(result)
@@ -186,10 +190,14 @@ def build(dist, out, ids, page=True):
     if not (engine / 'page/core.wasm').is_file():
         subprocess.run(['node', engine / 'core/build.mjs', '--fast'], check=True)
     solids, game = out / 'solids', out / 'game'
-    for cmd in filter(None, ([sys.executable, HERE / 'block.py', dist, solids, '--answers', out, '--bearing', '--pavement', *ids],
+    import shop_support
+    shop_support.build_shops(HERE, dist, out, ids)
+    for cmd in filter(None, (
                 ['node', HERE / 'pack.mjs', solids, dist, game],
                 ['node', HERE / 'pack.mjs', solids, dist, game, '--check-skin'],
                 [sys.executable, HERE / 'check_ground.py', out, game, dist],
+                [sys.executable, HERE / 'learn/passages.py', out, game],
+                [sys.executable, HERE / 'learn/check_support.py', out, game],
                 [sys.executable, HERE / 'learn/check_paints.py', out, game],
                 page and ['node', HERE / 'check_pack.mjs', solids, game])):
         subprocess.run(cmd, check=True)
