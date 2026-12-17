@@ -542,6 +542,6 @@ if (isMain) {
   }
 
   if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
-  execFileSync(process.execPath, ['--test', join(here, '../../games/voxels-world/test/play-gate-crash.mjs')], { stdio: 'inherit' })
+  execFileSync(process.execPath, ['--test', join(here, '../../games/voxels-world/test/unit/play-gate-crash.mjs')], { stdio: 'inherit' })
   console.log('\nplay-verdict: ok')
 }

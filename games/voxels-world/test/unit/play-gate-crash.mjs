@@ -3,8 +3,8 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import * as gate from '../../../engine/test/play-gate.mjs'
-import { runHighSpeedDriveBeat } from '../../../engine/test/scenarios.mjs'
+import * as gate from '../../../../engine/test/play-gate.mjs'
+import { runHighSpeedDriveBeat } from '../../../../engine/test/scenarios.mjs'
 
 for (const event of ['crash', 'close']) {
   for (const phase of ['setup', 'drive']) {
@@ -88,7 +88,7 @@ test('chase setup crash exits 3 and closes the browser', () => {
       return { ...result, source: result.source + '\\nturn = quiet = async () => () => {}; launchChrome = async () => globalThis.fakeBrowser' }
     } })
   `
-  const cli = fileURLToPath(new URL('../../../engine/test/play-gate.mjs', import.meta.url))
+  const cli = fileURLToPath(new URL('../../../../engine/test/play-gate.mjs', import.meta.url))
   const run = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(harness), cli, '--url', 'http://localhost/'], { encoding: 'utf8', timeout: 5000 })
   assert.equal(run.status, 3, run.error?.message ?? run.stderr)
   assert.match(run.stderr, /"code":"renderer-crash","event":"crash"/)
