@@ -655,7 +655,7 @@ for (const fps of [20, 30, 60]) {
     const cam = createDriveCam({ pose, ground: (x, z) => y0 / 10 + 59.35 - ((x - x0 / 10) * fx0 + (z - z0 / 10) * fz0) * 0.0768, stands, lens: () => {} })
     cam.sync(Math.atan2(fx0, -fz0), 0, true)
     const eyes = []
-    let worst = 0, clipped = 0, bob = 0, was = [x0, y0 + 600, z0]
+    let worst = 0, clipped = 0, bob = 0, hop = 0, was = [x0, y0 + 600, z0]
     for (let i = 1 - per * 30; i <= (backing.length - 1) * per; i++) {
       const t = Math.max(0, i / per), k = Math.min(backing.length - 2, Math.floor(t)), [x, y, z, fx, fz] = backing[k].map((v, a) => v + (backing[k + 1][a] - v) * (t - k)), touches = backing[k][5]
       const at = [x, y + 600, z], vel = at.map((v, a) => (v - was[a]) / dt), yaw = Math.atan2(fx, -fz)
@@ -666,13 +666,15 @@ for (const fps of [20, 30, 60]) {
       if (i < 2) continue
       const [p, a, b] = eyes.slice(n - 3)
       worst = Math.max(worst, Math.hypot(...b.map((v, q) => v - 2 * a[q] + p[q])))
+      hop = Math.max(hop, Math.abs(b[1] - a[1]))
       // (Down in one frame and up in the next, or the other way round: by the smaller of the two.)
       if ((a[1] - p[1]) * (b[1] - a[1]) < 0) bob = Math.max(bob, Math.min(Math.abs(a[1] - p[1]), Math.abs(b[1] - a[1])))
     }
-    return { worst, clipped, bob }
+    return { worst, clipped, bob, hop }
   }
   const scenes = [
     ['a ledge over the eye', [[575, 640, 297, 590, 654, 346], [602, 650, 318, 605, 656, 322]]],
+    ['a ledge over the eye and a post close by', [[575, 640, 297, 590, 654, 346], [602, 650, 318, 605, 656, 322], [603, 653, 325, 604, 654, 326]]],
     // In these what stands does cut the glide, and what it takes off stays off: let spring back, the eye jerked 0.19 and 0.13 m.
     ['a ledge that cuts the glide', [[550, 640, 309, 577, 667, 367], [620, 643, 319, 628, 651, 331], [587, 661, 317, 588, 664, 324]]],
     ['a lintel that cuts the glide', [[584, 626, 310, 603, 696, 345], [608, 654, 327, 622, 657, 331], [602, 665, 312, 612, 674, 316], [597, 657, 318, 601, 660, 319]]],
@@ -681,6 +683,12 @@ for (const fps of [20, 30, 60]) {
     const r = back(boxes, per)
     // (The playtest allows an eye 0.08 m.)
     check(r.worst <= 0.08 && r.bob < 0.02 && r.clipped === 0, `backing up with ${what} at ${30 * per} fps: no jerk (${r.worst.toFixed(3)} m a frame at the most), no drop and return (${r.bob.toFixed(3)} m), ${r.clipped} frames cut into`)
+  }
+  // Under a lintel a cell thick the eye stays on its own side of it: the first clear place of its glide was over the top, 0.3 m up in
+  // a frame. (Its height against the car's alone: the same lintel, between it and the car, brings the eye in as well.)
+  for (const per of [1, 2]) {
+    const r = back([[584, 626, 310, 603, 696, 345], [608, 654, 327, 622, 655, 331]], per)
+    check(r.hop < 0.15 && r.bob < 0.02 && r.clipped === 0, `backing up under a thin lintel at ${30 * per} fps the eye does not hop over it (${r.hop.toFixed(3)} m of height a frame at the most, ${r.bob.toFixed(3)} m there and back), ${r.clipped} frames cut into`)
   }
 }
 
