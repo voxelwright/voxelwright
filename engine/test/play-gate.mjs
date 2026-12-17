@@ -134,6 +134,7 @@ function startMemorySampler(rootPid = process.pid) {
     gpuRssMB: 0, gpuWithSwapMB: 0, browserRssMB: 0, otherChromeRssMB: 0,
     vramMB: null, gttMB: null, minAvailMB: null, minSwapFreeMB: null,
   }
+  const last = { totalRssMB: null, vramMB: null }
   const drmPaths = []
   try {
     for (const card of readdirSync('/sys/class/drm')) {
@@ -211,6 +212,7 @@ function startMemorySampler(rootPid = process.pid) {
         else otherRss += m.rss
       } else { nodeRss += m.rss }
     }
+    last.totalRssMB = r1(totRss)
     peak.samples++
     if (totRss > peak.totalRssMB) peak.totalRssMB = r1(totRss)
     if (totRss + totSwap > peak.totalWithSwapMB) peak.totalWithSwapMB = r1(totRss + totSwap)
@@ -231,6 +233,7 @@ function startMemorySampler(rootPid = process.pid) {
     if (drmPaths.length) {
       try {
         const vram = Number(readFileSync(drmPaths[0].vram, 'utf8').trim()) / 1048576
+        if (Number.isFinite(vram)) last.vramMB = r1(vram)
         if (Number.isFinite(vram) && (peak.vramMB === null || vram > peak.vramMB)) peak.vramMB = r1(vram)
         if (drmPaths[0].gtt) {
           const gtt = Number(readFileSync(drmPaths[0].gtt, 'utf8').trim()) / 1048576
@@ -243,7 +246,52 @@ function startMemorySampler(rootPid = process.pid) {
   const timer = setInterval(sample, 1000), pressTimer = setInterval(press, 250)
   timer.unref(); pressTimer.unref()
   let stopped = false
-  return { between, stop() { if (!stopped) { stopped = true; clearInterval(timer); clearInterval(pressTimer); press(); sample() } return peak } }
+  return { last, between, stop() { if (!stopped) { stopped = true; clearInterval(timer); clearInterval(pressTimer); press(); sample() } return peak } }
+}
+
+// A dead renderer can leave even a Playwright wait with a timeout pending forever.
+// Race the whole operation, including setup, and cancel Node-side beat timers too.
+export const rendererLost = error => error?.code === 'renderer-crash' ||
+  /(?:target|page|browser|context) (?:.* )?(?:crashed|closed)\b/i.test(error?.message)
+
+export async function guardRenderer(page, run, timeoutMs) {
+  const started = performance.now(), tail = [], controller = new AbortController()
+  const remember = (text) => {
+    if (tail.length === 12) tail.shift()
+    tail.push(text.slice(0, 300))
+  }
+  const { promise, reject } = Promise.withResolvers()
+  const failure = (event, cause) => {
+    const elapsedMs = Math.round(performance.now() - started)
+    const code = event === 'timeout' ? 'renderer-timeout' : 'renderer-crash'
+    return Object.assign(new Error(`${code} (${event}) after ${elapsedMs} ms`, { cause }),
+      { code, event, elapsedMs, tail: tail.slice() })
+  }
+  const fail = event => {
+    const error = failure(event)
+    reject(error)
+    controller.abort(error)
+  }
+  const listeners = {
+    console: (msg) => remember(msg.text()),
+    pageerror: (error) => remember(`pageerror: ${error.message}`),
+    crash: () => fail('crash'),
+    close: () => fail('close'),
+  }
+  const deadline = timeoutMs === undefined ? null : setTimeout(() => fail('timeout'), timeoutMs)
+  for (const [event, listener] of Object.entries(listeners)) page.on(event, listener)
+  try {
+    if (page.isClosed?.()) throw failure('close')
+    return await Promise.race([promise, run(controller.signal)])
+  } catch (error) {
+    if (error?.code !== 'renderer-crash' && rendererLost(error)) {
+      throw failure('protocol', error)
+    }
+    throw error
+  } finally {
+    clearTimeout(deadline)
+    for (const [event, listener] of Object.entries(listeners)) page.off(event, listener)
+  }
 }
 
 async function main() {
@@ -429,8 +477,8 @@ async function main() {
   const pageErrors = []
   page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 200)); console.log(`  page error: ${e.message.slice(0, 200)}`) })
 
-  let code = 1
-  try {
+  let code = 1, shooting
+  async function measure() {
     const t0 = Date.now()
     const address = buildPlayGateUrl(site.address, { stand, hour: arg('hour', '21.5'), query: arg('query', '') })
   await page.goto(address.href)
@@ -478,9 +526,10 @@ async function main() {
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
-    const shooting = shoot(page, shotsDir, shotEverySec)
+    shooting = shoot(page, shotsDir, shotEverySec)
     chase = await runHighSpeedDriveBeat(page, { durationSec: seconds, seed: setup.seed, waypoints: NIGHT_CHASE_WAYPOINTS, targetKmh: 165, weave: true })
     shooting.stop()
+    shooting = null
   } else {
     // `--crowd N`: N skinned people walking in place in rows from 4 m ahead of the eye (four packs in turn), so a
     // standing run can be judged with a crowd on screen (#1066 asks for 30 or more) wherever the page lands.
@@ -507,7 +556,7 @@ async function main() {
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
-    const shooting = shoot(page, shotsDir, shotEverySec)
+    shooting = shoot(page, shotsDir, shotEverySec)
     if (destruction) {
       // Anchor a measured gap before asking for the edit. Otherwise the window filter
       // can discard the entire first hitch when it precedes the first drawn frame.
@@ -527,6 +576,7 @@ async function main() {
     }
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
+    shooting = null
   }
   const got = await page.evaluate(() => {
     const G = globalThis.__play, e = globalThis.engine
@@ -766,15 +816,32 @@ async function main() {
     console.log('\nplay-gate: ok')
     code = 0
   }
-} catch (e) {
-  // Not a verdict: the page crashed, failed to start or could not be driven (exit 3), told apart from "not smooth".
-  const pm = memSampler.stop()
-  if (pm) console.error(`  memory HWM before failure: tree ${pm.totalRssMB} MB RSS (${pm.totalWithSwapMB} MB w/swap) · fixture(node) ${pm.fixtureNodeRssMB} · renderer ${pm.rendererWithSwapMB} · gpu ${pm.gpuWithSwapMB} · browser ${pm.browserRssMB}${pm.vramMB !== null ? ` · vram ${pm.vramMB} MB` : ''}`)
-  console.error(`\nFAILED: nothing was judged\n  ${e?.stack ?? e}`)
-  code = 3
+  }
+  try {
+    // Allow five minutes for boot, then exploration, setup, trace export and optional ablation.
+    const overheadMs = 600_000 + (ablating ? (ablateNames.length + SCALES.length) * 15_000 : 0)
+    await guardRenderer(page, measure, seconds * 1000 + overheadMs)
+  } catch (e) {
+    // Not a verdict: the page crashed, failed to start or could not be driven (exit 3), told apart from "not smooth".
+    const lastMemory = memSampler.last ? { ...memSampler.last } : null
+    const pm = memSampler.stop()
+    if (e?.code === 'renderer-crash' || e?.code === 'renderer-timeout') {
+      const { code, event, elapsedMs, tail } = e
+      console.error(JSON.stringify({ code, event, elapsedMs, tail, lastMemory, memoryPeak: pm }))
+    }
+    if (pm) console.error(`  memory HWM before failure: tree ${pm.totalRssMB} MB RSS (${pm.totalWithSwapMB} MB w/swap) · fixture(node) ${pm.fixtureNodeRssMB} · renderer ${pm.rendererWithSwapMB} · gpu ${pm.gpuWithSwapMB} · browser ${pm.browserRssMB}${pm.vramMB !== null ? ` · vram ${pm.vramMB} MB` : ''}`)
+    console.error(`\nFAILED: nothing was judged\n  ${e?.stack ?? e}`)
+    code = 3
   } finally {
     memSampler.stop()
-    await browser.close().catch(() => {})
+    shooting?.stop()
+    // The CLI exits explicitly. A wedged browser transport must not block that exit.
+    let deadline
+    await Promise.race([
+      browser.close().catch(() => {}),
+      new Promise(resolve => { deadline = setTimeout(resolve, 3000) }),
+    ])
+    clearTimeout(deadline)
     site.stop?.()
     giveQuiet?.()
     giveBack()
@@ -784,5 +851,6 @@ async function main() {
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : ''
 if (invokedPath === fileURLToPath(import.meta.url)) {
-  process.exit(await main())
+  // Let this module finish loading before the chase imports scenarios, which uses guardRenderer.
+  main().then(code => process.exit(code), error => { console.error(error); process.exit(3) })
 }

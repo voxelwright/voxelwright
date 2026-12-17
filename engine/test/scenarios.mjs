@@ -24,6 +24,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, has, here, realmShot, turn } from './kit.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { guardRenderer, rendererLost } from './play-gate.mjs'
 import { judgePlay } from './play-verdict.mjs'
 import {
   asciiSeries,
@@ -275,7 +277,11 @@ async function rocketNearbyHighrises(page, { targets = 2, rocketsPerTarget = 2 }
  * Installs an aggressive high-speed road-graph driver inside the page for `rush-hour-rain-night`
  * (weave & ram downtown for 60 s) and `streaming-dash` (flat-out cross-downtown tile streaming).
  */
-export async function runHighSpeedDriveBeat(page, {
+export function runHighSpeedDriveBeat(page, options) {
+  return guardRenderer(page, signal => driveBeat(page, signal, options), options.durationSec * 1000 + 60_000)
+}
+
+async function driveBeat(page, signal, {
   durationSec,
   seed,
   waypoints,
@@ -570,13 +576,13 @@ export async function runHighSpeedDriveBeat(page, {
     }
   }, { seed, waypoints, targetKmh, weave })
 
-    const startAt = Date.now()
+  const startAt = Date.now()
   const endAt = startAt + durationSec * 1000
   let tick = 0
   while (Date.now() < endAt) {
-    await sleep(1000)
+    await delay(1000, undefined, { signal })
     tick++
-    const ridingAlive = await page.evaluate(() => Boolean(globalThis.engine?.alive?.riding?.alive)).catch(() => false)
+    const ridingAlive = await page.evaluate(() => Boolean(globalThis.engine?.alive?.riding?.alive))
     if (!ridingAlive) {
       // If a high-speed ram totaled the coupe, immediately spawn & remount a fresh coupe ahead on the street.
       await page.evaluate(async (wps) => {
@@ -609,12 +615,15 @@ export async function runHighSpeedDriveBeat(page, {
           e.alive.mount(car)
           e.alive.kick(car, [spot.dx * 360, 0, spot.dz * 360])
         }
-      }, waypoints).catch(() => {})
+      }, waypoints).catch(error => {
+        // A failed respawn can retry next tick while the page is alive.
+        if (rendererLost(error)) throw error
+      })
     }
-    const st = await page.evaluate(() => globalThis.__scenarioDrive?.status?.() ?? null).catch(() => null)
+    const st = await page.evaluate(() => globalThis.__scenarioDrive?.status?.() ?? null)
     onProgress?.(tick, st)
   }
-  return page.evaluate(() => globalThis.__scenarioDrive?.stop?.() ?? null).catch(() => null)
+  return page.evaluate(() => globalThis.__scenarioDrive?.stop?.() ?? null)
 }
 
 /** Captures a PNG screenshot cleanly, pausing recorder & smoothness gap sampling so capture time never masquerades as a game stall. */
