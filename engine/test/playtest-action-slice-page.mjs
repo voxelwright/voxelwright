@@ -382,7 +382,8 @@ export function inPage(route) {
       }
       let shot = false
       if (first.kind === 'car') {
-        shot = await oneOf(next().filter((t) => t.kind === 'car'))
+        // (Every car, the one the other Rocket was to take included.)
+        shot = await oneOf([first, ...nearest.filter((t) => t !== first && t.kind === 'car')].filter((t) => !t.tried))
         if (!shot && !fired.includes('car')) {
           const spare = await spareCar()
           if (spare) shot = await shoot('Rocket', spare)

@@ -434,31 +434,36 @@ test('an anomaly from after play ended is not the slice\'s', () => {
 /** A made-up engine's frames: each takes the time since the last to `watch`'s listeners and then draws what the pose
  *  says (frame-loop.ts's order). Its `requestAnimationFrame` is asked for before anything of the runner's, so that in
  *  every frame the engine draws first, as in the page. */
-function drawing() {
+function drawing(paused = () => false) {
   const watchers = new Set(), drawn = []
-  let last = performance.now(), live = true
+  let last = performance.now(), live = true, frames = 0
   const draw = () => {
     if (!live) return
     const now = performance.now(), gap = now - last
     last = now
+    // (Paused or covered, the watchers are told of the frame and nothing is drawn.)
+    const covered = paused(now)
+    if (!covered) frames++
+    const watched = watchers.size > 0
     for (const each of watchers) each(gap)
     const { pose, me } = globalThis.engine
-    drawn.push({ now, dt: gap, yaw: pose.yaw, feet: [...(me.feet?.at ?? [0, 0, 0])] })
+    if (!covered) drawn.push({ now, dt: gap, watched, yaw: pose.yaw, feet: [...(me.feet?.at ?? [0, 0, 0])] })
     requestAnimationFrame(draw)
   }
   requestAnimationFrame(draw)
-  return { watch: (each) => { watchers.add(each); return () => watchers.delete(each) }, watchers, drawn, stop: () => { live = false } }
+  return { watch: (each) => { watchers.add(each); return () => watchers.delete(each) }, drawnFrames: () => frames, watchers, drawn, stop: () => { live = false } }
 }
 
 /** `__slice` over a made-up engine, which keeps what was held and what reached the key handlers. */
-function playing(engine, route = { from: [0, 0], to: [800, -600] }) {
+function playing(engine, route = { from: [0, 0], to: [800, -600] }, { ownFrames = false, paused } = {}) {
   const held = new Set(), taps = []
   const had = { engine: globalThis.engine, raf: globalThis.requestAnimationFrame }
-  globalThis.requestAnimationFrame = (step) => setTimeout(() => step(performance.now()), 8)
-  const frames = drawing()
+  // (A test with a frame clock of its own keeps it.)
+  if (!ownFrames) globalThis.requestAnimationFrame = (step) => setTimeout(() => step(performance.now()), 8)
+  const frames = drawing(paused)
   globalThis.engine = {
     input: { hold: (code, on) => (on ? held.add(code) : held.delete(code)), tap: (code) => taps.push({ code, held: [...held] }) },
-    me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, watch: frames.watch, ...engine,
+    me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, watch: frames.watch, drawnFrames: frames.drawnFrames, ...engine,
   }
   page({ route, shop: { id: 'shop', x: 0, z: 0, nx: 0, nz: -1 } })
   const done = () => { frames.stop(); globalThis.engine = had.engine; globalThis.requestAnimationFrame = had.raf; delete globalThis.__slice }
@@ -662,7 +667,7 @@ function unevenFrames(lengths, tick) {
 }
 
 /** `go` on uneven frames of 33 and 50 ms, the feet walking where the drawn view looks. Says what each frame drew. */
-async function onUnevenFrames(go, { yaw = 0, feet = [0, 0, 0], engine = {}, moved } = {}) {
+async function onUnevenFrames(go, { yaw = 0, feet = [0, 0, 0], engine = {}, moved, paused } = {}) {
   const pose = { x: 0, y: 0, z: 0, yaw, pitch: -0.1 }
   let run
   const restore = unevenFrames([33, 50, 33, 33, 50, 50], (ms) => {
@@ -671,9 +676,11 @@ async function onUnevenFrames(go, { yaw = 0, feet = [0, 0, 0], engine = {}, move
     const step = (run.held.has('ShiftLeft') ? 0.045 : 0.014) * ms
     feet[0] += Math.sin(pose.yaw) * step; feet[2] -= Math.cos(pose.yaw) * step
   })
-  run = playing({ pose, me: { feet: { at: feet }, walk: () => {} }, ...engine })
+  run = playing({ pose, me: { feet: { at: feet }, walk: () => {} }, ...engine }, undefined, { ownFrames: true, paused })
   try {
     const said = await go(run)
+    // The frames really were uneven.
+    if (!paused) assert.deepEqual([...new Set(run.frames.drawn.slice(1).map((f) => Math.round(f.dt)))].sort(), [33, 50])
     return { said, drawn: run.frames.drawn, watchers: run.frames.watchers.size, notes: run.slice.notes, marks: run.slice.marks }
   } finally { run.done(); restore() }
 }
@@ -707,8 +714,9 @@ test('an eased turn is drawn with each frame\'s own time, on uneven frames: no f
   assert.ok(turned > 0, 'the turn did not end')
   // Every frame up to there is where a smoothstep over the frames' own times has it: none shows the frame before's.
   const over = 1000 * Math.sqrt((6 * (Math.PI / 2)) / 5)
-  let t = 0, first = drawn.findIndex((f) => f.yaw !== 0)
-  for (let i = first; i <= turned; i++) {
+  // Counted from the first frame the runner could turn, so that one drawn late is told.
+  let t = 0
+  for (let i = drawn.findIndex((f) => f.watched); i <= turned; i++) {
     t = Math.min(over, t + drawn[i].dt)
     const k = t / over
     assert.ok(Math.abs(drawn[i].yaw - (Math.PI / 2) * k * k * (3 - 2 * k)) < 1e-9, `frame ${i}: ${drawn[i].yaw}`)
@@ -750,6 +758,16 @@ test('the walk to a door that is behind the player turns round as a hand would',
   assert.ok(Math.max(...rates(drawn).map(Math.abs)) <= 2 + 1e-9, `${Math.max(...rates(drawn).map(Math.abs))} rad/s`)
   assert.ok(eyeJerk(drawn) <= BOUNDS.jerkM, `${eyeJerk(drawn)} m`)
   assert.equal(watchers, 0)
+})
+
+test('nothing is turned while the page draws nothing', async () => {
+  // Half a second paused, early in a turn of 90 degrees: the watchers are told of every frame of it.
+  const { drawn } = await onUnevenFrames(async (run) => {
+    await run.slice.walkToCar(2000)
+    await new Promise((r) => requestAnimationFrame(r))
+  }, { engine: { alive: { where: () => ({ at: [20, 0, 0] }) } }, paused: (now) => now > 1500 && now < 2000 })
+  assert.ok(Math.abs(drawn.at(-1).yaw - Math.PI / 2) < 1e-6, `${drawn.at(-1).yaw}`)
+  assert.ok(most(drawn) <= 2 * 0.05 + 1e-9, `${most(drawn)} rad in a frame`)
 })
 
 test('a page with no hook before its frames is not steered at all', async () => {

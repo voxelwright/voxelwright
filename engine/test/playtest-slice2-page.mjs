@@ -46,6 +46,18 @@ export function inPage({ route, shop }) {
   // comes. A `requestAnimationFrame` callback of the runner's own runs after the draw, so its turn showed a frame late,
   // sized by the frame before.
 
+  /** Calls `turn(ms)` before every frame the engine draws, with the time since the last, until the returned `off()`.
+   *  A paused or covered page calls its watchers too and draws nothing: a turn made then would show as one jump. */
+  const beforeDrawn = (turn) => {
+    let drawn = e().drawnFrames()
+    return e().watch((gap) => {
+      const n = e().drawnFrames()
+      if (n === drawn) return
+      drawn = n
+      turn(Math.min(100, gap))
+    })
+  }
+
   /** How long (ms) a turn of `by` radians takes: at least `ms`, and longer for one that would pass the turn's bounds
    *  (a smoothstep peaks at 1.5 times its mean speed, and at 6 by/T² of acceleration). */
   const turnLasts = (by, ms) => Math.max(ms, (1500 * Math.abs(by)) / TURN_MAX, 1000 * Math.sqrt((6 * Math.abs(by)) / TURN_ACCEL))
@@ -53,8 +65,8 @@ export function inPage({ route, shop }) {
   const easeTo = async (yaw, pitch, ms) => {
     const from = e().pose.yaw, was = e().pose.pitch, turnBy = wrap(yaw - from), over = turnLasts(turnBy, ms)
     let t = 0
-    const off = e().watch((gap) => {
-      t = Math.min(over, t + Math.min(100, gap))
+    const off = beforeDrawn((ms) => {
+      t = Math.min(over, t + ms)
       const k = t / over, s = k * k * (3 - 2 * k)
       e().pose.yaw = from + turnBy * s
       e().pose.pitch = was + (pitch - was) * s
@@ -179,7 +191,7 @@ export function inPage({ route, shop }) {
   /** A car on the street, and the player on foot a few metres behind it. */
   slice.setUp = async () => {
     const eng = e()
-    if (typeof eng.watch !== 'function') return { why: 'the page has no engine.watch: the camera cannot be turned before a frame is drawn' }
+    if (typeof eng.watch !== 'function' || typeof eng.drawnFrames !== 'function') return { why: 'the page has no engine.watch and drawnFrames: the camera cannot be turned before a frame is drawn' }
     if (eng.alive.riding) eng.alive.mount(null)
     if (eng.me.on) eng.me.walk(false)
     const at = (along, side = 0) => [Math.round(route.from[0] + ux * along - uz * side), Math.round(route.from[1] + uz * along + ux * side)]
@@ -211,8 +223,8 @@ export function inPage({ route, shop }) {
   async function walk(target, done, limit, turnRate = 4, hops = 1, rounds = 0) {
     const began = performance.now()
     let from = null, since = began, hopped = 0, round = 0, aside = 0, asideUntil = 0, turning = 0
-    const off = e().watch((gap) => {
-      const dt = Math.min(100, gap) / 1000, feet = e().me.feet?.at, to = target(), stepping = performance.now() < asideUntil
+    const off = beforeDrawn((ms) => {
+      const dt = ms / 1000, feet = e().me.feet?.at, to = target(), stepping = performance.now() < asideUntil
       if (!feet || !(dt > 0)) return
       const err = wrap(bearing(feet[0], feet[2], to[0], to[1]) + (stepping ? aside : 0) - e().pose.yaw), far = Math.abs(err)
       // (In proportion to what is left, and slow enough to stop on it: `sqrt` brakes at half the bound.)
