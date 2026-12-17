@@ -46,6 +46,8 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
 ```
@@ -97,6 +99,8 @@ The first two additional blocks yielded 76 unlabelled walls from 44 fronts. For 
 
 The same head reaches 1.0 on a wall it is trained on alone. Trained on three fronts it knows those at .83 to .96 and the fourth at .50. Trained on synthetic sheets it reads unseen synthetic ones at .84 and real ones at .52. So what is missing is variety that looks real. Features do matter: without them the score falls by .22, but a backbone a quarter the size loses only .01 to .03. Nothing stronger or finer was tried, nor longer training.
 
+`learn/synth.py` makes the synthetic sheets: streets that never stood, drawn in Blender, with exact answers. `front.py` holds the parts and the sampling rule, `styles.py` the seven styles and their shares, `ornament.py` columns, pediments, brackets, friezes, sunbursts, cornices and parapets. The 41 sheets in the table come from its first version. The second (December 16, 2026) adds that ornament, two plain styles, dark entries and open gates, shop goods, letters on glass, folding gates, flags and bunting that are drawn but never answered, panes that mirror more sky, a pale and smooth sky, weathering, and stitching with steps and coloured edges. Two answers changed to agree with how real fronts are labelled: bars closer than two cells are one sheet of `metalwork`, and a framed or carved panel is `trim` all over. So sheets of the two versions should not be mixed. 164 sheets are drawn with it. Of their building cells .13 are `trim` and .56 `wall`, against .22 and .40 on 21 labelled real fronts, so they are still too bare. What the second is worth to a model is not measured yet.
+
 The hand-written reader never answers `sign` or `not the building`, which costs it. On wall, trim, glass, frame and door alone it averages .62 and the synthetic arm .69; the reader is better at doors.
 
 Not learned from anything so far: depth (`relief within a cell` .14 to .17, against .33 between two careful readers), flat clean colour, straight edges. The original probe kept nearly every return within 2.2 m. On its 11 labelled walls, 54.4% of known depths were within 15 cm of lidar, versus 52.0% for a flat wall (12,652 cells with a return less than 1.5 m off the line).
@@ -104,6 +108,14 @@ Not learned from anything so far: depth (`relief within a cell` .14 to .17, agai
 The new cut keeps building returns (class 6). This survey groups walls, trees and wires together in class 1, so it also keeps class 1 returns supported by a vertical surface (`fronts.sheet`). Class filtering alone gives 56.2% versus 53.6%. With vertical support the same labels score 84.4% versus 86.4% on 5,757 cells. Only 782 of those are more than 15 cm off the line. The filter favours flat surfaces and still cannot judge depth independently.
 
 `agree` forgives a line one cell off, so it does not see what a person sees first. `tidy` in `sheets.py` measures that without knowing the truth: the outline of the glass turns 1.4 times as often as plain panes need in the labels and in the hand-written reader's answers, 4.3 to 5.3 times in every trained answer; and the trained answers say `not the building` of 20 to 60 m² in the middle of these walls, the labels of 1.6.
+
+**Whole shapes instead of cells** (`learn/shapes.py`, December 16, 2026). A label is drawn as shapes and a net answers cell by cell, so in the game its walls look torn. `shapes.py` says the net's answer again the way a label is drawn: one ground, then rectangles over or under what is there, each with one kind, depth and colour, as long as a rectangle saves more wrong cells than it costs. It knows nothing about buildings. Its prices were set on ten made-up walls, except `same`, how near two colours are one paint, which was chosen on 24 labelled walls without E01 and W08. Those 24 are also among the 30 scored below, and how much lightness comes from the net was compared on all of them, so the colour figures are not a clean test. `tidy` with a colour counts `speckle`, the share of same-kind neighbours whose colours can be told apart (.26 to .57 on every trained answer, at most .141 on a label), `parts` counts panes missed, dividers joined over, signs and doors lost and false parts, and `drawn` compares the lines a person sees.
+
+On 30 labelled walls, each read by a net that never saw its front: corners 4.3 to 1.7, speckle .42 to .05, false parts 933 to 391, `mean found` .601 to .605. Nine walls fell by more than .02 and ten rose by more; the worst, .14, is one sign of four cells. It cannot bring back what the net never said, and it drops small things: 239 of 998 panes were missed before it and 273 after, 340 and 342 had run together, 33 and 44 of 100 signs were lost, 51 and 56 of 104 doors and openings.
+
+**How many shapes a front needs.** Perfect labels of 22 fronts (1,255 panes, 106 signs, 128 doors and openings) said again with at most 50, 100, 200 and 400 rectangles a front: half the fronts need fewer than 150 and only W08 fills 400; panes run together 508, 401, 279, 23; signs lost 73, 43, 13, 2; doors and openings lost 69, 54, 35, 11. The cover is greedy, so a better one may need fewer. At a price of 9 with no limit, 220 run together and 34 signs are lost, so the price should fall as the net gets better. On today's answers a lower one gains nothing.
+
+**Colour is measured, not guessed** (`learn/measured.py`). The net answers grey: on the same 30 walls it keeps the hue of 24 of 135 strongly coloured shapes, and of none of 27 on W08. `measured.py` reads a shape's colour from the middle of its pixels in every view, with each view's light solved out. On the labels' own shapes that keeps 82 of 135. On the net's shapes, with lightness mostly from the net, it keeps 62, which are 78% of the strongly coloured cells, but only 3 of W08's 27. Photographs do not know how light a paint is (a cornice in its own shadow reads black), so lightness still comes mostly from the net. It brings hue back, not a closer colour: the middle error against the labels is .110 in OKLab and was .107. What it gets wrong: a wall behind a tree turns green, what is left of the light's own colour tints a whole front, and a wall near grey can be split into two tints. The game's palette can push such a paint further (one of E01's landed .028 away, on lavender). Letting lightness count half when paints are merged came after the 30-wall figures. On 11 walls it changed them little: middle error .109 to .105, hue kept 19 to 18 of 74.
 
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round. These scores only choose between readers. What counts as progress is the street in the game.
 
@@ -164,6 +176,32 @@ train.py read OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # r
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
 Valencia is for development. Haight, Outer Sunset and North Beach are only ever tested on. Real streets to train on come from elsewhere. Test labels are never made by `parse.py`: it once called a door a window, and a label would carry that on.
+
+### Putting answers in the game
+
+From this directory, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
+Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
+A missing mass gets a plain wall. Unknown and background cells inside the outline borrow the nearest wall sample, or
+another solid if there is no wall. The solid records both counts. Tints are nearest in OKLab. Distance along the strip
+includes the returns, and row zero hangs from the top of the same whole-cell height interval as the building.
+Glass and metalwork follow the sheet, with thin returns at changes of depth. Only the ends of the bottom edge of a rail
+get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
+
+The plain shell behind freestanding railings and round the sides takes the most frequent measured wall tint.
+For predicted depths, add `--bearing` to `--answers` to keep the slab under the first row of panes, return stepped glazing
+up to 50 cm towards a jamb and fit the inner wall behind the deepest shop recess. The report counts guessed lining
+(`returns`), concrete backing (`concrete`) and glazing edges (`glass_edges`) for each mass. The input samples and their
+depths stay fixed. Omit the flag for the raw control.
+
+To check the inverse, run `python learn/answer_cells.py HAND_SOLIDS/*.json` with the survey and hand readings used
+for that build. It compares position and packed kind for the outermost solid at each occupied strip sample, then again
+for every occupied input cell. The second comparison also counts unseen layers that the sheet cannot store.
+
+For a volume, use `--volumes FOLDER` instead. Each `ID.npz` has three arrays in the order `solid.solid(front=(xyz, kinds, sources))`
+takes them. Supply unique world cell indices `xyz` (int32 N × 3, x, y, z), packed `kinds` (int32 N, material plus tint shifted
+left eight bits, or zero to clear a cell) and `sources` (uint8 N, seen 1, repeated 2, guessed 3). Several layers may lie on
+one ray. Unspecified cells keep the survey shell and interior. `learn/answer_cells.py` supplies `packed(kind, colour)` for
+both routes. Neither route reads photographs or the hand reader's marks.
 
 ## Advertising placements
 
@@ -384,7 +422,9 @@ Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and p
 ```sh
 python engine/bay/recon/solid.py "$front" "$survey" "$solids/one.json" --roof "$roof" --floors "$second" "$third"
 node engine/core/build.mjs --fast
+node engine/bay/recon/pack.mjs "$solids" "$fast_dist" - --diagnose
 node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder"
+node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder" --check-skin
 ENGINE_TURN_WAIT=6000 node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
 ```
 
@@ -394,13 +434,19 @@ ENGINE_TURN_WAIT=6000 node engine/bay/recon/check_pack.mjs "$solids" "$new_priva
 VW_RECON=<area> python engine/bay/recon/block.py "$fast_dist" "$solids"
 ```
 
-It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. Where one wall runs from pavement to roof, the shop reading leaves the parsed windows above its highest opening in place. On Valencia between 20th and 21st all 24 fronts pass the support check with the windows, doors and shopfronts read from photographs. The roof is one level, even where the back is lower. A front without a reading stands in plain grey.
+It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. Where one wall runs from pavement to roof, the shop reading leaves the parsed windows above its highest opening in place. The roof is one level, even where the back is lower. A front without a reading stands in plain grey.
 
-Whole buildings get beams behind the top rails and posts behind window jambs and mullions. A flared entry can take a post one sheet back on either side, leaving the full width of the door clear. The solid's `doorways` list gives columns `[x, z, bottom, top]` through the entrance, top exclusive. Both footings and ties must leave the air there clear. The frame behind the shop and the slabs under projecting bays are measured from the street wall. The survey origin can be metres out in the street. These additions count as guessed in `frontSources` or belong to the solid's `guessed` spans. Trim stops at the ends of the mass.
+Sill and lintel courses keep the material and tint of the reading. Only the backs of sashes, blinds and entry jambs get extra wall thickness. The plain side wall covers the edges of the floor and roof slabs. A flared entry can take a post one sheet back on either side, leaving the full width of the door clear. The solid's `doorways` list gives columns `[x, z, bottom, top]` through the entrance, top exclusive. Both footings and ties must leave the air there clear. The frame behind the shop and the slabs under projecting bays are measured from the street wall. The survey origin can be metres out in the street. The solid keeps the reading in `runs`, the rooms and outer shell in `guessed` and optional wall backing in `supports`. Regenerate old solids before packing them. Trim stops at the ends of the mass.
 
 Neighbours' surveyed outlines overlap by slivers. The release has already given each such column to one building, and it stays there. The bake refuses a building that loses a twentieth of its plan that way, or any of its side wall's full depth. Ground may climb up to 6 m behind the pavement, but may not bury a quarter of the building.
 
-Glass carries weight. A projecting bay can put too much of it on a pane. The baker can leave an enclosed gap inside a sill or lintel to send the load around the glass. It can also strengthen supported columns without changing their tint and tie detached trim to a wall across one or two cells. Together these repairs must touch less than 1% of the building. Each `<id>.guessed.json` lists the repaired offsets in the audit grid, including gaps, in the order `x + nx * (z + nz * y)` relative to the landmark origin. The game's support solver still has to hold every cell.
+The baker floods from outside the seated building through air and glass. Even oblique views through several windows keep the original material and tint. A neighbouring building may cover part of a party wall. If that neighbour also changes, the baker verifies the cover in its final 10 cm bricks. No building borrows support from next door.
+
+Shop interiors can have dark concrete posts (interior tint 14), 20 cm square on 60 cm centres, from the ground slab to the first floor behind the deepest part of the opening. Short wooden feet can support recessed trim. Matching plaster or wood can continue one cell round a diagonal corner. The check derives these permitted finishes from the input, including their tint and height. A gap in a foot, stray tie or change to an exposed finish rejects the pack.
+
+`--check-skin` repeats the comparison against 10 cm bricks decoded from the installed bundle. To check an older build, use its original fast build and freshly regenerated solids with matching placements. `--diagnose` reports every building without writing a pack. It lists the load and capacity in cells at each overloaded join.
+
+The native baker follows the game's load paths. It can strengthen a buried joint or leave a gap in the core to transfer a load off a pane or jamb. It can restore a joint if the gap leaves glass beyond its span. All changes together must touch less than 1% of the building. Each `<id>.guessed.json` lists the changed offsets, including gaps, in the order `x + nx * (z + nz * y)` relative to the landmark origin. Any loose cell rejects the bake.
 
 The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command checks doorway clearance, retained front colours and panes against the input, then checks every packed cell and the air above grade inside the plan through the game.
 

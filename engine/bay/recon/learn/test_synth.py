@@ -13,10 +13,11 @@ sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent), str(pathlib.Path(_
 import cv2
 import numpy as np
 
+import ornament as orn
 import synth
 from front import DARK, MAT, NOT, K, Atlas, Mass, Mesh, cells, lin, look, prism
 from sheets import PX
-from styles import STYLES, House, front
+from styles import STYLES, House, cloth, front, streamer
 
 BLENDER = os.environ.get('VW_BLENDER', 'blender')
 WALL, TRIM = lin(200, 100, 90), lin(250, 250, 250)
@@ -135,7 +136,104 @@ class Front(unittest.TestCase):
                 self.assertGreater(n @ (c.mean(0) - mid), -1e-9, (p['shape'], q))
 
 
+class Ornament(unittest.TestCase):
+    def seen(self, hang, wide=4., high=4., above=0, **kw):
+        h, m = house(**kw), flat(wide, high)
+        h.wall = ('paint', WALL)
+        hang(h, m)
+        return cells(*look(m.close(), above, h.atlas))
+
+    def test_a_column_is_trim_as_far_out_as_it_stands(self):
+        kind, out, _ = self.seen(lambda h, m: orn.column(h, m, 2.05, 0, 3, .3, .4, kind='round'))
+        self.assertTrue((kind[15:35, 20] == K['trim']).all())
+        self.assertEqual(int(np.median(out[15:35, 20])), 7)      # its back .4 out, its middle .55, its face .68
+        self.assertTrue((kind[15:35, :17] == K['wall']).all())
+
+    def test_every_frieze_is_one_field_of_trim(self):
+        for k in orn.FRIEZES:
+            kind, out, _ = self.seen(lambda h, m: orn.frieze(h, m, 1, 3, 1, 1.5, k))
+            self.assertTrue((kind[25:30, 10:30] == K['trim']).all(), k)
+            self.assertEqual(int((kind == K['trim']).sum()), 100, k)
+            self.assertLessEqual(out[25:30, 10:30].max(), 1, k)
+
+    def test_heads_brackets_and_belts_stand_out_and_stay_in_place(self):
+        for k in ('triangle', 'arc', 'broken', 'crest'):
+            kind, out, _ = self.seen(lambda h, m: orn.pediment(h, m, 1, 3, 2, k, .2, .5))
+            on = np.argwhere(kind == K['trim'])
+            self.assertTrue(len(on) > 25 and on[:, 1].min() >= 10 and on[:, 1].max() < 30 and on[:, 0].max() < 20, k)
+            self.assertEqual(int(out[kind == K['trim']].max()), 2, k)
+        kind, out, _ = self.seen(lambda h, m: orn.bracket(m, 2, 2, .2, .5, .4, TRIM))
+        self.assertTrue((kind[21:24, 20:22] == K['trim']).all())
+        self.assertGreater(out[20, 20], out[24, 20])      # it reaches further out the higher it is
+        kind, _, _ = self.seen(lambda h, m: orn.belt(h, m, [0], 2, 'teeth', .2))
+        self.assertTrue((kind[19] == K['trim']).all())
+
+    def test_a_porch_carries_its_work_out_with_it(self):
+        for seed in range(6):
+            kind, out, _ = self.seen(lambda h, m: orn.porch(h, m, 1, 3, 0, 2.5, 1.), seed=seed)
+            self.assertGreaterEqual(int(np.median(out[13:14, 12:28])), 10, seed)
+
+    def test_the_sky_shows_between_balusters(self):
+        kind, out, _ = self.seen(lambda h, m: orn.balusters(h, m, .5, 3.5, 4, .9), above=1.3)
+        rows = kind[6:10, 8:32]
+        self.assertTrue((rows == K['opening']).any() and (rows == K['trim']).any())
+        self.assertTrue((kind[:3] == NOT).all())
+
+    def test_a_parapet_is_wall_against_the_sky(self):
+        for k in ('step', 'curve', 'gable', 'teeth'):
+            kind, _, _ = self.seen(lambda h, m: orn.parapet(h, m, 0, k), above=1.4)
+            self.assertTrue((kind[:14] == K['wall']).any() and (kind[:14] == NOT).any(), k)
+
+    def test_close_bars_are_one_sheet(self):
+        for hang in (lambda h, m: h.bars(m, 1, 2, 1, 2, .05), lambda h, m: h.folding(m, 1, 2, 1, 2, .05), lambda h, m: h.rail(m, 1, 2, .94, 1.06, .05, .12)):
+            kind, _, _ = self.seen(hang)
+            self.assertTrue((kind[20:30, 10:20] == K['metalwork']).all())
+
+    def test_a_dark_way_in_is_an_opening(self):
+        for seed in range(8):
+            kind, out, _ = self.seen(lambda h, m: h.entry(m, 1, 2.5, 0, 2.2, .8), seed=seed)
+            on = kind[20:, 12:23] == K['opening']
+            self.assertGreater(on.mean(), .7)
+            self.assertEqual(set(out[20:, 12:23][on].tolist()), {-8})
+
+    def test_cloth_hides_the_wall_and_is_no_part_of_it(self):
+        """Flags and bunting are drawn and never answered; a lettered banner is a sign and nothing else is."""
+        drawn = signs = 0
+        for seed in range(60):
+            h, m = house(seed), flat(6, 5)
+            m.start = np.array([-1., 0, 6, 7])      # as a front between its two sides
+            m.length = np.array([1., 6, 1])
+            cloth(h, m, False)
+            for p in m.parts:
+                if p['mat'] == MAT['cloth']:
+                    self.assertIsNone(p['kind'])
+                    drawn += 1
+                self.assertIn(p['kind'], (None, K['sign'], K['opening']))
+                signs += p['kind'] == K['sign']
+        self.assertTrue(drawn and signs)
+
+    def test_letters_are_a_sign_in_their_own_colour(self):
+        kind, _, col = self.seen(lambda h, m: h.letters(m, 1, 3, 1, 1.3, .01, 'MARKET', (250, 240, 30)))
+        on = kind == K['sign']
+        self.assertGreater(on.sum(), 20)
+        np.testing.assert_allclose(col[on].mean(0), lin(250, 240, 30), atol=.02)
+
+    def test_letters_have_nothing_between_them(self):
+        h, m = house(), flat()
+        h.letters(m, 1, 3, 1, 1.3, .01, 'MARKET', (250, 240, 30))
+        x, y, w, high = m.parts[-1]['im']
+        solid = h.atlas.clear[y:y + high, x:x + w]
+        self.assertTrue(.1 < (solid > 128).mean() < .7)
+        self.assertTrue((h.atlas.img[y:y + high, x:x + w] == (250, 240, 30)).all())
+
+
 class Streets(unittest.TestCase):
+    def test_no_style_rules(self):
+        self.assertAlmostEqual(sum(STYLES.values()), 1)
+        self.assertLess(max(STYLES.values()), .25)
+        turn = [synth.build(synth.EVEN + i)['masses'][0].style for i in range(len(STYLES))]
+        self.assertEqual(sorted(turn), sorted(f.__name__ for f in STYLES))
+
     def test_every_style_holds_together(self):
         for style in STYLES:
             for seed in range(6):
@@ -154,7 +252,7 @@ class Streets(unittest.TestCase):
         for style in STYLES:
             for seed in range(12):
                 for m in front(np.random.default_rng(seed), Atlas(), 0., style):
-                    b = np.array([(*p['a'], *p['y'], p['d'][1]) for p in m.parts if p['shape'] == 'box' and p['mat'] is not None], float)
+                    b = np.array([(*p['a'], *p['y'], p['d'][1]) for p in m.parts if p['shape'] == 'box' and p['mat'] is not None], float).reshape(-1, 5)
                     wide = np.minimum(b[:, None, 1], b[None, :, 1]) - np.maximum(b[:, None, 0], b[None, :, 0])
                     tall = np.minimum(b[:, None, 3], b[None, :, 3]) - np.maximum(b[:, None, 2], b[None, :, 2])
                     same = np.triu((abs(b[:, None, 4] - b[None, :, 4]) < 3e-6) & (wide > .02) & (tall > .02), 1)
@@ -216,6 +314,15 @@ class Streets(unittest.TestCase):
             grey = cv2.resize(img, None, fx=.625, fy=.625, interpolation=cv2.INTER_AREA).mean(-1)[20:-20, 20:-20]
             got.append((grey - cv2.GaussianBlur(grey, (0, 0), 1.5)).std())
         self.assertTrue(1.9 < np.median(got) < 5.3, np.median(got))
+
+    def test_a_sky_is_smoother_than_a_wall(self):
+        """Walls and sky once came out with one grain. A camera leaves the sky smooth, and the edge between them sharp."""
+        sky = np.zeros((300, 300), bool)
+        sky[:150] = True
+        for seed in range(8):
+            img = synth.film(np.where(sky[..., None], .9, .3).astype(np.float32) * np.ones(3, np.float32), np.random.default_rng(seed), np.ones(3), .16, 1., sky).astype(np.float32).mean(-1)
+            fine = img - cv2.GaussianBlur(img, (0, 0), 1.5)
+            self.assertLess(fine[20:120, 20:-20].std(), .6 * fine[180:280, 20:-20].std(), seed)
 
     def test_an_edge_is_looked_for_where_its_depth_puts_it(self):
         """A board 30 cm out of the wall, drawn by hand as a camera to the right and below would see it."""

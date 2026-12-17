@@ -1,5 +1,7 @@
 //! Private reconstruction baker driven by bay/recon/pack.mjs. Use the game's
 //! own terrain, structural solver and codecs. Nothing here runs on the page.
+#[path = "recon/frame.rs"]
+mod frame;
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
@@ -59,7 +61,9 @@ fn volume(region: &Region, step: usize) -> LandmarkVolume {
                     continue;
                 }
                 let [a, b, c] = [x, y, z].map(|i| i / step);
-                let brick = bricks.entry([a, b, c].map(|i| (i / 4) as i32)).or_insert([0; 64]);
+                let brick = bricks
+                    .entry([a, b, c].map(|i| (i / 4) as i32))
+                    .or_insert([0; 64]);
                 brick[LandmarkBrick::bit_index(a, b, c)] = best;
             }
         }
@@ -136,11 +140,19 @@ fn verify(pack: &LandmarkPack, r: &Region) {
                 if k == 0 {
                     continue;
                 }
-                assert_eq!(v.sample_voxel(x as i32, y as i32, z as i32), k, "lost cell {x} {y} {z}");
+                assert_eq!(
+                    v.sample_voxel(x as i32, y as i32, z as i32),
+                    k,
+                    "lost cell {x} {y} {z}"
+                );
                 for level in &levels[1..] {
                     let s = usize::from(level.step_dm);
                     let [i, j, k] = [x, y, z].map(|n| (n / s) as i32);
-                    assert_ne!(level.sample_voxel(i, j, k), 0, "hole at step {s}: {x} {y} {z}");
+                    assert_ne!(
+                        level.sample_voxel(i, j, k),
+                        0,
+                        "hole at step {s}: {x} {y} {z}"
+                    );
                 }
                 count += 1;
             }
@@ -154,7 +166,11 @@ fn verify(pack: &LandmarkPack, r: &Region) {
             .sum::<u32>()
     );
     assert!(count > 0, "empty replacement");
-    println!("{}: {count} cells, {} bytes/core", pack.id, pack.heap_bytes());
+    println!(
+        "{}: {count} cells, {} bytes/core",
+        pack.id,
+        pack.heap_bytes()
+    );
 }
 
 // A face neighbour, never the next row in memory.
@@ -171,6 +187,67 @@ fn neighbours(i: usize, [nx, ny, nz]: [usize; 3]) -> impl Iterator<Item = usize>
     ]
     .into_iter()
     .flatten()
+}
+
+// Authorised repairs must stay behind a closed surface. Flood from every
+// edge of the isolated lot. Keep room surfaces and clear views through
+// glass too, even for a deep, stepped front with no fitted wall plane.
+fn outside(r: &Region) -> Vec<bool> {
+    let [nx, ny, nz] = r.size;
+    let layer = nx * nz;
+    let mut seen = vec![false; r.cells.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for (i, &k) in r.cells.iter().enumerate() {
+        if i < layer
+            || i >= layer * (ny - 1)
+            || i % nx == 0
+            || i % nx == nx - 1
+            || i % layer < nx
+            || i % layer >= layer - nx
+        {
+            seen[i] = true;
+            if k == 0 || material(k) == GLASS {
+                queue.push_back(i);
+            }
+        }
+    }
+    while let Some(i) = queue.pop_front() {
+        for j in neighbours(i, r.size) {
+            if !seen[j] {
+                seen[j] = true;
+                if r.cells[j] == 0 || material(r.cells[j]) == GLASS {
+                    queue.push_back(j);
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn buried(r: &Region, i: usize) -> bool {
+    matches!(material(r.cells[i]), STEEL | CONCRETE | PLASTER | WOOD)
+        && neighbours(i, r.size).count() == 6
+        && neighbours(i, r.size)
+            .all(|j| r.cells[j] != 0 && !matches!(material(r.cells[j]), GLASS | EARTH))
+}
+
+fn check_skin(before: &[u16], after: &[u16], seen: &[bool]) -> (usize, usize, usize, usize) {
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.len(), seen.len());
+    let (mut checked, mut changed, mut extra, mut lost) = (0, 0, 0, 0);
+    for (i, (&k, &got)) in before.iter().zip(after).enumerate() {
+        if !seen[i] || material(k) == EARTH {
+            continue;
+        }
+        if k == 0 {
+            extra += usize::from(got != 0);
+        } else {
+            checked += 1;
+            changed += usize::from(got != k && got != 0);
+            lost += usize::from(got == 0);
+        }
+    }
+    (checked, changed, extra, lost)
 }
 
 // A one-cell casing can touch a sloping bay only at a corner. The party
@@ -253,7 +330,9 @@ fn fasten(
                     tie = Some((p, j, None));
                     break;
                 }
-                if let Some(k) = neighbours(j, size).find(|&k| hidden(k) && neighbours(k, size).any(held)) {
+                if let Some(k) =
+                    neighbours(j, size).find(|&k| hidden(k) && neighbours(k, size).any(held))
+                {
                     tie = Some((p, j, Some(k)));
                 }
             }
@@ -284,95 +363,162 @@ fn fasten(
     }
 }
 
-// A vertical run costs no reach. A pane directly under a projecting bay
-// can therefore take the entire load before the lintel gets a share. Leave
-// a movement joint inside the head or sill, never in an exposed surface.
-fn relieve(r: &mut Region, loose: &[bool], guessed: &mut Vec<usize>) -> bool {
+// Relieve a pane or jamb by leaving a gap in the buried core above it.
+// Keep a cut only if it frees more than the cut itself, and preserve the
+// exposed material and every cell next to glass. The solver is authoritative.
+fn relieve_load(r: &mut Region, loose: &mut Vec<bool>, guessed: &mut Vec<usize>, limit: usize) {
     let [nx, _, nz] = r.size;
     let layer = nx * nz;
-    let start = guessed.len();
-    for i in layer..r.cells.len() {
-        if !loose[i] || loose[i - layer] || material(r.cells[i - layer]) != GLASS {
-            continue;
-        }
-        let solid = |&j: &usize| r.cells[j] != 0 && material(r.cells[j]) != EARTH;
-        let up = (i..r.cells.len()).step_by(layer).take_while(solid);
-        let down = (i % layer..i).step_by(layer).rev().take_while(solid);
-        if let Some(j) = up.chain(down).find(|&j| {
-            matches!(material(r.cells[j]), PLASTER | WOOD | CONCRETE | STEEL)
-                && neighbours(j, r.size).count() == 6
-                && neighbours(j, r.size).all(|p| solid(&p) && material(r.cells[p]) != GLASS)
-        }) {
-            guessed.push(j);
-        }
-    }
-    for &j in &guessed[start..] {
-        r.cells[j] = 0;
-    }
-    guessed.len() > start
-}
-
-// Only promote runs rooted on supported material. Keep every pane and tint.
-fn reinforce(r: &mut Region, allowed: &dyn Fn(usize) -> bool, walls: &[[f32; 6]]) -> Vec<usize> {
-    let [nx, _, nz] = r.size;
-    let layer = nx * nz;
-    let mut loose = support::loose(r);
-    let mut guessed = Vec::new();
-    let mut promotions = 0;
-    for _ in 0..16 {
-        if !loose.contains(&true) {
+    let mut trials = 0;
+    loop {
+        let count = loose.iter().filter(|&&v| v).count();
+        if count == 0 || trials >= limit {
             break;
         }
-        let start = guessed.len();
-        if !relieve(r, &loose, &mut guessed) {
-            if promotions < 6 {
-                for i in layer..r.cells.len() {
-                    if !loose[i] || loose[i - layer] || r.cells[i - layer] == 0 {
-                        continue;
-                    }
-                    for p in (i - layer..r.cells.len()).step_by(layer) {
-                        let k = r.cells[p];
-                        if k == 0 {
-                            break;
-                        }
-                        if !matches!(material(k), STEEL | EARTH | GLASS) {
-                            r.cells[p] = kind(STEEL, (k >> 8) as u8);
-                            guessed.push(p);
-                        }
+        let mut marked = vec![false; layer];
+        let mut roots = Vec::new();
+        for (i, &bad) in loose.iter().enumerate() {
+            if bad && !marked[i % layer] {
+                roots.push(i);
+                marked[i % layer] = true;
+            }
+        }
+        let mut options = Vec::new();
+        // First try one narrow joint above the first tear in each column.
+        for dy in [0, 2, 5, 10, 15, 20, 30, -2, -5, -10] {
+            let mut cuts = vec![];
+            for &i in &roots {
+                let Some(start) = i.checked_add_signed(dy * layer as isize) else {
+                    continue;
+                };
+                if start < layer || start >= r.cells.len() {
+                    continue;
+                }
+                let up = (start..r.cells.len()).step_by(layer);
+                let down = (start % layer..start + 1).step_by(layer).rev();
+                if let Some(j) = if dy >= 0 {
+                    up.take(12).find(|&j| buried(r, j))
+                } else {
+                    down.take(12).find(|&j| buried(r, j))
+                } {
+                    cuts.push(j)
+                }
+            }
+            if !cuts.is_empty() {
+                options.push(cuts)
+            }
+        }
+        // A slab or a beam can bring the same load sideways.
+        let mut planes = std::collections::BTreeMap::new();
+        for &i in &roots {
+            for j in (i..r.cells.len()).step_by(layer) {
+                if loose[j] && buried(r, j) {
+                    for key in [j / layer, j % nx, j % layer / nx].into_iter().enumerate() {
+                        planes.entry(key).or_insert_with(Vec::new).push(j);
                     }
                 }
-                promotions += 1;
-            }
-            if start == guessed.len() {
-                fasten(r, &loose, allowed, walls, &mut guessed);
             }
         }
-        if start == guessed.len() {
+        let mut more: Vec<_> = planes.into_values().collect();
+        more.sort_by_key(|a| std::cmp::Reverse(a.len()));
+        options.extend(more);
+        let mut better = false;
+        for alt in options {
+            // Don't orphan the exposed tip of a fastener by cutting its only neighbour.
+            let plan: std::collections::HashSet<_> = alt.iter().copied().collect();
+            let alt: Vec<_> = alt
+                .into_iter()
+                .filter(|&j| {
+                    neighbours(j, r.size).all(|p| {
+                        neighbours(p, r.size).any(|q| r.cells[q] != 0 && !plan.contains(&q))
+                    })
+                })
+                .collect();
+            if alt.is_empty() {
+                continue;
+            }
+            let take: Vec<_> = alt.iter().map(|&j| (j, r.cells[j])).collect();
+            for &(j, _) in &take {
+                r.cells[j] = 0
+            }
+            trials += 1;
+            let solved = support::loose(r);
+            let now = solved.iter().filter(|&&v| v).count();
+            if now == 0 || now + take.len() + count / 20 < count {
+                *loose = solved;
+                guessed.extend(alt);
+                better = true;
+                break;
+            }
+            for (j, v) in take {
+                r.cells[j] = v
+            }
+            if trials >= limit {
+                break;
+            }
+        }
+        if !better {
             break;
         }
-        loose = support::loose(r);
     }
-    if loose.contains(&true) {
-        // Say where, so the front that made it can be looked at.
-        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
-        for (i, _) in loose.iter().enumerate().filter(|&(_, &l)| l) {
-            let cell = [i % nx, i / layer, i % layer / nx];
-            for j in 0..3 {
-                lo[j] = lo[j].min(r.low[j] + cell[j] as i32);
-                hi[j] = hi[j].max(r.low[j] + cell[j] as i32);
-            }
+}
+
+fn reinforce(
+    r: &mut Region,
+    seen: &[bool],
+    allowed: &dyn Fn(usize) -> bool,
+    walls: &[[f32; 6]],
+    front: Option<&frame::Front>,
+) {
+    frame::distribute(r, seen);
+    let mut loose = support::loose(r);
+    if !loose.contains(&true) {
+        return;
+    }
+    let mut changed = Vec::new();
+    relieve_load(r, &mut loose, &mut changed, 20);
+    if let Some(f) = front {
+        f.finish(r, &loose, allowed);
+    }
+    fasten(r, &loose, &|i| !seen[i] && allowed(i), walls, &mut changed);
+}
+
+// A neighbouring building can hide a party wall. This only limits the
+// surface audit. No cell from next door supports the isolated simulation.
+fn party(r: &Region, allowed: &[bool], seen: &mut [bool]) -> Vec<(usize, [i32; 3])> {
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let mut covers = Vec::new();
+    for (i, visible) in seen.iter_mut().enumerate() {
+        if !*visible || matches!(material(r.cells[i]), 0 | EARTH | GLASS) {
+            continue;
         }
-        panic!("nothing holds up the cells from {lo:?} to {hi:?}");
+        let start = covers.len();
+        let closed = neighbours(i, r.size).all(|j| {
+            if r.cells[j] != 0 && material(r.cells[j]) != GLASS {
+                return true;
+            }
+            if allowed[j % layer] {
+                return false;
+            }
+            let x = r.low[0] + (j % nx) as i32;
+            let y = r.low[1] + (j / layer) as i32;
+            let z = r.low[2] + (j % layer / nx) as i32;
+            if bay::building_bounds(x, z).is_none()
+                || matches!(material(bay::kind_single(x, y, z)), 0 | GLASS)
+            {
+                return false;
+            }
+            covers.push((i, [x, y, z]));
+            true
+        });
+        if closed && covers.len() > start {
+            *visible = false;
+        } else {
+            covers.truncate(start);
+        }
     }
-    // Steel looks and breaks differently, and needing a lot of it means the shape is wrong.
-    let solid = r.cells.iter().filter(|&&k| k != 0 && material(k) != EARTH).count();
-    let framed = guessed.len();
-    println!("inferred framing {framed} of {solid} cells");
-    assert!(
-        framed * 100 < solid,
-        "a frame of {framed} cells would hide a fault in the shape"
-    );
-    guessed
+    covers
 }
 
 // Seat slabs on the surveyed grade. Ground is a temporary support anchor,
@@ -383,9 +529,8 @@ fn seat(
     lot: [i32; 4],
     base: i32,
     claimed: &mut HashSet<(i32, i32)>,
-    walls: &[[f32; 6]],
     doorways: &HashSet<usize>,
-) -> (Vec<i32>, Vec<usize>) {
+) -> (Vec<i32>, Vec<bool>) {
     let [ox, oy, oz] = r.low;
     let [nx, ny, nz] = r.size;
     let mut found = false;
@@ -401,8 +546,9 @@ fn seat(
             let [class, surface, grade, _, _, _, _, ground_kind] = bay::street_probe(wx, wz);
             // The pavement's raised cap is above the sampled terrain. Outside
             // the replacement plan the original pavement owns that layer too.
-            let raised =
-                owns[i] == 0 && surface == 1 && i32::from(bay::kind_single(wx, grade + 1, wz)) == ground_kind;
+            let raised = owns[i] == 0
+                && surface == 1
+                && i32::from(bay::kind_single(wx, grade + 1, wz)) == ground_kind;
             let g = grade + i32::from(raised);
             // A deep lot on a hillside climbs well over its own pavement: up to two floors here.
             assert!(
@@ -452,7 +598,11 @@ fn seat(
     assert!(found, "lot missing from release");
     let kept = owns.iter().filter(|&&o| o != 0).count();
     let given = lost.len();
-    assert!(given * 20 < kept, "a neighbour holds {given} of this plan's {} columns", given + kept);
+    assert!(
+        given * 20 < kept,
+        "a neighbour holds {given} of this plan's {} columns",
+        given + kept
+    );
     // Side walls are three cells thick: a deeper overlap would cut through one and open the rooms.
     let taken: HashSet<_> = lost.iter().copied().collect();
     for &i in &lost {
@@ -465,28 +615,33 @@ fn seat(
                 !inside || owns[j] == 0 && !taken.contains(&j)
             })
         });
-        assert!(edge, "a neighbour cuts through the side wall at {} {}", ox + x, oz + z);
+        assert!(
+            edge,
+            "a neighbour cuts through the side wall at {} {}",
+            ox + x,
+            oz + z
+        );
     }
-    let solid = r.cells.iter().filter(|&&k| k != 0 && material(k) != EARTH).count();
-    assert!(clipped * 3 < solid, "the ground buries {clipped} cells and leaves {solid}");
+    let solid = r
+        .cells
+        .iter()
+        .filter(|&&k| k != 0 && material(k) != EARTH)
+        .count();
+    assert!(
+        clipped * 3 < solid,
+        "the ground buries {clipped} cells and leaves {solid}"
+    );
     println!(
         "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {given} of {}",
         ground.iter().min().unwrap(),
         ground.iter().max().unwrap(),
         given + kept
     );
-    let can_fill = |i: usize| allowed[i % (nx * nz)] && !doorways.contains(&i);
-    let guessed = reinforce(r, &can_fill, walls);
-    for (i, k) in r.cells.iter_mut().enumerate() {
-        if oy + (i / (nx * nz)) as i32 <= ground[i % (nx * nz)] {
-            *k = 0;
-        }
-    }
     // The audit asks for air over the plan's ground. It may not where a neighbour stands.
     for i in lost {
         ground[i] = i32::MAX;
     }
-    (ground, guessed)
+    (ground, allowed)
 }
 
 fn claim(claimed: &mut HashSet<(i32, i32)>, x: i32, z: i32) {
@@ -499,16 +654,24 @@ fn main() {
     load(&fs::read(&args[2]).unwrap(), bay::load_rules);
     let mut input = String::new();
     io::stdin().read_to_string(&mut input).unwrap();
-    let mut words = input.split_ascii_whitespace().map(|w| w.parse::<i32>().unwrap());
+    let mut words = input
+        .split_ascii_whitespace()
+        .map(|w| w.parse::<i32>().unwrap());
     let mut packs = landmarks::decode_any(&fs::read(&args[3]).unwrap()).unwrap();
     let mut claimed = HashSet::new();
+    let mut covers = HashSet::new();
+    let mut owners = std::collections::HashMap::new();
     let mut reaches = Vec::new();
     // Match the renderer's two available landmark slots per column. Padded
     // boxes can intersect even when the actual occupied columns are disjoint.
     let mut coverage = std::collections::HashMap::new();
     for _ in 0..words.next().unwrap() {
         let id = words.next().unwrap() as u32;
-        let (x, z, turn) = (words.next().unwrap(), words.next().unwrap(), words.next().unwrap());
+        let (x, z, turn) = (
+            words.next().unwrap(),
+            words.next().unwrap(),
+            words.next().unwrap(),
+        );
         let Some(pack) = packs.iter().find(|p| p.id == id) else {
             continue;
         };
@@ -528,10 +691,18 @@ fn main() {
         reaches.push((lo, hi));
     }
     load(&fs::read(&args[4]).unwrap(), bay::kerbs);
+    let mode = args.get(6).map(String::as_str).unwrap_or("");
+    assert!(matches!(mode, "" | "--check-skin" | "--diagnose"));
+    let mut rejected = 0;
+    let installed = (mode == "--check-skin").then(|| {
+        landmarks::decode_any(&fs::read(dir.join("dist/bay/landmarks.bin")).unwrap()).unwrap()
+    });
     while let Some(id) = words.next() {
         let mut next = || words.next().expect("short reconstruction");
         let lot: [i32; 4] = std::array::from_fn(|_| next());
         let base = next();
+        let inward = next();
+        let slab = next();
         let low = std::array::from_fn(|_| next());
         let size = std::array::from_fn(|_| usize::try_from(next()).unwrap());
         assert!(
@@ -540,7 +711,9 @@ fn main() {
         );
         let [nx, ny, nz] = size;
         let [ox, oy, oz] = low;
-        assert!(lot[0] >= ox && lot[1] >= oz && lot[2] <= ox + nx as i32 && lot[3] <= oz + nz as i32);
+        assert!(
+            lot[0] >= ox && lot[1] >= oz && lot[2] <= ox + nx as i32 && lot[3] <= oz + nz as i32
+        );
         assert!(base >= oy && base < oy + ny as i32);
         for x in ox..ox + nx as i32 {
             for z in oz..oz + nz as i32 {
@@ -570,7 +743,14 @@ fn main() {
             }
         }
         for _ in 0..next() {
-            let (a, b, c, d, z, k) = (next(), next(), next(), next(), next(), u16::try_from(next()).unwrap());
+            let (a, b, c, d, z, k) = (
+                next(),
+                next(),
+                next(),
+                next(),
+                next(),
+                u16::try_from(next()).unwrap(),
+            );
             assert!(
                 ox <= a
                     && a < b
@@ -595,7 +775,24 @@ fn main() {
                 doorways.insert(r.at(x as usize, y as usize, z as usize));
             }
         }
-        let walls: Vec<_> = (0..next()).map(|_| std::array::from_fn(|_| next() as f32 / 10000.)).collect();
+        let mut supports = Vec::new();
+        for _ in 0..next() {
+            let (x, y, z, k) = (
+                next() - ox,
+                next() - oy,
+                next() - oz,
+                u16::try_from(next()).unwrap(),
+            );
+            if (0..nx as i32).contains(&x)
+                && (0..ny as i32).contains(&y)
+                && (0..nz as i32).contains(&z)
+            {
+                supports.push((r.at(x as usize, y as usize, z as usize), k));
+            }
+        }
+        let walls: Vec<_> = (0..next())
+            .map(|_| std::array::from_fn(|_| next() as f32 / 10000.))
+            .collect();
         for _ in 0..next() {
             let path = format!("{}/{}_{}.bay", args[5], next(), next());
             load(&fs::read(&path).expect(&path), bay::load);
@@ -606,8 +803,114 @@ fn main() {
             assert!((0..=3).contains(&tag), "unknown wall finish");
             tag as u8
         }).collect();
-        let (ground, guessed) = seat(&mut r, &mut owns, lot, base, &mut claimed, &walls, &doorways);
-        fs::write(dir.join(format!("{id}.guessed.json")), format!("{guessed:?}")).unwrap();
+        let (ground, allowed) = seat(&mut r, &mut owns, lot, base, &mut claimed, &doorways);
+        let layer = nx * nz;
+        assert!(matches!(inward, -2 | -1 | 1 | 2) && slab > base && slab <= oy + ny as i32);
+        let can_fill = |i: usize| allowed[i % layer] && !doorways.contains(&i);
+        let original = r.cells.clone();
+        let front = frame::Front::new(&r, inward);
+        front.posts(
+            &mut r,
+            (base - oy) as usize,
+            (slab - oy) as usize,
+            &can_fill,
+        );
+        let mut seen = outside(&r);
+        let party_cells = party(&r, &allowed, &mut seen);
+        let mut reference = Region::new(low, size);
+        reference.cells.copy_from_slice(&r.cells);
+        let mut loose = 0;
+        if mode != "--diagnose" {
+            for (i, &used) in allowed.iter().enumerate() {
+                if used {
+                    owners.insert(
+                        (ox + (i % nx) as i32, oz + (i / nx) as i32),
+                        (id as u32, low),
+                    );
+                }
+            }
+        }
+        if let Some(packs) = &installed {
+            let pack = packs.iter().find(|p| p.id == id as u32).unwrap();
+            let fine = pack.volume_for_step(1).unwrap();
+            assert_eq!(fine.step_dm, 1);
+            r.cells.fill(0);
+            for y in (0..ny).step_by(4) {
+                for z in (0..nz).step_by(4) {
+                    for x in (0..nx).step_by(4) {
+                        let key =
+                            landmarks::pack_brick_key(x as i32 / 4, y as i32 / 4, z as i32 / 4)
+                                .unwrap();
+                        let Ok(n) = fine.bricks.binary_search_by_key(&key, |b| b.key) else {
+                            continue;
+                        };
+                        let b = fine.bricks[n];
+                        for j in y..y + 4 {
+                            for w in z..z + 4 {
+                                let a = r.at(x, j, w);
+                                for u in 0..4 {
+                                    r.cells[a + u] = b.sample(&fine.pool, u, j, w);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            reinforce(&mut r, &seen, &can_fill, &walls, Some(&front));
+            loose = support::loose(&r).iter().filter(|&&l| l).count();
+            if loose > 0 {
+                for b in support::overloads(&r).unwrap_or_default() {
+                    let i = b.holder;
+                    let limit = b.limit(&r);
+                    println!(
+                        "overload {id} {} {} {} load {} limit {limit}",
+                        ox + (i % nx) as i32,
+                        oy + (i / layer) as i32,
+                        oz + (i % layer / nx) as i32,
+                        b.load
+                    );
+                }
+            }
+        }
+        for (i, p) in party_cells {
+            if reference.cells[i] != r.cells[i] {
+                covers.insert(p);
+            }
+        }
+        front.match_finish(&mut reference, &r.cells, &can_fill);
+        let (checked, changed, extra, lost) = check_skin(&reference.cells, &r.cells, &seen);
+        let guessed: Vec<_> = original
+            .iter()
+            .zip(&r.cells)
+            .enumerate()
+            .filter_map(|(i, (a, b))| (a != b && material(*a) != EARTH).then_some(i))
+            .collect();
+        for (i, k) in r.cells.iter_mut().enumerate() {
+            if material(original[i]) == EARTH {
+                *k = 0;
+            }
+        }
+        let solid = r.cells.iter().filter(|&&k| k != 0).count();
+        let skin =
+            format!("skin {id} checked {checked} changed {changed} extra {extra} missing {lost}");
+        if installed.is_some() {
+            println!("{skin}");
+        } else {
+            println!("{skin} loose {loose} repairs {} of {solid}", guessed.len());
+        }
+        if changed + extra + lost + loose != 0 || guessed.len() * 100 >= solid {
+            rejected += 1;
+            continue;
+        }
+        if !mode.is_empty() {
+            continue;
+        }
+        fs::write(
+            dir.join(format!("{id}.guessed.json")),
+            format!("{guessed:?}"),
+        )
+        .unwrap();
         let [a, b, c, d] = lot;
         let mut data = Vec::new();
         for z in b..d {
@@ -619,7 +922,14 @@ fn main() {
         let pack = LandmarkPack {
             id: id as u32,
             flags: landmarks::FLAG_REPLACES_LOT,
-            reach: [0., 0., 0., nx as f32 / 10., ny as f32 / 10., nz as f32 / 10.],
+            reach: [
+                0.,
+                0.,
+                0.,
+                nx as f32 / 10.,
+                ny as f32 / 10.,
+                nz as f32 / 10.,
+            ],
             night: [0.; 12],
             volumes: volumes.into(),
             owns_grid: Some(Grid2D {
@@ -649,13 +959,38 @@ fn main() {
         }
         fs::write(dir.join(format!("{id}.cells")), audit).unwrap();
     }
+    assert_eq!(rejected, 0, "rejected reconstructions");
+    // The neighbour may also have been replaced in this same bundle.
+    // Recheck every relied-upon cover against the actual fine brick.
+    for [x, y, z] in covers {
+        if let Some(&(id, [ox, oy, oz])) = owners.get(&(x, z)) {
+            let p = installed
+                .as_ref()
+                .unwrap_or(&packs)
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap();
+            let v = p.volume_for_step(1).unwrap();
+            assert!(
+                !matches!(material(v.sample_voxel(x - ox, y - oy, z - oz)), 0 | GLASS),
+                "open party wall at {x} {y} {z}"
+            );
+        }
+    }
+    if !mode.is_empty() {
+        return;
+    }
     let words = 1 + packs.iter().map(|p| p.finish.field_words()).sum::<usize>();
     fs::write(dir.join("finish-words"), words.to_string()).unwrap();
     let wire = landmarks::encode_bundle(&packs);
     let decoded = landmarks::decode_any(&wire).unwrap();
     assert_eq!(decoded.len(), packs.len(), "LNDB limit exceeded");
     for (a, b) in packs.iter().zip(decoded) {
-        assert!(a.encode_lnd1() == b.encode_lnd1(), "bundle changed landmark {}", a.id);
+        assert!(
+            a.encode_lnd1() == b.encode_lnd1(),
+            "bundle changed landmark {}",
+            a.id
+        );
     }
     fs::write(dir.join("landmarks.bin"), wire).unwrap();
 }
@@ -708,17 +1043,26 @@ mod tests {
             for y in 25..160 {
                 for z in (if x == 25 { 6 } else { 29 })..32 {
                     let at = r.at(x, y, z);
-                    r.cells[at] = if y < 29 { kind(STEEL, 4) } else { kind(PLASTER, 7) };
+                    r.cells[at] = if y < 29 {
+                        kind(STEEL, 4)
+                    } else {
+                        kind(PLASTER, 7)
+                    };
                 }
             }
         }
         assert!(support::loose(&r).contains(&true));
-        let changes = reinforce(&mut r, &|_| true, &[]);
-        assert!(!changes.is_empty());
+        let seen = outside(&r);
+        let before = r.cells.clone();
+        reinforce(&mut r, &seen, &|_| true, &[], None);
+        assert_ne!(before, r.cells);
         assert!(!support::loose(&r).contains(&true));
         for y in 4..24 {
             for x in 10..40 {
-                assert_eq!(r.cells[r.at(x, y, 30)], if x == 24 { kind(STEEL, 4) } else { glass });
+                assert_eq!(
+                    r.cells[r.at(x, y, 30)],
+                    if x == 24 { kind(STEEL, 4) } else { glass }
+                );
             }
             for x in 42..52 {
                 for z in 30..36 {
@@ -746,14 +1090,17 @@ mod tests {
         // If the gap is part of a doorway the tie must stay out of it.
         fasten(&mut r, &loose, &|i| i != trim + 1, &walls, &mut Vec::new());
         assert_eq!(r.cells[trim + 1], 0);
-        let changes = reinforce(&mut r, &|_| true, &walls);
-        assert_eq!(changes, [trim + 1]);
-        assert_eq!(r.cells[trim + 1], kind(STEEL, 9));
+        // There is no legal tie. Its side would show from outside.
+        let seen = outside(&r);
+        let before = r.cells.clone();
+        reinforce(&mut r, &seen, &|_| true, &walls, None);
+        assert_eq!(before, r.cells);
+        assert!(support::loose(&r)[trim]);
+        assert_eq!(r.cells[trim + 1], 0);
         assert_eq!(r.cells[trim], kind(PLASTER, 9));
     }
 
     #[test]
-    #[should_panic(expected = "nothing holds up")]
     fn floating_wall_is_refused() {
         let mut r = Region::new([0; 3], [32; 3]);
         r.cells[..1024].fill(EARTH.into());
@@ -761,7 +1108,45 @@ mod tests {
             let start = r.at(5, y, 10);
             r.cells[start..start + 20].fill(kind(PLASTER, 4));
         }
-        reinforce(&mut r, &|_| true, &[[10., 0., 10., 32., 0., 32.]]);
+        let seen = outside(&r);
+        reinforce(
+            &mut r,
+            &seen,
+            &|_| true,
+            &[[10., 0., 10., 32., 0., 32.]],
+            None,
+        );
+        assert!(support::loose(&r).contains(&true));
+    }
+
+    #[test]
+    fn reads_full_material_on_the_face_and_in_the_first_room() {
+        let mut r = Region::new([0; 3], [24; 3]);
+        for x in 2..22 {
+            for z in 2..22 {
+                for y in 2..22 {
+                    if x < 5 || x > 18 || z < 5 || z > 18 || y < 5 || y > 18 {
+                        let i = r.at(x, y, z);
+                        r.cells[i] = kind(PLASTER, 7);
+                    }
+                }
+            }
+        }
+        for x in 2..5 {
+            let i = r.at(x, 10, 10);
+            r.cells[i] = kind(GLASS, 242);
+        }
+        let seen = outside(&r);
+        let mut after = r.cells.clone();
+        after[r.at(8, 10, 3)] = kind(STEEL, 7); // buried
+        let (n, a, b, c) = check_skin(&r.cells, &after, &seen);
+        assert_eq!((a, b, c), (0, 0, 0));
+        after[r.at(8, 10, 2)] = kind(STEEL, 7); // side
+        after[r.at(2, 10, 11)] = kind(STEEL, 7); // jamb
+        after[r.at(19, 10, 10)] = kind(PLASTER, 8); // tint through glass
+        after[r.at(5, 10, 10)] = kind(STEEL, 7); // extra behind glass
+        after[r.at(2, 10, 10)] = 0;
+        assert_eq!(check_skin(&r.cells, &after, &seen), (n, 3, 1, 1));
     }
 
     fn sample() -> (Region, LandmarkPack) {

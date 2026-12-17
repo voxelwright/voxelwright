@@ -125,6 +125,13 @@ def door(mark, f, ys, put, colour, why, brace=None, wall_top=None, doorways=None
     put(cells_of((along >= m0) & (along < m1) & (d >= 0) & (d < REACH)), range(y0, top), 0, why)      # nothing proud of the wall stands in the way
     leaf = q & (d >= -deep - sheet) & (d < -deep)
     put(cells_of(q & (d < -deep - sheet)), range(y0, head), 0, why)
+    if brace:
+        # The vestibule carries the inner ends of the splayed sides.
+        for side in [(along >= a0 - .3) & (along < a0), (along >= a1) & (along < a1 + .3)]:
+            brace(cells_of(side & (d < -deep - .4) & (d >= -deep - 2)), range(y0 - 6, wall_top))
+        brace(cells_of(inside & (d >= -deep - sheet)), range(y0 - 6, y0 - 1))
+        outside = back & (d >= -deep - .35) & (d < -.2) & ((along < lo) | (along >= hi))
+        brace(cells_of(outside & (along >= lo - .45) & (along < hi + .45)), range(y0 - 6, top + 1))
     if doorways is not None:
         # Reserve the path on both sides of the leaf, including the threshold.
         path = (along >= a0) & (along < a1) & (d < REACH)
@@ -174,7 +181,7 @@ def door(mark, f, ys, put, colour, why, brace=None, wall_top=None, doorways=None
                     put(where[abs(h - s) <= max(.05, abs(h - s).min() + 1e-6)].tolist(), [lift, lift + 1], colour[mark.get('metal', 'handle')], why)
 
 
-def build(spec, *, framed=False, doorways=None):
+def build(spec, *, framed=False, doorways=None, supports=None):
     """Cells, their kinds, and the source of each."""
     colour = {k: v[0] | v[1] << 8 for k, v in spec['colours'].items()}
     world, source = {}, {}
@@ -187,7 +194,7 @@ def build(spec, *, framed=False, doorways=None):
 
     # A window clears two metres back and can cross another face's frame
     # at a bay. Fit its backing last. A later door or cut still wins.
-    backing = set()
+    backing, clear = set(), set()
 
     def brace(columns, ys):
         for x, z in columns:
@@ -235,18 +242,25 @@ def build(spec, *, framed=False, doorways=None):
         elif kind == 'window':
             deep, sheet = mark.get('deep', .1), f.sheet
             put(pick(-2, REACH), ys, 0, why)
+            if framed:
+                for x, z in pick(-deep, REACH):
+                    clear.update((x, y, z) for y in ys)
             put(pick(-deep - sheet, -deep), ys, colour[mark.get('glass', 'glass')], why)
             if mark.get('behind'):
                 put(pick(-deep - .2 - sheet, -deep - .2), ys, colour[mark['behind']], why)
             bars = [a0 + (a1 - a0) * v for v in mark.get('mullions', [])]
             if framed and ys:
-                # Posts behind the jambs and mullions meet a beam behind the top rail.
-                back = on & (f.d < -deep - sheet) & (f.d >= -deep - sheet - .16)
-                posts = (along < a0 + .15) | (along >= a1 - .15)
+                # Match the width of the sash exactly. The old, wider posts
+                # projected into the clear pane on each side of a mullion.
+                back = on & (f.d < -deep - sheet) & (f.d >= -deep - .2)
+                posts = (along < a0 + .1) | (along >= a1 - .1)
                 for bar in bars:
-                    posts |= abs(along - bar) < .08
-                brace(f.xz[back & posts].tolist(), ys)
-                brace(f.xz[back & ~posts].tolist(), [ys[-1]])
+                    posts |= abs(along - bar) <= .05
+                if mark.get('sash'):
+                    brace(f.xz[back & posts].tolist(), ys)
+                    brace(f.xz[back].tolist(), [ys[-1], ys[0]])
+                if mark.get('behind') and mark['mass'] == 0:
+                    brace(f.xz[on & (f.d < -deep - .2 - sheet) & (f.d > -.58)].tolist(), ys)
             if mark.get('sash'):
                 frame = pick(-deep - sheet, -deep)
                 a_of = dict(zip(map(tuple, f.xz.tolist()), along.tolist()))
@@ -262,9 +276,15 @@ def build(spec, *, framed=False, doorways=None):
             raise ValueError(f'unknown mark {kind}')
     for x, z, bottom, top in doorways or ():
         backing.difference_update((x, y, z) for y in range(bottom, top))
-    for cell in backing:
-        if not world.get(cell):
-            world[cell] = 12 | 7 << 8
+    base = min(int(cells.index(m['y'][0])) for m in spec['masses'])
+    for cell in sorted(backing - clear):
+        if not world.get(cell) and cell[1] >= base:
+            if supports is not None:
+                # Let the baker fit this only if nothing sees it, after
+                # applying the openings, side walls and party-wall trim.
+                supports.append([*cell, colour['wall']])
+                continue
+            world[cell] = colour['wall']
             source[cell] = SOURCES['guessed']
     c = np.array(list(world), np.int32)
     return c, np.array(list(world.values()), np.int32), np.array(list(source.values()), np.uint8)
