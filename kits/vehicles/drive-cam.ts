@@ -121,6 +121,8 @@ const SMOKE_IN = 12, SMOKE_IN_CALM = 7, SMOKE_OUT = 3
 /** How fast the eye comes in for what will be in its way, and goes out again, as a critically damped spring's rate
  * (1/s): in, 95 % within `AHEAD`; out, over about a second and a half. From rest, so neither starts with a jolt (#1924). */
 const ROOM_IN = 14.4, ROOM_OUT = 3
+/** The same where the car has come through something, and the whole way in is to go: no step of it over half a metre. */
+const PASS_IN = 9
 /** How fast the eye glides over a change of the height it looks back to the car from (1/s, critically damped). */
 const HEAD_GLIDE = 12
 /** Cinema shot kinds cycled dynamically. */
@@ -164,6 +166,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let headAt = 1, headLeft = 0, headVel = 0
   /** Whether that point stands in something, so that nothing can be told from there. */
   let hemmed = false
+  /** Coming in after that, for what stands between now: over some frames, the eye being in the clear where it is. */
+  let comingIn = false
   // Smooth mode-switch blended parameters (metres & radians).
   let blendReady = false
   let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0
@@ -215,6 +219,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const cell = 1 / Math.hypot(ox, oy, oz)
       while (room > 0 && !spotClear(head[0] + ox * room, head[1] + oy * room, head[2] + oz * room)) room = Math.max(0, room - cell)
       roomVel = 0
+      comingIn = true
       return room
     }
     probeOff[0] = ox; probeOff[1] = oy + 2.5; probeOff[2] = oz
@@ -254,11 +259,16 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // (A head inside something, under a low lintel or a rising road, has no view back to judge.)
       if (!deps.stands(probeHead[0], probeHead[1], probeHead[2])) ahead = clearWay(deps.stands, probeHead, off)
     }
-    const to = Math.min(hardFree, outerFree, ahead), w = to < room ? ROOM_IN : ROOM_OUT
+    const to = Math.min(hardFree, outerFree, ahead), w = to < room ? (comingIn ? PASS_IN : ROOM_IN) : ROOM_OUT
     const gap = room - to, push = roomVel + w * gap, decay = Math.exp(-w * dt)
     room = to + (gap + push * dt) * decay
     roomVel = (roomVel - w * push * dt) * decay
-    if (room > hardFree) { room = hardFree; roomVel = Math.min(roomVel, 0) }
+    if (room <= hardFree + 0.02) comingIn = false
+    if (comingIn) {
+      const cell = 1 / Math.hypot(ox, oy, oz)
+      while (room > hardFree && !spotClear(head[0] + ox * room, head[1] + oy * room, head[2] + oz * room)) room -= cell
+    }
+    if (room > hardFree && !comingIn) { room = hardFree; roomVel = Math.min(roomVel, 0) }
     room = clamp(room, 0, 1)
     return room
   }
@@ -422,7 +432,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0
-      room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false
+      room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false
       lookBackBlend = 0
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
@@ -435,7 +445,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitYaw = orbitOffset
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
-      room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false
+      room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false
       camSideOff = 0; drift = 0; slideYaw = 0
       camDriftBlur = 0
       prevFinalYaw = null
@@ -445,6 +455,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (mode === 'cinema') startCinema(false)
     },
     handOver(from) {
+      // Only to an eye behind the car. A mounted one and a cinema shot are cut to: a glide to the bonnet went through the
+      // car, and a shot left the glide's old place waiting for the next look back, 50 m off (#1924 review).
+      if (mode !== 'close' && mode !== 'far') return
       exitFromPos = [from.x * M, from.y * M, from.z * M]
       exitFromYaw = from.yaw
       exitFromPitch = from.pitch
@@ -457,7 +470,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
-      shakeM = 0; room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false
+      shakeM = 0; room = 1; roomVel = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -917,7 +930,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         exitTransition = 0
       }
 
-      if (curMountMix < 0.99 && !hemmed) {
+      if (curMountMix < 0.99 && !hemmed && !comingIn) {
         const segX = finalPos[0] - headPos[0], segY = finalPos[1] - headPos[1], segZ = finalPos[2] - headPos[2]
         const blendClear = clearWay(deps.stands, headPos, [segX, segY, segZ])
         if (blendClear < 1) {

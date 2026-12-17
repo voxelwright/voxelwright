@@ -29,7 +29,7 @@ import {
 } from '../../engine/page/husk-car.ts'
 import { createHuskStreet } from '../../engine/page/husk-street.ts'
 import { createModelsRender, turnOf } from '../open-world/street/models-render.ts'
-import { CAR_DRAWN } from '../open-world/street/types.ts'
+import { CAR_DRAWN, nearEnough } from '../open-world/street/types.ts'
 import { VF_GROUND_KNOWN, VF_HAS_GROUND, VehicleTable } from '../open-world/street/vehicles.ts'
 import { VERTEX_FLOATS } from '../../engine/page/husk-view.ts'
 
@@ -416,6 +416,7 @@ for (const variant of ['phone', 'desktop']) {
   assert.ok(modelsRender.meshWheels().length > 0, `${variant} boot frame 0: motorized LOD2 fleet cars keep 3D wheels`)
 
   // Phase A2 (#1924): a car keeping pace with the player at the drawing distance stays drawn: it blinked in and out of view.
+  // (By this process's distances, a desk's, in both passes: a phone's are judged by `nearEnough` below.)
   {
     const c = traffic.find((x) => x.model.id === 'saloon'), line = CAR_DRAWN
     const at = (d) => { modelsRender.show(c, viewAt(c.x - d), 0.1); return modelsRender.drawn.has(c) }
@@ -610,3 +611,10 @@ for (const variant of ['phone', 'desktop']) {
   setBudgetTier('desktop')
   ok('phone: all nine nearby models use their own exterior alongside awake cars')
 }
+
+// #1924: the draw line holds on to a drawn car at a phone's distances too (types.ts: 1400 cells, and 1500 for traffic).
+for (const line of [1400, 1500]) {
+  assert.deepEqual([line - 1, line, line * 1.09].map((d) => nearEnough(d, line, false)), [true, false, false])
+  assert.deepEqual([line - 1, line, line * 1.09, line * 1.11].map((d) => nearEnough(d, line, true)), [true, true, true, false])
+}
+ok('a drawn car is kept to a tenth past the line, at a phone\'s distances')

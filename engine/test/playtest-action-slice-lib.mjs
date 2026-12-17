@@ -138,7 +138,9 @@ function restingRows(rows) {
     const r = rows[i]
     if (r.carId > 0 || r.waitingS > BOUNDS.moverSilentS) ends = false
     else if (r.bodies === 0) ends = true
-    // (The last body comes to rest part way through a tick: that answer holds only the steps until then.)
+    // (The last body comes to rest part way through a tick: that answer holds only the steps until then. A tick of two
+    // frames at the most: a long one mostly lost is time lost.)
+    if (r.bodies !== 0 && r.steppedS !== 0 && r.askedS - r.steppedS > 1 / 30 + 1e-3) ends = false
     resting[i] = ends
     if (r.bodies !== 0 && r.steppedS !== 0) ends = false
   }
@@ -219,12 +221,14 @@ function snapCheck(rows, marks, contacts) {
 }
 
 /** The second difference of a place over three rows: how far (m) it is from where its last velocity put it. */
-const jerkOf = (p, a, b, dt, was, at) => Math.hypot(...['X', 'Y', 'Z'].map((k) => at(b, k) - at(a, k) - ((at(a, k) - at(p, k)) / was) * dt))
+const jerkBy = (p, a, b, dt, was, at) => ['X', 'Y', 'Z'].map((k) => at(b, k) - at(a, k) - ((at(a, k) - at(p, k)) / was) * dt)
+const jerkOf = (...args) => Math.hypot(...jerkBy(...args))
 
 /**
  * At the wheel the eye is judged against the car it follows: the car's own jerks are `pose-snap`'s and `sim-rate`'s to
- * tell, and are only counted here. What the drive camera says it did on purpose is taken off: its shake, whole, and its
- * coming in for what stands behind the car, up to `roomM` a frame.
+ * tell, and are only counted here; but `pose-snap` does not judge a car that all but stands, so there the solver must
+ * have moved it. What the drive camera says it did on purpose is taken off: its shake, whole, and its coming in for what
+ * stands behind the car, up to `roomM` a frame and only along the way between the eye and the car.
  */
 const told = (values) => ({ n: values.length, worstM: values.length ? round(Math.max(...values)) : 0 })
 
@@ -248,14 +252,24 @@ function eyeCheck(rows, marks, contacts) {
     const off = driving ? jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`]) : inWorld
     if (near(contacts, b.now, 50, EYE_CONTACT_MS) || marked(marks, b.now) || b.now - keysAt <= KEY_MS || b.now - rideAt <= EYE_CONTACT_MS) continue
     if (b.covered || a.covered) continue
-    if (off <= BOUNDS.jerkM) { withCar.push(inWorld); continue }
+    if (off <= BOUNDS.jerkM) {
+      const slow = b.kmh < 3.6 && finite(p.solverX, p.solverY, p.solverZ, a.solverX, a.solverY, a.solverZ, b.solverX, b.solverY, b.solverZ)
+      const unasked = slow ? jerkOf(p, a, b, dt, was, (r, k) => r[`drawn${k}`] - r[`solver${k}`]) : 0
+      if (unasked <= BOUNDS.jerkM) { withCar.push(inWorld); continue }
+      jerks.push({ at: b.now, m: round(inWorld), phase: b.phase, riding: true, indoors: b.indoors === 1, withCar: true })
+      continue
+    }
     if (driving && finite(p.shake, a.shake, b.shake, p.room, a.room, b.room)) {
       // (Each of the three eyes may be out by its own frame's shake.)
       const shake = b.shake + a.shake * (1 + dt / was) + p.shake * (dt / was)
       if (off <= BOUNDS.jerkM + shake) { shaken.push(off); continue }
       const reach = Math.hypot(b.eyeX - b.drawnX, b.eyeY - b.drawnY, b.eyeZ - b.drawnZ) / Math.max(b.room, 0.1)
       const room = Math.abs(b.room - a.room - ((a.room - p.room) / was) * dt) * reach
-      if (off <= BOUNDS.jerkM + shake + Math.min(room, BOUNDS.roomM)) { cleared.push(off); continue }
+      const by = jerkBy(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`])
+      const way = ['X', 'Y', 'Z'].map((k) => a[`eye${k}`] - a[`drawn${k}`]), far = Math.hypot(...way) || 1
+      const along = Math.abs(by.reduce((sum, v, k) => sum + (v * way[k]) / far, 0)), aside = Math.sqrt(Math.max(0, off * off - along * along))
+      // (It comes in towards a point over the roof, not the car's middle: up to 20 degrees off this way.)
+      if (along <= Math.min(room + BOUNDS.jerkM, BOUNDS.roomM) + shake && aside <= BOUNDS.jerkM + shake + along * 0.36) { cleared.push(off); continue }
     }
     jerks.push({ at: b.now, m: round(off), phase: b.phase, riding: b.carId > 0, indoors: b.indoors === 1 })
   }
@@ -299,10 +313,11 @@ function bodyCheck(events, marks) {
   }
   const flickers = [], atEdge = []
   for (const [id, seen] of bodies) {
+    const [channel, key] = id.split(':').map(Number)
     for (let n = 2; n < seen.length; n++) {
       const [a, b, c] = [seen[n - 2], seen[n - 1], seen[n]]
-      if (c.value !== a.value || c.now - b.now >= BOUNDS.toggleS * 1000 || marked(marks, b.now, true) || marked(marks, c.now, true)) continue
-      const [channel, key] = id.split(':').map(Number)
+      // (Gone from the picture itself and back is a flicker whatever it comes back as.)
+      if ((c.value !== a.value && !(channel === 0 && b.value === -2)) || c.now - b.now >= BOUNDS.toggleS * 1000 || marked(marks, b.now, true) || marked(marks, c.now, true)) continue
       const toggle = { at: b.now, key, channel: channel === 0 ? 'level' : 'look', from: a.value, to: b.value, ms: round(c.now - b.now, 1) }
       // A car that leaves over the screen's edge and comes back, or peeps in and leaves, is the edge: told apart, not
       // failed. One gone from the picture itself (-2) is a flicker either way round.

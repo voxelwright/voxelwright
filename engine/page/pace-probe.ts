@@ -691,7 +691,8 @@ export const paceProbe = {
 // `gpuDoneAt` when the page was told (a page cannot see the display; this is as near as it gets). `shownSpeed` is the
 // number on the driving dial itself, `shownMph` its unit.
 // `shake` is how far the drive camera's shake can have moved the eye (metres) and `room` how much of its way back it has
-// (0..1, for what stands behind the car); `covered` is 1 while the screen is covered to move the player (recovery.ts).
+// (0..1, for what stands behind the car); `covered` is 1 while the
+// screen is black to move the player (recovery.ts), not while it fades.
 // Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (no longer drawn: -2 when where it
 // last was is in the picture that lacks it, -1 when that is off the screen or at its edge), 1 a living thing's look (-1: gone).
 
@@ -729,7 +730,7 @@ let motionTickWall = NaN, motionTickNow = NaN, motionTickSentAt = 0, motionOwed 
 let motionStruckSeen: unknown = null
 let motionSubmits = 0, motionGpuDone = NaN, motionGpuDoneAt = NaN, motionRun = 0
 /** Each body's last state by `key * 2 + channel`, and the plan it was last seen in. */
-const motionBodies = new Map<number, { value: number; seen: number; at: readonly number[] | null }>()
+const motionBodies = new Map<number, { value: number; seen: number; x: number; y: number; z: number }>()
 /** A place this far out from the picture's middle (1: its edge) or nearer is in the picture; past it, a car may be leaving. */
 const MOTION_IN_PICTURE = 0.95
 let motionPlan = 0
@@ -874,28 +875,28 @@ function motionEvent(now: number, key: number, channel: number, value: number): 
 export function motionBodiesBegin(): void { motionPlan++ }
 
 /** One body's drawn state on one channel: recorded when it differs from the last. `at`: where it is (cells). */
-export function motionBody(now: number, key: number, channel: number, value: number, at: readonly number[] | null = null): void {
+export function motionBody(now: number, key: number, channel: number, value: number, x = NaN, y = NaN, z = NaN): void {
   if (!motionRows) return
   const id = key * 2 + channel
   const had = motionBodies.get(id)
   if (!had) {
-    motionBodies.set(id, { value, seen: motionPlan, at })
+    motionBodies.set(id, { value, seen: motionPlan, x, y, z })
     motionEvent(now, key, channel, value)
     return
   }
   had.seen = motionPlan
-  had.at = at
+  had.x = x; had.y = y; had.z = z
   if (had.value === value) return
   had.value = value
   motionEvent(now, key, channel, value)
 }
 
 /** Whatever was drawn on `channel` and was not named since `motionBodiesBegin` is no longer drawn: -2 where `inPicture` says its last place is in this frame's picture. */
-export function motionBodiesEnd(now: number, channel: number, inPicture?: (at: readonly number[]) => boolean): void {
+export function motionBodiesEnd(now: number, channel: number, inPicture?: (x: number, y: number, z: number) => boolean): void {
   if (!motionRows) return
   for (const [id, b] of motionBodies) {
     if (((id % 2) + 2) % 2 !== channel || b.seen === motionPlan || b.value < 0) continue
-    b.value = b.at && inPicture?.(b.at) ? -2 : -1
+    b.value = inPicture?.(b.x, b.y, b.z) ? -2 : -1
     motionEvent(now, (id - channel) / 2, channel, b.value)
   }
 }
@@ -976,6 +977,11 @@ export interface MotionSample<T extends { id: number; lookHeld?: boolean; state?
 
 const motionEngineBodies = (): number => (globalThis as unknown as { engine?: { bodies?: number } }).engine?.bodies ?? NaN
 
+/** Whether the cover over a move of the player hides the picture yet: it fades in over 140 ms, and all of that is seen. */
+function fullyCovered(cover: unknown): boolean {
+  return !!cover && Number(getComputedStyle(cover as Element).opacity) > 0.95
+}
+
 /** Reads the car, the keys and every body's drawn state, and writes the frame's row. Allocates: call only while on. */
 export function motionSample<T extends { id: number; lookHeld?: boolean; state?: { touches: number } }>(f: MotionSample<T>): void {
   if (!motionRows) return
@@ -1002,14 +1008,14 @@ export function motionSample<T extends { id: number; lookHeld?: boolean; state?:
   motionFrame({
     now: f.now, simDt: f.simDt, drawDt: f.drawDt, worldRate: f.worldRate, paused: f.paused, bodies: motionEngineBodies(),
     eye: f.eye, yaw: Math.atan2(f.forward[0], -f.forward[2]), pitch: Math.asin(Math.max(-1, Math.min(1, f.forward[1]))), tanHalf: f.tanHalf, keys, taaReset: f.taaReset, cutBits: f.cutBits, indoors: f.indoors,
-    covered: !!page?.querySelector('#recovery-fade.covered'),
+    covered: fullyCovered(page?.querySelector('#recovery-fade.covered')),
     car, struck: alive?.struck ?? null,
   })
   if (f.husk) {
     motionBodiesBegin()
-    for (const [key, level, , x, y, z] of f.husk.stats().levels) motionBody(f.now, key, MOTION_BODY_LOD, level, [x, y, z])
-    motionBodiesEnd(f.now, MOTION_BODY_LOD, (at) => {
-      const x = at[0] - f.eye[0], y = at[1] - f.eye[1], z = at[2] - f.eye[2]
+    for (const [key, level, , x, y, z] of f.husk.stats().levels) motionBody(f.now, key, MOTION_BODY_LOD, level, x, y, z)
+    motionBodiesEnd(f.now, MOTION_BODY_LOD, (atX, atY, atZ) => {
+      const x = atX - f.eye[0], y = atY - f.eye[1], z = atZ - f.eye[2]
       const ahead = (x * f.forward[0] + y * f.forward[1] + z * f.forward[2]) * f.tanHalf * MOTION_IN_PICTURE
       return ahead > 0 && Math.abs(x * f.right[0] + y * f.right[1] + z * f.right[2]) < ahead * f.aspect && Math.abs(x * f.up[0] + y * f.up[1] + z * f.up[2]) < ahead
     })

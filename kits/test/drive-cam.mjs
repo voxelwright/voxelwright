@@ -302,6 +302,16 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
   }
 }
 
+// ... and when the car comes out of it first, so that it stands between them, the eye comes in over some frames.
+{
+  for (const fps of [30, 60]) {
+    let frame = 0
+    const between = (x, y, z) => frame < fps * 1.5 && y < 60 && z >= 860 && z <= 870
+    const r = driveAt({ stands: between, speed: 100, end: 700, fps, seconds: 3, each: () => frame++ })
+    check(r.worst < 0.5 && r.inside === 0, `out of it, with it still standing between, at ${fps} fps the eye comes in with no step over half a metre (${r.worst.toFixed(3)} m) and is never in it`)
+  }
+}
+
 // 7c2c. #1924: with a wall close behind, a beam that takes the view from over the roof moves the eye down to another, not in a
 // step: what it looks back from dropped 0.6 m in a frame, and the eye with it.
 {
@@ -317,6 +327,22 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
     for (let i = fps; i < eyes.length; i++) worst = Math.max(worst, Math.abs(eyes[i] - 2 * eyes[i - 1] + eyes[i - 2]))
     check(high - low > 0.2 && worst < 0.1, `a beam over the roof at ${fps} fps brings the eye down ${(high - low).toFixed(2)} m and lets it up again with no jerk (${worst.toFixed(3)} m a frame at the most)`)
   }
+}
+
+// 7c2d. #1924: getting in hands the eye over to a view behind the car only. To a mounted view it went through the car, and a
+// cinema shot kept the place it was handed for the next look back, which drew the eye 50 m from the car.
+for (const mode of ['cinema', 'hood', 'bumper']) {
+  const { cam, pose } = makeHarness()
+  cam.setMode(mode)
+  cam.sync(0, 0, true)
+  cam.handOver({ x: 101.5, y: 3, z: 106.2, yaw: 0, pitch: -0.1 })
+  let z = 1000, far = 0
+  for (let i = 0; i < 330; i++) {
+    z -= 2
+    cam.frame(baseCtx({ at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -120], fwdSpeed: 120, horizSpeed: 120, lookBack: i >= 300 }))
+    if (mode !== 'cinema' || i >= 300) far = Math.max(far, Math.hypot(pose.x - 100, pose.z - z / 10))
+  }
+  check(far < (mode === 'cinema' ? 12 : 3), `handed over in ${mode} view, the eye is never far from its car (${far.toFixed(2)} m at the most)`)
 }
 
 // 7c3. #1924: a drift's end, and falling below the speed that looks into a slide, turn the view smoothly. Each changed how

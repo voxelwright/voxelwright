@@ -315,6 +315,30 @@ test('a tick the watchdog\'s clock is restarted on is still the same tick', () =
   assert.equal(col(4, 'askedS'), 0.1)
 })
 
+test('what an excuse is given for is all it excuses', () => {
+  // The car and the eye jump a metre together while the solver stands still: slower than `pose-snap` judges.
+  const still = (jumps) => (r, i) => {
+    if (i < 300) return
+    Object.assign(r, { drawnX: 75, eyeX: 69, solverX: 75, kmh: 0, shownSpeed: 0 })
+    if (i >= 400) { r.drawnY += 1; r.eyeY += 1; if (jumps) r.solverY += 1 }
+  }
+  const carried = of(run(trace({ edit: still(false) })), 'eye-jerk')
+  assert.deepEqual([carried.status, carried.worst?.withCar], ['fail', true])
+  const moved = (edit) => of(run(trace({ edit })), 'eye-jerk')
+  assert.equal(moved(still(true)).excused.carJerkedWithEye.n > 0, true)
+  // Clearance brings the eye in towards the car, at most half a metre: not aside, and not further.
+  const step = (x, z, room) => (r, i) => { if (i >= 300) { r.eyeX += x; r.eyeZ += z; r.room = room } }
+  assert.equal(moved(step(0.4, 0, 0.92)).status, 'pass', JSON.stringify(moved(step(0.4, 0, 0.92))))
+  assert.equal(moved(step(0, 0.4, 0.92)).status, 'fail')
+  assert.equal(moved(step(0.56, 0, 0.9)).status, 'fail')
+  // A car gone from the picture and back is a flicker whatever it comes back as.
+  const seen = (...values) => of(run(trace({ events: values.map((v, i) => [3000 + i * 20, -9, MOTION_BODY_LOD, v]) })), 'body-flicker').status
+  assert.deepEqual([seen(0, -2, 1), seen(0, -2, 0), seen(0, -1, 1), seen(0, 1)], ['fail', 'fail', 'pass', 'pass'])
+  // A long tick mostly lost is slow motion, though all comes to rest with the next.
+  const lost = trace({ edit: (r, i) => { r.carId = 0; if (i === 300) { r.askedS = 0.1; r.steppedS = 0.025 } if (i > 300) { r.bodies = 0; r.steppedS = 0 } } })
+  assert.equal(of(run(lost), 'sim-rate').status, 'fail')
+})
+
 test('missing data is never a pass', () => {
   const blind = analyze({ dump: trace({ events: [], edit: (r) => { for (const c of MOTION_COLUMNS) if (c !== 'now') r[c] = null } }) })
   assert.equal(blind.verdict, 'INCOMPLETE')
