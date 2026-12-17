@@ -1954,7 +1954,14 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         let t = p.trunks[i as usize];
         // A trunk can cross a block boundary into a gap in the survey.
         let palm = t[3] & TRUNK_PALM != 0;
-        let reach = if palm { palm_reach(t, p.ground(t[0], t[1])) + 5 } else { (t[3] & 255) + 1 };
+        // A recorded crown reaches past the canopy raster, so the blocks it covers must know its height.
+        let reach = if palm {
+            palm_reach(t, p.ground(t[0], t[1])) + 5
+        } else if vegetation::recorded(t[3]) {
+            vegetation::radius(t, (t[2] - p.ground(t[0], t[1])).max(28) as f32).ceil() as i32 + 2
+        } else {
+            (t[3] & 255) + 1
+        };
         let clamp = |v: i32, origin: i32| ((v - origin) >> BLOCK).clamp(0, p.bw - 1);
         let top_cap = (t[2] + if palm { 18 } else { 0 }).clamp(-32767, 32767) as i16;
         for bz in clamp(t[1] - reach, p.gz0)..=clamp(t[1] + reach, p.gz0) {

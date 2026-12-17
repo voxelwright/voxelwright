@@ -1039,6 +1039,16 @@ impl Pack {
         let survey = (class & CANOPY != 0).then(|| self.top(x, z)).flatten();
         let t = survey.unwrap_or(g);
         if t < g + 28 {
+            // A recorded tree keeps its own crown beyond the canopy raster, which caught only a strip of many
+            // crowns (1.5 m of a 9 m one on Valencia) and drew a slab beside a bare trunk (#1867).
+            if let Some((_, tr)) = best_broad.filter(|&(_, tr)| vegetation::recorded(tr[3])) {
+                let base = self.ground(tr[0], tr[1]);
+                if tr[2] >= base + 28 && !self.in_building(x, z, 0.0) {
+                    if let Some(crown) = vegetation::crown(tr, base, x, z, g, tr[2], on_road, size, tint) {
+                        return Some(crown);
+                    }
+                }
+            }
             // On the road side of the kerb only a recorded tree's stem stands (`vegetation::crown`).
             if let Some((d2, tr)) = best_broad.filter(|&(_, tr)| !on_road || vegetation::recorded(tr[3])) {
                 let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);

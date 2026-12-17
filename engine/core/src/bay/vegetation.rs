@@ -30,6 +30,20 @@ pub(super) fn recorded(flags: i32) -> bool {
     flags & (TRUNK_SPECIES_KNOWN | TRUNK_PLANTED) == TRUNK_SPECIES_KNOWN
 }
 
+/// How far a crown reaches from its trunk, in cells, for a tree `height` cells tall. A recorded tree's measured
+/// radius is read off the same canopy strip that clips it, so it is not taken narrower than its height says.
+pub(super) fn radius(tr: [i32; 4], height: f32) -> f32 {
+    let measured = ((tr[3] >> 8) & 255) as f32;
+    let r = if measured <= 0.0 {
+        (height * 0.40).max(14.0)
+    } else if recorded(tr[3]) {
+        measured.max(height * 0.28)
+    } else {
+        measured
+    };
+    r.min(REACH as f32)
+}
+
 pub(super) fn crown(
     tr: [i32; 4],
     base: i32,
@@ -45,13 +59,7 @@ pub(super) fn crown(
     let dz = (z - tr[1]) as f32;
     let far2 = dx * dx + dz * dz;
     let height = (tr[2] - base).max(28) as f32;
-    let measured = (tr[3] >> 8) & 255;
-    let radius = if measured > 0 {
-        measured as f32
-    } else {
-        (height * 0.40).max(14.0)
-    }
-    .min(REACH as f32);
+    let radius = radius(tr, height);
     if far2 > (radius + 2.0).powi(2) {
         return None;
     }

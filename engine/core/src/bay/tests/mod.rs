@@ -4786,6 +4786,22 @@ fn only_a_record_makes_a_palm() {
 }
 
 #[test]
+fn a_recorded_tree_keeps_its_crown_where_the_survey_saw_a_strip_of_it() {
+    let g = 100i32;
+    // The test pack marks canopy on 2.5 m square round each trunk; both are 12 m trees.
+    let recorded = [102, 202, g + 120, 2 | TRUNK_SPECIES_KNOWN];
+    let untagged = [302, 202, g + 120, 2];
+    let pack = read(&palm_test_pack(&[recorded, untagged], 0)).expect("valid pack");
+    let packs = [pack];
+    let leaves = |x: i32| {
+        let col = column(&packs, x, 202, 1);
+        (g + 30..=g + 120).any(|y| material(kind_at(&col, x, y, 202, 1)) == LEAVES)
+    };
+    assert!(leaves(102 + 26), "a recorded tree's crown reaches past the canopy samples");
+    assert!(!leaves(302 + 26), "an untagged one stays inside them");
+}
+
+#[test]
 fn a_recorded_tree_on_the_kerb_line_stands_on_the_pavement() {
     let g = 100i32;
     let kind = TRUNK_SPECIES_KNOWN | (20 << 8);
