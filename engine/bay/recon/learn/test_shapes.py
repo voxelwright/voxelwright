@@ -67,9 +67,7 @@ class Shapes(unittest.TestCase):
     def test_a_bar_that_wins_every_other_cell_is_whole_when_the_chances_are_told(self):
         s = wall()
         a = {k: s[k].copy() for k in ('kind', 'out', 'colour')}
-        a['colour'][15, 8:18] = a['colour'][10, 12]
-        a['out'][15, 8:18] = -2
-        a['kind'][15, 8:18:2] = GLASS
+        a['kind'][15, 8:18:2] = GLASS          # its colour and depth are the bar's all along
         chance = np.eye(len(KINDS), dtype=np.float16)[a['kind']]
         cheap = {**shapes.COST, 'shape': 4.}
         self.assertEqual(parts(shapes.shapes(a, cheap), s)['joined'], 1)
