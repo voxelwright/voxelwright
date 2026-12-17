@@ -21,6 +21,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import answer_cells as ac  # noqa: E402
+import blades  # noqa: E402
 import cells  # noqa: E402
 import more_masks  # noqa: E402
 import placements  # noqa: E402
@@ -97,6 +98,22 @@ def likeness(record, picture, wall, sheet, hide, view):
     return float(cv2.matchTemplate(a, b[edge:-edge, edge:-edge], cv2.TM_CCOEFF_NORMED).max())
 
 
+def likeness_square(record, picture, wall, sheet, hide, view):
+    """likeness() of a face square to the wall: the view laid on that plane."""
+    face, at, side = record['face'], record['blade']['at'], record['blade']['side']
+    f = int(sheet['turn'][min(int(at), len(sheet['turn']) - 1)])
+    x, y, z = face['centre']
+    out, (wide, tall) = float((np.array([x, z]) - wall.p[f]) @ wall.n[f]) / CELL, (q / CELL for q in face['size'])
+    mid = out if side < 0 else blades.DEEP - out
+    top = (np.floor(wall.y1 * 10 + 1e-6) / 10 - y) / CELL - tall / 2
+    room, box = 2, (top, mid - wide / 2, top + tall, mid + wide / 2)
+    img, clear = blades.plane(sheet, hide, view, (box[0] - room, box[1] - room, box[2] + room, box[3] + room), at, side, signs.FINE)
+    k = signs.PX * signs.FINE
+    mine = cv2.resize(picture, (img.shape[1] - 2 * room * k, img.shape[0] - 2 * room * k), interpolation=cv2.INTER_AREA)
+    a, b = signs.print_of(np.where(clear[..., None], img, 0).astype(np.uint8)), signs.print_of(mine)
+    return float(cv2.matchTemplate(a, b[6:-6, 6:-6], cv2.TM_CCOEFF_NORMED).max())
+
+
 def shown(path):
     """A face's picture. Letters straight on glass are laid on black, as the pane behind them is."""
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
@@ -127,7 +144,8 @@ def check(answers, game, sheets, masks):
         views, sheet = street.read(sheets / path.name, reserved)
         areas = signs.areas(answer['kind'], sheet['turn'])
         count += len(areas)
-        for a in uncovered(areas, mine, [q for q in refused if q['wall'] == wall_name]):
+        flat = [n for n in mine if 'blade' not in n]     # a board square to the wall speaks for no area of it
+        for a in uncovered(areas, flat, [q for q in refused if q['wall'] == wall_name]):
             bad.append(f'{wall_name} sign at {a[:4]}, {a[4]} cells: no face, and nothing says why')
         if not mine:
             continue
@@ -149,9 +167,9 @@ def check(answers, game, sheets, masks):
             if hidden.mean() > 1 - OPEN:
                 why.append(f'cells stand in front of {hidden.mean():.0%} of it')
             t, l, b, r = n['cells']
-            if not n.get('cut') and any(len(np.unique(answer[k][t:b, l:r].reshape(-1, *answer[k].shape[2:]), axis=0)) != 1 for k in answer):
+            if not n.get('cut') and not n.get('pane') and 'blade' not in n and any(len(np.unique(answer[k][t:b, l:r].reshape(-1, *answer[k].shape[2:]), axis=0)) != 1 for k in answer):
                 why.append('its board is not one flat board of one colour')
-            same = likeness(n, shown(folder / n['picture']), wall, sheet, hide, views.index(n['evidence'][0]['image']))
+            same = (likeness_square if 'blade' in n else likeness)(n, shown(folder / n['picture']), wall, sheet, hide, views.index(n['evidence'][0]['image']))
             if same < AGREE:
                 why.append(f'its picture is not what its sharpest view shows ({same:.2f})')
             print(f"{n['id']:14s} board {np.median(back[np.isfinite(back)]) * 100 if np.isfinite(back).any() else -1:4.1f} cm behind, corners {back[:4].max() * 100:4.1f}, "

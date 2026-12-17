@@ -133,7 +133,7 @@ def answered(front, spec, folder, *, bearing=False, walk=None):
         path = folder / f"{front['id']}-{i}.npz"
         if path.exists():
             with np.load(path) as data:
-                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed', 'bars', 'iron', 'display', 'gates') if k in data}
+                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed', 'bars', 'iron', 'display', 'gates', 'blades') if k in data}
     if walk and 'gates' in answers.get(0, {}):
         from learn import gates
         gates.foot(spec, answers[0]['gates'], *walk)

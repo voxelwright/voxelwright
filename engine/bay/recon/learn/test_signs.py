@@ -207,6 +207,12 @@ def test_reserved_photographs_stop_the_list():
             c = placements.corners(names[0]['face'])
             assert c[:, 1].max() <= 28.9 + 1e-6, 'no face over the roof line'
             assert l + .4 < (c[:, 2].min() - 50) * 10 and (c[:, 2].max() - 50) * 10 < r - .4 and (30 - c[:, 1].min()) * 10 <= b + 1e-6, 'no face larger than its board'
+            np.savez(out / 'W00-0.npz', **drawn()[2])
+            (root / 'signs.json').write_text(json.dumps({'hold': [{'wall': 'W00-0', 'cells': [10, 20, 19, 60], 'why': 'a smear'}]}))
+            assert hang(set()) == [], 'a held sign hangs no face'
+            assert json.loads((out / 'names/names.json').read_text())['refused'][0]['why'] == 'a smear'
+            (root / 'signs.json').unlink()
+            np.savez(out / 'W00-0.npz', **drawn()[2])
             try:
                 hang({'3'})
             except ValueError as e:

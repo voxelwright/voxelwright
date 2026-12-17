@@ -87,6 +87,8 @@ class Own:
                 rows.append(np.c_[np.zeros(len(bars)), bars])
             if 'iron' in sheet:
                 rows.append(np.r_[0, sheet['iron'].astype(float)][None])
+            if 'blades' in sheet:       # signs square to the wall: (..., the board's linear paint)
+                rows.append(np.c_[np.zeros(len(sheet['blades'])), sheet['blades'][:, 5:].astype(float)])
         rows, count = np.unique(np.concatenate(rows), axis=0, return_counts=True)
         lab, lead, self.of = oklab(rows[:, 1:]), [], {}
         owner = np.zeros(len(rows), int)
@@ -418,6 +420,22 @@ def front(spec, answers, *, framed=False, bearing=False, own=None):
             paint = packed('metalwork', answer['iron'].astype(float), own)
             all_rows.append(np.c_[xyz, np.full(len(xyz), paint), np.where(guessed, GUESSED, build.SOURCES['seen'])])
             report[j]['iron'] = len(xyz)
+    # Boards square to the wall take air and nothing else.
+    for j, answer in answers.items():
+        if answer is not None and 'blades' in answer:
+            import blades
+            xyz, which = blades.cells_of(answer['blades'], spec, j)
+            have = np.concatenate(all_rows).astype(int)
+            solid = set(map(tuple, have[have[:, 3] != 0, :3].tolist()))
+            use = np.array([tuple(p) not in solid for p in xyz.tolist()])
+            xyz, which = xyz[use], which[use]
+            _, once = np.unique(xyz, axis=0, return_index=True)
+            xyz, which = xyz[once], which[once]
+            new = set(map(tuple, xyz.tolist()))
+            all_rows = [rows_[[tuple(p) not in new for p in rows_[:, :3].astype(int).tolist()]] for rows_ in all_rows]
+            paint = packed(np.full(len(xyz), K['sign']), answer['blades'][which, 5:].astype(float), own)
+            all_rows.append(np.c_[xyz, paint, np.full(len(xyz), build.SOURCES['seen'])])
+            report[j]['boards'] = len(xyz)
     rows = np.concatenate(all_rows).astype(np.int32)
     return (rows[:, :3], rows[:, 3], rows[:, 4].astype(np.uint8)), report
 
