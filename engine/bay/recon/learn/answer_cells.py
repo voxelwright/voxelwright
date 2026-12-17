@@ -9,6 +9,7 @@ import sys
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt, minimum_filter
+from scipy.spatial import cKDTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent.parent)]
@@ -19,12 +20,27 @@ from sheets import KINDS  # noqa: E402
 
 K = {name: i for i, name in enumerate(KINDS)}
 MATERIAL = dict(wall=9, trim=9, glass=11, frame=10, door=10, opening=0, awning=10, sign=10, metalwork=12, shutter=12)
-TABLE = bake.palette() ** 2.2
+SRGB = bake.palette()
+TABLE = SRGB ** 2.2  # the game palette transfer curve
 GUESSED = build.SOURCES['guessed']
 
 
+def oklab(rgb):
+    """Linear sRGB to OKLab, https://bottosson.github.io/posts/oklab/."""
+    lms = rgb @ np.array([[.4122214708, .5363325363, .0514459929],
+                          [.2119034982, .6806995451, .1073969566],
+                          [.0883024619, .2817188376, .6299787005]]).T
+    return np.cbrt(lms) @ np.array([[.2104542553, .7936177850, -.0040720468],
+                                  [1.9779984951, -2.4285922050, .4505937099],
+                                  [.0259040371, .7827717662, -.8086757660]]).T
+
+
+# Tint zero selects the material default. It is not black.
+TINTS = cKDTree(oklab(TABLE[1:]))
+
+
 def packed(kind, colour):
-    """Game material and nearest tint in linear RGB, for a name or an array of sheet indices."""
+    """Game material and nearest OKLab tint from linear RGB, for a name or an array of sheet indices."""
     k = np.asarray(K[kind] if isinstance(kind, str) else kind)
     rgb = np.asarray(colour, float)
     if rgb.shape != k.shape + (3,) or not np.issubdtype(k.dtype, np.integer) or np.any((k < 0) | (k >= len(KINDS))):
@@ -33,9 +49,9 @@ def packed(kind, colour):
     use = material != 0
     if not np.isfinite(rgb[use]).all() or np.any((rgb[use] < 0) | (rgb[use] > 1)):
         raise ValueError('expected linear RGB between 0 and 1')
-    # Tint zero selects the material default. It is not black.
-    tint = bake.nearest(np.where(use[..., None], rgb, 0).reshape(-1, 1, 3), TABLE, np.arange(1, 256))
-    return np.where(use, material | (tint.reshape(k.shape).astype(np.int32) << 8), 0).astype(np.int32)[()]
+    tint = np.zeros(k.shape, np.int32)
+    tint[use] = 1 + TINTS.query(oklab(rgb[use]))[1]
+    return (material | (tint << 8)).astype(np.int32)[()]
 
 
 def grid(m):
@@ -47,8 +63,12 @@ def grid(m):
 def surface(m, answer, plain):
     """Fill gaps only inside the measured outline. Never extend air into a gap."""
     h, w = grid(m)
+    if h <= 0 or w <= 0:
+        raise ValueError('empty sheet')
+    if answer is None:
+        return np.full((h, w), plain, np.int32), np.zeros((h, w)), np.ones((h, w), bool), {'plain': True}
     kind, depth, rgb = (answer[key] for key in ('kind', 'out', 'colour'))
-    if not h or not w or kind.shape != (h, w) or depth.shape != (h, w) or rgb.shape != (h, w, 3):
+    if kind.shape != (h, w) or depth.shape != (h, w) or rgb.shape != (h, w, 3):
         raise ValueError(f'expected a {h} by {w} sheet, got {kind.shape}, {depth.shape}, {rgb.shape}')
     if kind.dtype != np.uint8 or kind.max() >= len(KINDS) or depth.dtype != np.int8:
         raise ValueError('expected sheet kinds (uint8) and depths (int8)')
@@ -70,52 +90,203 @@ def surface(m, answer, plain):
     return paint, depth, fill, stats
 
 
-def fold(spec, m, answer, plain):
+def thin_edges(paint, depth, answer):
+    # A pane or rail may turn away in depth. Add the thin riser only
+    # where two adjacent samples of the same material meet.
+    cross = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], bool)
+    glass = (paint & 15) == MATERIAL['glass']
+    rail = np.zeros_like(glass) if answer is None else answer['kind'] == K['metalwork']
+    lower = depth.copy()
+    for mask in (glass, rail):
+        lower[mask] = minimum_filter(np.where(mask, depth, np.inf), footprint=cross, mode='nearest')[mask]
+    # Fasten only the ends of a projecting lower edge. An uninterrupted
+    # bar keeps a gap to the wall along the rest of its length.
+    bottom = rail & ~np.pad(rail[1:], ((0, 1), (0, 0)))
+    inner = np.pad(bottom[:, :-1], ((0, 0), (1, 0))) & np.pad(bottom[:, 1:], ((0, 0), (0, 1)))
+    return rail, lower, bottom & ~inner
+
+
+def inward(f):
+    # A one-cell rib crossing a diagonal can fall between two successive
+    # column centres. Carry each proud sample inwards by face-neighbour
+    # steps until the wall, without widening its exposed tip.
+    lo = f.xz.min(0) - 1
+    here = f.xz - lo
+    index = np.full(here.max(0) + 2, -1)
+    index[tuple(here.T)] = np.arange(len(here))
+    offsets = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    neighbours = here[:, None] + offsets
+    near = index[neighbours[..., 0], neighbours[..., 1]]
+    toward = np.where(near < 0, np.inf, f.d[near])
+    step = near[np.arange(len(here)), toward.argmin(1)]
+    return near, step
+
+
+def join_steps(f, near, step, side, vacant, keep, kinds):
+    """Connect projecting strips by face neighbours without crossing a measured cut."""
+    push = np.flatnonzero(keep & (f.d >= 0) & side)
+    while len(push):
+        dest = step[push]
+        need = (dest >= 0) & vacant[dest] & (f.d[dest] < f.d[push])
+        # A mitred corner may meet a cut on the next face. Step
+        # sideways around that cut if one cell reaches the wall.
+        blocked = push[~need & ((dest < 0) | ~keep[dest] | (kinds[dest] == 0))]
+        if len(blocked):
+            around = near[blocked]
+            joins = (around >= 0) & vacant[around] & (f.d[around] >= 0)
+            hit = step[around]
+            joins &= (hit >= 0) & side[hit] & (f.d[hit] < 0) & keep[hit]
+            at = np.flatnonzero(joins.any(1))
+            corner = around[at, joins[at].argmax(1)]
+            kinds[corner] = (kinds[blocked[at]] & ~15) | MATERIAL['wall']
+            keep[corner] = True
+            vacant[corner] = False
+        dest = dest[need]
+        kinds[dest] = (kinds[push[need]] & ~15) | MATERIAL['wall']
+        keep[dest] = True
+        vacant[dest] = False
+        push = dest
+
+
+def fold(spec, m, answer, plain, framed):
     paint, depth, fill, stats = surface(m, answer, plain)
     # Behind the nearer sample close the step down to the farther one,
     # including across a turn or a column missed by a diagonal.
     back = minimum_filter(depth, size=3, mode='nearest')
-    reach = max(.5, abs(depth).max() + .3)
+    rail, lower, foot = thin_edges(paint, depth, answer)
+    foot &= framed
+    wall = max(m.get('thick', .3), .5 if framed else 0.)
+    reach = max(wall, abs(depth).max() + .5)
     f = build.Front(m['front'], spec['origin'], spec['along'], reach)
     along = np.asarray(spec['along']) / np.linalg.norm(spec['along'])
     s = ((f.xz + .5) / 10 - spec['origin']) @ along
     left, right = np.min(m['front'], axis=0)[0], np.max(m['front'], axis=0)[0]
-    between = (s >= left + .05) & (s < right - .05)
+    # A projecting cell has to fit between adjoining masses, including
+    # its half-cell at either end. Wall cells themselves meet at the seam.
+    between = (s >= left + .05 - 1e-9) & (s <= right - .05 + 1e-9)
     col = np.clip(cells.index(f.along), 0, depth.shape[1] - 1)
     y0, y1 = cells.index(m['y'])
-    top = cells.index(np.interp(f.along, *np.transpose(m['top']))) if 'top' in m else y1
-    wall = max(m.get('thick', .3), .5)
+    top = cells.index(np.interp(f.along, *np.transpose(m['top']))) if 'top' in m else np.full(len(col), y1)
+
+    near, step = inward(f)
     rows = []
+    if y1 <= y0:
+        raise ValueError('empty mass')
     for y in range(y0, y1):
         # Row zero hangs from y1. Keep the same floor-quantised interval
         # as solid, extending the final sample over a partial cell.
-        row = np.clip(cells.index(m['y'][1] - .05) - y, 0, len(depth) - 1)
+        row = min(y1 - y - 1, len(depth) - 1)
         at, face = depth[row, col], paint[row, col]
-        skin = (f.d < at) & (f.d >= at - f.sheet) & (face != 0)
-        # A step has plaster sides, never a stack of panes or iron bars.
-        # Leave the room behind a pane to solid. A cut clears only to its depth.
-        thick = (face & 15) != 11
-        side = (f.d < at) & (face != 0) & ((f.d >= back[row, col] - f.sheet) | (thick & (f.d >= np.minimum(-wall, at - .4))))
+        solid = (f.d < at) & (face != 0)
+        skin = solid & (f.d >= at - f.sheet)
+        # Seal the riser on the proud side of each depth change. The
+        # building supplies the room behind glass and the gap behind bars.
+        pane = (face & 15) == MATERIAL['glass']
+        thin = pane | rail[row, col]
+        turn = solid & thin & (f.d >= lower[row, col] - f.sheet)
+        bracket = solid & foot[row, col] & (f.d >= np.minimum(0., back[row, col]) - f.sheet)
+        side = (solid & ~thin & (f.d >= back[row, col] - f.sheet)) | bracket
+        if framed:
+            side |= solid & ~thin & (f.d >= np.minimum(-wall, at - .4))
+        else:
+            side |= solid & ((face & 15) == MATERIAL['wall']) & (f.d >= -wall)
+        body = (face & ~15) | MATERIAL['wall']
         air = (f.d >= at) & (f.d < 0)
-        keep = (y < top) & (skin | side | air) & ((f.d < 0) | between)
+        behind = pane & (f.d < lower[row, col] - f.sheet) & (f.d >= -wall) & framed
+        keep = (y < top) & (skin | side | air | behind | turn) & ((f.d < 0) | between)
+        kinds = np.where(air | behind, 0, np.where(skin | turn | bracket, face, body))
+        vacant = ~keep & (face != 0) & (~thin | foot[row, col]) & (y < top) & ((f.d < 0) | between)
+        join_steps(f, near, step, side, vacant, keep, kinds)
         x, z = f.xz[keep].T
-        kinds = np.where(air, 0, np.where(skin, face, (face & ~15) | 12))
         src = np.where(fill[row, col] | (~skin & ~air), GUESSED, build.SOURCES['seen'])
         rows.append(np.column_stack([x, np.full_like(x, y), z, kinds[keep], src[keep]]))
     return np.concatenate(rows), stats
 
 
-def front(spec, answers):
-    """Return build.build's (xyz, packed kinds, sources) and a report per non-slab mass."""
+def front(spec, answers, *, framed=False):
+    """Return build.build's (xyz, packed kinds, sources) and a report per non-slab mass.
+
+    By default supply just the facing, wall and returns. Like build.build,
+    framed=True thickens opaque walls and cuts the shell behind each pane.
+    """
     all_rows, report = [], {}
     for j, m in enumerate(spec['masses']):
         material, tint = spec['colours'][m.get('wall', 'wall')]
-        if j not in answers:
-            c, k, _ = build.build({**spec, 'masses': [dict(m, thick=max(.5, m.get('thick', .3)))], 'marks': []})
-            rows, stats = np.column_stack([c, k, np.full_like(k, GUESSED)]), {'plain': True}
-        else:
-            rows, stats = fold(spec, m, answers[j], material | tint << 8)
+        rows, stats = fold(spec, m, answers.get(j), material | tint << 8, framed)
         all_rows.append(rows)
         report[j] = stats
     rows = np.concatenate(all_rows).astype(np.int32)
     return (rows[:, :3], rows[:, 3], rows[:, 4].astype(np.uint8)), report
+
+
+def unfold(spec, mass, xyz, kinds):
+    """Read the outermost solid per strip sample. Return the sheet and its witness indices into xyz.
+
+    For a check, not a source of labels. A material cannot distinguish a
+    door from a sash, or steel reinforcement from a railing. A strip cannot
+    carry two layers on the same ray. -1 means no solid was sampled.
+    """
+    m = spec['masses'][mass]
+    h, w = grid(m)
+    f = build.Front(m['front'], spec['origin'], spec['along'], build.REACH)
+    # Map world columns without allocating a volume.
+    lo = f.xz.min(0)
+    lookup = np.full(f.xz.max(0) - lo + 1, -1)
+    lookup[tuple((f.xz - lo).T)] = np.arange(len(f.xz))
+    xz = xyz[:, [0, 2]] - lo
+    y0, y1 = cells.index(m['y'])
+    on = np.flatnonzero((kinds != 0) & (xyz[:, 1] >= y0) & (xyz[:, 1] < y1) &
+                        ((xz >= 0) & (xz < lookup.shape)).all(1))
+    at = lookup[tuple(xz[on].T)]
+    on, at = on[at >= 0], at[at >= 0]
+    r = np.minimum(h - 1, y1 - 1 - xyz[on, 1])
+    c = np.clip(cells.index(f.along[at]), 0, w - 1)
+    sample = r * w + c
+    order = np.lexsort((-f.d[at], sample))
+    first = order[np.unique(sample[order], return_index=True)[1]]
+    sample = sample[first]
+    witness = np.full((h, w), -1)
+    witness.flat[sample] = on[first]
+    depth = np.zeros((h, w), np.int8)
+    depth.flat[sample] = np.floor(f.d[at[first]] * 10).astype(np.int8) + 1
+    kind = np.zeros((h, w), np.uint8)
+    colour = np.zeros((h, w, 3), np.float16)
+    selected = kinds[on[first]]
+    names = {9: 'wall', 10: 'frame', 11: 'glass', 12: 'metalwork'}
+    kind.flat[sample] = np.array([K[names.get(i, 'wall')] for i in range(16)])[selected & 15]
+    colour.reshape(-1, 3)[sample] = TABLE[selected >> 8]
+    return dict(kind=kind, colour=colour, out=depth), witness
+
+
+def round_trip(spec, runs):
+    """Compare both the sampled surface and every occupied input cell with the folded result."""
+    xyz, kinds = cells.unpack(runs)
+    answers, witnesses = {}, []
+    for j in range(len(spec['masses'])):
+        answers[j], index = unfold(spec, j, xyz, kinds)
+        witnesses.extend(index[index >= 0])
+    (new, packed_kinds, _), _ = front(spec, answers, framed=True)
+    by_cell = dict(zip(map(tuple, new.tolist()), packed_kinds.tolist()))
+    got = np.array([by_cell.get(tuple(p), 0) for p in xyz.tolist()])
+
+    def count(at):
+        return {'total': len(at), 'missing': int((got[at] == 0).sum()),
+                'changed': int(((got[at] != 0) & (got[at] != kinds[at])).sum())}
+
+    return {'surface': count(witnesses), 'all': count(np.flatnonzero(kinds)), 'folded': int(np.count_nonzero(packed_kinds))}
+
+
+if __name__ == '__main__':
+    import argparse
+    import json
+
+    import block
+    import world
+
+    parser = argparse.ArgumentParser(description='Read hand-built block solids back into sheets and compare their cells.')
+    parser.add_argument('solid', nargs='+', type=pathlib.Path)
+    for path in parser.parse_args().solid:
+        survey = json.loads((world.ROOT / 'fronts' / path.name).read_text())
+        roof, _ = block.heights(survey)
+        spec, _ = block.described(survey, roof=roof)
+        print(path.stem, round_trip(spec, json.loads(path.read_text())['runs']))

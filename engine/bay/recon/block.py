@@ -94,7 +94,7 @@ def heights(front):
     return roof, [round(first + k * (roof - first) / n, 2) for k in range(n)]
 
 
-def described(front, bare=False):
+def described(front, bare=False, roof=None):
     """The front with what photographs said about it, if that was read on this very shape."""
     spec = {k: front[k] for k in ('origin', 'along', 'masses')} | {'colours': dict(PLAIN), 'marks': []}
     path, own = world.ROOT / f"parsed/{front['id']}.json", 'none'
@@ -118,6 +118,9 @@ def described(front, bare=False):
     walls = [k for k, m in enumerate(spec['masses']) if not m.get('slab')]
     spec['marks'] = [{**m, 'mass': walls.index(m['mass'])} for m in spec['marks'] if m['mass'] in walls]
     spec['masses'] = [spec['masses'][k] for k in walls]
+    if roof is not None:
+        spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
+        spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
     return spec, own
 
 
@@ -131,7 +134,7 @@ def answered(front, spec, folder):
         if path.exists():
             with np.load(path) as data:
                 answers[j] = {k: data[k] for k in ('kind', 'out', 'colour')}
-    result, report = answer_cells.front(spec, answers)
+    result, report = answer_cells.front(spec, answers, framed=True)
     return result, {ids[j]: stats for j, stats in report.items()}
 
 
@@ -140,9 +143,11 @@ def volume(path):
     with np.load(path) as data:
         xyz, kinds, sources = (data[k] for k in ('xyz', 'kinds', 'sources'))
     if (xyz.dtype != np.int32 or kinds.dtype != np.int32 or sources.dtype != np.uint8
-            or xyz.shape != (len(xyz), 3) or kinds.shape != (len(xyz),) or sources.shape != kinds.shape or not len(xyz)):
+            or xyz.ndim != 2 or xyz.shape != (len(xyz), 3) or kinds.shape != (len(xyz),) or sources.shape != kinds.shape or not len(xyz)):
         raise ValueError('expected xyz int32[N,3], kinds int32[N], sources uint8[N]')
-    if np.any((kinds < 0) | (kinds > 65535)) or not np.isin(sources, list(build.SOURCES.values())).all():
+    material = kinds & 255
+    valid = (kinds == 0) | ((kinds > 0) & (kinds <= 65535) & (material >= 1) & (material <= 15))
+    if not valid.all() or not np.isin(sources, list(build.SOURCES.values())).all():
         raise ValueError('invalid packed kind or source')
     if len(np.unique(xyz, axis=0)) != len(xyz):
         raise ValueError('duplicate world cell')
@@ -175,9 +180,7 @@ if __name__ == '__main__':
         front = json.loads((world.ROOT / 'fronts' / row['file']).read_text())
         try:
             roof, floors = heights(front)
-            spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None)
-            spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
-            spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
+            spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None, roof)
             supplied = None
             if args.answers:
                 supplied, own = answered(front, spec, args.answers)

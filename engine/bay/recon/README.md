@@ -114,7 +114,15 @@ Valencia is for development. Haight, Outer Sunset and North Beach are only ever 
 
 From this directory, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
 Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
-A missing mass gets a plain wall. The solid records the number of unknown and background cells filled inside each wall.
+A missing mass gets a plain wall. Unknown and background cells inside the outline borrow the nearest wall sample, or
+another solid if there is no wall. The solid records both counts. Tints are nearest in OKLab. Distance along the strip
+includes the returns, and row zero hangs from the top of the same whole-cell height interval as the building.
+Glass and metalwork follow the sheet, with thin returns at changes of depth. Only the ends of the bottom edge of a rail
+get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
+
+To check the inverse, run `python learn/answer_cells.py HAND_SOLIDS/*.json` with the survey and hand readings used
+for that build. It compares position and packed kind for the outermost solid at each occupied strip sample, then again
+for every occupied input cell. The second comparison also counts unseen layers that the sheet cannot store.
 
 For a volume, use `--volumes FOLDER` instead. Each `ID.npz` has three arrays in the order `solid.solid(front=(xyz, kinds, sources))`
 takes them. Supply unique world cell indices `xyz` (int32 N × 3, x, y, z), packed `kinds` (int32 N, material plus tint shifted
