@@ -351,6 +351,47 @@ await check('#1924: 140 km/h through late frames, blast flush and impact recover
   assert.ok(result.worst <= 0.08 && result.minRatio >= 0.98 && result.worstLead <= 0.08, JSON.stringify(result))
 })
 
+// The car is told by the solver in a steady turn, and drawn in frames of every length a slow moment gives. Where it heads on screen
+// must go on at one rate: held to twice the last step's turn, a 100 ms frame after one of 33 lost 4.5 degrees and gave them back in the next.
+await check('#1924: a hard turn through 50 to 100 ms frames turns evenly on screen, and a knock is not drawn on', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    let now = 0, yaw = 0, rate = 135 * Math.PI / 180, last, rateWas, snap = 0, lead = 0, over = 0, base = 0
+    const gaps = [33.3, 33.3, 100, 33.3, 50, 16.7, 83.3, 33.3, 16.7, 66.7]
+    const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+    const knock = 45
+    for (let i = 0; i < 50; i++) {
+      const gap = gaps[i % gaps.length], dt = gap / 1000
+      now += gap
+      bridge.drawAhead(now)
+      const drawn = heading(piece.rot)
+      if (i >= 4 && i <= knock) {
+        const went = wrap(drawn - last) / dt
+        // Off what one rate would have turned it in this frame, in degrees.
+        if (i > 4) snap = Math.max(snap, Math.abs(went - rateWas) * Math.min(dt, 0.1) * 180 / Math.PI)
+        lead = Math.max(lead, Math.abs(wrap(drawn - (yaw + rate * dt))) * 180 / Math.PI)
+        rateWas = went
+      }
+      // After the knock: drawn no further on than the common guard lets anything go.
+      if (i === knock + 1) over = Math.abs(wrap(drawn - yaw)), base = took * rate
+      last = drawn
+      bridge.fallOn(dt)
+      const hit = i === knock
+      if (hit) rate = 8
+      yaw += rate * dt
+      var took = dt
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+      f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+      const live = Uint32Array.of(11, 12, car.id, 0, 4, hit ? 2 : 0, 0, 0, 0, 0, 0, 0, 0, 0)
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live), drawMoves: moves.slice(), poseHorizon: 0.1, simDt: dt}})
+    }
+    console.log(JSON.stringify({ snap, lead, turns: over / base }))
+    process.exit(0)
+  `)
+  assert.ok(result.snap < 0.3 && result.lead < 0.3, JSON.stringify(result))
+  assert.ok(result.turns <= 2.01, 'a knocked car is drawn past the common guard ' + JSON.stringify(result))
+})
+
 await check('#1924: a 200 ms worker delay preserves each draw through both catch-up ticks', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
     bridge.moving.set(car.id, piece)
