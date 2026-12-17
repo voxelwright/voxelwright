@@ -38,6 +38,7 @@ STEP = .01
 STRIP = .1          # m: the rim of a face square to the wall that has to be its board's colour
 APART = 60          # how far a pixel may lie from the board's colour and still be it (sRGB, the length of the difference)
 OWN = .5            # the share of each side's rim that has to be the board's colour
+SIDES = 2           # sides that may be another colour: a framed, slanted or lettered edge has one or two, a board twice its sign three
 
 
 def uncovered(areas, hung, refused):
@@ -186,7 +187,8 @@ def check(answers, game, sheets, masks):
             if 'blade' in n:
                 off = [f'{name} {share:.0%}' for name, share in zip(('top', 'left', 'bottom', 'right'), rim(shown(folder / n['picture']), n['face']['size'])) if share < OWN]
                 if off:
-                    why.append('its rim is not its board: of its colour ' + ', '.join(off))
+                    told = 'its rim is not its board: of its colour ' + ', '.join(off)
+                    why.append(told) if len(off) > SIDES else print(f"{n['id']:14s} look at it: {told}")
             if same < AGREE:
                 why.append(f'its picture is not what its sharpest view shows ({same:.2f})')
             print(f"{n['id']:14s} board {np.median(back[np.isfinite(back)]) * 100 if np.isfinite(back).any() else -1:4.1f} cm behind, corners {back[:4].max() * 100:4.1f}, "
