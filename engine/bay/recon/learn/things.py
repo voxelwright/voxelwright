@@ -68,6 +68,8 @@ def inside(t):
     on = np.zeros((h, w), bool)
     l, top, r, b = (int(v) for v in t['rim'])
     on[:, :l] = on[:top] = on[:, w - r:] = on[h - b:] = True
+    if (t['arch'] and top or t['foot'] and b) and h > top + b and w > l + r:      # a rim follows its arch
+        on[top:h - b, l:w - r] |= ~outline(h - top - b, w - l - r, max(t['arch'] - top, 0) if top else 0, max(t['foot'] - b, 0) if b else 0)
     s = int(t['split'])
     for rows, xs, ys in ((slice(0, s if s != NONE else h), t['ux'], t['uy']), (slice(s, h), t['lx'], t['ly'])):
         if s == NONE and rows.start:
@@ -288,6 +290,7 @@ def cuts(mine, bar, free, box):
     for axis, start, end in ((1, y0, y1), (0, x0, x1)):
         own, line = share(m, k, axis), share(b, k & m, axis)
         step = np.abs(np.diff(own)) > .08
+        step |= ((np.diff(b.astype(np.int8), axis=1 - axis) != 0) & (k[1:] & k[:-1] if axis else k[:, 1:] & k[:, :-1])).sum(axis) >= 2      # a bar that stops half way
         for i in range(1, end - start):
             if step[i - 1] or line[i - 1] > .7 or line[i] > .7:
                 yield axis, start + i
