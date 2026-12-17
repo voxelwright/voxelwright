@@ -50,7 +50,7 @@ class Both(unittest.TestCase):
         got = got[got['what'] != T.W['group']]
         self.assertEqual(len(got), len(WALL))
         for a, b in zip(np.sort(np.array(WALL, T.ROW), order=['what', 'x0']), np.sort(got, order=['what', 'x0'])):
-            shown = [k for k in T.ROW.names if k not in ('on', 'bar', 'rout', 'cout', 'case') or k in ('bar', 'rout') and a['rim'].any()]
+            shown = [k for k in T.ROW.names if k not in ('on', 'bar', 'rout', 'cout', 'case', 'source') or k in ('bar', 'rout') and a['rim'].any()]
             for k in shown:
                 self.assertTrue((a[k] == b[k]).all(), f'{T.WHATS[a["what"]]} {k}: {a[k]} came back as {b[k]}')
 
@@ -58,6 +58,17 @@ class Both(unittest.TestCase):
         s = T.paint(np.array(WALL, T.ROW), bare())
         self.assertEqual(set(np.unique(s['of'])), {-1, 0, 1, 2, 3, 4, 5})
         self.assertTrue((s['kind'][s['of'] < 0] == K['wall']).all())
+
+    def test_a_depth_set_later_moves_nothing_else_and_says_where_it_came_from(self):
+        s = T.paint(np.array(WALL, T.ROW), bare())
+        got, layer = T.read(s['kind'], s['out'])
+        i = int(np.flatnonzero(got['what'] == T.W['awning'])[0])
+        self.assertEqual([T.SOURCES[n] for n in got[i]['source']], ['read', 'read', 'not said', 'not said'])
+        T.stand(got[i], 'measured', out=12)
+        again = T.paint(got, layer)
+        self.assertTrue((again['kind'] == s['kind']).all())
+        self.assertEqual(again['out'][40, 20], 12)
+        self.assertEqual([T.SOURCES[n] for n in got[i]['source']], ['measured', 'read', 'not said', 'not said'])
 
     def test_the_layer_cannot_mend_a_thing(self):
         s = T.paint(np.array(WALL[1:2], T.ROW), bare())
@@ -78,6 +89,11 @@ class Both(unittest.TestCase):
         s = T.paint(np.array([WALL[1], put('grille', (2, 11, 36, 17), fill=0, bar=K['metalwork'], rim=(1, 0, 1, 0), uy=tuple(range(1, 34, 4)), out=6, rout=6)], T.ROW), bare())
         got, _ = T.read(s['kind'], s['out'])
         self.assertEqual([tuple(int(t[k]) for k in ('y0', 'x0', 'y1', 'x1')) for t in got if t['what'] == T.W['window']], [(8, 8, 30, 22)])
+
+    def test_a_door_keeps_a_surround_of_frame(self):
+        s = T.paint(np.array([put('door', (20, 60, 44, 74), case=K['frame'], cw=(1, 1, 1, 0), square=1)], T.ROW), bare())
+        got, _ = T.read(s['kind'], s['out'])
+        self.assertEqual((len(got), int(got[0]['case']), got[0]['cw'].tolist()), (1, K['frame'], [1, 1, 1, 0]))
 
     def test_where_a_whole_wall_is_trim_no_casing_is_made_up(self):
         wall = bare() | {'kind': np.full((60, 90), K['trim'], np.uint8)}

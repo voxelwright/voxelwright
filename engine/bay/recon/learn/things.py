@@ -17,6 +17,7 @@ A thing, in cells, rows from the top. What it lacks is 0, and a place that is no
     split       the row where a level bar cuts it into an upper and a lower part with bars of their own: a sash line, a transom
     ux uy lx ly where the bars stand in the upper and in the lower part, up to BARS each way. Two side by side are one broad bar
     case        the kind of the ring round it, `cw` its width at each side, l t r b, `cout` its depth, `square` whether it fills its corners
+    source      where each of its DEPTHS came from: SOURCES. Outline and kind never depend on a depth, so `stand` can set them later
 All places inside a thing count from its box's corner. Nothing here says what is common or allowed: every number is read off the wall.
 
 Painted in this order: every casing, then the insides in the order of the rows. `read` sorts them by WHATS, so what hides comes last:
@@ -41,9 +42,12 @@ WHATS = ['group', 'opening', 'shutter', 'door', 'window', 'awning', 'grille', 's
 W = {k: i for i, k in enumerate(WHATS)}
 FILL = {'opening': 'opening', 'shutter': 'shutter', 'door': 'door', 'window': 'glass', 'awning': 'awning', 'grille': 'metalwork', 'sign': 'sign'}
 RIM = K['frame']
+CASES = K['trim'], K['opening'], RIM      # what a casing may be made of, the likeliest first
 NONE, BARS = -1, 16
 ROW = np.dtype([(k, np.int16) for k in ('what', 'on', 'y0', 'x0', 'y1', 'x1', 'fill', 'out', 'lean', 'arch', 'foot', 'slant', 'bar')] + [('rim', np.int16, 4), ('rout', np.int16), ('split', np.int16)]
-               + [(k, np.int16, BARS) for k in ('ux', 'uy', 'lx', 'ly')] + [('case', np.int16), ('cw', np.int16, 4), ('cout', np.int16), ('square', np.int16)])
+               + [(k, np.int16, BARS) for k in ('ux', 'uy', 'lx', 'ly')] + [('case', np.int16), ('cw', np.int16, 4), ('cout', np.int16), ('square', np.int16), ('source', np.int16, 4)])
+DEPTHS = 'out', 'lean', 'rout', 'cout'      # all a thing says of depth, and nothing else does. `source` holds where each came from
+SOURCES = ['not said', 'read', 'measured', 'guessed']
 PRICE = 4.          # cells a further thing must save
 JOINED = 4          # cells two panes run together count for
 MOST, TRUE = 4, .75      # how wide a casing is looked for, and how much of a side must be of one kind to be one
@@ -146,6 +150,12 @@ def blank(what, box, fill, bar=RIM):
     for k in ('ux', 'uy', 'lx', 'ly'):
         t[k] = NONE
     return t
+
+
+def stand(t, source, **deep):
+    """Sets some of a thing's DEPTHS and says where they came from."""
+    for k, v in deep.items():
+        t[k], t['source'][DEPTHS.index(k)] = np.round(v), SOURCES.index(source)
 
 
 def tight(mine, box):
@@ -332,10 +342,10 @@ def casing(t, kind, out, taken):
             k, d, no = kind[at].ravel(), out[at].ravel(), taken[at].ravel()
             if not len(k):
                 break
-            runs.append([(np.mean((k == c) & ~no), np.median(d[k == c]) if (k == c).any() else 0) for c in (K['trim'], K['opening'])])
+            runs.append([(np.mean((k == c) & ~no), np.median(d[k == c]) if (k == c).any() else 0) for c in CASES])
         got.append(runs)
-    width = [[0] * 4, [0] * 4]
-    for c in (0, 1):
+    width = [[0] * 4 for _ in CASES]
+    for c in range(len(CASES)):
         for side, runs in enumerate(got):
             for n, q in enumerate(runs):
                 if q[c][0] < TRUE or abs(q[c][1] - runs[0][c][1]) > 1:
@@ -343,10 +353,10 @@ def casing(t, kind, out, taken):
                 width[c][side] = n + 1
             if width[c][side] == len(runs) == MOST:      # no end to it: the wall there is all of that kind, and where a casing would end is not said
                 width[c][side] = 0
-    c = int(sum(width[1]) > sum(width[0]))
+    c = int(np.argmax([sum(q) for q in width]))
     if not any(width[c]):
         return
-    t['case'], t['cw'] = K[('trim', 'opening')[c]], width[c]
+    t['case'], t['cw'] = CASES[c], width[c]
     t['square'] = 1
     y, x, on = ring(t)
     a = kind[max(y, 0):y + on.shape[0], max(x, 0):x + on.shape[1]]
@@ -357,21 +367,23 @@ def casing(t, kind, out, taken):
     corner = on & ~less
     t['square'] = int(corner.any() and (a[corner] == t['case']).mean() > .5)
     at = (on if t['square'] else less) & (a == t['case'])
-    t['cout'] = np.round(np.median(out[max(y, 0):y + a.shape[0], max(x, 0):x + a.shape[1]][at])) if at.any() else 0
+    if at.any():
+        stand(t, 'read', cout=np.median(out[max(y, 0):y + a.shape[0], max(x, 0):x + a.shape[1]][at]))
 
 
 def depths(t, kind, out):
     y0, x0, y1, x1 = (int(t[k]) for k in ('y0', 'x0', 'y1', 'x1'))
     k, d = kind[y0:y1, x0:x1], out[y0:y1, x0:x1].astype(float)
     on = k == t['fill']
-    t['out'] = np.round(np.median(d[on])) if on.any() else 0
+    if on.any():
+        stand(t, 'read', out=np.median(d[on]))
     q = k == t['bar']
     if t['slant']:
         q = np.zeros(1, bool)
         at = paint([t], {'kind': np.zeros(kind.shape, np.uint8), 'out': np.zeros(kind.shape, np.int8)})['of'] == 0
-        t['rout'] = np.round(np.median(out[at & (kind == t['bar'])]))
+        stand(t, 'read', rout=np.median(out[at & (kind == t['bar'])]))
     elif q.any() and t['what'] != W['sign']:
-        t['rout'] = np.round(np.median(d[q]))
+        stand(t, 'read', rout=np.median(d[q]))
     if not on.any():
         return
     rows = np.flatnonzero(on.any(1))
@@ -381,7 +393,7 @@ def depths(t, kind, out):
         top, low = np.round(np.polyval(lean, [0, y1 - y0 - 1]))
         flat, sloped = np.abs(d[on] - t['out']).sum(), np.abs(d - np.polyval(lean, np.arange(y1 - y0))[:, None])[on].sum()
         if abs(top - low) >= 2 and sloped < .6 * flat:
-            t['out'], t['lean'] = low, top - low
+            stand(t, 'read', out=low, lean=top - low)
 
 
 def pieces(on, corners=False):
@@ -413,7 +425,8 @@ def read(kind, out, sure=None, of=None, drawn=None):
         for at in regions:
             box = tight(at, (0, 0, *kind.shape))
             if what == 'window' and not (at & (k == K['glass'])).any():
-                continue            # bars with nothing between them are a cell's matter
+                rank[at] = 0        # bars with nothing between them: the surround of a door, or a cell's matter
+                continue
             # what lies before this kind of thing, or is not known, may hide any of it
             free = ~sure | (rank > W[what])
             own = np.where(at, k, 0)
