@@ -32,7 +32,7 @@ def close(plan, front):
     return rear.union(collar)
 
 
-def solid(spec, outline, roof, floors):
+def solid(spec, outline, roof, floors, *, front=None):
     u = np.array(spec['along'], float)
     u /= np.linalg.norm(u)
     frame = np.array([u, [-u[1], u[0]]]).T
@@ -50,7 +50,10 @@ def solid(spec, outline, roof, floors):
     if 'handle' in colours and colours['handle'][0] == 13:
         colours['handle'] = [12, colours['handle'][1]]
     doorways, supports = [], []
-    front, kinds, sources = build.build({**spec, 'masses': backed, 'colours': colours}, framed=True, doorways=doorways, supports=supports)
+    if front is None:
+        front = build.build({**spec, 'masses': backed, 'colours': colours}, framed=True,
+                            doorways=doorways, supports=supports)
+    front, kinds, sources = front
     masses = sorted(spec['masses'], key=lambda m: m['y'][0])
     base = cells.index(masses[0]['y'][0]).item()
     top = cells.index(roof).item()

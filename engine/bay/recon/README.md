@@ -45,6 +45,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_groundfloor.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ```
 
@@ -108,6 +109,26 @@ The new cut keeps building returns (class 6). This survey groups walls, trees an
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
 Valencia is for development. Haight, Outer Sunset and North Beach are only ever tested on. Real streets to train on come from elsewhere. Test labels are never made by `parse.py`: it once called a door a window, and a label would carry that on.
+
+### Putting answers in the game
+
+From this directory, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
+Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
+A missing mass gets a plain wall. Unknown and background cells inside the outline borrow the nearest wall sample, or
+another solid if there is no wall. The solid records both counts. Tints are nearest in OKLab. Distance along the strip
+includes the returns, and row zero hangs from the top of the same whole-cell height interval as the building.
+Glass and metalwork follow the sheet, with thin returns at changes of depth. Only the ends of the bottom edge of a rail
+get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
+
+To check the inverse, run `python learn/answer_cells.py HAND_SOLIDS/*.json` with the survey and hand readings used
+for that build. It compares position and packed kind for the outermost solid at each occupied strip sample, then again
+for every occupied input cell. The second comparison also counts unseen layers that the sheet cannot store.
+
+For a volume, use `--volumes FOLDER` instead. Each `ID.npz` has three arrays in the order `solid.solid(front=(xyz, kinds, sources))`
+takes them. Supply unique world cell indices `xyz` (int32 N × 3, x, y, z), packed `kinds` (int32 N, material plus tint shifted
+left eight bits, or zero to clear a cell) and `sources` (uint8 N, seen 1, repeated 2, guessed 3). Several layers may lie on
+one ray. Unspecified cells keep the survey shell and interior. `learn/answer_cells.py` supplies `packed(kind, colour)` for
+both routes. Neither route reads photographs or the hand reader's marks.
 
 ## Advertising placements
 

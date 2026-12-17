@@ -1,6 +1,6 @@
 """Turns measured fronts into whole buildings, ready for pack.mjs. Nothing about a building is typed in.
 
-    block.py RELEASE_DIST OUT [--bare] [ID ...]      every front of ROOT/fronts, or the ones named
+    block.py RELEASE_DIST OUT [--bare | --answers FOLDER | --volumes FOLDER] [ID ...]      every front of ROOT/fronts, or the ones named
 
 --bare leaves out everything photographs said. What that scores is the floor: a reader that does no better reads nothing.
 
@@ -8,6 +8,7 @@ For each front: its lot is the building of the pinned release that its outline c
 behind the street wall, its storeys divide the height between the shopfront and the roof. What was read from photographs comes from
 ROOT/parsed/<id>.json (openings, trim, colours) and ROOT/ground/<id>.json (the ground floor), where they exist for the
 automatic shape. A front with neither still gets its true shape, in plain grey."""
+import argparse
 import json
 import pathlib
 import struct
@@ -16,6 +17,7 @@ import sys
 import numpy as np
 import shapely as sh
 
+import build
 import solid
 import world
 
@@ -92,7 +94,7 @@ def heights(front):
     return roof, [round(first + k * (roof - first) / n, 2) for k in range(n)]
 
 
-def described(front, bare=False):
+def described(front, bare=False, roof=None):
     """The front with what photographs said about it, if that was read on this very shape."""
     spec = {k: front[k] for k in ('origin', 'along', 'masses')} | {'colours': dict(PLAIN), 'marks': []}
     path, own = world.ROOT / f"parsed/{front['id']}.json", 'none'
@@ -116,30 +118,80 @@ def described(front, bare=False):
     walls = [k for k, m in enumerate(spec['masses']) if not m.get('slab')]
     spec['marks'] = [{**m, 'mass': walls.index(m['mass'])} for m in spec['marks'] if m['mass'] in walls]
     spec['masses'] = [spec['masses'][k] for k in walls]
+    if roof is not None:
+        spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
+        spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
     return spec, own
 
 
+def answered(front, spec, folder):
+    from learn import answer_cells
+    answers = {}
+    # Files keep the original mass number, even when a slab comes first.
+    ids = [i for i, m in enumerate(front['masses']) if not m.get('slab') and m in spec['masses']]
+    for j, i in enumerate(ids):
+        path = folder / f"{front['id']}-{i}.npz"
+        if path.exists():
+            with np.load(path) as data:
+                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour')}
+    result, report = answer_cells.front(spec, answers, framed=True)
+    return result, {ids[j]: stats for j, stats in report.items()}
+
+
+def volume(path):
+    """Sparse world cells, including cuts. Omitted cells retain the survey shell."""
+    with np.load(path) as data:
+        xyz, kinds, sources = (data[k] for k in ('xyz', 'kinds', 'sources'))
+    if (xyz.dtype != np.int32 or kinds.dtype != np.int32 or sources.dtype != np.uint8
+            or xyz.ndim != 2 or xyz.shape != (len(xyz), 3) or kinds.shape != (len(xyz),) or sources.shape != kinds.shape or not len(xyz)):
+        raise ValueError('expected xyz int32[N,3], kinds int32[N], sources uint8[N]')
+    material = kinds & 255
+    valid = (kinds == 0) | ((kinds > 0) & (kinds <= 65535) & (material >= 1) & (material <= 15))
+    if not valid.all() or not np.isin(sources, list(build.SOURCES.values())).all():
+        raise ValueError('invalid packed kind or source')
+    if len(np.unique(xyz, axis=0)) != len(xyz):
+        raise ValueError('duplicate world cell')
+    return xyz, kinds, sources
+
+
 if __name__ == '__main__':
-    args = [a for a in sys.argv[1:] if a != '--bare']
-    dist, out = [pathlib.Path(p).expanduser() for p in args[:2]]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dist', type=pathlib.Path)
+    parser.add_argument('out', type=pathlib.Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--bare', action='store_true')
+    mode.add_argument('--answers', type=pathlib.Path)
+    mode.add_argument('--volumes', type=pathlib.Path)
+    parser.add_argument('ids', nargs='*')
+    args = parser.parse_intermixed_args()
+    dist, out = args.dist.expanduser(), args.out.expanduser()
+    if args.volumes and not args.volumes.is_dir():
+        parser.error('expected a volumes folder')
+    if args.answers and not args.answers.is_dir():
+        parser.error('expected an answers folder')
     pointer = json.loads((dist / 'sf/current.json').read_text())
     tiles = (dist / 'sf' / pointer['manifest']).resolve().parent / 'tiles/0'
     out.mkdir(parents=True)
     index = json.loads((world.ROOT / 'fronts/index.json').read_text())['fronts']
     failed = 0
     for row in index:
-        if args[2:] and row['id'] not in args[2:]:
+        if args.ids and row['id'] not in args.ids:
             continue
         front = json.loads((world.ROOT / 'fronts' / row['file']).read_text())
         try:
             roof, floors = heights(front)
-            spec, own = described(front, '--bare' in sys.argv)
-            spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
-            spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
-            made = solid.solid(spec, lot(front, tiles), roof, floors)
+            spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None, roof)
+            supplied = None
+            if args.answers:
+                supplied, own = answered(front, spec, args.answers)
+            if args.volumes:
+                supplied, own = volume(args.volumes / f"{row['id']}.npz"), 'volume'
+            made = solid.solid(spec, lot(front, tiles), roof, floors, front=supplied)
+            if args.answers:
+                made['answers'] = own
             (out / f"{row['id']}.json").write_text(json.dumps(made | {'release': pointer['release']}))
             print(row['id'], f'roof {roof}, floors {floors}, {len(spec["marks"])} marks ({own})')
-        except (ValueError, AssertionError) as e:
+        except (ValueError, AssertionError, KeyError, OSError) as e:
             failed += 1
             print(row['id'], 'REFUSED:', e)
     sys.exit(bool(failed))
