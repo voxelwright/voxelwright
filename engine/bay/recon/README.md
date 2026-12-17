@@ -359,6 +359,13 @@ Glass and metalwork follow the sheet, with thin returns at changes of depth. By 
 get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
 
 The plain shell behind freestanding railings and round the sides takes the most frequent measured wall tint.
+
+A paint becomes the game tint that looks nearest *as drawn*: by day the game lifts two pale tones on plaster by 39%, which
+`answer_cells.DRAWN` counts. A turn of hue counts double and a step of lightness half, so the shades of one wall stay one
+hue. Plain nearest in OKLab made E12's two browns salmon and yellow. Over the 24 fronts of December 16, 2026 the middle
+turn of hue of paints with any colour (chroma over .03) fell from 15 to 6 degrees, its 90th percentile from 41 to 14, and
+pairs of one hue that ended over 30 degrees apart from 86 to 31 of 258. The middle distance rose from .022 to .024, mostly
+in lightness.
 For predicted depths, add `--bearing` to keep the slab under the first row of panes, return stepped glazing up to
 50 cm towards a jamb and fit an inner wall to the deepest cut on each storey. Side returns have continuous backing,
 with a cap behind glass at the end. Behind panes the spaced ties would show as bright and dark stripes.

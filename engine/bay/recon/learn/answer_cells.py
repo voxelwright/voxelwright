@@ -9,7 +9,6 @@ import sys
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt, minimum_filter
-from scipy.spatial import cKDTree
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent.parent)]
@@ -35,12 +34,33 @@ def oklab(rgb):
                                   [.0259040371, .7827717662, -.8086757660]]).T
 
 
-# Tint zero selects the material default. It is not black.
-TINTS = cKDTree(oklab(TABLE[1:]))
+# The game lifts two pale tones on plaster by day (style.ts STYLE_C_WALL_LIFT), so a wall is not drawn in its palette colour.
+LIFT = np.where((np.arange(256) >= 16) & np.isin((np.arange(256) - 16) % 10, [2, 3]), (.93 / .8) ** 2.2, 1.)
+DRAWN = {material: oklab(TABLE * (LIFT[:, None] if material == MATERIAL['wall'] else 1)) for material in set(MATERIAL.values())}
+LIGHT, HUE = .5, 2.  # what a step of lightness or of hue counts beside one of chroma
+
+
+def apart(a, b):
+    """Distance in OKLab in which a turn of hue counts for more and lightness for less. A grey has no hue to keep."""
+    d, ca, cb = a - b, np.hypot(a[..., 1], a[..., 2]), np.hypot(b[..., 1], b[..., 2])
+    turn = np.maximum(d[..., 1] ** 2 + d[..., 2] ** 2 - (ca - cb) ** 2, 0)
+    return np.sqrt((LIGHT * d[..., 0]) ** 2 + (ca - cb) ** 2 + HUE ** 2 * turn)
+
+
+def nearest(material, rgb):
+    """The tint whose drawn colour is nearest for each linear RGB. Tint zero selects the material's own colour: it is not black."""
+    if not len(rgb):
+        return np.zeros(0, np.int32)
+    paints, back = np.unique(rgb, axis=0, return_inverse=True)
+    lab = oklab(paints)
+    # an exact palette colour keeps its own tint, lifted or not
+    own = np.linalg.norm(lab[:, None] - oklab(TABLE[1:]), axis=-1)
+    tint = np.where(own.min(1) < 1e-6, own.argmin(1), apart(lab[:, None], DRAWN[material][None, 1:]).argmin(1))
+    return 1 + tint[back.ravel()].astype(np.int32)
 
 
 def packed(kind, colour):
-    """Game material and nearest OKLab tint from linear RGB, for a name or an array of sheet indices."""
+    """Game material and nearest tint from linear RGB, for a name or an array of sheet indices."""
     k = np.asarray(K[kind] if isinstance(kind, str) else kind)
     rgb = np.asarray(colour, float)
     if rgb.shape != k.shape + (3,) or not np.issubdtype(k.dtype, np.integer) or np.any((k < 0) | (k >= len(KINDS))):
@@ -50,7 +70,8 @@ def packed(kind, colour):
     if not np.isfinite(rgb[use]).all() or np.any((rgb[use] < 0) | (rgb[use] > 1)):
         raise ValueError('expected linear RGB between 0 and 1')
     tint = np.zeros(k.shape, np.int32)
-    tint[use] = 1 + TINTS.query(oklab(rgb[use]))[1]
+    for m in np.unique(material[use]):
+        tint[material == m] = nearest(m, rgb[material == m].reshape(-1, 3))
     return (material | (tint << 8)).astype(np.int32)[()]
 
 
