@@ -676,6 +676,18 @@ fn claim(claimed: &mut HashSet<(i32, i32)>, x: i32, z: i32) {
     assert!(claimed.insert((x, z)), "overlap at {x} {z}");
 }
 
+// The lowest loose cell of each column, in stable plan order. A detached
+// part need not overload any member, so it has no holder to report.
+fn loose_columns(mask: &[bool], nx: usize, nz: usize) -> BTreeMap<(usize, usize), usize> {
+    let mut columns = BTreeMap::new();
+    for (i, &loose) in mask.iter().enumerate() {
+        if loose {
+            columns.entry((i % nx, i / nx % nz)).or_insert(i / (nx * nz));
+        }
+    }
+    columns
+}
+
 fn main() {
     let args: Vec<_> = env::args().collect();
     let dir = Path::new(&args[1]);
@@ -885,7 +897,14 @@ fn main() {
             }
         } else {
             reinforce(&mut r, &seen, &can_fill, &walls, Some(&front));
-            loose = support::loose(&r).iter().filter(|&&l| l).count();
+            let mask = support::loose(&r);
+            loose = mask.iter().filter(|&&l| l).count();
+            if mode == "--diagnose" && loose > 0 {
+                for ((x, z), y) in loose_columns(&mask, nx, nz) {
+                    println!("loose {id} {} {} {}", ox + x as i32, oy + y as i32, oz + z as i32);
+                }
+            }
+            drop(mask);
             if loose == 0 {
                 posts.align(&mut r, &reference);
             }
@@ -1241,5 +1260,17 @@ mod tests {
         let mut claims = HashSet::new();
         claim(&mut claims, 50, 20);
         claim(&mut claims, 50, 20);
+    }
+
+    #[test]
+    fn loose_columns_start_at_the_lowest_failure() {
+        let mut mask = [false; 24];
+        for i in [1, 5, 11, 15, 22] {
+            mask[i] = true;
+        }
+        assert_eq!(
+            loose_columns(&mask, 3, 2).into_iter().collect::<Vec<_>>(),
+            [((0, 1), 2), ((1, 0), 0), ((1, 1), 3), ((2, 1), 0)]
+        );
     }
 }

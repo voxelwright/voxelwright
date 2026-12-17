@@ -107,6 +107,8 @@ def entrances(front, answer):
     segment = np.searchsorted(steps[1:], centres).clip(max=len(lengths) - 1)
     facing = np.diff(line[:, 0]) / lengths >= .7
     components, _ = label(doors & facing[segment])
+    from learn import passages
+    cuts = {tuple(q) for strip in passages.columns(front, answer.get('approaches', [])) for q in strip}
     # Use the actual door pixels, including their depths and colours.
     depth_map, colours = answer['out'], answer['colour']
     for i, (rows, cols) in enumerate(find_objects(components), 1):
@@ -127,7 +129,9 @@ def entrances(front, answer):
         point = (o + loc[0] * a + loc[1] * n) * 10
         tint = packed('door', np.median(colours[v, u], axis=0))
         normal = along[0] * n - along[1] * a
-        yield point, normal, int(tint), (front['main'] + 1.3 - loc[1]) * 10 / along[0]
+        reach = (front['main'] + 1.3 - loc[1]) * 10 / along[0]
+        point, reach = passages.retreat(point, normal, reach, cuts, passage)
+        yield point, normal, int(tint), reach
 
 
 def passage(point, normal, reach):
@@ -160,12 +164,17 @@ def seat(spec, supplied, front, answer, dist, overlay, sea_cells, ceiling):
     slab = min(int(np.median(free[:count])), int(cells.index(ceiling)) - 24)
     spec['masses'][0] = dict(spec['masses'][0], y=[slab / 10, spec['masses'][0]['y'][1]])
     supplied = extend(supplied, bottom, free[:count])
-    if not doors:
-        return supplied, []
     xyz, kinds, sources = supplied
     # Address existing cells by integer index. A clear cut must also win over
     # the room slab where the sheet did not supply a cell.
-    cuts, leaves, clear = {}, {}, []
+    from learn import passages
+    cuts, leaves = {}, {}
+    clear = [[int(x), int(z), base, base + 18]
+             for strip in passages.columns(front, answer.get('approaches', [])) for x, z in strip]
+    if 'display' in answer:
+        clear.extend(passages.cavities(front, answer))
+    if not doors:
+        return supplied, clear
     start = count
     # Reserve two extra rows above the standing height for a 20 cm
     # change of grade under the walker. The cuts override even guessed slabs.
