@@ -650,42 +650,62 @@ of the bound. By the lidar:
 - Some short stretches at a front's end may be the neighbour's yard or stairs, and are marked so.
 - The city's ground stands about 22 cm over the lidar's on most fronts. That is the city bake's.
 
-**A foot per wall column** (experiment, December 17, 2026). Keep the original build. In a separate folder, recut
-the bottom sheets from their original pixels. Each street column takes the median of at least two ground returns
-within 80 cm in front and 50 cm either side. Where there are too few, take the drawn height only on installed
-pavement with a matching ground cell. The arrays `foot` (NAVD88 metres), `foot_source` (lidar, pavement or unknown)
-and `foot_rows` (whole cells removed) travel with the sheet and answer. Unknown columns keep their old input with
-a NaN height. A foot outside the old sheet needs fresh pixels and stops the cut.
+**A foot per wall column, on buried walls only** (December 17, 2026). `learn/wallfoot.py pick` says of every wall of a
+built street whether to recut it, and why, and `street.py` runs it with every packed build. A wall is recut where
+`check_ground.py` finds a buried stretch on it and the lidar sees ground along most of that stretch within 40 cm of
+the drawn ground. Every other wall keeps its sheet and its answer. So a drawn ground over the lidar's (E04) and a
+wall with no lidar ground (E05, E07) stay as they are. A front kept for testing (E08) is not read. A short list in
+`wallfoot.py` names walls that the measurements pick and recutting does not help, each with what went wrong.
+
+In a recut wall each street column takes the median of at least two ground returns within 80 cm in front and 50 cm
+either side. Where there are too few, it takes the drawn height, only on installed pavement with a matching ground
+cell. The arrays `foot` (NAVD88 metres), `foot_source` (lidar, pavement or unknown) and `foot_rows` (whole cells
+removed) travel with the sheet and answer. Unknown columns keep their old input with a NaN height. So does a column
+whose ground is under the old sheet: the answer's grid has no rows there. A foot above the sheet stops the cut.
+
+The whole street. `CELLS` are the answers the street is built from, `ids` the walls the last line of `pick` names:
 
 ```sh
-python learn/wallfoot.py cut SHEETS BEFORE/game CUT ID ...
-# On the reader machine, one folder per original fold, with that fold's saved basis and weights.
-python learn/train.py read WEIGHTS STORE CUT READ.npz
-python learn/wallfoot.py restore CUT READ.npz CELLS
-# Put unchanged upper answers in CELLS. Use the original wall coordinates for paint and lettering.
-python learn/street.py CELLS SHEETS AFTER --masks CACHE --dist FAST_DIST --no-page
-python check_ground.py AFTER AFTER/game FAST_DIST --survey --feet --raised E09-1
+python learn/street.py CELLS SHEETS BEFORE --masks CACHE --dist FAST_DIST --no-page
+python learn/wallfoot.py pick BEFORE BEFORE/game
+python learn/wallfoot.py cut SHEETS BEFORE/game CUT ids
+# On the reader machine, the cut sheets in one folder per fold, with that fold's saved basis and weights.
+python learn/train.py read WEIGHTS STORE FOLDER READ.npz
+python learn/wallfoot.py restore CUT READ.npz RECUT
+# NEW is a copy of CELLS with the files of RECUT over it, for the walls that pass.
+python learn/street.py NEW SHEETS AFTER --masks CACHE --dist FAST_DIST --no-page
+python check_ground.py AFTER AFTER/game FAST_DIST --survey --feet
 ```
 
 The reader sees the foot on its last row. Pixels, visibility, rays and relief move together, with unseen padding
-at the top. The inverse shift returns each surviving answer to its absolute row before fitting shapes. Below the
-cut only plain backing remains. The regular street build still uses the original sheets.
+at the top. The inverse shift returns each surviving answer to its absolute row before fitting shapes, so nothing
+on the wall moves up: the cells under the foot are dropped and the net reads the rest again. That the buried stretch
+is gone therefore follows from the cut and proves nothing alone. Compare doors, gates, names, panes and the picture.
 
 `--survey` counts the doors listed in the ground survey even if a prediction disappears. It matches the horizontal
 span, sweeps to the leaf and checks both courses of the threshold against the installed pavement. `--raised ID-MASS`
-adds the walk across a yard to the doors of a specified higher mass. On E09 the ground survey lists no door.
-The door in the photograph belongs to the next mass. In the baseline its sill is within 20 cm, but the approach
-is blocked. The photograph shows stairs at the left and a fenced, raised yard. Recutting the wall supplies
-neither the stairs nor the street edge.
+adds the walk across a yard to the doors of a specified higher mass.
 
-**Do not roll this out.** On private CPU builds of E09, W08 and E14, with the same trained readers, four buried
-stretches became zero. A single E09 column still reached 60 cm. Nothing floated by more than 10 cm.
-All five surveyed W08 doors passed both times, at most 10 cm to the sill. The E09 walk stayed blocked
-and its gate failed the installed check. The flat control E14 changed 21,260 of 409,788 occupied positions
-(packed words, union of both builds), 5.19% against a limit of 2%. Even ignoring tint, 2.06% changed material
-or occupancy. The roofs, upper floor heights and upper sheet geometry stayed in place, though paint changed
-and the pack changed a few upper cells. All six sign faces in the second build passed the board check.
-The next experiment should measure the structures between the walk and the entrance separately.
+On Valencia the rule picked E01, E03, E10, E12, W06 and W08. **W06 and W08 are recut; the others keep their sheets.**
+Private CPU builds of those six, before and after:
+
+| Wall | Buried stretches | After the recut |
+| --- | --- | --- |
+| W06 | 1 → 0 | 3 doors → 3, both surveyed ones walkable, both names hung, pane faults 28 → 29 |
+| W08 | 3 → 0 | 6 doors → 6, all 5 surveyed walkable, pane faults 71 → 72; 5 recessed entries → 4 |
+| E01 | 1 → 0 | One of 4 doors gone. Kept old |
+| E03 | 1 → 0 | 135 solid cells across a surveyed door approach, the build fails. Kept old |
+| E10 | 1 → 0 | 24 cells left hanging, the structural solver rejects the front. Kept old |
+| E12 | 1 → 0 | Shop glass turns purple, a leaf of the right double door is lost. Kept old |
+
+The gain in the picture is small. All surveyed doors were already walkable before, and both walls read somewhat
+differently: on W06 the door gets a frame and a transom but panels of the shop beside it turn pink, and on W08 a
+black block shrinks but pink trim appears on the teal bookshop. `--feet` still lists 7 floating columns on W06, at
+the party line, before and after. It reads the answer sheet; the packed cells under them hold wall from the ground.
+
+E09 has stairs and a fenced, raised yard between the pavement and its door, so a recut cannot help (tried December
+17, 2026: the walk stayed blocked and the gate failed). The same day a recut of the flat control E14, with nothing
+buried, changed 5% of its cells for no gain, which is why only buried walls are recut.
 
 Valencia has 48 answer sheets from 576 views. The second set of predictions kept the kind and depth of all
 623,103 visible cells through shape fitting and marked 39,449 blind cells as guessed. The initial mask cache

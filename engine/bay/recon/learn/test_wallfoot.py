@@ -1,4 +1,7 @@
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -25,9 +28,46 @@ class Foot(unittest.TestCase):
         self.assertTrue(np.isnan(got['foot'][-2:]).all())
         self.assertFalse(got['foot_rows'][-2:].any())
 
-    def test_below_old_cut_needs_more_photograph(self):
+    def test_ground_under_the_old_cut_leaves_the_column(self):
+        low = np.tile([185, 740, 1, 7, 7], (20, 1))
+        got = wf.profile(self.front, (30, 20), np.empty((0, 3)), lambda _: low)
+        self.assertFalse(got['foot_rows'].any())
         with self.assertRaisesRegex(ValueError, 'taller cut'):
-            wf.profile(self.front, (30, 20), np.empty((0, 3)), lambda _: np.tile([185, 740, 1, 7, 7], (20, 1)))
+            wf.profile(self.front, (30, 20), np.empty((0, 3)), lambda _: np.tile([230, 920, 1, 7, 7], (20, 1)))
+
+    def test_rule_picks_only_a_low_foot(self):
+        self.assertFalse(wf.rule('W01', [])[0])
+        self.assertTrue(wf.rule('W08', [(0, 20, 'low')])[0])
+        self.assertTrue(wf.rule('W08', [(0, 20, 'bake'), (30, 50, 'low')])[0])
+        for cause, why in [('bake', 'over the lidar'), ('unseen', 'no lidar ground')]:
+            recut, said = wf.rule('E04', [(0, 20, cause)])
+            self.assertFalse(recut)
+            self.assertIn(why, said)
+        with patch.object(wf.world, 'ROOT', Path('/data/valencia')):
+            recut, said = wf.rule('E09', [(0, 20, 'low')])
+        self.assertFalse(recut)
+        self.assertIn('stairs', said)
+        with patch.object(wf.world, 'ROOT', Path('/data/eighth')):      # another street's E09 is another wall
+            self.assertTrue(wf.rule('E09', [(0, 20, 'low')])[0])
+
+    def test_stretches_say_what_the_lidar_saw(self):
+        wall = (None, None, np.arange(40), np.full(40, 20.0))
+        drawn = np.full(40, 21.0)
+        for ground, cause in [(21.0, 'low'), (20.2, 'bake'), (np.nan, 'unseen')]:
+            self.assertEqual(wf.check_ground.buried(wall, drawn, np.full(40, ground)), [(0, 40, cause)])
+        self.assertEqual(wf.check_ground.buried(wall, np.full(40, 20.5), np.full(40, 20.5)), [])
+
+    def test_a_front_kept_for_testing_is_never_read(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(wf.world, 'ROOT', Path(d)):
+            root = Path(d)
+            for folder in ('fronts', 'labels/kept'):
+                (root / folder).mkdir(parents=True)
+            (root / 'fronts/E08.json').write_text('{"id": "E08"}')
+            (root / 'labels/kept/E08-0.json').write_text('')
+            (root / 'audit.json').write_text('[{"file": "E08.json"}]')
+            # No answer, lidar or walk exists: reading any of them would fail.
+            got = list(wf.pick(root / 'nowhere', root, None))
+        self.assertEqual(got, [('E08', False, 'kept for testing, not looked at')])
 
     def test_recut_moves_all_inputs_and_pins_answer_at_top(self):
         h, w = 8, 3

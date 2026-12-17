@@ -1,8 +1,11 @@
-"""Experimental wall-relative cuts of existing 10 cm sheets. No camera or model changes.
+"""Wall-relative cuts of existing 10 cm sheets, for walls the drawn ground buries. No camera or model changes.
 
+    wallfoot.py pick ANSWERS GAME
     wallfoot.py cut SHEETS GAME OUT ID ...
     wallfoot.py restore CUT READ.npz CELLS
 
+`pick` says of every wall of the built street ANSWERS whether to recut it, and why. Only a wall with a buried
+stretch whose lidar ground agrees with the drawn one is recut: every other keeps its sheet and its answer.
 GAME is a private pavement build. READ is train.py read's output for the cut sheets.
 Only the bottom mass changes. Return each prediction to the original top-anchored
 grid before fitting shapes, measuring paint or hanging signs.
@@ -27,6 +30,59 @@ import train
 import world
 from answer_cells import bake
 
+# By area and front: walls whose measurements say "the foot is low" and where recutting still does not help.
+# E09 was looked at. The others were recut, read and built on December 17, 2026, and were worse for it.
+LEAVE = {('valencia', 'E01'): 'recut tried: one of its four doors is gone',
+         ('valencia', 'E03'): 'recut tried: 135 solid cells across a surveyed door approach',
+         ('valencia', 'E09'): 'stairs and a fenced, raised yard stand between the pavement and the door',
+         ('valencia', 'E10'): 'recut tried: cells are left hanging and the structural solver rejects the front',
+         ('valencia', 'E12'): 'recut tried: its shop glass turns purple and a door leaf is lost'}
+CAUSE = {'low': 'the lidar ground stands there too', 'bake': 'the drawn ground is over the lidar ground',
+         'unseen': 'no lidar ground at the wall'}
+
+
+def rule(name, found):
+    """(recut, why) from a wall's buried stretches, `check_ground.buried`'s."""
+    if not found:
+        return False, 'not buried'
+    why = ', '.join(sorted({CAUSE[cause] for _, _, cause in found}))
+    if all(cause != 'low' for _, _, cause in found):
+        return False, f'buried, but {why}'
+    if (world.ROOT.name, name) in LEAVE:
+        return False, f'buried, left by name: {LEAVE[world.ROOT.name, name]}'
+    return True, f'buried, {why}'
+
+
+def pick(answers, game, walk):
+    """(wall, recut, why) for every wall of the built street. A front kept for testing is not read at all."""
+    returns = None
+    for entry in sorted(json.loads((game / 'audit.json').read_text()), key=lambda e: e['file']):
+        front = json.loads((world.ROOT / 'fronts' / entry['file']).read_text())
+        name = front['id']
+        if any((world.ROOT / 'labels' / 'kept').glob(f'{name}-*.json')):
+            yield name, False, 'kept for testing, not looked at'
+            continue
+        first = next(i for i, m in enumerate(front['masses']) if not m.get('slab'))
+        with np.load(answers / f'{name}-{first}.npz') as answer:
+            done = 'foot_rows' in answer
+            wall = check_ground.faces(front, answer['kind'])
+        drawn = walk(cells.index(wall[0]))[:, 1] / 40 + bake.SEA
+        if returns is None:
+            points, code = world.lidar()
+            returns = points[code == 2]
+        recut, why = rule(name, check_ground.buried(wall, drawn, check_ground.seen(wall[0], wall[1], returns)))
+        yield name, recut and not done, f'recut already; {why}' if done else why
+
+
+def walker(game):
+    """The installed city's columns at cells, as `check_ground` probes them."""
+    def walk(xz):
+        query = np.c_[xz, np.ones(len(xz), int)]
+        raw = subprocess.check_output(['node', HERE / 'pavement.mjs', game / 'dist', '--walk'],
+                                      input=json.dumps(query.tolist()), text=True)
+        return np.asarray(json.loads(raw))
+    return walk
+
 
 def profile(front, shape, returns, walk):
     """NAVD88 at each street column. Party walls and unmeasured gaps stay unknown."""
@@ -47,9 +103,10 @@ def profile(front, shape, returns, walk):
     shift = np.zeros(shape[1], np.int32)
     known = np.isfinite(foot)
     shift[known] = cells.index(foot[known]) - bottom
-    if np.any((shift < 0) | (shift >= shape[0])):
-        raise ValueError('foot outside existing sheet, need a taller cut from the panoramas')
-    return dict(foot=foot, foot_source=source, foot_rows=shift)
+    if np.any(shift >= shape[0]):
+        raise ValueError('foot above the existing sheet, need a taller cut from the panoramas')
+    # The answer's grid ends at the old cut: ground under it gets no new rows, and that column stays as it was.
+    return dict(foot=foot, foot_source=source, foot_rows=np.maximum(shift, 0))
 
 
 def slide(array, shift, pad):
@@ -80,6 +137,9 @@ def restore(answer, profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('pick')
+    for name in ('answers', 'game'):
+        p.add_argument(name, type=Path)
     p = sub.add_parser('cut')
     for name in ('sheets', 'game', 'out'):
         p.add_argument(name, type=Path)
@@ -88,6 +148,13 @@ def main():
     for name in ('cut', 'read', 'out'):
         p.add_argument(name, type=Path)
     args = parser.parse_args()
+    if args.command == 'pick':
+        picked = []
+        for name, recut, why in pick(args.answers, args.game, walker(args.game)):
+            print(f'wallfoot {name} {"RECUT" if recut else "keep "} {why}', flush=True)
+            picked += [name] * recut
+        print('wallfoot still buried, to cut and read:', ' '.join(picked) or 'none')
+        return
     args.out.mkdir(parents=True, exist_ok=True)
     if args.command == 'restore':
         with np.load(args.read) as data:
@@ -99,12 +166,7 @@ def main():
                 np.savez_compressed(args.out / f'{name}.npz', **answer)
         return
 
-    def walk(xz):
-        query = np.c_[xz, np.ones(len(xz), int)]
-        raw = subprocess.check_output(['node', HERE / 'pavement.mjs', args.game / 'dist', '--walk'],
-                                      input=json.dumps(query.tolist()), text=True)
-        return np.asarray(json.loads(raw))
-
+    walk = walker(args.game)
     reserved = more_masks.excluded(world.ROOT) | real.reserved()
     points, code = world.lidar()
     returns = points[code == 2]

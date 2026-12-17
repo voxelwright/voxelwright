@@ -202,23 +202,34 @@ def floating(key, wall, drawn):
     return int(high.sum())
 
 
+def buried(wall, drawn, ground):
+    """(first, past the last, cause) of every buried stretch of a wall. `ground`: the lidar's before each point.
+    Cause: `low`, the lidar ground stands there too, so the front's foot is low; `bake`, the drawn ground is over
+    the lidar's; `unseen`, the lidar saw no ground along most of it."""
+    out = []
+    for i, j in stretches(drawn - wall[3] >= BURIED - 1e-9, wall[2]):
+        known = np.isfinite(ground[i:j])
+        cause = ('unseen' if known.mean() < .5 else
+                 'bake' if np.median((drawn[i:j] - ground[i:j])[known]) > .4 else 'low')
+        out.append((i, j, cause))
+    return out
+
+
 def feet(key, wall, drawn, lidar):
     """Print every buried stretch and what the lidar saw there. `lidar`: (ground returns, all returns).
     Heights are NAVD88 metres."""
     points, normals, columns, foot = wall
     over = drawn - foot
-    found = stretches(over >= BURIED - 1e-9, columns)
-    if not found:
+    if not stretches(over >= BURIED - 1e-9, columns):
         return 0
-    ground = seen(points, normals, lidar[0])
-    for i, j in found:
-        known = np.isfinite(ground[i:j])
-        if known.mean() < .5:
+    found = buried(wall, drawn, seen(points, normals, lidar[0]))
+    for i, j, cause in found:
+        if cause == 'unseen':
             top = lidar[1][lidar[1][:, 1] < np.max(drawn[i:j]) + 1.5]
             top = seen(points[i:j], normals[i:j], top)
             top = f'{np.nanmedian(top):.2f}' if np.isfinite(top).any() else 'none'
             why = f'no lidar ground at the wall (other returns there at {top}, the drawn ground at {np.median(drawn[i:j]):.2f})'
-        elif np.median((drawn[i:j] - ground[i:j])[known]) > .4:
+        elif cause == 'bake':
             why = 'the drawn ground is over the lidar ground'
         else:
             why = 'the lidar ground stands there too: the front\'s foot is low'

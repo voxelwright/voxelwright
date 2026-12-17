@@ -238,6 +238,8 @@ def build(inputs, ids):
         subprocess.run(cmd, check=True)
     signs.seat(out, game, Path(os.environ['VW_RECON']))         # a face ends where the built cells end its board
     for cmd in filter(None, (
+                # Every wall: recut it or keep it, and why. Answers that were recut already are used as they are.
+                [sys.executable, HERE / 'learn/wallfoot.py', 'pick', out, game],
                 [sys.executable, HERE / 'check_ground.py', out, game, dist],
                 [sys.executable, HERE / 'learn/passages.py', out, game],
                 [sys.executable, HERE / 'learn/check_leaves.py', out, game, dist],
