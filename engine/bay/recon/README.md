@@ -46,6 +46,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ```
 
@@ -103,6 +104,10 @@ Not learned from anything so far: depth (`relief within a cell` .14 to .17, agai
 The new cut keeps building returns (class 6). This survey groups walls, trees and wires together in class 1, so it also keeps class 1 returns supported by a vertical surface (`fronts.sheet`). Class filtering alone gives 56.2% versus 53.6%. With vertical support the same labels score 84.4% versus 86.4% on 5,757 cells. Only 782 of those are more than 15 cm off the line. The filter favours flat surfaces and still cannot judge depth independently.
 
 `agree` forgives a line one cell off, so it does not see what a person sees first. `tidy` in `sheets.py` measures that without knowing the truth: the outline of the glass turns 1.4 times as often as plain panes need in the labels and in the hand-written reader's answers, 4.3 to 5.3 times in every trained answer; and the trained answers say `not the building` of 20 to 60 m² in the middle of these walls, the labels of 1.6.
+
+**Whole shapes instead of cells** (`learn/shapes.py`, December 16, 2026). A label is drawn as shapes and a net answers cell by cell, so in the game its walls look torn. `shapes.py` says the net's answer again the way a label is drawn: one ground, then rectangles over or under what is there, each with one kind, depth and colour, as long as a rectangle saves more wrong cells than it costs. It knows nothing about buildings. Its prices were fitted on ten made-up walls. `tidy` with a colour counts `speckle`, the share of same-kind neighbours whose colours can be told apart (.26 to .57 on every trained answer, never above .14 on a label), `parts` counts panes missed, dividers joined over, signs and doors lost and false parts, and `drawn` compares the lines a person sees. On the 11 walls: corners 4.1 to 1.5, speckle .42 to .05, false parts 408 to 169, `mean found` .650 to .652. It cannot bring back what the net never said: 159 of 502 panes had run together before it and 163 after. The price of a shape is also what it loses: perfect labels lose 40 dividers of 236 panes at a price of 9, 11 at 4, so the price should fall as the net gets better.
+
+**Colour is measured, not guessed** (`learn/measured.py`). The net answers grey: it keeps the hue of 24 of 135 strongly coloured parts, and of none of 27 on W08. `measured.py` reads a shape's colour from the middle of its pixels in every view, with each view's light solved out, and keeps that of 86 of 137. Photographs do not know how light a paint is (a cornice in its own shadow reads black), so lightness still comes mostly from the net. What it gets wrong: a wall behind a tree turns green, and what is left of the light's own colour tints a whole front.
 
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round. These scores only choose between readers. What counts as progress is the street in the game.
 
