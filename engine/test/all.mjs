@@ -148,6 +148,7 @@ let checks = [
   ['shader-material', 'node', ['--test', 'test/shader-material.mjs'], false, here, { noCore: true }],
   ['shader-authoring', 'node', ['--test', 'test/shader-authoring.mjs'], false, here, { noCore: true }],
   ['shader-gpu-parity', 'node', ['test/shader-gpu-parity.mjs'], true, here, { noCore: true }],
+  ['sun-walls', 'node', ['test/sun-walls.mjs'], true, here, { noCore: true }],
   ['shader-preview', 'node', ['test/shader-preview.mjs'], true],
   ['shader-editor', 'node', ['test/shader-editor.mjs'], true],
   ['shader-effect', 'node', ['test/shader-effect.mjs'], true, here, { noCore: true }],

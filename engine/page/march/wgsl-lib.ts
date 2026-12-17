@@ -119,7 +119,21 @@ fn inFog(col: vec3f, rd: vec3f, dist: f32) -> vec3f {
 }
 `
 
-export const sunlitText = (marks: boolean) => /* wgsl */ `
+/**
+ * A wall asked of a map two or more levels coarser than its own cells (after a jump, before its own tiles are drawn) must
+ * not shade itself (#1867). A reconstruction's coarse cell is filled when any part of it is, so it stands out past the
+ * fine wall by up to the rest of a coarse cell along each axis: `sunProud`, in texels of the coarse map. The map keeps
+ * where each sun line leaves the last solid thing, so a tap shades only if its blocker stands further off the wall's
+ * plane than that (`slope` follows the plane from tap to tap). The point itself is not moved: a ledge's shadow stays
+ * where it falls. One level coarser the usual offset is enough, and keeps more of the thin trim's shade. 0: not such a wall.
+ */
+export const SUN_PROUD = /* wgsl */ `
+fn sunProud(n: vec3f, finer: f32) -> f32 {
+  return select(0.0, (1.0 - finer) * (abs(n.x) + abs(n.z)) + 0.05, finer < 0.4 && abs(n.y) < 0.5 && dot(n, n) > 0.5);
+}
+`
+
+export const sunlitText = (marks: boolean) => /* wgsl */ `${SUN_PROUD}
 fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
   let pU = dot(p, g.sunU);
   let pV = dot(p, g.sunV);
@@ -131,7 +145,9 @@ fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
   let eV = dot(g.eye, g.sunV);
   for (var L = level; L < g.levels; L++) {
     let scale = g.level[L].scale;
-    let uv = vec2f(pU * scale + 0.6 * nU, pV * scale + 0.6 * nV);
+    let proud = sunProud(n, scale / g.level[level].scale);
+    let off = select(0.6, 0.0, proud > 0.0);
+    let uv = vec2f(pU * scale + off * nU, pV * scale + off * nV);
     let eye = vec2f(eU * scale, eV * scale);
     if (any(abs(uv - eye) > vec2f(${SUN_AROUND * SUN_TILE - 2}.0))) { continue; }
     let sl = g.sunLevel[L];
@@ -140,23 +156,28 @@ fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
     let tile = u32(at.x >> ${Math.log2(SUN_TILE)}u) + ${SUN_SIDE / SUN_TILE}u * u32(at.y >> ${Math.log2(SUN_TILE)}u);
     let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
-    let d = pS + (0.6 * nS + 0.35) / scale;
+    let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) / scale;
+    let slope = select(vec2f(0.0), vec2f(nU, nV) / (-max(nS, 0.05) * scale), proud > 0.0);
     let between = uv + sl.base - 0.5;
     let low = vec2i(floor(between)) + ${SUN_SIDE};
     let f = fract(between);
+    let d00 = d - dot(slope, f);
+    let d10 = d00 + slope.x;
+    let d01 = d00 + slope.y;
+    let d11 = d10 + slope.y;
 ${marks ? `    let r00 = textureLoad(sunMap, low & wrap, L, 0).r;
     let r10 = textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r;
     let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
     let r11 = textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r;
-    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitcast<u32>(r10) & u32(d < r10)) | (bitcast<u32>(r01) & u32(d < r01)) | (bitcast<u32>(r11) & u32(d < r11)))) & 1u) != 0u) { return -2.0; }
-    let s00 = step(r00, d);
-    let s10 = step(r10, d);
-    let s01 = step(r01, d);
-    let s11 = step(r11, d);
-` : `    let s00 = step(textureLoad(sunMap, low & wrap, L, 0).r, d);
-    let s10 = step(textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r, d);
-    let s01 = step(textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r, d);
-    let s11 = step(textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r, d);
+    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bitcast<u32>(r10) & u32(d10 < r10)) | (bitcast<u32>(r01) & u32(d01 < r01)) | (bitcast<u32>(r11) & u32(d11 < r11)))) & 1u) != 0u) { return -2.0; }
+    let s00 = step(r00, d00);
+    let s10 = step(r10, d10);
+    let s01 = step(r01, d01);
+    let s11 = step(r11, d11);
+` : `    let s00 = step(textureLoad(sunMap, low & wrap, L, 0).r, d00);
+    let s10 = step(textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r, d10);
+    let s01 = step(textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r, d01);
+    let s11 = step(textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r, d11);
 `}    return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
   }
   return -1.0;

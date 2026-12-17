@@ -65,7 +65,9 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
   let eV = dot(g.eye, g.sunV);
   for (var L = level; L < g.levels; L++) {
     let scale = g.level[L].scale;
-    let uv = vec2f(pU * scale + 0.6 * nU, pV * scale + 0.6 * nV);
+    let proud = sunProud(nFace, scale / g.level[level].scale);
+    let off = select(0.6, 0.0, proud > 0.0);
+    let uv = vec2f(pU * scale + off * nU, pV * scale + off * nV);
     let eye = vec2f(eU * scale, eV * scale);
     if (any(abs(uv - eye) > vec2f(${deps.SUN_AROUND * deps.SUN_TILE - 2}.0))) { continue; }
     let uvBase = uv + g.sunLevel[L].base;
@@ -74,27 +76,32 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     let word = select(g.sunLevel[L].drawn0, g.sunLevel[L].drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let texel = 1.0 / scale;
-    let d = pS + (0.6 * nS + 0.35) * texel;
+    let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) * texel;
+    let slope = select(vec2f(0.0), vec2f(nU, nV) * (-texel / max(nS, 0.05)), proud > 0.0);
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);
+    let d00 = d - dot(slope, f);
+    let d10 = d00 + slope.x;
+    let d01 = d00 + slope.y;
+    let d11 = d10 + slope.y;
     if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let r00 = textureLoad(sunMap, low & wrap, L, 0).r;
     let r10 = textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r;
     let r01 = textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r;
     let r11 = textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r;
     sunBlock = max(max(r00, r10), max(r01, r11)) - d;
-${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d < r00)) | (bitcast<u32>(r10) & u32(d < r10)) | (bitcast<u32>(r01) & u32(d < r01)) | (bitcast<u32>(r11) & u32(d < r11)))) & 1u) != 0u) { return -2.0; }\n` : ''}    let s00 = step(r00, d);
-    let s10 = step(r10, d);
-    let s01 = step(r01, d);
-    let s11 = step(r11, d);
+${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bitcast<u32>(r10) & u32(d10 < r10)) | (bitcast<u32>(r01) & u32(d01 < r01)) | (bitcast<u32>(r11) & u32(d11 < r11)))) & 1u) != 0u) { return -2.0; }\n` : ''}    let s00 = step(r00, d00);
+    let s10 = step(r10, d10);
+    let s01 = step(r01, d01);
+    let s11 = step(r11, d11);
     let baseVis = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
     // Night moonlight is 8% intensity (MOON_DIRECT): return after updating sunBlock so terraceUpSun stays intact while skipping 12 Vogel/edge loads (#1797).
     if (L > 2u || (SHADE_CUT & 256u) != 0u || g.day <= 0.01) { return baseVis; }
 
     if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let invNds = -texel / max(nS, 0.18);
-    let slopeTexel = vec2f(nU * invNds, nV * invNds);
+    let slopeTexel = select(vec2f(nU * invNds, nV * invNds), slope, proud > 0.0);
     let maxDd = 6.0 * texel;
 
     // Coarse diamond probe at +-3.0 texels detects penumbra zones while fast-exiting deep lit/umbra regions.
