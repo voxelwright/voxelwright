@@ -477,6 +477,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   let laidChangedAt = -Infinity
   let fitW = 1
   let fitH = 1
+  let drainOnResume = false
   let drainingTargets = false
   let drainGen = 0
   const fitSize: [number, number] = [1, 1]
@@ -511,6 +512,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   }
 
   const fitOrDrain = (allowDrain: boolean): Offscreen | null => {
+    if (drainOnResume) {
+      // Issue the fence on the live queue, never across a WebKit suspension.
+      drainOnResume = false
+      if (allowDrain) startTargetDrain()
+    }
     if (allowDrain && drainingTargets) return null
     // (At most two device pixels a CSS pixel, #81: a phone's three draws 2.25 times the pixels for little to see.
     // On `min` / `igpu`, `activeMaxCanvasPixels` caps the backing store so the display compositor upscales for free, #811.)
@@ -567,11 +573,12 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
           // Orientation / aspect flip: destroy old targets before allocating exact new-orientation targets so we never
           // bloat into a maxW x maxH union square, and drain the GPU queue on phone so old & new VRAM don't overlap (#1733).
           releaseScreenTargets()
-          if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
+          // Resizing clears the canvas. Leave the last frame up until the next allocation.
           if (allowDrain && phone && typeof device.queue?.onSubmittedWorkDone === 'function') {
             startTargetDrain()
             return null
           }
+          if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
           target = offscreen(gpu, fitGrow, gpu.sceneFormat)
         } else {
           if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
@@ -1283,9 +1290,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     fit,
     fitOrDrain,
     releaseScreenTargets() {
-      if (!target) return
+      // A second hide may interrupt a rotation fence with no target left.
+      if (!target && !drainingTargets) return
+      clearDrain()
       releaseScreenTargets()
-      if (phone) startTargetDrain()
+      drainOnResume = phone
     },
     setWindowEffect,
     steered,
@@ -1302,6 +1311,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     onSettingsOpenChanged,
     onViewportChanged: () => { autoDetectCtrl.onViewportChanged(currentDisplayHints()) },
     rebindGpu(next) {
+      drainOnResume = false
       clearDrain()
       target?.destroy()
       target = null

@@ -92,8 +92,12 @@ export function createHuskResidency(opts: {
   onLoaded?(id: string, result: unknown): void
   onFailed?(id: string, error: unknown): void
   cap?: number
+  /** Re-evaluate each idle tick so switching presets also sheds already loaded packs. */
+  phoneMin?: () => boolean
 }): HuskResidency {
-  const cap = opts.cap ?? HUSK_RESIDENT_CAP[opts.variant]
+  const normalCap = opts.cap ?? HUSK_RESIDENT_CAP[opts.variant]
+  const limit = () => opts.phoneMin?.() ? Math.min(normalCap, 2) : normalCap
+  let holdUntil = -Infinity
   const resident: string[] = []
   const failedUntil = new Map<string, number>()
   const wants = new Map<string, number>(), blocked = new Set<string>()
@@ -105,11 +109,24 @@ export function createHuskResidency(opts: {
       opts.demand(wants)
       for (const id of wants.keys()) if (!opts.urls.has(id)) wants.delete(id)
       for (const [id, until] of failedUntil) if (until > now) blocked.add(id); else failedUntil.delete(id)
+      const cap = limit()
+      if (resident.length > cap) {
+        // A downshift can leave us over budget even with no new requests.
+        const distance = (id: string) => wants.get(id) ?? Infinity
+        resident.sort((a, b) => distance(a) - distance(b))
+        while (resident.length > cap && distance(resident.at(-1)!) > NEED_SUMMONED) {
+          opts.host.demoteToLod2(resident.pop()!)
+        }
+      }
       const plan = planHuskResidency(wants, resident, cap, blocked)
       if (plan.load === null) return null
+      // With one slot beside the driven car, passing traffic can otherwise
+      // trade ~23 MB every tick. Summons and the driver take priority immediately.
+      if (cap < normalCap && plan.evict.length && now < holdUntil && wants.get(plan.load)! > NEED_SUMMONED) return null
       for (const id of plan.evict) { opts.host.demoteToLod2(id); resident.splice(resident.indexOf(id), 1) }
       const id = plan.load
       loading = id
+      if (cap < normalCap) holdUntil = now + 5000
       return opts.host.loadModel(id, opts.urls.get(id)!).then(
         async (result) => {
           resident.push(id)
@@ -132,6 +149,6 @@ export function createHuskResidency(opts: {
     },
     get resident() { return resident },
     get loading() { return loading },
-    cap,
+    get cap() { return limit() },
   }
 }

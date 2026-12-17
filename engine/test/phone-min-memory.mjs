@@ -7,6 +7,7 @@ import { overlay } from './sf-overlay.mjs'
 import { NIGHT_CHASE_WAYPOINTS, runHighSpeedDriveBeat, setupScenario } from './scenarios.mjs'
 import { estimateTextureBytes } from '../probe/gpu.ts'
 
+const boot = has('med-start') ? 'med' : 'min'
 const size = { width: 826, height: 378 }
 const site = await overlay(resolve(here, arg('dist', 'dist-sf')), here)
 const release = await turn()
@@ -16,8 +17,8 @@ try {
   const page = await browser.newPage({ viewport: size, screen: { width: 956, height: 440 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
-  await page.addInitScript(() => {
-    localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'min', autoDetect: false }))
+  await page.addInitScript(setup => {
+    localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup, autoDetect: false }))
     for (const [key, value] of [['deviceMemory', undefined], ['hardwareConcurrency', 4]]) Object.defineProperty(Navigator.prototype, key, { get: () => value })
     // Record descriptors only. Holding the objects would defeat reclamation.
     const live = new Map(), ids = new WeakMap(), faults = []
@@ -41,7 +42,7 @@ try {
       proto.destroy = function () { live.delete(ids.get(this)); return destroy.call(this) }
     }
     globalThis.audit = { live: () => [...live.values()], faults, made: () => id }
-  })
+  }, boot)
   await page.goto(site.url + '/sf/index.html?intro=0&hour=21.5')
   await page.waitForFunction(() => globalThis.engine?.seen.whole > 0 && engine.pipelines?.loaderDismissed !== false && (engine.explore || engine.alive?.riding || engine.me?.feet), null, { timeout: 180_000 })
   if (await page.evaluate(() => !!engine.explore)) {
@@ -59,7 +60,7 @@ try {
       const e = engine, m = await e.tiles.memory(), diag = (await e.recorder.snapshot()).diagnostics
       return { device: e.tiles.device, preset: e.graphics.preset, scale: e.scale, gpu: e.gpuLedger(),
         page: m.page, workers: m.workers, mover: diag.mover.wasmBytes, makers: diag.workers.wasmBytes,
-        full: e.world.stats.full, crashed: e.world.stats.crashed, pool: e.world.stats.poolUsed * 4,
+        cars: e.huskResidency(), full: e.world.stats.full, crashed: e.world.stats.crashed, pool: e.world.stats.poolUsed * 4,
         faults: audit.faults, live: audit.live() }
     })
     const wasm = s.page + s.workers.reduce((a, b) => a + b, 0)
@@ -72,19 +73,25 @@ try {
     assert.equal(s.device, 'phone')
     assert.equal(s.preset, preset)
     assert.equal(s.full + s.crashed, 0)
-    assert.ok(s.mover && s.makers.every(Boolean) && s.workers.length >= s.makers.length + 2)
+    assert.equal(s.cars.cap, preset === 'min' ? 2 : 4)
+    assert.ok(s.mover && s.makers.length === 2 && s.makers.every(Boolean) && s.workers.length >= s.makers.length + 2)
+    assert.ok(live.some(d => d.label === 'husk-vertex' && d.size > 1_000_000), 'detailed cars loaded')
     const ao = live.some(d => d.label === 'gtao-depth-pyramid')
     assert.equal(ao, preset === 'med', 'GTAO follows the selected tier')
     if (preset === 'min') {
-      assert.ok(s.gpu.totalBytes < 300_000_000, 'phone min GPU budget')
-      assert.ok(wasm < 325_000_000, 'page and all tile workers, including the paged world')
+      // A Medium boot retains 48 MiB more in its fixed world pool.
+      assert.ok(s.gpu.totalBytes < 300_000_000 + (boot === 'med' ? 48 * 2 ** 20 : 0), 'phone min GPU budget')
+      assert.ok(s.cars.resident.length <= 2)
+      assert.ok(live.filter(d => d.label === 'puffs small').every(d => d.size[0] <= 512), 'no Medium smoke targets')
+      assert.ok(wasm < 375_000_000, 'page and all tile workers, including the paged world')
       assert.ok(!live.some(d => d.label === 'husk-mega-vertex'))
       assert.equal(live.filter(d => d.label === 'march-vis0' && d.size[0] > 1).length, 1)
     }
   }
   await page.waitForTimeout(5000)
-  await sample('drive', 'min')
-  for (const preset of ['med', 'min']) {
+  assert.equal(await page.evaluate(() => engine.scale), 0.9)
+  await sample('drive', boot)
+  for (const preset of boot === 'min' ? ['med', 'min'] : ['min']) {
     await page.evaluate(p => { engine.graphics.preset = p; engine.scale = 0.9 }, preset)
     await page.waitForTimeout(5000)
     await sample('switch', preset)
@@ -104,6 +111,14 @@ try {
   assert.equal(await hide(true), 0)
   await page.setViewportSize({ width: 378, height: 826 })
   await hide(false)
+  // Open before the next settled fit, while the page has no screen targets.
+  assert.equal(await page.evaluate(() => {
+    const before = audit.made()
+    engine.realmControls.fold(false)
+    const opened = engine.realmControls.settingsOpen
+    engine.realmControls.fold(true)
+    return opened && audit.made() === before
+  }), true)
   await page.waitForTimeout(1000)
   await page.setViewportSize(size)
   await page.waitForTimeout(1500)

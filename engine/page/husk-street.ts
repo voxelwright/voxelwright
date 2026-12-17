@@ -317,7 +317,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   } | null = null
   let drawInput: HuskStreetInput | null = null
 
-  const megaSlabs = createHuskMegaSlabs(device)
+  let megaSlabs = createHuskMegaSlabs(device)
   const culler = createHuskIndirectCuller(device, gpuIndirectEnabled)
   const visAlignSlots = Math.max(256, device.limits?.minStorageBufferOffsetAlignment ?? 256) >>> 3
   let megaCars: GPUBuffer | null = null
@@ -1903,6 +1903,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     dispatchCull,
     get gpuIndirectEnabled() { return gpuIndirectEnabled },
     set gpuIndirectEnabled(v: boolean) {
+      if (gpuIndirectEnabled && !v) {
+        megaSlabs.destroy()
+        megaSlabs = createHuskMegaSlabs(device)
+        indirectDispatched = false
+      }
       gpuIndirectEnabled = Boolean(v)
       if (gpuIndirectEnabled) void culler.warm().catch(() => {})
     },

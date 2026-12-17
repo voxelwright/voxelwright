@@ -773,9 +773,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   setPipelineRegistryTier(device, bootTier)
   setSunSide(phone ? 512 : bootSpec.sunSide)
   const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
-  // Each maker owns another decoded city survey and landmark pack (~60 MB with scratch).
-  // Min uses the single-maker path. Higher tiers keep parallel streaming on 4+ cores.
-  const phoneWorkers = Math.min(BUDGET.workers, bootTier !== 'min' && (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1)
+  // Keep two makers on 4+ core phones. One cannot replenish the driving corridor fast enough.
+  const phoneWorkers = Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1)
   const WORKERS = phone ? phoneWorkers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
 
   // Bound main-thread and mover WASM sector caches and play caps explicitly by device tier (#255).
