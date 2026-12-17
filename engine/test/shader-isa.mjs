@@ -210,6 +210,9 @@ if (process.platform !== 'linux') { console.log('skip shader-isa: the Intel driv
 const back = await turn()
 const server = await serve('/dev/null')
 let failed = false
+/** A way out from inside the `try`, so that the server and the GPU turn are given back (process.exit would skip the `finally`). */
+class Exit { constructor(code) { this.code = code } }
+let exitCode = null
 const say = (...a) => console.log(...a)
 try {
   const probeDir = mkdtempSync(join(tmpdir(), 'vw-isa-'))
@@ -226,8 +229,8 @@ try {
       probe = await page.evaluate(build, { spec: { kind: 'probe' }, traceSun: false }).catch((e) => ({ error: String(e.message).slice(0, 200) }))
     } finally { await browser.close().catch(() => {}) }
   } finally { rmSync(probeDir, { recursive: true, force: true }) }
-  if (!probe?.info) { console.log(`skip shader-isa: no WebGPU adapter in headless Chromium (${probe?.error ?? 'none'})`); process.exit(0) }
-  if (!isIntelMesa(probe.info)) { console.log(`skip shader-isa: the adapter is ${probe.info.vendor || 'unknown'}, not Intel on Mesa, so there is no driver statistic to read`); process.exit(0) }
+  if (!probe?.info) { console.log(`skip shader-isa: no WebGPU adapter in headless Chromium (${probe?.error ?? 'none'})`); throw new Exit(0) }
+  if (!isIntelMesa(probe.info)) { console.log(`skip shader-isa: the adapter is ${probe.info.vendor || 'unknown'}, not Intel on Mesa, so there is no driver statistic to read`); throw new Exit(0) }
 
   const jobs = Math.max(1, Number(arg('jobs', '3')))
   const t0 = Date.now()
@@ -272,15 +275,15 @@ try {
     if (missing.length || traceSun) { console.error(`not recording: ${traceSun ? '--trace-sun was on; ' : ''}${missing.join('; ')}`); failed = true }
     else {
       const old = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')) : { variants: {} }
-      if (only && old.fingerprint && JSON.stringify(old.fingerprint) !== JSON.stringify(fingerprint)) { console.error('not recording part of a baseline made by another driver or browser: run --record for every group'); process.exit(1) }
+      if (only && old.fingerprint && JSON.stringify(old.fingerprint) !== JSON.stringify(fingerprint)) { console.error('not recording part of a baseline made by another driver or browser: run --record for every group'); throw new Exit(1) }
       const variants = { ...(only ? old.variants : {}), ...now }
       writeFileSync(BASELINE, JSON.stringify({ issue: 1880, fingerprint, tolerance: TOLERANCE, variants }, null, 2) + '\n')
       say(`recorded ${Object.keys(now).length} variants in engine/shader-isa-baseline.json (${fingerprint.gpu}, ${fingerprint.driver})`)
     }
   } else {
-    if (!existsSync(BASELINE)) { console.log('FAIL shader-isa: engine/shader-isa-baseline.json is missing: run node test/shader-isa.mjs --record on the Intel host'); process.exit(1) }
+    if (!existsSync(BASELINE)) { console.log('FAIL shader-isa: engine/shader-isa-baseline.json is missing: run node test/shader-isa.mjs --record on the Intel host'); throw new Exit(1) }
     const base = JSON.parse(readFileSync(BASELINE, 'utf8'))
-    if (base.fingerprint.gpu !== fingerprint.gpu) { console.log(`skip shader-isa: the baseline is for ${base.fingerprint.gpu}, this GPU is ${fingerprint.gpu}`); process.exit(0) }
+    if (base.fingerprint.gpu !== fingerprint.gpu) { console.log(`skip shader-isa: the baseline is for ${base.fingerprint.gpu}, this GPU is ${fingerprint.gpu}`); throw new Exit(0) }
     const moved = base.fingerprint.driver !== fingerprint.driver ? ` (the baseline was recorded with ${base.fingerprint.driver}; this is ${fingerprint.driver}: if the compiler moved the numbers, run with --record and say so)` : ''
     for (const m of missing) { say(`FAIL ${m}`); failed = true }
     for (const name of names) for (const pipeline of Object.keys(GROUPS[name].expect)) {
@@ -293,9 +296,12 @@ try {
       else { say(`  ok  ${pipeline}: ${short}`); for (const w of improvements(was, rec, base.tolerance ?? TOLERANCE)) say(`      smaller than the baseline, record it: ${w}`) }
     }
   }
+} catch (e) {
+  if (!(e instanceof Exit)) throw e
+  exitCode = e.code
 } finally {
   server.stop()
   back()
 }
-if (failed && !record) console.log('shader-isa: the compiled shader got worse on this driver (or no statistic could be read). Not a timing: the driver counts them.')
-process.exit(failed ? 1 : 0)
+if (exitCode === null && failed && !record) console.log('shader-isa: the compiled shader got worse on this driver (or no statistic could be read). Not a timing: the driver counts them.')
+process.exit(exitCode ?? (failed ? 1 : 0))
