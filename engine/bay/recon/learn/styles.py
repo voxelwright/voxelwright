@@ -490,7 +490,7 @@ class House:
         r, d = self.r, -back
         if look is None and r.random() < .1 or look == 'glazed' and back > .3 and r.random() < .08:
             return self.passage(m, a0, a1, y0, y1, r.uniform(2.5, 3.6))
-        if self.o.random() < (.36 if look in ('glazed', 'half') and transom else .12):
+        if self.o.random() < (.16 if look is None else .36 if look in ('glazed', 'half') and transom else 0):      # a door asked for by any other look is a door
             return self.entry(m, a0, a1, y0, y1)
         look = look or pick(r, ['panel', 'panel', 'half', 'half', 'glazed', 'glazed', 'bars', 'plain'])
         col = leaf or tint(r, pick(r, LOUD + SASH + [(95, 60, 40), (120, 80, 50), (70, 45, 35)]))
