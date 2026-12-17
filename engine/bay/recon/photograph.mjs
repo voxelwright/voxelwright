@@ -368,9 +368,10 @@ async function finished(page, calm, timeout, label, only = null) {
  * The picture itself: the mean of `LOOKS` pictures, `LOOK_DRAWS` draws apart. Settled bounced light still shimmers, one
  * ray a pixel in a new pattern each draw, so two single draws differ by .6 of 255 for ever. The means of the first and the
  * second half must agree within `limit`: whatever the page does not count, this still sees it move. The mean is left in
- * the page as `__reconMean` for the capture.
+ * the page as `__reconMean` for the capture. Noise alone puts halves of 12 up to .4 apart on a shaded front, and two whole
+ * pictures of 24 less than that by the root of two.
  */
-async function average(page, timeout, label, limit = { mean: 0.35, over: 0.0005 }) {
+async function average(page, timeout, label, limit = { mean: 0.5, over: 0.0005 }) {
   const until = Date.now() + timeout
   for (let tries = 1; ; tries++) {
     const diff = await page.evaluate(async ({ source, looks, draws }) => {

@@ -19,6 +19,7 @@ did until December 17, 2026, which must fail.
 
 Everything goes through the Colab command line. No port is opened, and no photograph or login file is sent."""
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -278,7 +279,14 @@ true"""
         for n, r in now.items():
             learn(needs, hash_, places[n], r['asked'])
         runs |= now
-        todo, missing = settle(now, todo)
+        try:
+            todo, missing = settle(now, todo)
+        except RuntimeError:
+            # One bad shot must not cost the good ones: the machine is about to go.
+            Path(out).mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(RuntimeError, subprocess.SubprocessError):
+                machine.fetch('[.](png|json|depth|bin)$', out)
+            raise
         clock(f"{len(names) - len(todo)} of {len(names)} shots drawn" + (f', {len(missing)} files asked for in vain' if missing else ''))
         Path(needs_at).parent.mkdir(parents=True, exist_ok=True)
         Path(needs_at).write_text(json.dumps(needs, indent=0))
