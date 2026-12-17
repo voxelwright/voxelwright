@@ -7,6 +7,9 @@ enum ReleaseSource {
 
 impl Bodies {
     pub(crate) fn record(&mut self, tag: u32, words: &[u32]) {
+        if tag == BROKE {
+            super::stats::tally(|s| s.fractures = s.fractures.saturating_add(1));
+        }
         self.out.push(tag);
         self.out.push(words.len() as u32);
         self.out.extend_from_slice(words);

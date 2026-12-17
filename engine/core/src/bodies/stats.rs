@@ -29,6 +29,8 @@ pub struct StepStats {
     /// Bodies made (broken off, shattered or born of a collapse) and put to rest.
     pub born: u32,
     pub rested: u32,
+    /// Bodies told broken apart, or gone (`BROKE`). The pieces are in `born`.
+    pub fractures: u32,
     /// Touches solved, summed over the substeps.
     pub contacts: u32,
     /// Body points asked of the world, and body-against-body points tried.

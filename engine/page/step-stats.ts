@@ -7,7 +7,7 @@
 /** The `u32`s at `bodies_step_stats`, in the order of `StepStats` (bodies/stats.rs, held to it by test/ffi-abi.mjs). */
 export const STEP_STATS_FIELDS = [
   'substeps', 'slices', 'bodies', 'awake', 'ragdolls', 'projectiles', 'shockWaves', 'shrapnel', 'detonations',
-  'ballisticEvents', 'born', 'rested', 'contacts', 'voxelQueries', 'pairPoints', 'sectorBuilds', 'edits',
+  'ballisticEvents', 'born', 'rested', 'fractures', 'contacts', 'voxelQueries', 'pairPoints', 'sectorBuilds', 'edits',
   'supportJobs', 'supportLeft', 'supportDone', 'gatherSlices', 'solveSlices', 'coldSectors', 'solveCells',
   'syncReleases', 'syncCells', 'forcedJobs', 'forcedCells', 'farSectors', 'farSolves', 'farGathered', 'farReleases',
   'farCells', 'tallColumns', 'tallSolves', 'fusesFired', 'farLeft', 'rubbleCells', 'rubbleLeft', 'fireCells',
