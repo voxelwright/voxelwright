@@ -6,6 +6,7 @@ import type { HuskStreet } from '../../../../../engine/page/husk-street.ts'
 import type { GameServices } from './services.ts'
 
 export interface HuskResidencyParams {
+  readonly phoneMin?: () => boolean
   readonly hs: HuskStreet
   readonly huskModels: readonly { readonly id: string; readonly pack?: string; readonly enabled?: boolean }[]
   readonly huskVariant: HuskVariant
@@ -19,6 +20,8 @@ export interface HuskResidencyParams {
 }
 
 export interface HuskStreetBootParams {
+  readonly phoneMin?: () => boolean
+  readonly warmShadows?: boolean
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
   readonly huskModels: readonly { readonly id: string; readonly pack?: string; readonly enabled?: boolean }[]
@@ -42,7 +45,9 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
   // A lazy chunk of its own in the SF bundle: fetched only here.
   void import('../../../../../engine/page/husk-street.ts').then(async (m) => {
     if (stale()) { resolveHuskWarm(false); return }
-    const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
+    const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), {
+      variant: huskVariant, indirect: !params.phoneMin?.(), warmShadows: params.warmShadows,
+    })
     // Pre-warm husk render + shadow pipelines asynchronously BEFORE uploading fleet buffers or publishing `hs`
     // so a failed warm or generation change unloads cleanly without leaving stale fleet readiness (#961, #1796).
     try {
@@ -64,7 +69,7 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
     const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
     compat.attach({ huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0]?.id ?? ''] ?? Object.values(loads)[0] ?? null, loads, fleetLod2: fleetInfo }) })
     await runHuskResidencyLoop({
-      hs, huskModels, huskVariant, candidate, query, loads, compat, stale, getEye, collectDemand,
+      hs, huskModels, huskVariant, candidate, query, loads, compat, stale, getEye, collectDemand, phoneMin: params.phoneMin,
     })
   }).catch((e) => { resolveHuskWarm(false); console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
 }
@@ -103,6 +108,9 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
       whenModelReady: (id) => hs.whenModelReady(id),
     },
     urls, variant: huskVariant,
+    // Keep the driven car and nearest other model at full detail. The always-loaded
+    // polygon fleet covers other traffic. Preserve explicitly requested inspection sets.
+    phoneMin: named.length <= 2 ? params.phoneMin : undefined,
     demand(out) {
       collectDemand(getEye(), out)
       for (const id of named) out.set(id, Math.min(out.get(id) ?? Infinity, NEED_SUMMONED))
@@ -125,6 +133,9 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
   compat.attach({ huskResidency: () => ({ resident: [...residency.resident], loading: residency.loading, cap: residency.cap }) })
   for (;;) {
     if (stale()) return
+    // A phone that entered Min stays on the direct path until reload. Do not
+    // recreate the geometry copies or compile indirect shaders during play.
+    if (params.phoneMin?.() && hs.gpuIndirectEnabled) hs.gpuIndirectEnabled = false
     const loadingNow = residency.tick(performance.now())
     if (loadingNow) await loadingNow
     // The first quiet moment after a load ends the load window the play gate judges.

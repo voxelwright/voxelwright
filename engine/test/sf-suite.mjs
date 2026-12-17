@@ -35,6 +35,7 @@ const STEPS = [
   ['sf-style-c', 'style-c-sky'],
   ['sf-storefronts', 'sf-storefronts'],
   ['sf-memory', 'stress-memory'],
+  ['sf-phone-min-memory', 'phone-min-memory'],
   ['sf-webkit', 'webkit-footprint'],
   ['sbv-hit', 'sbv-hit'],
   ['sf-dive', 'sf-dive'],
@@ -93,6 +94,7 @@ if (run.includes('sf-terraces') && node('test/sf-terraces.mjs', ['--no-build', .
 if (run.includes('sf-style-c') && node('test/style-c-sky.mjs', [...distArgs, ...headedArgs]) !== 0) process.exit(1)
 // What it holds in memory while it is played hard on a phone (#255, test/stress-memory.mjs `--guard`), on the same folder.
 if (run.includes('sf-memory') && node('test/stress-memory.mjs', ['--guard', ...distArgs, ...headedArgs]) !== 0) process.exit(1)
+if (run.includes('sf-phone-min-memory') && node('test/phone-min-memory.mjs', [...distArgs, ...headedArgs, ...passed.filter(a => a === '--ledger' || a === '--med-start')]) !== 0) process.exit(1)
 // Profile the source checkout against the pinned SF tiles, independent of the static build.
 if (run.includes('sbv-hit') && node('test/sbv-hit.mjs', []) !== 0) process.exit(1)
 if (run.includes('sf-dive') && node('test/sf-dive.mjs', []) !== 0) process.exit(1)

@@ -12,7 +12,7 @@ import { fineCoreStatus } from '../../../../../engine/page/fine-core.ts'
 import type { First } from '../../../../../engine/page/first.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { GpuPassBreakdown } from '../../../../../engine/page/gpu-frame-cost.ts'
-import { getLatePipelineCompiles, getPipelineRegistrySnapshot, onLatePipelineCompile } from '../../../../../engine/page/pipeline-registry.ts'
+import { getLatePipelineCompiles, getPipelineRegistrySnapshot, onLatePipelineCompile, onPipelineFirstUse } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { car as carFn, fineCar as fineCarFn, Living, Thing } from '../../../../../engine/page/living.ts'
@@ -169,6 +169,9 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   let feedback: FeedbackUi | null = null
   let telemetryPromise: Promise<void> | null = null
   let unsubscribeLate: (() => void) | null = null
+  let unsubscribeFirstUse: (() => void) | null = null
+  // `cold_draw` reaches the crash box at once, so a tab that dies at a first use names it (#1658).
+  const emitFirstUse = (pipeline: string) => { telemetry?.event('cold_draw', { pipeline }) }
   const emitLate = (ev: ReturnType<typeof getLatePipelineCompiles>[number]) => {
     telemetry?.event('latePipelineCompile', {
       label: ev.label,
@@ -186,6 +189,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     unsubscribeLate?.()
     for (const prev of getLatePipelineCompiles(dev)) emitLate(prev)
     unsubscribeLate = onLatePipelineCompile(dev, emitLate)
+    unsubscribeFirstUse?.()
+    unsubscribeFirstUse = onPipelineFirstUse(dev, emitFirstUse)
   }
 
   const ensureTelemetry = (): Promise<void> => (telemetryPromise ??= Promise.all([import('../../../../../engine/page/recorder.ts'), import('../../../../../engine/page/feedback.ts')]).then(([{ createRecorder }, { feedbackUi }]) => {
