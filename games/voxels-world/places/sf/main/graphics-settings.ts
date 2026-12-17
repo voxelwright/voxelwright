@@ -44,7 +44,7 @@ import {
 } from '../../../../../engine/page/taa-config.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { VolumetricClouds } from '../../../../../engine/page/volumetric-clouds.ts'
-import { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MIN_SCALE, legacyFeaturesOf, legacyPresetOf, probeSizeFor, scaleRangeFor } from './boot.ts'
+import { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MIN_SCALE, canvasBudgetFor, legacyFeaturesOf, legacyPresetOf, probeSizeFor, scaleRangeFor } from './boot.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -597,10 +597,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   }
 
   const steered = () => !fixed && !pacing.governor.pinned
-  // (`v: 4` stores unified quality tiers `min | med | high | ultra | custom`, `autoDetect`, and Custom toggles.)
+  const syncCanvasBudget = () => {
+    activeMaxCanvasPixels = canvasBudgetFor(activeSpec, budgetTier, steered(), bootAuto, bootDisplay, adapterHints)
+  }
+  // Save the player's Screen choice independently of the live governor. A quality change during
+  // a showroom, ?scale= or external override must never turn a temporary pin into a saved scale.
+  let resolution = { auto: savedResPrefs?.auto ?? true, scale: savedResPrefs?.scale }
   const keepResolution = () => {
-    // Saving a quality change during a ?scale= visit must not turn it into a permanent manual pin.
-    const resolution = fixed ? { auto: savedResPrefs?.auto, scale: savedResPrefs?.scale } : { auto: steered(), scale }
     try { storage.setItem?.('village.resolution', JSON.stringify({ ...choice.kept(), ...resolution })) } catch { /* this visit only */ }
   }
   const keepUpscaler = () => {
@@ -829,7 +832,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setPipelineRegistryTier(gpu.device, tier)
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()
     const canWarmNow = painted || eagerAll
-    activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, tierProfile.maxCanvasPixels)
+    syncCanvasBudget()
     setFlags((getFlags() & ~(SHADOWS | MIRRORS)) | (tierProfile.shadows ? SHADOWS : 0) | (tierProfile.mirrors ? MIRRORS : 0))
     const { effects, dynShadows: nextDynShadowsEnabled, volClouds: nextVolCloudsEnabled,
       froxelFog: nextFroxelFogEnabled, gi: nextGi, restir: nextRestir } = tierProfile
@@ -839,14 +842,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (!sharpPinned && !userSetSharpness) taaSharpness = tierProfile.taaSharp ? 0.34 : 0
     const nextRange = rangeFor(upscaleMode, tierProfile)
     pacing.governor.setRange(nextRange, prev !== tier)
-    if (steered()) {
-      scale = pacing.governor.scale
-    } else if (!fixed && (tier === 'min' || tierProfile.fastShade) && scale < nextRange.min) {
-      // `min` / `fastShade` (including Custom Fast mode and restored prefs) already caps backing pixels to 480k px;
-      // enforce its crisp floor so a lower manual scale (e.g. 0.5–0.67 from `high`) never compounds into blurry mush (#1598, #1797).
-      scale = nextRange.min
-      pacing.governor.pin(scale, pacing.governor.pinnedReason ?? undefined)
-    }
+    // setRange enforces crisp floors only while driving. Manual scales survive every tier.
+    if (steered()) scale = pacing.governor.scale
     deps.onCharPbrLod?.(tierProfile.charPbrLod)
     if (prev !== tier) {
       getTelemetry()?.event('graphics_changed', { from: prev, to: tier })
@@ -1014,6 +1011,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         pacing.governor.setRange(rangeFor(upscaleMode))
         pacing.governor.unpin()
         scale = pacing.governor.scale
+        if (keep) resolution = { auto: true, scale: undefined }
       } else if (to.auto === false || to.scale !== undefined) {
         if (upscalePreset !== null) {
           upscalePreset = null
@@ -1022,9 +1020,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         const manual = to.scale !== undefined && Number.isFinite(to.scale) ? to.scale : scale
         scale = Math.round(Math.max(0.3, Math.min(1, manual)) * 100) / 100
         pacing.governor.pin(scale, reason ?? (to.scale === undefined ? 'dynamic-off' : 'manual-scale'))
+        if (keep) resolution = { auto: false, scale }
         syncDetail()
       }
     }
+    if (steered() !== prevAuto) syncCanvasBudget()
     if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
       getTelemetry()?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }

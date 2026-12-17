@@ -663,6 +663,8 @@ await okAsync('createGraphicsSettings (#1272, #1273): switching med -> min clear
 })
 
 await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor active when Dynamic Resolution ON, strictly honor Dynamic Resolution OFF, and enforce crisp floors', async () => {
+  const prevUsage = globalThis.GPUTextureUsage
+  globalThis.GPUTextureUsage ??= { RENDER_ATTACHMENT: 16, COPY_SRC: 1, TEXTURE_BINDING: 4 }
   const prevDoc = globalThis.document
   const prevWin = globalThis.window
   const prevRaf = globalThis.requestAnimationFrame
@@ -673,7 +675,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
   globalThis.window = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
   globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0)
   try {
-    const makeCtrl = ({ phone, budgetTier, tier, dpr, cssW, cssH, savedRes = null, savedUp = null, canTime = !phone, podiumHost = false, search = '' }) => {
+    const makeCtrl = ({ phone, budgetTier, tier, dpr, cssW, cssH, savedRes = null, savedUp = null, canTime = !phone, podiumHost = false, search = '', rates = { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' } }) => {
       globalThis.innerWidth = cssW
       globalThis.innerHeight = cssH
       globalThis.devicePixelRatio = dpr
@@ -689,7 +691,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
         setItem: (k, v) => { storeMap.set(k, String(v)) },
         removeItem: (k) => { storeMap.delete(k) },
       }
-      const device = { lost: new Promise(() => {}), queue: { onSubmittedWorkDone: async () => {} } }
+      const device = { createTexture: () => ({ createView: () => ({}), destroy() {} }), lost: new Promise(() => {}), queue: { onSubmittedWorkDone: async () => {} } }
       let flags = 0, dynShadowsOn = false, volCloudsOn = false, froxelFogOn = false
       const spec = qualitySpecFor(tier, phone)
       const march = {
@@ -717,7 +719,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
         podiumHost,
         eagerAll: false,
         adapterHints: { vendor: phone ? 'apple' : 'amd', architecture: '', description: '', canF16: true, hasCompute: true, isAppleMobileWebKit: phone },
-        bootAuto: { memoryTier: phone ? 'constrained' : 'standard', fingerprint: 'test-1598', rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, probed: true },
+        bootAuto: { memoryTier: phone ? 'constrained' : 'standard', fingerprint: 'test-1598', rates, probed: true },
         bootDisplay: { cssWidth: cssW, cssHeight: cssH, dpr: Math.min(dpr, 2), refreshHz: 60 },
         bootTier: tier,
         bootFeatures: features,
@@ -780,6 +782,112 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
     }
 
     const mobile = { phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956 }
+    const landscape = { ...mobile, cssW: 826, cssH: 378 }
+    const wide = { phone: false, budgetTier: 'desktop', tier: 'med', dpr: 1, cssW: 3334, cssH: 1288 }
+    ok('#1880 quality saves cannot turn a temporary pin into a manual scale', () => {
+      for (const podiumHost of [true, false]) {
+        const { ctrl, storeMap } = makeCtrl({ ...landscape, podiumHost })
+        if (!podiumHost) pacing.governor.pin(0.59)
+        ctrl.graphics.set('med')
+        assert.equal(pacing.governor.role, 'off', 'temporary pin still applies for this visit')
+        const savedRes = readResolutionPrefs(JSON.parse(storeMap.get('village.resolution')))
+        const next = makeCtrl({ ...landscape, savedRes })
+        next.ctrl.keptGraphics()
+        assert.equal(pacing.governor.role, 'drive')
+        assert.equal(next.ctrl.engineGraphics.resolution.auto, true)
+      }
+    })
+
+    ok('#1880 Medium draws the capped canvas and sheds on ultrawide desktop and landscape phone', () => {
+      for (const config of [wide, { ...wide, dpr: 2 }, landscape]) {
+        const { ctrl, storeMap } = makeCtrl(config)
+        ctrl.keptGraphics()
+        assert.equal(pacing.governor.role, 'drive')
+        for (const setup of ['high', 'min', 'ultra', 'med']) {
+          ctrl.resolve({ setup })
+          assert.equal(pacing.governor.role, 'drive')
+        }
+        const saved = JSON.parse(storeMap.get('village.resolution'))
+        assert.equal(saved.autoDetect, false)
+        assert.equal(saved.auto, true)
+        const [w, h] = ctrl.fit().size
+        assert.ok(w * h <= (config.phone ? 1_440_000 : 2_073_600) * 1.003)
+        for (let i = 0; i < 240; i++) {
+          if (!config.phone) pacing.governor.sample(ctrl.scale, 42, 5, 47)
+          ctrl.steer(1000 / 60, 50, false, 4, false, 4)
+        }
+        assert.equal(ctrl.scale, config.phone ? 0.95 : 0.8)
+        assert.ok(ctrl.shedding('lightsBudget'))
+        assert.equal(pacing.governor.role, 'drive')
+      }
+    })
+
+    ok('#1880 saved Balanced and Quality ceilings keep driving, old manual values stay pinned', () => {
+      for (const [preset, scale] of [['balanced', 0.59], ['quality', 0.67]]) {
+        for (const auto of [true, false]) {
+          const savedRes = readResolutionPrefs({ v: 4, setup: 'med', autoDetect: false, auto, scale })
+          const { ctrl } = makeCtrl({ ...landscape, savedRes, savedUp: auto ? { preset } : null })
+          ctrl.keptGraphics()
+          ctrl.graphics.set('med')
+          assert.equal(pacing.governor.role, auto ? 'drive' : 'off')
+          assert.equal(ctrl.scale, auto ? CRISP_PHONE_MIN_SCALE : scale)
+          assert.equal(ctrl.graphics.upscaler.get().preset, preset)
+        }
+      }
+    })
+
+    ok('#1880 Medium budgets rendered pixels on a slow integrated GPU only while driving', () => {
+      for (const [marchMpMs, cap] of [[4, 750_000], [1.15, 921_600]]) {
+        const { ctrl } = makeCtrl({ ...wide, budgetTier: 'igpu', rates: { marchMpMs, bwMpMs: 0.73, source: 'probe' } })
+        ctrl.graphics.set('med')
+        assert.equal(ctrl.activeMaxCanvasPixels, cap)
+        assert.equal(ctrl.activeSpec.fastShade, false)
+        assert.equal(pacing.governor.role, 'drive')
+        const [w, h] = ctrl.fit().size
+        assert.ok(Math.abs(w * h - cap * 0.8 ** 2) < 2500)
+        ctrl.resolve({ auto: false })
+        assert.equal(ctrl.activeMaxCanvasPixels, 921_600)
+        ctrl.resolve({ scale: 1 })
+        ctrl.graphics.set('high')
+        ctrl.graphics.set('med')
+        assert.equal(ctrl.activeMaxCanvasPixels, 921_600)
+        assert.equal(ctrl.scale, 1)
+        ctrl.resolve({ auto: true })
+        assert.equal(ctrl.activeMaxCanvasPixels, cap)
+      }
+    })
+
+    ok('#1880 a fixed Medium scale retains the integrated GPU canvas at boot', () => {
+      for (const prefs of [{ search: 'scale=1' }, { savedRes: { auto: false, scale: 1 } }, { podiumHost: true }]) {
+        const { ctrl } = makeCtrl({ ...wide, budgetTier: 'igpu', rates: { marchMpMs: 4, bwMpMs: 0.73, source: 'probe' }, ...prefs })
+        ctrl.keptGraphics()
+        assert.equal(ctrl.activeMaxCanvasPixels, 921_600)
+        assert.equal(pacing.governor.role, 'off')
+      }
+    })
+
+    ok('#1880 Dynamic off and manual scales survive quality changes, auto-detect and reload', () => {
+      for (const config of [wide, landscape]) {
+        for (const [input, reason] of [[{ auto: false }, 'dynamic-off'], [{ scale: 0.59 }, 'manual-scale']]) {
+          const { ctrl, storeMap } = makeCtrl(config)
+          ctrl.resolve(input)
+          const scale = ctrl.scale
+          for (const setup of ['high', 'min', 'ultra', 'med']) {
+            ctrl.graphics.set(setup)
+            assert.equal(pacing.governor.pinnedReason, reason)
+            assert.equal(ctrl.scale, scale)
+          }
+          ctrl.graphics.autoDetect()
+          assert.equal(pacing.governor.role, 'off')
+          const savedRes = readResolutionPrefs(JSON.parse(storeMap.get('village.resolution')))
+          const next = makeCtrl({ ...config, savedRes })
+          next.ctrl.keptGraphics()
+          assert.equal(next.ctrl.scale, scale)
+          assert.equal(pacing.governor.pinnedReason, 'saved-scale')
+        }
+      }
+    })
+
     ok('saved, address, manual and switch pins explain the fixed floor and survive the Auto upscaler preset', () => {
       for (const [search, reason] of [['', 'saved-scale'], ['scale=0.63', 'query-scale']]) {
         const { ctrl, events, storeMap } = makeCtrl({ ...mobile, search, savedRes: { auto: false, scale: 0.67 } })
@@ -991,8 +1099,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       assert.ok(phoneMin.ctrl.scale >= 0.9 - 1e-6, `phone min holds 0.90 floor (saw ${phoneMin.ctrl.scale})`)
 
       // 3b3. #1797: upscaler presets ('performance' 0.50 / 'ultra' 0.35) MUST NEVER push phone `min` below 0.90
-      //      or phone non-`min` governed range below EMERGENCY_PHONE_MIN_SCALE (0.90), and switching `high -> min`
-      //      from a lower manual scale lifts pinned scale to >= 0.90 so 480k px never compounds with 0.5x into mush.
+      //      or phone non-`min` governed range below EMERGENCY_PHONE_MIN_SCALE (0.90).
       for (const preset of ['performance', 'balanced', 'quality', 'ultra']) {
         phoneMin.ctrl.graphics.upscaler.setPreset(preset)
         assert.equal(phoneMin.ctrl.graphics.resolution.get().auto, true, `phone min stays auto after preset=${preset}`)
@@ -1002,27 +1109,16 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       const phoneHighPerf = scaleRangeFor('tsr', 'high', false, true, 0.5)
       assert.ok(phoneHighPerf.min >= EMERGENCY_PHONE_MIN_SCALE - 1e-6 && phoneHighPerf.max >= EMERGENCY_PHONE_MIN_SCALE - 1e-6,
         `phone high governed range clamps above 0.50 mush (min=${phoneHighPerf.min}, max=${phoneHighPerf.max})`)
-      const phoneSwitchMin = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'high', dpr: 3, cssW: 826, cssH: 378, canTime: false })
-      phoneSwitchMin.ctrl.graphics.resolution.set({ auto: false, scale: 0.5 })
-      assert.equal(phoneSwitchMin.ctrl.scale, 0.5)
-      phoneSwitchMin.ctrl.graphics.set('min')
-      assert.ok(phoneSwitchMin.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
-        `switching phone high (manual 0.5) -> min lifts scale to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneSwitchMin.ctrl.scale})`)
-      // Custom Fast mode toggle (keeps base tier 'high'!) must also lift manual 0.5 -> >= 0.90 on phone.
-      const phoneCustomFast = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'high', dpr: 3, cssW: 826, cssH: 378, canTime: false })
-      phoneCustomFast.ctrl.graphics.resolution.set({ auto: false, scale: 0.5 })
-      assert.equal(phoneCustomFast.ctrl.scale, 0.5)
-      phoneCustomFast.ctrl.graphics.resolution.set({ features: { fastShade: true } })
-      assert.ok(phoneCustomFast.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
-        `enabling Custom fastShade on phone lifts manual 0.5 to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneCustomFast.ctrl.scale})`)
-      // Reloading saved manual `min` preferences at 0.5 must also lift to >= 0.90 on phone.
-      const phoneReloadMin = makeCtrl({
-        phone: true, budgetTier: 'phone', tier: 'min', dpr: 3, cssW: 826, cssH: 378, canTime: false,
-        savedRes: { auto: false, scale: 0.5, setup: 'min' },
-      })
-      phoneReloadMin.ctrl.keptGraphics()
-      assert.ok(phoneReloadMin.ctrl.scale >= CRISP_PHONE_MIN_SCALE - 1e-6,
-        `reloading saved manual phone min at 0.5 lifts scale to >= ${CRISP_PHONE_MIN_SCALE} (saw ${phoneReloadMin.ctrl.scale})`)
+      // Explicit scales are independent of automatic floors, even in Custom Fast mode and on reload.
+      const manual = makeCtrl({ ...landscape, tier: 'high' })
+      manual.ctrl.resolve({ scale: 0.5 })
+      manual.ctrl.resolve({ features: { fastShade: true } })
+      assert.equal(manual.ctrl.scale, 0.5)
+      const reload = makeCtrl({ ...landscape, tier: 'min', savedRes: { auto: false, scale: 0.5, setup: 'min', autoDetect: false } })
+      reload.ctrl.keptGraphics()
+      assert.equal(reload.ctrl.scale, 0.5)
+      reload.ctrl.resolve({ auto: true })
+      assert.equal(reload.ctrl.scale, CRISP_PHONE_MIN_SCALE)
 
       // 3c. Selecting 'quality' preset on phone while Dynamic Resolution ON keeps governor active and actively sheds under 20 fps load.
       const phonePreset = makeCtrl({ phone: true, budgetTier: 'phone', tier: 'med', dpr: 3, cssW: 440, cssH: 956, canTime: false })
@@ -1051,6 +1147,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       assert.equal(ctrl.scale, 0.67, 'podiumHost scale stays pinned at 0.67 under load')
     }
   } finally {
+    if (prevUsage === undefined) delete globalThis.GPUTextureUsage
     setBudgetTier('desktop')
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc
     if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin
