@@ -1,6 +1,6 @@
 ---
 name: facade-evidence
-description: "How Voxelwright reads Mapillary panoramas as evidence for each San Francisco building's facade parameters (wall colour, material, window share, storefront, awning) with local models (PyTorch, Hugging Face transformers, UperNet ConvNeXt ADE20K, SigLIP), and how those records reach the bake (engine/bay/facade_evidence.py, evidence_tile.py, #450). Versions, licences, the venv, measured speeds, what the models can and cannot see, and the trust test. Load before changing the segmentation or classifier, measuring more buildings, or reading the records from a new rule."
+description: "How Voxelwright reads Mapillary panoramas as evidence for each San Francisco building's facade parameters (wall colour, material, window share, storefront, awning) with local models (PyTorch, Hugging Face transformers, UperNet ConvNeXt ADE20K, SigLIP), and how those records reach the bake (engine/bay/facade_evidence.py, evidence_tile.py, #450); also the OWLv2 window detector of the street reconstruction (engine/bay/recon/detect.py, #1867). Versions, licences, the venv, measured speeds, what the models can and cannot see, and the trust test. Load before changing the segmentation or classifier, measuring more buildings, or reading the records from a new rule."
 ---
 
 # Facade evidence: models that read the photographs
@@ -159,6 +159,24 @@ source. These selected views support individual decisions; they do not estimate 
 November 26 stage, 36 tiles cover all candidate tile windows and additional controls. The previous stage missed all
 five expected row edits. The reviewed stage changed only 194_278 and 195_278 (Haight), 203_283 and 204_283
 (Valencia), and 205_264 (Russian Hill). All 6,022 other rows and 158 painted edges kept their bytes.
+
+## Finding openings in unrolled fronts (#1867, December 16, 2026)
+
+`engine/bay/recon/detect.py`, on a Colab L4 (torch and transformers as Colab ships them). Tried on one front, 900
+Valencia Street, in views unrolled at 2 cm a pixel. Both models are open-vocabulary box detectors.
+
+| Model and revision | Licence | Speed, peak memory | What it does here |
+| --- | --- | --- | --- |
+| `google/owlv2-large-patch14-ensemble` @ `95e26936` (kept) | Apache-2.0 | 0.74 s a strip, 4.2 GB | boxes both the casing and the glass; at most 4 stray boxes a strip |
+| `iSEE-Laboratory/llmdet_large` @ `bec37f29` (dropped) | Apache-2.0 | 1.76 s a strip, 8.8 GB | mostly casings; up to 19 stray boxes a strip |
+
+- With UperNet on the same machine a front of 12 views takes about 50 s and 10 GB at the peak.
+- One view is not enough for either: glass, its halves and its casing all come back as "window". `parse.py` settles it
+  by votes between views and by which box lies in which.
+- Run UperNet on an upright pinhole picture, also on a copy lifted with CLAHE. On the unrolled strip, whose trees are
+  sheared, it missed dark foliage.
+- SAM 3 and 3.1 were not tried: the weights need the owner to accept a licence and hold a token.
+- A small model trained on drawn fronts was not tried either. Nothing here says whether it would do better.
 
 ## Refresh when
 

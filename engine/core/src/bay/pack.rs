@@ -936,6 +936,24 @@ pub fn load() -> i32 {
     }
     let Some(mut pack) = pack else { return -1 };
     STATE.with(|st| pack.apply_cleared_lots(&st.rules.borrow().cleared_lots));
+    // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
+    // Keep its row in the spatial index for kerb projections, but suppress its
+    // generated facade, props and rooms on every tile that carries the row.
+    STATE.with(|st| {
+        if st.landmarks.get() && !pack.buildings.is_empty() {
+            state_with_ref(&st.heroes, |heroes| {
+                for h in heroes.iter().filter(|h| h.along == [1., 0.]) {
+                    if let Some(lot) = landmarks::replacement(h.sort, h.at[0], h.at[2]) {
+                        for b in &mut pack.buildings {
+                            if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
+                                b.eave_med = i32::from(NONE);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
     STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(&mut pack, k)));
     let held = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).

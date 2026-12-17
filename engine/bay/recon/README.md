@@ -1,0 +1,222 @@
+# Street reconstruction
+
+Rebuilds real buildings as 10 cm cells from open survey data and street photographs (#1867). It is being built on one Valencia Street block and nothing here feeds a city release yet.
+
+Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<area>` (set `VW_RECON` to choose another area). They are private: never in git, on GitHub or on a public page.
+
+| File | What it does |
+| --- | --- |
+| `world.py` | The shared frames: world metres, cells, the camera convention, panorama sampling. Read this first. |
+| `photos.py` | Fetches every full-size panorama Mapillary has in a box, and the metadata of every image. Needs the private Mapillary token. |
+| `lidar_points.py` | Fetches every USGS 3DEP return over a box at full density. |
+| `skyline.py` | Gives a panorama a first pose by matching its skyline to the lidar's. |
+| `fronts.py` | Finds each building's wall lines, bays, round corners and roofline in the lidar. |
+| `unroll.py` | Lays one front flat, 2 cm a pixel, once for each of its twelve best panoramas, and settles those cameras against each other. |
+| `detect.py` | Runs on a GPU, alone: boxes for openings and signs (OWLv2), and what each pixel is (UperNet), so that trees and people are not read as wall. |
+| `parse.py` | Turns the boxes of many views into openings, casings, bars, ledges, ornament, signs and colours, and writes the frontage `build.py` reads. |
+| `build.py` | Turns a parsed frontage (wall lines, windows, trim, colours, in metres) into cells. Its docstring is the contract between the steps that find things and the one that builds them. |
+| `cameras.py` | Solves 136 panoramas together, fits them to surveyed surfaces and registers perspective images with the panoramas fixed. |
+| `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
+| `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
+| `beside.py` | Puts the game beside a photograph from that photograph's own camera, and measures how well the edges agree. |
+| `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
+| `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air, an edge moved away from where the photographs put it. Add a rule here for each fault someone finds by eye. |
+| `block.py` | Turns every front of an area into a whole building with nothing typed in: finds its lot, reads its roof and storeys, and merges what the photographs said. |
+| `solid.py` | Closes one front into a building: floors, roof, side walls, a frame that holds it up. |
+| `pack.mjs` | Installs those buildings in a private city build. |
+| `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
+
+Make the Python environment once, then run the tests:
+
+```sh
+uv venv -p 3.13 ~/.village/engine/bay/recon-1867/venv
+uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "laspy[lazrs]" pyproj shapely opencv-python-headless tifffile
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_cells.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_build.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_beside.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_fronts.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_check_parsed.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_parse.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_solid.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_block.py
+```
+
+## The route
+
+1. **Cameras.** Put every photograph in the lidar's frame. Nothing else is worth doing at the published poses.
+2. **Fronts.** Wall lines, bays, turrets and rooflines from lidar returns, not from the footprint.
+3. **Parse.** Unroll each front from the sharpest views and find what is on it: windows, doors, trim, signs, awnings, and what hides it.
+4. **Build.** `build.py` lays cells from that description, in the game's own materials. A photograph's pixels are evidence for a colour or an edge. They are never copied into cells: that brings in shadows, trees and noise.
+
+Each part says whether it was seen, repeated from a seen one, or guessed.
+
+## Advertising placements
+
+A billboard, poster frame, shelter panel, hoarding or screen is kept as a place whose picture can change (owner, December 16, 2026). Each area has one list of them, in this form: The frame and its supports become cells. The face carries no cells and no artwork.
+
+```
+{"version": 1, "placements": [{
+  "id": "ad-7k2m9q",                       minted once, then kept
+  "kind": "billboard" | "wall" | "poster" | "shelter" | "hoarding" | "digital" | "kiosk",
+  "mount": "facade" | "roof" | "freestanding" | "shelter",
+  "host": "way/123" | null,                the building or structure it is fixed to
+  "face": {"centre": [x, y, z], "turn": degrees clockwise from north, "tilt": degrees up, "size": [wide, tall]},
+  "frame": {"border": metres, "deep": metres, "posts": [[x, y0, y1, z], ...]},
+  "light": "none" | "front" | "back" | "led",
+  "source": "seen" | "guessed",            per the table above; a guessed one is never counted as real
+  "evidence": [{"image": id, "taken": ms, "corners": [[u, v] x 4]}],
+  "error_cm": how far apart the views put its corners,
+  "state": "standing" | "gone"}]}
+```
+
+Metres and axes are those of `world.py`. `turn` is where the face looks. A rebuild matches what it finds to the list by place, bearing and size, and keeps the old `id`. An unmatched entry is marked `gone` and its `id` is never used again. A shop's own name sign, a street sign and a mural are not placements.
+## Reading a front
+
+```sh
+python engine/bay/recon/unroll.py ID FRONTAGE.json   # unrolled/ID: the views, about 30 s
+python detect.py ID                                  # on a GPU, inside unrolled/: adds detections.json and look-*.seg.png
+python engine/bay/recon/parse.py ID                  # parsed/ID.json, ID-overlay.png, ID-beside.png, ID-signs/, about 20 s
+python engine/bay/recon/build.py ID.json runs.json   # the file parse.py wrote
+```
+
+`detect.py` needs nothing else from here, so a Colab machine gets that file and one folder. No language model takes part, and no length in the code was chosen for one building.
+
+- **Views vote.** A box counts when two views put it at the same place on the wall. A tree, a reflection or a sign that stands off the wall lands somewhere else in each. A sign's distance from the wall is the one at which its views agree.
+- **Irregular windows stay irregular.** Sides that nearly line up are made equal. A whole window out of line is left alone, and so is short glass above a panel, which 900 Valencia has.
+- **Every mark says where it came from.** `seen`, `repeated` (hidden, copied from its column), or `guessed`. `unseen` lists the parts no view shows. Materials are all plaster for now: nothing here tells brick or wood.
+- **Colour** is the middle value of bare wall, or of casings, with each photograph balanced on the grey of its road, then the nearest palette entry. `ID-beside.png` shows the photographs, the built cells and both colours together.
+
+## What is measured so far
+
+- **Published camera positions are wrong here.** Four neighbouring panoramas on the 900 block, each solved alone, moved 2.4 to 3.0 m north and 0.4 to 0.6 m east. At the published poses one building's bays fall on its neighbour's windows.
+- **The skyline pose is a start, not an answer.** Four starts for one panorama end within 0.25 m of each other. Lidar then falls on the street-level cornice and bays, but sits about 0.3 m low at the roofline, where the survey misses thin parapet tops.
+- **The skyline step carries over.** Two neighbouring panoramas in the Haight and two in the Sunset, each solved alone, agree to 0.6 m and 0.2 m, from published positions 3 to 7 m off. Its colour rule for sky leaks onto pale or blue walls in about 7 of 40 random city panoramas, so a match that ends too far off is refused, and sky should come from a segmentation model before this runs on a whole city.
+- **Lidar sees walls.** The street faces of 900 Valencia carry 11 to 13 returns a square metre, mostly on the upper storeys. The returns lie a median 1.3 cm from five straight, parallel lines, which puts both bays 0.90 m deep. The surveyed footprint is 0.4 to 1.0 m outside the real wall.
+- **Panoramas come at 7680 × 3840.** Mapillary's 2048 px copies lose trim, signs and parapet shape.
+- **Windows read from photographs are close, not yet within 10 cm everywhere.** On 900 Valencia, the front the parser was built on, 28 of 30 clearly visible upper windows are found. None of the 36 drawn is invented, but only 29 overlap their label well. Against labels made before any detector ran, the found windows' edges are off by a median 4 cm; 86% are within 10 cm and the worst is 48 cm. The worst are on the bays' side faces and behind the street trees.
+- **Painted panels look like windows to the detector.** Their tone varies by 3 to 5 of 255 across the box, where windows vary by 18 or more, so `parse.py` drops flat ones. Panels on a bay's slanted sides still get through.
+- **10 cm cells and the shared palette are enough for the architecture.** The same front parsed by hand and built by `build.py` keeps its storeys, bays, turret, sashes, transoms and scrolled parapet in the game. Lettering is too fine for cells and belongs to the engine's boards.
+- **Colour is measured against white trim, not read off the photograph.** The wall of 900 Valencia divided by its own trim lands within ΔE 2 of a palette entry. Chosen by eye it came out lavender.
+- **Most of the city has sharp photographs.** Of 900 panoramas drawn at random from the 29,177 held, 54% are 7680 px wide and 83% are 5000 px or more.
+
+## Valencia cameras
+
+Run from the repository root with the Valencia inputs in `world.ROOT` (called `$D` below). This solve uses the October 2023 panorama drive in `$D/images.json`, its `$D/orig/<id>.jpg` files and `$D/lidar/wide.npz`. The additional northern strip covers the first 20 cameras. Keep the same inputs while reusing `$D/camera-cache/`. Use a fresh area directory for changed inputs.
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python
+D=~/.village/engine/bay/recon-1867/valencia
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+# Fetch once. The original wide crop starts 64 m into the drive.
+"$P" engine/bay/recon/lidar_points.py 550885 551030 4179340 4179460 "$D/lidar/camera-north.npz"
+"$P" engine/bay/recon/cameras.py prepare
+"$P" engine/bay/recon/cameras.py solve
+"$P" engine/bay/recon/cameras.py targets
+# On the acquisition host, skip the next line if heldout/ is already populated.
+"$P" ~/.cache/vw-1867/fetch_orig.py "$D/heldout" "$D/camera-cache/targets.txt"
+"$P" engine/bay/recon/cameras.py register
+"$P" engine/bay/recon/check_cameras.py --perspective --overlays
+```
+
+The skyline start interpolates corrections from 25 photographs, splitting at jumps in the published trajectory. Away from the sampled stretch it extends the nearest correction. The solver matches panorama features and follows corners across side views. It first adjusts all the camera poses and points together, then fits local lidar planes on the ground, walls and roofs. A final adjustment reduces wall errors in points triangulated again from the photos. It lets corrections change gradually along the street.
+
+`$D/cameras.json` holds world centres in metres and world-to-camera rotations. For panoramas, `sigma_cm` estimates local scatter from the 68th percentile of nearby training wall distances. A value of 100 flags little or no survey support, where fewer than ten nearby wall points were available. The perspective step matches each image to the fixed panoramas and fits its pose, focal length and two radial coefficients. In `$D/cameras_heldout.json`, `K` uses original pixels and `distortion` follows OpenCV order `[k1,k2,0,0,0]`. Here `sigma_cm` converts median inlier reprojection scatter to scene units using feature depths. Neither estimate bounds absolute position error.
+
+### What the camera check covers
+
+The fit reserves whole tracks and excludes training features within eight pixels of their observations. The check uses the published geometry with trajectory jumps repaired to discard gross mismatches and low parallax. It triangulates the first and last rays of each retained track and measures both projections at 7680 × 3840. For wall distances it uses all rays and the same local plane in each comparison. Before the last adjustment, a track must land above street level and within 75 cm of a return on a nearly vertical patch. The 12 nearest returns must span the patch with less than 4 cm thickness by standard deviation. This tests distance perpendicular to walls. A shift along a flat wall can still move a window or corner.
+
+The default check applies the overall limits. `--candidate published` and `--candidate skyline` test the two starts. `--strict` also requires every 20 m section to meet both wall limits. See `$D/camera-check.json` for counts and all three results by section, and `$D/overlays/` for six native-pixel crops with red survey returns. A crop includes returns from behind the visible surface.
+
+The Valencia run measured 5,594 reserved tracks, including 693 points with wall support. The pixel limits are 1.5 and 4. The wall limits are 5 and 15 cm.
+
+| Poses | Median px | 90th percentile px | Median wall cm | 90th percentile wall cm |
+| --- | ---: | ---: | ---: | ---: |
+| Published | 1.43 | 3.70 | 122.61 | 161.27 |
+| Interpolated skyline | 2.22 | 7.89 | 20.03 | 91.61 |
+| Joint fit | 1.09 | 2.78 | 3.45 | 11.36 |
+
+The joint fit passes overall. **It misses the section target.** Of 26 sections, 16 meet both wall limits, nine miss and one at z 70620 has no qualifying wall points. The worst median is 6.75 cm at z 71020. The worst 90th percentile is 19.92 cm at z 70800. The final section has only one point. In the six crops the survey follows the bays and street cornices. Some east-side returns sit above the roof edge and west-side returns stop below thin eaves.
+
+The fixed solution registered all 141 October 2023 SONY images and 57 of 94 December 2019 iPhone candidates. The median of the per-image inlier errors was 1.63 and 4.62 pixels respectively. These describe the fit on each perspective image. Only the panorama results above use reserved tracks.
+
+Use `--crosswalks` to compare road paint in 13 frames against survey intensity at two intersections. Intensity stays out of the fit. On a 6 cm grid the best match for frames 67 and 68 was 30 cm north of the solved pose. Changing shadows, road markings and panorama stitching can affect the match. Treat this as a warning about along-street accuracy. The wall check alone cannot establish that every corner lands within one cell.
+
+## Photographing the game
+
+`photograph.mjs` serves a pinned SF release on `127.0.0.1` (`--dist`, default `~/.cache/vw-1867/dist-base`, read-only), hides the HUD, held tools, traffic and people, disables TAA/jitter and sparse-vis approximation (`scale=1`, `taa=0`, `roll=0`, `sparseVis=false`), applies optional `runs`/`rows` cell tables via `engine.world.edit` (sorted by `(y, z, x0)`, waiting for `editSeq` and verifying every cell via `engine.kind`), and writes one PNG and one JSON sidecar per shot matching `world.View`'s pinhole convention. When the engine supports the requested `(w, h, f)` natively (inverting `fov.ts`'s wide-aspect cap above 16:9), it saves 1:1 native pixels (`projection.mode = "native"`); otherwise it renders wider and resamples with separable Lanczos-3 (`projection.mode = "resampled"`). Pass `--depth` to also save `<name>.depth` (little-endian `uint16` decimetre ray ranges, `0` for sky) and `<name>.cells.bin` (`int32[4]` `[x, y, z, kind]` first-hit cells from `vis0Texture`/`vis1Texture`).
+
+```sh
+node engine/bay/recon/photograph.mjs --shots shots.json --out ~/.cache/vw-1867/renders \
+  --cells ~/.cache/vw-1867/dist-base/recon/b01.json:floor --hour 14 --depth
+node engine/bay/recon/check_photograph.mjs
+```
+
+`check_photograph.mjs` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
+
+`photograph.mjs` reports cleared cells that the city fills again (a shop's interior, for example) as `intruders`. A wrong solid cell still fails.
+
+### The game beside the photograph
+
+```sh
+P=~/.village/engine/bay/recon-1867/venv/bin/python
+O=~/.cache/vw-1867/beside/try
+"$P" engine/bay/recon/beside.py views 50980,26,70838 "$O" --metres 16 --count 6 --from both
+node engine/bay/recon/photograph.mjs --depth --shots "$O/shots.json" --out "$O/game" --cells front.json
+"$P" engine/bay/recon/beside.py sheet "$O"
+"$P" engine/bay/recon/beside.py score "$O" 509700,150,708260,509950,400,708520
+```
+
+`agree` is the share of picture tiles whose edges best match the photograph within 15 cm of where they are. `shared_up_cm` and `shared_across_cm` say how far, and which way, the photograph lies from the game when many tiles give the same answer. `share` is how many do. Trees, cars and reflections keep `agree` well under 1, so compare fronts with each other and not with 1.
+
+Measured on 900 Valencia from five panoramas and one held-out photograph:
+
+| Front | `agree` | Shared shift |
+| --- | ---: | --- |
+| The generated building | 0.4% | none (3% of tiles) |
+| Parsed by hand at the skyline poses | 0.4% | 52 cm down |
+| The same, lowered by 50 cm | 19.9% | 3 cm down |
+
+The hand parse was measured before the cameras were solved. Every one of the six views found the error alone (49 to 60 cm), and the survey's highest return agrees with the lowered parapet.
+
+## Fronts from lidar
+
+`fronts.py` finds every building front on both sides of a street between two cross streets, from lidar returns alone. It uses no photograph, no learned model and no number about any one building.
+
+```sh
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/fronts.py "VALENCIA ST" "20TH ST" "21ST ST" --survey <survey tile>.zip
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_fronts.py
+```
+
+The survey tile supplies footprints, street lines and addresses. They say which building is which and how far out to look; they do not place the wall. The run writes one JSON file and one plan picture per front into the area's `fronts` folder, with an index, in about 45 seconds for the block. Ids count from the first cross street, `E` and `W` by side.
+
+- **What counts as wall.** Returns at four or more half-metre heights on one thin line in plan. A bay must also have open air in front of it, and a depth that many returns pass through is not a wall. The test removes these guards and checks that its tree is then taken for wall.
+- **What a file holds.** The `build.py` form, plus `parts` (returns, residual, confidence and `measured` or `assumed` for each face), `bays`, `arcs`, `heldout` errors, the plan `outline` and a 0.5 m `roof` grid. Masses marked `slab` close the underside and top of bays. They come last and are not walls, so skip them when unrolling photographs.
+- **What is assumed.** The ground floor has few returns, so it takes the main wall's line. Sides and back come from the footprint, unless the side faces open air and lidar saw it.
+- **How the error is measured.** The shape is fitted to a random half of the returns and measured on the other half. The shipped shape then uses all of them.
+
+On the Valencia block it finds 24 fronts. Bays on 900 Valencia come out 0.90 and 0.91 m deep and the turret's radius 1.73 m. The aim was a median under 4 cm and a 90th percentile under 12 cm along 90% of the street. It is **not met**: about a third of the length has the median and just under half the 90th percentile. Window reveals and trim are real relief that one line per storey range cannot follow, and the narrow houses on the east side have too few wall returns. Known gaps: upper storeys set back from the street are not separate masses, and a front hidden by trees rests on little evidence.
+
+## Put a frontage in a private city build
+
+Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and pictures under `~/.village` or `~/.cache`. Put one solid JSON per building in an otherwise empty folder. The survey supplies `verts` in world cells. The roof and each upper floor take absolute elevations in metres, in ascending order.
+
+```sh
+python engine/bay/recon/solid.py "$front" "$survey" "$solids/one.json" --roof "$roof" --floors "$second" "$third"
+node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder"
+node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
+```
+
+`block.py` writes the first step's files for a whole area, with nothing typed in:
+
+```sh
+VW_RECON=<area> python engine/bay/recon/block.py "$fast_dist" "$solids"
+```
+
+It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. On Valencia between 20th and 21st all 24 fronts find their lot, and the whole block passes the support check and packs, in about 3 s for the solids and 30 s for the pack. The roof is one level: a lower part at the back is built as high as the front. A front that photographs have not been read for yet stands in plain grey.
+
+Neighbours' surveyed outlines overlap by slivers. The release has already given each such column to one building, and it stays there. The bake refuses a building that loses a twentieth of its plan that way, or any of its side wall's full depth. Ground may climb up to 6 m behind the pavement, but may not bury a quarter of the building. An inferred steel frame may be a hundredth of it at most: needing more means the shape is wrong.
+
+The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls, adds inferred framing until the support check passes (or says which cells nothing holds up), and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command takes a GPU turn and checks every packed cell and the air above grade inside the plan through the game.
+
+This route handles a block. Every core holds the bundle, capped at 256 landmarks. Overlapping claims, three overlapping landmark boxes, an ambiguous far survey or a tile in the landing cut stop the bake. Large areas need tile-local bricks with shared ownership across seams. Guessed rooms have no furnishings or working shop entrances. Glass colours 242–247 use the upper-window shader, with 242 dark. Use 248–253 for ordinary panes and 254–255 for lit shop glass. Signs need their own board placements. A wall at an angle to the grid steps by a cell every metre or so, and each step shows as a dark line: the generated city does not have this fault, reconstructed buildings do.

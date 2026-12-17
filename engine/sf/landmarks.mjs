@@ -36,12 +36,19 @@ export function landmarksBrotliBin() {
 }
 
 /** Stages and loads SF's streamed `LNDB` landmarks into a Wasm core instance. */
-export function loadLandmarksInto(core) {
+export function loadLandmarksInto(core, bytes) {
   if (typeof core.world_landmark_load !== 'function') return 0
-  const bytes = landmarksBin()
+  bytes ??= landmarksBin()
   const ptr = core.bay_room(bytes.length)
   new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
   const n = core.world_landmark_load()
   if (n < 0) throw new Error('world_landmark_load rejected SF LNDB pack')
   return n
+}
+
+/** FAR1 has no near-pane shader. Indices 242–255 on glass store room
+ * lighting. Zero selects the glass material and avoids pink panes at 242. */
+export function landmarkPaint(kind) {
+  const colour = kind >> 8
+  return (kind & 15) === 11 && colour >= 242 ? 0 : colour
 }

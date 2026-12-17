@@ -93,7 +93,8 @@
     "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|< 0.04|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) ="
   },
   ".agents/skills/facade-evidence/SKILL.md": {
-    "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument"
+    "engine/bay/facade_evidence.py": "lines:^(SEGMENTER|CLASSIFIER) =|^cli.add_argument",
+    "engine/bay/recon/detect.py": "lines:^(BOXES|PIXELS) ="
   },
   ".agents/skills/fal-model-api/SKILL.md": {
     "engine/make/drawn.mjs": "lines:^export const ENDPOINT|^export async function falDrawer"
@@ -491,6 +492,32 @@
     "engine/bay/paint_service.py": "lines:hold-acceptance",
     "engine/bay/preserve.py": "lines:^    '|choices=",
     "engine/bay/originals.py": "lines:^FIELDS =|add_argument"
+  },
+  "engine/bay/recon/README.md": {
+    "engine/bay/recon/world.py": "lines:^(World|Camera): |^ROOT =|^def |^class ",
+    "engine/bay/recon/photos.py": "lines:^TOKEN =|photos\\.py EAST0",
+    "engine/bay/recon/lidar_points.py": "lines:^EPT =",
+    "engine/bay/recon/skyline.py": "lines:^def ",
+    "engine/bay/recon/unroll.py": "lines:^(SCALE|VIEWS) =|^def ",
+    "engine/bay/recon/detect.py": "lines:^[A-Z_]+ =|^def ",
+    "engine/bay/recon/parse.py": "lines:^def (believed|even|repeat|ask_mates|stand_off|paint|beside|main)|'source': ",
+    "engine/bay/recon/build.py": "lines:^def |^SOURCES =|kind == ",
+    "engine/bay/recon/cells.py": "lines:^def ",
+    "engine/bay/recon/check_parsed.py": "lines:^def |out\\.append",
+    "engine/bay/recon/cameras.py": "file",
+    "engine/bay/recon/check_cameras.py": "file",
+    "engine/bay/recon/beside.py": "lines:^def |^TILE|beside\\.py (views|sheet|score)",
+    "engine/bay/recon/photograph.mjs": "lines:^export (async )?function |^const (MAX_NATIVE_|MAX_SECTORS_)",
+    "engine/bay/recon/check_photograph.mjs": "lines:^const (MARKER_KIND|MAX_ERR_PX)",
+    "engine/bay/recon/fronts.py": "lines:^def |add_argument|'slab'|'heldout':",
+    "engine/bay/recon/solid.py": "lines:^def |parser.add_argument",
+    "engine/bay/recon/block.py": "lines:^def |^(COVER|BEHIND|STOREY) =",
+    "engine/bay/recon/pack.mjs": "lines:^const \\[folder|^install|^skyline",
+    "engine/bay/recon/far.mjs": "lines:^export function",
+    "engine/bay/recon/check_pack.mjs": "lines:^export async|^async function",
+    "engine/sf/landmark-baker/src/bin/recon.rs": "lines:^fn ",
+    "engine/core/src/landmarks.rs": "lines:^pub const FLAG_REPLACES_LOT|^const MAX_LOD_VOLUMES|fn replacement",
+    "engine/core/src/bay/pack.rs": "lines:landmarks::replacement"
   },
   "engine/blocks/README.md": {
     "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",
