@@ -33,6 +33,8 @@ import { createLivingFlip } from "./flip.ts"
 
 export function living(o: LivingOptions): Living {
   const M = 10
+  /** An eye this near a car (metres) when its driver gets in was already looking at it, and hands over to the drive camera. */
+  const EYE_AT_CAR = 12
   const things: Thing[] = [], waiting: { making: Making; done: (thing: Thing) => void }[] = [], struck: Struck[] = []
   // The eye that rides: how much of the way back it is (0 to 1), and what it is kept out of.
   const stands = standsBy(o.kind, o.clearWay)
@@ -763,6 +765,8 @@ export function living(o: LivingOptions): Living {
   }
   const mount: Living['mount'] = (thing, opts) => {
     const suppress = Boolean(opts?.suppressDismount && !thing)
+    // Where the eye is now: taking the body up (`ridden`) puts it back in that body's head.
+    const eyeWas = { x: o.pose.x, y: o.pose.y, z: o.pose.z, yaw: o.pose.yaw, pitch: o.pose.pitch }
     if (!suppress && ls.riding && ls.riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(ls.riding, 0, 0, 0)
@@ -842,6 +846,12 @@ export function living(o: LivingOptions): Living {
       if (isDrive) cam.sync(ls.facing, 0, true)
       o.pose.yaw = ls.facing
       o.pose.pitch = isDrive ? -0.072 : -0.22
+      // Getting in by the door comes after the frame's own drive camera has run, and the frame is drawn from here: an eye
+      // already at the car stays where it is and glides from there (#1924: one frame was drawn from the old body's head).
+      if (isDrive && !was && Math.hypot(eyeWas.x - at.at[0] / M, eyeWas.y - at.at[1] / M, eyeWas.z - at.at[2] / M) < EYE_AT_CAR) {
+        Object.assign(o.pose, eyeWas)
+        cam.handOver(eyeWas)
+      }
       if (isDrive && was !== ls.riding) {
         const mounted = ls.riding
         const pt = powertrainOf(mounted)
@@ -903,6 +913,7 @@ export function living(o: LivingOptions): Living {
     tune,
     race,
     get telemetry() { return ls.telemetryNow },
+    get driveCam() { return ls.telemetryNow ? cam : null },
     get drivingVisuals() { return ls.drivingVisualsNow },
     get cockpit() { return cabin.state },
     get wheelDrive() { return ls.wheelDriveNow },

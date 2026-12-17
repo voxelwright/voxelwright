@@ -224,6 +224,95 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   check(pullDist < 4.5 && !standsShoulder(pose2.x * 10, pose2.y * 10, pose2.z * 10), `inner-shoulder frustum ray clamps immediately on frame 1 (dist=${pullDist.toFixed(2)} m)`)
 }
 
+/**
+ * A drive in a straight line down -z at `fps`, and the furthest the eye went, against the car, from where its last velocity
+ * put it (metres): what a player sees as a jerk. (The car goes `speed` cells a second, backwards under 0, its height `rise(z)`, and stops dead at `end`.)
+ */
+const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, start = 1000 }) => {
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam = createDriveCam({ pose, ground: (x, z) => (rise(z * 10) - 7.5) / 10, stands, lens: () => {} })
+  cam.sync(0, 0, true)
+  const eyes = []
+  let room = 1, z = start, worst = 0, inside = 0
+  for (let i = 0; i < seconds * fps; i++) {
+    const was = z
+    z = speed > 0 ? Math.max(end, z - speed / fps) : Math.min(end, z - speed / fps)
+    const v = (was - z) * fps, y = rise(z)
+    cam.frame(baseCtx({ dt: 1 / fps, at: [1000, y, z], place: (l) => [1000 + l[0] - 9.5, y + l[1] - 6.5, z + l[2] - 22.5], vel: [0, (y - rise(was)) * fps, -v], fwdSpeed: v, horizSpeed: Math.abs(v), topSpeed: 900 }))
+    eyes.push([pose.x - 100, pose.y - y / 10, pose.z - z / 10])
+    if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+    room = Math.min(room, cam.room ?? 1)
+    const n = eyes.length
+    if (n > fps / 2) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((a) => eyes[n - 1][a] - 2 * eyes[n - 2][a] + eyes[n - 3][a])))
+  }
+  return { worst, room, inside, back: Math.hypot(...eyes.at(-1)), least: Math.min(...eyes.slice(fps / 2).map((e) => Math.hypot(...e))) }
+}
+
+// 7b. #1924: driving fast at a house, the eye stays behind the car. The look ahead began inside the house, found its wall
+// on the way back, and called the whole way blocked: the eye fell into the car, 1.94 m in one frame.
+{
+  const house = (x, y, z) => z <= 400
+  for (const fps of [30, 60]) {
+    const open = driveAt({ stands: () => false, speed: 380, end: 425, fps })
+    const at = driveAt({ stands: house, speed: 380, end: 425, fps })
+    check(at.least > open.least - 0.6, `at a house at 137 km/h and ${fps} fps the eye stays behind the car (${at.least.toFixed(2)} m at the nearest; ${open.least.toFixed(2)} m with no house)`)
+    check(at.worst < open.worst + 0.05, `and never jerks for it (${at.worst.toFixed(3)} m a frame at the most; ${open.worst.toFixed(3)} m with no house)`)
+  }
+  // Up a steep street the road itself is ahead of a car that looks level.
+  const hill = (z) => 7.5 + Math.max(0, 900 - z) * 0.25
+  const up = driveAt({ stands: (x, y, z) => y < hill(z) - 7.5, speed: 250, end: -1e9, rise: hill })
+  check(up.room > 0.9, `up a one-in-four street the road ahead does not bring the eye in (room ${up.room.toFixed(2)} at the least)`)
+}
+
+// 7c. #1924: backing up to a wall, the eye comes in for it before it gets there, from rest, with no step.
+{
+  const wall = (x, y, z) => z >= 1200
+  for (const fps of [30, 60]) {
+    const r = driveAt({ stands: wall, speed: -60, end: 1170, fps, seconds: 4 })
+    check(r.room < 0.6 && r.inside === 0, `backed up to a wall at 22 km/h and ${fps} fps the eye comes in (room ${r.room.toFixed(2)}) and is never in it`)
+    check(r.worst < 0.08, `with no jerk (${r.worst.toFixed(3)} m a frame at the most)`)
+  }
+}
+
+// 7c2. #1924: nosing in under an awning, or up against an overhanging wall, the eye stays behind the car. The point over the
+// roof that it looks back from was inside the awning, which left it no way back: it fell 6.8 m into the car in one frame.
+{
+  const awning = (x, y, z) => y >= 17 && z <= 950
+  for (const fps of [30, 60]) {
+    const r = driveAt({ stands: awning, speed: 25, end: 935, fps, seconds: 5 })
+    check(r.least > 5 && r.inside === 0, `nosing 1.5 m under an awning at ${fps} fps the eye stays behind the car (${r.least.toFixed(2)} m at the nearest) and out of it`)
+    check(r.worst < 0.08, `with no jerk (${r.worst.toFixed(3)} m a frame at the most)`)
+    // Deeper in, the car itself goes out of sight under the edge, and the eye has to come in under it: quickly, not in one cut.
+    const deep = driveAt({ stands: awning, speed: 25, end: 900, fps, seconds: 6 })
+    check(deep.inside === 0 && deep.worst < 0.5, `5 m under, the eye comes in below the edge with no step over 0.5 m (${deep.worst.toFixed(3)} m)`)
+  }
+}
+
+// 7d. #1924: the camera says how far its shake moves the eye and how much room it has; an eye near the car hands over with no cut.
+{
+  const { cam, pose } = makeHarness()
+  for (let i = 0; i < 60; i++) cam.frame(baseCtx())
+  check(cam.shakeM === 0 && cam.room === 1, `at rest in the open: no shake, all the room (${cam.shakeM}, ${cam.room})`)
+  const still = [pose.x, pose.y, pose.z]
+  cam.shake(0.02)
+  let off = 0, told = 0
+  for (let i = 0; i < 12; i++) {
+    cam.frame(baseCtx())
+    const d = Math.hypot(pose.x - still[0], pose.y - still[1], pose.z - still[2])
+    off = Math.max(off, d); told = Math.max(told, cam.shakeM)
+    if (d > cam.shakeM * 1.5 + 1e-3) { off = Infinity }
+  }
+  check(off > 0.005 && told > 0.005 && Number.isFinite(off), `a knock moves the eye, never by more than it says (${off.toFixed(3)} m, told ${told.toFixed(3)} m)`)
+  const from = { x: pose.x + 1.5, y: pose.y + 0.4, z: pose.z - 1, yaw: 0.3, pitch: -0.2 }
+  cam.sync(0, 0, true)
+  cam.handOver(from)
+  cam.frame(baseCtx({ dt: 1 / 30 }))
+  const first = Math.hypot(pose.x - from.x, pose.y - from.y, pose.z - from.z)
+  for (let i = 0; i < 60; i++) cam.frame(baseCtx({ dt: 1 / 30 }))
+  const left = Math.hypot(pose.x - still[0], pose.y - still[1], pose.z - still[2])
+  check(first < 0.7 && left < 0.05, `handed over, the eye leaves from where it was (${first.toFixed(2)} m in the first frame) and ends in its own place (${left.toFixed(2)} m off)`)
+}
+
 // 8. Downhill SF slope (-15 deg): camera lifts along the rear arc and angles down so the road ahead stays visible over the roofline
 {
   const slope = 15 * Math.PI / 180
@@ -437,17 +526,11 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
 
 // 14b. #333: the glide between Hood and Bumper goes round the nose, not through the bonnet, on the shipped car looks.
 {
-  const { readFileSync } = await import('node:fs')
-  const { unrun } = await import('../../engine/page/runs.ts')
   const { sculptCoupe } = await import('../../engine/page/car-sculpt.ts')
   const { FINE_CAR_SPEC } = await import('../../engine/page/living.ts')
   const c = sculptCoupe(FINE_CAR_SPEC)
-  const loadValetFine = (id) => {
-    const m = JSON.parse(readFileSync(new URL(`../../engine/page/valet/${id}.json`, import.meta.url), 'utf8'))
-    const f = m.fine[0]
-    return { cells: unrun(f.runs, f.size[0] * f.size[1] * f.size[2], f.palette), size: f.size }
-  }
-  const looks = { saloon: loadValetFine('saloon'), coupe: { cells: c.cells, size: c.size } }
+  // (The other valet cars are meshes now (#1895), with no fine cells to test the eye against.)
+  const looks = { coupe: { cells: c.cells, size: c.size } }
   for (const [name, f] of Object.entries(looks)) {
     // Its look in body cells (10 to a metre) with its low corner at the origin, front +x; the camera is kept off the ground only.
     const [w, h, d] = f.size, per = w / 44.6 > 3 ? 4 : 1, cells = f.cells

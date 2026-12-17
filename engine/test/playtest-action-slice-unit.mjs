@@ -23,11 +23,12 @@ function trace({ fps = 60, seconds = 8, events = [[0, 1, MOTION_BODY_LOD, 0]], e
       kmh: SPEED * 3.6, frontX: 1, frontZ: 0, touches: 0, carHits: 0, eyeX: SPEED * t - 6, eyeY: 4, eyeZ: 0, yaw: 0, pitch: 0, fov: 70,
       keys: 1, taaReset: 0, cutBits: 0, indoors: 0,
       frame: i + 1, waitingS: 0, solverFrontX: 1, solverFrontZ: 0, shownSpeed: Math.round(SPEED * 3.6 / 1.609344), shownMph: 1, submitted: i + 1, gpuDone: i, gpuDoneAt: 1000 + t * 1000,
+      shake: 0, room: 1, covered: 0,
     }
     edit(row, i)
     rows.push(MOTION_COLUMNS.map((c) => row[c]))
   }
-  return { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events, droppedRows: 0, droppedEvents: 0, notRecorded: ['shake', 'room'] }
+  return { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events, droppedRows: 0, droppedEvents: 0, notRecorded: [] }
 }
 
 const run = (dump, extra = {}) => analyze({ dump, pageErrors: [], lateCompiles: 0, anomalies: [], ...extra })
@@ -119,6 +120,63 @@ test('an eye jerk fails unless a contact, the runner or a key on foot explains i
   assert.equal(of(run(trace({ edit: (r, i) => { jerk(r, i); if (i >= 298) r.keys = 3 } })), 'eye-jerk').status, 'fail')
 })
 
+test('at the wheel the eye is judged against its car, and the camera\'s own account is taken off', () => {
+  const eye = (edit) => of(run(trace({ edit })), 'eye-jerk')
+  // The car jumps and the eye with it: the car's fault (`pose-snap` fails), counted here and not failed twice.
+  const both = run(trace({ edit: (r, i) => { if (i >= 300) { r.drawnX += 0.4; r.eyeX += 0.4 } } }))
+  assert.equal(of(both, 'eye-jerk').status, 'pass')
+  assert.equal(of(both, 'eye-jerk').excused.carJerkedWithEye.n, 2)
+  assert.equal(of(both, 'pose-snap').status, 'fail')
+  // The car jumps and the eye does not: the player sees the car leap in the picture.
+  assert.equal(eye((r, i) => { if (i >= 300) r.drawnX += 0.4 }).status, 'pass', 'the eye itself stood still')
+  // A shake moves the eye by no more than it says.
+  const shaken = (said) => (r, i) => { if (i >= 300 && i < 310) { r.eyeY += i % 2 ? 0.05 : -0.05; r.shake = said } }
+  assert.equal(eye(shaken(0.05)).status, 'pass')
+  assert.ok(eye(shaken(0.05)).excused.shake.n > 5)
+  assert.equal(eye(shaken(0.01)).status, 'fail')
+  // It comes in for a wall: told by `room`, up to half a metre a frame. The old camera's 1.94 m was clearance too.
+  const comesIn = (m, said = true) => (r, i) => { if (i >= 300) { r.eyeX += m; r.eyeY = 2 + 2 * (1 - m / 6); if (said) r.room = 1 - m / 6 } }
+  assert.equal(eye(comesIn(0.3)).status, 'pass')
+  assert.equal(eye(comesIn(0.3)).excused.clearance.n, 2)
+  assert.equal(eye(comesIn(0.3, false)).status, 'fail')
+  assert.equal(eye(comesIn(1.94)).status, 'fail')
+})
+
+test('a move behind a covered screen is nobody\'s to see; the same jump in the open fails', () => {
+  const moved = (covered) => trace({ edit: (r, i) => {
+    r.carId = 0
+    if (i >= 300) r.eyeX += 700
+    if (i === 300) { r.taaReset = 1; r.cutBits = MOTION_CUT.teleport | MOTION_CUT.turn | MOTION_CUT.requested }
+    r.covered = covered && i >= 280 && i < 330 ? 1 : 0
+  } })
+  for (const id of ['eye-jerk', 'taa-reset']) {
+    assert.equal(of(run(moved(true)), id).status, 'pass', id)
+    assert.equal(of(run(moved(false)), id).status, 'fail', id)
+  }
+  assert.equal(of(run(moved(true)), 'taa-reset').behindCover, 1)
+})
+
+test('a mover ticked for fire or its queues with nothing loose is not slow motion; a world that stands still is', () => {
+  // As recorded after getting out of a car: a step and the last body asleep, 0.8 s of answers with no step, 2 s idle, a blast.
+  const after = (bodies, carId = 0) => (r, i) => {
+    r.carId = i < 200 ? 7 : carId
+    if (i < 200 || i >= 370) return
+    r.bodies = i < 250 ? bodies : 0
+    r.steppedS = i === 200 ? 1 / 120 : 0
+    if (i >= 250) { r.askedS = 0; r.answers = 0; r.tickTook = null }
+  }
+  const quiet = of(run(trace({ edit: after(1) })), 'sim-rate')
+  assert.equal(quiet.status, 'pass', JSON.stringify(quiet))
+  assert.ok(quiet.restingS > 0.8)
+  assert.ok(quiet.windows > 100)
+  // Answers with no step that go on to steps again: what was loose hung in the air.
+  const hung = of(run(trace({ edit: (r, i) => { r.carId = 0; if (i >= 200 && i < 250) r.steppedS = 0 } })), 'sim-rate')
+  assert.equal(hung.status, 'fail')
+  assert.ok(hung.worstRate < 0.3)
+  // Nobody at the wheel of a car is resting.
+  assert.equal(of(run(trace({ edit: after(1, 7) })), 'sim-rate').status, 'fail')
+})
+
 test('a spurious history reset fails by name; a scene change the runner made does not', () => {
   for (const reason of ['flags', 'march.maps', 'march.under', 'requested']) {
     const c = of(run(trace({ edit: (r, i) => { if (i === 300) { r.taaReset = 1; r.cutBits = MOTION_CUT[reason] } } })), 'taa-reset')
@@ -146,6 +204,11 @@ test('a level of detail or visibility that toggles back within 0.5 s fails', () 
   const edge = of(run(trace({ events: at([3000, -1], [3300, 0]) })), 'body-flicker')
   assert.equal(edge.status, 'pass')
   assert.equal(edge.goneAndBackAtEdge, 1)
+  // So is one that peeps in over the edge and leaves by it. One gone from the picture itself is a flicker either way round.
+  const peep = of(run(trace({ events: at([2000, -1], [3000, 3], [3300, -1]) })), 'body-flicker')
+  assert.equal(peep.status, 'pass', JSON.stringify(peep))
+  assert.equal(peep.goneAndBackAtEdge, 1)
+  assert.equal(of(run(trace({ events: at([2000, -2], [3000, 3], [3300, -2]) })), 'body-flicker').status, 'fail')
   assert.equal(of(run(trace({ events: [[1000, 4, 1, 3], [3000, 4, 1, -1], [3300, 4, 1, 3]] })), 'body-flicker').status, 'fail')
 })
 
@@ -277,7 +340,7 @@ test('the page\'s own recorder writes rows the analyzer reads', async () => {
     motionFrame({
       now, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, bodies: 1, eye: [x - 60, 40, 0], yaw: Math.PI / 2, pitch: 0, tanHalf: 0.7,
       keys: 1, taaReset: false, cutBits: 0, indoors: false, struck: null,
-      car: { id: 7, drawn: [x, 20, 0], solver: [x, 20, 0], front: [1, 0, 0], solverFront: [1, 0, 0], kmh: SPEED * 3.6, touches: 0, shownSpeed: 54, shownMph: false },
+      car: { id: 7, drawn: [x, 20, 0], solver: [x, 20, 0], front: [1, 0, 0], solverFront: [1, 0, 0], kmh: SPEED * 3.6, touches: 0, shownSpeed: 54, shownMph: false, shake: 0, room: 1 },
     })
     motionBodiesBegin()
     motionBody(now, 7, MOTION_BODY_LOD, i === 200 ? 1 : 0)
@@ -300,12 +363,14 @@ test('the page\'s own recorder writes rows the analyzer reads', async () => {
   assert.equal(motionDump().rows.length, 0)
   // One frame through the sampler the frame loop calls: the camera's forward, the car, and what each body shows.
   const car = { id: 7, state: { touches: 0 } }, here = { at: [100, 20, 0], front: [1, 0, 0] }
-  const sample = (levels) => motionSample({
-    now: 9000, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, eye: [40, 40, 0], forward: [1, 0, 0], tanHalf: 0.7, indoors: false, taaReset: false, cutBits: MOTION_CUT.requested,
+  const look = (yaw) => ({ forward: [Math.cos(yaw), 0, Math.sin(yaw)], right: [-Math.sin(yaw), 0, Math.cos(yaw)], up: [0, 1, 0] })
+  const sample = (levels, yaw = 0) => motionSample({
+    now: 9000, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, eye: [40, 40, 0], ...look(yaw), tanHalf: 0.7, aspect: 16 / 9, indoors: false, taaReset: false, cutBits: MOTION_CUT.requested,
     held: (code) => code === 'KeyW', husk: { stats: () => ({ levels }) },
-    alive: { riding: car, where: () => here, telemetry: { kmh: 54 }, struck: [], things: [car], pieces: () => ({ body: { meshDrawn: true }, worn: [] }) },
+    alive: { riding: car, where: () => here, telemetry: { kmh: 54 }, driveCam: { shakeM: 0.02, room: 0.75 }, struck: [], things: [car], pieces: () => ({ body: { meshDrawn: true }, worn: [] }) },
   })
-  sample([[1, 0, 90, 300, 40, 0], [2, 0, 90, 40, 40, 300]])
+  // One car ahead, one far to the right of the picture and still in it (43 degrees), one past its edge.
+  sample([[1, 0, 90, 300, 40, 0], [2, 0, 90, 340, 40, 280], [3, 0, 90, 40, 40, 300]])
   sample([])
   const one = motionDump(), col = (name) => one.rows[0][MOTION_COLUMNS.indexOf(name)]
   assert.equal(col('yaw'), Math.round((Math.PI / 2) * 1e5) / 1e5)
@@ -313,6 +378,15 @@ test('the page\'s own recorder writes rows the analyzer reads', async () => {
   assert.equal(col('carId'), 7)
   assert.equal(col('drawnX'), 10)
   assert.equal(col('cutBits'), 0)
-  // The car ahead went from the middle of the view, the one to the side from off it.
-  assert.deepEqual(one.events.filter((e) => e[2] === MOTION_BODY_LOD && e[3] < 0).map((e) => [e[1], e[3]]), [[1, -2], [2, -1]])
+  assert.equal(col('shake'), 0.02)
+  assert.equal(col('room'), 0.75)
+  assert.equal(col('covered'), 0)
+  // The two in the picture went from it, the one to the side from off it.
+  const gone = (dump) => dump.events.filter((e) => e[2] === MOTION_BODY_LOD && e[3] < 0).map((e) => [e[1], e[3]])
+  assert.deepEqual(gone(one), [[1, -2], [2, -2], [3, -1]])
+  // The picture that lacks it is what counts: a car ahead, and the view swung away from it, has left over the edge.
+  motionReset()
+  sample([[1, 0, 90, 300, 40, 0]])
+  sample([], Math.PI / 2)
+  assert.deepEqual(gone(motionDump()), [[1, -1]])
 })

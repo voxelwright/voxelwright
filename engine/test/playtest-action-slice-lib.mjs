@@ -24,6 +24,8 @@ export const BOUNDS = {
   snapM: 0.08,
   /** The eye this far (m) from where its last velocity put it, with no reason, is a jerk. */
   jerkM: 0.08,
+  /** The furthest (m) the drive camera may step in one frame to keep a wall out of the picture. */
+  roomM: 0.5,
   /** A body that changes what it shows and changes back within this (s) flickered. */
   toggleS: 0.5,
   /** A car's heading this far (degrees) from where its last turn rate put it, with nothing touching it, is a snap. */
@@ -124,11 +126,31 @@ function carSteps(rows) {
 const check = (id, title, status, detail) => ({ id, title, status, ...detail })
 const verdictOf = (bad) => (bad ? 'fail' : 'pass')
 
+/**
+ * Rows with nothing moving to simulate: no bodies, or answers without a step that end with no bodies left. The mover is
+ * ticked for fire, water and its queues too, and those take no rigid step. Answers without a step that go on to steps,
+ * or with someone at the wheel, are a world that stood still.
+ */
+function restingRows(rows) {
+  const resting = new Array(rows.length).fill(false)
+  let ends = false
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]
+    if (r.carId > 0 || r.waitingS > BOUNDS.moverSilentS) ends = false
+    else if (r.bodies === 0) ends = true
+    // (The last body comes to rest part way through a tick: that answer holds only the steps until then.)
+    resting[i] = ends
+    if (r.bodies !== 0 && r.steppedS !== 0) ends = false
+  }
+  return resting
+}
+
 /** Simulated seconds per wall second over the `simWindowS` ending at each row; null until there is that much. */
 function simRates(rows) {
   let from = 0, asked = 0, stepped = 0
+  const resting = restingRows(rows)
   return rows.map((r, i) => {
-    if (r.paused || !(r.worldRate >= 0.999) || !finite(r.askedS, r.steppedS)) { from = i + 1; asked = 0; stepped = 0; return null }
+    if (resting[i] || r.paused || !(r.worldRate >= 0.999) || !finite(r.askedS, r.steppedS)) { from = i + 1; asked = 0; stepped = 0; return null }
     asked += r.askedS; stepped += r.steppedS
     // Drop rows from the front while what is left still spans a whole window.
     while (from < i && asked - rows[from].askedS >= BOUNDS.simWindowS) { asked -= rows[from].askedS; stepped -= rows[from].steppedS; from++ }
@@ -166,7 +188,8 @@ function simRateCheck(rows) {
     windows++
     if (!worst || rate < worst.rate) worst = { rate, at: rows[i].now, phase: rows[i].phase }
   }
-  const detail = { windows, worstRate: worst && round(worst.rate, 4), worstAt: worst?.at, worstPhase: worst?.phase, longestWaitS: longest ? round(longest.waitingS) : 0, silentAt: silent ? longest.now : undefined }
+  const resting = restingRows(rows)
+  const detail = { windows, restingS: round(rows.reduce((s, r, i) => s + (resting[i] ? r.askedS ?? 0 : 0), 0), 2), worstRate: worst && round(worst.rate, 4), worstAt: worst?.at, worstPhase: worst?.phase, longestWaitS: longest ? round(longest.waitingS) : 0, silentAt: silent ? longest.now : undefined }
   if (silent) return check('sim-rate', title, 'fail', detail)
   if (!windows) return check('sim-rate', title, 'not-measured', { why: 'no second of answered mover ticks', ...detail })
   return check('sim-rate', title, verdictOf(worst.rate < BOUNDS.simRate), detail)
@@ -195,10 +218,20 @@ function snapCheck(rows, marks, contacts) {
   return check('pose-snap', title, verdictOf(worst.m > BOUNDS.snapM), detail)
 }
 
+/** The second difference of a place over three rows: how far (m) it is from where its last velocity put it. */
+const jerkOf = (p, a, b, dt, was, at) => Math.hypot(...['X', 'Y', 'Z'].map((k) => at(b, k) - at(a, k) - ((at(a, k) - at(p, k)) / was) * dt))
+
+/**
+ * At the wheel the eye is judged against the car it follows: the car's own jerks are `pose-snap`'s and `sim-rate`'s to
+ * tell, and are only counted here. What the drive camera says it did on purpose is taken off: its shake, whole, and its
+ * coming in for what stands behind the car, up to `roomM` a frame.
+ */
+const told = (values) => ({ n: values.length, worstM: values.length ? round(Math.max(...values)) : 0 })
+
 function eyeCheck(rows, marks, contacts) {
   const title = 'No unexplained jerk of the eye'
   const start = rows[0]?.now ?? 0
-  const jerks = []
+  const jerks = [], withCar = [], shaken = [], cleared = []
   let samples = 0, keysAt = -Infinity, rideAt = -Infinity
   for (let i = 1; i < rows.length; i++) {
     const a = rows[i - 1], b = rows[i]
@@ -209,13 +242,25 @@ function eyeCheck(rows, marks, contacts) {
     const dt = b.now - a.now, was = a.now - p.now
     if (!(dt > 0 && was > 0) || dt > 100 || was > 100 || b.paused || !finite(p.eyeX, a.eyeX, b.eyeX, p.eyeY, a.eyeY, b.eyeY, p.eyeZ, a.eyeZ, b.eyeZ)) continue
     samples++
-    const off = Math.hypot(b.eyeX - a.eyeX - ((a.eyeX - p.eyeX) / was) * dt, b.eyeY - a.eyeY - ((a.eyeY - p.eyeY) / was) * dt, b.eyeZ - a.eyeZ - ((a.eyeZ - p.eyeZ) / was) * dt)
-    if (off <= BOUNDS.jerkM) continue
+    const inWorld = jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`])
+    if (inWorld <= BOUNDS.jerkM) continue
+    const driving = b.carId > 0 && a.carId === b.carId && p.carId === b.carId && finite(p.drawnX, p.drawnY, p.drawnZ, a.drawnX, a.drawnY, a.drawnZ, b.drawnX, b.drawnY, b.drawnZ)
+    const off = driving ? jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`]) : inWorld
     if (near(contacts, b.now, 50, EYE_CONTACT_MS) || marked(marks, b.now) || b.now - keysAt <= KEY_MS || b.now - rideAt <= EYE_CONTACT_MS) continue
+    if (b.covered || a.covered) continue
+    if (off <= BOUNDS.jerkM) { withCar.push(inWorld); continue }
+    if (driving && finite(p.shake, a.shake, b.shake, p.room, a.room, b.room)) {
+      // (Each of the three eyes may be out by its own frame's shake.)
+      const shake = b.shake + a.shake * (1 + dt / was) + p.shake * (dt / was)
+      if (off <= BOUNDS.jerkM + shake) { shaken.push(off); continue }
+      const reach = Math.hypot(b.eyeX - b.drawnX, b.eyeY - b.drawnY, b.eyeZ - b.drawnZ) / Math.max(b.room, 0.1)
+      const room = Math.abs(b.room - a.room - ((a.room - p.room) / was) * dt) * reach
+      if (off <= BOUNDS.jerkM + shake + Math.min(room, BOUNDS.roomM)) { cleared.push(off); continue }
+    }
     jerks.push({ at: b.now, m: round(off), phase: b.phase, riding: b.carId > 0, indoors: b.indoors === 1 })
   }
   const worst = jerks.reduce((w, j) => (!w || j.m > w.m ? j : w), null)
-  const detail = { samples, jerks: jerks.length, worst, first: jerks.slice(0, 10), notExcused: 'camera shake and clearance are not recorded' }
+  const detail = { samples, jerks: jerks.length, worst, first: jerks.slice(0, 10), excused: { carJerkedWithEye: told(withCar), shake: told(shaken), clearance: told(cleared) } }
   if (samples < BOUNDS.eyeSamples) return check('eye-jerk', title, 'not-measured', { why: `${samples} frames, need ${BOUNDS.eyeSamples}`, ...detail })
   return check('eye-jerk', title, verdictOf(jerks.length > 0), detail)
 }
@@ -224,11 +269,13 @@ function historyCheck(rows, marks) {
   const title = 'The picture keeps its history except on a real camera cut'
   const start = rows[0]?.now ?? 0
   const bad = [], reasons = {}
-  let samples = 0
+  let samples = 0, covered = 0
   for (const r of rows) {
     if (r.now - start < WARMUP_MS || !finite(r.taaReset, r.cutBits)) continue
     samples++
     if (!r.taaReset && !r.cutBits) continue
+    // (The player is moved behind a covered screen, told by the page itself: nobody sees that picture's history go.)
+    if (r.covered) { covered++; continue }
     // (A cut bit drops history with TAA off too: frame-scene.ts resets the march's and the reflections' on `cameraCut`.)
     // A scene change the runner made excuses a camera cut, never a change of what the marcher draws with.
     if (r.cutBits && !(r.cutBits & ~CAMERA_CUTS) && marked(marks, r.now, true)) continue
@@ -236,7 +283,7 @@ function historyCheck(rows, marks) {
     for (const name of why) reasons[name] = (reasons[name] ?? 0) + 1
     bad.push({ at: r.now, why, phase: r.phase })
   }
-  const detail = { samples, resets: bad.length, reasons, first: bad.slice(0, 10) }
+  const detail = { samples, resets: bad.length, behindCover: covered, reasons, first: bad.slice(0, 10) }
   if (samples < BOUNDS.eyeSamples) return check('taa-reset', title, 'not-measured', { why: `${samples} frames with a cut reading, need ${BOUNDS.eyeSamples}`, ...detail })
   return check('taa-reset', title, verdictOf(bad.length > 0), detail)
 }
@@ -257,8 +304,9 @@ function bodyCheck(events, marks) {
       if (c.value !== a.value || c.now - b.now >= BOUNDS.toggleS * 1000 || marked(marks, b.now, true) || marked(marks, c.now, true)) continue
       const [channel, key] = id.split(':').map(Number)
       const toggle = { at: b.now, key, channel: channel === 0 ? 'level' : 'look', from: a.value, to: b.value, ms: round(c.now - b.now, 1) }
-      // A car gone at the screen's edge and back is most often the edge: told apart, not failed.
-      if (channel === 0 && b.value === -1) atEdge.push(toggle)
+      // A car that leaves over the screen's edge and comes back, or peeps in and leaves, is the edge: told apart, not
+      // failed. One gone from the picture itself (-2) is a flicker either way round.
+      if (channel === 0 && (b.value === -1 || a.value === -1)) atEdge.push(toggle)
       else flickers.push(toggle)
     }
   }
@@ -269,8 +317,8 @@ function bodyCheck(events, marks) {
   return check('body-flicker', title, verdictOf(flickers.length > 0), detail)
 }
 
-const EVERY_FRAME = ['now', 'simDt', 'drawDt', 'worldRate', 'paused', 'askedS', 'steppedS', 'answers', 'waitingS', 'bodies', 'carId', 'carHits', 'eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'keys', 'taaReset', 'cutBits']
-const EVERY_RIDING_FRAME = ['drawnX', 'drawnY', 'drawnZ', 'solverX', 'solverY', 'solverZ', 'frontX', 'frontZ', 'solverFrontX', 'solverFrontZ', 'kmh', 'shownSpeed']
+const EVERY_FRAME = ['now', 'simDt', 'drawDt', 'worldRate', 'paused', 'askedS', 'steppedS', 'answers', 'waitingS', 'bodies', 'carId', 'carHits', 'eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'keys', 'taaReset', 'cutBits', 'covered']
+const EVERY_RIDING_FRAME = ['drawnX', 'drawnY', 'drawnZ', 'solverX', 'solverY', 'solverZ', 'frontX', 'frontZ', 'solverFrontX', 'solverFrontZ', 'kmh', 'shownSpeed', 'shake', 'room']
 
 /** A check that skips the frames it cannot read would pass a trace with holes: the holes are judged here. */
 function coverageCheck(rows) {

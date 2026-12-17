@@ -3,7 +3,7 @@
 // smooth exponential mode-switch interpolation, SF hill stunt air-cam, and multi-ray anti-clipping.
 // The driver's seat is one of its views too (#74): C goes round them all, the seat among them. In the seat the
 // eye is living.ts's own (cockpit.ts heaves it) and only `frameSeat` is asked of the camera.
-import { AHEAD, clearWay, roomAfter, wrap } from '../../engine/page/eye.ts'
+import { AHEAD, clearWay, wrap } from '../../engine/page/eye.ts'
 
 import { DRIVE_CAM_MODES, type DriveCamMode } from '../../engine/page/living/types.ts'
 export { DRIVE_CAM_MODES, type DriveCamMode }
@@ -79,12 +79,18 @@ export interface DriveCam {
   readonly mode: DriveCamMode
   readonly label: string
   readonly fovAdd: number
+  /** The furthest the shake can have moved this frame's eye (metres): 0 at rest, and for an eye that is not behind the car. */
+  readonly shakeM: number
+  /** How much of its way back the eye is at for what stands behind the car (0: at the car, 1: all of it). */
+  readonly room: number
   /** Selects a camera mode (C goes to `nextDriveCam` of the one it is in). */
   setMode(mode: DriveCamMode): void
   /** Resets transient camera dynamics when mounting/unmounting. */
   reset(): void
   /** Synchronizes yaw/blend to a vehicle heading (on mount or leaving the seat). */
   sync(facing: number, orbitOffset?: number, snapBlend?: boolean): void
+  /** Starts from an eye already near the car (metres, radians), and glides to its own place from there. After `sync`. */
+  handOver(from: { readonly x: number; readonly y: number; readonly z: number; readonly yaw: number; readonly pitch: number }): void
   /** Injects an impact/landing camera shake impulse. */
   shake(amp: number): void
   /** Updates `pose` and `lens` for one external driving frame (in 'seat', when the seat cannot be placed, it frames as 'close'). */
@@ -112,6 +118,9 @@ const SMOKE_RISE = 0.3
  * reduced motion), from rest and back to rest; out, over about as long as a tyre puff lives (up to 2.25 s), so the eye
  * does not sink back into a cloud still standing. */
 const SMOKE_IN = 12, SMOKE_IN_CALM = 7, SMOKE_OUT = 3
+/** How fast the eye comes in for what will be in its way, and goes out again, as a critically damped spring's rate
+ * (1/s): in, 95 % within `AHEAD`; out, over about a second and a half. From rest, so neither starts with a jolt (#1924). */
+const ROOM_IN = 14.4, ROOM_OUT = 3
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
@@ -145,7 +154,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
   // Multi-ray anti-clipping state.
-  let room = 1
+  let room = 1, roomVel = 0, shakeM = 0
   // Smooth mode-switch blended parameters (metres & radians).
   let blendReady = false
   let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0
@@ -180,8 +189,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
   const probeOff: [number, number, number] = [0, 0, 0]
   const probeHead: [number, number, number] = [0, 0, 0]
-  /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. */
-  const clearMulti = (head: readonly [number, number, number], off: readonly [number, number, number], dt: number, vel: readonly [number, number, number]): number => {
+  /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. `body`: the car's middle, which goes before it. */
+  const clearMulti = (head: readonly [number, number, number], body: readonly [number, number, number], off: readonly [number, number, number], dt: number, vel: readonly [number, number, number]): number => {
     const ox = off[0], oy = off[1], oz = off[2]
     const horiz = Math.hypot(ox, oz)
     const freeC = clearWay(deps.stands, head, off)
@@ -210,14 +219,24 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     // clamped to in the same frame, a 0.86 m snap). The look ahead holds to 300 cells (100 km/h), past which it was off.
     // Use the same filtered velocity as chase yaw. Differencing two predicted
     // head positions here can send the look-ahead ray backwards on a correction.
-    const gx = vel[0] * AHEAD, gz = vel[2] * AHEAD
+    const gx = vel[0] * AHEAD, gy = vel[1] * AHEAD, gz = vel[2] * AHEAD
     const far = Math.hypot(gx, gz)
     let ahead = 1
     if (far > 0.5 && far < 300) {
-      probeHead[0] = head[0] + gx; probeHead[1] = head[1]; probeHead[2] = head[2] + gz
-      ahead = clearWay(deps.stands, probeHead, off)
+      // Only as far as the car can go. Past a wall, the look back from there finds the wall and calls the whole way
+      // blocked: the eye fell 1.94 m a frame into a car about to hit a house at 137 km/h (#1924).
+      probeOff[0] = gx; probeOff[1] = gy; probeOff[2] = gz
+      const lead = clearWay(deps.stands, body, probeOff)
+      probeHead[0] = head[0] + gx * lead; probeHead[1] = head[1] + gy * lead; probeHead[2] = head[2] + gz * lead
+      // (A head inside something, under a low lintel or a rising road, has no view back to judge.)
+      if (!deps.stands(probeHead[0], probeHead[1], probeHead[2])) ahead = clearWay(deps.stands, probeHead, off)
     }
-    room = roomAfter(room, hardFree, Math.min(outerFree, ahead), dt)
+    const to = Math.min(hardFree, outerFree, ahead), w = to < room ? ROOM_IN : ROOM_OUT
+    const gap = room - to, push = roomVel + w * gap, decay = Math.exp(-w * dt)
+    room = to + (gap + push * dt) * decay
+    roomVel = (roomVel - w * push * dt) * decay
+    if (room > hardFree) { room = hardFree; roomVel = Math.min(roomVel, 0) }
+    room = clamp(room, 0, 1)
     return room
   }
 
@@ -367,6 +386,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     get mode() { return mode },
     get label() { return DRIVE_CAM_LABELS[mode] },
     get fovAdd() { return camFov },
+    get shakeM() { return shakeM },
+    get room() { return room },
     setMode(next) {
       if (next === mode) return
       const prev = mode
@@ -377,8 +398,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     reset() {
       camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
-      shakeAmp = 0; shakeT = 0; roadBuzzT = 0
-      room = 1
+      shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0
+      room = 1; roomVel = 0
       lookBackBlend = 0
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
@@ -391,7 +412,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitYaw = orbitOffset
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
-      room = 1
+      room = 1; roomVel = 0
       camSideOff = 0
       camDriftBlur = 0
       prevFinalYaw = null
@@ -400,6 +421,12 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (snapBlend) blendReady = false
       if (mode === 'cinema') startCinema(false)
     },
+    handOver(from) {
+      exitFromPos = [from.x * M, from.y * M, from.z * M]
+      exitFromYaw = from.yaw
+      exitFromPitch = from.pitch
+      exitTransition = 1
+    },
     shake(amp) {
       shakeAmp = Math.max(shakeAmp, amp)
     },
@@ -407,6 +434,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
+      shakeM = 0; room = 1; roomVel = 0
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -477,6 +505,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
       // Impact / landing shake + subtle bumper road micro-vibration.
       let shakeYaw = 0, shakePitch = 0, shakeRoll = 0
+      const shakeNow = motion > 0 ? shakeAmp * 0.65 : 0
+      shakeM = 0
       if (shakeAmp > 0.0005 && motion > 0) {
         shakeT += dt * 46
         shakeYaw = Math.sin(shakeT * 1.13) * shakeAmp * 0.65
@@ -767,6 +797,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const pivotPitch = clamp(orbitPitchClamped * (1 - lookBackBlend) - curDownPitch, -0.95, 0.65)
       const pivotVertM = -Math.sin(pivotPitch) * backM
       const chaseSideM = camSideOff * (1 - curMountMix)
+      // (Set below: what the eye looks past the car from.)
       const headPos: [number, number, number] = [at[0], at[1] + size[1] / 2 + 5, at[2]]
       const eyeWantX = at[0] - look[0] * backM * M + sideX * chaseSideM * M
       const eyeWantZ = at[2] - look[2] * backM * M + sideZ * chaseSideM * M
@@ -776,13 +807,28 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         at[1] + (curUpOff + roofClear + pivotVertM) * M,
         chaseFloor,
       )
+      // From a little over its roof; where that has no clear way back, from whichever of there, the roof and the car's middle
+      // has the most. Nosed in under an awning, or up against an overhanging wall, the point over the roof was inside it
+      // with no way back at all, and the eye fell 6.8 m into the car in a frame (#1924).
+      const over = headPos[1] - at[1]
+      for (let k = 0, most = -1, best = over; k < 3 && most < 1; k++) {
+        const y = over * (1 - k / 2)
+        probeHead[0] = at[0]; probeHead[1] = at[1] + y; probeHead[2] = at[2]
+        probeOff[0] = eyeWantX - at[0]; probeOff[1] = chaseWantY + 2.5 - probeHead[1]; probeOff[2] = eyeWantZ - at[2]
+        const free = clearWay(deps.stands, probeHead, probeOff)
+        if (free > most + 0.02) { most = free; best = y }
+        headPos[1] = at[1] + best
+      }
       const chaseOff: [number, number, number] = [eyeWantX - headPos[0], chaseWantY - headPos[1], eyeWantZ - headPos[2]]
-      const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, chaseOff, dt, vel) : 1
+      const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, at, chaseOff, dt, vel) : 1
       const chasePos: [number, number, number] = [
         headPos[0] + chaseOff[0] * chaseRoom,
         headPos[1] + chaseOff[1] * chaseRoom,
         headPos[2] + chaseOff[2] * chaseRoom,
       ]
+
+      // (The shake turns the view, and the eye behind the car turns round it.)
+      shakeM = shakeNow * backM * chaseRoom * (1 - curMountMix)
 
       // Compute exact car-mounted 3D position for hood / bumper (and their clean rear-facing look-back anchors).
       let finalPos = chasePos

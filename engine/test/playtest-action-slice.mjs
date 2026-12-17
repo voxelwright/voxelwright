@@ -129,12 +129,13 @@ function inPage(route) {
     const far = () => { const c = car(), f = e().me.feet?.at; return c && f ? Math.hypot(c[0] - f[0], c[2] - f[2]) : Infinity }
     if (car()) await aim(yawTo(car()[0], car()[2]), -0.12)
     hold('KeyW', true)
-    let hopped = false
-    for (const until = performance.now() + limit; performance.now() < until && far() > 30;) {
-      if (!hopped && far() < 45) { hopped = true; hold('Space', true); await sleep(120); hold('Space', false) }
-      const c = car()
-      if (c) e().pose.yaw += Math.max(-0.02, Math.min(0.02, wrap(yawTo(c[0], c[2]) - e().pose.yaw)))
-      await sleep(30)
+    let hopped = false, at = performance.now()
+    for (const until = at + limit; performance.now() < until && far() > 30;) {
+      if (!hopped && far() < 45) { hopped = true; hold('Space', true); setTimeout(() => hold('Space', false), 120) }
+      // (Turned every frame, by its time: steps of a timer of its own swung the eye behind the player by up to 10 cm.)
+      const now = await new Promise((r) => requestAnimationFrame(r)), c = car()
+      if (c) e().pose.yaw += wrap(yawTo(c[0], c[2]) - e().pose.yaw) * (1 - Math.exp(-Math.min(0.1, Math.max(0, now - at) / 1000) * 1.5))
+      at = now
     }
     release()
     return { metres: Math.round(far()) / 10 }
@@ -142,6 +143,11 @@ function inPage(route) {
 
   slice.mountMark = (name) => mark(name, 2500, true)
   slice.riding = () => Boolean(e().alive.riding)
+  /** Whether the player is on the way into a car, or already in it (the camera is the game's until they are). */
+  slice.entered = async () => {
+    for (let i = 0; i < 80 && !e().alive.riding && (i < 10 || e().me.carEntryPose); i++) await sleep(100)
+    return Boolean(e().alive.riding)
+  }
   slice.mountAnyway = () => { mark('mount', 2500, true); e().alive.mount(slice.car); slice.notes.push('F did not get in: mounted by the engine') }
 
   /** Drives toward `target()` (cells, or null to coast) holding about `kmh`, backing out when stuck. */
@@ -234,12 +240,13 @@ function inPage(route) {
     const targets = []
     const at = eng.me.feet?.at ?? [eng.pose.x * 10, eng.pose.y * 10, eng.pose.z * 10]
     for (const c of otherCars(at, 500).sort((a, b) => Math.hypot(a.x - at[0], a.z - at[2]) - Math.hypot(b.x - at[0], b.z - at[2]))) {
-      if (targets.length < 2 && Math.hypot(c.x - at[0], c.z - at[2]) > 60) targets.push({ kind: 'car', yaw: yawTo(c.x, c.z), pitch: -0.08 })
+      if (targets.length < 2 && Math.hypot(c.x - at[0], c.z - at[2]) > 150) targets.push({ kind: 'car', yaw: yawTo(c.x, c.z), pitch: -0.08 })
     }
     for (let k = 0; k < 16 && targets.length < 4; k++) {
       await aim(eng.pose.yaw + Math.PI / 8, 0.12, 250)
       const hit = await eng.pick(0, 0).catch(() => null)
-      if (hit && hit.t > 60 && hit.t < 600 && walls.has(hit.material)) targets.push({ kind: 'wall', yaw: eng.pose.yaw, pitch: 0.12 })
+      // (15 m off at the least: a rocket into a wall at 6 m killed the player, who woke up at the hospital.)
+      if (hit && hit.t > 150 && hit.t < 600 && walls.has(hit.material)) targets.push({ kind: 'wall', yaw: eng.pose.yaw, pitch: 0.12 })
     }
     if (!targets.some((t) => t.kind === 'car')) {
       // (No traffic in reach: a car is set down ahead to aim at.)
@@ -317,8 +324,7 @@ try {
   for (let tries = 0; tries < 3 && !(await call('riding')); tries++) {
     await call('mountMark', 'mount')
     await page.keyboard.press('KeyF', { delay: 100 })
-    await page.waitForTimeout(1200)
-    if (!(await call('riding'))) await call('walkToCar', 1500)
+    if (!(await call('entered'))) await call('walkToCar', 1500)
   }
   did.mount = (await call('riding')) ? 'F' : 'engine'
   if (did.mount === 'engine') await call('mountAnyway')

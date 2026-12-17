@@ -900,7 +900,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         (sceneRenderer.taaNeedsReset ? MOTION_CUT.requested : 0) | (sceneRenderer.taaWasActive ? 0 : MOTION_CUT['was-inactive'])
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
       if (motionOn()) motionSample({
-        now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, tanHalf: v.tanHalf,
+        now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, right: v.right, up: v.up, tanHalf: v.tanHalf, aspect: sceneOut.aspect,
         indoors, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,
       })
 

@@ -394,6 +394,9 @@ export function person(o: {
     awake = true
     return true
   }
+  /** Where a body asked for and not made yet will have its head, cells. */
+  const headAsked: [number, number, number] = [0, 0, 0]
+  const lowAsked = (): [number, number, number] => [Math.round(headAsked[0]) - 2, Math.round(headAsked[1] - EYES + LEG), Math.round(headAsked[2]) - 1]
   const walk = (to: boolean, streamingGround = false) => {
     if (to === on) return
     on = to
@@ -408,7 +411,8 @@ export function person(o: {
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
-    const low: [number, number, number] = [Math.round(o.pose.x * M) - 2, Math.round(o.pose.y * M - EYES + LEG), Math.round(o.pose.z * M) - 1]
+    headAsked[0] = o.pose.x * M; headAsked[1] = o.pose.y * M; headAsked[2] = o.pose.z * M
+    const low = lowAsked()
     heading = o.pose.yaw - Math.PI / 2
     sinking = 0; fallSpeed = 0; airSeconds = 0; feetKnown = false
     eyeY = o.pose.y * M
@@ -607,8 +611,7 @@ export function person(o: {
         if (askRetries < 2) {
           askRetries++
           askedAt = performance.now()
-          const low: [number, number, number] = [Math.round(o.pose.x * M) - 2, Math.round(o.pose.y * M - EYES + LEG), Math.round(o.pose.z * M) - 1]
-          o.send({ figure: { low, size: BODY, motor: numbers(motorOf(can, false)) } })
+          o.send({ figure: { low: lowAsked(), size: BODY, motor: numbers(motorOf(can, false)) } })
           o.wake()
         } else {
           // Mover failed to spawn the body after retries: drop back to flying instead of freezing in mid-air.
@@ -748,6 +751,16 @@ export function person(o: {
         o.pose.x = (head[0] + eyeOffset[0] * room) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
         o.pose.z = (head[2] + eyeOffset[2] * room) / M
+      } else if (asked && view === 'behind' && !scoped) {
+        // The mover takes a frame or three to make the body. The eye waits behind where it will stand: from its head, every
+        // car got out of and every respawn flashed a picture from inside the body first (#1924).
+        const feetAsked = [headAsked[0], headAsked[1] - EYES, headAsked[2]]
+        const eye = behindAt(feetAsked, o.pose.yaw, o.pose.pitch, stoodOff = standOff)
+        for (let a = 0; a < 3; a++) eye[a] -= headAsked[a]
+        room = clearWay(stands, headAsked, eye)
+        o.pose.x = (headAsked[0] + eye[0] * room) / M
+        o.pose.y = (headAsked[1] + eye[1] * room) / M
+        o.pose.z = (headAsked[2] + eye[2] * room) / M
       }
       return true
     },

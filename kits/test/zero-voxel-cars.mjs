@@ -29,6 +29,7 @@ import {
 } from '../../engine/page/husk-car.ts'
 import { createHuskStreet } from '../../engine/page/husk-street.ts'
 import { createModelsRender, turnOf } from '../open-world/street/models-render.ts'
+import { CAR_DRAWN } from '../open-world/street/types.ts'
 import { VF_GROUND_KNOWN, VF_HAS_GROUND, VehicleTable } from '../open-world/street/vehicles.ts'
 import { VERTEX_FLOATS } from '../../engine/page/husk-view.ts'
 
@@ -413,6 +414,17 @@ for (const variant of ['phone', 'desktop']) {
   assert.ok(stBoot.drawn >= 40, `${variant} boot frame 0: dense traffic drawn via preloaded LOD2/LOD3 polygon fleet (got ${stBoot.drawn})`)
   assert.equal(stBoot.byLevel[2] + stBoot.byLevel[3], stBoot.visible, `${variant} boot frame 0: every visible car renders at LOD2 or LOD3 polygon mesh`)
   assert.ok(modelsRender.meshWheels().length > 0, `${variant} boot frame 0: motorized LOD2 fleet cars keep 3D wheels`)
+
+  // Phase A2 (#1924): a car keeping pace with the player at the drawing distance stays drawn: it blinked in and out of view.
+  {
+    const c = traffic.find((x) => x.model.id === 'saloon'), line = CAR_DRAWN
+    const at = (d) => { modelsRender.show(c, viewAt(c.x - d), 0.1); return modelsRender.drawn.has(c) }
+    assert.deepEqual([line * 1.2, line + 20].map(at), [false, false], `${variant}: not drawn from past the line`)
+    assert.deepEqual([line - 10, line + 10, line - 5, line + 40, line - 2].map(at), [true, true, true, true, true], `${variant}: drawn inside the line, it does not blink at it`)
+    assert.equal(at(line * 1.2), false, `${variant}: gone well past it`)
+    assert.equal(at(line + 20), false, `${variant}: and not back before the line`)
+    modelsRender.show(c, v0, 0.1)
+  }
 
   // Phase B: Fast driving sweep (150 mph = ~670 cells/s across 30 frames with dense oncoming/ahead traffic)
   let fastDrivingMaxDrawn = 0
