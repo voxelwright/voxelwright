@@ -6,8 +6,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA } from '../page/pace-probe.ts'
+import { FRONTS } from '../page/living/types.ts'
 import { exitCodeOf } from './playtest-action-slice-lib.mjs'
 import { analyzeSlice2, landingMarks, markdownSlice2 } from './playtest-slice2-lib.mjs'
+import { inPage } from './playtest-slice2-page.mjs'
 
 const key = (...codes) => codes.reduce((bits, c) => bits | (1 << MOTION_KEYS.indexOf(c)), 0)
 const W = key('KeyW'), SPRINT = key('KeyW', 'ShiftLeft'), HOP = key('KeyW', 'ShiftLeft', 'Space')
@@ -19,6 +21,8 @@ const WALK = [[1, 0, 0], [3, 4.5, SPRINT], [4, 0, 0], [8, 1.5, W], [10.5, 0, 0],
 const START_Z = DOOR_Z - 3 - 9
 /** The jump: 3.8 m/s up, from 1.9 s into the walk. */
 const JUMP_AT = 1.9, JUMP_V = 3.8, G = 9.8
+
+const DID = { mount: 'F', dismount: 'F', drive: { shopLeftM: 4 }, approach: { how: 'walked' }, visit: { entered: true, exited: true }, shopId: 'shop' }
 
 /** A clean session. `edit(row, sample, t)` spoils it; `t` is the time on foot (s), negative while driving. */
 function session({ fps = 60, speed = SPEED, hour = 22, walk = WALK, edit = () => {} } = {}) {
@@ -45,7 +49,7 @@ function session({ fps = 60, speed = SPEED, hour = 22, walk = WALK, edit = () =>
     }
     const depth = z - DOOR_Z
     const sample = {
-      now, inside: !riding && depth >= 0.25 ? 1 : 0, ready: 1, separate: 0, depth: riding ? null : depth, x, y: riding ? FLOOR : FLOOR + up, z: riding ? 0 : z, floorY: FLOOR,
+      now, inside: !riding && depth >= 0.25 ? 1 : 0, place: !riding && depth >= 0.25 ? 'shop' : null, ready: 1, separate: 0, depth: riding ? null : depth, x, y: riding ? FLOOR : FLOOR + up, z: riding ? 0 : z, floorY: FLOOR,
       riding: riding ? 1 : 0, hour, late: 4, wanted: 12, stale: 1,
     }
     edit(row, sample, foot)
@@ -57,8 +61,8 @@ function session({ fps = 60, speed = SPEED, hour = 22, walk = WALK, edit = () =>
     dump: { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events: [[0, 1, MOTION_BODY_LOD, 0]], droppedRows: 0, droppedEvents: 0, notRecorded: [], slowAnswers: [] },
     track,
     marks: [{ name: 'dismount', from: dismount - 20, to: dismount + 500, cut: true }],
-    phases: [{ name: 'night-drive', from: 1000, to: dismount }, { name: 'storefront', from: dismount, to: 1000 + end * 1000 }],
-    did: { mount: 'F', dismount: 'F' },
+    phases: [{ name: 'night-drive', from: 1000, to: dismount }, { name: 'sprint-jump', from: dismount, to: dismount + 4500 }, { name: 'storefront', from: dismount + 4500, to: 1000 + end * 1000 }],
+    did: { ...DID },
   }
 }
 
@@ -121,6 +125,13 @@ test('a history reset at the door fails the door; one far from it fails only the
   assert.equal(of(away, 'taa-reset').status, 'fail')
 })
 
+test('out and in again, however slowly, is not one visit', () => {
+  const again = run({ edit: (r, s, t) => { if (t > 8 && t < 9) { s.inside = 0; s.place = null } } })
+  assert.equal(of(again, 'door-transitions').status, 'fail')
+  assert.match(of(again, 'door-transitions').why, /4 changes/)
+  assert.match(of(again, 'slice-played').why, /4 times/)
+})
+
 test('the separate room opening instead of the walk-in fails', () => {
   const c = of(run({ edit: (r, s, t) => { if (t > 6) s.separate = 1 } }), 'door-transitions')
   assert.equal(c.status, 'fail')
@@ -159,7 +170,9 @@ test('an eye jerk indoors or in the doorway fails, and an aim mark does not excu
 test('a jump\'s landing is physics; the same stop without a jump is a jerk', () => {
   const jumped = session({ fps: 30 })
   const rows = jumped.dump.rows.map((row) => Object.fromEntries(MOTION_COLUMNS.map((c, i) => [c, row[i]])))
-  assert.equal(landingMarks(rows).length, 1)
+  // One jump, one landing: its frame and at most the next, each marked alone.
+  const marks = landingMarks(rows)
+  assert.ok(marks.length >= 1 && marks.length <= 2 && marks.every((m) => m.to - m.from === 1) && marks.at(-1).to - marks[0].from <= 61, JSON.stringify(marks))
   ok(run({ fps: 30 }), 'eye-jerk')
   const quiet = run({ fps: 30, edit: (r) => { r.keys &= ~key('Space') } })
   assert.equal(of(quiet, 'eye-jerk').status, 'fail')
@@ -167,6 +180,36 @@ test('a jump\'s landing is physics; the same stop without a jump is a jerk', () 
   // A sideways snap on the landing's own frame is not excused.
   const landing = landingMarks(rows)[0].from + 1
   assert.equal(of(run({ fps: 30, edit: (r) => { if (r.now >= landing - 0.5) r.eyeX += 0.3 } }), 'eye-jerk').status, 'fail')
+})
+
+test('after the landing, a snap aside or down is still a jerk', () => {
+  for (const fps of [30, 60]) {
+    const made = session({ fps })
+    const rows = made.dump.rows.map((row) => Object.fromEntries(MOTION_COLUMNS.map((c, i) => [c, row[i]])))
+    const landed = landingMarks(rows)[0].from + 0.5
+    for (const spoil of [(r) => { r.eyeX += 0.3 }, (r) => { r.eyeY -= 0.3 }]) {
+      // From the frame after the landing's: inside the 60 ms once excused whole.
+      const result = run({ fps, edit: (r) => { if (r.now > landed + 1) spoil(r) } })
+      assert.equal(of(result, 'eye-jerk').status, 'fail', `${fps} fps`)
+    }
+  }
+})
+
+test('too few samples, a covered visit and missing feet are not measured', () => {
+  const made = session()
+  const thin = analyzeSlice2({ ...made, track: made.track.filter((s, i) => i % 10 === 0), pageErrors: [], lateCompiles: 0, anomalies: [] })
+  for (const id of ['night-streaming', 'door-transitions', 'interior-camera', 'floor-contact', 'interior-ready', 'slice-played']) assert.equal(of(thin, id).status, 'not-measured', id)
+  assert.equal(thin.verdict, 'INCOMPLETE')
+  // A screen over the whole visit hides a camera snap: nothing there was looked at.
+  const covered = run({ edit: (r, s, t) => { if (t > 4.5) r.covered = 1; if (t > 9) r.eyeZ += 2 } })
+  for (const id of ['door-transitions', 'interior-camera']) assert.equal(of(covered, id).status, 'not-measured', id)
+  // Covered indoors only: the doorway was seen, the room was not.
+  const room = run({ edit: (r, s, t) => { if (t > 7 && t < 11.5) r.covered = 1 } })
+  ok(room, 'door-transitions')
+  assert.equal(of(room, 'interior-camera').status, 'not-measured')
+  for (const axis of ['x', 'z']) {
+    assert.equal(of(run({ edit: (r, s) => { if (s.inside) s[axis] = null } }), 'floor-contact').status, 'not-measured', axis)
+  }
 })
 
 test('a night drive that never got to speed is not measured', () => {
@@ -201,9 +244,16 @@ test('without a real walk in and out, a sprint and a jump, the slice was not pla
   // Space pressed with the feet staying down is no jump.
   why({ edit: (r, s, t) => { if (t > 0) s.y = FLOOR } }, /no jump/)
   const made = session()
-  for (const did of [{ mount: 'engine', dismount: 'F' }, { mount: 'F', dismount: 'engine' }, undefined]) {
-    assert.equal(of(analyzeSlice2({ ...made, did, pageErrors: [], lateCompiles: 0, anomalies: [] }), 'slice-played').status, 'not-measured')
+  const failed = [{ mount: 'engine' }, { dismount: 'engine' }, { drive: { shopLeftM: 900 } }, { drive: { shopLeftM: null } }, { drive: undefined }, { approach: { how: 'placed' } },
+    { visit: { entered: false } }, { visit: { entered: true, exited: false } }, { shopId: 'another' }, { shopId: undefined }]
+  for (const did of [...failed.map((spoilt) => ({ ...DID, ...spoilt })), undefined]) {
+    const result = analyzeSlice2({ ...made, did, pageErrors: [], lateCompiles: 0, anomalies: [] })
+    assert.equal(of(result, 'slice-played').status, 'not-measured', JSON.stringify(did))
+    assert.equal(result.verdict, 'INCOMPLETE')
   }
+  // A sprint and a hop on the way to the door are not the scripted ones.
+  const elsewhere = analyzeSlice2({ ...made, phases: made.phases.map((p) => ({ ...p, name: p.name === 'sprint-jump' ? 'approach' : p.name })), pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.match(of(elsewhere, 'slice-played').why, /no sprint on foot; no jump on foot/)
 })
 
 test('a shader compiled in the night drive, and a page error, fail', () => {
@@ -262,4 +312,48 @@ test('the summary is named for this slice, and keeps the skipped frames and slow
   assert.equal(of(result, 'sim-rate').slowAnswers, 1)
   // The shared check counts the first second of driving, which has no rate yet, as left for `sim-rate`: no more.
   assert.ok(of(result, 'drive-smooth').leftForSimRate <= 60)
+})
+
+/** `__slice` over a made-up engine, which keeps what was held and what reached the key handlers. */
+function playing(engine) {
+  const held = new Set(), taps = []
+  const had = { engine: globalThis.engine, raf: globalThis.requestAnimationFrame }
+  globalThis.requestAnimationFrame = (step) => setTimeout(() => step(performance.now()), 8)
+  globalThis.engine = {
+    input: { hold: (code, on) => (on ? held.add(code) : held.delete(code)), tap: (code) => taps.push({ code, held: [...held] }) },
+    me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, ...engine,
+  }
+  inPage({ route: { from: [0, 0], to: [800, -600] }, shop: { id: 'shop', x: 0, z: 0, nx: 0, nz: -1 } })
+  const done = () => { globalThis.engine = had.engine; globalThis.requestAnimationFrame = had.raf; delete globalThis.__slice }
+  return { slice: globalThis.__slice, held, taps, done }
+}
+
+test('the scripted jump and the hop to get unstuck reach the key handler, which alone jumps', async () => {
+  const sprint = playing({})
+  try {
+    await sprint.slice.sprintJump()
+    assert.deepEqual(sprint.taps.map((t) => t.code), ['Space'])
+    for (const code of ['KeyW', 'ShiftLeft', 'Space']) assert.ok(sprint.taps[0].held.includes(code), code)
+    assert.equal(sprint.held.size, 0)
+  } finally { sprint.done() }
+  const stuck = playing({ alive: { where: () => ({ at: [500, 0, 0] }) } })
+  try {
+    await stuck.slice.walkToCar(2500)
+    assert.deepEqual(stuck.taps.map((t) => t.code), ['Space'])
+    assert.equal(stuck.held.size, 0)
+  } finally { stuck.done() }
+})
+
+test('a car set down faces along the street, whichever way its motor calls its front', async () => {
+  for (const front of FRONTS.keys()) {
+    let turned
+    const car = { motor: { front } }
+    const set = playing({ summonCar: async () => car, ground: () => 0, alive: { where: () => null, place: (thing, at, q) => { turned = q } } })
+    try {
+      await set.slice.setDown(0, 0)
+      const [, y, , w] = turned, q = 2 * Math.atan2(y, w), [x, , z] = FRONTS[front]
+      // A turn of q about +y takes (x, z) to (x cos q + z sin q, z cos q - x sin q).
+      assert.ok(Math.abs(x * Math.cos(q) + z * Math.sin(q) - 0.8) < 1e-9 && Math.abs(z * Math.cos(q) - x * Math.sin(q) + 0.6) < 1e-9, `front ${front}`)
+    } finally { set.done() }
+  }
 })
