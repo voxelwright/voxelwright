@@ -48,6 +48,42 @@ class Files(unittest.TestCase):
         self.assertEqual(draw.square({'centre': [50980.6, 22.2, 70924.7]}), '254_354')
 
 
+class Parts(unittest.TestCase):
+    def test_parts_join_to_the_whole(self):
+        with tempfile.TemporaryDirectory() as t:
+            pack = Path(t, 'send.tar.zst')
+            whole = bytes(range(256)) * 10
+            pack.write_bytes(whole)
+            parts = list(draw.parts(pack, 1000))
+            self.assertEqual([p.stat().st_size for p in parts], [1000, 1000, 560])
+            self.assertEqual(b''.join(p.read_bytes() for p in sorted(parts)), whole)
+
+
+class Repeat(unittest.TestCase):
+    def test_each_shot_is_drawn_fresh_and_after_another(self):
+        with tempfile.TemporaryDirectory() as t:
+            shots, to = Path(t, 'shots'), Path(t, 'to')
+            shots.mkdir(), to.mkdir()
+            for n in ('shade', 'sun'):
+                (shots / f'{n}.json').write_text(json.dumps([{'name': n, 'centre': [1, 2, 3]}]))
+            names = draw.repeats(shots, to)
+            self.assertEqual(names['sun'], ['sun-fresh1', 'sun-fresh2', 'sun-fresh3', 'sun-after'])
+            self.assertEqual(len(list(to.glob('*.json'))), 8)
+            # The one before it is another camera, under a name that no other file writes.
+            self.assertEqual([s['name'] for s in draw.shots_of(to / 'sun-after.json')], ['sun-after-before', 'sun-after'])
+
+    def test_one_moved_picture_is_found(self):
+        still = np.full((100, 100, 3), 90, np.uint8)
+        spot = still.copy()
+        spot[0, :11] = 120                                # .11% of the pixels, a mean of .03
+        def bad(odd):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return draw.same({'x': ['x-a', 'x-b', 'x-c']}, '', lambda p: odd if p.stem == 'x-c' else still)
+        self.assertEqual(bad(still), [])
+        self.assertEqual(bad(spot), [('x-a', 'x-c'), ('x-b', 'x-c')])
+        self.assertEqual(bad(still + 1), [('x-a', 'x-c'), ('x-b', 'x-c')])
+
+
 class Rounds(unittest.TestCase):
     def test_settle(self):
         good = {'ok': True, 'missing': [], 'error': None}
@@ -106,10 +142,10 @@ class Pictures(unittest.TestCase):
     def test_apart(self):
         a = np.zeros((10, 10, 3), np.uint8)
         b = a.copy()
-        self.assertEqual(draw.apart(a, b), (0, 0, 0))
+        self.assertEqual(draw.apart(a, b), (0, 0))
         b[0, 0] = [0, 0, 60]
         b[0, 1] = [9, 0, 0]
-        self.assertEqual(draw.apart(a, b), (69 / 300, .02, .01))
+        self.assertEqual(draw.apart(a, b), (69 / 300, .01))
 
 
 class Machine(unittest.TestCase):

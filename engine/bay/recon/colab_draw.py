@@ -1,6 +1,7 @@
 """Draws the game at photograph cameras on a Colab GPU and brings the pictures home. Nothing is drawn on this PC.
 
     python colab_draw.py DIST SHOTS OUT [--hour 14] [--gpu T4,L4] [--against DIR]
+    python colab_draw.py DIST SHOTS OUT --repeat [--old-waits]
 
 DIST is a build of the game, SHOTS a folder of photograph.mjs shot files, OUT gets a PNG and a JSON a shot. One command
 starts a session, installs Chromium, sends the part of the build the pages ask for, draws each shot in a browser of its
@@ -10,6 +11,11 @@ the GPU is a software one, if a file is missing, or if a shot gave no picture.
 A build is 13 GB and a page asks for a small part. Which part is learned: the machine is told every path the whole build
 has, says which of them a page asked for in vain, and gets those before that page is opened again. What was asked is
 kept in NEEDS by where the camera stands, so the next run near there sends it all at once.
+
+`--repeat` is the check that a picture can be trusted: each shot of SHOTS (one shaded and one sunlit view do) is drawn in
+three fresh browsers and once more after another shot in the same page. It ends with an error if any two of the four
+differ by a mean over .5 of 255, or in over .1% of their pixels by over 16. `--old-waits` draws them as photograph.mjs
+did until December 17, 2026, which must fail.
 
 Everything goes through the Colab command line. No port is opened, and no photograph or login file is sent."""
 import argparse
@@ -34,6 +40,8 @@ SQUARE = 200.                   # metres: cameras in one square share what they 
 SESSIONS = 2                    # the most the account may have at once, over every lane
 ROOT = '/content/vw'
 ROUNDS = 12
+SHOT_LIMIT = 300                # seconds for one picture, its page's start included
+PART = 150_000_000             # bytes of one upload: 245 MB went through, 525 MB never did
 
 # The driver's files are on the machine but nothing tells the Vulkan loader. The usual libGLX_nvidia entry needs an X
 # server's libraries, the EGL one does not. VK_DRIVER_FILES names only this driver, so Mesa's software one is never found.
@@ -58,12 +66,27 @@ def listing(dist):
     return sorted(str(Path(at, f).relative_to(dist)) for at, _, files in os.walk(dist, followlinks=True) for f in files)
 
 
+def parts(pack, most=PART):
+    """The archive cut into files beside it, each at most `most` bytes. A single upload of 525 MB is refused."""
+    out = []
+    with open(pack, 'rb') as f:
+        while chunk := f.read(most):
+            out.append(Path(f'{pack}.{len(out):03d}'))
+            out[-1].write_bytes(chunk)
+    return out
+
+
 def release(dist):
     return json.loads((Path(dist) / 'sf/current.json').read_text())['release']
 
 
 def square(shot):
     return f"{int(shot['centre'][0] // SQUARE)}_{int(shot['centre'][2] // SQUARE)}"
+
+
+def shots_of(path):
+    raw = json.loads(Path(path).read_text())
+    return raw if isinstance(raw, list) else raw['shots']
 
 
 def shell(path):
@@ -202,8 +225,13 @@ class Machine:
         names.write_text('\n'.join(map(str, files)) + '\n')
         subprocess.run(['tar', '-chf', pack, '-I', 'zstd -6 -T6', '-C', str(self.stage), '--verbatim-files-from', '-T', str(names)], check=True)
         self.sent += pack.stat().st_size
-        self.again('upload', '-s', self.name, pack, '/content/send.tar.zst', timeout=40 + pack.stat().st_size / 1e6)
-        return self.must(f'set -e\n{first}\nmkdir -p {ROOT}\ntar -xf /content/send.tar.zst -I zstd -C {ROOT}\nrm -f /content/send.tar.zst\n{after}', limit, label)
+        there = []
+        for part in parts(pack):
+            there.append(f'/content/{part.name}')
+            self.again('upload', '-s', self.name, part, there[-1], timeout=40 + part.stat().st_size / 1e6)
+            part.unlink()
+        there = ' '.join(there)
+        return self.must(f'set -eo pipefail\n{first}\nmkdir -p {ROOT}\ncat {there} | zstd -dc | tar -x -C {ROOT}\nrm -f {there}\n{after}', limit, label)
 
     def fetch(self, pattern, to):
         self.must(f'cd {ROOT}/out && tar -cf /content/back.tar $(ls | grep -E "{pattern}")', 120, 'pack')
@@ -212,15 +240,13 @@ class Machine:
         subprocess.run(['tar', '-xf', back, '-C', str(to)], check=True)
 
 
-def draw(machine, dist, shots, out, hour, needs_at=NEEDS):
+def draw(machine, dist, shots, out, hour, needs_at=NEEDS, env=''):
     files, hash_, began = listing(dist), release(dist), time.time()
     names = sorted(p.stem for p in Path(shots).glob('*.json'))
     if not names:
         raise RuntimeError(f'no shot files in {shots}')
-    places = {}
-    for n in names:
-        raw = json.loads((Path(shots) / f'{n}.json').read_text())
-        places[n] = sorted({square(s) for s in (raw if isinstance(raw, list) else raw['shots'])})
+    cameras = {n: shots_of(Path(shots) / f'{n}.json') for n in names}
+    places, most = {n: sorted({square(s) for s in c}) for n, c in cameras.items()}, max(map(len, cameras.values()))
     needs = json.loads(Path(needs_at).read_text()) if Path(needs_at).exists() else {}
     clock = lambda what: print(f'{time.time() - began:6.0f} s  {what}', flush=True)
 
@@ -242,10 +268,10 @@ def draw(machine, dist, shots, out, hour, needs_at=NEEDS):
         loop = f"""{ENV}
 cd {ROOT}/engine/bay/recon; rm -f {ROOT}/out/*.run; drawn={int(len(todo) < len(names))}
 for n in {' '.join(todo)}; do
-  timeout 300 node colab_draw.mjs shot {ROOT}/shots/$n.json {ROOT}/out {ROOT}/dist {ROOT}/build.json {hour} && drawn=1 || [ $drawn = 1 ] || break
+  {env} timeout {SHOT_LIMIT * most} node colab_draw.mjs shot {ROOT}/shots/$n.json {ROOT}/out {ROOT}/dist {ROOT}/build.json {hour} && drawn=1 || [ $drawn = 1 ] || break
 done
 true"""
-        machine.must(loop, 60 + 310 * len(todo), 'draw')
+        machine.must(loop, 60 + (SHOT_LIMIT * most + 10) * len(todo), 'draw')
         with tempfile.TemporaryDirectory(dir=machine.folder) as at:
             machine.fetch('[.]run$', at)
             now = {p.stem: json.loads(p.read_text()) for p in Path(at).glob('*.run')}
@@ -279,11 +305,10 @@ true"""
 # ---- how far two pictures of one shot are apart ----
 
 def apart(a, b):
-    """Mean difference of 0 to 255 over every channel, and the share of pixels more than 8 and 32 off in any."""
+    """Mean difference of 0 to 255 over every channel, and the share of pixels more than 16 off in any."""
     import numpy as np
     d = np.abs(a.astype(int) - b.astype(int))
-    worst = d.max(2)
-    return float(d.mean()), float((worst > 8).mean()), float((worst > 32).mean())
+    return float(d.mean()), float((d.max(2) > 16).mean())
 
 
 def against(names, ours, theirs):
@@ -293,7 +318,42 @@ def against(names, ours, theirs):
         if a is None or b is None or a.shape != b.shape:
             print(f'{n}: nothing to compare with in {theirs}')
         else:
-            print(f'{n}: mean {apart(a, b)[0]:.2f} of 255, {apart(a, b)[1]:.2%} of pixels over 8, {apart(a, b)[2]:.2%} over 32')
+            print(f'{n}: mean {apart(a, b)[0]:.2f} of 255, {apart(a, b)[1]:.3%} of pixels over 16')
+
+
+SAME = .5, .001                 # two pictures of one camera: the mean of 255, the share of pixels over 16 off
+
+
+def repeats(shots, to):
+    """Writes the shot files of `--repeat` into `to`. Returns the four picture names of each shot."""
+    all_ = [s for p in sorted(Path(shots).glob('*.json')) for s in shots_of(p)]
+    if len(all_) < 2:
+        raise RuntimeError('--repeat needs two shots or more: each is also drawn after another')
+    names = {}
+    for i, s in enumerate(all_):
+        files = {f"{s['name']}-fresh{k}": [s] for k in (1, 2, 3)} | {f"{s['name']}-after": [all_[i - 1], s]}
+        for name, group in files.items():
+            (Path(to) / f'{name}.json').write_text(json.dumps([{**one, 'name': name + ('-before' if len(group) - 1 - k else '')} for k, one in enumerate(group)]))
+        names[s['name']] = list(files)
+    return names
+
+
+def same(names, out, read=None):
+    """Prints how far every two pictures of a shot are apart. Returns the pairs that are too far."""
+    if read is None:
+        import cv2
+        read = lambda p: cv2.imread(str(p))
+    bad = []
+    for shot, four in names.items():
+        pictures = {n: read(Path(out) / f'{n}.png') for n in four}
+        for i, a in enumerate(four):
+            for b in four[i + 1:]:
+                mean, over = apart(pictures[a], pictures[b])
+                far = mean > SAME[0] or over > SAME[1]
+                print(f"{a} and {b.removeprefix(shot + '-')}: mean {mean:.3f} of 255, {over:.3%} of pixels over 16{'  TOO FAR' if far else ''}")
+                if far:
+                    bad.append((a, b))
+    return bad
 
 
 def main():
@@ -303,6 +363,8 @@ def main():
     p.add_argument('--gpu', default='T4,L4', help='asked for in this order')
     p.add_argument('--name', default='vw1867-draw', help="the session's name, not one another lane uses")
     p.add_argument('--against', help='a folder of pictures of the same names to compare with')
+    p.add_argument('--repeat', action='store_true', help='draw each shot four times and fail when two differ')
+    p.add_argument('--old-waits', action='store_true', help='the waits photograph.mjs had before, to see --repeat fail')
     a = p.parse_args()
     if not (Path(a.dist) / 'sf/index.html').exists():
         sys.exit(f'{a.dist} is not a build: no sf/index.html')
@@ -310,9 +372,13 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('stopped'))
     work = Path(tempfile.mkdtemp(prefix='colab-draw-', dir=Path.home() / '.cache'))
     machine, began = Machine(a.name, work / 'colab.json', work), time.time()
+    names4 = None
     try:
+        if a.repeat:
+            (work / 'repeat').mkdir()
+            names4, a.shots = repeats(a.shots, work / 'repeat'), work / 'repeat'
         print(f"got {machine.start(a.gpu.split(','))} after {time.time() - began:.0f} s", flush=True)
-        _, _, names = draw(machine, a.dist, a.shots, a.out, a.hour)
+        _, _, names = draw(machine, a.dist, a.shots, a.out, a.hour, env='RECON_OLD_WAITS=1' if a.old_waits else '')
     finally:
         if machine.mine:
             machine.stop()
@@ -320,6 +386,8 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     if a.against:
         against(names, a.out, a.against)
+    if names4 and (bad := same(names4, a.out)):
+        sys.exit(f'{len(bad)} pairs of pictures of one camera are too far apart: they were not settled')
 
 
 if __name__ == '__main__':
