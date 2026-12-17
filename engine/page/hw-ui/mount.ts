@@ -117,9 +117,10 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
       const wheel = wheels![i]
       if (!wheel.classList.contains('on')) continue
       let pie = pies.get(wheel)
-      if (!pie) {
-        const found = wheel.querySelector('.pie[data-vx-gpu-ready]')
-        if (found) pies.set(wheel, pie = found)
+      // (Kept while it is still this wheel's and still ready: a wheel built again is looked at again.)
+      if (!pie || !wheel.contains(pie) || !pie.hasAttribute('data-vx-gpu-ready')) {
+        pie = wheel.querySelector('.pie[data-vx-gpu-ready]') ?? undefined
+        if (pie) pies.set(wheel, pie)
       }
       if (pie) return pie
     }

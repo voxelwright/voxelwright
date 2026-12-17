@@ -1133,7 +1133,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     }
   }
   const mutations = typeof MutationObserver === 'function' && doc?.documentElement ? new MutationObserver(judge) : null
-  const resizes = typeof ResizeObserver === 'function' && mutations ? new ResizeObserver(stale) : null
+  const resizes = typeof ResizeObserver === 'function' && mutations ? new ResizeObserver(() => { layoutStale = true }) : null
   const sized = new Set<Element>()
   /** (Only what is new is observed: each `observe` is answered once, so observing again would measure every frame.) */
   const watchSizes = (els: readonly Element[]) => {
@@ -1141,10 +1141,24 @@ export function createSocial(opts: SocialOptions): SocialController {
     for (const el of sized) if (!els.includes(el)) { resizes.unobserve(el); sized.delete(el) }
     for (const el of els) if (!sized.has(el)) { sized.add(el); resizes.observe(el) }
   }
-  /** A scroll, a transition or an animation counts where it can move a piece. */
+  /** Transitions running on a piece or above one: it is read every frame while any run, so the pill follows it. */
+  const sliding = new Map<Element, number>()
+  const isSliding = (): boolean => {
+    for (const el of sliding.keys()) if (el.isConnected === false) sliding.delete(el)
+    return sliding.size > 0
+  }
+  const remeasure = () => { layoutStale = true }
+  /** A scroll, a transition or an animation counts where it can move a piece; the pieces stay the same ones. */
   const moved = (e: Event) => {
     const t = e.target as Element
-    if (typeof t.matches !== 'function' || t.matches(PAGE_CANDIDATES) || holds(t)) stale()
+    if (typeof t.matches === 'function' && !t.matches(PAGE_CANDIDATES) && !holds(t) && !sliding.has(t)) return
+    if (e.type === 'transitionrun') sliding.set(t, (sliding.get(t) ?? 0) + 1)
+    else if (e.type === 'transitionend' || e.type === 'transitioncancel') {
+      const left = (sliding.get(t) ?? 1) - 1
+      if (left > 0) sliding.set(t, left)
+      else sliding.delete(t)
+    }
+    remeasure()
   }
   const view = doc?.defaultView ?? (typeof window === 'undefined' ? null : window)
   const PAGE_EVENTS = ['scroll', 'transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'fullscreenchange'] as const
@@ -1164,6 +1178,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       sized.clear()
       candidates = []
       pieces = null
+      sliding.clear()
       for (const e of PAGE_EVENTS) doc.removeEventListener?.(e, moved, true)
       for (const e of VIEW_EVENTS) view?.removeEventListener?.(e, stale)
     }
@@ -1232,7 +1247,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     // (What was written this frame is not yet delivered to the observer.)
     const pending = mutations?.takeRecords?.()
     if (pending?.length) judge(pending)
-    if (!watching || layoutStale || !measured || nowMs - measuredAt >= SOCIAL_LAYOUT_MAX_AGE_MS || nowMs < measuredAt) {
+    if (!watching || layoutStale || isSliding() || !measured || nowMs - measuredAt >= SOCIAL_LAYOUT_MAX_AGE_MS || nowMs < measuredAt) {
       measured = measure()
       measuredAt = nowMs
       layoutStale = measured === null

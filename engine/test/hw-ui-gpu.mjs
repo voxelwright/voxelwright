@@ -1365,6 +1365,10 @@ await check('a mounted pass asks the page no query a frame, and still steps asid
   m.submit(scene, target, [1920, 1080], 1)
   assert.equal(rail.getAttribute('data-vx-gpu'), '1')
   assert.equal(queries, 0)
+  wheel.setAttribute('class', 'radial on')
+  pie.removeAttribute('data-vx-gpu-ready')
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(rail.getAttribute('data-vx-gpu'), '1', 'a pie no longer ready is not held to')
   m.destroy()
 })
 

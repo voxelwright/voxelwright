@@ -585,7 +585,7 @@ console.log('2b. Steady frames read no layout and query nothing; a move shows on
   check(696 + dy() <= 600, `a window resize measures again (dy=${dy()}px)`)
 
   bar._rect = { ...bar._rect, top: 580, bottom: 616 }
-  onDoc.get('transitionend')({ target: bar })
+  onDoc.get('transitionend')({ type: 'transitionend', target: bar })
   frames(1)
   check(696 + dy() <= 580, `a transition that moves a piece measures again (dy=${dy()}px)`)
 
@@ -603,6 +603,22 @@ console.log('2b. Steady frames read no layout and query nothing; a move shows on
   frames(1)
   check(696 + dy() <= 560, `a move nothing told of is picked up within ${SOCIAL_LAYOUT_MAX_AGE_MS} ms (dy=${dy()}px)`)
   check(reads.rect > before.rect && reads.query === before.query, `that re-reads boxes and queries nothing (${reads.query - before.query} queries)`)
+
+  doc.body.append(bar)
+  tell({ type: 'childList', target: doc.body, addedNodes: [bar] })
+  frames(1)
+  onDoc.get('transitionrun')({ type: 'transitionrun', target: bar })
+  const followed = [540, 520, 500].every((top) => {
+    bar._rect = { ...bar._rect, top, bottom: top + 36 }
+    frames(1)
+    return 696 + dy() <= top
+  })
+  check(followed, `a piece sliding in a transition is followed frame by frame (dy=${dy()}px)`)
+  onDoc.get('transitionend')({ type: 'transitionend', target: bar })
+  frames(1)
+  const rested = { ...reads }
+  frames(20)
+  check(JSON.stringify(reads) === JSON.stringify(rested), 'once it ends the frames read nothing again')
 
   social.destroy()
   check(onDoc.size === 0 && onView.size === 0, 'destroy drops every page listener')
