@@ -9,6 +9,7 @@ today's outline, corner by corner. `--as-written` leaves it: look at both over a
     real.py settle ID FOLDER                 # cameras settled on today's outline, when unrolled.json has an older one
     real.py cut OUT ID-MASS ... [--settled FOLDER] [--as-written] [--labels FOLDER]
     real.py cut OUT ID-MASS ... --unlabelled  # inputs only, with the drive and time of each view
+    real.py blank OUT [ID ...]               # walls nobody has read, for a model to teach itself on: no answers in them
     real.py relief SHEET ...                 # how much of each sheet the survey reached
 """
 import argparse
@@ -25,9 +26,10 @@ import fronts  # noqa: E402
 import labels  # noqa: E402
 import unroll  # noqa: E402
 import world  # noqa: E402
-from sheets import KINDS, PX, save, wrong  # noqa: E402
+from sheets import ANSWER, KINDS, PX, save, wrong  # noqa: E402
 
 CELL = .1
+PARTY = 44              # cells: a party wall is 4 m, and may show the house next door
 LEAST = .05             # a view that reaches less of the wall than this is left out
 OUT, IN = 2.2, 2.2      # metres either side of the wall line where a return is taken for the wall's
 
@@ -107,6 +109,19 @@ def settle(name):
     return {'views': ids, 'disagreement': report, 'cameras': {i: {'centre': c.tolist(), 'R': R.tolist()} for i, (c, R) in zip(ids, now)}}
 
 
+def beside_labelled(name, index, labelled):
+    """Whether a front touches one that has labels: its party walls may show that one."""
+    at = {f['id']: f for f in index['fronts']}
+    a = at[name]
+    return any(at[q]['side'] == a['side'] and at[q]['street'][0] < a['street'][1] + 4 and at[q]['street'][1] > a['street'][0] - 4 for q in labelled if q != name)
+
+
+def trim(s, n):
+    """A sheet without the `n` columns at either end."""
+    part = {'rgb': lambda q: q[:, :, n * PX:-n * PX], 'seen': lambda q: q[:, :, n * PX:-n * PX], 'ray': lambda q: q[:, :, n:-n], 'turn': lambda q: q[n:-n]}
+    return {k: part.get(k, lambda q: q[:, n:-n])(q) for k, q in s.items()}
+
+
 def sheet(name, mass, label, meta, panos, lidar):
     """One wall as sheets.py wants it."""
     spec = json.loads((world.ROOT / f'fronts/{name}.json').read_text())
@@ -169,6 +184,9 @@ def main():
     q.add_argument('--settled', type=pathlib.Path)
     q.add_argument('--as-written', action='store_true')
     q.add_argument('--labels', type=pathlib.Path, default=world.ROOT / 'labels')
+    q = sub.add_parser('blank')
+    q.add_argument('out', type=pathlib.Path)
+    q.add_argument('ids', nargs='*')
     q = sub.add_parser('relief')
     q.add_argument('sheets', nargs='+')
     a = ap.parse_args()
@@ -209,6 +227,29 @@ def main():
                 print(q, s['relief'].shape, len(ids), 'views, relief in {:.2f} of cells'.format(np.isfinite(s['relief']).mean()), flush=True)
                 continue
             print(q, s['kind'].shape, len(ids), 'views, relief in {:.2f} of cells, {:.2f} of known, {:.2f} of those off the wall ({} cells)'.format(*reached(s)), flush=True)
+    elif a.what == 'blank':
+        a.out.mkdir(parents=True, exist_ok=True)
+        lidar, index = world.lidar(), json.loads((world.ROOT / 'fronts/index.json').read_text())
+        known = {p.name[:3] for p in (world.ROOT / 'labels').glob('[EW][0-9][0-9]-*.json')}
+        for name in a.ids or [f['id'] for f in index['fronts']]:
+            if name in known:
+                continue
+            spec, panos = json.loads((world.ROOT / f'fronts/{name}.json').read_text()), {}
+            meta = json.loads((world.ROOT / f'unrolled/{name}/unrolled.json').read_text())
+            for mass, m in enumerate(spec['masses']):
+                if m.get('slab'):
+                    continue
+                front = unroll.Strip(spec, mass, 0)
+                s, ids = sheet(name, mass, {'kind': 'unknown', 'y': list(m['y']), 'length': float(front.start[-1]), 'shapes': []}, meta, panos, lidar)
+                s = {k: q for k, q in s.items() if k not in ANSWER}
+                if beside_labelled(name, index, known):
+                    s = trim(s, PARTY)
+                faults = wrong(s, answer=False)
+                if faults:
+                    sys.exit(f'{name}-{mass}: {"; ".join(faults)}')
+                save(a.out / f'{name}-{mass}.npz', s)
+                (a.out / f'{name}-{mass}.views').write_text(' '.join(ids))
+                print(f'{name}-{mass}', s['relief'].shape, len(ids), 'views', flush=True)
     else:
         for p in a.sheets:
             with np.load(p) as f:
