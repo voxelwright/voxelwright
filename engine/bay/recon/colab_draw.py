@@ -1,6 +1,6 @@
 """Draws the game at photograph cameras on a Colab GPU and brings the pictures home. Nothing is drawn on this PC.
 
-    python colab_draw.py DIST SHOTS OUT [--hour 14] [--gpu T4,L4] [--against DIR]
+    python colab_draw.py DIST SHOTS OUT [--hour 14] [--gpu L4,A100] [--against DIR]
     python colab_draw.py DIST SHOTS OUT --repeat [--old-waits]
 
 DIST is a build of the game, SHOTS a folder of photograph.mjs shot files, OUT gets a PNG and a JSON a shot. One command
@@ -368,7 +368,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('dist'), p.add_argument('shots'), p.add_argument('out')
     p.add_argument('--hour', type=float, default=14)
-    p.add_argument('--gpu', default='T4,L4', help='asked for in this order')
+    p.add_argument('--gpu', default='L4,A100', help='asked for in this order. Not a T4: the bounced light never finished compiling there')
     p.add_argument('--name', default='vw1867-draw', help="the session's name, not one another lane uses")
     p.add_argument('--against', help='a folder of pictures of the same names to compare with')
     p.add_argument('--repeat', action='store_true', help='draw each shot four times and fail when two differ')
