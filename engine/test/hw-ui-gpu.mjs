@@ -1259,14 +1259,15 @@ async function watched(fn) {
   El.prototype.getBoundingClientRect = function () { reads.rect++; return rect.call(this) }
   El.prototype.querySelector = function (s) { reads.query++; return all.call(this, s)[0] ?? null }
   El.prototype.querySelectorAll = function (s) { reads.query++; return all.call(this, s) }
-  let records = null
+  let records = null, resized = null
+  const observed = new Set()
   globalThis.MutationObserver = class { constructor(cb) { records = cb } observe() {} disconnect() {} }
-  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.ResizeObserver = class { constructor(cb) { resized = cb } observe(e) { observed.add(e) } unobserve(e) { observed.delete(e) } disconnect() { observed.clear() } }
   globalThis.getComputedStyle = () => { reads.style++; return { overflowX: 'visible', overflowY: 'visible', borderTopLeftRadius: '4px', backgroundColor: '', getPropertyValue: () => '' } }
   const adapter = createHwUiAdapter({ canvas, doc })
   const record = (r) => ({ addedNodes: [], removedNodes: [], attributeName: null, oldValue: null, ...r })
   try {
-    await fn({ ...made, adapter, reads, tell: (...list) => records(list.map(record)), fire: (type) => on.get(type)?.(), setZoom: (z) => { zoom = z } })
+    await fn({ ...made, adapter, reads, observed, resize: () => resized([]), tell: (...list) => records(list.map(record)), fire: (type) => on.get(type)?.(), setZoom: (z) => { zoom = z } })
   } finally {
     adapter.destroy()
     El.prototype.getBoundingClientRect = rect
@@ -1282,11 +1283,13 @@ await check('steady frames read no zoom, rect, style or query, whatever text and
   adapter.sync()
   adapter.sync()
   const after = { ...reads }
-  rail.setAttribute('hidden-probe', '')
+  key.setAttribute('hidden', '')
+  rail.setAttribute('style', '')
   for (let i = 0; i < 100; i++) {
     tell(
       { type: 'attributes', target: key, attributeName: 'class', oldValue: key.getAttribute('class') },
-      { type: 'attributes', target: rail, attributeName: 'hidden-probe', oldValue: '' },
+      { type: 'attributes', target: key, attributeName: 'hidden', oldValue: '' },
+      { type: 'attributes', target: rail, attributeName: 'style', oldValue: '' },
     )
     adapter.sync()
   }
@@ -1333,6 +1336,27 @@ await check('a closed root costs no reads, and is read and drawn when it opens (
   assert.ok(asked > 0 && reads.style > styles)
 }))
 
+await check('the canvas and roots are watched for size with every root shut, and let go when a root leaves (#1880)', () => watched(({ adapter, doc, canvas, rail, observed, resize, tell }) => {
+  let shown = false
+  rail.checkVisibility = () => shown
+  const box = canvas.getBoundingClientRect
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 })
+  assert.equal(adapter.sync().length, 0)
+  assert.ok(observed.has(canvas) && observed.has(rail), 'watched while the canvas has no size')
+  canvas.getBoundingClientRect = box
+  resize()
+  assert.equal(adapter.sync().length, 0)
+  shown = true
+  resize()
+  assert.ok(adapter.sync().length > 0, 'drawn once a size change shows it')
+  assert.ok(observed.size > 2, 'its parts are watched too')
+  doc.body.children.splice(doc.body.children.indexOf(rail), 1)
+  rail.parentElement = null
+  tell({ type: 'childList', target: doc.body, removedNodes: [rail] })
+  adapter.sync()
+  assert.deepEqual([...observed], [canvas])
+}))
+
 await check('a mounted pass asks the page no query a frame, and still steps aside for feedback and the wheel (#1880)', async () => {
   const { doc, canvas, rail } = scenePage()
   const body = doc.body
@@ -1361,6 +1385,17 @@ await check('a mounted pass asks the page no query a frame, and still steps asid
   wheel.setAttribute('class', 'radial on')
   m.submit(scene, target, [1920, 1080], 1)
   assert.equal(rail.getAttribute('data-vx-gpu'), null, 'the wheel up: CSS draws')
+  const one = El.prototype.querySelector, all = El.prototype.querySelectorAll
+  // (This stand-in page has no observers, so the adapter re-reads each pass: the wheel's own lookup is counted alone.)
+  El.prototype.querySelector = function (s) { if (s.startsWith('.pie')) queries++; return all.call(this, s)[0] ?? null }
+  try {
+    m.submit(scene, target, [1920, 1080], 1)
+    queries = 0
+    for (let i = 0; i < 5; i++) m.submit(scene, target, [1920, 1080], 1)
+    assert.equal(queries, 0, 'the open wheel is not looked through every frame')
+  } finally {
+    El.prototype.querySelector = one
+  }
   wheel.setAttribute('class', 'radial')
   m.submit(scene, target, [1920, 1080], 1)
   assert.equal(rail.getAttribute('data-vx-gpu'), '1')

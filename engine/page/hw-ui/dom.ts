@@ -347,6 +347,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
   let roots: Element[] = []
   let visibleParts: Part[] = []
   let structureDirty = true
+  /** The roots or their parts changed since the size observer was last told what to watch. */
+  let targetsStale = true
   let layoutDirty = true
   let stateDirty = true
   /** Per-element active CSS transition counts; disconnected elements are pruned on `sync()` so removed nodes never jam the cache. */
@@ -476,6 +478,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     layoutDirty = true
   })
   const syncResizeTargets = () => {
+    targetsStale = false
     if (!resizeObserver) return
     const next = new Set<Element>()
     next.add(canvas)
@@ -548,6 +551,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
 
   const collect = () => {
     structureDirty = false
+    targetsStale = true
     overflowCache = new WeakMap<Element, boolean>()
     checkCache = new WeakMap<Element, HTMLInputElement | null>()
     rootParts = new Map()
@@ -692,7 +696,11 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       visibleParts.length = 0
       layoutReads++
       const box = canvas.getBoundingClientRect()
-      if (!(box.width > 0 && box.height > 0)) return out
+      // (Watched even with no size yet, or nothing shown: a size change is how that is heard to end.)
+      if (!(box.width > 0 && box.height > 0)) {
+        if (targetsStale) syncResizeTargets()
+        return out
+      }
       const sx = canvas.width / box.width, sy = canvas.height / box.height
       // Rects already include CSS zoom. Corner radii, bevel depths and LED
       // falloff are in local CSS pixels and have to follow that same zoom.
@@ -702,7 +710,6 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       // A root is drawn only when the canvas holds all of its box: a rail beside the canvas (the podium's, on a
       // desktop) or one cut by its edge keeps its CSS whole rather than half of each.
       drawnRoots.clear(); partialRoots.clear()
-      let collected = false
       for (const root of roots) {
         // A raised modal is above the HUD legends. Leave the obscured HUD
         // to CSS so its empty plates cannot float over the modal's backdrop.
@@ -714,9 +721,9 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         layoutReads++
         const r = root.getBoundingClientRect()
         if (!instrument && r.width > 0 && r.height > 0 && (r.left < box.left - 0.5 || r.top < box.top - 0.5 || r.right > box.right + 0.5 || r.bottom > box.bottom + 0.5)) partialRoots.add(root)
-        else if (!rootParts.has(root)) { rootParts.set(root, collectRoot(root)); collected = true }
+        else if (!rootParts.has(root)) { rootParts.set(root, collectRoot(root)); targetsStale = true }
       }
-      if (collected) syncResizeTargets()
+      if (targetsStale) syncResizeTargets()
       let i = 0
       for (const root of roots) for (const part of partialRoots.has(root) ? NO_PARTS : rootParts.get(root) ?? NO_PARTS) {
         if (!part.el.isConnected) { structureDirty = true; layoutDirty = true; continue }

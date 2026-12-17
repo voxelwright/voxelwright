@@ -1117,8 +1117,9 @@ export function createSocial(opts: SocialOptions): SocialController {
     for (let i = 0; i < nodes.length; i++) if ((nodes[i] as Node).nodeType === 1) return true
     return false
   }
+  // (Looked at while the pieces are kept, however stale their boxes are: a resize says nothing of a new piece.)
   const judge = (records: readonly MutationRecord[]): void => {
-    for (let i = 0; i < records.length && !layoutStale; i++) {
+    for (let i = 0; i < records.length && pieces; i++) {
       const r = records[i]!
       const t = r.target as Element
       // (The pill's and its neighbours' own writes: renderDom says those itself.)
@@ -1133,7 +1134,7 @@ export function createSocial(opts: SocialOptions): SocialController {
     }
   }
   const mutations = typeof MutationObserver === 'function' && doc?.documentElement ? new MutationObserver(judge) : null
-  const resizes = typeof ResizeObserver === 'function' && mutations ? new ResizeObserver(() => { layoutStale = true }) : null
+  const resizes = typeof ResizeObserver === 'function' && mutations ? new ResizeObserver(() => remeasure()) : null
   const sized = new Set<Element>()
   /** (Only what is new is observed: each `observe` is answered once, so observing again would measure every frame.) */
   const watchSizes = (els: readonly Element[]) => {
@@ -1141,25 +1142,21 @@ export function createSocial(opts: SocialOptions): SocialController {
     for (const el of sized) if (!els.includes(el)) { resizes.unobserve(el); sized.delete(el) }
     for (const el of els) if (!sized.has(el)) { sized.add(el); resizes.observe(el) }
   }
-  /** Transitions running on a piece or above one: it is read every frame while any run, so the pill follows it. */
-  const sliding = new Map<Element, number>()
-  const isSliding = (): boolean => {
-    for (const el of sliding.keys()) if (el.isConnected === false) sliding.delete(el)
-    return sliding.size > 0
-  }
   const remeasure = () => { layoutStale = true }
   /** A scroll, a transition or an animation counts where it can move a piece; the pieces stay the same ones. */
   const moved = (e: Event) => {
     const t = e.target as Element
-    if (typeof t.matches === 'function' && !t.matches(PAGE_CANDIDATES) && !holds(t) && !sliding.has(t)) return
-    if (e.type === 'transitionrun') sliding.set(t, (sliding.get(t) ?? 0) + 1)
-    else if (e.type === 'transitionend' || e.type === 'transitioncancel') {
-      const left = (sliding.get(t) ?? 1) - 1
-      if (left > 0) sliding.set(t, left)
-      else sliding.delete(t)
-    }
-    remeasure()
+    if (typeof t.matches !== 'function' || t.matches(PAGE_CANDIDATES) || holds(t)) remeasure()
   }
+  /**
+   * Whether something that ends is moving a piece now, a transition or an animation, begun before the pill came up or
+   * after: while one is, the boxes are read every frame. Asked only as they are read.
+   */
+  const gliding = (): boolean => (doc?.getAnimations?.() ?? []).some((a) => {
+    const effect = a.effect as KeyframeEffect | null
+    const t = effect?.target
+    return a.playState === 'running' && !!t && effect.getTiming().iterations !== Infinity && (t.matches(PAGE_CANDIDATES) || holds(t))
+  })
   const view = doc?.defaultView ?? (typeof window === 'undefined' ? null : window)
   const PAGE_EVENTS = ['scroll', 'transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'fullscreenchange'] as const
   const VIEW_EVENTS = ['resize', 'orientationchange', HUD_SCALE_EVENT] as const
@@ -1178,7 +1175,6 @@ export function createSocial(opts: SocialOptions): SocialController {
       sized.clear()
       candidates = []
       pieces = null
-      sliding.clear()
       for (const e of PAGE_EVENTS) doc.removeEventListener?.(e, moved, true)
       for (const e of VIEW_EVENTS) view?.removeEventListener?.(e, stale)
     }
@@ -1247,10 +1243,10 @@ export function createSocial(opts: SocialOptions): SocialController {
     // (What was written this frame is not yet delivered to the observer.)
     const pending = mutations?.takeRecords?.()
     if (pending?.length) judge(pending)
-    if (!watching || layoutStale || isSliding() || !measured || nowMs - measuredAt >= SOCIAL_LAYOUT_MAX_AGE_MS || nowMs < measuredAt) {
+    if (!watching || layoutStale || !measured || nowMs - measuredAt >= SOCIAL_LAYOUT_MAX_AGE_MS || nowMs < measuredAt) {
       measured = measure()
       measuredAt = nowMs
-      layoutStale = measured === null
+      layoutStale = measured === null || (watching && gliding())
     }
     if (!measured) return
     const { zoom } = measured

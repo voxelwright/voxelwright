@@ -541,13 +541,18 @@ console.log('2b. Steady frames read no layout and query nothing; a move shows on
     const own = el.getBoundingClientRect.bind(el)
     el.getBoundingClientRect = () => { reads.rect++; return own() }
     Object.defineProperty(el, 'currentCSSZoom', { get: () => { reads.zoom++; return 1 } })
-    el.matches = () => el.id === 'tools'
-    el.querySelector = () => el.query((e) => e.id === 'tools')
+    el.matches = () => el.id === 'tools' || el.id === 'ask'
+    el.querySelector = () => el.query((e) => e.id === 'tools' || e.id === 'ask')
     return el
   }
 
   let nowMs = 20_000
+  let off = false
+  let animations = []
+  doc.getAnimations = () => animations
+  const gliding = (target, more = {}) => ({ transitionProperty: 'translate', playState: 'running', effect: { target, getTiming: () => ({ iterations: 1 }) }, ...more })
   const social = createSocial({
+    disabled: () => off,
     mount,
     input: createMockInput(),
     observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }),
@@ -564,7 +569,7 @@ console.log('2b. Steady frames read no layout and query nothing; a move shows on
   frames(3)
   const settled = { ...reads }
   frames(100)
-  check(social.promptVisible && JSON.stringify(reads) === JSON.stringify(settled), `100 steady frames with the prompt up read ${reads.rect - settled.rect} boxes, ${reads.query - settled.query} queries, ${reads.zoom - settled.zoom} zooms`)
+  check(social.promptVisible && JSON.stringify(reads) === JSON.stringify(settled), `100 steady frames inside one refresh, the prompt up, read ${reads.rect - settled.rect} boxes, ${reads.query - settled.query} queries, ${reads.zoom - settled.zoom} zooms`)
 
   const bar = piece(doc.createElement('div'))
   bar.id = 'tools'
@@ -607,6 +612,7 @@ console.log('2b. Steady frames read no layout and query nothing; a move shows on
   doc.body.append(bar)
   tell({ type: 'childList', target: doc.body, addedNodes: [bar] })
   frames(1)
+  animations = [gliding(bar)]
   onDoc.get('transitionrun')({ type: 'transitionrun', target: bar })
   const followed = [540, 520, 500].every((top) => {
     bar._rect = { ...bar._rect, top, bottom: top + 36 }
@@ -614,11 +620,58 @@ console.log('2b. Steady frames read no layout and query nothing; a move shows on
     return 696 + dy() <= top
   })
   check(followed, `a piece sliding in a transition is followed frame by frame (dy=${dy()}px)`)
+  animations = []
   onDoc.get('transitionend')({ type: 'transitionend', target: bar })
   frames(1)
   const rested = { ...reads }
   frames(20)
   check(JSON.stringify(reads) === JSON.stringify(rested), 'once it ends the frames read nothing again')
+
+  // Already under way when the prompt comes up: no event is left to hear.
+  off = true
+  frames(1)
+  off = false
+  animations = [gliding(bar)]
+  frames(2)
+  const midway = [480, 460].every((top) => {
+    bar._rect = { ...bar._rect, top, bottom: top + 36 }
+    frames(1)
+    return 696 + dy() <= top
+  })
+  check(midway, `a transition already running when the prompt appears is followed (dy=${dy()}px)`)
+  animations = [gliding(bar, { transitionProperty: undefined, effect: { target: bar, getTiming: () => ({ iterations: Infinity }) } })]
+  delete animations[0].transitionProperty
+  frames(2)
+  const pulsing = { ...reads }
+  frames(20)
+  check(JSON.stringify(reads) === JSON.stringify(pulsing), 'an endless animation on a piece does not keep it being read')
+  animations = []
+
+  // A resize and an insertion before the same frame.
+  frames(2)
+  sizes([])
+  const ask = piece(doc.createElement('div'))
+  ask.id = 'ask'
+  ask._rect = { left: 120, top: 420, right: 1160, bottom: 456, width: 1040, height: 36 }
+  doc.body.append(ask)
+  tell({ type: 'childList', target: doc.body, addedNodes: [Object.assign(ask, { nodeType: 1 })] })
+  frames(1)
+  check(696 + dy() <= 420, `a bar that arrives with a resize still to be read is seen (dy=${dy()}px)`)
+
+  // Ten seconds at 60 Hz: the backstop alone reads, at most once a period, and nothing is queried.
+  nowMs += SOCIAL_LAYOUT_MAX_AGE_MS
+  const one = { ...reads }
+  frames(1)
+  const perRead = reads.rect - one.rect
+  const long = { ...reads }
+  for (let i = 0; i < 600; i++) {
+    nowMs += 1000 / 60
+    social.observeLocal([{ at: [0, 0, -30], yaw: Math.PI, seed: 4242, name: 'Neighbor' }])
+    social.frame(nowMs)
+  }
+  const periods = 10_000 / SOCIAL_LAYOUT_MAX_AGE_MS
+  check(reads.query === long.query && reads.rect - long.rect <= periods * perRead && reads.zoom - long.zoom <= periods,
+    `600 frames at 60 Hz query nothing and read boxes at most ${periods} times (${(reads.rect - long.rect) / perRead} times)`)
 
   social.destroy()
   check(onDoc.size === 0 && onView.size === 0, 'destroy drops every page listener')
