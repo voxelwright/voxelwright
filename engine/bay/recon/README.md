@@ -1,6 +1,6 @@
 # Street reconstruction
 
-Rebuilds real buildings as 10 cm cells from open survey data and street photographs (#1867). It is being built on one Valencia Street block and nothing here feeds a city release yet.
+Rebuilds real buildings as 10 cm cells from open survey data and street photographs (#1867). The first block was on Valencia Street. Nothing here feeds a city release yet.
 
 Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<area>` (set `VW_RECON` to choose another area). They are private: never in git, on GitHub or on a public page.
 
@@ -62,7 +62,20 @@ The goal is a trained model that turns the photographs and the lidar of a buildi
 
 `learn/sheets.py` is the contract between whatever makes training data, whatever is trained and whatever builds the answer: one wall laid flat, several photographs of it in, and for each cell out what it is, how far it stands out and its own colour. It checks files and compares an answer with a known one. Read `mean found` first: two careful readers score .82 on one wall and .73 on another, and a blank wall .05 to .13. Those readers agree on only a third of the cells that stand off the wall (`relief within a cell`; .33 to .42 with a cell of slack, 14 to 18 cm apart in the middle), so labels are a poor judge of depth.
 
-`learn/real.py` cuts such sheets from photographs of labelled walls, with the cameras `unroll.py` settled. `learn/parsed_answer.py` lays what the hand-written reader says into the same cells, and `learn/rows.py` draws the photographs, the label and each answer under one another.
+`learn/real.py` cuts such sheets from photographs with or without labels, with the cameras `unroll.py` settled. `learn/parsed_answer.py` lays what the hand-written reader says into the same cells, and `learn/rows.py` draws the photographs, the label and each answer under one another.
+
+For a new block, set `VW_RECON` to its own area. Put the original panoramas in `orig/`, their metadata in `images.json` and the full survey in `lidar/wide.npz`. From this directory, with the reconstruction environment active, run the following for a front. Repeat the last two commands for each front and its non-slab masses.
+
+```sh
+python placements.py solve
+python fronts.py "$street" "$from" "$to" --survey "$tile"
+python unroll.py E01 --views 6 --across-days
+python learn/real.py cut "$out" E01-0 --unlabelled
+```
+
+`--across-days` reserves the second view for a different UTC date when available. The cut drops views that see too little of this wall. In the remaining order, `.views` lists image IDs and `.drives.json` gives each ID, sequence and capture time in milliseconds. Use `sheets.load` and `wrong(sheet, answer=False)` on the compressed inputs. Keep each street in a separate directory since front IDs repeat.
+
+The first two additional blocks yielded 76 unlabelled walls from 44 fronts. For a conservative training subset, we checked the final strips for at least 20 matched patches and a median displacement of at most one cell on the worse axis. We repeated that check across dates where there were enough matches, then excluded visible failures such as scaffolding and a projecting window flattened into the wall. That left 40 walls on 32 fronts, 22 walls with a separate cross-date check. A short strip may have too little room for patches. Agreement on a whole front can hide a large error on one window.
 
 **What limits it first: the training data, not the size of the backbone** (`learn/probe.py`, December 16, 2026). One small head over frozen DINOv2 ViT-B features (`facebook/dinov2-with-registers-base`, code and weights Apache-2.0 by its repository's README, no gate), 800 steps whatever it was trained on, scored on the 11 labelled Valencia walls. A front is never scored by a head that trained on it, except in the row that says so.
 
@@ -83,7 +96,9 @@ The same head reaches 1.0 on a wall it is trained on alone. Trained on three fro
 
 The hand-written reader never answers `sign` or `not the building`, which costs it. On wall, trim, glass, frame and door alone it averages .62 and the synthetic arm .69; the reader is better at doors.
 
-Not learned from anything so far: depth (`relief within a cell` .14 to .17, against .33 between two careful readers), flat clean colour, straight edges. The lidar cannot settle depth as it is cut here: even the labels agree with it no better than a flat wall does, because returns from trees and wires within 2.2 m are kept. It reaches 7 to 15% of the cells of most walls.
+Not learned from anything so far: depth (`relief within a cell` .14 to .17, against .33 between two careful readers), flat clean colour, straight edges. The original probe kept nearly every return within 2.2 m. On its 11 labelled walls, 54.4% of known depths were within 15 cm of lidar, versus 52.0% for a flat wall (12,652 cells with a return less than 1.5 m off the line).
+
+The new cut keeps building returns (class 6). This survey groups walls, trees and wires together in class 1, so it also keeps class 1 returns supported by a vertical surface (`fronts.sheet`). Class filtering alone gives 56.2% versus 53.6%. With vertical support the same labels score 84.4% versus 86.4% on 5,757 cells. Only 782 of those are more than 15 cm off the line. The filter favours flat surfaces and still cannot judge depth independently.
 
 `agree` forgives a line one cell off, so it does not see what a person sees first. `tidy` in `sheets.py` measures that without knowing the truth: the outline of the glass turns 1.4 times as often as plain panes need in the labels and in the hand-written reader's answers, 4.3 to 5.3 times in every trained answer; and the trained answers say `not the building` of 20 to 60 m² in the middle of these walls, the labels of 1.6.
 
@@ -152,7 +167,7 @@ Mapillary's detector outlines signs in each photograph, and outlines whose rays 
 
 **A pair of lamp banners often yields one.** Ten faces are recorded on Valencia, of 47 seen. Eight of its nine lamp banners hang beside a twin that is not in the list, and two of those twins never became candidates.
 
-`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them as one body onto the survey. It was used where the skyline start failed, at an open corner with few buildings. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
+`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them together onto the survey. The first use was at an open corner with few buildings where the skyline start failed. The solver drops cameras with fewer than three surviving tracks and fits a common scale as well as rotation and translation. A rigid fit alone misplaced the ends of a block by metres. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
 
 ## What is measured so far
 
@@ -282,7 +297,7 @@ The survey tile supplies footprints, street lines and addresses. They say which 
 - **What counts as wall.** Returns at four or more half-metre heights on one thin line in plan. A bay must also have open air in front of it, and a depth that many returns pass through is not a wall. The test removes these guards and checks that its tree is then taken for wall.
 - **What a file holds.** The `build.py` form, plus `parts` (returns, residual, confidence and `measured` or `assumed` for each face), `bays`, `arcs`, `heldout` errors, the plan `outline` and a 0.5 m `roof` grid. Masses marked `slab` close the underside and top of bays. They come last and are not walls, so skip them when unrolling photographs.
 - **What is assumed.** The ground floor has few returns, so it takes the main wall's line. Sides and back come from the footprint, unless the side faces open air and lidar saw it.
-- **How the error is measured.** The shape is fitted to a random half of the returns and measured on the other half. The shipped shape then uses all of them.
+- **How the error is measured.** The shape is fitted to a random half of the returns and measured on the other half. The shipped shape uses all of them. If only the full survey has enough returns, the front is saved with `heldout.error` and no score. A narrow peak more than a storey above the highest sustained roof is ignored so a taller neighbour cannot raise the entire strip.
 
 On the Valencia block it finds 24 fronts. Bays on 900 Valencia come out 0.90 and 0.91 m deep and the turret's radius 1.73 m. The aim was a median under 4 cm and a 90th percentile under 12 cm along 90% of the street. It is **not met**: about a third of the length has the median and just under half the 90th percentile. Window reveals and trim are real relief that one line per storey range cannot follow, and the narrow houses on the east side have too few wall returns. Known gaps: upper storeys set back from the street are not separate masses, and a front hidden by trees rests on little evidence.
 

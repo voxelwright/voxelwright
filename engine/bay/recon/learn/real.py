@@ -1,4 +1,4 @@
-"""Sheets of real walls, cut from the photographs themselves, with the answer a person gave (labels.py).
+"""Sheets of real walls, cut from the photographs themselves, optionally with the answer a person gave (labels.py).
 
 The strip, `seen` and `ray` are made as synth.py makes them, so a model cannot tell the two apart by how they were cut.
 Cameras are those unroll.py settled for the front (ROOT/unrolled/ID/unrolled.json), or those in `--settled FOLDER/ID.json`.
@@ -8,6 +8,7 @@ today's outline, corner by corner. `--as-written` leaves it: look at both over a
 
     real.py settle ID FOLDER                 # cameras settled on today's outline, when unrolled.json has an older one
     real.py cut OUT ID-MASS ... [--settled FOLDER] [--as-written] [--labels FOLDER]
+    real.py cut OUT ID-MASS ... --unlabelled  # inputs only, with the drive and time of each view
     real.py relief SHEET ...                 # how much of each sheet the survey reached
 """
 import argparse
@@ -20,10 +21,11 @@ import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+import fronts  # noqa: E402
 import labels  # noqa: E402
 import unroll  # noqa: E402
 import world  # noqa: E402
-from sheets import KINDS, PX, wrong  # noqa: E402
+from sheets import KINDS, PX, save, wrong  # noqa: E402
 
 CELL = .1
 LEAST = .05             # a view that reaches less of the wall than this is left out
@@ -54,6 +56,19 @@ def carry(label, old, new):
         else:
             s['poly'] = [[to(a), y] for a, y in s['poly']]
     return moved
+
+
+def wall_returns(wall, points, code):
+    """LAS buildings (6), plus unclassified returns (1) supported by a vertical surface.
+    This survey leaves buildings, wires and trees together in class 1. Keep neighbours
+    beyond a strip's edges so a narrow strip can borrow evidence from the next storey."""
+    lo, hi = wall.p.min(0) - IN - .5, wall.p.max(0) + OUT + .5
+    near = ((points[:, 0] > lo[0]) & (points[:, 0] < hi[0]) & (points[:, 2] > lo[1]) & (points[:, 2] < hi[1])
+            & (points[:, 1] > wall.y0 - 2) & (points[:, 1] < wall.y1 + 2))
+    q, c = points[near], code[near]
+    keep = c == 6
+    keep[c == 1] = fronts.sheet(q[c == 1])
+    return q[keep]
 
 
 def survey(wall, h, w, points):
@@ -91,13 +106,20 @@ def settle(name):
     return {'views': ids, 'disagreement': report, 'cameras': {i: {'centre': c.tolist(), 'R': R.tolist()} for i, (c, R) in zip(ids, now)}}
 
 
-def sheet(name, mass, label, meta, panos, points):
+def sheet(name, mass, label, meta, panos, lidar):
     """One wall as sheets.py wants it."""
     spec = json.loads((world.ROOT / f'fronts/{name}.json').read_text())
-    s = labels.answer(label)
-    h, w = s['kind'].shape
+    if spec['masses'][mass].get('slab'):
+        raise ValueError(f'{name}-{mass}: a slab is not a wall')
+    if label is None:
+        strip = unroll.Strip(spec, mass, 0)
+        s = {}
+        h, w = round((strip.y1 - strip.y0) / CELL), round(strip.start[-1] / CELL)
+    else:
+        s = labels.answer(label)
+        h, w = s['kind'].shape
     g = Wall(spec, mass, h, w)
-    if abs(g.start[-1] - label['length']) > .05 or abs(g.y1 - label['y'][1]) > .01:
+    if label is not None and (abs(g.start[-1] - label['length']) > .05 or abs(g.y1 - label['y'][1]) > .01):
         raise ValueError(f'{name}-{mass}: the label is for a wall {label["length"]} long under {label["y"][1]}, this one is {g.start[-1]:.3f} under {g.y1}')
     mid = np.arange(w) * PX + PX // 2
     rgb, seen, ray, ids = [], [], [], []
@@ -118,6 +140,9 @@ def sheet(name, mass, label, meta, panos, points):
         seen.append(np.repeat(on[None], h * PX, 0))
         ray.append((q / np.linalg.norm(q, axis=-1, keepdims=True)).astype(np.float16))
         ids.append(i)
+    if not ids:
+        raise ValueError(f'{name}-{mass}: no view reaches the wall')
+    points = wall_returns(g, *lidar)
     return {'rgb': np.stack(rgb), 'seen': np.stack(seen), 'ray': np.stack(ray), 'relief': survey(g, h, w, points),
             'turn': g.face[mid].astype(np.int16), **s}, ids
 
@@ -139,6 +164,7 @@ def main():
     q = sub.add_parser('cut')
     q.add_argument('out', type=pathlib.Path)
     q.add_argument('walls', nargs='+')
+    q.add_argument('--unlabelled', action='store_true')
     q.add_argument('--settled', type=pathlib.Path)
     q.add_argument('--as-written', action='store_true')
     q.add_argument('--labels', type=pathlib.Path, default=world.ROOT / 'labels')
@@ -152,8 +178,8 @@ def main():
         print(a.id, 'patches of two views lie', np.round(got['disagreement'], 3), 'm apart, before to after')
     elif a.what == 'cut':
         a.out.mkdir(parents=True, exist_ok=True)
-        points, code = world.lidar()
-        points, panos, before = points[code != 7], {}, None
+        lidar, panos, before = world.lidar(), {}, None
+        images = world.images() if a.unlabelled else None
         for q in a.walls:
             name, mass = q.split('-')
             panos = panos if name == before else {}
@@ -161,20 +187,33 @@ def main():
             old = json.loads((world.ROOT / f'unrolled/{name}/unrolled.json').read_text())
             own = a.settled / f'{name}.json' if a.settled else None
             meta = json.loads(own.read_text()) if own and own.exists() else old
-            label = json.loads((a.labels / f'{q}.json').read_text())
-            front = unroll.Strip(json.loads((world.ROOT / f'fronts/{name}.json').read_text()), int(mass), 0)
-            if not a.as_written:
-                label = carry(label, old['strips'][int(mass)]['start'], front.start)
-            s, ids = sheet(name, int(mass), label, meta, panos, points)
-            faults = wrong(s)
+            label = None
+            if not a.unlabelled:
+                label = json.loads((a.labels / f'{q}.json').read_text())
+                if not a.as_written:
+                    front = unroll.Strip(json.loads((world.ROOT / f'fronts/{name}.json').read_text()), int(mass), 0)
+                    label = carry(label, old['strips'][int(mass)]['start'], front.start)
+            s, ids = sheet(name, int(mass), label, meta, panos, lidar)
+            faults = wrong(s, answer=not a.unlabelled)
             if faults:
                 sys.exit(f'{q}: {"; ".join(faults)}')
-            np.savez_compressed(a.out / f'{q}.npz', **s)
+            if a.unlabelled:
+                drives = [{k: images[i][k] for k in ('id', 'sequence', 'captured_at')} for i in ids]
+                (a.out / f'{q}.drives.json').write_text(json.dumps(drives))
+                save(a.out / f'{q}.npz', s)
+            else:
+                np.savez_compressed(a.out / f'{q}.npz', **s)
             (a.out / f'{q}.views').write_text(' '.join(ids))
+            if a.unlabelled:
+                print(q, s['relief'].shape, len(ids), 'views, relief in {:.2f} of cells'.format(np.isfinite(s['relief']).mean()), flush=True)
+                continue
             print(q, s['kind'].shape, len(ids), 'views, relief in {:.2f} of cells, {:.2f} of known, {:.2f} of those off the wall ({} cells)'.format(*reached(s)), flush=True)
     else:
         for p in a.sheets:
             with np.load(p) as f:
+                if 'kind' not in f:
+                    print(pathlib.Path(p).stem, '{:.3f} of cells'.format(np.isfinite(f['relief']).mean()))
+                    continue
                 s = {k: f[k] for k in ('relief', 'sure', 'out', 'kind')}
             print(pathlib.Path(p).stem, '{:.3f} of cells, {:.3f} of known, {:.3f} of those off the wall ({} cells)'.format(*reached(s)))
             for k, kind in enumerate(KINDS):

@@ -1033,6 +1033,37 @@ def _planes(tree, points, p):
     return d[:, 0], n, ((p - mid) * n).sum(1), np.sqrt(val[:, 0].clip(0)), np.sqrt(val[:, 1].clip(0))
 
 
+def _supported(cam, point, n):
+    """A pose needs three rays and a point needs two views, also after dropping unsupported poses."""
+    keep = np.ones(len(cam), bool)
+    while True:
+        views = np.bincount(cam[keep], minlength=n) >= 3
+        if not views.any():
+            raise ValueError('not enough shared tracks for a camera solve')
+        if views[cam[keep]].all():
+            return keep, views
+        keep &= views[cam]
+        keep &= np.bincount(point[keep], minlength=point.max() + 1)[point] >= 2
+
+
+def _survey_start(tree, high, about):
+    """A common similarity transform for triangulated points and cameras.
+    Matches alone leave their scale free. Even a few percent moves the ends of a block by metres."""
+    from scipy.optimize import differential_evolution
+    if len(high) < 3:
+        raise ValueError('too few high points to align to the survey')
+    sample = high[np.random.default_rng(1867).choice(len(high), min(len(high), 800), replace=False)] - about
+
+    def cost(x):
+        moved = sample @ world.rotation(x[3:6]).T * x[6] + about + x[:3]
+        far = tree.query(moved, distance_upper_bound=1.2)[0]
+        return np.minimum(far, 1.2).mean()
+
+    bounds = [(-12, 12), (-2, 2), (-12, 12), (-.06, .06), (-.12, .12), (-.06, .06), (.8, 1.2)]
+    x = differential_evolution(cost, bounds, seed=1867, x0=[0] * 6 + [1], popsize=8, maxiter=65, tol=.0001, polish=False).x
+    return world.rotation(x[3:6]), x[:3], x[6]
+
+
 def solve():
     """Poses for a small area: photographs against each other first, then all of them as one body onto the survey."""
     from scipy import sparse
@@ -1098,13 +1129,20 @@ def solve():
         r[part == parts[q]] = r[part == parts[q]] @ turn.T
 
     def cut(limit, p):
-        nonlocal cam, point, ray
+        nonlocal cam, point, ray, c, r, ids, ref
         e, far = _error(c, r, p, cam, point, ray), np.linalg.norm(p[point] - c[cam], axis=1)
         bad = np.zeros(len(p), bool)
         bad[point[(e > limit) | (far > 100) | (far < 2)]] = True
         keep = ~bad[point]
         cam, ray = cam[keep], ray[keep]
-        _, point = np.unique(point[keep], return_inverse=True)
+        point = point[keep]
+        rows, views = _supported(cam, point, len(c))
+        if not views.all():
+            print(f'dropping {(~views).sum()} cameras without enough shared tracks')
+            ids = [i for i, use in zip(ids, views) if use]
+            c, r, ref = c[views], r[views], ref[views]
+            cam, point, ray = (np.cumsum(views) - 1)[cam[rows]], point[rows], ray[rows]
+        _, point = np.unique(point, return_inverse=True)
         return _triangulate(c, r, cam, point, ray, point.max() + 1)
 
     ref = c.copy()
@@ -1129,29 +1167,21 @@ def solve():
     np.maximum.at(wide, point, np.linalg.norm(d - d[first][point], axis=1))
     solid = p[(wide > .15) & (np.linalg.norm(p - c.mean(0), axis=1) < 70)]
     high = solid[solid[:, 1] > np.median(c[:, 1]) + .5]
-    best = []
     about = c.mean(0)
-    for turn in np.radians(np.arange(-5, 5.1, .5)):
-        R = world.rotation([0, turn, 0])
-        q = (high - about) @ R.T + about
-        for dx in np.arange(-8, 8.1, 1):
-            for dz in np.arange(-8, 8.1, 1):
-                far = tree.query(q[::max(1, len(q) // 600)] + [dx, 0, dz], distance_upper_bound=1.2)[0]
-                best.append((np.minimum(far, 1.2).mean(), turn, dx, dz))
-    best.sort()
-    print('survey starts', [tuple(round(float(v), 3) for v in b) for b in best[:4]])
-    _, turn, dx, dz = best[0]
-    R, t = world.rotation([0, turn, 0]), np.array([dx, 0, dz])
-    c, r, p, solid = (c - about) @ R.T + about + t, r @ R.T, (p - about) @ R.T + about + t, (solid - about) @ R.T + about + t
+    R, t, scale = _survey_start(tree, high, about)
+    print(f'survey start: scale {scale:.4f}, shift {t.round(2)} m')
+    c, p, solid = [(a - about) @ R.T * scale + about + t for a in (c, p, solid)]
+    r = r @ R.T
     for reach in [1.5, 1.2, 1, .8, .6] + [.4] * 6 + [.25] * 8 + [.15] * 10:
         far, n, off, rough, across = _planes(tree, survey, solid)
         ok = (far < reach + .4) & (abs(off) < reach) & (rough < .08) & (across > .05)
         about = solid.mean(0)
-        J = np.c_[n, np.cross(solid - about, n)][ok]
+        J = np.c_[n, np.cross(solid - about, n), ((solid - about) * n).sum(1)][ok]
         w = 1 / (1 + (off[ok] / (reach / 2)) ** 2)
-        x = -np.linalg.solve((J * w[:, None]).T @ J + 1e-6 * np.eye(6), J.T @ (w * off[ok]))
-        R = world.rotation(x[3:])
-        c, r, p, solid = [(a - about) @ R.T + about + x[:3] if a.ndim == 2 else a @ R.T for a in (c, r, p, solid)]
+        x = -np.linalg.solve((J * w[:, None]).T @ J + 1e-6 * np.eye(7), J.T @ (w * off[ok]))
+        R = world.rotation(x[3:6])
+        c, p, solid = [(a - about) @ R.T * (1 + x[6]) + about + x[:3] for a in (c, p, solid)]
+        r = r @ R.T
     print(f'on the survey: {ok.sum()} points, {100 * np.median(abs(off[ok])):.1f} cm median, {100 * np.percentile(abs(off[ok]), 90):.1f} at 90%')
     ref = c.copy()
     for reach in [.3] * 3 + [.15] * 5:

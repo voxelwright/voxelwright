@@ -27,6 +27,28 @@ def ids(listed, state='standing'):
     return {tuple(p['face']['centre']): p['id'] for p in listed if p['state'] == state}
 
 
+class Cameras(unittest.TestCase):
+    def test_unsupported(self):
+        # Camera 3 has no rays. Camera 2 loses its only two, so point 3 also goes.
+        cam = np.array([0, 1, 0, 1, 0, 1, 2, 0, 2])
+        point = np.array([0, 0, 1, 1, 2, 2, 2, 3, 3])
+        rows, views = placements._supported(cam, point, 4)
+        self.assertEqual(views.tolist(), [True, True, False, False])
+        self.assertEqual(rows.tolist(), [True] * 6 + [False] * 3)
+        with self.assertRaises(ValueError):
+            placements._supported(cam[:4], point[:4], 2)
+
+    def test_street_scale(self):
+        # Three separated clusters on a block, with the camera reconstruction 6% too large.
+        rng = np.random.default_rng(7)
+        points = rng.uniform([-10, 2, -40], [10, 18, 40], (600, 3))
+        points[:, 0] = np.sign(points[:, 0]) * 10
+        points[:200, 2] = 30
+        survey = points * .94 + [1, .2, 6]
+        turn, shift, scale = placements._survey_start(placements.cKDTree(survey), points, np.zeros(3))
+        self.assertLess(np.median(np.linalg.norm(points @ turn.T * scale + shift - survey, axis=1)), .15)
+
+
 class Matching(unittest.TestCase):
     def setUp(self):
         self.first = placements.match(STREET, [])
