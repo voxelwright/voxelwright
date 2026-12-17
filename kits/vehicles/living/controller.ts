@@ -112,7 +112,7 @@ export function living(o: LivingOptions): Living {
     carvedBodies, lampsOf, pendingSelfClips, PENDING_IMPACTS, pendingDents, arrivalsWorn,
     panes, windowsOwed, frameCount: 0, windowBrokeAt: -1, fetched,
     seatEnabled: Boolean(o.seat), inside: false, upright, head, outside: "close",
-    refreshCard: null, lastWindowAt: 0, hoped, dismountSuppressed: false,
+    refreshCard: null, lastWindowAt: 0, hoped, dismountSuppressed: false, fovLeft: 0,
     syncKeep: () => {}, tellGrip: () => {}, syncGrip: () => {}, confirmEntry: () => {},
     showCamToast: () => {}, resetDriveState: () => {}, isDamaged: () => false,
     syncRepairBtn: () => {}, showButtons: () => {}, enterThing: () => {}, reach: () => {},
@@ -797,7 +797,11 @@ export function living(o: LivingOptions): Living {
       ls.riding.strobes = false
     }
     ls.saidGo = NaN; ls.saidTurn = NaN; ls.saidRise = NaN; ls.saidBoost = -1
+    const fovWas = was && !ls.riding && ls.telemetryNow ? cam.fovAdd + ls.boostFovPunch : 0
     resetDriveState()
+    // Thrown out of a car at speed, the view comes in from its wide lens over a fifth of a second: at once, it was a cut (#1924).
+    ls.fovLeft = fovWas
+    if (fovWas) o.lens?.(fovWas, 0, 0, 0)
     // The world is told who rides what, and a body on foot is taken up or set down.
     if (was !== ls.riding || (ls.dismountSuppressed && !suppress)) {
       if (was?.ref) o.world?.ride(was.ref, false)

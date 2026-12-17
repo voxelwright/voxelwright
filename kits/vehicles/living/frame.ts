@@ -159,6 +159,10 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         }
       }
       if (!ls.riding) {
+        if (ls.fovLeft) {
+          ls.fovLeft = Math.abs(ls.fovLeft) < 0.05 ? 0 : ls.fovLeft * Math.exp(-dt / 0.12)
+          ls.o.lens?.(ls.fovLeft, 0, 0, 0)
+        }
         if (ls.o.suppressEnter?.()) {
           ls.near = null
           ls.reach(null)
