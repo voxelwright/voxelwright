@@ -97,6 +97,7 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
         p.taaPass?.releaseTargets()
         p.blit.releaseScreenTargets()
         p.farModel.releaseScreenTargets()
+        p.smoke?.releaseScreenTargets?.()
       },
       onTierChanged: (tier, spec) => {
         mountHwUiIfWanted(ctx)

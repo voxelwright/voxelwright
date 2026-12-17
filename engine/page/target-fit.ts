@@ -64,6 +64,8 @@ export interface TargetFitInput {
   readonly alloc: readonly [number, number]
   /** Size the targets are made for: the canvas at the tier's largest render scale (never less than `draw`). */
   readonly cap: readonly [number, number]
+  /** Phone backing-store ceiling. Independent of the changing render scale. */
+  readonly maxPixels?: number
   /** Milliseconds since the canvas last changed size. */
   readonly sinceResizeMs: number
 }
@@ -81,7 +83,15 @@ export interface TargetFitPlan {
 
 export function planTargetFit(o: TargetFitInput): TargetFitPlan {
   const [dw, dh] = o.draw, [aw, ah] = o.alloc
-  if (dw <= aw && dh <= ah) return { grow: null, draw: o.draw, settling: false, refit: false }
+  if (dw <= aw && dh <= ah) {
+    // The min canvas can fit *inside* a med allocation forever. Refit once
+    // after the tier settles, never in response to a governor scale step.
+    if (o.maxPixels && aw * ah > o.maxPixels * REFIT_UNION_RATIO && o.sinceResizeMs >= RESIZE_SETTLE_MS
+        && o.cap[0] * o.cap[1] < aw * ah) {
+      return { grow: o.cap, draw: o.draw, settling: false, refit: true }
+    }
+    return { grow: null, draw: o.draw, settling: false, refit: false }
+  }
   if (o.sinceResizeMs < RESIZE_SETTLE_MS) {
     const k = Math.min(aw / dw, ah / dh)
     return { grow: null, draw: [Math.max(1, Math.floor(dw * k)), Math.max(1, Math.floor(dh * k))], settling: true, refit: false }

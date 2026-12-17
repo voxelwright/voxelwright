@@ -12,6 +12,9 @@ import { GpuCascadeMips, cascadeMipSlotCount, cascadeMipWords } from './paged-ca
 import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
+// Phone min used 38.4 MiB committed on the night drive, before prediction and mip scratch.
+// Leave room for denser blocks and edits. Explicit pool requests still obey the adapter ceiling.
+export const PHONE_MIN_POOL_MIB = 64
 const tierMiB = { min: 96, med: 192, high: 384, ultra: 768 }
 
 // openGpu requests the adapter's two buffer limits. Keep the smaller device

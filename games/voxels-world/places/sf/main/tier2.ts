@@ -317,6 +317,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     const gen = gpuSvc.gpuGeneration
     bootTier2HuskStreet({
       device: dev, sceneFormat, huskModels, huskVariant, candidate, query, compat,
+      phoneMin: () => phone && graphics.activeTier === 'min',
+      warmShadows: !phone || pipelines.dynShadowsEnabled,
       stale: () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted,
       setHuskStreet, resolveHuskWarm,
       getEye: () => camera.view().eye,
