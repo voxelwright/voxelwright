@@ -106,7 +106,7 @@ def sheet(front, out):
 
 def storeys(windows, floor):
     """Window counts a storey, bottom up: windows above `floor` grouped by the height of their middle (a gap over a metre starts a new storey)."""
-    mid = sorted((sum(m['y']) / 2, m) for m in windows if sum(m['y']) / 2 > floor)
+    mid = sorted(((sum(m['y']) / 2, m) for m in windows if sum(m['y']) / 2 > floor), key=lambda t: t[0])
     rows = []
     for y, m in mid:
         if rows and y - rows[-1][-1][0] < 1.0:
