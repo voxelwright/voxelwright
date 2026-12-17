@@ -331,6 +331,10 @@ test('what an excuse is given for is all it excuses', () => {
   assert.equal(moved(step(0.4, 0, 0.92)).status, 'pass', JSON.stringify(moved(step(0.4, 0, 0.92))))
   assert.equal(moved(step(0, 0.4, 0.92)).status, 'fail')
   assert.equal(moved(step(0.56, 0, 0.9)).status, 'fail')
+  // Swinging steadily round a car at 300 degrees a second is no jerk; 5 degrees more in one frame of it is.
+  const swing = (more) => of(run(trace({ fps: 30, seconds: 10, edit: (r, i) => { const a = (i * 10 + (i >= 200 ? more : 0)) * Math.PI / 180; r.eyeX = r.drawnX + 5 * Math.cos(a); r.eyeZ = 5 * Math.sin(a) } })), 'eye-jerk')
+  assert.equal(swing(0).status, 'pass', JSON.stringify(swing(0)))
+  assert.equal(swing(5).status, 'fail')
   // A car gone from the picture and back is a flicker whatever it comes back as.
   const seen = (...values) => of(run(trace({ events: values.map((v, i) => [3000 + i * 20, -9, MOTION_BODY_LOD, v]) })), 'body-flicker').status
   assert.deepEqual([seen(0, -2, 1), seen(0, -2, 0), seen(0, -1, 1), seen(0, 1)], ['fail', 'fail', 'pass', 'pass'])

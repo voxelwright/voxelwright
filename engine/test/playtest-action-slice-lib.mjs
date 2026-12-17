@@ -223,6 +223,17 @@ function snapCheck(rows, marks, contacts) {
 /** The second difference of a place over three rows: how far (m) it is from where its last velocity put it. */
 const jerkBy = (p, a, b, dt, was, at) => ['X', 'Y', 'Z'].map((k) => at(b, k) - at(a, k) - ((at(a, k) - at(p, k)) / was) * dt)
 const jerkOf = (...args) => Math.hypot(...jerkBy(...args))
+/**
+ * The same of an eye round its car, as it swings: how far out, how high and how far round it is, each against its own last
+ * speed. A steady swing round a spinning car is no jerk, though the eye's path bends 0.7 m off a straight line in a frame.
+ */
+function swingJerk(p, a, b, dt, was) {
+  const [P, A, B] = [p, a, b].map((r) => ({ x: r.eyeX - r.drawnX, y: r.eyeY - r.drawnY, z: r.eyeZ - r.drawnZ }))
+  const [rp, ra, rb] = [P, A, B].map((v) => Math.hypot(v.x, v.z))
+  if (Math.min(rp, ra, rb) < 1) return Infinity
+  const round = (u, v) => Math.atan2(u.x * v.z - u.z * v.x, u.x * v.x + u.z * v.z), k = dt / was
+  return Math.hypot(rb - ra - (ra - rp) * k, B.y - A.y - (A.y - P.y) * k, rb * (round(A, B) - round(P, A) * k))
+}
 
 /**
  * At the wheel the eye is judged against the car it follows: the car's own jerks are `pose-snap`'s and `sim-rate`'s to
@@ -249,7 +260,7 @@ function eyeCheck(rows, marks, contacts) {
     const inWorld = jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`])
     if (inWorld <= BOUNDS.jerkM) continue
     const driving = b.carId > 0 && a.carId === b.carId && p.carId === b.carId && finite(p.drawnX, p.drawnY, p.drawnZ, a.drawnX, a.drawnY, a.drawnZ, b.drawnX, b.drawnY, b.drawnZ)
-    const off = driving ? jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`]) : inWorld
+    const off = driving ? Math.min(jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`]), swingJerk(p, a, b, dt, was)) : inWorld
     if (near(contacts, b.now, 50, EYE_CONTACT_MS) || marked(marks, b.now) || b.now - keysAt <= KEY_MS || b.now - rideAt <= EYE_CONTACT_MS) continue
     if (b.covered || a.covered) continue
     if (off <= BOUNDS.jerkM) {
@@ -267,7 +278,7 @@ function eyeCheck(rows, marks, contacts) {
       const room = Math.abs(b.room - a.room - ((a.room - p.room) / was) * dt) * reach
       const by = jerkBy(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`])
       const way = ['X', 'Y', 'Z'].map((k) => a[`eye${k}`] - a[`drawn${k}`]), far = Math.hypot(...way) || 1
-      const along = Math.abs(by.reduce((sum, v, k) => sum + (v * way[k]) / far, 0)), aside = Math.sqrt(Math.max(0, off * off - along * along))
+      const along = Math.abs(by.reduce((sum, v, k) => sum + (v * way[k]) / far, 0)), aside = Math.sqrt(Math.max(0, by.reduce((sum, v) => sum + v * v, 0) - along * along))
       // (It comes in towards a point over the roof, not the car's middle: up to 20 degrees off this way.)
       if (along <= Math.min(room + BOUNDS.jerkM, BOUNDS.roomM) + shake && aside <= BOUNDS.jerkM + shake + along * 0.36) { cleared.push(off); continue }
     }

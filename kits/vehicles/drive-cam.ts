@@ -531,7 +531,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const speedFrac = Math.min(1.25, Math.abs(fwdSpeed) / Math.max(160, top))
       // A drift begins and ends in one frame, and so does having the speed to look into a slide: the swing eases into each.
       // Taken at once, the swing went from 60 to 140 degrees a second in a frame, a third of a metre at the eye (#1924).
-      drift += ((drifting ? 1 : 0) - drift) * (1 - Math.exp(-dt * 8))
+      drift += ((drifting ? 1 : 0) - drift) * (1 - Math.exp(-dt * 5))
       let wantSlide = 0
       if (fwdSpeed > 18 && horizSpeed > 20 && mode !== 'hood' && mode !== 'bumper') {
         const velYaw = Math.atan2(vel[0], -vel[2])
@@ -566,7 +566,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Dynamic elastic pull-back under hard accel/boost, subtle lean-in on braking, hill/descent pitch tracking, and drift shoulder swing.
       const speedPull = Math.max(0, speedFrac - 0.35) * 0.52
       const targetPull = motion * clamp(longAcc * 0.0046 + speedPull + (drifting ? 0.36 : 0), -0.38, 0.92)
-      camPull += (targetPull - camPull) * Math.min(1, dt * 4.8)
+      camPull += (targetPull - camPull) * (1 - Math.exp(-dt * 4.8))
 
       // Track downhill slope, downward travel velocity, and terrain drop ahead along the camera's view direction
       // so the chase camera elevates and pitches down to keep the road ahead visible over the car's roofline.
@@ -611,7 +611,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         : clamp(Math.max(0, viewCarPitch) * 0.65, 0, 0.18)
       const hillRate = targetHill < camHill ? 7.5 : 4.5
       if (!blendReady) camHill = targetHill
-      else camHill += (targetHill - camHill) * Math.min(1, dt * hillRate)
+      else camHill += (targetHill - camHill) * (1 - Math.exp(-dt * hillRate))
       // Over the tyre smoke (#333): a slide or a J-turn lays its cloud on the road behind the car, and the chase eye rides
       // in it (in a J-turn the car drives back through it). The eye swings up its back arc as the downhill eye does,
       // pitched down so the car keeps its place in the frame, and over the cloud the car is seen through its thin top.
@@ -629,7 +629,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Lateral rear-quarter offset during hard drifts & cornering so the car's flank & turn ahead frame dramatically.
       const driftSlide = clamp(-latSpeed / 75, -1, 1)
       const wantSide = motion * (mode === 'far' ? 0.85 : 0.68) * (clamp(driftSlide * 1.15 - steer * 0.25, -1, 1) * drift + clamp(driftSlide * 0.35, -0.35, 0.35) * (1 - drift)) * (1 - lookBackBlend)
-      camSideOff += (wantSide - camSideOff) * Math.min(1, dt * (5.5 - 1.3 * drift))
+      camSideOff += (wantSide - camSideOff) * (1 - Math.exp(-dt * (5.5 - 1.3 * drift)))
 
       // ── Mode 5: Dynamic GTA Cinematic Mode (unless Look-Back X is held) ──
       if (mode === 'cinema' && lookBackBlend < 0.01) {
