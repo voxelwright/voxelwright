@@ -480,6 +480,17 @@ test('multiple concurrent installations share wrappers without double-calls and 
   assert.equal(env.doc.count(), 0)
 })
 
+test('a pipeline first use is in the crash box at once, by name (#1658)', () => {
+  const storage = createMemStorage()
+  const env = makeDeps({ storage, locks: createFakeLocks(), deferPeriodic: false, heartbeatMs: 100 })
+  const rec = createRecorder(env.deps)
+  rec.event('cold_draw', { pipelines: 'pieces, husk' })
+  const last = JSON.parse(storage.getItem(CRASH_STORAGE_KEY)).events.at(-1)
+  assert.equal(last.kind, 'cold_draw')
+  assert.equal(last.data.pipelines, 'pieces, husk')
+  rec.dispose()
+})
+
 test('device loss keeps breadcrumb unclean on pagehide; deviceRecovered restores clean-exit and tab lock lifecycle', async () => {
   const storage = createMemStorage()
   const locks = createFakeLocks()

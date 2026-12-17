@@ -3106,8 +3106,8 @@ await check('a refresh the GPU queue refuses takes no pacing slot, and is retrie
     const fence = createGpuQueueFence(new URLSearchParams(`gpuCap=${cap}`), new Set(), () => false, device, false)
     const pacer = perf.createFramePacer(fps, perf.LOCK_ROUNDING.quality)
     const pacing = { due: (at) => pacer.due(at), retry: () => { if (retry) pacer.reset() } }
-    const gaps = []
-    let gpuFree = 0, drawn = -1
+    const gaps = [], step = perf.createFixedStep(60)
+    let gpuFree = 0, drawn = -1, first = -1, steps = 0
     now = 0
     for (let refresh = 0; refresh < 600; refresh++) {
       const at = refresh * V
@@ -3121,11 +3121,15 @@ await check('a refresh the GPU queue refuses takes no pacing slot, and is retrie
       const blocked = fence.blocked()
       if (!duePacedRefresh(pacing, at, blocked) || blocked) continue
       if (drawn >= 0 && at > 1000) gaps.push(at - drawn)
+      // The fixed sim takes the whole gap since the last drawn frame, however many refreshes were refused.
+      if (drawn >= 0) steps += step.advance(at - drawn).steps
+      else first = at
       drawn = at
       fence.noteSubmitted()
       gpuFree = Math.max(gpuFree, at) + gpuMs
       jobs.at(-1).hears = gpuFree + lateMs
     }
+    assert.ok(Math.abs(steps - (drawn - first) * 60 / 1000) <= 1, `sim time kept: ${steps} steps over ${(drawn - first).toFixed(0)} ms`)
     return gaps
   }
   const mean = (a) => a.reduce((n, v) => n + v, 0) / a.length

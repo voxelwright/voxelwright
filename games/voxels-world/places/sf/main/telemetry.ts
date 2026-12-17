@@ -172,7 +172,13 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   let unsubscribeFirstUse: (() => void) | null = null
   // `cold_draw` reaches the crash box at once, so a tab that dies at a first use names it (#1658).
   const emitFirstUse = (labels: readonly string[]) => {
-    telemetry?.event('cold_draw', { pipelines: labels.slice(0, 16).join(', '), n: labels.length })
+    // The box keeps 180 characters of a string, so a frame that sets many first is told in as many events.
+    let line = ''
+    for (const label of labels) {
+      if (line && line.length + label.length > 178) { telemetry?.event('cold_draw', { pipelines: line }); line = '' }
+      line += line ? `, ${label}` : label
+    }
+    telemetry?.event('cold_draw', { pipelines: line })
   }
   const emitLate = (ev: ReturnType<typeof getLatePipelineCompiles>[number]) => {
     telemetry?.event('latePipelineCompile', {
