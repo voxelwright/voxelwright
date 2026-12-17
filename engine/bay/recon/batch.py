@@ -169,5 +169,5 @@ if __name__ == '__main__':
             if (world.ROOT / f'parsed/{f}-merged.json').exists():
                 sheet(f, rest[0])
     else:
-        with ThreadPoolExecutor(3) as pool:
+        with ThreadPoolExecutor(int(os.environ.get("VW_JOBS", 3))) as pool:
             list(pool.map({'cpu1': cpu1, 'cpu2': cpu2}[what], rest or ids()))
