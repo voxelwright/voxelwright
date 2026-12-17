@@ -99,5 +99,92 @@ class Real(unittest.TestCase):
             parsed_answer.answer(spec, 0, 30, 61)
 
 
+def facade(period=None, seed=0, h=40, w=150):
+    """A made-up wall in cells: a grid of windows `period` cells apart (None: each differently wide, so nothing repeats) on a bright wall
+    with a little texture, as the picture a view takes of it, PX pixels a cell, plus its own noise and exposure."""
+    rng = np.random.default_rng(seed)
+    wall = np.full((h * real.PX, w * real.PX), 170., np.float32)
+    x, k = 10, 0
+    while x < w - 12:
+        wide = (period - 6) if period else int(rng.integers(3, 9))
+        for y in (6, 20):
+            wall[y * real.PX:(y + 9) * real.PX, x * real.PX:(x + wide) * real.PX] = 40 + 20 * (k % 3)
+            wall[(y + 4) * real.PX:(y + 5) * real.PX, x * real.PX:(x + wide) * real.PX] = 200
+        x += period or wide + int(rng.integers(5, 12))
+        k += 1
+    return wall + rng.normal(0, 4, wall.shape).astype(np.float32)
+
+
+def views_of(wall, shifts, noise=3, seed=1):
+    """One sheet of views of a wall, each lying `shifts` cells (along, down) off the truth."""
+    rng = np.random.default_rng(seed)
+    px = real.PX
+    rgb, seen = [], []
+    for i, (a, d) in enumerate(shifts):
+        g = np.roll(np.roll(wall, d * px, 0), a * px, 1) * (.7 + .1 * i) + rng.normal(0, noise, wall.shape)
+        g = np.clip(g, 1, 255).astype(np.uint8)
+        rgb.append(np.repeat(g[..., None], 3, -1))
+        seen.append(np.ones(wall.shape, bool))
+    h, w = wall.shape[0] // px, wall.shape[1] // px
+    return {'rgb': np.stack(rgb), 'seen': np.stack(seen), 'ray': np.zeros((len(shifts), h, w, 3), np.float16) + np.float16([0, 0, 1]),
+            'relief': np.full((h, w), np.nan, np.float16), 'turn': np.zeros(w, np.int16)}
+
+
+class Slipped(unittest.TestCase):
+    def test_a_view_that_lies_off_is_found_and_mended(self):
+        s = views_of(facade(), [(0, 0)] * 5 + [(17, 0)])       # one of six 1.7 m along
+        got = real.slip(s)
+        self.assertEqual([i for i, g in enumerate(got['views']) if max(abs(g['along']), abs(g['up'])) > real.NEAR], [5])
+        self.assertAlmostEqual(got['views'][5]['along'], -17, delta=1)
+        self.assertTrue(got['views'][5]['sure'])
+        fixed, ids, notes = real.mend(s, list('abcdef'))
+        self.assertEqual(ids, list('abcdef'))
+        self.assertTrue(notes[0].endswith('moved'), notes)
+        # after the move it matches the others over the cells it still reaches
+        inner = np.s_[:, 20 * real.PX:-20 * real.PX]
+        a, b = (fixed['rgb'][i][inner].astype(float).mean(-1) / (.7 + .1 * i) for i in (0, 5))
+        self.assertLess(np.abs(a - b)[fixed['seen'][5][inner]].mean(), 12)
+
+    def test_views_that_agree_are_left_alone(self):
+        s = views_of(facade(seed=3), [(0, 0), (0, 1), (1, 0), (0, 0), (0, 0)])
+        got = real.slip(s)
+        self.assertFalse(any(max(abs(g['along']), abs(g['up'])) > real.NEAR for g in got['views']), got)
+        fixed, ids, notes = real.mend(s)
+        self.assertEqual((ids, notes), ([0, 1, 2, 3, 4], []))
+        self.assertTrue((fixed['rgb'] == s['rgb']).all())
+
+    def test_a_repeated_facade_is_not_taken_for_agreement(self):
+        # windows every 22 cells: a view one window over matches as well as the right place, so the place is a guess, and is not moved
+        s = views_of(facade(period=22), [(0, 0)] * 5 + [(22, 0)])
+        got = real.slip(s)
+        g = got['views'][5]
+        self.assertFalse(g['sure'] and abs(g['along']) <= real.NEAR, g)
+        fixed, ids, notes = real.mend(s)
+        # whatever it does with the view, it must not say the repeat was the same place and leave it unmentioned
+        self.assertTrue(max(abs(g['along']), abs(g['up'])) > real.NEAR or g['margin'] < real.RIVAL, g)
+
+    def test_two_equal_groups_are_not_decided_by_the_photographs(self):
+        s = views_of(facade(seed=5), [(0, 0)] * 3 + [(18, 0)] * 3)
+        got = real.slip(s)
+        self.assertTrue(got['undecided'])
+        fixed, ids, notes = real.mend(s)
+        self.assertEqual(ids, [0, 1, 2, 3, 4, 5])
+        self.assertTrue((fixed['rgb'] == s['rgb']).all())
+        self.assertTrue(all(n.endswith('left') for n in notes), notes)
+
+    def test_a_sheet_keeps_three_views(self):
+        s = views_of(facade(seed=7), [(0, 0)] * 2 + [(15, 7)])
+        fixed, ids, notes = real.mend(s)
+        self.assertGreaterEqual(len(ids), real.FEWEST)
+        self.assertEqual(len(fixed['rgb']), len(ids))
+
+    def test_a_reserved_photograph_is_refused(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(real.world, 'ROOT', pathlib.Path(d)):
+            (pathlib.Path(d) / 'reserved.json').write_text(json.dumps({'reserved': ['7'], 'shots': {'E01': ['8']}, 'deciding': {'E01': ['9']}}))
+            self.assertEqual(real.reserved(), {'7', '8', '9'})
+            with patch.object(real.world, 'ROOT', pathlib.Path(d)), self.assertRaises(ValueError):
+                real.sheet('X', 0, None, {'views': ['8']}, {}, None)
+
+
 if __name__ == '__main__':
     unittest.main()
