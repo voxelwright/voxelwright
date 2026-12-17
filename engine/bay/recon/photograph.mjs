@@ -343,6 +343,7 @@ function unfinished(calm) {
   put('glass', m.glassReady === false)
   put('far tiles', (far?.coming ?? 0) !== 0)
   put('shaders', (comp?.playCompilesPending ?? 0) !== 0 || m.shadeDrawn?.wanted === false)
+  put('sign pictures', (e.placements?.stats?.().waiting ?? 0) !== 0)
   put('sun tiles', sun.undrawn !== 0 || sun.spoiled !== 0 || aged !== 0)
   put('bounced light', e.gi && !e.gi.active)
   // What the light is still catching up with: draws start again when any of this changes.
@@ -1137,6 +1138,11 @@ export async function photographShots(shots, options = {}) {
           `Shot ${shot.name}: runtime errors: ${JSON.stringify({ pageErrors: session.pageErrors, httpErrors: session.httpErrors })}`,
         )
       }
+
+      // The host knows files by their ending: one it did not know (.jpg, December 17, 2026) was "not found" though it
+      // was there, and every shop sign was drawn blank.
+      const denied = [...new Set((site.asked ?? []).filter((a) => a.status === 404 && existsSync(join(distDir, a.path))).map((a) => a.path))]
+      if (denied.length) throw new Error(`Shot ${shot.name}: the host refused ${denied.length} files the build has: ${denied.slice(0, 5).join(', ')}`)
 
       const safeName = basename(String(shot.name))
       const pngPath = join(outDir, `${safeName}.png`)

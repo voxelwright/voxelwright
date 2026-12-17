@@ -35,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 ENGINE = HERE.parents[1]
 COLAB = os.environ.get('COLAB', str(Path.home() / '.local/bin/colab'))
 NEEDS = Path.home() / '.cache/vw-1867-staging/colab-draw/needs.json'
-CODE = ['bay/recon/photograph.mjs', 'bay/recon/colab_draw.mjs', 'player/serve.mjs', 'test/kit.mjs', 'test/sf-overlay.mjs', 'build/page-paths.mjs']
+CODE = ['bay/recon/photograph.mjs', 'bay/recon/colab_draw.mjs', 'player/serve.mjs', 'http-util.mjs', 'test/kit.mjs', 'test/sf-overlay.mjs', 'build/page-paths.mjs']
 PLAYWRIGHT = '1.65.0'           # what engine/package.json asks for, so Chromium is the same build as here
 SQUARE = 200.                   # metres: cameras in one square share what they need
 SESSIONS = 2                    # the most the account may have at once, over every lane
@@ -98,7 +98,7 @@ def shell(path):
     (45 MB packed) is cheaper than a round each time a page picks another passer-by. Script names change with each
     build, so they are never learned."""
     top, _, rest = path.partition('/')
-    return top in ('assets', 'bay', 'kit', 'characters') or path.startswith(('page/brands/', 'sf/eggs/', 'sf/kept/', 'sf/wheels/')) \
+    return top in ('assets', 'bay', 'kit', 'characters') or path.startswith(('page/brands/', 'sf/eggs/', 'sf/kept/', 'sf/wheels/', 'sf/names/')) \
         or (top == 'sf' and '/' not in rest) or bool(re.fullmatch(r'sf/releases/[^/]+/(manifest\.json|(names|tiles/2)/[^/]+)', path))
 
 

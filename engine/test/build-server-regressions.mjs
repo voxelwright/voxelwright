@@ -25,6 +25,8 @@ import { openStore } from '../factory/store.mjs'
 import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
 import { createStudioBridge } from '../studio/bridge.mjs'
+import { plain } from '../player/serve.mjs'
+import { MIME_TYPES } from '../http-util.mjs'
 import { serve } from './kit.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -561,6 +563,26 @@ test('serve.mjs streams /bay/*.bay tiles asynchronously and caches stripped TS',
     if (prevBayRoot === undefined) delete process.env.VILLAGE_BAY_ROOT
     else process.env.VILLAGE_BAY_ROOT = prevBayRoot
     server.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// #1867: the plain host did not know .jpg, so it answered 404 for shop sign pictures that were there and every sign was
+// photographed blank. Any picture, font or sound the page server sends, the plain host must send too.
+test('the plain host sends every kind of picture, font and sound the page server does', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-plain-host-'))
+  const kinds = Object.entries(MIME_TYPES).filter(([, type]) => /^(image|font|audio)\//.test(type))
+  for (const [end] of kinds) writeFileSync(join(dir, `a${end}`), 'x')
+  const site = await plain(dir)
+  try {
+    for (const [end, type] of kinds) {
+      const res = await fetch(`${site.url}/a${end}`)
+      assert.equal(res.status, 200, `${end} is refused`)
+      assert.equal(res.headers.get('content-type'), type)
+      await res.text()
+    }
+  } finally {
+    site.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 })

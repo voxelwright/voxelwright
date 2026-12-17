@@ -791,6 +791,8 @@ Metres and axes are those of `world.py`, heights in NAVD88. The page takes the c
 Lettering is too fine for 10 cm cells, but the wall sheets hold it at 1.25 cm a pixel in up to twelve views. `learn/signs.py` takes every area
 of 12 or more touching `sign` cells, makes the cells one flat board in the sign's own colour, and hangs the face the views agree on 1.2 cm in
 front of it. `learn/street.py` does this after painting, so a street built with the command above has its names and needs no switch.
+Until a picture has loaded, and if it never does, the board's own cells show. `photograph.mjs` takes no picture while a face in view is still
+waiting (`sign pictures`), and fails when its host refuses a file the build has.
 
 A name is architecture (`release/v1-vision.md`, "Advertising placements"), so nothing may replace it. The list is a `names.json` in the folder `names` of the
 new street, with one picture a name beside it. It is never in the list of placements:

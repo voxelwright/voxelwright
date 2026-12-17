@@ -731,6 +731,8 @@ export interface PlacementStats {
   standing: number
   /** Shop names hung on their buildings. Not in `total`, `standing` or `realm.signs`. */
   names: number
+  /** Faces in view whose picture has not come yet. */
+  waiting: number
   /** Currently resident GPU face textures of placements. */
   active: number
   /** Faces actually drawn in the most recent frame. */
@@ -820,7 +822,8 @@ function namePixels(p: NameRecord): [number, number] {
 }
 
 function styleFor(p: PlacementRecord | NameRecord, lamps: number): Style {
-  if (p.kind === 'name' && p.cut) return { ground: 'rgba(0, 0, 0, 0)', ink: '#1a1d22', glows: false, surface: 'printed' }
+  // A shop's name is painted on its own board's cells: until its picture has come, and if it never does, those show.
+  if (p.kind === 'name') return { ground: 'rgba(0, 0, 0, 0)', ink: '#1a1d22', glows: false, surface: 'printed' }
   if (p.light === 'led') {
     return { ground: '#1a1e26', ink: '#f2f5fa', glows: true, glow: 0.55, dim: 0.85, day: 1.0 }
   }
@@ -1221,6 +1224,7 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
         total: valid.length,
         standing: adverts.length,
         names: nameEntries.length,
+        waiting: entries.reduce((n, e) => n + (e.screen && !e.screen.hidden && !e.screen.showing.ready ? 1 : 0), 0),
         active: adverts.reduce((n, e) => n + (e.screen ? 1 : 0), 0),
         drawn: s.drawn,
         cap,

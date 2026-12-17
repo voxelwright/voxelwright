@@ -4,6 +4,7 @@ The parts of colab_draw.py that run without Colab. The builds and sessions here 
 import contextlib
 import io
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +27,13 @@ class Files(unittest.TestCase):
             (real / 'tiles').mkdir(parents=True), (real / 'tiles/a.bay').write_text('a'), (dist / 'sf').mkdir(parents=True)
             (dist / 'sf/tiles').symlink_to(real / 'tiles'), (dist / 'sf/index.html').symlink_to(real / 'tiles/a.bay')
             self.assertEqual(draw.listing(dist), ['sf/index.html', 'sf/tiles/a.bay'])
+
+    def test_the_code_sent_is_whole(self):
+        """Every file of ours that a sent file imports is sent too: one left out shows only once a card is held."""
+        for f in draw.CODE:
+            for said in re.findall(r"(?:from|import\()\s*'(\.[^']+)'", (draw.ENGINE / f).read_text()):
+                to = (draw.ENGINE / f).parent.joinpath(said).resolve().relative_to(draw.ENGINE.resolve()).as_posix()
+                self.assertIn(to, draw.CODE, f'{f} imports {to}')
 
     def test_first(self):
         files = ['assets/main-1.js', 'bay/kerbs.bin', 'landing/film.mp4', 'sf/index.html', 'sf/husk/saloon.bin',
