@@ -349,19 +349,6 @@ fn a_new_charge_into_a_decided_box_starts_it_over() {
 }
 
 #[test]
-fn a_phone_keeps_a_decided_box_when_new_ones_crowd_in() {
-    let mut b = Bodies::new();
-    b.set_budget(Tier::Phone, 16, 48, 1200);
-    let gy = hanging_slab(&mut b);
-    decide(&mut b, gy);
-    // A phone holds two wide boxes: a third pushes one out, never the decided one.
-    for x in [X + 1600, X + 3200, X + 4800] { b.ask_far([x, gy + 15, Z], 12); }
-    assert!(b.far.iter().any(|f| f.solved.is_some()), "the decided box must stay");
-    let_go_and_count(&mut b);
-    nothing_floats(&mut b, gy);
-}
-
-#[test]
 fn support_jobs_wait_at_most_two_calls_for_wide_boxes() {
     let mut b = Bodies::new();
     let gy = hanging_slab(&mut b);

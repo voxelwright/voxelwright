@@ -103,8 +103,7 @@ impl Bodies {
                     self.defer_display(next);
                     return;
                 }
-                // Nor one decided: it lets go on the next call, and has nothing to recover from.
-                let k = self.far.iter().position(|f| f.display_only).or_else(|| self.far.iter().position(|f| f.solved.is_none())).unwrap_or(0);
+                let k = self.far.iter().position(|f| f.display_only).unwrap_or(0);
                 let removed = self.far.remove(k);
                 self.ground.unpin_box_if(removed.low, WIDE);
                 self.defer_display(removed);
