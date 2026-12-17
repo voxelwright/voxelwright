@@ -35,6 +35,12 @@ class Solid(unittest.TestCase):
                 # Material as well as tint matters. Only the reader's
                 # foliage code for hardware needs translating.
                 self.assertEqual(made[at], k if k & 15 != 13 else (k & ~15) | 12)
+        # The unframed cells remain the reference. Supports are requests
+        # for the baker to check for visibility before accepting.
+        self.assertEqual(made[32, 16, -3], 0)
+        for x, y, z, k in data['supports']:
+            self.assertFalse(made.get((x,y,z),0))
+            made[x,y,z] = k
         self.assertEqual(made[32, 16, -3] & 15, 9)  # behind the mullion
         self.assertEqual(made[20, 29, -3] & 15, 9)  # lintel
         self.assertEqual(made[75, 24, -3] & 15, 9)
