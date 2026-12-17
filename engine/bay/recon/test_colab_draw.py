@@ -97,13 +97,14 @@ class Rounds(unittest.TestCase):
 class Sessions(unittest.TestCase):
     """A stand-in for the command line: `says` answers each `colab sessions` in turn, the last one for good."""
     def machine(self, *says, hang=False):
-        m, self.calls = draw.Machine('mine', 'c.json', '.'), []
+        m, self.calls, self.limits = draw.Machine('mine', 'c.json', '.'), [], {}
         says = list(says)
 
-        def colab(*args, **_):
+        def colab(*args, timeout=60, **_):
             self.calls.append(args[0])
+            self.limits[args[0]] = timeout
             if args[0] == 'new' and hang:
-                raise subprocess.TimeoutExpired('colab', 170)
+                raise subprocess.TimeoutExpired('colab', timeout)
             return (says.pop(0) if len(says) > 1 else says[0]) if args[0] == 'sessions' else 'Allocation refused'
         m.colab = colab
         return m
@@ -116,6 +117,8 @@ class Sessions(unittest.TestCase):
         m = self.machine(OTHER, OTHER, OTHER + MINE)
         self.assertEqual(self.start(m), 'L4')
         self.assertTrue(m.mine)
+        # The command line's own four tries and the waits between them must end before it is cut off.
+        self.assertGreater(self.limits['new'], 4 * 120 + 10 + 20 + 40)
 
     def test_refused(self):
         m = self.machine(OTHER, hang=True)

@@ -41,6 +41,9 @@ SQUARE = 200.                   # metres: cameras in one square share what they 
 SESSIONS = 2                    # the most the account may have at once, over every lane
 ROOT = '/content/vw'
 ROUNDS = 12
+# `colab new` asks a busy server four times: 30 s each when busy, 120 at most, with 10, 20 and 40 s between. Cut off sooner, its last
+# request can still be granted, to nobody: on December 17, 2026 a limit of 170 s left an L4 running under no name.
+NEW_LIMIT = 570
 SHOT_LIMIT = 300                # seconds for one picture, its page's start included
 PART = 150_000_000             # bytes of one upload: 245 MB went through, 525 MB never did
 
@@ -155,9 +158,9 @@ class Machine:
             raise RuntimeError(f'{len(before)} sessions are running already, {SESSIONS} is the most')
         for gpu in gpus:
             try:
-                said = self.colab('new', '-s', self.name, '--gpu', gpu, timeout=170, check=False)
+                said = self.colab('new', '-s', self.name, '--gpu', gpu, timeout=NEW_LIMIT, check=False)
             except subprocess.TimeoutExpired:
-                said = 'no answer in 170 s'
+                said = f'no answer in {NEW_LIMIT} s'
             now = self.listed()
             self.mine = any(i == self.name for i in now.values())
             if self.mine:
