@@ -477,6 +477,7 @@ function wiringDeps() {
   async function realPuffs() {
     let drawn = new Float32Array(0)
     const queue = {
+      writeTexture() {},
       writeBuffer(buffer, _at, data, from = 0, count) {
         if (buffer.label === 'puff instances') drawn = data.slice(from, from + count)
       },

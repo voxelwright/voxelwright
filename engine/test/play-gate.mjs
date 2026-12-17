@@ -51,7 +51,7 @@ import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
-import { evenShares, judgeHuskLoad, judgePlay, sayHuskLoad, sayVerdict } from './play-verdict.mjs'
+import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, provesNothing, sayHuskLoad, sayVerdict, voided } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { bootFailure, censusScript, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
 
@@ -65,19 +65,6 @@ export const PROFILES = {
 const TIERS = ['min', 'med', 'high', 'ultra']
 /** The laps of the page's thread kept for every frame (`engine.laps`), in this order. */
 const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
-
-/**
- * Builds the SF launch URL for play-gate. Always sets `intro=0` so chase, standing, and destruction runs
- * enter gameplay directly rather than hanging in Act 0 intro, unless the caller explicitly sets `intro=` in `query`.
- */
-export function buildPlayGateUrl(baseUrl, { stand = false, hour = '21.5', query = '' } = {}) {
-  const address = new URL(baseUrl)
-  if (stand) address.searchParams.set('hour', hour)
-  address.searchParams.set('intro', '0')
-  // `--query "fardetail=1.5&farthest=3000"`: the page's own switches, to try one against the same chase.
-  for (const [key, value] of new URLSearchParams(query)) address.searchParams.set(key, value)
-  return address
-}
 
 /** `--shots`: the page's picture every `--shot-every` seconds from now until `stop()`, one at a time, named by when it was asked for. */
 function shoot(page, shotsDir, everySec) {
@@ -457,12 +444,14 @@ async function main() {
         G.gaps.push(gap); G.gapAt.push(now)
         const laps = e.laps ?? {}
         for (const k in laps) { const v = laps[k]; if (typeof v === 'number' && v > (G.lapMost[k] ?? 0)) G.lapMost[k] = v }
-        const gpuMs = typeof e.gpuMs === 'number' ? e.gpuMs : 0
+        // (The whole frame's GPU time where the page clocks every pass: `gpuMs` is the march alone, and said 27 ms while the
+        // smoke of a blast took the frame to 126, #1878.)
+        const gpuMs = Math.max(typeof e.gpuMs === 'number' ? e.gpuMs : 0, typeof e.totalGpuMs === 'number' ? e.totalGpuMs : 0)
         if (gpuMs > 0) { G.gpuSum += gpuMs; G.gpuN++ }
-        if (gap > 150 && G.stalls.length < 40) G.stalls.push({ gapMs: gap, atS: Math.round((now - G.openedAt) / 100) / 10, gpuMs, scale: e.scale, laps: { ...laps } })
+        if (gap > 150 && G.stalls.length < 40) G.stalls.push({ passes: e.gpuPassMs ?? null, gapMs: gap, atS: Math.round((now - G.openedAt) / 100) / 10, gpuMs, scale: e.scale, laps: { ...laps } })
         if (now - G.lastSample >= 1000) {
           const g = e.governor
-          G.samples.push({ at: now, gpuMs: G.gpuN ? G.gpuSum / G.gpuN : 0, scale: e.scale, governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, whole: g.whole ?? null, paceMs: g.paceMs ?? 0, lockMs: g.lockMs ?? 0, lockChanges: g.lockChanges ?? null, visits: g.visits ?? null, changes: g.changes ?? null, grow: g.grow ?? null, lateShare: g.lateShare, costMs: g.cost?.p50 ?? null, costSlowMs: g.cost?.p95 ?? null } : null, frames: G.gaps.length, laps: G.lapMost, kmh: Math.abs(e.alive?.telemetry?.kmh ?? 0) })
+          G.samples.push({ at: now, passes: e.gpuPassMs ?? null, smoke: e.smoke?.cover ?? null, gpuMs: G.gpuN ? G.gpuSum / G.gpuN : 0, scale: e.scale, governor: g ? { role: g.role, scale: g.scale, floor: g.floor, shed: g.shed, whole: g.whole ?? null, paceMs: g.paceMs ?? 0, lockMs: g.lockMs ?? 0, lockChanges: g.lockChanges ?? null, visits: g.visits ?? null, changes: g.changes ?? null, grow: g.grow ?? null, lateShare: g.lateShare, costMs: g.cost?.p50 ?? null, costSlowMs: g.cost?.p95 ?? null } : null, frames: G.gaps.length, laps: G.lapMost, kmh: Math.abs(e.alive?.telemetry?.kmh ?? 0) })
           G.lapMost = {}; G.gpuSum = 0; G.gpuN = 0; G.lastSample = now
         }
       }
@@ -476,6 +465,20 @@ async function main() {
   const page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 200)); console.log(`  page error: ${e.message.slice(0, 200)}`) })
+
+  // `--off a,b` holds those parts of the frame out (`engine.off`) from before the window opens; `--off-toggle <ms>` holds
+  // and lets them go in turn, each for that long, so one run has frames of both kinds in the same stretch (test/metal-trace.mjs
+  // `--split` tells them apart in its trace).
+  async function holdParts(scene) {
+    if (!holdOff.length) return
+    const toggleMs = Number(arg('off-toggle', '0'))
+    await page.evaluate(([names, every]) => {
+      const off = globalThis.engine.off, set = (on) => { for (const name of names) on ? off.add(name) : off.delete(name) }
+      set(true)
+      if (every > 0) { let on = true; setInterval(() => set(on = !on), every) }
+    }, [holdOff, toggleMs])
+    console.log(`held off for the whole ${scene}${toggleMs ? `, in turns of ${toggleMs} ms` : ''}: ${holdOff.join(', ')}`)
+  }
 
   let code = 1, shooting
   async function measure() {
@@ -514,15 +517,7 @@ async function main() {
       return Math.round(took * 10) / 10
     })
     console.log(`the driver's first look at the roads took ${warmMs} ms (before the window)`)
-    // `--off-toggle <ms>`: the `--off` names held and let go in turn, each for that long, so one run has frames of
-    // both kinds in the same stretch of the chase (test/metal-trace.mjs `--split` tells them apart in its trace).
-    const toggleMs = Number(arg('off-toggle', '0'))
-    if (holdOff.length) await page.evaluate(([names, every]) => {
-      const off = globalThis.engine.off, set = (on) => { for (const name of names) on ? off.add(name) : off.delete(name) }
-      set(true)
-      if (every > 0) { let on = true; setInterval(() => set(on = !on), every) }
-    }, [holdOff, toggleMs])
-    if (holdOff.length) console.log(`held off for the whole chase${toggleMs ? `, in turns of ${toggleMs} ms` : ''}: ${holdOff.join(', ')}`)
+    await holdParts('chase')
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
@@ -553,6 +548,7 @@ async function main() {
       }, crowd)
       console.log(`a crowd of ${crowd} skinned people stood in front of the eye: ${drawn} drawn before the window`)
     }
+    await holdParts(destruction ? 'destruction' : 'stand')
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     await page.evaluate(() => { const G = globalThis.__play, g = globalThis.engine.graphics; G.tierAtOpen = { preset: g?.preset ?? null, downshifts: g?.autoDetect?.settler?.downshifts ?? 0 }; G.openedAt = G.lastSample = performance.now(); G.on = true; globalThis.engine.huskGo?.() })
@@ -585,7 +581,7 @@ async function main() {
     return {
       gpuPassMs: e.gpuPassMs ?? null,
       recorderStalls: (e.recorder?.anomalies ?? []).filter(a => a.kind === 'frame_stall' && Date.parse(a.at) >= performance.timeOrigin + G.openedAt).map(a => a.detail),
-      windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
+      windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
     }
   })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
@@ -629,7 +625,15 @@ async function main() {
     stalls50: got.gaps.filter((g) => g > 50).length,
   }
   const pace = paceOf(got, judgedTargetFps)
-  const verdict = judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines })
+  const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
+  // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
+  // part of the stutter it reports.
+  // Half a frame: the verdict's smallest fault is a slow frame of two frame times, so a frame that was on time needs a
+  // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
+  // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
+  const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
+  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended, driverMs: chase?.driverWorstMs, driverMostMs: DRIVER_TICK_MS })
+  const verdict = voided(judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines }), proves)
   // The mesh car's load (#961, `?huskCar=<name>&huskHold=1`): every car of the model a mesh once loaded, and no frame of
   // the load longer than the run's own slow frames by more than a few ms.
   const huskLoad = got.husk ? judgeHuskLoad({ gaps: got.gaps, gapAt: got.gapAt, calls: got.slowCalls, budgetMs: 1000 / judgedTargetFps, ...got.husk }) : null
@@ -661,7 +665,11 @@ async function main() {
   if (windowPressure) console.log(`  the machine's memory in the window: ${sayPressure(windowPressure)}`)
   // Each stall with when in the window it fell and what the page's own laps say of that frame: a stall its laps do
   // not account for was not the page's script (the browser, the GPU, or frames the page chose not to draw).
-  for (const st of got.stalls) console.log(`  a ${r1(st.gapMs)} ms stall ${st.atS} s into the window, its laps ${Object.entries(st.laps ?? {}).filter(([, v]) => v >= 1).map(([k, v]) => `${k} ${r1(v)}`).join(', ') || 'all under 1 ms'}${st.memory ? `; in it the machine had ${sayPressure(st.memory)}` : ''}`)
+  // And what the GPU drew then, pass by pass: the passes that took 2 ms or more, the longest first.
+  const sayPasses = (p) => p ? Object.entries(p).filter(([k, v]) => typeof v === 'number' && v >= 2 && !/^(totalGpuMs|marchMs|spanMs|marchSpan|stampedPasses|queueWaitMs|gpuInFlight)$/.test(k)).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${r1(v)}`).join(', ') : ''
+  const dearest = got.samples.reduce((worst, x) => (x.passes && x.gpuMs > (worst?.gpuMs ?? 0) ? x : worst), null)
+  if (dearest?.passes) console.log(`  the GPU's dearest second: ${r1(dearest.gpuMs)} ms a frame, ending ${r1((dearest.at - got.openedPageMs) / 1000)} s into the window; its passes as it ended (${r1(dearest.passes.totalGpuMs)} ms in all): ${sayPasses(dearest.passes)}`)
+  for (const st of got.stalls) console.log(`  a ${r1(st.gapMs)} ms stall ${st.atS} s into the window, its GPU passes ${sayPasses(st.passes) || 'not timed'}, its laps ${Object.entries(st.laps ?? {}).filter(([, v]) => v >= 1).map(([k, v]) => `${k} ${r1(v)}`).join(', ') || 'all under 1 ms'}${st.memory ? `; in it the machine had ${sayPressure(st.memory)}` : ''}`)
   for (const st of got.recorderStalls) {
     console.log(`  recorder: ${st.gapMs} ms gap, ${st.outsideFrameMs ?? 'n/a'} ms outside frame, ${st.culprit ?? 'unknown'}, queue wait ${st.queueWaitMs ?? 'n/a'} ms, depth ${st.gpuInFlight ?? 'n/a'}`)
   }
@@ -707,7 +715,6 @@ async function main() {
   // Skinned people as the window ended (#1066): how many were drawn, how many cast their bodies into the sun's map.
   if (got.characters) console.log(`  skinned people at the end of the window: ${got.characters.drawn} drawn (${got.characters.triangles} triangles), ${got.characters.shadowCasters ?? '?'} casting their bodies into the dynamic sun shadows (${got.characters.dynamicShadows ? 'on' : 'off'}${got.characters.dynamicShadowsMs ? `, that pass ${got.characters.dynamicShadowsMs.toFixed(2)} ms on the GPU's clock` : ''})`)
   if (got.told) console.log(`  the recorder's own summary of the whole session: median ${got.told.fpsP50} fps, slow frames ${got.told.fpsP95} fps, ${got.told.stalls} stalls, worst ${got.told.worstGapMs} ms, anomalies ${JSON.stringify(got.told.anomaliesByKind ?? {})}`)
-  const contended = [...new Set([...peersAtStart, ...peersAtEnd])]
   const census = has('census') ? summarizeCensus(await page.evaluate(() => globalThis.__census ?? null), got.gaps.length) : null
   if (census) console.log(sayCensus(census))
   let attribution = null
@@ -776,26 +783,14 @@ async function main() {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
   // through the governor in Node (`--replay <file>`), so a machine's play is tried against a change without its GPU.
   if (json && feed) writeFileSync(resolve(json).replace(/\.json$/, '') + '.feed.json', JSON.stringify({ site: out.site, profile: profileName, prefs, device, range: got.governor?.range ?? null, fields: feed.fields, rows: feed.rows, gaps: got.gaps.map((g) => Math.round(g * 100) / 100) }))
-  // The chase's driver steers from the page's own thread (scenarios.mjs): if it ever held that thread, the check was
-  // part of the stutter it reports.
-  // Half a frame: the verdict's smallest fault is a slow frame of two frame times, so a frame that was on time needs a
-  // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
-  // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
-  const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
-  if (shotsDir) {
-    console.error(`\nVOID: pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.`)
-    code = 2
-  } else if (contended.length) {
-    console.error(`\nVOID: other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`)
-    code = 2
-  } else if (chase && chase.driverWorstMs > DRIVER_TICK_MS) {
-    console.error(`\nVOID: the check's own driver held the page's thread for ${chase.driverWorstMs} ms in one tick (over ${DRIVER_TICK_MS} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`)
+  if (verdict.void) {
+    console.error(`\nVOID: ${verdict.void}`)
     code = 2
   } else if (got.gpuErrors?.length) {
     console.error(`\nFAILED: nothing was judged\n  the GPU refused the page's commands ${got.gpuErrors.length} time(s), so its frames are not the game's: ${got.gpuErrors[0]}`)

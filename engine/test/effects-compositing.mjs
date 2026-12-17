@@ -8,6 +8,9 @@
 //   5. Crumbs bounce off the depth of the picture when the picture uses only part of the depth texture (dynamic
 //      resolution): a wall at the middle of the picture stops sparks thrown at it.
 //   6. Sparks are linear HDR bright enough to bloom (over 2.35, the day threshold), not clamped to 1.
+//   7. Smoke drawn small (#1878), in a picture a quarter does not divide: as thick at the right and bottom edges as
+//      beside them, not over posts and slanting rails in front of it that are thinner than one of its pixels, whole in
+//      a gap as thin between near things, and as reactive for TAA where billows glow as they are at full size.
 //
 //   node engine/test/effects-compositing.mjs            (frames: COMPOSITING_FRAMES=before|after writes
 //                                                         engine/test/out/compositing/<scene>-<tag>.png)
@@ -31,6 +34,7 @@ try {
     const { createBillows } = await import('/page/billows.ts')
     const { crumbs } = await import('/page/crumbs.ts')
     const { tracks } = await import('/page/tracks.ts')
+    const { puffs } = await import('/page/puffs.ts')
     const gpu = await openGpu()
     const { device } = gpu
     const FORMAT = 'rgba16float'
@@ -363,10 +367,95 @@ const FAR_Z = ${FAR.toFixed(1)};
       return { peak }
     })()
 
-    return { billowNoise, tongueNoise, order, settled, skid, bounce, spark, frames }
+    // ── 7. Smoke drawn small ──
+    const thick = await (async () => {
+      const size = [741, 417], w = size[0], h = size[1], to = target(size, [924, 520])
+      const view = look([0, 30, 0], [0, 30, -100])
+      const p = await puffs(device, FORMAT)
+      p.billowsEnabled = false
+      for (const x of [-70, 0, 70]) p.dust([x, 30, -150], 100, 60, [0.2, 0.2, 0.2])
+      for (let i = 0; i < 30; i++) p.step(1 / 30)
+      const wall = [[[-900, -900, -400], [900, -900, -400], [900, 900, -400], [-900, 900, -400]], [1, 1, 1]]
+      const posts = Array.from({ length: 11 }, (_, i) => { const x = (i - 5) * 1.71; return [[[x, -40, -20], [x + 0.11, -40, -20], [x + 0.11, 100, -20], [x, 100, -20]], [0, 1, 0]] })
+      const shot = async (smoke, near = posts) => {
+        const enc = device.createCommandEncoder()
+        backdrop(enc, to, view, [wall, ...near])
+        if (smoke) p.draw(enc, to, view)
+        device.queue.submit([enc.finish()])
+        return readColor(to)
+      }
+      const clear = await shot(false), px = await shot(true)
+      if (wantFrames) frames['smoke-small'] = await png(px, size)
+      let edge = 0, inner = 0, foot = 0, above = 0, post = 0, kept = 0
+      for (let y = 0; y < h; y++) { edge += lum(px, y * w + w - 1) / h; inner += lum(px, y * w + w - 4) / h }
+      for (let x = 0; x < w; x++) { foot += lum(px, (h - 1) * w + x) / w; above += lum(px, (h - 4) * w + x) / w }
+      for (let i = 0; i < w * h; i++) if (clear[i * 4 + 1] > 0.9 && clear[i * 4] < 0.1) { post++; if (px[i * 4 + 1] > 0.6) kept++ }
+      // Rails one pixel wide, up to the right and down to it, each at every place it can have on the small picture's grid
+      // (two blocks are 8 px); and gaps as wide between near sheets that slant the same ways.
+      const pxAt = 2 * 20 * view.tanHalf / h, rails = []
+      for (const way of [1, -1]) for (let k = 0; k < 8; k++) {
+        const slant = (from, wide) => { const x = from * pxAt, d = wide * pxAt, L = 260 * pxAt; return [[x - L, 30 - way * L, -20], [x - L + d, 30 - way * L, -20], [x + L + d, 30 + way * L, -20], [x + L, 30 + way * L, -20]] }
+        const at = (k - 4) * 41 - 0.5 // (Its edges between the middles of pixels.)
+        const rail = [slant(at, 1), [0, 1, 0]], sheets = [[slant(at - 40, 40), [0, 1, 0]], [slant(at + 1, 40), [0, 1, 0]]]
+        const bare = await shot(false, [rail]), railed = await shot(true, [rail])
+        const open = await shot(false, sheets), gapped = await shot(true, sheets)
+        let railPx = 0, railKept = 0, gapPx = 0, gapSmoked = 0
+        for (let y = 20; y < h - 20; y++) for (let x = 20; x < w - 20; x++) {
+          const i = y * w + x, green = (px, j) => px[j * 4 + 1] > 0.9 && px[j * 4] < 0.1
+          if (green(bare, i)) { railPx++; if (railed[i * 4 + 1] > 0.6) railKept++ }
+          // (White with green a few pixels to either side of it: in the gap.)
+          if (open[i * 4] > 0.9 && green(open, i - 5) && green(open, i + 5)) { gapPx++; if (lum(gapped, i) < 0.75) gapSmoked++ }
+        }
+        rails.push({ way, k, railPx, gapPx, rail: railKept / railPx, gap: gapSmoked / gapPx })
+      }
+      return { ...p.cover, edge, inner, foot, above, post, kept, rails }
+    })()
+
+    const glow = await (async () => {
+      const size = [740, 416], to = target(size), view = look([0, 30, 0], [0, 30, -100])
+      const p = await puffs(device, FORMAT)
+      p.billows.spawnBlast([0, 10, -70], 14)
+      const tex = (format) => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      const velocity = tex('rg16float').createView(), mask = tex('r8unorm'), reactive = mask.createView()
+      const temporal = { writeVelocity: true, ndcJitter: [0, 0], prevView: view, prevAspect: size[0] / size[1] }
+      const read = async (draw) => {
+        const bpr = Math.ceil(size[0] / 256) * 256, buf = realCreate({ size: bpr * size[1], usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        const enc = device.createCommandEncoder()
+        backdrop(enc, to, view, [])
+        draw(enc)
+        enc.copyTextureToBuffer({ texture: mask }, { buffer: buf, bytesPerRow: bpr }, size)
+        device.queue.submit([enc.finish()])
+        await buf.mapAsync(GPUMapMode.READ)
+        const all = new Uint8Array(buf.getMappedRange().slice(0))
+        buf.destroy()
+        return { all, bpr }
+      }
+      const seen = []
+      for (let f = 1; f <= 90; f++) {
+        p.step(1 / 30)
+        if (f % 15) continue
+        const small = await read((enc) => p.draw(enc, to, view, velocity, temporal, reactive, true))
+        const full = await read((enc) => p.billows.draw(enc, to, view, undefined, 1, velocity, temporal, reactive, true))
+        // By patches of 8 px, so that a glowing crack drawn a little wider or thinner is not told as a fault: where full
+        // size says anything, how often small says less (what glows would trail), and how often more.
+        let on = 0, less = 0, more = 0, sum = 0
+        for (let y = 0; y + 8 <= size[1]; y += 8) for (let x = 0; x + 8 <= size[0]; x += 8) {
+          let a = 0, b = 0
+          for (let k = 0; k < 64; k++) { const i = (y + (k >> 3)) * full.bpr + x + (k & 7); a += full.all[i] / 16320; b += small.all[i] / 16320 }
+          if (a < 0.05) continue
+          on++; sum += b - a
+          if (b < a - 0.05) less++
+          if (b > a + 0.05) more++
+        }
+        seen.push({ at: f / 30, step: p.cover.step, on, less: less / on, more: more / on, mean: sum / on })
+      }
+      return seen
+    })()
+
+    return { billowNoise, tongueNoise, order, settled, skid, bounce, spark, thick, glow, frames }
   }, !!tag)
 
-  const { billowNoise: bn, tongueNoise: tn, order, settled, skid, bounce, spark } = r
+  const { billowNoise: bn, tongueNoise: tn, order, settled, skid, bounce, spark, thick, glow } = r
   check(bn.covered > 2000 && bn.across <= 2 * bn.along + 0.002,
     `billow noise holds across the anchor line (mean |Δlum| across x=192 ${bn.across.toFixed(4)}, beside it ${bn.along.toFixed(4)}, over ${bn.covered} px)`)
   check(tn.covered > 300 && tn.across <= 2 * tn.along + 0.002,
@@ -381,6 +470,21 @@ const FAR_Z = ${FAR.toFixed(1)};
     `sparks bounce off the depth of the active picture (${bounce.through} of ${bounce.live} went through the wall, ${bounce.back} came back)`)
   check(spark.peak > 2.35 && spark.peak < 12,
     `sparks are HDR enough to bloom (peak ${spark.peak.toFixed(2)}, day threshold 2.35)`)
+  check(thick.step === 4 && thick.inner < 0.6 && Math.abs(thick.edge - thick.inner) < 0.03 && Math.abs(thick.foot - thick.above) < 0.03,
+    `smoke ${thick.layers.toFixed(0)} deep, drawn at 1/${thick.step}, is as thick at the edge of the picture as beside it (right ${thick.edge.toFixed(3)} against ${thick.inner.toFixed(3)}, bottom ${thick.foot.toFixed(3)} against ${thick.above.toFixed(3)}; 1 is none)`)
+  check(thick.post > 1000 && thick.kept / thick.post > 0.9,
+    `and does not cover posts 2 px wide in front of it (${thick.kept} of ${thick.post} px still theirs)`)
+  const worst = (what) => thick.rails.reduce((a, b) => (b[what] < a[what] ? b : a))
+  const rail = worst('rail'), gap = worst('gap')
+  check(thick.rails.every((x) => x.railPx > 300) && rail.rail > 0.9,
+    `nor slanting rails 1 px wide, wherever they lie on its grid (the worst of ${thick.rails.length}, way ${rail.way} place ${rail.k}: ${(rail.rail * 100).toFixed(0)}% of ${rail.railPx} px still its own)`)
+  check(thick.rails.every((x) => x.gapPx > 100) && gap.gap > 0.9,
+    `and shows in gaps 1 px wide between near things (the worst, way ${gap.way} place ${gap.k}: ${(gap.gap * 100).toFixed(0)}% of ${gap.gapPx} px)`)
+  const pc = (v) => `${(v * 100).toFixed(1)}%`
+  const glowing = glow.filter((x) => x.step > 1 && x.on > 100)
+  // (A tenth of the patches may differ: the cracks and edges a half-size picture draws coarser. On the mean it is the same.)
+  check(glowing.length >= 3 && glowing.every((x) => x.less < 0.1 && x.more < 0.1 && Math.abs(x.mean) < 0.02),
+    `billows drawn small are as reactive as at full size (${glow.map((x) => `${x.at} s 1/${x.step}: ${pc(x.less)} of ${x.on} patches under, ${pc(x.more)} over, ${x.mean.toFixed(3)} on the mean`).join('; ')})`)
 
   if (tag) {
     mkdirSync(outDir, { recursive: true })
