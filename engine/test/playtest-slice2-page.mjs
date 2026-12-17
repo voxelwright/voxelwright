@@ -14,6 +14,12 @@ export function inPage({ route, shop }) {
   // The drive is over when it stops this near the shop along the street (m); left further than `SET_DOWN_OVER_M` from
   // its door, the player is set down near it.
   const DRIVE_NEAR_M = 30, SET_DOWN_OVER_M = 45
+  // The fastest the runner turns the camera (rad/s) and picks a turn up or lets it off (rad/s²). The eye orbits 4.6 m
+  // behind the feet on a desk (person.ts `BEHIND`), so an eased turn's bounds keep it under the analyzer's 8 cm jerk on
+  // frames of up to 83 ms (a live run's 99th percentile). A walk turns faster, to step round things and get through a
+  // door: its bounds hold to 50 ms. Both stay far under the 45 degrees a frame that drops the picture's history
+  // (frame-loop.ts `MOTION_CUT.turn`).
+  const EASE_MAX = 1.5, EASE_ACCEL = 2.4, TURN_MAX = 2, TURN_ACCEL = 5
   const e = () => globalThis.engine
   const mark = (name, ms, cut = false) => slice.marks.push({ name, from: performance.now() - 20, to: performance.now() + ms, cut })
   const hold = (key, on) => e().input.hold(key, on)
@@ -37,22 +43,49 @@ export function inPage({ route, shop }) {
   /** The way the camera turns to face from one point (cells) to another. */
   const bearing = (fx, fz, tx, tz) => Math.atan2(tx - fx, -(tz - fz))
   const yawTo = (x, z) => bearing(e().pose.x * 10, e().pose.z * 10, x, z)
-  /** Turns the camera as a hand would: eased, never in one frame. */
-  const easeTo = async (yaw, pitch, ms) => {
-    const from = e().pose.yaw, was = e().pose.pitch, turnBy = wrap(yaw - from), began = performance.now()
-    await new Promise((done) => {
-      // (By the frame's own time, not the time the callback got to run: each frame turns by what it lasted.)
-      const step = (now) => {
-        const k = Math.max(0, Math.min(1, (now - began) / ms)), s = k * k * (3 - 2 * k)
-        e().pose.yaw = from + turnBy * s
-        e().pose.pitch = was + (pitch - was) * s
-        if (k < 1) requestAnimationFrame(step)
-        else done()
-      }
-      requestAnimationFrame(step)
+  // The camera is turned before the engine draws each frame, by that frame's own time: `engine.watch` is called with
+  // the time since the last frame before the frame moves the player and draws (frame-loop.ts), as a pointer's move
+  // comes. A `requestAnimationFrame` callback of the runner's own runs after the draw, so its turn showed a frame late,
+  // sized by the frame before.
+
+  /** Calls `turn(ms)` before every frame the engine draws, with the time since the last, until the returned `off()`.
+   *  A paused or covered page calls its watchers too and draws nothing: a turn made then would show as one jump. (A
+   *  phone re-fitting its targets takes a counted frame back after its watchers, so the next goes unturned there.) */
+  const beforeDrawn = (turn) => {
+    let drawn = e().drawnFrames()
+    return e().watch((gap) => {
+      const n = e().drawnFrames()
+      if (n === drawn) return
+      drawn = n
+      turn(Math.min(100, gap))
     })
   }
-  const aim = async (yaw, pitch, ms = 700) => { mark('aim', ms + 200); await easeTo(yaw, pitch, ms) }
+
+  /** How long (ms) a turn of `by` radians takes: at least `ms`, and longer for one that would pass the turn's bounds
+   *  (a smoothstep peaks at 1.5 times its mean speed, and at 6 by/T² of acceleration). */
+  const turnLasts = (by, ms) => Math.max(ms, (1500 * Math.abs(by)) / EASE_MAX, 1000 * Math.sqrt((6 * Math.abs(by)) / EASE_ACCEL))
+  /** Turns the camera as a hand would: eased, never in one frame. */
+  const easeTo = async (yaw, pitch, ms) => {
+    const from = e().pose.yaw, was = e().pose.pitch, turnBy = wrap(yaw - from), over = turnLasts(turnBy, ms)
+    let t = 0
+    const off = beforeDrawn((ms) => {
+      t = Math.min(over, t + ms)
+      const k = t / over, s = k * k * (3 - 2 * k)
+      e().pose.yaw = from + turnBy * s
+      e().pose.pitch = was + (pitch - was) * s
+    })
+    try {
+      // (An engine that draws nothing turns nothing: it is waited for so long and no longer.)
+      for (const until = performance.now() + over * 3 + 5000; t < over && performance.now() < until;) await frame()
+      if (t < over) slice.notes.push('a turn of the camera was cut short: the engine drew too few frames')
+    } finally { off() }
+  }
+  const aim = async (yaw, pitch, ms = 700) => {
+    mark('aim', turnLasts(wrap(yaw - e().pose.yaw), ms) + 200)
+    const marked = slice.marks.at(-1)
+    await easeTo(yaw, pitch, ms)
+    marked.to = Math.max(marked.to, performance.now() + 200)
+  }
   const where = (thing) => e().alive.where(thing)
 
   /** Where along the route (cells) a point is. */
@@ -161,6 +194,7 @@ export function inPage({ route, shop }) {
   /** A car on the street, and the player on foot a few metres behind it. */
   slice.setUp = async () => {
     const eng = e()
+    if (typeof eng.watch !== 'function' || typeof eng.drawnFrames !== 'function') return { why: 'the page has no engine.watch and drawnFrames: the camera cannot be turned before a frame is drawn' }
     if (eng.alive.riding) eng.alive.mount(null)
     if (eng.me.on) eng.me.walk(false)
     const at = (along, side = 0) => [Math.round(route.from[0] + ux * along - uz * side), Math.round(route.from[1] + uz * along + ux * side)]
@@ -185,33 +219,47 @@ export function inPage({ route, shop }) {
     if (name) slice.phases.push({ name, from: performance.now(), to: null })
   }
 
-  /** Walks toward `target()` (cells), turned every frame by its time, until `done()` or `limit`. Stuck, it hops, up to
-   *  `hops` times, then steps round what is in the way up to `rounds` times: a side each, and further each pair. A prop
-   *  or a car takes away the whole of a walk straight into it (person.ts), so a hop alone does not pass one. */
+  /** Walks toward `target()` (cells), turned before every frame by its time, within the turn's bounds, until `done()`
+   *  or `limit`. Stuck, it hops, up to `hops` times, then steps round what is in the way up to `rounds` times: a side
+   *  each, and further each pair. A prop or a car takes away the whole of a walk straight into it (person.ts), so a hop
+   *  alone does not pass one. */
   async function walk(target, done, limit, turnRate = 4, hops = 1, rounds = 0) {
-    let at = performance.now(), from = null, since = at, hopped = 0, round = 0, aside = 0, asideUntil = 0
+    const began = performance.now()
+    let from = null, since = began, hopped = 0, round = 0, aside = 0, asideUntil = 0, turning = 0
+    const off = beforeDrawn((ms) => {
+      const dt = ms / 1000, feet = e().me.feet?.at, to = target(), stepping = performance.now() < asideUntil
+      if (!feet || !(dt > 0)) return
+      const err = wrap(bearing(feet[0], feet[2], to[0], to[1]) + (stepping ? aside : 0) - e().pose.yaw), far = Math.abs(err)
+      // (In proportion to what is left, and slow enough to stop on it: `sqrt` brakes at half the bound.)
+      const want = Math.sign(err) * Math.min(far * (stepping ? Math.max(4, turnRate) : turnRate), Math.sqrt(TURN_ACCEL * far), TURN_MAX)
+      turning += Math.max(-TURN_ACCEL * dt, Math.min(TURN_ACCEL * dt, want - turning))
+      e().pose.yaw += turning * dt
+    })
     hold('KeyW', true)
-    for (const until = at + limit; performance.now() < until && !done();) {
-      const now = await frame(), feet = e().me.feet?.at, to = target(), stepping = now < asideUntil
-      if (feet) e().pose.yaw += wrap(bearing(feet[0], feet[2], to[0], to[1]) + (stepping ? aside : 0) - e().pose.yaw) * (1 - Math.exp(-Math.min(0.1, Math.max(0, now - at) / 1000) * (stepping ? Math.max(4, turnRate) : turnRate)))
-      at = now
-      if (feet && (!from || Math.hypot(feet[0] - from[0], feet[2] - from[2]) > 5)) { from = [...feet]; since = now }
-      else if (now - since > 1500) {
-        since = now
-        if (hopped < hops) {
-          hopped++
-          // (Said in the summary: a hop near the door is the runner's own landing in the eye check.)
-          slice.notes.push('stuck on a walk: hopped')
-          jump()
-        } else if (round < rounds) {
-          round++
-          aside = (round % 2 ? 1 : -1) * (Math.PI / 2)
-          asideUntil = now + 900 * Math.ceil(round / 2)
-          slice.notes.push('stuck on a walk: stepped round')
-        } else break
+    try {
+      for (const until = began + limit; performance.now() < until && !done();) {
+        await frame()
+        const now = performance.now(), feet = e().me.feet?.at
+        if (feet && (!from || Math.hypot(feet[0] - from[0], feet[2] - from[2]) > 5)) { from = [...feet]; since = now }
+        else if (now - since > 1500) {
+          since = now
+          if (hopped < hops) {
+            hopped++
+            // (Said in the summary: a hop near the door is the runner's own landing in the eye check.)
+            slice.notes.push('stuck on a walk: hopped')
+            jump()
+          } else if (round < rounds) {
+            round++
+            aside = (round % 2 ? 1 : -1) * (Math.PI / 2)
+            asideUntil = now + 1400 * Math.ceil(round / 2)
+            slice.notes.push('stuck on a walk: stepped round')
+          } else break
+        }
       }
+    } finally {
+      off()
+      hold('KeyW', false)
     }
-    hold('KeyW', false)
     return done()
   }
   const feetOff = (x, z) => { const at = e().me.feet?.at; return at ? Math.hypot(at[0] - x, at[2] - z) / 10 : Infinity }
@@ -365,6 +413,9 @@ export function inPage({ route, shop }) {
     // Sprinting until near: a walk is 1.4 m/s (person.ts), and the drive may have stopped a long way off. The time
     // allowed is twice a 4.5 m/s sprint's, and some.
     const limit = 15_000 + (Number.isFinite(off()) ? off() : 0) * 450
+    // Faced first, standing, as a player would look round: the sprint may have ended with the door behind them.
+    const feet = e().me.feet?.at
+    if (feet && !there()) await aim(bearing(feet[0], feet[2], ...atDoor(3)), -0.1)
     await walk(() => { hold('ShiftLeft', off() > 6); return atDoor(3) }, there, limit, 4, 1, 6)
     release()
     // (Something may stand on the very spot: the walk in starts as well from beside it.)
