@@ -350,7 +350,10 @@ def repeats(shots, to):
         raise RuntimeError('--repeat needs two shots or more: each is also drawn after another')
     names = {}
     for i, s in enumerate(all_):
-        files = {f"{s['name']}-fresh{k}": [s] for k in (1, 2, 3)} | {f"{s['name']}-after": [all_[i - 1], s]}
+        # How fast a page loads must not show: one browser is made to look like a slow load, one like a fast one
+        # (`loadAs` in photograph.mjs). Left to chance, three loads can be alike and hide the fault.
+        order = {1: {}, 2: {'far_columns': 'made'}, 3: {'far_columns': 'skipped'}}
+        files = {f"{s['name']}-fresh{k}": [s | order[k]] for k in order} | {f"{s['name']}-after": [all_[i - 1], s]}
         for name, group in files.items():
             (Path(to) / f'{name}.json').write_text(json.dumps([{**one, 'name': name + ('-before' if len(group) - 1 - k else '')} for k, one in enumerate(group)]))
         names[s['name']] = list(files)

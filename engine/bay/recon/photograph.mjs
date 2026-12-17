@@ -607,6 +607,34 @@ async function applyAndVerifyCells(page, tables, timeout) {
   }
 }
 
+/**
+ * Which of two loads the page looks like from here on. The far model's list comes while the world is streaming. Columns of
+ * the levels it covers (`farFrom` and up) asked for before it are made, later ones are left empty for good, so how fast a
+ * page loaded decides. `made` makes them all, `skipped` leaves out every one the list covers. Nothing drawn may differ.
+ */
+async function loadAs(page, order) {
+  if (order !== 'made' && order !== 'skipped') throw new Error(`far_columns is made or skipped, not ${order}`)
+  const left = await page.evaluate(async (order) => {
+    const e = globalThis.engine, w = e.world, far = w.levels.filter((l) => l.index >= w.farFrom)
+    const covered = globalThis.__reconCovered ??= w.farCovered
+    if (!far.length || !covered) return 'this page has no far model over its coarse levels'
+    w.farCovered = order === 'made' ? null : covered
+    w.refreshFar(-1e8, -1e8, 1e8, 1e8)
+    const until = performance.now() + 60_000
+    // 3 is READY (engine/page/world-slots.ts).
+    while (far.some((l) => l.state.some((s) => s !== 3))) {
+      if (performance.now() > until) return 'its coarse levels did not come back in 60 s'
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    const empty = far.reduce((n, l) => n + l.provisional.reduce((m, v) => m + (v === 1), 0), 0)
+    if ((order === 'skipped') !== empty > 0) return `${empty} sectors are left out`
+    e.march.sun.spoilAll()
+    e.gi?.reset?.()
+    return null
+  }, order)
+  if (left) throw new Error(`far_columns ${order}: ${left}`)
+}
+
 async function captureOneShot(page, shot, { hour, wantDepth, forceResample, timeout }) {
   const t0 = Date.now()
   const plan = planProjection(shot, { forceResample })
@@ -642,6 +670,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
     globalThis.__reconMean = undefined
     return e.frames ?? 0
   }, { centre: shot.centre, heading: shot.heading, pitch: shot.pitch, fovAskDeg: plan.fovAskDeg, hour })
+  if (shot.far_columns) await loadAs(page, shot.far_columns)
 
   // Wait for resize settle (canvas backing store matches viewport unless GPU-capped), vis textures ready,
   // world settle, and >= 8 fresh frames (with >= 3 frames after canvas reached its target size).

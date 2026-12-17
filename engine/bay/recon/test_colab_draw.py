@@ -71,6 +71,9 @@ class Repeat(unittest.TestCase):
             self.assertEqual(len(list(to.glob('*.json'))), 8)
             # The one before it is another camera, under a name that no other file writes.
             self.assertEqual([s['name'] for s in draw.shots_of(to / 'sun-after.json')], ['sun-after-before', 'sun-after'])
+            # Both orders a page can load in are forced, not left to how fast each browser happened to be.
+            self.assertEqual([draw.shots_of(to / f'sun-{n}.json')[-1].get('far_columns') for n in ('fresh1', 'fresh2', 'fresh3', 'after')],
+                             [None, 'made', 'skipped', None])
 
     def test_one_moved_picture_is_found(self):
         still = np.full((100, 100, 3), 90, np.uint8)
