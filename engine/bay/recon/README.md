@@ -51,6 +51,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_patchwork.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_displays.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
@@ -160,8 +161,8 @@ across fronts kept only 60 of 135 hues. The same photograph can see one wall in 
 percentile of each channel as a white point, allowing different shapes to supply the three channels. It aligns
 these estimates using the median offset between the view and the shared solution. The median over views supplies
 the colour correction. The net still gives the exposure and supplies all three gains if no view qualifies.
-A shape seen in at least three such views keeps the mean of its near-neutral readings when they are a majority
-(chroma divided by lightness at most .02). This protects it from both merging and the chroma lift. A front with
+A shape seen in at least three such views takes the mean of its near-neutral readings when they are a majority
+(chroma divided by lightness at most .02). Only other near-neutral paints can then merge with it. A front with
 no pale paint can still give a poor white point.
 
 Same 30 walls, masks and shapes as above, with each front held out of its net's training. The new gain uses no
@@ -169,15 +170,29 @@ labels. Each known non-glass paint shape of at least four cells counts once. A h
 chroma over .04 where the label exceeds .08. A false tint crosses .02 chroma from a label at or below .02.
 Error is the mean distance in the OKLab a,b plane over all scored shapes.
 
-| Gain | Hues kept of 135 | False tints of 1,128 | Of 451 neutral trim shapes | Error |
+| Paint method | Hues kept of 135 | False tints of 1,128 | Of 451 neutral trim shapes | Error |
 | --- | ---: | ---: | ---: | ---: |
 | Net (previous street build) | 65 | 699 | 317 | .0333 |
 | Halfway to other fronts (earlier experiment) | 68 | 653 | 282 | .0295 |
 | Bright end of each view and neutral votes | 77 | 455 | 145 | .0287 |
+| Same gain with a shared palette | 77 | 237 | 68 | .0275 |
 
-The largest rise in mean error on any front was .004 against the previous street build and .018 against the
-earlier experiment. The pale trim fell to .005 chroma. The largest single error is still .239, a small turquoise
-trim shape painted pink.
+The bright-end gain alone raised mean error on a front by at most .004 against the previous street build and
+.018 against the earlier experiment. The pale trim fell to .005 chroma but a small turquoise trim shape came out pink.
+
+**One palette across the walls of a front** (`measured.front`). Shapes vote together, with more weight for
+larger shapes and for views that agree on hue and strength. A reading far enough from all the others starts a
+new paint, so even a small door can keep its colour. A well-seen stretch of wall keeps its own hue if pooling
+would turn it grey or shift it over 30 degrees. Glass reflects its surroundings and takes most of its colour
+from the net. The palette thresholds were chosen on these 30 walls. Against the bright-end gain alone the largest rise
+in mean error on a front was .0023. On a separate unlabelled front the green wall faded to pinkish grey.
+
+`learn/check_patchwork.py BEFORE.npz AFTER.npz` compares pairs of labelled shapes of the same kind on one
+front. In each archive store one array per front by stacking `samples(label, answer)` for its walls in order.
+Each front with qualifying pairs counts equally. Of pairs labelled within .01 in a,b, those painted more than
+.02 apart fell from 40.141% to 19.622%. Of pairs labelled over .06 apart, those painted within .02 rose from
+29.258% to 30.547%. The check requires the first rate to halve and allows the second to rise by two percentage points.
+Simply removing the chroma lift without sharing paints still split 30.121% and kept only 66 of 135 hues.
 
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round. These scores only choose between readers. What counts as progress is the street in the game.
 
@@ -459,6 +474,9 @@ solid box over the windows. Now the iron leaves the sheet and is written beside 
   windows are straighter without it, change.
 - *Placed* by the photographs. Each view is laid on planes 60 cm to 1.4 m before the wall. On the iron's own plane the lines of
   floor and rail stop at one place in all views. Where that is faint the net's own ends stand, and the platform is marked guessed.
+- *Painted* by `metal.paint_of` from those floor and rail lines, using the wall and trim to estimate the light.
+  The bars share one exact paint. When assigning fallback tints, `answer_cells.Own` counts their length in
+  10 cm cells. Counting a whole escape once could give grey iron a green fallback.
 - *Drawn* at 10 cm: floor slats 20 cm apart whose outer edge is the lower rail, a top rail, balusters, end rails, brackets, one stair
   between floors, one ladder over the roof. Brackets, slats, and any stair or ladder the views do not show are marked guessed.
   Brackets stop one cell short of the wall: touching it, they sent the whole load down a few columns, and the baker rejected E12.

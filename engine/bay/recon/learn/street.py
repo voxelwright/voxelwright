@@ -161,12 +161,11 @@ def paint(paths, jobs, cache, out, reserved):
         solved = measured.solve(tables)
     else:
         solved = [np.full((len(sizes), 4), np.nan) for _, sizes in tables]
-    gain, neutrals = measured.balance(tables, solved, answers, nets)
+    painted, neutrals = measured.front(tables, solved, answers, nets)
     shared = (time.monotonic() - start) / len(paths)
-    for path, (a, owner), c, net, (blind, inferred), (elapsed, views, status), back, neutral in zip(
-            paths, answers, solved, nets, covered, times, deep, neutrals):
+    for path, (a, _), c, (blind, inferred), (elapsed, views, status), back, result in zip(
+            paths, answers, solved, covered, times, deep, painted):
         start = time.monotonic()
-        result = measured.repaint(a, owner, c, gain, net=net, neutral=neutral)
         result.update({k: a[k] for k in ('display', 'approaches') if k in a})
         if back is not None:        # what the photographs show in each entry: glazed or painted, for leaves.py
             result['behind'] = back

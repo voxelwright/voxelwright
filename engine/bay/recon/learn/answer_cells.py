@@ -86,7 +86,11 @@ class Own:
                 bars = gate['colour'][gate['bar']].astype(float)
                 rows.append(np.c_[np.zeros(len(bars)), bars])
             if 'iron' in sheet:
-                rows.append(np.r_[0, sheet['iron'].astype(float)][None])
+                # One colour names an entire escape. Give it the same say in
+                # the fallback tints as a strip of that length on the wall.
+                bars = sheet['bars']
+                length = np.linalg.norm(bars[:, :3] - bars[:, 3:6], axis=1).sum()
+                rows.append(np.tile(np.r_[0, sheet['iron'].astype(float)], (max(1, round(length / metal.CELL)), 1)))
             if 'blades' in sheet:       # signs square to the wall: (..., the board's linear paint)
                 rows.append(np.c_[np.zeros(len(sheet['blades'])), sheet['blades'][:, 5:].astype(float)])
         rows, count = np.unique(np.concatenate(rows), axis=0, return_counts=True)
