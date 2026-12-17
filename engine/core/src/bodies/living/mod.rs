@@ -1717,16 +1717,24 @@ impl Bodies {
             let closing_speed = -self.touches[hardest].closing;
             // In a pileup two bumpers can already be travelling together when a
             // third car stops the front one (#1924). Hull contacts share a normal,
-            // so their summed impulse times inverse mass gives the speed change
-            // transmitted through this pair. Report it at the loaded contact, but
-            // keep the actual approach speed for crush and restitution.
+            // but a middle car can pass most of the impulse on. Bound each
+            // side's share by the change it actually took along the push.
+            // Keep the original approach speed for crush and restitution.
             let mut reported = closing_speed;
             if closing_speed < STRUCK_FROM {
-                let vehicle = |b: &Body| b.live.as_ref().is_some_and(|l| l.hull.is_some() && !l.ghost);
-                if b == NONE || push <= 0.0 || !vehicle(body) || !vehicle(&self.list[b]) {
+                if b == NONE || push <= 0.0 {
                     continue;
                 }
-                reported = push * body.inv_mass.max(self.list[b].inv_mass);
+                let n = self.touches[hardest].n;
+                let transmitted = |body: &Body, sign: f32| {
+                    let live = body.live.as_ref().filter(|l| l.hull.is_some() && !l.ghost)?;
+                    let change = sign * dot(sub(body.vel, live.was), n);
+                    Some(change.min(push * body.inv_mass))
+                };
+                let (Some(one), Some(two)) = (transmitted(body, 1.0), transmitted(&self.list[b], -1.0)) else {
+                    continue;
+                };
+                reported = one.max(two);
                 if reported < STRUCK_FROM {
                     continue;
                 }
