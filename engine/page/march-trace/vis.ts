@@ -382,14 +382,19 @@ fn sheetProbe(rd: vec3f, hit: Hit, most: u32) -> Sheet {
   var v = select(vec3i(0, 0, select(-1, 1, rd.z > 0.0)), vec3i(select(-1, 1, rd.x > 0.0), 0, 0), n.x == 0.0);
   var bits = 0u;
   for (var i = 0u; i < most; i++) {
+    // The first cell that says this is no step's side ends the search for one (a flat pane: the very first).
+    if (i < 6u && bits != (30u & ((1u << i) - 1u))) { i = 6u; }
     if (i == 6u) {
       // A step's side is one cell wide, with air before it and the sheet going on behind the air for two cells and then
       // more of it, or its frame. A free edge, the jamb side of a return and a bay's side at 30 to 60 degrees, which steps every cell or two
       // and has no long side, keep their own faces (folded in, they mirrored the sky at a graze).
       if ((bits & 63u) == 30u) { n = -vec3f(v); }
+      if (most <= 6u) { break; }
       u = vec3i(n);
       v = abs(u.zyx);
     }
+    // So does the measure: no glass behind, or more than one cell of it.
+    if ((i == 7u && (bits & 64u) == 0u) || (i == 9u && (bits & 192u) != 64u)) { break; }
     // How many of u and of v the cell lies off, packed: u + 3 in four bits, eight to a word, and v + 1 in two.
     let du = i32((select(0x12226543u, 0x1321320u, i >= 8u) >> ((i & 7u) * 4u)) & 15u) - 3;
     let dv = i32((0xa951a8u >> (i * 2u)) & 3u) - 1;
