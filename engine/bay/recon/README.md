@@ -44,6 +44,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_block.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_groundfloor.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/test_placements.py
+cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ```
 
 ## The route
@@ -262,8 +263,9 @@ Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and p
 
 ```sh
 python engine/bay/recon/solid.py "$front" "$survey" "$solids/one.json" --roof "$roof" --floors "$second" "$third"
+node engine/core/build.mjs --fast
 node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder"
-node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
+ENGINE_TURN_WAIT=6000 node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
 ```
 
 `block.py` writes the first step's files for a whole area, with nothing typed in:
@@ -272,11 +274,15 @@ node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
 VW_RECON=<area> python engine/bay/recon/block.py "$fast_dist" "$solids"
 ```
 
-It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. On Valencia between 20th and 21st all 24 fronts find their lot, and the whole block passes the support check and packs, in about 3 s for the solids and 30 s for the pack. The roof is one level: a lower part at the back is built as high as the front. A front that photographs have not been read for yet stands in plain grey.
+It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. On Valencia between 20th and 21st all 24 fronts pass the support check with the windows, doors and shopfronts read from photographs. The roof is one level, even where the back is lower. A front without a reading stands in plain grey.
 
-Neighbours' surveyed outlines overlap by slivers. The release has already given each such column to one building, and it stays there. The bake refuses a building that loses a twentieth of its plan that way, or any of its side wall's full depth. Ground may climb up to 6 m behind the pavement, but may not bury a quarter of the building. An inferred steel frame may be a hundredth of it at most: needing more means the shape is wrong.
+Whole buildings get beams behind the top rails and posts behind window jambs and mullions. A flared entry can take a post one sheet back on either side, leaving the full width of the door clear. The solid's `doorways` list gives columns `[x, z, bottom, top]` through the entrance, top exclusive. Both footings and ties must leave the air there clear. The frame behind the shop and the slabs under projecting bays are measured from the street wall. The survey origin can be metres out in the street. These additions count as guessed in `frontSources` or belong to the solid's `guessed` spans. Trim stops at the ends of the mass.
 
-The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls, adds inferred framing until the support check passes (or says which cells nothing holds up), and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command takes a GPU turn and checks every packed cell and the air above grade inside the plan through the game.
+Neighbours' surveyed outlines overlap by slivers. The release has already given each such column to one building, and it stays there. The bake refuses a building that loses a twentieth of its plan that way, or any of its side wall's full depth. Ground may climb up to 6 m behind the pavement, but may not bury a quarter of the building.
+
+Glass carries weight. A projecting bay can put too much of it on a pane. The baker can leave an enclosed gap inside a sill or lintel to send the load around the glass. It can also strengthen supported columns without changing their tint and tie detached trim to a wall across one or two cells. Together these repairs must touch less than 1% of the building. Each `<id>.guessed.json` lists the repaired offsets in the audit grid, including gaps, in the order `x + nx * (z + nz * y)` relative to the landmark origin. The game's support solver still has to hold every cell.
+
+The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command checks doorway clearance, retained front colours and panes against the input, then checks every packed cell and the air above grade inside the plan through the game.
 
 This route handles a block. Every core holds the bundle, capped at 256 landmarks. Overlapping claims, three overlapping landmark boxes, an ambiguous far survey or a tile in the landing cut stop the bake. Large areas need tile-local bricks with shared ownership across seams. Guessed rooms have no furnishings or working shop entrances. Glass colours 242–247 use the upper-window shader, with 242 dark. Use 248–253 for ordinary panes and 254–255 for lit shop glass. Signs need their own board placements.
 

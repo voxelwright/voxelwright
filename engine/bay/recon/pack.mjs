@@ -44,7 +44,7 @@ function position(x, z) {
   assert.fail('anchor lost precision')
 }
 for (const file of files) {
-  const { lot, base, plan, guessed, runs, walls, levels, release } = json(join(folder, file))
+  const { lot, base, plan, guessed, runs, walls, doorways = [], levels, release } = json(join(folder, file))
   lots.push({ lot, plan })
   if (release) assert.equal(release, pointer.release)
   assert.equal(runs.length % 5, 0)
@@ -95,7 +95,8 @@ for (const file of files) {
   realm.bay.heroes.push({ name: 'Reconstruction ' + sort, sort, foot: y / 10, at: position(x, z), toward: position(x + 100, z) })
   entries.push({ file, sort, origin, size })
   data.push([sort, ...lot, base, ...origin, ...size, plan.length, ...plan.flat(), rows.length].join(' '),
-    rows.map(row => row.join(' ')).join('\n'), [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '))
+    rows.map(row => row.join(' ')).join('\n'), [doorways.length, ...doorways.flat()].join(' '),
+    [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '))
 }
 
 mkdirSync(out, { recursive: true })

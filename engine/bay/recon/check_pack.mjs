@@ -10,9 +10,29 @@ const json = file => JSON.parse(readFileSync(file, 'utf8'))
 
 export async function checkCells(page, folder, out, entry) {
   const { origin, size, file, sort } = entry
-  const { plan } = json(join(folder, file))
+  const { plan, runs, doorways = [] } = json(join(folder, file))
+  // A round trip alone cannot catch the baker painting a pane steel or
+  // overwriting trim with a footing. Compare retained cells to the input.
+  const audit = readFileSync(join(out, sort + '.cells'))
+  const [ox, oy, oz] = origin, [nx, , nz] = size, layer = nx * nz
+  const index = (x, y, z) => x - ox + (z - oz) * nx + (y - oy) * layer
+  const clear = new Set()
+  for (const [x, z, bottom, top] of doorways) {
+    for (let y = bottom; y < top; y++) clear.add(index(x, y, z))
+  }
+  for (let i = 0; i < runs.length; i += 5) {
+    const [a, b, y, z, k] = runs.slice(i, i + 5)
+    for (let x = a; x < b; x++) {
+      const at = index(x, y, z)
+      if (!k && !clear.has(at)) continue
+      const got = audit.readUInt16LE(4 * layer + 2 * at)
+      if (got && (!k || (got >> 8) !== (k >> 8) || ((k & 15) === 11 && got !== k))) {
+        throw new Error(file + ' changed front at ' + [x, y, z] + ' from ' + k + ' to ' + got)
+      }
+    }
+  }
   const path = '/audit-' + sort + '.cells'
-  await page.route('**' + path, route => route.fulfill({ path: join(out, sort + '.cells') }), { times: 1 })
+  await page.route('**' + path, route => route.fulfill({ body: audit }), { times: 1 })
   const result = await page.evaluate(async ({ path, origin, size, plan }) => {
     const [ox, oy, oz] = origin, [nx, ny, nz] = size, layer = nx * nz
     const bytes = await (await fetch(path)).arrayBuffer()

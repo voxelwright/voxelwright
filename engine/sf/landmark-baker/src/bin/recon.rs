@@ -8,7 +8,7 @@ use std::{
 };
 use village_core::{
     bay,
-    kinds::{CONCRETE, EARTH, GLASS, STEEL, kind, material},
+    kinds::{CONCRETE, EARTH, GLASS, PLASTER, STEEL, WOOD, kind, material},
     landmarks::{self, Grid2D, LandmarkBrick, LandmarkPack, LandmarkVolume, OWNS_ALL, OwnsCell},
     support::{self, Region},
 };
@@ -106,37 +106,199 @@ fn verify(pack: &LandmarkPack, r: &Region) {
     println!("{}: {count} cells, {} bytes/core", pack.id, pack.heap_bytes());
 }
 
-// Promote only unsupported vertical runs rooted on supported material.
-// The hidden structure is inferred, including dark mullions in glazing and the edge of a roof.
-fn reinforce(r: &mut Region) {
-    let [nx, _, nz] = r.size;
-    let mut loose = support::loose(r);
+// A face neighbour, never the next row in memory.
+fn neighbours(i: usize, [nx, ny, nz]: [usize; 3]) -> impl Iterator<Item = usize> {
     let layer = nx * nz;
-    let (mut framed, mut glass) = (0, 0);
-    for _ in 0..6 {
-        let mut n = 0;
+    let (x, y, z) = (i % nx, i / layer, i % layer / nx);
+    [
+        (x > 0).then(|| i - 1),
+        (x + 1 < nx).then(|| i + 1),
+        (z > 0).then(|| i - nx),
+        (z + 1 < nz).then(|| i + nx),
+        (y > 0).then(|| i - layer),
+        (y + 1 < ny).then(|| i + layer),
+    ]
+    .into_iter()
+    .flatten()
+}
 
-        for i in layer..r.cells.len() {
-            if !loose[i] || loose[i - layer] || r.cells[i - layer] == 0 {
+// A one-cell casing can touch a sloping bay only at a corner. The party
+// wall trim may also have taken its backing. Fasten each such piece once,
+// across at most two hidden cells. Never attach to terrain or extend the lot.
+fn fasten(
+    r: &mut Region,
+    loose: &[bool],
+    allowed: &dyn Fn(usize) -> bool,
+    walls: &[[f32; 6]],
+    guessed: &mut Vec<usize>,
+) {
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let size = r.size;
+    // Use the nearest wall at this storey. Its right normal points in.
+    // A slanted casing may have backing along either horizontal axis.
+    let covered = |i: usize, cells: &[u16]| {
+        let (x, y, z) = (i % nx, i / layer, i % layer / nx);
+        let mut best = f32::INFINITY;
+        let mut normal = [0., 0.];
+        for &[a, b, c, d, low, high] in walls {
+            if (y as f32) < low || y as f32 >= high {
                 continue;
             }
-
-            for p in (i - layer..r.cells.len()).step_by(layer) {
-                let k = r.cells[p];
-                if k == 0 {
-                    break;
-                }
-                if material(k) != STEEL && material(k) != EARTH {
-                    glass += usize::from(material(k) == GLASS);
-                    r.cells[p] = kind(STEEL, if material(k) == GLASS { 14 } else { (k >> 8) as u8 });
-                    n += 1;
-                }
+            let (u, v) = (c - a, d - b);
+            let (dx, dz) = (x as f32 + 0.5 - a, z as f32 + 0.5 - b);
+            let t = ((dx * u + dz * v) / (u * u + v * v)).clamp(0., 1.);
+            let dist = (dx - u * t).hypot(dz - v * t);
+            if dist < best {
+                best = dist;
+                let len = u.hypot(v);
+                normal = [v / len, -u / len];
             }
         }
-        if n == 0 {
+        [(normal[0], 1isize), (normal[1], nx as isize)]
+            .into_iter()
+            .any(|(n, stride)| {
+                n.abs() >= 0.5
+                    && (1..=5).any(|step| {
+                        let j = i.wrapping_add_signed(-stride * n.signum() as isize * step);
+                        j / layer == i / layer
+                            && (stride != 1 || j / nx == i / nx)
+                            && cells[j] != 0
+                            && material(cells[j]) != EARTH
+                    })
+            })
+    };
+    let mut pending = loose.to_vec();
+    for i in 0..pending.len() {
+        if !pending[i] {
+            continue;
+        }
+        let mut piece = vec![i];
+        pending[i] = false;
+        let mut supported = false;
+        let mut at = 0;
+        while at < piece.len() {
+            let p = piece[at];
+            for j in neighbours(p, size) {
+                if pending[j] {
+                    pending[j] = false;
+                    piece.push(j);
+                }
+                if !loose[j] && r.cells[j] != 0 && j != p + layer {
+                    supported = true;
+                }
+            }
+            at += 1;
+        }
+        if supported {
+            continue;
+        }
+        let held = |j: usize| !loose[j] && r.cells[j] != 0 && material(r.cells[j]) != EARTH;
+        let hidden = |j: usize| r.cells[j] == 0 && allowed(j) && covered(j, &r.cells);
+        let mut tie = None;
+        for &p in &piece {
+            for j in neighbours(p, size).filter(|&j| hidden(j)) {
+                if neighbours(j, size).any(held) {
+                    tie = Some((p, j, None));
+                    break;
+                }
+                if let Some(k) = neighbours(j, size).find(|&k| hidden(k) && neighbours(k, size).any(held)) {
+                    tie = Some((p, j, Some(k)));
+                }
+            }
+            if matches!(tie, Some((_, _, None))) {
+                break;
+            }
+            // A detached return can hang from the ledge above it, inside
+            // their common outline, even where the intervening wall is gone.
+            if tie.is_none()
+                && covered(p, &r.cells)
+                && p + 3 * layer < r.cells.len()
+                && allowed(p + layer)
+                && allowed(p + 2 * layer)
+                && r.cells[p + layer] == 0
+                && r.cells[p + 2 * layer] == 0
+                && held(p + 3 * layer)
+                && covered(p + 3 * layer, &r.cells)
+            {
+                tie = Some((p, p + layer, Some(p + 2 * layer)));
+            }
+        }
+        if let Some((p, j, other)) = tie {
+            for k in [Some(j), other].into_iter().flatten() {
+                r.cells[k] = kind(STEEL, (r.cells[p] >> 8) as u8);
+                guessed.push(k);
+            }
+        }
+    }
+}
+
+// A vertical run costs no reach. A pane directly under a projecting bay
+// can therefore take the entire load before the lintel gets a share. Leave
+// a movement joint inside the head or sill, never in an exposed surface.
+fn relieve(r: &mut Region, loose: &[bool], guessed: &mut Vec<usize>) -> bool {
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let start = guessed.len();
+    for i in layer..r.cells.len() {
+        if !loose[i] || loose[i - layer] || material(r.cells[i - layer]) != GLASS {
+            continue;
+        }
+        let solid = |&j: &usize| r.cells[j] != 0 && material(r.cells[j]) != EARTH;
+        let up = (i..r.cells.len()).step_by(layer).take_while(solid);
+        let down = (i % layer..i).step_by(layer).rev().take_while(solid);
+        if let Some(j) = up.chain(down).find(|&j| {
+            matches!(material(r.cells[j]), PLASTER | WOOD | CONCRETE | STEEL)
+                && neighbours(j, r.size).count() == 6
+                && neighbours(j, r.size).all(|p| solid(&p) && material(r.cells[p]) != GLASS)
+        }) {
+            guessed.push(j);
+        }
+    }
+    for &j in &guessed[start..] {
+        r.cells[j] = 0;
+    }
+    guessed.len() > start
+}
+
+// Only promote runs rooted on supported material. Keep every pane and tint.
+fn reinforce(r: &mut Region, allowed: &dyn Fn(usize) -> bool, walls: &[[f32; 6]]) -> Vec<usize> {
+    let [nx, _, nz] = r.size;
+    let layer = nx * nz;
+    let mut loose = support::loose(r);
+    let mut guessed = Vec::new();
+    let mut promotions = 0;
+    for _ in 0..16 {
+        if !loose.contains(&true) {
             break;
         }
-        framed += n;
+        let start = guessed.len();
+        if !relieve(r, &loose, &mut guessed) {
+            if promotions < 6 {
+                for i in layer..r.cells.len() {
+                    if !loose[i] || loose[i - layer] || r.cells[i - layer] == 0 {
+                        continue;
+                    }
+                    for p in (i - layer..r.cells.len()).step_by(layer) {
+                        let k = r.cells[p];
+                        if k == 0 {
+                            break;
+                        }
+                        if !matches!(material(k), STEEL | EARTH | GLASS) {
+                            r.cells[p] = kind(STEEL, (k >> 8) as u8);
+                            guessed.push(p);
+                        }
+                    }
+                }
+                promotions += 1;
+            }
+            if start == guessed.len() {
+                fasten(r, &loose, allowed, walls, &mut guessed);
+            }
+        }
+        if start == guessed.len() {
+            break;
+        }
         loose = support::loose(r);
     }
     if loose.contains(&true) {
@@ -153,17 +315,31 @@ fn reinforce(r: &mut Region) {
     }
     // Steel looks and breaks differently, and needing a lot of it means the shape is wrong.
     let solid = r.cells.iter().filter(|&&k| k != 0 && material(k) != EARTH).count();
-    println!("inferred framing {framed} of {solid} cells, {glass} of them glass");
-    assert!(framed * 100 < solid, "a frame of {framed} cells would hide a fault in the shape");
+    let framed = guessed.len();
+    println!("inferred framing {framed} of {solid} cells");
+    assert!(
+        framed * 100 < solid,
+        "a frame of {framed} cells would hide a fault in the shape"
+    );
+    guessed
 }
 
 // Seat slabs on the surveyed grade. Ground is a temporary support anchor,
 // never copied into a landmark. The original street owns it at runtime.
-fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mut HashSet<(i32, i32)>) -> Vec<i32> {
+fn seat(
+    r: &mut Region,
+    owns: &mut [u32],
+    lot: [i32; 4],
+    base: i32,
+    claimed: &mut HashSet<(i32, i32)>,
+    walls: &[[f32; 6]],
+    doorways: &HashSet<usize>,
+) -> (Vec<i32>, Vec<usize>) {
     let [ox, oy, oz] = r.low;
     let [nx, ny, nz] = r.size;
     let mut found = false;
     let mut ground = vec![0; nx * nz];
+    let mut allowed = vec![false; nx * nz];
     let mut clipped = 0;
     let mut party = 0;
     let mut lost = Vec::new();
@@ -193,7 +369,7 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
                     clipped += usize::from(*k != 0);
                     *k = EARTH as u16;
                 } else {
-                    if oy + (y as i32) < base && footing {
+                    if oy + (y as i32) < base && footing && *k == 0 && !doorways.contains(&at) {
                         *k = u16::from(CONCRETE);
                     }
                     occupied |= *k != 0;
@@ -218,6 +394,7 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
                     found = true;
                 }
                 claim(claimed, wx, wz);
+                allowed[i] = true;
             }
         }
     }
@@ -247,7 +424,8 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
         ground.iter().max().unwrap(),
         given + kept
     );
-    reinforce(r);
+    let can_fill = |i: usize| allowed[i % (nx * nz)] && !doorways.contains(&i);
+    let guessed = reinforce(r, &can_fill, walls);
     for (i, k) in r.cells.iter_mut().enumerate() {
         if oy + (i / (nx * nz)) as i32 <= ground[i % (nx * nz)] {
             *k = 0;
@@ -257,7 +435,7 @@ fn seat(r: &mut Region, owns: &mut [u32], lot: [i32; 4], base: i32, claimed: &mu
     for i in lost {
         ground[i] = i32::MAX;
     }
-    ground
+    (ground, guessed)
 }
 
 fn claim(claimed: &mut HashSet<(i32, i32)>, x: i32, z: i32) {
@@ -357,12 +535,22 @@ fn main() {
                 r.cells[start..start + (b - a) as usize].fill(k);
             }
         }
-        let walls = (0..next()).map(|_| std::array::from_fn(|_| next() as f32 / 10000.)).collect();
+        let mut doorways = HashSet::new();
+        for _ in 0..next() {
+            let (x, z, bottom, top) = (next() - ox, next() - oz, next() - oy, next() - oy);
+            assert!((0..nx as i32).contains(&x) && (0..nz as i32).contains(&z));
+            assert!(0 <= bottom && bottom < top && top <= ny as i32);
+            for y in bottom..top {
+                doorways.insert(r.at(x as usize, y as usize, z as usize));
+            }
+        }
+        let walls: Vec<_> = (0..next()).map(|_| std::array::from_fn(|_| next() as f32 / 10000.)).collect();
         for _ in 0..next() {
             let path = format!("{}/{}_{}.bay", args[5], next(), next());
             load(&fs::read(&path).expect(&path), bay::load);
         }
-        let ground = seat(&mut r, &mut owns, lot, base, &mut claimed);
+        let (ground, guessed) = seat(&mut r, &mut owns, lot, base, &mut claimed, &walls, &doorways);
+        fs::write(dir.join(format!("{id}.guessed.json")), format!("{guessed:?}")).unwrap();
         let [a, b, c, d] = lot;
         let mut data = Vec::new();
         for z in b..d {
@@ -413,7 +601,83 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use village_core::kinds::PLASTER;
+
+    #[test]
+    fn glazed_shop_and_recessed_door_under_a_tall_wall() {
+        let mut r = Region::new([0; 3], [64, 176, 48]);
+        let layer = 64 * 48;
+        r.cells[..layer].fill(EARTH.into());
+        let glass = kind(GLASS, 242);
+        // A bay projects over a display and door. The steel header has
+        // depth to leave clearance over the pane, and posts at its sides.
+        for x in 6..58 {
+            for y in 1..25 {
+                let door = (42..52).contains(&x);
+                let at = r.at(x, y, if door { 36 } else { 30 });
+                r.cells[at] = if (10..40).contains(&x) && x != 24 && y > 3 && y < 24 {
+                    glass
+                } else {
+                    kind(STEEL, 4)
+                };
+            }
+            for y in 25..160 {
+                for z in (if x == 25 { 6 } else { 29 })..32 {
+                    let at = r.at(x, y, z);
+                    r.cells[at] = if y < 29 { kind(STEEL, 4) } else { kind(PLASTER, 7) };
+                }
+            }
+        }
+        assert!(support::loose(&r).contains(&true));
+        let changes = reinforce(&mut r, &|_| true, &[]);
+        assert!(!changes.is_empty());
+        assert!(!support::loose(&r).contains(&true));
+        for y in 4..24 {
+            for x in 10..40 {
+                assert_eq!(r.cells[r.at(x, y, 30)], if x == 24 { kind(STEEL, 4) } else { glass });
+            }
+            for x in 42..52 {
+                for z in 30..36 {
+                    assert_eq!(r.cells[r.at(x, y, z)], 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_contact_needs_a_tie_behind_the_trim() {
+        let mut r = Region::new([0; 3], [16; 3]);
+        r.cells[..256].fill(EARTH.into());
+        for y in 1..14 {
+            for z in 4..14 {
+                let at = r.at(9, y, z);
+                r.cells[at] = kind(PLASTER, 6);
+            }
+        }
+        let trim = r.at(8, 10, 3);
+        r.cells[trim] = kind(PLASTER, 9);
+        let loose = support::loose(&r);
+        assert!(loose[trim]);
+        let walls = [[9., 0., 9., 16., 0., 16.]];
+        // If the gap is part of a doorway the tie must stay out of it.
+        fasten(&mut r, &loose, &|i| i != trim + 1, &walls, &mut Vec::new());
+        assert_eq!(r.cells[trim + 1], 0);
+        let changes = reinforce(&mut r, &|_| true, &walls);
+        assert_eq!(changes, [trim + 1]);
+        assert_eq!(r.cells[trim + 1], kind(STEEL, 9));
+        assert_eq!(r.cells[trim], kind(PLASTER, 9));
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing holds up")]
+    fn floating_wall_is_refused() {
+        let mut r = Region::new([0; 3], [32; 3]);
+        r.cells[..1024].fill(EARTH.into());
+        for y in 5..27 {
+            let start = r.at(5, y, 10);
+            r.cells[start..start + 20].fill(kind(PLASTER, 4));
+        }
+        reinforce(&mut r, &|_| true, &[[10., 0., 10., 32., 0., 32.]]);
+    }
 
     fn sample() -> (Region, LandmarkPack) {
         let mut r = Region::new([0; 3], [16; 3]);
