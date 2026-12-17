@@ -153,13 +153,20 @@ impl Bodies {
     /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
     #[cfg(test)]
     pub(super) fn far(&mut self, most: usize) -> usize {
-        self.far_slice(most, true)
+        let made = self.far_slice(most, true);
+        if self.far.iter().any(|f| f.solved.is_some()) { made + self.far_slice(most, true) } else { made }
     }
 
-    /// Whether the box `far_slice` would work on next has all it needs to come down.
+    /// The box `far_slice` works on next: one already decided, or else the first whose wait is over.
+    fn next_far(&self) -> Option<usize> {
+        self.far.iter().position(|f| f.solved.is_some()).or_else(|| self.far.iter().position(|f| f.wait <= 0.0))
+    }
+
+    /// Whether that box is to be decided, or let go: either is a call's work.
     pub(super) fn far_is_gathered(&self) -> bool {
-        !self.far_waits_for_support()
-            && self.far.iter().find(|f| f.wait <= 0.0).and_then(|f| f.found.as_ref()).is_some_and(|f| f.next >= f.keys.len())
+        self.next_far().map(|k| &self.far[k]).is_some_and(|f| {
+            f.solved.is_some() || (!self.far_waits_for_support() && f.found.as_ref().is_some_and(|f| f.next >= f.keys.len()))
+        })
     }
 
     /// On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
@@ -170,14 +177,19 @@ impl Bodies {
         self.tier == Tier::Phone && self.support_jobs.iter().any(|j| j.size().iter().product::<usize>() > CRUSH_CELLS)
     }
 
-    /// `release`: whether a box all gathered may come down in this slice.
+    /// `release`: whether a box all gathered may be decided in this slice, or one decided let go.
     pub(super) fn far_slice(&mut self, mut most: usize, release: bool) -> usize {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("far: gather and ask");
+        let next = self.next_far();
+        // One decided has dropped its region already and waits for nothing: it goes on the next call.
+        if let Some(k) = next.filter(|&k| self.far[k].solved.is_some()) {
+            return if release { self.let_go_far(k) } else { 0 };
+        }
         if self.far_waits_for_support() {
             return 0;
         }
-        let Some(k) = self.far.iter().position(|f| f.wait <= 0.0) else {
+        let Some(k) = next else {
             self.ground.unpin_box();
             return 0;
         };
@@ -486,17 +498,26 @@ impl Bodies {
             self.prune_ground_mutations();
             return 0;
         }
-        self.finish_far(k);
         // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
+        let (low, size) = (found.part.low, found.part.size);
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
-        #[cfg(test)]
-        let t1 = std::time::Instant::now();
-        let whole = pieces.len();
         let pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
         #[cfg(test)]
-        let t2 = std::time::Instant::now();
-        let (n, cells, biggest) = (pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>(), pieces.iter().map(|p| p.cells).max().unwrap_or(0));
+        if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms; {} bodies of {} cells", t0.elapsed().as_secs_f32() * 1e3, pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>()) }
+        self.far[k].solved = Some(Solved { pieces, dust, waves, low, size, edits_gen_at: self.ground.edit_gen });
+        self.prune_ground_mutations();
+        // Deciding what a tower comes down as and making it come down are each a slow step's work (#1924). Nothing
+        // is pending for a display pass: it makes no bodies.
+        if display_only { self.let_go_far(k) } else { 0 }
+    }
+
+    /// What a wide box was found to let go leaves the world and is bodies, all in this call, as the world now stands.
+    fn let_go_far(&mut self, k: usize) -> usize {
+        let display_only = self.far[k].display_only;
+        let solved = self.far[k].solved.take().unwrap();
+        self.finish_far(k);
+        let (pieces, dust) = self.recheck_loose(solved.pieces, solved.dust, solved.edits_gen_at, solved.low, solved.size);
         let made = if display_only {
             self.recover_display_cuts(&pieces, &dust);
             0
@@ -505,14 +526,11 @@ impl Bodies {
         };
         // Progressive tall-tower collapse: schedule follow-up wide boxes at each sheared upper plane so a
         // 260 m skyscraper (Transamerica Pyramid) pancakes smoothly wave-by-wave to the ground.
-        for w in waves {
+        for w in solved.waves {
             let next_low = Self::far_low(w);
             if display_only && !self.ground.overlaps_display(next_low, WIDE) { continue; }
             self.schedule_far(next_low, w, 32, display_only, true);
         }
-        #[cfg(test)]
-        if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms, parts {:.0} ms, bodies {:.0} ms; {whole} pieces as {n} bodies of {cells} cells, the biggest {biggest}", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, t2.elapsed().as_secs_f32() * 1e3) }
-        let _ = (whole, n, cells, biggest);
         made
     }
 

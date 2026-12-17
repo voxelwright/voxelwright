@@ -634,8 +634,12 @@ impl Bodies {
         let far_min = self
             .far
             .iter()
-            .filter(|f| f.blocks.is_some() || f.found.is_some())
-            .map(|f| if f.display_only { f.edit_gen } else { f.found.as_ref().map_or(f.edit_gen, |fd| fd.edits_gen_at) })
+            .filter(|f| f.blocks.is_some() || f.found.is_some() || f.solved.is_some())
+            .map(|f| match (&f.solved, &f.found) {
+                (Some(solved), _) => solved.edits_gen_at,
+                (_, Some(found)) if !f.display_only => found.edits_gen_at,
+                _ => f.edit_gen,
+            })
             .min();
         let min_gen = match (support_min, far_min) {
             (Some(a), Some(b)) => a.min(b),
@@ -651,13 +655,14 @@ impl Bodies {
     /// an intact building (#541). Streaming `Far` jobs (`blocks.is_some()`) repair automatically via `recent_mutations`.
     pub(super) fn invalidate_far_found_columns(&mut self, lo: [i32; 2], hi: [i32; 2]) {
         for f in &mut self.far {
-            if f.found.is_some()
+            if (f.found.is_some() || f.solved.is_some())
                 && f.low[0] < hi[0]
                 && f.low[0].saturating_add(WIDE[0] as i32) > lo[0]
                 && f.low[2] < hi[1]
                 && f.low[2].saturating_add(WIDE[2] as i32) > lo[1]
             {
                 f.found = None;
+                f.solved = None;
                 f.blocks = None;
                 f.next_sector = 0;
                 f.repair_sectors.clear();
@@ -734,6 +739,72 @@ impl Bodies {
         }
     }
 
+    /// Pieces found loose in the box at `low` when the world stood at `edits_gen_at`, as they are now: what an edit
+    /// emptied since is no longer theirs, and what changed kind is told as it is.
+    pub(super) fn recheck_loose(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, edits_gen_at: u64, low: [i32; 3], size: [usize; 3]) -> (Vec<support::Loose>, Vec<Run>) {
+        if self.ground.edit_gen == edits_gen_at {
+            return (pieces, dust);
+        }
+        let (jlow, jhi) = (low, [0, 1, 2].map(|a| low[a] + size[a] as i32));
+        let all_fills = edits_gen_at < self.ground.dropped_mutation_gen;
+        let mut clear_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+        let mut fill_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+        if !all_fills {
+            for &(mgen, is_fill, lo, hi) in &self.ground.recent_mutations {
+                if mgen <= edits_gen_at {
+                    continue;
+                }
+                if lo[0] >= jhi[0]
+                    || hi[0] <= jlow[0]
+                    || lo[1] >= jhi[1]
+                    || hi[1] <= jlow[1]
+                    || lo[2] >= jhi[2]
+                    || hi[2] <= jlow[2]
+                {
+                    continue;
+                }
+                if is_fill {
+                    fill_boxes.push((lo, hi));
+                } else {
+                    clear_boxes.push((lo, hi));
+                }
+            }
+        }
+        if !all_fills && clear_boxes.is_empty() && fill_boxes.is_empty() {
+            (pieces, dust)
+        } else {
+            // Cells come a row at a time, and a tower is 260,000 of them against every edit since: the edits that
+            // reach a row are found once for the row (#1924).
+            let on_row = |boxes: &[([i32; 3], [i32; 3])], y: i32, z: i32, row: &mut Vec<(i32, i32)>| {
+                row.clear();
+                row.extend(boxes.iter().filter(|(lo, hi)| y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]).map(|(lo, hi)| (lo[0], hi[0])));
+            };
+            let in_any = |row: &[(i32, i32)], x: i32| row.iter().any(|&(x0, x1)| x >= x0 && x < x1);
+            let (mut row, mut row_fills, mut row_clears) = (None, Vec::new(), Vec::new());
+            support::revalidate_loose(pieces, dust, |x, y, z, k| {
+                let key = [x >> 6, y >> 6, z >> 6];
+                if let Some((kept, _)) = self.ground.kept.get(&key) {
+                    return match kept {
+                        Kept::Same(k0) => *k0,
+                        Kept::Cells(cells) => cells[at_cell((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
+                    };
+                }
+                if row != Some((y, z)) {
+                    row = Some((y, z));
+                    on_row(&fill_boxes, y, z, &mut row_fills);
+                    on_row(&clear_boxes, y, z, &mut row_clears);
+                }
+                if all_fills || in_any(&row_fills, x) {
+                    return self.ground.kind(x, y, z);
+                }
+                if in_any(&row_clears, x) {
+                    return if self.ground.solid(x, y, z) { k } else { 0 };
+                }
+                k
+            })
+        }
+    }
+
     /// Revalidates a completed [`support::SupportJob`] against live `Ground` mutations (including
     /// middle-inserted `after = Some(k)` edits, `world_regrow`/`forget_columns`, and `forget_all`,
     /// dropping cleared cells while preserving solid cells with their current live kind, #259, #332)
@@ -748,7 +819,6 @@ impl Bodies {
         let crush_tag = job.crush_tag();
         let jlow = job.low();
         let jsize = job.size();
-        let jhi = [jlow[0] + jsize[0] as i32, jlow[1] + jsize[1] as i32, jlow[2] + jsize[2] as i32];
         let (pieces, dust) = job.finish_pieces();
         if pieces.is_empty() && dust.is_empty() {
             self.prune_crush_groups();
@@ -761,68 +831,7 @@ impl Bodies {
         let t_rev = std::time::Instant::now();
         #[cfg(test)]
         let fills_before_rev = self.ground.fills;
-        let cur_gen = self.ground.edit_gen;
-        let (pieces, dust) = if cur_gen != edits_gen_at {
-            let all_fills = edits_gen_at < self.ground.dropped_mutation_gen;
-            let mut clear_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
-            let mut fill_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
-            if !all_fills {
-                for &(mgen, is_fill, lo, hi) in &self.ground.recent_mutations {
-                    if mgen <= edits_gen_at {
-                        continue;
-                    }
-                    if lo[0] >= jhi[0]
-                        || hi[0] <= jlow[0]
-                        || lo[1] >= jhi[1]
-                        || hi[1] <= jlow[1]
-                        || lo[2] >= jhi[2]
-                        || hi[2] <= jlow[2]
-                    {
-                        continue;
-                    }
-                    if is_fill {
-                        fill_boxes.push((lo, hi));
-                    } else {
-                        clear_boxes.push((lo, hi));
-                    }
-                }
-            }
-            if !all_fills && clear_boxes.is_empty() && fill_boxes.is_empty() {
-                (pieces, dust)
-            } else {
-                // Cells come a row at a time, and a tower is 260,000 of them against every edit since: the edits that
-                // reach a row are found once for the row (#1924).
-                let on_row = |boxes: &[([i32; 3], [i32; 3])], y: i32, z: i32, row: &mut Vec<(i32, i32)>| {
-                    row.clear();
-                    row.extend(boxes.iter().filter(|(lo, hi)| y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]).map(|(lo, hi)| (lo[0], hi[0])));
-                };
-                let in_any = |row: &[(i32, i32)], x: i32| row.iter().any(|&(x0, x1)| x >= x0 && x < x1);
-                let (mut row, mut row_fills, mut row_clears) = (None, Vec::new(), Vec::new());
-                support::revalidate_loose(pieces, dust, |x, y, z, k| {
-                    let key = [x >> 6, y >> 6, z >> 6];
-                    if let Some((kept, _)) = self.ground.kept.get(&key) {
-                        return match kept {
-                            Kept::Same(k0) => *k0,
-                            Kept::Cells(cells) => cells[at_cell((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
-                        };
-                    }
-                    if row != Some((y, z)) {
-                        row = Some((y, z));
-                        on_row(&fill_boxes, y, z, &mut row_fills);
-                        on_row(&clear_boxes, y, z, &mut row_clears);
-                    }
-                    if all_fills || in_any(&row_fills, x) {
-                        return self.ground.kind(x, y, z);
-                    }
-                    if in_any(&row_clears, x) {
-                        return if self.ground.solid(x, y, z) { k } else { 0 };
-                    }
-                    k
-                })
-            }
-        } else {
-            (pieces, dust)
-        };
+        let (pieces, dust) = self.recheck_loose(pieces, dust, edits_gen_at, jlow, jsize);
         #[cfg(test)]
         let rev_ms = t_rev.elapsed().as_secs_f64() * 1e3;
         #[cfg(test)]

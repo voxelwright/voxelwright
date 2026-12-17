@@ -2073,6 +2073,7 @@ struct Far {
     repair_next: usize,
     repair_rounds: u8,
     found: Option<Found>,
+    solved: Option<Solved>,
 }
 
 impl Far {
@@ -2091,8 +2092,20 @@ impl Far {
             repair_next: 0,
             repair_rounds: 0,
             found: None,
+            solved: None,
         }
     }
+}
+
+/// What of a wide box comes loose, decided in one call and let go in the next (#1924). Nothing has left the world yet.
+struct Solved {
+    pieces: Vec<support::Loose>,
+    dust: Vec<Run>,
+    /// Where the boxes above it are asked about next.
+    waves: Vec<[i32; 3]>,
+    low: [i32; 3],
+    size: [usize; 3],
+    edits_gen_at: u64,
 }
 
 /// What a wide box said is loose: the blocks, which of them, and the cells of the box round them, gathered a few
