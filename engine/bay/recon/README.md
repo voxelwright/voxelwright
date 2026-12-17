@@ -90,7 +90,7 @@ Not learned from anything so far: depth (`relief within a cell` .14 to .17, agai
 
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round.
 
-**What changes to the training are worth: little beside more labelled streets** (`learn/train.py`, December 16, 2026). Scored on the 11 walls under the round-2 labels; made-up fronts of seeds 2016 to 2020 were kept out of every run, so depth is judged where it is known. Two numbers are two seeds; an idea that showed nothing got one. A difference under .03 is noise. `holes` counts only cells whose truth the label knows.
+**What changes to the training are worth: more labelled streets help, training the top of the backbone probably does, the rest shows nothing but depth** (`learn/train.py`, December 16, 2026). Scored on the 11 walls under the round-2 labels; made-up fronts of seeds 2016 to 2020 were kept out of every run, so depth is judged where it is known. Two numbers are two seeds; an idea that showed nothing got one. A difference under .03 is noise. `holes` counts only cells whose truth the label knows.
 
 | Run | `mean found` | corners | holes, m² | depth, unseen made-up |
 | --- | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ Not learned from anything so far: depth (`relief within a cell` .14 to .17, agai
 | two nets and the mirror image, averaged | .60 | 4.4 | 3.5 | .55 |
 | **22 to 28 labelled walls of three streets** instead of 5 to 9 of one | **.66, .64** | 4.1, 4.1 | 3.7, 6.2 | .55, .50 |
 
-The last row also had the round-2 labels and lidar to train on, the others the first ones. With those and the 21 Valencia walls only, one seed gave .62, so most of the gain came with the ten walls of two other streets.
+The last row also had the round-2 labels and lidar to train on, the others the first ones. With those and the 21 Valencia walls only, one seed gave .62; how much of the gain is the ten walls of two other streets is not settled.
 
 Costly ideas were tried on made-up sheets alone, where one net serves all fronts:
 
@@ -118,8 +118,11 @@ Costly ideas were tried on made-up sheets alone, where one net serves all fronts
 | the same, and each view moved to the depth found before they are joined | .55, .53 | 4.6, 5.2 | 6.2, 5.2 | .65, .59 |
 | control with six views, no mirror images | .51, .53 | 4.5, 4.7 | 4.9, 5.1 | .57, .49 |
 | the same, and the backbone at twice the size | .53, .53 | 3.8, 4.3 | 5.4, 6.4 | .54, .49 |
+| the last four blocks of the backbone trained too, at a fiftieth of the rate (one seed) | **.59** | 4.2 | 6.6 | **.66** |
 
-Not run: training the last blocks of the backbone, counting rare kinds less, and withholding the survey's relief.
+Training the last blocks also took unseen made-up walls from .82 and .83 to .88, and known `holes` from 19.5 and 16.1 m² to 9.6. It reads real walls as well as the control that had real fronts to learn from. It takes ten minutes a net on an L4 instead of three, and needs a second seed and a run with the labelled walls. `run` does not yet save the trained blocks.
+
+Not run: counting rare kinds less, withholding the survey's relief, and comparing views at depths with labelled walls.
 
 **Does it carry to another street?** Over all 21 labelled Valencia walls the last run scores .63 (both seeds). With all ten walls of Jones Street and 8th Avenue left out it reads those at .56 and .59. Neighbouring fronts were left out together, because their party walls show one another.
 

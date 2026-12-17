@@ -693,7 +693,7 @@ if torch:
     def final(store, out, job):
         ideas, dice, steps = setting(job)
         if {'fine', 'tune'} & set(ideas):
-            sys.exit('fine and tune were only ever compared: `read` does not make their features')
+            sys.exit('fine and tune can only be compared with `run` so far: `read` does not make their features, and the blocks tune trains are not saved')
         parts = [Walls(store, q, names(store, q)) for q in ('made', 'real')]
         net, mean, _ = train(parts, Walls(store, 'blank', names(store, 'blank')) if 'teach' in ideas else None, ideas, dice, steps)
         out.mkdir(parents=True, exist_ok=True)
