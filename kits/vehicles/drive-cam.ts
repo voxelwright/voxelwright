@@ -527,7 +527,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       slideYaw += (wantSlide - slideYaw) * (1 - Math.exp(-dt * 12))
       const targetYaw = wrap(carYaw + slideYaw)
       const yawStiff = mode === 'hood' || mode === 'bumper' ? 18 : (5.2 + speedFrac * 3.8 + (2.4 - 5.2 - speedFrac * 3.8) * drift) * (deps.tune?.chaseSpring ?? 1)
-      chaseYaw = wrap(chaseYaw + wrap(targetYaw - chaseYaw) * Math.min(1, dt * yawStiff))
+      // (Its exact step: a dropped frame turned the view further than two of half its length, 0.2 m at the eye in a hard turn.)
+      chaseYaw = wrap(chaseYaw + wrap(targetYaw - chaseYaw) * (1 - Math.exp(-dt * yawStiff)))
 
       // Impact / landing shake + subtle bumper road micro-vibration.
       let shakeYaw = 0, shakePitch = 0, shakeRoll = 0

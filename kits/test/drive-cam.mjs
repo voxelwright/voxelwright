@@ -343,6 +343,18 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
   }
 }
 
+// 7c4. #1924: the view gets as far round in one long frame as in the short ones it stands for, the car having turned already.
+{
+  const turnedBy = (dts) => {
+    const { cam, pose } = makeHarness()
+    for (let i = 0; i < 30; i++) cam.frame(baseCtx())
+    for (const dt of dts) cam.frame(baseCtx({ dt, front: [Math.sin(0.6), 0, -Math.cos(0.6)] }))
+    return pose.yaw
+  }
+  const one = turnedBy([1 / 15]), many = turnedBy(Array(8).fill(1 / 120))
+  check(Math.abs(one - many) < 0.002, `a dropped frame turns the view as far as the frames it took the place of (${one.toFixed(4)} and ${many.toFixed(4)} rad)`)
+}
+
 // 7d. #1924: the camera says how far its shake moves the eye and how much room it has; an eye near the car hands over with no cut.
 {
   const { cam, pose } = makeHarness()
