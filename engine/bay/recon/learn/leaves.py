@@ -216,7 +216,7 @@ def lightness(kind, paints):
 
 
 def framing(world, f, d, back, depth, free, paints, sash):
-    """Paint changes to what already stands, never a cell added or taken: wall met on the leaf's plane becomes joinery,
+    """Paint changes to what already stands, never a cell added or taken: wall or lining met on the leaf's plane becomes joinery,
     and a leaf that would read as black gets the frame's paint on its two outer columns."""
     dark = lightness(7 | ac.LINING << 8, ()) + LIGHTER
     met = {}
@@ -231,7 +231,7 @@ def framing(world, f, d, back, depth, free, paints, sash):
     board = [kind for _, kind in met.values() if kind & 15 == ac.MATERIAL['door']]
     black = board and np.mean([lightness(kind, paints) >= dark for kind in board]) < .15
     edge = min(back), max(back)
-    return {key: sash for key, (c, kind) in met.items() if kind & 15 == ac.MATERIAL['wall'] or (black and c in edge)}
+    return {key: sash for key, (c, kind) in met.items() if kind & 15 in (ac.MATERIAL['wall'], 7) or (black and c in edge)}
 
 
 def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), slabs=()):
