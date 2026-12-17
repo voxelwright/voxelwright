@@ -297,6 +297,12 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
           run: () => ensureDrivingVfx(),
         },
       ]
+      if (phone) first5mTasks.push({
+        id: 'rewind',
+        warmPhase: 'first5m',
+        minTier: 'min',
+        run: () => import('../../../../../engine/page/rewind.ts').then((m) => m.warmRewindPipelines(device, gpu.sceneFormat)),
+      })
       if (BAY_ON && FURNITURE_ON && !furnitureView()) {
         first5mTasks.push({ id: 'furniture', warmPhase: 'first5m', minTier: 'min', run: () => ensureFurniture() })
       }

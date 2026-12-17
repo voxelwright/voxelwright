@@ -1288,8 +1288,22 @@ export function createTimeClone(options: TimeCloneOptions = {}): TimeCloneRecord
   return recorder
 }
 
-export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.sceneFormat, options: RewindOptions = {}): Promise<Rewind> {
-  const { device } = gpu
+// The time key is available on every tier. Start both pipelines with the city
+// downloads and share the exact layouts with the tool, without allocating its history.
+const rewindPipelines = new WeakMap<GPUDevice, Map<GPUTextureFormat, ReturnType<typeof buildRewindPipelines>>>()
+
+export function warmRewindPipelines(device: GPUDevice, format: GPUTextureFormat) {
+  let formats = rewindPipelines.get(device)
+  if (!formats) { formats = new Map(); rewindPipelines.set(device, formats) }
+  const current = formats.get(format)
+  if (current) return current
+  const pending = buildRewindPipelines(device, format)
+  formats.set(format, pending)
+  pending.catch(() => formats.delete(format))
+  return pending
+}
+
+async function buildRewindPipelines(device: GPUDevice, format: GPUTextureFormat) {
   const module = await shader(device, 'rewind motes', CODE)
   const layout = device.createBindGroupLayout({
     entries: [
@@ -1302,7 +1316,41 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
     vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 16, stepMode: 'instance', attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32' }] }] },
     fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] },
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
-  }, { warmPhase: 'lazy' })
+  }, { warmPhase: 'first5m' })
+  const bubbleModule = await shader(device, 'rewind time bubbles', BUBBLE_PASS_WGSL)
+  const bubbleLayout = device.createBindGroupLayout({
+    label: 'rewind-bubble-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ],
+  })
+  const bubblePipeline = await createRenderPipelineAsync(device, {
+    label: 'rewind time bubbles',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bubbleLayout] }),
+    vertex: { module: bubbleModule, entryPoint: 'vs' },
+    fragment: {
+      module: bubbleModule,
+      entryPoint: 'fs',
+      targets: [{
+        format,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      }],
+    },
+  }, { warmPhase: 'first5m' })
+  return { layout, pipeline, bubbleLayout, bubblePipeline }
+}
+
+export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.sceneFormat, options: RewindOptions = {}): Promise<Rewind> {
+  const { device } = gpu
+  const { layout, pipeline, bubbleLayout, bubblePipeline } = await warmRewindPipelines(device, format)
   const block = device.createBuffer({ label: 'rewind', size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const strewn = new Float32Array(MOTES * 4), motes = device.createBuffer({ label: 'rewind motes', size: strewn.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const binds = new WeakMap<GPUTextureView, GPUBindGroup>()
@@ -1349,34 +1397,6 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   const dummyVelView = dummyVelTex.createView()
   const dummyColorView = dummyColorTex.createView()
 
-  const bubbleModule = await shader(device, 'rewind time bubbles', BUBBLE_PASS_WGSL)
-  const bubbleLayout = device.createBindGroupLayout({
-    label: 'rewind-bubble-bgl',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
-      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
-      { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
-      { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-    ],
-  })
-  const bubblePipeline = await createRenderPipelineAsync(device, {
-    label: 'rewind time bubbles',
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bubbleLayout] }),
-    vertex: { module: bubbleModule, entryPoint: 'vs' },
-    fragment: {
-      module: bubbleModule,
-      entryPoint: 'fs',
-      targets: [{
-        format,
-        blend: {
-          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-        },
-      }],
-    },
-  }, { warmPhase: 'lazy' })
   let cachedBubbleDepth: GPUTextureView | null = null
   let cachedBubbleVel: GPUTextureView | null = null
   let cachedBubbleCol: GPUTextureView | null = null

@@ -22,6 +22,7 @@ export interface HuskResidencyParams {
 export interface HuskStreetBootParams {
   readonly phoneMin?: () => boolean
   readonly warmShadows?: boolean
+  readonly warmVelocity?: boolean
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
   readonly huskModels: readonly { readonly id: string; readonly pack?: string; readonly enabled?: boolean }[]
@@ -46,7 +47,7 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
   void import('../../../../../engine/page/husk-street.ts').then(async (m) => {
     if (stale()) { resolveHuskWarm(false); return }
     const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), {
-      variant: huskVariant, indirect: !params.phoneMin?.(), warmShadows: params.warmShadows,
+      variant: huskVariant, indirect: !params.phoneMin?.(), warmShadows: params.warmShadows, warmVelocity: params.warmVelocity,
     })
     // Pre-warm husk render + shadow pipelines asynchronously BEFORE uploading fleet buffers or publishing `hs`
     // so a failed warm or generation change unloads cleanly without leaving stale fleet readiness (#961, #1796).

@@ -42,6 +42,7 @@ import { createSmoother } from './smoother.ts'
 import { createStreetAndKept, type StreetKeptController } from './street-kept.ts'
 import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
+import { warmStreetVelocity } from '../../../../../engine/page/perf-mode.ts'
 import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
@@ -92,6 +93,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const getPodiumActive = () => env.podiumActive
   const setPodiumActive = (active: boolean) => {
     env.podiumActive = active
+    if (active) void gpuSvc.pipelines?.falling?.warmReflection()
     if (active && pipelines.heroRenderer?.warmMode) {
       void pipelines.heroRenderer.warmMode({
         velocityMode: 'colour',
@@ -244,13 +246,18 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   }
 
   // 2. Instantiate deferred overlay GPU passes & push them back onto `pipelines` refs.
+  const phoneMin = () => phone && graphics.activeTier === 'min'
+  const warmVelocity = () => warmStreetVelocity(phoneMin(), introAsked, graphics.upscaleMode)
   const [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels] = await Promise.all([
     pipelines.debris ? Promise.resolve(pipelines.debris) : crumbs(device, gpu.sceneFormat, deferPass),
     pipelines.smoke ? Promise.resolve(pipelines.smoke) : puffs(device, gpu.sceneFormat, undefined, deferPass),
     pipelines.water ? Promise.resolve(pipelines.water) : flowing(device, gpu.sceneFormat, undefined, deferPass),
     pipelines.shade ? Promise.resolve(pipelines.shade) : under(device, gpu.sceneFormat, deferPass),
     pipelines.roadTracks ? Promise.resolve(pipelines.roadTracks) : tracks(device, gpu.sceneFormat, deferPass),
-    pipelines.falling ? Promise.resolve(pipelines.falling) : pieces(device, gpu.sceneFormat, march, deferPass),
+    pipelines.falling ? Promise.resolve(pipelines.falling) : pieces(device, gpu.sceneFormat, march, {
+      ...deferPass, warmVelocity: warmVelocity(),
+      warmReflection: !phoneMin() || getPodiumActive(),
+    }),
     pipelines.marine ? Promise.resolve(pipelines.marine) : fog(device, gpu.sceneFormat, march, { defer: !eagerFog }),
     pipelines.folk ? Promise.resolve(pipelines.folk) : people(device, gpu.sceneFormat, march, deferPass),
     pipelines.staff ? Promise.resolve(pipelines.staff) : wand(device, gpu.sceneFormat, march, core, controls, over, deferPass),
@@ -317,7 +324,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     const gen = gpuSvc.gpuGeneration
     bootTier2HuskStreet({
       device: dev, sceneFormat, huskModels, huskVariant, candidate, query, compat,
-      phoneMin: () => phone && graphics.activeTier === 'min',
+      phoneMin, warmVelocity: warmVelocity(),
       warmShadows: !phone || pipelines.dynShadowsEnabled,
       stale: () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted,
       setHuskStreet, resolveHuskWarm,

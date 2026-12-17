@@ -748,7 +748,15 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const taaPass = getTaaPass()
       const taaEnabled = getTaaEnabled()
       const upscaleMode = getUpscaleMode()
-      const upscaleActive = Boolean(!indoors && taaPass && taaEnabled && upscaleMode !== 'off' && !off.has('taa') && pose.y <= spaceY && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
+      // A colour-only phone boot can switch to TSR. Keep drawing colour until
+      // both street renderers can bind the extra velocity attachment.
+      const fallingRef = getFalling()
+      let upscaleActive = Boolean(!indoors && taaPass && taaEnabled && upscaleMode !== 'off' && !off.has('taa') && pose.y <= spaceY && (flags & (PICK | COUNT | HEAT | PLAIN)) === 0)
+      if (upscaleActive && upscaleMode === 'tsr') {
+        const piecesReady = fallingRef?.ensureVelocity?.() ?? true
+        const carsReady = huskStreet()?.ensureVelocity?.() ?? true
+        upscaleActive = piecesReady && carsReady
+      }
       const taaActive = upscaleActive && upscaleMode === 'tsr'
       let taaReset = false
       let jitter: readonly [number, number] = ZERO_JITTER
@@ -867,7 +875,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const catenaryWires = getCatenaryWires()
       const ph = getPlayHooks()
       const folkRef = getFolk()
-      const fallingRef = getFalling()
       const heroRenderer = getHeroRenderer()
       const pillars = getPillars()
       const portalDraw = getPortalDraw()

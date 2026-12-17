@@ -473,6 +473,8 @@ export interface HuskStreetStats {
 
 /** What the frame asks of the pass (husk-street.ts), set once at least one model is loaded. */
 export interface HuskStreetPass {
+  /** Starts deferred TSR variants and reports whether they are ready to draw. */
+  ensureVelocity?(): boolean
   /** First loaded model name (backwards-compatible with single-model callers such as street.ts). */
   readonly name: string
   /** All loaded model names in registration order. */

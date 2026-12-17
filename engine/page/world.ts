@@ -157,6 +157,7 @@ export class World {
   private fadeUntil = 0
   private workers: Maker[] = []
   private asks: ColumnAsk[] = []
+  private moreAsks = false
   /** Ask ids and build epochs (world-jobs.ts). Per world: never traded. */
   private readonly jobs = new JobLedger()
   workerRecycles = 0
@@ -1185,7 +1186,7 @@ export class World {
     const hadPending = this.pendingTakeHead < this.pendingTakes.length
     if (hadPending) this.drainPendingTakes()
     const t1 = timed ? performance.now() : 0
-    if (this.plan) this.replan(eye)
+    if (this.plan || (this.moreAsks && this.asks.length <= 16)) this.replan(eye)
     if (this.asks.length) this.wake()
     const t2 = timed ? performance.now() : 0
     this.send()
@@ -1338,7 +1339,7 @@ export class World {
     levels?: readonly Level[],
     corridor?: { readonly to: readonly [number, number]; readonly halfWidthCells: number } | null,
   ): { readonly ready: number; readonly total: number; readonly share: number; readonly done: boolean } {
-    return spawnRadiusProgressOp(this.host, center, radiusCells, levels, corridor)
+    return spawnRadiusProgressOp(this, center, radiusCells, levels, corridor)
   }
 
   /** Whether the voxel sector containing world cell `(cx, cy, cz)` at `levelIndex` is uploaded (`READY` or `STALE`, #1613). */
@@ -1390,7 +1391,7 @@ export class World {
 
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
-    replanOp(this.host, eye)
+    this.moreAsks = replanOp(this.host, eye)
   }
 
   private send() {

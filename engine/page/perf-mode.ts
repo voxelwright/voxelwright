@@ -524,6 +524,11 @@ export function phase6GiSpecFor(
   }
 }
 
+// Even with the upscaler off, a vehicle preview can enable TSR automatically.
+export function warmStreetVelocity(phoneMin: boolean, automaticPreview: boolean, upscaleMode: string): boolean {
+  return !phoneMin || automaticPreview || upscaleMode === 'tsr'
+}
+
 /** Fixed for the visit. Warmup keeps its slice list stable even when a preset changes mid-compile. */
 export function environmentLimits(query: URLSearchParams, phone: boolean, hasCompute: boolean, stageWorkbench: boolean) {
   const allowed = (key: string) => query.get(key) !== '0' && (!phone || query.get(key) === '1')
