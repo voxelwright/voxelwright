@@ -15,7 +15,7 @@ import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { LOCAL } from './local.ts'
-import { OWN_PAINTS_ON, WALL_AT, WALL_WORDS } from './wall-surface.ts'
+import { OWN_PAINTS_ON, PAINT_SIDE, WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
 import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
@@ -1070,7 +1070,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       // The core adds the paints and their length after the finishes, where the bundle has any.
       const painted = paintWords && planes.length > WALL_WORDS ? new Uint32Array(planes.buffer, planes.byteOffset, planes.length) : null
       const paints = painted?.[painted.length - 1] ?? 0
-      const end = painted && paints > 0 && paints <= paintWords ? planes.length - 1 - paints : planes.length
+      const end = painted && paints > 0 && paints <= paintWords && painted[painted.length + 1 - paints] === PAINT_SIDE ? planes.length - 1 - paints : planes.length
       if (end > WALL_WORDS + finishWords - paintWords) throw new Error('Wall survey exceeds its baked capacity')
       st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes, 0, Math.min(planes.length, WALL_WORDS))
       if (finishWords) {
