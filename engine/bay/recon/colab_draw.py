@@ -384,6 +384,7 @@ def main():
     p.add_argument('--against', help='a folder of pictures of the same names to compare with')
     p.add_argument('--repeat', action='store_true', help='draw each shot four times and fail when two differ')
     p.add_argument('--keep-moving', action='store_true', help='to look at, not to score: keep a picture that never quite settles, marked in its sidecar')
+    p.add_argument('--neutral', action='store_true', help='without the game\'s Style C, to hold the paints against a photograph')
     p.add_argument('--old-waits', action='store_true', help='the waits photograph.mjs had before, to see --repeat fail')
     a = p.parse_args()
     if not (Path(a.dist) / 'sf/index.html').exists():
@@ -400,7 +401,7 @@ def main():
             (work / 'repeat').mkdir()
             names4, a.shots = repeats(a.shots, work / 'repeat'), work / 'repeat'
         print(f"got {machine.start(a.gpu.split(','))} after {time.time() - began:.0f} s", flush=True)
-        _, _, names = draw(machine, a.dist, a.shots, a.out, a.hour, env=' '.join(['RECON_OLD_WAITS=1'] * a.old_waits + ['RECON_KEEP_MOVING=1'] * a.keep_moving))
+        _, _, names = draw(machine, a.dist, a.shots, a.out, a.hour, env=' '.join(['RECON_OLD_WAITS=1'] * a.old_waits + ['RECON_KEEP_MOVING=1'] * a.keep_moving + ['RECON_STYLE=default'] * a.neutral))
     finally:
         if machine.mine:
             machine.stop()

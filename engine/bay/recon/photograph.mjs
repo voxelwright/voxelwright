@@ -26,6 +26,8 @@ const DEFAULT_DIST = process.env.ENGINE_SF_DIST || join(homedir(), '.cache', 'vw
 const OLD_WAITS = process.env.RECON_OLD_WAITS === '1'
 /** For pictures to look at, never to score: one that still moves after two tries is kept, with `settled.agree.moving` in its sidecar. */
 const KEEP_MOVING = process.env.RECON_KEEP_MOVING === '1'
+// `default` is the neutral look, for holding the paints against a photograph; `c` is what a player sees.
+const LOOK = process.env.RECON_STYLE === 'default' ? 'default' : 'c'
 const MAX_NATIVE_W = 3840
 const MAX_NATIVE_H = 2160
 const MAX_NATIVE_PIXELS = 4_200_000
@@ -460,7 +462,7 @@ async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
     taa: '0',
     taa_sharp: '0',
     roll: '0',
-    style: 'c',
+    style: LOOK,
     tier: 'desktop',
     quality: 'high',
     at: shot.centre.join(','),
@@ -974,6 +976,7 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
       scene: {
         weather: 'clear',
         hour: e.hour,
+        style: new URLSearchParams(location.search).get('style'),
         rain: e.rain,
         fog: e.fog,
         tool: e.tool,
