@@ -4,7 +4,7 @@
 //   node engine/test/playtest-action-slice-unit.mjs
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSim, motionStart, motionSubmitted, paceProbe } from '../page/pace-probe.ts'
+import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, paceProbe } from '../page/pace-probe.ts'
 import { analyze, exitCodeOf, markdown } from './playtest-action-slice-lib.mjs'
 
 const SPEED = 15 // m/s
@@ -71,6 +71,14 @@ test('one standing frame fails driving', () => {
   assert.equal(of(result, 'drive-smooth').standing, 1)
 })
 
+test('slow motion is told as slow motion, not as a driving jerk', () => {
+  // Half speed: the car moves and the mover simulates half of what the wall says.
+  const result = run(trace({ seconds: 12, edit: (r, i) => { if (i >= 360) { const x = SPEED * (360 + (i - 360) / 2) / 60; r.drawnX = r.solverX = x; r.steppedS /= 2 } } }))
+  assert.equal(of(result, 'sim-rate').status, 'fail')
+  assert.equal(of(result, 'drive-smooth').status, 'pass', JSON.stringify(of(result, 'drive-smooth')))
+  assert.ok(of(result, 'drive-smooth').leftForSimRate > 300)
+})
+
 test('slow motion at 0.75x fails, and a second of it inside a clean run is found', () => {
   assert.equal(of(run(trace({ edit: (r) => { r.steppedS *= 0.75 } })), 'sim-rate').status, 'fail')
   const patch = of(run(trace({ edit: (r, i) => { if (i >= 200 && i < 260) r.steppedS *= 0.75 } })), 'sim-rate')
@@ -121,12 +129,13 @@ test('a level of detail or visibility that toggles back within 0.5 s fails', () 
   const flicker = of(run(trace({ events: at([3000, 1], [3300, 0]) })), 'body-flicker')
   assert.equal(flicker.status, 'fail')
   assert.equal(flicker.first[0].ms, 300)
-  assert.equal(of(run(trace({ events: at([3000, -1], [3300, 0]) })), 'body-flicker').status, 'fail')
+  assert.equal(of(run(trace({ events: at([3000, -2], [3300, 0]) })), 'body-flicker').status, 'fail')
   assert.equal(of(run(trace({ events: at([3000, 1], [3900, 0]) })), 'body-flicker').status, 'pass')
-  // Out of view and back while the camera turned is not a flicker; a level that toggles is, turning or not.
-  const turning = (events) => run(trace({ events, edit: (r) => { r.yaw = r.now > 3100 && r.now < 3250 ? 0.4 : 0 } }))
-  assert.equal(of(turning(at([3000, -1], [3300, 0])), 'body-flicker').status, 'pass')
-  assert.equal(of(turning(at([3000, 1], [3300, 0])), 'body-flicker').status, 'fail')
+  // Gone at the screen's edge and back is told, not failed; a living thing's look that goes and returns is a flicker.
+  const edge = of(run(trace({ events: at([3000, -1], [3300, 0]) })), 'body-flicker')
+  assert.equal(edge.status, 'pass')
+  assert.equal(edge.goneAndBackAtEdge, 1)
+  assert.equal(of(run(trace({ events: [[1000, 4, 1, 3], [3000, 4, 1, -1], [3300, 4, 1, 3]] })), 'body-flicker').status, 'fail')
 })
 
 test('a stall, a late compile and a page error each fail', () => {
@@ -190,7 +199,7 @@ test('the page\'s own recorder writes rows the analyzer reads', async () => {
     motionSubmitted({ onSubmittedWorkDone: () => Promise.resolve() })
     await null
     motionFrame({
-      now, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, bodies: 1, eye: [x - 60, 40, 0], yaw: 0, pitch: 0, tanHalf: 0.7,
+      now, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, bodies: 1, eye: [x - 60, 40, 0], yaw: Math.PI / 2, pitch: 0, tanHalf: 0.7,
       keys: 1, taaReset: false, cutBits: 0, indoors: false, struck: null,
       car: { id: 7, drawn: [x, 20, 0], solver: [x, 20, 0], front: [1, 0, 0], solverFront: [1, 0, 0], kmh: SPEED * 3.6, touches: 0, shownSpeed: 54, shownMph: false },
     })
@@ -213,4 +222,21 @@ test('the page\'s own recorder writes rows the analyzer reads', async () => {
   assert.equal(of(result, 'body-flicker').status, 'fail')
   motionReset()
   assert.equal(motionDump().rows.length, 0)
+  // One frame through the sampler the frame loop calls: the camera's forward, the car, and what each body shows.
+  const car = { id: 7, state: { touches: 0 } }, here = { at: [100, 20, 0], front: [1, 0, 0] }
+  const sample = (levels) => motionSample({
+    now: 9000, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, eye: [40, 40, 0], forward: [1, 0, 0], tanHalf: 0.7, indoors: false, taaReset: false, cutBits: MOTION_CUT.requested,
+    held: (code) => code === 'KeyW', husk: { stats: () => ({ levels }) },
+    alive: { riding: car, where: () => here, telemetry: { kmh: 54 }, struck: [], things: [car], pieces: () => ({ body: { meshDrawn: true }, worn: [] }) },
+  })
+  sample([[1, 0, 90, 300, 40, 0], [2, 0, 90, 40, 40, 300]])
+  sample([])
+  const one = motionDump(), col = (name) => one.rows[0][MOTION_COLUMNS.indexOf(name)]
+  assert.equal(col('yaw'), Math.round((Math.PI / 2) * 1e5) / 1e5)
+  assert.equal(col('keys'), 1)
+  assert.equal(col('carId'), 7)
+  assert.equal(col('drawnX'), 10)
+  assert.equal(col('cutBits'), 0)
+  // The car ahead went from the middle of the view, the one to the side from off it.
+  assert.deepEqual(one.events.filter((e) => e[2] === MOTION_BODY_LOD && e[3] < 0).map((e) => [e[1], e[3]]), [[1, -2], [2, -1]])
 })

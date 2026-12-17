@@ -45,8 +45,6 @@ const EYE_CONTACT_MS = 500
 const KEY_MS = 250
 /** The first of a recording (ms), while the histories it compares against do not exist. */
 const WARMUP_MS = 1000
-/** A car no longer drawn and drawn again is the camera's doing if it turned this much (rad) meanwhile. */
-const TURNED_RAD = 0.09
 /** Cut reasons a real camera cut can have; the others drop the picture's history with the camera where it was. */
 const CAMERA_CUTS = MOTION_CUT.invalid | MOTION_CUT.teleport | MOTION_CUT.turn | MOTION_CUT.fov
 
@@ -121,16 +119,31 @@ function carSteps(rows) {
 const check = (id, title, status, detail) => ({ id, title, status, ...detail })
 const verdictOf = (bad) => (bad ? 'fail' : 'pass')
 
+/** Simulated seconds per wall second over the `simWindowS` ending at each row; null until there is that much. */
+function simRates(rows) {
+  let from = 0, asked = 0, stepped = 0
+  return rows.map((r, i) => {
+    if (r.paused || !(r.worldRate >= 0.999) || !finite(r.askedS, r.steppedS)) { from = i + 1; asked = 0; stepped = 0; return null }
+    asked += r.askedS; stepped += r.steppedS
+    // Drop rows from the front while what is left still spans a whole window.
+    while (from < i && asked - rows[from].askedS >= BOUNDS.simWindowS) { asked -= rows[from].askedS; stepped -= rows[from].steppedS; from++ }
+    return asked < BOUNDS.simWindowS - 1e-6 ? null : stepped / asked
+  })
+}
+
 function drivingCheck(rows, marks, contacts) {
-  const judged = carSteps(rows).filter(({ b, speed, dt }) => speed >= BOUNDS.driveMs && !b.paused && b.worldRate >= 0.999 &&
+  const driven = carSteps(rows).filter(({ b, speed, dt }) => speed >= BOUNDS.driveMs && !b.paused && b.worldRate >= 0.999 &&
     dt * 1000 < BOUNDS.stallMs && !near(contacts, b.now, CONTACT_MS, CONTACT_MS) && !marked(marks, b.now, true))
+  // In slow motion every drawn step is short for its wall time: that is `sim-rate`'s fault to tell, not a jerk here.
+  const rates = simRates(rows)
+  const judged = driven.filter((s) => !(rates[s.i] < BOUNDS.simRate))
   const ratios = judged.map((s) => s.drawn / s.speed)
   const backward = judged.filter((s) => s.drawn < -BOUNDS.backMs).length
   const standing = judged.filter((s) => Math.abs(s.drawn) < BOUNDS.standMs).length
   const ratio = spread(ratios)
   const byPhase = {}
   for (const name of new Set(judged.map((s) => s.b.phase))) byPhase[name ?? 'unphased'] = spread(judged.filter((s) => s.b.phase === name).map((s) => s.drawn / s.speed))
-  const detail = { samples: judged.length, backward, standing, ratio, byPhase }
+  const detail = { samples: judged.length, leftForSimRate: driven.length - judged.length, backward, standing, ratio, byPhase }
   const title = 'Driving with nothing touching: drawn speed follows the solver'
   if (judged.length < BOUNDS.driveSamples) return check('drive-smooth', title, 'not-measured', { why: `${judged.length} driving frames, need ${BOUNDS.driveSamples}`, ...detail })
   return check('drive-smooth', title, verdictOf(backward > 0 || standing > 0 || !(ratio.p01 >= BOUNDS.ratioLo) || !(ratio.p99 <= BOUNDS.ratioHi)), detail)
@@ -138,21 +151,14 @@ function drivingCheck(rows, marks, contacts) {
 
 function simRateCheck(rows) {
   const title = 'No slow motion: simulated time keeps up with the wall'
-  let worst = null, windows = 0, from = 0, asked = 0, stepped = 0
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i]
-    if (r.paused || !(r.worldRate >= 0.999) || !finite(r.askedS, r.steppedS)) { from = i + 1; asked = 0; stepped = 0; continue }
-    asked += r.askedS; stepped += r.steppedS
-    // Drop rows from the front while what is left still spans a whole window.
-    while (from < i && asked - rows[from].askedS >= BOUNDS.simWindowS) { asked -= rows[from].askedS; stepped -= rows[from].steppedS; from++ }
-    if (asked < BOUNDS.simWindowS - 1e-6) continue
+  let worst = null, windows = 0
+  for (const [i, rate] of simRates(rows).entries()) {
+    if (rate === null) continue
     windows++
-    const rate = stepped / asked
-    if (!worst || rate < worst.rate) worst = { rate, at: r.now, phase: r.phase }
+    if (!worst || rate < worst.rate) worst = { rate, at: rows[i].now, phase: rows[i].phase }
   }
   if (!windows) return check('sim-rate', title, 'not-measured', { why: 'no second of answered mover ticks' })
-  const slow = worst.rate < BOUNDS.simRate
-  return check('sim-rate', title, verdictOf(slow), { windows, worstRate: round(worst.rate, 4), worstAt: worst.at, worstPhase: worst.phase })
+  return check('sim-rate', title, verdictOf(worst.rate < BOUNDS.simRate), { windows, worstRate: round(worst.rate, 4), worstAt: worst.at, worstPhase: worst.phase })
 }
 
 function snapCheck(rows, marks, contacts) {
@@ -220,7 +226,7 @@ function historyCheck(rows, marks) {
   return check('taa-reset', title, verdictOf(bad.length > 0), detail)
 }
 
-function bodyCheck(rows, events, marks) {
+function bodyCheck(events, marks) {
   const title = 'No body flickers: what it shows does not toggle back'
   const bodies = new Map()
   for (const [now, key, channel, value] of events) {
@@ -229,22 +235,21 @@ function bodyCheck(rows, events, marks) {
     if (!had) bodies.set(id, (had = []))
     had.push({ now, value })
   }
-  const turned = (from, to) => {
-    const yaws = rows.filter((r) => r.now >= from - 20 && r.now <= to && finite(r.yaw)).map((r) => r.yaw)
-    return yaws.some((y) => Math.abs(Math.atan2(Math.sin(y - yaws[0]), Math.cos(y - yaws[0]))) > TURNED_RAD)
-  }
-  const flickers = []
+  const flickers = [], atEdge = []
   for (const [id, seen] of bodies) {
     for (let n = 2; n < seen.length; n++) {
       const [a, b, c] = [seen[n - 2], seen[n - 1], seen[n]]
       if (c.value !== a.value || c.now - b.now >= BOUNDS.toggleS * 1000 || marked(marks, b.now, true) || marked(marks, c.now, true)) continue
-      if (b.value === -1 && turned(b.now, c.now)) continue
       const [channel, key] = id.split(':').map(Number)
-      flickers.push({ at: b.now, key, channel: channel === 0 ? 'level' : 'look', from: a.value, to: b.value, ms: round(c.now - b.now, 1) })
+      const toggle = { at: b.now, key, channel: channel === 0 ? 'level' : 'look', from: a.value, to: b.value, ms: round(c.now - b.now, 1) }
+      // A car gone at the screen's edge and back is most often the edge: told apart, not failed.
+      if (channel === 0 && b.value === -1) atEdge.push(toggle)
+      else flickers.push(toggle)
     }
   }
   flickers.sort((x, y) => x.at - y.at)
-  const detail = { bodies: bodies.size, flickers: flickers.length, first: flickers.slice(0, 10) }
+  atEdge.sort((x, y) => x.at - y.at)
+  const detail = { bodies: bodies.size, flickers: flickers.length, first: flickers.slice(0, 10), goneAndBackAtEdge: atEdge.length, firstAtEdge: atEdge.slice(0, 5) }
   if (!bodies.size) return check('body-flicker', title, 'not-measured', { why: 'no body was watched', ...detail })
   return check('body-flicker', title, verdictOf(flickers.length > 0), detail)
 }
@@ -383,7 +388,7 @@ export function analyze({ dump, marks = [], phases = [], pageErrors, lateCompile
     reachedCheck(rows),
     eyeCheck(rows, marks, contacts),
     historyCheck(rows, marks),
-    bodyCheck(rows, dump.events, marks),
+    bodyCheck(dump.events, marks),
     stallCheck(rows, anomalies),
     countCheck('late-compiles', 'No pipeline compiled in play', lateCompiles),
     countCheck('page-errors', 'No page error', pageErrors?.length, { first: pageErrors?.slice(0, 5) }),

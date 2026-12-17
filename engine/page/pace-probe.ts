@@ -689,8 +689,8 @@ export const paceProbe = {
 // `frame` counts drawn frames, `submitted` those handed to the GPU, `gpuDone` the latest the GPU has finished and
 // `gpuDoneAt` when the page was told (a page cannot see the display; this is as near as it gets). `shownSpeed` is the
 // number on the driving dial itself, `shownMph` its unit.
-// Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (-1: no longer drawn), 1 a
-// living thing's look (-1: gone). Not recorded, being private to the camera: shake and its clearance (`room`).
+// Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (no longer drawn: -2 when it
+// went from the middle of the view, -1 otherwise, as at the screen's edge), 1 a living thing's look (-1: gone). Not recorded, being private to the camera: shake and its clearance (`room`).
 
 export const MOTION_SCHEMA = 'voxelwright.motion/1'
 export const MOTION_COLUMNS = [
@@ -725,7 +725,9 @@ let motionTickWall = NaN, motionTickNow = NaN, motionTickSentAt = 0, motionOwed 
 let motionStruckSeen: unknown = null
 let motionSubmits = 0, motionGpuDone = NaN, motionGpuDoneAt = NaN, motionRun = 0
 /** Each body's last state by `key * 2 + channel`, and the plan it was last seen in. */
-const motionBodies = new Map<number, { value: number; seen: number }>()
+const motionBodies = new Map<number, { value: number; seen: number; central: boolean }>()
+/** A car within this angle of the view's middle (cos 25°) is in the picture: it cannot leave it in a frame. */
+const MOTION_CENTRAL = 0.906
 let motionPlan = 0
 
 const moverAnswer = (steps: number) => (Number.isFinite(steps) && steps > 0 ? steps / 120 : 0)
@@ -856,17 +858,18 @@ function motionEvent(now: number, key: number, channel: number, value: number): 
 /** Starts a look at the bodies of one frame; `motionBody` names each, `motionBodiesEnd` marks those gone. */
 export function motionBodiesBegin(): void { motionPlan++ }
 
-/** One body's drawn state on one channel: recorded when it differs from the last. */
-export function motionBody(now: number, key: number, channel: number, value: number): void {
+/** One body's drawn state on one channel: recorded when it differs from the last. `central`: in the view's middle. */
+export function motionBody(now: number, key: number, channel: number, value: number, central = false): void {
   if (!motionRows) return
   const id = key * 2 + channel
   const had = motionBodies.get(id)
   if (!had) {
-    motionBodies.set(id, { value, seen: motionPlan })
+    motionBodies.set(id, { value, seen: motionPlan, central })
     motionEvent(now, key, channel, value)
     return
   }
   had.seen = motionPlan
+  had.central = central
   if (had.value === value) return
   had.value = value
   motionEvent(now, key, channel, value)
@@ -876,9 +879,9 @@ export function motionBody(now: number, key: number, channel: number, value: num
 export function motionBodiesEnd(now: number, channel: number): void {
   if (!motionRows) return
   for (const [id, b] of motionBodies) {
-    if (((id % 2) + 2) % 2 !== channel || b.seen === motionPlan || b.value === -1) continue
-    b.value = -1
-    motionEvent(now, (id - channel) / 2, channel, -1)
+    if (((id % 2) + 2) % 2 !== channel || b.seen === motionPlan || b.value < 0) continue
+    b.value = b.central ? -2 : -1
+    motionEvent(now, (id - channel) / 2, channel, b.value)
   }
 }
 
@@ -938,16 +941,17 @@ export interface MotionSample<T extends { id: number; lookHeld?: boolean; state?
   readonly drawDt: number
   readonly worldRate: number
   readonly paused: boolean
+  /** World cells. */
   readonly eye: readonly number[]
-  readonly yaw: number
-  readonly pitch: number
+  /** The camera's own forward (unit): what the picture is drawn along, shake and all. */
+  readonly forward: readonly number[]
   readonly tanHalf: number
   readonly indoors: boolean
   readonly taaReset: boolean
   readonly cutBits: number
   held(code: string): boolean
   readonly alive: MotionLiving<T> | null
-  /** husk-car.ts `huskStreet()`: `levels` rows begin with a drawn car's key and level. */
+  /** husk-car.ts `huskStreet()`: `levels` rows are a drawn car's key, level, pixels, then where it is (cells). */
   readonly husk: { stats(): { levels: readonly (readonly number[])[] } } | null
 }
 
@@ -977,12 +981,15 @@ export function motionSample<T extends { id: number; lookHeld?: boolean; state?:
   }
   motionFrame({
     now: f.now, simDt: f.simDt, drawDt: f.drawDt, worldRate: f.worldRate, paused: f.paused, bodies: motionEngineBodies(),
-    eye: f.eye, yaw: f.yaw, pitch: f.pitch, tanHalf: f.tanHalf, keys, taaReset: f.taaReset, cutBits: f.cutBits, indoors: f.indoors,
+    eye: f.eye, yaw: Math.atan2(f.forward[0], -f.forward[2]), pitch: Math.asin(Math.max(-1, Math.min(1, f.forward[1]))), tanHalf: f.tanHalf, keys, taaReset: f.taaReset, cutBits: f.cutBits, indoors: f.indoors,
     car, struck: alive?.struck ?? null,
   })
   if (f.husk) {
     motionBodiesBegin()
-    for (const [key, level] of f.husk.stats().levels) motionBody(f.now, key, MOTION_BODY_LOD, level)
+    for (const [key, level, , x, y, z] of f.husk.stats().levels) {
+      const dx = x - f.eye[0], dy = y - f.eye[1], dz = z - f.eye[2], far = Math.hypot(dx, dy, dz)
+      motionBody(f.now, key, MOTION_BODY_LOD, level, far > 0 && (dx * f.forward[0] + dy * f.forward[1] + dz * f.forward[2]) / far > MOTION_CENTRAL)
+    }
     motionBodiesEnd(f.now, MOTION_BODY_LOD)
   }
   if (alive) {

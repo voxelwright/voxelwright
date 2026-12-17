@@ -106,7 +106,7 @@ let checks = [
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
   // Action Slice 1 (#1924): the telemetry analyzer on made-up traces, and the played session it judges.
   ['playtest-action-slice-unit', 'node', ['test/playtest-action-slice-unit.mjs'], false, here, { noCore: true }],
-  ['playtest-action-slice', 'node', ['test/playtest-action-slice.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU' }],
+  ['playtest-action-slice', 'node', ['test/playtest-action-slice.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it judges the game as played and needs the built SF release' }],
   ['metal-trace', 'node', ['test/metal-trace.mjs', '--self-check'], false, here, { noCore: true }],
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
   ['overlay-pass', 'node', ['../games/voxels-world/test/overlay-pass.mjs'], false, here, { noCore: true }],
@@ -581,6 +581,12 @@ if (has('changed')) {
   const standalone = elsewhere.filter((n) => !/^sf(-|$)/.test(n))
   if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.mjs`).join(', ')}`)
   checks = checks.filter((c) => picked.run.includes(c[0]))
+}
+// (A played session: a full or `--changed` run does not take the GPU for it.)
+if (!only) {
+  const held = checks.filter((c) => c[5]?.byName)
+  if (held.length) console.log(`run by name (--only): ${held.map((c) => `${c[0]} (${c[5].byName})`).join('; ')}`)
+  checks = checks.filter((c) => !c[5]?.byName)
 }
 if (has('no-draw')) {
   const excluded = checks.filter((c) => c[3]).map((c) => c[0])
