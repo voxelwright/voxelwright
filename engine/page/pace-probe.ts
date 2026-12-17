@@ -751,16 +751,20 @@ const motionSlow: MotionSlowAnswer[] = []
 /** Cells each body has cut through since the last drawn frame. */
 const motionPloughed = new Map<number, number>()
 let motionMover: unknown = null
+let motionMoverAge: (() => number) | undefined
 
 /** What the probe reads of a mover answer (mover.ts `Answer`). Never its `words`: the bridge lets their buffer go. */
 export interface MotionMoverAnswer {
   readonly timing?: MoverTiming
   readonly ploughed?: readonly (readonly [number, number])[]
   readonly step?: boolean
+  readonly age?: number
 }
 function motionMoverAnswer(e: { data?: unknown }): void {
   const answer = e.data as MotionMoverAnswer | undefined
   if (!motionRows || !answer) return
+  // One about the world before it was put back: the bridge does not apply it either.
+  if ((answer.timing || answer.ploughed) && motionMoverAge && answer.age !== motionMoverAge()) return
   for (const [id, cells] of answer.ploughed ?? []) motionPloughed.set(id, (motionPloughed.get(id) ?? 0) + cells)
   const timing = answer.timing
   if (!timing) return
@@ -772,9 +776,12 @@ function motionMoverAnswer(e: { data?: unknown }): void {
   motionSlow.push({ at, ...(waitedMs === undefined ? {} : { waitedMs }), ...timing })
 }
 
-/** Listens to the worker that moves things, whichever it is now: the bridge hires another when one is lost. */
-export function motionWatchMover(worker: { addEventListener(type: 'message', heard: (e: { data?: unknown }) => void): void } | null): void {
-  if (!motionRows || !worker || worker === motionMover) return
+/** Listens to the worker that moves things, whichever it is now: the bridge hires another when one is lost. `age`: the
+ *  world's, as the bridge counts it. */
+export function motionWatchMover(worker: { addEventListener(type: 'message', heard: (e: { data?: unknown }) => void): void } | null, age?: () => number): void {
+  if (!motionRows) return
+  motionMoverAge = age
+  if (!worker || worker === motionMover) return
   motionMover = worker
   worker.addEventListener('message', motionMoverAnswer)
 }

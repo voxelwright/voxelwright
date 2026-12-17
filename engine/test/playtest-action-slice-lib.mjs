@@ -77,10 +77,11 @@ export function readRows(dump, phases = []) {
 /** Whether `t` (ms) lies in a mark the runner made: `{ name, from, to, cut? }`; `cut` marks a real scene change. */
 const marked = (marks, t, cutOnly = false) => marks.some((m) => (!cutOnly || m.cut) && t >= m.from && t <= m.to)
 
-/** Times (ms) at which something touched the driven car: a strike, or cells it cut through (which strike nothing). A
- *  trace from before `ploughed` was recorded tells strikes alone. */
-const contactTimes = (rows) => rows.filter((r) => r.carHits > 0 || (r.carId > 0 && r.ploughed > 0)).map((r) => r.now)
-const near = (times, t, before, after) => times.some((c) => t >= c - before && t <= c + after)
+/** When (ms) something touched which driven car: a strike, or cells it cut through (which strike nothing). A trace from
+ *  before `ploughed` was recorded tells strikes alone. */
+const contactTimes = (rows) => rows.filter((r) => r.carHits > 0 || (r.carId > 0 && r.ploughed > 0)).map((r) => ({ at: r.now, car: r.carId }))
+/** Whether `car` (any, when left out: the eye's change of car is excused on its own) was touched round `t`. */
+const near = (contacts, t, before, after, car) => contacts.some((c) => (car === undefined || c.car === car) && t >= c.at - before && t <= c.at + after)
 
 /** The solver's speed (m/s) at row `i`, riding since row `from`: its travel over the last `solverWindowS` simulated. */
 function solverSpeed(rows, from, i) {
@@ -164,7 +165,7 @@ function simRates(rows) {
 
 function drivingCheck(rows, marks, contacts) {
   const driven = carSteps(rows).filter(({ b, speed, dt }) => speed >= BOUNDS.driveMs && !b.paused && b.worldRate >= 0.999 &&
-    dt * 1000 < BOUNDS.stallMs && !near(contacts, b.now, CONTACT_MS, CONTACT_MS) && !marked(marks, b.now, true))
+    dt * 1000 < BOUNDS.stallMs && !near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId) && !marked(marks, b.now, true))
   // In slow motion every drawn step is short for its wall time: that is `sim-rate`'s fault to tell, not a jerk here.
   const rates = simRates(rows)
   const judged = driven.filter((s) => !(rates[s.i] < BOUNDS.simRate))
@@ -224,7 +225,7 @@ function snapCheck(rows, marks, contacts) {
     if (rates[s.i] < BOUNDS.simRate) { leftForSimRate++; continue }
     const speed = s.speed
     const off = Math.hypot(b.drawnX - (a.drawnX + way[0] * speed * dt), b.drawnY - (a.drawnY + way[1] * speed * dt), b.drawnZ - (a.drawnZ + way[2] * speed * dt))
-    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS)) touched.push(off)
+    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId)) touched.push(off)
     else {
       free.push(off)
       if (!worst || off > worst.m) worst = { m: off, at: b.now, phase: b.phase, kmh: b.kmh }
@@ -403,8 +404,13 @@ function sliceCheck(rows, did) {
   if (!fired.includes('car')) problems.push('no rocket was aimed at a car')
   if (!fired.includes('wall')) problems.push('no rocket was aimed at a building')
   // (A session from before the tools were told has none to check.)
-  const tools = did.rockets?.tools
-  for (const tool of ['Rocket', 'Big charge']) if (tools && !tools.includes(tool)) problems.push(`no shot of the ${tool}`)
+  const { tools, landed } = did.rockets ?? {}
+  for (const tool of ['Rocket', 'Big charge']) {
+    if (!tools) break
+    if (!tools.includes(tool)) problems.push(`no shot of the ${tool}`)
+    // (A charge aimed at nothing the pick finds sets nothing off.)
+    else if (!tools.some((t, i) => t === tool && landed?.[i] !== false)) problems.push(`no shot of the ${tool} went off`)
+  }
   if (!(did.blasts >= 2)) problems.push(`${did.blasts ?? 'no count of'} blasts`)
   if (problems.length) return check('slice-played', title, 'not-measured', { why: problems.join('; '), problems })
   return check('slice-played', title, 'pass', { blasts: did.blasts })
@@ -443,7 +449,7 @@ function yawCheck(rows, marks, contacts) {
     const dt = b.now - a.now, was = a.now - p.now
     if (!(dt > 0 && was > 0) || dt >= BOUNDS.stallMs || was >= BOUNDS.stallMs || b.paused || marked(marks, b.now, true)) continue
     const off = Math.abs(wrap(heading(b) - heading(a) - (wrap(heading(a) - heading(p)) / was) * dt)) * DEG
-    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS)) touched.push(off)
+    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId)) touched.push(off)
     else {
       free.push(off)
       if (!worst || off > worst.deg) worst = { deg: off, at: b.now, phase: b.phase, kmh: b.kmh }
@@ -465,7 +471,7 @@ function dialCheck(rows, contacts) {
     if (!read(b) || !read(a) || a.carId !== b.carId) { from = i; continue }
     const dt = (b.now - a.now) / 1000
     if (dt * 1000 >= BOUNDS.stallMs) { from = i; continue }
-    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS)) { from = i; continue }
+    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId)) { from = i; continue }
     samples++
     const change = kmhOf(b) - kmhOf(a)
     if (Math.abs(change) > Math.max(BOUNDS.dialJumpKmh, BOUNDS.dialRateKmhS * dt)) jumps.push({ at: b.now, from: a.shownSpeed, to: b.shownSpeed, phase: b.phase })
@@ -480,14 +486,19 @@ function dialCheck(rows, contacts) {
     // Each step's travel along the nose of its own row, as the dial reads: a slide is not a wrong reading, and nor is a
     // turn. (The whole chord along the last nose alone read a drift through 65 degrees as half the speed.) The solver's
     // own nose where recorded: the drawn one runs ahead of the pose the dial is read with, by degrees in a spin.
-    let simmed = 0, shown = 0, way = 0
-    for (let j = from + 1; j <= i; j++) {
-      const p = rows[j - 1], q = rows[j]
+    // (A row without its pose or nose is stepped over: the next one's travel and time run from the last that had them.)
+    let simmed = 0, shown = 0, way = 0, last = null, pending = 0
+    for (let j = from; j <= i; j++) {
+      const q = rows[j]
+      if (j > from) { pending += q.steppedS ?? 0; shown += (kmhOf(q) + kmhOf(rows[j - 1])) / 2 }
       const [x, z] = finite(q.solverFrontX, q.solverFrontZ) ? [q.solverFrontX, q.solverFrontZ] : [q.frontX, q.frontZ]
-      if (!finite(p.solverX, p.solverZ, q.solverX, q.solverZ, x, z) || !Math.hypot(x, z)) { simmed = NaN; break }
-      simmed += q.steppedS ?? 0
-      way += Math.abs((q.solverX - p.solverX) * x + (q.solverZ - p.solverZ) * z) / Math.hypot(x, z)
-      shown += (kmhOf(q) + kmhOf(p)) / 2
+      if (!finite(q.solverX, q.solverZ, x, z) || !Math.hypot(x, z)) continue
+      if (last) {
+        simmed += pending
+        way += Math.abs((q.solverX - last.solverX) * x + (q.solverZ - last.solverZ) * z) / Math.hypot(x, z)
+      }
+      last = q
+      pending = 0
     }
     if (!(simmed > 0.2)) continue
     shown /= i - from

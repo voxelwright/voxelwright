@@ -280,6 +280,10 @@ test('a dial that reads right through a drift of 65 degrees passes; one that rea
     assert.equal(wrong.status, 'fail')
     assert.ok(wrong.wrongFrames > 0)
   }
+  // One solver position missing takes its own two steps out, not every window that spans it.
+  const dip = (hole) => of(run(trace({ edit: (r, i) => { if (i >= 200 && i < 215) r.shownSpeed = 25 - Math.min(i - 200, 214 - i); if (hole && i === 207) r.solverX = null } })), 'speedometer')
+  assert.ok(dip(false).wrongFrames > 0)
+  assert.ok(dip(true).wrongFrames >= dip(false).wrongFrames - 2, `${dip(true).wrongFrames} of ${dip(false).wrongFrames}`)
 })
 
 test('frames the GPU finishes in bunches fail', () => {
@@ -296,6 +300,10 @@ test('cells the ridden car cut through are a contact; a trace without the readin
   assert.equal(of(cut, 'pose-snap').status, 'pass')
   assert.equal(cut.numbers.ploughFrames, 1)
   assert.equal(cut.numbers.contacts, 0)
+  // What one car cut excuses nothing of the next one's.
+  const changed = (ploughed) => trace({ edit: (r, i) => { if (i >= 300) r.carId = 8; if (i === 299) r.ploughed = ploughed; if (i >= 315) r.drawnX += 0.4 } })
+  assert.equal(of(run(changed(0)), 'pose-snap').status, 'fail')
+  assert.equal(of(run(changed(12)), 'pose-snap').status, 'fail')
   const old = trace({ edit: jump })
   const column = old.columns.indexOf('ploughed')
   old.columns = old.columns.filter((_, i) => i !== column)
@@ -366,6 +374,11 @@ test('a clean drive alone is not the slice: each part asked for has to have happ
   assert.equal(tools('Rocket', 'Rocket', 'Big charge').status, 'pass')
   assert.match(tools('Big charge', 'Big charge', 'Big charge').why, /no shot of the Rocket/)
   assert.match(tools('Rocket', 'Rocket', 'Rocket').why, /no shot of the Big charge/)
+  // A shot that set nothing off is no shot of its tool.
+  const landed = (...went) => of(run(trace(hit), { phases, did: { ...did, rockets: { ...did.rockets, tools: ['Rocket', 'Rocket', 'Big charge', 'Big charge'], landed: went } } }), 'slice-played')
+  assert.equal(landed(true, false, false, true).status, 'pass')
+  assert.match(landed(true, true, false, false).why, /no shot of the Big charge went off/)
+  assert.match(landed(false, false, true, true).why, /no shot of the Rocket went off/)
   const out = trace({ edit: (r, i) => { hit.edit(r, i); if (i >= 100 && i < 150) r.carId = 0 } })
   assert.match(of(run(out, { phases, did }), 'slice-played').why, /not at the wheel through cruise/)
 })
@@ -423,6 +436,13 @@ test('the probe hears the mover: slow answers with how long the step was out, an
   assert.ok(dump.slowAnswers[1].waitedMs >= 500)
   motionReset()
   assert.equal(motionDump().slowAnswers.length, 0)
+  // An answer about the world before it was put back is not heard, as the bridge does not hear it.
+  motionWatchMover(second, () => 2)
+  heard[1]({ data: { age: 1, timing: { ...quick, ms: 90 }, ploughed: [[7, 3]] } })
+  heard[1]({ data: { age: 2, timing: { ...quick, kind: 'blast', ms: 90 }, ploughed: [[7, 1]] } })
+  frame(sent + 532, car)
+  assert.deepEqual(motionDump().slowAnswers.map((a) => a.kind), ['blast'])
+  assert.equal(motionDump().rows.at(-1)[column], 1)
 })
 
 test('what an excuse is given for is all it excuses', () => {

@@ -263,20 +263,26 @@ function inPage(route) {
       const w = spare && where(spare)
       if (w) targets.unshift({ kind: 'car', yaw: yawTo(w.at[0], w.at[2]), pitch: -0.08 })
     }
+    // (Two shots of each: a car set down ahead of four walls would make a fifth, and a third Big charge.)
+    targets.splice(4)
     while (targets.length < 4) targets.push({ kind: 'street', yaw: eng.pose.yaw + targets.length, pitch: -0.05 })
-    const fired = [], tools = []
+    const fired = [], tools = [], landed = []
+    // The recorder counts every blast, a rocket's too: a shot that added none went off into nothing.
+    const blasts = () => eng.recorder?.summary?.().blasts ?? null
     for (const target of targets) {
       const tool = fired.length < 2 ? 'Rocket' : 'Big charge'
       if (tool !== (tools.at(-1) ?? 'Rocket')) await take(tool)
       await aim(target.yaw, target.pitch)
       mark('rocket', 1500)
+      const before = blasts()
       eng.input.use()
       fired.push(target.kind)
       tools.push(tool)
       await sleep(1700)
+      landed.push(before === null ? null : blasts() > before)
     }
     await sleep(Math.max(0, ms - (performance.now() - began)))
-    return { fired, tools }
+    return { fired, tools, landed }
   }
 
   slice.release = release

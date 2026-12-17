@@ -699,7 +699,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         lap('fallOn')
       }
       if (motionOn()) {
-        motionWatchMover(ph?.moverWorker?.() ?? null)
+        motionWatchMover(ph?.moverWorker?.() ?? null, ph?.moverAge)
         motionSim(now, dt, !to, menuPaused, getTicking(), getTickSentAt())
       }
       if (!to) {
