@@ -230,6 +230,33 @@ test('only bounded profile records reach the frame loop while the GPU gets every
   }
 })
 
+test('the paint shader visits local segments, including across signed bin edges', () => {
+  const lines = [-256, -128, -64, 0, 64, 128, 256].map(z => [-350, z, 350, z, STYLE.whiteDash])
+  const wear = [STYLE.laneWear, STYLE.repair].map(kind => [-350, 0, 350, 0, kind])
+  const bytes = Uint8Array.from(marksBytes({ covers: [], segs: [...lines, ...wear] })).buffer
+  let full, small
+  const g = grid(bytes, read => { full = read })
+  const phone = grid(bytes, read => { small = read }, false)
+  assert.equal(phone[8], 0)
+  assert.deepEqual(full(0, 0), small(0, 0))
+  assert.equal(new Uint32Array(full(0, 0).buffer)[2], 2)
+  const coarse = g[4] - (g[1] | 0) * g[2] - (g[0] | 0)
+  assert.deepEqual(Array.from(g.subarray(g[5] + g[coarse], g[5] + g[coarse + 1])).slice(-2), [7, 8])
+  const refs = (x, z) => {
+    const col = (x >> 8) - (g[0] | 0), row = (z >> 8) - (g[1] | 0)
+    const page = g[g[8] + row * g[2] + col]
+    const k = page + ((z >> 5) & 7) * 8 + ((x >> 5) & 7)
+    return Array.from(g.subarray(g[5] + g[k], g[5] + g[k + 1]))
+  }
+  for (const x of [-351, -256, -1, 0, 255, 350]) {
+    for (const [i, [, z]] of lines.entries()) {
+      for (const dz of [-20, 0, 20]) assert.ok(refs(x, z + dz).includes(i))
+    }
+  }
+  assert.deepEqual(refs(0, 0), [3])
+  assert.deepEqual(refs(-1, -1), [3])
+})
+
 test('a city file keeps a complete, bounded window as the camera crosses bins and teleports', () => {
   // One long profile touches several bins. Dense streets elsewhere must
   // neither drop it nor be scanned on every frame.

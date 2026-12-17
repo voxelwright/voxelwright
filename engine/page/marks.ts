@@ -26,6 +26,9 @@ export const CEILING_SHIFT = 8, CEILING_CLEAR = 5
 
 /** The squares the segments are filed by: 256 cells (25.6 m). */
 const SHIFT = 8
+// Desktop Min gets a second index of visible paint in 3.2 m bins.
+// Memory-constrained devices keep just the original 25.6 m grid.
+const SUB_SHIFT = 5, SIDE = 1 << (SHIFT - SUB_SHIFT)
 /** Paint wear is keyed on whole cells wrapped by this mask (2048 cells), in integers. */
 const WEAR_WRAP = 2047
 /** Whether a square's segments are walked a second time, for crossings, only where its lines run askew (#704, `marked` below): `?markcross=0` walks them always, as before. */
@@ -37,8 +40,7 @@ const REACH = 24
  * identity lets the installer skip work and retry refused imports at rest. */
 export type RoadProfiles = (x: number, z: number) => Uint8Array
 
-// Reuse the GPU grid's exact segment/bin intersections before its upload
-// buffer is released. Retain only profiles, crossing ends and their bin references.
+// Keep only profiles, crossing ends and their coarse bin references.
 function profileWindow(grid: Uint32Array): RoadProfiles {
   const [gx, gz, nx, nz, head, list, at, ns] = grid
   const index = new Uint32Array(ns)
@@ -60,7 +62,7 @@ function profileWindow(grid: Uint32Array): RoadProfiles {
   }
   const ids = new Uint32Array(refs)
   let cursor = 0
-  for (let j = list; j < at; j++) {
+  for (let j = list; j < list + grid[head + nx * nz]; j++) {
     const id = index[grid[j]]
     if (id) ids[cursor++] = id - 1
   }
@@ -120,12 +122,12 @@ function nearbyProfiles(gx: number, gz: number, nx: number, nz: number,
 }
 
 /**
- * marks.bin as the march reads it: eight words of header (the grid's first square x and z, how many squares across
- * and down, where the offsets, the list and the segments begin, how many segments), then each square's first entry
- * in the list (one more than there are squares), the list of segments by square, and the segments (x0, z0, x1, z1,
+ * marks.bin as the march reads it: the grid origin, width and height, offsets to coarse bins, segment
+ * references and segment data, segment count and the optional Min page table offset. Both
+ * indices share a reference array (coarse first) and the same segments (x0, z0, x1, z1,
  * style, cells). Null where the bytes are not marks.
  */
-export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => void): Uint32Array<ArrayBuffer> | null {
+export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => void, fine = true): Uint32Array<ArrayBuffer> | null {
   if (bytes.byteLength % 4) return null
   const w = new Int32Array(bytes)
   if (w.length < 3 || w[0] !== 0x4b52414d) return null
@@ -143,28 +145,64 @@ export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => 
     return empty
   }
   const gx0 = (x0 - REACH) >> SHIFT, gz0 = (z0 - REACH) >> SHIFT, nx = ((x1 + REACH) >> SHIFT) - gx0 + 1, nz = ((z1 + REACH) >> SHIFT) - gz0 + 1
-  const count = new Uint32Array(nx * nz + 1)
-  const each = (i: number, f: (k: number) => void) => {
-    const s = segs.subarray(i * 5, i * 5 + 4)
-    const a0 = (Math.min(s[0], s[2]) - REACH) >> SHIFT, a1 = (Math.max(s[0], s[2]) + REACH) >> SHIFT
-    const b0 = (Math.min(s[1], s[3]) - REACH) >> SHIFT, b1 = (Math.max(s[1], s[3]) + REACH) >> SHIFT
-    // Only the squares the band round the segment reaches into: a long diagonal does not fill its whole box.
-    const dx = s[2] - s[0], dz = s[3] - s[1], l = Math.hypot(dx, dz) || 1, half = (1 << SHIFT) / 2
-    for (let gz = b0; gz <= b1; gz++) for (let gx = a0; gx <= a1; gx++) {
-      const cx = (gx << SHIFT) + half - s[0], cz = (gz << SHIFT) + half - s[1], t = Math.max(0, Math.min(l, (cx * dx + cz * dz) / l))
-      if (Math.hypot(cx - (dx * t) / l, cz - (dz * t) / l) <= half * Math.SQRT2 + REACH) f((gz - gz0) * nx + (gx - gx0))
+  // Both indices use the same capsule around each segment. Walk in file order
+  // twice, once to count references and once to fill their exact ranges.
+  const visit = (shift: number, put: (x: number, z: number, i: number) => void) => {
+    const half = (1 << shift) / 2, radius2 = (half * Math.SQRT2 + REACH) ** 2
+    for (let i = 0; i < ns; i++) {
+      // FAST_SHADE never applies rut wear or repair cuts. Keep those records
+      // in the full list for the survey and for live quality changes.
+      const kind = segs[i * 5 + 4] & 15
+      if (shift === SUB_SHIFT && (kind === STYLES.laneWear || kind === STYLES.repair)) continue
+      const x = segs[i * 5], z = segs[i * 5 + 1], ex = segs[i * 5 + 2], ez = segs[i * 5 + 3]
+      const dx = ex - x, dz = ez - z, inv = 1 / (dx * dx + dz * dz || 1)
+      const a0 = (Math.min(x, ex) - REACH) >> shift, a1 = (Math.max(x, ex) + REACH) >> shift
+      const b0 = (Math.min(z, ez) - REACH) >> shift, b1 = (Math.max(z, ez) + REACH) >> shift
+      for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) {
+        const cx = (a << shift) + half - x, cz = (b << shift) + half - z
+        const t = Math.max(0, Math.min(1, (cx * dx + cz * dz) * inv))
+        if ((cx - dx * t) ** 2 + (cz - dz * t) ** 2 > radius2) continue
+        put(a, b, i)
+      }
     }
   }
-  for (let i = 0; i < ns; i++) each(i, (k) => count[k + 1]++)
+  const head = 9, count = new Uint32Array(nx * nz + 1)
+  const square = (x: number, z: number) => (z - gz0) * nx + x - gx0
+  visit(SHIFT, (x, z) => count[square(x, z) + 1]++)
   for (let k = 0; k < nx * nz; k++) count[k + 1] += count[k]
-  const head = 8, list = head + count.length, at = list + count[nx * nz], out = new Uint32Array(at + ns * 5)
-  out.set([gx0 >>> 0, gz0 >>> 0, nx, nz, head, list, at, ns])
-  out.set(count, head)
-  const fill = count.slice()
-  for (let i = 0; i < ns; i++) each(i, (k) => { out[list + fill[k]++] = i })
-  out.set(new Uint32Array(segs.buffer, segs.byteOffset, ns * 5), at)
-  onFinish?.(profileWindow(out))
-  return out
+  // Keep the survey window and its bounded reference count on the coarse grid.
+  // The shader walks a smaller list per pixel. Each populated square points to
+  // SIDE² consecutive bins, sharing the end offset with the next square.
+  const pageTable = head + count.length
+  const pages = new Uint32Array(fine ? nx * nz : 0)
+  const start = pageTable + pages.length
+  // Empty squares all point at one page of empty bins.
+  let bins = fine ? SIDE * SIDE : 0
+  pages.fill(start)
+  for (let i = 0; i < pages.length; i++) {
+    if (count[i] === count[i + 1]) continue
+    pages[i] = start + bins
+    bins += SIDE * SIDE
+  }
+  const offsets = new Uint32Array(bins + 1)
+  const bin = (x: number, z: number) => {
+    const page = pages[square(x >> (SHIFT - SUB_SHIFT), z >> (SHIFT - SUB_SHIFT))]
+    return page - start + (z & (SIDE - 1)) * SIDE + (x & (SIDE - 1))
+  }
+  offsets[0] = count[nx * nz]
+  if (fine) visit(SUB_SHIFT, (x, z) => offsets[bin(x, z) + 1]++)
+  for (let i = 0; i < bins; i++) offsets[i + 1] += offsets[i]
+  const refs = start + offsets.length, data = refs + offsets[bins]
+  const gpu = new Uint32Array(data + ns * 5)
+  gpu.set([gx0, gz0, nx, nz, head, refs, data, ns, fine ? pageTable : 0])
+  gpu.set(count, head)
+  visit(SHIFT, (x, z, i) => { gpu[refs + count[square(x, z)]++] = i })
+  gpu.set(pages, pageTable)
+  gpu.set(offsets, start)
+  if (fine) visit(SUB_SHIFT, (x, z, i) => { gpu[refs + offsets[bin(x, z)]++] = i })
+  gpu.set(segs, data)
+  onFinish?.(profileWindow(gpu))
+  return gpu
 }
 
 /**
@@ -281,7 +319,13 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let gx = (at.x >> ${SHIFT}u) - i32(marks[0]);
   let gz = (at.y >> ${SHIFT}u) - i32(marks[1]);
   if (gx < 0 || gz < 0 || gx >= i32(nx) || gz >= i32(marks[3])) { return vec4f(col, 0.0); }
-  let k = marks[4] + u32(gz) * nx + u32(gx);
+  let square = u32(gz) * nx + u32(gx);
+  var k = marks[4] + square;
+  if (FAST_SHADE && marks[8] != 0u) {
+    let page = marks[marks[8] + square];
+    let sub = (vec2u(at) >> vec2u(${SUB_SHIFT}u)) & vec2u(${SIDE - 1}u);
+    k = page + sub.y * ${SIDE}u + sub.x;
+  }
   let first = marks[k];
   let last = marks[k + 1u];
   if (first == last) { return vec4f(col, 0.0); }
