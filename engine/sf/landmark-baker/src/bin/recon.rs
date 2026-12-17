@@ -554,6 +554,7 @@ fn seat(
     let mut allowed = vec![false; nx * nz];
     let mut clipped = 0;
     let mut party = 0;
+    let mut beside = 0;
     let mut lost = Vec::new();
     for z in 0..nz {
         for x in 0..nx {
@@ -617,6 +618,16 @@ fn seat(
                         continue;
                     }
                     found = true;
+                } else if owns[i] == 0 && claimed.contains(&(wx, wz)) {
+                    // In front of both walls, at the party line: trim of the next rebuilt front
+                    // stands here. The first keeps the column, as a release building does above.
+                    beside += 1;
+                    for y in (g - oy + 1) as usize..ny {
+                        let at = r.at(x, y, z);
+                        party += usize::from(r.cells[at] != 0);
+                        r.cells[at] = 0;
+                    }
+                    continue;
                 }
                 claim(claimed, wx, wz);
                 allowed[i] = true;
@@ -660,7 +671,7 @@ fn seat(
         "the ground buries {clipped} cells and leaves {solid}"
     );
     println!(
-        "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {given} of {}",
+        "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {given} of {}, trim columns left to the next front {beside}",
         ground.iter().min().unwrap(),
         ground.iter().max().unwrap(),
         given + kept
