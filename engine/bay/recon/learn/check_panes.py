@@ -147,12 +147,13 @@ def picture(kind, title, found):
     faults = [(m, w) for m, w, *_ in (*found[0], *found[1]) if w not in ('kept', 'whole')]
     for mask, word in faults:
         big = cv2.resize(mask.astype(np.uint8), None, fx=PX, fy=PX, interpolation=cv2.INTER_NEAREST)
-        edges = cv2.findContours(big, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+        edges = cv2.findContours(big, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]      # the holes too: a pane may ring another
         cv2.drawContours(pic, edges, -1, (0, 0, 0), 4)
         cv2.drawContours(pic, edges, -1, (255, 0, 255) if word == 'broken' else (255, 255, 255), 2)
     for mask, word in faults:
         y, x = np.nonzero(mask)
-        at = max(int(x.mean() * PX) - 20, 0), int(y.mean() * PX) + (20 if word == 'broken' else 5)
+        i = np.argmin((y - y.mean()) ** 2 + (x - x.mean()) ** 2)       # on the pane itself, also when it is a ring or a U
+        at = max(int(x[i] * PX) - 20, 0), int(y[i] * PX) + (20 if word == 'broken' else 5)
         cv2.putText(pic, word, at, cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 0, 0), 4, cv2.LINE_AA)
         cv2.putText(pic, word, at, cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1, cv2.LINE_AA)
     pic = cv2.copyMakeBorder(pic, 26, 6, 0, 0, cv2.BORDER_CONSTANT, value=(255, 255, 255))
