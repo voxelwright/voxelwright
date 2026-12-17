@@ -736,6 +736,10 @@ $P learn/check_names.py NEW_FOLDER NEW_FOLDER/game SHEETS MASKS    # in the pack
 - **Pictures are private.** They are photographs (Mapillary, CC BY-SA). They stay in `~/.village`, `~/.cache` and private builds, and `evidence` keeps the credit.
   Reserved photographs cannot get in: `street.read` refuses a sheet that holds one, and the list is looked through again before it is written.
 
+On Valencia 20th to 21st (December 17, 2026) 35 faces hang, two of them letters on glass, and 58 signs are refused, 24 of those on a party wall. The check
+**still fails on five** of the 35: two reach under the pavement, and three have an end column where the finished front has no board or a neighbouring part in front.
+`learn/street.py` does not run this check yet. One of the 30 that pass shows things in a window, not a sign: the views agree on it, so nothing here can tell.
+
 Not done: a sign that hangs square to the wall has no plane of its own here. The wall sheet smears it, and it is refused. Nor has an awning's edge. A face
 ends where the wall turns, so a board that goes round a corner loses its end.
 
