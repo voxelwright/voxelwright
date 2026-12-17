@@ -254,6 +254,45 @@ test('a bouncing speedometer (38, 22, 29) fails, and so does one that reads half
   assert.ok(half.wrongFrames > 0)
 })
 
+test('a bounce of the speedometer is told whole: where it turned, in what unit, and what touched the car about then', () => {
+  const still = { touches: { withinMs: 300, most: 0, frames: 0, of: 38 }, contacts: { withinMs: 1000, carHits: 0, ploughed: null, nearestMs: null } }
+  const blip = of(run(trace({ edit: (r, i) => { if (i === 300) r.shownSpeed += 2 } })), 'speedometer')
+  assert.deepEqual(blip.firstBounces, [{ at: 1000 + 301 * 1000 / 60, unit: 'mph', shown: [34, 36, 36, 34], turn: { peak: 36, at: 6000 }, nearby: still, phase: null }])
+  // Down past what the first move reached, and back up a mile an hour at a time before the last: the lowest is told.
+  const dial = [32, 31, 30, 31, 33]
+  const low = of(run(trace({ edit: (r, i) => { r.shownSpeed = dial[i - 300] ?? (i < 300 ? 34 : 33) } })), 'speedometer')
+  assert.equal(low.bounces, 1)
+  assert.deepEqual([low.firstBounces[0].shown, low.firstBounces[0].turn], [[34, 32, 31, 33], { low: 30, at: 1000 + 302 * 1000 / 60 }])
+  const metric = of(run(trace({ edit: (r, i) => { r.shownMph = 0; r.shownSpeed = i === 300 ? 50 : 54 } })), 'speedometer')
+  assert.deepEqual([metric.firstBounces[0].unit, metric.firstBounces[0].shown, metric.firstBounces[0].turn.low], ['km/h', [54, 50, 50, 54], 50])
+  // The unit changed on the way: all of it in the one the dial ends in.
+  const changed = of(run(trace({ edit: (r, i) => { r.shownMph = i < 301 ? 1 : 0; r.shownSpeed = i < 300 ? 34 : i === 300 ? 30 : 55 } })), 'speedometer')
+  assert.deepEqual([changed.firstBounces[0].unit, changed.firstBounces[0].shown], ['km/h', [54.7, 48.3, 48.3, 55]])
+  // 29 km/h is past 18 mph by less than the told tenth: the turn is where the dial got furthest, not where it rounds furthest.
+  const close = of(run(trace({ edit: (r, i) => { r.shownMph = i < 301 ? 1 : 0; r.shownSpeed = i < 300 ? 15 : i === 300 ? 18 : i === 301 ? 29 : 26 } })), 'speedometer')
+  assert.deepEqual(close.firstBounces[0].turn, { peak: 29, at: 1000 + 301 * 1000 / 60 })
+})
+
+test('a bounce of the speedometer tells the hull\'s contacts and the nearest strike, and the same bounces fail as before', () => {
+  const bounced = (edit) => of(run(trace({ edit: (r, i) => { if (i === 300) r.shownSpeed -= 3; edit(r, i) } })), 'speedometer')
+  const near = bounced((r, i) => { if (i === 290) r.touches = 2; if (i === 310) r.touches = 5; if (i === 340 || i === 250) r.touches = 9 })
+  assert.equal(near.status, 'fail')
+  assert.deepEqual(near.firstBounces[0].nearby.touches, { withinMs: 300, most: 5, frames: 2, of: 38 })
+  // A strike 0.5 s before excuses nothing, and is told; so are cells cut through 0.4 s after.
+  const struck = bounced((r, i) => { if (i === 270) r.carHits = 2; if (i === 325) r.ploughed = 40 })
+  assert.equal(struck.status, 'fail')
+  assert.deepEqual(struck.firstBounces[0].nearby.contacts, { withinMs: 1000, carHits: 2, ploughed: 40, nearestMs: 400 })
+  // Within 300 ms of a strike the dial is excused, as it was.
+  assert.equal(bounced((r, i) => { if (i === 290) r.carHits = 1 }).bounces, 0)
+  // Another car got into between the two moves: still counted, as it was, but told as two cars, with what touched either.
+  const swapped = of(run(trace({ edit: (r, i) => { r.carId = i < 302 ? 1 : 2; r.shownSpeed = i < 300 ? 10 : i < 302 ? 15 : i === 302 ? 45 : 42; r.touches = i === 300 ? 4 : 0 } })), 'speedometer')
+  assert.equal(swapped.bounces, 1)
+  assert.deepEqual([swapped.firstBounces[0].cars, swapped.firstBounces[0].shown, swapped.firstBounces[0].nearby.touches.most], [[1, 2], [10, 15, 45, 42], 4])
+  assert.equal(struck.firstBounces[0].cars, undefined)
+  // The report a person reads has it.
+  assert.match(markdown(run(trace({ edit: (r, i) => { if (i === 300) r.shownSpeed -= 3 } }))), /"low": 31/)
+})
+
 /** A drift: the car goes round a bend, its nose turning 65 degrees in a second while it travels 45 degrees off it. */
 function drift(spoil = () => {}) {
   let x = 0, z = 0, last = 0
