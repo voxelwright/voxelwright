@@ -90,6 +90,13 @@ class Both(unittest.TestCase):
         got, _ = T.read(s['kind'], s['out'])
         self.assertEqual([tuple(int(t[k]) for k in ('y0', 'x0', 'y1', 'x1')) for t in got if t['what'] == T.W['window']], [(8, 8, 30, 22)])
 
+    def test_what_its_maker_tagged_as_nothing_is_still_found(self):
+        row = np.array([put('opening', (8, x, 14, x + 2), out=-3) for x in range(10, 30, 4)], T.ROW)       # sky between balusters
+        s = T.paint(row, bare())
+        got, layer = T.read(s['kind'], s['out'], None, np.full(s['kind'].shape, T.NONE), [])
+        self.assertEqual(len(got), len(row))
+        self.assertTrue((T.paint(got, layer)['of'] >= 0).sum() == (s['of'] >= 0).sum())
+
     def test_a_door_keeps_a_surround_of_frame(self):
         s = T.paint(np.array([put('door', (20, 60, 44, 74), case=K['frame'], cw=(1, 1, 1, 0), square=1)], T.ROW), bare())
         got, _ = T.read(s['kind'], s['out'])
