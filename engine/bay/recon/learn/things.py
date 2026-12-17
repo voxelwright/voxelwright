@@ -406,7 +406,10 @@ def read(kind, out, sure=None, of=None, drawn=None):
     got = []
     for what in WHATS[1:]:
         mine = rank == W[what]
-        regions = pieces(mine, what == 'grille') if of is None else [mine & (of == i) for i in np.unique(of[mine]) if i != NONE] + pieces(mine & (of == NONE), what == 'grille')
+        if of is None and what in ('window', 'door'):           # what a ladder or letters cross is still one
+            regions = [q & mine for q in pieces(mine | (rank > W[what]) & (rank != W['awning'])) if (q & mine).any()]
+        else:
+            regions = pieces(mine, what == 'grille') if of is None else [mine & (of == i) for i in np.unique(of[mine]) if i != NONE] + pieces(mine & (of == NONE), what == 'grille')
         for at in regions:
             box = tight(at, (0, 0, *kind.shape))
             if what == 'window' and not (at & (k == K['glass'])).any():

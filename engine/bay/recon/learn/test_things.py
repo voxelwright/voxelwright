@@ -74,6 +74,11 @@ class Both(unittest.TestCase):
         box = [tuple(int(t[k]) for k in ('y0', 'x0', 'y1', 'x1')) for t in got if t['what'] == T.W['window']]
         self.assertEqual(box, [(8, 8, 30, 22)])
 
+    def test_a_ladder_across_a_window_leaves_one_window(self):
+        s = T.paint(np.array([WALL[1], put('grille', (2, 11, 36, 17), fill=0, bar=K['metalwork'], rim=(1, 0, 1, 0), uy=tuple(range(1, 34, 4)), out=6, rout=6)], T.ROW), bare())
+        got, _ = T.read(s['kind'], s['out'])
+        self.assertEqual([tuple(int(t[k]) for k in ('y0', 'x0', 'y1', 'x1')) for t in got if t['what'] == T.W['window']], [(8, 8, 30, 22)])
+
     def test_where_a_whole_wall_is_trim_no_casing_is_made_up(self):
         wall = bare() | {'kind': np.full((60, 90), K['trim'], np.uint8)}
         s = T.paint(np.array([WALL[1]], T.ROW), wall)
