@@ -151,14 +151,30 @@ impl Bodies {
     /// streaming directly into `support::Blocks` without pinning 100 × 172 KB `Sector::Bits` slots (#541).
     /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
     /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
-    pub(super) fn far(&mut self, mut most: usize) -> usize {
+    #[cfg(test)]
+    pub(super) fn far(&mut self, most: usize) -> usize {
+        self.far_slice(most, true)
+    }
+
+    /// Whether the box `far_slice` would work on next has all it needs to come down.
+    pub(super) fn far_is_gathered(&self) -> bool {
+        !self.far_waits_for_support()
+            && self.far.iter().find(|f| f.wait <= 0.0).and_then(|f| f.found.as_ref()).is_some_and(|f| f.next >= f.keys.len())
+    }
+
+    /// On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
+    /// dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
+    /// A crush's small box is no bigger than one judged at once inside the step, and they come three a second while
+    /// a building falls: waiting for those too, `far` would never run (#1924).
+    fn far_waits_for_support(&self) -> bool {
+        self.tier == Tier::Phone && self.support_jobs.iter().any(|j| j.size().iter().product::<usize>() > CRUSH_CELLS)
+    }
+
+    /// `release`: whether a box all gathered may come down in this slice.
+    pub(super) fn far_slice(&mut self, mut most: usize, release: bool) -> usize {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("far: gather and ask");
-        // On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
-        // dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
-        // A crush's small box is no bigger than one judged at once inside the step, and they come three a second while
-        // a building falls: waiting for those too, `far` would never run (#1924).
-        if self.tier == Tier::Phone && self.support_jobs.iter().any(|j| j.size().iter().product::<usize>() > CRUSH_CELLS) {
+        if self.far_waits_for_support() {
             return 0;
         }
         let Some(k) = self.far.iter().position(|f| f.wait <= 0.0) else {
@@ -375,6 +391,9 @@ impl Bodies {
                     most -= 1;
                 }
             }
+        }
+        if !release {
+            return 0;
         }
         let display_only = self.far[k].display_only;
         let mut found = self.far[k].found.take().unwrap();

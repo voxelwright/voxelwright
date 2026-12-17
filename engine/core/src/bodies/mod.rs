@@ -77,6 +77,8 @@ const QUEUE_BACKLOG: f32 = 0.5;
 /// only when the queue is nearly full. The difference is the sectors they reach: one to eight, or a dozen.
 const AT_ONCE_CELLS: usize = 40_000;
 const CRUSH_CELLS: usize = 250_000;
+/// A support job that lets this many cells go is the last queued work its call does.
+const HEAVY_RELEASE: usize = 8_000;
 /// How a blow to a rolling vehicle's chassis is judged (`judge`, #704). Its measure is the speed the vehicle closed
 /// on what it met, along that thing's face (cells a second), never more than the speed it lost: a wall grazed at 10
 /// degrees and 60 km/h (167 cells a second) is met at 29, the part of the speed that goes into it, not 167. Each

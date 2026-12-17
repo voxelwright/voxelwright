@@ -121,6 +121,15 @@ impl Bodies {
         }
         if !self.display_locals.is_empty() { self.resume_display_locals(); }
         stats::tally(|t| t.support_jobs = stats::count(self.support_jobs.len()));
+        for waiting in &mut self.far {
+            waiting.wait -= world_dt;
+        }
+        // One call does one heavy thing (#1924). A wide box that was all gathered as the call began comes down in it,
+        // and the support jobs wait that call out: one each time a box comes down, so neither can starve the other.
+        let far_due = slices > 0 && self.far_is_gathered();
+        // And a support job that let a building's worth go has the rest of the queued work wait for the next call.
+        let mut let_go = false;
+        let mut cold_bay_used = 0usize;
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
         // and hand detached pieces to `take()` with the original blast shove and body cap.
@@ -146,7 +155,7 @@ impl Bodies {
             let support_backlog = QUEUE_TICK * (support_cap as f32 + 1.0);
             self.support_owed = (self.support_owed + frame_dt).min(support_backlog);
             let mut support_slices = 0u32;
-            while self.support_owed + 1e-4 >= QUEUE_TICK && support_slices < support_cap {
+            while !far_due && self.support_owed + 1e-4 >= QUEUE_TICK && support_slices < support_cap {
                 self.support_owed = (self.support_owed - QUEUE_TICK).max(0.0);
                 support_slices += 1;
             }
@@ -159,7 +168,6 @@ impl Bodies {
             } else {
                 usize::MAX
             };
-            let mut cold_bay_used = 0usize;
             let mut bay_solve_used = 0usize;
             for _ in 0..support_slices {
                 if self.support_jobs.is_empty() {
@@ -241,7 +249,10 @@ impl Bodies {
                 if done {
                     let job = self.support_jobs.remove(0);
                     stats::tally(|t| t.support_done += 1);
-                    self.take_finished_support_job(job);
+                    if self.take_finished_support_job(job) >= HEAVY_RELEASE {
+                        let_go = true;
+                        break;
+                    }
                 }
             }
             if self.support_jobs.is_empty() {
@@ -259,9 +270,6 @@ impl Bodies {
         self.ground.pin_body_sectors(&self.list, self.origin);
         // Countdown delay timers by simulated time every call, and pump the queues once a slice (#334).
         // Cleave gathering (`lift_step`/`cleave_box`) lives on the wall clock in `hang_tick(real_dt)`.
-        for waiting in &mut self.far {
-            waiting.wait -= world_dt;
-        }
         for waiting in &mut self.tall_far {
             waiting.wait -= world_dt;
         }
@@ -270,9 +278,10 @@ impl Bodies {
         }
         for slice in 0..slices {
             // A crowded frame already has a full contact pass. Spread the
-            // wider structural checks over replies even during catch-up.
-            if slice == 0 || self.list.len() <= 100 {
-                self.far(if self.list.len() > 100 { 1 } else { 2 });
+            // wider structural checks over replies even during catch-up. So does one whose support jobs built
+            // sectors of the Bay already: a sector is what a slow step is slow at.
+            if !let_go && (slice == 0 || (self.list.len() <= 100 && cold_bay_used == 0)) {
+                self.far_slice(if self.list.len() > 100 { 1 } else { 2 }, far_due && slice == 0);
             }
             // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.
             if self.tall_far_step(1) > 0 {

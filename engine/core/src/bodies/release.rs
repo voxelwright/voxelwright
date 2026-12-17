@@ -737,8 +737,8 @@ impl Bodies {
     /// Revalidates a completed [`support::SupportJob`] against live `Ground` mutations (including
     /// middle-inserted `after = Some(k)` edits, `world_regrow`/`forget_columns`, and `forget_all`,
     /// dropping cleared cells while preserving solid cells with their current live kind, #259, #332)
-    /// and hands the pieces to `take()`.
-    pub(super) fn take_finished_support_job(&mut self, job: support::SupportJob) {
+    /// and hands the pieces to `take()`. Returns how many cells came loose.
+    pub(super) fn take_finished_support_job(&mut self, job: support::SupportJob) -> usize {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("support job: recheck");
         let display_only = job.display_only;
@@ -755,7 +755,7 @@ impl Bodies {
             self.prune_ground_mutations();
             #[cfg(test)]
             tests::SF_PROF.with(|p| p.borrow_mut().jobs_done += 1);
-            return;
+            return 0;
         }
         #[cfg(test)]
         let t_rev = std::time::Instant::now();
@@ -829,6 +829,7 @@ impl Bodies {
         let rev_fills = self.ground.fills.saturating_sub(fills_before_rev) as usize;
         #[cfg(test)]
         let t_take = std::time::Instant::now();
+        let let_go = pieces.iter().map(|p| p.cells).sum();
         if !pieces.is_empty() || !dust.is_empty() {
             if display_only {
                 self.recover_display_cuts(&pieces, &dust);
@@ -851,6 +852,7 @@ impl Bodies {
                 p.jobs_done += 1;
             });
         }
+        let_go
     }
 
     /// Finishes the front queued `SupportJob` synchronously when `support_jobs` reaches its hard cap so
