@@ -2,7 +2,7 @@
 Usage: python check_ground.py ANSWERS PRIVATE_GAME [ORIGINAL_DIST] [--feet]
 
 It also lists where the drawn ground buries a front: more than a glass door's 40 cm solid foot and one 20 cm step over
-the foot the front was built from, along a door's width. `--feet` makes that a failure.
+the lowest cell the front has there, along a door's width. `--feet` makes that a failure.
 """
 import json
 from pathlib import Path
@@ -103,60 +103,80 @@ def clearance(area):
 
 
 def faces(front, answer):
-    """One point every 10 cm, 15 cm before each street face of the ground floor, and the way out of that face.
-    Columns the answer gives to another building are left out."""
+    """One point every 10 cm, 15 cm before each street face of the ground floor: the point, the way out of the face,
+    the sheet's column and the height of the column's lowest cell of this building. Columns with none are left out."""
     o, a, n = pavement.frame(front)
-    line = np.array(next(m for m in front['masses'] if not m.get('slab'))['front'])
-    start, at, out = 0., [], []
+    mass = next(m for m in front['masses'] if not m.get('slab'))
+    line = np.array(mass['front'])
+    ours = ~np.isin(answer[::-1], [K['unknown'], K['not the building']])   # from the sheet's foot up
+    start, rows = 0., []
     for p, q in zip(line[:-1], line[1:]):
         length = np.linalg.norm(q - p)
         t = (q - p) / length
         if t[0] >= .5:
             u = np.arange(.05, length, .1)
             col = cells.index(start + u).clip(0, answer.shape[1] - 1)
-            u = u[(answer[-6:, col] != K['not the building']).any(0)]
+            keep = ours[:, col].any(0)
+            u, col = u[keep], col[keep]
             normal = -t[1] * a + t[0] * n
-            at.append(o + (p + t * u[:, None]) @ np.stack([a, n]) + .15 * normal)
-            out.append(np.tile(normal, (len(u), 1)))
+            at = o + (p + t * u[:, None]) @ np.stack([a, n]) + .15 * normal
+            foot = mass['y'][0] + ours[:, col].argmax(0) / 10
+            rows.append((at, np.tile(normal, (len(u), 1)), col, foot))
         start += length
-    return np.concatenate(at), np.concatenate(out)
+    return tuple(np.concatenate(part) for part in zip(*rows))
 
 
-def stretches(buried):
-    """(first, past the last) of every run of buried columns at least a door wide."""
-    edge = np.flatnonzero(np.diff(np.r_[False, buried, False])).reshape(-1, 2)
-    return [(int(i), int(j)) for i, j in edge if j - i >= DOOR]
+def stretches(buried, columns):
+    """(first, past the last) of every run of buried neighbouring columns at least a door wide."""
+    runs, first = [], None
+    for i, down in enumerate(np.r_[buried, False]):
+        if first is not None and (not down or columns[i] - columns[i - 1] > 1):
+            if i - first >= DOOR:
+                runs.append((first, i))
+            first = None
+        if down and first is None:
+            first = i
+    return runs
 
 
-def seen(points, normals, ground):
-    """The lidar's ground height just before each point's wall, NaN where it saw none there."""
-    tree = cKDTree(ground[:, [0, 2]])
+def seen(points, normals, returns):
+    """The median height of `returns` just before each point's wall, NaN where there are fewer than two."""
+    tree = cKDTree(returns[:, [0, 2]])
     heights = np.full(len(points), np.nan)
     for k, (point, normal, near) in enumerate(zip(points, normals, tree.query_ball_point(points + .25 * normals, .7))):
-        rel = ground[near][:, [0, 2]] - (point - .15 * normal)
+        rel = returns[near][:, [0, 2]] - (point - .15 * normal)
         out, aside = rel @ normal, rel @ np.array([-normal[1], normal[0]])
         use = (out >= 0) & (out < NEAR) & (np.abs(aside) < .5)
         if use.sum() >= 2:
-            heights[k] = np.median(ground[near][use, 1])
+            heights[k] = np.median(returns[near][use, 1])
     return heights
 
 
-def feet(key, foot, points, normals, drawn, ground):
-    """Print every buried stretch and, by the lidar, which side is wrong. Heights are NAVD88 metres."""
+def feet(key, wall, drawn, lidar):
+    """Print every buried stretch and what the lidar saw there. `lidar`: (ground returns, all returns).
+    Heights are NAVD88 metres."""
+    points, normals, columns, foot = wall
     over = drawn - foot
-    found = stretches(over > BURIED)
+    found = stretches(over > BURIED, columns)
     if not found:
         return 0
-    lidar = seen(points, normals, ground)
+    ground = seen(points, normals, lidar[0])
     for i, j in found:
-        known = np.isfinite(lidar[i:j])
+        known = np.isfinite(ground[i:j])
         if known.mean() < .5:
-            why = 'no lidar ground at the wall'
-        elif np.median((drawn[i:j] - lidar[i:j])[known]) > .4:
+            top = lidar[1][lidar[1][:, 1] < np.max(drawn[i:j]) + 1.5]
+            top = seen(points[i:j], normals[i:j], top)
+            top = f'{np.nanmedian(top):.2f}' if np.isfinite(top).any() else 'none'
+            why = f'no lidar ground at the wall (other returns there at {top}, the drawn ground at {np.median(drawn[i:j]):.2f})'
+        elif np.median((drawn[i:j] - ground[i:j])[known]) > .4:
             why = 'the drawn ground is over the lidar ground'
         else:
             why = 'the lidar ground stands there too: the front\'s foot is low'
-        print(f'buried {key} columns {i}-{j} {np.median(over[i:j]):.2f} m (most {over[i:j].max():.2f}): {why}', flush=True)
+        # Within a metre of either end the returns and the drawn ground may be the neighbour's yard or stairs.
+        if j - i < 20 and (columns[i] - columns[0] < 10 or columns[-1] - columns[j - 1] < 10):
+            why = 'at the party line, the neighbour\'s ground may be what stands here; ' + why
+        print(f'buried {key} columns {columns[i]}-{columns[j - 1] + 1} {np.median(over[i:j]):.2f} m '
+              f'(most {over[i:j].max():.2f}): {why}', flush=True)
     return len(found)
 
 
@@ -199,9 +219,9 @@ def measure(answers, game, original=None, strict=False):
         with np.load(answers / f'{key}-{first}.npz') as answer:
             paths = [pavement.passage(p, n, reach)[:, 1:] for p, n, _, reach in pavement.entrances(front, answer)]
             xz, foot, threshold, trimmed = contacts(front, entry, game, answer['kind'])
-            at, normals = faces(front, answer['kind'])
-        walls.append((key, front['masses'][first]['y'][0], at, normals, len(requests)))
-        requests.extend([int(x), int(z), 1] for x, z in cells.index(at))
+            wall = faces(front, answer['kind'])
+        walls.append((key, wall, len(requests)))
+        requests.extend([int(x), int(z), 1] for x, z in cells.index(wall[0]))
         start = len(requests)
         requests.extend([int(x), int(z), 1] for x, z in xz)
         for path in paths:
@@ -236,12 +256,12 @@ def measure(answers, game, original=None, strict=False):
               ','.join(steps) or '-', flush=True)
         failed += int(gap > 5 or missing or step > 20 or blocked or absent or unpaved)
     points, code = world.lidar()
-    ground = points[code == 2]
+    lidar = points[code == 2], points[code != 7]
     buried = 0
-    for key, foot, at, normals, start in walls:
+    for key, wall, start in walls:
         # The quarter-cell height the engine draws, put back over the sea the city's heights leave out.
-        drawn = np.array([columns[start + i][1] for i in range(len(at))]) / 40 + bake.SEA
-        buried += feet(key, foot, at, normals, drawn, ground)
+        drawn = np.array([columns[start + i][1] for i in range(len(wall[0]))]) / 40 + bake.SEA
+        buried += feet(key, wall, drawn, lidar)
     print(f'buried stretches: {buried}', flush=True)
     return failed + (buried if strict else 0)
 

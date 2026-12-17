@@ -540,18 +540,21 @@ the pavement and the first cell of air. For each door from the answer it checks 
 (limit 20 cm) and sweeps a 60 cm square, 1.8 m high, through the installed game cells. The step list uses
 `?` for an incomplete leaf, `!` for an obstruction, `~` for a broken walk and `-` for no eligible door.
 
-It also lists the stretches where the drawn ground buries a front: more than 60 cm over the survey's `ground`, the
-height the front is built from, along at least 60 cm of wall. Past a glass door's 40 cm solid foot and one 20 cm step
-the glass is under the ground. The list is a report; `--feet` makes a stretch fail the check. It fails Valencia today
-with 12 stretches. The causes, from the lidar:
+It also lists the stretches where the drawn ground buries a front: more than 60 cm over the lowest cell the front has
+in a column, along at least 60 cm of wall. Past a glass door's 40 cm solid foot and one 20 cm step the glass is under
+the ground. A front that climbs with its street is not listed. The list is a report, so `street.py` still passes;
+`check_ground.py ... --feet` makes a stretch fail. Valencia has 12: seven of 75 cm and more, and five within 6 cm
+of the bound. By the lidar:
 
-- A front has one `ground`, taken from the sidewalk before it. Where the building stands on a raised yard, the
-  ground at its wall is higher: at E09 by 1.4 m, and the city's ground agrees with the lidar within 30 cm. Most of
-  its 2.3 m ground floor is under the yard, and what the photographs show low on that wall may stand in front of it.
-  The long W06 and W08 have the milder form, one height for a street that climbs.
-- Where the lidar saw no ground at the wall, under a porch or stairs (E05, E07), the city's ground there is its own
-  estimate.
-- The city's ground stands about 22 cm over the lidar's on the whole street, road included. That is the city bake's.
+- The rule at fault is the survey's `ground` (`fronts.py`): one height per front, the 10th percentile of the returns
+  in a band before the footprint. On most fronts it is 5 to 35 cm under the lidar ground at the wall. Where the
+  building stands on a raised yard it is far under: at E09 by 1.4 m, and the city's ground agrees with the lidar
+  within 30 cm. Most of that 2.3 m ground floor is under the yard, and what the photographs show low on it may stand
+  in front of the wall.
+- Under a porch or deck (E07, the end of E05) the lidar saw no ground, so nothing checks the city's ground there.
+- At the end of E04 the drawn ground stands over the lidar ground.
+- Some short stretches at a front's end may be the neighbour's yard or stairs, and are marked so.
+- The city's ground stands about 22 cm over the lidar's on most fronts. That is the city bake's.
 
 The sheets the model reads are anchored at the survey's `ground`, so curing it means taking each front's foot from
 the lidar at its wall and making the sheets again. That is not built.
