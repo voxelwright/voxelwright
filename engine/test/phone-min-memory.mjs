@@ -94,6 +94,12 @@ try {
   for (const preset of boot === 'min' ? ['med', 'min'] : ['min']) {
     await page.evaluate(p => { engine.graphics.preset = p; engine.scale = 0.9 }, preset)
     await page.waitForTimeout(5000)
+    // A Medium pack may still be uploading a slice per frame. The next
+    // residency tick releases the excess once that upload finishes.
+    if (preset === 'min') await page.waitForFunction(() => {
+      const cars = engine.huskResidency()
+      return !cars.loading && cars.resident.length <= cars.cap
+    }, null, { timeout: 30_000 })
     await sample('switch', preset)
   }
   for (const scale of [1, 0.95, 0.9]) {
