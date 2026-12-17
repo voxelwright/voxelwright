@@ -64,13 +64,13 @@ The goal is a trained model that turns the photographs and the lidar of a buildi
 
 `learn/real.py` cuts such sheets from photographs of labelled walls, with the cameras `unroll.py` settled. `learn/parsed_answer.py` lays what the hand-written reader says into the same cells, and `learn/rows.py` draws the photographs, the label and each answer under one another.
 
-**What limits it: the data, more than the picture features** (`learn/probe.py`, December 16, 2026). One small head over frozen DINOv2 ViT-B features (`facebook/dinov2-with-registers-base`, code and weights Apache-2.0 by its repository's README, no gate), 800 steps whatever it was trained on, scored on the 11 labelled Valencia walls. A front is never scored by a head that trained on it, except in the row that says so.
+**What limits it first: the training data, not the size of the backbone** (`learn/probe.py`, December 16, 2026). One small head over frozen DINOv2 ViT-B features (`facebook/dinov2-with-registers-base`, code and weights Apache-2.0 by its repository's README, no gate), 800 steps whatever it was trained on, scored on the 11 labelled Valencia walls. A front is never scored by a head that trained on it, except in the row that says so.
 
-| Trained on | `mean found`, mean of 11 walls (two seeds) |
+| Trained on | `mean found`, mean of 11 walls; a second seed in brackets, where there is one |
 | --- | --- |
 | nothing, a blank wall | .09 |
 | the hand-written reader, for comparison | .36 |
-| 122 CMP facades, kinds only | .35 |
+| 122 of the 606 CMP facades, kinds only | .35 |
 | 10, 20 and 41 synthetic sheets | .44, .48, .52 (.52) |
 | 41 synthetic sheets, without the backbone | .30 |
 | 41 synthetic sheets, with the small DINOv2 (a quarter of the weights) | .49 (.51) |
@@ -79,7 +79,13 @@ The goal is a trained model that turns the photographs and the lidar of a buildi
 | 41 synthetic sheets and three real fronts | .59 (.58) |
 | one half of the same buildings, scored on the other half | .59 |
 
-The same head reaches 1.0 on a wall it is trained on alone. Two things it did not learn from anything: depth (with the lidar withheld, 52 to 54% of surveyed cells are within 15 cm, and a flat wall gets 52%) and flat, clean colour. Lidar reaches 7 to 15% of the cells of most walls. The CMP Facade Database (CC BY-SA by its page) has no scale and no sashes. It added .03 to the synthetic sheets on one seed, which is too little to rest on.
+The same head reaches 1.0 on a wall it is trained on alone. Trained on three fronts it knows those at .83 to .96 and the fourth at .50. Trained on synthetic sheets it reads unseen synthetic ones at .84 and real ones at .52. So what is missing is variety that looks real. Features do matter: without them the score falls by .22, but a backbone a quarter the size loses only .01 to .03. Nothing stronger or finer was tried, nor longer training.
+
+The hand-written reader never answers `sign` or `not the building`, which costs it. On wall, trim, glass, frame and door alone it averages .62 and the synthetic arm .69; the reader is better at doors.
+
+Not learned from anything so far: depth (`relief within a cell` .14 to .17, against .33 between two people), flat clean colour, straight edges. The lidar cannot settle depth as it is cut here: even the labels agree with it no better than a flat wall does, because returns from trees and wires within 2.2 m are kept. It reaches 7 to 15% of the cells of most walls.
+
+The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
 Valencia is for development. Haight, Outer Sunset and North Beach are only ever tested on. Real streets to train on come from elsewhere. Test labels are never made by `parse.py`: it once called a door a window, and a label would carry that on.
 
