@@ -87,7 +87,7 @@ pub(crate) fn tally(count: impl FnOnce(&mut StepStats)) {
     TALLY.with_borrow_mut(count);
 }
 
-/// Zeroes the tally and what was published: `advance` begins.
+/// Zeroes the tally and what was published: `advance` begins, or the world is forgotten.
 pub(crate) fn begin() {
     TALLY.take();
     TOLD.take();
@@ -109,12 +109,13 @@ pub(crate) fn told_ptr() -> *const u32 {
     TOLD.with(|t| t.as_ptr().cast_const().cast::<u32>())
 }
 
-/// Counts a sector built (`fill_of`, and the clipped Bay build).
+/// Counts a sector built by `fill_of` or the clipped Bay build, which is how the solver builds them. A renderer's
+/// sectors, filled straight from encoded edits, are not counted.
 pub(crate) fn built_a_sector() {
     BUILDS.set(BUILDS.get().wrapping_add(1));
 }
 
-/// Sectors built in this instance since it opened, wrapping.
+/// Sectors counted in this instance since it opened, wrapping.
 pub(crate) fn sector_builds() -> u32 {
     BUILDS.get()
 }

@@ -38,6 +38,13 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
   assert.deepEqual(Object.values(work(core)).filter((v) => v !== 0), [])
   core.bodies_advance(Number.NaN)
   assert.equal(work(core).substeps, 0)
+  // A new solver is not told the forgotten one's last step.
+  core.bodies_blast(...CHARGE, 24, -1, 1)
+  core.bodies_advance(1 / 30)
+  assert.ok(work(core).substeps > 0)
+  core.world_forget()
+  core.bodies_flush()
+  assert.deepEqual(Object.values(work(core)).filter((v) => v !== 0), [])
 
   // The overhead of reading them, on the only path that does: a slow step.
   const reads = 10_000

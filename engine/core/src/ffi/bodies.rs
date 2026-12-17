@@ -235,6 +235,8 @@ pub extern "C" fn world_warm_sector(sx: i32, sy: i32, sz: i32) -> u32 {
 pub extern "C" fn world_forget() {
     INSTANCE.with_borrow_mut(|i| {
         i.bodies = None;
+        // The counts are statics: the next solver must not be told this one's.
+        bodies::stats::begin();
         i.out_pending = false;
         i.last_focus_xz = None;
         i.explicit_focus = false;
@@ -332,8 +334,8 @@ pub extern "C" fn bodies_step_stats() -> *const u32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |_| bodies::stats::told_ptr()))
 }
 
-/// Sectors this instance has built since it opened, wrapping, kept or not: for whatever asked, in a step or between
-/// them (an edit, a look for what sleeps unsupported).
+/// Sectors the solver's world has built in this instance since it opened, wrapping, kept or not: for whatever asked,
+/// in a step or between them (an edit, a look for what sleeps unsupported).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sector_builds() -> u32 {
     bodies::stats::sector_builds()
