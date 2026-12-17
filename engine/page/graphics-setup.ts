@@ -160,6 +160,17 @@ export function createGraphicsSetup(
     wiring.applyTier(tier, features, saving)
   }
 
+  /**
+   * The lowest preset aims at what the machine can hold with it (`defaultRate`: 30 where even it cannot make 60,
+   * #941), found by auto-detect or picked by hand alike (#1880): picked, it used to aim at 60 and be held to 30 by the
+   * governor. A limit the player set stays theirs.
+   */
+  const aimAsHeld = () => {
+    if (!limit.from || !(autoDetected || base === 'min')) return
+    const rate = wiring.defaultRate?.() ?? 60
+    if (rate !== 60) self.lowerRate(rate)
+  }
+
   const enterCustom = () => {
     chosen = null
     clearLoweredRate()
@@ -195,6 +206,7 @@ export function createGraphicsSetup(
         enterCustom()
       } else {
         applyPreset(next, saving, false)
+        aimAsHeld()
       }
       wiring.changed?.(setup, { autoDetect: autoDetected })
       if (saving) keep()
@@ -202,10 +214,7 @@ export function createGraphicsSetup(
     autoDetect(saving = true) {
       const tier = wiring.detect()
       applyPreset(tier, saving, true)
-      if (limit.from) {
-        const rate = wiring.defaultRate?.() ?? 60
-        if (rate !== 60) self.lowerRate(rate)
-      }
+      aimAsHeld()
       wiring.changed?.(tier, { autoDetect: true })
       if (saving) keep()
       return tier
@@ -260,10 +269,7 @@ export function createGraphicsSetup(
       } else {
         applyPreset(wiring.detect(), false, true)
       }
-      if (!prefs?.limit && autoDetected) {
-        const rate = wiring.defaultRate?.() ?? 60
-        if (rate !== 60) self.lowerRate(rate)
-      }
+      if (!prefs?.limit) aimAsHeld()
     },
     address(query) {
       const q = parseQualityTier(query.get('quality'))

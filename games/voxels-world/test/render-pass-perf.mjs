@@ -868,12 +868,32 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
   const wgslSrc = readFileSync(new URL('../../../engine/page/march-shade-wgsl.ts', import.meta.url), 'utf8')
   const marchSrc = readSource(new URL('../../../engine/page/march.ts', import.meta.url), 'utf8')
 
-  const tracePixelBody = traceSrc.slice(traceSrc.indexOf('fn tracePixel('), traceSrc.indexOf('@compute @workgroup_size(8, 8)\nfn cs_vis('))
-  const traceCallCount = (tracePixelBody.match(/\btrace\(/g) ?? []).length
-  check(
-    traceCallCount === 1,
-    `tracePixel() has strictly 1 trace() call site so cs_vis* never duplicates march/refine/foliage (got ${traceCallCount})`,
-  )
+  // The visibility pass as it is compiled (#1880): the walk through the world is inlined at every call, and what its loop
+  // keeps from step to step takes registers in all of it. Called twice (the second in the fine cells' retries) and with
+  // 60 scalars kept, it spilled 788 times on an Intel Gen12 and took 49.5 ms of a 924 x 520 frame; once and with 28, 11.8.
+  const { visCode } = await import('../../../engine/page/march-trace/vis.ts')
+  const tracedWorld = { options: { grid: [16, 8, 16], surveyedWalls: true, bricks: true }, levels: [{ grid: [16, 8, 16] }], stride: 4096 }
+  const tracedDeps = { GLOBALS: '', HANDOVER: '', EDITED: () => '', GLASS: '', LIT_LETTERS: 0, EDITS: 8, TRIES: 16, THROUGH: '2.0', PANES: 2 }
+  const visWgsl = visCode(tracedWorld, tracedDeps).replace(/\/\/.*$/gm, '')
+  const walks = (visWgsl.match(/(?<!fn )\bmarch\(/g) ?? []).length
+  check(walks === 1, `the visibility pass compiles the walk through the world once (got ${walks} calls of march())`)
+  const marchFn = visWgsl.slice(visWgsl.indexOf('fn march('))
+  const beforeLoop = marchFn.slice(0, marchFn.indexOf('for (var i = 0u;'))
+  const wide = (text) => (/vec4|vec3|GRID\b|sign\(rd\)|\/ rd\b/.exec(text) ? 3 : /vec2/.test(text) ? 2 : 1)
+  const kept = [...beforeLoop.matchAll(/\b(?:var|let)\s+\w+\s*=\s*([^;]+);/g)].reduce((n, m) => n + wide(m[1]), 0)
+  check(kept > 10 && kept <= 30, `march() keeps at most 30 scalars from step to step (got ${kept})`)
+  // The one loop's legs are shared by the primary ray and four panes: with fewer than each may ask for, a wall behind
+  // glass and many cells of finer cells was lost (128 legs with `?tries=64`, which needs 325).
+  const legs = /override LEGS: u32 = ([^;]+);/.exec(visWgsl)?.[1].replace('PANES_MOST', /const PANES_MOST = (\d+)u;/.exec(visWgsl)?.[1]).replace(/(\d)u\b/g, '$1')
+  for (const tries of [16, 64]) {
+    const got = legs ? Number(new Function('FINE_TRIES', `return ${legs}`)(tries)) : 0
+    check(got >= 5 * (tries + 1) && /leg < LEGS\b/.test(visWgsl), `the visibility pass has a leg for every retry of every pane at ${tries} tries (got ${got})`)
+  }
+  check(/seg\+\+;\s*hit2\.t = -1\.0;\s*continue;/.test(visWgsl), 'a pane the ray has gone on through is not left as what stands behind the glass')
+  const { World } = await import('../../../engine/page/world.ts')
+  let refused = ''
+  try { new World({}, { grid: [68, 4, 4], levels: 1, poolWords: 512, workers: 0 }) } catch (e) { refused = e.message }
+  check(/4 to 64/.test(refused), `a box of more sectors than the march's packed cell holds is refused (${refused || 'it was not'})`)
 
   const marchLoopFns = [
     ['beamMarch', traceSrc.slice(traceSrc.indexOf('fn beamMarch('), traceSrc.indexOf('fn cs_beam('))],
@@ -884,7 +904,7 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
   const vscBody = traceSrc.slice(traceSrc.indexOf('fn verticalSkyColumn('), traceSrc.indexOf('export const RAIN_PUDDLE_WGSL'))
   const lvHolders = [
     ...marchLoopFns
-      .filter(([, body]) => /\bvar\s+lv\s*:\s*Level\b/.test(body) || !/\bvar\s+lvScale\b/.test(body) || !/\bvar\s+rdS\b/.test(body))
+      .filter(([name, body]) => /\bvar\s+lv\s*:\s*Level\b/.test(body) || !/\bvar\s+lvScale\b/.test(body) || (name !== 'march' && !/\bvar\s+rdS\b/.test(body)))
       .map(([name]) => name),
     ...(/\bvar\s+lv\s*:\s*Level\b|\blet\s+lv\s*=\s*g\.level\[L\]/.test(vscBody) ? ['verticalSkyColumn'] : []),
   ]
@@ -919,12 +939,6 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
     roadSideIdx > 0 && wallHitIdx > 0 && roadSideIdx < wallHitIdx
     && !/let side = select\(face,\s*3u,\s*hit\.y > 0\.0\)/.test(storeOpaqueBody.slice(wallHitIdx)),
     'storeOpaque() assigns road side=3u BEFORE wallHit() so surveyed-wall pixels preserve their wall face normal in vis0.w',
-  )
-
-  const fineBlockBody = traceSrc.slice(traceSrc.indexOf('BLOCK: /* wgsl */'), traceSrc.indexOf('if (found) {', traceSrc.indexOf('BLOCK: /* wgsl */')))
-  check(
-    fineBlockBody.includes('q0 + rdS * t') && !fineBlockBody.includes('lv.scale'),
-    'fineCellWgsl().BLOCK uses hoisted rdS * t instead of out-of-scope lv.scale (?walk=loop brick compile safety)',
   )
 
   const clusterLightsBody = shadeSrc.slice(shadeSrc.indexOf('fn evalClusteredLocalLights('), shadeSrc.indexOf('fn retroLocalLights('))

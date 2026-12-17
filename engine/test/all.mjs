@@ -143,6 +143,9 @@ let checks = [
   ['world-pillars', 'node', ['--test', 'test/world-pillars.mjs'], false, here, { noCore: true }],
   ['realm-looks-ui', 'node', ['--test', 'test/realm-looks-ui.mjs'], false, here, { noCore: true }],
   ['wgsl-dawn-check', 'node', ['../games/voxels-world/test/wgsl-dawn-check.mjs'], true],
+  ['shader-isa-parse', 'node', ['--test', 'test/shader-isa-parse.mjs'], false, here, { noCore: true }],
+  // The Intel driver's own instruction, spill and fill counts for marchShade, marchVis and TAA (#1880). Skips itself, saying so, on any other GPU.
+  ['shader-isa', 'node', ['test/shader-isa.mjs'], true, here, { noCore: true, ciSkip: 'needs an Intel GPU on Mesa (it skips itself elsewhere) and launches Chromium' }],
   ['shader-compiler', 'node', ['--test', 'test/shader-compiler.mjs'], false, here, { noCore: true }],
   ['shader-studio', 'node', ['--test', 'test/shader-studio.mjs'], false, here, { noCore: true }],
   ['shader-material', 'node', ['--test', 'test/shader-material.mjs'], false, here, { noCore: true }],

@@ -116,8 +116,6 @@ export const THROUGH = THROUGH_NUM.toFixed(2)
 
 export const PANES = bounded(new URLSearchParams(globalThis.location?.search ?? '').get('panes'), 2, 1, 8, true)
 
-export const INLOOP = new URLSearchParams(globalThis.location?.search ?? '').get('walk') === 'loop'
-
 /** FLAT leaves corners as bright as the open: for seeing what the darkening costs. */
 /** PLAIN: no skip over empty air but from node to node. Slower and never wrong: what the skips are checked against. */
 /** UNDER: the eye is under the sea. The marcher sets it itself, from `under`. */

@@ -298,8 +298,9 @@ export class World {
     this.maxPendingTakes = DEVICE === 'phone' ? World.MAX_PENDING_TAKES_PHONE : World.MAX_PENDING_TAKES_DESKTOP
     const { grid, levels, poolWords } = options
     this.poolCapacity = Math.max(0, poolWords - 64)
-    const validGrid = (g: readonly [number, number, number]) => g.every((n) => n >= 4 && (n & 3) === 0)
-    if (!validGrid(grid)) throw new Error('a box is a multiple of 4 sectors a side (at least 4)')
+    // At most 64: the march packs a cell of a box in a word (march-trace/core.ts), and a field of it holds 64 sectors.
+    const validGrid = (g: readonly [number, number, number]) => g.every((n) => n >= 4 && n <= 64 && (n & 3) === 0)
+    if (!validGrid(grid)) throw new Error('a box is a multiple of 4 sectors a side (4 to 64)')
     const resolvedGrids: (readonly [number, number, number])[] = options.levelGrids
       ? Array.from({ length: levels }, (_, i) => options.levelGrids![i] ?? grid)
       : (options.surveyedWalls && !options.podium && levels >= 3)
@@ -318,7 +319,7 @@ export class World {
             return grid
           })
         : Array.from({ length: levels }, () => grid)
-    if (resolvedGrids.some((g) => !validGrid(g))) throw new Error('a box is a multiple of 4 sectors a side (at least 4)')
+    if (resolvedGrids.some((g) => !validGrid(g))) throw new Error('a box is a multiple of 4 sectors a side (4 to 64)')
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, resolvedGrids[i]))
     this.levelOffsets = []
     let topWords = 0

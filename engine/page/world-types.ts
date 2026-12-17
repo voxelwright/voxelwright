@@ -100,7 +100,7 @@ export interface WorldOptions {
   workers: number
   /** How many times finer than the core's own the finest cells here are (#259, an experiment; worker.ts). */
   fine?: number
-  /** Whether cells may hold cells a quarter their size (#259, an experiment): the marcher then walks them (march.ts BLOCK). */
+  /** Whether cells may hold cells a quarter their size (#259, an experiment): the marcher then walks them (march-trace/common.ts `fineCellWgsl`). */
   bricks?: boolean
   /** @deprecated Removed in #1876 (Zero Legacy P1a); kept as `false` only until march-trace/common.ts drops its read. */
   readonly brickmap?: false

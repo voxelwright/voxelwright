@@ -50,17 +50,19 @@ const governorOf = (g: GovernorFacts | null | undefined): GovernorFacts | null =
     ...(typeof g.pinned === 'boolean' ? { pinned: g.pinned } : {}),
     ...(g.pinnedReason !== undefined ? { pinnedReason: g.pinnedReason === null ? null : String(g.pinnedReason).slice(0, 24) } : {}) } : null
 
-/** One outstanding fence per loop. Depth counts frames submitted before its callback. */
+/** A pending or completed queue wait, plus the most recent interval between frame completions. */
 export interface QueueSample {
   startMs: number
   endMs: number | null
   depth: number
+  gpuIntervalMs?: number | null
 }
 type TimingCulprit = Omit<StallCulprit, 'kind'> & { kind: StallCulprit['kind'] | 'gpu-queue' }
 type TimingSample = FrameSample & { readonly queue?: QueueSample }
 
 export interface TimingProbeOptions {
   startedMs: number
+  behindLoader?: (at: number) => boolean
   settings: RecorderDeps['settings']
   governor?: RecorderDeps['governor']
   playerCell: () => [number, number, number]
@@ -84,12 +86,13 @@ export interface TimingProbe extends RecorderProbe {
   beginHold(reason?: string, maxMs?: number): number
   endHold(id?: number): void
   hold(ms: number, reason?: string): void
-  summaryTiming(): { fpsP50: number; fpsP95: number; worstGapMs: number; stalls: number; frames: number }
+  summaryTiming(): { gpuIntervalMs: number | null; fpsP50: number; fpsP95: number; worstGapMs: number; stalls: number; frames: number }
   clear(): void
 }
 
 export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
   let attached = false
+  let gpuIntervalMs: number | null = null
   let frames = 0
   let stalls = 0
   let worstGapMs = 0
@@ -200,6 +203,8 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies}; ${overlapMs !== undefined ? `${culprit} ${Math.round(overlapMs)} ms` : 'culprit unknown'})`,
       {
         ...(frameGapMs > stallMs ? { frameGapMs: r1(frameGapMs) } : {}),
+        behindLoader: opts.behindLoader?.(endMs - stallMs) ?? false,
+        gpuIntervalMs,
         gapMs: r1(stallMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
         culprit,
         ...(queueWaitMs !== undefined && queue ? { queueWaitMs, gpuInFlight: queue.depth } : {}),
@@ -289,6 +294,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
 
     sampleFrame(gapMs, now, p, rawPerf) {
       frames++
+      gpuIntervalMs = rawPerf?.queue?.gpuIntervalMs ?? null
       const paused = p.paused || p.mapOpen
       const interrupted = pauses.length > 0
       // Without a timestamp we cannot split a legacy menu transition.
@@ -380,6 +386,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       return {
         frames,
         stalls,
+        gpuIntervalMs,
         worstGapMs: r1(worstGapMs),
         fpsP50: p50Gap > 0 ? Math.round(1000 / p50Gap) : 0,
         fpsP95: p95Gap > 0 ? Math.round(1000 / p95Gap) : 0,
@@ -392,6 +399,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       lowHead = 0
       lowCount = 0
       lowJudgedAt = -Infinity
+      gpuIntervalMs = null
       frames = 0
       stalls = 0
       worstGapMs = 0

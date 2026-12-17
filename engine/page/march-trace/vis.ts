@@ -504,7 +504,13 @@ fn beamMinAt(px: vec2u) -> f32 {
   return min(min(d00, d10), min(d01, d11));
 }
 
-// Single-call-site trace() loop: primary hit + up to 4 glass-pane follow-throughs share ONE inlined march/refine/foliage body (#1597).
+// What the primary ray and the four panes after it may each ask for (the cells of finer cells it is turned away from, and
+// the walk that meets something), and 43 skips of the far model's ground between them.
+const PANES_MOST = 5u;
+override LEGS: u32 = PANES_MOST * (${world.options.bricks ? 'FINE_TRIES' : '0u'} + 1u) + 43u;
+// One loop with one march() in it (#1597, #1880): the primary hit, each cell of finer cells it is turned away from, the
+// far model's ground and up to 4 panes of glass all come back to the same leg. Every call is another whole copy of the
+// walk in the program, and its registers with it: keep it at one.
 fn tracePixel(px: vec2u, storeCoord: vec2i) {
   work = 0u;
   visPx = vec2f(px);
@@ -526,6 +532,10 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   }
   var lvlCur = 0u;
   var mostCur = g.most;
+  var cameBy = 0u;
+  var seg = 0u;
+  var segLvl = 0u;
+  var tries = 0u;
   var wideCur = 0.0;
   var spreadCur = g.pixel * g.detail;
   var inPane = false;
@@ -536,11 +546,39 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   var totalThick = 0.0;
   var measured = false;
   var lastLeave = 0.0;
+  var hit1: Hit;
+  hit1.t = -1.0;
   var hit2: Hit;
   hit2.t = -1.0;
 
-  for (var seg = 0u; seg < 5u; seg++) {
-    var hit = trace(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true);
+  for (var leg = 0u; leg < LEGS; leg++) {
+    var hit = march(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true, cameBy);
+    if (FAR_MODEL && hit.t >= 0.0 && looks.far.w > 0.0) {
+      let past = pastFar(rd, hit.t, 0.002 / g.level[hit.level].scale, (g.flags & 64u) != 0u);
+      if (past > hit.t) {
+        tCur = past;
+        lvlCur = hit.level;
+        cameBy = faceBits(hit.n != vec3f(0.0));
+        continue;
+      }
+      if (past < 0.0) { hit.t = -1.0; hit.left = true; }
+    }
+    ${world.options.bricks ? `if ((hit.kind & 64u) != 0u && hit.t >= 0.0 && tries < FINE_TRIES && (wideCur + spreadCur * hit.t) * g.level[hit.level].scale < 1.0) {
+      let f = finer(g.eye, rd, hit);
+      if (f.kind == 0u) {
+        tCur = f.leave;
+        lvlCur = hit.level;
+        cameBy = faceBits(f.side != vec3f(0.0));
+        tries++;
+        continue;
+      }
+      hit.t = f.t;
+      hit.kind = f.kind;
+      hit.n = f.n;
+      hit.out = f.out;
+    }` : ''}
+    hit = orSea(g.eye, rd, hit, segLvl);
+    // A pane off the grid's bearing is one sheet (#1867): see sheetNormal.
     var stepped = false;
     if (hit.t >= 0.0 && (inPane || windowGlass(hit.kind)) && (hit.kind & 79u) != 13u && (hit.kind & 64u) == 0u && hit.level <= 1u) {
       let sheet = sheetNormal(rd, hit);
@@ -551,11 +589,8 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (UNDERWATER && (g.flags & 128u) != 0u && rd.y > 0.0 && hit.t > (g.sea - g.eye.y) / rd.y) {
         hit.t = -1.0;
       }
-      if (hit.t < 0.0) {
-        textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
-        textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
-        return;
-      }
+      hit1 = hit;
+      if (hit.t < 0.0) { break; }
       // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
       // the surface behind it so Pass 2 shades both layers with zero primary ray-march registers.
       if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
@@ -588,11 +623,11 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           spreadCur = g.pixel * max(g.detail, 2.0);
           wideCur = tCur * spreadCur;
           inPane = true;
+          segLvl = lvlCur; cameBy = 0u; tries = 0u; seg++;
           continue;
         }
       }
-      storeOpaque(storeCoord, rd, hit.cell, hit.level, hit.kind, packFace(hit.n), hit.t, hitFoliageMeta);
-      return;
+      break;
     } else {
       hit2 = hit;
       if (hit2.t < 0.0) { break; }
@@ -609,17 +644,29 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
                      10.0, displayPane(pane1Kind) && hit2.kind == pane1Kind && hit2.t - pane1T <= 10.0 / sc2);
       }
-      ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < 4u) {
+      ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < PANES_MOST - 1u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
         if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
         // Past the air at a step it is still the one sheet, crossed whole or measured straight through already.
         if (!measured && hit2.t <= lastLeave + 0.01 / sc2) { totalThick += max(lv2 - hit2.t, 0.0); }
         lastLeave = lv2; tCur = lv2; lvlCur = hit2.level; wideCur = tCur * spreadCur;
+        segLvl = lvlCur; cameBy = 0u; tries = 0u; seg++;
+        hit2.t = -1.0;
         continue;
       }
       break;
     }
+  }
+  // The store and the surface it works out wait for the loop's end, where every ray of a thread does them together.
+  if (!inPane && hit1.t >= 0.0) {
+    storeOpaque(storeCoord, rd, hit1.cell, hit1.level, hit1.kind, packFace(hit1.n), hit1.t, hitFoliageMeta);
+    return;
+  }
+  if (!inPane) {
+    textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
+    textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
+    return;
   }
   let valid2 = hit2.t >= 0.0;
   let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);

@@ -10,6 +10,7 @@
 //
 //   node test/play-verdict.mjs                       the fixtures: every reported session fails, a smooth one passes
 //   node test/play-verdict.mjs --report <file.json>  judge a report's context (or an array of them); exit 1 on a fail
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -541,5 +542,6 @@ if (isMain) {
   }
 
   if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
+  execFileSync(process.execPath, ['--test', join(here, '../../games/voxels-world/test/unit/play-gate-crash.mjs')], { stdio: 'inherit' })
   console.log('\nplay-verdict: ok')
 }

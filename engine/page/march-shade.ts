@@ -49,7 +49,6 @@ export interface ShadeCodeDeps {
   EDITS: number
   TRIES: number
   THROUGH: string
-  INLOOP: boolean
   SUN_AROUND: number
   SUN_SIDE: number
   SUN_TILE: number
@@ -65,7 +64,7 @@ export interface ShadeCodeDeps {
 export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean, probe = false, canGroundTrails = true): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedShade = `var hit = shadeMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
-    world.options.bricks && !deps.INLOOP ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
+    world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
   }`
   return /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}${deps.GLOBALS}
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }

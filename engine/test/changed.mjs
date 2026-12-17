@@ -130,7 +130,8 @@ export const RULES = [
   [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and voxel figures, with the motion vectors of their spin and limbs (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'ragdoll-live', 'upright', 'driving-v4-shaders']],
   [/^engine\/page\/(restir|march\/draw-lighting)\.ts$/, "ReSTIR-DI many-light sampling, its scene denoiser and the history each keeps, and the march's GI and ReSTIR passes that write the shade's light layers (#1681, #1768; restir.mjs is its standalone check)", ['types', 'wgsl-dawn-check', 'restir-reprojection', 'phase6-gi-rays-gpu', 'device-lost-recovery']],
   [/^engine\/page\/storefront-signs\.ts$/, 'storefront lettering and wall-relative motion (#1844)', ['types', 'wgsl-dawn-check', 'sign-words', 'storefront-slots', 'temporal-velocity']],
-  [/^engine\/page\/taa(-[a-z-]+)?\.ts$/, 'temporal reconstruction, camera motion, reactive surfaces and scale changes (#1844)', ['types', 'wgsl-dawn-check', 'tsr-motion', 'temporal-velocity', 'governor-upscaler-gpu', 'postfx-themes', 'sf-look']],
+  [/^engine\/(test\/shader-isa(-lib|-parse)?\.mjs|shader-isa-baseline\.json)$/, "the Intel shader statistics gate, its reader and its baseline (#1880)", ['shader-isa-parse', 'shader-isa']],
+  [/^engine\/page\/taa(-[a-z-]+)?\.ts$/, 'temporal reconstruction, camera motion, reactive surfaces and scale changes (#1844)', ['types', 'wgsl-dawn-check', 'shader-isa', 'tsr-motion', 'temporal-velocity', 'governor-upscaler-gpu', 'postfx-themes', 'sf-look']],
   [/^engine\/page\/offline(-ui)?\.ts$/, 'keeping a Place, a race corridor and release updates on the device (#1623)', ['types', 'stream-r5', 'stream-r3', 'settings-craft']],
   [/^engine\/(page\/build-skew\.ts|test\/build-skew\.mjs)$/, 'telling a player their build is no longer live when a lazy chunk will not load (#1732)', ['types', 'build-skew']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
@@ -156,6 +157,7 @@ export const OUTSIDE_RUNNERS = {
   // Helpers imported by checks
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
+  'shader-isa-lib.mjs': { kind: 'helper', reason: 'Mesa shader-statistics parser and gate imported by shader-isa.mjs and shader-isa-parse.mjs (#1880)' },
   'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
   'webkit-response.mjs': { kind: 'helper', reason: "WebKit's buffer-keeping Response for Node checks, imported by network-opt.mjs and phone-streaming-lifecycle.mjs" },
   'stream-sim.mjs': { kind: 'helper', reason: 'the stream simulator (#704), imported by stream-at-speed.mjs and run by hand for speed sweeps' },
