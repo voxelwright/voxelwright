@@ -18,7 +18,7 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import { loading } from '../../../../../engine/page/loading.ts'
 import type { View } from '../../../../../engine/page/march.ts'
-import { MOTION_CUT, motionOn, motionSample, motionSim, motionStart, motionSubmitted, PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
+import { MOTION_CUT, motionOn, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, PACE_CLOCK_PHASE, paceOn, paceProbe } from '../../../../../engine/page/pace-probe.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
@@ -698,7 +698,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         lap('street')
         lap('fallOn')
       }
-      if (motionOn()) motionSim(now, dt, !to, menuPaused, getTicking(), getTickSentAt())
+      if (motionOn()) {
+        motionWatchMover(ph?.moverWorker?.() ?? null)
+        motionSim(now, dt, !to, menuPaused, getTicking(), getTickSentAt())
+      }
       if (!to) {
         timeline.end('simulation', performance.now())
         return false

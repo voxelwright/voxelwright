@@ -23,8 +23,46 @@ export interface CleaveAsks {
   captureOrbit(center: readonly [number, number, number], radius: number, maxCount: number): void
   captureFling(dir: readonly [number, number, number], speed: number): void
 }
+/** Where one ask's time in this worker went (ms), for the motion probe (#1924, pace-probe.ts). */
+export interface MoverTiming {
+  /** What was asked (worker-messages.ts `actionOf`): `tick`, `blast`, `release`, `orders` and so on. */
+  kind: string
+  /** The handler's own time, `waitHereMs` and `supportMs` included. */
+  ms: number
+  /** From the ask being taken in to its turn. A synchronous call ahead of it keeps it from being taken in: not seen here. */
+  queueWaitMs: number
+  /** Waiting for the tiles of a jump (`here`). */
+  waitHereMs: number
+  /** In the brick-level structural check. Support work the solver does inside a step is not told apart from it. */
+  supportMs: number
+  /** The slowest ask since the last answer that was slow and answered nothing itself (edits and orders alone). */
+  silent?: { kind: string; ms: number }
+}
+/** An ask this slow (ms) that posts no answer is told with the next. */
+const SILENT_SLOW_MS = 30
+let silent: MoverTiming['silent']
+
+/** told.ts's tag for the cells a vehicle cut through: five words each, the body first. */
+const PLOUGH = 19
+/** How many cells each body cut through, by the answer's own words: `[id, cells]`. Read here, before the page has them:
+ *  it lets the words' buffer go as soon as it has read them. */
+function ploughedBy(words: Uint32Array): [number, number][] | undefined {
+  let cuts: Map<number, number> | undefined
+  for (let i = 0; i + 2 <= words.length;) {
+    const end = i + 2 + words[i + 1]
+    if (end > words.length) break
+    if (words[i] === PLOUGH) for (let at = i + 2; at + 5 <= end; at += 5) (cuts ??= new Map()).set(words[at], (cuts.get(words[at]) ?? 0) + 1)
+    i = end
+  }
+  return cuts && [...cuts]
+}
+
 /** What comes back: the core's words, how long it took, how many bodies still move and how many points it tried against the world. */
 export interface Answer extends DisplayOutcome {
+  /** Where this ask's time went (`MoverTiming`). */
+  timing?: MoverTiming
+  /** The cells each body cut through (`[id, cells]`), when any did: a contact the strikes do not tell (#1924). */
+  ploughed?: [number, number][]
   /** Interpolated MOVES for drawing. Gameplay reads the solver poses in words. */
   drawMoves?: Uint32Array<ArrayBuffer>
   /** Maximum seconds the next sample can advance with the current awake set. */
@@ -418,7 +456,7 @@ type MoverMessage = Ask
   | { bayReady: { id: number; x: number; z: number; vel?: [number, number]; timeoutMs?: number } }
   | { bay: [number, number]; branches?: number[]; vel?: [number, number] }
 
-async function handle(data: MoverMessage): Promise<void> {
+async function handle(data: MoverMessage, received: number): Promise<void> {
   if (dead) return
   if ('podium' in data) {
     podiumOn = data.podium
@@ -493,12 +531,23 @@ async function handle(data: MoverMessage): Promise<void> {
   }
   const ask = data, t0 = performance.now(), released = !!ask.blast || !!ask.release || !!ask.cleave || !!ask.combat
   const isStep = !released && !ask.ball && !ask.ignite && (ask.tick !== undefined || ask.hang !== undefined)
+  let kind = 'unknown', waitHereMs = 0, supportMs = 0
+  const timing = (): MoverTiming => {
+    const told: MoverTiming = { kind, ms: performance.now() - t0, queueWaitMs: t0 - received, waitHereMs, supportMs, ...(silent ? { silent } : {}) }
+    silent = undefined
+    return told
+  }
+  const reply = (answer: Answer) => post({ ...answer, timing: timing() }, ask.age)
+  const supported = <T>(check: () => T): T => { const from = performance.now(), out = check(); supportMs += performance.now() - from; return out }
   try {
     const action = actionOf(ask)
+    kind = action.kind
     const core = await ready
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
     // Do not wipe `pendingBay` here: Bay terrain packs are stateless geographic data, not world edits (#544).
+    const waitFrom = performance.now()
     await here
+    waitHereMs = performance.now() - waitFrom
     if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); applyPagedConfig(core); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
@@ -574,7 +623,7 @@ async function handle(data: MoverMessage): Promise<void> {
     }
     if (ask.structuralBrickCheck && core.bodies_structural_brick_check) {
       const { low, dims } = ask.structuralBrickCheck
-      core.bodies_structural_brick_check(low[0], low[1], low[2], dims[0], dims[1], dims[2])
+      supported(() => core.bodies_structural_brick_check?.(low[0], low[1], low[2], dims[0], dims[1], dims[2]))
     }
     if (ask.breakawayRegister && core.bodies_breakaway_register) {
       const { lo, hi, shearDip = 0.08, triggerRegion = 0 } = ask.breakawayRegister
@@ -586,7 +635,7 @@ async function handle(data: MoverMessage): Promise<void> {
     // the one primary it may carry (`Ask`) is done below and answered: none is left undone for want of an answer (#398).
     if (action.kind === 'orders' && ask.hang === undefined && !ask.ignite) {
       if (ask.regionRegister || ask.breakawayRegister) {
-        post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(coreBudget?.pagedMode ? collectPagedSbv(core) : {}) }, ask.age)
+        reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(coreBudget?.pagedMode ? collectPagedSbv(core) : {}) })
         return
       }
       if (ask.ackPredict !== undefined) core.paged_predict_ack?.(ask.ackPredict)
@@ -599,13 +648,16 @@ async function handle(data: MoverMessage): Promise<void> {
         ? collectPagedSbv(core)
         : undefined
       if (busy > 0 || pagedSbv?.rubbleStampWords) {
-        post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: busy || core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv }, ask.age)
+        reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: busy || core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv })
+      } else {
+        const ms = performance.now() - t0
+        if (ms >= SILENT_SLOW_MS && !(silent && silent.ms >= ms)) silent = { kind, ms }
       }
       return
     }
     if (action.kind === 'ragdoll') {
       const ragdoll = core.ragdoll_spawn(action.value[0], action.value[1], action.value[2])
-      post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll }, ask.age)
+      reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll })
       return
     }
     if (action.kind === 'figure') {
@@ -613,7 +665,7 @@ async function handle(data: MoverMessage): Promise<void> {
       const n = core.living_figure(low[0], low[1], low[2], size[0], size[1], size[2]), at = core.bodies_words()
       const words = wasmView(Uint32Array, core.memory, at, n).slice(), figure = core.living_last()
       if (figure) motor(figure, action.value.motor)
-      post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, figure }, ask.age)
+      reply({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, figure })
       return
     }
     if (action.kind === 'spawn') {
@@ -633,7 +685,7 @@ async function handle(data: MoverMessage): Promise<void> {
           core.living_mass?.(spawned, mass.mass ?? 0, cx, cy, cz, ix, iy, iz)
         }
       }
-      post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned }, ask.age)
+      reply({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned })
       return
     }
     const repaired = ask.repair !== undefined && core.living_repair(ask.repair) === 1 ? ask.repair : undefined
@@ -674,7 +726,7 @@ async function handle(data: MoverMessage): Promise<void> {
       const half = Math.ceil((ask.radius ?? 0) / 4) + 2
       const side = 2 * half
       const low = (c: number) => (Math.floor(c / 4) - half) * 4
-      const detached = core.bodies_structural_brick_check(low(bx), low(by), low(bz), side, side, side)
+      const detached = supported(() => core.bodies_structural_brick_check?.(low(bx), low(by), low(bz), side, side, side) ?? 0)
       if (detached > 0) {
         const extraLen = core.bodies_flush ? core.bodies_flush() : 0
         if (extraLen > 0) {
@@ -700,14 +752,15 @@ async function handle(data: MoverMessage): Promise<void> {
     const poseHorizon = isStep ? core.bodies_pose_horizon?.() : undefined
     const simDt = isStep ? core.bodies_last_pose_dt?.() : undefined
     const steps = isStep ? core.bodies_last_steps?.() : undefined
-    post({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) }, ask.age)
+    const ploughed = ploughedBy(words)
+    reply({ words, ...(ploughed ? { ploughed } : {}), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) })
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
     // A birth that failed says 0 (#398): the page's waiters for it (living.ts, person.ts, ragdolls) are answered in
     // order, and the next birth's id does not go to the wrong one.
     dead = true
-    post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), ...(ask.regionRegister ? { regionHandle: 0 } : {}), ...(ask.breakawayRegister ? { breakawayId: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) }, ask.age)
+    reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), ...(ask.regionRegister ? { regionHandle: 0 } : {}), ...(ask.breakawayRegister ? { breakawayId: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) })
     // After the answer, never before it: a closed worker posts nothing more, and answers no ping (bay.ts `share`).
     self.close?.()
   }
@@ -733,6 +786,7 @@ self.onmessage = (e) => {
     void prepareLanding(data.prepareLanding)
     return
   }
+  const received = performance.now()
   queue = queue.then(async () => {
     if ('roadMarks' in data) {
       roadMarks = data.roadMarks
@@ -750,6 +804,6 @@ self.onmessage = (e) => {
         core.bay_furniture_tile_ready?.(tx, tz, on ? 1 : 0)
       }
     } else if ('finishLanding' in data) finishLanding(data.finishLanding)
-    else return handle(data)
+    else return handle(data, received)
   }).catch(() => {})
 }

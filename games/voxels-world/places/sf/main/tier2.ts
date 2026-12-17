@@ -801,6 +801,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     compat,
   })
   sim.playHooks = { ...toolsApi.playHooks, carEntry,
+    moverWorker: () => moverBridge.moverWorker,
     beforeStunts(dt, reset) {
       const interrupted = reset || !!cs.rewind && cs.rewind.state !== 'live'
       playFeat?.roam?.frame(dt, interrupted)
