@@ -22,7 +22,7 @@ const START_Z = DOOR_Z - 3 - 9
 /** The jump: 3.8 m/s up, from 1.9 s into the walk. */
 const JUMP_AT = 1.9, JUMP_V = 3.8, G = 9.8
 
-const DID = { mount: 'F', dismount: 'F', drive: { shopLeftM: 4 }, approach: { how: 'walked' }, visit: { entered: true, exited: true }, shopId: 'shop' }
+const DID = { mount: 'F', dismount: 'F', drive: { ended: 'stopped', shopLeftM: 4 }, approach: { how: 'walked' }, visit: { entered: true, exited: true }, shopId: 'shop' }
 
 /** A clean session. `edit(row, sample, t)` spoils it; `t` is the time on foot (s), negative while driving. */
 function session({ fps = 60, speed = SPEED, hour = 22, walk = WALK, edit = () => {} } = {}) {
@@ -244,7 +244,7 @@ test('without a real walk in and out, a sprint and a jump, the slice was not pla
   // Space pressed with the feet staying down is no jump.
   why({ edit: (r, s, t) => { if (t > 0) s.y = FLOOR } }, /no jump/)
   const made = session()
-  const failed = [{ mount: 'engine' }, { dismount: 'engine' }, { drive: { shopLeftM: 900 } }, { drive: { shopLeftM: null } }, { drive: undefined }, { approach: { how: 'placed' } },
+  const failed = [{ mount: 'engine' }, { dismount: 'engine' }, { drive: { ended: 'stopped', shopLeftM: 900 } }, { drive: { ended: 'stopped', shopLeftM: null } }, { drive: { ended: 'timeout', shopLeftM: 4 } }, { drive: { ended: 'lost', shopLeftM: 4 } }, { drive: undefined }, { approach: { how: 'placed' } },
     { visit: { entered: false } }, { visit: { entered: true, exited: false } }, { shopId: 'another' }, { shopId: undefined }]
   for (const did of [...failed.map((spoilt) => ({ ...DID, ...spoilt })), undefined]) {
     const result = analyzeSlice2({ ...made, did, pageErrors: [], lateCompiles: 0, anomalies: [] })
@@ -356,4 +356,36 @@ test('a car set down faces along the street, whichever way its motor calls its f
       assert.ok(Math.abs(x * Math.cos(q) + z * Math.sin(q) - 0.8) < 1e-9 && Math.abs(z * Math.cos(q) - x * Math.sin(q) + 0.6) < 1e-9, `front ${front}`)
     } finally { set.done() }
   }
+})
+
+test('the drive says how it ended: stopped at the shop, out of time or out of the car', async () => {
+  const car = (at) => ({ riding: {}, telemetry: { kmh: 0 }, where: () => ({ at, front: [1, 0, 0] }) })
+  for (const [alive, ms, ended] of [[car([0, 0, 0]), 1000, 'stopped'], [car([-8000, 0, 6000]), 120, 'timeout'], [{ riding: null }, 1000, 'lost']]) {
+    const drive = playing({ alive })
+    try { assert.equal((await drive.slice.nightDrive(ms)).ended, ended) } finally { drive.done() }
+  }
+})
+
+test('the walk to the door sprints while it is far, so that a drive that stopped short is still walked', async () => {
+  // Feet that move toward the door, 60 m off, by the keys held: at ten times the game's speeds, to keep this short.
+  const feet = [0, 0, 600], shift = []
+  const walk = playing({
+    me: { feet: { at: feet }, walk: () => {} }, world: { stats: { wanted: 0, stale: 0 } },
+    walkIn: { placementFor: () => ({ doorX: 0, doorZ: 3, nx: 0, nz: -1, floorYCells: 0 }), isWalkInReady: () => true },
+  })
+  let was = performance.now()
+  const moving = setInterval(() => {
+    const now = performance.now(), dt = (now - was) / 1000
+    was = now
+    if (!walk.held.has('KeyW')) return
+    const far = feet[2] / 10
+    shift.push({ far, held: walk.held.has('ShiftLeft') })
+    feet[2] -= Math.min(feet[2], (walk.held.has('ShiftLeft') ? 45 : 14.4) * 10 * dt)
+  }, 8)
+  try {
+    assert.equal((await walk.slice.approach()).how, 'walked')
+    assert.ok(shift.some((s) => s.held && s.far > 30), 'no sprint while far')
+    assert.ok(shift.some((s) => !s.held && s.far < 6), 'no walk at the end')
+    assert.equal(walk.held.size, 0)
+  } finally { clearInterval(moving); walk.done() }
 })

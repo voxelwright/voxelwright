@@ -170,7 +170,7 @@ export function inPage({ route, shop }) {
   /** Fast along the street, then braking to stop abreast of the shop's door. */
   slice.nightDrive = async (ms) => {
     const stopAt = alongOf(shop.x * 10, shop.z * 10), began = performance.now()
-    let steer = 0, stuckSince = null, top = 0, backed = 0, braking = false, left = null
+    let steer = 0, stuckSince = null, top = 0, backed = 0, braking = false, left = null, ended = 'timeout'
     const turnTo = (way) => {
       if (way === steer) return
       if (steer) hold(steer > 0 ? 'KeyD' : 'KeyA', false)
@@ -180,16 +180,15 @@ export function inPage({ route, shop }) {
     hold('KeyW', true)
     while (performance.now() - began < ms) {
       const c = e().alive.riding
-      if (!c) break
-      const w = where(c)
-      if (!w) break
+      const w = c ? where(c) : null
+      if (!w) { ended = 'lost'; break }
       const kmh = Math.abs(e().alive.telemetry?.kmh ?? 0), v = kmh / 3.6
       top = Math.max(top, kmh)
       const s = alongOf(w.at[0], w.at[2])
       left = (stopAt - s) / 10
       // (Room to stop from this speed at 5 m/s².)
       braking ||= left <= (v * v) / 10 + 8
-      if (braking && kmh <= 5) break
+      if (braking && kmh <= 5) { ended = 'stopped'; break }
       // A point of the street over a second ahead: nearer than that, a fast car weaves.
       const to = pointAt(s + Math.max(250, v * 12))
       const err = wrap(Math.atan2(to[1] - w.at[2], to[0] - w.at[0]) - Math.atan2(w.front[2], w.front[0]))
@@ -210,7 +209,7 @@ export function inPage({ route, shop }) {
     }
     turnTo(0)
     release()
-    return { topKmh: Math.round(top), backedOut: backed, shopLeftM: left === null ? null : Math.round(left) }
+    return { ended, topKmh: Math.round(top), backedOut: backed, shopLeftM: left === null ? null : Math.round(left) }
   }
 
   /** A sprint back down the street from the car, with a jump in the middle of it. */
@@ -230,8 +229,12 @@ export function inPage({ route, shop }) {
 
   /** To 3 m out from the door, on foot; set down there, and said so, when the way is barred. */
   slice.approach = async () => {
-    const there = () => feetOff(...atDoor(3)) < 0.8
-    let how = (await walk(() => atDoor(3), there, 25_000)) ? 'walked' : 'placed'
+    const off = () => feetOff(...atDoor(3))
+    const there = () => off() < 0.8
+    // Sprinting until near: a walk is 1.4 m/s (person.ts), and the drive may have stopped a long way off. The time
+    // allowed is twice a 4.5 m/s sprint's, and some.
+    const limit = 15_000 + (Number.isFinite(off()) ? off() : 0) * 450
+    let how = (await walk(() => { hold('ShiftLeft', off() > 6); return atDoor(3) }, there, limit)) ? 'walked' : 'placed'
     release()
     if (how === 'placed') {
       slice.notes.push(`the walk to the shop's door stopped ${Math.round(feetOff(...atDoor(3)))} m short: set down there`)

@@ -30,8 +30,9 @@ export const BOUNDS = {
   /** The share of a judged span's rows that need a sample of their own, and of the rows indoors that the eye check
    *  must be able to judge (keys, covers and pauses excuse some). */
   sampled: 0.95, judgedIndoors: 0.75,
-  /** The drive ended at the shop: this near along the route (m), so that the player walks the rest. */
-  arriveM: 60,
+  /** The drive ended stopped, this near the shop along the route (m): the runner sprints the rest (the braking point
+   *  assumes 5 m/s², so a car that brakes harder stops short). */
+  arriveM: 150,
   /** A drop (m) of the feet or the eye within `dropMs`, or a feet step this far in one frame, is a fall or a teleport. */
   dropM: 0.8, dropMs: 500, stepM: 0.8,
   /** A jump takes the feet at least this high (m). */
@@ -199,7 +200,7 @@ function playedCheck(rows, samples, track, changes, did) {
   if (!(drive.topKmh >= BOUNDS.nightKmh)) problems.push(`night driving never reached ${BOUNDS.nightKmh} km/h`)
   if (did?.dismount !== 'F') problems.push('F did not get out')
   const left = did?.drive?.shopLeftM
-  if (!(finite(left) && Math.abs(left) <= BOUNDS.arriveM)) problems.push(`the drive did not end at the shop (${finite(left) ? `${left} m left` : 'no distance'})`)
+  if (!(did?.drive?.ended === 'stopped' && finite(left) && Math.abs(left) <= BOUNDS.arriveM)) problems.push(`the drive did not end at the shop (${did?.drive?.ended ?? 'no drive'}, ${finite(left) ? `${left} m left` : 'no distance'})`)
   if (did?.approach?.how !== 'walked') problems.push('the player did not walk to the door')
   if (!(did?.visit?.entered && did.visit.exited)) problems.push('the runner did not finish its walk in and out')
   if (!track.length) problems.push('the walk-in shop was not sampled')
