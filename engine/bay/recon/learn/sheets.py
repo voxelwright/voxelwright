@@ -66,8 +66,19 @@ def wrong(s, read=True, answer=True):
     return out
 
 
+def beside(on):
+    """The cells that are on, and the eight round each."""
+    p = np.pad(on, 1)
+    return np.any([p[1 + i:p.shape[0] - 1 + i, 1 + j:p.shape[1] - 1 + j] for i in (-1, 0, 1) for j in (-1, 0, 1)], axis=0)
+
+
 def agree(mine, truth, shown=True):
-    """How an answer compares with a known one, over the cells that are known (and, with `shown`, really seen)."""
+    """How an answer compares with a known one, over the cells that are known (and, with `shown`, really seen).
+
+    `found` forgives a line that is one cell off: for each kind, how much of the truth has the same kind in or next to
+    it in the answer, and the other way round, as one number (F1). Two careful readers of one wall share only .22 of
+    their window frames cell for cell, so `overlap` of a thin thing says little about who is right. `relief` is the depth of only those cells that one or the
+    other puts more than a cell off the wall line: most of a wall is on it, so a blank wall gets `depth` nearly right."""
     on = (truth['sure'] > 0) & (truth['shown'] if shown else True)
     a, b = mine['kind'][on], truth['kind'][on]
     each = {}
@@ -75,10 +86,19 @@ def agree(mine, truth, shown=True):
         both, either = ((a == k) & (b == k)).sum(), ((a == k) | (b == k)).sum()
         if (b == k).any():
             each[name] = round(float(both / either), 3)
+    found = {}
+    for name in each:
+        m, t = mine['kind'] == KINDS.index(name), truth['kind'] == KINDS.index(name)
+        # weighed as F1: the share of mine that is true, and of the truth that is mine
+        right, whole = (m & on & beside(t)).sum() / max((m & on).sum(), 1), (t & on & beside(m)).sum() / (t & on).sum()
+        found[name] = round(float(2 * right * whole / (right + whole)), 3) if right + whole else 0.
     off = np.abs(mine['out'][on].astype(int) - truth['out'][on])
+    deep = np.maximum(np.abs(mine['out'][on].astype(int)), np.abs(truth['out'][on])) > 1      # either says it is off the line
     c = np.abs(mine['colour'][on].astype(float) ** (1 / 2.2) - truth['colour'][on].astype(float) ** (1 / 2.2)).mean(-1)
     return {'cells': int(on.sum()), 'same kind': round(float((a == b).mean()), 3), 'overlap': each,
-            'mean overlap': round(float(np.mean(list(each.values()))), 3), 'depth within a cell': round(float((off <= 1).mean()), 3),
+            'mean overlap': round(float(np.mean(list(each.values()))), 3), 'found': found,
+            'mean found': round(float(np.mean(list(found.values()))), 3), 'depth within a cell': round(float((off <= 1).mean()), 3),
+            'relief within a cell': round(float((off[deep] <= 1).mean()), 3) if deep.any() else None,
             'colour off': round(float(np.median(c)), 3)}
 
 

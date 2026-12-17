@@ -34,6 +34,28 @@ class Sheets(unittest.TestCase):
         self.assertEqual(got['overlap']['glass'], 0)
         self.assertLess(got['depth within a cell'], 1)
 
+    def test_a_blank_wall_finds_no_relief(self):
+        truth = sheet(20, 30)
+        got = agree(truth | {'kind': np.ones_like(truth['kind']), 'out': np.zeros_like(truth['out'])}, truth)
+        self.assertGreater(got['depth within a cell'], .9)
+        self.assertEqual((got['relief within a cell'], got['found']['glass']), (0, 0))
+
+    def test_a_bar_one_cell_off_is_found_and_two_off_is_not(self):
+        def bar(column):
+            s = sheet(20, 30)
+            s['kind'][:] = 1
+            s['kind'][2:18, column] = KINDS.index('frame')
+            return s
+        self.assertEqual(agree(bar(11), bar(10))['overlap']['frame'], 0)
+        self.assertEqual(agree(bar(11), bar(10))['found']['frame'], 1)
+        self.assertEqual(agree(bar(12), bar(10))['found']['frame'], 0)
+
+    def test_frames_everywhere_are_not_found_for_free(self):
+        truth = sheet(20, 30)
+        truth['kind'][2:18, 10] = KINDS.index('frame')
+        every = truth | {'kind': np.full_like(truth['kind'], KINDS.index('frame'))}
+        self.assertLess(agree(every, truth)['found']['frame'], .25)
+
     def test_cells_nobody_knows_do_not_count(self):
         truth = sheet()
         truth['sure'][2:4, 3:6] = 0
