@@ -9,10 +9,13 @@
 //    changes pixels inside the face (with cover-crop, no stretch, clean blank panel on null), leaves pixels
 //    outside unchanged, and carving the backing punches a hole in the picture.
 //
+// 5. In a build with shop names (engine/bay/recon/README.md "Shop names"): they hang without a switch, none is in
+//    `realm.signs`, and the largest ones show their own picture where the list puts them.
+//
 //   node engine/test/placements.mjs [--dist <sf-dist>] [--headed]
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { placementBasis, placementCornersMetres, shapePlacement, wrongPlacements } from '../page/placements.ts'
@@ -827,6 +830,59 @@ try {
     breakRes.before.whole && !breakRes.after.whole && breakRes.centerDiff > 20,
     `carved backing punched hole in picture (${breakRes.before.tiles} -> ${breakRes.after.tiles}, center RGB diff ${breakRes.centerDiff.toFixed(1)})`,
   )
+
+  // ── 5. Shop names, where the build has them ──
+  const namesFile = join(distDir, 'sf/names/names.json')
+  if (existsSync(namesFile)) {
+    console.log("5. The build's shop names")
+    const { names } = JSON.parse(readFileSync(namesFile, 'utf8'))
+    const live = await page.evaluate(() => ({ names: globalThis.engine.placements.stats().names, signs: globalThis.realm.signs.list().map((s) => s.id) }))
+    check(live.names === names.length && live.names > 0, `${live.names} of ${names.length} names hang without a switch`)
+    check(!names.some((n) => live.signs.includes(n.id)), 'no name is among the signs that can be swapped')
+    const largest = names.filter((n) => !n.cut).sort((a, b) => b.face.size[0] * b.face.size[1] - a.face.size[0] * a.face.size[1]).slice(0, 4)
+    for (const n of largest) {
+      const shot = cameraLookingAt(n.face, 6, 0, 0)
+      const [bl, , tr, tl] = placementCornersMetres(n.face)
+      const [nu, nv] = [96, Math.max(12, Math.round((96 * n.face.size[1]) / n.face.size[0]))]
+      const at = []
+      for (let v = 0; v < nv; v++) for (let u = 0; u < nu; u++) {
+        at.push(projectPoint(shot, [0, 1, 2].map((a) => tl[a] + ((u + 0.5) / nu) * (tr[a] - tl[a]) + ((v + 0.5) / nv) * (bl[a] - tl[a]))).slice(0, 2))
+      }
+      const like = await page.evaluate(async ({ id, picture, shot, fovDeg, at, nu, nv }) => {
+        const e = globalThis.engine
+        Object.assign(e.pose, { x: shot.centre[0], y: shot.centre[1], z: shot.centre[2], yaw: shot.heading, pitch: shot.pitch })
+        delete e.pose.tilt
+        e.fov = fovDeg
+        const deadline = performance.now() + 4000
+        while (!e.placements.ready(id) && performance.now() < deadline) await globalThis.__adTest.waitFrames(1)
+        await globalThis.__adTest.waitFrames(6)
+        const frame = await globalThis.__adTest.captureRgba()
+        const img = new Image()
+        img.src = new URL(`names/${picture}`, location.href).href
+        await img.decode()
+        const c = document.createElement('canvas')
+        c.width = nu; c.height = nv
+        const ctx = c.getContext('2d')
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(img, 0, 0, nu, nv)
+        const want = ctx.getImageData(0, 0, nu, nv).data
+        const luma = (d, p) => 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]
+        const a = [], b = []
+        at.forEach(([x, y], i) => {
+          if (!(x > 2 && y > 2 && x < frame.w - 3 && y < frame.h - 3)) return
+          let sum = 0
+          for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) sum += luma(frame.data, ((Math.floor(y) + j) * frame.w + Math.floor(x) + k) * 4)
+          a.push(sum / 9); b.push(luma(want, i * 4))
+        })
+        const mean = (q) => q.reduce((s, v) => s + v, 0) / Math.max(1, q.length)
+        const ma = mean(a), mb = mean(b)
+        let ab = 0, aa = 0, bb = 0
+        for (let i = 0; i < a.length; i++) { ab += (a[i] - ma) * (b[i] - mb); aa += (a[i] - ma) ** 2; bb += (b[i] - mb) ** 2 }
+        return ab / Math.sqrt(Math.max(aa * bb, 1e-9))
+      }, { id: n.id, picture: n.picture, shot: { ...shot, centre: city(shot.centre) }, fovDeg, at, nu, nv })
+      check(like > 0.6, `${n.id}: the game shows its picture where the list puts it (${like.toFixed(2)} > 0.6)`)
+    }
+  }
 
   check(pageErrors.length === 0, `no page errors${pageErrors.length ? ` (${pageErrors.join('; ')})` : ''}`)
   await context.close()
