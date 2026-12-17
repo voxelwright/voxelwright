@@ -44,7 +44,7 @@ export interface DirectLightTarget {
 }
 
 export interface AtmosphereDeps {
-  march: Pick<Marcher, 'light' | 'moon' | 'beacons' | 'air' | 'rain'>
+  march: Pick<Marcher, 'light' | 'liveSun' | 'moon' | 'beacons' | 'air' | 'rain'>
   core: Pick<Core, 'hero_night' | 'hero_reach'>
   query: Pick<URLSearchParams, 'get' | 'has'>
   resetTaa: () => void
@@ -200,6 +200,7 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     if (next !== hour) resetTaa()
     hour = next
     const { sun, rawSun, day, low } = sunOf(hour)
+    march.liveSun = false
     lightBy(sun, day, low, WHOLE_MOON, undefined, rawSun)
   }
 
@@ -210,6 +211,7 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     const lit = sunlight([ce * Math.sin(az), Math.sin(el), ce * Math.cos(az)])
     hour = null
     resetTaa()
+    march.liveSun = false
     lightBy(lit.sun, lit.day, lit.low, WHOLE_MOON, undefined, lit.rawSun)
   }
 
@@ -250,6 +252,7 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     const off = Math.hypot(sun[0] - tw0, sun[1] - tw1, sun[2] - tw2)
     // The moon's disc is drawn where the light comes from: shown once the light is the moon's, not sliding there.
     if (k === 1 && apart > 0.05) resetTaa()
+    march.liveSun = true
     lightBy(
       sun,
       day,
@@ -268,6 +271,7 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     resetTaa()
     if (!local?.air?.sun) return setHour(null)
     hour = null
+    march.liveSun = false
     lightBy(local.air.sun, 1, 0, WHOLE_MOON, local.air.grade ? [local.air.grade[0], local.air.grade[1]] : grade, local.air.sun)
   }
 

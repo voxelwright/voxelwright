@@ -93,12 +93,16 @@ try {
     const alone = await quiet()
     const { context, page, from } = await open({ viewport: { width: 1280, height: 720 }, recordVideo: { dir: raw, size: { width: 1280, height: 720 } } })
     const wait = (ms) => page.waitForTimeout(ms)
+    // The hour will move every frame, which empties the sun maps: the shader that traces the sun draws the clip (#1880).
+    // Two frames on, `wanted` speaks of that shader.
+    await page.evaluate(() => new Promise((done) => { globalThis.engine.march.liveSun = true; requestAnimationFrame(() => requestAnimationFrame(done)) }))
+    await page.waitForFunction(() => globalThis.engine.march.shadeDrawn.wanted, null, { timeout: 180e3 })
     // From where the banner comes into its near pass, in the late afternoon; then the hour run on into the night.
-    await page.evaluate(() => { const p = globalThis.engine.boards.plane; p.call(false); p.begin(); globalThis.engine.hour = 16.5 })
+    await page.evaluate(() => { const p = globalThis.engine.boards.plane; p.call(false); p.begin(); globalThis.engine.hour = 16.5; globalThis.engine.march.liveSun = true })
     await wait(2500)
     const begins = (Date.now() - from) / 1000
     await wait(1500)
-    await page.evaluate(() => new Promise((done) => { const began = performance.now(), step = () => { const t = Math.min(1, (performance.now() - began) / 24000); globalThis.engine.hour = 16.5 + 5 * t; if (t < 1) requestAnimationFrame(step); else done() }; step() }))
+    await page.evaluate(() => new Promise((done) => { const began = performance.now(), step = () => { const t = Math.min(1, (performance.now() - began) / 24000); globalThis.engine.hour = 16.5 + 5 * t; globalThis.engine.march.liveSun = true; if (t < 1) requestAnimationFrame(step); else done() }; step() }))
     await wait(4500)
     const ends = (Date.now() - from) / 1000
     await context.close()

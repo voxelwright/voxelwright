@@ -49,6 +49,9 @@ function recordColdDraw(st: MarchState, pipeline: GPURenderPipeline) {
   queueMicrotask(() => { void st.device.queue.onSubmittedWorkDone().then(drained, drained) })
 }
 
+/** Without sun maps every shadow is traced, so a variant without the ray would light everything (#1880). */
+const castsShadows = (st: MarchState, s: ShadeVariant) => st.maps || s.traceSun
+
 export function selectShade(st: MarchState, request: ShadeVariant, compute: boolean, far: boolean, defer: boolean, waitingForSplit: boolean): CompiledShade {
   // Exact attachment layouts. Neither draw changes the last interactive frame.
   if (request.readback || request.isUnder) return requireShade(st, request)
@@ -62,16 +65,16 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
 
   // WebKit specializes at first use. Pace cold draws on the GPU drain (#431).
   const last = st.lastDrawnShade
-  if (last && last.format === request.format && (!last.mirrors || glass)
+  if (last && last.format === request.format && (!last.mirrors || glass) && castsShadows(st, last)
       && (!selected || (st.coldShadePending && !st.drawnShadePipelines.has(selected.pipeline)
         && sameSurface(last, request)))) {
     selected = last
   }
   if (!selected && request.format === st.format) {
-    if (request.mirrors && glass && st.initMirrors) selected = st.initMirrors
-    else if (st.initPlain && (!compute || st.visPipelines.has(visKeyOf(st, false, far, false)))) selected = st.initPlain
+    if (request.mirrors && glass && st.initMirrors && castsShadows(st, st.initMirrors)) selected = st.initMirrors
+    else if (st.initPlain && castsShadows(st, st.initPlain) && (!compute || st.visPipelines.has(visKeyOf(st, false, far, false)))) selected = st.initPlain
   }
-  // No compatible boot/previous frame (e.g. a different target format).
+  // No compatible boot/previous frame (e.g. a different target format, or the maps just turned off).
   selected ??= requireShade(st, request.mirrors && !glass ? { ...request, mirrors: false, useSplitRefl: false } : request)
   if (selected.key !== key) {
     // A live material edit can precede warmSecondary. Only warm the edited

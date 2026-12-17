@@ -86,6 +86,8 @@ export class MarchState {
   requestedEnvProbeSize!: EnvProbeSize | undefined
   sunMaps!: SunMaps
   maps!: boolean
+  /** The sun follows the real sky, and empties the sun maps every minute. */
+  liveSun = false
   globals!: GPUBuffer
   looks!: GPUBuffer
   F!: number
