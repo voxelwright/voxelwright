@@ -68,6 +68,7 @@ export interface CoreBrowserExports {
   bodies_asleep_unsupported_at(what: number): number
   bodies_tried(): number
   bodies_last_dt(): number
+  bodies_last_pose_dt(): number
   bodies_last_steps(): number
   bodies_ignite(x: number, y: number, z: number, radius: number): number
   bodies_burning(): number

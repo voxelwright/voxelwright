@@ -258,6 +258,7 @@ fn step_walker_inner(
                     .or_else(|| find_clear_figure_low(ground, cur_low, b.size));
                 wk.buried = 0.0;
                 if let Some(clear_low) = target {
+                    b.prev_pose = None;
                     b.pos = add(o.corner(clear_low), b.com);
                     b.vel = [0.0; 3];
                     b.spin = [0.0; 3];

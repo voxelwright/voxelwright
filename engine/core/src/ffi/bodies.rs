@@ -377,6 +377,12 @@ pub extern "C" fn bodies_last_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dt))
 }
 
+/// Simulated seconds between published rigid-body poses, including fractional steps.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_last_pose_dt() -> f32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_pose_dt))
+}
+
 /// Number of rigid-body substeps actually taken by the latest advance.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_last_steps() -> u32 {

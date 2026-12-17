@@ -38,6 +38,7 @@ impl Bodies {
     pub fn advance(&mut self, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             self.last_dt = 0.0;
+            self.last_pose_dt = 0.0;
             return;
         }
         if dt == 0.0 {
@@ -73,6 +74,7 @@ impl Bodies {
         let step_cap = STEP * most;
         let world_dt = dt.min(world_cap);
         self.last_dt = world_dt;
+        let prev_owed = self.owed;
         self.owed = (self.owed + dt.min(step_cap)).min(step_cap);
         // Queued work runs in 60 Hz slices of simulated time, at most `QUEUE_SLICES` a call so a slow frame never
         // multiplies sector and support cost on a phone; what a call owes beyond that is carried, so 30 frames a second
@@ -310,6 +312,9 @@ impl Bodies {
         if !has_cables_or_sensors && !self.list.iter().any(|b| !b.asleep) {
             self.owed = 0.0;
         }
+        // MOVES samples one step behind the solver plus its fractional remainder.
+        // The cap can discard part of the previous remainder. Going idle clears it.
+        self.last_pose_dt = (self.steps as f32 * STEP + (self.owed - prev_owed)).max(0.0);
         let any_held = !held.is_empty();
         self.put_held(held);
         if any_held {
@@ -375,6 +380,11 @@ impl Bodies {
         // Propagate any external wake (direct `asleep = false`, `kick`, `drive`, `stir`, `shove`) to its entire island.
         self.solver_step = self.solver_step.wrapping_add(1);
         self.propagate_wakes();
+        for b in &mut self.list {
+            if !b.asleep {
+                b.prev_pose = Some((b.pos, b.rot));
+            }
+        }
         self.recent_contacts.retain(|_, ttl| {
             *ttl = ttl.saturating_sub(1);
             *ttl > 0

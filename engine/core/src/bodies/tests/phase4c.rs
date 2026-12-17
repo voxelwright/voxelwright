@@ -339,6 +339,14 @@ fn dynamic_sbv_sync_local_origin_subvoxel_exact_and_f64_utm_precision() {
         }
     }
 
+    // Paged debris follows the same interpolated pose as MOVES, including at UTM scale.
+    let before = bodies.sbv_pos_f64[0];
+    let b = &mut bodies.list[0];
+    b.prev_pose = Some((sub(b.pos, [2.0, 0.0, 0.0]), q));
+    bodies.owed = STEP * 0.5;
+    bodies.sync_dynamic_sbvs();
+    assert!((bodies.sbv_pos_f64[0] - (before - 0.1)).abs() < 1e-6);
+
     // Verify sbv_rubble_batched mode suppresses duplicate EDIT records on rest() while capturing rubble_stamp_pending.
     let mut b_batched = Bodies::with_unshifted_origin();
     b_batched.sbv_rubble_batched = true;

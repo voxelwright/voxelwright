@@ -235,6 +235,10 @@ fn crushed_hull(body: &Body) -> Option<super::hull::CrushPlanes> {
 /// - its hull is made again from its cells, and a crush it had taken stays (`old_hull`, in the old middle's axes).
 fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<super::hull::CrushPlanes>, feet_held: u8) {
     let shift = [lo[0] as f32 + body.com[0] - old_com[0], lo[1] as f32 + body.com[1] - old_com[1], lo[2] as f32 + body.com[2] - old_com[2]];
+    // The same piece now rotates about a new centre at both ends of the step.
+    if let Some((p, q)) = &mut body.prev_pose {
+        *p = add(*p, turn(*q, shift));
+    }
     let (size, cells) = (body.size, &body.cells);
     if let Some(live) = body.live.as_mut() {
         live.on_carve_crop(lo, size, cells, feet_held, solid_near, foot_reach);
@@ -928,6 +932,7 @@ fn finalize_carve(
                 let id = *next_id;
                 *next_id += 1;
                 let mut island = Body {
+                    prev_pose: None,
                     id,
                     size: new_size,
                     cells: grid,

@@ -289,7 +289,7 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     const { rows, fineRows } = await import('./page/edits.ts')
     const noop = () => {}, car = { id: 7 }, piece = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }
     const world = { stats: {}, paged: {}, edit(edit, hooks) { requests.push(hooks) } }
-    let ticking = false, sent = 0
+    let ticking = false, sent = 0, pace = 1
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 2 },
       getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: car, things: [car], heard: noop }),
@@ -297,7 +297,7 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop, onRoadContact: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
-      getWorldPace: () => 1, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
+      getWorldPace: () => pace, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
       getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
       staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
       createToldScratch, readInto, extrapolatePose, spent: { heard: 0 }, report: { notes: [] },
@@ -318,10 +318,23 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
       const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
       const f = new Float32Array(words.buffer)
       f[3] = 10 + i; f[9] = 1
-      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, step: true, bodies: 1, ms: 1 } })
+      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, step: true, simDt: 0.025, steppedSeconds: 0.05, bodies: 1, ms: 1 } })
     }
+    pace = 0.5
     bridge.drawAhead(175)
-    const before = [messages.some(m => m.drive), messages.filter(m => m.tick).length, piece.pos[0],
+    const flush = x => {
+      const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
+      const f = new Float32Array(words.buffer)
+      f[3] = x; f[9] = 1
+      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, bodies: 1, ms: 1 } })
+    }
+    flush(11)
+    const history = [bridge.went.get(piece).took, bridge.went.get(piece).hasFrom, piece.pos[0]]
+    bridge.drawAhead(200)
+    history.push(piece.pos[0])
+    flush(18)
+    history.push(bridge.went.get(piece).hasFrom, piece.pos[0])
+    const before = [messages.some(m => m.drive), messages.filter(m => m.tick).length,
       messages.some(m => m.edit), shown.length, requests[0].request.upper]
     const ack = { rooms: [], far: [], floors: [] }
     requests[0].receive({ ...ack, rooms: [{ edit: cut(1) }] })
@@ -360,11 +373,12 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     world.edit = (edit, hooks) => stopped.edit(edit, hooks)
     const prior = [bridge.waiting, messages.length]
     const halted = [await place(7), bridge.waiting - prior[0], messages.length - prior[1]]
-    console.log(JSON.stringify({ before, shown: shownSoFar, outcomes: [ok, await refused, await late, await first, await second], outstanding, early, ordered, halted,
+    console.log(JSON.stringify({ before, history, shown: shownSoFar, outcomes: [ok, await refused, await late, await first, await second], outstanding, early, ordered, halted,
       sent: messages.slice(0, start).filter(m => m.edit).map(m => [m.edit[2], !!m.release, m.age === bridge.moverAge]) }))
     process.exit(0)
   `)
-  assert.deepEqual(result.before, [true, 2, 11.5, false, 0, true])
+  assert.deepEqual(result.before, [true, 2, false, 0, true])
+  assert.deepEqual(result.history, [0.025, true, 11.5, 12, false, 18], 'only changed poses lose history on a flush')
   assert.deepEqual(result.shown, [1, 2, 4])
   assert.deepEqual(result.outcomes, [true, false, true, true, true])
   assert.equal(result.early, false)
@@ -1437,6 +1451,42 @@ await check('D13: World.update()/flush() idle desktop scan (9x2048=18432 slots) 
 })
 
 // ── D14: drawAhead clamps k <= 2 and requires took >= 4 ms; rewind records solver poses ───────
+await check('#1924: real mover poses extrapolate without stopped or backward frames', async () => {
+  const w = await loadWorkerModule('../../../engine/page/mover.ts')
+  try {
+    // With no contacts the horizontal velocity stays at 20 m/s. Gravity is vertical.
+    w.dispatch({ ball: { from: [700, 5000, 4060], speed: [200, 0, 0], radius: 2, kind: 12 }, age: 1 })
+    const gaps = [0, 30, 48, 60, 120, 144].flatMap(fps => Array.from({ length: 36 }, (_, i) =>
+      fps ? 1 / fps + (i % 2 ? 0.0007 : -0.0007) : 1 / [25, 45, 31, 39, 28][i % 5]))
+    const ticks = [1.5 / 120, 0.1, ...gaps]
+    for (const tick of ticks) w.dispatch({ tick, age: 1 })
+    assert.ok(await waitFor(() => w.posted.some(m => m.failed) || w.posted.filter(m => m.step).length === ticks.length))
+    assert.equal(w.posted.find(m => m.failed)?.failed, undefined)
+    const replies = w.posted.filter(m => m.step)
+    const moves = replies.map(m => read(m.words).moves[0])
+    const pos = [], rot = []
+    let last, stopped = 0, worst = 0
+    for (let i = 2; i + 1 < ticks.length; i++) {
+      const from = moves[i - 1], to = moves[i]
+      // Draw this reply one frame later, as drawAhead does on the page.
+      assert.ok(toldMod.extrapolatePose(from.pos, from.rot, to.pos, to.rot, ticks[i + 1], replies[i].simDt, pos, rot))
+      if (last !== undefined) {
+        const ratio = (pos[0] - last) / (200 * ticks[i + 1])
+        if (ratio <= 0) stopped++
+        worst = Math.max(worst, Math.abs(1 - ratio))
+      }
+      last = pos[0]
+    }
+    assert.equal(stopped, 0, 'stopped or backward frames')
+    assert.ok(worst < 0.01, 'largest relative speed error ' + worst)
+    assert.equal(replies[0].steps, 1)
+    assert.ok(Math.abs(replies[1].simDt - 7.5 / 120) < 1e-7, '8-step cap drops the previous half-step')
+    assert.ok(Math.abs(replies[1].steppedSeconds - 0.1) < 1e-7, 'world clock remains separate')
+  } finally {
+    w.restoreFetch()
+  }
+})
+
 await check('D14: extrapolatePose clamps k<=2 & took>=4ms and rewind.record uses solver pose', async () => {
   const outPos = [0, 0, 0], outRot = [0, 0, 0, 1]
   // Sub-4ms step must not extrapolate.

@@ -435,12 +435,14 @@ impl Bodies {
     /// Emits current body poses, live states, and ragdoll poses into `self.out`.
     pub(super) fn emit_poses(&mut self) {
         let mut words: Vec<u32> = Vec::with_capacity(self.list.len() * 8);
+        let alpha = (self.owed / STEP).clamp(0.0, 1.0);
         for b in &self.list {
             // A ghost is where whoever it stands for is: nobody need be told.
             if b.live.as_ref().is_some_and(|live| live.ghost) {
                 continue;
             }
-            words.extend(self.origin.placed(b));
+            let (pos, rot) = b.draw_pose(alpha);
+            words.extend(self.origin.pose_words(b.id, pos, rot));
         }
         self.record(MOVES, &words);
         self.tell_live();
@@ -897,6 +899,7 @@ impl Bodies {
     /// or pumping any queue (`ignite`, `heal`, and stopped-time `hang_tick` callers use this instead of `advance(0)`).
     pub fn flush(&mut self) {
         self.last_dt = 0.0;
+        self.last_pose_dt = 0.0;
         self.tell_struck();
         if !self.fire.alight.is_empty() || !self.fire.dynamic_flames.is_empty() {
             self.tell_fire();
