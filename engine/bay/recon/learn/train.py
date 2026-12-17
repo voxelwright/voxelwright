@@ -743,13 +743,14 @@ if torch:
             sys.exit('align uses the depth that shift finds: ask for shift+align')
         return ideas, int(seed or 0), STEPS * (3 if 'long' in ideas else 1)
 
-    def run(store, out, jobs, together=(), always=(), begun=None):
+    def run(store, out, jobs, together=(), always=(), begun=None, lengths=(STEPS, AFTER)):
         """With `always`, one net first learns from the made-up sheets and the labelled walls of those fronts, which no fold reads,
-        and every fold goes on from it for AFTER steps: a third of the time of starting each fold anew."""
+        and every fold goes on from it for a few steps more: a third of the time of starting each fold anew."""
         real, made, blank = (names(store, q) for q in ('real', 'made', 'blank'))
         out.mkdir(parents=True, exist_ok=True)
         for job in jobs:
             ideas, dice, steps = setting(job)
+            steps = steps * lengths[0] // STEPS
             begin = out / f'{begun}-{dice}-start.pt' if begun else None          # every seed from the start of its own seed
             held = [n for n in made if seed(n) in HELD and n[0].isdigit()]         # those of the first batch, so rows stay comparable
             walls = {s['name']: s for s in Walls(store, 'real', real, ideas=ideas).s + Walls(store, 'made', held, ideas=ideas).s}
@@ -770,7 +771,7 @@ if torch:
                 eye = fresh()
                 if shared:
                     eye.top.load_state_dict(shared)
-                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, dice, AFTER if start else steps, eye, start)
+                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, dice, lengths[1] if start else steps, eye, start)
                 took = time.time() - t
                 todo = test + (held if n == 0 else [])         # one net is enough for the made-up ones
                 if eye:
@@ -827,6 +828,7 @@ def main():
     q.add_argument('out', type=pathlib.Path)
     q.add_argument('--together', nargs='+', default=[], help='neighbours that show in one another\'s party walls, as E01,E02: left out of training together')
     q.add_argument('--always', default='', help='fronts trained on in every fold and never read, as eighth-E09,jones-E01: all folds then share one start')
+    q.add_argument('--steps', type=int, nargs=2, default=[STEPS, AFTER], help='of a net begun anew (or of the shared start), and of a fold that goes on from a start')
     q.add_argument('--begun', help='with --always: go on from the start an earlier run in OUT made, named by its ideas, as tune')
     q.add_argument('jobs', nargs='+', help='; '.join(f'{k}: {v}' for k, v in IDEAS.items()))
     q = sub.add_parser('vote')
@@ -855,7 +857,7 @@ def main():
         parts = [(q, getattr(a, q)) for q in ('real', 'made', 'blank') if getattr(a, q)]
         features_fine(a.store, parts) if a.fine else pictures(a.store, parts) if a.pictures else features(a.store, parts, a.occluders, a.copies)
     elif a.what == 'run':
-        run(a.store, a.out, a.jobs, [g.split(',') for g in a.together], [f for f in a.always.split(',') if f], a.begun)
+        run(a.store, a.out, a.jobs, [g.split(',') for g in a.together], [f for f in a.always.split(',') if f], a.begun, a.steps)
     elif a.what == 'vote':
         vote(a.store, a.out, a.title, a.runs)
     elif a.what == 'final':
