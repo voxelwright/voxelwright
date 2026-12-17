@@ -1709,28 +1709,30 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
         `#1880 the inline sun trace is compiled only where the sun maps leave it work (${phone ? 'phone' : 'desktop'}${fast ? ', fast shade' : ''}: ${saw})`)
     }
     // Which compiled variant draws while another is asked for: with the maps off, never one that cannot cast a shadow.
-    const select = (over, have) => {
+    const select = (over, have, mirrors = false) => {
       const s = Object.assign(new MarchState(), { isPhone: false, format: 'f', maps: true, world: { options: {} }, device: { queue: {}, createRenderPipeline: () => ({ name: 'compiled' }) }, shadeModNow: {}, shadePipelines: new Map(),
         drawnShadePipelines: new Set(), visPipelines: new Map(), coldShadeDraws: 0, coldShadeToken: 0, coldShadePending: false, initMirrors: null, initPlain: null, lastDrawnShade: null }, over)
-      const made = (traceSun, name) => { const v = { ...shadeVariant(s, { mirrors: false }), traceSun }; return { ...v, key: shadeKeyOf(v), pipeline: { name } } }
+      const made = (traceSun, name) => { const v = { ...shadeVariant(s, { mirrors }), traceSun }; return { ...v, key: shadeKeyOf(v), pipeline: { name } } }
       const { last, init, cached, pending } = have(made)
-      s.lastDrawnShade = last ?? null; s.initPlain = init ?? null; s.coldShadePending = !!pending
+      s.lastDrawnShade = last ?? null; s[mirrors ? 'initMirrors' : 'initPlain'] = init ?? null; s.coldShadePending = !!pending
       if (last) s.drawnShadePipelines.add(last.pipeline)
       for (const c of cached ?? []) s.shadePipelines.set(c.key, c)
-      return selectShade(s, shadeVariant(s, { mirrors: false }), false, false, true, false).pipeline.name
+      return selectShade(s, shadeVariant(s, { mirrors }), false, false, true, false).pipeline.name
     }
     check(select({ maps: false }, (m) => ({ last: m(false, 'mapped') })) === 'compiled', '#1880 with the sun maps off, the last frame\'s shader without the ray does not stand in')
     check(select({ maps: false }, (m) => ({ init: m(false, 'mapped') })) === 'compiled', '#1880 nor does the boot shader')
+    check(select({ maps: false }, (m) => ({ init: m(false, 'mapped') }), true) === 'compiled', '#1880 nor does the boot shader with mirrors')
     check(select({ maps: false }, (m) => ({ last: m(false, 'mapped'), cached: [m(true, 'traced')], pending: true })) === 'traced', '#1880 nor does pacing put it before the shader asked for')
     check(select({ maps: true }, (m) => ({ last: m(true, 'traced') })) === 'traced', '#1880 with the maps on, a shader with the ray stands in')
     check(select({ maps: true, liveSun: true }, (m) => ({ last: m(false, 'mapped') })) === 'mapped', '#1880 and the live sky draws without the ray until its own shader is ready, with no wait')
     // Who says the sun follows the real sky: the live sky, and nobody who sets the hour by hand.
     const { createAtmosphere } = await import('../page/main/atmosphere.ts')
     const march = { light: () => {}, liveSun: false, moon: null, rain: 0 }
-    const atmos = createAtmosphere({ march, core: {}, query: new URLSearchParams(), resetTaa: () => {}, stageWorkbench: false, local: null, bayOn: false })
-    const said = [() => atmos.setHour(14), () => atmos.setSky(14, { sun: [0.5, 0.6, 0.6], moon: [0, -1, 0], lit: 0.5 }), () => atmos.setSunAngles(200, 40), () => atmos.setSky(14, { sun: [0.5, 0.6, 0.6], moon: [0, -1, 0], lit: 0.5 }), () => atmos.ownLight()]
+    const sky = (local) => createAtmosphere({ march, core: {}, query: new URLSearchParams(), resetTaa: () => {}, stageWorkbench: false, local, bayOn: false })
+    const atmos = sky(null), placed = sky({ air: { sun: [0.5, 0.6, 0.6] } }), now = { sun: [0.5, 0.6, 0.6], moon: [0, -1, 0], lit: 0.5 }
+    const said = [() => atmos.setHour(14), () => atmos.setSky(14, now), () => atmos.setSunAngles(200, 40), () => atmos.setSky(14, now), () => atmos.ownLight(), () => placed.setSky(14, now), () => placed.ownLight()]
       .map((set) => { set(); return march.liveSun })
-    check(said.join() === 'false,true,false,true,false', `#1880 only the live sky asks for the ray (${said})`)
+    check(said.join() === 'false,true,false,true,false,true,false', `#1880 only the live sky asks for the ray (${said})`)
   }
 
   // Changing just the trace mode must not put a speculative night compile
