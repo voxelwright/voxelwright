@@ -235,6 +235,7 @@ export interface GovernorConfig {
   /**
    * The wait above ends all the same after this long with no drop and no step shed: a probe is tried among the late
    * frames. Without it a stray late frame every few seconds, one a step given back can bring, held the scale down for good.
+   * The probe's own backoff (`probeDwell`, doubled by each failure) still keeps a second one out while they come.
    */
   readonly raiseAnywayMs: number
   /** Whole cost: the smoothed cost must be over the aim by this share before the scale drops (a raise has `deadband`). */

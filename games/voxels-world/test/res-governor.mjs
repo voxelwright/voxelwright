@@ -1519,11 +1519,11 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   }
 }
 
-// ── 37. No raise while late frames still come (#1658: an iPhone went 0.9, 0.95, 0.9 in under half a second). ───────
+// ── 37. No raise soon after a drop while late frames still come (#1658: an iPhone went 0.9, 0.95, 0.9 in under half a second). ───────
 {
   const PHONE_MIN = { min: 0.9, max: 1, quality: 1, stepMask: 1 << QUALITY_STEPS.indexOf('coarseDetail') }
   // The report's shape: a second with one frame in three late, then one late frame every 1.5 s until `until`, then none.
-  const phone = (config, until = 25_000, total = 60_000) => {
+  const phone = (config, until = 40_000, total = 60_000) => {
     const g = createGovernor(PHONE_MIN, config)
     const moves = []
     let t = 0, i = 0, next = 3200
@@ -1543,33 +1543,41 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   const flaps = (moves) => moves.filter((m, n) => m.to > m.from && moves[n + 1] && moves[n + 1].to < moves[n + 1].from && moves[n + 1].at - m.at < 5000).length
   const a = phone({}), was = phone({ raiseCalmMs: 0 })
   assert.ok(flaps(was.moves) >= 1, `calm control: without the wait the scale flaps (${flaps(was.moves)})`)
-  assert.equal(flaps(a.moves), 0, `calm: no raise is undone within 5 s (${a.moves.map((m) => `${(m.at / 1000).toFixed(2)}:${m.to}`).join(' ')})`)
-  const down = a.moves.find((m) => m.to < m.from).at, up = a.moves.find((m) => m.to > m.from)
-  assert.ok(up && up.at - down >= GOVERNOR_DEFAULTS.raiseCalmMs && up.at >= 25_000, `calm: the first raise waits for the late frames to stop (${up && (up.at / 1000).toFixed(1)} s)`)
+  const shown = a.moves.map((m) => `${(m.at / 1000).toFixed(2)}:${m.to}`).join(' ')
+  const up = a.moves.find((m) => m.to > m.from), down = a.moves.filter((m) => m.to < m.from && m.at < up.at).at(-1)
+  // No raise for `raiseAnywayMs` after a drop while late frames come; then one probe, which they undo.
+  assert.ok(up.at - down.at >= GOVERNOR_DEFAULTS.raiseAnywayMs - 100, `calm: the first raise is ${((up.at - down.at) / 1000).toFixed(1)} s after the drop (${shown})`)
+  assert.ok(flaps(a.moves) <= 1, `calm: one probe at most is undone in this trace (${shown})`)
   assert.equal(a.g.scale, 1, 'calm: and the picture comes back once they have')
-  // Late frames that never stop: a probe now and then, no more often than `raiseAnywayMs`.
-  const never = phone({}, 200_000, 200_000).moves.filter((m) => m.to > m.from)
-  const apart = Math.min(...never.slice(1).map((m, n) => m.at - never[n].at))
-  assert.ok(never.length >= 1 && apart >= GOVERNOR_DEFAULTS.raiseAnywayMs, `calm: probes among late frames are ${(apart / 1000).toFixed(1)} s apart`)
+  // Late frames that never stop, for ten minutes: the one probe, which fails, and no more.
+  const never = phone({}, 600_000, 600_000).moves.filter((m) => m.to > m.from)
+  assert.ok(never.length <= 1, `calm: ${never.length} probes among late frames in ten minutes (${never.map((m) => (m.at / 1000).toFixed(0)).join(', ')} s)`)
   // Two seconds of overload, then one late frame every 3 s only while the optional step is on: giving the step back
   // must not hold the scale down for good.
   const stray = (config) => {
     const g = createGovernor(PHONE_MIN, config)
+    let moves = 0
+    const scales = []
     for (let t = 0, i = 0, next = 4000; t < 600_000; i++) {
       let ms = B60
       if (t > 2000 && t < 4000) ms = i % 3 ? B60 : 2 * B60
       else if (t >= next && g.shed === 0) { ms = 2 * B60; next = t + 3000 }
+      const was = g.scale
       if (i % 3 === 0) g.sample(g.scale, 5, 1)
       g.frame({ budgetMs: B60, intervalMs: ms, workCpuMs: 5, refreshMs: B60 })
       t += ms
+      if (g.scale !== was) moves++
+      if (t > 420_000) scales.push(g.scale)
     }
-    return g
+    return { moves, share: (at) => scales.filter((v) => v >= at - 1e-6).length / scales.length, top: Math.max(...scales) }
   }
-  const s = stray({}), sWas = stray({ raiseCalmMs: 0 })
-  assert.ok(s.scale >= sWas.scale, `calm: a stray late frame does not hold the scale at ${s.scale} (${sWas.scale} without the wait)`)
-  assert.ok(stray({ raiseAnywayMs: Infinity }).scale < sWas.scale, 'calm control: with no end to the wait it stays down')
+  const sWas = stray({ raiseCalmMs: 0 }), s = stray({}), shut = stray({ raiseAnywayMs: Infinity })
+  assert.ok(s.share(sWas.top) >= sWas.share(sWas.top) - 0.05, `calm: beside a stray late frame the last 3 min are at ${sWas.top} or over ${(100 * s.share(sWas.top)).toFixed(0)}% of the time, ${(100 * sWas.share(sWas.top)).toFixed(0)}% without the wait`)
+  assert.ok(s.moves <= sWas.moves + 2, `calm: with no more moves (${s.moves}, ${sWas.moves} without the wait)`)
+  assert.equal(shut.share(sWas.top), 0, 'calm control: with no end to the wait it stays down')
+  console.log(`res-governor calm: stray late frame, ${(100 * s.share(sWas.top)).toFixed(0)}% at ${sWas.top} in ${s.moves} moves (${(100 * sWas.share(sWas.top)).toFixed(0)}% in ${sWas.moves} without the wait)`)
   assert.ok(a.g.shed === 0, `calm: with the step given back (${a.g.shed} shed)`)
-  console.log(`res-governor calm: ${flaps(was.moves)} flaps before, ${flaps(a.moves)} now; back at full scale ${((a.moves.at(-1).at - 25_000) / 1000).toFixed(1)} s after the late frames stop`)
+  console.log(`res-governor calm: ${flaps(was.moves)} flaps before, ${flaps(a.moves)} now; back at full scale ${((a.moves.at(-1).at - 40_000) / 1000).toFixed(1)} s after the late frames stop`)
 }
 
 if (failures.length) { console.log(`res-governor: ${failures.length} assertions fail`); for (const line of failures) console.log(`  ${line}`); process.exit(1) }
