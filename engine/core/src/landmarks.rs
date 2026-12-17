@@ -422,12 +422,6 @@ pub struct WallFinish {
     pub runs: Vec<[u32; 2]>,
 }
 
-impl WallFinish {
-    pub fn field_words(&self) -> usize {
-        if self.tags.is_empty() { 0 } else { 7 + self.runs.len() * 2 }
-    }
-}
-
 /// Complete streamed definition of one place-agnostic landmark loaded from an `LND1` pack.
 #[derive(Clone, Debug)]
 pub struct LandmarkPack {
@@ -448,6 +442,19 @@ pub struct LandmarkPack {
 }
 
 impl LandmarkPack {
+    /// Near volumes have one offset per (level, x, z) and one word per run.
+    /// Keep the directory out of the wire format and off the other workers.
+    pub fn finish_dimensions(&self) -> [usize; 3] {
+        [3, 4, 5].map(|i| (self.reach[i] * 10.).round() as usize)
+    }
+
+    pub fn finish_field_words(&self) -> usize {
+        if self.finish.tags.is_empty() { return 0; }
+        let [x, _, z] = self.finish_dimensions();
+        7 + x * z + (x / 2) * (z / 2) + self.finish.runs.len()
+    }
+
+
     pub fn heap_bytes(&self) -> usize {
         self.volumes.iter().map(LandmarkVolume::heap_bytes).sum::<usize>()
             + self.owns_grid.as_ref().map_or(0, Grid2D::heap_bytes)
@@ -1008,12 +1015,16 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         *cursor = end;
         let n = rd_u32(bytes, cursor)? as usize;
         if n > MAX_POOL_WORDS || cursor.checked_add(n.checked_mul(8)?)? > bytes.len() { return None; }
+        let [nx, ny, nz] = [3, 4, 5].map(|i| (reach[i] * 10.).round() as u32);
+        if [nx, ny, nz].iter().any(|&v| v == 0 || v > 1024 || v % 2 != 0) { return None; }
         let mut prev = None;
         for _ in 0..n {
             let key = rd_u32(bytes, cursor)?;
             let span = rd_u32(bytes, cursor)?;
             let (low, last) = (span & 1023, (span >> 10) & 1023);
             if key >= 1 << 21 || span >= 1 << 22 || low > last || prev >= Some((key, low)) { return None; }
+            let level = key >> 20;
+            if key & 1023 >= nx >> level || (key >> 10) & 1023 >= nz >> level || last >= ny >> level { return None; }
             prev = Some((key, last));
             finish.runs.push([key, span]);
         }

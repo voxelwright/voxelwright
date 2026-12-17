@@ -123,7 +123,10 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
                 let first = field[3] as usize;
                 let wall = &field[first..first + wall_planes::PLANE];
                 assert_eq!(wall[9], (3 << 10 | 1 << 12) as f32);
-                assert_eq!(&field[wall_planes::CAPACITY..], &[1., 200., 140., 200., 200., 120., 200., 1., 0., (3 << 10 | 3 << 20) as f32]);
+                let finish = &field[wall_planes::CAPACITY..];
+                assert_eq!(&finish[..9], &[1., 200., 140., 200., 200., 120., 200., 1., 1.]);
+                assert_eq!(finish.len(), 8 + 200 * 200 + 100 * 100 + 1);
+                assert_eq!(finish[finish.len() - 1], (3 << 10 | 3 << 20 | 1 << 22) as f32);
                 assert_eq!(&wall[..2], &[590.25, 684.]);
                 assert!((wall[3] / wall[4] + 0.08).abs() < 1e-6 && wall[4] < 0.);
                 assert_eq!(&wall[5..8], &[170., 230., 0.]);

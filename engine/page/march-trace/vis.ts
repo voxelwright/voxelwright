@@ -402,7 +402,6 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
   var hit = vec3f(t, 0.0, 0.0);
   var side = face;
   var bits = 0u;
-  var wallPlane = 0u;
   var visY = -1.0;
   var visZ = 0.0;
   if (stuff == 13u) {
@@ -420,18 +419,17 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
           visZ = up.y;
         } else if ((kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
           let wall = wallHit(rd, t, cell, kind, face);
-          if (wall.y > 0.0) { hit = vec3f(wall.xy, 0.0); bits = wallBits(wall.y); wallPlane = u32(wall.z); }
+          if (wall.y > 0.0) { hit = wall; bits = wallBits(wall.y); }
         }
       }
-    }
-    bits |= plasterBits(cell, level, kind, wallPlane, false);` : ''}
+    }` : ''}
     if (visZ == 0.0 && visY == -1.0) {
       visY = hit.z - 1.0;
       visZ = hit.y;
     }
   }
   textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
-  // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
+  // Opaque hits leave pane distance negative, carrying road bias, a wall finish or an upper-window frame.
   textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
 }
 
@@ -562,8 +560,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   }
   let valid2 = hit2.t >= 0.0;
   let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);
-  var w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
-  ${world.options.surveyedWalls ? `w2 |= plasterBits(hit2.cell, hit2.level, w2 & 65535u, 0u, true);` : ''}
+  let w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
   textureStore(vis0Out, storeCoord, vec4u(cell2, w2));
   textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), visWVal(hit2.t, rd)));
 }

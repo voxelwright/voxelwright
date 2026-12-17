@@ -56,9 +56,22 @@ fn gather(x: i32, z: i32, finishes: &mut Vec<f32>) -> Vec<Plane> {
                     if !finish.tags.is_empty() {
                         finishes[0] += 1.;
                         finishes.extend(h.at.map(|i| i as f32));
-                        finishes.extend_from_slice(&[pack.reach[3] * 10., pack.reach[4] * 10., pack.reach[5] * 10., finish.runs.len() as f32]);
-                        for &[key, span] in &finish.runs {
-                            finishes.extend([key as f32, span as f32]);
+                        let [nx, ny, nz] = pack.finish_dimensions();
+                        let columns = pack.finish_field_words() - 7 - finish.runs.len();
+                        finishes.extend([nx as f32, ny as f32, nz as f32, finish.runs.len() as f32]);
+                        let first = finishes.len();
+                        finishes.resize(first + columns, 0.);
+                        // One-based offsets, zero for an empty column. Bit 22
+                        // ends its list, so a hit reads just the local runs.
+                        for (j, &[key, span]) in finish.runs.iter().enumerate() {
+                            if j == 0 || finish.runs[j - 1][0] != key {
+                                let x = key as usize & 1023;
+                                let z = (key >> 10) as usize & 1023;
+                                let column = if key >> 20 == 0 { z * nx + x } else { nx * nz + z * (nx / 2) + x };
+                                finishes[first + column] = (j + 1) as f32;
+                            }
+                            let end = j + 1 == finish.runs.len() || finish.runs[j + 1][0] != key;
+                            finishes.push((span | (end as u32) << 22) as f32);
                         }
                     }
                     for (i, &[a, b, c, d, base, top]) in pack.walls.iter().enumerate() {

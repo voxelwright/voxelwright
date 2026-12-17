@@ -8,7 +8,7 @@ import type { World } from '../world.ts'
 
 /** `litPrimary`: the colour of what the eye sees first, from material, sun, sky, local lights, GI and weather. */
 export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, canGroundTrails: boolean): string {
-  return /* wgsl */ `fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
+  return /* wgsl */ `fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, surfaceY: f32, roadMeta: f32) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
   let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
@@ -40,7 +40,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   var face = n;
   // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
   let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
-  let finish = ${world.options.surveyedWalls ? 'wallFinishTag(v0Center.w)' : '0u'};
+  let finish = ${world.options.surveyedWalls ? 'plasterFinish(hit.cell, hit.level, hit.kind, surfaceY)' : '0u'};
   let ground = !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
   var slope = onWall;
   if (onWall) { at = p + n * (0.95 * lvInvScale); }

@@ -202,6 +202,7 @@ struct Level { cells: vec3i }
 struct G { eye: vec3f, sea: f32, sun: vec4f, fog: vec4f, fogTint: vec4f, level: array<Level, 1>, day: f32 }
 var<private> g: G;
 @group(0) @binding(0) var<storage, read> roadField: array<f32>;
+@group(0) @binding(3) var<storage, read> marks: array<u32>;
 @group(0) @binding(1) var<storage, read_write> result: array<vec4f>;
 fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
 ${VIS_PACK_WGSL}
@@ -222,15 +223,15 @@ ${BRICK_SURFACE_SHADE_WGSL}
   let wall = wallHit(vec3f(0, 0, -1), 5.0, cell, kind, 5u);
   let on = wall.y > 0.0;
   let w = packVis0W(kind, level, 5u, true, pane, select(0u, 1u, pane))
-    | select(0u, wallBits(wall.y), on) | plasterBits(cell, level, kind, u32(wall.z), pane);
-  let f = wallFinishTag(w);
+    | select(0u, wallBits(wall.y), on);
+  let f = plasterFinish(cell, level, kind, select(wall.z - 1.0, 2.0, pane));
   let n = vec3f(0, 0, 1);
   let p = vec3f(2.5, 1.4 * (f32(id.x) + 0.5) / 32.0, 10.0);
   let v = wallFinish(kind, f, vec3f(1), p, n, vec2f(0.02));
   let detail = archTriplanarDetail(vec3i(0), p, n, 9u, tint, 10.0, on || f != 0u);
   let valid = on == (slot == 0u) && f == id.z && (w & 65535u) == kind && (!pane || ((w >> 25u) & 15u) == 1u)
-    && plasterBits(vec3i(x, 15, 9), 0u, kind, u32(wall.z), false) == 0u
-    && plasterBits(cell, level, kind | 16u, 0u, pane) == 0u;
+    && plasterFinish(vec3i(x, 15, 9), 0u, kind, wall.z - 1.0) == 0u
+    && plasterFinish(cell, level, kind | 16u, -1.0) == 0u;
   result[(id.z * 9u + id.y) * 32u + id.x] = vec4f(select(-1.0, v.r, valid), detail.albedoMul.r, detail.normalTilt.xy);
 }`
   const planes = [], runs = []
@@ -241,13 +242,18 @@ ${BRICK_SURFACE_SHADE_WGSL}
     runs.push([x | 9 << 10, 13 << 10 | (3 - tag) << 20], [x | 4 << 10, 13 << 10 | tag << 20],
       [x / 2 | 2 << 10 | 1 << 20, 6 << 10 | tag << 20])
   }
-  const tail = [1, 0, 0, 0, 16, 16, 16, runs.length, ...runs.sort(([a], [b]) => a - b).flat()]
+  const columns = Array(16 * 16 + 8 * 8).fill(0)
+  for (const [i, [key]] of runs.entries()) {
+    const level = key >> 20
+    columns[level * 256 + (key >> 10 & 1023) * (16 >> level) + (key & 1023)] = i + 1
+  }
+  const tail = [1, 0, 0, 0, 16, 16, 16, runs.length, ...columns, ...runs.map(([, span]) => span | 1 << 22)]
   const data = await page.evaluate(async ({ code, start, end, field, tail }) => {
     const device = await (await navigator.gpu.requestAdapter()).requestDevice()
     const module = device.createShaderModule({ code })
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
     if (errors.length) throw new Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
-    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { USE_WALL_FINISH: 1 } } })
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { WALL_FINISH_WORDS: tail.length } } })
     const size = 4 * 9 * 32 * 16
     const survey = device.createBuffer({ size: (end + tail.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(survey, start * 4, new Float32Array(field))
@@ -257,7 +263,7 @@ ${BRICK_SURFACE_SHADE_WGSL}
     const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
     pass.setPipeline(pipeline)
     pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
-      entries: [survey, out].map((buffer, binding) => ({ binding, resource: { buffer } })) }))
+      entries: [survey, out, survey].map((buffer, i) => ({ binding: [0, 1, 3][i], resource: { buffer } })) }))
     pass.dispatchWorkgroups(1, 9, 4); pass.end()
     enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
     await read.mapAsync(GPUMapMode.READ)

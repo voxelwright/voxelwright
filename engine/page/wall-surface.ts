@@ -45,7 +45,7 @@ export function wallFieldUpdater() {
 
 /** Reads the packed plan angle, the trim's contact shade and its sunlight back out of vis1.z. */
 export const WALL_PACK_WGSL = /* wgsl */ `
-override USE_WALL_FINISH: bool = false;
+override WALL_FINISH_WORDS: u32 = 0u;
 fn refinedWall(packed: u32, metaValue: f32) -> bool { return metaValue > 0.0 && (packed & 0x20000000u) != 0u; }
 fn wallNormal(metaValue: f32) -> vec3f {
   let a = f32((u32(metaValue) - 1u) & 4095u) * ${(2 * Math.PI / 4096).toFixed(10)};
@@ -68,46 +68,6 @@ fn wallUnder(gap: f32, reach: f32, n: vec3f) -> vec2f {
   let drop = reach * g.sun.y / max(out, 0.02);
   let lit = select(1.0, mix(0.14, 1.0, smoothstep(-0.3, 0.3 + 0.14 * reach, near - drop)), out > 0.02 && g.sun.y > 0.0);
   return vec2f(shade, lit);
-}
-// The visibility pass only asks after traversal. Find the first run ending
-// at or above this y in the exact plaster column. A box alone also catches
-// adjacent generated buildings, notably in the triangular space beside a bay.
-fn plasterFinish(cell: vec3i, level: u32, plane: u32) -> u32 {
-  let base = ${WALL_AT + WALL_WORDS}u;
-  let count = u32(roadField[base]);
-  var at = base + 1u;
-  for (var i = 1u; i <= count; i++) {
-    let origin = vec3i(i32(roadField[at]), i32(roadField[at+1u]), i32(roadField[at+2u]));
-    let size = vec3i(round(vec3f(roadField[at+3u], roadField[at+4u], roadField[at+5u])));
-    let length = u32(roadField[at+6u]);
-    let first = at + 7u;
-    at = first + 2u * length;
-    let p = cell - (origin >> vec3u(level));
-    if (any(p < vec3i(0)) || any(p >= (size >> vec3u(level)))) { continue; }
-    let key = u32(p.x) | (u32(p.z) << 10u) | (level << 20u);
-    var lo = 0u;
-    var hi = length;
-    while (lo < hi) {
-      let mid = (lo + hi) >> 1u;
-      let k = first + 2u * mid;
-      let column = u32(roadField[k]);
-      let span = u32(roadField[k + 1u]);
-      if (column < key || (column == key && ((span >> 10u) & 1023u) < u32(p.y))) {
-        lo = mid + 1u;
-      } else if (column > key || (span & 1023u) > u32(p.y)) {
-        hi = mid;
-      } else {
-        return select(span >> 20u, plane & 3u, (plane >> 2u) == i);
-      }
-    }
-  }
-  return 0u;
-}
-// Opaque leaves the pane level free. Behind glass keep all four pane
-// bits and use the top two bits instead (no refined normal there).
-fn plasterBits(cell: vec3i, level: u32, kind: u32, plane: u32, pane: bool) -> u32 {
-  if (!USE_WALL_FINISH || (kind & 95u) != 9u || level > 1u) { return 0u; }
-  return plasterFinish(vec3i(floor(vec3f(cell) / ROAD_UNIT)), level, plane) << select(25u, 30u, pane);
 }
 // Corrected distance, packed surface (zero for a miss), and placement/finish.
 fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec3f {
@@ -182,8 +142,8 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec3f {
   if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
   let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
   var finish = 0u;
-  if (USE_WALL_FINISH) { finish = u32(roadField[won + 9u]) >> 10u; }
-  return vec3f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u)), f32(finish));
+  if (WALL_FINISH_WORDS != 0u) { finish = u32(roadField[won + 9u]) >> 10u; }
+  return vec3f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u)), -f32(finish));
 }
 fn wallBits(metaValue: f32) -> u32 {
   // Eighths of a turn, centred so a wall on an axis never straddles two.
@@ -292,9 +252,40 @@ fn wallLine(x: f32, size: f32, w: f32) -> f32 {
   return clamp(sum / wide, 0.0, 1.0);
 }
 fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return hash3i(vec3i(i32(i), i32(j), 7), seed) - 0.5; }
-fn wallFinishTag(packed: u32) -> u32 {
-  if (!USE_WALL_FINISH) { return 0u; }
-  return (packed >> select(25u, 30u, (packed & 0x1000000u) != 0u)) & 3u;
+// Read the survey only in deferred shading. A placement box can also
+// contain a neighbour, so require a matching run of baked plaster.
+fn finishWord(i: u32) -> i32 { return i32(bitcast<f32>(marks[i])); }
+fn plasterFinish(hitCell: vec3i, level: u32, kind: u32, surfaceY: f32) -> u32 {
+  if (WALL_FINISH_WORDS == 0u || (kind & 95u) != 9u || level > 1u) { return 0u; }
+  let cell = vec3i(floor(vec3f(hitCell) / ROAD_UNIT));
+  let plane = u32(max(0.0, -1.0 - surfaceY));
+  let base = arrayLength(&marks) - WALL_FINISH_WORDS;
+  let count = u32(finishWord(base));
+  var at = base + 1u;
+  for (var i = 1u; i <= count; i++) {
+    let origin = vec3i(finishWord(at), finishWord(at+1u), finishWord(at+2u));
+    let size = vec3i(finishWord(at+3u), finishWord(at+4u), finishWord(at+5u));
+    let length = u32(finishWord(at+6u));
+    let first = at + 7u;
+    let area = u32(size.x * size.z);
+    let runs = first + area + (area >> 2u);
+    at = runs + length;
+    let p = cell - (origin >> vec3u(level));
+    if (any(p < vec3i(0)) || any(p >= (size >> vec3u(level)))) { continue; }
+    let column = u32(p.x) + u32(p.z) * (u32(size.x) >> level) + level * area;
+    var j = u32(finishWord(first + column));
+    if (j == 0u) { continue; }
+    while (j <= length) {
+      let span = u32(finishWord(runs + j - 1u));
+      if (u32(p.y) < (span & 1023u)) { break; }
+      if (u32(p.y) <= ((span >> 10u) & 1023u)) {
+        return select((span >> 20u) & 3u, plane & 3u, (plane >> 2u) == i);
+      }
+      if ((span & 4194304u) != 0u) { break; }
+      j++;
+    }
+  }
+  return 0u;
 }
 fn wallFinish(kind: u32, finish: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
   let stuff = kind & 15u;

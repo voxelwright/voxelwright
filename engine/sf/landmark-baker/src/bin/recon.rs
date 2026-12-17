@@ -977,7 +977,7 @@ fn main() {
     if !mode.is_empty() {
         return;
     }
-    let words = 1 + packs.iter().map(|p| p.finish.field_words()).sum::<usize>();
+    let words = 1 + packs.iter().map(LandmarkPack::finish_field_words).sum::<usize>();
     fs::write(dir.join("finish-words"), words.to_string()).unwrap();
     let wire = landmarks::encode_bundle(&packs);
     let decoded = landmarks::decode_any(&wire).unwrap();
