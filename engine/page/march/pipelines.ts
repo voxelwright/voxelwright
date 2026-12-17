@@ -228,9 +228,10 @@ export function shadeVariant(st: MarchState, r: ShadeRequest) {
     useFastShade: isUnder || !!st.fastShadeOn,
     useAutotile: !isUnder && !!st.autotileOn,
     trackCMask: surface && !st.fastShadeOn ? trackCShadeMask(st) : 0,
-    // The sun maps answer every lit point; the ray to the sun is only for a page that draws without them (flight.ts).
-    // Inlined, its loop was 44% of the shader's instructions on Intel (#1880).
-    traceSun: !st.maps,
+    // The ray to the sun, inlined, was 44% of the shader's instructions on Intel (#1880), so it is compiled only for a
+    // page without sun maps, and on a desk where the maps leave it work: the live sky empties them every minute, and
+    // `fineSun` asks for cells finer than a map's.
+    traceSun: !st.maps || (!st.isPhone && (!!st.liveSun || !!st.world?.options.fineSun)),
   }
 }
 
@@ -573,7 +574,7 @@ export function requireShade(st: MarchState, s: ShadeVariant): CompiledShade {
 
 export function createLayouts(st: MarchState): void {
   st.sunMaps = new SunMaps(st.device, st.world.levels.length, [0.52, 0.62, 0.59])
-  st.maps = true
+  st.maps = !st.podiumBoot
   st.globals = st.device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   st.looks = st.device.createBuffer({ size: EDITS_AT + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   st.device.queue.writeBuffer(st.looks, 0, palette())

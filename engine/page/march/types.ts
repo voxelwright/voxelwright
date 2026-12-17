@@ -382,6 +382,8 @@ export interface Marcher {
   readonly vis1View: GPUTextureView
   /** Whether the maps are used for shadows (they are, unless a check wants every shadow traced). */
   maps: boolean
+  /** Whether the sun follows the real sky: it then empties the maps every minute, and what they miss is traced (#1880). */
+  liveSun: boolean
   /**
    * What is straight ahead: how far (10 cm world cells), of what, what colour. `plain` asks without the skips over empty
    * air. It traces one ray with a visibility pipeline the frames already use, and compiles one only if none is ready (#1877).

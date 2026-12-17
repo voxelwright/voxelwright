@@ -3,8 +3,8 @@
 // the sun: for each of its texels, how far towards the sun the last solid thing on that line
 // is. A lit point is one at least that far. A map is 16 x 16 tiles; a few tiles are drawn each
 // frame, the nearest first, and a tile is drawn again when an edit touches its line or it has
-// grown old. Where a tile is not yet drawn the shader asks the next coarser box's map, and takes
-// the place as lit where none has one (#1880). A small turn of the sun keeps the drawn tiles (`bend`).
+// grown old. Where a tile is not yet drawn the shader asks the next coarser box's map. Where
+// none has one the place is lit until one does, or a ray is traced as before if the sun moves by itself (#1880, `traceSun`).
 //
 // A tile is 4,096 rays that each go through everything up-sun of them, so tiles are what a frame
 // with no time to spare can least afford more of (#73): whoever draws says how many this frame has
@@ -32,9 +32,6 @@ type V3 = readonly [number, number, number]
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const mod = (a: number, n: number) => ((a % n) + n) % n
 
-/** The furthest the sun moves at once (radians) with its maps kept: a real sun's minute is 0.0044. */
-const SMALL_TURN = 0.006
-
 export interface SunTile { level: number; slotX: number; slotY: number; tx: number; ty: number }
 /** World-space AABB `[minX, minY, minZ, maxX, maxY, maxZ]` in finest 10 cm cells for moving shadow casters (#1776). */
 export type SunDynamicBox = readonly [number, number, number, number, number, number]
@@ -58,12 +55,6 @@ export class SunMaps {
   s: V3 = [0, 1, 0]
   u: V3 = [1, 0, 0]
   v: V3 = [0, 0, 1]
-  /** Added to a point's place across, up and towards the sun, so that a small turn leaves the point it was made round where it was. */
-  private readonly shift: [number, number, number] = [0, 0, 0]
-  /** Where the last plan stood: what a small turn is made round. */
-  private stood: [number, number, number] | null = null
-  /** Drawn tiles from just before the last small turn: used, a fraction of a degree out, until drawn again. */
-  private bent: Uint32Array[]
   /** Which tile of the world each slot holds (two numbers a slot), whether it is drawn, and when. */
   private held: Int32Array[]
   private drawn: Uint32Array[]
@@ -113,7 +104,6 @@ export class SunMaps {
     this.held = Array.from({ length: levels }, () => new Int32Array(this.tiles * this.tiles * 2).fill(0x7fffffff))
     this.drawn = Array.from({ length: levels }, () => new Uint32Array(8))
     this.wrong = Array.from({ length: levels }, () => new Uint32Array(8))
-    this.bent = Array.from({ length: levels }, () => new Uint32Array(8))
     this.dynWrong = Array.from({ length: levels }, () => new Uint32Array(8))
     this.prevDyn = Array.from({ length: levels }, () => new Uint32Array(8))
     this.curDynScratch = Array.from({ length: levels }, () => new Uint32Array(8))
@@ -122,19 +112,12 @@ export class SunMaps {
     this.turn(sun)
   }
 
-  /**
-   * The light comes from somewhere else: the maps' two ways are set to it, and every tile is to be drawn again.
-   * After a small turn (the real sky's minute) the tiles serve until then. With all of them thrown away every shadow
-   * went out for a second or two, each minute (#1880).
-   */
+  /** The light comes from somewhere else: the maps' two ways are set to it, and every tile is to be drawn again. */
   turn(sun: V3) {
     const length = Math.hypot(sun[0], sun[1], sun[2])
     // From where it already comes: the maps stand as they are (the hour set again, or maps taken over with their light, #264).
     if (Math.hypot(sun[0] / length - this.s[0], sun[1] / length - this.s[1], sun[2] / length - this.s[2]) < 1e-6) return
-    const was = this.s, eye = this.stood
     this.s = [sun[0] / length, sun[1] / length, sun[2] / length]
-    if (eye && Math.hypot(this.s[0] - was[0], this.s[1] - was[1], this.s[2] - was[2]) < SMALL_TURN) { this.bend(eye, was); return }
-    this.shift.fill(0)
     // Across: level, square to the sun. Up: square to both.
     const across = Math.max(1e-4, Math.hypot(this.s[2], this.s[0]))
     this.u = [this.s[2] / across, 0, -this.s[0] / across]
@@ -142,27 +125,6 @@ export class SunMaps {
     for (const h of this.held) h.fill(0x7fffffff)
     this.spoilAll()
   }
-
-  /** A small turn about `eye`: across and up tip with the sun and do not swing round it, so a texel stays on what it was of. */
-  private bend(eye: V3, was: V3) {
-    const s = this.s, u = this.u, at = [this.uOf(eye), this.vOf(eye), dot(eye, was) + this.shift[2]]
-    const along = dot(u, s), across = [u[0] - s[0] * along, u[1] - s[1] * along, u[2] - s[2] * along], length = Math.hypot(across[0], across[1], across[2])
-    this.u = [across[0] / length, across[1] / length, across[2] / length]
-    this.v = [s[1] * this.u[2] - s[2] * this.u[1], s[2] * this.u[0] - s[0] * this.u[2], s[0] * this.u[1] - s[1] * this.u[0]]
-    this.shift[0] = at[0] - dot(eye, this.u)
-    this.shift[1] = at[1] - dot(eye, this.v)
-    this.shift[2] = at[2] - dot(eye, s)
-    for (let level = 0; level < this.levels; level++) for (let w = 0; w < 8; w++) {
-      // Not drawn again since the turn before: two turns out is too far.
-      this.drawn[level][w] &= ~this.bent[level][w]
-      this.bent[level][w] = this.drawn[level][w]
-    }
-  }
-
-  /** A point's place across the maps, up them, and towards the sun, in the finest cells. */
-  uOf(p: V3) { return dot(p, this.u) + this.shift[0] }
-  vOf(p: V3) { return dot(p, this.v) + this.shift[1] }
-  sOf(p: V3) { return dot(p, this.s) + this.shift[2] }
 
   /**
    * These maps and another's change places (#264, the portal: the two worlds they are of have changed places,
@@ -178,7 +140,7 @@ export class SunMaps {
     device.queue.submit([encoder.finish()])
     spare.destroy()
     const a = this as unknown as Record<string, unknown>, b = other as unknown as Record<string, unknown>
-    for (const key of ['s', 'u', 'v', 'shift', 'stood', 'held', 'drawn', 'wrong', 'bent', 'dynWrong', 'prevDyn', 'lastDynHash', 'when', 'renderGen', 'renderClock', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
+    for (const key of ['s', 'u', 'v', 'held', 'drawn', 'wrong', 'dynWrong', 'prevDyn', 'lastDynHash', 'when', 'renderGen', 'renderClock', 'clock', 'undrawn', 'spoiled']) { const mine = a[key]; a[key] = b[key]; b[key] = mine }
     // Bump tradeEpoch on both maps so Dynamic SBV static caches invalidate, and schedule any
     // transferred dynamic shadow overlays for clean static refresh (#1776).
     this.tradeEpoch++
@@ -223,9 +185,10 @@ export class SunMaps {
     const from = ready === true ? 0 : ready === false ? Infinity : ready
     const tiles = this.tiles, mask = this.tileMask, around = this.around
     const ex = eye[0], ey = eye[1], ez = eye[2]
-    const stood = this.stood ??= [0, 0, 0]
-    stood[0] = ex; stood[1] = ey; stood[2] = ez
-    const eyeU = this.uOf(eye), eyeV = this.vOf(eye)
+    const ux = this.u[0], uy = this.u[1], uz = this.u[2]
+    const vx = this.v[0], vy = this.v[1], vz = this.v[2]
+    const eyeU = ex * ux + ey * uy + ez * uz
+    const eyeV = ex * vx + ey * vy + ez * vz
     const insertTop = (ranks: Float64Array, data: Int32Array, count: number, limit: number, rank: number, level: number, slotX: number, slotY: number, tx: number, ty: number): number => {
       if (limit <= 0) return 0
       if (count === limit && rank >= ranks[count - 1]) return count
@@ -244,7 +207,7 @@ export class SunMaps {
     }
     for (let level = 0; level < this.levels; level++) {
       const invStep = 1 / ((1 << level) * SUN_TILE)
-      const held = this.held[level], drawnBits = this.drawn[level], wrongBits = this.wrong[level], bentBits = this.bent[level], dynBits = this.dynWrong[level], when = this.when[level]
+      const held = this.held[level], drawnBits = this.drawn[level], wrongBits = this.wrong[level], dynBits = this.dynWrong[level], when = this.when[level]
       const cx = Math.floor(eyeU * invStep), cy = Math.floor(eyeV * invStep)
       const consider = level >= from && cap > 0
       const levelBias = level * 6
@@ -255,7 +218,7 @@ export class SunMaps {
           const word = slot >> 5, bit = 1 << (slot & 31)
           if (held[hOff] !== tx || held[hOff + 1] !== ty) {
             held[hOff] = tx; held[hOff + 1] = ty
-            drawnBits[word] &= ~bit; wrongBits[word] &= ~bit; bentBits[word] &= ~bit; dynBits[word] &= ~bit
+            drawnBits[word] &= ~bit; wrongBits[word] &= ~bit; dynBits[word] &= ~bit
             this.renderGen[level][slot] = 0
           }
           const isDrawn = (drawnBits[word] & bit) !== 0
@@ -265,11 +228,10 @@ export class SunMaps {
           if (!isDrawn) undrawn++
           else if (isWrong || isDynWrong) spoiled++
           if (!consider) continue
-          if (!isDrawn || (!isDynWrong && (bentBits[word] & bit) !== 0)) {
-            // (What no map holds comes before what one holds from just before a small turn.)
+          if (!isDrawn) {
             wantTotal++
             const dx = tx - cx
-            wantCount = insertTop(wantRank, wantData, wantCount, cap, dx * dx + dy2 + (isDrawn ? 1e4 : 0), level, slotX, slotY, tx, ty)
+            wantCount = insertTop(wantRank, wantData, wantCount, cap, dx * dx + dy2, level, slotX, slotY, tx, ty)
           } else if (isDynWrong) {
             const dx = tx - cx
             dynCount = insertTop(dynRank, dynData, dynCount, cap, dx * dx + dy2, level, slotX, slotY, tx, ty)
@@ -335,7 +297,6 @@ export class SunMaps {
       const slot = t.slotX + tiles * t.slotY
       this.drawn[t.level][slot >> 5] |= 1 << (slot & 31)
       this.wrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
-      this.bent[t.level][slot >> 5] &= ~(1 << (slot & 31))
       this.dynWrong[t.level][slot >> 5] &= ~(1 << (slot & 31))
       this.when[t.level][slot] = this.clock
       this.renderGen[t.level][slot] = ++this.renderClock
@@ -351,7 +312,7 @@ export class SunMaps {
   spoil(e: Pick<Edit, 'box'>) {
     // The ball round the edit's box: every line to the sun through it.
     const b = e.box, at: V3 = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2], r = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) / 2
-    const u = this.uOf(at), v = this.vOf(at)
+    const u = dot(at, this.u), v = dot(at, this.v)
     for (let level = 0; level < this.levels; level++) {
       const size = (1 << level) * SUN_TILE, held = this.held[level]
       for (let ty = Math.floor((v - r) / size); ty <= Math.floor((v + r) / size); ty++) for (let tx = Math.floor((u - r) / size); tx <= Math.floor((u + r) / size); tx++) {
@@ -372,8 +333,8 @@ export class SunMaps {
     const hx = (x1 - x0) * 0.5, hy = (y1 - y0) * 0.5, hz = (z1 - z0) * 0.5
     const ux = this.u[0], uy = this.u[1], uz = this.u[2]
     const vx = this.v[0], vy = this.v[1], vz = this.v[2]
-    const cu = mx * ux + my * uy + mz * uz + this.shift[0]
-    const cv = mx * vx + my * vy + mz * vz + this.shift[1]
+    const cu = mx * ux + my * uy + mz * uz
+    const cv = mx * vx + my * vy + mz * vz
     const exU = hx * ux, exV = hx * vx
     const eyU = hy * uy, eyV = hy * vy
     const ezU = hz * uz, ezV = hz * vz
@@ -469,7 +430,6 @@ export class SunMaps {
   spoilAll() {
     for (const d of this.drawn) d.fill(0)
     for (const w of this.wrong) w.fill(0)
-    for (const b of this.bent) b.fill(0)
     for (const dw of this.dynWrong) dw.fill(0)
     for (const pd of this.prevDyn) pd.fill(0)
     for (const rg of this.renderGen) rg.fill(0)
@@ -521,8 +481,8 @@ export class SunMaps {
         const b = boxes[i]
         const mx = (b[0] + b[3]) * 0.5, my = (b[1] + b[4]) * 0.5, mz = (b[2] + b[5]) * 0.5
         const hx = (b[3] - b[0]) * 0.5, hy = (b[4] - b[1]) * 0.5, hz = (b[5] - b[2]) * 0.5
-        const cu = mx * ux + my * uy + mz * uz + this.shift[0]
-        const cv = mx * vx + my * vy + mz * vz + this.shift[1]
+        const cu = mx * ux + my * uy + mz * uz
+        const cv = mx * vx + my * vy + mz * vz
         const ru = Math.abs(hx * ux) + Math.abs(hy * uy) + Math.abs(hz * uz) + 2
         const rv = Math.abs(hx * vx) + Math.abs(hy * vy) + Math.abs(hz * vz) + 2
         const tx0 = Math.floor((cu - ru) / size)
@@ -575,8 +535,8 @@ export class SunMaps {
         const b = boxes[i]
         const mx = (b[0] + b[3]) * 0.5, my = (b[1] + b[4]) * 0.5, mz = (b[2] + b[5]) * 0.5
         const hx = (b[3] - b[0]) * 0.5, hy = (b[4] - b[1]) * 0.5, hz = (b[5] - b[2]) * 0.5
-        const cu = mx * ux + my * uy + mz * uz + this.shift[0]
-        const cv = mx * vx + my * vy + mz * vz + this.shift[1]
+        const cu = mx * ux + my * uy + mz * uz
+        const cv = mx * vx + my * vy + mz * vz
         const ru = Math.abs(hx * ux) + Math.abs(hy * uy) + Math.abs(hz * uz) + 2
         const rv = Math.abs(hx * vx) + Math.abs(hy * vy) + Math.abs(hz * vz) + 2
         const tx0 = Math.floor((cu - ru) / size)
@@ -621,13 +581,13 @@ export class SunMaps {
   /** Where a map's texels are counted from, for the shader: the anchor's place in the map, in texels, wrapped. And which tiles are drawn. */
   tell(level: number, anchor: V3): { base: [number, number]; drawn: Uint32Array } {
     const texel = 1 << level
-    return { base: [mod(this.uOf(anchor) / texel, this.side), mod(this.vOf(anchor) / texel, this.side)], drawn: this.drawn[level] }
+    return { base: [mod(dot(anchor, this.u) / texel, this.side), mod(dot(anchor, this.v) / texel, this.side)], drawn: this.drawn[level] }
   }
 
   /** Where a tile's first texel's middle is from the anchor, across and up, in the finest cells. */
   corner(tile: SunTile, anchor: V3): [number, number] {
     const texel = 1 << tile.level
-    return [(tile.tx * SUN_TILE + 0.5) * texel - this.uOf(anchor), (tile.ty * SUN_TILE + 0.5) * texel - this.vOf(anchor)]
+    return [(tile.tx * SUN_TILE + 0.5) * texel - dot(anchor, this.u), (tile.ty * SUN_TILE + 0.5) * texel - dot(anchor, this.v)]
   }
 
   /** Releases the GPU sun shadow texture array (#1495). */

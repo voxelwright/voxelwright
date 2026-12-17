@@ -88,7 +88,7 @@ export function tell(st: MarchState, view: View, size: readonly [number, number]
   st.f[26] = st.day
   st.f[27] = st.low
   st.f.set(st.sunMaps.u, 28)
-  st.f[31] = st.sunMaps.sOf(anchor as [number, number, number])
+  st.f[31] = st.sunMaps.s[0] * anchor[0] + st.sunMaps.s[1] * anchor[1] + st.sunMaps.s[2] * anchor[2]
   st.f.set(st.sunMaps.v, 32)
   st.u[35] = st.maps ? 1 : 0
   st.world.levels.forEach((level, k) => {

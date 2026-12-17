@@ -1013,6 +1013,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     captureBuffers(options) { return captureBuffers(st, options) },
     get maps() { return st.maps },
     set maps(v: boolean) { st.maps = v },
+    get liveSun() { return st.liveSun },
+    set liveSun(v: boolean) { st.liveSun = v },
     setExternalPasses(ext) { return setExternalPasses(st, ext) },
     notifyWorldEdit(box) {
       const cx = (box[0] + box[3]) * 0.5
