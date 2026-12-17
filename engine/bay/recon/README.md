@@ -653,9 +653,10 @@ of the bound. By the lidar:
 **A foot per wall column, on buried walls only** (December 17, 2026). `learn/wallfoot.py pick` says of every wall of a
 built street whether to recut it, and why, and `street.py` runs it with every packed build. A wall is recut where
 `check_ground.py` finds a buried stretch on it and the lidar sees ground along most of that stretch within 40 cm of
-the drawn ground. Every other wall keeps its sheet and its answer. So a drawn ground over the lidar's (E04) and a
-wall with no lidar ground (E05, E07) stay as they are. A front kept for testing (E08) is not read. A short list in
-`wallfoot.py` names walls that the measurements pick and recutting does not help, each with what went wrong.
+the drawn ground. Every other wall keeps its sheet and its answer. So a drawn ground over the lidar's (E04), a wall
+with no lidar ground (E05, E07) and a stretch only at the party line, where the neighbour's ground may be what
+stands (E03, E10, E12), stay as they are. A front kept for testing (E08) is not read. A short list in `wallfoot.py`
+names walls that the measurements pick and recutting does not help, each with what went wrong.
 
 In a recut wall each street column takes the median of at least two ground returns within 80 cm in front and 50 cm
 either side. Where there are too few, it takes the drawn height, only on installed pavement with a matching ground
@@ -686,17 +687,17 @@ is gone therefore follows from the cut and proves nothing alone. Compare doors, 
 span, sweeps to the leaf and checks both courses of the threshold against the installed pavement. `--raised ID-MASS`
 adds the walk across a yard to the doors of a specified higher mass.
 
-On Valencia the rule picked E01, E03, E10, E12, W06 and W08. **W06 and W08 are recut; the others keep their sheets.**
-Private CPU builds of those six, before and after:
+On Valencia the rule picks W06 and W08. A first rule also picked E03, E10 and E12, and E01 is left by name. Private
+CPU builds of all six, before and after:
 
 | Wall | Buried stretches | After the recut |
 | --- | --- | --- |
 | W06 | 1 → 0 | 3 doors → 3, both surveyed ones walkable, both names hung, pane faults 28 → 29 |
 | W08 | 3 → 0 | 6 doors → 6, all 5 surveyed walkable, pane faults 71 → 72; 5 recessed entries → 4 |
 | E01 | 1 → 0 | One of 4 doors gone. Kept old |
-| E03 | 1 → 0 | 135 solid cells across a surveyed door approach, the build fails. Kept old |
-| E10 | 1 → 0 | 24 cells left hanging, the structural solver rejects the front. Kept old |
-| E12 | 1 → 0 | Shop glass turns purple, a leaf of the right double door is lost. Kept old |
+| E03 | 1 → 0 | 135 solid cells across a surveyed door approach, the build fails |
+| E10 | not measured | 24 cells left hanging, the structural solver rejects the front, so it was never packed |
+| E12 | 1 → 0 | Shop glass turns purple, a leaf of the right double door is lost |
 
 The gain in the picture is small. All surveyed doors were already walkable before, and both walls read somewhat
 differently: on W06 the door gets a frame and a transom but panels of the shop beside it turn pink, and on W08 a

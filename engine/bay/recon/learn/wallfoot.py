@@ -31,12 +31,9 @@ import world
 from answer_cells import bake
 
 # By area and front: walls whose measurements say "the foot is low" and where recutting still does not help.
-# E09 was looked at. The others were recut, read and built on December 17, 2026, and were worse for it.
+# E09 was looked at. E01 was recut, read and built on December 17, 2026, and was worse for it.
 LEAVE = {('valencia', 'E01'): 'recut tried: one of its four doors is gone',
-         ('valencia', 'E03'): 'recut tried: 135 solid cells across a surveyed door approach',
-         ('valencia', 'E09'): 'stairs and a fenced, raised yard stand between the pavement and the door',
-         ('valencia', 'E10'): 'recut tried: cells are left hanging and the structural solver rejects the front',
-         ('valencia', 'E12'): 'recut tried: its shop glass turns purple and a door leaf is lost'}
+         ('valencia', 'E09'): 'stairs and a fenced, raised yard stand between the pavement and the door'}
 CAUSE = {'low': 'the lidar ground stands there too', 'bake': 'the drawn ground is over the lidar ground',
          'unseen': 'no lidar ground at the wall'}
 
@@ -45,9 +42,11 @@ def rule(name, found):
     """(recut, why) from a wall's buried stretches, `check_ground.buried`'s."""
     if not found:
         return False, 'not buried'
-    why = ', '.join(sorted({CAUSE[cause] for _, _, cause in found}))
-    if all(cause != 'low' for _, _, cause in found):
+    why = ', '.join(sorted({CAUSE[cause] for _, _, cause, _ in found}))
+    if all(cause != 'low' for _, _, cause, _ in found):
         return False, f'buried, but {why}'
+    if all(cause != 'low' or party for _, _, cause, party in found):
+        return False, 'buried only at the party line, where the neighbour\'s ground may be what stands'
     if (world.ROOT.name, name) in LEAVE:
         return False, f'buried, left by name: {LEAVE[world.ROOT.name, name]}'
     return True, f'buried, {why}'

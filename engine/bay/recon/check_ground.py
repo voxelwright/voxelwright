@@ -203,7 +203,7 @@ def floating(key, wall, drawn):
 
 
 def buried(wall, drawn, ground):
-    """(first, past the last, cause) of every buried stretch of a wall. `ground`: the lidar's before each point.
+    """(first, past the last, cause, at the party line) of every buried stretch of a wall. `ground`: the lidar's before each point.
     Cause: `low`, the lidar ground stands there too, so the front's foot is low; `bake`, the drawn ground is over
     the lidar's; `unseen`, the lidar saw no ground along most of it."""
     out = []
@@ -211,7 +211,9 @@ def buried(wall, drawn, ground):
         known = np.isfinite(ground[i:j])
         cause = ('unseen' if known.mean() < .5 else
                  'bake' if np.median((drawn[i:j] - ground[i:j])[known]) > .4 else 'low')
-        out.append((i, j, cause))
+        # Within a metre of either end the returns and the drawn ground may be the neighbour's yard or stairs.
+        party = j - i < 20 and bool(wall[2][i] - wall[2][0] < 10 or wall[2][-1] - wall[2][j - 1] < 10)
+        out.append((i, j, cause, party))
     return out
 
 
@@ -223,7 +225,7 @@ def feet(key, wall, drawn, lidar):
     if not stretches(over >= BURIED - 1e-9, columns):
         return 0
     found = buried(wall, drawn, seen(points, normals, lidar[0]))
-    for i, j, cause in found:
+    for i, j, cause, party in found:
         if cause == 'unseen':
             top = lidar[1][lidar[1][:, 1] < np.max(drawn[i:j]) + 1.5]
             top = seen(points[i:j], normals[i:j], top)
@@ -233,8 +235,7 @@ def feet(key, wall, drawn, lidar):
             why = 'the drawn ground is over the lidar ground'
         else:
             why = 'the lidar ground stands there too: the front\'s foot is low'
-        # Within a metre of either end the returns and the drawn ground may be the neighbour's yard or stairs.
-        if j - i < 20 and (columns[i] - columns[0] < 10 or columns[-1] - columns[j - 1] < 10):
+        if party:
             why = 'at the party line, the neighbour\'s ground may be what stands here; ' + why
         print(f'buried {key} columns {columns[i]}-{columns[j - 1] + 1} {np.median(over[i:j]):.2f} m '
               f'(most {over[i:j].max():.2f}): {why}', flush=True)

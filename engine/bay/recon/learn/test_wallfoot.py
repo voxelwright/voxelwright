@@ -37,25 +37,30 @@ class Foot(unittest.TestCase):
 
     def test_rule_picks_only_a_low_foot(self):
         self.assertFalse(wf.rule('W01', [])[0])
-        self.assertTrue(wf.rule('W08', [(0, 20, 'low')])[0])
-        self.assertTrue(wf.rule('W08', [(0, 20, 'bake'), (30, 50, 'low')])[0])
+        self.assertTrue(wf.rule('W08', [(0, 20, 'low', False)])[0])
+        self.assertTrue(wf.rule('W08', [(0, 20, 'bake', False), (30, 50, 'low', False)])[0])
+        recut, said = wf.rule('E12', [(150, 167, 'low', True)])
+        self.assertFalse(recut)
+        self.assertIn('party line', said)
         for cause, why in [('bake', 'over the lidar'), ('unseen', 'no lidar ground')]:
-            recut, said = wf.rule('E04', [(0, 20, cause)])
+            recut, said = wf.rule('E04', [(0, 20, cause, False)])
             self.assertFalse(recut)
             self.assertIn(why, said)
         with patch.object(wf.world, 'ROOT', Path('/data/valencia')):
-            recut, said = wf.rule('E09', [(0, 20, 'low')])
+            recut, said = wf.rule('E09', [(0, 20, 'low', False)])
         self.assertFalse(recut)
         self.assertIn('stairs', said)
         with patch.object(wf.world, 'ROOT', Path('/data/eighth')):      # another street's E09 is another wall
-            self.assertTrue(wf.rule('E09', [(0, 20, 'low')])[0])
+            self.assertTrue(wf.rule('E09', [(0, 20, 'low', False)])[0])
 
     def test_stretches_say_what_the_lidar_saw(self):
         wall = (None, None, np.arange(40), np.full(40, 20.0))
         drawn = np.full(40, 21.0)
         for ground, cause in [(21.0, 'low'), (20.2, 'bake'), (np.nan, 'unseen')]:
-            self.assertEqual(wf.check_ground.buried(wall, drawn, np.full(40, ground)), [(0, 40, cause)])
+            self.assertEqual(wf.check_ground.buried(wall, drawn, np.full(40, ground)), [(0, 40, cause, False)])
         self.assertEqual(wf.check_ground.buried(wall, np.full(40, 20.5), np.full(40, 20.5)), [])
+        end = np.where(np.arange(40) < 10, 21.0, 20.0)        # a short stretch at the wall's end
+        self.assertEqual(wf.check_ground.buried(wall, end, end), [(0, 10, 'low', True)])
 
     def test_a_front_kept_for_testing_is_never_read(self):
         with tempfile.TemporaryDirectory() as d, patch.object(wf.world, 'ROOT', Path(d)):
