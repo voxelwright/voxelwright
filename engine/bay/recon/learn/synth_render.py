@@ -17,7 +17,7 @@ import numpy as np
 
 ROOT, SAMPLES = sys.argv[sys.argv.index('--') + 1], int((sys.argv[sys.argv.index('--') + 2:] or ['48'])[0])
 MATS = ['paint', 'clapboard', 'shingle', 'stucco', 'brick', 'concrete', 'tile', 'glass', 'metal', 'wood', 'cloth', 'image',
-        'leaf', 'room', 'curtain', 'blind', 'asphalt', 'pavement', 'gloss', 'bark', 'mirror', 'corrugated', 'lit']
+        'leaf', 'room', 'curtain', 'blind', 'asphalt', 'pavement', 'gloss', 'bark', 'mirror', 'corrugated', 'lit', 'shine', 'decal']
 
 
 def device():
@@ -61,7 +61,8 @@ class Nodes:
         return self('ShaderNodeMath', *v, operation=op).outputs[0]
 
 
-def material(name, atlas):
+def material(name, atlas, w=None):
+    w = w or {}
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     t = m.node_tree
@@ -92,7 +93,7 @@ def material(name, atlas):
         k.inputs['To Min'].default_value, k.inputs['To Max'].default_value = a, b
         return k.outputs[0]
 
-    if name == 'glass':
+    if name in ('glass', 'shine'):
         wave = n('ShaderNodeBump')
         wave.inputs['Strength'].default_value, wave.inputs['Distance'].default_value = .12, .02
         n.set(wave.inputs['Height'], noise(1.3, 1.))
@@ -106,7 +107,7 @@ def material(name, atlas):
         g = n('ShaderNodeNewGeometry')
         dot = n('ShaderNodeVectorMath', g.outputs['Normal'], g.outputs['Incoming'], operation='DOT_PRODUCT').outputs['Value']
         rim = n.math('POWER', n.math('SUBTRACT', 1., n.math('ABSOLUTE', dot)), 5.)
-        mix = n('ShaderNodeMixShader', n.math('ADD', .11, n.math('MULTIPLY', rim, .89)), clear.outputs[0], gloss.outputs[0])
+        mix = n('ShaderNodeMixShader', n.math('ADD', .11 if name == 'glass' else .34, n.math('MULTIPLY', rim, .89 if name == 'glass' else .66)), clear.outputs[0], gloss.outputs[0])
         n.set(out.inputs[0], mix.outputs[0])
         return m
     if name in ('curtain', 'leaf'):
@@ -140,13 +141,27 @@ def material(name, atlas):
     for k, x in (('From Min', .6), ('From Max', .66), ('To Min', 1.), ('To Max', .8)):
         old.inputs[k].default_value = x
     dirt = n.math('MULTIPLY', dirt, old.outputs[0])
+    if w.get('wear'):      # the same marks again, stronger on a wall long unpainted: streaks that run down, and grime in patches
+        drip = n('ShaderNodeVectorMath', uv, (3.1, .16, 1.), operation='MULTIPLY').outputs[0]
+        streak = n('ShaderNodeMapRange')
+        n.set(streak.inputs['Value'], noise(1.7, 6., drip))
+        for k, x in (('From Min', .52), ('From Max', .74), ('To Min', 1.), ('To Max', 1 - .17 * w['wear'])):
+            streak.inputs[k].default_value = x
+        dirt = n.math('MULTIPLY', dirt, n.math('MULTIPLY', streak.outputs[0], span(noise(.35, 3.), 1 - .09 * w['wear'], 1 + .07 * w['wear'])))
     if name == 'image':
         tex = n('ShaderNodeTexImage', image=atlas)
         n.set(tex.inputs[0], n('ShaderNodeUVMap', uv_map='im').outputs[0])
         col = tex.outputs[0]
         rough = .5
+    elif name == 'decal':      # letters: solid where the sheet says so, and nothing between them
+        tex = n('ShaderNodeTexImage', image=atlas)
+        n.set(tex.inputs[0], n('ShaderNodeUVMap', uv_map='im').outputs[0])
+        n.set(b.inputs['Base Color'], tex.outputs[0])
+        b.inputs['Roughness'].default_value = .5
+        n.set(out.inputs[0], n('ShaderNodeMixShader', tex.outputs[1], n('ShaderNodeBsdfTransparent').outputs[0], b.outputs[0]).outputs[0])
+        return m
     elif name == 'clapboard':
-        saw = n.math('FRACT', n.math('DIVIDE', v, .115))
+        saw = n.math('FRACT', n.math('DIVIDE', v, w.get('lap', .115)))
         col = shade(col, n.math('SUBTRACT', 1., n.math('MULTIPLY', n.math('GREATER_THAN', saw, .9), .45)))
         height, deep = n.math('SUBTRACT', 1., saw), .02
     elif name in ('shingle', 'brick', 'tile'):
@@ -245,13 +260,13 @@ def light(w):
     else:
         up = n('ShaderNodeSeparateXYZ', n('ShaderNodeTexCoord').outputs['Generated']).outputs[2]
         sky = n('ShaderNodeMix', data_type='RGBA')
-        n.set(sky.inputs['Factor'], n.math('POWER', n.math('MAXIMUM', up, 0.), .45))
+        n.set(sky.inputs['Factor'], n.math('POWER', n.math('MAXIMUM', up, 0.), w.get('deep', .45)))
         sky.inputs['A'].default_value, sky.inputs['B'].default_value = (*w['horizon'], 1), (*w['zenith'], 1)
         # clouds: a lit layer over the clear sky, thick or thin
         at = n('ShaderNodeVectorMath', n('ShaderNodeTexCoord').outputs['Generated'], (1., 1., 2.6), operation='MULTIPLY').outputs[0]
         k = n('ShaderNodeTexNoise')
         n.set(k.inputs['Vector'], n('ShaderNodeVectorMath', at, (w['seed'], 0., 0.), operation='ADD').outputs[0])
-        k.inputs['Scale'].default_value, k.inputs['Detail'].default_value, k.inputs['Roughness'].default_value = 1.8, 8, .62
+        k.inputs['Scale'].default_value, k.inputs['Detail'].default_value, k.inputs['Roughness'].default_value = 1.8, 5, .55
         r = n('ShaderNodeMapRange')
         n.set(r.inputs['Value'], k.outputs['Fac'])
         r.inputs['From Min'].default_value, r.inputs['From Max'].default_value = .72 - .5 * w['cloud'], .9 - .5 * w['cloud']
@@ -337,7 +352,8 @@ def draw(folder):
         s = dict(z)
     job = json.loads(open(f'{folder}/scene.json').read())
     atlas = bpy.data.images.load(f'{folder}/atlas.png')
-    ob = mesh(s, [material(k, atlas) for k in MATS])
+    atlas.alpha_mode = 'CHANNEL_PACKED'
+    ob = mesh(s, [material(k, atlas, job['light']) for k in MATS])
     light(job['light'])
     made, f.base_path = time.time() - t, folder
     for i, v in enumerate(job['views']):

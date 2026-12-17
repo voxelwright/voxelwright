@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+import ornament as orn
 from front import DARK, Mass, lin
 
 WORDS = ('LUCKY STAR|GOLDEN POPPY|LA PALOMA|SUNNY SIDE|BLUE HERON|EL NOPAL|FOGLINE|RED LANTERN|TWIN PINES|OCEAN VIEW|MISSION BELL|GREEN DOOR|'
@@ -168,6 +169,15 @@ class House:
         self.hood = pick(r, ['none', 'shelf', 'shelf', 'pediment', 'brackets'])
         self.win = pick(r, ['hung', 'hung', 'hung', 'hung3', 'trans', 'case', 'tri'])
         self.lit = r.random() < .35
+        o = self.o = r.spawn(1)[0]      # ornament, cloth and shop windows draw from a stream of their own, so that more of them moves nothing else
+        self.rich = float(o.uniform(0, 1))
+        if o.random() < .25:      # three or four colours, as many of the old houses are painted
+            self.accent = tint(o, pick(o, LOUD + BODY))
+        if self.hood in ('pediment', 'brackets') or self.hood == 'shelf' and o.random() < .35:
+            self.hood = pick(o, ['pediment', 'brackets', 'entab', 'entab', 'gable', 'segment', 'crown', 'broken'])
+        self.pane, self.pairs, self.bow = 'shine' if o.random() < .4 else 'glass', o.random() < .55, o.random() < .4
+        self.grille, self.modern = o.random() < .22, False
+        self.ground = self.body if o.random() < .6 else self.accent if o.random() < .5 else tint(o, pick(o, BODY))      # what carved work stands on
 
     def behind(self, m, a0, a1, y0, y1, d, deep=2.2, shop=False):
         """What shows through a pane: a room, lit or not, and a blind or a curtain. Returns the covered spans as (low, high, colour)."""
@@ -198,6 +208,8 @@ class House:
                     m.box(x - .07, x + .07, y, y + .14, d - z - .07, d - z + .07, None, 'lit', (14, 10, 6))
             return out
         q = r.random()
+        if self.o.random() < .16:
+            return self.odd(m, a0, a1, y0, y1, d)
         if q < .45:
             c, low = tint(r, pick(r, [(235, 232, 222), (225, 215, 190), (240, 240, 238), (150, 140, 125)]), 6), y1 - (y1 - y0) * pick(r, [.3, .5, .5, .7, 1, 1, r.uniform(.1, 1)])
             m.box(a0, a1, low, y1, d - .05, d - .05, None, 'blind', c)
@@ -213,15 +225,42 @@ class House:
                 m.box(a1 - w, a1, y0, y1, d - .07, d - .07, None, 'curtain', c)
         return out
 
+    def odd(self, m, a0, a1, y0, y1, d):
+        """What else hangs or stands close behind a pane: upright slats, tied curtains, a sheet or a flag, foil, plants and boxes on the sill."""
+        o, k, w, h = self.o, self.o.random(), a1 - a0, y1 - y0
+        if k < .25:
+            c, n = tint(o, pick(o, [(236, 232, 220), (215, 210, 200)]), 6), max(3, int(w / .1))
+            part = pick(o, [1, 1, .6])
+            for i in range(int(n * part)):
+                m.box(a0 + w * i / n, a0 + w * (i + .86) / n, y0, y1, d - .09, d - .09, None, 'curtain', tuple(v * o.uniform(.8, 1) for v in c))
+            return [(y0, y1, c)] if part == 1 else []
+        if k < .5:      # drawn apart low down, and met at the top
+            c, n = tint(o, pick(o, [(240, 238, 230), (225, 215, 195), (170, 80, 75), (90, 110, 140)]), 8), 9
+            for s, e in ((a0, 1), (a1, -1)):
+                for i in range(n):
+                    y = y0 + h * i / n
+                    m.box(*sorted((s, s + e * w * (.14 + .36 * (i / (n - 1)) ** 1.5))), y, y + h / n, d - .07, d - .07, None, 'curtain', c)
+            return []
+        if k < .68:
+            c = tint(o, pick(o, LOUD + [(200, 205, 210), (180, 150, 110)]), 8)
+            low = y0 + h * pick(o, [0, 0, .3, .5])
+            m.box(a0, a1, low, y1, d - .04, d - .04, None, pick(o, ['cloth', 'curtain', 'paint']), c)
+            return [(low, y1, c)]
+        for _ in range(int(o.integers(2, 6))):      # things on the sill
+            a, b, t = o.uniform(a0, a1 - .08), o.uniform(.06, .22), o.uniform(.08, .45)
+            c = tint(o, pick(o, LOUD + [(60, 95, 50)] * 5))
+            m.box(a, min(a + b, a1), y0, y0 + min(t, h), d - o.uniform(.16, .26), d - .06, None, pick(o, ['paint', 'leaf']), c)
+        return []
+
     def glass(self, m, a0, a1, y0, y1, d, covers=()):
-        at = y0
+        at, mat = y0, self.pane if self.o.random() < .8 else pick(self.o, ['glass', 'shine'])
         for lo, hi, c in covers:
             lo, hi = np.clip([lo, hi], y0, y1)
             if hi > lo:
-                m.box(a0, a1, at, lo, d, d, 'glass', 'glass', DARK)
-                m.box(a0, a1, lo, hi, d, d, 'glass', 'glass', c)
+                m.box(a0, a1, at, lo, d, d, 'glass', mat, DARK)
+                m.box(a0, a1, lo, hi, d, d, 'glass', mat, c)
                 at = hi
-        m.box(a0, a1, at, y1, d, d, 'glass', 'glass', DARK)
+        m.box(a0, a1, at, y1, d, d, 'glass', mat, DARK)
 
     def ring(self, m, a0, a1, y0, y1, w, d0, d1, kind, mat, col, bottom=None):
         b = w if bottom is None else bottom
@@ -322,12 +361,43 @@ class House:
             c = (b0 + b1) / 2
             m.poly([(b0, top + .05), (b1, top + .05), (c, top + .05 + (b1 - b0) * .22)], 0, .09, 'trim', 'gloss', t)
             m.box(b0, b1, top - .02, top + .05, 0, .14, 'trim', 'gloss', t)
+        elif hood in ('entab', 'gable', 'segment', 'crown', 'broken') and not arch:
+            orn.hood(self, m, b0, b1, top, hood)
+        elif arch and hood != 'none' and self.rich > .35:      # a keystone, and ears where the arch springs
+            c, o = (a0 + a1) / 2, .09
+            m.poly([(c - .07, y1 - .03), (c + .07, y1 - .03), (c + .1, y1 + max(case, .1) + .1), (c - .1, y1 + max(case, .1) + .1)], 0, o + .03, 'trim', 'gloss', self.accent)
+            for a in (a0 - max(case, .1) / 2, a1 + max(case, .1) / 2):
+                m.box(a - .09, a + .09, y1 - arch - .12, y1 - arch, 0, o, 'trim', 'gloss', self.accent)
+        if self.grille and y0 < 2.2 and m.y0 < 1:
+            self.bars(m, a0 - .04, a1 + .04, y0 - .02, y1 - arch * .5, .05)
+
+    def bars(self, m, a0, a1, y0, y1, d, gap=None):
+        """A burglar grille over a window."""
+        gap = gap or self.o.uniform(.1, .15)
+        self.sheet(m, a0, a1, y0, y1, d)
+        for a in np.arange(a0, a1 + .01, gap):
+            m.bar((a, y0, d), (a, y1, d), .009, 'metalwork', 'metal', self.metal)
+        for y in (y0 + .06, (y0 + y1) / 2, y1 - .06):
+            m.bar((a0, y, d), (a1, y, d), .013, 'metalwork', 'metal', self.metal)
+
+    def folding(self, m, a0, a1, y0, y1, d):
+        """A folding gate across a shop: crossed bars and uprights."""
+        n = max(2, round((a1 - a0) / .2))
+        x = np.linspace(a0, a1, n + 1)
+        self.sheet(m, a0, a1, y0, y1, d)
+        for i in range(n + 1):
+            m.bar((x[i], y0, d), (x[i], y1, d), .009, 'metalwork', 'metal', self.metal)
+        for y in np.arange(y0, y1 - .2, .34):
+            for i in range(n):
+                for s in (0, .34):
+                    m.bar((x[i], y + s, d + .01), (x[i + 1], min(y + .34 - s, y1), d + .01), .007, 'metalwork', 'metal', self.metal)
 
     def panel(self, m, a0, a1, y0, y1, kind='plain'):
         """A framed panel, with a roundel or a garland in it."""
         r = self.r
         if a1 - a0 < .25 or y1 - y0 < .2:
             return
+        m.box(a0, a1, y0, y1, 0, .012, 'trim', 'gloss', self.ground)
         self.ring(m, a0, a1, y0, y1, .05, 0, .035, 'trim', 'gloss', self.trim)
         c, q = ((a0 + a1) / 2, (y0 + y1) / 2), min(a1 - a0, y1 - y0) * .33
         t = np.linspace(0, 2 * np.pi, 18, endpoint=False)
@@ -340,11 +410,20 @@ class House:
                     x, y = c[0] + s * (q * .3 + i * min(q * .35, (a1 - a0) * .06)), c[1] - q * .5 * np.sin(i / 5 * np.pi) + r.normal(0, .01)
                     m.poly(np.c_[x + .05 * np.cos(t[::3]), y + .05 * np.sin(t[::3])], 0, .035, 'trim', 'gloss', self.accent)
             m.poly(np.c_[c[0] + q * .5 * np.cos(t[::2]), c[1] + q * .5 * np.sin(t[::2])], 0, .05, 'trim', 'gloss', self.accent)
+        elif kind == 'sun':
+            (orn.sunburst(self, m, c[0], y0 + .07, min(a1 - a0, 2 * (y1 - y0)) * .4) if y1 - y0 < 1.2 * (a1 - a0) else orn.sunburst(self, m, *c, q, False))
+        elif kind in orn.FRIEZES:
+            orn.frieze(self, m, a0 + .07, a1 - .07, y0 + .06, y1 - .06, kind)
+        elif kind == 'split':
+            for b0, b1 in ((a0 + .09, c[0] - .04), (c[0] + .04, a1 - .09)):
+                self.ring(m, b0, b1, y0 + .09, y1 - .09, .03, 0, .05, 'trim', 'gloss', self.accent)
         elif kind == 'diamond':
             m.poly([(c[0] - q * 1.4, c[1]), (c[0], c[1] - q), (c[0] + q * 1.4, c[1]), (c[0], c[1] + q)], 0, .04, 'trim', 'gloss', self.accent)
 
     def cornice(self, m, faces, y, high, deep, brackets=True, dentils=False, col=None):
         r, col = self.r, col or self.trim
+        if high > .6 and self.o.random() < .72:
+            return orn.cornice(self, m, faces, y, high, deep, self.rich > .25)
         for f in faces:
             a0, a1 = m.start[f], m.start[f + 1]
             m.prof(a0, a1, [(0, y), (.04, y), (.04, y + high * .45), (deep * .55, y + high * .5), (deep * .85, y + high * .72), (deep, y + high * .78), (deep, y + high), (0, y + high)], 'trim', 'gloss', col)
@@ -375,14 +454,42 @@ class House:
         if car:
             for x, w, h, z in ((r.uniform(a0 + .2, a1 - .8), .6, r.uniform(.5, 1.8), r.uniform(1, deep - .7)) for _ in range(3)):
                 m.box(x, x + w, y0, y0 + h, -z - .5, -z, None, 'paint', tint(r, pick(r, LOUD + BODY)))
-        elif r.random() < .5:
-            self.rail(m, a0 + .03, a1 - .03, y0, min(y1 - y0 - .05, r.uniform(1.9, 2.6)), -.05, r.uniform(.11, .14))
+        elif r.random() < .5:      # its gate, shut or with one half standing open
+            b = a1 - .03 if self.o.random() < .6 else (a0 + a1) / 2
+            self.rail(m, a0 + .03, b, y0, min(y1 - y0 - .05, r.uniform(1.9, 2.6)), -.05, r.uniform(.11, .14))
+
+    def entry(self, m, a0, a1, y0, y1, deep=None):
+        """An open shop door or a dark way in: shallow, unlit, and nothing to be made out in it."""
+        o = self.o
+        deep, c, wide = deep or o.uniform(.5, 1.8), tint(o, pick(o, [(45, 47, 50), (60, 50, 42), (35, 38, 42), (80, 78, 74)]), 5), a1 - a0
+        m.hole(a0, a1, y0, y1)
+        m.box(a0, a1, y0, y1, -deep, -deep, 'opening', 'paint', tuple(.35 * v for v in c))
+        for q in ((a0, a0 + .02), (a1 - .02, a1)):
+            m.box(*q, y0, y1, -deep, 0, None, pick(o, ['paint', 'wood']), c)
+        m.box(a0, a1, y1 - .02, y1, -deep, 0, None, 'paint', c)
+        m.box(a0, a1, y0 - .02, y0, -deep, 0, None, pick(o, ['tile', 'concrete', 'wood']), tint(o, (95, 92, 88)))
+        if o.random() < .45 and deep > .8:      # the leaf, swung in
+            a = a0 + .05 if o.random() < .5 else a1 - .1
+            m.box(a, a + .05, y0, y0 + min(2.1, y1 - y0 - .05), -min(deep - .05, .9), -.05, 'door', 'wood', tint(o, pick(o, LOUD + SASH)))
+        if o.random() < .35:
+            self.ring(m, a0, a1, y0, y1, .08, -.06, .03, 'trim', 'gloss', self.trim, 0)
+        if wide > 1.6 and o.random() < .4:      # a counter or stock just inside
+            m.box(a0 + wide * .2, a0 + wide * .7, y0, y0 + o.uniform(.7, 1.1), -deep + .02, -deep + .3, None, 'wood', tint(o, pick(o, LOUD + BODY)))
+
+    def vent(self, m, a0, a1, y0, y1):
+        """A louvred or open slot in a wall."""
+        m.hole(a0, a1, y0, y1)
+        m.box(a0, a1, y0, y1, -.12, -.12, 'opening', 'paint', (.02, .022, .025))
+        for y in np.arange(y0 + .05, y1 - .02, .07) if self.o.random() < .5 else ():
+            m.box(a0, a1, y - .006, y + .006, -.05, -.02, None, 'metal', self.metal)
 
     def door(self, m, a0, a1, y0, y1, back, look=None, transom=True, leaf=None):
         """A door `back` metres behind the wall line, in a recess whose sides and floor are there. back 0 is a door at the wall plane."""
         r, d = self.r, -back
         if look is None and r.random() < .1 or look == 'glazed' and back > .3 and r.random() < .08:
             return self.passage(m, a0, a1, y0, y1, r.uniform(2.5, 3.6))
+        if self.o.random() < (.22 if look in ('glazed', 'half') and transom else .08):
+            return self.entry(m, a0, a1, y0, y1)
         look = look or pick(r, ['panel', 'panel', 'half', 'half', 'glazed', 'glazed', 'bars', 'plain'])
         col = leaf or tint(r, pick(r, LOUD + SASH + [(95, 60, 40), (120, 80, 50), (70, 45, 35)]))
         m.hole(a0, a1, y0, y1)
@@ -437,7 +544,7 @@ class House:
 
     def garage(self, m, a0, a1, y0, y1, back=.12):
         r, d = self.r, -back
-        if r.random() < .08:
+        if r.random() < .12:
             return self.passage(m, a0, a1, y0, y1, 3.6, True)
         col = tint(r, pick(r, TRIM + BODY + [(110, 80, 60), (90, 60, 45)]))
         m.hole(a0, a1, y0, y1)
@@ -465,12 +572,18 @@ class House:
         r, col = self.r, tint(self.r, pick(self.r, [(150, 152, 155), (90, 92, 95), (190, 190, 188), (70, 90, 110)]))
         m.hole(a0, a1, y0, y1)
         d = -r.uniform(.02, .15)
-        im = self.atlas.add(mural(r, a1 - a0, y1 - y0)) if r.random() < .4 else None
+        im = self.atlas.add(mural(r, a1 - a0, y1 - y0)) if r.random() < .28 else None
         m.box(a0, a1, y0, y1, d, d, 'shutter', 'image' if im else 'corrugated', col, **({'im': im} if im else {}))
         m.box(a0, a1, y1 - .25, y1, d, .05, 'shutter', 'metal', col)
 
+    def sheet(self, m, a0, a1, y0, y1, d):
+        """Bars closer than two cells are one sheet of metalwork to a reader, and hide what is behind them. Nothing is drawn."""
+        m.put('box', (a0, a1), (y0, y1), (d, d), 'metalwork', None, self.metal)
+
     def rail(self, m, a0, a1, y0, high, d, gap=.11, legs=True):
         c = self.metal
+        if gap < .2:
+            self.sheet(m, a0, a1, y0 + .06, y0 + high, d)
         for y in (y0 + high, y0 + .08):
             m.bar((a0, y, d), (a1, y, d), .02, 'metalwork', 'metal', c)
         for a in np.arange(a0, a1 + .01, gap):
@@ -496,13 +609,40 @@ class House:
             lean = r.random() < .6
             for k in (0, .4):
                 m.bar((x0 + k * (1 if left else -1) * (not lean), y, out * .45 + .25 * lean * (k > 0)), ((x1 if lean else x0) + k * (1 if left else -1) * (not lean), up, out * .45 + .25 * lean * (k > 0)), .02, 'metalwork', 'metal', c)
+            m.box(a0 - .02, a1 + .02, y - .05, y + .03, out, out + .03, 'metalwork', 'metal', c)
             for q in np.linspace(.06, .96, 9):
                 x = x0 + (x1 - x0) * q * lean
                 m.bar((x, y + (up - y) * q, out * .45), (x + (0 if lean else .4 * (1 if left else -1)), y + (up - y) * q, out * .45 + .25 * lean), .012, 'metalwork', 'metal', c)
 
+        if self.o.random() < .6:      # a ladder from the top landing over the roof, bent like a goose's neck
+            x, t = a0 + (a1 - a0) * self.o.uniform(.25, .7), floors[-1]
+            top = m.y1 + self.o.uniform(.5, 1.1)
+            for k in (0, .42):
+                way = [(x + k, t, out * .5), (x + k, top - .3, out * .9), (x + k, top, out * .6), (x + k, top - .1, .02), (x + k, m.y1, -.05)]
+                for p, q in zip(way[:-1], way[1:]):
+                    m.bar(p, q, .02, 'metalwork', 'metal', c)
+            for y in np.arange(t + .3, top - .3, .32):
+                d = out * (.5 + .4 * (y - t) / (top - .3 - t))
+                m.bar((x, y, d), (x + .42, y, d), .011, 'metalwork', 'metal', c)
+
     def awning(self, m, a0, a1, y, drop, out):
-        r, c = self.r, tint(self.r, pick(self.r, CLOTH))
-        m.prof(a0, a1, [(0, y - drop + .02), (out, y - drop), (out, y - drop + .02), (.02, y), (0, y)], 'awning', 'cloth', c)
+        r, c, o = self.r, tint(self.r, pick(self.r, CLOTH)), self.o
+        kind = o.random()
+        if kind < .2:       # a round hood
+            t = np.linspace(0, np.pi / 2, 7)
+            m.prof(a0, a1, [(0, y - drop), (out, y - drop)] + [(out * np.cos(q), y - drop + drop * np.sin(q)) for q in t[1:]], 'awning', 'cloth', c)
+        elif kind < .32:    # a flat metal roof on rods
+            m.box(a0, a1, y - .22, y - .04, 0, out, 'awning', 'metal', c)
+            for a in (a0 + .2, a1 - .2):
+                m.bar((a, y - .05, out - .1), (a, y + .8, 0), .015, 'metalwork', 'metal', self.metal)
+            return
+        else:
+            m.prof(a0, a1, [(0, y - drop + .02), (out, y - drop), (out, y - drop + .02), (.02, y), (0, y)], 'awning', 'cloth', c)
+            if o.random() < .3:     # stripes, on the slope
+                c2, n = tint(o, (235, 232, 222)), max(2, int((a1 - a0) / .5))
+                for i in range(n):
+                    b = a0 + (a1 - a0) * (i + .25) / n
+                    m.prof(b, b + (a1 - a0) * .5 / n, [(0, y - drop + .03), (out + .004, y - drop + .005), (out + .004, y - drop + .03), (.02, y + .01), (0, y + .01)], 'awning', 'cloth', c2)
         if r.random() < .7:
             h = r.uniform(.15, .3)
             im = self.atlas.add(board(r, a1 - a0, h)) if r.random() < .5 else None
@@ -510,7 +650,34 @@ class House:
         for a in (a0 + .05, a1 - .05):
             m.bar((a, y - drop, out), (a, y - drop - .1, 0), .012, 'metalwork', 'metal', self.metal)
 
+    def letters(self, m, a0, a1, y0, y1, d, words=None, ink=None):
+        """Letters alone, painted on a wall or stuck on a pane: one `sign` in their own colour, with what is behind showing between them."""
+        o, ink = self.o, ink or pick(self.o, [(245, 244, 238)] * 4 + [(225, 190, 90), (30, 30, 32)] + LOUD)
+        h = 110
+        w = int(np.clip(h * (a1 - a0) / (y1 - y0), 40, 1300))
+        mask = np.zeros((h, w, 3), np.uint8)
+        text(mask, o, words or pick(o, WORDS + TRADES + ['OPEN', 'SALE', 'ESPRESSO', '24 HOURS', 'WE ARE OPEN', '1234', '987', '2051']), (2, 4, w - 2, h - 4), (255, 255, 255))
+        on = np.flatnonzero(mask.any((0, 2)))
+        if len(on) < 4:
+            return
+        s, a = (a1 - a0) / w, a0
+        a0, a1, mask = a + on[0] * s, a + (on[-1] + 1) * s, mask[:, on[0]:on[-1] + 1, 0]
+        im = self.atlas.add(np.full((*mask.shape, 3), ink, np.uint8), mask)
+        if im:
+            m.box(a0, a1, y0, y1, d, d, 'sign', 'decal', lin(*ink), im=im)
+
     def sign(self, m, a0, a1, y0, y1, d0=0, d1=.06):
+        if self.o.random() < .28:
+            if y1 - y0 > .32 and a1 - a0 > 1.5 and self.o.random() < .5:      # solid letters that stand off the wall, each its own sign
+                word, q = pick(self.o, WORDS + TRADES), (y1 - y0) * .62
+                q = min(q, (a1 - a0) * .9 / len(word) / .8)
+                a, ink = (a0 + a1) / 2 - len(word) * q * .4, pick(self.o, TRIM + LOUD)
+                for c in word:
+                    if c != ' ':
+                        self.letters(m, a, a + q * .72, (y0 + y1 - q) / 2, (y0 + y1 + q) / 2, d1 + .02, c, ink)
+                    a += q * .8
+                return
+            return self.letters(m, a0, a1, y0 + (y1 - y0) * .15, y1 - (y1 - y0) * .1, .006)
         im = self.atlas.add(board(self.r, a1 - a0, y1 - y0))
         if im:
             m.box(a0, a1, y0, y1, d1, d1, 'sign', 'image', (.5, .5, .5), im=im)
@@ -520,7 +687,7 @@ class House:
         """A shopfront: a wall under the glass, display panes, a row of small lights over them, an entry, a board, an awning."""
         r = self.r
         top = y1 - r.uniform(.45, .8)
-        if r.random() < .12:
+        if r.random() < .16:
             return self.roller(m, a0, a1, y0, top) or self.sign(m, a0 + .1, a1 - .1, top + .08, y1 - .1)
         trans = top - r.uniform(.45, .85) if r.random() < .6 else top
         bulk, d = y0 + pick(r, [.12, .4, .5, .6, .75]), -r.uniform(.05, .25)
@@ -528,6 +695,7 @@ class House:
         at = a0 + (a1 - a0 - wide) * pick(r, [0, .5, 1, r.random()])
         back = pick(r, [0, .03, .6, .9, 1.3, 1.8])
         self.door(m, at, at + wide, y0, trans if r.random() < .5 else top, max(back, 0), pick(r, ['glazed', 'glazed', 'glazed', 'bars', 'half', 'panel']))
+        o, gate, d0 = self.o, self.o.random() < .1, .07
         low = tint(r, pick(r, LOUD + BODY))
         for b0, b1 in ((a0, at), (at + wide, a1)):
             if b1 - b0 < .35:
@@ -536,14 +704,28 @@ class House:
             m.box(b0, b1, y0, bulk, d - .05, d + .02, 'wall', pick(r, ['paint', 'tile', 'brick', 'wood']), low)
             m.box(b0, b1, bulk, bulk + .06, d - .05, d + .06, 'frame', 'gloss', self.sash)
             self.behind(m, b0, b1, bulk, top, d, r.uniform(1.8, 3.2), True)
-            m.box(b0, b1, bulk, trans, d, d, 'glass', 'glass', DARK)
+            self.display(m, b0, b1, bulk + .06, trans, d)
+            m.box(b0, b1, bulk, trans, d, d, 'glass', self.pane, DARK)
+            if o.random() < .5:
+                for p0, p1, *_ in [(x, x + min(.9, (b1 - b0) * .4)) for x in np.arange(b0 + .1, b1 - .5, 1.05)] if bulk - y0 > .35 else ():
+                    self.ring(m, p0, p1, y0 + .08, bulk - .04, .04, d + .02, d + .05, 'trim', 'gloss', self.trim)
+            if o.random() < .55 and b1 - b0 > .8:      # letters on the glass
+                q, y = min(b1 - b0 - .25, o.uniform(.6, 2)), bulk + (trans - bulk) * o.uniform(.3, .75)
+                a = o.uniform(b0 + .1, b1 - .1 - q)
+                self.letters(m, a, a + q, y, y + o.uniform(.1, .3), d + .02)
+            for i in range(int(o.integers(1, 7))) if o.random() < .5 else ():      # stickers, cards, hours
+                a, y, q = o.uniform(b0 + .05, max(b1 - .3, b0 + .06)), o.uniform(bulk + .1, max(trans - .4, bulk + .11)), o.uniform(.07, .22)
+                if a + q < b1 and y + q * 1.3 < trans:
+                    m.box(a, a + q, y, y + q * o.uniform(.6, 1.3), d + .016 + .0006 * i, d + .016 + .0006 * i, 'sign', 'paint', tint(o, pick(o, LOUD + TRIM * 2)))
+            if gate:
+                self.folding(m, b0, b1, y0 + .02, trans, d0)
             n = max(1, round((b1 - b0) / r.uniform(1.1, 2.4)))
             for i in range(n + 1):
                 a = b0 + .03 + (b1 - b0 - .06) * i / n
                 m.box(a - .03, a + .03, bulk, trans, d - .03, d + .03, 'frame', 'gloss', self.sash)
             m.box(b0, b1, trans - .07, trans, d - .03, d + .04, 'frame', 'gloss', self.sash)
             if trans < top:
-                m.box(b0, b1, trans, top, d, d, 'glass', 'glass', DARK)
+                m.box(b0, b1, trans, top, d, d, 'glass', self.pane if o.random() < .7 else 'tile', DARK if o.random() < .7 else tint(o, (120, 135, 140)))
                 m.box(b0, b1, top - .05, top, d - .03, d + .03, 'frame', 'gloss', self.sash)
                 self.lights(m, b0, b1, trans, top, int((b1 - b0) / r.uniform(.2, .6)), 1, d, .035)
             for i in range(int(r.integers(0, 4))):
@@ -559,6 +741,35 @@ class House:
             a = r.uniform(a0 + .2, a1 - .2)
             m.box(a - .04, a + .04, y1 - .75, y1 - .15, .25, 1.05, 'sign', 'paint', self.loud)
             m.bar((a, y1 - .1, 0), (a, y1 - .1, 1.1), .015, 'metalwork', 'metal', self.metal)
+
+    def display(self, m, a0, a1, y0, y1, d):
+        """What a shop puts close behind its glass: goods in rows, clothes on stands, plants, paper over the whole pane."""
+        o, k, w = self.o, self.o.random(), a1 - a0
+        if k < .07:
+            m.box(a0, a1, y0, y1, d - .06, d - .06, None, 'paint', tint(o, pick(o, [(190, 160, 115), (225, 222, 212), (40, 40, 42)])))
+        elif k < .32:
+            for y in np.arange(y0, y0 + (y1 - y0) * o.uniform(.4, .95), o.uniform(.28, .5)):
+                m.box(a0, a1, y - .02, y, d - .4, d - .12, None, 'wood', tint(o, (150, 120, 90)))
+                x = a0 + .05
+                while x < a1 - .12:
+                    b, t = o.uniform(.06, .22), o.uniform(.08, .26)
+                    m.box(x, min(x + b, a1), y, y + t, d - .36, d - .16, None, pick(o, ['paint', 'gloss', 'cloth']), tint(o, pick(o, LOUD + BODY + TRIM)))
+                    x += b + o.uniform(.01, .12)
+        elif k < .5:
+            for _ in range(max(1, int(w / o.uniform(.6, 1.1)))):      # a dress form on its stand
+                a, c, z, y = o.uniform(a0 + .2, max(a1 - .2, a0 + .21)), tint(o, pick(o, LOUD + BODY)), d - o.uniform(.35, .7), y0 + o.uniform(0, .25)
+                m.bar((a, y, z), (a, y + .75, z), .02, None, 'metal', (.1, .1, .1))
+                m.bar((a, y + .5, z), (a, y + .95, z), .17, None, 'cloth', c)
+                m.bar((a, y + .92, z), (a, y + 1.35, z), .15, None, 'cloth', tint(o, pick(o, LOUD + BODY)))
+                m.bar((a, y + 1.35, z), (a, y + 1.6, z), .06, None, 'paint', lin(220, 190, 165))
+        elif k < .68:
+            for _ in range(int(w * 5)):
+                a, t, z = o.uniform(a0 + .05, a1 - .05), o.uniform(.15, .9), d - o.uniform(.15, .5)
+                m.poly([(a - .09, y0), (a + .09, y0), (a + o.uniform(-.2, .2), y0 + t)], z, z + .02, None, 'leaf', tint(o, (60, 95, 50)))
+        elif k < .8:        # lamps and paper hung from above
+            for _ in range(max(1, int(w * 1.6))):
+                a, t = o.uniform(a0 + .1, a1 - .1), o.uniform(.2, .8)
+                m.box(a - .1, a + .1, y1 - t, y1 - t + o.uniform(.1, .35), d - .45, d - .3, None, pick(o, ['lit', 'paint', 'image'][:2]), tint(o, pick(o, LOUD + TRIM)))
 
     def timber(self, m, a0, a1, y0, y1):
         r, c = self.r, tint(self.r, pick(self.r, [(60, 42, 32), (45, 38, 34), (90, 60, 45)]))
@@ -619,6 +830,10 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
     """Windows on every face of every floor, with a panel between floors on the bays."""
     r = h.r
     mid, pan = pick(r, [None, 'shelf', 'none']), pick(r, ['plain', 'roundel', 'garland', 'diamond', None, None])
+    o = h.o
+    if pan and o.random() < .6 or h.rich > .75:
+        pan = pick(o, ['sun', 'split', 'cross', 'swags', 'panels', 'scroll', 'leaves', 'lattice', 'suns'])
+    post = pick(o, ['round', 'square', 'turned', None]) if h.rich > .4 else None
     arch = r.random() < .15
     for i in range(n):
         y = y0 + i * high
@@ -639,6 +854,20 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
             else:
                 if i and t == 'flat' and 1.6 < w < 4 and r.random() < .12:
                     french(h, m, a0 + w / 2 - .7, a0 + w / 2 + .7, y, high)
+                    continue
+                if t == 'front' and h.pairs and h.win != 'steel' and 1.35 < w < 3.4:      # two or three tall lights between slender posts, under one head
+                    c, p = 3 if w > 2.3 else 2, .15
+                    b = [a0 + .1 + p / 2 + (w - .2 - p) * j / c for j in range(c + 1)]
+                    y0w, y1w, bow = y + sill, y + sill + tall, min(.22, (b[1] - b[0] - p) / 2) if h.bow else 0
+                    for j in range(c):
+                        h.window(m, b[j] + p / 2, b[j + 1] - p / 2, y0w, y1w, 'hung', arch=bow, case=0, hood='none', sill=j == 0 and c < 2, deep=.8)
+                    for a in b:
+                        orn.column(h, m, a, y0w - .02, y1w + .1, p, 0., kind=post or 'square')
+                    m.box(a0 + .02, a1 - .02, y0w - .12, y0w - .02, 0, .14, 'trim', 'gloss', h.trim)
+                    if high - sill - tall > .42:
+                        orn.hood(h, m, a0 + .06, a1 - .06, y1w + .1, 'entab') if h.rich > .5 else m.prof(a0, a1, [(0, y1w + .1), (.16, y1w + .16), (.16, y1w + .22), (0, y1w + .24)], 'trim', 'gloss', h.trim)
+                    if pan and high - tall > 1:
+                        h.panel(m, a0 + .12, a1 - .12, y + sill - .85, y + sill - .2, pan)
                     continue
                 k = h.case + .12
                 c = max(1, round(w / r.uniform(1.6, 2.3))) if t == 'flat' else max(1, round(w / 2.1))
@@ -689,12 +918,96 @@ def clutter(h, m, low):
         for i in range(13):
             if clear(min(q[i, 0], q[i + 1, 0]) - .03, max(q[i, 0], q[i + 1, 0]) + .03, min(q[i, 1], q[i + 1, 1]), max(q[i, 1], q[i + 1, 1])):
                 m.bar((*q[i], -.02), (*q[i + 1], -.02), .024, 'wall', 'paint', c)
-    if not low and r.random() < .2:      # quoins
+    if not low and r.random() < .2 and not h.modern:      # quoins
         for i, y in enumerate(np.arange(m.y0, m.y1 - 1.1, .3)):
             w = .42 if i % 2 else .26
             for a0, a1 in ((lo, lo + w), (hi - w, hi)):
                 if clear(a0 + 1e-3, a1 - 1e-3, y + 1e-3, y + .27):
                     m.box(a0, a1, y + .015, y + .285, 0, .035, 'trim', 'stucco', h.trim)
+
+
+def cloth(h, m, low):
+    """What people hang on a front: strings of small flags, half-round bunting, a flag on a staff, lamps on a string. It is not the
+    building, so it has no kind: the answer is the wall behind, and `shown` says whether any view saw past it. A lettered banner
+    fixed flat to the wall is a `sign`."""
+    o, f = h.o, int(np.argmax(m.length[1:-1])) + 1
+    a0, a1 = m.start[f] + .05, m.start[f + 1] - .05
+    if m.y1 - m.y0 < 2.5:
+        return
+    q, gay = o.random(), [lin(*c) for c in ((205, 40, 45), (245, 245, 240), (40, 70, 150), (245, 200, 50), (40, 150, 90), (235, 110, 40), (140, 60, 150), (235, 120, 170))]
+    if q < .06:       # strings of three-cornered or square flags
+        for _ in range(int(o.integers(1, 4))):
+            y, sag, out, n = o.uniform(m.y0 + 1.8, m.y1 - .3), o.uniform(.1, .5), o.uniform(.1, .6), int((a1 - a0) / o.uniform(.22, .4))
+            square, w, t = o.random() < .4, o.uniform(.14, .24), o.uniform(.18, .34)
+            x = np.linspace(a0, a1, n + 1)
+            z = y - sag * 4 * ((x - a0) / (a1 - a0)) * (1 - (x - a0) / (a1 - a0))
+            for i in range(n):
+                m.bar((x[i], z[i], out), (x[i + 1], z[i + 1], out), .005, None, 'paint', (.1, .1, .1))
+                p = [(x[i], z[i]), (x[i] + w, z[i]), (x[i] + w, z[i] - t), (x[i], z[i] - t)] if square else [(x[i], z[i]), (x[i] + w, z[i]), (x[i] + w / 2, z[i] - t)]
+                m.poly(p, out, out + .004, None, 'cloth', pick(o, gay))
+    elif q < .1:     # swags of striped cloth under a sill or along a parapet
+        n, y, c = max(1, int((a1 - a0) / o.uniform(1.2, 2))), o.uniform(m.y0 + 1.5, m.y1 - .5), [pick(o, gay) for _ in range(3)]
+        for i in range(n):
+            x, rad = a0 + (a1 - a0) * (i + .5) / n, min((a1 - a0) / n * .48, .85)
+            t = np.linspace(np.pi, 2 * np.pi, 13)
+            for j, k in enumerate((1, .68, .36)):
+                m.poly(np.c_[x + rad * k * np.cos(t), y + rad * .62 * k * np.sin(t)], .1, .16 + .012 * j, None, 'cloth', c[j])
+    elif q < .17:     # a flag on a staff that leans out
+        for _ in range(int(o.integers(1, 3))):
+            a, y, n, way = o.uniform(a0 + .3, max(a1 - 1, a0 + .31)), o.uniform(m.y0 + 2.4, max(m.y1 - 1.2, m.y0 + 2.5)), int(o.integers(2, 7)), pick(o, [-1, 1])
+            w, t, col = o.uniform(.5, 1.3), o.uniform(.35, .9), [pick(o, gay) for _ in range(7)]
+            m.bar((a, y, .05), (a + way * w * .35, y + 1.1, 1.1), .016, None, 'metal', (.6, .6, .6))
+            for i in range(n):
+                y1 = y + 1.02 - t * i / n
+                m.poly([(a + way * w * .33, y1), (a + way * w * 1.2, y1 - .12), (a + way * w * 1.2, y1 - .12 - t / n), (a + way * w * .33, y1 - t / n)], .85, .86, None, 'cloth', col[i])
+    elif q < .25:     # a banner
+        w, t = (o.uniform(.5, 1), o.uniform(1.4, 3)) if o.random() < .5 else (min(o.uniform(1.5, 4), a1 - a0 - .2), o.uniform(.5, 1))
+        if a1 - a0 > w + .2 and m.y1 - m.y0 > t + 1.5:
+            spots = [(o.uniform(a0, a1 - w), o.uniform(m.y0 + 1.2, m.y1 - t - .2)) for _ in range(12)]      # most hang clear of the windows
+            a, y = next((p for p in spots if not any(p[0] < q[1] and p[0] + w > q[0] and p[1] < q[3] and p[1] + t > q[2] for q in m.holes)), spots[0] if o.random() < .3 else (None, None))
+            if a is None:
+                return
+            im = h.atlas.add(streamer(o, w, t))
+            if im:
+                m.box(a, a + w, y, y + t, .1 + .05 * o.random(), .16, 'sign', 'image', (.5, .5, .5), im=im)
+    if o.random() < (.25 if low else .12):      # lamps on a string
+        y, n, out, sag = o.uniform(m.y0 + 2.2, m.y1 - .1), int((a1 - a0) / .5), o.uniform(.1, .9), o.uniform(.05, .3)
+        x = np.linspace(a0, a1, n + 1)
+        z = y - sag * abs(np.sin(x * 1.1))
+        for i in range(n):
+            m.bar((x[i], z[i], out), (x[i + 1], z[i + 1], out), .006, None, 'paint', (.02, .02, .02))
+            m.bar((x[i], z[i] - .1, out), (x[i], z[i] - .02, out), .03, None, 'gloss', (.8, .78, .7))
+    for _ in range(int(o.poisson(.7 if low else .25))):
+        a, y, w, t = o.uniform(a0, max(a1 - .7, a0 + .01)), o.uniform(m.y0 + .25, m.y0 + .6) if low and o.random() < .6 else o.uniform(m.y0 + .3, m.y1 - 1), o.uniform(.22, .6), o.uniform(.15, .4)
+        if a + w < a1 and not any(a < q[1] + .15 and a + w > q[0] - .15 and y < q[3] + .15 and y + t > q[2] - .15 for q in m.holes) and not covered(m, a, a + w, y, y + t):
+            h.vent(m, a, a + w, y, y + t)
+
+
+def covered(m, a0, a1, y0, y1):
+    return any(p['kind'] is not None and np.min(p['a']) < a1 and np.max(p['a']) > a0 and np.min(p['y']) < y1 and np.max(p['y']) > y0 for p in m.parts)
+
+
+def streamer(r, wide, high):
+    """A cloth banner: loud bands, a drawing of no thing, words on labels."""
+    w = 240
+    h = int(np.clip(w * high / wide, 60, 900))
+    img = np.full((h, w, 3), pick(r, LOUD + [(230, 60, 120), (250, 210, 40), (20, 110, 170)]), np.uint8)
+    for _ in range(int(r.integers(2, 7))):
+        c = tuple(int(v) for v in pick(r, LOUD + TRIM + [(250, 210, 40), (230, 60, 120)]))
+        p = (int(r.integers(w)), int(r.integers(h)))
+        if r.random() < .5:
+            cv2.ellipse(img, p, (int(r.integers(15, 130)), int(r.integers(15, 130))), float(r.uniform(0, 180)), 0, 360, c, -1, cv2.LINE_AA)
+        else:
+            cv2.rectangle(img, (0, p[1]), (w, p[1] + int(r.integers(10, 80))), c, -1)
+    if high > wide and r.random() < .5:
+        side = np.rot90(img).copy()
+        text(side, r, pick(r, WORDS) + ' ' + pick(r, TRADES), (8, w * .25, h - 8, w * .75), pick(r, TRIM[:3]))
+        return np.ascontiguousarray(np.rot90(side, -1))
+    for y in np.linspace(h * .1, h * .75, int(r.integers(1, 4))):
+        t = min(44, h // 4)
+        cv2.rectangle(img, (14, int(y)), (w - 14, int(y) + t), tuple(int(v) for v in pick(r, TRIM + [(250, 210, 40)])), -1)
+        text(img, r, pick(r, WORDS + TRADES), (20, y + 3, w - 20, y + t - 3), (25, 25, 28))
+    return img
 
 
 # styles ---------------------------------------------------------------------------------------------------------------
@@ -718,6 +1031,10 @@ def victorian(h, g):
     else:
         h.window(m0, c - .5, c + .5, g + .7, y - .4, hood='none')
     e0 = o + (a + bw + .3 if flip else .35)
+    if h.o.random() < .3:      # the tradesmen's way, dark, beside or under the steps
+        x = o + (.08 if not flip else W - .95)
+        if not any(x < q[1] + .1 and x + .85 > q[0] - .1 for q in m0.holes):
+            h.entry(m0, x, x + .85, g, g + min(2.1, base - .25), h.o.uniform(1.2, 2.6))
     ew = max(W - bw - 1.1, 1.3)
     steps, tread = max(4, int(base / .18)), tint(r, pick(r, [(190, 185, 178), (150, 148, 142), (140, 70, 60), (205, 200, 190)]))
     for i in range(steps):      # the stoop stands out over the pavement
@@ -734,16 +1051,28 @@ def victorian(h, g):
     w = min(q1 - q0 - .4, 1.9)
     c = (q0 + q1) / 2
     h.door(m1, c - w / 2, c + w / 2, y, y + r_(r, 2.5, 2.9), pick(r, [.1, .6, 1.1, 1.5]))
-    for x in (c - w / 2 - .2, c + w / 2):      # posts and a hood over the entry
+    o2, fine = h.o, h.o.random() < .72
+    if fine:
+        orn.porch(h, m1, max(c - w / 2 - .34, q0 + .02), min(c + w / 2 + .34, q1 - .02), y, y + 2.92, pick(o2, [.26, .34, .8, 1.15]))
+    for x in () if fine else (c - w / 2 - .2, c + w / 2):      # posts and a hood over the entry
         m1.box(x, x + .2, y, y + 2.95, 0, .2, 'trim', 'gloss', h.trim)
-    m1.prof(c - w / 2 - .35, c + w / 2 + .35, [(0, y + 2.9), (.3, y + 2.95), (.4, y + 3.1), (.4, y + 3.18), (0, y + 3.2)], 'trim', 'gloss', h.trim)
+    if not fine:
+        m1.prof(c - w / 2 - .35, c + w / 2 + .35, [(0, y + 2.9), (.3, y + 2.95), (.4, y + 3.1), (.4, y + 3.18), (0, y + 3.2)], 'trim', 'gloss', h.trim)
     hold, h.win = h.win, pick(r, ['hung', 'hung', 'hung3'])
     floors(h, m1, tag, y, 1, high, .75, high - 1.35, skip=(flat,))
     floors(h, m1, tag, y + high, n - 1, high, .75, high - 1.35)
     h.win = hold
     mid = [f for f, t in enumerate(tag) if t != 'side']
     for i in range(1, n):
-        h.band(m1, mid, y + i * high - .06, r_(r, .1, .2), .06, h.accent)
+        if h.o.random() < .5:
+            orn.belt(h, m1, mid, y + i * high, pick(h.o, ['plain', 'teeth', 'brackets']), h.o.uniform(.1, .26))
+        else:
+            h.band(m1, mid, y + i * high - .06, r_(r, .1, .2), .06, h.accent)
+    if look != 'stick' and h.o.random() < .4:      # corner boards, some carved like pilasters
+        for f, side in ((mid[0], 0), (mid[-1], 1)):
+            if m1.length[f] > .3:
+                x = m1.start[f + side] - .24 * side
+                orn.pilaster(h, m1, x, x + .24, y, m1.y1 - .95)
     if look == 'stick':
         for f in mid:
             for x in (m1.start[f], m1.start[f + 1] - .12):
@@ -764,8 +1093,19 @@ def victorian(h, g):
             h.ring(m2, c - .4, c + .4, lo, hi, .05, 0, .03, 'frame', 'gloss', h.sash)
             h.ring(m2, c - .52, c + .52, lo - .12, hi + .12, .12, 0, .05, 'trim', 'gloss', h.trim)
             m2.box(c - .4, c + .4, (lo + hi) / 2 - .022, (lo + hi) / 2 + .022, 0, .035, 'frame', 'gloss', h.sash)
-        h.panel(m2, c - 1.9, c - .9, b + .15, b + .75, 'roundel')
-        h.panel(m2, c + .9, c + 1.9, b + .15, b + .75, 'roundel')
+        k = h.o.random()
+        if k < .4:
+            h.panel(m2, c - 1.9, c - .9, b + .15, b + .75, 'roundel')
+            h.panel(m2, c + .9, c + 1.9, b + .15, b + .75, 'roundel')
+        elif k < .7:
+            orn.sunburst(h, m2, c, b + rise * .62, rise * .24)
+            for s in (-1, 1):
+                orn.sunburst(h, m2, c + s * W * .24, b + .08, min(rise * .26, .7))
+        else:       # sticks in the gable, as a roof truss shows
+            for q in (.1, .55):
+                m2.box(c - W / 2 * (1 - q) + .5, c + W / 2 * (1 - q) - .5, b + rise * q, b + rise * q + .12, 0, .06, 'trim', 'gloss', h.trim)
+            for s in (-1, 1):
+                m2.poly([(c + s * W * .34, b + .12), (c + s * W * .28, b + .12), (c + s * W * .14, b + rise * .55), (c + s * W * .19, b + rise * .55)], 0, .045, 'trim', 'gloss', h.trim)
         out.append(m2)
     else:
         h.gap = r_(r, .4, .8)
@@ -787,7 +1127,12 @@ def edwardian(h, g):
     left = r.random() < .5
     gate = (o + .25, o + .25 + e) if left else (o + W - .25 - e, o + W - .25)
     back = pick(r, [.03, .5, 1.2])
-    h.door(m0, *gate, g, g + r_(r, 2.5, 3.1), back)
+    tall = r_(r, 2.5, 3.1)
+    h.door(m0, *gate, g, g + tall, back)
+    if h.o.random() < .5:      # pilasters and a head round the street door
+        for x in (gate[0] - .2, gate[1] + .02):
+            orn.pilaster(h, m0, x, x + .18, g, g + tall + .05)
+        orn.pediment(h, m0, gate[0] - .24, gate[1] + .24, g + tall + .06, deep=h.o.uniform(.14, .3), rise=min(.4, y - g - tall - .75) if y - g - tall > 1 else .12)
     if back > .4 and r.random() < .5:
         h.rail(m0, gate[0] + .03, gate[1] - .03, g, r_(r, 2.0, 2.4), -.05, .12)
     s0, s1 = (gate[1] + .3, o + W - .25) if left else (o + .25, gate[0] - .3)
@@ -796,7 +1141,7 @@ def edwardian(h, g):
         a0, a1 = s0 + (s1 - s0) * i / k, s0 + (s1 - s0) * (i + 1) / k
         h.shop(m0, a0 + .1, a1 - .1, g, y - .35)
         if i:
-            m0.box(a0 - .12, a0 + .12, g, y - .3, 0, .06, 'trim', 'paint', h.trim)
+            orn.pilaster(h, m0, a0 - .12, a0 + .12, g, y - .31) if h.o.random() < .6 else m0.box(a0 - .12, a0 + .12, g, y - .3, 0, .06, 'trim', 'paint', h.trim)
     h.cornice(m0, [1], y - .3, .3, r_(r, .12, .3), False)
     bays, turret = [], W > 8 and r.random() < .35
     b, shape = r_(r, 2.5, 3.1), pick(r, ['angled', 'angled', 'round', 'box'])
@@ -819,6 +1164,11 @@ def edwardian(h, g):
     for i in range(1, n):
         if h.hood != 'pediment' and r.random() < .5:
             h.band(m1, mid, y + i * high - .05, .12, .05)
+        elif h.hood != 'pediment' and h.o.random() < .5:
+            orn.belt(h, m1, mid, y + i * high, pick(h.o, ['plain', 'teeth']), h.o.uniform(.08, .2))
+    if not turret and h.o.random() < .3:
+        for f in [f for f, t in enumerate(tag) if t == 'flat' and m1.length[f] > 2]:
+            orn.parapet(h, m1, f, pick(h.o, ['balusters', 'step', 'curve']))
     h.gap = r_(r, .35, .8)
     top = m1.y1
     h.cornice(m1, mid, top - .8, .8, r_(r, .4, .9), r.random() < .7, r.random() < .5)
@@ -869,6 +1219,9 @@ def stucco(h, g):
             m1.prof(m1.start[f], m1.start[f + 1], [(.0, m1.y1 - .45), (.45, m1.y1 - .5), (.45, m1.y1 - .42), (0, m1.y1 - .02)], 'trim', 'corrugated', tile)
     else:
         h.band(m1, mid, m1.y1 - .25, .12, .06)
+    if h.o.random() < .3:
+        for f in [f for f, t in enumerate(tag) if t in ('flat', 'front') and m1.length[f] > 2]:
+            orn.parapet(h, m1, f, pick(h.o, ['curve', 'step', 'gable', 'teeth']))
     if r.random() < .3:      # a balcony that is only a rail
         f = max(mid, key=lambda f: m1.length[f])
         c = (m1.start[f] + m1.start[f + 1]) / 2
@@ -891,7 +1244,9 @@ def commercial(h, g):
     for i in range(k):
         a0, a1 = o + W * i / k + pier / 2 + .05, o + W * (i + 1) / k - pier / 2 - .05
         q = r.random()
-        if q < .55:
+        if h.o.random() < .1:
+            h.entry(m0, a0, a1, g, g + min(3.6, base - .7), h.o.uniform(1.5, 5))
+        elif q < .55:
             h.shop(m0, a0, a1, g, g + base - .3)
         elif q < .68:
             h.garage(m0, a0, a1, g, g + min(3.4, base - .9), pick(r, [.02, .2]))
@@ -907,11 +1262,13 @@ def commercial(h, g):
             if a1 - a0 > 2.6:
                 h.window(m0, a0 + 1.8, a1 - .1, g + 1, g + 2.9, 'steel', case=0, hood='none')
         if i and r.random() < .7:
-            m0.box(o + W * i / k - pier / 2, o + W * i / k + pier / 2, g, y - .3, 0, .08, 'trim', mat, col)
+            m0.box(o + W * i / k - pier / 2, o + W * i / k + pier / 2, g, y - .3, 0, .08, 'wall', mat, col)
     out = [m0]
     if n == 0:
         m0.box(o, o + W, y - .25, y, 0, .06, 'trim', 'concrete', h.trim)
-        if r.random() < .5:
+        if h.o.random() < .5:
+            orn.parapet(h, m0, 1)
+        elif r.random() < .5:
             m0.poly([(o + W * .3, y - .25), (o + W * .35, y - 1), (o + W * .65, y - 1), (o + W * .7, y - .25)], 0, .05, 'trim', 'concrete', h.trim)
         return out
     h.band(m0, [1], y - .3, .3, .12)
@@ -939,7 +1296,15 @@ def commercial(h, g):
                     m1.box(b0 - .15, b1 + .15, q + high - 1.5, q + high - 1.25, 0, .02, 'trim', 'concrete', tint(r, (200, 190, 170)))
     if r.random() < .5:
         for j in range(1, k):
-            m1.box(o + W * j / k - pier / 2, o + W * j / k + pier / 2, y, m1.y1 - .5, 0, .12, 'trim', mat, col)
+            m1.box(o + W * j / k - pier / 2, o + W * j / k + pier / 2, y, m1.y1 - .5, 0, .12, 'wall', mat, col)
+    if h.o.random() < .45:
+        orn.belt(h, m1, [1], y + .25, pick(h.o, ['plain', 'teeth']), h.o.uniform(.1, .3))
+    if h.o.random() < .4:      # work in the wall between floors
+        kind = pick(h.o, ['cross', 'discs', 'panels', 'swags', 'lattice'])
+        for i in range(1, n):
+            orn.frieze(h, m1, o + .6, o + W - .6, y + i * high - .25, y + i * high + .3, kind) if not fake else None
+    if h.o.random() < .3:
+        orn.parapet(h, m1, 1)
     h.gap = 1.
     (h.cornice(m1, [1], m1.y1 - .7, .7, r_(r, .2, .6), r.random() < .4, r.random() < .6) if r.random() < .6 else h.band(m1, [1], m1.y1 - .25, .25, .08))
     if r.random() < .25 and n > 1:
@@ -953,6 +1318,7 @@ def infill(h, g):
     W, n, high, base = round(r_(r, 7.5, 15), 2), int(r.integers(2, 5)), r_(r, 2.9, 3.2), r_(r, 3.4, 4.6)
     two = tint(r, pick(r, LOUD + [(190, 110, 50), (60, 62, 66), (150, 110, 75)]))
     h.sash = tint(r, pick(r, [(40, 42, 45), (170, 172, 175), (235, 235, 235)]), 3)
+    h.modern, h.pairs, h.rich = True, False, 0.
     h.case, h.hood, h.win, h.recess = 0, 'none', pick(r, ['slider', 'case', 'fixed', 'trans']), r_(r, .04, .12)
     y = g + base
     m0 = Mass(line(W)[0], g, y)
@@ -1006,7 +1372,136 @@ def infill(h, g):
     return [m0, m1]
 
 
-STYLES = {victorian: .25, edwardian: .27, stucco: .16, commercial: .18, infill: .14}
+def plain(h, g):
+    """A flat box of the fifties and after, or an old house stripped of its work: no casings, metal sliders, a thin coping."""
+    r, o, h.modern = h.r, h.o, True
+    W, n, high, base = round(pick(r, [7.5, 7.5, 9, 12]) + r_(r, -.3, .3), 2), int(r.integers(1, 4)), r_(r, 2.7, 3.1), r_(r, 2.7, 3.4)
+    y, left = g + base, r.random() < .5
+    m0 = Mass(line(W)[0], g, y)
+    walls(h, m0, pick(r, ['stucco', 'paint', 'brick', 'tile', 'wood']), h.body if r.random() < .7 else tint(r, pick(r, BODY + BRICK)))
+    x0 = m0.start[1]
+    x, end = x0 + r_(r, .25, .6), x0 + W - .25
+    todo = ['garage', 'entry', 'shop' if base > 3.1 and r.random() < .5 else pick(r, ['garage', 'window', 'gate'])]
+    for what in todo if left else todo[::-1]:
+        w = min({'garage': r_(r, 2.3, 2.9), 'entry': r_(r, 1.1, 1.8), 'shop': r_(r, 2.4, 4), 'window': r_(r, .8, 1.6), 'gate': r_(r, .9, 1.3)}[what], end - x)
+        if w < .8:
+            break
+        if what == 'garage':
+            h.garage(m0, x, x + w, g, g + r_(r, 2.1, 2.3), pick(r, [.02, .1, .4]))
+        elif what == 'entry':
+            h.door(m0, x, x + w, g + .1, g + 2.45, pick(r, [.02, .9, 1.4]), pick(r, ['glazed', 'plain', 'bars']), False)
+        elif what == 'shop':
+            h.shop(m0, x, x + w, g, y - .05)
+        elif what == 'gate':
+            h.passage(m0, x, x + w, g, g + 2.2, r_(r, 1.5, 3.5))
+        else:
+            h.window(m0, x, x + w, g + 1.2, g + 2.1, pick(r, ['slider', 'fixed']), case=0, hood='none')
+        x += w + r_(r, .25, .7)
+    bay = [(.0 + r_(r, .02, .6), W - r_(r, 1.4, 3), pick(r, ['box', 'angled']), r_(r, .3, .9))] if r.random() < .5 else []
+    ln, tag = line(W, bay)
+    m1 = Mass(ln, y, y + n * high + r_(r, .3, .8))
+    walls(h, m1, pick(r, ['stucco', 'stucco', 'paint', 'clapboard', 'shingle', 'wood']), h.body)
+    h.case, h.hood, h.win, h.recess, h.pairs, h.rich = pick(r, [0, 0, .04, .09]), 'none', pick(r, ['slider', 'slider', 'fixed', 'case', 'hung']), r_(r, .03, .1), False, 0.
+    h.sash = tint(r, pick(r, [(185, 188, 190), (185, 188, 190), (245, 245, 242), (70, 62, 55)]), 3)
+    mid, tall, frame = [f for f, t in enumerate(tag) if t != 'side'], r_(r, 1.1, 1.7), r.random() < .3
+    for i in range(n):
+        for f in mid:
+            a0, a1 = m1.start[f], m1.start[f + 1]
+            w = a1 - a0
+            if w < .8:
+                continue
+            lo = y + i * high + .9
+            for j in range(max(1, round(w / r_(r, 2.6, 4)))):
+                c = a0 + w * (j + .5) / max(1, round(w / 3.2))
+                ww = min(r_(r, 1.2, 2.5), w / max(1, round(w / 3.2)) - .3)
+                if c + ww / 2 > a1 - .1 or ww < .5:
+                    continue
+                h.window(m1, c - ww / 2, c + ww / 2, lo, lo + tall, sill=r.random() < .5, deep=.4 if tag[f] == 'cheek' else .7)
+                if frame:      # a flat band round the opening, in a second colour
+                    h.ring(m1, c - ww / 2 - .24, c + ww / 2 + .24, lo - .24, lo + tall + .24, .16, 0, .05, 'trim', 'stucco', h.accent)
+    if r.random() < .5:
+        h.band(m1, mid, m1.y1 - .12, .12, .05, h.sash if r.random() < .5 else h.trim)
+    else:
+        for f in mid:      # a thin slab for a roof edge
+            m1.box(m1.start[f], m1.start[f + 1], m1.y1 - .22, m1.y1, 0, r_(r, .2, .5), 'trim', 'paint', h.trim)
+    return [m0, m1]
+
+
+def flats(h, g):
+    """An apartment house of the twenties, in brick or stucco: paired windows in rows, belt courses, work set into the wall, a great
+    cornice or a shaped parapet, a fire escape down the middle, arched ways in below."""
+    r, o = h.r, h.o
+    W, n, high, base = round(r_(r, 9, 15), 2), int(r.integers(2, 5)), r_(r, 2.9, 3.3), r_(r, 3.6, 4.8)
+    mat = pick(r, ['brick', 'brick', 'stucco', 'stucco', 'tile'])
+    col = tint(r, pick(r, BRICK + [(190, 160, 120), (205, 190, 160)])) if mat == 'brick' else h.body
+    y = g + base
+    m0 = Mass(line(W)[0], g, y)
+    walls(h, m0, mat if r.random() < .6 else pick(r, ['stucco', 'concrete', 'tile']), col)
+    x0, e = m0.start[1], r_(r, 1.2, 1.9)
+    c = x0 + W * pick(r, [.12, .5, .88])
+    c = float(np.clip(c, x0 + e / 2 + .3, x0 + W - e / 2 - .3))
+    top, bow = g + r_(r, 2.5, 3), r.random() < .5
+    h.door(m0, c - e / 2, c + e / 2, g, top, pick(r, [.1, .8, 1.5]), pick(r, ['glazed', 'bars', 'half']))
+    if bow:
+        pts = h.arch(m0, c - e / 2, c + e / 2, top - .5, .5, *h.wall)
+        for p, q in zip(pts[:-1], pts[1:]):
+            m0.poly([p, q, (c + (q[0] - c) * 1.22, top - .5 + (q[1] - top + .5) * 1.3), (c + (p[0] - c) * 1.22, top - .5 + (p[1] - top + .5) * 1.3)], 0, .07, 'trim', 'stucco', h.trim)
+    else:
+        orn.porch(h, m0, c - e / 2 - .3, c + e / 2 + .3, g, top + .05, pick(o, [.25, .5]))
+    for s0, s1 in ((x0 + .25, c - e / 2 - .4), (c + e / 2 + .4, x0 + W - .25)):
+        k = max(1, round((s1 - s0) / r_(r, 3, 5.5)))
+        for i in range(k) if s1 - s0 > 1.5 else ():
+            a0, a1, q = s0 + (s1 - s0) * i / k + .1, s0 + (s1 - s0) * (i + 1) / k - .1, r.random()
+            if q < .5 and a1 - a0 > 1.8:
+                h.shop(m0, a0, a1, g, y - .4)
+            elif q < .65:
+                h.garage(m0, a0, min(a1, a0 + 3), g, g + 2.4, pick(r, [.1, .4]))
+            else:
+                w = min(1.3, a1 - a0)
+                h.window(m0, (a0 + a1 - w) / 2, (a0 + a1 + w) / 2, g + 1.1, y - .8, hood='none')
+    orn.belt(h, m0, [1], y - .16, pick(o, ['plain', 'teeth']), o.uniform(.1, .25))
+    bays = [(a, a + 2.8, pick(r, ['angled', 'box']), .7) for a in (.8, W - 3.6)] if r.random() < .4 else []
+    ln, tag = line(W, bays)
+    m1 = Mass(ln, y, y + n * high + 1.3)
+    walls(h, m1, mat, col)
+    h.case, h.recess, h.win = pick(r, [0, .08, .12, .22]), r_(r, .06, .2), pick(r, ['hung', 'hung', 'hung3', 'case', 'trans'])
+    h.hood = pick(r, ['none', 'none', 'none', 'shelf', 'segment'])
+    sill, tall, mid, f0 = r_(r, .6, .85), r_(r, 1.55, 1.85), [f for f, t in enumerate(tag) if t != 'side'], int(np.argmax([m * (t == 'flat') for m, t in zip(np.diff(Mass(ln, 0, 1).start), tag)]))
+    if bays:
+        floors(h, m1, tag, y, n, high, sill, tall)
+    else:
+        k = max(2, round(W / r_(r, 2.4, 3.4)))
+        for i in range(n):
+            for j in range(k):
+                q, w, two = m1.start[1] + W * (j + .5) / k, r_(r, .8, 1.1), (j * 7 + k) % 3 > 0
+                for s in (-1, 1) if two and W / k > 2.5 else (0,):
+                    p = q + s * (w / 2 + .09)
+                    h.window(m1, p - w / 2, p + w / 2, y + i * high + sill, y + i * high + sill + tall, case=0 if s else None, hood='none' if s else None, wall=h.wall)
+                if two and W / k > 2.5:
+                    m1.box(q - .09, q + .09, y + i * high + sill, y + i * high + sill + tall, 0, .03, 'trim', 'gloss', h.trim)
+            kind = pick(o, ['cross', 'discs', None, None])
+            for j in range(1, k) if kind and i else ():      # one small work in the wall between windows
+                p = m1.start[1] + W * j / k
+                orn.frieze(h, m1, p - .26, p + .26, y + i * high - .3, y + i * high + .22, kind)
+    for i in range(1, n):
+        if o.random() < .35:
+            orn.belt(h, m1, mid, y + i * high + .05, 'plain', o.uniform(.06, .16))
+    if r.random() < .55:
+        h.cornice(m1, mid, m1.y1 - .85, .85, r_(r, .4, .8), True, r.random() < .5)
+        if o.random() < .4:
+            orn.parapet(h, m1, f0, pick(o, ['balusters', 'step']))
+    else:
+        orn.belt(h, m1, mid, m1.y1 - .7, pick(o, ['teeth', 'brackets', 'plain']), o.uniform(.15, .4))
+        for f in mid:
+            orn.parapet(h, m1, f)
+    if r.random() < .6 and m1.length[f0] > 2.6:
+        c, w = (m1.start[f0] + m1.start[f0 + 1]) / 2 + r_(r, -.3, .3), min(m1.length[f0] - .3, r_(r, 2.6, 4.2))
+        h.escape(m1, c - w / 2, c + w / 2, [y + i * high + .1 for i in range(n)])
+    return [m0, m1]
+
+
+# The shares. Real San Francisco blocks mix all of these; none is more than about a fifth, so no one style rules.
+STYLES = {victorian: .21, edwardian: .19, stucco: .12, commercial: .15, infill: .11, plain: .11, flats: .11}
 
 
 def front(r, atlas, g=0., style=None):
@@ -1015,6 +1510,7 @@ def front(r, atlas, g=0., style=None):
     masses = f(h, g)
     for i, m in enumerate(masses):
         if i < 2:
+            cloth(h, m, i == 0)
             clutter(h, m, i == 0)
         m.close()
     for m in masses:
