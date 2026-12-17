@@ -16,6 +16,7 @@ for key in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
 import cv2
 import numpy as np
 
+import leaves
 import measured
 import metal
 import mix
@@ -131,7 +132,7 @@ def shape(path):
 
 
 def paint(paths, jobs, cache, out, reserved):
-    tables, answers, nets, covered, times, seen, results = [], [], [], [], [], [], []
+    tables, answers, nets, covered, times, seen, results, deep = [], [], [], [], [], [], [], []
     for path in paths:
         a, net, seconds = jobs[path].result()
         start = time.monotonic()
@@ -146,6 +147,7 @@ def paint(paths, jobs, cache, out, reserved):
             (out / f'{path.stem}.unknown.json').write_text(json.dumps(unknown, indent=2) + '\n')
         owner, _ = shapes.pieces(a)
         covered.append((blind, inferred))
+        deep.append(leaves.behind(sheet, hide, a['approaches']) if len(a.get('approaches', [])) else None)
         tables.append(measured.look(sheet, views, owner, a['out'], hide))
         answers.append((a, owner))
         nets.append(net)
@@ -159,10 +161,12 @@ def paint(paths, jobs, cache, out, reserved):
         solved = [np.full((len(sizes), 4), np.nan) for _, sizes in tables]
         gain = np.zeros(3)
     shared = (time.monotonic() - start) / len(paths)
-    for path, (a, owner), c, net, (blind, inferred), (elapsed, views, status) in zip(paths, answers, solved, nets, covered, times):
+    for path, (a, owner), c, net, (blind, inferred), (elapsed, views, status), back in zip(paths, answers, solved, nets, covered, times, deep):
         start = time.monotonic()
         result = measured.repaint(a, owner, c, gain, net=net)
         result.update({k: a[k] for k in ('display', 'approaches') if k in a})
+        if back is not None:        # what the photographs show in each entry: glazed or painted, for leaves.py
+            result['behind'] = back
         infill(result, blind)
         result['guessed'] |= inferred
         results.append(result)
@@ -208,6 +212,7 @@ def build(dist, out, ids, page=True):
                 ['node', HERE / 'pack.mjs', solids, dist, game, '--check-skin'],
                 [sys.executable, HERE / 'check_ground.py', out, game, dist],
                 [sys.executable, HERE / 'learn/passages.py', out, game],
+                [sys.executable, HERE / 'learn/check_leaves.py', out, game, dist],
                 [sys.executable, HERE / 'learn/check_support.py', out, game],
                 [sys.executable, HERE / 'learn/check_paints.py', out, game],
                 page and ['node', HERE / 'check_pack.mjs', solids, game])):

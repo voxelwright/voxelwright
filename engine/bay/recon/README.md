@@ -486,7 +486,7 @@ paint. Their cells and the other inferred corrections carry the same guessed fla
 
 Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`.
 With it the command reports omitted fronts, refuses partial fronts and builds `NEW_FOLDER/solids`. It then packs the
-street, checks the exposed skin, runs `check_ground.py`, `learn/passages.py` and `learn/check_support.py`,
+street, checks the exposed skin, runs `check_ground.py`, `learn/passages.py`, `learn/check_leaves.py` and `learn/check_support.py`,
 checks the installed paints with `learn/check_paints.py` and compares the installed cells in the game
 with `check_pack.mjs`. That last step needs a GPU:
 `--no-page` leaves it out and says so.
@@ -515,6 +515,19 @@ Each row of `approaches` gives the first and past-last sheet column and the sign
 If seating a shut leaf would put either of its two courses in that measured space, the fitter moves
 the leaf back just far enough to clear it. `python learn/passages.py NEW_FOLDER NEW_FOLDER/game`
 checks those recesses in the installed cells from the survey foot, in addition to the walk from street grade.
+**A leaf in every entry** (`learn/leaves.py`, December 17, 2026). The answer says `opening` for the back of many
+entries, which has no cell, and the street showed a black hole. After the measured doors are seated, every approach
+that has no leaf over the pavement gets one on its own plane, made by `build.door` (`inset`: the handle in the leaf's
+face, a solid leaf inside its stiles): as wide as the recess is open there, to 3 m, with fixed lights beside a pair of
+leaves and a transom over a head above 2.3 m. It is solid where the photographs show a light or plainly coloured
+surface at that depth (`behind` in the answer), else glazed. The frame takes the paint of the frames, trim or wall
+round the opening, never darker than OKLab .5. Joinery already there stays; wall or a black board met on the plane is
+only repainted. All these cells are guesses. `leaves.OPEN` lists by front and approach the ways through the
+photographs plainly show, E03-0 and E04-0 (open garages); they get no leaf. `python learn/check_leaves.py NEW_FOLDER
+NEW_FOLDER/game DIST` reads the built cells and fails by name: in every column of an approach, at least 1.9 m of
+joinery or glass in the 2.1 m over the pavement, on the approach's plane, and not all of it black. A column the baker
+gave to the building next door is not counted. Nobody has judged these leaves in the game yet.
+
 `python learn/check_support.py NEW_FOLDER NEW_FOLDER/game` counts visible frame supports, backing restored
 behind opaque members and concrete repairs separately. It traces rays to eye height 1.6 m above the survey foot, 4 m outward
 and 0 or 4 m to either side. These are three samples of visibility within one front's volume.
