@@ -516,6 +516,9 @@ async function openWorldPage(browser, siteUrl, shot, hour, timeout) {
       march.draw = function (encoder, to, view, flags, time, ...rest) { globalThis.__reconHeld = true; return draw.call(this, encoder, to, view, flags, hold, ...rest) }
       if (volClouds?.update) { const update = volClouds.update; volClouds.update = function (encoder, params) { params.time = hold; return update.call(this, encoder, params) } }
     }
+    // Trees sway in the wind and leaves blow through the picture, some before the sky: on December 17, 2026 nearly all that
+    // still moved in five of six pictures was trees.
+    if (hold !== null) for (const what of ['wind', 'ambientAir']) e.off.add(what)
     if (e.me?.on) e.me.walk(false)
     e.pickTool?.(-1)
     if (e.street) e.street.enabled = false
