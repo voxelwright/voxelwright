@@ -21,6 +21,13 @@ import {
   type Box, type HudMode, type Kit, type PlayHud, type QuickMenuActions,
 } from "./weapons.ts"
 
+// These labels contain only text. Replacing their children invalidates page-wide :has()
+// selectors even when the ammo panel is hidden. Keep one node through empty values too.
+function readout(el: HTMLElement) {
+  const text = el.firstChild ?? el.appendChild(document.createTextNode(''))
+  return (value: string) => { if (text.nodeValue !== value) text.nodeValue = value }
+}
+
 export function playHud(o: {
   ui: { root: HTMLElement; readonly kit: Kit | null }
   me: Me
@@ -242,11 +249,12 @@ export function playHud(o: {
     '<div class="av-head"><span class="av-name">RIFLE</span><span class="av-badge" hidden></span></div>' +
     '<div class="av-well"><span class="av-mag">∞</span><span class="av-res"></span><span class="av-state">READY</span></div>'
   root.append(ammoPanel)
-  const avName = ammoPanel.querySelector<HTMLElement>('.av-name')!
+  const setAvName = readout(ammoPanel.querySelector<HTMLElement>('.av-name')!)
   const avBadge = ammoPanel.querySelector<HTMLElement>('.av-badge')!
-  const avMag = ammoPanel.querySelector<HTMLElement>('.av-mag')!
-  const avRes = ammoPanel.querySelector<HTMLElement>('.av-res')!
-  const avState = ammoPanel.querySelector<HTMLElement>('.av-state')!
+  const setAvBadge = readout(avBadge)
+  const setAvMag = readout(ammoPanel.querySelector<HTMLElement>('.av-mag')!)
+  const setAvRes = readout(ammoPanel.querySelector<HTMLElement>('.av-res')!)
+  const setAvState = readout(ammoPanel.querySelector<HTMLElement>('.av-state')!)
 
   const RELOAD_RING_R = 14
   const RELOAD_RING_CIRCUMFERENCE = 2 * Math.PI * RELOAD_RING_R
@@ -306,7 +314,7 @@ export function playHud(o: {
       <span class="scope-zoom">2.2×</span>`
     document.body.append(scopeEl)
   }
-  const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
+  const setScopeZoomLbl = readout(scopeEl.querySelector<HTMLElement>('.scope-zoom')!)
 
   let hitmarkerEl = document.querySelector<HTMLElement>('[data-panel="hitmarker"]')
   if (!hitmarkerEl) {
@@ -396,43 +404,37 @@ export function playHud(o: {
     scopeEl!.hidden = !scoped
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
-      scopeZoomLbl.textContent = `${zf.toFixed(1)}×`
+      setScopeZoomLbl(`${zf.toFixed(1)}×`)
     }
     if (active && t) {
       const gapPx = spreadToCrosshairGapPx(t.spreadRad, t.fovDeg ?? 70, innerHeight || 720)
       currentGapPx = gapPx
       crosshairEl?.style.setProperty('--aim-gap', `${gapPx}px`)
       html.classList.toggle('aim-accurate', t.accurate)
-      avName.textContent = t.weaponName.toUpperCase()
-      if (t.mag !== null && t.mag !== undefined) {
-        avMag.textContent = String(t.mag)
-        avRes.textContent = t.reserve !== null && t.reserve !== undefined ? `/ ${Number.isFinite(t.reserve) ? t.reserve : '∞'}` : ''
-        const lowCap = t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3
-        ammoPanel.classList.toggle('low', t.mag <= lowCap)
-      } else {
-        avMag.textContent = '∞'
-        avRes.textContent = ''
-        ammoPanel.classList.remove('low')
-      }
-      ammoPanel.classList.toggle('reloading', Boolean(t.reloading))
-      // (No accuracy word, #1329: the crosshair's gap already shows spread. A state shows only when it asks something.)
+      const hasCount = t.mag !== null && t.mag !== undefined
+      const magText = hasCount ? String(t.mag) : '∞'
+      const resText = t.reserve !== null && t.reserve !== undefined ? `/ ${Number.isFinite(t.reserve) ? t.reserve : '∞'}` : ''
+      setAvName(t.weaponName.toUpperCase())
+      setAvMag(magText)
+      setAvRes(hasCount ? resText : '')
       const lowNow = t.mag !== null && t.mag !== undefined && t.mag <= (t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3)
-      const stateWord = t.reloading ? 'RELOAD' : scoped ? `${scopeZoomFactor(zoomStage).toFixed(1)}×` : ads ? 'ADS' : lowNow ? 'LOW' : ''
-      if (avState.textContent !== stateWord) avState.textContent = stateWord
+      ammoPanel.classList.toggle('low', lowNow)
+      ammoPanel.classList.toggle('reloading', reloading)
+      // (No accuracy word, #1329: the crosshair's gap already shows spread. A state shows only when it asks something.)
+      setAvState(reloading ? 'RELOAD' : scoped ? `${scopeZoomFactor(zoomStage).toFixed(1)}×` : ads ? 'ADS' : lowNow ? 'LOW' : '')
       // The weapon pod's magazine (desk, wheel): the count over the reserve, which is unlimited.
-      const magText = t.mag !== null && t.mag !== undefined ? String(t.mag) : '∞'
-      const resText = t.mag !== null && t.mag !== undefined ? `/ ${t.reserve !== null && t.reserve !== undefined && Number.isFinite(t.reserve) ? t.reserve : '∞'}` : ''
+      const podReserve = hasCount ? (resText || '/ ∞') : ''
       if (wpMagText.data !== magText) wpMagText.data = magText
-      if (wpResText.data !== resText) wpResText.data = resText
+      if (wpResText.data !== podReserve) wpResText.data = podReserve
       held.classList.add('ammo')
       held.classList.toggle('low', lowNow)
       held.classList.toggle('reloading', Boolean(t.reloading))
-      wheelAmmo(t.mag !== null && t.mag !== undefined ? `${magText} ${resText}` : null)
+      wheelAmmo(hasCount ? `${magText} ${podReserve}` : null)
       if (scoped) {
-        avBadge.textContent = `S${zoomStage}`
+        setAvBadge(`S${zoomStage}`)
         avBadge.hidden = false
       } else if (ads) {
-        avBadge.textContent = 'ADS'
+        setAvBadge('ADS')
         avBadge.hidden = false
       } else {
         avBadge.hidden = true
