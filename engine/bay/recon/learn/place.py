@@ -9,6 +9,7 @@ reads each of them whole (#1867). The things are those of things.py; what no thi
    it is never a condition: the cells' own chances turn down 162 of the 194 dividers they missed.
 
     place.py cache STORE WEIGHTS.pt,... FOLDER ...       # on a GPU: what each fold's Reader sees of every sheet, once
+    place.py offer STORE                                 # the things each fold's cells show, once: they are proposed too
     place.py train STORE THINGS.npz OUT FOLD ... [--steps N] [--more]      # heads for each fold, and its answers on true, moved and own boxes
 
 No Reader and no head has trained on a wall, or on the neighbour of a wall, it is scored on: the folds are those of the weights."""
@@ -17,6 +18,7 @@ import json
 import pathlib
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
@@ -31,7 +33,9 @@ LEAST = 4               # cells: smaller things are neither taught nor held agai
 MOST = 200              # proposals kept of a wall
 SOME = 48               # boxes of a wall taught at a time, of each sort: true ones, its own
 SORT = {'group': 0, 'opening': 1, 'shutter': 1, 'door': 1, 'window': 1, 'awning': 2, 'grille': 3, 'sign': 4}      # two of one sort cannot share a place
-SUM = .6                # of the chances of three neighbouring lines, from which one bar is drawn (made-up walls)
+SUM = .5                # of the chances of three neighbouring lines, from which one bar is drawn (made-up walls)
+SURE = -2.              # how sure a thing must be to go on a wall, and AGREE how much the cells' word adds to it (both from made-up walls)
+AGREE = .5
 MAKES = 'plain', 'lights', 'post'       # its own fill; what is seen between bars of its own; bars of trim
 
 
@@ -103,7 +107,7 @@ def thing(what, box, how, up=None, low=None, level=None, split=NONE):
     return t
 
 
-def thin(p, least=.5, three=SUM):
+def thin(p, least=.4, three=SUM):
     """The bars of a line of chances: what is likelier than not, but not a second cell only because the first is sure; and where no one
     cell is, the crest of three neighbours that together are likelier than `three`: a bar that is there, in one place or the next."""
     q = np.pad(p, 1)
@@ -113,7 +117,7 @@ def thin(p, least=.5, three=SUM):
     return on | (p >= a) & (p > b) & (a + p + b > three) & ~(by[:-2] | by[2:])
 
 
-def decoded(raw, least=.5, three=SUM):
+def decoded(raw, least=.4, three=SUM):
     """The things in what `read` says: boxes, kinds and the chances of every column and row of each."""
     rows = []
     for i, (b, k) in enumerate(zip(raw['box'].astype(int), raw['what'])):
@@ -155,7 +159,7 @@ class Usual:
         return thing(what, box, m, *lines, split)
 
 
-def choose(things, sure, least, share=.5, inside=.75):
+def choose(things, sure, least=SURE, share=.5, inside=.5):
     """Which things go on a wall: the surest first, none on the place of another of its sort."""
     sort, kept = np.array([SORT[k] for k in T.WHATS])[things['what']], []
     iou, within = overlap(boxes(things), boxes(things))
@@ -322,6 +326,9 @@ if torch:
             if n % 20 == 0 or n + 1 == len(files):
                 print(f'{time.time() - t:.0f} s, {n + 1} of {len(files)} {p.stem}', flush=True)
 
+    def offer(path):
+        np.save(path.with_suffix('.npy'), offered({k: q.numpy() for k, q in torch.load(path, map_location='cpu')['cells'].items()}))
+
     # the net ------------------------------------------------------------------------------------------------------------
     class Line(nn.Module):
         """Reads a line of cells, each the mean of a column or a row of a box."""
@@ -439,9 +446,10 @@ if torch:
     # teaching -----------------------------------------------------------------------------------------------------------
     class Wall:
         def __init__(self, path, things, more):
-            s = torch.load(path)
-            self.x = torch.cat([s['y'], s['z']], 1) if more else s['y']          # stays off the GPU: three folds fit on one
-            self.name, self.cells, shape = path.stem, s['cells'], s['y'].shape[-2:]
+            s = torch.load(path, mmap=True)         # stays on disk: three folds fit on one machine
+            self.seen, self.turn = [s['y'], s['z']] if more else [s['y']], False
+            self.name, self.cells, shape, kept = path.stem, s['cells'], s['y'].shape[-2:], path.with_suffix('.npy')
+            self.offered = np.load(kept) if kept.exists() else None
             self.sure = s['sure'].to(GPU) if s['sure'] is not None else None
             self.all = things
             if things is None:
@@ -474,11 +482,15 @@ if torch:
             for t_ in tiny:
                 self.ask[t_['what'], t_['y0']:t_['y1'], t_['x0']:t_['x1']] = 0
 
+        def look(self, i=0):
+            x = torch.cat([q[i] for q in self.seen]).to(GPU).float()[None]
+            return x.flip(-1) if self.turn else x
+
         def turned(self):
             """Its mirror image: the same numbers a cell in the other order."""
-            q, w = object.__new__(Wall), self.x.shape[-1]
-            q.__dict__ |= self.__dict__
-            for k in ('x', 'sure', 'up', 'low', 'heat', 'ask', 'own'):
+            q, w = object.__new__(Wall), self.sure.shape[-1]
+            q.__dict__ |= self.__dict__ | {'turn': not self.turn}
+            for k in ('sure', 'up', 'low', 'heat', 'ask', 'own'):
                 setattr(q, k, getattr(self, k).flip(-1))
             q.box = torch.stack([self.box[:, 0], w - self.box[:, 3], self.box[:, 2], w - self.box[:, 1]], 1)
             return q
@@ -502,7 +514,7 @@ if torch:
 
     def lesson(net, s, g, own):
         """The loss on one wall. `own`: also teach on the boxes it finds by itself."""
-        x = s.x[int(torch.randint(len(s.x), (1,)))].to(GPU).float()[None]
+        x = s.look(int(torch.randint(len(s.seen[0]), (1,))))
         x = F.dropout2d(x, .1) + .1 * x.std() * torch.randn(x.shape, generator=g, device=GPU)
         with torch.autocast(GPU, P.HALF):
             middle, side, f = net.find(x)
@@ -619,10 +631,10 @@ if torch:
     def answers(net, s):
         """What it says of a wall it has not trained on: its own things, and those in true boxes, moved by one cell, sides read or not."""
         with torch.autocast(GPU, P.HALF):
-            middle, side, f = net.find(s.x[:1].to(GPU).float())
+            middle, side, f = net.find(s.look())
         b, what, first = proposals(middle, side)
         # what the cells show is offered too, as sure as this net is of a thing of that kind about its middle
-        t = offered({k: q.numpy() for k, q in s.cells.items()})
+        t = s.offered if s.offered is not None else offered({k: q.numpy() for k, q in s.cells.items()})
         if len(t):
             q, k = torch.from_numpy(boxes(t)).to(GPU), torch.from_numpy(t['what'].astype(int)).to(GPU)
             near = F.max_pool2d(middle.sigmoid()[None], 5, 1, 2)[0]
@@ -652,7 +664,7 @@ if torch:
             parts = [[s for s in every if kind(s) == 'made' and s not in ask], [s for s in real if s.name not in fresh], [s for s in real if s.name in fresh]]
             parts = [q for q in (parts + parts[2:] if fresh else parts) if q]
             for s in real:        # party walls that show a tested neighbour
-                use = torch.from_numpy(R.usable(s.name, s.x.shape[-1], test)).to(GPU)
+                use = torch.from_numpy(R.usable(s.name, s.sure.shape[-1], test)).to(GPU)
                 s.ask, s.sure = s.ask * use, s.sure & use
             print(fold, 'made-up and real', *map(len, parts), 'asked', len(ask), f'{time.time() - t:.0f} s', flush=True)
             if begun:
@@ -684,6 +696,8 @@ def main():
     q.add_argument('store', type=pathlib.Path)
     q.add_argument('weights')
     q.add_argument('folders', nargs='+')
+    q = sub.add_parser('offer')
+    q.add_argument('store', type=pathlib.Path)
     q = sub.add_parser('train')
     q.add_argument('store', type=pathlib.Path)
     q.add_argument('things')
@@ -700,6 +714,11 @@ def main():
         sys.exit('this needs torch: run it on a machine with a GPU')
     if a.what == 'cache':
         cache(a.store, a.weights.split(','), a.folders)
+    elif a.what == 'offer':
+        todo = [p for p in sorted(a.store.glob('*/*.pt')) if not p.with_suffix('.npy').exists()]
+        with ProcessPoolExecutor(8) as e:
+            list(e.map(offer, todo))
+        print(len(todo), 'walls')
     else:
         run(a.store, a.things, a.out, a.folds, a.steps, a.seed, a.more, {p.stem for p in a.fresh.glob('*.npz')} if a.fresh else (), a.title, a.begun)
 
