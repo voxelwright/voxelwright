@@ -376,11 +376,6 @@ ${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole:
 // serves them all: each call is another copy of the walk down the tree in the program, and its registers with it (#1880).
 struct Sheet { n: vec3f, bits: u32 }
 fn sheetProbe(rd: vec3f, hit: Hit, most: u32) -> Sheet {
-  // (How many of u and of v each cell lies off.)
-  const AT = array<vec2i, 15>(
-    vec2i(0, -1), vec2i(1, 1), vec2i(2, 1), vec2i(3, 1), vec2i(-1, 0), vec2i(-1, -1),
-    vec2i(-1, 0), vec2i(-2, 0), vec2i(-3, 0),
-    vec2i(-1, 1), vec2i(0, 1), vec2i(-2, 1), vec2i(-1, -1), vec2i(0, -1), vec2i(-2, -1));
   let c = hit.cell - g.level[hit.level].cells;
   var n = hit.n;
   var u = vec3i(n);
@@ -388,16 +383,20 @@ fn sheetProbe(rd: vec3f, hit: Hit, most: u32) -> Sheet {
   var bits = 0u;
   for (var i = 0u; i < most; i++) {
     if (i == 6u) {
-      // A step's side is one cell wide, with air before it and the sheet going on behind the air for three cells and
-      // more. A free edge, the jamb side of a return and a bay's side at 30 to 60 degrees, which steps every cell or two
+      // A step's side is one cell wide, with air before it and the sheet going on behind the air for two cells and then
+      // more of it, or its frame. A free edge, the jamb side of a return and a bay's side at 30 to 60 degrees, which steps every cell or two
       // and has no long side, keep their own faces (folded in, they mirrored the sky at a graze).
       if ((bits & 63u) == 30u) { n = -vec3f(v); }
       u = vec3i(n);
       v = abs(u.zyx);
     }
-    let other = kindAt(c + u * AT[i].x + v * AT[i].y, hit.level);
-    // (The cell at -n only has to be something.)
-    bits |= u32(select(select(other == hit.kind, windowGlass(other), windowGlass(hit.kind)), other != 0u, i == 4u)) << i;
+    // How many of u and of v the cell lies off, packed: u + 3 in four bits, eight to a word, and v + 1 in two.
+    let du = i32((select(0x12226543u, 0x1321320u, i >= 8u) >> ((i & 7u) * 4u)) & 15u) - 3;
+    let dv = i32((0xa951a8u >> (i * 2u)) & 3u) - 1;
+    let other = kindAt(c + u * du + v * dv, hit.level);
+    // (The cell at -n only has to be something. So has the third one behind: a sheet two cells behind the step and then
+    // its frame is still one sheet, where a bay's steep side has air there.)
+    bits |= u32(select(select(other == hit.kind, windowGlass(other), windowGlass(hit.kind)), other != 0u, i == 3u || i == 4u)) << i;
   }
   if (most <= 6u && (bits & 63u) == 30u) { n = -vec3f(v); }
   return Sheet(n, bits);

@@ -36,7 +36,7 @@ try {
   check(!!yard, `an open place in the yard (${yard})`)
   /** Puts up a pane \`step\` cells along for one deep, two cells thick below and one cell of two tints above (with
    *  `joint`, a second cell at each step, as the reconstruction's baker ties them); reads it. */
-  const look = async (name, step, aside, joint, long = LONG) => {
+  const look = async (name, step, aside, joint, long = LONG, post = -1) => {
     const [x, g, z] = yard, low = g + 10, z0 = z - long / 2, x0 = x - 6, deep = Math.ceil(long / Math.abs(step[0] ?? step)) + 1
     // `step` as a list: rows of those many cells in turn, one deeper each, each sharing its first cell's place with the last.
     const rows = []
@@ -45,7 +45,8 @@ try {
     for (let y = low; y < low + HIGH * 2 + 1; y++) for (let k = 0; k < long; k++) {
       const at = x0 + (rows.length ? rows[k][0] : step > 0 ? Math.floor(k / step) : deep - 1 - Math.floor(k / -step)), row = y - low, more = rows.length ? rows[k].length - 1 : 0
       runs.push(x0 - 1, x0 + 44, y, z0 + k, 0)
-      if (row < HIGH) runs.push(at, at + 2 + more, y, z0 + k, GLASS | 12 << 8)
+      if (k === post) runs.push(at, at + 2, y, z0 + k, PLASTER)
+      else if (row < HIGH) runs.push(at, at + 2 + more, y, z0 + k, GLASS | 12 << 8)
       else if (row > HIGH) runs.push(at - (joint && k && k % step === 0 ? 1 : 0), at + 1 + more, y, z0 + k, GLASS | (Math.floor(k / Math.abs(step[0] ?? step)) % 2 ? 12 : 155) << 8)
       runs.push(x0 + 40, x0 + 43, y, z0 + k, PLASTER)
     }
@@ -113,8 +114,8 @@ try {
     }, [x0, low, z0, long, HIGH, deep])
   }
   const say = (t) => Object.entries(t).map(([f, n]) => `${FACES[f]} ${n}`).join(', ') || 'none'
-  for (const [name, step, aside, joint] of [['one-in-twelve', 12, 0], ['one-in-twelve-with-joints', 12, 0, true], ['one-in-seven-the-other-way', -7, 0], ['one-in-twelve-from-the-side', 12, 60], ['one-in-seven-from-the-side', -7, -60]]) {
-    const { tally, shut, seen, marks, worst, uneven } = await look(name, step, aside, joint)
+  for (const [name, step, aside, joint, post] of [['one-in-twelve', 12, 0], ['one-in-twelve-with-joints', 12, 0, true], ['one-in-twelve-against-a-frame', 12, 0, false, 14], ['one-in-seven-the-other-way', -7, 0], ['one-in-twelve-from-the-side', 12, 60], ['one-in-seven-from-the-side', -7, -60]]) {
+    const { tally, shut, seen, marks, worst, uneven } = await look(name, step, aside, joint, LONG, post)
     check(seen > 20_000, `${name}: the pane is in the picture (${seen} pixels, ${marks} of them shut)`)
     for (const part of ['thick', 'thin']) {
       // (A ray along a cell's very edge may name either face: a pixel or two in 20,000.)
