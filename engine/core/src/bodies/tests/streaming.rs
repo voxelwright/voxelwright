@@ -1264,7 +1264,9 @@ fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16
         for w in [0i32, 4, wall, trim, style, ground_y as i32] {
             bytes.extend(w.to_le_bytes());
         }
-        for v in [[x0, z0, 7], [x1, z0, 7], [x1, z1, 7], [x0, z1, 7]] {
+        // Only the final vertex closes the ring (bit 2). Closing every
+        // vertex makes four zero-length sides and no building interior.
+        for v in [[x0, z0, 3], [x1, z0, 3], [x1, z1, 3], [x0, z1, 7]] {
             for c in v {
                 bytes.extend(c.to_le_bytes());
             }
@@ -2411,6 +2413,7 @@ fn cold_bay_blast_matches_full_sectors_across_seams_and_repairs() {
             for y in 0..=2 { full.ground.keep([x, y, z]); }
         }
     }
+    assert_ne!(full.ground.kind(214, 90, 214), 0, "fixture needs a solid wall");
     for y in 66..=120 {
         // Well inside the building, compare the fast wall column with
         // the independent point query before the wall is damaged.
@@ -2419,6 +2422,7 @@ fn cold_bay_blast_matches_full_sectors_across_seams_and_repairs() {
     cold.blast(at, 32, None, true);
     full.blast(at, 32, None, true);
     assert_eq!(cold.out, full.out);
+    assert!(!cold.list.is_empty(), "fixture must throw debris");
     assert_eq!(cold.fire.alight, full.fire.alight);
     assert!(cold.ground.kept_cells_count() < full.ground.kept_cells_count());
     assert!(!cold.support_jobs.is_empty());
