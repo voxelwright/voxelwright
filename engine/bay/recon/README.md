@@ -53,6 +53,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_check_drawn.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_displays.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_metal.py
@@ -707,9 +708,17 @@ to the baker, which adds which columns and heights are the front's. The game swa
 and metal up to 1.6 m cells. World light, rubble and farther cells use the tint, which is why it is still chosen with care. `?paints=0`
 draws the tints. The 24 fronts take .67 MB in `landmarks.bin` and 2.3 MB on the GPU.
 
+This holds in both looks. Until December 17, 2026 `bay_wall_field` gave the paints to Style C alone, so every `--neutral` picture,
+the kind paints are judged by, was drawn in tints. A tint of its own for every paint sets near-equal greys far apart: on W08 half of the
+like pairs, and 134 of 210 grey shapes got a tint with a colour. That was most of the pastel patchwork on trim.
+
 `python learn/check_paints.py SHEETS GAME` looks up every seen cell of the sheets in the bundle the game loads and fails when a
 paint is farther than .005 in OKLab from its sheet. With tints alone 352,213 of 355,380 cells were, E12's wall by .091. With own paints none is
 and the farthest is .002. It reads the stored paint. Light, weathering and joints still change it in the picture.
+
+`python learn/check_drawn.py SHEETS SHOTS` asks the picture instead. It finds each wall, trim and frame in pictures named by their front
+(`E12-….png`) and fails where the front's tints explain the sunlit colours better than its paints. Of the pictures drawn before the
+fix it passes the 11 in Style C and fails all 22 neutral ones.
 
 For predicted depths, add `--bearing` to keep the slab under the first row of panes, return stepped glazing up to
 50 cm towards a jamb and fit an inner wall to the deepest cut on each storey. Side returns have continuous backing,

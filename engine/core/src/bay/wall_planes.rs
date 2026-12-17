@@ -228,7 +228,8 @@ pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
             let planes = if is_style_c() { gather(x, z, finishes) } else { Vec::new() };
             pack(x, z, &planes, out);
             let survey = out.len();
-            if is_style_c() { paints(x, z, out); }
+            // In every style: a tint only names a paint, and near-equal greys have tints far apart.
+            paints(x, z, out);
             let painted = out.split_off(survey);
             if finishes.len() > 1 || !painted.is_empty() {
                 out.resize(CAPACITY, 0.);
