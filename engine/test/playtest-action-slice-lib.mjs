@@ -127,9 +127,10 @@ const check = (id, title, status, detail) => ({ id, title, status, ...detail })
 const verdictOf = (bad) => (bad ? 'fail' : 'pass')
 
 /**
- * Rows with nothing moving to simulate: no bodies, or answers without a step that end with no bodies left. The mover is
- * ticked for fire, water and its queues too, and those take no rigid step. Answers without a step that go on to steps,
- * or with someone at the wheel, are a world that stood still.
+ * Rows with no rigid body awake, on foot. The mover is ticked for fire, water, support and its queues too, and `bodies`
+ * counts those, but `Bodies::advance` (solver_step/mod.rs) takes its steps for as long as any rigid body is awake: an ask
+ * worth two steps answered with none says there was none. One such answer may be the end of a fall and one a hiccup, so it
+ * takes three together, or no bodies at the end of them. At the wheel nothing rests.
  */
 function restingRows(rows) {
   const resting = new Array(rows.length).fill(false)
@@ -141,6 +142,12 @@ function restingRows(rows) {
     // (The last body comes to rest part way through a tick: that answer holds only the steps until then.)
     resting[i] = ends
     if (r.bodies !== 0 && r.steppedS !== 0) ends = false
+  }
+  for (let i = 0; i < rows.length;) {
+    let j = i, none = 0
+    for (; j < rows.length && !(rows[j].carId > 0) && rows[j].steppedS === 0 && !(rows[j].waitingS > BOUNDS.moverSilentS); j++) if (rows[j].answers > 0 && rows[j].askedS >= 1 / 60 - 1e-6) none++
+    if (none >= 3) resting.fill(true, i, j)
+    i = Math.max(j, i + 1)
   }
   return resting
 }

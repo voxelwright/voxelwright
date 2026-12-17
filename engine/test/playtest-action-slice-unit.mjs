@@ -169,10 +169,15 @@ test('a mover ticked for fire or its queues with nothing loose is not slow motio
   assert.equal(quiet.status, 'pass', JSON.stringify(quiet))
   assert.ok(quiet.restingS > 0.8)
   assert.ok(quiet.windows > 100)
-  // Answers with no step that go on to steps again: what was loose hung in the air.
-  const hung = of(run(trace({ edit: (r, i) => { r.carId = 0; if (i >= 200 && i < 250) r.steppedS = 0 } })), 'sim-rate')
-  assert.equal(hung.status, 'fail')
-  assert.ok(hung.worstRate < 0.3)
+  // A wreck burning between two rocket blasts: ticked for its fire for a while, with no step to take, then bodies again.
+  const burning = (r, i) => { r.carId = 0; if (i >= 200 && i < 250) { r.steppedS = 0; r.bodies = 4 } }
+  const fire = of(run(trace({ edit: burning })), 'sim-rate')
+  assert.equal(fire.status, 'pass', JSON.stringify(fire))
+  assert.ok(fire.restingS > 0.7)
+  // Slow motion on either side of it is still found, and so is a mover that steps for every other ask, or not at all for a while it is not answering.
+  assert.equal(of(run(trace({ edit: (r, i) => { burning(r, i); if (i >= 250) r.steppedS *= 0.75 } })), 'sim-rate').status, 'fail')
+  assert.equal(of(run(trace({ edit: (r, i) => { r.carId = 0; if (i >= 200 && i % 2) r.steppedS = 0 } })), 'sim-rate').status, 'fail')
+  assert.equal(of(run(trace({ edit: (r, i) => { r.carId = 0; if (i >= 200 && i < 260) { r.steppedS = 0; r.answers = 0; r.waitingS = (i - 199) / 60 } } })), 'sim-rate').status, 'fail')
   // Nobody at the wheel of a car is resting.
   assert.equal(of(run(trace({ edit: after(1, 7) })), 'sim-rate').status, 'fail')
 })
