@@ -31,6 +31,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `learn/signs.py` | Hangs the shops' own names: the printed face of every sign, measured on its wall ([Shop names](#shop-names)). |
 | `learn/blades.py` | Signs that stand square to the wall: proposes them from the sheets, and builds those the private review names as boards of cells with a face a side. |
 | `learn/check_names.py` | Refuses a packed street where a sign has neither a face nor a reason, or a face that is off its board or unlike its photograph. |
+| `learn/check_panes.py` | Counts shop panes kept, merged, split, lost or cut down, and bars broken, against the hand-made labels, step by step (`check_panes.py LABELS NAME=CELLS ...`; `--out` draws them). Reports; fails only with `--most`. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
 Make the Python environment once, then run the tests:
@@ -59,6 +60,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_blades.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_check_panes.py
 ```
 
 ## The route
