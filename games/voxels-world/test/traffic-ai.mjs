@@ -695,6 +695,20 @@ console.log('7. Multi-level viaduct vertical separation, parked-car isolation & 
     const parkedUnder = snap.filter((c) => c.kind === 'parked' && Math.abs(c.z - 260) < 20)
     check(parkedUnder.length >= 2, `ground kerb parking beneath overhead layer=1 viaduct is preserved (parked=${parkedUnder.length})`)
   })
+
+  // A kerb's slot that lies on the pavement gets no car (#1924): one stood across a shop's door. A mapped lot keeps its own.
+  const kerb = buildTestSquare(), xs = Array.from({ length: 12 }, (_, i) => 120 + i * 60)
+  kerb.park = [...xs.flatMap((x) => [x, 260, 0, 0]), ...xs.flatMap((x) => [x, 340, 0, 0]), ...xs.flatMap((x) => [x, 420, 0, 1])]
+  await runHeadlessStreet({ square: kerb, land: { ground_at: () => 40, feet_at: () => 41, world_kind: () => 0, top_at: (_x, z) => (z > 300 ? 7 : 6) } }, async ({ st, view, step }) => {
+    view.eye = [450, 80, 320]
+    for (let t = 0; t < 30; t++) step(0.05)
+    const rows = [260, 340, 420].map((z) => st.snapshot(450, 340, 600).filter((c) => c.kind === 'parked' && Math.abs(c.z - z) < 20))
+    // (A car that drives by there is traffic, and no matter here.)
+    const driving = st.snapshot(450, 340, 600).filter((c) => c.kind !== 'parked')
+    const barred = xs.filter((x) => !driving.some((c) => Math.hypot(c.x - x, c.z - 340) < 60) && st.pushOutFoot(x, 41, 340, 3.5)).length
+    check(rows[0].length >= 3 && rows[2].length >= 3 && rows[1].length === 0 && barred === 0,
+      `no car is parked on the pavement, and nobody on foot is stopped there (${rows[1].length} cars, ${barred} places barred; ${rows[0].length} at the kerb, ${rows[2].length} in a mapped lot)`)
+  })
 }
 
 // ── 7. Delayed Blast Rubble & Roadside Building Wall Guards ──────────────────

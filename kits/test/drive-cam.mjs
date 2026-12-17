@@ -537,6 +537,51 @@ for (const fps of [20, 30, 60]) {
   check(worst < 0.08, `the eye leans in as the car brakes with no jerk, through a frame of 83 ms too (${worst.toFixed(3)} m)`)
 }
 
+// 7c4f. #1924: coming out from under a thin awning, the eye never jumps and the awning never cuts into the picture. The height it
+// looks back to the car from was chosen by its upper ray alone: that one went clear over the top, the eye changed over, and its
+// other rays met the awning: 0.83 m in a frame at 34 km/h in the city's own streets, up to 6 m here. And what is one cell
+// thick fell between the places looked at two cells from the eye.
+{
+  /** Drives under an awning from `z0` back by `long`, `y` cells up and `thick`, turning off at `turn` radians a second, down a slope of `down`. */
+  const under = ({ y, thick, z0, long, x0 = 900, speed, down = 0, turn = 0, fps }) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const stands = (fx, fy, fz) => { const x = Math.floor(fx), cy = Math.floor(fy), z = Math.floor(fz); return cy >= y && cy < y + thick && z >= z0 - long && z < z0 && x >= x0 && x < 1100 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    cam.sync(0, 0, true)
+    const eyes = [], dt = 1 / fps
+    let x = 1000, z = 1000, yaw = 0, clipped = 0, worst = 0
+    for (let i = 0; i < 4 * fps; i++) {
+      const was = [x, z]
+      yaw += (i * dt > 0.8 ? turn : 0) * dt; x += Math.sin(yaw) * speed * dt; z -= Math.cos(yaw) * speed * dt
+      const a = -yaw / 2, b = -down / 2
+      cam.frame(baseCtx({ dt, at: [x, 7.5, z], rot: [Math.cos(a) * Math.sin(b), Math.sin(a) * Math.cos(b), -Math.sin(a) * Math.sin(b), Math.cos(a) * Math.cos(b)], front: [Math.sin(yaw), 0, -Math.cos(yaw)], vel: [(x - was[0]) / dt, 0, (z - was[1]) / dt], fwdSpeed: speed, horizSpeed: speed }))
+      // (In it, or with the picture's near edge in it.)
+      if ([[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => stands(pose.x * 10 + d[0], pose.y * 10 + d[1], pose.z * 10 + d[2]))) clipped++
+      eyes.push([pose.x - x / 10, pose.y, pose.z - z / 10])
+      const n = eyes.length
+      if (n > 15) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((k) => eyes[n - 1][k] - 2 * eyes[n - 2][k] + eyes[n - 3][k])))
+    }
+    return { worst, clipped }
+  }
+  for (const [what, scene] of [
+    ['turning out from under one at 34 km/h, downhill, 30 fps', { y: 21, thick: 1, z0: 940, long: 60, x0: 1000, speed: 95, down: 0.2, turn: -0.5, fps: 30 }],
+    ['turning out from under a narrow one at 34 km/h, downhill, 60 fps', { y: 24, thick: 1, z0: 940, long: 12, x0: 1000, speed: 95, down: 0.2, turn: -0.5, fps: 60 }],
+    ['turning past one over the eye at 34 km/h, 30 fps', { y: 25, thick: 2, z0: 940, long: 12, x0: 1000, speed: 95, turn: -0.5, fps: 30 }],
+    ['straight under one at 22 km/h, 30 fps', { y: 21, thick: 1, z0: 850, long: 60, speed: 60, fps: 30 }],
+  ]) {
+    const r = under(scene)
+    check(r.worst <= 0.08 && r.clipped === 0, `${what}: no jerk (${r.worst.toFixed(3)} m a frame at the most) and ${r.clipped} frames cut into`)
+  }
+  // Every height, depth, slope and speed, at both frame rates. Some hang so low that the eye has to duck: quickly, but never by a metre.
+  let drives = 0, clipped = 0, worst = 0, where = ''
+  for (const y of [21, 22, 23, 24, 25]) for (const thick of [1, 2]) for (const long of [12, 60]) for (const down of [0, 0.1, 0.2]) for (const speed of [60, 95, 140]) for (const [x0, z0, turn] of [[900, 850, 0], [1000, 940, -0.5]]) for (const fps of [30, 60]) {
+    const r = under({ y, thick, z0, long, x0, speed, down, turn, fps })
+    drives++; clipped += r.clipped
+    if (r.worst > worst) { worst = r.worst; where = `${y} cells up, ${thick} thick, ${long} deep, slope ${down}, ${Math.round(speed * 0.36)} km/h, ${fps} fps` }
+  }
+  check(clipped === 0 && worst < 1, `${drives} drives under awnings: ${clipped} frames cut into, ${worst.toFixed(2)} m a frame at the most (${where})`)
+}
+
 // 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
 {
   for (const fps of [30, 60]) {

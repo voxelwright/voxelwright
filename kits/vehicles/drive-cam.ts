@@ -3,7 +3,7 @@
 // smooth exponential mode-switch interpolation, SF hill stunt air-cam, and multi-ray anti-clipping.
 // The driver's seat is one of its views too (#74): C goes round them all, the seat among them. In the seat the
 // eye is living.ts's own (cockpit.ts heaves it) and only `frameSeat` is asked of the camera.
-import { AHEAD, clearWay, wrap } from '../../engine/page/eye.ts'
+import { AHEAD, clearWay, eyeClear, wrap } from '../../engine/page/eye.ts'
 
 import { DRIVE_CAM_MODES, type DriveCamMode } from '../../engine/page/living/types.ts'
 export { DRIVE_CAM_MODES, type DriveCamMode }
@@ -137,6 +137,8 @@ const PASS_IN = 12
 const PULL_RATE = 8
 /** How fast the eye glides over a change of the height it looks back to the car from (1/s, critically damped). */
 const HEAD_GLIDE = 12
+/** How much more of the way back another height has to have clear before it looks back from there. */
+const HEAD_KEEP = 0.1
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
@@ -184,6 +186,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let hemmed = false
   /** Coming in after that, for what stands between now: over some frames, the eye being in the clear where it is. */
   let comingIn = false
+  /** Whether the eye has had a frame in this view. In its first it is at its place at once: there is nothing to come in from. */
+  let placed = false
   // Smooth mode-switch blended parameters (metres & radians).
   let blendReady = false
   let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0
@@ -218,10 +222,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
   const probeOff: [number, number, number] = [0, 0, 0]
   const probeHead: [number, number, number] = [0, 0, 0]
-  /** Whether the eye could be here: in nothing, and with nothing two cells from it (`clearWay`'s own rule). */
+  /** Whether the eye could be here: in nothing, and with nothing a cell from it (something a cell thick is missed two off) nor two (`clearWay`'s own rule). */
   const spotClear = (x: number, y: number, z: number): boolean => {
     const s = deps.stands
-    return !(s(x, y, z) || s(x + 2, y, z) || s(x - 2, y, z) || s(x, y + 2, z) || s(x, y - 2, z) || s(x, y, z + 2) || s(x, y, z - 2))
+    return eyeClear(s, x, y, z) && !( s(x + 2, y, z) || s(x - 2, y, z) || s(x, y + 2, z) || s(x, y - 2, z) || s(x, y, z + 2) || s(x, y, z - 2))
   }
   /** How much of the way back will be clear `seconds` on, the car going as it goes and the eye swinging as it swings. `reach`: from the car's middle to its edge that way. */
   const clearIn = (seconds: number, head: readonly [number, number, number], body: readonly [number, number, number], off: readonly [number, number, number], vel: readonly [number, number, number], reach: number): number => {
@@ -246,7 +250,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     const ox = off[0] * c - off[2] * s, oz = off[0] * s + off[2] * c
     // The eye's shoulder on the side it swings to: that one meets the edge of a wall first. (The wide one, as how far it swings is a guess.)
     const shoulder = Math.abs(turn) < 0.01 ? 0 : Math.sign(turn) * SHOULDER / (Math.hypot(ox, oz) || 1)
-    let most = 0
+    let most = 0, asNow = 0
     // From the height it looks back from now or, as the eye will then, from a lower one where that has no clear way.
     for (let low = 0; low <= 2 && most < 0.98; low++) {
       const y = head[1] + (body[1] - head[1]) * low / 2
@@ -263,9 +267,24 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         free = Math.min(free, clearWay(deps.stands, probeHead, probeOff))
       }
       most = Math.max(most, free)
+      if (low === 0) asNow = free
     }
+    // (It keeps the height it has until another is plainly better: taken to be at the best one, it met an awning with less room than it had come in to.)
+    if (asNow > most - HEAD_KEEP) return asNow
     // (Nor has one with something right against it all the way down: the car will be beside it, the eye need not be in the car.)
     return most || 1
+  }
+  /** How much of the way back the rays a little over its middle one and close on either side of it have: with that one, what brings the eye in at once. */
+  const besideFree = (head: readonly [number, number, number], off: readonly [number, number, number]): number => {
+    const ox = off[0], oy = off[1], oz = off[2], horiz = Math.hypot(ox, oz)
+    probeOff[0] = ox; probeOff[1] = oy + 2.5; probeOff[2] = oz
+    const freeTop = clearWay(deps.stands, head, probeOff)
+    if (horiz <= 2) return freeTop
+    const irx = -oz / horiz * INNER_SHOULDER, irz = ox / horiz * INNER_SHOULDER
+    probeOff[0] = ox - irx; probeOff[1] = oy; probeOff[2] = oz - irz
+    const innerL = clearWay(deps.stands, head, probeOff)
+    probeOff[0] = ox + irx; probeOff[2] = oz + irz
+    return Math.min(freeTop, innerL, clearWay(deps.stands, head, probeOff))
   }
   /** Multi-ray probe: center, top, immediate inner shoulders, and eased outer shoulders from `head` to `head + off`. `body`: the car's middle, which goes before it. */
   const clearMulti = (head: readonly [number, number, number], body: readonly [number, number, number], off: readonly [number, number, number], dt: number, vel: readonly [number, number, number], reach: number): number => {
@@ -283,21 +302,11 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       comingIn = true
       return room
     }
-    probeOff[0] = ox; probeOff[1] = oy + 2.5; probeOff[2] = oz
-    const freeTop = clearWay(deps.stands, head, probeOff)
-    let hardFree = Math.min(freeC, freeTop)
+    const hardFree = Math.min(freeC, besideFree(head, off))
     let outerFree = 1
     if (horiz > 2) {
-      const ux = -oz / horiz, uz = ox / horiz
-      const irx = ux * INNER_SHOULDER, irz = uz * INNER_SHOULDER
-      probeOff[0] = ox - irx; probeOff[1] = oy; probeOff[2] = oz - irz
-      const innerL = clearWay(deps.stands, head, probeOff)
-      probeOff[0] = ox + irx; probeOff[2] = oz + irz
-      const innerR = clearWay(deps.stands, head, probeOff)
-      hardFree = Math.min(hardFree, innerL, innerR)
-
-      const orx = ux * SHOULDER, orz = uz * SHOULDER
-      probeOff[0] = ox - orx; probeOff[2] = oz - orz
+      const orx = -oz / horiz * SHOULDER, orz = ox / horiz * SHOULDER
+      probeOff[0] = ox - orx; probeOff[1] = oy; probeOff[2] = oz - orz
       const outerL = clearWay(deps.stands, head, probeOff)
       probeOff[0] = ox + orx; probeOff[2] = oz + orz
       const outerR = clearWay(deps.stands, head, probeOff)
@@ -340,8 +349,16 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const cell = 1 / Math.hypot(ox, oy, oz)
       while (room > hardFree && !spotClear(head[0] + ox * room, head[1] + oy * room, head[2] + oz * room)) room -= cell
     }
-    if (room > hardFree && !comingIn) { room = hardFree; roomVel = Math.min(roomVel, 0); roomPush = 0 }
+    // What stands in the middle of the way brings it in at once. What only its upper or side rays graze (an awning's edge over
+    // the eye, a post beside it) does so as far as the eye would be in it or close to it; from there it goes on in as it was going.
+    if (!comingIn) {
+      const was = room, cell = 1 / Math.hypot(ox, oy, oz)
+      room = Math.min(room, freeC)
+      while (room > hardFree && !(placed && spotClear(head[0] + ox * room, head[1] + oy * room, head[2] + oz * room))) room = Math.max(hardFree, room - cell)
+      if (room < was) { roomVel = Math.min(roomVel, 0); roomPush = 0 }
+    }
     if (room < 0 || room > 1) { room = clamp(room, 0, 1); roomVel = 0; roomPush = 0 }
+    placed = true
     return room
   }
 
@@ -504,7 +521,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       camFov = 0; camRoll = 0; camPull = 0; camPullVel = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0
-      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false
+      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false; placed = false
       lookBackBlend = 0
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
@@ -517,7 +534,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitYaw = orbitOffset
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
-      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false
+      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false; placed = false
       camSideOff = 0; drift = 0; slideYaw = 0
       camDriftBlur = 0
       prevFinalYaw = null
@@ -542,7 +559,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
-      shakeM = 0; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false
+      shakeM = 0; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false; placed = false
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -935,16 +952,29 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // has the most. Nosed in under an awning, or up against an overhanging wall, the point over the roof was inside it
       // with no way back at all, and the eye fell 6.8 m into the car in a frame. It stays with the one it has until another
       // is plainly better, and the eye glides over a change (below): with little room, a step of it was a step of the eye (#1924).
+      // All the rays that bring the eye in at once are asked, not the upper one alone: past the top of a thin awning that one
+      // was clear from over the roof, the eye went over to there, and the others met the awning: 0.8 m in a frame at 34 km/h (#1924).
       const over = headPos[1] - at[1]
       const freeFrom = (high: number): number => {
         probeHead[0] = at[0]; probeHead[1] = at[1] + over * high; probeHead[2] = at[2]
-        probeOff[0] = eyeWantX - at[0]; probeOff[1] = chaseWantY + 2.5 - probeHead[1]; probeOff[2] = eyeWantZ - at[2]
-        return clearWay(deps.stands, probeHead, probeOff)
+        const way = [eyeWantX - at[0], chaseWantY - probeHead[1], eyeWantZ - at[2]] as const
+        return Math.min(clearWay(deps.stands, probeHead, way), besideFree(probeHead, way))
       }
       let most = freeFrom(1), best = 1
       if (most < 0.98) {
         for (const high of [0.5, 0]) { const free = freeFrom(high); if (free > most + 0.02) { most = free; best = high } }
-        if (best !== headAt && freeFrom(headAt) > most - 0.1) best = headAt
+        if (best !== headAt && freeFrom(headAt) > most - HEAD_KEEP) best = headAt
+      }
+      // Nor does it change over through something: from under an awning to over it, the eye would be there in one frame. It waits
+      // until that has gone by, unless the way it has is cut so short that the eye would move further by staying.
+      if (best !== headAt && room < 1) {
+        const x = at[0] + (eyeWantX - at[0]) * room, z = at[2] + (eyeWantZ - at[2]) * room
+        const from = at[1] + over * headAt + (chaseWantY - at[1] - over * headAt) * room, to = from + over * (best - headAt) * (1 - room)
+        const back = Math.hypot(eyeWantX - at[0], chaseWantY - at[1], eyeWantZ - at[2])
+        if ((room - freeFrom(headAt)) * back < Math.abs(to - from)) {
+          const way = Math.sign(to - from)
+          for (let y = from; (to - y) * way > -1; y += way) if (!spotClear(x, y, z)) { best = headAt; break }
+        }
       }
       headLeft += over * (headAt - best)
       headAt = best
@@ -981,13 +1011,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       }
       // It never stands in anything, nor with its picture's near edge in it, whatever its springs say: the way back is looked
       // along at points 0.85 of a cell apart, and passes by the corner of a post a cell wide.
-      const eyeClear = (way: number): boolean => {
-        const [x, y, z] = along(way), s = deps.stands
-        return !(s(x, y, z) || s(x + 1, y, z) || s(x - 1, y, z) || s(x, y + 1, z) || s(x, y - 1, z) || s(x, y, z + 1) || s(x, y, z - 1))
-      }
       if (curMountMix < 0.99 && !hemmed && !comingIn) {
         const way = () => Math.max(0, chaseRoom - beside / chaseFar), from = beside
-        while (way() > 0 && !eyeClear(way())) beside += 0.25
+        while (way() > 0 && !eyeClear(deps.stands, ...along(way()))) beside += 0.25
         if (beside !== from) besideVel = 0
       }
       const chasePos = along(Math.max(0, chaseRoom - beside / chaseFar))
