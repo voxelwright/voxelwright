@@ -15,7 +15,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
 import { bootFailure } from './play-census.mjs'
-import { buildPlayGateUrl, PROFILES } from './play-gate.mjs'
+import { PROFILES } from './play-gate.mjs'
+import { buildPlayGateUrl } from './play-verdict.mjs'
 import { analyze, exitCodeOf, markdown } from './playtest-action-slice-lib.mjs'
 
 /** Geary Boulevard and O'Farrell Street eastward from Divisadero (cells), drive-smooth.mjs's street. */

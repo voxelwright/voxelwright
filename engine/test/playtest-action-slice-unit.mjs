@@ -3,6 +3,7 @@
 //
 //   node engine/test/playtest-action-slice-unit.mjs
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, paceProbe } from '../page/pace-probe.ts'
 import { analyze, exitCodeOf, markdown } from './playtest-action-slice-lib.mjs'
@@ -31,6 +32,16 @@ function trace({ fps = 60, seconds = 8, events = [[0, 1, MOTION_BODY_LOD, 0]], e
 
 const run = (dump, extra = {}) => analyze({ dump, pageErrors: [], lateCompiles: 0, anomalies: [], ...extra })
 const of = (result, id) => result.checks.find((c) => c.id === id)
+
+test('everything the runner imports from the other checks is still there', async () => {
+  // The runner needs a GPU, so CI never loads it: a moved helper (#1923 moved the play gate's address) must fail here.
+  const imports = [...readFileSync(new URL('playtest-action-slice.mjs', import.meta.url), 'utf8').matchAll(/^import \{ ([^}]+) \} from '(\.[^']+)'$/gm)]
+  assert.ok(imports.length >= 4)
+  for (const [, names, from] of imports) {
+    const module = await import(from)
+    for (const name of names.split(', ')) assert.ok(name in module, `${from} exports no ${name}`)
+  }
+})
 
 test('a clean interpolated drive passes every check, at 30, 48 and 60 fps', () => {
   for (const fps of [30, 48, 60]) {
