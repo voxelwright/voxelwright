@@ -156,3 +156,14 @@ assert.deepEqual(planTargetFit({ draw: [400, 300], alloc: [500, 400], cap: [500,
 assert.ok(NOTABLE_CRASH_EVENTS.has('resize') && NOTABLE_CRASH_EVENTS.has('targets_grown'), 'crash box records resize and targets_grown')
 
 console.log(`target-fit: ok (old rule ${before.growths.length} growths a turn, new 1 refit; crash turn peak ${Math.round(prevUnion.peakPixels / 1000)}k -> ${Math.round(fixedCrash.peakPixels / 1000)}k px)`)
+
+// Phone min must relinquish med backing even though the new draw fits both axes.
+const down = { draw: [922, 421], alloc: [1487, 680], cap: [1024, 468], maxPixels: 480_000, sinceResizeMs: RESIZE_SETTLE_MS }
+assert.deepEqual(planTargetFit(down).grow, down.cap)
+assert.ok(planTargetFit(down).refit)
+assert.equal(planTargetFit({ ...down, sinceResizeMs: 10 }).grow, null)
+assert.equal(planTargetFit({ ...down, maxPixels: undefined }).grow, null)
+for (const scale of [1, 0.9, 0.95, 1]) {
+  const draw = down.cap.map(n => Math.round(n * scale))
+  assert.equal(planTargetFit({ ...down, alloc: down.cap, draw, cap: draw }).grow, null)
+}

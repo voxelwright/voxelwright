@@ -212,7 +212,7 @@ function hasLevelNo(levels: readonly { level: number }[], targetLevel: number): 
   return false
 }
 
-export function createHuskStreet(device: GPUDevice, nameOrNames: string | readonly string[], opts: { variant?: HuskVariant } = {}): HuskStreet {
+export function createHuskStreet(device: GPUDevice, nameOrNames: string | readonly string[], opts: { variant?: HuskVariant; indirect?: boolean; warmShadows?: boolean } = {}): HuskStreet {
   const gpu = createHuskGpu(device)
   const variant: HuskVariant = opts.variant ?? 'desktop'
   const maxL0 = variant === 'phone' ? 0 : HUSK_MAX_L0
@@ -295,7 +295,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const shadowAnchor: [number, number, number] = [0, 0, 0]
   let uploadCursor = 0
   let unloaded = false
-  let gpuIndirectEnabled = true
+  // Direct instancing reads each pack in place. The indirect path copies the
+  // same vertices, frames and indices into a second set of grow-only buffers.
+  let gpuIndirectEnabled = opts.indirect ?? true
   let indirectDispatched = false
   let fleetLod2InfoNow: FleetLod2ReadyInfo | null = null
   let fleetLod2Pack: ReturnType<typeof uploadFleetLod2> | null = null
@@ -306,17 +308,17 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   }
   let active: {
     litSolid: GPURenderPipeline
-    litSolidIndirect: GPURenderPipeline
+    litSolidIndirect: GPURenderPipeline | null
     litCarved: GPURenderPipeline
     glassSolid: GPURenderPipeline
-    glassSolidIndirect: GPURenderPipeline
+    glassSolidIndirect: GPURenderPipeline | null
     glassCarved: GPURenderPipeline
     world: GPUBindGroup
   } | null = null
   let drawInput: HuskStreetInput | null = null
 
   const megaSlabs = createHuskMegaSlabs(device)
-  const culler = createHuskIndirectCuller(device)
+  const culler = createHuskIndirectCuller(device, gpuIndirectEnabled)
   const visAlignSlots = Math.max(256, device.limits?.minStorageBufferOffsetAlignment ?? 256) >>> 3
   let megaCars: GPUBuffer | null = null
   let megaCarLimit = 0
@@ -1276,10 +1278,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     velocity = input.writeVelocity
     active = {
       litSolid: gpu.pipelineFor('lit-solid', input.format, input.writeVelocity),
-      litSolidIndirect: gpu.pipelineFor('lit-solid', input.format, input.writeVelocity, false, true),
+      litSolidIndirect: gpuIndirectEnabled ? gpu.pipelineFor('lit-solid', input.format, input.writeVelocity, false, true) : null,
       litCarved: gpu.pipelineFor('lit', input.format, input.writeVelocity),
       glassSolid: gpu.pipelineFor('glass-solid', input.format, input.writeVelocity),
-      glassSolidIndirect: gpu.pipelineFor('glass-solid', input.format, input.writeVelocity, false, true),
+      glassSolidIndirect: gpuIndirectEnabled ? gpu.pipelineFor('glass-solid', input.format, input.writeVelocity, false, true) : null,
       glassCarved: gpu.pipelineFor('glass', input.format, input.writeVelocity),
       world: gpu.worldGroup(input.world),
     }
@@ -1296,7 +1298,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     indirectDispatched = false
     indirectDrawsNow = 0
     hizActiveNow = false
-    if (unloaded || !active || !drawInput || !gpuIndirectEnabled || !culler.ready) return false
+    if (unloaded || !active || !drawInput || !gpuIndirectEnabled || !active.litSolidIndirect || !active.glassSolidIndirect || !culler.ready) return false
 
     let totalBatchedCars = 0
     for (let mi = 0; mi < models.length; mi++) {
@@ -1509,8 +1511,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     if (useIndirect) {
       // GPU-driven mega-slab + drawIndexedIndirect path (#1495): ONE vertex/frame/index bind across all models & LODs.
       const indirectPipe = glass
-        ? active.glassSolidIndirect
-        : (solidPipe === active.litSolid ? active.litSolidIndirect : gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true))
+        ? active.glassSolidIndirect!
+        : (solidPipe === active.litSolid ? active.litSolidIndirect! : gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true))
       pass.setVertexBuffer(0, megaSlabs.vertex!)
       pass.setVertexBuffer(1, megaSlabs.frame!)
       pass.setIndexBuffer(megaSlabs.index!, 'uint32')
@@ -1880,15 +1882,17 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         gpu.warmPipelineFor('glass', format, true),
         gpu.warmPipelineFor('glass', format, false),
         gpu.warmPipelineFor('aux-carved', VIS_NORMAL_FORMAT, false),
-        gpu.warmShadowPipelineFor('solid'),
-        gpu.warmShadowPipelineFor('carved'),
+      ]
+      // shadowPipelineIfReady starts an asynchronous warm if shadows are enabled later.
+      if (opts.warmShadows !== false) tasks.push(gpu.warmShadowPipelineFor('solid'), gpu.warmShadowPipelineFor('carved'))
+      if (gpuIndirectEnabled) tasks.push(
         culler.warm(),
         gpu.warmPipelineFor('lit-solid', format, true, false, true),
         gpu.warmPipelineFor('lit-solid', format, false, false, true),
         gpu.warmPipelineFor('glass-solid', format, true, false, true),
         gpu.warmPipelineFor('glass-solid', format, false, false, true),
         gpu.warmPipelineFor('aux', VIS_NORMAL_FORMAT, false, false, true),
-      ]
+      )
       await Promise.all(tasks)
     },
     collect,
@@ -1898,7 +1902,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     prepare,
     dispatchCull,
     get gpuIndirectEnabled() { return gpuIndirectEnabled },
-    set gpuIndirectEnabled(v: boolean) { gpuIndirectEnabled = Boolean(v) },
+    set gpuIndirectEnabled(v: boolean) {
+      gpuIndirectEnabled = Boolean(v)
+      if (gpuIndirectEnabled) void culler.warm().catch(() => {})
+    },
     record(pass) {
       if (!active) return
       draw(pass, false, active.litSolid, active.litCarved)

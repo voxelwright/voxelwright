@@ -485,6 +485,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   const fitInit: [number, number] = [1, 1]
 
   const releaseScreenTargets = (): void => {
+    if (!target) return
     target?.destroy()
     target = null
     deps.onReleaseScreenTargets?.()
@@ -530,6 +531,9 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       lastFitDpr = dpr
       lastFitMaxPx = maxPx
     }
+    // After a background trim there is no old target to stretch. A changed
+    // viewport must settle before we rebuild, just as it does on rotation.
+    if (allowDrain && phone && !target && performance.now() - laidChangedAt < RESIZE_SETTLE_MS) return null
     // (While the canvas is still changing size, its backing store keeps the last settled size and the browser stretches
     // it: the swapchain and what follows the canvas (TAA history, interpolation) are made once a turn, #1733.)
     const holding = target !== null && canvas.width > 1 && performance.now() - laidChangedAt < RESIZE_SETTLE_MS
@@ -553,7 +557,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       target = offscreen(gpu, fitInit, gpu.sceneFormat)
       target.resize(fitSize)
     } else {
-      const plan = planTargetFit({ draw: fitSize, alloc: target.allocSize, cap: fitCap, sinceResizeMs: fitted ? Infinity : performance.now() - laidChangedAt })
+      const plan = planTargetFit({ draw: fitSize, alloc: target.allocSize, cap: fitCap, maxPixels: phone ? maxPx : undefined, sinceResizeMs: fitted ? Infinity : performance.now() - laidChangedAt })
       if (plan.grow) {
         fitGrow[0] = plan.grow[0]
         fitGrow[1] = plan.grow[1]
@@ -1278,7 +1282,11 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     },
     fit,
     fitOrDrain,
-    releaseScreenTargets,
+    releaseScreenTargets() {
+      if (!target) return
+      releaseScreenTargets()
+      if (phone) startTargetDrain()
+    },
     setWindowEffect,
     steered,
     keepResolution,
