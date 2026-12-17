@@ -1264,7 +1264,9 @@ fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16
         for w in [0i32, 4, wall, trim, style, ground_y as i32] {
             bytes.extend(w.to_le_bytes());
         }
-        for v in [[x0, z0, 7], [x1, z0, 7], [x1, z1, 7], [x0, z1, 7]] {
+        // Only the final vertex closes the ring (bit 2). Closing every
+        // vertex makes four zero-length sides and no building interior.
+        for v in [[x0, z0, 3], [x1, z0, 3], [x1, z1, 3], [x0, z1, 7]] {
             for c in v {
                 bytes.extend(c.to_le_bytes());
             }
@@ -2388,4 +2390,150 @@ fn burnt_supports_schedule_a_sliced_check() {
         }
     }
     panic!("fire support check never completed");
+}
+
+#[test]
+fn cold_bay_blast_matches_full_sectors_across_seams_and_repairs() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 60, Some(([192, 192, 380, 380], 190)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+    let mut cold = Bodies::new();
+    let mut full = Bodies::new();
+    let at = [192, 68, 192];
+    for b in [&mut cold, &mut full] {
+        b.set_budget(Tier::Desktop, 48, 180, 12000);
+    }
+    for x in 2..=3 {
+        for z in 2..=3 {
+            for y in 0..=2 { full.ground.keep([x, y, z]); }
+        }
+    }
+    assert_ne!(full.ground.kind(214, 90, 214), 0, "fixture needs a solid wall");
+    for y in 66..=120 {
+        // Well inside the building, compare the fast wall column with
+        // the independent point query before the wall is damaged.
+        assert_eq!(full.ground.kind(214, y, 214), crate::bay::kind_single(214, y, 214));
+    }
+    cold.blast(at, 32, None, true);
+    full.blast(at, 32, None, true);
+    assert_eq!(cold.out, full.out);
+    assert!(!cold.list.is_empty(), "fixture must throw debris");
+    assert_eq!(cold.fire.alight, full.fire.alight);
+    assert!(cold.ground.kept_cells_count() < full.ground.kept_cells_count());
+    assert!(!cold.support_jobs.is_empty());
+    for x in (144..=240).step_by(3) {
+        for z in (144..=240).step_by(3) {
+            for y in (20..=116).step_by(3) {
+                let want = full.ground.kind(x, y, z);
+                assert_eq!(cold.ground.solid(x, y, z), want != 0, "{x},{y},{z}");
+                assert_eq!(cold.ground.kind(x, y, z), want, "{x},{y},{z}");
+            }
+        }
+    }
+    // A warm gather needs fewer slices. Finish both gathers before the
+    // same simulated instant so released pieces meet the same moving debris.
+    for b in [&mut cold, &mut full] {
+        for job in &mut b.support_jobs {
+            for _ in 0..128 {
+                if !job.needs_gather() { break; }
+                Bodies::gather_support_job_slice(job, &mut b.ground, 1, 24, false, false);
+            }
+            assert!(!job.needs_gather());
+        }
+    }
+    for tick in 0..1800 {
+        if cold.busy() == 0 && full.busy() == 0 { break; }
+        for b in [&mut cold, &mut full] {
+            b.out.clear();
+            b.advance(1.0 / 30.0);
+        }
+        assert!(cold.out == full.out, "different collapse on tick {tick}");
+    }
+    assert_eq!((cold.busy(), full.busy()), (0, 0));
+    for x in (144..=240).step_by(4) {
+        for z in (144..=240).step_by(4) {
+            for y in (20..=116).step_by(4) {
+                assert_eq!(cold.ground.kind(x, y, z), full.ground.kind(x, y, z), "{x},{y},{z}");
+            }
+        }
+    }
+    let repair = Run { x0: 189, x1: 196, y: 68, z: 192, kind: kind(WOOD, OWN) };
+    cold.ground.push(Edit::Runs(vec![repair]), false, None);
+    for x in 189..196 {
+        assert_eq!(cold.ground.kind(x, 68, 192), repair.kind);
+        assert!(cold.ground.fuel(x, 68, 192));
+    }
+    cold.ground.forget_all();
+    assert!(cold.ground.blast_patch.is_none());
+}
+
+#[test]
+fn voronoi_runs_match_cell_choices_including_negative_coordinates() {
+    for apart in [CHUNK, PART] {
+        let mut grid = VoronoiGrid::new(apart);
+        for y in (-48..48).step_by(5) {
+            for z in (-70..70).step_by(7) {
+                let mut x = -149;
+                while x < 150 {
+                    let (key, end) = grid.run([x, y, z], 150);
+                    assert!(end > x && end <= 150);
+                    for i in x..end { assert_eq!(key, grid.nearest([i, y, z])); }
+                    x = end;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn resting_rows_match_individual_queries_for_air_leaves_and_solid_fuels() {
+    let mut g = Ground::new();
+    let y = city::ground(X, Z) + 120;
+    let x0 = X & !63;
+    let rows = (0..64).map(|i| Run {
+        x0: x0 + i, x1: x0 + i + 1, y, z: Z,
+        kind: [0, kind(WOOD, OWN), kind(LEAVES, OWN), kind(BRICK, OWN), kind(GRASS, OWN)][i as usize % 5],
+    }).collect();
+    g.push(Edit::Runs(rows), false, None);
+    g.slot([x0 >> 6, y >> 6, Z >> 6]);
+    let bits = g.stopping_row(x0, y, Z).unwrap();
+    for i in 0..64 {
+        assert_eq!(bits >> i & 1 != 0, g.stops(x0 + i, y, Z));
+    }
+}
+
+#[test]
+fn large_pour_keeps_fire_and_tracked_rubble_with_their_slice() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let mut b = Bodies::new();
+    let y = 120;
+    let lo = [X, y, Z];
+    let hi = [X + 64, y + 1, Z + 33];
+    b.ground.push(Edit::Runs((Z - 4..Z + 37).map(|z| Run {
+        x0: X - 4, x1: X + 68, y: y - 1, z, kind: kind(BRICK, OWN),
+    }).collect()), false, None);
+    let body = Body::new(1, vec![kind(WOOD, OWN); 64 * 33], [64, 1, 33], lo).seat(b.origin);
+    let last = [X + 63, y, Z + 32];
+    b.fire.laying.extend([lo, last]);
+    b.capturing_sbv_rubble = true;
+    b.pour(&body, lo, hi, None);
+    b.capturing_sbv_rubble = false;
+    assert!(b.fire.laying.is_empty());
+    assert!(b.rubble_stamp_pending.is_empty());
+    assert_eq!(b.busy(), 1);
+    b.lay_spilt(HEAPS * 6);
+    assert_eq!(b.fire.settled, [lo]);
+    assert_eq!(b.rubble_stamp_pending.iter().map(|r| r.x1 - r.x0).sum::<i32>(), HEAPS as i32);
+    b.lay_spilt(HEAPS);
+    assert_eq!(b.fire.settled, [lo, last]);
+    assert_eq!(b.rubble_stamp_pending.iter().map(|r| r.x1 - r.x0).sum::<i32>(), 64 * 33);
+    assert!(!b.capturing_sbv_rubble);
+    assert_eq!(b.busy(), 0);
 }

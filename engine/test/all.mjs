@@ -106,6 +106,7 @@ let checks = [
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
   // Action Slice 1 (#1924): the telemetry analyzer on made-up traces, and the played session it judges.
+  ['blast-mover', 'node', ['test/blast-mover.mjs'], false, here, { noCore: true, ciSkip: 'requires a local SF release and quiet desktop', byName: 'requires release Wasm and local SF tiles' }],
   ['playtest-action-slice-unit', 'node', ['test/playtest-action-slice-unit.mjs'], false, here, { noCore: true }],
   ['playtest-action-slice', 'node', ['test/playtest-action-slice.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it judges the game as played and needs the built SF release' }],
   ['metal-trace', 'node', ['test/metal-trace.mjs', '--self-check'], false, here, { noCore: true }],

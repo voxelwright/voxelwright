@@ -524,6 +524,77 @@ pub fn grid_of(runs: &[Run], low: [i32; 3], size: [usize; 3]) -> Vec<Kind> {
 
 /// The outside of a box of cells as faces (see `faces`).
 pub fn faces_of(grid: &[Kind], size: [usize; 3]) -> Vec<u32> {
+    if size[0] <= 64 && size[2] <= 64 && grid.len() >= 512 {
+        return compact_faces(grid, size);
+    }
+    scalar_faces(grid, size)
+}
+
+/// Resting fragments usually fit in a word on both horizontal axes. Cull
+/// hidden faces a row at a time, retaining the scalar encoder's exact order.
+fn compact_faces(grid: &[Kind], [sx, sy, sz]: [usize; 3]) -> Vec<u32> {
+    let mut rows = vec![0u64; sy * sz];
+    let mut columns = vec![0u64; sy * sx];
+    for y in 0..sy {
+        for z in 0..sz {
+            let row = y * sz + z;
+            let mut mask = 0;
+            for x in 0..sx {
+                if grid[row * sx + x] != 0 {
+                    mask |= 1u64 << x;
+                    columns[y * sx + x] |= 1u64 << z;
+                }
+            }
+            rows[row] = mask;
+        }
+    }
+    let mut out = Vec::new();
+    for (axis, side) in [(1, 1), (1, 0), (2, 1), (2, 0), (0, 1), (0, 0)] {
+        let (lines, width, stride) = if axis == 0 { (&columns, sx, sx) } else { (&rows, sz, 1) };
+        for y in 0..sy {
+            for j in 0..width {
+                let i = y * width + j;
+                let (a, limit, offset) = if axis == 1 { (y, sy, width) } else { (j, width, 1) };
+                let adjacent = match side {
+                    1 if a + 1 < limit => lines[i + offset],
+                    0 if a > 0 => lines[i - offset],
+                    _ => 0,
+                };
+                let mut exposed = lines[i] & !adjacent;
+                while exposed != 0 {
+                    let start = exposed.trailing_zeros() as usize;
+                    let (x, z) = if axis == 0 { (j, start) } else { (start, j) };
+                    let base = x + sx * (z + sz * y);
+                    let kind = grid[base];
+                    let mut len = 1;
+                    exposed &= exposed - 1;
+                    while exposed != 0 && exposed.trailing_zeros() as usize == start + len && grid[base + len * stride] == kind {
+                        len += 1;
+                        exposed &= exposed - 1;
+                    }
+                    out.push((x | y << 10 | z << 20) as u32);
+                    out.push(len as u32 | axis << 8 | side << 10 | (kind as u32) << 16);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn compact_fragment_faces_match_scalar_order_and_material_runs() {
+    for size in [[1, 10, 64], [64, 3, 64], [31, 16, 23], [64, 15, 1]] {
+        let n = size.iter().product();
+        for pattern in [1, 5, 53] {
+            let grid: Vec<_> = (0..n).map(|i| ((i / pattern + i / 127) % 4) as Kind).collect();
+            assert_eq!(compact_faces(&grid, size), scalar_faces(&grid, size));
+        }
+        let full = vec![1; n];
+        assert_eq!(compact_faces(&full, size), scalar_faces(&full, size));
+    }
+}
+
+fn scalar_faces(grid: &[Kind], size: [usize; 3]) -> Vec<u32> {
     let at = |x: usize, y: usize, z: usize| x + size[0] * (z + size[2] * y);
     let open = |x: i32, y: i32, z: i32| x < 0 || y < 0 || z < 0 || x >= size[0] as i32 || y >= size[1] as i32 || z >= size[2] as i32 || grid[at(x as usize, y as usize, z as usize)] == 0;
     let mut out: Vec<u32> = Vec::new();

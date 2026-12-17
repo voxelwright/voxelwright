@@ -238,7 +238,10 @@ impl Bodies {
             }
             self.prune_ground_mutations();
         }
-        self.lay_spilt(HEAPS * slices as usize);
+        // Sweeping a new slab costs more than scattered crumbs. Give it a
+        // fixed budget per simulated slice, including on 30 Hz callers.
+        let heap_cells = if self.pours.is_empty() { HEAPS } else { HEAPS / 2 };
+        self.lay_spilt(heap_cells * slices as usize);
         self.recentre();
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
@@ -393,6 +396,7 @@ impl Bodies {
             && self.tall_far.is_empty()
             && self.fuses.is_empty()
             && self.outgoing.is_empty()
+            && self.pours.is_empty()
             && self.spilt.is_empty()
             && self.spilt_sbv.is_empty()
         {
@@ -659,12 +663,13 @@ impl Bodies {
             for z in lo[2]..hi[2] {
                 let mut open: Option<Run> = None;
                 for x in lo[0]..hi[0] {
-                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
-                    let here = match &stays {
-                        Some(stays) => stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)],
-                        None => true,
+                    let kind = if let Some(stays) = &stays {
+                        stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)]
+                    } else {
+                        let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
+                        if body.solid(cell) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 }
                     };
-                    let kind = if here && body.solid(cell) && !self.ground.stops(x, y, z) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 };
+                    let kind = if kind != 0 && self.ground.stops(x, y, z) { 0 } else { kind };
                     match &mut open {
                         Some(r) if r.kind == kind && kind != 0 => r.x1 = x + 1,
                         _ => {

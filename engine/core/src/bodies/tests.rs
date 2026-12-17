@@ -59,7 +59,7 @@ fn run(bodies: &mut Bodies, seconds: f32) -> Vec<Run> {
     let mut put: Vec<Run> = Vec::new();
     let mut t = 0.0;
     let mut n = 0;
-    while t < seconds && (!bodies.list.is_empty() || !bodies.support_jobs.is_empty() || !bodies.spilt.is_empty()) {
+    while t < seconds && (!bodies.list.is_empty() || !bodies.support_jobs.is_empty() || !bodies.spilt.is_empty() || !bodies.pours.is_empty()) {
         bodies.out.clear();
         bodies.advance(1.0 / 60.0);
         t += 1.0 / 60.0;

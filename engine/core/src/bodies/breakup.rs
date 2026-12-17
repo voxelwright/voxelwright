@@ -935,6 +935,24 @@ impl VoronoiGrid {
         VoronoiGrid { apart, cached_g: [0; 3], valid: false, centers: [([0; 3], [0; 3]); 27] }
     }
 
+    /// Limit the run to one grid box so both ends use the same 27 candidates.
+    /// Squared-distance differences are linear in x. If both ends choose
+    /// the same centre, every cell in between does too, including ties.
+    pub(super) fn run(&mut self, [x, y, z]: [i32; 3], end: i32) -> ([i32; 3], i32) {
+        let first = self.nearest([x, y, z]);
+        let mut hi = end.min(x.saturating_add(self.apart - x.rem_euclid(self.apart)));
+        if hi <= x + 1 || self.nearest([hi - 1, y, z]) == first {
+            return (first, hi);
+        }
+        hi -= 1;
+        let mut lo = x;
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.nearest([mid, y, z]) == first { lo = mid; } else { hi = mid; }
+        }
+        (first, hi)
+    }
+
     #[inline]
     pub(super) fn nearest(&mut self, c: [i32; 3]) -> [i32; 3] {
         let apart = self.apart;
@@ -1101,12 +1119,14 @@ pub(super) fn parts(piece: support::Loose) -> Vec<support::Loose> {
     };
     for r in &piece.runs {
         let (mut from, mut of) = (r.x0, vor.nearest([r.x0, r.y, r.z]));
-        for x in r.x0 + 1..r.x1 {
-            let to = vor.nearest([x, r.y, r.z]);
+        let mut x = r.x0;
+        while x < r.x1 {
+            let (to, end) = vor.run([x, r.y, r.z], r.x1);
             if to != of {
                 put(from, x, r, of);
                 (from, of) = (x, to);
             }
+            x = end;
         }
         put(from, r.x1, r, of);
     }
