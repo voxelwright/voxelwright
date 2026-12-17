@@ -91,6 +91,8 @@ const ROUND_MOST = 0.85, ON_MOST = 0.93, PACES = 4
 const IN = 14, OUT = 4.4, STOP = 8, HEARS = 21
 /** The most one frame takes it from where its last speed would have (cells): a long frame holds much of a move, and is seen as a step of it. */
 const STEP = 0.4
+/** How long (seconds) something may stand between the eye and the head before the eye is put on this side of it: a glide in is done by then. */
+const HIDDEN = 0.25
 /** A head that moves (cells) or a view that turns (radians) this much in a frame was put there: the eye is there at once. */
 const PUT = 20, SPUN = 1.2
 
@@ -112,6 +114,8 @@ export interface FootEye {
 export function footEye(stands: StandsFn): FootEye {
   // How far (cells) it is in from its own place, and how fast and how hard it is going; `pace` is the speed the last frame showed.
   let short = 0, vel = 0, push = 0, pace = 0, held = false
+  // How far the way straight back is clear, and for how long something has stood between the eye and the head.
+  let clear = 0, hidden = 0
   // The way back last frame and how fast it turns; where the head was and how fast it goes.
   let roundWas = 0, turning = 0, wasX = 0, wasY = 0, wasZ = 0, goX = 0, goZ = 0
   const way = [0, 0, 0], at = [0, 0, 0]
@@ -143,7 +147,7 @@ export function footEye(stands: StandsFn): FootEye {
   }
   /** How far it may be from the head (cells), by all it can see coming. */
   const may = (head: readonly number[], off: readonly number[], far: number, round: number, up: number): number => {
-    let most = far * clearWay(stands, head, off)
+    let most = clear = far * clearWay(stands, head, off)
     const steep = Math.max(SHALLOW, Math.min(STEEP, COME / Math.max(1e-3, Math.abs(turning)))) * Math.max(1, far / 50)
     const lead = Math.max(-ROUND_MOST, Math.min(ROUND_MOST, turning * LEAD))
     const lo = round + Math.min(0, lead) - BESIDE, hi = round + Math.max(0, lead) + BESIDE
@@ -180,6 +184,20 @@ export function footEye(stands: StandsFn): FootEye {
     }
     return most
   }
+  /** Moves it in from any place it would stand in something. */
+  const comeOut = (head: readonly number[], off: readonly number[], far: number): void => {
+    const ux = off[0] / far, uy = off[1] / far, uz = off[2] / far
+    while (short < far && !eyeClear(stands, head[0] + ux * (far - short), head[1] + uy * (far - short), head[2] + uz * (far - short))) short = Math.min(far, short + 0.25)
+  }
+  /** Whether what stands between the head and the eye `out` cells off hides the places half a metre either side of the eye too. */
+  const wide = (head: readonly number[], off: readonly number[], out: number): boolean => {
+    const flat = Math.hypot(off[0], off[2]) || 1, long = Math.hypot(flat, off[1])
+    for (const side of [5, -5]) {
+      way[0] = off[0] / long * out - off[2] / flat * side; way[1] = off[1] / long * out; way[2] = off[2] / long * out + off[0] / flat * side
+      if (clearWay(stands, head, way) * out > out - 3) return false
+    }
+    return true
+  }
   return {
     cut() { held = false },
     room(head, off, dt) {
@@ -192,8 +210,9 @@ export function footEye(stands: StandsFn): FootEye {
       roundWas = round; wasX = head[0]; wasY = head[1]; wasZ = head[2]
       clock += dt > 0 ? dt : 0; afresh = 0
       const goesOn = held
+      let to = 0, put = !goesOn
       if (!held) {
-        turning = goX = goZ = vel = push = pace = 0
+        turning = goX = goZ = vel = push = pace = hidden = 0
         seen.fill(-Infinity)
         short = far - may(head, off, far, round, up)
         held = true
@@ -201,7 +220,7 @@ export function footEye(stands: StandsFn): FootEye {
         const e = 1 - Math.exp(-dt * HEARS)
         turning += (turned / dt - turning) * e
         goX += (movedX / dt - goX) * e; goZ += (movedZ / dt - goZ) * e
-        const to = far - may(head, off, far, round, up)
+        to = far - may(head, off, far, round, up)
         let next = ease(to, to > short ? IN : OUT, dt)
         if (to <= short && vel > 0) {
           // Coming in, and what it came in for has gone: it stops first.
@@ -210,14 +229,23 @@ export function footEye(stands: StandsFn): FootEye {
         }
         const on = short + pace * dt, was = short
         ;[short, vel, push] = next
-        if (Math.abs(short - on) > STEP) { short = on + STEP * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
+        // (Harder only to stop within 6 cells, once it is in as far as it is to be.)
+        const most = short < on && on > to ? Math.max(STEP, (pace * dt) ** 2 / 12) : STEP
+        if (Math.abs(short - on) > most) { short = on + most * Math.sign(short - on); vel = (short - was) / dt; push = 0 }
+        // What it did not see coming (built there, or a flick of the view) stands between it and the head: it goes to this side of that.
+        // (A post it goes by is no such thing.)
+        hidden = far - short > clear + 3 && wide(head, off, far - short) ? hidden + dt : 0
+        if (hidden > HIDDEN) { short = Math.max(short, to); vel = push = pace = hidden = 0; put = true }
       }
       if (short < 0 || short > far) { short = Math.max(0, Math.min(far, short)); vel = push = 0 }
-      const ux = off[0] / far, uy = off[1] / far, uz = off[2] / far, was = short
-      while (short < far && !eyeClear(stands, head[0] + ux * (far - short), head[1] + uy * (far - short), head[2] + uz * (far - short))) short = Math.min(far, short + 0.25)
-      // (On at the speed it had: stopped there, it started again in the next frame.)
-      if (short !== was) { vel = Math.max(0, vel); push = 0 }
-      pace = goesOn && dt > 1e-4 ? (short - before) / dt : 0
+      const was = short
+      comeOut(head, off, far)
+      if (short - was > 6) {
+        // Through the whole of something: that is a cut, to where it is to be.
+        short = Math.max(short, to); vel = push = 0; put = true
+        comeOut(head, off, far)
+      } else if (short !== was) { vel = Math.max(0, vel); push = 0 } // (On at the speed it had: stopped there, it started again in the next frame.)
+      pace = put || dt <= 1e-4 ? 0 : (short - before) / dt
       return 1 - short / far
     },
   }

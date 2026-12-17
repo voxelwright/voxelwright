@@ -119,6 +119,12 @@ for (const [name, dts] of FRAMES) {
     const r = play({ dts, at: () => [x, z], yaw: (t) => PI + 3 * smooth(0.5, 0.9, t) - 2.4 * smooth(1.6, 1.85, t), seconds: 3, kind: shop })
     check(r.inside === 0 && r.longest <= 0.35, `a flick round in the shop at ${x}, ${z}: ${r.inside} frames in a wall, ${r.longest.toFixed(2)} s behind one`)
   }
+  // What is built behind someone while the eye is past it: the eye comes to this side of it, and not on into their head.
+  for (const [what, b] of [['a ball of brick 2.8 m across', (x, y, z) => (x - 1000) ** 2 + (y - F - 14) ** 2 + (z - 972) ** 2 < 196], ['a wall', box(940, 1060, F, F + 40, 983, 986)]]) {
+    let now = 0
+    const built = play({ dts, at: () => [1000, 1000], yaw: () => PI, seconds: 3, set: (_me, t) => { now = t }, kind: (x, y, z) => (y < F || (now > 1 && b(x, y, z)) ? 8 : 0) }), rest = built.last
+    check(rest > 8 && rest < 20 && built.inside === 0 && built.near > rest - 3 && built.longest <= 0.35, `${what} built behind: the eye comes to ${(rest / 10).toFixed(2)} m back and never nearer than ${(built.near / 10).toFixed(2)} m, ${built.longest.toFixed(2)} s behind it`)
+  }
   // Set down elsewhere, it is at its place there in the first frame and stays.
   const down = play({ dts, at: (t) => (t < 1 ? [1000, 900] : [1000, 1032]), yaw: () => PI + 1, seconds: 2, kind: shop }), after = down.rows.filter((r) => r.head[2] > 1000)
   check(after.length > 5 && after.every((r) => Math.abs(r.far - after[0].far) < 0.5 && !r.in && !r.wall), `set down in the shop, the eye is where it stays (${(after[0].far / 10).toFixed(2)} m back, then ${(after.at(-1).far / 10).toFixed(2)} m)`)
