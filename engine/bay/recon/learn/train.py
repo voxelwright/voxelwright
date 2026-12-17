@@ -36,6 +36,11 @@ IDEAS = {
     'edge': 'a loss on whether two neighbouring cells are the same kind',
     'sub': 'kinds are told at twice the cell and averaged',
     'tell': 'trained with part of the answer given; answers in rounds, the surest cells first, so later cells follow earlier ones',
+    'dry': 'the survey withheld',
+    'made': 'synthetic sheets only: one net serves every labelled front, so a costly idea can be tried for a quarter of the time',
+    'six': 'only the six squarest views of a wall and no mirror images: the control for `fine`',
+    'fine': 'as `six`, and the backbone also reads the pictures at twice the size, four patches a cell (needs `features --fine`)',
+    'tune': 'the last four blocks of the backbone are trained too, at a fiftieth of the rate (slow: features are made on the spot)',
     'shift': 'the views are compared where a cell would show if it stood at each of DEPTHS',
 }
 HELD = '002016'
@@ -55,16 +60,20 @@ def front(name):
     return name.rsplit('-', 1)[0]
 
 
-def folds(real, made, held=HELD):
-    """For each labelled front: the walls it is tested on, the labelled walls and the made-up ones that may be trained on."""
-    for f in sorted({front(n) for n in real}):
-        yield f, [n for n in real if front(n) == f], [n for n in real if front(n) != f], [n for n in made if n[:6] < held]
+def folds(real, made, held=HELD, together=()):
+    """For each labelled front, or set of neighbours in `together`: the fronts tested, their walls, the labelled walls and the
+    made-up ones that may be trained on."""
+    fronts = {front(n) for n in real}
+    sets = [tuple(f for f in g if f in fronts) for g in together]
+    sets = [g for g in sets if g] + [(f,) for f in sorted(fronts - {f for g in sets for f in g})]
+    for g in sets:
+        yield g, [n for n in real if front(n) in g], [n for n in real if front(n) not in g], [n for n in made if n[:6] < held]
 
 
 def usable(name, width, test, touching=NEIGHBOUR):
-    """Columns of a wall that may be used when front `test` is read: not the ends of one whose party walls show it."""
+    """Columns of a wall that may be used when the fronts `test` are read: not the ends of one whose party walls show them."""
     on = np.ones(width, bool)
-    if test and touching.get(test) == front(name):
+    if any(touching.get(f) == front(name) for f in test):
         on[:PARTY] = on[-PARTY:] = False
     return on
 
@@ -123,6 +132,11 @@ def small(s):
     return s
 
 
+def squarest(s, n=6):
+    """The views that face the most of a wall most squarely, in their old order."""
+    return np.sort(np.argsort(-(s['ray'][..., 2].astype(np.float32) * s['seen']).mean((1, 2)), kind='stable')[:n])
+
+
 def marks(mine, s):
     """What the round is judged by. `holes known` leaves out the cells whose truth nobody knows."""
     g, t = agree(mine, s), tidy(mine['kind'])
@@ -131,19 +145,19 @@ def marks(mine, s):
             'colour': g['colour off'], 'kinds': g['found']}
 
 
-def summary(scores, held=HELD):
-    """One line of a table: means over real walls (holes: the sum), and over held made-up ones."""
+def summary(scores, held=HELD, fronts=None):
+    """One line of a table: means over real walls (holes: the sum), of `fronts` if given, and over held made-up ones."""
     mean = lambda q: round(float(np.mean([x for x in q if x is not None])), 3) if any(x is not None for x in q) else None
-    real, made = ([g for n, g in scores.items() if (n[:6] >= held and n[:2] == '00') == q] for q in (False, True))
+    real, made = ([g for n, g in scores.items() if (n[:6] >= held and n[:2] == '00') == q and (q or not fronts or front(n) in fronts)] for q in (False, True))
     row = {'found': mean([g['found'] for g in real]), 'corners': mean([g['corners'] for g in real]), 'holes': round(sum(g['holes'] for g in real), 1),
            'holes known': round(sum(g['holes known'] for g in real), 1), 'relief': mean([g['relief'] for g in real])}
     return row | {f'made {k}': mean([g[k] for g in made]) for k in ('found', 'corners', 'holes', 'relief')}
 
 
-def table(out):
+def table(out, fronts=None):
     rows = {}
     for p in sorted(pathlib.Path(out).glob('*.json')):
-        rows[p.stem] = summary(json.loads(p.read_text()))
+        rows[p.stem] = summary(json.loads(p.read_text()), fronts=fronts)
     if rows:
         keys = list(next(iter(rows.values())))
         print('run'.ljust(30), ' '.join(k.rjust(12) for k in keys))
@@ -178,6 +192,62 @@ if torch:
         to = vector[:, -DIM:].flip(1)
         store.mkdir(parents=True, exist_ok=True)
         torch.save({'mean': mean.float(), 'to': (to / value[-DIM:].mean().sqrt()).float()}, store / 'basis.pt')
+
+    class Eye(P.Backbone):
+        """The backbone for a batch of crops, four blocks of it open to training; or a whole wall at twice the size."""
+
+        def __init__(self, to):
+            super().__init__()
+            self.net.float().requires_grad_(False)
+            self.to, self.top = to, self.net.layers if hasattr(self.net, 'layers') else self.net.encoder.layer
+            self.top = self.top[8:]
+            self.top.requires_grad_(True)
+
+        def crops(self, rgb, seen):
+            b, v, h, w = seen.shape
+            x, on = rgb.flatten(0, 1).permute(0, 3, 1, 2).float() / 255, seen.flatten(0, 1)[:, None].float()
+            on = F.interpolate(on, x.shape[-2:])
+            x = F.interpolate((x * on + self.mean * (1 - on) - self.mean) / self.std, scale_factor=14 / PX, mode='bilinear', align_corners=False)
+            some = seen.flatten(1).view(b * v, -1).any(1)           # views that are only padding are not looked at
+            hid = self.net(x[some], output_hidden_states=True).hidden_states
+            got = torch.cat([F.layer_norm(hid[k][:, self.skip:].float(), (P.WIDE,)) for k in P.LAYERS], -1)
+            got = (got - self.to['mean']) @ self.to['to']
+            return torch.zeros(b * v, h * w, DIM, device=GPU).index_put((some.nonzero()[:, 0],), got).view(b, v, h, w, DIM)
+
+    @torch.no_grad()
+    def finer(net, rgb, seen, to, keep=DIM // 4):
+        """Four patches a cell side by side, the first `keep` numbers of each. Tiles of 32 cells, their rims dropped."""
+        v, h, w = seen.shape
+        out = torch.zeros(v, h, w, 4 * keep, dtype=torch.half)
+        x = torch.from_numpy(rgb).permute(0, 3, 1, 2)
+        on = torch.from_numpy(np.ascontiguousarray(seen))[:, None].float()
+        side, rim = 32, 4
+        for y0 in range(0, h, side - 2 * rim):
+            for x0 in range(0, w, side - 2 * rim):
+                a, b = (slice(max(q - rim, 0), min(q + side - rim, n)) for q, n in ((y0, h), (x0, w)))
+                i, j = slice(y0, min(y0 + side - 2 * rim, h)), slice(x0, min(x0 + side - 2 * rim, w))
+                m = F.interpolate(on[:, :, a, b].to(GPU), scale_factor=float(PX))
+                img = (x[:, :, a.start * PX:a.stop * PX, b.start * PX:b.stop * PX].to(GPU).float() / 255 * m + net.mean * (1 - m) - net.mean) / net.std
+                img = F.interpolate(img, scale_factor=28 / PX, mode='bilinear', align_corners=False).half()
+                hid = net.net(img, output_hidden_states=True).hidden_states
+                got = torch.cat([F.layer_norm(hid[k][:, net.skip:].float(), (P.WIDE,)) for k in P.LAYERS], -1)
+                got = ((got - to['mean']) @ to['to'][:, :keep]).view(v, 2 * (a.stop - a.start), 2 * (b.stop - b.start), keep)
+                got = got.unflatten(1, (-1, 2)).unflatten(3, (-1, 2)).permute(0, 1, 3, 2, 4, 5).flatten(3)
+                out[:, i, j] = got[:, i.start - a.start:i.stop - a.start, j.start - b.start:j.stop - b.start].half().cpu()
+        return out.numpy()
+
+    def features_fine(store, parts):
+        net, to, t = P.Backbone(), torch.load(store / 'basis.pt', map_location=GPU), time.time()
+        for part, folder in parts:
+            for p in sorted(pathlib.Path(folder).glob('*.npz')):
+                at = store / part / f'{p.stem}-0-fine.npy'
+                if at.exists():
+                    continue
+                with np.load(store / part / f'{p.stem}.npz') as f:
+                    s = {k: f[k] for k in ('seen', 'ray')}
+                v = squarest(s)
+                np.save(at, finer(net, np.load(store / part / f'{p.stem}-0-rgb.npy', mmap_mode='r')[v], s['seen'][v], to))
+                print(f'{time.time() - t:.0f} s {p.stem} fine', flush=True)
 
     def features(store, parts, occluders=None, copies=(0, 1, 2, 3)):
         """STORE/PART/NAME.npz holds a sheet without its pictures; NAME-K.npy and NAME-K-rgb.npy the features and pictures of copy K."""
@@ -215,7 +285,7 @@ if torch:
     class Walls:
         """Walls of one part, read from disk as crops. The system keeps the files in memory by itself."""
 
-        def __init__(self, store, part, names, test=None):
+        def __init__(self, store, part, names, test=(), ideas=()):
             self.s = []
             for n in names:
                 with np.load(store / part / f'{n}.npz') as f:
@@ -224,6 +294,14 @@ if torch:
                 for k in range(4):
                     if (store / part / f'{n}-{k}.npy').exists():
                         s[k] = tuple(np.load(store / part / f'{n}-{k}{q}.npy', mmap_mode='r') for q in ('', '-rgb'))
+                if {'six', 'fine'} & set(ideas):
+                    v = squarest(s)
+                    f, rgb = (np.asarray(q)[v] for q in s[0])
+                    if 'fine' in ideas:
+                        f = np.concatenate([f, np.load(store / part / f'{n}-0-fine.npy')], -1)
+                    s |= {'seen': s['seen'][v], 'ray': s['ray'][v], 0: (f, rgb)}
+                    for k in (1, 2, 3):
+                        s.pop(k, None)
                 self.s.append(s)
 
         def part(self, s, k, rows, cols, ids):
@@ -260,7 +338,7 @@ if torch:
             some = s['seen'][:, rows, cols].mean((1, 2))
             least = 2 if stirred else 3
             ids = [int(i) for i in r.permutation(v) if some[i] > .02] or [0]
-            turn = int(r.random() < .5)
+            turn = int(r.random() < .5 and (3 if pair else 1) in s)
             if pair:        # the same crop for the teacher, clean and from as many views as fit, and for the student
                 few = ids[:int(r.integers(2, VIEWS + 1))]
                 return self.part(s, turn, rows, cols, ids[:VIEWS]), self.part(s, 2 + turn, rows, cols, few)
@@ -293,7 +371,7 @@ if torch:
             self.groups = groups
             self.see = nn.Sequential(nn.Conv2d(3, 32, 4, 2, 1), nn.GELU(), nn.Conv2d(32, 48, 4, 2, 1), nn.GELU(), nn.Conv2d(48, c, 3, padding=1))     # two a cell
             self.volume = nn.Sequential(nn.Conv3d(groups + 1, 16, 3, padding=1), nn.GELU(), nn.Conv3d(16, 16, 3, padding=1), nn.GELU(), nn.Conv3d(16, 1, 3, padding=1))
-            self.to = nn.Sequential(nn.Conv2d(2 * len(DEPTHS), d, 1), nn.GELU(), nn.Conv2d(d, d, 1))
+            self.tail = nn.Sequential(nn.Conv2d(2 * len(DEPTHS), d, 1), nn.GELU(), nn.Conv2d(d, d, 1))
 
         def forward(self, rgb, seen, ray):
             b, v, h, w = seen.shape
@@ -316,13 +394,13 @@ if torch:
                 score.append(torch.cat([pairs * (n > 1), n / v], 1))
             score = torch.stack(score, 2)           # b, groups + 1, depths, h, w
             each = self.volume(score)[:, 0]
-            return self.to(torch.cat([each.softmax(1) * 8, score[:, :-1].mean(1)], 1)), each
+            return self.tail(torch.cat([each.softmax(1) * 8, score[:, :-1].mean(1)], 1)), each
 
     class Reader(nn.Module):
         def __init__(self, ideas, d=128):
             super().__init__()
             self.ideas, k = set(ideas), len(KINDS)
-            self.f = nn.Sequential(nn.Dropout(.1), nn.Linear(DIM, d))
+            self.f = nn.Sequential(nn.Dropout(.1), nn.Linear(DIM * (2 if 'fine' in ideas else 1), d))
             self.p = nn.Sequential(nn.Conv2d(3, 32, 4, 2, 1), nn.GroupNorm(4, 32), nn.GELU(), nn.Conv2d(32, 64, 4, 2, 1), nn.GroupNorm(4, 64), nn.GELU(), nn.Conv2d(64, d, 4, 2, 1))
             self.r = nn.Linear(4, d)
             self.view = nn.Sequential(P.Block(d), P.Block(d))
@@ -351,7 +429,7 @@ if torch:
             weight = (q[:, None] * k).sum(-1) / math.sqrt(q.shape[-1])
             weight = weight.masked_fill(~seen[..., None], -1e4).float().softmax(1) * on[..., None]
             y = (ask + self.join((weight[..., None] * u).sum(1).flatten(-2))).permute(0, 3, 1, 2)
-            got = torch.isfinite(relief)
+            got = torch.isfinite(relief) & ('dry' not in self.ideas)
             y = y + self.lidar(torch.stack([torch.where(got, relief, 0).float().clamp(-2, 2), got.float(), (on.sum(1) > 0).float()], 1))
             each = None
             if 'shift' in self.ideas:
@@ -418,14 +496,18 @@ if torch:
             e = e + .2 * (F.cross_entropy(each.float(), true, reduction='none') * k).sum() / k.sum().clamp(min=1)
         return e
 
-    def train(parts, blank, ideas, seed, steps):
+    def train(parts, blank, ideas, seed, steps, eye=None):
         """`parts` take turns in a batch. Returns the net and the running average of its weights."""
         torch.manual_seed(seed)
         net = Reader(ideas).to(GPU)
         mean = Reader(ideas).to(GPU).eval().requires_grad_(False)
         mean.load_state_dict(net.state_dict())
-        opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=.05, fused=True)
-        plan = torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, steps, pct_start=.1)
+        quick, steady = torch.compile(net), torch.compile(mean)       # twice as fast on an L4; crops are all of one size
+        groups, rates = [{'params': list(net.parameters())}], [1e-3]
+        if eye:
+            groups, rates = groups + [{'params': [p for p in eye.net.parameters() if p.requires_grad]}], rates + [2e-5]
+        opt = torch.optim.AdamW(groups, 1e-3, weight_decay=.05, fused=True)
+        plan = torch.optim.lr_scheduler.OneCycleLR(opt, rates, steps, pct_start=.1)
         share = sum(np.bincount(s['kind'][(s['sure'] > 0) & s['use']].ravel(), minlength=len(KINDS)) / len(p.s) for p in parts for s in p.s)
         share = share / share.sum()
         weight = torch.tensor(np.where(share > 0, np.clip(share, 1e-3, 1) ** (-.25 if 'even' in ideas else -.5), 0), dtype=torch.float32, device=GPU)
@@ -454,18 +536,20 @@ if torch:
                 b['f'] = b['f'].float() * (1 + .1 * torch.randn_like(b['f'][..., :1].float())) + .1 * torch.randn_like(b['f'].float())
             told, given = tell(b, r) if 'tell' in ideas else (None, None)
             with torch.autocast(GPU, P.HALF):
-                got = net(b, told)
+                if eye:
+                    b['f'] = eye.crops(b['rgb'], b['seen'])
+                got = quick(b, told)
             e = loss(got, b, weight, ideas, given)
             if free:
                 clean, changed = map(up, free)
                 with torch.no_grad(), torch.autocast(GPU, P.HALF):
-                    k, o, c, _ = mean(clean)
+                    k, o, c, _ = steady(clean)
                 top, kind = k.softmax(1).max(1)
                 clean['sure'] = ((top > SURE) & (clean['seen'].any(1))).float()
                 clean |= {'kind': kind, 'out': o, 'colour': (c ** 2.2).permute(0, 2, 3, 1), 'shown': torch.ones_like(kind, dtype=torch.bool)}
                 told, given = tell(clean, r) if 'tell' in ideas else (None, None)
                 with torch.autocast(GPU, P.HALF):
-                    got = net(changed, told)
+                    got = quick(changed, told)
                 e = e + min(1, (n - steps // 2) / (steps / 8)) * loss(got, clean, weight, set(ideas) - {'shift'}, given)
             opt.zero_grad(set_to_none=True)
             e.backward()
@@ -515,24 +599,29 @@ if torch:
             sys.exit(f'no idea called {", ".join(set(ideas) - set(IDEAS))}. There are {", ".join(IDEAS)}')
         return ideas, int(seed or 0), STEPS * (3 if 'long' in ideas else 1)
 
-    def run(store, out, jobs):
+    def run(store, out, jobs, together=()):
         real, made, blank = (names(store, q) for q in ('real', 'made', 'blank'))
-        walls = {s['name']: s for s in Walls(store, 'real', real).s + Walls(store, 'made', [n for n in made if n[:6] >= HELD]).s}
         out.mkdir(parents=True, exist_ok=True)
         for job in jobs:
             ideas, seed, steps = setting(job)
+            held = [n for n in made if n[:6] >= HELD]
+            walls = {s['name']: s for s in Walls(store, 'real', real, ideas=ideas).s + Walls(store, 'made', held, ideas=ideas).s}
             title, t, scores, found = job.replace(':', '-'), time.time(), ({}, {}), ({}, {})
-            for f, test, others, synth in folds(real, made):
-                parts = [Walls(store, 'made', synth), Walls(store, 'real', others, f)]
-                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, seed, steps)
+            for n, (f, test, others, synth) in enumerate([(('all',), real, [], [n for n in made if n not in held])] if 'made' in ideas else folds(real, made, together=together)):
+                parts = [Walls(store, 'made', synth, ideas=ideas)] + ([Walls(store, 'real', others, f, ideas=ideas)] if others else [])
+                eye = Eye(torch.load(store / 'basis.pt', map_location=GPU)) if 'tune' in ideas else None
+                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, seed, steps, eye)
                 took = time.time() - t
-                todo = test + [n for n in walls if n in made and (list(sorted({n[:3] for n in real})).index(f) == 0)]        # one net is enough for the made-up ones
+                todo = test + (held if n == 0 else [])         # one net is enough for the made-up ones
+                if eye:
+                    eye.net.half().eval()
+                    walls = {n: dict(s) | {0: (eye(s[0][1], s['seen'], eye.to).numpy(), s[0][1])} for n, s in walls.items()}
                 for q, m in enumerate((net, mean)):
                     for n in todo:
                         found[q][n] = answer(m, walls[n])
                         scores[q][n] = marks(found[q][n], walls[n])
-                torch.save({'ideas': ideas, 'net': {k: q.half() for k, q in net.state_dict().items()}, 'mean': {k: q.half() for k, q in mean.state_dict().items()}}, out / f'{title}-{f}.pt')
-                print(job, f, f'{took:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB, loss', [round(float(np.mean(curve[i:i + max(len(curve) // 6, 1)])), 2) for i in range(0, len(curve), max(len(curve) // 6, 1))], flush=True)
+                torch.save({'ideas': ideas, 'net': {k: q.half() for k, q in net.state_dict().items()}, 'mean': {k: q.half() for k, q in mean.state_dict().items()}}, out / f'{title}-{f[0]}.pt')
+                print(job, *f, f'{took:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB, loss', [round(float(np.mean(curve[i:i + max(len(curve) // 6, 1)])), 2) for i in range(0, len(curve), max(len(curve) // 6, 1))], flush=True)
             for q, end in enumerate(('', '-mean')):
                 np.savez_compressed(out / f'{title}{end}.npz', **{f'{n}/{k}': a for n, m in found[q].items() for k, a in m.items()})
                 (out / f'{title}{end}.json').write_text(json.dumps(scores[q]))
@@ -564,9 +653,11 @@ def main():
     for part in ('made', 'real', 'blank', 'occluders'):
         q.add_argument(f'--{part}')
     q.add_argument('--copies', type=int, nargs='+', default=[0, 1, 2, 3])
+    q.add_argument('--fine', action='store_true', help='only adds the features at twice the size, for the idea `fine`')
     q = sub.add_parser('run')
     q.add_argument('store', type=pathlib.Path)
     q.add_argument('out', type=pathlib.Path)
+    q.add_argument('--together', nargs='+', default=[], help='neighbours that show in one another\'s party walls, as E01,E02: left out of training together')
     q.add_argument('jobs', nargs='+', help='; '.join(f'{k}: {v}' for k, v in IDEAS.items()))
     q = sub.add_parser('final')
     q.add_argument('store', type=pathlib.Path)
@@ -579,15 +670,17 @@ def main():
     q.add_argument('out')
     q = sub.add_parser('table')
     q.add_argument('out')
+    q.add_argument('--fronts', nargs='+', help='only these real fronts')
     a = ap.parse_args()
     if a.what == 'table':
-        table(a.out)
+        table(a.out, a.fronts)
     elif not torch:
         sys.exit('this needs torch: run it on a machine with a GPU')
     elif a.what == 'features':
-        features(a.store, [(q, getattr(a, q)) for q in ('real', 'made', 'blank') if getattr(a, q)], a.occluders, a.copies)
+        parts = [(q, getattr(a, q)) for q in ('real', 'made', 'blank') if getattr(a, q)]
+        features_fine(a.store, parts) if a.fine else features(a.store, parts, a.occluders, a.copies)
     elif a.what == 'run':
-        run(a.store, a.out, a.jobs)
+        run(a.store, a.out, a.jobs, [g.split(',') for g in a.together])
     elif a.what == 'final':
         final(a.store, a.out, a.job)
     else:

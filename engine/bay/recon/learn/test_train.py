@@ -13,14 +13,16 @@ from sheets import KINDS, PX, wrong  # noqa: E402
 walls, made = ['E01-0', 'E01-1', 'W02-0', 'W03-0', 'W08-2'], ['002003-0', '002015-1', '002016-0', '002020-1']
 seen = []
 for f, test, others, synth in train.folds(walls, made):
-    assert {train.front(n) for n in test} == {f} and f not in {train.front(n) for n in others}
+    assert {train.front(n) for n in test} == set(f) and not set(f) & {train.front(n) for n in others}
     assert sorted(test + others) == walls and synth == made[:2]
     seen += test
 assert sorted(seen) == walls
+pair = list(train.folds(walls, made, together=[('W02', 'W03', 'W09')]))
+assert [q[0] for q in pair] == [('W02', 'W03'), ('E01',), ('W08',)] and pair[0][2] == ['E01-0', 'E01-1', 'W08-2']
 
 # the party walls of W02 show W03: closed when W03 is the test, open otherwise
-assert not train.usable('W02-1', 200, 'W03')[[0, 43, 156, 199]].any() and train.usable('W02-1', 200, 'W03')[44:156].all()
-assert train.usable('W02-1', 200, 'E01').all() and train.usable('W02-1', 200, None).all()
+assert not train.usable('W02-1', 200, ('W03',))[[0, 43, 156, 199]].any() and train.usable('W02-1', 200, ('W03',))[44:156].all()
+assert train.usable('W02-1', 200, ('E01',)).all() and train.usable('W02-1', 200, ()).all()
 
 # changed pictures keep their shape, differ, stay black where the view does not reach, and come out the same for one seed
 r, h, w = np.random.default_rng(0), 20, 30
@@ -30,6 +32,11 @@ thing = [('tree', np.full((50, 40, 4), 255, np.uint8))]
 a, b = (train.stir(rgb, on, np.random.default_rng(3), thing) for _ in range(2))
 assert a.shape == rgb.shape and a.dtype == np.uint8 and (a == b).all() and not a[:, :, :5 * PX].any()
 assert all(np.abs(a[v, :, 6 * PX:].astype(int) - rgb[v, :, 6 * PX:]).mean() > 3 for v in range(3))
+
+# the squarest views, in their old order
+ray = np.zeros((4, 5, 6, 3), np.float16)
+ray[..., 2] = np.array([.2, .9, .5, .8])[:, None, None]
+assert train.squarest({'ray': ray, 'seen': np.ones((4, 5, 6), bool)}, 2).tolist() == [1, 3]
 
 # the truth scores itself full marks, and a hole counts as known only where the truth is
 kind = np.full((40, 40), KINDS.index('wall'), np.uint8)
