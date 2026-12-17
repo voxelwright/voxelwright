@@ -364,11 +364,9 @@ def fill(answer, on):
 
 
 def board(answer, box, out, paint):
-    """One flat board of one colour."""
+    """One flat board of one colour. `display`, what a shop window has behind it, stays: shop_support.py props the front up by it."""
     t, l, b, r = box
     answer['kind'][t:b, l:r], answer['out'][t:b, l:r], answer['colour'][t:b, l:r] = SIGN, out, paint
-    if 'display' in answer:
-        answer['display'][t:b, l:r] = 0
 
 
 def face_at(wall, rect, face, out):
