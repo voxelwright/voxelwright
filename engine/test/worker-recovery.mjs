@@ -184,12 +184,13 @@ try {
     const told = readInto(Uint32Array.from(words), createToldScratch())
     check(told.ploughed.length === 1 && told.ploughed[0].length === 15 && JSON.stringify(answer.ploughed) === '[[7,2],[9,1]]', `cells cut through are counted by body (${JSON.stringify(answer.ploughed)})`)
     const t = answer.timing
-    check(t?.kind === 'tick' && t.ms >= 0 && t.queueWaitMs >= 0 && t.waitHereMs >= 0 && t.supportMs === 0 && !t.silent, `a step says its time (${JSON.stringify(t)})`)
+    check(t?.kind === 'tick' && t.ms >= 0 && t.queueWaitMs >= 0 && t.readyMs >= 0 && t.waitHereMs >= 0 && t.bayJumpCells === undefined && t.supportMs === 0 && !t.silent, `a step says its time (${JSON.stringify(t)})`)
     m.on({ data: { edit: new Int32Array([1, 0, 0, 0]), after: -1, age: 6 } })
     m.on({ data: { tick: 0.016, age: 7 } })
     await until(() => m.answers().some((a) => a.age === 7))
     const next = m.answers().find((a) => a.age === 7)?.timing
     check(next?.silent?.kind === 'orders' && next.silent.ms >= 35 && next.queueWaitMs >= 35, `a slow ask that answers nothing is told with the next, which waited behind it (${JSON.stringify(next)})`)
+    check(JSON.stringify(next?.silent?.keys) === '["edit"]' && next.silent.readyMs < 20 && next.silent.waitHereMs < 20 && next.silent.supportMs === 0 && next.silent.bayJumpCells === undefined, 'and says what it asked for, and that it waited for neither the core nor tiles')
   }
 
   // ── 4. A birth that fails ──

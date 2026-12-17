@@ -322,13 +322,16 @@ test('the slowest mover answers are told with where their time went', () => {
     answer(3000, { queueWaitMs: 300, waitedMs: 310 }),
     answer(3500, { waitedMs: 250 }),
     answer(4000, { silent: { kind: 'orders', ms: 400 } }),
+    answer(4500, { silent: { kind: 'orders', ms: 534.52, readyMs: 0.01, waitHereMs: 533.04, supportMs: 0, bayJumpCells: 7750, keys: ['drive'] } }),
+    answer(5000, { silent: { kind: 'orders', ms: 130, readyMs: 0, waitHereMs: 0, supportMs: 120, keys: ['structuralBrickCheck'] } }),
   ]
   const result = run({ ...trace(), slowAnswers })
   const rate = of(result, 'sim-rate')
-  assert.equal(rate.slowAnswers, 6)
-  assert.deepEqual(rate.slowest.map((s) => [s.most, s.at]), [['await here', 2000], ['orders (no answer)', 4000], ['queued', 3000], ['elsewhere', 3500], ['blast', 1500], ['support', 2500]])
+  assert.equal(rate.slowAnswers, 8)
+  assert.deepEqual(rate.slowest.map((s) => [s.most, s.at]), [['await here', 2000], ['orders (no answer): await here', 4500], ['orders (no answer)', 4000], ['queued', 3000], ['elsewhere', 3500], ['blast', 1500], ['support', 2500], ['orders (no answer): support', 5000]])
+  assert.deepEqual(rate.slowest[1].silent, { kind: 'orders', ms: 534.5, readyMs: 0, waitHereMs: 533, bayJumpCells: 7750, supportMs: 0, keys: ['drive'] })
   assert.equal(rate.status, 'pass')
-  assert.match(markdown(result), /## Slowest mover answers \(6 slow\)[\s\S]*await here/)
+  assert.match(markdown(result), /## Slowest mover answers \(8 slow\)[\s\S]*await here/)
 })
 
 test('a mover that stops answering fails, though no answered tick says so', () => {
@@ -497,7 +500,7 @@ test('the probe hears the mover: slow answers with how long the step was out, an
   assert.equal(heard.length, 1, 'a worker is listened to once')
   motionWatchMover(second)
   assert.equal(heard.length, 2, 'and the one hired after it')
-  const quick = { kind: 'tick', ms: 4, queueWaitMs: 0, waitHereMs: 0, supportMs: 0 }
+  const quick = { kind: 'tick', ms: 4, queueWaitMs: 0, readyMs: 0, waitHereMs: 0, supportMs: 0 }
   const car = { id: 7, drawn: [0, 0, 0], solver: [0, 0, 0], front: [1, 0, 0], solverFront: [1, 0, 0], kmh: 0, touches: 0, shownSpeed: 0, shownMph: false }
   const frame = (now, at) => motionFrame({ now, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, bodies: 1, eye: [0, 0, 0], yaw: 0, pitch: 0, tanHalf: 0.7, keys: 0, taaReset: false, cutBits: 0, indoors: false, car: at, struck: null })
   const sent = performance.now() - 500
@@ -505,7 +508,8 @@ test('the probe hears the mover: slow answers with how long the step was out, an
   motionSim(sent, 1 / 60, false, false, true, 12_345)
   heard[1]({ data: { timing: quick, ploughed: [[7, 3], [8, 40]] } })
   heard[1]({ data: { timing: { ...quick, kind: 'blast', ms: 90 } } })
-  heard[1]({ data: { step: true, timing: quick, ploughed: [[7, 2]] } })
+  const silent = { kind: 'orders', ms: 534, readyMs: 0, waitHereMs: 533, supportMs: 0, bayJumpCells: 7750, keys: ['edit'] }
+  heard[1]({ data: { step: true, timing: { ...quick, silent }, ploughed: [[7, 2]] } })
   heard[1]({ data: { wasmOnly: 1 } })
   frame(sent + 500, car)
   frame(sent + 516, car)
@@ -514,6 +518,7 @@ test('the probe hears the mover: slow answers with how long the step was out, an
   assert.deepEqual(dump.slowAnswers.map((a) => a.kind), ['blast', 'tick'])
   assert.equal(dump.slowAnswers[0].waitedMs, undefined)
   assert.ok(dump.slowAnswers[1].waitedMs >= 500)
+  assert.deepEqual(dump.slowAnswers[1].silent, silent, 'a slow ask that answered nothing keeps what it waited for')
   motionReset()
   assert.equal(motionDump().slowAnswers.length, 0)
   // An answer about the world before it was put back is not heard, as the bridge does not hear it.
