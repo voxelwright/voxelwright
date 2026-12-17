@@ -18,6 +18,7 @@ import shapes
 from sheets import KINDS, PX, oklab
 
 LIGHT = .75
+CHROMA = 1.3            # haze and flare in a photograph pull every paint towards grey; on 30 walls this one factor brought 63 of 135 hues to 73 at .002 of error
 Y = np.array([.2126, .7152, .0722])
 
 STEP = 2                # pixels between samples
@@ -41,8 +42,9 @@ def middles(x, of, n):
     return got, size
 
 
-def look(sheet, views, owner, out):
-    """{view: (log colour of each shape, weight)}. `owner`: the shape of each cell, `out`: its depth in cells."""
+def look(sheet, views, owner, out, hide=None):
+    """{view: (log colour of each shape, weight)}. `owner`: the shape of each cell, `out`: its depth in cells. `hide`: per view, the pixels
+    a tree, person, car, pole or wire covers (`masks.py` makes it with the repository's own UperNet masks): they say nothing about the wall."""
     h, w = owner.shape
     n = int(owner.max()) + 1
     rows, cols = np.arange(STEP // 2, h * PX, STEP), np.arange(STEP // 2, w * PX, STEP)
@@ -63,7 +65,7 @@ def look(sheet, views, owner, out):
         u, t = x - deep * ray[:, 0] / front, y + deep * ray[:, 1] / front
         ok = np.isfinite(u) & (u >= 0) & (u < w * PX) & (t >= 0) & (t < h * PX)
         u, t, o = u[ok].astype(int), t[ok].astype(int), of[ok]
-        good = sheet['seen'][v][t, u]
+        good = sheet['seen'][v][t, u] & (True if hide is None else ~hide[v][t, u])
         u, t, o, f = u[good], t[good], o[good], front[ok][good]
         if not len(o):
             continue
@@ -128,7 +130,7 @@ def halfway(solved, answers, nets, gain):
     return (gain + anchor(solved, [({**s, 'colour': net['colour'], 'sure': np.ones(owner.shape)}, owner) for (s, owner), net in zip(answers, nets)])) / 2
 
 
-def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same']):
+def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same'], chroma=CHROMA):
     """An answer made of shapes with the colours that were measured. `net`: the net's own answer for the wall, if it may be asked how
     light things are. A shape no view shows takes the commonest measured colour of its kind, else keeps the one it had."""
     n = len(solved)
@@ -147,4 +149,5 @@ def repaint(s, owner, solved, gain, net=None, same=shapes.COST['same']):
     for g in np.unique(group):
         mine = group == g
         lab[mine] = middle(lab[mine], np.repeat(size[mine][:, None], 3, 1).astype(float))
+    lab[~blind, 1:] *= chroma          # a shape no view shows took the commonest colour of its kind: that is already as measured
     return {'kind': s['kind'], 'out': s['out'], 'colour': shapes.linear(lab)[owner].astype(np.float16)}
