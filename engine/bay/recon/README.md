@@ -54,6 +54,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_check_drawn.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_patchwork.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_displays.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_metal.py
@@ -181,6 +182,16 @@ Error is the mean distance in the OKLab a,b plane over all scored shapes.
 The largest rise in mean error on any front was .004 against the previous street build and .018 against the
 earlier experiment. The pale trim fell to .005 chroma. The largest single error is still .239, a small turquoise
 trim shape painted pink.
+
+`learn/check_patchwork.py BEFORE.npz AFTER.npz` compares pairs of labelled shapes of one kind on one front, each front counting once.
+Give one array a front, its walls' `samples(label, answer)` stacked. With the paints above, 40.1% of pairs labelled within .01 in a,b are
+stored over .02 apart, and 29.3% of pairs labelled over .06 apart within .02. It passes when the first falls by a quarter and the second
+rises by at most two points.
+
+Joining only what the photographs cannot tell apart was tried on December 17, 2026 and is not in the code. The views of one shape agree far better
+than two shapes of one paint do (.005 against .014), so their spread is not the error. Repeated parts of a wall gave a truer one without
+labels, falling with views and size. Joining within one such error, and lifting a colour only as surely as it was read, kept 79 hues with 383 false tints
+and 33.6% split, short of the 350 and 30% set beforehand. Beside the photographs it differed little from the stored paints.
 
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round. These scores only choose between readers. What counts as progress is the street in the game.
 
@@ -705,7 +716,8 @@ in lightness.
 Near the eye a front is drawn in its exact paints, not in tints. `block.py` gives a solid `paints`, pairs of a tint and a paint (the
 square root of each linear channel in ten bits), with a tint of its own for every paint of the front. `pack.mjs` hands them
 to the baker, which adds which columns and heights are the front's. The game swaps tint for paint on brick, plaster, wood
-and metal up to 1.6 m cells. World light, rubble and farther cells use the tint, which is why it is still chosen with care. `?paints=0`
+and metal up to 1.6 m cells. World light, rubble and farther cells use the tint, which is why it is still chosen with care. A fire escape has one paint for all its bars, so it
+competes for a tint by their length: counted once, grey iron was given green or teal. `?paints=0`
 draws the tints. The 24 fronts take .67 MB in `landmarks.bin` and 2.3 MB on the GPU.
 
 This holds in both looks. Until December 17, 2026 `bay_wall_field` gave the paints to Style C alone, so every `--neutral` picture,

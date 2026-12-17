@@ -52,6 +52,18 @@ class Answers(unittest.TestCase):
         paint = (np.stack([code >> s & 1023 for s in (0, 10, 20)], -1) / 1023) ** 2
         self.assertLess(np.linalg.norm(ac.oklab(paint) - ac.oklab(colour[opaque].astype(float)), axis=1).max(), .003)
 
+    def test_escape_competes_for_a_fallback_tint_by_its_length(self):
+        # Two near greys want the same tint. The bars cover about 500 cells,
+        # five times the painted frame, even though they name their paint once.
+        iron = np.full(3, .86 ** 3)
+        bars = np.array([[x, 0, 1, x, 5, 1, 0, 0] for x in range(10)], float)
+        sheet = dict(kind=np.full((10, 10), ac.K['frame']), colour=np.full((10, 10, 3), .84 ** 3),
+                     bars=bars, iron=iron)
+        own = ac.Own([sheet])
+        tint = ac.packed('metalwork', iron, own) >> 8
+        self.assertEqual(dict(own.table)[tint], ac.code(iron))
+        self.assertLess(np.linalg.norm(ac.DRAWN[12][tint] - ac.oklab(iron)), .02)
+
     def test_slate_is_not_a_strong_blue(self):
         colour = labels.linear('#4d5772').astype(np.float16)
         want, got = ac.oklab(colour.astype(float)), ac.DRAWN[9][ac.packed('wall', colour) >> 8]
