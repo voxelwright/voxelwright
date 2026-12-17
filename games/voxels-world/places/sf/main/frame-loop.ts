@@ -60,9 +60,21 @@ import { createFrameScratch, EMPTY_STREET_MESH_CARS } from './frame-scratch.ts'
 import { createGpuTimes } from './frame-gpu-times.ts'
 import { createStreamHint } from './frame-stream-hint.ts'
 import { governorBudgetMs, worldTakeBudgetMs } from './frame-budget.ts'
+import type { PacingFeature } from '../../../../../engine/page/features/pacing.ts'
 import type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
 
 export type { BurstResult, FrameLoopController, FrameLoopDeps, FrameTimestampClock, SeenTimestamps } from './frame-loop-contract.ts'
+
+/**
+ * Whether this refresh is due, with the GPU queue's answer taken into account (#1658). A refresh that is due but
+ * refused (`blocked`) takes no slot: the pacer forgets its schedule, so the very next refresh is due again and the
+ * frame drawn then starts a whole interval. It is still due here, since input and physics advance on it.
+ */
+export function duePacedRefresh(pacing: Pick<PacingFeature, 'due' | 'retry'>, now: number, blocked: boolean): boolean {
+  if (!pacing.due(now)) return false
+  if (blocked) pacing.retry()
+  return true
+}
 
 /** Input and physics advance on every due tick. A skipped draw leaves the presentation clock
  * alone so the next draw, governor sample and stall report include the skipped refreshes. */
@@ -493,8 +505,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       setResting(nowResting)
       if (nowResting && now - frameClock.last < REST_MS - 2) return false
       // Quality mode's lock (features/pacing.ts): a refresh between two locked frames is let go by, as the rest above is.
-      if (!pacing.due(now)) return false
       const blocked = !bursting && gpuFence.blocked()
+      if (!duePacedRefresh(pacing, now, blocked)) return false
       if (!blocked) {
         paceProbe.frameStart(now)
         streamProbe.frameStart(now, world.stats)
@@ -613,6 +625,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         f.eyeVelocity[0] = ev[0]; f.eyeVelocity[1] = ev[1]
         if (tel) { drivingNow.kmh = tel.kmh; drivingNow.slip = tel.slip; drivingNow.drifting = tel.drifting; f.driving = drivingNow } else f.driving = null
         f.rain = march.rain; f.dark = march.lights; f.indoors = indoors
+        // A frame the GPU refused ran no `pacing.advance`: the last drawn frame's fixed steps must not run again (#1658).
+        // The next drawn frame's gap carries the skipped time.
+        if (!draw) f.steps = 0
         // The darkroom podium stage holds the page's features (the delivery shift, racing) still, as it did before the registry (#584).
         if (!podiumActive && !menuPaused) features.tick()
       }

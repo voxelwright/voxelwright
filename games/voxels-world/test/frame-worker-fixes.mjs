@@ -2964,6 +2964,35 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
       await Promise.resolve()
       assert.equal(f.queue.gpuIntervalMs, null)
     }
+    // ?gpuCap=3 holds the third frame in flight back, on a phone or a desk, and lets it go as one retires (#1658).
+    for (const phone of [false, true]) {
+      for (const job of jobs.splice(0)) job.resolve()
+      const three = make(phone, 'gpuCap=3')
+      three.noteSubmitted(); three.noteSubmitted()
+      assert.equal(three.blocked(), false, 'two in flight under a cap of three')
+      three.noteSubmitted()
+      assert.equal(three.blocked(), true)
+      jobs.shift().resolve()
+      await Promise.resolve()
+      assert.equal(three.blocked(), false)
+    }
+    // One frame in flight and four seconds of silence (#1658's report: 4,004 ms): the stale fence is dropped, and the
+    // queue's wait and interval start afresh.
+    for (const job of jobs.splice(0)) job.resolve()
+    const silent = make(true)
+    silent.noteSubmitted()
+    now += 4004
+    assert.equal(silent.blocked(), false)
+    assert.equal(silent.inFlight, 0)
+    assert.equal(silent.queue.gpuIntervalMs, null)
+    silent.noteSubmitted()
+    now += 12
+    jobs.pop().resolve()
+    await Promise.resolve()
+    assert.equal(silent.waitMs, 12)
+    for (const job of jobs.splice(0)) job.resolve()
+    await Promise.resolve()
+
     const desktop = make(false)
     for (let i = 0; i < 5; i++) { now += 10; desktop.noteSubmitted() }
     jobs.shift().resolve()
@@ -3024,6 +3053,77 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
     await Promise.resolve()
     assert.equal(f.inFlight, 0)
   } finally { performance.now = saved }
+})
+
+await check('a refresh the GPU queue refuses takes no pacing slot, and is retried on the next one (#1658)', async () => {
+  const { duePacedRefresh } = await import('../places/sf/main/frame-loop.ts')
+  const perf = await import('../../../engine/page/perf-mode.ts')
+  const saved = performance.now
+  let now = 0
+  performance.now = () => now
+  const V = 1000 / 60
+  /**
+   * The page's own pacer and fence against a serial GPU: a frame takes `gpuMs` after the one before it, and the page
+   * hears of it `lateMs` after that. `retry` false is the loop before the fix, where a refused frame kept its slot.
+   * Returns the gaps between drawn frames after the first second, ms.
+   */
+  const play = async ({ fps, gpuMs, lateMs, retry, cap = '2' }) => {
+    const jobs = []
+    const device = { queue: { onSubmittedWorkDone() {
+      const job = Promise.withResolvers()
+      jobs.push(job)
+      return job.promise
+    } } }
+    const fence = createGpuQueueFence(new URLSearchParams(`gpuCap=${cap}`), new Set(), () => false, device, false)
+    const pacer = perf.createFramePacer(fps, perf.LOCK_ROUNDING.quality)
+    const pacing = { due: (at) => pacer.due(at), retry: () => { if (retry) pacer.reset() } }
+    const gaps = []
+    let gpuFree = 0, drawn = -1
+    now = 0
+    for (let refresh = 0; refresh < 600; refresh++) {
+      const at = refresh * V
+      while (jobs.length && jobs[0].hears <= at) {
+        const job = jobs.shift()
+        now = job.hears
+        job.resolve()
+        await Promise.resolve()
+      }
+      now = at
+      const blocked = fence.blocked()
+      if (!duePacedRefresh(pacing, at, blocked) || blocked) continue
+      if (drawn >= 0 && at > 1000) gaps.push(at - drawn)
+      drawn = at
+      fence.noteSubmitted()
+      gpuFree = Math.max(gpuFree, at) + gpuMs
+      jobs.at(-1).hears = gpuFree + lateMs
+    }
+    return gaps
+  }
+  const mean = (a) => a.reduce((n, v) => n + v, 0) / a.length
+  try {
+    // 30 a second, the GPU at 35 ms a frame, the page told 15 ms late.
+    const was = await play({ fps: 30, gpuMs: 35, lateMs: 15, retry: false })
+    const fixed = await play({ fps: 30, gpuMs: 35, lateMs: 15, retry: true })
+    assert.ok(Math.max(...was) > 4 * V - 0.1, `before: a refused frame cost a whole pacing interval more (${Math.max(...was).toFixed(1)} ms)`)
+    assert.ok(Math.max(...fixed) < 3 * V + 0.1, `after: no gap over three refreshes (${Math.max(...fixed).toFixed(1)} ms)`)
+    assert.ok(mean(fixed) < mean(was), `after: ${mean(fixed).toFixed(1)} ms a frame, before ${mean(was).toFixed(1)}`)
+    // No short catch-up frame: after a late one the next is still a whole interval away.
+    assert.ok(Math.min(...fixed) > 2 * V - 0.1, `no gap under the lock (${Math.min(...fixed).toFixed(1)} ms)`)
+    // 60 a second, the GPU at 15 ms: the cap never refuses, and nothing changes.
+    for (const retry of [false, true]) {
+      const gaps = await play({ fps: 60, gpuMs: 15, lateMs: 15, retry })
+      assert.ok(Math.max(...gaps) < V + 0.1, `60 a second, retry ${retry}: ${Math.max(...gaps).toFixed(1)} ms`)
+    }
+    // A cap of three never refuses the 30 a second case: the GPU's own 35 ms is then the whole gap.
+    const three = await play({ fps: 30, gpuMs: 35, lateMs: 15, retry: true, cap: '3' })
+    assert.ok(mean(three) <= mean(fixed) + 0.1, `cap 3: ${mean(three).toFixed(1)} ms, cap 2: ${mean(fixed).toFixed(1)}`)
+  } finally { performance.now = saved }
+})
+
+await check('a refused frame runs no fixed steps of the frame before it (#1658)', () => {
+  const src = readMain('main/frame-loop.ts')
+  const clear = src.indexOf('if (!draw) f.steps = 0'), tick = src.indexOf('features.tick()')
+  assert.ok(clear > 0 && clear < tick, 'frame-loop.ts clears the fixed steps of an undrawn frame before the features tick')
 })
 
 // ── D28: SF boot.ts enables askOnAnswer on all tiers (#1617) ────────────────────────────────────

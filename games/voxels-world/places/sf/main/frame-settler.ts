@@ -207,8 +207,9 @@ export function createGpuQueueFence(
   device: GPUDevice,
   phone: boolean,
 ): GpuQueueFence {
+  // `?gpuCap=2` or `3` caps the frames in flight anywhere, `0` lifts a phone's cap of 2 (3 is for benchmarking).
   const cap = query.get('gpuCap')
-  const maxInFlight = (cap === '2' || (phone && cap !== '0')) ? 2 : 0
+  const maxInFlight = cap === '3' ? 3 : (cap === '2' || (phone && cap !== '0')) ? 2 : 0
   let submitted = 0, completed = 0
   // Bound the history even with the cap off and the device silent. Report the oldest
   // known outstanding submission, never a wait starting at an already retired frame.
