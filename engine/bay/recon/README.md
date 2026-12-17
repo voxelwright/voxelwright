@@ -208,6 +208,25 @@ The skyline start interpolates corrections from 25 photographs, splitting at jum
 
 `$D/cameras.json` holds world centres in metres and world-to-camera rotations. For panoramas, `sigma_cm` estimates local scatter from the 68th percentile of nearby training wall distances. A value of 100 flags little or no survey support, where fewer than ten nearby wall points were available. The perspective step matches each image to the fixed panoramas and fits its pose, focal length and two radial coefficients. In `$D/cameras_heldout.json`, `K` uses original pixels and `distortion` follows OpenCV order `[k1,k2,0,0,0]`. Here `sigma_cm` converts median inlier reprojection scatter to scene units using feature depths. Neither estimate bounds absolute position error.
 
+### Additional perspective views
+
+Use the same area, original drive and feature cache as above. Start from an explicit list of perspective IDs in `images.json`, with all reservations removed before fetching originals to `$D/orig_more/<id>.jpg`. The commands check IDs against both the reserved list and the shot groups in `reserved.json`. They leave the judging cameras and the panoramic solution alone.
+
+```sh
+export VW_RECON="$D"
+# Pass approved IDs as positional arguments. Use the evidence Python with detect.py's cached weights.
+HF_HUB_OFFLINE=1 "$EVIDENCE_PYTHON" engine/bay/recon/more_masks.py cpu "$@"
+"$P" engine/bay/recon/more_views.py "$D/start.json" 2 "$@"
+"$P" engine/bay/recon/more_settle.py "$D/start.json" "$D/settled"
+"$P" engine/bay/recon/test_more_views.py
+```
+
+The native-size `masks_more/<id>.png` uses 255 to exclude a pixel and 0 to keep it. UperNet runs at two exposures and a line detector looks for wires across sky. Check thin poles, wires and street shelters by eye. Registration uses earlier non-reserved solutions where available and otherwise triangulates matches in the fixed drive. Any compatible starting file can go through the final step. For the opposite lane, try `--by-angle` to choose references separately for each patch, or `--dense` to increase sampling and require agreement from three panoramas. Use a separate output folder for each run.
+
+The final step matches tangent patches on the learning half of the lidar, then adjusts pose, focal length and two radial coefficients. One third of metre boxes stay out of the adjustment. In `poses.json`, `raw_cm`, `sigma_cm` and `p90_cm` are the median before, median after and 90th percentile after on those boxes, measured as pixel displacement times range divided by focal length. `sensitivity_cm` estimates how far the centre could move under small image and lens errors. Reject a weak solve even when its wall error looks good. Cross-check depth locally before fusing.
+
+The private `cameras_more.json` combines accepted records in the perspective format above. Use only the listed IDs after checking reservations again. Before checking pixel bounds, require positive camera depth and squared undistorted radius below `max_r2` when present. It is the first positive zero of the radial derivative in squared-radius coordinates. Beyond it, a ray from outside the view can land inside the image.
+
 ### What the camera check covers
 
 The fit reserves whole tracks and excludes training features within eight pixels of their observations. The check uses the published geometry with trajectory jumps repaired to discard gross mismatches and low parallax. It triangulates the first and last rays of each retained track and measures both projections at 7680 × 3840. For wall distances it uses all rays and the same local plane in each comparison. Before the last adjustment, a track must land above street level and within 75 cm of a return on a nearly vertical patch. The 12 nearest returns must span the patch with less than 4 cm thickness by standard deviation. This tests distance perpendicular to walls. A shift along a flat wall can still move a window or corner.
