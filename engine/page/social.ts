@@ -11,7 +11,7 @@
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
-import { hudZoom } from './hud-shell.ts'
+import { HUD_SCALE_EVENT, hudZoom } from './hud-shell.ts'
 import type { Person } from './people.ts'
 
 /** Maximum interaction distance in world cells (10 cm per cell => 60 cells = 6.0 m). */
@@ -860,6 +860,41 @@ function ensureStyle(doc: Document): void {
   doc.head.append(style)
 }
 
+// The bars along the foot of the picture (the tools, then the ask bar over them).
+const BAR_SELECTORS = ['#tools', '#ask']
+const BLOCKER_SELECTORS = [
+  '#aim',
+  '#minimap',
+  '#where',
+  '#ask-row',
+  '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)',
+  '#realm .held',
+  '[data-panel="summon"] button',
+  '[data-panel="phone-trigger"]',
+  '[data-panel="radio-trigger"]',
+  '#realm .time-stop-pill',
+  '#notices p',
+  '[data-panel="phone-toast"].show .ph-island',
+]
+/** Every element the lists above could come to match, whatever state it is in: what a page change is judged against. */
+const PAGE_CANDIDATES = [...BAR_SELECTORS, ...BLOCKER_SELECTORS.map((s) => s.replace('.show ', ' '))].join(', ')
+/** How long measured boxes are kept when nothing says they moved (a move no mutation or resize tells of). */
+export const SOCIAL_LAYOUT_MAX_AGE_MS = 500
+
+/** The page's boxes as last measured, CSS px on screen. `prompt` is where the pill stands with no shift. */
+interface Measured {
+  prompt: HudBox
+  bars: HudBox[]
+  blockers: HudBox[]
+  aimTop: number
+  zoom: number
+}
+
+const boxOf = (b: DOMRect): HudBox => ({ left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+const setHidden = (el: HTMLElement, hidden: boolean): boolean => (el.hidden === hidden ? false : ((el.hidden = hidden), true))
+const setText = (el: HTMLElement, text: string): boolean => (el.textContent === text ? false : ((el.textContent = text), true))
+const setData = (el: HTMLElement, name: string, value: string): boolean => (el.dataset[name] === value ? false : ((el.dataset[name] = value), true))
+
 function rectsMeet(a: HudBox, b: HudBox, pad = 6): boolean {
   return a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad
 }
@@ -1054,53 +1089,181 @@ export function createSocial(opts: SocialOptions): SocialController {
     return until !== undefined && nowSec <= until
   }
 
-  const applyAvoidance = (): void => {
-    if (!promptEl || promptEl.hidden) return
-    promptEl.style.visibility = ''
-    promptEl.style.setProperty('--soc-dx', '0px')
-    promptEl.style.setProperty('--soc-dy', '0px')
-    const r = promptEl.getBoundingClientRect?.()
-    if (!r || r.width <= 0 || r.height <= 0) return
-    const box: HudBox = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
-    // The bars along the foot of the picture (the tools, then the ask bar over them) are not covered: the prompt stands above them.
-    let lift = 0
-    for (const bar of [doc?.querySelector?.('#tools'), doc?.querySelector?.('#ask')]) {
-      const b = (bar as HTMLElement | null | undefined)?.getBoundingClientRect?.()
-      if (!b || b.width <= 0 || b.height <= 0 || b.left >= box.right || b.right <= box.left || b.top >= box.bottom - lift) continue
-      lift = box.bottom - b.top + 8
-    }
-    if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift / hudZoom(promptEl)}px`) }
-    const bodyBoxes: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
-    const blockers: HudBox[] = [...bodyBoxes]
-    const blockerSelectors = [
-      '#aim',
-      '#minimap',
-      '#where',
-      '#ask-row',
-      '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)',
-      '#realm .held',
-      '[data-panel="summon"] button',
-      '[data-panel="phone-trigger"]',
-      '[data-panel="radio-trigger"]',
-      '#realm .time-stop-pill',
-      '#notices p',
-      '[data-panel="phone-toast"].show .ph-island',
-    ]
-    for (const sel of blockerSelectors) {
-      const found: Element[] = typeof doc?.querySelectorAll === 'function'
-        ? [...doc.querySelectorAll(sel)]
-        : (doc?.querySelector?.(sel) ? [doc.querySelector(sel)!] : [])
-      for (const node of found) {
-        const el = node as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
-        if (!el || el.hidden || el.closest?.('[hidden]')) continue
-        if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
-        const b = el.getBoundingClientRect?.()
-        if (b && b.width > 1 && b.height > 1) blockers.push({ left: b.left, top: b.top, right: b.right, bottom: b.bottom })
+  // ── Where the page's pieces stand (#1880) ──
+  // Measured when something says they may have moved, not every frame: a frame that only places the pill reads no
+  // layout. Without the observers (a stand-in page) they are measured every time.
+  let measured: Measured | null = null
+  let measuredAt = 0
+  let layoutStale = true
+  let watching = false
+  /** The shift the pill wears, in its own CSS px. */
+  let shiftX = 0, shiftY = 0
+  let candidates: Element[] = []
+  /** The pieces themselves, asked for again only when the page changes: an old measure re-reads their boxes alone. */
+  let pieces: { bars: Element[]; blockers: Element[]; aim: Element | null } | null = null
+  const stale = () => { layoutStale = true; pieces = null }
+
+  const holds = (el: Element): boolean => {
+    if (promptEl && el.contains(promptEl)) return true
+    for (let i = 0; i < candidates.length; i++) if (el.contains(candidates[i]!)) return true
+    return false
+  }
+  const brings = (node: Node): boolean => {
+    const el = node as Element
+    if (typeof el.matches !== 'function') return false
+    return el.matches(PAGE_CANDIDATES) || el.querySelector(PAGE_CANDIDATES) !== null || holds(el)
+  }
+  const anyElement = (nodes: ArrayLike<Node>): boolean => {
+    for (let i = 0; i < nodes.length; i++) if ((nodes[i] as Node).nodeType === 1) return true
+    return false
+  }
+  // (Looked at while the pieces are kept, however stale their boxes are: a resize says nothing of a new piece.)
+  const judge = (records: readonly MutationRecord[]): void => {
+    for (let i = 0; i < records.length && pieces; i++) {
+      const r = records[i]!
+      const t = r.target as Element
+      // (The pill's and its neighbours' own writes: renderDom says those itself.)
+      if (promptEl?.contains(t) || statusEl?.contains(t) || barkEl?.contains(t)) continue
+      if (r.type === 'attributes') {
+        if (r.oldValue === t.getAttribute(r.attributeName!)) continue
+        if (t.matches(PAGE_CANDIDATES) || holds(t)) stale()
+      } else if (anyElement(r.addedNodes) || anyElement(r.removedNodes)) {
+        // (Text swapped under a piece changes its size, which the resize observer sees.)
+        if (holds(t) || Array.from(r.addedNodes).some(brings) || Array.from(r.removedNodes).some(brings)) stale()
       }
     }
-    if (!blockers.length) return
+  }
+  const mutations = typeof MutationObserver === 'function' && doc?.documentElement ? new MutationObserver(judge) : null
+  const resizes = typeof ResizeObserver === 'function' && mutations ? new ResizeObserver(() => remeasure()) : null
+  const sized = new Set<Element>()
+  /** (Only what is new is observed: each `observe` is answered once, so observing again would measure every frame.) */
+  const watchSizes = (els: readonly Element[]) => {
+    if (!resizes) return
+    for (const el of sized) if (!els.includes(el)) { resizes.unobserve(el); sized.delete(el) }
+    for (const el of els) if (!sized.has(el)) { sized.add(el); resizes.observe(el) }
+  }
+  const remeasure = () => { layoutStale = true }
+  /** A scroll, a transition or an animation counts where it can move a piece; the pieces stay the same ones. */
+  const moved = (e: Event) => {
+    const t = e.target as Element
+    if (typeof t.matches !== 'function' || t.matches(PAGE_CANDIDATES) || holds(t)) remeasure()
+  }
+  /**
+   * Whether something that ends is moving a piece now, a transition or an animation, begun before the pill came up or
+   * after: while one is, the boxes are read every frame. Asked only as they are read.
+   */
+  const gliding = (): boolean => (doc?.getAnimations?.() ?? []).some((a) => {
+    const effect = a.effect as KeyframeEffect | null
+    const t = effect?.target
+    return a.playState === 'running' && !!t && effect.getTiming().iterations !== Infinity && (t.matches(PAGE_CANDIDATES) || holds(t))
+  })
+  const view = doc?.defaultView ?? (typeof window === 'undefined' ? null : window)
+  const PAGE_EVENTS = ['scroll', 'transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'fullscreenchange'] as const
+  const VIEW_EVENTS = ['resize', 'orientationchange', HUD_SCALE_EVENT] as const
+  /** The observers run only while the pill is up: a page with no one to speak to pays nothing for them. */
+  const watch = (on: boolean): void => {
+    if (!mutations || !doc || on === watching) return
+    watching = on
+    stale()
+    if (on) {
+      mutations.observe(doc.documentElement, { subtree: true, childList: true, attributes: true, attributeOldValue: true })
+      for (const e of PAGE_EVENTS) doc.addEventListener?.(e, moved, { capture: true, passive: true })
+      for (const e of VIEW_EVENTS) view?.addEventListener?.(e, stale, { passive: true })
+    } else {
+      mutations.disconnect()
+      resizes?.disconnect()
+      sized.clear()
+      candidates = []
+      pieces = null
+      for (const e of PAGE_EVENTS) doc.removeEventListener?.(e, moved, true)
+      for (const e of VIEW_EVENTS) view?.removeEventListener?.(e, stale)
+    }
+  }
+
+  const each = (sel: string): Element[] => (typeof doc?.querySelectorAll === 'function'
+    ? [...doc.querySelectorAll(sel)]
+    : (doc?.querySelector?.(sel) ? [doc.querySelector(sel)!] : []))
+
+  const findPieces = () => {
+    const bars: Element[] = []
+    for (const sel of BAR_SELECTORS) {
+      const el = doc?.querySelector?.(sel)
+      if (el) bars.push(el)
+    }
+    const blockers: Element[] = []
+    for (const sel of BLOCKER_SELECTORS) blockers.push(...each(sel))
+    if (watching) {
+      candidates = each(PAGE_CANDIDATES)
+      watchSizes([promptEl!, ...candidates])
+    }
+    return { bars, blockers, aim: doc?.querySelector?.('#aim') ?? null }
+  }
+
+  /** Reads only: every box in one pass, before anything is written. */
+  const measure = (): Measured | null => {
+    const r = promptEl!.getBoundingClientRect?.()
+    if (!r || r.width <= 0 || r.height <= 0) return null
+    const zoom = hudZoom(promptEl!)
+    // (As it would stand with no shift: the shift is a translate, so it comes straight off the box.)
+    const x = shiftX * zoom, y = shiftY * zoom
+    const prompt: HudBox = { left: r.left - x, top: r.top - y, right: r.right - x, bottom: r.bottom - y }
+    // (With no observers to say the page changed, the pieces are asked for every time.)
+    const found = (watching && pieces) || (pieces = findPieces())
+    const bars: HudBox[] = []
+    for (const node of found.bars) {
+      const b = (node as HTMLElement).getBoundingClientRect?.()
+      if (b && b.width > 0 && b.height > 0) bars.push(boxOf(b))
+    }
+    const blockers: HudBox[] = []
+    for (const node of found.blockers) {
+      const el = node as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean; opacityProperty?: boolean }) => boolean }
+      if (!el || el.hidden || el.closest?.('[hidden]')) continue
+      if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
+      const b = el.getBoundingClientRect?.()
+      if (b && b.width > 1 && b.height > 1) blockers.push(boxOf(b))
+    }
+    const aim = (found.aim as HTMLElement | null)?.getBoundingClientRect?.()
+    return { prompt, bars, blockers, aimTop: aim && aim.width > 0 ? aim.top : 0, zoom }
+  }
+
+  /** Writes the shift, only when it is not the one worn. */
+  const shift = (x: number, y: number): void => {
+    if (x === shiftX && y === shiftY) return
+    shiftX = x
+    shiftY = y
+    promptEl!.style.setProperty('--soc-dx', `${x}px`)
+    promptEl!.style.setProperty('--soc-dy', `${y}px`)
+  }
+
+  let coarse: MediaQueryList | null = null
+
+  const applyAvoidance = (nowMs: number): void => {
+    if (!promptEl || promptEl.hidden) return
+    watch(true)
+    // (What was written this frame is not yet delivered to the observer.)
+    const pending = mutations?.takeRecords?.()
+    if (pending?.length) judge(pending)
+    if (!watching || layoutStale || !measured || nowMs - measuredAt >= SOCIAL_LAYOUT_MAX_AGE_MS || nowMs < measuredAt) {
+      measured = measure()
+      measuredAt = nowMs
+      layoutStale = measured === null || (watching && gliding())
+    }
+    if (!measured) return
+    const { zoom } = measured
+    const box: HudBox = { ...measured.prompt }
+    // The bars along the foot of the picture are not covered: the prompt stands above them.
+    let lift = 0
+    for (const b of measured.bars) {
+      if (b.left >= box.right || b.right <= box.left || b.top >= box.bottom - lift) continue
+      lift = box.bottom - b.top + 8
+    }
+    if (lift > 0) { box.top -= lift; box.bottom -= lift }
+    /** Stands the pill so far from where the lift alone leaves it, screen px. */
+    const place = (dx: number, dy: number): void => shift(dx / zoom, (dy - lift) / zoom)
+    const bodyBoxes: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
+    const blockers: HudBox[] = [...bodyBoxes, ...measured.blockers]
     const hitting = blockers.filter((b) => rectsMeet(box, b, 8))
-    if (!hitting.length) return
+    if (!hitting.length) return place(0, 0)
 
     const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : 1280
     const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : 720
@@ -1119,13 +1282,13 @@ export function createSocial(opts: SocialOptions): SocialController {
     const rightLow = blockers.filter((b) => b.bottom > vh * 0.55 && b.left > vw * 0.55)
     const rightLowLeft = rightLow.length ? Math.min(...rightLow.map((b) => b.left)) : 0
     const rightLiftDy = rightLow.length ? Math.floor(Math.min(...rightLow.map((b) => b.top)) - 14 - box.bottom) : 0
-    const aimRect = (doc?.querySelector?.('#aim') as HTMLElement | null | undefined)?.getBoundingClientRect?.()
-    const aimTop = aimRect && aimRect.width > 0 ? aimRect.top : 0
+    const { aimTop } = measured
     const topBlockers = blockers.filter((b) => b.bottom < vh * 0.45)
     const topChromeBottom = topBlockers.length ? Math.max(...topBlockers.map((b) => b.bottom)) : 0
 
     // By touch the middle of the picture is the player's (#1276): a prompt that has to move never lands in it.
-    const byTouch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    coarse ??= typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null
+    const byTouch = coarse?.matches === true
     const middle: HudBox | null = byTouch ? { left: vw / 4, right: (vw * 3) / 4, top: vh / 3, bottom: (vh * 2) / 3 } : null
     const inMiddle = (b: HudBox) => middle !== null && rectsMeet(b, middle, 0)
     // Upright, the free places left are in the top band: at the right, just under whatever stands above them.
@@ -1170,12 +1333,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!inMiddle(moved) && !blockers.some((b) => rectsMeet(moved, b, 6))) {
-        const zoom = hudZoom(promptEl)
-        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
-        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
-        return
-      }
+      if (!inMiddle(moved) && !blockers.some((b) => rectsMeet(moved, b, 6))) return place(dx, dy)
     }
     // Never leave the prompt over the character's box: fall back to the safest viewport position outside all bodyBoxes.
     for (const [dx, dy] of shifts) {
@@ -1186,13 +1344,9 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!inMiddle(moved) && !bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
-        const zoom = hudZoom(promptEl)
-        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
-        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
-        return
-      }
+      if (!inMiddle(moved) && !bodyBoxes.some((b) => rectsMeet(moved, b, 8))) return place(dx, dy)
     }
+    place(0, 0)
   }
 
   const renderDom = (nowMs: number): void => {
@@ -1203,25 +1357,26 @@ export function createSocial(opts: SocialOptions): SocialController {
     const hasHeat = status.heat > 0
     const hasWitness = status.witnesses.length > 0
     statusVisible = !off && (hasHeat || hasWitness)
+    let changed = false
     if (statusEl) {
-      statusEl.hidden = !statusVisible
+      changed = setHidden(statusEl, !statusVisible) || changed
       if (statusVisible) {
         if (heatBadge) {
-          heatBadge.hidden = !hasHeat
+          changed = setHidden(heatBadge, !hasHeat) || changed
           if (hasHeat) {
-            heatBadge.dataset.level = String(Math.min(5, Math.max(1, Math.round(status.heat))))
-            heatBadge.textContent = `HEAT ${Math.round(status.heat)}/5`
+            changed = setData(heatBadge, 'level', String(Math.min(5, Math.max(1, Math.round(status.heat))))) || changed
+            changed = setText(heatBadge, `HEAT ${Math.round(status.heat)}/5`) || changed
           }
         }
         if (witnessBadge && witnessTextEl) {
-          witnessBadge.hidden = !hasWitness
+          changed = setHidden(witnessBadge, !hasWitness) || changed
           if (hasWitness) {
             const count = status.witnesses.length
             // (F is a key's: a pad has no button for it, and is not told of one. #382)
             const key = doc?.documentElement?.dataset?.input === 'pad' ? '' : ` [${formatKeyCode(SOCIAL_KEYS.defuse)}]`
-            witnessTextEl.textContent = count > 1
+            changed = setText(witnessTextEl, count > 1
               ? `${count} witnesses reporting…${key}`
-              : `Witness reporting…${key}`
+              : `Witness reporting…${key}`) || changed
           }
         }
       }
@@ -1230,11 +1385,11 @@ export function createSocial(opts: SocialOptions): SocialController {
     // 2. Instant speech feedback pill
     const showBark = !off && barkText.length > 0 && nowMs < barkVisibleUntil
     if (barkEl) {
-      barkEl.hidden = !showBark
+      changed = setHidden(barkEl, !showBark) || changed
       if (showBark) {
-        barkEl.dataset.mood = barkMood
-        if (barkWhoEl) barkWhoEl.textContent = barkSpeaker
-        if (barkTextEl) barkTextEl.textContent = barkText
+        changed = setData(barkEl, 'mood', barkMood) || changed
+        if (barkWhoEl) changed = setText(barkWhoEl, barkSpeaker) || changed
+        if (barkTextEl) changed = setText(barkTextEl, barkText) || changed
       }
     }
 
@@ -1242,26 +1397,28 @@ export function createSocial(opts: SocialOptions): SocialController {
     const cur = off ? null : target
     promptVisible = cur !== null
     if (promptEl) {
-      promptEl.hidden = !promptVisible
-      if (cur) {
-        promptEl.dataset.witness = cur.isWitness ? 'true' : 'false'
-        if (whoEl) whoEl.textContent = cur.candidate.name
+      changed = setHidden(promptEl, !promptVisible) || changed
+      if (!cur) watch(false)
+      else {
+        changed = setData(promptEl, 'witness', cur.isWitness ? 'true' : 'false') || changed
+        if (whoEl) changed = setText(whoEl, cur.candidate.name) || changed
         const showDefuse = canDefuseActor(cur.candidate.id, nowSec)
         const showSecondary = cur.isWitness || showDefuse
         if (secondaryBtn && secondaryLabelEl) {
-          secondaryBtn.hidden = !showSecondary
+          changed = setHidden(secondaryBtn, !showSecondary) || changed
           if (showSecondary) {
-            secondaryBtn.dataset.act = cur.isWitness ? 'intercept' : 'defuse'
-            secondaryLabelEl.textContent = cur.isWitness ? 'Intercept' : 'Defuse'
+            changed = setData(secondaryBtn, 'act', cur.isWitness ? 'intercept' : 'defuse') || changed
+            changed = setText(secondaryLabelEl, cur.isWitness ? 'Intercept' : 'Defuse') || changed
           }
         }
         if (talkBtn) {
           const canTalk = opts.canTalk ? opts.canTalk() : Boolean(opts.openTalk || opts.onEscalateToMind)
-          talkBtn.hidden = !(canTalk && isEscalatedActor(cur.candidate.id, nowSec))
+          changed = setHidden(talkBtn, !(canTalk && isEscalatedActor(cur.candidate.id, nowSec))) || changed
         }
-        applyAvoidance()
       }
     }
+    if (changed) stale()
+    if (cur) applyAvoidance(nowMs)
   }
 
   const showBarkLine = (who: string, text: string, mood: string, seed: number | undefined, nowMs: number): void => {
@@ -1331,6 +1488,7 @@ export function createSocial(opts: SocialOptions): SocialController {
   const unsubActions = actions.onChange(() => {
     if (greetKbdEl) greetKbdEl.textContent = actions.glyph('grab', 'keyboard')
     if (secondaryKbdEl) secondaryKbdEl.textContent = formatKeyCode(SOCIAL_KEYS.defuse)
+    stale()
     renderDom(clock())
   })
 
@@ -1609,6 +1767,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       popInput?.()
       unsubActions()
+      watch(false)
       statusEl?.remove()
       barkEl?.remove()
       promptEl?.remove()

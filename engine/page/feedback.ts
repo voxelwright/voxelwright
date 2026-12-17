@@ -9,6 +9,7 @@ import { actions } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { FeedbackPayload, Recorder } from './recorder.ts'
+import { FEEDBACK_PANEL_ID } from './hw-ui/dom.ts'
 
 export interface FeedbackUi {
   open(prefill?: string): Promise<void>
@@ -961,6 +962,7 @@ const downloadJson = (filename: string, data: unknown) => {
 
 export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): FeedbackUi {
   const panel = o.hud.panel('feedback')
+  panel.id = FEEDBACK_PANEL_ID
   panel.hidden = true
   panel.setAttribute('data-vx-surface', 'hardware')
   panel.setAttribute('data-vx-gpu-ready', '')

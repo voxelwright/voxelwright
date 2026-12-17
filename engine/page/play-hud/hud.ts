@@ -28,6 +28,17 @@ function readout(el: HTMLElement) {
   return (value: string) => { if (text.nodeValue !== value) text.nodeValue = value }
 }
 
+// The writes a frame makes, only when they change something: a write of the value already there is still a mutation
+// every observer of the page is told of (#1880).
+const setHidden = (el: HTMLElement, hidden: boolean) => { if (el.hidden !== hidden) el.hidden = hidden }
+const setAttr = (el: Element, name: string, value: string) => { if (el.getAttribute(name) !== value) el.setAttribute(name, value) }
+
+/** An element looked up once and kept while it stays in the page: a frame asks the page nothing (#1880). */
+function kept<T extends Element>(find: () => T | null): () => T | null {
+  let el: T | null = null
+  return () => (el?.isConnected ? el : (el = find()))
+}
+
 export function playHud(o: {
   ui: { root: HTMLElement; readonly kit: Kit | null }
   me: Me
@@ -185,6 +196,15 @@ export function playHud(o: {
       if (!el.hasAttribute('data-vx-live')) o.ui.kit.adopt(el)
       else { o.ui.kit.refresh?.(kbd); o.ui.kit.refresh?.(el) }
     }
+  }
+
+  // What a cue gives way to: an egg's line, a question, the ask bar, a dialog. Asked every frame a cue stands, so by
+  // id and a live collection, not by query.
+  const eggLines = root.getElementsByClassName('egg-line')
+  const standing = (id: string) => { const el = document.getElementById(id); return el !== null && !el.hasAttribute('hidden') }
+  const somethingAsks = () => {
+    for (let i = 0; i < eggLines.length; i++) if (!eggLines[i].hasAttribute('hidden')) return true
+    return standing('choice') || standing('ai-line') || Boolean(document.getElementById('ask')?.classList.contains('open') || document.getElementById('connect')?.hasAttribute('open') || document.getElementById('radio-picker')?.hasAttribute('open'))
   }
 
   // ── The stick that comes under the thumb (hollow stepped octagonal voxel gimbal + concave cap) ──
@@ -348,6 +368,9 @@ export function playHud(o: {
       toolName: selectedToolName(),
     })
 
+  const actKey = (name: string) => kept(() => root.querySelector<HTMLElement>(`.act .${name}`))
+  const useKey = actKey('use'), shootKey = actKey('shoot'), reloadKey = actKey('reload'), aimKey = actKey('aim')
+
   /** Tells the wheel's hub the magazine of the tool in hand (set once the wheel is built, below). */
   let wheelAmmo: (text: string | null) => void = () => {}
   const syncShooterUi = (t: ShooterTelemetry | null) => {
@@ -371,37 +394,35 @@ export function playHud(o: {
     html.classList.toggle('scoped', scoped)
     html.classList.toggle('unarmed', !armed)
 
-    const useBtn = root.querySelector<HTMLElement>('.act .use')
-    const shootBtn = root.querySelector<HTMLElement>('.act .shoot')
-    const reloadBtn = root.querySelector<HTMLElement>('.act .reload')
-    const aimBtn = root.querySelector<HTMLElement>('.act .aim')
-    if (useBtn) useBtn.hidden = active
-    if (shootBtn) shootBtn.hidden = !active
+    const useBtn = useKey(), shootBtn = shootKey(), reloadBtn = reloadKey(), aimBtn = aimKey()
+    if (useBtn) setHidden(useBtn, active)
+    if (shootBtn) setHidden(shootBtn, !active)
     if (reloadBtn) {
-      reloadBtn.hidden = !hasMag
+      setHidden(reloadBtn, !hasMag)
       reloadBtn.classList.toggle('reloading', reloading)
       reloadBtn.classList.toggle('empty', hasMag && t?.mag === 0)
-      reloadBtn.setAttribute('aria-pressed', String(reloading))
+      setAttr(reloadBtn, 'aria-pressed', String(reloading))
     }
     if (aimBtn) {
-      aimBtn.hidden = !active
-      aimBtn.setAttribute('aria-pressed', String(ads))
+      setHidden(aimBtn, !active)
+      setAttr(aimBtn, 'aria-pressed', String(ads))
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
       const aimText = hasScope ? (scoped ? `${zf.toFixed(1)}×` : 'Scope') : 'Aim'
-      const aimLbl = aimBtn.querySelector<HTMLElement>('.hud-lbl')
+      // (A live collection, not a query: the label comes only once the key has its picture, by touch.)
+      const aimLbl = aimBtn.getElementsByClassName('hud-lbl')[0] as HTMLElement | undefined
       if (aimLbl) {
         if (aimLbl.textContent !== aimText) aimLbl.textContent = aimText
       } else if (aimBtn.textContent !== aimText) {
         aimBtn.textContent = aimText
       }
-      aimBtn.setAttribute('aria-label', hasScope ? (scoped ? `Scope zoom ${zf.toFixed(1)}×` : 'Cycle scope zoom') : (ads ? 'Exit aim zoom' : 'Aim closer'))
+      setAttr(aimBtn, 'aria-label', hasScope ? (scoped ? `Scope zoom ${zf.toFixed(1)}×` : 'Cycle scope zoom') : (ads ? 'Exit aim zoom' : 'Aim closer'))
     }
 
     if (reloadArcEl) {
       const dash = reloading ? Math.max(0.01, reloadProgress * RELOAD_RING_CIRCUMFERENCE) : 0.01
-      reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
+      setAttr(reloadArcEl, 'stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
     }
-    scopeEl!.hidden = !scoped
+    setHidden(scopeEl!, !scoped)
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
       setScopeZoomLbl(`${zf.toFixed(1)}×`)
@@ -426,24 +447,24 @@ export function playHud(o: {
       const podReserve = hasCount ? (resText || '/ ∞') : ''
       if (wpMagText.data !== magText) wpMagText.data = magText
       if (wpResText.data !== podReserve) wpResText.data = podReserve
-      held.classList.add('ammo')
+      held.classList.toggle('ammo', true)
       held.classList.toggle('low', lowNow)
       held.classList.toggle('reloading', Boolean(t.reloading))
       wheelAmmo(hasCount ? `${magText} ${podReserve}` : null)
       if (scoped) {
         setAvBadge(`S${zoomStage}`)
-        avBadge.hidden = false
+        setHidden(avBadge, false)
       } else if (ads) {
         setAvBadge('ADS')
-        avBadge.hidden = false
+        setHidden(avBadge, false)
       } else {
-        avBadge.hidden = true
+        setHidden(avBadge, true)
       }
     } else {
       currentGapPx = 5
-      html.classList.remove('aim-accurate')
+      html.classList.toggle('aim-accurate', false)
       crosshairEl?.style.removeProperty('--aim-gap')
-      held.classList.remove('ammo', 'low', 'reloading')
+      for (const name of ['ammo', 'low', 'reloading']) held.classList.toggle(name, false)
       wheelAmmo(null)
     }
     currentHudMode = activeHudMode({
@@ -456,7 +477,7 @@ export function playHud(o: {
       shooter: active,
       multiplayer: Boolean(document.getElementById('lobby-tag')),
     }).id
-    html.dataset.hudMode = currentHudMode
+    if (html.dataset.hudMode !== currentHudMode) html.dataset.hudMode = currentHudMode
   }
 
   const flashHitmarker = (headshot = false) => {
@@ -581,10 +602,11 @@ export function playHud(o: {
       el.querySelector('i')?.replaceWith(Object.assign(document.createElement('kbd'), { className: 'vx-kbd', textContent: actions.glyph('wand', 'keyboard') }))
       adoptOne(el)
     }
-    const kbd = el.querySelector<HTMLElement>('.vx-kbd')
+    // (Live collections, not queries: this runs every frame, and the kit may build the key's cap again.)
+    const kbd = el.getElementsByClassName('vx-kbd')[0] as HTMLElement | undefined
     const wandGlyph = actions.glyph('wand', 'keyboard')
     if (kbd) {
-      const lbl = kbd.querySelector<HTMLElement>(':scope > .vx-label') ?? kbd
+      const lbl = (kbd.getElementsByClassName('vx-label')[0] as HTMLElement | undefined) ?? kbd
       if (lbl.textContent !== wandGlyph) { lbl.textContent = wandGlyph; o.ui.kit?.refresh?.(kbd) }
     }
     const on = String(el.classList.contains('on'))
@@ -1576,7 +1598,7 @@ export function playHud(o: {
     }
     // Ensure Use icon is populated once decorated even if tool did not change this frame.
     if (touch) {
-      const useIc = root.querySelector<HTMLElement>('.act .use .ic')
+      const useIc = useKey()?.getElementsByClassName('ic')[0]
       if (useIc && !useIc.firstElementChild) useIc.innerHTML = toolSvg(t < 0 ? 'Holstered' : name(t))
     }
     // What has been done, for the cues.
@@ -1619,7 +1641,7 @@ export function playHud(o: {
     }
     const drawer = touch && root.classList.contains('open')
     const anyCue = cueChute || cueFly || cueLand
-    const free = anyCue && !open && !quickOpen && !drawer && !root.querySelector('.egg-line:not([hidden])') && !document.querySelector('#choice:not([hidden]), #ask.open, #connect[open], #radio-picker[open], #ai-line:not([hidden])')
+    const free = anyCue && !open && !quickOpen && !drawer && !somethingAsks()
     const wantChute = cueChute && free
     const wantFly = cueFly && free
     const wantLand = cueLand && free
