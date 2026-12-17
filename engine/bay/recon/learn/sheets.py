@@ -20,6 +20,10 @@ What is answered, and what training data knows exactly:
     colour  float16 H, W, 3            its own colour, linear RGB 0..1, with no light or shade in it
     sure    float16 H, W               0..1. Training data holds 1, or 0 where the answer is unknown and must not count
     shown   bool    H, W               at least one view really shows this cell. False means the answer is inferred
+Made-up sheets also hold what things.py asks for; a labelled sheet gets the first two from `things.read`:
+    things  things.ROW  N              the windows, doors, signs ... of the wall, and which group each belongs to
+    of      int16   H, W               the thing each cell is of, -1 for the cell layer
+    hides   uint8   V, H, W            what a view shows where a cell should be: front.HIDES, 0 the cell itself
 `out` and `colour` of `not the building` mean nothing. An `opening` has the depth of the first thing behind it, glass the
 colour of what is close behind it (a blind, a curtain), else dark.
 

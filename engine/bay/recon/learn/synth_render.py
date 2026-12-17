@@ -3,7 +3,7 @@
     blender -b --factory-startup -P synth_render.py -- FOLDER [samples]
 
 FOLDER holds one folder a scene: scene.npz (polygons, atlas) and scene.json (light, views). Each view gets
-<n>.exr (colour, linear) and <n>-d.exr (metres along the ray), cut to the window of the panorama it names. A scene that
+<n>-c.exr (colour, linear), <n>-d.exr (metres along the ray) and <n>-o.exr (what the ray met, front.HIDES), cut to the window of the panorama it names. A scene that
 is done holds `drawn`. The program waits for new scenes until FOLDER/last exists, so one Blender serves a whole batch.
 Any other renderer that reads scene.npz and writes these files can take its place."""
 import json
@@ -218,6 +218,17 @@ def material(name, atlas, w=None):
     return m
 
 
+def meshes(s, mats):
+    """One object for each thing that can stand before a wall, so that the render can say which it met."""
+    at = np.repeat(np.arange(len(s['sizes'])), s['sizes'])
+    for who in np.unique(s['who']):
+        on = s['who'] == who
+        loop = on[at]
+        used, loops = np.unique(s['loops'][loop], return_inverse=True)
+        part = {k: s[k][on] for k in ('sizes', 'mat', 'col')} | {k: s[k][loop] for k in ('uv', 'im')} | {'v': s['v'][used], 'loops': loops.ravel().astype(np.int32)}
+        mesh(part, mats).pass_index = int(who)
+
+
 def mesh(s, mats):
     me = bpy.data.meshes.new('front')
     v = s['v'][:, [0, 2, 1]] * np.array([1, -1, 1], np.float32)       # (along, up, out) to Blender's x, y, z: out is -y
@@ -321,7 +332,7 @@ def setup():
     sc.render.use_persistent_data = True
     sc.view_settings.view_transform = 'Raw'
     vl = sc.view_layers[0]
-    vl.use_pass_z = True
+    vl.use_pass_z = vl.use_pass_object_index = True
     vl.pass_alpha_threshold = 0
     cam = bpy.data.cameras.new('pano')
     cam.type, cam.panorama_type = 'PANO', 'EQUIRECTANGULAR'
@@ -340,6 +351,8 @@ def setup():
     d = f.file_slots['d']
     d.use_node_format = False
     d.format.file_format, d.format.color_mode, d.format.color_depth, d.format.exr_codec = 'OPEN_EXR', 'RGB', '32', 'NONE'
+    f.file_slots.new('o')
+    t.links.new(rl.outputs['IndexOB'], f.inputs['o'])
     t.links.new(rl.outputs['Image'], f.inputs['c'])
     t.links.new(rl.outputs['Depth'], f.inputs['d'])
     return f, what
@@ -353,15 +366,15 @@ def draw(folder):
     job = json.loads(open(f'{folder}/scene.json').read())
     atlas = bpy.data.images.load(f'{folder}/atlas.png')
     atlas.alpha_mode = 'CHANNEL_PACKED'
-    ob = mesh(s, [material(k, atlas, job['light']) for k in MATS])
+    meshes(s, [material(k, atlas, job['light']) for k in MATS])
     light(job['light'])
     made, f.base_path = time.time() - t, folder
     for i, v in enumerate(job['views']):
         camera(v)
-        f.file_slots[0].path, f.file_slots[1].path = f'{i}-c', f'{i}-d'
+        f.file_slots[0].path, f.file_slots[1].path, f.file_slots[2].path = f'{i}-c', f'{i}-d', f'{i}-o'
         bpy.context.scene.cycles.seed = i
         bpy.ops.render.render(write_still=False)
-        for k in 'cd':
+        for k in 'cdo':
             os.replace(f'{folder}/{i}-{k}0001.exr', f'{folder}/{i}-{k}.exr')
     px = sum((v['box'][2] - v['box'][0]) * (v['box'][3] - v['box'][1]) for v in job['views']) / 1e6
     line = f'{os.path.basename(folder)}: {len(job["views"])} views, {px:.1f} Mpx, {len(s["sizes"])} polygons, made {made:.1f} s, drawn {time.time() - t - made:.1f} s on {what}'

@@ -21,6 +21,8 @@ The sampling rule
     A picture painted on a wall is `wall`, in the colours of the paint, whatever it shows. A poster or a board is `sign`.
     Cells over the roofline, under the pavement or behind the house next door are `not the building`, with out and
     colour 0."""
+import contextlib
+
 import cv2
 import numpy as np
 
@@ -35,6 +37,7 @@ MATS = ['paint', 'clapboard', 'shingle', 'stucco', 'brick', 'concrete', 'tile', 
         'leaf', 'room', 'curtain', 'blind', 'asphalt', 'pavement', 'gloss', 'bark', 'mirror', 'corrugated', 'lit', 'shine', 'decal']
 MAT = {m: i for i, m in enumerate(MATS)}
 DARK = (.035, .04, .045)
+HIDES = ['nothing', 'tree', 'car', 'person', 'pole', 'street', 'cloth', 'building', 'out of view']      # what stands between a view and a cell. street: bins, parklets, wires
 
 
 def lin(*c):
@@ -73,6 +76,18 @@ class Mass:
         self.t = seg / self.length[:, None]
         self.n = np.stack([-self.t[:, 1], self.t[:, 0]], 1)
         self.parts, self.holes, self.walls = [], [], {}
+        self.things, self.now, self.who = [], -1, 0      # what the parts belong to (things.py): (class, the thing it is part of); what of the street this is
+
+    @contextlib.contextmanager
+    def thing(self, what):
+        """Everything hung on the wall inside this is one thing, and part of the one around it."""
+        before = self.now
+        self.things.append((what, before))
+        self.now = len(self.things) - 1
+        try:
+            yield
+        finally:
+            self.now = before
 
     def face(self, a):
         return int(np.clip(np.searchsorted(self.start, a, side='right') - 1, 0, len(self.length) - 1))
@@ -82,7 +97,11 @@ class Mass:
         if shape in ('box', 'poly') and (d[1] > d[0] or mat in ('room', 'lit')):     # two faces in one place draw black: each part gets its own hair of depth
             hair = 1e-5 * (len(self.parts) % 499)
             d = (d[0], d[1] + hair) if d[1] > d[0] else (d[0] - hair, d[1] - hair)
-        self.parts.append({'shape': shape, 'a': a, 'y': y, 'd': d, 'kind': K[kind] if kind else None, 'mat': MAT[mat] if mat else None, 'col': tuple(col), **more})
+        of = self.now
+        if kind == 'sign' and (of < 0 or self.things[of][0] != 'sign'):      # a poster or a board hung on another thing is a thing of its own
+            self.things.append(('sign', of))
+            of = len(self.things) - 1
+        self.parts.append({'shape': shape, 'a': a, 'y': y, 'd': d, 'kind': K[kind] if kind else None, 'mat': MAT[mat] if mat else None, 'col': tuple(col), 'of': of, 'who': 0 if kind else self.who, **more})
 
     def box(self, a0, a1, y0, y1, d0, d1, kind, mat, col, **more):
         if a1 - a0 > 1e-4 and y1 - y0 > 1e-4:
@@ -173,9 +192,10 @@ class Mesh:
     """Polygons for a renderer: x along, y out, z up is left to it. Places here are (along, up, out)."""
 
     def __init__(self):
-        self.v, self.loops, self.sizes, self.mat, self.col, self.uv, self.im, self.n = [], [], [], [], [], [], [], 0
+        self.v, self.loops, self.sizes, self.mat, self.col, self.uv, self.im, self.whose, self.who, self.n = [], [], [], [], [], [], [], [], 0, 0
 
-    def add(self, v, polys, mat, col, uv, im=None):
+    def add(self, v, polys, mat, col, uv, im=None, who=None):
+        self.whose += [self.who if who is None else who] * len(polys)
         for q in polys:
             self.loops += [self.n + i for i in q]
             self.sizes.append(len(q))
@@ -190,6 +210,7 @@ class Mesh:
         """n loose four-cornered leaves at once."""
         self.loops += range(self.n, self.n + 4 * n)
         self.sizes += [4] * n
+        self.whose += [self.who] * n
         self.mat += [mat] * n
         self.col += [tuple(c) for c in col]
         self.uv += [(0, 0)] * (4 * n)
@@ -210,19 +231,20 @@ class Mesh:
                 lo, hi = v.min(0), v.max(0)
                 s = 4096
                 im = np.c_[(x + (v[:, 0] - lo[0]) / (hi[0] - lo[0]) * w) / s, 1 - (y + (hi[1] - v[:, 1]) / (hi[1] - lo[1]) * h) / s]
-            self.add(place(np.c_[flat[:, 0], v[:, 1], flat[:, 1]]), polys, p['mat'], p['col'], np.c_[v[:, 0] + (v[:, 2] if p['shape'] == 'box' else 0), v[:, 1]], im)
+            self.add(place(np.c_[flat[:, 0], v[:, 1], flat[:, 1]]), polys, p['mat'], p['col'], np.c_[v[:, 0] + (v[:, 2] if p['shape'] == 'box' else 0), v[:, 1]], im, p['who'])
 
     def arrays(self):
         return {'v': np.concatenate(self.v).astype(np.float32), 'loops': np.array(self.loops, np.int32), 'sizes': np.array(self.sizes, np.int32),
-                'mat': np.array(self.mat, np.int32), 'col': np.array(self.col, np.float32), 'uv': np.array(self.uv, np.float32), 'im': np.array(self.im, np.float32)}
+                'mat': np.array(self.mat, np.int32), 'who': np.array(self.whose, np.int32), 'col': np.array(self.col, np.float32), 'uv': np.array(self.uv, np.float32), 'im': np.array(self.im, np.float32)}
 
 
 # the answer -----------------------------------------------------------------------------------------------------------
-def look(m, above, atlas=None):
-    """Kind, depth and colour at every point of the strip, from squarely in front. Row 0 at the top."""
+def look(m, above, atlas=None, whose=False):
+    """Kind, depth and colour at every point of the strip, from squarely in front. Row 0 at the top. With `whose`, also the thing it is of."""
     w, h = int(m.start[-1] / CELL + 1e-6) * PX, int(round((m.y1 + above - m.y0) / CELL)) * PX
     top = m.y1 + above
     kind, depth, col = np.full((h, w), NOT, np.uint8), np.full((h, w), -99., np.float32), np.zeros((h, w, 3), np.float32)
+    of = np.full((h, w), -1, np.int16)
     aa, yy = (np.arange(w) + .5) * FINE, top - (np.arange(h) + .5) * FINE
 
     def span(a0, a1, y0, y1):
@@ -267,6 +289,7 @@ def look(m, above, atlas=None):
         win = on & (deep >= depth[at] - 1e-6)
         depth[at] = np.where(win, deep, depth[at])
         kind[at] = np.where(win, p['kind'], kind[at])
+        of[at] = np.where(win, p['of'], of[at])
         c = np.asarray(p['col'], np.float32)
         if 'im' in p and atlas is not None:
             x, yo, iw, ih = p['im']
@@ -278,7 +301,8 @@ def look(m, above, atlas=None):
         col[at] = np.where(win[..., None], c, col[at])
     depth[kind == NOT] = 0
     col[kind == NOT] = 0
-    return kind, depth, col
+    of[kind == NOT] = -1
+    return (kind, depth, col, of) if whose else (kind, depth, col)
 
 
 def through(on):
@@ -290,6 +314,19 @@ def through(on):
     pad = np.pad(across, ((1, 1), (0, 0)))
     b = (across > 0) & (across > pad[:-2] * (rows[:, 0] & np.pad(rows[:, -1], ((1, 0), (0, 0)))[:-1])) & (across >= pad[2:] * (rows[:, -1] & np.pad(rows[:, 0], ((0, 1), (0, 0)))[1:]))
     return a | b
+
+
+def belongs(best, kind, of):
+    """The thing each cell is of: the one most of the points of its kind are of."""
+    h, w = best.shape
+    q = np.where(kind[:h * PX, :w * PX] == np.repeat(np.repeat(best, PX, 0), PX, 1), of[:h * PX, :w * PX], -2)
+    q = np.sort(q.reshape(h, PX, w, PX).transpose(0, 2, 1, 3).reshape(h, w, -1), -1)
+    run, most, got = np.zeros((h, w), int), np.zeros((h, w), int), np.full((h, w), -1, np.int16)
+    for i in range(PX * PX):
+        run = np.where((i > 0) & (q[..., i] == q[..., i - 1]), run + 1, 1) * (q[..., i] > -2)
+        got = np.where(run > most, q[..., i], got)
+        most = np.maximum(most, run)
+    return got
 
 
 def cells(kind, depth, col):
