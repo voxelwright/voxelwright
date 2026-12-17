@@ -245,21 +245,22 @@ python3 /content/c/learn/synth.py run 10126 10325 --out /content/sheets --work /
 
 200 fronts, about 400 sheets: 2.9 hours and 10 units at the 52 s a front and 3.43 units an hour measured before on a `v5e1` machine, whose 24 processors do the drawing. Not measured again since the pass that says what hides the wall was added.
 
-**A net that places things** (`learn/place.py`, December 16, 2026). It does not pass the rule set for it, a third fewer missed and joined panes with fewer doors, openings and signs lost and no more false parts. On upper storeys it is better than the cells; on shopfronts it is not.
+**A net that places things** (`learn/place.py`, December 16, 2026). It does not pass the rule set for it, a third fewer missed and joined panes with fewer doors, openings and signs lost and no more false parts. On upper storeys it misses and joins fewer panes than the cells, though not a third fewer over all of them; on ground floors it loses more than it gains.
 
-*What it is.* A `Reader` of `train.py`, frozen, gives 128 numbers a cell with all views joined. One small head says at every cell whether the middle of a thing is there, of which kind and how far its sides are; the best 200 of a wall are kept. A second cuts the numbers inside each box to a fixed size and reads the bars (averaged down columns and along rows, so a bar is whole or absent), split, rim, casing, arch, depth and fill. The things `things.read` finds in the cells are offered as boxes too. `choose` puts them on the wall from the surest down; the layer under them is the cells with everything a thing should hold taken out. How sure a thing must be was set on made-up walls only.
+*What it is.* A `Reader` of `train.py`, frozen, gives 128 numbers a cell with all views joined. One small head says at every cell whether the middle of a thing is there, of which kind and how far its sides are; the best 200 of a wall are kept. A second cuts the numbers inside each box to a fixed size and reads the bars (averaged down columns and along rows, so a bar is whole or absent), split, rim, casing, arch, depth and fill. The things `things.read` finds in the cells are offered as boxes too. `choose` puts them on the wall from the surest down; the layer under them is the cells with everything a thing should hold taken out. How much the cells' vote counts and how far two things may overlap were set on made-up walls. How sure a thing must be was not: it is where the false parts of the scored walls come out like the cells' (made-up walls gave 218 to 225 there, the cells 198).
 
 *How it was tested.* 21 labelled walls of Valencia, every one read by a Reader and heads that never saw its front. 1500 steps a fold, 15 minutes on an L4. First run: 34 to 37 labelled walls and 124 made-up ones. Second: 23 more labelled walls from other streets, and the Reader's `last` numbers beside `look`.
 
-| 21 walls | panes missed of 727 | joined | signs lost of 81 | doors lost of 35 | openings lost of 47 | false parts |
-| --- | --- | --- | --- | --- | --- | --- |
-| cells, then `shapes.py` | 185 | 251 | 36 | 9 | 36 | 225 |
-| cells read with `bars`, then `shapes.py` | 218 | 161 | 37 | 9 | 36 | 241 |
-| things, first run | 187 | 123 | 45 | 9 | 42 | 238 |
-| things, second run | 142 | 150 | 48 | 11 | 42 | 251 |
-| second run, given the true boxes | 71 | 159 | 6 | 7 | 16 | 159 |
-| the same boxes moved a cell, sides read again | 114 | 135 | 10 | 11 | 22 | 220 |
-| true boxes, bars guessed from kind and size alone | 68 | 313 | 6 | 3 | 13 | 138 |
+| 21 walls | panes missed of 727 | joined | split | signs lost of 81 | doors lost of 35 | openings lost of 47 | false parts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cells, then `shapes.py` | 185 | 251 | 3 | 36 | 9 | 36 | 225 |
+| cells read with `bars`, then `shapes.py` | 218 | 161 | 10 | 37 | 9 | 36 | 241 |
+| things, first run | 187 | 123 | 19 | 45 | 9 | 42 | 238 |
+| things, second run | 142 | 150 | 20 | 48 | 11 | 42 | 251 |
+| second run, surer | 177 | 147 | 18 | 61 | 12 | 43 | 214 |
+| second run, given the true boxes | 71 | 159 | 30 | 6 | 7 | 16 | 159 |
+| the same boxes moved a cell, sides read again | 114 | 135 | 30 | 10 | 11 | 22 | 220 |
+| true boxes, bars guessed from kind and size alone | 68 | 313 | 100 | 6 | 3 | 13 | 138 |
 
 | at the same cuts | panes missed | joined | signs lost | false parts |
 | --- | --- | --- | --- | --- |
@@ -270,19 +271,32 @@ python3 /content/c/learn/synth.py run 10126 10325 --out /content/sheets --work /
 | 13 ground floors, 359 panes, 78 signs: `bars` and `shapes.py` | 72 | 88 | 36 | 171 |
 | things, first and second run | 113, 90 | 29, 39 | 43, 45 | 186, 194 |
 
-The split by storey was looked at after the result, on five fronts. It needs a check on fronts nobody has read.
+Here a storey is a whole sheet, so a shop's transoms count as ground floor. The split was looked at after the result, on five fronts, and leaving out one front was a choice made then too. Over all eight the panes missed and joined are 23 to 26% fewer, not a third. It needs a check on fronts nobody has read.
 
 *What it says.*
 
 - **The boxes are the limit, not the bars.** With true boxes, the heads bring back 123 to 131 of the 222 dividers the cells miss, and guessing from size alone brings back 55. So the numbers do hold the bars, and `fine` was not tried.
-- **On the ground floor too little is found.** Among the 200 proposals, one to one and of the right kind: 72 of 150 windows, 26 of 67 signs, 12 of 29 openings, 23 of 28 doors, 40 of 48 groups. Upstairs 117 of 149 windows. After choosing: 50, 14, 3, 19 and 9; upstairs 97. On walls it learned from the first run finds about 80% of the windows, against 56% on others. 23 more labelled walls, 16 of them ground floors, hardly moved this, but the Reader itself never learned from them.
-- **Whole doors do come out better**: 19 of 28 in place with 8 false ones, against 12 with 78 for the cells after `shapes.py` read into things.
+- **On the ground floor too little is found**, and what is found is not sure enough to stay. On walls it learned from the first run finds about 80% of the windows, against 56% on others. The second run had 23 more labelled walls, 16 of them ground floors, and it hardly moved; but it also read other numbers, so the two cannot be told apart, and its Reader never learned from those walls.
+- **Whole doors come out better, other whole things do not.** One to one, of the right kind, second run; the cells are read into things after `shapes.py`. Ground is below four metres here.
+
+| found | of | among the 200 proposals | after choosing | cells |
+| --- | --- | --- | --- | --- |
+| doors | 28 | 23 | 19 | 12 |
+| windows, ground | 150 | 72 | 50 | 36 |
+| windows, upper | 149 | 117 | 97 | 106 |
+| openings, ground | 29 | 12 | 3 | 6 |
+| signs, ground | 67 | 26 | 14 | 16 |
+| groups, ground | 48 | 40 | 9 | 15 |
+| groups, upper | 11 | 11 | 0 | 5 |
+| awnings | 3 | 3 | 1 | 2 |
+
+  False doors 8 against 75, false windows 123 against 305: the cells leave scraps. Yet by cells painted the things lose 11 doors and the cells 9, since a door there counts as kept when half of it is called a door, whatever its outline. Groups fall because the net is not sure of them, not because something else stands there.
 - **The cells' chances may not veto a thing.** Alone they turn down 162 of 194 dividers the cells had missed. They count for half a vote.
 - **"Openings lost" counts crumbs.** 33 of the 47 labelled openings are under six cells at their narrowest. Of the 35 doors and openings wider than that the cells lose 9 and the things 12.
 - Keeping the cells' doors, openings and signs where no thing stands, or setting the cut for each kind apart, did not help on the whole wall.
 - OWLv2's saved detections would add nothing for doors (no door the 200 proposals lack, 157 false) and for signs 10 more of 79 for 332 false ones.
 
-*What a person sees.* Upstairs, whole windows with straight bars. Wrong, worst first: awnings and dark doorways gone where the cells had them; holes in the wall in a row of transoms, where one window was found as several and some not; a pair of doors drawn as one leaf or as slivers; sign scraps inside shop windows; windows that are alike read with different bars; arched heads drawn square.
+*What a person sees.* Upstairs, whole windows with straight bars. Wrong, worst first: awnings and dark doorways gone where the cells had them; holes in the wall in a row of transoms, where one window was found as several and some not; three door boxes piled on one pair of doors; boxes of railing and window piled on a fire escape; sign scraps inside shop windows; windows that are alike read with different bars; arched heads drawn square.
 
 *Next.* Upper storeys: things for windows, cells for the rest, on fronts nobody has read, looked at beside the photographs. Shopfronts: let the Reader learn from all labelled walls first and then fit these heads again, one run. Attention among windows that are alike would mend their bars, not the shopfronts.
 

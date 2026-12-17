@@ -34,7 +34,8 @@ MOST = 200              # proposals kept of a wall
 SOME = 48               # boxes of a wall taught at a time, of each sort: true ones, its own
 SORT = {'group': 0, 'opening': 1, 'shutter': 1, 'door': 1, 'window': 1, 'awning': 2, 'grille': 3, 'sign': 4}      # two of one sort cannot share a place
 SUM = .5                # of the chances of three neighbouring lines, from which one bar is drawn (made-up walls)
-SURE = -2.              # how sure a thing must be to go on a wall, and AGREE how much the cells' word adds to it (both from made-up walls)
+SURE = -2.              # how sure a thing must be to go on a wall: where its false parts equal those of the cells after shapes.py
+# how much the cells' word adds to that, from made-up walls
 AGREE = .5
 MAKES = 'plain', 'lights', 'post'       # its own fill; what is seen between bars of its own; bars of trim
 
