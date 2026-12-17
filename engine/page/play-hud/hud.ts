@@ -423,7 +423,7 @@ export function playHud(o: {
       // (No accuracy word, #1329: the crosshair's gap already shows spread. A state shows only when it asks something.)
       setAvState(reloading ? 'RELOAD' : scoped ? `${scopeZoomFactor(zoomStage).toFixed(1)}×` : ads ? 'ADS' : lowNow ? 'LOW' : '')
       // The weapon pod's magazine (desk, wheel): the count over the reserve, which is unlimited.
-      const podReserve = resText || '/ ∞'
+      const podReserve = hasCount ? (resText || '/ ∞') : ''
       if (wpMagText.data !== magText) wpMagText.data = magText
       if (wpResText.data !== podReserve) wpResText.data = podReserve
       held.classList.add('ammo')
