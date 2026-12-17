@@ -84,7 +84,7 @@ const SHOP = [
   box(985, 1015, F + 25, F + 27, 990, 1000),
 ]
 const shop = world(...SHOP)
-const FRAMES = [['33 ms', [1 / 30]], ['17 ms', [1 / 60]], ['33 and 50 ms', [1 / 30, 1 / 30, 1 / 20]], ['17, 33, 50 and 67 ms', [1 / 60, 1 / 30, 1 / 20, 1 / 60, 1 / 30, 1 / 15]]]
+const FRAMES = [['33 ms', [1 / 30]], ['17 ms', [1 / 60]], ['33 and 50 ms', [1 / 30, 1 / 30, 1 / 20]], ['17, 33, 50 and 67 ms', [1 / 60, 1 / 30, 1 / 20, 1 / 60, 1 / 30, 1 / 15]], ['4 ms', [1 / 240]]]
 const say = (r) => `${r.worst.toFixed(3)} m at ${r.when.toFixed(2)} s, ${r.jerks} over ${JERK} m, from ${(r.near / 10).toFixed(2)} to ${(r.most / 10).toFixed(2)} m back, ${r.inside} frames in a wall, ${r.longest.toFixed(2)} s behind one`
 const smoothly = (what, r, { hidden = 0 } = {}) => check(r.worst <= JERK && r.inside === 0 && r.longest <= hidden, `${what}: ${say(r)}`)
 
@@ -113,9 +113,20 @@ for (const [name, dts] of FRAMES) {
   ]) for (const [pace, speed] of [['walking', 14.4], ['running', 45]]) {
     smoothly(`${pace} past ${what}`, play({ dts, at: (t) => [1000, 990 + speed * t], yaw: () => PI, pitch: () => -0.12, seconds: 160 / speed, kind: world(...boxes) }), { hidden: 0.1 })
   }
+  // In at the door looking along the street or half back, where its sides come between sooner than its middle does.
+  for (const eighths of [5, 10, 11, 12]) for (const [pace, speed, from] of [['walking', 14.4, 975], ['running', 45, 915]]) {
+    smoothly(`${pace} in at the door, looking ${eighths} eighths round`, play({ dts, at: (t) => [1001, from + speed * t], yaw: () => eighths * PI / 8, pitch: () => -0.3, seconds: (1045 - from) / speed, kind: shop }))
+  }
+  // Looking up and down with an awning over the eye: only close beside the way back, it hides nobody and is no cause to cut.
+  // (As quick as that, it may hurry.)
+  const under = play({ dts, at: () => [1000, 1000], yaw: () => PI, pitch: (t) => 0.4 - 0.8 * smooth(0.5, 2.5, t), seconds: 3.5, kind: world(box(900, 1100, F + 22, F + 25, 900, 990)) })
+  check(under.worst <= 0.2 && under.inside === 0 && under.longest === 0, `looking down from under an awning: ${say(under)}`)
+  // Arrived and standing off, then walking with a wall behind: the eye's own place comes nearer, and the eye stays where the wall has it.
+  const off = play({ dts, at: (t) => [1000 + 14.4 * (t < 1 ? 0 : t < 1.4 ? (t - 1) ** 2 / 0.8 : t - 1.2), 1000], yaw: () => PI, seconds: 6, set: (me, t) => { if (t <= dts[0] + 1e-9) me.standOff = 1 }, kind: world((_x, _y, z) => z < 970) })
+  check(off.near > 24 && off.inside === 0 && off.worst <= 0.1, `walking off from where one arrived, a wall behind: ${say(off)}`)
   smoothly('turning by a lamp post', play({ dts, at: () => [1000, 1000], yaw: (t) => 2 * PI * smooth(0.5, 8, t), seconds: 8.5, kind: world(box(1015, 1018, F, F + 60, 1020, 1023)) }), { hidden: 0.1 })
   // A flick of the mouse gives no warning: the eye may hurry, but it is in no wall, and not long behind one.
-  for (const [x, z] of [[1000, 1032], [1001, 1018], [988, 1014]]) {
+  for (const [x, z] of [[1000, 1032], [1001, 1018], [988, 1014], [989, 1009]]) {
     const r = play({ dts, at: () => [x, z], yaw: (t) => PI + 3 * smooth(0.5, 0.9, t) - 2.4 * smooth(1.6, 1.85, t), seconds: 3, kind: shop })
     check(r.inside === 0 && r.longest <= 0.35, `a flick round in the shop at ${x}, ${z}: ${r.inside} frames in a wall, ${r.longest.toFixed(2)} s behind one`)
   }
@@ -128,6 +139,27 @@ for (const [name, dts] of FRAMES) {
   // Set down elsewhere, it is at its place there in the first frame and stays.
   const down = play({ dts, at: (t) => (t < 1 ? [1000, 900] : [1000, 1032]), yaw: () => PI + 1, seconds: 2, kind: shop }), after = down.rows.filter((r) => r.head[2] > 1000)
   check(after.length > 5 && after.every((r) => Math.abs(r.far - after[0].far) < 0.5 && !r.in && !r.wall), `set down in the shop, the eye is where it stays (${(after[0].far / 10).toFixed(2)} m back, then ${(after.at(-1).far / 10).toFixed(2)} m)`)
+}
+// Out of a car, the eye comes over from where the car's was: no corner on that way has it inside.
+{
+  const pose = { x: 100, y: 20, z: 100, yaw: 0, pitch: -0.1 }, kind = (x, y, z) => ((x >= 1010 && z >= 1015) || (x === 983 && y === 209 && z === 1037) ? 7 : 0)
+  const me = person({ send() {}, wake() {}, own: true, kind, input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+  me.walk(true, false, { x: 98, y: 21, z: 104 })
+  let inside = 0
+  for (let i = 0; i < 60; i++) { me.frame(1 / 60); if (kind(Math.floor(pose.x * 10), Math.floor(pose.y * 10), Math.floor(pose.z * 10))) inside++ }
+  check(inside === 0, `out of a car past a corner: ${inside} frames in a wall`)
+}
+// What it looks along in a frame is bounded, however fast one runs, turns and comes in from standing off. (The first frame looks along all of them.)
+{
+  let rays = 0, most = 0
+  const stands = Object.assign(() => false, { clearWayFast: () => { rays++; return 1 } }), eye = footEye(stands)
+  for (let i = 0; i < 300; i++) {
+    const t = i / 30, round = i % 40 === 39 ? (i + 16) * 0.05 : i * 0.05, far = 46 + 180 * Math.exp(-t)
+    rays = 0
+    eye.room([1000 + 45 * t, 200, 1000], [Math.cos(round) * far, 5, Math.sin(round) * far], 1 / 30)
+    if (i) most = Math.max(most, rays)
+  }
+  check(most <= 28, `the most it looks along in a frame after the first: ${most} ways`)
 }
 // A place that is no number does not hang the frame, and the eye is right again after it.
 {

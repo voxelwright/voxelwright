@@ -15,7 +15,7 @@ import type { Extra } from './wear.ts'
 import type { WeaponMesh } from './weapon-mesh.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
-import { clearWay, footEye, standsBy } from './eye.ts'
+import { clearWay, eyeClear, footEye, standsBy } from './eye.ts'
 import { rainCover } from './rain-cover.ts'
 import { numbers, type Motor } from './living.ts'
 import { getActiveSimClock } from '../runtime/sim-clock.ts'
@@ -495,11 +495,14 @@ export function person(o: {
     const left = Math.exp(-dt * 10)
     for (let a = 0; a < 3; a++) cameBy[a] *= left
     if (Math.hypot(...cameBy) < 0.05) { cameBy.fill(0); return }
-    const off = eye.map((v, a) => v + cameBy[a] - head[a]), free = clearWay(stands, head, off)
+    const off = eye.map((v, a) => v + cameBy[a] - head[a]), long = Math.hypot(...off)
+    let free = clearWay(stands, head, off)
+    // (The way there is looked along in steps, which can go by a corner the eye would be in.)
+    while (free > 0 && !eyeClear(stands, head[0] + off[0] * free, head[1] + off[1] * free, head[2] + off[2] * free)) free = Math.max(0, free - 0.25 / Math.max(0.25, long))
     // (What a wall takes off it stays off: kept, it sprang back out as the wall went by.)
     if (free < 1) for (let a = 0; a < 3; a++) cameBy[a] = head[a] + off[a] * free - eye[a]
     o.pose.x = (eye[0] + cameBy[0]) / M; o.pose.y = (eye[1] + cameBy[1]) / M; o.pose.z = (eye[2] + cameBy[2]) / M
-    backNow = Math.hypot(...off) * free
+    backNow = long * free
   }
   const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }) => {
     if (to === on) return
