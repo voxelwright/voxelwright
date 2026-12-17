@@ -169,7 +169,7 @@ impl Bodies {
                 usize::MAX
             };
             let mut bay_solve_used = 0usize;
-            for _ in 0..support_slices {
+            for slice in 0..support_slices {
                 if self.support_jobs.is_empty() {
                     break;
                 }
@@ -251,6 +251,8 @@ impl Bodies {
                     stats::tally(|t| t.support_done += 1);
                     if self.take_finished_support_job(job) >= HEAVY_RELEASE {
                         let_go = true;
+                        // The slices it did not use are still owed.
+                        self.support_owed += (support_slices - 1 - slice) as f32 * QUEUE_TICK;
                         break;
                     }
                 }
