@@ -682,8 +682,11 @@ leading faces with `world_stops` and a half-cell margin, matching the packed wor
 or the city tile. Positions and heights in JSON are game cells unless the field describes a survey width or
 a placement error, which are metres. Upper candidates have no ground mark and are listed separately.
 
-On the December 17 private block, 11 of 37 ground marks were reached, 20 misplaced and six missing. Ignoring
-placement, both walks reached 30 of 31 matched leaves. Straight walks 2 m out stopped at trees. Closer lines
+**The ground marks are not the truth.** `ground/*.json` is what the old hand-written reader found, so `MISPLACED` and `NOT
+BUILT` compare one program with another. On the December 17 private block 11 of 37 marks were reached, 20 misplaced and six
+missing; on the 13 ground floors labelled by eye, 35 of 36 entrances had a built door, gate or way in within a metre, 17 cm
+off along the wall and 30 cm in depth at the middle one, while 13 marks found none and 7 marks had no entrance. Use the walk for
+what it alone can tell: whether the body gets to what was built. Both walks reached 30 of 31 matched leaves. Straight walks 2 m out stopped at trees. Closer lines
 ran corner to corner, crossing a strip without pavement material on the west. Starts beside a setback can be
 inside a neighbouring building even on ground marked paved. From the continuous sidewalk the walker climbed
 to E07 and the upper E09 leaf from both directions. Upper E04 still stopped at a wall. None of these tests
