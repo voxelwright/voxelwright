@@ -1,0 +1,259 @@
+// The Gameplay Slice 2 analyzer (#1924) on made-up traces: a clean night drive and walk-in shop visit passes, each
+// check catches the fault it is for, and missing data is never a pass. Node only, no GPU.
+//
+//   node engine/test/playtest-slice2-unit.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA } from '../page/pace-probe.ts'
+import { exitCodeOf } from './playtest-action-slice-lib.mjs'
+import { analyzeSlice2, landingMarks, markdownSlice2 } from './playtest-slice2-lib.mjs'
+
+const key = (...codes) => codes.reduce((bits, c) => bits | (1 << MOTION_KEYS.indexOf(c)), 0)
+const W = key('KeyW'), SPRINT = key('KeyW', 'ShiftLeft'), HOP = key('KeyW', 'ShiftLeft', 'Space')
+
+const SPEED = 30 // m/s: 108 km/h
+const DRIVE_S = 8, FLOOR = 10, DOOR_Z = 20
+/** On foot, from the dismount (s): [until, m/s along z, keys]. In at about 6.2 s, out at about 12.6 s. */
+const WALK = [[1, 0, 0], [3, 4.5, SPRINT], [4, 0, 0], [8, 1.5, W], [10.5, 0, 0], [14.5, -1.5, W], [16, 0, 0]]
+const START_Z = DOOR_Z - 3 - 9
+/** The jump: 3.8 m/s up, from 1.9 s into the walk. */
+const JUMP_AT = 1.9, JUMP_V = 3.8, G = 9.8
+
+/** A clean session. `edit(row, sample, t)` spoils it; `t` is the time on foot (s), negative while driving. */
+function session({ fps = 60, speed = SPEED, hour = 22, walk = WALK, edit = () => {} } = {}) {
+  const rows = [], track = []
+  const end = DRIVE_S + walk.at(-1)[0]
+  let z = START_Z
+  for (let i = 0; i < Math.round(fps * end); i++) {
+    const t = i / fps, dt = 1 / fps, foot = t - DRIVE_S, riding = foot < 0
+    const [, v, keys] = riding ? [0, 0, W] : walk.find(([until]) => foot < until)
+    if (!riding && i > 0) z += v * dt
+    const air = foot - JUMP_AT
+    const up = !riding && air > 0 ? Math.max(0, JUMP_V * air - (G * air * air) / 2) : 0
+    const x = riding ? speed * t : speed * DRIVE_S
+    const steps = Math.floor((i + 1) * 120 / fps) - Math.floor(i * 120 / fps)
+    const now = 1000 + t * 1000
+    const row = {
+      now, simDt: dt, drawDt: dt, skipped: 0, worldRate: 1, paused: 0, tickTook: dt, askedS: dt, steppedS: steps / 120, answers: 1, answerAgeMs: 4, bodies: 3,
+      carId: riding ? 7 : 0, drawnX: riding ? x : null, drawnY: riding ? 2 : null, drawnZ: riding ? 0 : null,
+      solverX: riding ? speed * Math.floor((i + 1) * 120 / fps) / 120 : null, solverY: riding ? 2 : null, solverZ: riding ? 0 : null,
+      kmh: riding ? speed * 3.6 : null, frontX: riding ? 1 : null, frontZ: riding ? 0 : null, solverFrontX: riding ? 1 : null, solverFrontZ: riding ? 0 : null,
+      shownSpeed: riding ? Math.round(speed * 3.6 / 1.609344) : null, shownMph: riding ? 1 : null, shake: riding ? 0 : null, room: riding ? 1 : null,
+      touches: 0, carHits: 0, eyeX: riding ? x - 6 : x, eyeY: riding ? 4 : FLOOR + 1.7 + up, eyeZ: riding ? 0 : z - 3, yaw: 0, pitch: 0, fov: 70,
+      keys: up > 0 && air < 0.12 ? HOP : keys, taaReset: 0, cutBits: 0, indoors: 0, covered: 0, frame: i + 1, waitingS: 0, submitted: i + 1, gpuDone: i, gpuDoneAt: now,
+    }
+    const depth = z - DOOR_Z
+    const sample = {
+      now, inside: !riding && depth >= 0.25 ? 1 : 0, ready: 1, separate: 0, depth: riding ? null : depth, x, y: riding ? FLOOR : FLOOR + up, z: riding ? 0 : z, floorY: FLOOR,
+      riding: riding ? 1 : 0, hour, late: 4, wanted: 12, stale: 1,
+    }
+    edit(row, sample, foot)
+    rows.push(MOTION_COLUMNS.map((c) => row[c] ?? null))
+    track.push(sample)
+  }
+  const dismount = 1000 + DRIVE_S * 1000
+  return {
+    dump: { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events: [[0, 1, MOTION_BODY_LOD, 0]], droppedRows: 0, droppedEvents: 0, notRecorded: [], slowAnswers: [] },
+    track,
+    marks: [{ name: 'dismount', from: dismount - 20, to: dismount + 500, cut: true }],
+    phases: [{ name: 'night-drive', from: 1000, to: dismount }, { name: 'storefront', from: dismount, to: 1000 + end * 1000 }],
+    did: { mount: 'F', dismount: 'F' },
+  }
+}
+
+const run = (options, extra = {}) => analyzeSlice2({ ...session(options), pageErrors: [], lateCompiles: 0, anomalies: [], ...extra })
+const of = (result, id) => result.checks.find((c) => c.id === id)
+const ok = (result, id) => assert.equal(of(result, id).status, 'pass', `${id}: ${JSON.stringify(of(result, id))}`)
+const NEW = ['slice-played', 'night-speed', 'night-streaming', 'door-transitions', 'interior-camera', 'floor-contact', 'interior-ready']
+
+test('everything the runner imports from the other checks is still there', async () => {
+  // The runner needs a GPU, so CI never loads it: a moved helper must fail here.
+  const imports = [...readFileSync(new URL('playtest-slice2.mjs', import.meta.url), 'utf8').matchAll(/^import \{ ([^}]+) \} from '(\.[^']+)'$/gm)]
+  assert.ok(imports.length >= 6)
+  for (const [, names, from] of imports) {
+    const module = await import(from)
+    for (const name of names.split(', ')) assert.ok(name in module, `${from} exports no ${name}`)
+  }
+})
+
+test('a clean night drive and shop visit passes every check, at 30 and 60 fps', () => {
+  for (const fps of [30, 60]) {
+    const result = run({ fps })
+    assert.equal(result.verdict, 'PASS', `${fps} fps: ${JSON.stringify(result.checks.filter((c) => c.status !== 'pass'))}`)
+    assert.equal(exitCodeOf(result.verdict), 0)
+    for (const id of [...NEW, 'drive-smooth', 'sim-rate', 'pose-snap', 'yaw-snap', 'speedometer', 'frames-reached', 'eye-jerk', 'taa-reset', 'body-flicker', 'stalls', 'late-compiles', 'page-errors']) ok(result, id)
+    assert.equal(of(result, 'night-speed').topKmh, 108)
+    assert.equal(of(result, 'door-transitions').changes.length, 2)
+  }
+})
+
+test('the walk-in samples set the indoors column, and leave the dump given as it was', () => {
+  const made = session()
+  const before = JSON.stringify(made.dump)
+  const jerk = session({ edit: (r, s, t) => { if (t >= 9) r.eyeZ += 0.4 } })
+  const result = analyzeSlice2({ ...jerk, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.equal(of(result, 'eye-jerk').worst.indoors, true)
+  analyzeSlice2({ ...made, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.equal(JSON.stringify(made.dump), before)
+})
+
+test('a doorway that flips in, out and in again fails, though it ends well', () => {
+  const flip = run({ edit: (r, s, t) => { if (t > 6.3 && t < 6.5) s.inside = 0 } })
+  const c = of(flip, 'door-transitions')
+  assert.equal(c.status, 'fail')
+  assert.equal(c.flips.length, 2)
+  assert.ok(c.flips.every((f) => f.ms < 500))
+  assert.equal(flip.verdict, 'FAIL')
+  // And the other way round on the way out: out, in, out.
+  assert.equal(of(run({ edit: (r, s, t) => { if (t > 13 && t < 13.2) s.inside = 1 } }), 'door-transitions').status, 'fail')
+})
+
+test('a history reset at the door fails the door; one far from it fails only the shared check', () => {
+  const reset = (at) => run({ edit: (r, s, t) => { if (Math.abs(t - at) < 0.001) { r.taaReset = 1; r.cutBits = MOTION_CUT['march.maps'] } } })
+  const door = of(run(), 'door-transitions').changes[0].at
+  const atDoor = reset((door - 1000) / 1000 - DRIVE_S)
+  assert.equal(of(atDoor, 'door-transitions').status, 'fail')
+  assert.equal(of(atDoor, 'door-transitions').firstResets[0].why[0], 'march.maps')
+  assert.equal(of(atDoor, 'taa-reset').status, 'fail')
+  const away = reset(9)
+  ok(away, 'door-transitions')
+  assert.equal(of(away, 'taa-reset').status, 'fail')
+})
+
+test('the separate room opening instead of the walk-in fails', () => {
+  const c = of(run({ edit: (r, s, t) => { if (t > 6) s.separate = 1 } }), 'door-transitions')
+  assert.equal(c.status, 'fail')
+  assert.match(c.why, /separate room/)
+})
+
+test('a missing interior floor fails: a drop, sunk feet, a feet teleport or the eye falling', () => {
+  const floor = (edit) => of(run({ edit }), 'floor-contact')
+  // The feet and the eye fall through the floor inside the shop.
+  const fell = floor((r, s, t) => { if (t > 9) { const down = Math.min(1.5, (t - 9) * 5); s.y -= down; r.eyeY -= down } })
+  assert.equal(fell.status, 'fail')
+  assert.ok(fell.worstBelowFloorM > 1.4)
+  assert.ok(fell.first.some((f) => f.fault === 'under the floor' || f.fault === 'feet fell'))
+  // Sinking too slowly to be a fall is still under the floor.
+  assert.equal(floor((r, s, t) => { if (t > 6.5) s.y -= Math.min(1.2, (t - 6.5) * 0.4) }).status, 'fail')
+  assert.ok(floor((r, s, t) => { if (t > 9) s.z += 1.2 }).first.some((f) => f.fault === 'feet teleported'))
+  assert.ok(floor((r, s, t) => { if (t > 9 && t < 10) r.eyeY -= 1 }).first.some((f) => f.fault === 'eye fell'))
+  // The jump out on the street is no fault.
+  ok(run(), 'floor-contact')
+})
+
+test('an eye jerk indoors or in the doorway fails, and an aim mark does not excuse it there', () => {
+  const jerk = (at) => ({ edit: (r, s, t) => { if (t >= at) r.eyeZ += 0.4 } })
+  for (const at of [9, 6.2]) {
+    const result = run(jerk(at))
+    assert.equal(of(result, 'interior-camera').status, 'fail', `at ${at}`)
+    assert.equal(of(result, 'eye-jerk').status, 'fail')
+  }
+  const made = session(jerk(9))
+  const marks = [...made.marks, { name: 'aim', from: 1000 + 16_000, to: 1000 + 18_000, cut: false }]
+  const marked = analyzeSlice2({ ...made, marks, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.equal(of(marked, 'eye-jerk').status, 'pass')
+  assert.equal(of(marked, 'interior-camera').status, 'fail')
+})
+
+test('a jump\'s landing is physics; the same stop without a jump is a jerk', () => {
+  const jumped = session({ fps: 30 })
+  const rows = jumped.dump.rows.map((row) => Object.fromEntries(MOTION_COLUMNS.map((c, i) => [c, row[i]])))
+  assert.equal(landingMarks(rows).length, 1)
+  ok(run({ fps: 30 }), 'eye-jerk')
+  const quiet = run({ fps: 30, edit: (r) => { r.keys &= ~key('Space') } })
+  assert.equal(of(quiet, 'eye-jerk').status, 'fail')
+  assert.equal(of(quiet, 'slice-played').status, 'not-measured')
+  // A sideways snap on the landing's own frame is not excused.
+  const landing = landingMarks(rows)[0].from + 1
+  assert.equal(of(run({ fps: 30, edit: (r) => { if (r.now >= landing - 0.5) r.eyeX += 0.3 } }), 'eye-jerk').status, 'fail')
+})
+
+test('a night drive that never got to speed is not measured', () => {
+  const slow = run({ speed: 20 })
+  assert.equal(of(slow, 'night-speed').status, 'not-measured')
+  assert.equal(of(slow, 'slice-played').status, 'not-measured')
+  assert.match(of(slow, 'slice-played').why, /never reached 90 km\/h/)
+  assert.equal(slow.verdict, 'INCOMPLETE')
+  assert.equal(exitCodeOf(slow.verdict), 3)
+  // By day it is no night drive.
+  assert.equal(of(run({ hour: 12 }), 'night-speed').status, 'not-measured')
+  ok(run({ hour: 3 }), 'night-speed')
+  // Thrown past 90 for a moment is not speed held.
+  const spike = run({ speed: 20, edit: (r, s, t) => { if (r.carId && t > -4 && t < -3.5) r.kmh = 130 } })
+  assert.equal(of(spike, 'night-speed').status, 'not-measured')
+})
+
+test('without a real walk in and out, a sprint and a jump, the slice was not played', () => {
+  const why = (options, pattern) => {
+    const c = of(run(options), 'slice-played')
+    assert.equal(c.status, 'not-measured')
+    assert.match(c.why, pattern)
+  }
+  const outside = run({ edit: (r, s) => { s.inside = 0 } })
+  assert.equal(outside.verdict, 'INCOMPLETE')
+  for (const id of ['door-transitions', 'interior-camera', 'floor-contact', 'interior-ready']) assert.equal(of(outside, id).status, 'not-measured', id)
+  why({ edit: (r, s) => { s.inside = 0 } }, /never walked into/)
+  why({ edit: (r, s, t) => { if (t > 7) s.inside = 0 } }, /never stayed inside/)
+  why({ edit: (r, s, t) => { if (t > 6.3) s.inside = 1 } }, /never stayed inside/)
+  why({ edit: (r) => { r.keys &= ~key('ShiftLeft') } }, /no sprint/)
+  why({ edit: (r) => { r.keys &= ~key('Space') } }, /no jump/)
+  // Space pressed with the feet staying down is no jump.
+  why({ edit: (r, s, t) => { if (t > 0) s.y = FLOOR } }, /no jump/)
+  const made = session()
+  for (const did of [{ mount: 'engine', dismount: 'F' }, { mount: 'F', dismount: 'engine' }, undefined]) {
+    assert.equal(of(analyzeSlice2({ ...made, did, pageErrors: [], lateCompiles: 0, anomalies: [] }), 'slice-played').status, 'not-measured')
+  }
+})
+
+test('a shader compiled in the night drive, and a page error, fail', () => {
+  const late = run({}, { lateCompiles: 1 })
+  assert.equal(of(late, 'late-compiles').status, 'fail')
+  assert.equal(late.verdict, 'FAIL')
+  const thrown = run({}, { pageErrors: ['boom'] })
+  assert.equal(of(thrown, 'page-errors').status, 'fail')
+  assert.equal(of(thrown, 'interior-ready').status, 'fail')
+})
+
+test('sectors late ahead of the car, or a shop not ready, fail', () => {
+  const counted = run({ edit: (r, s, t) => { if (t > -3) s.late = 6 } })
+  assert.equal(of(counted, 'night-streaming').status, 'fail')
+  assert.equal(of(counted, 'night-streaming').lateSectors, 2)
+  for (const kind of ['late_sector_in_frustum', 'tile_load_failure', 'pool_exhausted', 'invisible_hit']) {
+    assert.equal(of(run({}, { anomalies: [{ kind, summary: 'x', atMs: 4000 }] }), 'night-streaming').status, 'fail', kind)
+  }
+  // Streaming still under way is told, not failed: a fast car always wants more.
+  assert.equal(of(run(), 'night-streaming').worstWanted, 12)
+  ok(run(), 'night-streaming')
+  const unready = run({ edit: (r, s, t) => { if (t > 5 && t < 5.5) s.ready = 0 } })
+  assert.equal(of(unready, 'interior-ready').status, 'fail')
+  const glitch = (atMs) => of(run({}, { anomalies: [{ kind: 'pedestrian_glitch', summary: 'x', atMs }] }), 'interior-ready').status
+  assert.equal(glitch(1000 + 15_000), 'fail')
+  assert.equal(glitch(2000), 'pass')
+  assert.equal(glitch(undefined), 'fail')
+})
+
+test('missing data is never a pass', () => {
+  const made = session()
+  const blind = analyzeSlice2({ ...made, track: [], lateCompiles: undefined, pageErrors: undefined, anomalies: undefined })
+  assert.equal(blind.verdict, 'INCOMPLETE')
+  for (const id of [...NEW, 'late-compiles', 'page-errors']) assert.equal(of(blind, id).status, 'not-measured', id)
+  const noReport = run({}, { anomalies: undefined })
+  assert.equal(of(noReport, 'night-streaming').status, 'not-measured')
+  assert.equal(of(noReport, 'interior-ready').status, 'not-measured')
+  assert.equal(of(run({ edit: (r, s) => { s.late = undefined } }), 'night-streaming').status, 'not-measured')
+  assert.equal(of(run({ edit: (r, s, t) => { if (t > 0) s.y = null } }), 'floor-contact').status, 'not-measured')
+  assert.throws(() => analyzeSlice2({ dump: { schema: 'other' } }))
+})
+
+test('the summary is named for this slice, and keeps the skipped frames and slow answers', () => {
+  const made = session()
+  made.dump.slowAnswers = [{ at: 1500, kind: 'blast', ms: 180, queueWaitMs: 1, waitHereMs: 0, supportMs: 20 }]
+  const result = analyzeSlice2({ ...made, pageErrors: [], lateCompiles: 0, anomalies: [] })
+  const text = markdownSlice2(result, { head: 'abc' })
+  assert.match(text, /^# Gameplay Slice 2: PASS/)
+  assert.match(text, /frames skipped below the sim-rate bar/)
+  assert.match(text, /## Slowest mover answers \(1 slow\)/)
+  assert.equal(of(result, 'sim-rate').slowAnswers, 1)
+  assert.ok(Number.isInteger(of(result, 'drive-smooth').leftForSimRate))
+})
