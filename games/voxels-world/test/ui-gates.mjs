@@ -75,6 +75,40 @@ check('index.html keeps text selectable (no user-select: none on html, body) and
   assert.match(root[1], /-webkit-tap-highlight-color\s*:\s*transparent/i)
 })
 
+/** The stylesheet's rules outside any at-rule, so one that only holds under a media query cannot pass for one that always does. */
+function topLevelRules(html) {
+  const css = (/<style>([\s\S]*?)<\/style>/.exec(html)?.[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = []
+  for (let i = 0, start = 0, depth = 0, selector = ''; i < css.length; i++) {
+    if (css[i] === '{') {
+      if (depth++ === 0) { selector = css.slice(start, i).trim(); start = i + 1 }
+    } else if (css[i] === '}' && --depth === 0) {
+      if (!selector.startsWith('@')) rules.push({ selectors: selector.split(/,(?![^(]*\))/).map((x) => x.trim()), body: css.slice(start, i) })
+      start = i + 1
+    }
+  }
+  return rules
+}
+
+check('a held touch key cannot select HUD text or open the callout; typing fields stay selectable (#1924)', () => {
+  const rules = topLevelRules(indexHtml)
+  const selectorsWith = (test) => new Set(rules.filter((r) => test(r.body)).flatMap((r) => r.selectors))
+  const locked = selectorsWith((body) => /(?<![-\w])user-select\s*:\s*none/.test(body) && /-webkit-user-select\s*:\s*none/.test(body))
+  // Every HUD panel, the speedometer among them, is in #over; the rest of these stand outside it.
+  for (const root of ['canvas', '#over', '[data-panel="drive-hud"]', '#hud', '#aim', '#where', '#realm', '#minimap', '#hood-toast', '#lobby-tag', '#recovery-prompt', '#recovery-wasted', '#explore-hint', '#mack', '#drive-controls', '.vw-enter-key', '.vw-enter-hint']) {
+    assert.ok(locked.has(root), `${root} needs user-select: none and -webkit-user-select: none`)
+  }
+  const noCallout = selectorsWith((body) => /-webkit-touch-callout\s*:\s*none/.test(body))
+  for (const readout of ['canvas', '[data-panel="drive-hud"]', '[data-panel="living"]']) assert.ok(noCallout.has(readout), `${readout} needs -webkit-touch-callout: none`)
+  // The callout is inherited: off on a root that holds selectable text, its Copy menu would go too (delivery chat is in #over).
+  for (const holder of ['html', 'body', '#over', '#realm', '#minimap', '#mack']) assert.ok(!noCallout.has(holder), `${holder} holds selectable text, so it must not set -webkit-touch-callout: none`)
+  for (const field of ['input', 'textarea', '[contenteditable]:not([contenteditable="false"])', '#said', '#notices p', '#card p']) {
+    const restore = rules.find((r) => r.selectors.includes(field) && /(?<![-\w])user-select\s*:\s*text/.test(r.body))
+    assert.ok(restore, `${field} must stay selectable`)
+    assert.match(restore.body, /-webkit-user-select\s*:\s*text/)
+  }
+})
+
 check('index.html honors prefers-reduced-transparency, data-vx-solid, and prefers-contrast', () => {
   assert.match(indexHtml, /@media\s*\(prefers-reduced-transparency:\s*reduce\)/)
   assert.match(indexHtml, /html\[data-vx-solid="1"\]/)
