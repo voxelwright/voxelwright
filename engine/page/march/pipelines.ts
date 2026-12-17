@@ -4,7 +4,7 @@ import { type EnvProbeSize, createEnvProbe, ENV_PROBE_PARAMS_BYTES, type EnvProb
 import { type ShadeCodeDeps, shadeCode } from '../march-shade.ts'
 import { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } from './wgsl-lib.ts'
 import { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, materials } from './materials.ts'
-import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, INLOOP, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
+import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from '../sun.ts'
 import { shader, DEPTH, withShader } from '../../probe/gpu.ts'
 import { sunCode, beamCode, visCode, visPodiumCode, halfGbufCode, reflCode } from '../march-trace.ts'
@@ -25,7 +25,7 @@ export function shadeDepsFor(st: MarchState, useF16: boolean): ShadeCodeDeps {
   return ({
   GLOBALS, SCREEN, LIGHT: lightWgsl(useF16), GLASS, PAINT: PAINT + AUTOTILE, AIR, NOISE,
   NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, FOG, sunlitText,
-  PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, INLOOP,
+  PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH,
   SUN_AROUND, SUN_SIDE, SUN_TILE,
   WATER_CAUSTICS_WGSL: st.WATER_CAUSTICS_WGSL,
   WATER_CAUSTICS_BINDING: st.waterCausticsBinding(3, 8),

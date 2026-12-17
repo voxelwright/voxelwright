@@ -22,7 +22,6 @@ export interface ReflCodeDeps {
   LIT_LETTERS: number
   EDITS: number
   TRIES: number
-  INLOOP: boolean
 }
 /**
  * Generates Pass 1.6 — Compacted Material-Split Reflection Indirect Worklist + 2x2 Bayer Temporal Rough GGX Denoiser (#601).
@@ -37,7 +36,7 @@ export interface ReflCodeDeps {
 export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedRefl = `var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
-    world.options.bricks && !deps.INLOOP ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
+    world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
   }`
   return /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}${deps.GLOBALS}
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
@@ -522,7 +521,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
             if (has(leafLo, leafHi, lbit)) {
               if (leafOpaque(info)) { opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break; }
               kind = pagedKind(node, lbit) | 0x10000u;
-              ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
+              break;
             }
             if (side.x <= side.y && side.x <= side.z) {
               t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
@@ -557,7 +556,7 @@ fn reflMarch(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   }
   return hit;
 }
-${world.options.bricks ? fine.FINER + (deps.INLOOP ? '' : fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'reflMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)')) : ''}
+${world.options.bricks ? fine.FINER + fine.REFINE.replace('march(ro, rd, leave, hit.level, most, wide, spread, rough, false, eyed)', 'reflMarch(ro, rd, leave, hit.level, most, wide, spread, rough, eyed)') : ''}
 fn reflTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   ${marchedRefl}
   if (rd.y >= 0.0 || ro.y <= g.sea) { return hit; }

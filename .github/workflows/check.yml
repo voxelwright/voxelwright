@@ -309,3 +309,5 @@ jobs:
       - run: node ../games/voxels-world/test/lazy-passes.mjs
       # A check script no runner runs is a check nobody runs (#783 and #801 each left one on main).
       - run: node --test --test-name-pattern="every engine/test/" test/runners.test.mjs
+      # The Intel shader-statistics reader and gate, on real driver lines; the capture itself needs an Intel GPU (#1880).
+      - run: node --test test/shader-isa-parse.mjs

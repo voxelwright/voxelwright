@@ -3,7 +3,7 @@
 // and deduplicated anomalies) with zero network traffic during play. Composes independently disposable probes
 // under `engine/page/recorder/` by hook ownership (runtime, timing, HUD, vehicle, pedestrian, memory, recovery).
 import type { GpuPassBreakdown } from './gpu-frame-cost.ts'
-import type { LatePipelineCompileEvent } from './pipeline-registry.ts'
+import type { LatePipelineCompileEvent, PipelineRegistrySnapshot } from './pipeline-registry.ts'
 import type { Input } from './input.ts'
 import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
@@ -287,6 +287,7 @@ export interface Anomaly {
   t: number
   at: string
   kind: AnomalyKind
+  behindLoader: boolean
   severity: Severity
   summary: string
   where?: GeoRef
@@ -317,6 +318,8 @@ export interface SessionSummary {
   fpsP95: number
   worstGapMs: number
   stalls: number
+  gpuIntervalMs?: number | null
+  inFlightAtDismiss?: number
   distanceM: number
   blasts: number
   crashes: number
@@ -365,6 +368,7 @@ export interface CrashMemory {
 }
 
 export interface CrashBreadcrumb {
+  behindLoader?: boolean
   v: 1
   sessionId: string
   release: string | null
@@ -485,6 +489,11 @@ export interface SessionTrace {
     latePipelineCompiles?: readonly LatePipelineCompileEvent[]
     /** Uncapped total count of late pipeline compiles (may exceed the bounded `latePipelineCompiles` event window, #1610). */
     latePipelineCompileCount?: number
+    /** Relative to the recorder start like anomaly.t. Null while the loader is up. */
+    loaderDismissedAtMs?: number | null
+    inFlightAtDismiss?: number
+    completedAfterDismiss?: number
+    completedAfterDismissLabels?: readonly string[]
     /** Cars within 30 m of the eye, nearest first: model name, whole metres and what drew each (#1679). No coordinates. */
     nearCars?: NearCarFact[]
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
@@ -588,6 +597,7 @@ export interface RecorderDeps {
   latePipelineCompiles?: () => readonly LatePipelineCompileEvent[]
   /** Uncapped total count of late pipeline compiles (`pipeline-registry.ts`, #1610). */
   latePipelineCompileCount?: () => number
+  pipelineRegistry?: () => PipelineRegistrySnapshot
   /** The page's wasm memory, bytes: a frame it grows in is noted as busy, for `frame_stall` to blame (#1736). */
   pageWasmBytes?: () => number
   clock: () => number
@@ -907,6 +917,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (NOTABLE_CRASH_EVENTS.has(kind)) recoveryProbe.pushCrashEvent(kind, data)
   }
 
+  const behindLoader = (at: number) => {
+    const dismissed = deps.pipelineRegistry?.().loaderDismissedAtMs
+    return dismissed === null || (dismissed !== undefined && at < dismissed)
+  }
   const pushAnomaly = (
     kind: AnomalyKind,
     severity: Severity,
@@ -918,12 +932,16 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   ): boolean => {
     if (!enabled) return false
     const t = nowT()
+    const boot = kind === 'frame_stall' ? detail.behindLoader === true : behindLoader(performance.now())
+    // A boot hitch must not suppress the first hitch during play.
+    if (boot) cooldownKey = 'boot:' + cooldownKey
     const prev = cooldowns.get(cooldownKey)
     if (prev !== undefined && t - prev < cooldownMs) return false
     cooldowns.set(cooldownKey, t)
     const street = deps.whereLabel() || undefined
     const a: Anomaly = {
       id: `a-${++anomalySeq}-${t.toString(36)}`,
+      behindLoader: boot,
       t,
       at: new Date().toISOString(),
       kind,
@@ -980,6 +998,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let wasmBytesWas = 0
   let releaseLongTasks: (() => void) | null = null
   const timingProbe = createTimingProbe({
+    behindLoader,
     startedMs,
     settings: deps.settings,
     governor: deps.governor,
@@ -1874,6 +1893,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         fpsP95: t.fpsP95,
         worstGapMs: t.worstGapMs,
         stalls: t.stalls,
+        gpuIntervalMs: t.gpuIntervalMs,
+        ...(deps.pipelineRegistry ? { inFlightAtDismiss: deps.pipelineRegistry().inFlightAtDismiss } : {}),
         distanceM: r1(hotNum[0] / 10),
         blasts,
         crashes: runtimeProbe.crashes,
@@ -1895,6 +1916,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     },
 
     snapshotSync(options = {}) {
+      const registry = deps.pipelineRegistry?.()
       const p = deps.perf()
       const s = deps.settings()
       const v = deps.view()
@@ -1945,6 +1967,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           targetFps: r1(targetFpsOf(p.targetFps)),
           resolution: resolutionOf(deps.resolution?.()),
           ...(deps.gpuPassMs ? { gpuPassMs: deps.gpuPassMs() } : {}),
+          ...(registry ? {
+            loaderDismissedAtMs: registry.loaderDismissedAtMs === null ? null : registry.loaderDismissedAtMs - startedMs,
+            inFlightAtDismiss: registry.inFlightAtDismiss,
+            completedAfterDismiss: registry.completedAfterDismiss,
+            completedAfterDismissLabels: registry.completedAfterDismissLabels,
+          } : {}),
           ...(deps.latePipelineCompiles ? { latePipelineCompiles: deps.latePipelineCompiles() } : {}),
           ...(deps.latePipelineCompileCount ? { latePipelineCompileCount: deps.latePipelineCompileCount() } : {}),
           ...nearCarsOf(deps.street(), v.eye),

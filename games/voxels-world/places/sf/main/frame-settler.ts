@@ -190,37 +190,74 @@ export interface GpuQueueFence {
   readonly waitMs: number | null
   readonly sunRoom: SunRoomStats
   sunMost(budget: number, moving: boolean): number
-  beginFence(now: number): void
-  finishFence(): void
+  blocked(): boolean
   resetFence(): void
-  noteSubmitted(clock: { readonly busy: boolean } | null, timed: boolean, uiBegan: number, device: GPUDevice, frameMs: number, budget: number): void
+  noteSubmitted(): void
 }
 
-/** Tracks GPU queue depth via timestamp readback or non-overlapping `onSubmittedWorkDone` fences plus sun-tile budget (#73). */
+// Longer than an ordinary hitch. A missing callback must never stop rendering.
+// Check on the next attempted draw so this needs no timers, even in a hidden tab.
+const STALE_FENCE_MS = 1000
+
+/** One fence after all submissions for a frame, independent of the optional timestamp readback. */
 export function createGpuQueueFence(
   query: Pick<URLSearchParams, 'get' | 'has'>,
   off: ReadonlySet<string>,
   shedding: (name: 'sunTilesHalfShare') => boolean,
+  device: GPUDevice,
+  phone: boolean,
 ): GpuQueueFence {
-  let gpuInFlight = 0
-  let gpuFenceArmed = false
-  let gpuSubmitSeq = 0
-  let gpuFenceSeq = 0
-  const queue: QueueSample = { startMs: 0, endMs: null, depth: 0 }
+  const cap = query.get('gpuCap')
+  const maxInFlight = (cap === '2' || (phone && cap !== '0')) ? 2 : 0
+  let submitted = 0, completed = 0
+  // Bound the history even with the cap off and the device silent. Report the oldest
+  // known outstanding submission, never a wait starting at an already retired frame.
+  const starts = new Float64Array(maxInFlight || 64)
+  let lastDone: number | null = null
   let queueWaitMs: number | null = null
-  const beginFence = (now: number) => {
-    gpuFenceSeq = gpuSubmitSeq
-    queue.startMs = now
+  const queue: QueueSample = { startMs: 0, endMs: null, depth: 0, gpuIntervalMs: null }
+  const resetFence = () => {
+    completed = submitted // Any outstanding callbacks now belong to a previous run.
+    lastDone = queue.gpuIntervalMs = queueWaitMs = null
+    queue.depth = 0
+  }
+  void device.lost?.then(resetFence, resetFence)
+  const blocked = () => {
+    if (submitted === completed) return false
+    if (performance.now() - starts[submitted % starts.length] >= STALE_FENCE_MS) {
+      // Keep the pending sample for the recorder until the next submission.
+      completed = submitted
+      lastDone = queue.gpuIntervalMs = null
+      return false
+    }
+    return maxInFlight > 0 && submitted - completed >= maxInFlight
+  }
+  const oldestStart = () => starts[Math.max(completed + 1, submitted - starts.length + 1) % starts.length]
+  const noteSubmitted = () => {
+    if (typeof device.queue.onSubmittedWorkDone !== 'function') return
+    const seq = ++submitted
+    const start = starts[seq % starts.length] = performance.now()
+    queue.startMs = oldestStart()
+    queue.depth = seq - completed
     queue.endMs = null
-    queue.depth = 1
+    try {
+      void device.queue.onSubmittedWorkDone().then(() => {
+        // A later fence covers every earlier submission, even if its callback went missing.
+        if (seq <= completed) return
+        const end = performance.now()
+        queue.gpuIntervalMs = lastDone !== null && seq === completed + 1 && end - lastDone < STALE_FENCE_MS
+          ? end - lastDone : null
+        completed = seq
+        lastDone = end
+        queueWaitMs = end - start
+        if (seq === submitted) { queue.startMs = start; queue.endMs = end }
+        else {
+          queue.startMs = oldestStart()
+          queue.depth = submitted - seq
+        }
+      }, () => { if (seq > completed) resetFence() })
+    } catch { resetFence() }
   }
-  const finishFence = () => {
-    queue.endMs = performance.now()
-    queue.depth = gpuSubmitSeq - gpuFenceSeq + 1
-    queueWaitMs = queue.endMs - queue.startMs
-  }
-  const onGpuFenceDone = () => { finishFence(); gpuFenceArmed = false; gpuInFlight = gpuSubmitSeq - gpuFenceSeq }
-  const resetFence = () => { queue.depth = 0; gpuFenceArmed = false; gpuInFlight = 0 }
 
   const sunRoom: SunRoomStats = {
     tileMs: 1,
@@ -234,8 +271,8 @@ export function createGpuQueueFence(
   const sunMost = (budget: number, moving: boolean): number => {
     if (sunRoom.fixed !== null) return sunRoom.fixed
     if (off.has('sun')) return 0
-    if (!moving) { sunRoom.owed = 0; return gpuInFlight >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
-    if (gpuInFlight >= 2) return 0
+    if (!moving) { sunRoom.owed = 0; return submitted - completed >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
+    if (submitted - completed >= 2) return 0
     const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
     sunRoom.owed = Math.min(sunRoom.owed + share, Math.max(share, sunRoom.tileMs))
     return Math.min(SUN_TILES_A_FRAME, Math.floor(sunRoom.owed / sunRoom.tileMs))
@@ -243,32 +280,13 @@ export function createGpuQueueFence(
 
   return {
     queue,
-    get inFlight() { return gpuInFlight },
+    get inFlight() { return submitted - completed },
     get waitMs() { return queueWaitMs },
     sunRoom,
     sunMost,
-    beginFence,
-    finishFence,
+    blocked,
     resetFence,
-    noteSubmitted(clock, timed, uiBegan, device, frameMs, budget) {
-      const seq = ++gpuSubmitSeq
-      if (clock) {
-        if (timed) beginFence(uiBegan)
-        else if (clock.busy) queue.depth++
-        gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
-      } else if (typeof device.queue.onSubmittedWorkDone === 'function') {
-        if (!gpuFenceArmed && (frameMs > budget * 0.85 || (seq & 3) === 0)) {
-          gpuFenceArmed = true
-          beginFence(performance.now())
-          void device.queue.onSubmittedWorkDone().then(onGpuFenceDone, resetFence)
-        } else if (gpuFenceArmed) {
-          queue.depth++
-          gpuInFlight = Math.min(4, gpuInFlight + 1)
-        }
-      } else {
-        gpuInFlight = 0
-      }
-    },
+    noteSubmitted,
   }
 }
 

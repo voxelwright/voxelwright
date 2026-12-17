@@ -5,12 +5,13 @@ import { FOLIAGE_WARP_MAX_XZ, FOLIAGE_WARP_MAX_Y } from '../wind-field-wgsl.ts'
 import { DISPLAY_PANE } from '../storefront-layout.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 
-/** Shared core octree `march()` + `trace()` WGSL used by both Pass 1 (`cs_vis`) and `fs_sun`. */
+/**
+ * The one walk through the world's cells, `march()`, for Pass 1 (`cs_vis`) and the sun's maps. A sun line asks it by
+ * `trace()` and is done. A look from the eye (vis.ts `tracePixel`) calls it once a leg, in one loop: what it meets may
+ * be fine cells to look into, ground the far model draws, or glass to look through, and the next leg goes on from there.
+ */
 export function marchTraceCoreWgsl(world: World, deps: TraceCodeDeps, withFarModel: boolean, withThrough: boolean, withWindFoliage = false): string {
   const fine = fineCellWgsl(deps.TRIES)
-  const marched = `var hit = march(ro, rd, t0, level0, most, wide, spread, rough, through, eyed);${
-    world.options.bricks && !deps.INLOOP ? `\n  if ((hit.kind & 64u) != 0u && !through) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
-  }`
   const windFoliageHelpers = withWindFoliage ? /* wgsl */ `
 var<private> hitFoliageMeta: f32 = 0.0;
 var<private> rayWindValid: bool = false;
@@ -198,6 +199,23 @@ fn beforeBox(next: f32, lo: vec4f, hi: vec4f, ro: vec3f, inv: vec3f, t: f32) -> 
   let enter = max(m.near.x, max(m.near.y, m.near.z));
   return select(next, enter, enter > t && enter < min(next, m.leave));
 }
+// Where a look from the eye goes on from, when what it met at t is ground the far model draws: past that ground, or
+// -1 when there is no end to it. The t it was given where the cells are drawn.
+fn pastFar(rd: vec3f, met: f32, eps: f32, plain: bool) -> f32 {
+  var t = met;
+  let inv = 1.0 / rd;
+  for (var i = 0u; i < 256u; i++) {
+    work++;
+    let p = g.eye + rd * (t + 0.25 * eps);
+    let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+    let reach = select(baseReach, ditherReach(baseReach, visPx, handoverJit), !plain && (g.flags & 256u) == 0u && ditherOn);
+    if (t <= reach || !farHeld(p) || edited(p)) { break; }
+    let next = farExit(g.eye, rd, inv, p, t);
+    if (next <= t) { return -1.0; }
+    t = next + eps;
+  }
+  return t;
+}
 fn farExit(ro: vec3f, rd: vec3f, inv: vec3f, p: vec3f, t: f32) -> f32 {
   let tile = floor((p.xz - looks.far.xy) / looks.far.z);
   let sides = looks.far.xy + (tile + vec2f(rd.xz > vec2f(0.0))) * looks.far.z;
@@ -234,62 +252,58 @@ fn emptyOctant(lo: u32, hi: u32, cc: vec3u) -> bool {
   let at = (cc.x & 2u) + 4u * (cc.z & 2u) + 16u * (cc.y & 2u);
   return (select(lo, hi, at >= 32u) & (0x00330033u << (at & 31u))) == 0u;
 }
-fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool) -> Hit {
+// What the loop keeps from step to step is what it costs (#1880). A 16-wide thread on Intel's integrated GPUs has room
+// for 64 scalars, and past that every step spills to memory: with each level's numbers, the ray's signs and a whole
+// normal kept, and this loop compiled a second time inside the fine cells' retries, it had 774 spills and took 50 ms of
+// a 480,000 px frame. So a level's layout is read again where a sector is looked up, the cell and the box are packed in
+// a word each, the face met is three bits, and everything rare (the kind met, fine cells, the far model's ground,
+// glass) is the caller's, which comes back for the next leg. Keep it so: count spills before adding a variable here.
+fn faceBits(b: vec3<bool>) -> u32 { return u32(b.x) | (u32(b.y) << 1u) | (u32(b.z) << 2u); }
+fn faceNormal(bits: u32, rd: vec3f) -> vec3f {
+  return -sign(rd) * vec3f((vec3u(bits) >> vec3u(0u, 1u, 2u)) & vec3u(1u));
+}
+fn pack3(v: vec3u) -> u32 { return v.x | (v.y << 8u) | (v.z << 16u); }
+fn unpack3(w: u32) -> vec3u { return (vec3u(w) >> vec3u(0u, 8u, 16u)) & vec3u(255u); }
+// \`cameBy\` is the face (faceBits) the ray came to t0 by, for a cell solid right there.
+fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool, cameBy: u32) -> Hit {
   var hit: Hit;
   hit.t = -1.0;
-  let inv = 1.0 / rd;
-  let negSign = -sign(rd);
-  let ahead = max(sign(rd), vec3f(0.0));
-  let toward = vec3i(sign(rd));
-  var t = t0;
-  var n = vec3f(0.0);
-  var L = level0;
   let plain = (g.flags & 64u) != 0u;
+  var t = t0;
+  var L = level0;
+  var faces = cameBy;
   var have = 0u;
-  var held = vec3i(0);
-  var supAt = 0xffffffffu;
-  var supLo = 0u; var supHi = 0u;
+  var held = 0u;
   var entry = 0u; var rootLo = 0u; var rootHi = 0u; var rootChild = 0u;
   var midLo = 0u; var midHi = 0u; var midChild = 0u;
   ${withWindFoliage ? 'hitFoliageMeta = 0.0; rayWindValid = false;' : ''}
   var lvScale = 1.0;
   var lvCellY = 0;
-  var lvWrap = vec3u(0u);
-  var lvGrid = GRID;
-  var lvBase = 0u;
-  var lvSlots = SLOTS;
-  var lvRoofs = ROOFS;
-  var lvBlockRoofs = BLOCK_ROOFS;
+  var lvWrap = 0u;
+  var lvSectors = 0u;
   var q0 = vec3f(0.0);
-  var rdS = vec3f(0.0);
   var k = vec3f(0.0);
   var eps = 0.0;
   var leaveAt = 0.0;
-  var last = vec3i(0);
   var fresh = true;
-  ${withFarModel ? 'var skipping = false;' : ''}
+  var leaf = 0u; var leafBit = 0u;
   for (var i = 0u; i < most; i++) {
     work++;
     if (fresh) {
       if (L >= g.levels) { break; }
       let lv = g.level[L];
+      let inv = 1.0 / rd;
       // The whole box, its unmade sectors too (#1616): an unmade one is met by its word below, and the ray goes on in
       // the next coarser box from there, so one sector still being made beside or behind the eye no longer cuts the
       // box down for the road ahead.
       let r = reachOf(L);
       lvScale = lv.scale;
       lvCellY = r.cells.y;
-      lvWrap = r.wrap;
-      lvGrid = levelGrid(L);
-      lvBase = levelBase(L);
-      lvSlots = levelSlots(L);
-      lvRoofs = levelRoofs(L);
-      lvBlockRoofs = levelBlockRoofs(L);
+      lvWrap = pack3(r.wrap);
+      lvSectors = pack3(vec3u(r.boxSize) >> vec3u(6u));
       q0 = (ro - r.boxMin) * lvScale;
-      rdS = rd * lvScale;
       k = inv / lvScale;
       eps = 0.002 / lvScale;
-      last = vec3i(r.boxSize) - 1;
       // With ?cascadeband=N a look from the eye leaves a box at its sides somewhere in its last N cells, by a 4 x 4
       // Bayer threshold that moves with TAA's jitter (cascadePx). Off by default: it still read as a checker on facades
       // (common.ts CASCADE_BAND). Never for the sun's lines or rays that go through things (their maps want one answer),
@@ -309,64 +323,64 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       if (rd.y < 0.0 && ro.y > g.sea && !through) { leaveAt = min(leaveAt, (g.sea - ro.y) * inv.y); }
       if (rd.y > 0.0 && ro.y < g.sea && !through) { leaveAt = min(leaveAt, seaOut); }
       have = 0u;
-      supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { if (t >= seaOut) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
       // (Not while a sector of the box is unmade: the box's roof is then of what is made, and an unmade tower may stand
       // over it. The roofs of columns, which count it at the box's top, still bring the look down.)
       if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain && (lv.reach & 0x40000000u) == 0u) {
         let roofT = (roof - ro.y) * inv.y;
-        if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+        if (roofT < leaveAt) { faces = 2u; }
         t = min(roofT, leaveAt) + eps;
       }
     }
-    if (t >= leaveAt) { if (rd.y > 0.0 && ro.y < g.sea && !through && t >= (g.sea - ro.y) * inv.y) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
+    if (t >= leaveAt) { if (rd.y > 0.0 && ro.y < g.sea && !through && t >= (g.sea - ro.y) * (1.0 / rd.y)) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
     var size = 0;
     var low = vec3i(0);
     var kind = 0u;
-    var opaqueNode = 0u; var opaqueBit = 0u;
-    var cell = vec3i(0);
-    ${withFarModel ? 'if (!FAR_MODEL || !skipping) {' : ''}
-    let q = q0 + rdS * t;
-    let c = clamp(vec3i(floor(q)), vec3i(0), last);
-    let moved = c ^ held;
-    let apart = u32(moved.x | moved.y | moved.z);
-    if (apart >= 64u) { have = 0u; } else if (apart >= 16u) { have = min(have, 1u); } else if (apart >= 4u) { have = min(have, 2u); }
-    held = c;
+    let ahead = max(sign(rd), vec3f(0.0));
+    let q = q0 + rd * lvScale * t;
+    let c = clamp(vec3i(floor(q)), vec3i(0), vec3i(unpack3(lvSectors) * 64u) - 1);
+    // The nodes held are still the cell's own until it leaves their 4, 16 or 64 cells.
+    let at4 = vec3u(c) >> vec3u(2u);
+    let cell4 = at4.x | (at4.y << 10u) | (at4.z << 20u);
+    let apart = cell4 ^ held;
+    if ((apart & 0x3f0fc3f0u) != 0u) { have = 0u; } else if ((apart & 0x3fcff3fcu) != 0u) { have = min(have, 1u); } else if (apart != 0u) { have = min(have, 2u); }
+    held = cell4;
     let width = (wide + spread * t) * lvScale;
     low = c;
     if (have == 0u) {
+      let lvGrid = levelGrid(L);
+      let base = levelBase(L);
       let kSec = c >> vec3u(6u);
-      let w = wrapSec(vec3u(kSec), lvWrap, lvGrid);
-      let base = lvBase;
+      let w = wrapSec(vec3u(kSec), unpack3(lvWrap), lvGrid);
       let sup = w >> vec3u(2u);
       if (!plain) {
-        var roofTop = f32(bitcast<i32>(top[base + lvBlockRoofs + sup.x + (lvGrid.x >> 2u) * sup.z]) - lvCellY);
+        var roofTop = f32(bitcast<i32>(top[base + levelBlockRoofs(L) + sup.x + (lvGrid.x >> 2u) * sup.z]) - lvCellY);
         var across = 256.0;
         var corner = vec2f((kSec.xz - vec2i(w.xz & vec2u(3u))) * 64);
         if (q.y <= roofTop) {
-          roofTop = f32(bitcast<i32>(top[base + lvRoofs + w.x + lvGrid.x * w.z]) - lvCellY);
+          roofTop = f32(bitcast<i32>(top[base + levelRoofs(L) + w.x + lvGrid.x * w.z]) - lvCellY);
           across = 64.0;
           corner = vec2f(kSec.xz * 64);
         }
         if (q.y > roofTop) {
           let o = ((corner + ahead.xz * across) - q0.xz) * k.xz;
           let leave = min(o.x, o.y);
-          if (q0.y + rdS.y * leave > roofTop) {
-            n = negSign * vec3f(f32(o.x <= leave), 0.0, f32(o.y <= leave));
+          if (q0.y + rd.y * lvScale * leave > roofTop) {
+            faces = u32(o.x <= leave) | (u32(o.y <= leave) << 2u);
             t = min(max(leave, t), leaveAt) + eps;
             continue;
           }
           let down = (roofTop - q0.y) * k.y;
           if (down > t) {
-            n = vec3f(0.0, 1.0, 0.0);
+            faces = 2u;
             t = down + eps;
             continue;
           }
         }
       }
-      let at = base + lvSlots + 2u * (sup.x + (lvGrid.x >> 2u) * (sup.z + (lvGrid.z >> 2u) * sup.y));
-      if (at != supAt) { supAt = at; supLo = top[at]; supHi = top[at + 1u]; }
+      let at = base + levelSlots(L) + 2u * (sup.x + (lvGrid.x >> 2u) * (sup.z + (lvGrid.z >> 2u) * sup.y));
+      let supLo = top[at]; let supHi = top[at + 1u];
       if ((supLo | supHi) == 0u && !plain) {
         size = 256;
         low = (kSec - vec3i(w & vec3u(3u))) * 64;
@@ -406,7 +420,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             rootLo = pool[entry]; rootHi = pool[entry + 1u]; rootChild = entry + (child & 0xfffffu);
             have = 1u;
             if (enter > t) {
-              n = negSign * vec3f(m.near >= vec3f(enter));
+              faces = faceBits(m.near >= vec3f(enter));
               t = enter + eps;
               continue;
             }
@@ -439,14 +453,14 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           midLo = pool[node]; midHi = pool[node + 1u]; midChild = entry + (child & 0xfffffu);
           have = 2u;
           if (enter > t) {
-            n = negSign * vec3f(m.near >= vec3f(enter));
+            faces = faceBits(m.near >= vec3f(enter));
             t = enter + eps;
             continue;
           }
         }
       }
     }
-    cell = c;
+    var cell = c;
     if (have == 2u && size == 0 && kind == 0u) {
       let kLeaf = c >> vec3u(2u);
       let cc = vec3u(kLeaf) & vec3u(3u);
@@ -458,6 +472,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       } else {
         let node = leafNode(midChild, before(midLo, midHi, bit));
         let info = pool[node + 3u];
+        let toward = vec3i(sign(rd));
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
         ${withWindFoliage ? `let isFoliageBrick = USE_FOLIAGE_WARP && L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
@@ -474,7 +489,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             bmNear = bm.near;
           }
           if (bExit > bEnter + 1e-4) {
-            let enterF = select(n, negSign * vec3f(bmNear >= vec3f(bEnter - 1e-4)), bEnter > t + 1e-4);
+            let enterF = faceNormal(select(faces, faceBits(bmNear >= vec3f(bEnter - 1e-4)), bEnter > t + 1e-4), rd);
             var fLo = 0xffffffffu;
             var fHi = 0xffffffffu;
             if (!isUni) {
@@ -489,7 +504,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
               hit.n = fh.n;
               hit.level = L;
               hit.cell = fh.cell + reachOf(L).cells;
-              break;
+              return hit;
             }
           }
           size = 4;
@@ -503,10 +518,10 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           low = kLeaf * 4;
         } else {
           if (enter > t) {
-            n = negSign * vec3f(m.near >= vec3f(enter));
+            faces = faceBits(m.near >= vec3f(enter));
             t = enter + eps;
             if (t >= leaveAt) { continue; }
-            cell = clamp(vec3i(floor(q0 + rdS * t)), kLeaf * 4, kLeaf * 4 + 3);
+            cell = clamp(vec3i(floor(q0 + rd * lvScale * t)), kLeaf * 4, kLeaf * 4 + 3);
           }
           let leafLo = pool[node];
           let leafHi = pool[node + 1u];
@@ -516,19 +531,15 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let lcc = vec3u(cell) & vec3u(3u);
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             let full = has(leafLo, leafHi, lbit);
-            if (full && !through) {
-              if (leafOpaque(info)) { opaqueNode = node; opaqueBit = lbit; kind = 0x10000u; break; }
-              kind = pagedKind(node, lbit) | 0x10000u;
-              ${world.options.bricks && deps.INLOOP ? fine.BLOCK : 'break;'}
-            }
+            if (full && !through) { leaf = node; leafBit = lbit; kind = 0x10000u; break; }
             if (side.x <= side.y && side.x <= side.z) {
-              t = side.x; side.x += each.x; cell.x += toward.x; n = vec3f(-f32(toward.x), 0.0, 0.0);
+              t = side.x; side.x += each.x; cell.x += toward.x; faces = 1u;
             } else if (side.y <= side.z) {
-              t = side.y; side.y += each.y; cell.y += toward.y; n = vec3f(0.0, -f32(toward.y), 0.0);
+              t = side.y; side.y += each.y; cell.y += toward.y; faces = 2u;
             } else {
-              t = side.z; side.z += each.z; cell.z += toward.z; n = vec3f(0.0, 0.0, -f32(toward.z));
+              t = side.z; side.z += each.z; cell.z += toward.z; faces = 4u;
             }
-            ${withThrough ? `if (full${world.options.bricks && deps.INLOOP ? ' && through' : ''}) {
+            ${withThrough ? `if (full) {
               var kv = 1u;
               if (!leafOpaque(info)) { kv = pagedKind(node, lbit); }
               if (((kv & 15u) != 11u || L > 1u) && ((kv & 79u) != 76u || L > 2u)) { hit.t = t; hit.kind = 1u; }
@@ -540,28 +551,10 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         }
       }
     }
-    ${withFarModel ? '}' : ''}
-    if (${withFarModel ? '((FAR_MODEL && skipping) || kind != 0u)' : 'kind != 0u'} && !through) {
-      ${withFarModel ? `if (FAR_MODEL && eyed && looks.far.w > 0.0 && all(ro == g.eye)) {
-        let p = ro + rd * (t + 0.25 * eps);
-        let baseReach = select(reachAt(p, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
-        let reach = select(baseReach, ditherReach(baseReach, visPx, handoverJit), !plain && (g.flags & 256u) == 0u && ditherOn);
-        if (t > reach && farHeld(p) && !edited(p)) {
-          let next = farExit(ro, rd, inv, p, t);
-          if (next <= t) { hit.t = -1.0; hit.left = true; break; }
-          t = next + eps;
-          skipping = true;
-          have = 0u;
-          continue;
-        }
-      }
-      if (FAR_MODEL && skipping) { skipping = false; continue; }` : ''}
+    if (kind != 0u && !through) {
       hit.t = t;
       hit.kind = kind & 0xffffu;
-      if (opaqueNode != 0u) { hit.kind = pagedKind(opaqueNode, opaqueBit); }
-      hit.n = n;
-      hit.level = L;
-      hit.cell = cell + reachOf(L).cells;
+      hit.cell = cell;
       break;
     }
     let out = ((vec3f(low) + ahead * f32(size)) - q0) * k;
@@ -569,19 +562,26 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
     ${withThrough ? `if (kind != 0u && (((kind & 15u) != 11u || L > 1u) && ((kind & 79u) != 76u || L > 2u))) { hit.t = max(next, t); hit.kind = kind & 0xffffu; }` : ''}
     // An unmade sector (#1616) set leaveAt to t: keep the face the ray came in by, not the far face of a sector it
     // never crossed, for a coarser box solid right there. (Everywhere else leaveAt is past t, or the box was left above.)
-    n = select(negSign * vec3f(out <= vec3f(next)), n, leaveAt <= t);
+    faces = select(faceBits(out <= vec3f(next)), faces, leaveAt <= t);
     t = min(max(next, t), leaveAt) + eps;
   }
-  if (hit.t < 0.0 && !hit.left) {
-    hit.level = min(L, g.levels - 1u);
-    hit.left = L >= g.levels;
+  hit.left = hit.t < 0.0 && L >= g.levels;
+  hit.level = min(L, g.levels - 1u);
+  if (hit.t >= 0.0 && !through) {
+    if (leaf != 0u) { hit.kind = pagedKind(leaf, leafBit); }
+    hit.n = faceNormal(faces, rd);
+    hit.cell += reachOf(L).cells;
   }
   return hit;
 }
-${world.options.bricks || world.options.fineSun ? fine.FINER + (world.options.bricks && !deps.INLOOP ? fine.REFINE : '') : ''}
+${world.options.bricks || world.options.fineSun ? fine.FINER + (world.options.bricks && !withThrough ? fine.FINE : '') : ''}
+${withThrough ? `// The whole of a line through everything on it, as the sun's maps ask.
 fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, spread: f32, rough: bool, through: bool, eyed: bool) -> Hit {
-  ${marched}
-  if (through || rd.y >= 0.0 || ro.y <= g.sea) { return hit; }
+  return march(ro, rd, t0, level0, most, wide, spread, rough, through, eyed, 0u);
+}` : `// What a ray that looks down from over the sea meets: the sea, where nothing \`met\` stands before it.
+fn orSea(ro: vec3f, rd: vec3f, met: Hit, level0: u32) -> Hit {
+  var hit = met;
+  if (rd.y >= 0.0 || ro.y <= g.sea) { return hit; }
   let t = (g.sea - ro.y) / rd.y;
   if (hit.t >= 0.0 && hit.t <= t) { return hit; }
   let p = ro + rd * t;
@@ -598,7 +598,7 @@ fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
   hit.level = L;
   hit.cell = vec3i(floor((p - lv.boxMin) * lv.scale - vec3f(0.0, 0.5, 0.0))) + lv.cells;
   return hit;
-}
+}`}
 `
 }
 // Used by visibility, primary and both reflection passes. Packed visibility
