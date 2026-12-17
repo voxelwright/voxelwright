@@ -4,7 +4,7 @@ import type { PreparedSmoke, SmokeRegion } from './paged-effects.ts'
 // shadows (sunMap) and dynamic local lights (fires, explosions, street lamps, car headlights).
 // When a voxel solidity sampler is attached (`setSolidSampler`), an internal 32^3 Eulerian
 // `SmokeGrid` advects buoyant indoor smoke beneath solid ceilings and vents it through openings.
-import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
@@ -12,7 +12,7 @@ import type { Piece } from './pieces.ts'
 import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, ENGINE_FIRE, crashGridShown, crashPointCpu, impactSeverity, type CrashGridShown, type DeformState } from './crash-field.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
-import { createBillows, type Billows } from './billows.ts'
+import { createBillows, SMALL_SMOKE_FORMAT, type Billows } from './billows.ts'
 import { ventFace } from './vent-face.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -131,6 +131,9 @@ interface FireSeat { readonly car: object | undefined; readonly lit: number; x: 
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
 
+/** Random squares a side of the texture the smoke's lumps are read from (a power of two: seeds are masked by it, and it repeats). */
+const LUMPS = 128
+
 const CODE = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
@@ -138,10 +141,12 @@ struct U {
   up: vec3f, resX: f32,
   forward: vec3f, resY: f32,
   sun: vec3f, day: f32,
-  hasWorld: u32, smokeGain: f32, flameGain: f32, pad2: u32,
+  hasWorld: u32, smokeGain: f32, flameGain: f32, step: u32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var lumps: texture_2d<f32>;
+@group(0) @binding(3) var between: sampler;
 ${GLOBALS}
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(0) var<uniform> g: Globals;
@@ -173,15 +178,13 @@ fn puffTownLamps(at: vec3f, n: vec3f) -> f32 {
 }
 
 // Forward-scattering silver-lining & internal volumetric multiple-scattering glow from nearby local lights
-// (crimson car taillights, warm streetlights, headlights, fires, #1567).
-fn evalSmokeScatter(p: vec3f, n: vec3f, rd: vec3f, roundZ: f32, body: f32, billow: f32) -> vec3f {
-  if (localLights.info.x == 0u) { return vec3f(0.0); }
+// (crimson car taillights, warm streetlights, headlights, fires, #1567). Summed at a puff's corners (#1878); the pixel
+// weighs the sums by its own rim and thickness (smokeScatter).
+struct Scatter { wrap: vec3f, rim: vec3f, glow: vec3f }
+fn evalSmokeScatter(p: vec3f, n: vec3f, rd: vec3f) -> Scatter {
+  var sum = Scatter(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+  if (localLights.info.x == 0u) { return sum; }
   let masks = localLightMask(p);
-  if ((masks.x | masks.y) == 0u) { return vec3f(0.0); }
-  let rimEdge = pow(1.0 - max(roundZ, 0.0), 1.65) * (0.45 + 0.55 * (1.0 - body * 0.42));
-  // Optically translucent internal cloud thickness: peaks where smoke billows are dense yet backlit from inside.
-  let internalTrans = (0.38 + 0.62 * roundZ) * (0.48 + 0.52 * billow) * exp(-body * 0.55);
-  var sum = vec3f(0.0);
   for (var word = 0u; word < 2u; word++) {
     var mask = select(masks.x, masks.y, word == 1u);
     let baseIdx = word * 32u;
@@ -214,13 +217,24 @@ fn evalSmokeScatter(p: vec3f, n: vec3f, rd: vec3f, roundZ: f32, body: f32, billo
       let lMin = min(rad.r, min(rad.g, rad.b));
       let sat = (lMax - lMin) / max(lMax, 1e-4);
       let nearGlow = (1.0 - smoothstep(0.0, 0.65, norm2)) * (0.45 + 0.75 * sat);
-      sum += rad * (wrapNdl * 0.28 + (0.28 + 0.85 * fwd) * rimEdge + internalTrans * nearGlow * 0.42);
+      sum.wrap += rad * (wrapNdl * 0.28);
+      sum.rim += rad * (0.28 + 0.85 * fwd);
+      sum.glow += rad * (nearGlow * 0.42);
     }
   }
+  return sum;
+}
+fn smokeScatter(wrap: vec3f, rim: vec3f, glow: vec3f, roundZ: f32, body: f32, billow: f32) -> vec3f {
+  let rimEdge = pow(1.0 - max(roundZ, 0.0), 1.65) * (0.45 + 0.55 * (1.0 - body * 0.42));
+  // Optically translucent internal cloud thickness: peaks where smoke billows are dense yet backlit from inside.
+  let internalTrans = (0.38 + 0.62 * roundZ) * (0.48 + 0.52 * billow) * exp(-body * 0.55);
+  let sum = wrap + rim * rimEdge + glow * internalTrans;
   let peak = max(sum.r, max(sum.g, sum.b));
   return sum / (1.0 + max(peak - 0.55, 0.0) * 0.85);
 }
 
+// How far out from a puff's middle its light is read, in radii: on the disc, where the smoke is.
+const LIT_AT = 0.6;
 struct Out {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
@@ -228,7 +242,18 @@ struct Out {
   @location(2) @interpolate(flat) more: vec4f,
   @location(3) seen: vec3f,
   @location(4) @interpolate(flat) radius: f32,
+  // The light on it, read at its corners (#1878). Sun: each corner's shadow, eased between them by the pixel.
+  @location(5) @interpolate(flat) sunAt: vec4f,
+  @location(6) lit: vec3f,
+  @location(7) wrap: vec3f,
+  @location(8) rim: vec3f,
+  @location(9) glow: vec3f,
+  @location(10) @interpolate(flat) tint: vec3f,
+  @location(11) @interpolate(flat) base: vec4f,
 }
+// A puff's own colour in linear light, and how pale it is (steam and dust scatter, oil smoke does not).
+fn puffBase(colour: vec3f) -> vec3f { return pow(max(colour, vec3f(0.0)), vec3f(2.2)); }
+fn puffPale(colour: vec3f) -> f32 { return smoothstep(0.42, 0.82, dot(colour, vec3f(0.333))); }
 const NEAR = ${NEAR.toFixed(1)};
 const FAR = ${FAR.toFixed(1)};
 @vertex fn vs(@builtin(vertex_index) v: u32, @location(0) at: vec4f, @location(1) colour: vec4f, @location(2) more: vec4f) -> Out {
@@ -246,6 +271,37 @@ const FAR = ${FAR.toFixed(1)};
   out.more = more;
   out.seen = world;
   out.radius = at.w;
+  // The player can stand inside a blast's smoke, where a dozen puffs each cover the whole picture: the sun's shadow
+  // and the lamps, read at every pixel of every one, took 100 ms of a frame on integrated graphics (#1878). Light
+  // changes slowly across a puff, so its corners read it, each as the round puff faces there.
+  out.sunAt = vec4f(1.0);
+  out.base = vec4f(puffBase(colour.rgb), puffPale(colour.rgb));
+  if (more.w < 0.0 || u.hasWorld == 0u || d + at.w <= NEAR) { return out; }
+  let facing = sqrt(1.0 - 2.0 * LIT_AT * LIT_AT);
+  let middle = at.xyz - u.forward * (facing * at.w * 0.45);
+  if (g.levels > 0u) {
+    for (var c = 0u; c < 4u; c++) {
+      let k = (vec2f(f32(c & 1u), f32(c >> 1u)) * 2.0 - 1.0) * (LIT_AT * at.w);
+      let sunny = sunlit(middle + u.right * k.x + u.up * k.y, u.sun, 0u);
+      out.sunAt[c] = select(1.0, sunny, sunny >= 0.0);
+    }
+  }
+  let p = middle + (u.right * corner.x + u.up * corner.y) * (LIT_AT * at.w);
+  let n = normalize((u.right * corner.x + u.up * corner.y) * LIT_AT - u.forward * facing);
+  let rd = normalize(p - u.eye);
+  let localAlbedo = mix(out.base.rgb, vec3f(0.14), 0.14);
+  if (localLights.info.x > 0u) {
+    // Keep daytime dark oil soot reading as authentic charcoal-black smoke rather than glowing orange-peach fog.
+    let much = mix(0.28, 1.0, smoothstep(0.15, 0.75, 1.0 - u.day)) * (1.0 - smoothstep(0.25, 0.85, more.x));
+    let s = evalSmokeScatter(p, n, rd);
+    let tint = mix(localAlbedo, vec3f(0.36), 0.26 * out.base.a);
+    out.lit = evalLocalLights(p, n, rd, localAlbedo, 0.95, 0.0, 0.0) * much;
+    out.wrap = s.wrap;
+    out.rim = s.rim;
+    out.glow = s.glow;
+    out.tint = tint * much;
+  }
+  if (g.weather.z > 0.0) { out.lit += localAlbedo * vec3f(1.0, 0.78, 0.48) * puffTownLamps(p, n) * g.weather.z * 0.95; }
   return out;
 }
 fn lump(c: vec2i, seed: u32) -> f32 {
@@ -253,22 +309,21 @@ fn lump(c: vec2i, seed: u32) -> f32 {
   h = (h ^ (h >> 13u)) * 0x5bd1e995u;
   return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
 }
-// Lumps with soft sides: the hash at the corners of a square, eased between them.
-fn cloud(p: vec2f, seed: u32) -> f32 {
-  let c = vec2i(floor(p));
-  let f = fract(p);
-  let e = f * f * (3.0 - 2.0 * f);
-  return mix(mix(lump(c, seed), lump(c + vec2i(1, 0), seed), e.x), mix(lump(c + vec2i(0, 1), seed), lump(c + vec2i(1, 1), seed), e.x), e.y);
+// Lumps with soft sides: four fields of random squares kept in a texture (LUMPS a side, one a channel), eased between
+// by the sampler. Hashed here instead, they were most of what a pixel of smoke ran (#1878).
+fn clouds(p: vec2f, off: vec2f) -> vec4f {
+  let c = floor(p);
+  let f = p - c;
+  return textureSampleLevel(lumps, between, (c + f * f * (3.0 - 2.0 * f) + off + 0.5) / ${LUMPS}.0, 0.0);
 }
 fn billowAt(uv: vec2f, drift: vec2f, seed: u32) -> f32 {
-  let p1 = uv * 2.1 + drift;
-  let w0 = cloud(p1, seed);
-  let w1 = cloud(p1 + vec2f(5.2, 1.3), seed + 3u);
-  let warp = vec2f(w0 - 0.5, w1 - 0.5) * 0.58;
+  let off = vec2f(f32((seed * 73u) & ${LUMPS - 1}u), f32(((seed * 151u) >> 8u) & ${LUMPS - 1}u));
+  let w = clouds(uv * 2.1 + drift, off).xy;
+  let warp = (w - 0.5) * 0.58;
   let p2 = (uv + warp) * 3.9 + drift * 1.55;
   let rot = vec2f(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8);
   let p3 = rot * 7.8 + warp * 1.9 - drift * 1.2;
-  return w0 * 0.46 + cloud(p2, seed + 7u) * 0.35 + cloud(p3, seed + 19u) * 0.19;
+  return w.x * 0.46 + clouds(p2, off).z * 0.35 + clouds(p3, off).w * 0.19;
 }
 // C1-smooth cubic Hermite soft-particle depth fade matching evalSoftDepthFade on CPU (#1566).
 fn puffSoftDepthFade(deltaZ: f32, fadeDist: f32) -> f32 {
@@ -293,7 +348,7 @@ struct PuffShade {
 fn evalPuffFs(in: Out) -> PuffShade {
   // Manual scene depth comparison + soft-particle fade (reads to.depth without depth-attachment conflict).
   let maxCoord = vec2i(max(i32(u.resX) - 1, 0), max(i32(u.resY) - 1, 0));
-  let px = clamp(vec2i(in.pos.xy), vec2i(0), maxCoord);
+  let px = clamp(vec2i(in.pos.xy) * i32(u.step), vec2i(0), maxCoord);
   let sceneD = textureLoad(depthTex, px, 0);
   let sceneLinearZ = select(FAR, min(NEAR / max(sceneD, 1e-7), FAR), sceneD > 0.0);
   let fragLinearZ = dot(in.seen, u.forward);
@@ -369,24 +424,20 @@ fn evalPuffFs(in: Out) -> PuffShade {
   let sunFace = clamp(dot(round, towards) * 0.65 + 0.35 + foldRelief * 0.55, 0.0, 1.25);
   let topLight = 0.5 + 0.5 * round.y;
   let rim = pow(1.0 - max(round.z, 0.0), 2.2) * (0.25 + 0.55 * max(dot(towards, vec3f(0.0, 0.0, 1.0)), 0.0));
-  // World-space spherical normal and sample position on the puff's front hemisphere for shadow & local lights.
-  let worldN = normalize(u.right * round.x + u.up * round.y - u.forward * round.z);
   let rd = normalize(in.seen);
-  let worldP = in.seen + u.eye - u.forward * (round.z * in.radius * 0.45);
   var worldSun = 1.0;
   var sunRadiance = vec3f(1.35, 1.25, 1.08) * mix(0.04, 1.0, u.day);
   var skyAmbient = mix(vec3f(0.05, 0.07, 0.12), vec3f(0.14, 0.20, 0.30), topLight) * mix(0.04, 1.0, u.day);
   if (u.hasWorld != 0u && g.levels > 0u) {
-    let sunny = sunlit(worldP, u.sun, 0u);
-    if (sunny >= 0.0) { worldSun = sunny; }
+    let across = in.uv * 0.5 + 0.5;
+    worldSun = mix(mix(in.sunAt.x, in.sunAt.y, across.x), mix(in.sunAt.z, in.sunAt.w, across.x), across.y);
     sunRadiance = g.lightSun.rgb * 1.85;
     let fillDown = vec3f(0.10, 0.10, 0.105) * g.lightFill.a;
     skyAmbient = mix(fillDown, g.lightFill.rgb * 0.95, topLight);
   }
   // Pale steam & combat dust scatter light forward (Henyey-Greenstein backlit silver lining); dark oil smoke keeps deep shadowed undersides.
-  let baseCol = pow(max(in.colour.rgb, vec3f(0.0)), vec3f(2.2));
-  let lum = dot(in.colour.rgb, vec3f(0.333));
-  let scatter = smoothstep(0.42, 0.82, lum);
+  let baseCol = in.base.rgb;
+  let scatter = in.base.a;
   let sunCos = dot(rd, u.sun);
   let fwdPhase = puffForwardPhase(sunCos, 0.56);
   let thinEdge = (1.0 - clamp(body * 0.85, 0.0, 0.85)) * pow(1.0 - max(round.z, 0.0), 1.45);
@@ -394,23 +445,8 @@ fn evalPuffFs(in: Out) -> PuffShade {
   let shadowTint = mix(skyAmbient, max(skyAmbient * 1.45, vec3f(0.28, 0.32, 0.38) * mix(0.06, 1.0, u.day)), scatter * 0.65);
   let sunTint = sunRadiance * (sunFace * 0.85 + rim * 0.28 + sunFwdScatter * 0.62) * worldSun;
   var smoke = baseCol * (shadowTint + sunTint);
-  // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights.
-  // Keep daytime dark oil soot reading as authentic charcoal-black smoke rather than glowing orange-peach fog.
-  if (u.hasWorld != 0u) {
-    let localAlbedo = mix(baseCol, vec3f(0.14), 0.14);
-    let nightSmokeScale = mix(0.28, 1.0, smoothstep(0.15, 0.75, 1.0 - u.day));
-    if (localLights.info.x > 0u) {
-      let localDiff = evalLocalLights(worldP, worldN, rd, localAlbedo, 0.95, 0.0, 0.0);
-      let localRim = evalSmokeScatter(worldP, worldN, rd, round.z, body, billow) * mix(localAlbedo, vec3f(0.36), 0.26 * scatter);
-      smoke += (localDiff + localRim) * nightSmokeScale * (1.0 - smoothstep(0.25, 0.85, heat));
-    }
-    if (g.weather.z > 0.0) {
-      let townPool = puffTownLamps(worldP, worldN);
-      if (townPool > 0.0) {
-        smoke += localAlbedo * vec3f(1.0, 0.78, 0.48) * townPool * g.weather.z * 0.95;
-      }
-    }
-  }
+  // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights (the corners').
+  smoke += in.lit + smokeScatter(in.wrap, in.rim, in.glow, round.z, body, billow) * in.tint;
   // Keep non-emissive smoke below aggressive bloom threshold so bright steam never blooms into a glowing orb.
   smoke = min(smoke, vec3f(1.75));
   // Fire in linear HDR: deep red-orange skirts climbing into incandescent gold-white cores that bloom smoothly under AgX.
@@ -446,6 +482,77 @@ struct PuffReactOut {
   return PuffReactOut(s.colour, vec4f(s.reactive, 0.0, 0.0, 1.0));
 }
 `
+
+/**
+ * Puts smoke drawn at a half or a quarter of the picture's size back over it (#1878). Each pixel takes the four small
+ * pixels round it, the ones at its own depth before the others, so smoke behind a post does not bleed over it nor the
+ * post's hole in the smoke spread past its edge.
+ */
+const SPREAD = /* wgsl */ `
+// (The smoke's own uniforms, U above: the picture's size is the w of the third and fourth, the step the last word.)
+@group(0) @binding(0) var<uniform> u: array<vec4f, 6>;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(1) @binding(0) var small: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(v & 1u) * 4.0 - 1.0, f32(v >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+fn farAt(px: vec2i) -> f32 {
+  let d = textureLoad(depthTex, px, 0);
+  return select(${FAR.toFixed(1)}, min(${NEAR.toFixed(1)} / max(d, 1e-7), ${FAR.toFixed(1)}), d > 0.0);
+}
+fn spread(pos: vec2f) -> vec4f {
+  let z = farAt(vec2i(pos));
+  let step = i32(bitcast<u32>(u[5].w));
+  let at = pos / f32(step) - 0.5;
+  let low = floor(at);
+  let f = at - low;
+  // (Both textures may be larger than the picture in them, when the resolution is dynamic.)
+  let deepest = vec2i(i32(u[2].w), i32(u[3].w)) - 1;
+  let most = deepest / step;
+  var sum = vec4f(0.0);
+  var total = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let o = vec2i(k & 1, k >> 1u);
+    let h = clamp(vec2i(low) + o, vec2i(0), most);
+    let smoke = textureLoad(small, h, 0);
+    let there = farAt(min(h * step, deepest));
+    let w2 = select(1.0 - f, f, o == vec2i(1));
+    let w = w2.x * w2.y / (0.02 + abs(there - z) / min(there, z)) + 1e-5;
+    sum += smoke * w;
+    total += w;
+  }
+  return sum / total;
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f { return spread(pos.xy); }
+// The scene's depth at the small picture's size, for the billows: the same pixel of each block as everything above reads.
+@fragment fn shrink(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 {
+  let deepest = vec2i(i32(u[2].w), i32(u[3].w)) - 1;
+  return textureLoad(depthTex, min(vec2i(pos.xy) * i32(bitcast<u32>(u[5].w)), deepest), 0);
+}
+struct Both { @location(0) colour: vec4f, @location(1) reactive: vec4f }
+@fragment fn fs_react(@builtin(position) pos: vec4f) -> Both {
+  let c = spread(pos.xy);
+  // (As evalPuffFs tells it, from the stack and not each puff: how much it covers, or how bright it burns through.)
+  let burns = max(dot(c.rgb, vec3f(0.2126, 0.7152, 0.0722)) - 1.75 * c.a, 0.0);
+  return Both(c, vec4f(max(clamp(c.a * 1.15, 0.0, 0.92), clamp(burns / (0.35 + burns), 0.0, 0.95)), 0.0, 0.0, 1.0));
+}
+`
+/**
+ * How much smaller than the picture smoke is drawn, by how many times over it covers it: at and over each first number,
+ * until it is down to the second (two, so that it does not go to and fro). A wheel's smoke or a burning car seen from
+ * outside stays whole; in the middle of a blast's smoke, where a quarter serves, there is no edge of it in view.
+ */
+const SMALLER = [[1.5, 1, 2], [12, 8, 4]] as const
+
+const LUMPS_TEXELS = (() => {
+  const texels = new Uint8Array(LUMPS * LUMPS * 4)
+  let h = 0x9e3779b9
+  for (let i = 0; i < texels.length; i++) {
+    h ^= h << 13; h ^= h >>> 17; h ^= h << 5
+    texels[i] = h >>> 24
+  }
+  return texels
+})()
 
 export interface Puffs {
   /** A blast `radius` cells across at `at` (the world's finest cells): a flash, a ball of fire, the smoke it leaves. */
@@ -518,6 +625,8 @@ export interface Puffs {
   /** Emits flickering warm firelight from active blasts, burning buildings, crash engine flames, and fireballs. */
   lights(sink: LocalLightSink): void
   readonly live: number
+  /** How many times over the smoke of the last `prepare()` covered the picture, and how much smaller than the picture that had it drawn: 1, 2 or 4 (#1878). */
+  readonly cover: { layers: number; step: number }
   warm?(): Promise<void>
 }
 
@@ -532,24 +641,32 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     entries: [
       { binding: 0, visibility: both, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 0, visibility: both, buffer: {} },
+      { binding: 1, visibility: both, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 2, visibility: both, buffer: {} },
     ],
   })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, worldLayout] })
+  const halfLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
+  const spreadLayout = device.createPipelineLayout({ bindGroupLayouts: [ownLayout, halfLayout] })
   const blend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
   const reactiveBlend: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'max' }
   let pipeline: GPURenderPipeline | null = null
   let pipelineReact: GPURenderPipeline | null = null
+  let halfPipeline: GPURenderPipeline | null = null
+  let spreadPipeline: GPURenderPipeline | null = null
+  let spreadReact: GPURenderPipeline | null = null
+  let shrinkPipeline: GPURenderPipeline | null = null
   let lastBillowsWroteReactive = false
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
-    if (pipeline && pipelineReact) return billowsInst.warm?.() ?? Promise.resolve()
+    if (pipeline && pipelineReact && halfPipeline && spreadPipeline && spreadReact && shrinkPipeline) return billowsInst.warm?.() ?? Promise.resolve()
     return (warming ??= Promise.all([
       shader(device, 'puffs', CODE).then((module) => {
         const vertex: GPUVertexState = {
@@ -577,17 +694,54 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
             },
             primitive: { topology: 'triangle-strip', cullMode: 'none' },
           }, { warmPhase: 'first5m' }),
+          format === SMALL_SMOKE_FORMAT ? null : createRenderPipelineAsync(device, {
+            label: 'puffs-half', layout,
+            vertex,
+            fragment: { module, entryPoint: 'fs', targets: [{ format: SMALL_SMOKE_FORMAT, blend: { color: blend, alpha: blend } }] },
+            primitive: { topology: 'triangle-strip', cullMode: 'none' },
+          }, { warmPhase: 'first5m' }),
         ])
       }),
+      shader(device, 'puffs-spread', SPREAD).then((module) => Promise.all([
+        createRenderPipelineAsync(device, {
+          label: 'puffs-spread', layout: spreadLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'fs', targets: [{ format, blend: { color: blend, alpha: blend } }] },
+          primitive: { topology: 'triangle-list' },
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
+          label: 'puffs-spread-react', layout: spreadLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs_react',
+            targets: [
+              { format, blend: { color: blend, alpha: blend } },
+              { format: REACTIVE_FORMAT, blend: { color: reactiveBlend, alpha: reactiveBlend } },
+            ],
+          },
+          primitive: { topology: 'triangle-list' },
+        }, { warmPhase: 'first5m' }),
+        createRenderPipelineAsync(device, {
+          label: 'puffs-shrink', layout: device.createPipelineLayout({ bindGroupLayouts: [ownLayout] }),
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint: 'shrink', targets: [{ format: SMALL_SMOKE_FORMAT, writeMask: 0 }] },
+          primitive: { topology: 'triangle-list' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
+        }, { warmPhase: 'first5m' }),
+      ])),
       billowsInst.warm?.() ?? Promise.resolve(),
     ]).then(
-      ([[p, pr]]) => { pipeline = p; pipelineReact = pr },
+      ([[p, pr, ph], [sp, spr, sh]]) => { pipeline = p; pipelineReact = pr; halfPipeline = ph ?? p; spreadPipeline = sp; spreadReact = spr; shrinkPipeline = sh },
       (e) => { warming = null; console.error('puffs pipeline failed', e) },
     ))
   }
   if (!defer) await warm()
   const uniforms = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({ label: 'puff instances', size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const lumps = device.createTexture({ label: 'puff lumps', size: [LUMPS, LUMPS], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: lumps }, LUMPS_TEXELS, { bytesPerRow: LUMPS * 4 }, [LUMPS, LUMPS])
+  const lumpsView = lumps.createView(), between = device.createSampler({ label: 'puff lumps', magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
   // Fallback world lighting group for standalone tests without a bound Marcher.
   const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const dummySun = device.createTexture({ size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -607,11 +761,39 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         depth,
         group: device.createBindGroup({
           layout: ownLayout,
-          entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: depth }],
+          entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: depth }, { binding: 2, resource: lumpsView }, { binding: 3, resource: between }],
         }),
       }
     }
     return ownBind.group
+  }
+  /** The smoke's small picture and the scene's depth at its size: made the first time smoke fills the view, and again when the scene's own size changes. */
+  let small: { tex: GPUTexture; view: GPUTextureView; deep: GPUTexture; deepView: GPUTextureView; group: GPUBindGroup; width: number; height: number } | null = null
+  const smallFor = (to: Target) => {
+    const size = to.allocSize ?? to.size, width = Math.ceil(size[0] / 2), height = Math.ceil(size[1] / 2)
+    if (!small || small.width !== width || small.height !== height) {
+      small?.tex.destroy()
+      small?.deep.destroy()
+      const tex = device.createTexture({ label: 'puffs small', size: [width, height], format: SMALL_SMOKE_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+      const deep = device.createTexture({ label: 'puffs small depth', size: [width, height], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      const view = tex.createView()
+      small = { tex, view, deep, deepView: deep.createView(), width, height, group: device.createBindGroup({ layout: halfLayout, entries: [{ binding: 0, resource: view }] }) }
+    }
+    return small
+  }
+  /** How many times over `n` packed puffs cover the picture. */
+  const layersOf = (n: number, view: View, size: readonly [number, number], ax: number, ay: number, az: number): number => {
+    const { eye, right, up, forward, tanHalf } = view, wide = tanHalf * size[0] / size[1]
+    let sum = 0
+    for (let k = 0; k < n; k++) {
+      const o = k * EACH, x = packed[o] + ax - eye[0], y = packed[o + 1] + ay - eye[1], z = packed[o + 2] + az - eye[2]
+      const d = x * forward[0] + y * forward[1] + z * forward[2]
+      if (d <= NEAR) continue
+      const r = packed[o + 3] / d, cx = (x * right[0] + y * right[1] + z * right[2]) / d, cy = (x * up[0] + y * up[1] + z * up[2]) / d
+      const w = Math.min(wide, cx + r) - Math.max(-wide, cx - r), h = Math.min(tanHalf, cy + r) - Math.max(-tanHalf, cy - r)
+      if (w > 0 && h > 0) sum += w * h
+    }
+    return sum / (4 * wide * tanHalf)
   }
   let worldBind: { march: Marcher; group: GPUBindGroup } | null = null
   const worldFor = () => {
@@ -837,12 +1019,13 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   }
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
-  let preparedCount = 0
+  let preparedCount = 0, layers = 0, step = 1, smallDrawn = false
   let preparedOwnBind: GPUBindGroup | null = null
   let preparedWorldBind: GPUBindGroup | null = null
   const self: Puffs = {
     warm,
     get live() { return live + (grid ? grid.activeCount : 0) },
+    get cover() { return { layers, step } },
     get smokeGrid() { return grid },
     get billows() { return billowsInst },
     get billowsEnabled() { return billowsEnabled },
@@ -1426,10 +1609,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (dirty) syncPuffs(billowsInst.clock, false)
       lastEye[0] = view.eye[0]; lastEye[1] = view.eye[1]; lastEye[2] = view.eye[2]
       hasEye = true
-      // Solid depth-tested explosion billows & close-range 3D flame tongues render before transparent puffs.
-      if (billowsEnabled && billowsInst.hasWork(view.eye)) {
-        lastBillowsWroteReactive = billowsInst.draw(encoder, to, view, sun, day, velocityView, temporal, reactiveView, reactiveClear)
-      }
+      smallDrawn = false
+      const billowing = billowsEnabled && billowsInst.hasWork(view.eye)
       if (grid && grid.isInitialized && grid.activeCount > 0) {
         const cx = grid.originX + GRID_HALF, cy = grid.originY + GRID_HALF, cz = grid.originZ + GRID_HALF
         if (
@@ -1441,7 +1622,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         }
       }
       const gridActive = !!grid && grid.activeCount > 0
-      if (!live && !gridActive) return false
+      if (!live && !gridActive && !billowing) { step = 1; layers = 0; return false }
       const ax = Math.floor(view.eye[0] / 64) * 64
       const ay = Math.floor(view.eye[1] / 64) * 64
       const az = Math.floor(view.eye[2] / 64) * 64
@@ -1513,22 +1694,66 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         device.queue.writeBuffer(instances, 0, packed, 0, n * EACH)
       }
 
-      if (!n) return false
-      if (!pipeline || !pipelineReact) { void warm(); return false }
+      const ready = pipeline && pipelineReact && halfPipeline && spreadPipeline && spreadReact && shrinkPipeline
+      if (!ready) void warm()
+      // (The billows' own count is the last frame's: they are packed as they are drawn.)
+      layers = layersOf(n, view, to.size, ax, ay, az) + (billowing ? billowsInst.layers : 0)
+      const was = step
+      step = 1
+      if (ready) for (const [from, until, smaller] of SMALLER) if (layers > (was >= smaller ? until : from)) step = smaller
       const { group: wGroup, hasWorld } = worldFor()
       uF32[0] = view.eye[0] - ax; uF32[1] = view.eye[1] - ay; uF32[2] = view.eye[2] - az; uF32[3] = view.tanHalf
       uF32[4] = view.right[0]; uF32[5] = view.right[1]; uF32[6] = view.right[2]; uF32[7] = to.size[0] / to.size[1]
       uF32[8] = view.up[0]; uF32[9] = view.up[1]; uF32[10] = view.up[2]; uF32[11] = to.size[0]
       uF32[12] = view.forward[0]; uF32[13] = view.forward[1]; uF32[14] = view.forward[2]; uF32[15] = to.size[1]
       uF32[16] = sun[0] / sunLength; uF32[17] = sun[1] / sunLength; uF32[18] = sun[2] / sunLength; uF32[19] = day
-      uU32[20] = hasWorld; uF32[21] = smokeGain; uF32[22] = flameGain; uU32[23] = 0
+      uU32[20] = hasWorld; uF32[21] = smokeGain; uF32[22] = flameGain; uU32[23] = step
       device.queue.writeBuffer(uniforms, 0, uBlock)
       preparedOwnBind = ownFor(to.depth)
       preparedWorldBind = wGroup
+      const width = to.size[0] / step, height = to.size[1] / step
+      const nothing = { r: 0, g: 0, b: 0, a: 0 }
+      // For the billows, which test depth: the small picture emptied, and the scene's depth at its size beside it.
+      const openSmall = () => {
+        const into = smallFor(to)
+        smallDrawn = true
+        const pass = encoder.beginRenderPass({
+          label: 'puffs',
+          colorAttachments: [{ view: into.view, loadOp: 'clear', storeOp: 'store', clearValue: nothing }],
+          depthStencilAttachment: { view: into.deepView, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
+        })
+        pass.setViewport(0, 0, width, height, 0, 1)
+        pass.setPipeline(shrinkPipeline!)
+        pass.setBindGroup(0, preparedOwnBind)
+        pass.draw(3)
+        pass.end()
+        return { color: into.view, depth: into.deepView, width, height }
+      }
+      // Depth-tested explosion billows & close-range 3D flame tongues render before the puffs.
+      if (billowing) lastBillowsWroteReactive = billowsInst.draw(encoder, to, view, sun, day, velocityView, temporal, reactiveView, reactiveClear, step > 1 ? openSmall : null)
+      if (!ready) return false
       preparedCount = n
-      return true
+      if (step > 1 && n) {
+        const pass = encoder.beginRenderPass({ label: 'puffs', colorAttachments: [{ view: smallFor(to).view, loadOp: smallDrawn ? 'load' : 'clear', storeOp: 'store', clearValue: nothing }] })
+        smallDrawn = true
+        pass.setViewport(0, 0, width, height, 0, 1)
+        pass.setPipeline(halfPipeline!)
+        pass.setBindGroup(0, preparedOwnBind)
+        pass.setBindGroup(1, preparedWorldBind)
+        pass.setVertexBuffer(0, instances)
+        pass.draw(4, n)
+        pass.end()
+      }
+      return n > 0 || smallDrawn
     },
     record(pass, withReactive = false) {
+      if (smallDrawn && small && preparedOwnBind) {
+        pass.setPipeline((withReactive ? spreadReact : spreadPipeline)!)
+        pass.setBindGroup(0, preparedOwnBind)
+        pass.setBindGroup(1, small.group)
+        pass.draw(3)
+        return
+      }
       const pipe = withReactive ? pipelineReact : pipeline
       if (!preparedCount || !pipe || !preparedOwnBind || !preparedWorldBind) return
       pass.setPipeline(pipe)
@@ -1559,7 +1784,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       for (const b of [uniforms, instances, dummyGlobals, dummyLights]) {
         try { b.destroy() } catch { /* ignore */ }
       }
-      try { dummySun.destroy() } catch { /* ignore */ }
+      for (const t of [dummySun, lumps, small?.tex, small?.deep]) {
+        try { t?.destroy() } catch { /* ignore */ }
+      }
     },
   }
   return self

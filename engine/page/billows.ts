@@ -18,6 +18,9 @@ import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
+/** The picture smoke is drawn into when it is drawn smaller than the scene's (#1878): it needs an alpha, which the scene's format may not have. */
+export const SMALL_SMOKE_FORMAT: GPUTextureFormat = 'rgba16float'
+
 const CAP = 46
 const STEM = 14
 const SKIRT = 24
@@ -667,6 +670,14 @@ export interface BillowsStats {
   clock: number
 }
 
+/** Where the see-through billows go when smoke is drawn smaller than the picture (#1878): a colour with an alpha, its own depth, and the corner of both in use. */
+export interface SmallPicture {
+  color: GPUTextureView
+  depth: GPUTextureView
+  width: number
+  height: number
+}
+
 export interface Billows {
   /** Spawn a stateless toroidal-roll explosion billow cluster at `at` (world cells) with `radius` (cells). */
   spawnBlast(at: readonly [number, number, number], radius: number): void
@@ -681,13 +692,27 @@ export interface Billows {
   readonly clock: number
   /** Returns true when at least one billow blast or close-range flame tongue is active for `eye`. */
   hasWork(eye: readonly [number, number, number]): boolean
-  /** Render close-range 3D flame tongues (opaque, first) and depth-tested see-through billows into `(to.color, to.depth)`. Returns true if reactive mask was written. */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, sun?: readonly number[], day?: number, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal, reactiveView?: GPUTextureView | null, reactiveClear?: boolean): boolean
+  /** Render close-range 3D flame tongues (opaque, first) and depth-tested see-through billows into `(to.color, to.depth)`, or the billows into the picture `small` makes ready once the tongues are down (#1878). Returns true if reactive mask was written. */
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, sun?: readonly number[], day?: number, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal, reactiveView?: GPUTextureView | null, reactiveClear?: boolean, small?: (() => SmallPicture) | null): boolean
+  /** How many times over the billows of the last `draw()` covered the picture (#1878). */
+  readonly layers: number
   /** Clear all active blasts and flame sites. */
   clear(): void
   readonly stats: BillowsStats
   dispose(): void
   warm?(): Promise<void>
+}
+
+/** How many times over `n` packed billows cover a picture; `ahead[order[k]]` is how far in front of the eye the k-th is. One round the eye covers it all. */
+function billowLayers(inst: Float32Array, n: number, ahead: Float32Array, order: Int32Array, tanHalf: number, aspect: number): number {
+  let sum = 0
+  for (let k = 0; k < n; k++) {
+    const o = k * 16, rad = inst[o + 11] * inst[o + 4], d = ahead[order[k]]
+    if (d <= -rad) continue
+    const r = rad / Math.max(d, 1)
+    sum += Math.min(1, Math.PI * r * r / (4 * tanHalf * tanHalf * aspect))
+  }
+  return sum
 }
 
 function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Float32Array<ArrayBuffer> } {
@@ -773,12 +798,13 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   let billowPipe: GPURenderPipeline | null = null
   let billowPipeVel: GPURenderPipeline | null = null
   let billowPipeVelReact: GPURenderPipeline | null = null
+  let billowPipeSmall: GPURenderPipeline | null = null
   let tonguePipe: GPURenderPipeline | null = null
   let tonguePipeVel: GPURenderPipeline | null = null
   let tonguePipeVelReact: GPURenderPipeline | null = null
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
-    if (billowPipe && billowPipeVel && billowPipeVelReact && tonguePipe && tonguePipeVel && tonguePipeVelReact) return Promise.resolve()
+    if (billowPipe && billowPipeSmall && billowPipeVel && billowPipeVelReact && tonguePipe && tonguePipeVel && tonguePipeVelReact) return Promise.resolve()
     return (warming ??= Promise.all([
       shader(device, 'billows', BILLOW_CODE).then((billowMod) => {
         const billowVertex: GPUVertexState = { module: billowMod, entryPoint: 'vs', buffers: billowBuffers }
@@ -804,6 +830,14 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             layout: pipeLayout,
             vertex: billowVertex,
             fragment: { module: billowMod, entryPoint: 'fs_vel_react', targets: [billowTarget, { format: VELOCITY_FORMAT, writeMask: 0 }, reactiveTarget] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
+          }, { warmPhase: 'first5m' }),
+          format === SMALL_SMOKE_FORMAT ? null : createRenderPipelineAsync(device, {
+            label: 'billows-small',
+            layout: pipeLayout,
+            vertex: billowVertex,
+            fragment: { module: billowMod, entryPoint: 'fs', targets: [{ ...billowTarget, format: SMALL_SMOKE_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'none' },
             depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater' },
           }, { warmPhase: 'first5m' }),
@@ -839,8 +873,8 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
         ])
       }),
     ]).then(
-      ([[bp, bpv, bpvr], [tp, tpv, tpvr]]) => {
-        billowPipe = bp; billowPipeVel = bpv; billowPipeVelReact = bpvr
+      ([[bp, bpv, bpvr, bps], [tp, tpv, tpvr]]) => {
+        billowPipe = bp; billowPipeVel = bpv; billowPipeVelReact = bpvr; billowPipeSmall = bps ?? bp
         tonguePipe = tp; tonguePipeVel = tpv; tonguePipeVelReact = tpvr
       },
       (e) => { warming = null; console.error('billows pipeline failed', e) },
@@ -853,6 +887,13 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   const icoIB = device.createBuffer({ label: 'billow-ico-ib', size: ico.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
   device.queue.writeBuffer(icoVB, 0, ico.positions)
   device.queue.writeBuffer(icoIB, 0, ico.indices)
+
+  // (A quarter of the triangles for the small picture: no edge of them is longer there than the full ball's is in the whole one.)
+  const icoSmall = buildIcosphere(2)
+  const icoSmallVB = device.createBuffer({ label: 'billow-ico-small-vb', size: icoSmall.positions.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const icoSmallIB = device.createBuffer({ label: 'billow-ico-small-ib', size: icoSmall.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(icoSmallVB, 0, icoSmall.positions)
+  device.queue.writeBuffer(icoSmallIB, 0, icoSmall.indices)
 
   const tube = buildFlameTube()
   const tubeVB = device.createBuffer({ label: 'tongue-tube-vb', size: tube.positions.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
@@ -878,6 +919,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   const billowCpu = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
   const billowScratch = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
   const sortDistSq = new Float32Array(MAX_BILLOW_INSTANCES)
+  const ahead = new Float32Array(MAX_BILLOW_INSTANCES)
   const sortOrder = new Int32Array(MAX_BILLOW_INSTANCES)
   const tongueCpu = new Float32Array(new ArrayBuffer(MAX_TONGUES * TONGUE_INST_FLOATS * 4))
 
@@ -890,6 +932,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   let lastBillowInstances = 0
   let lastTongueInstances = 0
   let lastActiveBlasts = 0
+  let layers = 0
 
   const pruneFlames = () => {
     flameSites.prune(clock)
@@ -906,6 +949,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
 
   return {
     get clock() { return clock },
+    get layers() { return layers },
     get stats(): BillowsStats {
       const active = activeBlastCount()
       return {
@@ -962,8 +1006,9 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       prevClock = clock
     },
     warm,
-    draw(encoder, to, view, sun = [0.52, 0.62, 0.59], day = 1, velocityView = null, temporal, reactiveView = null, reactiveClear = false) {
-      if (!billowPipe || !billowPipeVel || !billowPipeVelReact || !tonguePipe || !tonguePipeVel || !tonguePipeVelReact) { void warm(); return false }
+    draw(encoder, to, view, sun = [0.52, 0.62, 0.59], day = 1, velocityView = null, temporal, reactiveView = null, reactiveClear = false, small = null) {
+      layers = 0
+      if (!billowPipe || !billowPipeSmall || !billowPipeVel || !billowPipeVelReact || !tonguePipe || !tonguePipeVel || !tonguePipeVelReact) { void warm(); return false }
       const anchorX = Math.floor(view.eye[0] / 64) * 64
       const anchorY = Math.floor(view.eye[1] / 64) * 64
       const anchorZ = Math.floor(view.eye[2] / 64) * 64
@@ -989,6 +1034,8 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
           const i4 = i * 4
           const iax = ev.iA[i4], iay = ev.iA[i4 + 1], iaz = ev.iA[i4 + 2], kind = ev.iA[i4 + 3]
           const delay = ev.iB[i4 + 1], hFrac = ev.iB[i4 + 3]
+          // Wholly dissolved (evalFs `gone` = 1): nothing of it would show, and every pixel of it would be worked out.
+          if (age + (ev.iB[i4 + 2] - 0.5) * 1.6 >= (kind < 0.5 ? 9.4 : kind < 1.5 ? 7.4 : 3.6)) continue
           const forth = Math.max(0, Math.min(1, (age - delay) / 0.4))
           const sForth = forth * forth * (3 - 2 * forth)
           let wx = ev.x, wy = ev.y, wz = ev.z
@@ -1002,6 +1049,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
           }
           const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
           sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+          ahead[bCount] = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
           sortOrder[bCount] = bCount
           billowScratch[o] = iax
           billowScratch[o + 1] = iay
@@ -1063,6 +1111,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
             const wz = s.z + iaz * R * 0.66 * forth
             const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
             sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+            ahead[bCount] = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
             sortOrder[bCount] = bCount
             const o = bCount * BILLOW_INST_FLOATS
             billowScratch[o] = iax
@@ -1094,6 +1143,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       }
       lastActiveBlasts = liveBlasts
       lastBillowInstances = bCount
+      layers = billowLayers(billowCpu, bCount, ahead, sortOrder, view.tanHalf, to.size[0] / to.size[1])
 
       // 2. Pack close-range 3D ember/flame tongue instances (< 240 cells = 24 m from eye), deduplicated per 18-cell column.
       let tCount = 0
@@ -1160,6 +1210,27 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
           ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocityView!, loadOp: 'load', storeOp: 'store' }]
           : [{ view: to.color, loadOp: 'load', storeOp: 'store' }]
 
+      const drawBillows = (pass: GPURenderPassEncoder, pipe: GPURenderPipeline) => {
+        pass.setPipeline(pipe)
+        pass.setBindGroup(0, viewBind)
+        pass.setVertexBuffer(0, small ? icoSmallVB : icoVB)
+        pass.setVertexBuffer(1, billowInstBuf)
+        pass.setIndexBuffer(small ? icoSmallIB : icoIB, 'uint16')
+        pass.drawIndexed((small ? icoSmall : ico).indices.length, bCount)
+      }
+      const drawSmall = () => {
+        const into = small!()
+        const pass = encoder.beginRenderPass({
+          label: 'billows-small',
+          colorAttachments: [{ view: into.color, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: into.depth, depthReadOnly: true },
+        })
+        pass.setViewport(0, 0, into.width, into.height, 0, 1)
+        drawBillows(pass, billowPipeSmall!)
+        pass.end()
+      }
+      if (small && tCount === 0) { drawSmall(); return false }
+
       const pass = encoder.beginRenderPass({
         label: 'billows-and-tongues',
         colorAttachments,
@@ -1177,19 +1248,16 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
         pass.setIndexBuffer(tubeIB, 'uint16')
         pass.drawIndexed(tube.indices.length, tCount)
       }
-      if (bCount > 0) {
-        pass.setPipeline(writeReact ? billowPipeVelReact : writeVel ? billowPipeVel : billowPipe)
-        pass.setVertexBuffer(0, icoVB)
-        pass.setVertexBuffer(1, billowInstBuf)
-        pass.setIndexBuffer(icoIB, 'uint16')
-        pass.drawIndexed(ico.indices.length, bCount)
-      }
+      if (bCount > 0 && !small) drawBillows(pass, writeReact ? billowPipeVelReact : writeVel ? billowPipeVel : billowPipe)
       pass.end()
+      if (small && bCount > 0) drawSmall()
       return writeReact
     },
     dispose() {
       icoVB.destroy()
       icoIB.destroy()
+      icoSmallVB.destroy()
+      icoSmallIB.destroy()
       tubeVB.destroy()
       tubeIB.destroy()
       viewBuf.destroy()

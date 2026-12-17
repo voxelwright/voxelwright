@@ -248,7 +248,8 @@ const cellCenter = (i) => (i + 0.5) * CELL
       createBuffer: () => ({ destroy: noop }),
       createTexture: () => ({ createView: () => ({}), destroy: noop }),
       createBindGroup: () => ({}),
-      queue: { writeBuffer: noop },
+      createSampler: () => ({}),
+      queue: { writeBuffer: noop, writeTexture: noop },
     }
     const smoke = await puffs(mockDevice, 'rgba16float')
     let boxCalls = 0

@@ -1,5 +1,5 @@
 // The Intel driver's own account of the core shaders (#1880): instructions, spills and fills of `marchShade`,
-// `marchVis` and the TAA passes as Mesa's ANV compiles them, against engine/shader-isa-baseline.json.
+// `marchVis`, the TAA passes and the smoke as Mesa's ANV compiles them, against engine/shader-isa-baseline.json.
 //
 //   node test/shader-isa.mjs [--keep-log dir] [--only "march-shade day med"] [--record] [--json file] [--jobs 3] [--trace-sun]
 //
@@ -36,6 +36,8 @@ const GROUPS = {
     kind: 'taa',
     expect: Object.fromEntries(['taa-resolve', 'fsr-easu', 'fsr-rcas', 'taa-interp-dilate', 'taa-interp-frame', 'taa-prepare', 'taa-accumulate'].map((n) => [n, 'compute'])),
   },
+  // Smoke is drawn a dozen screens deep by someone standing in it, so what a pixel of it runs is paid twelve times (#1878).
+  'puffs': { kind: 'puffs', expect: { 'puffs': 'fragment', 'puffs-react': 'fragment' } },
 }
 
 /**
@@ -73,6 +75,13 @@ async function build({ spec, traceSun }) {
     await createTaa(device, [1920, 1080], {})
     await chain
     out.built = 'createTaa(1920x1080)'
+    return out
+  }
+  if (spec.kind === 'puffs') {
+    const { puffs } = await import('/page/puffs.ts')
+    await puffs(device, 'rgba16float')
+    await chain
+    out.built = 'puffs(rgba16float)'
     return out
   }
   const [{ MarchState }, pipelines, { QUALITY_SPECS }, { WATER_CAUSTICS_WGSL, waterCausticsBinding }] = await Promise.all([
