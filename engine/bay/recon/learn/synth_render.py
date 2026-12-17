@@ -111,11 +111,19 @@ def material(name, atlas):
         return m
     if name in ('curtain', 'leaf'):
         if name == 'curtain':
-            col = shade(col, span(n.math('SINE', n.math('ADD', n.math('MULTIPLY', u, 75.), n.math('MULTIPLY', noise(2.), 9.))), .62, 1.05))
+            # folds hang straight, but no two are as wide or as deep
+            hang = n('ShaderNodeVectorMath', uv, (1., .12, 1.), operation='MULTIPLY').outputs[0]
+            fold = n.math('SINE', n.math('ADD', n.math('MULTIPLY', u, 48.), n.math('MULTIPLY', noise(3.2, 2., hang), 34.)))
+            col = shade(col, n.math('MULTIPLY', span(n.math('MULTIPLY', fold, noise(5., 2., hang)), .72, 1.16), span(noise(.9), .82, 1.12)))
         else:
             col = shade(col, span(noise(9.), .5, 1.5))
         a, b = n('ShaderNodeBsdfDiffuse', col), n('ShaderNodeBsdfTranslucent', col)
-        n.set(out.inputs[0], n('ShaderNodeMixShader', .35, a.outputs[0], b.outputs[0]).outputs[0])
+        mix = n('ShaderNodeMixShader', .35, a.outputs[0], b.outputs[0])
+        if name == 'leaf':      # a waxed leaf gives back some of the sky
+            shine = n('ShaderNodeBsdfGlossy')
+            shine.inputs['Roughness'].default_value = .4
+            mix = n('ShaderNodeMixShader', .1, mix.outputs[0], shine.outputs[0])
+        n.set(out.inputs[0], mix.outputs[0])
         return m
     if name in ('room', 'lit'):
         a = n('ShaderNodeBsdfDiffuse', shade(col, span(noise(3.), .5, 1.2)))

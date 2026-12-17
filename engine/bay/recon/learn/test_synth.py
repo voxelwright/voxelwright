@@ -207,6 +207,35 @@ class Streets(unittest.TestCase):
             p.write_bytes(head + bytes(8 * h) + body)
             np.testing.assert_array_equal(synth.exr(p), img)
 
+    def test_a_plain_wall_is_as_mottled_as_a_photographed_one(self):
+        """Real views at 2 cm a pixel hold 1.9 to 5.3 levels of fine texture in their quietest parts. The first sheets held .9."""
+        got = []
+        for seed in range(12):
+            r = np.random.default_rng(seed)
+            img = synth.film(np.full((300, 300, 3), .3, np.float32), r, np.ones(3), .16, 1.)
+            grey = cv2.resize(img, None, fx=.625, fy=.625, interpolation=cv2.INTER_AREA).mean(-1)[20:-20, 20:-20]
+            got.append((grey - cv2.GaussianBlur(grey, (0, 0), 1.5)).std())
+        self.assertTrue(1.9 < np.median(got) < 5.3, np.median(got))
+
+    def test_an_edge_is_looked_for_where_its_depth_puts_it(self):
+        """A board 30 cm out of the wall, drawn by hand as a camera to the right and below would see it."""
+        h, w, n = 20, 20, 3
+        kind, put, col = np.ones((h, w), np.uint8), np.zeros((h, w), np.int8), np.full((h, w, 3), .05, np.float16)
+        kind[5:15, 5:15], put[5:15, 5:15], col[5:15, 5:15] = 2, n, .8
+        q = np.array([.5, -.5, np.sqrt(.5)])
+        ray = np.broadcast_to(q, (1, h, w, 3)).astype(np.float16)
+        by = round(n * PX * .5 / np.sqrt(.5))      # to the left, as the camera is to the right; and up, as it is below
+        img = np.full((h * PX, w * PX, 3), 60, np.uint8)
+        img[5 * PX - by:15 * PX - by, 5 * PX - by:15 * PX - by] = 200
+        s = {'rgb': img[None], 'seen': np.ones((1, h * PX, w * PX), bool), 'ray': ray, 'kind': kind, 'out': put, 'colour': col}
+        off, weak, _ = synth.check(s, 0)
+        self.assertEqual((len(off), weak), (4, 0))
+        self.assertLess(np.abs(off).max(), 2)
+        for far in (0, 12):      # and a label moved by 12 pixels is found out
+            s['rgb'] = np.roll(img, far, 1)[None]
+            off, *_ = synth.check(s, 0)
+            self.assertEqual((np.abs(off) > PX).sum(), 2 if far else 0)
+
 
 @unittest.skipUnless(shutil.which(BLENDER), 'no Blender here')
 class Drawn(unittest.TestCase):

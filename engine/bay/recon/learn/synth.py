@@ -2,7 +2,7 @@
 
     synth.py run FIRST LAST --out DIR [--blender PATH] [--samples 48] [--exact] [--keep]
     synth.py wall DIR OUT.png REAL.png ...   # twelve synthetic views beside twelve real ones from unroll.py
-    synth.py overlay SHEET.npz OUT.png   # the edges of `kind` over a view; use sheets made with --exact
+    synth.py overlay SHEET.npz OUT.png [--view N]   # the edges of `kind` over a view; use sheets made with --exact
 
 One seed is one front (styles.py) between neighbours, across from other fronts, with a street before it. It gives one
 sheet a mass, named SEED-MASS.npz, as unroll.py gives one strip a mass. front.py holds the labels and their rule,
@@ -95,7 +95,7 @@ class Street:
         tall = (high - stem) / 2
         blobs, size = q * [span, tall, span] + [x, stem + tall + .2, d], r.uniform(.4, .8, k)
         for c, z in zip(blobs, size) if r.random() < .8 else ():      # the shade inside the crown
-            self.lathe(c[0], c[2], [(0, c[1] - z * .4), (z * .25, c[1] - z * .2), (z * .3, c[1]), (z * .22, c[1] + z * .22), (0, c[1] + z * .4)], 'leaf', lin(26, 38, 20), 7)
+            self.lathe(c[0], c[2], [(0, c[1] - z * .4), (z * .25, c[1] - z * .2), (z * .3, c[1]), (z * .22, c[1] + z * .22), (0, c[1] + z * .4)], 'leaf', lin(40, 54, 30), 7)
         leaf = r.uniform(.035, .07)
         n = int(min((size ** 2).sum() * r.uniform(1500, 2600) * (.05 / leaf) ** 2, 90000))      # so many that a crown is closed, whatever its size
         b = r.integers(0, k, n)
@@ -107,10 +107,13 @@ class Street:
         w -= (w * u).sum(1)[:, None] * u
         w /= np.linalg.norm(w, axis=1)[:, None]
         s = (leaf * r.uniform(.7, 1.3, n))[:, None]
-        v = np.stack([c - u * s, c - w * s * .45, c + u * s, c + w * s * .45], 1)
         green = np.array(pick(r, [(62, 88, 42), (50, 75, 42), (55, 78, 48), (72, 95, 50), (78, 95, 68), (45, 66, 38), (105, 95, 48)]), float)
-        col = np.array([lin(np.clip(green * f, 0, 255)) for f in np.linspace(.7, 1.35, 8)])[(r.integers(0, 4, n) + b % 5)]
-        self.mesh.many(self.place(v.reshape(-1, 3)), n, MAT['leaf'], col)
+        col = np.array([lin(np.clip(green * f, 0, 255)) for f in np.linspace(.75, 1.7, 8)])[(r.integers(0, 4, n) + b % 5)]
+        g = r.spawn(1)[0]      # each is a twig of four small leaves that turn every way
+        c = np.repeat(c, 4, 0) + g.normal(size=(4 * n, 3)) * leaf * .9
+        u, w, s = (np.roll(np.repeat(q, 4, 0), g.integers(1, 4 * n), 0) for q in (u, w, s * .55))
+        v = np.stack([c - u * s, c - w * s * .5, c + u * s, c + w * s * .5], 1)
+        self.mesh.many(self.place(v.reshape(-1, 3)), 4 * n, MAT['leaf'], np.repeat(col, 4, 0))
 
     def car(self, x, d, side=1):
         """A parked car, van or lorry from its outline, side on."""
@@ -437,11 +440,14 @@ def film(img, r, cast, bright, rough):
     """What a street camera makes of the light that falls on it: linear colour in, sRGB 8 bit out."""
     img = np.nan_to_num(np.maximum(img, 0))
     h, w = img.shape[:2]
+    g = r.spawn(1)[0]      # a stream of its own, so that what it draws moves nothing else
     lum = img @ np.float32([.2126, .7152, .0722])
     img = img * (bright / np.exp(np.log(lum[::4, ::4] + 1e-3).mean())) * cast.astype(np.float32)
     wide = cv2.GaussianBlur(np.minimum(img, 4), (0, 0), 25)      # light scattered in the lens
     img = img * .97 + wide * .03
-    s = r.uniform(.6, 1.15) * rough
+    base = cv2.GaussianBlur(np.log(img @ np.float32([.2126, .7152, .0722]) + .004), (0, 0), 45)      # the camera lifts what lies in shade
+    img = img * np.exp(g.uniform(.1, .35) * (base.mean() - base))[..., None]
+    s = r.uniform(.6, 1.15) * rough * .8
     soft = cv2.GaussianBlur(img, (0, 0), s)
     if r.random() < .6:      # stitched from several lenses: softer toward one edge of the picture
         far = cv2.GaussianBlur(img, (0, 0), s * r.uniform(1.6, 2.6))
@@ -460,9 +466,12 @@ def film(img, r, cast, bright, rough):
     x = np.clip(x - r.uniform(.02, .09) * np.sin(2 * np.pi * x), 0, 1).astype(np.float32)      # contrast
     if r.random() < .8:      # the camera rubs out its noise, and fine texture with it
         x = cv2.bilateralFilter(x, 5, float(r.uniform(.03, .09)), 2)
+    crumb = g.normal(size=(h, w)).astype(np.float32)      # what its denoiser leaves: every surface is mottled, at two to four pixels
+    crumb = cv2.GaussianBlur(crumb, (0, 0), .8) - cv2.GaussianBlur(crumb, (0, 0), g.uniform(1.6, 2.6))
+    x = x + (crumb / crumb.std() * g.uniform(.003, .014))[..., None] * (.35 + x)
     grey = x.mean(2, keepdims=True)
     x = grey + (x - grey) * r.uniform(.7, 1.1)
-    x = x + r.uniform(.8, 2.4) * (x - cv2.GaussianBlur(x, (0, 0), r.uniform(1.1, 2.)))      # then sharpens what is left: the halo at every edge
+    x = x + 1.5 * r.uniform(.8, 2.4) * (x - cv2.GaussianBlur(x, (0, 0), r.uniform(1.1, 2.)))      # then sharpens what is left: the halo at every edge
     x = (np.clip(x, 0, 1) * 255 + .5).astype(np.uint8)
     return cv2.imdecode(cv2.imencode('.jpg', x[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, int(r.integers(58, 92))])[1], 1)[..., ::-1]
 
@@ -629,15 +638,72 @@ def best(s):
     return int(np.argmax([(on[::PX, ::PX] * q[..., 2]).sum() for on, q in zip(s['seen'], s['ray'])]))
 
 
-def overlay(path, to):
+def edges(s, v):
+    """Where each edge of `kind` must lie in view v: (upright, x, y) in pixels, one a cell side, for its middle, and the cell.
+    A thing out of the wall line, or set into it, is seen moved along the ray. An edge belongs to the nearer of its two cells."""
+    kind, put, ray = s['kind'], s['out'].astype(float), s['ray'][v].astype(float)
+    found = []
+    for up in (True, False):
+        a, b = (np.s_[:, :-1], np.s_[:, 1:]) if up else (np.s_[:-1], np.s_[1:])
+        row, col = np.nonzero(kind[a] != kind[b])
+        near = np.where(put[a] >= put[b], put[a], put[b])[row, col]
+        q = ray[row, col]
+        x, y = (col + (1 if up else .5)) * PX, (row + (.5 if up else 1)) * PX
+        ok = (q[:, 2] > .2) & s['seen'][v][row * PX + PX // 2, col * PX + PX // 2]
+        q = np.where(ok[:, None], q, 1)
+        found += zip([up] * ok.sum(), (x - near * PX * q[:, 0] / q[:, 2])[ok], (y + near * PX * q[:, 1] / q[:, 2])[ok], row[ok], col[ok])
+    return found
+
+
+def check(s, v, reach=20, least=5):
+    """How far the picture's own edges lie from those of `kind`, in pixels, one number for each straight run of `least` cells or more.
+    Edges between two like colours, and runs with no clear step in the picture (a tree before them), are left out: they say nothing either way."""
+    img = cv2.GaussianBlur(s['rgb'][v], (0, 0), 1.5).astype(float)
+    tone = s['colour'].astype(float) ** (1 / 2.2)
+    off, at, weak, runs = [], [], 0, {}
+    for up, x, y, row, col in edges(s, v):
+        if np.abs(tone[row, col] - tone[row + (not up), col + up]).mean() < .12:
+            continue
+        runs.setdefault((up, col if up else row), []).append((row if up else col, x, y))
+    for (up, _), q in runs.items():
+        q.sort()
+        for part in np.split(q, np.flatnonzero(np.diff([c[0] for c in q]) != 1) + 1):
+            if len(part) < least:
+                continue
+            x, y = np.round(part[:, 1:]).astype(int).T
+            to = np.arange(-reach, reach + 2)
+            px, py = (x[:, None] + to, y[:, None] + 0 * to) if up else (x[:, None] + 0 * to, y[:, None] + to)
+            ok = ((px >= 0) & (py >= 0) & (px < img.shape[1]) & (py < img.shape[0])).all(1)
+            if ok.sum() < least:
+                continue
+            step = np.linalg.norm(np.diff(np.median(img[py[ok], px[ok]], 0), axis=0), axis=1)
+            if step.max() < 6 or step.max() < 4 * np.median(step):
+                weak += 1
+                continue
+            good = np.flatnonzero(step > .4 * step.max())      # a sash, its casing and a shadow each make a step: the nearest clear one
+            off.append(float(to[good[np.argmin(np.abs(to[good] + .5))]] + .5))
+            at.append((x[0], y[0], x[-1], y[-1]))
+    return np.array(off), weak, at
+
+
+def overlay(path, to, v=None, scale=1):
+    """The edges of `kind` over a view, each at its own depth."""
     with np.load(path) as f:
         s = dict(f)
-    img, k = s['rgb'][best(s)].copy(), np.repeat(np.repeat(s['kind'], PX, 0), PX, 1)
-    e = np.zeros(k.shape, bool)
-    e[:, 1:] |= k[:, 1:] != k[:, :-1]
-    e[1:] |= k[1:] != k[:-1]
-    img[e] = (255, 40, 40)
+    v = best(s) if v is None else v
+    img = cv2.resize(s['rgb'][v], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    for up, x, y, *_ in edges(s, v):
+        h = PX / 2
+        p, q = ((x, y - h), (x, y + h)) if up else ((x - h, y), (x + h, y))
+        cv2.line(img, *(tuple(int(round(scale * c)) for c in e) for e in (p, q)), (255, 40, 40), 1)
+    off, weak, at = check(s, v)
+    far = np.abs(off) > PX
+    for i in np.flatnonzero(far):      # in yellow, with how far
+        x0, y0, x1, y1 = (int(scale * c) for c in at[i])
+        cv2.line(img, (x0, y0), (x1, y1), (255, 255, 0), 2)
+        cv2.putText(img, f'{off[i]:+.0f}', (x0 + 3, y0 + 12), 0, .4, (0, 255, 255), 1)
     cv2.imwrite(to, img[..., ::-1])
+    print(f'{pathlib.Path(path).stem} view {v}: {len(off)} runs, median {np.median(np.abs(off)) if len(off) else 0:.1f} px, {far.sum()} more than a cell off, {weak} with no clear step')
 
 
 def wall(folder, real, to, high=420, wide=760):
@@ -679,9 +745,11 @@ if __name__ == '__main__':
     q = sub.add_parser('overlay')
     q.add_argument('sheet')
     q.add_argument('to')
+    q.add_argument('--view', type=int)
+    q.add_argument('--scale', type=int, default=1)
     q = sub.add_parser('wall')
     q.add_argument('folder')
     q.add_argument('to')
     q.add_argument('real', nargs='+')
     a = ap.parse_args()
-    {'run': lambda: run(a), 'overlay': lambda: overlay(a.sheet, a.to), 'wall': lambda: wall(a.folder, a.real, a.to)}[a.what]()
+    {'run': lambda: run(a), 'overlay': lambda: overlay(a.sheet, a.to, a.view, a.scale), 'wall': lambda: wall(a.folder, a.real, a.to)}[a.what]()
