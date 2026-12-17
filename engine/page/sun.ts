@@ -3,8 +3,8 @@
 // the sun: for each of its texels, how far towards the sun the last solid thing on that line
 // is. A lit point is one at least that far. A map is 16 x 16 tiles; a few tiles are drawn each
 // frame, the nearest first, and a tile is drawn again when an edit touches its line or it has
-// grown old. Where a tile is not yet drawn the shader asks the next coarser box's map, and traces
-// a ray as before only where none has one.
+// grown old. Where a tile is not yet drawn the shader asks the next coarser box's map, and takes
+// the place as lit where none has one (#1880). A small turn of the sun keeps the drawn tiles (`bend`).
 //
 // A tile is 4,096 rays that each go through everything up-sun of them, so tiles are what a frame
 // with no time to spare can least afford more of (#73): whoever draws says how many this frame has
