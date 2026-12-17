@@ -20,6 +20,16 @@ assert sorted(seen) == walls
 pair = list(train.folds(walls, made, together=[('W02', 'W03', 'W09')]))
 assert [q[0] for q in pair] == [('W02', 'W03'), ('E01',), ('W08',)] and pair[0][2] == ['E01-0', 'E01-1', 'W08-2']
 
+# fronts every fold may learn from are in all of them and are never the test
+kept = list(train.folds(walls, made, together=[('W02', 'W03')], always=['E01']))
+assert [q[0] for q in kept] == [('W02', 'W03'), ('W08',)] and all({'E01-0', 'E01-1'} <= set(q[2]) for q in kept)
+
+# two nets read as one: the likelier kind wins, and depth comes from the net that believes in it
+c = np.zeros((2, 1, 1, len(KINDS)), np.float16)
+c[0, ..., 3], c[0, ..., 4], c[1, ..., 3], c[1, ..., 4] = .9, .1, .4, .6
+two = train.blend([{'chance': q, 'out': np.full((1, 1), o, np.int8), 'colour': np.zeros((1, 1, 3), np.float16)} for q, o in zip(c, (-4, 0))])
+assert two['kind'][0, 0] == 3 and two['out'][0, 0] == -3 and abs(float(two['chance'][0, 0, 3]) - .65) < .01
+
 # the party walls of W02 show W03: closed when W03 is the test, open otherwise
 assert not train.usable('W02-1', 200, ('W03',))[[0, 43, 156, 199]].any() and train.usable('W02-1', 200, ('W03',))[44:156].all()
 assert train.usable('W02-1', 200, ('E01',)).all() and train.usable('W02-1', 200, ()).all()
