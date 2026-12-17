@@ -370,8 +370,10 @@ export function noteStorageWrite(n = 1): void {
   if (Number.isFinite(n) && n > 0) structData[SW_STORAGE_WRITES] += n
 }
 
-export function noteMoverStep(steps: number, stepMs: number): void {
-  if (motionRows) motionAnswered(steps)
+/** One step answer from the mover. `steppedSeconds` and `simDt` are the core's own (`bodies_last_dt`,
+ *  `bodies_last_pose_dt`), for the motion probe. */
+export function noteMoverStep(steps: number, stepMs: number, steppedSeconds = 0, simDt = 0): void {
+  if (motionRows) motionAnswered(steps, steppedSeconds, simDt)
   if (Number.isFinite(steps) && steps > 0) {
     structData[SW_MOVER_STEPS_TOTAL] += steps
     if (steps > structData[SW_MOVER_STEPS_PEAK]) structData[SW_MOVER_STEPS_PEAK] = steps
@@ -786,15 +788,21 @@ export function motionWatchMover(worker: { addEventListener(type: 'message', hea
   worker.addEventListener('message', motionMoverAnswer)
 }
 
-const moverAnswer = (steps: number) => (Number.isFinite(steps) && steps > 0 ? steps / 120 : 0)
-function motionAnswered(steps: number): void {
+/** World seconds one step answer advanced. Rigid substeps are the measure when any ran. A tick with none and no pose
+ *  time had every rigid body asleep: fire, water, projectiles and support still advanced by the core's capped
+ *  `steppedSeconds`. A tick with none but pose time is a short one still owed to the next step, counted there. */
+const moverAnswer = (steps: number, steppedSeconds: number, simDt: number) => {
+  if (Number.isFinite(steps) && steps > 0) return steps / 120
+  return steps === 0 && !(simDt > 0) && steppedSeconds > 0 && Number.isFinite(steppedSeconds) ? steppedSeconds : 0
+}
+function motionAnswered(steps: number, steppedSeconds: number, simDt: number): void {
   motionAnswers++
   motionOut = false
   motionAnswerAt = perfNow()
   // An answer whose tick's wall time is unknown (the first after a rest) is left out of both sums.
   if (Number.isFinite(motionTickWall)) {
     motionAsked += motionTickWall
-    motionStepped += moverAnswer(steps)
+    motionStepped += moverAnswer(steps, steppedSeconds, simDt)
     motionTickWall = NaN
   }
 }

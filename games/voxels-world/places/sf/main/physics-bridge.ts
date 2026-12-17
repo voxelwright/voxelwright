@@ -1062,7 +1062,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           const steps = answer.steps ?? Math.round((answer.steppedSeconds ?? tickWorldDt) * 120)
           fell.steps = steps
           fell.worstSteps = Math.max(fell.worstSteps, steps)
-          paceProbe.noteMoverStep(steps, answer.ms)
+          paceProbe.noteMoverStep(steps, answer.ms, answer.steppedSeconds, answer.simDt)
         }
       }
     } finally {

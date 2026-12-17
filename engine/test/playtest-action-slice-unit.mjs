@@ -385,6 +385,84 @@ test('a clean drive alone is not the slice: each part asked for has to have happ
   assert.match(of(run(out, { phases, did }), 'slice-played').why, /not at the wheel through cruise/)
 })
 
+/** The page's recorder on foot beside one rigid body: a tick a frame, each answered before the next goes out.
+ *  `answer(i, dt)` is what the core says of the tick asked at frame i. */
+function onFoot(fps, answer, { seconds = 4, bodies = 1 } = {}) {
+  motionStart({ on: true, frames: 2000 })
+  motionReset()
+  const dt = 1 / fps
+  for (let i = 0; i < Math.round(fps * seconds); i++) {
+    const now = 5000 + i * dt * 1000
+    if (i) { const a = answer(i - 1, dt); paceProbe.noteMoverStep(a.steps, 1, a.steppedSeconds, a.simDt) }
+    motionSim(now, dt, false, false, i > 0, i + 1)
+    const frame = (at) => motionFrame({ now: at, simDt: dt, drawDt: dt, worldRate: 1, paused: false, bodies, eye: [0, 0, 0], yaw: 0, pitch: 0, tanHalf: 0.7, keys: 0, taaReset: false, cutBits: 0, indoors: false, car: null, struck: null })
+    frame(now)
+    // A frame drawn while the tick is still out.
+    frame(now + dt * 500)
+  }
+  const dump = motionDump()
+  motionReset()
+  const sum = (name) => dump.rows.reduce((s, r) => s + (r[MOTION_COLUMNS.indexOf(name)] ?? 0), 0)
+  return { check: of(run(dump), 'sim-rate'), rate: sum('steppedS') / sum('askedS') }
+}
+const asleep = (_, dt) => ({ steps: 0, simDt: 0, steppedSeconds: dt })
+/** Awake bodies: whole 120 Hz steps out of what is owed, at most `most` a tick, the rest dropped. */
+function awake(most = 12) {
+  let owed = 0
+  return (_, dt) => {
+    const was = owed
+    owed += dt
+    const steps = Math.min(most, Math.floor(owed * 120 + 1e-6))
+    owed = steps === most ? 0 : owed - steps / 120
+    return { steps, simDt: Math.max(0, steps / 120 + owed - was), steppedSeconds: dt }
+  }
+}
+
+test('every rigid body asleep while fire and projectiles run is not slow motion', () => {
+  for (const fps of [20, 30, 60]) {
+    const { check, rate } = onFoot(fps, asleep)
+    assert.equal(check.status, 'pass', `${fps} fps: ${JSON.stringify(check)}`)
+    assert.ok(Math.abs(rate - 1) < 0.01, `${fps} fps: ${rate}`)
+  }
+})
+
+test('short ticks with no step yet are counted once, when the step comes', () => {
+  const { check, rate } = onFoot(250, awake())
+  assert.equal(check.status, 'pass', JSON.stringify(check))
+  assert.ok(Math.abs(rate - 1) < 0.01, String(rate))
+})
+
+test('awake bodies held at the step cap still read as slow motion', () => {
+  const { check, rate } = onFoot(30, awake(3))
+  assert.equal(check.status, 'fail', JSON.stringify(check))
+  assert.ok(Math.abs(rate - 0.75) < 0.01, String(rate))
+})
+
+test('a sleeping world held at the world cap still reads as slow motion', () => {
+  // Ticks 200 ms apart, of which the core advances 100 ms.
+  const { check, rate } = onFoot(5, () => ({ steps: 0, simDt: 0, steppedSeconds: 0.1 }))
+  assert.equal(check.status, 'fail', JSON.stringify(check))
+  assert.ok(Math.abs(rate - 0.5) < 0.01, String(rate))
+})
+
+test('fire or water with nothing loose is judged: on time passes, held at the world cap fails', () => {
+  const onTime = onFoot(30, asleep, { bodies: 0 }).check
+  assert.equal(onTime.status, 'pass', JSON.stringify(onTime))
+  assert.ok(onTime.windows > 0)
+  const held = onFoot(5, () => ({ steps: 0, simDt: 0, steppedSeconds: 0.1 }), { bodies: 0 }).check
+  assert.equal(held.status, 'fail', JSON.stringify(held))
+})
+
+// Known gap (#1924): the tick in which the last awake body falls asleep answers with only the steps run until then,
+// and nothing in the answer tells that apart from the step cap. It needs the core to say so.
+test('the tick in which the last body falls asleep is not slow motion', { todo: 'needs an export from the core' }, () => {
+  for (const fps of [20, 30]) {
+    const before = awake()
+    const { check } = onFoot(fps, (i, dt) => (i < fps * 2 ? before(i, dt) : i === fps * 2 ? { steps: 1, simDt: 1 / 120, steppedSeconds: dt } : asleep(i, dt)))
+    assert.equal(check.status, 'pass', `${fps} fps: worst ${check.worstRate}`)
+  }
+})
+
 test('a tick the watchdog\'s clock is restarted on is still the same tick', () => {
   motionStart({ on: true, frames: 1000 })
   motionReset()
