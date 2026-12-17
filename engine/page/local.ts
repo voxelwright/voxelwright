@@ -76,7 +76,7 @@ export interface Local extends Realm {
   /** The packed character the player wears by default (#1059), when the release ships it: `sf-resident-roster.ts` `SF_PLAYER_SKIN`. */
   playerAvatar?: string
   /** Embedded Bay metadata (sf/build.mjs): landmarks and road-mark square table, avoiding extra Worker requests on load. */
-  bay?: { heroes?: unknown[]; marksSquares?: string }
+  bay?: { heroes?: unknown[]; marksSquares?: string; wallFinishWords?: number }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
   packs?: PackConfig
   /** Shipped HSK1 mesh car packs under `husk/` (sf/build.mjs --husk / --husk-dir, #961). */

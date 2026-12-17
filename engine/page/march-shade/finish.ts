@@ -474,7 +474,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let glass = windowGlass(hit.kind) && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
-      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
+      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.y, v1.z);
       probeAlbedoOut = lp.albedo;
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);

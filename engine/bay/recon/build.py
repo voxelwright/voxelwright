@@ -23,6 +23,32 @@ SOURCES = {'seen': 1, 'repeated': 2, 'guessed': 3}
 DOOR = {'frame': 'sash', 'side': 'wall', 'floor': 'wall', 'ceiling': 'wall'}    # colours a door may name, and what it takes when it does not
 
 
+FINISHES = ('legacy', 'smooth', 'boards', 'brick')
+
+
+def wall_finishes(spec, walls):
+    """Match surveyed edges after the shell has been closed and wound clockwise.
+    A mass can name one finish or one per front segment. Unmeasured closing walls stay smooth."""
+    u = np.asarray(spec['along'], float)
+    u = u / np.linalg.norm(u)
+    frame = np.array([u, [-u[1], u[0]]])
+    def key(low, ends):
+        a, b = sorted(tuple(np.round(p, 5)) for p in ends)
+        return low, a, b
+
+    by_edge = {}
+    for m in spec['masses']:
+        points = (np.asarray(m['front']) @ frame + spec['origin']) * 10
+        names = m.get('finish', 'smooth')
+        if isinstance(names, str):
+            names = [names] * (len(points) - 1)
+        if not isinstance(names, list) or len(names) != len(points) - 1 or any(v not in FINISHES for v in names):
+            raise ValueError('expected one wall finish or one per face from ' + ', '.join(FINISHES))
+        for a, b, name in zip(points, points[1:], names):
+            by_edge[key(int(cells.index(m['y'][0])), [a, b])] = FINISHES.index(name)
+    return [by_edge.get(key(low, [[a, b], [c, d]]), 1) for a, b, c, d, low, _ in walls]
+
+
 class Front:
     """Distance out from a polyline and distance along it, for every column of cells near it."""
 

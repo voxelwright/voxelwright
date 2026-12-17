@@ -48,6 +48,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
 ```
@@ -188,6 +189,67 @@ train.py read OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # r
 
 `train.py` without a command lists them all, and `IDEAS` in it says what each change does. `real.py blank FOLDER` cuts sheets of walls without a label, for `teach`.
 
+**A wall as whole things** (`learn/things.py`, December 16, 2026). Nothing here is trained yet: this is the form, what it can hold, what it is taught from, and a proposal.
+
+*The form.* A wall is a list of things with a layer of cells under them. A thing is one row of whole numbers: what it is (window, door, opening, shutter, awning, grille, sign), its box, the kind and depth of its fill, an arch at its head or foot, a lean or a slant, its rim and where its bars stand in an upper and a lower part, its casing at each side, and the group it is part of. A group draws nothing: a shopfront or an entry is the things in it. A bay is not a thing, since the wall line already turns there (`turn`). Painting goes casings first, then insides, what hides last. A thing covers its place completely, so the layer cannot mend what a thing says wrongly. Cornices, hoods, bands, panels and steps stay in the layer. `paint` makes the sheet's `kind`, `out` and the owner of each cell; `read` goes back. No number in it says what a house is like.
+
+Depth is kept apart from outline and kind. `DEPTHS` names the four numbers that hold it (fill, lean, rim and bars, casing), `source` says for each whether it was read from a label, measured in 3D or guessed, and `stand` sets one later without moving a cell of anything else. So the volumes of `mv/volume.py` can set how far an awning, a sign or an entry stands out or in, as a robust middle over the cells `paint` gives that thing. That fit is not built. A cornice is in the layer and a bay in the wall line, so neither has an outline of its own here: the fit needs the layer's connected pieces for the one and the faces of `turn` for the other.
+
+*The ceiling.* The 31 labelled walls (`labels4/sheets`) read into things and painted again, the layer not allowed to say any kind a thing should hold:
+
+| | lost | asked |
+| --- | --- | --- |
+| panes | 2 missed and 2 joined of 1,255 (.3%) | under 2% |
+| signs | 0 of 106 | under 2% |
+| doors | 2 of 47 (4%), both one cell | under 2%, **not met by count** |
+| openings | 8 of 81, all under four cells | |
+| false parts | 1, a row of seven cells | |
+| cells of glass, frame, door held by a thing | 100%; right 99.9, 99.4, 99.5% | 85% |
+| depth of the cells things hold | 4.7% differ | |
+
+That is 932 things in 100 groups, 30 a wall; 88 are under four cells, where a thing is hardly worth it. The layer keeps 63% of the known cells: wall, and four fifths of the trim. `things.py SHEETS` prints each wall. The prices in it were chosen on these same walls, so this is what the form can hold and not a clean test of `read`. Six of the labels (E01-0, W02-0, W03-0, W03-1, W03-2, jones-W01-0) were changed after these sheets were cut.
+
+*What a person would point at*, all 31 opened at full size: the carved gate of W02-0 falls into a dozen scraps; a sign with a ragged outline becomes two or three boxes; windows with a pointed or uneven head are off by a few cells at the corners; a bar that is not level or upright, and a fan of bars that spread, cannot be said; a fire escape stair is one slanted sheet; where a whole bay is trim the casing has no edge and is left unmeasured; a window whose bars step is two things.
+
+*Made-up fronts.* `synth.py` now saves with each sheet its `things`, `of` (the owner of each cell) and `hides`: for every view and cell, what the photograph shows there in front of the wall (tree, car, person, pole, street, cloth; a building, which is also its own jamb before the back of a deep entry; out of view). The parts are tagged where `styles.py` draws them, and what is drawn did not change: five seeds gave the same cells, and the same mesh before it was cut into one object for each kind of thing that hides. No picture was compared. Sheets were already whole walls, only `train.py` crops. On 50 made-up walls the program finds 470 windows and doors, the maker says 484, and 435 boxes are the same; so labels can be read by the program. Five fronts (seeds 10066 to 10070, 11 walls, drawn small on this PC, 29 to 71 s of drawing each) lose none of 340 panes, 11 signs, 6 doors and 64 openings; 62 of those openings are the gaps of one balustrade, each a thing of its own, which a net should not be judged by. Sheets drawn earlier need no new drawing for their things, `read` makes them; only `hides` needs one.
+
+More glass and ornament and fewer shutters is not a change of numbers. Other chances for shops, garages, rollers and window widths moved glass from .143 to .140 and shutters from .034 to .027 over 42 seeds, so it was taken back. The gap is in the layouts: six of the seven styles draw garages or rollers, and their floors are too bare.
+
+On a Colab machine, with `learn/{front,styles,ornament,synth,synth_render,sheets,things}.py`, `unroll.py` and `world.py` under `/content/c` (building and answering were tried with only these in an empty folder; drawing was not), Blender 4.2 in `/content/blender`, and `numpy scipy pillow pyproj opencv-python-headless`:
+
+```sh
+python3 /content/c/learn/synth.py run 10126 10325 --out /content/sheets --work /content/work --hands 8 --samples 8 --blender /content/blender/blender
+```
+
+200 fronts, about 400 sheets: 2.9 hours and 10 units at the 52 s a front and 3.43 units an hour measured before on a `v5e1` machine, whose 24 processors do the drawing. Not measured again since the pass that says what hides the wall was added.
+
+**Proposal: a net that places things.** Why not go on with cells and a program: `read` on the answers of the cell net (30 walls, each read by a net that never saw it) does not help.
+
+| 30 walls | panes missed | joined | signs lost of 100 | doors and openings lost of 104 | false parts |
+| --- | --- | --- | --- | --- | --- |
+| cells | 239 of 998 | 340 | 33 | 51 | 933 |
+| cells, then `things.py` | 251 | 294 | 33 | 54 | 808 |
+| cells, then `shapes.py` | 273 | 342 | 44 | 56 | 391 |
+
+Those cells put a box of at least half overlap on 53% of the windows, 36% of the doors and 34% of the signs (things of 12 cells or more; a window's, a door's or a group's box counts for either of the first two). What was not seen cannot be grouped, so the boxes must come from the features. And 262 of 394 windows have a twin on their wall within a cell in height and width, which cells cannot use.
+
+1. *Propose.* Keep `Reader.look`: 128 numbers a cell, all views joined. On them, at every cell: is the middle of a thing here and of which kind, and how far to its four sides. Keep the best 200 of a whole wall.
+2. *Read each.* Cut the features inside its box to a fixed size. Averaged down each column they say whether an upright bar stands there, averaged along each row whether a level one does. So a bar is whole or absent, which a cell answer never learned. Heads beside it for the split, rim, casing, arch, depth and fill.
+3. *Let them help each other.* Two rounds of attention among the proposals of a wall, given their size, place and look. A window behind a tree then takes its bars from its twins; `hides` says in training which were hidden, and whole windows are blanked at random so it has to.
+4. *Cells stay* as the layer, with the loss they have now.
+5. *Choose.* From the surest down, a thing goes on the wall if it makes the cell net's own chances of what it paints better by more than a price, as in `shapes.py`.
+
+*Loss.* A thing is matched to the proposal at its own middle: focal loss on the middles, overlap on the boxes, yes or no for each row and column of a bar, a class for each small number. Nothing depends on the order of the list. Where a label is `unknown`, and for a casing side nobody could measure, no loss.
+
+*Judge.* Things are painted to cells and scored as every answer is (`parts`, `agree`, `tidy`, `drawn`) beside the same net's cells after `shapes.py`. Then the walls go through the game's cells, and an agent that built none of it compares them with the photographs.
+
+*The cheapest hour* (one L4, made-up sheets for training and all labelled walls for scoring, so one net serves every wall; `read` gives the things, nothing is drawn again). Set beforehand:
+
+- First 20 minutes: freeze a trained `Reader`, give the **true** boxes, train only the bars of step 2. If less than half of the dividers the cells join over come back, the features do not hold them; stop, and look at `fine` features instead.
+- Then: train steps 1 and 2 beside the cells, without attention. It counts as working if missed and joined panes together fall by a third against the same net's cells after `shapes.py`, with no more false parts. Only then is step 3 worth building; its test is the same on the windows that are hidden in most views.
+
+The time is an estimate: a cell net takes three minutes on an L4, a head on things has not been timed.
+
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
 Valencia is for development. Haight, Outer Sunset and North Beach are only ever tested on. Real streets to train on come from elsewhere. Test labels are never made by `parse.py`: it once called a door a window, and a label would carry that on.
@@ -312,7 +374,7 @@ Mapillary's detector outlines signs in each photograph, and outlines whose rays 
 
 **A pair of lamp banners often yields one.** Ten faces are recorded on Valencia, of 47 seen. Eight of its nine lamp banners hang beside a twin that is not in the list, and two of those twins never became candidates.
 
-`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them together onto the survey. The first use was at an open corner with few buildings where the skyline start failed. The solver drops cameras with fewer than three surviving tracks and fits a common scale as well as rotation and translation. A rigid fit alone misplaced the ends of a block by metres. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
+`solve` poses a small area that has no joint fit: the panoramas against each other first, then all of them together onto the survey. The first use was at an open corner with few buildings where the skyline start failed. When a block spans several published `merge_cc` components, `_merge_parts` chains each component onto the already-aligned set by most shared tracks and skips pre-alignment when fewer than three points agree. The solver drops cameras with fewer than three surviving tracks and fits a common scale as well as rotation and translation. A rigid fit alone misplaced the ends of a block by metres. `tighten` then adds what is printed on an accepted face as extra matches. The edges of the face stay out of the fit, so they still test it.
 
 ## What is measured so far
 
@@ -505,5 +567,9 @@ The front wins over guessed side and rear walls, partitions and slabs. The baker
 This route handles a block. Every core holds the bundle, capped at 256 landmarks. Overlapping claims, three overlapping landmark boxes, an ambiguous far survey or a tile in the landing cut stop the bake. Large areas need tile-local bricks with shared ownership across seams. Guessed rooms have no furnishings or working shop entrances. Glass colours 242–247 use the upper-window shader, with 242 dark. Use 248–253 for ordinary panes and 254–255 for lit shop glass. Signs need their own board placements.
 
 For the near view, regenerate older solids with `solid.py` or `block.py`. Each solid now carries `walls`, the clockwise edges of each shell as `[x0, z0, x1, z1, base, top]` in world cells, top exclusive. The baker saves the edges relative to the landmark origin, extending the bottom and top intervals to include the footing and parapet. Style C draws intact wall cells on these planes just as it does for generated buildings. The height limits let a projecting bay or turret keep its own bearing above a flat shop. Glass, holes, damage and collision still use the cells. Coarser views can still show steps.
+
+A mass can specify `"finish": "boards"` for its surveyed front, or an array such as `["smooth", "brick", "boards"]` for three successive edges in `front` order. The default is smooth, including the closing walls. This changes only how plaster looks. Keep the measured colour and material in the cells. A solid carries `wallFinishes` in the same order as `walls`, with 0 for the old paint rule, 1 smooth, 2 lapped boards and 3 brick. The packer accepts an older solid without the array as all smooth and rejects unknown fields and bad counts or tags.
+
+The baker records plaster after seating, including returns, recessed cells and trim. Away from a plane the closest wall segment in the same height interval supplies the finish. A gap in the wall or a different building in the same box gets no finish. Use the matching page and core to open a new pack. Existing packs without the section keep the old paint rule. Run `node engine/test/style-c-finish.mjs` to compare the same surfaces with three paints, including views through glass.
 
 For the Valencia block's west camera, run `photograph.mjs --depth` at 1600 × 900 and pass its output directory to `check_steps.py`. It looks for dark seams down plain plaster and repeated crossings of a straight kerb. The street uses the projected kerb point to measure the 1.2 m clearance from the surveyed outline. Rounding that point to a cell centre made strips of asphalt cut into the pavement even before replacement.

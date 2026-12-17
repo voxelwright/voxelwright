@@ -48,6 +48,46 @@ class Cameras(unittest.TestCase):
         turn, shift, scale = placements._survey_start(placements.cKDTree(survey), points, np.zeros(3))
         self.assertLess(np.median(np.linalg.norm(points @ turn.T * scale + shift - survey, axis=1)), .15)
 
+    def test_onto_no_match(self):
+        # Empty/singleton or mismatched pairs return identity with 0 inliers instead of crashing.
+        for a, b in [(np.zeros((0, 3)), np.zeros((0, 3))),
+                     (np.array([[0., 0., 0.]]), np.array([[1., 0., 0.]])),
+                     (np.array([[0., 0., 0.], [1., 0., 0.]]), np.array([[0., 0., 0.], [20., 0., 0.]]))]:
+            turn, shift, n = placements._onto(a, b, .4, tries=50)
+            self.assertEqual(n, 0)
+            np.testing.assert_allclose(turn, np.eye(3))
+            np.testing.assert_allclose(shift, np.zeros(3))
+
+    def test_merge_parts_chained(self):
+        # Part 2 shares points only with part 1 (not the largest part 0); chaining aligns all three.
+        rng = np.random.default_rng(11)
+        pts_ab = rng.uniform([-10, 2, -20], [10, 12, 20], (10, 3))
+        pts_bc = rng.uniform([-10, 2, 40], [10, 12, 80], (10, 3))
+        pts = np.vstack([pts_ab, pts_bc])
+        true_c = np.array([[0., 2., -15.], [0., 2., 0.], [0., 2., 15.],
+                           [2., 2., 5.], [2., 2., 30.], [2., 2., 55.],
+                           [-2., 2., 45.], [-2., 2., 70.]])
+        part = np.array([0, 0, 0, 1, 1, 1, 2, 2])
+        c, r = true_c.copy(), np.repeat(np.eye(3)[None], len(true_c), 0)
+        # Displace parts 1 and 2 in yaw + translation
+        t1, s1 = world.rotation([0, .15, 0]), np.array([3., 0., -2.])
+        t2, s2 = world.rotation([0, -.2, 0]), np.array([-4., .5, 5.])
+        c[part == 1] = c[part == 1] @ t1.T + s1
+        r[part == 1] = r[part == 1] @ t1.T
+        c[part == 2] = c[part == 2] @ t2.T + s2
+        r[part == 2] = r[part == 2] @ t2.T
+        cams, p_ix, rays = [], [], []
+        for pid, P in enumerate(pts):
+            viewers = [0, 1, 2, 3, 4] if pid < 10 else [4, 5, 6, 7]
+            for cid in viewers:
+                d = (P - true_c[cid])
+                d /= np.linalg.norm(d)
+                cams.append(cid)
+                p_ix.append(pid)
+                rays.append(d)
+        placements._merge_parts(c, r, part, np.array(cams), np.array(p_ix), np.array(rays), len(pts))
+        np.testing.assert_allclose(c, true_c, atol=.05)
+
 
 class Matching(unittest.TestCase):
     def setUp(self):
