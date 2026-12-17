@@ -21,6 +21,7 @@ import world
 
 PX, MOST = .0125, 2240 * 1792       # metres a pixel at the wall, and the largest picture the GPU takes
 LOW = 5.5
+NOW = '2023-10-10'       # the day whose looks are wanted
 
 
 class Camera:
@@ -65,7 +66,7 @@ class Camera:
 def panoramas():
     cams = unroll.cameras()
     volume.allowed(cams)
-    return {i: Camera(i, {'centre': c, 'R': R}, world.ROOT / f'orig/{i}.jpg', '2023-10-10') for i, (c, R, _) in cams.items()}
+    return {i: Camera(i, {'centre': c, 'R': R}, world.ROOT / f'orig/{i}.jpg', NOW) for i, (c, R, _) in cams.items()}
 
 
 def more(file=None):
@@ -187,19 +188,19 @@ def write(wall, name, cams, pairs, folder):
     print(name, len(views), 'views', len(pairs), 'pairs', round(sum(p['L']['w'] * p['L']['h'] for _, p in pairs) / 1e6), 'Mpx', [round(p['angle']) for _, p in pairs], flush=True)
 
 
-def pano(name):
+def pano(name, steps=((2, 0), (4, 0), (2, 1), (3, 1)), folder='pack-pano', skip=True):
     wall, cams = cut.Wall(name), panoramas()
     reach = {i: (c.c - wall.o) @ wall.along for i, c in cams.items()}
     ids = sorted((i for i, s in reach.items() if -15 < s < wall.width + 15), key=reach.get)
     done = cut.PACK / name / 'index.json'
-    done = {p['name'] for p in json.loads(done.read_text())['pair'] if (cut.split.OUT / f"out/stereo/{name}/{p['name']}-R.npz").exists()} if done.exists() else set()
+    done = {p['name'] for p in json.loads(done.read_text())['pair'] if (cut.split.OUT / f"out/stereo/{name}/{p['name']}-R.npz").exists()} if skip and done.exists() else set()
     pairs = []
-    for step, low in ((2, 0), (4, 0), (2, 1), (3, 1)):
+    for step, low in steps:
         for i, j in zip(ids, ids[step:]):
             p = rectify(wall, cams[i], cams[j], bool(low))
             if isinstance(p, dict) and (low or f"{step}-{p['L']['view']}-{p['R']['view']}" not in done):
                 pairs.append((f"{step}{'low' if low else 'all'}", p))
-    write(wall, name, cams, pairs, volume.BIG / 'pack-pano')
+    write(wall, name, cams, pairs, volume.BIG / folder)
 
 
 def others(name, many=26, file=None):

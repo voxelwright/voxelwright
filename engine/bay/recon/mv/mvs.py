@@ -21,9 +21,13 @@ import world
 SOURCES = 10
 
 
-def settled(name, cams):
-    """The cameras with the small moves found on the learning half of the lidar (fuse.settle), where a front has them."""
-    for f in (split.OUT / f'stacks/move-stereo-{name}.npy', volume.OUT / f'moves/{name}.json'):
+def settled(name, cams, bundle=True):
+    """The cameras with the small moves found for a front: by `bundle.py` where it ran, which then also says which to leave out,
+    else on the learning half of the lidar (fuse.settle, settle.py)."""
+    files = [volume.OUT / f'moves/bundle-{name}.json'] if bundle else []
+    if not (files and files[0].exists()):
+        files = [split.OUT / f'stacks/move-stereo-{name}.npy', volume.OUT / f'moves/pano-{name}.json', volume.OUT / f'moves/{name}.json']
+    for f in files:
         if not f.exists():
             continue
         if f.suffix == '.npy':
@@ -84,7 +88,7 @@ def sources(tiles, k):
             on = (q[:, 2] > 1) & (abs(q[:, 0] / q[:, 2] * b['f']) < b['w'] / 2) & (abs(q[:, 1] / q[:, 2] * b['f']) < b['h'] / 2)
         u, v = ca - P, cb - P
         ang = np.degrees(np.arccos(np.clip((u * v).sum(1) / np.linalg.norm(u, axis=1) / np.linalg.norm(v, axis=1), -1, 1)))
-        good = on * np.exp(-((ang - 14) / 12) ** 2) * (ang > 2) * (1. if a['day'] == b['day'] else .6)
+        good = on * np.exp(-((ang - 14) / 12) ** 2) * (ang > 4) * (1. if a['day'] == b['day'] else .6)
         score.append((good.mean(), j))
     return [j for s, j in sorted(score, reverse=True)[:SOURCES] if s > .03]
 

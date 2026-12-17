@@ -2,6 +2,8 @@
 
     fusion.py ID [RUN]      # writes OUT/RUN/ID.npz
 
+RUN is `stereo` (the stereo model alone), `pano` (with swept planes, the 2023 drive only) or `all` (with photographs of other days).
+
 Every depth sample is looked up in every other depth picture. Those that put something at the same place move the point
 to their common middle; those that see further through the place count against it. A thing is kept for how many cameras
 see it, whatever its size, so a sign's edge counts as much as a wall."""
@@ -25,7 +27,8 @@ BEFORE, BEHIND = 3., 3.     # metres out of and into the main line
 class Picture:
     """A depth picture: `z` along the forward axis, NaN where nothing is known. `who` are the cameras behind it."""
 
-    def __init__(self, who, centre, axes, f, cx, cy, z, rgb, sharp):
+    def __init__(self, who, centre, axes, f, cx, cy, z, rgb, sharp, now=True):
+        self.now = now      # taken on the day whose looks we want
         self.who, self.c, self.axes, self.f, self.cx, self.cy = who, np.asarray(centre, float), np.asarray(axes, float), f, cx, cy
         self.z, self.rgb, self.sharp = z.astype(np.float32), rgb, sharp      # sharp: metres a pixel of shift is worth at 1 m, inverted
         full = np.where(np.isfinite(self.z), self.z, np.inf).astype(np.float32)
@@ -55,10 +58,14 @@ def stereo(name, run='stereo'):
     index = json.loads((folder / 'index.json').read_text())
     ids = volume.allowed(index['views'])
     move, o = np.load(split.OUT / f'stacks/move-{run}-{name}.npy'), np.array(index['origin'])
+    better = volume.OUT / f'moves/bundle-{name}.json'
+    if better.exists():
+        better = json.loads(better.read_text())
+        move = np.array([better.get(i, np.full(6, np.nan)) for i in ids])       # a camera the bundle refused is left out below
     got = []
     for p in index['pair']:
         files = [split.OUT / 'out' / run / name / f"{p['name']}-{s}.npz" for s in 'LR']
-        if not files[1].exists():
+        if not files[1].exists() or np.isnan([move[ids.index(p[s]['view'])] for s in 'LR']).any():
             continue
         L, R = (np.load(f)['shift'] for f in files)
         x = np.arange(L.shape[1])
@@ -80,6 +87,16 @@ def stereo(name, run='stereo'):
             z = np.where(good[::2, ::2] & (d[::2, ::2] > EDGE) & (z > 1) & (z < 60), z, np.nan)
             rgb = volume.photograph(folder / 'pair' / f"{p['name']}-{side}.jpg")[::2, ::2, ::-1]
             got.append(Picture((mine['view'], yours['view']), o + c, turn, mine['f'] / 2, mine['cx'] / 2 + .25, mine['cy'] / 2 + .25, z, rgb, mine['f'] * p['base']))
+    return got
+
+
+def known(name, run):
+    """Every depth picture a run may use."""
+    import sweep
+    got = stereo(name) if (split.OUT / 'out/stereo' / name).exists() else []
+    for which in {'stereo': (), 'pano': ('pano',), 'all': ('pano', 'all')}[run]:
+        if (volume.BIG / f'sweep-{which}' / name / 'index.json').exists():
+            got += sweep.load(which, name)
     return got
 
 
@@ -138,7 +155,7 @@ def agree(pictures, box, step=2, near=NEAR):
             weight += w
             yes[same] |= flag[j]
             no[past] |= own[j]
-        out.append((total / weight[:, None], rgb, yes, no & ~yes))
+        out.append((total / weight[:, None], rgb, yes, no & ~yes, np.full(len(X), p.now)))
     return [np.concatenate(v) for v in zip(*out)]
 
 
@@ -160,17 +177,24 @@ def emptied(pictures, box):
 def build(wall, pictures, returns, least=3, keep=.3):
     """The volume of a front. `returns` is lidar that may be used: never the half that judges."""
     box = Box(wall)
-    X, rgb, yes, no = agree(pictures, box)
+    X, rgb, yes, no, now = agree(pictures, box)
     q = box.inside(X)
-    X, rgb, yes, no = X[q], (rgb[q] / 255.) ** 2.2, bits(yes[q]), bits(no[q])
+    X, rgb, yes, no, now = X[q], (rgb[q] / 255.) ** 2.2, bits(yes[q]), bits(no[q]), now[q]
     sure = yes / (yes + no * 1.) * np.minimum(1, (yes - 1) / 4)
     q = (yes >= least) & (sure >= keep)
-    X, rgb, yes, no, sure = X[q], rgb[q], yes[q], no[q], sure[q]
+    X, rgb, yes, no, now, sure = X[q], rgb[q], yes[q], no[q], now[q], sure[q]
     flat = box.flat(X)
     order = np.argsort(flat, kind='stable')
     at, first, n = np.unique(flat[order], return_index=True, return_counts=True)
     mean = lambda v: np.add.reduceat(v[order], first) / (n if v.ndim == 1 else n[:, None])
-    place, colour, conf = mean(X), mean(rgb), mean(sure)
+    place, conf = mean(X), mean(sure)
+    total = [np.stack([np.bincount(np.repeat(np.arange(len(n)), n), (rgb[order] * w[order][:, None])[:, k], len(n)) for k in range(3)], -1) for w in (now, ~now)]
+    with np.errstate(invalid='ignore', divide='ignore'):
+        new, old = (t / np.add.reduceat(w[order].astype(float), first)[:, None] for t, w in zip(total, (now, ~now)))
+    have = np.isfinite(new[:, 0]), np.isfinite(old[:, 0])
+    if (have[0] & have[1]).sum() > 50:      # another day's light brought to this one's
+        old = old * np.median(new[have[0] & have[1]], 0) / np.median(old[have[0] & have[1]], 0)
+    colour = np.where(have[0][:, None], new, old)
     most, least_no = np.maximum.reduceat(yes[order], first), np.rint(mean(no.astype(float))).astype(np.uint8)
     q = n >= 2
     at, place, colour, conf, most, least_no = at[q], place[q], colour[q], conf[q], most[q], least_no[q]
@@ -194,13 +218,16 @@ def build(wall, pictures, returns, least=3, keep=.3):
 
 if __name__ == '__main__':
     import time
+
     import measure as judge
+    import names
     name, run = sys.argv[1], (sys.argv[2:] or ['stereo'])[0]
     since = time.time()
     wall = cut.Wall(name)
-    pictures = stereo(name)
+    pictures = known(name, run)
     print(name, len(pictures), 'depth pictures', round(time.time() - since), 's')
     v = build(wall, pictures, judge.near(wall, split.halves()[0])[0])
+    v['kind'] = names.named(name, v)
     (volume.OUT / run).mkdir(parents=True, exist_ok=True)
     volume.save(volume.OUT / run / f'{name}.npz', v)
     print(name, run, len(v['cell']), 'cells', {k: int((v['state'] == i).sum()) for k, i in volume.STATE.items()}, len(v['empty']), 'empty', round(time.time() - since), 's')

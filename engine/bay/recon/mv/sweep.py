@@ -22,6 +22,7 @@ import world
 STEP = .04          # metres between planes that face the street; others grow with how steeply they are seen
 SIDE = 4            # half a window, pixels
 PIXELS = 7e5
+POOR = set()        # views whose sweeps disagree with the settled drive
 cv2.setNumThreads(int(os.environ.get('OMP_NUM_THREADS', 4)))
 
 
@@ -133,7 +134,7 @@ def main(which, name, only=()):
             cache[k] = g, clear, rgb
         return cache[k]
     for k, t in enumerate(tiles):
-        if only and t['view'] not in only:
+        if only and t['view'] not in only or which == 'all' and t['day'] == pairs.NOW:      # `pano` holds the drive's own
             continue
         since, near = time.time(), mvs.sources(tiles, k)[:5]
         if not near:
@@ -145,17 +146,26 @@ def main(which, name, only=()):
         print(name, which, t['view'], t['day'], g.shape, len(near), 'sources', f'{(best > .6).mean():.2f} alike', round(time.time() - since), 's', flush=True)
 
 
-def load(which, name, least=.6):
+def whole(z, least):
+    """Drops patches of fewer than `least` pixels whose depth hangs together: a chance match has no neighbours that agree."""
+    mm = np.where(np.isfinite(z), z * 200, 0)
+    mm = np.clip(mm, 0, 32000).astype(np.int16)       # steps of 5 mm
+    cv2.filterSpeckles(mm, 0, least, 6)
+    return np.where(mm > 0, z, np.nan)
+
+
+def load(which, name, least=.72, patch=60):
     """The answers as fusion.Picture. Each has a second, shared witness: a pixel needed two other views to look alike."""
     wall, out = cut.Wall(name), volume.BIG / f'sweep-{which}' / name
+    tiles = json.loads((out / 'index.json').read_text())
     got = []
-    for t in json.loads((out / 'index.json').read_text()):
-        if not (out / f"{t['view']}.npz").exists():
+    for t in tiles:
+        if not (out / f"{t['view']}.npz").exists() or t['view'] in POOR:
             continue
         volume.allowed([t['view']])
         with np.load(out / f"{t['view']}.npz") as f:
-            z = np.where(f['alike'] > least, f['z'], np.nan)
-            got.append(fusion.Picture((t['view'], 'alike'), wall.o + np.array(t['centre']), t['axes'], t['f'], t['w'] / 2, t['h'] / 2, z, f['rgb'], t['f'] * 5.))
+            z = whole(np.where(f['alike'] > least, f['z'], np.nan), patch)
+            got.append(fusion.Picture((t['view'], 'alike'), wall.o + np.array(t['centre']), t['axes'], t['f'], t['w'] / 2, t['h'] / 2, z, f['rgb'], t['f'] * 5., t['day'] == pairs.NOW))
     return got
 
 

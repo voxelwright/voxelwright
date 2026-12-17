@@ -1,6 +1,7 @@
 """Brings cameras onto the depth that stands, so that photographs of other days can be matched cell for cell.
 
-    settle.py ID [cameras.json]      # writes OUT/moves/ID.json: metres and radians each camera moves by
+    settle.py pano ID                # the 2023 cameras on the learning half of the lidar: OUT/moves/pano-ID.json
+    settle.py ID [cameras.json]      # photographs of other days: OUT/moves/ID.json, metres and radians each camera moves by
 
 The 2023 cameras were settled on the learning half of the lidar. Marks found both in a new photograph and in one of those have a place
 in the world, read from that one's depth picture, and the new camera is turned and moved until it sees them where they are. The lens
@@ -55,10 +56,10 @@ def fit(t, X, px, c, sharp):
 def main(name, file=None):
     wall = cut.Wall(name)
     cams = pairs.more(file)
-    known = [p for p in fusion.stereo(name)]
+    known = fusion.known(name, 'pano')
     feats = []
-    for p in known[::2]:
-        rgb = p.rgb[..., ::1].astype(np.uint8)
+    for p in known[::2] if len(known) > 20 else known:
+        rgb = p.rgb.astype(np.uint8)
         img = pairs.exposed(np.ascontiguousarray(rgb), np.ones(rgb.shape[:2], bool))
         big = cv2.resize(img, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
         k, d = marks(big, np.ones(big.shape[:2], bool))
@@ -107,5 +108,29 @@ def main(name, file=None):
     (volume.OUT / f'moves/{name}.json').write_text(json.dumps(out, indent=1))
 
 
+def drive(name):
+    """exp1's settling (fuse.settle: returns at their true depths, no wall plane) with shifts from OpenCV's matcher, which needs no GPU."""
+    import fuse
+    import measure
+    import split
+    folder, got = volume.BIG / 'pack-settle' / name, []
+    pairs.pano(name, ((1, 0), (2, 0)), 'pack-settle', False)
+    index = json.loads((folder / 'index.json').read_text())
+    for p in index['pair']:
+        if 'low' in p['name']:
+            continue
+        L, R = (cv2.resize(volume.photograph(folder / 'pair' / f"{p['name']}-{s}.jpg"), None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA) for s in 'LR')
+        b, far = p['base'] * p['L']['f'] / 2, p['zero']
+        most = int(np.ceil(b * (1 / (far - fusion.BEHIND - 2.2) - 1 / far) / 16) * 16)
+        m = cv2.StereoSGBM_create(0, most, 7, 8 * 3 * 49, 32 * 3 * 49, 2, 31, 10, 100, 2, cv2.STEREO_SGBM_MODE_SGBM_3WAY)
+        d = m.compute(*(cv2.copyMakeBorder(v, 0, 0, most, 0, cv2.BORDER_CONSTANT) for v in (L, R)))[:, most:].astype(np.float32) / 16
+        d = np.where(d > 1, d * 2, -999)
+        got.append((p, cv2.resize(d, (p['L']['w'], p['L']['h']), interpolation=cv2.INTER_NEAREST)))
+    wall = cut.Wall(name)
+    move = fuse.settle(got, measure.near(wall, split.halves()[0])[0] - wall.o, index['views'])
+    (volume.OUT / 'moves').mkdir(exist_ok=True)
+    (volume.OUT / f'moves/pano-{name}.json').write_text(json.dumps(dict(zip(index['views'], move.tolist())), indent=1))
+
+
 if __name__ == '__main__':
-    main(*sys.argv[1:3])
+    drive(sys.argv[2]) if sys.argv[1] == 'pano' else main(*sys.argv[1:3])
