@@ -480,6 +480,36 @@ for (const [wallX, wallZ, most] of [[1016, 948, 0.12], [1014, 930, 0.4]]) for (c
   check(worst < most, `with no lurch (${worst.toFixed(3)} m a frame at the most)`)
 }
 
+// 7c4d. #1924: something in the way for a tenth of a second brings the eye in no further than it had to. On the slow spring out,
+// the eye kept the speed it came in with: pinned to a wall at 0.6 km/h it went all the way into the car.
+for (const fps of [20, 30, 60]) {
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  let there = false
+  const cam = createDriveCam({ pose, ground: () => 0, stands: (x, _y, z) => there && x >= 1002.6 && x < 1006 && z > 1026 && z < 1042, lens: () => {} })
+  cam.sync(0, 0, true)
+  for (let i = 0; i < fps; i++) cam.frame(baseCtx({ dt: 1 / fps }))
+  there = true
+  for (let i = 0; i < fps / 10; i++) cam.frame(baseCtx({ dt: 1 / fps }))
+  there = false
+  let least = cam.room
+  for (let i = 0; i < fps; i++) { cam.frame(baseCtx({ dt: 1 / fps })); least = Math.min(least, cam.room) }
+  check(least > 0.35, `something in the way for a tenth of a second at ${fps} fps does not take the eye into the car (room ${least.toFixed(2)} at the least)`)
+}
+
+// 7c4e. #1924: the eye leans in as the car brakes, from rest: it had its whole speed at once, 0.14 m off its way in a frame of 83 ms.
+{
+  const { cam, pose } = makeHarness()
+  const eyes = []
+  for (let i = 0; i < 60; i++) {
+    const dt = i % 3 === 2 ? 1 / 12 : 1 / 30
+    cam.frame(baseCtx({ dt, fwdSpeed: 110, horizSpeed: 110, longAcc: i < 41 ? 90 : -140 }))
+    eyes.push([pose.x, pose.y, pose.z, dt])
+  }
+  let worst = 0
+  for (let i = 32; i < eyes.length; i++) { const k = eyes[i][3] / eyes[i - 1][3]; worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((a) => eyes[i][a] - eyes[i - 1][a] - (eyes[i - 1][a] - eyes[i - 2][a]) * k))) }
+  check(worst < 0.12, `the eye leans in as the car brakes with no jerk, through a frame of 83 ms too (${worst.toFixed(3)} m)`)
+}
+
 // 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
 {
   for (const fps of [30, 60]) {

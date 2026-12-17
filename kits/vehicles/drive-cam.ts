@@ -126,13 +126,15 @@ const SMOKE_IN = 12, SMOKE_IN_CALM = 7, SMOKE_OUT = 3
 const ROOM_IN = 19, ROOM_OUT = 4.2
 /** The same for what will be in its way in `FAR_AHEAD` seconds: it sets off that much sooner, at half the pace. Further ahead
  * it comes in for more that it then never meets: half a second left the fewest jerks over 900 random drives among walls. */
-const ROOM_EARLY = 9.5, FAR_AHEAD = 1.6 * AHEAD
+const ROOM_STOP = 7, ROOM_EARLY = 9.5, FAR_AHEAD = 1.6 * AHEAD
 /** The furthest round (radians) the look ahead takes the eye to swing: past it a turn is seldom held. */
 const SWING_MOST = 0.9
 /** How far (cells) the eye looks back along its way for a place with nothing close beside it, and how fast it goes there (1/s). */
 const BESIDE_MOST = 12, BESIDE_RATE = 8
 /** The same where the car has come through something, and the whole way in is to go: no step of it over half a metre. */
 const PASS_IN = 12
+/** How fast the eye goes back as the car speeds up, and in as it brakes (1/s, critically damped). */
+const PULL_RATE = 8
 /** How fast the eye glides over a change of the height it looks back to the car from (1/s, critically damped). */
 const HEAD_GLIDE = 12
 /** Cinema shot kinds cycled dynamically. */
@@ -166,7 +168,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let chaseYaw = 0, orbitYaw = 0, orbitPitch = 0, lookIdle = 99
   // How far into a drift the view is (0..1), and how far it looks into the slide (radians): both eased.
   let drift = 0, slideYaw = 0
-  let camFov = 0, camRoll = 0, camPull = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
+  let camFov = 0, camRoll = 0, camPull = 0, camPullVel = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
   // Multi-ray anti-clipping state.
@@ -317,7 +319,16 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       roomPush = (2 * c - 2 * w * slope + w * w * gap) * decay
     }
     if (to < was) ease(to, comingIn ? PASS_IN : ROOM_IN)
-    else ease(Math.min(to, early), early < was ? ROOM_EARLY : ROOM_OUT)
+    else {
+      ease(Math.min(to, early), early < was ? ROOM_EARLY : ROOM_OUT)
+      if (early >= was && wasVel < 0) {
+        // Coming in, and what it came in for has gone: it stops first. On the slow way out it went on in with
+        // the speed it had, all the way into the car, for something that stood there for a tenth of a second.
+        const out = room, outVel = roomVel, outPush = roomPush
+        ease(was, ROOM_STOP)
+        if (out >= room) { room = out; roomVel = outVel; roomPush = outPush }
+      }
+    }
     if (to < was && early < was) {
       // Whichever of the two brings it in more.
       const near = room, nearVel = roomVel, nearPush = roomPush
@@ -490,7 +501,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       else if (prev === 'cinema') leaveCinema()
     },
     reset() {
-      camFov = 0; camRoll = 0; camPull = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
+      camFov = 0; camRoll = 0; camPull = 0; camPullVel = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false
@@ -634,7 +645,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Dynamic elastic pull-back under hard accel/boost, subtle lean-in on braking, hill/descent pitch tracking, and drift shoulder swing.
       const speedPull = Math.max(0, speedFrac - 0.35) * 0.52
       const targetPull = motion * clamp(longAcc * 0.0046 + speedPull + (drifting ? 0.36 : 0), -0.38, 0.92)
-      camPull += (targetPull - camPull) * (1 - Math.exp(-dt * 4.8))
+      // (From rest, as its other springs: braking came on as 2.3 m a second of the eye's speed in one frame of 83 ms (#1924).)
+      const pullGap = camPull - targetPull, pullPush = camPullVel + PULL_RATE * pullGap, pullDecay = Math.exp(-PULL_RATE * dt)
+      camPull = targetPull + (pullGap + pullPush * dt) * pullDecay
+      camPullVel = (camPullVel - PULL_RATE * pullPush * dt) * pullDecay
 
       // Track downhill slope, downward travel velocity, and terrain drop ahead along the camera's view direction
       // so the chase camera elevates and pitches down to keep the road ahead visible over the car's roofline.
@@ -942,8 +956,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // How far the car's edge is from its middle, the way it goes.
       const goes = Math.hypot(vel[0], vel[2]) || 1, nosed = Math.abs(vel[0] * front[0] + vel[2] * front[2]) / goes
       const reach = (size[frontAxis < 2 ? 0 : 2] * nosed + size[frontAxis < 2 ? 2 : 0] * Math.sqrt(Math.max(0, 1 - nosed * nosed))) / 2
-      const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, at, chaseOff, dt, vel, reach) : 1
       const chaseFar = Math.hypot(chaseOff[0], chaseOff[1], chaseOff[2]) || 1
+      const chaseRoom = curMountMix < 0.99 ? clearMulti(headPos, at, chaseOff, dt, vel, reach) : 1
       const along = (way: number): [number, number, number] => [headPos[0] + chaseOff[0] * way, headPos[1] + chaseOff[1] * way, headPos[2] + chaseOff[2] * way]
       if (curMountMix < 0.99 && !hemmed && !comingIn) {
         // The way back is clear as far as its room goes, but something can stand close beside the eye there (a kerb, a post, the
