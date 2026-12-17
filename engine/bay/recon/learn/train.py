@@ -661,6 +661,8 @@ if torch:
                 torch._foreach_lerp_(list(mean.parameters()), list(net.parameters()), max(.01, 1 / (n + 1)))
             if n % 20 == 0:
                 curve.append(float(e.detach()))
+            if n % 100 == 99:
+                print(f'step {n + 1} of {steps}', flush=True)
         hands.shutdown()
         return net.eval(), mean, curve
 
