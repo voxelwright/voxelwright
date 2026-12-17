@@ -228,14 +228,21 @@ function inPage(route) {
     return done
   }
 
-  /** Out of the car (the runner presses F), then rockets: at the nearest cars and at walls in sight. */
+  /** Out of the car (the runner presses F), then explosives at the nearest cars and at walls in sight: two shots of
+   *  the Rocket, two of the Big charge (the widest blast there is), each tool found by its name. */
   slice.rockets = async (ms) => {
     const eng = e(), began = performance.now()
     release()
     await sleep(800)
-    eng.pickTool(9)
-    mark('rocket-out', 600, true)
-    await sleep(600)
+    const names = eng.getTools()
+    const take = async (name) => {
+      const i = names.indexOf(name)
+      if (i < 0) throw new Error(`no tool named ${name}: ${names.join(', ')}`)
+      eng.pickTool(i)
+      mark('rocket-out', 600, true)
+      await sleep(600)
+    }
+    await take('Rocket')
     const walls = new Set([1, 2, 3, 4, 8, 9, 10, 11, 12, 14])
     const targets = []
     const at = eng.me.feet?.at ?? [eng.pose.x * 10, eng.pose.y * 10, eng.pose.z * 10]
@@ -256,17 +263,32 @@ function inPage(route) {
       const w = spare && where(spare)
       if (w) targets.unshift({ kind: 'car', yaw: yawTo(w.at[0], w.at[2]), pitch: -0.08 })
     }
-    while (targets.length < 3) targets.push({ kind: 'street', yaw: eng.pose.yaw + targets.length, pitch: -0.05 })
-    const fired = []
+    // (Two shots of each: a car set down ahead of four walls would make a fifth, and a third Big charge.)
+    targets.splice(4)
+    while (targets.length < 4) targets.push({ kind: 'street', yaw: eng.pose.yaw + targets.length, pitch: -0.05 })
+    const fired = [], tools = [], landed = []
+    // Each tool is confirmed by its own record, so one's late blast cannot count for the other: the rocket's blast
+    // count, read once none is in the air, and for the Big charge a new strike of its own radius (32).
+    const rocket = () => eng.combat?.state().rocket ?? null
+    const charges = () => eng.recorder?.edits.filter((edit) => edit.op === 'strike' && edit.radius === 32) ?? null
     for (const target of targets) {
+      const tool = fired.length < 2 ? 'Rocket' : 'Big charge'
+      if (tool !== (tools.at(-1) ?? 'Rocket')) await take(tool)
       await aim(target.yaw, target.pitch)
       mark('rocket', 1500)
+      const before = tool === 'Rocket' ? rocket()?.blasts ?? null : charges()
       eng.input.use()
       fired.push(target.kind)
+      tools.push(tool)
       await sleep(1700)
+      if (tool === 'Rocket') {
+        for (let k = 0; k < 40 && rocket()?.inFlight > 0; k++) await sleep(200)
+        const now = rocket()
+        landed.push(before === null || !now ? null : now.blasts > before)
+      } else landed.push(before === null ? null : charges().some((edit) => !before.includes(edit)))
     }
     await sleep(Math.max(0, ms - (performance.now() - began)))
-    return { fired }
+    return { fired, tools, landed }
   }
 
   slice.release = release

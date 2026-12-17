@@ -37,6 +37,7 @@
 //   eye            where the eye was, SF world metres (x east, y up, z south).
 //
 // Strictly erasable TypeScript (Node strips the types): engine/test/frame-pace.mjs imports it as it is.
+import type { MoverTiming } from './mover.ts'
 import type { StudioExtension } from './studio/types.ts'
 import { refreshPeriodOf } from './perf-mode.ts'
 
@@ -695,6 +696,8 @@ export const paceProbe = {
 // screen is black to move the player (recovery.ts), not while it fades.
 // Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (no longer drawn: -2 when where it
 // last was is in the picture that lacks it, -1 when that is off the screen or at its edge), 1 a living thing's look (-1: gone).
+// `ploughed` counts the cells the ridden car cut through since the last row, a contact no strike tells. `slowAnswers` holds
+// the mover's slow answers and where their time went (`MotionSlowAnswer`); a shared world's mover is not in the page.
 
 export const MOTION_SCHEMA = 'voxelwright.motion/1'
 export const MOTION_COLUMNS = [
@@ -702,7 +705,7 @@ export const MOTION_COLUMNS = [
   'carId', 'drawnX', 'drawnY', 'drawnZ', 'solverX', 'solverY', 'solverZ', 'kmh', 'frontX', 'frontZ', 'touches', 'carHits',
   'eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'fov', 'keys', 'taaReset', 'cutBits', 'indoors',
   'frame', 'solverFrontX', 'solverFrontZ', 'shownSpeed', 'shownMph', 'submitted', 'gpuDone', 'gpuDoneAt', 'waitingS',
-  'shake', 'room', 'covered',
+  'shake', 'room', 'covered', 'ploughed',
 ] as const
 export type MotionColumn = (typeof MOTION_COLUMNS)[number]
 export const MOTION_NOT_RECORDED: readonly string[] = []
@@ -714,6 +717,11 @@ export const MOTION_BODY_LOOK = 1
 /** Two minutes at 120 frames a second. */
 export const MOTION_FRAMES = 14_400
 const MOTION_EVENTS = 20_000
+/** A mover answer is kept, with where its time went, when its handler ran this long (ms), waited this long for tiles or
+ *  its turn, or was this long coming back to a step. */
+export const MOTION_SLOW = { ms: 30, waitHereMs: 10, queueWaitMs: 30, waitedMs: 150 }
+/** Slow answers kept, the newest. */
+const MOTION_SLOW_KEPT = 2000
 /** A `Struck` flag (living/mod.rs) for a wheel's load from the road: not something the car ran into. */
 const MOTION_ROAD_LOAD = 32
 const NM = MOTION_COLUMNS.length
@@ -734,6 +742,49 @@ const motionBodies = new Map<number, { value: number; seen: number; x: number; y
 /** A place this far out from the picture's middle (1: its edge) or nearer is in the picture; past it, a car may be leaving. */
 const MOTION_IN_PICTURE = 0.95
 let motionPlan = 0
+/** A slow mover answer: when it came, how long the step it answers had been out (`waitedMs`), and `MoverTiming`. */
+export interface MotionSlowAnswer extends MoverTiming {
+  at: number
+  waitedMs?: number
+}
+const motionSlow: MotionSlowAnswer[] = []
+/** Cells each body has cut through since the last drawn frame. */
+const motionPloughed = new Map<number, number>()
+let motionMover: unknown = null
+let motionMoverAge: (() => number) | undefined
+
+/** What the probe reads of a mover answer (mover.ts `Answer`). Never its `words`: the bridge lets their buffer go. */
+export interface MotionMoverAnswer {
+  readonly timing?: MoverTiming
+  readonly ploughed?: readonly (readonly [number, number])[]
+  readonly step?: boolean
+  readonly age?: number
+}
+function motionMoverAnswer(e: { data?: unknown }): void {
+  const answer = e.data as MotionMoverAnswer | undefined
+  if (!motionRows || !answer) return
+  // One about the world before it was put back: the bridge does not apply it either.
+  if ((answer.timing || answer.ploughed) && motionMoverAge && answer.age !== motionMoverAge()) return
+  for (const [id, cells] of answer.ploughed ?? []) motionPloughed.set(id, (motionPloughed.get(id) ?? 0) + cells)
+  const timing = answer.timing
+  if (!timing) return
+  const at = perfNow()
+  // (The bridge has heard this answer already, listening first: the tick's own start is still held.)
+  const waitedMs = answer.step && Number.isFinite(motionTickNow) ? at - motionTickNow : undefined
+  if (!(timing.ms >= MOTION_SLOW.ms || timing.waitHereMs >= MOTION_SLOW.waitHereMs || timing.queueWaitMs >= MOTION_SLOW.queueWaitMs || (waitedMs ?? 0) >= MOTION_SLOW.waitedMs || timing.silent)) return
+  if (motionSlow.length >= MOTION_SLOW_KEPT) motionSlow.shift()
+  motionSlow.push({ at, ...(waitedMs === undefined ? {} : { waitedMs }), ...timing })
+}
+
+/** Listens to the worker that moves things, whichever it is now: the bridge hires another when one is lost. `age`: the
+ *  world's, as the bridge counts it. */
+export function motionWatchMover(worker: { addEventListener(type: 'message', heard: (e: { data?: unknown }) => void): void } | null, age?: () => number): void {
+  if (!motionRows) return
+  motionMoverAge = age
+  if (!worker || worker === motionMover) return
+  motionMover = worker
+  worker.addEventListener('message', motionMoverAnswer)
+}
 
 const moverAnswer = (steps: number) => (Number.isFinite(steps) && steps > 0 ? steps / 120 : 0)
 function motionAnswered(steps: number): void {
@@ -857,6 +908,8 @@ export function motionFrame(f: MotionFrame): void {
   set('waitingS', motionOut && Number.isFinite(motionTickNow) ? (f.now - motionTickNow) / 1000 : 0)
   set('frame', motionCount); set('submitted', motionSubmits); set('gpuDone', motionGpuDone); set('gpuDoneAt', motionGpuDoneAt)
   set('carHits', hits)
+  set('ploughed', car ? motionPloughed.get(car.id) ?? 0 : 0)
+  motionPloughed.clear()
   set('eyeX', f.eye[0] / CELLS_PER_M); set('eyeY', f.eye[1] / CELLS_PER_M); set('eyeZ', f.eye[2] / CELLS_PER_M)
   set('yaw', f.yaw); set('pitch', f.pitch); set('fov', (2 * Math.atan(f.tanHalf) * 180) / Math.PI)
   set('keys', f.keys); set('taaReset', f.taaReset ? 1 : 0); set('indoors', f.indoors ? 1 : 0); set('covered', f.covered ? 1 : 0)
@@ -911,6 +964,8 @@ export interface MotionDump {
   droppedRows: number
   droppedEvents: number
   notRecorded: readonly string[]
+  /** Oldest first. */
+  slowAnswers: MotionSlowAnswer[]
 }
 
 export function motionDump(): MotionDump {
@@ -927,7 +982,7 @@ export function motionDump(): MotionDump {
     const o = (j % MOTION_EVENTS) * 4
     events.push([motionEvents![o], motionEvents![o + 1], motionEvents![o + 2], motionEvents![o + 3]])
   }
-  return { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events, droppedRows: motionCount - held, droppedEvents: motionEventCount - heldEvents, notRecorded: MOTION_NOT_RECORDED }
+  return { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events, droppedRows: motionCount - held, droppedEvents: motionEventCount - heldEvents, notRecorded: MOTION_NOT_RECORDED, slowAnswers: motionSlow.slice() }
 }
 
 /** Empties the rings, so a recording starts now. */
@@ -938,6 +993,8 @@ export function motionReset(): void {
   motionStruckSeen = null
   motionSubmits = 0; motionGpuDone = NaN; motionGpuDoneAt = NaN; motionRun++
   motionBodies.clear()
+  motionSlow.length = 0
+  motionPloughed.clear()
 }
 
 /** What the sampler reads of living.ts `Living`: the car ridden, its drawn and solver poses, what struck, every thing's look. */

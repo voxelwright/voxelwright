@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, paceProbe } from '../page/pace-probe.ts'
+import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, paceProbe } from '../page/pace-probe.ts'
 import { analyze, exitCodeOf, markdown } from './playtest-action-slice-lib.mjs'
 
 const SPEED = 15 // m/s
@@ -89,6 +89,13 @@ test('slow motion is told as slow motion, not as a driving jerk', () => {
   assert.equal(of(result, 'sim-rate').status, 'fail')
   assert.equal(of(result, 'drive-smooth').status, 'pass', JSON.stringify(of(result, 'drive-smooth')))
   assert.ok(of(result, 'drive-smooth').leftForSimRate > 300)
+  // Each check that skipped those frames says how many beside its result, pass or not.
+  const table = markdown(result).split('\n').filter((line) => line.startsWith('|'))
+  for (const id of ['drive-smooth', 'pose-snap']) {
+    const c = of(result, id)
+    assert.ok(c.leftForSimRate > 0, id)
+    assert.ok(table.some((line) => line.startsWith(`| ${c.title} |`) && line.includes(`(${c.leftForSimRate} frames skipped below the sim-rate bar)`)), table.join('\n'))
+  }
 })
 
 test('slow motion at 0.75x fails, and a second of it inside a clean run is found', () => {
@@ -244,10 +251,84 @@ test('a bouncing speedometer (38, 22, 29) fails, and so does one that reads half
   assert.ok(half.wrongFrames > 0)
 })
 
+/** A drift: the car goes round a bend, its nose turning 65 degrees in a second while it travels 45 degrees off it. */
+function drift(spoil = () => {}) {
+  let x = 0, z = 0, last = 0
+  return trace({ edit: (r, i) => {
+    const nose = (Math.min(Math.max(i - 200, 0), 60) / 60) * 65 * Math.PI / 180, way = nose + Math.PI / 4
+    const stepped = Math.floor((i + 1) * 120 / 60) / 120
+    const d = SPEED * (stepped - last)
+    last = stepped
+    x += d * Math.cos(way); z += d * Math.sin(way)
+    Object.assign(r, { solverX: x, solverZ: z, drawnX: x, drawnZ: z, frontX: Math.cos(nose), frontZ: Math.sin(nose), solverFrontX: Math.cos(nose), solverFrontZ: Math.sin(nose), eyeX: x - 6, eyeZ: z })
+    r.kmh = SPEED * 3.6 * Math.SQRT1_2
+    r.shownSpeed = Math.round(r.kmh / 1.609344)
+    spoil(r, i)
+  } })
+}
+
+test('a dial that reads right through a drift of 65 degrees passes; one that reads wrong through it fails', () => {
+  const right = of(run(drift()), 'speedometer')
+  assert.equal(right.wrongFrames, 0, JSON.stringify(right.firstWrong))
+  assert.equal(right.status, 'pass', JSON.stringify(right))
+  // The drawn nose runs 15 degrees ahead of the solver's: the dial is read with the solver's.
+  const ahead = of(run(drift((r) => { const nose = Math.atan2(r.solverFrontZ, r.solverFrontX) + 15 * Math.PI / 180; r.frontX = Math.cos(nose); r.frontZ = Math.sin(nose) })), 'speedometer')
+  assert.equal(ahead.wrongFrames, 0, JSON.stringify(ahead.firstWrong))
+  // Stuck at what it read going straight at full speed, and reading half of it.
+  for (const shown of [SPEED * 3.6, SPEED * 3.6 * Math.SQRT1_2 / 2]) {
+    const wrong = of(run(drift((r, i) => { if (i >= 200 && i < 260) r.shownSpeed = Math.round(shown / 1.609344) })), 'speedometer')
+    assert.equal(wrong.status, 'fail')
+    assert.ok(wrong.wrongFrames > 0)
+  }
+  // One solver position missing takes its own two steps out, not every window that spans it.
+  const dip = (hole) => of(run(trace({ edit: (r, i) => { if (i >= 200 && i < 215) r.shownSpeed = 25 - Math.min(i - 200, 214 - i); if (hole && i === 207) r.solverX = null } })), 'speedometer')
+  assert.ok(dip(false).wrongFrames > 0)
+  assert.ok(dip(true).wrongFrames >= dip(false).wrongFrames - 2, `${dip(true).wrongFrames} of ${dip(false).wrongFrames}`)
+})
+
 test('frames the GPU finishes in bunches fail', () => {
   const bunched = of(run(trace({ edit: (r, i) => { r.gpuDone = i - (i % 3); r.gpuDoneAt = 1000 + (i - (i % 3)) * 1000 / 60 } })), 'frames-reached')
   assert.equal(bunched.status, 'fail')
   assert.ok(bunched.share < 0.4)
+})
+
+test('cells the ridden car cut through are a contact; a trace without the reading tells strikes alone', () => {
+  const jump = (r, i) => { if (i >= 300) r.drawnX += 0.4 }
+  const at = (ploughed, carId = 7) => (r, i) => { jump(r, i); if (i === 300) { r.ploughed = ploughed; r.carId = carId } }
+  assert.equal(of(run(trace({ edit: at(0) })), 'pose-snap').status, 'fail')
+  const cut = run(trace({ edit: at(12) }))
+  assert.equal(of(cut, 'pose-snap').status, 'pass')
+  assert.equal(cut.numbers.ploughFrames, 1)
+  assert.equal(cut.numbers.contacts, 0)
+  // What one car cut excuses nothing of the next one's.
+  const changed = (ploughed) => trace({ edit: (r, i) => { if (i >= 300) r.carId = 8; if (i === 299) r.ploughed = ploughed; if (i >= 315) r.drawnX += 0.4 } })
+  assert.equal(of(run(changed(0)), 'pose-snap').status, 'fail')
+  assert.equal(of(run(changed(12)), 'pose-snap').status, 'fail')
+  const old = trace({ edit: jump })
+  const column = old.columns.indexOf('ploughed')
+  old.columns = old.columns.filter((_, i) => i !== column)
+  old.rows = old.rows.map((row) => row.filter((_, i) => i !== column))
+  assert.equal(of(run(old), 'pose-snap').status, 'fail')
+  assert.equal(of(run(old), 'coverage').status, 'pass')
+  assert.equal(of(run(old), 'sim-rate').slowAnswers, 0)
+})
+
+test('the slowest mover answers are told with where their time went', () => {
+  const answer = (at, extra) => ({ at, kind: 'tick', ms: 5, queueWaitMs: 1, waitHereMs: 0, supportMs: 0, ...extra })
+  const slowAnswers = [
+    answer(1500, { kind: 'blast', ms: 180, supportMs: 20 }),
+    answer(2000, { ms: 917, waitHereMs: 900, waitedMs: 920 }),
+    answer(2500, { ms: 160, queueWaitMs: 2, supportMs: 140 }),
+    answer(3000, { queueWaitMs: 300, waitedMs: 310 }),
+    answer(3500, { waitedMs: 250 }),
+    answer(4000, { silent: { kind: 'orders', ms: 400 } }),
+  ]
+  const result = run({ ...trace(), slowAnswers })
+  const rate = of(result, 'sim-rate')
+  assert.equal(rate.slowAnswers, 6)
+  assert.deepEqual(rate.slowest.map((s) => [s.most, s.at]), [['await here', 2000], ['orders (no answer)', 4000], ['queued', 3000], ['elsewhere', 3500], ['blast', 1500], ['support', 2500]])
+  assert.equal(rate.status, 'pass')
+  assert.match(markdown(result), /## Slowest mover answers \(6 slow\)[\s\S]*await here/)
 })
 
 test('a mover that stops answering fails, though no answered tick says so', () => {
@@ -288,6 +369,18 @@ test('a clean drive alone is not the slice: each part asked for has to have happ
     assert.match(c.why, why)
   }
   assert.match(of(run(trace(), { phases, did }), 'slice-played').why, /nothing was hit/)
+  // Where the tools are told, both explosives have to have fired.
+  const tools = (...names) => of(run(trace(hit), { phases, did: { ...did, rockets: { ...did.rockets, tools: names } } }), 'slice-played')
+  assert.equal(tools('Rocket', 'Rocket', 'Big charge').status, 'pass')
+  assert.match(tools('Big charge', 'Big charge', 'Big charge').why, /no shot of the Rocket/)
+  assert.match(tools('Rocket', 'Rocket', 'Rocket').why, /no shot of the Big charge/)
+  // A shot that set nothing off is no shot of its tool.
+  const landed = (...went) => of(run(trace(hit), { phases, did: { ...did, rockets: { ...did.rockets, tools: ['Rocket', 'Rocket', 'Big charge', 'Big charge'], landed: went } } }), 'slice-played')
+  assert.equal(landed(true, false, false, true).status, 'pass')
+  assert.match(landed(true, true, false, false).why, /no shot of the Big charge went off/)
+  assert.match(landed(false, false, true, true).why, /no shot of the Rocket went off/)
+  // A count that could not be read is no proof of a blast.
+  assert.match(landed(true, true, null, null).why, /no shot of the Big charge went off/)
   const out = trace({ edit: (r, i) => { hit.edit(r, i); if (i >= 100 && i < 150) r.carId = 0 } })
   assert.match(of(run(out, { phases, did }), 'slice-played').why, /not at the wheel through cruise/)
 })
@@ -313,6 +406,45 @@ test('a tick the watchdog\'s clock is restarted on is still the same tick', () =
   assert.equal(col(3, 'waitingS'), 0.1)
   // The tick sent at 200 covered the 100 ms before it.
   assert.equal(col(4, 'askedS'), 0.1)
+})
+
+test('the probe hears the mover: slow answers with how long the step was out, and the ridden car\'s cuts', () => {
+  motionStart({ on: true, frames: 1000 })
+  motionReset()
+  const heard = []
+  const worker = () => ({ addEventListener: (_, fn) => heard.push(fn) })
+  const first = worker(), second = worker()
+  motionWatchMover(first)
+  motionWatchMover(first)
+  assert.equal(heard.length, 1, 'a worker is listened to once')
+  motionWatchMover(second)
+  assert.equal(heard.length, 2, 'and the one hired after it')
+  const quick = { kind: 'tick', ms: 4, queueWaitMs: 0, waitHereMs: 0, supportMs: 0 }
+  const car = { id: 7, drawn: [0, 0, 0], solver: [0, 0, 0], front: [1, 0, 0], solverFront: [1, 0, 0], kmh: 0, touches: 0, shownSpeed: 0, shownMph: false }
+  const frame = (now, at) => motionFrame({ now, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, bodies: 1, eye: [0, 0, 0], yaw: 0, pitch: 0, tanHalf: 0.7, keys: 0, taaReset: false, cutBits: 0, indoors: false, car: at, struck: null })
+  const sent = performance.now() - 500
+  // (The tick's own time may be before the process began; the watchdog's clock that marks it new may not.)
+  motionSim(sent, 1 / 60, false, false, true, 12_345)
+  heard[1]({ data: { timing: quick, ploughed: [[7, 3], [8, 40]] } })
+  heard[1]({ data: { timing: { ...quick, kind: 'blast', ms: 90 } } })
+  heard[1]({ data: { step: true, timing: quick, ploughed: [[7, 2]] } })
+  heard[1]({ data: { wasmOnly: 1 } })
+  frame(sent + 500, car)
+  frame(sent + 516, car)
+  const dump = motionDump(), column = dump.columns.indexOf('ploughed')
+  assert.deepEqual(dump.rows.map((row) => row[column]), [5, 0])
+  assert.deepEqual(dump.slowAnswers.map((a) => a.kind), ['blast', 'tick'])
+  assert.equal(dump.slowAnswers[0].waitedMs, undefined)
+  assert.ok(dump.slowAnswers[1].waitedMs >= 500)
+  motionReset()
+  assert.equal(motionDump().slowAnswers.length, 0)
+  // An answer about the world before it was put back is not heard, as the bridge does not hear it.
+  motionWatchMover(second, () => 2)
+  heard[1]({ data: { age: 1, timing: { ...quick, ms: 90 }, ploughed: [[7, 3]] } })
+  heard[1]({ data: { age: 2, timing: { ...quick, kind: 'blast', ms: 90 }, ploughed: [[7, 1]] } })
+  frame(sent + 532, car)
+  assert.deepEqual(motionDump().slowAnswers.map((a) => a.kind), ['blast'])
+  assert.equal(motionDump().rows.at(-1)[column], 1)
 })
 
 test('what an excuse is given for is all it excuses', () => {

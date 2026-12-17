@@ -68,6 +68,7 @@ let checks = [
   ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
   ['intro-route', 'node', ['../games/voxels-world/test/intro-route.mjs'], false, here],
   ['free-roam', 'node', ['../games/voxels-world/test/free-roam.mjs'], false, here, { noCore: true }],
+  ['fleet-car', 'node', ['../games/voxels-world/test/fleet-car.mjs'], false, here, { noCore: true }],
   ['north-beach', 'node', ['../games/voxels-world/test/north-beach.mjs'], false, here, { noCore: true }],
   ['act-zero', 'node', ['../games/voxels-world/test/act-zero.mjs'], false, here, { noCore: true }],
   ['mack', 'node', ['../games/voxels-world/test/mack.mjs'], false, here, { noCore: true }],

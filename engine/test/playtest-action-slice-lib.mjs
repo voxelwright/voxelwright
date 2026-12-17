@@ -77,9 +77,11 @@ export function readRows(dump, phases = []) {
 /** Whether `t` (ms) lies in a mark the runner made: `{ name, from, to, cut? }`; `cut` marks a real scene change. */
 const marked = (marks, t, cutOnly = false) => marks.some((m) => (!cutOnly || m.cut) && t >= m.from && t <= m.to)
 
-/** Times (ms) at which something touched the driven car. */
-const contactTimes = (rows) => rows.filter((r) => r.carHits > 0).map((r) => r.now)
-const near = (times, t, before, after) => times.some((c) => t >= c - before && t <= c + after)
+/** When (ms) something touched which driven car: a strike, or cells it cut through (which strike nothing). A trace from
+ *  before `ploughed` was recorded tells strikes alone. */
+const contactTimes = (rows) => rows.filter((r) => r.carHits > 0 || (r.carId > 0 && r.ploughed > 0)).map((r) => ({ at: r.now, car: r.carId }))
+/** Whether `car` (any, when left out: the eye's change of car is excused on its own) was touched round `t`. */
+const near = (contacts, t, before, after, car) => contacts.some((c) => (car === undefined || c.car === car) && t >= c.at - before && t <= c.at + after)
 
 /** The solver's speed (m/s) at row `i`, riding since row `from`: its travel over the last `solverWindowS` simulated. */
 function solverSpeed(rows, from, i) {
@@ -163,7 +165,7 @@ function simRates(rows) {
 
 function drivingCheck(rows, marks, contacts) {
   const driven = carSteps(rows).filter(({ b, speed, dt }) => speed >= BOUNDS.driveMs && !b.paused && b.worldRate >= 0.999 &&
-    dt * 1000 < BOUNDS.stallMs && !near(contacts, b.now, CONTACT_MS, CONTACT_MS) && !marked(marks, b.now, true))
+    dt * 1000 < BOUNDS.stallMs && !near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId) && !marked(marks, b.now, true))
   // In slow motion every drawn step is short for its wall time: that is `sim-rate`'s fault to tell, not a jerk here.
   const rates = simRates(rows)
   const judged = driven.filter((s) => !(rates[s.i] < BOUNDS.simRate))
@@ -180,7 +182,20 @@ function drivingCheck(rows, marks, contacts) {
   return check('drive-smooth', title, verdictOf(backward > 0 || standing > 0 || !(quantile(exact, 0.01) >= BOUNDS.ratioLo) || !(quantile(exact, 0.99) <= BOUNDS.ratioHi)), detail)
 }
 
-function simRateCheck(rows) {
+/** Where a slow mover answer's time went: the largest share of it, by name. `elsewhere` is the rest of a step's wait:
+ *  the worker busy before it took the ask in, or this page late to hear it. */
+function slowest(slow, phases) {
+  return slow.map((a) => {
+    const rest = a.waitedMs === undefined ? 0 : a.waitedMs - a.ms - a.queueWaitMs
+    const parts = { 'await here': a.waitHereMs, queued: a.queueWaitMs, support: a.supportMs, [a.kind]: a.ms - a.waitHereMs - a.supportMs, elsewhere: rest }
+    if (a.silent) parts[`${a.silent.kind} (no answer)`] = a.silent.ms
+    const [most] = Object.entries(parts).reduce((w, part) => (part[1] > w[1] ? part : w))
+    const cost = Math.max(a.waitedMs ?? 0, a.ms + a.queueWaitMs, a.silent?.ms ?? 0)
+    return { cost, told: { at: round(a.at, 1), phase: phases.find((p) => a.at >= p.from && a.at < p.to)?.name ?? null, most, kind: a.kind, waitedMs: round(a.waitedMs, 1) ?? undefined, ms: round(a.ms, 1), waitHereMs: round(a.waitHereMs, 1), queueWaitMs: round(a.queueWaitMs, 1), supportMs: round(a.supportMs, 1), silent: a.silent && { ...a.silent, ms: round(a.silent.ms, 1) } } }
+  }).sort((x, y) => y.cost - x.cost).slice(0, 8).map((s) => s.told)
+}
+
+function simRateCheck(rows, slow = [], phases = []) {
   const title = 'No slow motion: simulated time keeps up with the wall'
   let worst = null, windows = 0
   const waiting = rows.filter((r) => !r.paused && r.waitingS > 0)
@@ -192,7 +207,7 @@ function simRateCheck(rows) {
     if (!worst || rate < worst.rate) worst = { rate, at: rows[i].now, phase: rows[i].phase }
   }
   const resting = restingRows(rows)
-  const detail = { windows, restingS: round(rows.reduce((s, r, i) => s + (resting[i] ? r.askedS ?? 0 : 0), 0), 2), worstRate: worst && round(worst.rate, 4), worstAt: worst?.at, worstPhase: worst?.phase, longestWaitS: longest ? round(longest.waitingS) : 0, silentAt: silent ? longest.now : undefined }
+  const detail = { windows, restingS: round(rows.reduce((s, r, i) => s + (resting[i] ? r.askedS ?? 0 : 0), 0), 2), worstRate: worst && round(worst.rate, 4), worstAt: worst?.at, worstPhase: worst?.phase, longestWaitS: longest ? round(longest.waitingS) : 0, silentAt: silent ? longest.now : undefined, slowAnswers: slow.length, slowest: slowest(slow, phases) }
   if (silent) return check('sim-rate', title, 'fail', detail)
   if (!windows) return check('sim-rate', title, 'not-measured', { why: 'no second of answered mover ticks', ...detail })
   return check('sim-rate', title, verdictOf(worst.rate < BOUNDS.simRate), detail)
@@ -210,7 +225,7 @@ function snapCheck(rows, marks, contacts) {
     if (rates[s.i] < BOUNDS.simRate) { leftForSimRate++; continue }
     const speed = s.speed
     const off = Math.hypot(b.drawnX - (a.drawnX + way[0] * speed * dt), b.drawnY - (a.drawnY + way[1] * speed * dt), b.drawnZ - (a.drawnZ + way[2] * speed * dt))
-    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS)) touched.push(off)
+    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId)) touched.push(off)
     else {
       free.push(off)
       if (!worst || off > worst.m) worst = { m: off, at: b.now, phase: b.phase, kmh: b.kmh }
@@ -388,6 +403,14 @@ function sliceCheck(rows, did) {
   if (fired.filter((kind) => kind !== 'street').length < 3) problems.push('fewer than three rockets had something to aim at')
   if (!fired.includes('car')) problems.push('no rocket was aimed at a car')
   if (!fired.includes('wall')) problems.push('no rocket was aimed at a building')
+  // (A session from before the tools were told has none to check.)
+  const { tools, landed } = did.rockets ?? {}
+  for (const tool of ['Rocket', 'Big charge']) {
+    if (!tools) break
+    if (!tools.includes(tool)) problems.push(`no shot of the ${tool}`)
+    // (A charge aimed at nothing the pick finds sets nothing off.)
+    else if (!tools.some((t, i) => t === tool && (!landed || landed[i] === true))) problems.push(`no shot of the ${tool} went off`)
+  }
   if (!(did.blasts >= 2)) problems.push(`${did.blasts ?? 'no count of'} blasts`)
   if (problems.length) return check('slice-played', title, 'not-measured', { why: problems.join('; '), problems })
   return check('slice-played', title, 'pass', { blasts: did.blasts })
@@ -426,7 +449,7 @@ function yawCheck(rows, marks, contacts) {
     const dt = b.now - a.now, was = a.now - p.now
     if (!(dt > 0 && was > 0) || dt >= BOUNDS.stallMs || was >= BOUNDS.stallMs || b.paused || marked(marks, b.now, true)) continue
     const off = Math.abs(wrap(heading(b) - heading(a) - (wrap(heading(a) - heading(p)) / was) * dt)) * DEG
-    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS)) touched.push(off)
+    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId)) touched.push(off)
     else {
       free.push(off)
       if (!worst || off > worst.deg) worst = { deg: off, at: b.now, phase: b.phase, kmh: b.kmh }
@@ -448,7 +471,7 @@ function dialCheck(rows, contacts) {
     if (!read(b) || !read(a) || a.carId !== b.carId) { from = i; continue }
     const dt = (b.now - a.now) / 1000
     if (dt * 1000 >= BOUNDS.stallMs) { from = i; continue }
-    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS)) { from = i; continue }
+    if (near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId)) { from = i; continue }
     samples++
     const change = kmhOf(b) - kmhOf(a)
     if (Math.abs(change) > Math.max(BOUNDS.dialJumpKmh, BOUNDS.dialRateKmhS * dt)) jumps.push({ at: b.now, from: a.shownSpeed, to: b.shownSpeed, phase: b.phase })
@@ -459,15 +482,27 @@ function dialCheck(rows, contacts) {
     // Both sides averaged over the same span, so that speeding up and braking cancel.
     while (from < i - 1 && (b.now - rows[from + 1].now) / 1000 >= BOUNDS.dialWindowS) from++
     const first = rows[from]
-    if ((b.now - first.now) / 1000 < BOUNDS.dialWindowS || !finite(first.solverX, first.solverZ, b.solverX, b.solverZ)) continue
-    let simmed = 0, shown = 0
-    for (let j = from + 1; j <= i; j++) { simmed += rows[j].steppedS ?? 0; shown += (kmhOf(rows[j]) + kmhOf(rows[j - 1])) / 2 }
-    const nose = Math.hypot(b.frontX, b.frontZ)
-    if (!(nose > 0)) continue
+    if ((b.now - first.now) / 1000 < BOUNDS.dialWindowS) continue
+    // Each step's travel along the nose of its own row, as the dial reads: a slide is not a wrong reading, and nor is a
+    // turn. (The whole chord along the last nose alone read a drift through 65 degrees as half the speed.) The solver's
+    // own nose where recorded: the drawn one runs ahead of the pose the dial is read with, by degrees in a spin.
+    // (A row without its pose or nose is stepped over: the next one's travel and time run from the last that had them.)
+    let simmed = 0, shown = 0, way = 0, last = null, pending = 0
+    for (let j = from; j <= i; j++) {
+      const q = rows[j]
+      if (j > from) { pending += q.steppedS ?? 0; shown += (kmhOf(q) + kmhOf(rows[j - 1])) / 2 }
+      const [x, z] = finite(q.solverFrontX, q.solverFrontZ) ? [q.solverFrontX, q.solverFrontZ] : [q.frontX, q.frontZ]
+      if (!finite(q.solverX, q.solverZ, x, z) || !Math.hypot(x, z)) continue
+      if (last) {
+        simmed += pending
+        way += Math.abs((q.solverX - last.solverX) * x + (q.solverZ - last.solverZ) * z) / Math.hypot(x, z)
+      }
+      last = q
+      pending = 0
+    }
     if (!(simmed > 0.2)) continue
     shown /= i - from
-    // Along the nose, as the dial reads: a slide is not a wrong reading.
-    const solver = (Math.abs((b.solverX - first.solverX) * b.frontX + (b.solverZ - first.solverZ) * b.frontZ) / nose / simmed) * 3.6
+    const solver = (way / simmed) * 3.6
     if (Math.abs(shown - solver) > Math.max(BOUNDS.dialOffKmh, BOUNDS.dialOffShare * solver)) wrong.push({ at: b.now, shownKmh: round(shown, 1), solverKmh: round(solver, 1), phase: b.phase })
   }
   const detail = { samples, jumps: jumps.length, bounces: bounces.length, wrongFrames: wrong.length, firstJumps: jumps.slice(0, 10), firstBounces: bounces.slice(0, 10), firstWrong: wrong.slice(0, 5) }
@@ -508,7 +543,7 @@ function numbers(rows) {
     frames: rows.length, frameMs: spread(gaps), skippedDraws: column('skipped').reduce((s, v) => s + v, 0),
     answerAgeMs: spread(column('answerAgeMs')), bodies: spread(column('bodies')),
     extrapolation: { ...spread(lead), clamped: lead.filter((k) => k >= 1.99).length },
-    contacts: rows.filter((r) => r.carHits > 0).length, topKmh: round(Math.max(0, ...column('kmh').map(Math.abs)), 1),
+    contacts: rows.filter((r) => r.carHits > 0).length, ploughFrames: rows.filter((r) => r.carId > 0 && r.ploughed > 0).length, topKmh: round(Math.max(0, ...column('kmh').map(Math.abs)), 1),
   }
 }
 
@@ -523,7 +558,7 @@ export function analyze({ dump, marks = [], phases = [], pageErrors, lateCompile
     ...(did ? [sliceCheck(rows, did)] : []),
     coverageCheck(rows),
     drivingCheck(rows, marks, contacts),
-    simRateCheck(rows),
+    simRateCheck(rows, dump.slowAnswers, phases),
     snapCheck(rows, marks, contacts),
     yawCheck(rows, marks, contacts),
     dialCheck(rows, contacts),
@@ -549,11 +584,16 @@ export function markdown(result, meta = {}) {
   const lines = [`# Action Slice 1: ${result.verdict}`, '']
   for (const [k, v] of Object.entries(meta)) lines.push(`- ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
   lines.push('', '| Check | Result |', '| --- | --- |')
-  for (const c of result.checks) lines.push(`| ${c.title} | ${c.status === 'pass' ? 'pass' : c.status === 'fail' ? '**FAIL**' : `not measured: ${c.why}`} |`)
+  // A check that leaves slow-motion frames to `sim-rate` says how many, so that its pass hides none of them.
+  const skipped = (c) => (c.leftForSimRate === undefined ? '' : ` (${c.leftForSimRate} frames skipped below the sim-rate bar)`)
+  for (const c of result.checks) lines.push(`| ${c.title} | ${c.status === 'pass' ? 'pass' : c.status === 'fail' ? '**FAIL**' : `not measured: ${c.why}`}${skipped(c)} |`)
   for (const c of result.checks.filter((x) => x.status === 'fail')) {
     const { id, title, status, ...detail } = c
     lines.push('', `## ${title} (\`${id}\`)`, '', '```json', JSON.stringify(detail, null, 1), '```')
   }
+  const rate = result.checks.find((c) => c.id === 'sim-rate')
+  // (A failed `sim-rate` has them in its detail above.)
+  if (rate?.slowest?.length && rate.status !== 'fail') lines.push('', `## Slowest mover answers (${rate.slowAnswers} slow)`, '', '```json', JSON.stringify(rate.slowest, null, 1), '```')
   lines.push('', '## Numbers', '', '```json', JSON.stringify(result.numbers, null, 1), '```', '')
   if (result.notRecorded.length) lines.push(`Not recorded: ${result.notRecorded.join(', ')}.`, '')
   return lines.join('\n')

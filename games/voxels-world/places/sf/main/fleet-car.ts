@@ -28,8 +28,13 @@ export function fleetCarLoader(meshFleet: readonly string[], decodeKept: LocalRe
     }
     // A mesh car (#584) comes from the release's cars folder (via cars.pack when packed, #1112), beside its mesh files; the page's copy is its voxel look.
     const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
-    const url = releaseCars ? new URL(`${id}.json`, releaseCars) : valetAsset(`${id}.json`)
-    const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
+    let url = releaseCars ? new URL(`${id}.json`, releaseCars) : valetAsset(`${id}.json`)
+    let response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
+    // A release built before the car was added has no record of it: the page's own copy, its voxel look, is driven.
+    if (releaseCars && response.status === 404) {
+      url = valetAsset(`${id}.json`)
+      response = await fetch(url)
+    }
     if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
     const record = await response.json() as Kept
     // A bus or tram has no motor on its route. Its record keeps the body a player drives beside it.
