@@ -107,6 +107,8 @@ Not learned from anything so far: depth (`relief within a cell` .14 to .17, agai
 | two nets and the mirror image, averaged | .60 | 4.4 | 3.5 | .55 |
 | **22 to 28 labelled walls of three streets** instead of 5 to 9 of one | **.66, .64** | 4.1, 4.1 | 3.7, 6.2 | .55, .50 |
 
+The last row also had the round-2 labels and lidar to train on, the others the first ones. With those and the 21 Valencia walls only, one seed gave .62, so most of the gain came with the ten walls of two other streets.
+
 Costly ideas were tried on made-up sheets alone, where one net serves all fronts:
 
 | Run, made-up sheets only | `mean found` | corners, real | corners, unseen made-up | depth, unseen made-up |
