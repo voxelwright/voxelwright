@@ -785,10 +785,11 @@ if torch:
                         found[q][n] = answer(m, walls[n])
                         scores[q][n] = marks(found[q][n], walls[n])
                 torch.save({'ideas': ideas, 'test': test, 'net': {k: q.half() for k, q in net.state_dict().items()}, 'mean': {k: q.half() for k, q in mean.state_dict().items()}} | ({'eye': eye.kept()} if eye else {}), out / f'{title}-{f[0]}.pt')
+                for q, end in enumerate(('', '-mean')):         # after every fold, so a run cut short still says what it found
+                    np.savez_compressed(out / f'{title}{end}.npz', **{f'{n}/{k}': a for n, m in found[q].items() for k, a in m.items()})
+                    (out / f'{title}{end}.json').write_text(json.dumps(scores[q]))
                 print(job, *f, f'{took:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB, loss', [round(float(np.mean(curve[i:i + max(len(curve) // 6, 1)])), 2) for i in range(0, len(curve), max(len(curve) // 6, 1))], flush=True)
             for q, end in enumerate(('', '-mean')):
-                np.savez_compressed(out / f'{title}{end}.npz', **{f'{n}/{k}': a for n, m in found[q].items() for k, a in m.items()})
-                (out / f'{title}{end}.json').write_text(json.dumps(scores[q]))
                 print(f'ROW {title}{end} {time.time() - t:.0f} s', summary(scores[q]), flush=True)
 
     def final(store, out, job):
