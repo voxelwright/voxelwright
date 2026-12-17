@@ -319,9 +319,14 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let gx = (at.x >> ${SHIFT}u) - i32(marks[0]);
   let gz = (at.y >> ${SHIFT}u) - i32(marks[1]);
   if (gx < 0 || gz < 0 || gx >= i32(nx) || gz >= i32(marks[3])) { return vec4f(col, 0.0); }
+  // The pixel's footprint on the road: a pixel across the look, longer along it as the look glances (a mip's filter).
+  let across = g.pixel * max(t, 1.0);
+  let along = across / max(abs(rd.y), 0.03);
   let square = u32(gz) * nx + u32(gx);
   var k = marks[4] + square;
-  if (FAST_SHADE && marks[8] != 0u) {
+  // The grid includes 24 cells around a segment. At a glancing angle the
+  // filtered width can extend beyond it. Use the original list there.
+  if (FAST_SHADE && marks[8] != 0u && 0.5 * along <= ${REACH - 20}.0) {
     let page = marks[marks[8] + square];
     let sub = (vec2u(at) >> vec2u(${SUB_SHIFT}u)) & vec2u(${SIDE - 1}u);
     k = page + sub.y * ${SIDE}u + sub.x;
@@ -329,9 +334,6 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let first = marks[k];
   let last = marks[k + 1u];
   if (first == last) { return vec4f(col, 0.0); }
-  // The pixel's footprint on the road: a pixel across the look, longer along it as the look glances (a mip's filter).
-  let across = g.pixel * max(t, 1.0);
-  let along = across / max(abs(rd.y), 0.03);
   let flat = length(rd.xz);
   let v = select(vec2f(1.0, 0.0), rd.xz / flat, flat > 1e-4);
   let white = looks.palette[2].rgb;

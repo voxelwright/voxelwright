@@ -920,6 +920,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const moving = eyeSpeed > 1
       sunRoom.moving = moving
       const shadowFloor = moonShadowFloor(moving, march.fastShade, march.day, sunRoom.fixed)
+      if (shadowFloor) march.sun.discardSpoiledBelow(shadowFloor)
       sunRoom.most = sunMost(budget, moving, march.fastShade, shadowFloor)
       const sunDrew = sunRoom.drew = indoors ? 0 : march.tend(encoder, v, Math.max(shadowFloor, world.wholeFrom()), sunRoom.most, timed ? sunTendTimingScratch : undefined)
       if (!indoors && giSunPending && sunDrew === 0) {

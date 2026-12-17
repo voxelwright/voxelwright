@@ -426,6 +426,15 @@ export class SunMaps {
     return aged
   }
 
+  /** A deferred level cannot refresh edits or moving casters. Let the shader
+   * fall through those tiles to the next map until fine updates resume. */
+  discardSpoiledBelow(floor: number) {
+    for (let level = 0; level < Math.min(floor, this.levels); level++) {
+      const drawn = this.drawn[level], wrong = this.wrong[level], dynamic = this.dynWrong[level]
+      for (let i = 0; i < drawn.length; i++) drawn[i] &= ~(wrong[i] | dynamic[i])
+    }
+  }
+
   /** Everything is to be drawn again: the world behind the maps changed wholesale. */
   spoilAll() {
     for (const d of this.drawn) d.fill(0)
