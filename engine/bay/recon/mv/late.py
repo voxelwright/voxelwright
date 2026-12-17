@@ -5,7 +5,8 @@
 
 A cell of the volume speaks when at least VIEWS cameras agree on it and it is SURE. Where one speaks for a 10 cm of wall, the outermost of
 those within REACH of the reader's surface moves the surface; one that stands further out is kept as a thing of its own before the wall.
-(On the learning half the outermost does better than the one most cameras agree on.) Everywhere else the reader is left as it was. Every return counts: the reader answers everywhere."""
+(On the learning half the outermost does better than the one most cameras agree on.) Everywhere else the reader is left as it was. Every return counts: the reader answers everywhere.
+Things before the wall are scored by the nearest in space, which is kinder; `surface moved only` leaves them out."""
 import json
 import sys
 
@@ -83,6 +84,7 @@ def main(name, runs, half=1):
     for run in runs:
         made, off, share = over(strips, sheets, volume.load(volume.OUT / run / f'{name}.npz'))
         say(f'+ {run}', made, off)
+        say('  surface moved only', made, [])
         print(f'    it spoke for {share:.2f} of the wall, and put {len(off)} cells before it')
 
 

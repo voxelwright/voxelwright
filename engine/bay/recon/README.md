@@ -131,18 +131,18 @@ python test_mv.py
 
 The stereo is WAFT-Stereo (exp1's choice), the patch matching COLMAP through `pycolmap-cuda12` 4.2.1 (BSD-3), the masks UperNet (MIT). Neither COLMAP nor `sweep.py` (planes swept on the CPU, for when no GPU is free) is a standing dependency.
 
-**What it gave, December 16, 2026**, on the half of the lidar no program built from. `Flat` is exp1's stereo laid on the wall line (E01 and W03 only). `Any cell` is the share of returns with some cell within 10 cm, an unanswered place counting as a miss; it flatters the volumes, which hold more cells than a flat answer. `Outermost` compares the first surface from the street where both routes answer.
+**What it gave, December 16, 2026**, on the half of the lidar no program built from. `Flat` is exp1's stereo laid on the wall line (E01 and W03 only). `Any cell` is the share of returns with a cell the photographs gave within 10 cm, an unanswered place counting as a miss; it is kind to the volumes, which may hold several depths. `Outermost` compares the first surface from the street where both routes answer.
 
-| | any cell: flat | drive alone | + other days | + COLMAP | outermost: flat | + other days |
-|---|---|---|---|---|---|---|
-| E01 all | .41 | .51 | .56 | .59 | .50 | .51 |
-| E01 shopfront storey (88 returns where both answer) | .09 | .36 | .37 | .36 | .20 | .41 |
-| W03 all | .40 | .67 | .68 | .72 | .50 | .43 |
-| W03 shopfront storey | .28 | .65 | .70 | .73 | .35 | .20 |
+| | any cell: flat | same depth, no strip | new pairs, drive alone | + other days | + COLMAP | outermost: flat | + other days |
+|---|---|---|---|---|---|---|---|
+| E01 all | .41 | .39 | .43 | .49 | .52 | .50 | .51 |
+| E01 shopfront storey (88 returns where both answer) | .09 | .10 | .27 | .30 | .29 | .20 | .41 |
+| W03 all | .40 | .42 | .60 | .62 | .66 | .50 | .43 |
+| W03 shopfront storey | .28 | .38 | .62 | .67 | .70 | .35 | .20 |
 
-So it finds far more of the building and does not beat the flat route at placing its first surface: that ties on E01 and is worse on W03. 7 to 13% of the cells beside a return stand more than 30 cm in front of it, 30% on W03's shopfront storey. Other days' photographs add .05 on E01 and almost nothing on W03 and W05: most of the gain is longer baselines and more pairs of the same drive. W05 (.51, with COLMAP .58) and E12 (.63 to .67) were made the same way; on W08 (.21) trees hide the upper floors and it knows little there.
+Dropping the strip gains nothing by itself on the same depth. New pairs with longer baselines find more of the building, and other days' photographs add .06 on E01 and .02 or less elsewhere. The route does not beat the flat one at placing the first surface: a tie on E01, worse on W03. 7 to 13% of the cells beside a return stand more than 30 cm in front of it, 30% on W03's shopfront storey. W05 gives .44 (.52 with COLMAP), E12 .61 (.64); on W08 (.14) trees hide the upper floors and it knows little there.
 
-**Added late to the trained reader** (`late.py`, nothing retrained), returns within 10 cm: W03 .39 to .46 with other days' photographs (exp1's depth alone gives .45), cornices .13 to .56; E01 .45 to .46, cornices .28 to .37; W08 .53 to .55. Openings do not gain, and W03's shopfront storey falls from .36 to .25.
+**Added late to the trained reader** (`late.py`, nothing retrained, other days' photographs in), returns within 10 cm: W03 .39 to .46, cornices .13 to .56; E01 .45 to .46, cornices .28 to .37; W08 .53 to .55. Most of that is cells kept before the wall. The reader's own surface hardly improves by it: W03 .41, E01 .45. Openings do not gain, and W03's shopfront storey falls from .36 to .25.
 
 Seen beside the withheld photographs: turrets, bay sides, cornices, hanging signs and W05's entries, more than a metre deep, stand as shapes. The fire escapes of W03 and W05 are missing, E01's hood is a stub, its doorways and right shop are not recessed, and a street pole and a banner are taken for the building.
 

@@ -8,7 +8,7 @@ where both answer. `any` is the nearest cell to the return in space: it says whe
 flatters, because it may pick among several.
 
 Two more lines a run, because the paired score leaves out places with no answer and the outermost cell hides the others:
-`covers` is the share of returns with a cell within 10 and within 20 cm in space, an unanswered place counting as a miss;
+`covers` is the share of returns with a cell the photographs gave within 10 and within 20 cm in space, an unanswered place counting as a miss;
 `in front` is the share of the volume's cells, where a return stands in the same 30 cm of wall, that stand more than 30 cm nearer the
 street than every such return: false surface, or a thing the survey never met."""
 import sys
@@ -78,7 +78,7 @@ def main(name, runs, least=0.):
         v = volume.load(volume.OUT / run / f'{name}.npz')
         a, b = (measure.read(wall, sheet, strip, along, y) for sheet in outermost(v, wall, least))
         q = v['sure'] >= least
-        near = cKDTree(v['at'][q]).query(p)[0]
+        near = cKDTree(v['at'][q & (v['state'] == volume.STATE['seen'])]).query(p)[0]      # photographs only: the flat answer holds no survey return
         both = np.isfinite(a) & np.isfinite(old)
         print(f'== {name} {run} least {least}: median/p90 cm, share within 10')
         for g, q in groups.items():
