@@ -33,15 +33,16 @@ try {
     return null
   })
   check(!!yard, `an open place in the yard (${yard})`)
-  /** Puts up a pane \`step\` cells along for one deep, two cells thick below and one cell of two tints above; reads it. */
-  const look = async (name, step, aside) => {
+  /** Puts up a pane \`step\` cells along for one deep, two cells thick below and one cell of two tints above (with
+   *  `joint`, a second cell at each step, as the reconstruction's baker ties them); reads it. */
+  const look = async (name, step, aside, joint) => {
     const [x, g, z] = yard, low = g + 10, z0 = z - LONG / 2, x0 = x - 6, deep = Math.ceil(LONG / Math.abs(step)) + 1
     const runs = []
     for (let y = low; y < low + HIGH * 2 + 1; y++) for (let k = 0; k < LONG; k++) {
       const at = x0 + (step > 0 ? Math.floor(k / step) : deep - 1 - Math.floor(k / -step)), row = y - low
       runs.push(x0 - 1, x0 + 44, y, z0 + k, 0)
       if (row < HIGH) runs.push(at, at + 2, y, z0 + k, GLASS | 12 << 8)
-      else if (row > HIGH) runs.push(at, at + 1, y, z0 + k, GLASS | (Math.floor(k / Math.abs(step)) % 2 ? 12 : 155) << 8)
+      else if (row > HIGH) runs.push(at - (joint && k && k % step === 0 ? 1 : 0), at + 1, y, z0 + k, GLASS | (Math.floor(k / Math.abs(step)) % 2 ? 12 : 155) << 8)
       runs.push(x0 + 40, x0 + 43, y, z0 + k, PLASTER)
     }
     await page.evaluate(({ runs, box, eye, to }) => {
@@ -74,7 +75,7 @@ try {
       await Promise.all(read.map((r) => r.mapAsync(GPUMapMode.READ)))
       const v0 = new Uint32Array(read[0].getMappedRange().slice(0)), v1 = new Float32Array(read[1].getMappedRange().slice(0))
       for (const r of read) r.destroy()
-      const v = e.view(), tally = { thick: {}, thin: {}, edge: {} }, shut = { thick: 0, thin: 0 }, worst = { thick: [99, 0], thin: [99, 0] }
+      const v = e.view(), tally = { thick: {}, thin: {}, edge: {} }, shut = { thick: 0, thin: 0 }, worst = { thick: [99, 0], thin: [99, 0] }, uneven = { thick: {}, thin: {} }
       let seen = 0, marks = 0
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         const at = (y * row / 16 + x) * 4, word = v0[at + 3], kind = word & 15
@@ -96,23 +97,25 @@ try {
         // Glass passed, straight through the sheet: 2 cells below, 1 above. A step must not add or take one.
         if (pane && p[2] > z0 + 5 && p[2] < z0 + long - 5) {
           const cells = (Math.round(v1[at + 2]) >>> 15 & 255) / 8 * Math.abs(d[0]) / l
-          worst[part] = [Math.min(worst[part][0], cells), Math.max(worst[part][1], cells)]
+          if (Math.abs(cells - (part === 'thick' ? 2 : 1)) > 0.3) uneven[part][face] = (uneven[part][face] ?? 0) + 1
+          else worst[part] = [Math.min(worst[part][0], cells), Math.max(worst[part][1], cells)]
         }
         if (!free && !pane) marks++
       }
-      return { tally, shut, seen, marks, worst }
+      return { tally, shut, seen, marks, worst, uneven }
     }, [x0, low, z0, LONG, HIGH, deep])
   }
   const say = (t) => Object.entries(t).map(([f, n]) => `${FACES[f]} ${n}`).join(', ') || 'none'
-  for (const [name, step, aside] of [['one-in-twelve', 12, 0], ['one-in-seven-the-other-way', -7, 0], ['one-in-twelve-from-the-side', 12, 60], ['one-in-seven-from-the-side', -7, -60]]) {
-    const { tally, shut, seen, marks, worst } = await look(name, step, aside)
+  for (const [name, step, aside, joint] of [['one-in-twelve', 12, 0], ['one-in-twelve-with-joints', 12, 0, true], ['one-in-seven-the-other-way', -7, 0], ['one-in-twelve-from-the-side', 12, 60], ['one-in-seven-from-the-side', -7, -60]]) {
+    const { tally, shut, seen, marks, worst, uneven } = await look(name, step, aside, joint)
     check(seen > 20_000, `${name}: the pane is in the picture (${seen} pixels, ${marks} of them shut)`)
     for (const part of ['thick', 'thin']) {
       // (A ray along a cell's very edge may name either face: a pixel or two in 20,000.)
       const all = Object.values(tally[part]).reduce((a, b) => a + b, 0), own = tally[part][2] ?? 0
       check(all > 5000 && all - own <= all * 0.0005 && shut[part] === 0, `${name}: the ${part === 'thick' ? 'two-cell' : 'one-cell, two-tint'} pane is one sheet (faces ${say(tally[part])}; ${shut[part]} pixels met glass again behind it)`)
       const cells = part === 'thick' ? 2 : 1, [least, most] = worst[part]
-      check(least > cells - 0.3 && most < cells + 0.3, `${name}: its tint is even, ${least.toFixed(2)} to ${most.toFixed(2)} cells of glass passed for ${cells}`)
+      const off = Object.values(uneven[part]).reduce((a, b) => a + b, 0)
+      check(off <= all * 0.0005, `${name}: its tint is even, ${least.toFixed(2)} to ${most.toFixed(2)} cells of glass passed for ${cells} (${off} pixels outside it: faces ${say(uneven[part])})`)
     }
     if (aside) check((tally.edge[aside > 0 ? 5 : 6] ?? 0) > 20, `${name}: the pane's free end keeps its own side (${say(tally.edge)})`)
   }

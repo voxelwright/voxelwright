@@ -382,6 +382,8 @@ fn sheetNormal(rd: vec3f, hit: Hit) -> vec3f {
     let out = vec3i(n);
     let along = select(vec3i(0, 0, select(-1, 1, rd.z > 0.0)), vec3i(select(-1, 1, rd.x > 0.0), 0, 0), n.x == 0.0);
     if (!sameSheet(hit.kind, kindAt(c - along, hit.level)) && sameSheet(hit.kind, kindAt(c + out + along, hit.level))
+        // (A sheet at 45 degrees steps at every cell and has no long side: its faces stay as they are.)
+        && sameSheet(hit.kind, kindAt(c + out * 2 + along, hit.level))
         && kindAt(c - out, hit.level) != 0u && !sameSheet(hit.kind, kindAt(c - out - along, hit.level))) {
       n = -vec3f(along);
     }
@@ -397,11 +399,20 @@ fn sheetThick(rd: vec3f, hit: Hit, leave: f32, stepped: bool) -> f32 {
   let c = hit.cell - lv.cells;
   // The exit is already a hair past the last face: this is the cell the ray goes into.
   let next = vec3i(floor((g.eye - lv.boxMin) * lv.scale + rd * (leave * lv.scale)));
-  if (hit.n.y == 0.0 && (stepped || select(next.x != c.x, next.z != c.z, hit.n.x != 0.0))) {
+  // (Seen nearly along it, or by its free end, the path is the better measure.)
+  let square = abs(dot(rd, hit.n));
+  let deep = (leave - hit.t) * lv.scale * square > 1.5;
+  if (hit.n.y == 0.0 && (stepped || deep || select(next.x != c.x, next.z != c.z, hit.n.x != 0.0))) {
+    let back = vec3i(hit.n);
     var cells = 1;
-    while (cells < 4 && windowGlass(kindAt(c - vec3i(hit.n) * cells, hit.level))) { cells++; }
-    // (Seen nearly along it, or by its free end, the path is the better measure.)
-    let square = abs(dot(rd, hit.n));
+    while (cells < 4 && windowGlass(kindAt(c - back * cells, hit.level))) { cells++; }
+    if (cells == 2) {
+      // A sheet one cell thick may have a joint at its step, a second cell that ties it to the next: not more glass.
+      let side = abs(back.zyx);
+      let up = windowGlass(kindAt(c - back + side, hit.level)) && !windowGlass(kindAt(c + side, hit.level)) && !windowGlass(kindAt(c - back * 2 + side, hit.level));
+      let down = windowGlass(kindAt(c - back - side, hit.level)) && !windowGlass(kindAt(c - side, hit.level)) && !windowGlass(kindAt(c - back * 2 - side, hit.level));
+      if (up || down) { cells = 1; }
+    }
     if (cells < 4 && square > 0.35) { thick = f32(cells) / (square * lv.scale); }
   }
   return thick;
