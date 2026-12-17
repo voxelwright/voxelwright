@@ -1328,7 +1328,7 @@ export async function createVoxelGI(
         const pass = encoder.beginComputePass(ts ? { label: `gi-inject-c${c}`, timestampWrites: ts } : { label: `gi-inject-c${c}` })
         pass.setPipeline(injectPipe)
         pass.setBindGroup(0, getInjectBind(c as 0 | 1 | 2, sources[c], readSet))
-        pass.dispatchWorkgroups(gx0, gy0, gz0)
+        pass.dispatchWorkgroups((dimX + 7) >> 3, (dimY + 7) >> 3, dimZ)
         pass.end()
       }
 

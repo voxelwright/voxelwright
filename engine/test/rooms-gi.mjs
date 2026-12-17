@@ -52,8 +52,11 @@ const look = async (page, pose, name, box = FLOOR) => {
 
 try {
   const page = await city('fire=0&gi=1', { size: [1280, 720], dpr: 1 })
+  // The engine facade mounts before the lighting controls arrive in the second stage of boot.
+  await page.waitForFunction(() => globalThis.engine?.gi, null, { timeout: 90000 })
   await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #realm, #boards { display: none }' })
-  await page.evaluate((on) => { const e = globalThis.engine; e.hour = 13; e.rain = 0; e.march.fog = 0; e.scale = 1; e.gi.enabled = on; e.resting = false }, giOn)
+  // Draw up to 16 sun tiles per frame so each camera move settles within the test budget.
+  await page.evaluate((on) => { const e = globalThis.engine; e.sunRoom.fixed = 16; e.hour = 13; e.rain = 0; e.march.fog = 0; e.scale = 1; e.gi.enabled = on; e.resting = false }, giOn)
   await lookFrom(page, [70, 407], 1.6, [70, 440], 1)
   const street = await look(page, null, 'street', [0, 0.5, 1, 1])
 
