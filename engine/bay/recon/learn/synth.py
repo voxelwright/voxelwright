@@ -38,12 +38,13 @@ import numpy as np
 
 import unroll
 import world
-from front import CELL, MAT, NOT, K, Atlas, Mass, Mesh, cells, lin, look
+from front import CELL, HIDES, MAT, NOT, K, Atlas, Mass, Mesh, belongs, cells, lin, look
 from sheets import KINDS, PX, load, save, wrong
+import things
 from styles import BODY, LOUD, METAL, STYLES, board, front, mural, pick, streamer, text, tint
 
 unroll.SCALE = round(PX / CELL)
-PANO = 6144      # pixels round. The real ones have 7680, but hold no more detail than this
+PANO = int(os.environ.get('VW_PANO', 6144))      # pixels round. The real ones have 7680, but hold no more detail than this
 
 
 # the street -----------------------------------------------------------------------------------------------------------
@@ -62,6 +63,10 @@ class Street:
     def __init__(self, mesh, atlas, r, rise):
         self.mesh, self.atlas, self.r, self.rise, self.far = mesh, atlas, r, rise, 80.
         self.m = Mass([(-self.far, 0), (self.far, 0)], 0, 1)
+
+    def now(self, what):
+        """What the parts put from here on are, for `hides`."""
+        self.mesh.who = self.m.who = HIDES.index(what)
 
     def place(self, v):
         return np.c_[v[:, 0], v[:, 1] + self.rise * v[:, 0], v[:, 2]]
@@ -381,11 +386,13 @@ def build(seed):
         x -= q[0].line[2, 0] + .02
     s = Street(mesh, atlas, r, rise)
     s.ground(walk, wide)
+    s.now('tree')
     x, green = -14 + r.uniform(0, 6), r.random()
     while x < W + 14:
         if r.random() < green * .8:
             s.tree(x, walk - r.uniform(.5, .9))
         x += r.uniform(5, 10)
+    s.now('car')
     x, full = -20 + r.uniform(0, 5), r.uniform(.15, .95)
     let = r.random() < .2
     at = r.uniform(-1, max(W - 5, 0))
@@ -394,14 +401,19 @@ def build(seed):
             s.car(x, walk + r.uniform(.15, .4))
         x += r.uniform(5.6, 7.4)
     if let:
+        s.now('street')
         s.parklet(at, walk + .1, r.uniform(3.5, 5.5))
+        s.now('car')
     for x in np.arange(-20, W + 22, 6.4):
         if r.random() < .7:
             s.car(x + r.uniform(-.5, .5), wide - walk - 2.2)
+    s.now('pole')
     for _ in range(int(r.integers(0, 4))):
         s.post(r.uniform(-8, W + 8), walk - r.uniform(.25, .6))
+    s.now('person')
     for _ in range(int(r.poisson(2))):
         s.person(r.uniform(-6, W + 6), r.uniform(.6, walk - .4))
+    s.now('street')
     for _ in range(int(r.integers(0, 4))):      # what stands at the kerb
         s.thing(r.uniform(-4, W + 4), walk - r.uniform(.45, .9))
     s.wires()
@@ -561,9 +573,9 @@ def crooked(spec, r):
 
 
 def answer(b, k):
-    """kind, out, colour and the fine depth of one mass, with what the street and the houses next door hide taken out."""
+    """kind, out, colour, the fine depth and the piece each cell is of, for one mass, with what the street and the houses next door hide taken out."""
     m = b['masses'][k]
-    kind, depth, col = look(m, unroll.ABOVE if k == len(b['masses']) - 1 else 0, b['atlas'])
+    kind, depth, col, of = look(m, unroll.ABOVE if k == len(b['masses']) - 1 else 0, b['atlas'], True)
     h, w = kind.shape
     a, y = (np.arange(w) + .5) * CELL / PX, m.y1 + (unroll.ABOVE if k == len(b['masses']) - 1 else 0) - (np.arange(h) + .5) * CELL / PX
     f = np.clip(np.searchsorted(m.start, a, side='right') - 1, 0, len(m.length) - 1)
@@ -572,8 +584,9 @@ def answer(b, k):
     for side, face in ((-1, 0), (1, len(m.length) - 1)):
         top, back = b['tops'][side]
         no |= (f == face) & (y[:, None] < top) & (p[:, 1] < back)
-    kind[no], depth[no], col[no] = NOT, 0, 0
-    return cells(kind, depth, col) + (depth,)
+    kind[no], depth[no], col[no], of[no] = NOT, 0, 0, -1
+    got = cells(kind, depth, col)
+    return got + (depth, belongs(got[0], kind, of))
 
 
 def scan(depth, kind, y, low, r, off):
@@ -601,7 +614,7 @@ def finish(seed, work, out, exact=False, keep=False):
     spec, off = (b['spec'], 0.) if exact else crooked(b['spec'], r)
     given = strips(spec)
     size = [(s.h // PX, s.w // PX) for s in given]
-    rgb, seen, ray, hits = ([[] for _ in given] for _ in range(4))
+    rgb, seen, ray, hits, hides = ([[] for _ in given] for _ in range(5))
     solved = [answer(b, k) for k in range(len(given))]
     cast = np.array([1, 1, 1.]) + (b['warm'] - .74) * np.array([.3, .04, -.36])
     bright, rough = np.exp(r.uniform(np.log(.045), np.log(.26))), r.uniform(.8, 1.4)
@@ -613,7 +626,7 @@ def finish(seed, work, out, exact=False, keep=False):
     for i, v in enumerate(views):
         x0, y0, x1, y1 = v['box']
         img = exr(d / f'{i}-c.exr')
-        far = exr(d / f'{i}-d.exr')[..., 0]
+        far, who = exr(d / f'{i}-d.exr')[..., 0], np.round(exr(d / f'{i}-o.exr')[..., 0]).astype(int)
         pano[:] = 0
         pano[y0:y0 + img.shape[0], x0:x0 + img.shape[1]] = film(img, r, cast * r.normal(1, .015, 3), bright * np.exp(r.normal(0, .15)), rough, far > 400, how)
         c, R = np.array(v['c']), np.array(v['R'])
@@ -633,7 +646,7 @@ def finish(seed, work, out, exact=False, keep=False):
             q = np.stack([to[..., 0] * t2[:, 0] + to[..., 2] * t2[:, 1], to[..., 1], to[..., 0] * n2[:, 0] + to[..., 2] * n2[:, 1]], -1)
             ray[k].append((q / np.linalg.norm(q, axis=-1, keepdims=True)).astype(np.float16))
             # is the true surface of a cell what the true camera met there?
-            got = np.zeros((h, w), int)
+            got, met_by = np.zeros((h, w), int), np.zeros((len(HIDES), h, w), int)
             deep, (sine, dist) = solved[k][3], s.seen(c)
             for dy in (1, 4, 6):
                 for dx in (1, 4, 6):
@@ -645,19 +658,27 @@ def finish(seed, work, out, exact=False, keep=False):
                     u, z = np.round(u).astype(int) - x0, np.round(z).astype(int) - y0
                     inside = (u >= 0) & (z >= 0) & (u < far.shape[1]) & (z < far.shape[0])
                     met = far[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
-                    got += inside & (met > np.linalg.norm(p, axis=-1) - .15) & (sine[col] >= unroll.SLANT) & (dist[col] < unroll.FAR)
+                    faced = inside & (sine[col] >= unroll.SLANT) & (dist[col] < unroll.FAR)
+                    clear = faced & (met > np.linalg.norm(p, axis=-1) - .15)
+                    got += clear
+                    what = who[np.clip(z, 0, far.shape[0] - 1), np.clip(u, 0, far.shape[1] - 1)]
+                    what = np.where(clear, 0, np.where(faced, np.where(what > 0, what, HIDES.index('building')), HIDES.index('out of view')))
+                    met_by += what == np.arange(len(HIDES))[:, None, None]
             hits[k].append(got >= 5)
+            hides[k].append(np.where(got >= 5, 0, met_by[1:].argmax(0) + 1).astype(np.uint8))
     notes = []
     for k, g in enumerate(given):
         h, w = size[k]
-        kind, put, col, deep = solved[k]
-        kind, put, col = kind[:h, :w], put[:h, :w], col[:h, :w]
+        kind, put, col, deep, of = solved[k]
+        kind, put, col, of = kind[:h, :w], put[:h, :w], col[:h, :w], of[:h, :w]
         seen_k = np.stack(seen[k])
         if h < 6 or not seen_k.any():
             continue
         turn = g.face[np.arange(w) * PX + PX // 2].astype(np.int16)
         s = {'rgb': np.stack(rgb[k]), 'seen': seen_k, 'ray': np.stack(ray[k]), 'relief': scan(deep, kind, g.y1 - (np.arange(h) + .5) * CELL, b['spec']['masses'][0]['y'][0], r, off),
              'turn': turn, 'kind': kind, 'out': put, 'colour': col, 'sure': np.ones((h, w), np.float16), 'shown': np.any(hits[k], 0)}
+        s['things'] = things.read(kind, put, None, of, b['masses'][k].things)[0]
+        s |= {'of': things.paint(s['things'], s)['of'], 'hides': np.stack(hides[k])}
         bad = wrong(s)
         if bad:
             notes.append(f'{seed}-{k} BROKEN {bad}')

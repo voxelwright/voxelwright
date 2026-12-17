@@ -2,6 +2,7 @@
 
 Every length is in metres and drawn at random inside the range such houses have. Names on the boards are made up.
 To add a style: write a function that returns a list of masses, and add it to STYLES with its share."""
+import functools
 import glob
 import os
 
@@ -10,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import ornament as orn
-from front import DARK, Mass, lin
+from front import DARK, HIDES, Mass, lin
 
 WORDS = ('LUCKY STAR|GOLDEN POPPY|LA PALOMA|SUNNY SIDE|BLUE HERON|EL NOPAL|FOGLINE|RED LANTERN|TWIN PINES|OCEAN VIEW|MISSION BELL|GREEN DOOR|'
          'CASA LUNA|PEARL|JUNIPER|OLD CROW|HAPPY GARDEN|LITTLE FOX|MARIPOSA|NORTH STAR|PAPER CRANE|TIDEWATER|CACTUS|VELVET').split('|')
@@ -155,6 +156,17 @@ def mural(r, wide, high, back=None):
     return img
 
 
+def part(what):
+    """What a piece hangs on a wall is one thing (things.py), and part of the piece that called for it."""
+    def wrap(f):
+        @functools.wraps(f)
+        def put(self, m, *a, **k):
+            with m.thing(what):
+                return f(self, m, *a, **k)
+        return put
+    return wrap
+
+
 # pieces ---------------------------------------------------------------------------------------------------------------
 class House:
     """The paint and habits one building keeps from floor to floor."""
@@ -292,6 +304,7 @@ class House:
         m.poly(np.r_[pts[k:], [[a1, y + rise], [c, y + rise]]], -.12, .001, 'wall', mat, col)
         return pts
 
+    @part('window')
     def window(self, m, a0, a1, y0, y1, style=None, arch=0, case=None, hood=None, sill=True, wall=('stucco', None), deep=2.2, recess=None):
         r, style = self.r, style or self.win
         d = -(self.recess if recess is None else recess)
@@ -373,6 +386,7 @@ class House:
         if self.grille and y0 < 2.2 and m.y0 < 1:
             self.bars(m, a0 - .04, a1 + .04, y0 - .02, y1 - arch * .5, .05)
 
+    @part('grille')
     def bars(self, m, a0, a1, y0, y1, d, gap=None):
         """A burglar grille over a window."""
         gap = gap or self.o.uniform(.1, .15)
@@ -382,6 +396,7 @@ class House:
         for y in (y0 + .06, (y0 + y1) / 2, y1 - .06):
             m.bar((a0, y, d), (a1, y, d), .013, 'metalwork', 'metal', self.metal)
 
+    @part('grille')
     def folding(self, m, a0, a1, y0, y1, d):
         """A folding gate across a shop: crossed bars and uprights."""
         n = max(2, round((a1 - a0) / .2))
@@ -444,6 +459,7 @@ class House:
         for f in faces:
             m.box(m.start[f], m.start[f + 1], y, y + high, 0, out, 'trim', 'gloss', col or self.trim)
 
+    @part('opening')
     def passage(self, m, a0, a1, y0, y1, deep, car=False):
         """Nothing there: a way through to the back, an open garage. `out` is how far in the first thing behind it stands."""
         r, side = self.r, tint(self.r, pick(self.r, BODY + BRICK))
@@ -460,6 +476,7 @@ class House:
             b = a1 - .03 if self.o.random() < .6 else (a0 + a1) / 2
             self.rail(m, a0 + .03, b, y0, min(y1 - y0 - .05, r.uniform(1.9, 2.6)), -.05, r.uniform(.11, .14))
 
+    @part('opening')
     def entry(self, m, a0, a1, y0, y1, deep=None):
         """An open shop door or a dark way in: shallow, unlit, and nothing to be made out in it."""
         o = self.o
@@ -478,6 +495,7 @@ class House:
         if wide > 1.6 and o.random() < .4:      # a counter or stock just inside
             m.box(a0 + wide * .2, a0 + wide * .7, y0, y0 + o.uniform(.7, 1.1), -deep + .02, -deep + .3, None, 'wood', tint(o, pick(o, LOUD + BODY)))
 
+    @part('opening')
     def vent(self, m, a0, a1, y0, y1):
         """A louvred or open slot in a wall."""
         m.hole(a0, a1, y0, y1)
@@ -485,6 +503,7 @@ class House:
         for y in np.arange(y0 + .05, y1 - .02, .07) if self.o.random() < .5 else ():
             m.box(a0, a1, y - .006, y + .006, -.05, -.02, None, 'metal', self.metal)
 
+    @part('door')
     def door(self, m, a0, a1, y0, y1, back, look=None, transom=True, leaf=None):
         """A door `back` metres behind the wall line, in a recess whose sides and floor are there. back 0 is a door at the wall plane."""
         r, d = self.r, -back
@@ -544,6 +563,7 @@ class House:
                     m.box((b0 + b1) / 2 - .13, (b0 + b1) / 2 + .13, y0 + 1.25, y0 + 1.6, d + .015, d + .015, 'sign', 'image', (.5, .5, .5), im=im)
         return d
 
+    @part('shutter')
     def garage(self, m, a0, a1, y0, y1, back=.12):
         r, d = self.r, -back
         if r.random() < .14:
@@ -569,6 +589,7 @@ class House:
         c = r.uniform(.06, .14)
         self.ring(m, a0 - c, a1 + c, y0, y1 + c, c, 0, .03, 'trim', 'gloss', self.trim, 0)
 
+    @part('shutter')
     def roller(self, m, a0, a1, y0, y1):
         """A roll-down shutter over a closed shop."""
         r, col = self.r, tint(self.r, pick(self.r, [(150, 152, 155), (90, 92, 95), (190, 190, 188), (70, 90, 110)]))
@@ -582,6 +603,7 @@ class House:
         """Bars closer than two cells are one sheet of metalwork to a reader, and hide what is behind them. Nothing is drawn."""
         m.put('box', (a0, a1), (y0, y1), (d, d), 'metalwork', None, self.metal)
 
+    @part('grille')
     def rail(self, m, a0, a1, y0, high, d, gap=.11, legs=True):
         c = self.metal
         if gap < .2:
@@ -593,6 +615,7 @@ class House:
         for a in (a0, a1) if legs else ():
             m.bar((a, y0, d), (a, y0 + high, d), .022, 'metalwork', 'metal', c)
 
+    @part('grille')
     def escape(self, m, a0, a1, floors):
         """A fire escape: a slatted landing, rails and a ladder at every floor."""
         r, c, out = self.r, self.metal, r_(self.r, .75, 1.05)
@@ -627,6 +650,7 @@ class House:
                 d = out * (.5 + .4 * (y - t) / (top - .3 - t))
                 m.bar((x, y, d), (x + .42, y, d), .011, 'metalwork', 'metal', c)
 
+    @part('awning')
     def awning(self, m, a0, a1, y, drop, out):
         r, c, o = self.r, tint(self.r, pick(self.r, CLOTH)), self.o
         kind = o.random()
@@ -652,6 +676,7 @@ class House:
         for a in (a0 + .05, a1 - .05):
             m.bar((a, y - drop, out), (a, y - drop - .1, 0), .012, 'metalwork', 'metal', self.metal)
 
+    @part('sign')
     def letters(self, m, a0, a1, y0, y1, d, words=None, ink=None):
         """Letters alone, painted on a wall or stuck on a pane: one `sign` in their own colour, with what is behind showing between them."""
         o, ink = self.o, ink or pick(self.o, [(245, 244, 238)] * 4 + [(225, 190, 90), (30, 30, 32)] + LOUD)
@@ -668,6 +693,7 @@ class House:
         if im:
             m.box(a0, a1, y0, y1, d, d, 'sign', 'decal', lin(*ink), im=im)
 
+    @part('sign')
     def sign(self, m, a0, a1, y0, y1, d0=0, d1=.06):
         if self.o.random() < .28:
             if y1 - y0 > .32 and a1 - a0 > 1.5 and self.o.random() < .5:      # solid letters that stand off the wall, each its own sign
@@ -685,6 +711,7 @@ class House:
             m.box(a0, a1, y0, y1, d1, d1, 'sign', 'image', (.5, .5, .5), im=im)
             m.box(a0, a1, y0, y1, d0, d1 - .003, 'sign', 'paint', self.loud)
 
+    @part('shopfront')
     def shop(self, m, a0, a1, y0, y1, faces=None):
         """A shopfront: a wall under the glass, display panes, a row of small lights over them, an entry, a board, an awning."""
         r = self.r
@@ -1102,10 +1129,11 @@ def victorian(h, g):
             m2.poly([(c + s * W / 2, b), (c + s * (W / 2 - .45), b), (c, t - .35), (c, t)], 0, .25, 'trim', 'gloss', h.trim)
         if r.random() < .7:
             lo, hi = b + .4, b + .4 + min(1.1, rise * .4)
-            m2.box(c - .4, c + .4, lo, hi, .005, .005, 'glass', 'mirror', DARK)
-            h.ring(m2, c - .4, c + .4, lo, hi, .05, 0, .03, 'frame', 'gloss', h.sash)
-            h.ring(m2, c - .52, c + .52, lo - .12, hi + .12, .12, 0, .05, 'trim', 'gloss', h.trim)
-            m2.box(c - .4, c + .4, (lo + hi) / 2 - .022, (lo + hi) / 2 + .022, 0, .035, 'frame', 'gloss', h.sash)
+            with m2.thing('window'):
+                m2.box(c - .4, c + .4, lo, hi, .005, .005, 'glass', 'mirror', DARK)
+                h.ring(m2, c - .4, c + .4, lo, hi, .05, 0, .03, 'frame', 'gloss', h.sash)
+                h.ring(m2, c - .52, c + .52, lo - .12, hi + .12, .12, 0, .05, 'trim', 'gloss', h.trim)
+                m2.box(c - .4, c + .4, (lo + hi) / 2 - .022, (lo + hi) / 2 + .022, 0, .035, 'frame', 'gloss', h.sash)
         k = h.o.random()
         if k < .4:
             h.panel(m2, c - 1.9, c - .9, b + .15, b + .75, 'roundel')
@@ -1375,8 +1403,9 @@ def infill(h, g):
             if t == 'flat' and r.random() < .3 and a1 - a0 > 1.5:
                 h.rail(m1, c - w / 2, c + w / 2, lo, 1.05, .12, .11)
             elif r.random() < .3 and t != 'cheek':
-                m1.box(c - w / 2, c + w / 2, lo - .02, lo + .95, .05, .06, 'glass', 'glass', DARK)
-                m1.box(c - w / 2, c + w / 2, lo + .95, lo + 1.0, .03, .08, 'metalwork', 'metal', h.sash)
+                with m1.thing('window'):      # a balcony of glass
+                    m1.box(c - w / 2, c + w / 2, lo - .02, lo + .95, .05, .06, 'glass', 'glass', DARK)
+                    m1.box(c - w / 2, c + w / 2, lo + .95, lo + 1.0, .03, .08, 'metalwork', 'metal', h.sash)
     for f, t in enumerate(tag):
         if t in ('flat', 'front'):
             for i in range(1, n):      # panel joints
@@ -1524,7 +1553,9 @@ def front(r, atlas, g=0., style=None):
     masses = f(h, g)
     for i, m in enumerate(masses):
         if i < 2:
+            m.who = HIDES.index('cloth')
             cloth(h, m, i == 0)
+            m.who = 0
             clutter(h, m, i == 0)
         m.close()
     for m in masses:
