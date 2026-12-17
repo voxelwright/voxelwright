@@ -3,10 +3,10 @@
 The wall is painted the way a label script paints it: one ground, then rectangles over or under what is there. Every cell that
 differs from the answer costs (its kind 1, its colour and depth less), and so does every shape; a rectangle goes on
 the wall when it saves more than it costs. Nothing here knows what a window is: a ring of trim is a rectangle of trim under one of
-glass because that is the cheap way to say it. COST holds the prices, fitted by `fit` on walls that are not the ones read.
+glass because that is the cheap way to say it. COST holds the prices, set on made-up walls
+and on other fronts' labels (`worth`), not on the wall that is read.
 
-    shapes.py ANSWER.npz OUT.npz        # kind, out and colour of one wall in, the same out
-    shapes.fit(answers, truths)         # prices for walls other than these"""
+    shapes.py ANSWER.npz OUT.npz        # kind, out and colour of one wall in, the same out"""
 import sys
 
 import numpy as np
@@ -208,7 +208,9 @@ def settle(layers, wrong, price, shape, rounds=2):
 
 
 def alike(colour, kinds, size, same):
-    """Which shapes are one paint: each joins the first larger one of its kind whose colour is closer than `same`."""
+    """Which shapes are one paint: each joins the larger one of its kind whose colour is nearest, if closer than `same`. Shade makes one
+    paint lighter here and darker there, so lightness counts half."""
+    colour = colour * [.5, 1, 1]
     group = np.arange(len(kinds))
     for k in np.unique(kinds):
         lead = []
