@@ -6,7 +6,9 @@
 // draw with `bay_street_probe`, and compares them with the DataSF Street Tree Inventory (a square's `trees.geojson`).
 // Fails on (a) a palm with no palm in the record beside it and (b) a recorded palm drawn as a broadleaf. It reports
 // (c) recorded trees with a trunk in the pack that the game does not draw (fails on them too with `--strict`: a
-// trunk against a wall, a narrow crown taken for a pole, or no pavement within reach), and heights by trunk diameter.
+// trunk against a wall, a narrow crown taken for a pole, or no pavement within reach), heights by trunk diameter, and
+// how wide each recorded tree's crown is drawn (a note: a box on a post shows as a narrow side of under a metre or
+// two, but so does a crown cut at the wall it stands against).
 // A record the survey gave no trunk and no crown is not a fault of these tiles: it takes a rebake.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,13 +45,14 @@ for (const [file, call] of [['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.ba
 const nearest = (list, x, z) => list.reduce((best, p) => Math.min(best, Math.hypot(p.x - x, p.z - z)), Infinity)
 const faults = { falsePalm: [], palmAsBroadleaf: [], notDrawn: [] }, heights = {}
 let checked = 0, drawn = 0
+const crowns = []
 for (const key of values.tiles.split(',')) {
   const bytes = readFileSync(join(values.release, level.tiles[key].path))
   const h = new Int32Array(bytes.buffer, bytes.byteOffset, 16)
   const [tx, tz] = key.split('_').map(Number), x0 = tx * level.size, z0 = tz * level.size, size = level.size
   // The trunk words as baked: the header, ground, top, class, tint, rows, corners, then four words a trunk.
   let at = 64 + 2 * h[5] ** 2 + 4 * h[9] ** 2 + 24 * h[12] + 12 * h[13]
-  const baked = Array.from({ length: h[14] }, (_, i) => ({ x: bytes.readInt32LE(at + 16 * i), z: bytes.readInt32LE(at + 16 * i + 4), known: !!(bytes.readInt32LE(at + 16 * i + 12) & 1 << 17) }))
+  const baked = Array.from({ length: h[14] }, (_, i) => ({ x: bytes.readInt32LE(at + 16 * i), z: bytes.readInt32LE(at + 16 * i + 4), known: !!(bytes.readInt32LE(at + 16 * i + 12) & 1 << 17), flags: bytes.readInt32LE(at + 16 * i + 12) }))
   give(bytes, api.bay_load)
   // Every column that holds a trunk, one in two each way: a trunk is at least three cells across.
   const trunks = []
@@ -57,6 +60,19 @@ for (const key of values.tiles.split(',')) {
     const v = new Int32Array(api.memory.buffer, api.bay_street_probe(x, z), 8)
     if ((v[3] !== 3 && v[3] !== 4) || !v[5]) continue
     trunks.push({ x, z, palm: v[3] === 4, high: (v[4] - v[2]) / 10 })
+  }
+  // Crown columns within 6.4 m of each recorded trunk that are nearer to it than to any other: not a palm (bit 16)
+  // nor a stand-in (bit 22).
+  for (const own of baked) {
+    if (!own.known || own.flags & (1 << 16 | 1 << 22)) continue
+    let x1 = Infinity, x2 = -Infinity, z1 = Infinity, z2 = -Infinity
+    for (let dz = -64; dz <= 64; dz += 2) for (let dx = -64; dx <= 64; dx += 2) {
+      const v = new Int32Array(api.memory.buffer, api.bay_street_probe(own.x + dx, own.z + dz), 8)
+      if (v[3] !== 3 || v[4] - v[2] < 28) continue
+      if (baked.some((t) => (t.x - own.x - dx) ** 2 + (t.z - own.z - dz) ** 2 < dx * dx + dz * dz)) continue
+      x1 = Math.min(x1, dx); x2 = Math.max(x2, dx); z1 = Math.min(z1, dz); z2 = Math.max(z2, dz)
+    }
+    if (x2 >= x1) crowns.push(Math.min(x2 - x1, z2 - z1) / 10)
   }
   // One spot for each palm: its columns are 3 cells across and lean.
   const palms = []
@@ -83,6 +99,8 @@ for (const [size, list] of Object.entries(heights).sort()) {
   list.sort((a, b) => a - b)
   console.log(`  trunk ${size}: ${list.length} trees, median height ${list[list.length >> 1].toFixed(1)} m`)
 }
+crowns.sort((a, b) => a - b)
+if (crowns.length) console.log(`note crowns: ${crowns.length} recorded trees, median narrow side ${crowns[crowns.length >> 1].toFixed(1)} m, ${crowns.filter((w) => w < 3).length} under 3 m`)
 let failed = 0
 for (const [name, list] of Object.entries(faults)) {
   const gates = name !== 'notDrawn' || values.strict
