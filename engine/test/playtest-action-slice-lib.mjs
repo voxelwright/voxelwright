@@ -531,6 +531,37 @@ function yawCheck(rows, marks, contacts) {
   return check('yaw-snap', title, verdictOf(worst.deg > BOUNDS.yawSnapDeg), detail)
 }
 
+/** How far (ms) a bounce of the dial looks for a strike or cells cut through. Wider than `CONTACT_MS`: one nearer than that
+ *  excuses the dial, so a bounce that is told never has one. */
+const BOUNCE_CONTACT_MS = 1000
+
+/**
+ * A bounce of the dial, so that the report alone tells a crash from a fault of the display: what it showed before its first
+ * move, after it, before the move back and after that, where it turned (the furthest it got on any frame between, one
+ * that a contact excused too), and what touched the car about then. `first`: the first move, at row `first.i`; `i`: the row of the move back.
+ */
+function bounceTold(rows, first, i) {
+  const b = rows[i], unit = b.shownMph ? 'mph' : 'km/h'
+  // (In one unit, the last frame's, should the player have changed it on the way.)
+  const shown = (r) => (Boolean(r.shownMph) === Boolean(b.shownMph) ? r.shownSpeed : round(b.shownMph ? r.shownSpeed / 1.609344 : r.shownSpeed * 1.609344, 1))
+  const peak = first.change > 0
+  let turn = rows[first.i]
+  for (let j = first.i + 1; j < i; j++) if (rows[j].carId === b.carId && finite(rows[j].shownSpeed) && (peak ? shown(rows[j]) > shown(turn) : shown(rows[j]) < shown(turn))) turn = rows[j]
+  const about = (ms) => rows.filter((r) => r.carId === b.carId && r.now >= first.at - ms && r.now <= b.now + ms)
+  const sum = (key, among) => among.reduce((n, r) => n + (r[key] ?? 0), 0)
+  const touched = about(CONTACT_MS), struck = about(BOUNCE_CONTACT_MS)
+  const apart = struck.filter((r) => r.carHits > 0 || r.ploughed > 0).map((r) => Math.max(first.at - r.now, r.now - b.now, 0))
+  return {
+    at: b.now, unit, shown: [rows[first.i - 1], rows[first.i], rows[i - 1], b].map(shown),
+    turn: { [peak ? 'peak' : 'low']: shown(turn), at: turn.now },
+    nearby: {
+      touches: { withinMs: CONTACT_MS, most: Math.max(...touched.map((r) => r.touches ?? 0)), frames: touched.filter((r) => r.touches > 0).length, of: touched.length },
+      contacts: { withinMs: BOUNCE_CONTACT_MS, carHits: sum('carHits', struck), ploughed: sum('ploughed', struck), nearestMs: apart.length ? round(Math.min(...apart), 1) : null },
+    },
+    phase: b.phase,
+  }
+}
+
 function dialCheck(rows, contacts) {
   const title = 'The speedometer reads the speed, without bouncing'
   const kmhOf = (r) => r.shownSpeed * (r.shownMph ? 1.609344 : 1)
@@ -547,8 +578,8 @@ function dialCheck(rows, contacts) {
     const change = kmhOf(b) - kmhOf(a)
     if (Math.abs(change) > Math.max(BOUNDS.dialJumpKmh, BOUNDS.dialRateKmhS * dt)) jumps.push({ at: b.now, from: a.shownSpeed, to: b.shownSpeed, phase: b.phase })
     if (Math.abs(change) >= BOUNDS.dialBounceKmh) {
-      if (moved && Math.sign(change) !== Math.sign(moved.change) && b.now - moved.at <= BOUNDS.dialBounceMs) bounces.push({ at: b.now, shown: [moved.was, a.shownSpeed, b.shownSpeed], phase: b.phase })
-      moved = { at: b.now, change, was: a.shownSpeed }
+      if (moved && Math.sign(change) !== Math.sign(moved.change) && b.now - moved.at <= BOUNDS.dialBounceMs) bounces.push(bounceTold(rows, moved, i))
+      moved = { at: b.now, change, i }
     }
     // Both sides averaged over the same span, so that speeding up and braking cancel.
     while (from < i - 1 && (b.now - rows[from + 1].now) / 1000 >= BOUNDS.dialWindowS) from++

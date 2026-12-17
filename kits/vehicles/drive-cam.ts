@@ -1106,9 +1106,22 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         else for (let a = 0; a < 3; a++) exitFromPos[a] = blendTo[a] + (finalPos[a] - blendTo[a]) / exitTransition
       }
 
-      // (The glide over a change of what it looks back from, as far as it stays in the clear.)
-      let glide = headLeft * (1 - chaseRoom) * (1 - curMountMix)
-      for (let k = 0; k < 4 && glide && !spotClear(finalPos[0], finalPos[1] + glide, finalPos[2]); k++) glide = k < 3 ? glide / 2 : 0
+      // The glide over a change of what it looks back from, as far as it stays in the clear: up to what stands there and no
+      // less, and what that takes off it stays off. Halved until nothing stood two cells from the eye, and whole again a frame later,
+      // it dropped the eye 0.3 m and put it back as a car backed up over something at 4 km/h (#1924).
+      const glides = (1 - chaseRoom) * (1 - curMountMix)
+      let glide = headLeft * glides
+      const glideClear = (g: number) => eyeClear(deps.stands, finalPos[0], finalPos[1] + g, finalPos[2])
+      if (glide && !glideClear(glide)) {
+        const step = Math.sign(glide) * 0.25
+        let blocked = glide
+        while (Math.abs(glide) > 0.25 && !glideClear(glide)) { blocked = glide; glide -= step }
+        if (Math.abs(glide) <= 0.25 && !glideClear(glide)) glide = 0
+        else for (let k = 0; k < 4; k++) { const mid = (blocked + glide) / 2; if (glideClear(mid)) glide = mid; else blocked = mid }
+        headLeft = glide / glides
+        // (No faster than it settles from there without passing it.)
+        headVel = clamp(headVel, -HEAD_GLIDE * Math.abs(headLeft), HEAD_GLIDE * Math.abs(headLeft))
+      }
       deps.pose.x = finalPos[0] / M
       deps.pose.y = (finalPos[1] + glide) / M
       deps.pose.z = finalPos[2] / M

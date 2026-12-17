@@ -634,6 +634,56 @@ for (const fps of [20, 30, 60]) {
   check(at(0.9) <= 0.15 && at(0.99) <= 0.5 && at(1) <= 0.8, `and the eye jumps ${at(0.9).toFixed(2)} m in a frame at the most in nine of ten with the view left alone, ${at(0.99).toFixed(2)} in 99 of 100 and ${at(1).toFixed(2)} in any`)
 }
 
+// 7c4h. #1924: a car backs up at 4 km/h over something in its way, with a ledge close over the eye. The ledge takes the view from over
+// the roof, the eye looks back from lower on the car and glides there, and the glide was halved until nothing stood two cells from
+// the eye, and whole again a frame later: 0.3 m down and 0.3 m back. The car's own 30 frames as the playtest recorded them;
+// what stands round it is made up, so that the old camera's eye goes by the recorded heights to 2 cm.
+{
+  // (Cells at 30 a second: x, y less 600, z, the way it faces, hull contacts.)
+  const backing = [
+    [632.31, 36.95, 339.5, 0.8988, 0.4384, 1], [632.25, 36.95, 339.5, 0.8993, 0.4374, 1], [632.16, 36.94, 339.37, 0.8997, 0.4365, 0], [632.03, 36.93, 339.44, 0.9001, 0.4358, 0], [631.94, 36.92, 339.31, 0.9004, 0.4351, 0],
+    [631.78, 36.91, 339.25, 0.9006, 0.4346, 0], [631.53, 36.91, 339.06, 0.9008, 0.4341, 0], [631.41, 36.9, 339.06, 0.901, 0.4338, 0], [631.13, 36.9, 338.88, 0.9011, 0.4335, 0], [630.85, 36.89, 338.75, 0.9012, 0.4333, 0],
+    [630.59, 36.89, 338.62, 0.9013, 0.4332, 0], [630.28, 36.89, 338.5, 0.9013, 0.4332, 0], [629.87, 36.89, 338.25, 0.9013, 0.4332, 0], [629.53, 36.92, 338.19, 0.9013, 0.4332, 0], [629.13, 37, 337.94, 0.9013, 0.4331, 0],
+    [628.75, 37.18, 336.94, 0.9012, 0.4335, 1], [628.32, 37.53, 336.04, 0.9036, 0.4284, 3], [628, 37.9, 336.22, 0.9078, 0.4194, 3], [627.67, 38.42, 336.45, 0.9112, 0.4121, 3], [627.34, 39.08, 336.72, 0.9139, 0.4058, 3],
+    [627.05, 39.71, 336.04, 0.9162, 0.4008, 7], [626.75, 40.48, 336.25, 0.9177, 0.3973, 4], [626.44, 41.25, 336.37, 0.9184, 0.3955, 4], [626.06, 42.07, 336.44, 0.9184, 0.3956, 4], [625.72, 42.93, 336.5, 0.9178, 0.3971, 4],
+    [625.44, 43.62, 336.44, 0.917, 0.3989, 1], [625.13, 44.2, 336.81, 0.915, 0.4036, 1], [624.96, 45.53, 337.19, 0.9129, 0.4082, 3], [624.55, 46.04, 337.1, 0.9106, 0.4134, 2], [624.25, 46.26, 337.01, 0.908, 0.4191, 2],
+  ]
+  const back = (boxes, per) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, dt = 1 / 30 / per, [x0, y0, z0, fx0, fz0] = backing[0]
+    const stands = (fx, fy, fz) => { const x = Math.floor(fx), y = Math.floor(fy), z = Math.floor(fz); return boxes.some((b) => x >= b[0] && x < b[3] && y >= b[1] && y < b[4] && z >= b[2] && z < b[5]) }
+    // (The street falls away ahead by 4.4 degrees, and the view with it.)
+    const cam = createDriveCam({ pose, ground: (x, z) => y0 / 10 + 59.35 - ((x - x0 / 10) * fx0 + (z - z0 / 10) * fz0) * 0.0768, stands, lens: () => {} })
+    cam.sync(Math.atan2(fx0, -fz0), 0, true)
+    const eyes = []
+    let worst = 0, clipped = 0, bob = 0, was = [x0, y0 + 600, z0]
+    for (let i = 1 - per * 30; i <= (backing.length - 1) * per; i++) {
+      const t = Math.max(0, i / per), k = Math.min(backing.length - 2, Math.floor(t)), [x, y, z, fx, fz] = backing[k].map((v, a) => v + (backing[k + 1][a] - v) * (t - k)), touches = backing[k][5]
+      const at = [x, y + 600, z], vel = at.map((v, a) => (v - was[a]) / dt), yaw = Math.atan2(fx, -fz)
+      was = at
+      cam.frame(baseCtx({ dt, at, rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [fx, 0, fz], vel, fwdSpeed: vel[0] * fx + vel[2] * fz, horizSpeed: Math.hypot(vel[0], vel[2]), touches, feet: touches > 2 ? 0 : 2, place: () => null }))
+      if ([[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => stands(pose.x * 10 + d[0], pose.y * 10 + d[1], pose.z * 10 + d[2]))) clipped++
+      const n = eyes.push([pose.x - x / 10, pose.y - at[1] / 10, pose.z - z / 10])
+      if (i < 2) continue
+      const [p, a, b] = eyes.slice(n - 3)
+      worst = Math.max(worst, Math.hypot(...b.map((v, q) => v - 2 * a[q] + p[q])))
+      // (Down in one frame and up in the next, or the other way round: by the smaller of the two.)
+      if ((a[1] - p[1]) * (b[1] - a[1]) < 0) bob = Math.max(bob, Math.min(Math.abs(a[1] - p[1]), Math.abs(b[1] - a[1])))
+    }
+    return { worst, clipped, bob }
+  }
+  const scenes = [
+    ['a ledge over the eye', [[575, 640, 297, 590, 654, 346], [602, 650, 318, 605, 656, 322]]],
+    // In these what stands does cut the glide, and what it takes off stays off: let spring back, the eye jerked 0.19 and 0.13 m.
+    ['a ledge that cuts the glide', [[550, 640, 309, 577, 667, 367], [620, 643, 319, 628, 651, 331], [587, 661, 317, 588, 664, 324]]],
+    ['a lintel that cuts the glide', [[584, 626, 310, 603, 696, 345], [608, 654, 327, 622, 657, 331], [602, 665, 312, 612, 674, 316], [597, 657, 318, 601, 660, 319]]],
+  ]
+  for (const [what, boxes] of scenes) for (const per of [1, 2]) {
+    const r = back(boxes, per)
+    // (The playtest allows an eye 0.08 m.)
+    check(r.worst <= 0.08 && r.bob < 0.02 && r.clipped === 0, `backing up with ${what} at ${30 * per} fps: no jerk (${r.worst.toFixed(3)} m a frame at the most), no drop and return (${r.bob.toFixed(3)} m), ${r.clipped} frames cut into`)
+  }
+}
+
 // 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
 {
   for (const fps of [30, 60]) {
