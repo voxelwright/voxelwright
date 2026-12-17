@@ -203,6 +203,41 @@ left eight bits, or zero to clear a cell) and `sources` (uint8 N, seen 1, repeat
 one ray. Unspecified cells keep the survey shell and interior. `learn/answer_cells.py` supplies `packed(kind, colour)` for
 both routes. Neither route reads photographs or the hand reader's marks.
 
+### Many views to world cells
+
+`mv/` is the route without a strip: photographs of any day to 10 cm cells in the world that are full, known empty, or unknown. `mv/volume.py` says what a volume file holds, and it is the only way in: it refuses reserved photographs. The result is evidence for an answer in whole shapes, not cells to install: put into the game as it is, it shows loose chunks and holes.
+
+```sh
+cd engine/bay/recon/mv
+python bundle.py E01 all            # one solve of every camera of a front, tied to the learning half of the lidar
+python pairs.py pano E01            # level pairs of the 2023 drive; `more` pairs other days with it and with each other
+python mvs.py cut all E01           # the same photographs for COLMAP's patch matching
+# on a GPU machine: ../learn/exp1/gpu_stereo.py PACK OUT CONFIG WEIGHTS, gpu_masks.py OUT FOLDER ..., gpu_mvs.py WORK ID
+python settle.py rest E01 all       # what the cameras still miss by, from the GPU's shifts
+python fusion.py E01 all            # the volume; runs are stereo, pano, all, mvs, all+mvs
+python judge.py E01 pano all        # held-out lidar: depth, coverage, false surface, the shopfront storey apart
+python late.py E01 all              # the trained reader with the volume's confident cells laid over it
+python draw.py E01 all .4           # pictures from the judging cameras, and plans
+python test_mv.py
+```
+
+The stereo is WAFT-Stereo (exp1's choice), the patch matching COLMAP through `pycolmap-cuda12` 4.2.1 (BSD-3), the masks UperNet (MIT). Neither COLMAP nor `sweep.py` (planes swept on the CPU, for when no GPU is free) is a standing dependency.
+
+**What it gave, December 16, 2026**, on the half of the lidar no program built from. `Flat` is exp1's stereo laid on the wall line (E01 and W03 only). `Any cell` is the share of returns with a cell the photographs gave within 10 cm, an unanswered place counting as a miss; it is kind to the volumes, which may hold several depths. `Outermost` compares the first surface from the street where both routes answer.
+
+| | any cell: flat | same depth, no strip | new pairs, drive alone | + other days | + COLMAP | outermost: flat | + other days |
+|---|---|---|---|---|---|---|---|
+| E01 all | .41 | .39 | .43 | .49 | .52 | .50 | .51 |
+| E01 shopfront storey (88 returns where both answer) | .09 | .10 | .27 | .30 | .29 | .20 | .41 |
+| W03 all | .40 | .42 | .60 | .62 | .66 | .50 | .43 |
+| W03 shopfront storey | .28 | .38 | .62 | .67 | .70 | .35 | .20 |
+
+Dropping the strip gains nothing by itself on the same depth. New pairs with longer baselines find more of the building, and other days' photographs add .06 on E01 and .02 or less elsewhere. The route does not beat the flat one at placing the first surface: a tie on E01, worse on W03. 7 to 13% of the cells beside a return stand more than 30 cm in front of it, 30% on W03's shopfront storey. W05 gives .44 (.52 with COLMAP), E12 .61 (.64); on W08 (.14) trees hide the upper floors and it knows little there.
+
+**Added late to the trained reader** (`late.py`, nothing retrained, other days' photographs in), returns within 10 cm: W03 .39 to .46, cornices .13 to .56; E01 .45 to .46, cornices .28 to .37; W08 .53 to .55. Most of that is cells kept before the wall. The reader's own surface hardly improves by it: W03 .41, E01 .45. Openings do not gain, and W03's shopfront storey falls from .36 to .25.
+
+Seen beside the withheld photographs: turrets, bay sides, cornices, hanging signs and W05's entries, more than a metre deep, stand as shapes. The fire escapes of W03 and W05 are missing, E01's hood is a stub, its doorways and right shop are not recessed, and a street pole and a banner are taken for the building.
+
 ## Advertising placements
 
 A billboard, poster frame, shelter panel, hoarding or screen is kept as a place whose picture can change (owner, December 16, 2026). Each area has one list of them, in this form: The frame and its supports become cells. The face carries no cells and no artwork.
