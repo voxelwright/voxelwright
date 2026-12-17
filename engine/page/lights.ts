@@ -451,6 +451,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   let frameDark = 0
   let frameWet = 0
   let frameDayScale = 0.48
+  // By full day a car's brake, reversing and hazard lamps light nothing anyone sees: the lens glows, the street under
+  // it is the sun's. They used to be counted all the same, and one car braking 170 m off put the whole screen on the
+  // night shader (#1880: 7.8 ms on an integrated GPU). So a frame whose lights are all of these has none. Anything else
+  // (a tunnel, a fire, a blast's flash, a strobe, head lamps) is light by day too, and then these come with it.
+  let frameShows = false
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
@@ -606,8 +611,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     cr: number, cg: number, cb: number,
     range: number, dHalf: number, cosOuter: number, cosInner: number,
     focus: number, shadow: number, spec: number,
-    score: number, kind: LightKind,
+    score: number, kind: LightKind, washed = false,
   ) => {
+    if (!washed) frameShows = true
     if (inUniform) {
       pushUniform(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
     }
@@ -741,6 +747,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameTier = TIER[quality]
       frameDark = dark
       frameWet = wet
+      frameShows = dark > 0
       headCount = 0
       // Brake, hazard, flame & high-energy lights remain visible in daylight (0.48x), full strength at dusk/night.
       frameDayScale = 0.48 + 0.52 * Math.min(1, dark * 1.4)
@@ -762,6 +769,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       if (ahead < -(range + 40)) return
       const inView = ahead > -30 ? 1.0 : 0.45
       const score = (priority / (1 + dist * 0.008)) * inView
+      frameShows = true
       if (inUniform) {
         pushUniform(px, py, pz, 0, -1, 0, cr, cg, cb, range, dHalf, -2.0, -1.0, 0.0, 0.0, spec, score, kind)
       }
@@ -802,6 +810,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const ndx = dx * inv, ndy = dy * inv, ndz = dz * inv
       const inView = ahead > -40 ? 1.0 : 0.45
       const score = (priority / (1 + dist * 0.008)) * inView
+      frameShows = true
       if (inUniform) {
         pushUniform(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
       }
@@ -907,6 +916,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         }
       }
 
+      const nightFade = Math.min(1, frameDark * 1.4)
+      const lampDayScale = 0.15 + 0.85 * nightFade
+
       // 2. Taillights & brake lights (rear crimson glow).
       const tailUniform = inUniform && (player || dist < Math.min(frameTier.carReach, 850))
       const tailCluster = inCluster && (player || dist < Math.min(CLUSTER_REACH, 2200))
@@ -915,9 +927,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const stop = Math.min(brake, 1.35)
         const tail = Math.min(head, 1.0)
         const braking = stop > 0.05
-        const nightFade = Math.min(1, frameDark * 1.4)
-        const brakeDayScale = 0.15 + 0.85 * nightFade
-        const power = Math.max(tail * 1.15, stop * 2.85 * brakeDayScale) * tailMask
+        const power = Math.max(tail * 1.15, stop * 2.85 * lampDayScale) * tailMask
         if (power > 0.12) {
           const tailAt = lampAt?.tail
           const backOff = tailAt ? tailAt[0] + 1.2 : halfLen + 1.2
@@ -932,7 +942,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
             d0x * inv0, d0y * inv0, d0z * inv0,
             1.0 * power, (braking ? 0.042 : 0.032) * power, 0.012 * power,
             brakeRange, brakeHalf, 0.44, 0.82,
-            0.0, 0.0, braking ? 1.35 : 1.05, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR,
+            0.0, 0.0, braking ? 1.35 : 1.05, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR, true,
           )
         }
       }
@@ -944,13 +954,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const backOff = halfLen + 1.4
         const d0x = -fx - ux * 0.16, d0y = -fy - uy * 0.16, d0z = -fz - uz * 0.16
         const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
-        const power = rev * 3.6
+        const power = rev * 3.6 * lampDayScale
         pushEmit(
           revUniform, revCluster,
           bx - fx * backOff + ux * (tailY - 0.8), by - fy * backOff + uy * (tailY - 0.8), bz - fz * backOff + uz * (tailY - 0.8),
           d0x * inv0, d0y * inv0, d0z * inv0,
           0.92 * power, 0.96 * power, 1.0 * power,
-          150, 42, 0.22, 0.80, 0.3, 0.0, 1.1, baseScore * 1.0, LIGHT_CAR,
+          150, 42, 0.22, 0.80, 0.3, 0.0, 1.1, baseScore * 1.0, LIGHT_CAR, true,
         )
       }
 
@@ -964,7 +974,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           bx + ux * lampY, by + uy * lampY, bz + uz * lampY,
           0, -1, 0,
           1.0 * power, 0.28 * power, 0.01 * power,
-          105, 34, -2.0, -1.0, 0.0, 0.0, 0.85, baseScore * 0.90, LIGHT_CAR,
+          105, 34, -2.0, -1.0, 0.0, 0.0, 0.85, baseScore * 0.90, LIGHT_CAR, true,
         )
       }
 
@@ -1046,6 +1056,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       }
     },
     finishFrame() {
+      if (!frameShows) candCount = carCandCount = streetCandCount = extraCandCount = clCandCount = 0
       flushClusterCandidates()
       if (candCount === 0) { clearUniform(); return }
 

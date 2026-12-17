@@ -5,7 +5,18 @@ import { MOON_DIRECT, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, EDITS, EDITS_AT, UNDER,
 import type { View } from './types.ts'
 import { SIDE } from '../world.ts'
 
-export function lightsNow(st: MarchState) { return Math.max(1 - ((t) => t * t * (3 - 2 * t))(Math.max(0, Math.min(1, (st.day - 0.55) / 0.4))), 0.7 * st.rain, 0.45 * st.fog, 0.25 * st.cloud) }
+const ease = (t: number): number => { const u = Math.max(0, Math.min(1, t)); return u * u * (3 - 2 * u) }
+/**
+ * How far the street's lamps and windows are lit, 0 by day to 1 at night: by the sun's going down, or by weather dark
+ * enough for them. Anything over 0 draws the whole screen with the night shader, so a thin haze or a few clouds (under
+ * 0.1 of darkness, a fog of 0.22) light none of them (#1880); from there they come up without a step, and from 0.25
+ * (a covered sky) the strength is the weather's own.
+ */
+export function lampsLit(day: number, rain: number, fog: number, cloud: number): number {
+  const dull = Math.max(0.7 * rain, 0.45 * fog, 0.25 * cloud)
+  return Math.max(1 - ease((day - 0.55) / 0.4), dull * ease((dull - 0.1) / 0.15))
+}
+export function lightsNow(st: MarchState) { return lampsLit(st.day, st.rain, st.fog, st.cloud) }
 
 export function colours(st: MarchState) {
   type Colour = readonly [number, number, number]
