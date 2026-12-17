@@ -554,6 +554,8 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
   let stages: StepStages | undefined
   const timing = (): MoverTiming => {
     const told: MoverTiming = { ...spent(), queueWaitMs: t0 - received, ...(stages ? { stages } : {}), ...(silent ? { silent } : {}) }
+    // (the spin that rates the thread is the probe's own time, not the ask's)
+    if (stages) told.ms -= stages.spinMs
     silent = undefined
     return told
   }
