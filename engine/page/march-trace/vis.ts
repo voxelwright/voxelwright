@@ -370,30 +370,41 @@ ${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole:
 // A pane off the grid's bearing is a flight of cells, one deep every few along. The side of such a step is part of the
 // same sheet (#1867): it takes the sheet's own normal, or the grazing side mirrors the sky as a bright line up the pane.
 // So does a room's wall seen through it, whose step sides took the sun or the shade alone.
-// A step's side is one cell wide, with air before it and the sheet going on behind the air. A free edge, the jamb side
-// of a return and a sheet at 45 degrees (both its faces one wide) keep their own.
-fn sameSheet(kind: u32, other: u32) -> bool {
-  return select(other == kind, windowGlass(other), windowGlass(kind));
-}
-fn sheetNormal(rd: vec3f, hit: Hit) -> vec3f {
+// Fifteen cells round the hit, and what they say. The first six find a step's side: with n its normal and along the
+// way the ray goes along the sheet, the cells at -along, n+along, 2n+along, 3n+along, -n and -n-along. The other nine
+// measure the sheet behind and beside the normal those settle (a pane already entered needs only the six). One kindAt
+// serves them all: each call is another copy of the walk down the tree in the program, and its registers with it (#1880).
+struct Sheet { n: vec3f, bits: u32 }
+fn sheetProbe(rd: vec3f, hit: Hit, most: u32) -> Sheet {
+  // (How many of u and of v each cell lies off.)
+  const AT = array<vec2i, 15>(
+    vec2i(0, -1), vec2i(1, 1), vec2i(2, 1), vec2i(3, 1), vec2i(-1, 0), vec2i(-1, -1),
+    vec2i(-1, 0), vec2i(-2, 0), vec2i(-3, 0),
+    vec2i(-1, 1), vec2i(0, 1), vec2i(-2, 1), vec2i(-1, -1), vec2i(0, -1), vec2i(-2, -1));
+  let c = hit.cell - g.level[hit.level].cells;
   var n = hit.n;
-  if (n.y == 0.0 && (n.x != 0.0 || n.z != 0.0)) {
-    let c = hit.cell - g.level[hit.level].cells;
-    let out = vec3i(n);
-    let along = select(vec3i(0, 0, select(-1, 1, rd.z > 0.0)), vec3i(select(-1, 1, rd.x > 0.0), 0, 0), n.x == 0.0);
-    if (!sameSheet(hit.kind, kindAt(c - along, hit.level)) && sameSheet(hit.kind, kindAt(c + out + along, hit.level))
-        // (A sheet at 45 degrees steps at every cell and has no long side: its faces stay as they are.)
-        && sameSheet(hit.kind, kindAt(c + out * 2 + along, hit.level))
-        && kindAt(c - out, hit.level) != 0u && !sameSheet(hit.kind, kindAt(c - out - along, hit.level))) {
-      n = -vec3f(along);
+  var u = vec3i(n);
+  var v = select(vec3i(0, 0, select(-1, 1, rd.z > 0.0)), vec3i(select(-1, 1, rd.x > 0.0), 0, 0), n.x == 0.0);
+  var bits = 0u;
+  for (var i = 0u; i < most; i++) {
+    if (i == 6u) {
+      // A step's side is one cell wide, with air before it and the sheet going on behind the air for three cells and
+      // more. A free edge, the jamb side of a return and a bay's side at 30 to 60 degrees, which steps every cell or two
+      // and has no long side, keep their own faces (folded in, they mirrored the sky at a graze).
+      if ((bits & 63u) == 30u) { n = -vec3f(v); }
+      u = vec3i(n);
+      v = abs(u.zyx);
     }
+    let other = kindAt(c + u * AT[i].x + v * AT[i].y, hit.level);
+    // (The cell at -n only has to be something.)
+    bits |= u32(select(select(other == hit.kind, windowGlass(other), windowGlass(hit.kind)), other != 0u, i == 4u)) << i;
   }
-  return n;
+  if (most <= 6u && (bits & 63u) == 30u) { n = -vec3f(v); }
+  return Sheet(n, bits);
 }
 // How much glass the ray has in the sheet, or -1 where its path says it. Across a step the path holds a cell more or a
 // cell less than beside it, a darker or paler line: there the sheet is measured straight through, along its normal.
-// Only those rays pay for it.
-fn sheetThick(rd: vec3f, hit: Hit, leave: f32, stepped: bool) -> f32 {
+fn sheetThick(rd: vec3f, hit: Hit, leave: f32, stepped: bool, bits: u32) -> f32 {
   var thick = -1.0;
   let lv = g.level[hit.level];
   let c = hit.cell - lv.cells;
@@ -403,16 +414,10 @@ fn sheetThick(rd: vec3f, hit: Hit, leave: f32, stepped: bool) -> f32 {
   let square = abs(dot(rd, hit.n));
   let deep = (leave - hit.t) * lv.scale * square > 1.5;
   if (hit.n.y == 0.0 && (stepped || deep || select(next.x != c.x, next.z != c.z, hit.n.x != 0.0))) {
-    let back = vec3i(hit.n);
-    var cells = 1;
-    while (cells < 4 && windowGlass(kindAt(c - back * cells, hit.level))) { cells++; }
-    if (cells == 2) {
-      // A sheet one cell thick may have a joint at its step, a second cell that ties it to the next: not more glass.
-      let side = abs(back.zyx);
-      let up = windowGlass(kindAt(c - back + side, hit.level)) && !windowGlass(kindAt(c + side, hit.level)) && !windowGlass(kindAt(c - back * 2 + side, hit.level));
-      let down = windowGlass(kindAt(c - back - side, hit.level)) && !windowGlass(kindAt(c - side, hit.level)) && !windowGlass(kindAt(c - back * 2 - side, hit.level));
-      if (up || down) { cells = 1; }
-    }
+    // Glass straight behind: one, two or three cells of it, or more.
+    var cells = 1 + i32(countTrailingZeros(~((bits >> 6u) & 7u)));
+    // A sheet one cell thick may have a joint at its step, a second cell that ties it to the next: not more glass.
+    if (cells == 2 && (((bits >> 9u) & 7u) == 1u || ((bits >> 12u) & 7u) == 1u)) { cells = 1; }
     if (cells < 4 && square > 0.35) { thick = f32(cells) / (square * lv.scale); }
   }
   return thick;
@@ -578,12 +583,15 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       hit.out = f.out;
     }` : ''}
     hit = orSea(g.eye, rd, hit, segLvl);
-    // A pane off the grid's bearing is one sheet (#1867): see sheetNormal.
+    // A pane off the grid's bearing is one sheet (#1867): see sheetProbe.
     var stepped = false;
-    if (hit.t >= 0.0 && (inPane || windowGlass(hit.kind)) && (hit.kind & 79u) != 13u && (hit.kind & 64u) == 0u && hit.level <= 1u) {
-      let sheet = sheetNormal(rd, hit);
-      stepped = any(sheet != hit.n);
-      hit.n = sheet;
+    var around = 0u;
+    if (hit.t >= 0.0 && (inPane || windowGlass(hit.kind)) && (hit.kind & 79u) != 13u && (hit.kind & 64u) == 0u && hit.level <= 1u
+        && hit.n.y == 0.0 && any(hit.n != vec3f(0.0))) {
+      let sheet = sheetProbe(rd, hit, select(15u, 6u, inPane));
+      stepped = any(sheet.n != hit.n);
+      around = sheet.bits;
+      hit.n = sheet.n;
     }
     if (!inPane) {
       if (UNDERWATER && (g.flags & 128u) != 0u && rd.y > 0.0 && hit.t > (g.sea - g.eye.y) / rd.y) {
@@ -612,7 +620,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           pane1Level = hit.level;
           totalThick = max(leave - pane1T, 0.0);
           if ((hit.kind & 64u) == 0u) {
-            let sheet = sheetThick(rd, hit, leave, stepped);
+            let sheet = sheetThick(rd, hit, leave, stepped, around);
             measured = sheet > 0.0;
             totalThick = select(totalThick, sheet, measured);
           }

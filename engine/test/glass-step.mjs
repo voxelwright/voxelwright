@@ -3,7 +3,8 @@
 // sky, and where one-cell panes met along an edge the next cell was drawn as a second, shut pane: a bright line up every
 // storey at an even spacing. Panes of four bearings are put up in the open yard before a wall, and the drawing's own
 // record of what each pixel met is read: one face along the whole sheet, and never glass behind it across a step.
-// A free edge of glass must keep its own side.
+// A free edge of glass must keep its own side, and so must every face of a sheet at 30 to 60 degrees (a bay's side):
+// there the face a pixel records must be one its ray crossed.
 //
 //   node test/glass-step.mjs [--out dir]
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -35,14 +36,17 @@ try {
   check(!!yard, `an open place in the yard (${yard})`)
   /** Puts up a pane \`step\` cells along for one deep, two cells thick below and one cell of two tints above (with
    *  `joint`, a second cell at each step, as the reconstruction's baker ties them); reads it. */
-  const look = async (name, step, aside, joint) => {
-    const [x, g, z] = yard, low = g + 10, z0 = z - LONG / 2, x0 = x - 6, deep = Math.ceil(LONG / Math.abs(step)) + 1
+  const look = async (name, step, aside, joint, long = LONG) => {
+    const [x, g, z] = yard, low = g + 10, z0 = z - long / 2, x0 = x - 6, deep = Math.ceil(long / Math.abs(step[0] ?? step)) + 1
+    // `step` as a list: rows of those many cells in turn, one deeper each, each sharing its first cell's place with the last.
+    const rows = []
+    if (Array.isArray(step)) for (let d = 0, start = 0; start < long; d++) { const end = start + step[d % step.length] - 1; for (let k = start; k <= Math.min(end, long - 1); k++) (rows[k] ??= []).push(d); start = end }
     const runs = []
-    for (let y = low; y < low + HIGH * 2 + 1; y++) for (let k = 0; k < LONG; k++) {
-      const at = x0 + (step > 0 ? Math.floor(k / step) : deep - 1 - Math.floor(k / -step)), row = y - low
+    for (let y = low; y < low + HIGH * 2 + 1; y++) for (let k = 0; k < long; k++) {
+      const at = x0 + (rows.length ? rows[k][0] : step > 0 ? Math.floor(k / step) : deep - 1 - Math.floor(k / -step)), row = y - low, more = rows.length ? rows[k].length - 1 : 0
       runs.push(x0 - 1, x0 + 44, y, z0 + k, 0)
-      if (row < HIGH) runs.push(at, at + 2, y, z0 + k, GLASS | 12 << 8)
-      else if (row > HIGH) runs.push(at - (joint && k && k % step === 0 ? 1 : 0), at + 1, y, z0 + k, GLASS | (Math.floor(k / Math.abs(step)) % 2 ? 12 : 155) << 8)
+      if (row < HIGH) runs.push(at, at + 2 + more, y, z0 + k, GLASS | 12 << 8)
+      else if (row > HIGH) runs.push(at - (joint && k && k % step === 0 ? 1 : 0), at + 1 + more, y, z0 + k, GLASS | (Math.floor(k / Math.abs(step[0] ?? step)) % 2 ? 12 : 155) << 8)
       runs.push(x0 + 40, x0 + 43, y, z0 + k, PLASTER)
     }
     await page.evaluate(({ runs, box, eye, to }) => {
@@ -59,7 +63,7 @@ try {
       }
       e.world.edit({ words: Int32Array.from([1, words.length / 5, ...words]), box })
       Object.assign(e.pose, { x: eye[0] / 10, y: eye[1] / 10, z: eye[2] / 10, yaw: Math.atan2(to[0] - eye[0], -(to[2] - eye[2])), pitch: Math.atan2(to[1] - eye[1], Math.hypot(to[0] - eye[0], to[2] - eye[2])) })
-    }, { runs, box: [x0 - 1, low, z0, x0 + 44, low + HIGH * 2 + 1, z0 + LONG], eye: [x0 - 46, low + HIGH, z + aside], to: [x0 + 4, low + HIGH, z] })
+    }, { runs, box: [x0 - 1, low, z0, x0 + 44, low + HIGH * 2 + 1, z0 + long], eye: [x0 - 46, low + HIGH, z + aside], to: [x0 + 4, low + HIGH, z] })
     await page.waitForTimeout(300)
     await still(page, { sun: true })
     const png = await shotBuffer(page)
@@ -76,7 +80,7 @@ try {
       const v0 = new Uint32Array(read[0].getMappedRange().slice(0)), v1 = new Float32Array(read[1].getMappedRange().slice(0))
       for (const r of read) r.destroy()
       const v = e.view(), tally = { thick: {}, thin: {}, edge: {} }, shut = { thick: 0, thin: 0 }, worst = { thick: [99, 0], thin: [99, 0] }, uneven = { thick: {}, thin: {} }
-      let seen = 0, marks = 0
+      let seen = 0, marks = 0, rewrote = 0
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         const at = (y * row / 16 + x) * 4, word = v0[at + 3], kind = word & 15
         if (!(word >>> 23 & 1)) continue
@@ -92,6 +96,9 @@ try {
         const into = free ? tally.edge : tally[part]
         into[face] = (into[face] ?? 0) + 1
         seen++
+        // The face a pixel records is one the ray crossed: its own coordinate sits on a cell boundary.
+        const axis = face === 1 || face === 2 ? 0 : face === 3 || face === 4 ? 1 : 2
+        if (!free && face && Math.abs(p[axis] - Math.round(p[axis])) > 0.03) rewrote++
         // (The yard's far side has towers of glass: only glass within the panes' own depth counts.)
         if (!free && pane && kind === 11 && v1[at] - t < 20) shut[part]++
         // Glass passed, straight through the sheet: 2 cells below, 1 above. A step must not add or take one.
@@ -102,8 +109,8 @@ try {
         }
         if (!free && !pane) marks++
       }
-      return { tally, shut, seen, marks, worst, uneven }
-    }, [x0, low, z0, LONG, HIGH, deep])
+      return { tally, shut, seen, marks, worst, uneven, rewrote }
+    }, [x0, low, z0, long, HIGH, deep])
   }
   const say = (t) => Object.entries(t).map(([f, n]) => `${FACES[f]} ${n}`).join(', ') || 'none'
   for (const [name, step, aside, joint] of [['one-in-twelve', 12, 0], ['one-in-twelve-with-joints', 12, 0, true], ['one-in-seven-the-other-way', -7, 0], ['one-in-twelve-from-the-side', 12, 60], ['one-in-seven-from-the-side', -7, -60]]) {
@@ -118,6 +125,13 @@ try {
       check(off <= all * 0.0005, `${name}: its tint is even, ${least.toFixed(2)} to ${most.toFixed(2)} cells of glass passed for ${cells} (${off} pixels outside it: faces ${say(uneven[part])})`)
     }
     if (aside) check((tally.edge[aside > 0 ? 5 : 6] ?? 0) > 20, `${name}: the pane's free end keeps its own side (${say(tally.edge)})`)
+  }
+  // A pane at 45 degrees or thereabouts steps every cell or two and has no long side to take a step's side into: every
+  // face stays the one the ray crossed. (Folded into the sheet it was a bright mirror of the sky in a bay's side window.)
+  for (const [name, step] of [['one-in-one', 1], ['two-in-three', 1.5], ['one-in-two', 2], ['rows-of-three-that-share', [3]]]) {
+    const { seen, rewrote } = await look(name, step, 0, false, 30)
+    check(seen > 3000, `${name}: the pane is in the picture (${seen} pixels)`)
+    check(rewrote <= seen * 0.0005, `${name}: every face is one the ray crossed (${rewrote} of ${seen} pixels name another)`)
   }
 } catch (e) {
   failures.push(String(e))
