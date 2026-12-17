@@ -125,9 +125,11 @@ for (const file of files) {
 if (mode === '--check-skin') assert.deepEqual(json(join(out, 'audit.json')), entries, 'different placements')
 if (!mode) mkdirSync(out, { recursive: true })
 if (mode) for (const { sort, file } of entries) console.log(sort, file)
+const pavement = join(folder, 'tiles')
+const tiles = existsSync(pavement) ? pavement : resolve(manifest, '../tiles/0')
 const baker = resolve(import.meta.dirname, '../../sf/landmark-baker/Cargo.toml')
 const result = spawnSync('cargo', ['run', '--quiet', '--release', '--manifest-path', baker, '--bin', 'recon', '--',
-  out, join(bay, pinned), join(bay, 'landmarks.bin'), join(bay, 'kerbs.bin'), resolve(manifest, '../tiles/0'), ...(mode ? [mode] : [])],
+  out, join(bay, pinned), join(bay, 'landmarks.bin'), join(bay, 'kerbs.bin'), tiles, ...(mode ? [mode] : [])],
 { input: data.join('\n'), stdio: ['pipe', 'inherit', 'inherit'] })
 if (result.error) throw result.error
 assert.equal(result.status, 0, 'reconstruction rejected')
@@ -146,7 +148,7 @@ function install(name, bytes) {
 install('landmarks.bin', readFileSync(join(out, 'landmarks.bin')))
 install('places.json', Buffer.from(JSON.stringify(places)))
 install('heroes.json', Buffer.from(JSON.stringify(realm.bay.heroes)))
-skyline(out, realm, pointer, lots)
+skyline(out, realm, pointer, lots, existsSync(pavement) ? pavement : null)
 writeFileSync(join(dist, 'sf/current.json'), JSON.stringify(pointer))
 writeFileSync(join(dist, 'sf/index.html'), html.replace(tag, (_, start, body, end) => start + JSON.stringify(realm).replaceAll('<', '\\u003c') + end).replaceAll(realm.pinned.release, pointer.release))
 console.log(dist)

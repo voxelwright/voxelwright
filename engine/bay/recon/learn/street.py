@@ -164,6 +164,7 @@ def build(dist, out, ids):
     for cmd in ([sys.executable, HERE / 'block.py', dist, solids, '--answers', out, '--bearing', '--pavement', *ids],
                 ['node', HERE / 'pack.mjs', solids, dist, game],
                 ['node', HERE / 'pack.mjs', solids, dist, game, '--check-skin'],
+                [sys.executable, HERE / 'check_ground.py', out, game, dist],
                 ['node', HERE / 'check_pack.mjs', solids, game]):
         subprocess.run(cmd, check=True)
     size = (game / 'landmarks.bin').stat().st_size

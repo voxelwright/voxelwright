@@ -34,22 +34,16 @@ class Street(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             street.read(self.path, set())
 
-    def test_shop_meets_pavement_without_moving_measured_cells(self):
-        shop = dict(y=[1., 4.])
-        spec = dict(masses=[shop])
-        # Keep both the cut into the shop and the leaf at its back.
+    def test_shop_meets_local_pavement_without_moving_measured_cells(self):
         xyz = np.array([[2, 10, 3], [2, 10, 2], [2, 11, 3]], np.int32)
         supplied = xyz, np.array([0, 10, 11], np.int32), np.ones(3, np.uint8)
-        self.assertIs(block.to_pavement(spec, supplied, 12), supplied)
-        new, kinds, source = block.to_pavement(spec, supplied, 7)
-        self.assertEqual(spec['masses'][0]['y'], [.7, 4.])
-        self.assertEqual(shop['y'], [1., 4.])
+        bottom = xyz[:, 1] == 10
+        self.assertIs(block.pavement.extend(supplied, bottom, np.array([10, 12])), supplied)
+        new, kinds, source = block.pavement.extend(supplied, bottom, np.array([7, 9]))
         np.testing.assert_array_equal(new[:3], xyz)
-        self.assertEqual(new[:, 1].tolist(), [10, 10, 11, 7, 7, 8, 8, 9, 9])
-        self.assertEqual(kinds.tolist(), [0, 10, 11, 0, 10, 0, 10, 0, 10])
-        self.assertEqual(source.tolist(), [1, 1, 1] + [ac.GUESSED] * 6)
-        with self.assertRaisesRegex(ValueError, 'no bottom course'):
-            block.to_pavement(spec, supplied, 6)
+        self.assertEqual(new[:, 1].tolist(), [10, 10, 11, 7, 8, 9, 9])
+        self.assertEqual(kinds.tolist(), [0, 10, 11, 0, 0, 0, 10])
+        self.assertEqual(source.tolist(), [1, 1, 1] + [ac.GUESSED] * 4)
 
     def test_missing_mass_is_not_a_plain_wall(self):
         folder = self.root / 'fronts'

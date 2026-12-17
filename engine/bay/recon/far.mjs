@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { packFaces, readFaces } from '../../sf/far/codec.mjs'
 import { bundleHorizon, makePack, streamPacks } from '../../sf/stream-packs.mjs'
@@ -78,7 +78,7 @@ function select(tiles, { plan, lot }) {
   console.log('FAR1 survey', id, 'removed', removed)
 }
 
-export function skyline(out, realm, pointer, lots) {
+export function skyline(out, realm, pointer, lots, pavement) {
   const sf = join(out, 'dist/sf'), dir = dirname(join(sf, pointer.manifest))
   const manifest = json(join(dir, 'manifest.json')), { far } = manifest
   const groups = streamPacks(manifest)
@@ -113,6 +113,17 @@ export function skyline(out, realm, pointer, lots) {
     tile.extra = readFaces(readFileSync(join(dest, rec.path)))
   }
   const changed = new Set()
+  if (pavement) for (const file of readdirSync(pavement)) {
+    assert(/^-?\d+_-?\d+\.bay$/.test(file))
+    const rec = manifest.levels[0].tiles[file.slice(0, -4)]
+    const bytes = readFileSync(join(pavement, file))
+    assert.equal(bytes.length, rec.bytes)
+    const sha256 = sha(bytes)
+    if (rec.sha256 === sha256) continue
+    writeFileSync(join(dir, rec.path), bytes)
+    rec.sha256 = sha256
+    changed.add(rec.path)
+  }
   for (const [path, tile] of tiles) {
     if (!tile.remove.size && !tile.extra) continue
     const bytes = spliceFaces(tile, tile.remove, tile.extra)

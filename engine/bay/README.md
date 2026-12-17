@@ -162,6 +162,11 @@ During inventory generation, `coverage.py` calls `node engine/sf/landmark-tiles.
 - quarter-metre lidar grids: `top_mm`, `count`, `multi`, `intensity` and `footprint` (each pixel's building, counted from 1);
 - NAIP colour and near-infrared imagery.
 
+The raw heights use NAVD88. `earth.py` and `bake.py` subtract the 1 m sea level before rounding to decimetres.
+Grade names the top occupied ground cell. The first free cell on an open road is one higher, or two higher
+on a raised pavement. [Reconstructed fronts](recon/README.md#putting-answers-in-the-game) and their solved
+cameras make this same change of origin when entering the game.
+
 Beside each ZIP are gzip JSON sidecars, each naming its `square`:
 
 | Sidecar | Contents |

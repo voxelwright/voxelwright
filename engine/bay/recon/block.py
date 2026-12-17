@@ -12,7 +12,6 @@ import argparse
 import json
 import pathlib
 import struct
-import subprocess
 import sys
 
 import numpy as np
@@ -20,10 +19,13 @@ import shapely as sh
 
 import build
 import cells
+import pavement
+from pavement import frame
 import solid
 import world
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import bake  # noqa: E402
 import compact_store  # noqa: E402
 
 TILE = 2500         # cells along a release tile
@@ -48,11 +50,6 @@ def ring(corners):
     """The outer ring: the corners up to the first that closes one."""
     ends = np.flatnonzero(corners[:, 2] & 4)
     return corners[:ends[0] + 1 if len(ends) else len(corners), :2]
-
-
-def frame(front):
-    along = np.array(front['along']) / np.linalg.norm(front['along'])
-    return np.array(front['origin']), along, np.array([-along[1], along[0]])
 
 
 def lot(front, tiles):
@@ -150,37 +147,6 @@ def answered(front, spec, folder, *, bearing=False):
     return result, {ids[j]: stats for j, stats in report.items()}
 
 
-def street_level(dist, front):
-    """Sample the ground just in front of the shop, clear of both corners."""
-    o, along, normal = frame(front)
-    offsets = np.arange(.5, front['width'] - .5, .1)
-    points = o + offsets[:, None] * along + (front['main'] + 1.3) * normal
-    probe = pathlib.Path(__file__).with_name('learn') / 'pavement.mjs'
-    heights = subprocess.check_output(['node', probe, dist], text=True, input=json.dumps(cells.index(points).tolist()))
-    return int(np.median(json.loads(heights)))
-
-
-def to_pavement(spec, supplied, level):
-    """Continue the lowest course, including door recesses, down to the street.
-
-    The baker clips the high end on a slope. Never move a measured cell or
-    raise a floor into a buried doorway.
-    """
-    shop = spec['masses'][0]
-    base = int(cells.index(shop['y'][0]))
-    if level >= base:
-        return supplied
-    xyz, kinds, sources = supplied
-    bottom = xyz[:, 1] == base
-    if not bottom.any():
-        raise ValueError('no bottom course to extend')
-    extra = np.tile(xyz[bottom], (base - level, 1))
-    extra[:, 1] = np.repeat(np.arange(level, base), bottom.sum())
-    spec['masses'][0] = dict(shop, y=[level / 10, shop['y'][1]])
-    return (np.vstack([xyz, extra]), np.concatenate([kinds, np.tile(kinds[bottom], base - level)]),
-            np.concatenate([sources, np.full(len(extra), build.SOURCES['guessed'], np.uint8)]))
-
-
 def volume(path):
     """Sparse world cells, including cuts. Omitted cells retain the survey shell."""
     with np.load(path) as data:
@@ -205,7 +171,7 @@ if __name__ == '__main__':
     mode.add_argument('--bare', action='store_true')
     mode.add_argument('--answers', type=pathlib.Path)
     parser.add_argument('--bearing', action='store_true', help='fit inner returns to the depths of a predicted shop')
-    parser.add_argument('--pavement', action='store_true', help='continue the shop down to the game pavement')
+    parser.add_argument('--pavement', action='store_true', help='fit every shop foot and door to the game pavement')
     mode.add_argument('--volumes', type=pathlib.Path)
     parser.add_argument('ids', nargs='*')
     args = parser.parse_intermixed_args()
@@ -222,11 +188,13 @@ if __name__ == '__main__':
     tiles = (dist / 'sf' / pointer['manifest']).resolve().parent / 'tiles/0'
     out.mkdir(parents=True)
     index = json.loads((world.ROOT / 'fronts/index.json').read_text())['fronts']
+    fronts = [json.loads((world.ROOT / 'fronts' / row['file']).read_text()) for row in index
+              if not args.ids or row['id'] in args.ids]
+    if args.pavement:
+        pavement.prepare(dist, tiles, out / 'tiles', fronts)
     failed = 0
-    for row in index:
-        if args.ids and row['id'] not in args.ids:
-            continue
-        front = json.loads((world.ROOT / 'fronts' / row['file']).read_text())
+    for front in fronts:
+        clear = []
         try:
             roof, floors = heights(front)
             spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None, roof)
@@ -234,17 +202,21 @@ if __name__ == '__main__':
             if args.answers:
                 supplied, own = answered(front, spec, args.answers, bearing=args.bearing)
                 if args.pavement:
-                    level = street_level(dist, front)
-                    print(row['id'], 'shop base', int(cells.index(spec['masses'][0]['y'][0])), 'street', level)
-                    supplied = to_pavement(spec, supplied, level)
+                    first = next(j for j, m in enumerate(front['masses']) if not m.get('slab'))
+                    with np.load(args.answers / f"{front['id']}-{first}.npz") as answer:
+                        supplied, clear = pavement.seat(
+                            spec, supplied, front, answer, dist, out / 'tiles',
+                            int(cells.index(bake.SEA)), (floors or [roof])[0])
             if args.volumes:
-                supplied, own = volume(args.volumes / f"{row['id']}.npz"), 'volume'
+                supplied, own = volume(args.volumes / f"{front['id']}.npz"), 'volume'
             made = solid.solid(spec, lot(front, tiles), roof, floors, front=supplied)
+            made['doorways'].extend(clear)
+            solid.in_game(made, bake.SEA)
             if args.answers:
                 made['answers'] = own
-            (out / f"{row['id']}.json").write_text(json.dumps(made | {'release': pointer['release']}))
-            print(row['id'], f'roof {roof}, floors {floors}, {len(spec["marks"])} marks ({own})')
+            (out / f"{front['id']}.json").write_text(json.dumps(made | {'release': pointer['release']}))
+            print(front['id'], f'roof {roof}, floors {floors}, {len(spec["marks"])} marks ({own})')
         except (ValueError, AssertionError, KeyError, OSError) as e:
             failed += 1
-            print(row['id'], 'REFUSED:', e)
+            print(front['id'], 'REFUSED:', e)
     sys.exit(bool(failed))

@@ -4,6 +4,8 @@
         Picks photographs that look at a point (world metres) from clearly different places, levels each one into a
         pinhole view and writes the crops and OUT/shots.json.
     node photograph.mjs --shots OUT/shots.json --out OUT/game --cells ...
+    beside.py packed SURVEY_SHOTS GAME_SHOTS
+        Lower solved photograph centres by the Bay sea level before judging a packed street.
     beside.py sheet OUT
         Writes OUT/beside.jpg: photograph, game, and the game's edges drawn in red on the photograph.
     beside.py score OUT x0,y0,z0,x1,y1,z1
@@ -203,16 +205,27 @@ def summary(tiles):
             'share': round(float(near.max() / len(t)), 3) if len(near) else 0., 'match': round(float(np.median(t[:, 2])), 3)}
 
 
+def packed(shot):
+    """The pinhole is unchanged. Only its origin moves to BAY1 coordinates."""
+    x, y, z = shot['centre']
+    return dict(shot, centre=[x, y - bake.SEA, z])
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
-    p.add_argument('step', choices=['views', 'sheet', 'score'])
+    p.add_argument('step', choices=['views', 'sheet', 'score', 'packed'])
     p.add_argument('args', nargs='+')
     p.add_argument('--metres', type=float, default=18)
     p.add_argument('--count', type=int, default=4)
     p.add_argument('--px', type=int, default=1200)
     p.add_argument('--from', dest='which', default='heldout', choices=['heldout', 'pano', 'both'])
     a = p.parse_args()
-    if a.step == 'sheet':
+    if a.step == 'packed':
+        src, dst = (pathlib.Path(name).expanduser() for name in a.args)
+        if src.resolve() == dst.resolve():
+            p.error('keep the survey cameras separate')
+        dst.write_text(json.dumps([packed(s) for s in json.loads(src.read_text())], indent=1))
+    elif a.step == 'sheet':
         sheet(pathlib.Path(a.args[0]).expanduser())
     elif a.step == 'score':
         print(json.dumps(score(pathlib.Path(a.args[0]).expanduser(), np.array([int(v) for v in a.args[1].split(',')])), indent=1))
