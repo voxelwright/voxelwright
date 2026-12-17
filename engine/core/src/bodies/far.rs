@@ -84,10 +84,10 @@ impl Bodies {
             }
         }
         if let Some(k) = existing {
-            // An ordinary wave can join a gather until it has decided
-            // which blocks are loose. Leave unrelated tower work alone. One
-            // decided already starts over: what it decided is from before.
-            if wave && self.far[k].solved.is_none() && (self.far[k].found.is_none() || next.impacts.is_empty()) {
+            // An ordinary wave can join a box not yet gathered. One that has
+            // found which blocks stand, or decided, starts over: what it found
+            // is from before the wave's floor fell (#1924).
+            if wave && self.far[k].solved.is_none() && self.far[k].found.is_none() {
                 self.far[k].impacts = next.impacts;
                 return;
             }
@@ -482,9 +482,6 @@ impl Bodies {
         }
         // `found.part` is now fully reconciled against `self.ground` at the current `edit_gen`, so
         // `release_far_waves_with_kind` needs zero per-cell `ground.solid`/`ground.kind` probes (#544).
-        super::stats::tally(|t| t.far_releases += 1);
-        let [rx, ry, rz] = found.part.size;
-        super::stats::tally(|t| t.far_cells = t.far_cells.max(super::stats::count(rx * ry * rz)));
         let (pieces, dust, waves) = support::release_far_waves_with_kind(
             &mut found.part,
             &found.blocks,
@@ -523,17 +520,43 @@ impl Bodies {
         dust.shrink_to_fit();
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms; {} bodies of {} cells", t0.elapsed().as_secs_f32() * 1e3, pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>()) }
-        self.far[k].solved = Some(Solved { pieces, dust, waves, low, size, edits_gen_at: self.ground.edit_gen });
+        let mut reach = ([i32::MAX; 3], [i32::MIN; 3]);
+        for r in pieces.iter().flat_map(|p| p.runs.iter()).chain(dust.iter()) {
+            reach.0 = [reach.0[0].min(r.x0), reach.0[1].min(r.y), reach.0[2].min(r.z)];
+            reach.1 = [reach.1[0].max(r.x1), reach.1[1].max(r.y + 1), reach.1[2].max(r.z + 1)];
+        }
+        self.far[k].solved = Some(Solved { pieces, dust, waves, low, size, reach, edits_gen_at: self.ground.edit_gen });
         self.prune_ground_mutations();
         // Deciding what a tower comes down as and making it come down are each a slow step's work (#1924). Nothing
-        // is pending for a display pass: it makes no bodies.
-        if display_only { self.let_go_far(k) } else { 0 }
+        // is pending for a display pass: it makes no bodies. Nor for one decided again after its first went stale.
+        if display_only || self.far[k].at_once { self.let_go_far(k) } else { 0 }
     }
 
     /// What a wide box was found to let go leaves the world and is bodies, all in this call, as the world now stands.
     fn let_go_far(&mut self, k: usize) -> usize {
         let display_only = self.far[k].display_only;
         let solved = self.far[k].solved.take().unwrap();
+        // Something filled or grew back next to what it found loose since, or the edits since are no longer all
+        // known: what stands may have changed, which no recheck of the loose cells can tell. Ask the box again, and
+        // that time decide and let go in one call, so it cannot be put off for ever.
+        let (lo, hi) = (solved.reach.0.map(|c| c - 1), solved.reach.1.map(|c| c + 1));
+        let refilled = solved.edits_gen_at < self.ground.dropped_mutation_gen
+            || self.ground.recent_mutations.iter().any(|&(g, fill, a, b)| {
+                fill && g > solved.edits_gen_at && (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i])
+            });
+        if refilled {
+            let f = &mut self.far[k];
+            let mut again = Far::new(f.low, 0.0, display_only);
+            again.impacts = std::mem::take(&mut f.impacts);
+            again.inherited = std::mem::take(&mut f.inherited);
+            again.from_y = f.from_y;
+            again.at_once = true;
+            *f = again;
+            self.prune_ground_mutations();
+            return 0;
+        }
+        super::stats::tally(|t| t.far_releases += 1);
+        super::stats::tally(|t| t.far_cells = t.far_cells.max(super::stats::count(solved.size.iter().product())));
         self.finish_far(k);
         let (pieces, dust) = self.recheck_loose(solved.pieces, solved.dust, solved.edits_gen_at, solved.low, solved.size);
         let made = if display_only {

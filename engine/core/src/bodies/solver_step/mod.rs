@@ -285,7 +285,8 @@ impl Bodies {
             // A crowded frame already has a full contact pass. Spread the
             // wider structural checks over replies even during catch-up. So does one whose support jobs built
             // sectors of the Bay already: a sector is what a slow step is slow at.
-            if !far_held && (slice == 0 || (self.list.len() <= 100 && cold_bay_used == 0)) {
+            // A call that decides or lets a box go gathers no next one, so the support jobs wait two calls at most.
+            if !far_held && (slice == 0 || (!far_due && self.list.len() <= 100 && cold_bay_used == 0)) {
                 self.far_slice(if self.list.len() > 100 { 1 } else { 2 }, far_due && slice == 0);
             }
             // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.

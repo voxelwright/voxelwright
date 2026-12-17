@@ -838,7 +838,7 @@ impl Bodies {
         let rev_fills = self.ground.fills.saturating_sub(fills_before_rev) as usize;
         #[cfg(test)]
         let t_take = std::time::Instant::now();
-        let let_go = pieces.iter().map(|p| p.cells).sum();
+        let let_go = pieces.iter().map(|p| p.cells).sum::<usize>() + dust.iter().map(|r| (r.x1 - r.x0) as usize).sum::<usize>();
         if !pieces.is_empty() || !dust.is_empty() {
             if display_only {
                 self.recover_display_cuts(&pieces, &dust);
@@ -942,7 +942,7 @@ impl Bodies {
                 && low[1] < jh[1] && jl[1] < hi[1]
                 && low[2] < jh[2] && jl[2] < hi[2]
         });
-        let at_once = vol <= AT_ONCE_CELLS || (vol <= CRUSH_CELLS && self.support_jobs.len() + 2 > self.support_job_limit().min(4));
+        let at_once = vol <= AT_ONCE_CELLS || (vol <= CRUSH_CELLS && self.support_jobs.len() + 2 >= self.support_job_limit().min(5));
         if at_once && !overlaps_queued {
             return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }

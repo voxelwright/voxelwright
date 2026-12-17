@@ -2076,6 +2076,8 @@ struct Far {
     solved: Option<Solved>,
     /// How many calls in a row it was held back for a support job letting a building's worth go (#1924).
     held: u8,
+    /// Decided and let go in the same call: one whose decision went stale before it could let go (#1924).
+    at_once: bool,
 }
 
 impl Far {
@@ -2096,6 +2098,7 @@ impl Far {
             found: None,
             solved: None,
             held: 0,
+            at_once: false,
         }
     }
 }
@@ -2108,6 +2111,8 @@ struct Solved {
     waves: Vec<[i32; 3]>,
     low: [i32; 3],
     size: [usize; 3],
+    /// The box round every cell it found loose.
+    reach: ([i32; 3], [i32; 3]),
     edits_gen_at: u64,
 }
 
