@@ -145,6 +145,35 @@ lifts the middle error of the 30 from .058 to .067. Trim is left alone, where th
 
 Not met: trim stays at .077 and hues at 68 of 135 (target .06 and 100). Even with the true cast of each front the measured colours keep 79, so the light is not what is missing: most of the loss is shapes whose pixels are grey where the label is saturated (W08, W02, W03, W01 carry 62 of the 68 lost, measured before the masks). One paint a kind fitted on other fronts always chose the cheapest price on the grid and still cost accuracy (a front's paints do differ), so it was taken out again. The mask misses what is large and low in the picture: a delivery truck on E02 and E03 is painted onto the wall in red, and chroma 1.3 makes it worse. `CHROMA` was chosen on all 30 walls, not on other fronts; the two values compared are 1.3 and 1.6, and 1.3 was kept for its error. Marigold's albedo exists for E01 and W03 only; on E01's wall it was 7.0 CIE76 off against 14.5 for a white balance and 36.6 for the photograph, but E01 is grey, so it cannot tell removing a cast from desaturating (see the experiment's private hand-off notes).
 
+**Colour of the light** (`learn/measured.py`, December 17, 2026). Matching all three channels to the net made the
+largest piece of pale trim on a green front pink. Its chroma was .005–.011 in ten photographs, .033 after matching
+and .043 after the chroma lift. On 21 fronts the error in that gain, applied to a middle grey, ran against the
+front's mean labelled colour (correlations −.68 and −.85 on the two OKLab colour axes). Sharing a camera gain
+across fronts kept only 60 of 135 hues. The same photograph can see one wall in sun and another in shade.
+
+`balance` gives each measured shape one vote. In each view with at least 20 readable shapes it takes the 95th
+percentile of each channel as a white point, allowing different shapes to supply the three channels. It aligns
+these estimates using the median offset between the view and the shared solution. The median over views supplies
+the colour correction. The net still gives the exposure and supplies all three gains if no view qualifies.
+A shape seen in at least three such views keeps the mean of its near-neutral readings when they are a majority
+(chroma divided by lightness at most .02). This protects it from both merging and the chroma lift. A front with
+no pale paint can still give a poor white point.
+
+Same 30 walls, masks and shapes as above, with each front held out of its net's training. The new gain uses no
+labels. Each known non-glass paint shape of at least four cells counts once. A hue is kept within 30 degrees with
+chroma over .04 where the label exceeds .08. A false tint crosses .02 chroma from a label at or below .02.
+Error is the mean distance in the OKLab a,b plane over all scored shapes.
+
+| Gain | Hues kept of 135 | False tints of 1,128 | Of 451 neutral trim shapes | Error |
+| --- | ---: | ---: | ---: | ---: |
+| Net (previous street build) | 65 | 699 | 317 | .0333 |
+| Halfway to other fronts (earlier experiment) | 68 | 653 | 282 | .0295 |
+| Bright end of each view and neutral votes | 77 | 455 | 145 | .0287 |
+
+The largest rise in mean error on any front was .004 against the previous street build and .018 against the
+earlier experiment. The pale trim fell to .005 chroma. The largest single error is still .239, a small turquoise
+trim shape painted pink.
+
 **What the next round must reach**, set before it was trained: on fronts it did not train on, `mean found` .68 over the 11 walls, corners 2.0, holes 5 m²; on unseen synthetic fronts `relief within a cell` .6; and in the game, beside the photographs, an agent that built none of it prefers it to the hand-written reader on most fronts. Two new labelled fronts are kept apart and scored once at the end of the round. These scores only choose between readers. What counts as progress is the street in the game.
 
 **Is flattening the limit?** Not settled. The gap between made-up and real walls shows a problem, not that this design is enough: a sheet holds one depth a cell, so a canopy, a hanging sign or the side of an entry cannot be in it. A multi-view route runs beside it (owner, December 16, 2026) on E01, W03, W05, W08 and E12. `$VW_RECON/reserved.json` lists the photographs neither may read and the cameras both are judged from. Only those under `deciding` are scored: `learn/leaks.py` reads the labels, their notes and their scripts, and three of the first fourteen cameras had been looked at while a label was made. The lower shop of E01 is `unknown` in its label, so what is missing there says nothing about the form. An agent that builds neither froze a list of 80 things that make these five buildings themselves, then scored the hand-written reader's block in the game: 41% of the points. Whole shape and bays 100%, windows 50%, displays 41%, doors 33%, material and colour 25%, cornices 15%, entries 8%, and nothing for fire escapes, signs, awnings and ornament. **The street counts as visibly better at 65%, with no kind left at zero**, set before either route had a result. The careful labels of E01, W03 and W08 put into the game through the same cells are the control: what they cannot show, no better reader of sheets can.
@@ -408,9 +437,12 @@ evidence environment with CPU torch, transformers and the cached UperNet weights
 Three workers fit shapes while the main process measures paint, with up to three CPU threads for segmentation.
 Masks are reused only for the same sheet pixels in the same order.
 
-The views of each front share one exposure solve. The net's own answer sets the overall gain. Where no view has a
-single clear pixel, a flat guessed wall takes the commonest visible wall paint. Without any visible wall it uses the
-commonest visible solid colour, or neutral grey when there is none. The `guessed` flags follow the cells into the solid.
+The views of each front share one exposure solve. The net sets the exposure and the bright shapes set the colour of
+the light (see `measured.balance` above). Before saving, `street.check_neutrals` rejects paint over .02 chroma where
+most views saw a neutral. It checks the surviving measured shapes, skipping guesses and cells replaced by a different
+kind behind a fire escape. Where no view has a single clear pixel, a flat guessed wall takes the commonest visible
+wall paint. Without any visible wall it uses the commonest visible solid colour, or neutral grey when there is none.
+The `guessed` flags follow the cells into the solid.
 No hand readings or labels supply paint or geometry.
 
 **Fire escapes** (`learn/metal.py`, December 17, 2026). A sheet holds one depth a cell, so a light iron balcony came out as a
