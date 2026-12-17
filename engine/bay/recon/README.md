@@ -642,14 +642,16 @@ It starts a session (a T4, else an L4), installs the Chromium that Playwright 1.
 
 **Measured December 17, 2026** on an L4 (T4s were refused, so none was tried), 15 cameras on Valencia, against the pictures this PC drew from the same build. A picture took about 22 s with its browser. The files for 14 of the cameras came to 517 MB packed. Finding them out took seven rounds and 20 minutes; a first picture whose files were known took under 3 minutes on a machine that was already set up. The fifteenth camera still missed two files.
 
-**Not repeatable yet, and not because of Colab.** `photograph.mjs` takes its picture before the light has settled, so a shot comes out in one of several states:
+**Not repeatable yet.** The geometry is the same every time, the light is not. Whether this PC repeats itself was not tested, so this is not shown to be Colab's fault or `photograph.mjs`'s:
 
-- Seven of the 14 were within a mean of 1.6 of 255 of the PC's picture (clouds move with the clock). Seven were 3 to 26 off, worst on walls in shade, with the same geometry.
-- The same camera in five fresh browsers gave four pictures within .06 of each other and one 13.5 away, with bounced light the others lack. A shaded front was 26 off in one browser and .86 in another.
+- Seven of the 14 were within a mean of 1.6 of 255 of the PC's picture (clouds move with the clock). Seven were 3 to 26 off, worst on walls in shade.
+- One shaded front (W03) was 26 off in one fresh browser and .86 in another. A sunlit one (E12) gave three pictures within .03 of each other in fresh browsers and a fourth 13.5 away, with bounced light the others lack; another draw may have been running beside that one.
 - A second camera in the same browser gave dark combed streaks over every wall, 49 off. Put one shot in a file.
-- Left open for 5 s, a page moved away from the PC's picture: a street drawn in sun went into shade. So the PC's pictures are early ones too, not a reference for light.
+- The same shot taken twelve times over 5.5 s in one page moved away from the PC's picture: a street in sun went into shade. Either the first picture is too early, or taking another one upsets the page.
 
-The wait looks at `march.sun.spoiled` but not at `march.sun.undrawn`, which `engine/page/flight.ts` also waits for, and at nothing that says the bounced light has arrived. Until it does, use pictures from either machine for shape and not for light or colour.
+`photograph.mjs` waits for `march.sun.spoiled` but not for `march.sun.undrawn`, which `engine/page/flight.ts` also waits for, and for nothing that says the bounced light has arrived. That is the first thing to try. Until shots repeat, use these pictures for shape and not for light or colour.
+
+Not run yet: `colab_draw.py` from start to stop in one go. Its drawing half ran on a session opened by hand, which also had `vulkan-tools`, `mesa-vulkan-drivers` and `xvfb` installed.
 
 ### The ground floor
 
