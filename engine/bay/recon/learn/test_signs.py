@@ -128,6 +128,9 @@ def test_letters_on_glass():
     blue = img.copy()
     blue[..., :2] //= 20
     assert signs.letters(blue) is not None                    # a blue is as much a letter as a white
+    part = img.copy()
+    part[30:90, 8:38] = (20, 20, 110)                          # a dim patch of colour the cut would lose
+    assert signs.letters(part) is None
     assert signs.letters(255 - img) is None                     # dark letters need a board
 
 

@@ -320,6 +320,8 @@ def letters(img):
     rest, fine = cv2.dilate(keep.astype(np.uint8), np.ones((7, 7))) == 0, np.abs(print_of(img))
     if rest.sum() < .2 * rest.size or fine[rest].mean() > .22 * fine[keep].mean():
         return None
+    if ((img.max(-1).astype(int) - img.min(-1))[rest] > 60).mean() > .01:
+        return None             # something coloured would be left out: half a sign is not the sign
     return cv2.GaussianBlur(np.clip((off / top - .25) / .4, 0, 1) * cv2.dilate(keep.astype(np.uint8), np.ones((3, 3))), (0, 0), .6)
 
 
