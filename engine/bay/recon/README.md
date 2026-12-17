@@ -20,6 +20,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `check_cameras.py` | Triangulates reserved features again from each set of poses and measures the errors in pixels and centimetres. |
 | `photograph.mjs` | Takes the game's picture from a real photograph's camera, with optional cells laid first. |
 | `beside.py` | Puts the game beside a photograph from that photograph's own camera, and measures how well the edges agree. |
+| `colab_draw.py` | Takes those pictures on a Colab GPU instead of this PC's, with one command. `colab_draw.mjs` is its half on that machine. |
 | `check_photograph.mjs` | Proves that picture lines up: single cells must land within 1.5 px, and a one-cell camera shift must fail. |
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air, an edge moved away from where the photographs put it. Add a rule here for each fault someone finds by eye. |
 | `block.py` | Turns every front of an area into a whole building with nothing typed in: finds its lot, reads its roof and storeys, and merges what the photographs said. |
@@ -710,6 +711,32 @@ node engine/bay/recon/check_photograph.mjs
 `check_photograph.mjs` proves the projection end-to-end by placing single bright cells across depths and corners for four cameras (different headings, pitches, focal lengths, native and resampled), checking every marker within `1.5 px` of `world.View.project` (measured `0.20–0.44 px`), verifying `--depth`/`.cells.bin` hits, and confirming a 1-cell (`0.1 m`) camera shift fails the bar.
 
 `photograph.mjs` reports cleared cells that the city fills again (a shop's interior, for example) as `intruders`. A wrong solid cell still fails.
+
+### Drawing on Colab
+
+`colab_draw.py` takes the same pictures on a Colab GPU, so this PC's stays free:
+
+```sh
+python colab_draw.py DIST SHOTS OUT --against PICTURES     # SHOTS: a folder of photograph.mjs shot files
+```
+
+It starts a session (a T4, else an L4), installs the Chromium that Playwright 1.65.0 brings, sends part of the build, opens a browser for each shot file, fetches the pictures and stops the session, also after an error. `--against` prints how far each picture is from one of the same name. Files go through the Colab command line only. That command hangs now and then, so each call has a limit and is repeated.
+
+- **The GPU.** Colab's machine has NVIDIA's graphics driver but no file that tells Vulkan so. The script writes one, naming `libEGL_nvidia.so.0`; the usual `libGLX_nvidia.so.0` needs an X server. Chromium also needs `--disable-vulkan-surface`, or it falls back to a software adapter. A fresh browser answers its first `requestAdapter` with null and later ones with the card, so a blank page asks first. The adapter is read again from the device that drew each picture (`adapter` in the JSON), and a software one is an error.
+- **The files.** A build is 13 GB. The machine gets the list of all its paths and the files every page needs. What a page asks for in vain is sent, and that shot is drawn again: a picture is never kept if anything was missing. What was asked is remembered by 200 m square in `~/.cache/vw-1867-staging/colab-draw/needs.json`, so the next run there starts complete.
+
+**Measured December 17, 2026** on an L4 (T4s were refused, so none was tried), 15 cameras on Valencia, against the pictures this PC drew from the same build. A picture took about 22 s with its browser. The files for 14 of the cameras came to 517 MB packed. Finding them out took seven rounds and 20 minutes; a first picture whose files were known took under 3 minutes on a machine that was already set up. The fifteenth camera still missed two files.
+
+**Not repeatable yet.** The geometry is the same every time, the light is not. Whether this PC repeats itself was not tested, so this is not shown to be Colab's fault or `photograph.mjs`'s:
+
+- Seven of the 14 were within a mean of 1.6 of 255 of the PC's picture (clouds move with the clock). Seven were 3 to 26 off, worst on walls in shade.
+- One shaded front (W03) was 26 off in one fresh browser and .86 in another. A sunlit one (E12) gave three pictures within .03 of each other in fresh browsers and a fourth 13.5 away, with bounced light the others lack; another draw may have been running beside that one.
+- A second camera in the same browser gave dark combed streaks over every wall, 49 off. Put one shot in a file.
+- The same shot taken twelve times over 5.5 s in one page moved away from the PC's picture: a street in sun went into shade. Either the first picture is too early, or taking another one upsets the page.
+
+`photograph.mjs` waits for `march.sun.spoiled` but not for `march.sun.undrawn`, which `engine/page/flight.ts` also waits for, and for nothing that says the bounced light has arrived. That is the first thing to try. Until shots repeat, use these pictures for shape and not for light or colour.
+
+Not run yet: `colab_draw.py` from start to stop in one go. Its drawing half ran on a session opened by hand, which also had `vulkan-tools`, `mesa-vulkan-drivers` and `xvfb` installed.
 
 ### The ground floor
 
