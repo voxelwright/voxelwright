@@ -77,7 +77,11 @@ export function createFrameTicks(frameClock: ReturnType<typeof createFrameClock>
       this.simDt = Math.min(0.1, Math.max(0, now - Math.max(lastSim, frameClock.last)) / 1000)
       lastSim = now
       this.reset = false
-      if (blocked) return false
+      if (blocked) {
+        // The rest flag changes on this tick. Carry the wake to the next clock sample.
+        if (wasResting && !nowResting) frameClock.resumed = true
+        return false
+      }
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
       this.drawDt = dt
       this.gap = gap
@@ -632,10 +636,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       rainTime += dt * worldRate
       const smokeRef = getSmoke()
       smokeRef?.setRate(worldRate)
-      const v = view(), to = fitOrDrain ? fitOrDrain(inBurst !== true) : fit()
-      if (!to) {
+      const v = view()
+      const to = !draw ? null : fitOrDrain ? fitOrDrain(inBurst !== true) : fit()
+      if (draw && !to) {
         // Orientation re-fit on phone destroyed old targets and is draining the GPU queue for ~1 frame before allocating (#1733).
-        if (draw) drawnFrames = Math.max(0, drawnFrames - 1)
+        drawnFrames = Math.max(0, drawnFrames - 1)
         taaPrevValid = false
         timeline.end('paused', performance.now())
         return false
@@ -669,10 +674,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
             neighborhood?.frame(v)
           }
           // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
-          streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
+          streetMeshCars = to && streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
           // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
           const husk = huskStreet()
-          if (husk) {
+          if (to && husk) {
             if (off.has('husk')) {
               husk.clear?.()
             } else {
@@ -691,7 +696,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         lap('street')
         lap('fallOn')
       }
-      if (!draw) {
+      if (!to) {
         timeline.end('simulation', performance.now())
         return false
       }

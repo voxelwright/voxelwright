@@ -2516,9 +2516,16 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
     tick()
     assert.deepEqual(gaps, [16, 16, 48])
     assert.equal(sim, 0.080, 'the simulation does not replay skipped refreshes')
+    const samples = clock.sampleCount
+    now += 32
+    assert.equal(ticks.advance(now, false, true, f.blocked()), false, 'wake while the queue is full')
     jobs.shift().resolve()
     jobs.shift().resolve()
     await Promise.resolve()
+    now += 16
+    assert.equal(ticks.advance(now, false, false, f.blocked()), true)
+    assert.equal(ticks.reset, true, 'the next draw still sees the rest exit')
+    assert.equal(clock.sampleCount, samples, 'exclude the idle gap from active cadence')
     f.noteSubmitted()
     f.noteSubmitted()
     now += 3000
