@@ -24,6 +24,8 @@ const ENGINE_DIR = resolve(HERE, '../..')
 const DEFAULT_DIST = process.env.ENGINE_SF_DIST || join(homedir(), '.cache', 'vw-1867', 'dist-base')
 /** The waits this had before December 17, 2026, which take the picture behind the loading cover: for colab_draw.py --old-waits only. */
 const OLD_WAITS = process.env.RECON_OLD_WAITS === '1'
+/** For pictures to look at, never to score: one that still moves after two tries is kept, with `settled.agree.moving` in its sidecar. */
+const KEEP_MOVING = process.env.RECON_KEEP_MOVING === '1'
 const MAX_NATIVE_W = 3840
 const MAX_NATIVE_H = 2160
 const MAX_NATIVE_PIXELS = 4_200_000
@@ -411,6 +413,7 @@ async function average(page, timeout, label, limit = { mean: 0.5, over: 0.0005 }
     }, { source: apart.toString(), looks: LOOKS, draws: LOOK_DRAWS })
     if (diff.mean <= limit.mean && diff.over <= limit.over) return { ...diff, tries }
     console.warn(`photograph: ${label} still moves: halves ${diff.mean.toFixed(3)} of 255 and ${(diff.over * 100).toFixed(3)}% over 16 apart, ${diff.draws} draws`)
+    if (KEEP_MOVING && tries > 1) return { ...diff, tries, moving: true }
     if (Date.now() > until) {
       const now = await page.evaluate(unfinished, CALM_DRAWS)
       throw new Error(`${label}: the picture keeps moving, its two halves differ by ${diff.mean.toFixed(3)} of 255 and ${(diff.over * 100).toFixed(3)}% of pixels by over 16; state=${JSON.stringify(now)}`)

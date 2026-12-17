@@ -84,6 +84,18 @@ class Repeat(unittest.TestCase):
         self.assertEqual(bad(still + 1), [('x-a', 'x-c'), ('x-b', 'x-c')])
 
 
+class Moving(unittest.TestCase):
+    def test_a_kept_moving_picture_is_named(self):
+        with tempfile.TemporaryDirectory() as t:
+            at = Path(t, 'x.json')
+            self.assertFalse(draw.moves(at))
+            for agree, said in (({'mean': .1}, False), ({'mean': .2, 'moving': True}, True)):
+                at.write_text(json.dumps({'settled': {'agree': agree}}))
+                self.assertEqual(draw.moves(at), said)
+            at.write_text(json.dumps({'settled': None}))
+            self.assertFalse(draw.moves(at))
+
+
 class Rounds(unittest.TestCase):
     def test_settle(self):
         good = {'ok': True, 'missing': [], 'error': None}

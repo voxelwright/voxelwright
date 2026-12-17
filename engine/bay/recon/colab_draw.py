@@ -309,8 +309,16 @@ true"""
     gone = [p for p in want if not (Path(out) / f'{p}.png').exists()]
     if gone:
         raise RuntimeError(f'no picture came back for {gone}')
+    moving = [p for p in want if moves(Path(out) / f'{p}.json')]
+    if moving:
+        clock(f'STILL MOVING, not to be scored: {", ".join(moving)}')
     clock(f"{len(want)} pictures in {out}, {machine.sent / 1e6:.0f} MB sent, {sum(runs[n]['seconds'] for n in names) / len(want):.1f} s a picture, its browser and page included")
     return adapter, runs, want
+
+
+def moves(sidecar):
+    """Whether a picture was kept although it never settled (`--keep-moving`)."""
+    return bool(((json.loads(sidecar.read_text()).get('settled') or {}).get('agree') or {}).get('moving')) if sidecar.exists() else False
 
 
 # ---- how far two pictures of one shot are apart ----
@@ -375,10 +383,13 @@ def main():
     p.add_argument('--name', default='vw1867-draw', help="the session's name, not one another lane uses")
     p.add_argument('--against', help='a folder of pictures of the same names to compare with')
     p.add_argument('--repeat', action='store_true', help='draw each shot four times and fail when two differ')
+    p.add_argument('--keep-moving', action='store_true', help='to look at, not to score: keep a picture that never quite settles, marked in its sidecar')
     p.add_argument('--old-waits', action='store_true', help='the waits photograph.mjs had before, to see --repeat fail')
     a = p.parse_args()
     if not (Path(a.dist) / 'sf/index.html').exists():
         sys.exit(f'{a.dist} is not a build: no sf/index.html')
+    if a.repeat and a.keep_moving:
+        sys.exit('--repeat is the check on settling: it cannot keep pictures that move')
     # A plain kill must stop the session too.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('stopped'))
     work = Path(tempfile.mkdtemp(prefix='colab-draw-', dir=Path.home() / '.cache'))
@@ -389,7 +400,7 @@ def main():
             (work / 'repeat').mkdir()
             names4, a.shots = repeats(a.shots, work / 'repeat'), work / 'repeat'
         print(f"got {machine.start(a.gpu.split(','))} after {time.time() - began:.0f} s", flush=True)
-        _, _, names = draw(machine, a.dist, a.shots, a.out, a.hour, env='RECON_OLD_WAITS=1' if a.old_waits else '')
+        _, _, names = draw(machine, a.dist, a.shots, a.out, a.hour, env=' '.join(['RECON_OLD_WAITS=1'] * a.old_waits + ['RECON_KEEP_MOVING=1'] * a.keep_moving))
     finally:
         if machine.mine:
             machine.stop()
