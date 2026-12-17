@@ -28,9 +28,9 @@ async function used(db, n) {
   db.sql.prepare('UPDATE feedback_budget SET reports = ? WHERE day = ?').run(n, today())
 }
 
-function post(env, { ip = '203.0.113.7', trace = new Blob(['{}'], { type: 'application/json' }), shot = null } = {}) {
+function post(env, { report = {}, ip = '203.0.113.7', trace = new Blob(['{}'], { type: 'application/json' }), shot = null } = {}) {
   const form = new FormData()
-  form.append('meta', JSON.stringify({ feedback: { category: 'bug', message: 'the car sank into the road', pin: [0.5, 0.5] } }))
+  form.append('meta', JSON.stringify({ ...report, feedback: { category: 'bug', message: 'the car sank into the road', pin: [0.5, 0.5] } }))
   form.append('trace', trace, 'trace.json')
   if (shot) form.append('screenshot', shot, 'shot.jpg')
   const waits = []
@@ -250,4 +250,23 @@ test('feedback-blob.mjs writes a kept screenshot and trace to files', async () =
   const fs = await import('node:fs')
   assert.equal(fs.statSync(files.find((f) => f.endsWith('.jpg'))).size, 300)
   fs.rmSync(dir, { recursive: true })
+})
+
+test('multipart feedback keeps the loader boundary and GPU completion intervals in D1 (#1878)', async () => {
+  const { env } = world()
+  const report = {
+    meta: { loaderDismissedAtMs: 4550.5, inFlightAtDismiss: 1, completedAfterDismiss: 1,
+      completedAfterDismissLabels: ['clouds'], latePipelineCompiles: [], latePipelineCompileCount: 0 },
+    summary: { gpuIntervalMs: 31.25, inFlightAtDismiss: 1 },
+    anomalies: [true, false].map(behindLoader => ({ kind: 'frame_stall', behindLoader, detail: { gpuIntervalMs: 41.5 } })),
+  }
+  assert.equal((await post(env, { report })).status, 202)
+  const { client, summary, anomalies } = JSON.parse(env.FEEDBACK_DB.sql.prepare('SELECT context_json FROM feedback_reports').get().context_json)
+  assert.equal(client.loaderDismissedAtMs, 4550.5)
+  assert.equal(client.inFlightAtDismiss, 1)
+  assert.equal(client.completedAfterDismiss, 1)
+  assert.deepEqual(client.completedAfterDismissLabels, ['clouds'])
+  assert.equal(client.latePipelineCompileCount, 0)
+  assert.deepEqual(summary, report.summary)
+  assert.deepEqual(anomalies, report.anomalies)
 })

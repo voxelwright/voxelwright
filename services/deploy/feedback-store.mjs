@@ -468,7 +468,7 @@ const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 const SUMMARY_NUM_KEYS = [
   'durationS', 'frames', 'fpsP50', 'fpsP95', 'worstGapMs', 'stalls',
   'distanceM', 'blasts', 'crashes', 'nearMisses', 'vehiclesDriven',
-  'anomalyCount', 'criticalCount', 'highCount',
+  'anomalyCount', 'criticalCount', 'highCount', 'gpuIntervalMs', 'inFlightAtDismiss',
 ]
 
 function finiteNum(v) {
@@ -524,6 +524,7 @@ function compactAnomaly(raw, { includeDetail = true, allowNested = true } = {}) 
   const out = {}
   const id = sanitizeUntrustedText(raw.id ?? '', 32)
   if (id) out.id = id
+  if (typeof raw.behindLoader === 'boolean') out.behindLoader = raw.behindLoader
   const t = finiteNum(raw.t)
   if (t !== undefined) out.t = t
   const at = sanitizeUntrustedText(raw.at ?? '', 32)
@@ -551,7 +552,9 @@ function compactAnomaly(raw, { includeDetail = true, allowNested = true } = {}) 
       if (BLOCKED_KEYS.has(k) || count >= 16) continue
       const ck = cleanKey(k, 32)
       if (!ck || BLOCKED_KEYS.has(ck)) continue
-      const cleanVal = sanitizeDetailValue(v, allowNested)
+      const cleanVal = ck === 'gpuIntervalMs' ? finiteNum(v)
+        : ck === 'behindLoader' ? (typeof v === 'boolean' ? v : undefined)
+          : sanitizeDetailValue(v, allowNested)
       if (cleanVal !== undefined) {
         detail[ck] = cleanVal
         count++
@@ -654,7 +657,7 @@ function compactClient(rawMeta) {
     if (gp.mode === 'full' || gp.mode === 'clock' || gp.mode === 'none') gpuPassMs.mode = gp.mode
     for (const key of [
       'totalGpuMs', 'marchMs', 'marchSpan', 'spanMs', 'stampedPasses',
-      'queueWaitMs', 'gpuInFlight',
+      'queueWaitMs', 'gpuInFlight', 'gpuIntervalMs',
       'marchVis', 'marchShade', 'gtao', 'froxelFog', 'volClouds',
       'water', 'heroMesh', 'glow', 'taa', 'groundTrails', 'windField',
       'brickSurface', 'optics', 'overlays',
@@ -668,6 +671,18 @@ function compactClient(rawMeta) {
       if (n !== undefined && n >= 0) gpuPassMs[key] = n
     }
     if (Object.keys(gpuPassMs).length) out.gpuPassMs = gpuPassMs
+  }
+  const dismissed = finiteNum(rawMeta.loaderDismissedAtMs)
+  if (rawMeta.loaderDismissedAtMs === null) out.loaderDismissedAtMs = null
+  else if (dismissed !== undefined) out.loaderDismissedAtMs = dismissed
+  for (const key of ['inFlightAtDismiss', 'completedAfterDismiss', 'latePipelineCompileCount']) {
+    const n = rawMeta[key]
+    if (Number.isSafeInteger(n) && n >= 0) out[key] = n
+  }
+  if (Array.isArray(rawMeta.completedAfterDismissLabels)) {
+    const labels = rawMeta.completedAfterDismissLabels.slice(0, 16)
+      .filter(label => typeof label === 'string').map(label => sanitizeUntrustedText(label, 64)).filter(Boolean)
+    if (labels.length) out.completedAfterDismissLabels = labels
   }
   if (Array.isArray(rawMeta.latePipelineCompiles) && rawMeta.latePipelineCompiles.length) {
     const items = []

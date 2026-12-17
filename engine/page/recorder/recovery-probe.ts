@@ -74,7 +74,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       return { ...a, detail: next }
     }
     const next: Record<string, unknown> = {}
-    for (const k of ['message', 'reason', 'which', 'cause', 'previousSessionId', 'lost', 'hidden', 'subtype', 'deviceLost']) {
+    for (const k of ['gapMs', 'gpuIntervalMs', 'message', 'reason', 'which', 'cause', 'previousSessionId', 'lost', 'hidden', 'subtype', 'deviceLost']) {
       if (d[k] !== undefined) {
         const v = d[k]
         next[k] = typeof v === 'string' ? v.slice(0, 160) : v
@@ -85,6 +85,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       t: a.t,
       at: a.at,
       kind: a.kind,
+      behindLoader: a.behindLoader,
       severity: a.severity,
       summary: a.summary.slice(0, 160),
       ...(a.where ? { where: a.where } : {}),
@@ -117,7 +118,9 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       capturedAt: trace.capturedAt,
       reason: trace.reason,
       ...(trace.tags ? { tags: trace.tags } : {}),
-      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings, gpu: trace.meta.gpu, governor: trace.meta.governor, targetFps: trace.meta.targetFps, resolution: trace.meta.resolution },
+      meta: { url: trace.meta.url, build: trace.meta.build, release: trace.meta.release, bay: trace.meta.bay, localRealm: trace.meta.localRealm, viewport: trace.meta.viewport, dpr: trace.meta.dpr, env: {}, settings: trace.meta.settings, gpu: trace.meta.gpu, governor: trace.meta.governor, targetFps: trace.meta.targetFps, resolution: trace.meta.resolution,
+        loaderDismissedAtMs: trace.meta.loaderDismissedAtMs, inFlightAtDismiss: trace.meta.inFlightAtDismiss,
+        completedAfterDismiss: trace.meta.completedAfterDismiss, completedAfterDismissLabels: trace.meta.completedAfterDismissLabels },
       summary: trace.summary,
       keyframes: [],
       events: trace.events.slice(-5),
@@ -342,6 +345,7 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
     ]
     return {
       v: 1,
+      behindLoader: deps.pipelineRegistry?.().loaderDismissedAtMs === null,
       sessionId,
       release: opts.getReleaseSha(),
       startedAt: startedEpochMs,
@@ -666,6 +670,7 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
           t: 0,
           at: new Date().toISOString(),
           kind: 'unclean_exit',
+          behindLoader: crumb.behindLoader === true,
           // Background tab evictions by iOS jetsam are expected OS behavior, not foreground crashes (#1733).
           severity: backgroundKill ? 'low' : 'critical',
           summary,
