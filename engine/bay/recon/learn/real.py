@@ -46,7 +46,8 @@ def carry(label, old, new):
     """A label whose shapes lie along an outline with corners `old`, moved to one with corners `new`."""
     if len(old) != len(new):
         raise ValueError('the outline has another number of corners: read the wall again')
-    to = lambda a: float(np.interp(a, old, new))
+    # A shape read past the wall's end keeps its size there: pressed onto the end it would be empty.
+    to = lambda a: float(np.interp(a, old, new) + a - np.clip(a, old[0], old[-1]))
     moved = json.loads(json.dumps(label))
     for s in moved['shapes']:
         if 'box' in s:

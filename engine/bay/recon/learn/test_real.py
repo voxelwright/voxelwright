@@ -18,6 +18,11 @@ SPEC = {'origin': [100., 200.], 'along': [1, 0], 'masses': [{'y': [10., 13.], 'f
 
 
 class Real(unittest.TestCase):
+    def test_carry_past_the_end(self):
+        label = {'shapes': [{'kind': 'trim', 'box': [4.2, 0, 5, 1]}, {'kind': 'wall', 'box': [-.1, 0, 4.1, 1]}]}
+        got = real.carry(label, [0, 2, 4], [0, 3, 4])
+        np.testing.assert_allclose([s['box'] for s in got['shapes']], [s['box'] for s in label['shapes']])
+
     def test_carry(self):
         label = {'shapes': [{'box': [1., 0, 2., 1]}, {'poly': [[0., 0], [4., 0], [3., 1]]}]}
         got = real.carry(label, [0, 2, 4], [0, 3, 4])
