@@ -145,7 +145,10 @@ function restingRows(rows) {
     // frames at the most: a long one mostly lost is time lost.)
     // (With nothing left at its end, there was nothing more to simulate: 8 ms of a 50 ms tick, in a live run.)
     if (r.bodies !== 0 && r.steppedS !== 0 && r.askedS - r.steppedS > 1 / 30 + 1e-3) ends = false
-    resting[i] = ends
+    // Nothing loose before this tick or after it: the time it advanced is the world's own, fire and water, and is judged.
+    // (Frames between its answers ask nothing and must not break the window.)
+    const worldOnly = r.bodies === 0 && rows[i - 1]?.bodies === 0 && (r.steppedS > 0 || r.askedS === 0)
+    resting[i] = ends && !worldOnly
     if (r.bodies !== 0 && r.steppedS !== 0) ends = false
   }
   return resting

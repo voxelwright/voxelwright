@@ -387,7 +387,7 @@ test('a clean drive alone is not the slice: each part asked for has to have happ
 
 /** The page's recorder on foot beside one rigid body: a tick a frame, each answered before the next goes out.
  *  `answer(i, dt)` is what the core says of the tick asked at frame i. */
-function onFoot(fps, answer, seconds = 4) {
+function onFoot(fps, answer, { seconds = 4, bodies = 1 } = {}) {
   motionStart({ on: true, frames: 2000 })
   motionReset()
   const dt = 1 / fps
@@ -395,7 +395,10 @@ function onFoot(fps, answer, seconds = 4) {
     const now = 5000 + i * dt * 1000
     if (i) { const a = answer(i - 1, dt); paceProbe.noteMoverStep(a.steps, 1, a.steppedSeconds, a.simDt) }
     motionSim(now, dt, false, false, i > 0, i + 1)
-    motionFrame({ now, simDt: dt, drawDt: dt, worldRate: 1, paused: false, bodies: 1, eye: [0, 0, 0], yaw: 0, pitch: 0, tanHalf: 0.7, keys: 0, taaReset: false, cutBits: 0, indoors: false, car: null, struck: null })
+    const frame = (at) => motionFrame({ now: at, simDt: dt, drawDt: dt, worldRate: 1, paused: false, bodies, eye: [0, 0, 0], yaw: 0, pitch: 0, tanHalf: 0.7, keys: 0, taaReset: false, cutBits: 0, indoors: false, car: null, struck: null })
+    frame(now)
+    // A frame drawn while the tick is still out.
+    frame(now + dt * 500)
   }
   const dump = motionDump()
   motionReset()
@@ -440,6 +443,14 @@ test('a sleeping world held at the world cap still reads as slow motion', () => 
   const { check, rate } = onFoot(5, () => ({ steps: 0, simDt: 0, steppedSeconds: 0.1 }))
   assert.equal(check.status, 'fail', JSON.stringify(check))
   assert.ok(Math.abs(rate - 0.5) < 0.01, String(rate))
+})
+
+test('fire or water with nothing loose is judged: on time passes, held at the world cap fails', () => {
+  const onTime = onFoot(30, asleep, { bodies: 0 }).check
+  assert.equal(onTime.status, 'pass', JSON.stringify(onTime))
+  assert.ok(onTime.windows > 0)
+  const held = onFoot(5, () => ({ steps: 0, simDt: 0, steppedSeconds: 0.1 }), { bodies: 0 }).check
+  assert.equal(held.status, 'fail', JSON.stringify(held))
 })
 
 // Known gap (#1924): the tick in which the last awake body falls asleep answers with only the steps run until then,
