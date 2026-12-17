@@ -694,8 +694,8 @@ export interface Billows {
   hasWork(eye: readonly [number, number, number]): boolean
   /** Render close-range 3D flame tongues (opaque, first) and depth-tested see-through billows into `(to.color, to.depth)`, or the billows into the picture `small` makes ready once the tongues are down (#1878). Returns true if reactive mask was written. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sun?: readonly number[], day?: number, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal, reactiveView?: GPUTextureView | null, reactiveClear?: boolean, small?: (() => SmallPicture) | null): boolean
-  /** How many times over the billows of the last `draw()` covered the picture (#1878). */
-  readonly layers: number
+  /** Places this frame's billows as `view` sees them and says how many times over they cover the picture (#1878). The `draw()` of the same frame uses them. */
+  cover(view: View, aspect: number): number
   /** Clear all active blasts and flame sites. */
   clear(): void
   readonly stats: BillowsStats
@@ -703,16 +703,14 @@ export interface Billows {
   warm?(): Promise<void>
 }
 
-/** How many times over `n` packed billows cover a picture; `ahead[order[k]]` is how far in front of the eye the k-th is. One round the eye covers it all. */
-function billowLayers(inst: Float32Array, n: number, ahead: Float32Array, order: Int32Array, tanHalf: number, aspect: number): number {
-  let sum = 0
-  for (let k = 0; k < n; k++) {
-    const o = k * 16, rad = inst[o + 11] * inst[o + 4], d = ahead[order[k]]
-    if (d <= -rad) continue
-    const r = rad / Math.max(d, 1)
-    sum += Math.min(1, Math.PI * r * r / (4 * tanHalf * tanHalf * aspect))
-  }
-  return sum
+/** How much of the picture a ball `r` across its half covers, 0 to 1: the box round it as the eye sees it, cut to the view. `x`, `y`, `z` are from the eye. */
+export function viewShare(view: View, aspect: number, x: number, y: number, z: number, r: number): number {
+  const { right, up, forward, tanHalf } = view, wide = tanHalf * aspect
+  const d = x * forward[0] + y * forward[1] + z * forward[2]
+  if (d <= NEAR) return 0
+  const size = r / d, cx = (x * right[0] + y * right[1] + z * right[2]) / d, cy = (x * up[0] + y * up[1] + z * up[2]) / d
+  const w = Math.min(wide, cx + size) - Math.max(-wide, cx - size), h = Math.min(tanHalf, cy + size) - Math.max(-tanHalf, cy - size)
+  return w > 0 && h > 0 ? w * h / (4 * wide * tanHalf) : 0
 }
 
 function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Float32Array<ArrayBuffer> } {
@@ -919,7 +917,6 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   const billowCpu = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
   const billowScratch = new Float32Array(new ArrayBuffer(MAX_BILLOW_INSTANCES * BILLOW_INST_FLOATS * 4))
   const sortDistSq = new Float32Array(MAX_BILLOW_INSTANCES)
-  const ahead = new Float32Array(MAX_BILLOW_INSTANCES)
   const sortOrder = new Int32Array(MAX_BILLOW_INSTANCES)
   const tongueCpu = new Float32Array(new ArrayBuffer(MAX_TONGUES * TONGUE_INST_FLOATS * 4))
 
@@ -932,7 +929,8 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   let lastBillowInstances = 0
   let lastTongueInstances = 0
   let lastActiveBlasts = 0
-  let layers = 0
+  /** `cover()` placed this frame's billows and `draw()` has not used them yet. */
+  let placed = false
 
   const pruneFlames = () => {
     flameSites.prune(clock)
@@ -947,9 +945,148 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
     return n
   }
 
+  /** Packs every billow of the frame, furthest first, into `billowCpu`; returns how many times over they cover the picture. */
+  const place = (view: View, aspect: number): number => {
+    const anchorX = Math.floor(view.eye[0] / 64) * 64
+    const anchorY = Math.floor(view.eye[1] / 64) * 64
+    const anchorZ = Math.floor(view.eye[2] / 64) * 64
+
+    let layers = 0
+    // 1. Pack stateless explosion billow instances from active blasts at current `clock`.
+    let bCount = 0
+    let liveBlasts = 0
+    let minBlastAge = Infinity
+    for (let bi = 0; bi < blasts.length; bi++) {
+      const ev = blasts[bi]
+      const age = clock - ev.born
+      if (age < 0 || age > MAX_BLAST_AGE) continue
+      liveBlasts++
+      if (age < minBlastAge) minBlastAge = age
+      // Expanding fireball width R and buoyant climb height H (in cells), capped to keep columns grounded in wide scenes.
+      const R = Math.min(46, ev.radius * (0.45 + 1.05 * (1 - Math.exp(-age * 2.2)) + 0.10 * age))
+      const H = Math.min(48, ev.radius * (0.25 + 1.05 * (1 - Math.exp(-age * 0.72)) + 0.14 * age))
+      const cx = ev.x - anchorX
+      const cy = ev.y - anchorY
+      const cz = ev.z - anchorZ
+      for (let i = 0; i < PER_BLAST && bCount < MAX_BILLOW_INSTANCES; i++) {
+        const o = bCount * BILLOW_INST_FLOATS
+        const i4 = i * 4
+        const iax = ev.iA[i4], iay = ev.iA[i4 + 1], iaz = ev.iA[i4 + 2], kind = ev.iA[i4 + 3]
+        const delay = ev.iB[i4 + 1], hFrac = ev.iB[i4 + 3]
+        // Wholly dissolved (evalFs `gone` = 1): nothing of it would show, and every pixel of it would be worked out.
+        if (age + (ev.iB[i4 + 2] - 0.5) * 1.6 >= (kind < 0.5 ? 9.4 : kind < 1.5 ? 7.4 : 3.6)) continue
+        const forth = Math.max(0, Math.min(1, (age - delay) / 0.4))
+        const sForth = forth * forth * (3 - 2 * forth)
+        let wx = ev.x, wy = ev.y, wz = ev.z
+        if (kind < 0.5) {
+          wx += iax * R * 0.66 * sForth; wy += H + iay * 0.6 * R * 0.66 * sForth; wz += iaz * R * 0.66 * sForth
+        } else if (kind < 1.5) {
+          wx += iax * R * 0.16; wy += H * 0.55 * hFrac * sForth; wz += iaz * R * 0.16
+        } else {
+          const horiz = R * (0.5 + 0.62 * hFrac) * sForth + age * 16.0
+          wx += iax * horiz; wy += 7.0 + R * 0.06 + hFrac * 10.0 + age * 5.0; wz += iaz * horiz
+        }
+        const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
+        sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+        layers += sortDistSq[bCount] < (R * ev.iB[i4]) ** 2 ? 1 : viewShare(view, aspect, dx, dy, dz, R * ev.iB[i4])
+        sortOrder[bCount] = bCount
+        billowScratch[o] = iax
+        billowScratch[o + 1] = iay
+        billowScratch[o + 2] = iaz
+        billowScratch[o + 3] = kind
+        billowScratch[o + 4] = ev.iB[i4]
+        billowScratch[o + 5] = delay
+        billowScratch[o + 6] = ev.iB[i4 + 2]
+        billowScratch[o + 7] = hFrac
+        billowScratch[o + 8] = cx
+        billowScratch[o + 9] = cy
+        billowScratch[o + 10] = cz
+        billowScratch[o + 11] = R
+        billowScratch[o + 12] = H
+        billowScratch[o + 13] = age
+        billowScratch[o + 14] = 0
+        billowScratch[o + 15] = 0
+        bCount++
+      }
+    }
+    // 1b. Pack continuous looping buoyant smoke billows above deduplicated horizontal fire columns.
+    flameSites.collectClose(view.eye, closeSites)
+    if (minBlastAge >= 2.2 && closeSites.length > 0 && bCount < MAX_BILLOW_INSTANCES) {
+      // Keep only the lowest flame site per 1.4 m (14-cell) horizontal XZ column so burning walls never stack a vertical fire tower.
+      const colMap = new Map<string, typeof closeSites[number]>()
+      for (const s of closeSites) {
+        const ck = `${Math.floor(s.x / 14)},${Math.floor(s.z / 14)}`
+        const cur = colMap.get(ck)
+        if (!cur || s.y < cur.y) colMap.set(ck, s)
+      }
+      const cols = [...colMap.values()]
+      const stride = Math.max(1, Math.floor(cols.length / 12))
+      for (let si = 0; si < cols.length && bCount < MAX_BILLOW_INSTANCES; si += stride) {
+        const s = cols[si]
+        const baseY = s.y + 4.0
+        const cx = s.x - anchorX
+        const cy = baseY - anchorY
+        const cz = s.z - anchorZ
+        for (let bi = 0; bi < 4 && bCount < MAX_BILLOW_INSTANCES; bi++) {
+          const h1 = frac(Math.sin(s.seed * 19.3 + bi * 127.1) * 43758.5453)
+          const h2 = frac(Math.sin(s.seed * 47.7 + bi * 269.5) * 43758.5453)
+          const h3 = frac(Math.sin(s.seed * 83.1 + bi * 419.2) * 43758.5453)
+          const h4 = frac(Math.sin(s.seed * 11.9 + bi * 91.7) * 43758.5453)
+          const cycle = 4.0 + 1.4 * h1
+          const phase = ((clock / cycle + h2) % 1 + 1) % 1
+          const age = 2.8 + phase * 4.2
+          const R = (9.5 + 2.8 * s.heat) * (0.75 + 0.35 * phase)
+          const H = 4.5 + 11.5 * phase
+          const kind = 0.0
+          const ang = h3 * Math.PI * 2
+          const iax = Math.cos(ang) * 0.85
+          const iay = (h4 - 0.2) * 0.7
+          const iaz = Math.sin(ang) * 0.85
+          const radFrac = 0.26 + 0.12 * h3
+          const hFrac = h4
+          const forth = 1.0
+          const wx = s.x + iax * R * 0.66 * forth
+          const wy = baseY + H + iay * 0.6 * R * 0.66 * forth
+          const wz = s.z + iaz * R * 0.66 * forth
+          const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
+          sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
+          layers += sortDistSq[bCount] < (R * radFrac) ** 2 ? 1 : viewShare(view, aspect, dx, dy, dz, R * radFrac)
+          sortOrder[bCount] = bCount
+          const o = bCount * BILLOW_INST_FLOATS
+          billowScratch[o] = iax
+          billowScratch[o + 1] = iay
+          billowScratch[o + 2] = iaz
+          billowScratch[o + 3] = kind
+          billowScratch[o + 4] = radFrac
+          billowScratch[o + 5] = 0
+          billowScratch[o + 6] = h1
+          billowScratch[o + 7] = hFrac
+          billowScratch[o + 8] = cx
+          billowScratch[o + 9] = cy
+          billowScratch[o + 10] = cz
+          billowScratch[o + 11] = R
+          billowScratch[o + 12] = H
+          billowScratch[o + 13] = age
+          billowScratch[o + 14] = 0
+          billowScratch[o + 15] = 0
+          bCount++
+        }
+      }
+    }
+    if (bCount > 1) {
+      sortOrder.subarray(0, bCount).sort((a, b) => sortDistSq[b] - sortDistSq[a])
+    }
+    for (let k = 0; k < bCount; k++) {
+      const src = sortOrder[k] * BILLOW_INST_FLOATS
+      billowCpu.set(billowScratch.subarray(src, src + BILLOW_INST_FLOATS), k * BILLOW_INST_FLOATS)
+    }
+    lastActiveBlasts = liveBlasts
+    lastBillowInstances = bCount
+    return layers
+  }
+
   return {
     get clock() { return clock },
-    get layers() { return layers },
     get stats(): BillowsStats {
       const active = activeBlastCount()
       return {
@@ -1003,147 +1140,23 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       lastBillowInstances = 0
       lastTongueInstances = 0
       lastActiveBlasts = 0
+      placed = false
       prevClock = clock
+    },
+    cover(view, aspect) {
+      placed = true
+      return place(view, aspect)
     },
     warm,
     draw(encoder, to, view, sun = [0.52, 0.62, 0.59], day = 1, velocityView = null, temporal, reactiveView = null, reactiveClear = false, small = null) {
-      layers = 0
-      if (!billowPipe || !billowPipeSmall || !billowPipeVel || !billowPipeVelReact || !tonguePipe || !tonguePipeVel || !tonguePipeVelReact) { void warm(); return false }
+      if (!billowPipe || !billowPipeSmall || !billowPipeVel || !billowPipeVelReact || !tonguePipe || !tonguePipeVel || !tonguePipeVelReact) { placed = false; void warm(); return false }
       const anchorX = Math.floor(view.eye[0] / 64) * 64
       const anchorY = Math.floor(view.eye[1] / 64) * 64
       const anchorZ = Math.floor(view.eye[2] / 64) * 64
 
-      // 1. Pack stateless explosion billow instances from active blasts at current `clock`.
-      let bCount = 0
-      let liveBlasts = 0
-      let minBlastAge = Infinity
-      for (let bi = 0; bi < blasts.length; bi++) {
-        const ev = blasts[bi]
-        const age = clock - ev.born
-        if (age < 0 || age > MAX_BLAST_AGE) continue
-        liveBlasts++
-        if (age < minBlastAge) minBlastAge = age
-        // Expanding fireball width R and buoyant climb height H (in cells), capped to keep columns grounded in wide scenes.
-        const R = Math.min(46, ev.radius * (0.45 + 1.05 * (1 - Math.exp(-age * 2.2)) + 0.10 * age))
-        const H = Math.min(48, ev.radius * (0.25 + 1.05 * (1 - Math.exp(-age * 0.72)) + 0.14 * age))
-        const cx = ev.x - anchorX
-        const cy = ev.y - anchorY
-        const cz = ev.z - anchorZ
-        for (let i = 0; i < PER_BLAST && bCount < MAX_BILLOW_INSTANCES; i++) {
-          const o = bCount * BILLOW_INST_FLOATS
-          const i4 = i * 4
-          const iax = ev.iA[i4], iay = ev.iA[i4 + 1], iaz = ev.iA[i4 + 2], kind = ev.iA[i4 + 3]
-          const delay = ev.iB[i4 + 1], hFrac = ev.iB[i4 + 3]
-          // Wholly dissolved (evalFs `gone` = 1): nothing of it would show, and every pixel of it would be worked out.
-          if (age + (ev.iB[i4 + 2] - 0.5) * 1.6 >= (kind < 0.5 ? 9.4 : kind < 1.5 ? 7.4 : 3.6)) continue
-          const forth = Math.max(0, Math.min(1, (age - delay) / 0.4))
-          const sForth = forth * forth * (3 - 2 * forth)
-          let wx = ev.x, wy = ev.y, wz = ev.z
-          if (kind < 0.5) {
-            wx += iax * R * 0.66 * sForth; wy += H + iay * 0.6 * R * 0.66 * sForth; wz += iaz * R * 0.66 * sForth
-          } else if (kind < 1.5) {
-            wx += iax * R * 0.16; wy += H * 0.55 * hFrac * sForth; wz += iaz * R * 0.16
-          } else {
-            const horiz = R * (0.5 + 0.62 * hFrac) * sForth + age * 16.0
-            wx += iax * horiz; wy += 7.0 + R * 0.06 + hFrac * 10.0 + age * 5.0; wz += iaz * horiz
-          }
-          const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
-          sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
-          ahead[bCount] = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
-          sortOrder[bCount] = bCount
-          billowScratch[o] = iax
-          billowScratch[o + 1] = iay
-          billowScratch[o + 2] = iaz
-          billowScratch[o + 3] = kind
-          billowScratch[o + 4] = ev.iB[i4]
-          billowScratch[o + 5] = delay
-          billowScratch[o + 6] = ev.iB[i4 + 2]
-          billowScratch[o + 7] = hFrac
-          billowScratch[o + 8] = cx
-          billowScratch[o + 9] = cy
-          billowScratch[o + 10] = cz
-          billowScratch[o + 11] = R
-          billowScratch[o + 12] = H
-          billowScratch[o + 13] = age
-          billowScratch[o + 14] = 0
-          billowScratch[o + 15] = 0
-          bCount++
-        }
-      }
-      // 1b. Pack continuous looping buoyant smoke billows above deduplicated horizontal fire columns.
-      flameSites.collectClose(view.eye, closeSites)
-      if (minBlastAge >= 2.2 && closeSites.length > 0 && bCount < MAX_BILLOW_INSTANCES) {
-        // Keep only the lowest flame site per 1.4 m (14-cell) horizontal XZ column so burning walls never stack a vertical fire tower.
-        const colMap = new Map<string, typeof closeSites[number]>()
-        for (const s of closeSites) {
-          const ck = `${Math.floor(s.x / 14)},${Math.floor(s.z / 14)}`
-          const cur = colMap.get(ck)
-          if (!cur || s.y < cur.y) colMap.set(ck, s)
-        }
-        const cols = [...colMap.values()]
-        const stride = Math.max(1, Math.floor(cols.length / 12))
-        for (let si = 0; si < cols.length && bCount < MAX_BILLOW_INSTANCES; si += stride) {
-          const s = cols[si]
-          const baseY = s.y + 4.0
-          const cx = s.x - anchorX
-          const cy = baseY - anchorY
-          const cz = s.z - anchorZ
-          for (let bi = 0; bi < 4 && bCount < MAX_BILLOW_INSTANCES; bi++) {
-            const h1 = frac(Math.sin(s.seed * 19.3 + bi * 127.1) * 43758.5453)
-            const h2 = frac(Math.sin(s.seed * 47.7 + bi * 269.5) * 43758.5453)
-            const h3 = frac(Math.sin(s.seed * 83.1 + bi * 419.2) * 43758.5453)
-            const h4 = frac(Math.sin(s.seed * 11.9 + bi * 91.7) * 43758.5453)
-            const cycle = 4.0 + 1.4 * h1
-            const phase = ((clock / cycle + h2) % 1 + 1) % 1
-            const age = 2.8 + phase * 4.2
-            const R = (9.5 + 2.8 * s.heat) * (0.75 + 0.35 * phase)
-            const H = 4.5 + 11.5 * phase
-            const kind = 0.0
-            const ang = h3 * Math.PI * 2
-            const iax = Math.cos(ang) * 0.85
-            const iay = (h4 - 0.2) * 0.7
-            const iaz = Math.sin(ang) * 0.85
-            const radFrac = 0.26 + 0.12 * h3
-            const hFrac = h4
-            const forth = 1.0
-            const wx = s.x + iax * R * 0.66 * forth
-            const wy = baseY + H + iay * 0.6 * R * 0.66 * forth
-            const wz = s.z + iaz * R * 0.66 * forth
-            const dx = wx - view.eye[0], dy = wy - view.eye[1], dz = wz - view.eye[2]
-            sortDistSq[bCount] = dx * dx + dy * dy + dz * dz
-            ahead[bCount] = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
-            sortOrder[bCount] = bCount
-            const o = bCount * BILLOW_INST_FLOATS
-            billowScratch[o] = iax
-            billowScratch[o + 1] = iay
-            billowScratch[o + 2] = iaz
-            billowScratch[o + 3] = kind
-            billowScratch[o + 4] = radFrac
-            billowScratch[o + 5] = 0
-            billowScratch[o + 6] = h1
-            billowScratch[o + 7] = hFrac
-            billowScratch[o + 8] = cx
-            billowScratch[o + 9] = cy
-            billowScratch[o + 10] = cz
-            billowScratch[o + 11] = R
-            billowScratch[o + 12] = H
-            billowScratch[o + 13] = age
-            billowScratch[o + 14] = 0
-            billowScratch[o + 15] = 0
-            bCount++
-          }
-        }
-      }
-      if (bCount > 1) {
-        sortOrder.subarray(0, bCount).sort((a, b) => sortDistSq[b] - sortDistSq[a])
-      }
-      for (let k = 0; k < bCount; k++) {
-        const src = sortOrder[k] * BILLOW_INST_FLOATS
-        billowCpu.set(billowScratch.subarray(src, src + BILLOW_INST_FLOATS), k * BILLOW_INST_FLOATS)
-      }
-      lastActiveBlasts = liveBlasts
-      lastBillowInstances = bCount
-      layers = billowLayers(billowCpu, bCount, ahead, sortOrder, view.tanHalf, to.size[0] / to.size[1])
+      if (!placed) place(view, to.size[0] / to.size[1])
+      placed = false
+      const bCount = lastBillowInstances
 
       // 2. Pack close-range 3D ember/flame tongue instances (< 240 cells = 24 m from eye), deduplicated per 18-cell column.
       let tCount = 0

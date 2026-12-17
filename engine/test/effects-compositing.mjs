@@ -8,6 +8,8 @@
 //   5. Crumbs bounce off the depth of the picture when the picture uses only part of the depth texture (dynamic
 //      resolution): a wall at the middle of the picture stops sparks thrown at it.
 //   6. Sparks are linear HDR bright enough to bloom (over 2.35, the day threshold), not clamped to 1.
+//   7. Smoke drawn small (#1878), in a picture a quarter does not divide: as thick at the right and bottom edges as
+//      beside them, and not over posts in front of it that are thinner than one of its pixels.
 //
 //   node engine/test/effects-compositing.mjs            (frames: COMPOSITING_FRAMES=before|after writes
 //                                                         engine/test/out/compositing/<scene>-<tag>.png)
@@ -31,6 +33,7 @@ try {
     const { createBillows } = await import('/page/billows.ts')
     const { crumbs } = await import('/page/crumbs.ts')
     const { tracks } = await import('/page/tracks.ts')
+    const { puffs } = await import('/page/puffs.ts')
     const gpu = await openGpu()
     const { device } = gpu
     const FORMAT = 'rgba16float'
@@ -363,10 +366,36 @@ const FAR_Z = ${FAR.toFixed(1)};
       return { peak }
     })()
 
-    return { billowNoise, tongueNoise, order, settled, skid, bounce, spark, frames }
+    // ── 7. Smoke drawn small ──
+    const thick = await (async () => {
+      const size = [741, 417], w = size[0], h = size[1], to = target(size, [924, 520])
+      const view = look([0, 30, 0], [0, 30, -100])
+      const p = await puffs(device, FORMAT)
+      p.billowsEnabled = false
+      for (const x of [-70, 0, 70]) p.dust([x, 30, -150], 100, 60, [0.2, 0.2, 0.2])
+      for (let i = 0; i < 30; i++) p.step(1 / 30)
+      const wall = [[[-900, -900, -400], [900, -900, -400], [900, 900, -400], [-900, 900, -400]], [1, 1, 1]]
+      const posts = Array.from({ length: 11 }, (_, i) => { const x = (i - 5) * 1.71; return [[[x, -40, -20], [x + 0.11, -40, -20], [x + 0.11, 100, -20], [x, 100, -20]], [0, 1, 0]] })
+      const shot = async (smoke) => {
+        const enc = device.createCommandEncoder()
+        backdrop(enc, to, view, [wall, ...posts])
+        if (smoke) p.draw(enc, to, view)
+        device.queue.submit([enc.finish()])
+        return readColor(to)
+      }
+      const clear = await shot(false), px = await shot(true)
+      if (wantFrames) frames['smoke-small'] = await png(px, size)
+      let edge = 0, inner = 0, foot = 0, above = 0, post = 0, kept = 0
+      for (let y = 0; y < h; y++) { edge += lum(px, y * w + w - 1) / h; inner += lum(px, y * w + w - 4) / h }
+      for (let x = 0; x < w; x++) { foot += lum(px, (h - 1) * w + x) / w; above += lum(px, (h - 4) * w + x) / w }
+      for (let i = 0; i < w * h; i++) if (clear[i * 4 + 1] > 0.9 && clear[i * 4] < 0.1) { post++; if (px[i * 4 + 1] > 0.6) kept++ }
+      return { ...p.cover, edge, inner, foot, above, post, kept }
+    })()
+
+    return { billowNoise, tongueNoise, order, settled, skid, bounce, spark, thick, frames }
   }, !!tag)
 
-  const { billowNoise: bn, tongueNoise: tn, order, settled, skid, bounce, spark } = r
+  const { billowNoise: bn, tongueNoise: tn, order, settled, skid, bounce, spark, thick } = r
   check(bn.covered > 2000 && bn.across <= 2 * bn.along + 0.002,
     `billow noise holds across the anchor line (mean |Δlum| across x=192 ${bn.across.toFixed(4)}, beside it ${bn.along.toFixed(4)}, over ${bn.covered} px)`)
   check(tn.covered > 300 && tn.across <= 2 * tn.along + 0.002,
@@ -381,6 +410,10 @@ const FAR_Z = ${FAR.toFixed(1)};
     `sparks bounce off the depth of the active picture (${bounce.through} of ${bounce.live} went through the wall, ${bounce.back} came back)`)
   check(spark.peak > 2.35 && spark.peak < 12,
     `sparks are HDR enough to bloom (peak ${spark.peak.toFixed(2)}, day threshold 2.35)`)
+  check(thick.step === 4 && thick.inner < 0.6 && Math.abs(thick.edge - thick.inner) < 0.03 && Math.abs(thick.foot - thick.above) < 0.03,
+    `smoke ${thick.layers.toFixed(0)} deep, drawn at 1/${thick.step}, is as thick at the edge of the picture as beside it (right ${thick.edge.toFixed(3)} against ${thick.inner.toFixed(3)}, bottom ${thick.foot.toFixed(3)} against ${thick.above.toFixed(3)}; 1 is none)`)
+  check(thick.post > 1000 && thick.kept / thick.post > 0.9,
+    `and does not cover posts 2 px wide in front of it (${thick.kept} of ${thick.post} px still theirs)`)
 
   if (tag) {
     mkdirSync(outDir, { recursive: true })

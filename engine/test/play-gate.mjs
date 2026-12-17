@@ -51,7 +51,7 @@ import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
-import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, sayHuskLoad, sayVerdict } from './play-verdict.mjs'
+import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, provesNothing, sayHuskLoad, sayVerdict } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { bootFailure, censusScript, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
 
@@ -659,8 +659,8 @@ async function main() {
   // not account for was not the page's script (the browser, the GPU, or frames the page chose not to draw).
   // And what the GPU drew then, pass by pass: the passes that took 2 ms or more, the longest first.
   const sayPasses = (p) => p ? Object.entries(p).filter(([k, v]) => typeof v === 'number' && v >= 2 && !/^(totalGpuMs|marchMs|spanMs|marchSpan|stampedPasses|queueWaitMs|gpuInFlight)$/.test(k)).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${r1(v)}`).join(', ') : ''
-  const dearest = got.samples.reduce((worst, x) => ((x.passes?.totalGpuMs ?? 0) > (worst?.passes?.totalGpuMs ?? 0) ? x : worst), null)
-  if (dearest?.passes) console.log(`  the GPU's dearest second: ${r1(dearest.passes.totalGpuMs)} ms a frame, ${r1((dearest.at - got.openedPageMs) / 1000)} s into the window: ${sayPasses(dearest.passes)}`)
+  const dearest = got.samples.reduce((worst, x) => (x.passes && x.gpuMs > (worst?.gpuMs ?? 0) ? x : worst), null)
+  if (dearest?.passes) console.log(`  the GPU's dearest second: ${r1(dearest.gpuMs)} ms a frame, ending ${r1((dearest.at - got.openedPageMs) / 1000)} s into the window; its passes as it ended (${r1(dearest.passes.totalGpuMs)} ms in all): ${sayPasses(dearest.passes)}`)
   for (const st of got.stalls) console.log(`  a ${r1(st.gapMs)} ms stall ${st.atS} s into the window, its GPU passes ${sayPasses(st.passes) || 'not timed'}, its laps ${Object.entries(st.laps ?? {}).filter(([, v]) => v >= 1).map(([k, v]) => `${k} ${r1(v)}`).join(', ') || 'all under 1 ms'}${st.memory ? `; in it the machine had ${sayPressure(st.memory)}` : ''}`)
   for (const st of got.recorderStalls) {
     console.log(`  recorder: ${st.gapMs} ms gap, ${st.outsideFrameMs ?? 'n/a'} ms outside frame, ${st.culprit ?? 'unknown'}, queue wait ${st.queueWaitMs ?? 'n/a'} ms, depth ${st.gpuInFlight ?? 'n/a'}`)
@@ -776,7 +776,7 @@ async function main() {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { profile: profileName, prefs, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed
@@ -788,11 +788,9 @@ async function main() {
   // whole extra frame time to become one; half of that leaves a margin of two. (A quarter voided honest runs on a busy
   // GPU-bound page, where the driver's 1.4 s road refresh took 5 to 7 ms.)
   const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
-  if (shotsDir) {
-    console.error(`\nVOID: pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.`)
-    code = 2
-  } else if (contended.length) {
-    console.error(`\nVOID: other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`)
+  const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended })
+  if (proves) {
+    console.error(`\nVOID: ${proves}`)
     code = 2
   } else if (chase && chase.driverWorstMs > DRIVER_TICK_MS) {
     console.error(`\nVOID: the check's own driver held the page's thread for ${chase.driverWorstMs} ms in one tick (over ${DRIVER_TICK_MS} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`)

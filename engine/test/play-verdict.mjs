@@ -15,6 +15,14 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+/** Why a run's timings say nothing of the game as it is played, whatever they read: null when they do. */
+export function provesNothing({ shots = false, heldOut = [], contended = [] } = {}) {
+  if (shots) return 'pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.'
+  if (heldOut.length) return `parts of the game were left out (--off ${heldOut.join(',')}): what is smooth without them is not the game. Run it again without --off for a verdict.`
+  if (contended.length) return `other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`
+  return null
+}
+
 /**
  * Builds the SF launch URL for play-gate. Always sets `intro=0` so chase, standing, and destruction runs
  * enter gameplay directly rather than hanging in Act 0 intro, unless the caller explicitly sets `intro=` in `query`.
@@ -382,6 +390,7 @@ if (isMain) {
   check(rules(desktop({ playCompilesStarted: 0, latePipelineCompiles: 1 })) === 'pipeline-compile',
     'a contradictory zero request count cannot hide a late compile')
   check(judgePlay(smooth).ok, 'a smooth minute at 60 fps passes')
+  check(provesNothing() === null && /left out \(--off puffs\)/.test(provesNothing({ heldOut: ['puffs'] }) ?? '') && /pid 7/.test(provesNothing({ contended: ['pid 7'] }) ?? ''), 'a run with parts held out, or another check beside it, is void and not a pass')
   check(judgePlay({ summary: { durationS: 60, frames: 1795, fpsP50: 30, fpsP95: 29, worstGapMs: 52, stalls: 0 }, targetFps: 30 }).ok, 'a locked 30 that holds passes against its own target')
   check(!judgePlay({ summary: { durationS: 60, frames: 1795, fpsP50: 30, fpsP95: 29, worstGapMs: 52, stalls: 0 }, targetFps: 60 }).ok, 'the same 30 fps fails a session that aimed at 60')
 

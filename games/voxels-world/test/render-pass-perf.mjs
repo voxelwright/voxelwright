@@ -48,13 +48,13 @@ function createMockDevice() {
       renderPasses,
       computePasses,
       beginRenderPass(desc) {
-        const rec = { label: desc?.label ?? '', colors: desc?.colorAttachments ?? [], depth: desc?.depthStencilAttachment ?? null, pipelines: [], draws: 0 }
+        const rec = { label: desc?.label ?? '', colors: desc?.colorAttachments ?? [], depth: desc?.depthStencilAttachment ?? null, pipelines: [], groups: [], viewport: null, draws: 0 }
         renderPasses.push(rec)
         return {
-          setViewport() {},
+          setViewport(x, y, w, h) { rec.viewport = [w, h] },
           setScissorRect() {},
           setPipeline(p) { rec.pipelines.push(p) },
-          setBindGroup() {},
+          setBindGroup(i, g) { rec.groups[i] = g },
           setVertexBuffer() {},
           setIndexBuffer() {},
           draw() { rec.draws++ },
@@ -384,29 +384,59 @@ console.log('\n4b. what a blast\'s smoke fills (#1878)')
   const smoke = await puffs(dev, 'rg11b10ufloat')
   const size = [740, 416], to = { color: dev.makeView('hdr'), depth: dev.makeView('depth'), size, allocSize: [924, 520], format: 'rg11b10ufloat' }
   const pitch = -0.6, view = { eye: [0, 17, 0], forward: [0, Math.sin(pitch), -Math.cos(pitch)], right: [1, 0, 0], up: [0, Math.cos(pitch), Math.sin(pitch)], tanHalf: 0.7 }
-  const flames = Array.from({ length: 6 }, (_, i) => [(i % 3 - 1) * 8, -4, -25 + (i / 3 | 0) * 8])
-  smoke.blast([0, 0, -25], 12)
-  let most = 0, deepest = 0, turns = 0, was = 1, passes = 0, unspread = 0
+  const flames = Array.from({ length: 12 }, (_, i) => [(i % 4 - 1.5) * 8, -4, -20 + (i / 4 | 0) * 8])
+  smoke.blast([0, 0, -12], 12)
+  let most = 0, deepest = 0, turns = 0, was = 1, passes = 0, wrong = null
   const steps = new Set()
+  /** What the passes of a frame really filled: the puffs' deepness times the share of the picture their viewport is. */
+  const frameOf = () => {
+    const enc = dev.makeEncoder(), shown = smoke.prepare(enc, to, view), { layers, step } = smoke.cover
+    const made = enc.renderPasses.length, pass = enc.beginRenderPass({ label: 'post-puffs' })
+    pass.setViewport(0, 0, size[0], size[1], 0, 1)
+    smoke.record(pass)
+    const labels = (p) => p.pipelines.map((x) => x.label)
+    const soft = enc.renderPasses.filter((p) => labels(p).some((l) => /^(puffs|puffs-react|puffs-half|billows-.*)$/.test(l)))
+    const share = Math.max(0, ...soft.map((p) => p.viewport[0] * p.viewport[1] / (size[0] * size[1])))
+    const last = enc.renderPasses.at(-1)
+    if (shown && step > 1) {
+      const shrunk = enc.renderPasses.findIndex((p) => labels(p).includes('puffs-shrink')), into = enc.renderPasses[shrunk]
+      const spreads = labels(last).join() === 'puffs-spread' && last.draws === 1 && last.groups[1]?.entries[0]?.resource === into?.colors[0]?.view && last.groups[1]?.entries[1]?.resource === into?.depth?.view
+      const order = soft.every((p) => enc.renderPasses.indexOf(p) > shrunk && p.colors[0]?.view === into?.colors[0].view)
+      if (shrunk < 0 || !spreads || !order || !soft.length) wrong ??= `1/${step}: ${enc.renderPasses.map((p) => labels(p).join('+') || p.label).join(' > ')}`
+    }
+    return { layers, step, share, made }
+  }
   for (let frame = 0; frame < 45 * 30; frame++) {
     if (frame < 12 * 30) for (const at of flames) smoke.flame(at, 1 / 30)
     smoke.step(1 / 30)
-    const enc = dev.makeEncoder(), shown = smoke.prepare(enc, to, view), { layers, step } = smoke.cover
+    const { layers, step, share, made } = frameOf()
     if (step !== was) { turns++; was = step }
     steps.add(step)
     deepest = Math.max(deepest, layers)
-    most = Math.max(most, layers / step ** 2)
-    passes = Math.max(passes, enc.renderPasses.length)
-    const pass = enc.beginRenderPass({ label: 'post-puffs' })
-    smoke.record(pass)
-    if (shown && step > 1 && enc.renderPasses.at(-1).draws !== 1) unspread++
+    most = Math.max(most, layers * share)
+    passes = Math.max(passes, made)
   }
-  Math.random = realRandom
   // (A whole picture of it is about 1.3 ms on Intel UHD 770 at this size, so six are a quarter of a 33 ms frame.)
   check(deepest > 12 && most <= 6, `smoke ${deepest.toFixed(0)} deep fills at most ${most.toFixed(1)} pictures a frame (6 allowed)`)
   check(steps.has(4) && turns <= 8, `its size steps ${turns} times in 45 s (sizes 1/${[...steps].join(', 1/')}), not to and fro`)
   // (The flame tongues at full size, then three small: the scene's depth, the billows, the puffs.)
-  check(passes <= 4 && unspread === 0, `it takes ${passes} passes at most, and every small picture is put back over the scene`)
+  check(passes <= 4 && !wrong, `it takes ${passes} passes at most: the scene's depth made small, the smoke into it, and it put back over the scene${wrong ? ` (${wrong})` : ''}`)
+
+  // How deep it is, is this frame's own: not what stands beside or behind the view, nor the last frame's.
+  const only = async (...blasts) => { const s = await puffs(dev, 'rg11b10ufloat'); for (const at of blasts) s.billows.spawnBlast(at, 12); for (let i = 0; i < 60; i++) s.step(1 / 30); return s }
+  const ahead = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+  const beside = await only([500, 0, -1], [0, 0, 600])
+  beside.prepare(dev.makeEncoder(), to, ahead)
+  check(beside.cover.layers === 0 && beside.cover.step === 1, `a blast beside the view and one behind it count for nothing (${beside.cover.layers.toFixed(1)} layers, 1/${beside.cover.step})`)
+  const cut = await only([0, 0, -900])
+  cut.prepare(dev.makeEncoder(), to, ahead)
+  const before = cut.cover.step
+  const inside = { ...ahead, eye: [0, 20, -880] }
+  cut.prepare(dev.makeEncoder(), to, inside)
+  const first = cut.cover
+  cut.prepare(dev.makeEncoder(), to, inside)
+  check(before === 1 && first.step > 1 && first.step === cut.cover.step && first.layers === cut.cover.layers, `a cut into a blast is drawn small from its first frame (1/${before}, then 1/${first.step} at ${first.layers.toFixed(1)} layers)`)
+  Math.random = realRandom
 }
 
 // ── 5. far.ts Early-Z boundary depth prepass + zero-discard equal colour pass + velocity MRT (#1181) ─────────────
