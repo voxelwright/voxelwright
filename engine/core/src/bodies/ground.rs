@@ -22,7 +22,7 @@ fn remove_idx<K: Eq + std::hash::Hash>(map: &mut Map<K, Vec<u32>>, key: &K, idx:
 
 /// A short-lived read-through for the rubble and sparks of this one blast.
 /// Only cold sectors without fine edits are clipped. Bit i says that the corresponding
-/// sector of the 3×3×3 neighbourhood was sampled throughout the ignition ball.
+/// sector of the 3×3×3 neighbourhood was sampled throughout the cached ball.
 pub(super) struct BlastPatch {
     centre: [i32; 3],
     radius: i32,
@@ -2210,8 +2210,13 @@ impl Ground {
                         }
                     }
 
-                    if clipped && d2_box <= (radius as i64 * 3 / 2).pow(2) {
-                        let r = radius * 3 / 2;
+                    // Smaller blasts get a brick check immediately after the carve.
+                    // Retain the whole sampled ball there, falling back to a scalar
+                    // query only at the corners of the brick crop. Large charges
+                    // need just the ignition ball. Neither radius exceeds 48.
+                    let patch_radius = if radius <= 24 { (max_non_glass_r2 as f32).sqrt() as i32 } else { radius.saturating_mul(3) / 2 };
+                    if clipped && d2_box <= i64::from(patch_radius).pow(2) {
+                        let r = patch_radius;
                         patch.get_or_insert_with(|| BlastPatch {
                             centre: at, radius: r, valid: 0, cells: vec![0; (2 * r + 1).pow(3) as usize],
                         }).copy(key, &self.scratch.cells);

@@ -2411,6 +2411,11 @@ fn cold_bay_blast_matches_full_sectors_across_seams_and_repairs() {
             for y in 0..=2 { full.ground.keep([x, y, z]); }
         }
     }
+    for y in 66..=120 {
+        // Well inside the building, compare the fast wall column with
+        // the independent point query before the wall is damaged.
+        assert_eq!(full.ground.kind(214, y, 214), crate::bay::kind_single(214, y, 214));
+    }
     cold.blast(at, 32, None, true);
     full.blast(at, 32, None, true);
     assert_eq!(cold.out, full.out);
@@ -2423,6 +2428,33 @@ fn cold_bay_blast_matches_full_sectors_across_seams_and_repairs() {
                 let want = full.ground.kind(x, y, z);
                 assert_eq!(cold.ground.solid(x, y, z), want != 0, "{x},{y},{z}");
                 assert_eq!(cold.ground.kind(x, y, z), want, "{x},{y},{z}");
+            }
+        }
+    }
+    // A warm gather needs fewer slices. Finish both gathers before the
+    // same simulated instant so released pieces meet the same moving debris.
+    for b in [&mut cold, &mut full] {
+        for job in &mut b.support_jobs {
+            for _ in 0..128 {
+                if !job.needs_gather() { break; }
+                Bodies::gather_support_job_slice(job, &mut b.ground, 1, 24, false, false);
+            }
+            assert!(!job.needs_gather());
+        }
+    }
+    for tick in 0..1800 {
+        if cold.busy() == 0 && full.busy() == 0 { break; }
+        for b in [&mut cold, &mut full] {
+            b.out.clear();
+            b.advance(1.0 / 30.0);
+        }
+        assert!(cold.out == full.out, "different collapse on tick {tick}");
+    }
+    assert_eq!((cold.busy(), full.busy()), (0, 0));
+    for x in (144..=240).step_by(4) {
+        for z in (144..=240).step_by(4) {
+            for y in (20..=116).step_by(4) {
+                assert_eq!(cold.ground.kind(x, y, z), full.ground.kind(x, y, z), "{x},{y},{z}");
             }
         }
     }

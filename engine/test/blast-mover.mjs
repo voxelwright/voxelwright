@@ -10,7 +10,7 @@ const { release } = JSON.parse(readFileSync(join(root, 'current.json')))
 const wasm = await WebAssembly.compile(readFileSync(join(here, 'page/core.wasm')))
 const sites = [[499336, 395, 678826], [499178, 393, 678671], [499112, 428, 679008], [499105, 420, 678928]]
 
-async function replay(targets) {
+async function replay(targets, radius) {
   const { exports: c } = await WebAssembly.instantiate(wasm)
   c.bay_begin()
   c.world_budget(0, 48, 180, 12000)
@@ -26,7 +26,7 @@ async function replay(targets) {
   c.bodies_set_env(1, 0, 0)
   // bodies_count also counts pending jobs. Count actual bodies from the
   // mover protocol so queued work cannot satisfy the load requirement.
-  let peakBodies = 0, steps = 0, worstBlast = 0, worstStep = 0, worstAt
+  let detached = 0, peakBodies = 0, steps = 0, worstBlast = 0, worstStep = 0, worstAt
   function consume(n) {
     const words = new Uint32Array(c.memory.buffer, c.bodies_words(), n)
     for (let i = 0; i < n; i += words[i + 1] + 2) {
@@ -36,10 +36,18 @@ async function replay(targets) {
   }
   for (const target of targets) {
     const start = performance.now()
-    const words = c.bodies_blast(...target, 32, -1, 1)
-    worstBlast = Math.max(worstBlast, performance.now() - start)
+    const words = c.bodies_blast(...target, radius, -1, 1)
     assert.ok(words > 0)
     consume(words)
+    if (radius === 12) {
+      // Rocket invokes the mover’s secondary 10³ brick check in paged mode.
+      const low = target.map(v => (Math.floor(v / 4) - 5) * 4)
+      const count = c.bodies_structural_brick_check(...low, 10, 10, 10)
+      assert.ok(count >= 0)
+      detached += count
+      if (count > 0) consume(c.bodies_flush())
+    }
+    worstBlast = Math.max(worstBlast, performance.now() - start)
     for (let tick = 0; tick < 100; tick++) {
       const at = performance.now()
       const n = c.bodies_advance(1 / 30)
@@ -49,13 +57,28 @@ async function replay(targets) {
       steps += c.bodies_last_steps()
     }
   }
-  return { peakBodies, steps, worstBlast, worstStep, worstAt }
+  // Include the tail. A stalled support job or an undrained rubble queue
+  // must not turn a slow answer into a passing benchmark.
+  let drainTicks = 0
+  while (c.bodies_count() && drainTicks < 30 * 60) {
+    const at = performance.now()
+    c.bodies_advance(1 / 30)
+    const ms = performance.now() - at
+    if (ms > worstStep) { worstStep = ms; worstAt = { drainTicks } }
+    drainTicks++
+  }
+  return { radius, detached, peakBodies, steps, worstBlast, worstStep, worstAt, drainTicks, pending: c.bodies_count() }
 }
 
 // Warm the compiler, then discard that instance and all of its sector caches.
-await replay([[500775, 411, 678532]])
-const result = await replay(sites)
-console.log({ release, ...result })
-assert.ok(result.peakBodies >= 165)
-assert.equal(result.steps, 4 * 100 * sites.length)
-assert.ok(Math.max(result.worstBlast, result.worstStep) < 35, 'one blast or follow-up exceeded 35 ms')
+await replay([[500775, 411, 678532]], 32)
+const charge = await replay(sites, 32)
+const rocket = await replay(sites, 12)
+console.log({ release, charge, rocket })
+assert.ok(charge.peakBodies >= 165)
+assert.equal(charge.steps, 4 * 100 * sites.length)
+assert.ok(rocket.detached > 0)
+for (const result of [charge, rocket]) {
+  assert.equal(result.pending, 0)
+  assert.ok(Math.max(result.worstBlast, result.worstStep) < 1000 / 30, 'one blast or follow-up exceeded a 30 Hz frame')
+}

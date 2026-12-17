@@ -1333,6 +1333,7 @@ impl Ground {
     #[inline]
     pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
+        if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         if let Some(kept) = self.kept.get_mut(&key) {
             self.asked = self.asked.wrapping_add(1);

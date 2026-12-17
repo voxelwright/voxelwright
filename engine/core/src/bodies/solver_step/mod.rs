@@ -238,7 +238,10 @@ impl Bodies {
             }
             self.prune_ground_mutations();
         }
-        self.lay_spilt(HEAPS * slices as usize);
+        // Sweeping a new slab costs more than scattered crumbs. Give it a
+        // fixed budget per simulated slice, including on 30 Hz callers.
+        let heap_cells = if self.pours.is_empty() { HEAPS } else { HEAPS / 2 };
+        self.lay_spilt(heap_cells * slices as usize);
         self.recentre();
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
