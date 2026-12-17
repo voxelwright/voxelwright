@@ -14,6 +14,7 @@ import argparse
 import io
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -29,9 +30,11 @@ from torch import nn
 
 from sheets import KINDS, PX, agree
 
-BACKBONE, REVISION = 'facebook/dinov2-with-registers-base', 'a1d738ccfa7ae170945f210395d99dde8adb1805'      # Apache-2.0
+# Both Apache-2.0. The small one is here to see whether a weaker eye reads worse: VW_BACKBONE=small, with a store of its own
+BACKBONE, REVISION, WIDE = {'base': ('facebook/dinov2-with-registers-base', 'a1d738ccfa7ae170945f210395d99dde8adb1805', 768),
+                            'small': ('facebook/dinov2-with-registers-small', '0d9846e56b43a21fa46d7f3f5070f0506a5795a9', 384)}[os.environ.get('VW_BACKBONE', 'base')]
 LAYERS = 8, 12
-WIDE, DIM = 768, 256            # numbers a patch has in each layer, and how many are kept of both
+DIM = 256                       # numbers kept of a patch's WIDE in each of the two layers
 TILE, LAP = 48, 8               # cells a side the backbone reads at once, and how far tiles overlap
 CROP = 40, 56                   # cells a training crop holds
 VIEWS, BATCH, STEPS = 6, 4, 1200
@@ -159,16 +162,22 @@ def cmp_sheets(zips, folder):
     print(n, 'facades')
 
 
+KEPT = {}
+
+
 class Sheets:
     """Training walls. Crops are drawn evenly over walls, then over the columns that may be used."""
 
     def __init__(self, store, names, columns=None):
         self.s = []
         for n in names:
-            s = torch.load(store / f'{n}.pt')
-            s['f'], s['m'] = (np.load(store / f'{n}{q}.npy', mmap_mode='r') for q in ('', '-m'))
-            s['name'], s['flat'] = n, 'flat' in s
-            s['use'] = torch.ones(s['kind'].shape[1], dtype=torch.bool) if columns is None else columns(n, s)
+            if (store, n) not in KEPT:          # on the GPU once: reading crops from the disk of a small machine is slower than training
+                s = {k: q.to(GPU) for k, q in torch.load(store / f'{n}.pt').items()}
+                s['f'], s['m'] = (torch.from_numpy(np.load(store / f'{n}{q}.npy')).to(GPU) for q in ('', '-m'))
+                s['name'], s['flat'] = n, 'flat' in s
+                KEPT[store, n] = s
+            s = dict(KEPT[store, n])
+            s['use'] = (torch.ones(s['kind'].shape[1], dtype=torch.bool) if columns is None else columns(n, s)).to(GPU)
             self.s.append(s)
 
     def draw(self, r):
@@ -180,10 +189,10 @@ class Sheets:
             if (s['sure'][rows, cols] * s['use'][cols]).float().mean() > .15:
                 break
         mirror = r.random() < .5
-        some = s['seen'][:, rows, cols].float().mean((1, 2))
-        ids = [i for i in r.permutation(v) if some[i] > .02][:int(r.integers(3, VIEWS + 1))] or [0]
+        some = s['seen'][:, rows, cols].float().mean((1, 2)).tolist()
+        ids = [int(i) for i in r.permutation(v) if some[i] > .02][:int(r.integers(3, VIEWS + 1))] or [0]
         c2 = slice(w - cols.stop, w - cols.start) if mirror else cols
-        b = {'f': torch.from_numpy(np.stack([(s['m'] if mirror else s['f'])[i, rows, c2] for i in ids])),
+        b = {'f': torch.stack([(s['m'] if mirror else s['f'])[int(i), rows, c2] for i in ids]),
              'rgb': s['rgb'][ids][:, rows.start * PX:rows.stop * PX, cols.start * PX:cols.stop * PX],
              'seen': s['seen'][ids][:, rows, cols] & s['use'][cols], 'ray': s['ray'][ids][:, rows, cols].clone()}
         b |= {k: s[k][rows, cols] for k in ('relief', 'kind', 'out', 'colour', 'sure', 'shown')}
@@ -279,7 +288,7 @@ def train(parts, seed, steps=STEPS, **kw):
     net = Head(**kw).to(GPU)
     opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=.05)
     plan = torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, steps, pct_start=.1)
-    share = sum(np.bincount(s['kind'][(s['sure'] > 0) & s['use']].numpy().ravel(), minlength=len(KINDS)) / len(p.s) for p in parts for s in p.s)
+    share = sum(np.bincount(s['kind'][(s['sure'] > 0) & s['use']].cpu().numpy().ravel(), minlength=len(KINDS)) / len(p.s) for p in parts for s in p.s)
     share = share / share.sum()
     weight = torch.tensor(np.where(share > 0, np.clip(share, 1e-3, 1) ** -.5, 0), dtype=torch.float32, device=GPU)
     weight = weight / weight[weight > 0].min()
@@ -292,7 +301,7 @@ def train(parts, seed, steps=STEPS, **kw):
     queue = [hands.submit(draw, n, seeds[n]) for n in range(min(8, steps))]
     run, grow = [], torch.amp.GradScaler(GPU, enabled=HALF == torch.float16)
     for n in range(steps):
-        b = {k: q.to(GPU) for k, q in queue.pop(0).result().items()}
+        b = queue.pop(0).result()
         if n + 8 < steps:
             queue.append(hands.submit(draw, n + 8, seeds[n + 8]))
         light = torch.exp(torch.randn(BATCH, VIEWS, 1, 1, 3, device=GPU) * .05 + torch.randn(BATCH, VIEWS, 1, 1, 1, device=GPU) * .15)
@@ -315,18 +324,17 @@ def train(parts, seed, steps=STEPS, **kw):
 @torch.no_grad()
 def answer(net, s):
     """The answer for a whole wall, from all its views at once."""
-    f = torch.from_numpy(np.ascontiguousarray(s['f'])).to(GPU)
     with torch.autocast(GPU, HALF):
-        k, o, c = net(f[None], s['rgb'][None].to(GPU), s['seen'][None].to(GPU), s['ray'][None].to(GPU), s['relief'][None].to(GPU))
+        k, o, c = net(*(s[q][None] for q in ('f', 'rgb', 'seen', 'ray', 'relief')))
     k[:, 0] = -1e4
     return {'kind': k[0].float().argmax(0).cpu().numpy().astype(np.uint8), 'out': o[0].float().round().clamp(-100, 100).cpu().numpy().astype(np.int8),
             'colour': (c[0].float().permute(1, 2, 0) ** 2.2).cpu().numpy().astype(np.float16)}
 
 
 def score(mine, s):
-    truth = {k: s[k].numpy() for k in ('kind', 'out', 'colour', 'sure', 'shown')}
+    truth = {k: s[k].cpu().numpy() for k in ('kind', 'out', 'colour', 'sure', 'shown')}
     got = agree(mine, truth)
-    rel = s['relief'].numpy()
+    rel = s['relief'].cpu().numpy()
     on = np.isfinite(rel) & (truth['sure'] > 0) & (np.abs(rel) < 1.5)
     if on.any():
         got['lidar'] = [int(on.sum()), round(float((np.abs(mine['out'][on] * .1 - rel[on]) <= .15).mean()), 3), round(float((np.abs(rel[on]) <= .15).mean()), 3)]
@@ -359,6 +367,7 @@ def half(side):
 ARMS = {
     'A': 'all synthetic sheets',
     'Aout': 'synthetic sheets but seeds 2016 and later, which it is then scored on as well as on the real walls',
+    'Afew': 'the first 10 synthetic sheets', 'Ahalf': 'the first 20',
     'B': 'three labelled real fronts, tested on the fourth, four ways',
     'C': 'CMP photographs: kinds only',
     'AC': 'synthetic and CMP, by turns',
@@ -409,6 +418,9 @@ def main():
             runs = [([Sheets(a.store / d, [n])], [(n, None)]) for d, n in (('synth', '002003-1'), ('real', 'W03-1'))]
         elif base == 'A':
             runs = [([made()], [(n, None) for n in real])]
+        elif base in ('Afew', 'Ahalf'):
+            few = synth[:10 if base == 'Afew' else 20]
+            runs = [([made(lambda n: n in few)], [(n, None) for n in real])]
         elif base == 'Aout':
             runs = [([made(lambda n: n not in held)], [(n, None) for n in real + held])]
         elif base == 'C':
