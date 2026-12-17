@@ -468,8 +468,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
       else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
     }
-    if (((SHADE_CUT & 512u) != 0u || !SUN_SHADOW_TRACE) && sunny < 0.0) { sunny = 1.0; }
-    if (SUN_SHADOW_TRACE && sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
+    // No map holds this point yet (a tile not drawn since the sun turned or the eye jumped): lit until one does.
+    if ((!SUN_SHADOW_TRACE || (SHADE_CUT & 512u) != 0u) && sunny < 0.0) { sunny = 1.0; }
+    if (SUN_SHADOW_TRACE && (SHADE_CUT & 512u) == 0u && sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
       let o = roadRayPoint(at, v0Center.w, roadMeta, ROAD_UNIT) + geomN * (0.05 * lvInvScale);
       var past = 0.0;
       var level = hit.level;

@@ -203,10 +203,11 @@ try {
         m.draw(enc, to, view, flags, time, undefined, undefined, undefined, { resetHistory: true, reflFrame: 0 })
         device.queue.submit([enc.finish()])
         await device.queue.onSubmittedWorkDone()
-        if (m.glassReady && m.reflRan === wantSplit) return true
+        // `wanted`: not another variant standing in while the one asked for compiles (with the maps off it is one of its own).
+        if (m.glassReady && m.reflRan === wantSplit && m.shadeDrawn.wanted) return true
         await new Promise((r) => setTimeout(r, 60))
       }
-      return m.glassReady && m.reflRan === wantSplit
+      return m.glassReady && m.reflRan === wantSplit && m.shadeDrawn.wanted
     }
 
     function regionMean(img, x0, y0, x1, y1) {

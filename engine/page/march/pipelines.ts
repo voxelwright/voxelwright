@@ -228,7 +228,10 @@ export function shadeVariant(st: MarchState, r: ShadeRequest) {
     useFastShade: isUnder || !!st.fastShadeOn,
     useAutotile: !isUnder && !!st.autotileOn,
     trackCMask: surface && !st.fastShadeOn ? trackCShadeMask(st) : 0,
-    tracePhoneSun: st.isPhone && !st.maps,
+    // The ray to the sun, inlined, was 44% of the shader's instructions on Intel (#1880), so it is compiled only for a
+    // page without sun maps, and on a desk where the maps leave it work: the live sky empties them every minute, and
+    // `fineSun` asks for cells finer than a map's.
+    traceSun: !st.maps || (!st.isPhone && (!!st.liveSun || !!st.world?.options.fineSun)),
   }
 }
 
@@ -242,7 +245,7 @@ export function shadeKeyOf(s: ShadeVariant) {
     | (s.useGtao ? 32 : 0) | (s.useCluster ? 64 : 0) | (s.useGi ? 128 : 0) | (s.useRestir ? 256 : 0)
     | (s.useSplitRefl ? 512 : 0) | (s.useClusterGobo ? 1024 : 0) | (s.useCaustics ? 2048 : 0)
     | (s.useFastShade ? 4096 : 0) | (s.useAutotile ? 8192 : 0) | (s.useStudioPodium ? 32768 : 0)
-    | (s.tracePhoneSun ? 65536 : 0)
+    | (s.traceSun ? 65536 : 0)
   return `${s.format}:${s.readback ? 'rb:' : ''}${mask}:tc${s.trackCMask}`
 }
 
@@ -266,7 +269,7 @@ export function shadeConstants(st: MarchState, s: ShadeVariant) {
     MIRRORS: +s.mirrors,
     SPLIT_REFL: +s.useSplitRefl,
     INLINE_REFL: st.isPhone ? 0 : 1,
-    SUN_SHADOW_TRACE: !st.isPhone || s.tracePhoneSun ? 1 : 0,
+    SUN_SHADOW_TRACE: +s.traceSun,
     FOGGY: +s.foggy,
     NIGHT: +s.night,
     UNDERWATER: +s.isUnder,
@@ -571,7 +574,7 @@ export function requireShade(st: MarchState, s: ShadeVariant): CompiledShade {
 
 export function createLayouts(st: MarchState): void {
   st.sunMaps = new SunMaps(st.device, st.world.levels.length, [0.52, 0.62, 0.59])
-  st.maps = true
+  st.maps = !st.podiumBoot
   st.globals = st.device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   st.looks = st.device.createBuffer({ size: EDITS_AT + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   st.device.queue.writeBuffer(st.looks, 0, palette())
