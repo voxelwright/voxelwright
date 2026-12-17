@@ -14,7 +14,21 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildPlayGateUrl } from './play-gate.mjs'
+
+/**
+ * Builds the SF launch URL for play-gate. Always sets `intro=0` so chase, standing, and destruction runs
+ * enter gameplay directly rather than hanging in Act 0 intro, unless the caller explicitly sets `intro=` in `query`.
+ * It is here and not in play-gate.mjs so that this file imports nothing of the gate's: the two imported each other, and
+ * the gate's chase waited for itself to load and hung for ever (#1878).
+ */
+export function buildPlayGateUrl(baseUrl, { stand = false, hour = '21.5', query = '' } = {}) {
+  const address = new URL(baseUrl)
+  if (stand) address.searchParams.set('hour', hour)
+  address.searchParams.set('intro', '0')
+  // `--query "fardetail=1.5&farthest=3000"`: the page's own switches, to try one against the same chase.
+  for (const [key, value] of new URLSearchParams(query)) address.searchParams.set(key, value)
+  return address
+}
 
 /**
  * What smooth means, each as a share of the target or in milliseconds a person sees:
