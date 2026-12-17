@@ -85,8 +85,9 @@ impl Bodies {
         }
         if let Some(k) = existing {
             // An ordinary wave can join a gather until it has decided
-            // which blocks are loose. Leave unrelated tower work alone.
-            if wave && (self.far[k].found.is_none() || next.impacts.is_empty()) {
+            // which blocks are loose. Leave unrelated tower work alone. One
+            // decided already starts over: what it decided is from before.
+            if wave && self.far[k].solved.is_none() && (self.far[k].found.is_none() || next.impacts.is_empty()) {
                 self.far[k].impacts = next.impacts;
                 return;
             }
@@ -173,7 +174,7 @@ impl Bodies {
     /// dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
     /// A crush's small box is no bigger than one judged at once inside the step, and they come three a second while
     /// a building falls: waiting for those too, `far` would never run (#1924).
-    fn far_waits_for_support(&self) -> bool {
+    pub(super) fn far_waits_for_support(&self) -> bool {
         self.tier == Tier::Phone && self.support_jobs.iter().any(|j| j.size().iter().product::<usize>() > CRUSH_CELLS)
     }
 
