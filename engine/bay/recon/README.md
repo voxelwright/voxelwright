@@ -315,19 +315,60 @@ Valencia is for development. Haight, Outer Sunset and North Beach are only ever 
 
 ### Putting answers in the game
 
-From this directory, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
+To go from a folder of net answers to a private playable street in one command, set `VW_RECON` to the survey folder and run the following command here.
+
+```sh
+python learn/street.py CELLS SHEETS NEW_FOLDER --masks CACHE --dist FAST_DIST
+```
+
+Use a fast city build, local core and landmark baker from the same checkout. Each `ID-MASS.npz` in `CELLS` needs
+`kind`, `out` and `colour`. The reader uses the winning kind, even if the net also saved probabilities. In `SHEETS` give it
+the matching sheet and `ID-MASS.views` with the photograph IDs in order. The command checks these IDs against the
+reservation ledger before opening a sheet. It reads only the pictures, visibility and rays. On a cold cache use the
+evidence environment with CPU torch, transformers and the cached UperNet weights pinned in `detect.py`.
+Three workers fit shapes while the main process measures paint, with up to three CPU threads for segmentation.
+Masks are reused only for the same sheet pixels in the same order.
+
+The views of each front share one exposure solve. The net's own answer sets the overall gain. Where no view has a
+single clear pixel, a flat guessed wall takes the commonest visible wall paint. Without any visible wall it uses the
+commonest visible solid colour, or neutral grey when there is none. The `guessed` flags follow the cells into the solid.
+No hand readings or labels supply paint or geometry.
+
+Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`. With it the command
+reports omitted fronts and refuses partial fronts, builds `NEW_FOLDER/solids`, packs, checks the skin and runs
+`check_pack.mjs` on `NEW_FOLDER/game`. Play the resulting `game/dist`. A failed check exits with an error.
+
+The full command passes `--pavement`. This asks the engine for the street height every 10 cm along a line
+1.3 m in front of the shop, leaving half a metre at either end. If the survey starts above the median ground level,
+the lowest course, including cuts, continues down to it as guessed cells. No measured cells move. The baker clips
+buried parts on a slope. Before this step, 22 of the 24 shops sat on 50 to 120 cm of exposed footing at the median.
+
+On Valencia, the second set of held-out predictions gave 24 standing fronts from 48 sheets. The cache took
+778 s to fill across 576 views. With it the whole command took 370 s including both checks and about 160 s
+waiting for the GPU. It kept the kind and depth of all 623,103 visible cells in the fitted shapes and marked
+39,449 cells as guessed. The landmark pack grew from 25.27 to 43.94 MB. No cells were loose. The skin check
+found no changes, additions or losses across 6,431,487 exposed solids. The game matched 15,421,934 solid
+and 76,280,553 air cells to the installed pack.
+
+For a folder of already painted answers, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
 Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
 A missing mass gets a plain wall. Unknown and background cells inside the outline borrow the nearest wall sample, or
 another solid if there is no wall. The solid records both counts. Tints are nearest in OKLab. Distance along the strip
 includes the returns, and row zero hangs from the top of the same whole-cell height interval as the building.
-Glass and metalwork follow the sheet, with thin returns at changes of depth. Only the ends of the bottom edge of a rail
+Glass and metalwork follow the sheet, with thin returns at changes of depth. By default only the ends of the bottom edge of a rail
 get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
 
 The plain shell behind freestanding railings and round the sides takes the most frequent measured wall tint.
-For predicted depths, add `--bearing` to `--answers` to keep the slab under the first row of panes, return stepped glazing
-up to 50 cm towards a jamb and fit the inner wall behind the deepest shop recess. The report counts guessed lining
-(`returns`), concrete backing (`concrete`) and glazing edges (`glass_edges`) for each mass. The input samples and their
-depths stay fixed. Omit the flag for the raw control.
+For predicted depths, add `--bearing` to keep the slab under the first row of panes, return stepped glazing up to
+50 cm towards a jamb and fit an inner wall to the deepest cut on each storey. Side returns have continuous backing,
+with a cap behind glass at the end. Behind panes the spaced ties would show as bright and dark stripes.
+A plain dark wall spans each display, set back 40 cm on these fronts. Where the glass steps deeper the lining
+stays behind it. A trial with a 1.2 m setback across the whole shop left loose cells on nine fronts.
+Lintels above openings and ties at the tops of walls carry the floors above. Metalwork gets an extra cell behind
+it and a continuous bottom bracket. At recesses at least 2.2 m wide the fitter adds 20 cm piers at the ends and
+middle. These can occupy guessed air in a recess. Where the bottom two metres are open the piers stay behind
+the measured cut. The report counts guessed lining (`returns`), piers in recesses (`posts`), concrete backing
+(`concrete`) and glazing edges (`glass_edges`) for each mass. Omit the flag for the raw control.
 
 To check the inverse, run `python learn/answer_cells.py HAND_SOLIDS/*.json` with the survey and hand readings used
 for that build. It compares position and packed kind for the outermost solid at each occupied strip sample, then again

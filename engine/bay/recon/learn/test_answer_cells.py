@@ -134,13 +134,29 @@ class Answers(unittest.TestCase):
 
         np.testing.assert_array_equal(measured(raw), measured(fitted))
         got = {tuple(p): (v, src) for p, v, src in zip(*fitted)}
-        self.assertEqual(got[6, 6, -3], (7 | 14 << 8, ac.GUESSED))
+        self.assertEqual(got[6, 6, -3][0], 0)
+        self.assertEqual(got[6, 6, -6], (7 | 14 << 8, ac.GUESSED))
         self.assertEqual(got[4, 6, -4][0] & 15, 11)
         self.assertEqual(got[4, 6, -4][1], ac.GUESSED)
         self.assertGreater(report[0]['returns'], 0)
         self.assertGreater(report[0]['glass_edges'], 0)
         with self.assertRaisesRegex(ValueError, 'framed'):
             ac.front(spec, {0: a}, bearing=True)
+
+    def test_display_has_one_unbroken_back_wall(self):
+        spec, a = example()
+        a['kind'][1:10, 1:19] = ac.K['glass']
+        a['out'][1:10, 1:19] = -1
+        (xyz, k, src), _ = ac.front(spec, {0: a}, framed=True, bearing=True)
+        # Look through each pane, across three repetitions of the ties.
+        # The first opaque cell must always be the same dark wall, set back.
+        for x in range(1, 19):
+            for y in range(2, 11):
+                ray = (xyz[:, 0] == x) & (xyz[:, 1] == y)
+                opaque = np.flatnonzero(ray & (k != 0) & ((k & 15) != 11))
+                self.assertTrue(len(opaque))
+                i = opaque[np.argmax(xyz[opaque, 2])]
+                self.assertEqual((xyz[i, 2], k[i], src[i]), (-5, 7 | 14 << 8, ac.GUESSED))
 
     def test_bearing_does_not_close_a_walk_through_opening(self):
         spec, a = example()
@@ -150,6 +166,59 @@ class Answers(unittest.TestCase):
         a['out'][:, 5:15] = -5
         (xyz, k, _), _ = ac.front(spec, {0: a}, framed=True, bearing=True)
         self.assertFalse(k[(xyz[:, 0] >= 5) & (xyz[:, 0] < 15)].any())
+
+    def test_bearing_supports_glass_steps_and_rail_backs(self):
+        spec, a = example()
+        a['kind'][2, 2:12] = ac.K['metalwork']
+        a['out'][2, 2:12] = 6
+        a['kind'][4:8, 4:17] = ac.K['glass']
+        a['out'][4:8, 10:17] = -4
+        a['kind'][8:, 6:9] = ac.K['opening']
+        a['out'][8:, 6:9] = -9
+        (xyz, k, src), _ = ac.front(spec, {0: a}, framed=True, bearing=True)
+        got = {tuple(p): (v & 15, s) for p, v, s in zip(xyz, k, src)}
+        self.assertEqual(got[6, 9, 5], (12, 1))
+        self.assertEqual(got[6, 9, -3], (12, ac.GUESSED))
+        self.assertEqual(got[9, 5, -1], (11, 1))
+        self.assertEqual(got[9, 5, -3], (7, ac.GUESSED))
+        self.assertEqual(got[7, 4, -8], (7, ac.GUESSED))
+        self.assertEqual(got[7, 3, -8][0], 0)
+
+    def test_wide_recess_and_clear_walk_through(self):
+        spec, a = example()
+        spec['masses'][0].update(y=[0., 2.4], front=[[0, 0], [4, 0]])
+        a = {k: np.tile(v, (2, 2) if v.ndim == 2 else (2, 2, 1)) for k, v in a.items()}
+        for height in (16, 20):
+            a['kind'][-height:, 6:34] = ac.K['opening']
+            a['out'][-height:, 6:34] = -9
+            (xyz, k, src), report = ac.front(spec, {0: a}, framed=True, bearing=True)
+            got = {tuple(p): (v & 15, s) for p, v, s in zip(xyz, k, src)}
+            self.assertEqual(got[12, 8, -3][0], 0)
+            self.assertEqual(got[20, 8, -10], (7, ac.GUESSED))
+            if height == 16:
+                self.assertEqual(got[20, 8, -3], (7, ac.GUESSED))
+                self.assertGreater(report[0]['posts'], 0)
+            else:
+                self.assertEqual(report[0]['posts'], 0)
+                self.assertFalse(k[(xyz[:, 0] >= 6) & (xyz[:, 0] < 34) & (xyz[:, 2] >= -9) & (xyz[:, 1] < 20)].any())
+
+    def test_rounded_end_of_glass_return_has_a_cap(self):
+        spec, a = example()
+        spec['masses'][0]['front'] = [[0, -.5], [0, 0], [1, 0], [1, -.5]]
+        a['kind'][:, :3] = ac.K['glass']
+        (xyz, k, src), _ = ac.front(spec, {0: a}, framed=True, bearing=True)
+        got = {tuple(p): (v & 15, s) for p, v, s in zip(xyz, k, src)}
+        self.assertEqual(got[0, 6, -6], (11, 1))
+        self.assertEqual(got[1, 6, -6], (7, ac.GUESSED))
+        self.assertEqual(got[1, 6, -5][0], 0)
+
+    def test_lining_stops_at_the_return(self):
+        spec, a = example()
+        spec['masses'][0]['front'] = [[0, -.5], [0, 0], [1, 0], [1, -.5]]
+        (xyz, k, _), _ = ac.front(spec, {0: a}, framed=True, bearing=True)
+        lining = k == (7 | 14 << 8)
+        self.assertTrue(lining.any())
+        self.assertFalse(lining[xyz[:, 2] < -5].any())
 
     def test_brackets_only_at_rail_ends_and_one_glass_riser(self):
         spec, a = example()
