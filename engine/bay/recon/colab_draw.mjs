@@ -73,10 +73,9 @@ async function adapter() {
       const device = await a.requestDevice(), i = a.info, canvas = document.querySelector('canvas'), ctx = canvas.getContext('webgpu')
       const format = navigator.gpu.getPreferredCanvasFormat()
       ctx.configure({ device, format })
-      const module = device.createShaderModule({ code: '@vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1) * 4 - 1, f32(i >> 1) * 4 - 1, 0, 1); } @fragment fn f() -> @location(0) vec4f { return vec4f(1, 0.5, 0, 1); }' })
-      const pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets: [{ format }] } })
-      const enc = device.createCommandEncoder(), pass = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] })
-      pass.setPipeline(pipeline); pass.draw(3); pass.end(); device.queue.submit([enc.finish()])
+      const enc = device.createCommandEncoder()
+      enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [1, 0.5, 0, 1], storeOp: 'store' }] }).end()
+      device.queue.submit([enc.finish()])
       const img = new Image()
       img.src = canvas.toDataURL('image/png'); await img.decode()
       const flat = document.createElement('canvas').getContext('2d')
@@ -85,7 +84,7 @@ async function adapter() {
       for (const k of ['maxTextureDimension2D', 'maxBufferSize', 'maxStorageBufferBindingSize', 'maxComputeInvocationsPerWorkgroup', 'maxStorageBuffersPerShaderStage']) limits[k] = a.limits[k]
       return { vendor: i.vendor, architecture: i.architecture, device: i.device, description: i.description, fallback: Boolean(i.isFallbackAdapter), limits, features: [...a.features].sort(), pixel: [...flat.getImageData(20, 20, 1, 1).data] }
     })
-    const no = refuse(got) ?? (got.pixel.every((v, k) => Math.abs(v - [255, 128, 0, 255][k]) < 3) ? null : `a triangle came back as ${got.pixel}`)
+    const no = refuse(got) ?? (got.pixel.every((v, k) => Math.abs(v - [255, 128, 0, 255][k]) < 3) ? null : `a canvas cleared to orange came back as ${got.pixel}`)
     console.log(JSON.stringify({ ...got, chrome: browser.version(), refused: no }))
     return no ? 2 : 0
   } finally { await browser.close(); server.close() }

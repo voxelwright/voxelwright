@@ -240,7 +240,7 @@ def draw(machine, dist, shots, out, hour, needs_at=NEEDS):
     for _ in range(ROUNDS):
         # Until one picture is drawn, every shot would miss the same files, so the first failure ends the round.
         loop = f"""{ENV}
-cd {ROOT}/engine/bay/recon; rm -f {ROOT}/out/*.run; drawn=0
+cd {ROOT}/engine/bay/recon; rm -f {ROOT}/out/*.run; drawn={int(len(todo) < len(names))}
 for n in {' '.join(todo)}; do
   timeout 300 node colab_draw.mjs shot {ROOT}/shots/$n.json {ROOT}/out {ROOT}/dist {ROOT}/build.json {hour} && drawn=1 || [ $drawn = 1 ] || break
 done
