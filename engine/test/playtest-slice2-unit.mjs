@@ -187,10 +187,12 @@ test('after the landing, a snap aside or down is still a jerk', () => {
     const made = session({ fps })
     const rows = made.dump.rows.map((row) => Object.fromEntries(MOTION_COLUMNS.map((c, i) => [c, row[i]])))
     const landed = landingMarks(rows)[0].from + 0.5
-    for (const spoil of [(r) => { r.eyeX += 0.3 }, (r) => { r.eyeY -= 0.3 }]) {
-      // From the frame after the landing's: inside the 60 ms once excused whole.
-      const result = run({ fps, edit: (r) => { if (r.now > landed + 1) spoil(r) } })
-      assert.equal(of(result, 'eye-jerk').status, 'fail', `${fps} fps`)
+    // Aside and down from the frame after the landing's (inside the 60 ms once excused whole); back up, or further
+    // down, on the landing's own.
+    const later = landed + 1, at = landed - 0.5
+    for (const [from, spoil] of [[later, (r) => { r.eyeX += 0.3 }], [later, (r) => { r.eyeY -= 0.3 }], [later, (r) => { r.eyeY += 0.12 }], [at, (r) => { r.eyeY += 0.12 }], [at, (r) => { r.eyeY -= 0.2 }]]) {
+      const result = run({ fps, edit: (r) => { if (r.now >= from) spoil(r) } })
+      assert.equal(of(result, 'eye-jerk').status, 'fail', `${fps} fps: ${spoil}`)
     }
   }
 })
@@ -203,6 +205,10 @@ test('too few samples, a covered visit and missing feet are not measured', () =>
   // A screen over the whole visit hides a camera snap: nothing there was looked at.
   const covered = run({ edit: (r, s, t) => { if (t > 4.5) r.covered = 1; if (t > 9) r.eyeZ += 2 } })
   for (const id of ['door-transitions', 'interior-camera']) assert.equal(of(covered, id).status, 'not-measured', id)
+  // Thin only through the sprint and the jump: what was seen of them is not the whole.
+  const sprint = analyzeSlice2({ ...made, track: made.track.filter((s) => s.now < 9000 || s.now > 13_000 || (s.now > 10_000 && s.now < 11_300)), pageErrors: [], lateCompiles: 0, anomalies: [] })
+  assert.match(of(sprint, 'slice-played').why, /in the sprint and jump, the walk-in samples cover/)
+  assert.equal(sprint.verdict, 'INCOMPLETE')
   // Covered indoors only: the doorway was seen, the room was not.
   const room = run({ edit: (r, s, t) => { if (t > 7 && t < 11.5) r.covered = 1 } })
   ok(room, 'door-transitions')
@@ -251,6 +257,9 @@ test('without a real walk in and out, a sprint and a jump, the slice was not pla
     assert.equal(of(result, 'slice-played').status, 'not-measured', JSON.stringify(did))
     assert.equal(result.verdict, 'INCOMPLETE')
   }
+  // Height gained after the scripted stretch ended is not the scripted jump's.
+  const cut = made.phases.map((p) => ({ ...p, ...(p.name === 'sprint-jump' ? { to: 10_950 } : p.name === 'storefront' ? { from: 10_951 } : {}) }))
+  assert.match(of(analyzeSlice2({ ...made, phases: cut, pageErrors: [], lateCompiles: 0, anomalies: [] }), 'slice-played').why, /no jump/)
   // A sprint and a hop on the way to the door are not the scripted ones.
   const elsewhere = analyzeSlice2({ ...made, phases: made.phases.map((p) => ({ ...p, name: p.name === 'sprint-jump' ? 'approach' : p.name })), pageErrors: [], lateCompiles: 0, anomalies: [] })
   assert.match(of(elsewhere, 'slice-played').why, /no sprint on foot; no jump on foot/)

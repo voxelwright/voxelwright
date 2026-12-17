@@ -105,8 +105,7 @@ function withWalkins(dump, track) {
 }
 
 /** A landing stops the eye's fall in a frame or two: physics, not a camera fault. After each jump on foot, those frames
- *  are excused one at a time, each only while its height changes no more than the fall did and nothing else changes
- *  course. */
+ *  are excused one at a time, each only while the eye is slowing to a stop and nothing but its height changes course. */
 export function landingMarks(rows) {
   const marks = []
   let pressed = -Infinity, open = false
@@ -122,9 +121,11 @@ export function landingMarks(rows) {
     if (!(fell < -1 && speed(a, b, 'eyeY') > fell + 0.8)) continue
     for (let j = i; j < rows.length && rows[j].now - b.now <= 60; j++) {
       const c = rows[j], before = rows[j - 1], first = rows[j - 2]
-      // (The height a frame of the fall covered, and a little for gravity.)
-      const reach = -fell * ((c.now - before.now) / 1000) + 0.02
-      if (good(first, before, c) && sideways(first, before, c) <= JERK_M && Math.abs(c.eyeY - before.eyeY) <= reach) marks.push({ name: 'landing', from: c.now - 0.5, to: c.now + 0.5 })
+      if (!good(first, before, c) || sideways(first, before, c) > JERK_M) break
+      // (A landing only slows the fall: the eye goes no further down than the frame before would take it, and not back up.)
+      const rise = c.eyeY - before.eyeY, reach = Math.max(0, -speed(first, before, 'eyeY')) * ((c.now - before.now) / 1000) + 0.02
+      if (rise > 0.01 || rise < -reach) break
+      marks.push({ name: 'landing', from: c.now - 0.5, to: c.now + 0.5 })
     }
     open = false
   }
@@ -175,7 +176,7 @@ function jumped(rows, samples) {
     const r = rows[i], s = samples[i]
     // (Only the scripted jump counts: not a hop to get unstuck.)
     if (r.phase !== 'sprint-jump' || r.carId > 0 || !(r.keys & SPACE) || rows[i - 1].keys & SPACE || !finite(s?.y)) continue
-    for (let j = i + 1; j < rows.length && rows[j].now - r.now <= 1000; j++) if (samples[j]?.y - s.y >= BOUNDS.jumpM) return true
+    for (let j = i + 1; j < rows.length && rows[j].phase === 'sprint-jump' && rows[j].now - r.now <= 1000; j++) if (samples[j]?.y - s.y >= BOUNDS.jumpM) return true
   }
   return false
 }
@@ -207,6 +208,8 @@ function playedCheck(rows, samples, track, changes, did) {
   if (track.some((s) => s.inside && !(did?.shopId && s.place === did.shopId))) problems.push('the room walked into was not the shop\'s')
   if (!sprinted(rows, samples)) problems.push('no sprint on foot')
   if (!jumped(rows, samples)) problems.push('no jump on foot')
+  const share = sampledShare(rows, samples, (r) => r.phase === 'sprint-jump')
+  if (share < BOUNDS.sampled) problems.push(`in the sprint and jump, ${tooFew(share)}`)
   if (!changes.some((c) => c.to === 1)) problems.push('never walked into a shop')
   else if (!visit(changes)) problems.push(`never stayed inside ${BOUNDS.insideS} s and walked out again`)
   else if (changes.length !== 2) problems.push(`went in or out ${changes.length} times, not once each way`)
