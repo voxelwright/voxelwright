@@ -132,20 +132,39 @@ try {
   did.approach = await call('approach')
   await phase('storefront')
   did.visit = await call('visit', insideS * 1000)
+  if (did.visit.moved) {
+    // Once more, so that the doorway is still recorded. The analyzer reads the move from the track and does not count
+    // the run as played.
+    console.log(`  moved ${did.visit.offDoorM} m off the door: walking back`)
+    did.firstVisit = did.visit
+    await page.waitForTimeout(5000)
+    await phase('approach')
+    did.approach = await call('approach')
+    await phase('storefront')
+    did.visit = await call('visit', insideS * 1000)
+  }
   await phase(null)
   await call('record', false)
+  const lateAfter = await page.evaluate(() => globalThis.engine.pipelineRegistry?.().latePipelineCompiles ?? null)
 
-  const got = await page.evaluate(() => ({ dump: globalThis.__motion.dump(), marks: globalThis.__slice.marks, phases: globalThis.__slice.phases, notes: globalThis.__slice.notes, track: globalThis.__slice.track, lateAfter: globalThis.engine.pipelineRegistry?.().latePipelineCompiles ?? null }))
+  // (The report first: the dump holds the page's thread long enough to be told as a stall.)
   const report = await page.evaluate(async () => (await globalThis.engine.recorder?.report('Gameplay Slice 2 playtest', { screenshot: false, submit: false }))?.payload ?? null)
+  const got = await page.evaluate(async () => {
+    // Two more frames: a stall of play still out at the end has its row (`upTo`).
+    await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))
+    return { dump: globalThis.__motion.dump(), marks: globalThis.__slice.marks, phases: globalThis.__slice.phases, notes: globalThis.__slice.notes, track: globalThis.__slice.track }
+  })
   const anomalies = report?.anomalies?.filter((a) => Date.parse(a.at) >= startedAt).map((a) => ({ ...a, atMs: Date.parse(a.at) - clockOffset }))
-  const lateCompiles = lateBefore === null || got.lateAfter === null ? null : got.lateAfter - lateBefore
-  const result = analyzeSlice2({ dump: got.dump, marks: got.marks, phases: got.phases, track: got.track, pageErrors, lateCompiles, anomalies, did })
+  const lateCompiles = lateBefore === null || lateAfter === null ? null : lateAfter - lateBefore
+  // (The probe records on while the report is read: play ended with the last phase.)
+  const endMs = got.phases.at(-1)?.to
+  const result = analyzeSlice2({ dump: got.dump, marks: got.marks, phases: got.phases, track: got.track, pageErrors, lateCompiles, anomalies, did, endMs })
   for (const p of peers()) peersSeen.add(p)
   if (peersSeen.size) result.verdict = 'INCOMPLETE'
   const meta = { page: site.what, profile, prefs, device, seconds: { drive: driveS, inside: insideS }, did, notes: got.notes, ...(peersSeen.size ? { void: `the GPU was shared with ${[...peersSeen].join(', ')}` } : {}) }
 
   mkdirSync(out, { recursive: true })
-  writeFileSync(join(out, 'motion.json'), JSON.stringify({ ...got.dump, marks: got.marks, phases: got.phases, walkin: got.track }))
+  writeFileSync(join(out, 'motion.json'), JSON.stringify({ ...got.dump, marks: got.marks, phases: got.phases, walkin: got.track, endMs }))
   writeFileSync(join(out, 'report.json'), JSON.stringify(report))
   writeFileSync(join(out, 'result.json'), JSON.stringify({ meta, ...result }, null, 2))
   writeFileSync(join(out, 'summary.md'), markdownSlice2(result, meta))

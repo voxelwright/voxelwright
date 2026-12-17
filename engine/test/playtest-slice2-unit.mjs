@@ -10,6 +10,7 @@ import { FRONTS } from '../page/living/types.ts'
 import { exitCodeOf } from './playtest-action-slice-lib.mjs'
 import { analyzeSlice2, landingMarks, markdownSlice2 } from './playtest-slice2-lib.mjs'
 import { inPage } from './playtest-slice2-page.mjs'
+import { virtualClock } from './playtest-virtual-clock.mjs'
 
 const key = (...codes) => codes.reduce((bits, c) => bits | (1 << MOTION_KEYS.indexOf(c)), 0)
 const W = key('KeyW'), SPRINT = key('KeyW', 'ShiftLeft'), HOP = key('KeyW', 'ShiftLeft', 'Space')
@@ -323,6 +324,106 @@ test('the summary is named for this slice, and keeps the skipped frames and slow
   assert.equal(of(result, 'sim-rate').slowAnswers, 1)
   // The shared check counts the first second of driving, which has no rate yet, as left for `sim-rate`: no more.
   assert.ok(of(result, 'drive-smooth').leftForSimRate <= 60)
+})
+
+/** `__slice` over a made-up engine on a clock of its own, run by `go`. `tick(ms, held)` moves the world on. */
+async function played(engine, go, tick) {
+  let run
+  const restore = virtualClock((ms) => tick?.(ms, run.held))
+  run = playing(engine)
+  try { return await go(run) } finally { run.done(); restore() }
+}
+
+test('a sprint and a jump say how fast and how high', async () => {
+  // Feet that run at 4.5 m/s while Shift and W are held, and rise 0.8 m after the key handler's Space.
+  const feet = [0, 0, 0]
+  let air = -1
+  const said = await played({ me: { feet: { at: feet } } }, (run) => {
+    globalThis.engine.input.tap = () => { air = 0 }
+    return run.slice.sprintJump()
+  }, (ms, held) => {
+    if (held.has('ShiftLeft') && held.has('KeyW')) feet[0] += 0.045 * ms
+    if (air >= 0) air += ms / 1000
+    feet[1] = air > 0 && air < 0.8 ? 8 * Math.sin((Math.PI * air) / 0.8) : 0
+  })
+  assert.ok(Math.abs(said.topMs - 4.5) < 0.6, JSON.stringify(said))
+  assert.ok(Math.abs(said.jumpM - 0.8) < 0.1, JSON.stringify(said))
+  assert.ok(said.metres > 9 && said.metres < 12, JSON.stringify(said))
+})
+
+/**
+ * A walk in and out of a made-up shop: the door at the origin, the street toward -z, a room 6 m by 6 m toward +z, and a
+ * doorway `half` metres to each side of the middle. `moved(t, feet)` may throw the player elsewhere.
+ */
+async function visitThe({ half = 0.35, start = [0.7, -3], moved = null }) {
+  const feet = [start[0] * 10, 0, start[1] * 10]
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  let t = 0
+  return played({
+    pose, me: { feet: { at: feet } },
+    walkIn: { placementFor: () => ({ doorX: 0, doorZ: 0, nx: 0, nz: -1, floorYCells: 0 }), isWalkInReady: () => true, get inside() { return feet[2] > 2.5 && feet[2] < 60 && Math.abs(feet[0]) < 30 }, currentPlace: null },
+  }, async (run) => ({ said: await run.slice.visit(100), notes: run.slice.notes, ms: t }), (ms, held) => {
+    t += ms
+    moved?.(t, feet)
+    if (!held.has('KeyW')) return
+    const x = feet[0] + Math.sin(pose.yaw) * 0.014 * ms, z = feet[2] - Math.cos(pose.yaw) * 0.014 * ms
+    // Through the wall only by the doorway.
+    if ((feet[2] < 0) !== (z < 0) && Math.abs(x) > half * 10) return
+    feet[0] = x; feet[2] = z
+  })
+}
+
+test('a start off to one side of a narrow door comes onto its line, goes in and out', async () => {
+  // Straight at the point 3 m in, this start meets the wall 0.35 m off the middle.
+  const { said, notes } = await visitThe({ half: 0.2 })
+  assert.deepEqual(said, { entered: true, exited: true })
+  assert.deepEqual(notes, [])
+})
+
+test('a door that cannot be got through is tried again, and says what it saw', async () => {
+  const { said, notes } = await visitThe({ half: -1 })
+  assert.equal(said.entered, false)
+  assert.equal(said.moved, false)
+  assert.ok(said.depth < 0 && said.offDoorM < 1, JSON.stringify(said))
+  assert.deepEqual([said.inside, said.ready, said.door.length, said.feet.length], [false, true, 3, 3])
+  assert.ok(notes.some((n) => /backed off to try again/.test(n)), notes.join())
+})
+
+test('a player moved away from the door mid-walk is told as moved, and not walked for long', async () => {
+  let thrown = false
+  const { said, notes, ms } = await visitThe({ moved: (t, feet) => { if (t > 1200 && !thrown) { thrown = true; feet[0] = 1800; feet[2] = 500 } } })
+  assert.equal(said.entered, false)
+  assert.equal(said.moved, true)
+  assert.ok(said.offDoorM > 100, JSON.stringify(said))
+  assert.ok(ms < 5000, `${ms} ms`)
+  assert.deepEqual(notes, [])
+})
+
+test('a player moved mid-slice has not played it; the runner\'s own placement is no move', () => {
+  const at = (edit, marks = []) => {
+    const made = session({ edit })
+    return of(analyzeSlice2({ ...made, marks: [...made.marks, ...marks], pageErrors: [], lateCompiles: 0, anomalies: [] }), 'slice-played')
+  }
+  const away = (r, s, t) => { if (t > 15) { s.x += 180; r.eyeX += 180 } }
+  const moved = at(away)
+  assert.equal(moved.status, 'not-measured')
+  assert.match(moved.why, /the player was moved 180 m mid-slice/)
+  assert.doesNotMatch(at(() => {}).why ?? '', /was moved/)
+  const t = 1000 + (DRIVE_S + 15) * 1000
+  assert.doesNotMatch(at(away, [{ name: 'setup', from: t - 100, to: t + 100, cut: true }]).why ?? '', /was moved/)
+})
+
+test('an anomaly from after play ended is not the slice\'s', () => {
+  const made = session()
+  const endMs = made.dump.rows.at(-1)[MOTION_COLUMNS.indexOf('now')]
+  const anomalies = [
+    { kind: 'frame_stall', behindLoader: false, summary: 'Frame stall 267 ms', atMs: endMs + 400, detail: { gapMs: 267 } },
+    { kind: 'late_sector_in_frustum', summary: 'late', atMs: endMs + 500 },
+  ]
+  const result = analyzeSlice2({ ...made, endMs, pageErrors: [], lateCompiles: 0, anomalies })
+  for (const id of ['stalls', 'night-streaming', 'interior-ready']) ok(result, id)
+  const open = analyzeSlice2({ ...made, pageErrors: [], lateCompiles: 0, anomalies })
+  for (const id of ['stalls', 'night-streaming']) assert.equal(of(open, id).status, 'fail', id)
 })
 
 /** `__slice` over a made-up engine, which keeps what was held and what reached the key handlers. */

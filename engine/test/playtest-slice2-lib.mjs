@@ -10,7 +10,9 @@
 //
 // A check is `pass`, `fail` or `not-measured`. Missing data is never a pass.
 import { MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA } from '../page/pace-probe.ts'
-import { analyze, markdown, readRows } from './playtest-action-slice-lib.mjs'
+import { analyze, landingMarks, markdown, readRows, upTo } from './playtest-action-slice-lib.mjs'
+
+export { landingMarks }
 
 export const BOUNDS = {
   /** A night drive reaches this (km/h) and holds it this long (s): one frame thrown past it by a crash is no drive. */
@@ -35,6 +37,8 @@ export const BOUNDS = {
   arriveM: 150,
   /** A drop (m) of the feet or the eye within `dropMs`, or a feet step this far in one frame, is a fall or a teleport. */
   dropM: 0.8, dropMs: 500, stepM: 0.8,
+  /** Feet this far (m) from where the sample before had them, on foot, were moved: no sprint covers it. */
+  movedM: 5,
   /** A jump takes the feet at least this high (m). */
   jumpM: 0.3,
   /** Sprinting: Shift held on foot, moving at least this fast (m/s), for this long in all (s). A walk is slower. */
@@ -48,8 +52,6 @@ const SHIFT = 1 << MOTION_KEYS.indexOf('ShiftLeft')
 const SPACE = 1 << MOTION_KEYS.indexOf('Space')
 /** A key change on foot excuses the eye this long (playtest-action-slice-lib.mjs's KEY_MS): such frames judge nothing. */
 const KEY_MS = 250
-/** The eye's own jerk bound (the shared check's), for a landing's sideways part. */
-const JERK_M = 0.08
 /** Anomalies that say the world was not there when it was needed. */
 const UNREADY = ['late_sector_in_frustum', 'tile_load_failure', 'pool_exhausted', 'invisible_hit']
 
@@ -102,34 +104,6 @@ function withWalkins(dump, track) {
   const col = dump.columns.indexOf('indoors'), at = dump.columns.indexOf('now')
   const samples = join(dump.rows.map((row) => ({ now: row[at] })), track)
   return { ...dump, rows: dump.rows.map((row, i) => (samples[i]?.inside ? row.with(col, 1) : row)) }
-}
-
-/** A landing stops the eye's fall in a frame or two: physics, not a camera fault. After each jump on foot, those frames
- *  are excused one at a time, each only while the eye is slowing to a stop and nothing but its height changes course. */
-export function landingMarks(rows) {
-  const marks = []
-  let pressed = -Infinity, open = false
-  const speed = (from, to, k) => (to[k] - from[k]) / ((to.now - from.now) / 1000)
-  const good = (p, a, b) => b.now > a.now && a.now > p.now && finite(p.eyeX, a.eyeX, b.eyeX, p.eyeY, a.eyeY, b.eyeY, p.eyeZ, a.eyeZ, b.eyeZ)
-  const sideways = (p, a, b) => Math.hypot(speed(a, b, 'eyeX') - speed(p, a, 'eyeX'), speed(a, b, 'eyeZ') - speed(p, a, 'eyeZ')) * ((b.now - a.now) / 1000)
-  for (let i = 2; i < rows.length; i++) {
-    const p = rows[i - 2], a = rows[i - 1], b = rows[i]
-    if (b.carId || a.carId || p.carId) { open = false; continue }
-    if (b.keys & SPACE && !(a.keys & SPACE)) { pressed = b.now; open = true }
-    if (!open || b.now - pressed > 1500 || !good(p, a, b)) continue
-    const fell = speed(p, a, 'eyeY')
-    if (!(fell < -1 && speed(a, b, 'eyeY') > fell + 0.8)) continue
-    for (let j = i; j < rows.length && rows[j].now - b.now <= 60; j++) {
-      const c = rows[j], before = rows[j - 1], first = rows[j - 2]
-      if (!good(first, before, c) || sideways(first, before, c) > JERK_M) break
-      // (A landing only slows the fall: the eye goes no further down than the frame before would take it, and not back up.)
-      const rise = c.eyeY - before.eyeY, reach = Math.max(0, -speed(first, before, 'eyeY')) * ((c.now - before.now) / 1000) + 0.02
-      if (rise > 0.01 || rise < -reach) break
-      marks.push({ name: 'landing', from: c.now - 0.5, to: c.now + 0.5 })
-    }
-    open = false
-  }
-  return marks
 }
 
 /** Every change between outside and inside. */
@@ -193,7 +167,22 @@ function sprinted(rows, samples) {
   return seconds >= BOUNDS.sprintS
 }
 
-function playedCheck(rows, samples, track, changes, did) {
+/** The furthest (m) the player was moved on foot after the car by something other than the runner: a respawn or a
+ *  recovery. 0 when never. `marks`: the runner's own placements are cuts it made. */
+function movedOnFoot(track, phases, marks) {
+  const from = phases.find((p) => p.name === 'sprint-jump')?.from
+  let most = 0, last = null
+  for (const s of track) {
+    if (!(s.now >= from) || s.riding || !finite(s.x, s.z)) continue
+    const far = last ? Math.hypot(s.x - last.x, s.z - last.z) : 0
+    // (A mark between the two samples is the runner's own move.)
+    if (far > BOUNDS.movedM && !marks.some((m) => m.cut && s.now >= m.from && last.now <= m.to)) most = Math.max(most, far)
+    last = s
+  }
+  return most
+}
+
+function playedCheck(rows, samples, track, changes, did, moved) {
   const title = 'Gameplay Slice 2 was played through'
   const problems = []
   if (did?.mount !== 'F') problems.push('F did not get into the car')
@@ -203,6 +192,7 @@ function playedCheck(rows, samples, track, changes, did) {
   const left = did?.drive?.shopLeftM
   if (!(did?.drive?.ended === 'stopped' && finite(left) && Math.abs(left) <= BOUNDS.arriveM)) problems.push(`the drive did not end at the shop (${did?.drive?.ended ?? 'no drive'}, ${finite(left) ? `${left} m left` : 'no distance'})`)
   if (did?.approach?.how !== 'walked') problems.push('the player did not walk to the door')
+  if (moved) problems.push(`the player was moved ${round(moved, 1)} m mid-slice (a respawn or a recovery)`)
   if (!(did?.visit?.entered && did.visit.exited)) problems.push('the runner did not finish its walk in and out')
   if (!track.length) problems.push('the walk-in shop was not sampled')
   if (track.some((s) => s.inside && !(did?.shopId && s.place === did.shopId))) problems.push('the room walked into was not the shop\'s')
@@ -352,10 +342,10 @@ function readyCheck(rows, samples, track, changes, anomalies, pageErrors) {
   return check('interior-ready', title, 'pass', detail)
 }
 
-/** `dump`, `marks`, `phases`, `pageErrors`, `lateCompiles`, `anomalies`: as Action Slice 1's `analyze` (an anomaly may
- *  carry `atMs`, its time on the rows' clock). `track`: the runner's walk-in samples. `did`: what the runner got done. */
-export function analyzeSlice2({ dump, marks = [], phases = [], track = [], pageErrors, lateCompiles, anomalies, did }) {
-  if (dump?.schema !== MOTION_SCHEMA) throw new Error(`not a ${MOTION_SCHEMA} dump`)
+/** `dump`, `marks`, `phases`, `pageErrors`, `lateCompiles`, `anomalies`, `endMs`: as Action Slice 1's `analyze`. `track`: the runner's walk-in samples. `did`: what the runner got done. */
+export function analyzeSlice2({ dump: recorded, marks = [], phases = [], track = [], pageErrors, lateCompiles, anomalies: reported, did, endMs }) {
+  if (recorded?.schema !== MOTION_SCHEMA) throw new Error(`not a ${MOTION_SCHEMA} dump`)
+  const { dump, anomalies } = upTo(endMs, recorded, reported)
   const merged = withWalkins(dump, track)
   const rows = readRows(merged, phases)
   const samples = join(rows, track)
@@ -363,7 +353,7 @@ export function analyzeSlice2({ dump, marks = [], phases = [], track = [], pageE
   const landings = landingMarks(rows)
   const shared = analyze({ dump: merged, marks: [...marks, ...landings], phases, pageErrors, lateCompiles, anomalies })
   const checks = [
-    playedCheck(rows, samples, track, changes, did),
+    playedCheck(rows, samples, track, changes, did, movedOnFoot(track, phases, marks)),
     speedCheck(rows, samples),
     streamingCheck(rows, samples, track, anomalies),
     doorCheck(rows, samples, marks, track, changes),

@@ -3,7 +3,7 @@
 //
 // A check is `pass`, `fail` or `not-measured`. Missing data is never a pass. Bounds are what a person must get
 // (AGENTS.md "Quality"), never multiples of the run's own numbers.
-import { MOTION_CUT, MOTION_SCHEMA } from '../page/pace-probe.ts'
+import { MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA } from '../page/pace-probe.ts'
 
 export const BOUNDS = {
   /** A driven car's drawn speed against its solver's speed, 1st and 99th percentile. */
@@ -154,15 +154,38 @@ function restingRows(rows) {
   return resting
 }
 
-/** Simulated seconds per wall second over the `simWindowS` ending at each row; null until there is that much. */
-function simRates(rows) {
+/**
+ * Rows behind the black cover of a move that teleported the player (recovery.ts: a respawn, an unstuck): the world waits
+ * there for the new place's tiles, and nobody sees it. Only a covered run with a teleport cut counts, and only its
+ * covered rows: a wait still out when the cover lifts is seen, and judged.
+ */
+function coveredMoves(rows) {
+  const moved = new Array(rows.length).fill(false)
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].covered !== 1) continue
+    let j = i, teleported = false
+    for (; j < rows.length && rows[j].covered === 1; j++) teleported ||= Boolean(rows[j].cutBits & MOTION_CUT.teleport)
+    if (teleported) moved.fill(true, i, j)
+    i = j - 1
+  }
+  return moved
+}
+
+/** Simulated seconds per wall second over the `simWindowS` ending at each row; null until there is that much. A row
+ *  `unseen` picks adds nothing: a window runs on across it, so what little is left after it at the end of play is judged
+ *  too. */
+function simRates(rows, unseen) {
   let from = 0, asked = 0, stepped = 0
   const resting = restingRows(rows)
   return rows.map((r, i) => {
+    if (unseen?.[i]) return null
     if (resting[i] || r.paused || !(r.worldRate >= 0.999) || !finite(r.askedS, r.steppedS)) { from = i + 1; asked = 0; stepped = 0; return null }
     asked += r.askedS; stepped += r.steppedS
     // Drop rows from the front while what is left still spans a whole window.
-    while (from < i && asked - rows[from].askedS >= BOUNDS.simWindowS) { asked -= rows[from].askedS; stepped -= rows[from].steppedS; from++ }
+    while (from < i && (unseen?.[from] || asked - rows[from].askedS >= BOUNDS.simWindowS)) {
+      if (!unseen?.[from]) { asked -= rows[from].askedS; stepped -= rows[from].steppedS }
+      from++
+    }
     return asked < BOUNDS.simWindowS - 1e-6 ? null : stepped / asked
   })
 }
@@ -212,16 +235,20 @@ function slowest(slow, phases) {
 function simRateCheck(rows, slow = [], phases = []) {
   const title = 'No slow motion: simulated time keeps up with the wall'
   let worst = null, windows = 0
-  const waiting = rows.filter((r) => !r.paused && r.waitingS > 0)
+  const unseen = coveredMoves(rows)
+  const waiting = rows.filter((r, i) => !unseen[i] && !r.paused && r.waitingS > 0)
   const longest = waiting.reduce((w, r) => (!w || r.waitingS > w.waitingS ? r : w), null)
   const silent = longest !== null && longest.waitingS > BOUNDS.moverSilentS
-  for (const [i, rate] of simRates(rows).entries()) {
+  for (const [i, rate] of simRates(rows, unseen).entries()) {
     if (rate === null) continue
     windows++
     if (!worst || rate < worst.rate) worst = { rate, at: rows[i].now, phase: rows[i].phase }
   }
   const resting = restingRows(rows)
-  const detail = { windows, restingS: round(rows.reduce((s, r, i) => s + (resting[i] ? r.askedS ?? 0 : 0), 0), 2), worstRate: worst && round(worst.rate, 4), worstAt: worst?.at, worstPhase: worst?.phase, longestWaitS: longest ? round(longest.waitingS) : 0, silentAt: silent ? longest.now : undefined, slowAnswers: slow.length, slowest: slowest(slow, phases) }
+  // (Told, so that a pass hides nothing.)
+  const hidden = rows.filter((r, i) => unseen[i])
+  const coveredMove = hidden.length ? { rows: hidden.length, longestWaitS: round(Math.max(0, ...hidden.map((r) => r.waitingS ?? 0))), askedS: round(hidden.reduce((s, r) => s + (r.askedS ?? 0), 0), 2), steppedS: round(hidden.reduce((s, r) => s + (r.steppedS ?? 0), 0), 2) } : undefined
+  const detail = { coveredMove, windows, restingS: round(rows.reduce((s, r, i) => s + (resting[i] ? r.askedS ?? 0 : 0), 0), 2), worstRate: worst && round(worst.rate, 4), worstAt: worst?.at, worstPhase: worst?.phase, longestWaitS: longest ? round(longest.waitingS) : 0, silentAt: silent ? longest.now : undefined, slowAnswers: slow.length, slowest: slowest(slow, phases) }
   if (silent) return check('sim-rate', title, 'fail', detail)
   if (!windows) return check('sim-rate', title, 'not-measured', { why: 'no second of answered mover ticks', ...detail })
   return check('sim-rate', title, verdictOf(worst.rate < BOUNDS.simRate), detail)
@@ -248,6 +275,36 @@ function snapCheck(rows, marks, contacts) {
   const detail = { leftForSimRate, noContactM: spread(free), contactM: spread(touched), worstNoContact: worst && { ...worst, m: round(worst.m), kmh: round(worst.kmh, 1) } }
   if (free.length < BOUNDS.snapSamples) return check('pose-snap', title, 'not-measured', { why: `${free.length} frames driving free, need ${BOUNDS.snapSamples}`, ...detail })
   return check('pose-snap', title, verdictOf(worst.m > BOUNDS.snapM), detail)
+}
+
+const SPACE = 1 << MOTION_KEYS.indexOf('Space')
+
+/** A landing stops the eye's fall in a frame or two: physics, not a camera fault. After each jump on foot, those frames
+ *  are excused one at a time, each only while the eye is slowing to a stop and nothing but its height changes course. */
+export function landingMarks(rows) {
+  const marks = []
+  let pressed = -Infinity, open = false
+  const speed = (from, to, k) => (to[k] - from[k]) / ((to.now - from.now) / 1000)
+  const good = (p, a, b) => b.now > a.now && a.now > p.now && finite(p.eyeX, a.eyeX, b.eyeX, p.eyeY, a.eyeY, b.eyeY, p.eyeZ, a.eyeZ, b.eyeZ)
+  const sideways = (p, a, b) => Math.hypot(speed(a, b, 'eyeX') - speed(p, a, 'eyeX'), speed(a, b, 'eyeZ') - speed(p, a, 'eyeZ')) * ((b.now - a.now) / 1000)
+  for (let i = 2; i < rows.length; i++) {
+    const p = rows[i - 2], a = rows[i - 1], b = rows[i]
+    if (b.carId || a.carId || p.carId) { open = false; continue }
+    if (b.keys & SPACE && !(a.keys & SPACE)) { pressed = b.now; open = true }
+    if (!open || b.now - pressed > 1500 || !good(p, a, b)) continue
+    const fell = speed(p, a, 'eyeY')
+    if (!(fell < -1 && speed(a, b, 'eyeY') > fell + 0.8)) continue
+    for (let j = i; j < rows.length && rows[j].now - b.now <= 60; j++) {
+      const c = rows[j], before = rows[j - 1], first = rows[j - 2]
+      if (!good(first, before, c) || sideways(first, before, c) > BOUNDS.jerkM) break
+      // (A landing only slows the fall: the eye goes no further down than the frame before would take it, and not back up.)
+      const rise = c.eyeY - before.eyeY, reach = Math.max(0, -speed(first, before, 'eyeY')) * ((c.now - before.now) / 1000) + 0.02
+      if (rise > 0.01 || rise < -reach) break
+      marks.push({ name: 'landing', from: c.now - 0.5, to: c.now + 0.5 })
+    }
+    open = false
+  }
+  return marks
 }
 
 /** The second difference of a place over three rows: how far (m) it is from where its last velocity put it. */
@@ -561,11 +618,29 @@ function numbers(rows) {
   }
 }
 
+/**
+ * The trace as play ended at `endMs` (the rows' clock): the probe records on while the runner reads the page, and what
+ * the runner's own reading stalls is no stall of play. The first frame after the end is kept when play had already
+ * waited for it longer than a stall. An anomaly is dropped only when it began after the end (`atMs`: its time on the
+ * rows' clock, at the end of its gap); one without a time is kept.
+ */
+export function upTo(endMs, dump, anomalies) {
+  if (!finite(endMs)) return { dump, anomalies }
+  const at = dump.columns.indexOf('now')
+  const past = dump.rows.findIndex((row) => row[at] > endMs)
+  const owed = past > 0 && endMs - dump.rows[past - 1][at] > BOUNDS.stallMs ? 1 : 0
+  return {
+    dump: { ...dump, rows: past < 0 ? dump.rows : dump.rows.slice(0, past + owed), events: dump.events.filter(([now]) => now <= endMs), slowAnswers: dump.slowAnswers?.filter((a) => !(a.at > endMs)) },
+    anomalies: anomalies?.filter((a) => !(a.atMs - (a.detail?.gapMs ?? 0) > endMs)),
+  }
+}
+
 /** `dump`: the page's `__motion.dump()`. `marks`: what the runner did itself. `pageErrors`, `lateCompiles`,
  *  `anomalies` (the flight recorder's, from the recording on): left out means not measured. `did`: what the runner got
- *  done, given when the whole slice was meant to be played. */
-export function analyze({ dump, marks = [], phases = [], pageErrors, lateCompiles, anomalies, did }) {
-  if (dump?.schema !== MOTION_SCHEMA) throw new Error(`not a ${MOTION_SCHEMA} dump`)
+ *  done, given when the whole slice was meant to be played. `endMs`: when play ended (`upTo`). */
+export function analyze({ dump: recorded, marks = [], phases = [], pageErrors, lateCompiles, anomalies: reported, did, endMs }) {
+  if (recorded?.schema !== MOTION_SCHEMA) throw new Error(`not a ${MOTION_SCHEMA} dump`)
+  const { dump, anomalies } = upTo(endMs, recorded, reported)
   const rows = readRows(dump, phases)
   const contacts = contactTimes(rows)
   const checks = [
@@ -577,7 +652,8 @@ export function analyze({ dump, marks = [], phases = [], pageErrors, lateCompile
     yawCheck(rows, marks, contacts),
     dialCheck(rows, contacts),
     reachedCheck(rows),
-    eyeCheck(rows, marks, contacts),
+    // (Action Slice 1's runner hops when stuck, and lands. Gameplay Slice 2 marks its own landings.)
+    eyeCheck(rows, did ? [...marks, ...landingMarks(rows)] : marks, contacts),
     historyCheck(rows, marks),
     bodyCheck(dump.events, marks),
     stallCheck(rows, anomalies),
