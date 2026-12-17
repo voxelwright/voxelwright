@@ -790,11 +790,14 @@ impl Bodies {
             if !all_fills && clear_boxes.is_empty() && fill_boxes.is_empty() {
                 (pieces, dust)
             } else {
-                let in_any = |boxes: &[([i32; 3], [i32; 3])], x: i32, y: i32, z: i32| -> bool {
-                    boxes.iter().any(|&(lo, hi)| {
-                        x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]
-                    })
+                // Cells come a row at a time, and a tower is 260,000 of them against every edit since: the edits that
+                // reach a row are found once for the row (#1924).
+                let on_row = |boxes: &[([i32; 3], [i32; 3])], y: i32, z: i32, row: &mut Vec<(i32, i32)>| {
+                    row.clear();
+                    row.extend(boxes.iter().filter(|(lo, hi)| y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]).map(|(lo, hi)| (lo[0], hi[0])));
                 };
+                let in_any = |row: &[(i32, i32)], x: i32| row.iter().any(|&(x0, x1)| x >= x0 && x < x1);
+                let (mut row, mut row_fills, mut row_clears) = (None, Vec::new(), Vec::new());
                 support::revalidate_loose(pieces, dust, |x, y, z, k| {
                     let key = [x >> 6, y >> 6, z >> 6];
                     if let Some((kept, _)) = self.ground.kept.get(&key) {
@@ -803,10 +806,15 @@ impl Bodies {
                             Kept::Cells(cells) => cells[at_cell((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
                         };
                     }
-                    if all_fills || in_any(&fill_boxes, x, y, z) {
+                    if row != Some((y, z)) {
+                        row = Some((y, z));
+                        on_row(&fill_boxes, y, z, &mut row_fills);
+                        on_row(&clear_boxes, y, z, &mut row_clears);
+                    }
+                    if all_fills || in_any(&row_fills, x) {
                         return self.ground.kind(x, y, z);
                     }
-                    if in_any(&clear_boxes, x, y, z) {
+                    if in_any(&row_clears, x) {
                         return if self.ground.solid(x, y, z) { k } else { 0 };
                     }
                     k
