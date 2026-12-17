@@ -137,6 +137,10 @@ const PASS_IN = 12
 const PULL_RATE = 8
 /** How fast the eye glides over a change of the height it looks back to the car from (1/s, critically damped). */
 const HEAD_GLIDE = 12
+/** How far (cells) from where its glide would have it the eye is kept by something between the two, before it goes past that. */
+const GLIDE_HOLD = 4
+/** Past something by no more than this (cells) is no hop, and the eye goes: kept under a thing in its way for one frame, it dipped and came back. */
+const GLIDE_HOP = 0.8
 /** How much more of the way back another height has to have clear before it looks back from there. */
 const HEAD_KEEP = 0.1
 /** Cinema shot kinds cycled dynamically. */
@@ -182,6 +186,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   // What the eye looks back to the car from: 1 a little over the roof, 0 the car's middle. After a change of it, how far
   // above the new one the old one was (cells), easing to nothing, and how fast it goes.
   let headAt = 1, headLeft = 0, headVel = 0
+  /** How far over the car's middle (cells) the eye was in the last frame, if it had one in this view, and how fast that went. */
+  let eyeUp: number | null = null, eyeUpVel = 0
   /** Whether that point stands in something, so that nothing can be told from there. */
   let hemmed = false
   /** Coming in after that, for what stands between now: over some frames, the eye being in the clear where it is. */
@@ -521,7 +527,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       camFov = 0; camRoll = 0; camPull = 0; camPullVel = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0
-      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false; placed = false
+      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       lookBackBlend = 0
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
@@ -534,7 +540,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitYaw = orbitOffset
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
-      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false; placed = false
+      room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       camSideOff = 0; drift = 0; slideYaw = 0
       camDriftBlur = 0
       prevFinalYaw = null
@@ -559,7 +565,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
-      shakeM = 0; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; hemmed = false; comingIn = false; placed = false
+      shakeM = 0; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -805,6 +811,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         deps.pose.yaw = wrap(yaw + shakeYaw * 0.5)
         deps.pose.pitch = clamp(pitch + shakePitch * 0.5, -1.2, 0.85)
         deps.lens?.(camFov, camRoll + shakeRoll * 0.5, camEnergy, camDriftBlur)
+        eyeUp = null
         return
       }
 
@@ -1106,9 +1113,49 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         else for (let a = 0; a < 3; a++) exitFromPos[a] = blendTo[a] + (finalPos[a] - blendTo[a]) / exitTransition
       }
 
-      // (The glide over a change of what it looks back from, as far as it stays in the clear.)
-      let glide = headLeft * (1 - chaseRoom) * (1 - curMountMix)
-      for (let k = 0; k < 4 && glide && !spotClear(finalPos[0], finalPos[1] + glide, finalPos[2]); k++) glide = k < 3 ? glide / 2 : 0
+      // The glide over a change of what it looks back from, as far as it stays in the clear: from the height the eye had, up to what
+      // stands in the way and no further, and what that takes off it stays off. Halved until nothing stood two cells from the eye, and
+      // whole again a frame later, it dropped the eye 0.3 m and put it back as a car backed up over something at 4 km/h (#1924).
+      const glides = (1 - chaseRoom) * (1 - curMountMix), want = headLeft * glides
+      let glide = want
+      if (want) {
+        const clear = (g: number) => eyeClear(deps.stands, finalPos[0], finalPos[1] + g, finalPos[2])
+        /** From a glide that is clear towards `to`, as far as it goes: a quarter of a cell at a time, and then to a hair. */
+        const towards = (from: number, to: number): number => {
+          const way = Math.sign(to - from) * 0.25
+          let g = from
+          while (Math.abs(to - g) > 0.25 && clear(g + way)) g += way
+          if (Math.abs(to - g) <= 0.25 && clear(to)) return to
+          let blocked = Math.abs(to - g) <= 0.25 ? to : g + way
+          for (let k = 0; k < 4; k++) { const mid = (blocked + g) / 2; if (clear(mid)) g = mid; else blocked = mid }
+          return g
+        }
+        if (!clear(want)) {
+          const way = Math.sign(want) * 0.25
+          let g = want
+          while (g * way > 0 && !clear(g)) g -= way
+          glide = g * way > 0 ? towards(g, want) : 0
+        }
+        if (eyeUp !== null) {
+          // That can be past something the eye was on this side of: over a thin lintel it was under, 0.3 m in a frame. Where that is a hop,
+          // whichever is nearer to where the eye was going, there or on its own side of it.
+          const had = eyeUp + at[1] - finalPos[1], goes = had + eyeUpVel * dt, side = want < had ? -1 : 1
+          let held: number | null = null
+          for (let d = 0; d <= 2 && held === null; d += 0.25) for (const way of d ? [side, -side] : [side]) if (held === null && clear(had + way * d)) held = d ? towards(had + way * d, had) : had
+          if (held !== null && Math.abs(glide - goes) > GLIDE_HOP && Math.abs(held - want) <= 2 * GLIDE_HOLD) {
+            held = towards(held, want)
+            if (Math.abs(held - want) <= GLIDE_HOLD && Math.abs(held - goes) < Math.abs(glide - goes)) glide = held
+          }
+        }
+        if (glide !== want) {
+          headLeft = glide / glides
+          // (No faster than it settles from there without passing it.)
+          headVel = clamp(headVel, -HEAD_GLIDE * Math.abs(headLeft), HEAD_GLIDE * Math.abs(headLeft))
+        }
+      }
+      const up = finalPos[1] + glide - at[1]
+      eyeUpVel = eyeUp !== null && dt > 0 ? (up - eyeUp) / dt : 0
+      eyeUp = up
       deps.pose.x = finalPos[0] / M
       deps.pose.y = (finalPos[1] + glide) / M
       deps.pose.z = finalPos[2] / M
