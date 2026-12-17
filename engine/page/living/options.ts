@@ -47,7 +47,7 @@ export interface LivingOptions {
   /** In a shared world: the page's line to it, and the made things it knows. The world's own process moves every living thing; this page only says what a rider asks. */
   world?: Link | null
   /** The page's person gets on a thing (true) or is set down off it (false): a body on foot is taken up and put down. */
-  ridden?: (on: boolean) => void
+  ridden?: (on: boolean, eye?: { readonly x: number; readonly y: number; readonly z: number }) => void
   made?: () => Things
   /** A body taken out of the solver with nothing told of it (`vanish`): whoever keeps its piece lets it go. */
   dropped?: (id: number) => void

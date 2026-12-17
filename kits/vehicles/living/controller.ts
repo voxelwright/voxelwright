@@ -836,9 +836,9 @@ export function living(o: LivingOptions): Living {
         ls.dismountSuppressed = true
       } else if (ls.dismountSuppressed) {
         ls.dismountSuppressed = false
-        if (!ls.riding) o.ridden?.(false)
+        if (!ls.riding) o.ridden?.(false, eyeWas)
       } else if (!was !== !ls.riding) {
-        o.ridden?.(!!ls.riding)
+        o.ridden?.(!!ls.riding, eyeWas)
       }
     }
     const at = ls.riding && where(ls.riding)
