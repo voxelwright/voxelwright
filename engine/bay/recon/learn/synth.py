@@ -4,17 +4,20 @@
     synth.py wall DIR OUT.png REAL.png ...   # twelve synthetic views beside twelve real ones from unroll.py
     synth.py overlay SHEET.npz OUT.png [--view N]   # the edges of `kind` over a view; use sheets made with --exact
 
-One seed is one front (styles.py) between neighbours, across from other fronts, with a street before it. It gives one
+One seed is one front (styles.py, with the carved work of ornament.py) between neighbours, across from other fronts, with a street before it. It gives one
 sheet a mass, named SEED-MASS.npz, as unroll.py gives one strip a mass. front.py holds the labels and their rule,
 synth_render.py draws. `run` keeps one Blender open and shares the rest of the work over the processors.
 
-    the way     the road runs along the front, with a car at 2.5 m in one or two lanes, 3.6 m between photographs, as in
+    the shares  a seed under 10000 (EVEN) draws its style by the shares in styles.STYLES, the largest of them .22. From 10000 on the
+                styles take turns, so seven seeds in a row hold one of each. Neighbours always follow the shares. The chance of
+                every smaller thing (a hood, a flag, an open shop door) stands where it is drawn, in styles.py.
+    the way     the road runs along the front, with a camera at 1.6 to 3.4 m, most often near 2.5 m, in one or two lanes, 3.6 m between photographs, as in
                 cameras.json. unroll.py's own `pick` chooses the views and its own `Strip` lays them on the wall line.
     the faults  each camera is put 1 to 5 cm and about a tenth of a degree from where it stood, and the wall line 2 to 8 cm
                 off and a little turned, before anything is unrolled. `ray` and `relief` are given from the faulty line, as
                 they would be. The answers are the true ones. --exact leaves the faults out.
-    the film    exposure for the whole scene and not the wall, a cool or warm cast, a soft lens, uneven stitching,
-                the halo of a sharpened photograph, noise, JPEG.
+    the film    exposure for the whole scene and not the wall, a cool or warm cast, a soft lens, light scattered in it, coloured
+                edges, uneven stitching, the halo of a sharpened photograph, noise on walls and next to none in the sky, JPEG.
 
 Everything drawn is made here: no texture, sky or photograph is downloaded, so no licence but ours is on it. Letters are
 set in DejaVu and Liberation, which are free to use and to ship in pictures."""

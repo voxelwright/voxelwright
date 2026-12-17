@@ -170,7 +170,9 @@ class House:
         self.win = pick(r, ['hung', 'hung', 'hung', 'hung3', 'trans', 'case', 'tri'])
         self.lit = r.random() < .35
         o = self.o = r.spawn(1)[0]      # ornament, cloth and shop windows draw from a stream of their own, so that more of them moves nothing else
-        self.rich = float(o.uniform(0, 1))
+        self.rich = float(o.uniform(0, 1) ** .7)
+        if self.rich > .45:      # broad casings go with rich work
+            self.case *= o.uniform(1.1, 1.7)
         if o.random() < .25:      # three or four colours, as many of the old houses are painted
             self.accent = tint(o, pick(o, LOUD + BODY))
         if self.hood in ('pediment', 'brackets') or self.hood == 'shelf' and o.random() < .35:
@@ -488,7 +490,7 @@ class House:
         r, d = self.r, -back
         if look is None and r.random() < .1 or look == 'glazed' and back > .3 and r.random() < .08:
             return self.passage(m, a0, a1, y0, y1, r.uniform(2.5, 3.6))
-        if self.o.random() < (.22 if look in ('glazed', 'half') and transom else .08):
+        if self.o.random() < (.36 if look in ('glazed', 'half') and transom else .12):
             return self.entry(m, a0, a1, y0, y1)
         look = look or pick(r, ['panel', 'panel', 'half', 'half', 'glazed', 'glazed', 'bars', 'plain'])
         col = leaf or tint(r, pick(r, LOUD + SASH + [(95, 60, 40), (120, 80, 50), (70, 45, 35)]))
@@ -544,7 +546,7 @@ class House:
 
     def garage(self, m, a0, a1, y0, y1, back=.12):
         r, d = self.r, -back
-        if r.random() < .12:
+        if r.random() < .14:
             return self.passage(m, a0, a1, y0, y1, 3.6, True)
         col = tint(r, pick(r, TRIM + BODY + [(110, 80, 60), (90, 60, 45)]))
         m.hole(a0, a1, y0, y1)
@@ -831,10 +833,12 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
     r = h.r
     mid, pan = pick(r, [None, 'shelf', 'none']), pick(r, ['plain', 'roundel', 'garland', 'diamond', None, None])
     o = h.o
-    if pan and o.random() < .6 or h.rich > .75:
+    if pan and o.random() < .6 or h.rich > .45:
         pan = pick(o, ['sun', 'split', 'cross', 'swags', 'panels', 'scroll', 'leaves', 'lattice', 'suns'])
+    work = pick(o, orn.FRIEZES)
     post = pick(o, ['round', 'square', 'turned', None]) if h.rich > .4 else None
     arch = r.random() < .15
+    edge = o.uniform(.09, .17) if h.rich > .35 and o.random() < .75 else 0      # boards or pilasters up every corner of a bay
     for i in range(n):
         y = y0 + i * high
         for f, t in enumerate(tag):
@@ -842,6 +846,11 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
             w = a1 - a0
             if t == 'side' or f in skip:
                 continue
+            if edge and t in ('front', 'cheek') and w > .62:
+                for x in (a0, a1 - edge):
+                    orn.pilaster(h, m, x, x + edge, y + .12, y + high - .12, .045) if h.rich > .7 else m.box(x, x + edge, y, y + high, 0, .035, 'trim', 'gloss', h.trim)
+                if h.rich > .55 and high - sill - tall > .4:      # a frieze over the windows, under the next floor
+                    orn.frieze(h, m, a0 + edge + .02, a1 - edge - .02, y + high - .34, y + high - .14, work)
             if t == 'round':
                 if w > .45:
                     h.window(m, a0 + .04, a1 - .04, y + sill, y + sill + tall, 'hung' if h.win != 'case' else 'case', case=0, hood='none', deep=.5)
@@ -880,6 +889,9 @@ def floors(h, m, tag, y0, n, high, sill, tall, wall=None, skip=()):
                     h.window(m, q - ww / 2, q + ww / 2, y + sill, y + sill + tall, arch=min(ww / 2, .4) if arch and t == 'flat' else 0, hood=mid or h.hood, deep=.8 if t == 'front' else 2.2)
                 if pan and t == 'front' and high - tall > 1:
                     h.panel(m, a0 + .12, a1 - .12, y + sill - .85, y + sill - .2, pan)
+                elif pan and h.rich > .6 and high - tall > 1 and i:
+                    for j in range(c):
+                        h.panel(m, a0 + w * j / c + k - .05, a0 + w * (j + 1) / c - k + .05, y + sill - .7, y + sill - .2, pan)
 
 
 def clutter(h, m, low):
@@ -1031,7 +1043,7 @@ def victorian(h, g):
     else:
         h.window(m0, c - .5, c + .5, g + .7, y - .4, hood='none')
     e0 = o + (a + bw + .3 if flip else .35)
-    if h.o.random() < .3:      # the tradesmen's way, dark, beside or under the steps
+    if h.o.random() < .45:      # the tradesmen's way, dark, beside or under the steps
         x = o + (.08 if not flip else W - .95)
         if not any(x < q[1] + .1 and x + .85 > q[0] - .1 for q in m0.holes):
             h.entry(m0, x, x + .85, g, g + min(2.1, base - .25), h.o.uniform(1.2, 2.6))
@@ -1044,7 +1056,8 @@ def victorian(h, g):
     h.band(m0, [1], y - .14, .14, .06)
     # floors above
     ln, tag = line(W, [(a, a + bw, shape, r_(r, .7, 1.0))])
-    m1 = Mass(ln, y, y + n * high + .9)
+    crown = .9 if h.rich < .4 else round(h.o.uniform(1., 1.5), 1)
+    m1 = Mass(ln, y, y + n * high + crown)
     walls(h, m1, mat, h.body)
     flat = int(np.argmax([(m1.length[f] if t == 'flat' else 0) for f, t in enumerate(tag)]))
     q0, q1 = m1.start[flat], m1.start[flat + 1]
@@ -1072,7 +1085,7 @@ def victorian(h, g):
         for f, side in ((mid[0], 0), (mid[-1], 1)):
             if m1.length[f] > .3:
                 x = m1.start[f + side] - .24 * side
-                orn.pilaster(h, m1, x, x + .24, y, m1.y1 - .95)
+                orn.pilaster(h, m1, x, x + .24, y, m1.y1 - crown - .05)
     if look == 'stick':
         for f in mid:
             for x in (m1.start[f], m1.start[f + 1] - .12):
@@ -1109,7 +1122,7 @@ def victorian(h, g):
         out.append(m2)
     else:
         h.gap = r_(r, .4, .8)
-        h.cornice(m1, mid, m1.y1 - .9, .9, r_(r, .35, .6), True, r.random() < .5)
+        h.cornice(m1, mid, m1.y1 - crown, crown, r_(r, .35, .6), True, r.random() < .5)
         if look == 'stick' and r.random() < .5:
             m1.poly([(q0 + .2, m1.y1 - .9), (q1 - .2, m1.y1 - .9), ((q0 + q1) / 2, m1.y1 - .2)], 0, .5, 'trim', 'gloss', h.accent)
     return out
@@ -1173,7 +1186,7 @@ def edwardian(h, g):
     top = m1.y1
     h.cornice(m1, mid, top - .8, .8, r_(r, .4, .9), r.random() < .7, r.random() < .5)
     flats = [f for f, t in enumerate(tag) if t == 'flat' and m1.length[f] > 1.6]
-    if n > 1 and flats and r.random() < .6:
+    if n > 1 and flats and r.random() < .7:
         f = pick(r, flats)
         c, w = (m1.start[f] + m1.start[f + 1]) / 2, min(m1.length[f] - .1, 3.2)
         h.escape(m1, c - w / 2, c + w / 2, [y + i * high + .1 for i in range(n)])
@@ -1244,7 +1257,7 @@ def commercial(h, g):
     for i in range(k):
         a0, a1 = o + W * i / k + pier / 2 + .05, o + W * (i + 1) / k - pier / 2 - .05
         q = r.random()
-        if h.o.random() < .1:
+        if h.o.random() < .14:
             h.entry(m0, a0, a1, g, g + min(3.6, base - .7), h.o.uniform(1.5, 5))
         elif q < .55:
             h.shop(m0, a0, a1, g, g + base - .3)
@@ -1500,8 +1513,9 @@ def flats(h, g):
     return [m0, m1]
 
 
-# The shares. Real San Francisco blocks mix all of these; none is more than about a fifth, so no one style rules.
-STYLES = {victorian: .21, edwardian: .19, stucco: .12, commercial: .15, infill: .11, plain: .11, flats: .11}
+# The shares. Real San Francisco blocks mix all of these; none is more than about a fifth, so no one style rules. They stand in this
+# order so that a seed keeps, as near as it can, the style it had when there were five.
+STYLES = {victorian: .22, flats: .10, edwardian: .20, stucco: .12, plain: .09, commercial: .16, infill: .11}
 
 
 def front(r, atlas, g=0., style=None):
