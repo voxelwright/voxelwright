@@ -16,6 +16,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent.parent)]
 import bake  # noqa: E402
 import build  # noqa: E402
 import cells  # noqa: E402
+import metal  # noqa: E402
 from sheets import KINDS  # noqa: E402
 
 K = {name: i for i, name in enumerate(KINDS)}
@@ -80,6 +81,8 @@ class Own:
             material = np.array([MATERIAL.get(name, 0) for name in KINDS])[sheet['kind']]
             use = (material != 0) & (material != MATERIAL['glass'])
             rows.append(np.c_[material[use] == MATERIAL['wall'], sheet['colour'][use].astype(float)])
+            if 'iron' in sheet:
+                rows.append(np.r_[0, sheet['iron'].astype(float)][None])
         rows, count = np.unique(np.concatenate(rows), axis=0, return_counts=True)
         lab, lead, self.of = oklab(rows[:, 1:]), [], {}
         owner = np.zeros(len(rows), int)
@@ -382,6 +385,14 @@ def front(spec, answers, *, framed=False, bearing=False, own=None):
         rows, stats = fold(spec, m, answers.get(j), material | tint << 8, framed, bearing=bearing, own=own)
         all_rows.append(rows)
         report[j] = stats
+    # Fire escapes stand before all masses. The wall keeps any cell both claim.
+    for j, answer in answers.items():
+        if answer is not None and 'bars' in answer:
+            wall = set(map(tuple, np.concatenate(all_rows)[:, :3].astype(int).tolist()))
+            xyz, guessed = metal.cells_of(answer['bars'], spec['origin'], spec['along'], wall)
+            paint = packed('metalwork', answer['iron'].astype(float), own)
+            all_rows.append(np.c_[xyz, np.full(len(xyz), paint), np.where(guessed, GUESSED, build.SOURCES['seen'])])
+            report[j]['iron'] = len(xyz)
     rows = np.concatenate(all_rows).astype(np.int32)
     return (rows[:, :3], rows[:, 3], rows[:, 4].astype(np.uint8)), report
 
