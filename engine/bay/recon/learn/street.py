@@ -18,6 +18,7 @@ import numpy as np
 
 import measured
 import metal
+import mix
 import shapes
 import sheets
 import shop
@@ -109,13 +110,23 @@ def shape(path):
     # probabilities. Passing chance to shapes would join more panes.
     with np.load(path) as z:
         net = {k: z[k] for k in ('kind', 'out', 'colour')}
-        # `whole`: shaped already, with whole windows laid on it (mix.py); shaping it again would eat their bars
-        a = {k: v.copy() for k, v in net.items()} if 'whole' in z else shapes.shapes(net)
+        # `things`, `sure`: whole windows from place.py. They go on last, over the wall made whole behind a fire escape too,
+        # or its iron would cut them and they would hide it.
+        own = (z['things'], z['sure']) if 'things' in z else None
         if 'chance' in z:
             net['chance'] = z['chance']
+
+    def drawn(cells):
+        cells = {k: cells[k] for k in ('kind', 'out', 'colour')}
+        got = shapes.shapes(cells)
+        if own:
+            mixed = mix.mixed(got, cells, *own)
+            got = got | {k: mixed[k].astype(got[k].dtype) for k in cells}
+        return got
+    a = drawn(net)
     escape = metal.beneath(net, len(net['kind']) - (28 if path.stem.endswith('-0') else 0))
     if escape:      # straight windows need the wall without its fire escapes
-        net['escape'] = escape | shapes.shapes({k: escape[k] for k in ('kind', 'out', 'colour')})
+        net['escape'] = escape | drawn(escape)
     return a, net, time.monotonic() - start
 
 

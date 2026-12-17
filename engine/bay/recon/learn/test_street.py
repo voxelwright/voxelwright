@@ -72,15 +72,23 @@ class Street(unittest.TestCase):
         self.assertTrue((glass['colour'] == .18).all())
         self.assertTrue((glass['kind'] == ac.K['wall']).all())
 
-    def test_a_whole_answer_is_not_shaped_again(self):
-        kind = np.full((12, 20), ac.K['wall'], np.uint8)
-        kind[2:8, 4:6] = ac.K['frame']          # a short bar: shaping would drop or move it
-        answer = dict(kind=kind, out=np.zeros_like(kind, np.int8), colour=np.full((12, 20, 3), .3, np.float16))
-        np.savez(self.path, **answer, whole=True)
-        with patch.object(street.shapes, 'shapes', side_effect=AssertionError('shaped')):
-            a, net, _ = street.shape(self.path)
-        np.testing.assert_array_equal(a['kind'], kind)
-        self.assertIsNot(a['kind'], net['kind'])
+    def test_whole_windows_go_on_the_wall_behind_a_fire_escape(self):
+        """The iron is still found under the windows laid over it, and does not cut them."""
+        k = ac.K
+        kind = np.full((60, 80), k['wall'], np.uint8)
+        kind[34:42, 10:60] = k['metalwork']
+        out = np.where(kind == k['metalwork'], 9, 0).astype(np.int8)
+        own = np.array([street.mix.T.blank('window', (22, 24, 40, 36), k['glass'])], street.mix.T.ROW)
+        own['rim'] = 1
+        answer = dict(kind=kind, out=out, colour=np.full((60, 80, 3), .3, np.float16))
+        path = self.path.with_name('T-1.npz')          # an upper mass
+        np.savez(path, **answer)
+        _, plain, _ = street.shape(path)
+        np.savez(path, **answer, things=own, sure=np.ones(1))
+        a, net, _ = street.shape(path)
+        self.assertEqual(net['escape']['bands'], plain['escape']['bands'])
+        self.assertTrue((a['kind'][24:33, 26:34] == k['glass']).any())
+        self.assertFalse((net['escape']['kind'][22:40, 24:36] == k['wall']).any())
 
     def test_view_count_checked_before_jpeg_decode(self):
         np.savez(self.path, jpg0=np.array([0], np.uint8))
