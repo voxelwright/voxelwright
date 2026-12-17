@@ -88,7 +88,10 @@ A released city's first frames can show opaque glass while the GPU compiles the 
 - The march writes how far off the first pane is and what it lets through (`march.panes`). The wand's ring, people and loose bodies read it, so they are tinted behind glass. Crumbs, smoke and water are drawn over it untinted.
 - Mirrors off (Shift+M, or `?mirrors=0`) is a pipeline of its own with no glass in it: a pane is a pale face again.
 
+- A pane off the grid's bearing is a flight of cells, one deep every few along, and is drawn as one sheet (#1867). The side of a step takes the sheet's own normal (`sheetNormal` in `march-trace/vis.ts`), cells of plain glass that meet only along an edge count as one pane (`sashGap`), and a ray across a step is tinted by the sheet's thickness and not by the cell more or less it passed. A room's wall seen through the pane takes the same normal rule. Before, every step was a bright line up the glass. A front about 5° off the grid steps every 12 cells.
+
 `node test/glass.mjs` (in `engine/`) checks a lamp seen through glass from outside and inside, and hidden with mirrors off.
+`node engine/test/glass-step.mjs` (from the root) puts up stepped panes of two slopes, seen square and from the side, and reads what each pixel met: one face, no second pane across a step, and an even tint.
 
 ## A shared world
 

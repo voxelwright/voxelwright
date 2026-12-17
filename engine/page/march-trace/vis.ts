@@ -369,16 +369,20 @@ ${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole:
 }
 // A pane off the grid's bearing is a flight of cells, one deep every few along. The side of such a step is part of the
 // same sheet (#1867): it takes the sheet's own normal, or the grazing side mirrors the sky as a bright line up the pane.
+// So does a room's wall seen through it, whose step sides took the sun or the shade alone.
 // A step's side is one cell wide, with air before it and the sheet going on behind the air. A free edge, the jamb side
-// of a return and a pane at 45 degrees (both its faces one wide) keep their own.
+// of a return and a sheet at 45 degrees (both its faces one wide) keep their own.
+fn sameSheet(kind: u32, other: u32) -> bool {
+  return select(other == kind, windowGlass(other), windowGlass(kind));
+}
 fn sheetNormal(rd: vec3f, hit: Hit) -> vec3f {
   var n = hit.n;
   if (n.y == 0.0 && (n.x != 0.0 || n.z != 0.0)) {
     let c = hit.cell - g.level[hit.level].cells;
     let out = vec3i(n);
     let along = select(vec3i(0, 0, select(-1, 1, rd.z > 0.0)), vec3i(select(-1, 1, rd.x > 0.0), 0, 0), n.x == 0.0);
-    if (!windowGlass(kindAt(c - along, hit.level)) && windowGlass(kindAt(c + out + along, hit.level))
-        && windowGlass(kindAt(c - out, hit.level)) && !windowGlass(kindAt(c - out - along, hit.level))) {
+    if (!sameSheet(hit.kind, kindAt(c - along, hit.level)) && sameSheet(hit.kind, kindAt(c + out + along, hit.level))
+        && kindAt(c - out, hit.level) != 0u && !sameSheet(hit.kind, kindAt(c - out - along, hit.level))) {
       n = -vec3f(along);
     }
   }
@@ -396,7 +400,9 @@ fn sheetThick(rd: vec3f, hit: Hit, leave: f32, stepped: bool) -> f32 {
   if (hit.n.y == 0.0 && (stepped || select(next.x != c.x, next.z != c.z, hit.n.x != 0.0))) {
     var cells = 1;
     while (cells < 4 && windowGlass(kindAt(c - vec3i(hit.n) * cells, hit.level))) { cells++; }
-    if (cells < 4) { thick = f32(cells) / (max(abs(dot(rd, hit.n)), 0.1) * lv.scale); }
+    // (Seen nearly along it, or by its free end, the path is the better measure.)
+    let square = abs(dot(rd, hit.n));
+    if (cells < 4 && square > 0.35) { thick = f32(cells) / (square * lv.scale); }
   }
   return thick;
 }
@@ -525,7 +531,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   for (var seg = 0u; seg < 5u; seg++) {
     var hit = trace(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true);
     var stepped = false;
-    if (hit.t >= 0.0 && windowGlass(hit.kind) && (hit.kind & 64u) == 0u && hit.level <= 1u) {
+    if (hit.t >= 0.0 && (inPane || windowGlass(hit.kind)) && (hit.kind & 79u) != 13u && (hit.kind & 64u) == 0u && hit.level <= 1u) {
       let sheet = sheetNormal(rd, hit);
       stepped = any(sheet != hit.n);
       hit.n = sheet;
