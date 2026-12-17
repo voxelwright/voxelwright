@@ -14,6 +14,7 @@ import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } f
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
+import { LOCAL } from './local.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
@@ -105,12 +106,19 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   createLayouts(st)
 
+  const finishWords = world.options.surveyedWalls ? LOCAL?.bay?.wallFinishWords ?? 0 : 0
+  if (!Number.isSafeInteger(finishWords) || finishWords < 0 || (SIDEWALK_WORDS + finishWords + 8) * 4 > device.limits.maxStorageBufferBindingSize) {
+    throw new Error('Invalid wall finish field size')
+  }
+  const finishConstants: Record<string, number> = finishWords ? { WALL_FINISH_WORDS: finishWords } : {}
   st.visExtraConstants = {
+    ...finishConstants,
     ...(TRIES !== 16 && st.world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
     ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
     ...(PANES !== 2 ? { GLASS_PANES: PANES } : {}),
   }
   st.shadeExtraConstants = {
+    ...finishConstants,
     ...(TRIES !== 16 && st.world.options.bricks && !INLOOP ? { FINE_TRIES: TRIES } : {}),
     ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
   }
@@ -264,7 +272,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.runoffLoading = null
   st.runoffFailed = false
   st.pendingRunoffParked = undefined
-  createFallbacks(st)
+  createFallbacks(st, finishWords)
   // If clustered-lights initialization fails (e.g. unsupported compute or OOM), immediately clear the boot
   // expectation so night draws fall back cleanly to compiling the non-clustered variant instead of stalling (#1796).
   const origInitClustered = st.localLights.initClustered.bind(st.localLights)
@@ -1049,21 +1057,38 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     roadField(knots, walk) {
       if (st.world.options.surveyedWalls) {
         st.device.queue.writeBuffer(st.roadBuffer, 0, knots)
-        const tail = st.marksBuffer.size - SIDEWALK_WORDS * 4
+        const tail = st.marksBuffer.size - (SIDEWALK_WORDS + finishWords) * 4
         if (tail >= 32) st.device.queue.writeBuffer(st.marksBuffer, tail, walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk)
         // A rolled-back core with only the two survey planes has no detail flag.
         if (knots.length === ROAD_WORDS) st.device.queue.writeBuffer(st.roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
       }
     },
     wallField(planes) {
-      if (st.world.options.surveyedWalls && planes.length <= WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes)
+      if (!st.world.options.surveyedWalls) return
+      if (planes.length > WALL_WORDS + finishWords) throw new Error('Wall survey exceeds its baked capacity')
+      st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes, 0, Math.min(planes.length, WALL_WORDS))
+      if (finishWords) {
+        // The shade pass already reads marks. A single zero retires the old list when leaving the block.
+        const tail = st.marksBuffer.size - 4 * finishWords
+        if (planes.length > WALL_WORDS) st.device.queue.writeBuffer(st.marksBuffer, tail, planes, WALL_WORDS)
+        else st.device.queue.writeBuffer(st.marksBuffer, tail, noWalk, 0, 1)
+      }
     },
     marks(bytes, onFinish) {
       const words = marksGrid(bytes, onFinish)
       if (!words) return -1
       const count = words.length > 8 ? words[7] : 0
-      st.marksBuffer.destroy()
-      st.marksBuffer = st.device.createBuffer({ label: 'marks', size: words.byteLength + SIDEWALK_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      const previous = st.marksBuffer
+      const size = words.byteLength + (SIDEWALK_WORDS + finishWords) * 4
+      if (size > st.device.limits.maxStorageBufferBindingSize) throw new Error('Marks and wall finish survey exceed GPU storage')
+      st.marksBuffer = st.device.createBuffer({ label: 'marks', size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
+      if (finishWords) {
+        // Road marks can arrive after the wall survey.
+        const enc = st.device.createCommandEncoder()
+        enc.copyBufferToBuffer(previous, previous.size - 4 * finishWords, st.marksBuffer, size - 4 * finishWords, 4 * finishWords)
+        st.device.queue.submit([enc.finish()])
+      }
+      previous.destroy()
       st.device.queue.writeBuffer(st.marksBuffer, 0, words)
       releaseBuffer(words.buffer)
       st.shadeBind0 = makeShadeBind0(st)

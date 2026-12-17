@@ -31,15 +31,17 @@ struct Plane {
     /// Low 23 bits of building seed for deterministic `(buildingId, floor, bay)` upper-window parallax (#1562).
     seed: u32,
     /// `module (0..255) | (flip_tangent << 8)` so `cs_vis` matches `bay_window_layout` bay indexing exactly (#1562).
+    /// Reconstruction plaster uses bits 10..11 for its face finish and 12+ for the local placement.
     mod_flip: i32,
 }
 
 thread_local! {
+    static FINISHES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static FIELD: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static FACES: RefCell<Vec<street_faces::StreetFace>> = const { RefCell::new(Vec::new()) };
 }
 
-fn gather(x: i32, z: i32) -> Vec<Plane> {
+fn gather(x: i32, z: i32, finishes: &mut Vec<f32>) -> Vec<Plane> {
     let corner = [x - REACH, z - REACH];
     let mut planes = Vec::new();
     STATE.with(|s| {
@@ -49,16 +51,41 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
             for h in s.heroes.borrow().iter() {
                 if h.along != [1., 0.] || h.low[0] > x + REACH || h.high[0] < x - REACH
                     || h.low[1] > z + REACH || h.high[1] < z - REACH { continue; }
-                crate::landmarks::for_each_wall(h.sort, |&[a, b, c, d, base, top]| {
-                    let (dx, dz) = (c - a, d - b);
-                    let length = dx.hypot(dz);
-                    planes.push(Plane {
-                        x: (h.at[0] - corner[0]) as f32 + (a + c) * 0.5,
-                        z: (h.at[2] - corner[1]) as f32 + (b + d) * 0.5,
-                        half: length * 0.5, n: [-dz / length, dx / length],
-                        base: h.at[1] + base as i32, eave: h.at[1] + top as i32,
-                        trim: 0, seed: 0, mod_flip: 0,
-                    });
+                crate::landmarks::visit_walls(h.sort, |pack| {
+                    let finish = &pack.finish;
+                    if !finish.tags.is_empty() {
+                        finishes[0] += 1.;
+                        finishes.extend(h.at.map(|i| i as f32));
+                        let [nx, ny, nz] = pack.finish_dimensions();
+                        let columns = pack.finish_field_words() - 7 - finish.runs.len();
+                        finishes.extend([nx as f32, ny as f32, nz as f32, finish.runs.len() as f32]);
+                        let first = finishes.len();
+                        finishes.resize(first + columns, 0.);
+                        // One-based offsets, zero for an empty column. Bit 22
+                        // ends its list, so a hit reads just the local runs.
+                        for (j, &[key, span]) in finish.runs.iter().enumerate() {
+                            if j == 0 || finish.runs[j - 1][0] != key {
+                                let x = key as usize & 1023;
+                                let z = (key >> 10) as usize & 1023;
+                                let column = if key >> 20 == 0 { z * nx + x } else { nx * nz + z * (nx / 2) + x };
+                                finishes[first + column] = (j + 1) as f32;
+                            }
+                            let end = j + 1 == finish.runs.len() || finish.runs[j + 1][0] != key;
+                            finishes.push((span | (end as u32) << 22) as f32);
+                        }
+                    }
+                    for (i, &[a, b, c, d, base, top]) in pack.walls.iter().enumerate() {
+                        let (dx, dz) = (c - a, d - b);
+                        let length = dx.hypot(dz);
+                        planes.push(Plane {
+                            x: (h.at[0] - corner[0]) as f32 + (a + c) * 0.5,
+                            z: (h.at[2] - corner[1]) as f32 + (b + d) * 0.5,
+                            half: length * 0.5, n: [-dz / length, dx / length],
+                            base: h.at[1] + base as i32, eave: h.at[1] + top as i32,
+                            trim: 0, seed: 0,
+                            mod_flip: finish.tags.get(i).map_or(0, |&tag| i32::from(tag) << 10 | (finishes[0] as i32) << 12),
+                        });
+                    }
                 });
             }
         }
@@ -183,8 +210,16 @@ fn pack(x: i32, z: i32, planes: &[Plane], out: &mut Vec<f32>) {
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
     FIELD.with_borrow_mut(|out| {
-        let planes = if is_style_c() { gather(x, z) } else { Vec::new() };
-        pack(x, z, &planes, out);
+        FINISHES.with_borrow_mut(|finishes| {
+            finishes.clear();
+            finishes.push(0.);
+            let planes = if is_style_c() { gather(x, z, finishes) } else { Vec::new() };
+            pack(x, z, &planes, out);
+            if finishes.len() > 1 {
+                out.resize(CAPACITY, 0.);
+                out.extend_from_slice(finishes);
+            }
+        });
         out.as_ptr()
     })
 }

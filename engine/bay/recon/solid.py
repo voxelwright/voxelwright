@@ -126,6 +126,7 @@ def solid(spec, outline, roof, floors, *, front=None):
     runs[:, 4] &= 65535
     return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
                 plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls, doorways=doorways, supports=supports,
+                wallFinishes=build.wall_finishes(spec, walls),
                 runs=runs.ravel().tolist(), frontGuesses=guesses.tolist(),
                 frontSources=np.bincount(sources).tolist(), levels=levels)
 

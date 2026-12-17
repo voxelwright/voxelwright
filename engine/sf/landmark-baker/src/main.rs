@@ -502,6 +502,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
         tread_grid,
         mask_grid,
         walls: vec![],
+        finish: Default::default(),
         decks,
     }
 }

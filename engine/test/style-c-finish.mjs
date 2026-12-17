@@ -13,7 +13,10 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
-import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_FINISH_WGSL, WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
+import { VIS_PACK_WGSL } from '../page/march-trace/common.ts'
+import { BRICK_SURFACE_SHADE_WGSL, brickSurfaceBindings } from '../page/brick-surface-wgsl.ts'
+import { PAINT } from '../page/march/materials.ts'
 import { readSource } from './lib/page-source.mjs'
 
 const args = process.argv.slice(2)
@@ -162,11 +165,7 @@ fn kindExactAt(c: vec3i, L: u32) -> u32 {
   if (any(c < vec3i(0)) || any(c >= vec3i(${N}, ${TALL}, ${N}))) { return 0u; }
   return cells[u32(c.x + ${N} * (c.z + ${N} * c.y))];
 }
-fn unpackFace(i: u32) -> vec3f {
-  if (i == 1u) { return vec3f(1, 0, 0); } if (i == 2u) { return vec3f(-1, 0, 0); }
-  if (i == 3u) { return vec3f(0, 1, 0); } if (i == 4u) { return vec3f(0, -1, 0); }
-  if (i == 5u) { return vec3f(0, 0, 1); } return vec3f(0, 0, -1);
-}
+${VIS_PACK_WGSL}
 ${WALL_SURFACE}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= vec2u(${RAYS}))) { return; }
@@ -190,9 +189,99 @@ ${WALL_SURFACE}
   let k = (id.x + id.y * ${RAYS}u) * 3u;
   let hit = wallHit(rd, t, c, kind, face);
   outs[k] = vec4f(rd, t);
-  outs[k + 1u] = vec4f(hit, f32(kind), f32(face));
+  outs[k + 1u] = vec4f(hit.xy, f32(kind), f32(face));
   outs[k + 2u] = vec4f(vec3f(c), 0.0);
 }`
+
+// One wall, one recess and a view through glass. Compare the actual shading
+// with unit albedo so a change of paint cannot hide a change of relief.
+async function checkCladding(page) {
+  const code = /* wgsl */ `
+const ROAD_UNIT = 1.0;
+struct Level { cells: vec3i }
+struct G { eye: vec3f, sea: f32, sun: vec4f, fog: vec4f, fogTint: vec4f, level: array<Level, 1>, day: f32 }
+var<private> g: G;
+@group(0) @binding(0) var<storage, read> roadField: array<f32>;
+@group(0) @binding(3) var<storage, read> marks: array<u32>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4f>;
+fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
+${VIS_PACK_WGSL}
+${WALL_SURFACE}
+${PAINT.split('fn paint(')[0]}
+${WALL_FINISH_WGSL}
+${brickSurfaceBindings(0, 2)}
+${BRICK_SURFACE_SHADE_WGSL}
+@compute @workgroup_size(32) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let tint = array(5u, 153u, 20u)[id.y % 3u];
+  let kind = 9u | (tint << 8u);
+  let slot = id.y / 3u;
+  let pane = slot == 2u;
+  let level = u32(pane);
+  let x = 2 + 4 * i32(id.z);
+  let cell = vec3i(x, 5, select(4, 9, slot == 0u)) >> vec3u(level);
+  g.eye = vec3f(f32(x) + 0.5, 5.5, 15.0);
+  let wall = wallHit(vec3f(0, 0, -1), 5.0, cell, kind, 5u);
+  let on = wall.y > 0.0;
+  let w = packVis0W(kind, level, 5u, true, pane, select(0u, 1u, pane))
+    | select(0u, wallBits(wall.y), on);
+  let f = plasterFinish(cell, level, kind, select(wall.z - 1.0, 2.0, pane));
+  let n = vec3f(0, 0, 1);
+  let p = vec3f(2.5, 1.4 * (f32(id.x) + 0.5) / 32.0, 10.0);
+  let v = wallFinish(kind, f, vec3f(1), p, n, vec2f(0.02));
+  let detail = archTriplanarDetail(vec3i(0), p, n, 9u, tint, 10.0, on || f != 0u);
+  let valid = on == (slot == 0u) && f == id.z && (w & 65535u) == kind && (!pane || ((w >> 25u) & 15u) == 1u)
+    && plasterFinish(vec3i(x, 15, 9), 0u, kind, wall.z - 1.0) == 0u
+    && plasterFinish(cell, level, kind | 16u, -1.0) == 0u;
+  result[(id.z * 9u + id.y) * 32u + id.x] = vec4f(select(-1.0, v.r, valid), detail.albedoMul.r, detail.normalTilt.xy);
+}`
+  const planes = [], runs = []
+  for (let tag = 0; tag < 4; tag++) {
+    const x = 2 + 4 * tag
+    planes.push(x + 0.5, 10, 1.5, 0, 1, 0, 16, 0, 0, 4096 | tag << 10)
+    // A different fallback on the outer cell ensures the winning plane takes precedence.
+    runs.push([x | 9 << 10, 13 << 10 | (3 - tag) << 20], [x | 4 << 10, 13 << 10 | tag << 20],
+      [x / 2 | 2 << 10 | 1 << 20, 6 << 10 | tag << 20])
+  }
+  const columns = Array(16 * 16 + 8 * 8).fill(0)
+  for (const [i, [key]] of runs.entries()) {
+    const level = key >> 20
+    columns[level * 256 + (key >> 10 & 1023) * (16 >> level) + (key & 1023)] = i + 1
+  }
+  const tail = [1, 0, 0, 0, 16, 16, 16, runs.length, ...columns, ...runs.map(([, span]) => span | 1 << 22)]
+  const data = await page.evaluate(async ({ code, start, end, field, tail }) => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const module = device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
+    if (errors.length) throw new Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { WALL_FINISH_WORDS: tail.length } } })
+    const size = 4 * 9 * 32 * 16
+    const survey = device.createBuffer({ size: (end + tail.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(survey, start * 4, new Float32Array(field))
+    device.queue.writeBuffer(survey, end * 4, new Float32Array(tail))
+    const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+      entries: [survey, out, survey].map((buffer, i) => ({ binding: [0, 1, 3][i], resource: { buffer } })) }))
+    pass.dispatchWorkgroups(1, 9, 4); pass.end()
+    enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const result = Array.from(new Float32Array(read.getMappedRange()))
+    device.destroy()
+    return result
+  }, { code, start: WALL_AT, end: WALL_AT + WALL_WORDS, field: [0, 0, WALL_SIDE, 9, 5 * WALL_SLOTS + 4, 0, 1, 2, 3, ...planes], tail })
+  check(data.every((v, i) => Number.isFinite(v) && (i % 4 || v > 0)), 'planes, returns and panes preserve finish, kind, holes, rubble and pane level')
+  const strip = (f, i) => data.slice((f * 9 + i) * 128, (f * 9 + i + 1) * 128)
+  const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-5)
+  const lap = a => a[16 * 4] - a[1 * 4]
+  check(Math.abs(lap(strip(0, 0))) < 0.08 && lap(strip(0, 1)) > 0.2 && lap(strip(0, 2)) > 0.2, 'legacy 5 smooth, 153 and red 20 lapped')
+  for (const [f, name] of [[1, 'smooth'], [2, 'boards'], [3, 'brick']]) {
+    const ref = strip(f, 0)
+    check(Array.from({ length: 9 }, (_, i) => same(strip(f, i), ref)).every(Boolean), name + ' matches at 5, 153 and red 20 on wall, return and behind glass')
+    check(f === 3 ? !same(ref, strip(1, 0)) && !same(ref, strip(2, 0)) : same(ref, strip(0, f - 1)), name + ' has its own joint pattern')
+  }
+}
 
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>walls</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -201,6 +290,7 @@ const results = []
 try {
   const page = await browser.newPage()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
+  await checkCladding(page)
   // One scene a call: all of them at once are more than a message can carry.
   for (const one of scenes) results.push(...await page.evaluate(async ({ shader, scenes, size, rays }) => {
     const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
