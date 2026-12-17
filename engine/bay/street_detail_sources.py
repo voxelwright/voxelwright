@@ -65,6 +65,11 @@ def palm_kind(species_text):
     return None
 
 
+def standing_tree(species_text):
+    """Whether a DataSF record is of a tree: its list also holds empty planting pits (#1867)."""
+    return not (species_text or "").strip().lower().startswith(("planting site", "potential site"))
+
+
 def records(dataset, select, where):
     query = urlencode({"$select": select, "$where": where, "$limit": 50000})
     with urlopen(

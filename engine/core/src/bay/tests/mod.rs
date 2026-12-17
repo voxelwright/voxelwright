@@ -97,7 +97,8 @@ fn a_landmark_stands_in_one_place_at_every_level() {
     landmarks(true);
     let made = LandmarkPack {
         id: 10001, flags: 0, reach: [0., 0., 0., 4.8, 4.8, 4.8], night: [0.; 12], volumes: [1, 2, 4, 8].map(volume).into(),
-        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], walls: vec![], finish: Default::default(),
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+        walls: vec![], finish: Default::default(),
     };
     assert_eq!(l::load(&made.encode_lnd1()), 1);
     assert_eq!(hero(10001, AT[0], AT[2], AT[1], 0), 1);
@@ -4767,27 +4768,60 @@ fn narrow_plane_keeps_its_trunk_but_lidar_poles_and_road_roots_do_not() {
 }
 
 #[test]
-fn palm_legacy_fallback_and_broadleaf_preservation() {
+fn only_a_record_makes_a_palm() {
     let g = 100i32;
-    // [0] Legacy tall slender palm (no species bits: tall=140, mr=15 -> 9.3x ratio -> activates palm).
-    let legacy_palm = [120, 160, g + 140, 2 | (15 << 8)];
-    // [1] Confirmed broadleaf (TRUNK_SPECIES_KNOWN without TRUNK_PALM -> stays rounded Crown even if tall/narrow).
+    // Every untagged shape the loader once guessed a palm from: tall and slender, and a 2.5 m median crown.
+    let tall_slender = [120, 160, g + 140, 2 | (15 << 8)];
     let confirmed_broad = [220, 160, g + 140, 2 | (15 << 8) | TRUNK_SPECIES_KNOWN];
-    // [2] Wide untagged broadleaf (tall=120, mr=35 -> stays rounded Crown).
-    let wide_broad = [320, 160, g + 120, 2 | (35 << 8)];
-    // [3] Untagged skinny lidar spire (>23 m tall with mr <= 1.2 m): must NOT turn into a tall rooftop palm.
-    let tall_spire = [120, 280, g + 316, 2 | (10 << 8)];
-    // [4] Embarcadero-scale untagged median palm (tall=134, mr=25 -> 5.36x ratio -> activates palm).
-    let median_palm = [260, 280, g + 134, 2 | (25 << 8)];
-    let bytes = palm_test_pack(&[legacy_palm, confirmed_broad, wide_broad, tall_spire, median_palm], 0);
+    let median_crown = [260, 280, g + 134, 2 | (25 << 8)];
+    let unmeasured = [120, 280, g + 130, 2];
+    let recorded = [320, 160, g + 140, 2 | (18 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN];
+    let bytes = palm_test_pack(&[tall_slender, confirmed_broad, median_crown, unmeasured, recorded], 0);
     let pack = read(&bytes).expect("valid pack");
     let packs = [pack];
+    for (x, z) in [(120, 160), (220, 160), (260, 280), (120, 280)] {
+        assert!(!matches!(column(&packs, x, z, 1).what, What::Palm(_)), "no palm without a record at {x},{z}");
+    }
+    assert!(matches!(column(&packs, 320, 160, 1).what, What::Palm(_)), "a recorded palm stays a palm");
+}
 
-    assert!(matches!(column(&packs, 120, 160, 1).what, What::Palm(_)), "tall slender legacy tree should activate palm");
-    assert!(matches!(column(&packs, 220, 160, 1).what, What::Crown { .. }), "confirmed broadleaf must stay broadleaf Crown");
-    assert!(matches!(column(&packs, 320, 160, 1).what, What::Crown { .. }), "wide untagged tree must stay broadleaf Crown");
-    assert!(!matches!(column(&packs, 120, 280, 1).what, What::Palm(_)), "untagged >23 m skinny lidar spire must stay filtered");
-    assert!(matches!(column(&packs, 260, 280, 1).what, What::Palm(_)), "tall 2.5 m radius untagged palm should activate palm");
+#[test]
+fn a_recorded_tree_keeps_its_crown_where_the_survey_saw_a_strip_of_it() {
+    let g = 100i32;
+    // The test pack marks canopy on 2.5 m square round each trunk; both are 12 m trees.
+    let recorded = [102, 202, g + 120, 2 | TRUNK_SPECIES_KNOWN];
+    let untagged = [302, 202, g + 120, 2];
+    let pack = read(&palm_test_pack(&[recorded, untagged], 0)).expect("valid pack");
+    let packs = [pack];
+    let leaves = |x: i32| {
+        let col = column(&packs, x, 202, 1);
+        (g + 30..=g + 120).any(|y| material(kind_at(&col, x, y, 202, 1)) == LEAVES)
+    };
+    assert!(leaves(102 + 26), "a recorded tree's crown reaches past the canopy samples");
+    assert!(!leaves(302 + 26), "an untagged one stays inside them");
+}
+
+#[test]
+fn a_recorded_tree_on_the_kerb_line_stands_on_the_pavement() {
+    let g = 100i32;
+    let kind = TRUNK_SPECIES_KNOWN | (20 << 8);
+    let mut bytes = palm_test_pack(&[[102, 162, g + 100, 2 | kind], [302, 302, g + 100, 2 | kind]], 0);
+    // Make road of the samples round both trunks, leaving pavement 1.5 m east of the first and none near the second.
+    let word = |i: usize| i32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+    let (gw, tstep, tw, tx0, tz0) = (word(5) as usize, word(8), word(9), word(10), word(11));
+    let class = 64 + 2 * gw * gw + 2 * (tw * tw) as usize;
+    for j in 0..tw {
+        for i in 0..tw {
+            let (x, z) = (tx0 + i * tstep, tz0 + j * tstep);
+            if (x < 115 && (x - 100).abs() < 80 && (z - 160).abs() < 80) || ((x - 300).abs() < 80 && (z - 300).abs() < 80) {
+                bytes[class + (j * tw + i) as usize] &= !7; // ROAD, keeping the canopy bit
+            }
+        }
+    }
+    let pack = read(&bytes).expect("valid pack");
+    assert_eq!(pack.surface(pack.trunks[0][0], pack.trunks[0][1]).0 & 7, PAVEMENT);
+    assert!(pack.trunks[0][0] >= 115 && pack.trunks[0][0] <= 127, "moved to the nearest pavement: {:?}", pack.trunks[0]);
+    assert_eq!([pack.trunks[1][0], pack.trunks[1][1]], [302, 302], "too far from any pavement to move");
 }
 
 #[test]

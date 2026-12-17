@@ -8,6 +8,8 @@ from collections import defaultdict
 import numpy as np
 from pyproj import Transformer
 
+from street_detail_sources import standing_tree
+
 
 def align(pack, inventory):
     data = bytearray(pack.read_bytes())
@@ -23,6 +25,8 @@ def align(pack, inventory):
     for feature in json.loads(inventory.read_text())["features"]:
         p = feature["properties"]
         if str(p.get("planttype", "")).lower() != "tree" or not p.get("longitude") or not p.get("latitude"):
+            continue
+        if not standing_tree(p.get("species")):
             continue
         e, n = utm.transform(float(p["longitude"]), float(p["latitude"]))
         x, z = round((e - 500000) * 10), round((4250000 - n) * 10)
