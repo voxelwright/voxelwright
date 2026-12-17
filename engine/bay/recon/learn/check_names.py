@@ -35,6 +35,9 @@ BEFORE = .25        # metres in front of a face that have to be free
 OPEN = .95          # the share of a face nothing stands in front of: an awning's edge may cover a corner's worth
 AGREE = .5          # how alike a picture's print is to its sharpest view's, at least
 STEP = .01
+STRIP = .1          # m: the rim of a face square to the wall that has to be its board's colour
+APART = 60          # how far a pixel may lie from the board's colour and still be it (sRGB, the length of the difference)
+OWN = .5            # the share of each side's rim that has to be the board's colour
 
 
 def uncovered(areas, hung, refused):
@@ -43,6 +46,16 @@ def uncovered(areas, hung, refused):
         return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
     told = [q['cells'] for q in hung] + [q['area'] for q in hung] + [q['cells'] for q in refused if q['why'].strip()]
     return [a for a in areas if not any(over(a, q) for q in told)]
+
+
+def rim(img, size):
+    """For a picture `size` (width, height) metres large: the share of the rim's top, left, bottom and right that is the board's
+    colour, which is the commonest one of the whole rim. A face bigger than its sign carries wall or street on a side."""
+    w = max(int(img.shape[1] * STRIP / size[0]), 1)
+    h = max(int(img.shape[0] * STRIP / size[1]), 1)
+    strips = [q.reshape(-1, 3).astype(float) for q in (img[:h], img[:, :w], img[-h:], img[:, -w:])]
+    own = signs.ground(np.concatenate(strips).astype(np.uint8)[None])
+    return [float((np.linalg.norm(q - own, axis=1) < APART).mean()) for q in strips]
 
 
 def depths(face, solid):
@@ -170,6 +183,10 @@ def check(answers, game, sheets, masks):
             if not n.get('cut') and 'blade' not in n and any(len(np.unique(answer[k][t:b, l:r].reshape(-1, *answer[k].shape[2:]), axis=0)) != 1 for k in answer):
                 why.append('its board is not one flat board of one colour')
             same = 1. if n['source'] == 'guessed' else (likeness_square if 'blade' in n else likeness)(n, shown(folder / n['picture']), wall, sheet, hide, views.index(n['evidence'][0]['image']))
+            if 'blade' in n:
+                off = [f'{name} {share:.0%}' for name, share in zip(('top', 'left', 'bottom', 'right'), rim(shown(folder / n['picture']), n['face']['size'])) if share < OWN]
+                if off:
+                    why.append('its rim is not its board: of its colour ' + ', '.join(off))
             if same < AGREE:
                 why.append(f'its picture is not what its sharpest view shows ({same:.2f})')
             print(f"{n['id']:14s} board {np.median(back[np.isfinite(back)]) * 100 if np.isfinite(back).any() else -1:4.1f} cm behind, corners {back[:4].max() * 100:4.1f}, "

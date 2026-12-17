@@ -31,7 +31,11 @@ NEAR = 1, 11            # and where a board is looked for: further out, the view
 SLOPE = .45, 3.5        # how far along a view's ray runs for one out: less shows the board edge on, more lies it flat
 SCAN = 4                # pixels a cell in which columns are searched
 THICK = .15             # m: how far behind the wall line a board may reach to hold on
-SPARE = 3               # cells round the review's rectangle in which its edges are looked for
+SPARE = 3               # cells round the review's rectangle in which its edges are looked for, where no board is found in it
+SNUG = 1                # and round a found board: further out the next ledge is a better edge than the sign's own
+LOOSE = 5               # cells round the review's rectangle that are surely no part of the sign: it is drawn by eye, too big
+SHIFT = 3.              # columns a side's face may lie from the board's column: a sign box is thick, and each face is its own plane
+BETTER = .1             # how much more alike the views have to be there before the face is moved
 # A proposal: the views of different slope agree on upright edges there, and on none of the planes a wall could have there.
 AGREES, BEYOND = .5, .25
 HIGH, WIDE = 8, 4       # cells, at the least
@@ -157,6 +161,36 @@ def proposals(sheet, hide):
     return got
 
 
+def settle(sheet, hide, at, side, area):
+    """The column of one side's face: where its views of the rectangle are most alike, `at` unless another is clearly better."""
+    import signs
+    def alike(a):
+        got = [(signs.print_of(i), ok) for i, ok in (plane(sheet, hide, v, area, a, side, 1) for v in seen_from(sheet, at, side)) if ok.mean() > .5]
+        pairs = sorted((signs.alike(p, q, m & n) for i, (p, m) in enumerate(got) for q, n in got[:i]), reverse=True)
+        return float(np.mean(pairs[:4])) if pairs else -1.
+    best = max((alike(at + d), at + d) for d in side * np.arange(0, SHIFT + .1, .5))
+    return float(best[1]) if best[0] > alike(at) + BETTER else at
+
+
+def board(img, drawn):
+    """The rectangle (top, left, bottom, right, in pixels) of what stands out of a loose picture of a sign, or None.
+    `drawn` is the review's rectangle in it: what lies outside is surely street, and GrabCut tells the rest apart by colour."""
+    h, w = img.shape[:2]
+    top, left, bottom, right = (int(q) for q in drawn)
+    rect = (max(left, 1), max(top, 1), min(right, w - 1) - max(left, 1), min(bottom, h - 1) - max(top, 1))
+    mask = np.zeros((h, w), np.uint8)
+    cv2.setRNGSeed(1)
+    cv2.grabCut(img[..., ::-1].copy(), mask, rect, np.zeros((1, 65)), np.zeros((1, 65)), 6, cv2.GC_INIT_WITH_RECT)
+    on = cv2.morphologyEx(((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD)).astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, _, stats, _ = cv2.connectedComponentsWithStats(on)
+    if n < 2:
+        return None
+    # every piece of some size: a board whose colour is also the shop front's is found by its print alone
+    big = stats[1:][stats[1:, 4] >= .08 * stats[1:, 4].max()]
+    x0, y0 = big[:, 0].min(), big[:, 1].min()
+    return int(y0), int(x0), int((big[:, 1] + big[:, 3]).max()), int((big[:, 0] + big[:, 2]).max())
+
+
 def face(sheet, hide, at, side, rows, out):
     """The face on one side of a board of `rows` by `out` cells at column `at`, or why there is none. The dict holds the picture,
     its rectangle in cells (rows, and cells out), the views and the sharpest of them."""
@@ -166,11 +200,28 @@ def face(sheet, hide, at, side, rows, out):
         return {'why': 'not two views see this side'}
     deep = out if side < 0 else (DEEP - out[1], DEEP - out[0])
     area = int(rows[0]), int(deep[0]), int(math.ceil(rows[1])), int(math.ceil(deep[1]))
-    box = max(area[0] - SPARE, 0), max(area[1] - SPARE, 0), min(area[2] + SPARE, sheet['ray'].shape[1]), min(area[3] + SPARE, DEEP)
+    column = settle(sheet, hide, at, side, area)
+    moved = math.ceil(abs(column - at))         # on another plane the board lies further in or out than the review saw it
+    area = area[0], max(area[1] - moved, 0), area[2], min(area[3] + moved, DEEP)
+
+    def around(area, far):
+        return (max(area[0] - far, 0), max(area[1] - far, 0), min(area[2] + far, sheet['ray'].shape[1]), min(area[3] + far, DEEP))
 
     def lay(sheet, hide, v, box, _):
-        img, ok = plane(sheet, hide, v, box, at, side, signs.FINE)
+        img, ok = plane(sheet, hide, v, box, column, side, signs.FINE)
         return img, ok & (v in seeing)
+    loose = around(area, LOOSE)
+    views = signs.stack(sheet, hide, loose, 0, area, lay)
+    spare = SPARE
+    if len(views) >= 2:
+        k = PX * signs.FINE
+        found = board(signs.compose(views)[0], [(area[i] - loose[i % 2]) * k for i in range(4)])
+        if found:
+            found = tuple(loose[i % 2] + found[i] / k for i in range(4))
+            found = max(area[0], math.floor(found[0])), max(area[1], math.floor(found[1])), min(area[2], math.ceil(found[2])), min(area[3], math.ceil(found[3]))
+            if found[2] - found[0] >= WIDE and found[3] - found[1] >= WIDE:
+                area, spare = found, SNUG
+    box = around(area, spare)
     views = signs.stack(sheet, hide, box, 0, area, lay)
     if len(views) < 2:
         return {'why': 'only one view shows this side, so nothing confirms it'}
@@ -215,8 +266,10 @@ def hang(sheet, hide, answer, wall, name, entry, views, cameras, meta, folder, h
         return [], None, '; '.join(dict.fromkeys(why))
     for side, got in other_side(faces).items():
         faces[side] = got
-    row0 = max(math.floor(min(q['rows'][0] for q in faces.values())) - 1, 0)        # the world's rows hang from a floored top
-    row1 = math.ceil(max(q['rows'][1] for q in faces.values()))
+    # a row of world cells hangs from a floored top, not from the wall's own: the rows that hold the faces, and no more
+    frac = wall.y1 / CELL - cells.index(spec['masses'][mass_spec]['y'])[1]
+    row0 = max(math.floor(min(q['rows'][0] for q in faces.values()) - frac), 0)
+    row1 = math.ceil(max(q['rows'][1] for q in faces.values()) - frac)
     out0 = min(q['out'][0] for q in faces.values())
     out1 = max(q['out'][1] for q in faces.values())
     column = int(at)
@@ -272,7 +325,7 @@ def cells_of(boards, spec, mass):
         rel = centre - (f.p[k] + (a - f.start[k]) * t)
         along, out = rel @ t, rel @ np.array([-t[1], t[0]])
         plank = (np.abs(along) <= CELL / 2 * np.abs(t).sum()) & (out >= -THICK) & (out <= out1 * CELL)
-        inner = -THICK if out0 < 2 else (out0 - .5) * CELL          # a board at the wall holds on along its whole height
+        inner = -THICK if out0 < 1.5 else (out0 - .5) * CELL          # a board at the wall holds on along its whole height
         for row in range(int(row0), int(row1)):
             # the plank from the board's inner edge out, and along its top row an arm back to the wall
             use = plank & ((out >= inner) | (row == int(row0)))

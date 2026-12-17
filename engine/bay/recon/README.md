@@ -911,6 +911,12 @@ four of them signs; the others are windows and a banner. So **the program only p
 program missed. `signs.py` builds each as a plank of cells from the wall out, with the face of each side from that side's views alone, so no text is
 mirrored. A side the views do not agree on stays the board's plain colour.
 
+The review's rectangle is drawn by eye and may be several cells too big. In it, with 5 cells round it, GrabCut finds what stands
+out from the street, and the straight edges are then looked for within a cell of that. A sign box is thick, so each side's face is
+laid on the column, up to 3 cells to its own side, where its views are most alike. `check_names.py` wants each side of such a face's
+rim to be mostly the board's colour. That also flags a slanted panel, a row of letters beside the board and a board with a light
+frame, which are for a person to look at.
+
 ```sh
 $P learn/blades.py SHEETS MASKS NEW_FOLDER                 # the proposals, NEW_FOLDER/proposals.png, about 50 s
 ```

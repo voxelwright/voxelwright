@@ -63,6 +63,22 @@ def test_each_side_reads_the_right_way_and_from_its_own_views():
         assert alike(got['img'], want) > .6 > alike(got['img'][:, ::-1], want), 'mirrored'
 
 
+def test_a_loose_rectangle_is_cut_to_the_board():
+    sheet, hide = drawn()
+    got = blades.face(sheet, hide, AT, -1, (4, 27), (1, 14))
+    assert 'why' not in got, got
+    assert np.abs(np.subtract(got['rows'], ROWS)).max() < 1 and np.abs(np.subtract(got['out'], OUT)).max() < 1, (got['rows'], got['out'])
+
+
+def test_the_rim_of_a_face_is_its_board():
+    import check_names
+    good = texture('AB')
+    size = (.8, 1.4)
+    assert min(check_names.rim(good, size)) >= check_names.OWN
+    big = cv2.copyMakeBorder(good, 30, 0, 0, 0, cv2.BORDER_CONSTANT, value=(90, 90, 90))
+    assert check_names.rim(big, (.8, 1.75))[0] < check_names.OWN
+
+
 def test_one_side_is_nothing_for_the_other():
     sheet, hide = drawn()
     hide[[v for v, s in enumerate(SLOPES) if s > 0]] = True
