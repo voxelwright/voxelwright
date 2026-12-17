@@ -211,7 +211,7 @@ train.py read OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # r
 
 `train.py` without a command lists them all, and `IDEAS` in it says what each change does. `real.py blank FOLDER` cuts sheets of walls without a label, for `teach`.
 
-**A wall as whole things** (`learn/things.py`, December 16, 2026). Nothing here is trained yet: this is the form, what it can hold, what it is taught from, and a proposal.
+**A wall as whole things** (`learn/things.py`, December 16, 2026). This is the form, what it can hold, what it is taught from, and what a net that places things came to.
 
 *The form.* A wall is a list of things with a layer of cells under them. A thing is one row of whole numbers: what it is (window, door, opening, shutter, awning, grille, sign), its box, the kind and depth of its fill, an arch at its head or foot, a lean or a slant, its rim and where its bars stand in an upper and a lower part, its casing at each side, and the group it is part of. A group draws nothing: a shopfront or an entry is the things in it. A bay is not a thing, since the wall line already turns there (`turn`). Painting goes casings first, then insides, what hides last. A thing covers its place completely, so the layer cannot mend what a thing says wrongly. Cornices, hoods, bands, panels and steps stay in the layer. `paint` makes the sheet's `kind`, `out` and the owner of each cell; `read` goes back. No number in it says what a house is like.
 
@@ -245,32 +245,53 @@ python3 /content/c/learn/synth.py run 10126 10325 --out /content/sheets --work /
 
 200 fronts, about 400 sheets: 2.9 hours and 10 units at the 52 s a front and 3.43 units an hour measured before on a `v5e1` machine, whose 24 processors do the drawing. Not measured again since the pass that says what hides the wall was added.
 
-**Proposal: a net that places things.** Why not go on with cells and a program: `read` on the answers of the cell net (30 walls, each read by a net that never saw it) does not help.
+**A net that places things** (`learn/place.py`, December 16, 2026). It does not pass the rule set for it, a third fewer missed and joined panes with fewer doors, openings and signs lost and no more false parts. On upper storeys it is better than the cells; on shopfronts it is not.
 
-| 30 walls | panes missed | joined | signs lost of 100 | doors and openings lost of 104 | false parts |
-| --- | --- | --- | --- | --- | --- |
-| cells | 239 of 998 | 340 | 33 | 51 | 933 |
-| cells, then `things.py` | 251 | 294 | 33 | 54 | 808 |
-| cells, then `shapes.py` | 273 | 342 | 44 | 56 | 391 |
+*What it is.* A `Reader` of `train.py`, frozen, gives 128 numbers a cell with all views joined. One small head says at every cell whether the middle of a thing is there, of which kind and how far its sides are; the best 200 of a wall are kept. A second cuts the numbers inside each box to a fixed size and reads the bars (averaged down columns and along rows, so a bar is whole or absent), split, rim, casing, arch, depth and fill. The things `things.read` finds in the cells are offered as boxes too. `choose` puts them on the wall from the surest down; the layer under them is the cells with everything a thing should hold taken out. How sure a thing must be was set on made-up walls only.
 
-Those cells put a box of at least half overlap on 53% of the windows, 36% of the doors and 34% of the signs (things of 12 cells or more; a window's, a door's or a group's box counts for either of the first two). What was not seen cannot be grouped, so the boxes must come from the features. And 262 of 394 windows have a twin on their wall within a cell in height and width, which cells cannot use.
+*How it was tested.* 21 labelled walls of Valencia, every one read by a Reader and heads that never saw its front. 1500 steps a fold, 15 minutes on an L4. First run: 34 to 37 labelled walls and 124 made-up ones. Second: 23 more labelled walls from other streets, and the Reader's `last` numbers beside `look`.
 
-1. *Propose.* Keep `Reader.look`: 128 numbers a cell, all views joined. On them, at every cell: is the middle of a thing here and of which kind, and how far to its four sides. Keep the best 200 of a whole wall.
-2. *Read each.* Cut the features inside its box to a fixed size. Averaged down each column they say whether an upright bar stands there, averaged along each row whether a level one does. So a bar is whole or absent, which a cell answer never learned. Heads beside it for the split, rim, casing, arch, depth and fill.
-3. *Let them help each other.* Two rounds of attention among the proposals of a wall, given their size, place and look. A window behind a tree then takes its bars from its twins; `hides` says in training which were hidden, and whole windows are blanked at random so it has to.
-4. *Cells stay* as the layer, with the loss they have now.
-5. *Choose.* From the surest down, a thing goes on the wall if it makes the cell net's own chances of what it paints better by more than a price, as in `shapes.py`.
+| 21 walls | panes missed of 727 | joined | signs lost of 81 | doors lost of 35 | openings lost of 47 | false parts |
+| --- | --- | --- | --- | --- | --- | --- |
+| cells, then `shapes.py` | 185 | 251 | 36 | 9 | 36 | 225 |
+| cells read with `bars`, then `shapes.py` | 218 | 161 | 37 | 9 | 36 | 241 |
+| things, first run | 187 | 123 | 45 | 9 | 42 | 238 |
+| things, second run | 142 | 150 | 48 | 11 | 42 | 251 |
+| second run, given the true boxes | 71 | 159 | 6 | 7 | 16 | 159 |
+| the same boxes moved a cell, sides read again | 114 | 135 | 10 | 11 | 22 | 220 |
+| true boxes, bars guessed from kind and size alone | 68 | 313 | 6 | 3 | 13 | 138 |
 
-*Loss.* A thing is matched to the proposal at its own middle: focal loss on the middles, overlap on the boxes, yes or no for each row and column of a bar, a class for each small number. Nothing depends on the order of the list. Where a label is `unknown`, and for a casing side nobody could measure, no loss.
+| at the same cuts | panes missed | joined | signs lost | false parts |
+| --- | --- | --- | --- | --- |
+| 8 upper storeys, 368 panes, 3 signs: `bars` and `shapes.py` | 146 | 73 | 1 | 70 |
+| things, first and second run | 74, 52 | 94, 111 | 2, 3 | 52, 57 |
+| the same without one front whose transoms have 12 cm bars, 148 panes: `bars` and `shapes.py` | 7 | 31 | 1 | 57 |
+| things, first and second run | 7, 5 | 3, 3 | 2, 3 | 33, 40 |
+| 13 ground floors, 359 panes, 78 signs: `bars` and `shapes.py` | 72 | 88 | 36 | 171 |
+| things, first and second run | 113, 90 | 29, 39 | 43, 45 | 186, 194 |
 
-*Judge.* Things are painted to cells and scored as every answer is (`parts`, `agree`, `tidy`, `drawn`) beside the same net's cells after `shapes.py`. Then the walls go through the game's cells, and an agent that built none of it compares them with the photographs.
+The split by storey was looked at after the result, on five fronts. It needs a check on fronts nobody has read.
 
-*The cheapest hour* (one L4, made-up sheets for training and all labelled walls for scoring, so one net serves every wall; `read` gives the things, nothing is drawn again). Set beforehand:
+*What it says.*
 
-- First 20 minutes: freeze a trained `Reader`, give the **true** boxes, train only the bars of step 2. If less than half of the dividers the cells join over come back, the features do not hold them; stop, and look at `fine` features instead.
-- Then: train steps 1 and 2 beside the cells, without attention. It counts as working if missed and joined panes together fall by a third against the same net's cells after `shapes.py`, with no more false parts. Only then is step 3 worth building; its test is the same on the windows that are hidden in most views.
+- **The boxes are the limit, not the bars.** With true boxes, the heads bring back 123 to 131 of the 222 dividers the cells miss, and guessing from size alone brings back 55. So the numbers do hold the bars, and `fine` was not tried.
+- **On the ground floor too little is found.** Among the 200 proposals, one to one and of the right kind: 72 of 150 windows, 26 of 67 signs, 12 of 29 openings, 23 of 28 doors, 40 of 48 groups. Upstairs 117 of 149 windows. After choosing: 50, 14, 3, 19 and 9; upstairs 97. On walls it learned from the first run finds about 80% of the windows, against 56% on others. 23 more labelled walls, 16 of them ground floors, hardly moved this, but the Reader itself never learned from them.
+- **Whole doors do come out better**: 19 of 28 in place with 8 false ones, against 12 with 78 for the cells after `shapes.py` read into things.
+- **The cells' chances may not veto a thing.** Alone they turn down 162 of 194 dividers the cells had missed. They count for half a vote.
+- **"Openings lost" counts crumbs.** 33 of the 47 labelled openings are under six cells at their narrowest. Of the 35 doors and openings wider than that the cells lose 9 and the things 12.
+- Keeping the cells' doors, openings and signs where no thing stands, or setting the cut for each kind apart, did not help on the whole wall.
+- OWLv2's saved detections would add nothing for doors (no door the 200 proposals lack, 157 false) and for signs 10 more of 79 for 332 false ones.
 
-The time is an estimate: a cell net takes three minutes on an L4, a head on things has not been timed.
+*What a person sees.* Upstairs, whole windows with straight bars. Wrong, worst first: awnings and dark doorways gone where the cells had them; holes in the wall in a row of transoms, where one window was found as several and some not; a pair of doors drawn as one leaf or as slivers; sign scraps inside shop windows; windows that are alike read with different bars; arched heads drawn square.
+
+*Next.* Upper storeys: things for windows, cells for the rest, on fronts nobody has read, looked at beside the photographs. Shopfronts: let the Reader learn from all labelled walls first and then fit these heads again, one run. Attention among windows that are alike would mend their bars, not the shopfronts.
+
+```sh
+place.py cache STORE WEIGHTS.pt,... FOLDER ...  # frozen Readers' numbers for every wall (GPU)
+place.py offer STORE                            # the things the cells show
+place.py train STORE THINGS.npz OUT E01 W01 E11 --title run --more   # heads for each fold, and their answers
+test_place.py                                   # 0.2 s, no GPU
+```
 
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
