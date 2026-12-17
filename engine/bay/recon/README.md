@@ -298,6 +298,33 @@ Here a storey is a whole sheet, so a shop's transoms count as ground floor. The 
 - Keeping the cells' doors, openings and signs where no thing stands, or setting the cut for each kind apart, did not help on the whole wall.
 - OWLv2's saved detections would add nothing for doors (no door the 200 proposals lack, 157 false) and for signs 10 more of 79 for 332 false ones.
 
+*Why the ground floor is missed* (December 17, 2026; `learn/misses.py`, the 13 Valencia ground floors, second run, 63 of the 173 misses opened beside the photographs). Nearly half of the misses are not things. The rest are in plain sight, and the heads do not carry over to a front they were not taught on.
+
+| one cause for each thing not on the wall after choosing, the first that holds | share of 173 |
+| --- | --- |
+| the label: a strip of frame or a piece of a letter, 1 or 2 cells wide, that `things.read` calls a window, door or sign | 45% |
+| the label: box or kind doubtful by eye (a lower bound: only the opened ones were judged) | 5% |
+| hidden, or clear in one view only | 2% |
+| under 25 photograph pixels across | 6% |
+| no box of the 200 fits, though a small classifier names the true box | 12% |
+| neither the Reader's numbers nor DINOv2 name the true box | 16% |
+| a box fits and is named, choosing threw it out | 9% |
+| the true box lies over the 4.8 m that were read again: not measured | 6% |
+
+The order matters: causes overlap, and a scrap is never asked whether it can be seen. A truck or a parklet roof was called building by the masks in two of the opened ones, so hidden is a little low.
+
+- **The scraps hid the score.** 52 of the 150 "windows" on these ground floors are one or two cells wide, and all 43 of those opened were strips of a frame or sill, or a slice of a larger window. `read` covers an uneven region with boxes and these are what is left over. 84 of the 534 ground-floor windows the heads are taught are such strips. Count without them: `misses.py` asks 4 cells of a window or door, 3 of a sign, 6 of an opening. Then 65 of 90 windows, 19 of 33 signs, 10 of 14 openings and 23 of 24 doors are among the proposals; 48, 13, 3 and 19 are kept.
+- **The heads learn walls by heart.** Twelve ground floors of three other streets, which no Reader learned: heads not taught on them keep 30 of 100 real things, heads taught on them 94. Same frozen numbers, same views, same 200 boxes. So sight, pixels and the cap are not what stops them.
+- **More boxes are free and do nothing.** Every wall fills the 200. At about 110 false parts, of 161 real things: 200 boxes hold 123 and keep 80; 800 boxes from a threshold of .002 hold 127, keep 81; a budget for each kind 126, 80; six more sizes round the 150 surest middles 138, 84. A cut for each kind, looser suppression: nothing.
+- **DINOv2 on enlarged crops is no better than the Reader.** A small classifier on the same 823 boxes, true, shaken, moved off and strange, whole buildings held out, two seeds, mean right over window, sign, opening, door and nothing: the Reader's 256 numbers a cell .67 and .68, frozen DINOv2 base on each box cut from its two best views and enlarged to 224 pixels .66 and .69, both .74 and .72. DINOv2 is better on doors (.71 against .60), the Reader on windows (.83 against .70). Over 140 pixels both name 9 of 10, under 40 half. Used to put the net's own proposals in a new order at 112 false parts, where the net alone keeps 83: with the Reader 85 and 84, with DINOv2 85 and 81, with both 86 and 81, with nothing but the size of the box 85 and 84. These classifiers saw only the other Valencia buildings, and the Reader is the shared start that learned no Valencia front.
+- **More buildings still help.** The same classifier taught on 2, 4, 6 and 8 buildings is right on .62, .67, .70 and .72 of the boxes (window, sign, opening, door, nothing; their mean). In the heads, 23 more walls, 16 of them ground floors, took the real things kept from 77 to 83 of 161 at 112 false parts; that run also read other numbers.
+
+*What to do about it.* Leave the scraps out of teaching and counting, then draw the curve downwards before anyone labels: heads on a quarter, half and all of the labelled ground floors, everything else equal, two seeds. If all is not at least 8 of the 161 better than half, labels are not the answer. If it is, label 50 and then 100 more ground floors. Only about 15 usable ones are left unlabelled on the streets already on disk (Valencia E04 E05 E06 E07 E09 E10 E14 W04 W05 W07, 8th Avenue E06 W01 W08 W14, Jones E04), so the rest needs new shop streets.
+
+```sh
+python learn/misses.py SHEETS,MORE_SHEETS ans-E01.npz ans-W01.npz ans-E11.npz       # real things kept at 112 false parts, walls it was and was not taught on
+```
+
 *What a person sees.* Upstairs, whole windows with straight bars. Wrong, worst first: awnings and dark doorways gone where the cells had them; holes in the wall in a row of transoms, where one window was found as several and some not; three door boxes piled on one pair of doors; boxes of railing and window piled on a fire escape; sign scraps inside shop windows; windows that are alike read with different bars; arched heads drawn square.
 
 *Next.* Upper storeys: things for windows, cells for the rest, on fronts nobody has read, looked at beside the photographs. Shopfronts: let the Reader learn from all labelled walls first and then fit these heads again, one run. Attention among windows that are alike would mend their bars, not the shopfronts.
@@ -307,6 +334,7 @@ place.py cache STORE WEIGHTS.pt,... FOLDER ...  # frozen Readers' numbers for ev
 place.py offer STORE                            # the things the cells show
 place.py train STORE THINGS.npz OUT E01 W01 E11 --title run --more   # heads for each fold, and their answers
 test_place.py                                   # 0.2 s, no GPU
+test_misses.py                                  # 0.2 s, no GPU
 ```
 
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
