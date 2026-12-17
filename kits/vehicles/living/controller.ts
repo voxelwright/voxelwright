@@ -10,7 +10,7 @@ import { standsBy } from "../../../engine/page/eye.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { cockpit } from "../../../engine/page/cockpit.ts"
 import { VehicleDeformation } from "../../../engine/page/crash-field.ts"
-import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from "../drive-cam.ts"
+import { createDriveCam, DRIVE_CAM_LABELS, glidesFrom, nextDriveCam, type DriveCamMode } from "../drive-cam.ts"
 import { driveTouch } from "../../../engine/page/drive-touch.ts"
 import type { Born, Placed, SkinClip, Struck } from "../../../engine/page/told.ts"
 import type { GlassPanes } from "../../../engine/page/skin-clip.ts"
@@ -767,6 +767,9 @@ export function living(o: LivingOptions): Living {
     const suppress = Boolean(opts?.suppressDismount && !thing)
     // Where the eye is now: taking the body up (`ridden`) puts it back in that body's head.
     const eyeWas = { x: o.pose.x, y: o.pose.y, z: o.pose.z, yaw: o.pose.yaw, pitch: o.pose.pitch }
+    // (Only an eye behind the car glides on from there: from the bonnet or the seat, the way to behind the body goes through it.
+    // Asked now: `view` below leaves the seat.)
+    const leftFrom = ls.riding && (ls.riding.controls ?? 'drive') === 'drive' && !glidesFrom(cam.mode) ? undefined : eyeWas
     if (!suppress && ls.riding && ls.riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(ls.riding, 0, 0, 0)
@@ -836,9 +839,9 @@ export function living(o: LivingOptions): Living {
         ls.dismountSuppressed = true
       } else if (ls.dismountSuppressed) {
         ls.dismountSuppressed = false
-        if (!ls.riding) o.ridden?.(false, eyeWas)
+        if (!ls.riding) o.ridden?.(false, leftFrom)
       } else if (!was !== !ls.riding) {
-        o.ridden?.(!!ls.riding, eyeWas)
+        o.ridden?.(!!ls.riding, leftFrom)
       }
     }
     const at = ls.riding && where(ls.riding)

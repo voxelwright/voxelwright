@@ -21,39 +21,61 @@ const input = { held: () => false, turn: () => [0, 0], stick: [0, 0], push: () =
 const hud = { panel: () => stubElement(), cue: () => ({ remove() {} }), card() {}, notice() {} }
 
 // 1. Wrecked at speed: the wide lens comes in over some frames, and all the way.
-for (const fps of [30, 60]) {
-  let body, fov = 0, handed
+/** Someone at the wheel of a car. `is.fov`: how much wider the lens is; `is.handed`: the eye its leaver was told of; `key`: a key pressed at the wheel. */
+const driver = async () => {
+  const is = { body: null, fov: 0, handed: null, key: () => {} }
   const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
   const sys = living({
-    body: () => null, person: () => false, kind: () => 0, wake() {}, input, hud,
+    body: () => null, person: () => false, kind: () => 0, wake() {}, hud,
+    input: { ...input, push: (layer) => { if (layer.name === 'mounted') is.key = layer.key; return () => {} } },
     send: (ask) => {
       if (!ask.spawn) return
       const { size, low } = ask.spawn, com = size.map((v) => v / 2)
-      body = { pos: low.map((v, i) => v + com[i]), rot: [0, 0, 0, 1], cell: 1, destroy() {}, born: { low: [...low], com, size, faces: new Uint32Array(0) } }
+      is.body = { pos: low.map((v, i) => v + com[i]), rot: [0, 0, 0, 1], cell: 1, destroy() {}, born: { low: [...low], com, size, faces: new Uint32Array(0) } }
       const { told } = createToldScratch()
       told.born.push({ id: 40, cells: 100, low, size, com, faces: new Uint32Array(0) })
       queueMicrotask(() => sys.heard({ spawned: 40 }, told))
     },
-    piece: (id) => (id === 40 ? body : undefined),
+    piece: (id) => (id === 40 ? is.body : undefined),
     look: (kinds, size) => ({ born: { low: [0, 0, 0], com: [0, 0, 0], size, faces: new Uint32Array(0) }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} }),
-    lens: (add) => { fov = add },
-    ridden: (on, eye) => { if (!on) handed = eye },
-    ground: () => 0, made: () => [], pose,
+    lens: (add) => { is.fov = add },
+    ridden: (on, eye) => { if (!on) is.handed = eye },
+    ground: () => 0, made: () => [], pose, seat: true,
   })
   const thing = await sys.spawn(car([0, 0, 0]))
   sys.mount(thing)
+  return { is, sys, thing, pose }
+}
+for (const fps of [30, 60]) {
+  const { is, sys, thing, pose } = await driver()
   const ahead = sys.where(thing).front
-  for (let i = 0; i < fps * 3; i++) { for (let k = 0; k < 3; k++) body.pos[k] += ahead[k] * 400 / fps; sys.frame(1 / fps) }
-  const fast = fov, drawn = [pose.x, pose.y, pose.z]
+  for (let i = 0; i < fps * 3; i++) { for (let k = 0; k < 3; k++) is.body.pos[k] += ahead[k] * 400 / fps; sys.frame(1 / fps) }
+  const fast = is.fov, drawn = [pose.x, pose.y, pose.z]
   const { told } = createToldScratch()
   told.broke.push(40)
   sys.heard({}, told)
   const steps = []
-  for (let i = 0, was = fast; i < fps * 2; i++) { sys.frame(1 / fps); steps.push(Math.abs(was - fov)); was = fov }
+  for (let i = 0, was = fast; i < fps * 2; i++) { sys.frame(1 / fps); steps.push(Math.abs(was - is.fov)); was = is.fov }
   const worst = Math.max(...steps)
+  const { handed, fov } = is
   check(handed && Math.hypot(handed.x - drawn[0], handed.y - drawn[1], handed.z - drawn[2]) < 1e-6, 'the body set down is told where the eye was')
   check(sys.riding === null && fast > 5, `at 144 km/h the lens is ${fast.toFixed(1)} degrees wider, and the wreck sets the driver down`)
   check(worst < fast * 0.3 && fov === 0, `on foot it comes back by ${worst.toFixed(1)} degrees a frame at the most at ${fps} fps, to ${fov}`)
+}
+
+// ... and it is told only from behind the car. From the bonnet, the bumper, the seat or a cinema shot the eye is cut to: the way
+// from there goes through the car.
+{
+  const said = []
+  for (let presses = 0; presses < 6; presses++) {
+    const { is, sys } = await driver()
+    for (let n = 0; n < presses; n++) is.key('KeyC')
+    const view = sys.inside ? 'seat' : null
+    for (let i = 0; i < 60; i++) sys.frame(1 / 60)
+    sys.mount(null)
+    said.push(`${view ?? presses}:${is.handed ? 'glides' : 'cut'}`)
+  }
+  check(said.join(' ') === '0:glides 1:glides 2:cut 3:cut seat:cut 5:cut', `out of each view C goes round: ${said.join(' ')}`)
 }
 
 // 2. Set down, the eye is behind where the body will stand from the first frame, whatever the mover has said of it yet.
@@ -92,6 +114,39 @@ for (const fps of [30, 60]) {
   const wall = (x) => (x === Math.round(own[0] * 10) - 12 ? 1 : 0)
   const walled = setDown(car, wall).eyes.slice(1)
   check(walled.every((e) => e[0] * 10 > Math.round(own[0] * 10) - 11), 'with a wall between, it is never drawn from behind it')
+  // What a wall took off it does not spring back as the wall goes by.
+  for (const fps of [30, 60]) {
+    const pose = { x: 100, y: 20, z: 100, yaw: 0, pitch: -0.105 }, post = (x, y, z) => (x === 990 && z >= 1025 && z <= 1035 ? 1 : 0)
+    const me = person({ send() {}, wake() {}, own: false, kind: post, input, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+    me.walk(true, false, { x: 97.85, y: 20.55, z: 106.56 })
+    const z = []
+    for (let i = 0; i < fps; i++) { me.frame(1 / fps); z.push(pose.z) }
+    const back = Math.max(...z.slice(1).map((v, i) => v - z[i]))
+    check(back < 0.6, `past a post at ${fps} fps it goes back out by ${back.toFixed(2)} m a frame at the most`)
+  }
+  // Through a scope there is no glide, and none is left over for after; and a figure the eye is in is not drawn.
+  {
+    const pose = { x: 100, y: 20, z: 100, yaw: 0, pitch: -0.105 }
+    const me = person({ send() {}, wake() {}, own: false, kind: () => 0, input, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+    me.walk(true, false, { x: 98, y: 20, z: 106.5 })
+    me.frame(1 / 60)
+    me.scoped = true
+    for (let i = 0; i < 20; i++) me.frame(1 / 60)
+    me.scoped = false
+    me.frame(1 / 60)
+    const at = [pose.x, pose.y, pose.z]
+    me.frame(1 / 60)
+    check(Math.hypot(pose.x - at[0], pose.y - at[1], pose.z - at[2]) < 1e-6, 'a scope ends the glide, and it does not go on after')
+  }
+  // The figure is drawn by how far off the eye is, not by how far it is going to be: from inside it, it is not.
+  {
+    const pose = { x: 100, y: 20, z: 100, yaw: 0, pitch: -0.105 }
+    const me = person({ send() {}, wake() {}, own: false, kind: () => 0, input, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+    me.walk(true, false, { x: 100, y: 20, z: 99.15 })
+    const worst = []
+    for (let i = 0; i < 30; i++) { me.frame(1 / 60); worst.push(Math.abs(me.back / 10 - Math.hypot(pose.x - 100, pose.y - 20, pose.z - 100))) }
+    check(Math.max(...worst) < 1e-6, 'it says how far the eye drawn is from the head, all the way')
+  }
   const far = setDown({ x: own[0] + 30, y: own[1], z: own[2] })
   check(Math.hypot(...far.eyes[1].map((v, a) => v - own[a])) < 1e-6, 'from 30 m off it is a cut, not a flight')
 }

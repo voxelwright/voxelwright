@@ -331,16 +331,25 @@ test('what an excuse is given for is all it excuses', () => {
   assert.equal(moved(step(0.4, 0, 0.92)).status, 'pass', JSON.stringify(moved(step(0.4, 0, 0.92))))
   assert.equal(moved(step(0, 0.4, 0.92)).status, 'fail')
   assert.equal(moved(step(0.56, 0, 0.9)).status, 'fail')
+  // With no change of room there is nothing to excuse.
+  assert.equal(moved(step(0.08, 0.09, 1)).status, 'fail')
   // Swinging steadily round a car at 300 degrees a second is no jerk; 5 degrees more in one frame of it is.
   const swing = (more) => of(run(trace({ fps: 30, seconds: 10, edit: (r, i) => { const a = (i * 10 + (i >= 200 ? more : 0)) * Math.PI / 180; r.eyeX = r.drawnX + 5 * Math.cos(a); r.eyeZ = 5 * Math.sin(a) } })), 'eye-jerk')
   assert.equal(swing(0).status, 'pass', JSON.stringify(swing(0)))
   assert.equal(swing(5).status, 'fail')
+  // In and out again by 0.15 m in the middle of a swing: straight on, the turn back looks like no turn at all.
+  const radii = { 199: 4.925, 200: 4.85, 201: 4.925 }
+  const dip = of(run(trace({ fps: 30, seconds: 10, edit: (r, i) => { const a = i * Math.PI / 18, out = radii[i] ?? 5; r.eyeX = r.drawnX + out * Math.cos(a); r.eyeZ = out * Math.sin(a) } })), 'eye-jerk')
+  assert.equal(dip.status, 'fail', JSON.stringify(dip))
   // A car gone from the picture and back is a flicker whatever it comes back as.
   const seen = (...values) => of(run(trace({ events: values.map((v, i) => [3000 + i * 20, -9, MOTION_BODY_LOD, v]) })), 'body-flicker').status
   assert.deepEqual([seen(0, -2, 1), seen(0, -2, 0), seen(0, -1, 1), seen(0, 1)], ['fail', 'fail', 'pass', 'pass'])
   // A long tick mostly lost is slow motion, though all comes to rest with the next.
-  const lost = trace({ edit: (r, i) => { r.carId = 0; if (i === 300) { r.askedS = 0.1; r.steppedS = 0.025 } if (i > 300) { r.bodies = 0; r.steppedS = 0 } } })
-  assert.equal(of(run(lost), 'sim-rate').status, 'fail')
+  // (And though that tick itself says nothing is left.)
+  for (const gone of [301, 300]) {
+    const lost = trace({ edit: (r, i) => { r.carId = 0; if (i === 300) { r.askedS = 0.1; r.steppedS = 0.025 } if (i >= gone) r.bodies = 0; if (i > 300) r.steppedS = 0 } })
+    assert.equal(of(run(lost), 'sim-rate').status, 'fail', `gone at ${gone}`)
+  }
 })
 
 test('missing data is never a pass', () => {

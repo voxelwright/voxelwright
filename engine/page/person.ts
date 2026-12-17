@@ -410,7 +410,10 @@ export function person(o: {
     for (let a = 0; a < 3; a++) cameBy[a] *= left
     if (Math.hypot(...cameBy) < 0.05) { cameBy.fill(0); return }
     const off = eye.map((v, a) => v + cameBy[a] - head[a]), free = clearWay(stands, head, off)
-    o.pose.x = (head[0] + off[0] * free) / M; o.pose.y = (head[1] + off[1] * free) / M; o.pose.z = (head[2] + off[2] * free) / M
+    // (What a wall takes off it stays off: kept, it sprang back out as the wall went by.)
+    if (free < 1) for (let a = 0; a < 3; a++) cameBy[a] = head[a] + off[a] * free - eye[a]
+    o.pose.x = (eye[0] + cameBy[0]) / M; o.pose.y = (eye[1] + cameBy[1]) / M; o.pose.z = (eye[2] + cameBy[2]) / M
+    backNow = Math.hypot(...off) * free
   }
   const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }) => {
     if (to === on) return
@@ -591,6 +594,7 @@ export function person(o: {
     },
     frame(dt) {
       if (!on) return false
+      if (view === 'head' || scoped || tilted()) { comingFrom = null; cameBy.fill(0) }
       // The head turns as it always did.
       const [right, up] = o.input.turn()
       o.pose.yaw += right
@@ -768,7 +772,7 @@ export function person(o: {
         o.pose.x = (head[0] + eyeOffset[0] * room) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
         o.pose.z = (head[2] + eyeOffset[2] * room) / M
-        if (inHead) { comingFrom = null; cameBy.fill(0) } else comeIn(head, dt)
+        if (!inHead) comeIn(head, dt)
       } else if (view === 'behind' && !scoped) {
         // The mover takes a frame or three to make the body, and another to say where it is. The eye waits behind where it
         // will stand: from its head, every car got out of and every respawn flashed a picture from inside the body (#1924).

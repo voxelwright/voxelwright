@@ -140,7 +140,7 @@ function restingRows(rows) {
     else if (r.bodies === 0) ends = true
     // (The last body comes to rest part way through a tick: that answer holds only the steps until then. A tick of two
     // frames at the most: a long one mostly lost is time lost.)
-    if (r.bodies !== 0 && r.steppedS !== 0 && r.askedS - r.steppedS > 1 / 30 + 1e-3) ends = false
+    if (r.steppedS !== 0 && r.askedS - r.steppedS > 1 / 30 + 1e-3) ends = false
     resting[i] = ends
     if (r.bodies !== 0 && r.steppedS !== 0) ends = false
   }
@@ -226,13 +226,16 @@ const jerkOf = (...args) => Math.hypot(...jerkBy(...args))
 /**
  * The same of an eye round its car, as it swings: how far out, how high and how far round it is, each against its own last
  * speed. A steady swing round a spinning car is no jerk, though the eye's path bends 0.7 m off a straight line in a frame.
+ * Null where it does not swing. One measure for a frame, never the smaller of the two: each hid what the other saw.
  */
-function swingJerk(p, a, b, dt, was) {
+const SWING_RAD = 3 * Math.PI / 180
+function swingBy(p, a, b, dt, was) {
   const [P, A, B] = [p, a, b].map((r) => ({ x: r.eyeX - r.drawnX, y: r.eyeY - r.drawnY, z: r.eyeZ - r.drawnZ }))
   const [rp, ra, rb] = [P, A, B].map((v) => Math.hypot(v.x, v.z))
-  if (Math.min(rp, ra, rb) < 1) return Infinity
-  const round = (u, v) => Math.atan2(u.x * v.z - u.z * v.x, u.x * v.x + u.z * v.z), k = dt / was
-  return Math.hypot(rb - ra - (ra - rp) * k, B.y - A.y - (A.y - P.y) * k, rb * (round(A, B) - round(P, A) * k))
+  if (Math.min(rp, ra, rb) < 1) return null
+  const round = (u, v) => Math.atan2(u.x * v.z - u.z * v.x, u.x * v.x + u.z * v.z), k = dt / was, before = round(P, A), now = round(A, B)
+  if (Math.min(Math.abs(before), Math.abs(now)) < SWING_RAD) return null
+  return { by: [rb - ra - (ra - rp) * k, B.y - A.y - (A.y - P.y) * k, rb * (now - before * k)], way: [ra, A.y, 0] }
 }
 
 /**
@@ -258,9 +261,11 @@ function eyeCheck(rows, marks, contacts) {
     if (!(dt > 0 && was > 0) || dt > 100 || was > 100 || b.paused || !finite(p.eyeX, a.eyeX, b.eyeX, p.eyeY, a.eyeY, b.eyeY, p.eyeZ, a.eyeZ, b.eyeZ)) continue
     samples++
     const inWorld = jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`])
-    if (inWorld <= BOUNDS.jerkM) continue
     const driving = b.carId > 0 && a.carId === b.carId && p.carId === b.carId && finite(p.drawnX, p.drawnY, p.drawnZ, a.drawnX, a.drawnY, a.drawnZ, b.drawnX, b.drawnY, b.drawnZ)
-    const off = driving ? Math.min(jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`]), swingJerk(p, a, b, dt, was)) : inWorld
+    const swung = driving ? swingBy(p, a, b, dt, was) : null, swing = swung && Math.hypot(...swung.by)
+    // (An eye that leaves its swing for a frame can move straight on just then: told by the swing, if the car went smoothly.)
+    if (inWorld <= BOUNDS.jerkM && !(swing > BOUNDS.jerkM && jerkOf(p, a, b, dt, was, (r, k) => r[`drawn${k}`]) <= BOUNDS.jerkM)) continue
+    const off = !driving ? inWorld : swing ?? jerkOf(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`])
     if (near(contacts, b.now, 50, EYE_CONTACT_MS) || marked(marks, b.now) || b.now - keysAt <= KEY_MS || b.now - rideAt <= EYE_CONTACT_MS) continue
     if (b.covered || a.covered) continue
     if (off <= BOUNDS.jerkM) {
@@ -276,11 +281,13 @@ function eyeCheck(rows, marks, contacts) {
       if (off <= BOUNDS.jerkM + shake) { shaken.push(off); continue }
       const reach = Math.hypot(b.eyeX - b.drawnX, b.eyeY - b.drawnY, b.eyeZ - b.drawnZ) / Math.max(b.room, 0.1)
       const room = Math.abs(b.room - a.room - ((a.room - p.room) / was) * dt) * reach
-      const by = jerkBy(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`])
-      const way = ['X', 'Y', 'Z'].map((k) => a[`eye${k}`] - a[`drawn${k}`]), far = Math.hypot(...way) || 1
+      const { by, way } = swung ?? { by: jerkBy(p, a, b, dt, was, (r, k) => r[`eye${k}`] - r[`drawn${k}`]), way: ['X', 'Y', 'Z'].map((k) => a[`eye${k}`] - a[`drawn${k}`]) }
+      const far = Math.hypot(...way) || 1
       const along = Math.abs(by.reduce((sum, v, k) => sum + (v * way[k]) / far, 0)), aside = Math.sqrt(Math.max(0, by.reduce((sum, v) => sum + v * v, 0) - along * along))
       // (It comes in towards a point over the roof, not the car's middle: up to 20 degrees off this way.)
-      if (along <= Math.min(room + BOUNDS.jerkM, BOUNDS.roomM) + shake && aside <= BOUNDS.jerkM + shake + along * 0.36) { cleared.push(off); continue }
+      // What is left once the change of room is taken off it is judged like any other jerk.
+      const cameIn = Math.min(along, room), left = Math.hypot(along - cameIn, Math.max(0, aside - cameIn * 0.36))
+      if (along <= BOUNDS.roomM + shake && left <= BOUNDS.jerkM + shake) { cleared.push(off); continue }
     }
     jerks.push({ at: b.now, m: round(off), phase: b.phase, riding: b.carId > 0, indoors: b.indoors === 1 })
   }

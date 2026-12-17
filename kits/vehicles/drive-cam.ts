@@ -18,6 +18,8 @@ export const DRIVE_CAM_LABELS: Record<DriveCamMode, string> = {
 }
 
 /** The view C goes to after `mode`. */
+/** Whether an eye glides to and from this view as one gets in and out: only one behind the car, as the way to any other goes through it. */
+export const glidesFrom = (mode: DriveCamMode): boolean => mode === 'close' || mode === 'far'
 export const nextDriveCam = (mode: DriveCamMode): DriveCamMode => DRIVE_CAM_MODES[(DRIVE_CAM_MODES.indexOf(mode) + 1) % DRIVE_CAM_MODES.length]
 
 export interface DriveCamDeps {
@@ -457,7 +459,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     handOver(from) {
       // Only to an eye behind the car. A mounted one and a cinema shot are cut to: a glide to the bonnet went through the
       // car, and a shot left the glide's old place waiting for the next look back, 50 m off (#1924 review).
-      if (mode !== 'close' && mode !== 'far') return
+      if (!glidesFrom(mode)) return
       exitFromPos = [from.x * M, from.y * M, from.z * M]
       exitFromYaw = from.yaw
       exitFromPitch = from.pitch
@@ -884,6 +886,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
       // Compute exact car-mounted 3D position for hood / bumper (and their clean rear-facing look-back anchors).
       let finalPos = chasePos
+      /** Where the eye was going, and how much of the way back to `exitFromPos` is in what is drawn. */
+      let blendTo: [number, number, number] | null = null
       if (curMountMix > 0.005) {
         const isHood = mode === 'hood', back = lookBackBlend > 0.5
         const fwdF = back ? (isHood ? -0.34 : -0.55) : (isHood ? 0.22 : 0.55)
@@ -918,6 +922,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (exitTransition > 0.005 && exitFromPos && !reducedMotion) {
         exitTransition *= Math.exp(-dt / MODE_TAU)
         const w = exitTransition
+        blendTo = finalPos
         finalPos = [
           finalPos[0] + (exitFromPos[0] - finalPos[0]) * w,
           finalPos[1] + (exitFromPos[1] - finalPos[1]) * w,
@@ -931,7 +936,13 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         exitTransition = 0
       }
 
-      if (curMountMix < 0.99 && !hemmed && !comingIn) {
+      const unclipped = finalPos
+      if (curMountMix < 0.99 && (hemmed || comingIn)) {
+        // (The way back says nothing here. The chase eye's own place is in the clear; a blend towards it may not be.)
+        for (let k = 7; k >= 0 && !spotClear(finalPos[0], finalPos[1], finalPos[2]); k--) {
+          finalPos = [chasePos[0] + (unclipped[0] - chasePos[0]) * k / 8, chasePos[1] + (unclipped[1] - chasePos[1]) * k / 8, chasePos[2] + (unclipped[2] - chasePos[2]) * k / 8]
+        }
+      } else if (curMountMix < 0.99) {
         const segX = finalPos[0] - headPos[0], segY = finalPos[1] - headPos[1], segZ = finalPos[2] - headPos[2]
         const blendClear = clearWay(deps.stands, headPos, [segX, segY, segZ])
         if (blendClear < 1) {
@@ -941,6 +952,12 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
             headPos[2] + segZ * blendClear,
           ]
         }
+      }
+
+      // What a wall takes off the glide in stays off: kept, it sprang back out as the wall went by.
+      if (blendTo && exitFromPos && finalPos !== unclipped) {
+        if (exitTransition < 0.05) exitTransition = 0
+        else for (let a = 0; a < 3; a++) exitFromPos[a] = blendTo[a] + (finalPos[a] - blendTo[a]) / exitTransition
       }
 
       // (The glide over a change of what it looks back from, as far as it stays in the clear.)

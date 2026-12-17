@@ -312,6 +312,27 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
   }
 }
 
+// ... and one that goes on standing is crossed once, by its own thickness: the eye is drawn on either side of it, never in it.
+for (const fps of [30, 60]) for (const thick of [10, 50]) {
+  const r = driveAt({ stands: (x, y, z) => y < 60 && z >= 870 - thick && z <= 870, speed: 100, end: 700, fps, seconds: 3.5 })
+  check(r.inside === 0 && r.worst < thick / 10 + 0.8, `a wall of ${thick / 10} m that goes on standing between them at ${fps} fps is crossed in one step of ${r.worst.toFixed(2)} m, and the eye is never in it`)
+}
+
+// ... nor is an eye in anything that is still gliding in from where it was handed over, with the car in what it broke.
+for (const fps of [30, 60]) {
+  const { pose, cam } = (() => { const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }; return { pose, cam: createDriveCam({ pose, ground: () => 0, stands: (x, y, z) => solid(x, y, z), lens: () => {} }) } })()
+  const solid = (fx, y, fz) => { const x = Math.floor(fx), z = Math.floor(fz); return (z >= 995 && z <= 996) || (x >= 1003 && x <= 1004 && z >= 1057 && z <= 1059) }
+  cam.sync(0, 0, true)
+  cam.handOver({ x: 101.5, y: 3, z: 106.2, yaw: 0, pitch: -0.1 })
+  let inside = 0
+  for (let i = 0; i < fps; i++) {
+    const z = 995 - 30 * i / fps
+    cam.frame(baseCtx({ dt: 1 / fps, at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -30], fwdSpeed: 30, horizSpeed: 30 }))
+    if (solid(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+  }
+  check(inside === 0, `the eye gliding in after getting into a car at ${fps} fps is never inside a post on its way (${inside} frames)`)
+}
+
 // 7c2c. #1924: with a wall close behind, a beam that takes the view from over the roof moves the eye down to another, not in a
 // step: what it looks back from dropped 0.6 m in a frame, and the eye with it.
 {

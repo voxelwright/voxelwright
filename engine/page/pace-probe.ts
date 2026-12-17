@@ -979,7 +979,7 @@ const motionEngineBodies = (): number => (globalThis as unknown as { engine?: { 
 
 /** Whether the cover over a move of the player hides the picture yet: it fades in over 140 ms, and all of that is seen. */
 function fullyCovered(cover: unknown): boolean {
-  return !!cover && Number(getComputedStyle(cover as Element).opacity) > 0.95
+  return !!cover && Number(getComputedStyle(cover as Element).opacity) > 0.99
 }
 
 /** Reads the car, the keys and every body's drawn state, and writes the frame's row. Allocates: call only while on. */
