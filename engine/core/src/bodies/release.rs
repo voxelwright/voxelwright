@@ -994,7 +994,7 @@ impl Bodies {
 
     pub(super) const DISPLAY_SUPPORT: [usize; 3] = [20, 32, 20];
 
-    fn support_job_limit(&self) -> usize {
+    pub(crate) fn support_job_limit(&self) -> usize {
         if self.tier == Tier::Phone { 4 } else { 8 }
     }
 

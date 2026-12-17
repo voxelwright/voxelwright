@@ -143,7 +143,7 @@ impl Ground {
     /// Samples one 64³ sector directly into a `by = 4` `support::Blocks` slice without allocating or pinning
     /// a 172 KB `Sector::Bits` slot (#541). When `overwrite` is true (re-sampling a mutated sector in place),
     /// air/ground branches explicitly clear any stale `cells`/`count` values from the previous sample.
-    /// Returns `true` if a cold `fill_of` ran and `false` on a cache or span hit.
+    /// Returns `true` for a full 64³ scan, including a cached dense sector.
     pub(super) fn sample_sector_blocks4(
         &mut self,
         key: [i32; 3],
@@ -242,6 +242,9 @@ impl Ground {
                 }
                 Kept::Cells(cells) => {
                     Self::downsample_cells_to_blocks4(cells, dst_sx, dst_sy, dst_sz, r, count);
+                    // The blast just populated this cache. Treating it as free
+                    // let one far pass scan dozens of dense sectors in a tick.
+                    return true;
                 }
             }
             return false;
@@ -254,7 +257,7 @@ impl Ground {
             fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
         }
         self.confirmed.project(key, &mut self.scratch.cells);
-        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        self.note_charges();
         Self::downsample_cells_to_blocks4(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
         true
     }
@@ -767,7 +770,7 @@ impl Ground {
                 fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
             }
             self.confirmed.project(key, &mut self.scratch.cells);
-            self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+            self.note_charges();
         }
         // Fast pre-check: cleared skyscraper sectors are 100% air — avoid allocating 172 KB of Bits+Fuel+Coarse just to discard it.
         if !self.scratch.cells.iter().any(|&k| k != 0) {

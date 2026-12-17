@@ -147,7 +147,7 @@ impl Bodies {
     /// What a narrow box could not say: a thing wider than the box round a blast stands on that box's sides, which
     /// are taken for ground, however little is left under it. So a moment after a charge a box twice as wide is asked
     /// about in blocks of four cells (support.rs `far_loose`), and what is loose there, of what a charge reached,
-    /// comes out as bodies. The work is spread over the solver's calls, at most `most` cold sectors sampled in each,
+    /// comes out as bodies. The work is spread over the solver's calls, at most `most` dense sectors sampled in each,
     /// streaming directly into `support::Blocks` without pinning 100 × 172 KB `Sector::Bits` slots (#541).
     /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
     /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
@@ -213,9 +213,9 @@ impl Bodies {
                 let sz = rem / nx_sec;
                 let sx = rem % nx_sec;
                 let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
-                let cold = self.ground.sample_sector_blocks4(key, sx, sy, sz, false, &mut blocks);
+                let scanned = self.ground.sample_sector_blocks4(key, sx, sy, sz, false, &mut blocks);
                 next_sector += 1;
-                if cold {
+                if scanned {
                     made += 1;
                     if made >= most && next_sector < total_sec {
                         self.far[k].blocks = Some(blocks);
@@ -248,9 +248,9 @@ impl Bodies {
                     let sz = rem / nx_sec;
                     let sx = rem % nx_sec;
                     let key = [base[0] + sx as i32, base[1] + sy as i32, base[2] + sz as i32];
-                    let cold = self.ground.sample_sector_blocks4(key, sx, sy, sz, true, &mut blocks);
+                    let scanned = self.ground.sample_sector_blocks4(key, sx, sy, sz, true, &mut blocks);
                     repair_next += 1;
-                    if cold {
+                    if scanned {
                         made += 1;
                     }
                 }

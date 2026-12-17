@@ -1568,9 +1568,21 @@ impl Ground {
         self.store_with_protect(key, None);
     }
 
+    // A cold blast visits dozens of 64³ sectors. A bitwise reduction lets
+    // Wasm scan several cells at once, without a branch on every cell.
+    pub(super) fn note_charges(&mut self) {
+        if !self.charged {
+            self.charged = charged(self.scratch.cells.iter().fold(0, |bits, k| bits | k));
+        }
+    }
+
     pub(super) fn store_with_protect(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
+        self.note_charges();
+        self.store_scanned(key, protect_box);
+    }
+
+    fn store_scanned(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
         let first = self.scratch.cells[0];
-        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
         let uniform = self.scratch.cells.iter().all(|&k| k == first);
         if !uniform {
             if let Some((Kept::Cells(existing), stamp)) = self.kept.get_mut(&key) {
@@ -1675,7 +1687,7 @@ impl Ground {
             fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
         }
         let first = self.scratch.cells[0];
-        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        self.note_charges();
         if self.scratch.cells.iter().all(|&c| c == first) {
             self.kept.insert(key, (Kept::Same(first), self.asked));
             if self.kept.len() > self.keep_limit.saturating_mul(8).max(64) {
@@ -2060,7 +2072,7 @@ impl Ground {
                         } else {
                             fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
                         }
-                        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+                        self.note_charges();
                     }
 
                     let mut changed = false;
@@ -2103,26 +2115,19 @@ impl Ground {
                     }
 
                     if record_at.is_some() {
-                        if changed {
-                            // Only store in `kept` if already kept, uniform, or inside the upcoming `release_in` box,
-                            // so outer glass-only sectors never evict hot inner sectors on phone (`keep_limit = 16`).
+                        // Cold cells were scanned for charges before clearing.
+                        // Keep outer glass-only sectors only if uniform, so they
+                        // cannot evict the upcoming support box on a phone.
+                        if !was_kept || changed {
                             let first = self.scratch.cells[0];
-                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
-                            if uniform || was_kept || in_protect(key) {
-                                self.store_with_protect(key, protect_box);
+                            if was_kept || in_protect(key) || self.scratch.cells.iter().all(|&k| k == first) {
+                                self.store_scanned(key, protect_box);
                             }
-                            if self.sectors.contains_key(&key) {
-                                let cells_tmp = std::mem::take(&mut self.scratch.cells);
-                                self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
-                                self.scratch.cells = cells_tmp;
-                            }
-                        } else if !was_kept {
-                            // Cache uniform (zero-cost) or protected release-box sectors so `release_in` gets cache hits.
-                            let first = self.scratch.cells[0];
-                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
-                            if uniform || in_protect(key) {
-                                self.store_with_protect(key, protect_box);
-                            }
+                        }
+                        if changed && self.sectors.contains_key(&key) {
+                            let cells_tmp = std::mem::take(&mut self.scratch.cells);
+                            self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
+                            self.scratch.cells = cells_tmp;
                         }
                     }
                 }
