@@ -1021,6 +1021,8 @@ async function captureOneShot(page, shot, { hour, wantDepth, forceResample, time
         hudHidden: true,
         streetEnabled: Boolean(e.street?.enabled),
         peopleCount: e.folk?.count ?? 0,
+        names: e.placements?.stats?.().names ?? 0,
+        facesDrawn: e.placements?.stats?.().drawn ?? 0,
       },
       world: {
         editSeq: e.world.editCount ?? e.world.editSeq ?? 0,
@@ -1150,6 +1152,9 @@ export async function photographShots(shots, options = {}) {
       // The host knows files by their ending: one it did not know (.jpg, December 17, 2026) was "not found" though it
       // was there, and every shop sign was drawn blank.
       const denied = [...new Set((site.asked ?? []).filter((a) => a.status === 404 && existsSync(join(distDir, a.path))).map((a) => a.path))]
+      const hung = join(distDir, 'sf', 'names', 'names.json')
+      const names = existsSync(hung) ? JSON.parse(readFileSync(hung, 'utf8')).names.length : 0
+      if (raw.scene.names !== names) throw new Error(`Shot ${shot.name}: the build has ${names} shop names and the page hung ${raw.scene.names}`)
       if (denied.length) throw new Error(`Shot ${shot.name}: the host refused ${denied.length} files the build has: ${denied.slice(0, 5).join(', ')}`)
 
       const safeName = basename(String(shot.name))
