@@ -101,13 +101,15 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
         ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
         : undefined
 
-// Medium keeps its effects on a slow integrated GPU, but even Minimal needs a 30 fps target
-// there (#1880). Reuse that pixel budget. Use the same boot probe for allocation and live switches.
-export function canvasBudgetFor(profile: QualityProfile, tier: BudgetTier,
+// On integrated GPUs that need 30 fps even at Minimal, give automatic Medium 480k rendered
+// pixels at its crisp floor (#1880). Applying 480k before scaling lost fine sign lettering.
+// Fixed scales retain the full hardware canvas. Boot and live switches use the same probe.
+export function canvasBudgetFor(profile: QualityProfile, tier: BudgetTier, dynamic: boolean,
   boot: Pick<BootAutoDetectResult, 'rates' | 'memoryTier'>, display: DisplayHints, hints: AdapterHints): number {
-  const slowMed = tier === 'igpu' && profile.tier === 'med'
+  const slowMed = dynamic && tier === 'igpu' && profile.tier === 'med'
     && shouldDefaultTo30Fps(boot.rates, display, boot.memoryTier, 'min', hints)
-  return Math.min(BUDGETS[tier].maxCanvasPixels, slowMed ? QUALITY_SPECS.min.maxCanvasPixels : profile.maxCanvasPixels)
+  const cap = Math.min(BUDGETS[tier].maxCanvasPixels, profile.maxCanvasPixels)
+  return slowMed ? Math.min(cap, Math.round(QUALITY_SPECS.min.maxCanvasPixels / profile.minRenderScale ** 2)) : cap
 }
 
 /** Minimum dynamic resolution floor on desktop/tablet/iGPU/XR (#1598: Crisp Resolution First — never 0.5x blurry mush). */
@@ -1002,7 +1004,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const bootProfile = qualityProfileFor(bootTier, bootFeatures, {
     phone, xr: budgetTier === 'xr', hasCompute, stageWorkbench, query, giOverride, restirOverride,
   })
-  const activeMaxCanvasPixels = canvasBudgetFor(bootProfile, budgetTier, bootAuto, bootDisplay, adapterHints)
+  const dynamic = !query.has('scale') && (savedResPrefs?.auto ?? !podiumHost)
+  const activeMaxCanvasPixels = canvasBudgetFor(bootProfile, budgetTier, dynamic, bootAuto, bootDisplay, adapterHints)
   const initMax: [number, number] = capCanvasSize(
     (laid.w || innerWidth || 1280) * initDpr,
     (laid.h || innerHeight || 720) * initDpr,

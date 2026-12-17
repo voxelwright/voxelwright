@@ -597,6 +597,9 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
   }
 
   const steered = () => !fixed && !pacing.governor.pinned
+  const syncCanvasBudget = () => {
+    activeMaxCanvasPixels = canvasBudgetFor(activeSpec, budgetTier, steered(), bootAuto, bootDisplay, adapterHints)
+  }
   // Save the player's Screen choice independently of the live governor. A quality change during
   // a showroom, ?scale= or external override must never turn a temporary pin into a saved scale.
   let resolution = { auto: savedResPrefs?.auto ?? true, scale: savedResPrefs?.scale }
@@ -829,7 +832,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     setPipelineRegistryTier(gpu.device, tier)
     const painted = LOCAL && !stageWorkbench ? getNearPainted() : getFirstDrawn()
     const canWarmNow = painted || eagerAll
-    activeMaxCanvasPixels = canvasBudgetFor(tierProfile, budgetTier, bootAuto, bootDisplay, adapterHints)
+    syncCanvasBudget()
     setFlags((getFlags() & ~(SHADOWS | MIRRORS)) | (tierProfile.shadows ? SHADOWS : 0) | (tierProfile.mirrors ? MIRRORS : 0))
     const { effects, dynShadows: nextDynShadowsEnabled, volClouds: nextVolCloudsEnabled,
       froxelFog: nextFroxelFogEnabled, gi: nextGi, restir: nextRestir } = tierProfile
@@ -1021,6 +1024,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         syncDetail()
       }
     }
+    if (steered() !== prevAuto) syncCanvasBudget()
     if (scale !== prevScale || steered() !== prevAuto || pacing.rate !== prevRate) {
       getTelemetry()?.event('scale_changed', { scale: Math.round(scale * 100) / 100, auto: steered(), target: pacing.rate, manual: true })
     }

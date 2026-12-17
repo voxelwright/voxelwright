@@ -836,8 +836,8 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       }
     })
 
-    ok('#1880 Medium on an integrated GPU that needs 30 at Min keeps the Min pixel budget', () => {
-      for (const [marchMpMs, cap] of [[4, 480_000], [1.15, 921_600]]) {
+    ok('#1880 Medium budgets rendered pixels on a slow integrated GPU only while driving', () => {
+      for (const [marchMpMs, cap] of [[4, 750_000], [1.15, 921_600]]) {
         const { ctrl } = makeCtrl({ ...wide, budgetTier: 'igpu', rates: { marchMpMs, bwMpMs: 0.73, source: 'probe' } })
         ctrl.graphics.set('med')
         assert.equal(ctrl.activeMaxCanvasPixels, cap)
@@ -845,6 +845,24 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
         assert.equal(pacing.governor.role, 'drive')
         const [w, h] = ctrl.fit().size
         assert.ok(Math.abs(w * h - cap * 0.8 ** 2) < 2500)
+        ctrl.resolve({ auto: false })
+        assert.equal(ctrl.activeMaxCanvasPixels, 921_600)
+        ctrl.resolve({ scale: 1 })
+        ctrl.graphics.set('high')
+        ctrl.graphics.set('med')
+        assert.equal(ctrl.activeMaxCanvasPixels, 921_600)
+        assert.equal(ctrl.scale, 1)
+        ctrl.resolve({ auto: true })
+        assert.equal(ctrl.activeMaxCanvasPixels, cap)
+      }
+    })
+
+    ok('#1880 a fixed Medium scale retains the integrated GPU canvas at boot', () => {
+      for (const prefs of [{ search: 'scale=1' }, { savedRes: { auto: false, scale: 1 } }, { podiumHost: true }]) {
+        const { ctrl } = makeCtrl({ ...wide, budgetTier: 'igpu', rates: { marchMpMs: 4, bwMpMs: 0.73, source: 'probe' }, ...prefs })
+        ctrl.keptGraphics()
+        assert.equal(ctrl.activeMaxCanvasPixels, 921_600)
+        assert.equal(pacing.governor.role, 'off')
       }
     })
 
