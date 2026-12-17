@@ -729,6 +729,7 @@ fn main() {
             }
         }
         let mut r = Region::new(low, size);
+        let mut inferred = vec![false; r.cells.len()];
         let mut owns = vec![0; nx * nz];
         for _ in 0..next() {
             let (a, b, z) = (next(), next(), next());
@@ -743,14 +744,9 @@ fn main() {
             }
         }
         for _ in 0..next() {
-            let (a, b, c, d, z, k) = (
-                next(),
-                next(),
-                next(),
-                next(),
-                next(),
-                u16::try_from(next()).unwrap(),
-            );
+            let (a, b, c, d, z, code) = (next(), next(), next(), next(), next(), next());
+            assert!((0..1 << 17).contains(&code));
+            let k = code as u16;
             assert!(
                 ox <= a
                     && a < b
@@ -764,6 +760,7 @@ fn main() {
             for y in c..d {
                 let start = r.at((a - ox) as usize, (y - oy) as usize, (z - oz) as usize);
                 r.cells[start..start + (b - a) as usize].fill(k);
+                inferred[start..start + (b - a) as usize].fill(code >> 16 != 0);
             }
         }
         let mut doorways = HashSet::new();

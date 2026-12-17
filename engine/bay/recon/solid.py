@@ -118,10 +118,16 @@ def solid(spec, outline, roof, floors, *, front=None):
             add(inner & (d > face - 3.5), y0, y0 + 3, slab)
 
     # The measured front wins, including its cuts through the guessed shell.
+    # Equal paint can cross a change of provenance. Split there too, so
+    # a room-side guess can be distinguished after the runs are sorted.
+    coded = kinds.astype(np.int32) | ((sources == build.SOURCES['guessed']).astype(np.int32) << 16)
+    runs = cells.runs(front, coded)
+    guesses = np.flatnonzero(runs[:, 4] >> 16)
+    runs[:, 4] &= 65535
     return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
                 plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls, doorways=doorways, supports=supports,
                 wallFinishes=build.wall_finishes(spec, walls),
-                runs=cells.runs(front, kinds).ravel().tolist(),
+                runs=runs.ravel().tolist(), frontGuesses=guesses.tolist(),
                 frontSources=np.bincount(sources).tolist(), levels=levels)
 
 

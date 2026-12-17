@@ -18,6 +18,13 @@ OUTLINE = [[0, 0], [100, 0], [100, -100], [0, -100]]
 
 
 class Solid(unittest.TestCase):
+    def test_runs_split_when_only_provenance_changes(self):
+        front = (np.array([[2, 4, -1], [1, 4, -1], [3, 4, -1]], np.int32),
+                 np.full(3, 9, np.int32), np.array([3, 1, 3], np.uint8))
+        made = solid(SPEC, OUTLINE, 7., [], front=front)
+        self.assertEqual(made['frontGuesses'], [1])
+        self.assertEqual(made['runs'], [1, 2, 4, -1, 9, 2, 4, 4, -1, 9])
+
     def test_glazed_shop_and_recessed_door_under_a_tall_wall(self):
         spec = dict(SPEC, origin=[0, 12], colours=dict(SPEC['colours'], sash=[10, 3], handle=[13, 5]),
                     masses=[{'y': [0, 16], 'front': [[0, -14], [0, -12], [10, -12], [10, -14]]}],
