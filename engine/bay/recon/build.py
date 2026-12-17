@@ -155,7 +155,7 @@ def door(mark, f, ys, put, colour, why, brace=None, wall_top=None, doorways=None
                     put(where[abs(h - s) <= max(.05, abs(h - s).min() + 1e-6)].tolist(), [lift, lift + 1], colour[mark.get('metal', 'handle')], why)
 
 
-def build(spec, *, framed=False, doorways=None):
+def build(spec, *, framed=False, doorways=None, supports=None):
     """Cells, their kinds, and the source of each."""
     colour = {k: v[0] | v[1] << 8 for k, v in spec['colours'].items()}
     world, source = {}, {}
@@ -251,8 +251,13 @@ def build(spec, *, framed=False, doorways=None):
     for x, z, bottom, top in doorways or ():
         backing.difference_update((x, y, z) for y in range(bottom, top))
     base = min(int(cells.index(m['y'][0])) for m in spec['masses'])
-    for cell in backing - clear:
+    for cell in sorted(backing - clear):
         if not world.get(cell) and cell[1] >= base:
+            if supports is not None:
+                # Let the baker fit this only if nothing sees it, after
+                # applying the openings, side walls and party-wall trim.
+                supports.append([*cell, colour['wall']])
+                continue
             world[cell] = colour['wall']
             source[cell] = SOURCES['guessed']
     c = np.array(list(world), np.int32)

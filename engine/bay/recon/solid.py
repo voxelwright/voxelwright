@@ -49,9 +49,10 @@ def solid(spec, outline, roof, floors, *, front=None):
     colours = dict(spec['colours'])
     if 'handle' in colours and colours['handle'][0] == 13:
         colours['handle'] = [12, colours['handle'][1]]
-    doorways = []
+    doorways, supports = [], []
     if front is None:
-        front = build.build({**spec, 'masses': backed, 'colours': colours}, framed=True, doorways=doorways)
+        front = build.build({**spec, 'masses': backed, 'colours': colours}, framed=True,
+                            doorways=doorways, supports=supports)
     front, kinds, sources = front
     masses = sorted(spec['masses'], key=lambda m: m['y'][0])
     base = cells.index(masses[0]['y'][0]).item()
@@ -98,8 +99,8 @@ def solid(spec, outline, roof, floors, *, front=None):
         inner = sh.contains_xy(shell.buffer(-.3), s, d)
         # Guessed rooms share a spine and have an opening in each cross-wall.
         mid = (shell.bounds[0] + shell.bounds[2]) / 2
-        cross = (np.abs((d - face + 3) % 6 - 3) < .1) & (d < face - 3) & (np.abs(s - mid) > 1.4)
-        spine = (np.abs(s - mid) < .1) & (d < face - 3) & (np.abs((d - face + 3) % 6 - 3) > 1)
+        cross = (np.abs((d + 3) % 6 - 3) < .1) & (d < -3) & (np.abs(s - mid) > 1.4)
+        spine = (np.abs(s - mid) < .1) & (d < -3) & (np.abs((d + 3) % 6 - 3) > 1)
         add(inner & (cross | spine), y0, y1, 7 | 3 << 8)
         for level in levels[:-1]:
             if y0 <= level < y1:
@@ -111,13 +112,14 @@ def solid(spec, outline, roof, floors, *, front=None):
         # Slabs end inside the shell. Its plain finish wraps the rim of
         # every floor, including any overlap at the survey boundary.
         add(inside & (~inner | (boundary & (d < 0))), y0, y1, wall | tint << 8)
-        add(inner & (abs(d - face + 2.4) < .16) & (abs((s + 1.5) % 3 - 1.5) < .16), y0, y1, 7 | 3 << 8)
+        if y0 == base:
+            add(inner & (abs(d - face + 2.4) < .16) & (abs((s + 1.5) % 3 - 1.5) < .16), y0, y1, 7 | 3 << 8)
         if y0 != base:
             add(inner & (d > face - 3.5), y0, y0 + 3, slab)
 
     # The measured front wins, including its cuts through the guessed shell.
     return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
-                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls, doorways=doorways,
+                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls, doorways=doorways, supports=supports,
                 runs=cells.runs(front, kinds).ravel().tolist(),
                 frontSources=np.bincount(sources).tolist(), levels=levels)
 

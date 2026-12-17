@@ -7,8 +7,9 @@ import { join, resolve } from 'node:path'
 import { skyline } from './far.mjs'
 import { latLon, place } from '../../runtime/utm.ts'
 
-const [folder, source, out] = process.argv.slice(2)
-assert(out && !existsSync(out), 'usage: node pack.mjs solids fast-dist NEW-private-folder')
+const [folder, source, out, mode] = process.argv.slice(2)
+assert(out && (mode === '--check-skin' || mode === '--diagnose' || (!mode && !existsSync(out))),
+  'usage: node pack.mjs solids fast-dist NEW-private-folder | existing-folder --check-skin | - --diagnose')
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const pointer = json(join(source, 'sf/current.json'))
 const html = readFileSync(join(source, 'sf/index.html'), 'utf8')
@@ -44,7 +45,7 @@ function position(x, z) {
   assert.fail('anchor lost precision')
 }
 for (const file of files) {
-  const { lot, base, plan, guessed, runs, walls, doorways = [], levels, release } = json(join(folder, file))
+  const { lot, base, plan, guessed, runs, walls, doorways = [], supports = [], levels, release } = json(join(folder, file))
   lots.push({ lot, plan })
   if (release) assert.equal(release, pointer.release)
   assert.equal(runs.length % 5, 0)
@@ -96,16 +97,19 @@ for (const file of files) {
   entries.push({ file, sort, origin, size })
   data.push([sort, ...lot, base, ...origin, ...size, plan.length, ...plan.flat(), rows.length].join(' '),
     rows.map(row => row.join(' ')).join('\n'), [doorways.length, ...doorways.flat()].join(' '),
-    [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '))
+    [supports.length, ...supports.flat()].join(' '), [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '))
 }
 
-mkdirSync(out, { recursive: true })
+if (mode === '--check-skin') assert.deepEqual(json(join(out, 'audit.json')), entries, 'different placements')
+if (!mode) mkdirSync(out, { recursive: true })
+if (mode) for (const { sort, file } of entries) console.log(sort, file)
 const baker = resolve(import.meta.dirname, '../../sf/landmark-baker/Cargo.toml')
 const result = spawnSync('cargo', ['run', '--quiet', '--release', '--manifest-path', baker, '--bin', 'recon', '--',
-  out, join(bay, pinned), join(bay, 'landmarks.bin'), join(bay, 'kerbs.bin'), resolve(manifest, '../tiles/0')],
+  out, join(bay, pinned), join(bay, 'landmarks.bin'), join(bay, 'kerbs.bin'), resolve(manifest, '../tiles/0'), ...(mode ? [mode] : [])],
 { input: data.join('\n'), stdio: ['pipe', 'inherit', 'inherit'] })
 if (result.error) throw result.error
 assert.equal(result.status, 0, 'reconstruction rejected')
+if (mode) process.exit(0)
 writeFileSync(join(out, 'audit.json'), JSON.stringify(entries))
 const dist = join(out, 'dist')
 cpSync(source, dist, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })
