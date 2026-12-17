@@ -43,6 +43,20 @@ for (const ms of [25, 28, 30]) {
   })
 }
 
+// Wide driving view with both makers saturated. Protect the 100 m road ahead
+// as well as the visible L0 strip, even when the full skirts cannot keep up.
+for (const speed of [30, 40]) {
+  await ok(`phone, ${speed} m/s, 30 ms per column: no late L0 and 100 m of L1 ahead`, async () => {
+    const r = await simulateStream({ line: [497011, 679075, 526506, 674170], speed, fps: 30, seconds: 14,
+      workers: 2, makeMs: [30, 45], grid: [8, 8, 8], levels: 8, phone: true, surveyed: true,
+      frustum: { tanHalfX: Math.tan(40 * Math.PI / 180) * 826 / 378 }, audit: true, hintAt })
+    console.log(`  ${r.lateSectors} late, L1 p5 ${r.ahead[1].p5M} m, ${r.skirts.missingSectorFrames} missing skirt sector-frames`)
+    assert.ok(r.auditArmed >= 0.95 && r.backlogMax > 500)
+    assert.equal(r.lateSectors, 0)
+    assert.ok(r.ahead[1].p5M >= 100, 'the forward L1 road fell inside the 100 m skirt')
+  })
+}
+
 await ok('a column behind the eye is not promoted as in view when the kept frustum is an old eye\'s', async () => {
   // The page's World with makers that take nothing (both busy), so every ask stays listed with its rank.
   const prevWorker = globalThis.Worker, prevUsage = globalThis.GPUBufferUsage

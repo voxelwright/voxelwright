@@ -264,6 +264,9 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
     }
     const reach = (Math.min(g[0], g[2]) / 2 - 0.5) * size, lead = Math.hypot(host.leadX, host.leadZ), held = lead > reach ? reach / lead : 1
     const lx = eye[0] + host.leadX * held, lz = eye[2] + host.leadZ * held
+    // At street speed fill around the eye. As the lead passes the 100 m
+    // skirt, favour the road ahead up to the full 150 m phone lookahead.
+    const skirtBias = Math.max(0.25, Math.min(1, (lead - 1000) / 500))
     const movingFast = lead > 0
     const hx = movingFast ? host.leadX / lead : 0, hz = movingFast ? host.leadZ / lead : 0
     const [sx0, sx1, sz0, sz1] = host.frustumOnly ? frustumHalfBoxOp(host, level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
@@ -308,7 +311,7 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
       else if (urgent) rank = 0.05 * dist / size
       // The L1 and L2 skirts share a physical deadline. Ranking in sectors from the
       // far lead can leave a hole beside the car while a distant L2 column bakes.
-      else if (driving && skirt) rank = 1.8 + (dist - 0.25 * alongMove) / 1400
+      else if (driving && skirt) rank = 1.8 + (dist - skirtBias * alongMove) / 1400
       else if (viewBand) rank = 2.2 + 0.1 * far
       else if (l0SideFill) rank = (host.compactL0Enabled ? 5.5 : 4.4) + far * 0.15 + (inF ? 0 : 0.6)
       else {
