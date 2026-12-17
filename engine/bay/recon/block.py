@@ -123,7 +123,7 @@ def described(front, bare=False, roof=None):
     return spec, own
 
 
-def answered(front, spec, folder, *, bearing=False):
+def answered(front, spec, folder, *, bearing=False, walk=None):
     """Supply the sheet cells and set the plain shell colour on this spec."""
     from learn import answer_cells
     answers = {}
@@ -133,7 +133,10 @@ def answered(front, spec, folder, *, bearing=False):
         path = folder / f"{front['id']}-{i}.npz"
         if path.exists():
             with np.load(path) as data:
-                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed', 'bars', 'iron', 'display') if k in data}
+                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed', 'bars', 'iron', 'display', 'gates') if k in data}
+    if walk and 'gates' in answers.get(0, {}):
+        from learn import gates
+        gates.foot(spec, answers[0]['gates'], *walk)
     own = answer_cells.Own(answers.values())
     result, report = answer_cells.front(spec, answers, framed=True, bearing=bearing, own=own)
     # Metalwork can stand clear of the shell. Continue the dominant wall
@@ -201,7 +204,8 @@ if __name__ == '__main__':
             spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None, roof)
             supplied = None
             if args.answers:
-                supplied, own, paints = answered(front, spec, args.answers, bearing=args.bearing)
+                supplied, own, paints = answered(front, spec, args.answers, bearing=args.bearing,
+                                                 walk=(dist, out / 'tiles') if args.pavement else None)
                 if args.pavement:
                     first = next(j for j, m in enumerate(front['masses']) if not m.get('slab'))
                     with np.load(args.answers / f"{front['id']}-{first}.npz") as answer:

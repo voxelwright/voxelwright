@@ -81,6 +81,10 @@ class Own:
             material = np.array([MATERIAL.get(name, 0) for name in KINDS])[sheet['kind']]
             use = (material != 0) & (material != MATERIAL['glass'])
             rows.append(np.c_[material[use] == MATERIAL['wall'], sheet['colour'][use].astype(float)])
+            if 'gates' in sheet:
+                gate = sheet['gates']
+                bars = gate['colour'][gate['bar']].astype(float)
+                rows.append(np.c_[np.zeros(len(bars)), bars])
             if 'iron' in sheet:
                 rows.append(np.r_[0, sheet['iron'].astype(float)][None])
         rows, count = np.unique(np.concatenate(rows), axis=0, return_counts=True)
@@ -150,6 +154,8 @@ def surface(m, answer, plain, own=None):
     stats = {name: int((fill & (kind == K[name])).sum()) for name in ('unknown', 'not the building')}
     donors = inside & ~missing & (kind != K['opening'])
     paint = packed(kind, rgb, own)
+    if 'gates' in answer:
+        paint[answer['gates']['lining']] = 7 | LINING << 8
     paint[missing] = plain
     depth = np.where(missing | ~inside, 0, depth).astype(float) / 10
     if donors.any() and fill.any():
@@ -228,6 +234,11 @@ def join_steps(f, near, step, side, vacant, keep, kinds):
 
 def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
     paint, depth, fill, stats = surface(m, answer, plain, own)
+    gate = answer.get('gates') if answer is not None else None
+    if gate is not None:
+        bars = gate['bar']
+        steel = np.zeros_like(paint)
+        steel[bars] = packed(np.full(bars.sum(), K['metalwork']), gate['colour'][bars], own)
     backing = None
     if bearing and answer is not None and 'display' in answer:
         import displays
@@ -371,6 +382,13 @@ def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
             stats['returns'] += int(inside.sum())
             stats['concrete'] += int((keep & ~inside & ~skin & ((kinds & 15) == 7)).sum())
             stats['glass_edges'] += int((keep & turn & ~skin & ((kinds & 15) == MATERIAL['glass'])).sum())
+        if gate is not None and steel[row].any():
+            # The grille occupies one face-connected course in the
+            # recess. Leave the cut and its separate backing intact.
+            plane = gate['out'][row, col] / 10
+            bar = (steel[row, col] != 0) & (f.d < plane) & (f.d >= plane - f.sheet) & between & (y < top)
+            kinds[bar] = steel[row, col[bar]]
+            keep |= bar
         x, z = f.xz[keep].T
         src = np.where(fill[row, col] | (~skin & ~air), GUESSED, build.SOURCES['seen'])
         rows.append(np.column_stack([x, np.full_like(x, y), z, kinds[keep], src[keep]]))
