@@ -157,7 +157,7 @@ def draw(f, face, piece, depth, y0, top, ground, colours, solid):
     mark = dict(face=face, a=[a / 10 - f.start[face], b / 10 - f.start[face]], deep=-depth / 10, inset=True,
                 fill='solid' if door and solid else 'glass', leaves=2 if door and b - a >= 15 else 1, leaf='leaf')
     if mark['fill'] == 'glass':
-        mark['panel'] = (ground - y0 + 6) / 10
+        mark['panel'] = (ground - y0 + 4) / 10
     if door:
         mark['handle'] = 'bar' if b - a < 10 else 'right'
     if tall:
