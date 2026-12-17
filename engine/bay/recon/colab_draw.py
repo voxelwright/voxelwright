@@ -54,6 +54,8 @@ SETUP = f"""set -e
 test -e /usr/lib64-nvidia/libEGL_nvidia.so.0 || {{ echo "no NVIDIA graphics driver on this machine"; exit 4; }}
 mkdir -p /etc/vulkan/icd.d {ROOT}/engine {ROOT}/out
 echo '{{"file_format_version":"1.0.1","ICD":{{"library_path":"/usr/lib64-nvidia/libEGL_nvidia.so.0","api_version":"1.3.0"}}}}' > /etc/vulkan/icd.d/nvidia_icd.json
+# The machine also lists mirrors of R packages. One of them half updated (December 17, 2026) failed the browser's own install and lost a card.
+grep -rlE 'r-project|r2u' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | xargs -r rm -f
 apt-get update -qq; apt-get install -y -qq zstd libvulkan1
 cd {ROOT}/engine
 echo '{{"type":"module"}}' > package.json
