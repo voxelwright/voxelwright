@@ -540,8 +540,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** Whether the car that is driven was knocked in the last step, and which car that was: another just got into has not been heard of. */
   let rideKnocked = false, knockedOf = 0
   const lastDraw: V3 = [0, 0, 0]
-  /** How that car is drawn turned, and how fast its last step turned it (radians a second). */
+  /** How that car was drawn turned, for which step, and how fast its last step turned it (radians a second). */
   const lastTurn: [number, number, number, number] = [0, 0, 0, 1], spin: V3 = [0, 0, 0]
+  let turnedRide: Went | undefined, turnedStep = 0
+  /** How far (radians, about the world's axes) it is still drawn turned from where its last step says, dying away. */
+  const slip: V3 = [0, 0, 0]
   const landing: Piece[] = []
   /** What the step just heard did to how the driven car turns. */
   const noteRideTurn = (told: Told): void => {
@@ -567,8 +570,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
     const elapsed = (now - frameAt) / 1000
-    const previous = drawnRide
-    drawnRide = undefined
+    const previous = drawnRide, turned = turnedRide
+    drawnRide = turnedRide = undefined
     frameAt = now
     if (!aheadOn) return
     const pace = getWorldPace()
@@ -619,19 +622,22 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         // knocked: what a knock spins stops as suddenly.
         const free = !rideKnocked && knockedOf === drivingStep
         if (free) turnOn(from.rot, to.rot, Math.min(AHEAD_K_MOST, Math.min(AHEAD_MOST, ahead / rate) * rate / w.took), k, dr)
-        // A late step that turned it otherwise than was drawn (the wheel swung over meanwhile) is eased into, as its way is.
-        if (free && previous === w && elapsed > 0 && elapsed <= AHEAD_MOST) {
-          spinOn(lastTurn, spin, elapsed * pace)
-          const dot = dr[0] * lastTurn[0] + dr[1] * lastTurn[1] + dr[2] * lastTurn[2] + dr[3] * lastTurn[3]
-          const off = 2 * Math.acos(Math.min(1, Math.abs(dot)))
-          if (off > TURN_STEP && off < TURN_FAR) {
-            const share = Math.max(1 - Math.exp(-elapsed / TURN_EASE), TURN_STEP / off), kept = dot < 0 ? share - 1 : 1 - share
-            for (let i = 0; i < 4; i++) dr[i] = dr[i] * share + lastTurn[i] * kept
-            const len = Math.hypot(dr[0], dr[1], dr[2], dr[3])
-            for (let i = 0; i < 4; i++) dr[i] /= len
+        // A late step that turned it otherwise than was drawn (the wheel swung over meanwhile) is eased into: what was
+        // drawn goes on at the new step's rate, and how far that is off dies away. Between steps it only dies away, so
+        // that the limits above hold.
+        if (!free || turned !== w || elapsed <= 0 || getAlive().riding?.id !== drivingStep) slip[0] = slip[1] = slip[2] = 0
+        else {
+          if (turnedStep !== stepped) {
+            spinOn(lastTurn, spin, elapsed * pace)
+            spinOf(dr, lastTurn, 1, slip)
           }
+          const off = Math.hypot(slip[0], slip[1], slip[2])
+          const kept = off <= TURN_STEP || off >= TURN_FAR ? 0 : Math.min(Math.exp(-elapsed / TURN_EASE), 1 - TURN_STEP / off)
+          for (let a = 0; a < 3; a++) slip[a] *= kept
+          spinOn(dr, slip, 1)
         }
         for (let i = 0; i < 4; i++) lastTurn[i] = dr[i]
+        turnedRide = w; turnedStep = stepped
       }
       w.flip = nextFlip
       piece.pos = dp
@@ -901,6 +907,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id) : 0
       if (speed > 0 || placed !== null) drawnRide = undefined
+      // (Its turn goes on through a road load: `noteRideTurn` says what knocks it.)
+      if (placed !== null) turnedRide = undefined
       const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)

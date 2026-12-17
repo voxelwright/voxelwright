@@ -44,7 +44,7 @@ export interface MoverTiming {
   silent?: Omit<MoverTiming, 'queueWaitMs' | 'silent'> & { keys: string[] }
 }
 /** Fields of an ask that ask for nothing themselves. */
-const ASK_HOW = new Set(['age', 'after', 'editGroup', 'walkInShell', 'retireGroupCount', 'radius'])
+const ASK_HOW = new Set(['age', 'after', 'editGroup', 'walkInShell', 'retireGroupCount', 'radius', 'displayThrough', 'displayCursor'])
 /** An ask this slow (ms) that posts no answer is told with the next. */
 const SILENT_SLOW_MS = 30
 let silent: MoverTiming['silent']
