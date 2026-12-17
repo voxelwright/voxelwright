@@ -105,12 +105,15 @@ export function inPage({ route, shop }) {
 
   slice.setDown = setDown
 
-  /** Whether a body fits at a point (cells): no street prop or car pushes it out, and the cells over the pavement (at
-   *  most 5 cells over the ground, walkin-interiors.ts) are open. */
+  /** Whether a body fits at a point (cells): no street prop or car pushes it out, nothing high is built over it (a
+   *  hollow building reads as open cells), and the cells over the pavement (at most 5 cells over the ground,
+   *  walkin-interiors.ts) are open. */
   const pushed = [0, 0, 0]
   const clear = ([x, z]) => {
     const eng = e(), ground = Math.round(eng.ground(x / 10, z / 10) * 10)
-    if (eng.me.footPushOut?.(x, ground + 4, z, 3.5, pushed)) return false
+    const push = eng.me.footPushOut?.(x, ground + 4, z, 3.5, pushed)
+    if (push && Math.hypot(push[0], push[2]) > 1e-4) return false
+    if (eng.feet && eng.feet(x, z) - ground > 12) return false
     if (!eng.kind) return true
     for (const [ox, oz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
       for (let up = 7; up <= 16; up += 3) {
@@ -396,6 +399,8 @@ export function inPage({ route, shop }) {
     const told = () => ({
       depth: depth(), offDoorM: Number.isFinite(offDoor()) ? Math.round(offDoor() * 10) / 10 : null, moved: away(),
       feet: feet()?.map((v) => Math.round(v) / 10) ?? null, door: fit() ? [fit().doorX, fit().floorYCells / 10, fit().doorZ] : null,
+      // (For a walk that did not move at all: whose body it is, how fast it goes, and what pushes it where it is.)
+      body: e().me.id ?? null, speed: e().me.moveSpeed ?? null, pushed: feet() ? e().me.footPushOut?.(...feet(), 3.5, [0, 0, 0])?.slice() ?? null : null,
       inside: Boolean(e().walkIn.inside), place: e().walkIn.currentPlace?.id ?? null, ready: Boolean(e().walkIn.isWalkInReady(shop.id)),
     })
     const enter = async () => {

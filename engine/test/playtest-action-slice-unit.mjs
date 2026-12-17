@@ -722,16 +722,23 @@ test('a car set down faces along the street, whichever way its motor calls its f
 
 /** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind, walls `walls[k]` cells from
  *  the feet in the k-th quarter turn and a car `car` cells off. Says what each shot landed on, from the feet. */
-async function shoot({ walls, car = 170, struck, drift, closes }) {
+async function shoot({ walls, car = 170, struck, drift, closes, road = false, feet = true, t }) {
   const shots = [], edits = []
   let blasts = 0, tool = 0, carFar = car, looked = 0
   const pose = { yaw: 0, pitch: 0, y: 0, get x() { return -Math.sin(this.yaw) * 10 }, get z() { return Math.cos(this.yaw) * 10 } }
   // (`walls` may instead say how far the wall is for a look: the way it turns, and how many shots have gone.)
   const wall = () => typeof walls === 'function' ? walls(Math.atan2(Math.sin(pose.yaw), Math.cos(pose.yaw)), shots.length) : walls[((Math.round(pose.yaw / (Math.PI / 2)) % 4) + 4) % 4]
   const names = ['Rocket', 'Big charge']
+  // (`road`: the look also meets the road, from an eye 22 cells up and 100 behind the feet.)
+  const met = () => {
+    const at = wall() ? (wall() + 100) / Math.cos(pose.pitch) : Infinity, down = road && pose.pitch < 0 ? 22 / -Math.sin(pose.pitch) : Infinity
+    if (t !== undefined) return { t, material: 1 }
+    return Math.min(at, down) === Infinity ? null : { t: Math.min(at, down), material: down < at ? 6 : 1 }
+  }
   const { result, slice } = await playing({
+    ...(feet ? {} : { me: { feet: null } }),
     pose, getTools: () => names, pickTool: (i) => { tool = i },
-    pick: async () => (wall() ? { t: (wall() + 100) / Math.cos(pose.pitch), material: 1 } : null),
+    pick: async () => met(),
     // (`closes`: where the car is from the second time the street is asked for it, which is as a shot is aimed.)
     street: { cars: () => (carFar ? [{ x: 0, z: -(looked++ && closes ? closes : carFar) }] : []) }, alive: { where: () => null }, summonCar: async () => null, ground: () => 0,
     combat: { state: () => ({ rocket: { blasts, inFlight: 0 } }) }, recorder: { edits },
@@ -781,8 +788,8 @@ test('a far wall seen only well to the side of the street is found for the Big c
 })
 
 test('a car that drives near before its Big charge is left, and a fresh far wall takes it', async () => {
-  // Nothing 26 m off but the car until the Rockets have gone; the car then comes to 10 m.
-  const got = await shoot({ car: 300, drift: (shots, far) => (shots >= 2 ? 100 : far), walls: (yaw, shots) => (shots >= 2 && Math.abs(yaw) > 1 ? 400 : 200) })
+  // Nothing 26 m off but the car (open road to it) until the Rockets have gone; the car then comes to 10 m.
+  const got = await shoot({ car: 300, road: true, drift: (shots, far) => (shots >= 2 ? 100 : far), walls: (yaw, shots) => (Math.abs(yaw) < 0.15 ? 0 : shots >= 2 && Math.abs(yaw) > 1 ? 400 : 200) })
   assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
   assert.deepEqual(got.fired, ['car', 'wall', 'wall', 'wall'])
   assert.ok(got.shots.filter((s) => s.tool === 'Big charge').every((s) => s.far >= 260), JSON.stringify(got.shots))
@@ -793,6 +800,26 @@ test('a Rocket is not fired at a car that has come too near: the next target has
   const got = await shoot({ car: 170, closes: 80, walls: [180, 300, 400, 500] })
   assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
   assert.deepEqual(got.fired, ['wall', 'wall', 'wall', 'wall'])
+})
+
+test('a car further off than the road a level look meets is still shot, by its own height', async () => {
+  // 30 m off: the look at the old fixed pitch meets the road 23 m out, short of it.
+  const got = await shoot({ car: 300, road: true, walls: [0, 400, 500, 600] })
+  assert.deepEqual(got.tools, ['Rocket', 'Rocket', 'Big charge', 'Big charge'])
+  assert.equal(got.fired[0], 'car', got.fired.join())
+})
+
+test('a shot at a car with a wall in the way of it is not counted as at the car', async () => {
+  // Walls 20 m off all round, the car 40 m off behind them: found when it is near, gone behind by the shot.
+  const got = await shoot({ car: 400, walls: [200, 200, 200, 200] })
+  assert.ok(!got.fired.includes('car'), got.fired.join())
+})
+
+test('no Big charge is fired with no distance to go by', async () => {
+  for (const blind of [{ t: NaN }, { feet: false }]) {
+    const got = await shoot({ walls: [400, 400, 400, 400], ...blind })
+    assert.ok(got.shots.every((s) => s.tool !== 'Big charge'), JSON.stringify([blind, got.shots]))
+  }
 })
 
 test('the aim turns by each frame\'s own time, however late in the frame it is run', async () => {

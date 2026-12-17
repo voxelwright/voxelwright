@@ -182,7 +182,13 @@ function movedOnFoot(track, phases, marks) {
   return most
 }
 
-function playedCheck(rows, samples, track, changes, did, moved) {
+/** Whether the runner set the player down on foot after the car. */
+function setDownAfterCar(phases, marks) {
+  const from = phases.find((p) => p.name === 'sprint-jump')?.from
+  return marks.some((m) => m.name === 'setup' && m.to >= from)
+}
+
+function playedCheck(rows, samples, track, changes, did, moved, placed) {
   const title = 'Gameplay Slice 2 was played through'
   const problems = []
   if (did?.mount !== 'F') problems.push('F did not get into the car')
@@ -192,6 +198,8 @@ function playedCheck(rows, samples, track, changes, did, moved) {
   const left = did?.drive?.shopLeftM
   if (!(did?.drive?.ended === 'stopped' && finite(left) && Math.abs(left) <= BOUNDS.arriveM)) problems.push(`the drive did not end at the shop (${did?.drive?.ended ?? 'no drive'}, ${finite(left) ? `${left} m left` : 'no distance'})`)
   if (did?.sprintJump?.setDownM !== undefined) problems.push(`the player was set down near the shop, ${did.sprintJump.setDownM} m from it`)
+  // (By the marks as well: a walk done again after a respawn says nothing of the placement before it.)
+  else if (placed) problems.push('the runner set the player down on the way')
   if (did?.approach?.how !== 'walked') problems.push('the player did not walk to the door')
   if (moved) problems.push(`the player was moved ${round(moved, 1)} m mid-slice (a respawn or a recovery)`)
   if (!(did?.visit?.entered && did.visit.exited)) problems.push('the runner did not finish its walk in and out')
@@ -354,7 +362,7 @@ export function analyzeSlice2({ dump: recorded, marks = [], phases = [], track =
   const landings = landingMarks(rows)
   const shared = analyze({ dump: merged, marks: [...marks, ...landings], phases, pageErrors, lateCompiles, anomalies })
   const checks = [
-    playedCheck(rows, samples, track, changes, did, movedOnFoot(track, phases, marks)),
+    playedCheck(rows, samples, track, changes, did, movedOnFoot(track, phases, marks), setDownAfterCar(phases, marks)),
     speedCheck(rows, samples),
     streamingCheck(rows, samples, track, anomalies),
     doorCheck(rows, samples, marks, track, changes),

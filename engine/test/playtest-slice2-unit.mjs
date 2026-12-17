@@ -411,6 +411,8 @@ test('a player moved mid-slice has not played it; the runner\'s own placement is
   const moved = at(away)
   assert.equal(moved.status, 'not-measured')
   assert.match(moved.why, /the player was moved 180 m mid-slice/)
+  // A placement of the runner's own, though a later walk says nothing of it.
+  assert.match(at(() => {}, [{ name: 'setup', from: 1000 + (DRIVE_S + 1) * 1000, to: 1000 + (DRIVE_S + 2) * 1000, cut: true }]).why, /set the player down on the way/)
   assert.doesNotMatch(at(() => {}).why ?? '', /was moved/)
   const t = 1000 + (DRIVE_S + 15) * 1000
   assert.doesNotMatch(at(away, [{ name: 'setup', from: t - 100, to: t + 100, cut: true }]).why ?? '', /was moved/)
@@ -522,7 +524,7 @@ function pavement({ at, posts = [], cars = [], half = 0.9 }) {
     me: {
       get feet() { return world.on ? { at: feet } : null },
       walk(on) { world.on = on; world.movedAt = world.t; if (on) { feet[0] = pose.x * 10; feet[2] = pose.z * 10 } },
-      footPushOut: (x, y, z, radius, out) => (near(x, z) ? out : null),
+      footPushOut: (x, y, z, radius, out) => (near(x, z) ? Object.assign(out, [1, 0, 0]) : null),
     },
     ground: () => 0,
     kind: () => 0,
