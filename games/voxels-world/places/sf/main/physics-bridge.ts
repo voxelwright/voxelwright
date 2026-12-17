@@ -544,7 +544,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const lastTurn: [number, number, number, number] = [0, 0, 0, 1], spin: V3 = [0, 0, 0]
   let turnedRide: Went | undefined, turnedStep = 0
   /** How far (radians, about the world's axes) it is still drawn turned from where its last step says, dying away. */
-  const slip: V3 = [0, 0, 0]
+  const slip: V3 = [0, 0, 0], past: V3 = [0, 0, 0]
+  /** How far (radians) `rot` is turned past `to` the way the last step turned it. */
+  const pastBy = (to: Placed['rot'], rot: Placed['rot']): number => {
+    spinOf(to, rot, 1, past)
+    return (past[0] * spin[0] + past[1] * spin[1] + past[2] * spin[2]) / Math.hypot(spin[0], spin[1], spin[2])
+  }
   const landing: Piece[] = []
   /** What the step just heard did to how the driven car turns. */
   const noteRideTurn = (told: Told): void => {
@@ -621,12 +626,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         // 100 ms and had them back in the next (#1924). No further past that than `TURN_ON`, and not at all when it was
         // knocked: what a knock spins stops as suddenly.
         const free = !rideKnocked && knockedOf === drivingStep
-        if (free) turnOn(from.rot, to.rot, Math.min(AHEAD_K_MOST, Math.min(AHEAD_MOST, ahead / rate) * rate / w.took), k, dr)
+        const guarded = Math.min(AHEAD_K_MOST, AHEAD_MOST * rate / w.took)
+        if (free) turnOn(from.rot, to.rot, Math.min(guarded, Math.max(0, ahead) / w.took), k, dr)
         // A late step that turned it otherwise than was drawn (the wheel swung over meanwhile) is eased into: what was
-        // drawn goes on at the new step's rate, and how far that is off dies away. Between steps it only dies away, so
-        // that the limits above hold.
+        // drawn goes on at the new step's rate, and how far that is off dies away. It is never drawn on past the limits
+        // above, as far as they ever reach from this step, nor past where it was drawn if that was further.
         if (!free || turned !== w || elapsed <= 0 || getAlive().riding?.id !== drivingStep) slip[0] = slip[1] = slip[2] = 0
         else {
+          const step = Math.hypot(spin[0], spin[1], spin[2]) * w.took
+          const most = step > 1e-6 ? Math.max(pastBy(to.rot, lastTurn), Math.max(guarded * step, Math.min(horizon / w.took * step, guarded * step + TURN_ON))) : Infinity
           if (turnedStep !== stepped) {
             spinOn(lastTurn, spin, elapsed * pace)
             spinOf(dr, lastTurn, 1, slip)
@@ -634,6 +642,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           const off = Math.hypot(slip[0], slip[1], slip[2])
           const kept = off <= TURN_STEP || off >= TURN_FAR ? 0 : Math.min(Math.exp(-elapsed / TURN_EASE), 1 - TURN_STEP / off)
           for (let a = 0; a < 3; a++) slip[a] *= kept
+          if (most < Infinity) {
+            const turn = step / w.took, over = pastBy(to.rot, dr) + (slip[0] * spin[0] + slip[1] * spin[1] + slip[2] * spin[2]) / turn - most
+            if (over > 0) for (let a = 0; a < 3; a++) slip[a] -= spin[a] / turn * over
+          }
           spinOn(dr, slip, 1)
         }
         for (let i = 0; i < 4; i++) lastTurn[i] = dr[i]

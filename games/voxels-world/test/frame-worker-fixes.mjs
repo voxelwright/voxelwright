@@ -517,6 +517,60 @@ await check('#1924: easing a heading keeps its limits through a late answer, in 
   assert.ok(Math.abs(result.out) < 0.1, 'the car left is eased on ' + JSON.stringify(result))
 })
 
+// The same limits over any run of frames and answers: past what the last step said, by no more than they let it, or than it was drawn already.
+await check('#1924: no order of late answers and long frames draws a heading past its limits', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    const DEG = 180 / Math.PI, wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), heading = (q) => 2 * Math.atan2(q[1], q[3])
+    bridge.moving.set(car.id, piece)
+    let now = 0, yaw = 0, turned = 0, took = 1, drawn = 0, heard = 0, frames = 0, worst = { over: -Infinity }
+    const hear = (rate) => {
+      took = messages.filter((m) => m.tick).at(-1).tick
+      turned = rate * took / DEG
+      yaw = wrap(yaw + turned)
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+      f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: took}})
+      heard++
+    }
+    const draw = (ms, why) => {
+      bridge.drawAhead(now += ms)
+      const way = Math.sign(turned), was = wrap(drawn - yaw) * way, size = Math.abs(turned)
+      drawn = heading(piece.rot)
+      // Twice the step and 0.2 radians; in slow motion, 100 ms of the wall's time.
+      const limit = Math.min(2 * size + 0.2, pace < 1 ? Math.abs(turned / took) * 0.1 * pace : Infinity)
+      const over = (wrap(drawn - yaw) * way - Math.max(was, limit)) * DEG
+      if (heard > 4 && way) { frames++; if (over > worst.over) worst = { over, why, ms, pace } }
+      bridge.fallOn(ms / 1000)
+      messages.splice(0, messages.length - 4)
+    }
+    const told = []
+    // An answer just before a long frame, after eight frames without one.
+    for (const at of [1, 0.15]) for (const rate of [135, 270]) {
+      pace = at
+      for (let i = 0; i < 12; i++) { draw(1000 / 60, 'steady'); hear(rate) }
+      for (let i = 0; i < 8; i++) draw(1000 / 60, 'late')
+      hear(rate)
+      worst = { over: -Infinity }
+      draw(101, 'after ' + rate)
+      told.push(worst.over)
+    }
+    let seed = 1924
+    const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+    let rate = 0
+    worst = { over: -Infinity }
+    for (let i = 0; i < 6000; i++) {
+      if (i % 200 === 0) pace = i % 400 ? 0.15 : 1
+      if (random() < 0.2) rate = (random() - 0.5) * 600
+      if (random() < 0.6) hear(rate)
+      draw([8, 16.7, 33.3, 50, 66.7, 101, 140][Math.floor(random() * 7)], 'random')
+    }
+    console.log(JSON.stringify({ told, worst, frames }))
+    process.exit(0)
+  `)
+  assert.ok(result.frames > 4000 && result.worst.over < 0.1, JSON.stringify(result))
+  assert.ok(result.told.every((over) => over < 0.1), JSON.stringify(result))
+})
+
 // Another car got into: until a step of its own has been heard, nothing is known of what it touches or how it was turning.
 await check('#1924: a car just got into is drawn no further round than any other until its own step is heard', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
