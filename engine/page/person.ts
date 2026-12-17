@@ -35,10 +35,12 @@ function groundSpeed(previous: number, measured: number, dt: number): number {
 /**
  * The most a body's speed along an axis changes between two steps and is believed (cells a second). Past it, it was put somewhere or
  * struck, or it landed, and it is drawn where it is that way until the new speed has held for two steps more: what is put somewhere
- * in one step of the solver's is seen in two drawn ones, which fall between its own. Feet take 0.3 s to their full 45, which is
- * 15 in the longest step, so a smaller move than this is not to be told from setting off.
+ * in one step of the solver's is seen in two drawn ones, which fall between its own. Feet setting off in a long step change by more
+ * than this (20 in one of 0.1 s): there the core's own word of their speed bears it out.
  */
 const LURCH = 18
+/** How fast what the picture was out by, when an answer came, fades (of it a second), and the most that is faded and not put right at once (cells). */
+const SETTLE = 10, SETTLE_MOST = 8
 /** The least time a speed is told by (seconds): a step of the solver's, so that no more than two of them see one move. */
 const SPEED_OVER = 1 / 120 - 1e-6
 /** How far a kerb's rise is drawn on (cells): the leg is a spring, and is soon done with it. */
@@ -248,6 +250,16 @@ export function person(o: {
   const since1: [number, number, number] = [0, 0, 0], raw: [number, number, number] = [0, 0, 0], rawWas: [number, number, number] = [0, 0, 0]
   const going: [number, number, number] = [0, 0, 0], onBy: [number, number, number] = [0, 0, 0]
   const pushed: [number, number, number] = [0, 0, 0]
+  // The core's own word of how fast it goes along its front at the end of that step (`Told.live`; null when not told), and that front.
+  let saidSpeed: number | null = null, saidFront: [number, number, number] = [1, 0, 0]
+  // The same as a speed along each axis (NaN when not told), and at the step before.
+  const saidGoing: [number, number, number] = [NaN, 0, NaN], saidWas: [number, number, number] = [NaN, 0, NaN]
+  // How fast it was last asked to go along each axis (NaN when not known): turned right round, its speed goes over to that, and for a while is across its front.
+  const asksFor: [number, number, number] = [NaN, 0, NaN]
+  // Where the last frame drew it, and how far that was from where the answer since would have had it, which fades: an answer turns the
+  // way it goes on and never moves it in a frame. Only while its speed along the ground is believed (`sure`), and never up or down.
+  let drawnAt: [number, number, number] | null = null
+  const settling: [number, number, number] = [0, 0, 0], sure = [false, false, false]
   let drawTold: ReturnType<typeof createToldScratch> | undefined
   // The eye behind is kept out of what stands by `footEye`; how far back it is now (cells).
   let backNow = 0
@@ -382,19 +394,41 @@ export function person(o: {
   const drawn = (pos: readonly [number, number, number], took: number, horizon: number) => {
     most = Math.min(AHEAD_MOST, horizon)
     if (!drew) {
-      took1 = 0; going.fill(0); raw.fill(0); rawWas.fill(0)
+      drawnAt = null; settling.fill(0); sure.fill(false)
+      took1 = 0; going.fill(0); raw.fill(0); rawWas.fill(0); saidGoing.fill(NaN)
       for (let a = 0; a < 3; a++) since1[a] = pos[a]
     } else if ((took1 += took) >= SPEED_OVER) {
       // (In slow motion a step is too short to tell a speed by: some of them together are not.)
+      // Its speed now is not its mean over the step while it sets off or stops: along its front the core's word is the nearer.
+      // Its mean is borne out when it lies between what the core said before and says now and what it was asked to do: turned round in a
+      // long step it changes by 45 and more. (What it was asked counts for one who was going: held fast, they ask to go and are only freed by
+      // a push.) On both axes or on neither, as thrown or put elsewhere it may well be right on one.
+      for (const a of [0, 2] as const) { saidWas[a] = saidGoing[a]; saidGoing[a] = saidSpeed === null ? NaN : saidSpeed * saidFront[a] }
+      const between = (speed: number, a: 0 | 2, to: number) => speed >= Math.min(saidWas[a], saidGoing[a], to) - LURCH && speed <= Math.max(saidWas[a], saidGoing[a], to) + LURCH
+      const meanX = (pos[0] - since1[0]) / took1, meanZ = (pos[2] - since1[2]) / took1
+      const told = between(meanX, 0, saidGoing[0]) && between(meanZ, 2, saidGoing[2]), said = told || (Math.max(Math.hypot(raw[0], raw[2]), Math.hypot(rawWas[0], rawWas[2])) > LURCH && between(meanX, 0, asksFor[0]) && between(meanZ, 2, asksFor[2]))
+      // (The core's word is gone by only where it bears the way out by itself.)
+      const more = told && saidSpeed !== null ? saidSpeed - meanX * saidFront[0] - meanZ * saidFront[2] : 0
       for (let a = 0; a < 3; a++) {
         const speed = (pos[a] - since1[a]) / took1
         const held = Math.max(Math.abs(speed - raw[a]), Math.abs(speed - rawWas[a])) <= LURCH
-        going[a] = held || Math.abs(speed - going[a]) <= LURCH ? speed : 0
+        sure[a] = held || (said && a !== 1) || Math.abs(speed - going[a]) <= LURCH
+        going[a] = sure[a] ? speed + (a === 1 ? 0 : more * saidFront[a]) : 0
         rawWas[a] = raw[a]; raw[a] = speed; since1[a] = pos[a]
       }
       took1 = 0
     }
     drew = [pos[0], pos[1], pos[2]]
+    const since = Math.min(most, Math.max(0, ownTime - drewTime))
+    // (All of it or none: let go on one axis alone it would be drawn to the side of its way.)
+    const fades = drawnAt && sure[0] && sure[2] && most > 0
+    for (const a of [0, 2] as const) settling[a] = fades ? drawnAt![a] - pos[a] - going[a] * since : 0
+    if (Math.hypot(settling[0], settling[2]) > SETTLE_MOST) settling[0] = settling[2] = 0
+  }
+  /** Keeps how fast `way` asks it to go along the ground; in the air it is not its feet that take it there, and nothing is known (NaN). */
+  const askedFor = (way: NonNullable<Ask['walk']>) => {
+    const c = Math.cos(way.heading), s = Math.sin(way.heading), top = flying() || canopy ? NaN : can.pace
+    asksFor[0] = (c * way.go - s * way.side) * top; asksFor[2] = (s * way.go + c * way.side) * top
   }
   /** How much of `by` along axis `a` the body can go from `from` before its side meets what stands. */
   const until = (from: readonly number[], a: 0 | 1 | 2, by: number): number => {
@@ -415,14 +449,15 @@ export function person(o: {
     }
   }
   /** How far on from where the core last said the body is to be drawn this frame: never into what stands, nor into a car or a person. */
-  const drawOn = (): readonly [number, number, number] => {
+  const drawOn = (dt: number): readonly [number, number, number] => {
     onBy.fill(0)
     if (!at) return onBy
     // (On a wall its sides are not the world's: it is drawn where it is said to be, as it is when nothing is said of the picture.)
-    if (!drew || tilted()) return onBy
+    if (!drew || tilted()) { drawnAt = null; return onBy }
     const seconds = Math.min(most, Math.max(0, ownTime - drewTime))
+    for (const a of [0, 2] as const) settling[a] *= Math.exp(-dt * SETTLE)
     for (const a of [0, 2, 1] as const) {
-      let by = going[a] * seconds
+      let by = going[a] * seconds + settling[a]
       if (a === 1 && !off) by = Math.max(-RISE_ON, Math.min(RISE_ON, by))
       onBy[a] = until([drew[0] + onBy[0], drew[1] + onBy[1], drew[2] + onBy[2]], a, by)
     }
@@ -433,6 +468,7 @@ export function person(o: {
         onBy[0] += x * back; onBy[2] += z * back
       }
     }
+    drawnAt = [drew[0] + onBy[0], drew[1] + onBy[1], drew[2] + onBy[2]]
     for (let a = 0; a < 3; a++) onBy[a] += drew[a] - at[a]
     return onBy
   }
@@ -628,8 +664,9 @@ export function person(o: {
       if (!id) return
       const previousX = at?.[0] ?? 0, previousY = at?.[1] ?? 0, previousZ = at?.[2] ?? 0
       const hadPosition = at !== null
-      if (answer.step) drewTime = askedTime
+      if (answer.step) { drewTime = askedTime; saidSpeed = null; for (const l of told.live) if (l.id === id) saidSpeed = l.speed }
       for (const m of told.moves) if (m.id === id) {
+        if (answer.step) saidFront = turned(m.rot, [1, 0, 0])
         if (!at) at = [m.pos[0], m.pos[1], m.pos[2]]
         else { at[0] = m.pos[0]; at[1] = m.pos[1]; at[2] = m.pos[2] }
       }
@@ -805,11 +842,11 @@ export function person(o: {
         // The step is all the time since the last one asked (up to a tenth of a second), not this frame's alone (#367):
         // a frame that came while a step was out gave its time to nobody, and the body walked slower than its pace.
         owed = Math.min(owed + dt, 0.1)
-        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = ownTime; o.send({ walk: ask, tick: owed * clock }); jump = false } owed = 0 }
+        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock }); jump = false } owed = 0 }
         if (moving) since = 0
-      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; o.send({ walk: ask }); if (moving) o.wake(); since = 0; jump = false }
+      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; askedFor(ask); o.send({ walk: ask }); if (moving) o.wake(); since = 0; jump = false }
       if (at) {
-        const f = feet()!, was = shown.at, by = drawOn()
+        const f = feet()!, was = shown.at, by = drawOn(dt)
         for (let a = 0; a < 3; a++) f.at[a] += by[a]
         shownFeet = f.at
         // How far along its own floor: a fall is not a walk, whichever way down is for it.

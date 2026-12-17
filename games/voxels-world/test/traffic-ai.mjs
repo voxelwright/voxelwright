@@ -24,6 +24,7 @@ import {
   rainDrivingFactors,
 } from '../../../engine/page/traffic-ai.ts'
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
+import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -257,6 +258,7 @@ async function runHeadlessStreet(opts, fn) {
         world_kind: (_x, y) => (y < 41 ? 6 : 0),
         top_at: () => 6,
       },
+      fine: opts.fine,
       hour: () => 13,
       rain: () => rainVal,
       clock: () => clockSec,
@@ -695,6 +697,44 @@ console.log('7. Multi-level viaduct vertical separation, parked-car isolation & 
     const parkedUnder = snap.filter((c) => c.kind === 'parked' && Math.abs(c.z - 260) < 20)
     check(parkedUnder.length >= 2, `ground kerb parking beneath overhead layer=1 viaduct is preserved (parked=${parkedUnder.length})`)
   })
+
+  // A kerb's slot that lies on the pavement gets no car (#1924): one stood across a shop's door. A mapped lot keeps its own.
+  const kerb = buildTestSquare(), xs = Array.from({ length: 12 }, (_, i) => 120 + i * 60)
+  kerb.park = [...xs.flatMap((x) => [x, 260, 0, 0]), ...xs.flatMap((x) => [x, 340, 0, 0]), ...xs.flatMap((x) => [x, 420, 0, 1])]
+  await runHeadlessStreet({ square: kerb, land: { ground_at: () => 40, feet_at: () => 41, world_kind: () => 0, top_at: (_x, z) => (z > 300 ? 1543 : 6) } }, async ({ st, view, step }) => {
+    view.eye = [450, 80, 320]
+    for (let t = 0; t < 30; t++) step(0.05)
+    const rows = [260, 340, 420].map((z) => st.snapshot(450, 340, 600).filter((c) => c.kind === 'parked' && Math.abs(c.z - z) < 20))
+    // (A car that drives by there is traffic, and no matter here.)
+    const driving = st.snapshot(450, 340, 600).filter((c) => c.kind !== 'parked')
+    const barred = xs.filter((x) => !driving.some((c) => Math.hypot(c.x - x, c.z - 340) < 60) && st.pushOutFoot(x, 41, 340, 3.5)).length
+    check(rows[0].length >= 3 && rows[2].length >= 3 && rows[1].length === 0 && barred === 0,
+      `no car is parked on the pavement, and nobody on foot is stopped there (${rows[1].length} cars, ${barred} places barred; ${rows[0].length} at the kerb, ${rows[2].length} in a mapped lot)`)
+  })
+  // Road concrete is concrete too, of another grey (519): the kerb's cars stay. And 1543 is what the core's rule lays a pavement in.
+  {
+    const rule = readFileSync(new URL('../../../engine/core/src/bay/query.rs', import.meta.url), 'utf8'), kinds = readFileSync(new URL('../../../engine/core/src/kinds.rs', import.meta.url), 'utf8')
+    const grey = +rule.match(/\n\s+PAVEMENT => \(kind\(CONCRETE, grey\((\d+)\)\), 1\)/)?.[1], concrete = +kinds.match(/pub const CONCRETE: u8 = (\d+);/)?.[1]
+    check((concrete | (1 + grey) << 8) === PAVEMENT_TOP, `the core lays a pavement in ${concrete | (1 + grey) << 8}, as the street takes it to (${PAVEMENT_TOP})`)
+  }
+  // From afar a pavement is not told from a road, and a car set down there went in sight, or stayed across the door of who came straight up
+  // to it: a kerb's car waits for its ground to be known, and none is ever taken away. A mapped lot's does not wait.
+  for (const [what, top, some] of [['a road of concrete', 519, true], ['a pavement', 1543, false]]) {
+    const row = buildTestSquare()
+    let fine = false
+    row.park = [...xs.flatMap((x) => [x, 340, 0, 0]), ...xs.flatMap((x) => [x, 420, 0, 1])]
+    await runHeadlessStreet({ square: row, fine: () => fine, land: { ground_at: () => 40, feet_at: () => 41, world_kind: () => 0, top_at: () => top } }, async ({ st, view, step }) => {
+      const parked = (z) => st.snapshot(450, 340, 600).filter((c) => c.kind === 'parked' && Math.abs(c.z - z) < 20).map((c) => c.id)
+      let kerb = [], lot = [], gone = 0
+      const on = (n) => { for (let t = 0; t < n; t++) { step(0.05); const k = parked(340), l = parked(420); gone += [...kerb, ...lot].filter((id) => !k.includes(id) && !l.includes(id)).length; kerb = k; lot = l } }
+      view.eye = [100, 60, 340]
+      on(30)
+      const before = kerb.length, lots = lot.length
+      fine = true
+      on(30)
+      check(before === 0 && lots >= 3 && kerb.length >= (some ? 3 : 0) && (some || !kerb.length) && gone === 0, `at a kerb whose ground turns out to be ${what} ${before} cars stand before it is known and ${kerb.length} after, ${gone} are taken away, and a mapped lot has its ${lots} from the start`)
+    })
+  }
 }
 
 // ── 7. Delayed Blast Rubble & Roadside Building Wall Guards ──────────────────

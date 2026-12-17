@@ -11,8 +11,10 @@ globalThis.innerWidth = 1280
 globalThis.innerHeight = 720
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 const { footEye } = await import('../page/eye.ts')
-const { person } = await import('../page/person.ts')
-const { createToldScratch } = await import('../page/told.ts')
+const { BODY, ON_FOOT, person } = await import('../page/person.ts')
+const { createToldScratch, read } = await import('../page/told.ts')
+const { numbers } = await import('../page/living.ts')
+const { readFileSync } = await import('node:fs')
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -34,6 +36,8 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
   me.heard({ figure: ID, bodies: 1 }, made)
   const body = (t) => { const p = at(t); return [p[0], FLOOR + FEET + (p[2] ?? 0), p[1]] }
   const word = (p) => { const w = Uint32Array.of(5, 8, ID, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(w.buffer); f.set(p, 3); f[9] = 1; return w }
+  // (Its way and speed at the solver's time, as the core tells them. Set down elsewhere, that is no speed.)
+  const going = (t) => { const a = at(Math.max(0, t - STEP / 2)), b = at(t), v = [b[0] - a[0], b[1] - a[1]].map((d) => d / (STEP / 2)), n = Math.hypot(...v), turn = -Math.atan2(v[1], v[0]) / 2; return n > 1e-3 && n < 200 ? { speed: n, rot: [0, Math.sin(turn), 0, Math.cos(turn)] } : { speed: 0, rot: [0, 0, 0, 1] } }
   const solid = (x, y, z) => { const k = kind(Math.floor(x), Math.floor(y), Math.floor(z)) & 15; return k !== 0 && k !== 5 && k !== 13 }
   const rows = []
   let t = 0, solver = 0, owed = 0, hidden = 0, longest = 0, asked = 0
@@ -44,8 +48,9 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
     let steps = 0
     while (owed >= STEP - 1e-9) { owed -= STEP; solver += STEP; steps++ }
     const { told } = createToldScratch()
-    told.moves.push({ id: ID, pos: body(solver), rot: [0, 0, 0, 1] })
-    told.live.push({ id: ID, speed: 0, feet: 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+    const { speed, rot } = going(solver)
+    told.moves.push({ id: ID, pos: body(solver), rot })
+    told.live.push({ id: ID, speed, feet: 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
     me.heard({ step: true, steps, simDt: asked, poseHorizon: 0.1, bodies: 1, drawMoves: word(body(solver - STEP + owed)) }, told)
     t += dt
     turnBy = [yaw(t) - pose.yaw, pitch(t) - pose.pitch]
@@ -58,7 +63,7 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
     for (let s = 0; s < far; s += 0.25) if (solid(...head.map((v, a) => v + off[a] * s / far))) wall += 0.25
     hidden = wall > 0 ? hidden + dt : 0
     longest = Math.max(longest, hidden)
-    rows.push({ t, dt, head, eye, far, in: solid(...eye), wall })
+    rows.push({ t, dt, own: body(t - STEP), head, eye, far, in: solid(...eye), wall })
   }
   let worst = 0, when = 0, jerks = 0
   for (let i = 2; i < rows.length; i++) {
@@ -148,6 +153,133 @@ for (const [name, dts] of FRAMES) {
   let inside = 0
   for (let i = 0; i < 60; i++) { me.frame(1 / 60); if (kind(Math.floor(pose.x * 10), Math.floor(pose.y * 10), Math.floor(pose.z * 10))) inside++ }
   check(inside === 0, `out of a car past a corner: ${inside} frames in a wall`)
+}
+// Setting off and stopping through uneven frames (#1924). A start of 0.1 s in one frame was taken for a body put somewhere: for two
+// frames it was drawn where the solver had it, not on to the time of the frame, and then came on whole. Standing in the street and
+// looking one way, the eye went 0.15 m in a frame of 33 ms that nothing else moved in. The motor is the core's own: 300 cells/s²
+// up to 45, and 0.62 of it down. What the solver's body does itself in a long frame is its own: the picture adds less to it than the playtest's bound, and nothing
+// once the body goes evenly. Where the body keeps under that bound (`all`), so does the eye.
+{
+  const motor = (changes) => {
+    const h = 1 / 1200, way = [0]
+    let x = 0, v = 0
+    for (let i = 0; i < 6000; i++) { const aim = changes.reduce((a, [t, to]) => (i * h >= t ? to : a), 0), most = (aim ? 300 : 186) * h; v += Math.max(-most, Math.min(most, aim - v)); x += v * h; way.push(x) }
+    return (t) => { const u = Math.max(0, t / h), i = Math.min(5999, Math.floor(u)); return way[i] + (way[i + 1] - way[i]) * (u - i) }
+  }
+  const even = (n) => Array(n).fill(1 / 30)
+  for (const [what, lens, { all, stop }] of [
+    ['setting off through frames of 100, 50 and 33 ms, as one live run did', [0.1, 0.05, ...even(4), 0.05], { all: false }],
+    ['setting off through one of 67 ms', [1 / 30, 1 / 15], { all: false }],
+    ['setting off through one of 50 ms', [0.05], { all: true }],
+    ['stopping through one of 67 ms, as that run did', [1 / 30, 1 / 15, 1 / 30, 0.05], { all: true, stop: true }],
+  ]) for (const before of [0, 1 / 120, 1 / 60, 1 / 30]) {
+    const when = 31 / 30 - 1 / 120 - before, go = motor(stop ? [[0.1, 45], [when, 0]] : [[when, 45]])
+    const { rows, worst } = play({ dts: [...even(31), ...lens, ...even(60)], at: (t) => [1000, 1000 + go(t)], yaw: () => PI, seconds: 2.6, kind: () => 0 })
+    const jerk = (i, of) => Math.hypot(...[0, 1, 2].map((a) => of(rows[i])[a] - of(rows[i - 1])[a] - (of(rows[i - 1])[a] - of(rows[i - 2])[a]) * rows[i].dt / rows[i - 1].dt)) / 10
+    let added = 0, settled = 0
+    // (An answer is heard a frame after what it tells of: what the body did of its own is in this frame's, the last one's or the one's before.)
+    for (let i = 20; i < rows.length; i++) {
+      const eye = jerk(i, (r) => r.eye), own = Math.max(jerk(i, (r) => r.own), jerk(i - 1, (r) => r.own))
+      if (own < 0.02) settled = Math.max(settled, eye)
+      added = Math.max(added, eye - own)
+    }
+    check(added <= JERK && settled <= 0.03 && (!all || worst <= JERK), `${what}, ${Math.round(before * 1000)} ms before: the eye jerks ${worst.toFixed(3)} m a frame at the most, ${added.toFixed(3)} m more than the body, and ${settled.toFixed(3)} m once the body goes evenly`)
+  }
+}
+// The same with the core itself, not a stand-in: `person.ts` takes the speed it tells (`Told.live`) to be along the body's front as it
+// tells that (`Told.moves`), whichever way the body faces and whichever way it goes against that. Were it not, a run would be drawn off its
+// line. (In the streamed city the core goes on 0.1 s in one call, elsewhere 67 ms: a longer frame is given to it here in two halves, which is the same.)
+{
+  const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+  /** Someone who stands, runs with `keys` down from frame `off`, and from frame `turn` with `then`, through the frames `lens(i)` of the core's own motor. */
+  const run = ({ yaw, keys, then = [], off, turn, frames, lens, horizon = 0.1, act }) => {
+    const core = new WebAssembly.Instance(wasm, {}).exports, low = [691, core.ground_at(691, 4079) + 2, 4079]
+    core.living_figure(...low, ...BODY)
+    const id = core.living_last(), motor = numbers(ON_FOOT), room = core.edits_room(motor.length)
+    new Float32Array(core.memory.buffer, room, motor.length).set(motor)
+    core.living_motor(id, motor.length)
+    const asks = []
+    let down = new Set()
+    const pose = { x: 69.3, y: low[1] / 10 + 1.65, z: 408, yaw, pitch: -0.1 }
+    const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind: () => 0, input: { held: (k) => down.has(k), turn: () => [0, 0], stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+    me.walk(true)
+    const made = createToldScratch().told
+    made.figures.push({ id, com: BODY.map((v) => v / 2) })
+    me.heard({ figure: id, bodies: 1 }, made)
+    const words = (at, n) => new Uint32Array(core.memory.buffer, at, n).slice()
+    let was = null, untrue = 0, top = 0, start = null, aside = 0, astray = 0
+    const eyes = [], owns = []
+    for (let i = 0; i < frames; i++) {
+      if (i === off) down = new Set([...keys, 'ShiftLeft'])
+      if (i === turn) down = new Set(then.length ? [...then, 'ShiftLeft'] : [])
+      const dt = lens(i)
+      asks.length = 0
+      me.frame(dt)
+      eyes.push([pose.x * 10, pose.z * 10, dt])
+      if (start && i > off + 4 && i < turn) {
+        // How far the figure is drawn from the line the core's body goes along.
+        const d = [was[0] - start[0], was[2] - start[2]], f = me.figure.at
+        aside = Math.max(aside, Math.abs((f[0] - start[0]) * d[1] - (f[2] - start[2]) * d[0]) / Math.hypot(...d))
+      }
+      const f = [...me.figure.at]
+      if (act?.at === i) act.do(core, id, was)
+      for (const a of asks) if (a.walk) core.living_walk(id, a.walk.heading, a.walk.go, a.walk.side, a.walk.rise, a.walk.jump ? 1 : 0)
+      let steps = 0, simDt = 0, n = 0
+      for (let k = 0; k < (dt > 1 / 15 ? 2 : 1); k++) { n = core.bodies_advance(dt > 1 / 15 ? dt / 2 : dt); steps += core.bodies_last_steps(); simDt += core.bodies_last_pose_dt() }
+      const said = read(words(core.bodies_words(), n)), at = core.bodies_draw_moves()
+      const drawMoves = words(at, 2 + words(at, 2)[1]), move = said.moves.find((m) => m.id === id), live = said.live.find((l) => l.id === id)
+      me.heard({ step: true, steps, simDt, poseHorizon: horizon, bodies: 1, drawMoves }, said)
+      if (i === off - 1) start = [...move.pos]
+      if (i > off + 12 && i < turn) {
+        // Going evenly, the way it went over the step is its speed, all of it along its front.
+        const [x, y, z, w] = move.rot, front = [1 - 2 * (y * y + z * z), 2 * (x * z - w * y)], v = [0, 2].map((a) => (move.pos[a] - was[a]) * 120 / steps)
+        top = Math.max(top, Math.hypot(...v))
+        untrue = Math.max(untrue, Math.hypot(v[0] - live.speed * front[0], v[1] - live.speed * front[1]))
+      }
+      was = [...move.pos]
+      // And how far it was drawn from where the body then was, once something has thrown or moved the body.
+      if (act && i > act.at + 1) astray = Math.max(astray, Math.hypot(f[0] - was[0], f[2] - was[2]))
+      owns.push([was[0], was[2], dt])
+    }
+    const jerk = (r, i) => Math.hypot(...[0, 1].map((a) => r[i][a] - r[i - 1][a] - (r[i - 1][a] - r[i - 2][a]) * r[i][2] / r[i - 1][2])) / 10
+    let added = 0
+    for (let i = off - 2; i < frames - 2; i++) added = Math.max(added, jerk(eyes, i) - Math.max(jerk(owns, i), jerk(owns, i - 1), jerk(owns, i - 2)))
+    return { added, untrue, top, aside, astray }
+  }
+  // (The frames are a live run's, at 84.5 s of it: there the eye went 0.15 m in the sixth, where the body went evenly.)
+  const live = new Map([[42, 0.1], [43, 0.05], [48, 0.05], [72, 1 / 15], [75, 0.05]])
+  for (const [what, yaw, keys] of [['ahead', 0, ['KeyW']], ['ahead on a slant', 2.1, ['KeyW']], ['back', 0.7, ['KeyS']], ['sideways', 0, ['KeyD']], ['ahead and to the left', -1.2, ['KeyW', 'KeyA']]]) {
+    const { added, untrue, top, aside } = run({ yaw, keys, off: 40, turn: 72, frames: 100, lens: (i) => live.get(i) ?? 1 / 30 })
+    check(untrue < 0.1 && top > 44, `the core's word of the speed of someone who runs ${what} is their speed (${untrue.toFixed(3)} cells/s out, of ${top.toFixed(0)})`)
+    check(added <= 0.03 && aside <= 0.3, `and through the frames of that live run the eye jerks ${added.toFixed(3)} m a frame more than the core's body at the most, and the figure keeps to its line (${(aside / 10).toFixed(3)} m)`)
+  }
+  // Turned round, aside or stopped at a full run, through any mix of frames: the speed changes by more in a step than the core's word at its
+  // end alone bears out, and what the picture was out by was let go whole: 0.9 m in a frame, and 1.5 with no word of the core's at all.
+  // (Not for longer: one way there is a wall, of which this page is told nothing.)
+  {
+    let seed = 7
+    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647, all = []
+    for (const yaw of [0, PI / 2, 2.1]) for (const then of [['KeyS'], ['KeyD'], ['KeyA', 'KeyS'], []]) for (let k = 0; k < 25; k++) {
+      const some = Array.from({ length: 12 }, () => [1 / 60, 1 / 30, 0.05, 1 / 15, 0.1][Math.floor(next() * 5)])
+      all.push(run({ yaw, keys: ['KeyW'], then, off: 20, turn: 50, frames: 78, lens: (i) => (i < 48 + k % 3 ? 1 / 30 : some[(i - 48 - k % 3) % 12]) }).added)
+    }
+    all.sort((a, b) => a - b)
+    check(all.at(-1) <= 0.25 && all[270] <= 0.1, `${all.length} turns and stops at a run through frames of 17 to 100 ms: the eye jerks ${all.at(-1).toFixed(3)} m a frame more than the body at the most, ${all[270].toFixed(3)} in nine of ten`)
+  }
+  // Turned right round, in the very frame the uneven ones begin: half round, none of the speed is along the front the core tells it by.
+  for (const yaw of [0, PI / 2, 2.1]) {
+    const { added } = run({ yaw, keys: ['KeyW'], then: ['KeyS'], off: 20, turn: 50, frames: 90, lens: (i) => (i < 50 ? 1 / 30 : [1 / 30, 1 / 30, 0.1, 1 / 30, 1 / 60, 0.1][(i - 50) % 6]) })
+    check(added <= 0.25, `turned right round at a run as frames of 100 ms come, looking ${yaw.toFixed(1)}: the eye jerks ${added.toFixed(3)} m a frame more than the body`)
+  }
+  // Thrown where they stand, or put elsewhere at a run, nobody has asked to go so, and what the picture is out by is not to be carried over.
+  const uneven = (at) => (i) => (i < at ? 1 / 30 : i === at ? 0.1 : 1 / 60)
+  const thrown = run({ yaw: Math.atan2(70, -100), keys: [], off: 20, turn: 90, frames: 90, lens: uneven(40), act: { at: 40, do: (core, id) => core.living_kick(id, 70, 0, 100) } })
+  const put = run({ yaw: 0, keys: ['KeyW'], off: 20, turn: 90, frames: 90, lens: uneven(60), act: { at: 60, do: (core, id, [x, y, z]) => core.living_place(id, x + 20, y, z, 0, Math.SQRT1_2, 0, Math.SQRT1_2) } })
+  check(thrown.astray <= 1.5, `thrown where they stand, they are drawn on their way and not beside it (${(thrown.astray / 10).toFixed(3)} m from the body at the most)`)
+  check(put.astray <= 1, `and put 2 m aside at a run, they are drawn there, and as far along (${(put.astray / 10).toFixed(3)} m)`)
+  // Not to be drawn on at all (`ahead=0`), it is drawn where it is: what it is out by then is no fault to fade.
+  const still = run({ yaw: 0, keys: ['KeyW'], off: 20, turn: 80, frames: 80, lens: () => 1 / 30, horizon: 0 })
+  check(still.added <= 0.01, `not drawn on at all, a run is as even as the body's (${still.added.toFixed(3)} m more)`)
 }
 // What it looks along in a frame is bounded, however fast one runs, turns and comes in from standing off. (The first frame looks along all of them.)
 {
