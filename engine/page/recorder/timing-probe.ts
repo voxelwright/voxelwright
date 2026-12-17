@@ -2,8 +2,10 @@
 // Keeps steady-state per-frame sampling allocation-free via pre-allocated Float32Array rings and hoisted stall handler.
 import type { GovernorFacts, RecorderDeps } from '../recorder.ts'
 import { r1, r2, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
-import { blameWindow, STEER_DETAIL_MS, type FrameSample, type StallCulprit } from '../stall-blame.ts'
+import { blameWindow, firstUsesIn, STEER_DETAIL_MS, type FrameSample, type StallCulprit } from '../stall-blame.ts'
 
+/** How far before a stall's gap a first use still counts, ms. */
+const FIRST_USE_LOOKBACK_MS = 1000
 export const GAPS_MAX = 600
 export const STALL_MS = 150
 export const LOW_FPS_WINDOW_MS = 10_000
@@ -187,6 +189,8 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
         culprits.sort((a, b) => b.overlapMs - a.overlapMs)
       }
     }
+    // Two frames can be queued, so a first use shows up to a second before the gap it causes (#1658).
+    const firstUse = firstUsesIn(endMs - stallMs - FIRST_USE_LOOKBACK_MS, endMs)
     // A promise can span unrelated blocking work. Prefer a measured block or frame lap,
     // then the longest async overlap. A routine short fence cannot explain an external stall.
     const blocking = culprits.filter(c => c.kind !== 'async-compile' && c.kind !== 'gpu-queue')
@@ -217,6 +221,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
         ...(outsideFrameMs !== undefined ? { outsideFrameMs: r1(outsideFrameMs) } : {}),
         ...(longestLap ? { longestLap } : {}),
         ...(culprits.length ? { culprits } : {}),
+        ...(firstUse.length ? { firstUse } : {}),
         ...(rawCpuMs !== undefined && Number.isFinite(rawCpuMs) ? { rawCpuMs: r1(rawCpuMs) } : {}),
         ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
         ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),

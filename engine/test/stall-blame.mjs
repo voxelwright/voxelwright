@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FrameTimeline, worstEditTime, afterEffect, effectsPending, observeEdits, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
-import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed } from '../page/pipeline-registry.ts'
+import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed, onPipelineFirstUse } from '../page/pipeline-registry.ts'
 import { createTimingProbe } from '../page/recorder/timing-probe.ts'
 
 test('the impact budget sums sibling work per frame without double-counting nested spans', () => {
@@ -282,4 +282,44 @@ test('impact timing covers deferred work, keeping the full duration even after t
     assert.equal(spans[0].name, 'delayed')
     assert.ok(Math.max(...spans.map(s => s.ms)) > 50)
   } finally { stop(); clearBusy() }
+})
+
+// #1658: an iPhone froze 4 s nine seconds into play with no late compile, and only `march-shade` had a first-use
+// report. Metal builds a pipeline's real variant when a pass first sets it, so every pipeline says when that is.
+test('the first pass to set a pipeline in play names it, once, in one report per frame', async () => {
+  clearBusy()
+  const set = []
+  class Encoder { setPipeline(p) { set.push(p.label) } }
+  const saved = globalThis.GPURenderPassEncoder
+  globalThis.GPURenderPassEncoder = Encoder
+  try {
+    const device = { createRenderPipeline: (d) => ({ label: d.label }) }
+    const make = (label) => createRenderPipeline(device, { label }, { warmPhase: 'boot' })
+    const behindLoader = make('sky'), pieces = make('pieces'), husk = make('husk'), unused = make('rain')
+    const told = []
+    const off = onPipelineFirstUse(device, (labels) => told.push([...labels]))
+    const pass = new Encoder()
+    pass.setPipeline(behindLoader)
+    markLoaderDismissed(device)
+    pass.setPipeline(behindLoader)
+    pass.setPipeline(pieces)
+    pass.setPipeline(husk)
+    pass.setPipeline(pieces)
+    pass.setPipeline({ label: 'not from the registry' })
+    await Promise.resolve()
+    assert.deepEqual(told, [['pieces', 'husk']])
+    assert.deepEqual(set, ['sky', 'sky', 'pieces', 'husk', 'pieces', 'not from the registry'])
+    const { p, anomalies } = probe()
+    const now = performance.now()
+    p.sampleFrame(4043, now + 4043, perf)
+    assert.deepEqual(anomalies[0].detail.firstUse, ['pieces', 'husk'])
+    p.sampleFrame(300, now + 10_000, perf)
+    assert.equal(anomalies[1].detail.firstUse, undefined, 'an old first use explains no later stall')
+    off()
+    pass.setPipeline(unused)
+    await Promise.resolve()
+    assert.equal(told.length, 1)
+  } finally {
+    globalThis.GPURenderPassEncoder = saved
+  }
 })

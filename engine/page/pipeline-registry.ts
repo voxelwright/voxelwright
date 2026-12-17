@@ -5,7 +5,7 @@
 // `engine/page/*`, `engine/blocks/*`, `engine/shader/*`, `engine/landing/*`, `engine/probe/*`,
 // and Node headless tests all share the same registry cleanly.
 import type { QualityTier } from './perf-mode.ts'
-import { noteBusy } from './stall-blame.ts'
+import { noteBusy, noteFirstUse } from './stall-blame.ts'
 
 export type WarmPhase = 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'
 
@@ -169,6 +169,9 @@ interface DeviceRegistryState {
   playPending: number
   playLabels: string[]
   readonly lateListeners: Set<(ev: LatePipelineCompileEvent) => void>
+  readonly firstUseListeners: Set<(labels: readonly string[]) => void>
+  /** First uses in play not yet told to the listeners. */
+  firstUsePending: string[]
   idleQueue: IdleQueueEntry[]
   readonly idleEnqueuedIds: Set<string>
   idleInFlight: boolean
@@ -247,6 +250,8 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       playPending: 0,
       playLabels: [],
       lateListeners: new Set(),
+      firstUseListeners: new Set(),
+      firstUsePending: [],
       idleQueue: [],
       idleEnqueuedIds: new Set(),
       idleInFlight: false,
@@ -429,6 +434,49 @@ export function onLatePipelineCompile(
   return () => { st.lateListeners.delete(listener) }
 }
 
+/** A pipeline made here that no pass has set yet (#1658). */
+const unused = new WeakMap<object, { readonly label: string; readonly st: DeviceRegistryState }>()
+const watched = new WeakSet<object>()
+const ENCODERS = ['GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPURenderBundleEncoder'] as const
+
+function firstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
+  unused.delete(pipeline)
+  if (!st.loaderDismissed) return
+  noteFirstUse(label, perfNow())
+  if (st.firstUsePending.push(label) > 1) return
+  // One report for all that a frame sets first, after its encoding.
+  queueMicrotask(() => {
+    const labels = st.firstUsePending
+    st.firstUsePending = []
+    for (const fn of st.firstUseListeners) {
+      try { fn(labels) } catch { /* a listener must not break the next frame */ }
+    }
+  })
+}
+
+/** Has every pass encoder tell when it first sets a pipeline made here: one map lookup a call after that. */
+function watchFirstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
+  unused.set(pipeline, { label, st })
+  for (const name of ENCODERS) {
+    const proto = (globalThis as unknown as Record<string, { prototype?: { setPipeline?: (p: object) => void } } | undefined>)[name]?.prototype
+    const set = proto?.setPipeline
+    if (!proto || !set || watched.has(proto)) continue
+    watched.add(proto)
+    proto.setPipeline = function (this: unknown, p: object) {
+      const u = unused.get(p)
+      if (u !== undefined) firstUse(p, u.label, u.st)
+      set.call(this, p)
+    }
+  }
+}
+
+/** Subscribes to the labels of pipelines that a pass sets for the first time after `loaderDismissed`. */
+export function onPipelineFirstUse(device: GPUDevice, listener: (labels: readonly string[]) => void): () => void {
+  const st = stateFor(device)
+  st.firstUseListeners.add(listener)
+  return () => { st.firstUseListeners.delete(listener) }
+}
+
 /** Returns a shallow copy of all recorded `latePipelineCompile` events for `device`. */
 export function getLatePipelineCompiles(device: GPUDevice): readonly LatePipelineCompileEvent[] {
   return stateFor(device).lateCompiles.slice()
@@ -598,6 +646,7 @@ export function createRenderPipelineAsync(
     return device.createRenderPipelineAsync(descriptor)
   }).then((pipeline) => {
     recordPipelineComplete(st, 'render', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+    watchFirstUse(pipeline, label, st)
     return pipeline
   })
 }
@@ -623,6 +672,7 @@ export function createComputePipelineAsync(
     return device.createComputePipelineAsync(descriptor)
   }).then((pipeline) => {
     recordPipelineComplete(st, 'compute', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+    watchFirstUse(pipeline, label, st)
     return pipeline
   })
 }
@@ -650,6 +700,7 @@ export function createRenderPipeline(
   let pipeline: GPURenderPipeline
   try { pipeline = device.createRenderPipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'render', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+  watchFirstUse(pipeline, label, st)
   return pipeline
 }
 
@@ -672,6 +723,7 @@ export function createComputePipeline(
   let pipeline: GPUComputePipeline
   try { pipeline = device.createComputePipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'compute', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+  watchFirstUse(pipeline, label, st)
   return pipeline
 }
 

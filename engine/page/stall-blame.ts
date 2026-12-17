@@ -161,10 +161,33 @@ export function blameWindow(fromMs: number, toMs: number, max = 4, minMs = 1): S
   return out
 }
 
+// Pipelines a pass set for the first time (#1658), apart from the spans so that worker replies cannot evict them.
+const USES = 32
+const useNames: string[] = new Array<string>(USES).fill('')
+const useAt = new Float64Array(USES).fill(-Infinity)
+let useHead = 0
+
+/** Notes that the pipeline `name` was set for the first time at `atMs`: a GPU may build it only then. */
+export function noteFirstUse(name: string, atMs: number): void {
+  useNames[useHead] = name
+  useAt[useHead] = atMs
+  useHead = useHead + 1 === USES ? 0 : useHead + 1
+}
+
+/** The pipelines first set in `[fromMs, toMs]`, oldest first. */
+export function firstUsesIn(fromMs: number, toMs: number): string[] {
+  const out: string[] = []
+  for (let n = 0, i = useHead; n < USES; n++, i = i + 1 === USES ? 0 : i + 1) {
+    if (useAt[i] >= fromMs && useAt[i] <= toMs) out.push(useNames[i])
+  }
+  return out
+}
+
 /** Forgets every span (tests, and a new session). */
 export function clearBusy(): void {
   head = 0
   count = 0
+  useAt.fill(-Infinity)
 }
 
 let observer: PerformanceObserver | null = null
