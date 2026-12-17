@@ -523,6 +523,11 @@ check('shouldDefaultTo30Fps boots slow integrated GPUs into locked 30 at min whi
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'min'), true)
   // Even on a warm/fast probe reading of Intel UHD 770, min still boots deterministically at 30 fps (#941).
   assert.equal(shouldDefaultTo30Fps({ marchMpMs: 4.0, bwMpMs: 1.8, source: 'probe' }, uw, 'standard', 'min'), true)
+  // One chip's readings swing from boot to boot (3.98 to 9.53 in 14 boots of a UHD 770, #1880), and its min costs 26 ms:
+  // a reading a fifth under the fastest of them still aims at 30.
+  for (const marchMpMs of [9.53, 3.98, 3.2]) {
+    assert.equal(shouldDefaultTo30Fps({ marchMpMs, bwMpMs: 0.73, source: 'probe' }, { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }, 'standard', 'min'), true, `a UHD 770 read at ${marchMpMs}`)
+  }
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'med'), false, 'only applies when tier is min')
   assert.equal(shouldDefaultTo30Fps(uhd, { ...uw, xr: true }, 'standard', 'min'), false, 'never locks XR to 30')
   const fastApu = { marchMpMs: 1.15, bwMpMs: 0.65, source: 'probe' }
