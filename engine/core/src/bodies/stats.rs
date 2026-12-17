@@ -1,6 +1,11 @@
 //! How much work the last `advance` did, stage by stage (#1924), so that a slow step can say what it was slow at.
 //! The core has no clock (it imports nothing), so these are counts of work, not times: the page times the calls round
 //! them (`page/step-stats.ts`). Counting is all they are for: nothing that decides the world reads them.
+//!
+//! The counts are kept beside the heap, in statics of the instance, which holds one solver: a field in `Bodies` moved
+//! its allocations about enough to fail `test/mover-memory-soak.mjs`.
+
+use std::cell::{Cell, RefCell};
 
 /// One `u32` a field, in this order, at `bodies_step_stats` (`STEP_STATS_FIELDS` in `page/step-stats.ts`, held to it
 /// by `test/ffi-abi.mjs`). Each `advance` counts from zero and publishes as it ends.
@@ -67,6 +72,51 @@ pub struct StepStats {
     pub fire_cells: u32,
     pub body_flames: u32,
     pub water_cells: u32,
+}
+
+thread_local! {
+    /// What the call in hand is counting, and what the last `advance` published: whatever is counted between two of
+    /// them is dropped, never added to the last one's.
+    static TALLY: RefCell<StepStats> = RefCell::default();
+    static TOLD: RefCell<StepStats> = RefCell::default();
+    static BUILDS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Counts in the tally. `count` must not count again from inside itself.
+pub(crate) fn tally(count: impl FnOnce(&mut StepStats)) {
+    TALLY.with_borrow_mut(count);
+}
+
+/// Zeroes the tally and what was published: `advance` begins.
+pub(crate) fn begin() {
+    TALLY.take();
+    TOLD.take();
+}
+
+/// Publishes the tally: `advance` ends.
+pub(crate) fn publish() {
+    TOLD.set(TALLY.with_borrow(|t| *t));
+}
+
+/// What the last `advance` published.
+#[cfg(test)]
+pub(crate) fn told() -> StepStats {
+    TOLD.with_borrow(|t| *t)
+}
+
+/// Where what was published lies, for the page to read.
+pub(crate) fn told_ptr() -> *const u32 {
+    TOLD.with(|t| t.as_ptr().cast_const().cast::<u32>())
+}
+
+/// Counts a sector built (`fill_of`, and the clipped Bay build).
+pub(crate) fn built_a_sector() {
+    BUILDS.set(BUILDS.get().wrapping_add(1));
+}
+
+/// Sectors built in this instance since it opened, wrapping.
+pub(crate) fn sector_builds() -> u32 {
+    BUILDS.get()
 }
 
 /// A count as the wire holds it.

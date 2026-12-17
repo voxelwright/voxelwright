@@ -2139,7 +2139,7 @@ impl Ground {
                         });
                     if clipped {
                         self.scratch.start(sx, sy, sz, 0);
-                        self.scratch.builds = self.scratch.builds.wrapping_add(1);
+                        super::stats::built_a_sector();
                         crate::bay::make_clipped(&mut self.scratch, Some((at, max_non_glass_r2 as i32)));
                         if let Some(ids) = self.sector_edits.get(&key) {
                             for &i in ids { crate::apply_l0(&mut self.scratch, &self.edits[i as usize]); }

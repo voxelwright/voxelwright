@@ -329,14 +329,14 @@ pub extern "C" fn bodies_flush() -> usize {
 /// there is a solver.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_step_stats() -> *const u32 {
-    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |b| (&raw const b.stats).cast::<u32>()))
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |_| bodies::stats::told_ptr()))
 }
 
-/// Sectors the solver's world has built since it opened, wrapping, kept or not: for whatever asked, in a step or
-/// between them (an edit, a look for what sleeps unsupported).
+/// Sectors this instance has built since it opened, wrapping, kept or not: for whatever asked, in a step or between
+/// them (an edit, a look for what sleeps unsupported).
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_sector_builds() -> u32 {
-    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.scratch.builds))
+    bodies::stats::sector_builds()
 }
 
 #[unsafe(no_mangle)]

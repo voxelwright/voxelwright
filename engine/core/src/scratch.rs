@@ -78,9 +78,6 @@ pub struct Scratch {
     pub fine_detail: bool,
     /// How many edits of finer cells this sector refused: the switch is off, or a limit above.
     pub refused: u32,
-    /// Sectors built in it since it was made, wrapping (`fill_of`, and the clipped Bay build), for the step's counts
-    /// (bodies/stats.rs). `start` leaves it.
-    pub builds: u32,
     /// Cells that hold finer cells (kinds.rs FINE): which block each such cell has (by its place in `cells`), and the
     /// blocks, each 8 x 8 x 8 kinds at x + 8 z + 64 y. A cell of quarter cells is written here two times each way;
     /// the tree says which it is (tree.rs `encode_fine`). A cell has the mark only while it has a block here that is
@@ -373,7 +370,7 @@ fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
 
 impl Scratch {
     pub fn new() -> Self {
-        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, builds: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new() }
+        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new() }
     }
 
     pub fn start(&mut self, sx: i32, sy: i32, sz: i32, lod: u32) {

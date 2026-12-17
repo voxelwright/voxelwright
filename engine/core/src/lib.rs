@@ -227,7 +227,7 @@ pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]
 /// As `fill`, of edits picked out by whoever knows which can reach the sector: the order is still theirs.
 pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: impl Iterator<Item = &'a Edit>) {
     s.start(sx, sy, sz, lod);
-    s.builds = s.builds.wrapping_add(1);
+    bodies::stats::built_a_sector();
     let lumps = scratch::lumps;
     let defer_bay_fine = bay::on() && !podium::on() && s.finer && s.fine_detail && lod <= 1;
     if lod == 0 {

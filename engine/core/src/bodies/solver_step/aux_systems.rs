@@ -225,9 +225,9 @@ impl Bodies {
             return;
         }
 
-        self.tally.projectiles = super::stats::count(self.ballistics.projectiles.len());
-        self.tally.shock_waves = super::stats::count(self.ballistics.shockwaves.active_waves() + self.shockwaves.active_waves());
-        self.tally.shrapnel = super::stats::count(self.ballistics.shockwaves.active_shrapnel() + self.shockwaves.active_shrapnel());
+        super::stats::tally(|t| t.projectiles = super::stats::count(self.ballistics.projectiles.len()));
+        super::stats::tally(|t| t.shock_waves = super::stats::count(self.ballistics.shockwaves.active_waves() + self.shockwaves.active_waves()));
+        super::stats::tally(|t| t.shrapnel = super::stats::count(self.ballistics.shockwaves.active_shrapnel() + self.shockwaves.active_shrapnel()));
 
         let mut proj_targets = std::mem::take(&mut self.ballistic_targets_buf);
         let mut shock_targets = std::mem::take(&mut self.shock_targets_buf);
@@ -295,7 +295,7 @@ impl Bodies {
             }
             ballistics.projectiles.retain(|p| p.alive);
         }
-        self.tally.detonations = super::stats::count(detonations.len());
+        super::stats::tally(|t| t.detonations = super::stats::count(detonations.len()));
         for (pos, spec) in detonations {
             let (shockwaves, ground) = (&mut self.shockwaves, &mut self.ground);
             shockwaves.spawn_blast(
@@ -329,7 +329,7 @@ impl Bodies {
         };
 
         let mut chip_runs: Vec<Run> = Vec::new();
-        self.tally.ballistic_events = super::stats::count(events.len());
+        super::stats::tally(|t| t.ballistic_events = super::stats::count(events.len()));
         for ev in events.drain(..) {
             match ev {
                 crate::ballistics::BallisticEvent::VoxelChip { cell, kind, .. } => {

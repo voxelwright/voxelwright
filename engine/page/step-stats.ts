@@ -40,7 +40,7 @@ export interface StepLaps {
 export interface StepStages extends StepLaps {
   /** The core's counts for the `advance` of `stepWasmMs`. Missing where the ask did not move time on. */
   work?: StepWork
-  /** Sectors the solver's world built over the whole ask, in the step or round it (edits, the look for sleepers). */
+  /** Sectors the mover's core built over the whole ask, in the step or round it (edits, the look for sleepers). */
   sectorBuilds: number
   /** How much the core's memory grew over the ask (bytes). */
   grownBytes: number
