@@ -280,8 +280,7 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
   assert.deepEqual(result, { applied: 3, solverQueries: 0, playerQueries: 8 })
 })
 
-await check('#1764: pending room work leaves drive, tick and drawAhead live and survives mover replacement', () => {
-  const result = runFreshWorkerProbe(`
+const ridingBridge = `
     globalThis.location = new URL('http://localhost/')
     const messages = [], shown = [], requests = []
     globalThis.Worker = class { postMessage(m) { messages.push(m) } terminate() {} }
@@ -300,10 +299,60 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
       getTicking: () => ticking, setTicking: t => { ticking = t },
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
       getWorldPace: () => pace, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
+      onCollision: noop, water: { landings: [] }, getFrameMs: () => 33, getScale: () => 1, post: noop,
       getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
       staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
       createToldScratch, readInto, extrapolatePose, spent: { heard: 0 }, report: { notes: [] },
     })
+`
+
+await check('#1924: 140 km/h through late frames, blast flush and impact recovery', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    let now = 0, x = 500000, last, worst = 0, minRatio = 1, worstLead = 0
+    const gaps = [33.3, 33.4, 33.3, 66.7, 33.3, 83.3, 33.3, 50, 33.3, 33.4]
+    let speed = 140 / 0.36
+    for (let i = 0; i < 40; i++) {
+      const gap = gaps[i % gaps.length], dt = gap / 1000
+      now += gap
+      bridge.drawAhead(now)
+      if (i >= 3 && i !== 18) {
+        const travel = piece.pos[0] - last
+        worst = Math.max(worst, Math.abs(travel - speed * dt) / 10)
+        minRatio = Math.min(minRatio, travel / (speed * dt))
+        worstLead = Math.max(worstLead, Math.abs(piece.pos[0] - (x + speed * dt)) / 10)
+      }
+      last = piece.pos[0]
+      bridge.fallOn(dt)
+      const hit = i === 17
+      if (hit) speed *= 0.8
+      x += speed * dt
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
+      const f = new Float32Array(moves.buffer)
+      f[3] = x; f[9] = 1
+      const words = hit ? Uint32Array.of(...moves, 10, 10, car.id, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0) : moves
+      const answer = { age: bridge.moverAge, bodies: 165, ms: 1, burning: 0, flowing: false }
+      bridge.mover.onmessage({data: {...answer, step: true, words: words.slice(), drawMoves: moves.slice(), poseHorizon: 0.1, simDt: dt}})
+      if (i === 4) bridge.mover.onmessage({data: {...answer, released: true, words: moves}})
+    }
+    // A 116.7 ms interval across an outstanding blast leaves 16.7 ms
+    // for the next request. Neither request may exceed the 100 ms guard.
+    ticking = true
+    bridge.fallOn(0.05)
+    ticking = false
+    bridge.fallOn(1 / 15)
+    ticking = false
+    bridge.fallOn(1 / 30)
+    const requestsSent = messages.filter(m => m.tick).slice(-2).map(m => Math.round(m.tick * 1000))
+    console.log(JSON.stringify({worst, minRatio, worstLead, requestsSent}))
+    process.exit(0)
+  `)
+  assert.deepEqual(result.requestsSent, [100, 50])
+  assert.ok(result.worst <= 0.08 && result.minRatio >= 0.98 && result.worstLead <= 0.08, JSON.stringify(result))
+})
+
+await check('#1764: pending room work leaves drive, tick and drawAhead live and survives mover replacement', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
     const cut = x => rows([x, x + 1, 800, 4, 0], [x, 800, 4, x + 1, 801, 5])
     const place = (x, e = cut(x)) => {
       bridge.waiting++

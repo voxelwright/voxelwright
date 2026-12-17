@@ -1140,7 +1140,7 @@ impl Bodies {
                 self.fire.burnt = 0;
                 self.fire.since = 0.0;
                 let at = self.fire.last;
-                self.release(at, 0);
+                self.release_in(at, 0, crate::SETTLE[0]);
             }
         }
         self.tell_fire();

@@ -14,7 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
-import type { Placed } from '../../../../../engine/page/told.ts'
+import { AHEAD_K_MOST, AHEAD_MOST, type Placed } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
@@ -492,6 +492,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickWorldDt = 0, stepped = 0
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
+  // Only the rider needs continuity across a late reply. Keep the previous
+  // draw independent of both the pooled solver records and the piece buffers.
+  let drawnRide: Went | undefined
+  const lastDraw: V3 = [0, 0, 0]
   const landing: Piece[] = []
   /** What lives and moves (the cars), where the last step left each and where it is drawn. */
   const cars = (): Near[] => {
@@ -505,6 +509,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   if (FURNITURE_ON) furniture.among(cars)
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
+    const elapsed = (now - frameAt) / 1000
+    const previous = drawnRide
+    drawnRide = undefined
     frameAt = now
     if (!aheadOn) return
     const pace = getWorldPace()
@@ -512,6 +519,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // Express both intervals at wall pace in slow motion so the 4 ms guard
     // still tests the frame gap when the weapon wheel slows the simulation.
     const rate = Math.min(1, pace)
+    const rider = drivingStep ? moving.get(drivingStep) : undefined
     for (const piece of moving.values()) {
       const w = went.get(piece)
       if (!w || w.step !== stepped || !w.hasFrom) continue
@@ -521,9 +529,32 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const pair = samples.get(w)
       const sample = pair?.step === stepped ? pair : undefined
       const from = sample?.from, to = sample?.to
+      const ahead = Math.min((now - w.at) * pace / 1000, poseHorizon)
       // A hitch cannot advance the next sample beyond the solver's budget.
       if (!extrapolatePose(from?.pos ?? w.fromPos, from?.rot ?? w.fromRot, to?.pos ?? w.toPos, to?.rot ?? w.toRot,
-        Math.min((now - w.at) * pace / 1000, poseHorizon) / rate, w.took / rate, dp, dr)) continue
+        ahead / rate, w.took / rate, dp, dr)) continue
+      if (piece === rider && from && to && Math.abs(poseHorizon - AHEAD_MOST) < 1e-6) {
+        // A 33 ms sample followed by an 83 ms frame exceeds the general
+        // two-sample rotation guard. Continue translation to the known
+        // solver horizon without extending the angular prediction.
+        const k = Math.max(0, ahead / w.took - AHEAD_K_MOST)
+        const dt = elapsed * pace / w.took
+        let error2 = 0
+        for (let a = 0; a < 3; a++) {
+          const travel = to.pos[a] - from.pos[a]
+          dp[a] += travel * k
+          lastDraw[a] += travel * dt
+          error2 += (dp[a] - lastDraw[a]) ** 2
+        }
+        // Follow the new velocity immediately. Ease small prediction errors
+        // over subsequent draws, never a placement or a hard collision.
+        if (previous === w && elapsed > 0 && elapsed <= AHEAD_MOST && error2 > 0.25 ** 2 && error2 < 3 ** 2) {
+          const fraction = 0.25 / Math.sqrt(error2)
+          for (let a = 0; a < 3; a++) dp[a] = lastDraw[a] + (dp[a] - lastDraw[a]) * fraction
+        }
+        for (let a = 0; a < 3; a++) lastDraw[a] = dp[a]
+        drawnRide = w
+      }
       w.flip = nextFlip
       piece.pos = dp
       piece.rot = dr
@@ -791,6 +822,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (let i = told.live.length - 1; i >= 0; i--) if (told.live[i].id === placed) told.live.splice(i, 1)
       }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id) : 0
+      if (speed > 0 || placed !== null) drawnRide = undefined
       const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)
@@ -1030,7 +1062,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
 
   /** Moves what is loose on by `dt` seconds: the worker is asked once a frame, and not again until it has answered. */
   const fallOn = (dt: number): void => {
-    owed = Math.min(owed + dt, 0.1)
+    // A blast can occupy the worker across several frames. Carry at most
+    // one extra request, without ever sending more than 100 ms at once.
+    owed = Math.min(owed + dt, 0.2)
     if (putting.length && (performance.now() - putSince > 180 || getBodies() === 0)) put()
     // (Time stopped or wound back, the mover is not stepped: where things are is time's, rewind.ts. What the Cleave
     // holds up is moved on by the wall's clock with the step, `hang`.)
@@ -1045,9 +1079,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
       repositioned.clear()
-      setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt; tickWorldDt = owed * getWorldPace()
+      const take = Math.min(owed, 0.1)
+      owed -= take
+      setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
-      owed = 0; hangOwed = 0
+      hangOwed = 0
     }
     if (!far && (silent(moverWorker) > moverPatience || (getTicking() && getTickSentAt() > 0 && performance.now() - getTickSentAt() > moverPatience))) {
       const stalled = getTicking() && silent(moverWorker) <= moverPatience

@@ -1063,6 +1063,9 @@ fn far_streams_blocks_without_pinning_or_exceeding_sector_bits_cap() {
         Ground::downsample_cells_to_blocks4(&full_grass, 0, 0, 0, &mut ref_grass.region, &mut ref_grass.count);
         assert_eq!(grass_blocks.region.cells, ref_grass.region.cells);
         assert_eq!(grass_blocks.count, ref_grass.count);
+        g_grass.kept.insert(k_grass, (Kept::Cells(full_grass.into_boxed_slice()), 2));
+        assert!(g_grass.sample_sector_blocks4(k_grass, 0, 0, 0, true, &mut grass_blocks),
+            "a full cached voxel scan must spend the far work budget");
     }
 
     // 2. Running `Bodies::far()` on Phone tier must never set `pinned_box` or exceed `sector_bits_limit()`.
@@ -2305,4 +2308,72 @@ fn bay_no_alloc_queries_across_many_edited_sectors_trigger_zero_fills() {
     assert_eq!(g.fills, 0, "Bay no-alloc queries + acoustics probe must perform 0 full-sector fills");
     assert_eq!(g.kept_cells_count(), 0, "Bay no-alloc queries must not populate 512 KB Ground::kept");
     assert!(g.sectors.is_empty(), "Bay no-alloc queries must not allocate 172 KB Sector::Bits slots");
+}
+
+/// #1924. Four radius-32 rockets at parked cars and the wall behind them.
+/// Count actual 120 Hz steps, not last_dt or busy() (which includes queued jobs).
+#[test]
+fn city_rocket_burst_keeps_time_with_165_awake_bodies() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 80, Some(([100, 300, 540, 510], 310)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Desktop, 48, 165, 12_000);
+    let targets = [160, 265, 370, 475];
+    for x in targets {
+        living::tests::car(&mut b, [x - 21, 84, 269]);
+    }
+    let (mut peak, mut worst_blast, mut worst_tick) = (0, 0.0f64, 0.0f64);
+    for x in targets {
+        b.out.clear();
+        let start = std::time::Instant::now();
+        b.blast([x, 81, 286], 32, None, true);
+        worst_blast = worst_blast.max(start.elapsed().as_secs_f64());
+        let mut steps = 0;
+        for i in 0..30 {
+            peak = peak.max(b.list.iter().filter(|body| !body.asleep).count());
+            b.out.clear();
+            let start = std::time::Instant::now();
+            b.advance(if i == 4 { 1.0 / 15.0 } else { 1.0 / 30.0 });
+            worst_tick = worst_tick.max(start.elapsed().as_secs_f64());
+            steps += b.steps;
+        }
+        assert!(steps >= 123, "only {steps} of 124 steps at peak {peak}");
+    }
+    eprintln!("peak {peak}, worst blast {:.2} ms, tick {:.2} ms", worst_blast * 1000.0, worst_tick * 1000.0);
+    assert_eq!(peak, 165);
+    if !cfg!(debug_assertions) {
+        assert!(worst_blast.max(worst_tick) < 0.1);
+    }
+}
+
+/// A second after ignition the burnt supports used to trigger a synchronous
+/// 160 × 224 × 160 region gather and solve inside a single mover reply.
+#[test]
+fn burnt_supports_schedule_a_sliced_check() {
+    let mut b = Bodies::new();
+    let y = city::ground(X, Z) + 150;
+    let mut runs = Vec::new();
+    for z in Z..Z + 12 {
+        runs.push(Run { x0: X, x1: X + 12, y, z, kind: kind(crate::kinds::WOOD, OWN) });
+        for x in X..X + 12 {
+            b.fire.alight.insert([x, y, z], 11);
+        }
+    }
+    b.ground.push(Edit::Runs(runs), false, None);
+    for _ in 0..11 {
+        b.burn(0.1);
+    }
+    assert_eq!(b.support_jobs.len(), 1);
+    for _ in 0..90 {
+        b.advance(1.0 / 30.0);
+        if b.support_jobs.is_empty() {
+            return;
+        }
+    }
+    panic!("fire support check never completed");
 }

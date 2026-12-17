@@ -33,8 +33,20 @@ impl StepTimer {
     }
 }
 
+struct StepBudget {
+    steps: u32,
+    world: f32,
+    pose: f32,
+}
+
 impl Bodies {
-    fn step_budget(&self) -> (f32, f32) {
+    fn step_budget(&self) -> StepBudget {
+        // In the streamed city even an ordinary 30 Hz frame needs four steps.
+        // Match the bridge's 100 ms catch-up limit for both the solver and its
+        // draw horizon. Leave the smaller phone and procedural-world budgets intact.
+        if self.tier != Tier::Phone && crate::bay::on() {
+            return StepBudget { steps: 12, world: 0.1, pose: 0.1 };
+        }
         // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`
         // and feed it to coupled subsystems (queues, ballistics, fire, water, cooling), while capping rigid-body
         // substeps to `FEW_STEPS = 5` whenever vehicles or >= 3 bodies are awake (or `STEPS = 3` past `MANY`) so
@@ -50,13 +62,13 @@ impl Bodies {
             8.0
         };
         let world_cap = if awake_count > MANY { STEP * STEPS } else { 0.1 };
-        (most, world_cap)
+        StepBudget { steps: most as u32, world: world_cap, pose: (STEP * most - self.owed).max(0.0) }
     }
 
     /// Furthest a single reply can advance from this sample with the current
     /// awake set. Longer predictions snap back on the next capped frame.
     pub fn pose_horizon(&self) -> f32 {
-        (STEP * self.step_budget().0 - self.owed).max(0.0)
+        self.step_budget().pose
     }
 
     /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
@@ -81,12 +93,13 @@ impl Bodies {
             }
             self.flush_pending_sbv_work();
         }
-        let (most, world_cap) = self.step_budget();
-        let step_cap = STEP * most;
-        let world_dt = dt.min(world_cap);
+        let budget = self.step_budget();
+        let world_dt = dt.min(budget.world);
         self.last_dt = world_dt;
         let prev_owed = self.owed;
-        self.owed = (self.owed + dt.min(step_cap)).min(step_cap);
+        // The city accepts up to 12 new steps. A fraction already earned
+        // must survive a full 100 ms request without adding a thirteenth.
+        self.owed += dt.min(budget.pose);
         // Queued work runs in 60 Hz slices of simulated time, at most `QUEUE_SLICES` a call so a slow frame never
         // multiplies sector and support cost on a phone; what a call owes beyond that is carried, so 30 frames a second
         // keep pace and a sped-up clock catches up over the next calls.
@@ -107,13 +120,13 @@ impl Bodies {
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
         // and hand detached pieces to `take()` with the original blast shove and body cap.
         // Slices follow frame world time `dt` via a fractional 60 Hz accumulator (`support_owed`, clamped to
-        // `STEP * FEW_STEPS = 0.1 s` per call and capped at `6` desktop/tablet, `4` phone, `3` Bay) so routine
+        // `0.1 s` per call and capped at `6` desktop/tablet, `4` phone, `3` Bay) so routine
         // 59.9 Hz jitter never doubles per-frame work while 20 Hz / 10 Hz still release within ~0.2 s.
         if self.support_jobs.is_empty() {
             self.support_owed = 0.0;
         } else {
             let bay_on = crate::bay::on();
-            let support_ops = if self.tier == Tier::Phone { 250_000 } else if bay_on { 800_000 } else { 550_000 };
+            let support_ops = if self.tier == Tier::Phone { 250_000 } else if bay_on { 320_000 } else { 550_000 };
             let queued_pressure = self.support_jobs.len() >= 2;
             let gather_cold = if bay_on {
                 if queued_pressure { 2 } else { 1 }
@@ -190,7 +203,7 @@ impl Bodies {
                     }
                 }
                 // In Bay mode, never stack solve slices onto a call that already paid for cold `bay::make`
-                // builds, and cap pure-solve Bay calls at 2 slices so low-FPS calls never stack 2.4M ops.
+                // builds, and cap pure-solve Bay calls at 2 slices so low-FPS calls never stack more than 640k ops.
                 if bay_on && (cold_bay_used > 0 || bay_solve_used >= 2) {
                     break;
                 }
@@ -241,8 +254,12 @@ impl Bodies {
         for fuse in &mut self.fuses {
             fuse.2 -= world_dt;
         }
-        for _ in 0..slices {
-            self.far(if self.list.len() > 100 { 1 } else { 2 });
+        for slice in 0..slices {
+            // A crowded frame already has a full contact pass. Spread the
+            // wider structural checks over replies even during catch-up.
+            if slice == 0 || self.list.len() <= 100 {
+                self.far(if self.list.len() > 100 { 1 } else { 2 });
+            }
             // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.
             if self.tall_far_step(1) > 0 {
                 // Avoid stacking a world-crush `release_box` onto the same frame a skyscraper collapse wave fires.
@@ -308,7 +325,7 @@ impl Bodies {
         }
         // A ghost put somewhere else wakes what slept on it and what it is now in (sleep.rs, #370).
         self.stir_about_moved();
-        let max_steps = most as u32;
+        let max_steps = budget.steps;
         let mut rest_budget = self.rest_budget;
         let has_cables_or_sensors = !self.joints.cables().is_empty() || self.has_enabled_sensor();
         while self.owed >= STEP && self.steps < max_steps && (has_cables_or_sensors || self.list.iter().any(|b| !b.asleep)) {
