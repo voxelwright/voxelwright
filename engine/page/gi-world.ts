@@ -2,7 +2,7 @@
 //
 // Samples the active 64-tree (`Globals`, `pool`, `top`, `looks`, `sunMap`) directly on the GPU
 // into three persistent 64x32x64 3D texture pairs (`albedoOpacity: rgba8unorm`, `emissiveSun: rgba16float`)
-// aligned 1:1 with `gi.ts`'s 3 cascades (`[8, 32, 128]` cells = octree levels `[3, 5, 7]`),
+// aligned 1:1 with `gi.ts`'s 3 cascades (`[8, 32, 128]` cells),
 // while injecting dynamic city-scale emissive radiance (storefront neon, skyscraper YouTube/video
 // quadrant area lights, vehicle headlight beams, explosions/blasts, and active world flames).
 // Zero per-frame allocations; supports incremental Z-slice amortization in steady state and full-volume
@@ -219,7 +219,7 @@ struct GiEmitter {
 struct VoxParams {
   // xyz: snapped world-voxel origin for this cascade, w: casVoxel (cells, power of 2: 8, 32, 128)
   originVox: vec4i,
-  // xyz: cascade dim (64, 32, 64), w: targetLevel (3, 5, 7)
+  // xyz: cascade dim (64, 32, 64), w: preferred tree level
   dimsLevel: vec4u,
   // xyz: march anchor in world cells (i32), w: flameCount (0..32)
   anchorFlames: vec4i,
@@ -227,7 +227,7 @@ struct VoxParams {
   misc: vec4f,
   // xyz: previous snapped originVox, w: flags (bit0=prevValid, bit1=forceFull)
   prevOriginFlags: vec4i,
-  // x: dynamic emitterCount (0..128), y: emitterFlags (bit0=video, bit1=blast), z: pad, w: pad
+  // x: dynamic emitterCount (0..128), y: emitterFlags (bit0=video, bit1=blast), z: last detailed tree level, w: pad
   emitterInfo: vec4u,
   // xyz: anchor-relative flame position (cells), w: influence radius (cells)
   flames: array<vec4f, ${MAX_FLAMES}>,
@@ -283,7 +283,7 @@ fn isAirKind(k: u32) -> bool {
 }
 
 fn sampleWorldKind(wVox: vec3i, casVoxel: i32, startL: u32) -> vec2u {
-  let maxL = g.levels - 1u;
+  let maxL = vp.emitterInfo.z;
   let fineCenter = wVox * casVoxel + vec3i(casVoxel >> 1);
   var L = min(startL, maxL);
   for (var tries = 0u; tries < 6u; tries++) {
@@ -305,7 +305,7 @@ fn isCascade0Air(wVox: vec3i) -> bool {
   if (isAirKind(sampleWorldKind(wVox, 8, 3u).x)) {
     return true;
   }
-  if (g.levels > 1u) {
+  if (vp.emitterInfo.z >= 1u) {
     let lv1 = g.level[1u];
     let cBase1 = (wVox * 4) - lv1.cells;
     if (all(cBase1 >= vec3i(0)) && all(cBase1 + vec3i(3) < vec3i(lv1.boxSize))) {
@@ -327,7 +327,8 @@ fn isCascade0Air(wVox: vec3i) -> bool {
   return false;
 }
 
-@compute @workgroup_size(4, 4, 4)
+// Amortization picks complete Z slices. Keep each workgroup on one slice.
+@compute @workgroup_size(8, 8, 1)
 fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   let dimU = vp.dimsLevel.xyz;
   if (any(gid >= dimU)) { return; }
@@ -386,7 +387,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   var hasHiY = false;
   var hasLoZ = false;
   var hasHiZ = false;
-  if (casVoxel == 8 && g.levels > 1u) {
+  if (casVoxel == 8 && vp.emitterInfo.z >= 1u) {
     let lv1 = g.level[1u];
     let cBase1 = (w * 4) - lv1.cells;
     if (all(cBase1 >= vec3i(0)) && all(cBase1 + vec3i(3) < vec3i(lv1.boxSize))) {
@@ -924,6 +925,7 @@ export async function createWorldVoxelizer(
     [0, 0, 0],
     [0, 0, 0],
   ]
+  let prevMaxLevel = -1
   let prevValid = false
   let frameCount = 0
   let destroyed = false
@@ -933,9 +935,8 @@ export async function createWorldVoxelizer(
   const copyDstOrigin: [number, number, number] = [0, 0, 0]
   const copyExtents: [number, number, number] = [0, 0, 0]
 
-  const gx = (dimX + 3) >> 2
-  const gy = (dimY + 3) >> 2
-  const gz = (dimZ + 3) >> 2
+  const gx = (dimX + 7) >> 3
+  const gy = (dimY + 7) >> 3
 
   return {
     get emitterCount() { return stagedEmitters },
@@ -1052,7 +1053,12 @@ export async function createWorldVoxelizer(
 
       const emitterToggled = (activeEmitters === 0) !== (prevEmitterCount === 0)
       prevEmitterCount = activeEmitters
-      const forceFull = !prevValid || !!input.forceFull || stagedHasBlast || (emitterFlags & 2) !== 0 || emitterToggled
+      // Keep the light grid coarse but sample detailed geometry. At L5 and
+      // above the core substitutes a lot mass for the landmark (landmarks::REALM_MOST
+      // is 16 cells). The far model can skip entire columns from farFrom onward.
+      // Bound even the out-of-box fallback or loading order can bury a lit wall again.
+      const maxLevel = Math.max(0, Math.min(4, world.farFrom - 1, world.levels.length - 1))
+      const forceFull = maxLevel !== prevMaxLevel || !prevValid || !!input.forceFull || stagedHasBlast || (emitterFlags & 2) !== 0 || emitterToggled
 
       // Pack up to MAX_FLAMES active world flames once (anchor-relative cells).
       // Flames start at u32/f32 word offset 24 (6 header vec4s).
@@ -1130,7 +1136,7 @@ export async function createWorldVoxelizer(
 
         paramsU32[20] = activeEmitters
         paramsU32[21] = emitterFlags
-        paramsU32[22] = 0
+        paramsU32[22] = maxLevel
         paramsU32[23] = 0
 
         device.queue.writeBuffer(voxUbos[c], 0, paramsRaw)
@@ -1140,7 +1146,7 @@ export async function createWorldVoxelizer(
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, bind0)
         pass.setBindGroup(1, bind1s[c])
-        pass.dispatchWorkgroups(gx, gy, gz)
+        pass.dispatchWorkgroups(gx, gy, dimZ)
         pass.end()
 
         prevOrigins[c][0] = ox
@@ -1148,6 +1154,7 @@ export async function createWorldVoxelizer(
         prevOrigins[c][2] = oz
       }
 
+      prevMaxLevel = maxLevel
       prevValid = true
       frameCount++
       return sources

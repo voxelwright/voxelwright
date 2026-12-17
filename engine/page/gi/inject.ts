@@ -330,7 +330,8 @@ fn injectCell(w: vec3i, tc: vec3u, isNewSlab: bool, doGather: bool) {
   writeSixFaces(cascadeIdx, tc, dimU, faceRad);
 }
 
-@compute @workgroup_size(4, 4, 4)
+// Like voxelization, a whole group should gather or carry a Z slice together.
+@compute @workgroup_size(8, 8, 1)
 fn cs_inject_radiance(@builtin(global_invocation_id) gid: vec3u) {
   let cascadeIdx = params.cascadeDims.x;
   let dimU = params.cascadeDims.yzw;
@@ -360,7 +361,8 @@ fn cs_inject_radiance(@builtin(global_invocation_id) gid: vec3u) {
     if (sliceIdx != 0u) {
       let prevIso = loadCascadeMip(cascadeIdx, vec3i(tc), 0);
       textureStore(cascadeOut, vec3i(tc), prevIso);
-      copySixFaces(cascadeIdx, tc, dimU);
+      // Air has no face data to carry, just as in injectCell.
+      if (prevIso.a > 0.0) { copySixFaces(cascadeIdx, tc, dimU); }
       return;
     }
   }
