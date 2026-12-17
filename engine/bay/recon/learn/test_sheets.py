@@ -50,6 +50,13 @@ class Sheets(unittest.TestCase):
         self.assertEqual(agree(bar(11), bar(10))['found']['frame'], 1)
         self.assertEqual(agree(bar(12), bar(10))['found']['frame'], 0)
 
+    def test_it_does_not_matter_who_is_called_the_truth(self):
+        a, b = sheet(20, 30), sheet(20, 30)
+        a['kind'][10:12, 10:12] = KINDS.index('door')
+        b['kind'][2:4, 3:8] = KINDS.index('glass')
+        self.assertEqual(agree(a, b)['found'], agree(b, a)['found'])
+        self.assertEqual(agree(a, b)['found']['door'], 0)
+
     def test_frames_everywhere_are_not_found_for_free(self):
         truth = sheet(20, 30)
         truth['kind'][2:18, 10] = KINDS.index('frame')
