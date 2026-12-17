@@ -172,15 +172,20 @@ function coveredMoves(rows) {
 }
 
 /** Simulated seconds per wall second over the `simWindowS` ending at each row; null until there is that much. A row
- *  `unseen` picks is left out, and no window runs across it. */
+ *  `unseen` picks adds nothing: a window runs on across it, so what little is left after it at the end of play is judged
+ *  too. */
 function simRates(rows, unseen) {
   let from = 0, asked = 0, stepped = 0
   const resting = restingRows(rows)
   return rows.map((r, i) => {
-    if (resting[i] || unseen?.[i] || r.paused || !(r.worldRate >= 0.999) || !finite(r.askedS, r.steppedS)) { from = i + 1; asked = 0; stepped = 0; return null }
+    if (unseen?.[i]) return null
+    if (resting[i] || r.paused || !(r.worldRate >= 0.999) || !finite(r.askedS, r.steppedS)) { from = i + 1; asked = 0; stepped = 0; return null }
     asked += r.askedS; stepped += r.steppedS
     // Drop rows from the front while what is left still spans a whole window.
-    while (from < i && asked - rows[from].askedS >= BOUNDS.simWindowS) { asked -= rows[from].askedS; stepped -= rows[from].steppedS; from++ }
+    while (from < i && (unseen?.[from] || asked - rows[from].askedS >= BOUNDS.simWindowS)) {
+      if (!unseen?.[from]) { asked -= rows[from].askedS; stepped -= rows[from].steppedS }
+      from++
+    }
     return asked < BOUNDS.simWindowS - 1e-6 ? null : stepped / asked
   })
 }
@@ -615,14 +620,17 @@ function numbers(rows) {
 
 /**
  * The trace as play ended at `endMs` (the rows' clock): the probe records on while the runner reads the page, and what
- * the runner's own reading stalls is no stall of play. An anomaly is dropped only when it began after the end
- * (`atMs`: its time on the rows' clock, at the end of its gap); one without a time is kept.
+ * the runner's own reading stalls is no stall of play. The first frame after the end is kept when play had already
+ * waited for it longer than a stall. An anomaly is dropped only when it began after the end (`atMs`: its time on the
+ * rows' clock, at the end of its gap); one without a time is kept.
  */
 export function upTo(endMs, dump, anomalies) {
   if (!finite(endMs)) return { dump, anomalies }
   const at = dump.columns.indexOf('now')
+  const past = dump.rows.findIndex((row) => row[at] > endMs)
+  const owed = past > 0 && endMs - dump.rows[past - 1][at] > BOUNDS.stallMs ? 1 : 0
   return {
-    dump: { ...dump, rows: dump.rows.filter((row) => row[at] <= endMs), events: dump.events.filter(([now]) => now <= endMs), slowAnswers: dump.slowAnswers?.filter((a) => !(a.at > endMs)) },
+    dump: { ...dump, rows: past < 0 ? dump.rows : dump.rows.slice(0, past + owed), events: dump.events.filter(([now]) => now <= endMs), slowAnswers: dump.slowAnswers?.filter((a) => !(a.at > endMs)) },
     anomalies: anomalies?.filter((a) => !(a.atMs - (a.detail?.gapMs ?? 0) > endMs)),
   }
 }

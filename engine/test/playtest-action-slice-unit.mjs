@@ -614,6 +614,13 @@ test('a wait or a slow stretch that goes on after the cover lifts still fails', 
   const at = MOTION_COLUMNS.indexOf('steppedS')
   for (const [i, row] of after.rows.entries()) if (i >= 500) row[at] *= 0.75
   assert.equal(of(run(after), 'sim-rate').status, 'fail')
+  // Nor is the last 0.8 s of play after the cover lifts, at half speed, too short to be judged.
+  const last = respawn({ lifts: 672 })
+  for (const [i, row] of last.rows.entries()) if (i >= 672) row[at] *= 0.5
+  const seen = of(run(last), 'sim-rate')
+  assert.equal(seen.status, 'fail', JSON.stringify(seen))
+  assert.equal(seen.silentAt, undefined)
+  assert.equal(of(run(respawn({ lifts: 672 })), 'sim-rate').status, 'pass')
 })
 
 test('what the runner\'s own reading stalls after play is no stall of play', () => {
@@ -630,6 +637,12 @@ test('what the runner\'s own reading stalls after play is no stall of play', () 
   assert.equal(stalls({ endMs, anomalies: [stall(endMs + 100)] }).recorderStalls, 1)
   assert.equal(stalls({ endMs, anomalies: [stall(endMs - 1000)] }).recorderStalls, 1)
   assert.equal(stalls({ endMs, anomalies: [stall(undefined)] }).recorderStalls, 1)
+  // A stall play was already waiting on when it ended is told by the first frame after, with no word from the recorder.
+  const out = trace(), now = MOTION_COLUMNS.indexOf('now')
+  out.rows.push(out.rows.at(-1).with(now, endMs + 350))
+  const still = of(run(out, { endMs: endMs + 300, anomalies: [] }), 'stalls')
+  assert.equal(still.status, 'fail', JSON.stringify(still))
+  assert.equal(still.gaps, 1)
   // An anomaly list that was never read stays not read.
   assert.equal(analyze({ dump, endMs }).checks.find((c) => c.id === 'stalls').recorderStalls, 0)
 })
@@ -639,6 +652,7 @@ test('both runners read the recorder\'s report before the dump, and say when pla
     const source = readFileSync(new URL(name, import.meta.url), 'utf8')
     const report = source.indexOf('recorder?.report('), dump = source.indexOf('__motion.dump()')
     assert.ok(report > 0 && dump > report, name)
+    assert.match(source.slice(report, dump), /requestAnimationFrame/, name)
     assert.match(source, /analyze(Slice2)?\(\{[^}]*\bendMs\b[^}]*\}\)/, name)
     assert.match(source, /atMs: Date\.parse\(a\.at\) - clockOffset/, name)
   }
@@ -705,7 +719,7 @@ test('a car set down faces along the street, whichever way its motor calls its f
 
 /** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind, walls `walls[k]` cells from
  *  the feet in the k-th quarter turn and a car `car` cells off. Says what each shot landed on, from the feet. */
-async function shoot({ walls, car = 170 }) {
+async function shoot({ walls, car = 170, struck }) {
   const shots = [], edits = []
   let blasts = 0, tool = 0
   const pose = { yaw: 0, pitch: 0, y: 0, get x() { return -Math.sin(this.yaw) * 10 }, get z() { return Math.cos(this.yaw) * 10 } }
@@ -720,7 +734,7 @@ async function shoot({ walls, car = 170 }) {
     globalThis.engine.input.use = () => {
       shots.push({ tool: names[tool], far: wall() ?? null })
       if (tool === 0) blasts++
-      else edits.push({ op: 'strike', radius: 32 })
+      else edits.push({ op: 'strike', radius: 32, at: [0, 0, -(struck ?? wall() + 10)] })
     }
     return s.rockets(0)
   })
@@ -742,6 +756,13 @@ test('with nothing 26 m off, no Big charge is fired, and it is said', async () =
   assert.deepEqual(got.tools, ['Rocket', 'Rocket'])
   assert.ok(got.shots.every((s) => s.tool === 'Rocket'))
   assert.ok(got.notes.some((n) => /Big charge held back/.test(n)), got.notes.join())
+})
+
+test('a Big charge that something took on its way is said', async () => {
+  const walls = [400, 400, 400, 400]
+  assert.ok((await shoot({ walls })).notes.every((n) => !/went off/.test(n)))
+  const got = await shoot({ walls, struck: 100 })
+  assert.deepEqual(got.notes.filter((n) => /went off/.test(n)), Array(2).fill('a Big charge went off 10 m from the player'))
 })
 
 test('missing data is never a pass', () => {

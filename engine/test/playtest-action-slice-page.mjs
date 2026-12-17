@@ -282,6 +282,7 @@ export function inPage(route) {
       }
       mark('rocket', 1500)
       const before = tool === 'Rocket' ? rocket()?.blasts ?? null : strikes()
+      const stood = feet()
       eng.input.use()
       fired.push(target.kind)
       tools.push(tool)
@@ -290,7 +291,13 @@ export function inPage(route) {
         for (let k = 0; k < 40 && rocket()?.inFlight > 0; k++) await sleep(200)
         const now = rocket()
         landed.push(before === null || !now ? null : now.blasts > before)
-      } else landed.push(before === null ? null : strikes().some((edit) => !before.includes(edit)))
+      } else {
+        const off = before === null ? null : strikes().find((edit) => !before.includes(edit))
+        landed.push(before === null ? null : Boolean(off))
+        // (The tool looks again as it fires: something that came into the way since takes the charge, and it is said.)
+        const far = off?.at ? Math.hypot(off.at[0] - stood[0], off.at[2] - stood[2]) : null
+        if (far !== null && far < CHARGE_MIN) slice.notes.push(`a Big charge went off ${Math.round(far / 10)} m from the player`)
+      }
       return true
     }
     for (const target of shots) await shoot('Rocket', target)

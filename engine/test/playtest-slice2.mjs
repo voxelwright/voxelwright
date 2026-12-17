@@ -149,7 +149,11 @@ try {
 
   // (The report first: the dump holds the page's thread long enough to be told as a stall.)
   const report = await page.evaluate(async () => (await globalThis.engine.recorder?.report('Gameplay Slice 2 playtest', { screenshot: false, submit: false }))?.payload ?? null)
-  const got = await page.evaluate(() => ({ dump: globalThis.__motion.dump(), marks: globalThis.__slice.marks, phases: globalThis.__slice.phases, notes: globalThis.__slice.notes, track: globalThis.__slice.track }))
+  const got = await page.evaluate(async () => {
+    // Two more frames: a stall of play still out at the end has its row (`upTo`).
+    await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))
+    return { dump: globalThis.__motion.dump(), marks: globalThis.__slice.marks, phases: globalThis.__slice.phases, notes: globalThis.__slice.notes, track: globalThis.__slice.track }
+  })
   const anomalies = report?.anomalies?.filter((a) => Date.parse(a.at) >= startedAt).map((a) => ({ ...a, atMs: Date.parse(a.at) - clockOffset }))
   const lateCompiles = lateBefore === null || lateAfter === null ? null : lateAfter - lateBefore
   // (The probe records on while the report is read: play ended with the last phase.)
