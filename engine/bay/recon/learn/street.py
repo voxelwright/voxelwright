@@ -19,6 +19,7 @@ import numpy as np
 import measured
 import shapes
 import sheets
+import shop
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -104,7 +105,9 @@ def shape(path):
     # probabilities. Passing chance to shapes would join more panes.
     with np.load(path) as z:
         net = {k: z[k] for k in ('kind', 'out', 'colour')}
-    a = shapes.shapes(net)
+        a = shapes.shapes(net)
+        if 'chance' in z:
+            net['chance'] = z['chance']
     return a, net, time.monotonic() - start
 
 
@@ -116,9 +119,14 @@ def paint(paths, jobs, cache, out, reserved):
         views, sheet = read(path, reserved)
         if net['kind'].shape != sheet['ray'].shape[1:3]:
             raise ValueError(f'{path}: answer and sheet disagree')
-        owner, _ = shapes.pieces(a)
         hide, status = masks(cache / path.name, sheet['rgb'])
-        covered.append(unseen(sheet['seen'], hide))
+        blind = unseen(sheet['seen'], hide)
+        inferred = np.zeros_like(blind)
+        if path.stem.endswith('-0'):
+            inferred, unknown = shop.refine(a, net, sheet, hide, blind, views)
+            (out / f'{path.stem}.unknown.json').write_text(json.dumps(unknown, indent=2) + '\n')
+        owner, _ = shapes.pieces(a)
+        covered.append((blind, inferred))
         tables.append(measured.look(sheet, views, owner, a['out'], hide))
         answers.append((a, owner))
         nets.append(net)
@@ -131,12 +139,13 @@ def paint(paths, jobs, cache, out, reserved):
         solved = [np.full((len(sizes), 4), np.nan) for _, sizes in tables]
         gain = np.zeros(3)
     shared = (time.monotonic() - start) / len(paths)
-    for path, (a, owner), c, net, blind, (elapsed, views, status) in zip(paths, answers, solved, nets, covered, times):
+    for path, (a, owner), c, net, (blind, inferred), (elapsed, views, status) in zip(paths, answers, solved, nets, covered, times):
         start = time.monotonic()
         result = measured.repaint(a, owner, c, gain, net=net)
         infill(result, blind)
+        result['guessed'] |= inferred
         np.savez_compressed(out / path.name, **result)
-        print(path.stem, views, 'masks', status, len(c), 'shapes painted,', blind.sum(), 'cells guessed,',
+        print(path.stem, views, 'masks', status, len(c), 'shapes painted,', result['guessed'].sum(), 'cells guessed,',
               round(elapsed + shared + time.monotonic() - start, 2), 's', flush=True)
 
 

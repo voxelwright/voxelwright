@@ -322,7 +322,7 @@ python learn/street.py CELLS SHEETS NEW_FOLDER --masks CACHE --dist FAST_DIST
 ```
 
 Use a fast city build, local core and landmark baker from the same checkout. Each `ID-MASS.npz` in `CELLS` needs
-`kind`, `out` and `colour`. The reader uses the winning kind, even if the net also saved probabilities. In `SHEETS` give it
+`kind`, `out` and `colour`. Shapes use the winning kind. Keep the optional per-kind probabilities in `chance` for the shop check. In `SHEETS` give it
 the matching sheet and `ID-MASS.views` with the photograph IDs in order. The command checks these IDs against the
 reservation ledger before opening a sheet. It reads only the pictures, visibility and rays. On a cold cache use the
 evidence environment with CPU torch, transformers and the cached UperNet weights pinned in `detect.py`.
@@ -334,6 +334,23 @@ single clear pixel, a flat guessed wall takes the commonest visible wall paint. 
 commonest visible solid colour, or neutral grey when there is none. The `guessed` flags follow the cells into the solid.
 No hand readings or labels supply paint or geometry.
 
+**Ground-floor evidence.** Before measuring the paint, `learn/shop.py` checks the lowest 3.2 m of mass zero.
+It projects patches at the fitted depth into the unmasked photographs. Agreement needs two views from different
+directions with texture at the projected position. A projection that cannot beat the wall plane goes flush.
+A fragment in a display needs size, a vote for its kind and agreement between views. Otherwise the nearest
+pane continues across it, with the usual dark lining. This cannot tell permanent lettering from stationary
+goods in every case. A coherent recessed leaf or opening keeps a 60 cm wide, 1.8 m high approach to its
+back plane, even if the last 40 cm at the foot are masked. Clearing the whole width of every recess took
+support away from four fronts. The fold preserves headroom when the survey height rounds down. The solid
+lists continuous air cuts at least 1.8 m high from its base in `doorways`, so the baker keeps supports out.
+
+Each `ID-0.unknown.json` lists stretches left for completion. Each `box` is [left, top, right, bottom] in
+10 cm sheet cells, right and bottom excluded. `why` explains the gap, `blocked` lists views blocked from
+the shop and `masked` those with less than half the region clear. A broad screen at conflicting depths can
+hide the shop even in views that see the screen. These stretches become flush wall in the sheet's measured
+paint. Their cells and the other inferred corrections carry the same guessed flag into the solid's
+`frontGuesses`. The baker's separate repair log only records changes made during packing.
+
 Without `--dist` this stops at `NEW_FOLDER`, ready for `block.py --answers NEW_FOLDER --bearing --pavement`. With it the command
 reports omitted fronts and refuses partial fronts, builds `NEW_FOLDER/solids`, packs, checks the skin and runs
 `check_pack.mjs` on `NEW_FOLDER/game`. Play the resulting `game/dist`. A failed check exits with an error.
@@ -343,12 +360,33 @@ The full command passes `--pavement`. This asks the engine for the street height
 the lowest course, including cuts, continues down to it as guessed cells. No measured cells move. The baker clips
 buried parts on a slope. Before this step, 22 of the 24 shops sat on 50 to 120 cm of exposed footing at the median.
 
-On Valencia, the second set of held-out predictions gave 24 standing fronts from 48 sheets. The cache took
+Before the shop check, the second set of held-out predictions on Valencia gave 24 standing fronts from 48 sheets. The cache took
 778 s to fill across 576 views. With it the whole command took 370 s including both checks and about 160 s
 waiting for the GPU. It kept the kind and depth of all 623,103 visible cells in the fitted shapes and marked
 39,449 cells as guessed. The landmark pack grew from 25.27 to 43.94 MB. No cells were loose. The skin check
 found no changes, additions or losses across 6,431,487 exposed solids. The game matched 15,421,934 solid
 and 76,280,553 air cells to the installed pack.
+
+With the shop check, all 24 stand and 6,500,734 exposed solids match. Of the 57 approaches chosen on
+the new sheets, 7 were clear in the old packed cells. All 57 are clear in the new ones, counting from
+the survey foot to the fitted depth. This tests the space in the recess. Street grade can still differ.
+Run
+`python learn/check_shop.py BEFORE AFTER LABELS/sheets ...` with the same predictions before and after and
+the matching label folders, latest last. It folds the labelled and predicted surfaces with their backing.
+In the bottom 3.5 m of 13 labelled Valencia walls, extra solid cells beyond the wall line fell from 4,697
+to 3,188. In labelled glass, extra opaque cells down to the lining fell from 22,526 to 21,908. Those
+counts overlap. Folding the raw net already gave 22,845 in glass, including returns behind mistaken
+surfaces. Fitting shapes gave 22,250, then blind infill gave 22,526. Of previously correct sheet cells the
+change lost 3/1,044 signs, 30/12,463 recesses (at least 30 cm deep), no doors, frames or openings. It
+also replaced 1,406 labelled metalwork cells with guessed wall behind a screen. These walls informed the
+check. The glass count still includes misplaced frames and lining at the wrong depth.
+
+On 22 more ground floors, a single saved reader ran on CPU with at most the bottom 4.8 m of each
+sheet. These are six new round-five walls and 16 round-six walls. The comparison leaves out the reader's
+training walls, a neighbour of a kept front and a sheet with a slipped view. Across all 35, extra solids
+fell from 12,713 to 7,308 ahead of the wall and from 36,732 to 35,605 in glass. Gross losses were
+31/6,215 door cells, 57/3,032 sign cells, 30/26,189 recessed cells and no frames or openings. In round
+six alone, 54/1,980 sign cells were lost, all in one display with weak agreement at the fitted depth.
 
 For a folder of already painted answers, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
 Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
