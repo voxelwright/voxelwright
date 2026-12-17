@@ -325,6 +325,20 @@ pub extern "C" fn bodies_flush() -> usize {
     })
 }
 
+/// What the last `bodies_advance` did, stage by stage (#1924): the `u32`s of `StepStats`, in its order. Null before
+/// there is a solver.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_step_stats() -> *const u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |b| (&raw const b.stats).cast::<u32>()))
+}
+
+/// Sectors the solver's world has built and kept since it opened, wrapping: for whatever asked, in a step or between
+/// them (an edit, a look for what sleeps unsupported).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sector_fills() -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.fills as u32))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_words() -> *const u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).out.as_ptr())

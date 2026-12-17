@@ -413,6 +413,7 @@ let checks = [
   ['scan-filter', 'node', ['test/scan-filter.mjs'], false],
   ['stuck-clock', 'node', ['test/stuck-clock.mjs'], false],
   ['sleep-watch', 'node', ['test/sleep-watch.mjs'], false],
+  ['step-stats', 'node', ['test/step-stats.mjs'], false],
   ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['feedback-capture', 'node', ['test/feedback-capture.mjs'], true],
   ['studio', 'node', ['../games/voxels-world/test/studio.mjs'], true],

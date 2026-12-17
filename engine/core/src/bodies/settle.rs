@@ -25,6 +25,13 @@ pub(super) struct Pour {
 }
 
 impl Pour {
+    /// The cells of it still to be laid.
+    pub(super) fn left(&self) -> usize {
+        self.cells.len() - self.next
+    }
+}
+
+impl Pour {
     pub(super) fn bytes(&self) -> usize {
         self.cells.capacity() * size_of::<([i32; 3], Kind)>() + self.fire.capacity() * size_of::<[i32; 3]>()
     }
@@ -130,6 +137,7 @@ impl Bodies {
     /// cars and loose bodies are never encased, and climbs up to `HEAP_CLIMB` cells or searches outward horizontally
     /// when a newer build covers queued cells.
     pub(super) fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
+        self.stats.rubble_cells = self.stats.rubble_cells.saturating_add(super::stats::count(loose.len()));
         if loose.is_empty() {
             // Nothing laid: none of the fire waiting to be laid with it is lit (#332; `rest` lays what is left of it).
             self.carry_settled_fire(&[]);

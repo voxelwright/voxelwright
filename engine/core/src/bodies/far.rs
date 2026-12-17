@@ -217,6 +217,7 @@ impl Bodies {
                 next_sector += 1;
                 if scanned {
                     made += 1;
+                    self.stats.far_sectors += 1;
                     if made >= most && next_sector < total_sec {
                         self.far[k].blocks = Some(blocks);
                         self.far[k].next_sector = next_sector;
@@ -252,6 +253,7 @@ impl Bodies {
                     repair_next += 1;
                     if scanned {
                         made += 1;
+                        self.stats.far_sectors += 1;
                     }
                 }
                 repair_sectors.clear();
@@ -802,6 +804,7 @@ impl Bodies {
             self.tall_far[k].next_sy = 0;
             if did_work {
                 work_cols += 1;
+                self.stats.tall_columns += 1;
                 if work_cols >= max_cols_per_frame {
                     return 0;
                 }

@@ -4,6 +4,7 @@
 // words (told.ts reads them). Everything is done in the order asked.
 import { dropped, ground, holds, levels, owning, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
+import { readStepWork, spin, type StepLaps, type StepStages } from './step-stats.ts'
 import type { DisplayOutcome } from './edits.ts'
 import { DISPLAY_CUT, type DisplayCore, installMarks, retireCoreEdits, supportsDisplayCuts, wasmView, writeCoreEdits } from './wasm.ts'
 
@@ -39,6 +40,8 @@ export interface MoverTiming {
   bayJumpCells?: number
   /** In the brick-level structural check. Support work the solver does inside a step is not told apart from it. */
   supportMs: number
+  /** What a step this slow spent its time on (`SLOW_STEP_MS` and over): step-stats.ts. */
+  stages?: StepStages
   /** The slowest ask since the last answer that was slow and answered nothing itself (edits and orders alone). `keys`:
    *  what it asked for (worker-messages.ts `Ask`), without what only says how. */
   silent?: Omit<MoverTiming, 'queueWaitMs' | 'silent'> & { keys: string[] }
@@ -47,6 +50,8 @@ export interface MoverTiming {
 const ASK_HOW = new Set(['age', 'after', 'editGroup', 'walkInShell', 'retireGroupCount', 'radius', 'displayThrough', 'displayCursor'])
 /** An ask this slow (ms) that posts no answer is told with the next. */
 const SILENT_SLOW_MS = 30
+/** A step this slow (ms) is told with its stages. */
+const SLOW_STEP_MS = 30
 let silent: MoverTiming['silent']
 
 /** told.ts's tag for the cells a vehicle cut through: five words each, the body first. */
@@ -112,6 +117,7 @@ type Core = DisplayCore & CoreSubset<
   | 'joints_add_fixed' | 'ragdoll_spawn' | 'ragdoll_hit',
   | 'bodies_draw_moves' | 'bodies_pose_horizon'
   | 'bodies_last_dt' | 'bodies_last_pose_dt' | 'bodies_last_steps' | 'bodies_flush'
+  | 'bodies_step_stats' | 'bodies_sector_fills'
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
   | 'world_budget' | 'living_traits' | 'living_mass' | 'living_drive_aux'
@@ -545,8 +551,9 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
   const isStep = !released && !ask.ball && !ask.ignite && (ask.tick !== undefined || ask.hang !== undefined)
   let kind = 'unknown', readyMs = 0, waitHereMs = 0, supportMs = 0, bayJumpCells: number | undefined
   const spent = () => ({ kind, ms: performance.now() - t0, readyMs, waitHereMs, supportMs, ...(bayJumpCells === undefined ? {} : { bayJumpCells }) })
+  let stages: StepStages | undefined
   const timing = (): MoverTiming => {
-    const told: MoverTiming = { ...spent(), queueWaitMs: t0 - received, ...(silent ? { silent } : {}) }
+    const told: MoverTiming = { ...spent(), queueWaitMs: t0 - received, ...(stages ? { stages } : {}), ...(silent ? { silent } : {}) }
     silent = undefined
     return told
   }
@@ -563,6 +570,16 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     bayJumpCells = jumpOf.get(here)
     await here
     waitHereMs = performance.now() - waitFrom
+    // Where a step's time goes (#1924): a lap a stretch of the handler, kept only if the step proves slow.
+    const laps: StepLaps = { ordersMs: 0, stepWasmMs: 0, wordsMs: 0, displayMs: 0, poseCopyMs: 0, countMs: 0, lookMs: 0, sbvMs: 0 }
+    const memoryFrom = core.memory.buffer.byteLength, fillsFrom = core.bodies_sector_fills?.() ?? 0
+    let lappedAt = performance.now(), lappedSupport = supportMs
+    const lap = (name: keyof StepLaps) => {
+      const now = performance.now()
+      laps[name] += now - lappedAt - (supportMs - lappedSupport)
+      lappedAt = now
+      lappedSupport = supportMs
+    }
     if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); core.world_forget(); applyPagedConfig(core); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
@@ -709,6 +726,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const advanceOrFlush = (dt: number | undefined) => (dt !== undefined && dt > 0 ? core.bodies_advance(dt) : (core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0)))
     if (ask.displayHit !== undefined && !coreBudget?.shopWindows) throw new Error('Display recovery requires a stocked solo mover')
     let n: number
+    lap('ordersMs')
     switch (action.kind) {
       case 'release':
         if (ask.displayHit === undefined) n = core.bodies_release(...action.value, 0)
@@ -730,6 +748,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       case 'orders': n = advanceOrFlush(undefined); break
       default: action satisfies never; throw new Error('Unknown mover command')
     }
+    lap('stepWasmMs')
     // Copy primary blast/action output BEFORE running any secondary brick-level structural check so
     // `bodies_structural_brick_check` never overwrites blast words, then flush and append any detached
     // structural words cleanly without leaving `out_pending` stale for the next tick (#1778).
@@ -754,6 +773,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       }
     }
     if (ask.ackPredict !== undefined) core.paged_predict_ack?.(ask.ackPredict)
+    lap('wordsMs')
     // On phones an overlapping job can defer even a small release to a
     // later step. Only acknowledge the prefix whose cuts have all been sent.
     const displayThrough = ask.displayHit ?? ask.displayThrough
@@ -761,6 +781,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     // Immediate chips and secondary collapses can both decide stock cuts,
     // even when there is no pending player hit to acknowledge.
     if (displayThrough !== undefined) sendDisplayReceipt(words, displayThrough, outcome, ask.age)
+    lap('displayMs')
     const steppedSeconds = isStep ? core.bodies_last_dt?.() : undefined
     const drawAt = isStep && core.bodies_draw_moves?.()
     const drawMoves = drawAt ? wasmView(Uint32Array, core.memory, drawAt, 2 + wasmView(Uint32Array, core.memory, drawAt, 2)[1]).slice() : undefined
@@ -768,7 +789,22 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const simDt = isStep ? core.bodies_last_pose_dt?.() : undefined
     const steps = isStep ? core.bodies_last_steps?.() : undefined
     const ploughed = ploughedBy(words)
-    reply({ words, ...(ploughed ? { ploughed } : {}), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...collectPagedSbv(core) })
+    lap('poseCopyMs')
+    const ms = performance.now() - t0, bodies = core.bodies_count(), tried = core.bodies_tried()
+    const burning = core.bodies_burning(), flowing = core.bodies_flowing() !== 0, wasmBytes = core.memory.buffer.byteLength, hanging = core.bodies_hanging?.() ?? 0
+    lap('countMs')
+    const looked = unsupported(core)
+    const cleftCells = ask.cleave ? core.bodies_cleft_cells?.() ?? 0 : 0
+    lap('lookMs')
+    const paged = collectPagedSbv(core)
+    lap('sbvMs')
+    if (performance.now() - t0 >= SLOW_STEP_MS) {
+      // Only an ask that moved time on has counts of its own: the core keeps the last step's.
+      const moved = action.kind === 'tick' && action.value !== undefined && action.value > 0
+      const work = moved && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
+      stages = { ...laps, ...(work ? { work } : {}), sectorFills: ((core.bodies_sector_fills?.() ?? 0) - fillsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
+    }
+    reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...paged })
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined

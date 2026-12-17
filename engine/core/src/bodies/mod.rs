@@ -31,6 +31,8 @@ pub use living::{
 };
 mod pilot;
 mod sleep;
+mod stats;
+pub use stats::StepStats;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]
@@ -1754,6 +1756,8 @@ pub struct Bodies {
     pub tried: u32,
     pub paired: u32,
     pub crushes: u32,
+    /// What the last `advance` did, stage by stage (#1924).
+    pub stats: StepStats,
     /// How old each body was when it came to rest, in tenths of a second: for measuring.
     pub rested: Vec<u32>,
     /// Cells that came loose at rest and could not be bodies again (`sitting`), waiting to be laid as rubble
@@ -2148,6 +2152,7 @@ impl Bodies {
             steps: 0,
             tried: 0,
             paired: 0,
+            stats: StepStats::default(),
             crushes: 0,
             rested: Vec::new(),
             spilt: Vec::new(),
@@ -2959,6 +2964,8 @@ impl Bodies {
         brick_dims: [usize; 3],
         ground_bottom: bool,
     ) -> (usize, Vec<u32>) {
+        self.stats.sync_releases += 1;
+        self.stats.sync_cells = self.stats.sync_cells.saturating_add(stats::count(brick_dims.iter().product::<usize>() * 64));
         let res = self.evaluate_brick_structure(low_cell, brick_dims, ground_bottom);
         if res.detached.is_empty() {
             return (0, Vec::new());

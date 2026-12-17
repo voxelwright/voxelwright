@@ -73,6 +73,7 @@ impl Bodies {
 
     /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
     pub fn advance(&mut self, dt: f32) {
+        self.stats = StepStats::default();
         if !dt.is_finite() || dt < 0.0 {
             self.last_dt = 0.0;
             self.last_pose_dt = 0.0;
@@ -82,6 +83,7 @@ impl Bodies {
             self.flush();
             return;
         }
+        let (born_from, fills_from, edits_from) = (self.next, self.ground.fills, self.ground.edits.len());
         // Apply any queued O(1) `RegionHandle` detaches and flush deferred SBV wakes/rests (#1777).
         self.flush_pending_sbv_work();
         if self.regions.pending_count() > 0 {
@@ -116,6 +118,7 @@ impl Bodies {
             self.record_predict_safe_poses();
         }
         if !self.display_locals.is_empty() { self.resume_display_locals(); }
+        self.stats.support_jobs = stats::count(self.support_jobs.len());
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
         // and hand detached pieces to `take()` with the original blast shove and body cap.
@@ -191,6 +194,8 @@ impl Bodies {
                             p.gather_slices += 1;
                         });
                     }
+                    self.stats.gather_slices += 1;
+                    self.stats.cold_sectors += stats::count(cold_n);
                     if did_cold && bay_on {
                         cold_bay_used += cold_n.max(1);
                         if cold_bay_used >= cold_bay_cap {
@@ -212,6 +217,9 @@ impl Bodies {
                 let phase_before = self.support_jobs[0].phase_name();
                 #[cfg(test)]
                 let ts = std::time::Instant::now();
+                let [nx, ny, nz] = self.support_jobs[0].size();
+                self.stats.solve_cells = self.stats.solve_cells.max(stats::count(nx * ny * nz));
+                self.stats.solve_slices += 1;
                 let done = self.support_jobs[0].step(support_ops);
                 bay_solve_used += 1;
                 #[cfg(test)]
@@ -230,6 +238,7 @@ impl Bodies {
                 }
                 if done {
                     let job = self.support_jobs.remove(0);
+                    self.stats.support_done += 1;
                     self.take_finished_support_job(job);
                 }
             }
@@ -271,6 +280,7 @@ impl Bodies {
             // The first fuse that has run out goes off (at most one per tick).
             if let Some(due) = self.fuses.iter().position(|f| f.2 <= 0.0) {
                 let (at, radius, _) = self.fuses.remove(due);
+                self.stats.fuses_fired += 1;
                 self.went_off(at, radius);
             }
             self.let_out();
@@ -403,6 +413,29 @@ impl Bodies {
             self.queue_owed = 0.0;
             self.rest_budget = 0;
         }
+        self.tally_step(slices, born_from, fills_from, edits_from);
+    }
+
+    /// The counts of `stats` that are read off the world as `advance` leaves it, rather than counted on the way.
+    fn tally_step(&mut self, slices: u32, born_from: u32, fills_from: u64, edits_from: usize) {
+        let s = &mut self.stats;
+        s.substeps = self.steps;
+        s.slices = slices;
+        s.bodies = stats::count(self.list.len());
+        s.awake = stats::count(self.list.iter().filter(|b| !b.asleep).count());
+        s.ragdolls = stats::count(self.ragdolls.len());
+        s.projectiles = stats::count(self.ballistics.projectiles.len());
+        s.born = self.next.wrapping_sub(born_from);
+        s.voxel_queries = self.tried;
+        s.pair_points = self.paired;
+        s.sector_fills = u32::try_from(self.ground.fills - fills_from).unwrap_or(u32::MAX);
+        s.edits = stats::count(self.ground.edits.len().saturating_sub(edits_from));
+        s.support_left = stats::count(self.support_jobs.len());
+        s.far_left = stats::count(self.far.len() + self.tall_far.len());
+        s.rubble_left = stats::count(self.spilt.len() + self.spilt_sbv.len() + self.pours.iter().map(Pour::left).sum::<usize>());
+        s.fire_cells = stats::count(self.fire.burning());
+        s.body_flames = stats::count(self.fire.dynamic_flames.len());
+        s.water_cells = stats::count(self.water.wet());
     }
 
 
@@ -431,6 +464,7 @@ impl Bodies {
         let mut sc = std::mem::take(&mut self.step_scratch);
         let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
         self.gather_step_contacts(h, elec_active, &mut sc, &mut joint_bodies, &mut timer);
+        self.stats.contacts = self.stats.contacts.saturating_add(stats::count(self.touches.len()));
         self.solve_step_islands(h, &mut sc, &mut joint_bodies);
         self.finish_step_post_solve(h, elec_active, sc, &mut joint_bodies, rest_budget, &mut timer);
         self.joint_bodies_buf = joint_bodies;
@@ -565,6 +599,7 @@ impl Bodies {
     /// put down square, cell for cell, provided snapping does not push it into solid ground or cost a stiff body its
     /// support; one lying askew is cut along the world's cells, which changes how many it is.
     pub(super) fn rest(&mut self, mut body: Body) {
+        self.stats.rested += 1;
         let is_sbv = body.is_sbv_tracked();
         // What passes leaves nothing where it stops but a little dust.
         if body.passing {

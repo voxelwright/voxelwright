@@ -699,7 +699,8 @@ export const paceProbe = {
 // Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (no longer drawn: -2 when where it
 // last was is in the picture that lacks it, -1 when that is off the screen or at its edge), 1 a living thing's look (-1: gone).
 // `ploughed` counts the cells the ridden car cut through since the last row, a contact no strike tells. `slowAnswers` holds
-// the mover's slow answers and where their time went (`MotionSlowAnswer`); a shared world's mover is not in the page.
+// the mover's slow answers and where their time went (`MotionSlowAnswer`, with `stages` on a slow step: step-stats.ts);
+// a shared world's mover is not in the page.
 
 export const MOTION_SCHEMA = 'voxelwright.motion/1'
 export const MOTION_COLUMNS = [

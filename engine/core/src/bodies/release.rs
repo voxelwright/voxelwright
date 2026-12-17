@@ -558,6 +558,8 @@ impl Bodies {
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        self.stats.sync_releases += 1;
+        self.stats.sync_cells = self.stats.sync_cells.saturating_add(super::stats::count(size[0] * size[1] * size[2]));
         self.wake_in_cells(low, hi, 2);
         #[cfg(test)]
         let t0 = std::time::Instant::now();

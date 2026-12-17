@@ -209,6 +209,12 @@ function drivingCheck(rows, marks, contacts) {
   return check('drive-smooth', title, verdictOf(backward > 0 || standing > 0 || !(quantile(exact, 0.01) >= BOUNDS.ratioLo) || !(quantile(exact, 0.99) <= BOUNDS.ratioHi)), detail)
 }
 
+/** A slow step's stages (page/step-stats.ts) for the report: its laps, and the core's counts that are not 0. */
+function toldStages({ work, ...laps }) {
+  const told = Object.fromEntries(Object.entries(laps).map(([k, v]) => [k, round(v, 1)]))
+  return work ? { ...told, work: Object.fromEntries(Object.entries(work).filter(([, v]) => v !== 0)) } : told
+}
+
 /** Where a slow mover answer's time went: the largest share of it, by name. `elsewhere` is the rest of a step's wait:
  *  the worker busy before it took the ask in, or this page late to hear it. */
 function slowest(slow, phases) {
@@ -228,7 +234,7 @@ function slowest(slow, phases) {
     const cost = Math.max(a.waitedMs ?? 0, a.ms + a.queueWaitMs, quiet?.ms ?? 0)
     const ms = (v) => (v === undefined ? undefined : round(v, 1))
     const spent = (t) => ({ kind: t.kind, ms: ms(t.ms), readyMs: ms(t.readyMs), waitHereMs: ms(t.waitHereMs), bayJumpCells: t.bayJumpCells, supportMs: ms(t.supportMs) })
-    return { cost, told: { at: round(a.at, 1), phase: phases.find((p) => a.at >= p.from && a.at < p.to)?.name ?? null, most, waitedMs: ms(a.waitedMs), queueWaitMs: ms(a.queueWaitMs), ...spent(a), silent: quiet && { ...spent(quiet), keys: quiet.keys } } }
+    return { cost, told: { at: round(a.at, 1), phase: phases.find((p) => a.at >= p.from && a.at < p.to)?.name ?? null, most, waitedMs: ms(a.waitedMs), queueWaitMs: ms(a.queueWaitMs), ...spent(a), stages: a.stages && toldStages(a.stages), silent: quiet && { ...spent(quiet), keys: quiet.keys } } }
   }).sort((x, y) => y.cost - x.cost).slice(0, 8).map((s) => s.told)
 }
 
