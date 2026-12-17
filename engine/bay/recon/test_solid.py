@@ -32,14 +32,20 @@ class Solid(unittest.TestCase):
         seen, paint, _ = build.build(spec)
         for at, k in zip(map(tuple, seen.tolist()), paint.tolist()):
             if k:
-                self.assertEqual(made[at] >> 8, k >> 8)
-                if k & 15 == 11:
-                    self.assertEqual(made[at], k)
-        self.assertEqual(made[32, 16, -3] & 15, 12)  # behind the mullion
-        self.assertEqual(made[20, 29, -3] & 15, 12)  # lintel
-        self.assertEqual(made[75, 24, -3] & 15, 12)
+                # Material as well as tint matters. Only the reader's
+                # foliage code for hardware needs translating.
+                self.assertEqual(made[at], k if k & 15 != 13 else (k & ~15) | 12)
+        # The unframed cells remain the reference. Supports are requests
+        # for the baker to check for visibility before accepting.
+        self.assertEqual(made[32, 16, -3], 0)
+        for x, y, z, k in data['supports']:
+            self.assertFalse(made.get((x,y,z),0))
+            made[x,y,z] = k
+        self.assertEqual(made[32, 16, -3] & 15, 9)  # behind the mullion
+        self.assertEqual(made[20, 29, -3] & 15, 9)  # lintel
+        self.assertEqual(made[75, 24, -3] & 15, 9)
         self.assertEqual(made[75, 12, -6] & 15, 12)  # metal handle
-        self.assertEqual(made[67, 15, -2] & 15, 12)  # behind the flared mouth
+        self.assertEqual(made[67, 15, -2] & 15, 9)  # behind the flared mouth
         self.assertEqual(made[67, 15, -3], 0)       # the jamb stays one sheet deep
         self.assertIn([75, -1, 2, 24], data['doorways'])
         self.assertIn([75, -10, 2, 24], data['doorways'])
@@ -51,8 +57,12 @@ class Solid(unittest.TestCase):
         for (x, y, z), k in made.items():
             if 70 <= x < 80 and 2 <= y < 24 and z != -7 and not (z == -6 and y in (12, 13)):
                 self.assertEqual(k, 0, (x, y, z))
-        self.assertTrue(any(a <= 30 < b and z == -24 and k & 15 == 12
-                            for a, b, _, _, z, k in data['guessed']))
+        self.assertFalse(any(k & 15 == 12 for *_, k in data['guessed']))
+        # Plain walls cover slab edges, including the roof.
+        wall = 9 | 24 << 8
+        for y in [0, 40, 70, 100, 130, 159]:
+            self.assertEqual([k for a, b, c, d, z, k in data['guessed']
+                              if a <= 0 < b and c <= y < d and z == -50][-1], wall)
 
     def test_a_cut_through_a_window_also_clears_its_posts(self):
         cut = dict(mass=0, face=1, a=[1.8, 2.5], y=[4., 5.], kind='cut', deep=.5)
@@ -60,7 +70,8 @@ class Solid(unittest.TestCase):
         coord, kinds, _ = build.build(spec, framed=True)
         made = dict(zip(map(tuple, coord.tolist()), kinds.tolist()))
         self.assertEqual(made[20, 45, -3], 0)
-        self.assertEqual(made[39, 45, -3] & 15, 12)
+        # This opening has no sash to conceal a post.
+        self.assertEqual(made[39, 45, -3], 0)
 
     def test_return_trim_stops_at_the_next_front(self):
         mark = dict(mass=0, face=2, a=[0, 2], y=[5., 5.2], kind='band', out=.5, colour='wall')

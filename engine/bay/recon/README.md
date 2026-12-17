@@ -47,6 +47,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_real.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_leaks.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
 ```
@@ -175,6 +176,32 @@ train.py read OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # r
 The CMP Facade Database is CC BY-SA by its page. It has no scale, which was guessed from its windows, and no sashes. Mixed in, it gave .03 on one seed and wiped out window frames on some walls.
 
 Valencia is for development. Haight, Outer Sunset and North Beach are only ever tested on. Real streets to train on come from elsewhere. Test labels are never made by `parse.py`: it once called a door a window, and a label would carry that on.
+
+### Putting answers in the game
+
+From this directory, run `python block.py DIST NEW_SOLIDS --answers FOLDER ID ...` before the usual pack and game checks.
+Each `ID-MASS.npz` needs only `kind`, `out` and `colour` from `learn/sheets.py`. Mass numbers refer to the original survey.
+A missing mass gets a plain wall. Unknown and background cells inside the outline borrow the nearest wall sample, or
+another solid if there is no wall. The solid records both counts. Tints are nearest in OKLab. Distance along the strip
+includes the returns, and row zero hangs from the top of the same whole-cell height interval as the building.
+Glass and metalwork follow the sheet, with thin returns at changes of depth. Only the ends of the bottom edge of a rail
+get brackets. The backing, returns, brackets and filled samples count as guessed. The normal structural check still applies.
+
+The plain shell behind freestanding railings and round the sides takes the most frequent measured wall tint.
+For predicted depths, add `--bearing` to `--answers` to keep the slab under the first row of panes, return stepped glazing
+up to 50 cm towards a jamb and fit the inner wall behind the deepest shop recess. The report counts guessed lining
+(`returns`), concrete backing (`concrete`) and glazing edges (`glass_edges`) for each mass. The input samples and their
+depths stay fixed. Omit the flag for the raw control.
+
+To check the inverse, run `python learn/answer_cells.py HAND_SOLIDS/*.json` with the survey and hand readings used
+for that build. It compares position and packed kind for the outermost solid at each occupied strip sample, then again
+for every occupied input cell. The second comparison also counts unseen layers that the sheet cannot store.
+
+For a volume, use `--volumes FOLDER` instead. Each `ID.npz` has three arrays in the order `solid.solid(front=(xyz, kinds, sources))`
+takes them. Supply unique world cell indices `xyz` (int32 N × 3, x, y, z), packed `kinds` (int32 N, material plus tint shifted
+left eight bits, or zero to clear a cell) and `sources` (uint8 N, seen 1, repeated 2, guessed 3). Several layers may lie on
+one ray. Unspecified cells keep the survey shell and interior. `learn/answer_cells.py` supplies `packed(kind, colour)` for
+both routes. Neither route reads photographs or the hand reader's marks.
 
 ## Advertising placements
 
@@ -395,7 +422,9 @@ Use a fresh `--fast` SF build from this checkout. Keep all inputs, outputs and p
 ```sh
 python engine/bay/recon/solid.py "$front" "$survey" "$solids/one.json" --roof "$roof" --floors "$second" "$third"
 node engine/core/build.mjs --fast
+node engine/bay/recon/pack.mjs "$solids" "$fast_dist" - --diagnose
 node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder"
+node engine/bay/recon/pack.mjs "$solids" "$fast_dist" "$new_private_folder" --check-skin
 ENGINE_TURN_WAIT=6000 node engine/bay/recon/check_pack.mjs "$solids" "$new_private_folder"
 ```
 
@@ -405,13 +434,19 @@ ENGINE_TURN_WAIT=6000 node engine/bay/recon/check_pack.mjs "$solids" "$new_priva
 VW_RECON=<area> python engine/bay/recon/block.py "$fast_dist" "$solids"
 ```
 
-It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. Where one wall runs from pavement to roof, the shop reading leaves the parsed windows above its highest opening in place. On Valencia between 20th and 21st all 24 fronts pass the support check with the windows, doors and shopfronts read from photographs. The roof is one level, even where the back is lower. A front without a reading stands in plain grey.
+It takes the lot from the release building that a front's outline covers (at least 80% both ways), the roof from the lidar within 9 m of the street wall, and the storeys from the height between. Where one wall runs from pavement to roof, the shop reading leaves the parsed windows above its highest opening in place. The roof is one level, even where the back is lower. A front without a reading stands in plain grey.
 
-Whole buildings get beams behind the top rails and posts behind window jambs and mullions. A flared entry can take a post one sheet back on either side, leaving the full width of the door clear. The solid's `doorways` list gives columns `[x, z, bottom, top]` through the entrance, top exclusive. Both footings and ties must leave the air there clear. The frame behind the shop and the slabs under projecting bays are measured from the street wall. The survey origin can be metres out in the street. These additions count as guessed in `frontSources` or belong to the solid's `guessed` spans. Trim stops at the ends of the mass.
+Sill and lintel courses keep the material and tint of the reading. Only the backs of sashes, blinds and entry jambs get extra wall thickness. The plain side wall covers the edges of the floor and roof slabs. A flared entry can take a post one sheet back on either side, leaving the full width of the door clear. The solid's `doorways` list gives columns `[x, z, bottom, top]` through the entrance, top exclusive. Both footings and ties must leave the air there clear. The frame behind the shop and the slabs under projecting bays are measured from the street wall. The survey origin can be metres out in the street. The solid keeps the reading in `runs`, the rooms and outer shell in `guessed` and optional wall backing in `supports`. Regenerate old solids before packing them. Trim stops at the ends of the mass.
 
 Neighbours' surveyed outlines overlap by slivers. The release has already given each such column to one building, and it stays there. The bake refuses a building that loses a twentieth of its plan that way, or any of its side wall's full depth. Ground may climb up to 6 m behind the pavement, but may not bury a quarter of the building.
 
-Glass carries weight. A projecting bay can put too much of it on a pane. The baker can leave an enclosed gap inside a sill or lintel to send the load around the glass. It can also strengthen supported columns without changing their tint and tie detached trim to a wall across one or two cells. Together these repairs must touch less than 1% of the building. Each `<id>.guessed.json` lists the repaired offsets in the audit grid, including gaps, in the order `x + nx * (z + nz * y)` relative to the landmark origin. The game's support solver still has to hold every cell.
+The baker floods from outside the seated building through air and glass. Even oblique views through several windows keep the original material and tint. A neighbouring building may cover part of a party wall. If that neighbour also changes, the baker verifies the cover in its final 10 cm bricks. No building borrows support from next door.
+
+Shop interiors can have dark concrete posts (interior tint 14), 20 cm square on 60 cm centres, from the ground slab to the first floor behind the deepest part of the opening. Short wooden feet can support recessed trim. Matching plaster or wood can continue one cell round a diagonal corner. The check derives these permitted finishes from the input, including their tint and height. A gap in a foot, stray tie or change to an exposed finish rejects the pack.
+
+`--check-skin` repeats the comparison against 10 cm bricks decoded from the installed bundle. To check an older build, use its original fast build and freshly regenerated solids with matching placements. `--diagnose` reports every building without writing a pack. It lists the load and capacity in cells at each overloaded join.
+
+The native baker follows the game's load paths. It can strengthen a buried joint or leave a gap in the core to transfer a load off a pane or jamb. It can restore a joint if the gap leaves glass beyond its span. All changes together must touch less than 1% of the building. Each `<id>.guessed.json` lists the changed offsets, including gaps, in the order `x + nx * (z + nz * y)` relative to the landmark origin. Any loose cell rejects the bake.
 
 The front wins over guessed side and rear walls, partitions and slabs. The baker trims buried cells and party walls and verifies the fine cells after encoding. The command copies the build into `dist/`, installs five landmark levels, removes the old shop entry and replaces the matching skyline faces. For an axis-aligned landmark with `FLAG_REPLACES_LOT`, the 10 cm ownership grid spans the exact survey bounds. A matching loaded pack hides the generated building while its outline still guides the kerb. The last command checks doorway clearance, retained front colours and panes against the input, then checks every packed cell and the air above grade inside the plan through the game.
 
