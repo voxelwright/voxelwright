@@ -9,6 +9,7 @@ things pasted in front. A small net over them is then trained. Needs a GPU, torc
     train.py vote STORE OUT NAME RUN ...                  # runs already in OUT (base-0 base-1 ...) read each wall together, and its mirror image
     train.py final STORE OUT IDEA[:SEED]                  # trained on every labelled front, for walls nobody has read
     train.py read WEIGHTS.pt STORE FOLDER OUT.npz         # answers for the sheets in FOLDER
+    train.py bars ANSWERS.npz OUT.npz                     # the answers with the window bars the net could not place; no GPU
     train.py table OUT                                    # the scores of every run in OUT, as a table
 
 `made` are synthetic sheets, `real` labelled ones, `blank` walls without an answer (real.py blank). IDEAS lists what can be
@@ -147,6 +148,24 @@ def blend(answers):
     if 'line' in answers[0]:
         got['line'] = np.mean([a['line'].astype(np.float32) for a in answers], 0).astype(np.float16)
     return got
+
+
+def bars(answer, least=.45, run=7):
+    """The same answer with the bars the net is sure of but cannot place. A crossbar that may lie in any of three rows has a third of
+    the chance in each, and glass wins all three. Here the chance of `frame` is meant over `run` cells along a line and added up over
+    the cell and its two neighbours across it: where that passes `least`, a line one cell wide is drawn on the crest, through glass
+    and where no frame is next to it. Both numbers were read on made-up walls, and hardly matter from .3 to .6 and from 5 to 11."""
+    kind, glass, frame = answer['kind'].copy(), KINDS.index('glass'), KINDS.index('frame')
+    through, have = answer['kind'] == glass, answer['kind'] == frame
+    for axis in (0, 1):             # lines that run along, then lines that run up
+        beside = lambda q: (np.roll(q, 1, axis), np.roll(q, -1, axis))
+        p = np.apply_along_axis(lambda q: np.convolve(np.pad(q, run // 2, 'edge'), np.full(run, 1 / run), 'valid'), 1 - axis, answer['chance'][..., frame].astype(np.float32))
+        before, after = beside(p)
+        a, b = beside(have)
+        c, d = beside(answer['kind'])
+        crest = (p >= before) & (p > after) & (p + before + after > least)
+        kind[crest & through & ~(have | a | b) & ((c == glass) | (d == glass))] = frame
+    return {**answer, 'kind': kind}
 
 
 def small(s):
@@ -785,10 +804,11 @@ if torch:
                         found[q][n] = answer(m, walls[n])
                         scores[q][n] = marks(found[q][n], walls[n])
                 torch.save({'ideas': ideas, 'test': test, 'net': {k: q.half() for k, q in net.state_dict().items()}, 'mean': {k: q.half() for k, q in mean.state_dict().items()}} | ({'eye': eye.kept()} if eye else {}), out / f'{title}-{f[0]}.pt')
+                for q, end in enumerate(('', '-mean')):         # after every fold, so a run cut short still says what it found
+                    np.savez_compressed(out / f'{title}{end}.npz', **{f'{n}/{k}': a for n, m in found[q].items() for k, a in m.items()})
+                    (out / f'{title}{end}.json').write_text(json.dumps(scores[q]))
                 print(job, *f, f'{took:.0f} s, {torch.cuda.max_memory_allocated() / 1e9:.1f} GB, loss', [round(float(np.mean(curve[i:i + max(len(curve) // 6, 1)])), 2) for i in range(0, len(curve), max(len(curve) // 6, 1))], flush=True)
             for q, end in enumerate(('', '-mean')):
-                np.savez_compressed(out / f'{title}{end}.npz', **{f'{n}/{k}': a for n, m in found[q].items() for k, a in m.items()})
-                (out / f'{title}{end}.json').write_text(json.dumps(scores[q]))
                 print(f'ROW {title}{end} {time.time() - t:.0f} s', summary(scores[q]), flush=True)
 
     def final(store, out, job):
@@ -847,12 +867,21 @@ def main():
     q.add_argument('store', type=pathlib.Path)
     q.add_argument('folder')
     q.add_argument('out')
+    q = sub.add_parser('bars')
+    q.add_argument('answers', type=pathlib.Path)
+    q.add_argument('out', type=pathlib.Path)
     q = sub.add_parser('table')
     q.add_argument('out')
     q.add_argument('--fronts', nargs='+', help='only these real fronts')
     a = ap.parse_args()
     if a.what == 'table':
         table(a.out, a.fronts)
+    elif a.what == 'bars':
+        with np.load(a.answers) as f:
+            found = dict(f)
+        for n in {k.rsplit('/', 1)[0] for k in found if k.endswith('/chance')}:
+            found[f'{n}/kind'] = bars({k: found[f'{n}/{k}'] for k in ('kind', 'chance')})['kind']
+        np.savez_compressed(a.out, **found)
     elif not torch:
         sys.exit('this needs torch: run it on a machine with a GPU')
     elif a.what == 'features':
