@@ -29,6 +29,7 @@ Photographs, lidar and results live under `~/.village/engine/bay/recon-1867/<are
 | `check_parsed.py` | Refuses a parsed front that cannot be true: no door, a door in the air or read twice, glass down to the pavement, a window laid over an entry, an edge moved away from where the photographs put it. Warns when there are more addresses than doors. Add a rule here for each fault someone finds by eye. |
 | `placements.py` | Finds where advertising hangs, measures each face from solved photographs and keeps its ID between rebuilds. Its docstring lists the steps. |
 | `learn/signs.py` | Hangs the shops' own names: the printed face of every sign, measured on its wall ([Shop names](#shop-names)). |
+| `learn/blades.py` | Signs that stand square to the wall: proposes them from the sheets, and builds those the private review names as boards of cells with a face a side. |
 | `learn/check_names.py` | Refuses a packed street where a sign has neither a face nor a reason, or a face that is off its board or unlike its photograph. |
 | `cells.py` | Packs whole-number cells into the engine's `rows` edit, and reports any cell a table lost. |
 
@@ -55,6 +56,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_metal.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_signs.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_blades.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
 ```
@@ -788,7 +790,7 @@ Metres and axes are those of `world.py`, heights in NAVD88. The page takes the c
 
 Lettering is too fine for 10 cm cells, but the wall sheets hold it at 1.25 cm a pixel in up to twelve views. `learn/signs.py` takes every area
 of 12 or more touching `sign` cells, makes the cells one flat board in the sign's own colour, and hangs the face the views agree on 1.2 cm in
-front of it. `learn/street.py` does this in one call after painting, so a street built with the command above has its names and needs no switch.
+front of it. `learn/street.py` does this after painting, so a street built with the command above has its names and needs no switch.
 
 A name is architecture (`release/v1-vision.md`, "Advertising placements"), so nothing may replace it. The list is a `names.json` in the folder `names` of the
 new street, with one picture a name beside it. It is never in the list of placements:
@@ -819,20 +821,41 @@ $P learn/check_names.py NEW_FOLDER NEW_FOLDER/game SHEETS MASKS    # in the pack
   view is a smear, only one view shows it, next to nothing is printed on it, it stands on the party wall (the neighbour's sign seen past the corner), or
   what the views agree on stands more than 25 cm off the wall.
 - **No letters are read or made up.** A face is only what its views show, with the light evened. A pole, a wire or a person is in another place in every view and drops out.
+- **On a window.** Light letters straight on glass are cut out (`letters`) and need no board: the pane stays and they hang before it. Any other
+  face where 60% of the cells round it are glass gets its board in the pane's colour, so no second colour frames the print, and a dark pane's print
+  is cut out (`only_print`) where none of it would be left behind. Otherwise the face stays the rectangle its edges gave.
+- **A face ends where its board does.** After the cells are built, `signs.seat` tries each face against them every 2.5 cm. The line along its worst
+  side goes, until no edge and hardly anything inside is off its board or has cells before it: the pavement takes a board's foot, a neighbour or a
+  sloping roof an end column. A face that would keep less than 70% is refused.
 - **The check** asks that every sign area has a face or a reason, that all four corners have their board within 12 cm and nothing in front, that the
   board is one depth and one colour, and that the picture agrees with its sharpest view. Any street built before there were names fails it.
-  12 cm is what the grid allows: a wall that stands askew steps by a whole cell, and the flat face clears every step by 1.2 cm.
+  `learn/street.py` runs it after the paint check. 12 cm is what the grid allows: a wall that stands askew steps by a whole cell, and the flat face
+  clears every step by 1.2 cm.
 - **Pictures are private.** They are photographs (Mapillary, CC BY-SA). They stay in `~/.village`, `~/.cache` and private builds, and `evidence` keeps the credit.
   Reserved photographs cannot get in: `street.read` refuses a sheet that holds one, and the list is looked through again before it is written.
 
-On Valencia 20th to 21st (December 17, 2026) 35 faces hang, two of them letters on glass, and 58 signs are refused, 24 of those on a party wall. The check
-**still fails on five** of the 35: two reach under the pavement, and three have an end column where the finished front has no board or a neighbouring part in front.
-`learn/street.py` does not run this check yet. One of the 30 that pass shows things in a window, not a sign: the views agree on it, so nothing here can tell.
+On Valencia 20th to 21st (December 17, 2026) 30 faces hang: 23 on the walls, three of them letters on glass, and seven on five signs square to the
+wall. Six are cut back to their boards, two are refused for it (one is a house number whose board an entrance leaf takes), and the check passes.
+A flat face on a window still shows a ring of its board round it.
 
-Not done: a sign that hangs square to the wall has no plane of its own here. The wall sheet smears it, and it is refused. Nor has an awning's edge. A face
-ends where the wall turns, so a board that goes round a corner loses its end.
+**Signs square to the wall** (`learn/blades.py`) are what one reads walking along the pavement, and most lie in no sign area of the net. A wall sheet
+smears them. A point d out of the wall lies d × ray_along / ray_out further along the sheet, so the views of one side of the street are laid on the
+plane square to the wall at each column, where they agree on what stands there. A proposal needs views of different slope to agree on upright edges
+(.5) by .25 more than on any plane a wall behind could have, 80 cm of height, 40 cm of depth and 2 m of room under it. On Valencia that gives nine,
+four of them signs; the others are windows and a banner. So **the program only proposes**, as for advertising: the area's private review,
+`$VW_RECON/signs.json`, names the signs (`blades`: wall, column, rows, cells out, and `faces` where one side has its own), and may name one the
+program missed. `signs.py` builds each as a plank of cells from the wall out, with the face of each side from that side's views alone, so no text is
+mirrored. A side the views do not agree on stays the board's plain colour.
 
-## Reading a front
+```sh
+$P learn/blades.py SHEETS MASKS NEW_FOLDER                 # the proposals, NEW_FOLDER/proposals.png, about 50 s
+```
+
+**What nobody can read is held by name.** No measure tried told a smear from a name: the views of two smears agree at .68 and .95 and their
+crispness is .57 and .56, above that of good names (.31 to .5). The same review file holds them (`hold`: wall, cells, why), with a view into a window,
+a notice with contact details, two too small to read and three names whose print runs past what one flat face can show.
+
+Not done: an awning's edge has no plane of its own here. A face ends where the wall turns, so a board that goes round a corner loses its end.
 
 ```sh
 python engine/bay/recon/unroll.py ID FRONTAGE.json   # unrolled/ID: the views, about 30 s

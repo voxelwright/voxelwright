@@ -150,6 +150,22 @@ def test_the_face_stands_on_its_board():
     assert hidden.all()
 
 
+def test_a_face_ends_where_its_board_ends():
+    """The pavement takes the foot, a neighbour stands before the first column, and more than that is no sign."""
+    bad = np.zeros((20, 40), bool)
+    assert signs.clean(bad) == (0, 0, 20, 40)
+    bad[17:] = True
+    bad[:, 0] = True
+    bad[8, 20] = True                                           # an awning's corner inside may stay
+    assert signs.clean(bad) == (0, 1, 17, 40)
+    assert signs.clean(np.ones((20, 40), bool)) is None
+    face = signs.face_at(Wall, (28., 29., 2., 6.), 0, .262)
+    cut = signs.cut_to(face, (.25, 0., 1., .5))
+    c, was = placements.corners(cut), placements.corners(face)
+    assert np.allclose(cut['size'], [3., .5]) and np.isclose(c[:, 1].max(), 29) and np.isclose(c[:, 1].min(), 28.5)
+    assert np.isclose(np.linalg.norm(c[1] - was[1]), 0) and np.isclose(np.linalg.norm(c[0] - was[0]), 1.)
+
+
 def test_every_area_is_spoken_for():
     rows = [(2, 3, 6, 20, 68, 0), (12, 5, 16, 9, 16, 0)]
     assert check_names.uncovered(rows, [], []) == rows
@@ -191,6 +207,12 @@ def test_reserved_photographs_stop_the_list():
             c = placements.corners(names[0]['face'])
             assert c[:, 1].max() <= 28.9 + 1e-6, 'no face over the roof line'
             assert l + .4 < (c[:, 2].min() - 50) * 10 and (c[:, 2].max() - 50) * 10 < r - .4 and (30 - c[:, 1].min()) * 10 <= b + 1e-6, 'no face larger than its board'
+            np.savez(out / 'W00-0.npz', **drawn()[2])
+            (root / 'signs.json').write_text(json.dumps({'hold': [{'wall': 'W00-0', 'cells': [10, 20, 19, 60], 'why': 'a smear'}]}))
+            assert hang(set()) == [], 'a held sign hangs no face'
+            assert json.loads((out / 'names/names.json').read_text())['refused'][0]['why'] == 'a smear'
+            (root / 'signs.json').unlink()
+            np.savez(out / 'W00-0.npz', **drawn()[2])
             try:
                 hang({'3'})
             except ValueError as e:

@@ -20,6 +20,7 @@ Nothing is read, drawn or guessed here: a face holds only what its views show. T
 import argparse
 import json
 import math
+import shutil
 import sys
 from pathlib import Path
 
@@ -28,6 +29,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
+import blades  # noqa: E402
 import placements  # noqa: E402
 import real  # noqa: E402
 from measured import linear, middle  # noqa: E402
@@ -50,7 +52,16 @@ PROUDER = .25           # metres. What agrees only further from the wall than th
 RIM = .5                # cells of its board that show beside a face at the least
 HIDDEN = .15            # the share of a face that may be clear in no view
 PRINTED = .2            # the share of a face, its rim left out, that has to have print on it. Plain wall with a seam has an eighth
+DARK = 75               # a pane, sRGB: print on anything lighter is on a board
+UNLIKE = 38             # and how far from the pane's colour print is
+LOST = .08              # the share of a face's print a matte may miss, more and the face stays a rectangle
+EDGE = 18               # grey levels across three pixels: print, faint print too
+PANES = .6              # past this share of glass in the cells round a sign, it is print on a window
 CRISP = .2              # what there is to see at 1 cm for what there is at 4 cm: below this a picture is a smear
+KEPT = .95              # the share of a seated face that has its board and nothing in front; the rim all of it
+WHOLE = .7              # the share of a face that has to be left of it: less is not the sign
+SAMPLE = .025           # metres between the places a face is tried against the built cells
+INSET = .03             # and the first and last of them this far in from its edges, as check_names.py has its corners
 
 
 def areas(kind, turn):
@@ -141,7 +152,7 @@ def even(img, ref, on):
     return got
 
 
-def stack(sheet, hide, box, out, area):
+def stack(sheet, hide, box, out, area, lay=None):
     """The views of a rectangle on its own plane, moved onto the sharpest: (view, picture, clear, sharpness, the move), the sharpest first."""
     got = []
     k = PX * FINE
@@ -149,7 +160,7 @@ def stack(sheet, hide, box, out, area):
             round((min(area[2] + 1.5, box[2]) - box[0]) * k), round((min(area[3] + 1.5, box[3]) - box[1]) * k))
     on = np.s_[core[0]:core[2], core[1]:core[3]]
     for v in range(len(sheet['rgb'])):
-        img, clear = laid(sheet, hide, v, box, out)
+        img, clear = (lay or laid)(sheet, hide, v, box, out)
         if clear[on].mean() > .5:
             got.append((v, img, clear, sharpness(img[on], clear[on])))
     got.sort(key=lambda g: -g[3] * g[2][on].mean())
@@ -326,6 +337,40 @@ def letters(img):
     return cv2.GaussianBlur(np.clip((off / top - .25) / .4, 0, 1) * cv2.dilate(keep.astype(np.uint8), np.ones((3, 3))), (0, 0), .6)
 
 
+def only_print(img, inner):
+    """Of print on a dark pane, only the print: (how solid each pixel is, its box in `img`), of the pieces that lie mostly in
+    `inner` (top, left, bottom, right: the face its edges gave), whole. None where what is round it is no dark pane, a str why
+    not where the print runs out of `img`."""
+    from scipy.ndimage import binary_fill_holes
+    t, l, b, r = (max(q, 0) for q in inner)
+    part = img[t:b, l:r].astype(float)
+    edge = max(min(part.shape[:2]) // 12, 2)
+    rim = np.concatenate([part[:edge].reshape(-1, 3), part[-edge:].reshape(-1, 3), part[:, :edge].reshape(-1, 3), part[:, -edge:].reshape(-1, 3)])
+    pane = np.median(rim, 0)
+    if pane.mean() > DARK or (np.abs(rim - pane).max(1) < UNLIKE).mean() < .6:
+        return None
+    on = (np.abs(cv2.GaussianBlur(img, (0, 0), 1.).astype(float) - pane).max(2) > UNLIKE).astype(np.uint8)
+    on = binary_fill_holes(cv2.morphologyEx(on, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))).astype(np.uint8)
+    n, of, rows, _ = cv2.connectedComponentsWithStats(on, connectivity=8)
+    mine = np.zeros(on.shape, bool)
+    mine[t:b, l:r] = True
+    keep = [i for i in range(1, n) if rows[i, 4] >= 60 and mine[of == i].mean() > .5]
+    if not keep:
+        return None
+    solid = np.isin(of, keep)
+    ys, xs = np.nonzero(solid)
+    y0, x0, y1, x1 = ys.min(), xs.min(), ys.max() + 1, xs.max() + 1
+    if y0 < 1 or x0 < 1 or y1 > on.shape[0] - 1 or x1 > on.shape[1] - 1:
+        return 'its print runs further than can be followed'
+    # nothing printed inside the face may be left behind
+    printed_ = np.zeros(on.shape, bool)
+    edges = cv2.morphologyEx(cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY), (0, 0), .8), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    printed_[t:b, l:r] = edges[t:b, l:r] > EDGE
+    if not .05 < solid[y0:y1, x0:x1].mean() < .92 or (printed_ & ~cv2.dilate(solid.astype(np.uint8), np.ones((5, 5))).astype(bool)).sum() > LOST * printed_.sum():
+        return None
+    return cv2.GaussianBlur(solid.astype(np.float32), (0, 0), .7)[y0:y1, x0:x1], (int(y0), int(x0), int(y1), int(x1))
+
+
 def beside(kind, box):
     """The kinds of the cells right round a box."""
     t, l, b, r = box
@@ -333,6 +378,16 @@ def beside(kind, box):
     ring[max(t - 1, 0):b + 1, max(l - 1, 0):r + 1] = True
     ring[t:b, l:r] = False
     return kind[ring & (kind != SIGN)]
+
+
+def panes(answer, box):
+    """The colour of the panes round a box of cells, linear, or None where there is hardly any."""
+    t, l, b, r = box
+    ring = np.zeros(answer['kind'].shape, bool)
+    ring[max(t - 3, 0):b + 3, max(l - 3, 0):r + 3] = True
+    ring[t:b, l:r] = False
+    ring &= answer['kind'] == GLASS
+    return np.median(answer['colour'][ring].astype(float), 0) if ring.sum() >= 4 else None
 
 
 def joined(rows):
@@ -432,8 +487,8 @@ def face_of(sheet, hide, box, area, out):
     views = stack(sheet, hide, box, out, area)
     if len(views) < 2:
         return {'why': 'only one view shows it, so nothing confirms it' if views else 'no view shows it'}
-    img, _ = compose(views)
-    rect, sure = outline(img, area, box)
+    wide, _ = compose(views)
+    rect, sure = outline(wide, area, box)
     k = PX * FINE
     y0, x0, y1, x1 = (int(round((rect[i] - box[i % 2]) * k)) for i in range(4))
     if min(y1 - y0, x1 - x0) < 1.2 * k:
@@ -462,9 +517,16 @@ def face_of(sheet, hide, box, area, out):
     move = np.median(put.mean(1) - at[:, :2].mean(0), 0) / k
     error = np.linalg.norm(put[:, None] - put[None], axis=-1).max() / k * 10
     ring = beside(sheet['kinds'], area)
+    glass = (ring == GLASS).mean() if len(ring) else 0
+    # on a window only the print is the sign's, where it can be had whole
+    pane = only_print(wide, (y0, x0, y1, x1)) if glass > PANES and letters(img) is None else None
+    alpha = None
+    if isinstance(pane, tuple):
+        alpha, (y0, x0, y1, x1) = pane
+        img, rect = wide[y0:y1, x0:x1], (box[0] + y0 / k, box[1] + x0 / k, box[0] + y1 / k, box[1] + x1 / k)
     t_, l_, b_, r_ = rect
     return {'rect': (rect[0] + move[1], rect[1] + move[0], rect[2] + move[1], rect[3] + move[0]), 'img': img, 'same': same, 'sure': sure,
-            'crisp': crisp, 'hidden': hidden, 'error': error, 'glass': (ring == GLASS).mean() if len(ring) else 0, 'light': views[0][0],
+            'crisp': crisp, 'hidden': hidden, 'error': error, 'glass': glass, 'alpha': alpha, 'light': views[0][0],
             'deeper': deeper(sheet, [v for v, *_ in cut], put.mean(1) / k, ((t_ + b_) / 2, (l_ + r_) / 2)), 'views': [v for v, *_ in cut], 'sharpest': max(cut, key=lambda g: g[3] * g[2].mean())[0]}
 
 
@@ -473,8 +535,9 @@ def span(wall, face):
     return int(np.ceil(wall.start[face] * 10 - .01)), int(wall.start[face + 1] * 10 + .01)
 
 
-def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, folder, host):
-    """Hangs the signs of one wall. Changes `answer`. Returns (hung, refused)."""
+def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, folder, host, review=None):
+    """Hangs the signs of one wall. Changes `answer`. Returns (hung, refused). `review`: what the private review says of it."""
+    review = review or {}
     h, w = answer['kind'].shape
     wall = real.Wall(spec, mass, h, w)
     top = math.floor(wall.y1 * 10 + 1e-6)       # the game's rows hang from here, the survey's from y1
@@ -490,6 +553,11 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
         if (taken & mine).sum() > .5 * mine.sum():
             fill(answer, mine & ~taken)
             continue
+        held = next((q['why'] for q in review.get('hold', []) if min(b, q['cells'][2]) > max(t, q['cells'][0])
+                     and min(r, q['cells'][3]) > max(l, q['cells'][1])), None)
+        if held:
+            refused.append({'wall': f'{name}-{mass}', 'cells': [t, l, b, r], 'why': held})
+            continue
         got = one(sheet | {'kinds': answer['kind']}, hide, answer, relief, wall, area)
         if 'why' not in got:
             y0, y1 = wall.y1 - got['rect'][2] * CELL, wall.y1 - got['rect'][0] * CELL
@@ -499,10 +567,13 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
             a0, a1 = max(a0, c0 / 10 + RIM * CELL), min(a1, c1 / 10 - RIM * CELL)
             roof = math.floor(over[c0:c1].min() * 10) / 10 if np.isfinite(over[c0:c1]).all() else y1
             high = min(y1, roof, top / 10)
-            got['img'] = crop(got['img'], wall.y1 - got['rect'][0] * CELL, y0, high, got['rect'][1] * CELL, got['rect'][3] * CELL, a0, a1)
+            span_ = wall.y1 - got['rect'][0] * CELL, y0, high, got['rect'][1] * CELL, got['rect'][3] * CELL, a0, a1
+            got['img'] = crop(got['img'], *span_)
+            if got['alpha'] is not None:
+                got['alpha'] = crop(got['alpha'], *span_)
             y1, whole = high, y1 - y0
             box = max(math.floor(top - y1 * 10 + 1e-6), 0), c0, min(math.ceil(top - y0 * 10 - 1e-6), h), c1
-            if y1 - y0 < .7 * whole:
+            if y1 - y0 < WHOLE * whole:
                 got = {'why': 'most of it stands over the roof line'}
             elif taken[box[0]:box[2], box[1]:box[3]].any():
                 got = {'why': 'it runs into another sign'}
@@ -515,27 +586,35 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
         if printed(img) < PRINTED:
             refused.append({'wall': f'{name}-{mass}', 'cells': [t, l, b, r], 'why': 'next to nothing is printed on it'})
             continue
-        pane = letters(got['img']) if got['glass'] > .6 else None
+        window = got['glass'] > PANES           # a board there takes the pane's colour: its own would frame the print
+        pane = got['alpha']
+        if pane is None and window:
+            pane = letters(got['img'])
         on_glass = pane is not None
+        bare = on_glass and got['alpha'] is None            # light letters straight on glass need no board at all
         ident = f'{name}-{mass}-{t}-{l}'.lower()
         n_ = np.abs(wall.n[face]).sum()
-        if on_glass:
+        if bare:
             fill(answer, mine)
             part = answer['out'][box[0]:box[2], box[1]:box[3]][answer['kind'][box[0]:box[2], box[1]:box[3]] == GLASS]
             out = int(part.max()) if len(part) else int(round(got['out'] * 10))
+        if on_glass:
             solid = np.round(pane * 255).astype(np.uint8)
             core = (pane > .8).astype(np.uint8)
             from scipy.ndimage import distance_transform_edt
             near = tuple(distance_transform_edt(core == 0, return_distances=False, return_indices=True))
-            img = img[near]         # no glass in the rim of a letter
+            if got['alpha'] is None:
+                img = img[near]     # no glass in the rim of a letter
             file = f'{ident}.png'
             cv2.imwrite(str(folder / file), np.dstack([img[..., ::-1], solid]))
         else:
-            out = int(round(got['out'] * 10))
-            fill(answer, mine)
-            board(answer, box, out, paint)
             file = f'{ident}.jpg'
             cv2.imwrite(str(folder / file), img[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 93])
+        if not bare:
+            out = int(round(got['out'] * 10))
+            colour = panes(answer, box) if window else None
+            fill(answer, mine)
+            board(answer, box, out, paint if colour is None else colour)
         taken[box[0]:box[2], box[1]:box[3]] = True
         face_ = face_at(wall, (y0, y1, a0, a1), face, out * CELL + CELL / 2 * n_ + PROUD)
         seen = [views[v] for v in got['views']]
@@ -549,7 +628,110 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
                      'picture': file, **({'cut': True} if on_glass else {}),
                      'wall': f'{name}-{mass}', 'cells': list(box), 'area': [t, l, b, r], 'out': out, 'out_by': got['by'],
                      'agree': round(got['same'], 2), 'edges': got['sure'], 'crisp': round(got['crisp'], 2), 'hidden': round(float(got['hidden']), 2)})
+    boards = []
+    for entry in review.get('blades', []):
+        records, plank, why = blades.hang(sheet, hide, answer, wall, f'{name}-{mass}', entry, views, cameras, meta, folder, host, mass, spec)
+        if why:
+            column = int(entry['at'])
+            refused.append({'wall': f'{name}-{mass}', 'cells': [int(entry['rows'][0]), column, int(entry['rows'][1]), column + 1],
+                            'why': f'square to the wall: {why}'})
+        else:
+            hung += records
+            boards.append(plank)
+    if boards:
+        answer['blades'] = np.asarray(boards, np.float32)
     return hung, refused
+
+
+def clean(bad):
+    """The part (top, left, bottom, right) of a grid of samples whose rim is clean and whose inside is all but:
+    the line along the worst side goes, until none is bad. None when nothing is left."""
+    t, l, b, r = 0, 0, *bad.shape
+    while b - t > 1 and r - l > 1:
+        part = bad[t:b, l:r]
+        rim = [part[0].mean(), part[:, 0].mean(), part[-1].mean(), part[:, -1].mean()]
+        if not any(rim) and part.mean() <= 1 - KEPT:
+            return t, l, b, r
+        side = int(np.argmax(rim)) if any(rim) else int(np.argmax([part[:len(part) // 2].mean(), part[:, :part.shape[1] // 2].mean(),
+                                                                   part[len(part) // 2:].mean(), part[:, part.shape[1] // 2:].mean()]))
+        t, l, b, r = t + (side == 0), l + (side == 1), b - (side == 2), r - (side == 3)
+
+
+def cut_to(face, share):
+    """The part `share` (left, top, right, bottom: shares of the width and height) of a face."""
+    c = placements.corners(face)
+    across, down = c[1] - c[0], c[3] - c[0]
+    x0, y0, x1, y1 = share
+    centre = c[0] + (x0 + x1) / 2 * across + (y0 + y1) / 2 * down
+    return face | {'centre': [round(float(q), 3) for q in centre],
+                   'size': [round(face['size'][0] * (x1 - x0), 3), round(face['size'][1] * (y1 - y0), 3)]}
+
+
+def seat(out, game, root):
+    """Every face ends where its board ends or where something stands in front of it, as the finished cells have it: the
+    pavement takes a board's foot, and a neighbour or a sloping roof an end column. Read from the pack, after the cells are
+    built. A face that would keep less than WHOLE of itself is refused and leaves its plain board. Rewrites OUT's list and GAME's."""
+    import check_names
+    folder, packed_folder = out / 'names', game / 'dist/sf/names'
+    told = json.loads((folder / 'names.json').read_text())
+    entries = {Path(e['file']).stem: e for e in json.loads((game / 'audit.json').read_text())}
+    names = []
+    for n in told['names']:
+        solid = check_names.packed(game, entries[n['wall'].rsplit('-', 1)[0]])
+        picture = cv2.imread(str(folder / n['picture']), cv2.IMREAD_UNCHANGED)
+        wide, tall = n['face']['size']
+        # samples every SAMPLE metres, the first and last INSET in from the edges, where check_names.py looks too
+        u, v = (np.linspace(INSET / q, 1 - INSET / q, max(int(q / SAMPLE) + 1, 2)) for q in (wide, tall))
+        c = placements.corners(n['face'])
+        at = c[0] + u[None, :, None] * (c[1] - c[0]) + v[:, None, None] * (c[3] - c[0])
+        turn = math.radians(n['face']['turn'])
+        ahead = np.float64([math.sin(turn), 0, -math.cos(turn)])
+        step = lambda far: np.arange(.01, far, .01)[None, None, :, None] * ahead
+        bad = ~solid(at[:, :, None] - step(check_names.NEAR + .005)).any(2) | solid(at[:, :, None] + step(check_names.BEFORE)).any(2)
+        if n.get('cut'):        # letters straight on glass need their board only where they are
+            alpha = picture[..., 3]
+            bad &= alpha[np.ix_((v * alpha.shape[0]).astype(int), (u * alpha.shape[1]).astype(int))] > 127
+        got = clean(bad)
+        if got is None:
+            share = (0, 0, 0, 0)
+        else:
+            t, l, b, r = got
+            share = (u[l] - INSET / wide if l else 0, v[t] - INSET / tall if t else 0,
+                     u[r - 1] + INSET / wide if r < len(u) else 1, v[b - 1] + INSET / tall if b < len(v) else 1)
+        if share == (0, 0, 1, 1):
+            names.append(n)
+            continue
+        if (share[2] - share[0]) * (share[3] - share[1]) < WHOLE:
+            told['refused'].append({'wall': n['wall'], 'cells': n['area'],
+                                    'why': 'too much of it is under the pavement, behind a neighbour or off its board'})
+            (folder / n['picture']).unlink()
+            continue
+        face = cut_to(n['face'], share)
+        h, w = picture.shape[:2]
+        cv2.imwrite(str(folder / n['picture']), picture[round(share[1] * h):round(share[3] * h), round(share[0] * w):round(share[2] * w)],
+                    [cv2.IMWRITE_JPEG_QUALITY, 93])
+        cameras = json.loads((root / f"unrolled/{n['wall'].rsplit('-', 1)[0]}/unrolled.json").read_text())['cameras']
+        meta = {m['id']: m for m in json.loads((root / 'images.json').read_text())}
+        for e in n['evidence']:
+            i = e['image']
+            cam = placements.Photo(i, cameras[i], (meta[i]['height'], meta[i]['width']))
+            e['corners'] = np.round(cam.pixel(placements.corners(face)), 1).tolist()
+        names.append(n | {'face': face, 'seated': [round(float(q), 3) for q in share]})
+    for stale in packed_folder.glob('*.[jp][pn]g'):
+        stale.unlink()
+    for n in names:
+        shutil.copy(folder / n['picture'], packed_folder / n['picture'])
+    (packed_folder / 'names.json').write_text(json.dumps({'version': 1, 'names': names}))
+    (folder / 'names.json').write_text(json.dumps(told | {'names': names}, indent=1) + '\n')
+    print(sum('seated' in n for n in names), 'faces cut back to their boards,', len(told['names']) - len(names), 'refused for it')
+
+
+def reviewed(root):
+    """The area's private review, `signs.json`, kept beside its photographs and never in git: `blades`, the signs square to the
+    wall a person or a vision model picked from blades.py's proposals, and `hold`, faces kept out with the reason."""
+    path = root / 'signs.json'
+    got = json.loads(path.read_text()) if path.is_file() else {}
+    return {'blades': got.get('blades', []), 'hold': got.get('hold', [])}
 
 
 def hang(out, sheets, masks, read, mask, reserved, root):
@@ -559,10 +741,12 @@ def hang(out, sheets, masks, read, mask, reserved, root):
     index = {row['id']: row['file'] for row in json.loads((root / 'fronts/index.json').read_text())['fronts']}
     meta = {m['id']: m for m in json.loads((root / 'images.json').read_text())}
     names, refused = [], []
+    review = reviewed(root)
     for path in sorted(out.glob('*-*.npz')):
         with np.load(path) as z:
             answer = {k: z[k] for k in z}
-        if not (answer['kind'] == SIGN).any():
+        mine = {what: [q for q in rows if q['wall'] == path.stem] for what, rows in review.items()}
+        if not (answer['kind'] == SIGN).any() and not mine['blades']:
             continue
         name, mass = path.stem.rsplit('-', 1)
         views, sheet = read(sheets / path.name, reserved)
@@ -571,7 +755,7 @@ def hang(out, sheets, masks, read, mask, reserved, root):
             relief = z['relief'].astype(float)
         spec = json.loads((root / 'fronts' / index[name]).read_text())
         cameras = json.loads((root / f'unrolled/{name}/unrolled.json').read_text())['cameras']
-        a, b = front(name, int(mass), answer, sheet, hide, views, relief, spec, cameras, meta, folder, spec['footprint'])
+        a, b = front(name, int(mass), answer, sheet, hide, views, relief, spec, cameras, meta, folder, spec['footprint'], mine)
         names += a
         refused += b
         np.savez_compressed(path, **answer)
@@ -590,7 +774,6 @@ def main():
         parser.add_argument(a, type=Path)
     args = parser.parse_args()
     import os
-    import shutil
     import more_masks
     import street
     root = Path(os.environ['VW_RECON'])
