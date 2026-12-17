@@ -2,10 +2,11 @@
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
 import { openGpu, WebGpuUnavailable, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { describe, environment, type Report } from '../../../../../engine/probe/tell.ts'
-import { isAppleMobileWebKit, type AdapterHints } from '../../../../../engine/page/auto-detect.ts'
+import { isAppleMobileWebKit, shouldDefaultTo30Fps, type AdapterHints, type DisplayHints } from '../../../../../engine/page/auto-detect.ts'
 import { resolveBootAutoDetect, type BootAutoDetectResult } from '../../../../../engine/page/auto-detect-runtime.ts'
 import {
   BUDGET,
+  BUDGETS,
   bootCoreModule,
   compiledCore,
   budgetTierFor,
@@ -99,6 +100,15 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
       : s === 'high'
         ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
         : undefined
+
+// Medium keeps its effects on a slow integrated GPU, but even Minimal needs a 30 fps target
+// there (#1880). Reuse that pixel budget. Use the same boot probe for allocation and live switches.
+export function canvasBudgetFor(profile: QualityProfile, tier: BudgetTier,
+  boot: Pick<BootAutoDetectResult, 'rates' | 'memoryTier'>, display: DisplayHints, hints: AdapterHints): number {
+  const slowMed = tier === 'igpu' && profile.tier === 'med'
+    && shouldDefaultTo30Fps(boot.rates, display, boot.memoryTier, 'min', hints)
+  return Math.min(BUDGETS[tier].maxCanvasPixels, slowMed ? QUALITY_SPECS.min.maxCanvasPixels : profile.maxCanvasPixels)
+}
 
 /** Minimum dynamic resolution floor on desktop/tablet/iGPU/XR (#1598: Crisp Resolution First — never 0.5x blurry mush). */
 export const CRISP_DESKTOP_MIN_SCALE = 0.8
@@ -946,12 +956,6 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   }
   // Build ONLY the critical Frame-1 GPU pipelines in one concurrent Promise.all (#83, #840 Phase 2B);
   // non-Frame-1 passes warm asynchronously after `firstPicture` unless explicitly forced by query flags.
-  const activeMaxCanvasPixels = Math.min(BUDGET.maxCanvasPixels, bootFeatures.fastShade ? QUALITY_SPECS.min.maxCanvasPixels : bootSpec.maxCanvasPixels)
-  const initMax: [number, number] = capCanvasSize(
-    (laid.w || innerWidth || 1280) * initDpr,
-    (laid.h || innerHeight || 720) * initDpr,
-    activeMaxCanvasPixels,
-  )
   const savedPinnedScale =
     savedResPrefs?.auto === false && typeof savedResPrefs.scale === 'number' && Number.isFinite(savedResPrefs.scale)
       ? Math.max(0.25, Math.min(1.5, savedResPrefs.scale))
@@ -959,7 +963,6 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const initRenderScale = query.has('scale')
     ? bounded(query.get('scale'), BUDGET.maxRenderScale, 0.25, 1.5)
     : (savedPinnedScale ?? BUDGET.maxRenderScale)
-  const renderMax: [number, number] = [Math.max(1, Math.round(initMax[0] * initRenderScale)), Math.max(1, Math.round(initMax[1] * initRenderScale))]
   const savedUpMode =
     typeof savedUpPrefs?.mode === 'string' && (UPSCALE_MODES as readonly string[]).includes(savedUpPrefs.mode)
       ? (savedUpPrefs.mode as UpscaleMode)
@@ -999,6 +1002,13 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const bootProfile = qualityProfileFor(bootTier, bootFeatures, {
     phone, xr: budgetTier === 'xr', hasCompute, stageWorkbench, query, giOverride, restirOverride,
   })
+  const activeMaxCanvasPixels = canvasBudgetFor(bootProfile, budgetTier, bootAuto, bootDisplay, adapterHints)
+  const initMax: [number, number] = capCanvasSize(
+    (laid.w || innerWidth || 1280) * initDpr,
+    (laid.h || innerHeight || 720) * initDpr,
+    activeMaxCanvasPixels,
+  )
+  const renderMax: [number, number] = [Math.max(1, Math.round(initMax[0] * initRenderScale)), Math.max(1, Math.round(initMax[1] * initRenderScale))]
   const dynShadowsParam = query.get('dyn_shadows')
   const dynShadowsAsked = bootProfile.dynShadows
   const skyLutAsked = query.get('sky_lut') !== '0'
