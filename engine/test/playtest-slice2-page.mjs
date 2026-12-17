@@ -140,6 +140,8 @@ export function inPage({ route, shop }) {
       else if (now - since > 1500) {
         if (hopped) break
         hopped = true; since = now
+        // (Said in the summary: a hop near the door is the runner's own landing in the eye check.)
+        slice.notes.push('stuck on a walk: hopped')
         jump()
       }
     }

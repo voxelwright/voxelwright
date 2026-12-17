@@ -187,6 +187,8 @@ test('after the landing, a snap aside or down is still a jerk', () => {
     const made = session({ fps })
     const rows = made.dump.rows.map((row) => Object.fromEntries(MOTION_COLUMNS.map((c, i) => [c, row[i]])))
     const landed = landingMarks(rows)[0].from + 0.5
+    // (A drop on the landing's frame smaller than a frame of the fall, 13 cm at 30 fps, looks to the eye like landing
+    // a frame later, and passes: hence 0.2 here.)
     // Aside and down from the frame after the landing's (inside the 60 ms once excused whole); back up, or further
     // down, on the landing's own.
     const later = landed + 1, at = landed - 0.5
@@ -349,6 +351,7 @@ test('the scripted jump and the hop to get unstuck reach the key handler, which 
   try {
     await stuck.slice.walkToCar(2500)
     assert.deepEqual(stuck.taps.map((t) => t.code), ['Space'])
+    assert.deepEqual(stuck.slice.notes, ['stuck on a walk: hopped'])
     assert.equal(stuck.held.size, 0)
   } finally { stuck.done() }
 })
