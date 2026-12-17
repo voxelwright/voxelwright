@@ -16,6 +16,7 @@ for key in ('OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS'):
 import cv2
 import numpy as np
 
+import entrance
 import gates
 import leaves
 import measured
@@ -262,7 +263,11 @@ def main():
     parser.add_argument('--masks', type=Path, required=True)
     parser.add_argument('--dist', type=Path, help='also pack and check the street over this city')
     parser.add_argument('--no-page', action='store_true', help='leave out check_pack.mjs, the one step that needs a GPU')
+    parser.add_argument('--entrances', type=Path, help='a test: draw these hand-set entrances over the read ones (entrance.py)')
+    parser.add_argument('--foot-only', action='store_true', help='with --entrances: only carry the read leaves down to the pavement')
     args = parser.parse_args()
+    if args.entrances and not args.dist or args.foot_only and not args.entrances:
+        parser.error('--entrances needs --dist, and --foot-only needs --entrances')
     root = Path(os.environ['VW_RECON'])
     reserved = more_masks.excluded(root)
     paths = [args.sheets / p.name for p in sorted(args.cells.glob('*.npz'))]
@@ -285,6 +290,8 @@ def main():
             paint(group, jobs, args.masks, args.out, reserved)
     signs.hang(args.out, args.sheets, args.masks, read, masks, reserved, root)
     segment.cache_clear()
+    if args.entrances:      # last, so that no paint, sign or window beside an entrance is measured again
+        entrance.street(args.out, args.entrances, root, args.dist, args.foot_only)
     if args.dist:
         build(args, list(fronts))
     print('total', round(time.monotonic() - start, 2), 's')
