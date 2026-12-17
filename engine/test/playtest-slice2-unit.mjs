@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA } from '../page/pace-probe.ts'
 import { FRONTS } from '../page/living/types.ts'
-import { exitCodeOf } from './playtest-action-slice-lib.mjs'
+import { BOUNDS, exitCodeOf } from './playtest-action-slice-lib.mjs'
 import { analyzeSlice2, landingMarks, markdownSlice2 } from './playtest-slice2-lib.mjs'
 import { inPage } from './playtest-slice2-page.mjs'
 import { virtualClock } from './playtest-virtual-clock.mjs'
@@ -394,11 +394,11 @@ test('a door that cannot be got through is tried again, and says what it saw', a
 
 test('a player moved away from the door mid-walk is told as moved, and not walked for long', async () => {
   let thrown = false
-  const { said, notes, ms } = await visitThe({ moved: (t, feet) => { if (t > 1200 && !thrown) { thrown = true; feet[0] = 1800; feet[2] = 500 } } })
+  const { said, notes, ms } = await visitThe({ moved: (t, feet) => { if (t > 3000 && !thrown) { thrown = true; feet[0] = 1800; feet[2] = 500 } } })
   assert.equal(said.entered, false)
   assert.equal(said.moved, true)
   assert.ok(said.offDoorM > 100, JSON.stringify(said))
-  assert.ok(ms < 5000, `${ms} ms`)
+  assert.ok(ms < 7000, `${ms} ms`)
   assert.deepEqual(notes, [])
 })
 
@@ -431,18 +431,38 @@ test('an anomaly from after play ended is not the slice\'s', () => {
   for (const id of ['stalls', 'night-streaming']) assert.equal(of(open, id).status, 'fail', id)
 })
 
+/** A made-up engine's frames: each takes the time since the last to `watch`'s listeners and then draws what the pose
+ *  says (frame-loop.ts's order). Its `requestAnimationFrame` is asked for before anything of the runner's, so that in
+ *  every frame the engine draws first, as in the page. */
+function drawing() {
+  const watchers = new Set(), drawn = []
+  let last = performance.now(), live = true
+  const draw = () => {
+    if (!live) return
+    const now = performance.now(), gap = now - last
+    last = now
+    for (const each of watchers) each(gap)
+    const { pose, me } = globalThis.engine
+    drawn.push({ now, dt: gap, yaw: pose.yaw, feet: [...(me.feet?.at ?? [0, 0, 0])] })
+    requestAnimationFrame(draw)
+  }
+  requestAnimationFrame(draw)
+  return { watch: (each) => { watchers.add(each); return () => watchers.delete(each) }, watchers, drawn, stop: () => { live = false } }
+}
+
 /** `__slice` over a made-up engine, which keeps what was held and what reached the key handlers. */
 function playing(engine, route = { from: [0, 0], to: [800, -600] }) {
   const held = new Set(), taps = []
   const had = { engine: globalThis.engine, raf: globalThis.requestAnimationFrame }
   globalThis.requestAnimationFrame = (step) => setTimeout(() => step(performance.now()), 8)
+  const frames = drawing()
   globalThis.engine = {
     input: { hold: (code, on) => (on ? held.add(code) : held.delete(code)), tap: (code) => taps.push({ code, held: [...held] }) },
-    me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, ...engine,
+    me: { feet: { at: [0, 0, 0] } }, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, watch: frames.watch, ...engine,
   }
   page({ route, shop: { id: 'shop', x: 0, z: 0, nx: 0, nz: -1 } })
-  const done = () => { globalThis.engine = had.engine; globalThis.requestAnimationFrame = had.raf; delete globalThis.__slice }
-  return { slice: globalThis.__slice, held, taps, done }
+  const done = () => { frames.stop(); globalThis.engine = had.engine; globalThis.requestAnimationFrame = had.raf; delete globalThis.__slice }
+  return { slice: globalThis.__slice, held, taps, done, frames }
 }
 
 test('the scripted jump and the hop to get unstuck reach the key handler, which alone jumps', async () => {
@@ -610,29 +630,129 @@ test('a drive that brakes to rest well short drives on and stops near the shop',
   assert.ok(drive.shopLeftM <= 30 && drive.shopLeftM >= -5, JSON.stringify(drive))
 })
 
-test('the indoor pans turn by each frame\'s own time, however late in the frame they are run', async () => {
-  let clock = 1000, late = 0, n = 0
-  const had = { timeout: globalThis.setTimeout, now: performance.now }
-  const seen = [], pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
-  const run = playing({ pose, alive: { where: () => ({ at: [200, 0, 0] }) } })
-  performance.now = () => clock + late
-  globalThis.setTimeout = (fn) => had.timeout(fn, 0)
-  // Frames of 16.7, 33.3 and 83.3 ms, the callback run some way into each.
-  globalThis.requestAnimationFrame = (step) => had.timeout(() => {
-    clock += [16.7, 33.3, 83.3][n % 3]
-    late = [2, 11, 30][n++ % 3]
-    step(clock)
-    seen.push({ clock, yaw: pose.yaw })
-  }, 0)
+/** A browser whose frames last `lengths` (ms) in turn: the timers due by a frame run first, then the frame's
+ *  `requestAnimationFrame` callbacks, in the order they were asked for. */
+function unevenFrames(lengths, tick) {
+  const had = { raf: globalThis.requestAnimationFrame, timeout: globalThis.setTimeout, now: performance.now }
+  let clock = 1000, n = 0, live = true, asked = []
+  const timers = []
+  performance.now = () => clock
+  globalThis.setTimeout = (fn, ms = 0) => { timers.push({ at: clock + Math.max(1, ms), fn }) }
+  globalThis.requestAnimationFrame = (step) => { asked.push(step) }
+  const pump = async () => {
+    if (!live) return
+    const ms = lengths[n++ % lengths.length], end = clock + ms
+    tick?.(ms)
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at)
+      if (!timers.length || timers[0].at > end) break
+      const next = timers.shift()
+      clock = next.at
+      next.fn()
+      await new Promise((done) => setImmediate(done))
+    }
+    clock = end
+    const now = asked
+    asked = []
+    for (const step of now) step(clock)
+    setImmediate(pump)
+  }
+  setImmediate(pump)
+  return () => { live = false; performance.now = had.now; globalThis.setTimeout = had.timeout; globalThis.requestAnimationFrame = had.raf }
+}
+
+/** `go` on uneven frames of 33 and 50 ms, the feet walking where the drawn view looks. Says what each frame drew. */
+async function onUnevenFrames(go, { yaw = 0, feet = [0, 0, 0], engine = {}, moved } = {}) {
+  const pose = { x: 0, y: 0, z: 0, yaw, pitch: -0.1 }
+  let run
+  const restore = unevenFrames([33, 50, 33, 33, 50, 50], (ms) => {
+    moved?.(performance.now())
+    if (!run?.held.has('KeyW')) return
+    const step = (run.held.has('ShiftLeft') ? 0.045 : 0.014) * ms
+    feet[0] += Math.sin(pose.yaw) * step; feet[2] -= Math.cos(pose.yaw) * step
+  })
+  run = playing({ pose, me: { feet: { at: feet }, walk: () => {} }, ...engine })
   try {
-    await run.slice.walkToCar(100)
-  } finally {
-    performance.now = had.now; globalThis.setTimeout = had.timeout; run.done()
+    const said = await go(run)
+    return { said, drawn: run.frames.drawn, watchers: run.frames.watchers.size, notes: run.slice.notes, marks: run.slice.marks }
+  } finally { run.done(); restore() }
+}
+
+const wrapped = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+/** The furthest (m) the eye, orbiting 4.6 m behind the feet (person.ts), is in a drawn frame from where its last
+ *  velocity put it: the analyzer's own measure of a jerk. */
+function eyeJerk(drawn) {
+  const eye = drawn.map((f) => [f.feet[0] / 10 - 4.6 * Math.sin(f.yaw), f.feet[2] / 10 + 4.6 * Math.cos(f.yaw)])
+  let worst = 0
+  for (let i = 2; i < drawn.length; i++) {
+    const [p, a, b] = [eye[i - 2], eye[i - 1], eye[i]], k = drawn[i].dt / drawn[i - 1].dt
+    // (A walk's own start and stop are a key's doing, which the analyzer excuses: only turning frames are told.)
+    if (Math.abs(wrapped(drawn[i].yaw - drawn[i - 1].yaw)) < 1e-3) continue
+    const turnOnly = [0, 1].map((j) => (b[j] - a[j]) - (a[j] - p[j]) * k)
+    worst = Math.max(worst, Math.hypot(...turnOnly))
   }
-  const turning = seen.filter((f) => f.clock - 1000 < 700)
-  assert.ok(turning.length >= 12, `${turning.length} frames`)
-  for (const f of turning) {
-    const k = (f.clock - 1000) / 700
-    assert.ok(Math.abs(f.yaw - (Math.PI / 2) * k * k * (3 - 2 * k)) < 1e-9, `frame at ${f.clock}: ${f.yaw}`)
+  return worst
+}
+const rates = (drawn) => drawn.slice(1).map((f, i) => wrapped(f.yaw - drawn[i].yaw) / (f.dt / 1000))
+/** The most one drawn frame turned (rad): the page drops the picture's history past 45 degrees (`MOTION_CUT.turn`). */
+const most = (drawn) => Math.max(...drawn.slice(1).map((f, i) => Math.abs(wrapped(f.yaw - drawn[i].yaw))))
+
+test('an eased turn is drawn with each frame\'s own time, on uneven frames: no frame late, no jerk', async () => {
+  // (A car that is already in reach: the camera turns to it and nothing is walked.)
+  const { drawn, watchers, marks } = await onUnevenFrames(async (run) => {
+    await run.slice.walkToCar(2000)
+    await new Promise((r) => requestAnimationFrame(r))
+  }, { engine: { alive: { where: () => ({ at: [20, 0, 0] }) } } })
+  const turned = drawn.findIndex((f) => Math.abs(f.yaw - Math.PI / 2) < 1e-6)
+  assert.ok(turned > 0, 'the turn did not end')
+  // Every frame up to there is where a smoothstep over the frames' own times has it: none shows the frame before's.
+  const over = 1000 * Math.sqrt((6 * (Math.PI / 2)) / 5)
+  let t = 0, first = drawn.findIndex((f) => f.yaw !== 0)
+  for (let i = first; i <= turned; i++) {
+    t = Math.min(over, t + drawn[i].dt)
+    const k = t / over
+    assert.ok(Math.abs(drawn[i].yaw - (Math.PI / 2) * k * k * (3 - 2 * k)) < 1e-9, `frame ${i}: ${drawn[i].yaw}`)
   }
+  assert.ok(eyeJerk(drawn.slice(0, turned + 1)) <= BOUNDS.jerkM, `${eyeJerk(drawn)} m`)
+  assert.equal(watchers, 0)
+  assert.ok(marks.find((m) => m.name === 'aim').to - marks.find((m) => m.name === 'aim').from >= over)
+})
+
+test('a walk\'s turn goes with each drawn frame\'s own time, within its bounds', async () => {
+  // Facing the car, the walk is under way when the car is suddenly off to the other side.
+  const car = [600, 0, 0], feet = [0, 0, 0]
+  let movedAt = null
+  const { drawn, watchers } = await onUnevenFrames((run) => run.slice.walkToCar(9000), {
+    yaw: Math.PI / 2, feet, engine: { alive: { where: () => ({ at: car }) } },
+    moved: (now) => { if (movedAt === null && now > 3000) { movedAt = now; car[0] = feet[0] - 600; car[2] = feet[2] + 100 } },
+  })
+  // From the first frame at its fastest to the last, it turns at one rate on the long frames and the short ones alike:
+  // a turn sized by the frame before would swing between two thirds and one and a half times that.
+  const all = rates(drawn).map(Math.abs), full = (r) => Math.abs(r - 2) < 1e-9
+  const cruise = all.slice(all.findIndex(full), all.findLastIndex(full) + 1)
+  assert.ok(cruise.length >= 15, `${cruise.length} frames at full turn`)
+  assert.ok(cruise.every(full), cruise.join())
+  assert.ok(most(drawn) <= 2 * 0.05 + 1e-9, `${most(drawn)} rad in a frame`)
+  assert.ok(eyeJerk(drawn) <= BOUNDS.jerkM, `${eyeJerk(drawn)} m`)
+  assert.equal(watchers, 0)
+})
+
+test('the walk to a door that is behind the player turns round as a hand would', async () => {
+  // Just out of the sprint: 20 m up the street from the shop's door (at the origin, the street toward -z), looking away.
+  const feet = [0, 0, -200]
+  const { said, drawn, watchers, notes } = await onUnevenFrames((run) => run.slice.approach(), {
+    yaw: -0.02, feet,
+    engine: { walkIn: { placementFor: () => ({ doorX: 0, doorZ: 0, nx: 0, nz: -1, floorYCells: 0 }), isWalkInReady: () => true }, world: { stats: { wanted: 0, stale: 0 } } },
+  })
+  assert.equal(said.how, 'walked', notes.join())
+  assert.ok(Math.abs(wrapped(drawn.at(-1).yaw - Math.PI)) < 0.2, `ends facing ${drawn.at(-1).yaw}`)
+  assert.ok(most(drawn) < Math.acos(0.7) / 4, `${most(drawn)} rad in a frame`)
+  assert.ok(Math.max(...rates(drawn).map(Math.abs)) <= 2 + 1e-9, `${Math.max(...rates(drawn).map(Math.abs))} rad/s`)
+  assert.ok(eyeJerk(drawn) <= BOUNDS.jerkM, `${eyeJerk(drawn)} m`)
+  assert.equal(watchers, 0)
+})
+
+test('a page with no hook before its frames is not steered at all', async () => {
+  const set = await played({ watch: undefined }, (run) => run.slice.setUp())
+  assert.match(set.why, /engine\.watch/)
 })

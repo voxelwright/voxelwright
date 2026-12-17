@@ -372,16 +372,23 @@ export function inPage(route) {
       }
       return true
     }
-    // (A Rocket whose target has gone takes the next of its kind, then whatever there is, and the street last.)
+    // (A Rocket whose target has gone takes the next of its kind, then whatever there is, and the street last. A car's
+    // takes every car there is and then one set down ahead before anything else: the slice must aim one at a car.)
     for (const first of shots) {
       const next = () => [first, ...nearest.filter((t) => !shots.includes(t)).sort((a, b) => (a.kind !== first.kind) - (b.kind !== first.kind))].filter((t) => !t.tried)
-      let shot = false
-      for (const target of next()) if ((shot = await shoot('Rocket', target))) break
-      if (!shot && first.kind === 'car' && !fired.includes('car')) {
-        const spare = await spareCar()
-        if (spare) shot = await shoot('Rocket', spare)
+      const oneOf = async (targets) => {
+        for (const target of targets) if (await shoot('Rocket', target)) return true
+        return false
       }
-      if (!shot) await shoot('Rocket', street(fired.length))
+      let shot = false
+      if (first.kind === 'car') {
+        shot = await oneOf(next().filter((t) => t.kind === 'car'))
+        if (!shot && !fired.includes('car')) {
+          const spare = await spareCar()
+          if (spare) shot = await shoot('Rocket', spare)
+        }
+      }
+      if (!shot && !(await oneOf(next()))) await shoot('Rocket', street(fired.length))
     }
     let charged = 0, held = 0
     const charge = async (targets) => {

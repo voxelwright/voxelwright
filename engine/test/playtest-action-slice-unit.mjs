@@ -835,6 +835,15 @@ test('a shot at a car with a wall in the way of it is not counted as at the car'
   assert.ok(!got.fired.includes('car'), got.fired.join())
 })
 
+test('a car behind a wall does not hand its Rocket to a wall: one is set down ahead and shot', async () => {
+  // The traffic's car 30 m up the street is behind the wall there; walls stand on two more sides, and the look to the
+  // side where the runner's own car is set down (30 m off, +x) is open road.
+  const got = await shoot({ car: 300, set: [300, 7, 0], road: true, walls: (yaw) => (Math.abs(yaw - Math.PI / 2) < 0.2 ? 0 : 200) })
+  assert.ok(got.fired.includes('car'), got.fired.join())
+  assert.equal(got.fired[0], 'car', got.fired.join())
+  assert.deepEqual(got.tools.slice(0, 2), ['Rocket', 'Rocket'])
+})
+
 test('no Big charge is fired with no distance to go by', async () => {
   for (const blind of [{ t: NaN }, { feet: false }]) {
     const got = await shoot({ walls: [400, 400, 400, 400], ...blind })
