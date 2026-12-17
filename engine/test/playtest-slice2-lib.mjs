@@ -172,8 +172,17 @@ function speedCheck(rows, samples) {
   return check('night-speed', title, 'pass', drive)
 }
 
-/** `late` counts from the world's start: what it grew by over the recording. */
-const lateSectors = (track) => (track.length && finite(track[0].late, track.at(-1).late) ? track.at(-1).late - track[0].late : null)
+/** What `late` grew by over the recording. The world zeroes it now and then (a reset, a drive's start): what it holds
+ *  after a fall is new. Null where a sample lacks it and none was seen to grow. */
+function lateSectors(track) {
+  let grew = 0, holes = !track.length
+  for (let i = 0; i < track.length; i++) {
+    const now = track[i].late, was = track[i - 1]?.late
+    if (!finite(now)) holes = true
+    else if (finite(was)) grew += now >= was ? now - was : now
+  }
+  return holes && !grew ? null : grew
+}
 
 function streamingCheck(rows, samples, track, anomalies) {
   const title = 'The world is there ahead of the fast car'

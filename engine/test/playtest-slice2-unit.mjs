@@ -219,6 +219,11 @@ test('sectors late ahead of the car, or a shop not ready, fail', () => {
   const counted = run({ edit: (r, s, t) => { if (t > -3) s.late = 6 } })
   assert.equal(of(counted, 'night-streaming').status, 'fail')
   assert.equal(of(counted, 'night-streaming').lateSectors, 2)
+  // The world zeroed its counter part way: what it counts afterwards is still late.
+  const zeroed = (after) => of(run({ edit: (r, s, t) => { if (t > -5) s.late = t > -3 ? after : 6 } }), 'night-streaming')
+  assert.equal(zeroed(0).lateSectors, 2)
+  assert.equal(zeroed(3).lateSectors, 5)
+  assert.equal(of(run({ edit: (r, s, t) => { if (t > -3) s.late = 0 } }), 'night-streaming').status, 'pass')
   for (const kind of ['late_sector_in_frustum', 'tile_load_failure', 'pool_exhausted', 'invisible_hit']) {
     assert.equal(of(run({}, { anomalies: [{ kind, summary: 'x', atMs: 4000 }] }), 'night-streaming').status, 'fail', kind)
   }
@@ -255,5 +260,6 @@ test('the summary is named for this slice, and keeps the skipped frames and slow
   assert.match(text, /frames skipped below the sim-rate bar/)
   assert.match(text, /## Slowest mover answers \(1 slow\)/)
   assert.equal(of(result, 'sim-rate').slowAnswers, 1)
-  assert.ok(Number.isInteger(of(result, 'drive-smooth').leftForSimRate))
+  // The shared check counts the first second of driving, which has no rate yet, as left for `sim-rate`: no more.
+  assert.ok(of(result, 'drive-smooth').leftForSimRate <= 60)
 })

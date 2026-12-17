@@ -252,6 +252,7 @@ function inPage({ route, shop }) {
 
   /** A sprint back down the street from the car, with a jump in the middle of it. */
   slice.sprintJump = async () => {
+    for (let i = 0; i < 80 && !e().me.feet; i++) await sleep(100)
     const feet = e().me.feet?.at
     if (!feet) return { why: 'not on foot' }
     await aim(bearing(feet[0], feet[2], feet[0] - ux * 100, feet[2] - uz * 100), -0.1)
@@ -327,7 +328,7 @@ try {
   const page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 300)); console.log(`  page error: ${e.message.slice(0, 200)}`) })
-  const address = buildPlayGateUrl(site.address, { stand: true, hour: arg('hour', '22'), query: 'motion=1' })
+  const address = buildPlayGateUrl(site.address, { stand: true, hour: arg('hour', '22'), query: 'motion=1&motion-frames=36000' })
   await page.goto(address.href)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.pipelines?.loaderDismissed !== false && (globalThis.engine.explore || globalThis.engine.alive?.riding || globalThis.engine.me?.feet)), null, { timeout: 300_000 })
   const failure = await page.evaluate(bootFailure)
@@ -341,6 +342,8 @@ try {
   const device = await page.evaluate(() => ({ preset: globalThis.engine.graphics?.preset ?? null, window: [innerWidth, innerHeight], build: globalThis.engine.build ?? null, hour: globalThis.engine.hour ?? null }))
   if (prefs !== 'auto' && device.preset !== prefs) throw new Error(`the page runs ${device.preset}, not the ${prefs} it was given`)
   console.log(`in the city (${site.what}): ${JSON.stringify(device)}`)
+  // (Said now, before a minute of play is spent: by day nothing here is judged as a night drive.)
+  if (!(device.hour >= 20 || device.hour <= 5)) throw new Error(`the page's hour is ${device.hour}, not night: give --hour between 20 and 5`)
   await page.evaluate(inPage, { route: ROUTE, shop: { ...SHOP, id: storefrontId(SHOP) } })
   const call = (name, ...args) => page.evaluate(([n, a]) => globalThis.__slice[n](...a), [name, args])
   const set = await call('setUp')
