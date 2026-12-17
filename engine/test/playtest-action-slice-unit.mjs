@@ -1,0 +1,216 @@
+// The Action Slice 1 analyzer (#1924) on made-up traces: every check catches the fault it is for, passes a clean run,
+// and never passes on missing data. Node only, no GPU.
+//
+//   node engine/test/playtest-action-slice-unit.mjs
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSim, motionStart, motionSubmitted, paceProbe } from '../page/pace-probe.ts'
+import { analyze, exitCodeOf, markdown } from './playtest-action-slice-lib.mjs'
+
+const SPEED = 15 // m/s
+
+/** A clean drive: straight along x at 15 m/s, a mover tick answered every frame. `edit(row, i)` spoils it. */
+function trace({ fps = 60, seconds = 8, events = [[0, 1, MOTION_BODY_LOD, 0]], edit = () => {} } = {}) {
+  const rows = []
+  for (let i = 0; i < Math.round(fps * seconds); i++) {
+    const t = i / fps, dt = 1 / fps
+    // 120 Hz steps to a frame's worth of time, as the mover takes them.
+    const steps = Math.floor((i + 1) * 120 / fps) - Math.floor(i * 120 / fps)
+    const row = {
+      now: 1000 + t * 1000, simDt: dt, drawDt: dt, skipped: 0, worldRate: 1, paused: 0, tickTook: dt, askedS: dt, steppedS: steps / 120,
+      answers: 1, answerAgeMs: 4, bodies: 3, carId: 7, drawnX: SPEED * t, drawnY: 2, drawnZ: 0, solverX: SPEED * Math.floor((i + 1) * 120 / fps) / 120, solverY: 2, solverZ: 0,
+      kmh: SPEED * 3.6, frontX: 1, frontZ: 0, touches: 0, carHits: 0, eyeX: SPEED * t - 6, eyeY: 4, eyeZ: 0, yaw: 0, pitch: 0, fov: 70,
+      keys: 1, taaReset: 0, cutBits: 0, indoors: 0,
+      frame: i + 1, solverFrontX: 1, solverFrontZ: 0, shownSpeed: Math.round(SPEED * 3.6 / 1.609344), shownMph: 1, submitted: i + 1, gpuDone: i, gpuDoneAt: 1000 + t * 1000,
+    }
+    edit(row, i)
+    rows.push(MOTION_COLUMNS.map((c) => row[c]))
+  }
+  return { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events, droppedRows: 0, droppedEvents: 0, notRecorded: ['shake', 'room'] }
+}
+
+const run = (dump, extra = {}) => analyze({ dump, pageErrors: [], lateCompiles: 0, anomalies: [], ...extra })
+const of = (result, id) => result.checks.find((c) => c.id === id)
+
+test('a clean interpolated drive passes every check, at 30, 48 and 60 fps', () => {
+  for (const fps of [30, 48, 60]) {
+    const result = run(trace({ fps }))
+    assert.equal(result.verdict, 'PASS', `${fps} fps: ${JSON.stringify(result.checks.filter((c) => c.status !== 'pass'))}`)
+    assert.equal(of(result, 'drive-smooth').ratio.p01, 1)
+    assert.equal(of(result, 'drive-smooth').ratio.p99, 1)
+  }
+  assert.equal(exitCodeOf('PASS'), 0)
+})
+
+test('the uninterpolated pose at 60 fps fails: drawn speed from -0.49 to 2.00 of the true speed', () => {
+  // The drawn car's steps as measured: nothing like the solver's, frame by frame, but the same on the whole.
+  const ratios = [2, -0.49, 1.49, 1]
+  let x = 0
+  const result = run(trace({ edit: (r, i) => { if (i) x += ratios[i % 4] * SPEED / 60; r.drawnX = x } }))
+  const driving = of(result, 'drive-smooth')
+  assert.equal(driving.status, 'fail')
+  assert.ok(driving.backward > 0)
+  assert.equal(driving.ratio.p01, -0.49)
+  assert.equal(driving.ratio.p99, 2)
+  assert.equal(of(result, 'pose-snap').status, 'fail')
+  assert.equal(result.verdict, 'FAIL')
+  assert.equal(exitCodeOf(result.verdict), 1)
+})
+
+test('a slide is not a fault: the car moves across its nose and its dial reads only along it', () => {
+  // Nose 45 degrees off the way it goes: the dial reads 0.71 of the speed.
+  const slide = run(trace({ edit: (r) => { r.kmh *= 0.707; r.shownSpeed = Math.round(r.kmh / 1.609344); r.frontX = r.solverFrontX = 0.707; r.frontZ = r.solverFrontZ = 0.707 } }))
+  assert.equal(of(slide, 'drive-smooth').status, 'pass')
+  assert.equal(of(slide, 'drive-smooth').ratio.p99, 1)
+  assert.equal(of(slide, 'speedometer').status, 'pass', JSON.stringify(of(slide, 'speedometer')))
+})
+
+test('one standing frame fails driving', () => {
+  const result = run(trace({ edit: (r, i) => { if (i === 200) r.drawnX = SPEED * 199 / 60 } }))
+  assert.equal(of(result, 'drive-smooth').status, 'fail')
+  assert.equal(of(result, 'drive-smooth').standing, 1)
+})
+
+test('slow motion at 0.75x fails, and a second of it inside a clean run is found', () => {
+  assert.equal(of(run(trace({ edit: (r) => { r.steppedS *= 0.75 } })), 'sim-rate').status, 'fail')
+  const patch = of(run(trace({ edit: (r, i) => { if (i >= 200 && i < 260) r.steppedS *= 0.75 } })), 'sim-rate')
+  assert.equal(patch.status, 'fail')
+  assert.ok(patch.worstRate < 0.8)
+  // Slow motion the player asked for is not the fault.
+  assert.equal(of(run(trace({ edit: (r) => { r.worldRate = 0.25; r.steppedS *= 0.25 } })), 'sim-rate').status, 'not-measured')
+})
+
+test('a 0.4 m snap with nothing touching fails; the same with a contact is reported, not failed', () => {
+  const jump = (r, i) => { if (i >= 300) r.drawnX += 0.4 }
+  assert.equal(of(run(trace({ edit: jump })), 'pose-snap').status, 'fail')
+  const hit = of(run(trace({ edit: (r, i) => { jump(r, i); if (i === 300) r.carHits = 1 } })), 'pose-snap')
+  assert.equal(hit.status, 'pass')
+  assert.equal(hit.contactM.max, 0.4)
+})
+
+test('an eye jerk fails unless a contact, the runner or a key on foot explains it', () => {
+  const jerk = (r, i) => { if (i >= 300) r.eyeY += 0.3 }
+  assert.equal(of(run(trace({ edit: jerk })), 'eye-jerk').status, 'fail')
+  assert.equal(of(run(trace({ edit: (r, i) => { jerk(r, i); if (i === 299) r.carHits = 1 } })), 'eye-jerk').status, 'pass')
+  assert.equal(of(run(trace({ edit: jerk }), { marks: [{ name: 'rocket', from: 5900, to: 6500 }] }), 'eye-jerk').status, 'pass')
+  const foot = (keys) => (r, i) => { jerk(r, i); r.carId = 0; if (keys && i >= 298) r.keys = 3 }
+  assert.equal(of(run(trace({ edit: foot(false) })), 'eye-jerk').status, 'fail')
+  assert.equal(of(run(trace({ edit: foot(true) })), 'eye-jerk').status, 'pass')
+  // In a car the pilot taps its keys all the time: that excuses nothing.
+  assert.equal(of(run(trace({ edit: (r, i) => { jerk(r, i); if (i >= 298) r.keys = 3 } })), 'eye-jerk').status, 'fail')
+})
+
+test('a spurious history reset fails by name; a scene change the runner made does not', () => {
+  for (const reason of ['flags', 'march.maps', 'march.under', 'requested']) {
+    const c = of(run(trace({ edit: (r, i) => { if (i === 300) { r.taaReset = 1; r.cutBits = MOTION_CUT[reason] } } })), 'taa-reset')
+    assert.equal(c.status, 'fail', reason)
+    assert.deepEqual(c.reasons, { [reason]: 1 })
+  }
+  // With TAA off no reset is told, but a cut still drops the marcher's history.
+  assert.equal(of(run(trace({ edit: (r, i) => { if (i === 300) r.cutBits = MOTION_CUT['march.maps'] } })), 'taa-reset').status, 'fail')
+  const teleport = trace({ edit: (r, i) => { if (i === 300) { r.taaReset = 1; r.cutBits = MOTION_CUT.teleport } } })
+  assert.equal(of(run(teleport), 'taa-reset').status, 'fail')
+  const marks = [{ name: 'dismount', from: 5900, to: 6500, cut: true }]
+  assert.equal(of(run(teleport, { marks }), 'taa-reset').status, 'pass')
+  // The same window never excuses a change of the marcher's flags.
+  assert.equal(of(run(trace({ edit: (r, i) => { if (i === 300) { r.taaReset = 1; r.cutBits = MOTION_CUT.flags } } }), { marks }), 'taa-reset').status, 'fail')
+})
+
+test('a level of detail or visibility that toggles back within 0.5 s fails', () => {
+  const at = (...changes) => [[1000, 4, MOTION_BODY_LOD, 0], ...changes.map(([now, value]) => [now, 4, MOTION_BODY_LOD, value])]
+  const flicker = of(run(trace({ events: at([3000, 1], [3300, 0]) })), 'body-flicker')
+  assert.equal(flicker.status, 'fail')
+  assert.equal(flicker.first[0].ms, 300)
+  assert.equal(of(run(trace({ events: at([3000, -1], [3300, 0]) })), 'body-flicker').status, 'fail')
+  assert.equal(of(run(trace({ events: at([3000, 1], [3900, 0]) })), 'body-flicker').status, 'pass')
+  // Out of view and back while the camera turned is not a flicker; a level that toggles is, turning or not.
+  const turning = (events) => run(trace({ events, edit: (r) => { r.yaw = r.now > 3100 && r.now < 3250 ? 0.4 : 0 } }))
+  assert.equal(of(turning(at([3000, -1], [3300, 0])), 'body-flicker').status, 'pass')
+  assert.equal(of(turning(at([3000, 1], [3300, 0])), 'body-flicker').status, 'fail')
+})
+
+test('a stall, a late compile and a page error each fail', () => {
+  const stall = run(trace({ edit: (r, i) => { if (i >= 300) r.now += 200 } }))
+  assert.equal(of(stall, 'stalls').status, 'fail')
+  assert.equal(of(stall, 'stalls').gaps, 1)
+  assert.equal(of(run(trace(), { anomalies: [{ kind: 'frame_stall', behindLoader: false, summary: 'x' }] }), 'stalls').status, 'fail')
+  assert.equal(of(run(trace(), { anomalies: [{ kind: 'frame_stall', behindLoader: true, summary: 'boot' }] }), 'stalls').status, 'pass')
+  assert.equal(of(run(trace(), { lateCompiles: 1 }), 'late-compiles').status, 'fail')
+  assert.equal(of(run(trace(), { pageErrors: ['boom'] }), 'page-errors').status, 'fail')
+})
+
+test('a heading that snaps with nothing touching fails; with a contact it is reported', () => {
+  const turn = (r, i) => { if (i >= 300) { r.frontX = Math.cos(0.2); r.frontZ = Math.sin(0.2) } }
+  const snapped = of(run(trace({ edit: turn })), 'yaw-snap')
+  assert.equal(snapped.status, 'fail')
+  assert.ok(Math.abs(snapped.worstNoContact.deg - 11.459) < 0.01)
+  assert.equal(of(run(trace({ edit: (r, i) => { turn(r, i); if (i === 300) r.carHits = 1 } })), 'yaw-snap').status, 'pass')
+})
+
+test('a bouncing speedometer (38, 22, 29) fails, and so does one that reads half the speed', () => {
+  const bounce = of(run(trace({ edit: (r, i) => { if (i === 300) r.shownSpeed = 22; if (i === 301) r.shownSpeed = 29 } })), 'speedometer')
+  assert.equal(bounce.status, 'fail')
+  assert.ok(bounce.jumps >= 2)
+  // Two mph up and straight back is a bounce; one mph is the dial's own rounding, and a steady climb is speeding up.
+  assert.equal(of(run(trace({ edit: (r, i) => { if (i === 300) r.shownSpeed += 2 } })), 'speedometer').bounces, 1)
+  assert.equal(of(run(trace({ edit: (r, i) => { if (i % 2) r.shownSpeed += 1 } })), 'speedometer').status, 'pass')
+  assert.equal(of(run(trace({ edit: (r, i) => { r.shownSpeed += i >= 300 ? 2 : 0 } })), 'speedometer').status, 'pass')
+  const half = of(run(trace({ edit: (r) => { r.shownSpeed = 17 } })), 'speedometer')
+  assert.equal(half.status, 'fail')
+  assert.equal(half.jumps, 0)
+  assert.ok(half.wrongFrames > 0)
+})
+
+test('frames the GPU finishes in bunches fail', () => {
+  const bunched = of(run(trace({ edit: (r, i) => { r.gpuDone = i - (i % 3); r.gpuDoneAt = 1000 + (i - (i % 3)) * 1000 / 60 } })), 'frames-reached')
+  assert.equal(bunched.status, 'fail')
+  assert.ok(bunched.share < 0.4)
+})
+
+test('missing data is never a pass', () => {
+  const blind = analyze({ dump: trace({ events: [], edit: (r) => { for (const c of MOTION_COLUMNS) if (c !== 'now') r[c] = null } }) })
+  assert.equal(blind.verdict, 'INCOMPLETE')
+  assert.equal(exitCodeOf(blind.verdict), 3)
+  for (const c of blind.checks) if (c.id !== 'stalls') assert.equal(c.status, 'not-measured', c.id)
+  assert.equal(run(trace({ seconds: 1 })).verdict, 'INCOMPLETE')
+  assert.equal(run({ ...trace(), droppedRows: 5 }).verdict, 'INCOMPLETE')
+  assert.throws(() => analyze({ dump: { schema: 'other' } }))
+  assert.match(markdown(blind, { head: 'abc' }), /Action Slice 1: INCOMPLETE/)
+})
+
+test('the page\'s own recorder writes rows the analyzer reads', async () => {
+  motionStart({ on: true, frames: 1000 })
+  motionReset()
+  let sent = 0
+  for (let i = 0; i < 480; i++) {
+    const now = 5000 + i * (1000 / 60), x = (SPEED * i / 60) * 10
+    // The frame loop's order: the answer lands, the next tick goes out, the frame is drawn.
+    if (i) paceProbe.noteMoverStep(2, 1)
+    motionSim(now, 1 / 60, false, false, i > 0, ++sent)
+    motionSubmitted({ onSubmittedWorkDone: () => Promise.resolve() })
+    await null
+    motionFrame({
+      now, simDt: 1 / 60, drawDt: 1 / 60, worldRate: 1, paused: false, bodies: 1, eye: [x - 60, 40, 0], yaw: 0, pitch: 0, tanHalf: 0.7,
+      keys: 1, taaReset: false, cutBits: 0, indoors: false, struck: null,
+      car: { id: 7, drawn: [x, 20, 0], solver: [x, 20, 0], front: [1, 0, 0], solverFront: [1, 0, 0], kmh: SPEED * 3.6, touches: 0, shownSpeed: 54, shownMph: false },
+    })
+    motionBodiesBegin()
+    motionBody(now, 7, MOTION_BODY_LOD, i === 200 ? 1 : 0)
+    motionBodiesEnd(now, MOTION_BODY_LOD)
+  }
+  const dump = motionDump()
+  assert.equal(dump.rows.length, 480)
+  assert.deepEqual(globalThis.__motion.dump(), dump)
+  const result = run(JSON.parse(JSON.stringify(dump)))
+  assert.equal(of(result, 'drive-smooth').status, 'pass', JSON.stringify(of(result, 'drive-smooth')))
+  assert.equal(of(result, 'sim-rate').status, 'pass', JSON.stringify(of(result, 'sim-rate')))
+  assert.equal(of(result, 'sim-rate').worstRate, 1)
+  assert.equal(of(result, 'pose-snap').status, 'pass')
+  assert.equal(of(result, 'eye-jerk').status, 'pass')
+  assert.equal(of(result, 'yaw-snap').status, 'pass')
+  assert.equal(of(result, 'speedometer').status, 'pass', JSON.stringify(of(result, 'speedometer')))
+  assert.equal(dump.rows.at(-1)[MOTION_COLUMNS.indexOf('gpuDone')], 480)
+  assert.equal(of(result, 'body-flicker').status, 'fail')
+  motionReset()
+  assert.equal(motionDump().rows.length, 0)
+})

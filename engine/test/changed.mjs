@@ -157,7 +157,8 @@ export const OUTSIDE_RUNNERS = {
   // Helpers imported by checks
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
-  'shader-isa-lib.mjs': { kind: 'helper', reason: 'Mesa shader-statistics parser and gate imported by shader-isa.mjs and shader-isa-parse.mjs (#1880)' },
+  'playtest-action-slice-lib.mjs': { kind: 'helper', reason: 'the Action Slice 1 telemetry analyzer (#1924), imported by playtest-action-slice.mjs and playtest-action-slice-unit.mjs' },
+    'shader-isa-lib.mjs': { kind: 'helper', reason: 'Mesa shader-statistics parser and gate imported by shader-isa.mjs and shader-isa-parse.mjs (#1880)' },
   'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
   'webkit-response.mjs': { kind: 'helper', reason: "WebKit's buffer-keeping Response for Node checks, imported by network-opt.mjs and phone-streaming-lifecycle.mjs" },
   'stream-sim.mjs': { kind: 'helper', reason: 'the stream simulator (#704), imported by stream-at-speed.mjs and run by hand for speed sweeps' },

@@ -370,6 +370,7 @@ export function noteStorageWrite(n = 1): void {
 }
 
 export function noteMoverStep(steps: number, stepMs: number): void {
+  if (motionRows) motionAnswered(steps)
   if (Number.isFinite(steps) && steps > 0) {
     structData[SW_MOVER_STEPS_TOTAL] += steps
     if (steps > structData[SW_MOVER_STEPS_PEAK]) structData[SW_MOVER_STEPS_PEAK] = steps
@@ -671,6 +672,337 @@ export const paceProbe = {
   installStructuralHooks,
   structuralSnapshot,
   analyseStructuralPace,
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The motion probe (#1924): what moved, and why the picture's history was dropped, for every drawn frame.
+//
+//   ?motion=1     turns it on. It is its own switch: `?pace=1` adds a GPU clock phase and wraps DOM methods, and a
+//                 playtest has to run the page a player runs. Off, the frame loop asks `motionOn()` and does nothing.
+//   __motion      the page's global while it is on: `dump()` and `reset()`, read by engine/test/playtest-action-slice.mjs
+//                 and judged by engine/test/playtest-action-slice-lib.mjs.
+//
+// Rows hold one drawn frame each (`MOTION_COLUMNS`): positions in metres, times in ms (`now`, `answerAgeMs`) or
+// seconds (the rest), NaN where there is nothing to say. `askedS` is the wall time covered by the mover ticks
+// answered since the last row and `steppedS` what the mover simulated for them: a tick and its answer are paired here
+// (one is in flight at a time), so the ratio of their sums is exact at any frame rate.
+// `frame` counts drawn frames, `submitted` those handed to the GPU, `gpuDone` the latest the GPU has finished and
+// `gpuDoneAt` when the page was told (a page cannot see the display; this is as near as it gets). `shownSpeed` is the
+// number on the driving dial itself, `shownMph` its unit.
+// Body events are [now, key, channel, value]: channel 0 is a mesh car's level of detail (-1: no longer drawn), 1 a
+// living thing's look (-1: gone). Not recorded, being private to the camera: shake and its clearance (`room`).
+
+export const MOTION_SCHEMA = 'voxelwright.motion/1'
+export const MOTION_COLUMNS = [
+  'now', 'simDt', 'drawDt', 'skipped', 'worldRate', 'paused', 'tickTook', 'askedS', 'steppedS', 'answers', 'answerAgeMs', 'bodies',
+  'carId', 'drawnX', 'drawnY', 'drawnZ', 'solverX', 'solverY', 'solverZ', 'kmh', 'frontX', 'frontZ', 'touches', 'carHits',
+  'eyeX', 'eyeY', 'eyeZ', 'yaw', 'pitch', 'fov', 'keys', 'taaReset', 'cutBits', 'indoors',
+  'frame', 'solverFrontX', 'solverFrontZ', 'shownSpeed', 'shownMph', 'submitted', 'gpuDone', 'gpuDoneAt',
+] as const
+export type MotionColumn = (typeof MOTION_COLUMNS)[number]
+export const MOTION_NOT_RECORDED = ['shake', 'room'] as const
+/** Why the frame loop called a frame a camera cut (bits), and the two other ways TAA's history is dropped. */
+export const MOTION_CUT = { invalid: 1, teleport: 2, turn: 4, fov: 8, flags: 16, 'march.maps': 32, 'march.under': 64, requested: 128, 'was-inactive': 256 } as const
+export const MOTION_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'Space', 'KeyF'] as const
+export const MOTION_BODY_LOD = 0
+export const MOTION_BODY_LOOK = 1
+/** Two minutes at 120 frames a second. */
+export const MOTION_FRAMES = 14_400
+const MOTION_EVENTS = 20_000
+/** A `Struck` flag (living/mod.rs) for a wheel's load from the road: not something the car ran into. */
+const MOTION_ROAD_LOAD = 32
+const NM = MOTION_COLUMNS.length
+const COL = Object.fromEntries(MOTION_COLUMNS.map((name, i) => [name, i])) as Record<MotionColumn, number>
+
+let motionRows: Float64Array | null = null
+let motionSize = 0, motionCount = 0
+let motionEvents: Float64Array | null = null
+let motionEventCount = 0
+// Between two drawn rows.
+let motionSkipped = 0, motionTick = NaN, motionAsked = 0, motionStepped = 0, motionAnswers = 0, motionAnswerAt = NaN
+// The mover tick in flight: the wall time it covers, and when the last one was sent.
+let motionTickWall = NaN, motionTickNow = NaN, motionTickSentAt = 0, motionOwed = 0
+let motionStruckSeen: unknown = null
+let motionSubmits = 0, motionGpuDone = NaN, motionGpuDoneAt = NaN, motionRun = 0
+/** Each body's last state by `key * 2 + channel`, and the plan it was last seen in. */
+const motionBodies = new Map<number, { value: number; seen: number }>()
+let motionPlan = 0
+
+const moverAnswer = (steps: number) => (Number.isFinite(steps) && steps > 0 ? steps / 120 : 0)
+function motionAnswered(steps: number): void {
+  motionAnswers++
+  motionAnswerAt = perfNow()
+  // An answer whose tick's wall time is unknown (the first after a rest) is left out of both sums.
+  if (Number.isFinite(motionTickWall)) {
+    motionAsked += motionTickWall
+    motionStepped += moverAnswer(steps)
+    motionTickWall = NaN
+  }
+}
+
+/** Whether the motion probe records. */
+export const motionOn = (): boolean => motionRows !== null
+
+/** Once every due tick, drawn or not, after the mover has been asked. `blocked`: the draw is skipped (the GPU queue
+ *  is full) while the sim runs all the same. `tickSentAt`, `ticking`: the frame loop's `getTickSentAt`, `getTicking`. */
+export function motionSim(now: number, simDt: number, blocked: boolean, paused: boolean, ticking: boolean, tickSentAt: number): void {
+  if (!motionRows) return
+  if (blocked) motionSkipped++
+  motionOwed += simDt
+  if (tickSentAt > 0 && tickSentAt !== motionTickSentAt) {
+    motionTickSentAt = tickSentAt
+    motionTick = Math.min(0.1, motionOwed)
+    motionTickWall = Number.isFinite(motionTickNow) ? (now - motionTickNow) / 1000 : NaN
+    motionTickNow = now
+    motionOwed = 0
+  } else if (paused || (!ticking && !(motionEngineBodies() > 0))) {
+    // Nothing to move: the time until the next tick is not the mover's to make up.
+    motionTickNow = NaN
+    motionOwed = 0
+  }
+}
+
+/** Once a drawn frame, after its work is submitted: counts it, and notes when the GPU has finished it. */
+export function motionSubmitted(queue: { onSubmittedWorkDone?(): Promise<unknown> }): void {
+  if (!motionRows || typeof queue.onSubmittedWorkDone !== 'function') return
+  const seq = ++motionSubmits, run = motionRun
+  void queue.onSubmittedWorkDone().then(() => {
+    if (run !== motionRun || seq <= motionGpuDone) return
+    motionGpuDone = seq
+    motionGpuDoneAt = perfNow()
+  }, () => { /* a lost device finishes nothing */ })
+}
+
+export interface MotionCar {
+  readonly id: number
+  readonly drawn: readonly number[]
+  readonly solver: readonly number[] | null
+  readonly front: readonly number[]
+  readonly solverFront: readonly number[] | null
+  readonly kmh: number
+  readonly touches: number
+  /** The number on the driving dial and whether it reads in mph; NaN with no dial. */
+  readonly shownSpeed: number
+  readonly shownMph: boolean
+}
+
+export interface MotionFrame {
+  readonly now: number
+  readonly simDt: number
+  readonly drawDt: number
+  readonly worldRate: number
+  readonly paused: boolean
+  readonly bodies: number
+  /** World cells (10 to a metre). */
+  readonly eye: readonly number[]
+  readonly yaw: number
+  readonly pitch: number
+  readonly tanHalf: number
+  readonly keys: number
+  readonly taaReset: boolean
+  readonly cutBits: number
+  readonly indoors: boolean
+  /** World cells. */
+  readonly car: MotionCar | null
+  readonly struck: readonly { a: number; b: number; flags?: number }[] | null
+}
+
+/** One drawn frame. */
+export function motionFrame(f: MotionFrame): void {
+  const rows = motionRows
+  if (!rows) return
+  const o = (motionCount % motionSize) * NM
+  motionCount++
+  rows.fill(NaN, o, o + NM)
+  const set = (name: MotionColumn, v: number) => { rows[o + COL[name]] = v }
+  set('now', f.now); set('simDt', f.simDt); set('drawDt', f.drawDt); set('skipped', motionSkipped); set('worldRate', f.worldRate); set('paused', f.paused ? 1 : 0)
+  set('tickTook', motionTick); set('askedS', motionAsked); set('steppedS', motionStepped); set('answers', motionAnswers)
+  set('answerAgeMs', perfNow() - motionAnswerAt); set('bodies', f.bodies)
+  motionSkipped = 0; motionTick = NaN; motionAsked = 0; motionStepped = 0; motionAnswers = 0
+  const car = f.car
+  let hits = 0
+  const struck = f.struck
+  if (struck?.length) {
+    for (let i = struck.length - 1; i >= 0 && struck[i] !== motionStruckSeen; i--) {
+      const s = struck[i]
+      if (car && (s.a === car.id || s.b === car.id) && !((s.flags ?? 0) & MOTION_ROAD_LOAD)) hits++
+    }
+    motionStruckSeen = struck[struck.length - 1]
+  }
+  set('carId', car?.id ?? 0)
+  if (car) {
+    set('drawnX', car.drawn[0] / CELLS_PER_M); set('drawnY', car.drawn[1] / CELLS_PER_M); set('drawnZ', car.drawn[2] / CELLS_PER_M)
+    if (car.solver) { set('solverX', car.solver[0] / CELLS_PER_M); set('solverY', car.solver[1] / CELLS_PER_M); set('solverZ', car.solver[2] / CELLS_PER_M) }
+    set('kmh', car.kmh); set('frontX', car.front[0]); set('frontZ', car.front[2]); set('touches', car.touches)
+    if (car.solverFront) { set('solverFrontX', car.solverFront[0]); set('solverFrontZ', car.solverFront[2]) }
+    set('shownSpeed', car.shownSpeed); set('shownMph', car.shownMph ? 1 : 0)
+  }
+  set('frame', motionCount); set('submitted', motionSubmits); set('gpuDone', motionGpuDone); set('gpuDoneAt', motionGpuDoneAt)
+  set('carHits', hits)
+  set('eyeX', f.eye[0] / CELLS_PER_M); set('eyeY', f.eye[1] / CELLS_PER_M); set('eyeZ', f.eye[2] / CELLS_PER_M)
+  set('yaw', f.yaw); set('pitch', f.pitch); set('fov', (2 * Math.atan(f.tanHalf) * 180) / Math.PI)
+  set('keys', f.keys); set('taaReset', f.taaReset ? 1 : 0); set('indoors', f.indoors ? 1 : 0)
+  // (With TAA off "asked for" and "was not running" stand on every frame and drop nothing.)
+  set('cutBits', f.taaReset ? f.cutBits : f.cutBits & ~(MOTION_CUT.requested | MOTION_CUT['was-inactive']))
+}
+
+function motionEvent(now: number, key: number, channel: number, value: number): void {
+  const e = motionEvents!
+  const o = (motionEventCount % MOTION_EVENTS) * 4
+  motionEventCount++
+  e[o] = now; e[o + 1] = key; e[o + 2] = channel; e[o + 3] = value
+}
+
+/** Starts a look at the bodies of one frame; `motionBody` names each, `motionBodiesEnd` marks those gone. */
+export function motionBodiesBegin(): void { motionPlan++ }
+
+/** One body's drawn state on one channel: recorded when it differs from the last. */
+export function motionBody(now: number, key: number, channel: number, value: number): void {
+  if (!motionRows) return
+  const id = key * 2 + channel
+  const had = motionBodies.get(id)
+  if (!had) {
+    motionBodies.set(id, { value, seen: motionPlan })
+    motionEvent(now, key, channel, value)
+    return
+  }
+  had.seen = motionPlan
+  if (had.value === value) return
+  had.value = value
+  motionEvent(now, key, channel, value)
+}
+
+/** Whatever was drawn on `channel` and was not named since `motionBodiesBegin` is no longer drawn. */
+export function motionBodiesEnd(now: number, channel: number): void {
+  if (!motionRows) return
+  for (const [id, b] of motionBodies) {
+    if (((id % 2) + 2) % 2 !== channel || b.seen === motionPlan || b.value === -1) continue
+    b.value = -1
+    motionEvent(now, (id - channel) / 2, channel, -1)
+  }
+}
+
+export interface MotionDump {
+  schema: typeof MOTION_SCHEMA
+  columns: readonly string[]
+  /** Oldest first, one array a drawn frame; null where there was no number. */
+  rows: (number | null)[][]
+  events: number[][]
+  /** Rows and events the rings could not hold. */
+  droppedRows: number
+  droppedEvents: number
+  notRecorded: readonly string[]
+}
+
+export function motionDump(): MotionDump {
+  const rows: (number | null)[][] = [], events: number[][] = []
+  const held = Math.min(motionCount, motionSize)
+  for (let j = motionCount - held; j < motionCount; j++) {
+    const o = (j % motionSize) * NM
+    const row: (number | null)[] = new Array(NM)
+    for (let c = 0; c < NM; c++) { const v = motionRows![o + c]; row[c] = Number.isFinite(v) ? Math.round(v * 1e5) / 1e5 : null }
+    rows.push(row)
+  }
+  const heldEvents = Math.min(motionEventCount, MOTION_EVENTS)
+  for (let j = motionEventCount - heldEvents; j < motionEventCount; j++) {
+    const o = (j % MOTION_EVENTS) * 4
+    events.push([motionEvents![o], motionEvents![o + 1], motionEvents![o + 2], motionEvents![o + 3]])
+  }
+  return { schema: MOTION_SCHEMA, columns: MOTION_COLUMNS, rows, events, droppedRows: motionCount - held, droppedEvents: motionEventCount - heldEvents, notRecorded: MOTION_NOT_RECORDED }
+}
+
+/** Empties the rings, so a recording starts now. */
+export function motionReset(): void {
+  motionCount = 0; motionEventCount = 0
+  motionSkipped = 0; motionTick = NaN; motionAsked = 0; motionStepped = 0; motionAnswers = 0; motionAnswerAt = NaN
+  motionTickWall = NaN; motionTickNow = NaN; motionOwed = 0
+  motionStruckSeen = null
+  motionSubmits = 0; motionGpuDone = NaN; motionGpuDoneAt = NaN; motionRun++
+  motionBodies.clear()
+}
+
+/** What the sampler reads of living.ts `Living`: the car ridden, its drawn and solver poses, what struck, every thing's look. */
+export interface MotionLiving<T extends { id: number; lookHeld?: boolean; state?: { touches: number } }> {
+  readonly riding: T | null
+  where(thing: T, source?: 'solver'): { at: readonly number[]; front: readonly number[] } | null
+  readonly telemetry: { kmh: number } | null
+  readonly struck: readonly { a: number; b: number; flags?: number }[]
+  readonly things: readonly T[]
+  pieces(thing: T): { body?: { meshDrawn?: boolean } | undefined; worn: readonly unknown[] }
+}
+
+/** The frame loop's part of one drawn frame; the rest the sampler reads from `alive` and `husk`. */
+export interface MotionSample<T extends { id: number; lookHeld?: boolean; state?: { touches: number } }> {
+  readonly now: number
+  readonly simDt: number
+  readonly drawDt: number
+  readonly worldRate: number
+  readonly paused: boolean
+  readonly eye: readonly number[]
+  readonly yaw: number
+  readonly pitch: number
+  readonly tanHalf: number
+  readonly indoors: boolean
+  readonly taaReset: boolean
+  readonly cutBits: number
+  held(code: string): boolean
+  readonly alive: MotionLiving<T> | null
+  /** husk-car.ts `huskStreet()`: `levels` rows begin with a drawn car's key and level. */
+  readonly husk: { stats(): { levels: readonly (readonly number[])[] } } | null
+}
+
+const motionEngineBodies = (): number => (globalThis as unknown as { engine?: { bodies?: number } }).engine?.bodies ?? NaN
+
+/** Reads the car, the keys and every body's drawn state, and writes the frame's row. Allocates: call only while on. */
+export function motionSample<T extends { id: number; lookHeld?: boolean; state?: { touches: number } }>(f: MotionSample<T>): void {
+  if (!motionRows) return
+  const alive = f.alive
+  let keys = 0
+  for (let i = 0; i < MOTION_KEYS.length; i++) if (f.held(MOTION_KEYS[i])) keys |= 1 << i
+  let car: MotionCar | null = null
+  const riding = alive?.riding
+  if (riding) {
+    const drawn = alive!.where(riding)
+    if (drawn) {
+      const solver = alive!.where(riding, 'solver')
+      // (living/readout.ts's dial: what the player reads, not what it was told.)
+      const page = (globalThis as unknown as { document?: { querySelector(s: string): { textContent: string | null } | null } }).document
+      const dial = page?.querySelector('.dh-spd')?.textContent
+      car = {
+        id: riding.id, drawn: drawn.at, front: drawn.front, solver: solver?.at ?? null, solverFront: solver?.front ?? null,
+        kmh: alive!.telemetry?.kmh ?? NaN, touches: riding.state?.touches ?? 0,
+        shownSpeed: dial ? Number(dial) : NaN, shownMph: page?.querySelector('.dh-unit')?.textContent === 'MPH',
+      }
+    }
+  }
+  motionFrame({
+    now: f.now, simDt: f.simDt, drawDt: f.drawDt, worldRate: f.worldRate, paused: f.paused, bodies: motionEngineBodies(),
+    eye: f.eye, yaw: f.yaw, pitch: f.pitch, tanHalf: f.tanHalf, keys, taaReset: f.taaReset, cutBits: f.cutBits, indoors: f.indoors,
+    car, struck: alive?.struck ?? null,
+  })
+  if (f.husk) {
+    motionBodiesBegin()
+    for (const [key, level] of f.husk.stats().levels) motionBody(f.now, key, MOTION_BODY_LOD, level)
+    motionBodiesEnd(f.now, MOTION_BODY_LOD)
+  }
+  if (alive) {
+    motionBodiesBegin()
+    for (const thing of alive.things) {
+      const look = alive.pieces(thing)
+      motionBody(f.now, thing.id, MOTION_BODY_LOOK, (look.body ? 1 : 0) | (look.body?.meshDrawn ? 2 : 0) | (thing.lookHeld ? 4 : 0) | (look.worn.length << 3))
+    }
+    motionBodiesEnd(f.now, MOTION_BODY_LOOK)
+  }
+}
+
+/** Turns the motion probe on when asked (`?motion=1`). */
+export function motionStart(opts: { readonly on: boolean; readonly frames?: number }): void {
+  if (!opts.on || motionRows) return
+  motionSize = opts.frames && opts.frames > 0 ? Math.min(Math.floor(opts.frames), PACE_FRAMES_MAX) : MOTION_FRAMES
+  motionRows = new Float64Array(motionSize * NM)
+  motionEvents = new Float64Array(MOTION_EVENTS * 4)
+  motionReset()
+  ;(globalThis as unknown as { __motion?: unknown }).__motion = { dump: motionDump, reset: motionReset }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

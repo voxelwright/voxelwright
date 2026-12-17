@@ -104,6 +104,9 @@ let checks = [
   ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
+  // Action Slice 1 (#1924): the telemetry analyzer on made-up traces, and the played session it judges.
+  ['playtest-action-slice-unit', 'node', ['test/playtest-action-slice-unit.mjs'], false, here, { noCore: true }],
+  ['playtest-action-slice', 'node', ['test/playtest-action-slice.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU' }],
   ['metal-trace', 'node', ['test/metal-trace.mjs', '--self-check'], false, here, { noCore: true }],
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
   ['overlay-pass', 'node', ['../games/voxels-world/test/overlay-pass.mjs'], false, here, { noCore: true }],
