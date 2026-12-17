@@ -1,4 +1,4 @@
-"""Patch matching on the GPU machine: python gpu_mvs.py WORK ID MINUTES   # WORK/ID as mvs.py cut it; writes WORK/ID/depth/VIEW.npz
+"""Patch matching on the GPU machine: python gpu_mvs.py WORK ID   # WORK/ID as mvs.py cut it; writes WORK/ID/depth/VIEW.npz
 
 Runs one picture at a time so a stop loses nothing, the appearance pass first and then the pass that asks the views to agree."""
 import pathlib
@@ -8,7 +8,7 @@ import time
 import numpy as np
 import pycolmap
 
-work, name, minutes = pathlib.Path(sys.argv[1]), sys.argv[2], float(sys.argv[3])
+work, name = pathlib.Path(sys.argv[1]), sys.argv[2]
 root, since = work / name, time.time()
 (root / 'depth').mkdir(exist_ok=True)
 

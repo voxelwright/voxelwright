@@ -111,6 +111,41 @@ The CMP Facade Database is CC BY-SA by its page. It has no scale, which was gues
 
 Valencia is for development. Haight, Outer Sunset and North Beach are only ever tested on. Real streets to train on come from elsewhere. Test labels are never made by `parse.py`: it once called a door a window, and a label would carry that on.
 
+### Many views to world cells
+
+`mv/` is the route without a strip: photographs of any day to 10 cm cells in the world that are full, known empty, or unknown. `mv/volume.py` says what a volume file holds, and it is the only way in: it refuses reserved photographs. The result is evidence for an answer in whole shapes, not cells to install: put into the game as it is, it shows loose chunks and holes.
+
+```sh
+cd engine/bay/recon/mv
+python bundle.py E01 all            # one solve of every camera of a front, tied to the learning half of the lidar
+python pairs.py pano E01            # level pairs of the 2023 drive; `more` pairs other days with it and with each other
+python mvs.py cut all E01           # the same photographs for COLMAP's patch matching
+# on a GPU machine: ../learn/exp1/gpu_stereo.py PACK OUT CONFIG WEIGHTS, gpu_masks.py OUT FOLDER ..., gpu_mvs.py WORK ID
+python settle.py rest E01 all       # what the cameras still miss by, from the GPU's shifts
+python fusion.py E01 all            # the volume; runs are stereo, pano, all, mvs, all+mvs
+python judge.py E01 pano all        # held-out lidar: depth, coverage, false surface, the shopfront storey apart
+python late.py E01 all              # the trained reader with the volume's confident cells laid over it
+python draw.py E01 all .4           # pictures from the judging cameras, and plans
+python test_mv.py
+```
+
+The stereo is WAFT-Stereo (exp1's choice), the patch matching COLMAP through `pycolmap-cuda12` 4.2.1 (BSD-3), the masks UperNet (MIT). Neither COLMAP nor `sweep.py` (planes swept on the CPU, for when no GPU is free) is a standing dependency.
+
+**What it gave, December 16, 2026**, on the half of the lidar no program built from. `Flat` is exp1's stereo laid on the wall line (E01 and W03 only). `Any cell` is the share of returns with some cell within 10 cm, an unanswered place counting as a miss; it flatters the volumes, which hold more cells than a flat answer. `Outermost` compares the first surface from the street where both routes answer.
+
+| | any cell: flat | drive alone | + other days | + COLMAP | outermost: flat | + other days |
+|---|---|---|---|---|---|---|
+| E01 all | .41 | .51 | .56 | .59 | .50 | .51 |
+| E01 shopfront storey (88 returns where both answer) | .09 | .36 | .37 | .36 | .20 | .41 |
+| W03 all | .40 | .67 | .68 | .72 | .50 | .43 |
+| W03 shopfront storey | .28 | .65 | .70 | .73 | .35 | .20 |
+
+So it finds far more of the building and does not beat the flat route at placing its first surface: that ties on E01 and is worse on W03. 7 to 13% of the cells beside a return stand more than 30 cm in front of it, 30% on W03's shopfront storey. Other days' photographs add .05 on E01 and almost nothing on W03 and W05: most of the gain is longer baselines and more pairs of the same drive. W05 (.51, with COLMAP .58) and E12 (.63 to .67) were made the same way; on W08 (.21) trees hide the upper floors and it knows little there.
+
+**Added late to the trained reader** (`late.py`, nothing retrained), returns within 10 cm: W03 .39 to .46 with other days' photographs (exp1's depth alone gives .45), cornices .13 to .56; E01 .45 to .46, cornices .28 to .37; W08 .53 to .55. Openings do not gain, and W03's shopfront storey falls from .36 to .25.
+
+Seen beside the withheld photographs: turrets, bay sides, cornices, hanging signs and W05's entries, more than a metre deep, stand as shapes. The fire escapes of W03 and W05 are missing, E01's hood is a stub, its doorways and right shop are not recessed, and a street pole and a banner are taken for the building.
+
 ## Advertising placements
 
 A billboard, poster frame, shelter panel, hoarding or screen is kept as a place whose picture can change (owner, December 16, 2026). Each area has one list of them, in this form: The frame and its supports become cells. The face carries no cells and no artwork.

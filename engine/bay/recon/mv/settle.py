@@ -147,7 +147,7 @@ def rest(name, run):
             files = [volume.BIG / f'out-{which}' / name / f"{p['name']}-{s}.npz" for s in 'LR']
             if not files[1].exists():
                 continue
-            L, R = (np.load(f)['shift'] for f in files)
+            L, R = map(fusion.shifts, files)
             x = np.arange(L.shape[1])
             back = np.take_along_axis(R, np.clip(np.rint(x - L), 0, L.shape[1] - 1).astype(int), 1)
             fb = p['L']['f'] * p['base']

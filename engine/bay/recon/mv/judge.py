@@ -45,16 +45,34 @@ def outermost(v, wall, least):
     return [g[0] for g in got], [g[1] for g in got]
 
 
+def stood(wall, sheets):
+    """The places a flat answer's cells take in the world."""
+    got = []
+    for s, sheet in zip(wall.strips, sheets):
+        r, c = np.nonzero(np.isfinite(sheet))
+        a = (c + .5) * .1
+        k = np.clip(np.searchsorted(s.start, a, 'right') - 1, 0, len(s.length) - 1)
+        x, z = (np.asarray(s.p)[k] + np.asarray(s.t)[k] * (a - np.asarray(s.start)[k])[:, None] + np.asarray(s.n)[k] * sheet[r, c][:, None]).T
+        got.append(np.stack([x, s.y1 - (r + .5) * .1, z], -1))
+    return np.concatenate(got)
+
+
 def main(name, runs, least=0.):
     wall = cut.Wall(name)
     p, strip, along, y, truth = measure.near(wall, split.halves()[1])
-    kind, stands = measure.kinds(name, p), fronts.sheet(p)
+    # only E01 and W03 have the older parser's boxes that sort returns into parts, and an exp1 to stand beside
+    kind, stands = measure.kinds(name, p) if name in measure.PARSED else np.zeros(len(p), int), fronts.sheet(p)
     low = p[:, 1] - wall.o[1] < STOREY
     groups = {'wall': (kind == 0) & stands, 'openings': kind == 2, 'cornices and ledges': kind == 1, 'all': kind >= 0,
               'shopfront storey': (kind >= 0) & low, 'above it': (kind >= 0) & ~low}
     tree = cKDTree(np.c_[strip * 100, along, y])
-    with np.load(split.OUT / f'stacks/stereo+fit-{name}.npz') as f:
-        old = measure.read(wall, [np.rint(fuse.middle(f[f's{j}'].astype(float)) * 10) / 10 for j in range(len(wall.strips))], strip, along, y)
+    old, flat = np.full(len(p), np.nan), split.OUT / f'stacks/stereo+fit-{name}.npz'
+    if flat.exists():
+        with np.load(flat) as f:
+            sheets = [np.rint(fuse.middle(f[f's{j}'].astype(float)) * 10) / 10 for j in range(len(wall.strips))]
+        old = measure.read(wall, sheets, strip, along, y)
+        near = cKDTree(stood(wall, sheets)).query(p)[0]
+        print(f'== {name} exp1 covers, within 10 and 20 cm:', ', '.join(f'{g} {(near[q] < .1).mean():.2f} {(near[q] < .2).mean():.2f}' for g, q in groups.items()))
     show = lambda e: '{n:4d} {median:>5}/{p90:<5} {within10:<4}'.format(**{'median': '-', 'p90': '-', 'within10': '-', **measure.say(e)})
     for run in runs:
         v = volume.load(volume.OUT / run / f'{name}.npz')

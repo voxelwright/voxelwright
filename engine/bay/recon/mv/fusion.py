@@ -111,6 +111,13 @@ def masked(path, shape):
     return cv2.dilate(cv2.imread(str(f), 0), np.ones((9, 9), np.uint8)) > 0
 
 
+def shifts(path):
+    """A stereo answer: as gpu_stereo.py wrote it, or as kept, in 1/32 pixel from -16 (a third of the size)."""
+    with np.load(path) as f:
+        v = f['shift']
+    return v.astype(np.float32) / 32 - 16 if v.dtype == np.uint16 else v
+
+
 def pack(name, which, run):
     """WAFT-Stereo over the pairs of pairs.py (`pano` or `more`), whose cameras are already the settled ones."""
     import pairs
@@ -126,7 +133,7 @@ def pack(name, which, run):
         files = [volume.BIG / f'out-{which}' / name / f"{p['name']}-{s}.npz" for s in 'LR']
         if not files[1].exists():
             continue
-        L, R = (np.load(f)['shift'] for f in files)
+        L, R = map(shifts, files)
         A, B = (np.array(move.get(p[s]['view'], [0] * 6)) for s in 'LR')
         for side, d, other, a, b in (('L', L, R, A, B), ('R', R, L, B, A)):
             m = p[side]
