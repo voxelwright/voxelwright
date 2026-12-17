@@ -131,7 +131,7 @@ def solid(spec, outline, roof, floors):
 
     # The measured front wins, including its cuts through the guessed shell.
     return dict(lot=[*ring.min(0).tolist(), *ring.max(0).tolist()], base=base,
-                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls, doorways=doorways,
+                plan=spans(sh.contains_xy(plan, s, d)), guessed=guessed, walls=walls, wallFinishes=build.wall_finishes(spec, walls), doorways=doorways,
                 runs=cells.runs(front, kinds).ravel().tolist(),
                 frontSources=np.bincount(sources).tolist(), levels=levels)
 

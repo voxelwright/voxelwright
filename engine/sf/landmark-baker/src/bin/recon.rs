@@ -67,6 +67,57 @@ fn volume(region: &Region, step: usize) -> LandmarkVolume {
     LandmarkVolume::from_bricks(step as u16, bricks)
 }
 
+/// For the two levels with close-up plaster relief, remember the exact cells
+/// after seating. A bounding box or a wider plane would also clad neighbours.
+/// Returns and recessed trim take the closest edge in their height interval.
+fn plaster_finish(r: &Region, coarse: &LandmarkVolume, walls: &[[f32; 6]], tags: Vec<u8>) -> landmarks::WallFinish {
+    let [nx, ny, nz] = r.size;
+    let nearest = |x: f32, y: f32, z: f32| {
+        let mut best = f32::INFINITY;
+        let mut tag = 1;
+        for (&[a, b, c, d, low, high], &finish) in walls.iter().zip(&tags) {
+            if y < low || y >= high { continue; }
+            let (u, v) = (c - a, d - b);
+            let t = (((x - a) * u + (z - b) * v) / (u * u + v * v)).clamp(0., 1.);
+            let (dx, dz) = (x - a - t * u, z - b - t * v);
+            let dist = dx * dx + dz * dz;
+            if dist < best {
+                best = dist;
+                tag = finish;
+            }
+        }
+        tag
+    };
+    let mut runs = Vec::new();
+    for level in 0..=1 {
+        let step = 1 << level;
+        let centre = |v: usize| (v as f32 + 0.5) * step as f32;
+        for z in 0..nz / step {
+            for x in 0..nx / step {
+                let key = (x | z << 10 | level << 20) as u32;
+                let mut start = 0;
+                let mut last = None;
+                for y in 0..=ny / step {
+                    let k = if y == ny / step { 0 } else if level == 0 {
+                        r.cells[r.at(x, y, z)]
+                    } else {
+                        coarse.sample_voxel(x as i32, y as i32, z as i32)
+                    };
+                    let tag = (material(k) == PLASTER).then(|| nearest(centre(x), centre(y), centre(z)));
+                    if tag != last {
+                        if let Some(f) = last {
+                            runs.push([key, start | ((y - 1) as u32) << 10 | u32::from(f) << 20]);
+                        }
+                        start = y as u32;
+                        last = tag;
+                    }
+                }
+            }
+        }
+    }
+    landmarks::WallFinish { tags, runs }
+}
+
 fn verify(pack: &LandmarkPack, r: &Region) {
     // A thin wall must have a solid parent at every handover. Asking for
     // a step can fall back to a finer volume, so verify the actual spacing.
@@ -549,6 +600,12 @@ fn main() {
             let path = format!("{}/{}_{}.bay", args[5], next(), next());
             load(&fs::read(&path).expect(&path), bay::load);
         }
+        assert_eq!(next() as usize, walls.len(), "one finish per wall");
+        let tags = walls.iter().map(|_| {
+            let tag = next();
+            assert!((0..=3).contains(&tag), "unknown wall finish");
+            tag as u8
+        }).collect();
         let (ground, guessed) = seat(&mut r, &mut owns, lot, base, &mut claimed, &walls, &doorways);
         fs::write(dir.join(format!("{id}.guessed.json")), format!("{guessed:?}")).unwrap();
         let [a, b, c, d] = lot;
@@ -557,12 +614,14 @@ fn main() {
             let start = (z - oz) as usize * nx + (a - ox) as usize;
             data.extend_from_slice(&owns[start..start + (c - a) as usize]);
         }
+        let volumes = [1, 2, 4, 8, 16].map(|s| volume(&r, s));
+        let finish = plaster_finish(&r, &volumes[1], &walls, tags);
         let pack = LandmarkPack {
             id: id as u32,
             flags: landmarks::FLAG_REPLACES_LOT,
             reach: [0., 0., 0., nx as f32 / 10., ny as f32 / 10., nz as f32 / 10.],
             night: [0.; 12],
-            volumes: [1, 2, 4, 8, 16].map(|s| volume(&r, s)).into(),
+            volumes: volumes.into(),
             owns_grid: Some(Grid2D {
                 u0_dm: a - ox,
                 w0_dm: b - oz,
@@ -574,6 +633,7 @@ fn main() {
             surface_grid: None,
             tread_grid: None,
             mask_grid: None,
+            finish,
             walls,
             decks: vec![],
         };
@@ -589,6 +649,8 @@ fn main() {
         }
         fs::write(dir.join(format!("{id}.cells")), audit).unwrap();
     }
+    let words = 1 + packs.iter().map(|p| p.finish.field_words()).sum::<usize>();
+    fs::write(dir.join("finish-words"), words.to_string()).unwrap();
     let wire = landmarks::encode_bundle(&packs);
     let decoded = landmarks::decode_any(&wire).unwrap();
     assert_eq!(decoded.len(), packs.len(), "LNDB limit exceeded");
@@ -601,6 +663,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishes_cover_only_plaster_including_returns_and_coarse_cells() {
+        let mut r = Region::new([0; 3], [16; 3]);
+        for (x, tint) in [(0, 5), (4, 153), (8, 23)] {
+            for y in 0..12 {
+                let i = r.at(x, y, 5);
+                r.cells[i] = kind(if y == 3 { GLASS } else { PLASTER }, tint);
+            }
+        }
+        let walls = [[0., 0., 10., 0., 0., 6.], [0., 0., 10., 0., 6., 12.]];
+        let f = plaster_finish(&r, &volume(&r, 2), &walls, vec![1, 2]);
+        assert_eq!(f.runs.len(), 15);
+        for x in [0, 4, 8] {
+            let key = x | 5 << 10;
+            assert!(f.runs.contains(&[key, 2 << 10 | 1 << 20]));
+            assert!(f.runs.contains(&[key, 4 | 5 << 10 | 1 << 20]));
+            assert!(f.runs.contains(&[key, 6 | 11 << 10 | 2 << 20]));
+            let parent = (x / 2) | 2 << 10 | 1 << 20;
+            assert!(f.runs.contains(&[parent, 2 << 10 | 1 << 20]));
+            assert!(f.runs.contains(&[parent, 3 | 5 << 10 | 2 << 20]));
+        }
+    }
 
     #[test]
     fn glazed_shop_and_recessed_door_under_a_tall_wall() {
@@ -694,6 +779,7 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             walls: vec![],
+            finish: Default::default(),
             decks: vec![],
         };
         (r, pack)

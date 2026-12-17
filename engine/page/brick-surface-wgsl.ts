@@ -370,7 +370,7 @@ fn archTriplanarDetail(
   stuff: u32,
   ci: u32,
   sharp: f32,
-  onWall: bool,
+  hasWallFinish: bool,
 ) -> ArchDetail {
   var res = ArchDetail(vec3f(1.0), 0.0, vec3f(0.0));
   let detailFade = clamp((sharp - 1.2) * (1.0 / 3.8), 0.0, 1.0);
@@ -430,8 +430,9 @@ fn archTriplanarDetail(
     res.roughDelta = ng.x * rghAmp * detailFade;
     res.normalTilt = (tU * (-ng.y * tiltAmp.x) + tV * (-ng.z * tiltAmp.y)) * detailFade;
 
-    // Off-wall (!onWall) masonry & clapboard structural relief (surveyed onWall facades use wall-surface.ts joints).
-    if (!onWall) {
+    // Explicit reconstruction finishes, even at a recess or return, already
+    // have their joints from wallFinish. Keep only the grain there.
+    if (!hasWallFinish) {
       if (stuff == 8u) {
         let foot = 1.0 / max(sharp, 0.5);
         let uPos = (f32(c2.x) + f2.x) * 0.5;

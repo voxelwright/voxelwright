@@ -92,6 +92,7 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
         owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
         surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
         walls: vec![[100.25, 8., 0.25, 0., 30., 90.]],
+        finish: l::WallFinish { tags: vec![3], runs: vec![[0, 3 << 10 | 3 << 20]] },
     };
     for bytes in [&raw, &cooked] {
         for offset in [None, Some(1), Some(0)] {
@@ -119,8 +120,10 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
                 let ptr = wall_planes::bay_wall_field(300, 160);
                 // SAFETY: the field is borrowed until the next wall query.
                 let field = unsafe { std::slice::from_raw_parts(ptr, wall_planes::bay_wall_field_words()) };
-                let wall = &field[field[3] as usize..];
-                assert_eq!(wall.len(), wall_planes::PLANE);
+                let first = field[3] as usize;
+                let wall = &field[first..first + wall_planes::PLANE];
+                assert_eq!(wall[9], (3 << 10 | 1 << 12) as f32);
+                assert_eq!(&field[wall_planes::CAPACITY..], &[1., 200., 140., 200., 200., 120., 200., 1., 0., (3 << 10 | 3 << 20) as f32]);
                 assert_eq!(&wall[..2], &[590.25, 684.]);
                 assert!((wall[3] / wall[4] + 0.08).abs() < 1e-6 && wall[4] < 0.);
                 assert_eq!(&wall[5..8], &[170., 230., 0.]);
@@ -681,6 +684,7 @@ fn conservatory_replaces_the_whole_surveyed_crown_of_a_matched_trunk() {
         tread_grid: None,
         mask_grid: None,
         walls: vec![],
+        finish: Default::default(),
         decks: Vec::new(),
     };
     assert_eq!(landmarks::load(&lnd.encode_lnd1()), 1);
@@ -3431,6 +3435,7 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
         tread_grid: None,
         mask_grid: None,
         walls: vec![],
+        finish: Default::default(),
         decks: vec![landmarks::DeckStrip {
             layer: 1,
             layer0_u_max: -1290.0,
@@ -6159,6 +6164,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         tread_grid: None,
         mask_grid: None,
         walls: vec![],
+        finish: Default::default(),
         decks: Vec::new(),
     };
     assert_eq!(landmarks::load(&owned_pack.encode_lnd1()), 1);

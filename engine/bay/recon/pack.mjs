@@ -44,7 +44,11 @@ function position(x, z) {
   assert.fail('anchor lost precision')
 }
 for (const file of files) {
-  const { lot, base, plan, guessed, runs, walls, doorways = [], levels, release } = json(join(folder, file))
+  const { lot, base, plan, guessed, runs, walls, doorways = [], levels, release,
+    wallFinishes = walls?.map(() => 1), frontSources, answers, ...unknown } = json(join(folder, file))
+  assert.deepEqual(Object.keys(unknown), [], file + ': unknown solid fields')
+  assert(Array.isArray(wallFinishes) && wallFinishes.length === walls?.length &&
+    wallFinishes.every(f => Number.isInteger(f) && f >= 0 && f <= 3), file + ': expected a finish (0..3) per wall')
   lots.push({ lot, plan })
   if (release) assert.equal(release, pointer.release)
   assert.equal(runs.length % 5, 0)
@@ -96,7 +100,8 @@ for (const file of files) {
   entries.push({ file, sort, origin, size })
   data.push([sort, ...lot, base, ...origin, ...size, plan.length, ...plan.flat(), rows.length].join(' '),
     rows.map(row => row.join(' ')).join('\n'), [doorways.length, ...doorways.flat()].join(' '),
-    [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '))
+    [planes.length, ...planes.flat()].join(' '), [tiles.length / 2, ...tiles].join(' '),
+    [wallFinishes.length, ...wallFinishes].join(' '))
 }
 
 mkdirSync(out, { recursive: true })
@@ -106,6 +111,8 @@ const result = spawnSync('cargo', ['run', '--quiet', '--release', '--manifest-pa
 { input: data.join('\n'), stdio: ['pipe', 'inherit', 'inherit'] })
 if (result.error) throw result.error
 assert.equal(result.status, 0, 'reconstruction rejected')
+// Reserve exactly the appended wall survey words this bundle can supply.
+realm.bay.wallFinishWords = Number(readFileSync(join(out, 'finish-words'), 'utf8'))
 writeFileSync(join(out, 'audit.json'), JSON.stringify(entries))
 const dist = join(out, 'dist')
 cpSync(source, dist, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })

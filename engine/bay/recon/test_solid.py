@@ -93,6 +93,22 @@ class Solid(unittest.TestCase):
                      [40, 10, 60, 10, 30, 70], [60, 10, 70, 0, 30, 70]]:
             self.assertIn(edge, planes)
 
+    def test_finish_follows_each_face_without_repainting(self):
+        original = solid(SPEC, OUTLINE, 7., [3.5])
+        self.assertEqual(original['wallFinishes'], [1] * len(original['walls']))
+        def finished(finish):
+            return solid(dict(SPEC, masses=[dict(SPEC['masses'][0], finish=finish)]), OUTLINE, 7., [3.5])
+        made = finished(['legacy', 'boards', 'brick'])
+        tags = dict(zip(map(tuple, made['walls']), made['wallFinishes']))
+        self.assertEqual(tags[0, -20, 0, 0, 0, 70], 0)
+        self.assertEqual(tags[0, 0, 104, 0, 0, 70], 2)
+        self.assertEqual(tags[104, 0, 104, -20, 0, 70], 3)
+        self.assertEqual(made['runs'], original['runs'])
+        self.assertEqual(finished('boards')['wallFinishes'].count(2), 3)
+        for bad in ['siding', ['brick'], 2]:
+            with self.assertRaisesRegex(ValueError, 'finish'):
+                finished(bad)
+
     def test_storeys_must_fit_under_the_roof(self):
         with self.assertRaisesRegex(ValueError, 'storeys'):
             solid(SPEC, OUTLINE, 7., [3.5, 8.])
