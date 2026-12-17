@@ -157,6 +157,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 
 - **Style:** Ergonomic **GTA Online / FiveM-style** controls and HUD.
 - **Input parity:** Clean, comfortable controls and accurate glyphs across **keyboard + mouse**, **gamepad**, and **touch** (iPhone).
+- **No page zoom during play (owner, December 17):** A pinch, double tap or trackpad pinch never magnifies the page under the game.
 - **Contextual prompts & recovery UX:**
   - Car-flip HUD prompt appears reliably whenever the player's car flips.
   - Stuck-in-geometry detection displays a recovery key prompt; Pause/Menu includes an **"Unstuck"** button.

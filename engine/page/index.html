@@ -2,12 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#14181f" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#dce4ea" media="(prefers-color-scheme: light)">
 <title>Village engine</title>
 <style>
   html, body { margin: 0; height: 100%; background: #10141a; color: #e8ecf1; font: 13px/1.4 -apple-system, system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-tap-highlight-color: transparent; }
+  /* A finger pans what scrolls and never zooms the page: not by a pinch, not by a double tap (page-zoom.ts does the rest).
+     iOS Safari ignores user-scalable=no, and a scrolling panel does not take the body's touch-action. No specificity, so
+     any rule that sets its own touch-action wins. */
+  :where(body *) { touch-action: pan-x pan-y; }
   canvas, button, #tools, #boom, #ask-row .ask-kbd { user-select: none; -webkit-user-select: none; }
   #said, #notices p, #card p, input, textarea, [contenteditable]:not([contenteditable="false"]) { user-select: text; -webkit-user-select: text; }
   /* #1924: on an iPhone, holding a touch key (Boost) selected the speedometer beside it and opened Safari's Copy and Search

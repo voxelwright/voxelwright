@@ -1,5 +1,5 @@
 // Automated UI craft, mobile-native, action-binding, and HUD-shell regression gates (#812).
-// Turns known visual/UX defects (user-scalable=no, <16px text inputs causing iOS auto-zoom,
+// Turns known visual/UX defects (page zoom during play, <16px text inputs causing iOS auto-zoom,
 // global user-select:none, transition:all, non-interruptible keyframe pops, missing reduced
 // transparency/contrast, overlapping boxes, coverage bloat) into fast, deterministic Node checks.
 //
@@ -53,11 +53,12 @@ function ruleFontPx(css, selectorRe) {
 // ── 1. Mobile-native & accessibility baseline in engine/page/index.html ──
 const indexHtml = read('page/index.html')
 
-check('index.html allows pinch-zoom (no user-scalable=no) and resizes with virtual keyboard', () => {
+check('index.html stops page zoom during play and resizes with virtual keyboard', () => {
   const vp = /<meta\s+name="viewport"\s+content="([^"]+)"/i.exec(indexHtml)
   assert.ok(vp, 'viewport meta missing')
-  assert.doesNotMatch(vp[1], /user-scalable\s*=\s*(no|0)/i, 'user-scalable=no blocks accessibility zoom')
-  assert.doesNotMatch(vp[1], /maximum-scale\s*=\s*1(\.0+)?\b/i, 'maximum-scale=1 blocks zoom')
+  assert.match(vp[1], /user-scalable\s*=\s*no/i, 'a pinch must not zoom the page under the game')
+  assert.match(vp[1], /maximum-scale\s*=\s*1(\.0+)?(?![.\d])/i, 'maximum-scale=1 keeps iOS from zooming into a field')
+  assert.match(read('../games/voxels-world/places/sf/main.ts'), /^blockPageZoom\(\)$/m, 'the game must install page-zoom.ts (engine/test/page-zoom.mjs drives it)')
   assert.match(vp[1], /interactive-widget\s*=\s*resizes-content/i)
   assert.match(vp[1], /viewport-fit\s*=\s*cover/i)
 })
