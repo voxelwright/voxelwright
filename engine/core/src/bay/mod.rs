@@ -43,6 +43,7 @@ mod repair;
 mod state;
 
 // Public & crate-internal API re-exports (preserving existing `crate::bay::*` surface)
+pub(crate) use boundary::make_clipped;
 pub use boundary::{EditBoundary, apply_fine, make, make_base};
 pub use marks::{load_marks, marks, marks_room};
 pub use pack::{

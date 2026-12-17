@@ -500,6 +500,12 @@ pub(super) fn under_the_sea(g: i32, size: i32) -> i32 {
 /// cables and Broadway tunnel trim). Procedural ground/curb/bridge/L1 grading is applied separately by [`apply_fine`]
 /// so edited sectors can run coarse edits first and avoid allocating fine caps on destroyed road columns (#1418).
 pub fn make_base(s: &mut Scratch) {
+    make_clipped(s, None);
+}
+
+/// The non-glass part of a cold blast only needs this sphere. A clipped
+/// sector is temporary and must never enter the whole-sector cache.
+pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let (k, size) = (s.lod, 1i32 << s.lod);
     let side = SIDE as i32;
     let mut cables = Vec::new();
@@ -521,7 +527,8 @@ pub fn make_base(s: &mut Scratch) {
 
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         STATE.with(|st| state_with_mut(&st.sector_cols, |cache| {
-            if cache.epoch != epoch || cache.low_x != s.low[0] || cache.low_z != s.low[2] || cache.lod != k || cache.cols.len() != SIDE * SIDE {
+            let mut clipped = Vec::new();
+            if sphere.is_some() || cache.epoch != epoch || cache.low_x != s.low[0] || cache.low_z != s.low[2] || cache.lod != k || cache.cols.len() != SIDE * SIDE {
                 let sector_packs: Vec<usize> = packs.iter().enumerate().filter_map(|(i, p)| {
                     let wide = (p.gw - 1) * p.gstep;
                     (x_max >= p.gx0 && z_max >= p.gz0 && x_min < p.gx0 + wide && z_min < p.gz0 + wide).then_some(i)
@@ -550,6 +557,18 @@ pub fn make_base(s: &mut Scratch) {
                     let z = ((s.low[2] + cz) << k) + size / 2 + oz;
                     for cx in 0..side {
                         let x = ((s.low[0] + cx) << k) + size / 2 + ox;
+                        if let Some((at, r2)) = sphere {
+                            let dx = s.low[0] + cx - at[0];
+                            let dz = s.low[2] + cz - at[2];
+                            let dy = at[1] - s.low[1];
+                            let left = r2 - dx * dx - dz * dz;
+                            if left < 0 { continue; }
+                            let height = (left as f32).sqrt() as i32;
+                            let from = (dy - height).max(0);
+                            let to = (dy + height + 1).min(side);
+                            if from >= to { continue; }
+                            clipped.push((cx, cz, from, to));
+                        }
                         let mut oc = owned_column(packs, &sector_packs, &sector_heroes, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least);
                         oc.g = under_the_sea(oc.g, size);
                         cache.cols.push(oc);
@@ -557,91 +576,107 @@ pub fn make_base(s: &mut Scratch) {
                 }
                 cache.low_x = s.low[0];
                 cache.low_z = s.low[2];
-                cache.lod = k;
+                cache.lod = if sphere.is_some() { u32::MAX } else { k };
                 cache.epoch = epoch;
             }
 
             let half = size / 2;
             let ground_band = 3 * size.max(2);
+            let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
             let sector_tunnel = STATE.with(|st| st.tunnels.borrow().sector_near(x_min, z_min, x_max, z_max));
-            for cz in 0..side {
+            for (idx, oc) in cache.cols.iter().enumerate() {
+                let (cx, cz, from, to) = if sphere.is_some() { clipped[idx] } else {
+                    ((idx % SIDE) as i32, (idx / SIDE) as i32, 0, side)
+                };
+                let x = ((s.low[0] + cx) << k) + half + ox;
                 let z = ((s.low[2] + cz) << k) + half + oz;
-                let row_base = (cz as usize) * SIDE;
-                for cx in 0..side {
-                    let x = ((s.low[0] + cx) << k) + half + ox;
-                    let oc = &cache.cols[row_base + cx as usize];
-                    let has_fixtures = !oc.fixtures.is_empty();
-                    if fine_l0 && sector_tunnel {
-                        let oc_gf = oc.road_top4.map(|t4| (t4 - oc.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(oc.g as f32);
-                        STATE.with(|st| {
-                            let t = st.tunnels.borrow();
-                            t.fine_rows(x, z, low_y, oc_gf, &mut tunnel_road);
-                            t.rail_rows(x, z, low_y, &mut tunnel_curbs);
-                        });
+                let has_fixtures = !oc.fixtures.is_empty();
+                if fine_l0 && sector_tunnel {
+                    let oc_gf = oc.road_top4.map(|t4| (t4 - oc.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(oc.g as f32);
+                    STATE.with(|st| {
+                        let t = st.tunnels.borrow();
+                        t.fine_rows(x, z, low_y, oc_gf, &mut tunnel_road);
+                        t.rail_rows(x, z, low_y, &mut tunnel_curbs);
+                    });
+                }
+                if fine_cables && has_fixtures {
+                    for fixture in &oc.fixtures {
+                        if fixture.rod[6] <= 3 {
+                            fixture.cable_rows_lod(s.low[0] + cx, s.low[2] + cz, s.low[1], k, origin, &mut cables);
+                        }
                     }
-                    if fine_cables && has_fixtures {
-                        for fixture in &oc.fixtures {
-                            if fixture.rod[6] <= 3 {
-                                fixture.cable_rows_lod(s.low[0] + cx, s.low[2] + cz, s.low[1], k, origin, &mut cables);
+                }
+                let has_solid_fixture = if skip_cables {
+                    oc.fixtures.iter().any(|f| f.rod[6] > 3)
+                } else {
+                    has_fixtures
+                };
+                // Outside tunnels and landmark surfaces, every column has
+                // the same ground rule, including under buildings and trees.
+                let mut cy_start = from;
+                if oc.hero_n == 0 && !sector_tunnel {
+                    let open = matches!(oc.what, OwnedWhat::Open) && !has_solid_fixture && oc.bridges.is_empty();
+                    let top = if open && size == 1 { oc.g + oc.kerb } else { oc.g };
+                    let min_mid = low_y + half;
+                    if min_mid <= top {
+                        cy_start = (((top - min_mid) >> k) + 1).clamp(from, to);
+                        let earth_cut = oc.g - ground_band;
+                        for cy in from..cy_start {
+                            let mid = min_mid + (cy << k);
+                            let v = if mid < earth_cut { kind(EARTH, OWN) } else { oc.ground };
+                            if v != 0 {
+                                s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                             }
                         }
                     }
-                    let has_solid_fixture = if skip_cables {
-                        oc.fixtures.iter().any(|f| f.rod[6] > 3)
-                    } else {
-                        has_fixtures
+                    if open || cy_start == to { continue; }
+                }
+                let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_tunnel {
+                    let mut max_mid = match oc.what {
+                        OwnedWhat::Open => if size == 1 { oc.g + oc.kerb } else { oc.g },
+                        OwnedWhat::In(_, _, _, roof, ..) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
+                        OwnedWhat::By(_, _, _, roof, _, tree) => tree.map_or(roof + 3, |t| t.top().max(roof + 3)).max(oc.g + oc.kerb),
+                        OwnedWhat::Crown { top, trunk, .. } => crown_top(top, trunk).max(oc.g + oc.kerb),
+                        OwnedWhat::Palm(PalmColumn { top, .. }) => top.max(oc.g + oc.kerb),
                     };
-                    // Outside tunnels and landmark surfaces, every column has
-                    // the same ground rule, including under buildings and trees.
-                    let mut cy_start = 0;
-                    if oc.hero_n == 0 && !sector_tunnel {
-                        let open = matches!(oc.what, OwnedWhat::Open) && !has_solid_fixture && oc.bridges.is_empty();
-                        let top = if open && size == 1 { oc.g + oc.kerb } else { oc.g };
-                        let min_mid = low_y + half;
-                        if min_mid <= top {
-                            cy_start = (((top - min_mid) >> k) + 1).min(side);
-                            let earth_cut = oc.g - ground_band;
-                            for cy in 0..cy_start {
-                                let mid = min_mid + (cy << k);
-                                let v = if mid < earth_cut { kind(EARTH, OWN) } else { oc.ground };
-                                if v != 0 {
-                                    s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
-                                }
-                            }
-                        }
-                        if open || cy_start == side { continue; }
+                    if !oc.bridges.is_empty() {
+                        max_mid = max_mid.max(oc.bridges.max_y(oc.g));
                     }
-                    let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_tunnel {
-                        let mut max_mid = match oc.what {
-                            OwnedWhat::Open => if size == 1 { oc.g + oc.kerb } else { oc.g },
-                            OwnedWhat::In(_, _, _, roof, ..) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
-                            OwnedWhat::By(_, _, _, roof, _, tree) => tree.map_or(roof + 3, |t| t.top().max(roof + 3)).max(oc.g + oc.kerb),
-                            OwnedWhat::Crown { top, trunk, .. } => crown_top(top, trunk).max(oc.g + oc.kerb),
-                            OwnedWhat::Palm(PalmColumn { top, .. }) => top.max(oc.g + oc.kerb),
-                        };
-                        if !oc.bridges.is_empty() {
-                            max_mid = max_mid.max(oc.bridges.max_y(oc.g));
+                    let min_mid = low_y + half;
+                    if min_mid > max_mid { continue; }
+                    (((max_mid - min_mid) >> k) + 1).min(to)
+                } else {
+                    to
+                };
+                // A deep wall column has one material between ground and roof. Avoid
+                // evaluating the facade, tower and roof rules again for each of its 64 cells.
+                if plain_walls && oc.hero_n == 0 && !has_solid_fixture && oc.bridges.is_empty() && !sector_tunnel
+                    && let OwnedWhat::In(pi, bi, p, roof, _, _, wall_top, _, step_far, false) = oc.what
+                    && p.far >= 12.0 && p.shop.is_none() && step_far >= 3.0
+                {
+                    let b = &packs[pi].buildings[bi];
+                    if !(2..=3).contains(&b.special) {
+                        let end = cy_end.min(roof - low_y).min(wall_top - low_y + 1);
+                        for cy in cy_start..end {
+                            s.cells[at(cx as usize, cy as usize, cz as usize)] = b.wall;
                         }
-                        let min_mid = low_y + half;
-                        if min_mid > max_mid { continue; }
-                        (((max_mid - min_mid) >> k) + 1).min(side)
+                        cy_start = cy_start.max(end);
+                        if cy_start >= cy_end { continue; }
+                    }
+                }
+                let mut c = oc.as_column(packs);
+                if has_solid_fixture {
+                    if skip_cables {
+                        c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
                     } else {
-                        side
-                    };
-                    let mut c = oc.as_column(packs);
-                    if has_solid_fixture {
-                        if skip_cables {
-                            c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
-                        } else {
-                            c.fixtures.extend_from_slice(&oc.fixtures);
-                        }
+                        c.fixtures.extend_from_slice(&oc.fixtures);
                     }
-                    for cy in cy_start..cy_end {
-                        let y = low_y + (cy << k);
-                        let v = if sector_tunnel { kind_at(&c, x, y, z, size) } else { kind_outside_tunnels(&c, x, y, z, size) };
-                        if v != 0 {
-                            s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
-                        }
+                }
+                for cy in cy_start..cy_end {
+                    let y = low_y + (cy << k);
+                    let v = if sector_tunnel { kind_at(&c, x, y, z, size) } else { kind_outside_tunnels(&c, x, y, z, size) };
+                    if v != 0 {
+                        s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                     }
                 }
             }

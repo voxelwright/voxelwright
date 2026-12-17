@@ -464,6 +464,7 @@ fn display_glass(kind: Kind) -> bool {
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
+    blast_patch: Option<ground::BlastPatch>,
     pub(crate) confirmed: crate::paged::Confirmed,
     pub(crate) predicted: crate::paged::PredictedOpenings,
     pub(crate) edits: Vec<Edit>,
@@ -764,7 +765,7 @@ impl Body {
                         let r = [x as f32 + 0.5 - b.com[0], py, pz];
                         let rr = dot(r, r);
                         for a in 0..3 {
-                            for c in 0..3 {
+                            for c in a..3 {
                                 inertia[a][c] += m * (if a == c { rr + 1.0 / 6.0 } else { 0.0 } - r[a] * r[c]);
                             }
                         }
@@ -772,6 +773,10 @@ impl Body {
                 }
             }
         }
+        // The inertia tensor is symmetric. Keep each sum in cell order.
+        inertia[1][0] = inertia[0][1];
+        inertia[2][0] = inertia[0][2];
+        inertia[2][1] = inertia[1][2];
         b.inv_inertia = invert(&inertia);
         b.pos = add([low[0] as f32, low[1] as f32, low[2] as f32], b.com);
         // Where it meets things. Accumulate 8-corner solid counts in one pass over solid cells instead of 8*(sx+1)*(sy+1)*(sz+1) lookups.
@@ -1756,6 +1761,7 @@ pub struct Bodies {
     spilt: Vec<([i32; 3], Kind)>,
     /// Delayed spilled cells originating from Dynamic SBV bodies so `lay_spilt` captures them into `rubble_stamp_pending` (#1777).
     spilt_sbv: Vec<([i32; 3], Kind)>,
+    pours: std::collections::VecDeque<Pour>,
     /// Seconds since a landing last broke the world.
     since_crush: f32,
     /// What burns (fire.rs).
@@ -2146,6 +2152,7 @@ impl Bodies {
             rested: Vec::new(),
             spilt: Vec::new(),
             spilt_sbv: Vec::new(),
+            pours: Default::default(),
             since_crush: 1.0,
             fire: crate::fire::Fire::default(),
             water: crate::water::Water::default(),
@@ -3083,6 +3090,7 @@ impl Bodies {
             + tall_far
             + self.out.capacity() * 4
             + self.touches.capacity() * std::mem::size_of::<Touch>()
+            + self.pours.iter().map(Pour::bytes).sum::<usize>()
             + self.spilt.capacity() * std::mem::size_of::<([i32; 3], Kind)>()
             + self.rested.capacity() * 4
             + self.scars.capacity() * 16
@@ -3536,7 +3544,7 @@ impl Bodies {
         // (A ghost put somewhere else is not counted: asked from outside, what it may have woken is woken first and
         // counted for itself, `busy_now` in sleep.rs.)
         self.list.iter().filter(|b| !b.asleep).count()
-            + usize::from(!self.spilt.is_empty() || !self.spilt_sbv.is_empty() || !self.sbv_pending_rest.is_empty() || self.regions.pending_count() > 0)
+            + usize::from(!self.pours.is_empty() || !self.spilt.is_empty() || !self.spilt_sbv.is_empty() || !self.sbv_pending_rest.is_empty() || self.regions.pending_count() > 0)
             + usize::from(self.has_enabled_sensor())
             + self.fire.dynamic.len()
             + self.beams.warm()
