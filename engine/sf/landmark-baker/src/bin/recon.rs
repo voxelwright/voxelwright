@@ -827,7 +827,7 @@ fn main() {
             .iter()
             .zip(&r.cells)
             .enumerate()
-            .filter_map(|(i, (a, b))| (a != b).then_some(i))
+            .filter_map(|(i, (a, b))| (a != b && material(*a) != EARTH).then_some(i))
             .collect();
         for (i, k) in r.cells.iter_mut().enumerate() {
             if material(original[i]) == EARTH {
