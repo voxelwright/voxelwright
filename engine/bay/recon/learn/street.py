@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 
 import measured
+import metal
 import shapes
 import sheets
 import shop
@@ -109,11 +110,14 @@ def shape(path):
         a = {k: v.copy() for k, v in net.items()} if 'whole' in z else shapes.shapes(net)
         if 'chance' in z:
             net['chance'] = z['chance']
+    escape = metal.beneath(net, len(net['kind']) - (28 if path.stem.endswith('-0') else 0))
+    if escape:      # straight windows need the wall without its fire escapes
+        net['escape'] = escape | shapes.shapes({k: escape[k] for k in ('kind', 'out', 'colour')})
     return a, net, time.monotonic() - start
 
 
 def paint(paths, jobs, cache, out, reserved):
-    tables, answers, nets, covered, times = [], [], [], [], []
+    tables, answers, nets, covered, times, seen, results = [], [], [], [], [], [], []
     for path in paths:
         a, net, seconds = jobs[path].result()
         start = time.monotonic()
@@ -131,6 +135,7 @@ def paint(paths, jobs, cache, out, reserved):
         tables.append(measured.look(sheet, views, owner, a['out'], hide))
         answers.append((a, owner))
         nets.append(net)
+        seen.append((sheet, hide) if 'escape' in net else None)
         times.append((seconds + time.monotonic() - start, len(views), status))
     start = time.monotonic()
     if any(t for t, _ in tables):
@@ -145,9 +150,19 @@ def paint(paths, jobs, cache, out, reserved):
         result = measured.repaint(a, owner, c, gain, net=net)
         infill(result, blind)
         result['guessed'] |= inferred
-        np.savez_compressed(out / path.name, **result)
+        results.append(result)
         print(path.stem, views, 'masks', status, len(c), 'shapes painted,', result['guessed'].sum(), 'cells guessed,',
               round(elapsed + shared + time.monotonic() - start, 2), 's', flush=True)
+    if any(seen):
+        metal.front(survey(paths[0]), [int(p.stem.rsplit('-', 1)[1]) for p in paths], seen, nets, results)
+    for path, result in zip(paths, results):
+        np.savez_compressed(out / path.name, **result)
+
+
+def survey(path):
+    folder, name = Path(os.environ['VW_RECON']) / 'fronts', path.stem.rsplit('-', 1)[0]
+    files = {row['id']: row['file'] for row in json.loads((folder / 'index.json').read_text())['fronts']}
+    return json.loads((folder / files[name]).read_text())
 
 
 def check_fronts(root, fronts):

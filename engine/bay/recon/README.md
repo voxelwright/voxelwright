@@ -49,6 +49,7 @@ uv pip install -p ~/.village/engine/bay/recon-1867/venv numpy scipy pillow "lasp
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_shapes.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_answer_cells.py
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_things.py
+~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_metal.py
 cargo test --release --manifest-path engine/sf/landmark-baker/Cargo.toml --bin recon
 ~/.village/engine/bay/recon-1867/venv/bin/python engine/bay/recon/learn/test_train.py
 ```
@@ -398,6 +399,43 @@ The views of each front share one exposure solve. The net's own answer sets the 
 single clear pixel, a flat guessed wall takes the commonest visible wall paint. Without any visible wall it uses the
 commonest visible solid colour, or neutral grey when there is none. The `guessed` flags follow the cells into the solid.
 No hand readings or labels supply paint or geometry.
+
+**Fire escapes** (`learn/metal.py`, December 17, 2026). A sheet holds one depth a cell, so a light iron balcony came out as a
+solid box over the windows. Now the iron leaves the sheet and is written beside it as bars (`bars` and `iron` in an answer).
+
+- *Found* from the net's metalwork: at least 2 m wide, 90th percentile at least 60 cm out of the wall, over 2.8 m, with building
+  round it. Window boxes, flat grilles, gates and the escape of the house next door fail one of these.
+- *The wall behind* is the net's next choice of wall, trim, glass or frame, marked guessed. Only cells the iron hid, or whose
+  windows are straighter without it, change.
+- *Placed* by the photographs. Each view is laid on planes 60 cm to 1.4 m before the wall. On the iron's own plane the lines of
+  floor and rail stop at one place in all views. Where that is faint the net's own ends stand, and the platform is marked guessed.
+- *Drawn* at 10 cm: floor slats 20 cm apart whose outer edge is the lower rail, a top rail, balusters, end rails, brackets, one stair
+  between floors, one ladder over the roof. Brackets, slats, and any stair or ladder the views do not show are marked guessed.
+  Brackets stop one cell short of the wall: touching it, they sent the whole load down a few columns, and the baker rejected E12.
+
+Balusters stand 50 cm apart, real ones 12. Share of a bare railing that is open, by the size of cell the baker keeps:
+
+| Apart | 10 cm | 20 cm | 40 cm | 80 cm |
+|---|---|---|---|---|
+| 30 cm | .63 | .27 | 0 | 0 |
+| 40 cm | .72 | .45 | 0 | 0 |
+| **50 cm** | .78 | .56 | .14 | 0 |
+| 60 cm | .81 | .63 | .26 | 0 |
+
+At 20 cm cells the 50 cm gaps come out one or two cells wide, so a row is uneven. At 40 cm nearly every railing is a band, and at
+80 cm the whole escape is a slab. A baker that left out coarse cells holding iron alone would mend the far levels. It does not yet.
+
+`python learn/check_metal.py NEW_FOLDER NEW_FOLDER/solids` reads the finished cells square on and fails when less than .65 of a
+railing, or less than .55 of an escape, is open. Over the 24 Valencia fronts the old cells fail on all 18 platforms (railings
+0 to .61 open) and the new ones pass on all 18 (.69 to .82). Limits were chosen without E12 and W03. Those two passed on first
+sight, but showed three faults that were then mended: the bracket load, an edit that reached into a shopfront, and iron that runs on
+over the seam of two masses. So they are no longer a clean test of those three.
+
+Still wrong: one balustrade in a recess of W03 is drawn as a platform; the top platform of W03 stands about half a metre low, because it
+crosses a seam; W03's upright ladders between floors are drawn as slanted stairs; a closed or patterned railing is drawn as plain
+balusters; the drop ladder under the lowest platform is not drawn. Every escape gets a ladder to the roof, guessed where none is seen:
+Clement W04's photographs do not show one. On Divisadero W05 the wall put back took the brown of a patch beside it, and the lower
+platform is about half a metre short. Nobody has looked at any of it in the game.
 
 **Ground-floor evidence.** Before measuring the paint, `learn/shop.py` checks the lowest 3.2 m of mass zero.
 It projects patches at the fitted depth into the unmasked photographs. Agreement needs two views from different

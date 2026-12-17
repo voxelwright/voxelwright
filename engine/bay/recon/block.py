@@ -133,7 +133,7 @@ def answered(front, spec, folder, *, bearing=False):
         path = folder / f"{front['id']}-{i}.npz"
         if path.exists():
             with np.load(path) as data:
-                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed') if k in data}
+                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed', 'bars', 'iron') if k in data}
     own = answer_cells.Own(answers.values())
     result, report = answer_cells.front(spec, answers, framed=True, bearing=bearing, own=own)
     # Metalwork can stand clear of the shell. Continue the dominant wall
