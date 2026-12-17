@@ -24,8 +24,7 @@ lights over the door they are in, a grille over the window behind it, letters ov
 
     paint(things, layer)        kind, out and `of`, the row each cell is of (NONE: the cell layer)
     read(kind, out, sure, of, drawn)      the things of a known answer, and the layer. `of` and `drawn` where the maker of the wall knows
-                                which cell is of which thing (synth.py), and what is of none (the sky between balusters) stays in the
-                                layer; without them things are found by what touches
+                                which cell is of which thing (synth.py); without them, and for what is of none, things are found by what touches
     things.py SHEET.npz ... [--look DIR]  # what the form loses of known walls, and pictures of it"""
 import argparse
 import pathlib
@@ -407,7 +406,7 @@ def read(kind, out, sure=None, of=None, drawn=None):
     got = []
     for what in WHATS[1:]:
         mine = rank == W[what]
-        regions = pieces(mine, what == 'grille') if of is None else [mine & (of == i) for i in np.unique(of[mine]) if i != NONE]
+        regions = pieces(mine, what == 'grille') if of is None else [mine & (of == i) for i in np.unique(of[mine]) if i != NONE] + pieces(mine & (of == NONE), what == 'grille')
         for at in regions:
             box = tight(at, (0, 0, *kind.shape))
             if what == 'window' and not (at & (k == K['glass'])).any():
