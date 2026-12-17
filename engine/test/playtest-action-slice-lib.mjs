@@ -520,6 +520,7 @@ export function markdown(result, meta = {}) {
     const { id, title, status, ...detail } = c
     lines.push('', `## ${title} (\`${id}\`)`, '', '```json', JSON.stringify(detail, null, 1), '```')
   }
-  lines.push('', '## Numbers', '', '```json', JSON.stringify(result.numbers, null, 1), '```', '', `Not recorded: ${result.notRecorded.join(', ')}.`, '')
+  lines.push('', '## Numbers', '', '```json', JSON.stringify(result.numbers, null, 1), '```', '')
+  if (result.notRecorded.length) lines.push(`Not recorded: ${result.notRecorded.join(', ')}.`, '')
   return lines.join('\n')
 }

@@ -150,6 +150,8 @@ function localPoint(box: readonly [number, number, number, number, number, numbe
 export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let mode: DriveCamMode = 'close'
   let chaseYaw = 0, orbitYaw = 0, orbitPitch = 0, lookIdle = 99
+  // How far into a drift the view is (0..1), and how far it looks into the slide (radians): both eased.
+  let drift = 0, slideYaw = 0
   let camFov = 0, camRoll = 0, camPull = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
@@ -404,7 +406,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
       exitTransition = 0; exitFromPos = null; wasCineLookBack = false
-      curDownPitch = 0
+      curDownPitch = 0; drift = 0; slideYaw = 0
       blendReady = false
     },
     sync(facing, orbitOffset = 0, snapBlend = true) {
@@ -413,7 +415,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
       room = 1; roomVel = 0
-      camSideOff = 0
+      camSideOff = 0; drift = 0; slideYaw = 0
       camDriftBlur = 0
       prevFinalYaw = null
       lookBackBlend = 0
@@ -493,14 +495,17 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Velocity-blended spring-damped chase yaw: swings smoothly toward the outside rear-quarter during drifts.
       const top = Math.max(120, topSpeed)
       const speedFrac = Math.min(1.25, Math.abs(fwdSpeed) / Math.max(160, top))
-      let targetYaw = carYaw
-      let slipRad = 0
+      // A drift begins and ends in one frame, and so does having the speed to look into a slide: the swing eases into each.
+      // Taken at once, the swing went from 60 to 140 degrees a second in a frame, a third of a metre at the eye (#1924).
+      drift += ((drifting ? 1 : 0) - drift) * (1 - Math.exp(-dt * 8))
+      let wantSlide = 0
       if (fwdSpeed > 18 && horizSpeed > 20 && mode !== 'hood' && mode !== 'bumper') {
         const velYaw = Math.atan2(vel[0], -vel[2])
-        slipRad = wrap(velYaw - carYaw)
-        targetYaw = wrap(carYaw + slipRad * (drifting ? 0.72 : 0.38))
+        wantSlide = wrap(velYaw - carYaw) * (0.38 + 0.34 * drift)
       }
-      const yawStiff = mode === 'hood' || mode === 'bumper' ? 18 : (drifting ? 2.4 : 5.2 + speedFrac * 3.8) * (deps.tune?.chaseSpring ?? 1)
+      slideYaw += (wantSlide - slideYaw) * (1 - Math.exp(-dt * 12))
+      const targetYaw = wrap(carYaw + slideYaw)
+      const yawStiff = mode === 'hood' || mode === 'bumper' ? 18 : (5.2 + speedFrac * 3.8 + (2.4 - 5.2 - speedFrac * 3.8) * drift) * (deps.tune?.chaseSpring ?? 1)
       chaseYaw = wrap(chaseYaw + wrap(targetYaw - chaseYaw) * Math.min(1, dt * yawStiff))
 
       // Impact / landing shake + subtle bumper road micro-vibration.
@@ -586,8 +591,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       }
       // Lateral rear-quarter offset during hard drifts & cornering so the car's flank & turn ahead frame dramatically.
       const driftSlide = clamp(-latSpeed / 75, -1, 1)
-      const wantSide = motion * (mode === 'far' ? 0.85 : 0.68) * (drifting ? clamp(driftSlide * 1.15 - steer * 0.25, -1, 1) : clamp(driftSlide * 0.35, -0.35, 0.35)) * (1 - lookBackBlend)
-      camSideOff += (wantSide - camSideOff) * Math.min(1, dt * (drifting ? 4.2 : 5.5))
+      const wantSide = motion * (mode === 'far' ? 0.85 : 0.68) * (clamp(driftSlide * 1.15 - steer * 0.25, -1, 1) * drift + clamp(driftSlide * 0.35, -0.35, 0.35) * (1 - drift)) * (1 - lookBackBlend)
+      camSideOff += (wantSide - camSideOff) * Math.min(1, dt * (5.5 - 1.3 * drift))
 
       // ── Mode 5: Dynamic GTA Cinematic Mode (unless Look-Back X is held) ──
       if (mode === 'cinema' && lookBackBlend < 0.01) {

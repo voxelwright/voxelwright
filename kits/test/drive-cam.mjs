@@ -288,6 +288,30 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
   }
 }
 
+// 7c3. #1924: a drift's end, and falling below the speed that looks into a slide, turn the view smoothly. Each changed how
+// fast the view swings in one frame: 0.3 m of jerk at the eye, as a crash ran out at 7 km/h.
+{
+  const jerkOf = (fps, after) => {
+    const { cam, pose } = makeHarness()
+    const car = { dt: 1 / fps, vel: [26, 0, -30], fwdSpeed: 30, latSpeed: 26, horizSpeed: 40, drifting: true }
+    const eyes = []
+    for (let i = 0; i < fps * 2; i++) {
+      // Turning as it slides, so that the view is still behind its turn when the slide ends.
+      const a = Math.min(i / fps, 1) * 1.4
+      const turning = { front: [Math.sin(a), 0, -Math.cos(a)] }
+      cam.frame(baseCtx({ ...car, ...turning, ...(i >= fps * 0.8 ? after : {}) }))
+      eyes.push([pose.x, pose.y, pose.z])
+    }
+    let worst = 0
+    for (let i = fps >> 1; i < eyes.length; i++) worst = Math.max(worst, Math.hypot(...eyes[i].map((v, k) => v - 2 * eyes[i - 1][k] + eyes[i - 2][k])))
+    return worst
+  }
+  for (const fps of [30, 60]) {
+    const slide = jerkOf(fps, { drifting: false }), slow = jerkOf(fps, { drifting: false, vel: [12, 0, -14], fwdSpeed: 14, latSpeed: 12, horizSpeed: 18 })
+    check(slide < 0.1 && slow < 0.1, `a slide that ends at ${fps} fps turns the view with no jerk (${slide.toFixed(3)} m; ${slow.toFixed(3)} m with the speed gone too)`)
+  }
+}
+
 // 7d. #1924: the camera says how far its shake moves the eye and how much room it has; an eye near the car hands over with no cut.
 {
   const { cam, pose } = makeHarness()
