@@ -403,7 +403,9 @@ over the seam of two masses. So they are no longer a clean test of those three.
 
 Still wrong: one balustrade in a recess of W03 is drawn as a platform; the top platform of W03 stands about half a metre low, because it
 crosses a seam; W03's upright ladders between floors are drawn as slanted stairs; a closed or patterned railing is drawn as plain
-balusters; the drop ladder under the lowest platform is not drawn. Nobody has looked at it in the game.
+balusters; the drop ladder under the lowest platform is not drawn. Every escape gets a ladder to the roof, guessed where none is seen:
+Clement W04's photographs do not show one. On Divisadero W05 the wall put back took the brown of a patch beside it, and the lower
+platform is about half a metre short. Nobody has looked at any of it in the game.
 
 **Ground-floor evidence.** Before measuring the paint, `learn/shop.py` checks the lowest 3.2 m of mass zero.
 It projects patches at the fitted depth into the unmasked photographs. Agreement needs two views from different
