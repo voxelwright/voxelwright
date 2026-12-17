@@ -131,6 +131,9 @@ class Jpeg(unittest.TestCase):
     def test_size_comes_from_the_picture(self):
         self.assertEqual(originals.jpeg_size(jpeg(7680, 3840)), (7680, 3840))
         self.assertIsNone(originals.jpeg_size(jpeg(7680, 3840)[:-2]))
+        # Some cameras pad the file with zeros after the picture, 12,901 bytes of it in photograph 1591503134383111.
+        self.assertEqual(originals.jpeg_size(jpeg(4160, 2080) + b'\xd9' * 5 + bytes(12896)), (4160, 2080))
+        self.assertIsNone(originals.jpeg_size(jpeg(4160, 2080)[:-2] + bytes(12901)))
         self.assertIsNone(originals.jpeg_size(b'<html>busy</html>'))
 
 

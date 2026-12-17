@@ -56,8 +56,8 @@ def get(url, token=None):
 
 
 def jpeg_size(data):
-    """Width and height from a JPEG's own header, or None if it is not a whole JPEG."""
-    if data[:2] != b'\xff\xd8' or b'\xff\xd9' not in data[-4096:]:
+    """Width and height from a JPEG's own header, or None if it is not a whole JPEG. Some files end in kilobytes of zeros."""
+    if data[:2] != b'\xff\xd8' or b'\xff\xd9' not in data.rstrip(b'\0')[-4096:]:
         return None
     at = 2
     while at + 9 < len(data) and data[at] == 0xff:
