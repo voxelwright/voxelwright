@@ -132,6 +132,7 @@ const verdictOf = (bad) => (bad ? 'fail' : 'pass')
  * Rows with nothing moving to simulate: no bodies, or answers without a step that end with no bodies left. The mover is
  * ticked for fire, water and its queues too, and those take no rigid step. Answers without a step that go on to steps,
  * or with someone at the wheel, are a world that stood still.
+ * (A tick with every rigid body asleep is no such answer: the recorder counts the world time it advanced.)
  */
 function restingRows(rows) {
   const resting = new Array(rows.length).fill(false)

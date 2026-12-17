@@ -351,6 +351,20 @@ await check('#1924: 140 km/h through late frames, blast flush and impact recover
   assert.ok(result.worst <= 0.08 && result.minRatio >= 0.98 && result.worstLead <= 0.08, JSON.stringify(result))
 })
 
+await check('#1924: the bridge hands the motion probe what the core advanced, asleep or not', () => {
+  const result = runFreshWorkerProbe(`
+    const { paceProbe } = await import('./page/pace-probe.ts')
+    const heard = []
+    paceProbe.noteMoverStep = (...said) => heard.push(said)
+  ` + ridingBridge + `
+    bridge.fallOn(1 / 30)
+    bridge.mover.onmessage({ data: { age: bridge.moverAge, bodies: 1, ms: 2, burning: 1, flowing: false, step: true, words: new Uint32Array(0), steps: 0, simDt: 0, steppedSeconds: 0.0333 } })
+    console.log(JSON.stringify(heard))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, [[0, 2, 0.0333, 0]])
+})
+
 // The car is told by the solver in a steady turn, and drawn in frames of every length a slow moment gives. Where it heads on screen
 // must go on at one rate: held to twice the last step's turn, a 100 ms frame after one of 33 lost 4.5 degrees and gave them back in the next.
 await check('#1924: a hard turn through 50 to 100 ms frames turns evenly on screen, and a knock is not drawn on', () => {
