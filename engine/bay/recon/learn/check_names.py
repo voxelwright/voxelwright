@@ -4,7 +4,8 @@
 
 Every area of touching `sign` cells of signs.LEAST cells or more has to be covered by a face in the packed list or by a refusal
 that says why. For a face it walks from the picture's plane into the built cells: nothing may stand in front of it, and at its four
-corners something solid has to be within NEAR behind it. The board under it is one depth and one colour. Its picture, laid
+corners something solid has to be within NEAR behind it (of letters straight on glass, where the letters are). The board under it is
+one depth and one colour. Its picture, laid
 back on the wall through the place the list gives it, has to show the same print as the sharpest view it came from.
 A street built before there were faces fails on every area. Needs VW_RECON. A reserved photograph stops it: street.read
 refuses the sheet, and the list's own evidence is looked through as well."""
@@ -27,7 +28,8 @@ import real  # noqa: E402
 import signs  # noqa: E402
 import street  # noqa: E402
 
-NEAR = .10          # metres between a corner of a face and the cells behind it
+NEAR = .12          # metres between a corner of a face and the cells behind it. A wall that stands askew on the grid steps by a whole
+                    # cell, and a flat face has to clear every step by signs.PROUD: 11.2 cm is the least that can be asked
 BEFORE = .25        # metres in front of a face that have to be free
 OPEN = .95          # the share of a face nothing stands in front of: an awning's edge may cover a corner's worth
 AGREE = .5          # how alike a picture's print is to its sharpest view's, at least
@@ -43,8 +45,8 @@ def uncovered(areas, hung, refused):
 
 
 def depths(face, solid):
-    """For points all over a face: metres to the first solid cell behind it, and whether one stands in front. The four corners
-    come first. `solid(points)`: whether the cells at world points (NAVD88) are solid."""
+    """For points all over a face: metres to the first solid cell behind it, whether one stands in front, and where on the face they
+    are (shares of its width and height). The four corners come first. `solid(points)`: whether the cells at world points (NAVD88) are solid."""
     c = np.float64(placements.corners(face))
     across, down = c[1] - c[0], c[3] - c[0]
     wide, tall = np.linalg.norm(across), np.linalg.norm(down)
@@ -56,7 +58,7 @@ def depths(face, solid):
     step = np.arange(STEP, .6, STEP)
     back = solid(p[:, None] - step[None, :, None] * out)
     front = solid(p[:, None] + np.arange(STEP, BEFORE, STEP)[None, :, None] * out).any(1)
-    return np.where(back.any(1), step[back.argmax(1)], np.inf), front
+    return np.where(back.any(1), step[back.argmax(1)], np.inf), front, np.array(at)
 
 
 CELL = signs.CELL
@@ -135,7 +137,11 @@ def check(answers, game, sheets, masks):
         solid = packed(game, entries[front])
         for n in mine:
             why = []
-            back, hidden = depths(n['face'], solid)
+            back, hidden, at = depths(n['face'], solid)
+            if n.get('cut'):
+                solid_at = cv2.imread(str(folder / n['picture']), cv2.IMREAD_UNCHANGED)[..., 3]
+                on = solid_at[tuple((at[:, ::-1] * solid_at.shape).astype(int).T)] > 127
+                back, hidden = (back[on], hidden[on]) if on.sum() >= 4 else (back, hidden)
             if back[:4].max() > NEAR:
                 why.append(f'a corner is {back[:4].max():.2f} m off its board')
             if (back > NEAR).mean() > 1 - OPEN:

@@ -141,11 +141,12 @@ def test_the_face_stands_on_its_board():
 
     def solid(upto):
         return lambda p: (p[..., 0] < upto) & (p[..., 1] > 28) & (p[..., 1] < 29.1) & (p[..., 2] > 51.9) & (p[..., 2] < 56.1)
-    back, hidden = check_names.depths(face, solid(100.25))
+    back, hidden, at = check_names.depths(face, solid(100.25))
+    assert len(at) == len(back)
     assert back.max() <= check_names.NEAR and not hidden.any()
-    back, _ = check_names.depths(face, solid(100.1))            # the board stands further back
+    back, *_ = check_names.depths(face, solid(100.1))            # the board stands further back
     assert back[:4].min() > check_names.NEAR
-    _, hidden = check_names.depths(face, solid(100.45))         # cells in front of the face
+    _, hidden, _ = check_names.depths(face, solid(100.45))         # cells in front of the face
     assert hidden.all()
 
 
@@ -167,7 +168,7 @@ def test_reserved_photographs_stop_the_list():
             folder.mkdir(parents=True)
         ids = [str(i) for i in range(6)]
         (root / 'fronts/index.json').write_text(json.dumps({'fronts': [{'id': 'W00', 'file': 'w.json'}]}))
-        (root / 'fronts/w.json').write_text(json.dumps({'footprint': 'none'}))
+        (root / 'fronts/w.json').write_text(json.dumps({'footprint': 'none', 'masses': [{'top': [[0, 28.9], [8, 28.9]]}]}))
         (root / 'images.json').write_text(json.dumps([{'id': i, 'height': 4000, 'width': 8000, 'captured_at': 1} for i in ids]))
         (root / 'unrolled/W00/unrolled.json').write_text(json.dumps({'cameras': dict.fromkeys(ids)}))
         np.savez(out / 'W00-0.npz', **answer)
@@ -187,6 +188,9 @@ def test_reserved_photographs_stop_the_list():
                 t, l, b, r = names[0]['cells']
                 assert (z['kind'][t:b, l:r] == signs.SIGN).all() and len(np.unique(z['colour'][t:b, l:r].reshape(-1, 3), axis=0)) == 1
                 assert (z['out'][t:b, l:r] == 2).all()
+            c = placements.corners(names[0]['face'])
+            assert c[:, 1].max() <= 28.9 + 1e-6, 'no face over the roof line'
+            assert l + .4 < (c[:, 2].min() - 50) * 10 and (c[:, 2].max() - 50) * 10 < r - .4 and (30 - c[:, 1].min()) * 10 <= b + 1e-6, 'no face larger than its board'
             try:
                 hang({'3'})
             except ValueError as e:

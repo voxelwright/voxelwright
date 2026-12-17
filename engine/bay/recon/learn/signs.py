@@ -47,6 +47,7 @@ PROUD = .012            # metres between a face and the foremost corner of the c
 STEADY = .25            # a view whose print is less like the reference's than this shows something else, or was moved wrongly
 STANDS = .12            # how much better the print must agree at another depth before it is believed over the survey's
 PROUDER = .25           # metres. What agrees only further from the wall than this is an awning's edge, a blade, a van or a thing in the room
+RIM = .5                # cells of its board that show beside a face at the least
 HIDDEN = .15            # the share of a face that may be clear in no view
 PRINTED = .2            # the share of a face, its rim left out, that has to have print on it. Plain wall with a seam has an eighth
 CRISP = .2              # what there is to see at 1 cm for what there is at 4 cm: below this a picture is a smear
@@ -363,6 +364,13 @@ def fill(answer, on):
             answer[key][on] = answer[key][near]
 
 
+def crop(img, high, low, top, left, right, a0, a1):
+    """The part of a picture that spans `low`..`high` by `left`..`right` metres which lies under `top` and between `a0` and `a1`."""
+    h, w = img.shape[:2]
+    y, x0, x1 = round((high - top) / (high - low) * h), round((a0 - left) / (right - left) * w), round((a1 - left) / (right - left) * w)
+    return img[max(y, 0):, max(x0, 0):max(x1, 1)] if y < h - 8 else img
+
+
 def board(answer, box, out, paint):
     """One flat board of one colour. `display`, what a shop window has behind it, stays: shop_support.py props the front up by it."""
     t, l, b, r = box
@@ -472,6 +480,8 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
     top = math.floor(wall.y1 * 10 + 1e-6)       # the game's rows hang from here, the survey's from y1
     hung, refused = [], []
     taken = np.zeros((h, w), bool)
+    ends = spec['masses'][mass].get('top')          # a stepped or sloping roof line, (along, height): the solid has no cells over it
+    over = np.interp((np.arange(w) + .5) / 10, *np.transpose(ends)) if ends else np.full(w, np.inf)
     rows = joined(areas(answer['kind'], sheet['turn']))
     for area in sorted(rows, key=lambda q: -q[4]):
         t, l, b, r, n, face = area
@@ -484,9 +494,17 @@ def front(name, mass, answer, sheet, hide, views, relief, spec, cameras, meta, f
         if 'why' not in got:
             y0, y1 = wall.y1 - got['rect'][2] * CELL, wall.y1 - got['rect'][0] * CELL
             a0, a1 = got['rect'][1] * CELL, got['rect'][3] * CELL
-            box = (max(round(top - y1 * 10), 0), max(round(a0 * 10), span(wall, face)[0]),
-                   min(round(top - y0 * 10), h), min(round(a1 * 10), span(wall, face)[1]))
-            if taken[box[0]:box[2], box[1]:box[3]].any():
+            # the board is never smaller than the face: rows are exact, columns stand askew on the grid, so RIM more at the sides
+            c0, c1 = max(math.floor(a0 * 10 - RIM), span(wall, face)[0]), min(math.ceil(a1 * 10 + RIM), span(wall, face)[1])
+            a0, a1 = max(a0, c0 / 10 + RIM * CELL), min(a1, c1 / 10 - RIM * CELL)
+            roof = math.floor(over[c0:c1].min() * 10) / 10 if np.isfinite(over[c0:c1]).all() else y1
+            high = min(y1, roof, top / 10)
+            got['img'] = crop(got['img'], wall.y1 - got['rect'][0] * CELL, y0, high, got['rect'][1] * CELL, got['rect'][3] * CELL, a0, a1)
+            y1, whole = high, y1 - y0
+            box = max(math.floor(top - y1 * 10 + 1e-6), 0), c0, min(math.ceil(top - y0 * 10 - 1e-6), h), c1
+            if y1 - y0 < .7 * whole:
+                got = {'why': 'most of it stands over the roof line'}
+            elif taken[box[0]:box[2], box[1]:box[3]].any():
                 got = {'why': 'it runs into another sign'}
             elif 'approaches' in answer and any(box[1] < q[1] and box[3] > q[0] and box[2] > h - 22 for q in np.asarray(answer['approaches']).tolist()):
                 got = {'why': 'it would close an entry'}

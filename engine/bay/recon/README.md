@@ -730,8 +730,9 @@ $P learn/check_names.py NEW_FOLDER NEW_FOLDER/game SHEETS MASKS    # in the pack
   view is a smear, only one view shows it, next to nothing is printed on it, it stands on the party wall (the neighbour's sign seen past the corner), or
   what the views agree on stands more than 25 cm off the wall.
 - **No letters are read or made up.** A face is only what its views show, with the light evened. A pole, a wire or a person is in another place in every view and drops out.
-- **The check** asks that every sign area has a face or a reason, that all four corners have their board within 10 cm and nothing in front, that the
+- **The check** asks that every sign area has a face or a reason, that all four corners have their board within 12 cm and nothing in front, that the
   board is one depth and one colour, and that the picture agrees with its sharpest view. Any street built before there were names fails it.
+  12 cm is what the grid allows: a wall that stands askew steps by a whole cell, and the flat face clears every step by 1.2 cm.
 - **Pictures are private.** They are photographs (Mapillary, CC BY-SA). They stay in `~/.village`, `~/.cache` and private builds, and `evidence` keeps the credit.
   Reserved photographs cannot get in: `street.read` refuses a sheet that holds one, and the list is looked through again before it is written.
 
