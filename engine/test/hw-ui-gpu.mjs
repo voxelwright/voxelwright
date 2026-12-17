@@ -26,7 +26,7 @@ import { DEFAULT_DEPTH, HW_FINISH, HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM
 import { CENTER_THICKNESS, ENCLOSURES, FINISHES, KEYCAPS, THEME_BYTES, THEME_VEC4S, WALL_THICKNESS, absorptionFrom, hexToLinear, missingMaterials, themeFromBuild } from '../page/hw-ui/theme.ts'
 import { COVER_TILE, DEFAULT_DISPLAY_WGSL, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from '../page/hw-ui/wgsl.ts'
 import { PRIM_ATTRIBUTES, createHwUiRenderer, disjointCoverRects, pyramidSize } from '../page/hw-ui/gpu.ts'
-import { CLIP_HOLDER, CRAFT_ROLES, HW_ROLES, buildOf, clipChain, createHwUiAdapter, cssColorToLinear, hwGpuDecision, hwPreviewBuild, hwUiSwitch } from '../page/hw-ui/dom.ts'
+import { CLIP_HOLDER, CRAFT_ROLES, FEEDBACK_PANEL_ID, HW_ROLES, buildOf, clipChain, createHwUiAdapter, cssColorToLinear, hwGpuDecision, hwPreviewBuild, hwUiSwitch } from '../page/hw-ui/dom.ts'
 import { HWUI_PAGE_ATTR, mountHwUi } from '../page/hw-ui/mount.ts'
 import { DISPLAY_TRANSFORM_WGSL } from '../page/glow.ts'
 
@@ -1244,6 +1244,128 @@ await check('retained dirty-layout adapter performs zero getComputedStyle and ze
     delete globalThis.MutationObserver
     delete globalThis.ResizeObserver
   }
+})
+
+/** The stand-in page with the observers a browser has, and every read the adapter could make counted. */
+async function watched(fn) {
+  const reads = { zoom: 0, rect: 0, query: 0, style: 0 }
+  const made = scenePage()
+  const { canvas, doc } = made
+  const on = new Map()
+  doc.defaultView = { addEventListener: (type, f) => on.set(type, f), removeEventListener: (type) => on.delete(type) }
+  let zoom = 1
+  Object.defineProperty(canvas, 'currentCSSZoom', { get: () => { reads.zoom++; return zoom }, configurable: true })
+  const rect = El.prototype.getBoundingClientRect, one = El.prototype.querySelector, all = El.prototype.querySelectorAll
+  El.prototype.getBoundingClientRect = function () { reads.rect++; return rect.call(this) }
+  El.prototype.querySelector = function (s) { reads.query++; return all.call(this, s)[0] ?? null }
+  El.prototype.querySelectorAll = function (s) { reads.query++; return all.call(this, s) }
+  let records = null
+  globalThis.MutationObserver = class { constructor(cb) { records = cb } observe() {} disconnect() {} }
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
+  globalThis.getComputedStyle = () => { reads.style++; return { overflowX: 'visible', overflowY: 'visible', borderTopLeftRadius: '4px', backgroundColor: '', getPropertyValue: () => '' } }
+  const adapter = createHwUiAdapter({ canvas, doc })
+  const record = (r) => ({ addedNodes: [], removedNodes: [], attributeName: null, oldValue: null, ...r })
+  try {
+    await fn({ ...made, adapter, reads, tell: (...list) => records(list.map(record)), fire: (type) => on.get(type)?.(), setZoom: (z) => { zoom = z } })
+  } finally {
+    adapter.destroy()
+    El.prototype.getBoundingClientRect = rect
+    El.prototype.querySelector = one
+    El.prototype.querySelectorAll = all
+    delete globalThis.getComputedStyle
+    delete globalThis.MutationObserver
+    delete globalThis.ResizeObserver
+  }
+}
+
+await check('steady frames read no zoom, rect, style or query, whatever text and no-op writes tick (#1880)', () => watched(({ adapter, rail, key, reads, tell }) => {
+  adapter.sync()
+  adapter.sync()
+  const after = { ...reads }
+  rail.setAttribute('hidden-probe', '')
+  for (let i = 0; i < 100; i++) {
+    tell(
+      { type: 'attributes', target: key, attributeName: 'class', oldValue: key.getAttribute('class') },
+      { type: 'attributes', target: rail, attributeName: 'hidden-probe', oldValue: '' },
+    )
+    adapter.sync()
+  }
+  assert.deepEqual(reads, after)
+}))
+
+await check('a counter ticking in a panel re-reads the layout, not the parts (#1880)', () => watched(({ adapter, rail, reads, tell }) => {
+  adapter.sync()
+  const before = { ...reads }
+  rail.rect = [590, 20, 320, 480]
+  tell({ type: 'childList', target: rail, addedNodes: [{ nodeType: 3 }], removedNodes: [{ nodeType: 3 }] })
+  assert.equal(adapter.sync()[0].x, 590 * 2, 'the moved rail is followed at once')
+  assert.equal(reads.style, before.style, 'no computed style read again')
+  assert.ok(reads.rect > before.rect)
+}))
+
+await check('the HUD scale event reads the zoom again (#1880)', () => watched(({ adapter, reads, fire, setZoom }) => {
+  adapter.sync()
+  const scale = adapter.scale(), zoomReads = reads.zoom
+  setZoom(1.5)
+  adapter.sync()
+  assert.equal(reads.zoom, zoomReads, 'a steady frame asks no zoom')
+  fire('vx-zoom')
+  adapter.sync()
+  assert.equal(adapter.scale(), scale * 1.5)
+}))
+
+await check('a closed root costs no reads, and is read and drawn when it opens (#1880)', () => watched(({ adapter, doc, reads, tell }) => {
+  let open = false, asked = 0
+  const panel = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [20, 30, 400, 200])
+  panel.checkVisibility = () => open
+  const knob = new El('button', { class: 'vx-button', 'data-vx-hw': 'keycap' }, [30, 40, 60, 40])
+  const own = knob.getBoundingClientRect.bind(knob)
+  knob.getBoundingClientRect = () => { asked++; return own() }
+  panel.append(knob)
+  doc.body.append(panel)
+  tell({ type: 'childList', target: doc.body, addedNodes: [panel] })
+  const shut = adapter.sync().length
+  assert.equal(asked, 0, 'a part of a closed root is not read')
+  open = true
+  const styles = reads.style
+  tell({ type: 'attributes', target: panel, attributeName: 'hidden', oldValue: '' })
+  assert.equal(adapter.sync().length, shut + 2, 'the panel and its key are drawn as it opens')
+  assert.ok(asked > 0 && reads.style > styles)
+}))
+
+await check('a mounted pass asks the page no query a frame, and still steps aside for feedback and the wheel (#1880)', async () => {
+  const { doc, canvas, rail } = scenePage()
+  const body = doc.body
+  let queries = 0
+  const byClass = (name) => ({ get length() { return body.querySelectorAll(`.${name}`).length }, 0: body.querySelectorAll(`.${name}`)[0] })
+  const wheel = new El('div', { class: 'radial' })
+  const pie = new El('div', { class: 'pie', 'data-vx-gpu-ready': '' })
+  wheel.append(pie)
+  const report = new El('div', { id: FEEDBACK_PANEL_ID })
+  report.hidden = true
+  body.append(wheel, report)
+  doc.getElementById = (id) => [...body.descendants()].find((e) => e.getAttribute('id') === id) ?? null
+  doc.getElementsByClassName = byClass
+  const origOne = doc.querySelector
+  doc.querySelector = (s) => { queries++; return origOne(s) }
+  const device = fakeDevice()
+  const m = await mountHwUi({ device, format: 'bgra8unorm', canvas })
+  m.submit(scene, target, [1920, 1080], 1)
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(rail.getAttribute('data-vx-gpu'), '1')
+  assert.equal(queries, 0)
+  report.hidden = false
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(rail.getAttribute('data-vx-gpu'), null, 'feedback up: CSS draws')
+  report.hidden = true
+  wheel.setAttribute('class', 'radial on')
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(rail.getAttribute('data-vx-gpu'), null, 'the wheel up: CSS draws')
+  wheel.setAttribute('class', 'radial')
+  m.submit(scene, target, [1920, 1080], 1)
+  assert.equal(rail.getAttribute('data-vx-gpu'), '1')
+  assert.equal(queries, 0)
+  m.destroy()
 })
 
 await check('coverLayout and coverBlendLayout GPUBindGroups are cached by GPUTextureView across steady frames', async () => {

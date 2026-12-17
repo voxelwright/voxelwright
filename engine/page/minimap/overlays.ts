@@ -1,7 +1,7 @@
 // 2D Canvas overlay renderers for the corner minimap, fullscreen BayOS map, and dive transition.
 import { projectMapPoint, type MapCamera } from "../map-gpu.ts"
 import { formatDistance } from "../gps.ts"
-import { generalStreet, hudZoom, isWorstData, WORST_DATA } from "../hud-shell.ts"
+import { generalStreet, isWorstData, WORST_DATA } from "../hud-shell.ts"
 import { clusterSearchPins, drawPinGlyph, getCategory, type PinClusterItem, type SearchResultItem } from "../map-search.ts"
 import { BAYOS_MAP_TOKENS, chevronsOnSegment, formatCompactDistance } from "../world-map-ui.ts"
 import type { MapDiveState, MapMarker } from "./types.ts"
@@ -16,7 +16,7 @@ export function createMapOverlays(s: MapShared) {
     const pad = cssW < 130 ? 5 : 6
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
     // Backing pixels follow the HUD zoom too (#1184): clientWidth is in the minimap's own unzoomed px.
-    const dpr = Math.min(2.5, (devicePixelRatio || 1) * hudZoom(s.mmRoot))
+    const dpr = Math.min(2.5, (devicePixelRatio || 1) * s.mmZoom)
     const pw = Math.round(ovW * dpr), ph = Math.round(ovH * dpr)
     if (s.mmOv.width !== pw || s.mmOv.height !== ph) { s.mmOv.width = pw; s.mmOv.height = ph }
 

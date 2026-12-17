@@ -48,6 +48,8 @@ export interface MapShared {
   // Minimap HUD DOM
   mmRoot: HTMLDivElement
   mmClip: HTMLElement
+  /** The minimap's CSS zoom, as of its last layout read. */
+  mmZoom: number
   mmGpu: HTMLCanvasElement
   mmOv: HTMLCanvasElement
   mmKey: HTMLElement

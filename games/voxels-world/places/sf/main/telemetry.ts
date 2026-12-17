@@ -269,7 +269,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,
       topAt: (x, z) => core.top_at(x, z),
       worldKind: (x, y, z) => core.world_kind(x, y, z),
-      whereLabel: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+      whereLabel: () => document.getElementById('where')?.firstElementChild?.textContent?.trim() ?? '',
       diagnostics: () => {
         const m = deps.getMoverState()
         const p = deps.getFrameState()

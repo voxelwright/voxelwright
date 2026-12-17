@@ -4,7 +4,7 @@ import { ensureStylesheet } from "../css-link.ts"
 import { getActiveAppHsm } from "../../runtime/app-hsm.ts"
 import { MapGpu, type MapCamera } from "../map-gpu.ts"
 import { computeRoute, trackRoute } from "../gps.ts"
-import { gpsHeaderView, hudZoom, HUD_PREFS_EVENT, loadSpeedUnit, nextTurn, type SpeedUnit } from "../hud-shell.ts"
+import { gpsHeaderView, hudZoom, HUD_PREFS_EVENT, HUD_SCALE_EVENT, loadSpeedUnit, nextTurn, type SpeedUnit } from "../hud-shell.ts"
 import { loadRecents } from "../map-search.ts"
 import { detectShiftActive, uiIconSvg } from "../world-map-ui.ts"
 import type { MapData } from "../nav-data.ts"
@@ -112,7 +112,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   // canvas the GPU holds drawn on one in memory is read back from the GPU while the page's thread waits (#942).
   const mmCtx = mmOv.getContext('2d', { willReadFrequently: true })!
   // Cached layout & visibility for the corner HUD minimap to avoid per-frame `getComputedStyle` / `clientWidth` reflows.
-  let mmCssW = 0, mmCssH = 0, mmVisOk = false, mmLayoutAt = -1e9
+  let mmCssW = 0, mmCssH = 0, mmZoom = 1, mmVisOk = false, mmLayoutAt = -1e9
   const invalidateMmLayout = () => { mmLayoutAt = -1e9 }
   const hasResizeObserver = typeof ResizeObserver === 'function'
   if (hasResizeObserver) {
@@ -125,12 +125,17 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     })
     ro.observe(mmClip)
   }
-  if (typeof addEventListener === 'function') addEventListener('resize', invalidateMmLayout, { passive: true })
+  if (typeof addEventListener === 'function') {
+    addEventListener('resize', invalidateMmLayout, { passive: true })
+    addEventListener(HUD_SCALE_EVENT, invalidateMmLayout, { passive: true })
+  }
   const readMmLayout = (docked: boolean, nowMs: number): { w: number; h: number; visible: boolean } => {
     const refreshMs = hasResizeObserver && mmCssW >= 10 && mmCssH >= 10 ? 2000 : 120
     if (nowMs - mmLayoutAt >= refreshMs || (mmCssW < 10 && !mmRoot.hidden)) {
       mmLayoutAt = nowMs
       mmCssW = mmClip.clientWidth
+      // (The HUD's zoom with the sizes: read each frame it brought pending styles up to date twice over, #1880.)
+      s.mmZoom = mmZoom = hudZoom(mmRoot)
       mmCssH = mmClip.clientHeight
       if (docked) {
         mmVisOk = true
@@ -302,7 +307,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
   const s: MapShared = {
     opts, gpu, coarse, reducedMotion, html,
-    mmRoot, mmClip, mmGpu, mmOv, mmKey, mmCtx,
+    mmRoot, mmClip, mmGpu, mmOv, mmKey, mmCtx, mmZoom: 1,
     wmRoot, wmStage, wmGpu, wmOv, wmLoading, wmCtx, wmHead,
     wmSearchCard, wmSearchGrab, wmSearchInput, wmSearchClear, wmBarClose,
     wmCatStrip, wmSearchBody, wmFilterBar, wmFilterNear, wmFilterView,
@@ -640,7 +645,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     }
 
     const fwdX = Math.sin(mmYaw), fwdZ = -Math.cos(mmYaw)
-    const dpr = Math.min(2, (devicePixelRatio || 1) * hudZoom(mmRoot))
+    const dpr = Math.min(2, (devicePixelRatio || 1) * mmZoom)
     const w = Math.round(cssW * dpr)
     const h = Math.round(cssH * dpr)
     const routeAlong = s.progress?.alongM ?? 0

@@ -234,7 +234,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       minimap: () => mapSys,
       radio: () => getEars()?.radio.state ?? null,
       hour: () => getHour() ?? 12,
-      district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+      district: () => document.getElementById('where')?.firstElementChild?.textContent?.trim() ?? '',
       cameraFeed: (id: string) => getPillars()?.cameraFeed(id) ?? null,
       enabled: () => alive.seatEnabled,
     })
