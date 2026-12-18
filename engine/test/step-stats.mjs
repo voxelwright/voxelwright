@@ -131,6 +131,8 @@ if (process.argv.includes('--barrage')) {
     const core = await make()
     core.bay_begin()
     core.world_budget(...budget)
+    // As the mover tells a desktop core (mover.ts `applyBudget`): the support region is made now, not mid-fight.
+    core.bodies_keep_settle_region(budget[0] === 0 ? 1 : 0)
     const hash = createHash('sha256')
     const record = (n) => {
       const address = core.bodies_words()
