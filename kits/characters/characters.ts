@@ -719,13 +719,19 @@ export function warmDrawCharacterPipelines(
   if (!base || !made || made.size === 0) return false
   const velPipes: GPURenderPipeline[] = []
   const litPipes: GPURenderPipeline[] = []
+  const cachedVelPipes: GPURenderPipeline[] = []
+  const cachedLitPipes: GPURenderPipeline[] = []
   for (const doubleSided of [false, true]) {
     const pv = made.get(charPipelineKey('vel', format, doubleSided, false))
     if (pv) velPipes.push(pv)
     const pl = made.get(charPipelineKey('lit', format, doubleSided, false))
     if (pl) litPipes.push(pl)
+    const cpv = made.get(charPipelineKey('vel', format, doubleSided, true))
+    if (cpv) cachedVelPipes.push(cpv)
+    const cpl = made.get(charPipelineKey('lit', format, doubleSided, true))
+    if (cpl) cachedLitPipes.push(cpl)
   }
-  if (velPipes.length === 0 && litPipes.length === 0) return false
+  if (velPipes.length === 0 && litPipes.length === 0 && cachedVelPipes.length === 0 && cachedLitPipes.length === 0) return false
   const frameBuf = device.createBuffer({ label: 'warmup-char-frame', size: FRAME_UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM })
   const instBuf = device.createBuffer({ label: 'warmup-char-inst', size: INSTANCE_FLOATS * 4, usage: GPUBufferUsage.STORAGE })
   const jointBuf = device.createBuffer({ label: 'warmup-char-joints', size: 64, usage: GPUBufferUsage.STORAGE })
@@ -733,6 +739,9 @@ export function warmDrawCharacterPipelines(
   const matBuf = device.createBuffer({ label: 'warmup-char-mat', size: MAT_UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM })
   const vbo0 = device.createBuffer({ label: 'warmup-char-v0', size: 3 * CHR_STATIC_FLOATS * 4, usage: GPUBufferUsage.VERTEX })
   const vbo1 = device.createBuffer({ label: 'warmup-char-v1', size: 3 * 16, usage: GPUBufferUsage.VERTEX })
+  const vbo1Cached = (cachedVelPipes.length > 0 || cachedLitPipes.length > 0)
+    ? device.createBuffer({ label: 'warmup-char-v1-cached', size: 3 * 48, usage: GPUBufferUsage.VERTEX })
+    : null
   const vbo2 = device.createBuffer({ label: 'warmup-char-v2', size: 3 * 4, usage: GPUBufferUsage.VERTEX })
   const panesTex = device.createTexture({ label: 'warmup-char-panes', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const tex2d = device.createTexture({ label: 'warmup-char-tex', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -744,6 +753,7 @@ export function warmDrawCharacterPipelines(
   ctx.deferDestroy(matBuf)
   ctx.deferDestroy(vbo0)
   ctx.deferDestroy(vbo1)
+  if (vbo1Cached) ctx.deferDestroy(vbo1Cached)
   ctx.deferDestroy(vbo2)
   ctx.deferDestroy(panesTex)
   ctx.deferDestroy(tex2d)
@@ -785,7 +795,12 @@ export function warmDrawCharacterPipelines(
       { binding: 4, resource: samp },
     ],
   })
-  const drawBatch = (label: string, batch: readonly GPURenderPipeline[], colorAttachments: GPURenderPassColorAttachment[]) => {
+  const drawBatch = (
+    label: string,
+    batch: readonly GPURenderPipeline[],
+    slot1: GPUBuffer,
+    colorAttachments: GPURenderPassColorAttachment[],
+  ) => {
     const pass = encoder.beginRenderPass({
       label,
       colorAttachments,
@@ -795,7 +810,7 @@ export function warmDrawCharacterPipelines(
     pass.setBindGroup(1, bg1)
     pass.setBindGroup(2, bg2)
     pass.setVertexBuffer(0, vbo0)
-    pass.setVertexBuffer(1, vbo1)
+    pass.setVertexBuffer(1, slot1)
     pass.setVertexBuffer(2, vbo2)
     for (let i = 0; i < batch.length; i++) {
       pass.setPipeline(batch[i])
@@ -804,13 +819,22 @@ export function warmDrawCharacterPipelines(
     pass.end()
   }
   if (velPipes.length > 0) {
-    drawBatch('warmup-char-vel', velPipes, [
+    drawBatch('warmup-char-vel', velPipes, vbo1, [
       { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
       { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
     ])
   }
   if (litPipes.length > 0) {
-    drawBatch('warmup-char-lit', litPipes, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+    drawBatch('warmup-char-lit', litPipes, vbo1, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+  }
+  if (vbo1Cached && cachedVelPipes.length > 0) {
+    drawBatch('warmup-char-cache-vel', cachedVelPipes, vbo1Cached, [
+      { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+      { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+    ])
+  }
+  if (vbo1Cached && cachedLitPipes.length > 0) {
+    drawBatch('warmup-char-cache-lit', cachedLitPipes, vbo1Cached, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
   }
   return true
 }

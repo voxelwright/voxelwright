@@ -1750,6 +1750,7 @@ export async function createGpuParticles(
     }
   }
 
+  let destroyed = false
   function clear(encoder: GPUCommandEncoder): void {
     pendingSpawns = 0
     liveUntil = 0
@@ -1769,6 +1770,7 @@ export async function createGpuParticles(
       readonly height: number
     },
   ): boolean {
+    if (destroyed) return false
     const prevPending = pendingSpawns
     const prevLiveUntil = liveUntil
     uniformF32.fill(0)
@@ -1845,13 +1847,17 @@ export async function createGpuParticles(
     rpassCol.drawIndirect(indirectBuffer, 0)
     rpassCol.end()
 
-    clear(encoder)
+    // Clear only gpu-particles' own GPU buffers (never clobber shardsSys state via `clear()`).
+    encoder.clearBuffer(particleBuffer, 0, capacity * PARTICLE_STRIDE_BYTES)
+    encoder.clearBuffer(simStateBuffer, 0, 16)
+    encoder.copyBufferToBuffer(indirectResetBuffer, 0, indirectBuffer, 0, DRAW_INDIRECT_BYTES)
     pendingSpawns = prevPending
     liveUntil = prevLiveUntil
     return true
   }
 
   function destroy(): void {
+    destroyed = true
     shardsSys?.destroy()
     uniformBuffer.destroy()
     particleBuffer.destroy()

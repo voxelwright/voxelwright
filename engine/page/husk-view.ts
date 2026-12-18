@@ -1546,11 +1546,13 @@ export function createHuskGpu(device: GPUDevice) {
     if (gpuDestroyed) return false
     const velPipes: GPURenderPipeline[] = []
     const colPipes: GPURenderPipeline[] = []
-    for (const kind of ['lit-solid', 'glass-solid', 'lit', 'glass'] as const) {
-      const pv = pipelines.get(`${kind}:${format}:1:0:0`)
-      if (pv) velPipes.push(pv)
-      const pc = pipelines.get(`${kind}:${format}:0:0:0`)
-      if (pc) colPipes.push(pc)
+    for (const indirect of [0, 1] as const) {
+      for (const kind of ['lit-solid', 'glass-solid', 'lit', 'glass'] as const) {
+        const pv = pipelines.get(`${kind}:${format}:1:0:${indirect}`)
+        if (pv) velPipes.push(pv)
+        const pc = pipelines.get(`${kind}:${format}:0:0:${indirect}`)
+        if (pc) colPipes.push(pc)
+      }
     }
     if (velPipes.length === 0 && colPipes.length === 0) return false
     const uniformBuf = device.createBuffer({ label: 'warmup-husk-u', size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM })

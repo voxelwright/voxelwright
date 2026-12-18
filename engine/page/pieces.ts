@@ -749,6 +749,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
   // A pass always uses a complete set: opaque, nearest glass depth, tint, glint.
   type Pipes = readonly GPURenderPipeline[]
+  let destroyed = false
   let colour: Pipes | undefined, velocity: Pipes | undefined, alphaPipes: Pipes | undefined
   let indirectColour: Pipes | undefined, indirectVelocity: Pipes | undefined
   let preparedPipes: Pipes | undefined, preparedIndirect: Pipes | undefined
@@ -1710,7 +1711,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     warm, warmReflection,
     ensureVelocity: options?.warmVelocity === false ? ensureVelocity : undefined,
     warmDraw(encoder, ctx) {
-      if (!velocity && !colour) return false
+      if (destroyed || (!velocity && !colour && !indirectVelocity && !indirectColour)) return false
       const dummyVbo = device.createBuffer({ label: 'warmup-pieces-vbo', size: 24, usage: GPUBufferUsage.VERTEX })
       const dummyPanes = device.createTexture({ label: 'warmup-pieces-panes', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
       ctx.deferDestroy(dummyVbo)
@@ -1726,7 +1727,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           { binding: 5, resource: { buffer: march.knobs.buffer } },
         ],
       })
-      const runSet = (label: string, pipes: Pipes, colorAttachments: GPURenderPassColorAttachment[]) => {
+      const runDirectSet = (label: string, pipes: Pipes, colorAttachments: GPURenderPassColorAttachment[]) => {
         const pass = encoder.beginRenderPass({
           label,
           colorAttachments,
@@ -1742,13 +1743,51 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         pass.end()
       }
       if (velocity) {
-        runSet('warmup-pieces-vel', velocity, [
+        runDirectSet('warmup-pieces-vel', velocity, [
           { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
           { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
         ])
       }
       if (colour) {
-        runSet('warmup-pieces-col', colour, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+        runDirectSet('warmup-pieces-col', colour, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+      }
+      if (indirectVelocity || indirectColour) {
+        const indBg = device.createBindGroup({
+          label: 'warmup-pieces-indirect-bg',
+          layout: indirectOwn,
+          entries: [
+            { binding: 0, resource: { buffer: indirectCuller.frameBuffer, offset: 0, size: PIECE_FRAME_BYTES } },
+            { binding: 1, resource: { buffer: pieceMaterialsBuf } },
+            { binding: 2, resource: detailView() },
+            { binding: 3, resource: detailSampler },
+            { binding: 4, resource: { buffer: indirectCuller.pieceRecsBuffer } },
+            { binding: 5, resource: { buffer: megaSlab.buffer } },
+            { binding: 6, resource: { buffer: indirectCuller.visibleSolidFacesBuffer } },
+          ],
+        })
+        const runIndirectSet = (label: string, pipes: Pipes, colorAttachments: GPURenderPassColorAttachment[]) => {
+          const pass = encoder.beginRenderPass({
+            label,
+            colorAttachments,
+            depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+          })
+          pass.setBindGroup(0, indBg)
+          pass.setBindGroup(1, sharedBg)
+          for (let i = 0; i < pipes.length; i++) {
+            pass.setPipeline(pipes[i])
+            pass.draw(4, 1)
+          }
+          pass.end()
+        }
+        if (indirectVelocity) {
+          runIndirectSet('warmup-pieces-indirect-vel', indirectVelocity, [
+            { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+            { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+          ])
+        }
+        if (indirectColour) {
+          runIndirectSet('warmup-pieces-indirect-col', indirectColour, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+        }
       }
       return true
     },
@@ -2484,6 +2523,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
     },
     destroy() {
+      destroyed = true
       cancelBentJob()
       for (let i = liveList.length - 1; i >= 0; i--) {
         try { liveList[i].destroy() } catch { /* already destroyed */ }

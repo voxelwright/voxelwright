@@ -126,6 +126,7 @@ export interface HiddenWarmupResult {
   readonly durationMs: number
   readonly workDoneMs: number
   readonly skipped: boolean
+  readonly errors?: readonly string[]
 }
 
 export interface PipelineRegistrySnapshot {
@@ -986,8 +987,13 @@ export async function runHiddenWarmupFrames(
   })
 
   const covered = new Set<HiddenWarmupEffect>()
+  const failedEffects = new Set<HiddenWarmupEffect>()
+  const errors: string[] = []
   const deferredDestroy: { destroy(): void }[] = []
   const deferDestroy = (resource: { destroy(): void }) => { deferredDestroy.push(resource) }
+  const hasErrorScope =
+    typeof (device as Partial<GPUDevice>).pushErrorScope === 'function'
+    && typeof (device as Partial<GPUDevice>).popErrorScope === 'function'
   let framesRun = 0
   let workDoneMs = 0
 
@@ -1000,10 +1006,11 @@ export async function runHiddenWarmupFrames(
 
     for (let f = 0; f < frameCount; f++) {
       if (opts.isStopped?.()) break
-      const encoder = device.createCommandEncoder({ label: `warmup-hidden-frame-${f}` })
 
-      // Seed the hidden color + velocity + reactive + depth attachments so every effect pass sees valid initialized targets.
-      const clearPass = encoder.beginRenderPass({
+      // Seed the hidden color + velocity + reactive + depth attachments on its own command buffer so every
+      // effect hook sees valid initialized targets and a failing hook can never invalidate the clear pass.
+      const clearEncoder = device.createCommandEncoder({ label: `warmup-hidden-clear-frame-${f}` })
+      const clearPass = clearEncoder.beginRenderPass({
         label: `warmup-hidden-clear-${f}`,
         colorAttachments: [
           { view: colorView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } },
@@ -1018,39 +1025,59 @@ export async function runHiddenWarmupFrames(
         },
       })
       clearPass.end()
-
-      const ctx: HiddenWarmupFrameContext = {
-        frameIndex: (f === 0 ? 0 : 1) as 0 | 1,
-        device,
-        encoder,
-        colorTex,
-        colorView,
-        velocityTex,
-        velocityView,
-        reactiveTex,
-        reactiveView,
-        depthTex,
-        depthView,
-        displayTex,
-        displayView,
-        width,
-        height,
-        deferDestroy,
-      }
+      device.queue.submit([clearEncoder.finish()])
 
       for (let i = 0; i < FIRST5M_WARMUP_EFFECTS.length; i++) {
         const effect = FIRST5M_WARMUP_EFFECTS[i]
         const hook = opts.effects?.[effect]
         if (!hook) continue
+        // Give each effect its own command encoder + validation error scope so a JS throw mid-pass or a
+        // WebGPU validation error in one hook can never silently drop another hook's warmup draws (#1658).
+        if (hasErrorScope) device.pushErrorScope('validation')
+        let ran: boolean | void = false
+        let threw: unknown = null
         try {
-          const ran = hook(ctx)
-          if (ran !== false) covered.add(effect)
+          const encoder = device.createCommandEncoder({ label: `warmup-hidden-frame-${f}-${effect}` })
+          const ctx: HiddenWarmupFrameContext = {
+            frameIndex: (f === 0 ? 0 : 1) as 0 | 1,
+            device,
+            encoder,
+            colorTex,
+            colorView,
+            velocityTex,
+            velocityView,
+            reactiveTex,
+            reactiveView,
+            depthTex,
+            depthView,
+            displayTex,
+            displayView,
+            width,
+            height,
+            deferDestroy,
+          }
+          ran = hook(ctx)
+          device.queue.submit([encoder.finish()])
         } catch (err) {
-          console.warn(`pipeline-registry hidden warmup effect "${effect}" failed:`, err)
+          threw = err
+        }
+        let gpuErr: GPUError | null = null
+        if (hasErrorScope) {
+          try { gpuErr = await device.popErrorScope() } catch { /* device lost */ }
+        }
+        if (threw !== null || gpuErr !== null) {
+          failedEffects.add(effect)
+          covered.delete(effect)
+          const msg = threw !== null
+            ? (threw instanceof Error ? threw.message : String(threw))
+            : (gpuErr?.message ?? 'WebGPU validation error')
+          errors.push(`${effect}@f${f}: ${msg}`)
+          console.warn(`pipeline-registry hidden warmup effect "${effect}" failed:`, threw ?? msg)
+        } else if (ran !== false && !failedEffects.has(effect)) {
+          covered.add(effect)
         }
       }
 
-      device.queue.submit([encoder.finish()])
       framesRun++
     }
 
@@ -1082,5 +1109,6 @@ export async function runHiddenWarmupFrames(
     durationMs,
     workDoneMs,
     skipped: false,
+    ...(errors.length > 0 ? { errors } : {}),
   }
 }

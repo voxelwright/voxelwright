@@ -435,6 +435,8 @@ test('characters: warmDrawCharacterPipelines exercises char-vel/char-lit pre-dis
       beginRenderPass: () => new MockRenderPassEncoder(),
       finish: () => ({}),
     }),
+    pushErrorScope() {},
+    popErrorScope: async () => null,
     queue: {
       submit() {},
       writeBuffer() {},
@@ -443,7 +445,7 @@ test('characters: warmDrawCharacterPipelines exercises char-vel/char-lit pre-dis
   }), { get: (target, k) => (k in target ? target[k] : stub(String(k))) })
 
   initPipelineRegistry(device)
-  await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: false })
+  await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: true })
   const march = {
     globals: stub('globals'),
     sun: { all: stub('sun-all') },
@@ -466,6 +468,8 @@ test('characters: warmDrawCharacterPipelines exercises char-vel/char-lit pre-dis
   const warmed = new Set(setPipelines.map((p) => p.label))
   assert.ok(warmed.has('char-vel:rg11b10ufloat:0'), 'char-vel warmed pre-dismiss')
   assert.ok(warmed.has('char-lit:rg11b10ufloat:0'), 'char-lit warmed pre-dismiss')
+  assert.ok(warmed.has('char-cache:vel:rg11b10ufloat:0'), 'char-cache:vel warmed pre-dismiss')
+  assert.ok(warmed.has('char-cache:lit:rg11b10ufloat:0'), 'char-cache:lit warmed pre-dismiss')
 
   markLoaderDismissed(device)
   const postPass = new MockRenderPassEncoder()

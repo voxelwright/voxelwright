@@ -237,7 +237,7 @@ test('runHiddenWarmupFrames runs 2 frames covering all first5m effects, awaits o
   for (const eff of FIRST5M_WARMUP_EFFECTS) {
     assert.deepEqual(seenFrames.get(eff), [0, 1], `${eff} ran on both hidden warmup frames`)
   }
-  assert.equal(dev.submits, 2, 'submitted 2 hidden command buffers')
+  assert.equal(dev.submits, 2 * (1 + FIRST5M_WARMUP_EFFECTS.length), 'submitted 1 clear + 1 per-effect command buffer per frame')
   assert.equal(dev.workDoneCalls, 1, 'awaited device.queue.onSubmittedWorkDone()')
   assert.equal(dev.createdTextures, 5, 'created color, velocity, reactive, depth, display textures')
   assert.equal(dev.destroyedTextures, 5, 'all temporary warmup textures destroyed cleanly')
@@ -974,7 +974,7 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     createFurnitureView(device, format, { revision: 0, clock: 0, things: [], fallen: new Map(), foot: () => [0, 0, 0], turn: () => [0, 0, 0, 1] }, { phone: true }),
     far(device, format, march, '/mock/far.json', { size: 5000, bands: [2], tiles: { '0_0': [{ path: '0.bin', bytes: 20 }] } }),
   ])
-  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity: true })
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: true, warmShadows: false, warmVelocity: true })
   await Promise.all([
     cars.warm(format),
     hero.whenWarm(),
@@ -1028,9 +1028,15 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     'pieces fs_near_vel',
     'pieces fs_tint_vel',
     'pieces fs_glint_vel',
+    'pieces-indirect fs_vel',
+    'pieces-indirect fs_near_vel',
+    'pieces-indirect fs_tint_vel',
+    'pieces-indirect fs_glint_vel',
     'husk-lit:rg11b10ufloat:1:0:0',
     'husk-glass:rg11b10ufloat:1:0:0',
     'husk-glass-solid:rg11b10ufloat:1:0:0',
+    'husk-lit-solid:rg11b10ufloat:1:0:1',
+    'husk-glass-solid:rg11b10ufloat:1:0:1',
     'debris-shards-spawn',
     'debris-shards-render-reactive',
     'gpu-particles-render-reactive',
@@ -1052,14 +1058,17 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     assert.ok(warmedLabels.has(label), `expected hidden warmup to exercise "${label}"`)
   }
 
-  // Dismiss loader and verify re-setting every warmed pipeline triggers zero post-dismiss cold_draws.
+  // Dismiss loader and verify setting every created required pipeline (from baseDev.createdPipelines,
+  // not just setPipelines) triggers zero post-dismiss cold_draws.
   markLoaderDismissed(device)
   const postDismissColdDraws = []
   const unsub = onPipelineFirstUse(device, (label) => postDismissColdDraws.push(label))
   const postRenderPass = new MockRenderPassEncoder()
   const postComputePass = new MockComputePassEncoder()
-  const warmedList = setPipelines.slice()
-  for (const p of warmedList) {
+  const requiredSet = new Set(requiredIphonePipelines)
+  const createdRequired = baseDev.createdPipelines.filter((p) => requiredSet.has(p.label))
+  assert.ok(createdRequired.length >= requiredIphonePipelines.length, 'every required pipeline must exist in createdPipelines')
+  for (const p of createdRequired) {
     if (p.kind === 'compute') postComputePass.setPipeline(p)
     else postRenderPass.setPipeline(p)
   }
@@ -1085,4 +1094,87 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
   hero.destroy()
   furn.destroy()
   farModel.destroy()
+})
+
+test('runHiddenWarmupFrames isolates each effect in its own command encoder and validation error scope (#1658)', async () => {
+  let submittedEncoders = []
+  let activeScopeEffect = null
+  const scopeStack = []
+  const device = {
+    createTexture(desc) {
+      return {
+        label: desc?.label ?? '',
+        createView: () => ({}),
+        destroy() {},
+      }
+    },
+    createCommandEncoder(desc) {
+      const label = desc?.label ?? ''
+      let openPass = false
+      return {
+        label,
+        beginRenderPass() {
+          openPass = true
+          return { end() { openPass = false } }
+        },
+        finish() {
+          if (openPass) throw new Error(`encoder "${label}" finished with unclosed render pass`)
+          return { label }
+        },
+      }
+    },
+    pushErrorScope(filter) {
+      scopeStack.push({ filter, error: null })
+    },
+    async popErrorScope() {
+      const top = scopeStack.pop()
+      return top?.error ?? null
+    },
+    queue: {
+      submit(cmds) {
+        for (const c of cmds) submittedEncoders.push(c.label)
+      },
+      onSubmittedWorkDone: async () => {},
+    },
+  }
+  initPipelineRegistry(device)
+
+  const res = await runHiddenWarmupFrames(device, {
+    sceneFormat: 'rg11b10ufloat',
+    displayFormat: 'bgra8unorm',
+    frames: 2,
+    effects: {
+      boost: (ctx) => {
+        const p = ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        p.end()
+        return true
+      },
+      tracers: (ctx) => {
+        // Simulate a JS throw mid-render-pass (pass left open): must not poison boost or glass.
+        ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        throw new Error('mid-pass throw')
+      },
+      explosions: (ctx) => {
+        // Simulate a silent WebGPU validation error caught by popErrorScope.
+        const p = ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        p.end()
+        activeScopeEffect = scopeStack[scopeStack.length - 1]
+        if (activeScopeEffect) activeScopeEffect.error = { message: 'invalid bind group' }
+        return true
+      },
+      glass: (ctx) => {
+        const p = ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        p.end()
+        return true
+      },
+    },
+  })
+
+  assert.deepEqual(res.coveredEffects, ['boost', 'glass'], 'failing hooks must be excluded while healthy hooks stay covered')
+  assert.ok(Array.isArray(res.errors) && res.errors.length === 4, `expected 4 per-frame failure diagnostics, got ${JSON.stringify(res.errors)}`)
+  assert.ok(res.errors.some((e) => e.includes('tracers@f0: mid-pass throw')))
+  assert.ok(res.errors.some((e) => e.includes('explosions@f0: invalid bind group')))
+  assert.ok(submittedEncoders.includes('warmup-hidden-frame-0-boost'))
+  assert.ok(submittedEncoders.includes('warmup-hidden-frame-0-glass'))
+  assert.ok(!submittedEncoders.includes('warmup-hidden-frame-0-tracers'), 'throwing hook must not submit broken encoder')
 })
