@@ -503,7 +503,7 @@ test('a stalled, reopened or halted paged world is an anomaly that names it (#16
   const env = makeDeps({ storage: createMemStorage(), deferPeriodic: false })
   const rec = createRecorder(env.deps)
   rec.recordPaged({ kind: 'stalled', reason: 'A write waited 5000 ms', recovered: 0, health: { busy: true, busyMs: 5000, stagedEdits: 16 } })
-  rec.recordPaged({ kind: 'recovered', reason: 'Paged world worker went silent: no answer in 20000 ms of play', recovered: 1 })
+  rec.recordPaged({ kind: 'reopened', reason: 'Paged world worker went silent: no answer in 20000 ms of play', recovered: 1 })
   rec.recordPaged({ kind: 'halted', reason: 'deterministic fault', recovered: 3 })
   const snap = rec.snapshotSync({ reason: 'paged' })
   const paged = snap.anomalies.filter((a) => a.kind === 'paged_stall')
@@ -511,7 +511,7 @@ test('a stalled, reopened or halted paged world is an anomaly that names it (#16
   assert.match(paged[0].summary, /stalled/)
   assert.equal(paged[0].detail.health.stagedEdits, 16)
   assert.match(paged[1].summary, /opened again \(1\)/)
-  assert.deepEqual(snap.events.filter((e) => e.kind === 'paged').map((e) => e.data.kind), ['stalled', 'recovered', 'halted'])
+  assert.deepEqual(snap.events.filter((e) => e.kind === 'paged').map((e) => e.data.kind), ['stalled', 'reopened', 'halted'])
   rec.dispose()
 })
 

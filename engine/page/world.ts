@@ -133,7 +133,7 @@ export const SIDE = 64
 
 /** A paged world event worth a report (#1658/#1924). */
 export interface PagedEvent {
-  kind: 'stalled' | 'recovered' | 'halted'
+  kind: 'stalled' | 'reopened' | 'halted'
   reason: string
   recovered: number
   health?: PagedHealth
@@ -149,6 +149,11 @@ export class World {
   private pagedRecoveries: number[] = []
   /** How many times the paged world has been opened again after a fault or a silent worker. */
   pagedRecovered = 0
+  /** Reopened worlds in a row that ended before answering a single turn: a third halts too. */
+  private pagedBarren = 0
+  /** Who may hear a paged write's answer. Kept when the world is opened again
+   * after a fault (its carried writes still answer), traded through a portal. */
+  private pagedLine = {}
   static readonly PAGED_RECOVERY_LIMIT = 3
   static readonly PAGED_RECOVERY_WINDOW_MS = 120_000
   onPageRetire: ((id: number, transient?: TransientEditGroup) => EditHooks) | null = null
@@ -605,13 +610,13 @@ export class World {
    * history. The live writer receives each new intent just once. */
   edit(e: Edit, hooks?: EditHooks) {
     if (this.paged && e !== RETIRED_EDIT && e.words.length) {
-      const owner = this.paged
-      owner.edit(e, {
-        request: hooks?.request ?? {}, cancel: hooks?.cancel, onPredicted: hooks?.onPredicted,
+      const line = this.pagedLine
+      this.paged.edit(e, {
+        request: hooks?.request ?? {}, cancel: hooks?.cancel, onPredicted: hooks?.onPredicted, fleeting: hooks?.fleeting,
         receive: reply => {
           // A portal can carry the writer to a preview. The edits follow
           // its buffers, but effects never fire in another realm.
-          if (this.paged === owner) hooks?.receive(reply)
+          if (this.pagedLine === line) hooks?.receive(reply)
           else hooks?.cancel?.()
         },
       })
@@ -723,7 +728,7 @@ export class World {
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
       && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
-    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'paged', 'poolBuffer', 'poolCapacity', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'levelOffsets', 'fadeOffset', 'paged', 'pagedLine', 'poolBuffer', 'poolCapacity', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     const poolWords = this.stats.poolWords; this.stats.poolWords = other.stats.poolWords; other.stats.poolWords = poolWords
     for (const world of [this, other]) {
       if (world.paged) {
@@ -840,22 +845,28 @@ export class World {
     resync: () => {
       this.resetPages(true)
     },
-    failed: message => {
+    failed: (message, after) => {
       this.stats.crashed++
       this.stats.lastFailure = { cause: 'failed', message, level: 0, sx: 0, sz: 0 }
-      // Every unanswered write was cancelled by close(): nothing stale is
-      // replayed. Open the world again from its committed log instead of
-      // leaving an empty city (#1658/#1924), unless it keeps failing.
+      // Open the world again from its committed log instead of leaving an
+      // empty city (#1658/#1924), then send the carried writes (they already
+      // happened elsewhere) in their order. The player's unanswered rockets
+      // were cancelled, so none lands late. Unless it keeps failing: three
+      // in the window, or three worlds in a row that never answered.
+      const carried = after?.carried ?? []
+      this.pagedBarren = after && !after.answered ? this.pagedBarren + 1 : 0
       const now = performance.now()
       this.pagedRecoveries = this.pagedRecoveries.filter(t => now - t < World.PAGED_RECOVERY_WINDOW_MS)
-      if (this.pagedRecoveries.length < World.PAGED_RECOVERY_LIMIT) {
+      if (this.pagedRecoveries.length < World.PAGED_RECOVERY_LIMIT && this.pagedBarren < World.PAGED_RECOVERY_LIMIT) {
         this.pagedRecoveries.push(now)
         this.pagedRecovered++
         this.resetPages(true)
+        for (const { edit, hooks } of carried) this.paged!.edit(edit, hooks)
         console.warn('Paged world opened again after:', message)
-        this.onPagedEvent?.({ kind: 'recovered', reason: message, recovered: this.pagedRecovered })
+        this.onPagedEvent?.({ kind: 'reopened', reason: message, recovered: this.pagedRecovered })
         return
       }
+      for (const { hooks } of carried) hooks.cancel?.()
       console.error('Paged world halted. Reload the page.', message)
       this.onPagedEvent?.({ kind: 'halted', reason: message, recovered: this.pagedRecovered })
     },
@@ -891,12 +902,12 @@ export class World {
   }
 
   private retirePageGroup(id: number, box: Edit['box'], transient?: TransientEditGroup) {
-    const owner = this.paged
-    if (!owner) return
+    if (!this.paged) return
+    const line = this.pagedLine
     const hooks = this.onPageRetire?.(id, transient)
-    owner.edit({ words: new Int32Array(), box }, {
+    this.paged.edit({ words: new Int32Array(), box }, {
       request: { ...hooks?.request, retire: id },
-      receive: reply => { if (this.paged === owner) hooks?.receive(reply) },
+      receive: reply => { if (this.pagedLine === line) hooks?.receive(reply) },
     })
   }
 

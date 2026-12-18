@@ -1,8 +1,10 @@
 // #1658/#1924: the page never waits for ever on the paged world worker. A turn
 // that could not be posted, a worker that goes silent and a survey that never
 // comes each open the world again from its committed log, cancel (never
-// replay) the writes nobody answered, and say so; a hidden page's time is not
-// counted against the worker. Real worker thread and Wasm core, no GPU.
+// replay) the player's rockets nobody answered, carry every other unanswered
+// write (it already happened elsewhere) to the new worker in order, and say
+// so; a hidden page's time is not counted against the worker. Real worker
+// thread and Wasm core, no GPU.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -56,11 +58,16 @@ async function drain(world, until = performance.now() + 10000) {
   }
 }
 
-const paint = kind => rows([31, 32, 550, 31, kind], [31, 550, 31, 32, 551, 32])
-/** A rocket's hooks: count its answer and its cancellation, as the mover's `waiting` would. */
+const paint = (kind, x = 31) => rows([x, x + 1, 550, 31, kind], [x, 550, 31, x + 1, 551, 32])
+/** A local rocket's hooks: count its answer and its cancellation, as the mover's `waiting` would. */
 function rocket() {
   const seen = { received: 0, cancelled: 0 }
-  return { seen, hooks: { request: {}, receive() { seen.received++ }, cancel() { seen.cancelled++ } } }
+  return { seen, hooks: { request: {}, fleeting: true, receive() { seen.received++ }, cancel() { seen.cancelled++ } } }
+}
+/** A write that already happened elsewhere (a shared world's echo, the mover's solver): it must not be lost. */
+function echo(request = {}) {
+  const seen = { received: 0, cancelled: 0, impact: false }
+  return { seen, hooks: { request, receive(reply) { seen.received++; seen.impact ||= !!reply.impact }, cancel() { seen.cancelled++ } } }
 }
 
 const saved = { watchdog: BrickPages.watchdogMs, open: BrickPages.openWatchdogMs, gap: BrickPages.flushGapMs, stall: BrickPages.stallMs }
@@ -89,7 +96,7 @@ test('a turn that cannot be posted opens the world again instead of waiting for 
     assert.notEqual(world.paged, lost, 'the world kept a writer that could not be told anything')
     assert.ok(lost.closed)
     assert.deepEqual(second.seen, { received: 0, cancelled: 1 })
-    assert.deepEqual(events.map(e => e.kind), ['recovered'])
+    assert.deepEqual(events.map(e => e.kind), ['reopened'])
     assert.match(events[0].reason, /could not be sent/)
     assert.equal(world.pagedRecovered, 1)
     await drain(world)
@@ -119,7 +126,7 @@ test('a worker that goes silent is replaced after the watchdog, and its unanswer
     assert.notEqual(world.paged, lost, 'a silent paged worker was waited on for ever')
     assert.ok(performance.now() - begun >= 300)
     assert.deepEqual(unanswered.map(r => r.seen), unanswered.map(() => ({ received: 0, cancelled: 1 })))
-    assert.equal(events[0].kind, 'recovered')
+    assert.equal(events[0].kind, 'reopened')
     assert.match(events[0].reason, /went silent/)
     await drain(world)
     assert.equal(world.done().length, 1)
@@ -165,7 +172,7 @@ test('a survey that never comes opens the world again rather than leaving it emp
     assert.ok(lost.closed)
     assert.ok(world.paged && !world.paged.closed, 'the paged world was left closed')
     assert.deepEqual(r.seen, { received: 0, cancelled: 1 })
-    assert.equal(events[0]?.kind, 'recovered')
+    assert.equal(events[0]?.kind, 'reopened')
     assert.equal(world.stats.crashed, 1)
     await drain(world)
   } finally { console.warn = warn; world.destroy() }
@@ -182,7 +189,7 @@ test('a world that keeps failing halts after three recoveries in two minutes', {
       pages.worker.onmessage({ data: { error: 'Error: deterministic fault ' + i } })
       world.flush()
     }
-    assert.deepEqual(events.map(e => e.kind), ['recovered', 'recovered', 'recovered', 'halted'])
+    assert.deepEqual(events.map(e => e.kind), ['reopened', 'reopened', 'reopened', 'halted'])
     assert.ok(world.paged.closed)
     assert.equal(world.pagedRecovered, 3)
     assert.equal(world.stats.crashed, 4)
@@ -209,4 +216,70 @@ test('a write left unanswered is reported once as a stall, with what the paged w
       'stagedEdits', 'oldestEditMs', 'impactsWallMs', 'blockedCount', 'fault', 'stopped', 'workerBytes', 'lastTurnMs',
       'turns', 'pendingTakes', 'recovered']) assert.ok(key in report, key)
   } finally { restore(); world.destroy() }
+})
+
+test('writes that already happened elsewhere go to the reopened world in order; the rocket between them does not', { timeout: 15000 }, async () => {
+  const { world, events } = setup()
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    await drain(world)
+    world.edit(paint(0x5518), echo().hooks)
+    await drain(world)
+    const lost = world.paged
+    lost.worker.postMessage = () => {}
+    BrickPages.watchdogMs = 200
+    const first = echo({ impact: { at: [40, 550, 31], radius: 2, rubble: false } }), shot = rocket(), second = echo()
+    const a = paint(0x6603, 40), b = paint(0x7701, 41)
+    world.edit(a, first.hooks)
+    world.edit(paint(0x1101, 42), shot.hooks)
+    world.edit(b, second.hooks)
+    const begun = performance.now()
+    while (world.paged === lost && performance.now() - begun < 5000) { world.flush(); await wait(10) }
+    assert.deepEqual(events.map(e => e.kind), ['reopened'])
+    assert.deepEqual(shot.seen, { received: 0, cancelled: 1 })
+    await drain(world)
+    assert.deepEqual(first.seen, { received: 1, cancelled: 0, impact: false }, 'an echo was lost, or its smoke came late')
+    assert.deepEqual(second.seen, { received: 1, cancelled: 0, impact: false })
+    const done = world.done()
+    assert.equal(done.length, 3)
+    assert.deepEqual([...done[1].words], [...a.words])
+    assert.deepEqual([...done[2].words], [...b.words])
+    assert.equal(world.paged.health.stagedEdits, 0)
+  } finally { restore(); console.warn = warn; world.destroy() }
+})
+
+test('a retirement left unanswered still reaches the mover after the world reopens', { timeout: 15000 }, async () => {
+  const { world, events } = setup()
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    await drain(world)
+    const retired = []
+    world.onPageRetire = id => ({ request: {}, receive() { retired.push(id) } })
+    world.paged.worker.postMessage = () => { throw new DOMException('detached', 'DataCloneError') }
+    world.retirePageGroup(7, [0, 512, 0, 64, 576, 64])
+    for (let i = 0; i < 3 && !events.length; i++) world.flush()
+    assert.deepEqual(events.map(e => e.kind), ['reopened'])
+    await drain(world)
+    assert.deepEqual(retired, [7], 'the page dropped the group but the mover never heard')
+  } finally { console.warn = warn; world.destroy() }
+})
+
+test('worlds that fail before answering a turn halt after three, however slowly they fail', { timeout: 15000 }, async () => {
+  const { world, events } = setup()
+  const warn = console.warn, error = console.error
+  console.warn = console.error = () => {}
+  const window = World.PAGED_RECOVERY_WINDOW_MS
+  // As an opening turn that hangs for 60 s each time: the window never fills.
+  World.PAGED_RECOVERY_WINDOW_MS = 0
+  try {
+    await drain(world)
+    for (let i = 0; i < 6 && !world.paged.closed; i++) {
+      world.paged.worker.onmessage({ data: { error: 'Error: opening fault ' + i } })
+      world.flush()
+    }
+    assert.deepEqual(events.map(e => e.kind), ['reopened', 'reopened', 'reopened', 'halted'])
+    assert.ok(world.paged.closed)
+  } finally { World.PAGED_RECOVERY_WINDOW_MS = window; console.warn = warn; console.error = error; world.destroy() }
 })

@@ -766,7 +766,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         if (age === moverAge) mover.postMessage({ predictBlast: { intent, at: [cx, cy, cz], radius } })
       }
     }
-    world.edit(edit, { request, cancel, onPredicted, receive(reply) {
+    // A local rocket is cancelled, not landed late, if the world must reopen.
+    world.edit(edit, { request, cancel, onPredicted, fleeting: !!blastAsk, receive(reply) {
       if (reply.refused || getResetInProgress()) { cancel(); return }
       const ackedPredict = predictedIntent
       predictedIntent = 0

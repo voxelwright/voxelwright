@@ -137,3 +137,39 @@ test('a turn stops starting writes once it has spent its time, and the rest foll
     assert.deepEqual(second.reactions.map(x => x.intent), [2])
   } finally { PagedRuntime.turnMs = saved }
 })
+
+test('no op starts once seed installs have spent the turn, though the first always runs', { timeout: 5000 }, async () => {
+  // A fake clock: every seed install costs 30 ms, writes cost nothing.
+  let now = 0
+  const real = Object.getOwnPropertyDescriptor(performance, 'now')
+  Object.defineProperty(performance, 'now', { value: () => now, configurable: true })
+  try {
+    const exports = open()
+    const c = Object.assign(Object.create(null), exports)
+    c.paged_install = (...a) => { now += 30; return exports.paged_install(...a) }
+    const r = new PagedRuntime(c, { levels: 1, words: 4 * MiB, furniture: false, podium: true, fine: false }, async () => true)
+    const first = await r.run({ budget: 0, commands: [rocket(1, 31), seed(3), rocket(2, 95)] })
+    assert.deepEqual(first.reactions.map(x => x.intent), [1], 'a write started after the turn had spent its time')
+    assert.equal(first.remaining, 1)
+    const second = await r.run({ budget: 0, commands: [] })
+    assert.deepEqual(second.reactions.map(x => x.intent), [2])
+  } finally {
+    if (real) Object.defineProperty(performance, 'now', real)
+    else delete performance.now
+  }
+})
+
+test('a read of a sector whose seed is held answers from that seed, not the survey', { timeout: 5000 }, async () => {
+  // Seed 1 holds the only solid cell of sector 1 (x 95). The budget holds
+  // it behind seed 0; the smoke sample over sector 1 must still see it.
+  const region = { origin: [64, 512, 0], step: 1, side: 64 }
+  const solid = mask => mask.reduce((n, v) => n + (v ? 1 : 0), 0)
+  const free = runtime(), tight = runtime()
+  const a = await free.r.run({ budget: 0, commands: [seed(0), seed(1), { type: 'smoke', region }] })
+  const b = await tight.r.run({ budget: 1, commands: [seed(0), seed(1), { type: 'smoke', region }] })
+  assert.equal(a.samples.length, 1)
+  assert.equal(b.samples.length, 1)
+  assert.ok(solid(a.samples[0]) > 0)
+  assert.equal(solid(b.samples[0]), solid(a.samples[0]), 'the sample read the cold survey past a held seed')
+  assert.equal(tight.c.paged_kind(95, 550, 31), free.c.paged_kind(95, 550, 31))
+})

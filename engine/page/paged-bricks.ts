@@ -48,7 +48,13 @@ export interface EditHooks {
   receive(reply: Reaction): void
   cancel?(): void
   onPredicted?(intent: number, predicted: boolean, rolledBackAll: boolean): void
+  /** A local moment (the player's own rocket): if the world must be opened
+   * again before it is answered, it is cancelled rather than landed late. */
+  fleeting?: boolean
 }
+
+/** An unanswered write handed to whoever opens the world again after a fault. */
+export interface Unanswered { edit: Edit; hooks: EditHooks }
 
 export interface PageHooks {
   confirm(patch: Uint32Array, damage?: Uint32Array): void
@@ -57,7 +63,10 @@ export interface PageHooks {
   rejected(l: Level, slot: number, seed: Result['rejected'][number]): void
   reclaim(): boolean | 'defer'
   resync?(): void
-  failed(reason: string): void
+  /** The world ended on a fault. `carried` holds its unanswered writes that
+   * already happened elsewhere (server echoes, the mover's solver,
+   * retirements), in order; `answered` is false when it never answered a turn. */
+  failed(reason: string, after?: { carried: Unanswered[]; answered: boolean }): void
   /** A write has gone unanswered for `BrickPages.stallMs` of visible time (once per stall). */
   stalled?(health: PagedHealth): void
 }
@@ -99,7 +108,7 @@ export class BrickPages {
   static stallMs = 5_000
   private readonly worker: Worker
   private commands: Command[] = []
-  private receivers = new Map<number, { edit: Edit; hooks: EditHooks; queued: number }>()
+  private receivers = new Map<number, { edit: Edit; hooks: EditHooks; queued: number; stamp?: true }>()
   private samples: ((mask: Uint8Array<ArrayBuffer>) => void)[] = []
   private reply?: Result
   private fault?: string
@@ -415,6 +424,7 @@ export class BrickPages {
         edit: editCopy,
         hooks: { request: {}, receive: hooks.receive, cancel: hooks.cancel },
         queued: performance.now(),
+        stamp: true,
       })
       this.stagedEdits++
     }
@@ -444,6 +454,24 @@ export class BrickPages {
   resetRooms() {
     this.rooms.clear()
     this.commands.push({ type: 'resetRooms' })
+  }
+
+  /** Ends the world on a fault. A local moment (`fleeting`, the player's
+   * rocket) is cancelled: landing it seconds late is worse than not at all.
+   * A rubble stamp is cancelled too; the mover is told it was refused. Every
+   * other unanswered write already happened elsewhere, so it is carried to
+   * whoever opens the world again, without its impact (no late smoke). */
+  private fail(reason: string, hooks: PageHooks) {
+    const carried: Unanswered[] = []
+    for (const [intent, entry] of this.receivers) {
+      if (entry.stamp || entry.hooks.fleeting) continue
+      const { impact: _late, ...request } = entry.hooks.request
+      carried.push({ edit: entry.edit, hooks: { ...entry.hooks, request } })
+      this.receivers.delete(intent)
+    }
+    const answered = this.turns > 0
+    this.close()
+    hooks.failed(reason, { carried, answered })
   }
 
   close() {
@@ -548,7 +576,7 @@ export class BrickPages {
   flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks): number {
     if (this.stopped) return 0
     this.watch(hooks)
-    if (this.fault) { const fault = this.fault; this.close(); hooks.failed(fault); return 0 }
+    if (this.fault) { this.fail(this.fault, hooks); return 0 }
     if (this.resyncGap) {
       const gap = this.resyncGap
       this.resyncGap = undefined
@@ -564,8 +592,7 @@ export class BrickPages {
       if (hooks.resync) {
         hooks.resync()
       } else {
-        this.close()
-        hooks.failed('Paged world revision gap')
+        this.fail('Paged world revision gap', hooks)
       }
       return 0
     }
@@ -665,8 +692,7 @@ export class BrickPages {
       this.needsReclaim = false
       if (!result) {
         this.fault = 'Paged arena full while committing an edit'
-        this.close()
-        hooks.failed(this.fault)
+        this.fail(this.fault, hooks)
       }
     }
     this.send(budget)

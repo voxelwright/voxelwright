@@ -855,22 +855,29 @@ test('a dropped seed behind a blocked edit cannot reclaim an evicted address aft
 
 test('a missing acknowledgement stops the entire turn before uploads, roots or effects', async () => {
   const { world, l, slot, writes } = setup()
-  const report = console.error
+  const report = console.error, warn = console.warn
   try {
     await drain(world)
     writes.length = 0
     column(world, 0, 8, make(0x2203), 1)
-    let cancelled = false
-    world.edit(paint(0x5518), { request: {}, receive: () => assert.fail('unexpected commit'), cancel() { cancelled = true } })
+    // The player's rocket is dropped with the bad turn; a write that already
+    // happened elsewhere is carried to the reopened world and lands once (#1924).
+    let cancelled = false, carried = 0
+    world.edit(paint(0x5518), { request: {}, fleeting: true, receive: () => assert.fail('unexpected commit'), cancel() { cancelled = true } })
+    world.edit(paint(0x6603), { request: {}, receive: () => { carried++ }, cancel: () => assert.fail('a carried write was cancelled') })
     const worker = world.paged.worker, receive = worker.onmessage
     worker.onmessage = e => { e.data.reactions.shift(); receive(e) }
-    console.error = () => {}
+    console.error = console.warn = () => {}
     await assert.rejects(drain(world), /Out-of-order/)
     assert.ok(cancelled && worker.terminated)
     assert.ok(!l.top[slot] || l.top[slot] === UNREADY)
     assert.ok(!writes.includes('submit') && !writes.includes('root'))
     assert.equal(world.editCount, 0)
-  } finally { console.error = report; world.destroy() }
+    assert.equal(carried, 0, 'the bad turn committed a write')
+    for (const until = performance.now() + 10000; !carried && performance.now() < until;) { world.flush(); await wait(2) }
+    assert.equal(carried, 1)
+    assert.equal(world.editCount, 1)
+  } finally { console.error = report; console.warn = warn; world.destroy() }
 })
 
 test('a temporary storefront is solid without breaking trim, and a real cut is precise within its brick', async () => {

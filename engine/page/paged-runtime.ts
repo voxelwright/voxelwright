@@ -179,12 +179,39 @@ export class PagedRuntime {
     // own order, and a drop never passes an op or a seed it follows. A seed
     // past the upload budget no longer holds the ops behind it, and an op
     // waiting on its survey or the turn's time no longer holds the seeds.
+    // Reads are not order-free (a cold sector answers from the survey, not
+    // the made seed), so an op first installs the held seeds it touches.
     const started = performance.now()
     const kept: Command[] = []
-    let seedsHeld = false, opsHeld = false, barrier = this.commands.length
+    let seedsHeld = false, opsHeld = false, barrier = this.commands.length, ran = 0
+    const install = (cmd: Seed, budget: number) => {
+      const { data, ...key } = cmd
+      const at = c.paged_room(data.length)
+      if (data.length && !at) throw new Error('Oversized BMD2 seed')
+      if (data.length) wasmView(Uint32Array, c.memory, at, data.length).set(data)
+      const n = c.paged_install(cmd.x, cmd.y, cmd.z, cmd.level, budget, cmd.provisional)
+      if (n === BUDGET) return false
+      if (n < 1) rejected.push({ ...key, reason: n })
+      else publish(n, cmd)
+      return true
+    }
+    // Only resident L0 sectors answer a read (`Store::kind`); one cell of
+    // margin covers neighbours. Bounded by the op's own footprint.
+    const settle = ([x0, y0, z0, x1, y1, z1]: Edit['box']) => {
+      if (!seedsHeld) return
+      for (let k = 0; k < kept.length; k++) {
+        const s = kept[k]
+        if (s.type !== 'seed' || s.level !== 0) continue
+        const x = s.x * 64, y = s.y * 64, z = s.z * 64
+        if (x > x1 || x + 64 < x0 || y > y1 || y + 64 < y0 || z > z1 || z + 64 < z0) continue
+        kept.splice(k--, 1)
+        install(s, 0)
+      }
+    }
     const op = async (cmd: Exclude<Command, Seed | Drop>): Promise<'done' | 'held' | 'blocked'> => {
       if (cmd.type === 'smoke') {
         const { origin: [x, y, z], step, side } = cmd.region, n = step * side
+        settle([x, y, z, x + n, y + n, z + n])
         const ready = await this.surveyed(cmd, [x, y, z, x + n, y + n, z + n])
         if (ready === 'pending') return 'held'
         if (!ready) throw new Error('Missing smoke survey')
@@ -196,6 +223,7 @@ export class PagedRuntime {
         this.effects.resetRooms()
       } else if (cmd.type === 'rubbleStamp') {
         // A cold brick keeps every neighbour of the stamped cells.
+        settle(cmd.box)
         const ready = await this.surveyed(cmd, cmd.box)
         if (ready === 'pending') return 'held'
         if (!ready) throw new Error('Missing survey for paged rubble stamp ' + cmd.intent)
@@ -216,7 +244,9 @@ export class PagedRuntime {
         reactions.push({ intent: cmd.intent, rooms: [], far: [], floors: [], patch, damage })
       } else {
         if (this.preparedFor !== cmd) {
-          const ready = await this.surveyed(cmd, surveyBounds(cmd.edit.box, cmd.request))
+          const bounds = surveyBounds(cmd.edit.box, cmd.request)
+          settle(bounds)
+          const ready = await this.surveyed(cmd, bounds)
           if (ready === 'pending') return 'held'
           if (!ready) throw new Error('Missing survey for paged edit ' + cmd.intent)
           const start = performance.now()
@@ -255,14 +285,7 @@ export class PagedRuntime {
       const cmd = this.commands[i]
       if (cmd.type === 'seed') {
         if (seedsHeld) { kept.push(cmd); continue }
-        const { data, ...key } = cmd
-        const at = c.paged_room(data.length)
-        if (data.length && !at) throw new Error('Oversized BMD2 seed')
-        if (data.length) wasmView(Uint32Array, c.memory, at, data.length).set(data)
-        const n = c.paged_install(cmd.x, cmd.y, cmd.z, cmd.level, roots.length ? turn.budget : 0, cmd.provisional)
-        if (n === BUDGET) { seedsHeld = true; kept.push(cmd); continue }
-        if (n < 1) rejected.push({ ...key, reason: n })
-        else publish(n, cmd)
+        if (!install(cmd, roots.length ? turn.budget : 0)) { seedsHeld = true; kept.push(cmd) }
       } else if (cmd.type === 'drop') {
         // A held op may still publish this key: the drop must follow it.
         if (opsHeld) { barrier = i; break }
@@ -276,13 +299,16 @@ export class PagedRuntime {
         // Seeds behind a furniture switch were made in the new style.
         barrier = i
         break
-      } else if (opsHeld) {
+      } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs)) {
+        // The first op of a turn always runs, so writes progress even when
+        // seeds spent the time; no later op starts past the turn's time.
+        opsHeld = true
         kept.push(cmd)
       } else {
+        ran++
         const result = await op(cmd)
         if (result === 'blocked') { this.blocked = true; barrier = i; break }
         if (result === 'held') { opsHeld = true; kept.push(cmd); continue }
-        if (performance.now() - started >= PagedRuntime.turnMs) opsHeld = true
       }
     }
     this.commands = barrier < this.commands.length ? kept.concat(this.commands.slice(barrier)) : kept

@@ -743,7 +743,7 @@ export interface Recorder {
   /** Records near-frustum L0 columns encountered un-uploaded after `seen.near` (`lateSectorInFrustum`, #1613). */
   recordLateSectorInFrustum(count: number, at: readonly [number, number, number]): void
   /** Records the paged world stalling on a write, opening again after losing its worker, or halting (#1658/#1924). */
-  recordPaged(event: { kind: 'stalled' | 'recovered' | 'halted'; reason: string; recovered: number; health?: object }): void
+  recordPaged(event: { kind: 'stalled' | 'reopened' | 'halted'; reason: string; recovered: number; health?: object }): void
   /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */
   noteTeleport(info?: { thingId?: number; target?: readonly [number, number, number] | null; reason?: string }): void
   /**
@@ -1876,7 +1876,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       pushEvent('paged', { kind: e.kind, reason: e.reason.slice(0, 180), recovered: e.recovered })
       const summary = e.kind === 'stalled'
         ? `Paged world stalled: ${e.reason.slice(0, 120)}`
-        : e.kind === 'recovered'
+        : e.kind === 'reopened'
           ? `Paged world opened again (${e.recovered}): ${e.reason.slice(0, 110)}`
           : `Paged world halted: ${e.reason.slice(0, 120)}`
       pushAnomaly('paged_stall', e.kind === 'halted' ? 'critical' : 'high', summary, detail, playerCell(), `paged_stall:${e.kind}`, 4000)
