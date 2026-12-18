@@ -523,10 +523,12 @@ const watched = new WeakSet<object>()
 const ENCODERS = ['GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPURenderBundleEncoder'] as const
 
 function firstUse(pipeline: object, id: number, label: string, st: DeviceRegistryState): void {
+  // A warm draw sets it too: it stays tracked until the sweep has seen that draw pass validation.
+  if (st.warming) return
   unused.delete(pipeline)
   st.undrawn.delete(id)
   st.warmable.delete(pipeline as GPURenderPipeline)
-  if (!st.loaderDismissed || st.warming) return
+  if (!st.loaderDismissed) return
   st.coldDrawCount++
   if (st.coldDrawLabels.length < MAX_LATE_EVENTS) st.coldDrawLabels.push(label)
   noteFirstUse(label, perfNow())
@@ -1062,14 +1064,14 @@ export async function warmUndrawnPipelines(device: GPUDevice, opts: WarmSweepOpt
       }
       checks.push(device.popErrorScope().then((gpuError) => {
         const failed = thrown ?? gpuError
-        if (failed === null) {
-          drawn.push(label)
+        if (failed !== null) {
+          // Still tracked: its first use is to be paid, and counted, when a frame sets it.
+          errors.push(`${label}: ${(failed as { message?: string }).message ?? String(failed)}`)
           return
         }
-        errors.push(`${label}: ${(failed as { message?: string }).message ?? String(failed)}`)
-        // Setting it took it off the lists, but nothing drew: its first use is still to be paid and counted.
-        unused.set(pipeline, { id, label, st })
-        st.undrawn.set(id, label)
+        drawn.push(label)
+        unused.delete(pipeline)
+        st.undrawn.delete(id)
       }, () => {}))
       if (i === todo.length - 1) break
       if (st.loaderDismissed) {
