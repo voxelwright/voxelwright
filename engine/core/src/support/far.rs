@@ -768,10 +768,10 @@ pub(crate) fn release_far_waves_with_kind(
             }
         }
         SUPPORT_SCRATCH.with_borrow_mut(|s| {
-            return_buf_if(true, &mut s.cost_enc, cost_enc, SCRATCH_U8_CAP);
+            return_buf_if(true, &mut s.cost_enc, cost_enc, u8_cap());
             return_waiting_if(true, &mut s.waiting, waiting);
             return_buf_if(true, &mut s.stack, reconcile_q, SCRATCH_U32_CAP);
-            return_buf_if(true, &mut s.seen_bits, reconcile_seen, SCRATCH_BITS_CAP);
+            return_buf_if(true, &mut s.seen_bits, reconcile_seen, bits_cap());
         });
     }
     SUPPORT_SCRATCH.with_borrow_mut(|s| {
