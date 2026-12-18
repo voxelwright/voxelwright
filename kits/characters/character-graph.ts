@@ -20,6 +20,8 @@ export const RAGDOLL_IN_SECONDS = 0.1
 export const RAGDOLL_OUT_SECONDS = 0.35
 /** Seconds off the ground before the jump clip takes the body: running down a stepped slope leaves the feet for a frame or two. */
 export const ALOFT_GRACE_SECONDS = 0.14
+/** Minimum continuous airtime (seconds) required to trigger a weighty landing absorption clip on touchdown. */
+export const LANDING_MIN_ALOFT = 0.28
 
 /** Reference ground speeds (world cells/s; 10 cells = 1 m) where walk/run/sprint clips play at 1.0x speed. */
 export const WALK_REF_PACE = 14.5
@@ -85,10 +87,16 @@ export type AnimStateId =
   | 'knockdownFall'
   | 'knockdownProne'
   | 'knockdownRise'
+  | 'melee'
+  | 'cower'
   | 'namedPose'
+  | 'filming'
   | 'phone'
   | 'canopy'
   | 'airborne'
+  | 'falling'
+  | 'landing'
+  | 'startle'
   | 'locomotion'
 
 /** Sub-state for non-ragdoll knockdown progression so falls never scrub `getUpProne` backwards. */
@@ -114,6 +122,18 @@ export interface LocoState {
   heldPosition?: boolean
   /** Seconds off the ground in a row. */
   aloftFor: number
+  /** Remaining seconds of touchdown landing absorption playback (`land` clip). */
+  landingRem?: number
+  /** Active landing clip duration clamp (seconds). */
+  landingDur?: number
+  /** Continuous calm unarmed standing time (seconds), used to trigger deterministic idle fidgets. */
+  idleFor?: number
+  /** Active idle fidget clip index (`-1` when in base `idle`). */
+  fidgetClip?: number
+  /** Elapsed time inside the active idle fidget clip (seconds). */
+  fidgetElapsed?: number
+  /** Monotonic sequence counter for idle fidget restarts. */
+  fidgetSeq?: number
   /** Moving against the way the body faces (armed): the walk or run plays backwards. */
   backwards: boolean
   /** Previous frame's `person.down` value (0..1) used to distinguish falling from rising. */
@@ -281,6 +301,11 @@ function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
       return { clip: named, loop: looping, rate: 1, ...(!looping && p.move ? { drivenTime: p.move.t } : {}) }
     }
   }
+  // Bystanders walking while filming an incident keep walking legs and raise the filming upper body.
+  if ((p.filming ?? 0) > 0.15 && (p.walking ?? 0) > 0.12) {
+    const filmIdx = pickClipAlias(asset, 'film', 'phoneRead')
+    if (filmIdx >= 0) return { clip: filmIdx, loop: true, rate: 1 }
+  }
   return null
 }
 
@@ -391,8 +416,14 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
       base = { clip: c >= 0 ? c : 0, loop: true, rate: playback * rate }
     }
   } else {
-    const idle = pickClipAlias(asset, 'idle')
-    base = { clip: idle >= 0 ? idle : 0, loop: true, rate: 1 }
+    const fidget = !action && loco && loco.fidgetClip !== undefined && loco.fidgetClip >= 0 && loco.fidgetClip < asset.clips.length
+      ? loco.fidgetClip : -1
+    if (fidget >= 0) {
+      base = { clip: fidget, loop: false, rate: 1, restartToken: loco?.fidgetSeq ?? 0 }
+    } else {
+      const idle = pickClipAlias(asset, 'idle')
+      base = { clip: idle >= 0 ? idle : 0, loop: true, rate: 1 }
+    }
   }
 
   // Keep the combat layer running across starts and stops (#1405) so arms never fade back to locomotion mid-blend.
@@ -616,8 +647,11 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
         }
       }
 
-      // Falling (`down` increasing 0.05 -> 0.85): play a real forward fall/hit clip instead of scrubbing `getUpProne` backwards.
-      const fallClip = pickClipAlias(asset, 'fall', 'hitArmed', 'hit')
+      // Falling (`down` increasing 0.05 -> 0.85): play a real forward hit/fall clip instead of scrubbing `getUpProne` backwards.
+      // Unarmed characters prefer `hitUnarmed` so they never grip an invisible rifle during a stagger.
+      const fallClip = person.weaponAnim?.tool
+        ? pickClipAlias(asset, 'hitArmed', 'fall', 'hitUnarmed', 'hit')
+        : pickClipAlias(asset, 'hitUnarmed', 'fall', 'hitArmed', 'hit')
       if (fallClip >= 0) {
         return {
           state: 'knockdownFall',
@@ -652,6 +686,30 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     },
   },
   {
+    id: 'melee',
+    blendDuration: COMBAT_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: ({ asset, person }) => {
+      if (person.weaponAnim?.tool) return null
+      const m = person.move
+      const name = person.moveName?.trim().toLowerCase()
+      const isStrike = m?.move === NAMED.strike || name === 'strike'
+      const isKick = !isStrike && (m?.move === NAMED.kick || name === 'kick')
+      if (!isStrike && !isKick) return null
+      const c = isStrike ? asset.clipAliases.strike : asset.clipAliases.kick
+      if (c === undefined) return null
+      const dur = asset.clips[c].duration
+      if (m && m.t >= dur) return null
+      return {
+        state: 'melee',
+        base: { clip: c, loop: false, rate: 1, maxTime: dur, ...(m ? { drivenTime: Math.max(0, m.t) } : {}) },
+        upper: null,
+        blendDuration: COMBAT_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
     id: 'namedPose',
     blendDuration: CLIP_BLEND_SECONDS,
     transitionMode: 'inertialize',
@@ -662,6 +720,27 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
         return {
           state: 'namedPose',
           base: { clip: asset.clipAliases.sit, loop: true, rate: 1 },
+          upper: null,
+          blendDuration: CLIP_BLEND_SECONDS,
+          transitionMode: 'inertialize',
+        }
+      }
+      if (m.move === NAMED.duck) {
+        const c = pickClipAlias(asset, 'cower', 'crouch')
+        if (c >= 0) {
+          return {
+            state: 'cower',
+            base: { clip: c, loop: true, rate: 1 },
+            upper: null,
+            blendDuration: COMBAT_BLEND_SECONDS,
+            transitionMode: 'inertialize',
+          }
+        }
+      }
+      if (m.move === NAMED.yell && asset.clipAliases.yell !== undefined) {
+        return {
+          state: 'namedPose',
+          base: { clip: asset.clipAliases.yell, loop: true, rate: 1 },
           upper: null,
           blendDuration: CLIP_BLEND_SECONDS,
           transitionMode: 'inertialize',
@@ -684,6 +763,23 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
         }
       }
       return null
+    },
+  },
+  {
+    id: 'filming',
+    blendDuration: CLIP_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: ({ asset, person }) => {
+      if (!((person.filming ?? 0) > 0.15) || (person.walking ?? 0) > 0.12) return null
+      const c = pickClipAlias(asset, 'film', 'phoneRead')
+      if (c < 0) return null
+      return {
+        state: 'filming',
+        base: { clip: c, loop: true, rate: 1 },
+        upper: null,
+        blendDuration: CLIP_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
     },
   },
   {
@@ -724,11 +820,65 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     evaluate: (ctx) => {
       const { asset, person, loco } = ctx
       if (!person.aloft || (loco && loco.aloftFor < ALOFT_GRACE_SECONDS)) return null
+      const jumpClip = asset.clipAliases.jump
+      const fallClip = asset.clipAliases.fall
+      const jumpSpan = jumpClip !== undefined ? Math.min(0.68, asset.clips[jumpClip].duration * 0.72) : 0
+      if (fallClip !== undefined && loco && loco.aloftFor >= ALOFT_GRACE_SECONDS + jumpSpan) {
+        return {
+          state: 'falling',
+          base: { clip: fallClip, loop: true, rate: 1 },
+          upper: resolveUpperAction(ctx),
+          blendDuration: 0.14,
+          transitionMode: 'inertialize',
+        }
+      }
       const c = pickClipAlias(asset, 'jump', 'fall', 'idle')
       return {
         state: 'airborne',
         base: { clip: c >= 0 ? c : 0, loop: false, rate: 1 },
         upper: resolveUpperAction(ctx),
+        blendDuration: COMBAT_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
+    id: 'landing',
+    blendDuration: COMBAT_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: (ctx) => {
+      const { asset, person, loco } = ctx
+      if (person.aloft || person.crouching || !loco || !(loco.landingRem && loco.landingRem > 0)) return null
+      const landClip = asset.clipAliases.land
+      if (landClip === undefined) return null
+      // Sprinting/running input interrupts landing recovery immediately and consumes the remaining timer so releasing sprint never restarts it.
+      const reqPace = person.footMotion ? person.footMotion.requested : (person.pace ?? 0)
+      if ((person.walking ?? 0) > 0.12 && reqPace >= RUN_ENTER_PACE) {
+        loco.landingRem = 0
+        loco.landingDur = 0
+        return null
+      }
+      return {
+        state: 'landing',
+        base: { clip: landClip, loop: false, rate: 1, maxTime: loco.landingDur ?? asset.clips[landClip].duration },
+        upper: resolveUpperAction(ctx),
+        blendDuration: COMBAT_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
+    id: 'startle',
+    blendDuration: COMBAT_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: ({ asset, person }) => {
+      if (!((person.flinch ?? 0) > 0.28) || person.crouching || person.weaponAnim?.tool || (person.walking ?? 0) > 0.12) return null
+      const c = asset.clipAliases.startle
+      if (c === undefined) return null
+      return {
+        state: 'startle',
+        base: { clip: c, loop: false, rate: 1 },
+        upper: null,
         blendDuration: COMBAT_BLEND_SECONDS,
         transitionMode: 'inertialize',
       }
@@ -794,7 +944,14 @@ export function evaluateAnimGraph(
     for (let i = 0; i < ANIM_GRAPH_NODES.length; i++) {
       const res = ANIM_GRAPH_NODES[i].evaluate(ctx)
       if (res) {
-        if (loco) loco.state = res.state
+        if (loco) {
+          // Consuming landing whenever a higher-priority state preempts it prevents re-entering a stale landing afterwards.
+          if (res.state !== 'landing' && res.state !== 'airborne' && res.state !== 'falling' && (loco.landingRem ?? 0) > 0) {
+            loco.landingRem = 0
+            loco.landingDur = 0
+          }
+          loco.state = res.state
+        }
         return res
       }
     }

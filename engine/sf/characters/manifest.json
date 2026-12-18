@@ -627,17 +627,42 @@
         "Big Wave",
         "Shrug",
         "Facepalm",
-        "Point And Laugh"
+        "Point And Laugh",
+        "Crouch Idle",
+        "Crouch Walk",
+        "Soft Landing",
+        "Cower",
+        "Startle",
+        "Film Phone",
+        "Yell Confront",
+        "Unarmed Hit",
+        "Melee Punch",
+        "Front Kick",
+        "Idle Look Around",
+        "Idle Stretch",
+        "Fall Loop"
       ],
       "clipAliases": {
+        "crouchWalk": 38,
+        "crouch": 37,
         "sprint": 6,
         "run": 3,
         "stroll": 31,
         "walk": 2,
         "idle": 1,
         "jump": 0,
+        "fall": 49,
+        "land": 39,
+        "cower": 40,
+        "startle": 41,
         "drive": 5,
+        "film": 42,
+        "yell": 43,
+        "idleFidget1": 47,
+        "idleFidget2": 48,
         "wave": 4,
+        "strike": 45,
+        "kick": 46,
         "pistolFire67": 22,
         "pistolFireDeagle": 23,
         "pistolFire1h": 19,
@@ -657,6 +682,7 @@
         "pistolHolster": 15,
         "rifleHolster": 16,
         "hitArmed": 12,
+        "hitUnarmed": 44,
         "hit": 12,
         "vaultLow": 20,
         "getUpProne": 21,
@@ -666,9 +692,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 4311976,
+      "bytes": 4930008,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-18T13:15:24.199Z"
+      "updatedAt": "2026-12-18T22:24:27.977Z"
     }
   ]
 }

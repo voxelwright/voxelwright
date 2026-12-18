@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { bindJoints, skinOf, skinnedMiddle, kneeBend, rotationDegrees } from './motion/skin.mjs'
-import { CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
+import { CHR_STATIC_FLOATS, resolveClipAliases } from '../../engine/page/character-format.ts'
 import { chooseClipPlanForPerson, createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../characters/character-anim.ts'
 import * as borrow from '../characters/character-borrow.ts'
 import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, clipAsks, forgetAsks, lendClip } from '../characters/character-borrow.ts'
@@ -1481,12 +1481,17 @@ check(() => {
 
 // #1968: what the wheel offers is what the pack holds.
 check(() => {
-  // The pack grows by grafts (engine/sf/character-graft.mjs), so nothing here lists its emotes: the wave is first, and every clip
-  // clip-sources.json records as grafted for the wheel is on it under its own name.
+  // The pack grows by grafts (engine/sf/character-graft.mjs): the wave is first, every grafted emote (a clip that does not
+  // claim a non-emote gameplay slot) is on the wheel once, and grafted gameplay clips stay off the wheel.
+  const SAID = new Set(['wave', 'cheer', 'clap', 'dance'])
   const held = learnEmotes(donors[0].clips), grafted = JSON.parse(readFileSync(new URL('../../engine/sf/characters/clip-sources.json', import.meta.url), 'utf8')).clips.filter((c) => c.pack === 'style-c.chr')
   assert.deepEqual(held[0], { name: 'wave', label: 'Wave' }, 'the wave is the first emote of the shipped donor pack')
   assert.ok(grafted.length >= 2, 'clip-sources.json records the grafted clips')
-  for (const c of grafted) assert.deepEqual(held.filter((e) => e.label === c.clip), [{ name: c.clip.toLowerCase(), label: c.clip }], `the grafted clip "${c.clip}" is on the wheel once`)
+  for (const c of grafted) {
+    const isGameplaySlot = Object.keys(resolveClipAliases([{ name: c.clip }])).some((k) => !SAID.has(k))
+    if (isGameplaySlot) assert.deepEqual(held.filter((e) => e.label === c.clip), [], `the grafted gameplay clip "${c.clip}" stays off the emote wheel`)
+    else assert.deepEqual(held.filter((e) => e.label === c.clip), [{ name: c.clip.toLowerCase(), label: c.clip }], `the grafted emote "${c.clip}" is on the wheel once`)
+  }
   assert.equal(new Set(held.map((e) => e.name)).size, held.length, 'no emote is on the wheel twice')
   const more = [...donors[0].clips, { name: 'Shimmy Test', duration: 2 }, { name: 'hip_hop Dance', duration: 4 }, { name: 'Walk Backwards', duration: 1 }, { name: '<b>x</b>', duration: 1 }]
   assert.deepEqual(learnEmotes(more).map((e) => e.label), [...held.map((e) => e.label), 'Shimmy Test', 'Hip hop Dance'], 'a clip packed later is on the wheel; a walk and a name that is no name are not')

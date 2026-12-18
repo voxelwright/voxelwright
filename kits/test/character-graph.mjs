@@ -42,6 +42,8 @@ import {
   stepCrowdDrawRadius,
 } from '../characters/characters.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
+import { NAMED } from '../../engine/page/moves.ts'
+import { learnEmotes } from '../../engine/page/emotes.ts'
 
 const DIR = fileURLToPath(new URL('../../engine/sf/characters/', import.meta.url))
 const raw = readdirSync(DIR)
@@ -680,6 +682,141 @@ const worldPos = (inst, node) => {
     }
   }
   ok(`skeletal mesh LODs built for all ${raw.length} packs (${reductionPct}% triangle reduction, worst ${worstMs.toFixed(1)} ms), UV/material seams, LOD hysteresis & 60 Hz root-only stepping verified`)
+}
+
+// ── (g) Open-world animation graph: airborne -> falling -> landing, crouch, living street states, melee & idle fidgets ──
+{
+  const resident = byName.get('resident-01-tech-founder')
+  assert.ok(resident, 'resident-01-tech-founder ships')
+
+  // 1. All 13 new open-world clips resolve on style-c, borrow cleanly onto street residents, and never pollute the emote wheel.
+  for (const slot of ['crouch', 'crouchWalk', 'fall', 'land', 'cower', 'startle', 'film', 'yell', 'hitUnarmed', 'idleFidget1', 'idleFidget2']) {
+    assert.notEqual(player.clipAliases[slot], undefined, `style-c resolves ${slot}`)
+    assert.notEqual(resident.clipAliases[slot], undefined, `resident-01 borrows ${slot}`)
+  }
+  for (const slot of ['strike', 'kick']) {
+    assert.notEqual(player.clipAliases[slot], undefined, `style-c resolves combat slot ${slot}`)
+  }
+  const wheelEmotes = learnEmotes(player.clips).map((e) => e.name)
+  for (const nonEmote of ['crouch idle', 'crouch walk', 'soft landing', 'cower', 'startle', 'film phone', 'yell confront', 'unarmed hit', 'melee punch', 'front kick', 'idle look around', 'idle stretch', 'fall loop']) {
+    assert.ok(!wheelEmotes.includes(nonEmote), `gameplay clip "${nonEmote}" stays off the emote wheel`)
+  }
+
+  // 2. Airborne -> sustained freefall loop -> weighty landing -> sprint interrupt.
+  {
+    const inst = createAnimInstance(player)
+    let t = 0
+    // Grounded frame 0
+    stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 3, walking: 0, aloft: false }, [0, 0, 0], t)
+    // Stay aloft through jump takeoff (0.3s) and into prolonged freefall (1.1s)
+    let sawAirborne = false, sawFalling = false
+    for (let f = 1; f <= 70; f++) {
+      t += DT
+      const res = stepCharacterAnim(inst, { at: [0, 20 - f * 0.2, 0], yaw: 0, seed: 3, walking: 0, aloft: true }, [0, 0, 0], t)
+      if (res.activeState === 'airborne' && res.activeClipIndex === player.clipAliases.jump) sawAirborne = true
+      if (res.activeState === 'falling' && res.activeClipIndex === player.clipAliases.fall) sawFalling = true
+    }
+    assert.ok(sawAirborne, 'initial aloft enters airborne jump')
+    assert.ok(sawFalling, 'prolonged aloft transitions into looping Fall Loop')
+    // Touchdown enters weighty Soft Landing state
+    t += DT
+    const landRes = stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 3, walking: 0, aloft: false }, [0, 0, 0], t)
+    assert.equal(landRes.activeState, 'landing', 'touchdown after drop enters landing state')
+    assert.equal(landRes.activeClipIndex, player.clipAliases.land, 'landing plays Soft Landing clip')
+    // Sprinting input interrupts landing immediately and consumes it so stopping right after does NOT restart landing!
+    t += DT
+    const sprintRes = stepCharacterAnim(inst, { at: [0, 0, -1], yaw: 0, seed: 3, walking: 1, running: 1, pace: 48, aloft: false }, [0, 0, 0], t)
+    assert.equal(sprintRes.activeState, 'locomotion', 'sprint input interrupts landing immediately')
+    t += DT
+    const stopAfterSprint = stepCharacterAnim(inst, { at: [0, 0, -1], yaw: 0, seed: 3, walking: 0, pace: 0, aloft: false }, [0, 0, 0], t)
+    assert.equal(stopAfterSprint.activeState, 'locomotion', 'stopping after interrupted landing does not restart landing')
+
+    // Teleporting while airborne resets continuous airtime so destination does not immediately fall or trigger landing.
+    const tpInst = createAnimInstance(player)
+    let tpT = 0
+    stepCharacterAnim(tpInst, { at: [0, 0, 0], yaw: 0, seed: 3, aloft: false }, [0, 0, 0], tpT)
+    for (let f = 1; f <= 60; f++) {
+      tpT += DT
+      stepCharacterAnim(tpInst, { at: [0, 10, 0], yaw: 0, seed: 3, aloft: true }, [0, 0, 0], tpT)
+    }
+    assert.ok(tpInst.loco.aloftFor > 0.8, 'pre-teleport airborne accumulated airtime')
+    tpT += DT
+    const tpAir = stepCharacterAnim(tpInst, { at: [500, 10, 500], yaw: 0, seed: 3, aloft: true }, [0, 0, 0], tpT)
+    assert.equal(tpInst.loco.aloftFor, 0, 'teleport while airborne resets accumulated aloftFor')
+    assert.notEqual(tpAir.activeState, 'falling', 'teleport while airborne does not immediately enter falling')
+    tpT += DT
+    const tpLand = stepCharacterAnim(tpInst, { at: [500, 10, 500], yaw: 0, seed: 3, aloft: false }, [0, 0, 0], tpT)
+    assert.notEqual(tpLand.activeState, 'landing', 'landing right after airborne teleport does not trigger stale drop landing')
+  }
+
+  // 3. Crouch idle & crouch walk + Living street reactive states (cower, startle, filming standing & walking, yell, unarmed hit, melee).
+  {
+    const cIdle = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, crouching: true, walking: 0 })
+    assert.equal(cIdle.base.clip, resident.clipAliases.crouch, 'crouching stationary selects Crouch Idle')
+    const cWalk = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, crouching: true, walking: 1, pace: 10 })
+    assert.equal(cWalk.base.clip, resident.clipAliases.crouchWalk, 'crouching moving selects Crouch Walk')
+
+    const cower = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, move: { move: NAMED.duck, t: 0.4 } })
+    assert.equal(cower.state, 'cower')
+    assert.equal(cower.base.clip, resident.clipAliases.cower, 'sheltering NAMED.duck plays Cower loop')
+
+    const yell = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, move: { move: NAMED.yell, t: 0.5 } })
+    assert.equal(yell.state, 'namedPose')
+    assert.equal(yell.base.clip, resident.clipAliases.yell, 'angry bystander NAMED.yell plays Yell Confront')
+
+    const filmStand = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, filming: 0.9, walking: 0 })
+    assert.equal(filmStand.state, 'filming')
+    assert.equal(filmStand.base.clip, resident.clipAliases.film, 'standing bystander filming plays Film Phone')
+
+    const filmWalk = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, filming: 0.9, walking: 0.6, pace: 12 })
+    assert.equal(filmWalk.state, 'locomotion')
+    assert.equal(filmWalk.base.clip, resident.clipAliases.walk, 'walking bystander filming keeps walking legs')
+    assert.equal(filmWalk.upper?.clip, resident.clipAliases.film, 'walking bystander filming layers Film Phone on upper body')
+
+    const startle = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, flinch: 0.7, walking: 0 })
+    assert.equal(startle.state, 'startle')
+    assert.equal(startle.base.clip, resident.clipAliases.startle, 'startled stationary NPC plays Startle')
+
+    const flee = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, flinch: 0.7, walking: 1, running: 1, pace: 32 })
+    assert.equal(flee.state, 'locomotion', 'fleeing NPC keeps running instead of freezing in startle')
+
+    const unarmedFall = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, down: 0.25 }, null, { gait: 0, aloftFor: 0, backwards: false, prevDown: 0, downPhase: 'none' })
+    assert.equal(unarmedFall.base.clip, resident.clipAliases.hitUnarmed, 'unarmed knockdown plays Unarmed Hit instead of rifle hit')
+
+    const punch = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 5, move: { move: NAMED.strike, t: 0.2 } })
+    assert.equal(punch.state, 'melee')
+    assert.equal(punch.base.clip, player.clipAliases.strike, 'NAMED.strike plays Melee Punch')
+
+    const kick = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 5, move: { move: NAMED.kick, t: 0.2 } })
+    assert.equal(kick.state, 'melee')
+    assert.equal(kick.base.clip, player.clipAliases.kick, 'NAMED.kick plays Front Kick')
+  }
+
+  // 4. Deterministic idle fidget cycling (including under LOD 2 hold frames) & immediate interruption on movement.
+  {
+    const runFidgetClock = (lodStride) => {
+      const inst = createAnimInstance(resident)
+      let startAt = -1, endAt = -1, t = 0
+      for (let f = 0; f < 1300; f++) {
+        const res = f > 0 && f % lodStride !== 0
+          ? stepCharacterRootOnly(inst, { at: [0, 0, 0], yaw: 0, seed: 11, walking: 0 }, [0, 0, 0], t)
+          : stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 11, walking: 0 }, [0, 0, 0], t)
+        const isFidget = res.activeClipIndex === resident.clipAliases.idleFidget1 || res.activeClipIndex === resident.clipAliases.idleFidget2
+        if (isFidget && startAt < 0) startAt = t
+        else if (startAt >= 0 && !isFidget && res.activeClipIndex === resident.clipAliases.idle) { endAt = t; break }
+        t += DT
+      }
+      return { startAt, endAt }
+    }
+    const full = runFidgetClock(1)
+    const lod2 = runFidgetClock(4)
+    assert.ok(full.startAt > 0 && full.endAt > full.startAt, 'calm standing character triggers real idle fidget and returns to idle')
+    assert.ok(lod2.startAt > 0 && lod2.endAt > lod2.startAt, 'LOD 2 hold frames still trigger and finish idle fidget cleanly')
+    assert.ok(Math.abs(lod2.startAt - full.startAt) < 0.15, `LOD 2 fidget start stays in real time (${lod2.startAt.toFixed(2)}s vs ${full.startAt.toFixed(2)}s)`)
+    assert.ok(Math.abs(lod2.endAt - full.endAt) < 0.15, `LOD 2 fidget finish stays in real time (${lod2.endAt.toFixed(2)}s vs ${full.endAt.toFixed(2)}s)`)
+  }
+
+  ok('open-world graph drives airborne->fall->land, crouch, cower, startle, standing/walking film, yell, unarmed hit, melee strike/kick, and deterministic idle fidgets across player & borrowed rigs')
 }
 
 console.log(`character-graph: ${passed} checks passed`)
