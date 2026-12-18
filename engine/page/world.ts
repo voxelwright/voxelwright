@@ -845,7 +845,9 @@ export class World {
     resync: () => {
       this.resetPages(true)
     },
-    failed: (message, after) => {
+    failed: (fault, after) => {
+      // A write carried once already is cancelled on the next fault; say so.
+      const message = after?.dropped ? `${fault} (${after.dropped} carried write${after.dropped > 1 ? 's' : ''} dropped)` : fault
       this.stats.crashed++
       this.stats.lastFailure = { cause: 'failed', message, level: 0, sx: 0, sz: 0 }
       // Open the world again from its committed log instead of leaving an

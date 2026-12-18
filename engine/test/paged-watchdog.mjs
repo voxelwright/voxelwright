@@ -284,3 +284,24 @@ test('worlds that fail before answering a turn halt after three, however slowly 
     assert.ok(world.paged.closed)
   } finally { World.PAGED_RECOVERY_WINDOW_MS = window; console.warn = warn; console.error = error; world.destroy() }
 })
+
+test('a carried write that faults the world again is dropped, not carried into a halt', { timeout: 15000 }, async () => {
+  const { world, events } = setup()
+  const warn = console.warn, error = console.error
+  console.warn = console.error = () => {}
+  try {
+    await drain(world)
+    const poison = echo()
+    world.edit(paint(0x6603), poison.hooks)
+    // Each world faults while the same write is still unanswered.
+    for (let i = 0; i < 4 && !poison.seen.cancelled; i++) {
+      world.paged.worker.onmessage({ data: { error: 'Error: Rejected paged edit ' + (i + 1) } })
+      world.flush()
+    }
+    assert.deepEqual(events.map(e => e.kind), ['reopened', 'reopened'], 'one bad write drove the world to a halt')
+    assert.deepEqual(poison.seen, { received: 0, cancelled: 1, impact: false, far: 0 })
+    assert.match(events[1].reason, /1 carried write dropped/)
+    assert.ok(!world.paged.closed)
+    await drain(world)
+  } finally { console.warn = warn; console.error = error; world.destroy() }
+})

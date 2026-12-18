@@ -51,6 +51,9 @@ export interface EditHooks {
   /** A local moment (the player's own rocket): if the world must be opened
    * again before it is answered, it is cancelled rather than landed late. */
   fleeting?: boolean
+  /** Already carried once out of a failed world: a second fault cancels it,
+   * so one write that faults every worker cannot drive the world to a halt. */
+  carried?: boolean
 }
 
 /** An unanswered write handed to whoever opens the world again after a fault. */
@@ -66,7 +69,7 @@ export interface PageHooks {
   /** The world ended on a fault. `carried` holds its unanswered writes that
    * already happened elsewhere (server echoes, the mover's solver,
    * retirements), in order; `answered` is false when it never answered a turn. */
-  failed(reason: string, after?: { carried: Unanswered[]; answered: boolean }): void
+  failed(reason: string, after?: { carried: Unanswered[]; answered: boolean; dropped: number }): void
   /** A write has gone unanswered for `BrickPages.stallMs` of visible time (once per stall). */
   stalled?(health: PagedHealth): void
 }
@@ -464,17 +467,20 @@ export class BrickPages {
    * without its distant-tile request (the new worker is not seeded yet). */
   private fail(reason: string, hooks: PageHooks) {
     const carried: Unanswered[] = []
+    let dropped = 0
     for (const [intent, entry] of this.receivers) {
       if (entry.stamp || entry.hooks.fleeting) continue
+      // Carried once already and the world failed again: cancel it (close()).
+      if (entry.hooks.carried) { dropped++; continue }
       // The new worker's distant-tile exclusions are seeded by the next
       // ordinary write; an index from this one would overwrite another.
       const { impact: _late, farSize: _size, farSeed: _seed, ...request } = entry.hooks.request
-      carried.push({ edit: entry.edit, hooks: { ...entry.hooks, request } })
+      carried.push({ edit: entry.edit, hooks: { ...entry.hooks, request, carried: true } })
       this.receivers.delete(intent)
     }
     const answered = this.turns > 0
     this.close()
-    hooks.failed(reason, { carried, answered })
+    hooks.failed(reason, { carried, answered, dropped })
   }
 
   close() {
