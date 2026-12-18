@@ -1558,25 +1558,6 @@ export async function createCatenaryWires(
       colPass.setVertexBuffer(0, instanceBuf)
       colPass.draw(4, 1)
       colPass.end()
-      if (simPipeline && simBg0) {
-        // No workgroups, so the wires' state stays as it was.
-        const sim = encoder.beginComputePass({ label: 'warmup-catenary-wire-sim' })
-        sim.setPipeline(simPipeline)
-        sim.setBindGroup(0, simBg0)
-        sim.setBindGroup(1, resolveSimBg1()!)
-        sim.dispatchWorkgroups(0)
-        sim.end()
-      }
-      // No instances, so the shadow cascade keeps its texels.
-      const shadowPass = encoder.beginRenderPass({
-        label: 'warmup-catenary-wire-shadows',
-        colorAttachments: [{ view: shadowCascadeViews[0], loadOp: 'load', storeOp: 'store' }],
-      })
-      shadowPass.setPipeline(shadowPipeline)
-      shadowPass.setBindGroup(0, shadowBindGroups[0])
-      shadowPass.setVertexBuffer(0, instanceBuf)
-      shadowPass.draw(CATENARY_STRIP_VERTS, 0)
-      shadowPass.end()
       return true
     },
     clear() {

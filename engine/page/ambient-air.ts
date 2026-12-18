@@ -16,7 +16,7 @@ import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT } from './lights.ts'
 import type { QualityTier } from './perf-mode.ts'
 import { nightWeight } from './style.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
-import { createRenderPipelineAsync, registerWarmDraw, warmupGroup } from './pipeline-registry.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const AMBIENT_CLASS_DUST = 0
 export const AMBIENT_CLASS_MOTHS = 1
@@ -1247,22 +1247,6 @@ export async function createAmbientAir(
     passDescScratch.timestampWrites = undefined
     return preparedDraws > 0
   }
-
-  // The fallback world group and no instances; the depth is sampled, so the passes have no depth attachment.
-  registerWarmDraw(device, 'ambientAir', (ctx) => {
-    if (destroyed || !pipeline || !pipelineReact) return false
-    const own = warmupGroup(ctx, ownLayout, { buffer: uniforms }, ctx.depthView, { buffer: classSlots, size: 16 })
-    for (const [pipe, views] of [[pipeline, [ctx.colorView]], [pipelineReact, [ctx.colorView, ctx.reactiveView]]] as const) {
-      const pass = ctx.encoder.beginRenderPass({ label: 'warmup-ambient-air', colorAttachments: views.map((view) => ({ view, loadOp: 'load' as const, storeOp: 'store' as const })) })
-      pass.setPipeline(pipe)
-      pass.setIndexBuffer(indexBuf, 'uint16')
-      pass.setBindGroup(0, own, [0])
-      pass.setBindGroup(1, fallbackWorldGroup)
-      pass.drawIndexed(6, 0)
-      pass.end()
-    }
-    return true
-  })
 
   return {
     warm,

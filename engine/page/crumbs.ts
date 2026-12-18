@@ -9,7 +9,7 @@ import { HERO_SOOT } from './hero-constants.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
-import { createComputePipelineAsync, createRenderPipelineAsync, registerWarmDraw, warmupDispatch, warmupTargets } from './pipeline-registry.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Maximum concurrent GPU-simulated debris crumbs and sparks (power of 2 for 256 x 64 workgroups). */
 const MOST = 16384
@@ -1445,22 +1445,5 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
       }
     },
   }
-  // No workgroups and no instances: nothing in the crumbs' buffers changes.
-  registerWarmDraw(device, 'crumbs', (ctx) => {
-    if (!pipelineDirect || !pipelineDirectVel || !pipelineIndirect || !pipelineIndirectVel) return false
-    if (computePipeline && computeBind) warmupDispatch(ctx, computePipeline, computeBind)
-    for (const [direct, indirect, velocity] of [[pipelineDirect, pipelineIndirect, false], [pipelineDirectVel, pipelineIndirectVel, true]] as const) {
-      const pass = warmupTargets(ctx, 'warmup-crumbs', velocity)
-      pass.setPipeline(direct)
-      pass.setBindGroup(0, cpuDirectBind)
-      pass.draw(36, 0)
-      pass.setPipeline(indirect)
-      pass.setBindGroup(0, indirectBind)
-      pass.draw(36, 0)
-      pass.end()
-    }
-    return true
-  })
-
   return self
 }

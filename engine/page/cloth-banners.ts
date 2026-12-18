@@ -12,7 +12,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import type { CatenaryLighting } from './catenary-wires.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
-import { createComputePipelineAsync, createRenderPipelineAsync, registerWarmDraw, warmupTargets, warmupDispatch } from './pipeline-registry.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const CLOTH_COLS = 4
 export const CLOTH_ROWS = 6
@@ -578,20 +578,6 @@ export async function createClothBanners(device: GPUDevice, format: GPUTextureFo
   let remapPrevCount = 0
   let remapScratchBuf: GPUBuffer | null = null
   let steps = 0
-
-  registerWarmDraw(device, 'cloth', (ctx) => {
-    if (simPipeline && simBg0) warmupDispatch(ctx, simPipeline, simBg0, resolveSimBg1(null)!)
-    for (const [pipe, velocity] of [[pipeline, false], [pipelineVel, true]] as const) {
-      const pass = warmupTargets(ctx, 'warmup-cloth-banners', velocity)
-      pass.setPipeline(pipe)
-      pass.setBindGroup(0, renderBg)
-      pass.setVertexBuffer(0, gridVB)
-      pass.setIndexBuffer(gridIB, 'uint16')
-      pass.drawIndexed(CLOTH_INDICES, 0)
-      pass.end()
-    }
-    return true
-  })
 
   return {
     setBanners(banners, anchor) {

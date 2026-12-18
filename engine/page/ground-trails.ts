@@ -14,7 +14,7 @@
 //
 // Zero GPU passes run when the camera stays within its current texel and no actors stamp.
 import { shader } from '../probe/gpu.ts'
-import { createRenderPipelineAsync, registerWarmDraw } from './pipeline-registry.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** World span covered by the rolling toroidal trail window in 10 cm cells (64 m x 64 m). */
 export const GROUND_TRAIL_SPAN_CELLS = 640
@@ -1583,26 +1583,6 @@ export async function createGroundTrails(device: GPUDevice, options?: GroundTrai
       bloodZones.length = 0
     },
   }
-
-  // No instances: every pipeline binds on the trail target and none of its texels change.
-  registerWarmDraw(device, 'trails', (ctx) => {
-    const pass = ctx.encoder.beginRenderPass({ label: 'warmup-ground-trails', colorAttachments: [{ view: trailView, loadOp: 'load', storeOp: 'store' }] })
-    for (const pipe of [clearPipe, rebaseSubPipe, rebaseClampPipe]) {
-      pass.setPipeline(pipe)
-      pass.draw(3, 0)
-    }
-    pass.setPipeline(decayPipe)
-    pass.setBindGroup(0, decayBg)
-    pass.draw(3, 0)
-    for (const [pipe, instances] of [[stampMaxPipe, maxInstBuf], [stampBloodPipe, bloodInstBuf]] as const) {
-      pass.setPipeline(pipe)
-      pass.setBindGroup(0, stampBg)
-      pass.setVertexBuffer(0, instances)
-      pass.draw(6, 0)
-    }
-    pass.end()
-    return true
-  })
 
   return self
 }

@@ -9,7 +9,7 @@
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Furniture } from './street-furniture.ts'
-import { createRenderPipelineAsync, registerWarmDraw, warmupTargets } from './pipeline-registry.ts'
+import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 /** Pops drawn at once, and the most sparks one throws. */
 const POPS = 48, MOST = 160
@@ -255,18 +255,6 @@ export async function createSparksView(device: GPUDevice, format: GPUTextureForm
   const group = device.createBindGroup({ label: 'street-sparks', layout: own, entries: [{ binding: 0, resource: { buffer: uniform } }] })
   const u = new Float32Array(FLOATS), counts: number[] = [], stats = { sparks: 0, bolts: 0 }
   let bolts = 0, withMotion = false
-  registerWarmDraw(device, 'sparks', (ctx) => {
-    for (const [pipes, velocity] of [[still, false], [moving, true]] as const) {
-      const pass = warmupTargets(ctx, 'warmup-street-sparks', velocity)
-      pass.setBindGroup(0, group)
-      for (const pipe of pipes) {
-        pass.setPipeline(pipe)
-        pass.draw(6, 0)
-      }
-      pass.end()
-    }
-    return true
-  })
   return {
     stats,
     prepare(to, view, day, temporal) {

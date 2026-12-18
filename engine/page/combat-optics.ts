@@ -17,7 +17,7 @@ import type { GlowSource } from './glow.ts'
 import type { HeroHeat } from './hero-mesh/heat.ts'
 import type { View } from './march.ts'
 import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraph, type RgTextureHandle } from './render-graph.ts'
-import { createComputePipelineAsync, registerWarmDraw, warmupDispatch, warmupGroup, warmupTexture } from './pipeline-registry.ts'
+import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 export type CombatThermalMode = 'off' | 'thermal' | 'breach'
 
@@ -1467,16 +1467,6 @@ export function createCombatOptics(device: GPUDevice): CombatOpticsPass {
     }
     return outSource
   }
-
-  registerWarmDraw(device, 'combatOptics', (ctx) => {
-    if (dead || !bokehXPipe || !bokehYPipe || !opticsPipe) return false
-    const out = warmupTexture(ctx, { label: 'warmup-combat-optics-out', size: [8, 8], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING }).createView()
-    const bokeh = warmupGroup(ctx, bokehLayout, { buffer: bokehUbo }, dummyColor.view, dummyDepth.view, sampler, out)
-    warmupDispatch(ctx, bokehXPipe, bokeh)
-    warmupDispatch(ctx, bokehYPipe, bokeh)
-    warmupDispatch(ctx, opticsPipe, warmupGroup(ctx, opticsLayout, { buffer: opticsUbo }, dummyColor.view, dummyDepth.view, dummyColor.view, sampler, { buffer: emitterBuf }, { buffer: wakeBuf }, out))
-    return true
-  })
 
   return {
     get ready() { return pipesReady && !dead && !pipesFailed },

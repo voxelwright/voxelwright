@@ -8,10 +8,12 @@ import { MIRRORS, SHADOWS } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import {
   enqueueIdlePrewarm,
+  isLoaderDismissed,
   runHiddenWarmupFrames,
   setPipelineRegistryMode,
   startOverlappedPrewarm,
   tierAllows,
+  warmUndrawnPipelines,
   type HiddenWarmupResult,
   type HiddenWarmupOptions,
   type WarmDraw,
@@ -436,17 +438,19 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
 
   let rewarming: Promise<unknown> = Promise.resolve()
   /**
-   * A tier changed in Settings (#1658): makes the passes it adds now, then draws every registered pass once on hidden
-   * targets, so driving, crashing or nightfall does not pay their first use.
+   * A tier changed in Settings (#1658): makes the passes it adds now, waits for the march's variants, then sets each
+   * new pipeline once, so driving, crashing or nightfall does not pay its first use. Before the loader goes, the
+   * hidden warmup frames do the same.
    */
   const rewarmPasses = (): Promise<unknown> => {
-    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0') return rewarming
+    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || !isLoaderDismissed(device)) return rewarming
     rewarming = rewarming.then(async () => {
       if (isStopped()) return
       await makeTierPasses()
       await Promise.allSettled(ctrl.pendingOpenings())
+      await march.whenWarm()
       if (isStopped()) return
-      await runHiddenWarmupFrames(device, { sceneFormat: gpu.sceneFormat, displayFormat: gpu.format, frames: 1, isStopped, rewarm: true })
+      await warmUndrawnPipelines(device, { isStopped })
     }).catch((error) => { console.warn('pipeline re-warm after a tier change failed', error) })
     return rewarming
   }

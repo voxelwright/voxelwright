@@ -59,18 +59,9 @@ export interface PrewarmBatchResult {
   readonly ids: readonly string[]
 }
 
-/**
- * Passes made for a tier, each drawn once with nothing to draw, so the frame that first needs one does not pay its
- * first use (#1658). A hook whose pass is not made returns false.
- */
-export const PASS_EFFECTS = [
-  'drivingOptics', 'combatOptics', 'sparks', 'grass', 'cloth', 'trails', 'brick', 'wind', 'ambientAir', 'crumbs', 'hwUi',
-] as const
-
 // These passes have no frame history. Skip the second encoder, submission and validation round trip.
 export const FIRST_FRAME_EFFECTS = [
   'combatTools', 'pagedPredict', 'avbdRubble', 'billows', 'flameTongues', 'dynamicSbv', 'storefrontSigns',
-  ...PASS_EFFECTS,
 ] as const
 
 export type HiddenWarmupEffect =
@@ -156,35 +147,6 @@ export function warmupPass(ctx: HiddenWarmupFrameContext, pipeline: GPURenderPip
   return pass
 }
 
-/** Binds a compute pipeline as a frame would and dispatches no workgroups: its first use, with no state touched. */
-export function warmupDispatch(ctx: HiddenWarmupFrameContext, pipeline: GPUComputePipeline, ...groups: GPUBindGroup[]): void {
-  const pass = ctx.encoder.beginComputePass({ label: `warmup-${pipeline.label}` })
-  pass.setPipeline(pipeline)
-  for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i])
-  pass.dispatchWorkgroups(0)
-  pass.end()
-}
-
-/**
- * A pass made for this device says how to draw itself once with nothing to draw; the hidden frames run it at boot and
- * after a tier change. The last registration of a name wins.
- */
-export function registerWarmDraw(device: GPUDevice, effect: HiddenWarmupEffect, draw: WarmDraw): void {
-  stateFor(device).warmDraws.set(effect, draw)
-}
-
-/**
- * A hidden render pass for a warm draw: `velocity` adds the motion target. Nothing clears it, and a draw of no
- * instances leaves every texel as it was.
- */
-export function warmupTargets(ctx: HiddenWarmupFrameContext, label: string, velocity: boolean): GPURenderPassEncoder {
-  return ctx.encoder.beginRenderPass({
-    label,
-    colorAttachments: (velocity ? [ctx.colorView, ctx.velocityView] : [ctx.colorView]).map(view => ({ view, loadOp: 'load' as const, storeOp: 'store' as const })),
-    depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
-  })
-}
-
 export interface HiddenWarmupOptions {
   readonly sceneFormat: GPUTextureFormat
   readonly displayFormat: GPUTextureFormat
@@ -195,8 +157,6 @@ export interface HiddenWarmupOptions {
   readonly isStopped?: () => boolean
   /** Optional per-effect warmup hooks invoked inside each hidden frame encoder. Return `false` if no real pass executed. */
   readonly effects?: Partial<Record<HiddenWarmupEffect, WarmDraw>>
-  /** A tier changed in play: draw what is registered again, without rewriting the boot warmup's record. */
-  readonly rewarm?: boolean
 }
 
 export interface HiddenWarmupResult {
@@ -242,10 +202,7 @@ export interface PipelineRegistrySnapshot {
   readonly coldDrawCount: number
   /** Labels of pipelines first set after `loaderDismissed` (capped at 128). */
   readonly coldDrawLabels: readonly string[]
-  /**
-   * Labels of pipelines made here that no pass has set yet: each is a `cold_draw` waiting for the frame that first
-   * needs it, unless a warm draw sets it first (#1658).
-   */
+  /** Pipelines made here that no pass has set yet, studio ones aside: each is a first use still to be paid. */
   readonly undrawnLabels: readonly string[]
 }
 
@@ -294,11 +251,10 @@ interface DeviceRegistryState {
   warmupMs: number
   coldDrawCount: number
   coldDrawLabels: string[]
-  /** Label to the number of pipelines of that name not yet set on a pass. */
-  readonly undrawn: Map<string, number>
-  /** Warm draws the passes registered as they were made. */
-  readonly warmDraws: Map<HiddenWarmupEffect, WarmDraw>
-  /** While a hidden warm draw encodes. */
+  readonly undrawn: Map<GPURenderPipeline | GPUComputePipeline, Undrawn>
+  /** A pipeline has been made since the last warm sweep started. */
+  freshUndrawn: boolean
+  /** Set around a warm draw's encoding, so its first use is not counted as one in play. */
   warming: boolean
   asyncCompileLimit: number
   asyncCompileInFlight: number
@@ -382,8 +338,8 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       coldDrawCount: 0,
       coldDrawLabels: [],
       undrawn: new Map(),
+      freshUndrawn: false,
       warming: false,
-      warmDraws: new Map(),
       asyncCompileLimit: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
       asyncCompileInFlight: 0,
       heavyCompileInFlight: 0,
@@ -563,10 +519,7 @@ const ENCODERS = ['GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPURenderBun
 
 function firstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
   unused.delete(pipeline)
-  const left = (st.undrawn.get(label) ?? 1) - 1
-  if (left > 0) st.undrawn.set(label, left)
-  else st.undrawn.delete(label)
-  // A warm draw on hidden targets (a tier change's, #1658) is not a frame the player waits on.
+  st.undrawn.delete(pipeline as GPURenderPipeline)
   if (!st.loaderDismissed || st.warming) return
   st.coldDrawCount++
   if (st.coldDrawLabels.length < MAX_LATE_EVENTS) st.coldDrawLabels.push(label)
@@ -578,9 +531,18 @@ function firstUse(pipeline: object, label: string, st: DeviceRegistryState): voi
 }
 
 /** Has every pass encoder tell when it first sets a pipeline made here: one map lookup a call after that. */
-function watchFirstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
+function watchFirstUse(
+  pipeline: GPURenderPipeline | GPUComputePipeline,
+  label: string,
+  st: DeviceRegistryState,
+  phase: WarmPhase,
+  descriptor: GPURenderPipelineDescriptor | GPUComputePipelineDescriptor,
+): void {
   unused.set(pipeline, { label, st })
-  st.undrawn.set(label, (st.undrawn.get(label) ?? 0) + 1)
+  if (phase !== 'studio') {
+    st.undrawn.set(pipeline, { label, shape: drawShape(descriptor), tried: false })
+    st.freshUndrawn = true
+  }
   for (const name of ENCODERS) {
     const proto = (globalThis as unknown as Record<string, { prototype?: { setPipeline?: (p: object) => void } } | undefined>)[name]?.prototype
     const set = proto?.setPipeline
@@ -633,7 +595,7 @@ export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistry
     warmupMs: st.warmupMs,
     coldDrawCount: st.coldDrawCount,
     coldDrawLabels: st.coldDrawLabels.slice(),
-    undrawnLabels: [...st.undrawn.keys()].sort(),
+    undrawnLabels: Array.from(st.undrawn.values(), (u) => u.label),
   }
 }
 
@@ -773,7 +735,7 @@ export function createRenderPipelineAsync(
     return device.createRenderPipelineAsync(descriptor)
   }).then((pipeline) => {
     recordPipelineComplete(st, 'render', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
-    watchFirstUse(pipeline, label, st)
+    watchFirstUse(pipeline, label, st, meta.warmPhase, descriptor)
     return pipeline
   })
 }
@@ -799,7 +761,7 @@ export function createComputePipelineAsync(
     return device.createComputePipelineAsync(descriptor)
   }).then((pipeline) => {
     recordPipelineComplete(st, 'compute', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
-    watchFirstUse(pipeline, label, st)
+    watchFirstUse(pipeline, label, st, meta.warmPhase, descriptor)
     return pipeline
   })
 }
@@ -827,7 +789,7 @@ export function createRenderPipeline(
   let pipeline: GPURenderPipeline
   try { pipeline = device.createRenderPipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'render', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
-  watchFirstUse(pipeline, label, st)
+  watchFirstUse(pipeline, label, st, meta.warmPhase, descriptor)
   return pipeline
 }
 
@@ -850,8 +812,252 @@ export function createComputePipeline(
   let pipeline: GPUComputePipeline
   try { pipeline = device.createComputePipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'compute', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
-  watchFirstUse(pipeline, label, st)
+  watchFirstUse(pipeline, label, st, meta.warmPhase, descriptor)
   return pipeline
+}
+
+// Warm draws (#1658). A driver finishes some of a pipeline's work at its first use, which in play is a stall of
+// hundreds of milliseconds at the first crash, drive or nightfall. Each pipeline nothing has set yet is therefore set
+// once on scratch resources, built from the layout it was made with, with a draw that covers no pixel and a dispatch of
+// no workgroups: no shader loop runs on the zeroed data.
+
+/** What setting a pipeline takes. `groups` is null when its layout was not seen being made (`layout: 'auto'`). */
+interface DrawShape {
+  readonly groups: LayoutGroups | null
+  /** Absent for a compute pipeline. */
+  readonly target?: {
+    readonly colors: readonly (GPUTextureFormat | null)[]
+    readonly depth: GPUTextureFormat | null
+    readonly samples: number
+    readonly vertexSlots: readonly number[]
+  }
+}
+
+interface Undrawn {
+  readonly label: string
+  readonly shape: DrawShape
+  tried: boolean
+}
+
+/** Each bind group's entries in binding order; null for a slot the pipeline layout leaves empty. */
+type LayoutGroups = readonly (readonly GPUBindGroupLayoutEntry[] | null)[]
+
+const groupEntries = new WeakMap<object, readonly GPUBindGroupLayoutEntry[]>()
+const pipelineGroups = new WeakMap<object, LayoutGroups>()
+const rememberedProtos = new WeakSet<object>()
+
+/** Keeps what each layout was made from: WebGPU has no way to ask a layout afterwards. */
+function rememberLayouts(proto: GPUDevice | undefined): void {
+  if (!proto?.createBindGroupLayout || !proto.createPipelineLayout || rememberedProtos.has(proto)) return
+  rememberedProtos.add(proto)
+  const makeGroup = proto.createBindGroupLayout
+  const makeLayout = proto.createPipelineLayout
+  proto.createBindGroupLayout = function (this: GPUDevice, descriptor) {
+    const entries = Array.from(descriptor.entries)
+    const layout = makeGroup.call(this, { ...descriptor, entries })
+    groupEntries.set(layout, entries.sort((a, b) => a.binding - b.binding))
+    return layout
+  }
+  proto.createPipelineLayout = function (this: GPUDevice, descriptor) {
+    const bindGroupLayouts = Array.from(descriptor.bindGroupLayouts)
+    const layout = makeLayout.call(this, { ...descriptor, bindGroupLayouts })
+    const groups = bindGroupLayouts.map((group) => (group ? groupEntries.get(group) : null))
+    if (!groups.includes(undefined)) pipelineGroups.set(layout, groups as LayoutGroups)
+    return layout
+  }
+}
+rememberLayouts((globalThis as { GPUDevice?: { prototype?: GPUDevice } }).GPUDevice?.prototype)
+
+function drawShape(descriptor: GPURenderPipelineDescriptor | GPUComputePipelineDescriptor): DrawShape {
+  const groups = typeof descriptor.layout === 'object' ? pipelineGroups.get(descriptor.layout) ?? null : null
+  if (!('vertex' in descriptor)) return { groups }
+  const vertexSlots: number[] = []
+  Array.from(descriptor.vertex.buffers ?? []).forEach((buffer, slot) => { if (buffer) vertexSlots.push(slot) })
+  return {
+    groups,
+    target: {
+      colors: Array.from(descriptor.fragment?.targets ?? [], (target) => target?.format ?? null),
+      depth: descriptor.depthStencil?.format ?? null,
+      samples: descriptor.multisample?.count ?? 1,
+      vertexSlots,
+    },
+  }
+}
+
+/** Storage binding size: a shader with a larger fixed array fails its warm draw's validation and is reported. */
+const WARM_STORAGE_BYTES = 4 << 20
+/** The largest uniform binding WebGPU guarantees. */
+const WARM_UNIFORM_BYTES = 64 << 10
+
+/** Zeroed scratch for one sweep, shared by key. A binding the pipeline writes gets a key of its own. */
+function warmScratch(device: GPUDevice) {
+  const buffers = new Map<string, GPUBuffer>()
+  const textures = new Map<string, GPUTexture>()
+  let samplers: [GPUSampler, GPUSampler] | null = null
+  return {
+    buffer(key: string, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
+      let buffer = buffers.get(`${key}:${size}`)
+      if (!buffer) buffers.set(`${key}:${size}`, buffer = device.createBuffer({ label: `warm-${key}`, size, usage }))
+      return buffer
+    },
+    view(key: string, format: GPUTextureFormat, dimension: GPUTextureViewDimension, samples: number, usage: GPUTextureUsageFlags): GPUTextureView {
+      let texture = textures.get(`${key}:${format}:${dimension}:${samples}`)
+      if (!texture) {
+        const layers = dimension === 'cube' || dimension === 'cube-array' ? 6 : dimension === '3d' ? 4 : 1
+        textures.set(`${key}:${format}:${dimension}:${samples}`, texture = device.createTexture({
+          label: `warm-${key}`,
+          size: dimension === '1d' ? [4] : [4, 4, layers],
+          dimension: dimension === '1d' ? '1d' : dimension === '3d' ? '3d' : '2d',
+          format,
+          sampleCount: samples,
+          usage,
+        }))
+      }
+      return texture.createView({ dimension })
+    },
+    sampler(comparison: boolean): GPUSampler {
+      samplers ??= [device.createSampler({ label: 'warm-sampler' }), device.createSampler({ label: 'warm-compare', compare: 'less' })]
+      return samplers[comparison ? 1 : 0]
+    },
+    destroy(): void {
+      for (const buffer of buffers.values()) buffer.destroy()
+      for (const texture of textures.values()) texture.destroy()
+    },
+  }
+}
+
+function warmResource(scratch: ReturnType<typeof warmScratch>, entry: GPUBindGroupLayoutEntry, written: () => string): GPUBindingResource {
+  if (entry.buffer) {
+    const type = entry.buffer.type ?? 'uniform'
+    if (type === 'uniform') return { buffer: scratch.buffer('uniform', WARM_UNIFORM_BYTES, GPUBufferUsage.UNIFORM) }
+    const size = Math.max(WARM_STORAGE_BYTES, Math.ceil((entry.buffer.minBindingSize ?? 0) / 4) * 4)
+    return { buffer: scratch.buffer(type === 'storage' ? written() : 'read', size, GPUBufferUsage.STORAGE) }
+  }
+  if (entry.sampler) return scratch.sampler(entry.sampler.type === 'comparison')
+  if (entry.texture) {
+    const { sampleType, viewDimension = '2d', multisampled } = entry.texture
+    const format = sampleType === 'depth' ? 'depth32float' : sampleType === 'sint' ? 'rgba8sint' : sampleType === 'uint' ? 'rgba8uint' : 'rgba8unorm'
+    const usage = GPUTextureUsage.TEXTURE_BINDING | (multisampled ? GPUTextureUsage.RENDER_ATTACHMENT : 0)
+    return scratch.view('sampled', format, viewDimension, multisampled ? 4 : 1, usage)
+  }
+  if (entry.storageTexture) {
+    const { format, viewDimension = '2d', access } = entry.storageTexture
+    return scratch.view(access === 'read-only' ? 'read-storage' : written(), format, viewDimension, 1, GPUTextureUsage.STORAGE_BINDING)
+  }
+  throw new Error(`no warm resource for binding ${entry.binding}`)
+}
+
+function encodeWarmDraw(
+  device: GPUDevice,
+  scratch: ReturnType<typeof warmScratch>,
+  pipeline: GPURenderPipeline | GPUComputePipeline,
+  label: string,
+  groups: LayoutGroups,
+  target: DrawShape['target'],
+): void {
+  let writes = 0
+  const written = () => `written-${writes++}`
+  const bound = groups.map((entries, index) => entries && {
+    index,
+    group: device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(index),
+      entries: entries.map((entry) => ({ binding: entry.binding, resource: warmResource(scratch, entry, written) })),
+    }),
+    offsets: entries.filter((entry) => entry.buffer?.hasDynamicOffset).map(() => 0),
+  })
+  const bind = (pass: GPUComputePassEncoder | GPURenderPassEncoder) => {
+    for (const b of bound) if (b) pass.setBindGroup(b.index, b.group, b.offsets)
+  }
+  const encoder = device.createCommandEncoder({ label: `warm-draw ${label}` })
+  if (!target) {
+    const pass = encoder.beginComputePass({ label: `warm-draw ${label}` })
+    pass.setPipeline(pipeline as GPUComputePipeline)
+    bind(pass)
+    pass.dispatchWorkgroups(0)
+    pass.end()
+  } else {
+    const { colors, depth, samples, vertexSlots } = target
+    const attach = (key: string, format: GPUTextureFormat) => scratch.view(key, format, '2d', samples, GPUTextureUsage.RENDER_ATTACHMENT)
+    const pass = encoder.beginRenderPass({
+      label: `warm-draw ${label}`,
+      colorAttachments: colors.map((format, i) => (format ? { view: attach(`target-${i}`, format), loadOp: 'clear', storeOp: 'discard' } : null)),
+      ...(depth ? {
+        depthStencilAttachment: {
+          view: attach('depth', depth),
+          ...(depth.startsWith('depth') ? { depthLoadOp: 'clear', depthStoreOp: 'discard', depthClearValue: 0 } : {}),
+          ...(depth.includes('stencil8') ? { stencilLoadOp: 'clear', stencilStoreOp: 'discard' } : {}),
+        },
+      } : {}),
+    })
+    pass.setPipeline(pipeline as GPURenderPipeline)
+    bind(pass)
+    pass.setScissorRect(0, 0, 0, 0)
+    for (const slot of vertexSlots) pass.setVertexBuffer(slot, scratch.buffer('vertex', WARM_UNIFORM_BYTES, GPUBufferUsage.VERTEX))
+    pass.draw(3)
+    pass.end()
+  }
+  device.queue.submit([encoder.finish()])
+}
+
+export interface WarmSweepResult {
+  /** Labels set on a pass with no validation error. */
+  readonly drawn: readonly string[]
+  readonly errors: readonly string[]
+}
+
+/**
+ * Sets every pipeline of `device` that no pass has set yet, once. One whose layout is unknown stays in
+ * `undrawnLabels`. Behind the loader they go eight at a time; in play one per finished submit, so frames come between.
+ */
+export async function warmUndrawnPipelines(
+  device: GPUDevice,
+  opts: { readonly isStopped?: () => boolean } = {},
+): Promise<WarmSweepResult> {
+  const st = stateFor(device)
+  st.freshUndrawn = false
+  const drawn: string[] = []
+  const errors: string[] = []
+  const todo = Array.from(st.undrawn).filter(([, u]) => !u.tried && u.shape.groups !== null)
+  if (todo.length === 0) return { drawn, errors }
+  const scratch = warmScratch(device)
+  const checks: Promise<void>[] = []
+  let inBatch = 0
+  try {
+    for (const [pipeline, undrawn] of todo) {
+      if (opts.isStopped?.()) break
+      // A frame, or another sweep, may have reached it since the list was taken.
+      if (undrawn.tried || !st.undrawn.has(pipeline)) continue
+      undrawn.tried = true
+      const { label, shape } = undrawn
+      let thrown: unknown = null
+      device.pushErrorScope('validation')
+      st.warming = true
+      try {
+        encodeWarmDraw(device, scratch, pipeline, label, shape.groups!, shape.target)
+      } catch (error) {
+        thrown = error
+      } finally {
+        st.warming = false
+      }
+      checks.push(device.popErrorScope().then((gpuError) => {
+        const failed = thrown ?? gpuError
+        if (failed === null) drawn.push(label)
+        else errors.push(`${label}: ${(failed as { message?: string }).message ?? String(failed)}`)
+      }))
+      if (++inBatch >= (st.loaderDismissed ? 1 : 8)) {
+        inBatch = 0
+        await device.queue.onSubmittedWorkDone()
+      }
+    }
+    await device.queue.onSubmittedWorkDone()
+    await Promise.all(checks)
+  } catch (error) {
+    console.warn('pipeline warm sweep stopped', error)
+  } finally {
+    scratch.destroy()
+  }
+  if (errors.length > 0) console.warn(`pipeline warm draws failed:\n${errors.join('\n')}`)
+  return { drawn, errors }
 }
 
 /**
@@ -1010,6 +1216,8 @@ export function tickIdlePrewarm(
   // Pick the first task eligible for the current tier without dropping higher-tier tasks (L3: raising tier later warms them).
   const idx = st.idleQueue.findIndex((c) => tierAllows(st.activeTier, c.minTier))
   if (idx < 0) {
+    // A quiet frame with nothing queued: warm whatever was compiled since the last sweep.
+    if (st.freshUndrawn && st.asyncCompileInFlight === 0) void warmUndrawnPipelines(device, { isStopped: opts.isStopped })
     opts.onDrained?.()
     return false
   }
@@ -1128,7 +1336,7 @@ export async function runHiddenWarmupFrames(
 
       for (let i = 0; i < FIRST5M_WARMUP_EFFECTS.length; i++) {
         const effect = FIRST5M_WARMUP_EFFECTS[i]
-        const hook = opts.effects?.[effect] ?? st.warmDraws.get(effect)
+        const hook = opts.effects?.[effect]
         if (!hook || (f > 0 && firstFrameOnly.has(effect))) continue
         // Give each effect its own command encoder + validation error scope so a JS throw mid-pass or a
         // WebGPU validation error in one hook can never silently drop another hook's warmup draws (#1658).
@@ -1155,14 +1363,10 @@ export async function runHiddenWarmupFrames(
             height,
             deferDestroy,
           }
-          // Hooks are synchronous, so nothing but their own draws runs while this is set.
-          st.warming = true
           ran = hook(ctx)
           device.queue.submit([encoder.finish()])
         } catch (err) {
           threw = err
-        } finally {
-          st.warming = false
         }
         let gpuErr: GPUError | null = null
         if (hasErrorScope) {
@@ -1184,6 +1388,9 @@ export async function runHiddenWarmupFrames(
       framesRun++
     }
 
+    // Whatever the hooks above did not reach.
+    errors.push(...(await warmUndrawnPipelines(device, { isStopped: opts.isStopped })).errors)
+
     const waitStart = perfNow()
     if (typeof device.queue.onSubmittedWorkDone === 'function') {
       await device.queue.onSubmittedWorkDone()
@@ -1202,12 +1409,9 @@ export async function runHiddenWarmupFrames(
 
   const durationMs = round2(Math.max(0, perfNow() - t0))
   const coveredEffects = FIRST5M_WARMUP_EFFECTS.filter((e) => covered.has(e))
-  // A later tier's re-warm leaves the boot warmup's record as it was.
-  if (!opts.rewarm) {
-    st.warmupFrames = framesRun
-    st.warmupCoveredEffects = coveredEffects.slice()
-    st.warmupMs = durationMs
-  }
+  st.warmupFrames = framesRun
+  st.warmupCoveredEffects = coveredEffects.slice()
+  st.warmupMs = durationMs
 
   return {
     frames: framesRun,
