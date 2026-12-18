@@ -2128,10 +2128,12 @@ function handle(said) {
     // Each telling is a request of its own and can overtake another, so the page numbers them by its clock. One no newer
     // than the newest heard, or numbered further ahead than time has gone here since the first, is not heard at all, not
     // even as a sign of life: whoever's numbering went wrong is forgotten in PAGE_STAYS seconds, and starts afresh.
-    const heard = performance.now()
-    if (old && (here.seq <= old.seq || here.seq - heard > old.lead)) return
-    const p = old ?? { by: here.by, seat: false, goal: null, down: 0, flinch: 0, lead: here.seq - heard + SEQ_AHEAD }
-    p.seq = here.seq
+    // A page built before the numbering says none: it is seen where it stands and carries no emote, and once someone has
+    // numbered a telling nothing unnumbered is heard from them.
+    const heard = performance.now(), numbered = here.seq !== undefined
+    if (old && old.seq !== undefined && (!numbered || here.seq <= old.seq || here.seq - heard > old.lead)) return
+    const p = old ?? { by: here.by, seat: false, goal: null, down: 0, flinch: 0 }
+    if (numbered) { if (p.seq === undefined) p.lead = here.seq - heard + SEQ_AHEAD; p.seq = here.seq }
     // Someone back after their page loaded again: how a rule had them look is theirs still (if that rule is still here), and their page is told what their body can do.
     const back = old ? undefined : away.get(here.by)
     if (back) { away.delete(here.by); if (back.look && body.shapes(here.by)) p.look = back.look; setTimeout(() => body.say(), 0) }
@@ -2140,7 +2142,7 @@ function handle(said) {
     else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw, frame: here.frame, last: Date.now() })
     // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and
     // leaves nothing on. Only what the wheel offers: a page may not put its body through any other move.
-    const e = here.emote
+    const e = numbered ? here.emote : undefined
     if (!e || !emotes.has(e.name)) { if (p.emote) p.emote.on = false }
     else {
       if (p.emote?.n !== e.n || p.emote.name !== e.name) p.emote = { n: e.n, name: e.name, since: Date.now() }

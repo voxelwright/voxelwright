@@ -287,13 +287,22 @@ try {
     await unheard(wave, 2004) // a wave said before it was over
     await unheard(wave, 2005) // and one with the number already heard: the first wins
   })
-  await check('a telling with no number, or one that is not a number of a telling, is refused', async () => {
+  await check('a telling with no number shows where its player stands and no emote; one that is not a number of a telling is refused', async () => {
     const wave = { n: 60, name: 'wave' }
-    // Unnumbered: a wave, idle, and the same wave late once gave wave, idle, wave.
-    for (const emote of [wave, undefined, wave]) assert.equal(await tell('una', emote), 400)
-    for (const seq of [-1, 1.5, '7', null]) assert.equal(await tell('una', wave, seq), 400, `seq ${seq}`)
+    // A page built before the numbering. Unnumbered, a wave, idle and the same wave late once gave wave, idle, wave: now none of it is an emote.
+    for (const emote of [wave, undefined, wave]) assert.equal(await tell('una', emote), 202)
     await wait(300)
-    assert.equal(told.has('una'), false)
+    assert.equal(told.has('una'), true, 'a page that numbers nothing is seen')
+    assert.equal(told.get('una').move, undefined, 'and waves nothing')
+    for (const seq of [-1, 1.5, '7', null]) assert.equal(await tell('una', wave, seq), 400, `seq ${seq}`)
+    // Their page loaded again, numbering: heard. From then on nothing unnumbered is, so a late one cannot end the wave.
+    await tell('una', wave, Date.now())
+    await wait(300)
+    assert.equal(told.get('una')?.move?.name, 'wave')
+    told.delete('una')
+    assert.equal(await tell('una', undefined), 202)
+    await wait(300)
+    assert.equal(told.has('una'), false, 'an unnumbered telling was heard after a numbered one')
   })
   /** What the others were last told `by` is doing. */
   const last = (by) => told.get(by)?.move?.name
