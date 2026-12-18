@@ -129,6 +129,14 @@ test('a large billboard on its posts is still taken', () => {
   assert.ok(P.shapePlacement(p).cellCount > 10_000)
 })
 
+test('a record the list may hold can still be shaped at the city’s heights, 1 m under the survey’s', () => {
+  for (const y of [-500, 3000]) {
+    const p = ad({}, { centre: [50960, y, 70820] })
+    assert.deepEqual(P.wrongPlacements(file(p)), [])
+    assert.ok(P.shapePlacement(P.onCityDatum(p)).cellCount > 0)
+  }
+})
+
 // ── Where writes overlap, the later one wins ──
 
 test('one cell written twice does not recolour its neighbour', () => {

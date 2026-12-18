@@ -246,7 +246,8 @@ function slabOf(p: PlacementRecord | NameRecord) {
 /** Why a record of the right shape is refused all the same: where it stands, what holds it, or what its frame would cost. */
 function beyondBounds(p: PlacementRecord | NameRecord): string | null {
   const [x, y, z] = p.face.centre
-  if (Math.abs(x) > MAX_REACH || Math.abs(z) > MAX_REACH || y < MIN_HEIGHT || y > MAX_HEIGHT) {
+  // The same record is measured again when it is shaped, at the city's heights: what a list may hold must pass there too.
+  if (Math.abs(x) > MAX_REACH || Math.abs(z) > MAX_REACH || y < MIN_HEIGHT - CITY_SEA || y > MAX_HEIGHT) {
     return `face.centre is outside the world (x and z within ${MAX_REACH} m, y in [${MIN_HEIGHT}, ${MAX_HEIGHT}])`
   }
   if (Math.abs(p.face.turn) > MAX_TURN_DEG) return `face.turn must be within ${MAX_TURN_DEG} degrees`
