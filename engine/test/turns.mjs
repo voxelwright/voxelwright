@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const kit = new URL('./kit.mjs', import.meta.url).href
+const hubMod = new URL('../studio/game-hub.mjs', import.meta.url).href
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 /**
@@ -298,6 +299,117 @@ await exited(child)
 back()
 console.log(JSON.stringify({ lostNotified, childErr: last(childOut)?.err ?? null }))`, { ENGINE_TURN_LEASE: '10', ENGINE_TURN_MAX: '10' })
 check(!!lentLost.lostNotified && !!lentLost.childErr && /lease .*?(was lost|expired)/.test(lentLost.childErr), `child on a lent turn fails loudly once its lease expires (${lentLost.childErr})`)
+
+// quiet() takes all four turns when ENGINE_TURNS=4 and blocks an unrelated turn waiter until released (#1867).
+{
+  const quietFour = run(`
+    const q = await within(quiet(), 5000)
+    const during = places().length
+    const waiter = begin(\`const t = await turn(); console.log(JSON.stringify({ at: Date.now() })); t()\`, { ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '' })
+    let wOut = ''; waiter.stdout.on('data', (d) => { wOut += d })
+    await new Promise((r) => setTimeout(r, 700))
+    const releasedAt = Date.now()
+    q?.()
+    await exited(waiter)
+    console.log(JSON.stringify({ had: !!q, during, after: places().length, waiterAt: last(wOut)?.at ?? 0, releasedAt }))
+  `, { ENGINE_TURNS: '4' })
+  check(quietFour.had && quietFour.during === 4 && quietFour.after === 0 && quietFour.waiterAt >= quietFour.releasedAt - 50, `quiet() takes all 4 turns and blocks waiters until release (during=${quietFour.during}, delta=${quietFour.waiterAt - quietFour.releasedAt} ms)`)
+}
+
+// A turn given back by an idle Studio session is taken immediately by a waiting process, and the session re-acquires
+// a turn transparently on its next call (#1867).
+{
+  const idleHandover = run(`
+    import { EventEmitter } from 'node:events'
+    import { GameSessionHub } from ${JSON.stringify(hubMod)}
+    const busy = await turn({ mine: false })
+    const engine = { resting: false, frames: 10, pause(on) { this.resting = Boolean(on) } }
+    const ticker = setInterval(() => { if (!engine.resting) engine.frames++ }, 25)
+    let wsRef = null
+    const hubRef = { current: null }
+    const hub = new GameSessionHub({
+      bridgeUrl: 'http://127.0.0.1:1',
+      secret: 'sec',
+      turnIdleMs: 1200,
+      idleMs: 0,
+      loadRuntime: async () => ({
+        CHROME: {},
+        acquireGpuTurn: turn,
+        launchChrome: async () => {
+          const b = new EventEmitter()
+          b.isConnected = () => true
+          b.close = async () => {}
+          b.process = () => ({ kill() {} })
+          b.newContext = async () => ({
+            newPage: async () => {
+              const p = new EventEmitter()
+              p.isClosed = () => false
+              p.evaluate = async (fn) => {
+                globalThis.engine = engine
+                try { return typeof fn === 'function' ? await fn() : eval(fn) } finally { delete globalThis.engine }
+              }
+              p.goto = async (urlStr) => {
+                const sid = new URLSearchParams(new URL(urlStr).hash.slice(1)).get('session')
+                const ws = new EventEmitter()
+                ws.open = true
+                ws.sendJson = (m) => {
+                  if (m.type === 'command') {
+                    queueMicrotask(() => ws.emit('message', JSON.stringify({ type: 'response', id: m.id, ok: true, result: { paused: engine.resting, frames: engine.frames } })))
+                  }
+                }
+                ws.close = () => { ws.open = false; ws.emit('close') }
+                wsRef = ws
+                hubRef.current.attachSocket(ws, { sessionId: sid, kind: 'headless' })
+                ws.emit('message', JSON.stringify({ type: 'register', sessionId: sid, tools: [] }))
+              }
+              return p
+            },
+            newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }),
+          })
+          return b
+        },
+      }),
+    })
+    hubRef.current = hub
+    const s = await hub.spawnHeadless({ url: 'http://127.0.0.1:1/city', waitSettled: false })
+    const placesWhenFull = places().length
+    // Both turns are now held (busy + session). Start a waiter process; it must take the turn once the session idles.
+    const t0 = Date.now()
+    const waiter = begin(\`const t = await turn(); console.log(JSON.stringify({ tookAt: Date.now() })); await new Promise((r) => setTimeout(r, 400)); t()\`)
+    let wOut = ''; waiter.stdout.on('data', (d) => { wOut += d })
+    await exited(waiter)
+    const waiterTookMs = (last(wOut)?.tookAt ?? 0) - t0
+    const pausedFrames1 = engine.frames
+    await new Promise((r) => setTimeout(r, 150))
+    const pausedFrames2 = engine.frames
+    const pausedState = { resting: engine.resting, turnPaused: hub.listSessions()[0]?.turnPaused, placesAfterWaiter: places().length }
+    // Next call wakes the session, re-acquires a turn, unpauses, and reports sessionResumed.
+    const resumed = await hub.invoke({ sessionId: s.sessionId, op: 'status', access: 'observe' })
+    const resumedFrames1 = engine.frames
+    await new Promise((r) => setTimeout(r, 150))
+    const resumedFrames2 = engine.frames
+    const placesAfterResume = places().length
+    clearInterval(ticker)
+    await hub.closeAll()
+    busy()
+    console.log(JSON.stringify({
+      placesWhenFull,
+      waiterTookMs,
+      pausedState,
+      pausedFrames1,
+      pausedFrames2,
+      resumedPaused: resumed.paused,
+      sessionResumed: resumed.sessionResumed,
+      resumedFrames1,
+      resumedFrames2,
+      placesAfterResume,
+      after: places().length,
+    }))
+  `, { ENGINE_TURNS: '2', ENGINE_TURN_WAIT: '10' })
+  check(idleHandover.placesWhenFull === 2 && idleHandover.waiterTookMs >= 900 && idleHandover.waiterTookMs < 5000, `idle holder releases its turn so a blocked waiter takes it (${idleHandover.waiterTookMs} ms)`)
+  check(idleHandover.pausedState?.resting === true && idleHandover.pausedState?.turnPaused === true && idleHandover.pausedFrames1 === idleHandover.pausedFrames2 && idleHandover.pausedState?.placesAfterWaiter === 1, `while idle-paused, frame counter does not advance (${idleHandover.pausedFrames1} === ${idleHandover.pausedFrames2}) and turn is free`)
+  check(idleHandover.resumedPaused === false && idleHandover.sessionResumed?.wasPaused === true && typeof idleHandover.sessionResumed?.turnWaitMs === 'number' && idleHandover.resumedFrames2 > idleHandover.resumedFrames1 && idleHandover.placesAfterResume === 2 && idleHandover.after === 0, `next call re-acquires turn, unpauses page (${idleHandover.resumedFrames1} -> ${idleHandover.resumedFrames2}), and reports sessionResumed`)
+}
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('turns: ok')

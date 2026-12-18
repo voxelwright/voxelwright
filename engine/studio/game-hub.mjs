@@ -17,6 +17,23 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_ROOT = resolve(HERE, '..')
 const REPO_ROOT = resolve(ENGINE_ROOT, '..')
 export const DEFAULT_CAPTURES_DIR = join(homedir(), '.village', 'engine', 'studio', 'captures')
+/** Default idle time (ms) before a headless session pauses rendering and gives its GPU turn back (#1867, VW_STUDIO_TURN_IDLE_MS). */
+export const DEFAULT_TURN_IDLE_MS = 90_000
+/** Default idle time (ms) before an unused headless session is closed outright (VW_STUDIO_IDLE_MS). */
+export const DEFAULT_SESSION_IDLE_MS = 10 * 60_000
+
+const parseIdleEnv = (raw, fallback) => {
+  if (raw === undefined || raw === '') return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : fallback
+}
+
+const fmtDurationMs = (ms) => {
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  const s = ms / 1000
+  if (s < 120) return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`
+  return `${Math.round(s / 60)} min (${Math.round(s)} s)`
+}
 
 /** Awaits `promise` for up to `ms`, invoking `onTimeout` if it does not settle in time without throwing. */
 export async function withTimeout(promise, ms, onTimeout) {
@@ -335,6 +352,7 @@ function loadBufferCaptureFile(filePath, label) {
 
 export class GameSessionHub {
   #sessions = new Map() // sessionId -> SessionRecord
+  #closedIdleReasons = new Map() // sessionId -> { closedAt, idleMs, reason }
   #worktreeServers = new Map() // worktreePath -> { url, close, startedAt, engineDir }
   #listeners = new Set()
   #capturesDir
@@ -343,30 +361,37 @@ export class GameSessionHub {
   #secret
   #issueWasmToken = null
   #nextReqId = 1
+  #turnIdleMs
   #idleMs
   #idleTimer = null
   #loadRuntime
+  #now
 
   /**
-   * `idleMs`: a headless session nobody has asked anything of for this long is closed, giving back its GPU turn
-   * (one of two for the whole machine, test/kit.mjs). A session an agent forgot otherwise holds it for as long as
-   * the bridge runs, and every check on the machine waits. VW_STUDIO_IDLE_MS sets it; 0 disables idle timeout
-   * (dead browsers/pages are still reaped immediately so a dead session never holds a GPU turn).
+   * - `turnIdleMs`: a headless session with no tool call for this long pauses rendering and gives its GPU turn back
+   *   (engine/test/kit.mjs), re-acquiring a turn automatically on the next call (`VW_STUDIO_TURN_IDLE_MS`, default
+   *   90 s; 0 disables turn-idle release).
+   * - `idleMs`: a headless session nobody has asked anything of for this long is closed outright (`VW_STUDIO_IDLE_MS`,
+   *   default 10 min; 0 disables hard-close). Dead browsers/pages are always reaped immediately.
    */
   constructor({
     capturesDir = DEFAULT_CAPTURES_DIR,
     defaultGameUrl = 'http://127.0.0.1:5740',
     bridgeUrl = null,
     secret = null,
-    idleMs = Number(process.env.VW_STUDIO_IDLE_MS ?? 10 * 60_000),
+    turnIdleMs = parseIdleEnv(process.env.VW_STUDIO_TURN_IDLE_MS, DEFAULT_TURN_IDLE_MS),
+    idleMs = parseIdleEnv(process.env.VW_STUDIO_IDLE_MS, DEFAULT_SESSION_IDLE_MS),
     loadRuntime = loadHeadlessRuntime,
+    now = () => Date.now(),
   } = {}) {
     this.#capturesDir = capturesDir
     this.#defaultGameUrl = defaultGameUrl
     this.#bridgeUrl = bridgeUrl
     this.#secret = secret
+    this.#turnIdleMs = turnIdleMs
     this.#idleMs = idleMs
     this.#loadRuntime = loadRuntime
+    this.#now = now
   }
 
   /** Capture the renderer's QA buffers, persisting the full JSON to disk and returning a bounded summary. */
@@ -384,6 +409,7 @@ export class GameSessionHub {
       height: res.capture.height,
       hasPrevious: Boolean(res.capture.previous),
       summary: summarizeBufferCapture(res.capture),
+      ...(res.sessionResumed ? { sessionResumed: res.sessionResumed } : {}),
     }
   }
 
@@ -432,27 +458,232 @@ export class GameSessionHub {
     }
   }
 
+  #recordClosedIdle(sessionId, idleMs, reason) {
+    this.#closedIdleReasons.set(sessionId, { closedAt: this.#now(), idleMs, reason })
+    while (this.#closedIdleReasons.size > 64) {
+      const oldest = this.#closedIdleReasons.keys().next().value
+      this.#closedIdleReasons.delete(oldest)
+    }
+  }
+
+  async #closeIdleSession(record, reason, idleMs) {
+    this.#recordClosedIdle(record.sessionId, idleMs, reason)
+    await this.closeSession(record.sessionId, { agentId: '*' }).catch(() => {})
+    this.#emit({ type: 'session.idleClosed', sessionId: record.sessionId, idleMs, reason })
+  }
+
+  async #unpauseHeadlessPage(record) {
+    const page = record.headless?.page
+    if (!page || typeof page.evaluate !== 'function') return
+    await page.evaluate(async () => {
+      const e = globalThis.engine
+      if (!e) return
+      if (typeof e.pause === 'function') e.pause(false)
+      else e.resting = false
+      if (typeof requestAnimationFrame !== 'function') return
+      if (typeof e.frames !== 'number') {
+        await new Promise((r) => { const t = setTimeout(r, 100); requestAnimationFrame(() => { clearTimeout(t); r() }) })
+        return
+      }
+      const before = e.frames
+      await new Promise((r) => {
+        let done = false
+        const finish = () => { if (!done) { done = true; clearTimeout(t); r() } }
+        const t = setTimeout(finish, 500)
+        const tick = () => {
+          if (done) return
+          if (e.frames > before) finish()
+          else requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      })
+    })
+  }
+
+  /**
+   * Pauses an idle headless game page so it stops submitting GPU work, drains in-flight GPU work, and releases its
+   * GPU turn. Falls back to closing the session if the page cannot be paused safely.
+   */
+  async #pauseHeadlessForIdle(record) {
+    const h = record.headless
+    if (!h || h.turnState !== 'active' || record.inFlight > 0 || h.spawning) return
+    h.turnState = 'pausing'
+    const p = (async () => {
+      const page = h.page
+      if (!page || typeof page.evaluate !== 'function') {
+        await this.#closeIdleSession(record, 'could not pause page safely (page.evaluate unavailable)', this.#turnIdleMs)
+        return
+      }
+      let pauseResult
+      try {
+        let timer = null
+        pauseResult = await Promise.race([
+          page.evaluate(async () => {
+            const e = globalThis.engine
+            if (!e) return { ok: false, reason: 'globalThis.engine is not present on the page' }
+            const wasPaused = Boolean(e.resting)
+            if (!wasPaused) {
+              if (typeof e.pause === 'function') e.pause(true)
+              else e.resting = true
+            }
+            const done = e.gpu?.device?.queue?.onSubmittedWorkDone?.()
+            if (done) {
+              await Promise.race([Promise.resolve(done).catch(() => {}), new Promise((r) => setTimeout(r, 2000))])
+            }
+            await new Promise((r) => {
+              if (typeof requestAnimationFrame !== 'function') { r(); return }
+              const t = setTimeout(r, 100)
+              requestAnimationFrame(() => { clearTimeout(t); r() })
+            })
+            const pausedNow = Boolean(e.resting)
+            return { ok: pausedNow, wasPaused, reason: pausedNow ? null : 'engine.resting remained false after pause' }
+          }),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve({ ok: false, reason: 'timed out pausing idle page' }), 5000)
+          }),
+        ]).finally(() => { if (timer) clearTimeout(timer) })
+      } catch (err) {
+        pauseResult = { ok: false, reason: err instanceof Error ? err.message : String(err) }
+      }
+
+      if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record) return
+      if (!pauseResult?.ok) {
+        await this.#closeIdleSession(record, `could not pause page safely (${pauseResult?.reason || 'unknown error'})`, this.#turnIdleMs)
+        return
+      }
+      if (record.inFlight > 0) {
+        if (!pauseResult.wasPaused) await withTimeout(this.#unpauseHeadlessPage(record), 2000)
+        if (h.turnState === 'pausing') h.turnState = 'active'
+        return
+      }
+      const release = h.releaseTurn
+      h.releaseTurn = null
+      release?.()
+      h.turnState = 'paused'
+      h.pausedAt = this.#now()
+      h.wasPausedBeforeIdle = Boolean(pauseResult.wasPaused)
+      this.#emit({ type: 'session.turnPaused', sessionId: record.sessionId, idleMs: this.#turnIdleMs })
+    })().finally(() => {
+      if (h.turnTransition === p) h.turnTransition = null
+    })
+    h.turnTransition = p
+    return p
+  }
+
+  /**
+   * Ensures a headless session currently holds a GPU turn and is resumed before a tool call uses the page.
+   * Returns `{ wasPaused: true, pausedMs, turnWaitMs, message }` when it had to wait and resume, or `null` if already active.
+   */
+  async #ensureHeadlessTurn(record) {
+    const h = record.headless
+    if (!h) return null
+    for (;;) {
+      if (h.turnState === 'pausing') {
+        await h.turnTransition
+        continue
+      }
+      if (h.turnState === 'resuming') {
+        const res = await h.turnTransition
+        if (h.turnState === 'active') return res
+        continue
+      }
+      if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record) {
+        const closed = this.#closedIdleReasons.get(record.sessionId)
+        if (closed) {
+          throw new Error(`Game session "${record.sessionId}" was closed while idle (${closed.reason}) to free its GPU turn. Call game_session_spawn to start a new session.`)
+        }
+        throw new Error(`Headless game session "${record.sessionId}" is closed. Call game_session_spawn to start a new session.`)
+      }
+      if (h.turnState === 'active') return null
+
+      // turnState === 'paused': re-acquire a GPU turn in line like any other process, then unpause the page.
+      h.turnState = 'resuming'
+      const pausedAt = h.pausedAt ?? this.#now()
+      const wasPausedBeforeIdle = Boolean(h.wasPausedBeforeIdle)
+      const p = (async () => {
+        const waitStart = this.#now()
+        let rawRelease
+        try {
+          rawRelease = await h.acquireTurn({ mine: false })
+        } catch (err) {
+          if (h.turnState === 'resuming') h.turnState = 'paused'
+          throw err
+        }
+        let released = false
+        const safeRelease = () => {
+          if (released) return
+          released = true
+          rawRelease()
+        }
+        if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record || this.#isHeadlessDead(record)) {
+          safeRelease()
+          throw new Error(`Headless game session "${record.sessionId}" closed while waiting for a GPU turn.`)
+        }
+        h.releaseTurn = safeRelease
+        const turnWaitMs = Math.max(0, Math.round(this.#now() - waitStart))
+        const pausedMs = Math.max(0, Math.round(this.#now() - pausedAt))
+        try {
+          if (!wasPausedBeforeIdle) await this.#unpauseHeadlessPage(record)
+        } catch (err) {
+          h.releaseTurn = null
+          safeRelease()
+          if (h.turnState === 'resuming') h.turnState = 'paused'
+          throw err
+        }
+        h.turnState = 'active'
+        h.pausedAt = null
+        h.wasPausedBeforeIdle = false
+        record.lastUsedAt = this.#now()
+        const info = {
+          wasPaused: true,
+          pausedMs,
+          turnWaitMs,
+          message: `Session was paused while idle for ${fmtDurationMs(pausedMs)} and waited ${fmtDurationMs(turnWaitMs)} for a GPU turn before resuming.`,
+        }
+        this.#emit({ type: 'session.turnResumed', sessionId: record.sessionId, pausedMs, turnWaitMs })
+        return info
+      })().finally(() => {
+        if (h.turnTransition === p) h.turnTransition = null
+      })
+      h.turnTransition = p
+      return p
+    }
+  }
+
+  /** Runs one idle/liveness sweep across headless sessions; returns once any triggered pause/close transitions settle. */
+  async checkIdle() {
+    const now = this.#now()
+    const tasks = []
+    for (const s of [...this.#sessions.values()]) {
+      if (s.kind !== 'headless') continue
+      if (this.#isHeadlessDead(s)) {
+        tasks.push(
+          this.closeSession(s.sessionId, { agentId: '*' })
+            .then(() => this.#emit({ type: 'session.deadClosed', sessionId: s.sessionId }))
+            .catch(() => {}),
+        )
+        continue
+      }
+      if (s.inFlight > 0 || s.headless?.spawning || s.headless?.turnState === 'resuming') continue
+      if (this.#idleMs > 0 && s.lastUsedAt && now - s.lastUsedAt >= this.#idleMs) {
+        s.lastUsedAt = 0
+        tasks.push(this.#closeIdleSession(s, `idle for ${fmtDurationMs(this.#idleMs)}`, this.#idleMs))
+        continue
+      }
+      if (this.#turnIdleMs > 0 && s.headless?.turnState === 'active' && s.lastUsedAt && now - s.lastUsedAt >= this.#turnIdleMs) {
+        tasks.push(this.#pauseHeadlessForIdle(s).catch(() => {}))
+      }
+    }
+    if (tasks.length) await Promise.allSettled(tasks)
+    this.#stopIdleIfEmpty()
+  }
+
   #watchIdle() {
     if (this.#idleTimer) return
-    const periodMs = this.#idleMs > 0 ? Math.min(30_000, Math.max(1000, this.#idleMs / 4)) : 30_000
-    this.#idleTimer = setInterval(() => {
-      const now = Date.now()
-      for (const s of [...this.#sessions.values()]) {
-        if (s.kind !== 'headless') continue
-        if (this.#isHeadlessDead(s)) {
-          void this.closeSession(s.sessionId, { agentId: '*' })
-            .then(() => this.#emit({ type: 'session.deadClosed', sessionId: s.sessionId }))
-            .catch(() => {})
-          continue
-        }
-        if (!(this.#idleMs > 0) || !s.lastUsedAt || now - s.lastUsedAt < this.#idleMs) continue
-        s.lastUsedAt = 0
-        void this.closeSession(s.sessionId, { agentId: '*' })
-          .then(() => this.#emit({ type: 'session.idleClosed', sessionId: s.sessionId, idleMs: this.#idleMs }))
-          .catch(() => {})
-      }
-      this.#stopIdleIfEmpty()
-    }, periodMs)
+    const activeTimeouts = [this.#turnIdleMs, this.#idleMs].filter((ms) => ms > 0)
+    const minTimeout = activeTimeouts.length ? Math.min(...activeTimeouts) : 30_000
+    const periodMs = Math.min(10_000, Math.max(100, Math.floor(minTimeout / 4)))
+    this.#idleTimer = setInterval(() => { void this.checkIdle() }, periodMs)
     this.#idleTimer.unref?.()
   }
 
@@ -502,6 +733,7 @@ export class GameSessionHub {
       branch: s.meta.branch ?? null,
       device: s.meta.device ?? null,
       distDir: s.meta.distDir ?? null,
+      ...(s.kind === 'headless' ? { turnPaused: s.headless?.turnState === 'paused' } : {}),
       control: s.control.status(),
       extensionTools: s.extensionTools,
     }
@@ -675,6 +907,12 @@ export class GameSessionHub {
   async invoke({ sessionId, op, params = {}, access = 'observe', agentId = 'mcp', timeoutMs = 25_000 }) {
     const record = this.getSession(sessionId)
     if (!record) {
+      const closed = sessionId ? this.#closedIdleReasons.get(sessionId) : null
+      if (closed) {
+        throw new Error(
+          `Game session "${sessionId}" was closed while idle (${closed.reason}) to free its GPU turn. Call game_session_spawn to start a new session.`,
+        )
+      }
       throw new Error(
         sessionId
           ? `Game session "${sessionId}" was not found. Call game_session_list or game_session_spawn.`
@@ -685,76 +923,94 @@ export class GameSessionHub {
       await this.closeSession(record.sessionId, { agentId: '*' }).catch(() => {})
       throw new Error(`Headless game session "${record.sessionId}" is dead (browser or page closed); released its GPU turn.`)
     }
-    if (record.kind === 'headless') record.lastUsedAt = Date.now()
-    const exec = async () => {
-      if (op === 'eval' && record.headless?.page) {
-        const expr = String(params.expression ?? '')
-        const awaitPromise = params.awaitPromise !== false
-        const wrapped = awaitPromise
-          ? `(async () => { const engine = globalThis.engine; return await (${expr}); })()`
-          : `(() => { const engine = globalThis.engine; return (${expr}); })()`
-        const val = await record.headless.page.evaluate(wrapped)
-        const serialized = JSON.stringify(val ?? null)
-        if (serialized && serialized.length > 64_000) return { value: serialized.slice(0, 64_000), truncated: true }
-        return { value: val ?? null }
-      }
-      const page = record.headless?.page
-      // Taps and drags on a headless page are the browser's own (trusted) input: touch where the page has it.
-      if (op === 'act' && page && (params.action === 'tap' || params.action === 'touchDrag')) {
-        return this.#headlessTouch(record, params)
-      }
-      if (op === 'snapshot' && page && (params.includeImage || params.save) && !params.canvasOnly) {
-        const result = await this.#sendCommand(record, op, { ...params, includeImage: false, save: false }, timeoutMs)
-        const shot = await compositeShot(page)
-        return {
-          ...result,
-          diagnostics: this.diagnosticsOf(record),
-          imageKind: 'composite',
-          imageSize: [shot.width, shot.height],
-          imageBase64: `data:image/png;base64,${shot.png.toString('base64')}`,
-          imageMimeType: 'image/png',
-        }
-      }
-      const result = await this.#sendCommand(record, op, params, timeoutMs)
-      if (op === 'assert' && !record.diagnostics && result && typeof result === 'object') {
-        const unsupported = []
-        if (params.noPageErrors) unsupported.push('noPageErrors')
-        if (params.noConsoleErrors) unsupported.push('noConsoleErrors')
-        if (params.noHttpErrors) unsupported.push('noHttpErrors')
-        if (unsupported.length) {
-          const failures = [
-            ...(Array.isArray(result.failures) ? result.failures : []),
-            `Cannot verify headless-only assertion(s) on a live browser tab: ${unsupported.join(', ')} (spawn a headless session with game_session_spawn to check them)`,
-          ]
-          return { ...result, passed: false, failures, unsupported }
-        }
-      }
-      if (record.diagnostics && (op === 'status' || op === 'snapshot' || op === 'assert') && result && typeof result === 'object') {
-        const diagnostics = this.diagnosticsOf(record)
-        if (op === 'assert') {
-          const extra = []
-          if (params.noPageErrors && diagnostics.pageErrors > 0) extra.push(`Expected 0 uncaught page errors, found ${diagnostics.pageErrors}: ${diagnostics.recent.pageErrors.map((e) => e.message).join(' | ').slice(0, 400)}`)
-          if (params.noConsoleErrors && diagnostics.consoleErrors > 0) extra.push(`Expected 0 console errors, found ${diagnostics.consoleErrors}: ${diagnostics.recent.consoleErrors.map((e) => e.text).join(' | ').slice(0, 400)}`)
-          if (params.noHttpErrors && diagnostics.httpErrors > 0) extra.push(`Expected 0 failed requests, found ${diagnostics.httpErrors}: ${diagnostics.recent.httpErrors.map((e) => `${e.status} ${e.url}`).join(' | ').slice(0, 400)}`)
-          const failures = [...(Array.isArray(result.failures) ? result.failures : []), ...extra]
-          return { ...result, passed: failures.length === 0, failures, diagnostics }
-        }
-        return { ...result, diagnostics }
-      }
-      return result
+    if (access === 'act' && !record.control.agentMayAct(agentId)) {
+      throw new GameControlInterruptedError('This game session belongs to another agent.', 'agentMismatch')
     }
-    if (access === 'observe') {
-      return record.control.observe(exec)
-    }
-    // Notify the live page so it can show the subtle "Agent driving · Esc to take control" pill.
-    if (record.ws?.open) {
-      record.ws.sendJson({ type: 'agent.activity', agentId, op })
+    const isHeadless = record.kind === 'headless'
+    let resumed = null
+    if (isHeadless) {
+      record.inFlight = (record.inFlight ?? 0) + 1
+      record.lastUsedAt = this.#now()
     }
     try {
-      return await record.control.agent(agentId, exec, performance.now() + timeoutMs)
-    } catch (err) {
-      if (err instanceof GameControlInterruptedError) throw err
-      throw err
+      if (isHeadless) {
+        resumed = await this.#ensureHeadlessTurn(record)
+      }
+      const exec = async () => {
+        if (op === 'eval' && record.headless?.page) {
+          const expr = String(params.expression ?? '')
+          const awaitPromise = params.awaitPromise !== false
+          const wrapped = awaitPromise
+            ? `(async () => { const engine = globalThis.engine; return await (${expr}); })()`
+            : `(() => { const engine = globalThis.engine; return (${expr}); })()`
+          const val = await record.headless.page.evaluate(wrapped)
+          const serialized = JSON.stringify(val ?? null)
+          if (serialized && serialized.length > 64_000) return { value: serialized.slice(0, 64_000), truncated: true }
+          return { value: val ?? null }
+        }
+        const page = record.headless?.page
+        // Taps and drags on a headless page are the browser's own (trusted) input: touch where the page has it.
+        if (op === 'act' && page && (params.action === 'tap' || params.action === 'touchDrag')) {
+          return this.#headlessTouch(record, params)
+        }
+        if (op === 'snapshot' && page && (params.includeImage || params.save) && !params.canvasOnly) {
+          const result = await this.#sendCommand(record, op, { ...params, includeImage: false, save: false }, timeoutMs)
+          const shot = await compositeShot(page)
+          return {
+            ...result,
+            diagnostics: this.diagnosticsOf(record),
+            imageKind: 'composite',
+            imageSize: [shot.width, shot.height],
+            imageBase64: `data:image/png;base64,${shot.png.toString('base64')}`,
+            imageMimeType: 'image/png',
+          }
+        }
+        const result = await this.#sendCommand(record, op, params, timeoutMs)
+        if (op === 'assert' && !record.diagnostics && result && typeof result === 'object') {
+          const unsupported = []
+          if (params.noPageErrors) unsupported.push('noPageErrors')
+          if (params.noConsoleErrors) unsupported.push('noConsoleErrors')
+          if (params.noHttpErrors) unsupported.push('noHttpErrors')
+          if (unsupported.length) {
+            const failures = [
+              ...(Array.isArray(result.failures) ? result.failures : []),
+              `Cannot verify headless-only assertion(s) on a live browser tab: ${unsupported.join(', ')} (spawn a headless session with game_session_spawn to check them)`,
+            ]
+            return { ...result, passed: false, failures, unsupported }
+          }
+        }
+        if (record.diagnostics && (op === 'status' || op === 'snapshot' || op === 'assert') && result && typeof result === 'object') {
+          const diagnostics = this.diagnosticsOf(record)
+          if (op === 'assert') {
+            const extra = []
+            if (params.noPageErrors && diagnostics.pageErrors > 0) extra.push(`Expected 0 uncaught page errors, found ${diagnostics.pageErrors}: ${diagnostics.recent.pageErrors.map((e) => e.message).join(' | ').slice(0, 400)}`)
+            if (params.noConsoleErrors && diagnostics.consoleErrors > 0) extra.push(`Expected 0 console errors, found ${diagnostics.consoleErrors}: ${diagnostics.recent.consoleErrors.map((e) => e.text).join(' | ').slice(0, 400)}`)
+            if (params.noHttpErrors && diagnostics.httpErrors > 0) extra.push(`Expected 0 failed requests, found ${diagnostics.httpErrors}: ${diagnostics.recent.httpErrors.map((e) => `${e.status} ${e.url}`).join(' | ').slice(0, 400)}`)
+            const failures = [...(Array.isArray(result.failures) ? result.failures : []), ...extra]
+            return { ...result, passed: failures.length === 0, failures, diagnostics }
+          }
+          return { ...result, diagnostics }
+        }
+        return result
+      }
+      let out
+      if (access === 'observe') {
+        out = await record.control.observe(exec)
+      } else {
+        // Notify the live page so it can show the subtle "Agent driving · Esc to take control" pill.
+        if (record.ws?.open) {
+          record.ws.sendJson({ type: 'agent.activity', agentId, op })
+        }
+        out = await record.control.agent(agentId, exec, performance.now() + timeoutMs)
+      }
+      if (!resumed) return out
+      if (out && typeof out === 'object' && !Array.isArray(out)) return { ...out, sessionResumed: resumed }
+      return { value: out, sessionResumed: resumed }
+    } finally {
+      if (isHeadless) {
+        record.inFlight = Math.max(0, (record.inFlight ?? 1) - 1)
+        record.lastUsedAt = this.#now()
+      }
     }
   }
 
@@ -970,13 +1226,30 @@ export class GameSessionHub {
         extensionTools: [],
         pending: new Map(),
         connectedAt: new Date().toISOString(),
-        lastSeenAt: Date.now(),
-        headless: { browser: null, context: null, page: null, cdp: null, releaseTurn: safeReleaseTurn, ownedServer, ownedSite, touch: preset.touch, safeArea: preset.safeArea },
+        lastSeenAt: this.#now(),
+        inFlight: 0,
+        headless: {
+          browser: null,
+          context: null,
+          page: null,
+          cdp: null,
+          acquireTurn: acquireGpuTurn,
+          releaseTurn: safeReleaseTurn,
+          turnState: 'active',
+          turnTransition: null,
+          pausedAt: null,
+          wasPausedBeforeIdle: false,
+          spawning: true,
+          ownedServer,
+          ownedSite,
+          touch: preset.touch,
+          safeArea: preset.safeArea,
+        },
         diagnostics,
         readyResolvers: [],
       }
       this.#sessions.set(sessionId, record)
-      record.lastUsedAt = Date.now()
+      record.lastUsedAt = this.#now()
       this.#watchIdle()
 
       let regTimer = null
@@ -1076,6 +1349,9 @@ export class GameSessionHub {
         }
       }
 
+      record.headless.spawning = false
+      record.lastUsedAt = this.#now()
+
       return {
         ...this.#summarize(record),
         settled,
@@ -1085,6 +1361,7 @@ export class GameSessionHub {
       }
     } catch (err) {
       const record = this.#sessions.get(sessionId)
+      if (record?.headless) record.headless.turnState = 'closed'
       this.#sessions.delete(sessionId)
       try {
         if (record) await withTimeout(record.control.close(), 2000)
@@ -1124,6 +1401,7 @@ export class GameSessionHub {
     if (agentId && record.control.agentId && record.control.agentId !== agentId && agentId !== '*') {
       throw new GameControlInterruptedError('Cannot close a headless session owned by another agent.', 'agentMismatch')
     }
+    if (record.headless) record.headless.turnState = 'closed'
     this.#sessions.delete(sessionId)
     try {
       await withTimeout(record.control.close(), 2000)
@@ -1137,7 +1415,9 @@ export class GameSessionHub {
       if (record.headless?.ownedServer) await withTimeout(record.headless.ownedServer.close(), 3000)
     } finally {
       try { record.headless?.ownedSite?.stop?.() } catch { /* ignore */ }
-      record.headless?.releaseTurn?.()
+      const release = record.headless?.releaseTurn
+      if (record.headless) record.headless.releaseTurn = null
+      release?.()
       this.#stopIdleIfEmpty()
     }
     this.#emit({ type: 'session.removed', sessionId })
@@ -1219,9 +1499,11 @@ export class GameSessionHub {
       const wasmUrl = `${this.#bridgeUrl}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(abs)}${tok ? `&token=${encodeURIComponent(tok)}` : ''}&t=${Date.now()}`
       let recoreMs = null
       let coreReverted = false
+      let sessionResumed = null
       if (sessionId && this.#sessions.has(sessionId)) {
         const res = await this.invoke({ sessionId, op: 'debug', params: { recoreUrl: wasmUrl }, access: 'act' })
         recoreMs = res?.recoreMs ?? null
+        sessionResumed = res?.sessionResumed ?? null
         // Wait for sector workers to exercise the hot-swapped core (or revert) before reading `coreReverted` (#391).
         const waited = await this.invoke({
           sessionId,
@@ -1242,6 +1524,7 @@ export class GameSessionHub {
         coreReverted,
         changedFiles: changed,
         bookmark,
+        ...(sessionResumed ? { sessionResumed } : {}),
       }
     }
 

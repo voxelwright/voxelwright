@@ -158,6 +158,8 @@ export async function createStudioBridge({
   secret = randomBytes(18).toString('base64url'),
   studioDir = DEFAULT_STUDIO_DIR,
   capturesDir = DEFAULT_CAPTURES_DIR,
+  turnIdleMs,
+  idleMs,
   writeRuntimeState = true,
   autoConnectT3 = true,
   t3Bin,
@@ -165,7 +167,12 @@ export async function createStudioBridge({
   say = () => {},
 } = {}) {
   const t3 = new T3ConnectionManager({ storePath: join(studioDir, 'environments.json') })
-  const hub = new GameSessionHub({ capturesDir, defaultGameUrl: gameUrl })
+  const hub = new GameSessionHub({
+    capturesDir,
+    defaultGameUrl: gameUrl,
+    ...(turnIdleMs !== undefined ? { turnIdleMs } : {}),
+    ...(idleMs !== undefined ? { idleMs } : {}),
+  })
   const shaders = shaderRequests()
   const mcp = createMcpHandler(hub, { shaders })
   const uiSockets = new Set() // StudioWebSocket instances from in-game Studio UI (/studio/ws/t3)
