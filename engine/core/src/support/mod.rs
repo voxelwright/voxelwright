@@ -786,6 +786,30 @@ mod tests {
         assert!(solver[..5].iter().all(|&c| c <= SCRATCH_BITS_CAP) && solver[5..].iter().all(|&c| c <= SCRATCH_U8_CAP), "{solver:?}");
     }
 
+    /// A box judged at once works in the same buffers as the queued jobs, and leaves a desktop's as they were (#1924).
+    #[test]
+    fn a_box_judged_at_once_leaves_a_desktops_solver_buffers() {
+        keep_settle_region(true);
+        let made = pooled_solver();
+        let [nx, ny, nz] = SETTLE;
+        let mut r = Region::new([0; 3], SETTLE);
+        // A post on the ground holding a floor low down and another near the top: what hangs spans nearly the whole box.
+        for y in 0..ny - 8 {
+            for z in 0..nz {
+                for x in 0..nx {
+                    let floor = (y == 12 || y == ny - 10) && x < nx - 1 && z < nz - 1;
+                    let k = if y < 2 { kind(EARTH, 0) } else if floor || (x < 4 && z < 4) { kind(CONCRETE, OWN) } else { 0 };
+                    r.cells[x + nx * (z + nz * y)] = k;
+                }
+            }
+        }
+        loose(&r);
+        // Cost's length is what the call worked in: past the size it is otherwise thrown away at.
+        assert!(SUPPORT_SCRATCH.with_borrow(|s| s.cost_enc.len()) > 2_500_000);
+        assert_eq!(pooled_solver()[5..], made[5..], "cost and join were thrown away");
+        keep_settle_region(false);
+    }
+
     /// A box of the untouched city with its middle on the ground at (x, z).
     fn city_at(x: i32, z: i32) -> Region {
         let low = [x - SETTLE[0] as i32 / 2, ground(x, z) - 48, z - SETTLE[2] as i32 / 2];

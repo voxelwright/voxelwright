@@ -61,6 +61,28 @@ fn a_steps_builds_are_told_by_what_asked_for_them() {
 }
 
 #[test]
+fn what_a_motor_feels_for_is_asked_by_the_contacts() {
+    let mut b = Bodies::new();
+    // Off the ground, so that nothing touches: only its wheels reach down.
+    let size = [40usize, 14, 18];
+    let id = b.spawn(vec![kind(BRICK, OWN); size[0] * size[1] * size[2]], size, [X, city::ground(X, Z) + 12, Z], false);
+    let mut motor = vec![0.0, 0.88, 70.0, 750.0, 0.716, 0.0, 0.0, 0.0, 0.0, 0.0, 420.0];
+    for (x, z, front) in [(32.0f32, 2.5f32, 1.0f32), (32.0, 15.5, 1.0), (8.0, 2.5, 0.0), (8.0, 15.5, 0.0)] {
+        motor.extend([x, 3.5, z, 20.0, front, 1.0]);
+    }
+    assert!(b.motor(id, &motor));
+    b.drive(id, 0.15, 0.0, 0.0, false, false);
+    stats::begin();
+    let builds = stats::sector_builds();
+    b.step(1.0 / 120.0, &mut 1);
+    let built = stats::sector_builds() - builds;
+    stats::publish();
+    let told = stats::told();
+    assert!(built > 0, "the wheels built nothing: {told:?}");
+    assert_eq!(told.contact_builds, built, "{told:?}");
+}
+
+#[test]
 fn the_innermost_stage_asks_and_the_one_round_it_asks_again_after() {
     stats::begin();
     {

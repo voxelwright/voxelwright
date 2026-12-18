@@ -489,7 +489,9 @@ impl Bodies {
             *ttl = ttl.saturating_sub(1);
             *ttl > 0
         });
-        // What lives is moved by its motor; then what pulls and what touches.
+        // What lives is moved by its motor; then what pulls and what touches. A wheel or a foot feeling for the ground
+        // may be the first to ask for a sector.
+        let _asking = stats::asking(stats::Asker::Contacts);
         self.motors(h);
         self.knock_down(h);
         self.step_breakaway_supports(h);
@@ -714,9 +716,10 @@ impl Bodies {
         let stays = if big && !stiff_whole {
             let (stays, spill) = self.sitting(&body, lo, hi, big_stiff, !square);
             // What of it does not sit and could not be a body again is rubble, laid over the next calls (`lay_spilt`).
-            // Into an empty queue it goes as it is, not copied into a second list of its size (#1924).
+            // Into an empty queue it goes as it is, not copied into a second list of its size (#1924), unless it has room
+            // to spare that the queue would then keep.
             let queue = if is_sbv { &mut self.spilt_sbv } else { &mut self.spilt };
-            if queue.is_empty() && queue.capacity() < spill.len() {
+            if queue.is_empty() && queue.capacity() < spill.len() && spill.capacity() == spill.len() {
                 *queue = spill;
             } else {
                 queue.extend(spill);

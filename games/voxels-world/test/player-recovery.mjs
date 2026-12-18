@@ -739,16 +739,18 @@ for (const driving of [false, true]) test(driving ? 'a narrow shore can recover 
     mount(thing) { this.riding = thing },
   }
   let mapRequests = 0
-  const pose = { x: 0, y: -0.4, z: 0, yaw: 0, pitch: 0 }
+  // A driver is seen from a camera behind the car, and has no feet.
+  const pose = driving ? { x: 0, y: 2.6, z: 7, yaw: 0, pitch: 0 } : { x: 0, y: -0.4, z: 0, yaw: 0, pitch: 0 }
+  const moves = []
   let relocated
   const arrived = new Promise((resolve) => { relocated = resolve })
   const controller = createRecovery({
     core: { ground_at: ground, feet_at: (x) => ground(x) + 1, world_kind: (x, y) => y <= ground(x) ? 7 : 0 },
     inner: () => ({}),
     controls: { push: () => () => {}, always: () => () => {} },
-    me: { on: true, feet: { at: [0, -4, 0], yaw: 0 }, walk() {}, down() {} },
+    me: { on: !driving, feet: driving ? null : { at: [0, -4, 0], yaw: 0 }, walk() {}, down() {} },
     alive,
-    pose, home: { x: 1000, z: 0 },
+    pose, home: { x: 1000, z: 0 }, onMoved: (move) => moves.push(move),
     hud: { notice: (message) => notes.push(message) },
     map: () => null, ensureMap: async () => { mapRequests++; return false },
     available: () => true, racing: () => false, promptAllowed: () => false, outcomePending: () => false,
@@ -765,6 +767,8 @@ for (const driving of [false, true]) test(driving ? 'a narrow shore can recover 
     if (driving) ok(Math.abs(pose.z) >= 0.5, 'the car left in the water still blocks the closest foot landing')
     equal(mapRequests, 0)
     equal(alive.riding, null)
+    // Told from where the player was, in the car or on foot, never from the camera (#1924).
+    deepEqual(moves.map((move) => [move.kind, move.car, move.from]), [['shore', false, [0, -0.4, 0]]])
     deepEqual(notes, ['Back on dry ground.'])
   } finally {
     controller.reset()

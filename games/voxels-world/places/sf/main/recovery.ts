@@ -566,7 +566,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     const turns = !moving || footingAt(move.ground, x, z, { ...move.body, wheels: move.wheelsFor(open) }, BAY_ON, move.choice!.level) !== null
     const yaw = turns ? open : move.yaw
     // Where the player is now, not where the move was asked from: an owed arrest or death leaves play free meanwhile.
-    const at = (moving ? alive.where(car)?.at : me.feet?.at) ?? [pose.x * M, pose.y * M, pose.z * M]
+    // A rider has no feet, whether or not what they ride comes along.
+    const at = (alive.riding ? alive.where(alive.riding)?.at : me.feet?.at) ?? [pose.x * M, pose.y * M, pose.z * M]
     if (moving) {
       // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
       alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))

@@ -32,7 +32,8 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
     // What asked for the builds (#1924): never more than were built.
     const asked = now.contactBuilds + now.supportBuilds + now.farBuilds + now.tallBuilds + now.breakBuilds + now.restBuilds
     assert.ok(asked <= now.sectorBuilds, JSON.stringify(now))
-    assert.equal(now.tallCells > 0, now.tallSolves > 0, JSON.stringify(now))
+    // A tall solve's box is 768 x 256 x 768 cells, in blocks of 8.
+    assert.equal(now.tallCells, 96 * 32 * 96 * now.tallSolves, JSON.stringify(now))
     for (const name of STEP_STATS_FIELDS) total[name] = Math.max(total[name], now[name])
   }
   for (const name of ['bodies', 'awake', 'contacts', 'voxelQueries', 'supportJobs', 'supportDone', 'solveSlices', 'gatherSlices', 'coldSectors', 'sectorBuilds', 'solveCells', 'tallColumns', 'tallSolves', 'tallCells', 'supportBuilds', 'edits', 'rested'])
