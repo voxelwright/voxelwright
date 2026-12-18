@@ -45,6 +45,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Open the weapon wheel | Hold Tab, flick toward a slot and let go to pick (the world slows to 0.15× while it is open, alone in a world) | Tool key | LB / L1 (press again to pick) |
 | Go through the weapons in a slot | While holding Tab, point at the slot and use Q / E, the mouse wheel, or the hub's `<` and `>` | The hub's `<` and `>` | D-pad left / right |
 | Holster the tool in hand, or draw it again | Tap Tab | - | - |
+| Open the emote wheel, on foot | Hold J, point and let go; a tap leaves it open for a click or 1 to 8 | Emotes key in the top row: slide to one, or tap and tap | - |
 | Mark a tool with a lit dot (pin) | Right click its slot in the wheel (again to unpin) | - | - |
 | Pick a slot | 1 to 8 (equip straight away, open wheel or not; again to step through the slot), or a wedge of the wheel | A wedge of the wheel | - |
 | Use the tool | Click or hold for automatic fire | Use or Shoot | RT or RB; X / Square (when unarmed) |
@@ -56,6 +57,8 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | D-pad left |
 | Set what is ahead alight | ; | - | - |
 | Take the wand | Q | Wand on the wheel (Experimental) | - |
+
+The emote wheel (`engine/page/play-hud/emote-wheel.ts`) is the weapon wheel's hardware with the player's emotes in its bays. It lists what the loaded animation pack holds (`engine/page/emotes.ts`), so it grows with the pack; today that is Wave. With more than eight, a bay holds several, gone through with Q / E or the mouse wheel. Choosing one puts away what is in hand, and everyone else in a shared world sees it. A wave goes on until the player does something else; walking, jumping, crouching, drawing a weapon, taking something up, opening the phone or getting into a car ends it at once. Alone in a world, time slows while this wheel is open too.
 
 The weapon wheel has eight slots, clockwise from twelve o'clock (`WEAPON_SLOTS` in `engine/page/play-hud.ts`): **1 Longarm I** (`AK47`), **2 Longarm II** (`AWP`, `Rocket`), **3 Sidearm I** (`6.7 Pistol`, `Deagle .50`, `Laser`), **4 Sidearm II** (`Mac-10`), **5 Fists** (holstered), **6 Melee** (`Lightsaber`, `Cleave`), **7 Throw** (`Charge`, `Big charge`) and **8 Fun** (`Fireball`, and the opt-in `Torch` and `Wand`). A slot with nothing in it stays in its place, dimmed. The experimental tools are toggled under **Settings → Controls → Experimental** (`Experimental weapons & tools`, off by default) and saved per user. The **Experimental** section in **Settings → Controls** also holds the opt-in **Behind-the-wheel camera** toggle (off by default).
 | **Driving** | | | |

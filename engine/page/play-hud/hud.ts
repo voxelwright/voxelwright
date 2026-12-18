@@ -6,6 +6,8 @@ import { getActiveAppHsm, type KeyEventLike } from "../../runtime/app-hsm.ts"
 import type { Hands } from "../hands.ts"
 import { activeHudMode, hudZoom, loadExperimentalTools, watchHudScale, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from "../hud-shell.ts"
 import { PAD, type Input } from "../input.ts"
+import type { Emote } from "../emotes.ts"
+import { emoteWheel } from "./emote-wheel.ts"
 import type { Offer } from "../link.ts"
 import type { Me } from "../person.ts"
 import { CHUTE } from "../people.ts"
@@ -64,6 +66,8 @@ export function playHud(o: {
   hands?: Hands | null
   /** Optional Quick Menu world/vehicle action callbacks (fall back to global engine APIs). */
   quickActions?: QuickMenuActions
+  /** The emotes the loaded donor pack holds (#1968): with none there is no emote wheel. */
+  emotes?: () => readonly Emote[]
 }): PlayHud {
   const asked = new URLSearchParams(location.search).get('hud')
   const mode: HudMode = (HUDS as readonly string[]).includes(asked ?? '') ? (asked as HudMode) : 'wheel'
@@ -536,7 +540,7 @@ export function playHud(o: {
   // Each touch key gets its octagonal lens as its first child (the CSS above paints it), the gear its picture and Radio
   // its waveform. By touch these keys are not taken up by the voxel kit: the lens is their face. (drive-touch.ts builds
   // its keys with their lens; a key that loses it, as when its picture is put in, gets it back on the next pass.)
-  const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, html.driving [data-panel="living"] .vx-button'
+  const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, [data-panel="emote-trigger"] .vx-button, html.driving [data-panel="living"] .vx-button'
   // (The kit's wrapLabel, where it does take a key up, moves its lens and gear into .vx-label: they are looked for among
   // all descendants, or each pass puts another beside the one inside.)
   const lensUp = () => {
@@ -726,6 +730,7 @@ export function playHud(o: {
     // (By touch the sky's panel open hides the tool's key: no wheel until it is folded.)
     if (on && coarse.matches && root.classList.contains('open')) return
     if (on && quickOpen) setQuickMenu(false)
+    if (on) emotes.choose(false)
     if (!on) {
       if (pick && at >= 0 && L.groups[at].length && L.pickIn[at] !== NONE) take(L.pickIn[at])
       // (The focus was on a tool of the wheel, which is now hidden: it goes back to the key that opened it.)
@@ -1323,6 +1328,15 @@ export function playHud(o: {
     // On foot the mouse's wheel goes through the tools (flying, it is still the speed).
     wheel(dy) { if (mode === 'wheel' || !o.me.on) return false; next(dy > 0 ? 1 : -1); flash(); return true },
   })
+  // The emotes are a wheel of their own (emote-wheel.ts). What is in hand is put away for one, and taking anything up ends it.
+  const emotes = emoteWheel({
+    root,
+    input: o.input,
+    emotes: () => o.emotes?.() ?? [],
+    ready: () => o.engaged() && o.me.on && !o.me.aloft && !o.me.isDown && !o.me.carEntryPose && !o.me.carry && !o.vehicle?.() && !(coarse.matches && root.classList.contains('open')),
+    start(name) { if (current() >= 0) take(-1); o.me.emote(name) },
+    opening() { if (open) choose(false); if (quickOpen) setQuickMenu(false) },
+  })
   // (Opened from the keyboard, a click with no pointer, the focus goes to the tool held, so a reader says where it is.)
   held.addEventListener('click', () => { byHold = false; choose(!open) })
   // Enter on the focused key opens the wheel there, the focus on the tool held: the key has it before the page's own (Enter
@@ -1451,6 +1465,8 @@ export function playHud(o: {
     // (The wheel's keys are gone from under it, a menu or a death pushed over it: it goes too, and the world's pace with it.)
     if (open && !o.input.live('choosing')) choose(false)
     const eng = o.engaged()
+    emotes.frame(coarse.matches)
+    if (o.me.emoting && current() >= 0) o.me.emote(null)
     if (o.ui.kit && !looked) {
       looked = true
       refreshAll(o.ui.kit)
@@ -1795,7 +1811,9 @@ export function playHud(o: {
     get hudMode() { return currentHudMode },
     body,
     parts,
-    get choosing() { return open },
+    get choosing() { return open || emotes.open },
+    get emotesOpen() { return emotes.open },
+    emotes: (on) => emotes.choose(on),
     choose: (on) => { byHold = false; choose(on) },
     get quickMenuOpen() { return quickOpen },
     quickMenu: (nextOpen) => setQuickMenu(nextOpen === undefined ? !quickOpen : nextOpen),

@@ -361,7 +361,9 @@ function open(of) {
       if (!b || !by || !Array.isArray(b.at) || b.at.length !== 3 || !b.at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30) || !Number.isFinite(b.yaw ?? 0)) return send(res, 400, 'where you are is {by, at: [x, y, z], yaw}')
       // Their own up, if it is not the world's: a turn, made a unit one here.
       const q = Array.isArray(b.frame) && b.frame.length === 4 && b.frame.every(Number.isFinite) ? b.frame : null, long = q ? Math.hypot(...q) : 0
-      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
+      // The emote their figure is doing, if any: which one, and the number it was started under. The world says whether it is one.
+      const emote = Number.isSafeInteger(b.emote?.n) && typeof b.emote.name === 'string' ? { n: b.emote.n, name: text(b.emote.name, 40) } : null
+      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(emote ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
       send(res, 202, '{}', MIME_TYPES['.json'])
     },
     /** Someone does something a rule offers (rules/hands.mjs): the rule hears it, with what the aim met. */

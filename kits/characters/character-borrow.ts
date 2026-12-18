@@ -15,7 +15,7 @@
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from '../../engine/page/character-format.ts'
 import { buildClipNameLookup, CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
 import { forwardKinematics, limbRigFor, solveLeg } from './character-ik.ts'
-import { needsBriskWalk, sampleClipPose } from './character-anim.ts'
+import { exactClipIndex, needsBriskWalk, sampleClipPose } from './character-anim.ts'
 import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
 /** Only bake these for playable avatars and NPCs that actually use them. */
@@ -292,5 +292,47 @@ export function borrowClips(
     }
   }
   if (!lent) return target
-  return { ...target, clips, clipAliases: aliases, clipNameLookup: buildClipNameLookup(clips) }
+  // Clips are only ever added, so a name lent by `lendClip` still points where it did.
+  return { ...target, clips, clipAliases: aliases, clipNameLookup: new Map([...buildClipNameLookup(clips), ...(target.clipNameLookup ?? [])]) }
+}
+
+/**
+ * Returns `target` with the one clip called `name` baked from the first donor that has it, found by that name from then
+ * on (#1968). Only a donor's exact clip name counts. The same object when no donor has it or the rig cannot wear it.
+ */
+export function lendClip(target: CharacterAsset, donors: readonly CharacterAsset[], name: string): CharacterAsset {
+  const asked = name.trim().toLowerCase()
+  for (const donor of donors) {
+    if (donor === target) continue
+    const idx = donor.clips.findIndex((c) => c.name.trim().toLowerCase() === asked)
+    if (idx < 0 || (idx === donor.clipAliases.phoneRead && !canBorrow(target, 'phoneRead'))) continue
+    const tag = `${donor.clips[idx].name} (from ${donor.name})`
+    // A fixed slot may have been lent this very clip already.
+    let at = target.clips.findIndex((c) => c.name === tag), clips = target.clips
+    if (at < 0) {
+      const clip = retargetClip(target, donor, idx)
+      if (!clip) continue
+      at = clips.length
+      clips = [...clips, clip]
+    }
+    return { ...target, clips, clipNameLookup: new Map([...buildClipNameLookup(clips), ...(target.clipNameLookup ?? []), [asked, at]]) }
+  }
+  return target
+}
+
+/** The clips a rig has been asked for by name: `seen` ones are not looked for again until the donors change, `wanted` ones wait for a bake. */
+export interface ClipAsks { readonly seen: Set<string>; readonly wanted: string[] }
+export const clipAsks = (): ClipAsks => ({ seen: new Set(), wanted: [] })
+
+/** Someone on this rig is to play `name`. Asked every frame: after the first time it is one look in a set, found or not. */
+export function askClip(asks: ClipAsks, asset: CharacterAsset, name: string): void {
+  if (asks.seen.has(name)) return
+  asks.seen.add(name)
+  if (exactClipIndex(asset, name) < 0) asks.wanted.push(name)
+}
+
+/** The donors have changed: what none of them had may be found now. */
+export function forgetAsks(asks: ClipAsks): void {
+  asks.seen.clear()
+  asks.wanted.length = 0
 }

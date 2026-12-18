@@ -11,7 +11,7 @@ import { SF_PLAYER_SKIN } from './sf-resident-roster.ts'
 import type { Link, Someone } from './link.ts'
 import type { Doing, People, Person } from './people.ts'
 import { runningAt, strideAt } from './people.ts'
-import { NAMED, type Move } from './moves.ts'
+import { moveOf, type Move } from './moves.ts'
 import { save } from './save.ts'
 
 interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; shown: [number, number, number]; yaw: number; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
@@ -22,7 +22,7 @@ export const seedOf = (name: string) => { let h = 2166136261; for (const ch of n
 /** No move at all: what a body comes to rest in. */
 const REST: Move = { keys: [{ t: 0 }], hold: true }
 
-export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number] }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null } {
+export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string } }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null } {
   const asked = new URLSearchParams(location.search).get('name')
   let kept = ''
   try { kept = save.prefs.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }
@@ -44,12 +44,13 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
     if (!m) { if (o.doing && o.doing.move !== REST) { o.before = o.doing; o.doing = { n: -1, move: REST, since: far.clock() } } return }
     if (o.doing?.n === m.n) { o.doing.aim = m.aim; return }
     // Keys come with the first telling of a move that has no name and once a second after: until they do, it waits.
-    const move = m.name ? NAMED[m.name] : m.keys
+    // (A clip's name is known once the donor pack has loaded: until then it waits too.)
+    const move = m.name ? moveOf(m.name) : m.keys
     if (!move) return
     o.before = o.doing
     o.doing = { n: m.n, move, since: m.since / 1000, aim: m.aim }
   }
-  setInterval(() => { const e = eye(); far.here(e.at, e.yaw, name, e.frame) }, 100)
+  setInterval(() => { const e = eye(); far.here(e.at, e.yaw, name, e.frame, e.emote) }, 100)
 
   // What was said lately is listed in a corner, and the ask bar is the line to say something on (hud.ts).
   hud.line.placeholder = `Say something as ${name}`

@@ -23,7 +23,7 @@ import { playClock } from './play-clock.ts'
 import type { Answer, Ask } from './mover.ts'
 import { runningAt, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
 import type { CarEntryPose } from './car-entry.ts'
-import { NAMED, type Move } from './moves.ts'
+import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 
@@ -157,6 +157,13 @@ export interface Me {
   limbs: Limbs
   /** Whether the body has no foot on anything: in the air, falling or under a canopy. */
   readonly aloft: boolean
+  /**
+   * The emote the player chose (#1968, emotes.ts), or null. `emote(name)` starts one, where the body stands free to do
+   * it, and says whether it did; `emote(null)` ends it. It ends by itself when played through, and at once when the
+   * player walks, jumps, crouches, takes something up, gets into a car, falls, or a rule moves the body.
+   */
+  readonly emoting: { readonly n: number; readonly name: string } | null
+  emote(name: string | null): boolean
   /** Whether a canopy is open over it (CANOPY). Set true to open one, as Space does: only in the air, with room under the feet. */
   canopy: boolean
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
@@ -294,17 +301,33 @@ export function person(o: {
   let weapon: Me['weapon'] = null, visible = false
   let carEntryPose: CarEntryPose | null = null
   let weaponWas: Doing | undefined, weaponPutAwayAt = -1
+  let emoting: { readonly n: number; readonly name: string; readonly ends: number } | null = null
+  /** On its feet with nothing else to do with its body. */
+  const free = () => on && !!at && !flying() && !canopy && !(off && playClock.now() / 1000 - airborne > 0.25) && playClock.now() >= downUntil && lying < 0.2 && !carEntryPose && !carry && !phoneReading && !limbs.move
   const moved = () => {
-    const m = limbs.move, now = playClock.now() / 1000
+    const m: Limbs['move'] = limbs.move ?? emoting ?? undefined, now = playClock.now() / 1000
     if (!m) { if (doing && doing.move !== REST) { before = doing; doing = { n: -1, move: REST, since: now } } return }
     if (doing?.n === m.n) { doing.aim = m.aim; return }
-    const move = m.name ? NAMED[m.name] : m.keys
+    const move = m.name ? moveOf(m.name) : m.keys
     if (!move) return
     before = doing
     doing = { n: m.n, move, since: now, aim: m.aim }
   }
+  const emote = (name: string | null): boolean => {
+    const move = name === null ? null : moveOf(name)
+    if (!move || !free()) {
+      if (emoting && name === null) { emoting = null; moved() }
+      return false
+    }
+    // (Numbered by the clock, so that a page loaded again does not say a number it has said before.)
+    emoting = { n: Math.max(Date.now(), (emoting?.n ?? 0) + 1), name: name!, ends: move.loop || move.hold ? Infinity : playClock.now() / 1000 + (clipLengthOf(name!) ?? lengthOf(move)) }
+    moved()
+    return true
+  }
   const part = (d: Under, now: number): Doing => ({ move: d.move, t: now - d.since, aim: d.aim })
   o.folk.from.push((_view, seconds) => {
+    // (A clip's name is known once the donor pack has loaded: a move told before that begins when it has.)
+    if (limbs.move?.name && doing?.n !== limbs.move.n) moved()
     // Read while hidden too: a knockdown has to end first-person ADS, which is what hid it.
     shown.down = lying
     if (on && carEntryPose) {
@@ -378,7 +401,7 @@ export function person(o: {
     const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
-    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move ? limbs.move.name : emoting?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
     shown.footMotion = off || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
     shown.sheltered = shelteredAt(shown.at)
     return [shown]
@@ -542,6 +565,7 @@ export function person(o: {
   }
   const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }) => {
     if (to === on) return
+    emote(null)
     on = to
     cameBy.fill(0)
     behindHead.cut()
@@ -598,12 +622,14 @@ export function person(o: {
     get canopy() { return canopy },
     set canopy(to) { if (to) open(); else canopy = false },
     get carry() { return carry },
-    set carry(c) { carry = c },
+    set carry(c) { carry = c; if (c) emote(null) },
     get weapon() { return weapon },
     set weapon(w) { weapon = w },
     get visible() { return visible },
     get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
+    get emoting() { return emoting },
+    emote,
     set limbs(l) { limbs = l; moved() },
     get figure() { return shown },
     get back() { return backNow },
@@ -640,6 +666,7 @@ export function person(o: {
     get carEntryPose() { return carEntryPose },
     set carEntryPose(p) {
       carEntryPose = p
+      if (p) emote(null)
       // Leaving the Seat camera resets the view to the car's forward
       // direction. Carry the visible exterior heading into the walker.
       if (on && p && !p.frame) heading = p.yaw - Math.PI / 2
@@ -750,6 +777,7 @@ export function person(o: {
       lying += ((isDown ? 1 : 0) - lying) * Math.min(1, dt * (isDown ? 7 : 2.2))
       if (isDown) { go = 0; side = 0; jump = false }
       const long = Math.hypot(go, side)
+      if (emoting && (long > 0.01 || jump || crouching || vaultAt >= 0 && playClock.now() / 1000 - vaultAt < VAULT_DURATION || playClock.now() / 1000 >= emoting.ends || !free())) emote(null)
       footMotion.requested = Math.min(1, long) * can.pace
       // A shared world's local body can be exempt from slow motion.
       const scale = o.own ? clock : getActiveSimClock().unpausedRate

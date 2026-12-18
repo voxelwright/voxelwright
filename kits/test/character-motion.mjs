@@ -13,9 +13,11 @@ import assert from 'node:assert/strict'
 import { bindJoints, skinOf, skinnedMiddle, kneeBend, rotationDegrees } from './motion/skin.mjs'
 import { CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
 import { createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../characters/character-anim.ts'
-import { borrowClips } from '../characters/character-borrow.ts'
+import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, clipAsks, forgetAsks, lendClip } from '../characters/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../characters/character-ik.ts'
+import { emotesOf, learnEmotes } from '../../engine/page/emotes.ts'
 import { footGroundAt } from '../../engine/page/foot-ground.ts'
+import { moveOf } from '../../engine/page/moves.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 
 import { roster as raw, donors } from './motion/cast.mjs'
@@ -1413,6 +1415,76 @@ check(() => {
   assert.ok(Math.max(...heights.slice(1, 9)) > heights[0] + 0.5, 'one-hand shot has no visible response within 120 ms')
   assert.ok(Math.abs(heights.at(-1) - heights[0]) < 0.3, 'one-hand shot has not settled after half a second')
   ok('#1405 one-hand shot responds on the beat and settles back to its starting stance')
+})
+
+// #1968: a move name that only the donor pack holds. These rigs have no wave of their own, and the street's fixed list
+// does not lend one, so before this they stood idle.
+check(() => {
+  const street = BORROWED_CLIPS.filter((k) => !ACTION_CLIPS.includes(k))
+  const bytes = (a) => { const had = new Set(); let n = 0; for (const c of a.clips) for (const ch of c.channels) for (const v of [ch.times, ch.values]) if (!had.has(v)) { had.add(v); n += v.byteLength } return n }
+  // A pack that holds clips nobody else has, under names no fixed slot reads: what the next takes packed will look like.
+  const named = ['Shrug', 'Bow', 'Salute', 'Wave'].map((name) => ({ ...donors[0].clips[donors[0].clipAliases.wave], name }))
+  const donor = { ...donors[0], clips: [...donors[0].clips.filter((c) => c.name !== 'Wave'), ...named] }
+  donor.clipNameLookup = new Map(donor.clips.map((c, i) => [c.name.toLowerCase(), i]))
+  learnEmotes(donor.clips)
+  const from = [donor, ...donors.slice(1)]
+  const rigs = raw.filter((a) => a.clipAliases.wave === undefined && a.name !== donor.name).map((a) => borrowClips(a, donors, street))
+  assert.ok(rigs.length >= 5, `expected several rigs without a wave, found ${rigs.length}`)
+  const playing = (asset, moveName, t, move = moveOf(moveName) ?? undefined) => {
+    const inst = createAnimInstance(asset)
+    for (let f = 0; f <= 20; f++) stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 9, moveName, move: move && { move, t: t + f * DT } }, [0, 0, 0], f * DT)
+    return asset.clips[inst.activeClip].name
+  }
+  for (const rig of rigs) {
+    const idle = rig.clips[rig.clipAliases.idle].name
+    const asks = clipAsks()
+    let asset = rig, bakes = 0, looks = 0
+    const frame = (name) => {
+      askClip(asks, asset, name)
+      const next = asks.wanted.shift()
+      if (next === undefined) return
+      looks++
+      const lent = lendClip(asset, from, next)
+      if (lent.clips !== asset.clips) bakes++
+      asset = lent
+    }
+    for (let f = 0; f < 30; f++) frame('wave')
+    assert.equal(playing(asset, 'wave', 0), 'Wave (from style-c)', `${rig.name}: told to wave`)
+    assert.equal(bakes, 1, `${rig.name}: one clip asked for, one baked`)
+    assert.equal(asset.clips.length, rig.clips.length + 1, `${rig.name}: nothing else came with it`)
+    // Nowhere: one look, no bake, no error, and it stands as it stood.
+    looks = 0
+    for (let f = 0; f < 30; f++) frame('cartwheel')
+    assert.equal(looks, 1, `${rig.name}: a name on no donor is looked for once, not every frame`)
+    assert.equal(bakes, 1)
+    assert.equal(playing(asset, 'cartwheel', 0), idle, `${rig.name}: a name on no donor leaves it idle`)
+    forgetAsks(asks)
+    frame('cartwheel')
+    assert.equal(looks, 2, `${rig.name}: looked for again once the donors change`)
+    // Played once, it is over.
+    frame('shrug')
+    assert.equal(playing(asset, 'shrug', 0), 'Shrug (from style-c)')
+    assert.equal(playing(asset, 'shrug', 5), idle, `${rig.name}: a clip played once does not hold its last frame`)
+    // A fixed slot lent afterwards keeps the names lent before it.
+    const armed = borrowClips(asset, from)
+    assert.ok(armed.clips.length > asset.clips.length)
+    assert.equal(playing(armed, 'wave', 0), 'Wave (from style-c)', `${rig.name}: still waves after more slots are lent`)
+  }
+  const before = rigs.reduce((n, a) => n + bytes(a), 0)
+  const one = bytes(named.reduce((a, c) => lendClip(a, from, c.name), rigs[0])) - bytes(rigs[0])
+  assert.ok(one < 60_000, `four short clips on one rig cost ${one} bytes`)
+  assert.equal(rigs.reduce((n, a) => n + bytes(a), 0), before, 'rigs that never asked hold what they held')
+  ok(`#1968 ${rigs.length} rigs without a wave play the donor's by name; a name nobody has leaves them idle; four names on one rig add ${(one / 1024).toFixed(0)} KB there and nothing elsewhere`)
+})
+
+// #1968: what the wheel offers is what the pack holds.
+check(() => {
+  assert.deepEqual(learnEmotes(donors[0].clips), [{ name: 'wave', label: 'Wave' }], 'the shipped donor pack has one emote')
+  const more = [...donors[0].clips, { name: 'Shrug', duration: 2 }, { name: 'hip_hop Dance', duration: 4 }, { name: 'Walk Backwards', duration: 1 }, { name: '<b>x</b>', duration: 1 }]
+  assert.deepEqual(learnEmotes(more).map((e) => e.label), ['Wave', 'Shrug', 'Hip hop Dance'], 'a clip packed later is on the wheel; a walk and a name that is no name are not')
+  assert.deepEqual(emotesOf(donors[0].clips).map((e) => e.name), ['wave'])
+  assert.equal(moveOf('constructor'), null)
+  ok('#1968 the emotes are the ones the donor pack holds')
 })
 
 if (failed.length) {

@@ -35,9 +35,10 @@ import { isTownEye, type Person } from '../../engine/page/people.ts'
 import type { DynamicShadows } from '../../engine/page/dynamic-shadows.ts'
 import { type VoxelGIPass } from '../../engine/page/gi.ts'
 import { NAMED } from '../../engine/page/moves.ts'
+import { learnEmotes, type Emote } from '../../engine/page/emotes.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
-import { ACTION_CLIPS, BORROWED_CLIPS, borrowClips, canBorrow, handsInSkin } from './character-borrow.ts'
+import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, forgetAsks, handsInSkin, lendClip, type ClipAsks } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
@@ -457,6 +458,8 @@ interface GpuCharacterModel {
   borrowFor: number
   needsActions: boolean
   borrowKeys: CanonicalClipKey[]
+  /** Clips people on this rig were told to play by name and it lacks (#1968). */
+  readonly asks: ClipAsks
   supplement?: AbortController
   supplementWarning?: string
   readonly staticBuf: GPUBuffer
@@ -1687,9 +1690,11 @@ export function createCharacterRenderer(
       borrowFor: 0,
       needsActions: false,
       borrowKeys: [],
+      asks: clipAsks(),
     }
     models.set(id, loaded)
     if (donorSlugs().includes(id)) invalidateBorrowPlans()
+    if (id === SF_PLAYER_SKIN) emotes = learnEmotes(asset.clips)
     evictedUntil.delete(id)
     evictIdleModels(id)
     lastError = null
@@ -1785,7 +1790,7 @@ export function createCharacterRenderer(
   function invalidateBorrowPlans(): void {
     // A replacement or a late loan changes the available takes even
     // though the number of loaded donors stays the same.
-    for (const model of models.values()) model.borrowFor = 0
+    for (const model of models.values()) { model.borrowFor = 0; forgetAsks(model.asks) }
   }
 
   async function completeDonor(model: GpuCharacterModel): Promise<void> {
@@ -1883,6 +1888,7 @@ export function createCharacterRenderer(
     return out
   }
   const failedDonors = new Set<string>()
+  let emotes: readonly Emote[] = []
 
   /** Bakes at most one lent clip a frame (1 to 3 ms; a whole pack at once is 7 to 17 ms, a visible hitch). */
   function stepBorrow(): void {
@@ -1899,6 +1905,24 @@ export function createCharacterRenderer(
       else if (!loading.has(slug) && !failedDonors.has(slug)) void load(slug).catch(() => { failedDonors.add(slug) })
     }
     if (!donors.length) return
+    // A clip someone is to play now goes before the slots that may be wanted later, the player's first (#1968). The
+    // player's own pack is the first choice for it: while it may still come, another donor's clip is not taken instead.
+    if (models.has(SF_PLAYER_SKIN) || failedDonors.has(SF_PLAYER_SKIN)) {
+      const player = playerAvatarId ? models.get(playerAvatarId) : undefined
+      let asked = player?.asks.wanted.length ? player : undefined
+      if (!asked) for (const m of models.values()) if (m.asks.wanted.length) { asked = m; break }
+      const name = asked?.asks.wanted.shift()
+      if (asked && name !== undefined) {
+        const had = asked.asset
+        try {
+          asked.asset = lendClip(had, donors, name)
+        } catch (e) {
+          lastError = `lending "${name}" to ${asked.id}: ${e instanceof Error ? e.message : String(e)}`
+        }
+        // Found on no donor it costs a look at a few names: the frame's bake is still to be had.
+        if (asked.asset.clips !== had.clips) return
+      }
+    }
     let next: GpuCharacterModel | undefined
     for (const m of models.values()) {
       // As the player the default skin has every clip of its own but `sit`: without it the driver of a kart stood on
@@ -2070,6 +2094,7 @@ export function createCharacterRenderer(
       if (!model) return decline('loading')
       model.lastUsedFrame = frameNo
       if (p.weaponAnim && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
+      if (p.moveName) askClip(model.asks, model.asset, p.moveName)
       if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
       if (!p.own) {
         const clips = model.asset.clipAliases
@@ -2438,6 +2463,7 @@ export function createCharacterRenderer(
       device.queue.writeBuffer(g.frameUniform, FRAME_GI_ON * 4, frameUniformData, FRAME_GI_ON, 1)
     },
     setPbrLod(lod) { pbrLodOverride = lod },
+    get emotes() { return emotes },
     stats() {
       return {
         loadedModels: [...models.values()].map(modelInfo),

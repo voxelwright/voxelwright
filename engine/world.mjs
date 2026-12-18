@@ -14,7 +14,7 @@
 //                                 missed (cells out and back, bodies born and gone, dust),
 //                                 `state` is where things are now (bodies, fire, water)
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,6 +42,7 @@ import { things as livingThings } from './rules/things.mjs'
 import { sight } from './rules/sight.mjs'
 import { rowsOf as keptRows } from './rules/kept.mjs'
 import { about, REACH_MOST } from './about.mjs'
+import { learnEmotes } from './page/emotes.ts'
 import { lengthOf, moveOf } from './page/moves.ts'
 import { residents, whereabouts } from './page/residents.ts'
 import { createWalkGraph, squareBounds } from './sf-walks.mjs'
@@ -850,7 +851,8 @@ const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-we
 const bearing = (dx, dz) => COMPASS[((Math.round(Math.atan2(dx, -dz) / (Math.PI / 4)) % 8) + 8) % 8]
 /** What a body is doing with its limbs (page/moves.ts), as pages are told it: its name, or its keys when it has none (those once a second and when it changes, not with every step), when it began and what it is aimed at. */
 const doing = (p, now) => {
-  if (!p.move) return {}
+  // A rule's move first; else the emote someone at a page chose for themselves (#1968), told in the same form.
+  if (!p.move) return p.emote?.on ? { move: { n: p.emote.since, since: p.emote.since, name: p.emote.name } } : {}
   const whole = !p.move.name && (p.move.told !== p.move.n || now - p.move.toldAt > 1000)
   if (whole) { p.move.told = p.move.n; p.move.toldAt = now }
   return { move: { n: p.move.n, since: p.move.since, ...(p.move.name ? { name: p.move.name } : whole ? { keys: p.move.data } : {}), ...(p.move.aim ? { aim: p.move.aim } : {}) } }
@@ -860,6 +862,22 @@ let worldClockMs = 0
 function simNow() {
   return worldClockMs
 }
+/** The emotes a page may ask for (page/emotes.ts): the ones among the donor pack's clips, which a rule may name too. Read from the pack's header alone. */
+const emotes = new Set((() => {
+  try {
+    const file = openSync(fileURLToPath(new URL('./sf/characters/style-c.chr', import.meta.url)), 'r')
+    try {
+      const head = Buffer.alloc(8)
+      readSync(file, head, 0, 8, 0)
+      const header = Buffer.alloc(Math.min(head.readUInt32LE(4), 4 << 20))
+      readSync(file, header, 0, header.length, 8)
+      return learnEmotes(JSON.parse(header.toString('utf8')).clips).map((e) => e.name)
+    } finally { closeSync(file) }
+  } catch (err) {
+    console.warn(`the donor pack could not be read, so no clip can be asked for by name: ${err instanceof Error ? err.message : err}`)
+    return []
+  }
+})())
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
 const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
@@ -1463,7 +1481,7 @@ function limbs(rule, p, w, now, wrong) {
   // What it does with its limbs: a move that has a name, or keys of the rule's own; null ends it. And what it is aimed at.
   if (w.move !== undefined) {
     if (w.move === null) p.move = undefined
-    else { const move = moveOf(w.move); if (move) p.move = { n: (p.move?.n ?? 0) + 1, since: now, simSince: sim, ...(typeof w.move === 'string' ? { name: w.move } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
+    else { const move = moveOf(w.move); if (move) p.move = { n: (p.move?.n ?? 0) + 1, since: now, simSince: sim, ...(typeof w.move === 'string' ? { name: w.move } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, a clip of the donor pack is one too, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
   }
   // What the move is aimed at: a place, or someone (an id from world.people), who is then followed by it. The body turns to it while the move lasts.
   if (w.aim !== undefined && p.move) {
@@ -2092,6 +2110,11 @@ function handle(said) {
     // One who rides is where their thing is (rules/things.mjs), not where their page's eye is.
     if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
     else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw, frame: here.frame, last: Date.now() })
+    // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and
+    // leaves nothing on. Only what the wheel offers: a page may not put its body through any other move.
+    const e = here.emote
+    if (!e || !emotes.has(e.name)) { if (p.emote) p.emote.on = false }
+    else if (p.emote?.n !== e.n || p.emote.name !== e.name) p.emote = { n: e.n, name: e.name, since: Date.now(), on: true }
     folk.set(here.by, p)
     // Someone new: their ground is their own from now, if there is a place for them among the players.
     if (GROUND && !old) owners()

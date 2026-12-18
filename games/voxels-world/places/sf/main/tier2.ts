@@ -975,6 +975,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onRealmControlsReady: (ui) => { worldUi.realmControls = ui },
     onPlayHudReady: (hud) => { worldUi.playedHud = hud },
     getPhone: () => playFeat?.phone ?? null,
+    getEmotes: () => folk.characters?.emotes ?? [],
     ensurePlayFeatures: () => playFeat?.ensurePlayFeatures() ?? Promise.resolve(),
     isBootGateReady: honestBoot ? () => bootGate?.ready ?? false : undefined,
     awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,

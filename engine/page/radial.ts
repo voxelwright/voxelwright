@@ -49,6 +49,8 @@ export const TOOL_ICONS: Record<string, string> = {
   Wand: '<path d="M8 28L40 10" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M47 1l2.2 5.8L55 9l-5.8 2.2L47 17l-2.2-5.8L39 9l5.8-2.2z"/><path d="M58 17l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z"/><path d="M34 2l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
   // Bare hands (slot 5, Fists): a clenched fist, knuckles forward.
   Unarmed: '<path d="M14 9h30a5 5 0 0 1 5 5v2h5a4 4 0 0 1 4 4v3a6 6 0 0 1-6 6H22a8 8 0 0 1-8-8z"/><path d="M22 9v6M30 9v6M38 9v6" stroke="#0c0e14" stroke-width="1.6" stroke-opacity=".55" fill="none"/><rect x="6" y="14" width="9" height="12" rx="2" fill-opacity=".6"/>',
+  // An emote (#1968): an open hand with the sweep of its wave either side.
+  Wave: '<path d="M24 19V9.5a2 2 0 0 1 4 0V6a2 2 0 0 1 4 0V4.8a2 2 0 0 1 4 0V7a2 2 0 0 1 4 0v12.5C40 26 37 30 32.5 30c-3.2 0-5.4-1.4-7-4.2l-5.2-8a2 2 0 0 1 3.3-2.2z"/><path d="M28 9v7M32 7v8M36 8v7" stroke="#0c0e14" stroke-width="1.2" stroke-opacity=".55" fill="none"/><path d="M47 6c2.6 2.4 4 5.4 4 9M53 3c3.6 3.4 5.4 7.4 5.4 12M15 6c-2.6 2.4-4 5.4-4 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>',
   Holstered: '<path d="M23 14v9a9 9 0 0 0 18 0V11.5a1.8 1.8 0 0 0-3.6 0V16h-1.4V8.5a1.8 1.8 0 0 0-3.6 0V16H31V7.5a1.8 1.8 0 0 0-3.6 0V16H26v-5.5a1.8 1.8 0 0 0-3 0z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>',
 }
 const ICONS = TOOL_ICONS
@@ -354,6 +356,10 @@ export interface RadialOptions {
   readonly tags?: readonly string[]
   /** The hub's arrows were pressed: go through the marked slot's tools (-1 back, 1 on). */
   readonly onCycle?: (by: number) => void
+  /** What the hub says with nothing marked or in hand (`Unarmed`). */
+  readonly idle?: string
+  /** What an entry is, for a reader of the hub's arrows (`tool`). */
+  readonly thing?: string
 }
 
 export interface Radial {
@@ -562,7 +568,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     return b
   }
   const ofText = document.createElement('span')
-  varEl.append(arrow(-1, '‹', 'Previous tool in this slot'), ofText, arrow(1, '›', 'Next tool in this slot'))
+  varEl.append(arrow(-1, '‹', `Previous ${opts.thing ?? 'tool'} in this slot`), ofText, arrow(1, '›', `Next ${opts.thing ?? 'tool'} in this slot`))
   varEl.hidden = true
   slotNo.hidden = true
   foot.append(cat, varEl, slotNo)
@@ -603,14 +609,15 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     return b
   })
 
+  const idle = opts.idle ?? 'Unarmed'
   let marked = -1, inHand = -1, hubPic = ''
   const tell = () => {
     const i = marked >= 0 ? marked : inHand
     const empty = i >= 0 && blank.has(i)
     const of = i < 0 || empty ? undefined : ofs[i]
-    const tool = i < 0 ? 'Unarmed' : empty ? '' : shown[i] ?? ''
+    const tool = i < 0 ? idle : empty ? '' : shown[i] ?? ''
     cat.textContent = i < 0 ? '' : tags[i]
-    word.textContent = i < 0 ? 'Unarmed' : empty ? 'Empty' : tool
+    word.textContent = i < 0 ? idle : empty ? 'Empty' : tool
     ammoEl.textContent = i < 0 || empty ? '' : ammos[i] ?? ''
     // (The silhouette is rewritten only when the tool changes: tell runs as the pointer sweeps the bays.)
     const pic = tool && ICONS[tool] ? tool : ''

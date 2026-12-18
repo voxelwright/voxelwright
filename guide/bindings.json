@@ -30,8 +30,10 @@
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|UNIFORM)|^pub type Kind"
   },
   ".agents/skills/character-animation/SKILL.md": {
+    "engine/page/emotes.ts": "lines:^const (TABLE|SAID)|^export function emotesOf",
+    "engine/page/moves.ts": "lines:^const CLIP_NAME",
     "release/v1-vision.md": "lines:Real skeletal clips only",
-    "kits/characters/character-borrow.ts": "lines:^const BAKE_FPS|^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips)",
+    "kits/characters/character-borrow.ts": "lines:^const BAKE_FPS|^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips|lendClip|askClip)",
     "kits/characters/characters.ts": "lines:^function (donorSlugs|stepBorrow)\\(|^const out: string\\[\\] = \\[SF_PLAYER_SKIN\\]|^if \\(.*\\) out\\.push\\(|failedDonors|m\\.id === SF_PLAYER_SKIN|m\\.borrow(For|Keys)|borrowClips\\(",
     "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
     "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
@@ -108,6 +110,7 @@
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns)\\("
   },
   ".agents/skills/game-hud/SKILL.md": {
+    "engine/page/play-hud/emote-wheel.ts": "lines:^ready\\(\\): boolean|^const hide =",
     "engine/page/realm-ui/controls.ts": "lines:^export function realmControls"
   },
   ".agents/skills/game-math/SKILL.md": {
@@ -1169,6 +1172,8 @@
     "engine/page/glow/tonemap.ts": "lines:^override (RCAS|RAIN):"
   },
   "guide/gameplay.md": {
+    "engine/page/emotes.ts": "lines:^const (TABLE|SAID)|^wave: |^export function emotesOf",
+    "engine/page/play-hud/emote-wheel.ts": "lines:^const BAYS|^ready\\(\\): boolean|actions[.]matches",
     "engine/page/world-map-ui.ts": "file",
     "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|const yaw = basis.doorFaceYaw|panelPoint.*door.outer|const brace = foot|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(|activeTarget\\.hasOccupant\\(\\)",
     "kits/characters/character-anim.ts": "lines:^function (reachForGrip|plantFeet)|const (drop|roll|clavicle|bend) =|rotateNodeModelAxis.*(clavicle|rig.neck|free)|translateNodeModel.*rig.hips|reachForGrip\\(inst,|^const wa = p[.]weaponAnim|sidearmCarry|clipAliases[.]idle$|carryWeight|holdSidearm|pickAlias[(]a, 'pistolAim1h'|gripChannels|gripStep|COMBAT_BLEND_SECONDS [*]|newGrip|channels = clip[.]channels[.]filter|sampleChannel[(]ch, 0, inst[.]upper|blendRotation[(]inst[.]upperR|^const swing = [(]hu|^const forward = Math[.]max|= [(]down [*] m",
@@ -1355,7 +1360,7 @@
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =|const hasCockpit =|const openCabin =|& DOOR_BITS\\) !== DOOR_BITS|opaqueGlass: coarse",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
-    "engine/page/moves.ts": "lines:^export const CHANNELS",
+    "engine/page/moves.ts": "lines:^export const CHANNELS|^const CLIP_NAME|^export function moveOf",
     "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function (rollingCarOf|evaluateRollingCarYield)|Math\\.abs\\(go\\) >|action: '(step|wait)'",
     "kits/open-world/street/ped-system.ts": "lines:evaluateRollingCarYield|carYield\\.action === 'step'|prefVx = carYield\\.dirX|ROLL_YIELD_MAX_SPEED",
     "engine/rules/bodies.mjs": "lines:^export const CAN",
@@ -1415,6 +1420,7 @@
     "services/master/src/stun.rs": "lines:^const "
   },
   "guide/multiplayer.md": {
+    "engine/world.mjs": "lines:emotes[.]has",
     "engine/door.mjs": "lines:^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
     "engine/page/wire.ts": "lines:^export const|setTimeout\\(end",
     "engine/page/door.ts": "lines:namedCurve|indexedDB\\.open|createDataChannel\\('|^const (OPEN_WAIT|SILENT)",

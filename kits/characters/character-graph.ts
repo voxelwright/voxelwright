@@ -273,6 +273,8 @@ function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
     const named = deps.findClipIndex(asset, p.moveName)
     if (named >= 0) {
       const looping = p.move?.move.loop === true || p.move?.move.hold === true
+      // Played once, it is over: the last frame is not held for as long as the name stays set (#1968).
+      if (!looping && p.move && p.move.t >= asset.clips[named].duration) return null
       return { clip: named, loop: looping, rate: 1 }
     }
   }
