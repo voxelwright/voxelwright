@@ -16,7 +16,7 @@
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
-import { createRenderPipelineAsync } from './pipeline-registry.ts'
+import { createRenderPipelineAsync, warmupBuffer, warmupGroup, warmupPass, warmupTexture, type HiddenWarmupFrameContext } from './pipeline-registry.ts'
 
 /** The picture smoke is drawn into when it is drawn smaller than the scene's (#1878): it needs an alpha, which the scene's format may not have. */
 export const SMALL_SMOKE_FORMAT: GPUTextureFormat = 'rgba16float'
@@ -726,6 +726,7 @@ export interface Billows {
   readonly stats: BillowsStats
   dispose(): void
   warm?(): Promise<void>
+  warmDraw(ctx: HiddenWarmupFrameContext, kind: 'billows' | 'flameTongues'): boolean
 }
 
 /** How much of the picture a ball `r` across its half covers, 0 to 1: the box round it as the eye sees it, cut to the view. `x`, `y`, `z` are from the eye. */
@@ -1187,6 +1188,27 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       return place(view, aspect)
     },
     warm,
+    warmDraw(ctx, kind) {
+      // A degenerate triangle from zeroed scratch. Leave the clock, live sites, placement and stats untouched.
+      const pipes = kind === 'billows'
+        ? [billowPipe, billowPipeVel, billowPipeVelReact, billowPipeSmall]
+        : [tonguePipe, tonguePipeVel, tonguePipeVelReact]
+      const scratch = warmupBuffer(ctx, 160, GPUBufferUsage.UNIFORM | GPUBufferUsage.VERTEX)
+      const group = warmupGroup(ctx, viewLayout, { buffer: scratch })
+      for (const [i, pipe] of pipes.entries()) {
+        if (!pipe) return false
+        const color = pipe === billowPipeSmall
+          ? warmupTexture(ctx, { size: [ctx.width, ctx.height], format: SMALL_SMOKE_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT }).createView()
+          : ctx.colorView
+        const pass = warmupPass(ctx, pipe, [color, ctx.velocityView, ctx.reactiveView].slice(0, i + 1))
+        pass.setBindGroup(0, group)
+        pass.setVertexBuffer(0, scratch)
+        pass.setVertexBuffer(1, scratch)
+        pass.draw(3)
+        pass.end()
+      }
+      return true
+    },
     draw(encoder, to, view, sun = [0.52, 0.62, 0.59], day = 1, velocityView = null, temporal, reactiveView = null, reactiveClear = false, small = null) {
       if (!billowPipe || !billowPipeSmall || !billowPipeVel || !billowPipeVelReact || !tonguePipe || !tonguePipeVel || !tonguePipeVelReact) { placed = false; void warm(); return false }
       const anchorX = Math.floor(view.eye[0] / 64) * 64

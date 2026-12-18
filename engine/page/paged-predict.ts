@@ -6,7 +6,7 @@
 
 import { BLAST_CRUMBLES, BLAST_GIVES, BLAST_I32_MAX_RADIUS, BLAST_MAX_GIVE } from './blast-rules.ts'
 import { PAGED_PREDICT_WGSL } from './paged-predict-wgsl.ts'
-import { createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
+import { warmupBuffer, warmupGroup, type HiddenWarmupFrameContext, createComputePipeline, createComputePipelineAsync } from './pipeline-registry.ts'
 import { type Level, READY } from './world-slots.ts'
 
 export { BLAST_I32_MAX_RADIUS }
@@ -586,6 +586,27 @@ function superMaskCoords(l: Level, slot: number, levelOffset: number): { supWord
  * snapshot recording, L0 -> L1 -> L2 dirty propagation, and atomic fail-closed topBuffer commit.
  */
 export class GpuBrickPredictor {
+  // BrickPages exposes the overlay, not its predictor. Use its identity only, never bind it for warmup.
+  private static readonly owners = new WeakMap<GPUBuffer, GpuBrickPredictor>()
+
+  static warmDraw(ctx: HiddenWarmupFrameContext, overlay?: GPUBuffer): boolean {
+    const owner = overlay && this.owners.get(overlay)
+    if (!owner?.ready || owner.device !== ctx.device) return false
+    const storage = (size: number) => ({ buffer: warmupBuffer(ctx, size, GPUBufferUsage.STORAGE) })
+    // Zero sectors, parents and commits. Even the pool, work, overlay and top are private to this pass.
+    const group = warmupGroup(ctx, owner.bindLayout,
+      { buffer: warmupBuffer(ctx, 64, GPUBufferUsage.UNIFORM) },
+      storage(4), storage(SECTOR_WORK_WORDS * 4), storage((OVERLAY_HEADER_WORDS + OVERLAY_ENTRY_WORDS) * 4), storage(4))
+    const pass = ctx.encoder.beginComputePass({ label: 'warmup-paged-predict' })
+    pass.setBindGroup(0, group, [0])
+    for (const pipe of [owner.blastPipe!, owner.cascadePipe!, owner.commitPipe!]) {
+      pass.setPipeline(pipe)
+      pass.dispatchWorkgroups(1)
+    }
+    pass.end()
+    return true
+  }
+
   private readonly device: GPUDevice
   private readonly bindLayout: GPUBindGroupLayout
   private blastPipe: GPUComputePipeline | null = null
@@ -663,6 +684,7 @@ export class GpuBrickPredictor {
       size: (OVERLAY_HEADER_WORDS + MAX_OVERLAY_BRICKS * OVERLAY_ENTRY_WORDS) * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     })
+    GpuBrickPredictor.owners.set(this.overlayBuf, this)
     this.overflowReadBuf = device.createBuffer({
       label: 'paged-predict-overflow-read',
       size: OVERLAY_HEADER_WORDS * 4,
@@ -972,6 +994,7 @@ export class GpuBrickPredictor {
 
   destroy() {
     if (this.destroyed) return
+    GpuBrickPredictor.owners.delete(this.overlayBuf)
     this.destroyed = true
     this.overflowReadPending = false
     this.onOverflow = undefined

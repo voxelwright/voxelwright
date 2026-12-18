@@ -52,10 +52,49 @@ import {
 import { createDynamicSbvSunCaster } from './dynamic-sbv-sun.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
 import { createHiZPyramid, type HiZSnapshot } from './hiz-cull.ts'
+import { LIGHTS_BYTES } from './lights.ts'
+import { GLOBALS_BYTES } from './march/config.ts'
+import { warmupBuffer, warmupGroup, warmupPass, warmupTexture, type WarmDraw } from './pipeline-registry.ts'
 import type { View } from './march/types.ts'
 import type { SunMaps, SunTile } from './sun.ts'
 
 export { SBV_SUN_MAX_TILES, SBV_TILE_SIZE, SBV_TILE_STRIDE, warmDynamicSbvPipelines }
+
+/** One empty tile, no renderer, previous camera, Hi-Z history or live brick pool. */
+export async function prepareDynamicSbvWarmDraw(device: GPUDevice, format: GPUTextureFormat): Promise<WarmDraw> {
+  const [{ cull1, cull2, bin }, color, velocity] = await Promise.all([
+    sbvComputePipelinesFor(device), sbvTracePipelineFor(device, format, false), sbvTracePipelineFor(device, format, true),
+  ])
+  const { cullBgl, binBgl, traceBgl0, traceBgl1 } = sbvLayoutsFor(device)
+  return ctx => {
+    const storage = (size: number) => ({ buffer: warmupBuffer(ctx, size, GPUBufferUsage.STORAGE) })
+    const frame = { buffer: warmupBuffer(ctx, FRAME_U_BYTES, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST) }
+    // Nonzero resolution for the tile vertex shader. countsPass stays zero.
+    device.queue.writeBuffer(frame.buffer, 16 * 4, new Uint32Array([SBV_TILE_SIZE, SBV_TILE_SIZE, 1, 1]))
+    const desc = storage(DYNAMIC_SBV_DESC_BYTES), meta = storage(META_BYTES), state = storage(CULL_STATE_BYTES)
+    const bins = storage(SBV_TILE_STRIDE * 4), tiles = storage(4)
+    const map = warmupTexture(ctx, { size: [1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+    const cull = warmupGroup(ctx, cullBgl, frame, desc, meta, state, storage(12), map.createView())
+    const binGroup = warmupGroup(ctx, binBgl, frame, state, bins, tiles, storage(16))
+    const compute = ctx.encoder.beginComputePass({ label: 'warmup-dynamic-sbv' })
+    for (const pipe of [cull1, bin, cull2]) {
+      compute.setPipeline(pipe)
+      compute.setBindGroup(0, pipe === bin ? binGroup : cull)
+      compute.dispatchWorkgroups(1)
+    }
+    compute.end()
+    const trace = warmupGroup(ctx, traceBgl0, frame, storage(4), desc, meta, bins, tiles, state)
+    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 4608, LIGHTS_BYTES), GPUBufferUsage.UNIFORM) }
+    const lighting = warmupGroup(ctx, traceBgl1, zero, zero, map.createView({ dimension: '2d-array' }), zero)
+    for (const pipe of [color, velocity]) {
+      const pass = warmupPass(ctx, pipe, pipe === color ? [ctx.colorView] : [ctx.colorView, ctx.velocityView])
+      pass.setBindGroup(0, trace)
+      pass.setBindGroup(1, lighting)
+      pass.draw(4)
+      pass.end()
+    }
+  }
+}
 
 const TELEPORT_CELLS_SQ = 200 * 200 // 20 m single-frame jump resets temporal history
 
