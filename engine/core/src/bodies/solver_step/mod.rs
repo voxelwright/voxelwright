@@ -632,6 +632,8 @@ impl Bodies {
             self.record(GONE, &words);
             return;
         }
+        #[cfg(test)]
+        let snap = stats::stages::stage("rest: snap");
         let (snap_rot, mut square) = squared(body.rot);
         let big = body.broken == 0 && body.count >= BREAKS;
         let big_stiff = big && !mostly_masonry(&body);
@@ -656,10 +658,10 @@ impl Bodies {
                 let (snap_lo, snap_hi) = body_cell_bounds(self.origin, &body, snap_pos, snap_rot);
                 let (orig_lo, orig_hi) = body_cell_bounds(self.origin, &body, orig_pos, orig_rot);
                 (body.pos, body.rot) = (snap_pos, snap_rot);
-                let snapped_buried = self.buried_cells(&body, snap_lo, snap_hi);
+                let snapped_buried = self.buried_cells(&body, snap_lo, snap_hi, usize::MAX);
                 if snapped_buried > 0 {
                     (body.pos, body.rot) = (orig_pos, orig_rot);
-                    let orig_buried = self.buried_cells(&body, orig_lo, orig_hi);
+                    let orig_buried = self.buried_cells(&body, orig_lo, orig_hi, snapped_buried);
                     if snapped_buried > orig_buried {
                         square = false;
                     } else {
@@ -683,6 +685,8 @@ impl Bodies {
                 (body.pos, body.rot) = (snap_pos, snap_rot);
             }
         }
+        #[cfg(test)]
+        drop(snap);
         // Transfer any dynamic fire on `body` BEFORE `detach_removed_body` clears its fire state.
         self.keep_burning_at_rest(&body);
         self.detach_removed_body(body.id);

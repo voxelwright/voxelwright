@@ -660,6 +660,41 @@ impl SupportJob {
         (x - self.sx0) + self.snx * ((z - self.sz0) + self.snz * (y - self.sy0))
     }
 
+    // A sparse building can span a five-million-cell box. Only the reached cells
+    // and their anchors ever carry weight. For large sparse boxes prefix the
+    // load buffer with a mask and a base offset per 32 cells. The rank within
+    // the mask gives each cell its own exact u32 load and tear flag.
+    fn prepare_loads(&mut self, scratch: &mut Vec<u32>) {
+        let volume = self.slayer * self.sny;
+        let header = volume.div_ceil(32) * 2;
+        let words = header + self.order.len() + self.anchors.len();
+        if self.phone || volume <= SCRATCH_U32_CAP || words >= volume {
+            self.load = take_zeroed(scratch, volume, 0);
+            return;
+        }
+        self.load = take_zeroed(scratch, words, 0);
+        for &raw in self.order.iter().chain(&self.anchors) {
+            let (x, y, z) = unpack_xyz(raw);
+            let i = self.to_sub(x, y, z);
+            self.load[2 * (i >> 5)] |= 1 << (i & 31);
+        }
+        let mut base = header as u32;
+        for pair in self.load[..header].chunks_exact_mut(2) {
+            pair[1] = base;
+            base += pair[0].count_ones();
+        }
+        debug_assert_eq!(base as usize, words);
+    }
+
+    #[inline]
+    fn load_index(&self, i: usize) -> usize {
+        if self.load.len() == self.slayer * self.sny { return i; }
+        let block = 2 * (i >> 5);
+        let bit = 1u32 << (i & 31);
+        debug_assert_ne!(self.load[block] & bit, 0);
+        (self.load[block + 1] + (self.load[block] & (bit - 1)).count_ones()) as usize
+    }
+
     #[inline]
     fn advance_word_cursor(word: &mut usize, y: &mut usize, z: &mut usize, wx: &mut usize, words_x: usize, nz: usize) {
         *word += 1;
@@ -1229,11 +1264,9 @@ impl SupportJob {
                             if y > ny0 { reach(x, y - 1, z, 2, HANGS) }
                         }
                         if self.cur_cost == 255 {
-                            let sub_n = self.slayer * self.sny;
-                            let pool = !self.phone;
                             SUPPORT_SCRATCH.with_borrow_mut(|s| {
-                                return_waiting_if(pool, &mut s.waiting, std::mem::take(&mut self.waiting));
-                                self.load = take_zeroed(&mut s.load, sub_n, 0);
+                                return_waiting_if(!self.phone, &mut s.waiting, std::mem::take(&mut self.waiting));
+                                self.prepare_loads(&mut s.load);
                             });
                             self.load_idx = self.order.len();
                             self.phase = SupportPhase::LoadAccum;
@@ -1320,19 +1353,19 @@ impl SupportJob {
                             let raw = self.order[self.load_idx];
                             let (x, y, z) = unpack_xyz(raw);
                             let si = self.to_sub(x, y, z);
-                            self.load[si] += 1;
+                            let index = self.load_index(si);
+                            self.load[index] += 1;
                             let how = self.join[si] & 127;
-                            let sh = holder_of(si, how, snx, slayer);
-                            self.load[sh] += self.load[si];
+                            let parent = self.load_index(holder_of(si, how, snx, slayer));
+                            self.load[parent] += self.load[index];
                         }
                         if self.load_idx == 0 {
-                            let sub_n = self.slayer * self.sny;
-                            self.sub_out = SUPPORT_SCRATCH.with_borrow_mut(|s| take_zeroed(&mut s.sub_out, sub_n, 0));
+                            self.sub_out = SUPPORT_SCRATCH.with_borrow_mut(|s| take_zeroed(&mut s.sub_out, self.load.len(), 0));
                             self.loaded_cols.clear();
                             for &raw in &self.anchors {
                                 let (x, y, z) = unpack_xyz(raw);
                                 let si = self.to_sub(x, y, z);
-                                if self.load[si] > 0 {
+                                if self.load[self.load_index(si)] > 0 {
                                     let bw = y * layer_words + z * words_x + (x >> 6);
                                     if (self.built_bits[bw] & (1u64 << (x & 63))) != 0 {
                                         self.loaded_cols.push((x as u32) | ((z as u32) << 16));
@@ -1403,7 +1436,7 @@ impl SupportJob {
                                 if x >= sx0 && x < sx1 && y >= sy0 && y < sy1 && z >= sz0 && z < sz1 {
                                     let si = self.to_sub(x, y, z);
                                     if self.join[si] == (GROUND | 128) {
-                                        running_load += self.load[si];
+                                        running_load += self.load[self.load_index(si)];
                                     }
                                 }
                                 let fi = x + nx * (z + nz * y);
@@ -1419,7 +1452,8 @@ impl SupportJob {
                                         if x >= sx0 && x < sx1 && cy >= sy0 && cy < sy1 && z >= sz0 && z < sz1 {
                                             let si = self.to_sub(x, cy, z);
                                             if self.join[si] == (GROUND | 128) {
-                                                self.sub_out[si] = 1;
+                                                let index = self.load_index(si);
+                                                self.sub_out[index] = 1;
                                             }
                                         }
                                     }
@@ -1449,15 +1483,16 @@ impl SupportJob {
                             let si = self.to_sub(x, y, z);
                             let fi = x + nx * (z + nz * y);
                             let how = self.join[si] & 127;
-                            let sh = holder_of(si, how, snx, slayer);
+                            let index = self.load_index(si);
+                            let parent = self.load_index(holder_of(si, how, snx, slayer));
                             let fh = holder_of(fi, how, nx, layer);
                             let over = if how == RESTS {
-                                self.load[si] > bears(material(self.region.cells[fh]))
+                                self.load[index] > bears(material(self.region.cells[fh]))
                             } else {
-                                self.load[si] > join_carries(material(self.region.cells[fi]), material(self.region.cells[fh]))
+                                self.load[index] > join_carries(material(self.region.cells[fi]), material(self.region.cells[fh]))
                             };
-                            if self.sub_out[sh] != 0 || over {
-                                self.sub_out[si] = 1;
+                            if self.sub_out[parent] != 0 || over {
+                                self.sub_out[index] = 1;
                                 self.loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
                                 self.any_loose = true;
                             }

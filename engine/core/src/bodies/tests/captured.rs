@@ -3,6 +3,7 @@
 //!
 //! The tiles are a build's, not the repository's, so this is run by hand:
 //!
+//!     # Add TIMES=1 JITTER=8 for the desktop body-cap spike at tick 399.
 //!     SF_TILES=<engine/dist-sf/sf/releases/…/tiles/0> cargo test --release captured_blasts -- --ignored --nocapture
 
 use crate::bodies::stats::{self, StepStats, stages};
@@ -34,12 +35,13 @@ const RUNS: [Run; 3] = [
 ];
 
 struct Tick {
+    index: usize,
     ms: f64,
     told: StepStats,
     stages: Vec<stages::Spent>,
 }
 
-fn replay(run: &Run, tiles: &std::path::Path) -> Vec<Tick> {
+fn replay(run: &Run, tiles: &std::path::Path, jittered: bool) -> Vec<Tick> {
     crate::world_forget();
     crate::bay_begin();
     let (tier, keeps, bodies, fires) = run.budget;
@@ -64,12 +66,13 @@ fn replay(run: &Run, tiles: &std::path::Path) -> Vec<Tick> {
             stages::take();
             let from = std::time::Instant::now();
             ffi::bodies_advance(1.0 / 30.0);
-            ticks.push(Tick { ms: from.elapsed().as_secs_f64() * 1e3, told: stats::told(), stages: stages::take() });
+            ticks.push(Tick { index: ticks.len(), ms: from.elapsed().as_secs_f64() * 1e3, told: stats::told(), stages: stages::take() });
         }
     };
     for [x, y, z, radius] in run.hits {
         ffi::world_set_focus(x, z);
-        assert!(ffi::bodies_blast(x, y, z, radius, -1, 1) > 0);
+        let words = ffi::bodies_blast(x, y, z, radius, -1, 1);
+        assert!(jittered || words > 0);
         if radius == 12 {
             // As the mover asks after a rocket in paged mode.
             let [x, y, z] = [x, y, z].map(|v| (v.div_euclid(4) - 5) * 4);
@@ -103,14 +106,26 @@ fn captured_blasts_say_which_stage_is_slow() {
         all.sort_by(|a, b| b.2.total_cmp(&a.2));
         all
     };
-    for run in &RUNS {
-        let ticks = replay(run, &tiles);
+    // Reproduce one offset from the Wasm barrage (test/step-stats.mjs --barrage).
+    let pass = std::env::var("JITTER").map_or(0, |s| s.parse::<i32>().expect("jitter pass"));
+    for mut run in RUNS {
+        if pass != 0 {
+            if run.name != "desktop-min-run1" { continue; }
+            let d = |k| ((pass * 7 + k * 5) % 9) - 4;
+            for (i, [x, y, z, _]) in run.hits.iter_mut().enumerate() {
+                let i = i as i32;
+                *x += d(i);
+                *y += d(i + 3).div_euclid(2);
+                *z += d(i + 6);
+            }
+        }
+        let ticks = replay(&run, &tiles, pass != 0);
         let mut slow: Vec<&Tick> = ticks.iter().collect();
         slow.sort_by(|a, b| b.ms.total_cmp(&a.ms));
         eprintln!("\n{}: {} steps, {:.0} ms in all, the slowest {:.1} ms", run.name, ticks.len(), ticks.iter().map(|t| t.ms).sum::<f64>(), slow[0].ms);
         for t in &slow[..5] {
-            eprintln!("  {:5.1} ms  {}", t.ms, told(t));
-            for s in t.stages.iter().take(7).filter(|s| s.2 >= 0.1) { eprintln!("      {:6.2}  {}  (in {})", s.2, s.0, s.1); }
+            eprintln!("  tick {}  {:5.1} ms  {}", t.index, t.ms, told(t));
+            for s in t.stages.iter().take(10).filter(|s| s.2 >= 0.1) { eprintln!("      {:6.2}  {}  (in {})", s.2, s.0, s.1); }
         }
         let worst = &slow[..slow.len() / 20];
         eprintln!("  the slowest {} steps together:", worst.len());

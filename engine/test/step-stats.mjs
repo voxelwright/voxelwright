@@ -106,3 +106,93 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
   assert.equal(flushed.timing.stages.work, undefined)
 }
 console.log('step-stats: the counts are read off the built core and a slow mover step tells them')
+
+// Optional city replay (#1924). Same budgets, tile window and advance calls as
+// bodies/tests/captured.rs. Run with --barrage after building the release core.
+if (process.argv.includes('--barrage')) {
+  const { createHash } = await import('node:crypto')
+  const root = join(engine, 'dist-sf/sf')
+  const { release } = JSON.parse(readFileSync(join(root, 'current.json')))
+  const runs = [
+    ['phone', [2, 10, 48, 1200], [[502383, 485, 678123, 12], [501526, 489, 678430, 12], [501392, 504, 678226, 32], [501178, 530, 678242, 32]]],
+    ['desktop1', [0, 48, 160, 6000], [[499217, 400, 678875, 12], [499253, 475, 678580, 12], [499443, 506, 678365, 32], [493171, 512, 679330, 32]]],
+    ['desktop2', [0, 48, 160, 6000], [[500702, 422, 678497, 12], [500924, 452, 678507, 12], [500345, 528, 678758, 32], [500647, 407, 678707, 32]]],
+  ]
+  async function replay(name, budget, hits, pass) {
+    const core = await make()
+    core.bay_begin()
+    core.world_budget(...budget)
+    const hash = createHash('sha256')
+    const record = (n) => {
+      const address = core.bodies_words()
+      hash.update(new Uint8Array(core.memory.buffer, address, n * 4))
+    }
+    const held = new Set()
+    for (const [x, , z] of hits) {
+      for (let tx = Math.floor((x - 1196) / 2500); tx <= Math.floor((x + 1196) / 2500); tx++) {
+        for (let tz = Math.floor((z - 1196) / 2500); tz <= Math.floor((z + 1196) / 2500); tz++) {
+          const file = `${tx}_${tz}.bay`
+          if (held.has(file)) continue
+          held.add(file)
+          const tile = readFileSync(join(root, 'releases', release, 'tiles/0', file))
+          const ptr = core.bay_room(tile.length)
+          new Uint8Array(core.memory.buffer, ptr, tile.length).set(tile)
+          assert.ok(core.bay_load())
+        }
+      }
+    }
+    core.world_set_focus(hits[0][0], hits[0][2])
+    core.bodies_set_env(1, 0, 0)
+    let worst = 0, tick = 0, over = 0, growth = 0, grownAt = 0, slowest = 0, capMs
+    const bytes = () => core.memory.buffer.byteLength
+    const advance = (n) => {
+      for (let i = 0; i < n; i++, tick++) {
+        const before = bytes()
+        const from = process.hrtime.bigint()
+        const words = core.bodies_advance(1 / 30)
+        const ms = Number(process.hrtime.bigint() - from) / 1e6
+        record(words)
+        if (ms > worst) { worst = ms; slowest = tick }
+        if (ms > 33) over++
+        if (bytes() - before > growth) { growth = bytes() - before; grownAt = tick }
+        if (name === 'desktop1' && pass === 8 && tick === 399) {
+          const counts = work(core)
+          assert.equal(counts.bodies, 160)
+          assert.equal(counts.born, 64)
+          assert.equal(counts.rubbleLeft, 30495)
+          capMs = ms
+        }
+      }
+    }
+    for (const [x, y, z, r] of hits) {
+      core.world_set_focus(x, z)
+      const words = core.bodies_blast(x, y, z, r, -1, 1)
+      record(words)
+      if (!pass) assert.ok(words > 0)
+      if (r === 12) {
+        const low = [x, y, z].map(v => (Math.floor(v / 4) - 5) * 4)
+        if (core.bodies_structural_brick_check(...low, 10, 10, 10) > 0) record(core.bodies_flush())
+      }
+      advance(90)
+    }
+    advance(600)
+    const result = { name, pass, worst, slowest, over, peak: bytes(), growth, grownAt, capMs, hash: hash.digest('hex') }
+    console.log(JSON.stringify(result))
+    return result
+  }
+  await replay('warm', runs[1][1], [[500775, 411, 678532, 32]], -1)
+  const desktop = []
+  for (const [name, budget, hits] of runs) {
+    for (let j = 0; j < 12; j++) {
+      const d = k => ((j * 7 + k * 5) % 9) - 4
+      const result = await replay(name, budget, hits.map(([x, y, z, r], i) =>
+        j ? [x + d(i), Math.floor(y + d(i + 3) / 2), z + d(i + 6), r] : [x, y, z, r]), j)
+      if (name !== 'phone') desktop.push(result)
+    }
+  }
+  // Leave one 16 MiB growth allowance inside a 128 MiB mover envelope.
+  const mib = 1024 * 1024
+  const peak = Math.max(...desktop.map(r => r.peak))
+  const growth = Math.max(...desktop.map(r => r.growth))
+  assert.ok(peak <= 112 * mib && growth <= 16 * mib, JSON.stringify({ release, peak, growth }))
+}
