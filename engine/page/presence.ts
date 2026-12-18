@@ -22,7 +22,7 @@ export const seedOf = (name: string) => { let h = 2166136261; for (const ch of n
 /** No move at all: what a body comes to rest in. */
 const REST: Move = { keys: [{ t: 0 }], hold: true }
 
-export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string } }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null } {
+export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string; readonly over?: number } }, taken: Set<number>): { readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null } {
   const asked = new URLSearchParams(location.search).get('name')
   let kept = ''
   try { kept = save.prefs.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }

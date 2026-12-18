@@ -162,7 +162,7 @@ export interface Me {
    * it, and says whether it did; `emote(null)` ends it. It ends by itself when played through, and at once when the
    * player walks, jumps, crouches, takes something up, gets into a car, falls, or a rule moves the body.
    */
-  readonly emoting: { readonly n: number; readonly name: string } | null
+  readonly emoting: { readonly n: number; readonly name: string; /** The number of the rule's one-shot this page has played through, if it was given one. */ readonly over?: number } | null
   emote(name: string | null): boolean
   /** Whether `emote` would start one now. The wheel opens by this, so it never offers what the body would refuse. */
   readonly canEmote: boolean
@@ -306,31 +306,31 @@ export function person(o: {
   let carEntryPose: CarEntryPose | null = null
   let weaponWas: Doing | undefined, weaponPutAwayAt = -1
   let emoting: { readonly n: number; readonly name: string; readonly ends: number } | null = null
-  // A rule's one-shot that has been played through no longer has the body, and is not begun again (#1968).
-  let done: { n: number; name?: string } | null = null
+  // The rule's move as this page first heard it: which, and when it began (#1968).
+  let begun: { n: number; at: number } | null = null
+  /** How long (seconds) a one-shot nobody knows the length of holds the body: a donor pack is loaded in less, and one that never comes must not lock the wheel. */
+  const UNKNOWN_HOLDS = 4
+  /** The rule's move while it has the body. A one-shot played through no longer does: judged afresh each time by the best length known now, so a clip that comes late is neither cut nor begun again. */
   const ruleMove = (): Limbs['move'] => {
     const m = limbs.move
-    // (Taken away, the next is numbered afresh, and may be the same number and name again.)
-    if (!m) done = null
-    if (!m || (done && done.n === m.n && done.name === m.name)) return undefined
-    if (doing?.n === m.n && !doing.move.loop && !doing.move.hold && playClock.now() / 1000 - doing.since >= ((m.name ? clipLengthOf(m.name) : undefined) ?? lengthOf(doing.move))) {
-      done = { n: m.n, name: m.name }
-      return undefined
-    }
-    return m
+    if (!m || !begun) return undefined
+    const move = m.name ? moveOf(m.name) : m.keys
+    if (move?.loop || move?.hold) return m
+    const long = (m.name ? clipLengthOf(m.name) : undefined) ?? (move ? lengthOf(move) : UNKNOWN_HOLDS)
+    return playClock.now() / 1000 - begun.at < long ? m : undefined
   }
   /** Whether the player is asking the body to go, jump or stoop. */
   const stirring = () => jump || actions.held(o.input, 'moveForward') || actions.held(o.input, 'moveBack') || actions.held(o.input, 'moveLeft') || actions.held(o.input, 'moveRight') || actions.held(o.input, 'crouch') || o.input.held('ControlLeft') || Math.hypot(o.input.stick[0], o.input.stick[1]) > 0.01
   /** Standing on its feet, alive, with nothing else to do with its body: what an emote needs to start and to go on. */
   const free = () => on && !!at && !o.dead?.() && !flying() && !canopy && !(off && playClock.now() / 1000 - airborne > 0.25) && playClock.now() >= downUntil && lying < 0.2 && !(vaultAt >= 0 && playClock.now() / 1000 - vaultAt < VAULT_DURATION) && !carEntryPose && !carry && !phoneReading && !ruleMove() && !stirring()
   const moved = () => {
-    const m: Limbs['move'] = ruleMove() ?? emoting ?? undefined, now = playClock.now() / 1000
+    const ruled = ruleMove(), m: Limbs['move'] = ruled ?? emoting ?? undefined, now = playClock.now() / 1000
     if (!m) { if (doing && doing.move !== REST) { before = doing; doing = { n: -1, move: REST, since: now } } return }
     if (doing?.n === m.n) { doing.aim = m.aim; return }
     const move = m.name ? moveOf(m.name) : m.keys
     if (!move) return
     before = doing
-    doing = { n: m.n, move, since: now, aim: m.aim }
+    doing = { n: m.n, move, since: ruled ? begun!.at : now, aim: m.aim }
   }
   const emote = (name: string | null): boolean => {
     const move = name === null ? null : moveOf(name)
@@ -648,10 +648,14 @@ export function person(o: {
     get visible() { return visible },
     get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
-    get emoting() { return emoting },
+    get emoting() { return emoting && { n: emoting.n, name: emoting.name, ...(limbs.move && !ruleMove() ? { over: limbs.move.n } : {}) } },
     emote,
     get canEmote() { return free() },
-    set limbs(l) { limbs = l; moved() },
+    set limbs(l) {
+      limbs = l
+      if (l.move?.n !== begun?.n) begun = l.move ? { n: l.move.n, at: playClock.now() / 1000 } : null
+      moved()
+    },
     get figure() { return shown },
     get back() { return backNow },
     get standOff() { return standOff },

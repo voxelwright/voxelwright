@@ -122,7 +122,7 @@ export interface Link {
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
   ask(body: Record<string, unknown>): Promise<boolean>
   /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see, and the emote its body is doing for as long as it does it. */
-  here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string }): void
+  here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string; readonly over?: number }): void
   /** Where someone else in the world is, when the world says. */
   onhere: ((who: Someone) => void) | null
   /** Says something as this page's body (a name for it, then the words): everyone near hears. */

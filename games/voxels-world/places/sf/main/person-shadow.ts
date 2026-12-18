@@ -132,7 +132,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
 
   // Others in a shared world: each person and agent is drawn as the one figure, their name over it (presence.ts).
   // On foot a person is where their feet are, facing the way their body does; flying, where their eye is.
-  const others = far ? presence(far, folk, over, () => { const f = me.feet; return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: { n: me.emoting.n, name: me.emoting.name } } : {}) } : { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw } }, takenOff) : null
+  const others = far ? presence(far, folk, over, () => { const f = me.feet; return f ? { at: [f.at[0], f.at[1] + 16.5, f.at[2]], yaw: f.yaw, frame: f.frame, ...(me.emoting ? { emote: me.emoting } : {}) } : { at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw } }, takenOff) : null
   const remoteActors = new Map<string, SocialCandidate>()
   if (far) {
     const prevHere = far.onhere

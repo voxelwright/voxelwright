@@ -9,7 +9,7 @@ import { until, wait, world } from '../../test/plugkit.mjs'
 
 const w = await world(), { check } = w
 const wanted = () => w.said.filter((m) => m.plugin === 'make' && 'once' in m).map((m) => m.once)
-const here = (by, at) => w.post('here', { by, name: by, at, yaw: 0 })
+const here = (by, at) => w.post('here', { by, name: by, at, yaw: 0, seq: Date.now() })
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
   check(guide.includes('world.make({wish, for, at, hold})') && guide.includes('own model'), 'the guide says what a rule may ask to be made, and whose model makes it')

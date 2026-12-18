@@ -361,11 +361,11 @@ function open(of) {
       if (!b || !by || !Array.isArray(b.at) || b.at.length !== 3 || !b.at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30) || !Number.isFinite(b.yaw ?? 0)) return send(res, 400, 'where you are is {by, at: [x, y, z], yaw}')
       // Their own up, if it is not the world's: a turn, made a unit one here.
       const q = Array.isArray(b.frame) && b.frame.length === 4 && b.frame.every(Number.isFinite) ? b.frame : null, long = q ? Math.hypot(...q) : 0
-      // The emote their figure is doing, if any: which one, and the number it was started under. The world says whether it is one.
-      const emote = Number.isSafeInteger(b.emote?.n) && typeof b.emote.name === 'string' ? { n: b.emote.n, name: text(b.emote.name, 40) } : null
       // The page's number for this telling, so that one overtaken on the way is known for old.
-      const seq = Number.isSafeInteger(b.seq) ? b.seq : undefined
-      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(seq === undefined ? {} : { seq }), ...(emote ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
+      if (!(Number.isSafeInteger(b.seq) && b.seq >= 0)) return send(res, 400, 'number each telling: "seq" is a whole number that grows with each one, as Date.now() does')
+      // The emote their figure is doing, if any: which one, the number it was started under, and which of a rule's moves the page has played through. The world says whether it is one.
+      const emote = Number.isSafeInteger(b.emote?.n) && typeof b.emote.name === 'string' ? { n: b.emote.n, name: text(b.emote.name, 40), ...(Number.isSafeInteger(b.emote.over) ? { over: b.emote.over } : {}) } : null
+      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, seq: b.seq, ...(emote ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
       send(res, 202, '{}', MIME_TYPES['.json'])
     },
     /** Someone does something a rule offers (rules/hands.mjs): the rule hears it, with what the aim met. */

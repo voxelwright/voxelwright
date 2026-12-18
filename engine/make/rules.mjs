@@ -216,7 +216,7 @@ export async function tried(trial, source, { wish, at, seconds = 4, before, asks
   const how = async () => (await send('rules')).find?.((r) => r.id === 'tried')
   const id = 'tried', leave = standIn(trial), began = Date.now()
   let spot = null, wasWrong = ''
-  const be = () => (spot ? fetch(`${trial}/world/here`, { method: 'POST', body: JSON.stringify({ by: 'someone', name: 'someone', at: spot, yaw: Math.PI }) }).then(() => {}, () => {}) : undefined)
+  const be = () => (spot ? fetch(`${trial}/world/here`, { method: 'POST', body: JSON.stringify({ by: 'someone', name: 'someone', at: spot, yaw: Math.PI, seq: Date.now() }) }).then(() => {}, () => {}) : undefined)
   /** The trial's person is put at a place: their eyes over the ground there. */
   const stand = async (x, z) => { const g = await send(`at?x=${x}&y=0&z=${z}`); spot = [x, (Number.isFinite(g.ground) ? g.ground : at[1] - 1) + 1 + 16.5, z]; await be() }
   const here = setInterval(be, 1000)
