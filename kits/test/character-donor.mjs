@@ -9,7 +9,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseCharacterPack, resolveClipAliases, writeCharacterPack } from '../../engine/page/character-format.ts'
-import { assertOnlyAppended, graftCharacterClips, graftClips } from '../../engine/sf/character-graft.mjs'
+import { assertOnlyAppended, firstFrameSole, graftCharacterClips, graftClips, groundClip } from '../../engine/sf/character-graft.mjs'
 import { sampleClipPose } from '../characters/character-anim.ts'
 import { forwardKinematics } from '../characters/character-ik.ts'
 
@@ -80,10 +80,10 @@ function longestRun(mask) {
 }
 
 /** Frame 0 stands on the ground at the rig's own hip height, so a clip in the wrong unit is caught. */
-function standsAtScale(asset, J, name, toeUp = 0.05) {
+function standsAtScale(asset, J, name) {
   const hips = J.Hips[0][1], want = asset.bounds.standHipYCells / 10
   assert.ok(Math.abs(hips - want) < 0.04, `${name}: starts with its hips ${hips.toFixed(2)} m up, the rig stands at ${want.toFixed(2)} m`)
-  for (const toe of ['LeftToeBase', 'RightToeBase']) assert.ok(Math.abs(J[toe][0][1]) < toeUp, `${name}: ${toe} starts ${J[toe][0][1].toFixed(2)} m off the floor`)
+  for (const toe of ['LeftToeBase', 'RightToeBase']) assert.ok(Math.abs(J[toe][0][1]) < 0.05, `${name}: ${toe} starts ${J[toe][0][1].toFixed(2)} m off the floor`)
 }
 
 /** Times a value turns back after travelling at least `least` one way. */
@@ -185,9 +185,7 @@ function facepalm(asset, clip) {
 
 function pointAndLaugh(asset, clip) {
   const J = track(asset, clip), n = J.Hips.length
-  // The recorded take stands about 3 cm higher at the toe joints than the generated clips (soles 2 cm off the floor, inside
-  // the half cell that kits/test/character-motion.mjs holds packs to). It was judged and shipped as it is.
-  standsAtScale(asset, J, 'Point And Laugh', 0.06)
+  standsAtScale(asset, J, 'Point And Laugh')
   // "Forward" is -Z from the upper spine joint (Spine2), the chest.
   const forward = (hand, i) => J.Spine2[i][2] - J[hand][i][2]
   const overShoulder = (side, i) => J[`${side}Hand`][i][1] - J[`${side}Arm`][i][1]
@@ -230,6 +228,13 @@ function keyframesSha256(asset, clip) {
   return hash.digest('hex')
 }
 
+/** A grafted clip starts where the idle stands (its soles 0.3 cm up): further off, the player steps up or down as it starts. */
+const SOLE_LIMIT_CELLS = 0.05
+function standsOnFloor(asset, clip) {
+  const sole = firstFrameSole(asset, clip)
+  assert.ok(Math.abs(sole) <= SOLE_LIMIT_CELLS, `${clip.name}: starts with its soles ${(sole * 10).toFixed(1)} cm off the floor, not within ${SOLE_LIMIT_CELLS * 10} cm`)
+}
+
 const GRAFTED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
@@ -257,6 +262,7 @@ for (const { name, index, seconds, does } of GRAFTED) {
   assert.equal(clip?.name, name, `the pack holds "${name}" as clip ${index}`)
   assert.ok(clip.duration >= seconds[0] && clip.duration <= seconds[1], `${name} lasts ${clip.duration.toFixed(2)} s`)
   const what = does(pack, clip)
+  standsOnFloor(pack, clip)
   const record = sources.find((s) => s.clip === name)
   assert.ok(record, `clip-sources.json records "${name}"`)
   checkRecord(record)
@@ -324,6 +330,24 @@ assert.deepEqual(grafted.newSlots, [])
 const touched = { ...grafted.asset, clips: grafted.asset.clips.map((c, i) => (i === 28 ? noPose(c) : c)) }
 assert.throws(() => assertOnlyAppended(shipped, writeCharacterPack(touched), 1), /changed section/)
 ok('a graft appends the clip and leaves every earlier header field and section byte-identical; a changed one is caught')
+
+// ── Standing a clip on the floor (--ground) ──
+
+// The recorded take arrived from its fit 1.9 cm up. A copy with the hips 2% higher stands about that far off again.
+const hipsNode = pack.bones.hips
+const lifted = (clip, by) => map(clip, (ch) => (ch.node === hipsNode && ch.path === 'translation' ? { ...ch, values: ch.values.map((v) => v * by) } : ch))
+const high = lifted(pack.clips[36], 1.02)
+assert.ok(firstFrameSole(pack, high) > 0.15, `the lifted copy stands only ${(firstFrameSole(pack, high) * 10).toFixed(1)} cm up`)
+assert.throws(() => standsOnFloor(pack, high), /soles 1\.\d cm off the floor/)
+const stood = groundClip(pack, high)
+assert.ok(Math.abs(firstFrameSole(pack, stood.clip)) < 1e-3 && Math.abs(stood.movedCells + firstFrameSole(pack, high)) < 1e-6)
+assert.equal(pointAndLaugh(pack, stood.clip), pointAndLaugh(pack, pack.clips[36]), 'standing the clip on the floor changed what it does')
+const viaGraft = graftClips(pack, withClips({ ...high, name: 'Probe High' }), ['Probe High'], { ground: true })
+assert.ok(Math.abs(firstFrameSole(pack, viaGraft.asset.clips.at(-1))) < 1e-3 && viaGraft.moved.length === 1 && viaGraft.moved[0] < -0.15)
+assert.deepEqual(graftClips(pack, withClips({ ...high, name: 'Probe High' }), ['Probe High']).moved, [], 'a graft without --ground moved a clip')
+assert.throws(() => groundClip(pack, lifted(pack.clips[36], 1.1)), /more than --ground moves/)
+assert.throws(() => groundClip(pack, { ...high, channels: high.channels.filter((ch) => !(ch.node === hipsNode && ch.path === 'translation')) }), /does not move the hips/)
+ok('--ground lowers a clip that starts 1.9 cm up onto the floor by one amount, leaves what it does unchanged, and refuses one 9 cm off or with no hips travel')
 
 const nudge = (change) => {
   const source = { ...withClips(probe('Probe')), nodes: pack.nodes.map((n) => ({ ...n })), jointNodes: pack.jointNodes.slice(), inverseBindMatrices: pack.inverseBindMatrices.slice(), rootNorm: pack.rootNorm.slice() }

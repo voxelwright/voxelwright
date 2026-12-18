@@ -79,12 +79,13 @@
         "eased from and to the take's own standing frame",
         "the first 9 and last 20 frames played slower so the arm rises and returns at a person's speed",
         "the left upper arm turned 9 degrees outward while that hand rests on the hip, because the game's character is wider than the actor",
-        "retargeted to the game's rig"
+        "retargeted to the game's rig",
+        "moved 1.9 cm down by the graft step, so the soles meet the floor in the first frame"
       ],
       "seconds": 3.33,
       "date": "2026-12-18",
       "rights": "CMU database terms: \"This dataset of motions is free for all uses.\" \"You may include this data in commercially-sold products, but you may not resell this data directly, even in converted form.\"",
-      "keyframesSha256": "b0c947b4e635a842db7971a26f1b915a916c86f2aa33d46f0160149c7a459369"
+      "keyframesSha256": "862485a412dc731432aa19bd828bca3fc935dd78fef1d6da11ba7269d2e9c712"
     }
   ]
 }

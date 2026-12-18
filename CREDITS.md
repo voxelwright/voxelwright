@@ -169,7 +169,7 @@ The Point And Laugh emote of the donor character pack (`engine/sf/characters/sty
 
 The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.
 
-Changes: trimmed; resampled to 30 frames a second; turned to face forward; root lowered to the floor; eased from and to the take's own standing frame; the first 9 and last 20 frames played slower; the left upper arm turned 9 degrees outward while that hand rests on the hip; retargeted to the game's rig. The record is in `engine/sf/characters/clip-sources.json`.
+Changes: trimmed; resampled to 30 frames a second; turned to face forward; root lowered to the floor; eased from and to the take's own standing frame; the first 9 and last 20 frames played slower; the left upper arm turned 9 degrees outward while that hand rests on the hip; retargeted to the game's rig; moved 1.9 cm down so the soles meet the floor. The record is in `engine/sf/characters/clip-sources.json`.
 
 <!-- sketchfab-weapons:start -->
 ## 3D weapon models (Sketchfab)
