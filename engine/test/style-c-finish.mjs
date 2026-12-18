@@ -213,7 +213,7 @@ var<private> g: G;
 fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
 ${VIS_PACK_WGSL}
 ${WALL_SURFACE}
-${PAINT.split('fn paint(')[0]}
+${PAINT.split('fn paintBase(')[0]}
 ${WALL_FINISH_WGSL}
 ${brickSurfaceBindings(0, 2)}
 ${BRICK_SURFACE_SHADE_WGSL}
@@ -320,7 +320,7 @@ var<private> g: G;
 @group(0) @binding(2) var<storage, read_write> result: array<vec4f>;
 fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
 ${VIS_PACK_WGSL}
-${PAINT.split('fn paint(')[0]}
+${PAINT.split('fn paintBase(')[0]}
 ${WALL_FINISH_WGSL}
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x * 5u;
