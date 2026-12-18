@@ -1295,6 +1295,15 @@ fn weigh_plain(body: &mut Body) {
     body.inv_inertia = invert(&inertia);
 }
 
+/// Weighs a piece come off `whole` by the weight `whole` was told (ballast.rs), its cells left where they are. Told
+/// none, it weighs its cells. A bumper off a car told 1.7 t weighed 4.8 t without this (#2017).
+pub(super) fn weigh_as_part(piece: &mut Body, whole: Option<&super::ballast::Ballast>) {
+    if let Some(ballast) = whole {
+        piece.ballast = Some(Box::new(ballast.clone()));
+        reweigh(piece);
+    }
+}
+
 /// Recomputes `count`, `stuff`, `com`, `inv_mass`, `inv_inertia`, `points`, `turned`, and `radius`
 /// from `body.cells`, `body.size`, `body.rot` and a car's `body.ballast`.
 fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {

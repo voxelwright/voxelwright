@@ -849,7 +849,7 @@ impl Bodies {
         let b = &self.list[idx];
         // Told a weight alone, its middle is where it was and nothing that is drawn has changed. A car is told its weight
         // as it is spawned (#2017), and its faces are not made and sent a second time for it.
-        if b.born == old_born && (0..3).all(|a| (b.com[a] - old_com[a]).abs() < 1e-3) {
+        if b.born == old_born && b.com == old_com {
             return true;
         }
         let faces = super::carve::rebuild_faces(b);
@@ -1099,6 +1099,7 @@ impl Bodies {
             hi[2].saturating_sub(lo[2]).max(1),
         ];
         let char_kind = crate::kinds::kind(crate::kinds::STEEL, crate::kinds::grey(14));
+        let ballast = self.list[src_idx].ballast.clone();
         let (grid, born, orig_born, skin_parent, parent_clip_words, parent_born) = {
             let src = &mut self.list[src_idx];
             let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
@@ -1165,6 +1166,7 @@ impl Bodies {
         body.rot = part.rot;
         body.vel = part.vel;
         body.spin = part.spin;
+        super::carve::weigh_as_part(&mut body, ballast.as_deref());
         body.lump = true;
         if part.panel.is_some() {
             body.orig_born = orig_born;
@@ -1332,6 +1334,7 @@ impl Bodies {
         // `invert` reads a small determinant as none, so a car's inverse inertia is brought near one first.
         const NEAR_ONE: f32 = 1.0e6;
         let moment = super::invert(&b.inv_inertia.map(|row| scale(row, NEAR_ONE))).map(|row| scale(row, NEAR_ONE));
+        let told = if live.heard < HOLD { [live.go, live.turn, live.rise] } else { [0.0; 3] };
         Some([
             1.0 / b.inv_mass,
             b.com[0],
@@ -1350,9 +1353,9 @@ impl Bodies {
             live.front as f32,
             live.feet.len() as f32,
             live.feet.iter().filter(|f| f.drives).count() as f32,
-            live.go,
-            live.turn,
-            live.rise,
+            told[0],
+            told[1],
+            told[2],
         ])
     }
 

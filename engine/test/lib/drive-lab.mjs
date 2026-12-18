@@ -57,8 +57,12 @@ export function createLab(module, boxes, { rain = 0 } = {}) {
 
   const ingest = (count) => {
     const told = readInto(new Uint32Array(core.memory.buffer, core.bodies_words(), count), scratch)
-    // A car told its mass is born again about its new middle: it has not moved.
-    for (const b of told.born) state.set(b.id, { pos: [b.low[0] + b.com[0], b.low[1] + b.com[1], b.low[2] + b.com[2]], rot: [0, 0, 0, 1], speed: 0, feet: 0, touches: 0, steerRad: 0, yawRate: 0, vel: [0, 0, 0] })
+    for (const b of told.born) {
+      const middle = b.low.map((v, a) => v + b.com[a]), s = state.get(b.id)
+      // Born again (told its mass, or a bumper gone): the same car about another middle. It has not moved.
+      if (s) { const by = rotate(s.rot, middle.map((v, a) => v - s.middle[a])); s.pos = s.pos.map((v, a) => v + by[a]); s.middle = middle }
+      else state.set(b.id, { pos: [...middle], middle, rot: [0, 0, 0, 1], speed: 0, feet: 0, touches: 0, steerRad: 0, yawRate: 0, vel: [0, 0, 0] })
+    }
     for (const m of told.moves) {
       const s = state.get(m.id)
       if (!s) continue
@@ -130,7 +134,7 @@ export function replay(module, car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
   setup?.(lab, id)
   for (let i = 0; i < 1200 && s.speed * KMH < approach; i++) s = lab.step(id, 1)
   if (s.speed * KMH < approach) throw new Error(`${car.id} never reached ${approach} km/h`)
-  const entry = s.speed * KMH, ask = typeof script === 'function' ? script : scripted(script)
+  const entry = s.speed * KMH, start = [...s.pos], spec = lab.core.living_spec_get ? lab.spec(id) : null, ask = typeof script === 'function' ? script : scripted(script)
   const total = frames ?? (typeof script === 'function' ? 0 : script.reduce((n, [f]) => n + f, 0))
   if (!total) throw new Error('a script that is a function needs `frames`')
   const held = { go: approach > 0 ? 1 : 0, turn: 0, rise: 0 }, rate = DEVICES[device], rows = []
@@ -140,9 +144,10 @@ export function replay(module, car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
     for (const axis of ['go', 'turn', 'rise']) held[axis] += Math.max(-rate, Math.min(rate, (want[axis] ?? 0) - held[axis]))
     const turn = curveSteer(held.turn, t.steerCurve), rise = driftRise(held.rise, turn, held.go, s.speed * KMH, t.driftBias)
     s = lab.step(id, held.go, turn, rise, want.boost)
-    rows.push({ go: held.go, turn, rise, x: s.pos[0], y: s.pos[1], z: s.pos[2], kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, slip: sideslip(s), yaw: s.yawRate * DEG, steer: s.steerRad * DEG, feet: s.feet, up: rotate(s.rot, [0, 1, 0])[1] })
+    if (lab.isBroken(id)) break
+    rows.push({ go: held.go, turn, rise, x: s.pos[0], y: s.pos[1], z: s.pos[2], kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, ahead: s.speed * KMH, slip: sideslip(s), yaw: s.yawRate * DEG, steer: s.steerRad * DEG, feet: s.feet, touches: s.touches, up: rotate(s.rot, [0, 1, 0])[1] })
   }
-  return { car: car.id, entry, rows, broken: lab.isBroken(id), spec: lab.core.living_spec_get ? lab.spec(id) : null }
+  return { car: car.id, entry, start, rows, broken: lab.isBroken(id), spec }
 }
 const scripted = (script) => {
   const ends = []
@@ -167,8 +172,11 @@ export function slideOf(run, from) {
     caught: caught === after.length ? NaN : caught * DT,
     /** How far it swung past straight to the other side, and how fast it came back at most. */
     over: Math.max(0, ...after.map((r) => -way * r.slip)),
-    // Under 10 km/h a slip angle is a slow car turning about, and past 180 degrees it comes round again: neither is read.
-    snap: after.reduce((top, r, i) => (i && r.kmh > 10 && Math.abs(r.slip) < 150 ? Math.max(top, (Math.abs(after[i - 1].slip) - Math.abs(r.slip)) / DT) : top), 0),
+    // The fastest turn back towards straight, through it too. Under 10 km/h a slip angle is a slow car turning about.
+    snap: after.reduce((top, r, i) => {
+      const was = i ? after[i - 1] : run.rows[from - 1]
+      return was && Math.min(was.kmh, r.kmh) > 10 ? Math.max(top, (-Math.sign(was.slip) * wrapAngle((r.slip - was.slip) / DEG) * DEG) / DT) : top
+    }, 0),
     exit: run.rows.at(-1).kmh,
     fullLock: after.filter((r) => Math.abs(r.steer) > 30).length * DT,
   }
@@ -187,7 +195,10 @@ export function crest(grade, run = 400, flat = 60, from = 3000) {
 
 const hold = (kmh) => (s) => Math.max(-1, Math.min(1, (kmh - s.speed * KMH) * 0.15))
 const most = (rows, of) => Math.max(...rows.map((r) => Math.abs(of(r))))
-const moved = (run) => Math.hypot(run.rows.at(-1).x - run.rows[0].x, run.rows.at(-1).z - run.rows[0].z) / 10
+/** Metres from where the brakes went on to where it first stands still. Held longer, the same pedal backs it up. */
+export const stopOf = (run) => { const r = run.rows.find((f) => f.ahead <= 0.2); return r ? Math.hypot(r.x - run.start[0], r.z - run.start[2]) / 10 : NaN }
+/** Seconds in the air: no wheel down and nothing else of it touching either. On its roof it is not flying. */
+export const airOf = (run) => run.rows.filter((r) => r.feet === 0 && r.touches === 0).length * DT
 const reaches = (run, kmh) => { const i = run.rows.findIndex((r) => r.kmh >= kmh); return i < 0 ? NaN : (i + 1) * DT }
 const full = { go: 1, turn: 1 }
 /**
@@ -196,7 +207,7 @@ const full = { go: 1, turn: 1 }
  */
 export const DRIVES = {
   launch: { options: { script: [[480, { go: 1 }]] }, read: (r) => ({ 's to 50': reaches(r, 50), 's to 100': reaches(r, 100) }) },
-  brake: { options: { approach: 100, script: [[180, { go: -1 }]] }, read: (r) => ({ 'm to stop': moved(r) }) },
+  brake: { options: { approach: 100, script: [[180, { go: -1 }]] }, read: (r) => ({ 'm to stop': stopOf(r) }) },
   slalom: {
     options: { approach: 70, frames: 300, script: (i, s) => ({ go: hold(70)(s), turn: Math.floor(i / 36) % 2 ? -1 : 1 }) },
     read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'peak yaw/s': most(r.rows, (f) => f.yaw), 'exit km/h': r.rows.at(-1).kmh }),
@@ -213,25 +224,21 @@ export const DRIVES = {
   catch: { options: { approach: 80, script: [[36, { ...full, rise: 1 }], [24, full], [30, { go: 1, turn: -1 }], [120, { go: 1 }]] }, read: (r) => slideRead(r, 60) },
   crest: {
     options: { boxes: crest(0.18), at: [2400, PAD_Y + 3, 4040], approach: 90, frames: 480, script: (i, s) => ({ go: hold(90)(s) }) },
-    read: (r) => {
-      const air = r.rows.filter((f) => f.feet === 0).length * DT
-      return { 's aloft': air, 'least up': Math.min(...r.rows.map((f) => f.up)), 'm aside': Math.abs(r.rows.at(-1).z - r.rows[0].z) / 10, 'exit km/h': r.rows.at(-1).kmh }
-    },
+    read: (r) => ({ 's aloft': airOf(r), 'least up': Math.min(...r.rows.map((f) => f.up)), 'm aside': Math.abs(r.rows.at(-1).z - r.rows[0].z) / 10, 'exit km/h': r.rows.at(-1).kmh }),
   },
 }
 const mean = (v) => v.reduce((a, b) => a + b, 0) / v.length
 const slideRead = (run, from) => { const s = slideOf(run, from); return { 'peak slip': s.peak, 's to catch': s.caught, 'swings past': s.over, 'snap °/s': s.snap, 'exit km/h': s.exit } }
 export const driveOn = (module, car, name, options = {}) => { const run = replay(module, car, { ...DRIVES[name].options, ...options }); return { run, read: DRIVES[name].read(run) } }
 
-/**
- * Where a small change of the handbrake's hold changes how a slide ends. Throttle held, full steering for `turnFor`
- * frames, then the wheel let go to `after`: one row for every length of hold.
- */
+/** Throttle held, full steering for `turnFor` frames with the handbrake on for the first `held`, then the wheel to `after`. */
+export const holdScript = (held, { turnFor = 45, after = 0, tail = 180, hand = 1 } = {}) =>
+  [[held, { ...full, rise: hand }], [turnFor - held, full], [tail, { go: 1, turn: after }]].filter(([n]) => n > 0)
+/** Where a small change of the handbrake's hold changes how a slide ends: `holdScript`, one row for every length of hold. */
 export function holdSweep(module, car, { kmh = 80, turnFor = 45, step = 3, after = 0, tail = 180, hand = 1, device = 'keys', ...options } = {}) {
   const rows = []
   for (let held = 0; held <= turnFor; held += step) {
-    const script = [[Math.max(held, 1), { ...full, rise: held ? hand : 0 }], [turnFor - Math.max(held, 1) || 1, held === turnFor ? { ...full, rise: hand } : full], [tail, { go: 1, turn: after }]]
-    rows.push({ held, ...slideOf(replay(module, car, { approach: kmh, script, device, ...options }), turnFor) })
+    rows.push({ held, ...slideOf(replay(module, car, { approach: kmh, script: holdScript(held, { turnFor, after, tail, hand }), device, ...options }), turnFor) })
   }
   return rows
 }

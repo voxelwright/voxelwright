@@ -97,6 +97,24 @@ fn a_car_told_a_weight_alone_is_not_sent_to_the_page_again() {
     assert!(!living::tests::records(&bodies.out, BORN).iter().any(|w| w[0] == id), "told as born again for its weight alone");
 }
 
+/// What comes off a car told its weight is told it too (#2017): a bumper off a 1.7 t car weighed 4.8 t, and threw the cars
+/// it landed on.
+#[test]
+fn what_a_wreck_leaves_weighs_what_the_car_did() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1680.0), com: None, moments: None }));
+    let at = bodies.list.iter().position(|b| b.id == id).unwrap();
+    let whole = bodies.list.remove(at);
+    bodies.shatter(whole);
+    let parts: Vec<f32> = bodies.list.iter().map(|b| 1.0 / b.inv_mass).collect();
+    assert!(parts.len() >= 3, "a hulk and its panels: {parts:?}");
+    let sum: f32 = parts.iter().sum();
+    // Its glass is gone to dust and a panel's cells are copies of the hulk's, so the sum is near the car's and not it.
+    assert!(sum > 800.0 && sum < 2200.0, "a 1,680 kg car left {sum:.0} kg: {parts:?}");
+}
+
 #[test]
 fn a_cut_takes_the_weight_of_what_it_cut_and_the_middle_moves_with_it() {
     // The nose cut off a car whose weight is low and forward: the car loses more of its mass than of its cells, the

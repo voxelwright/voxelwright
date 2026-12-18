@@ -13,6 +13,7 @@ import type { Ask } from './mover.ts'
 import type { Piece } from './pieces.ts'
 import { releaseBuffer } from './wasm.ts'
 import { crashFieldStatus } from './crash-field.ts'
+import { withCurb } from './living/motor.ts'
 import { FINISHES } from './paint.ts'
 import {
   decodeImageRgba,
@@ -225,7 +226,7 @@ function buildMakingFromDoc(
     cells,
     size: [...doc.size] as [number, number, number],
     low,
-    motor: doc.motor,
+    motor: withCurb(doc.motor, doc.id),
     controls: doc.controls ?? 'drive',
     ...(doc.seats ? { seats: doc.seats } : {}),
     ...(doc.eye ? { eye: doc.eye } : {}),

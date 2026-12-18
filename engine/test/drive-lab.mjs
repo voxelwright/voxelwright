@@ -12,7 +12,9 @@ import { CURB, tellMotor, withCurb } from '../page/living/motor.ts'
 import { numbers } from '../page/living/types.ts'
 import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
-import { createLab, DRIVES, driveOn, hashOf, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, WIDE_PAD } from './lib/drive-lab.mjs'
+import { controlsOf } from '../page/living/types.ts'
+import { KEPT } from '../rules/kept.mjs'
+import { airOf, createLab, DRIVES, driveOn, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (name) => process.argv.includes(`--${name}`)
@@ -64,6 +66,9 @@ for (const id of LAUNCH) {
   check(near(spec.sport, m.sport) && near(spec.heavy, m.heavy) && m.sport !== undefined && m.heavy !== undefined, `${id} traits sport ${spec.sport.toFixed(2)}, heavy ${spec.heavy.toFixed(2)}`)
   check(['grip', 'power', 'top', 'steer', 'tough', 'front'].every((k) => near(spec[k], m[k])) && spec.feet === m.feet.length && spec.drives === m.feet.filter((f) => f.drives).length, `${id} motor: grip ${spec.grip.toFixed(2)}, power ${spec.power}, top ${spec.top}, steer ${spec.steer.toFixed(2)}, ${spec.drives} driven wheels`)
   check(near(spec.go, 0.6) && near(spec.turn, -0.3) && near(spec.rise, 0.25), `${id} holds the controls it was told`)
+  for (let i = 0; i < 80; i++) lab.advance()
+  const later = lab.spec(thing)
+  check(later.go === 0 && later.turn === 0 && later.rise === 0, `${id} lets go of them a second after it was last told`)
   // The tuner tells the whole motor again for a new grip: what it weighs and its traits must outlive that.
   tellMotor(lab.core, thing, numbers({ ...m, grip: m.grip * 0.8 }))
   const tuned = lab.spec(thing)
@@ -78,6 +83,31 @@ for (const [id, curb] of Object.entries(CURB)) {
   const motor = loadCar('saloon', { curb: false }).motor, told = { ...motor, sport: 0.1, heavy: 0.2, mass: { mass: 900 } }
   check(withCurb(told, 'saloon') === told, 'what a record says is kept over the table')
   check(withCurb(motor, 'no-such-car') === motor && withCurb(motor, undefined) === motor && withCurb(motor, 'constructor') === motor, 'a car no table names is left as it is')
+}
+
+{
+  // A car a shared world saved before cars were told their weight, and the cars a rule brings with no page between.
+  const motor = loadCar('saloon', { curb: false }).motor, saved = { scheme: 'drive', motor, husk: { id: 'saloon' } }
+  check(controlsOf(saved)?.motor.mass?.mass === CURB.saloon.mass, 'a saved car that names its model is told its weight')
+  check(controlsOf({ scheme: 'drive', motor })?.motor.mass === undefined, 'a saved thing that names none weighs its cells')
+  check(KEPT.kart(0).motor.mass?.mass === CURB.kart.mass && KEPT.car(0).motor.mass?.mass === CURB.coupe.mass, "a rule's kart and car weigh what a summoned one does")
+}
+
+console.log('The measures read what they say:')
+{
+  const row = (r) => ({ x: 0, z: 0, kmh: 50, ahead: 50, slip: 0, yaw: 0, steer: 0, feet: 4, touches: 0, ...r })
+  const back = { start: [0, 0, 0], rows: [row({ x: 200, ahead: 20 }), row({ x: 250, ahead: 0 }), row({ x: 100, ahead: -20 })] }
+  check(stopOf(back) === 25, 'a stop is read where it first stands still, not where it backs up to')
+  check(airOf({ rows: [row({ feet: 0 }), row({ feet: 0, touches: 3 }), row({})] }) === 1 / 60, 'a car sliding on its roof is not in the air')
+  check(near(slideOf({ rows: [row({ slip: 1 }), row({ slip: -1 })] }, 1).snap, 120), 'a slide that swings through straight is read through it')
+  for (const held of [0, 21, 45]) check(holdScript(held).slice(0, -1).reduce((n, [f]) => n + f, 0) === 45 && holdScript(held).reduce((n, [f, c]) => n + (c.rise ? f : 0), 0) === held, `a hold of ${held} frames is ${held} frames of 45`)
+  // Into a wall its bumper goes and it is born again, and a weak enough car is a wreck. Neither may read as a jump.
+  const wall = [[0, 6000, PAD_Y - 2, PAD_Y, 3000, 5000, WIDE_PAD[0][6]], [4000, 4040, PAD_Y, PAD_Y + 60, 3000, 5000, WIDE_PAD[0][6]]], saloon = loadCar('saloon')
+  for (const [tough, wrecked] of [[saloon.motor.tough, false], [40, true]]) {
+    const run = replay(core, { ...saloon, motor: { ...saloon.motor, tough } }, { boxes: wall, at: [100, PAD_Y + 3, 4000], approach: 160, script: [[600, { go: 1 }]] })
+    const top = Math.max(...run.rows.map((r) => r.kmh))
+    check(run.broken === wrecked && (run.rows.length === 600) === !wrecked && top < 200 && near(run.spec.mass, CURB.saloon.mass, 1e-3), `a saloon that takes ${tough} into a wall at 160 km/h ${wrecked ? `is a wreck, and its trace ends there (${run.rows.length} frames` : `lives, and is read to the end (${run.rows.length} frames`}, at most ${top.toFixed(0)} km/h)`)
+  }
 }
 
 console.log('A replay repeats:')

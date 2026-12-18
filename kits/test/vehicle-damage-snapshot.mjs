@@ -649,7 +649,9 @@ try {
   const gInfo = await (await fetch(`${server.url}/world/at?x=780&y=2400&z=4080`)).json()
   const low = [760, gInfo.ground + 3, 4074]
   const baseCar = car(low)
-  const making = { ...baseCar, motor: { ...baseCar.motor, power: 180, top: 135, tough: 145 }, hero: SAMPLE_HERO, husk: SAMPLE_HUSK }
+  // A weight of its own, not its model's: what follows must keep it (#2017).
+  const OWN_WEIGHT = 1500
+  const making = { ...baseCar, motor: { ...baseCar.motor, power: 180, top: 135, tough: 145, mass: { mass: OWN_WEIGHT } }, hero: SAMPLE_HERO, husk: SAMPLE_HUSK }
   const spawned = await clientA.alive.spawn(making)
   assert.ok(spawned.alive && spawned.ref, 'shared spawn succeeded')
 
@@ -756,7 +758,7 @@ try {
         id: spawned.ref,
         controls: {
           scheme: 'drive',
-          motor: { ...baseCar.motor, power: 190, top: 140, tough: 145 },
+          motor: { ...baseCar.motor, power: 190, top: 140, tough: 145, mass: undefined },
           hero: recBefore.controls.hero,
           husk: SAMPLE_HUSK,
         },
@@ -778,6 +780,8 @@ try {
   const finalDurDmg = recPreStop?.controls?.damage
   assert.ok(finalDurDmg && finalDurDmg.rev >= durDmg.rev, `retuning controls preserved durable damage (rev=${finalDurDmg?.rev})`)
   assert.equal(finalDurDmg.partMask >>> 0, durDmg.partMask >>> 0, 'retuning controls preserved durable partMask')
+  assert.equal(recPreStop.controls.motor.mass?.mass, OWN_WEIGHT, 'controls that name no weight keep the one the car was given')
+  assert.equal(recPreStop.controls.motor.power, 190, 'and the rest of the new motor is taken')
   await waitFor(() => spawned.appliedDamageRev >= finalDurDmg.rev, 4000)
   const defPreStop = clientA.alive.damage(spawned)
 
@@ -794,6 +798,7 @@ try {
   assert.equal(recAfter?.controls?.damage?.rev, finalDurDmg.rev, `restarted server kept controls.damage rev=${recAfter?.controls?.damage?.rev}`)
   assert.equal(recAfter?.controls?.hero?.descriptor?.sha256, SHA_A, 'restarted server kept HMS1 hero descriptor')
   assert.equal(recAfter?.controls?.husk?.id, 'toro_furia_60', 'restarted server kept HSK1 husk reference')
+  assert.equal(recAfter?.controls?.motor?.mass?.mass, OWN_WEIGHT, 'restarted server kept the weight the car was given')
 
   const heroRestored = makeFakeHeroRenderer()
   const clientRestored = makeHeadlessClient({ baseUrl: server.url, heroRenderer: heroRestored.renderer })

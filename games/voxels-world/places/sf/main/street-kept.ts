@@ -45,6 +45,7 @@ import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/w
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
+import { withCurb } from '../../../../../engine/page/living/motor.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
 import type { PlaceManifest } from '../../../../../engine/runtime/place-manifest.ts'
 import type { CompatHarness } from './compat-global.ts'
@@ -281,6 +282,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       if (!kind || r.roles?.[i] !== 'paint') return kind
       return ((paint ?? kind) & 0xff00) | (kind & 0xff & ~POLISHED_BIT) | (keepPolish ? POLISHED_BIT : 0)
     })
+    // A record older than its model id is known by its file's name.
+    const fileId = /([a-z0-9_-]+)\.json/.exec(file)?.[1]
+    if (m.motor) m.motor = withCurb(m.motor, m.modelId ?? (husk && 'id' in husk ? husk.id : undefined) ?? fileId)
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
     // The release stores a foot array and file descriptors. The live renderer
