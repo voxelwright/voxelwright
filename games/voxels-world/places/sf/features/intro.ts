@@ -163,7 +163,7 @@ let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null, lastW
  * holds, whether its pilot is on the route's line (else a line into the city), its route fix and progress, whether
  * it follows the K3 into the city and when it was last aimed.
  */
-interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number }
+interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number; told?: { role: string; off: number; speed: number } }
 let pack: Cop[] = []
 let blockCars: number[] = []
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
@@ -256,7 +256,7 @@ function bodyFor(street: IntroStreet, c: Cop, id: number, body: Promise<Thing | 
 /** Takes a pack car off the street (and its body, if it has one): it is made again behind. */
 function dropCop(street: IntroStreet | null, c: Cop): void {
   if (c.id >= 0) street?.remove(c.id)
-  c.id = -1; c.thing = null
+  c.id = -1; c.thing = null; c.told = undefined
 }
 
 function clearPack(street: IntroStreet | null): void {
@@ -524,6 +524,7 @@ function hunt(street: IntroStreet, init: IntroInit, c: Cop, w: { at: readonly nu
   } else {
     route.project(pose[0], pose[2], c.fix.i, c.fix)
     if (!c.onRoute || c.aimed === -1) line = route.line
+    if (!c.told) line = route.line
     c.onRoute = true; c.aimed = clock
     if (c.fix.s - c.went.s > COP_STUCK_CELLS || k3Speed < 50 || order.role !== 'tail') c.went = { s: c.fix.s, at: clock }
     else if (clock - c.went.at > COP_STUCK_S) { log('police stuck', `${c.gap} m`); dropCop(street, c); return }
@@ -531,10 +532,14 @@ function hunt(street: IntroStreet, init: IntroInit, c: Cop, w: { at: readonly nu
   const at = route.spot(c.fix.s, c.fix.i), half = (road.lanes * LANE) / 2 - 10
   const beside = Math.max(-half, Math.min(half, fix.right + order.aside))
   const off = left ? order.aside : order.role === 'tail' && !order.aside ? laneOffset(packLane(at.lanes, c.lane), at.lanes) : beside
-  if (left && !c.thing.state) return
   c.offset = off
-  if (order.role === 'front') init.alive.pilot(c.thing, line, off, Math.min(top, order.speed * M), null)
-  else init.alive.pilot(c.thing, line, off, top, { lead: k3, gap: order.role === 'beside' ? 0 : (left ? TOWN_GAPS_M[nth] : c.gap) * M - AXLE })
+  const speed = order.role === 'front' ? Math.min(top, order.speed * M) : top, was = c.told
+  // Told again only when it changes by what a driver could see: each telling makes the core look for the car anew.
+  if (!line && was && was.role === order.role && Math.abs(was.off - off) < 2 && Math.abs(was.speed - speed) < 4) return
+  c.told = { role: order.role, off, speed }
+  if (order.role === 'front') init.alive.pilot(c.thing, line, off, speed, null)
+  else if (!line && was?.role === order.role) init.alive.pilot(c.thing, null, off, speed)
+  else init.alive.pilot(c.thing, line, off, speed, { lead: k3, gap: order.role === 'beside' ? 0 : (left ? TOWN_GAPS_M[nth] : c.gap) * M - AXLE })
 }
 
 /** Reads where the cruisers are from the car, steps the press and tells each cruiser its part in it. */
@@ -602,6 +607,7 @@ function stepPack(street: IntroStreet): void {
     if (left && run && !run.seen) {
       if (c.aimed !== -1) {
         init.alive.pilot(c.thing, null, c.onRoute && !o.opening ? c.offset : 0, CITY_COP_MS * M, null)
+        c.told = undefined
         c.aimed = -1
       }
       continue

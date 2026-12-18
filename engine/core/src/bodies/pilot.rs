@@ -467,6 +467,7 @@ mod driven {
             held = if v < 40.0 { held + 1.0 / 60.0 } else { 0.0 };
             if held >= 2.5 { first = Some(step as f32 / 60.0); break; }
         }
+        assert!(!the(&bodies, car).live.as_ref().unwrap().wrecked, "it is held, not broken");
         assert!(first.is_some_and(|t| t < 16.0), "held under 4 m/s for 2.5 s within 16 s of the box closing: {first:?}");
     }
 

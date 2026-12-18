@@ -4,6 +4,8 @@
 //   node test/intro-chase.mjs
 import { CHASE_ROUTE } from '../places/sf/intro/chase-route.ts'
 import { BEATS, GATES } from '../places/sf/intro/pressure.ts'
+import { BayRun } from '../places/sf/intro/act-zero.ts'
+import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
 import { attentive, passive, playIntro } from './intro-sim.mjs'
 import { DECK_SLACK, deckJudge } from '../../../engine/test/intro-deck.mjs'
 import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes, PACK_TOP } from '../places/sf/intro/chase.ts'
@@ -124,6 +126,12 @@ for (const lanes of [3, 4, 5]) {
   // Every beat a run can go back to is clear of what stands there.
   check(BEATS.every((b) => GATES.every((g) => g.at < b.at || g.at - b.at > 120)), 'no beat starts within three seconds of a barricade')
 
+  // What the player is told names the side the cruiser is on, and a failure no longer sends everyone to the bridge.
+  const told = new BayRun(() => {})
+  told.press = { stage: 'flank', side: -1 }
+  const flank = drivingPrompt(told, 2300, 1700, 'touch')
+  told.failure = 'boxed'
+  check(/left/.test(flank[0]) && !/bridge/i.test(drivingPrompt(told, 4100, 0, 'touch').join(' ')), `the prompt names the side ("${flank.join(' · ')}") and the failure not the bridge`)
   // The camera's take: the core drives, nothing counts, and the wheel comes where it always did.
   let hold = true
   const take = await playIntro({ driver: passive, opening: { holding: () => hold }, until: (s) => { hold = s.t < 4.2; return s.t > 4.6 } })
