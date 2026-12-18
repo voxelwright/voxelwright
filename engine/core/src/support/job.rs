@@ -679,11 +679,16 @@ impl SupportJob {
             self.load[2 * (i >> 5)] |= 1 << (i & 31);
         }
         let mut base = header as u32;
-        for pair in self.load[..header].chunks_exact_mut(2) {
+        for pair in self.load[..header].as_chunks_mut::<2>().0 {
             pair[1] = base;
             base += pair[0].count_ones();
         }
         debug_assert_eq!(base as usize, words);
+    }
+
+    #[cfg(test)]
+    pub(super) fn packed_loads(&self) -> bool {
+        self.pruned && !self.load.is_empty() && self.load.len() < self.slayer * self.sny
     }
 
     #[inline]

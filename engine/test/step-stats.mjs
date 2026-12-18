@@ -145,6 +145,11 @@ if (process.argv.includes('--barrage')) {
     core.bodies_set_env(1, 0, 0)
     let worst = 0, tick = 0, over = 0, growth = 0, grownAt = 0, slowest = 0, capMs
     const bytes = () => core.memory.buffer.byteLength
+    // Blast + structural check + flush form one mover reply, separate from advance.
+    const measureGrowth = (before, action) => {
+      const delta = bytes() - before
+      if (delta > growth) { growth = delta; grownAt = [action, tick] }
+    }
     const advance = (n) => {
       for (let i = 0; i < n; i++, tick++) {
         const before = bytes()
@@ -154,17 +159,17 @@ if (process.argv.includes('--barrage')) {
         record(words)
         if (ms > worst) { worst = ms; slowest = tick }
         if (ms > 33) over++
-        if (bytes() - before > growth) { growth = bytes() - before; grownAt = tick }
+        measureGrowth(before, 'advance')
         if (name === 'desktop1' && pass === 8 && tick === 399) {
           const counts = work(core)
-          assert.equal(counts.bodies, 160)
-          assert.equal(counts.born, 64)
-          assert.equal(counts.rubbleLeft, 30495)
+          assert.deepEqual([counts.bodies, counts.born, counts.rubbleLeft], [160, 64, 30495],
+            `Body-cap fixture from city 28814519bec3 at tick 399, running ${release}`)
           capMs = ms
         }
       }
     }
     for (const [x, y, z, r] of hits) {
+      const before = bytes()
       core.world_set_focus(x, z)
       const words = core.bodies_blast(x, y, z, r, -1, 1)
       record(words)
@@ -173,6 +178,7 @@ if (process.argv.includes('--barrage')) {
         const low = [x, y, z].map(v => (Math.floor(v / 4) - 5) * 4)
         if (core.bodies_structural_brick_check(...low, 10, 10, 10) > 0) record(core.bodies_flush())
       }
+      measureGrowth(before, 'blast')
       advance(90)
     }
     advance(600)
@@ -183,10 +189,14 @@ if (process.argv.includes('--barrage')) {
   await replay('warm', runs[1][1], [[500775, 411, 678532, 32]], -1)
   const desktop = []
   for (const [name, budget, hits] of runs) {
+    const hashes = []
     for (let j = 0; j < 12; j++) {
       const d = k => ((j * 7 + k * 5) % 9) - 4
       const result = await replay(name, budget, hits.map(([x, y, z, r], i) =>
         j ? [x + d(i), Math.floor(y + d(i + 3) / 2), z + d(i + 6), r] : [x, y, z, r]), j)
+      // The original 12-pass sweep repeats offsets 1 and 2 after nine passes.
+      if (j > 9) assert.equal(result.hash, hashes[j - 9], `${name} replay diverged on pass ${j}`)
+      hashes.push(result.hash)
       if (name !== 'phone') desktop.push(result)
     }
   }
