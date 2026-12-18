@@ -775,16 +775,21 @@ const remainingColdDraws = new Set([
 export function withColdDraws(result, report) {
   const meta = report?.meta, gaps = meta?.coldDrawGaps ?? []
   const draws = gaps.filter((g) => !g.behindLoader)
+  const dismissed = meta?.loaderDismissedAtMs
+  let missing = dismissed === null || (!meta?.coldDrawGaps && !(finite(dismissed) && Array.isArray(report?.events)))
   // The two recorder rings age out independently. A gap carries the precise boot flag. Its matching event
   // uses a second clock read, rounded to ms. An event alone has no measured gap.
   for (const e of report?.events ?? []) {
-    if (e.kind !== 'cold_draw' || meta?.loaderDismissedAtMs === null || e.t < meta?.loaderDismissedAtMs || e.data?.behindLoader) continue
+    if (e.kind !== 'cold_draw' || e.data?.behindLoader) continue
     const pipeline = e.data?.pipeline ?? (finite(e.data?.n) ? `march-shade #${e.data.n}` : 'unknown')
-    if (!gaps.some((g) => g.pipeline === pipeline && Math.abs(g.t - e.t) <= 1)) draws.push({ t: e.t, pipeline, maxGapMs: null })
+    if (gaps.some((g) => g.pipeline === pipeline && Math.abs(g.t - e.t) <= 1)) continue
+    // Without its gap, a rounded event straddling dismissal cannot be assigned to either phase.
+    if (!finite(dismissed, e.t) || Math.abs(e.t - dismissed) <= 0.5) { missing = true; continue }
+    if (e.t > dismissed) draws.push({ t: e.t, pipeline, maxGapMs: null })
   }
   const iphone = /iPhone/i.test(meta?.env?.ua)
   const unexpected = draws.filter((g) => iphone || !remainingColdDraws.has(g.pipeline))
-  const missing = !meta || meta.loaderDismissedAtMs === null || (!meta.coldDrawGaps && !Array.isArray(report.events)) || report.summary?.coldDraws > draws.length
+  if (report?.summary?.coldDraws > draws.length) missing = true
   const status = unexpected.length ? 'fail' : missing ? 'not-measured' : 'pass'
   const cold = check('cold-draws', 'No new pipeline first drawn after the loader closes', status, {
     count: draws.length, unexpected, ...(missing && { why: 'missing or incomplete first-draw recording' }),

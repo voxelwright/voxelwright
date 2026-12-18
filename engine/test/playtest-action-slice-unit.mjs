@@ -1075,8 +1075,11 @@ test('both slices reject new first draws after dismissal, including variants of 
   assert.equal(check({ meta, events }).verdict, 'PASS')
   assert.equal(check({ meta: { ...meta, env: { ua: 'iPhone' } }, events }).verdict, 'FAIL')
   assert.equal(check(null).verdict, 'INCOMPLETE')
+  assert.equal(check({ meta: {}, events }).verdict, 'INCOMPLETE', 'event-only reports need a dismissal time')
+  assert.equal(check({ meta: { coldDrawGaps: [boot, known] }, events }).verdict, 'PASS', 'gap flags establish the phase')
   assert.equal(check({ meta, events, summary: { coldDraws: 2 } }).verdict, 'INCOMPLETE')
   assert.equal(check({ meta: { loaderDismissedAtMs: 100 }, events: [] }).verdict, 'PASS')
+  assert.equal(check({ meta: { loaderDismissedAtMs: 90.2 }, events }).verdict, 'INCOMPLETE', 'rounded boot boundary')
   const newDraw = { t: 110, pipeline: 'street-halo-new', maxGapMs: 16.7 }
   const more = [...events, { kind: 'cold_draw', t: 105, data: { n: 2 } }, { kind: 'cold_draw', t: 118, data: { pipeline: 'new' } }]
   const result = check({ meta: { ...meta, coldDrawGaps: [boot, known, newDraw] }, events: more })
