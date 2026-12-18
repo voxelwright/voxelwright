@@ -13,7 +13,9 @@
 //   node test/factory.mjs
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { deflateSync } from 'node:zlib'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { createServer, request } from 'node:http'
@@ -43,6 +45,13 @@ assert.equal(estimate(car).dropIn, 0)
 for (const step of ['nowheels', 'key']) assert.deepEqual(car.nodes.find((n) => n.id === step).images, ['{sheet.image}'])
 assert.deepEqual(car.nodes.map((n) => n.id), ['badge', 'sheet', 'nowheels', 'key', 'cut', 'mesh', 'fair', 'assemble', 'pack'])
 assert.equal(car.nodes.find((n) => n.id === 'mesh').views, '{cut.views}')
+const carLocal = resolveWorkflow('car-local', undefined, () => null)
+assert.equal(estimate(carLocal).total, 0, 'car-local has zero fal cost')
+assert.equal(estimate(carLocal).paid, 0, 'car-local has zero paid fal calls')
+assert.equal(estimate(carLocal).subscription, 3, 'car-local uses subscription image steps')
+assert.equal(estimate(carLocal).dropIn, 1, 'car-local expects an imported local mesh')
+assert.equal(carLocal.nodes.find((n) => n.id === 'mesh').provider, 'import')
+assert.ok(carLocal.nodes.every((n) => n.provider !== 'fal'), 'car-local has zero fal fallback')
 const { args: asmArgs, deps: asmDeps } = car.nodes.find(n => n.id === 'assemble')
 // The queue may skip the entire assembler. Each renderer input must also
 // invalidate the outer step, or a shader edit can leave old pictures valid.
@@ -624,6 +633,36 @@ try {
   server.close()
 
   // A stream can name a convincing path in its reply, or have no successful image tool call.
+  const makePng = (w, h) => {
+    const ihdr = Buffer.alloc(13)
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6
+    const crc = (buf) => {
+      let c = 0xffffffff
+      for (const byte of buf) { c ^= byte; for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0) }
+      return (c ^ 0xffffffff) >>> 0
+    }
+    const chunk = (tag, body) => {
+      const len = Buffer.alloc(4); len.writeUInt32BE(body.length, 0)
+      const type = Buffer.from(tag, 'ascii')
+      const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(Buffer.concat([type, body])), 0)
+      return Buffer.concat([len, type, body, sum])
+    }
+    const row = Buffer.alloc(1 + w * 4)
+    const idat = deflateSync(Buffer.concat(Array.from({ length: h }, () => row)))
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))])
+  }
+  const makeJpeg = (w, h) => {
+    const sof = Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, (h >> 8) & 0xff, h & 0xff, (w >> 8) & 0xff, w & 0xff, 0x01, 0x01, 0x11, 0x00])
+    return Buffer.concat([Buffer.from([0xff, 0xd8]), sof, Buffer.from([0xff, 0xd9])])
+  }
+  const makeWebp = (w, h) => {
+    const buf = Buffer.alloc(25)
+    buf.write('RIFF', 0, 'latin1'); buf.writeUInt32LE(17, 4); buf.write('WEBP', 8, 'latin1')
+    buf.write('VP8L', 12, 'latin1'); buf.writeUInt32LE(5, 16); buf[20] = 0x2f
+    buf.writeUInt32LE(((w - 1) & 0x3fff) | (((h - 1) & 0x3fff) << 14), 21)
+    return buf
+  }
+  const sha256 = (b) => createHash('sha256').update(b).digest('hex')
   const conversation = '11111111-2222-4333-8444-555555555555'
   const streams = [
     { event: 'init', conversation_id: conversation },
@@ -631,16 +670,87 @@ try {
     { event: 'result', result: { status: 'SUCCESS', conversation_id: conversation, response: '/unrelated/photo.png' } },
   ]
   const stream = (entries) => entries.map((e) => JSON.stringify(e)).join('\n')
-  const image = join(data, conversation, 'output.png')
-  mkdirSync(join(data, conversation))
+  const convDir = join(data, conversation)
+  const image = join(convDir, 'output.png')
+  mkdirSync(convDir)
+  // Zero valid files -> throws.
+  assert.throws(() => generatedPicture(stream(streams), 0, data))
+  writeFileSync(join(convDir, 'notes.txt'), 'not an image')
+  assert.throws(() => generatedPicture(stream(streams), 0, data))
+  // Symlink alone -> throws.
   symlinkSync(factory.store.uploadPath(photo), image)
   assert.throws(() => generatedPicture(stream(streams), 0, data))
   rmSync(image)
+  // Single valid file -> returns bytes + metadata.
   writeFileSync(image, PNG)
-  assert.deepEqual(generatedPicture(stream(streams), 0, data), PNG)
+  const single = generatedPicture(stream(streams), 0, data)
+  assert.deepEqual(single.bytes, PNG)
+  assert.equal(single.drawCount, 1)
+  assert.equal(single.width, 1)
+  assert.equal(single.height, 1)
+  assert.equal(single.sha256, sha256(PNG))
+  // Stale file alone -> throws.
   assert.throws(() => generatedPicture(stream(streams), Date.now() + 10_000, data))
+  // Failed / incomplete / corrupt streams -> throw.
   assert.throws(() => generatedPicture(stream([streams[0], streams[2]]), 0, data))
-  ok('subscription reads only a fresh picture from its own successful image conversation')
+  assert.throws(() => generatedPicture(stream([streams[0], streams[1], { event: 'result', result: { status: 'ERROR', conversation_id: conversation } }]), 0, data))
+  assert.throws(() => generatedPicture(stream([streams[0], { event: 'step_update', step_update: { state: 'DONE', tool_name: 'invoke_subagent', subagent_info: { subagents: [{ type_name: 'other' }] } } }, streams[2]]), 0, data))
+  assert.throws(() => generatedPicture('{bad-json', 0, data))
+
+  // #1996 multi-draw: 2+ valid fresh files select newest + accurate drawCount, dimensions, and sha256.
+  const imgOlder = makePng(64, 36)
+  const imgNewer = makePng(1344, 756)
+  const olderPath = join(convDir, 'draw-1.png')
+  const newerPath = join(convDir, 'draw-2.png')
+  rmSync(image)
+  writeFileSync(olderPath, imgOlder)
+  writeFileSync(newerPath, imgNewer)
+  const tBase = Date.now() / 1000
+  utimesSync(olderPath, tBase - 10, tBase - 10)
+  utimesSync(newerPath, tBase - 2, tBase - 2)
+  const multi = generatedPicture(stream(streams), (tBase - 20) * 1000, data)
+  assert.deepEqual(multi.bytes, imgNewer)
+  assert.equal(multi.drawCount, 2)
+  assert.equal(multi.width, 1344)
+  assert.equal(multi.height, 756)
+  assert.equal(multi.sha256, sha256(imgNewer))
+
+  // Timestamp tie: identical mtimeMs breaks deterministically by filename (descending).
+  const tieA = makeJpeg(320, 180)
+  const tieB = makeWebp(640, 360)
+  rmSync(olderPath); rmSync(newerPath)
+  const tiePathA = join(convDir, 'draw-a.jpg')
+  const tiePathB = join(convDir, 'draw-b.webp')
+  writeFileSync(tiePathA, tieA)
+  writeFileSync(tiePathB, tieB)
+  utimesSync(tiePathA, tBase - 3, tBase - 3)
+  utimesSync(tiePathB, tBase - 3, tBase - 3)
+  const tied = generatedPicture(stream(streams), (tBase - 20) * 1000, data)
+  assert.deepEqual(tied.bytes, tieB)
+  assert.equal(tied.drawCount, 2)
+  assert.equal(tied.width, 640)
+  assert.equal(tied.height, 360)
+  assert.equal(tied.sha256, sha256(tieB))
+
+  // Stale file alongside a fresh file: stale is excluded, fresh is selected with drawCount 1.
+  utimesSync(tiePathA, tBase - 60, tBase - 60)
+  const withStale = generatedPicture(stream(streams), (tBase - 10) * 1000, data)
+  assert.deepEqual(withStale.bytes, tieB)
+  assert.equal(withStale.drawCount, 1)
+
+  // Security & corrupt candidates fail closed even alongside a valid fresh image.
+  symlinkSync(factory.store.uploadPath(photo), join(convDir, 'evil.png'))
+  assert.throws(() => generatedPicture(stream(streams), (tBase - 10) * 1000, data), /did not return/)
+  rmSync(join(convDir, 'evil.png'))
+  writeFileSync(join(convDir, 'corrupt.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]))
+  assert.throws(() => generatedPicture(stream(streams), (tBase - 10) * 1000, data), /did not return/)
+  rmSync(join(convDir, 'corrupt.png'))
+  const hardTarget = join(data, 'hardlink-target.png')
+  writeFileSync(hardTarget, PNG)
+  linkSync(hardTarget, join(convDir, 'hardlink.png'))
+  assert.throws(() => generatedPicture(stream(streams), (tBase - 10) * 1000, data), /did not return/)
+  rmSync(join(convDir, 'hardlink.png'))
+  ok('subscription handles multi-draw, deterministic timestamp ties, dimensions, and rejects symlinks, hardlinks, stale/corrupt files, and failed streams')
 
   // Real workflow image definitions. Make cut a copy so the mesh can prove a key-only edit is free.
   const bases = join(data, 'bases')
@@ -657,10 +767,23 @@ try {
   const offline = fresh.runner.createJob(subRequest)
   assert.match((await until(offline.id, 'failed')).nodes.sheet.error, /offline/)
   const calls = [], releases = []
-  const imageProvider = async ({ onSubmit, prompt }) => {
+  let failSheet = false
+  const sheetImg = makePng(1344, 756)
+  const sheetDigest = sha256(sheetImg)
+  const imageProvider = async ({ onSubmit, prompt, params }) => {
     onSubmit()
     calls.push(prompt)
+    if (failSheet && prompt.includes('2×2 studio sheet')) throw new Error('interrupted image request')
     if (calls.length === 2 || calls.length === 3) await new Promise((r) => releases.push(r))
+    if (prompt.includes('2×2 studio sheet')) {
+      return {
+        bytes: sheetImg,
+        drawCount: 2,
+        sha256: sheetDigest,
+        requestedSize: { resolution: params?.resolution ?? null, aspect_ratio: params?.aspect_ratio ?? null },
+        actualSize: { width: 1344, height: 756 },
+      }
+    }
     return PNG
   }
   const restart = () => {
@@ -675,19 +798,53 @@ try {
   releases.forEach((r) => r())
   await until(id2, 'waiting')
   factory.runner.importStep(id2, 'mesh', fresh.store.saveUpload(GLB).id)
-  await until(id2, 'review')
+  const done2 = await until(id2, 'review')
+  assert.equal(done2.nodes.sheet.drawCount, 2)
+  assert.equal(done2.nodes.sheet.sha256, sheetDigest)
+  assert.deepEqual(done2.nodes.sheet.requestedSize, { resolution: '2K', aspect_ratio: '16:9' })
+  assert.deepEqual(done2.nodes.sheet.actualSize, { width: 1344, height: 756 })
+  assert.equal(done2.nodes.nowheels.drawCount, 1)
+  assert.deepEqual(done2.nodes.nowheels.actualSize, { width: 1, height: 1 })
+  // Metadata persists across daemon restart & step reuse, and exposes through MCP forAgent.
+  restart()
+  const reloaded = fresh.store.readJob(id2)
+  assert.equal(reloaded.nodes.sheet.drawCount, 2)
+  assert.deepEqual(reloaded.nodes.sheet.actualSize, { width: 1344, height: 756 })
+  const mcpJob = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'factory_job', arguments: { id: id2 } } }, {
+    data: join(data, 'subscription'),
+    daemon: { url: 'http://127.0.0.1:1/', token: 'x' },
+    fetchImpl: async () => new Response(JSON.stringify({ ...reloaded, summary: factory.runner.summary(reloaded) }), { status: 200 }),
+  })
+  const mcpParsed = JSON.parse(mcpJob.result.content[0].text)
+  const mcpSheet = mcpParsed.steps.find((s) => s.id === 'sheet')
+  assert.equal(mcpSheet.drawCount, 2)
+  assert.deepEqual(mcpSheet.actualSize, { width: 1344, height: 756 })
+  assert.equal(mcpSheet.sha256, sheetDigest)
   factory.runner.retry(id2, { from: 'key' })
-  assert.equal((await until(id2, 'review')).nodes.mesh.reused, true)
+  const afterKeyRetry = await until(id2, 'review')
+  assert.equal(afterKeyRetry.nodes.mesh.reused, true)
+  assert.equal(afterKeyRetry.nodes.sheet.drawCount, 2)
+  assert.deepEqual(afterKeyRetry.nodes.sheet.actualSize, { width: 1344, height: 756 })
   assert.equal(calls.length, 4)
   const accepted = fresh.store.readJob(id2)
   const saved = join(factory.runner.nodeDir(accepted, 'sheet'), accepted.snapshot.nodes.find(n => n.id === 'sheet').out.image)
-  writeFileSync(saved, Buffer.alloc(PNG.length))
+  writeFileSync(saved, Buffer.alloc(sheetImg.length))
   factory.runner.retry(id2)
   assert.match((await until(id2, 'failed')).nodes.sheet.error, /saved file changed/)
   assert.equal(calls.length, 4, 'a changed file must not start a new subscription request')
-  writeFileSync(saved, PNG)
+  writeFileSync(saved, sheetImg)
   factory.runner.retry(id2)
   assert.equal((await until(id2, 'review')).nodes.sheet.reused, true)
+  // A fresh take that fails clears stale image metadata instead of carrying over take 1's dimensions/draws.
+  failSheet = true
+  factory.runner.retry(id2, { from: 'sheet' })
+  const failedSheet = await until(id2, 'failed')
+  assert.equal(failedSheet.nodes.sheet.drawCount, undefined)
+  assert.equal(failedSheet.nodes.sheet.actualSize, undefined)
+  assert.equal(failedSheet.nodes.sheet.sha256, undefined)
+  failSheet = false
+  factory.runner.retry(id2, { from: 'sheet' })
+  await until(id2, 'review')
   const crash = fresh.store.readJob(id2)
   crash.status = 'running'
   Object.assign(crash.nodes.key, { status: 'running', unsure: true, lastKey: null })
@@ -696,8 +853,48 @@ try {
   await until(id2, 'failed')
   factory.runner.retry(id2)
   await until(id2, 'failed')
-  assert.equal(calls.length, 4, 'plain retry must not replay the interrupted edit')
-  ok('subscription is disabled offline, edits overlap, mask-only changes reuse the mesh and restart cannot send twice')
+  assert.equal(calls.length, 8, 'plain retry must not replay the interrupted edit')
+  ok('subscription is disabled offline, edits overlap, image metadata persists/reconciles across reload/retry, mask-only changes reuse the mesh and restart cannot send twice')
+
+  // Deliverable 2: car-local workflow validates, imports local mesh, and cannot submit a paid fal request.
+  const localBranch = structuredClone(carLocal)
+  localBranch.nodes = localBranch.nodes.slice(0, 6)
+  Object.assign(localBranch.nodes[4], { tool: 'node', program: 'engine/test/fixtures/factory/step.mjs',
+    args: ['copy', '{nowheels.image}', '{dir}/views', '{key.image}'], out: { views: 'views' } })
+  writeFileSync(join(bases, 'car-local.json'), JSON.stringify(localBranch))
+  const localData = join(data, 'car-local')
+  const localFactory = createFactory({
+    data: localData,
+    bases,
+    keyFn: () => 'test-key',
+    fetchImpl: async (url) => { throw new Error(`car-local must never submit a paid fal request (tried ${url})`) },
+  })
+  const localRunner = createRunner({
+    store: localFactory.store,
+    bases,
+    keyFn: () => 'test-key',
+    fetchImpl: async (url) => { throw new Error(`car-local must never submit a paid fal request (tried ${url})`) },
+    imageProvider,
+  })
+  localRunner.recover()
+  const localJob = localRunner.createJob({ workflow: 'car-local', inputs: { photos: [localFactory.store.saveUpload(PNG).id] }, by: 'test' })
+  const untilLocal = async (want, ms = 20_000) => {
+    const end = Date.now() + ms
+    for (;;) {
+      const j = localRunner.job(localJob.id)
+      if ([want].flat().includes(j.status)) return j
+      if (Date.now() > end) throw new Error(`car-local job ${localJob.id} is ${j.status}, not ${want}`)
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }
+  const waitingLocal = await untilLocal('waiting')
+  assert.equal(waitingLocal.nodes.mesh.status, 'waiting', 'car-local pauses for imported local mesh instead of calling fal')
+  const localGlbId = localFactory.store.saveUpload(GLB).id
+  localRunner.importStep(localJob.id, 'mesh', localGlbId, { by: 'test' })
+  const reviewLocal = await untilLocal('review')
+  assert.equal(reviewLocal.nodes.mesh.imported, localGlbId)
+  assert.equal(localRunner.summary(reviewLocal).cost, 0)
+  ok('car-local accepts an imported local mesh and cannot submit a paid fal request')
 } finally {
   delete process.env.FACTORY_TEST_FAIL
   rmSync(data, { recursive: true, force: true })

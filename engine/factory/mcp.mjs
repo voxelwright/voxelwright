@@ -119,6 +119,10 @@ function forAgent(job, data) {
         id: n.id, label: n.label, kind: n.kind, status: st.status, take: st.attempt, reused: st.reused || undefined, seconds: st.ms ? Math.round(st.ms / 1000) : undefined, cost: st.cost ?? undefined,
         provider: n.kind === 'program' ? 'local' : n.provider, model: n.model, prompt: n.prompt, params: n.params, program: n.program,
         error: st.error ?? undefined, remote: st.remote?.requestId ? { request: st.remote.requestId, status: st.remote.status } : undefined,
+        ...(st.drawCount != null ? { drawCount: st.drawCount } : {}),
+        ...(st.sha256 ? { sha256: st.sha256 } : {}),
+        ...(st.requestedSize ? { requestedSize: st.requestedSize } : {}),
+        ...(st.actualSize ? { actualSize: st.actualSize } : {}),
         files: st.status === 'done' ? Object.fromEntries(Object.entries(n.out).map(([k, p]) => [k, join(dir, 'nodes', n.id, p)])) : undefined,
         log: n.kind === 'program' ? join(dir, 'nodes', n.id, 'log.txt') : undefined,
       }

@@ -84,6 +84,10 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 
 The base workflow uses three subscription images, plus one for a new badge when needed. Its one paid fal mesh request is estimated at $0.75. Import the saved sheets and mesh for an offline replay.
 
+[car-local.json](workflows/car-local.json) keeps the same subscription image steps, sheet cutting, fairing, assembly, and game pack review, while switching `mesh` to `provider: "import"` so a local 3D mesh is supplied via `factory_step_import` or **Drop in a file** with zero paid `fal` calls.
+
+When the subscription image tool draws more than once in a conversation, `generatedPicture` (`agy.mjs`) validates every candidate file in that conversation directory, selects the newest valid fresh image (breaking timestamp ties by filename), and the runner records `drawCount`, `sha256`, `requestedSize`, and `actualSize` (`width`, `height`) on the step so retries, restarts, the MCP tools, and the Factory page display the real returned dimensions and draw count.
+
 A step's fields can hold references: `{input.<name>}`, `{<step>.<output>}`, `{dir}` (the step's own folder), `{repo}`, `{python}` and `{blender}`. The factory refuses a workflow that does not hold: an unknown model, a missing program, a step that reads one that runs later or only sometimes.
 
 An edit names only what it changes (`prompt`, `provider`, `model`, `params`, `enabled`), and each save is a version. The edits are kept in `<data>/workflows/<id>.json`, so a later change to the base still reaches the edited workflow and its forks. A fork follows its parent's latest version. Version 0 is the base alone.
@@ -120,6 +124,7 @@ The factory listens on this machine only. Requests must name one of its own host
 | `store.mjs` | The data folder: jobs, uploads, brands, garage. |
 | `fal.mjs` | fal's queue API: submit, wait, fetch a result. |
 | `mcp.mjs` | The MCP tools. |
+| `agy.mjs` | The Antigravity subscription image tool (`generatedPicture`, `generateImage`, pixel-dimension decoding). |
 | `public/` | The page, on the Voxelmorphism kit's plain CSS. |
 | `programs/` | The stage programs the car workflow runs. Every other stage is in `engine/sf`. |
 
