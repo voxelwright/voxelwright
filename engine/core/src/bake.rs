@@ -338,6 +338,337 @@ pub(crate) fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c
 
 // ── Pose, orient & fit ──────────────────────────────────────────────────────
 
+/// Fits the horizontal yaw angle (in degrees) of the mesh's left/right geometric mirror plane
+/// by rasterizing the exact outermost +/-across surface envelope on a (along, up) side-view grid.
+///
+/// Unlike an area-weighted triangle histogram, the outer envelope at each (along, up) ray depends
+/// strictly on the geometric surface and is invariant to side-to-side triangle density differences,
+/// local re-cuts, and internal double-wall shells (#2003).
+#[allow(clippy::too_many_arguments)]
+fn mirror_plane_yaw_deg(
+    verts: &[f32],
+    indices: &[u32],
+    o0: usize,
+    o1: usize,
+    up: usize,
+    mean0: f64,
+    mean1: f64,
+    pca_deg: f64,
+) -> f64 {
+    const NX: usize = 96;
+    const NY: usize = 32;
+    const CELLS: usize = NX * NY;
+
+    let v_count = verts.len() / 3;
+    let t_count = indices.len() / 3;
+    if v_count < 3 || t_count == 0 {
+        return pca_deg;
+    }
+
+    // Precompute centered horizontal coordinates and height once.
+    let mut vp0 = Vec::with_capacity(v_count);
+    let mut vp1 = Vec::with_capacity(v_count);
+    let mut v_up = Vec::with_capacity(v_count);
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    for i in 0..v_count {
+        let p0 = verts[i * 3 + o0] as f64 - mean0;
+        let p1 = verts[i * 3 + o1] as f64 - mean1;
+        let y = verts[i * 3 + up] as f64;
+        if !(p0.is_finite() && p1.is_finite() && y.is_finite()) {
+            return pca_deg;
+        }
+        vp0.push(p0);
+        vp1.push(p1);
+        v_up.push(y);
+        if y < y_min {
+            y_min = y;
+        }
+        if y > y_max {
+            y_max = y;
+        }
+    }
+    let y_span = y_max - y_min;
+    if y_span <= 1e-9 {
+        return pca_deg;
+    }
+    let inv_dy = (NY as f64) / y_span;
+    let mut v_fy = Vec::with_capacity(v_count);
+    for &y in &v_up {
+        v_fy.push((y - y_min) * inv_dy - 0.5);
+    }
+
+    let mut v_al = vec![0.0f64; v_count];
+    let mut v_fx = vec![0.0f64; v_count];
+    let mut v_ac = vec![0.0f64; v_count];
+    let mut max_ac = vec![f64::NEG_INFINITY; CELLS];
+    let mut min_ac = vec![f64::INFINITY; CELLS];
+    let mut pts: Vec<(f64, f64)> = Vec::with_capacity(CELLS);
+    let mut scratch_mid: Vec<f64> = Vec::with_capacity(CELLS);
+
+    let mut eval_at = |deg: f64| -> (f64, f64) {
+        let rad = deg.to_radians();
+        let cs = rad.cos();
+        let sn = rad.sin();
+        let mut al_min = f64::INFINITY;
+        let mut al_max = f64::NEG_INFINITY;
+        let mut ac_min = f64::INFINITY;
+        let mut ac_max = f64::NEG_INFINITY;
+        for i in 0..v_count {
+            let al = vp0[i] * cs + vp1[i] * sn;
+            let ac = -vp0[i] * sn + vp1[i] * cs;
+            v_al[i] = al;
+            v_ac[i] = ac;
+            if al < al_min {
+                al_min = al;
+            }
+            if al > al_max {
+                al_max = al;
+            }
+            if ac < ac_min {
+                ac_min = ac;
+            }
+            if ac > ac_max {
+                ac_max = ac;
+            }
+        }
+        let al_span = al_max - al_min;
+        let ac_span = ac_max - ac_min;
+        if al_span <= 1e-9 || ac_span <= 1e-9 {
+            return (f64::INFINITY, 0.0);
+        }
+        let inv_dx = (NX as f64) / al_span;
+        for i in 0..v_count {
+            v_fx[i] = (v_al[i] - al_min) * inv_dx - 0.5;
+        }
+        max_ac.fill(f64::NEG_INFINITY);
+        min_ac.fill(f64::INFINITY);
+
+        let max_ix_f = (NX - 1) as f64;
+        let max_iy_f = (NY - 1) as f64;
+        for t in 0..t_count {
+            let i0 = indices[t * 3] as usize;
+            let i1 = indices[t * 3 + 1] as usize;
+            let i2 = indices[t * 3 + 2] as usize;
+            let x0 = v_fx[i0];
+            let x1 = v_fx[i1];
+            let x2 = v_fx[i2];
+            let hi_x = x0.max(x1).max(x2);
+            if hi_x < 0.0 {
+                continue;
+            }
+            let lo_x = x0.min(x1).min(x2);
+            if lo_x > max_ix_f {
+                continue;
+            }
+            let ix0 = if lo_x <= 0.0 {
+                0usize
+            } else {
+                let f = lo_x as usize;
+                if (f as f64) < lo_x { f + 1 } else { f }
+            };
+            let ix1 = (hi_x as usize).min(NX - 1);
+            if ix0 > ix1 {
+                continue;
+            }
+            let y0 = v_fy[i0];
+            let y1 = v_fy[i1];
+            let y2 = v_fy[i2];
+            let hi_y = y0.max(y1).max(y2);
+            if hi_y < 0.0 {
+                continue;
+            }
+            let lo_y = y0.min(y1).min(y2);
+            if lo_y > max_iy_f {
+                continue;
+            }
+            let iy0 = if lo_y <= 0.0 {
+                0usize
+            } else {
+                let f = lo_y as usize;
+                if (f as f64) < lo_y { f + 1 } else { f }
+            };
+            let iy1 = (hi_y as usize).min(NY - 1);
+            if iy0 > iy1 {
+                continue;
+            }
+            let e1x = x1 - x0;
+            let e1y = y1 - y0;
+            let e2x = x2 - x0;
+            let e2y = y2 - y0;
+            let denom = e1x * e2y - e2x * e1y;
+            if denom.abs() <= 1e-12 {
+                continue;
+            }
+            let inv_d = 1.0 / denom;
+            let ac0 = v_ac[i0];
+            let ac1 = v_ac[i1];
+            let ac2 = v_ac[i2];
+            for iy in iy0..=iy1 {
+                let dy = iy as f64 - y0;
+                let row = iy * NX;
+                for ix in ix0..=ix1 {
+                    let dx = ix as f64 - x0;
+                    let w1 = (dx * e2y - e2x * dy) * inv_d;
+                    if w1 < -1e-9 {
+                        continue;
+                    }
+                    let w2 = (e1x * dy - dx * e1y) * inv_d;
+                    if w2 < -1e-9 || w1 + w2 > 1.0 + 1e-9 {
+                        continue;
+                    }
+                    let ac = (1.0 - w1 - w2) * ac0 + w1 * ac1 + w2 * ac2;
+                    let cell = row + ix;
+                    if ac > max_ac[cell] {
+                        max_ac[cell] = ac;
+                    }
+                    if ac < min_ac[cell] {
+                        min_ac[cell] = ac;
+                    }
+                }
+            }
+        }
+
+        pts.clear();
+        scratch_mid.clear();
+        let min_width = 0.25 * ac_span;
+        let dx_step = al_span / (NX as f64);
+        for iy in 0..NY {
+            let row = iy * NX;
+            for ix in 0..NX {
+                let hi = max_ac[row + ix];
+                let lo = min_ac[row + ix];
+                if hi.is_finite() && lo.is_finite() && (hi - lo) > min_width {
+                    let al_c = al_min + (ix as f64 + 0.5) * dx_step;
+                    let mid_c = 0.5 * (hi + lo);
+                    pts.push((al_c, mid_c));
+                    scratch_mid.push(mid_c);
+                }
+            }
+        }
+        if pts.len() < 8 {
+            return (f64::INFINITY, 0.0);
+        }
+
+        // Median lateral offset + trimmed L1 mirror discrepancy (normalized by al_span).
+        let mid_idx = scratch_mid.len() / 2;
+        let (_, m_ref, _) = scratch_mid.select_nth_unstable_by(mid_idx, |a, b| a.total_cmp(b));
+        let mut m = *m_ref;
+        let tau = (0.015 * al_span).max(1e-9);
+        let mut trimmed_sum = 0.0f64;
+        for &(_, mid_c) in &pts {
+            trimmed_sum += (mid_c - m).abs().min(tau);
+        }
+        let cost = trimmed_sum / (pts.len() as f64 * al_span);
+
+        // Huber IRLS fit of mid_c = m + slope * al_c to get the mirror-plane angle step.
+        let huber = (0.010 * al_span).max(1e-9);
+        let mut slope = 0.0f64;
+        for _ in 0..6 {
+            let mut sw = 0.0f64;
+            let mut swx = 0.0f64;
+            let mut swxx = 0.0f64;
+            let mut swy = 0.0f64;
+            let mut swxy = 0.0f64;
+            for &(x, y) in &pts {
+                let r = (y - (m + slope * x)).abs();
+                let w = if r <= huber { 1.0 } else { huber / r };
+                sw += w;
+                swx += w * x;
+                swxx += w * x * x;
+                swy += w * y;
+                swxy += w * x * y;
+            }
+            let det = sw * swxx - swx * swx;
+            if det.abs() <= 1e-18 {
+                break;
+            }
+            m = (swxx * swy - swx * swxy) / det;
+            slope = (sw * swxy - swx * swy) / det;
+        }
+        (cost, slope)
+    };
+
+    let mut best_deg = pca_deg;
+    let mut best_cost = f64::INFINITY;
+
+    let mut refine_from = |start_deg: f64, best_deg: &mut f64, best_cost: &mut f64| {
+        let mut deg = start_deg;
+        for _ in 0..7 {
+            let (cost, slope) = eval_at(deg);
+            if cost < *best_cost {
+                *best_cost = cost;
+                *best_deg = deg;
+            }
+            if !cost.is_finite() {
+                break;
+            }
+            let step_deg = (0.85 * slope.atan().to_degrees()).clamp(-12.0, 12.0);
+            if step_deg.abs() < 0.002 {
+                break;
+            }
+            deg += step_deg;
+        }
+    };
+
+    refine_from(pca_deg, &mut best_deg, &mut best_cost);
+    // If PCA was severely skewed by non-car geometry or extreme density imbalance, probe wider basins.
+    if !best_cost.is_finite() || best_cost > 0.015 {
+        for &offset in &[-10.0, 10.0] {
+            refine_from(pca_deg + offset, &mut best_deg, &mut best_cost);
+        }
+    }
+    if !best_cost.is_finite() {
+        return pca_deg;
+    }
+    // Already exact to < 0.05 mm on a 4.6 m body: no further golden-section polish needed.
+    if best_cost < 1e-5 {
+        return best_deg;
+    }
+
+    // Fine golden-section polish around best_deg (+/-0.15 deg -> ~0.01 deg precision)
+    // directly minimizing the trimmed mirror-plane discrepancy.
+    const INV_PHI: f64 = 0.618_033_988_749_894_9;
+    let mut a = best_deg - 0.15;
+    let mut b = best_deg + 0.15;
+    let mut c = b - INV_PHI * (b - a);
+    let mut d = a + INV_PHI * (b - a);
+    let mut fc = eval_at(c).0;
+    let mut fd = eval_at(d).0;
+    if fc < best_cost {
+        best_cost = fc;
+        best_deg = c;
+    }
+    if fd < best_cost {
+        best_cost = fd;
+        best_deg = d;
+    }
+    for _ in 0..6 {
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - INV_PHI * (b - a);
+            fc = eval_at(c).0;
+            if fc < best_cost {
+                best_cost = fc;
+                best_deg = c;
+            }
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + INV_PHI * (b - a);
+            fd = eval_at(d).0;
+            if fd < best_cost {
+                best_cost = fd;
+                best_deg = d;
+            }
+        }
+    }
+    best_deg
+}
+
 fn pose_and_fit(
     verts: &[f32],
     indices: &[u32],
@@ -405,91 +736,10 @@ fn pose_and_fit(
     let pca_rad = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
     let pca_deg = pca_rad.to_degrees();
 
-    // 2. Refine yaw by maximizing L/R area histogram overlap (coarse 0.5° then fine 0.05°).
-    // Subsample if very dense so symmetry search takes < 15 ms even on 600K-tri meshes.
-    let step = (areas.len() / 24_000).max(1);
-    let mut p0s = Vec::with_capacity(areas.len() / step + 1);
-    let mut p1s = Vec::with_capacity(areas.len() / step + 1);
-    let mut pas = Vec::with_capacity(areas.len() / step + 1);
-    let mut sub_sum = 0.0f64;
-    for i in (0..areas.len()).step_by(step) {
-        p0s.push(tc0[i] - mean0);
-        p1s.push(tc1[i] - mean1);
-        pas.push(areas[i]);
-        sub_sum += areas[i];
-    }
-
-    let mut hist = vec![0.0f64; 128 * 64];
-    let mut along_buf = vec![0.0f64; p0s.len()];
-    let mut across_buf = vec![0.0f64; p0s.len()];
-    let mut sort_buf = vec![0.0f64; p0s.len()];
-
-    let mut alike_at = |deg: f64| -> f64 {
-        let rad = deg.to_radians();
-        let cs = rad.cos();
-        let sn = rad.sin();
-        let mut alo_min = f64::INFINITY;
-        let mut alo_max = f64::NEG_INFINITY;
-        for i in 0..p0s.len() {
-            let al = p0s[i] * cs + p1s[i] * sn;
-            let ac = -p0s[i] * sn + p1s[i] * cs;
-            along_buf[i] = al;
-            across_buf[i] = ac;
-            sort_buf[i] = ac;
-            if al < alo_min {
-                alo_min = al;
-            }
-            if al > alo_max {
-                alo_max = al;
-            }
-        }
-        let n = sort_buf.len();
-        let q_lo = ((n as f64 * 0.002) as usize).min(n - 1);
-        let q_hi = ((n as f64 * 0.998) as usize).min(n - 1);
-        let (_, lo_val, _) = sort_buf.select_nth_unstable_by(q_lo, |a, b| a.total_cmp(b));
-        let lo = *lo_val;
-        let (_, hi_val, _) = sort_buf.select_nth_unstable_by(q_hi, |a, b| a.total_cmp(b));
-        let hi = *hi_val;
-        let mid = 0.5 * (lo + hi);
-        let half = (0.5 * (hi - lo)).max(1e-9);
-        let span = (alo_max - alo_min).max(1e-9);
-        hist.fill(0.0);
-        for i in 0..n {
-            let bx = (((along_buf[i] - alo_min) / span) * 128.0).floor() as isize;
-            let bz = (((across_buf[i] - mid + half) / (2.0 * half)) * 64.0).floor() as isize;
-            if bx >= 0 && bx < 128 && bz >= 0 && bz < 64 {
-                hist[(bx as usize) * 64 + (bz as usize)] += pas[i];
-            }
-        }
-        let mut overlap = 0.0f64;
-        for x in 0..128 {
-            let row = x * 64;
-            for z in 0..64 {
-                overlap += hist[row + z].min(hist[row + (63 - z)]);
-            }
-        }
-        overlap / sub_sum.max(1e-9)
-    };
-
-    let mut best_deg = pca_deg;
-    let mut best_score = -1.0f64;
-    for k in -24..=24 {
-        let d = pca_deg + k as f64 * 0.5;
-        let sc = alike_at(d);
-        if sc > best_score {
-            best_score = sc;
-            best_deg = d;
-        }
-    }
-    let coarse_deg = best_deg;
-    for k in -10..=10 {
-        let d = coarse_deg + k as f64 * 0.05;
-        let sc = alike_at(d);
-        if sc > best_score {
-            best_score = sc;
-            best_deg = d;
-        }
-    }
+    // 2. Refine yaw by fitting the outer-envelope left/right mirror plane (#2003).
+    // Rasterizing the full mesh's outermost +/-across envelope on a (along, up) grid is invariant
+    // to triangle density and local re-cuts (unlike area-histogram overlap over subsampled faces).
+    let best_deg = mirror_plane_yaw_deg(verts, indices, o0, o1, up, mean0, mean1, pca_deg);
 
     let yaw_in_file = ((best_deg + 45.0).rem_euclid(90.0)) - 45.0;
     let rad = best_deg.to_radians();
@@ -2985,5 +3235,156 @@ mod tests {
         assert_ne!(out.cells[(7 * cd + 10) * cw + 5], 0, "1-cell backing behind recessed cell must stay solid (#1228)");
         // Deep cabin interior well away from the recess stays hollow.
         assert_eq!(out.cells[(7 * cd + 10) * cw + 20], 0, "deep cabin interior must stay hollow");
+    }
+
+    /// #2003: `pose_and_fit` yaw must agree with the geometric mirror plane even under uneven
+    /// side-to-side triangle density, and must not jump when 3-4% of triangles are re-cut.
+    #[test]
+    fn pose_yaw_is_stable_under_uneven_triangle_density_and_recut() {
+        // Build a closed, strictly mirror-symmetric (across z = 0) car-proportioned hull
+        // (length 4.6 along X, height 1.3 along Y, width 1.9 along Z) by lofting symmetric
+        // cross-sections, then subdivide triangles unevenly across left/right and front/rear
+        // without changing the geometric surface at all.
+        let mut base_verts: Vec<[f32; 3]> = Vec::new();
+        let mut base_tris: Vec<[usize; 3]> = Vec::new();
+        // Longitudinal stations: (x, y_bot, y_top, half_w_bot, half_w_mid, half_w_top)
+        let stations: [(f32, f32, f32, f32, f32, f32); 9] = [
+            (-2.30, 0.12, 0.85, 0.72, 0.82, 0.62),
+            (-1.85, 0.05, 1.18, 0.88, 0.95, 0.68),
+            (-1.10, 0.02, 1.32, 0.92, 0.96, 0.66),
+            (-0.20, 0.02, 1.34, 0.93, 0.96, 0.65),
+            ( 0.55, 0.02, 1.24, 0.93, 0.96, 0.67),
+            ( 1.05, 0.03, 0.92, 0.92, 0.95, 0.82),
+            ( 1.65, 0.05, 0.82, 0.88, 0.91, 0.78),
+            ( 2.10, 0.08, 0.72, 0.78, 0.82, 0.68),
+            ( 2.30, 0.14, 0.58, 0.58, 0.64, 0.52),
+        ];
+        // 8-point symmetric ring per station (CCW viewed from +X):
+        // 0: (y_bot, 0), 1: (y_bot, +wb), 2: (y_mid, +wm), 3: (y_top, +wt),
+        // 4: (y_top, 0), 5: (y_top, -wt), 6: (y_mid, -wm), 7: (y_bot, -wb)
+        let ring_n = 8usize;
+        for &(x, yb, yt, wb, wm, wt) in &stations {
+            let ym = yb + 0.52 * (yt - yb);
+            base_verts.push([x, yb, 0.0]);
+            base_verts.push([x, yb, wb]);
+            base_verts.push([x, ym, wm]);
+            base_verts.push([x, yt, wt]);
+            base_verts.push([x, yt, 0.0]);
+            base_verts.push([x, yt, -wt]);
+            base_verts.push([x, ym, -wm]);
+            base_verts.push([x, yb, -wb]);
+        }
+        for s in 0..(stations.len() - 1) {
+            let a0 = s * ring_n;
+            let b0 = (s + 1) * ring_n;
+            for r in 0..ring_n {
+                let rn = (r + 1) % ring_n;
+                base_tris.push([a0 + r, b0 + r, b0 + rn]);
+                base_tris.push([a0 + r, b0 + rn, a0 + rn]);
+            }
+        }
+        // Cap rear (-X) and front (+X) ends symmetrically around their centerlines.
+        let rear_c = base_verts.len();
+        base_verts.push([-2.30, 0.48, 0.0]);
+        for r in 0..ring_n {
+            let rn = (r + 1) % ring_n;
+            base_tris.push([rear_c, rn, r]);
+        }
+        let front_c = base_verts.len();
+        let last0 = (stations.len() - 1) * ring_n;
+        base_verts.push([2.30, 0.36, 0.0]);
+        for r in 0..ring_n {
+            let rn = (r + 1) % ring_n;
+            base_tris.push([front_c, last0 + r, last0 + rn]);
+        }
+
+        // Recursively subdivide a triangle `depth` times on its exact plane (zero geometry change).
+        fn subdivide(
+            p0: [f32; 3],
+            p1: [f32; 3],
+            p2: [f32; 3],
+            depth: u32,
+            verts: &mut Vec<f32>,
+            indices: &mut Vec<u32>,
+        ) {
+            if depth == 0 {
+                let base = (verts.len() / 3) as u32;
+                verts.extend_from_slice(&p0);
+                verts.extend_from_slice(&p1);
+                verts.extend_from_slice(&p2);
+                indices.extend_from_slice(&[base, base + 1, base + 2]);
+                return;
+            }
+            let mid = |a: [f32; 3], b: [f32; 3]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+            let m01 = mid(p0, p1);
+            let m12 = mid(p1, p2);
+            let m20 = mid(p2, p0);
+            subdivide(p0, m01, m20, depth - 1, verts, indices);
+            subdivide(m01, p1, m12, depth - 1, verts, indices);
+            subdivide(m20, m12, p2, depth - 1, verts, indices);
+            subdivide(m01, m12, m20, depth - 1, verts, indices);
+        }
+
+        let build_mesh = |recut_extra: bool, rot_deg: f64| -> (Vec<f32>, Vec<u32>) {
+            let mut verts = Vec::new();
+            let mut indices = Vec::new();
+            for &[i0, i1, i2] in &base_tris {
+                let p0 = base_verts[i0];
+                let p1 = base_verts[i1];
+                let p2 = base_verts[i2];
+                let cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+                let cz = (p0[2] + p1[2] + p2[2]) / 3.0;
+                // Uneven side-to-side triangle density: front-right & rear-left dense (4^5 = 1024x),
+                // opposite diagonal coarse (4^2 = 16x), creating >60x density imbalance across z = 0
+                // while keeping the exact geometric surface 100% mirror-symmetric.
+                let mut depth = if (cx >= 0.0 && cz >= 0.0) || (cx < 0.0 && cz < 0.0) { 5 } else { 2 };
+                // Re-cut ~3-4% of triangles on one quarter without moving the surface.
+                if recut_extra && cx > 0.5 && cx < 1.7 && cz < -0.2 {
+                    depth += 2;
+                }
+                subdivide(p0, p1, p2, depth, &mut verts, &mut indices);
+            }
+            if rot_deg != 0.0 {
+                let rad = rot_deg.to_radians();
+                let (cs, sn) = (rad.cos(), rad.sin());
+                for chunk in verts.as_chunks_mut::<3>().0 {
+                    let x = chunk[0] as f64;
+                    let z = chunk[2] as f64;
+                    chunk[0] = (x * cs - z * sn) as f32;
+                    chunk[2] = (x * sn + z * cs) as f32;
+                }
+            }
+            (verts, indices)
+        };
+
+        let spec = BakeSpec { long: 184, ..BakeSpec::default() };
+        let (v0, i0) = build_mesh(false, 0.0);
+        let (_, _, _, _, yaw0, _, _) = pose_and_fit(&v0, &i0, &spec).expect("pose uneven mesh");
+        assert!(
+            yaw0.abs() <= 0.05,
+            "mirror-symmetric mesh with uneven triangle density must pose within 0.05 deg of 0, got {yaw0:.4} deg"
+        );
+
+        let (v1, i1) = build_mesh(true, 0.0);
+        let (_, _, _, _, yaw1, _, _) = pose_and_fit(&v1, &i1, &spec).expect("pose recut mesh");
+        assert!(
+            yaw1.abs() <= 0.05 && (yaw1 - yaw0).abs() <= 0.05,
+            "re-cutting a few percent of triangles must stay within 0.05 deg of 0 and prior yaw: yaw0={yaw0:.4}, yaw1={yaw1:.4}"
+        );
+
+        // Also verify non-zero yaw recovery on both X-longitudinal (+4.25°) and Z-longitudinal (90° - 1.35°).
+        let (v_rot, i_rot) = build_mesh(false, 4.25);
+        let (_, _, _, _, yaw_rot, _, _) = pose_and_fit(&v_rot, &i_rot, &spec).expect("pose +4.25 deg");
+        assert!(
+            (yaw_rot - 4.25).abs() <= 0.05,
+            "expected recovered yaw ~4.25 deg, got {yaw_rot:.4} deg"
+        );
+
+        let (v_z, i_z) = build_mesh(false, 90.0 - 1.35);
+        let (_, _, _, _, yaw_z, _, _) = pose_and_fit(&v_z, &i_z, &spec).expect("pose Z-long -1.35 deg");
+        assert!(
+            (yaw_z - (-1.35)).abs() <= 0.05,
+            "expected recovered yaw ~-1.35 deg on Z-longitudinal mesh, got {yaw_z:.4} deg"
+        );
     }
 }
