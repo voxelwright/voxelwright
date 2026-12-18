@@ -197,7 +197,7 @@ function pointAndLaugh(asset, clip) {
   let after = 0
   const phase = (what, seconds, holds) => {
     const [from, to] = longestRun(J.Hips.map((_, i) => i >= after.from && i < after.to && holds(i)))
-    assert.ok((to - from) / FPS >= seconds, `Point And Laugh: ${what} for ${((to - from) / FPS).toFixed(2)} s, not ${seconds} s`)
+    assert.ok((to - from) / FPS >= seconds, `Point And Laugh: ${what} for only ${((to - from) / FPS).toFixed(2)} s, not ${seconds} s`)
     after = { from: to, to: n }
     return ((to - from) / FPS).toFixed(1)
   }
@@ -206,12 +206,13 @@ function pointAndLaugh(asset, clip) {
   const thigh = (side, i) => J[`${side}UpLeg`][i].map((v, k) => (v + J[`${side}Leg`][i][k]) / 2)
   const onThigh = (side, i) => Math.hypot(...sub(J[`${side}Hand`][i], thigh(side, i))) < 0.3
   after = { from: 0, to: Math.round(n / 3) }
-  const first = phase('the right hand does not point ahead at the start,', 0.3, points)
-  const bent = phase('the body does not fold with the hands on the thighs', 0.3, (i) => head - J.Head[i][1] >= 0.12 && onThigh('Left', i) && onThigh('Right', i))
+  const first = phase('the right hand points ahead at the start', 0.3, points)
+  const bent = phase('the body folds forward with the hands on the thighs', 0.3,
+    (i) => head - J.Head[i][1] >= 0.12 && J.Spine2[i][2] - J.Head[i][2] >= 0.1 && onThigh('Left', i) && onThigh('Right', i))
   const deepest = Math.max(...J.Head.map((p) => head - p[1]))
   assert.ok(deepest >= 0.3, `Point And Laugh: the head drops only ${(deepest * 100).toFixed(0)} cm, not 30 cm`)
-  const again = phase('the right hand does not point again', 0.2, points)
-  const back = phase('the head is not tipped back with both hands up by the shoulders', 0.25,
+  const again = phase('the right hand points again', 0.2, points)
+  const back = phase('the head is tipped back with both hands up by the shoulders', 0.25,
     (i) => J.Head[i][2] - J.Spine2[i][2] >= 0.02 && overShoulder('Left', i) > -0.15 && overShoulder('Right', i) > -0.15)
   assert.ok(besideHips(n - 1), 'Point And Laugh: the hands do not end beside the hips')
   feetStay(J, 'Point And Laugh')
