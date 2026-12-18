@@ -20,7 +20,7 @@ throttled watchers, never a soak.
   `memory_pressure`, `asleep_unsupported`, `unclean_exit`. Each has a threshold and a per-key cooldown in `checkAnomalies`,
   `checkVehiclesFast` (10 Hz), `detectPedestrianGlitches` (1 Hz), `auditHudLayout` (0.5 Hz) or `checkMemory`
   (0.2 Hz). Examples: `frame_stall` is a gap over `STALL_MS = 150`; `physics_explosion` is a ridden car above
-  1100 cells/s or jumping over 200 cells at more than 2000 cells/s (> 720 km/h, `isExplosionJump`). `noteUnreplayableEdit` counts edits replay cannot reconstruct (`lay`, `carveCells`, `echo`) into `summary().unreplayableEdits`.
+  1100 cells/s or jumping over 200 cells at more than 2000 cells/s (> 720 km/h, `isExplosionJump`). Callers also record `invisible_hit`, `late_sector_in_frustum` and `paged_stall` directly. `paged_stall` covers a paged world write left unanswered, a worker that was lost and reopened, or a world that halted (`recordPaged`, #1658/#1924). The matching `diagnostics.paged` (`World.pagedHealth()`) shows what the paged worker holds and is waiting on. `noteUnreplayableEdit` counts edits replay cannot reconstruct (`lay`, `carveCells`, `echo`) into `summary().unreplayableEdits`.
 - **An anomaly is a symptom detector, not a diagnosis.** `frame_stall` fires for our bug and for a busy machine
   alike: other load on the same machine shows up as `frame_stall`.
 - **Holds.** Harnesses suppress stalls they cause with `beginHold(reason)`/`endHold` and `hold(ms)`. A check that
