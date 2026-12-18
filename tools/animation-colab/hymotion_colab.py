@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HYMOTION_REPO_URL = "https://github.com/Tencent-Hunyuan/HY-Motion-1.0.git"
@@ -25,8 +26,10 @@ HYMOTION_VARIANT_FULL = "HY-Motion-1.0"
 MIN_VRAM_LITE_GB = 22.0
 MIN_VRAM_FULL_GB = 26.0
 SOURCE_FPS = 30
-HYMOTION_DIR = Path("/content/HY-Motion-1.0")
-DEFAULT_OUT_DIR = Path("/content/out")
+# Resolve before entering the upstream checkout, even for a relative local root.
+HYMOTION_ROOT = Path(os.environ.get("HYMOTION_ROOT", "/content")).expanduser().resolve()
+HYMOTION_DIR = HYMOTION_ROOT / "HY-Motion-1.0"
+DEFAULT_OUT_DIR = HYMOTION_ROOT / "out"
 
 # SMPL 22-joint parent indices (matches SMPL/SMPL-H body joints 0..21).
 SMPL_PARENTS = [
@@ -149,6 +152,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out", default=env_cfg.get("out"), help="Output file path")
     parser.add_argument("--model-id", default=env_cfg.get("modelId", "auto"), help="Model variant: auto | HY-Motion-1.0 | HY-Motion-1.0-Lite")
     parser.add_argument("--batch", default=env_cfg.get("batch"), help="Optional JSON list of clip specs [{name, prompt, duration, seeds, out}]")
+    parser.add_argument("--cpu-text", action="store_true", help="Keep text encoders on CPU and run motion generation on CUDA")
     parser.add_argument("--skip-setup", action="store_true", default=bool(env_cfg.get("skipSetup", False)), help="Skip git clone and pip install")
     args = parser.parse_args(argv)
     if not args.batch and not args.prompt:
@@ -214,11 +218,13 @@ def ensure_hymotion_installed() -> None:
     # Ensure git-lfs is available before cloning/pulling (stats/*.npy & WoodenMesh *.bin are in LFS).
     lfs_check = subprocess.run(["git", "lfs", "version"], capture_output=True, text=True)
     if lfs_check.returncode != 0:
+        if not shutil.which("apt-get"):
+            raise RuntimeError("Install git-lfs and put it on PATH before running HY-Motion")
         run(["apt-get", "update", "-qq"])
         run(["apt-get", "install", "-qq", "-y", "git-lfs"])
-    run(["git", "lfs", "install", "--skip-repo"])
     if not HYMOTION_DIR.exists():
         run(["git", "clone", "--depth", "1", HYMOTION_REPO_URL, str(HYMOTION_DIR)])
+    run(["git", "lfs", "install", "--local"], cwd=HYMOTION_DIR)
     run(["git", "lfs", "pull"], cwd=HYMOTION_DIR)
 
     # Keep Colab's preinstalled CUDA PyTorch/torchvision/numpy intact and skip optional fbxsdkpy wheel issues.
@@ -430,6 +436,24 @@ def plan_clips(args: argparse.Namespace) -> list[dict]:
     return clips
 
 
+def place_motion_on_cuda(pipeline) -> None:
+    """Leave the loaded text weights on the CPU. Only their three output tensors cross devices."""
+    import torch
+
+    class CPUTextEncoder(torch.nn.Module):
+        def __init__(self, encoder):
+            super().__init__()
+            self.encoder = encoder
+
+        def encode(self, text):
+            return tuple(t.to("cuda") for t in self.encoder.encode(text=text))
+
+    encoder = pipeline.text_encoder
+    del pipeline.text_encoder
+    pipeline.to("cuda")
+    pipeline.text_encoder = CPUTextEncoder(encoder)
+
+
 def run_hymotion(args: argparse.Namespace, clips: list[dict]) -> list[Path]:
     if args.fps != SOURCE_FPS:
         raise ValueError(f"HY-Motion 1.0 outputs native {SOURCE_FPS} fps; got --fps={args.fps}")
@@ -445,7 +469,7 @@ def run_hymotion(args: argparse.Namespace, clips: list[dict]) -> list[Path]:
 
     from huggingface_hub import snapshot_download  # type: ignore
 
-    ckpt_root = Path("/content/ckpts")
+    ckpt_root = HYMOTION_ROOT / "ckpts"
     ckpt_dir = ckpt_root / variant
     # Called every time: files already complete are not fetched again, and a download cut short is finished.
     snapshot_download(repo_id=hf_repo, allow_patterns=[f"{variant}/*"], local_dir=str(ckpt_root))
@@ -462,14 +486,20 @@ def run_hymotion(args: argparse.Namespace, clips: list[dict]) -> list[Path]:
     os.chdir(str(HYMOTION_DIR))
     saved_paths: list[Path] = []
     try:
+        import torch
         from hymotion.utils.t2m_runtime import T2MRuntime  # type: ignore
 
         runtime = T2MRuntime(
             config_path=str(cfg_path),
             ckpt_name=str(ckpt_path),
             disable_prompt_engineering=True,
+            force_cpu=args.cpu_text,
         )
+        if args.cpu_text:
+            place_motion_on_cuda(runtime.pipelines[0])
 
+        torch.cuda.synchronize()
+        print(f"[hymotion] Load peak: {torch.cuda.max_memory_allocated() / 2**20:.1f} MiB allocated", flush=True)
         for clip in clips:
             name, prompt, duration = clip["name"], clip["prompt"], clip["duration"]
             seeds = [seed for seed, _, _ in clip["outputs"]]
@@ -477,6 +507,8 @@ def run_hymotion(args: argparse.Namespace, clips: list[dict]) -> list[Path]:
 
             # Generate one seed at a time to stay within 24 GB-class L4 VRAM limits.
             for seed, stem, target in clip["outputs"]:
+                torch.cuda.reset_peak_memory_stats()
+                started = time.perf_counter()
                 # A fresh directory the runner owns: no stale .npz to pick up, nothing of the caller's to delete.
                 with tempfile.TemporaryDirectory(prefix="hymotion-") as scratch:
                     runtime.generate_motion(
@@ -496,7 +528,10 @@ def run_hymotion(args: argparse.Namespace, clips: list[dict]) -> list[Path]:
                         raise RuntimeError(f"HY-Motion finished without writing .npz for {stem}")
 
                     saved = _export_npz_to_target(npz_files[0], target, clip["format"], args.fps)
-                print(f"[hymotion] Exported {saved} ({saved.stat().st_size} bytes)", flush=True)
+                torch.cuda.synchronize()
+                seconds = time.perf_counter() - started
+                peak_mib = torch.cuda.max_memory_allocated() / 2**20
+                print(f"[hymotion] Exported {saved} in {seconds:.3f} s, peak {peak_mib:.1f} MiB allocated", flush=True)
                 saved_paths.append(saved)
     finally:
         os.chdir(prev_cwd)

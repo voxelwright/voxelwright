@@ -1,6 +1,6 @@
 ---
 name: character-animation
-description: "Autonomous skeletal animation pipeline for Voxelwright characters: real-clip-only rule (never hand-code full-body procedural poses), single donor rig (style-c.chr) + runtime retargeting (character-borrow.ts), Tier 1 Mixamo mocap & Tier 2 Colab HY-Motion 1.0 sourcing, Just Add Z motion_check fitting, and character-pack.mjs packing. Load before changing engine/page/character-*.ts, engine/sf/character-*.mjs, tools/animation-colab/, or adding/modifying character clips."
+description: "Autonomous skeletal animation pipeline for Voxelwright characters: real-clip-only rule (never hand-code full-body procedural poses), single donor rig (style-c.chr) + runtime retargeting (character-borrow.ts), Tier 1 Mixamo mocap & Tier 2 local or Colab HY-Motion 1.0 sourcing, Just Add Z motion_check fitting, and character-pack.mjs packing. Load before changing engine/page/character-*.ts, engine/sf/character-*.mjs, tools/animation-colab/, or adding/modifying character clips."
 ---
 
 # Character animation pipeline
@@ -51,7 +51,20 @@ Use Mixamo first for standard human actions: strafe left/right, walk/run backwar
 1. On a Linux development host (`knz-omarchy` or `steamdeck`), open Mixamo in the browser, select a standard Mixamo humanoid rig, search the clip, check **In Place** for locomotion loops, and download `.fbx` (`30` fps, With or Without Skin).
 2. Save downloaded `.fbx` files into `~/.local/share/just-add-z/inbox/`.
 
-### Tier 2 — Tencent HY-Motion 1.0 on Google Colab GPU (bespoke actions)
+### Tier 2 — Tencent HY-Motion 1.0 on local CUDA or Colab (bespoke actions)
+
+For a shared 24 GB GPU use the [local setup](../../../tools/animation-colab/README.md#local-cuda-generation). Run from the Voxelwright root. Keep the text encoders on CPU and queue all seeds in one process:
+
+```sh
+export HYMOTION_ROOT="$HOME/.village/engine/hymotion-local"
+cat > "$HYMOTION_ROOT/batch.sh" <<'EOF'
+OMP_NUM_THREADS=8 exec "$HYMOTION_ROOT/.venv/bin/python" tools/animation-colab/hymotion_colab.py --skip-setup --cpu-text \
+  --batch '[{"name":"wave","prompt":"A person waves.","duration":3,"seeds":[11,22,33]}]'
+EOF
+node engine/heavy.mjs gpu --label 1812-hymotion -- bash "$HYMOTION_ROOT/batch.sh"
+```
+
+Local BVHs go to `$HYMOTION_ROOT/out` unless the batch sets `out_dir`. On the shared RTX 4090, Lite ran out of memory loading everything on CUDA. With `--cpu-text`, 15 takes took 49.9 s each at the median (37.4–139.7 s), peaking at 4,190 MiB of PyTorch CUDA allocation.
 
 When Mixamo lacks a specific action or transition (for example `"open car door and sit down"`), generate a `30` fps skeletal motion via Colab GPU (`Tencent-Hunyuan/HY-Motion-1.0`, owner-approved Colab spend via `/home/pasha_knz/.local/bin/colab`):
 
