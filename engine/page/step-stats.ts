@@ -38,7 +38,8 @@ export interface StepLaps {
 }
 
 export interface StepStages extends StepLaps {
-  /** The core's counts for the `advance` of `stepWasmMs`. Missing where the ask did not move time on. */
+  /** The core's counts for the call of `stepWasmMs`: an `advance` that moved time on, or a blast, release, cut, shot
+   *  or throw (`Bodies::counted`). Missing for a flush (orders, repair), which counts nothing. */
   work?: StepWork
   /** Sectors the mover's core built over the whole ask, in the step or round it (edits, the look for sleepers). */
   sectorBuilds: number

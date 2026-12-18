@@ -311,6 +311,42 @@ fn return_waiting_if(
 
 thread_local! {
     static SUPPORT_SCRATCH: std::cell::RefCell<SupportScratch> = std::cell::RefCell::new(SupportScratch::new());
+    /// How many cells of a job's region `SUPPORT_SCRATCH` keeps (`keep_settle_region`).
+    static REGION_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(SCRATCH_REGION_CAP) };
+}
+
+/// The cells of one `SETTLE` box: the region of a desktop blast's or fire's support job (11,468,800 bytes).
+const SETTLE_CELLS: usize = crate::SETTLE[0] * crate::SETTLE[1] * crate::SETTLE[2];
+
+/// On a desktop, keeps a whole `SETTLE` region in `SUPPORT_SCRATCH` and makes it now (#1924). Its first job had
+/// grown the core's memory by 11,534,336 bytes in the middle of a fight, and every later one that outgrew
+/// `SCRATCH_REGION_CAP` cut it down and made it again. Made here, as the device's budget is set, and kept, no fight
+/// asks the memory to grow for it. Elsewhere the region is kept only as far as `SCRATCH_REGION_CAP`, as before; a
+/// phone keeps none of it (`trim_phone_scratch`).
+pub fn keep_settle_region(desktop: bool) {
+    let cap = if desktop { SETTLE_CELLS } else { SCRATCH_REGION_CAP };
+    let was = REGION_CAP.replace(cap);
+    // Anywhere but a desktop that was one, the scratch is not touched: a phone's heap is laid out as before.
+    if !desktop && was <= cap {
+        return;
+    }
+    let _ = SUPPORT_SCRATCH.try_with(|cell| {
+        let Ok(mut s) = cell.try_borrow_mut() else { return };
+        if !desktop {
+            if s.region_cells.capacity() > cap {
+                s.region_cells = Vec::new();
+            }
+        } else if s.region_cells.capacity() < cap {
+            // Written once, so that the pages are the core's now rather than at the first job's gather.
+            s.region_cells = vec![0; cap];
+            s.region_cells.clear();
+        }
+    });
+}
+
+/// How many cells of a job's region `SUPPORT_SCRATCH` keeps.
+fn region_cap() -> usize {
+    REGION_CAP.get()
 }
 
 /// Releases retained `SUPPORT_SCRATCH` heap buffers back to `dlmalloc` on `Tier::Phone` so multi-MB collapse

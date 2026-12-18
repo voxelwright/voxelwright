@@ -801,9 +801,10 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const paged = collectPagedSbv(core)
     lap('sbvMs')
     if (performance.now() - t0 >= SLOW_STEP_MS) {
-      // Only an ask that moved time on has counts of its own: the core keeps the last step's.
-      const moved = action.kind === 'tick' && action.value !== undefined && action.value > 0
-      const work = moved && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
+      // The core counts a step that moved time on, and a blast, release, cut, shot or throw (`Bodies::counted`, #1924).
+      // A flush (orders, repair) counts nothing: what the core then holds is an earlier call's.
+      const counted = action.kind === 'tick' ? action.value !== undefined && action.value > 0 : action.kind === 'blast' || action.kind === 'release' || action.kind === 'cleave' || action.kind === 'combat' || action.kind === 'ball'
+      const work = counted && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
       stages = { ...laps, ...(work ? { work } : {}), sectorBuilds: ((core.bodies_sector_builds?.() ?? 0) - buildsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
     }
     reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...paged })

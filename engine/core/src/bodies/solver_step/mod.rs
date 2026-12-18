@@ -431,14 +431,25 @@ impl Bodies {
             self.queue_owed = 0.0;
             self.rest_budget = 0;
         }
-        self.tally_step(slices, born_from, builds_from, edits_from);
+        self.tally_step(self.steps, slices, born_from, builds_from, edits_from);
     }
 
-    /// Adds to the tally what is read off the world as `advance` leaves it, and publishes it as `stats`.
-    fn tally_step(&self, slices: u32, born_from: u32, builds_from: (u32, u32), edits_from: usize) {
+    /// Counts a call that moves no time on (a blast, a release, a cut, a shot) as `advance` counts its own, and
+    /// publishes what it did in place of the last step's (#1924): a slow answer to one of them says where it went.
+    /// What is counted is the same few numbers `advance` keeps; nothing is timed.
+    pub fn counted<R>(&mut self, call: impl FnOnce(&mut Self) -> R) -> R {
+        stats::begin();
+        let (born_from, builds_from, edits_from) = (self.next, (stats::sector_builds(), stats::column_builds()), self.ground.edits.len());
+        let said = call(self);
+        self.tally_step(0, 0, born_from, builds_from, edits_from);
+        said
+    }
+
+    /// Adds to the tally what is read off the world as the call leaves it, and publishes it as `stats`.
+    fn tally_step(&self, substeps: u32, slices: u32, born_from: u32, builds_from: (u32, u32), edits_from: usize) {
         let mut s = StepStats::default();
         stats::tally(|t| s = *t);
-        s.substeps = self.steps;
+        s.substeps = substeps;
         s.slices = slices;
         s.bodies = stats::count(self.list.len());
         s.awake = stats::count(self.list.iter().filter(|b| !b.asleep).count());

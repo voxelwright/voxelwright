@@ -23,6 +23,8 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
     INSTANCE.with_borrow_mut(|i| {
         let tier = bodies::Tier::from_u32(tier);
         bay::reuse_packs(tier == bodies::Tier::Phone);
+        // Before any solver: the region a desktop's support jobs gather into is made as the budget is set (#1924).
+        crate::support::keep_settle_region(tier == bodies::Tier::Desktop);
         i.fine_buf.phone = tier == bodies::Tier::Phone;
         let clamped = keeps.clamp(4, 256);
         i.keep_limit = Some(clamped);
@@ -144,7 +146,7 @@ pub extern "C" fn bodies_display_progress(x: i32, y: i32, z: i32, radius: i32, p
 pub extern "C" fn bodies_replay_display_blast(x: i32, y: i32, z: i32, radius: i32, progress: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.resume_display_blast([x, y, z], radius, progress);
+        b.counted(|b| b.resume_display_blast([x, y, z], radius, progress));
         b.out.len()
     })
 }
@@ -271,7 +273,7 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
         let (out_len, extra, n_edits) = {
             let b = begin_out(i);
             let edits_before = b.ground.edits.len();
-            b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
+            b.counted(|b| b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0));
             let out_len = b.out.len();
             let extra: Vec<_> = b.ground.edits[edits_before..].iter().map(bodies::reach).collect();
             let n_edits = b.ground.edits.len();
@@ -912,7 +914,7 @@ pub extern "C" fn bodies_flowing() -> usize {
 pub extern "C" fn bodies_throw(x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, radius: i32, kind: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.throw_ball([x, y, z], [vx, vy, vz], radius, kind as tree::Kind);
+        b.counted(|b| b.throw_ball([x, y, z], [vx, vy, vz], radius, kind as tree::Kind));
         b.out.len()
     })
 }
@@ -924,7 +926,7 @@ pub extern "C" fn bodies_release(x: i32, y: i32, z: i32, radius: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let out_len = {
             let b = begin_out(i);
-            b.release([x, y, z], radius);
+            b.counted(|b| b.release([x, y, z], radius));
             b.out.len()
         };
         prune_phone_ground_edits(i);
