@@ -307,10 +307,11 @@ def framing(world, f, d, back, depth, free, paints, sash):
     return {key: sash for key, (c, kind) in met.items() if kind & 15 in (ac.MATERIAL['wall'], 7) or (black and c in edge)}
 
 
-def mend(world, f, d, face, columns, own, depth, free):
+def mend(world, f, d, face, columns, own, depth, free, wooden=False):
     """Fill what still shows nothing or the lining between the step and the head of a leaf, across its opening, with the
     leaf's own nearest cell of that row. `columns`: {column of the sheet: its cells from the street in}; `own`: the
-    approach's. Returns the cells on the leaf's plane to set, and the head."""
+    approach's. `wooden`: fill only from the leaf's wood where it has any, which bears a load as glass does not.
+    Returns the cells on the leaf's plane to set, and the head."""
     met = {c: {y: standing(world, f, d, order, depth, y)[:2] for y in range(int(free[order].max()) + SILL, int(free[order].max()) + TALL)}
            for c, order in columns.items() if order}
     leaf = {(c, y): kind for c, rows in met.items() for y, (kind, on) in rows.items() if on and kind & 15 in JOINERY}
@@ -320,15 +321,16 @@ def mend(world, f, d, face, columns, own, depth, free):
     u, v = f.p[face], f.p[face + 1]
     t = (v - u) / np.linalg.norm(v - u)
     sheet = .1 * abs(t).sum()
+    wood = {q: kind for q, kind in leaf.items() if wooden and kind & 15 == ac.MATERIAL['door']}
     out = {}
     for c, rows in met.items():
         for y, (kind, _) in rows.items():
             if y >= head or kind not in (0, 7 | ac.LINING << 8):
                 continue
-            near = min((q for q in leaf if q[1] < head), key=lambda q: (abs(q[1] - y), abs(q[0] - c)))
+            near = min((q for q in (wood or leaf) if q[1] < head), key=lambda q: (abs(q[1] - y), abs(q[0] - c)))
             for i in columns[c]:
                 if depth / 10 - sheet - 1e-9 <= d[i] < depth / 10 + 1e-9:
-                    out[int(f.xz[i, 0]), y, int(f.xz[i, 1])] = leaf[near]
+                    out[int(f.xz[i, 0]), y, int(f.xz[i, 1])] = (wood or leaf)[near]
     return out, head
 
 
@@ -405,6 +407,17 @@ def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), sl
             if head is not None:
                 open_front(range(a, b), lambda i: range(int(free[i]), head), lining)
 
+        if 'leaf_set' in answer and answer['leaf_set'][n]:      # set by hand: entrance.py
+            # Its cells stay. What the build keeps across it for load keeps its place and takes the paint of its wood.
+            columns = {c: walk(c, depth / 10 - .45) for c in range(a, b)}
+            fix, _ = mend(world, f, d, face, columns, back, depth, free, wooden=True)
+            for key, kind in fix.items():
+                if world.get(key):
+                    edits[key] = world[key] = world[key] & 15 | kind & ~15
+            painted = framing(world, f, d, back, depth, free, paints, sash)
+            world.update(painted)
+            edits |= painted
+            continue
         if all(joined(c) for c in back):     # what stands there fills the way: it keeps its own cells
             edits |= framing(world, f, d, back, depth, free, paints, sash)
             world.update({key: kind for key, kind in edits.items() if key in world})

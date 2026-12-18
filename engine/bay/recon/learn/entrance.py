@@ -21,6 +21,8 @@ The foot is not a number: every part runs to the sheet's foot, and the installed
 
     street.py ... --dist DIST --entrances FORMS.json [--foot-only]"""
 import json
+import tempfile
+from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import label
@@ -29,6 +31,7 @@ import answer_cells as ac
 import cells
 import labels
 import leaves
+import pavement
 from sheets import KINDS
 
 WALL, TRIM, GLASS, FRAME, DOOR, OPENING, OFF = map(
@@ -284,6 +287,7 @@ def apply(answer, forms, grounds, foot_only):
     if behind is None or len(behind) != len(ways):
         behind = np.full((len(ways), leaves.ROWS, 2 * leaves.REACH + 6, 3), np.nan, np.float32)
     paints = np.full((len(ways), 3), np.nan, np.float32)
+    drawn = np.zeros(len(ways), bool)              # the approaches whose leaf is set by hand: leaves.close leaves those be
     for form, (ground, highest) in zip(forms, grounds):
         if faults := wrong(form):
             raise ValueError(f"{form.get('id')}: {'; '.join(faults)}")
@@ -300,24 +304,35 @@ def apply(answer, forms, grounds, foot_only):
             way = draw(answer, form, ground, highest)
             keep, first = ~mine, np.flatnonzero(mine)
             if way and len(first):          # in its own place: leaves.OPEN names approaches by their number
-                ways[first[0]], keep[first[0]] = way, True
+                ways[first[0]], keep[first[0]], drawn[first[0]] = way, True, True
             elif way:
                 ways, keep = np.vstack([ways, [way]]).astype(np.int32), np.r_[keep, True]
                 behind = np.concatenate([behind, np.full((1, *behind.shape[1:]), np.nan, np.float32)])
                 paints = np.vstack([paints, leaf_paint(form)]).astype(np.float32)
-            ways, behind, paints = ways[keep], behind[keep], paints[keep]
+                drawn = np.r_[drawn, True]
+            ways, behind, paints, drawn = ways[keep], behind[keep], paints[keep], drawn[keep]
         said['cells'] = int(((before['kind'] != answer['kind']) | (before['out'] != answer['out'])).sum())
         report.append(said)
     if len(ways) or 'approaches' in answer:
-        answer.update(approaches=ways.astype(np.int32), behind=behind, leaf_paint=paints)
+        answer.update(approaches=ways.astype(np.int32), behind=behind, leaf_paint=paints, leaf_set=drawn)
     return report
 
 
-def pavements(front, forms, dist):
-    """Rows of the sheet under the installed pavement at every entrance, as (before it, the highest in the recess)."""
+def installed(root, dist, folder):
+    """The pavement the game will have: the tiles the build seats under the fronts (block.py), written to `folder`."""
+    rows = json.loads((root / 'fronts' / 'index.json').read_text())['fronts']
+    fronts = [json.loads((root / 'fronts' / r['file']).read_text()) for r in rows]
+    pointer = json.loads((dist / 'sf' / 'current.json').read_text())
+    pavement.prepare(dist, (dist / 'sf' / pointer['manifest']).resolve().parent / 'tiles/0', folder, fronts)
+    return folder
+
+
+def pavements(front, forms, dist, overlay):
+    """Rows of the sheet under the pavement of `overlay` (installed()) at every entrance, as (before it, the highest
+    in the recess)."""
     spans = np.array([[*cut(*f['outer']), -5] for f in forms])
     spans[:, 2] = [-max(5, round(10 * f.get('depth', 0))) for f in forms]
-    f, free = leaves.floor(front, spans, dist, None, int(cells.index(ac.bake.SEA)))
+    f, free = leaves.floor(front, spans, dist, overlay, int(cells.index(ac.bake.SEA)))
     base = int(cells.index(next(m for m in front['masses'] if not m.get('slab'))['y'][0]))
     col, out = cells.index(f.along), []
     known = (free - base > -10) & (free - base < 20)    # a column past the survey answers with the bottom of the world
@@ -334,12 +349,14 @@ def pavements(front, forms, dist):
 def street(folder, path, root, dist, foot_only):
     """Rewrite the finished ground sheets of `folder` that have forms, and say what was done."""
     everything = json.loads(path.read_text())
-    for name, forms in everything.items():
-        front = json.loads((root / 'fronts' / f'{name}.json').read_text())
-        file = folder / f'{name}-0.npz'
-        with np.load(file) as z:
-            answer = dict(z)
-        answer['out'] = answer['out'].astype(np.int8)
-        for said in apply(answer, forms, pavements(front, forms, dist), foot_only):
-            print('entrance', name, said, flush=True)
-        np.savez_compressed(file, **answer)
+    with tempfile.TemporaryDirectory() as tmp:
+        overlay = installed(root, dist, Path(tmp) / 'tiles')
+        for name, forms in everything.items():
+            front = json.loads((root / 'fronts' / f'{name}.json').read_text())
+            file = folder / f'{name}-0.npz'
+            with np.load(file) as z:
+                answer = dict(z)
+            answer['out'] = answer['out'].astype(np.int8)
+            for said in apply(answer, forms, pavements(front, forms, dist, overlay), foot_only):
+                print('entrance', name, said, flush=True)
+            np.savez_compressed(file, **answer)
