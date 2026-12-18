@@ -415,6 +415,16 @@ try {
           })
         }
       },
+      /** The world at the eye is all here: its own cells, the sun's maps and the far town, for ten frames running. A picture before that has coarse blocks before a sign, or hills that still fill in. */
+      async settled(ms = 20_000) {
+        const until = performance.now() + ms
+        for (let calm = 0; calm < 10;) {
+          if (performance.now() > until) throw new Error(`the world did not settle in ${ms} ms: ${JSON.stringify(globalThis.engine.world.stats)}`)
+          await this.waitFrames(1)
+          const e = globalThis.engine, w = e.world.stats
+          calm = w.wanted === 0 && w.stale === 0 && w.ready > 0 && !e.settling && (e.march.sun?.spoiled ?? 0) === 0 && (e.far?.stats?.coming ?? 0) === 0 ? calm + 1 : 0
+        }
+      },
       async captureRgba() {
         const e = globalThis.engine
         await new Promise((resolveFrame) => {
@@ -599,7 +609,7 @@ try {
       while (!e.placements.ready(id) && performance.now() < deadline) {
         await globalThis.__adTest.waitFrames(1)
       }
-      await globalThis.__adTest.waitFrames(2)
+      await globalThis.__adTest.settled()
       const img = await globalThis.__adTest.captureRgba()
       return globalThis.__adTest.detectMagentaCorners(img)
     }, { id, centre: city(shot.centre), heading: shot.heading, pitch: shot.pitch, fovDeg })
@@ -672,6 +682,7 @@ try {
       return globalThis.__adTest.captureRgba()
     }
 
+    await globalThis.__adTest.settled()
     // State 0: vivid magenta baseline to verify exact corners before swaps.
     globalThis.realm.signs.set(id, { image: globalThis.__adTest.magentaUrl })
     const magBefore = await captureState(80)
@@ -855,7 +866,7 @@ try {
         e.fov = fovDeg
         const deadline = performance.now() + 4000
         while (!e.placements.ready(id) && performance.now() < deadline) await globalThis.__adTest.waitFrames(1)
-        await globalThis.__adTest.waitFrames(6)
+        await globalThis.__adTest.settled()
         const frame = await globalThis.__adTest.captureRgba()
         const img = new Image()
         img.src = new URL(`names/${picture}`, location.href).href
