@@ -954,6 +954,16 @@ def badge_stage(bad):
         else: os.environ['CAR_MM'] = old
 
 
+def canonical_import_adapter(bad):
+    """Canonical-frame local-mesh import adapter (#1970): X/Z/Z-up rotation equivalence, TRS baking,
+    winding repair, WebP->PNG re-encode, bare-geometry 4-view projection, and double-wall stripping."""
+    import canonical_import
+    try:
+        canonical_import.selftest()
+    except Exception as exc:
+        bad.append(f'canonical_import.selftest failed: {exc}')
+
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -988,6 +998,7 @@ def main():
     zebra_grazing_flip(bad)
     uncut_cabin(bad)
     badge_stage(bad)
+    canonical_import_adapter(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
 if __name__ == '__main__':

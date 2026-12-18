@@ -539,6 +539,114 @@ def topology_stats(pos, idx):
     }
 
 
+def strip_inner_shell(pos, idx, *, max_crevice_island=80):
+    """Extract the exterior-visible single-layer outer shell from a double-walled or cabin-filled mesh.
+
+    Casts outward-hemisphere rays (normal + 8 at 55 deg + 8 at 75 deg) from each triangle centroid
+    using Open3D Embree raycasting. Triangles whose outward hemisphere escapes to infinity belong to
+    the outer skin; small enclosed crevice islands (<= max_crevice_island faces) surrounded by outer
+    skin are preserved so mirror stalks, handles, and arch corners stay intact, while large internal
+    shells/cabins/baffles are dropped cleanly. Returns boolean face mask of kept triangles and stats.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    t0 = time.monotonic()
+    ext = np.ptp(pos, axis=0)
+    L = float(ext.max())
+    sc = o3d.t.geometry.RaycastingScene()
+    sc.add_triangles(
+        o3d.core.Tensor(pos.astype(np.float32)),
+        o3d.core.Tensor(idx.astype(np.uint32)),
+    )
+
+    tri = pos[idx]
+    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    fn_len = np.linalg.norm(fn, axis=1, keepdims=True)
+    fn_u = fn / np.maximum(fn_len, 1e-12)
+    cen = tri.mean(axis=1)
+    eps = 0.0003 * L  # ~1.4 mm on a 4.6 m car
+    org = (cen + eps * fn_u).astype(np.float32)
+
+    ref = np.where(np.abs(fn_u[:, 1:2]) < 0.9, np.array([0.0, 1.0, 0.0]), np.array([1.0, 0.0, 0.0]))
+    t1 = np.cross(ref, fn_u)
+    t1 /= np.maximum(np.linalg.norm(t1, axis=1, keepdims=True), 1e-12)
+    t2 = np.cross(fn_u, t1)
+
+    escaped = np.isinf(
+        sc.cast_rays(o3d.core.Tensor(np.concatenate([org, fn_u.astype(np.float32)], axis=1)))['t_hit'].numpy()
+    )
+    rem = np.flatnonzero(~escaped)
+    for tilt_cos, tilt_sin, phase in ((0.5736, 0.8192, 0.0), (0.2588, 0.9659, 0.5)):
+        for k in range(8):
+            if not len(rem):
+                break
+            ang = (k + phase) * (2.0 * math.pi / 8.0)
+            d_k = (
+                tilt_cos * fn_u[rem]
+                + tilt_sin * (math.cos(ang) * t1[rem] + math.sin(ang) * t2[rem])
+            ).astype(np.float32)
+            hit_inf = np.isinf(
+                sc.cast_rays(o3d.core.Tensor(np.concatenate([org[rem], d_k], axis=1)))['t_hit'].numpy()
+            )
+            escaped[rem[hit_inf]] = True
+            rem = rem[~hit_inf]
+
+    # Build welded face-edge adjacency to recover tiny exterior crevice islands without pulling in inner walls.
+    _, inv = np.unique((pos.astype(np.float32) + np.float32(0.0)).view('V12').ravel(), return_inverse=True)
+    W = inv.reshape(-1)[idx]
+    nv = int(W.max()) + 1
+    ek = np.sort(np.concatenate([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]], axis=0), axis=1)
+    keys = ek[:, 0].astype(np.int64) * nv + ek[:, 1].astype(np.int64)
+    fids = np.tile(np.arange(len(idx), dtype=np.int64), 3)
+    order = np.argsort(keys, kind='mergesort')
+    sk, sf = keys[order], fids[order]
+    same = sk[:-1] == sk[1:]
+    fa, fb = sf[:-1][same], sf[1:][same]
+
+    # Label connected components of UNSEEN faces; restore tiny islands (<= max_crevice_island) touching seen faces.
+    unseen = ~escaped
+    u_mask = unseen[fa] & unseen[fb]
+    n_u, u_lab = connected_components(
+        coo_matrix((np.ones(int(u_mask.sum())), (fa[u_mask], fb[u_mask])), shape=(len(idx), len(idx))),
+        directed=False,
+    )
+    u_counts = np.bincount(u_lab, minlength=n_u)
+    border_unseen = np.zeros(len(idx), dtype=bool)
+    border_unseen[fa[unseen[fa] & escaped[fb]]] = True
+    border_unseen[fb[unseen[fb] & escaped[fa]]] = True
+    touch_labels = np.unique(u_lab[border_unseen])
+    small_crevice = np.zeros(n_u, dtype=bool)
+    if len(touch_labels):
+        small_crevice[touch_labels] = u_counts[touch_labels] <= max_crevice_island
+    keep = escaped | (unseen & small_crevice[u_lab])
+
+    # Keep largest welded edge-connected component of kept faces.
+    keep_idx = np.flatnonzero(keep)
+    if len(keep_idx):
+        Wk = W[keep_idx]
+        ek2 = np.concatenate([Wk[:, [0, 1]], Wk[:, [1, 2]], Wk[:, [2, 0]]], axis=0)
+        _, lab2 = connected_components(
+            coo_matrix((np.ones(len(ek2)), (ek2[:, 0], ek2[:, 1])), shape=(nv, nv)),
+            directed=False,
+        )
+        fl2 = lab2[Wk[:, 0]]
+        best_c = int(np.argmax(np.bincount(fl2)))
+        final_mask = np.zeros(len(idx), dtype=bool)
+        final_mask[keep_idx[fl2 == best_c]] = True
+    else:
+        final_mask = np.ones(len(idx), dtype=bool)
+
+    stats = {
+        'triangles_in': int(len(idx)),
+        'escaped_triangles': int(escaped.sum()),
+        'crevice_restored': int((keep & ~escaped).sum()),
+        'triangles_out': int(final_mask.sum()),
+        'seconds': round(time.monotonic() - t0, 3),
+    }
+    return final_mask, stats
+
+
 def project_four_views(pos, nrm, idx, views_dir):
     """Project canonical 4-view orthographic UVs and build a 2048x1024 RGB PNG atlas with gutter dilation."""
     vdir = Path(views_dir)
@@ -740,7 +848,7 @@ def write_canonical_glb(out_path, pos, nrm, uv, idx, base_png, mr_png=None, mat_
         raise
 
 
-def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', report_path=None):
+def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', strip_inner='off', report_path=None):
     t0 = time.monotonic()
     J, B = parse_glb(in_path)
     geom = extract_primary_geometry(J, B)
@@ -778,6 +886,21 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', r
     if probe['hits'] > 0 and probe['outward_hit_share'] < 0.5:
         idx = idx[:, [0, 2, 1]]
         flipped_winding = True
+        probe = probe_outer_surface(pos, idx)
+
+    # Optionally strip double-walled inner shell & interior baffles (auto triggers when thin_second_hit_share > 0.35).
+    inner_strip_stats = None
+    do_strip = (strip_inner == 'force') or (strip_inner == 'auto' and probe['thin_second_hit_share'] > 0.35)
+    if do_strip:
+        keep_mask, inner_strip_stats = strip_inner_shell(pos, idx)
+        idx = idx[keep_mask]
+        used2, inv2 = np.unique(idx.ravel(), return_inverse=True)
+        pos = pos[used2]
+        idx = inv2.reshape(-1, 3)
+        if nrm is not None:
+            nrm = nrm[used2]
+        if uv is not None:
+            uv = uv[used2]
         probe = probe_outer_surface(pos, idx)
 
     # Ensure finite, unit-length, outward-aligned normals.
@@ -849,6 +972,7 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', r
         'dropped_primitives': geom['dropped_primitives'],
         'had_node_transform': geom['had_node_transform'],
         'flipped_winding': flipped_winding,
+        'inner_shell_stripped': inner_strip_stats,
         'recomputed_normals': recomputed_normals,
         'texture_source': texture_source,
         'bounds_extents': [round(float(x), 6) for x in ext],
@@ -919,11 +1043,11 @@ def selftest():
         # Ensure our test prism is outward-wound
         assert signed_volume(v_can, f_can) > 0, 'test prism must have positive signed volume'
 
-        # 1. X-aligned vs Z-aligned (-Z nose, Pixal3D convention) vs -X nose vs +Z nose vs Z-up
+        # 1. X-aligned vs Z-aligned (-Z nose, Pixal3D convention) vs +Z nose vs -X nose vs Z-up
         rotations = {
             'canon_pos_x': np.eye(3),
-            'pixal_neg_z': np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0]], dtype=np.float64),   # canon -> P: x_p=z, y_p=y, z_p=-x
-            'alt_pos_z':   np.array([[0, 0,  1], [0, 1, 0], [-1, 0, 0]], dtype=np.float64),  # canon -> +Z nose
+            'pixal_neg_z': np.array([[0, 0,  1], [0, 1, 0], [-1, 0, 0]], dtype=np.float64),  # canon -> -Z nose
+            'alt_pos_z':   np.array([[0, 0, -1], [0, 1, 0], [ 1, 0, 0]], dtype=np.float64),  # canon -> +Z nose
             'alt_neg_x':   np.array([[-1, 0, 0], [0, 1, 0], [0, 0, -1]], dtype=np.float64),  # canon -> -X nose
             'z_up_pos_x':  np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=np.float64),   # Z-up (+Z up, +X nose)
         }
@@ -1048,6 +1172,25 @@ def selftest():
         assert m_bare['single_local'] and 'nrm' in m_bare and 'uv' in m_bare and m_bare['img'].shape == (1024, 2048, 3)
         print('  ok   canonical_import bare-geometry: Z->X via left.png, normals computed, 4-view 2048x1024 PNG projected')
 
+        # 4. Double-walled thin shell + internal cabin baffle -> strip_inner='auto' removes inner wall & baffle
+        v_outer = v_can - 0.5 * (v_can.min(0) + v_can.max(0))
+        v_inner = v_outer * 0.97  # inner wall ~1.5% inside (inward normals -> reversed winding)
+        f_inner = f_can[:, [0, 2, 1]] + len(v_outer)
+        v_baffle = v_outer * 0.50  # internal cabin baffle
+        f_baffle = f_can + len(v_outer) + len(v_inner)
+        v_dw = np.concatenate([v_outer, v_inner, v_baffle], axis=0)
+        f_dw = np.concatenate([f_can, f_inner, f_baffle], axis=0)
+        n_dw = compute_vertex_normals(v_dw, f_dw)
+        uv_dw = np.concatenate([uv_can, uv_can, uv_can], axis=0)
+        in_dw = td / 'in_dw.glb'
+        out_dw = td / 'out_dw.glb'
+        write_canonical_glb(in_dw, v_dw, n_dw, uv_dw, f_dw, png_bytes)
+        rep_dw = canonicalize(in_dw, out_dw, strip_inner='auto')
+        assert rep_dw['inner_shell_stripped'] is not None, 'double-walled shell must trigger auto inner strip'
+        assert rep_dw['triangles'] == len(f_can), f'expected only outer {len(f_can)} tris, got {rep_dw["triangles"]}'
+        assert rep_dw['outer_probe']['thin_second_hit_share'] < 0.05
+        print(f'  ok   canonical_import strip-inner-shell: {len(f_dw)} -> {rep_dw["triangles"]} tris, thin_second_hit={rep_dw["outer_probe"]["thin_second_hit_share"]}')
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Canonicalize a generated car GLB for Voxelwright fairing and assembly.')
@@ -1056,6 +1199,8 @@ def main(argv=None):
     ap.add_argument('--views', default=None, help='Optional 4-view directory (front/rear/left/right .png)')
     ap.add_argument('--nose', default='auto', choices=('auto', '+x', '-x', '+z', '-z'), help='Source nose axis override')
     ap.add_argument('--up', default='auto', choices=('auto', '+y', '-y', '+z', '-z'), help='Source up axis override')
+    ap.add_argument('--strip-inner-shell', default='off', choices=('off', 'auto', 'force'),
+                    help='Strip double-walled inner shell & internal cabin baffles (auto triggers at >35%% thin double-wall)')
     ap.add_argument('--report', default=None, help='Optional JSON report output path')
     ap.add_argument('--selftest', action='store_true', help='Run unit and regression tests')
     args = ap.parse_args(argv)
@@ -1064,7 +1209,11 @@ def main(argv=None):
         return
     if not args.input or not args.output:
         ap.error('input and output GLB paths are required unless --selftest is given')
-    rep = canonicalize(args.input, args.output, views_dir=args.views, nose=args.nose, up=args.up, report_path=args.report)
+    rep = canonicalize(
+        args.input, args.output,
+        views_dir=args.views, nose=args.nose, up=args.up,
+        strip_inner=args.strip_inner_shell, report_path=args.report,
+    )
     print(json.dumps(rep, indent=2))
 
 
