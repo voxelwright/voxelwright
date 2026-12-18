@@ -205,7 +205,7 @@ try {
   // ── A hostile page on the wire ──────────────────────────────────────────────
   const dove = await wire('Dove')
   const doveAt = [bramAt[0] - 60, bramAt[1] + 17, bramAt[2] + 20]
-  await dove.fetch('/world/here', { method: 'POST', body: { at: doveAt, yaw: 0 } })
+  await dove.fetch('/world/here', { method: 'POST', body: { at: doveAt, yaw: 0, seq: Date.now() } })
   const floor = (await json(`/world/tops?x0=${doveAt[0]}&z0=${doveAt[2]}&x1=${doveAt[0] + 1}&z1=${doveAt[2] + 1}&y=${doveAt[1] + 100}`)).high[0] + 1
   let ids = 0
   /** A thing of whole cells, a box `size` with its footprint's middle at `at`, as an ask; `move` shifts its cells off its record. */

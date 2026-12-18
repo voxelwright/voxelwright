@@ -2,6 +2,7 @@
 import type { Offscreen } from '../probe/gpu.ts'
 import type { CharacterAsset } from './character-format.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import type { Emote } from './emotes.ts'
 import type { VoxelGIPass } from './gi.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import type { Person } from './people.ts'
@@ -119,6 +120,8 @@ export interface CharacterRenderer {
   recordGiProbe(encoder: GPUCommandEncoder, gi: VoxelGIPass | null): void
   /** Sets the active Track C character PBR LOD tier (`'low' | 'med' | 'high'`, #1600). */
   setPbrLod(lod: 'low' | 'med' | 'high'): void
+  /** The emotes the donor pack holds (#1968): empty until it has loaded. */
+  readonly emotes: readonly Emote[]
   /** Current status & diagnostics. */
   stats(): CharacterRendererStats
   /** Unloads a cached character model by id (or all models if omitted). */

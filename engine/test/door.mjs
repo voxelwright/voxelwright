@@ -218,7 +218,7 @@ try {
   await ada.page.evaluate(async ([bram, x, y, z]) => {
     const f = (p, b) => globalThis.engine.lobby.fetch(p, { method: 'POST', body: JSON.stringify(b) })
     await f('/world/ask', { by: bram, blast: [x, y, z], radius: 2 })
-    await f('/world/here', { by: bram, name: 'Bram', at: [x, y + 40, z], yaw: 0 })
+    await f('/world/here', { by: bram, name: 'Bram', at: [x, y + 40, z], yaw: 0, seq: Date.now() })
     await f('/world/say', { by: bram, name: 'Bram', text: 'not Bram at all' })
   }, [bramYou, spot.x + 60, before, spot.z])
   await wait(1500)
@@ -279,7 +279,7 @@ try {
   const ground0 = await worldSolid(spot.x - 60, spot.z, top)
   const strangerBlast = (await cleo.fetch('/world/ask', { method: 'POST', body: { blast: [spot.x - 60, ground0, spot.z], radius: 6 } })).status
   // A body to speak from: a page says where it is ten times a second.
-  const standing = setInterval(() => void cleo.fetch('/world/here', { method: 'POST', body: { at: [arrive[0] + 20, arrive[1] + 20, arrive[2]], yaw: 0 } }), 200)
+  const standing = setInterval(() => void cleo.fetch('/world/here', { method: 'POST', body: { at: [arrive[0] + 20, arrive[1] + 20, arrive[2]], yaw: 0, seq: Date.now() } }), 200)
   await wait(600)
   const strangerSay = (await cleo.fetch('/world/say', { method: 'POST', body: { text: 'may I build?' } })).status
   await bram.page.evaluate(([x, y, z]) => globalThis.engine.strike([x, y, z], 6, false), [spot.x - 60, ground0, spot.z])

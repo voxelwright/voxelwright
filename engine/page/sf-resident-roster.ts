@@ -15,6 +15,15 @@ export const SF_PLAYER_SKIN = 'style-c'
 
 export type SfSpecialistSkin = typeof SF_SPECIALIST_SKINS[keyof typeof SF_SPECIALIST_SKINS]
 
+/**
+ * Packs that lend clips to the city's people (#1059), in the order they are asked: the player's (combat, lying,
+ * driving), the courier's (phone) and the first resident's (sitting). A rule may name any of their clips (#1968), so the
+ * page and the world's process both take the list from here.
+ */
+export function sfDonorSkins(residents: readonly string[], specialists: { has(slug: SfSpecialistSkin): boolean }): string[] {
+  return [SF_PLAYER_SKIN, ...(specialists.has(SF_SPECIALIST_SKINS.courier) ? [SF_SPECIALIST_SKINS.courier] : []), ...residents.slice(0, 1)]
+}
+
 const specialistSlugs = new Set<string>(Object.values(SF_SPECIALIST_SKINS))
 const isSpecialist = (slug: string): slug is SfSpecialistSkin => specialistSlugs.has(slug)
 

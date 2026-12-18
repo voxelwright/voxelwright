@@ -431,8 +431,8 @@ console.log('10. real shared server refuses a second page on an occupied two-sea
     const ben = link(base, { fetch: globalThis.fetch.bind(globalThis), you: 'ben-page', pin: null, lost() {} })
     const ada = link(base, { fetch: globalThis.fetch.bind(globalThis), you: 'ada-page', pin: null, lost() {} })
     await Promise.all([
-      fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: ben.me, name: 'Ben', at: [x0, 180, z0], yaw: 0 }) }),
-      fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: ada.me, name: 'Ada', at: [x0, 180, z0], yaw: 0 }) }),
+      fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: ben.me, name: 'Ben', at: [x0, 180, z0], yaw: 0, seq: Date.now() }) }),
+      fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: ada.me, name: 'Ada', at: [x0, 180, z0], yaw: 0, seq: Date.now() }) }),
     ])
     const carMake = live.car([x0, 180, z0])
     const r = rowsOf(carMake)

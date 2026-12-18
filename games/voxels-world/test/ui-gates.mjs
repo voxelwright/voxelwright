@@ -382,7 +382,7 @@ check('actions.ts fly scope conflicts with foot and global, but not drive', () =
   store.registerDynamic({ id: 'flyMode', label: 'Fly boost', defaultCode: 'KeyU', scope: 'fly' })
   store.registerDynamic({ id: 'footTrick', label: 'Foot trick', defaultCode: 'KeyY', scope: 'foot' })
   store.registerDynamic({ id: 'globalPing', label: 'Global ping', defaultCode: 'KeyZ', scope: 'global' })
-  store.registerDynamic({ id: 'driveNitro', label: 'Drive nitro', defaultCode: 'KeyJ', scope: 'drive' })
+  store.registerDynamic({ id: 'driveNitro', label: 'Drive nitro', defaultCode: 'Quote', scope: 'drive' })
 
   // Non-rebindable static global action (studio -> KeyI) blocks fly rebind.
   assert.equal(store.rebindDynamic('flyMode', 'KeyI').ok, false)
@@ -398,11 +398,11 @@ check('actions.ts fly scope conflicts with foot and global, but not drive', () =
   assert.equal(store.dynamicCodeOf('globalPing'), 'KeyY')
 
   // fly does NOT conflict with drive.
-  const cross = store.rebindDynamic('flyMode', 'KeyJ')
+  const cross = store.rebindDynamic('flyMode', 'Quote')
   assert.deepEqual(cross, { ok: true })
   assert.equal(cross.swappedWith, undefined)
-  assert.equal(store.dynamicCodeOf('flyMode'), 'KeyJ')
-  assert.equal(store.dynamicCodeOf('driveNitro'), 'KeyJ')
+  assert.equal(store.dynamicCodeOf('flyMode'), 'Quote')
+  assert.equal(store.dynamicCodeOf('driveNitro'), 'Quote')
 })
 
 check('actions.ts manages dynamic sandbox action lifecycle without polluting static overrides', () => {

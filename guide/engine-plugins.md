@@ -68,7 +68,7 @@ The full list of events and wants is the guide itself. [engine/test/whole.mjs](h
 
 ### Rule offers on the page
 
-When a rule calls `world.offer(...)`, `engine/page/hands.ts` maps each offer for this player to its requested yielded key or the next available `FREE` hotkey (`Y`, `Z`, `U`, `J` in `engine/page/keys.ts`) and registers the keyed offer dynamically in `engine/page/actions.ts`. Players can rebind those rule actions live under **Settings → Controls → Sandbox & Rules** (persisted in `vw.keybinds.v1` alongside standard bindings). Offers beyond the four `FREE` hotkeys are not dropped: they stay clickable in `[data-panel="offers"]` and remain usable via keyboard, mouse, and gamepad inside the **Quick Menu** (`K`, or `D-pad →` on foot).
+When a rule calls `world.offer(...)`, `engine/page/hands.ts` maps each offer for this player to its requested yielded key or the next available `FREE` hotkey (`Y`, `Z`, `U` in `engine/page/keys.ts`) and registers the keyed offer dynamically in `engine/page/actions.ts`. Players can rebind those rule actions live under **Settings → Controls → Sandbox & Rules** (persisted in `vw.keybinds.v1` alongside standard bindings). Offers beyond the three `FREE` hotkeys are not dropped: they stay clickable in `[data-panel="offers"]` and remain usable via keyboard, mouse, and gamepad inside the **Quick Menu** (`K`, or `D-pad →` on foot).
 
 ### The rule sandbox
 

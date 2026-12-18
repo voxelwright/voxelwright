@@ -39,6 +39,7 @@ export const DEFAULT_ACTIONS = [
 
   // Tools & Creation
   { id: 'toolWheel', label: 'Tool wheel (hold) / Swap (tap)', group: 'tools', defaultCode: 'Tab', scope: 'global', rebindable: true, pad: 'LB', touch: 'Tools' },
+  { id: 'emotes', label: 'Emotes (hold)', group: 'tools', defaultCode: 'KeyJ', scope: 'foot', rebindable: true, pad: '—', touch: 'Emotes' },
   { id: 'makeBar', label: 'Open Make bar', group: 'tools', defaultCode: 'Enter', scope: 'global', rebindable: false, pad: '—', touch: 'Make' },
   { id: 'wand', label: 'Equip wand', group: 'tools', defaultCode: 'KeyQ', scope: 'foot', rebindable: true, pad: '—', touch: 'Wand' },
   { id: 'special', label: 'Wand share / Race ability', group: 'tools', defaultCode: 'KeyX', scope: 'foot', rebindable: true, pad: '—', touch: 'Power' },

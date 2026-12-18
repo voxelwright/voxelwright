@@ -18,6 +18,7 @@ export const OWN: Readonly<Record<string, string>> = {
   KeyV: 'where the eye rides, on foot or driving',
   KeyO: 'open the billboard ahead',
   KeyM: 'the map',
+  KeyJ: 'the emote wheel, on foot',
 }
 
 /**
@@ -36,4 +37,4 @@ export const YIELDED: Readonly<Record<string, string>> = {
 }
 
 /** Handed, in order, to offers that asked for no key: letters the page never listens for. */
-export const FREE: readonly string[] = ['KeyY', 'KeyZ', 'KeyU', 'KeyJ']
+export const FREE: readonly string[] = ['KeyY', 'KeyZ', 'KeyU']

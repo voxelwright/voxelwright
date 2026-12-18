@@ -14,8 +14,10 @@
 // Pure TypeScript with no GPU imports, so `engine/test/character-skin.mjs` runs it in Node on the shipped packs.
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from '../../engine/page/character-format.ts'
 import { buildClipNameLookup, CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
+import { moveName } from '../../engine/page/moves.ts'
+import { SF_PLAYER_SKIN } from '../../engine/page/sf-resident-roster.ts'
 import { forwardKinematics, limbRigFor, solveLeg } from './character-ik.ts'
-import { needsBriskWalk, sampleClipPose } from './character-anim.ts'
+import { exactClipIndex, needsBriskWalk, sampleClipPose } from './character-anim.ts'
 import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
 /** Only bake these for playable avatars and NPCs that actually use them. */
@@ -292,5 +294,141 @@ export function borrowClips(
     }
   }
   if (!lent) return target
-  return { ...target, clips, clipAliases: aliases, clipNameLookup: buildClipNameLookup(clips) }
+  // Clips are only ever added, so a name lent by `lendClip` still points where it did.
+  return { ...target, clips, clipAliases: aliases, clipNameLookup: new Map([...buildClipNameLookup(clips), ...(target.clipNameLookup ?? [])]) }
+}
+
+/**
+ * Returns `target` with the one clip called `name` baked from the first donor that has it, found by that name from then
+ * on (#1968). The name means on a donor what it means in play: an exact clip name or a canonical key, never part of a
+ * name. The same object when no donor has it or the rig cannot wear it.
+ */
+export function lendClip(target: CharacterAsset, donors: readonly CharacterAsset[], name: string): CharacterAsset {
+  const asked = name.trim().toLowerCase()
+  for (const donor of donors) {
+    if (donor === target) continue
+    const idx = exactClipIndex(donor, asked)
+    if (idx < 0 || (idx === donor.clipAliases.phoneRead && !canBorrow(target, 'phoneRead'))) continue
+    const tag = `${donor.clips[idx].name} (from ${donor.name})`
+    // A fixed slot may have been lent this very clip already.
+    let at = target.clips.findIndex((c) => c.name === tag), clips = target.clips
+    if (at < 0) {
+      const clip = retargetClip(target, donor, idx)
+      if (!clip) continue
+      at = clips.length
+      clips = [...clips, clip]
+    }
+    return { ...target, clips, clipNameLookup: new Map([...buildClipNameLookup(clips), ...(target.clipNameLookup ?? []), [asked, at]]) }
+  }
+  return target
+}
+
+/** The most names a rig remembers being asked for: the oldest goes first. */
+export const CLIP_ASKS_MOST = 64
+/** The clips a rig has been asked for by name: `seen` ones are not looked for again until the donors change, `wanted` ones wait for a bake. */
+export interface ClipAsks { readonly seen: Set<string>; readonly wanted: string[] }
+export const clipAsks = (): ClipAsks => ({ seen: new Set(), wanted: [] })
+
+/** Someone on this rig is to play `sent`. Asked every frame: after the first time it is one look in a set, found or not. */
+export function askClip(asks: ClipAsks, asset: CharacterAsset, sent: string): void {
+  const name = moveName(sent)
+  if (name === null || asks.seen.has(name)) return
+  if (asks.seen.size >= CLIP_ASKS_MOST) {
+    const oldest = asks.seen.values().next().value!
+    asks.seen.delete(oldest)
+    const waiting = asks.wanted.indexOf(oldest)
+    if (waiting >= 0) asks.wanted.splice(waiting, 1)
+  }
+  asks.seen.add(name)
+  if (exactClipIndex(asset, name) < 0) asks.wanted.push(name)
+}
+
+/** The donors have changed: what none of them had may be found now. */
+export function forgetAsks(asks: ClipAsks): void {
+  asks.seen.clear()
+  asks.wanted.length = 0
+}
+
+/** What lending needs of a rig that is loaded. */
+export interface Borrower {
+  readonly id: string
+  asset: CharacterAsset
+  readonly asks: ClipAsks
+  /** How many donors `borrowKeys` was last worked out from; 0 to work it out again. */
+  borrowFor: number
+  borrowKeys: CanonicalClipKey[]
+  needsActions: boolean
+}
+
+/** A donor has come or gone or changed: every rig looks again, for the fixed slots and the names. */
+export function donorsChanged(models: Iterable<Borrower>): void {
+  for (const model of models) { model.borrowFor = 0; forgetAsks(model.asks) }
+}
+
+export interface Loans {
+  readonly models: ReadonlyMap<string, Borrower>
+  /** The id of the rig the player wears. */
+  readonly player: string | null
+  /** The packs that lend (`sfDonorSkins`), the player's first. */
+  readonly donorSlugs: readonly string[]
+  readonly loading: { has(slug: string): boolean }
+  /** Donors that would not load; they are not asked for again. */
+  readonly failed: Set<string>
+  load(slug: string): Promise<unknown>
+}
+
+/**
+ * One frame of lending: fetches the donors that are not here and bakes at most one clip (1 to 3 ms; a whole pack at once
+ * is 7 to 17 ms, a visible hitch). Returns what went wrong, or null.
+ */
+export function stepLoans({ models, player, donorSlugs, loading, failed, load }: Loans): string | null {
+  const donors: CharacterAsset[] = []
+  for (const slug of donorSlugs) {
+    const m = models.get(slug)
+    if (m) donors.push(m.asset)
+    else if (!loading.has(slug) && !failed.has(slug)) void load(slug).catch(() => { failed.add(slug) })
+  }
+  if (!donors.length) return null
+  let error: string | null = null
+  // A clip someone is to play now goes before the slots that may be wanted later, the player's first (#1968). The
+  // player's own pack is the first choice for it: while it may still come, another donor's clip is not taken instead.
+  if (models.has(SF_PLAYER_SKIN) || failed.has(SF_PLAYER_SKIN)) {
+    const own = player ? models.get(player) : undefined
+    let asked = own?.asks.wanted.length ? own : undefined
+    if (!asked) for (const m of models.values()) if (m.asks.wanted.length) { asked = m; break }
+    const name = asked?.asks.wanted.shift()
+    if (asked && name !== undefined) {
+      const had = asked.asset
+      try {
+        asked.asset = lendClip(had, donors, name)
+      } catch (e) {
+        error = `lending "${name}" to ${asked.id}: ${e instanceof Error ? e.message : String(e)}`
+      }
+      // Found on no donor it costs a look at a few names: the frame's bake is still to be had.
+      if (asked.asset.clips !== had.clips) return error
+    }
+  }
+  let next: Borrower | undefined
+  for (const m of models.values()) {
+    // As the player the default skin has every clip of its own but `sit`: without it the driver of a kart stood on
+    // the seat (#1861).
+    const onlySit = m.id === SF_PLAYER_SKIN && player === SF_PLAYER_SKIN
+    if (m.borrowFor !== donors.length) {
+      m.borrowFor = donors.length
+      m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined && (!onlySit || k === 'sit') &&
+        (m.needsActions || !ACTION_CLIPS.includes(k)))
+    }
+    if (!m.borrowKeys.length) continue
+    // Service the player and active combatants first, still only one bake a frame.
+    if (m.id === player) { next = m; break }
+    if (!next || (m.needsActions && !next.needsActions)) next = m
+  }
+  const key = next?.borrowKeys.shift()
+  if (!next || key === undefined) return error
+  try {
+    next.asset = borrowClips(next.asset, donors, [key])
+  } catch (e) {
+    error = `lending ${key} to ${next.id}: ${e instanceof Error ? e.message : String(e)}`
+  }
+  return error
 }

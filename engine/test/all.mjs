@@ -227,6 +227,7 @@ let checks = [
   ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['warm-sweep', 'node', ['test/warm-sweep.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
+  ['emotes', 'node', ['test/emotes.mjs'], false],
   ['ui-gates', 'node', ['../games/voxels-world/test/ui-gates.mjs'], false, here, { noCore: true }],
   ['bayos', 'node', ['../games/voxels-world/test/bayos.mjs'], false, here, { noCore: true }],
   ['hardware-craft', 'node', ['test/hardware-craft.mjs'], false, here, { noCore: true }],

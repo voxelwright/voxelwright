@@ -14,7 +14,7 @@
 //                                 missed (cells out and back, bodies born and gone, dust),
 //                                 `state` is where things are now (bodies, fire, water)
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -42,7 +42,9 @@ import { things as livingThings } from './rules/things.mjs'
 import { sight } from './rules/sight.mjs'
 import { rowsOf as keptRows } from './rules/kept.mjs'
 import { about, REACH_MOST } from './about.mjs'
-import { lengthOf, moveOf } from './page/moves.ts'
+import { learnEmotes } from './page/emotes.ts'
+import { learnClips, lengthOf, moveName, moveOf } from './page/moves.ts'
+import { SF_PLAYER_SKIN, sfDonorSkins, sfPackedRoster } from './page/sf-resident-roster.ts'
 import { residents, whereabouts } from './page/residents.ts'
 import { createWalkGraph, squareBounds } from './sf-walks.mjs'
 import { lookOf, ownLook } from './page/wear.ts'
@@ -848,9 +850,16 @@ function footing(x, y, z) {
 const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']
 /** Which way something lies from a place, as a word: north is -z, east is +x. */
 const bearing = (dx, dz) => COMPASS[((Math.round(Math.atan2(dx, -dz) / (Math.PI / 4)) % 8) + 8) % 8]
+/** A number for a move as it is set, never one given before: a page or a viewer that hears it takes it for new, though it is the same move cleared and set again. */
+let moveNumbered = 0
+const moveNumber = () => (moveNumbered = Math.max(Date.now(), moveNumbered + 1))
+/** How far (ms) a page's numbering of its tellings may run ahead of the time passed here since the first one heard. */
+const SEQ_AHEAD = 10000
 /** What a body is doing with its limbs (page/moves.ts), as pages are told it: its name, or its keys when it has none (those once a second and when it changes, not with every step), when it began and what it is aimed at. */
 const doing = (p, now) => {
-  if (!p.move) return {}
+  // A rule's move first; else the emote someone at a page chose for themselves (#1968), told in the same form.
+  // (A rule's move an emote has taken over from is over for good: told again when the emote ends, it would be played again.)
+  if (!p.move || p.move.over) return p.emote?.on ? { move: { n: p.emote.since, since: p.emote.since, name: p.emote.name } } : {}
   const whole = !p.move.name && (p.move.told !== p.move.n || now - p.move.toldAt > 1000)
   if (whole) { p.move.told = p.move.n; p.move.toldAt = now }
   return { move: { n: p.move.n, since: p.move.since, ...(p.move.name ? { name: p.move.name } : whole ? { keys: p.move.data } : {}), ...(p.move.aim ? { aim: p.move.aim } : {}) } }
@@ -859,6 +868,37 @@ const doing = (p, now) => {
 let worldClockMs = 0
 function simNow() {
   return worldClockMs
+}
+// The donor packs (sfDonorSkins), each named in full: the server's packaging (scripts/packages.mjs) ships what it can read here.
+const DONOR_PACKS = {
+  'style-c': new URL('./sf/characters/style-c.chr', import.meta.url),
+  'npc-s03-doorsmash-rider': new URL('./sf/characters/npc-s03-doorsmash-rider.chr', import.meta.url),
+  'resident-01-tech-founder': new URL('./sf/characters/resident-01-tech-founder.chr', import.meta.url),
+}
+/** A donor pack's clips (names and lengths), read from its header alone; none where it cannot be read. */
+function packClips(slug) {
+  try {
+    const file = openSync(fileURLToPath(DONOR_PACKS[slug]), 'r')
+    try {
+      const head = Buffer.alloc(8)
+      readSync(file, head, 0, 8, 0)
+      const header = Buffer.alloc(Math.min(head.readUInt32LE(4), 4 << 20))
+      readSync(file, header, 0, header.length, 8)
+      return JSON.parse(header.toString('utf8')).clips
+    } finally { closeSync(file) }
+  } catch (err) {
+    console.warn(`the pack ${slug} could not be read, so none of its clips can be asked for by name: ${err instanceof Error ? err.message : err}`)
+    return []
+  }
+}
+// Every donor's clips are names a rule may use; only the player's pack has the emotes a page may ask for (page/emotes.ts).
+const emotes = new Set(learnEmotes(packClips(SF_PLAYER_SKIN)).map((e) => e.name))
+{
+  let packed = { residents: [], specialists: [] }
+  try { packed = sfPackedRoster(JSON.parse(readFileSync(new URL('./sf/characters/manifest.json', import.meta.url), 'utf8'))) } catch (err) {
+    console.warn(`the character manifest could not be read: ${err instanceof Error ? err.message : err}`)
+  }
+  for (const slug of sfDonorSkins(packed.residents, new Set(packed.specialists))) if (slug !== SF_PLAYER_SKIN) learnClips(packClips(slug), true)
 }
 /** Who holds what (rules/holding.mjs): set where the rules are, below. What a hand carries is part of how its figure looks. */
 let grasp = null
@@ -1092,7 +1132,7 @@ function actorsBack(ruleId, actors, now) {
     if (a.look && typeof a.look === 'object') p.look = lookOf(a.look)
     // A move it was held in (sitting, aiming, going round and round): it is in it still, at its end.
     const move = a.move && typeof a.move === 'object' ? moveOf(typeof a.move.name === 'string' ? a.move.name : a.move.keys) : null
-    if (move && (move.hold || move.loop)) p.move = { n: 1, since: now - lengthOf(move) * 1000, simSince: simNow() - lengthOf(move) * 1000, ...(typeof a.move.name === 'string' ? { name: a.move.name } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move.aim) ? a.move.aim : undefined, ...(typeof a.move.aimAt === 'string' && a.move.aimAt.length <= 64 ? { aimAt: a.move.aimAt } : {}) }
+    if (move && (move.hold || move.loop)) p.move = { n: moveNumber(), since: now - lengthOf(move) * 1000, simSince: simNow() - lengthOf(move) * 1000, ...(typeof a.move.name === 'string' ? { name: moveName(a.move.name) } : { data: move }), long: lengthOf(move), stays: true, aim: three(a.move.aim) ? a.move.aim : undefined, ...(typeof a.move.aimAt === 'string' && a.move.aimAt.length <= 64 ? { aimAt: a.move.aimAt } : {}) }
     folk.set(p.by, p)
     if (was !== undefined) taken.set(was, p)
     if (typeof a.seat === 'string') driven.restoreSeat(p.by, a.seat, ruleId, now)
@@ -1463,7 +1503,7 @@ function limbs(rule, p, w, now, wrong) {
   // What it does with its limbs: a move that has a name, or keys of the rule's own; null ends it. And what it is aimed at.
   if (w.move !== undefined) {
     if (w.move === null) p.move = undefined
-    else { const move = moveOf(w.move); if (move) p.move = { n: (p.move?.n ?? 0) + 1, since: now, simSince: sim, ...(typeof w.move === 'string' ? { name: w.move } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
+    else { const move = moveOf(w.move); if (move) p.move = { n: moveNumber(), since: now, simSince: sim, ...(typeof w.move === 'string' ? { name: moveName(w.move) } : { data: move }), long: lengthOf(move), stays: !!(move.loop || move.hold), aim: p.move?.aim }; else wrong(typeof w.move === 'string' ? `"${w.move.slice(0, 24)}" is not a move with a name: the guide lists them, a clip of the donor pack is one too, or send keys` : 'a move is a name, or {keys: [{t, ...joints}], loop, hold}') }
   }
   // What the move is aimed at: a place, or someone (an id from world.people), who is then followed by it. The body turns to it while the move lasts.
   if (w.aim !== undefined && p.move) {
@@ -1508,7 +1548,7 @@ function people(id) {
   for (const bucket of [pages, seats, mine, others]) {
     for (const p of bucket) {
       if (out.length >= PEOPLE_MOST) return out
-      out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > sim, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by).short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && (p.move.stays || sim - (p.move.simSince ?? p.move.since) < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
+      out.push({ id: p.rule === id ? p.short : p.by, name: p.name, kind: p.rule ? 'actor' : p.seat ? 'seat' : 'page', mine: p.rule === id, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(2)), walking: !!p.goal, down: p.down > sim, ...sees(p), ...(grasp?.of(p.by) ? { holds: grasp.of(p.by) } : {}), ...(p.rule === id && p.stopped ? { stopped: p.stopped } : {}), ...(p.rule === id && p.follow ? { [p.follow.flee ? 'flees' : 'follows']: folk.get(p.follow.by)?.rule === id ? folk.get(p.follow.by).short : p.follow.by } : {}), ...(p.rule === id && p.thinking ? { thinking: true } : {}), ...(p.rule === id && p.can ? { can: { ...p.can } } : {}), ...(p.aloft ? { aloft: true } : {}), ...(p.rule === id && p.was !== undefined ? { was: residentId(p.was) } : {}), ...(p.rule === id && (p.look || p.was !== undefined) ? { look: p.look ?? looksOf(p.was).look } : {}), ...(p.rule ? {} : { person: true }), ...(p.move && !p.move.over && (p.move.stays || sim - (p.move.simSince ?? p.move.since) < p.move.long * 1000) ? { move: p.move.name ?? 'keys' } : {}) })
     }
   }
   return out
@@ -2085,13 +2125,31 @@ function handle(said) {
   if (here) {
     const old = folk.get(here.by)
     if (old?.seat) return
+    // Each telling is a request of its own and can overtake another, so the page numbers them by its clock. One no newer
+    // than the newest heard, or numbered further ahead than time has gone here since the first, is not heard at all, not
+    // even as a sign of life: whoever's numbering went wrong is forgotten in PAGE_STAYS seconds, and starts afresh.
+    // A page built before the numbering says none: it is seen where it stands and carries no emote, and once someone has
+    // numbered a telling nothing unnumbered is heard from them.
+    const heard = performance.now(), numbered = here.seq !== undefined
+    if (old && old.seq !== undefined && (!numbered || here.seq <= old.seq || here.seq - heard > old.lead)) return
     const p = old ?? { by: here.by, seat: false, goal: null, down: 0, flinch: 0 }
+    if (numbered) { if (p.seq === undefined) p.lead = here.seq - heard + SEQ_AHEAD; p.seq = here.seq }
     // Someone back after their page loaded again: how a rule had them look is theirs still (if that rule is still here), and their page is told what their body can do.
     const back = old ? undefined : away.get(here.by)
     if (back) { away.delete(here.by); if (back.look && body.shapes(here.by)) p.look = back.look; setTimeout(() => body.say(), 0) }
     // One who rides is where their thing is (rules/things.mjs), not where their page's eye is.
     if (driven.seatOf(here.by)) Object.assign(p, { name: here.name, last: Date.now() })
     else Object.assign(p, { name: here.name, at: [here.at[0], here.at[1] - EYES - 0.5, here.at[2]], yaw: here.yaw, frame: here.frame, last: Date.now() })
+    // The emote they are doing, said with every telling for as long as it lasts, so one lost on the way ends nothing and
+    // leaves nothing on. Only what the wheel offers: a page may not put its body through any other move.
+    const e = numbered ? here.emote : undefined
+    if (!e || !emotes.has(e.name)) { if (p.emote) p.emote.on = false }
+    else {
+      if (p.emote?.n !== e.n || p.emote.name !== e.name) p.emote = { n: e.n, name: e.name, since: Date.now() }
+      p.emote.on = true
+      // The page that plays a rule's one-shot says when it is over (its clock stands and slows as this one cannot see): it then gives way.
+      if (p.move && !p.move.stays && e.over === p.move.n) p.move.over = true
+    }
     folk.set(here.by, p)
     // Someone new: their ground is their own from now, if there is a place for them among the players.
     if (GROUND && !old) owners()

@@ -154,7 +154,7 @@ await browser.close()
 // One body at a page stands still at the arrival, then flies a kilometre east and stands, then another.
 try {
   await wait(7000)
-  const say = (at) => post('here', { by: 'flier', name: 'Juno', at, yaw: 0 })
+  const say = (at) => post('here', { by: 'flier', name: 'Juno', at, yaw: 0, seq: Date.now() })
   const hold = async (at, seconds) => { for (let t = 0; t < seconds * 4; t++) { await say(at); await wait(250) } return json('/world/ground') }
   const fly = async (from, metres) => { for (let m = 0; m <= metres; m += 10) { await say([from[0] + m * 10, from[1] + 600, from[2]]); await wait(100) } }
   const start = [arrive[0], arrive[1] + 20, arrive[2]]

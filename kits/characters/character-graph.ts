@@ -134,6 +134,7 @@ export interface GraphEvaluation extends LayeredClipPlan {
 
 export interface AnimGraphDeps {
   findClipIndex(asset: CharacterAsset, query: string): number
+  exactClipIndex(asset: CharacterAsset, query: string): number
   gaitRate(asset: CharacterAsset, clip: number, pace: number, fallback: number, minRate?: number): number
   maxWalkPace(asset: CharacterAsset): number
   timeAtGaitPhase(asset: CharacterAsset, clip: number, phase: number): number
@@ -270,10 +271,14 @@ function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
     if (w) return w
   }
   if (p.moveName) {
-    const named = deps.findClipIndex(asset, p.moveName)
+    // By its exact name or canonical key, as it is borrowed: part of a name is no name (`fire` is not "Pistol Fire Right Hand").
+    const named = deps.exactClipIndex(asset, p.moveName)
     if (named >= 0) {
       const looping = p.move?.move.loop === true || p.move?.move.hold === true
-      return { clip: named, loop: looping, rate: 1 }
+      // Played once, it is over: the last frame is not held for as long as the name stays set (#1968).
+      if (!looping && p.move && p.move.t >= asset.clips[named].duration) return null
+      // Played once, the frame shown is the one its move's age says, so one told late or started again is in step.
+      return { clip: named, loop: looping, rate: 1, ...(!looping && p.move ? { drivenTime: p.move.t } : {}) }
     }
   }
   return null

@@ -31,7 +31,7 @@ const TIGHT_BELOW = 320
 
 const STYLE = /* css */ `
 /* Global modal HUD suppression (#1338): hides #minimap and live HUD chrome cleanly while any modal is open. */
-html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #lobby-tag, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="living"], [data-panel="summon"], [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="phone-toast"], [data-panel="ammo-vitals"], [data-panel="wand-take"], [data-panel="awp-scope"], [data-panel="hitmarker"], #card, #ask, #notices, #said, #cues) {
+html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #lobby-tag, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="living"], [data-panel="summon"], [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="phone-toast"], [data-panel="ammo-vitals"], [data-panel="wand-take"], [data-panel="awp-scope"], [data-panel="hitmarker"], #card, #ask, #notices, #said, #cues) {
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
