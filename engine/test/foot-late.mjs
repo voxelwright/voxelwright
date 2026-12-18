@@ -25,7 +25,7 @@ const DT = 1 / 55, RUN = 45
  * Someone put down in the street at (x, z), facing `yaw`, who holds W and Shift throughout. The step asked at `holdAt`
  * seconds is answered `hold` seconds late; every other one by the next frame. `wall`: cells put in both worlds.
  */
-const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null, jumpAt = Infinity, up = 0, pushAt = Infinity, push = [0, 60, 0], head = false, nudged = () => false, keys = () => ['KeyW', 'ShiftLeft'] }) => {
+const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null, jumpAt = Infinity, up = 0, pushAt = Infinity, push = [0, 60, 0], head = false, hitches = [], nudged = () => false, keys = () => ['KeyW', 'ShiftLeft'] }) => {
   const [page, mover] = await Promise.all([0, 1].map(async () => (await WebAssembly.instantiate(wasm, {})).exports))
   const tell = (c, words) => { const at = c.edits_room(words.length); new Int32Array(c.memory.buffer, at, words.length).set(words); c.world_edit(-1) }
   if (wall) for (const c of [page, mover]) tell(c, wall)
@@ -54,10 +54,14 @@ const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null
     return { step: true, words: w, steps: mover.bodies_last_steps(), steppedSeconds: mover.bodies_last_dt(), simDt: mover.bodies_last_pose_dt(), poseHorizon: mover.bodies_pose_horizon(), drawMoves: view(Uint32Array, at, 2 + view(Uint32Array, at, 2)[1]), bodies: mover.bodies_count() }
   }
   let out = false, owed = 0, freeAt = 0, held = false, jumped = false, pushed = false
+  let places = 0
   while (now < seconds) {
+    // (A frame of the page's own that is long: at most 0.1 s of it is played, `createFrameTicks`, and no answer is heard in it.)
+    const hitch = hitches.some((h) => now < h && now + DT >= h), dt = hitch ? 0.1 : DT
     // The worker: first in, first out, and nothing of it while it is held.
-    while (queue.length && now >= freeAt) {
+    while (!hitch && queue.length && now >= freeAt) {
       const a = queue.shift()
+      if (a.place) places++
       if (a.tick !== undefined && !held && now >= holdAt) { held = true; freeAt = now + hold; queue.unshift(a); break }
       const answer = work(a)
       if (!answer) continue
@@ -66,18 +70,18 @@ const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null
       me.heard(answer, told)
       if (answer.step) for (const m of read(answer.drawMoves).moves) if (m.id === me.id) me.drawn(m.pos, answer.simDt, answer.poseHorizon)
     }
-    now += DT
+    now += dt
     if (now >= jumpAt && !jumped) { jumped = true; key('Space') }
     if (now >= pushAt && !pushed) { pushed = true; me.push(push) }
     if (nudged(now)) me.push([0.1, 0, 0])
-    me.frame(DT)
+    me.frame(dt)
     // The bridge's `fallOn`: one step out at a time, a tenth of a second at the most, and another owed.
-    owed = Math.min(owed + DT, 0.2)
+    owed = Math.min(owed + dt, 0.2)
     if (!out && me.id) { const tick = Math.min(owed, 0.1); owed -= tick; out = true; me.asked(owed); queue.push({ tick }) }
     const f = me.feet
     if (f) rows.push({ t: now, canopy: me.canopy, at: [...f.at], drawn: [...me.figure.at], held: now < freeAt })
   }
-  return { rows, floor, core: page, mover, me }
+  return { places, rows, floor, core: page, mover, me }
 }
 const far = (a, b) => Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2])
 const between = (rows, from, to) => rows.filter((r) => r.t >= from && r.t < to)
@@ -121,6 +125,14 @@ const STREET = { x: 600, z: 4070, yaw: Math.PI / 2 }
   const during = between(rows, 2, 3), up = Math.max(...during.map((r) => r.at[1])) - during[0].at[1], end = between(rows, 3, 4)[0].at[1]
   assert.ok(up > 5 && up < 10, `jumped ${up.toFixed(1)} cells`)
   assert.ok(Math.abs(end - during[0].at[1]) < 3, 'and came down')
+}
+// A long frame of the page's own is not a late mover: the core keeps the body, and a jump in it is made once.
+{
+  const hitches = [2, 2.3, 3.007], { rows, places } = await run({ ...STREET, hold: 0, seconds: 5, hitches })
+  assert.ok(places === 0 && still(between(rows, 1, 5)) < 0.15, `put back ${places} times for three long frames`)
+  const jumped = await run({ ...STREET, hold: 0, seconds: 5, hitches, jumpAt: 2, keys: () => [] }), all = between(jumped.rows, 1.9, 5)
+  const up = Math.max(...all.map((r) => r.at[1])) - all[0].at[1]
+  assert.ok(jumped.places === 0 && up > 5 && up < 10, `jumped ${up.toFixed(1)} cells in a long frame`)
 }
 const height = (rows) => Math.max(...rows.map((r) => r.at[1])) - rows[0].at[1]
 // A jump is made once and soon whenever it is asked: just before the step that is late, between that and the page's taking the

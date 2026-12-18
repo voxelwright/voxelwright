@@ -271,7 +271,7 @@ export function person(o: {
   // body stood where it was last said to be, under the keys of someone running (3.9 s, #1924). Once an answer is later than the
   // body is drawn on by, the page walks it itself against the world as it knows it (`walkOn`), and when the core answers it is put
   // where it has got to (`place`). It is the core's again at the first step asked after that which is answered in time.
-  let stepOut = false, outSince = 0, put: [number, number, number] | null = null
+  let stepOut = false, outSince = 0, outFrames = 0, put: [number, number, number] | null = null
   let carried: { vel: [number, number, number]; grounded: boolean; reel: number } | null = null
   // What the core has been told of and no step has answered for: pushes and a jump sent since the last step was asked, and those
   // the step that is out has in it. They go with the body when the page takes it over, for `place` wipes them from the core's.
@@ -868,7 +868,7 @@ export function person(o: {
     drawn,
     asked(left) {
       askedTime = ownTime - left * motorScale
-      stepOut = true; outSince = ownTime
+      stepOut = true; outSince = ownTime; outFrames = 0
       inStep = sent; sent = unsaid()
     },
     frame(dt) {
@@ -976,7 +976,9 @@ export function person(o: {
       since += dt
       if (ask && at && !o.own) {
         // (One who has stood still has not been told of for a while: their answer is late only once it has been waited for.)
-        const late = stepOut && ownTime - (drewTime > outSince - AHEAD_MOST ? drewTime : outSince) > AHEAD_MOST
+        // (One long frame of the page's own is no word on the core: its answer has been in no frame yet.)
+        if (stepOut) outFrames++
+        const late = stepOut && outFrames > 1 && ownTime - (drewTime > outSince - AHEAD_MOST ? drewTime : outSince) > AHEAD_MOST
         // (One who opens a canopy while the page has them waits where they have got to, and is put there like any other: let go
         // of here, they were back where the core last had them, 24 m up.)
         if (!waits()) {
