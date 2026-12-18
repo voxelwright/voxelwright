@@ -540,7 +540,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // draw independent of both the pooled solver records and the piece buffers.
   let drawnRide: Went | undefined
   /** Whether the car that is driven was knocked in the last step, and which car that was: another just got into has not been heard of. */
-  let rideKnocked = false, knockedOf = 0
+  let rideKnocked = false, knockedOf = 0, speedAfterKnock = 0
   const lastDraw: V3 = [0, 0, 0]
   /** How that car was drawn turned, for which step, and how fast its last step turned it (radians a second). */
   const lastTurn: [number, number, number, number] = [0, 0, 0, 1], spin: V3 = [0, 0, 0]
@@ -562,6 +562,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // (Touching alone says little: a kerb, a rub along a wall or the road under the sills does for seconds at a time.)
     rideKnocked = told.struck.some((s) => (s.a === drivingStep || s.b === drivingStep) && !(s.flags & STRUCK_ROAD_LOAD)) ||
       (known && Math.hypot(spin[0] - x, spin[1] - y, spin[2] - z) > KNOCK_SPIN && told.live.some((l) => l.id === drivingStep && l.touches > 0))
+    if (rideKnocked) speedAfterKnock = told.live.find(l => l.id === drivingStep)?.horizontalSpeed ?? 0
     knockedOf = drivingStep
   }
   /** What lives and moves (the cars), where the last step left each and where it is drawn. */
@@ -604,8 +605,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const capped = piece === rider && poseHorizon < AHEAD_MOST - 1e-6
       const next = Math.min(tickWorldDt, poseHorizon)
       let horizon = poseHorizon
-      if (capped && getTicking() && tickAt > w.at && tickWorldDt > 0 && !rideKnocked && knockedOf === drivingStep && getAlive().riding?.id === drivingStep) {
-        const out = (now - tickAt) * pace / 1000
+      const driving = capped && knockedOf === drivingStep && getAlive().riding?.id === drivingStep
+      const pending = driving && !rideKnocked && getTicking() && tickAt > w.at && tickWorldDt > 0
+      const out = pending ? Math.max(0, (now - tickAt) * pace / 1000) : 0
+      if (pending) {
         horizon += Math.max(0, Math.min(out * next / tickWorldDt, next - Math.max(SOLVER_STEP, poseHorizon - out, poseHorizon - AHEAD_K_MOST * next)))
       }
       const extended = horizon > poseHorizon
@@ -617,28 +620,47 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // Include the request already in flight and the time the bridge can still deliver.
       const sent = Math.min(AHEAD_MOST, Math.max(0, tickAt - w.at) / 1000)
       const reach = pace === 1 ? sent + MAX_TICK_DEBT : AHEAD_MOST * rate
-      if (full && from && to) {
-        // Include the request already in flight and the time the bridge
-        // can still deliver. Otherwise the two catch-up ticks after a blast
-        // replay the distance missing from a clamped draw in one frame.
-        // Slow motion keeps its usual wall-time guard.
-        const k = Math.min(Math.max(0, (now - w.at) * pace / 1000), reach) / w.took
+      const settling = driving && !rideKnocked && previous === w
+      if (driving && rideKnocked && from && to) {
+        // A glancing strike may leave the car at road speed. Keep the ordinary prediction,
+        // limited by the speed after impact so the approach to a wall cannot carry it through.
+        const travel = Math.hypot(to.pos[0] - from.pos[0], to.pos[2] - from.pos[2])
+        const scale = travel > 0 ? Math.min(1, speedAfterKnock * w.took / travel) : 0
+        for (let a = 0; a < 3; a++) dp[a] = to.pos[a] + (dp[a] - to.pos[a]) * scale
+      } else if ((full || pending || settling) && from && to) {
+        // A short sample can run out of its two intervals before the next answer (#1924).
+        // The tick can advance by 'next', then draw on by its age, within its own horizon
+        // (which can shrink by one solver step). A strike can also restore the two-sample
+        // guard on the reply, so never borrow more than twice the pending step.
+        const limit = full ? reach : Math.min(AHEAD_MOST * rate,
+          pending ? next + Math.min(out, AHEAD_K_MOST * next, Math.max(0, poseHorizon - SOLVER_STEP)) : poseHorizon)
+        const k = Math.min(Math.max(0, (now - w.at) * pace / 1000), limit) / w.took
+        // With no answer the piece still holds the previous draw. It may already have
+        // stopped at twice a short sample. Start there so releasing that cap cannot jump.
+        const last = pending ? piece.pos : lastDraw
         const dt = elapsed * pace / w.took
         let error2 = 0
         for (let a = 0; a < 3; a++) {
           const travel = to.pos[a] - from.pos[a]
           dp[a] = to.pos[a] + travel * k
-          lastDraw[a] += travel * dt
+          lastDraw[a] = last[a] + travel * dt
           error2 += (dp[a] - lastDraw[a]) ** 2
         }
         // Follow the new velocity immediately. Ease small prediction errors
         // over subsequent draws, never a placement or a hard collision.
-        if (previous === w && elapsed > 0 && elapsed <= AHEAD_MOST && error2 > 0.25 ** 2 && error2 < 3 ** 2) {
+        const ease = (pending || previous === w) && elapsed > 0 && elapsed <= AHEAD_MOST && error2 > 0.25 ** 2 && error2 < 3 ** 2
+        if (ease) {
           const fraction = 0.25 / Math.sqrt(error2)
           for (let a = 0; a < 3; a++) dp[a] = lastDraw[a] + (dp[a] - lastDraw[a]) * fraction
+          if (capped) {
+            // Easing must stop at the same reach, even if the worker never replies.
+            const distance = Math.hypot(dp[0] - to.pos[0], dp[1] - to.pos[1], dp[2] - to.pos[2])
+            const most = Math.hypot(to.pos[0] - from.pos[0], to.pos[1] - from.pos[1], to.pos[2] - from.pos[2]) * limit / w.took
+            if (distance > most) for (let a = 0; a < 3; a++) dp[a] = to.pos[a] + (dp[a] - to.pos[a]) * most / distance
+          }
         }
         for (let a = 0; a < 3; a++) lastDraw[a] = dp[a]
-        drawnRide = w
+        if (full || pending || ease) drawnRide = w
       }
       // (A capped car is eased only from a frame drawn past its horizon, until what that left has died away.)
       if ((full || (capped && (extended || turned === w))) && from && to) {

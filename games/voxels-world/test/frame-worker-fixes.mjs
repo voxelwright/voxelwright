@@ -591,7 +591,7 @@ const cappedBridge = ridingBridge + `
     let now = 0, yaw = 0, x = 500, owed = 0.004
     const out = []
     // What the solver says of the tick in flight. \`turn\`: radians, or per second of what it steps; \`speed\`: cells a second.
-    const hear = ({ turn, spin = 0, speed = 400, hit = false }) => {
+    const hear = ({ turn, spin = 0, speed = 400, hit = false, endSpeed = speed }) => {
       const tick = messages.filter((m) => m.tick).at(-1).tick, before = owed
       owed += Math.min(tick, 5 * STEP - owed)
       owed -= Math.floor(owed / STEP + 1e-6) * STEP
@@ -600,7 +600,8 @@ const cappedBridge = ridingBridge + `
       x += speed * simDt
       const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
       f[3] = x; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
-      const live = Uint32Array.of(11, 12, car.id, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+      const live = Uint32Array.of(11, 12, car.id, 0, 4, 0, 0, 0, 0, 64, 0, 0, 0, 0)
+      new Float32Array(live.buffer)[11] = Math.abs(endSpeed)
       const blow = hit ? [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0] : []
       bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live, ...blow), drawMoves: moves.slice(), poseHorizon: 5 * STEP - owed, simDt}})
       return { x, simDt, horizon: 5 * STEP - owed }
@@ -651,6 +652,133 @@ await check('#1924: a capped car is not drawn on past one more step when answers
   const knocked = cappedTurn({ turns: steady, struck: true })
   const [last, after] = knocked.steps.slice(-2)
   assert.ok(Math.abs(after) < 0.01, 'a struck car is drawn on past the horizon ' + JSON.stringify({ last, after, knocked }))
+})
+
+// s1-phone on 602874ead. The probe records the whole-step solver positions, not the interpolated
+// samples. Reconstruct those at Float32 resolution from the recorded draws and the 120 Hz remainder.
+await check('#1924: 85.8 km/h through the missed answer at 62581.6 ms', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    const move = metres => {
+      const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(words.buffer)
+      f[3] = metres * 10; f[9] = 1
+      return words
+    }
+    const reply = (solver, sample, simDt, poseHorizon, steps) => bridge.mover.onmessage({data: {
+      age: bridge.moverAge, bodies: 6, ms: 1, burning: 0, flowing: false, step: true, steps,
+      words: move(solver), drawMoves: move(sample), simDt, poseHorizon,
+    }})
+    const frame = (now, dt) => { bridge.drawAhead(now); bridge.fallOn(dt); return piece.pos[0] / 10 }
+    const short = 1 / 60, horizon = 0.03365
+    frame(62498.2, short)
+    reply(50120.719, 50120.715625, short, horizon, 2)
+    frame(62514.9, short)
+    // One intervening tick went unanswered. The next ask covers 50 ms, of which the solver
+    // advances five whole steps, consuming the remainder owed before the ask.
+    bridge.fallOn(short)
+    reply(50121.116, 50121.1125, short, horizon, 2)
+    const a = frame(62564.9, 2 * short)
+    const b = frame(62581.6, short)
+    reply(50122.113, 50121.9125, horizon, 5 / 120, 5)
+    const c = frame(62598.2, short)
+    console.log(JSON.stringify({ a, b, c, travel: [b - a, c - b], asks: messages.filter(m => m.tick).map(m => m.tick) }))
+    process.exit(0)
+  `)
+  assert.ok(Math.abs(result.asks[2] - 0.05) < 1e-6 && Math.abs(result.a - 50121.906) < 0.001, JSON.stringify(result))
+  const snap = Math.max(...result.travel.map((m, i) => Math.abs(m - [85.8, 86.8][i] / 3.6 * [0.0167, 0.0166][i])))
+  assert.ok(result.travel.every(m => m > 0) && snap < 0.05, JSON.stringify({ ...result, snap }))
+})
+
+await check('#1924: uneven short phone ticks and single missed answers keep moving at road speed', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    let seed = 1924, missed = false, misses = 0, worst = 0, min = Infinity
+    const random = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 2 ** 32
+    const speed = 85.8 / 0.36
+    x = 501211
+    draw(12.5)
+    for (let i = 0; i < 2000; i++) {
+      missed = i > 3 && !missed && random() < 0.45
+      if (missed) misses++
+      else hear({ speed })
+      // Even two frames fit in the solver's remaining five-step budget.
+      const gap = [12.5, 13.9, 15, 1000 / 60][Math.floor(random() * 4)]
+      const last = out.at(-1).x, delta = (draw(gap).x - last) / 10
+      if (i < 3) continue
+      min = Math.min(min, delta)
+      worst = Math.max(worst, Math.abs(delta - speed * gap / 10000))
+    }
+    console.log(JSON.stringify({ misses, min, worst }))
+    process.exit(0)
+  `)
+  assert.ok(result.misses > 500 && result.min > 0 && result.worst < 0.05, JSON.stringify(result))
+})
+
+await check('#1924: a 12.5 ms sample already at its limit eases into the next answer', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    const speed = 85.8 / 0.36
+    draw(12.5)
+    for (let i = 0; i < 5; i++) { hear({ speed }); draw(12.5) }
+    hear({ speed })
+    const a = draw(33.8), b = draw(16.7)
+    hear({ speed })
+    const c = draw(16.6)
+    const errors = [b.x - a.x - speed * 0.0167, c.x - b.x - speed * 0.0166]
+    for (let i = 0; i < 12; i++) { hear({ speed }); draw(16.6) }
+    console.log(JSON.stringify({ errors, residual: piece.pos[0] - x - speed * 0.0166 }))
+    process.exit(0)
+  `)
+  assert.ok(result.errors.every(cells => Math.abs(cells) < 0.5) && Math.abs(result.residual) < 0.01, JSON.stringify(result))
+})
+
+await check('#1924: capped position stops at the wall-time guard, on pause and at a strike', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    pace = 0.15
+    draw(16.7)
+    for (let i = 0; i < 5; i++) { hear({}); draw(16.7) }
+    const slow = draw(16.7).x - x
+    const short = draw(80).x - x
+    hear({})
+    draw(40) // Three intervals of this ask would exceed 100 ms.
+    const guard = draw(80).x - x, held = draw(50).x - x
+    hear({})
+    const before = draw(16.7).x
+    pace = 0
+    const paused = draw(50).x - before
+    pace = 1
+    hear({ hit: true, endSpeed: 0 })
+    const hit = draw(16.7).x - x, after = draw(33.3).x - x
+    console.log(JSON.stringify({ slow, short, paused, guard, held, hit, after }))
+    process.exit(0)
+  `)
+  assert.ok(Math.abs(result.slow - 400 * 0.15 * 0.0334) < 0.001 && result.paused === 0, JSON.stringify(result))
+  assert.ok(Math.abs(result.short - 400 * 0.15 * 0.0501) < 0.001, JSON.stringify(result))
+  assert.ok(Math.abs(result.guard - 400 * 0.15 * 0.1) < 0.001 && result.held === result.guard, JSON.stringify(result))
+  assert.ok(Math.max(Math.abs(result.hit), Math.abs(result.after)) < 0.001, JSON.stringify(result))
+})
+
+// A strike need not stop the car. The interpolated sample on a glancing hit can still be
+// behind the last draw. Dropping all the way back to it gave up 40 cm in a single frame.
+await check('#1924: a light strike at road speed keeps the ordinary prediction and drops the extension', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    const speed = 85.8 / 0.36
+    draw(16.7)
+    for (let i = 0; i < 6; i++) { hear({ speed }); draw(16.7); draw(16.7) }
+    const before = out.at(-1).x
+    const sample = hear({ speed, hit: true })
+    const a = draw(16.7).x, b = draw(16.7).x
+    hear({ speed })
+    const c = draw(16.7).x
+    // A short ask can restore the two-sample cap on the very next reply.
+    hear({ speed }); draw(16.7)
+    hear({ speed }); draw(12.5)
+    const late = draw(33.3).x
+    hear({ speed, hit: true })
+    const short = draw(16.7).x - late
+    console.log(JSON.stringify({ travel: [a - before, b - a, c - b], lead: b - sample.x, limit: speed * sample.horizon, short }))
+    process.exit(0)
+  `)
+  assert.ok(result.travel.every(cells => cells > 0 && cells < 8), JSON.stringify(result))
+  assert.ok(result.short > -0.001 && Math.abs(result.lead - result.limit) < 0.001, JSON.stringify(result))
 })
 
 // The next step covers what was asked of it, not what the last one covered: a short frame's ask moves the car little, and what was
