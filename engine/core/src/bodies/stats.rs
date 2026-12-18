@@ -77,7 +77,7 @@ pub struct StepStats {
     /// Bay columns worked out whole in the call (`bay::column_for_min_y`, for whatever asked): mostly single cells
     /// that neither column cache could answer, as a body's points pressed into an unedited building ask (#1924).
     pub bay_columns: u32,
-    /// `sector_builds` by what asked for them (`Asker`), the innermost asking: the motors, contacts and solver, the support
+    /// `sector_builds` by what asked for them (`Asker`), the innermost asking: the step itself (motors, contacts, solver), the support
     /// jobs and boxes judged at once, the wide boxes, the tall towers, breaking things up and making bodies of the
     /// pieces, and putting bodies to rest and laying rubble. What is left of `sector_builds` was asked by none of them
     /// (an edit, or what `advance` does outside its steps). The core has no clock: these say which stage a slow step's builds were for.
