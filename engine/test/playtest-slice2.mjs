@@ -19,7 +19,7 @@ import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './ki
 import { bootFailure } from './play-census.mjs'
 import { PROFILES } from './play-gate.mjs'
 import { buildPlayGateUrl } from './play-verdict.mjs'
-import { exitCodeOf } from './playtest-action-slice-lib.mjs'
+import { exitCodeOf, withColdDraws } from './playtest-action-slice-lib.mjs'
 import { analyzeSlice2, markdownSlice2 } from './playtest-slice2-lib.mjs'
 import { inPage } from './playtest-slice2-page.mjs'
 
@@ -158,7 +158,7 @@ try {
   const lateCompiles = lateBefore === null || lateAfter === null ? null : lateAfter - lateBefore
   // (The probe records on while the report is read: play ended with the last phase.)
   const endMs = got.phases.at(-1)?.to
-  const result = analyzeSlice2({ dump: got.dump, marks: got.marks, phases: got.phases, track: got.track, pageErrors, lateCompiles, anomalies, did, endMs })
+  const result = withColdDraws(analyzeSlice2({ dump: got.dump, marks: got.marks, phases: got.phases, track: got.track, pageErrors, lateCompiles, anomalies, did, endMs }), report)
   for (const p of peers()) peersSeen.add(p)
   if (peersSeen.size) result.verdict = 'INCOMPLETE'
   const meta = { page: site.what, profile, prefs, device, seconds: { drive: driveS, inside: insideS }, did, notes: got.notes, ...(peersSeen.size ? { void: `the GPU was shared with ${[...peersSeen].join(', ')}` } : {}) }
