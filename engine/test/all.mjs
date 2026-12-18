@@ -167,6 +167,8 @@ let checks = [
   ['shader-fragment', 'node', ['test/shader-fragment.mjs'], true, here, { noCore: true }],
   ['shader-trials', 'node', ['test/shader-trials.mjs'], true, here, { noCore: true }],
   ['brickmap-bmd2', 'node', ['--test', 'test/brickmap-bmd2.mjs'], false],
+  ['paged-turns', 'node', ['--test', 'test/paged-turns.mjs'], false],
+  ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],

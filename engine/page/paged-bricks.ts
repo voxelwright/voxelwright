@@ -48,7 +48,16 @@ export interface EditHooks {
   receive(reply: Reaction): void
   cancel?(): void
   onPredicted?(intent: number, predicted: boolean, rolledBackAll: boolean): void
+  /** A local moment (the player's own rocket): if the world must be opened
+   * again before it is answered, it is cancelled rather than landed late. */
+  fleeting?: boolean
+  /** Already carried once out of a failed world: a second fault cancels it,
+   * so one write that faults every worker cannot drive the world to a halt. */
+  carried?: boolean
 }
+
+/** An unanswered write handed to whoever opens the world again after a fault. */
+export interface Unanswered { edit: Edit; hooks: EditHooks }
 
 export interface PageHooks {
   confirm(patch: Uint32Array, damage?: Uint32Array): void
@@ -57,13 +66,52 @@ export interface PageHooks {
   rejected(l: Level, slot: number, seed: Result['rejected'][number]): void
   reclaim(): boolean | 'defer'
   resync?(): void
-  failed(reason: string): void
+  /** The world ended on a fault. `carried` holds its unanswered writes that
+   * already happened elsewhere (server echoes, the mover's solver,
+   * retirements), in order; `answered` is false when it never answered a turn. */
+  failed(reason: string, after?: { carried: Unanswered[]; answered: boolean; dropped: number }): void
+  /** A write has gone unanswered for `BrickPages.stallMs` of visible time (once per stall). */
+  stalled?(health: PagedHealth): void
+}
+
+/** What the paged world holds and waits on, for a report (`diagnostics.paged`, #1658/#1924). */
+export interface PagedHealth {
+  busy: boolean
+  /** Visible time the outstanding turn has taken, ms (a hidden page's time is not counted). */
+  busyMs: number
+  /** The wall time the last answered turn took, ms. */
+  lastTurnMs: number
+  turns: number
+  needsReclaim: boolean
+  /** Commands on the page not yet sent, by kind, and the seed bytes among them. */
+  queuedCommands: number
+  queuedByType: Record<string, number>
+  queuedBytes: number
+  /** Commands the worker still holds after its last turn. */
+  remaining: number
+  stagedEdits: number
+  /** Age of the oldest unanswered write, ms, and the visible time with none answered. */
+  oldestEditMs: number
+  stallMs: number
+  impactsWallMs: number
+  blockedCount: number
+  fault: string | null
+  stopped: boolean
+  workerBytes: number
 }
 
 export class BrickPages {
+  /** A turn the worker has not answered in this much visible time (ms) has lost it: the world is opened again. */
+  static watchdogMs = 20_000
+  /** The opening turn instantiates a core and waits for the page's packs. */
+  static openWatchdogMs = 60_000
+  /** The longest gap between two flushes that counts (ms): a hidden page draws no frames. */
+  static flushGapMs = 250
+  /** A write unanswered this long (visible ms) is reported once (`stalled`). */
+  static stallMs = 5_000
   private readonly worker: Worker
   private commands: Command[] = []
-  private receivers = new Map<number, { edit: Edit; hooks: EditHooks; queued: number }>()
+  private receivers = new Map<number, { edit: Edit; hooks: EditHooks; queued: number; stamp?: true }>()
   private samples: ((mask: Uint8Array<ArrayBuffer>) => void)[] = []
   private reply?: Result
   private fault?: string
@@ -72,6 +120,16 @@ export class BrickPages {
   private readonly impacts = { count: 0, masks: 0, prepare: 0, mutation: 0, effects: 0, wall: 0 }
   private stopped = false
   private busy = false
+  /** When the outstanding turn was posted, and its visible age (#1658/#1924 watchdog). */
+  private sentAt = 0
+  private busyMs = 0
+  private lastFlushAt = 0
+  private lastTurnMs = 0
+  private turns = 0
+  private blockedCount = 0
+  private stallMs = 0
+  private stallReported = false
+  private openingTurn = false
   private remaining = 0
   private needsReclaim = false
   private needsAdvance = false
@@ -369,6 +427,7 @@ export class BrickPages {
         edit: editCopy,
         hooks: { request: {}, receive: hooks.receive, cancel: hooks.cancel },
         queued: performance.now(),
+        stamp: true,
       })
       this.stagedEdits++
     }
@@ -398,6 +457,30 @@ export class BrickPages {
   resetRooms() {
     this.rooms.clear()
     this.commands.push({ type: 'resetRooms' })
+  }
+
+  /** Ends the world on a fault. A local moment (`fleeting`, the player's
+   * rocket) is cancelled: landing it seconds late is worse than not at all.
+   * A rubble stamp is cancelled too; the mover is told it was refused. Every
+   * other unanswered write already happened elsewhere, so it is carried to
+   * whoever opens the world again, without its impact (no late smoke) and
+   * without its distant-tile request (the new worker is not seeded yet). */
+  private fail(reason: string, hooks: PageHooks) {
+    const carried: Unanswered[] = []
+    let dropped = 0
+    for (const [intent, entry] of this.receivers) {
+      if (entry.stamp || entry.hooks.fleeting) continue
+      // Carried once already and the world failed again: cancel it (close()).
+      if (entry.hooks.carried) { dropped++; continue }
+      // The new worker's distant-tile exclusions are seeded by the next
+      // ordinary write; an index from this one would overwrite another.
+      const { impact: _late, farSize: _size, farSeed: _seed, ...request } = entry.hooks.request
+      carried.push({ edit: entry.edit, hooks: { ...entry.hooks, request, carried: true } })
+      this.receivers.delete(intent)
+    }
+    const answered = this.turns > 0
+    this.close()
+    hooks.failed(reason, { carried, answered, dropped })
   }
 
   close() {
@@ -440,16 +523,69 @@ export class BrickPages {
       if (cmd.type === 'edit') transfer.push(cmd.edit.words.buffer)
       if (cmd.type === 'rubbleStamp') transfer.push(cmd.words.buffer)
     }
+    try {
+      this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening } satisfies Turn, transfer)
+    } catch (err) {
+      // Never leave `busy` set on a turn that was never posted (#1658/#1924):
+      // the world would wait for a reply that cannot come. Its writes are
+      // gone with it, so the world is opened again from its committed log.
+      this.fault = 'Paged world turn could not be sent: ' + String((err as Error)?.message ?? err)
+      return
+    }
     this.busy = true
-    this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening } satisfies Turn, transfer)
+    this.sentAt = performance.now()
+    this.busyMs = 0
+    this.openingTurn = !!this.opening
     this.opening = undefined
+  }
+
+  /** Counts visible time on the outstanding turn and on unanswered writes; a lost turn becomes a fault. */
+  private watch(hooks: PageHooks) {
+    const now = performance.now()
+    const dt = this.lastFlushAt ? Math.max(0, Math.min(now - this.lastFlushAt, BrickPages.flushGapMs)) : 0
+    this.lastFlushAt = now
+    if (this.busy && !this.reply) {
+      this.busyMs += dt
+      const limit = this.openingTurn ? BrickPages.openWatchdogMs : BrickPages.watchdogMs
+      if (this.busyMs >= limit && !this.fault) {
+        this.fault = `Paged world worker went silent: no answer in ${Math.round(this.busyMs)} ms of play`
+      }
+    }
+    if (this.stagedEdits > 0) {
+      this.stallMs += dt
+      if (this.stallMs >= BrickPages.stallMs && !this.stallReported) {
+        this.stallReported = true
+        hooks.stalled?.(this.health)
+      }
+    } else {
+      this.stallMs = 0
+      this.stallReported = false
+    }
+  }
+
+  get health(): PagedHealth {
+    const byType: Record<string, number> = {}
+    for (const c of this.commands) byType[c.type] = (byType[c.type] ?? 0) + 1
+    let oldest = Infinity
+    for (const entry of this.receivers.values()) oldest = Math.min(oldest, entry.queued)
+    const now = performance.now()
+    return {
+      busy: this.busy, busyMs: Math.round(this.busyMs), lastTurnMs: Math.round(this.lastTurnMs), turns: this.turns,
+      needsReclaim: this.needsReclaim,
+      queuedCommands: this.commands.length, queuedByType: byType, queuedBytes: this.queuedBytes,
+      remaining: this.remaining, stagedEdits: this.stagedEdits,
+      oldestEditMs: oldest === Infinity ? 0 : Math.round(now - oldest), stallMs: Math.round(this.stallMs),
+      impactsWallMs: Math.round(this.impacts.wall), blockedCount: this.blockedCount,
+      fault: this.fault ?? null, stopped: this.stopped, workerBytes: this.bytes,
+    }
   }
 
   // Consume only inside World.flush. All copies precede the matching
   // top-buffer write, including when an address has already been recycled.
   flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks): number {
     if (this.stopped) return 0
-    if (this.fault) { this.close(); hooks.failed(this.fault); return 0 }
+    this.watch(hooks)
+    if (this.fault) { this.fail(this.fault, hooks); return 0 }
     if (this.resyncGap) {
       const gap = this.resyncGap
       this.resyncGap = undefined
@@ -465,8 +601,7 @@ export class BrickPages {
       if (hooks.resync) {
         hooks.resync()
       } else {
-        this.close()
-        hooks.failed('Paged world revision gap')
+        this.fail('Paged world revision gap', hooks)
       }
       return 0
     }
@@ -476,6 +611,11 @@ export class BrickPages {
     if (r) {
       this.reply = undefined
       this.busy = false
+      this.lastTurnMs = performance.now() - this.sentAt
+      this.busyMs = 0
+      this.turns++
+      if (r.blocked) this.blockedCount++
+      if (r.reactions.length) { this.stallMs = 0; this.stallReported = false }
       this.remaining = r.remaining
       this.needsAdvance = !!r.stats[3]
       this.status = r.stats
@@ -561,8 +701,7 @@ export class BrickPages {
       this.needsReclaim = false
       if (!result) {
         this.fault = 'Paged arena full while committing an edit'
-        this.close()
-        hooks.failed(this.fault)
+        this.fail(this.fault, hooks)
       }
     }
     this.send(budget)

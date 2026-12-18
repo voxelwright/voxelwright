@@ -306,6 +306,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
           fineCore: fineCoreStatus(),
           spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Math.round(v * 10) / 10])),
           notes: report.notes.slice(-20),
+          paged: world.pagedHealth() as Record<string, unknown> | null,
         }
       },
       crashState: () => {
@@ -348,6 +349,11 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       feedbackEndpoint: query.get('telemetry') === '0' ? null : (typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:') ? '/api/feedback' : null),
     })
     feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
+    // A stalled, reopened or halted paged world names itself in the trace (#1658/#1924).
+    world.onPagedEvent = (e) => {
+      report.notes.push(`${(performance.now() / 1000).toFixed(1)} s: paged ${e.kind}: ${e.reason.slice(0, 160)}`)
+      telemetry?.recordPaged(e)
+    }
     bindLateListener(activeDevice())
     deps.onTelemetryReady?.(telemetry, feedback)
   }).catch((e: unknown) => { telemetryPromise = null; console.warn('telemetry init failed:', e) }))
