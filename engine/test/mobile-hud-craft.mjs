@@ -497,7 +497,8 @@ try {
       for (const [label, hudMode, steer] of [
         ['hud=wheel + wheel steer', 'wheel', 'wheel'],
         ['hud=quiet + arrows steer', 'quiet', 'arrows'],
-        ['hud=wheel + tilt steer', 'wheel', 'tilt'],
+        ['hud=context + slide steer', 'context', 'slide'],
+        ['hud=wheel + tilt fallback', 'wheel', 'tilt'],
       ]) {
         await page.evaluate(async ({ hudMode, steer }) => {
           window.__hudMode(hudMode)

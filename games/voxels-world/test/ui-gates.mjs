@@ -1255,8 +1255,8 @@ check('landscape phone driving keeps [data-panel="stunts"] clear of [data-panel=
 
   assert.ok(stuntShiftLeft >= repairW + 6, `stunts shift (${stuntShiftLeft}px) must clear ${repairW}px Repair button with breathing room`)
 
-  // Simulate 826×378 (zero insets and notched 47/21) for both no-mission and mission rows, active and .pop.
-  for (const [label, vw, safeL, safeR] of [['826x378 zero-inset', 826, 0, 0], ['826x378 notched', 826, 47, 47], ['812x375 notched', 812, 47, 47]]) {
+  // Simulate 826×378 (zero insets and notched 47/21), 812×375 notched, and 667×375 (iPhone SE) to verify stunts clear both Repair and the tachometer.
+  for (const [label, vw, safeL, safeR] of [['826x378 zero-inset', 826, 0, 0], ['826x378 notched', 826, 47, 47], ['812x375 notched', 812, 47, 47], ['667x375 zero-inset', 667, 0, 0]]) {
     const driveHudRight = safeL + 14 + 138 + 86
     const mRight = safeR + 14
     for (const [rowName, repTop, stTop] of [['no-mission', repairNoMissionTop, stuntNoMissionTop], ['mission', repairMissionTop, stuntMissionTop]]) {
@@ -1272,8 +1272,8 @@ check('landscape phone driving keeps [data-panel="stunts"] clear of [data-panel=
     }
   }
 
-  // Landscape driving notices step to the bottom edge while stunts are active/banked/busted so they never collide with stunts or drop into the center sightline.
-  assert.match(idxCss, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*html\.driving:has\([^\n]*\[data-panel="stunts"\]:is\(\[data-state="active"\],\s*\[data-state="banked"\],\s*\[data-state="busted"\]\)[^\n]*\)\s*#notices\s*\{\s*top:\s*auto;\s*bottom:\s*calc\(env\(safe-area-inset-bottom,\s*0px\)\s*\+\s*12px\)/)
+  // Landscape driving notices step to the bottom edge (overriding any inline hud.ts top unless the phone strip is open) while stunts are active/banked/busted.
+  assert.match(idxCss, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*html\.driving:not\(\.phone-open\):has\([^\n]*\[data-panel="stunts"\]:is\(\[data-state="active"\],\s*\[data-state="banked"\],\s*\[data-state="busted"\]\)[^\n]*\)\s*#notices\s*\{\s*top:\s*auto\s*!important;\s*bottom:\s*calc\(env\(safe-area-inset-bottom,\s*0px\)\s*\+\s*12px\)/)
 })
 
 if (failures.length) {

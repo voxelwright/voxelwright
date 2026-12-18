@@ -62,7 +62,8 @@ const HARNESS = `<!doctype html>
     // The police's stars push the column down a line: only the elements the page's styles look for.
     if (s.wanted) document.body.insertAdjacentHTML('beforeend', '<div class="police-hud"><div class="ph-wanted"></div></div>')
     const panel = over.panel('stunts')
-    if (s.stunt) {
+    const showStunt = () => {
+      if (!s.stunt) return
       panel.dataset.state = 'active'
       panel.querySelector('.st-label').textContent = s.stunt
       panel.querySelector('.st-score').textContent = s.score ?? '854'
@@ -73,9 +74,23 @@ const HARNESS = `<!doctype html>
       chain.hidden = false
       chain.textContent = 'Close Near Miss! · Near Miss'
     }
-    if (s.toast) phone.notify({ appId: 'doorsmash', title: 'Order ready · $14.50', body: 'Pick up at Osmanthus Dim Sum, 600 Taylor Street', durationMs: 60000 })
-    await frames()
-    for (const n of s.notices ?? []) over.notice(n, 60000)
+    if (s.noticeFirst) {
+      // Simulate a [data-hud-clear] banner (e.g. mission/race guide) so hud.ts writes an inline notices.style.top before stunts start.
+      const clear = Object.assign(document.createElement('div'), { textContent: 'banner' })
+      clear.setAttribute('data-hud-clear', '')
+      clear.style.cssText = 'position:fixed;left:50%;top:12px;width:180px;height:74px;transform:translateX(-50%);pointer-events:none;'
+      document.body.append(clear)
+      await frames()
+      for (const n of s.notices ?? []) over.notice(n, 60000)
+      await frames()
+      clear.remove()
+      showStunt()
+    } else {
+      showStunt()
+      if (s.toast) phone.notify({ appId: 'doorsmash', title: 'Order ready · $14.50', body: 'Pick up at Osmanthus Dim Sum, 600 Taylor Street', durationMs: 60000 })
+      await frames()
+      for (const n of s.notices ?? []) over.notice(n, 60000)
+    }
     people = !!s.person
     // The player's own body where a phone draws it, low in the middle: the person's prompt has to stand clear of it.
     body = s.body ? [{ left: innerWidth * 0.36, top: innerHeight * 0.48, right: innerWidth * 0.64, bottom: innerHeight * 0.99 }] : []
@@ -90,6 +105,7 @@ const HARNESS = `<!doctype html>
 
 const STATES = [
   { name: 'driving, a near miss and a witness', driving: true, stunt: 'NEAR MISS', notices: ['Witness calling SFPD...'] },
+  { name: 'driving, a notice already up before stunts start', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Witness calling SFPD...'], noticeFirst: true },
   { name: 'driving, a long stunt and a long notice', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'] },
   { name: 'driving, a long stunt and a long notice in wider fonts', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'], wide: true },
   { name: 'driving, a new best in wider fonts', driving: true, stunt: 'NEW BEST · BANKED', score: '112,480', notices: ['Applying graphics settings, please wait…'], wide: true },

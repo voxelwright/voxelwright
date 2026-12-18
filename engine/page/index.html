@@ -232,8 +232,9 @@
     #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(330px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 380px)); }
     html.driving #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
     html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 72px); }
-    /* (At the wheel a phone message or stunt score takes the top band: the notice goes to the bottom edge, between the two thumbs.) */
-    html.driving:has([data-panel="phone-toast"].show, [data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #notices { top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
+    /* (At the wheel a phone message or stunt score takes the top band: the notice goes to the bottom edge, between the two thumbs.
+       !important overrides any inline notices.style.top set by hud.ts before stunts started; :not(.phone-open) leaves the open driving strip its own top.) */
+    html.driving:not(.phone-open):has([data-panel="phone-toast"].show, [data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #notices { top: auto !important; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
     html.in-interior #notices,
     html.in-interior.driving #notices,
     html.in-interior:has([data-panel="phone-toast"].show) #notices,
