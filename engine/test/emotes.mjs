@@ -129,6 +129,14 @@ await check("a rule's one-shot played through frees the body, and does not come 
   who.me.limbs = { move: { n: 2, name: 'shrug' } }
   assert.equal(who.me.canEmote, false)
   assert.equal(who.frame().moveName, 'shrug')
+  await wait(120)
+  who.frame()
+  // Taken away and set again, a rule numbers it from one again (world.mjs `limbs`): it plays.
+  who.me.limbs = {}
+  who.frame()
+  who.me.limbs = { move: { n: 2, name: 'shrug' } }
+  assert.equal(who.me.canEmote, false, 'set again after null')
+  assert.equal(who.frame().moveName, 'shrug')
 })
 await check('death ends it at once and none starts until the player is back', () => {
   let dead = false

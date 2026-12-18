@@ -310,6 +310,8 @@ export function person(o: {
   let done: { n: number; name?: string } | null = null
   const ruleMove = (): Limbs['move'] => {
     const m = limbs.move
+    // (Taken away, the next is numbered afresh, and may be the same number and name again.)
+    if (!m) done = null
     if (!m || (done && done.n === m.n && done.name === m.name)) return undefined
     if (doing?.n === m.n && !doing.move.loop && !doing.move.hold && playClock.now() / 1000 - doing.since >= ((m.name ? clipLengthOf(m.name) : undefined) ?? lengthOf(doing.move))) {
       done = { n: m.n, name: m.name }

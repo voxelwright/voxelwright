@@ -1493,7 +1493,7 @@ check(() => {
   learnEmotes(donors[0].clips)
   const clipOf = (asset, moveName) => asset.clips[chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, moveName, move: { move: moveOf(moveName), t: 0 } }).base.clip].name
   const style = byName.get('style-c')
-  assert.equal(clipOf(style, 'fire'), clipOf(style, undefined ?? 'point'), 'a move no clip is called stands as it stood')
+  assert.equal(clipOf(style, 'fire'), clipOf(style, 'point'), 'a move no clip is called stands as it stood')
   assert.doesNotMatch(clipOf(style, 'fire'), /Pistol/, '"fire" is a move of the cell figure, not part of a gun clip\'s name')
   assert.equal(clipOf(style, 'drive'), 'Driving')
   assert.equal(clipOf(style, 'wave'), 'Wave')
