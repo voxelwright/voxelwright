@@ -822,5 +822,224 @@ test('a stall crossing loader dismissal stays in boot without suppressing the fi
   assert.equal(summary.inFlightAtDismiss, 2)
   assert.equal(meta.completedAfterDismiss, 1)
   assert.deepEqual(meta.completedAfterDismissLabels, ['sky'])
+  assert.equal(meta.playCompilesStarted, 1)
+  assert.equal(summary.playCompilesStarted, 1)
+  assert.equal(meta.playCompilesPending, undefined)
+  assert.equal(summary.playCompilesPending, undefined)
+  assert.deepEqual(meta.playCompileLabels, ['queued'])
   assert.deepEqual(getPipelineRegistrySnapshot(device).playCompileLabels, ['queued'])
+})
+
+test('frame_stall cooldown never drops escalating or cold_draw-adjacent stalls while bounding sustained low FPS (#1658/#1924)', async t => {
+  const { clearBusy, noteFirstUse } = await import('../page/stall-blame.ts')
+  const { markLoaderDismissed, getPipelineRegistrySnapshot } = await import('../page/pipeline-registry.ts')
+  clearBusy()
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const device = {}
+  const { deps } = makeDeps()
+  const rec = createRecorder({ ...deps, pipelineRegistry: () => getPipelineRegistrySnapshot(device) })
+  t.after(() => { rec.dispose(); clearBusy() })
+
+  now = 26_000
+  markLoaderDismissed(device)
+  // Reproduce exact iPhone trace sequence: 170 ms -> 402 ms (+150 ms) -> 591 ms (+4 s)
+  now = 74_987
+  rec.frame(0.1, 170, now)
+  now = 75_133
+  noteFirstUse('pieces fs_near_vel', now)
+  rec.event('cold_draw', { pipeline: 'pieces fs_near_vel' })
+  now = 75_137
+  rec.frame(0.1, 402, now)
+  // Follow-up smaller stall inside cooldown with the same already-reported firstUse stays suppressed.
+  now = 75_337
+  rec.frame(0.1, 180, now)
+  now = 78_980
+  noteFirstUse('husk-lit:rg11b10ufloat:1:0:0', now)
+  rec.event('cold_draw', { pipeline: 'husk-lit:rg11b10ufloat:1:0:0' })
+  now = 78_987
+  rec.frame(0.1, 591, now)
+
+  const playStalls = rec.anomalies.filter(a => a.kind === 'frame_stall')
+  assert.deepEqual(playStalls.map(a => a.detail.gapMs), [170, 402, 591], 'all three escalating/cold_draw stalls are kept and the smaller follow-up is suppressed')
+  assert.deepEqual(playStalls[1].detail.firstUse, ['pieces fs_near_vel'])
+  assert.deepEqual(playStalls[2].detail.firstUse, ['husk-lit:rg11b10ufloat:1:0:0'])
+  assert.equal(rec.summary().stalls, 4)
+
+  // A new cold_draw inside cooldown bypasses even when shorter than the preceding big stall.
+  now = 79_200
+  noteFirstUse('debris-shards-spawn', now)
+  now = 79_350
+  rec.frame(0.1, 185, now)
+  // Same firstUse still in 1 s lookback does not bypass a second time.
+  now = 79_550
+  rec.frame(0.1, 185, now)
+  assert.deepEqual(rec.anomalies.filter(a => a.kind === 'frame_stall').map(a => a.detail.gapMs), [170, 402, 591, 185])
+
+  // Pure escalation without firstUse: 170 ms -> 402 ms (+150 ms) -> 591 ms (+4 s) all kept.
+  rec.clear()
+  clearBusy()
+  now = 90_000
+  rec.frame(0.1, 170, now)
+  now += 150
+  rec.frame(0.1, 402, now)
+  now += 3850
+  rec.frame(0.1, 591, now)
+  assert.deepEqual(rec.anomalies.filter(a => a.kind === 'frame_stall').map(a => a.detail.gapMs), [170, 402, 591])
+
+  // Sustained 5 fps (200 ms/frame) is rate-limited, capped at 40 retained stalls (keeping worst/firstUse), and never evicts other anomaly kinds.
+  rec.clear()
+  clearBusy()
+  rec.error(new Error('non-stall sentinel'), 'test')
+  now = 100_000
+  for (let i = 0; i < 600; i++) {
+    now += 200
+    rec.frame(0.1, 200, now)
+  }
+  const afterFlood = rec.anomalies.filter(a => a.kind === 'frame_stall')
+  assert.equal(afterFlood.length, 40, 'retained frame_stall anomalies stay bounded at 40')
+  assert.ok(rec.anomalies.some(a => a.kind === 'runtime_error'), 'sustained low FPS never evicts non-stall anomalies')
+  // A severe stall still replaces the weakest retained stall.
+  now += 200
+  rec.frame(0.1, 750, now)
+  const afterSpike = rec.anomalies.filter(a => a.kind === 'frame_stall')
+  assert.equal(afterSpike.length, 40)
+  assert.ok(afterSpike.some(a => a.detail.gapMs === 750), 'worst-N retention keeps the 750 ms spike')
+
+  // Sliding 5 s burst cap holds strictly at <= 8 stalls across escalation, new firstUse, and cooldown expiry.
+  rec.clear()
+  clearBusy()
+  now = 200_000
+  for (let i = 0; i < 12; i++) {
+    now += 350
+    noteFirstUse(`burst-pipe-${i}`, now - 10)
+    rec.frame(0.1, 160 + i * 250, now)
+  }
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 8, 'sliding 5 s burst cap allows at most 8 stalls')
+  // Advancing past 5 s from the oldest opens a new slot.
+  now = 205_400
+  rec.frame(0.1, 300, now)
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 9)
+
+  // Cooldown uses the rAF clock consistently even if the second callback executes late on performance.now().
+  rec.clear()
+  clearBusy()
+  now = 300_000
+  rec.frame(0.1, 200, 300_000)
+  now = 302_500 // wall clock jumped +2.5 s, but rAF timestamp is only +200 ms later
+  rec.frame(0.1, 200, 300_200)
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 1, 'late callback for a +200 ms rAF stall stays suppressed')
+
+  // Forty 200 ms firstUse stalls never discard a subsequent 3000 ms freeze.
+  rec.clear()
+  clearBusy()
+  now = 400_000
+  for (let i = 0; i < 40; i++) {
+    now += 2100
+    noteFirstUse(`fu-${i}`, now - 10)
+    rec.frame(0.1, 200, now)
+  }
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 40)
+  now += 2100
+  rec.frame(0.1, 3000, now)
+  assert.ok(rec.anomalies.some(a => a.kind === 'frame_stall' && a.detail.gapMs === 3000), '3000 ms freeze beats 200 ms firstUse stalls')
+
+  // Below the 40-stall quota, a stall in a full 120-entry buffer never evicts a runtime_error.
+  rec.clear()
+  clearBusy()
+  now = 500_000
+  for (let i = 0; i < 119; i++) rec.error(new Error(`err-${i}`), `src-${i}`)
+  rec.frame(0.1, 200, now)
+  assert.equal(rec.anomalies.length, 120)
+  now += 2100
+  rec.frame(0.1, 450, now)
+  assert.equal(rec.anomalies.filter(a => a.kind === 'runtime_error').length, 119, 'frame_stall never evicts unrelated runtime_error')
+  assert.ok(rec.anomalies.some(a => a.kind === 'frame_stall' && a.detail.gapMs === 450))
+})
+
+test('playCompilesStarted/Pending/Labels and post-cold_draw frame gaps appear in summary and meta (#1658/#1924)', async t => {
+  const { createRenderPipelineAsync, markLoaderDismissed, getPipelineRegistrySnapshot } = await import('../page/pipeline-registry.ts')
+  let now = 500
+  t.mock.method(performance, 'now', () => now)
+  const jobs = []
+  const device = {
+    createRenderPipelineAsync() {
+      const job = Promise.withResolvers()
+      jobs.push(job)
+      return job.promise
+    },
+  }
+  const { deps } = makeDeps()
+  const perf = deps.perf()
+  const rec = createRecorder({
+    ...deps,
+    perf: () => perf,
+    pipelineRegistry: () => getPipelineRegistrySnapshot(device),
+    latePipelineCompileCount: () => getPipelineRegistrySnapshot(device).latePipelineCompiles,
+  })
+  t.after(() => rec.dispose())
+
+  // Behind-loader cold_draw is tracked in meta with behindLoader: true and excluded from in-play summary counts.
+  now = 1000
+  rec.event('cold_draw', { n: 2 })
+  now = 1900
+  rec.frame(0.1, 900, now)
+  now = 2000
+  rec.frame(0.1, 100, now)
+
+  now = 5000
+  markLoaderDismissed(device)
+  // Start an 'idle'-phase compile after dismissal: latePipelineCompiles omits it, playCompilesStarted/Pending catches it.
+  const idleDone = createRenderPipelineAsync(device, { label: 'idle-shader' }, { warmPhase: 'idle' })
+  const midSnap = rec.snapshotSync()
+  assert.equal(midSnap.summary.latePipelineCompiles, 0)
+  assert.equal(midSnap.summary.playCompilesStarted, 1)
+  assert.equal(midSnap.summary.playCompilesPending, 1)
+  assert.equal(midSnap.meta.playCompilesStarted, 1)
+  assert.equal(midSnap.meta.playCompilesPending, 1)
+  assert.deepEqual(midSnap.meta.playCompileLabels, ['idle-shader'])
+
+  jobs[0].resolve({})
+  await idleDone
+
+  // In-play cold_draw ignores delayed rAF timestamps preceding the event, then captures the next 2 post-event frames.
+  now = 10_000
+  rec.event('cold_draw', { pipeline: 'pieces fs_near_vel' })
+  // Pre-event delayed rAF (now = 9_990 <= 10_000): must NOT consume one of the 2 post-event frames.
+  rec.frame(0.1, 190, 9_990)
+  now = 10_024
+  rec.frame(0.024, 24, now)
+  now = 10_119
+  rec.frame(0.095, 95, now)
+  now = 10_519
+  rec.frame(0.1, 400, now)
+
+  // In-play cold_draw ignores paused frames and measures the next two active frames.
+  now = 12_000
+  rec.event('cold_draw', { pipeline: 'husk-lit:1:0:0' })
+  perf.paused = true
+  now = 17_000
+  rec.frame(0.1, 5000, now)
+  perf.paused = false
+  rec.probes.timing.pauseChanged(false, now)
+  now = 17_591
+  rec.frame(0.1, 591, now)
+  now = 17_608
+  rec.frame(0.017, 17, now)
+
+  const snap = rec.snapshotSync()
+  assert.equal(snap.summary.playCompilesStarted, 1)
+  assert.equal(snap.summary.playCompilesPending, undefined)
+  assert.equal(snap.meta.playCompilesPending, undefined)
+  assert.equal(snap.summary.coldDraws, 2)
+  assert.equal(snap.summary.worstColdDrawGapMs, 591)
+  assert.equal(snap.meta.coldDrawGaps.length, 3)
+  assert.deepEqual(
+    snap.meta.coldDrawGaps.map(g => ({ pipeline: g.pipeline, maxGapMs: g.maxGapMs, frames: g.frames, behindLoader: Boolean(g.behindLoader) })),
+    [
+      { pipeline: 'march-shade #2', maxGapMs: 900, frames: 2, behindLoader: true },
+      { pipeline: 'pieces fs_near_vel', maxGapMs: 95, frames: 2, behindLoader: false },
+      { pipeline: 'husk-lit:1:0:0', maxGapMs: 591, frames: 2, behindLoader: false },
+    ],
+  )
 })

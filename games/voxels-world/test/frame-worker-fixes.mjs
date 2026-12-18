@@ -3077,8 +3077,8 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
     assert.equal(stallB.detail.laps.street, 165.6)
     assert.equal(stallB.detail.laps.update, 12)
 
-    // A long `steer` names its parts (#1658); a short one does not, and the parts split no lap.
-    const { createSteerParts } = await import('../places/sf/main/frame-loop.ts')
+    // A long `steer`, `draw`, or `overlay` names its parts (#1658/#1924); a short one does not, and the parts split no lap.
+    const { createDrawParts, createOverlayParts, createSteerParts } = await import('../places/sf/main/frame-loop.ts')
     const { FrameTimeline } = await import('../../../engine/page/stall-blame.ts')
     const clock = performance.now
     try {
@@ -3103,6 +3103,53 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
         assert.equal(stall.detail.laps['steer.room'], told ? room : undefined, `steer ${room + 5} ms`)
         assert.equal(stall.detail.laps['steer.ears'], told ? 3 : undefined)
         assert.equal(stall.detail.longestLap, 'steer')
+      }
+
+      for (const [overlaysMs, hudMs, toldDraw, toldOverlay] of [[42, 12, true, true], [4, 2, false, false]]) {
+        const rec = makeRec(false)
+        const timeline = new FrameTimeline(), drawParts = createDrawParts(), overlayParts = createOverlayParts()
+        const from = baseNow + 5000 - 160
+        rec.frame(0.016, 16, baseNow + 1000)
+        let at = from
+        performance.now = () => at
+        timeline.begin(from)
+        drawParts.begin(from)
+        at += 3; drawParts.end('scene')
+        at += overlaysMs; drawParts.end('overlays')
+        const texBegan = at
+        timeline.end('draw', texBegan)
+        // Interleaved present (acquire) + blit + present (submit) + ui + afterSubmit boundaries.
+        at += 15; timeline.end('present', at); drawParts.skip(at)
+        const texEnd = at
+        at += 1; drawParts.end('blit', at); timeline.end('draw', at)
+        const subBegan = at
+        at += 12; timeline.end('present', at)
+        at += 6; timeline.end('ui', at); drawParts.skip(at)
+        const uiEnd = at
+        at += 2; drawParts.end('afterSubmit', at); timeline.end('draw', at)
+        const drawCpuMs = (texBegan - from) + (subBegan - texEnd) + (at - uiEnd)
+        drawParts.keep(from, drawCpuMs)
+        const ovBegan = at
+        overlayParts.begin(ovBegan)
+        at += hudMs; overlayParts.end('hud')
+        at += 2; overlayParts.end('features')
+        timeline.end('overlay', at)
+        overlayParts.keep(ovBegan, at - ovBegan)
+        performance.now = clock
+        rec.frame(0.1, 160, baseNow + 5000, { rawCpuMs: at - from, laps: {}, timeline, drawParts: drawParts.timeline, overlayParts: overlayParts.timeline })
+        const stall = rec.anomalies.find((a) => a.kind === 'frame_stall')
+        assert.equal(stall.detail.laps.draw, overlaysMs + 6)
+        assert.equal(stall.detail.laps.present, 27)
+        assert.equal(stall.detail.laps.ui, 6)
+        assert.equal(stall.detail.laps.overlay, hudMs + 2)
+        assert.equal(stall.detail.laps['draw.overlays'], toldDraw ? overlaysMs : undefined)
+        assert.equal(stall.detail.laps['draw.scene'], toldDraw ? 3 : undefined)
+        assert.equal(stall.detail.laps['draw.blit'], toldDraw ? 1 : undefined)
+        assert.equal(stall.detail.laps['draw.afterSubmit'], toldDraw ? 2 : undefined)
+        const drawSubSum = Object.entries(stall.detail.laps).filter(([k]) => k.startsWith('draw.')).reduce((s, [, v]) => s + v, 0)
+        assert.equal(drawSubSum, toldDraw ? stall.detail.laps.draw : 0, 'draw.* never includes interleaved present/ui time')
+        assert.equal(stall.detail.laps['overlay.hud'], toldOverlay ? hudMs : undefined)
+        assert.equal(stall.detail.laps['overlay.features'], toldOverlay ? 2 : undefined)
       }
     } finally { performance.now = clock }
   } finally {

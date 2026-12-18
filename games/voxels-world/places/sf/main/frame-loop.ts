@@ -23,6 +23,7 @@ import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { tickIdlePrewarm } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import { FrameTimeline, STEER_DETAIL_MS } from '../../../../../engine/page/stall-blame.ts'
+import { DRAW_DETAIL_MS, OVERLAY_DETAIL_MS } from '../../../../../engine/page/recorder/timing-probe.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import { createFrameClock, stepFrameClock } from '../../../../../engine/page/steer.ts'
@@ -81,22 +82,67 @@ export function duePacedRefresh(pacing: Pick<PacingFeature, 'due' | 'retry'>, no
  * they run (#1658). `record` is the flight recorder and the pacer's fixed step, `living` the riding and living bodies.
  */
 const STEER_PARTS = ['record', 'input', 'ahead', 'interior', 'living', 'carEntry', 'me', 'walk', 'hud', 'governor', 'spells', 'features', 'view', 'fit', 'room', 'staff', 'ears', 'hands'] as const
-type SteerPart = (typeof STEER_PARTS)[number]
+/** The parts of the `draw` lap (`renderPrepared`, excluding `present`/`ui` intervals owned by separate parent laps), in execution order (#1658/#1924). */
+const DRAW_PARTS = ['scene', 'overlays', 'spells', 'taa', 'blit', 'afterSubmit'] as const
+/** The parts of the `overlay` phase (`renderPrepared`, from HUD projection through feature overlays), in execution order (#1658/#1924). */
+const OVERLAY_PARTS = ['playHud', 'hud', 'interiors', 'social', 'gpuTimes', 'status', 'readiness', 'features'] as const
+
+export interface PartTimer<P extends string = string> {
+  readonly timeline: FrameTimeline
+  begin(now?: number): void
+  /** Advances the active cursor without recording a sub-lap (for interleaved intervals owned by another parent lap). */
+  skip(now?: number): void
+  end(part: P, now?: number): void
+  keep(began: number, totalMs: number): void
+}
+
+/** Zero-allocation sub-lap timer: stamps pre-allocated `Float64Array` slots and commits only when `totalMs > thresholdMs`. */
+export function createPartTimer<const P extends readonly string[]>(parts: P, thresholdMs: number): PartTimer<P[number]> {
+  const starts = new Float64Array(parts.length)
+  const ends = new Float64Array(parts.length)
+  const timeline = new FrameTimeline()
+  let cursor = 0
+  return {
+    timeline,
+    begin(now = performance.now()) {
+      starts.fill(0)
+      ends.fill(0)
+      cursor = now
+    },
+    skip(now = performance.now()) {
+      cursor = now
+    },
+    end(part: P[number], now = performance.now()) {
+      const i = parts.indexOf(part)
+      starts[i] = cursor
+      ends[i] = now
+      cursor = now
+    },
+    keep(_began: number, totalMs: number) {
+      if (!(totalMs > thresholdMs)) return
+      for (let i = 0; i < parts.length; i++) {
+        if (ends[i] > starts[i]) {
+          timeline.begin(starts[i])
+          timeline.end(parts[i], ends[i])
+        }
+      }
+    },
+  }
+}
 
 /** Times the parts of `steer` with no allocation, and keeps them only for a long one (`STEER_DETAIL_MS`). */
 export function createSteerParts() {
-  const at = new Float64Array(STEER_PARTS.length)
-  const timeline = new FrameTimeline()
-  return {
-    timeline,
-    begin() { at.fill(0) },
-    end(part: SteerPart) { at[STEER_PARTS.indexOf(part)] = performance.now() },
-    keep(began: number, steerMs: number) {
-      if (!(steerMs > STEER_DETAIL_MS)) return
-      timeline.begin(began)
-      for (let i = 0; i < at.length; i++) if (at[i] > 0) timeline.end(STEER_PARTS[i], at[i])
-    },
-  }
+  return createPartTimer(STEER_PARTS, STEER_DETAIL_MS)
+}
+
+/** Times the parts of `draw` with no allocation, and keeps them only for a long one (`DRAW_DETAIL_MS`). */
+export function createDrawParts() {
+  return createPartTimer(DRAW_PARTS, DRAW_DETAIL_MS)
+}
+
+/** Times the parts of `overlay` with no allocation, and keeps them only for a long one (`OVERLAY_DETAIL_MS`). */
+export function createOverlayParts() {
+  return createPartTimer(OVERLAY_PARTS, OVERLAY_DETAIL_MS)
 }
 
 /** Input and physics advance on every due tick. A skipped draw leaves the presentation clock
@@ -314,7 +360,17 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   // intervals on the browser clock so it can clip each lap to the actual stalled gap.
   const timeline = new FrameTimeline()
   const steerParts = createSteerParts()
-  const rawPerfScratch = { rawCpuMs: 0, laps: lastLaps, timeline, queue, steerParts: steerParts.timeline }
+  const drawParts = createDrawParts()
+  const overlayParts = createOverlayParts()
+  const rawPerfScratch = {
+    rawCpuMs: 0,
+    laps: lastLaps,
+    timeline,
+    queue,
+    steerParts: steerParts.timeline,
+    drawParts: drawParts.timeline,
+    overlayParts: overlayParts.timeline,
+  }
   const recordLastFramePerf = (rawMs: number, fullFrame: boolean) => {
     lastRawCpuMs = rawMs
     lastLaps.steer = laps.steer ?? 0
@@ -537,7 +593,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const began = mark = performance.now()
       timeline.begin(began)
-      steerParts.begin()
+      steerParts.begin(began)
       const rawGap = Math.max(0, now - frameClock.last)
       // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
       // measured from when the last frame ran, or the watchdogs take a 3 s stall for a stalled worker.
@@ -930,6 +986,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       if (moving) sunRoom.owed -= sunDrew * sunRoom.tileMs
       lap('tend')
+      const drawBegan = mark
+      drawParts.begin(drawBegan)
       const flags = getFlags()
       const eyeJumpM = taaPrevValid ? Math.hypot(v.eye[0] - taaPrevEyeScratch[0], v.eye[1] - taaPrevEyeScratch[1], v.eye[2] - taaPrevEyeScratch[2]) / M : 0
       const fwdDot = taaPrevValid ? v.forward[0] * taaPrevFwdScratch[0] + v.forward[1] * taaPrevFwdScratch[1] + v.forward[2] * taaPrevFwdScratch[2] : 1
@@ -968,6 +1026,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, right: v.right, up: v.up, tanHalf: v.tanHalf, aspect: sceneOut.aspect,
         indoors, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,
       })
+      drawParts.end('scene')
 
       const upscaleMode = getUpscaleMode()
       const pillars = getPillars()
@@ -992,10 +1051,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         sceneRenderer.lastCatenaryActive = overlayOut.lastCatenaryActive
         froxelFogRan = overlayOut.froxelFogRan
         deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
+        drawParts.end('overlays')
       }
 
       // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
       const fxNow = ph ? ph.drawSpells(encoder, to, v, (now - started) / 1000) : null
+      drawParts.end('spells')
       const { blitSrc, taaRan, glowRcasSharp } = resolveTaaAndFroxel(
         taaResolveScratch, encoder, to, v, sceneOut, sceneRenderer, march, farModel.depth,
         canvas, blit.exposureBuffer, taaGlowSrc, getTaaPass(), getFroxelFog(), pillars,
@@ -1016,6 +1077,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       easeMood(Math.min(nowResting ? gap : frameMs, 100) / 1000, getGrade())
       const portalAlpha = getPortalAlpha()
       const texBegan = performance.now()
+      drawParts.end('taa', texBegan)
       let backbufferView: GPUTextureView
       try {
         backbufferView = context.getCurrentTexture().createView()
@@ -1024,6 +1086,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         backbufferView = context.getCurrentTexture().createView()
       }
       const texEnd = performance.now()
+      drawParts.skip(texEnd)
       timeline.end('draw', texBegan)
       timeline.end('present', texEnd)
       const texMs = texEnd - texBegan
@@ -1072,6 +1135,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const drawUi = hwUi && !off.has('glow') && !off.has('hwui')
       if (!drawUi) frameCost?.resolve(encoder, getScale())
       const subBegan = performance.now()
+      drawParts.end('blit', subBegan)
       device.queue.submit([encoder.finish()])
       // Kick any pending off-rAF time-sliced road/wall survey stage only after GPU commands are submitted (#1617).
       surveyScheduler.kickAfterSubmit()
@@ -1083,6 +1147,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       } else hwUi?.deactivate()
       // DOM measurement and encoding are CPU work, even after the scene submit.
       const uiEnd = performance.now()
+      drawParts.skip(uiEnd)
       timeline.end('draw', subBegan)
       timeline.end('present', uiBegan)
       timeline.end('ui', uiEnd)
@@ -1121,10 +1186,26 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         telemetry?.event('cold_draw', { n: coldShadeSeen })
       }
       lap('draw')
-      over.frame(project, getPlayedHud()?.parts())
-      interiorSys?.projectOverlay(project)
-      getWalkInSys()?.projectOverlay(project)
-      getSocial()?.frame()
+      const drawEnd = mark
+      drawParts.end('afterSubmit', drawEnd)
+      drawParts.keep(drawBegan, (texBegan - drawBegan) + (subBegan - texEnd) + (drawEnd - uiEnd))
+      const overlayBegan = drawEnd
+      overlayParts.begin(overlayBegan)
+      const playHudParts = getPlayedHud()?.parts()
+      overlayParts.end('playHud')
+      over.frame(project, playHudParts)
+      overlayParts.end('hud')
+      const walkInSys = getWalkInSys()
+      if (interiorSys || walkInSys) {
+        interiorSys?.projectOverlay(project)
+        walkInSys?.projectOverlay(project)
+        overlayParts.end('interiors')
+      }
+      const social = getSocial()
+      if (social) {
+        social.frame()
+        overlayParts.end('social')
+      }
       if (timed && clock && gpuTimes.readbackOptions) {
         clock.busy = true
         const sampled = gpuTimes.sample
@@ -1145,10 +1226,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (timedPace) clock.paceTurn = false
         else { clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
         void readMappedTimestampBuffer(gpuTimes.readbackOptions)
+        overlayParts.end('gpuTimes')
       }
       if (++frames % 15 === 0) {
         const s = world.stats
         over.status(`${saying ? `${saying} · ` : ''}${(1000 / frameMs).toFixed(0)} fps · march ${gpuTimes.gpuMs.toFixed(1)} ms at ${to.size[0]} x ${to.size[1]} · ${s.wanted ? `making ${s.wanted} sectors` : 'world made'} · ${(s.poolUsed / 262144).toFixed(0)} of ${(s.poolWords / 262144).toFixed(0)} MB${s.full ? ` · ${s.full} did not fit` : ''} · ${pose.x.toFixed(0)}, ${pose.y.toFixed(0)}, ${pose.z.toFixed(0)} m · ${getSpeed().toFixed(0)} m/s`)
+        overlayParts.end('status')
       }
       // For whoever measures (test/sf.mjs): the first picture handed to the GPU, and the first with every box of the world made.
       if (!seen.first) { seen.first = performance.now(); firstPictured() }
@@ -1179,9 +1262,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       leaveLanding()
       if (!seen.whole && world.stats.wanted === 0 && world.stats.stale === 0 && world.stats.made > 0) seen.whole = performance.now()
+      overlayParts.end('readiness')
       features.overlay()
       const overlayEnd = performance.now()
+      overlayParts.end('features', overlayEnd)
       timeline.end('overlay', overlayEnd)
+      overlayParts.keep(overlayBegan, overlayEnd - overlayBegan)
       const frameCpuMs = overlayEnd - began
       recordLastFramePerf(frameCpuMs, true)
       const workMs = Math.max(0, frameCpuMs - presentMs)

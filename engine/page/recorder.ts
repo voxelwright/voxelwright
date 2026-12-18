@@ -40,7 +40,9 @@ import {
 import {
   createTimingProbe,
   targetFpsOf,
+  type ColdDrawGap,
   type TimingProbe,
+  type TimingSample,
 } from './recorder/timing-probe.ts'
 import {
   auditHudLayout,
@@ -70,7 +72,7 @@ import {
   createMemoryProbe,
   type MemoryProbe,
 } from './recorder/memory-probe.ts'
-import { type FrameSample, noteWasmGrowth, observeLongTasks } from './stall-blame.ts'
+import { noteWasmGrowth, observeLongTasks } from './stall-blame.ts'
 import {
   CRASH_EVENTS_MAX,
   CRASH_MAX_AGE_MS,
@@ -102,11 +104,13 @@ export {
   CRASH_MEMORY_JUMP_BYTES,
 }
 export type {
+  ColdDrawGap,
   PedTrackEntry,
   PedGlitchFinding,
   RecorderProbe,
   RuntimeProbe,
   TimingProbe,
+  TimingSample,
   HudProbe,
   VehicleProbe,
   PedestrianProbe,
@@ -333,6 +337,14 @@ export interface SessionSummary {
   unreplayableEdits?: Record<string, number>
   /** Number of non-studio GPU pipelines compiled after `loaderDismissed` (#1610). */
   latePipelineCompiles?: number
+  /** Every compile asked for or started in play after `loaderDismissed` (including idle/failed/pending, #1658/#1736). */
+  playCompilesStarted?: number
+  /** Play compiles still pending at snapshot time (omitted when 0). */
+  playCompilesPending?: number
+  /** In-play `cold_draw` events observed (omitted when 0, #1658/#1924). */
+  coldDraws?: number
+  /** Max active frame gap across the 1-2 frames following any in-play `cold_draw` (omitted when 0). */
+  worstColdDrawGapMs?: number
   /** Collisions with un-uploaded poles/sectors (#1613). */
   invisibleHit: number
   /** Near-frustum L0 columns encountered un-uploaded after `seen.near` (#1613). */
@@ -494,6 +506,14 @@ export interface SessionTrace {
     inFlightAtDismiss?: number
     completedAfterDismiss?: number
     completedAfterDismissLabels?: readonly string[]
+    /** Every compile asked for or started in play after `loaderDismissed` (including idle/failed/pending, #1658/#1736). */
+    playCompilesStarted?: number
+    /** Play compiles still pending at snapshot time (omitted when 0). */
+    playCompilesPending?: number
+    /** Labels of play compiles started after `loaderDismissed` (omitted when empty). */
+    playCompileLabels?: readonly string[]
+    /** Max active frame gap across the 1-2 frames immediately following each `cold_draw` event (#1658/#1924). */
+    coldDrawGaps?: readonly ColdDrawGap[]
     /** Cars within 30 m of the eye, nearest first: model name, whole metres and what drew each (#1679). No coordinates. */
     nearCars?: NearCarFact[]
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
@@ -698,7 +718,7 @@ export interface Recorder {
   /** Adds a session-level tag (such as `fault-injection`) carried into snapshots and inbox flushes. */
   tag(name: string): void
   /** Called once per animation frame in main.ts. */
-  frame(dt: number, gapMs: number, now: number, rawPerf?: FrameSample): void
+  frame(dt: number, gapMs: number, now: number, rawPerf?: TimingSample): void
   /** Called immediately after `device.queue.submit()` inside main.ts's frame loop so canvas captures are never blank. */
   onPresented(canvas: HTMLCanvasElement): void
   /** Records a discrete gameplay/system event into the rolling log. */
@@ -772,6 +792,7 @@ const KEYFRAMES_MAX = 150 // 30 seconds at 5 Hz
 const EVENTS_MAX = 300
 const EDITS_MAX = 100
 const ANOMALIES_MAX = 120
+const FRAME_STALL_ANOMALIES_MAX = 40
 const STUCK_SECONDS = 2.5
 const STUCK_CELLS = 3.5 // 0.35 m
 const STALL_MS = 150
@@ -937,6 +958,48 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (boot) cooldownKey = 'boot:' + cooldownKey
     const prev = cooldowns.get(cooldownKey)
     if (prev !== undefined && t - prev < cooldownMs) return false
+    let stallDropIdx = -1
+    if (kind === 'frame_stall') {
+      const scoreStall = (gap: number, hasFirstUse: boolean, isBoot: boolean) =>
+        gap + (hasFirstUse ? 500 : 0) + (isBoot ? 0 : 250)
+      let stallCount = 0
+      let worstDropScore = Infinity
+      for (let i = 0; i < anomalies.length; i++) {
+        const item = anomalies[i]
+        if (item.kind !== 'frame_stall') continue
+        stallCount++
+        if (item === firstCriticalAnomaly || item === recoveredCrashAnomaly) continue
+        const gap = typeof item.detail.gapMs === 'number' ? item.detail.gapMs : 0
+        const hasFirstUse = Array.isArray(item.detail.firstUse) && item.detail.firstUse.length > 0
+        const score = scoreStall(gap, hasFirstUse, item.behindLoader)
+        if (score < worstDropScore) {
+          worstDropScore = score
+          stallDropIdx = i
+        }
+      }
+      // Never let frame_stall exceed its 40-slot quota or evict non-stall anomalies from a full buffer.
+      if (stallCount >= FRAME_STALL_ANOMALIES_MAX || (anomalies.length >= ANOMALIES_MAX && stallCount > 0)) {
+        const newGap = typeof detail.gapMs === 'number' ? detail.gapMs : 0
+        const newFirstUse = Array.isArray(detail.firstUse) && detail.firstUse.length > 0
+        const newScore = scoreStall(newGap, newFirstUse, boot)
+        if (!(stallDropIdx >= 0 && newScore > worstDropScore)) {
+          cooldowns.set(cooldownKey, t)
+          return false
+        }
+      } else if (anomalies.length >= ANOMALIES_MAX) {
+        // Buffer is full of non-stall anomalies: never evict critical/high faults for a medium frame_stall.
+        const evictable = anomalies.findIndex((item) =>
+          item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly && item.severity !== 'critical' && item.severity !== 'high',
+        )
+        if (evictable < 0) {
+          cooldowns.set(cooldownKey, t)
+          return false
+        }
+        stallDropIdx = evictable
+      } else {
+        stallDropIdx = -1
+      }
+    }
     cooldowns.set(cooldownKey, t)
     const street = deps.whereLabel() || undefined
     const a: Anomaly = {
@@ -958,9 +1021,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     } else if (severity === 'high') {
       lifetimeHighCount++
     }
+    if (stallDropIdx >= 0) anomalies.splice(stallDropIdx, 1)
     anomalies.push(a)
     if (anomalies.length > ANOMALIES_MAX) {
-      const dropIdx = anomalies.findIndex((item) => item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
+      // Prefer evicting a frame_stall before dropping unrelated anomalies.
+      const dropStall = anomalies.findIndex((item) => item.kind === 'frame_stall' && item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
+      const dropIdx = dropStall >= 0
+        ? dropStall
+        : anomalies.findIndex((item) => item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
       anomalies.splice(dropIdx >= 0 ? dropIdx : 0, 1)
     }
     pushEvent('anomaly', { kind, severity, summary })
@@ -1715,6 +1783,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
     event(kind, data) {
       if (DELIBERATE_MOVE_EVENTS.has(kind)) vehicleProbe.noteTeleport({ reason: kind })
+      if (enabled && kind === 'cold_draw') {
+        const label = typeof data?.pipeline === 'string'
+          ? data.pipeline
+          : typeof data?.n === 'number'
+            ? `march-shade #${data.n}`
+            : 'unknown'
+        timingProbe.noteColdDraw(label, performance.now(), nowT())
+      }
       pushEvent(kind, data)
     },
 
@@ -1885,6 +1961,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
     summary() {
       const t = timingProbe.summaryTiming()
+      const registry = deps.pipelineRegistry?.()
       return {
         sessionId,
         durationS: r1((performance.now() - startedMs) / 1000),
@@ -1894,7 +1971,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         worstGapMs: t.worstGapMs,
         stalls: t.stalls,
         gpuIntervalMs: t.gpuIntervalMs,
-        ...(deps.pipelineRegistry ? { inFlightAtDismiss: deps.pipelineRegistry().inFlightAtDismiss } : {}),
+        ...(registry ? {
+          inFlightAtDismiss: registry.inFlightAtDismiss,
+          playCompilesStarted: registry.playCompilesStarted,
+          ...(registry.playCompilesPending > 0 ? { playCompilesPending: registry.playCompilesPending } : {}),
+        } : {}),
+        ...(t.coldDraws > 0 ? { coldDraws: t.coldDraws, worstColdDrawGapMs: t.worstColdDrawGapMs } : {}),
         distanceM: r1(hotNum[0] / 10),
         blasts,
         crashes: runtimeProbe.crashes,
@@ -1917,6 +1999,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
     snapshotSync(options = {}) {
       const registry = deps.pipelineRegistry?.()
+      const coldDrawGaps = timingProbe.coldDrawGapsSnapshot()
       const p = deps.perf()
       const s = deps.settings()
       const v = deps.view()
@@ -1972,7 +2055,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
             inFlightAtDismiss: registry.inFlightAtDismiss,
             completedAfterDismiss: registry.completedAfterDismiss,
             completedAfterDismissLabels: registry.completedAfterDismissLabels,
+            playCompilesStarted: registry.playCompilesStarted,
+            ...(registry.playCompilesPending > 0 ? { playCompilesPending: registry.playCompilesPending } : {}),
+            ...(registry.playCompileLabels.length > 0 ? { playCompileLabels: registry.playCompileLabels } : {}),
           } : {}),
+          ...(coldDrawGaps.length > 0 ? { coldDrawGaps } : {}),
           ...(deps.latePipelineCompiles ? { latePipelineCompiles: deps.latePipelineCompiles() } : {}),
           ...(deps.latePipelineCompileCount ? { latePipelineCompileCount: deps.latePipelineCompileCount() } : {}),
           ...nearCarsOf(deps.street(), v.eye),

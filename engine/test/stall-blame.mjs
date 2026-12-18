@@ -346,3 +346,55 @@ test('the first pass to set a pipeline in play names it, once, before the pass d
     globalThis.GPURenderPassEncoder = saved
   }
 })
+
+// #1658/#1924: crash-frame stalls had `draw: 60 ms` and `overlay: 17 ms` with no breakdown.
+// Emit `draw.*` only when `draw > 10 ms` and `overlay.*` only when `overlay > 5 ms`, without splitting laps or double-counting `rawCpuMs`.
+test('long draw (>10 ms) and overlay (>5 ms) emit sub-laps without splitting laps or double-counting rawCpuMs', () => {
+  clearBusy()
+  const { p, anomalies } = probe()
+  const timeline = new FrameTimeline()
+  const drawParts = new FrameTimeline()
+  const overlayParts = new FrameTimeline()
+  // Heavy frame (a-9 shape: draw 60 ms, overlay 17 ms).
+  timeline.begin(1000)
+  timeline.end('draw', 1060)
+  timeline.end('overlay', 1077)
+  drawParts.begin(1000)
+  drawParts.end('scene', 1012)
+  drawParts.end('overlays', 1054)
+  drawParts.end('spells', 1054.2) // < 0.5 ms: omitted
+  drawParts.end('blit', 1060)
+  overlayParts.begin(1060)
+  overlayParts.end('hud', 1072)
+  overlayParts.end('features', 1077)
+  p.sampleFrame(160, 1100, perf, { timeline, drawParts, overlayParts })
+  const heavy = anomalies[0].detail
+  assert.equal(heavy.longestLap, 'draw')
+  assert.equal(heavy.rawCpuMs, 77)
+  assert.equal(heavy.laps.draw, 60)
+  assert.equal(heavy.laps.overlay, 17)
+  assert.equal(heavy.laps['draw.scene'], 12)
+  assert.equal(heavy.laps['draw.overlays'], 42)
+  assert.equal(heavy.laps['draw.spells'], undefined)
+  assert.equal(heavy.laps['draw.blit'], 5.8)
+  assert.equal(heavy.laps['overlay.hud'], 12)
+  assert.equal(heavy.laps['overlay.features'], 5)
+
+  // Light frame (draw 8 ms <= 10 ms, overlay 4 ms <= 5 ms): no sub-laps emitted even if timelines hold spans.
+  const lightTimeline = new FrameTimeline()
+  const lightDraw = new FrameTimeline()
+  const lightOverlay = new FrameTimeline()
+  lightTimeline.begin(2000)
+  lightTimeline.end('draw', 2008)
+  lightTimeline.end('overlay', 2012)
+  lightDraw.begin(2000)
+  lightDraw.end('overlays', 2008)
+  lightOverlay.begin(2008)
+  lightOverlay.end('hud', 2012)
+  p.sampleFrame(160, 2100, perf, { timeline: lightTimeline, drawParts: lightDraw, overlayParts: lightOverlay })
+  const light = anomalies[1].detail
+  assert.equal(light.laps.draw, 8)
+  assert.equal(light.laps.overlay, 4)
+  assert.equal(light.laps['draw.overlays'], undefined)
+  assert.equal(light.laps['overlay.hud'], undefined)
+})
