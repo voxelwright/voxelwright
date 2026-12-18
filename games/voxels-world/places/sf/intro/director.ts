@@ -58,16 +58,19 @@ export interface DirectorHost {
   /** Real time, milliseconds. */
   now(): number
   later(fn: () => void, ms: number): () => void
+  /** Keeps the take at this second, to look at one frame of it (`?introShot=`); null in play. */
+  freeze?(): number | null
   emit(beat: Beat): void
 }
 
 // The take, over the car's own frame: how far behind and above the eye is, the point ahead it looks at, and the lens.
-const AT = [0, 1.4, 2.5, 3.2, OPEN_S]
-const BACK = [46, 37, 15.5, 9.5, 7.5]
-const UP = [8.5, 6.8, 1.3, 1.5, 2]
-const AHEAD = [140, 95, 24, 16, 14]
-const HIGH = [9, 5, 0.9, 0.8, 0.8]
-const LENS = [-22, -19, 0, 5, 0]
+// It opens on the skyline, holds low behind the two cruisers with the car framed between them, then goes through the gap.
+const AT = [0, 1.1, 2.1, 3.1, OPEN_S]
+const BACK = [36, 27.5, 21.5, 10, 7.5]
+const UP = [6.5, 3.6, 1.8, 1.5, 2]
+const AHEAD = [120, 80, 45, 16, 14]
+const HIGH = [7, 5, 2.8, 0.9, 0.8]
+const LENS = [-25, -24, -19, 3, 0]
 
 /** A monotone cubic through (AT, v): no overshoot, so the eye never dips under the deck between two keys. */
 function track(v: readonly number[]): (t: number) => number {
@@ -93,6 +96,9 @@ const M = 10
 export interface Director {
   /** Whether the car is still driven for the player. False for good once the wheel is theirs. */
   holding(): boolean
+  /** Whether the loading cover is still over the first run. The physics already runs under it, so when this turns
+   * false the chase puts the car and the pack back where the open starts. */
+  covered(): boolean
   /** The chase asks for the loading cover to lift; the open starts when it has. */
   reveal(): void
   hear(beat: Beat): void
@@ -100,8 +106,7 @@ export interface Director {
   readonly mode: 'idle' | 'open' | 'beat'
 }
 
-/** `freeze`: keeps the take at that second, to look at one frame of it (`?introShot=`). */
-export function createDirector(h: DirectorHost, freeze: number | null = null): Director {
+export function createDirector(h: DirectorHost): Director {
   let mode: Director['mode'] = 'idle'
   // The open: not yet, waiting behind the cover, running, or over for this visit.
   let open: 'none' | 'covered' | 'lifting' | 'live' | 'done' = 'none'
@@ -147,7 +152,8 @@ export function createDirector(h: DirectorHost, freeze: number | null = null): D
       undo.push(h.later(() => h.title(null), TITLE_S * 1000))
     }
     let s = open === 'live' ? (now - startedAt) / 1000 : 0
-    if (freeze !== null) s = Math.min(s, freeze)
+    const kept = h.freeze?.() ?? null
+    if (kept !== null) s = kept
     const since = pressedAt < 0 ? -1 : (now - pressedAt) / 1000
     if (s >= OPEN_S || since >= SKIP_S) { finish(); return }
     // The car's heading, smoothed: 46 m back, a degree of steering would swing the eye most of a metre.
@@ -191,16 +197,17 @@ export function createDirector(h: DirectorHost, freeze: number | null = null): D
       if (open === 'none') return !h.reduced()
       if (open === 'covered') return mode === 'open'
       if ((open !== 'lifting' && open !== 'live') || pressedAt >= 0) return false
-      if (freeze !== null) return true
+      if ((h.freeze?.() ?? null) !== null) return true
       const now = h.now()
       return now - liftedAt < LATEST_S * 1000 && (open === 'lifting' || now - startedAt < OPEN_S * 1000)
     },
+    covered: () => open === 'none' || open === 'covered',
     reveal() {
       if (open !== 'covered') return
       liftedAt = h.now()
       if (mode === 'open') {
         open = 'lifting'
-        if (freeze === null) undo.push(h.later(finish, LATEST_S * 1000))
+        if ((h.freeze?.() ?? null) === null) undo.push(h.later(finish, LATEST_S * 1000))
         return
       }
       // Reduced motion: the title over the player's own view, and the wheel at once.

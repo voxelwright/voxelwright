@@ -9,7 +9,7 @@ import { createSimClock } from '../../../engine/runtime/sim-clock.ts'
 
 const FPS = 60
 /** A page with a car going west at 95 mph, its driving camera 7 m behind it, and a clock the test turns by hand. */
-function page({ reduced = false, freeze = null } = {}) {
+function page({ reduced = false } = {}) {
   const clock = createSimClock(), timers = [], beats = [], seen = []
   const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
   const p = { clock, pose, beats, seen, ms: 0, x: 0, fov: 70, shot: null, title: null, reduced, car: true, pressed: null }
@@ -21,7 +21,7 @@ function page({ reduced = false, freeze = null } = {}) {
     press: (fn) => { p.pressed = fn; return () => { p.pressed = null } },
     now: () => p.ms, later: (fn, ms) => { const t = { at: p.ms + ms, fn }; timers.push(t); return () => { timers.splice(timers.indexOf(t) >>> 0, 1) } },
     emit: (b) => beats.push(b.kind),
-  }, freeze)
+  })
   p.wait = (s) => { p.ms += s * 1000; for (const t of timers.filter((t) => t.at <= p.ms)) { const i = timers.indexOf(t); if (i >= 0) { timers.splice(i, 1); t.fn() } } }
   p.step = () => { p.wait(1 / FPS); p.x -= (42.5 / FPS) * clock.rate; live(); p.shot?.after(1 / FPS) }
   p.run = (s, each) => { for (let i = 0; i < Math.round(s * FPS); i++) { p.step(); each?.(i / FPS) } }
@@ -82,6 +82,28 @@ test('the take is one move: it never cuts, goes under the deck or looks back, an
   })
   assert.ok(between, 'low between the cruisers, 14 m and 17 m back')
   assert.ok(Math.abs(p.pose.x - p.x - 7) < 1e-6)
+})
+
+test('the orange car is framed between both cruisers for at least 0.7 s, under the skyline (the script\'s picture)', () => {
+  const p = page()
+  p.start()
+  p.run(0.1)
+  let framed = 0
+  p.run(TITLE_S, () => {
+    const { pose } = p, tan = Math.tan(p.fov * Math.PI / 360)
+    // Where a point over the road lands in a 16:9 picture: -1 to 1 each way. The car drives toward -x.
+    const at = (behind, side, high) => {
+      const dx = p.x + behind - pose.x, dz = side - pose.z, dy = 0.5 + high - pose.y
+      const along = dx * Math.sin(pose.yaw) - dz * Math.cos(pose.yaw), across = dx * Math.cos(pose.yaw) + dz * Math.sin(pose.yaw)
+      const deep = along * Math.cos(pose.pitch) + dy * Math.sin(pose.pitch), up = dy * Math.cos(pose.pitch) - along * Math.sin(pose.pitch)
+      return deep < 1 ? null : [across / deep / tan / (16 / 9), up / deep / tan]
+    }
+    // The pack's gaps and lanes (features/intro.ts `clearPack`): 14 m and 17 m back, a lane either side.
+    const a = at(14, -3.3, 0.7), b = at(17, 3.3, 0.7), car = at(0, 0, 0.6), sky = at(-2500, 0, 180)
+    const inside = (q) => q && Math.abs(q[0]) < 0.8 && Math.abs(q[1]) < 0.8
+    if (inside(a) && inside(b) && inside(car) && sky[1] < 0.8 && a[0] * b[0] < 0 && Math.min(Math.abs(a[0]), Math.abs(b[0])) > 0.24) framed += 1 / FPS
+  })
+  assert.ok(framed >= 0.7, `${framed.toFixed(2)} s`)
 })
 
 test('every moment slows the world or does not, takes a second or so, leaves the wheel alone and comes back to 1', () => {

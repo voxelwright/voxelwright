@@ -1100,8 +1100,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (deps.awaitBootGate) void deps.awaitBootGate().then(lift)
           else lift()
         },
-        // While the open runs, the chase's pilot drives.
-        ...{ holding: () => director?.holding() ?? false },
+        // While the open runs, the chase's pilot drives; the car is put back as the cover lifts.
+        ...{ holding: () => director?.holding() ?? false, covered: () => director?.covered() ?? false },
         boosted: () => !!alive.telemetry?.boosting,
         inCar: (car) => alive.riding === car,
         delivered: () => garagesFeat?.delivery === 'done',
