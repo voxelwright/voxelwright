@@ -277,6 +277,9 @@ export function person(o: {
   // the step that is out has in it. They go with the body when the page takes it over, for `place` wipes them from the core's.
   const unsaid = () => ({ vel: [0, 0, 0] as [number, number, number], jump: false, reel: 0 })
   let sent = unsaid(), inStep = unsaid()
+  // What a push or a jump that has been answered for set it going at, and how long ago: `going` believes such a speed at the third
+  // answer, and a body taken over before that stopped on its way up.
+  let flung: { vel: [number, number, number]; reel: number; ago: number } | null = null
   // The eye behind is kept out of what stands by `footEye`; how far back it is now (cells).
   let backNow = 0
   const stands = standsBy(o.kind, o.clearWay), behindHead = footEye(stands)
@@ -409,10 +412,13 @@ export function person(o: {
   }
   /** Pushes the body (cells a second): the core's, or the page's own while it walks it. */
   const shove = (speed: readonly [number, number, number]) => {
-    const to = carried ?? sent
-    for (let a = 0; a < 3; a++) to.vel[a] += speed[a]
-    if (Math.hypot(...speed) >= REELS) to.reel = REELING
-    if (carried) { if (speed[1] > 0) carried.grounded = false; put = null } else o.send({ kick: { id, speed: [speed[0], speed[1], speed[2]] } })
+    // (One that comes after the body was put back is both's: the core has it after `place`, and it is put no second time for it.)
+    for (const to of carried ? put ? [carried, sent] : [carried] : [sent]) {
+      for (let a = 0; a < 3; a++) to.vel[a] += speed[a]
+      if (Math.hypot(...speed) >= REELS) to.reel = REELING
+    }
+    if (carried && speed[1] > 0) carried.grounded = false
+    if (!carried || put) o.send({ kick: { id, speed: [speed[0], speed[1], speed[2]] } })
     o.wake()
     awake = true
   }
@@ -438,8 +444,7 @@ export function person(o: {
       const dx = (c * way.go - s * way.side) * top - vel[0], dz = (s * way.go + c * way.side) * top - vel[2]
       const k = carried.reel > 0 ? 0 : Math.min(1, FOOTING * dt / (Math.hypot(dx, dz) || 1))
       vel[0] += dx * k; vel[2] += dz * k
-      // (A jump after it was put there is news to the core: it is put again, going up.)
-      if (way.jump) { vel[1] = jumpSpeedOf(can); carried.grounded = false; put = null }
+      if (way.jump) { vel[1] = jumpSpeedOf(can); carried.grounded = false }
     }
     carried.reel = Math.max(0, carried.reel - dt)
     for (const a of [0, 2] as const) {
@@ -466,11 +471,32 @@ export function person(o: {
     } else vel[1] = 0
     off = !carried.grounded
   }
+  const flungNow = (f: NonNullable<typeof flung>): [number, number, number] => [f.vel[0], f.vel[1] - 98 * can.fall * f.ago, f.vel[2]]
+  /** A step of `took` seconds has answered for what was in it. */
+  const answered = (took: number) => {
+    const { vel, reel } = inStep, jumps = inStep.jump && !off
+    if (flung) flung.ago += took
+    if (jumps || vel[0] || vel[1] || vel[2]) {
+      const was = flung ? flungNow(flung) : going
+      flung = { vel: [was[0] + vel[0], (jumps ? Math.max(0, was[1]) + jumpSpeedOf(can) : off ? was[1] : 0) + vel[1], was[2] + vel[2]], reel, ago: took }
+    } else if (flung && flung.ago > REELING) flung = null
+    inStep = unsaid()
+  }
+  /** Whether what moves the body now is only the core's to work out: it waits for it. */
+  const waits = () => flying() || canopy || tilted()
   /** Takes the body over from the core, from where it is drawn and as fast as it was seen to go. */
   const takeOver = () => {
     if (!at) return
     if (drew) for (let a = 0; a < 3; a++) at[a] = drawnAt ? drawnAt[a] : drew[a]
     carried = { vel: [going[0], off ? going[1] : 0, going[2]], grounded: !off, reel: Math.max(sent.reel, inStep.reel) }
+    if (flung) {
+      const now = flungNow(flung)
+      for (const a of [0, 2] as const) if (!sure[a]) carried.vel[a] = now[a]
+      const up = sure[1] ? going[1] : now[1]
+      if (up > 0 || off) carried.vel[1] = up
+      carried.reel = Math.max(carried.reel, flung.reel - flung.ago)
+      flung = null
+    }
     for (let a = 0; a < 3; a++) carried.vel[a] += sent.vel[a] + inStep.vel[a]
     if (carried.grounded && (sent.jump || inStep.jump)) carried.vel[1] = Math.max(0, carried.vel[1]) + jumpSpeedOf(can)
     if (carried.vel[1] > 0) carried.grounded = false
@@ -482,6 +508,8 @@ export function person(o: {
     if (!at || !carried) return
     const c = Math.cos(heading / 2), s = Math.sin(heading / 2), { vel } = carried
     put = [at[0], at[1], at[2]]
+    // (`place` wipes what it was sent, and the speed told after it has all of that in it.)
+    sent = unsaid(); inStep = unsaid()
     o.send({ place: { id, at: put, rot: [0, -s, 0, c] } })
     // (One still reeling is told in one push, and reels on.)
     const parts = carried.reel > 0 ? 1 : Math.ceil(Math.hypot(...vel) / (REELS - 1))
@@ -492,10 +520,16 @@ export function person(o: {
   const stillCarried = (): boolean => {
     if (!carried || !at) return false
     // (A step asked before it was put there says where it was; one that was late again, where it was a while ago.)
-    if (!put || ownTime - outSince > AHEAD_MOST) { handBack(); return true }
+    // (One who waits has not moved since: a late answer is as good.)
+    if (!put || (!waits() && ownTime - outSince > AHEAD_MOST)) { handBack(); return true }
+    // (What it was sent since the step was asked is still to come.)
+    const { vel, reel } = carried
+    for (let a = 0; a < 3; a++) vel[a] -= sent.vel[a]
+    if (sent.jump) { vel[1] = 0; off = false }
+    flung = vel[1] > 0 || reel > 0 ? { vel: [vel[0], vel[1], vel[2]], reel, ago: 0 } : null
     // The core's again: drawn on from here, so that nothing is seen of it.
     drew = [at[0], at[1], at[2]]; drawnAt = [at[0], at[1], at[2]]
-    for (let a = 0; a < 3; a++) { since1[a] = put[a]; going[a] = raw[a] = rawWas[a] = carried.vel[a] }
+    for (let a = 0; a < 3; a++) { since1[a] = put[a]; going[a] = raw[a] = rawWas[a] = vel[a] }
     sure.fill(true); saidGoing.fill(NaN); took1 = 0
     carried = null; put = null
     return false
@@ -661,7 +695,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -766,9 +800,9 @@ export function person(o: {
       awake = answer.bodies > 0
       const figId = answer.figure ?? (told.figures.length ? answer.spawned : undefined)
       // A body that could not be made (0) leaves the ask standing (#330), so it is asked again and then given up on.
-      if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null; drew = null; carried = null; put = null; stepOut = false; sent = unsaid(); inStep = unsaid(); shownFeet = null } tellCan() }
+      if (asked && figId) { id = figId; asked = false; askedAt = 0; askRetries = 0; const f = told.figures.find((f) => f.id === id); if (f) { com = f.com; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null } tellCan() }
       if (!id) return
-      if (answer.step) { stepOut = false; inStep = unsaid() }
+      if (answer.step) { stepOut = false; answered(answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0) }
       if (carried && (!answer.step || stillCarried())) return
       const previousX = at?.[0] ?? 0, previousY = at?.[1] ?? 0, previousZ = at?.[2] ?? 0
       const hadPosition = at !== null
@@ -945,9 +979,14 @@ export function person(o: {
         const late = stepOut && ownTime - (drewTime > outSince - AHEAD_MOST ? drewTime : outSince) > AHEAD_MOST
         // (One who opens a canopy while the page has them waits where they have got to, and is put there like any other: let go
         // of here, they were back where the core last had them, 24 m up.)
-        if (!(flying() || canopy || tilted())) {
+        if (!waits()) {
           if (!carried && late) takeOver()
-          if (carried) { walkOn(dt * scale, ask); ask.jump = jump = false }
+          if (carried) {
+            // (A jump after it was put back is the core's to make as well.)
+            const tells = put !== null && carried.grounded && ask.jump
+            walkOn(dt * scale, ask)
+            if (!tells) ask.jump = jump = false
+          }
         }
       }
       let headingChanged = false

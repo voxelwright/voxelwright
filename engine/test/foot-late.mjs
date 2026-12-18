@@ -25,7 +25,7 @@ const DT = 1 / 55, RUN = 45
  * Someone put down in the street at (x, z), facing `yaw`, who holds W and Shift throughout. The step asked at `holdAt`
  * seconds is answered `hold` seconds late; every other one by the next frame. `wall`: cells put in both worlds.
  */
-const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null, jumpAt = Infinity, up = 0, pushAt = Infinity, push = [0, 60, 0], head = false, keys = () => ['KeyW', 'ShiftLeft'] }) => {
+const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null, jumpAt = Infinity, up = 0, pushAt = Infinity, push = [0, 60, 0], head = false, nudged = () => false, keys = () => ['KeyW', 'ShiftLeft'] }) => {
   const [page, mover] = await Promise.all([0, 1].map(async () => (await WebAssembly.instantiate(wasm, {})).exports))
   const tell = (c, words) => { const at = c.edits_room(words.length); new Int32Array(c.memory.buffer, at, words.length).set(words); c.world_edit(-1) }
   if (wall) for (const c of [page, mover]) tell(c, wall)
@@ -69,6 +69,7 @@ const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null
     now += DT
     if (now >= jumpAt && !jumped) { jumped = true; key('Space') }
     if (now >= pushAt && !pushed) { pushed = true; me.push(push) }
+    if (nudged(now)) me.push([0.1, 0, 0])
     me.frame(DT)
     // The bridge's `fallOn`: one step out at a time, a tenth of a second at the most, and another owed.
     owed = Math.min(owed + DT, 0.2)
@@ -125,7 +126,7 @@ const height = (rows) => Math.max(...rows.map((r) => r.at[1])) - rows[0].at[1]
 // A jump is made once and soon whenever it is asked: just before the step that is late, between that and the page's taking the
 // body over, and as the core is given it back (lost, 4 s late and cut short, as the review of #1924 found them).
 // (Stood still: the street climbs, and a run up it looks like a leap.)
-for (const jumpAt of [0.995, 1.04, 4.86, 4.9, 4.92, 4.95]) {
+for (const jumpAt of [0.93, 0.95, 0.965, 0.98, 0.995, 1.04, 4.86, 4.9, 4.92, 4.95]) {
   const { rows } = await run({ ...STREET, jumpAt, keys: () => [] })
   const from = jumpAt - 0.05, soon = height(between(rows, from, jumpAt + 0.6)), later = height(between(rows, jumpAt + 1, 7))
   assert.ok(soon > 5 && soon < 10, `a jump at ${jumpAt} s went up ${soon.toFixed(2)} cells`)
@@ -137,7 +138,7 @@ for (const jumpAt of [0.995, 1.04, 4.86, 4.9, 4.92, 4.95]) {
 {
   const asUsual = height(between((await run({ ...STREET, hold: 0, pushAt: 2, keys: () => [] })).rows, 1.95, 3))
   assert.ok(asUsual > 12, `a push of 60 goes up ${asUsual.toFixed(1)} cells`)
-  for (const pushAt of [0.995, 1.04, 2, 4.9, 4.92]) {
+  for (const pushAt of [0.93, 0.95, 0.965, 0.98, 0.995, 1.04, 2, 4.9, 4.92, 4.95]) {
     const { rows } = await run({ ...STREET, pushAt, keys: () => [] })
     const up = height(between(rows, pushAt - 0.05, pushAt + 1)), later = height(between(rows, pushAt + 1.6, 7))
     assert.ok(Math.abs(up - asUsual) < 0.25 * asUsual && later < 3, `a push at ${pushAt} s went up ${up.toFixed(1)} cells and ${later.toFixed(1)} later, and ${asUsual.toFixed(1)} from the core`)
@@ -161,5 +162,11 @@ for (const jumpAt of [0.995, 1.04, 4.86, 4.9, 4.92, 4.95]) {
   assert.ok(rows.at(-1).canopy || rows.some((r) => r.canopy), 'the canopy opened')
   const rose = Math.max(...rows.slice(1).map((r, i) => r.at[1] - rows[i].at[1]))
   assert.ok(rose < 3, `opening a canopy it was ${rose.toFixed(1)} cells higher the next frame`)
+}
+// And pushed all the while it is the core's again as soon as that answers: it comes down under its canopy.
+{
+  const { rows } = await run({ ...STREET, up: 350, keys: () => [], jumpAt: 2.5, seconds: 6.5, nudged: (t) => t > 2.5 && t < 6 })
+  const fell = between(rows, 5.1, 5.9), by = fell[0].at[1] - fell.at(-1).at[1]
+  assert.ok(by > 5, `pushed while it waited, it came down ${by.toFixed(1)} cells in 0.8 s after the core was free`)
 }
 console.log('foot-late: ok')
