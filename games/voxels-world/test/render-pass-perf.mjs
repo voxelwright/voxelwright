@@ -1061,7 +1061,7 @@ console.log('\n9. cs_vis & march-shade.ts occupancy, ALU & fetch guardrails (#15
 
   check(
     /if \(direct > 0\.0\)/.test(marchSrc.slice(marchSrc.indexOf('fn shadePbrAo('), marchSrc.indexOf('fn shadePbr(')))
-    && /if \(onWall && !FAST_SHADE\)[\s\S]*?else if \(stuff == 6u[\s\S]*?else \{\s*albedo = paint\(/.test(litPrimaryBody)
+    && /if \(\(onWall \|\| \(finish != 0u && abs\(n\.y\) < 0\.5\)\) && !FAST_SHADE\)[\s\S]*?else if \(stuff == 6u[\s\S]*?else \{\s*albedo = paint\(/.test(litPrimaryBody)
     && !/pow\(ndh,\s*24\.0\)/.test(wgslSrc)
     && /fn styleCNoiseVal\(/.test(wgslSrc)
     && /fn leafSmooth3Val\(/.test(wgslSrc),

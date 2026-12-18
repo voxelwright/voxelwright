@@ -151,7 +151,7 @@ test('a snapshot without page/index.html serves the build\'s page and says so', 
 
 test('a frozen snapshot loads the overlay without the page assembly', async (t) => {
   const root = scratch(t, { 'dist/sf/index.html': built(readFileSync(join(engine, 'page/index.html'), 'utf8')), 'engine/page/main.ts': 'export {}' })
-  for (const file of ['test/sf-overlay.mjs', 'player/serve.mjs', 'build/page-paths.mjs']) {
+  for (const file of ['test/sf-overlay.mjs', 'player/serve.mjs', 'http-util.mjs', 'build/page-paths.mjs']) {
     mkdirSync(dirname(join(root, 'engine', file)), { recursive: true })
     copyFileSync(join(engine, file), join(root, 'engine', file))
   }
