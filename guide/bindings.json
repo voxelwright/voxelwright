@@ -184,6 +184,11 @@
     ],
     "engine/door.mjs": "lines:^//"
   },
+  ".agents/skills/local-3d-generation/SKILL.md": {
+    "engine/sf/assemble/badgeview.py": "lines:^RIM_PX, EDGE_MM",
+    "engine/sf/assemble/canonical_import.py": "lines:add_argument\\('--(nose|strip-inner-shell)'",
+    "engine/sf/assemble/reduce_panels.mjs": "lines:panel packing cannot meet texel pitch"
+  },
   ".agents/skills/master-server/SKILL.md": {
     "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
     "services/master/Cargo.toml": "lines:^(edition|axum|tokio|hyper|hyper-util|tower|tower-http|http-body-util|serde|serde_json|clap) ="
