@@ -6,7 +6,7 @@ BASE: a finished street.py folder. SOURCE: a folder holding, for the fronts with
 solids built from them. A build from changed sheets also moves things nobody asked it to (linings, braces, paint), so OUT is
 BASE's solids with only the cells of each labelled entrance taken from SOURCE, in the recess's columns: in the rows the
 sheet changed, from just before the wall line to the deepest of the old and new faces; in the other rows a person walks
-through, only up to the face the new sheet shows, so what the rebuild made of the rooms behind stays out. A cell whose material stays is
+through, in every column of a recess that changed at all, only up to the face the new sheet shows, so what the rebuild made of the rooms behind stays out. A cell whose material stays is
 BASE's, and so is its paint; a new one takes the tint of the nearest BASE cell of its material. OUT is not street.py's
 output, and check_paints.py does not speak for it. Needs VW_RECON. Nothing here reads a photograph."""
 import argparse
@@ -60,10 +60,10 @@ def volume(f, base, forms, before, after, also=()):
         here = changed[:, a:b]
         faces = [-int(s['out'][:, a:b][here].min()) for s in (before, after) if here.any()]
         deep = max([depth, *(v / 10 for v in faces)])
-        for c in range(a, b):
+        if not (whole or here.any()):
+            continue
+        for c in range(a, b):       # a leaf the build draws can run a column past what changed in the sheet
             rows = np.arange(h) if whole else h - 1 - np.flatnonzero(changed[:, c])          # from the foot
-            if not len(rows):
-                continue
             here = (col == c) & (f.d <= NEAR)
             way = np.setdiff1d(np.arange(min(WAY, h)), rows)
             for r, back in [*((r, deep + NEAR) for r in rows), *((r, -after['out'][h - 1 - r, c] / 10 + SKIN) for r in way)]:
@@ -141,6 +141,7 @@ def main():
     parser.add_argument('--entrances', type=Path, required=True)
     parser.add_argument('--dist', type=Path, required=True)
     parser.add_argument('--also', action='append', default=[], metavar='ID:A-B', help='columns taken whole, for braces')
+    parser.add_argument('--hold', action='append', default=[], metavar='ID:X:Z:R', help='columns known to be loose')
     args = parser.parse_args()
     if args.out.exists() and not (args.out / 'graft.txt').is_file():
         parser.error('OUT is there and graft.py did not make it')
@@ -155,6 +156,9 @@ def main():
     recon = Path(__file__).resolve().parents[1]
     pack = ['node', recon / 'pack.mjs', args.out / 'solids', args.dist, args.out / 'game']
     hold = {}
+    for item in args.hold:
+        name, x, z, radius = item.split(':')
+        hold.setdefault(name, []).append((int(x), int(z), int(radius)))
     for radius in (0, 3, 8, 14, 22):
         shutil.rmtree(args.out, ignore_errors=True)
         print('cells taken into each front', street(args.base, args.source, args.out, forms, root, also, hold), flush=True)
