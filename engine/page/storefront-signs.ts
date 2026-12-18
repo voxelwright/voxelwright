@@ -13,7 +13,8 @@ import { BUDGET } from './bay.ts'
 import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFACE_SKY_SH_WGSL, SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
-import { createRenderPipelineAsync } from './pipeline-registry.ts'
+import { GLOBALS_BYTES, SHADE_EXTRA_BYTES } from './march/config.ts'
+import { createRenderPipelineAsync, warmupBuffer, warmupPass, warmupTexture, type WarmDraw } from './pipeline-registry.ts'
 
 export interface SignStyle {
   bg: string
@@ -388,6 +389,46 @@ export async function warmStorefrontSignPipelines(device: GPUDevice, format: GPU
     signPipelinesFor(device, format, false),
     STYLE_C ? signPipelinesFor(device, format, true) : undefined,
   ])
+}
+
+/** Both street and walk-in signs use the same labels but distinct pipeline objects. No atlas or sign placement. */
+export async function prepareStorefrontWarmDraw(device: GPUDevice, format: GPUTextureFormat): Promise<WarmDraw> {
+  const [plain, lit] = await Promise.all([
+    signPipelinesFor(device, format, false),
+    STYLE_C ? signPipelinesFor(device, format, true) : undefined,
+  ])
+  return ctx => {
+    const zero = { buffer: warmupBuffer(ctx, Math.max(176, GLOBALS_BYTES, SHADE_EXTRA_BYTES), GPUBufferUsage.UNIFORM | GPUBufferUsage.VERTEX) }
+    const tex = warmupTexture(ctx, { size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
+    const sampler = device.createSampler()
+    const entries: GPUBindGroupEntry[] = [
+      { binding: 0, resource: zero }, { binding: 1, resource: tex.createView() }, { binding: 2, resource: sampler },
+    ]
+    const draw = ({ bgl, pipeline, pipelineVel }: SignPipelines) => {
+      const group = device.createBindGroup({ layout: bgl, entries })
+      for (const pipe of [pipeline, pipelineVel]) {
+        const pass = warmupPass(ctx, pipe, pipe === pipeline ? [ctx.colorView] : [ctx.colorView, ctx.velocityView])
+        pass.setBindGroup(0, group)
+        pass.setVertexBuffer(0, zero.buffer)
+        pass.draw(6)
+        pass.end()
+      }
+    }
+    draw(plain)
+    if (lit) {
+      const aerial = warmupTexture(ctx, { size: [1, 1, 1], dimension: '3d', format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
+      const shadow = warmupTexture(ctx, { size: [1, 1], format: DEPTH, usage: GPUTextureUsage.TEXTURE_BINDING })
+      entries.push(
+        { binding: 4, resource: zero }, { binding: 5, resource: zero },
+        { binding: 6, resource: aerial.createView() }, { binding: 7, resource: sampler },
+        { binding: 8, resource: tex.createView({ dimension: '2d-array' }) },
+        { binding: 9, resource: zero }, { binding: 10, resource: zero },
+        { binding: 11, resource: shadow.createView({ dimension: '2d-array' }) },
+        { binding: 12, resource: device.createSampler({ compare: 'greater' }) },
+      )
+      draw(lit)
+    }
+  }
 }
 
 export async function createStorefrontSigns(

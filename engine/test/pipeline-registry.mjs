@@ -18,6 +18,7 @@ import {
   DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
   enqueueIdlePrewarm,
   FIRST5M_WARMUP_EFFECTS,
+  FIRST_FRAME_EFFECTS,
   formatOverrideMask,
   getLatePipelineCompiles,
   getPipelineRegistrySnapshot,
@@ -235,9 +236,9 @@ test('runHiddenWarmupFrames runs 2 frames covering all first5m effects, awaits o
   assert.equal(res.frames, 2)
   assert.deepEqual(res.coveredEffects, [...FIRST5M_WARMUP_EFFECTS])
   for (const eff of FIRST5M_WARMUP_EFFECTS) {
-    assert.deepEqual(seenFrames.get(eff), [0, 1], `${eff} ran on both hidden warmup frames`)
+    assert.deepEqual(seenFrames.get(eff), FIRST_FRAME_EFFECTS.includes(eff) ? [0] : [0, 1], eff)
   }
-  assert.equal(dev.submits, 2 * (1 + FIRST5M_WARMUP_EFFECTS.length), 'submitted 1 clear + 1 per-effect command buffer per frame')
+  assert.equal(dev.submits, 2 * (1 + FIRST5M_WARMUP_EFFECTS.length) - FIRST_FRAME_EFFECTS.length, 'no empty second submission for static draws')
   assert.equal(dev.workDoneCalls, 1, 'awaited device.queue.onSubmittedWorkDone()')
   assert.equal(dev.createdTextures, 5, 'created color, velocity, reactive, depth, display textures')
   assert.equal(dev.destroyedTextures, 5, 'all temporary warmup textures destroyed cleanly')

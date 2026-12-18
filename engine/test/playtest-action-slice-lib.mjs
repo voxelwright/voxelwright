@@ -760,14 +760,11 @@ const remainingColdDraws = new Set([
   'ground-trails-clear-pipe', 'ground-trails-stamp-max', 'ground-trails-decay-purge',
   'crumbs-compute', 'crumbs-indirect', 'crumbs-indirect-vel',
   'street-halo', 'street-bolt', 'street-spark', 'street-halo-vel', 'street-bolt-vel', 'street-spark-vel',
-  'avbd-predict', 'avbd-bp-clear', 'avbd-bp-insert', 'avbd-neighbors', 'avbd-solve', 'avbd-finalize',
-  'avbd-rubble-draw', 'avbd-rubble-draw-vel', 'paged-predict-blast', 'paged-predict-cascade', 'paged-predict-commit',
-  'dynamic-sbv-cull-pass1', 'dynamic-sbv-cull-pass2', 'dynamic-sbv-bin-tiles', 'dynamic-sbv-trace-rg11b10ufloat:1',
-  'billows-solid', 'billows-solid-vel-react', 'billows-small', 'husk-cull-pipe', 'husk-finalize-pipe',
+  'husk-cull-pipe', 'husk-finalize-pipe',
   'march night cluster (rg11b10ufloat)', 'march night gtao cluster split-refl (rg11b10ufloat)', 'march-shade #2',
   'march-vis far', 'march-refl-trace night', 'march-env-probe', 'march-env-probe night',
-  'hero-shadow-solid', 'hero-shadow-carved', 'env-probe-prefilter', 'combat-tools', 'combat-tools-react',
-  'storefront-signs', 'storefront-signs-vel', 'flame-tongues-solid', 'lights-cluster-bounds', 'lights-cluster-cull',
+  'hero-shadow-solid', 'hero-shadow-carved', 'env-probe-prefilter',
+  'lights-cluster-bounds', 'lights-cluster-cull',
   'char-shadow-caster',
 ])
 

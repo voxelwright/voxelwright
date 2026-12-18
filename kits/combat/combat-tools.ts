@@ -17,7 +17,7 @@ import { MAT } from '../../engine/page/ray-hit.ts'
 import type { ZoomStage } from '../../engine/page/hud-shell.ts'
 
 export type { FirearmId }
-import { createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
+import { createRenderPipelineAsync, warmupBuffer, warmupGroup, warmupPass, type WarmDraw } from '../../engine/page/pipeline-registry.ts'
 import type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolCallbacks as Callbacks, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools } from '../../engine/page/combat-api.ts'
 export type { Vec3, ToolName, MovementSample, WeaponTelemetry, MeleeExports, RayHit, BeamSegment, CableAnchor, WeaponHolder, CombatToolsOptions, CombatToolsState, CombatHeatWake, CombatReticleTarget, CombatOpticsFeed, CombatTools }
 type V3 = [number, number, number]
@@ -2380,7 +2380,37 @@ interface CombatRenderer {
 
 export const COMBAT_TOOLS_WGSL = CODE
 
-async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat): Promise<CombatRenderer> {
+// Tools can open after the loader. Share only immutable pipelines with the hidden draw.
+const combatPipelines = new WeakMap<GPUDevice, Map<GPUTextureFormat, ReturnType<typeof buildCombatPipelines>>>()
+
+function combatPipelinesFor(device: GPUDevice, format: GPUTextureFormat) {
+  let formats = combatPipelines.get(device)
+  if (!formats) { formats = new Map(); combatPipelines.set(device, formats) }
+  let made = formats.get(format)
+  if (!made) {
+    made = buildCombatPipelines(device, format)
+    formats.set(format, made)
+    made.catch(() => formats.delete(format))
+  }
+  return made
+}
+
+export async function prepareCombatWarmDraw(device: GPUDevice, format: GPUTextureFormat): Promise<WarmDraw> {
+  const { layout, pipeline, pipelineReact } = await combatPipelinesFor(device, format)
+  return ctx => {
+    const prim = warmupBuffer(ctx, PRIM_FLOATS * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.UNIFORM)
+    const group = warmupGroup(ctx, layout, { buffer: prim }, ctx.depthView)
+    for (const pipe of [pipeline, pipelineReact]) {
+      const pass = warmupPass(ctx, pipe, pipe === pipeline ? [ctx.colorView] : [ctx.colorView, ctx.reactiveView], false)
+      pass.setBindGroup(0, group)
+      pass.setVertexBuffer(0, prim)
+      pass.draw(4)
+      pass.end()
+    }
+  }
+}
+
+async function buildCombatPipelines(device: GPUDevice, format: GPUTextureFormat) {
   const module = await shader(device, 'combat-tools', CODE)
   const layout = device.createBindGroupLayout({
     entries: [
@@ -2426,6 +2456,11 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     }, { warmPhase: 'first5m' }),
   ])
+  return { layout, pipeline, pipelineReact }
+}
+
+async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat): Promise<CombatRenderer> {
+  const { layout, pipeline, pipelineReact } = await combatPipelinesFor(device, format)
   const uniforms = device.createBuffer({ label: 'combat-tools uniforms', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const u = new Float32Array(16)
   let instances: GPUBuffer | null = null

@@ -13,11 +13,42 @@ import {
   startOverlappedPrewarm,
   tierAllows,
   type HiddenWarmupResult,
+  type HiddenWarmupOptions,
+  type WarmDraw,
   type PrewarmBatchResult,
   type PrewarmTask,
 } from '../../../../../engine/page/pipeline-registry.ts'
 import type { WarmupContext } from './pipeline-warmup.ts'
 import type { PipelinesController } from './pipelines.ts'
+import type { Billows } from '../../../../../engine/page/billows.ts'
+
+/** Prepare only the immutable pipelines. Live tools, signs and rubble may be created after dismissal.
+ * Populate each slot independently so the loader's timeout still leaves all completed hooks usable. */
+export function firstDrawWarmups(
+  device: GPUDevice, format: GPUTextureFormat, query: URLSearchParams, hasCompute: boolean,
+  overlay: GPUBuffer | undefined, billows: () => Billows | undefined,
+) {
+  const effects: NonNullable<HiddenWarmupOptions['effects']> = {
+    billows: ctx => billows()?.warmDraw(ctx, 'billows') ?? false,
+    flameTongues: ctx => billows()?.warmDraw(ctx, 'flameTongues') ?? false,
+  }
+  const pending: Promise<void>[] = []
+  function add(name: keyof typeof effects, ready: Promise<WarmDraw>) {
+    pending.push(ready.then(draw => { effects[name] = draw }, error => {
+      effects[name] = () => { throw error }
+    }))
+  }
+  add('combatTools', import('../../../../../kits/combat/combat-tools.ts').then(m => m.prepareCombatWarmDraw(device, format)))
+  add('storefrontSigns', import('../../../../../engine/page/storefront-signs.ts').then(m => m.prepareStorefrontWarmDraw(device, format)))
+  if (hasCompute) {
+    if (overlay) add('pagedPredict', import('../../../../../engine/page/paged-predict.ts').then(m => ctx => m.GpuBrickPredictor.warmDraw(ctx, overlay)))
+    if (query.get('avbd') !== '0' && typeof device.createComputePipelineAsync === 'function') {
+      add('avbdRubble', import('../../../../../engine/page/avbd-rubble.ts').then(m => m.prepareAvbdWarmDraw(device, format)))
+    }
+    add('dynamicSbv', import('../../../../../engine/page/dynamic-sbv.ts').then(m => m.prepareDynamicSbvWarmDraw(device, format)))
+  }
+  return { effects, pending }
+}
 
 export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean) {
   const { deps, march, blit, farModel, isStopped } = context
@@ -85,7 +116,11 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
           : Promise.resolve()
       let normalOctMod: typeof import('../../../../../engine/page/normal-oct.ts') | null = null
       let charsMod: typeof import('../../../../../kits/characters/characters.ts') | null = null
+      const firstDraws = firstDrawWarmups(device, gpu.sceneFormat, query, hasCompute,
+        deps.world.paged?.predictionOverlayBuffer, () => ctrl.smoke?.billows)
       const allWarmups = Promise.allSettled([
+        ...firstDraws.pending,
+        deps.world.paged?.whenWarm?.(),
         overlappedPrewarmPromise ?? Promise.resolve(),
         waitTier2Overlays,
         blit.warmFirst5m?.({ optics: wantOptics, scope: true }),
@@ -160,6 +195,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         frames: 2,
         isStopped,
         effects: {
+          ...firstDraws.effects,
           boost: (ctx) => {
             if (!ctrl.drivingVfx) return false
             const ready = ctrl.drivingVfx.prepare({

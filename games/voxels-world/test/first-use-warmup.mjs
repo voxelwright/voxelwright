@@ -506,3 +506,106 @@ test('sbv ensure gate: a rejection from the old device cannot touch the new devi
   assert.notEqual(next, null, 'and no retry deadline was set by the old failure')
   gate.settle(next, true)
 })
+
+test('rocket and storefront first draws use only scratch resources and leave no cold variants (#1658, #1924)', async (t) => {
+  const { firstDrawWarmups } = await import('../places/sf/main/pipeline-prewarm.ts')
+  const { GpuBrickPredictor } = await import('../../../engine/page/paged-predict.ts')
+  const { createBillows } = await import('../../../engine/page/billows.ts')
+  const { createCombatTools } = await import('../../../kits/combat/combat-tools.ts')
+  const { withColdDraws } = await import('../../../engine/test/playtest-action-slice-lib.mjs')
+  const draws = []
+  class Pass {
+    setPipeline(pipe) { this.pipe = pipe }
+    setBindGroup() {}
+    setVertexBuffer(_index, buffer) { assert.ok(scratch.has(buffer)) }
+    draw(n) { assert.ok(n >= 3); draws.push(this.pipe) }
+    dispatchWorkgroups(n) { assert.equal(n, 1); draws.push(this.pipe) }
+    end() {}
+  }
+  for (const key of ['GPURenderPassEncoder', 'GPUComputePassEncoder']) {
+    const old = globalThis[key]
+    globalThis[key] = Pass
+    t.after(() => { globalThis[key] = old })
+  }
+  const device = fresh()
+  const sceneFormat = 'rg11b10ufloat'
+  const predictor = new GpuBrickPredictor(device, { async: true })
+  const billows = await createBillows(device, sceneFormat)
+  await predictor.whenWarm()
+  billows.spawnBlast([1, 2, 3], 10)
+  billows.addFlame([4, 5, 6])
+  billows.step(0.1)
+  const stats = billows.stats
+  const { pending, effects } = firstDrawWarmups(device, sceneFormat, new URLSearchParams(), true, predictor.overlayBuf, () => billows)
+  await Promise.all(pending)
+  const scratch = new Set()
+  let drained = false
+  function resource() {
+    const item = {
+      createView: () => stub('view'),
+      destroy() { assert.ok(drained); assert.ok(scratch.delete(item)) },
+    }
+    scratch.add(item)
+    return item
+  }
+  const overrides = {
+    createBuffer: resource, createTexture: resource,
+    createBindGroup({ entries }) {
+      for (const { resource } of entries) {
+        if ('buffer' in resource) assert.ok(scratch.has(resource.buffer), 'never bind a live buffer')
+      }
+      return {}
+    },
+    createCommandEncoder: () => ({ beginRenderPass: () => new Pass(), beginComputePass: () => new Pass(), finish() {} }),
+    pushErrorScope() {}, popErrorScope: async () => null,
+    queue: {
+      writeBuffer(buffer) { assert.ok(scratch.has(buffer), 'never write a live buffer') },
+      submit() {}, async onSubmittedWorkDone() { drained = true },
+    },
+  }
+  const before = Object.fromEntries(Object.keys(overrides).map(key => [key, device[key]]))
+  Object.assign(device, overrides)
+  const res = await runHiddenWarmupFrames(device, { sceneFormat, displayFormat: 'bgra8unorm', effects })
+  Object.assign(device, before)
+  assert.deepEqual(res.errors ?? [], [])
+  assert.equal(res.coveredEffects.length, 7)
+  assert.equal(scratch.size, 0)
+  assert.deepEqual(billows.stats, stats)
+  assert.equal(predictor.ready, true)
+  const expected = [
+    'combat-tools', 'combat-tools-react', 'paged-predict-blast', 'paged-predict-cascade', 'paged-predict-commit',
+    'avbd-predict', 'avbd-bp-clear', 'avbd-bp-insert', 'avbd-neighbors', 'avbd-solve', 'avbd-finalize',
+    'avbd-rubble-draw', 'avbd-rubble-draw-vel', 'billows-solid', 'billows-solid-vel', 'billows-solid-vel-react',
+    'billows-small', 'flame-tongues-solid', 'flame-tongues-solid-vel', 'flame-tongues-solid-vel-react',
+    'dynamic-sbv-cull-pass1', 'dynamic-sbv-cull-pass2', 'dynamic-sbv-bin-tiles',
+    'dynamic-sbv-trace-rg11b10ufloat:0', 'dynamic-sbv-trace-rg11b10ufloat:1',
+    'storefront-signs', 'storefront-signs-vel', 'storefront-signs', 'storefront-signs-vel',
+  ]
+  assert.deepEqual(draws.map(p => p.label).sort(), expected.sort())
+  assert.equal(new Set(draws).size, expected.length, 'lit and unlit signs have distinct pipelines')
+  const coldDrawGaps = expected.map(pipeline => ({ pipeline, t: 101 }))
+  const gate = withColdDraws({ verdict: 'PASS', checks: [] }, { meta: { loaderDismissedAtMs: 100, coldDrawGaps } })
+  assert.deepEqual(gate.checks[0].unexpected, coldDrawGaps, 'no warmed label remains exempt on desktop')
+  markLoaderDismissed(device)
+  const count = device.compiled.length
+  const tools = await createCombatTools(device, sceneFormat)
+  assert.equal(device.compiled.length, count, 'tools opened later reuse the warmed pipelines')
+  const pass = new Pass()
+  for (const pipe of draws) pass.setPipeline(pipe)
+  assert.equal(getPipelineRegistrySnapshot(device).coldDrawCount, 0)
+  tools.destroy()
+  billows.dispose()
+  predictor.destroy()
+  assert.equal(effects.pagedPredict({ device }), false, 'a destroyed predictor cannot warm')
+})
+
+test('rubble warmup follows the boot switch, not a query named after the runtime off set', async () => {
+  const { firstDrawWarmups } = await import('../places/sf/main/pipeline-prewarm.ts')
+  for (const [search, enabled] of [['off=avbd', true], ['avbd=0', false]]) {
+    const device = fresh()
+    const { pending, effects } = firstDrawWarmups(device, 'rg11b10ufloat', new URLSearchParams(search), true, undefined, () => undefined)
+    await Promise.all(pending)
+    assert.equal(Boolean(effects.avbdRubble), enabled, search)
+    assert.equal(device.compiled.some(p => p.label === 'avbd-predict'), enabled, search)
+  }
+})

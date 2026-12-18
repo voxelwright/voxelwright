@@ -59,7 +59,13 @@ export interface PrewarmBatchResult {
   readonly ids: readonly string[]
 }
 
+// These passes have no frame history. Skip the second encoder, submission and validation round trip.
+export const FIRST_FRAME_EFFECTS = [
+  'combatTools', 'pagedPredict', 'avbdRubble', 'billows', 'flameTongues', 'dynamicSbv', 'storefrontSigns',
+] as const
+
 export type HiddenWarmupEffect =
+  | typeof FIRST_FRAME_EFFECTS[number]
   | 'boost'
   | 'tracers'
   | 'explosions'
@@ -86,7 +92,10 @@ export const FIRST5M_WARMUP_EFFECTS: readonly HiddenWarmupEffect[] = [
   'debrisShards',
   'gpuParticles',
   'sceneVel',
+  ...FIRST_FRAME_EFFECTS,
 ]
+
+const firstFrameOnly = new Set<HiddenWarmupEffect>(FIRST_FRAME_EFFECTS)
 
 export interface HiddenWarmupFrameContext {
   readonly frameIndex: 0 | 1
@@ -108,6 +117,36 @@ export interface HiddenWarmupFrameContext {
   readonly deferDestroy: (resource: { destroy(): void }) => void
 }
 
+export type WarmDraw = (ctx: HiddenWarmupFrameContext) => boolean | void
+
+/** Register scratch immediately so a later bind or encode failure cannot leak it. WebGPU initializes it to zero. */
+export function warmupBuffer(ctx: HiddenWarmupFrameContext, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
+  const buffer = ctx.device.createBuffer({ label: 'warmup-scratch', size, usage })
+  ctx.deferDestroy(buffer)
+  return buffer
+}
+
+export function warmupTexture(ctx: HiddenWarmupFrameContext, desc: GPUTextureDescriptor): GPUTexture {
+  const texture = ctx.device.createTexture(desc)
+  ctx.deferDestroy(texture)
+  return texture
+}
+
+/** Dense, zero-based bindings, in shader order. */
+export function warmupGroup(ctx: HiddenWarmupFrameContext, layout: GPUBindGroupLayout, ...resources: GPUBindingResource[]) {
+  return ctx.device.createBindGroup({ layout, entries: resources.map((resource, binding) => ({ binding, resource })) })
+}
+
+export function warmupPass(ctx: HiddenWarmupFrameContext, pipeline: GPURenderPipeline, views: GPUTextureView[], depth = true) {
+  const pass = ctx.encoder.beginRenderPass({
+    label: `warmup-${pipeline.label}`,
+    colorAttachments: views.map(view => ({ view, loadOp: 'load', storeOp: 'store' })),
+    depthStencilAttachment: depth ? { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } : undefined,
+  })
+  pass.setPipeline(pipeline)
+  return pass
+}
+
 export interface HiddenWarmupOptions {
   readonly sceneFormat: GPUTextureFormat
   readonly displayFormat: GPUTextureFormat
@@ -117,7 +156,7 @@ export interface HiddenWarmupOptions {
   readonly frames?: number
   readonly isStopped?: () => boolean
   /** Optional per-effect warmup hooks invoked inside each hidden frame encoder. Return `false` if no real pass executed. */
-  readonly effects?: Partial<Record<HiddenWarmupEffect, (ctx: HiddenWarmupFrameContext) => boolean | void>>
+  readonly effects?: Partial<Record<HiddenWarmupEffect, WarmDraw>>
 }
 
 export interface HiddenWarmupResult {
@@ -1030,7 +1069,7 @@ export async function runHiddenWarmupFrames(
       for (let i = 0; i < FIRST5M_WARMUP_EFFECTS.length; i++) {
         const effect = FIRST5M_WARMUP_EFFECTS[i]
         const hook = opts.effects?.[effect]
-        if (!hook) continue
+        if (!hook || (f > 0 && firstFrameOnly.has(effect))) continue
         // Give each effect its own command encoder + validation error scope so a JS throw mid-pass or a
         // WebGPU validation error in one hook can never silently drop another hook's warmup draws (#1658).
         if (hasErrorScope) device.pushErrorScope('validation')
