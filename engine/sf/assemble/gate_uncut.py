@@ -1,6 +1,7 @@
 # The uncut route's gate (#1002), one file.
 #   python -I gate_uncut.py <maskgate.json> <lampgate.json> <wheelgate.json> <zebra-car.json> <crease.json> <out gate.json> [<lampshape.json>]
 #                           [--coregate <coregate.json>] [--source-zebra <zebra-source.json>] [--interiorgate <interiorgate.json>] [--badgegate <badgegate.json>]
+#                           [--paintgate <paintgate.json>]
 # glass IoU against the key views (maskgate.py), lamp area on each side (lampgate.py, its 250 cm2 floor unchanged), wheel fit (wheelgate_uncut.py),
 # paint reflection (zebra.py on car.glb: the PAINT stripe-edge stray p95 in every view with enough paint measured, within its 15 mm limit, and
 # with --source-zebra within one pixel of zebra's render of the faired source's own reading in that view: #976, the 15 mm limit passed every car
@@ -11,10 +12,11 @@
 # beltline is the cabin, not the body's bare inside) and, with --ref-views, tail-lamp shape (lampshape.py: each side's game lamp against the
 # reference rear view's red lamp pixels, IoU at least 0.7). The two-mesh rows (cabin share, panes, pane gap, poke, overlap, smoothness, bend,
 # texel size) do not exist here: there is one sealed mesh. With --badgegate, the brand badge (badgegate.py, #1373): a chrome emblem on the nose and
-# the tailgate when the car has a brand, nothing changed when it has none ("not present" passes).
+# the tailgate when the car has a brand, nothing changed when it has none ("not present" passes). With --paintgate, the source paint's colour
+# outside glass and lamps is marked paint (paintgate.py, #2004).
 import sys, json
 argv = list(sys.argv[1:])
-cc_path = src_path = ig_path = bg_path = None
+cc_path = src_path = ig_path = bg_path = pg_path = None
 pos = []
 i = 0
 while i < len(argv):
@@ -29,6 +31,9 @@ while i < len(argv):
         i += 2
     elif argv[i] == '--badgegate' and i + 1 < len(argv):
         bg_path = argv[i + 1]
+        i += 2
+    elif argv[i] == '--paintgate' and i + 1 < len(argv):
+        pg_path = argv[i + 1]
         i += 2
     else:
         pos.append(argv[i])
@@ -86,6 +91,9 @@ if ig_path:
     ig = json.load(open(ig_path))
     rows['entry'] = {'pass': ig.get('entry') is True, 'why': 'both doorways and seat supports checked' if ig.get('entry') else ig['why']}
     rows['cabin'] = {'pass': bool(ig['PASS']), 'why': ig['why'], 'share': ig['share'], 'worst_view': ig['worst_view']}
+if pg_path:
+    pg = json.load(open(pg_path))
+    rows['paint_coverage'] = {'pass': bool(pg['PASS']), 'why': pg['why'], 'unpainted_cm2': pg.get('unpainted_cm2'), 'limit_cm2': pg.get('limit_cm2')}
 if bg_path:
     bg = json.load(open(bg_path))
     rows['badge'] = {'pass': bool(bg['PASS']), 'why': bg['why'], 'present': bg['present'], 'expected': bg['expect'],

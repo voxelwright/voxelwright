@@ -327,6 +327,13 @@
       "outputs": ["{gates}/maskgate.json"]
     },
     {
+      "name": "paintgate", "routes": ["uncut"], "tool": "python", "program": "paintgate.py", "uses": ["glbw.py", "lampmask.py", "cutlamps.py", "lampgate.py", "projection.py"],
+      "when": "keyViews",
+      "args": ["{out}/car.glb", "{gates}/paintgate.json"],
+      "inputs": ["{out}/car.glb"],
+      "outputs": ["{gates}/paintgate.json"]
+    },
+    {
       "name": "lampshape", "routes": ["uncut"], "tool": "python", "program": "lampshape.py", "uses": ["cutlamps.py", "lampmask.py", "lampgate.py", "maskgate.py", "glbw.py", "projection.py"],
       "when": "refViews",
       "args": ["{body}", "{out}/car.glb", "{keyMeshViews}", "{refViews}", "{gates}/lampshape.json"],
@@ -384,7 +391,8 @@
       "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json", "{work}/zebra/zebra-source.json", "{gates}/interiorgate.json"],
       "outputs": ["{out}/gate.json"],
       "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] },
-        { "when": "keyViews", "args": ["--badgegate", "{gates}/badgegate.json"], "inputs": ["{gates}/badgegate.json"] }]
+        { "when": "keyViews", "args": ["--badgegate", "{gates}/badgegate.json"], "inputs": ["{gates}/badgegate.json"] },
+        { "when": "keyViews", "args": ["--paintgate", "{gates}/paintgate.json"], "inputs": ["{gates}/paintgate.json"] }]
     }
   ]
 }

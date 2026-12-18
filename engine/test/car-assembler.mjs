@@ -77,7 +77,7 @@ assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python
 // #1214: on the uncut route the car is the masked car with its cabin (interior.py), and the gate reads the cabin row.
 const uncutPaint = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('uncut')), interiorNode = list.nodes.find((n) => n.name === 'interior')
 const uncutVals = { ...lampVals, route: 'uncut', lengthMm: 4470, gates: '/g' }
-assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-hardware.glb'), 'uncut: paintcheck takes the masked car after cabin, badge, and rear hardware (#1373, #1970)')
+assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-parts.glb'), 'uncut: paintcheck takes the masked car after cabin, badge, rear hardware (#1373, #1970) and part maps (#2004)')
 const hardwareNode = list.nodes.find((n) => n.name === 'hardware')
 assert.ok(resolveNode(hardwareNode, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-badged.glb') && !resolveNode(hardwareNode, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('--enable'), 'hardware node passes through without --rear-hardware')
 assert.ok(resolveNode(hardwareNode, { ...uncutVals, rearHardware: true }, { python: 'py', blender: 'bl' }).cmd.includes('--enable'), 'hardware node enables Blender rear hardware when --rear-hardware is set')
@@ -98,6 +98,10 @@ assert.equal(resolveNode(hardwareNode, { ...uncutVals, route: 'twomesh' }, { pyt
     assert.equal(parsed.triangles, 0)
   } finally { rmSync(hwDir, { recursive: true, force: true }) }
 }
+const partsNode = list.nodes.find((n) => n.name === 'partmaps')
+assert.ok(resolveNode(partsNode, uncutVals, { python: 'py', blender: 'bl' }).inputs.includes('/w/car-hardware.glb'), 'part maps are written on the post-hardware car')
+assert.equal(resolveNode(partsNode, { ...uncutVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'no key views, no outlines: partmaps is off')
+assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).optional.some((g) => g.inputs?.includes('{gates}/paintgate.json')), 'the uncut gate reads the paint coverage row (#2004)')
 // #1373: the badge node takes the car with its cabin and always runs on the uncut route; without --badge it passes the car through, and the
 // badge gate expects a badge only when a brand was given. The uncut gate reads its row.
 const badgeNode = list.nodes.find((n) => n.name === 'badge'), badgeGate = list.nodes.find((n) => n.name === 'badgegate')

@@ -453,6 +453,27 @@ def paint_over_source(bad):
             bad.append(f'reflection rows over the source, {tag}: paint={rp} (want {want_p}), glass={rg} (want {want_g})')
         else: print(f'  ok   reflection rows over the source, {tag}: paint adds {rp["added_over_source_mm"]} mm ({"pass" if want_p else "fail"}), glass adds {rg["added_over_source_mm"]} mm ({rg["glass_source"]}, {"pass" if want_g else "fail"})')
 
+def part_maps(bad):
+    # #2004: the part maps store distances, paint ends where a part begins, the source paint's colour outside every part is paint, and the
+    # paint gate fails a car that leaves it unmarked.
+    import partmaps as PM, paintgate
+    on = np.ones((200, 200), bool); yy, xx = np.mgrid[:200, :200]; mpp = 1.8
+    d = PM.distance(np.hypot(xx - 100, yy - 100) < 40, on, mpp)                      # a lamp of 72 mm radius
+    got = [float(d[100, 100 + r]) for r in (30, 40, 50)]
+    if not (abs(got[0] - 18) < 3 and abs(got[1]) < 2.5 and abs(got[2] + 18) < 3): bad.append(f'partmaps distance: {got} mm at 30, 40, 50 px from a 40 px disc')
+    # five texels: the body; the lamp's inside; 4 mm outside the lamp; the same in shadow that the outline did not call paint; black trim
+    D = {c: np.full(5, -120.) for c in PM.PARTS}; D['tail'] = np.array([-120., 12, -4, -4, -120]); D['paint'] = np.array([16., 16, 16, -16, -16])
+    own = np.array([1., 1, 1, 1, 0]); chroma = np.array([150., 150, 150, 150, 2]); blind = np.zeros(5, bool)
+    paint, _ = PM.paint_distance(D, own, chroma, np.array([0., .4, 1.]), blind)
+    if not (paint[0] > 6 and paint[1] <= -11 and abs(paint[2] - 4) < 1e-6 and abs(paint[3] - 4) < 1e-6 and paint[4] < -6):
+        bad.append(f'partmaps paint distance: {np.round(paint, 1).tolist()}')
+    old = np.array([[0., .63, 0., .12], [1., .35, 0., 1.], [0., .78, .96, 0.]])
+    new = PM.remap_material(old, np.array([1., 0., 1.]), np.array([False, True, False]))
+    if not (np.allclose(new[0], PM.PAINT) and np.allclose(new[1], PM.LENS) and np.allclose(new[2], [.78, .96, 0.])): bad.append(f'partmaps material remap: {new.round(2).tolist()}')
+    try: paintgate.selftest()
+    except AssertionError as e: bad.append(f'paintgate: {e}')
+    else: print('  ok   part maps store distances, paint ends at each part and covers the source colour outside them; the paint gate fails 300 cm2 left unmarked')
+
 def glass_edge_check(bad):
     # #961: (1) a ragged binary glass mask (sawtooth seam, detached specks on a painted chart, interior hole, unbled UV
     # gutter) must FAIL maskgate's edge-quality detector; lampmask.clean_glass_mask on the same mask must PASS it
@@ -1324,6 +1345,7 @@ def main():
     skin_tail_deglare(bad)
     canonical_import_adapter(bad)
     zebra_rear_ripple(bad)
+    part_maps(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
 if __name__ == '__main__':
