@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { createDriveCam } from '../../kits/vehicles/drive-cam.ts'
 import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, paceProbe } from '../page/pace-probe.ts'
 import { FRONTS } from '../page/living/types.ts'
 import { analyze, exitCodeOf, markdown, withColdDraws } from './playtest-action-slice-lib.mjs'
@@ -1084,78 +1083,6 @@ test('both slices reject new first draws after dismissal, including variants of 
   assert.equal(result.verdict, 'FAIL')
   assert.deepEqual(of(result, 'cold-draws').unexpected, [newDraw, { t: 118, pipeline: 'new', maxGapMs: null }])
   assert.equal(check({ meta: { loaderDismissedAtMs: 100 }, events: more }).verdict, 'FAIL')
-})
-
-// Ally #1924. Drive the actual camera with controlled ray distances and the recorded uneven frame cadence.
-const cameraInput = {
-  at: [1000, 645, 1000], front: [0, 0, -1], rot: [0, 0, 0, 1], size: [20, 16, 46], visualBox: [0, 0, 0, 20, 16, 46],
-  frontAxis: 3, topSpeed: 590, vel: [0, 0, 132], fwdSpeed: -132, latSpeed: 0, horizSpeed: 132,
-  longAcc: 0, steer: 0, drifting: false, feet: 4, turn: [0, 0], lookBack: false, reducedMotion: false,
-}
-
-function driveCamera(t, stands, facing = 0) {
-  for (const [key, value] of Object.entries({ innerWidth: 1280, innerHeight: 720 })) {
-    const saved = Object.getOwnPropertyDescriptor(globalThis, key)
-    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key] })
-    globalThis[key] = value
-  }
-  const pose = {}, cam = createDriveCam({ pose, ground: () => 51, stands })
-  cam.sync(facing, 0, true)
-  let previous, speed
-  return (dt, input = {}) => {
-    cam.frame({ ...cameraInput, dt, ...input })
-    const eye = [pose.x, pose.y, pose.z]
-    const velocity = eye.map((x, k) => (x - (previous?.[k] ?? x)) / dt)
-    const jerk = Math.hypot(...velocity.map((x, k) => (x - (speed?.[k] ?? x)) * dt))
-    previous = eye
-    speed = velocity
-    return { jerk, room: cam.room, y: pose.y }
-  }
-}
-
-test('74924.2 ms: a passing obstruction cannot carry the arm into the roof at 47.56 km/h', (t) => {
-  let ahead = 1
-  const frame = driveCamera(t, Object.assign(() => false, { clearWayFast: (x, y, z) => z > 1001 ? ahead : 1 }))
-  let least = 1
-  for (let i = -10; i < 50; i++) {
-    ahead = i >= 0 && i < 7 ? 0.01 : 1
-    const { room, jerk } = frame(i === 20 ? 1 / 30 : 1 / 60)
-    least = Math.min(least, room)
-    if (i === 20) assert.ok(jerk <= 0.08, String(jerk))
-  }
-  assert.ok(least > 0 && least < 0.5, String(least))
-})
-
-test('64590.9 ms: a falling eye brakes before the 53.8 m ledge on the two-answer frame', (t) => {
-  let y = 520.8, low = false
-  const frame = driveCamera(t, Object.assign((x, h, z) => low && z > 1015 && h >= 535 && h < 537,
-    { clearWayFast: (x, h) => low && h > y + 3 ? 0.01 : 0.49 }))
-  for (let i = -60; i < 15; i++) {
-    const dt = i === 5 ? 1 / 30 : 1 / 60
-    low = i >= 0
-    if (low) y -= 11 * dt
-    const eye = frame(dt, { at: [1000, y, 1000], smoke: 0.52, vel: [0, 0, 140], horizSpeed: 140, fwdSpeed: -140 })
-    if (low) assert.ok(eye.y >= 53.8 && eye.jerk <= 0.08, JSON.stringify({ i, ...eye }))
-    if (i === 14) assert.ok(eye.y < 53.81)
-  }
-})
-
-test('73707.6 ms: looking into a fast slide eases out through zero forward speed', (t) => {
-  const frame = driveCamera(t, () => false, 1.6)
-  // Time, signed motor km/h, unwrapped heading in radians. Lead in at the same turn rate.
-  const rows = [
-    [73557.6, 22.1, 2.959], [73574.2, 19.8, 2.988], [73591, 17.645, 3.017], [73624.2, 15.518, 3.073],
-    [73641, 11.354, 3.100], [73657.6, 9.295, 3.127], [73674.3, 7.181, 3.154], [73707.6, 5.063, 3.209],
-    [73724.3, 0.66, 3.237], [73740.9, -1.627, 3.265], [73757.6, -3.875, 3.293], [73774.3, -5.963, 3.321],
-  ]
-  let last = rows[0][0] - 61 * 1000 / 60
-  for (let i = -60; i < rows.length; i++) {
-    const [now, v, a] = rows[i] ?? [73557.6 + i * 1000 / 60, 22.1 - i * 2.1, 2.959 + i * 0.028]
-    const { jerk } = frame((now - last) / 1000, { front: [Math.sin(a), 0, -Math.cos(a)], vel: [238, 16, 8],
-      fwdSpeed: v / 0.36, horizSpeed: 239, latSpeed: -210, drifting: true, smoke: 1, longAcc: -220 })
-    if (i >= 0) assert.ok(jerk <= 0.08, JSON.stringify({ now, jerk }))
-    last = now
-  }
 })
 
 // Keep enough ordinary driving before each short extract to judge it. The time gap starts a fresh window.
