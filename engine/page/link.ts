@@ -121,8 +121,8 @@ export interface Link {
   ride(id: string, on: boolean): Promise<'ok' | 'full' | 'gone' | 'down' | 'unheard'>
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
   ask(body: Record<string, unknown>): Promise<boolean>
-  /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see. */
-  here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number]): void
+  /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see, and the emote its body is doing for as long as it does it. */
+  here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string; readonly over?: number }): void
   /** Where someone else in the world is, when the world says. */
   onhere: ((who: Someone) => void) | null
   /** Says something as this page's body (a name for it, then the words): everyone near hears. */
@@ -188,7 +188,7 @@ function mine(): string {
 export function link(base = '/world', via: Via | null = null): Link {
   // Through a door every request goes over its channels; a page the world's own server served asks it straight.
   const fetch = via ? via.fetch : globalThis.fetch.bind(globalThis)
-  let live = false
+  let live = false, numbered = 0
   let extractionState: ExtractionState | undefined
   let extractionListener: Link['onextraction']
   /** What is offered, as last said, and who hears it. */
@@ -242,7 +242,11 @@ export function link(base = '/world', via: Via | null = null): Link {
     }, () => 'unheard' as const),
     drive(id, go, turn, rise, once, boost, wetness) { void fetch(`${base}/drive`, { method: 'POST', body: JSON.stringify({ by: self.me, id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) }) }).catch(() => {}) },
     ask: (body) => fetch(`${base}/ask`, { method: 'POST', body: JSON.stringify({ by: self.me, ...body }) }).then(async (r) => { if (!r.ok) self.onerror?.({ message: `the world refused: ${await r.text()}` }); return r.ok }, () => false),
-    here(at, yaw, name, frame) { void fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: self.me, name, at, yaw, frame }) }).catch(() => {}) },
+    here(at, yaw, name, frame, emote) {
+      // (Numbered by the clock, so that a page loaded again does not say a number it has said before.)
+      numbered = Math.max(Date.now(), numbered + 1)
+      void fetch(`${base}/here`, { method: 'POST', body: JSON.stringify({ by: self.me, name, at, yaw, frame, emote, seq: numbered }) }).catch(() => {})
+    },
     // A page's body is its own to place, so the world has it as a page's; to speak it takes a seat's voice under the page's name.
     say(name, text) {
       // A page that has only just opened, or just stepped into a realm, may speak before that world has heard where

@@ -498,7 +498,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   personShadow = createPersonShadow({
     query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, world, folk, takenOff,
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
-    getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() },
+    getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() }, dead: () => playerHealth.health === 0,
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
@@ -975,6 +975,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onRealmControlsReady: (ui) => { worldUi.realmControls = ui },
     onPlayHudReady: (hud) => { worldUi.playedHud = hud },
     getPhone: () => playFeat?.phone ?? null,
+    getEmotes: () => folk.characters?.emotes ?? [],
     ensurePlayFeatures: () => playFeat?.ensurePlayFeatures() ?? Promise.resolve(),
     isBootGateReady: honestBoot ? () => bootGate?.ready ?? false : undefined,
     awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,

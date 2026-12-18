@@ -439,17 +439,26 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
   }
 }
 
-/** Finds a clip index by exact name (zero-GC via precomputed `clipNameLookup`) or canonical alias key. */
-export function findClipIndex(asset: CharacterAsset, query: string): number {
+/** The clip of exactly this name or canonical key, or -1. Unlike `findClipIndex` it never settles for a name that only contains it. */
+export function exactClipIndex(asset: CharacterAsset, query: string): number {
   const q = query.trim().toLowerCase()
   if (!q) return -1
   const exact = asset.clipNameLookup?.get(q)
   if (exact !== undefined) return exact
-  const alias = asset.clipAliases[q as CanonicalClipKey]
+  const alias = Object.hasOwn(asset.clipAliases, q) ? asset.clipAliases[q as CanonicalClipKey] : undefined
   if (alias !== undefined) return alias
   for (const [key, idx] of Object.entries(asset.clipAliases)) {
     if (key.toLowerCase() === q && idx !== undefined) return idx
   }
+  return -1
+}
+
+/** Finds a clip index by exact name (zero-GC via precomputed `clipNameLookup`), canonical alias key, or part of a name. */
+export function findClipIndex(asset: CharacterAsset, query: string): number {
+  const exact = exactClipIndex(asset, query)
+  if (exact >= 0) return exact
+  const q = query.trim().toLowerCase()
+  if (!q) return -1
   for (let i = 0; i < asset.clips.length; i++) {
     if (asset.clips[i].name.trim().toLowerCase().includes(q)) return i
   }
@@ -495,6 +504,7 @@ function holdSidearm(inst: CharacterAnimInstance, weight: number): void {
 
 const GRAPH_DEPS: AnimGraphDeps = {
   findClipIndex,
+  exactClipIndex,
   gaitRate,
   maxWalkPace,
   timeAtGaitPhase,

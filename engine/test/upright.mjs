@@ -74,8 +74,8 @@ try {
     await bea.waitForTimeout(900); await bea.screenshot({ path: join(out, 'up-1-on-the-wall.png') })
   }
   // A seat or a plain client that says where it is with a frame is shown by it too; a bad one is no frame.
-  await post('here', { by: 'cy', name: 'Cy', at: [from[0], from[1] + 16.5, from[2] + 30], yaw: 0, frame: [0, 0, 2, 2] })
-  await post('here', { by: 'di', name: 'Di', at: [from[0], from[1] + 16.5, from[2] + 40], yaw: 0, frame: ['x', 0, 0, 1] })
+  await post('here', { by: 'cy', name: 'Cy', at: [from[0], from[1] + 16.5, from[2] + 30], yaw: 0, seq: Date.now(), frame: [0, 0, 2, 2] })
+  await post('here', { by: 'di', name: 'Di', at: [from[0], from[1] + 16.5, from[2] + 40], yaw: 0, seq: Date.now(), frame: ['x', 0, 0, 1] })
   await bea.waitForTimeout(500)
   const cy = await drawn(bea, 'Cy'), di = await drawn(bea, 'Di')
   check(cy?.frame && Math.abs(Math.hypot(...cy.frame) - 1) < 0.01 && di && !di.frame, 'anyone who says where they are may say their up: it is made a unit turn, and one that is no turn is left out')

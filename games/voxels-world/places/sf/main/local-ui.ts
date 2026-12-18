@@ -8,6 +8,7 @@ import { behind, behindNames, behindSettled, headway } from './behind-loader.ts'
 import type { PlaceManifest, WeatherAdapter } from '../../../../../engine/runtime/place-manifest.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { EggsServiceHandle } from './services.ts'
+import type { Emote } from '../../../../../engine/page/emotes.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import {
   CATENARY_WIRES_ON,
@@ -373,6 +374,8 @@ export interface LocalRealmUiDeps {
   readonly onPlayHudReady?: (hud: PlayHud) => void
   readonly onSyncRadioTriggersReady?: (fn: (st: RadioState) => void) => void
   readonly getPhone?: () => { toggle(): void } | null
+  /** The emotes the loaded donor pack holds (#1968). */
+  readonly getEmotes?: () => readonly Emote[]
   readonly ensurePlayFeatures?: () => Promise<void>
   readonly isBootGateReady?: () => boolean
   readonly awaitBootGate?: () => Promise<void>
@@ -1026,6 +1029,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         tools: getTools().map((t) => t.name),
         tool: getTool,
         pickTool,
+        emotes: () => deps.getEmotes?.() ?? [],
         watch: (each) => void watchers.add(each),
         engaged: () => first?.engaged ?? true,
         wand: staff,

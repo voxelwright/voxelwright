@@ -7,6 +7,7 @@
 // with names below are no more than keys written down.
 //
 // This file is read by the page and by the world's process alike (which checks what a rule sends).
+import { resolveClipAliases } from './character-format.ts'
 
 /**
  * The joints. Angles are radians.
@@ -85,16 +86,66 @@ export const NAMED: Record<string, Move> = {
   },
 }
 
-/** How long a move is: to its last key. */
-export const lengthOf = (move: Move) => Math.max(0.05, move.keys[move.keys.length - 1].t)
+/**
+ * What a skinned body's clip may be called as a move (#1968): a letter or digit, then up to 39 more of them, spaces and
+ * the few marks clip names carry. Names come from strangers and are told to everyone, so nothing else gets through.
+ */
+const CLIP_NAME = /^[a-z0-9][a-z0-9 _()'&.,+-]{0,39}$/
+/** The most characters a name may be sent in, padding and all: it is measured before it is read. */
+const NAME_SENT_MOST = 64
+/**
+ * A move's name as it is looked up, kept and told to others, or null if what was sent is none. Clip names are written
+ * `Wave` and named moves `wave`, so it is trimmed and in lower case. Read it here once, where it comes in, and pass on
+ * what this gives: never what was sent.
+ */
+export function moveName(sent: unknown): string | null {
+  if (typeof sent !== 'string' || sent.length > NAME_SENT_MOST) return null
+  const name = sent.trim().toLowerCase()
+  return CLIP_NAME.test(name) ? name : null
+}
+/** The clips that can be asked for by name, as moves that set no joint of the cell figure: a skinned body plays the clip. */
+const CLIPS = new Map<string, Move>()
+/** How long the clip a canonical key stands for runs (`hit` is "Hit Reaction Armed"): a length, not a name of its own. */
+const KEYS = new Map<string, number>()
+const seconds = (duration: number) => Math.max(0.05, Math.min(LONGEST, duration))
 
 /**
- * A move as it may be played, from what someone sent: a name of one that has one, or keys. Null if it is neither.
+ * Makes clips moves that can be asked for by name: the donor pack's, told by the page when it loads the pack and by the
+ * world's process from the pack's header. A name already in `NAMED` keeps its own move, and the skinned body still
+ * plays the clip of that name. `yields`: these are another donor's, so a name already learnt stays as it was (the
+ * player's pack is the first to lend).
+ */
+export function learnClips(clips: readonly { readonly name: string; readonly duration: number; readonly loop?: boolean }[], yields = false): void {
+  for (const c of clips) {
+    const name = moveName(c.name)
+    if (name === null || !Number.isFinite(c.duration) || (yields && CLIPS.has(name))) continue
+    CLIPS.set(name, { keys: [{ t: 0 }, { t: seconds(c.duration) }], loop: c.loop === true })
+  }
+  for (const [key, i] of Object.entries(resolveClipAliases(clips))) {
+    const name = key.toLowerCase(), { duration } = clips[i]
+    if (Number.isFinite(duration) && !(yields && KEYS.has(name))) KEYS.set(name, seconds(duration))
+  }
+}
+
+/** How long a move is: to its last key. */
+export const lengthOf = (move: Move) => Math.max(0.05, move.keys[move.keys.length - 1].t)
+/** How long the clip a name plays is (seconds), by its exact name or canonical key, or undefined where none does. A name in `NAMED` can have a clip too, and the two are seldom as long as each other. */
+export function clipLengthOf(sent: string): number | undefined {
+  const name = moveName(sent) ?? '', clip = CLIPS.get(name)
+  return clip ? lengthOf(clip) : KEYS.get(name)
+}
+
+/**
+ * A move as it may be played, from what someone sent: a name of one that has one (`NAMED`, or a clip of a donor
+ * pack), or keys. Null if it is neither. This is the one place that says what is a move's name.
  * Whatever is sent is read as from a stranger: only the joints there are, each within what a joint can do, no more
  * keys than a move may have, in order of time.
  */
 export function moveOf(from: unknown): Move | null {
-  if (typeof from === 'string') return NAMED[from] ?? null
+  if (typeof from === 'string') {
+    const name = moveName(from)
+    return name === null ? null : Object.hasOwn(NAMED, name) ? NAMED[name] : CLIPS.get(name) ?? null
+  }
   if (!from || typeof from !== 'object') return null
   const f = from as { keys?: unknown; loop?: unknown; hold?: unknown }
   if (!Array.isArray(f.keys) || !f.keys.length) return null

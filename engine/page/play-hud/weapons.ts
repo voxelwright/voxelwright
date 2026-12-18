@@ -144,6 +144,9 @@ export interface PlayHud {
   /** The wheel of tools (wheel only): whether it is open, and opens or closes it. */
   readonly choosing: boolean
   choose(open: boolean): void
+  /** The emote wheel (#1968): whether it is open, and opens or closes it. `choosing` is true for it as for the tools' wheel. */
+  readonly emotesOpen: boolean
+  emotes(open: boolean): void
   /** Whether the GTA-style quick world & sandbox menu is open, and opens/closes/toggles it. */
   readonly quickMenuOpen: boolean
   quickMenu(open?: boolean): void
@@ -172,6 +175,8 @@ export interface PlayHud {
 
 export const JUMP_SVG = '<svg class="hud-ic ic-jump" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15V5"/><path d="M5.5 9.5L10 5l4.5 4.5"/></svg>'
 export const CHUTE_SVG = '<svg class="hud-ic ic-chute" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5a7 7 0 0 1 14 0H3z"/><path d="M4.5 10.5L10 16.5l5.5-6"/><path d="M10 10.5v6"/></svg>'
+/** An open hand, waving. */
+export const EMOTE_SVG = '<svg class="hud-ic ic-emote" viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 11.2V6.1a1.1 1.1 0 0 1 2.2 0v3.6-5a1.1 1.1 0 0 1 2.2 0v5-4a1.1 1.1 0 0 1 2.2 0v4.6-2.4a1.1 1.1 0 0 1 2.2 0v4.4c0 3-1.9 5.2-4.7 5.2-2 0-3.3-.9-4.3-2.6l-2.2-3.6a1.1 1.1 0 0 1 1.8-1.2z"/><path d="M15.6 2.4c1 .6 1.7 1.4 2.1 2.5M2.9 7.2c-.2-1.3.1-2.5.8-3.6"/></svg>'
 export const FLY_SVG = '<svg class="hud-ic ic-fly" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 13c2.5-5 6-7.5 15-8-1.8 4.2-4.8 7-9.2 7.5"/><path d="M7.5 12.5L5 16.5"/></svg>'
 export const WALK_SVG = '<svg class="hud-ic ic-walk" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="4.2" r="1.6"/><path d="M10 6.5l-1 4.5-2.8 5"/><path d="M9.5 10l2.8 2 1.2 4"/><path d="M7 9l3.2-1.5 2.8 1.5"/></svg>'
 export const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5v10"/><path d="M5.5 10.5L10 15l4.5-4.5"/></svg>'

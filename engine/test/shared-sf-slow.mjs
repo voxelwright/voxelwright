@@ -143,7 +143,7 @@ try {
     const dead = get(server.url, at(dx, 500, dz))
     await wait(300)
     const [bystander, ground] = await Promise.all([get(server.url, at(arrive[0], 900, arrive[2])), get(server.url, '/world/ground')])
-    await send(server.url, 'here', { by: 'juno', name: 'Juno', at: [arrive[0] + 30, arrive[1] + 20, arrive[2]], yaw: 0 })
+    await send(server.url, 'here', { by: 'juno', name: 'Juno', at: [arrive[0] + 30, arrive[1] + 20, arrive[2]], yaw: 0, seq: Date.now() })
     const around = await get(server.url, '/world/around?by=wren')
     const deadAnswer = await dead
     check(deadAnswer.status === 503 && deadAnswer.ms < 4500 && /ground/.test(deadAnswer.text), `a question where the tile never comes is answered why not within the bound (${deadAnswer.status} in ${Math.round(deadAnswer.ms)} ms: ${deadAnswer.text.slice(0, 60)})`)
@@ -214,7 +214,7 @@ try {
     const vex = (async () => {
       for (let round = 0; !stop; round++) {
         if (round % 5 === 0) await Promise.all(targets.map(([x, z]) => send(server.url, 'ask', { by: 'vex', blast: [x, 3000, z], radius: 3 }).then(() => blasts++)))
-        await send(server.url, 'here', { by: 'vex', name: 'Vex', at: [arrive[0], arrive[1] + 20, arrive[2]], yaw: 0 })
+        await send(server.url, 'here', { by: 'vex', name: 'Vex', at: [arrive[0], arrive[1] + 20, arrive[2]], yaw: 0, seq: Date.now() })
         await wait(2000)
       }
     })()
@@ -312,7 +312,7 @@ try {
     const bare = await until(() => json(first.url, '/world/ground'), (w) => w.held.spare === 0, 45_000, 1000)
     check(bare.held.spare === 0 && bare.held.asleep === 2, `and hold no tile: ${bare.held.tiles[0]} held, all of them the arrival's own (${bare.held.own}); ${bare.held.asleep} asleep`)
     let stop = false
-    const juno = (async () => { while (!stop) { await send(first.url, 'here', { by: 'juno', name: 'Juno', at: [fx, g + 30, fz], yaw: 0 }); await wait(1000) } })()
+    const juno = (async () => { while (!stop) { await send(first.url, 'here', { by: 'juno', name: 'Juno', at: [fx, g + 30, fz], yaw: 0, seq: Date.now() }); await wait(1000) } })()
     const woke = await until(() => living(first.url), (l) => l.get('car-a') > 0 && l.get('car-b') > 0, 20_000)
     stop = true; await juno
     check(woke.get('car-a') > 0 && woke.get('car-b') > 0, `someone comes to them and they wake (${[...woke]})`)
@@ -328,7 +328,7 @@ try {
     check(out.status === 202, `a thing not stood up yet is taken out at once (${out.status}: ${out.text.slice(0, 60)})`)
     stop = false
     const t0 = clock()
-    const juno2 = (async () => { while (!stop) { await send(again.url, 'here', { by: 'juno', name: 'Juno', at: [fx, g + 30, fz], yaw: 0 }); await wait(1000) } })()
+    const juno2 = (async () => { while (!stop) { await send(again.url, 'here', { by: 'juno', name: 'Juno', at: [fx, g + 30, fz], yaw: 0, seq: Date.now() }); await wait(1000) } })()
     const stood = await until(() => living(again.url), (l) => l.get('car-b') > 0, 25_000)
     stop = true; await juno2
     const things = await json(again.url, '/world/things')

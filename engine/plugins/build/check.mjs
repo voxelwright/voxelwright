@@ -130,7 +130,7 @@ try {
 
   // ── Whole or not at all.
   const g = (await at(P[0], 0, P[1] + 200)).ground
-  await w.send('/world/here', { method: 'POST', body: JSON.stringify({ by: 'pat', name: 'Pat', at: [P[0] + 2, g + 17.5, P[1] + 203], yaw: 0 }) })
+  await w.send('/world/here', { method: 'POST', body: JSON.stringify({ by: 'pat', name: 'Pat', at: [P[0] + 2, g + 17.5, P[1] + 203], yaw: 0, seq: Date.now() }) })
   await say('build me a hut')
   const hut = await told('mender', 'of the hut', (e) => e.build === 'hut')
   check(/Pat is in the way/.test(hut.waits ?? '') && (await at(P[0] - 8, g + 5, P[1] + 192)).material === 0, `nothing is built where someone at a page stands, not even the part clear of them, and the rule is told it waits: "${(hut.waits ?? '').slice(0, 60)}"`)
