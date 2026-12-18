@@ -257,7 +257,7 @@ Not yet: in the matched renders' dark studio the chrome strokes read dark grey (
 
 ## Part edges in play (#2004)
 
-`playedges.mjs` draws one car from given packs in a fast city build (day chase, day from the front, night braking) and reads two numbers off each frame, where the pack's own lamp and rear-glass outlines project: source-paint-coloured pixels on and round each lamp, and the share of the rear pane brighter than luma 110. It writes `<name>.regions.png`, the picture of where it read; look at it before believing a number.
+`playedges.mjs` draws one car from given packs in a fast city build (day chase, day from the front, night braking) and reads two numbers off each frame, where the pack's own lamp and rear-glass outlines project: source-paint-coloured pixels just outside each lamp, and the share of the rear pane brighter than luma 110. It writes `<name>.regions.png`, the picture of where it read; look at it before believing a number.
 
 ```sh
 node engine/sf/assemble/playedges.mjs --dist <fast build> --out <dir> --regions <new.bin> --hue <partmaps.json pigment> --pack before=<old.bin> --pack after=<new.bin>
