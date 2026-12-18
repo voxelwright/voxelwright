@@ -22,24 +22,27 @@ export const LAMP_PX = 40, PANE_SHARE = 0.1, PANE_LUMA = 110, RING = 8
 
 const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
-/** Which region each triangle of the car's shell is: 0 none, 1-4 head left/right and tail left/right, 5 the rear pane. */
+/** The car's shell, the lamp and glass map of the regions pack, and per triangle its side and whether it looks backward. */
 function regionsOf(bytes) {
   const pack = decodeHuskPack(bytes), p = pack.parts.find((q) => q.name === 'outside')
   assert.equal(p?.edges, 'distance', 'the regions pack must carry distance maps')
-  const { width, height, data } = readPng(p.maskBytes), of = new Uint8Array(p.index.length / 3)
-  for (let t = 0; t < of.length; t++) {
+  const mask = readPng(p.maskBytes), right = new Uint8Array(p.index.length / 3), back = new Uint8Array(right.length)
+  for (let t = 0; t < right.length; t++) {
     const v = [0, 1, 2].map((k) => p.index[t * 3 + k] * 9), mid = (j) => (p.vertex[v[0] + j] + p.vertex[v[1] + j] + p.vertex[v[2] + j]) / 3
-    const x = Math.min(width - 1, Math.max(0, Math.floor(mid(6) * width))), y = Math.min(height - 1, Math.max(0, Math.floor(mid(7) * height))), i = (y * width + x) * 4
-    const right = mid(2) < 0 ? 0 : 1
-    if (data[i + 1] > 127) of[t] = 1 + right
-    else if (data[i + 2] > 127) of[t] = 3 + right
-    else if (data[i] > 127 && mid(3) < -0.3 && mid(0) < 0) of[t] = 5
+    right[t] = mid(2) < 0 ? 0 : 1; back[t] = mid(3) < -0.3 && mid(0) < 0 ? 1 : 0
   }
-  return { p, of }
+  return { p, mask, right, back }
+}
+
+/** 0 none, 1-4 head left/right and tail left/right, 5 the rear pane: the mask's own texel under a point of triangle `t`. */
+function regionAt({ mask: { width, height, data }, right, back }, t, u, v) {
+  const x = Math.min(width - 1, Math.max(0, Math.floor(u * width))), y = Math.min(height - 1, Math.max(0, Math.floor(v * height))), i = (y * width + x) * 4
+  return data[i + 1] > 127 ? 1 + right[t] : data[i + 2] > 127 ? 3 + right[t] : data[i] > 127 && back[t] ? 5 : 0
 }
 
 /** The region of each screen pixel: the car's nearest triangle there, so a spoiler hides the pane behind it. */
-function paintRegions({ p, of }, meta) {
+function paintRegions(regions, meta) {
+  const { p } = regions
   const [w, h] = meta.canvas, { eye, forward, right, up, tanHalf } = meta.view
   const m = huskModelMatrix(new Float64Array(16), meta.pose)          // the renderer's own placing of the pack in the world
   const n = p.vertex.length / 9, screen = new Float64Array(n * 3)
@@ -49,7 +52,7 @@ function paintRegions({ p, of }, meta) {
     screen.set([w / 2 + dot(X, right) / z / tanHalf * h / 2, h / 2 - dot(X, up) / z / tanHalf * h / 2, z], i * 3)
   }
   const map = new Uint8Array(w * h), depth = new Float32Array(w * h).fill(Infinity)
-  for (let t = 0; t < of.length; t++) {
+  for (let t = 0; t < p.index.length / 3; t++) {
     const [a, b, c] = [0, 1, 2].map((k) => p.index[t * 3 + k] * 3)
     const ax = screen[a], ay = screen[a + 1], bx = screen[b], by = screen[b + 1], cx = screen[c], cy = screen[c + 1]
     const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
@@ -59,7 +62,9 @@ function paintRegions({ p, of }, meta) {
         const s = ((x + 0.5 - ax) * (cy - ay) - (cx - ax) * (y + 0.5 - ay)) / area, v = ((bx - ax) * (y + 0.5 - ay) - (x + 0.5 - ax) * (by - ay)) / area
         if (s < 0 || v < 0 || s + v > 1) continue
         const z = 1 / ((1 - s - v) / screen[a + 2] + s / screen[b + 2] + v / screen[c + 2])
-        if (z < depth[y * w + x]) { depth[y * w + x] = z; map[y * w + x] = of[t] }
+        if (z >= depth[y * w + x]) continue
+        const uv = [6, 7].map((j) => z * ((1 - s - v) * p.vertex[a * 3 + j] / screen[a + 2] + s * p.vertex[b * 3 + j] / screen[b + 2] + v * p.vertex[c * 3 + j] / screen[c + 2]))    // perspective-correct
+        depth[y * w + x] = z; map[y * w + x] = regionAt(regions, t, uv[0], uv[1])
       }
     }
   }
@@ -115,7 +120,7 @@ async function shoot({ dist, out, car, packs }) {
       await context.addInitScript(() => { try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })) } catch {} })
       const page = await context.newPage(); page.setDefaultTimeout(120_000)
       page.on('pageerror', (e) => console.log('  page error', e.message.slice(0, 300)))
-      await page.goto(`${site.url}/sf/index.html?hour=13&intro=0&sound=0&seat=1&weather=clear`)
+      await page.goto(`${site.url}/sf/index.html?hour=13&intro=0&sound=0&seat=1&weather=clear&scale=1`)
       await page.waitForFunction(() => globalThis.engine?.huskResidency && globalThis.engine?.carSummon && globalThis.engine?.explore?.state === 'in')
       const summoned = await page.evaluate(async (id) => {
         const e = globalThis.engine, sleep = (ms) => new Promise((r) => setTimeout(r, ms)); e.hour = 13
@@ -135,7 +140,7 @@ async function shoot({ dist, out, car, packs }) {
           const near = (q) => Math.hypot(q.pos[0] + q.size[0] / 2 - w.at[0], q.pos[2] + q.size[2] / 2 - w.at[2])
           const poses = []; e.alive.huskCars(t.husk?.id ?? t.modelId, poses)
           const q = poses.sort((a, b) => near(a) - near(b))[0]
-          const meta = { canvas: [c.width, c.height], pose: q && { pos: [...q.pos], rot: [...q.rot], off: [...q.off], size: [...q.size] }, view: { eye: [...v.eye], forward: [...v.forward], right: [...v.right], up: [...v.up], tanHalf: v.tanHalf } }
+          const meta = { scale: e.scale, canvas: [c.width, c.height], pose: q && { pos: [...q.pos], rot: [...q.rot], off: [...q.off], size: [...q.size] }, view: { eye: [...v.eye], forward: [...v.forward], right: [...v.right], up: [...v.up], tanHalf: v.tanHalf } }
           c.toBlob((b) => { const r = new FileReader(); r.onload = () => done({ meta, png: r.result.split(',')[1] }); r.readAsDataURL(b) }, 'image/png') }) }) }))
         console.log(`  shot ${name}-${variant}`)
         writeFileSync(join(out, `${name}-${variant}.png`), Buffer.from(got.png, 'base64')); log[`${name}-${variant}`] = got.meta
@@ -162,6 +167,7 @@ mkdirSync(out, { recursive: true })
 if (!args['measure-only']) await shoot({ dist: resolve(args.dist), out, car: args.car, packs })
 const regions = regionsOf(readFileSync(args.regions)), hue = args.hue.split(',').map(Number), frames = JSON.parse(readFileSync(join(out, 'frames.json'))), report = {}
 for (const [name, meta] of Object.entries(frames)) {
+  assert.equal(meta.scale, 1, `${name}: drawn at render scale ${meta.scale}, two frames are only comparable at 1`)
   const frame = readPng(readFileSync(join(out, `${name}.png`))), map = paintRegions(regions, meta), counted = [], got = measure(frame, map, hue, counted), faults = faultsOf(got)
   // Where it read: lamps green, the rear pane yellow, each counted pixel cyan. A number is only as good as this picture.
   for (let i = 0; i < map.length; i++) if (map[i]) frame.data.set(map[i] === 5 ? [255, 255, 0] : [0, 255, 0], i * 4)
