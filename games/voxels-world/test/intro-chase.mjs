@@ -123,6 +123,25 @@ for (const lanes of [3, 4, 5]) {
   await wreckAt('downtown', (p) => p.m > 4090, 'downtown')
   const hid = await wreckAt('while hiding', (p) => p.sim.feature.scene === 'hide' && p.m > 4700, 'hide', (c) => c.s > 46_500)
   check(hid.at.m > 4300 && hid.at.m < 4700, `hiding starts again where it began (${hid.at.m.toFixed(0)} m)`)
+  // Failing in `hide` before driving 25 m through town falls back to `downtown` so two cruisers always spawn behind.
+  {
+    let wrecked = false
+    const drive = attentive()
+    const r = await playIntro({
+      driver: (p) => {
+        if (!p.town) return drive(p)
+        const wreck = !wrecked && p.sim.feature.scene === 'hide'
+        wrecked ||= wreck
+        // Stop right at the ramp foot so < 25 m of town trail is recorded before `hide` starts.
+        return { speed: 0, right: 0, wreck }
+      },
+      hidden: () => true,
+      until: (s) => { const k = s.events.find((e) => e.kind === 'retry'); return k && s.t > k.t + 1 },
+      most: 160,
+    })
+    const k = has(r, 'retry'), at = r.samples.find((p) => p.t > (k?.t ?? 0) + 0.1)
+    check(k?.note === 'downtown' && at?.cops >= 2, `short-trail hide retry falls back to '${k?.note}' with ${at?.cops} cruisers`)
+  }
   // Every beat a run can go back to is clear of what stands there.
   check(BEATS.every((b) => GATES.every((g) => g.at < b.at || g.at - b.at > 120)), 'no beat starts within three seconds of a barricade')
 

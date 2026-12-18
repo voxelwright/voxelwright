@@ -48,6 +48,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           hide,
           lamps: body.lamps,
           ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
+          ...(t.partMask !== undefined ? { partMask: t.partMask } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           ...(t.doorFR && t.doorFR > 0 ? { doorFR: t.doorFR } : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],

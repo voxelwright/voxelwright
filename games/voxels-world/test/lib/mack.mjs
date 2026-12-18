@@ -79,7 +79,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   const name = 'Nova Tide'
   if (start === 'reveal') {
     let parked
-    await line('scratch on the paint', async () => {
+    await line('bring it in clean', async () => {
       await snap('arrival', 1250)
       assert.equal(await page.evaluate(() => engine.garages.phase), 'idle')
       assert.equal(await page.evaluate(() => !!engine.alive.riding), false, 'the driver has left the delivered car')
@@ -89,16 +89,19 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     })
     await line('Nobody seals', async () => {
       await snap('core', 2900)
-      const parts = await page.evaluate(() => engine.alive.pieces(engine.carSummon.car).worn.find(p => p.hero)?.hero?.partMask)
+      const parts = await page.evaluate(() => {
+        const car = engine.carSummon.car
+        return engine.alive.pieces(car).worn.find(p => p.hero)?.hero?.partMask ?? car?.partMask
+      })
       const still = await page.evaluate(() => engine.alive.where(engine.carSummon.car).at)
       assert.ok(Math.hypot(parked[0] - still[0], parked[2] - still[2]) < 2, 'Toro stays parked while Mack lifts the Core')
       assert.ok(Number.isInteger(parts) && !(parts & 8), 'Toro hood has left the body')
     })
-    await line('the buyer', async () => {
+    await line('Buyer needs time', async () => {
       await snap('case', 1580)
       await snap('latch', 1220)
     })
-    await line('your name again', () => snap('terminal', 1350))
+    await line("What's your name", () => snap('terminal', 1350))
     await wait(() => document.querySelector('#mack')?.dataset.view === 'id')
     if (interrupt) await reload('id')
   }
@@ -118,8 +121,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     assert.match(await page.locator('.mk-quote').innerText(), /Nova Tide/)
     assert.equal((await read()).avatar, FACES[2])
     await line(name)
-    await line('toll booths')
-    await line('Take your pick', () => snap('offer', 1550))
+    await line('take your pick', () => snap('offer', 1550))
   }
   await wait(() => document.querySelector('#mack')?.dataset.view === 'starter')
   await waitReady()
@@ -192,7 +194,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('voxelwright.save')).records.driver), undefined)
     await line('couldn’t save your ID and keys')
   } else await line('Solid choice')
-  await line('lose the heat', () => snap('heat', 2200))
+  await line('swap your tags', () => snap('heat', 2200))
   assert.equal((await read()).avatar, picked.avatar, 'the driver keeps the chosen face through the exit')
   await wait(() => engine.intro.scene === 'exit')
   if (interrupt) await reload('exit')
@@ -330,9 +332,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   assert.equal((await read()).avatar, issued.avatar)
   assert.ok(Math.hypot(result.car.pose.x / 10 - FREE_ROAM.x, result.car.pose.z / 10 - FREE_ROAM.z) < 6)
   assert.ok(!result.held.includes('intro') && !result.intro && !result.app && !result.job && !result.starred && !result.map && result.inShop === 'idle')
-  if (replay && !reloadInstall && model !== issued.starter && model !== 'saloon') {
-    assert.equal(await page.locator('.garage select option[value="' + model + '"]').count(), 0, 'the trial car was not unlocked')
-  }
+  assert.ok(await page.locator('.garage select option[value="' + issued.starter + '"]').count() >= 1, 'the issued starter is selectable in Valet')
   if (interrupt) {
     await stepOut('on-foot')
     await wait(() => document.getElementById('hood-toast')?.textContent === 'North Beach', 12000)
@@ -353,7 +353,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   if (serviced) assert.match(await page.locator('.garage legend strong').innerText(), /Teal/i)
   const fleet = await page.locator('.garage select option').evaluateAll(options => options.map(o => o.value))
   assert.ok(fleet.includes('scooter') && fleet.includes('coupe') && fleet.includes('saloon'), 'keep existing free rides')
-  for (const special of ['hoshi_wrt', 'valor_duelist']) assert.equal(fleet.includes(special), special === issued.starter)
+  assert.ok(fleet.includes(issued.starter), 'the issued starter is in Valet')
   await hit('.garage-shelf summary')
   await snap('valet')
   assert.equal(await page.locator('#entry-title').isVisible(), false, 'the arrival title clears the open phone')

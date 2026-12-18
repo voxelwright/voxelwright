@@ -189,7 +189,11 @@ export function performanceCpuList() {
 // hardware WebGPU runs offscreen without it (even with DISPLAY/WAYLAND_DISPLAY unset), whereas disabling the Vulkan
 // surface breaks Dawn/Skia SharedImage readback for `ctx2d.drawImage(canvas)`, `createImageBitmap(canvas)`, and raw
 // `page.screenshot()` (#319, #431).
-const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
+const IGPU_ICD = '/usr/share/vulkan/icd.d/intel_icd.json'
+const IGPU_NODE = '/dev/dri/renderD128'
+/** Opt-in Linux Intel iGPU mode (`ENGINE_GPU=igpu` or `--igpu`): isolates WebGPU browser checks on the idle iGPU so discrete GPU ML lanes stay untouched. */
+export const IGPU = process.platform === 'linux' && (process.env.ENGINE_GPU === 'igpu' || has('igpu')) && existsSync(IGPU_ICD) && existsSync(IGPU_NODE)
+const linuxVulkan = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', ...(IGPU ? [`--render-node-override=${IGPU_NODE}`] : [])]
 const chromeExe = process.env.CHROME_EXECUTABLE_PATH ? { executablePath: process.env.CHROME_EXECUTABLE_PATH }
   : process.env.CHROME_CHANNEL ? { channel: process.env.CHROME_CHANNEL }
     : process.platform === 'linux' ? { channel: 'chromium' } : { channel: 'chrome' }
@@ -216,9 +220,16 @@ export const MAX_CHROME_TMPDIR_BYTES = 60
  * byte budget (keeping off `/tmp` tmpfs quotas on SteamOS/ROG Ally), falling back to `/tmp`.
  */
 export function chromeLaunchEnv(baseEnv = process.env) {
-  const currentTmp = baseEnv?.TMPDIR || tmpdir()
+  const igpuEnv = IGPU ? {
+    VK_ICD_FILENAMES: IGPU_ICD,
+    VK_DRIVER_FILES: IGPU_ICD,
+    MESA_VK_DEVICE_SELECT: '8086:*',
+    __EGL_VENDOR_LIBRARY_FILENAMES: '/usr/share/glvnd/egl_vendor.d/50_mesa.json',
+  } : null
+  const seededEnv = igpuEnv ? { ...baseEnv, ...igpuEnv } : baseEnv
+  const currentTmp = seededEnv?.TMPDIR || tmpdir()
   if (process.platform === 'win32' || Buffer.byteLength(currentTmp, 'utf8') <= MAX_CHROME_TMPDIR_BYTES) {
-    return { dir: null, env: baseEnv, cleanup: () => {} }
+    return { dir: null, env: seededEnv, cleanup: () => {} }
   }
   const suffixLen = '/vw-chrome-XXXXXX'.length
   const cacheDir = join(homedir(), '.cache')
@@ -238,7 +249,7 @@ export function chromeLaunchEnv(baseEnv = process.env) {
     try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort cleanup */ }
   }
   process.once('exit', cleanup)
-  return { dir, env: { ...baseEnv, TMPDIR: dir }, cleanup }
+  return { dir, env: { ...seededEnv, TMPDIR: dir }, cleanup }
 }
 
 /**
@@ -279,7 +290,7 @@ export async function launchChrome(options = CHROME) {
   const { chromium } = await loadPlaywright()
   const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
   try {
-    const browser = await chromium.launch(dir ? { ...options, env } : options)
+    const browser = await chromium.launch(dir || IGPU ? { ...options, env } : options)
     if (dir) browser.once('disconnected', cleanup)
     if (process.platform === 'linux') await warmAdapter(browser)
     return browser
@@ -294,7 +305,7 @@ export async function launchChromeServer(options = CHROME) {
   const { chromium } = await loadPlaywright()
   const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
   try {
-    const server = await chromium.launchServer(dir ? { ...options, env } : options)
+    const server = await chromium.launchServer(dir || IGPU ? { ...options, env } : options)
     if (dir) server.once('close', cleanup)
     return server
   } catch (err) {
@@ -322,11 +333,12 @@ export const browsers = {
 // which processes hold them (ENGINE_QUIET), so a check that runs other checks, or a wrapper that holds the GPU for a
 // command, is not waited on by what it started (#450: a check under a private wrapper once waited 90 minutes on its own
 // parent). A wait names who holds the turns and fails after twenty minutes (ENGINE_TURN_WAIT, in seconds), rather than hang.
-const TURNS = Number(process.env.ENGINE_TURNS ?? 4), PLACES = join(homedir(), '.village', 'engine', 'turns')
+const TURNS = IGPU ? Number(process.env.ENGINE_IGPU_TURNS ?? 2) : Number(process.env.ENGINE_TURNS ?? 4)
+const PLACES = join(homedir(), '.village', 'engine', IGPU ? 'turns-igpu' : 'turns')
 /** Staging folder for atomic reclaim (`renameSync` out of PLACES so two waiters never race on `rmSync`). */
-const RECLAIMED = join(homedir(), '.village', 'engine', 'turns-reclaimed')
+const RECLAIMED = join(homedir(), '.village', 'engine', IGPU ? 'turns-igpu-reclaimed' : 'turns-reclaimed')
 /** Who wants every turn and waits for them (`quiet`): a file each, named by its process, saying since when. */
-const WANTING = join(homedir(), '.village', 'engine', 'turns-wanted')
+const WANTING = join(homedir(), '.village', 'engine', IGPU ? 'turns-igpu-wanted' : 'turns-wanted')
 const WAIT = Number(process.env.ENGINE_TURN_WAIT ?? 1200) * 1000
 /** How long a lease stays valid without a heartbeat renewal (ENGINE_TURN_LEASE, seconds). */
 const LEASE = Number(process.env.ENGINE_TURN_LEASE ?? 120) * 1000

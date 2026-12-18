@@ -9,6 +9,7 @@ import { M } from '../places/sf/intro/chase.ts'
 import { packLivery, LIVERY_BLANK_PLATES, LIVERY_BARE_MOUNTS, LIVERY_GRILLE_SHIFT } from '../../../engine/page/hero-livery.ts'
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
 import { createScanner, LINES, localSpeech } from '../places/sf/intro/radio.ts'
+import { BAY_DAWN_SKY } from '../../../engine/page/style.ts'
 
 test('solo start, interrupted game, return, opt-out and explicit replay', () => {
   const open = (q, saved, seen = false) => startOpening(new URLSearchParams(q), saved, seen, true)
@@ -53,10 +54,13 @@ test('the bridge has breakable timber, striped cones, and an open way through', 
   assert.ok(right < 30 && right > 0)
   // Exit chevrons guide the right lane into the Downtown ramp without blocking the road.
   const guide = exitMarker(route, () => 600)
-  assert.ok(guide.length >= 7 * 18)
+  assert.ok(guide.length >= 7 * 24)
   for (let i = 0; i < guide.length; i += 7) {
     assert.ok((guide[i + 6] & LOOSE) !== 0, 'exit chevron cells must be breakable (LOOSE)')
   }
+  // Dawn sky keeps balanced Rayleigh R/G so the horizon never shifts green (#1972).
+  assert.ok(BAY_DAWN_SKY.rayleighScale[0] >= BAY_DAWN_SKY.rayleighScale[1] * 0.75, 'BAY_DAWN_SKY red Rayleigh must not be crushed far below green')
+  assert.ok(BAY_DAWN_SKY.visibleSkyGain >= 0.35, 'BAY_DAWN_SKY must not crush the western sky to midnight navy')
 })
 
 test('sight respects the car heading, range, other decks and walls that open', () => {
@@ -147,6 +151,12 @@ test('stationary capture warns before BOXED IN and low-speed boost does not trig
   // Driving away clears the warning immediately.
   step(1, { speed: 12, nearest: 6 })
   assert.equal(run.pinned, 0)
+  // Stationary car pinned against a wall with cruisers 16 m behind in plain sight must still warn and trigger BOXED IN.
+  const pinnedFar = play()
+  pinnedFar.step(30, { speed: 0, nearest: 16, seen: true })
+  assert.ok(pinnedFar.run.pinned >= 2.9 && pinnedFar.run.failure === null)
+  pinnedFar.step(25, { speed: 0, nearest: 16, seen: true })
+  assert.equal(pinnedFar.run.failure, 'boxed')
 })
 
 test('captions work without sound and a retry or clean escape displaces stale radio', () => {

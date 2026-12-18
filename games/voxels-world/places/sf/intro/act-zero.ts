@@ -11,6 +11,8 @@ export const BARRIER_M = OPENING_M + 150
 export const CLEAR_S = 8
 /** Seconds stationary beside a cruiser before containment triggers (`BOXED IN`). */
 export const PINNED_S = 5
+/** Max cruiser distance (metres) that counts as surrounding a stationary player car (`BOXED IN`). */
+export const PINNED_M = 22
 /** Minimum car speed (m/s, ~50 mph) before Unit 22 calls the player out as flying at 140. */
 export const BOOST_CALL_MS = 22
 export const TORO = { model: 'furia', respray: { colour: '#ff670b', finish: 1 } } as const
@@ -48,7 +50,7 @@ export function bridgeBarricade(route: Route, top: (x: number, z: number, layer:
 /** High-visibility breakable right-edge chevrons and cones guiding the driver into the Downtown right exit (`FORK_M`). */
 export function exitMarker(route: Route, top: (x: number, z: number, layer: number) => number) {
   const blocks: number[] = []
-  for (const back of [120, 65, 20]) {
+  for (const back of [165, 115, 65, 20]) {
     const p = route.spot((FORK_M - back) * M), ax = p.dx, az = p.dz, rx = -az, rz = ax
     // Right edge of the 5-lane deck (~75 cells right of centre): clear of the open right exit lanes, breakable if clipped.
     const edge = (p.lanes * 33) / 2 - 4
@@ -56,17 +58,17 @@ export function exitMarker(route: Route, top: (x: number, z: number, layer: numb
     const road = top(Math.round(ox), Math.round(oz), p.layer)
     // Two staggered striped orange/white pylons per station so the right lane reads as an exit from 150+ m out.
     for (let j = 0; j < 2; j++) {
-      const cx = Math.round(ox - ax * j * 16 - rx * j * 6), cz = Math.round(oz - az * j * 16 - rz * j * 6)
+      const cx = Math.round(ox - ax * j * 18 - rx * j * 6), cz = Math.round(oz - az * j * 18 - rz * j * 6)
       const y = top(cx, cz, p.layer)
-      for (let k = 0; k < 12; k++) {
-        const r = k < 2 ? 2 : 1
+      for (let k = 0; k < 16; k++) {
+        const r = k < 3 ? 2 : 1
         blocks.push(cx - r, cx + r + 1, y + k, y + k + 1, cz - r, cz + r + 1, 10 | LOOSE | ((k % 4 < 2 ? 39 : 1) << 8))
       }
     }
-    // Raised reflective gold/white chevron board just inside the right parapet, pointing into the exit.
+    // Tall striped orange/white chevron sign post just inside the right parapet, clearly visible above car roofs.
     const bx = Math.round(ox + rx * 2), bz = Math.round(oz + rz * 2)
-    for (let k = 8; k < 20; k += 4) {
-      blocks.push(bx - 1, bx + 2, road + k, road + k + 4, bz - 1, bz + 2, 10 | LOOSE | ((k === 12 ? 1 : 39) << 8))
+    for (let k = 8; k < 28; k += 4) {
+      blocks.push(bx - 2, bx + 3, road + k, road + k + 4, bz - 2, bz + 3, 10 | LOOSE | (((k / 4) % 2 === 0 ? 39 : 1) << 8))
     }
   }
   return Int32Array.from(blocks)
@@ -147,7 +149,7 @@ export class BayRun {
     if (this.scene === 'done' || this.failure || dt <= 0) return
     this.inScene += dt
     this.seen = f.seen
-    this._pinned = this.scene !== 'garage' && f.nearest < 12 && f.seen && f.speed < 1.5 ? this._pinned + dt : 0
+    this._pinned = this.scene !== 'garage' && f.nearest < PINNED_M && f.seen && f.speed < 1.5 ? this._pinned + dt : 0
     if (f.wreck || this._pinned >= PINNED_S || (f.held && this.scene !== 'garage')) {
       this.failure = f.wreck ? 'wreck' : 'boxed'
       this.say(this.failure)

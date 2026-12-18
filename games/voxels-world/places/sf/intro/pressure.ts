@@ -129,7 +129,7 @@ export class Pressure {
     if (this.stage === 'tail') {
       const near = f.cops.some((c) => c.live && c.ahead > -40 && c.ahead < 10)
       const wide = Math.max(f.left, f.open) >= LEVEL_ASIDE + 10
-      if (near && wide && !f.hold && a?.live && (f.due || this.slow >= SLOW_S || (this.rest <= 0 && this.still >= STILL_S))) {
+      if (near && wide && !f.hold && a?.live && (f.due || (this.rest <= 0 && (this.slow >= SLOW_S || this.still >= STILL_S)))) {
         this.side = f.open >= f.left ? 1 : -1
         this.anchor = { right: f.right, way: f.way, speed: f.speed }
         this.level = 0; this.held = 0; this.cap = Infinity

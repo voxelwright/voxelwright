@@ -341,7 +341,10 @@ function newRun(init: IntroInit, scene: Scene): BayRun {
 /** Where the beat that failed starts, for `again`. The world there is asked for at once, not after the wreck is held. */
 function wayBack(init: IntroInit, m: number): void {
   const beat = beatFor(run?.scene ?? 'bridge', m, route.length / M)
-  const hide = beat.id === 'hide' && hideAt
+  // Only resume in `hide` when enough trail exists behind `hideAt` for `spawnBehind` to place pursuers.
+  const hideIdx = hideAt ? trail.findIndex((c) => c.x === hideAt!.x && c.z === hideAt!.z) : -1
+  const hasTrail = hideIdx >= 1 && (trail[hideIdx].s - trail[0].s) >= 25 * M
+  const hide = beat.id === 'hide' && hasTrail ? hideAt : null
   // Never hid (or the place was not kept): the straight at the ramp's foot.
   const at = beat.at >= 0 ? beat.at : route.length / M - 40
   const p = route.spot(at * M), off = k3Offset(p.lanes)
