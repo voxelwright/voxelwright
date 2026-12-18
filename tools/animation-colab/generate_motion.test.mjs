@@ -196,3 +196,51 @@ test('CLI --dry-run runs cleanly without invoking colab', () => {
   assert.equal(payload.remoteConfig.fps, 30)
   assert.equal(payload.commands.length, 3)
 })
+
+test('HY-Motion resolves local paths before changing directory and reuses installed Git LFS', () => {
+  const py = `
+import os, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+os.environ.pop("HYMOTION_ROOT", None)
+assert runpy.run_path(sys.argv[1])["HYMOTION_ROOT"] == Path("/content")
+os.environ["HYMOTION_ROOT"] = "local"
+h = runpy.run_path(sys.argv[1])
+root = Path.cwd() / "local"
+assert h["HYMOTION_DIR"] == root / "HY-Motion-1.0"
+args = h["parse_args"](["--prompt", "walk", "--name", "step"])
+assert Path(args.out) == root / "out/step.bvh"
+with patch("subprocess.run") as run:
+    run.return_value.returncode = 0
+    h["ensure_hymotion_installed"]()
+    assert all(call.args[0][0] != "apt-get" for call in run.call_args_list)
+`
+  const res = spawnSync('python3', ['-c', py, PY_SCRIPT], { encoding: 'utf8' })
+  assert.equal(res.status, 0, res.stderr || res.stdout)
+})
+
+test('CPU text keeps weights off CUDA and transfers all three conditioning tensors', () => {
+  const py = `
+import runpy, sys
+from unittest.mock import Mock
+h = runpy.run_path(sys.argv[1])
+torch = sys.modules["torch"] = Mock()
+torch.nn.Module = object
+pipeline = Mock()
+encoder = pipeline.text_encoder
+tensors = [Mock() for _ in range(3)]
+encoder.encode.return_value = tensors
+def move(device):
+    assert device == "cuda" and not hasattr(pipeline, "text_encoder")
+pipeline.to.side_effect = move
+h["place_motion_on_cuda"](pipeline)
+pipeline.to.assert_called_once_with("cuda")
+result = pipeline.text_encoder.encode(["wave"])
+encoder.encode.assert_called_once_with(text=["wave"])
+assert result == tuple(t.to.return_value for t in tensors)
+for t in tensors:
+    t.to.assert_called_once_with("cuda")
+`
+  const res = spawnSync('python3', ['-c', py, PY_SCRIPT], { encoding: 'utf8' })
+  assert.equal(res.status, 0, res.stderr || res.stdout)
+})
